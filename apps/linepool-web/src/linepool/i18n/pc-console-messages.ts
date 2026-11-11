@@ -192,4 +192,7 @@ export const pcConsoleMessages: Readonly<Record<string, string>> = {
   '国家、平台和服务时长不能修改；需要其他组合请新增商品。': 'Country, platform and term cannot be changed; add a new product for another combination.',
   '加载失败': 'Load failed', '没有读到订单详情，可以重新加载。': 'Order details did not load; try again.',
   '刷新失败，数据可能不是最新。': 'Refresh failed; the data may be out of date.', '重试': 'Retry',
+  // Round 2 C: skip link, number search total, discard confirmation.
+  '跳到正文': 'Skip to content', '查看全部 {count} 个号码': 'View all {count} numbers',
+  '放弃修改': 'Discard changes', '放弃未保存的修改？': 'Discard unsaved changes?', '关闭后这次修改不会保存。': 'Changes will not be saved.', '继续编辑': 'Keep editing',
 };

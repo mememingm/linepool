@@ -95,7 +95,8 @@ export function Kpi({ label, icon: Icon, value, decimals = 0, suffix, foot, tone
     {foot && <span className="lp-console-kpi-foot">{foot}</span>}
   </>;
   const className = 'lp-console-card lp-console-kpi lp-console-s3';
-  return href ? <a className={className} href={href} data-tone={tone}>{body}</a> : <article className={className} data-tone={tone}>{body}</article>;
+  const ariaLabel = value === undefined ? p.t(label) : `${p.t(label)} ${p.n(value, { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}${suffix ?? ''}`;
+  return href ? <a className={className} href={href} data-tone={tone} aria-label={ariaLabel}>{body}</a> : <article className={className} data-tone={tone}>{body}</article>;
 }
 export function Ring({ value, tone = 'ok' }: { value: number; tone?: Tone }) {
   const radius = 19, circumference = 2 * Math.PI * radius;

@@ -106,10 +106,10 @@
 .lp-console-topbar .lp-admin-account-trigger, .lp-console-topbar [data-slot="dropdown-menu-trigger"] { border-radius: 10px; }
 
 .lp-console-content { width: 100%; max-width: 1600px; margin: 0 auto; padding: 10px clamp(18px, 3vw, 40px) 72px; }
-.lp-console-page > * { animation: lp-console-rise .5s var(--ease-out) both; }
-.lp-console-page > *:nth-child(2) { animation-delay: 40ms; } .lp-console-page > *:nth-child(3) { animation-delay: 80ms; }
-.lp-console-page > *:nth-child(4) { animation-delay: 120ms; } .lp-console-page > *:nth-child(5) { animation-delay: 160ms; }
-@keyframes lp-console-rise { from { opacity: 0; transform: translateY(10px); } }
+.lp-console-skip { position: absolute; left: 12px; top: -48px; z-index: 100; padding: 8px 12px; border-radius: 8px; background: var(--card); border: 1px solid var(--rule); color: var(--ink); font-size: 13px; font-weight: 600; transition: top .15s var(--ease); }
+.lp-console-skip:focus { top: 12px; }
+.lp-console-page > * { animation: lp-console-rise .24s var(--ease-out) both; }
+@keyframes lp-console-rise { from { transform: translateY(6px); } }
 .lp-console-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin: 10px 0 24px; }
 .lp-console-eyebrow { display: block; margin: 0 0 8px; font: 11px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-3); }
 .lp-console-title { margin: 0; font-size: 28px; font-weight: 800; line-height: 1.15; letter-spacing: -.025em; }
@@ -440,7 +440,8 @@ a.lp-console-kpi:hover { border-color: var(--rule); transform: translateY(-2px);
 .lp-console-wait-meta > div:first-child { color: var(--signal-2); font: 11px var(--mono); letter-spacing: .14em; }
 .lp-console-wait-meta > div:last-child { margin-top: 4px; font-family: var(--mono); }
 .lp-console-wait-note { margin: 0; color: var(--board-mute); font-size: 12.5px; }
-.lp-console-feed .lp-console-msg { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto auto; align-items: center; gap: 14px; padding: 14px 18px; border-bottom: 1px solid var(--rule-3); transition: background .2s; }
+.lp-console-feed .lp-console-msg { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 14px 18px; border-bottom: 1px solid var(--rule-3); transition: background .2s; }
+.lp-console-msg-side { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
 .lp-console-feed .lp-console-msg:last-child { border-bottom: 0; }
 .lp-console-feed .lp-console-msg:hover { background: var(--card-hover); }
 .lp-console-unread { width: 8px; height: 8px; border-radius: 50%; background: var(--signal); }
@@ -492,7 +493,8 @@ a.lp-console-kpi:hover { border-color: var(--rule); transform: translateY(-2px);
   .lp-console.lp-console-sidebar { display: none; }
   .lp-console-topbar { padding-inline: 16px; }
   .lp-console-search { width: 38px; padding: 0; justify-content: center; }
-  .lp-console-search span, .lp-console-search kbd, .lp-console-breadcrumb > span { display: none; }
+  .lp-console-search span, .lp-console-search kbd { display: none; }
+  .lp-console-breadcrumb { display: none; }
   .lp-console-content { padding: 4px 16px 104px; }
   .lp-console-title { font-size: 24px; }
   .lp-console-kpi { min-height: 118px; padding: 16px; }
@@ -511,7 +513,7 @@ a.lp-console-kpi:hover { border-color: var(--rule); transform: translateY(-2px);
   .lp-console.lp-console-sheet { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 92dvh; border-radius: 20px 20px 0 0; }
   .lp-console-facts { grid-template-columns: minmax(0, 1fr); }
   .lp-console-feed .lp-console-msg { grid-template-columns: 8px minmax(0, 1fr); }
-  .lp-console-feed .lp-console-msg > :nth-child(n + 3) { grid-column: 2; justify-self: start; }
+  .lp-console-feed .lp-console-msg-side { grid-column: 2; justify-self: start; justify-content: flex-start; }
   .lp-console-bottomnav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--board) 94%, transparent); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
   .lp-console-bottomnav a { position: relative; display: grid; justify-items: center; gap: 3px; padding: 7px 0; color: #9a9387; font-size: 10.5px; }
   .lp-console-bottomnav a[aria-current="page"] { color: #fff; }

@@ -101,7 +101,7 @@ export default function Inventory({ user, session, connection, params, onOpenSal
   const initial = params.get('state');
   const [filter, setFilter] = useState<Filter>(isFilter(initial) ? initial : '');
   const [region, setRegion] = useState('');
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(params.get('q') ?? '');
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState<'default' | 'expiry' | 'number'>('default');
   const [selfRefreshing, setSelfRefreshing] = useState(false);

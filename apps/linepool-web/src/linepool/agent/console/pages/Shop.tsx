@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, PackageOpen, Plus, Search, ShoppingBag, Store } from 'lucide-react';
 import { toast } from 'sonner';
@@ -40,6 +40,9 @@ function Editor({ shop, product, codes, onClose, onSaved }: { shop: AgentShop; p
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const initialDraft = useRef(draft).current;
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initialDraft);
   const locked = Boolean(product);
   const fallbackName = `${draft.durationDays} ${p.t('天托管接码')}`;
   const platformName = shop.platforms.find(platform => platform.id === draft.platformId)?.name ?? draft.platformId;
@@ -54,7 +57,13 @@ function Editor({ shop, product, codes, onClose, onSaved }: { shop: AgentShop; p
     } catch (cause) { setError(pcError(cause)); }
     finally { setBusy(false); }
   }
-  return <Dialog open onOpenChange={open => { if (!open && !busy) onClose(); }}>
+  function requestClose() {
+    if (busy) return;
+    if (dirty) { setConfirmDiscard(true); return; }
+    onClose();
+  }
+  return <>
+    <Dialog open onOpenChange={open => { if (!open) requestClose(); }}>
     <DialogContent className={`lp-console lp-console-dialog${p.theme === 'dark' ? ' lp-console-dark' : ''}`} data-theme={p.theme}>
       <form className="lp-console-form" onSubmit={event => { event.preventDefault(); void save(); }}>
         <div><span className="lp-console-kicker">{p.t(locked ? '编辑商品' : '新增商品')}</span><DialogTitle asChild><h3>{locked ? product!.name : p.t('新增店铺商品')}</h3></DialogTitle><DialogDescription className="lp-console-hint" style={{ margin: '4px 0 0' }}>{p.t('买家在前台用站点积分购买，系统从你的号码中自动分配。')}</DialogDescription></div>
@@ -70,13 +79,22 @@ function Editor({ shop, product, codes, onClose, onSaved }: { shop: AgentShop; p
           <button type="button" className="lp-console-switch" role="switch" aria-checked={draft.isActive} disabled={product?.adminHold} onClick={() => set({ isActive: !draft.isActive })}><i aria-hidden="true" />{p.t('上架（买家可以在前台看到并购买）')}</button>
         </fieldset>
         {error && <p className="lp-console-error" role="alert">{error}</p>}
-        <div className="lp-console-form-actions"><button type="button" className="lp-console-btn" disabled={busy} onClick={onClose}>{p.t('取消')}</button><button type="submit" className="lp-console-btn" data-variant="primary" aria-busy={busy} disabled={busy || !draft.platformId || !priceValid}>{p.t(busy ? '正在保存…' : '保存商品')}</button></div>
+        <div className="lp-console-form-actions"><button type="button" className="lp-console-btn" disabled={busy} onClick={requestClose}>{p.t('取消')}</button><button type="submit" className="lp-console-btn" data-variant="primary" aria-busy={busy} disabled={busy || !draft.platformId || !priceValid}>{p.t(busy ? '正在保存…' : '保存商品')}</button></div>
       </form>
       <div className="lp-console-preview"><span className="lp-console-kicker">{p.t('前台预览')}</span>
         <ProductCard preview code={codes.get(draft.platformId)} product={{ name: draft.name.trim() || fallbackName, region: draft.region, platformId: draft.platformId, platformName, durationDays: draft.durationDays, unitPoints: Math.max(0, Number(draft.unitPoints) || 0), isActive: draft.isActive, adminHold: false, adminHoldReason: null, availableCount: product?.availableCount ?? 0 }} />
         <span className="lp-console-hint">{p.t('买家看到的样子。可售数量来自你的号码库存。')}</span></div>
     </DialogContent>
-  </Dialog>;
+  </Dialog>
+    <Dialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
+      <DialogContent className={`lp-console lp-console-dialog${p.theme === 'dark' ? ' lp-console-dark' : ''}`} data-theme={p.theme}>
+        <div className="lp-console-form">
+          <div><span className="lp-console-kicker">{p.t('放弃修改')}</span><DialogTitle asChild><h3>{p.t('放弃未保存的修改？')}</h3></DialogTitle><DialogDescription className="lp-console-hint" style={{ margin: '4px 0 0' }}>{p.t('关闭后这次修改不会保存。')}</DialogDescription></div>
+          <div className="lp-console-form-actions"><button type="button" className="lp-console-btn" onClick={() => setConfirmDiscard(false)}>{p.t('继续编辑')}</button><button type="button" className="lp-console-btn" data-variant="primary" onClick={() => { setConfirmDiscard(false); onClose(); }}>{p.t('放弃修改')}</button></div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  </>;
 }
 
 export default function Shop({ user }: { user: User }) {
