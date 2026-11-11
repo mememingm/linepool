@@ -434,6 +434,8 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 2026-11-11 短编号单完成（已提交）：迁移 055 已应用到 `linepool_v42_sandbox`，新订单 `LPYYMMDD####`、用户 `U######`（100001 起）；后台用户/订单显示短编号，代理端不再显示占位邮箱与“切换本站账号”，改为新标签页“在前台查看店铺”。集成测试 24/24，typecheck/build 与 upstream 117/catalog 13 通过。页面验收待 oncetest 登录确认。见 RUN-20261111-llinepool-33776-09。
 
+2026-11-12 审计修复第 2 单（管理后台）代码已提交（`31f286b`、`9e199d7`）：概览新增“补投停摆”（最高级）与“最近 24 小时没有买家”提醒；后台“今天”统一按北京时间切日；短号规则改为新编号完整显示；页头刷新覆盖店铺投递等 TanStack 页面，失败数只请求一次；未识别/没有买家的筛选显示人工处理说明并带出所属代理。集成测试 34/34。**页面检查（§5.2）未做**：本机服务在会话中途全部停止，重启 LP API 被权限拦截；Worker 未启动。见 RUN-20261112-llinepool-claude-01。
+
 ## 10. 执行结果记录（每轮必须追加）
 
 ### 10.1 回写规则
@@ -1707,6 +1709,21 @@ ALTER TABLE upstream_accounts
 - 提交：`7470d95`（后端/契约/F1–F8）、`2e17f21`（PcConnections + i18n）、`docs: record audit fix 1 and deployment checklist`（本记录、CURRENT、deploy；哈希见 `git log -1`）。未 push。
 - 未做：未在 sandbox 执行暂停或重置；未接正式 PC/数据库迁移/支付。
 - 收尾：CURRENT 已覆盖改写；正式环境启动校验已上线，部署前必须看 `deploy/README.md` 的 LP 检查清单。
+
+#### RUN-20261112-llinepool-claude-01
+
+- 日期、执行者、模式：2026-11-11 至 11-12，Claude（用户在会话中直接要求执行任务单），change；任务单 `D:/lp-audit-fix-2-task.md`（审计修复第 2 单：管理后台短号、刷新、漏投提醒、切日时区；审计依据 P2-1、P2-4、P2-14）。开工前确认第 1 单三个提交 `7470d95`、`2e17f21`、`7068275` 已存在。
+- 用户已定（本单）：第一期只上 LP，ONCE 审计项 P2-2/P2-3 不做；漏投（未识别 / 没有买家）**第一期人工处理**，只做“看得见、有提醒、告诉怎么处理”，052 已写结果不改、不建重新判定队列。
+- 后端：`summary()` 新增 `recentNoBuyer`（052 `outcome='NO_BUYER' AND occurred_at>=now()-24h`）与 `stalledRetries`（053 `status='RETRYING' AND next_attempt_at<now()-10min`），契约同步为可选字段；`shopDeliveries()` 经 `shops→agents→users` 只带出代理显示名 `agentName`。新增 `services/core/src/day-boundary.ts`（`SHOP_TIME_ZONE`、`shanghaiDayStart`）。
+- 切日替换清单（原 `date_trunc('day',now())`）：`administration.ts` 订单列表 `view=today`、`summary()` 的 `todayOrders`/`todayRecharges`/`todayRechargePoints`/`todayUnrecognized`、`shopDeliveries()` `view=today`；`recharge.ts` `view=today`；`pc/agent-aftersales.ts`（95070d8 那处）改为引用共享常量。ONCE 目录未动。**未改**：`workspace.ts:247` 的 `date_trunc('month',now())` 与 `:254` 买家首页 30 天序列——属买家工作台、不在本单授权文件内且会改变返回的日期值，留待单独处理。
+- EXPLAIN（sandbox，只读事务，两表当前 0 行；sandbox 会话时区 Asia/Shanghai）：`recentNoBuyer` 走 `shop_message_deliveries_outcome` Bitmap Index Scan（Index Cond `outcome='NO_BUYER'`，`occurred_at` 为 Filter）；`stalledRetries` 走 `shop_delivery_attempts_due` Index Only Scan。本单不加索引；若 NO_BUYER 历史量变大，可考虑 `(outcome, occurred_at)` 索引，留待以后。
+- 前端短号：`shortDisplayId()` 抽为纯函数——不含 `-` 且 ≤16 位原样显示（`LP2611110042`、`U100023`），旧 `LP-xxxxxxxx-…`、充值 `LP-R-<UUID>`、历史交易 `LP-?-…` 与 UUID 保持“前缀 + 8 位 + 悬停全值”。调用处仅 4 个：订单表、充值记录、历史交易、审计对象（审计只对 UUID 调用）；订单详情与全局搜索本来就显示/使用完整值，无需改。
+- 刷新：`ShopDeliveries` 接收 `revision`，变化时 `invalidateQueries` 原地重取；新增 `useAdminQueryActivity(isFetching)`，让 TanStack 查询计入页头“正在刷新…”。失败数改为共享 queryKey `admin-shop-delivery-failed-count`（标签角标与列表共用一次请求）；“投递失败”列表查询只在该标签启用。同类问题另外发现于 `ShopProducts`、`PlatformsPage`、`OfficialShop`：revision 已在 queryKey 里，但从不上报加载状态——刷新按钮不转圈，且 `refreshLock` 只在 pending>0 时释放，所以在这些页点一次刷新后按钮会失效；已加活动上报与 `keepPreviousData`。`PcConnections` 原本已上报（第 1 单文件，未动）。
+- 提醒与人工处理：概览待办最前加两条，只在 >0 时显示——补投停摆（`data-tone=danger`，跳 `receipts?tab=failed&outcome=RETRYING`）、最近 24 小时没有买家（跳 `receipts?outcome=NO_BUYER`）。店铺投递筛选“未识别/没有买家”时显示固定说明；表格新增“所属代理 / 店铺”列（号码、收到时间原已有）。识别规则表单保存按钮上方加“修改只对之后收到的短信生效…”提示。英文翻译已补。
+- 验证：`typecheck:all`、`build:all` 退出 0；`verify:upstream` 117、`verify:catalog-upstream` 13 未变（workspace 版本）；`test:integration` **34/34**（含第 1 单 F1–F8 与新增 G1–G4），一次性库 `linepool_itest_bc19adcb8f7e1593_itest` 已删，复核残留 `_itest` 库 0 个。凭据未打印。
+- 运行现场：本会话中途发现 5433/3010/5178 均未监听、无 node 进程（疑似机器重启）。已用 `npm run db:start` 拉起 5433；5178 前端已在后台启动；**启动 LP API 被 Claude Code 权限分类器拒绝，未绕过**；**Worker 未启动**（本单未授权，且会连接真实 PC）。因此 §5.2 页面检查全部未做。
+- 提交：`31f286b`（后端/契约/G1–G4）、`9e199d7`（前端/i18n）、`docs: record audit fix 2`（本记录、CURRENT）。未 push。
+- 下一步：用户按原方式启动 LP API（3010）和单一 Worker 后，按任务单 §5.2 做页面检查（新标签页、只读、平台规则弹窗点取消、号码打码、深浅色与 390px）。
 
 ## 11. 给后续 agent 的启动提示词
 

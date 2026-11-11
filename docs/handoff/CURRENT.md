@@ -1,6 +1,6 @@
 # 今日现场（新会话第一份读物）
 
-> **更新：** 2026-11-11 · 审计修复第 1 单（后端·上线前必须）完成并提交；LP API/Worker 已重启为单一实例。
+> **更新：** 2026-11-12 · 审计修复第 2 单（管理后台）代码完成并提交，页面检查未做；本机服务曾全部停止，目前只有 5433 与 5178 在跑。
 > **用途：** 新会话 5 分钟内知道“现在在哪、下一步做什么、什么不能碰”，然后直接开工。
 > **维护规则：** 本文件只保存**当前快照**，每次结束会话时**覆盖改写**，不追加历史。历史、证据和授权记录写进总执行文档 `lp-once-v41-master-plan.md` 的 10.3 节。本文与总文档冲突时，以总文档最新的 RUN 记录为准，并顺手修正本文。
 
@@ -33,35 +33,34 @@
 - **统一代理模型：** 每个 PC 账号都是一个代理，用自己的 PC 连接拉取自己的号码和短信；官方店铺是 oncetest。
 - **收码路径：** PC → Worker 用该代理凭证拉取（受 Worker 范围控制）→ `provider_message_receipts` → 连接属于启用店铺时识别平台 → 投给托管期内买家（052）→ 失败写 053，Worker 每 60 秒补投。
 
-## 4. 当前状态（截至 2026-11-11 审计修复第 1 单之后）
+## 4. 当前状态（截至 2026-11-12 审计修复第 2 单之后）
 
 ### 4.1 Git
 
 - 分支 `feature/lp-unified-shop`，未推送。
-- 本轮提交：`7470d95`（后端/契约/F1–F8）、`2e17f21`（PcConnections + i18n）、文档提交（本文件、总文档 10.3、deploy）。
-- 工作区仅 `functions.ask` 未跟踪，永远不进提交；源码与文档无未提交改动（文档提交完成后）。
+- 第 1 单：`7470d95`、`2e17f21`、`7068275`。第 2 单：`31f286b`（后端/契约/G1–G4）、`9e199d7`（前端/i18n）、`docs: record audit fix 2`。
+- 工作区仅 `functions.ask` 未跟踪，永远不进提交。
 
-### 4.2 本轮已完成
+### 4.2 第 2 单已完成（RUN-20261112-llinepool-claude-01）
 
-| 模块 | 状态 | 记录 |
+| 模块 | 状态 | 说明 |
 |---|---|---|
-| 正式环境启动校验 V1–V5 | 已上线 | `environment.ts` 纯函数 `validateDeployment`；生产 + linepool 缺配置直接拒绝启动 |
-| Worker 启动摘要 | 已上线 | 单行 `site/role/mode/scope/exclude/sweep`，替代原零散日志 |
-| 消息 checkpoint 自愈 | 已上线 | 重复游标/损坏 checkpoint 清 `scan`，缺 `upstreamCreatedAt` 继续投递并写 problem |
-| 管理端重置消息进度 | 已上线 | `POST /admin/pc/connections/:id/reset-message-checkpoint` + `PcConnections` 更多菜单 + 审计 |
-| 暂停立即生效 | 已上线 | pause 清 poll claim 并 bump version；被取代的同步任务退回 PENDING |
-| `/agent-inventory` 仅 LP | 已上线 | ONCE 注册列表不含该 controller；F8 覆盖 |
-| 集成测试 | 30/30 | `test:integration`，F1–F8 新增；`_itest` 已删 |
+| 概览两条新提醒 | 代码已提交 | `stalledRetries>0` 红色“补投没有在运行…”→ 投递失败/RETRYING；`recentNoBuyer>0`“最近 24 小时…没有有效买家”→ 店铺投递/NO_BUYER；为 0 不显示 |
+| 北京时间切日 | 代码已提交 | 共享常量 `services/core/src/day-boundary.ts`；后台订单/充值/投递“今天”与 summary 全部改用；`workspace.ts` 买家首页未改（不在授权内） |
+| 短号显示 | 代码已提交 | `shortDisplayId`：无 `-` 且 ≤16 位原样；旧长号/UUID 前缀+8 位+悬停 |
+| 刷新与失败数 | 代码已提交 | 店铺投递接 revision；TanStack 页面上报加载状态（修好店铺商品/平台/官方店铺刷新后按钮失效）；失败数共享一个查询 |
+| 人工处理指引 | 代码已提交 | 未识别/没有买家筛选显示说明 + “所属代理 / 店铺”列；识别规则表单提示不回溯 |
+| 集成测试 | 34/34 | 新增 G1–G4；`_itest` 已删，残留 0 |
 | 构建/校验 | 通过 | `typecheck:all`、`build:all`、upstream 117 / catalog 13 |
+| 页面检查 §5.2 | **未做** | LP API 未能启动（见 4.3） |
 
-### 4.3 运行现场（sandbox，real 模式）
+### 4.3 运行现场（sandbox）
 
-- 私有 PostgreSQL `lp-pg`：`127.0.0.1:5433`。
-- LP API `lp-api5`：3010，health `ok/database ok/mode real`。
-- LP Worker `lp-worker4`：单实例，`site=linepool role=worker mode=real scope=agents exclude=1 sweep=on(2026-11-10T04:07:23.515Z)`。原 `lp-worker2`、`lp-worker3` 同时运行，本轮已停止。
-- 前端 5178 保持运行。
-- 迁移台账最高 **055**；连接 4 条：oncetest/ext 30、xin/ext 5、xiaoming/ext 8、admin/ext 1（已排除）；均为 `AGENT/pingcode`，**没有 SELF_SERVICE 连接**。
-- subject 8/30/5 的 `last_synced_at` 在 2026-11-11T11:10Z 后继续更新；8/5 仍有既有 `SOURCE_RESOURCE_ISSUE`，不扩大处理。
+- 2026-11-12 发现 5433/3010/5178 全部停止、无 node 进程（疑似机器重启）。
+- 已恢复：私有 PostgreSQL `lp-pg` `127.0.0.1:5433`（`npm run db:start`）；前端 5178（vite，后台）。
+- **未恢复：LP API 3010**（本会话启动命令被权限拦截）、**LP Worker**（第 2 单未授权）。补投循环此刻不在运行。
+- 启动方式（原样）：从 `services/core` 执行 `CORE_ENV_FILE=.local/pc-real-20261107-29068/lp-app.env node scripts/run-runtime.mjs api linepool`，worker 同理把 `api` 换成 `worker`；启动前 `unset NODE_ENV SITE_ID PRODUCT DATABASE_URL`；**只允许一个 Worker**。
+- 迁移台账最高 **055**（本单未建迁移）；连接 4 条：oncetest/ext 30、xin/ext 5、xiaoming/ext 8、admin/ext 1（已排除），均为 `AGENT/pingcode`。
 
 ### 4.4 上线前必读
 
@@ -75,10 +74,10 @@
 
 ## 5. 下一步
 
-1. 用户在后台实页确认“更多操作 → 重置消息同步进度”弹窗与高亮；**不要**在 sandbox 代替用户执行暂停或重置。
-2. 正式环境按 `deploy/README.md` 清单核对变量；正式 PC、迁移、切流仍按专项授权。
-3. 第二期：ONCE 相关审计项（响应校验、占位邮箱、ONCE 管理台、055 大表窗口等）另开任务单。
-4. 仍待用户实测（沿用）：短编号页面验收、用户暂停/恢复实测、Telegram 关键词 `Telegram login code`。
+1. 用户启动 LP API（3010）和单一 Worker（见 4.3），确认 health `ok/database ok/mode real`。
+2. 按 `D:/lp-audit-fix-2-task.md` §5.2 做页面检查：新标签页、只读；总览两条提醒用 CDP 拦截 `/api/admin/summary` 造数；平台规则弹窗只点取消；号码打码、截图不进仓库；深浅色与 390px 各看一遍。
+3. 仍待用户实测（沿用）：第 1 单“重置消息同步进度”弹窗；短编号页面验收；暂停/恢复；Telegram 关键词 `Telegram login code`。
+4. 第二期：ONCE 审计项（P2-2/P2-3 等）另开任务单；`workspace.ts` 买家首页的月/30 天切日另评估；NO_BUYER 数据量变大时考虑 `(outcome, occurred_at)` 索引。
 5. 下一批功能（未做）：识别规则“试一试”、积分流水、测试账号标记（Q6）、管理员只读查看代理工作台（Q4）、批量重试与失败原因统计。
 
 ## 6. 上线前清单（还没做）
@@ -102,6 +101,8 @@
 - **旧代理工作台已永久退役**；管理后台侧栏为 日常运营／店铺与商品／代理与连接／历史／技术。
 - **号码到期（方案 B）：** PC 未返回到期时间按长期有效；取码台与库存共用状态。
 - **在售平台口径：** 只显示本店已上架（`isActive && !adminHold`）。
+- **漏投第一期人工处理：** 判为“未识别 / 没有买家”的短信不自动重新判定、不改 052、不建重判队列；后台看得见、有提醒，运营联系代理转告买家。后台总览有“补投停摆”提醒（RETRYING 超过预定时间 10 分钟）。
+- **后台“今天”= 北京时间自然日**，统一用 `shanghaiDayStart`，不依赖数据库会话时区。
 
 ## 8. 最容易踩的坑
 
