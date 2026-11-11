@@ -162,9 +162,10 @@ export default function ConsoleShell({ user, session, connection, address, onLog
         </Popover>
         <button type="button" className="lp-console-icon-btn" aria-label={p.t('刷新数据')} aria-busy={fetching} onClick={() => void refreshAll()}><RefreshCw size={16} aria-hidden="true" /></button>
         <button type="button" className="lp-console-icon-btn" aria-label={p.t('切换深浅色')} onClick={p.toggleTheme}>{p.theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}</button>
-        <AdminAccountMenu user={user} logout={onLogout} busy={loggingOut} roleLabel="PinClode 代理">
+        <AdminAccountMenu user={user} logout={onLogout} busy={loggingOut} roleLabel="PinClode 代理"
+          detail={p.t('PinClode 代理 #{value1}', { value1: connection.externalAccountId })}>
           <DropdownMenuItem asChild><a href="/agent/settings"><Settings size={16} />{p.t('代理设置')}</a></DropdownMenuItem>
-          <DropdownMenuItem asChild><a href="/login?switchAccount=local&redirect=%2Fapp"><ShoppingBag size={16} />{p.t('切换本站账号进入工作台')}</a></DropdownMenuItem>
+          <DropdownMenuItem asChild><a href="/" target="_blank" rel="noopener noreferrer"><ShoppingBag size={16} />{p.t('在前台查看店铺')}</a></DropdownMenuItem>
         </AdminAccountMenu>
       </header>
       {stale && <div className="lp-console-banner" data-tone="warn" role="alert" style={{ margin: '12px clamp(18px, 3vw, 40px) 0' }}><AlertTriangle size={17} aria-hidden="true" /><span>{stale}</span><button type="button" className="lp-console-btn" data-size="sm" onClick={() => void refreshAll()}>{p.t('重试')}</button></div>}

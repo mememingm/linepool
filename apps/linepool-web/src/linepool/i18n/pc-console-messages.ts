@@ -1,5 +1,6 @@
 /** English text for the redesigned agent console. Kept separate to avoid duplicate-key churn in the legacy map. */
 export const pcConsoleMessages: Readonly<Record<string, string>> = {
+  'PinClode 代理': 'PinClode agent', 'PinClode 代理 #{value1}': 'PinClode agent #{value1}', '在前台查看店铺': 'View the storefront',
   '经营': 'Business', '资源': 'Resources', '工具': 'Tools', '总览': 'Overview', '订单与售后': 'Orders & after-sales',
   '投递记录': 'Deliveries', '号码库存': 'Number inventory', '短信取码': 'SMS codes',
   '官方店铺': 'Official shop', '尚未开店': 'No shop yet', '上午好': 'Good morning', '下午好': 'Good afternoon', '晚上好': 'Good evening',

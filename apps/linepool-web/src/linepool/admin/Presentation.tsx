@@ -50,13 +50,13 @@ export function AdminSidebar({ page }: { page: AdminPage }) {
     })}</nav>
   </Sidebar>;
 }
-export function AdminAccountMenu({ user, logout, busy, roleLabel = '平台管理员', children }: { user: User; logout: () => void; busy: boolean; roleLabel?: string; children?: ReactNode }) {
+export function AdminAccountMenu({ user, logout, busy, roleLabel = '平台管理员', detail, children }: { user: User; logout: () => void; busy: boolean; roleLabel?: string; detail?: string; children?: ReactNode }) {
   const p = useDisplayPreferences();
   return <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" className="lp-admin-account-trigger" aria-label={p.t("{value1}账户菜单", { value1: p.t(roleLabel) })}>
     <UserAvatar name={user.displayName} /><span className="lp-admin-account-summary"><strong>{user.displayName}</strong><small>{p.t(roleLabel)}</small></span><ChevronDown size={14} />
   </Button></DropdownMenuTrigger>
     <DropdownMenuContent align="end" sideOffset={10} collisionPadding={12} className="lp-admin-dropdown lp-admin-theme" data-theme={p.theme}>
-      <DropdownMenuLabel className="lp-admin-account-label"><strong>{user.displayName}</strong><span>{user.email}</span></DropdownMenuLabel>
+      <DropdownMenuLabel className="lp-admin-account-label"><strong>{user.displayName}</strong><span>{detail ?? (user.authKind === 'PINCLODE' ? p.t('PinClode 代理') : user.email)}</span></DropdownMenuLabel>
       <DropdownMenuSeparator />
       {children && <>{children}<DropdownMenuSeparator /></>}
       <DropdownMenuLabel className="lp-admin-menu-label"><Languages size={15} />{p.t("语言 / Language")}</DropdownMenuLabel>
