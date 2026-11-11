@@ -44,11 +44,11 @@
 ### 4.1 Git
 
 - 分支 `feature/lp-unified-shop`，已推送到 `origin`。
-- 最新提交：`b54c4ff feat(lp): agent aftersales read-only endpoints`、`656d5c9 feat(lp-web): new agent console, retire legacy pages`，文档随本提交入库。
+- 最新提交：`b54c4ff feat(lp): agent aftersales read-only endpoints`、`656d5c9 feat(lp-web): new agent console, retire legacy pages`、`1fc6041 feat(lp): surface delivery outcome and receiving exceptions`，文档随本提交入库。
 - 回退点：tag `pre-maintenance-m1-20261110`（指向 `13fa80d`）。
 - 备份目录：`D:/llinepool-backup/pre-m1-20261110`。里面含凭据，不得打印、上传或加入 Git。
 - 工作区只剩未跟踪的 `functions.ask`（永不提交）；没有其他未提交改动。
-- 本轮校验（2026-11-11）：`typecheck:all`、`build:all` 通过；`verify:upstream` 117 未变、`verify:catalog-upstream` 13 未变；`test:integration` 7/7 通过（新增 `UNRECOGNIZED` 用例），使用一次性 `_itest` 库并已删除。
+- 本轮校验（2026-11-11）：`typecheck:all`、`build:all` 通过；`verify:upstream` 117 未变、`verify:catalog-upstream` 13 未变；`test:integration` 9/9 通过（新增 `UNRECOGNIZED`、`RECEIVING_EXCEPTION`、短信 outcome 三条），使用一次性 `_itest` 库并已删除。
 - 历史说明：RUN-48480-04 曾删除 `AgentSidebar`/`AgentTopbar`/`pc/OverviewPage`，cc-12 第五轮用 `git restore` 恢复它们以修补排版，所以"文件仍在磁盘"是两轮操作叠加，不是记录写错。本轮已随工作台切换把它们连同 `PricingPage` 等 7 个 `pc/*` 页面一并删除。
 
 ### 4.2 已完成
@@ -62,6 +62,7 @@
 | 代理售后只读接口（4 个） | 已提交（`b54c4ff`）；集成测试 7/7 | RUN-48480-03、RUN-33776-02 |
 | 新代理工作台 `/agent` | 已提交（`656d5c9`）；8 页全部走 console，旧 7 页已删；**用户尚未在浏览器确认** | RUN-48480-04、cc-12、RUN-33776-02 |
 | 投递「未识别」筛选含 `AMBIGUOUS` | 已提交（`UNRECOGNIZED` 过滤 + 集成用例） | RUN-33776-02 |
+| B5 订单「收码异常」筛选、B6 短信带投递结果 | 已提交（`1fc6041`）；两条集成用例 | RUN-33776-03 |
 
 ### 4.3 运行现场（sandbox，real 模式）
 
@@ -81,10 +82,9 @@
 2. **提交已完成**：`b54c4ff`（售后后端）、`656d5c9`（工作台前端 + 删除旧页 + 登录入口）、文档三笔在本轮收尾；同分支，未另开分支。校验见 4.1。
 3. **旧文件已删除**：`pc/` 下 7 个页面（Overview/Inventory/ShopProducts/Messages/Pricing/Settings/Connection）、`AgentSidebar.tsx`、`AgentTopbar.tsx`、`agent-center.css`，以及 `legacy-shared.tsx` 里失去引用的 `AgentChartPanel`/`Filter`/metric 辅助。保留仍在使用的 `pc/shared.tsx`、`pc-components.tsx`、`pc.css`、`legacy-shared.tsx`（`money`、`exportCsv`）。
 4. **工作台后续（按优先级）**：
-   - 已完成：投递「未识别」筛选合并为 `UNRECOGNIZED`（契约 + SQL + 前端 + 集成用例）；
-   - 下一步先做 B5（订单列表"收码异常"筛选）与 B6（`pc-messages` 附带 outcome），代理排查时天天用；
-   - B3（较昨日）、B4（商品近 30 天销量）、B7（3 天内结束计数）属展示性，等实页验收后再定；
-   - B1（`overview.ordersByDay`）同批处理，前端随后去掉"仅最近 100 单"的本地聚合；
+   - 已完成：投递「未识别」合并为 `UNRECOGNIZED`；B5 订单「收码异常」筛选；B6 短信带投递结果；
+   - 剩 B1（`overview.ordersByDay`，前端随后去掉"仅最近 100 单"的本地聚合）；
+   - B2/B3/B4/B7 属展示性，等实页验收后再定；
    - 轮询定案：总览/订单 30s、投递记录 60s，不再单独立项。
 5. **待核实（已排查，无产物）**：RUN-48480-04 自述"无头 Chromium + oncetest 会话"验收过 `/agent`。2026-11-11 排查：`output/playwright/` 最新产物是 10-27，`.playwright-cli/` 最新是 10-28，全仓没有任何脚本引用 `/agent/sales`、`/agent/deliveries` 或 `ConsoleShell`；报告自述截图已删。结论：无脚本、无日志、无 profile，**该次检查不可复现**，会话与凭据来源只能由用户说明。新工作台的实际验收仍以用户本轮浏览器为准。
 

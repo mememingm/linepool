@@ -420,7 +420,7 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 本次恢复沿用RUN-02收窄后的方案，没有额外全库备份；用户在查看启动原数据库、对两功能库应用045及重启四个后端的具体范围后明确回复“启动”，该具体范围已执行。此前未授权/未执行状态保留在RUN-01/02，不能再按旧停止点重复操作。
 
-2026-11-11 运行现场（RUN-20261111-llinepool-33776-01、-02）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投已恢复，起点固定为 052 应用时间 `2026-11-10T04:07:23.515Z` 并写入持久配置。售后接口与新工作台已提交（`b54c4ff`、`656d5c9`），旧 7 个 `pc/*` 页面与三个旧外壳文件已删除，投递「未识别」筛选合并为 `UNRECOGNIZED`。typecheck/build 通过，集成测试 7/7。下一步是用户实页验收，之后做 B1、B5、B6；待办见 `output/lp-待做-20261111.txt`。
+2026-11-11 运行现场（RUN-33776-01/-02/-03）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投已恢复，起点固定为 052 应用时间 `2026-11-10T04:07:23.515Z` 并写入持久配置。已提交 `b54c4ff`（售后接口）、`656d5c9`（新工作台 + 删旧页）、`1fc6041`（短信投递结果 + 收码异常筛选）。投递「未识别」= `UNRECOGNIZED`。typecheck/build 通过，集成测试 9/9。下一步是用户实页验收，之后做 B1；B2/B3/B4/B7 视验收结果。待办见 `output/lp-待做-20261111.txt`。
 
 此表是发布时快照；若实际工作区已有更新，先按证据补录，不因表中“未开始”重复实施。
 
@@ -1466,6 +1466,18 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 - 口径定案：轮询总览/订单 30s、投递 60s，不再单独立项；B5（列表「收码异常」）与 B6（`pc-messages` 带 outcome）优先，B1 与 B3/B4/B7 待实页验收后再定。
 - 边界：无新迁移、未改数据库结构、未写 sandbox 业务数据；未推送远端；未打印密码或连接串；ONCE 未启动。
 - 剩余：用户实页验收；验收后做 B1、B5、B6（B3/B4/B7 视验收结果）；上线前 7 项仍需单独立项。
+
+#### RUN-20261111-llinepool-33776-03
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；按用户修订后的顺序，在实页验收前先做 B5、B6（这两项与视觉无关）。
+- B6（短信带投递结果）：`pcMessageSchema` 增加 `deliveryOutcome`（052 outcome 或 053 的 `RETRYING/FAILED`，无店铺处理为 null）；`PcConnections.messages()` 用两个标量子查询取 052/053 事实，避免 JOIN 放大分页计数；`Messages.tsx` 显示结果 Pill；`deliveryOutcomeMeta` 提到 `diagnosis.ts` 供投递页与短信页共用，删掉投递页重复表。
+- B5（订单「收码异常」筛选）：`agentSaleRiskSchema` 增加过滤专用值 `RECEIVING_EXCEPTION`；`salesWhere` 用 `EXISTS` 匹配该号码在服务窗口内（`a.assigned_at` → `COALESCE(a.released_at,a.expires_at,now())`）出现 `UNMATCHED`/`AMBIGUOUS` 或 `FAILED` 尝试的分配；`serviceRisks` 收窄为两种资源风险，避免过滤值混进诊断码；`Sales.tsx` 增加「收码异常」chip（无计数，因 overview 告警不含该口径）。
+- 契约/类型：`PcMessage.deliveryOutcome` 必填可空；`AgentSaleRisk` 扩为三值后，用 `Exclude<AgentSaleRisk,'RECEIVING_EXCEPTION'>` 约束由行数据推导的风险列表。
+- 测试（`scripts/itest/cases.ts`）：新增「Agent deliveries filters UNRECOGNIZED…」（上一轮）、「Agent sales filters RECEIVING_EXCEPTION by number and service window」、「Connection messages expose the shop delivery outcome」。后者需按 `itest-linepool/itest-local` 临时设置 `SITE_ID/PC_MODE/PC_APPLICATION_ID/PC_ISSUER` 再构造 `Environment`，结束后恢复，不污染其他用例。
+- 校验：`typecheck:all`、`build:all` 通过；`test:integration` 9/9 通过；一次性 `_itest` 库结束删除；upstream 117 / catalog 13 未变；5178 上 `Sales.tsx`、`Messages.tsx` 模块编译返回 200。
+- 提交：`1fc6041 feat(lp): surface delivery outcome and receiving exceptions`（同分支）；文档随下一次提交。工作区仅剩未跟踪 `functions.ask`。
+- 边界：未加迁移、未改数据库结构；`RECEIVING_EXCEPTION` 不写入任何持久字段；未写 sandbox 业务数据；未推送。
+- 剩余：用户实页验收；之后 B1（`ordersByDay`）；B2/B3/B4/B7 视验收结果再定；上线前 7 项仍需单独立项。
 
 ## 11. 给后续 agent 的启动提示词
 
