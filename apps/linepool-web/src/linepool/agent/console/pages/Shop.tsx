@@ -10,11 +10,12 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../../
 import { useDisplayPreferences } from '../../../preferences/useDisplayPreferences';
 import { pcError } from '../../pc-components';
 import { Card, CountUp, Empty, Page, PageHead, Pill, PlatformLogo, SkeletonRows } from '../primitives';
+import { PlatformPicker } from '../Picker';
 
 type Draft = { region: ShopProductInput['region']; platformId: string; durationDays: 7 | 30; name: string; unitPoints: string; isActive: boolean };
 const LOW = 3;
 
-function ProductCard({ product, preview, busy, onToggle, onEdit }: { product: Pick<ShopProduct, 'name' | 'region' | 'platformId' | 'platformName' | 'durationDays' | 'unitPoints' | 'isActive' | 'adminHold' | 'adminHoldReason' | 'availableCount'>; preview?: boolean; busy?: boolean; onToggle?: () => void; onEdit?: () => void }) {
+function ProductCard({ product, preview, busy, onToggle, onEdit }: { product: Pick<ShopProduct, 'name' | 'region' | 'platformId' | 'platformName' | 'durationDays' | 'unitPoints' | 'isActive' | 'adminHold' | 'adminHoldReason' | 'availableCount'> & { sales30d?: number }; preview?: boolean; busy?: boolean; onToggle?: () => void; onEdit?: () => void }) {
   const p = useDisplayPreferences();
   const stockTone = product.availableCount === 0 ? 'bad' : product.availableCount <= LOW ? 'warn' : undefined;
   return <article className="lp-console-product" data-held={product.adminHold || undefined} data-off={!product.isActive && !product.adminHold ? true : undefined}>
@@ -22,6 +23,7 @@ function ProductCard({ product, preview, busy, onToggle, onEdit }: { product: Pi
       {!preview && (product.adminHold ? <Pill tone="bad">{p.t('平台已下架')}</Pill> : product.isActive ? <Pill tone="ok">{p.t('在售')}</Pill> : <Pill>{p.t('未上架')}</Pill>)}</div>
     <div className="lp-console-price"><b>{p.n(product.unitPoints)}</b><span>{p.t('积分 / 个')}</span></div>
     <div className="lp-console-stock" data-tone={stockTone}><span>{p.t('可售号码')} <b>{p.n(product.availableCount)}</b>{product.availableCount === 0 ? ` · ${p.t('没有可分配的号码')}` : product.availableCount <= LOW ? ` · ${p.t('库存偏低')}` : ''}</span></div>
+    {!preview && product.sales30d !== undefined && <div className="lp-console-stock"><span>{p.t('近 30 天售出')} <b>{p.n(product.sales30d)}</b></span></div>}
     {product.adminHold && <div className="lp-console-hold"><AlertTriangle size={14} aria-hidden="true" /><span>{p.t('下架原因：')}{product.adminHoldReason ?? p.t('平台未填写原因')}</span></div>}
     {preview ? <span className="lp-console-btn" data-variant="primary" aria-hidden="true">{p.t('立即购买')}</span> : <div className="lp-console-product-foot">
       <button type="button" className="lp-console-switch" role="switch" aria-checked={product.isActive} disabled={product.adminHold || busy} title={product.adminHold ? p.t('被平台下架时不能上架') : undefined} onClick={onToggle}><i aria-hidden="true" />{p.t(product.isActive ? '已上架' : '未上架')}</button>
@@ -58,7 +60,7 @@ function Editor({ shop, product, onClose, onSaved }: { shop: AgentShop; product:
         <fieldset disabled={busy} style={{ display: 'grid', gap: 16, margin: 0, padding: 0, border: 0, minWidth: 0 }}>
           <div className="lp-console-row2">
             <label>{p.t('国家')}<select className="lp-console-field" value={draft.region} disabled={locked} onChange={event => set({ region: event.target.value as Draft['region'] })}>{shop.regions.map(id => <option key={id} value={id}>{regionName(id)}</option>)}</select></label>
-            <label>{p.t('平台')}<select className="lp-console-field" value={draft.platformId} disabled={locked} onChange={event => set({ platformId: event.target.value })}>{shop.platforms.map(platform => <option key={platform.id} value={platform.id}>{platform.name}</option>)}</select></label>
+            <div className="lp-console-label">{p.t('平台')}<PlatformPicker label="平台" variant="field" platforms={shop.platforms} value={draft.platformId} disabled={locked || busy} onChange={id => set({ platformId: id })} /></div>
           </div>
           <div className="lp-console-label">{p.t('服务时长')}<div className="lp-console-seg" data-full role="group" aria-label={p.t('服务时长')}>{([7, 30] as const).map(days => <button key={days} type="button" aria-pressed={draft.durationDays === days} disabled={locked} onClick={() => set({ durationDays: days })}>{days} {p.t('天')}</button>)}</div></div>
           {locked && <span className="lp-console-hint" style={{ marginTop: -8 }}>{p.t('国家、平台和时长不能修改；需要其他组合请新增商品。')}</span>}

@@ -27,6 +27,14 @@ function ExpiryTag({ number, now }: { number: PcNumber; now: number }) {
   return <span className="lp-console-mono lp-console-faint">{p.t('剩 {count} 天', { count: days })}</span>;
 }
 
+/** Platforms the number is listed for sale on (number_platforms); not sold or in-service platforms. Ids are admin-defined. */
+function Platforms({ platforms }: { platforms: PcNumber['platforms'] }) {
+  if (!platforms.length) return <span className="lp-console-faint">—</span>;
+  if (platforms.length === 1) return <span className="lp-console-dotlabel">{platforms[0]!.name}</span>;
+  const names = platforms.map(platform => platform.name).join('、');
+  return <span className="lp-console-plats" title={names} aria-label={names}>{platforms.slice(0, 4).map(platform => <PlatformLogo key={platform.id} id={platform.id} name={platform.name} />)}{platforms.length > 4 && <span className="lp-console-faint">+{platforms.length - 4}</span>}</span>;
+}
+
 function NumberDetail({ user, number, connection, onOpenSale }: { user: User; number: PcNumber; connection: PcConnection; onOpenSale: (id: string) => void }) {
   const p = useDisplayPreferences();
   const ago = useAgo();
@@ -46,6 +54,7 @@ function NumberDetail({ user, number, connection, onOpenSale }: { user: User; nu
     <div className="lp-console-card-body">
       <dl className="lp-console-facts">
         <div><dt>{p.t('资源到期')}</dt><dd className="lp-console-mono" style={{ fontWeight: 500 }}>{number.resourceExpiresAt ? formatDateTime(number.resourceExpiresAt) : p.t('待确认')}</dd></div>
+        <div><dt>{p.t('在售平台')}</dt><dd>{number.platforms.map(platform => platform.name).join('、') || '—'}</dd></div>
         <div><dt>{p.t('能力')}</dt><dd>{number.capabilities.filter(item => item === 'SMS_CODE').map(item => p.t(pcCapabilityLabels[item])).join(' / ') || p.t('当前站点无可用能力')}</dd></div>
       </dl>
       <div className="lp-console-actions" style={{ marginTop: 14 }}>
@@ -106,9 +115,10 @@ export default function Inventory({ user, session, connection, params, onOpenSal
           <label className="lp-console-search-field"><Search size={15} aria-hidden="true" /><input value={search} maxLength={64} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={p.t('搜索号码')} aria-label={p.t('搜索号码')} /></label>
         </div>
         {visible.length ? <div className="lp-console-table-wrap"><table className="lp-console-table">
-          <thead><tr><th>{p.t('号码')}</th><th>{p.t('状态')}</th><th>{p.t('资源到期')}</th><th className="lp-console-hide-m">{p.t('能力')}</th></tr></thead>
+          <thead><tr><th>{p.t('号码')}</th><th className="lp-console-hide-m">{p.t('在售平台')}</th><th>{p.t('状态')}</th><th>{p.t('资源到期')}</th><th className="lp-console-hide-m">{p.t('能力')}</th></tr></thead>
           <tbody>{visible.map(number => { const state = numberState(number, now); return <tr key={number.id} data-clickable tabIndex={0} aria-selected={selected === number.id} onClick={() => setSelected(number.id)} onKeyDown={event => { if (event.key === 'Enter') setSelected(number.id); }}>
             <td><span className="lp-console-cell-main lp-console-mono">{number.phoneNumber}</span><span className="lp-console-cell-sub">{regionName(number.regionId)}</span></td>
+            <td className="lp-console-hide-m"><Platforms platforms={number.platforms} /></td>
             <td><DotLabel tone={stateTones[state]}>{p.t(numberStateLabels[state])}</DotLabel></td>
             <td><ExpiryTag number={number} now={now} /></td>
             <td className="lp-console-hide-m lp-console-faint">{capability(number)}</td>

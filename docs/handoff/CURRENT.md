@@ -1,6 +1,6 @@
 # 今日现场（新会话第一份读物）
 
-> **更新：** 2026-11-11 · 执行会话 llinepool-33776
+> **更新：** 2026-11-11 · 前端会话（打磨第 1 轮：号码选择器 / 焦点样式 / 搜索面板）
 > **用途：** 新会话 5 分钟内知道“现在在哪、下一步做什么、什么不能碰”，然后直接开工。
 > **维护规则：** 本文件只保存**当前快照**，每次结束会话时**覆盖改写**，不追加历史。历史、证据和授权记录写进总执行文档 `lp-once-v41-master-plan.md` 的 10.3 节。本文与总文档冲突时，以总文档最新的 RUN 记录为准，并顺手修正本文。
 
@@ -41,7 +41,9 @@
 - 本轮提交：`724ebf7 feat(lp): auto-onboard agent PC connections with admin pause`、`e16aac8 feat(lp): show polling pause in admin and agent console`，文档随本提交。
 - 之前提交：`b54c4ff`（售后接口）、`656d5c9`（新工作台 + 删旧页）、`1fc6041`（短信结果 + 收码异常）、`bf63f03`（每日订单数）、`99c015b` + `4deb382` + `95070d8`（B2/B4/B7 后端字段、时区、商品销量）、`0e87055`（注释）。
 - 回退点：tag `pre-maintenance-m1-20261110`（`13fa80d`）。备份 `D:/llinepool-backup/pre-m1-20261110`（含凭据，不得打印/上传/入库）。
-- 工作区还有**前端会话未提交**的 B2/B3/B4 页面改动：`agent/console/console.css`、`pages/Overview.tsx`、`pages/Inventory.tsx`、`pages/Shop.tsx`。不要回滚，等前端会话或用户提交。
+- 工作区有**前端会话未提交**的改动，不要回滚，等用户授权提交（`3599a50` 之后）：
+  - B2/B3/B4/B7（RUN-claude-01）：`pages/Overview.tsx`、`pages/Inventory.tsx`、`pages/Shop.tsx`、`console.css`；其中 i18n 部分已被 `e16aac8` 一并提交。
+  - 打磨第 1 轮（RUN-claude-02）：新增 `agent/console/Picker.tsx`、`agent/console/NumberPicker.tsx`；改 `ConsoleShell.tsx`、`pages/Messages.tsx`、`pages/Sales.tsx`、`pages/Shop.tsx`、`console.css`、`i18n/pc-console-messages.ts`。
 - `functions.ask` 永远不进提交。
 
 ### 4.2 已完成（本轮）
@@ -56,6 +58,8 @@
 | 管理页暂停/恢复 + 原因弹窗；代理页暂停提示；`POLLING_PAUSED` 告警 | 已提交 | RUN-33776-07 |
 | 集成测试 W1–W6 | 17/17 通过 | RUN-33776-07 |
 | 校验 | typecheck/build 过；upstream 117 / catalog 13 未变 | RUN-33776-07 |
+| B2/B3/B4/B7 前端 | 完成，**未提交** | RUN-claude-01 |
+| 打磨第 1 轮：可搜索号码选择器（桌面 Popover / 手机底部 Sheet，最多 50 行）、平台选择器、焦点样式统一、Ctrl K 面板 | 完成，**未提交**；1000 号码/60 平台假数据验收通过；报告 `output/reports/lp-console-polish-1-20261111.md` | RUN-claude-02 |
 
 ### 4.3 运行现场（sandbox，real 模式）
 
@@ -72,8 +76,10 @@
 
 1. **用户暂停/恢复实测**：后台暂停 xin → `last_synced_at` 停止前进、令牌仍刷新、代理端显示“平台已暂停同步”→ 恢复后 1 分钟内重新同步。
 2. **Telegram 关键词**：用户在管理后台把 `Telegram login code` 加进 Telegram 规则（发送方 85474、长度 5 不变）；之后只读核对规则行与审计，并用回放脚本验证 `Telegram login code: 12345` 识别为 Telegram。
-3. **前端会话**：完成 B2/B3/B4 页面改动并提交（后端字段已就绪，施工单 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`）。
-4. 总文档 10.3 追加后续 RUN；会话结束前覆盖改写本文件。
+3. **前端改动待确认与提交**：B2/B3/B4/B7 与打磨第 1 轮均已完成未提交。用户刷新 `/agent/messages`（号码选择器）、`/agent/sales`（平台选择器）、`/agent/products` 新增商品弹窗、Ctrl K 面板确认后授权提交。
+   - 已知遗留（不在打磨第 1 轮范围）：短信列表某条带“已投递”标签时，“标为已读”按钮会掉到下一行（`.lp-console-msg` 列数不够），已并入打磨第 2 轮 C 批 D25。
+4. **打磨第 2 轮任务单已写好**：`D:/lp-console-polish-2-task.md`，依据仅为 `output/reports/lp-console-dogfood-20261111-b.md`；按 A/B/C 三次交付，执行前等用户指定会话。
+5. 总文档 10.3 追加后续 RUN；会话结束前覆盖改写本文件。
 
 ## 6. 上线前清单（还没做）
 
@@ -94,6 +100,8 @@
 - **收码规则：** 识别不到平台不投递记 UNMATCHED；代理看自己连接全部短信，买家互相隔离；第一期只做托管接码；规则由管理员配置；提取不到验证码也照样投递。
 - **售后 D1–D6：** 买家只显示 8 位加盐哈希；不显示销售额合计；库存 ≤3 告警；只读、不做手动补投；已停用店铺仍可见。
 - **旧代理工作台已永久退役**，不要恢复。
+- **号码到期（方案 B）：** PC 没返回到期时间的号码按长期有效处理，统一显示「长期（PC 未设到期）」；不再单列「期限待确认」，不当风险。取码台与号码库存共用同一套状态与计数。
+- **「在售平台」口径：** 只显示本店已上架（`isActive && !adminHold`）的平台；PC 可卖但本店未上架的平台只在悬停提示里灰着列出。
 
 ## 8. 最容易踩的坑
 

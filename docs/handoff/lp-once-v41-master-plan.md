@@ -394,7 +394,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 
 本机 Magpie 已新增 `DeepSeek` 组（`group/deepseek`），标签为 `deepseek`，会话内保持所选成员；初始为 Pro → Flash，2026-11-10 晚些改为仅 Flash（见下条）。现有 GPT 组保留；本轮不改变 R0–R5 阶段状态，见 RUN-20261110-llinepool-24056-01。
 
-2026-11-10 Magpie 的 DeepSeek 现状：`group/deepseek` 仅含官方 `deepseek/deepseek-flash`，`deepseek/deepseek-v4-pro` 已从可选模型隐藏（`magpie provider models deepseek +deepseek-v4-pro` 可恢复）。官方主密钥余额 ¥11.48。2026-11-11 按用户要求重新导入 soulecho 供应商 `deepseek-flash-soul`（`https://ai.soulecho.cc/v1`，仅 `deepseek-v4.1-flash`，未进组）：正常时首字约 2 秒、总耗时 1.9–4.7 秒，比官方慢 3–6 倍，随后该中转持续返回 400 `invalid_request`（2026-11-11 补测 10/10 400，`/v1/messages` 503、`/v1/responses` 500，而 `/v1/models` 仍 200）；余额接口 `/v1/user/balance` 200 显示可用 $289.32、账户活跃、已用 $0.0058，故障在该站上游通道而非密钥；当日稍后已恢复：直连 5/5、网关 3/3 成功，直连 2.7–3.7 秒（均值 3.0 秒）、网关首字 1.6–4.3 秒，约为官方 3–5 倍慢。详见 RUN-20261111-llinepool-7888-01/02/03/04。见 RUN-20261110-llinepool-40352-02/03、45496-01/02/03。
+2026-11-11 用户要求把 soulecho 重新接回：`group/deepseek` = `deepseek-flash-soul/deepseek-v4.1-flash`（soulecho，第一）→ `deepseek/deepseek-flash`（官方兜底），该供应商设 `patience=off`；中转仍不稳定（503/90 秒挂起/偶发 200 交替），失败时 Magpie 会休息它并快速回退官方，恢复后组会优先走它（约慢 3–5 倍）。`deepseek/deepseek-v4-pro` 仍隐藏。详见 RUN-20261111-llinepool-7888-06。2026-11-11 按用户要求重新导入 soulecho 供应商 `deepseek-flash-soul`（`https://ai.soulecho.cc/v1`，仅 `deepseek-v4.1-flash`，未进组）：正常时首字约 2 秒、总耗时 1.9–4.7 秒，比官方慢 3–6 倍，随后该中转持续返回 400 `invalid_request`（2026-11-11 补测 10/10 400，`/v1/messages` 503、`/v1/responses` 500，而 `/v1/models` 仍 200）；余额接口 `/v1/user/balance` 200 显示可用 $289.32、账户活跃、已用 $0.0058，故障在该站上游通道而非密钥；当日稍后已恢复：直连 5/5、网关 3/3 成功，直连 2.7–3.7 秒（均值 3.0 秒）、网关首字 1.6–4.3 秒，约为官方 3–5 倍慢。详见 RUN-20261111-llinepool-7888-01/02/03/04。见 RUN-20261110-llinepool-40352-02/03、45496-01/02/03。
 
 本机OMP空 `sourceSession` 补丁位于用户级扩展 `C:/Users/27792/.omp/agent/extensions/task-model-defaults.ts`。新进程已验证，截图对应旧会话仍待 `/restart` 激活；此前新CLI成功不代表旧进程已更新。R0–R5不变，接续RUN-20261107-llinepool-21036-04。
 
@@ -425,6 +425,8 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 此表是发布时快照；若实际工作区已有更新，先按证据补录，不因表中“未开始”重复实施。
 
 2026-11-11 B3/B7/B2/B4 前端已完成（未提交）：商品卡显示「近 30 天售出 N」（0 也显示）；总览「今日订单」显示较昨日 ±N/持平；「待处理」末尾加「N 个服务 3 天内结束」行，跳 `/agent/sales?status=ACTIVE`（链接文案「查看服务中订单」），为 0 不显示；号码库存加「在售平台」列（手机隐藏）与详情一行。sandbox `SHOW timezone` = `Asia/Shanghai`。见 RUN-20261111-llinepool-claude-01。
+
+2026-11-11 代理工作台打磨第 1 轮完成（未提交）：短信取码页原生号码下拉换成可搜索选择器（桌面 Popover、手机底部 Sheet，任意位置匹配、末尾匹配优先，最多 50 行）；订单页与商品弹窗的平台下拉改为同款选择器；焦点样式统一（输入类不再叠外框）；Ctrl K 面板去红框、细滚动条、号码匹配规则一致。见 RUN-20261111-llinepool-claude-02。
 
 ## 10. 执行结果记录（每轮必须追加）
 
@@ -1587,6 +1589,36 @@ ALTER TABLE upstream_accounts
 - 切换后只读核对：oncetest(ext30) `last_synced_at` 14:23:47、xin(ext5) 14:24:00、xiaoming(ext8) 14:24:19；admin(ext1) 停在 10:56:41 未前进。同一轮内按 id 顺序串行，xin 的 630 个号码此前已同步，本轮为增量短信轮询（无快照任务行可计时），约 13 秒完成，未造成其他连接超时；`shop_message_deliveries` 与 `shop_delivery_attempts` 仍为 0。
 - 边界：未动前端、未写业务数据（除删除上述 mock 行）、未推送；未打印任何凭据。
 - 剩余：用户在后台对 xin 做暂停/恢复实测；Telegram `Telegram login code` 关键词由用户添加后核对与回放。
+
+#### RUN-20261111-llinepool-claude-02
+
+- 日期、执行者、模式：2026-11-11，Claude（前端），change；任务单 `D:/lp-console-polish-1-task.md`（打磨第 1 轮）。
+- 新增：`agent/console/Picker.tsx`（通用可搜索选择器：桌面 `ui/popover`+`ui/command`，≤640px 用 `ui/sheet` 底部 80vh；`shouldFilter={false}` 自行过滤；`PICKER_LIMIT=50`；附 `PlatformPicker`）；`agent/console/NumberPicker.tsx`（`phoneKey`/`matchNumbers`：去 `+`/空格/`-`，任意位置匹配，≥3 位时末尾匹配优先；分类 可接码/全部/已到期·不可用，口径用 `canReceive`/`numberState`；首项“全部号码”、最近收到短信 ≤5 个（只读 `pc-messages` 查询缓存，无新请求）、其余按号码排序；当前分类无匹配时给出“在全部号码中查看 N 个匹配”）。
+- 修改：`pages/Messages.tsx` 用 `NumberPicker` 替换 `<select>`（等待中禁用，选择后仍走 `?numberId=` 导航；等待逻辑、查询 key、轮询未改）；`pages/Sales.tsx` 与 `pages/Shop.tsx` 平台下拉改 `PlatformPicker`（国家下拉选项少，保留原生 select，加自绘箭头）；`ConsoleShell.tsx` 搜索面板由 `CommandDialog` 改为 `Dialog`+`Command shouldFilter={false}`，号码用同一匹配函数，页面按标题过滤；`console.css` 焦点规则（`:where(button,a,summary,[tabindex])` 外框，输入类 outline none，看板内 `--signal-2`，导航/表格行内收，顶栏图标与账户按钮去掉 ui 光环防双框）、选择器样式、面板输入行对齐与细滚动条、原生 select 箭头；删除不再使用的 `.lp-console-wait select` 样式；`i18n/pc-console-messages.ts` 新增 12 个键。
+- 验收（假数据，CDP 拦截 `/api/*`，1000 号码含 300 到期 + 20 不可用、200 短信覆盖 30 个号码、60 平台；不登录、不连后端）：
+  - 可接码号码 `…2255`：Enter 打开 → 输入 4 位 → 首行即目标 → Enter，共 6 次按键、0 次方向键；URL 变为 `?numberId=…525`，触发按钮显示该号码。已到期号码 `…2249`：同样 4 位后多一次 Enter 切到“全部”即可选中。
+  - 默认“可接码”：56 行（全部号码 1 + 最近 5 + 50），底部“还有 625 个号码，输入更多数字缩小范围”；分类计数 680 / 1,000 / 320。
+  - 打开耗时（dev 服务器、未压缩构建，`performance.now()` 从点击到首行出现）：桌面 108 / 102 ms，手机 100 / 120 ms；生产构建未测。
+  - 等待中按钮禁用、点击不打开；停止后可打开。（假接口 `/pc/wait` 已按 `waiting` 返回 null。）
+  - 390px：底部 Sheet 打开，`scrollWidth = 390`。
+  - 号码库存“去取码”跳转后，选择器显示该号码。
+  - 平台：订单页 51 行（全部平台 + 50）+ 剩余提示，输入 `sig` 得 Signal 1–4；商品弹窗内平台选择器可在 Dialog 中打开、搜索、选中，弹窗不关闭。
+  - Tab 遍历脚本（逐个 Tab，检查焦点元素是否有外框或阴影、是否二者叠加、是否被最近的裁切容器截断）：短信、订单、号码库存、商品弹窗、选择器、面板、手机端；修完后剩余仅为“7 天”分段按钮（选中态本身有阴影，非双框）与 cmdk 输入框（焦点由放大镜图标变橙 + 光标表示）。
+  - 浏览器控制台无报错，无未拦截接口。
+- 截图（修改前 / 后，未进仓库）：会话 scratchpad `shots/before`、`shots/after`。原生下拉展开后的白色列表在无头截图中无法渲染，修改前只拍到焦点红框。
+- 校验：`typecheck` 通过；`build:all` exit 0；`Upstream integrity: 117 files unchanged`；`Catalog upstream integrity: 13 files unchanged`。未跑测试。
+- 未做 / 遗留：短信列表带“已投递”标签的行里“标为已读”换行（既有布局问题，不在本轮）；生产构建下的打开耗时未测；国家下拉保留原生（当前只有少数国家）。
+- 提交：未提交，等待用户授权。
+- 报告：`output/reports/lp-console-polish-1-20261111.md`。
+
+#### RUN-20261111-llinepool-7888-06
+
+- 日期、执行者、模式：2026-11-11，llinepool-7888，change；用户要求把 soulecho 重新接回组，“慢就慢点”。
+- 改动：`group set deepseek models=deepseek-flash-soul/deepseek-v4.1-flash,deepseek/deepseek-flash`（soulecho 第一、官方兜底，routing=order、stays=session）；对该供应商设 `patience=off`，避免中转忙时限流时网关空等。未改余额/密钥/其它供应商。
+- 实测：soulecho 处于不稳定期——直连在 503 `model_not_found`、约 90 秒无响应、偶发 200（2.2–2.5 秒）之间反复；实测中曾出现 92 秒才回退官方。设 `patience=off` 后，快速失败时组内耗时 0.64–2.1 秒即由官方返回；中转被 Magpie 休息后，组请求 0.76 秒走官方。
+- 行为说明：失败成员会按 Magpie 默认休息（失败 10 分钟起）后再被尝试；恢复且不在休息期时，组会优先使用 soulecho（首字约 1.6–4.8 秒、总耗时 3–5 秒，约为官方 3–5 倍）。
+- 边界：未打印密钥；未做故障注入以外的手工改库；LP/ONCE 业务与 A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
 
 ## 11. 给后续 agent 的启动提示词
 

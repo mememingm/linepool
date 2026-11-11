@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, ChevronRight, Clock3, Info, Search, Send, ShoppingBag, ShoppingCart, Store } from 'lucide-react';
+import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, Clock3, Info, Search, Send, ShoppingBag, ShoppingCart, Store } from 'lucide-react';
 import type { PcConnection, PcSession, User } from '../../../api/contracts';
 import { queryClient, workspaceApi as api } from '../../../api/query-client';
 import { useDisplayPreferences } from '../../../preferences/useDisplayPreferences';
@@ -47,6 +47,10 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
   const trendTotal = trend.reduce((sum, row) => sum + row.value, 0);
   const best = trend.reduce((top, row) => row.value > top.value ? row : top, trend[0]!);
   const week = (data?.ordersByDay ?? []).slice(-7).map(row => row.orders);
+  // ordersByDay is ascending and ends today; compare only when yesterday is present too.
+  const days = data?.ordersByDay ?? [];
+  const dayDiff = days.length >= 2 ? days[days.length - 1]!.orders - days[days.length - 2]!.orders : undefined;
+  const endingSoon = data?.endingSoon ?? 0;
 
   const nowMs = now.getTime();
   const health = numberStates.map(state => ({ state, value: session.numbers.filter(number => numberState(number, nowMs) === state).length })).filter(row => row.value);
@@ -64,7 +68,7 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
 
     {overview.error && !data ? <section className="lp-console-card"><Empty icon={AlertTriangle} title="总览暂时加载不了" description={pcError(overview.error)} action={<button type="button" className="lp-console-btn" onClick={() => void overview.refetch()}>{p.t('重新加载')}</button>} /></section> : <>
       <div className="lp-console-grid">
-        <Kpi label="今日订单" icon={ShoppingCart} value={data?.sales.ordersToday} href="/agent/sales" side={<Sparkline values={week} />} foot={data && <>{p.t('近 7 天')} {p.n(data.sales.orders7d)} {p.t('单')}</>} />
+        <Kpi label="今日订单" icon={ShoppingCart} value={data?.sales.ordersToday} href="/agent/sales" side={<Sparkline values={week} />} foot={data && <><span>{p.t('近 7 天')} {p.n(data.sales.orders7d)} {p.t('单')}</span>{dayDiff !== undefined && <Pill tone={dayDiff > 0 ? 'ok' : 'mute'} dot={false}>{dayDiff > 0 ? p.t('较昨日 +{count}', { count: p.n(dayDiff) }) : dayDiff < 0 ? p.t('较昨日 -{count}', { count: p.n(-dayDiff) }) : p.t('与昨日持平')}</Pill>}</>} />
         <Kpi label="服务中的订单" icon={Clock3} value={data?.sales.activeServices} href="/agent/sales?status=ACTIVE" foot={<Pill tone="mute" dot={false}>{p.t('验证码自动投递给买家')}</Pill>} />
         <Kpi label="投递成功率 · 7 天" icon={Send} value={rate === undefined ? undefined : Number(rate.toFixed(1))} decimals={1} suffix="%" href="/agent/deliveries"
           side={rate !== undefined && <Ring value={rate} tone={rate >= 95 ? 'ok' : rate >= 85 ? 'warn' : 'bad'} />}
@@ -75,7 +79,7 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
 
       <div className="lp-console-grid">
         <Card span={7} id="lp-console-alerts" title="待处理" description="按影响程度排序，点击直接定位到相关订单或记录">
-          {!data ? <SkeletonRows rows={4} /> : data.alerts.length ? <div className="lp-console-alerts">{data.alerts.map(alert => {
+          {!data ? <SkeletonRows rows={4} /> : data.alerts.length || endingSoon ? <div className="lp-console-alerts">{data.alerts.map(alert => {
             const meta = alertMeta[alert.kind]; const Icon = alertIcons[alert.kind];
             return <a className="lp-console-alert" href={meta.href} key={alert.kind}>
               <span className="lp-console-alert-icon" data-tone={meta.tone}><Icon size={18} aria-hidden="true" /></span>
@@ -83,7 +87,13 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
               <span className="lp-console-alert-count">{p.n(alert.count)}</span>
               <ChevronRight size={16} className="lp-console-chev" aria-hidden="true" />
             </a>;
-          })}</div> : <div className="lp-console-allclear"><span className="lp-console-alert-icon" data-tone="ok" style={{ width: 48, height: 48, borderRadius: 14 }}><CheckCircle2 size={22} aria-hidden="true" /></span><b>{p.t('没有需要处理的问题')}</b><span>{p.t('号码、投递和商品都正常。新的问题会第一时间出现在这里。')}</span></div>}
+          })}
+          {endingSoon > 0 && <a className="lp-console-alert" href="/agent/sales?status=ACTIVE">
+            <span className="lp-console-alert-icon" data-tone="warn"><CalendarClock size={18} aria-hidden="true" /></span>
+            <span><b>{p.t('{count} 个服务 3 天内结束', { count: p.n(endingSoon) })}</b><small>{p.t('到期后买家收不到新验证码')}</small></span>
+            <span className="lp-console-link">{p.t('查看服务中订单')}</span>
+            <ChevronRight size={16} className="lp-console-chev" aria-hidden="true" />
+          </a>}</div> : <div className="lp-console-allclear"><span className="lp-console-alert-icon" data-tone="ok" style={{ width: 48, height: 48, borderRadius: 14 }}><CheckCircle2 size={22} aria-hidden="true" /></span><b>{p.t('没有需要处理的问题')}</b><span>{p.t('号码、投递和商品都正常。新的问题会第一时间出现在这里。')}</span></div>}
         </Card>
 
         <Card span={5} title="投递结果 · 近 7 天" description="号码收到的每条短信最终去了哪里" action={<TextLink href="/agent/deliveries">{p.t('明细')}</TextLink>}>

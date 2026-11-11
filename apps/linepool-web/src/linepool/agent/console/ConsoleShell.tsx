@@ -8,11 +8,13 @@ import { AdminAccountMenu } from '../../admin/Presentation';
 import { useDisplayPreferences } from '../../preferences/useDisplayPreferences';
 import { Sidebar, SidebarProvider, SidebarTrigger, useSidebar } from '../../ui/sidebar';
 import { DropdownMenuItem } from '../../ui/dropdown-menu';
-import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from '../../ui/command';
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from '../../ui/command';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../ui/dialog';
 import { navigate } from '../../../app/router';
 import { pcAgentPages, type PcAgentPage } from '../navigation';
 import { badAlertKinds } from './diagnosis';
 import { formatDateTime, useAgo } from './primitives';
+import { matchNumbers, phoneKey } from './NumberPicker';
 import Overview from './pages/Overview';
 import Sales from './pages/Sales';
 import Deliveries from './pages/Deliveries';
@@ -73,6 +75,10 @@ export default function ConsoleShell({ user, session, connection, address, onLog
   const recent = useQuery({ queryKey: ['pc-shop-sales', user.id, { pageSize: 3 }], queryFn: ({ signal }) => api.pcShopSales({ pageSize: 3 }, { signal }), staleTime: 30_000, enabled: palette }, queryClient);
   const results = useQuery({ queryKey: ['pc-shop-sales', user.id, { q: term, pageSize: 6 }], queryFn: ({ signal }) => api.pcShopSales({ q: term, pageSize: 6 }, { signal }), enabled: palette && term.length > 0, staleTime: 5_000 }, queryClient);
   const fetching = useIsFetching({ predicate: query => query.queryKey[1] === user.id }, queryClient) > 0;
+  // Same rules as the number picker: symbols ignored, match anywhere, numbers ending with the query first.
+  const numberHits = phoneKey(term).length >= 3 ? matchNumbers(session.numbers, term).slice(0, 5) : [];
+  const pageTerm = term.toLowerCase();
+  const pageHits = pcAgentPages.filter(item => !pageTerm || p.t(item.title).toLowerCase().includes(pageTerm) || item.title.includes(term));
   const bad = overview.data?.alerts.filter(alert => badAlertKinds.includes(alert.kind)).reduce((sum, alert) => sum + alert.count, 0) ?? 0;
 
   useEffect(() => { setSaleId(new URLSearchParams(address.split('?')[1] ?? '').get('id')); }, [address]);
@@ -133,24 +139,29 @@ export default function ConsoleShell({ user, session, connection, address, onLog
       })}</nav>
     </div>
     {saleId && <SaleSheet key={saleId} user={user} id={saleId} onClose={closeSale} />}
-    <CommandDialog open={palette} onOpenChange={open => { setPalette(open); if (!open) setSearch(''); }} title={p.t('搜索订单或页面')} description={p.t('输入订单号、号码，或跳转页面')} className={`lp-console lp-console-command${p.theme === 'dark' ? ' lp-console-dark' : ''}`}>
-      <CommandInput value={search} onValueChange={setSearch} placeholder={p.t('输入订单号、号码，或页面名称…')} />
-      <CommandList>
-        <CommandEmpty>{results.isFetching ? p.t('正在查找…') : p.t('没有找到。号码可以只输入后几位。')}</CommandEmpty>
-        {term ? <>
-          {(results.data?.data.length ?? 0) > 0 && <CommandGroup heading={p.t('订单')}>{results.data!.data.map(order => <CommandItem key={order.allocationId} value={`order ${order.orderNumber} ${order.phoneNumber}`} onSelect={() => { setPalette(false); setSearch(''); openSale(order.allocationId); }}>
-            <ReceiptText size={15} aria-hidden="true" /><span className="lp-console-mono">{order.orderNumber}</span><span className="lp-console-sub">{order.platformName} · {order.phoneNumber}</span>
-          </CommandItem>)}</CommandGroup>}
-          {term.replace(/[\s+]/g, '').length >= 3 && <CommandGroup heading={p.t('号码')}>{session.numbers.filter(number => number.phoneNumber.replace(/[\s+]/g, '').includes(term.replace(/[\s+]/g, ''))).slice(0, 5).map(number => <CommandItem key={number.id} value={`number ${number.phoneNumber}`} onSelect={() => go(`/agent/inventory?numberId=${encodeURIComponent(number.id)}`)}>
-            <Smartphone size={15} aria-hidden="true" /><span className="lp-console-mono">{number.phoneNumber}</span><span className="lp-console-sub">{p.t('号码库存')}</span>
-          </CommandItem>)}</CommandGroup>}
-        </> : (recent.data?.data.length ?? 0) > 0 && <CommandGroup heading={p.t('最近订单')}>{recent.data!.data.map(order => <CommandItem key={order.allocationId} value={`recent ${order.orderNumber}`} onSelect={() => { setPalette(false); openSale(order.allocationId); }}>
-          <ReceiptText size={15} aria-hidden="true" /><span className="lp-console-mono">{order.orderNumber}</span><span className="lp-console-sub">{order.platformName} · {order.phoneNumber}</span>
-        </CommandItem>)}</CommandGroup>}
-        <CommandSeparator />
-        <CommandGroup heading={p.t('页面')}>{pcAgentPages.map(item => { const Icon = pageIcons[item.id]; return <CommandItem key={item.id} value={`page ${p.t(item.title)} ${item.title}`} onSelect={() => go(item.path)}><Icon size={15} aria-hidden="true" /><span>{p.t(item.title)}</span></CommandItem>; })}</CommandGroup>
-      </CommandList>
-    </CommandDialog>
+    <Dialog open={palette} onOpenChange={open => { setPalette(open); if (!open) setSearch(''); }}>
+      <DialogContent className={`lp-console lp-console-command${p.theme === 'dark' ? ' lp-console-dark' : ''}`} data-theme={p.theme}>
+        <DialogTitle className="sr-only">{p.t('搜索订单或页面')}</DialogTitle>
+        <DialogDescription className="sr-only">{p.t('输入订单号、号码，或跳转页面')}</DialogDescription>
+        <Command shouldFilter={false} label={p.t('搜索订单或页面')}>
+          <CommandInput value={search} onValueChange={setSearch} placeholder={p.t('输入订单号、号码，或页面名称…')} />
+          <CommandList>
+            <CommandEmpty>{results.isFetching ? p.t('正在查找…') : p.t('没有找到。号码可以只输入后几位。')}</CommandEmpty>
+            {term ? <>
+              {(results.data?.data.length ?? 0) > 0 && <CommandGroup heading={p.t('订单')}>{results.data!.data.map(order => <CommandItem key={order.allocationId} value={`order ${order.allocationId}`} onSelect={() => { setPalette(false); setSearch(''); openSale(order.allocationId); }}>
+                <ReceiptText size={15} aria-hidden="true" /><span className="lp-console-mono">{order.orderNumber}</span><span className="lp-console-sub">{order.platformName} · {order.phoneNumber}</span>
+              </CommandItem>)}</CommandGroup>}
+              {numberHits.length > 0 && <CommandGroup heading={p.t('号码')}>{numberHits.map(number => <CommandItem key={number.id} value={`number ${number.id}`} onSelect={() => go(`/agent/inventory?numberId=${encodeURIComponent(number.id)}`)}>
+                <Smartphone size={15} aria-hidden="true" /><span className="lp-console-mono">{number.phoneNumber}</span><span className="lp-console-sub">{p.t('号码库存')}</span>
+              </CommandItem>)}</CommandGroup>}
+            </> : (recent.data?.data.length ?? 0) > 0 && <CommandGroup heading={p.t('最近订单')}>{recent.data!.data.map(order => <CommandItem key={order.allocationId} value={`recent ${order.allocationId}`} onSelect={() => { setPalette(false); openSale(order.allocationId); }}>
+              <ReceiptText size={15} aria-hidden="true" /><span className="lp-console-mono">{order.orderNumber}</span><span className="lp-console-sub">{order.platformName} · {order.phoneNumber}</span>
+            </CommandItem>)}</CommandGroup>}
+            {pageHits.length > 0 && <><CommandSeparator /><CommandGroup heading={p.t('页面')}>{pageHits.map(item => { const Icon = pageIcons[item.id]; return <CommandItem key={item.id} value={`page ${item.id}`} onSelect={() => go(item.path)}><Icon size={15} aria-hidden="true" /><span>{p.t(item.title)}</span></CommandItem>; })}</CommandGroup></>}
+          </CommandList>
+        </Command>
+      </DialogContent>
+    </Dialog>
     <Toaster theme={p.theme === 'dark' ? 'dark' : 'light'} position="bottom-center" />
   </SidebarProvider>;
 }

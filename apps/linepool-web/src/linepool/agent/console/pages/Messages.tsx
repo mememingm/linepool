@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCheck, Clock3, Copy, MessageSquare, RefreshCw, X } from 'lucide-react';
 import type { ApiRequestOptions } from '../../../api/client';
 import type { PcConnection, PcSession, User } from '../../../api/contracts';
-import { workspaceApi as api } from '../../../api/query-client';
+import { queryClient, workspaceApi as api } from '../../../api/query-client';
 import { useDisplayPreferences } from '../../../preferences/useDisplayPreferences';
 import { navigate } from '../../../../app/router';
 import { pcError } from '../../pc-components';
-import { canReceive, numberState, numberStateLabels, smsEnabled, usePcMessages } from '../../pc/shared';
+import { canReceive, smsEnabled, usePcMessages } from '../../pc/shared';
+import { NumberPicker } from '../NumberPicker';
 import { Chip, CodePill, Empty, Page, PageHead, Pager, Pill, SkeletonRows, useAgo, useCopy } from '../primitives';
 import { deliveryOutcomeMeta } from '../diagnosis';
 
@@ -91,6 +92,13 @@ export default function Messages({ user, session, connection, numberId }: { user
   const latest = all.find(message => message.verificationCode);
   const left = waiting && waitingUntil ? Math.max(0, Date.parse(waitingUntil) - now) : 0;
   const eligible = session.numbers.filter(number => canReceive(number, connection, now));
+  // Numbers that most recently received messages, taken only from message pages already in the query cache.
+  const recentIds = useMemo(() => {
+    const cached = queryClient.getQueriesData<{ data?: Array<{ numberId: string; receivedAt: string }> }>({ queryKey: ['pc-messages', user.id, connection.id] });
+    const seen = new Set<string>();
+    return cached.flatMap(([, value]) => value?.data ?? []).sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt))
+      .filter(message => !seen.has(message.numberId) && Boolean(seen.add(message.numberId))).slice(0, 5).map(message => message.numberId);
+  }, [messages.data, user.id, connection.id]);
 
   return <Page>
     <PageHead eyebrow={p.t('工具')} title={p.t('短信取码')} lead={p.t('查看自己号码上的全部短信。店铺买家的验证码会自动投递，这里用于你自己取码或核对。')} />
@@ -103,10 +111,7 @@ export default function Messages({ user, session, connection, numberId }: { user
             <div className="lp-console-wait-meta"><div>{latest.sender}</div><div>{latest.phoneNumber}</div></div>
             <button type="button" className="lp-console-btn" data-variant="board" data-size="sm" onClick={() => void copy(latest.verificationCode!, '验证码已复制')}><Copy size={14} aria-hidden="true" />{p.t('复制')}</button>
           </div> : <p className="lp-console-wait-note">{p.t('收到带验证码的短信后，会以大号数字显示在这里。')}</p>}
-          <select aria-label={p.t('选择取码号码')} value={numberId} disabled={waiting} onChange={event => navigate(event.target.value ? `/agent/messages?numberId=${encodeURIComponent(event.target.value)}` : '/agent/messages')}>
-            <option value="">{p.t('全部号码')}</option>
-            {session.numbers.map(number => <option key={number.id} value={number.id}>{number.phoneNumber}{canReceive(number, connection, now) ? '' : ` · ${p.t(numberStateLabels[numberState(number, now)])}`}</option>)}
-          </select>
+          <NumberPicker numbers={session.numbers} connection={connection} value={numberId} disabled={waiting} recentIds={recentIds} onChange={id => navigate(id ? `/agent/messages?numberId=${encodeURIComponent(id)}` : '/agent/messages')} />
           <p className="lp-console-wait-note">{!canWait && !waiting ? p.t(smsEnabled(connection) ? '这个号码当前不能等待新验证码，仍可查看历史短信。' : '连接未启用短信验证码，仍可查看历史短信。') : waitingUntil && !waiting ? p.t('本次等待已到期，可以重新开始。') : p.t('开始等待后，新短信每 5 秒刷新一次；可随时停止。可等待的号码：{count} 个', { count: eligible.length })}</p>
         </div>
         <div className="lp-console-wait-right">

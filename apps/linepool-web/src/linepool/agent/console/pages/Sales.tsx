@@ -7,6 +7,7 @@ import { useDisplayPreferences } from '../../../preferences/useDisplayPreference
 import { pcError } from '../../pc-components';
 import { SalesTable } from '../SalesTable';
 import { Chip, Empty, LinkButton, Page, PageHead, Pager, SkeletonRows } from '../primitives';
+import { PlatformPicker } from '../Picker';
 
 const statuses: Array<[AgentSaleStatus | '', string]> = [['', '全部'], ['ACTIVE', '服务中'], ['EXPIRED', '已到期'], ['RELEASED', '已释放']];
 const isStatus = (value: string | null): value is AgentSaleStatus => value === 'ACTIVE' || value === 'EXPIRED' || value === 'RELEASED';
@@ -44,9 +45,7 @@ export default function Sales({ user, params, onOpenSale }: { user: User; params
           <Chip tone="bad" active={risk === 'RECEIVING_EXCEPTION'} onClick={() => pickRisk('RECEIVING_EXCEPTION')}>{p.t('收码异常')}</Chip>
         </div>
         <span className="lp-console-grow" />
-        <select className="lp-console-select" aria-label={p.t('平台')} value={platformId} onChange={event => { setPlatform(event.target.value); setPage(1); }}>
-          <option value="">{p.t('全部平台')}</option>{shop.data?.platforms.map(platform => <option key={platform.id} value={platform.id}>{platform.name}</option>)}
-        </select>
+        <PlatformPicker label="平台" variant="toolbar" allLabel="全部平台" platforms={shop.data?.platforms ?? []} value={platformId} onChange={id => { setPlatform(id); setPage(1); }} />
         <label className="lp-console-search-field"><Search size={15} aria-hidden="true" /><input value={q} onChange={event => setQ(event.target.value)} placeholder={p.t('订单号或号码')} aria-label={p.t('搜索订单号或号码')} maxLength={200} /></label>
       </div>
       {sales.isPending && !sales.data ? <SkeletonRows rows={6} />
