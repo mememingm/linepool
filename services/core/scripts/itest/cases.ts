@@ -13,6 +13,7 @@ import { PcConnections } from '../../src/pc/connections.js';
 import { localProjectId } from '../../src/pc/local-inventory.js';
 import { ShopDelivery } from '../../src/pc/shop-delivery.js';
 import { ShopProducts } from '../../src/pc/shop-products.js';
+import { claimPollCandidate, claimRefreshCandidate, type WorkerScope } from '../../src/pc/worker-scope.js';
 import { PcShopOrdering } from '../../src/pc/shop-ordering.js';
 import { creditPoints, lockPointAccount, reserveOrderPoints } from '../../src/points-wallet.js';
 import { MockReceivingProvider } from '../../src/providers/mock-receiving-provider.js';
@@ -75,6 +76,22 @@ async function secondAgent(db: Database, adminId: string) {
   return { agentId, userId, connectionId, shopId };
 }
 
+
+/** Builds an Environment that matches the seeded itest connection identity in a clean env, then restores process.env. */
+async function withItestEnvironment<T>(run: (environment: Environment) => Promise<T> | T, mode: 'real' | 'mock' = 'real'): Promise<T> {
+  const previous = process.env;
+  const databaseUrl = previous.DATABASE_URL?.trim() || 'postgresql://itest@127.0.0.1:5433/itest';
+  // Ambient shells can carry CRLF-polluted values, so this instance gets its own complete env (same shape as run.ts).
+  process.env = {
+    NODE_ENV: 'development', SITE_ID: 'linepool', PRODUCT: 'SMS_CODE', DATABASE_URL: databaseUrl,
+    PC_MODE: mode, LOCAL_SANDBOX: 'false', PROCESS_ROLE: 'api',
+    PC_BASE_URL: 'http://127.0.0.1:1', PC_CLIENT_SECRET: 'itest-secret',
+    PC_APPLICATION_ID: 'itest-linepool', PC_ISSUER: 'itest-local',
+    PC_AUTH_CALLBACK_URL: 'http://127.0.0.1:5178/api/pc/auth/callback', PC_NUMBER_REGION: 'us',
+  };
+  try { return await run(new Environment()); }
+  finally { process.env = previous; }
+}
 
 async function buyer(db: Database) {
   const userId = randomUUID();
@@ -140,8 +157,23 @@ async function ledger(db: Database, orderId: string) {
     'SELECT type,delta,frozen_delta,reference_id,reservation_id FROM point_ledger WHERE reference_id=$1 ORDER BY sequence', [orderId])).rows;
 }
 
+async function resetPollState(db: Database) {
+  await db.query(`UPDATE upstream_accounts SET poll_claim_id=NULL,poll_claim_deadline=NULL,refresh_claim_id=NULL,refresh_claim_deadline=NULL,
+    auth_status='ACTIVE',next_poll_at=NULL,access_expires_at=now()+interval '1 hour',refresh_expires_at=now()+interval '1 day'
+    WHERE storefront_id='linepool' AND NOT historical_only`);
+}
+
+/** Makes one connection the only due candidate so scope assertions are deterministic. */
+async function focusPolling(db: Database, connectionId: string) {
+  await resetPollState(db);
+  await db.query(`UPDATE upstream_accounts SET next_poll_at=now()+interval '1 hour'
+    WHERE storefront_id='linepool' AND NOT historical_only AND id<>$1`, [connectionId]);
+  await db.query('UPDATE upstream_accounts SET next_poll_at=NULL WHERE id=$1', [connectionId]);
+}
+
 export async function runIntegrationTests(db: Database, mock: Environment, shop: Environment) {
   const fixtures = await seed(db);
+  const claimBase = { storefrontId: 'linepool', applicationId: 'itest-linepool', issuer: 'itest-local', provider: 'pingcode' as const };
 
   await test('Order deducts points and allocates exactly once', async () => {
     const userId = await buyer(db);
@@ -366,14 +398,8 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
   });
 
   await test('Connection messages expose the shop delivery outcome', async () => {
-    // The seeded connection uses the test application identity, so point the environment at it for this instance only.
-    const saved = (['SITE_ID', 'PC_MODE', 'PC_APPLICATION_ID', 'PC_ISSUER'] as const).map(key => [key, process.env[key]] as const);
-    Object.assign(process.env, { SITE_ID: 'linepool', PC_MODE: 'real', PC_APPLICATION_ID: 'itest-linepool', PC_ISSUER: 'itest-local' });
-    let connections: PcConnections;
-    try { connections = new PcConnections(db, new Environment()); }
-    finally {
-      for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-    }
+    // The seeded connection uses the test application identity, so this instance gets a matching environment.
+    const connections = await withItestEnvironment(environment => new PcConnections(db, environment));
     const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
     const number = await stock(db, fixtures, '211');
     const occurredAt = new Date().toISOString();
@@ -428,7 +454,7 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
   });
 
   await test('Shop products report 30-day completed sales', async () => {
-    const products = new ShopProducts(db, new Environment());
+    const products = await withItestEnvironment(environment => new ShopProducts(db, environment));
     const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
     const buyerId = await buyer(db);
     const { rows: [product] } = await db.query<{ id: string; plan: string | null; duration_days: number; unit_points: number }>(
@@ -546,5 +572,71 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
     const suspended = await aftersales.overview(aUser);
     assert.ok(suspended.alerts.some(alert => alert.kind === 'SHOP_SUSPENDED_WITH_ACTIVE_SERVICES'));
     assert.ok((await aftersales.sale(aUser, allocationId)).diagnosis.includes('SHOP_SUSPENDED_WITH_ACTIVE_SERVICES'));
+  });
+
+  await test('W1 agents scope selects an AGENT connection outside every list', async () => {
+    await focusPolling(db, fixtures.connectionId);
+    const claimed = await claimPollCandidate(db, { ...claimBase, claimId: randomUUID(),
+      scope: { mode: 'agents', ids: [], exclude: [] } });
+    assert.equal(claimed?.id, fixtures.connectionId);
+  });
+
+  await test('W2 agents scope never selects a SELF_SERVICE connection', async () => {
+    // Migration 031 seeds the site's single SELF_SERVICE connection as pingcode-mock, so it is queried directly.
+    await resetPollState(db);
+    const claimed = await claimPollCandidate(db, { ...claimBase, provider: 'pingcode-mock', claimId: randomUUID(),
+      scope: { mode: 'agents', ids: [], exclude: [] } });
+    assert.equal(claimed, null);
+  });
+
+  await test('W3 agents scope never selects an excluded connection', async () => {
+    const second = await secondAgent(db, fixtures.adminId);
+    // Only the excluded connection is due, so a non-null claim would prove the exclusion failed.
+    await focusPolling(db, second.connectionId);
+    const claimed = await claimPollCandidate(db, { ...claimBase, claimId: randomUUID(),
+      scope: { mode: 'agents', ids: [], exclude: [second.connectionId] } });
+    assert.equal(claimed, null);
+  });
+
+  await test('W4 a paused connection is polled never and refreshed still', async () => {
+    await resetPollState(db);
+    await db.query(`UPDATE upstream_accounts SET polling_paused_at=now(),polling_paused_by=$2,polling_pause_reason='itest pause',
+      access_expires_at=now()+interval '10 seconds',refresh_token='itest-refresh',refresh_expires_at=now()+interval '1 day'
+      WHERE id=$1`, [fixtures.connectionId, fixtures.adminId]);
+    const scope: WorkerScope = { mode: 'list', ids: [fixtures.connectionId], exclude: [] };
+    assert.equal(await claimPollCandidate(db, { ...claimBase, claimId: randomUUID(), scope }), null);
+    const refreshed = await claimRefreshCandidate(db, { ...claimBase, claimId: randomUUID(), earlySeconds: 7200, scope });
+    assert.equal(refreshed?.id, fixtures.connectionId);
+    await db.query(`UPDATE upstream_accounts SET polling_paused_at=NULL,polling_paused_by=NULL,polling_pause_reason=NULL,
+      refresh_claim_id=NULL,refresh_claim_deadline=NULL,auth_status='ACTIVE' WHERE id=$1`, [fixtures.connectionId]);
+    await resetPollState(db);
+  });
+
+  await test('W5 list scope with an empty allow-list selects nothing', async () => {
+    await resetPollState(db);
+    const scope: WorkerScope = { mode: 'list', ids: [], exclude: [] };
+    assert.equal(await claimPollCandidate(db, { ...claimBase, claimId: randomUUID(), scope }), null);
+    assert.equal(await claimRefreshCandidate(db, { ...claimBase, claimId: randomUUID(), earlySeconds: 7200, scope }), null);
+  });
+
+  await test('W6 pause endpoint rejects non-agent, duplicate pause, and audits both directions', async () => {
+    await resetPollState(db);
+    await withItestEnvironment(async environment => {
+      const connections = new PcConnections(db, environment);
+      await assert.rejects(() => connections.pause(fixtures.adminId, mockConnectionId, 'itest'),
+        error => error instanceof ApiFailure && error.getStatus() === 400);
+    }, 'mock');
+    await withItestEnvironment(async environment => {
+      const connections = new PcConnections(db, environment);
+      await connections.pause(fixtures.adminId, fixtures.connectionId, 'itest reason');
+      await assert.rejects(() => connections.pause(fixtures.adminId, fixtures.connectionId, 'again'),
+        error => error instanceof ApiFailure && error.getStatus() === 409);
+      await connections.resume(fixtures.adminId, fixtures.connectionId);
+      const { rows } = await db.query<{ action: string; count: number }>(`SELECT action,count(*)::int count FROM admin_audit
+        WHERE target_id=$1 AND action IN ('PC_POLLING_PAUSE','PC_POLLING_RESUME') GROUP BY action`, [fixtures.connectionId]);
+      const counts = Object.fromEntries(rows.map(row => [row.action, row.count]));
+      assert.equal(counts.PC_POLLING_PAUSE, 1);
+      assert.equal(counts.PC_POLLING_RESUME, 1);
+    });
   });
 }

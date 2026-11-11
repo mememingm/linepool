@@ -40,7 +40,7 @@ type DeliveryRow = {
 const alertOrder: readonly AgentShopAlertKind[] = [
   'RESOURCE_EXPIRES_BEFORE_SERVICE', 'RESOURCE_UNAVAILABLE', 'DELIVERY_FAILED', 'DELIVERY_RETRYING',
   'UNMATCHED_RECENT', 'LOW_STOCK', 'PRODUCT_HELD', 'CONNECTION_ATTENTION',
-  'SHOP_SUSPENDED_WITH_ACTIVE_SERVICES', 'CONNECTION_STALE',
+  'SHOP_SUSPENDED_WITH_ACTIVE_SERVICES', 'CONNECTION_STALE', 'POLLING_PAUSED',
 ];
 const serviceStatus = (row: Pick<SaleRow, 'released_at' | 'service_expires_at'>, now: Date): AgentSaleStatus =>
   row.released_at ? 'RELEASED' : row.service_expires_at.getTime() <= now.getTime() ? 'EXPIRED' : 'ACTIVE';
@@ -181,7 +181,7 @@ export class AgentAftersales {
     const add = (kind: AgentShopAlertKind, count: number, samples: AgentShopAlertSample[]) => {
       if (count > 0) result.push({ kind, count, samples: samples.slice(0, 5) });
     };
-    const [expiry, unavailable, failed, retrying, unmatched, lowStock, held, attention, suspended, stale] = await Promise.all([
+    const [expiry, unavailable, failed, retrying, unmatched, lowStock, held, attention, suspended, stale, paused] = await Promise.all([
       this.resourceAlert(shopIds, 'RESOURCE_EXPIRES_BEFORE_SERVICE'),
       this.resourceAlert(shopIds, 'RESOURCE_UNAVAILABLE'),
       this.attemptAlert(connectionIds, 'FAILED'),
@@ -217,14 +217,19 @@ export class AgentAftersales {
         COALESCE(jsonb_agg(jsonb_build_object('at',x.last_synced_at) ORDER BY x.last_synced_at DESC NULLS LAST)
           FILTER (WHERE x.rank<=5),'[]'::jsonb) samples
         FROM (SELECT last_synced_at,row_number() OVER (ORDER BY last_synced_at DESC NULLS LAST) rank
-          FROM upstream_accounts WHERE id=ANY($1::uuid[])
+          FROM upstream_accounts WHERE id=ANY($1::uuid[]) AND polling_paused_at IS NULL
             AND (status<>'ACTIVE' OR last_synced_at IS NULL OR last_synced_at<now()-interval '10 minutes')) x`, [connectionIds]),
+      this.db.query<{ count: number; samples: AgentShopAlertSample[] }>(`SELECT count(*)::int count,
+        COALESCE(jsonb_agg(jsonb_build_object('at',x.polling_paused_at) ORDER BY x.polling_paused_at DESC)
+          FILTER (WHERE x.rank<=5),'[]'::jsonb) samples
+        FROM (SELECT polling_paused_at,row_number() OVER (ORDER BY polling_paused_at DESC) rank
+          FROM upstream_accounts WHERE id=ANY($1::uuid[]) AND polling_paused_at IS NOT NULL) x`, [connectionIds]),
     ]);
     const values: Record<AgentShopAlertKind, { count: number; samples: AgentShopAlertSample[] }> = {
       RESOURCE_EXPIRES_BEFORE_SERVICE: expiry, RESOURCE_UNAVAILABLE: unavailable, DELIVERY_FAILED: failed,
       DELIVERY_RETRYING: retrying, UNMATCHED_RECENT: unmatched.rows[0]!, LOW_STOCK: lowStock,
       PRODUCT_HELD: held, CONNECTION_ATTENTION: attention.rows[0]!, SHOP_SUSPENDED_WITH_ACTIVE_SERVICES: suspended.rows[0]!,
-      CONNECTION_STALE: stale.rows[0]!,
+      CONNECTION_STALE: stale.rows[0]!, POLLING_PAUSED: paused.rows[0]!,
     };
     for (const kind of alertOrder) add(kind, values[kind].count, values[kind].samples);
     return result;

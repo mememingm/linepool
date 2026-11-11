@@ -1,6 +1,7 @@
 import type { PoolClient } from 'pg';
 import { Database } from '../database.js';
 import type { ConnectionRow, PcResource, MockSnapshotProgress } from './model.js';
+import { workerScopeClause, workerScopeValues, type WorkerScope } from './worker-scope.js';
 
 export type SnapshotTask = { id: string; scope_kind: 'PROJECT' | 'ACCOUNT'; external_project_id: string | null };
 export type ExistingSnapshotResource = { number_id: string; external_number_id: string | null; external_project_id: string | null };
@@ -83,22 +84,23 @@ export async function failSnapshotTasks(client: PoolClient, connection: Connecti
 }
 
 /** A superseded or expired poll cannot later complete its queued admin tasks. */
-export async function recoverSnapshotTasks(db: Database, scope: string[], provider: string, connectionIds: string[]) {
+export async function recoverSnapshotTasks(db: Database, scope: string[], provider: string, workerScope: WorkerScope) {
   await db.transaction(async client => {
     const { rows: accounts } = await client.query<{ id: string }>(`SELECT a.id FROM upstream_accounts a WHERE a.storefront_id=$1
       AND a.provider=$2 AND EXISTS(SELECT 1 FROM provider_sync_tasks t WHERE t.upstream_account_id=a.id AND t.provider=a.provider AND t.status IN ('PENDING','RUNNING'))
-      AND (cardinality($3::uuid[])=0 OR a.id=ANY($3::uuid[]))
-      ORDER BY a.id FOR UPDATE OF a SKIP LOCKED LIMIT 100`, [scope[0], provider, connectionIds]);
+      AND ${workerScopeClause('a', 3, 4, 5)}
+      ORDER BY a.id FOR UPDATE OF a SKIP LOCKED LIMIT 100`, [scope[0], provider, ...workerScopeValues(workerScope)]);
     if (!accounts.length) return;
     const { rows } = await client.query<SnapshotTask & { provider: string; upstream_account_id: string }>(`UPDATE provider_sync_tasks t
       SET status='FAILED',finished_at=now(),failed_count=1,error_message='PC_POLL_UNAVAILABLE',
         result=jsonb_build_object('status','FAILED','reason','PC_POLL_UNAVAILABLE') FROM upstream_accounts a
-      WHERE a.id=t.upstream_account_id AND a.storefront_id=$1 AND t.provider=$5 AND a.provider=t.provider AND t.status IN ('PENDING','RUNNING')
-        AND a.id=ANY($4::uuid[])
+      WHERE a.id=t.upstream_account_id AND a.storefront_id=$1 AND t.provider=$2 AND a.provider=t.provider AND t.status IN ('PENDING','RUNNING')
+        AND a.id=ANY($3::uuid[])
         AND ((t.status='RUNNING' AND (t.pc_poll_claim_id IS NULL OR a.poll_claim_id IS DISTINCT FROM t.pc_poll_claim_id OR a.poll_claim_deadline<=now()))
           OR a.historical_only OR a.status<>'ACTIVE' OR a.auth_status IN ('UNAUTHORIZED','UNKNOWN','REAUTH_REQUIRED')
-          OR a.application_id IS DISTINCT FROM $2 OR a.issuer IS DISTINCT FROM $3 OR cardinality(a.enabled_capabilities)=0)
-      RETURNING t.id,t.scope_kind,t.external_project_id,t.provider,t.upstream_account_id`, [...scope, accounts.map(account => account.id), provider]);
+          OR a.application_id IS DISTINCT FROM $4 OR a.issuer IS DISTINCT FROM $5 OR cardinality(a.enabled_capabilities)=0)
+      RETURNING t.id,t.scope_kind,t.external_project_id,t.provider,t.upstream_account_id`,
+    [scope[0], provider, accounts.map(account => account.id), scope[1], scope[2]]);
     for (const task of rows) if (task.scope_kind === 'PROJECT') {
       await client.query(`UPDATE provider_projects SET sync_status='FAILED',last_sync_finished_at=now(),last_sync_error='PC_POLL_UNAVAILABLE',
         last_sync_result=jsonb_build_object('taskId',$3::text,'status','FAILED','reason','PC_POLL_UNAVAILABLE'),

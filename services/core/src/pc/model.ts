@@ -12,6 +12,7 @@ export type ConnectionRow = {
   poll_claim_id: string | null; poll_claim_deadline: Date | null; poll_version: string; message_cursor: string;
   message_checkpoint?: PcMessageCheckpoint | null;
   last_synced_at: Date | null; next_poll_at: Date | null; problem: string | null;
+  polling_paused_at: Date | null; polling_paused_by: string | null; polling_pause_reason: string | null;
 };
 export type PlanRow = { id: string; name: string; duration_days: number; amount_minor: string; currency: string;
   capability: PcCapability; enabled: boolean };
@@ -20,6 +21,7 @@ export const connectionView = (row: ConnectionRow, moduleEnabled: boolean): PcCo
   siteId: row.storefront_id, status: row.auth_status, capabilities: moduleEnabled ? row.capabilities : [], enabledCapabilities: moduleEnabled ? row.enabled_capabilities : [],
   accessExpiresAt: row.access_expires_at?.toISOString() ?? null, refreshExpiresAt: row.refresh_expires_at?.toISOString() ?? null,
   lastSyncedAt: row.last_synced_at?.toISOString() ?? null, nextPollAt: row.next_poll_at?.toISOString() ?? null, problem: row.problem,
+  pollingPausedAt: row.polling_paused_at?.toISOString() ?? null,
 });
 export const planView = (row: PlanRow): PcPlan => ({ id: row.id, name: row.name, durationDays: row.duration_days,
   amountMinor: Number(row.amount_minor), currency: row.currency, capability: row.capability, enabled: row.enabled });

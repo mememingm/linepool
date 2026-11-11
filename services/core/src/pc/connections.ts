@@ -210,13 +210,47 @@ export class PcConnections {
   async adminConnections() {
     const { rows } = await this.db.query<ConnectionRow>(`SELECT * FROM upstream_accounts WHERE storefront_id=$1 AND NOT historical_only
       ORDER BY owner_kind DESC,created_at,id`, [this.environment.siteId]);
-    return rows.map(row => connectionView(row, this.environment.isModuleEnabled(this.environment.product)));
+    return rows.map(row => ({ ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
+      pollingPauseReason: row.polling_pause_reason }));
   }
   async requestPoll(id: string) {
     this.requireModule();
     const result = await this.db.query(`UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only`, [id, this.environment.siteId, this.environment.pcProvider]);
     if (!result.rowCount) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
     return { requested: true };
+  }
+  /** Pausing stops message polling only; refresh keeps running so the agent never has to re-authorize. */
+  async pause(actorId: string, id: string, reason: string) {
+    return this.db.transaction(async client => {
+      const { rows: [row] } = await client.query<ConnectionRow>(`SELECT * FROM upstream_accounts
+        WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only FOR UPDATE`,
+      [id, this.environment.siteId, this.environment.pcProvider]);
+      if (!row) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
+      if (row.owner_kind !== 'AGENT') throw new ApiFailure(400, 'PC_PAUSE_NOT_AGENT', 'Only agent connections can be paused');
+      if (row.polling_paused_at) throw new ApiFailure(409, 'PC_POLLING_ALREADY_PAUSED', 'Polling is already paused');
+      await client.query(`UPDATE upstream_accounts SET polling_paused_at=now(),polling_paused_by=$2,polling_pause_reason=$3 WHERE id=$1`,
+        [id, actorId, reason]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'PC_POLLING_PAUSE',$2,$3,'{}'::jsonb,$4::jsonb)`,
+      [actorId, id, reason, JSON.stringify({ pollingPausedAt: new Date().toISOString() })]);
+      return { paused: true };
+    });
+  }
+  async resume(actorId: string, id: string) {
+    return this.db.transaction(async client => {
+      const { rows: [row] } = await client.query<ConnectionRow>(`SELECT * FROM upstream_accounts
+        WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only FOR UPDATE`,
+      [id, this.environment.siteId, this.environment.pcProvider]);
+      if (!row) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
+      if (row.owner_kind !== 'AGENT') throw new ApiFailure(400, 'PC_PAUSE_NOT_AGENT', 'Only agent connections can be paused');
+      if (!row.polling_paused_at) throw new ApiFailure(409, 'PC_POLLING_NOT_PAUSED', 'Polling is not paused');
+      await client.query(`UPDATE upstream_accounts SET polling_paused_at=NULL,polling_paused_by=NULL,polling_pause_reason=NULL,
+        next_poll_at=now() WHERE id=$1`, [id]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'PC_POLLING_RESUME',$2,$3,$4::jsonb,'{}'::jsonb)`,
+      [actorId, id, 'Resume polling', JSON.stringify({ pollingPausedAt: row.polling_paused_at.toISOString(), reason: row.polling_pause_reason })]);
+      return { resumed: true };
+    });
   }
   async fixtureAction(actorId: string, id: string, externalNumberId: string, action: 'MISSING' | 'RESTORE' | 'EXPIRE') {
     this.requireModule();

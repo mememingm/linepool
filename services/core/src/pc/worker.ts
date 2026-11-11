@@ -11,6 +11,7 @@ import type { ProviderInbound } from '../providers/pingcode-adapter.js';
 import type { ConnectionRow, PcResource, MockSnapshotProgress, PcMessageCheckpoint } from './model.js';
 import { ApiFailure } from '../http.js';
 import { claimSnapshotTasks, completeSnapshotTasks, failSnapshotTasks, recoverSnapshotTasks, type ExistingSnapshotResource } from './snapshot-tasks.js';
+import { claimPollCandidate, claimRefreshCandidate, workerScopeClause, workerScopeValues, type WorkerScope } from './worker-scope.js';
 import { linePoolWaitServiceScope } from './connections.js';
 import { LocalPlatformInventory } from './local-inventory.js';
 
@@ -25,6 +26,11 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private stopping = false;
   onApplicationBootstrap() {
     if (!this.environment.isWorker || !this.environment.isModuleEnabled(this.environment.product)) return;
+    if (this.workerScope.mode === 'list' && !this.workerScope.ids.length) {
+      console.warn('PC_WORKER_SCOPE=list with an empty PC_WORKER_CONNECTION_IDS; no connection will be polled');
+    }
+    console.log(`PC worker scope: ${this.workerScope.mode}` + (this.workerScope.mode === 'agents'
+      ? `; excluding ${this.workerScope.exclude.length} connection(s)` : `; allow-list ${this.workerScope.ids.length} connection(s)`));
     this.timer = setInterval(() => this.schedule(), 1000);
     this.schedule();
   }
@@ -39,52 +45,39 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     await this.running;
   }
   private get scope() { return [this.environment.siteId, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER]; }
+  private get workerScope(): WorkerScope {
+    return { mode: this.environment.values.PC_WORKER_SCOPE,
+      ids: this.environment.values.PC_WORKER_CONNECTION_IDS, exclude: this.environment.values.PC_WORKER_EXCLUDE_CONNECTION_IDS };
+  }
   private async cycle() {
-    const connectionIds = this.environment.values.PC_WORKER_CONNECTION_IDS;
-    await recoverSnapshotTasks(this.db, this.scope, this.environment.pcProvider, connectionIds);
+    const scope = this.workerScope;
+    await recoverSnapshotTasks(this.db, this.scope, this.environment.pcProvider, scope);
     // An abandoned single-use refresh cannot be replayed, even if its original access token still appears valid.
     await this.db.query(`UPDATE upstream_accounts SET auth_status='UNKNOWN',problem='REFRESH_RESULT_UNKNOWN',refresh_token=NULL,
       refresh_claim_id=NULL,refresh_claim_deadline=NULL,token_version = (1 + token_version)
       WHERE storefront_id=$1 AND application_id=$2 AND issuer=$3 AND NOT historical_only
         AND provider=$4 AND auth_status='REFRESHING' AND refresh_claim_deadline<=now()
-        AND (cardinality($5::uuid[])=0 OR id=ANY($5::uuid[]))`, [...this.scope, this.environment.pcProvider, connectionIds]);
+        AND ${workerScopeClause('upstream_accounts', 5, 6, 7)}`, [...this.scope, this.environment.pcProvider, ...workerScopeValues(scope)]);
     await this.db.query(`UPDATE upstream_accounts SET auth_status='REAUTH_REQUIRED',problem='REFRESH_DEADLINE_EXPIRED',refresh_token=NULL,
       token_version = (1 + token_version),poll_claim_id=NULL,poll_claim_deadline=NULL,poll_version=poll_version+1
       WHERE storefront_id=$1 AND application_id=$2 AND issuer=$3 AND NOT historical_only AND auth_status='ACTIVE'
         AND provider=$4 AND (refresh_expires_at IS NULL OR refresh_expires_at<=now() OR refresh_token IS NULL)
-        AND (cardinality($5::uuid[])=0 OR id=ANY($5::uuid[]))`, [...this.scope, this.environment.pcProvider, connectionIds]);
+        AND ${workerScopeClause('upstream_accounts', 5, 6, 7)}`, [...this.scope, this.environment.pcProvider, ...workerScopeValues(scope)]);
     // Read-only source calls and inbox writes are idempotent; a lost poll resumes from its last committed cursor.
     await this.db.query(`UPDATE upstream_accounts SET poll_claim_id=NULL,poll_claim_deadline=NULL,poll_version=poll_version+1,next_poll_at=now()
       WHERE storefront_id=$1 AND application_id=$2 AND issuer=$3 AND provider=$4 AND NOT historical_only AND poll_claim_deadline<=now()
-        AND (cardinality($5::uuid[])=0 OR id=ANY($5::uuid[]))`, [...this.scope, this.environment.pcProvider, connectionIds]);
+        AND ${workerScopeClause('upstream_accounts', 5, 6, 7)}`, [...this.scope, this.environment.pcProvider, ...workerScopeValues(scope)]);
     await this.db.query('DELETE FROM pc_wait_demands WHERE waiting_until<=now()');
+    const claimBase = { storefrontId: this.scope[0]!, applicationId: this.scope[1]!, issuer: this.scope[2]!,
+      provider: this.environment.pcProvider, scope };
     for (let index = 0; index < 20 && !this.stopping; index++) {
-      const claimId = randomUUID();
-      const { rows: [claimed] } = await this.db.query<ConnectionRow>(`WITH candidate AS (
-        SELECT id FROM upstream_accounts WHERE storefront_id=$1 AND application_id=$2 AND issuer=$3
-          AND provider=$6 AND status='ACTIVE' AND NOT historical_only AND auth_status='ACTIVE'
-          AND refresh_claim_id IS NULL AND poll_claim_id IS NULL AND refresh_expires_at>now()
-          AND (access_expires_at IS NULL OR access_expires_at<=now()+$4*interval '1 second')
-          AND (access_expires_at IS NULL OR access_expires_at<refresh_expires_at)
-          AND (cardinality($7::uuid[])=0 OR id=ANY($7::uuid[]))
-        ORDER BY access_expires_at NULLS FIRST,id FOR UPDATE SKIP LOCKED LIMIT 1)
-        UPDATE upstream_accounts a SET auth_status='REFRESHING',refresh_claim_id=$5,refresh_claim_deadline=now()+interval '30 seconds',
-          token_version = (1 + a.token_version) FROM candidate c WHERE a.id=c.id RETURNING a.*`,
-      [...this.scope, this.environment.values.PC_REFRESH_EARLY_SECONDS, claimId, this.environment.pcProvider, connectionIds]);
+      const claimed = await claimRefreshCandidate(this.db, { ...claimBase, claimId: randomUUID(),
+        earlySeconds: this.environment.values.PC_REFRESH_EARLY_SECONDS });
       if (!claimed) break;
       await this.refresh(claimed);
     }
     for (let index = 0; index < 20 && !this.stopping; index++) {
-      const claimId = randomUUID();
-      const { rows: [claimed] } = await this.db.query<ConnectionRow>(`WITH candidate AS (
-        SELECT id FROM upstream_accounts WHERE storefront_id=$1 AND application_id=$2 AND issuer=$3 AND NOT historical_only
-          AND provider=$5 AND status='ACTIVE' AND auth_status='ACTIVE' AND access_expires_at>now()
-          AND refresh_claim_id IS NULL AND poll_claim_id IS NULL AND cardinality(enabled_capabilities)>0
-          AND (next_poll_at IS NULL OR next_poll_at<=now())
-          AND (cardinality($6::uuid[])=0 OR id=ANY($6::uuid[]))
-        ORDER BY next_poll_at NULLS FIRST,id FOR UPDATE SKIP LOCKED LIMIT 1)
-        UPDATE upstream_accounts a SET poll_claim_id=$4,poll_claim_deadline=now()+interval '60 seconds',poll_version=a.poll_version+1,next_poll_at=NULL
-          FROM candidate c WHERE a.id=c.id RETURNING a.*`, [...this.scope, claimId, this.environment.pcProvider, connectionIds]);
+      const claimed = await claimPollCandidate(this.db, { ...claimBase, claimId: randomUUID() });
       if (!claimed) break;
       await this.poll(claimed);
     }

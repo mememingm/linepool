@@ -17,6 +17,7 @@ import { AgentAftersales } from './agent-aftersales.js';
 const consentInput = z.strictObject({ state: z.string().regex(/^[a-f0-9]{64}$/),
   fixture: z.string().min(1).max(120).regex(/^[a-z0-9][a-z0-9-]*$/) });
 const fixtureInput = z.strictObject({ externalNumberId: z.string().min(1).max(200), action: z.enum(['MISSING', 'RESTORE', 'EXPIRE']) });
+const pauseInput = z.strictObject({ reason: z.string().trim().min(1).max(200) });
 @Controller('pc')
 export class PcAuthController {
   constructor(private readonly authorization: PcAuthorization) {}
@@ -117,6 +118,15 @@ export class PcAdminController {
   async list() { return { data: await this.connections.adminConnections() }; }
   @Post(':id/poll')
   async poll(@Param('id', new SchemaPipe(uuidSchema)) id: string) { return { data: await this.connections.requestPoll(id) }; }
+  @Post(':id/pause')
+  async pause(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(pauseInput)) input: z.infer<typeof pauseInput>) {
+    return { data: await this.connections.pause(request.user.id, id, input.reason) };
+  }
+  @Post(':id/resume')
+  async resume(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string) {
+    return { data: await this.connections.resume(request.user.id, id) };
+  }
   @Post(':id/mock-fixture')
   async fixture(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
     @Body(new SchemaPipe(fixtureInput)) input: z.infer<typeof fixtureInput>) {

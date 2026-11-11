@@ -10,6 +10,10 @@ export const pcConnectionSchema = z.object({
   capabilities: z.array(pcCapabilitySchema), enabledCapabilities: z.array(pcCapabilitySchema),
   accessExpiresAt: timestampSchema.nullable(), refreshExpiresAt: timestampSchema.nullable(),
   lastSyncedAt: timestampSchema.nullable(), nextPollAt: timestampSchema.nullable(), problem: z.string().nullable(),
+  /** Set while the platform has paused message polling; agents see the timestamp only, never the reason. */
+  pollingPausedAt: timestampSchema.nullable(),
+  /** Admin list only; omitted from agent responses. */
+  pollingPauseReason: z.string().nullable().optional(),
 });
 export const pcNumberSchema = z.object({
   id: uuidSchema, phoneNumber: z.string(), regionId: z.string(),
@@ -56,7 +60,7 @@ export type PcAuthStartInput = z.infer<typeof pcAuthStartInputSchema>;
 export const agentShopAlertKindSchema = z.enum([
   'RESOURCE_EXPIRES_BEFORE_SERVICE', 'RESOURCE_UNAVAILABLE', 'DELIVERY_FAILED', 'DELIVERY_RETRYING',
   'UNMATCHED_RECENT', 'LOW_STOCK', 'PRODUCT_HELD', 'CONNECTION_ATTENTION',
-  'SHOP_SUSPENDED_WITH_ACTIVE_SERVICES', 'CONNECTION_STALE',
+  'SHOP_SUSPENDED_WITH_ACTIVE_SERVICES', 'CONNECTION_STALE', 'POLLING_PAUSED',
 ]);
 export const agentShopBuyerRefSchema = z.object({ ref: z.string().regex(/^[a-f0-9]{8}$/) });
 export const agentShopAlertSampleSchema = z.object({
