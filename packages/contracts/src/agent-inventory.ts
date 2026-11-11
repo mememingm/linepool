@@ -28,7 +28,7 @@ export const agentSchema = z.object({
   status: partyStatusSchema,
   createdAt: timestamp,
   // Admin listing only.
-  email: z.string().optional(),
+  email: z.string().nullish(),
   balanceMinor: z.number().int().optional(),
   holdingCount: z.number().int().nonnegative().optional(),
 });

@@ -7,6 +7,7 @@ import { Workspace } from './workspace.js';
 import { Environment } from './environment.js';
 import { ReceivingProvider } from './providers/receiving-provider.js';
 import { PcShopOrdering } from './pc/shop-ordering.js';
+import { reserveOrderNumber } from './order-numbers.js';
 import { lockPointAccount, reserveOrderPoints, settleOrderPoints } from './points-wallet.js';
 import { OnceLeaseOrdering } from './once/lease-ordering.js';
 import type { IntentInput, Scenario } from './once/lease-common.js';
@@ -65,10 +66,12 @@ export class Ordering {
       if (total > BigInt(account.available_points)) throw new ApiFailure(409, 'INSUFFICIENT_POINTS', 'Insufficient points');
       const totalPoints = Number(total);
       const orderId = randomUUID();
+      // LinePool-only path (create() rejects other sites above): LP + Shanghai day + daily sequence.
+      const orderNumber = await reserveOrderNumber(client, this.environment.siteId);
       await client.query(
         `INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,duration_days,idempotency_key,product_snapshot,area_code,source_channel,fulfillment_status,receiving_mode,window_minutes,shop_id,shop_product_id)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'PROCESSING',$16,$17,$18,$19)`,
-        [orderId, `LP-${orderId.toUpperCase()}`, userId, input.region, input.service, input.plan, offer.name, input.quantity, offer.unit_points, totalPoints, offer.duration_days, input.idempotencyKey,
+        [orderId, orderNumber, userId, input.region, input.service, input.plan, offer.name, input.quantity, offer.unit_points, totalPoints, offer.duration_days, input.idempotencyKey,
           JSON.stringify({ name: offer.name, unitPoints: offer.unit_points, durationDays: offer.duration_days, receivingMode: offer.receiving_mode, windowMinutes: offer.window_minutes,
             codeRule, capability: offer.capability, allowRenewal: false, areaPrefix: offer.area_prefix, areaCode: input.areaCode ?? null,
             allocationMode: input.areaCode ? 'AREA_CODE' : 'AUTO', source: provider.source,

@@ -108,7 +108,8 @@ export class AgentInventoryController {
     if (request.user.role === 'ADMIN') {
       // Admins also get contact email, USD balance and active number count so the agent list is useful at a glance.
       const { rows } = await this.db.query(
-        `SELECT a.id,a.user_id,a.parent_agent_id,a.level,a.name,a.status,a.created_at,u.email,
+        `SELECT a.id,a.user_id,a.parent_agent_id,a.level,a.name,a.status,a.created_at,
+           CASE WHEN u.auth_kind='LOCAL' THEN u.email END AS email,
            COALESCE((SELECT b.balance_minor FROM balance_accounts b WHERE b.owner_type='AGENT' AND b.agent_id=a.id AND b.currency='USD'),0)::bigint AS balance_minor,
            (SELECT count(*) FROM number_holdings h WHERE h.owner_type='AGENT' AND h.agent_id=a.id AND h.status='ACTIVE')::int AS holding_count
          FROM agents a JOIN users u ON u.id=a.user_id ORDER BY a.level,a.parent_agent_id NULLS FIRST,a.created_at,a.id`);

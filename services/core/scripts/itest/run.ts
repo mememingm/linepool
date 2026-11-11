@@ -76,7 +76,20 @@ async function main() {
     try {
       await migration.connect();
       await assertIdentity(migration, database, testConfig.port);
-      const applied = await migrateDatabase(migration, new URL('../../../../db/migrations/', import.meta.url));
+      // 055 backfills public numbers for users that existed before the migration; insert three with
+      // deliberately out-of-order creation times to prove the backfill follows created_at, not insertion order.
+      const legacyUsers = [
+        { email: 'itest-legacy-late@example.invalid', name: 'Legacy late', at: '2025-01-03T00:00:00Z' },
+        { email: 'itest-legacy-first@example.invalid', name: 'Legacy first', at: '2025-01-01T00:00:00Z' },
+        { email: 'itest-legacy-middle@example.invalid', name: 'Legacy middle', at: '2025-01-02T00:00:00Z' },
+      ];
+      const applied = await migrateDatabase(migration, new URL('../../../../db/migrations/', import.meta.url), async file => {
+        if (!file.startsWith('055_')) return;
+        for (const user of legacyUsers) {
+          await migration.query('INSERT INTO users(email,password_hash,display_name,created_at) VALUES($1,$2,$3,$4)',
+            [user.email, 'itest-no-login', user.name, user.at]);
+        }
+      });
       console.log(`Applied ${applied.length} migrations`);
     } finally {
       await migration.end();

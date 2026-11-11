@@ -38,7 +38,7 @@ const numberFields = `s.id,n.id AS number_id,n.phone_number,n.region_id,r.name A
  WHEN ${sellableStock()} THEN 'AVAILABLE' ELSE 'UNSELLABLE' END AS sale_status`;
 const orderNeedsAttention = "(o.fulfillment_status='FAILED' OR EXISTS(SELECT 1 FROM number_allocations receiving WHERE receiving.order_id=o.id AND receiving.receiving_status='WAITING' AND receiving.expires_at<=now()) OR NOT EXISTS(SELECT 1 FROM point_reservations reservation WHERE reservation.id=o.point_reservation_id))";
 const orderFrom = 'FROM orders o JOIN users u ON u.id=o.user_id LEFT JOIN point_reservations reservation ON reservation.id=o.point_reservation_id';
-const orderFields = `o.id,o.order_number,o.user_id,u.display_name AS owner_name,o.plan_name,o.quantity,o.total_points,o.created_at,
+const orderFields = `o.id,o.order_number,o.user_id,u.display_name AS owner_name,u.public_no::int AS owner_public_no,o.plan_name,o.quantity,o.total_points,o.created_at,
  CASE WHEN reservation.status='RESERVED' THEN 'POINTS_RESERVED'
  WHEN reservation.status='RELEASED' THEN 'POINTS_RELEASED'
  WHEN reservation.status='CAPTURED' AND reservation.refunded_points=reservation.points THEN 'POINTS_REVERSED'
@@ -55,7 +55,7 @@ const allocationFrom = 'FROM number_allocations a JOIN phone_numbers n ON n.id=a
 const auditFields = 'a.*,u.display_name AS actor_name';
 const auditFrom = 'FROM admin_audit a JOIN users u ON u.id=a.actor_id';
 const userFrom = 'FROM users u JOIN point_accounts wallet ON wallet.user_id=u.id';
-const userFields = `u.id,u.email,u.display_name,u.role,u.auth_kind,u.account_status,u.created_at,wallet.available_points AS points_balance,u.is_demo,
+const userFields = `u.id,u.email,u.display_name,u.role,u.auth_kind,u.public_no::int AS public_no,u.account_status,u.created_at,wallet.available_points AS points_balance,u.is_demo,
  (SELECT count(*)::int FROM number_allocations a WHERE a.user_id=u.id AND ${linePoolAllocationScope()} AND a.released_at IS NULL) AS number_count,
  (SELECT count(*)::int FROM orders o WHERE o.user_id=u.id AND ${linePoolOrderScope()}) AS order_count`;
 const productFrom = 'FROM offers o JOIN regions r ON r.id=o.region_id';
@@ -104,7 +104,11 @@ export class Administration {
     switch (section) {
       case 'users':
         fields = userFields; from = userFrom; sort = 'u.created_at DESC,u.id';
-        if (input.search) add('(u.display_name ILIKE ? OR u.email ILIKE ? OR u.id::text ILIKE ?)', search);
+        if (input.search) {
+          const publicNo = /^u?(\d{6,})$/i.exec(input.search.trim());
+          if (publicNo) add('u.public_no=?', Number(publicNo[1]));
+          else add('(u.display_name ILIKE ? OR u.email ILIKE ? OR u.id::text ILIKE ?)', search);
+        }
         if (input.status) add('u.account_status=?', input.status);
         break;
       case 'numbers':

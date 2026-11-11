@@ -47,6 +47,7 @@ const date = z.string();
 export const adminUserSchema = z.object({
   id: uuidSchema, email: z.string(), display_name: z.string(), role: z.enum(['USER', 'ADMIN']),
   auth_kind: z.enum(['LOCAL', 'PINCLODE']).default('LOCAL'),
+  public_no: z.number().int().positive(),
   account_status: z.enum(['ACTIVE', 'DISABLED']), created_at: date, points_balance: z.number(),
   is_demo: z.boolean(), number_count: z.number(), order_count: z.number(),
 });
@@ -70,7 +71,7 @@ export const adminProductSchema = z.object({
   pc_project_id: z.string().nullable(), pc_project_name: z.string().nullable(),
 });
 export const adminOrderSchema = z.object({
-  id: uuidSchema, order_number: z.string(), user_id: uuidSchema, owner_name: z.string(),
+  id: uuidSchema, order_number: z.string(), user_id: uuidSchema, owner_name: z.string(), owner_public_no: z.number().int().positive(),
   plan_name: z.string(), quantity: z.number(), total_points: z.number(), created_at: date,
   payment_status: z.string(), fulfillment_status: fulfillmentStatusSchema, completed_at: date.nullable(),
   is_demo: z.boolean(), assigned_count: z.number(),

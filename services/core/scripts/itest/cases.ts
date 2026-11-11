@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import type { CreateOrderInput, User } from '@linepool/contracts';
+import type { CreateOrderInput, OrderDetail, User } from '@linepool/contracts';
 import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
@@ -18,6 +18,8 @@ import { PcShopOrdering } from '../../src/pc/shop-ordering.js';
 import { creditPoints, lockPointAccount, reserveOrderPoints } from '../../src/points-wallet.js';
 import { MockReceivingProvider } from '../../src/providers/mock-receiving-provider.js';
 import { Workspace } from '../../src/workspace.js';
+import { reserveOrderNumber } from '../../src/order-numbers.js';
+import { toUser, type UserRow } from '../../src/authentication.js';
 
 const initialPoints = 1000;
 const unitPoints = 37;
@@ -38,7 +40,7 @@ async function seed(db: Database): Promise<Fixtures> {
       VALUES($1,'itest-admin@example.invalid','itest-no-login','Integration administrator','ADMIN')`, [fixtures.adminId]);
     const agentUserId = fixtures.agentUserId;
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,auth_kind)
-      VALUES($1,'itest-agent@example.invalid','itest-no-login','Integration agent','PINCLODE')`, [agentUserId]);
+      VALUES($1,$2,'itest-no-login','Integration agent','PINCLODE')`, [agentUserId, `${agentUserId}@pinclode.invalid`]);
     await client.query("INSERT INTO agents(id,user_id,name) VALUES($1,$2,'Integration shop agent')", [fixtures.agentId, agentUserId]);
     await client.query(`INSERT INTO pc_agent_identities(site_id,application_id,issuer,subject,user_id,agent_id)
       VALUES('linepool','itest-linepool','itest-local','itest-agent',$1,$2)`, [agentUserId, fixtures.agentId]);
@@ -174,6 +176,121 @@ async function focusPolling(db: Database, connectionId: string) {
 export async function runIntegrationTests(db: Database, mock: Environment, shop: Environment) {
   const fixtures = await seed(db);
   const claimBase = { storefrontId: 'linepool', applicationId: 'itest-linepool', issuer: 'itest-local', provider: 'pingcode' as const };
+
+  const n1: { ids: string[]; numbers: string[] } = { ids: [], numbers: [] };
+
+  await test('N1 new orders use the Shanghai day and a daily sequence', async () => {
+    const userId = await buyer(db);
+    for (const area of ['301', '302', '303']) await stock(db, fixtures, area);
+    const service = ordering(db, shop);
+    const orders = [];
+    for (const area of ['301', '302', '303']) orders.push(await service.create(userId, request(area)));
+    const { rows: [day] } = await db.query<{ day: string }>("SELECT to_char((now() AT TIME ZONE 'Asia/Shanghai')::date,'YYMMDD') AS day");
+    assert.ok(day);
+    const expected = [`LP${day.day}0001`, `LP${day.day}0002`, `LP${day.day}0003`];
+    assert.deepEqual(orders.map(order => order.orderNumber), expected);
+    n1.ids = orders.map(order => order.id);
+    n1.numbers = orders.map(order => order.orderNumber);
+  });
+
+  await test('N4 migration backfilled public numbers by created_at', async () => {
+    const { rows } = await db.query<{ email: string; public_no: number }>(
+      `SELECT email,public_no::int AS public_no FROM users WHERE email LIKE 'itest-legacy-%@example.invalid' ORDER BY public_no`);
+    assert.deepEqual(rows, [
+      { email: 'itest-legacy-first@example.invalid', public_no: 100001 },
+      { email: 'itest-legacy-middle@example.invalid', public_no: 100002 },
+      { email: 'itest-legacy-late@example.invalid', public_no: 100003 },
+    ]);
+    const { rows: [checks] } = await db.query<{ missing: number; duplicates: number }>(`SELECT
+      count(*) FILTER (WHERE public_no IS NULL)::int AS missing,
+      (SELECT count(*)::int FROM (SELECT public_no FROM users GROUP BY public_no HAVING count(*)>1) d) AS duplicates FROM users`);
+    assert.deepEqual(checks, { missing: 0, duplicates: 0 });
+  });
+
+  await test('N5 a new user receives the next public number', async () => {
+    const { rows: [before] } = await db.query<{ max: number }>('SELECT max(public_no)::int AS max FROM users');
+    const { rows: [created] } = await db.query<{ public_no: number }>(
+      `INSERT INTO users(email,password_hash,display_name) VALUES($1,'itest-no-login','Integration numbered user')
+       RETURNING public_no::int AS public_no`, [`itest-numbered-${randomUUID()}@example.invalid`]);
+    assert.ok(created && before);
+    assert.equal(created.public_no, before.max + 1);
+  });
+
+  await test('N3 order numbers roll over at Shanghai midnight', async () => {
+    const last = await db.transaction(client => reserveOrderNumber(client, 'linepool', '2026-12-31T15:59:00Z'));
+    const next = await db.transaction(client => reserveOrderNumber(client, 'linepool', '2026-12-31T16:00:00Z'));
+    const second = await db.transaction(client => reserveOrderNumber(client, 'linepool', '2026-12-31T16:00:00Z'));
+    assert.equal(last, 'LP2612310001');
+    assert.equal(next, 'LP2701010001');
+    assert.equal(second, 'LP2701010002');
+  });
+
+  await test('N2 concurrent orders never reuse an order number', async () => {
+    const users = await Promise.all(Array.from({ length: 10 }, () => buyer(db)));
+    const areas = ['401', '402', '403', '404', '405', '406', '407', '408', '409'];
+    for (const area of areas) await stock(db, fixtures, area);
+    const service = ordering(db, shop);
+    const results = await Promise.allSettled(users.map((userId, index) => service.create(userId, request(areas[index] ?? '410'))));
+    const accepted = results.filter((result): result is PromiseFulfilledResult<OrderDetail> => result.status === 'fulfilled');
+    const rejected = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+    assert.equal(accepted.length, 9);
+    assert.equal(rejected.length, 1);
+    const numbers = accepted.map(result => result.value.orderNumber);
+    assert.equal(new Set(numbers).size, numbers.length);
+    assert.ok(numbers.every(number => /^LP\d{6}\d{4,}$/.test(number)));
+    const failure = (rejected[0] as PromiseRejectedResult).reason;
+    assert.ok(failure instanceof ApiFailure && failure.getStatus() === 409);
+    const failedBuyer = users[results.findIndex(result => result.status === 'rejected')];
+    const { rows: [failedOrders] } = await db.query<{ count: number }>('SELECT count(*)::int AS count FROM orders WHERE user_id=$1', [failedBuyer]);
+    assert.equal(failedOrders!.count, 0);
+  });
+
+  await test('N6 order searches match new prefixes and legacy numbers', async () => {
+    const aftersales = new AgentAftersales(db, shop);
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const prefix = n1.numbers[0]!.slice(0, 6);
+    assert.equal(prefix.length, 6);
+    const found = await aftersales.sales(aUser, { page: 1, pageSize: 50, q: prefix });
+    assert.deepEqual(found.data.filter(row => n1.numbers.includes(row.orderNumber)).map(row => row.orderNumber).sort(), [...n1.numbers].sort());
+    const lower = await aftersales.sales(aUser, { page: 1, pageSize: 50, q: prefix.toLowerCase() });
+    assert.equal(lower.data.filter(row => n1.numbers.includes(row.orderNumber)).length, 3);
+    // Accepted orders keep their commercial identity, so the legacy-format fixture is a new manual order.
+    const legacyNumber = await stock(db, fixtures, '304');
+    const legacyBuyer = await buyer(db);
+    const legacyOrderId = randomUUID();
+    const { rows: [legacyProduct] } = await db.query<{ id: string; plan: string | null; duration_days: number; unit_points: number }>(
+      'SELECT id,plan,duration_days,unit_points FROM shop_products WHERE shop_id=$1', [fixtures.shopId]);
+    assert.ok(legacyProduct);
+    await db.transaction(async client => {
+      await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
+        duration_days,idempotency_key,fulfillment_status,completed_at,shop_id,shop_product_id)
+        VALUES($1,'LP-LEGACYSEARCH0001',$2,'us','Telegram',$3,'Legacy search week',1,$4,$4,$5,$6,'COMPLETED',now(),$7,$8)`,
+      [legacyOrderId, legacyBuyer, legacyProduct.plan, legacyProduct.unit_points, legacyProduct.duration_days, randomUUID(), fixtures.shopId, legacyProduct.id]);
+      const reservation = await reserveOrderPoints(client, await lockPointAccount(client, legacyBuyer),
+        { orderId: legacyOrderId, points: legacyProduct.unit_points, description: 'Legacy search fixture' });
+      await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [legacyOrderId, reservation.id]);
+      await client.query(`INSERT INTO number_allocations(number_id,platform_id,user_id,order_id,assigned_at,expires_at)
+        VALUES($1,'Telegram',$2,$3,now(),now()+interval '7 days')`, [legacyNumber.numberId, legacyBuyer, legacyOrderId]);
+    });
+    const legacy = await aftersales.sales(aUser, { page: 1, pageSize: 50, q: 'LP-LEG' });
+    assert.ok(legacy.data.some(row => row.orderNumber === 'LP-LEGACYSEARCH0001'));
+  });
+
+  await test('N7 agent responses omit public numbers and placeholder emails', async () => {
+    const { rows: [row] } = await db.query<UserRow & { points_balance: number }>(
+      'SELECT u.*,0::int AS points_balance FROM users u WHERE u.id=$1', [fixtures.agentUserId]);
+    assert.ok(row);
+    const user = toUser(row);
+    assert.equal('publicNo' in user, false);
+    assert.equal(user.email, '');
+    assert.equal(JSON.stringify(user).includes('pinclode.invalid'), false);
+    const sales = await new AgentAftersales(db, shop).sales(agentUser(fixtures.agentUserId, fixtures.agentId), { page: 1, pageSize: 50 });
+    assert.ok(sales.data.length > 0);
+    const serialized = JSON.stringify(sales);
+    assert.equal(serialized.includes('publicNo'), false);
+    assert.equal(serialized.includes('pinclode.invalid'), false);
+    assert.ok(sales.data.every(sale => /^[a-f0-9]{8}$/.test(sale.buyer.ref)));
+  });
 
   await test('Order deducts points and allocates exactly once', async () => {
     const userId = await buyer(db);

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import type pg from 'pg';
 
-export async function migrateDatabase(client: pg.Client, directory: URL) {
+export async function migrateDatabase(client: pg.Client, directory: URL, before?: (file: string) => Promise<void>) {
   const appliedVersions: string[] = [];
   await client.query('BEGIN');
   try {
@@ -29,6 +29,8 @@ export async function migrateDatabase(client: pg.Client, directory: URL) {
       // statement end to avoid pending trigger events, then restore deferral.
       const checkOrderBindingImmediately = file === '037_once_lease_inventory.sql';
       if (checkOrderBindingImmediately) await client.query('SET CONSTRAINTS point_order_binding_guard IMMEDIATE');
+      // Integration fixtures seed legacy rows before a specific migration; production omits the hook.
+      await before?.(file);
       await client.query(sql);
       if (checkOrderBindingImmediately) await client.query('SET CONSTRAINTS point_order_binding_guard DEFERRED');
       await client.query('INSERT INTO schema_migrations(version,checksum) VALUES($1,$2)', [file, checksum]);

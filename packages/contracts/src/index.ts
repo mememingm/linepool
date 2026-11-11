@@ -61,10 +61,12 @@ export const resetPasswordInputSchema = z.strictObject({
 export type ForgotPasswordInput = z.infer<typeof forgotPasswordInputSchema>;
 export type ResetPasswordInput = z.infer<typeof resetPasswordInputSchema>;
 export const userSchema = z.object({
-  id: uuidSchema, email: z.string().email(), displayName: z.string(),
+  id: uuidSchema, email: z.string(), displayName: z.string(),
   isDemo: z.boolean(), pointsBalance: z.number().int().nonnegative(), createdAt: timestamp,
   role: z.enum(['USER', 'ADMIN']).default('USER'),
   authKind: z.enum(['LOCAL', 'PINCLODE']).default('LOCAL'),
+  /** Display-only site user number (U100023). Omitted for PinClode accounts; users.id stays internal. */
+  publicNo: z.number().int().positive().optional(),
   agentId: uuidSchema.nullable().default(null),
 });
 export const preferencesSchema = z.object({

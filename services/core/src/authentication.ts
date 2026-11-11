@@ -11,16 +11,20 @@ export type UserRow = {
   id: string; email: string; password_hash: string; display_name: string;
   is_demo: boolean; points_balance: number; expiry_notice: boolean; created_at: Date;
   role: 'USER' | 'ADMIN'; account_status: 'ACTIVE' | 'DISABLED';
-  auth_kind: 'LOCAL' | 'PINCLODE'; agent_id?: string | null;
+  auth_kind: 'LOCAL' | 'PINCLODE'; agent_id?: string | null; public_no?: string | number | null;
 };
 export type SessionRequest = Request & { user: User; sessionToken: string; sessionExpiresAt: Date };
 const dummyHash = hashSync('invalid-account-placeholder', 12);
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 export function toUser(row: UserRow): User {
+  const pinclode = row.auth_kind === 'PINCLODE';
+  const publicNo = row.public_no === null || row.public_no === undefined ? null : Number(row.public_no);
   return {
-    id: row.id, email: row.email, displayName: row.display_name,
+    id: row.id, email: pinclode ? '' : row.email, displayName: row.display_name,
     isDemo: row.is_demo, pointsBalance: row.points_balance, createdAt: row.created_at.toISOString(), role: row.role,
     authKind: row.auth_kind, agentId: row.agent_id ?? null,
+    // PinClode accounts never expose the generated placeholder email or their public number.
+    ...(pinclode || publicNo === null ? {} : { publicNo }),
   };
 }
 @Injectable()
