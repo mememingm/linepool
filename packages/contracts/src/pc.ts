@@ -14,7 +14,7 @@ export const pcConnectionSchema = z.object({
 export const pcNumberSchema = z.object({
   id: uuidSchema, phoneNumber: z.string(), regionId: z.string(),
   resourceExpiresAt: timestampSchema.nullable(), sourceMissing: z.boolean(), capabilities: z.array(pcCapabilitySchema),
-  /** Platforms this number is currently listed on, so the console can show where it is in service. */
+  /** Platforms this number is currently listed for sale on (not "in service"); the console shows this column. */
   platforms: z.array(z.object({ id: serviceSchema, name: z.string() })),
 });
 export const pcPlanInputSchema = z.strictObject({
