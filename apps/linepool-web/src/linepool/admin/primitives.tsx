@@ -1,4 +1,4 @@
-import { useId, type ComponentProps, type MouseEvent, type ReactNode } from 'react';
+import { Children, useId, type ComponentProps, type MouseEvent, type ReactNode } from 'react';
 import { AlertCircle, MoreHorizontal, RefreshCw, Smartphone, X } from 'lucide-react';
 import { Slot } from 'radix-ui';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/dropdown-menu';
@@ -90,11 +90,19 @@ export function DateText({ value }: { value: string | null }) {
   const p = useDisplayPreferences();
   return <>{value ? <time dateTime={value}>{p.date(value, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</time> : '—'}</>;
 }
+/** With no rows the empty message is shown inside the table, under its headers, rather than above it. */
 export function Table({ columns, children, label }: { columns: Array<string | ReactNode>; children: ReactNode; label: string }) {
-  return <div className="lp-admin-table-scroll" role="region" aria-label={label} tabIndex={0}><DataTable><TableHeader><TableRow>{columns.map((name, index) => <TableHead key={index} scope="col">{name}</TableHead>)}</TableRow></TableHeader><TableBody>{children}</TableBody></DataTable></div>;
+  const p = useDisplayPreferences();
+  const empty = Children.count(children) === 0;
+  return <div className="lp-admin-table-scroll" role="region" aria-label={label} tabIndex={0}><DataTable><TableHeader><TableRow>{columns.map((name, index) => <TableHead key={index} scope="col">{name}</TableHead>)}</TableRow></TableHeader><TableBody>{empty ? <TableRow><td className="lp-admin-table-empty" colSpan={columns.length}>{p.t('没有找到记录')}</td></TableRow> : children}</TableBody></DataTable></div>;
 }
 export function IconAction({ label, onClick, children, disabled = false }: { label: string; onClick: () => void; children: ReactNode; disabled?: boolean }) {
   return <AdminTooltip label={label}><span className="lp-admin-icon-wrap"><ActionButton variant="ghost" size="icon" className="lp-admin-icon-button" aria-label={label} onClick={onClick} disabled={disabled}>{children}</ActionButton></span></AdminTooltip>;
+}
+/** Focus the dialog itself on open: focusing the close button showed its tooltip, and the first Esc only dismissed that tooltip. */
+function focusContent(event: Event) {
+  event.preventDefault();
+  (event.currentTarget as HTMLElement | null)?.focus();
 }
 export function Modal({ title, onClose, children, busy = false, variant = 'dialog' }: { title: string; onClose: () => void; children: ReactNode; busy?: boolean; variant?: 'dialog' | 'drawer' | 'confirmation' }) {
   const titleId = useId();
@@ -103,8 +111,8 @@ export function Modal({ title, onClose, children, busy = false, variant = 'dialo
   const contents = <><header><Title id={titleId}>{title}</Title><IconAction label={p.t("关闭")} onClick={onClose} disabled={busy}><X size={18} /></IconAction></header>{children}</>;
   const className = `lp-admin-dialog lp-admin-theme${variant === 'drawer' ? ' lp-admin-drawer' : ''}`;
   const changeOpen = (open: boolean) => { if (!open && !busy) onClose(); };
-  if (variant === 'confirmation') return <AlertDialog open onOpenChange={changeOpen}><AlertDialogContent className={className} data-theme={p.theme} aria-labelledby={titleId} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}><AlertDialogDescription className="sr-only">{p.t("请核对操作对象并填写操作原因，确认后将执行此操作。")}</AlertDialogDescription>{contents}</AlertDialogContent></AlertDialog>;
-  return <Dialog open onOpenChange={changeOpen}><DialogContent className={className} data-theme={p.theme} showCloseButton={false} aria-labelledby={titleId} aria-describedby={undefined}
+  if (variant === 'confirmation') return <AlertDialog open onOpenChange={changeOpen}><AlertDialogContent className={className} data-theme={p.theme} aria-labelledby={titleId} onOpenAutoFocus={focusContent} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}><AlertDialogDescription className="sr-only">{p.t("请核对操作对象并填写操作原因，确认后将执行此操作。")}</AlertDialogDescription>{contents}</AlertDialogContent></AlertDialog>;
+  return <Dialog open onOpenChange={changeOpen}><DialogContent className={className} data-theme={p.theme} showCloseButton={false} aria-labelledby={titleId} aria-describedby={undefined} onOpenAutoFocus={focusContent}
     onEscapeKeyDown={event => { if (busy) event.preventDefault(); }} onInteractOutside={event => { if (busy) event.preventDefault(); }}>{contents}</DialogContent></Dialog>;
 }
 export function Facts({ rows }: { rows: [string, ReactNode][] }) {

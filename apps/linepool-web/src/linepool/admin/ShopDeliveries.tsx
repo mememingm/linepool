@@ -1,105 +1,136 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
+import type { AdminShopDeliveryAttempt } from '@linepool/contracts/admin';
 import { queryClient, workspaceApi as api } from '../api/query-client';
 import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
 import { apiMessage } from '../workspace-reference/workspace-data';
+import RecordPagination from '../workspace-reference/RecordPagination';
+import type { RecordPageSize } from '../workspace-reference/useRecordPagination';
 import SelectField from '../SelectField';
-import { ActionButton, Badge, DateText, Table } from './primitives';
+import { ActionButton, DateText, Modal, Table } from './primitives';
 
 const outcomeLabels: Record<string, string> = {
-  DELIVERED: '已投递',
-  UNMATCHED: '未识别平台',
-  AMBIGUOUS: '无法唯一匹配',
-  NO_BUYER: '无有效买家',
+  DELIVERED: '已送达用户',
+  UNRECOGNIZED: '没识别出平台',
+  NO_BUYER: '当时没有有效买家',
 };
+const outcomeRowLabels: Record<string, string> = { ...outcomeLabels, UNMATCHED: '没识别出平台', AMBIGUOUS: '匹配到多个平台' };
+const outcomeTones: Record<string, string> = { DELIVERED: 'success', UNMATCHED: 'warning', AMBIGUOUS: 'warning', NO_BUYER: 'neutral' };
 const attemptLabels: Record<string, string> = {
-  RETRYING: '等待重试',
-  FAILED: '投递失败',
+  RETRYING: '系统自动重试中',
+  FAILED: '需要手动重试',
 };
+/** Operator wording for a stored delivery error; the original text stays available on hover. */
+export function deliveryErrorLabel(raw: string) {
+  const text = raw.toLowerCase();
+  if (text.includes('timeout') || text.includes('timed out')) return '写入用户收件箱超时';
+  if (text.includes('deadlock') || text.includes('serializ') || text.includes('could not obtain lock')) return '数据库繁忙，写入冲突';
+  if (text.includes('connect') || text.includes('econn')) return '数据库连接中断';
+  if (text.includes('not found') || text.includes('no unique')) return '找不到这条短信对应的号码服务';
+  return '系统内部错误';
+}
 
-/** Immutable shop delivery outcomes plus mutable failed-attempt recovery. */
-export default function ShopDeliveries() {
+export type DeliveryTab = 'deliveries' | 'failed';
+type Props = { tab: DeliveryTab; outcome: string; today: boolean; page: number; pageSize: RecordPageSize; update: (key: string, value: string) => void };
+
+/** Shop delivery outcomes and failed attempts; filters live in the URL so dashboard links land on the same rows they count. */
+export default function ShopDeliveries({ tab, outcome, today, page, pageSize, update }: Props) {
   const p = useDisplayPreferences();
-  const [view, setView] = useState<'deliveries' | 'attempts'>('deliveries');
-  const [outcome, setOutcome] = useState('');
-  const [attemptStatus, setAttemptStatus] = useState('');
-  const [retrying, setRetrying] = useState('');
+  const [confirming, setConfirming] = useState<AdminShopDeliveryAttempt | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState('');
+  const outcomeFilter = outcome === 'DELIVERED' || outcome === 'UNRECOGNIZED' || outcome === 'NO_BUYER' ? outcome : undefined;
+  const attemptStatus = outcome === 'RETRYING' || outcome === 'FAILED' ? outcome : undefined;
   const deliveries = useQuery({
-    queryKey: ['admin-shop-deliveries', outcome],
-    queryFn: async ({ signal }) => api.adminShopDeliveries({ page: 1, pageSize: 50, ...(outcome ? { outcome: outcome as 'DELIVERED' | 'UNMATCHED' | 'AMBIGUOUS' | 'NO_BUYER' } : {}) }, { signal }),
-    staleTime: 0,
+    queryKey: ['admin-shop-deliveries', outcomeFilter, today, page, pageSize],
+    queryFn: async ({ signal }) => api.adminShopDeliveries({ page, pageSize, ...(outcomeFilter ? { outcome: outcomeFilter } : {}), ...(today ? { view: 'today' as const } : {}) }, { signal }),
+    enabled: tab === 'deliveries', staleTime: 0,
   }, queryClient);
   const attempts = useQuery({
-    queryKey: ['admin-shop-delivery-attempts', attemptStatus],
-    queryFn: async ({ signal }) => api.adminShopDeliveryAttempts({ page: 1, pageSize: 50, ...(attemptStatus ? { status: attemptStatus as 'RETRYING' | 'FAILED' } : {}) }, { signal }),
+    queryKey: ['admin-shop-delivery-attempts', attemptStatus, tab === 'failed' ? page : 1, pageSize],
+    queryFn: async ({ signal }) => api.adminShopDeliveryAttempts({ page: tab === 'failed' ? page : 1, pageSize, ...(attemptStatus ? { status: attemptStatus } : {}) }, { signal }),
+    staleTime: 0,
+  }, queryClient);
+  const failedCount = useQuery({
+    queryKey: ['admin-shop-delivery-attempts', 'FAILED', 'count'],
+    queryFn: async ({ signal }) => (await api.adminShopDeliveryAttempts({ page: 1, pageSize: 1, status: 'FAILED' }, { signal })).pagination.totalItems,
     staleTime: 0,
   }, queryClient);
   const deliveryRows = deliveries.data?.data ?? [];
   const attemptRows = attempts.data?.data ?? [];
+  const active = tab === 'deliveries' ? deliveries : attempts;
 
-  async function retry(provider: 'pingcode' | 'pingcode-mock', externalMessageId: string) {
-    if (retrying) return;
-    setRetrying(externalMessageId); setRetryError('');
+  async function retry() {
+    if (!confirming || retrying) return;
+    setRetrying(true); setRetryError('');
     try {
-      await api.adminRetryShopDeliveryAttempt(provider, externalMessageId);
-      toast.success(p.t('已加入补投队列，Worker 会在下一轮处理。'));
+      await api.adminRetryShopDeliveryAttempt(confirming.provider, confirming.externalMessageId);
+      setConfirming(null);
+      toast.success(p.t('已加入补投队列，系统会在下一轮（约 1 分钟内）重新投递。'));
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['admin-shop-delivery-attempts'] }),
         queryClient.invalidateQueries({ queryKey: ['admin-shop-deliveries'] }),
       ]);
     } catch (cause) { setRetryError(apiMessage(cause)); }
-    finally { setRetrying(''); }
+    finally { setRetrying(false); }
   }
 
-  return <details className="lp-admin-tech" open>
-    <summary>{p.t('店铺投递')}</summary>
-    <p className="lp-admin-context">{p.t('店铺代理收到的短信按发送方或正文关键词识别平台后投递给该号码在该平台的有效买家；未命中、无法唯一匹配或无有效买家的记录只在这里留档。投递失败只影响买家投递，不影响代理工作台。')}</p>
-    <div className="lp-admin-status-chips" role="group" aria-label={p.t('店铺投递视图')}>
-      <button type="button" aria-pressed={view === 'deliveries'} onClick={() => setView('deliveries')}>{p.t('投递结果')}</button>
-      <button type="button" aria-pressed={view === 'attempts'} onClick={() => setView('attempts')}>{p.t('投递失败')}{attempts.data ? ` (${attempts.data.pagination.totalItems})` : ''}</button>
-    </div>
-    {view === 'deliveries' ? <>
-      <label>{p.t('投递结果')}<SelectField aria-label={p.t('筛选店铺投递结果')} value={outcome} onValueChange={setOutcome} options={[
+  return <section className="lp-admin-deliveries" aria-label={p.t('店铺投递')}>
+    <p className="lp-admin-context">{p.t('代理连接收到的短信，按发送方或关键词识别出平台后，投给这个号码在该平台的买家。没识别出平台或当时没有买家的短信不会投递，只在这里留档。')}</p>
+    {tab === 'deliveries' ? <div className="lp-admin-toolbar">
+      <SelectField aria-label={p.t('筛选投递结果')} value={outcomeFilter ?? ''} onValueChange={value => update('outcome', value)} options={[
         { value: '', label: p.t('全部结果') },
         ...Object.entries(outcomeLabels).map(([value, label]) => ({ value, label: p.t(label) })),
-      ]} /></label>
-      {deliveries.isError && <p className="lp-admin-error" role="alert">{apiMessage(deliveries.error)}</p>}
-      {deliveries.isPending && <p className="lp-admin-context">{p.t('正在读取店铺投递记录…')}</p>}
-      {!deliveries.isPending && !deliveryRows.length && <p className="lp-admin-context">{p.t('暂无店铺投递记录。')}</p>}
-      {Boolean(deliveryRows.length) && <Table label={p.t('店铺投递')} columns={[p.t('时间'), p.t('号码'), p.t('发送方'), p.t('命中平台'), p.t('结果'), p.t('买家')]}>
+      ]} />
+      <div className="lp-admin-status-chips" role="group" aria-label={p.t('时间范围')}>
+        <button type="button" aria-pressed={!today} onClick={() => update('view', '')}>{p.t('全部时间')}</button>
+        <button type="button" aria-pressed={today} onClick={() => update('view', 'today')}>{p.t('今天')}</button>
+      </div>
+    </div> : <div className="lp-admin-toolbar">
+      <SelectField aria-label={p.t('筛选投递失败状态')} value={attemptStatus ?? ''} onValueChange={value => update('outcome', value)} options={[
+        { value: '', label: p.t('全部失败记录') },
+        ...Object.entries(attemptLabels).map(([value, label]) => ({ value, label: p.t(label) })),
+      ]} />
+      {failedCount.data ? <p className="lp-admin-context">{p.t('{value1} 条需要手动重试。系统会自动重试 5 次，仍失败的才需要你处理。', { value1: p.n(failedCount.data) })}</p> : null}
+    </div>}
+    {active.isError && <p className="lp-admin-error" role="alert">{apiMessage(active.error)}</p>}
+    {active.isPending && <p className="lp-admin-context" role="status">{p.t('正在读取…')}</p>}
+    {tab === 'deliveries' && <>
+      {Boolean(deliveryRows.length) && <Table label={p.t('店铺投递')} columns={[p.t('收到时间'), p.t('号码'), p.t('发送方'), p.t('识别平台'), p.t('投递结果'), p.t('买家')]}>
         {deliveryRows.map(row => <tr key={`${row.provider}/${row.externalMessageId}`}>
           <td><DateText value={row.occurredAt} /></td>
           <td><strong className="lp-admin-mono">{row.phoneNumber ?? '—'}</strong></td>
-          <td>{row.sender ?? '—'}</td>
-          <td>{row.platformName ?? row.platformId ?? '—'}</td>
-          <td><Badge value={row.outcome} /></td>
-          <td>{row.buyerName ?? row.buyerEmail ?? '—'}</td>
+          <td>{row.sender || '—'}</td>
+          <td>{row.platformName ?? row.platformId ?? <span className="lp-admin-faint">{p.t('未识别')}</span>}</td>
+          <td><span className="lp-admin-status" data-tone={outcomeTones[row.outcome]}>{p.t(outcomeRowLabels[row.outcome] ?? row.outcome)}</span></td>
+          <td>{row.buyerName ?? '—'}</td>
         </tr>)}
       </Table>}
-      {deliveries.data && <p className="lp-admin-context">{p.t('共')}{deliveries.data.pagination.totalItems}{p.t(' 条')}</p>}
-    </> : <>
-      <label>{p.t('失败状态')}<SelectField aria-label={p.t('筛选投递失败状态')} value={attemptStatus} onValueChange={setAttemptStatus} options={[
-        { value: '', label: p.t('全部状态') },
-        ...Object.entries(attemptLabels).map(([value, label]) => ({ value, label: p.t(label) })),
-      ]} /></label>
-      {retryError && <p className="lp-admin-error" role="alert">{retryError}</p>}
-      {attempts.isError && <p className="lp-admin-error" role="alert">{apiMessage(attempts.error)}</p>}
-      {attempts.isPending && <p className="lp-admin-context">{p.t('正在读取投递失败记录…')}</p>}
-      {!attempts.isPending && !attemptRows.length && <p className="lp-admin-context">{p.t('暂无投递失败记录。')}</p>}
-      {Boolean(attemptRows.length) && <Table label={p.t('投递失败')} columns={[p.t('时间'), p.t('号码'), p.t('发送方'), p.t('次数'), p.t('最后错误'), p.t('状态'), '']}>
+      {!deliveries.isPending && !deliveries.isError && !deliveryRows.length && <div className="lp-admin-state"><p>{p.t('没有符合条件的投递记录。')}</p></div>}
+    </>}
+    {tab === 'failed' && <>
+      {retryError && !confirming && <p className="lp-admin-error" role="alert">{retryError}</p>}
+      {Boolean(attemptRows.length) && <Table label={p.t('投递失败')} columns={[p.t('最近失败时间'), p.t('号码'), p.t('发送方'), p.t('已尝试'), p.t('失败原因'), p.t('状态'), '']}>
         {attemptRows.map(row => <tr key={`${row.provider}/${row.externalMessageId}`}>
           <td><DateText value={row.updatedAt} /></td>
           <td><strong className="lp-admin-mono">{row.phoneNumber ?? '—'}</strong></td>
-          <td>{row.sender ?? '—'}</td>
-          <td className="lp-admin-numeric">{row.attempts}</td>
-          <td><span title={row.lastError}>{row.lastError.length > 80 ? `${row.lastError.slice(0, 80)}…` : row.lastError}</span></td>
-          <td><Badge value={row.status} /></td>
-          <td><ActionButton size="sm" disabled={row.status !== 'FAILED' || Boolean(retrying)} busy={retrying === row.externalMessageId} onClick={() => void retry(row.provider, row.externalMessageId)}>{p.t('重试')}</ActionButton></td>
+          <td>{row.sender || '—'}</td>
+          <td className="lp-admin-numeric">{p.t('{value1} 次', { value1: row.attempts })}</td>
+          <td><span title={row.lastError}>{p.t(deliveryErrorLabel(row.lastError))}</span></td>
+          <td><span className="lp-admin-status" data-tone={row.status === 'FAILED' ? 'danger' : 'warning'}>{p.t(attemptLabels[row.status] ?? row.status)}</span></td>
+          <td>{row.status === 'FAILED' ? <ActionButton size="sm" onClick={() => { setRetryError(''); setConfirming(row); }}>{p.t('重试')}</ActionButton> : <small>{p.t('下次自动重试')} <DateText value={row.nextAttemptAt} /></small>}</td>
         </tr>)}
       </Table>}
-      {attempts.data && <p className="lp-admin-context">{p.t('共')}{attempts.data.pagination.totalItems}{p.t(' 条')}</p>}
+      {!attempts.isPending && !attempts.isError && !attemptRows.length && <div className="lp-admin-state"><p>{p.t('没有投递失败的记录。')}</p></div>}
     </>}
-  </details>;
+    <RecordPagination busy={active.isFetching} page={page} pageSize={pageSize} totalPages={active.data?.pagination.totalPages ?? 0} totalItems={active.data?.pagination.totalItems ?? 0} controls="lp-admin-records"
+      onPageChange={next => update('page', String(next))} onPageSizeChange={size => update('pageSize', String(size))} />
+    {confirming && <Modal title={p.t('重新投递这条短信')} variant="confirmation" busy={retrying} onClose={() => setConfirming(null)}><div className="lp-admin-dialog-body">
+      <p className="lp-admin-confirm-target">{confirming.phoneNumber ?? '—'} · {confirming.sender || '—'}</p>
+      <p className="lp-admin-context">{p.t('这条短信会加入补投队列，系统在下一轮（约 1 分钟内）重新投给买家。已经送达的不会重复投递。操作会记录在操作记录里。')}</p>
+      <p className="lp-admin-context">{p.t('上次失败原因：{value1}', { value1: p.t(deliveryErrorLabel(confirming.lastError)) })}</p>
+      {retryError && <p className="lp-admin-error" role="alert">{retryError}</p>}
+    </div><footer><ActionButton disabled={retrying} onClick={() => setConfirming(null)}>{p.t('取消')}</ActionButton><ActionButton variant="accent" busy={retrying} onClick={() => void retry()}>{p.t('确认重试')}</ActionButton></footer></Modal>}
+  </section>;
 }

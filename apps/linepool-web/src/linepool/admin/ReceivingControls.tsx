@@ -3,12 +3,10 @@ import { useQuery } from '@tanstack/react-query';
 import { z } from 'zod';
 import { toast } from 'sonner';
 import { type PlatformCodeRule, type ReceivingReviewView } from '../api/contracts';
-import { useAdminPlatforms } from './PlatformsPage';
 import { LinepoolApiError } from '../api/client';
 import { queryClient, workspaceApi as api } from '../api/query-client';
 import { apiFailureMessage } from '../i18n/api-errors';
 import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
-import SelectField from '../SelectField';
 import { Input } from '../ui/input';
 import { Textarea } from '../ui/textarea';
 import { Checkbox } from '../ui/checkbox';
@@ -16,10 +14,14 @@ import { ActionButton, Badge, DateText, Facts, Modal, State } from './primitives
 
 function failureMessage(cause: unknown) {
   if (cause instanceof LinepoolApiError) return apiFailureMessage(cause.code, cause.status);
-  return cause instanceof z.ZodError ? '请检查发送者、完整短信模板、验证码长度和操作原因。' : '操作失败，请重试。';
+  return cause instanceof z.ZodError ? '请检查发送方、验证码前后的文字、验证码位数和操作原因。' : '操作失败，请重试。';
 }
 
-function CodeRuleForm({ platformId, initial, onSaved }: { platformId: string; initial: PlatformCodeRule | null; onSaved: () => Promise<unknown> }) {
+/**
+ * One platform's recognition rule, edited in a dialog opened from that platform's row.
+ * Wording is for operators: which messages count as this platform, and where the code sits in the text.
+ */
+function CodeRuleForm({ platformId, platformName, initial, onSaved, onCancel, busy, setBusy }: { platformId: string; platformName: string; initial: PlatformCodeRule | null; onSaved: () => void; onCancel: () => void; busy: boolean; setBusy: (value: boolean) => void }) {
   const p = useDisplayPreferences();
   const [enabled, setEnabled] = useState(initial?.enabled ?? false);
   const [senders, setSenders] = useState(initial?.rule.senderAllowlist.join('\n') ?? '');
@@ -28,7 +30,6 @@ function CodeRuleForm({ platformId, initial, onSaved }: { platformId: string; in
   const [suffix, setSuffix] = useState(initial?.rule.bodySuffix ?? '');
   const [length, setLength] = useState(initial?.rule.codeLength ?? 6);
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function save() {
     if (busy) return;
@@ -37,40 +38,39 @@ function CodeRuleForm({ platformId, initial, onSaved }: { platformId: string; in
       await api.adminSavePlatformCodeRule(platformId, {
         enabled, rule: { senderAllowlist: senders.split(/\r?\n/).map(value => value.trim()).filter(Boolean), bodyKeywords: keywords.split(/\r?\n/).map(value => value.trim()).filter(Boolean), bodyPrefix: prefix, bodySuffix: suffix, codeLength: length }, reason,
       });
-      await onSaved();
-      toast.success(p.t('平台验证码规则已保存。'));
+      toast.success(p.t('识别规则已保存。'));
+      onSaved();
     } catch (cause) { setError(p.t(failureMessage(cause))); }
     finally { setBusy(false); }
   }
-  return <form onSubmit={event => { event.preventDefault(); void save(); }}>
+  const example = `${prefix}${'1'.repeat(Math.min(Math.max(length || 0, 0), 8))}${suffix}`;
+  return <form onSubmit={event => { event.preventDefault(); void save(); }}><div className="lp-admin-dialog-body">
     <fieldset className="lp-admin-form-grid" disabled={busy}>
-      <p className="lp-admin-context lp-admin-span">{p.t('先确认短信属于所购平台，再按精确发送者和完整文本模板识别首码。未启用规则的一次性商品不能购买。')}</p>
-      <label className="lp-admin-span">{p.t('允许的发送者（每行一个）')}<Textarea required rows={3} maxLength={4200} value={senders} onChange={event => setSenders(event.target.value)} /></label>
-      <label className="lp-admin-span">{p.t('正文关键词（每行一个，可留空）')}<Textarea rows={3} maxLength={1200} value={keywords} onChange={event => setKeywords(event.target.value)} /><small>{p.t('托管接码按发送者或正文关键词识别平台；一次性接码仍要求精确发送者和完整模板。')}</small></label>
-      <label className="lp-admin-span">{p.t('验证码前文本（保留空格）')}<Textarea rows={2} maxLength={4000} value={prefix} onChange={event => setPrefix(event.target.value)} /></label>
-      <label className="lp-admin-span">{p.t('验证码后文本（保留空格）')}<Textarea rows={2} maxLength={4000} value={suffix} onChange={event => setSuffix(event.target.value)} /></label>
-      <label>{p.t('验证码位数')}<Input type="number" required min={4} max={8} step={1} value={length} onChange={event => setLength(Number(event.target.value))} /></label>
-      <p className="lp-admin-context lp-admin-span">{p.t('整条短信须等于前文本＋指定位数数字＋后文本。发送者忽略大小写；模板中的空格会保留。')}</p>
-      <label className="lp-admin-checkbox lp-admin-span"><Checkbox checked={enabled} onCheckedChange={value => setEnabled(value === true)} />{p.t('启用此平台的首码识别规则')}</label>
-      <label className="lp-admin-span">{p.t('操作原因')}<Textarea required minLength={3} maxLength={500} value={reason} onChange={event => setReason(event.target.value)} /></label>
+      <p className="lp-admin-context lp-admin-span">{p.t('收到短信后，系统先判断它属于哪个平台，再从里面取出验证码。下面两项满足任意一项，就认为是 {value1} 的短信。', { value1: platformName })}</p>
+      <label className="lp-admin-span">{p.t('短信发送方（每行一个）')}<Textarea required rows={3} maxLength={4200} value={senders} onChange={event => setSenders(event.target.value)} /><small>{p.t('短信来自这些号码或名称时，算作这个平台。不区分大小写，例如 85474。')}</small></label>
+      <label className="lp-admin-span">{p.t('短信内容关键词（每行一个，可留空）')}<Textarea rows={3} maxLength={1200} value={keywords} onChange={event => setKeywords(event.target.value)} /><small>{p.t('发送方对不上时，短信内容里出现这些词也算这个平台，例如 Telegram code。')}</small></label>
+      <p className="lp-admin-context lp-admin-span">{p.t('下面三项用来从短信里准确取出验证码。')}</p>
+      <label className="lp-admin-span">{p.t('验证码前面的文字（空格也算）')}<Textarea rows={2} maxLength={4000} value={prefix} onChange={event => setPrefix(event.target.value)} /></label>
+      <label className="lp-admin-span">{p.t('验证码后面的文字（空格也算，可留空）')}<Textarea rows={2} maxLength={4000} value={suffix} onChange={event => setSuffix(event.target.value)} /></label>
+      <label>{p.t('验证码位数')}<Input type="number" inputMode="numeric" required min={4} max={8} step={1} value={length} onChange={event => setLength(Number(event.target.value))} /></label>
+      <div className="lp-admin-span lp-admin-field-note"><span>{p.t('按上面的设置，短信应该长这样（1 代表验证码）')}</span><code className="lp-admin-rule-example">{example || '—'}</code></div>
+      <p className="lp-admin-context lp-admin-span">{p.t('15 分钟一次性接码的商品要求更严：发送方必须对上，而且整条短信必须正好是“前面的文字 + 验证码 + 后面的文字”。没有启用规则的平台不能卖一次性接码。')}</p>
+      <label className="lp-admin-checkbox lp-admin-span"><Checkbox checked={enabled} onCheckedChange={value => setEnabled(value === true)} />{p.t('启用这条识别规则')}</label>
+      <label className="lp-admin-span">{p.t('操作原因')}<Textarea required minLength={3} maxLength={500} value={reason} onChange={event => setReason(event.target.value)} /><small>{p.t('会写入操作记录（至少 3 个字）。')}</small></label>
       {error && <p className="lp-admin-error lp-admin-span" role="alert">{error}</p>}
-      <div className="lp-admin-actions lp-admin-span"><ActionButton type="submit" variant="accent" busy={busy}>{p.t('保存验证码规则')}</ActionButton></div>
     </fieldset>
-  </form>;
+  </div><footer><ActionButton onClick={onCancel} disabled={busy}>{p.t('取消')}</ActionButton><ActionButton type="submit" variant="accent" busy={busy} disabled={reason.trim().length < 3 || !senders.trim()}>{p.t('保存识别规则')}</ActionButton></footer></form>;
 }
 
-export function PlatformRuleSettings() {
+/** Opened from a platform row; replaces the old page-level rule panel that pushed the platform table down. */
+export function CodeRuleModal({ platformId, platformName, onClose, onSaved }: { platformId: string; platformName: string; onClose: () => void; onSaved: () => void }) {
   const p = useDisplayPreferences();
-  const platforms = useAdminPlatforms();
-  const [chosen, setPlatformId] = useState('');
-  const platformId = chosen || platforms.data?.[0]?.id || '';
-  const rule = useQuery({ queryKey: ['admin-platform-code-rule', platformId], queryFn: ({ signal }) => api.adminPlatformCodeRule(platformId, { signal }), staleTime: 0, enabled: Boolean(platformId) }, queryClient);
-  return <details className="lp-admin-tech"><summary>{p.t('平台验证码识别规则')}</summary>
-    <label>{p.t('平台')}<SelectField aria-label={p.t('选择验证码规则平台')} value={platformId} onValueChange={setPlatformId} options={(platforms.data ?? []).map(platform => ({ value: platform.id, label: platform.name }))} /></label>
-    {!platformId && !platforms.isPending && <p className="lp-admin-context">{p.t('请先在平台管理中新增平台。')}</p>}
-    {platformId && <State loading={rule.isPending} error={rule.error ? p.t(failureMessage(rule.error)) : ''} retry={() => void rule.refetch()} />}
-    {rule.data && <CodeRuleForm key={`${platformId}:${rule.data.data?.version ?? 0}`} platformId={platformId} initial={rule.data.data} onSaved={() => rule.refetch()} />}
-  </details>;
+  const [busy, setBusy] = useState(false);
+  const rule = useQuery({ queryKey: ['admin-platform-code-rule', platformId], queryFn: ({ signal }) => api.adminPlatformCodeRule(platformId, { signal }), staleTime: 0 }, queryClient);
+  return <Modal title={p.t('{value1} 的识别规则', { value1: platformName })} onClose={onClose} busy={busy}>
+    {rule.isPending || rule.error ? <div className="lp-admin-dialog-body"><State loading={rule.isPending} error={rule.error ? p.t(failureMessage(rule.error)) : ''} retry={() => void rule.refetch()} /></div>
+      : <CodeRuleForm key={rule.data.data?.version ?? 0} platformId={platformId} platformName={platformName} initial={rule.data.data} busy={busy} setBusy={setBusy} onCancel={onClose} onSaved={onSaved} />}
+  </Modal>;
 }
 
 function ReviewForm({ view, onReviewed, busy, setBusy }: { view: ReceivingReviewView; onReviewed: () => void; busy: boolean; setBusy: (value: boolean) => void }) {

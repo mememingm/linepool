@@ -208,10 +208,12 @@ export class PcConnections {
     return { changed: Boolean(result.rowCount) };
   }
   async adminConnections() {
-    const { rows } = await this.db.query<ConnectionRow>(`SELECT * FROM upstream_accounts WHERE storefront_id=$1 AND NOT historical_only
-      ORDER BY owner_kind DESC,created_at,id`, [this.environment.siteId]);
+    const { rows } = await this.db.query<ConnectionRow & { agent_name: string | null }>(`SELECT ua.*,u.display_name AS agent_name FROM upstream_accounts ua
+      LEFT JOIN agents g ON g.id=ua.agent_id LEFT JOIN users u ON u.id=g.user_id
+      WHERE ua.storefront_id=$1 AND NOT ua.historical_only
+      ORDER BY ua.owner_kind DESC,ua.created_at,ua.id`, [this.environment.siteId]);
     return rows.map(row => ({ ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
-      pollingPauseReason: row.polling_pause_reason }));
+      pollingPauseReason: row.polling_pause_reason, agentName: row.agent_name }));
   }
   async requestPoll(id: string) {
     this.requireModule();

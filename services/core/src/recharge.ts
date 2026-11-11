@@ -58,6 +58,7 @@ export class Recharge {
     if (!admin && !userId) throw new ApiFailure(401, 'AUTH_REQUIRED', 'Authentication required');
     if (userId) add('r.user_id=?', userId);
     if (input.status) add('r.status=?', input.status);
+    if (admin && 'view' in input && input.view === 'today') clauses.push("r.created_at>=date_trunc('day',now())");
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
       if (admin) add('(r.order_number ILIKE ? OR u.email ILIKE ? OR u.display_name ILIKE ? OR r.provider_transaction_id ILIKE ?)', search);

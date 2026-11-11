@@ -7,7 +7,7 @@ import { adminQuerySchema, adminOrdersQuerySchema, adminSummarySchema, adminUser
   adminPlatformSchema, platformInputSchema, type PlatformInput, adminShopsSchema, officialShopInputSchema, type OfficialShopInput,
   agentShopSchema, shopProductInputSchema, adminShopProductSchema, shopProductHoldInputSchema, type ShopProductInput, type ShopProductHoldInput,
   adminShopDeliveryQuerySchema, adminShopDeliveryPageSchema, type AdminShopDeliveryQuery,
-  adminShopDeliveryAttemptQuerySchema, adminShopDeliveryAttemptPageSchema, shopDeliveryRetryResultSchema, type AdminShopDeliveryAttemptQuery,
+  adminShopDeliveryAttemptQuerySchema, adminShopDeliveryAttemptPageSchema, shopDeliveryRetryResultSchema, type AdminShopDeliveryAttemptQuery, adminOrderMessageSchema, adminNumberStatSchema,
   type AdminQuery, type NumberActionInput, type ProductInput, type UserStatusInput } from '@linepool/contracts/admin';
 import {
   accountProfileInputSchema, accountSchema, apiErrorSchema, catalogSchema, createOrderInputSchema, dashboardSchema,
@@ -157,6 +157,7 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
     pcSaveShopProduct(input: ShopProductInput, id?: string) {
       return request(`/pc/shop/products${id ? `/${uuidSchema.parse(id)}` : ''}`, dataResponseSchema(z.object({ id: uuidSchema })), { method: id ? 'PATCH' : 'POST', body: shopProductInputSchema.parse(input) });
     },
+    adminNumberStats(options?: ApiRequestOptions) { return request('/admin/number-stats', dataResponseSchema(z.array(adminNumberStatSchema)), options); },
     adminShopProducts(options?: ApiRequestOptions) { return request('/admin/shop-products', dataResponseSchema(z.array(adminShopProductSchema)), options); },
     adminShopDeliveries(input: Partial<AdminShopDeliveryQuery> = {}, options?: ApiRequestOptions) {
       return request(`/admin/shop-deliveries${query(adminShopDeliveryQuerySchema.parse(input))}`, adminShopDeliveryPageSchema, options);
@@ -325,7 +326,7 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
       return request(`/admin/numbers/${uuidSchema.parse(id)}`, dataResponseSchema(z.object({ number: adminNumberSchema, allocations: z.array(allocationSchema) })), options);
     },
     adminOrder(id: string, options?: ApiRequestOptions) {
-      return request(`/admin/orders/${uuidSchema.parse(id)}`, dataResponseSchema(z.object({ order: adminOrderSchema.extend({ product_snapshot: z.unknown() }), allocations: z.array(allocationSchema) })), options);
+      return request(`/admin/orders/${uuidSchema.parse(id)}`, dataResponseSchema(z.object({ order: adminOrderSchema.extend({ product_snapshot: z.unknown(), shop_name: z.string().nullable().default(null) }), allocations: z.array(allocationSchema), messages: z.array(adminOrderMessageSchema).optional() })), options);
     },
     adminResetPassword(id: string, input: AdminPasswordResetInput) {
       return request(`/admin/users/${uuidSchema.parse(id)}/reset-password`, dataResponseSchema(z.object({ changed: z.literal(true) })), { method: 'POST', body: adminPasswordResetInputSchema.parse(input) });

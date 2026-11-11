@@ -11,6 +11,8 @@ export const adminQuerySchema = paginationQuerySchema.extend({
   region: regionIdSchema.optional(),
   userId: uuidSchema.optional(),
   provider: z.enum(['pingcode', 'pingcode-mock']).optional(),
+  /** Numbers list only: one platform id. */
+  platform: z.string().trim().max(40).optional(),
 });
 export const adminOrderViewSchema = z.enum(['today', 'attention']);
 /** Old dashboard links remain usable; fulfillment status and list view are independent. */
@@ -88,6 +90,7 @@ export const allocationSchema = z.object({
 export const auditSchema = z.object({
   id: uuidSchema, actor_name: z.string(), action: z.string(), target_id: z.string(),
   reason: z.string(), before_data: z.unknown(), after_data: z.unknown(), created_at: date,
+  target_label: z.string().nullable().default(null),
 });
 export const adminProjectSchema = z.object({
   provider: z.enum(['pingcode', 'pingcode-mock']), external_project_id: z.string(),
@@ -130,7 +133,28 @@ export const adminSummarySchema = z.object({
   todayOrders: z.number(),
   recentOrders: z.array(adminOrderSchema), expiring: z.array(adminNumberSchema),
   recentAudit: z.array(auditSchema), exceptionOrders: z.number(),
+  /** Recharges created today that reached the user's wallet; same scope as the recharge list `view=today&status=SUCCEEDED`. */
+  /** Optional so an older API without these counts renders "unknown" rather than a misleading zero. */
+  todayRecharges: z.number().optional(), todayRechargePoints: z.number().optional(),
+  /** Shop delivery attempts currently in FAILED (same as the failed list filter). */
+  failedDeliveries: z.number().optional(),
+  /** Shop deliveries today that matched no platform or more than one (`outcome=UNRECOGNIZED&view=today`). */
+  todayUnrecognized: z.number().optional(),
 });
+/** One message seen on an order's number during its service window, as the administrator diagnoses "no code received". No body or code is returned. */
+export const adminOrderMessageSchema = z.object({
+  provider: z.string(), external_message_id: z.string(), phone_number: z.string(),
+  occurred_at: date, sender: z.string().nullable(), platform_id: z.string().nullable(), platform_name: z.string().nullable(),
+  outcome: z.enum(['DELIVERED', 'UNMATCHED', 'AMBIGUOUS', 'NO_BUYER', 'RETRYING', 'FAILED']),
+  has_code: z.boolean(), attempts: z.number().int().nullable(), last_error: z.string().nullable(),
+});
+export type AdminOrderMessage = z.infer<typeof adminOrderMessageSchema>;
+/** Storefront numbers per platform, counted with the same filters the numbers list uses. */
+export const adminNumberStatSchema = z.object({
+  platform_id: z.string(), platform_name: z.string(), total: z.number().int(), available: z.number().int(),
+  active: z.number().int(), expiring: z.number().int(), unsellable: z.number().int(),
+});
+export type AdminNumberStat = z.infer<typeof adminNumberStatSchema>;
 /** A country × platform combination that upstream projects actually provide numbers for. */
 export const productOptionSchema = z.object({
   region: regionIdSchema, country: z.string(), service: serviceSchema,
@@ -164,6 +188,8 @@ export const platformInputSchema = z.strictObject({
 export const adminPlatformSchema = z.object({
   id: serviceSchema, name: z.string(), isActive: z.boolean(), createdAt: z.string(),
   activeProducts: z.number().int(), availableSlots: z.number().int(), codeRuleEnabled: z.boolean(),
+  /** Shop products on sale (listed by the shop, not held, shop active); same scope as "在售" on the shop products page. */
+  shopProductsOnSale: z.number().int().optional(),
 });
 export type PlatformInput = z.infer<typeof platformInputSchema>;
 export type AdminPlatform = z.infer<typeof adminPlatformSchema>;
@@ -210,7 +236,9 @@ export type ShopProductHoldInput = z.infer<typeof shopProductHoldInputSchema>;
 /** Immutable outcome of routing one agent-connection SMS to a shop buyer. */
 export const shopDeliveryOutcomeSchema = z.enum(['DELIVERED', 'UNMATCHED', 'AMBIGUOUS', 'NO_BUYER']);
 export const adminShopDeliveryQuerySchema = paginationQuerySchema.extend({
-  outcome: shopDeliveryOutcomeSchema.optional(),
+  /** UNRECOGNIZED matches both UNMATCHED and AMBIGUOUS. */
+  outcome: z.union([shopDeliveryOutcomeSchema, z.literal('UNRECOGNIZED')]).optional(),
+  view: z.enum(['today']).optional(),
 });
 export const adminShopDeliverySchema = z.object({
   provider: z.enum(['pingcode', 'pingcode-mock']),

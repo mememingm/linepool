@@ -110,6 +110,8 @@ export class AdminController {
   async syncProducts(@Req() req: SessionRequest, @Body(new SchemaPipe(productSyncInputSchema)) input: ProductSyncInput) {
     return { data: await this.admin.syncProducts(req.user.id, input.reason) };
   }
+  @Get('number-stats')
+  async numberStats() { return { data: await this.admin.numberStats() }; }
   @Get(':section')
   list(@Param('section', new SchemaPipe(sectionSchema)) section: AdminSection,
     @Query(new SchemaPipe(adminQuerySchema)) input: AdminQuery) { return this.admin.list(section, input); }

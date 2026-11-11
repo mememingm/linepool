@@ -377,3 +377,62 @@
 @media (prefers-reduced-motion: reduce) {
   .lp-admin-theme *, .lp-admin-theme *::before, .lp-admin-theme *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Admin polish round 1 (2026-11-11) */
+a.lp-admin-tab { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+.lp-admin-tab-count { min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--admin-danger-bg); color: var(--destructive); font-size: 12px; line-height: 20px; text-align: center; }
+.lp-admin-diagnosis { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 0 0 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.lp-admin-diagnosis p { margin: 0; flex: 1 1 240px; }
+.lp-admin-diagnosis a { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-weight: 500; }
+.lp-admin-diagnosis[data-tone="success"] { background: var(--admin-success-bg); color: var(--admin-success); }
+.lp-admin-diagnosis[data-tone="warning"] { background: var(--admin-warning-bg); color: var(--admin-warning-ink); }
+.lp-admin-diagnosis[data-tone="danger"] { background: var(--admin-danger-bg); color: var(--destructive); }
+.lp-admin-diagnosis a { color: inherit; }
+.lp-admin-connection-state { min-width: 180px; max-width: 260px; }
+.lp-admin-connection-state small { display: block; margin-top: 4px; white-space: normal; }
+.lp-admin-connection-actions { display: flex; flex-direction: column; align-items: stretch; gap: 6px; min-width: 104px; }
+.lp-admin-email-cell { display: block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; word-break: normal; }
+.lp-admin-nowrap-cell { display: block; white-space: nowrap; }
+.lp-admin-deliveries { display: grid; gap: 0; }
+.lp-admin-dialog-body td.lp-admin-mono, .lp-admin-deliveries td .lp-admin-mono { white-space: nowrap; }
+.lp-admin-deliveries td:nth-child(5) span[title] { display: inline-block; max-width: 220px; }
+.lp-admin-official-shop-details { margin-top: 20px; }
+.lp-admin-deliveries > .lp-admin-context { margin: 18px 24px 0; }
+.lp-admin-deliveries > .lp-admin-toolbar, .lp-admin-records-card > .lp-admin-toolbar { margin: 0; padding: 14px 24px; }
+.lp-admin-deliveries > .lp-admin-toolbar .lp-admin-context { margin: 0; }
+.lp-admin-deliveries > .lp-admin-state, .lp-admin-deliveries > [role="status"], .lp-admin-deliveries > .lp-admin-error { margin: 0 24px 16px; }
+.lp-admin-records-card .lp-admin-table-scroll:is([aria-label="本站 PC 连接"], [aria-label="PC connections"]) th:last-child:empty { width: 152px; }
+.lp-admin-records-card .lp-admin-table-scroll:is([aria-label="投递失败"], [aria-label="Failed deliveries"]) th:last-child:empty { width: 132px; }
+.lp-admin-diagnosis-steps { margin: 0 0 6px; padding-left: 18px; display: grid; gap: 2px; }
+.lp-admin-diagnosis-steps li[data-ok] { opacity: .75; }
+.lp-admin-rule-example { display: block; margin-top: 4px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 6px; white-space: pre-wrap; word-break: break-all; font-size: 13px; }
+.lp-admin-numeric-link { color: inherit; text-decoration: none; font-variant-numeric: tabular-nums; }
+.lp-admin-numeric-link:hover, .lp-admin-numeric-link[aria-current="true"] { color: var(--primary); text-decoration: underline; }
+.lp-admin-pad { padding: 0 24px; }
+.lp-admin-info-banner { background: var(--admin-info-bg); color: var(--foreground); border-color: color-mix(in srgb, var(--primary) 20%, var(--border)); }
+.lp-admin-mobile-only { display: none; }
+@media (max-width: 767px) {
+  .lp-admin-toolbar > .lp-select-trigger { min-width: 140px; }
+  .lp-admin-toolbar > .lp-admin-status-chips { flex: 1 1 100%; }
+  /* Orders read as cards on phones: number + status on top, then user, product, points · time; the whole card opens details. */
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) table { min-width: 0; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) thead { display: none; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td { display: block; height: auto; padding: 0; border: 0; min-width: 0; text-align: left; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(1) { grid-column: 1; grid-row: 1; font-weight: 600; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(5) { grid-column: 2; grid-row: 1; justify-self: end; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(2), .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(3) { grid-column: 1 / -1; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(2) strong, .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(2) small { display: inline; margin-right: 6px; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(4) { grid-column: 1; color: var(--muted-foreground); font-size: 13px; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) .lp-admin-mobile-only { display: inline; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(6) { grid-column: 2; justify-self: end; color: var(--muted-foreground); font-size: 13px; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) tbody td:nth-child(7) { display: none; }
+  .lp-admin-table-scroll:is([aria-label="订单列表"], [aria-label="Order list"]) .lp-admin-short-id { white-space: nowrap; }
+}
+.lp-admin-table-empty { padding: 28px 16px !important; text-align: center; color: var(--muted-foreground); }
+.lp-admin-search-targets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.lp-admin-kbd { margin-left: 4px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; font: 11px/18px inherit; color: var(--muted-foreground); }
+@media (max-width: 767px) { .lp-admin-kbd { display: none; } }
+.lp-admin-number-stats { margin: 0 24px 16px; overflow: hidden; }
+.lp-admin-number-stats > .lp-admin-table-scroll { width: auto; margin: 0; overflow-x: auto; }
+.lp-admin-number-stats > .lp-admin-context { margin: 10px 16px 12px; }

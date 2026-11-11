@@ -1,9 +1,9 @@
 import { isStorefrontRegion } from '@linepool/contracts';
 import { Fragment, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
-import { AlertCircle, ArrowLeft, ArrowUpRight, Check, Clock3, Eye, FolderSync, Home, MessageSquare, PackageCheck, Pencil, Plus, RefreshCw, Search, ShieldCheck, Smartphone, Users, WalletCards, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ArrowUpRight, Check, Clock3, Coins, Eye, FolderSync, Home, MessageSquare, MessageSquareWarning, Network, PackageCheck, Pencil, Plus, RefreshCw, Search, SendHorizontal, ShieldCheck, Smartphone, WalletCards, X } from 'lucide-react';
 import { adminUserSchema, adminNumberSchema, adminProductSchema, adminOrderSchema, adminProjectSchema, adminReceiptSchema, auditSchema,
-  type AdminUser, type AdminNumber, type AdminProduct, type AdminOrder, type AdminReceipt, type Allocation, type ProductInput, type AdminQuery } from '@linepool/contracts/admin';
+  type AdminUser, type AdminNumber, type AdminProduct, type AdminOrder, type AdminOrderMessage, type AdminReceipt, type Allocation, type ProductInput, type AdminQuery } from '@linepool/contracts/admin';
 import { serviceSchema, adminRechargeRecordSchema, rechargeRulesSchema, parseRechargeAmount, formatRechargeAmount, rechargeAmountInput,
   type User, type RechargeRules, type RechargeSettings } from '../api/contracts';
 import { createLinepoolApi, LinepoolApiError } from '../api/client';
@@ -33,10 +33,12 @@ import { navigate } from '../../app/router';
 import { adminDescriptions, adminHref, adminTitles, type AdminPage } from './navigation';
 import { ApiDocumentation, WebhookManagement } from './IntegrationPages';
 import PcConnections from './PcConnections';
-import { PlatformRuleSettings, ReceivingReviewModal } from './ReceivingControls';
+import { ReceivingReviewModal } from './ReceivingControls';
 import PlatformsPage from './PlatformsPage';
 import ShopProducts from './ShopProducts';
 import ShopDeliveries from './ShopDeliveries';
+import { isConnectionAbnormal } from './connection-health';
+import type { ReactNode } from 'react';
 import './admin.css';
 
 const api = createLinepoolApi();
@@ -110,16 +112,25 @@ function AllocationTable({ items, onReviewed }: { items: Allocation[]; onReviewe
   </>;
 }
 type DetailTarget = { section: 'users' | 'numbers' | 'orders'; id: string };
-function UserDetail({ id }: { id: string }) {
+/** PinClode accounts carry a placeholder address that must never be shown. */
+function displayEmail(email: string, t: (text: string) => string) {
+  return email.endsWith('@pinclode.invalid') ? t('PinClode 代理') : email;
+}
+/** Who the account is, in operator terms; administrators signing in through PinClode are not agents. */
+function accountKind(user: Pick<AdminUser, 'role' | 'auth_kind' | 'email'>, t: (text: string) => string) {
+  if (user.role === 'ADMIN') return t('平台管理员');
+  return user.auth_kind === 'PINCLODE' ? t('PinClode 代理') : user.email;
+}
+function UserDetail({ id, open }: { id: string; open: (target: DetailTarget) => void }) {
   const p = useDisplayPreferences();
   const result = useResource(id, signal => api.adminUser(id, { signal }));
   if (!result.data) return <State {...result} />;
   const { user, numbers, orders } = result.data.data;
-  return <><div className="lp-admin-detail-hero"><strong>{user.display_name}</strong><span>{publicUserNo(user.public_no)}{user.auth_kind === 'PINCLODE' ? ` · ${p.t('PinClode 代理')}` : user.email ? ` · ${user.email}` : ''}</span><div><Badge value={user.account_status} /><Badge value={user.role} /></div></div><Facts rows={[
+  return <><div className="lp-admin-detail-hero"><strong>{user.display_name}</strong><span>{publicUserNo(user.public_no)}{accountKind(user, p.t) ? ` · ${accountKind(user, p.t)}` : ''}</span><div><Badge value={user.account_status} /><Badge value={user.role} /></div></div><Facts rows={[
     [p.t("用户编号"), publicUserNo(user.public_no)], [p.t("积分余额"), <strong className="lp-admin-big-number">{user.points_balance.toLocaleString()}{p.t(" 积分")}</strong>], [p.t("注册时间"), <DateText value={user.created_at} />],
     [p.t("持有号码"), p.t("{value1} 个", { value1: user.number_count })], [p.t("历史订单"), p.t("{value1} 笔", { value1: user.order_count })],
-  ]} /><details className="lp-admin-tech"><summary>{p.t("技术信息")}</summary><Facts rows={[[p.t("用户 ID"), <Identifier value={user.id} />]]} /></details><h3>{p.t("持有号码 · 最近 50 条")}</h3>{numbers.length ? <Table columns={[p.t("号码"), p.t("平台"), p.t("到期时间")]} label={p.t("用户号码")}>{numbers.map(n => <tr key={n.id}><td className="lp-admin-mono">{n.phone_number}</td><td>{n.service}</td><td><DateText value={n.expires_at} /></td></tr>)}</Table> : <p className="lp-admin-context">{p.t("该用户目前没有号码。")}</p>}
-    <h3>{p.t("历史订单 · 最近 50 条")}</h3>{orders.length ? <><OrderTable orders={orders} /><a href={adminHref('orders', { userId: id })}>{p.t("查看全部订单 ")}<ArrowUpRight size={14} /></a></> : <p className="lp-admin-context">{p.t("该用户还没有下过订单。")}</p>}</>;
+  ]} /><details className="lp-admin-tech"><summary>{p.t("技术信息")}</summary><Facts rows={[[p.t("用户 ID"), <Identifier value={user.id} />]]} /></details><h3>{p.t("持有号码 · 最近 50 条")}</h3>{numbers.length ? <Table columns={[p.t("号码"), p.t("平台"), p.t("到期时间")]} label={p.t("用户号码")}>{numbers.map(n => <tr key={n.id}><td><button type="button" className="lp-admin-text-button lp-admin-mono" onClick={() => open({ section: 'numbers', id: n.id })}>{n.phone_number}</button></td><td>{n.service}</td><td><DateText value={n.expires_at} /></td></tr>)}</Table> : <p className="lp-admin-context">{p.t("该用户目前没有号码。")}</p>}
+    <h3>{p.t("历史订单 · 最近 50 条")}</h3>{orders.length ? <><OrderTable orders={orders} onDetail={orderId => open({ section: 'orders', id: orderId })} /><a href={adminHref('orders', { userId: id })}>{p.t("查看全部订单 ")}<ArrowUpRight size={14} /></a></> : <p className="lp-admin-context">{p.t("该用户还没有下过订单。")}</p>}</>;
 }
 function NumberDetail({ id }: { id: string }) {
   const p = useDisplayPreferences();
@@ -136,25 +147,64 @@ function NumberDetail({ id }: { id: string }) {
       [p.t("PC 号码资源到期"), <DateText value={n.resource_expires_at} />],
     ]} /></details></>;
 }
-function OrderDetail({ id }: { id: string }) {
+const messageOutcomeLabels: Record<AdminOrderMessage['outcome'], string> = {
+  DELIVERED: '已送达用户', UNMATCHED: '没识别出平台，未投递', AMBIGUOUS: '匹配到多个平台，未投递', NO_BUYER: '当时没有有效买家',
+  RETRYING: '投递失败，系统自动重试中', FAILED: '投递失败，需要手动重试',
+};
+const messageOutcomeTones: Record<AdminOrderMessage['outcome'], string> = {
+  DELIVERED: 'success', UNMATCHED: 'warning', AMBIGUOUS: 'warning', NO_BUYER: 'neutral', RETRYING: 'warning', FAILED: 'danger',
+};
+/** One plain-language answer to "why didn't the user get a code", derived only from the rows shown below it. */
+function orderDiagnosis(messages: AdminOrderMessage[], platformId: string | undefined, t: (text: string, values?: Record<string, string | number>) => string): { tone: string; text: string; href?: string; link?: string } {
+  if (!messages.length) return { tone: 'warning', text: t('服务期内这个号码没有收到任何短信。通常是用户还没在对应平台点“发送验证码”，或者 PC 还没把短信同步过来。') };
+  const count = (...outcomes: AdminOrderMessage['outcome'][]) => messages.filter(message => outcomes.includes(message.outcome)).length;
+  const unrecognized = count('UNMATCHED', 'AMBIGUOUS'), failed = count('FAILED', 'RETRYING');
+  if (messages[0]!.outcome === 'DELIVERED') return { tone: 'success', text: t('最近一条短信已送达用户收件箱。如果用户仍说没收到，请让他刷新收件箱，或核对是不是在看另一个号码。') };
+  if (failed) return { tone: 'danger', text: t('有 {value1} 条短信投递失败，用户没收到。可以到投递失败列表手动重试。', { value1: failed }), href: adminHref('receipts', { tab: 'failed', outcome: 'FAILED' }), link: t('去投递失败列表') };
+  if (unrecognized) return { tone: 'warning', text: t('有 {value1} 条短信没识别出平台，所以没有投递。多半是这个平台的识别规则缺了发送方或关键词。', { value1: unrecognized }), href: adminHref('platforms', platformId ? { rule: platformId } : {}), link: t('去检查识别规则') };
+  if (count('NO_BUYER')) return { tone: 'neutral', text: t('短信识别出了平台，但当时这个号码在该平台没有有效买家（服务期外或已回收）。') };
+  return { tone: 'success', text: t('服务期内的短信都已送达。') };
+}
+function OrderMessages({ messages, platformId }: { messages: AdminOrderMessage[]; platformId?: string }) {
+  const p = useDisplayPreferences();
+  const diagnosis = orderDiagnosis(messages, platformId, p.t);
+  return <><h3>{p.t('收到的短信与投递结果')}</h3>
+    <div className="lp-admin-diagnosis" data-tone={diagnosis.tone} role="status"><p>{diagnosis.text}</p>{diagnosis.href && <a href={diagnosis.href}>{diagnosis.link} <ArrowUpRight size={14} /></a>}</div>
+    {messages.length > 0 && <Table columns={[p.t('收到时间'), p.t('号码'), p.t('发送方'), p.t('识别平台'), p.t('验证码'), p.t('投递结果')]} label={p.t('收到的短信与投递结果')}>{messages.map(message => <tr key={`${message.provider}/${message.external_message_id}`}>
+      <td><DateText value={message.occurred_at} /></td><td className="lp-admin-mono">{message.phone_number}</td><td>{message.sender || '—'}</td>
+      <td>{message.platform_name ?? message.platform_id ?? <span className="lp-admin-faint">{p.t('未识别')}</span>}</td>
+      <td>{message.has_code ? p.t('已提取') : <span className="lp-admin-faint">{p.t('未提取')}</span>}</td>
+      <td><span className="lp-admin-status" data-tone={messageOutcomeTones[message.outcome]}>{p.t(messageOutcomeLabels[message.outcome])}</span>{message.attempts ? <small>{p.t('已尝试 {value1} 次', { value1: message.attempts })}</small> : null}</td>
+    </tr>)}</Table>}
+    {messages.length >= 50 && <p className="lp-admin-context">{p.t('只显示最近 50 条。')}</p>}</>;
+}
+function OrderDetail({ id, open }: { id: string; open: (target: DetailTarget) => void }) {
   const p = useDisplayPreferences();
   const result = useResource(id, signal => api.adminOrder(id, { signal }));
   if (!result.data) return <State {...result} />;
-  const { order: o, allocations } = result.data.data;
+  const { order: o, allocations, messages } = result.data.data;
+  const current = allocations.find(item => !item.released_at) ?? allocations[0];
   return <><div className="lp-admin-detail-hero"><strong>{planLabel(o.plan_name, p.t)}</strong><span>{publicUserNo(o.owner_public_no)} · {o.owner_name} · {quantityLabel(o.quantity, p.language)} · {o.total_points}{p.t(" 积分")}</span><div><Badge value={orderStatus(o)} /></div></div><Facts rows={[
-    [p.t("用户编号"), publicUserNo(o.owner_public_no)], [p.t("订单编号"), <Identifier value={o.order_number} />], [p.t("已交付号码"), `${o.assigned_count} / ${o.quantity}`],
+    [p.t("订单编号"), <span className="lp-admin-mono">{o.order_number}</span>],
+    [p.t("用户"), <button type="button" className="lp-admin-text-button" onClick={() => open({ section: 'users', id: o.user_id })}>{publicUserNo(o.owner_public_no)} · {o.owner_name}</button>],
+    [p.t("店铺"), o.shop_name ?? <span className="lp-admin-faint">{p.t('平台自营')}</span>],
+    [p.t("号码"), current ? <a className="lp-admin-mono" href={adminHref('numbers', { search: current.phone_number })}>{current.phone_number}</a> : <span className="lp-admin-faint">{p.t('尚未交付')}</span>],
+    [p.t("平台"), current?.platform_id ?? '—'],
+    [p.t("服务期"), current ? <><DateText value={current.assigned_at} /> – <DateText value={current.released_at ?? current.expires_at} /></> : '—'],
+    [p.t("已交付号码"), `${o.assigned_count} / ${o.quantity}`],
     [p.t("结算"), <Badge value={o.payment_status} />], [p.t("开通"), <Badge value={o.fulfillment_status} />],
     [p.t("下单时间"), <DateText value={o.created_at} />], [p.t("完成时间"), <DateText value={o.completed_at} />],
-  ]} /><h3>{p.t("交付的号码")}</h3><AllocationTable items={allocations} onReviewed={result.retry} /><details className="lp-admin-tech"><summary>{p.t("技术信息 · 购买时商品快照")}</summary><Facts rows={[[p.t("用户 ID"), <Identifier value={o.user_id} />]]} /><pre className="lp-admin-json">{JSON.stringify(o.product_snapshot, null, 2)}</pre></details></>;
+  ]} />{messages ? <OrderMessages messages={messages} platformId={current?.platform_id} /> : <p className="lp-admin-context">{p.t('后台服务还没更新到新版本，暂时看不到这笔订单的短信和投递结果。')}</p>}<h3>{p.t("交付的号码")}</h3><AllocationTable items={allocations} onReviewed={result.retry} /><details className="lp-admin-tech"><summary>{p.t("技术信息 · 购买时商品快照")}</summary><Facts rows={[[p.t("用户 ID"), <Identifier value={o.user_id} />]]} /><pre className="lp-admin-json">{JSON.stringify(o.product_snapshot, null, 2)}</pre></details></>;
 }
-function Detail({ target, onClose }: { target: DetailTarget; onClose: () => void }) {
+const detailTitles: Record<DetailTarget['section'], string> = { users: '用户详情', numbers: '号码详情', orders: '订单详情' };
+function Detail({ target, onClose, open }: { target: DetailTarget; onClose: () => void; open: (target: DetailTarget) => void }) {
   const p = useDisplayPreferences();
-  const content = target.section === 'users' ? <UserDetail id={target.id} /> : target.section === 'numbers' ? <NumberDetail id={target.id} /> : <OrderDetail id={target.id} />;
-  return <Modal title={p.t("{value1}详情", { value1: adminTitles[target.section] })} variant="drawer" onClose={onClose}><div className="lp-admin-dialog-body">{content}</div></Modal>;
+  const content = target.section === 'users' ? <UserDetail id={target.id} open={open} /> : target.section === 'numbers' ? <NumberDetail id={target.id} /> : <OrderDetail id={target.id} open={open} />;
+  return <Modal title={p.t(detailTitles[target.section])} variant="drawer" onClose={onClose}><div className="lp-admin-dialog-body">{content}</div></Modal>;
 }
 function OrderTable({ orders, onDetail }: { orders: AdminOrder[]; onDetail?: (id: string) => void }) {
   const p = useDisplayPreferences();
-  return <Table columns={[p.t("订单号"), p.t("用户"), p.t("商品"), p.t("积分"), p.t("状态"), p.t("下单时间"), ...(onDetail ? [''] : [])]} label={p.t("订单列表")}>{orders.map(o => <tr key={o.id} className={onDetail ? 'lp-admin-clickable' : undefined} onClick={onDetail ? event => { if (isRowClick(event)) onDetail(o.id); } : undefined}><td><ShortId value={o.order_number} /></td><td><strong>{publicUserNo(o.owner_public_no)}</strong><small>{o.owner_name}</small></td><td>{planLabel(o.plan_name, p.t)}<small>{quantityLabel(o.quantity, p.language)}{o.assigned_count < o.quantity ? p.t(" · 已交付 {value1}", { value1: o.assigned_count }) : ''}</small></td><td className="lp-admin-numeric">{o.total_points}</td><td><Badge value={orderStatus(o)} /></td><td><DateText value={o.created_at} /></td>{onDetail && <td><IconAction label={p.t("查看订单详情")} onClick={() => onDetail(o.id)}><Eye size={16} /></IconAction></td>}</tr>)}</Table>;
+  return <Table columns={[p.t("订单号"), p.t("用户"), p.t("商品"), p.t("积分"), p.t("状态"), p.t("下单时间"), ...(onDetail ? [''] : [])]} label={p.t("订单列表")}>{orders.map(o => <tr key={o.id} className={onDetail ? 'lp-admin-clickable' : undefined} onClick={onDetail ? event => { if (isRowClick(event)) onDetail(o.id); } : undefined}><td><ShortId value={o.order_number} /></td><td><strong>{publicUserNo(o.owner_public_no)}</strong><small>{o.owner_name}</small></td><td>{planLabel(o.plan_name, p.t)}<small>{quantityLabel(o.quantity, p.language)}{o.assigned_count < o.quantity ? p.t(" · 已交付 {value1}", { value1: o.assigned_count }) : ''}</small></td><td className="lp-admin-numeric">{o.total_points}<span className="lp-admin-mobile-only">{p.t(" 积分")}</span></td><td><Badge value={orderStatus(o)} /></td><td><DateText value={o.created_at} /></td>{onDetail && <td><IconAction label={p.t("查看订单详情")} onClick={() => onDetail(o.id)}><Eye size={16} /></IconAction></td>}</tr>)}</Table>;
 }
 
 type ActionTarget = { kind: 'user'; user: AdminUser } | { kind: 'password'; user: AdminUser } | { kind: 'assign' | 'reclaim' | 'sale'; number: AdminNumber };
@@ -334,9 +384,10 @@ function RechargeSettingsEditor({ settings, onClose, onSuccess }: { settings: Re
     {error && <p className="lp-admin-error" role="alert">{error}</p>}
     </div><footer><ActionButton disabled={busy} onClick={onClose}>{p.t("取消")}</ActionButton><ActionButton type="submit" variant="accent" busy={busy}><Check size={16} />{p.t("保存充值规则")}</ActionButton></footer></form></Modal>;
 }
-function RechargesList({ input, revision, update }: Pick<ListProps, 'input' | 'revision' | 'update'>) {
+function RechargesList({ input, revision, update, toolbar }: Pick<ListProps, 'input' | 'revision' | 'update'> & { toolbar: ReactNode }) {
   const p = useDisplayPreferences();
   const settings = useResource('recharge-settings', signal => api.adminRechargeSettings({ signal }), revision);
+  const today = useResource('summary', signal => api.adminSummary({ signal }), revision);
   const result = useList('recharges', adminRechargeRecordSchema, input, revision);
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState<z.infer<typeof adminRechargeRecordSchema> | null>(null);
@@ -351,14 +402,14 @@ function RechargesList({ input, revision, update }: Pick<ListProps, 'input' | 'r
       [p.t("快捷金额"), rules?.presetsMinor.length ? rules.presetsMinor.map(amount).join('、') : p.t("未配置")],
       [p.t("在线支付"), <Badge value="NOT_CONNECTED" />], [p.t("最近修改"), config.updatedAt ? <><DateText value={config.updatedAt} /> · {config.updatedBy}</> : '—'],
     ]} /><p className="lp-admin-context">{p.t("在线支付接入后，用户付款成功会自动出现在下方的充值记录里。")}</p></>}
-    </section><div className="lp-admin-section-heading"><h2>{p.t("充值记录")}</h2></div><State {...result} columns={7} empty={result.data?.data.length === 0} />
+    </section><div className="lp-admin-section-heading"><h2>{p.t("充值记录")}</h2>{today.data && today.data.data.todayRecharges !== undefined && <a href={adminHref('recharges', { view: 'today', status: 'SUCCEEDED' })}>{p.t('今天已到账 {value1} 笔 · {value2} 积分', { value1: p.n(today.data.data.todayRecharges), value2: p.n(today.data.data.todayRechargePoints ?? 0) })} <ArrowUpRight size={14} /></a>}</div>{toolbar}<State {...result} columns={7} />
     {result.data && <Table columns={[p.t("充值单号 / 用户"), p.t("金额"), p.t("积分"), p.t("支付方式"), p.t("状态"), p.t("创建时间 / 到账时间"), '']} label={p.t("充值记录")}>{result.data.data.map(record => <tr key={record.id}>
-      <td><ShortId value={record.orderNumber} /><small>{record.ownerName} · {record.email}</small></td><td className="lp-admin-numeric">{formatRechargeAmount(record.amountMinor, record, p.locale)}</td><td className="lp-admin-numeric">{p.n(record.points)}</td>
+      <td><ShortId value={record.orderNumber} /><small className="lp-admin-nowrap-cell">{record.ownerName}</small><small className="lp-admin-email-cell" title={displayEmail(record.email, p.t)}>{displayEmail(record.email, p.t)}</small></td><td className="lp-admin-numeric">{formatRechargeAmount(record.amountMinor, record, p.locale)}</td><td className="lp-admin-numeric">{p.n(record.points)}</td>
       <td>{record.paymentMethod ?? '—'}</td><td><Badge value={record.status} /></td><td><DateText value={record.createdAt} /><small><DateText value={record.creditedAt} /></small></td><td><IconAction label={p.t("查看充值记录")} onClick={() => setSelected(record)}><Eye size={16} /></IconAction></td>
     </tr>)}</Table>}<Pager result={result} input={input} update={update} />
     {editing && config && <RechargeSettingsEditor settings={config} onClose={() => setEditing(false)} onSuccess={() => { setEditing(false); settings.retry(); toast.success(p.t("充值规则已保存。")); }} />}
     {selected && <Modal title={p.t("充值记录详情")} variant="drawer" onClose={() => setSelected(null)}><div className="lp-admin-dialog-body"><Facts rows={[
-      [p.t("充值单号"), selected.orderNumber], [p.t("用户"), `${selected.ownerName} · ${selected.email}`], [p.t("充值金额"), formatRechargeAmount(selected.amountMinor, selected, p.locale)],
+      [p.t("充值单号"), selected.orderNumber], [p.t("用户"), `${selected.ownerName} · ${displayEmail(selected.email, p.t)}`], [p.t("充值金额"), formatRechargeAmount(selected.amountMinor, selected, p.locale)],
       [p.t("兑换积分"), p.n(selected.points)], [p.t("状态"), <Badge value={selected.status} />], [p.t("支付方式"), selected.paymentMethod ?? '—'], [p.t("支付流水号"), selected.providerTransactionId ?? '—'],
       [p.t("创建时间"), <DateText value={selected.createdAt} />], [p.t("付款时间"), <DateText value={selected.paidAt} />], [p.t("积分到账时间"), <DateText value={selected.creditedAt} />],
     ]} /></div></Modal>}</>;
@@ -367,7 +418,7 @@ function RechargesList({ input, revision, update }: Pick<ListProps, 'input' | 'r
 const filters: Record<AdminPage, { value: string; label: string }[]> = {
   'api-docs': [], webhooks: [], connections: [], platforms: [],
   dashboard: [], users: [{ value: 'ACTIVE', label: '正常' }, { value: 'DISABLED', label: '已禁用' }],
-  numbers: [{ value: 'AVAILABLE', label: '可售' }, { value: 'ASSIGNED', label: '已分配' }, { value: 'UNSELLABLE', label: '不可售' }, { value: 'expiring', label: '3 天内到期' }],
+  numbers: [{ value: 'ACTIVE', label: '使用中' }, { value: 'AVAILABLE', label: '可售' }, { value: 'ASSIGNED', label: '已分配' }, { value: 'UNSELLABLE', label: '不可售' }, { value: 'expiring', label: '3 天内到期' }],
   products: [{ value: 'ACTIVE', label: '已上架' }, { value: 'INACTIVE', label: '已下架' }],
   projects: [{ value: 'ACTIVE', label: '已启用' }, { value: 'INACTIVE', label: '已停用' }],
   receipts: [{ value: 'IMPORTED', label: '已分发' }, { value: 'UNMATCHED', label: '未匹配用户' }, { value: 'PENDING', label: '待处理' }, { value: 'FAILED', label: '处理失败' }, { value: 'QUARANTINED', label: '已隔离' }],
@@ -396,19 +447,33 @@ function Pager({ result, input, update }: { result: { loading: boolean; data: { 
 function UsersList({ input, revision, detail, action, update }: ListProps) {
   const p = useDisplayPreferences();
   const result = useList('users', adminUserSchema, input, revision);
-  return <><State {...result} columns={6} empty={result.data?.data.length === 0} />{result.data && <Table columns={[p.t("用户"), p.t("积分余额"), p.t("号码"), p.t("订单"), p.t("状态"), p.t("注册时间"), '']} label={p.t("用户管理")}>{result.data.data.map(u => <tr key={u.id} className="lp-admin-clickable" onClick={event => { if (isRowClick(event)) detail({ section: 'users', id: u.id }); }}><td><strong>{u.display_name}{u.role === 'ADMIN' && <span className="lp-admin-inline-tag">{p.t("管理员")}</span>}{u.auth_kind === 'PINCLODE' && <span className="lp-admin-inline-tag">PinClode</span>}</strong><small>{publicUserNo(u.public_no)} · {u.auth_kind === 'PINCLODE' ? p.t('PinClode 代理') : u.email}</small></td><td className="lp-admin-numeric"><strong>{u.auth_kind === 'PINCLODE' ? '—' : u.points_balance.toLocaleString()}</strong></td><td className="lp-admin-numeric">{u.number_count}</td><td className="lp-admin-numeric">{u.order_count}</td><td><Badge value={u.account_status} /></td><td><DateText value={u.created_at} /></td><td><div className="lp-admin-row-actions"><IconAction label={p.t("查看用户详情")} onClick={() => detail({ section: 'users', id: u.id })}><Eye size={16} /></IconAction><RowMenu label={p.t("更多操作")} items={u.role === 'ADMIN' ? [] : [...(u.auth_kind === 'LOCAL' ? [{ label: p.t("查看该用户订单"), onSelect: () => navigate(adminHref('orders', { userId: u.id })) }, { label: p.t("重置密码"), onSelect: () => action({ kind: 'password', user: u }) }] : []), { label: u.account_status === 'ACTIVE' ? p.t("禁用账号") : p.t("启用账号"), danger: u.account_status === 'ACTIVE', onSelect: () => action({ kind: 'user', user: u }) }]} /></div></td></tr>)}</Table>}<Pager result={result} input={input} update={update} /></>;
+  return <><State {...result} columns={6} />{result.data && <Table columns={[p.t("用户"), p.t("积分余额"), p.t("号码"), p.t("订单"), p.t("状态"), p.t("注册时间"), '']} label={p.t("用户管理")}>{result.data.data.map(u => <tr key={u.id} className="lp-admin-clickable" onClick={event => { if (isRowClick(event)) detail({ section: 'users', id: u.id }); }}><td><strong>{u.display_name}{u.role === 'ADMIN' && <span className="lp-admin-inline-tag">{p.t("管理员")}</span>}{u.auth_kind === 'PINCLODE' && u.role !== 'ADMIN' && <span className="lp-admin-inline-tag">PinClode</span>}</strong><small>{publicUserNo(u.public_no)}{accountKind(u, p.t) ? ` · ${accountKind(u, p.t)}` : ''}</small></td><td className="lp-admin-numeric"><strong>{u.auth_kind === 'PINCLODE' ? '—' : u.points_balance.toLocaleString()}</strong></td><td className="lp-admin-numeric">{u.number_count}</td><td className="lp-admin-numeric">{u.order_count}</td><td><Badge value={u.account_status} /></td><td><DateText value={u.created_at} /></td><td><div className="lp-admin-row-actions"><IconAction label={p.t("查看用户详情")} onClick={() => detail({ section: 'users', id: u.id })}><Eye size={16} /></IconAction><RowMenu label={p.t("更多操作")} items={u.role === 'ADMIN' ? [] : [...(u.auth_kind === 'LOCAL' ? [{ label: p.t("查看该用户订单"), onSelect: () => navigate(adminHref('orders', { userId: u.id })) }, { label: p.t("重置密码"), onSelect: () => action({ kind: 'password', user: u }) }] : []), { label: u.account_status === 'ACTIVE' ? p.t("禁用账号") : p.t("启用账号"), danger: u.account_status === 'ACTIVE', onSelect: () => action({ kind: 'user', user: u }) }]} /></div></td></tr>)}</Table>}<Pager result={result} input={input} update={update} /></>;
 }
 type ListProps = { input: Partial<AdminQuery>; revision: number; detail: (value: DetailTarget) => void; action: (value: ActionTarget) => void; update: (key: string, value: string) => void };
+/** Per-platform × status counts; each cell opens the numbers list with the same filters. */
+function NumberStats({ revision, input }: { revision: number; input: Partial<AdminQuery> }) {
+  const p = useDisplayPreferences();
+  const stats = useResource('number-stats', signal => api.adminNumberStats({ signal }), revision);
+  if (!stats.data) return stats.error ? <p className="lp-admin-context lp-admin-pad">{p.t('按平台汇总暂时读取不到（后台服务更新后显示）。')}</p> : null;
+  const rows = stats.data.data;
+  const cell = (platform: string, status: string, value: number) => <a className="lp-admin-numeric-link" aria-current={input.platform === platform && (input.status ?? '') === status ? 'true' : undefined} href={adminHref('numbers', { platform, ...(status ? { status } : {}) })}>{p.n(value)}</a>;
+  return <details className="lp-admin-tech lp-admin-number-stats" open={!input.platform && !input.search}><summary>{p.t('按平台汇总（{value1} 个平台）', { value1: rows.length })}</summary>
+    <Table label={p.t('号码按平台汇总')} columns={[p.t('平台'), p.t('全部'), p.t('可售'), p.t('使用中'), p.t('3 天内到期'), p.t('不可售')]}>{rows.map(row => <tr key={row.platform_id}>
+      <td><strong>{row.platform_name}</strong></td><td className="lp-admin-numeric">{cell(row.platform_id, '', row.total)}</td><td className="lp-admin-numeric">{cell(row.platform_id, 'AVAILABLE', row.available)}</td>
+      <td className="lp-admin-numeric">{cell(row.platform_id, 'ACTIVE', row.active)}</td><td className="lp-admin-numeric">{cell(row.platform_id, 'expiring', row.expiring)}</td><td className="lp-admin-numeric">{cell(row.platform_id, 'UNSELLABLE', row.unsellable)}</td>
+    </tr>)}</Table>
+    <p className="lp-admin-context">{p.t('同一个号码在每个平台各算一次。点数字可以直接看对应的号码。')}</p></details>;
+}
 function NumbersList({ input, revision, detail, action, update }: ListProps) {
   const p = useDisplayPreferences();
   const result = useList('numbers', adminNumberSchema, input, revision);
-  return <><State {...result} columns={7} empty={result.data?.data.length === 0} />{result.data && <Table columns={[p.t("号码"), p.t("国家"), p.t("平台"), p.t("状态"), p.t("归属用户"), p.t("服务到期"), '']} label={p.t("号码管理")}>{result.data.data.map(n => <tr key={n.id} className="lp-admin-clickable" onClick={event => { if (isRowClick(event)) detail({ section: 'numbers', id: n.id }); }}><td><strong className="lp-admin-mono">{n.phone_number}</strong>{n.provider === 'pingcode' && <small>{p.t("上游 PC 号码")}</small>}</td><td>{n.country}<small>{n.prefix}</small></td><td>{n.service}</td><td><NumberStatus number={n} /></td><td>{n.owner_name ?? <span className="lp-admin-faint">—</span>}</td><td><DateText value={n.expires_at} /></td><td><div className="lp-admin-row-actions">{n.assigned_user_id ? <ActionButton size="sm" onClick={() => action({ kind: 'reclaim', number: n })}>{p.t("回收")}</ActionButton> : <ActionButton size="sm" disabled={n.sale_status !== 'AVAILABLE'} onClick={() => action({ kind: 'assign', number: n })}>{p.t("分配")}</ActionButton>}<RowMenu label={p.t("更多操作")} items={[{ label: p.t("查看详情和历史"), onSelect: () => detail({ section: 'numbers', id: n.id }) }, ...(n.assigned_user_id ? [] : [{ label: n.sale_enabled ? p.t("下架（暂停售卖）") : p.t("重新上架"), onSelect: () => action({ kind: 'sale', number: n }) }])]} /></div></td></tr>)}</Table>}<Pager result={result} input={input} update={update} /></>;
+  return <><NumberStats revision={revision} input={input} /><State {...result} columns={7} />{result.data && <Table columns={[p.t("号码"), p.t("国家"), p.t("平台"), p.t("状态"), p.t("归属用户"), p.t("服务到期"), '']} label={p.t("号码管理")}>{result.data.data.map(n => <tr key={n.id} className="lp-admin-clickable" onClick={event => { if (isRowClick(event)) detail({ section: 'numbers', id: n.id }); }}><td><strong className="lp-admin-mono">{n.phone_number}</strong>{n.provider === 'pingcode' && <small>{p.t("上游 PC 号码")}</small>}</td><td>{n.country}<small>{n.prefix}</small></td><td>{n.service}</td><td><NumberStatus number={n} /></td><td>{n.owner_name ?? <span className="lp-admin-faint">—</span>}</td><td><DateText value={n.expires_at} /></td><td><div className="lp-admin-row-actions">{n.assigned_user_id ? <ActionButton size="sm" onClick={() => action({ kind: 'reclaim', number: n })}>{p.t("回收")}</ActionButton> : <ActionButton size="sm" disabled={n.sale_status !== 'AVAILABLE'} onClick={() => action({ kind: 'assign', number: n })}>{p.t("分配")}</ActionButton>}<RowMenu label={p.t("更多操作")} items={[{ label: p.t("查看详情和历史"), onSelect: () => detail({ section: 'numbers', id: n.id }) }, ...(n.assigned_user_id ? [] : [{ label: n.sale_enabled ? p.t("下架（暂停售卖）") : p.t("重新上架"), onSelect: () => action({ kind: 'sale', number: n }) }])]} /></div></td></tr>)}</Table>}<Pager result={result} input={input} update={update} /></>;
 }
 function ProductsList({ input, revision, update, edit }: Pick<ListProps, 'input' | 'revision' | 'update'> & { edit: (product: AdminProduct) => void }) {
   const p = useDisplayPreferences();
   const result = useList('products', adminProductSchema, input, revision);
   const rows = result.data?.data ?? [];
-  return <><State {...result} columns={7} empty={result.data?.data.length === 0} />{result.data && <Table columns={[p.t("平台"), p.t("套餐"), p.t('服务窗口'), p.t("价格"), p.t("库存"), p.t("状态"), '']} label={p.t("商品管理")}>{rows.map((o, index) => <Fragment key={`${o.region_id}/${o.service}/${o.plan}`}>
+  return <><State {...result} columns={7} />{result.data && <Table columns={[p.t("平台"), p.t("套餐"), p.t('服务窗口'), p.t("价格"), p.t("库存"), p.t("状态"), '']} label={p.t("商品管理")}>{rows.map((o, index) => <Fragment key={`${o.region_id}/${o.service}/${o.plan}`}>
     {o.region_id !== rows[index - 1]?.region_id && <tr className="lp-admin-group-row"><th colSpan={7} scope="rowgroup">{o.country}{!isStorefrontRegion(o.region_id) && <Badge value="STOREFRONT_CLOSED" />}<small>{rows.filter(item => item.region_id === o.region_id).length}{p.t(" 个套餐")}</small></th></tr>}
     <tr className="lp-admin-clickable" onClick={event => { if (isRowClick(event)) edit(o); }}><td><strong>{o.service}</strong></td><td>{o.name}{o.area_prefix && <small>{p.t("号段 ")}{o.area_prefix}</small>}</td><td>{o.receiving_mode === 'ONE_TIME' ? p.t('一次性接码 · 15分钟') : <>{o.duration_days}{p.t(" 天")}</>}</td><td><strong>{o.unit_points}</strong>{p.t(" 积分")}</td><td className={o.available_count + o.pc_available_count === 0 ? 'lp-admin-low-stock' : undefined}>{o.available_count + o.pc_available_count}{p.t(" 个")}{o.available_count + o.pc_available_count === 0 && <small>{p.t("已无库存")}</small>}</td><td><Badge value={!isStorefrontRegion(o.region_id) ? 'STOREFRONT_CLOSED' : o.is_active ? 'PRODUCT_ON' : 'PRODUCT_OFF'} /></td><td><IconAction label={p.t("编辑价格和上下架")} onClick={() => edit(o)}><Pencil size={16} /></IconAction></td></tr>
   </Fragment>)}</Table>}<Pager result={result} input={input} update={update} /></>;
@@ -416,12 +481,26 @@ function ProductsList({ input, revision, update, edit }: Pick<ListProps, 'input'
 function OrdersList({ input, revision, update, detail }: Pick<ListProps, 'input' | 'revision' | 'update' | 'detail'>) {
   const p = useDisplayPreferences();
   const result = useList('orders', adminOrderSchema, input, revision);
-  return <><State {...result} columns={7} empty={result.data?.data.length === 0} />{result.data && <OrderTable orders={result.data.data} onDetail={id => detail({ section: 'orders', id })} />}<Pager result={result} input={input} update={update} /></>;
+  return <><State {...result} columns={7} />{result.data && <OrderTable orders={result.data.data} onDetail={id => detail({ section: 'orders', id })} />}<Pager result={result} input={input} update={update} /></>;
 }
 function ProjectsList({ input, revision, update }: Pick<ListProps, 'input' | 'revision' | 'update'>) {
   const p = useDisplayPreferences();
   const result = useList('projects', adminProjectSchema, input, revision);
-  return <><p className="lp-admin-context">{p.t("上游同步尚未接入，下面是系统里已保存的平台配置，一般不需要改动。")}</p><State {...result} columns={6} empty={result.data?.data.length === 0} />{result.data && <Table columns={[p.t("平台名称"), p.t("来源"), p.t("项目 ID"), p.t("配置状态"), p.t("已入库号码"), p.t("保存时间")]} label={p.t("平台项目")}>{result.data.data.map(item => <tr key={`${item.provider}/${item.external_project_id}`}><td><strong>{item.platform_name}</strong><small>{item.project_name}</small></td><td><Badge value={item.provider === 'pingcode' ? 'PC' : 'DEMO'} /></td><td><Identifier value={item.external_project_id} /></td><td><Badge value={item.is_active ? 'PROJECT_ACTIVE' : 'PROJECT_INACTIVE'} /></td><td>{item.number_count}</td><td><DateText value={item.synced_at} /></td></tr>)}</Table>}<Pager result={result} input={input} update={update} /></>;
+  return <><p className="lp-admin-context">{p.t("上游同步尚未接入，下面是系统里已保存的平台配置，一般不需要改动。")}</p><State {...result} columns={6} />{result.data && <Table columns={[p.t("平台名称"), p.t("来源"), p.t("项目 ID"), p.t("配置状态"), p.t("已入库号码"), p.t("保存时间")]} label={p.t("平台项目")}>{result.data.data.map(item => <tr key={`${item.provider}/${item.external_project_id}`}><td><strong>{item.platform_name}</strong><small>{item.project_name}</small></td><td><Badge value={item.provider === 'pingcode' ? 'PC' : 'DEMO'} /></td><td><Identifier value={item.external_project_id} /></td><td><Badge value={item.is_active ? 'PROJECT_ACTIVE' : 'PROJECT_INACTIVE'} /></td><td>{item.number_count}</td><td><DateText value={item.synced_at} /></td></tr>)}</Table>}<Pager result={result} input={input} update={update} /></>;
+}
+/** Which link of "number → platform → user service" failed for a received message, and what to do about it. */
+function ReceiptDiagnosis({ receipt }: { receipt: AdminReceipt }) {
+  const p = useDisplayPreferences();
+  const steps = [
+    { ok: Boolean(receipt.phone_number), label: p.t('号码'), okText: p.t('已对上本站号码 {value1}', { value1: receipt.phone_number ?? '' }), failText: p.t('这条短信的号码不在本站号码里'), next: p.t('核对这个号码是否已同步到本站；同步后可以重新处理。') },
+    { ok: Boolean(receipt.platform), label: p.t('平台'), okText: p.t('识别为 {value1}', { value1: receipt.platform ?? '' }), failText: p.t('没识别出是哪个平台的短信'), next: p.t('检查对应平台的识别规则是否缺了这个发送方或关键词。'), href: adminHref('platforms'), link: p.t('去平台与识别规则') },
+    { ok: Boolean(receipt.owner_name), label: p.t('用户服务'), okText: p.t('已送到 {value1}', { value1: receipt.owner_name ?? '' }), failText: p.t('收到时，这个号码在该平台没有有效的用户服务'), next: p.t('可能是服务已到期、已回收，或者还没卖出；这种情况不需要处理。') },
+  ];
+  const failed = steps.find(step => !step.ok);
+  return <div className="lp-admin-diagnosis" data-tone={failed ? 'warning' : 'success'} role="status"><div>
+    <ol className="lp-admin-diagnosis-steps">{steps.map(step => <li key={step.label} data-ok={step.ok || undefined}><strong>{step.label}</strong> {step.ok ? step.okText : step.failText}</li>)}</ol>
+    {failed && <p>{failed.next}</p>}
+  </div>{failed?.href && <a href={failed.href}>{failed.link} <ArrowUpRight size={14} /></a>}</div>;
 }
 function ReceiptsList({ input, revision, update, onProcessed }: Pick<ListProps, 'input' | 'revision' | 'update'> & { onProcessed?: () => void }) {
   const p = useDisplayPreferences();
@@ -449,20 +528,32 @@ function ReceiptsList({ input, revision, update, onProcessed }: Pick<ListProps, 
   useEffect(() => setSelected(null), [queryKey, revision]);
   const receiptStatus = (status: string) => status === 'PENDING' ? 'RECEIPT_PENDING' : status;
   const failureReason = (reason: string | null) => reason === 'No unique number/platform service at original reception time' ? p.t("未找到短信接收时对应的号码、平台和用户服务。") : reason ?? '—';
-  return <><p className="lp-admin-context">{p.t("「未匹配用户」的短信没有进入任何用户的收件箱，点开可查看原因。")}</p><State {...result} columns={6} empty={result.data?.data.length === 0} />{result.data && <Table columns={[p.t("收到时间"), p.t("号码"), p.t("平台 / 用户"), p.t("来源"), p.t("处理结果"), '']} label={p.t("收信记录")}>{result.data.data.map(item => <tr key={`${item.provider}/${item.external_message_id}`} className="lp-admin-clickable" onClick={event => { if (isRowClick(event)) setSelected(item); }}><td><DateText value={item.recorded_at} /></td><td><strong className="lp-admin-mono">{item.phone_number ?? p.t("号码待绑定")}</strong></td><td>{item.platform ?? p.t("平台待匹配")}<small>{item.owner_name ?? p.t("未匹配用户")}</small></td><td><Badge value={item.provider === 'pingcode' ? 'PC' : 'DEMO'} /></td><td><Badge value={receiptStatus(item.processing_status)} /></td><td><IconAction label={p.t("查看短信内容")} onClick={() => setSelected(item)}><Eye size={16} /></IconAction></td></tr>)}</Table>}<Pager result={result} input={input} update={update} />{selected && <Modal title={p.t("收信记录详情")} variant="drawer" busy={retrying} onClose={() => setSelected(null)}><div className="lp-admin-dialog-body"><h3 className="lp-admin-first-heading">{p.t("短信内容")}</h3><p className="lp-admin-message-body">{selected.body ?? p.t("无正文记录")}</p><Facts rows={[
-    [p.t("来源"), <Badge value={selected.provider === 'pingcode' ? 'PC' : 'DEMO'} />], [p.t("处理结果"), <Badge value={receiptStatus(selected.processing_status)} />],
-    [p.t("短信 ID"), <Identifier value={selected.external_message_id} />], [p.t("最近事件 ID"), selected.event_id ? <Identifier value={selected.event_id} /> : p.t("未记录")],
-    [p.t("号码"), selected.phone_number ?? p.t("待绑定")], [p.t("平台"), selected.platform ?? p.t("待匹配")], [p.t("用户"), selected.owner_name ?? p.t("未匹配用户")], [p.t("发信方"), selected.sender ?? '—'],
-    [p.t("PC 项目 ID"), selected.external_project_id ?? '—'], [p.t("上游号码 ID"), selected.external_number_id ?? '—'],
-    [p.t("短信接收时间"), <DateText value={selected.sms_received_at} />], [p.t("LP 收到时间"), <DateText value={selected.recorded_at} />],
-    [p.t("处理时间"), <DateText value={selected.processed_at} />], [p.t("推送次数"), selected.delivery_count], [p.t("异常原因"), failureReason(selected.failure_reason)],
+  return <><p className="lp-admin-context">{p.t("「未匹配用户」的短信没有进入任何用户的收件箱，点开可查看原因。")}</p><State {...result} columns={6} />{result.data && <Table columns={[p.t("收到时间"), p.t("号码"), p.t("平台 / 用户"), p.t("来源"), p.t("处理结果"), '']} label={p.t("收信记录")}>{result.data.data.map(item => <tr key={`${item.provider}/${item.external_message_id}`} className="lp-admin-clickable" onClick={event => { if (isRowClick(event)) setSelected(item); }}><td><DateText value={item.recorded_at} /></td><td><strong className="lp-admin-mono">{item.phone_number ?? p.t("号码待绑定")}</strong></td><td>{item.platform ?? p.t("平台待匹配")}<small>{item.owner_name ?? p.t("未匹配用户")}</small></td><td><Badge value={item.provider === 'pingcode' ? 'PC' : 'DEMO'} /></td><td><Badge value={receiptStatus(item.processing_status)} /></td><td><IconAction label={p.t("查看短信内容")} onClick={() => setSelected(item)}><Eye size={16} /></IconAction></td></tr>)}</Table>}<Pager result={result} input={input} update={update} />{selected && <Modal title={p.t("收信记录详情")} variant="drawer" busy={retrying} onClose={() => setSelected(null)}><div className="lp-admin-dialog-body"><h3 className="lp-admin-first-heading">{p.t("短信内容")}</h3><p className="lp-admin-message-body">{selected.body ?? p.t("无正文记录")}</p>
+    {selected.processing_status !== 'IMPORTED' && <ReceiptDiagnosis receipt={selected} />}<Facts rows={[
+    [p.t("处理结果"), <Badge value={receiptStatus(selected.processing_status)} />], [p.t("号码"), selected.phone_number ?? p.t("待绑定")], [p.t("平台"), selected.platform ?? p.t("待匹配")],
+    [p.t("用户"), selected.owner_name ?? p.t("未匹配用户")], [p.t("发信方"), selected.sender ?? '—'],
+    [p.t("短信接收时间"), <DateText value={selected.sms_received_at} />], [p.t("LP 收到时间"), <DateText value={selected.recorded_at} />], [p.t("处理时间"), <DateText value={selected.processed_at} />],
   ]} />
+  <details className="lp-admin-tech"><summary>{p.t("技术信息")}</summary><Facts rows={[
+    [p.t("来源"), <Badge value={selected.provider === 'pingcode' ? 'PC' : 'DEMO'} />], [p.t("短信 ID"), <Identifier value={selected.external_message_id} />], [p.t("最近事件 ID"), selected.event_id ? <Identifier value={selected.event_id} /> : p.t("未记录")],
+    [p.t("PC 项目 ID"), selected.external_project_id ?? '—'], [p.t("上游号码 ID"), selected.external_number_id ?? '—'], [p.t("推送次数"), selected.delivery_count], [p.t("异常原因"), failureReason(selected.failure_reason)],
+  ]} /></details>
   {onProcessed && selected.provider === 'pingcode-mock' && selected.processing_status !== 'IMPORTED' && <form className="lp-webhook-retry" onSubmit={event => { event.preventDefault(); void reprocess(); }}>
     <label>{p.t("重新处理原因")}<Textarea required minLength={3} maxLength={500} disabled={retrying} value={retryReason} onChange={event => setRetryReason(event.target.value)} placeholder={p.t("例如：已修复项目映射，重新匹配短信归属")} /></label>
     <p className="lp-admin-context">{p.t("仅重新匹配这条已保存的短信，不向 PC 发起新请求；处理结果将记录审计日志。")}</p>
     {retryError && <p role="alert" className="lp-admin-error">{retryError}</p>}
     <ActionButton type="submit" variant="accent" busy={retrying} disabled={retryReason.trim().length < 3}><RefreshCw size={15} />{p.t("重新处理")}</ActionButton>
   </form>}</div></Modal>}</>;
+}
+const searchLabels: Partial<Record<AdminPage, string>> = { users: '搜索用户', numbers: '搜索号码', products: '搜索商品', orders: '搜索订单', recharges: '搜索充值记录', projects: '搜索平台项目', receipts: '搜索收信记录' };
+/** Received messages and shop deliveries in one place; tabs live in the URL so dashboard links open the right view. */
+function ReceiptsPage({ tab, params, input, revision, update }: { tab: 'deliveries' | 'failed' | 'legacy'; params: URLSearchParams; input: Partial<AdminQuery>; revision: number; update: (key: string, value: string) => void }) {
+  const p = useDisplayPreferences();
+  const failed = useResource('receipts-failed-count', signal => api.adminShopDeliveryAttempts({ page: 1, pageSize: 1, status: 'FAILED' }, { signal }), revision);
+  const pageSize = [5, 10, 20].includes(Number(params.get('pageSize'))) ? Number(params.get('pageSize')) as 5 | 10 | 20 : 20;
+  const tabs = [['deliveries', '店铺投递'], ['failed', '投递失败'], ['legacy', '自营收信（旧）']] as const;
+  return <><div className="lp-admin-tabs" role="tablist" aria-label={p.t('收信与投递视图')}>{tabs.map(([key, label]) => <a key={key} role="tab" aria-selected={tab === key} className="lp-admin-tab" href={adminHref('receipts', key === 'deliveries' ? {} : key === 'failed' ? { tab: key, outcome: 'FAILED' } : { tab: key })}>{p.t(label)}{key === 'failed' && failed.data && failed.data.pagination.totalItems > 0 && <span className="lp-admin-tab-count">{p.n(failed.data.pagination.totalItems)}</span>}</a>)}</div>
+    {tab === 'legacy' ? <ReceiptsList input={input} revision={revision} update={update} /> : <ShopDeliveries key={tab} tab={tab} outcome={params.get('outcome') ?? ''} today={params.get('view') === 'today'} page={input.page ?? 1} pageSize={pageSize} update={update} />}</>;
 }
 function WebhookPage({ input, revision, update }: Pick<ListProps, 'input' | 'revision' | 'update'>) {
   const p = useDisplayPreferences();
@@ -485,12 +576,12 @@ function AgentsList({ revision }: AgentListProps) {
   const result = useResource(`agents:${revision}`, signal => api.agentAgents({ signal }), revision);
   const customers = useResource(`customers:${revision}`, signal => api.agentCustomers({ signal }), revision);
   const [selected, setSelected] = useState<{ ownerType: 'AGENT' | 'CUSTOMER'; id: string } | null>(null);
-  return <><p className="lp-admin-context">{p.t('历史代理与客户资料只读保留。当前代理连接请前往 PC 连接查看。')}</p><State {...result} columns={6} empty={result.data?.data.length === 0} />
+  return <><p className="lp-admin-context">{p.t('历史代理与客户资料只读保留。当前代理连接请前往 PC 连接查看。')}</p><State {...result} columns={6} />
     {result.data && <Table columns={[p.t('代理名称'), p.t('级别'), p.t('上级代理'), p.t('历史余额'), p.t('持有号码'), p.t('状态'), '']} label={p.t('历史代理')}>{result.data.data.map(agent => <tr key={agent.id}>
       <td><strong>{agent.name}</strong>{agent.email && <small>{agent.email}</small>}</td><td>{agent.level}</td><td>{agent.parentAgentId ? result.data!.data.find(item => item.id === agent.parentAgentId)?.name ?? agent.parentAgentId : p.t('直属平台')}</td>
       <td>{agent.balanceMinor !== undefined ? `${(agent.balanceMinor / 100).toFixed(2)} USD` : '—'}</td><td>{agent.holdingCount ?? '—'}</td><td><Badge value={agent.status} /></td><td><IconAction label={p.t('查看历史流水')} onClick={() => setSelected({ ownerType: 'AGENT', id: agent.id })}><Eye size={16} /></IconAction></td>
     </tr>)}</Table>}
-    <div className="lp-admin-section-heading"><h2>{p.t('历史客户')}</h2></div><State {...customers} columns={4} empty={customers.data?.data.length === 0} />
+    <div className="lp-admin-section-heading"><h2>{p.t('历史客户')}</h2></div><State {...customers} columns={4} />
     {customers.data && <Table columns={[p.t('客户名称'), p.t('所属代理'), p.t('状态'), '']} label={p.t('历史客户')}>{customers.data.data.map(customer => <tr key={customer.id}><td>{customer.name}</td><td>{customer.agentId ? result.data?.data.find(agent => agent.id === customer.agentId)?.name ?? customer.agentId : p.t('平台客户')}</td><td><Badge value={customer.status} /></td><td><IconAction label={p.t('查看历史流水')} onClick={() => setSelected({ ownerType: 'CUSTOMER', id: customer.id })}><Eye size={16} /></IconAction></td></tr>)}</Table>}
     {selected && <LedgerDrawer ownerType={selected.ownerType} ownerId={selected.id} title={p.t('历史余额流水')} onClose={() => setSelected(null)} />}
   </>;
@@ -536,11 +627,11 @@ function InventoryPage({ revision }: { revision: number }) {
   const paged = tab === 'stock' ? stock : tab === 'holdings' ? holdings : transactions;
   return <><p className="lp-admin-context">{p.t('历史分销数据只读保留，金额按原记录展示。')}</p><div className="lp-admin-tabs" role="tablist" aria-label={p.t('历史分销视图')}>{tabs.map(([key, label]) => <button type="button" key={key} role="tab" aria-selected={tab === key} className="lp-admin-tab" onClick={() => { setTab(key); setPage(1); }}>{p.t(label)}</button>)}</div>
     {(tab === 'stock' || tab === 'holdings' || tab === 'transactions') && <form className="lp-admin-toolbar lp-admin-tab-search" onSubmit={event => { event.preventDefault(); setPage(1); setQuery(search); }}><AppSearchInput className="lp-admin-search" aria-label={p.t('搜索历史记录')} maxLength={64} value={search} onValueChange={setSearch}><ActionButton type="submit" size="sm">{p.t('搜索')}</ActionButton></AppSearchInput></form>}
-    {tab === 'stock' && <><State {...stock} empty={stock.data?.data.length === 0} />{stock.data && <Table label={p.t('历史号码库存')} columns={[p.t('号码'), p.t('平台'), p.t('国家'), p.t('状态'), p.t('资源到期')]}>{stock.data.data.map(item => <tr key={item.id}><td>{item.phoneNumber}</td><td>{item.platformId}</td><td>{regionName(item.regionId)}</td><td><Badge value={item.status} /></td><td><DateText value={item.resourceExpiresAt} /></td></tr>)}</Table>}</>}
-    {tab === 'holdings' && <><State {...holdings} empty={holdings.data?.data.length === 0} />{holdings.data && <Table label={p.t('历史持有')} columns={[p.t('号码'), p.t('持有人'), p.t('国家'), p.t('平台'), p.t('状态'), p.t('有效期至')]}>{holdings.data.data.map(item => <tr key={item.id}><td>{item.phoneNumber}</td><td>{ownerName(item.agentId, item.customerId)}</td><td>{regionName(item.regionId)}</td><td>{item.service ?? '—'}</td><td><Badge value={item.status} /></td><td><DateText value={item.expiresAt} /></td></tr>)}</Table>}</>}
-    {tab === 'balances' && <><State {...balances} empty={balances.data?.data.length === 0} />{balances.data && <Table label={p.t('历史余额')} columns={[p.t('名称'), p.t('类型'), p.t('余额'), '']}>{balances.data.data.map(item => <tr key={item.id}><td>{ownerName(item.agentId, item.customerId)}</td><td>{p.t(item.ownerType === 'AGENT' ? '代理' : '客户')}</td><td>{(item.balanceMinor / 100).toFixed(2)} {item.currency}</td><td><ActionButton size="sm" onClick={() => setLedger({ ownerType: item.ownerType, id: (item.agentId ?? item.customerId)! })}>{p.t('查看历史流水')}</ActionButton></td></tr>)}</Table>}</>}
-    {tab === 'prices' && <><State {...prices} empty={prices.data?.data.length === 0} />{prices.data && <Table label={p.t('历史价格')} columns={[p.t('卖方'), p.t('买方'), p.t('国家'), p.t('平台'), p.t('价格'), p.t('状态')]}>{prices.data.data.map(item => <tr key={item.id}><td>{item.sellerType === 'PLATFORM' ? p.t('平台') : ownerName(item.agentId, null)}</td><td>{item.buyerAgentId ? ownerName(item.buyerAgentId, null) : p.t('通用规则')}</td><td>{regionName(item.regionId)}</td><td>{item.service}</td><td>{(item.unitAmountMinor / 100).toFixed(2)} {item.currency}</td><td>{p.t(item.isActive ? '启用' : '停用')}</td></tr>)}</Table>}</>}
-    {tab === 'transactions' && <><State {...transactions} empty={transactions.data?.data.length === 0} />{transactions.data && <Table label={p.t('历史交易')} columns={[p.t('单号'), p.t('类型'), p.t('买方'), p.t('金额'), p.t('状态'), p.t('创建时间')]}>{transactions.data.data.map(item => <tr key={item.id}><td><ActionButton size="sm" onClick={() => setTransactionId(item.id)}><ShortId value={item.orderNumber} /></ActionButton></td><td>{p.t(txKindLabel(item.orderNumber, item.kind))}</td><td>{ownerName(item.buyerAgentId, item.buyerCustomerId)}</td><td>{(item.amountMinor / 100).toFixed(2)} {item.currency}</td><td><Badge value={item.status} /></td><td><DateText value={item.createdAt} /></td></tr>)}</Table>}</>}
+    {tab === 'stock' && <><State {...stock} />{stock.data && <Table label={p.t('历史号码库存')} columns={[p.t('号码'), p.t('平台'), p.t('国家'), p.t('状态'), p.t('资源到期')]}>{stock.data.data.map(item => <tr key={item.id}><td>{item.phoneNumber}</td><td>{item.platformId}</td><td>{regionName(item.regionId)}</td><td><Badge value={item.status} /></td><td><DateText value={item.resourceExpiresAt} /></td></tr>)}</Table>}</>}
+    {tab === 'holdings' && <><State {...holdings} />{holdings.data && <Table label={p.t('历史持有')} columns={[p.t('号码'), p.t('持有人'), p.t('国家'), p.t('平台'), p.t('状态'), p.t('有效期至')]}>{holdings.data.data.map(item => <tr key={item.id}><td>{item.phoneNumber}</td><td>{ownerName(item.agentId, item.customerId)}</td><td>{regionName(item.regionId)}</td><td>{item.service ?? '—'}</td><td><Badge value={item.status} /></td><td><DateText value={item.expiresAt} /></td></tr>)}</Table>}</>}
+    {tab === 'balances' && <><State {...balances} />{balances.data && <Table label={p.t('历史余额')} columns={[p.t('名称'), p.t('类型'), p.t('余额'), '']}>{balances.data.data.map(item => <tr key={item.id}><td>{ownerName(item.agentId, item.customerId)}</td><td>{p.t(item.ownerType === 'AGENT' ? '代理' : '客户')}</td><td>{(item.balanceMinor / 100).toFixed(2)} {item.currency}</td><td><ActionButton size="sm" onClick={() => setLedger({ ownerType: item.ownerType, id: (item.agentId ?? item.customerId)! })}>{p.t('查看历史流水')}</ActionButton></td></tr>)}</Table>}</>}
+    {tab === 'prices' && <><State {...prices} />{prices.data && <Table label={p.t('历史价格')} columns={[p.t('卖方'), p.t('买方'), p.t('国家'), p.t('平台'), p.t('价格'), p.t('状态')]}>{prices.data.data.map(item => <tr key={item.id}><td>{item.sellerType === 'PLATFORM' ? p.t('平台') : ownerName(item.agentId, null)}</td><td>{item.buyerAgentId ? ownerName(item.buyerAgentId, null) : p.t('通用规则')}</td><td>{regionName(item.regionId)}</td><td>{item.service}</td><td>{(item.unitAmountMinor / 100).toFixed(2)} {item.currency}</td><td>{p.t(item.isActive ? '启用' : '停用')}</td></tr>)}</Table>}</>}
+    {tab === 'transactions' && <><State {...transactions} />{transactions.data && <Table label={p.t('历史交易')} columns={[p.t('单号'), p.t('类型'), p.t('买方'), p.t('金额'), p.t('状态'), p.t('创建时间')]}>{transactions.data.data.map(item => <tr key={item.id}><td><ActionButton size="sm" onClick={() => setTransactionId(item.id)}><ShortId value={item.orderNumber} /></ActionButton></td><td>{p.t(txKindLabel(item.orderNumber, item.kind))}</td><td>{ownerName(item.buyerAgentId, item.buyerCustomerId)}</td><td>{(item.amountMinor / 100).toFixed(2)} {item.currency}</td><td><Badge value={item.status} /></td><td><DateText value={item.createdAt} /></td></tr>)}</Table>}</>}
     {(tab === 'stock' || tab === 'holdings' || tab === 'transactions') && <RecordPagination busy={paged.loading} page={page} pageSize={pageSize} totalPages={paged.data?.pagination.totalPages ?? 0} totalItems={paged.data?.pagination.totalItems ?? 0} controls="lp-admin-records" onPageChange={setPage} onPageSizeChange={size => { setPageSize(size); setPage(1); }} />}
     <State loading={agents.loading || customers.loading} data={agents.data ?? customers.data} error={agents.error || customers.error} retry={() => { agents.retry(); customers.retry(); }} />
     {ledger && <LedgerDrawer ownerType={ledger.ownerType} ownerId={ledger.id} title={p.t('历史余额流水')} onClose={() => setLedger(null)} />}
@@ -553,34 +644,56 @@ function Dashboard({ revision, detail }: { revision: number; detail: (value: Det
   const [auditPage, setAuditPage] = useState(1);
   const [auditPageSize, setAuditPageSize] = useState<5 | 10 | 20>(5);
   const audit = useList('audit', auditSchema, { page: auditPage, pageSize: auditPageSize }, revision);
+  const connections = useResource('dashboard-connections', signal => api.adminPcConnections({ signal }), revision);
   if (!result.data) return result.loading ? <><div className="lp-admin-metrics" aria-hidden="true">{[0, 1, 2, 3].map(key => <Card className="lp-admin-metric-skeleton" key={key}><Skeleton /><Skeleton /></Card>)}</div><Card className="lp-admin-section"><State {...result} columns={7} /></Card></> : <State {...result} />;
   const s = result.data.data;
-  const metrics: { label: string; value: number; page: AdminPage; status?: string; view?: string; hint: string; icon: typeof Users }[] = [
-    { label: p.t("今日订单"), value: s.todayOrders, page: 'orders', view: 'today', hint: p.t("今天用户下的单"), icon: WalletCards },
-    { label: p.t("使用中的号码"), value: s.activeNumbers, page: 'numbers', status: 'ACTIVE', hint: p.t("已卖出且在服务期内"), icon: Smartphone },
-    { label: p.t("可售号码"), value: s.saleNumbers, page: 'numbers', status: 'AVAILABLE', hint: p.t("仅统计前台开放的地区"), icon: PackageCheck },
-    { label: p.t("用户总数"), value: s.users, page: 'users', hint: p.t("所有注册账号"), icon: Users },
+  const abnormal = connections.data ? connections.data.data.filter(connection => isConnectionAbnormal(connection)).length : null;
+  const metrics: { label: string; value: number | undefined; href: string; hint: string; icon: typeof WalletCards }[] = [
+    { label: p.t("今日订单"), value: s.todayOrders, href: adminHref('orders', { view: 'today' }), hint: p.t("今天用户下的单"), icon: WalletCards },
+    { label: p.t("今日充值"), value: s.todayRecharges, href: adminHref('recharges', { view: 'today', status: 'SUCCEEDED' }), hint: s.todayRechargePoints === undefined ? p.t('后台服务更新后显示') : p.t("{value1} 积分已到账", { value1: p.n(s.todayRechargePoints) }), icon: Coins },
+    { label: p.t("使用中的号码"), value: s.activeNumbers, href: adminHref('numbers', { status: 'ACTIVE' }), hint: p.t("已卖出且在服务期内"), icon: Smartphone },
+    { label: p.t("可售号码"), value: s.saleNumbers, href: adminHref('numbers', { status: 'AVAILABLE' }), hint: p.t("仅统计前台开放的地区"), icon: PackageCheck },
   ];
-  const todos = [
+  const todos = ([
+    { count: s.failedDeliveries, label: p.t("条短信投递失败，需要手动重试"), empty: p.t("没有投递失败"), href: adminHref('receipts', { tab: 'failed', outcome: 'FAILED' }), icon: SendHorizontal },
+    { count: abnormal ?? 0, label: p.t("个 PC 连接状态异常"), empty: abnormal === null ? p.t("连接状态读取中…") : p.t("PC 连接都正常"), href: adminHref('connections', { abnormal: '1' }), icon: Network },
+    { count: s.todayUnrecognized, label: p.t("条短信今天没识别出平台"), empty: p.t("今天的短信都识别出了平台"), href: adminHref('receipts', { outcome: 'UNRECOGNIZED', view: 'today' }), icon: MessageSquareWarning },
     { count: s.exceptionOrders, label: p.t("笔订单需要核对"), empty: p.t("订单都正常"), href: adminHref('orders', { view: 'attention' }), icon: AlertCircle },
     { count: s.expiringNumbers, label: p.t("个号码 3 天内到期"), empty: p.t("近 3 天没有到期的号码"), href: adminHref('numbers', { status: 'expiring' }), icon: Clock3 },
-  ];
+  ] as { count: number | undefined; label: string; empty: string; href: string; icon: typeof Clock3 }[]).filter((item): item is { count: number; label: string; empty: string; href: string; icon: typeof Clock3 } => item.count !== undefined);
   const pending = todos.filter(item => item.count > 0).length;
   return <><State {...result} />
     <section className="lp-admin-todo" data-attention={pending > 0} aria-label={p.t("待处理事项")}><div className="lp-admin-todo-title">{pending ? <AlertCircle size={20} /> : <Check size={20} />}<div><h2>{pending ? p.t("有 {value1} 件事需要你看一下", { value1: pending }) : p.t("一切正常，暂时没有要处理的事")}</h2><p>{p.t("点击下面的条目可以直接跳到对应列表。")}</p></div></div>
       <div className="lp-admin-todo-items">{todos.map(item => { const Icon = item.icon; return <a key={item.label} className="lp-admin-todo-item" data-attention={item.count > 0} href={item.href}><Icon size={18} aria-hidden="true" /><span>{item.count > 0 ? <><strong>{item.count}</strong> {item.label}</> : item.empty}</span><ArrowUpRight size={15} aria-hidden="true" /></a>; })}</div></section>
-    <div className="lp-admin-metrics">{metrics.map(m => { const Icon = m.icon; return <Card className="lp-admin-metric" key={m.label}><a href={adminHref(m.page, { ...(m.status ? { status: m.status } : {}), ...(m.view ? { view: m.view } : {}) })}><span>{m.label}</span><Icon size={18} className="lp-admin-metric-icon" aria-hidden="true" /><strong>{m.value.toLocaleString()}</strong><small>{m.hint}</small></a></Card>; })}</div>
+    <div className="lp-admin-metrics">{metrics.map(m => { const Icon = m.icon; return <Card className="lp-admin-metric" key={m.label}><a href={m.href}><span>{m.label}</span><Icon size={18} className="lp-admin-metric-icon" aria-hidden="true" /><strong>{m.value === undefined ? '—' : m.value.toLocaleString()}</strong><small>{m.hint}</small></a></Card>; })}</div>
     <nav className="lp-admin-quick" aria-label={p.t("常用操作")}><span>{p.t("常用操作")}</span>
-      <a href={adminHref('numbers', { status: 'AVAILABLE' })}><Smartphone size={16} />{p.t("手动给用户分配号码")}</a>
-      <a href={adminHref('products')}><Pencil size={16} />{p.t("修改商品价格")}</a>
+      <a href={adminHref('orders')}><Search size={16} />{p.t("查订单")}</a>
+      <a href={adminHref('receipts', { tab: 'failed', outcome: 'FAILED' })}><SendHorizontal size={16} />{p.t("处理投递失败")}</a>
+      <a href={adminHref('connections', { abnormal: '1' })}><Network size={16} />{p.t("看异常连接")}</a>
       <a href={adminHref('recharges')}><WalletCards size={16} />{p.t("设置充值规则")}</a>
-      <a href={adminHref('agents')}><Plus size={16} />{p.t("新增代理")}</a>
     </nav>
     <Card className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("最近订单")}</h2><a href={adminHref('orders')}>{p.t("全部订单 ")}<ArrowUpRight size={14} /></a></div><OrderTable orders={s.recentOrders} onDetail={id => detail({ section: 'orders', id })} />{!s.recentOrders.length && <p className="lp-admin-context">{p.t("还没有订单")}</p>}</Card>
     <div className="lp-admin-two-column"><Card className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("即将到期的号码")}</h2><a href={adminHref('numbers', { status: 'expiring' })}>{p.t("查看全部 ")}<ArrowUpRight size={14} /></a></div>{s.expiring.length ? <Table columns={[p.t("号码 / 用户"), p.t("到期时间")]} label={p.t("即将到期")}>{s.expiring.map(n => <tr key={n.id}><td><button className="lp-admin-text-button lp-admin-mono" onClick={() => detail({ section: 'numbers', id: n.id })}>{n.phone_number}</button><small>{n.owner_name} · {n.service}</small></td><td><DateText value={n.expires_at} /></td></tr>)}</Table> : <p className="lp-admin-context">{p.t("近 3 天没有到期的号码。")}</p>}</Card>
     <Card className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("系统接入状态")}</h2><span>{p.t("技术人员关注")}</span></div><a className="lp-admin-task" href={adminHref('projects')}><FolderSync size={18} /><span>{p.t("上游号码同步")}</span><Badge value="NOT_CONNECTED" /><ArrowUpRight size={15} /></a><a className="lp-admin-task" href={adminHref('webhooks')}><MessageSquare size={18} /><span>{p.t("上游短信推送")}</span><Badge value="UNVERIFIED" /><ArrowUpRight size={15} /></a><p className="lp-admin-context lp-admin-payment-note"><ShieldCheck size={15} />{p.t("在线支付与退款：未接入，目前使用演示号码库存。")}</p></Card></div>
-    <Card id="lp-admin-audit" className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("操作记录")}</h2><span>{p.t("谁在什么时候做了什么")}</span></div><State {...audit} columns={5} />{audit.data && <Table columns={[p.t("时间"), p.t("管理员"), p.t("操作"), p.t("对象"), p.t("原因")]} label={p.t("管理审计")}>{audit.data.data.map(a => <tr key={a.id}><td><DateText value={a.created_at} /></td><td>{a.actor_name}</td><td>{({ ADMIN_BOOTSTRAP: p.t("初始化管理员"), USER_STATUS: p.t("修改用户状态"), USER_PASSWORD_RESET: p.t("重置用户密码"), NUMBER_ASSIGN: p.t("分配号码"), NUMBER_RECLAIM: p.t("回收号码"), NUMBER_SALE: p.t("号码上 / 下架"), PRODUCT_CREATE: p.t("创建商品"), PRODUCT_UPDATE: p.t("编辑商品"), RECHARGE_SETTINGS: p.t("修改充值规则"), WEBHOOK_RETRY: p.t("重新处理短信") } as Record<string, string>)[a.action] ?? a.action}</td><td>{/^[0-9a-f-]{36}$/i.test(a.target_id) ? <ShortId value={a.target_id} /> : a.target_id === 'recharge' ? p.t("充值规则") : a.target_id}</td><td className="lp-admin-reason">{a.reason}</td></tr>)}</Table>}<RecordPagination busy={audit.loading} page={auditPage} pageSize={auditPageSize} totalPages={audit.data?.pagination.totalPages ?? 0} totalItems={audit.data?.pagination.totalItems ?? 0} controls="lp-admin-audit" onPageChange={setAuditPage} onPageSizeChange={size => { setAuditPageSize(size); setAuditPage(1); }} /></Card>
+    <Card id="lp-admin-audit" className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("操作记录")}</h2><span>{p.t("谁在什么时候做了什么")}</span></div><State {...audit} columns={5} />{audit.data && <Table columns={[p.t("时间"), p.t("管理员"), p.t("操作"), p.t("对象"), p.t("原因")]} label={p.t("管理审计")}>{audit.data.data.map(a => <tr key={a.id}><td><DateText value={a.created_at} /></td><td>{a.actor_name}</td><td>{({ ADMIN_BOOTSTRAP: p.t("初始化管理员"), USER_STATUS: p.t("修改用户状态"), USER_PASSWORD_RESET: p.t("重置用户密码"), NUMBER_ASSIGN: p.t("分配号码"), NUMBER_RECLAIM: p.t("回收号码"), NUMBER_SALE: p.t("号码上 / 下架"), PRODUCT_CREATE: p.t("创建商品"), PRODUCT_UPDATE: p.t("编辑商品"), RECHARGE_SETTINGS: p.t("修改充值规则"), WEBHOOK_RETRY: p.t("重新处理短信"), LP_CODE_RULE: p.t("修改识别规则"), LP_RECEIVING_REVIEW: p.t("核对一次性接码"), PLATFORM_CREATE: p.t("新增平台"), PLATFORM_UPDATE: p.t("修改平台"), SHOP_PRODUCT_HOLD: p.t("下架店铺商品"), SHOP_PRODUCT_RELEASE: p.t("恢复店铺商品"), SHOP_DELIVERY_RETRY: p.t("重试短信投递"), OFFICIAL_SHOP_SET: p.t("更换官方店铺"), PC_POLLING_PAUSE: p.t("暂停 PC 同步"), PC_POLLING_RESUME: p.t("恢复 PC 同步") } as Record<string, string>)[a.action] ?? p.t("其他操作")}</td><td>{a.target_label ?? (a.target_id === 'recharge' ? p.t("充值规则") : /^[0-9a-f-]{36}$/i.test(a.target_id) ? <ShortId value={a.target_id} /> : a.target_id)}</td><td className="lp-admin-reason">{a.reason}</td></tr>)}</Table>}<RecordPagination busy={audit.loading} page={auditPage} pageSize={auditPageSize} totalPages={audit.data?.pagination.totalPages ?? 0} totalItems={audit.data?.pagination.totalItems ?? 0} controls="lp-admin-audit" onPageChange={setAuditPage} onPageSizeChange={size => { setAuditPageSize(size); setAuditPage(1); }} /></Card>
   </>;
+}
+/** Ctrl K: one box for order numbers, U numbers, emails and phone numbers; it only jumps to the matching list search. */
+function GlobalSearch({ onClose }: { onClose: () => void }) {
+  const p = useDisplayPreferences();
+  const [term, setTerm] = useState('');
+  const value = term.trim();
+  const digits = value.replace(/[\s()+-]/g, '');
+  const guess: AdminPage = /^LP/i.test(value) ? 'orders' : /^U\d{6,}$/i.test(value) || value.includes('@') ? 'users' : /^\+?\d{6,}$/.test(digits) && !/^U/i.test(value) ? 'numbers' : 'orders';
+  const targets: { page: AdminPage; label: string }[] = [
+    { page: 'orders', label: p.t('在订单里搜') }, { page: 'users', label: p.t('在用户里搜') }, { page: 'numbers', label: p.t('在号码里搜') },
+  ].sort((a, b) => Number(b.page === guess) - Number(a.page === guess)) as { page: AdminPage; label: string }[];
+  const go = (page: AdminPage) => { if (!value) return; onClose(); navigate(adminHref(page, { search: page === 'numbers' ? digits || value : value })); };
+  return <Modal title={p.t('搜索')} onClose={onClose}><form onSubmit={event => { event.preventDefault(); go(guess); }}><div className="lp-admin-dialog-body">
+    <Input autoFocus aria-label={p.t('输入订单号、U 编号、邮箱或号码')} placeholder={p.t('输入订单号、U 编号、邮箱或号码')} maxLength={200} value={term} onChange={event => setTerm(event.target.value)} />
+    <div className="lp-admin-search-targets">{targets.map(target => <ActionButton key={target.page} variant={target.page === guess ? 'accent' : 'outline'} disabled={!value} onClick={() => go(target.page)}>{target.label}{value ? `：${value}` : ''}</ActionButton>)}</div>
+    <p className="lp-admin-context">{p.t('按回车会用第一项搜索。')}</p>
+  </div></form></Modal>;
 }
 function AdminMain({ user, address, sessionError, retrySession }: { user: User; address: string; sessionError: string; retrySession: () => void }) {
   const p = useDisplayPreferences();
@@ -594,13 +707,29 @@ function AdminMain({ user, address, sessionError, retrySession }: { user: User; 
   const parsed = Number(params.get('page'));
   const provider = params.get('provider');
   const pageNumber = Number.isInteger(parsed) && parsed > 0 && parsed <= 100000 ? parsed : 1;
-  const input: Partial<AdminQuery> = { page: pageNumber, pageSize: [5, 10, 20].includes(Number(params.get('pageSize'))) ? Number(params.get('pageSize')) : 20, search: params.get('search') ?? '', status: params.get('status') ?? '', ...(page === 'orders' && (params.get('view') === 'today' || params.get('view') === 'attention') ? { view: params.get('view') as AdminQuery['view'] } : {}), ...(regions.some(r => r.value === params.get('region')) ? { region: params.get('region') as AdminQuery['region'] } : {}), ...(params.get('userId') && z.string().uuid().safeParse(params.get('userId')).success ? { userId: params.get('userId')! } : {}), ...(provider === 'pingcode' || provider === 'pingcode-mock' ? { provider } : {}) };
+  const input: Partial<AdminQuery> = { page: pageNumber, pageSize: [5, 10, 20].includes(Number(params.get('pageSize'))) ? Number(params.get('pageSize')) : 20, search: params.get('search') ?? '', status: params.get('status') ?? '', ...(page === 'orders' && (params.get('view') === 'today' || params.get('view') === 'attention') ? { view: params.get('view') as AdminQuery['view'] } : {}), ...(page === 'recharges' && params.get('view') === 'today' ? { view: 'today' as const } : {}), ...(page === 'numbers' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/.test(params.get('platform') ?? '') ? { platform: params.get('platform')! } : {}), ...(regions.some(r => r.value === params.get('region')) ? { region: params.get('region') as AdminQuery['region'] } : {}), ...(params.get('userId') && z.string().uuid().safeParse(params.get('userId')).success ? { userId: params.get('userId')! } : {}), ...(provider === 'pingcode' || provider === 'pingcode-mock' ? { provider } : {}) };
+  const receiptsTab = params.get('tab') === 'failed' ? 'failed' : params.get('tab') === 'legacy' ? 'legacy' : 'deliveries';
+  // Legacy all-site products are demo-only and their stock query exceeds the API timeout on real data; reachable only by ?legacy=1.
+  const legacyProducts = page === 'products' && params.get('legacy') === '1';
   const [search, setSearch] = useState(input.search ?? '');
   const [revision, setRevision] = useState(0);
-  const [detail, setDetail] = useState<DetailTarget | null>(null);
+  const [detail, setDetailState] = useState<DetailTarget | null>(null);
+  // Return focus to whatever opened the drawer (the row's view button), not to the top of the page.
+  const detailOpener = useRef<HTMLElement | null>(null);
+  const setDetail = (next: DetailTarget | null) => {
+    if (next && !detail) detailOpener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    setDetailState(next);
+    if (!next) { const opener = detailOpener.current; detailOpener.current = null; window.setTimeout(() => { if (opener?.isConnected) opener.focus(); }, 0); }
+  };
   const [action, setAction] = useState<ActionTarget | null>(null);
   const [product, setProduct] = useState<AdminProduct | null | undefined>(undefined);
   const [syncingProducts, setSyncingProducts] = useState(false);
+  const [searching, setSearching] = useState(false);
+  useEffect(() => {
+    const open = (event: KeyboardEvent) => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setSearching(true); } };
+    window.addEventListener('keydown', open);
+    return () => window.removeEventListener('keydown', open);
+  }, []);
   const { pending } = useAdminActivity();
   const refreshLock = useRef(false);
   const [loggingOut, setLoggingOut] = useState(false);
@@ -611,16 +740,19 @@ function AdminMain({ user, address, sessionError, retrySession }: { user: User; 
   async function logout() { setLoggingOut(true); try { await api.logout(); queryClient.clear(); navigate('/login'); } catch (cause) { toast.error(errorMessage(cause)); } finally { setLoggingOut(false); } }
   function refresh() { if (pending || refreshLock.current) return; refreshLock.current = true; setRevision(x => x + 1); }
   const listProps = { input, revision, detail: setDetail, action: setAction, update };
+  const showToolbar = page !== 'dashboard' && !['agents', 'inventory', 'connections', 'platforms', 'api-docs', 'webhooks'].includes(page) && (page !== 'products' || legacyProducts) && (page !== 'receipts' || receiptsTab === 'legacy');
+  const toolbar = <form className="lp-admin-toolbar" onSubmit={e => { e.preventDefault(); update('search', search); }}><AppSearchInput className="lp-admin-search" aria-label={p.t(searchLabels[page] ?? '搜索')} placeholder={page === 'users' ? p.t("搜索用户名、邮箱、U 编号或用户 ID") : page === 'numbers' ? p.t("搜索号码、平台或用户") : page === 'products' ? p.t("搜索商品名称或平台") : page === 'projects' ? p.t("搜索平台名称或项目 ID") : page === 'receipts' ? p.t("搜索短信 ID、号码、平台或用户") : p.t("搜索订单或用户")} maxLength={200} value={search} onValueChange={setSearch}><ActionButton size="sm" type="submit">{p.t("搜索")}</ActionButton></AppSearchInput><SelectField aria-label={p.t("状态筛选")} value={input.status ?? ''} onValueChange={v => update('status', v)} options={[{ value: '', label: p.t("全部状态") }, ...translatedFilters(page, p.t)]} />{page === 'orders' && <OrderQuickFilters input={input} revision={revision} update={update} />}{page === 'recharges' && <div className="lp-admin-status-chips" role="group" aria-label={p.t('时间范围')}><button type="button" aria-pressed={!input.view} onClick={() => update('view', '')}>{p.t('全部时间')}</button><button type="button" aria-pressed={input.view === 'today'} onClick={() => update('view', 'today')}>{p.t('今天')}</button></div>}{['projects', 'receipts'].includes(page) && <SelectField aria-label={p.t("来源筛选")} value={input.provider ?? ''} onValueChange={v => update('provider', v)} options={[{ value: '', label: p.t("全部来源") }, { value: 'pingcode', label: p.t("上游 PC") }, { value: 'pingcode-mock', label: p.t("演示数据") }]} />}{['numbers', 'products'].includes(page) && <AppCombobox aria-label={p.t("国家筛选")} value={input.region ?? ''} onValueChange={v => update('region', v)} options={[{ value: '', label: p.t("全部国家") }, ...regions]} />}{input.userId && <ActionButton size="sm" onClick={() => update('userId', '')}><X size={14} />{p.t("只看某个用户：清除")}</ActionButton>}{page === 'numbers' && input.platform && <ActionButton size="sm" onClick={() => update('platform', '')}><X size={14} />{p.t('只看 {value1}：清除', { value1: input.platform })}</ActionButton>}</form>;
+
   return <TooltipProvider delayDuration={300}><SidebarProvider className="lp-admin lp-admin-theme" data-theme={p.theme}>
     <AdminSidebar page={page} />
-    <div className="lp-admin-main"><header className="lp-admin-header"><div className="lp-admin-header-leading"><AdminTooltip label={p.t("展开 / 收起导航")} side="bottom"><SidebarTrigger className="lp-admin-button lp-admin-sidebar-trigger" aria-label={p.t("展开 / 收起导航")} /></AdminTooltip><nav className="lp-admin-breadcrumb" aria-label={p.t("面包屑")}><span>{p.t("平台管理")}</span><span aria-hidden="true">/</span><span aria-current="page">{p.t(adminTitles[page])}</span></nav></div><div className="lp-admin-header-actions"><AdminTooltip label={p.t("刷新数据")}><span><ActionButton variant="ghost" aria-label={p.t("刷新数据")} aria-busy={pending > 0} disabled={pending > 0} onClick={refresh}><RefreshCw size={16} className={pending > 0 ? 'lp-admin-spin' : ''} /><span className="lp-admin-refresh-label">{pending > 0 ? p.t("正在刷新…") : p.t("刷新数据")}</span></ActionButton></span></AdminTooltip><AdminAccountMenu user={user} logout={() => void logout()} busy={loggingOut}>
+    <div className="lp-admin-main"><header className="lp-admin-header"><div className="lp-admin-header-leading"><AdminTooltip label={p.t("展开 / 收起导航")} side="bottom"><SidebarTrigger className="lp-admin-button lp-admin-sidebar-trigger" aria-label={p.t("展开 / 收起导航")} /></AdminTooltip><nav className="lp-admin-breadcrumb" aria-label={p.t("面包屑")}><span>{p.t("平台管理")}</span><span aria-hidden="true">/</span><span aria-current="page">{p.t(adminTitles[page])}</span></nav></div><div className="lp-admin-header-actions"><AdminTooltip label={p.t("全局搜索（Ctrl K）")}><span><ActionButton variant="ghost" aria-label={p.t("全局搜索（Ctrl K）")} aria-keyshortcuts="Control+K" onClick={() => setSearching(true)}><Search size={16} /><span className="lp-admin-refresh-label">{p.t("搜索")}</span><kbd className="lp-admin-kbd">Ctrl K</kbd></ActionButton></span></AdminTooltip><AdminTooltip label={p.t("刷新数据")}><span><ActionButton variant="ghost" aria-label={p.t("刷新数据")} aria-busy={pending > 0} disabled={pending > 0} onClick={refresh}><RefreshCw size={16} className={pending > 0 ? 'lp-admin-spin' : ''} /><span className="lp-admin-refresh-label">{pending > 0 ? p.t("正在刷新…") : p.t("刷新数据")}</span></ActionButton></span></AdminTooltip><AdminAccountMenu user={user} logout={() => void logout()} busy={loggingOut} detail={user.authKind === 'PINCLODE' ? p.t('通过 PinClode 登录') : user.email}>
       <DropdownMenuItem asChild><a href="/"><Home size={16} />{p.t('返回首页')}</a></DropdownMenuItem>
       <DropdownMenuItem asChild><a href="/login?switchAccount=local&redirect=%2Fapp"><ArrowLeft size={16} />{p.t('切换本站账号')}</a></DropdownMenuItem>
     </AdminAccountMenu></div></header>
-    <main className="lp-admin-content" aria-busy={pending > 0}>{sessionError && <div className="lp-admin-refresh-error" role="alert"><AlertCircle size={16} /><p>{p.t("权限复核失败：")}{sessionError}</p><ActionButton onClick={retrySession}>{p.t("重试")}</ActionButton></div>}<div key={page} className="lp-admin-page"><div className="lp-admin-page-heading"><div><h1>{p.t(adminTitles[page])}</h1><p className="lp-admin-page-description">{p.t(adminDescriptions[page])}</p></div><div className="lp-admin-actions">{page === 'products' && <><ActionButton onClick={() => setSyncingProducts(true)}><RefreshCw size={16} />{p.t("从上游同步")}</ActionButton><ActionButton variant="accent" onClick={() => setProduct(null)}><Plus size={16} />{p.t("创建商品")}</ActionButton></>}</div></div>
-      {page !== 'dashboard' && !['agents', 'inventory', 'connections', 'platforms', 'api-docs', 'webhooks'].includes(page) && <form className="lp-admin-toolbar" onSubmit={e => { e.preventDefault(); update('search', search); }}><AppSearchInput className="lp-admin-search" aria-label={p.t("搜索管理记录")} placeholder={page === 'users' ? p.t("搜索用户名、邮箱、U 编号或用户 ID") : page === 'numbers' ? p.t("搜索号码、平台或用户") : page === 'products' ? p.t("搜索商品名称或平台") : page === 'projects' ? p.t("搜索平台名称或项目 ID") : page === 'receipts' ? p.t("搜索短信 ID、号码、平台或用户") : p.t("搜索订单或用户")} maxLength={200} value={search} onValueChange={setSearch}><ActionButton size="sm" type="submit">{p.t("搜索")}</ActionButton></AppSearchInput><SelectField aria-label={p.t("状态筛选")} value={input.status ?? ''} onValueChange={v => update('status', v)} options={[{ value: '', label: p.t("全部状态") }, ...translatedFilters(page, p.t)]} />{page === 'orders' && <OrderQuickFilters input={input} revision={revision} update={update} />}{['projects', 'receipts'].includes(page) && <SelectField aria-label={p.t("来源筛选")} value={input.provider ?? ''} onValueChange={v => update('provider', v)} options={[{ value: '', label: p.t("全部来源") }, { value: 'pingcode', label: p.t("上游 PC") }, { value: 'pingcode-mock', label: p.t("演示数据") }]} />}{['numbers', 'products'].includes(page) && <AppCombobox aria-label={p.t("国家筛选")} value={input.region ?? ''} onValueChange={v => update('region', v)} options={[{ value: '', label: p.t("全部国家") }, ...regions]} />}{input.userId && <ActionButton size="sm" onClick={() => update('userId', '')}><X size={14} />{p.t("只看某个用户：清除")}</ActionButton>}</form>}
-      <Card className={['dashboard', 'api-docs', 'webhooks'].includes(page) ? 'lp-admin-records-dashboard' : 'lp-admin-records-card'} id="lp-admin-records">{page === 'connections' ? <PcConnections revision={revision} /> : page === 'platforms' ? <><PlatformRuleSettings /><PlatformsPage revision={revision} /></> : page === 'api-docs' ? <ApiDocumentation /> : page === 'webhooks' ? <WebhookPage {...listProps} /> : page === 'dashboard' ? <Dashboard revision={revision} detail={setDetail} /> : page === 'users' ? <UsersList {...listProps} /> : page === 'numbers' ? <NumbersList {...listProps} /> : page === 'products' ? <><ShopProducts revision={revision} /><details className="lp-admin-tech"><summary>{p.t('全站旧商品（演示模式使用，真实前台不再出售）')}</summary><ProductsList {...listProps} edit={setProduct} /></details></> : page === 'projects' ? <ProjectsList {...listProps} /> : page === 'receipts' ? <><ShopDeliveries /><ReceiptsList {...listProps} /></> : page === 'recharges' ? <RechargesList {...listProps} /> : page === 'agents' ? <AgentsList revision={revision} /> : page === 'inventory' ? <InventoryPage revision={revision} /> : <OrdersList {...listProps} />}</Card>
-    </div></main></div>{detail && <Detail target={detail} onClose={() => setDetail(null)} />}{action && <ConfirmAction target={action} onClose={() => setAction(null)} onSuccess={success} />}{product !== undefined && <ProductEditor product={product} onClose={() => setProduct(undefined)} onSuccess={success} />}{syncingProducts && <ProductSyncModal onClose={() => setSyncingProducts(false)} onSuccess={() => { setSyncingProducts(false); setRevision(x => x + 1); }} />}
+    <main className="lp-admin-content" aria-busy={pending > 0}>{params.get('from') === 'agent' && <div className="lp-admin-refresh-error lp-admin-info-banner" role="status"><ShieldCheck size={16} /><p>{p.t('你登录的是平台管理员账号，管理员不进入代理工作台。各代理的连接和同步情况在「PC 连接」里看。')} <a href={adminHref('connections')}>{p.t('去 PC 连接')}</a></p><ActionButton onClick={() => update('from', '')}>{p.t('知道了')}</ActionButton></div>}{sessionError && <div className="lp-admin-refresh-error" role="alert"><AlertCircle size={16} /><p>{p.t("暂时无法确认管理员权限，页面先保持不变：")}{sessionError}</p><ActionButton onClick={retrySession}>{p.t("重试")}</ActionButton></div>}<div key={page} className="lp-admin-page"><div className="lp-admin-page-heading"><div><h1>{p.t(adminTitles[page])}</h1><p className="lp-admin-page-description">{p.t(adminDescriptions[page])}</p></div><div className="lp-admin-actions">{legacyProducts && <><ActionButton onClick={() => setSyncingProducts(true)}><RefreshCw size={16} />{p.t("从上游同步")}</ActionButton><ActionButton variant="accent" onClick={() => setProduct(null)}><Plus size={16} />{p.t("创建商品")}</ActionButton></>}</div></div>
+      {showToolbar && page !== 'recharges' && toolbar}
+      <Card className={['dashboard', 'api-docs', 'webhooks'].includes(page) ? 'lp-admin-records-dashboard' : 'lp-admin-records-card'} id="lp-admin-records">{page === 'connections' ? <PcConnections revision={revision} abnormal={params.get('abnormal') === '1'} /> : page === 'platforms' ? <PlatformsPage revision={revision} rulePlatform={params.get('rule') ?? ''} /> : page === 'api-docs' ? <ApiDocumentation /> : page === 'webhooks' ? <WebhookPage {...listProps} /> : page === 'dashboard' ? <Dashboard revision={revision} detail={setDetail} /> : page === 'users' ? <UsersList {...listProps} /> : page === 'numbers' ? <NumbersList {...listProps} /> : page === 'products' ? legacyProducts ? <><p className="lp-admin-context">{p.t('全站旧商品只在演示模式使用，真实前台不再出售。')} <a href={adminHref('products')}>{p.t('返回店铺商品')}</a></p><ProductsList {...listProps} edit={setProduct} /></> : <ShopProducts revision={revision} /> : page === 'projects' ? <ProjectsList {...listProps} /> : page === 'receipts' ? <ReceiptsPage tab={receiptsTab} params={params} input={input} revision={revision} update={update} /> : page === 'recharges' ? <RechargesList {...listProps} toolbar={toolbar} /> : page === 'agents' ? <AgentsList revision={revision} /> : page === 'inventory' ? <InventoryPage revision={revision} /> : <OrdersList {...listProps} />}</Card>
+    </div></main></div>{detail && <Detail key={`${detail.section}:${detail.id}`} target={detail} onClose={() => setDetail(null)} open={setDetail} />}{action && <ConfirmAction target={action} onClose={() => setAction(null)} onSuccess={success} />}{product !== undefined && <ProductEditor product={product} onClose={() => setProduct(undefined)} onSuccess={success} />}{searching && <GlobalSearch onClose={() => setSearching(false)} />}{syncingProducts && <ProductSyncModal onClose={() => setSyncingProducts(false)} onSuccess={() => { setSyncingProducts(false); setRevision(x => x + 1); }} />}
     <Toaster theme={p.theme === 'dark' ? 'dark' : 'light'} closeButton position="bottom-right" className="lp-admin-toaster" toastOptions={{ className: 'lp-admin-toast' }} />
   </SidebarProvider></TooltipProvider>;
 }

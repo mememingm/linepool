@@ -6,11 +6,12 @@ import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
 import { useAdminActivity } from './Presentation';
 import { ActionButton, DateText, Modal, State, Table } from './primitives';
 import { Textarea } from '../ui/textarea';
-import { PcConnectionStatus, PcLoginButton, pcCapabilityLabels, pcError } from '../agent/pc-components';
+import { PcLoginButton, pcCapabilityLabels, pcError } from '../agent/pc-components';
+import { adminConnectionState, connectionOwnerLabel, isConnectionAbnormal } from './connection-health';
 import '../agent/pc.css';
 import OfficialShop from './OfficialShop';
 
-export default function PcConnections({ revision }: { revision: number }) {
+export default function PcConnections({ revision, abnormal = false }: { revision: number; abnormal?: boolean }) {
   const p = useDisplayPreferences();
   const { begin } = useAdminActivity();
   const [connections, setConnections] = useState<PcConnection[] | null>(null);
@@ -24,6 +25,7 @@ export default function PcConnections({ revision }: { revision: number }) {
   const [reason, setReason] = useState('');
   const [pauseBusy, setPauseBusy] = useState('');
   const [pauseError, setPauseError] = useState('');
+  const [onlyAbnormal, setOnlyAbnormal] = useState(abnormal);
   useEffect(() => {
     const controller = new AbortController();
     const finish = begin();
@@ -40,7 +42,7 @@ export default function PcConnections({ revision }: { revision: number }) {
     const finish = begin();
     try {
       const result = await api.adminPcPoll(id);
-      setNotice(p.t(result.data.requested ? '轮询请求已登记，等待后台同步。' : '本次未登记轮询请求，请刷新连接状态。'));
+      setNotice(p.t(result.data.requested ? '已请求立即同步，约 1 分钟内完成；稍后点右上角「刷新数据」查看结果。' : '这次没能发起同步，请刷新后再试。'));
       setRefresh(value => value + 1);
     } catch (cause) { setActionError(pcError(cause)); }
     finally { finish(); setPolling(''); }
@@ -70,14 +72,34 @@ export default function PcConnections({ revision }: { revision: number }) {
   }
   // Unified agent model: PC accounts join as agents; the legacy self-service button stays only where such a connection exists (Mock).
   const legacySelfService = connections?.some(connection => connection.ownerKind === 'SELF_SERVICE');
-  return <><OfficialShop revision={revision + refresh} /><div className="lp-admin-section-heading"><p className="lp-admin-context">{p.t('查看本站代理连接。号码和短信由后台轮询同步。')}</p>{legacySelfService && <PcLoginButton purpose="SELF_SERVICE" label="授权 / 更新自营连接" />}</div>
+  const now = Date.now();
+  const abnormalCount = connections?.filter(connection => isConnectionAbnormal(connection, now)).length ?? 0;
+  // Problems first so the operator never has to scan for them.
+  const rows = (connections ?? []).filter(connection => !onlyAbnormal || isConnectionAbnormal(connection, now))
+    .map(connection => ({ connection, state: adminConnectionState(connection, now) }))
+    .sort((a, b) => Number(b.state.tone !== 'success') - Number(a.state.tone !== 'success'));
+  return <><div className="lp-admin-section-heading"><p className="lp-admin-context">{p.t('每个代理用自己的 PC 连接同步号码和短信。状态不正常的连接排在最前面。')}</p>{legacySelfService && <PcLoginButton purpose="SELF_SERVICE" label="授权 / 更新自营连接" />}</div>
+    {connections && connections.length > 0 && <div className="lp-admin-status-chips" role="group" aria-label={p.t('连接筛选')}>
+      <button type="button" aria-pressed={!onlyAbnormal} onClick={() => setOnlyAbnormal(false)}>{p.t('全部')}<span>{p.n(connections.length)}</span></button>
+      <button type="button" aria-pressed={onlyAbnormal} onClick={() => setOnlyAbnormal(true)}>{p.t('只看异常')}<span>{p.n(abnormalCount)}</span></button>
+    </div>}
     {actionError && <p className="lp-admin-error lp-pc-inline" role="alert">{actionError}</p>}{notice && <p className="lp-pc-notice lp-pc-inline" role="status">{notice}</p>}
     <State loading={loading} error={error} data={connections} retry={() => setRefresh(value => value + 1)} empty={connections?.length === 0} />
-    {Boolean(connections?.length) && <Table label="本站 PC 连接" columns={[p.t('所属主体'), p.t('PC 账号 / 连接'), p.t('授权状态'), p.t('启用能力'), p.t('授权期限'), p.t('同步状态'), '']}>{connections!.map(connection => <tr key={connection.id}><td><strong>{p.t(connection.ownerKind === 'SELF_SERVICE' ? '本站自营' : '代理')}</strong>{connection.agentId && <small>{connection.agentId}</small>}</td><td><strong>{connection.externalAccountId}</strong><small>{connection.id}</small></td><td><PcConnectionStatus connection={connection} />{connection.problem && <small role="status">{connection.problem}</small>}</td><td>{connection.enabledCapabilities.map(capability => p.t(pcCapabilityLabels[capability])).join(' / ') || p.t('未启用')}</td><td><small>{p.t('访问授权')}</small><DateText value={connection.accessExpiresAt} /><small>{p.t('续期授权')}</small><DateText value={connection.refreshExpiresAt} /></td><td><small>{p.t('最近同步')}</small><DateText value={connection.lastSyncedAt} /><small>{p.t('下次轮询')}</small><DateText value={connection.nextPollAt} /></td><td><div className="lp-pc-inline" style={{ gap: 6 }}><ActionButton size="sm" disabled={Boolean(polling || pauseBusy)} busy={polling === connection.id} onClick={() => void poll(connection.id)}><RefreshCw size={15} />{p.t('请求同步')}</ActionButton>{connection.ownerKind === 'AGENT' && (connection.pollingPausedAt
+    {onlyAbnormal && connections && !rows.length && <div className="lp-admin-state"><p>{p.t('所有连接都正常。')}</p></div>}
+    {rows.length > 0 && <Table label={p.t('本站 PC 连接')} columns={[p.t('代理'), p.t('状态'), p.t('同步与授权'), '']}>{rows.map(({ connection, state }) => <tr key={connection.id}>
+      <td><strong>{connectionOwnerLabel(connection, p.t)}</strong><small>{p.t('PinClode 代理 #{value1}', { value1: connection.externalAccountId })}</small><small>{connection.enabledCapabilities.map(capability => p.t(pcCapabilityLabels[capability])).join(' / ') || p.t('未启用')}</small></td>
+      <td className="lp-admin-connection-state"><span className="lp-admin-status" data-tone={state.tone} title={connection.problem ?? undefined}>{p.t(state.label)}</span>
+        {state.problem && state.problem !== state.label && <small>{p.t(state.problem)}</small>}
+        {state.next && <small>{p.t(state.next)}</small>}
+        {connection.pollingPausedAt && <small>{p.t('暂停原因：{value1}', { value1: connection.pollingPauseReason ?? '—' })}</small>}</td>
+      <td><small>{p.t('最近同步')}</small><DateText value={connection.lastSyncedAt} /><small>{p.t('下次同步')}</small><DateText value={connection.nextPollAt} /><small>{p.t('授权有效至')}</small><DateText value={connection.refreshExpiresAt} /></td>
+      <td><div className="lp-admin-connection-actions"><ActionButton size="sm" disabled={Boolean(polling || pauseBusy) || Boolean(connection.pollingPausedAt)} busy={polling === connection.id} onClick={() => void poll(connection.id)}><RefreshCw size={15} />{p.t('立即同步')}</ActionButton>{connection.ownerKind === 'AGENT' && (connection.pollingPausedAt
       ? <ActionButton size="sm" busy={pauseBusy === `resume:${connection.id}`} disabled={Boolean(pauseBusy)} onClick={() => void resume(connection.id)}>{p.t('恢复同步')}</ActionButton>
-      : <ActionButton size="sm" disabled={Boolean(pauseBusy)} onClick={() => { setPausing(connection); setReason(''); setPauseError(''); }}>{p.t('暂停同步')}</ActionButton>)}</div>{connection.pollingPausedAt && <small role="status">{p.t('已暂停：{value1}', { value1: connection.pollingPauseReason ?? '' })}</small>}</td></tr>)}</Table>}
+      : <ActionButton size="sm" disabled={Boolean(pauseBusy)} onClick={() => { setPausing(connection); setReason(''); setPauseError(''); }}>{p.t('暂停同步')}</ActionButton>)}</div></td></tr>)}</Table>}
+    <details className="lp-admin-tech lp-admin-official-shop-details"><summary>{p.t('官方店铺设置（影响全站前台，一般不用改）')}</summary><OfficialShop revision={revision + refresh} /></details>
     {pausing && <Modal title={p.t('暂停同步')} onClose={() => { if (!pauseBusy) setPausing(null); }} busy={Boolean(pauseBusy)}>
       <div className="lp-admin-dialog-body">
+        <p className="lp-admin-confirm-target">{connectionOwnerLabel(pausing, p.t)} · {p.t('PinClode 代理 #{value1}', { value1: pausing.externalAccountId })}</p>
         <p className="lp-admin-context">{p.t('暂停后不再拉取这个连接的短信和号码；令牌仍会续期。原因只给平台内部看，代理端只显示“平台已暂停同步”。')}</p>
         <label className="lp-admin-reason-field"><span>{p.t('暂停原因（1–200 字）')}</span>
           <Textarea required minLength={1} maxLength={200} rows={2} value={reason} onChange={event => setReason(event.target.value)} disabled={Boolean(pauseBusy)} /></label>

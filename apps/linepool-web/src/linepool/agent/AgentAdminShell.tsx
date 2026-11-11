@@ -32,7 +32,8 @@ export default function AgentAdminShell({ address }: { address: string }) {
     return () => { document.title = title; };
   }, [page.path, page.title, pagePath, p.locale]);
   useEffect(() => {
-    if (user?.role === 'ADMIN' && !authError) navigate('/admin', true);
+    // Administrators never enter an agent console; the admin page explains where agent connections are instead.
+    if (user?.role === 'ADMIN' && !authError) navigate('/admin?from=agent', true);
   }, [user?.id, user?.role, authError]);
   async function logout() {
     if (loggingOut) return;

@@ -42,7 +42,7 @@ export default function OfficialShop({ revision }: { revision: number }) {
       <State loading={shops.isPending} error={shops.error ? apiMessage(shops.error) : ''} data={shops.data} retry={() => void shops.refetch()} />
       {shops.data && (official ? <Facts rows={[
         [p.t('当前代理'), `${official.displayName} · PC ${official.externalAccountId}`],
-        [p.t('可售库存格子'), p.n(official.availableSlots)],
+        [p.t('可售号码（按平台计）'), p.n(official.availableSlots)],
         [p.t('指定时间'), <DateText value={official.createdAt} />],
       ]} /> : <p className="lp-admin-warning" role="status">{p.t('尚未指定官方店铺，前台暂无可售号码。')}</p>)}
       {shops.data && <form className="lp-admin-official-shop-form" onSubmit={event => { event.preventDefault(); void designate(); }}><fieldset disabled={busy}>

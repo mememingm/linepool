@@ -9,7 +9,7 @@ import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
 import UserAvatar from '../UserAvatar';
 import { adminHref, adminNavGroups, adminTitles, type AdminPage } from './navigation';
 
-const advancedKey = 'lp-admin-nav-advanced';
+const advancedKey = 'lp-admin-nav-groups';
 const LoadActivity = createContext({ pending: 0, begin: () => () => {} });
 /** Presentation only: observes existing requests without changing fetches or permissions. */
 export function AdminActivityProvider({ children }: { children: ReactNode }) {
@@ -30,16 +30,16 @@ export function AdminSidebar({ page }: { page: AdminPage }) {
   const p = useDisplayPreferences();
   const { open, isMobile, setOpenMobile } = useSidebar();
   const icons = { dashboard: LayoutDashboard, users: Users, numbers: Smartphone, platforms: Shapes, products: ShoppingBag, orders: ClipboardList, recharges: WalletCards, projects: FolderSync, receipts: MessageSquare, agents: Network, inventory: Boxes, connections: Network, 'api-docs': BookOpen, webhooks: Webhook };
-  const [advancedOpen, setAdvancedOpen] = useState(() => { try { return window.localStorage.getItem(advancedKey) === 'open'; } catch { return false; } });
-  function toggleAdvanced() { setAdvancedOpen(current => { try { window.localStorage.setItem(advancedKey, current ? 'closed' : 'open'); } catch { /* storage is optional */ } return !current; }); }
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => { try { return JSON.parse(window.localStorage.getItem(advancedKey) ?? '{}') as Record<string, boolean>; } catch { return {}; } });
+  function toggleAdvanced(label: string) { setOpenGroups(current => { const next = { ...current, [label]: !current[label] }; try { window.localStorage.setItem(advancedKey, JSON.stringify(next)); } catch { /* storage is optional */ } return next; }); }
   const iconOnly = !open && !isMobile;
   return <Sidebar theme={p.theme} className="lp-admin-sidebar lp-admin-theme">
     <a className="lp-admin-brand" href="/admin" aria-label="LINEPOOL Admin"><span className="lp-admin-brand-mark" aria-hidden="true">L</span><span className="lp-admin-brand-text">LINEPOOL<small>ADMIN</small></span></a>
     <nav aria-label={p.t("后台导航")}>{adminNavGroups.map(group => {
       // The advanced group stays expanded while one of its pages is open.
-      const expanded = !group.advanced || iconOnly || advancedOpen || group.pages.includes(page);
+      const expanded = !group.advanced || iconOnly || Boolean(openGroups[group.label]) || group.pages.includes(page);
       return <div className="lp-admin-nav-group" key={group.label} data-advanced={group.advanced || undefined}>
-        {group.advanced ? <button type="button" className="lp-admin-sidebar-label lp-admin-nav-toggle" aria-expanded={expanded} onClick={toggleAdvanced} disabled={group.pages.includes(page)}><span>{p.t(group.label)}</span><ChevronDown size={14} aria-hidden="true" /></button> : <div className="lp-admin-sidebar-label">{p.t(group.label)}</div>}
+        {group.advanced ? <button type="button" className="lp-admin-sidebar-label lp-admin-nav-toggle" aria-expanded={expanded} onClick={() => toggleAdvanced(group.label)} disabled={group.pages.includes(page)}><span>{p.t(group.label)}</span><ChevronDown size={14} aria-hidden="true" /></button> : <div className="lp-admin-sidebar-label">{p.t(group.label)}</div>}
         {expanded && <SidebarMenu>{group.pages.map(item => {
           const Icon = icons[item];
           const label = p.t(adminTitles[item]);

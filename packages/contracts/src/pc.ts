@@ -14,6 +14,8 @@ export const pcConnectionSchema = z.object({
   pollingPausedAt: timestampSchema.nullable(),
   /** Admin list only; omitted from agent responses. */
   pollingPauseReason: z.string().nullable().optional(),
+  /** Admin list only: the agent's display name, so the operator never has to read a UUID. */
+  agentName: z.string().nullable().optional(),
 });
 export const pcNumberSchema = z.object({
   id: uuidSchema, phoneNumber: z.string(), regionId: z.string(),

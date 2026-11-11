@@ -90,7 +90,7 @@ export const rechargeQuerySchema = z.object({
   status: z.union([z.literal(''), rechargeStatusSchema]).default(''),
   search: z.string().trim().max(200).default(''),
 });
-export const adminRechargeQuerySchema = rechargeQuerySchema.extend({ userId: z.uuid().optional() });
+export const adminRechargeQuerySchema = rechargeQuerySchema.extend({ userId: z.uuid().optional(), view: z.enum(['today']).optional() });
 export const rechargeSettingsSchema = z.object({
   rules: rechargeRulesSchema.nullable(), version: z.number().int().nonnegative(),
   source: z.enum(['database', 'environment', 'unconfigured']), updatedAt: z.string().nullable(), updatedBy: z.string().nullable(),

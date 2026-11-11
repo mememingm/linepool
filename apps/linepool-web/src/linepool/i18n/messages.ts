@@ -5,8 +5,11 @@ import { authMessages } from './auth-messages';
 import { pcMessages } from './pc-messages';
 import { pcAgentMessages } from './pc-agent-messages';
 import { pcConsoleMessages } from './pc-console-messages';
+import { adminPolishMessages } from './admin-polish-messages';
 
 export const workspaceMessages: Readonly<Record<string, string>> = {
+  // Listed first so any existing translation of the same key keeps precedence.
+  ...adminPolishMessages,
   ...purchaseMessages,
   ...rechargeMessages,
   ...homeMessages,

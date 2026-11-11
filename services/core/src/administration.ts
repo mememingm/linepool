@@ -52,7 +52,14 @@ const allocationFields = `a.*,n.phone_number,u.display_name AS owner_name,
  CASE WHEN a.receiving_mode='ONE_TIME' THEN a.assigned_at END AS receiving_started_at,
  CASE WHEN a.receiving_mode='ONE_TIME' THEN a.expires_at END AS receiving_ends_at`;
 const allocationFrom = 'FROM number_allocations a JOIN phone_numbers n ON n.id=a.number_id JOIN users u ON u.id=a.user_id';
-const auditFields = 'a.*,u.display_name AS actor_name';
+/** Operator-readable name of the audited object; target_id stays the stable key. */
+const auditFields = `a.*,u.display_name AS actor_name,COALESCE(
+ (SELECT t.display_name FROM users t WHERE t.id::text=a.target_id),
+ (SELECT t.name FROM shop_products t WHERE t.id::text=a.target_id),
+ (SELECT t.name FROM platforms t WHERE t.id=a.target_id),
+ (SELECT t.phone_number FROM number_platforms s JOIN phone_numbers t ON t.id=s.number_id WHERE s.id::text=a.target_id),
+ (SELECT su.display_name FROM upstream_accounts ua JOIN agents g ON g.id=ua.agent_id JOIN users su ON su.id=g.user_id WHERE ua.id::text=a.target_id),
+ (SELECT su.display_name FROM agents g JOIN users su ON su.id=g.user_id WHERE g.id::text=a.target_id)) AS target_label`;
 const auditFrom = 'FROM admin_audit a JOIN users u ON u.id=a.actor_id';
 const userFrom = 'FROM users u JOIN point_accounts wallet ON wallet.user_id=u.id';
 const userFields = `u.id,u.email,u.display_name,u.role,u.auth_kind,u.public_no::int AS public_no,u.account_status,u.created_at,wallet.available_points AS points_balance,u.is_demo,
@@ -89,7 +96,39 @@ const receiptFields = `c.provider,c.external_message_id,c.external_project_id,c.
  ORDER BY e.received_at DESC,e.event_id DESC LIMIT 1) AS event_id,
  (SELECT COALESCE(sum(e.delivery_count),0)::int FROM provider_event_receipts e
  WHERE e.provider=c.provider AND e.external_message_id=c.external_message_id) AS delivery_count`;
-export type AdminSection = 'users' | 'numbers' | 'products' | 'orders' | 'audit' | 'projects' | 'receipts';
+/**
+ * Messages on an order's numbers during each allocation's service window, newest first.
+ * Buyer isolation: only this allocation's deliveries, unrecognized messages (platform unknown) and
+ * this platform's undeliverable ones; other platforms' buyers are never shown. No body or code is returned.
+ */
+const orderMessagesSql = `WITH alloc AS (
+  SELECT a.id,a.number_id,a.platform_id,a.assigned_at,COALESCE(a.released_at,a.expires_at) AS ends_at,n.phone_number
+  FROM number_allocations a JOIN phone_numbers n ON n.id=a.number_id WHERE a.order_id=$1)
+SELECT * FROM (
+  SELECT d.provider,d.external_message_id,alloc.phone_number,d.occurred_at,
+    COALESCE(c.normalized_payload->>'sender',c.raw_payload->>'sender') AS sender,d.platform_id,pf.name AS platform_name,
+    CASE WHEN t.status IS NOT NULL AND d.outcome<>'DELIVERED' THEN t.status ELSE d.outcome END AS outcome,
+    (sm.verification_code IS NOT NULL) AS has_code,t.attempts,t.last_error
+  FROM alloc JOIN shop_message_deliveries d ON d.number_id=alloc.number_id AND d.occurred_at>=alloc.assigned_at AND d.occurred_at<=alloc.ends_at
+    AND (d.allocation_id=alloc.id OR d.platform_id IS NULL OR (d.platform_id=alloc.platform_id AND d.allocation_id IS NULL))
+  LEFT JOIN platforms pf ON pf.id=d.platform_id
+  LEFT JOIN sms_messages sm ON sm.id=d.sms_message_id
+  LEFT JOIN shop_delivery_attempts t ON t.provider=d.provider AND t.external_message_id=d.external_message_id
+  LEFT JOIN provider_message_receipts c ON c.provider=d.provider AND c.external_message_id=d.external_message_id
+  UNION ALL
+  SELECT t.provider,t.external_message_id,alloc.phone_number,c.received_at AS occurred_at,
+    COALESCE(c.normalized_payload->>'sender',c.raw_payload->>'sender') AS sender,NULL,NULL,t.status,false,t.attempts,t.last_error
+  FROM alloc JOIN shop_delivery_attempts t ON t.number_id=alloc.number_id
+  JOIN provider_message_receipts c ON c.provider=t.provider AND c.external_message_id=t.external_message_id
+    AND c.received_at>=alloc.assigned_at AND c.received_at<=alloc.ends_at
+  WHERE NOT EXISTS(SELECT 1 FROM shop_message_deliveries d WHERE d.provider=t.provider AND d.external_message_id=t.external_message_id)
+  UNION ALL
+  SELECT 'sms',sm.id::text,alloc.phone_number,sm.received_at,sm.sender,sm.platform_id,pf.name,'DELIVERED',(sm.verification_code IS NOT NULL),NULL,NULL
+  FROM alloc JOIN sms_messages sm ON sm.allocation_id=alloc.id
+  LEFT JOIN platforms pf ON pf.id=sm.platform_id
+  WHERE NOT EXISTS(SELECT 1 FROM shop_message_deliveries d WHERE d.sms_message_id=sm.id)
+) messages ORDER BY occurred_at DESC LIMIT 50`;
+export type AdminSection ='users' | 'numbers' | 'products' | 'orders' | 'audit' | 'projects' | 'receipts';
 
 @Injectable()
 export class Administration {
@@ -117,6 +156,7 @@ export class Administration {
         if (input.search) add('(n.phone_number ILIKE ? OR n.id::text ILIKE ? OR u.display_name ILIKE ? OR s.platform_id ILIKE ? OR s.external_project_id ILIKE ? OR b.external_number_id ILIKE ?)', search);
         if (input.provider) add('s.provider=?', input.provider);
         if (input.region) add('n.region_id=?', input.region);
+        if (input.platform) add('s.platform_id=?', input.platform);
         if (input.userId) add('a.user_id=?', input.userId);
         if (input.status === 'AVAILABLE') clauses.push(sellableStock());
         else if (input.status === 'ASSIGNED') clauses.push('a.id IS NOT NULL');
@@ -169,6 +209,17 @@ export class Administration {
       return { data: rows, pagination: pagination(input, count!.total) };
     });
   }
+  /** Per-platform counts with exactly the numbers-list status filters, so each cell matches its filtered list. */
+  async numberStats() {
+    const { rows } = await this.db.query(`SELECT s.platform_id,COALESCE(f.name,s.platform_id) AS platform_name,count(*)::int AS total,
+      count(*) FILTER (WHERE ${sellableStock()})::int AS available,
+      count(*) FILTER (WHERE a.released_at IS NULL AND (a.receiving_status='WAITING' OR (a.receiving_mode='HOSTED' AND a.expires_at>now())))::int AS active,
+      count(*) FILTER (WHERE a.expires_at>now() AND a.expires_at<=now()+interval '3 days')::int AS expiring,
+      count(*) FILTER (WHERE a.id IS NULL AND NOT COALESCE((${sellableStock()}),false))::int AS unsellable
+      ${numberFrom} LEFT JOIN platforms f ON f.id=s.platform_id
+      WHERE ${linePoolResourceScope()} GROUP BY s.platform_id,f.name ORDER BY total DESC,s.platform_id`);
+    return rows;
+  }
   async summary() {
     const { rows: [stats] } = await this.db.query(`SELECT
       (SELECT count(*)::int FROM users) AS users,
@@ -178,7 +229,11 @@ export class Administration {
       (SELECT count(*)::int FROM number_platforms s JOIN phone_numbers n ON n.id=s.number_id WHERE n.region_id=ANY($1::text[]) AND s.provider='pingcode-mock' AND ${sellableStock()}) AS "demoSaleNumbers",
       (SELECT count(*)::int FROM number_allocations a WHERE ${linePoolAllocationScope()} AND a.receiving_mode='HOSTED' AND a.released_at IS NULL AND a.expires_at>now() AND a.expires_at<=now()+interval '3 days') AS "expiringNumbers",
       (SELECT count(*)::int FROM orders o WHERE ${linePoolOrderScope()} AND o.created_at>=date_trunc('day',now())) AS "todayOrders",
-      (SELECT count(*)::int FROM orders o WHERE ${linePoolOrderScope()} AND ${orderNeedsAttention}) AS "exceptionOrders"`, [storefrontRegionIds]);
+      (SELECT count(*)::int FROM orders o WHERE ${linePoolOrderScope()} AND ${orderNeedsAttention}) AS "exceptionOrders",
+      (SELECT count(*)::int FROM recharge_orders r WHERE r.sales_storefront_id='linepool' AND r.status='SUCCEEDED' AND r.created_at>=date_trunc('day',now())) AS "todayRecharges",
+      (SELECT COALESCE(sum(r.points),0)::int FROM recharge_orders r WHERE r.sales_storefront_id='linepool' AND r.status='SUCCEEDED' AND r.created_at>=date_trunc('day',now())) AS "todayRechargePoints",
+      (SELECT count(*)::int FROM shop_delivery_attempts a WHERE a.status='FAILED') AS "failedDeliveries",
+      (SELECT count(*)::int FROM shop_message_deliveries d WHERE d.outcome IN ('UNMATCHED','AMBIGUOUS') AND d.occurred_at>=date_trunc('day',now())) AS "todayUnrecognized"`, [storefrontRegionIds]);
     const page = { page: 1, pageSize: 5, search: '', status: '' };
     const [orders, numbers, audit] = await Promise.all([
       this.list('orders', page), this.list('numbers', { ...page, status: 'expiring' }), this.list('audit', page),
@@ -205,10 +260,13 @@ export class Administration {
         return { number, allocations: allocations.rows };
       }
       if (section === 'orders') {
-        const { rows: [order] } = await query(`SELECT ${orderFields},o.product_snapshot ${orderFrom} WHERE o.id=$1 AND ${linePoolOrderScope()}`);
+        const { rows: [order] } = await query(`SELECT ${orderFields},o.product_snapshot,
+          (SELECT su.display_name FROM shops sh JOIN agents g ON g.id=sh.agent_id JOIN users su ON su.id=g.user_id WHERE sh.id=o.shop_id) AS shop_name
+          ${orderFrom} WHERE o.id=$1 AND ${linePoolOrderScope()}`);
         if (!order) throw new ApiFailure(404, 'NOT_FOUND', 'Order not found');
         const allocations = await query(`SELECT ${allocationFields} ${allocationFrom} WHERE a.order_id=$1 AND ${linePoolAllocationScope()} ORDER BY a.assigned_at DESC`);
-        return { order, allocations: allocations.rows };
+        const messages = await query(orderMessagesSql);
+        return { order, allocations: allocations.rows, messages: messages.rows };
       }
       throw new ApiFailure(404, 'NOT_FOUND', 'Management record not found');
     });
@@ -364,17 +422,20 @@ export class Administration {
   }
   /** Administrator-defined platforms with listing facts for the platform management page. */
   async platforms(): Promise<AdminPlatform[]> {
-    const { rows } = await this.db.query<{ id: string; name: string; is_active: boolean; created_at: Date; active_products: number; available_slots: number; code_rule_enabled: boolean }>(
+    const { rows } = await this.db.query<{ id: string; name: string; is_active: boolean; created_at: Date; active_products: number; available_slots: number; code_rule_enabled: boolean; shop_products_on_sale: number }>(
       `SELECT p.id,p.name,p.is_active,p.created_at,
         (SELECT count(*)::int FROM offers o WHERE o.service=p.id AND o.is_active) AS active_products,
         (SELECT count(*)::int FROM number_platforms s JOIN phone_numbers n ON n.id=s.number_id
           JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='linepool' AND NOT a.historical_only
             AND (a.owner_kind='SELF_SERVICE' OR ${shopConnection('a')})
           WHERE s.platform_id=p.id AND s.is_available AND s.sale_enabled) AS available_slots,
-        EXISTS(SELECT 1 FROM lp_platform_code_rules r WHERE r.platform_id=p.id AND r.enabled) AS code_rule_enabled
+        EXISTS(SELECT 1 FROM lp_platform_code_rules r WHERE r.platform_id=p.id AND r.enabled) AS code_rule_enabled,
+        (SELECT count(*)::int FROM shop_products sp JOIN shops sh ON sh.id=sp.shop_id
+          WHERE sp.platform_id=p.id AND sp.is_active AND NOT sp.admin_hold AND sh.status='ACTIVE' AND sh.site_id='linepool') AS shop_products_on_sale
        FROM platforms p ORDER BY p.created_at,p.id`);
     return rows.map(row => ({ id: row.id, name: row.name, isActive: row.is_active, createdAt: row.created_at.toISOString(),
-      activeProducts: row.active_products, availableSlots: row.available_slots, codeRuleEnabled: row.code_rule_enabled }));
+      activeProducts: row.active_products, availableSlots: row.available_slots, codeRuleEnabled: row.code_rule_enabled,
+      shopProductsOnSale: row.shop_products_on_sale }));
   }
   /** Create or update a platform. Ids are permanent; disabling stops new sales and keeps existing services. */
   async savePlatform(actorId: string, input: PlatformInput, create: boolean) {
@@ -457,8 +518,11 @@ export class Administration {
   /** Read-only shop delivery outcomes; administrators use this to inspect unmatched or ambiguous messages. */
   async shopDeliveries(input: AdminShopDeliveryQuery): Promise<AdminShopDeliveryPage> {
     const values: unknown[] = [];
-    const where = input.outcome ? 'd.outcome=$1' : 'true';
-    if (input.outcome) values.push(input.outcome);
+    const clauses = ['true'];
+    if (input.outcome === 'UNRECOGNIZED') clauses.push("d.outcome IN ('UNMATCHED','AMBIGUOUS')");
+    else if (input.outcome) { values.push(input.outcome); clauses.push(`d.outcome=$${values.length}`); }
+    if (input.view === 'today') clauses.push("d.occurred_at>=date_trunc('day',now())");
+    const where = clauses.join(' AND ');
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const { rows: [count] } = await client.query<{ total: number }>(
