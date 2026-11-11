@@ -6,6 +6,7 @@ import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { ApiFailure, SchemaPipe } from './http.js';
 import { pagination, Workspace } from './workspace.js';
+import { shanghaiDayStart } from './day-boundary.js';
 import { creditPoints, lockPointAccount, type WalletClient } from './points-wallet.js';
 
 const recordFields = `r.id,r.order_number AS "orderNumber",r.currency,r.fraction_digits AS "fractionDigits",
@@ -58,7 +59,7 @@ export class Recharge {
     if (!admin && !userId) throw new ApiFailure(401, 'AUTH_REQUIRED', 'Authentication required');
     if (userId) add('r.user_id=?', userId);
     if (input.status) add('r.status=?', input.status);
-    if (admin && 'view' in input && input.view === 'today') clauses.push("r.created_at>=date_trunc('day',now())");
+    if (admin && 'view' in input && input.view === 'today') clauses.push(`r.created_at>=${shanghaiDayStart}`);
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
       if (admin) add('(r.order_number ILIKE ? OR u.email ILIKE ? OR u.display_name ILIKE ? OR r.provider_transaction_id ILIKE ?)', search);

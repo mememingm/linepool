@@ -10,6 +10,7 @@ import { type SessionRequest } from './authentication.js';
 import { Database } from './database.js';
 import { ApiFailure, SchemaPipe } from './http.js';
 import { pagination } from './workspace.js';
+import { shanghaiDayStart } from './day-boundary.js';
 import { LocalPlatformInventory } from './pc/local-inventory.js';
 import { shopProductSelect, shopProductView, type ShopProductRow } from './pc/shop-products.js';
 import { availableStock, sellableStock, receivingOfferEligibility, releaseExpired, linePoolResourceScope, linePoolAllocationScope, linePoolOrderScope, shopConnection } from './platform-inventory.js';
@@ -177,7 +178,7 @@ export class Administration {
         clauses.push(linePoolOrderScope());
         if (input.search) add('(o.order_number ILIKE ? OR u.display_name ILIKE ? OR o.plan_name ILIKE ?)', search);
         if (input.userId) add('o.user_id=?', input.userId);
-        if (input.view === 'today') clauses.push("o.created_at >= date_trunc('day',now())");
+        if (input.view === 'today') clauses.push(`o.created_at>=${shanghaiDayStart}`);
         if (input.view === 'attention') clauses.push(orderNeedsAttention);
         if (input.status) add('o.fulfillment_status=?', input.status);
         break;
@@ -228,12 +229,14 @@ export class Administration {
       (SELECT count(*)::int FROM number_platforms s JOIN phone_numbers n ON n.id=s.number_id WHERE n.region_id=ANY($1::text[]) AND s.provider='pingcode' AND ${sellableStock()}) AS "pcSaleNumbers",
       (SELECT count(*)::int FROM number_platforms s JOIN phone_numbers n ON n.id=s.number_id WHERE n.region_id=ANY($1::text[]) AND s.provider='pingcode-mock' AND ${sellableStock()}) AS "demoSaleNumbers",
       (SELECT count(*)::int FROM number_allocations a WHERE ${linePoolAllocationScope()} AND a.receiving_mode='HOSTED' AND a.released_at IS NULL AND a.expires_at>now() AND a.expires_at<=now()+interval '3 days') AS "expiringNumbers",
-      (SELECT count(*)::int FROM orders o WHERE ${linePoolOrderScope()} AND o.created_at>=date_trunc('day',now())) AS "todayOrders",
+      (SELECT count(*)::int FROM orders o WHERE ${linePoolOrderScope()} AND o.created_at>=${shanghaiDayStart}) AS "todayOrders",
       (SELECT count(*)::int FROM orders o WHERE ${linePoolOrderScope()} AND ${orderNeedsAttention}) AS "exceptionOrders",
-      (SELECT count(*)::int FROM recharge_orders r WHERE r.sales_storefront_id='linepool' AND r.status='SUCCEEDED' AND r.created_at>=date_trunc('day',now())) AS "todayRecharges",
-      (SELECT COALESCE(sum(r.points),0)::int FROM recharge_orders r WHERE r.sales_storefront_id='linepool' AND r.status='SUCCEEDED' AND r.created_at>=date_trunc('day',now())) AS "todayRechargePoints",
+      (SELECT count(*)::int FROM recharge_orders r WHERE r.sales_storefront_id='linepool' AND r.status='SUCCEEDED' AND r.created_at>=${shanghaiDayStart}) AS "todayRecharges",
+      (SELECT COALESCE(sum(r.points),0)::int FROM recharge_orders r WHERE r.sales_storefront_id='linepool' AND r.status='SUCCEEDED' AND r.created_at>=${shanghaiDayStart}) AS "todayRechargePoints",
       (SELECT count(*)::int FROM shop_delivery_attempts a WHERE a.status='FAILED') AS "failedDeliveries",
-      (SELECT count(*)::int FROM shop_message_deliveries d WHERE d.outcome IN ('UNMATCHED','AMBIGUOUS') AND d.occurred_at>=date_trunc('day',now())) AS "todayUnrecognized"`, [storefrontRegionIds]);
+      (SELECT count(*)::int FROM shop_message_deliveries d WHERE d.outcome IN ('UNMATCHED','AMBIGUOUS') AND d.occurred_at>=${shanghaiDayStart}) AS "todayUnrecognized",
+      (SELECT count(*)::int FROM shop_message_deliveries d WHERE d.outcome='NO_BUYER' AND d.occurred_at>=now()-interval '24 hours') AS "recentNoBuyer",
+      (SELECT count(*)::int FROM shop_delivery_attempts a WHERE a.status='RETRYING' AND a.next_attempt_at<now()-interval '10 minutes') AS "stalledRetries"`, [storefrontRegionIds]);
     const page = { page: 1, pageSize: 5, search: '', status: '' };
     const [orders, numbers, audit] = await Promise.all([
       this.list('orders', page), this.list('numbers', { ...page, status: 'expiring' }), this.list('audit', page),
@@ -521,7 +524,7 @@ export class Administration {
     const clauses = ['true'];
     if (input.outcome === 'UNRECOGNIZED') clauses.push("d.outcome IN ('UNMATCHED','AMBIGUOUS')");
     else if (input.outcome) { values.push(input.outcome); clauses.push(`d.outcome=$${values.length}`); }
-    if (input.view === 'today') clauses.push("d.occurred_at>=date_trunc('day',now())");
+    if (input.view === 'today') clauses.push(`d.occurred_at>=${shanghaiDayStart}`);
     const where = clauses.join(' AND ');
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -533,16 +536,17 @@ export class Administration {
         outcome: AdminShopDelivery['outcome']; platform_id: string | null; platform_name: string | null;
         rule_version: number | null; allocation_id: string | null; sms_message_id: string | null;
         occurred_at: Date; created_at: Date; phone_number: string | null; sender: string | null;
-        buyer_name: string | null; buyer_email: string | null;
+        buyer_name: string | null; buyer_email: string | null; agent_name: string | null;
       }>(`SELECT d.provider,d.external_message_id,d.shop_id,d.connection_id,d.number_id,d.outcome,d.platform_id,
         p.name AS platform_name,d.rule_version,d.allocation_id,d.sms_message_id,d.occurred_at,d.created_at,
         n.phone_number,COALESCE(c.normalized_payload->>'sender',c.raw_payload->>'sender') AS sender,
-        u.display_name AS buyer_name,u.email AS buyer_email
+        u.display_name AS buyer_name,u.email AS buyer_email,su.display_name AS agent_name
         FROM shop_message_deliveries d
         LEFT JOIN phone_numbers n ON n.id=d.number_id
         LEFT JOIN platforms p ON p.id=d.platform_id
         LEFT JOIN number_allocations a ON a.id=d.allocation_id
         LEFT JOIN users u ON u.id=a.user_id
+        LEFT JOIN shops sh ON sh.id=d.shop_id LEFT JOIN agents g ON g.id=sh.agent_id LEFT JOIN users su ON su.id=g.user_id
         LEFT JOIN provider_message_receipts c ON c.provider=d.provider AND c.external_message_id=d.external_message_id
         WHERE ${where} ORDER BY d.occurred_at DESC,d.provider,d.external_message_id LIMIT ${limit} OFFSET ${offset}`,
       [...values, input.pageSize, (input.page - 1) * input.pageSize]);
@@ -553,7 +557,7 @@ export class Administration {
           numberId: row.number_id, phoneNumber: row.phone_number, sender: row.sender,
           platformId: row.platform_id, platformName: row.platform_name, outcome: row.outcome,
           ruleVersion: row.rule_version, allocationId: row.allocation_id, smsMessageId: row.sms_message_id,
-          buyerName: row.buyer_name, buyerEmail: row.buyer_email,
+          buyerName: row.buyer_name, buyerEmail: row.buyer_email, agentName: row.agent_name,
           occurredAt: row.occurred_at.toISOString(), createdAt: row.created_at.toISOString(),
         })),
         pagination: pagination(input, count!.total),

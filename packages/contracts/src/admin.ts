@@ -140,6 +140,10 @@ export const adminSummarySchema = z.object({
   failedDeliveries: z.number().optional(),
   /** Shop deliveries today that matched no platform or more than one (`outcome=UNRECOGNIZED&view=today`). */
   todayUnrecognized: z.number().optional(),
+  /** Deliveries in the last 24 hours that matched a platform but had no active buyer (`outcome=NO_BUYER`). */
+  recentNoBuyer: z.number().optional(),
+  /** RETRYING attempts more than 10 minutes past their next attempt; above zero means the redelivery loop is not running. */
+  stalledRetries: z.number().optional(),
 });
 /** One message seen on an order's number during its service window, as the administrator diagnoses "no code received". No body or code is returned. */
 export const adminOrderMessageSchema = z.object({
@@ -256,6 +260,8 @@ export const adminShopDeliverySchema = z.object({
   smsMessageId: uuidSchema.nullable(),
   buyerName: z.string().nullable(),
   buyerEmail: z.string().nullable(),
+  /** Display name of the agent whose shop received the message; optional for older APIs. */
+  agentName: z.string().nullable().optional(),
   occurredAt: z.string(),
   createdAt: z.string(),
 });

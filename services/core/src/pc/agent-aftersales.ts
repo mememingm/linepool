@@ -8,6 +8,7 @@ import type {
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
+import { shanghaiDayStart } from '../day-boundary.js';
 import { shopProductSelect } from './shop-products.js';
 
 type ShopRow = {
@@ -135,7 +136,7 @@ export class AgentAftersales {
     };
     if (!shops.length) return empty;
     // Shop days follow the storefront's timezone, not the database session default.
-    const dayStart = (offset: number) => `(date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')${offset ? ` - interval '${offset} days'` : ''}`;
+    const dayStart = (offset: number) => `${shanghaiDayStart}${offset ? ` - interval '${offset} days'` : ''}`;
     const [orderCounts, activeServices, deliveryCounts, attemptCounts, dailyOrders, endingSoon] = await Promise.all([
       this.db.query<{ today: number; seven: number }>(`SELECT
         count(*) FILTER (WHERE completed_at>=${dayStart(0)})::int today,

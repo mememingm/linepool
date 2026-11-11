@@ -10,14 +10,14 @@ import { MockFulfillment } from '../../src/mock-fulfillment.js';
 import { Ordering } from '../../src/ordering.js';
 import { AgentAftersales } from '../../src/pc/agent-aftersales.js';
 import { PcConnections } from '../../src/pc/connections.js';
-import { localProjectId } from '../../src/pc/local-inventory.js';
+import { LocalPlatformInventory, localProjectId } from '../../src/pc/local-inventory.js';
 import { ShopDelivery } from '../../src/pc/shop-delivery.js';
 import { PcWorker } from '../../src/pc/worker.js';
 import { advanceMessageCheckpoint, parseMessageCheckpoint } from '../../src/pc/message-checkpoint.js';
 import { releaseSnapshotTasks } from '../../src/pc/snapshot-tasks.js';
 import { RuntimeModule } from '../../src/application.js';
 import { AgentInventoryController } from '../../src/agent-inventory-controller.js';
-import { AdminGuard } from '../../src/administration.js';
+import { AdminGuard, Administration } from '../../src/administration.js';
 import { ShopProducts } from '../../src/pc/shop-products.js';
 import { claimPollCandidate, claimRefreshCandidate, type WorkerScope } from '../../src/pc/worker-scope.js';
 import { PcShopOrdering } from '../../src/pc/shop-ordering.js';
@@ -961,5 +961,82 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
     const onceControllers = await withEnvironment('once', environment =>
       Promise.resolve(RuntimeModule.forRoot(environment, db).controllers ?? []));
     assert.equal(onceControllers.includes(AgentInventoryController), false);
+  });
+
+  /** One provider receipt on the fixture connection, so a 052 delivery fact or 053 attempt can reference it. */
+  async function receipt(number: { numberId: string; externalNumberId: string; phoneNumber: string }, label: string) {
+    const id = `itest-${label}:${randomUUID()}`;
+    await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+      external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload)
+      VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb)`,
+    [id, fixtures.connectionId, number.externalNumberId, fixtures.agentId, number.numberId, JSON.stringify({
+      connectionId: fixtures.connectionId, upstreamAccountId: fixtures.connectionId,
+      ownerAgentId: fixtures.agentId, phoneNumber: number.phoneNumber, sender: 'ITEST',
+    })]);
+    return id;
+  }
+  const administration = new Administration(db, new LocalPlatformInventory(db, shop));
+  /** The summary's count row is untyped SQL output; read just the fields under test. */
+  const counts = async (source: Administration) =>
+    (await source.summary()) as unknown as { recentNoBuyer: number; stalledRetries: number; todayOrders: number };
+
+  await test('G1 recentNoBuyer counts only NO_BUYER deliveries from the last 24 hours', async () => {
+    const number = await stock(db, fixtures, '871');
+    const before = (await counts(administration)).recentNoBuyer;
+    for (const hoursAgo of [25, 1, 1]) {
+      const id = await receipt(number, 'g1');
+      await db.query(`INSERT INTO shop_message_deliveries(provider,external_message_id,shop_id,connection_id,number_id,outcome,platform_id,rule_version,occurred_at)
+        VALUES('pingcode',$1,$2,$3,$4,'NO_BUYER','Telegram',1,now()-$5*interval '1 hour')`,
+      [id, fixtures.shopId, fixtures.connectionId, number.numberId, hoursAgo]);
+    }
+    assert.equal((await counts(administration)).recentNoBuyer, before + 2);
+  });
+
+  await test('G2 stalledRetries counts RETRYING attempts overdue by more than 10 minutes', async () => {
+    const number = await stock(db, fixtures, '872');
+    const before = (await counts(administration)).stalledRetries;
+    for (const due of ["now()-interval '30 minutes'", "now()+interval '30 minutes'"]) {
+      const id = await receipt(number, 'g2');
+      await db.query(`INSERT INTO shop_delivery_attempts(provider,external_message_id,connection_id,number_id,attempts,last_error,status,next_attempt_at)
+        VALUES('pingcode',$1,$2,$3,1,'itest stalled','RETRYING',${due})`, [id, fixtures.connectionId, number.numberId]);
+    }
+    assert.equal((await counts(administration)).stalledRetries, before + 1);
+  });
+
+  await test('G3 "today" follows Asia/Shanghai even when the session timezone is UTC', async () => {
+    const utc = new Database(shop);
+    // Every pooled connection of this instance runs in UTC, the opposite of the sandbox default.
+    utc.pool.on('connect', client => { void client.query("SET TIME ZONE 'UTC'"); });
+    try {
+      const { rows: [zone] } = await utc.query<{ timezone: string }>("SELECT current_setting('TimeZone') AS timezone");
+      assert.equal(zone?.timezone, 'UTC');
+      const summaries = new Administration(utc, new LocalPlatformInventory(utc, shop));
+      const before = (await counts(summaries)).todayOrders;
+      const userId = await buyer(db);
+      // 00:30 today and 23:30 yesterday, Beijing time, passed as fixed SQL timestamps.
+      for (const at of ["date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai')+interval '30 minutes'", "date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai')-interval '30 minutes'"]) {
+        await db.transaction(async client => {
+          const orderId = randomUUID();
+          await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
+            duration_days,idempotency_key,fulfillment_status,completed_at,created_at)
+            VALUES($1,$2,$3,'us','Telegram','week','Integration hosted week',1,$4,$4,7,$5,'COMPLETED',now(),(${at}) AT TIME ZONE 'Asia/Shanghai')`,
+          [orderId, `LP-ITEST-G3-${orderId}`, userId, unitPoints, randomUUID()]);
+          const reservation = await reserveOrderPoints(client, await lockPointAccount(client, userId),
+            { orderId, points: unitPoints, description: 'Day boundary fixture' });
+          await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
+        });
+      }
+      assert.equal((await counts(summaries)).todayOrders, before + 1);
+    } finally {
+      await utc.onModuleDestroy();
+    }
+  });
+
+  await test('G4 shop deliveries name the agent whose shop received a NO_BUYER message', async () => {
+    const page = await administration.shopDeliveries({ page: 1, pageSize: 20, outcome: 'NO_BUYER' });
+    assert.ok(page.data.length > 0);
+    const row = page.data.find(item => item.shopId === fixtures.shopId);
+    assert.equal(row?.agentName, 'Integration agent');
+    assert.ok(page.data.every(item => item.outcome === 'NO_BUYER'));
   });
 }
