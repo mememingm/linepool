@@ -430,6 +430,8 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 2026-11-11 代理工作台打磨第 2 轮完成（已提交）：按 -b 走查报告完成 D01–D29，A/B/C 三次提交；D07 采用「只显示本店上架平台」，号码无 PC 到期时间统一按「长期（PC 未设到期）」处理并入受影响买家视图。真实暂停/重新授权/断网仍需用户实测；批量调价、按买家查看、反馈按钮与通知留待下一批。见 RUN-20261111-llinepool-38964-01。
 
+2026-11-11 短编号单完成（已提交）：迁移 055 已应用到 `linepool_v42_sandbox`，新订单 `LPYYMMDD####`、用户 `U######`（100001 起）；后台用户/订单显示短编号，代理端不再显示占位邮箱与“切换本站账号”，改为新标签页“在前台查看店铺”。集成测试 24/24，typecheck/build 与 upstream 117/catalog 13 通过。页面验收待 oncetest 登录确认。见 RUN-20261111-llinepool-33776-09。
+
 ## 10. 执行结果记录（每轮必须追加）
 
 ### 10.1 回写规则
@@ -1631,6 +1633,23 @@ ALTER TABLE upstream_accounts
 - 验证：web `typecheck`/`build` 与 api `typecheck`/`build` 通过，`Upstream integrity: 117 files unchanged`；未跑测试脚本。假数据 Playwright 断言 A 28/28、B 41/41、C 17/17 通过，A/B 回归复跑通过；D01 另用 sandbox 只读 SQL 验证前缀命中、大小写、非前缀与 `%` 不通配。未写库、未保存商品、未连正式 PC。
 - 遗留：真实暂停/恢复、重新授权、断网刷新仍待用户在真实连接上实测；D15 的「反馈给平台」按钮、批量调价等按决策留待下一批。
 - 报告：`output/reports/lp-console-polish-2-a-20261111.md`、`lp-console-polish-2-b-20261111.md`、`lp-console-polish-2-c-20261111.md`。
+
+#### RUN-20261111-llinepool-33776-09
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；任务单 `D:/lp-shortids-task.md`；用户确认代理不买号、界面不再显示 UUID。
+- 迁移 055（`055_lp_short_ids.sql`）：`order_number_counters(site_id,day,last_value)`；`users_public_no_seq START 100001`；`users.public_no bigint UNIQUE`；按 `created_at,id` 用 `row_number()+setval` 回填（不依赖 nextval 顺序）；设为默认值并 NOT NULL。仅对 `127.0.0.1:5433/linepool_v42_sandbox` 以 `lp_v42_owner` 执行，输出 `Applied migrations: 055_lp_short_ids.sql`，未改已有迁移。
+- 取号：`services/core/src/order-numbers.ts` 在订单事务内 `INSERT ... ON CONFLICT DO UPDATE ... RETURNING`，按 `Asia/Shanghai` 切日，格式 `LP`+`YYMMDD`+≥4 位；失败回滚不占号；重复幂等请求不取号。ONCE 路径未改，老订单号未改写。
+- 契约/后台：`userSchema.publicNo`（PINCLODE 省略且 email 置空），`adminUserSchema.public_no`，`adminOrderSchema.owner_public_no`；用户列表/详情、订单列表/详情显示 `U` 编号，UUID 收进折叠技术信息；用户搜索支持 `U100023`/`100023`；PINCLODE 邮箱列显示“PinClode 代理”；历史代理列表不再返回 PINCLODE 占位邮箱。
+- 前端：代理账户菜单头部第二行 `PinClode 代理 #<externalAccountId>`；删除“切换本站账号进入工作台”，新增新标签页“在前台查看店铺”；`AdminShell` 的 PC 管理员切换入口保持。新增公共 `publicUserNo()`。
+- 集成测试 N1–N7（N1 同日序列、N2 10 并发、N3 上海跨日、N4 回填、N5 新用户、N6 新旧订单前缀、N7 代理脱敏）：24/24 通过；`_itest` 库用后删除。
+- sandbox 只读核对：users 40、public_no 100001–100040、空 0、重复 0；orders 56 与执行前一致；抽查 5 条老订单号未变；`lp_v42_app` 序列 USAGE 与计数表 DML 均为 true。
+- 构建/校验：`typecheck:all`、`build:all` 通过；upstream 117 / catalog 13 未变。
+- 运行：迁移后重启 LP API/Worker（旧 tsc-watch 子进程占用 3010 导致首次失败，清理后 `lp-api3` 3010 health ok、`lp-worker3` agents scope）；前端 5178 未动。
+- ovnfs v0.4.0 已安装（SHA-256 校验、SMB 挂载 `O:`）；两个 checkout 分别编辑并并行 typecheck，合并前源目录未变、diff 仅 `cases.ts`，`apply` 后哈希一致并已 `rm`。OMP 已设 `ovnfs.path`、`task.isolation.enabled=true`、`task.isolation.apply=false`。OMP 子 Agent 模型额度 429（恢复 Nov 12 11:43 +08），本轮未真正并行派发子 Agent，未冒充多 Agent。
+- 未改动订单号生成位置：`agent-inventory.ts`、`holding-batch.ts`（冻结）、`recharge.ts`、`once/lease-ordering.ts`、`once/points.ts`。
+- 提交：`1dfecf9`（迁移/后端/契约/测试）、`ae654b1`（前端）；未 push。
+- 遗留：oncetest 登录后的菜单、前台链接、后台 U 编号实页验收待用户确认；真实暂停/恢复与 Telegram 关键词仍按 RUN-33776-07/08。
+- 报告：`output/reports/lp-short-ids-20261111.md`。
 
 ## 11. 给后续 agent 的启动提示词
 
