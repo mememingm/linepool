@@ -1,0 +1,156 @@
+import { useEffect, useState } from 'react';
+import { useIsFetching, useQuery } from '@tanstack/react-query';
+import { Bell, Cable, ChevronRight, LayoutDashboard, MessageSquare, Moon, ReceiptText, RefreshCw, Search, Send, Settings, ShoppingBag, Smartphone, Sun, type LucideIcon } from 'lucide-react';
+import { Toaster } from 'sonner';
+import type { PcConnection, PcSession, User } from '../../api/contracts';
+import { queryClient, workspaceApi as api } from '../../api/query-client';
+import { AdminAccountMenu } from '../../admin/Presentation';
+import { useDisplayPreferences } from '../../preferences/useDisplayPreferences';
+import { Sidebar, SidebarProvider, SidebarTrigger, useSidebar } from '../../ui/sidebar';
+import { DropdownMenuItem } from '../../ui/dropdown-menu';
+import { CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from '../../ui/command';
+import { navigate } from '../../../app/router';
+import { pcAgentPages, type PcAgentPage } from '../navigation';
+import { badAlertKinds } from './diagnosis';
+import { formatDateTime, useAgo } from './primitives';
+import Overview from './pages/Overview';
+import Sales from './pages/Sales';
+import Deliveries from './pages/Deliveries';
+import Inventory from './pages/Inventory';
+import Shop from './pages/Shop';
+import Messages from './pages/Messages';
+import Connection from './pages/Connection';
+import SettingsPage from './pages/Settings';
+import SaleSheet from './SaleSheet';
+import '../pc.css';
+import './console.css';
+
+const pageIcons: Record<PcAgentPage, LucideIcon> = {
+  overview: LayoutDashboard, sales: ReceiptText, deliveries: Send, inventory: Smartphone,
+  pricing: ShoppingBag, messages: MessageSquare, connection: Cable, settings: Settings,
+};
+const bottomPages: PcAgentPage[] = ['overview', 'sales', 'deliveries', 'pricing', 'messages'];
+const shortTitles: Partial<Record<PcAgentPage, string>> = { sales: '订单', deliveries: '投递', pricing: '店铺', messages: '短信' };
+const pathOf = (address: string) => address.split(/[?#]/)[0].replace(/\/$/, '') || '/agent';
+
+function ConsoleSidebar({ page, badge, user, connection }: { page: PcAgentPage; badge: number; user: User; connection: PcConnection }) {
+  const p = useDisplayPreferences();
+  const ago = useAgo();
+  const { setOpenMobile } = useSidebar();
+  const healthy = connection.status === 'ACTIVE';
+  return <Sidebar theme={p.theme} className="lp-console lp-console-sidebar">
+    <a className="lp-console-brand" href="/agent" aria-label={p.t('LINEPOOL 代理工作台')}><span className="lp-console-brand-word">LINE<em>pool</em></span><small>AGENT</small></a>
+    <nav className="lp-console-nav" aria-label={p.t('代理导航')}>{(['经营', '资源', '工具'] as const).map(group => <div key={group}>
+      <div className="lp-console-nav-label">{p.t(group)}</div>
+      <ul>{pcAgentPages.filter(item => item.group === group).map(item => {
+        const Icon = pageIcons[item.id];
+        return <li key={item.id}><a href={item.path} aria-current={item.id === page ? 'page' : undefined} title={p.t(item.title)} onClick={() => setOpenMobile(false)}>
+          <Icon size={17} aria-hidden="true" /><span>{p.t(item.title)}</span>{item.id === 'overview' && badge > 0 && <span className="lp-console-nav-badge">{p.n(badge)}</span>}
+        </a></li>;
+      })}</ul>
+    </div>)}</nav>
+    <div className="lp-console-sidebar-status">
+      <strong><i className="lp-console-dot" data-tone={healthy ? undefined : 'bad'} aria-hidden="true" />{p.t(healthy ? 'PC 连接正常' : 'PC 连接需要处理')}</strong>
+      <span title={formatDateTime(connection.lastSyncedAt)}>{p.t('最近同步')} · {ago(connection.lastSyncedAt)}</span>
+      <div className="lp-console-who"><span className="lp-console-avatar" aria-hidden="true">{user.displayName.slice(0, 1).toUpperCase()}</span><div style={{ minWidth: 0 }}><b>{user.displayName}</b><small>PINCLODE · {connection.externalAccountId}</small></div></div>
+    </div>
+  </Sidebar>;
+}
+
+export default function ConsoleShell({ user, session, connection, address, onLogout, onRefresh, loggingOut }: {
+  user: User; session: PcSession; connection: PcConnection; address: string; onLogout: () => void; onRefresh: () => void; loggingOut: boolean;
+}) {
+  const p = useDisplayPreferences();
+  const path = pathOf(address);
+  const page = pcAgentPages.find(item => item.path === path) ?? pcAgentPages[0];
+  const params = new URLSearchParams(address.split('?')[1] ?? '');
+  const [saleId, setSaleId] = useState<string | null>(() => params.get('id'));
+  const [palette, setPalette] = useState(false);
+  const [search, setSearch] = useState('');
+  const [scrolled, setScrolled] = useState(false);
+  const overview = useQuery({ queryKey: ['pc-shop-overview', user.id], queryFn: async ({ signal }) => (await api.pcShopOverview({ signal })).data, refetchInterval: 30_000 }, queryClient);
+  const term = search.trim();
+  const recent = useQuery({ queryKey: ['pc-shop-sales', user.id, { pageSize: 3 }], queryFn: ({ signal }) => api.pcShopSales({ pageSize: 3 }, { signal }), staleTime: 30_000, enabled: palette }, queryClient);
+  const results = useQuery({ queryKey: ['pc-shop-sales', user.id, { q: term, pageSize: 6 }], queryFn: ({ signal }) => api.pcShopSales({ q: term, pageSize: 6 }, { signal }), enabled: palette && term.length > 0, staleTime: 5_000 }, queryClient);
+  const fetching = useIsFetching({ predicate: query => query.queryKey[1] === user.id }, queryClient) > 0;
+  const bad = overview.data?.alerts.filter(alert => badAlertKinds.includes(alert.kind)).reduce((sum, alert) => sum + alert.count, 0) ?? 0;
+
+  useEffect(() => { setSaleId(new URLSearchParams(address.split('?')[1] ?? '').get('id')); }, [address]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setPalette(open => !open); }
+      else if (event.key === '/' && !typing) { event.preventDefault(); setPalette(true); }
+    };
+    const onScroll = () => setScrolled(window.scrollY > 4);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('scroll', onScroll); };
+  }, []);
+
+  function openSale(id: string) {
+    setSaleId(id);
+    if (page.id === 'sales') navigate(`/agent/sales?id=${encodeURIComponent(id)}`, true);
+  }
+  function closeSale() {
+    setSaleId(null);
+    if (page.id === 'sales' && params.get('id')) navigate('/agent/sales', true);
+  }
+  function go(href: string) { setPalette(false); setSearch(''); navigate(href); }
+  function showAlerts() {
+    if (page.id !== 'overview') { navigate('/agent'); return; }
+    document.getElementById('lp-console-alerts')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  const content = page.id === 'overview' ? <Overview user={user} session={session} connection={connection} onOpenSale={openSale} onSearch={() => setPalette(true)} />
+    : page.id === 'sales' ? <Sales user={user} params={params} onOpenSale={openSale} />
+      : page.id === 'deliveries' ? <Deliveries user={user} params={params} onOpenSale={openSale} />
+        : page.id === 'inventory' ? <Inventory key={params.get('numberId') ?? ''} user={user} session={session} connection={connection} params={params} onOpenSale={openSale} onRefresh={onRefresh} refreshing={fetching} />
+          : page.id === 'pricing' ? <Shop user={user} />
+            : page.id === 'messages' ? <Messages user={user} session={session} connection={connection} numberId={params.get('numberId') ?? ''} />
+              : page.id === 'connection' ? <Connection user={user} session={session} connection={connection} />
+                : <SettingsPage user={user} connection={connection} />;
+
+  return <SidebarProvider className={`lp-console lp-console-shell${p.theme === 'dark' ? ' lp-console-dark' : ''}`} data-theme={p.theme}>
+    <ConsoleSidebar page={page.id} badge={bad} user={user} connection={connection} />
+    <div className="lp-console-main">
+      <header className="lp-console-topbar" data-scrolled={scrolled || undefined}>
+        <SidebarTrigger className="lp-console-icon-btn" aria-label={p.t('展开 / 收起导航')} />
+        <nav className="lp-console-breadcrumb" aria-label={p.t('面包屑')}><span>{p.t('代理工作台')}</span><ChevronRight size={13} aria-hidden="true" /><strong>{p.t(page.title)}</strong></nav>
+        <button type="button" className="lp-console-search" onClick={() => setPalette(true)} aria-label={p.t('搜索订单号或号码')}><Search size={15} aria-hidden="true" /><span>{p.t('搜索订单号、号码…')}</span><kbd>Ctrl K</kbd></button>
+        <button type="button" className="lp-console-icon-btn" aria-label={bad ? p.t('{count} 个问题影响收码', { count: bad }) : p.t('待处理问题')} onClick={showAlerts}><Bell size={16} aria-hidden="true" />{bad > 0 && <i aria-hidden="true" />}</button>
+        <button type="button" className="lp-console-icon-btn" aria-label={p.t('刷新数据')} aria-busy={fetching} onClick={onRefresh}><RefreshCw size={16} aria-hidden="true" /></button>
+        <button type="button" className="lp-console-icon-btn" aria-label={p.t('切换深浅色')} onClick={p.toggleTheme}>{p.theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}</button>
+        <AdminAccountMenu user={user} logout={onLogout} busy={loggingOut} roleLabel="PinClode 代理">
+          <DropdownMenuItem asChild><a href="/agent/settings"><Settings size={16} />{p.t('代理设置')}</a></DropdownMenuItem>
+          <DropdownMenuItem asChild><a href="/login?switchAccount=local&redirect=%2Fapp"><ShoppingBag size={16} />{p.t('切换本站账号进入工作台')}</a></DropdownMenuItem>
+        </AdminAccountMenu>
+      </header>
+      <main className="lp-console-content" key={page.id}>{content}</main>
+      <nav className="lp-console-bottomnav" aria-label={p.t('代理快捷导航')}>{bottomPages.map(id => {
+        const item = pcAgentPages.find(value => value.id === id)!; const Icon = pageIcons[id];
+        return <a key={id} href={item.path} aria-current={page.id === id ? 'page' : undefined}><Icon size={20} aria-hidden="true" /><span>{p.t(shortTitles[id] ?? item.title)}</span>{id === 'overview' && bad > 0 && <span className="lp-console-nav-badge">{p.n(bad)}</span>}</a>;
+      })}</nav>
+    </div>
+    {saleId && <SaleSheet key={saleId} user={user} id={saleId} onClose={closeSale} />}
+    <CommandDialog open={palette} onOpenChange={open => { setPalette(open); if (!open) setSearch(''); }} title={p.t('搜索订单或页面')} description={p.t('输入订单号、号码，或跳转页面')} className={`lp-console lp-console-command${p.theme === 'dark' ? ' lp-console-dark' : ''}`}>
+      <CommandInput value={search} onValueChange={setSearch} placeholder={p.t('输入订单号、号码，或页面名称…')} />
+      <CommandList>
+        <CommandEmpty>{results.isFetching ? p.t('正在查找…') : p.t('没有找到。号码可以只输入后几位。')}</CommandEmpty>
+        {term ? <>
+          {(results.data?.data.length ?? 0) > 0 && <CommandGroup heading={p.t('订单')}>{results.data!.data.map(order => <CommandItem key={order.allocationId} value={`order ${order.orderNumber} ${order.phoneNumber}`} onSelect={() => { setPalette(false); setSearch(''); openSale(order.allocationId); }}>
+            <ReceiptText size={15} aria-hidden="true" /><span className="lp-console-mono">{order.orderNumber}</span><span className="lp-console-sub">{order.platformName} · {order.phoneNumber}</span>
+          </CommandItem>)}</CommandGroup>}
+          {term.replace(/[\s+]/g, '').length >= 3 && <CommandGroup heading={p.t('号码')}>{session.numbers.filter(number => number.phoneNumber.replace(/[\s+]/g, '').includes(term.replace(/[\s+]/g, ''))).slice(0, 5).map(number => <CommandItem key={number.id} value={`number ${number.phoneNumber}`} onSelect={() => go(`/agent/inventory?numberId=${encodeURIComponent(number.id)}`)}>
+            <Smartphone size={15} aria-hidden="true" /><span className="lp-console-mono">{number.phoneNumber}</span><span className="lp-console-sub">{p.t('号码库存')}</span>
+          </CommandItem>)}</CommandGroup>}
+        </> : (recent.data?.data.length ?? 0) > 0 && <CommandGroup heading={p.t('最近订单')}>{recent.data!.data.map(order => <CommandItem key={order.allocationId} value={`recent ${order.orderNumber}`} onSelect={() => { setPalette(false); openSale(order.allocationId); }}>
+          <ReceiptText size={15} aria-hidden="true" /><span className="lp-console-mono">{order.orderNumber}</span><span className="lp-console-sub">{order.platformName} · {order.phoneNumber}</span>
+        </CommandItem>)}</CommandGroup>}
+        <CommandSeparator />
+        <CommandGroup heading={p.t('页面')}>{pcAgentPages.map(item => { const Icon = pageIcons[item.id]; return <CommandItem key={item.id} value={`page ${p.t(item.title)} ${item.title}`} onSelect={() => go(item.path)}><Icon size={15} aria-hidden="true" /><span>{p.t(item.title)}</span></CommandItem>; })}</CommandGroup>
+      </CommandList>
+    </CommandDialog>
+    <Toaster theme={p.theme === 'dark' ? 'dark' : 'light'} position="bottom-center" />
+  </SidebarProvider>;
+}

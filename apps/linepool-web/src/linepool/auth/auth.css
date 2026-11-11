@@ -99,6 +99,23 @@
 .lp-auth-pc-entry .lp-pass-submit:disabled { cursor: wait; opacity: .65; }
 .lp-auth-pc-entry .lp-auth-error { margin-top: 12px; }
 
+/* Agent entry (/login?redirect=/agent): PinClode first, local sign-in folded away. */
+.lp-auth-agent { display: grid; gap: 18px; }
+.lp-auth-agent-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0; padding: 0; border-block: 1px solid var(--rule); list-style: none; }
+.lp-auth-agent-steps li { display: grid; gap: 6px; padding: 12px 10px 12px 0; font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--ink-0); }
+.lp-auth-agent-steps li + li { padding-left: 12px; border-left: 1px dashed var(--rule); }
+.lp-auth-agent-steps li > span { font-family: var(--mono); font-size: 10.5px; font-weight: 400; letter-spacing: .14em; color: var(--signal); }
+.lp-auth .lp-pc-login { display: grid; gap: 10px; }
+.lp-auth .lp-pc-login .lp-pass-submit { margin-top: 0; }
+.lp-auth .lp-pc-login .lp-pass-submit:disabled { cursor: wait; opacity: .75; }
+.lp-auth .lp-pc-login-hint { margin: 0; font-family: var(--mono); font-size: 11px; letter-spacing: .04em; line-height: 1.6; color: var(--ink-4); }
+.lp-auth .lp-pc-spin { flex-shrink: 0; }
+@media (prefers-reduced-motion: no-preference) { .lp-auth .lp-pc-spin { animation: lp-auth-spin 1s linear infinite; } }
+@keyframes lp-auth-spin { to { transform: rotate(360deg); } }
+.lp-auth-agent-alt { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin: 4px 0 0; font-size: 13.5px; color: var(--ink-1); }
+.lp-auth-agent-local { margin-top: 22px; padding-top: 22px; border-top: 1px dashed var(--rule); }
+.lp-auth-agent + .lp-auth-error { margin-top: 16px; }
+
 /* Perforation with side notches, then the stub */
 .lp-pass-stub { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 20px; align-items: end; padding: 22px 30px 20px; border-top: 2px dashed var(--rule); }
 .lp-pass-stub::before, .lp-pass-stub::after { content: ''; position: absolute; top: calc(var(--notch) * -1 - 1px); width: calc(var(--notch) * 2); height: calc(var(--notch) * 2); border-radius: 50%; background: var(--paper); }
@@ -136,6 +153,7 @@
   .lp-pass-head, .lp-pass-body, .lp-pass-stub { padding-inline: 20px; }
   .lp-pass-tabs { margin-inline: 20px; }
   .lp-pass h1 { font-size: 25px; }
+  .lp-auth-agent-steps li { font-size: 12.5px; }
   .lp-barcode { width: 64px; }
 }
 @media (prefers-reduced-motion: reduce) {

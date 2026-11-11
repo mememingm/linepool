@@ -4,6 +4,7 @@ import { homeMessages } from './home-messages';
 import { authMessages } from './auth-messages';
 import { pcMessages } from './pc-messages';
 import { pcAgentMessages } from './pc-agent-messages';
+import { pcConsoleMessages } from './pc-console-messages';
 
 export const workspaceMessages: Readonly<Record<string, string>> = {
   ...purchaseMessages,
@@ -11,6 +12,7 @@ export const workspaceMessages: Readonly<Record<string, string>> = {
   ...homeMessages,
   ...authMessages,
   ...pcAgentMessages,
+  ...pcConsoleMessages,
   ...pcMessages,
   '接码模式': 'Receiving mode', '一次性接码': 'One-time receiving', '托管接码': 'Hosted receiving',
   '一次性 · 15 分钟': 'One-time · 15 minutes', '{days} 天托管': '{days}-day hosting', '服务期限待确认': 'Service term awaiting confirmation',

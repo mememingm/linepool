@@ -75,6 +75,10 @@ export default function AuthPage({ register }: { register: boolean }) {
   const [capsLock, setCapsLock] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
+  // Agent entry (/login?redirect=/agent): PinClode first; the local password form stays one click away.
+  const agentEntry = agentLogin && !switchingAccount;
+  const [showLocal, setShowLocal] = useState(false);
+  const showForm = !agentEntry || showLocal;
 
   const checkSession = useCallback(async (signal?: AbortSignal) => {
     setConnection(''); setChecking(true);
@@ -162,10 +166,16 @@ export default function AuthPage({ register }: { register: boolean }) {
           <button type="button" role="tab" aria-selected={register} onClick={() => !register && switchTo('register')}>{t('注册')}</button>
         </div>
         <div className="lp-pass-body">
-          <h1 id="lp-auth-title">{checking ? t('正在加载账户') : register ? t('创建你的 LINEPOOL 账户') : switchingAccount ? t('切换本站账号') : t('欢迎回来')}</h1>
-          <p className="lp-pass-sub">{switchingAccount ? t('登录后进入该账号的工作台或管理后台，PC 连接授权会保留。') : register ? t('从一个账户开始，选择适合你的号码。') : t(agentLogin ? '代理使用下方 PinClode 入口登录自己的连接。' : '登录后继续查看你的号码、短信与积分。')}</p>
+          <h1 id="lp-auth-title">{checking ? t('正在加载账户') : register ? t('创建你的 LINEPOOL 账户') : switchingAccount ? t('切换本站账号') : agentEntry ? t('代理登录') : t('欢迎回来')}</h1>
+          <p className="lp-pass-sub">{switchingAccount ? t('登录后进入该账号的工作台或管理后台，PC 连接授权会保留。') : register ? t('从一个账户开始，选择适合你的号码。') : t(agentEntry ? '代理账号由 PinClode 管理。点击下方按钮前往 PinClode 授权，完成后自动回到代理中心。' : '登录后继续查看你的号码、短信与积分。')}</p>
 
-          <form onSubmit={event => { event.preventDefault(); void submit(); }} aria-busy={busy}>
+          {agentEntry && <div className="lp-auth-agent">
+            <ol className="lp-auth-agent-steps">{['前往 PinClode 登录', '确认授权', '回到代理中心'].map((step, index) => <li key={step}><span aria-hidden="true">0{index + 1}</span>{t(step)}</li>)}</ol>
+            <PcLoginButton appearance="auth" hint="点击后将跳转到 PinClode 授权页面。" />
+            {!showLocal && <p className="lp-auth-agent-alt">{t('不是代理？')}<button type="button" className="lp-auth-link" onClick={() => setShowLocal(true)}>{t('使用本站账号登录')}</button></p>}
+          </div>}
+
+          {showForm && <form className={agentEntry ? 'lp-auth-agent-local' : undefined} onSubmit={event => { event.preventDefault(); void submit(); }} aria-busy={busy}>
             <fieldset disabled={busy || checking}>
               {register && <label className="lp-line-field"><span>{t('昵称')}</span><input name="displayName" autoComplete="nickname" required maxLength={80} placeholder={t('怎么称呼你')} value={displayName} onChange={event => setDisplayName(event.target.value)} /></label>}
               <label className="lp-line-field"><span>{t(register ? '邮箱' : '账号')}</span><input name="email" type={register ? 'email' : 'text'} autoComplete="username" inputMode={register ? 'email' : 'text'} required maxLength={254} placeholder={t(register ? '输入你的邮箱地址' : '输入账号或邮箱')} value={email} onChange={event => setEmail(event.target.value)} aria-describedby={error ? 'lp-auth-error' : undefined} /></label>
@@ -181,10 +191,11 @@ export default function AuthPage({ register }: { register: boolean }) {
                 ? <button type="button" className="lp-pass-submit" onClick={() => void checkSession()}><span>{t('重新连接')}</span><RefreshCw size={17} /></button>
                 : <button type="submit" className="lp-pass-submit"><span>{busy ? t('正在提交…') : register ? t('创建账户') : t('登录')}</span><ArrowRight size={18} /></button>}
             </fieldset>
-          </form>
+          </form>}
+          {agentEntry && !showForm && error && <p id="lp-auth-error" className="lp-auth-error" role="alert">{t(error)}</p>}
           {switchingAccount && <p className="lp-auth-switch"><button type="button" className="lp-auth-link" disabled={busy || checking} onClick={() => navigate(cancelDestination)}>{t(cancelLabel)}</button></p>}
-          <p className="lp-auth-switch">{register ? t('已有账户？') : t('没有账户？')}<button type="button" className="lp-auth-link" disabled={busy} onClick={() => switchTo(register ? 'login' : 'register')}>{register ? t('登录') : t('注册')}</button></p>
-          {!register && <div className="lp-auth-pc-entry"><PcLoginButton appearance="auth" /></div>}
+          {showForm && <p className="lp-auth-switch">{register ? t('已有账户？') : t('没有账户？')}<button type="button" className="lp-auth-link" disabled={busy} onClick={() => switchTo(register ? 'login' : 'register')}>{register ? t('登录') : t('注册')}</button></p>}
+          {!register && !agentEntry && <div className="lp-auth-pc-entry"><PcLoginButton appearance="auth" /></div>}
         </div>
         <div className="lp-pass-stub">
           <p>{register ? t('注册后自动进入工作台，新账户积分余额为 0。') : t('本站普通用户使用账号或邮箱与密码登录。代理使用 PinClode 登录。')}</p>

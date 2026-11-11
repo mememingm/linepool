@@ -32,6 +32,7 @@ import {
   pcAuthStartInputSchema, pcAuthStartSchema, pcConnectionSchema, pcConnectionInputSchema,
   pcSessionSchema, pcMessageSchema, pcMessagesQuerySchema, pcReadInputSchema, pcWaitInputSchema,
   pcWaitSchema, pcPlanInputSchema, pcPlanSchema, type PcAuthStartInput, type PcCapability, type PcPlanInput,
+  agentShopOverviewSchema, agentSaleSchema, agentSaleDetailSchema, agentDeliverySchema, agentSalesQuerySchema, agentDeliveriesQuerySchema,
 } from './contracts';
 import {
   serviceSchema, platformCodeRuleInputSchema, platformCodeRuleSchema,
@@ -136,6 +137,16 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
       return request('/admin/platforms', dataResponseSchema(z.object({ changed: z.boolean() })), { method: create ? 'POST' : 'PATCH', body: platformInputSchema.parse(input) });
     },
     pcShop(options?: ApiRequestOptions) { return request('/pc/shop', dataResponseSchema(agentShopSchema), options); },
+    pcShopOverview(options?: ApiRequestOptions) { return request('/pc/shop/overview', dataResponseSchema(agentShopOverviewSchema), options); },
+    pcShopSales(input: z.input<typeof agentSalesQuerySchema> = {}, options?: ApiRequestOptions) {
+      return request(`/pc/shop/sales${query(agentSalesQuerySchema.parse(input))}`, paginatedResponseSchema(agentSaleSchema), options);
+    },
+    pcShopSale(allocationId: string, options?: ApiRequestOptions) {
+      return request(`/pc/shop/sales/${uuidSchema.parse(allocationId)}`, dataResponseSchema(agentSaleDetailSchema), options);
+    },
+    pcShopDeliveries(input: z.input<typeof agentDeliveriesQuerySchema> = {}, options?: ApiRequestOptions) {
+      return request(`/pc/shop/deliveries${query(agentDeliveriesQuerySchema.parse(input))}`, paginatedResponseSchema(agentDeliverySchema), options);
+    },
     pcSaveShopProduct(input: ShopProductInput, id?: string) {
       return request(`/pc/shop/products${id ? `/${uuidSchema.parse(id)}` : ''}`, dataResponseSchema(z.object({ id: uuidSchema })), { method: id ? 'PATCH' : 'POST', body: shopProductInputSchema.parse(input) });
     },
