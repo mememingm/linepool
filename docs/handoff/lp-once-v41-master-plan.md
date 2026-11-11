@@ -376,6 +376,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | R4 | PC代理工作台主体已重建（代码已集成／待实页验收） | LP按“保留PC数据层、移植旧版界面”方案重建：AgentAdminShell只负责身份分流与外壳，主体拆为agent/pc/六页（概览/号码库存/套餐与价格/验证码与短信/PC连接/代理设置），复用旧AgentChartPanel、指标卡、筛选栏、库存表、分页与汇总条；旧pages.tsx九页及/agent-inventory数据层不挂载（写操作仍由LegacyDistributionGuard拒绝）。ONCE无旧版工作台，仅补号码筛选/分页、概览最近消息与消息数。两站tsc、生产构建及upstream117/catalog13校验通过；本轮未做浏览器实页观察。同步继续搁置，UNAVAILABLE不处理 | RUN-20261109-llinepool-cc-01；RUN-20261109-llinepool-9244-04 |
 | R5 | LP/ONCE本机测试服务已启动；ONCE无worker | 原5433集群不初始化；仅linepool_v42_sandbox执行051。LP API使用real应用配置，Worker使用PC8 subject8与oncetest subject30的两个连接UUID白名单，5178前端已启动，三个进程均ready/persistent；直连API、5178代理health和前端首页返回200。两连接最近同步时间更新；本轮未新增店铺商品或下单。ONCE API/前端随后由RUN-24056-02启动（real登录配置，worker未启动），ONCE数据/迁移未操作 | RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-02 |
 
+2026-11-11 管理后台打磨第 1 轮 A 批（任务单 `D:/lp-admin-polish-1-task.md`）已完成并提交（`c144151`）：订单一页通、投递失败分页与重试确认、PC 连接代理名与异常筛选、概览新增今日充值和三类待处理、店铺商品搜索分页、侧栏重组；旧全站商品因查询约 18 秒超时改为默认隐藏。B/C 批随后完成（RUN-20261111-commander-02），仅 vite.config 页面登录检查相关两项待用户决定。LP API 已于 17:47 以 `lp-api4` 重启。见 RUN-20261111-commander-01/02。
+
 2026-11-10 店铺买家收码第一期（托管接码）：迁移 052、投递服务、管理端店铺投递视图、平台关键词表单与回滚回放脚本已集成；052 已应用到 `linepool_v42_sandbox`。平台规则已录入 3 条；用例 2 的 Telegram 历史分配来自 `shop_id=null` 的全站订单，按任务单候选规则为 `NO_BUYER`。当前无持久投递记录；见 RUN-20261110-llinepool-24056-10。
 
 2026-11-10 补充单已实施：`identifyPlatform` 发送方优先、`basis` 只进回放、覆盖度/发送方纯度报告；052 未改、未建 053。纯度结果：Telegram `85474` 2/2、WhatsApp `29283` 3/3；Google `22000` 0 条历史，用户已破例放行。投递失败改为 savepoint 隔离，代理入库不受影响；见 RUN-20261110-llinepool-24056-11/12。
@@ -394,7 +396,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 
 本机 Magpie 已新增 `DeepSeek` 组（`group/deepseek`），标签为 `deepseek`，会话内保持所选成员；初始为 Pro → Flash，2026-11-10 晚些改为仅 Flash（见下条）。现有 GPT 组保留；本轮不改变 R0–R5 阶段状态，见 RUN-20261110-llinepool-24056-01。
 
-2026-11-11 用户要求把 soulecho 重新接回：`group/deepseek` = `deepseek-flash-soul/deepseek-v4.1-flash`（soulecho，第一）→ `deepseek/deepseek-flash`（官方兜底），该供应商设 `patience=off`；中转仍不稳定（503/90 秒挂起/偶发 200 交替），失败时 Magpie 会休息它并快速回退官方，恢复后组会优先走它（约慢 3–5 倍）。`deepseek/deepseek-v4-pro` 仍隐藏。详见 RUN-20261111-llinepool-7888-06。2026-11-11 按用户要求重新导入 soulecho 供应商 `deepseek-flash-soul`（`https://ai.soulecho.cc/v1`，仅 `deepseek-v4.1-flash`，未进组）：正常时首字约 2 秒、总耗时 1.9–4.7 秒，比官方慢 3–6 倍，随后该中转持续返回 400 `invalid_request`（2026-11-11 补测 10/10 400，`/v1/messages` 503、`/v1/responses` 500，而 `/v1/models` 仍 200）；余额接口 `/v1/user/balance` 200 显示可用 $289.32、账户活跃、已用 $0.0058，故障在该站上游通道而非密钥；当日稍后已恢复：直连 5/5、网关 3/3 成功，直连 2.7–3.7 秒（均值 3.0 秒）、网关首字 1.6–4.3 秒，约为官方 3–5 倍慢。详见 RUN-20261111-llinepool-7888-01/02/03/04。见 RUN-20261110-llinepool-40352-02/03、45496-01/02/03。
+2026-11-11 用户要求把 soulecho 重新接回：`group/deepseek` = `deepseek/deepseek-flash`（官方，第一）→ `deepseek-flash-soul/deepseek-v4.1-flash`（soulecho，备用），该供应商设 `patience=off`；soulecho 目前通道故障（models/balance 正常、余额 $301.73，但 chat 持续 400），且 400 不触发回退，故不能排第一。`deepseek/deepseek-v4-pro` 仍隐藏。详见 RUN-20261111-llinepool-7888-06、13224-01。2026-11-11 按用户要求重新导入 soulecho 供应商 `deepseek-flash-soul`（`https://ai.soulecho.cc/v1`，仅 `deepseek-v4.1-flash`，未进组）：正常时首字约 2 秒、总耗时 1.9–4.7 秒，比官方慢 3–6 倍，随后该中转持续返回 400 `invalid_request`（2026-11-11 补测 10/10 400，`/v1/messages` 503、`/v1/responses` 500，而 `/v1/models` 仍 200）；余额接口 `/v1/user/balance` 200 显示可用 $289.32、账户活跃、已用 $0.0058，故障在该站上游通道而非密钥；当日稍后已恢复：直连 5/5、网关 3/3 成功，直连 2.7–3.7 秒（均值 3.0 秒）、网关首字 1.6–4.3 秒，约为官方 3–5 倍慢。详见 RUN-20261111-llinepool-7888-01/02/03/04。见 RUN-20261110-llinepool-40352-02/03、45496-01/02/03。
 
 本机OMP空 `sourceSession` 补丁位于用户级扩展 `C:/Users/27792/.omp/agent/extensions/task-model-defaults.ts`。新进程已验证，截图对应旧会话仍待 `/restart` 激活；此前新CLI成功不代表旧进程已更新。R0–R5不变，接续RUN-20261107-llinepool-21036-04。
 
@@ -1650,6 +1652,47 @@ ALTER TABLE upstream_accounts
 - 提交：`1dfecf9`（迁移/后端/契约/测试）、`ae654b1`（前端）；未 push。
 - 遗留：oncetest 登录后的菜单、前台链接、后台 U 编号实页验收待用户确认；真实暂停/恢复与 Telegram 关键词仍按 RUN-33776-07/08。
 - 报告：`output/reports/lp-short-ids-20261111.md`。
+
+#### RUN-20261111-llinepool-13224-01
+
+- 日期、执行者、模式：2026-11-11，llinepool-13224，review+change；用户要求再看 soulecho 是否可用。
+- 现状：`/v1/models` 200（仅 `deepseek-v4.1-flash`）、`/v1/user/balance` 200（可用 $301.73、active，比上午的 $289.32 增加）；chat 连续 5 次 400 `invalid_request`，流式、`max_tokens=256`、`temperature` 变体同样 400。
+- 组行为：soulecho 排在第一位且 `patience=off` 时，`group/deepseek` 直接返回该 400（400 不属可重试类，Magpie 不回退下一成员），组整体不可用；改回官方第一后组 200、1.19 秒。
+- 改动：`group/deepseek` 改为 `deepseek/deepseek-flash` → `deepseek-flash-soul/deepseek-v4.1-flash`（官方第一，soulecho 备用）；`patience=off` 保留。未改密钥/余额。
+- 判断：中转当前通道故障（余额与密钥正常），只能作备用；若它在备用位返回 400，仍会冒泡给调用方。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261111-llinepool-13224-02
+
+- 日期、执行者、模式：2026-11-11，llinepool-13224，review；用户说明其用途是编码代理而非 chat，要求定位 soulecho 的问题。
+- 证据：`/v1/models` 200、`/v1/user/balance` 200（可用 $301.73、active）；chat 普通请求、带 `tools`/`tool_choice`、流式、`max_tokens` 8–256 全部 400 `invalid_request`（响应头 `X-Oneapi-Request-Id` 表明是 New API 中转，错误来自其上游通道）；编码代理会走的 `/v1/responses`（`input` 数组、`stream`）返回 500 `convert_request_failed`；`/v1/messages` 503。同机另一个 soulecho 供应商 `1`（gpt 系、`responses` 端点、已停用）chat 亦 503 `bad_response_status_code`。
+- 结论：与「chat 还是编码」无关——该中转的推理通道整体不可用，仅账号/余额接口正常；400 属不可重试错误，故它不能排在组成员第一位。
+- 组内编码路径验证：`group/deepseek` 带 tools 请求 200、1.03 秒、返回 `tool_calls`（由官方 Flash 服务）。
+- 边界：只读探测，未改密钥/余额；LP/ONCE 与 A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261111-commander-01
+
+- 日期、执行者、模式：2026-11-11，指挥会话（用户当次要求直接执行），change；任务单 `D:/lp-admin-polish-1-task.md`（Q1–Q6 用户确认全部按建议）；问题来源 `output/reports/lp-admin-dogfood-20261111.md`。
+- A 批 A01–A07 完成：订单详情一页通（短信/投递结果/中文结论，按买家隔离，不返回正文与验证码）；投递失败分页、中文原因、重试前确认；PC 连接显示代理名、复用代理端 D02/D03 状态口径、只看异常；概览加今日充值、投递失败、异常连接、今日未识别（点进去条数一致）；店铺商品前端搜索/筛选/分页。
+- A07 诊断：旧全站商品列表查询在 sandbox 只读复现约 18 秒（库存子查询），超过 API 10 秒超时致 500；按 Q2 默认隐藏，仅 `/admin/products?legacy=1` 可见。
+- 顺带：侧栏重组（日常运营含“收信与投递”；历史、技术默认折叠；Webhook 移出侧栏）；A11/A13 部分/A14（审计中文名 + `target_label`）/A15/A16/A17 部分/A19/A25。
+- 契约/后端只做加法，无迁移：`adminSummarySchema` 4 个可选计数、`adminOrderMessageSchema`、`auditSchema.target_label`、投递查询 `UNRECOGNIZED`/`view=today`、充值 `view=today`、`pcConnectionSchema.agentName`。
+- 验证：`typecheck:all`、`build:all` 通过；upstream 117 / catalog 13 未变；`test:integration` 24/24（`_itest` 库已删）；sandbox 只读调用新 SQL（概览约 330ms、订单详情约 6ms；sandbox 暂无店铺投递数据，相关分支仅验证可执行）；假数据 Playwright 16/16，写请求 0、开发者用语 0。
+- 未做：未提交、未 push、未重启 API/Worker/前端、未写 sandbox。新数字需重启 LP API 后才在真实环境出现；旧 API 下前端显示“—”或“后台服务还没更新”，不显示误导的 0。
+- 遗留：B 批 A08/A09/A10/A12/A13 后半/A17 汇总/A18/A20/A21，C 批 A22/A23/A24/A26。
+- 报告：`output/reports/lp-admin-polish-1-a-20261111.md`。
+
+#### RUN-20261111-commander-02
+
+- 日期、执行者、模式：2026-11-11，指挥会话（用户要求接着做；暂不重启、提交交他人），change；任务单 `D:/lp-admin-polish-1-task.md` B/C 批。
+- 完成：A08 平台行内“识别规则”弹窗（`?rule=` 深链，订单诊断直达）；A09 规则字段改运营用语并实时示例；A10 未匹配收信按号码→平台→用户服务三步说明，技术 ID 收进折叠；A12 号码按平台×状态汇总（新 `GET /api/admin/number-stats`）与平台筛选；A16 平台页改为店铺在售计数；A17 充值今日到账汇总；A18 管理员访问 `/agent` 跳 `/admin?from=agent` 并说明；A20 手机订单卡片；A22 空状态进表格；A23 平台 ID 只读文字、停用单独警告、原因必填；A24 一次 Esc 关闭且焦点回原按钮；A26 Ctrl K 全局搜索。
+- 未改（边界外，待用户决定）：A18 代理访问 `/admin` 与 A21 断网冷启动，根源在 `apps/linepool-web/vite.config.ts` 页面登录检查（代理 Cookie 仅 `/api` 路径；无 Cookie 即 302 登录、API 不通为 503 页）。A13 后半按 Q6 下一批。
+- 契约/后端只加法、无迁移：`adminQuerySchema.platform`、`adminNumberStatSchema`、`adminPlatformSchema.shopProductsOnSale`；`administration.numberStats()`、号码平台筛选、平台店铺在售计数。
+- 验证：`typecheck:all`、`build:all` 通过；upstream 117 / catalog 13；`test:integration` 24/24（`_itest` 已删）；sandbox 只读 numberStats 约 296ms，汇总与列表筛选一致（Telegram 可售 1、使用中 44）；假数据 B/C 16/16、A 回归 16/16，写请求 0。
+- 未做：未 push、未写 sandbox。
+- 收尾：2026-11-11 17:47 由 llinepool-33776 提交 `c144151`（23 文件），并以 `lp-api4` 重启 LP API（3010 health ok，`/api/admin/number-stats` 已注册）；前端 5178、Worker 未重启。
+- 报告：`output/reports/lp-admin-polish-1-bc-20261111.md`。
 
 ## 11. 给后续 agent 的启动提示词
 
