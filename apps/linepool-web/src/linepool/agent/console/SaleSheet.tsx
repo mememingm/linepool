@@ -1,8 +1,9 @@
+import { useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, ArrowRight } from 'lucide-react';
+import { AlertTriangle, ArrowRight, X } from 'lucide-react';
 import type { AgentTimelineEntry, User } from '../../api/contracts';
 import { queryClient, workspaceApi as api } from '../../api/query-client';
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../../ui/sheet';
+import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '../../ui/sheet';
 import { useDisplayPreferences } from '../../preferences/useDisplayPreferences';
 import { pcError } from '../pc-components';
 import { diagnosisMeta, fillTemplate, outcomeMeta, primaryDiagnosis, type Tone } from './diagnosis';
@@ -14,6 +15,7 @@ const extraOutcome: Record<string, { tone: Tone; label: string }> = { RETRYING: 
 
 export default function SaleSheet({ user, id, onClose }: { user: User; id: string; onClose: () => void }) {
   const p = useDisplayPreferences();
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const detail = useQuery({ queryKey: ['pc-shop-sale', user.id, id], queryFn: async ({ signal }) => (await api.pcShopSale(id, { signal })).data, refetchInterval: 30_000 }, queryClient);
   const data = detail.data;
   const primary = data ? primaryDiagnosis(data.diagnosis) : null;
@@ -44,10 +46,11 @@ export default function SaleSheet({ user, id, onClose }: { user: User; id: strin
   }
 
   return <Sheet open onOpenChange={open => { if (!open) onClose(); }}>
-    <SheetContent side="right" className={`lp-console lp-console-sheet${p.theme === 'dark' ? ' lp-console-dark' : ''}`} data-theme={p.theme}>
+    <SheetContent side="right" showCloseButton={false} onOpenAutoFocus={event => { event.preventDefault(); titleRef.current?.focus(); }} className={`lp-console lp-console-sheet${p.theme === 'dark' ? ' lp-console-dark' : ''}`} data-theme={p.theme}>
+      <SheetClose className="lp-console-sheet-close" aria-label={p.t('关闭订单详情')}><X size={18} aria-hidden="true" /></SheetClose>
       <SheetHeader className="lp-console-sheet-head">
         <span className="lp-console-kicker">{p.t('订单')} · {data ? formatDateTime(data.orderedAt) : p.t('正在加载')}</span>
-        <SheetTitle asChild><h2>{data?.orderNumber ?? '—'}</h2></SheetTitle>
+        <SheetTitle asChild><h2 ref={titleRef} tabIndex={-1}>{data?.orderNumber ?? '—'}</h2></SheetTitle>
         <SheetDescription asChild><div className="lp-console-sheet-tags">{data && status ? <>
           <Pill tone={status.tone}>{p.t(status.label)}</Pill>
           <Pill dot={false}>{data.platformName}</Pill>

@@ -108,7 +108,8 @@ export class AgentAftersales {
       ($2='EXPIRED' AND a.released_at IS NULL AND a.expires_at<=now()) OR
       ($2='RELEASED' AND a.released_at IS NOT NULL))
     AND ($3::text IS NULL OR a.platform_id=$3)
-    AND ($4::text IS NULL OR upper(o.order_number)=upper($4)
+    AND ($4::text IS NULL OR
+      (char_length(btrim($4))>=4 AND starts_with(upper(o.order_number),upper(btrim($4))))
       OR replace(replace(n.phone_number,'+',''),' ','') ILIKE '%' || replace(replace($4,'+',''),' ','') || '%')
     AND ($5::text IS NULL OR
       ($5='RESOURCE_EXPIRES_BEFORE_SERVICE' AND n.resource_expires_at IS NOT NULL AND n.resource_expires_at<a.expires_at) OR

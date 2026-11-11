@@ -5,7 +5,7 @@ export const pcAgentMessages: Readonly<Record<string, string>> = {
   '跟随系统': 'Follow system', '浅色': 'Light', '深色': 'Dark', '主题只对当前浏览器生效。': 'The theme applies to this browser only.',
   '代理名称和登录密码由 PinClode 管理，请在 PinClode 中修改。重新授权后，本站会使用新的名称。': 'Your agent name and password are managed by PinClode. Change them there; this site uses the new name after you authorize again.',
   '查看详情': 'View details', '详情': 'Details', '编辑': 'Edit', '是': 'Yes', '否': 'No', '无': 'None', '共': 'Total', '条': 'items', '个号码': 'numbers', '筛选后': 'filtered',
-  '可取码': 'Ready for codes', '期限待确认': 'Term pending', '上游已缺失': 'Missing upstream', '本站不可用': 'Not available on this site',
+  '可取码': 'Ready for codes', '已从 PC 消失': 'Gone from PC', '本站不可用': 'Not available on this site',
   '已同步号码': 'Synced numbers', '可取码号码': 'Numbers ready for codes', '短信验证码能力未启用': 'SMS codes are not enabled',
   '近期接码数量': 'Recent codes received', '按短信接收时间统计，使用本机时区。': 'Counted by time received, in your local time zone.',
   '本时间段共': 'This period:', '仅统计最近 100 条短信，实际数量可能更多': 'only the latest 100 messages are counted; the actual number may be higher',

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { AlertTriangle, PackageOpen, Plus, ShoppingBag, Store } from 'lucide-react';
+import { AlertTriangle, PackageOpen, Plus, Search, ShoppingBag, Store } from 'lucide-react';
 import { toast } from 'sonner';
 import type { AgentShop, ShopProduct, ShopProductInput } from '@linepool/contracts/admin';
 import type { User } from '../../../api/contracts';
@@ -9,7 +9,7 @@ import { regionName } from '../../../admin/primitives';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../../ui/dialog';
 import { useDisplayPreferences } from '../../../preferences/useDisplayPreferences';
 import { pcError } from '../../pc-components';
-import { Card, CountUp, Empty, Page, PageHead, Pill, PlatformLogo, SkeletonRows } from '../primitives';
+import { Card, Chip, CountUp, Empty, Page, PageHead, Pill, PlatformLogo, SkeletonRows } from '../primitives';
 import { PlatformPicker } from '../Picker';
 
 type Draft = { region: ShopProductInput['region']; platformId: string; durationDays: 7 | 30; name: string; unitPoints: string; isActive: boolean };
@@ -83,6 +83,10 @@ export default function Shop({ user }: { user: User }) {
   const shop = useQuery({ queryKey: ['pc-shop', user.id], queryFn: async ({ signal }) => (await api.pcShop({ signal })).data, staleTime: 0 }, queryClient);
   const [editor, setEditor] = useState<ShopProduct | null | undefined>();
   const [toggling, setToggling] = useState('');
+  const [query, setQuery] = useState('');
+  const [platform, setPlatform] = useState('');
+  const [onlyIssues, setOnlyIssues] = useState(false);
+  const [sort, setSort] = useState<'default' | 'priceAsc' | 'priceDesc' | 'stockAsc'>('default');
   const data = shop.data;
   async function toggle(product: ShopProduct) {
     if (toggling || product.adminHold) return;
@@ -104,6 +108,14 @@ export default function Shop({ user }: { user: User }) {
   const listed = data.products.filter(product => product.isActive && !product.adminHold);
   const held = data.products.filter(product => product.adminHold);
   const low = listed.filter(product => product.availableCount <= LOW);
+  const term = query.trim().toLowerCase();
+  const issueCount = data.products.filter(product => product.adminHold || !product.isActive || product.availableCount <= LOW).length;
+  const matching = data.products.filter(product => (!platform || product.platformId === platform)
+    && (!onlyIssues || product.adminHold || !product.isActive || product.availableCount <= LOW)
+    && (!term || [product.name, product.platformName, regionName(product.region), String(product.unitPoints)].some(value => value.toLowerCase().includes(term))));
+  const sorted = sort === 'default' ? matching : [...matching].sort((a, b) => sort === 'priceAsc' ? a.unitPoints - b.unitPoints : sort === 'priceDesc' ? b.unitPoints - a.unitPoints : a.availableCount - b.availableCount);
+  const filteredProducts = Boolean(term || platform || onlyIssues || sort !== 'default');
+  const clearFilters = () => { setQuery(''); setPlatform(''); setOnlyIssues(false); setSort('default'); };
   return <Page>
     {head}
     {!data.platforms.length && <div className="lp-console-banner"><AlertTriangle size={17} aria-hidden="true" /><span>{p.t('暂无可选的平台，暂时不能新增商品，请联系平台管理员。')}</span></div>}
@@ -114,10 +126,27 @@ export default function Shop({ user }: { user: User }) {
       <article className="lp-console-card lp-console-kpi lp-console-s3" data-tone={held.length ? 'alert' : undefined}><span className="lp-console-kpi-label"><AlertTriangle size={15} aria-hidden="true" />{p.t('未上架 / 被下架')}</span><span className="lp-console-kpi-value"><CountUp value={data.products.length - listed.length} /></span><span className="lp-console-kpi-foot">{held.length ? <Pill tone="bad">{p.t('{count} 个被平台下架', { count: held.length })}</Pill> : '—'}</span></article>
     </div>
     <Card title="我的商品" description="卡片上的开关可以直接上架或下架；被平台下架的商品需要平台恢复。">
-      <div className="lp-console-card-body"><div className="lp-console-products">
-        {data.products.map(product => <ProductCard key={product.id} product={product} busy={toggling === product.id} onToggle={() => void toggle(product)} onEdit={() => setEditor(product)} />)}
-        {data.platforms.length > 0 && <button type="button" className="lp-console-add" onClick={() => setEditor(null)}><span><Plus size={20} aria-hidden="true" /></span><b>{p.t('新增商品')}</b><span className="lp-console-hint">{p.t('选择国家、平台、时长并定价')}</span></button>}
-      </div></div>
+      <div className="lp-console-card-body">
+        <div className="lp-console-toolbar" style={{ padding: '0 0 14px' }}>
+          <label className="lp-console-search-field"><Search size={15} aria-hidden="true" /><input value={query} maxLength={80} onChange={event => setQuery(event.target.value)} placeholder={p.t('搜索商品、平台或国家')} aria-label={p.t('搜索商品、平台或国家')} /></label>
+          <PlatformPicker label="平台" variant="toolbar" allLabel="全部平台" platforms={data.platforms} value={platform} onChange={setPlatform} />
+          <Chip tone="warn" active={onlyIssues} count={issueCount} onClick={() => setOnlyIssues(value => !value)}>{p.t('只看异常')}</Chip>
+          <select className="lp-console-select" aria-label={p.t('排序')} value={sort} onChange={event => setSort(event.target.value as typeof sort)}>
+            <option value="default">{p.t('默认排序')}</option>
+            <option value="priceAsc">{p.t('价格从低到高')}</option>
+            <option value="priceDesc">{p.t('价格从高到低')}</option>
+            <option value="stockAsc">{p.t('库存从少到多')}</option>
+          </select>
+          <span className="lp-console-grow" />
+          <span className="lp-console-sub">{p.t('显示 {shown} / {total} 个商品', { shown: p.n(sorted.length), total: p.n(data.products.length) })}</span>
+          {filteredProducts && <button type="button" className="lp-console-btn" data-size="sm" onClick={clearFilters}>{p.t('清除筛选')}</button>}
+        </div>
+        <div className="lp-console-products">
+          {sorted.map(product => <ProductCard key={product.id} product={product} busy={toggling === product.id} onToggle={() => void toggle(product)} onEdit={() => setEditor(product)} />)}
+          {!sorted.length && <div style={{ gridColumn: '1 / -1' }}><Empty icon={Search} title="没有符合条件的商品" description="换个关键词或清除筛选。" action={<button type="button" className="lp-console-btn" onClick={clearFilters}>{p.t('清除筛选')}</button>} /></div>}
+          {data.platforms.length > 0 && <button type="button" className="lp-console-add" onClick={() => setEditor(null)}><span><Plus size={20} aria-hidden="true" /></span><b>{p.t('新增商品')}</b><span className="lp-console-hint">{p.t('选择国家、平台、时长并定价')}</span></button>}
+        </div>
+      </div>
     </Card>
     {editor !== undefined && <Editor key={editor?.id ?? 'new'} shop={data} product={editor} onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); toast.success(p.t('商品已保存')); void shop.refetch(); }} />}
   </Page>;

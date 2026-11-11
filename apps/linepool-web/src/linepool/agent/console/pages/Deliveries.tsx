@@ -40,8 +40,8 @@ export default function Deliveries({ user, params, onOpenSale }: { user: User; p
         : deliveries.error && !deliveries.data ? <Empty icon={AlertTriangle} title="投递记录加载失败" description={pcError(deliveries.error)} action={<button type="button" className="lp-console-btn" onClick={() => void deliveries.refetch()}>{p.t('重新加载')}</button>} />
           : rows.length ? <div className="lp-console-table-wrap"><table className="lp-console-table">
             <thead><tr><th>{p.t('时间')}</th><th>{p.t('号码')}</th><th className="lp-console-hide-m">{p.t('短信')}</th><th>{p.t('验证码')}</th><th>{p.t('结果')}</th><th className="lp-console-hide-m">{p.t('去向')}</th></tr></thead>
-            <tbody>{rows.map((row, index) => <tr key={`${row.occurredAt}-${row.numberId}-${index}`} data-clickable={row.allocationId ? true : undefined} tabIndex={row.allocationId ? 0 : undefined}
-              onClick={() => { if (row.allocationId) onOpenSale(row.allocationId); }} onKeyDown={event => { if (event.key === 'Enter' && row.allocationId) onOpenSale(row.allocationId); }}>
+            <tbody>{rows.map((row, index) => <tr key={`${row.occurredAt}-${row.numberId}-${index}`} data-allocation={row.allocationId ?? undefined} data-clickable={row.allocationId ? true : undefined} tabIndex={row.allocationId ? 0 : undefined}
+              onClick={() => { if (row.allocationId) onOpenSale(row.allocationId); }} onKeyDown={event => { if (row.allocationId && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpenSale(row.allocationId); } }}>
               <td><span className="lp-console-cell-main lp-console-mono" style={{ fontWeight: 500 }}>{formatDateTime(row.occurredAt)}</span><span className="lp-console-cell-sub">{ago(row.occurredAt)}</span></td>
               <td><span className="lp-console-cell-main lp-console-mono" style={{ fontWeight: 500 }}>{row.phoneNumber}</span><span className="lp-console-cell-sub">{row.platformName ?? row.sender}</span></td>
               <td className="lp-console-hide-m"><span className="lp-console-clamp">{row.body}</span></td>

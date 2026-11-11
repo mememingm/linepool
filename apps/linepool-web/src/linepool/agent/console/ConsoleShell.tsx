@@ -11,6 +11,7 @@ import { DropdownMenuItem } from '../../ui/dropdown-menu';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from '../../ui/command';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../ui/dialog';
 import { navigate } from '../../../app/router';
+import { connectionHealth, connectionHealthLabel } from '../pc/shared';
 import { pcAgentPages, type PcAgentPage } from '../navigation';
 import { badAlertKinds } from './diagnosis';
 import { formatDateTime, useAgo } from './primitives';
@@ -39,7 +40,8 @@ function ConsoleSidebar({ page, badge, user, connection }: { page: PcAgentPage; 
   const p = useDisplayPreferences();
   const ago = useAgo();
   const { setOpenMobile } = useSidebar();
-  const healthy = connection.status === 'ACTIVE';
+  const health = connectionHealth(connection);
+  const healthTone = health === 'OK' ? undefined : health === 'PAUSED' || health === 'STALE' ? 'warn' : 'bad';
   return <Sidebar theme={p.theme} className="lp-console lp-console-sidebar">
     <a className="lp-console-brand" href="/agent" aria-label={p.t('LINEPOOL 代理工作台')}><span className="lp-console-brand-word">LINE<em>pool</em></span><small>AGENT</small></a>
     <nav className="lp-console-nav" aria-label={p.t('代理导航')}>{(['经营', '资源', '工具'] as const).map(group => <div key={group}>
@@ -52,7 +54,7 @@ function ConsoleSidebar({ page, badge, user, connection }: { page: PcAgentPage; 
       })}</ul>
     </div>)}</nav>
     <div className="lp-console-sidebar-status">
-      <strong><i className="lp-console-dot" data-tone={healthy ? undefined : 'bad'} aria-hidden="true" />{p.t(healthy ? 'PC 连接正常' : 'PC 连接需要处理')}</strong>
+      <strong><i className="lp-console-dot" data-tone={healthTone} aria-hidden="true" />{p.t(connectionHealthLabel(connection, health))}</strong>
       <span title={formatDateTime(connection.lastSyncedAt)}>{p.t('最近同步')} · {ago(connection.lastSyncedAt)}</span>
       <div className="lp-console-who"><span className="lp-console-avatar" aria-hidden="true">{user.displayName.slice(0, 1).toUpperCase()}</span><div style={{ minWidth: 0 }}><b>{user.displayName}</b><small>PINCLODE · {connection.externalAccountId}</small></div></div>
     </div>
@@ -99,8 +101,10 @@ export default function ConsoleShell({ user, session, connection, address, onLog
     if (page.id === 'sales') navigate(`/agent/sales?id=${encodeURIComponent(id)}`, true);
   }
   function closeSale() {
+    const id = saleId;
     setSaleId(null);
     if (page.id === 'sales' && params.get('id')) navigate('/agent/sales', true);
+    if (id) window.setTimeout(() => document.querySelector<HTMLElement>(`[data-allocation="${id}"]`)?.focus(), 0);
   }
   function go(href: string) { setPalette(false); setSearch(''); navigate(href); }
   function showAlerts() {
@@ -146,7 +150,7 @@ export default function ConsoleShell({ user, session, connection, address, onLog
         <Command shouldFilter={false} label={p.t('搜索订单或页面')}>
           <CommandInput value={search} onValueChange={setSearch} placeholder={p.t('输入订单号、号码，或页面名称…')} />
           <CommandList>
-            <CommandEmpty>{results.isFetching ? p.t('正在查找…') : p.t('没有找到。号码可以只输入后几位。')}</CommandEmpty>
+            <CommandEmpty>{results.isFetching ? p.t('正在查找…') : p.t('没有找到。订单号可输入前 4 位以上；号码可输入后几位。')}</CommandEmpty>
             {term ? <>
               {(results.data?.data.length ?? 0) > 0 && <CommandGroup heading={p.t('订单')}>{results.data!.data.map(order => <CommandItem key={order.allocationId} value={`order ${order.allocationId}`} onSelect={() => { setPalette(false); setSearch(''); openSale(order.allocationId); }}>
                 <ReceiptText size={15} aria-hidden="true" /><span className="lp-console-mono">{order.orderNumber}</span><span className="lp-console-sub">{order.platformName} · {order.phoneNumber}</span>

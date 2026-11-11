@@ -22,7 +22,7 @@ export function SalesTable({ rows, onOpen, compact = false }: { rows: AgentSale[
     </tr></thead>
     <tbody>{rows.map(row => {
       const status = saleStatus(row);
-      return <tr key={row.allocationId} data-clickable tabIndex={0} onClick={() => onOpen(row.allocationId)} onKeyDown={event => { if (event.key === 'Enter') onOpen(row.allocationId); }}>
+      return <tr key={row.allocationId} data-allocation={row.allocationId} data-clickable tabIndex={0} onClick={() => onOpen(row.allocationId)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(row.allocationId); } }}>
         <td><span className="lp-console-cell-main lp-console-mono">{row.orderNumber}</span><span className="lp-console-cell-sub">{formatDateTime(row.orderedAt)} · {p.n(row.unitPoints)} {p.t('积分')}</span></td>
         <td><span style={{ display: 'flex', alignItems: 'center', gap: 10 }}><PlatformLogo id={row.platformId} name={row.platformName} /><span><span className="lp-console-cell-main lp-console-mono" style={{ fontWeight: 500 }}>{row.phoneNumber}</span><span className="lp-console-cell-sub">{row.productName}</span></span></span></td>
         <td className="lp-console-hide-m"><PeriodBar start={row.serviceStartsAt} end={row.serviceExpiresAt} resourceEnd={row.resourceExpiresAt} active={row.serviceStatus === 'ACTIVE'} /></td>

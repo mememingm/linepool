@@ -27,9 +27,9 @@ export function matchNumbers<T extends { phoneNumber: string }>(numbers: T[], qu
   return [...tail, ...rest];
 }
 
-const stateTones: Record<NumberState, Tone> = { AVAILABLE: 'ok', TERM_PENDING: 'info', EXPIRED: 'warn', SOURCE_MISSING: 'bad', UNSUPPORTED: 'mute' };
+const stateTones: Record<NumberState, Tone> = { AVAILABLE: 'ok', EXPIRED: 'warn', SOURCE_MISSING: 'bad', UNSUPPORTED: 'mute' };
 type Scope = 'ok' | 'all' | 'off';
-const scopes: Array<[Scope, string]> = [['ok', '可接码'], ['all', '全部'], ['off', '已到期/不可用']];
+const scopes: Array<[Scope, string]> = [['ok', '可取码'], ['all', '全部'], ['off', '不可用']];
 
 function NumberRow({ number, receivable, now }: { number: PcNumber; receivable: boolean; now: number }) {
   const p = useDisplayPreferences();
@@ -49,15 +49,18 @@ export function NumberPicker({ numbers, connection, value, onChange, disabled, r
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const now = Date.now();
-  // Sorted once per session; receivability is evaluated with the same helpers as the rest of the page.
+  // Sorted once per session; counts use the same shared states as the inventory page.
   const sorted = useMemo(() => {
     const at = Date.now();
-    return [...numbers].sort((a, b) => phoneKey(a.phoneNumber).localeCompare(phoneKey(b.phoneNumber))).map(number => ({ number, receivable: canReceive(number, connection, at) }));
+    return [...numbers].sort((a, b) => phoneKey(a.phoneNumber).localeCompare(phoneKey(b.phoneNumber)))
+      .map(number => ({ number, receivable: canReceive(number, connection, at), state: numberState(number, at) }));
   }, [numbers, connection]);
-  const okCount = sorted.filter(row => row.receivable).length;
-  const [scope, setScope] = useState<Scope>(() => okCount ? 'ok' : 'all');
-  const counts: Record<Scope, number> = { ok: okCount, all: sorted.length, off: sorted.length - okCount };
-  const inScope = (row: { receivable: boolean }, which: Scope) => which === 'all' || (which === 'ok' ? row.receivable : !row.receivable);
+  const availableCount = sorted.filter(row => row.state === 'AVAILABLE').length;
+  const stateCount = (state: NumberState) => sorted.filter(row => row.state === state).length;
+  const offTitle = `${p.t('已到期')} ${p.n(stateCount('EXPIRED'))} · ${p.t('已从 PC 消失')} ${p.n(stateCount('SOURCE_MISSING'))} · ${p.t('本站不可用')} ${p.n(stateCount('UNSUPPORTED'))}`;
+  const [scope, setScope] = useState<Scope>(() => availableCount ? 'ok' : 'all');
+  const counts: Record<Scope, number> = { ok: availableCount, all: sorted.length, off: sorted.length - availableCount };
+  const inScope = (row: { state: NumberState }, which: Scope) => which === 'all' || (which === 'ok' ? row.state === 'AVAILABLE' : row.state !== 'AVAILABLE');
 
   const term = query.trim();
   const byPhone = useMemo(() => matchNumbers(sorted.map(row => ({ ...row, phoneNumber: row.number.phoneNumber })), term), [sorted, term]);
@@ -70,7 +73,7 @@ export function NumberPicker({ numbers, connection, value, onChange, disabled, r
   function pick(id: string) { setOpen(false); setQuery(''); if (id !== value) onChange(id); }
 
   const toolbar = <div className="lp-console-picker-scopes" role="group" aria-label={p.t('号码范围')}>
-    {scopes.map(([key, label]) => <button key={key} type="button" className="lp-console-chip" aria-pressed={scope === key} onClick={() => setScope(key)}>{p.t(label)}<b>{p.n(counts[key])}</b></button>)}
+    {scopes.map(([key, label]) => <button key={key} type="button" className="lp-console-chip" aria-pressed={scope === key} title={key === 'off' ? offTitle : undefined} onClick={() => setScope(key)}>{p.t(label)}<b>{p.n(counts[key])}</b></button>)}
   </div>;
 
   return <Picker label={p.t('选择取码号码')} variant="board" disabled={disabled} open={open} onOpenChange={setOpen} query={query} onQuery={setQuery} placeholder={p.t('输入号码，后几位即可')} toolbar={toolbar}

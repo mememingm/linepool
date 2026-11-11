@@ -46,7 +46,7 @@ export default function Sales({ user, params, onOpenSale }: { user: User; params
         </div>
         <span className="lp-console-grow" />
         <PlatformPicker label="平台" variant="toolbar" allLabel="全部平台" platforms={shop.data?.platforms ?? []} value={platformId} onChange={id => { setPlatform(id); setPage(1); }} />
-        <label className="lp-console-search-field"><Search size={15} aria-hidden="true" /><input value={q} onChange={event => setQ(event.target.value)} placeholder={p.t('订单号或号码')} aria-label={p.t('搜索订单号或号码')} maxLength={200} /></label>
+        <label className="lp-console-search-field"><Search size={15} aria-hidden="true" /><input value={q} onChange={event => setQ(event.target.value)} placeholder={p.t('订单号（前 4 位以上）或号码')} aria-label={p.t('搜索订单号或号码，订单号可输入前 4 位以上')} maxLength={200} /></label>
       </div>
       {sales.isPending && !sales.data ? <SkeletonRows rows={6} />
         : sales.error && !sales.data ? <Empty icon={AlertTriangle} title="订单加载失败" description={pcError(sales.error)} action={<button type="button" className="lp-console-btn" onClick={() => void sales.refetch()}>{p.t('重新加载')}</button>} />

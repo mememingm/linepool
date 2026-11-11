@@ -12,7 +12,7 @@ import { SalesTable } from '../SalesTable';
 import { Bars, Card, CountUp, Empty, Kpi, LinkButton, Page, PageHead, Pill, PlatformLogo, Ring, SkeletonRows, Sparkline, StackBar, TextLink, Track } from '../primitives';
 
 type Props = { user: User; session: PcSession; connection: PcConnection; onOpenSale: (id: string) => void; onSearch: () => void };
-const stateTones: Record<NumberState, Tone> = { AVAILABLE: 'ok', TERM_PENDING: 'info', EXPIRED: 'warn', SOURCE_MISSING: 'bad', UNSUPPORTED: 'mute' };
+const stateTones: Record<NumberState, Tone> = { AVAILABLE: 'ok', EXPIRED: 'warn', SOURCE_MISSING: 'bad', UNSUPPORTED: 'mute' };
 
 export default function Overview({ user, session, onOpenSale, onSearch }: Props) {
   const p = useDisplayPreferences();

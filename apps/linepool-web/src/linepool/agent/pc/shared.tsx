@@ -23,27 +23,76 @@ export function usePcMessages(userId: string, connectionId: string, input: { num
 }
 
 /** Display state derived only from fields the PC session returns; no upstream status is inferred. */
-export type NumberState = 'AVAILABLE' | 'TERM_PENDING' | 'EXPIRED' | 'SOURCE_MISSING' | 'UNSUPPORTED';
+export type NumberState = 'AVAILABLE' | 'EXPIRED' | 'SOURCE_MISSING' | 'UNSUPPORTED';
+/** A PC number without a resource expiry is treated as long-lived (decided 2026-11-11); it is not a risk state. */
+export const LONG_TERM_LABEL = '长期（PC 未设到期）';
 export const numberStateLabels: Record<NumberState, string> = {
-  AVAILABLE: '可取码', TERM_PENDING: '期限待确认', EXPIRED: '资源已到期', SOURCE_MISSING: '上游已缺失', UNSUPPORTED: '本站不可用',
+  AVAILABLE: '可取码', EXPIRED: '已到期', SOURCE_MISSING: '已从 PC 消失', UNSUPPORTED: '本站不可用',
 };
 const numberStateTones: Record<NumberState, 'success' | 'info' | 'warning'> = {
-  AVAILABLE: 'success', TERM_PENDING: 'info', EXPIRED: 'warning', SOURCE_MISSING: 'warning', UNSUPPORTED: 'warning',
+  AVAILABLE: 'success', EXPIRED: 'warning', SOURCE_MISSING: 'warning', UNSUPPORTED: 'warning',
 };
-export const numberStates = Object.keys(numberStateLabels) as NumberState[];
+export const numberStates: NumberState[] = ['AVAILABLE', 'EXPIRED', 'SOURCE_MISSING', 'UNSUPPORTED'];
 export function numberState(number: PcNumber, now: number): NumberState {
   if (number.sourceMissing) return 'SOURCE_MISSING';
   if (!number.capabilities.includes('SMS_CODE')) return 'UNSUPPORTED';
-  if (!number.resourceExpiresAt) return 'TERM_PENDING';
-  return Date.parse(number.resourceExpiresAt) <= now ? 'EXPIRED' : 'AVAILABLE';
+  return number.resourceExpiresAt && Date.parse(number.resourceExpiresAt) <= now ? 'EXPIRED' : 'AVAILABLE';
+}
+/** Shared by the inventory page and the code-desk picker so both count the same numbers the same way. */
+export function numberStateCounts(numbers: PcNumber[], now: number): Record<NumberState, number> {
+  const counts: Record<NumberState, number> = { AVAILABLE: 0, EXPIRED: 0, SOURCE_MISSING: 0, UNSUPPORTED: 0 };
+  for (const number of numbers) counts[numberState(number, now)] += 1;
+  return counts;
 }
 export function smsEnabled(connection: PcConnection) {
   return connection.status === 'ACTIVE' && connection.enabledCapabilities.includes('SMS_CODE');
 }
 /** Same rule the wait endpoint applies: a usable SMS number on an active, SMS-enabled connection. */
 export function canReceive(number: PcNumber, connection: PcConnection, now: number) {
-  const state = numberState(number, now);
-  return smsEnabled(connection) && (state === 'AVAILABLE' || state === 'TERM_PENDING');
+  return smsEnabled(connection) && numberState(number, now) === 'AVAILABLE';
+}
+
+/** One display state for the connection, ordered the way an agent must act: paused → reauthorize → stale → normal. */
+export type ConnectionHealth = 'PAUSED' | 'REAUTH' | 'UNAUTHORIZED' | 'STALE' | 'OK';
+export const connectionHealthLabels: Record<ConnectionHealth, string> = {
+  PAUSED: '已暂停同步', REAUTH: '需要重新授权', UNAUTHORIZED: '尚未授权', STALE: '同步延迟', OK: '连接正常',
+};
+/** Matches the backend CONNECTION_STALE threshold (10 minutes without a sync). */
+export const SYNC_STALE_MS = 10 * 60 * 1000;
+export function connectionHealth(connection: PcConnection, now = Date.now()): ConnectionHealth {
+  if (connection.pollingPausedAt) return 'PAUSED';
+  if (connection.status === 'REAUTH_REQUIRED' || (connection.problem && REAUTH_PROBLEMS[connection.problem.trim()])) return 'REAUTH';
+  if (connection.status === 'UNAUTHORIZED') return 'UNAUTHORIZED';
+  if (connection.status !== 'ACTIVE' || !connection.lastSyncedAt || now - Date.parse(connection.lastSyncedAt) > SYNC_STALE_MS) return 'STALE';
+  return 'OK';
+}
+export function connectionHealthLabel(connection: PcConnection, health: ConnectionHealth) {
+  return health === 'STALE' && !connection.lastSyncedAt ? '等待首次同步' : connectionHealthLabels[health];
+}
+export function connectionHealthTone(health: ConnectionHealth): 'success' | 'warning' | 'danger' {
+  return health === 'OK' ? 'success' : health === 'PAUSED' || health === 'STALE' ? 'warning' : 'danger';
+}
+
+/** Agent-facing explanation for a raw `connection.problem` value; the raw code is never the headline. */
+export type ConnectionProblem = { title: string; next: string; reauth: boolean };
+const REAUTH_PROBLEMS: Record<string, string> = {
+  refresh_token_expired: '授权已过期，需要重新授权',
+  REFRESH_REJECTED: '授权已过期，需要重新授权',
+  REFRESH_DEADLINE_EXPIRED: '自动续期已到期，需要重新授权',
+  REFRESH_RESULT_UNKNOWN: '上次续期结果未知，需要重新授权',
+  ACCESS_REFRESH_REQUIRED: '授权续期未完成，需要重新授权',
+  PROVIDER_ACCESS_REJECTED: 'PC 拒绝了当前授权，需要重新授权',
+  PC_ACCESS_REJECTED: 'PC 拒绝了当前授权，需要重新授权',
+};
+export function connectionProblem(problem: string | null | undefined): ConnectionProblem | null {
+  const code = problem?.trim();
+  if (!code) return null;
+  const reauthTitle = REAUTH_PROBLEMS[code];
+  if (reauthTitle) return { title: reauthTitle, next: '点「重新授权 PinClode」重新授权。', reauth: true };
+  if (code === 'SOURCE_RESOURCE_ISSUE') return { title: 'PC 返回的号码数据有问题', next: '联系平台处理；号码和短信可能不完整。', reauth: false };
+  if (code === 'INBOX_QUARANTINED' || code === 'INBOX_RETRY_PENDING') return { title: '部分短信被隔离或等待重试', next: '联系平台处理；新短信可能延迟。', reauth: false };
+  if (code === 'PC_SNAPSHOT_FAILED') return { title: '最近一次号码同步失败', next: '系统会自动重试；持续出现请联系平台。', reauth: false };
+  return { title: '连接出现异常', next: '先重新授权；如果反复出现，把下面的错误码发给平台管理员。', reauth: false };
 }
 export function NumberStateBadge({ state }: { state: NumberState }) {
   const p = useDisplayPreferences();

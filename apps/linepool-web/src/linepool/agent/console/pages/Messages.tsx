@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCheck, Clock3, Copy, MessageSquare, RefreshCw, X } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { CheckCheck, Clock3, Copy, Info, MessageSquare, RefreshCw, X } from 'lucide-react';
 import type { ApiRequestOptions } from '../../../api/client';
 import type { PcConnection, PcSession, User } from '../../../api/contracts';
 import { queryClient, workspaceApi as api } from '../../../api/query-client';
@@ -26,6 +27,12 @@ export default function Messages({ user, session, connection, numberId }: { user
   const now = Date.now();
   const waiting = Boolean(waitingUntil && Date.parse(waitingUntil) > now);
   const selected = session.numbers.find(number => number.id === numberId);
+  const digits = selected?.phoneNumber.replace(/[^\d]/g, '') ?? '';
+  const activeQuery = { q: digits, status: 'ACTIVE' as const, pageSize: 5 };
+  const activeSales = useQuery({ queryKey: ['pc-shop-sales', user.id, activeQuery], queryFn: ({ signal }) => api.pcShopSales(activeQuery, { signal }), staleTime: 30_000, enabled: Boolean(selected) }, queryClient);
+  // The q search matches number fragments; keep only allocations that really use this number.
+  const serving = selected ? (activeSales.data?.data ?? []).filter(order => order.numberId === selected.id) : [];
+  const servingPlatforms = [...new Set(serving.map(order => order.platformName))].join('、');
   const canWait = numberId ? Boolean(selected && canReceive(selected, connection, now)) : smsEnabled(connection);
   const messages = usePcMessages(user.id, connection.id, { numberId, page, pageSize: 20 }, waiting ? 5_000 : 15_000);
 
@@ -102,6 +109,10 @@ export default function Messages({ user, session, connection, numberId }: { user
 
   return <Page>
     <PageHead eyebrow={p.t('工具')} title={p.t('短信取码')} lead={p.t('查看自己号码上的全部短信。店铺买家的验证码会自动投递，这里用于你自己取码或核对。')} />
+    {selected && serving.length > 0 && <div className="lp-console-banner" data-tone="info" role="status"><Info size={17} aria-hidden="true" /><span>
+      {p.t('这个号码正在服务 {count} 笔买家订单（{platforms}）。等待新验证码时你会看到买家收到的验证码，请勿转发给他人。', { count: p.n(serving.length), platforms: servingPlatforms })}
+      <a className="lp-console-link" href={`/agent/sales?id=${encodeURIComponent(serving[0]!.allocationId)}`}>{p.t('查看订单')}</a>
+    </span></div>}
     <section className="lp-console-board">
       <div className="lp-console-board-head"><span className="lp-console-live"><i />{p.t(waiting ? '等待中' : '取码台')}</span><span className="lp-console-grow" /><span>{waiting ? p.t('每 5 秒刷新') : latest ? `${p.t('最新')} · ${ago(latest.receivedAt)}` : p.t('还没有验证码')}</span></div>
       <div className="lp-console-wait">
