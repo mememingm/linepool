@@ -170,4 +170,8 @@ export const workspaceMessages: Readonly<Record<string, string>> = {
   '{days} 天共 {count} 条短信': '{count} messages in {days} days',
   '开始使用': 'Get started', '三步拿到第一个验证码': 'Three steps to your first code', '充值积分': 'Top up points', '下单使用积分结算': 'Orders are paid with points', '购买号码': 'Buy a number', '选择平台、国家和服务期限': 'Pick a platform, country and term', '去购买': 'Buy now', '请求验证码并查收': 'Request and read the code', '在目标平台用号码请求验证码，回到短信中心刷新': 'Request a code on the platform, then refresh the SMS inbox',
   '还没有短信': 'No messages yet', '用号码请求验证码后，最新的会显示在这里。': 'Request a code with your number and the latest ones appear here.', '购买后，这里会显示每个号码的剩余天数。': 'After you buy, each number shows its days left here.',
+  '更多操作': 'More actions', '重置消息同步进度': 'Reset message sync progress',
+  '消息同步卡住时使用。只清空扫描游标，保留已完成时间点；下一轮会从最新消息重新扫描，已投递的短信不会再次投递。': 'Use this when message sync is stuck. It clears only the scan cursor and keeps the completed boundary; the next round rescans from the newest messages and already delivered SMS are not delivered again.',
+  '重置原因（1–200 字）': 'Reset reason (1–200 characters)', '确认重置': 'Confirm reset',
+  '已重置消息同步进度，下一轮会从最新消息重新扫描。': 'Message sync progress was reset. The next round rescans from the newest messages.',
 };
