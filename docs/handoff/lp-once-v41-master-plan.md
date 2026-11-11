@@ -420,7 +420,7 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 本次恢复沿用RUN-02收窄后的方案，没有额外全库备份；用户在查看启动原数据库、对两功能库应用045及重启四个后端的具体范围后明确回复“启动”，该具体范围已执行。此前未授权/未执行状态保留在RUN-01/02，不能再按旧停止点重复操作。
 
-2026-11-11 运行现场（RUN-33776-01~04）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投已恢复，起点固定为 052 应用时间 `2026-11-10T04:07:23.515Z` 并写入持久配置。已提交 `b54c4ff`、`656d5c9`、`1fc6041`、`bf63f03`（售后接口 / 新工作台+删旧页 / 短信结果+收码异常 / 每日订单数）。投递「未识别」= `UNRECOGNIZED`。typecheck/build 通过，集成测试 10/10；用户已实页验收通过。只剩 B2/B3/B4/B7 展示性项待选择。
+2026-11-11 运行现场（RUN-33776-01~05）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投起点固定 `2026-11-10T04:07:23.515Z`（持久配置）。已提交 `b54c4ff`、`656d5c9`、`1fc6041`、`bf63f03`、`99c015b`。用户已实页验收通过。B3/B7/B2 的前端施工单在 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`（后端字段已就绪），B4 待定销量口径。集成测试 10/10。
 
 此表是发布时快照；若实际工作区已有更新，先按证据补录，不因表中“未开始”重复实施。
 
@@ -1489,6 +1489,18 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 - 校验：`typecheck:all`、`build:all` 通过；`test:integration` 10/10；upstream 117 / catalog 13 未变；5178 的 `Overview.tsx` 模块 200，3010 的 `/api/pc/shop/overview` 未登录返回 401（路由存活）。
 - 提交：`bf63f03 feat(lp): per-day order counts from the overview`；文档随下一次提交。工作区仅剩 `functions.ask`。
 - 剩余：B2/B3/B4/B7 四项展示性增补待用户选择；上线前 7 项仍需单独立项。
+
+#### RUN-20261111-llinepool-33776-05
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；用户要把 B2/B3/B4/B7 的前端交给其他人做，要求先出清单。
+- 后端先行（B2/B7 需要数据）：`pcNumberSchema` 增加 `platforms: {id,name}[]`，`PcConnections.session()` 用 `json_agg` 子查询按号码聚合 `number_platforms`；`agentShopOverviewSchema` 增加 `endingSoon`，`overview()` 统计 3 天内到期的托管服务（`released_at IS NULL AND expires_at>now() AND expires_at<=now()+3d`，`allocation_type='PLATFORM'`、`receiving_mode='HOSTED'`、订单 `COMPLETED`）。
+- B3 纯前端：`ordersByDay` 已有，末两项相减即可，无后端改动。
+- B4 暂不派单：订单只记录地区/平台/时长，不引用 `shop_products.id`，无法唯一归因商品销量；给出两个口径选项（按平台近似 / 订单加商品引用需迁移）等用户决定。
+- 施工单：`docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`，写清范围红线、精确字段、文件位置、i18n 键、验收与校验命令；明确前端不得改后端/契约/迁移。
+- 测试：overview 用例增加 `endingSoon` 与镜像 SQL 计数一致断言（`number_allocations.expires_at` 由触发器保护，不可改写，故不伪造到期）；消息用例增加 `session.numbers[].platforms === ['Telegram']` 断言。
+- 校验：`typecheck:all`、`build:all` 通过；`test:integration` 10/10；upstream 117 / catalog 13 未变。
+- 提交：`99c015b feat(lp): expose number platforms and services ending soon`；文档随下一次提交。工作区仅剩 `functions.ask`。
+- 剩余：前端执行者完成 B3/B7/B2；B4 待口径决定；上线前 7 项仍需单独立项。
 
 ## 11. 给后续 agent 的启动提示词
 
