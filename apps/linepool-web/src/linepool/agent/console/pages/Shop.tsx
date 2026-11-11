@@ -9,17 +9,17 @@ import { regionName } from '../../../admin/primitives';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../../ui/dialog';
 import { useDisplayPreferences } from '../../../preferences/useDisplayPreferences';
 import { pcError } from '../../pc-components';
-import { Card, Chip, CountUp, Empty, Page, PageHead, Pill, PlatformLogo, SkeletonRows } from '../primitives';
+import { Card, Chip, CountUp, Empty, Page, PageHead, Pill, PlatformLogo, SkeletonRows, platformCodes } from '../primitives';
 import { PlatformPicker } from '../Picker';
 
 type Draft = { region: ShopProductInput['region']; platformId: string; durationDays: 7 | 30; name: string; unitPoints: string; isActive: boolean };
 const LOW = 3;
 
-function ProductCard({ product, preview, busy, onToggle, onEdit }: { product: Pick<ShopProduct, 'name' | 'region' | 'platformId' | 'platformName' | 'durationDays' | 'unitPoints' | 'isActive' | 'adminHold' | 'adminHoldReason' | 'availableCount'> & { sales30d?: number }; preview?: boolean; busy?: boolean; onToggle?: () => void; onEdit?: () => void }) {
+function ProductCard({ product, preview, busy, onToggle, onEdit, code }: { product: Pick<ShopProduct, 'name' | 'region' | 'platformId' | 'platformName' | 'durationDays' | 'unitPoints' | 'isActive' | 'adminHold' | 'adminHoldReason' | 'availableCount'> & { sales30d?: number }; preview?: boolean; busy?: boolean; onToggle?: () => void; onEdit?: () => void; code?: string }) {
   const p = useDisplayPreferences();
   const stockTone = product.availableCount === 0 ? 'bad' : product.availableCount <= LOW ? 'warn' : undefined;
   return <article className="lp-console-product" data-held={product.adminHold || undefined} data-off={!product.isActive && !product.adminHold ? true : undefined}>
-    <div className="lp-console-product-top"><PlatformLogo id={product.platformId} name={product.platformName} size="lg" /><div><b>{product.name}</b><span>{regionName(product.region)} · {product.platformName} · {product.durationDays} {p.t('天')}</span></div>
+    <div className="lp-console-product-top"><PlatformLogo id={product.platformId} name={product.platformName} size="lg" code={code} /><div><b>{product.name}</b><span>{regionName(product.region)} · {product.platformName} · {product.durationDays} {p.t('天')}</span></div>
       {!preview && (product.adminHold ? <Pill tone="bad">{p.t('平台已下架')}</Pill> : product.isActive ? <Pill tone="ok">{p.t('在售')}</Pill> : <Pill>{p.t('未上架')}</Pill>)}</div>
     <div className="lp-console-price"><b>{p.n(product.unitPoints)}</b><span>{p.t('积分 / 个')}</span></div>
     <div className="lp-console-stock" data-tone={stockTone}><span>{p.t('可售号码')} <b>{p.n(product.availableCount)}</b>{product.availableCount === 0 ? ` · ${p.t('没有可分配的号码')}` : product.availableCount <= LOW ? ` · ${p.t('库存偏低')}` : ''}</span></div>
@@ -32,7 +32,7 @@ function ProductCard({ product, preview, busy, onToggle, onEdit }: { product: Pi
   </article>;
 }
 
-function Editor({ shop, product, onClose, onSaved }: { shop: AgentShop; product: ShopProduct | null; onClose: () => void; onSaved: () => void }) {
+function Editor({ shop, product, codes, onClose, onSaved }: { shop: AgentShop; product: ShopProduct | null; codes: Map<string, string>; onClose: () => void; onSaved: () => void }) {
   const p = useDisplayPreferences();
   const [draft, setDraft] = useState<Draft>(() => ({
     region: product?.region ?? shop.regions[0] ?? 'us', platformId: product?.platformId ?? shop.platforms[0]?.id ?? '',
@@ -44,8 +44,9 @@ function Editor({ shop, product, onClose, onSaved }: { shop: AgentShop; product:
   const fallbackName = `${draft.durationDays} ${p.t('天托管接码')}`;
   const platformName = shop.platforms.find(platform => platform.id === draft.platformId)?.name ?? draft.platformId;
   const set = (change: Partial<Draft>) => setDraft(current => ({ ...current, ...change }));
+  const priceValid = /^\d+$/.test(draft.unitPoints) && Number(draft.unitPoints) >= 1 && Number(draft.unitPoints) <= 1000000;
   async function save() {
-    if (busy) return;
+    if (busy || !priceValid) return;
     setBusy(true); setError('');
     try {
       await api.pcSaveShopProduct({ region: draft.region, platformId: draft.platformId, durationDays: draft.durationDays, name: draft.name.trim() || fallbackName, unitPoints: Number(draft.unitPoints), isActive: draft.isActive }, product?.id);
@@ -58,21 +59,21 @@ function Editor({ shop, product, onClose, onSaved }: { shop: AgentShop; product:
       <form className="lp-console-form" onSubmit={event => { event.preventDefault(); void save(); }}>
         <div><span className="lp-console-kicker">{p.t(locked ? '编辑商品' : '新增商品')}</span><DialogTitle asChild><h3>{locked ? product!.name : p.t('新增店铺商品')}</h3></DialogTitle><DialogDescription className="lp-console-hint" style={{ margin: '4px 0 0' }}>{p.t('买家在前台用站点积分购买，系统从你的号码中自动分配。')}</DialogDescription></div>
         <fieldset disabled={busy} style={{ display: 'grid', gap: 16, margin: 0, padding: 0, border: 0, minWidth: 0 }}>
+          {locked && <p className="lp-console-locknote">{p.t('国家、平台和服务时长不能修改；需要其他组合请新增商品。')}</p>}
           <div className="lp-console-row2">
             <label>{p.t('国家')}<select className="lp-console-field" value={draft.region} disabled={locked} onChange={event => set({ region: event.target.value as Draft['region'] })}>{shop.regions.map(id => <option key={id} value={id}>{regionName(id)}</option>)}</select></label>
             <div className="lp-console-label">{p.t('平台')}<PlatformPicker label="平台" variant="field" platforms={shop.platforms} value={draft.platformId} disabled={locked || busy} onChange={id => set({ platformId: id })} /></div>
           </div>
           <div className="lp-console-label">{p.t('服务时长')}<div className="lp-console-seg" data-full role="group" aria-label={p.t('服务时长')}>{([7, 30] as const).map(days => <button key={days} type="button" aria-pressed={draft.durationDays === days} disabled={locked} onClick={() => set({ durationDays: days })}>{days} {p.t('天')}</button>)}</div></div>
-          {locked && <span className="lp-console-hint" style={{ marginTop: -8 }}>{p.t('国家、平台和时长不能修改；需要其他组合请新增商品。')}</span>}
-          <label>{p.t('价格（积分）')}<input className="lp-console-field" type="number" required min={1} max={1000000} step={1} inputMode="numeric" value={draft.unitPoints} onChange={event => set({ unitPoints: event.target.value })} /><span className="lp-console-hint">{p.t('买家下单时按此价格扣除站点积分。')}</span></label>
+          <label>{p.t('价格（积分）')}<input className="lp-console-field" type="text" inputMode="numeric" pattern="[0-9]*" maxLength={7} required value={draft.unitPoints} aria-invalid={!priceValid && Boolean(draft.unitPoints) || undefined} onChange={event => set({ unitPoints: event.target.value })} />{!priceValid && draft.unitPoints && <span className="lp-console-error">{p.t('价格必须是整数（1–1000000 积分）')}</span>}<span className="lp-console-hint">{p.t('买家下单时按此价格扣除站点积分；只能填整数。')}</span></label>
           <label>{p.t('商品名称')}<input className="lp-console-field" maxLength={120} placeholder={fallbackName} value={draft.name} onChange={event => set({ name: event.target.value })} /></label>
           <button type="button" className="lp-console-switch" role="switch" aria-checked={draft.isActive} disabled={product?.adminHold} onClick={() => set({ isActive: !draft.isActive })}><i aria-hidden="true" />{p.t('上架（买家可以在前台看到并购买）')}</button>
         </fieldset>
         {error && <p className="lp-console-error" role="alert">{error}</p>}
-        <div className="lp-console-form-actions"><button type="button" className="lp-console-btn" disabled={busy} onClick={onClose}>{p.t('取消')}</button><button type="submit" className="lp-console-btn" data-variant="primary" aria-busy={busy} disabled={busy || !draft.platformId}>{p.t(busy ? '正在保存…' : '保存商品')}</button></div>
+        <div className="lp-console-form-actions"><button type="button" className="lp-console-btn" disabled={busy} onClick={onClose}>{p.t('取消')}</button><button type="submit" className="lp-console-btn" data-variant="primary" aria-busy={busy} disabled={busy || !draft.platformId || !priceValid}>{p.t(busy ? '正在保存…' : '保存商品')}</button></div>
       </form>
       <div className="lp-console-preview"><span className="lp-console-kicker">{p.t('前台预览')}</span>
-        <ProductCard preview product={{ name: draft.name.trim() || fallbackName, region: draft.region, platformId: draft.platformId, platformName, durationDays: draft.durationDays, unitPoints: Math.max(0, Number(draft.unitPoints) || 0), isActive: draft.isActive, adminHold: false, adminHoldReason: null, availableCount: product?.availableCount ?? 0 }} />
+        <ProductCard preview code={codes.get(draft.platformId)} product={{ name: draft.name.trim() || fallbackName, region: draft.region, platformId: draft.platformId, platformName, durationDays: draft.durationDays, unitPoints: Math.max(0, Number(draft.unitPoints) || 0), isActive: draft.isActive, adminHold: false, adminHoldReason: null, availableCount: product?.availableCount ?? 0 }} />
         <span className="lp-console-hint">{p.t('买家看到的样子。可售数量来自你的号码库存。')}</span></div>
     </DialogContent>
   </Dialog>;
@@ -83,12 +84,13 @@ export default function Shop({ user }: { user: User }) {
   const shop = useQuery({ queryKey: ['pc-shop', user.id], queryFn: async ({ signal }) => (await api.pcShop({ signal })).data, staleTime: 0 }, queryClient);
   const [editor, setEditor] = useState<ShopProduct | null | undefined>();
   const [toggling, setToggling] = useState('');
+  const [confirming, setConfirming] = useState<ShopProduct | null>(null);
   const [query, setQuery] = useState('');
   const [platform, setPlatform] = useState('');
   const [onlyIssues, setOnlyIssues] = useState(false);
   const [sort, setSort] = useState<'default' | 'priceAsc' | 'priceDesc' | 'stockAsc'>('default');
   const data = shop.data;
-  async function toggle(product: ShopProduct) {
+  async function applyToggle(product: ShopProduct) {
     if (toggling || product.adminHold) return;
     setToggling(product.id);
     const next = !product.isActive;
@@ -101,10 +103,17 @@ export default function Shop({ user }: { user: User }) {
       toast.error(pcError(cause));
     } finally { setToggling(''); void shop.refetch(); }
   }
+  // Unlisting hides the product from the storefront immediately, so ask before doing it.
+  function requestToggle(product: ShopProduct) {
+    if (toggling || product.adminHold) return;
+    if (product.isActive) { setConfirming(product); return; }
+    void applyToggle(product);
+  }
   const head = <PageHead eyebrow={<>{p.t('资源')}{data?.shop ? ` · ${p.t(data.shop.kind === 'OFFICIAL' ? '官方店铺' : '代理店铺')}` : ''}</>} title={p.t('店铺商品')} lead={p.t('买家在前台用站点积分购买，系统从你的号码中自动分配。价格由你自己决定。')}
     actions={data?.shop && <button type="button" className="lp-console-btn" data-variant="primary" disabled={!data.platforms.length} onClick={() => setEditor(null)}><Plus size={15} aria-hidden="true" />{p.t('新增商品')}</button>} />;
   if (!data) return <Page>{head}<section className="lp-console-card">{shop.error ? <Empty icon={AlertTriangle} title="商品加载失败" description={pcError(shop.error)} action={<button type="button" className="lp-console-btn" onClick={() => void shop.refetch()}>{p.t('重新加载')}</button>} /> : <SkeletonRows rows={5} />}</section></Page>;
   if (!data.shop) return <Page>{head}<section className="lp-console-card"><Empty icon={Store} title="尚未开店" description="你的账号还没有店铺，暂时不能在前台出售号码。开店由平台管理员操作；号码和短信仍可在工作台查看。" /></section></Page>;
+  const codes = platformCodes([...data.products.map(product => ({ id: product.platformId, name: product.platformName })), ...data.platforms]);
   const listed = data.products.filter(product => product.isActive && !product.adminHold);
   const held = data.products.filter(product => product.adminHold);
   const low = listed.filter(product => product.availableCount <= LOW);
@@ -142,12 +151,20 @@ export default function Shop({ user }: { user: User }) {
           {filteredProducts && <button type="button" className="lp-console-btn" data-size="sm" onClick={clearFilters}>{p.t('清除筛选')}</button>}
         </div>
         <div className="lp-console-products">
-          {sorted.map(product => <ProductCard key={product.id} product={product} busy={toggling === product.id} onToggle={() => void toggle(product)} onEdit={() => setEditor(product)} />)}
+          {sorted.map(product => <ProductCard key={product.id} product={product} code={codes.get(product.platformId)} busy={toggling === product.id} onToggle={() => requestToggle(product)} onEdit={() => setEditor(product)} />)}
           {!sorted.length && <div style={{ gridColumn: '1 / -1' }}><Empty icon={Search} title="没有符合条件的商品" description="换个关键词或清除筛选。" action={<button type="button" className="lp-console-btn" onClick={clearFilters}>{p.t('清除筛选')}</button>} /></div>}
           {data.platforms.length > 0 && <button type="button" className="lp-console-add" onClick={() => setEditor(null)}><span><Plus size={20} aria-hidden="true" /></span><b>{p.t('新增商品')}</b><span className="lp-console-hint">{p.t('选择国家、平台、时长并定价')}</span></button>}
         </div>
       </div>
     </Card>
-    {editor !== undefined && <Editor key={editor?.id ?? 'new'} shop={data} product={editor} onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); toast.success(p.t('商品已保存')); void shop.refetch(); }} />}
+    {editor !== undefined && <Editor key={editor?.id ?? 'new'} shop={data} product={editor} codes={codes} onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); toast.success(p.t('商品已保存')); void shop.refetch(); }} />}
+    <Dialog open={Boolean(confirming)} onOpenChange={open => { if (!open) setConfirming(null); }}>
+      <DialogContent className={`lp-console lp-console-dialog${p.theme === 'dark' ? ' lp-console-dark' : ''}`} data-theme={p.theme}>
+        <div className="lp-console-form">
+          <div><span className="lp-console-kicker">{p.t('下架商品')}</span><DialogTitle asChild><h3>{confirming?.name}</h3></DialogTitle><DialogDescription className="lp-console-hint" style={{ margin: '4px 0 0' }}>{p.t('下架后前台立即不可购买；已售出的服务不受影响。')}</DialogDescription></div>
+          <div className="lp-console-form-actions"><button type="button" className="lp-console-btn" onClick={() => setConfirming(null)}>{p.t('取消')}</button><button type="button" className="lp-console-btn" data-variant="primary" onClick={() => { const target = confirming; setConfirming(null); if (target) void applyToggle(target); }}>{p.t('确认下架')}</button></div>
+        </div>
+      </DialogContent>
+    </Dialog>
   </Page>;
 }

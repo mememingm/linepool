@@ -41,11 +41,17 @@ export default function AgentAdminShell({ address }: { address: string }) {
     catch (cause) { if (!(cause instanceof LinepoolApiError && cause.status === 401)) { setError(pcError(cause)); setLoggingOut(false); return; } }
     queryClient.clear(); navigate('/agent'); setLoggingOut(false);
   }
-  function refresh() {
-    if (!user) return;
-    for (const key of ['pc-session', 'pc-messages', 'pc-shop', 'pc-shop-overview', 'pc-shop-sales', 'pc-shop-deliveries']) {
-      void queryClient.invalidateQueries({ queryKey: [key, user.id] });
-    }
+  async function refresh(): Promise<boolean> {
+    if (!user) return false;
+    try {
+      await Promise.all(['pc-session', 'pc-messages', 'pc-shop', 'pc-shop-overview', 'pc-shop-sales', 'pc-shop-deliveries']
+        .map(key => queryClient.refetchQueries({ queryKey: [key, user.id] })));
+    } catch { return false; }
+    const failed = queryClient.getQueryCache().findAll({ predicate: query => {
+      const key = query.queryKey;
+      return Array.isArray(key) && typeof key[0] === 'string' && key[0].startsWith('pc-') && key[1] === user.id;
+    } }).some(query => Boolean(query.state.error));
+    return !failed;
   }
   if (session.isPending || signedOut || !user || session.error) return <TooltipProvider><PcAgentGate theme={p.theme} title={p.t(signedOut ? '登录代理中心' : '代理连接与取码')} description={signedOut ? p.t('代理账号由 PinClode 管理。使用已开通本站应用的 PC 账号登录，查看自己的号码和验证码。') : undefined} authError={authError}>
     {session.isPending && <PcGateChecking />}

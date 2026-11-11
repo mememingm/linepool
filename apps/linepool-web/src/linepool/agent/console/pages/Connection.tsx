@@ -29,8 +29,8 @@ export default function Connection({ user, session, connection }: { user: User; 
     finally { setBusy(false); }
   }
   const facts: Array<[string, string]> = [
-    ['访问授权到期', health === 'UNAUTHORIZED' ? '—' : reauth ? p.t('已失效') : formatDateTime(connection.accessExpiresAt)], ['续期授权到期', formatDateTime(connection.refreshExpiresAt)],
-    ['最近同步', connection.lastSyncedAt ? `${formatDateTime(connection.lastSyncedAt)} · ${ago(connection.lastSyncedAt)}` : '—'], ['下次轮询', formatDateTime(connection.nextPollAt)],
+    ['授权到期时间', health === 'UNAUTHORIZED' ? '—' : reauth ? p.t('已失效') : formatDateTime(connection.accessExpiresAt)], ['自动续期截止', formatDateTime(connection.refreshExpiresAt)],
+    ['最近同步', connection.lastSyncedAt ? `${formatDateTime(connection.lastSyncedAt)} · ${ago(connection.lastSyncedAt)}` : '—'], ['下次同步', formatDateTime(connection.nextPollAt)],
     ['已同步号码', `${p.n(session.numbers.length)} ${p.t('个')}`], ['可取码号码', `${p.n(session.numbers.filter(number => canReceive(number, connection, now)).length)} ${p.t('个')}`],
   ];
   return <Page>

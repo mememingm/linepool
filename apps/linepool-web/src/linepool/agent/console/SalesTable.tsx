@@ -15,7 +15,7 @@ export function saleStatus(row: Pick<AgentSale, 'risks' | 'serviceStatus'>): { t
 export function SalesTable({ rows, onOpen, compact = false }: { rows: AgentSale[]; onOpen: (id: string) => void; compact?: boolean }) {
   const p = useDisplayPreferences();
   const ago = useAgo();
-  return <div className="lp-console-table-wrap"><table className="lp-console-table">
+  return <div className="lp-console-table-wrap lp-console-sales-table"><table className="lp-console-table">
     <thead><tr>
       <th>{p.t('订单')}</th><th>{p.t('号码 · 平台')}</th><th className="lp-console-hide-m">{p.t('服务期')}</th>
       <th className="lp-console-hide-m">{p.t('投递')}</th><th>{p.t('状态')}</th>{!compact && <th className="lp-console-hide-m">{p.t('买家')}</th>}<th aria-label={p.t('打开')} />

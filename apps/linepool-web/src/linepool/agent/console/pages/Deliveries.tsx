@@ -29,7 +29,11 @@ export default function Deliveries({ user, params, onOpenSale }: { user: User; p
   const query = { page, pageSize: 15, outcome: outcome || undefined, ...window_ };
   const deliveries = useQuery({ queryKey: ['pc-shop-deliveries', user.id, query], queryFn: ({ signal }) => api.pcShopDeliveries(query, { signal }), refetchInterval: 60_000, placeholderData: previous => previous }, queryClient);
   const rows = deliveries.data?.data ?? [];
-  const reason = (row: AgentDelivery) => row.outcome === 'NO_BUYER' ? '该平台没有服务中的订单' : row.outcome === 'UNMATCHED' || row.outcome === 'AMBIGUOUS' ? '未投递 · 可反馈平台补充规则' : row.outcome === 'RETRYING' ? '系统正在自动重试' : row.outcome === 'FAILED' ? '等待平台管理员处理' : '—';
+  const reason = (row: AgentDelivery) => row.outcome === 'NO_BUYER' ? '该平台没有服务中的订单，属于正常，不用处理。'
+    : row.outcome === 'UNMATCHED' || row.outcome === 'AMBIGUOUS' ? '未识别平台、未投递；把发送方和短信内容发给平台补充规则。'
+      : row.outcome === 'RETRYING' ? '系统自动重试中，通常几分钟内完成，无需操作。'
+        : row.outcome === 'FAILED' ? '系统已停止自动重试；把订单号发给平台管理员处理。'
+          : row.orderNumber ? '已自动投递到买家订单。' : '—';
 
   return <Page>
     <PageHead eyebrow={p.t('经营')} title={p.t('投递记录')} lead={p.t('号码收到的每条短信，以及系统把它投递给了哪笔订单；没投出去的，这里会写明原因。')}
@@ -39,15 +43,16 @@ export default function Deliveries({ user, params, onOpenSale }: { user: User; p
       {deliveries.isPending && !deliveries.data ? <SkeletonRows rows={6} />
         : deliveries.error && !deliveries.data ? <Empty icon={AlertTriangle} title="投递记录加载失败" description={pcError(deliveries.error)} action={<button type="button" className="lp-console-btn" onClick={() => void deliveries.refetch()}>{p.t('重新加载')}</button>} />
           : rows.length ? <div className="lp-console-table-wrap"><table className="lp-console-table">
-            <thead><tr><th>{p.t('时间')}</th><th>{p.t('号码')}</th><th className="lp-console-hide-m">{p.t('短信')}</th><th>{p.t('验证码')}</th><th>{p.t('结果')}</th><th className="lp-console-hide-m">{p.t('去向')}</th></tr></thead>
+            <thead><tr><th>{p.t('时间')}</th><th>{p.t('号码')}</th><th className="lp-console-hide-m">{p.t('短信')}</th><th>{p.t('验证码')}</th><th>{p.t('结果')}</th><th>{p.t('原因 / 下一步')}</th><th className="lp-console-hide-m">{p.t('去向')}</th></tr></thead>
             <tbody>{rows.map((row, index) => <tr key={`${row.occurredAt}-${row.numberId}-${index}`} data-allocation={row.allocationId ?? undefined} data-clickable={row.allocationId ? true : undefined} tabIndex={row.allocationId ? 0 : undefined}
               onClick={() => { if (row.allocationId) onOpenSale(row.allocationId); }} onKeyDown={event => { if (row.allocationId && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onOpenSale(row.allocationId); } }}>
               <td><span className="lp-console-cell-main lp-console-mono" style={{ fontWeight: 500 }}>{formatDateTime(row.occurredAt)}</span><span className="lp-console-cell-sub">{ago(row.occurredAt)}</span></td>
-              <td><span className="lp-console-cell-main lp-console-mono" style={{ fontWeight: 500 }}>{row.phoneNumber}</span><span className="lp-console-cell-sub">{row.platformName ?? row.sender}</span></td>
+              <td><span className="lp-console-cell-main lp-console-mono" style={{ fontWeight: 500 }}>{row.phoneNumber}</span><span className="lp-console-cell-sub">{p.t('发送方')} {row.sender}</span></td>
               <td className="lp-console-hide-m"><span className="lp-console-clamp">{row.body}</span></td>
               <td>{row.verificationCode ? <CodePill code={row.verificationCode} /> : <span className="lp-console-faint">—</span>}</td>
-              <td><Pill tone={deliveryOutcomeMeta[row.outcome].tone}>{p.t(deliveryOutcomeMeta[row.outcome].label)}</Pill>{row.attempt && <span className="lp-console-cell-sub">{row.attempt.status === 'FAILED' ? p.t('已尝试 {count} 次', { count: row.attempt.attempts }) : p.t('第 {count} 次 · 稍后重试', { count: row.attempt.attempts })}</span>}</td>
-              <td className="lp-console-hide-m">{row.orderNumber ? <span className="lp-console-link lp-console-mono">{row.orderNumber}<ArrowRight size={12} aria-hidden="true" /></span> : <span className="lp-console-faint" style={{ fontSize: 12 }}>{p.t(reason(row))}</span>}</td>
+              <td><Pill tone={deliveryOutcomeMeta[row.outcome].tone}>{p.t(deliveryOutcomeMeta[row.outcome].label)}</Pill>{row.platformName && <span className="lp-console-cell-sub">{p.t('平台')} {row.platformName}</span>}{row.attempt && <span className="lp-console-cell-sub">{row.attempt.status === 'FAILED' ? p.t('已尝试 {count} 次', { count: row.attempt.attempts }) : p.t('第 {count} 次 · 稍后重试', { count: row.attempt.attempts })}</span>}</td>
+              <td><span className="lp-console-cell-sub" style={{ fontSize: 12, lineHeight: 1.6 }}>{p.t(reason(row))}</span></td>
+              <td className="lp-console-hide-m">{row.orderNumber ? <span className="lp-console-link lp-console-mono">{row.orderNumber}<ArrowRight size={12} aria-hidden="true" /></span> : <span className="lp-console-faint">—</span>}</td>
             </tr>)}</tbody>
           </table></div>
             : <Empty icon={Send} title={outcome ? '这一类没有记录' : '还没有投递记录'} description={outcome ? '换一个结果或时间范围试试。' : '号码收到短信后，投递结果会显示在这里。'} />}

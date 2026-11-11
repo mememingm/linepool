@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, CalendarClock, CheckCircle2, ChevronRight, Clock3, Info, Search, Send, ShoppingBag, ShoppingCart, Store } from 'lucide-react';
-import type { PcConnection, PcSession, User } from '../../../api/contracts';
+import type { AgentShopAlert, PcConnection, PcSession, User } from '../../../api/contracts';
 import { queryClient, workspaceApi as api } from '../../../api/query-client';
 import { useDisplayPreferences } from '../../../preferences/useDisplayPreferences';
 import { pcError } from '../../pc-components';
 import { numberState, numberStateLabels, numberStates, type NumberState } from '../../pc/shared';
-import { alertMeta, badAlertKinds, type Tone } from '../diagnosis';
+import { alertMeta, alertUnits, badAlertKinds, type Tone } from '../diagnosis';
 import { alertIcons } from '../icons';
 import { SalesTable } from '../SalesTable';
 import { Bars, Card, CountUp, Empty, Kpi, LinkButton, Page, PageHead, Pill, PlatformLogo, Ring, SkeletonRows, Sparkline, StackBar, TextLink, Track } from '../primitives';
@@ -24,8 +24,10 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
   const now = new Date();
   const hour = now.getHours();
   const greeting = hour < 6 ? '夜深了' : hour < 12 ? '上午好' : hour < 18 ? '下午好' : '晚上好';
-  const bad = data?.alerts.filter(alert => badAlertKinds.includes(alert.kind)).reduce((sum, alert) => sum + alert.count, 0) ?? 0;
-  const issues = data?.alerts.reduce((sum, alert) => sum + alert.count, 0) ?? 0;
+  const badAlerts = data?.alerts.filter(alert => badAlertKinds.includes(alert.kind)) ?? [];
+  const watchAlerts = data?.alerts.filter(alert => !badAlertKinds.includes(alert.kind)) ?? [];
+  const bad = badAlerts.reduce((sum, alert) => sum + alert.count, 0);
+  const watch = watchAlerts.reduce((sum, alert) => sum + alert.count, 0) + (data?.endingSoon ?? 0);
   const d = data?.delivery7d;
   const denominator = d ? d.delivered + d.unmatched + d.ambiguous + d.failed : 0;
   const rate = d && denominator ? d.delivered / denominator * 100 : undefined;
@@ -55,12 +57,21 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
   const nowMs = now.getTime();
   const health = numberStates.map(state => ({ state, value: session.numbers.filter(number => numberState(number, nowMs) === state).length })).filter(row => row.value);
   const products = shop.data?.products ?? [];
+  const alertRow = (alert: AgentShopAlert) => {
+    const meta = alertMeta[alert.kind]; const Icon = alertIcons[alert.kind];
+    return <a className="lp-console-alert" href={meta.href} key={alert.kind}>
+      <span className="lp-console-alert-icon" data-tone={meta.tone}><Icon size={18} aria-hidden="true" /></span>
+      <span><b>{p.t(meta.title)}</b><small>{p.t(meta.description)}</small></span>
+      <span className="lp-console-alert-count">{p.n(alert.count)}<small>{p.t(alertUnits[alert.kind])}</small></span>
+      <ChevronRight size={16} className="lp-console-chev" aria-hidden="true" />
+    </a>;
+  };
 
   return <Page>
     <PageHead
       eyebrow={<>{p.date(now, { month: 'long', day: 'numeric', weekday: 'long' })} · {data?.shop ? p.t(data.shop.kind === 'OFFICIAL' ? '官方店铺' : '代理店铺') : p.t('尚未开店')}</>}
       title={<>{p.t(greeting)}，<em>{user.displayName}</em></>}
-      lead={!data ? p.t('正在汇总你的店铺和号码…') : bad ? <>{p.t('有')} <b>{p.n(bad)}</b> {p.t('个问题会影响买家收码，建议先处理。')}</> : issues ? p.t('没有紧急问题，下面有几项可以留意。') : p.t('一切正常，买家的验证码会自动送达。')}
+      lead={!data ? p.t('正在汇总你的店铺和号码…') : bad ? <>{p.t('有')} <b>{p.n(bad)}</b> {p.t('个问题会影响买家收码，建议先处理。')}</> : watch ? p.t('没有紧急问题，下面有几项可以留意。') : p.t('一切正常，买家的验证码会自动送达。')}
       actions={<><LinkButton href="/agent/products"><ShoppingBag size={15} aria-hidden="true" />{p.t('管理商品')}</LinkButton><button type="button" className="lp-console-btn" data-variant="primary" onClick={onSearch}><Search size={15} aria-hidden="true" />{p.t('查订单')}</button></>}
     />
 
@@ -73,27 +84,22 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
         <Kpi label="投递成功率 · 7 天" icon={Send} value={rate === undefined ? undefined : Number(rate.toFixed(1))} decimals={1} suffix="%" href="/agent/deliveries"
           side={rate !== undefined && <Ring value={rate} tone={rate >= 95 ? 'ok' : rate >= 85 ? 'warn' : 'bad'} />}
           foot={d ? (denominator ? <>{p.n(d.delivered)} {p.t('条已送达买家')}</> : p.t('近 7 天还没有需要投递的短信')) : null} />
-        <Kpi label="待处理问题" icon={AlertTriangle} value={data ? issues : undefined} tone={bad ? 'alert' : undefined}
-          foot={data && (bad ? <Pill tone="bad">{p.n(bad)} {p.t('个影响收码')}</Pill> : <Pill tone="ok">{p.t('无紧急问题')}</Pill>)} />
+        <Kpi label="待处理问题" icon={AlertTriangle} value={data ? bad : undefined} tone={bad ? 'alert' : undefined}
+          foot={data && (bad ? <><Pill tone="bad">{p.n(bad)} {p.t('个影响收码')}</Pill>{watch > 0 && <span>{p.t('另有 {count} 项可留意', { count: p.n(watch) })}</span>}</> : watch > 0 ? <Pill tone="warn" dot={false}>{p.t('{count} 项可留意', { count: p.n(watch) })}</Pill> : <Pill tone="ok">{p.t('无紧急问题')}</Pill>)} />
       </div>
 
       <div className="lp-console-grid">
         <Card span={7} id="lp-console-alerts" title="待处理" description="按影响程度排序，点击直接定位到相关订单或记录">
-          {!data ? <SkeletonRows rows={4} /> : data.alerts.length || endingSoon ? <div className="lp-console-alerts">{data.alerts.map(alert => {
-            const meta = alertMeta[alert.kind]; const Icon = alertIcons[alert.kind];
-            return <a className="lp-console-alert" href={meta.href} key={alert.kind}>
-              <span className="lp-console-alert-icon" data-tone={meta.tone}><Icon size={18} aria-hidden="true" /></span>
-              <span><b>{p.t(meta.title)}</b><small>{p.t(meta.description)}</small></span>
-              <span className="lp-console-alert-count">{p.n(alert.count)}</span>
-              <ChevronRight size={16} className="lp-console-chev" aria-hidden="true" />
-            </a>;
-          })}
-          {endingSoon > 0 && <a className="lp-console-alert" href="/agent/sales?status=ACTIVE">
-            <span className="lp-console-alert-icon" data-tone="warn"><CalendarClock size={18} aria-hidden="true" /></span>
-            <span><b>{p.t('{count} 个服务 3 天内结束', { count: p.n(endingSoon) })}</b><small>{p.t('到期后买家收不到新验证码')}</small></span>
-            <span className="lp-console-link">{p.t('查看服务中订单')}</span>
-            <ChevronRight size={16} className="lp-console-chev" aria-hidden="true" />
-          </a>}</div> : <div className="lp-console-allclear"><span className="lp-console-alert-icon" data-tone="ok" style={{ width: 48, height: 48, borderRadius: 14 }}><CheckCircle2 size={22} aria-hidden="true" /></span><b>{p.t('没有需要处理的问题')}</b><span>{p.t('号码、投递和商品都正常。新的问题会第一时间出现在这里。')}</span></div>}
+          {!data ? <SkeletonRows rows={4} /> : badAlerts.length || watchAlerts.length || endingSoon ? <>
+            {badAlerts.length > 0 && <><div className="lp-console-alert-group">{p.t('影响收码')}</div><div className="lp-console-alerts">{badAlerts.map(alertRow)}</div></>}
+            {(watchAlerts.length > 0 || endingSoon > 0) && <><div className="lp-console-alert-group">{p.t('可留意')}</div><div className="lp-console-alerts">{watchAlerts.map(alertRow)}
+              {endingSoon > 0 && <a className="lp-console-alert" href="/agent/sales?status=ACTIVE">
+                <span className="lp-console-alert-icon" data-tone="warn"><CalendarClock size={18} aria-hidden="true" /></span>
+                <span><b>{p.t('{count} 个服务 3 天内结束', { count: p.n(endingSoon) })}</b><small>{p.t('到期后买家收不到新验证码')}</small></span>
+                <span className="lp-console-alert-count">{p.n(endingSoon)}<small>{p.t('笔服务')}</small></span>
+                <ChevronRight size={16} className="lp-console-chev" aria-hidden="true" />
+              </a>}</div></>}
+          </> : <div className="lp-console-allclear"><span className="lp-console-alert-icon" data-tone="ok" style={{ width: 48, height: 48, borderRadius: 14 }}><CheckCircle2 size={22} aria-hidden="true" /></span><b>{p.t('没有需要处理的问题')}</b><span>{p.t('号码、投递和商品都正常。新的问题会第一时间出现在这里。')}</span></div>}
         </Card>
 
         <Card span={5} title="投递结果 · 近 7 天" description="号码收到的每条短信最终去了哪里" action={<TextLink href="/agent/deliveries">{p.t('明细')}</TextLink>}>

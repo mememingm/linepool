@@ -129,10 +129,36 @@ export function DotLabel({ tone, children }: { tone: Tone; children: ReactNode }
 }
 const platformColors: Record<string, string> = { google: '#4285f4', telegram: '#229ed9', whatsapp: '#25a35a', openai: '#2b2a27', claude: '#c96442', instagram: '#d6336c', match: '#e3245d' };
 const fallbackColors = ['#6d5bd0', '#0f8b8d', '#c2410c', '#4d7c0f', '#9333ea', '#0369a1'];
-export function PlatformLogo({ id, name, size }: { id: string; name: string; size?: 'lg' }) {
-  const key = (id || name).toLowerCase();
-  const color = platformColors[key] ?? fallbackColors[[...key].reduce((sum, char) => sum + char.charCodeAt(0), 0) % fallbackColors.length];
-  return <span className="lp-console-plogo" data-size={size} style={{ background: color }} title={name} aria-hidden="true">{(name || id).slice(0, 1).toUpperCase()}</span>;
+const knownCodes: Record<string, string> = { google: 'GO', telegram: 'TG', whatsapp: 'WA', openai: 'AI', claude: 'CL', instagram: 'IG', match: 'MA' };
+const platformKey = (id: string, name: string) => (id || name).toLowerCase();
+const platformColor = (id: string, name: string) => {
+  const key = platformKey(id, name);
+  return platformColors[key] ?? fallbackColors[[...key].reduce((sum, char) => sum + char.charCodeAt(0), 0) % fallbackColors.length];
+};
+/** Two letters from the name (word initials, else first two characters); the badge keeps its full name in the title. */
+const platformBaseCode = (id: string, name: string) => {
+  const label = name || id;
+  const words = label.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const code = words.length > 1 ? words.slice(0, 2).map(word => word[0]).join('') : (words[0] ?? label).slice(0, 2);
+  return code.toUpperCase();
+};
+/** Deterministic and collision-free within one page, so 60 platforms do not all share a letter. */
+export function platformCodes(platforms: Array<{ id: string; name: string }>): Map<string, string> {
+  const codes = new Map<string, string>();
+  const used = new Set<string>();
+  for (const platform of platforms) {
+    if (codes.has(platform.id)) continue;
+    const base = knownCodes[platformKey(platform.id, platform.name)] ?? platformBaseCode(platform.id, platform.name);
+    let code = base; let suffix = 2;
+    while (used.has(code)) { code = `${base.charAt(0)}${suffix}`; suffix += 1; }
+    codes.set(platform.id, code);
+    used.add(code);
+  }
+  return codes;
+}
+export function PlatformLogo({ id, name, size, code }: { id: string; name: string; size?: 'lg'; code?: string }) {
+  const label = code ?? knownCodes[platformKey(id, name)] ?? platformBaseCode(id, name);
+  return <span className="lp-console-plogo" data-size={size} data-code2={label.length > 1 || undefined} style={{ background: platformColor(id, name) }} title={name} aria-hidden="true">{label}</span>;
 }
 export function useCopy() {
   const p = useDisplayPreferences();
@@ -172,13 +198,18 @@ export function Chip({ active, onClick, tone, count, children }: { active: boole
   const p = useDisplayPreferences();
   return <button type="button" className="lp-console-chip" aria-pressed={active} onClick={onClick}>{tone && <i data-tone={tone} aria-hidden="true" />}{children}{count !== undefined && <b>{p.n(count)}</b>}</button>;
 }
-export function Pager({ page, totalPages, totalItems, unit, onPage, filtered }: { page: number; totalPages: number; totalItems: number; unit: string; onPage: (page: number) => void; filtered?: boolean }) {
+export function Pager({ page, totalPages, totalItems, unit, onPage, filtered, jump }: { page: number; totalPages: number; totalItems: number; unit: string; onPage: (page: number) => void; filtered?: boolean; jump?: boolean }) {
   const p = useDisplayPreferences();
   const pages = Math.max(1, totalPages);
-  return <div className="lp-console-pager"><span>{p.t('共')} {p.n(totalItems)} {p.t(unit)}{filtered ? ` · ${p.t('已筛选')}` : ''}</span><span>
+  return <div className="lp-console-pager"><span>{p.t('共')} {p.n(totalItems)} {p.t(unit)}{filtered ? ` · ${p.t('已筛选')}` : ''}</span><span className="lp-console-pager-buttons">
     <button type="button" className="lp-console-btn" data-size="sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>{p.t('上一页')}</button>
     <span className="lp-console-mono">{page} / {pages}</span>
     <button type="button" className="lp-console-btn" data-size="sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>{p.t('下一页')}</button>
+    {jump && pages > 1 && <label className="lp-console-pager-jump">{p.t('跳至')}<input key={page} type="number" min={1} max={pages} defaultValue={page} aria-label={p.t('跳转页码')} onKeyDown={event => {
+      if (event.key !== 'Enter') return;
+      const target = Number(event.currentTarget.value);
+      if (Number.isInteger(target) && target >= 1 && target <= pages) onPage(target);
+    }} /><span>/ {pages}</span></label>}
   </span></div>;
 }
 
@@ -213,7 +244,7 @@ export function PeriodBar({ start, end, resourceEnd, active }: { start: string; 
   const done = Math.max(0, Math.min(1, (Math.min(now, to) - from) / total));
   const cut = resourceEnd && Date.parse(resourceEnd) < to ? Math.max(0, Math.min(.99, (Date.parse(resourceEnd) - from) / total)) : null;
   return <div className="lp-console-period">
-    <div className="lp-console-period-track"><span data-done={!active || undefined} style={{ width: `${done * 100}%` }} />{cut !== null && <em style={{ left: `${cut * 100}%` }} title={p.t('号码资源到期')} />}</div>
+    <div className="lp-console-period-track"><span data-done={!active || undefined} style={{ width: `${done * 100}%` }} />{cut !== null && <em style={{ left: `${cut * 100}%` }} title={p.t('号码到期时间')} />}</div>
     <small><span>{active ? p.t('剩 {count} 天', { count: daysLeft(end, now) }) : p.t('已结束')}</span><span>{formatDate(end)}</span></small>
   </div>;
 }

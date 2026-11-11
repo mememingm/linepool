@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useIsFetching, useQuery } from '@tanstack/react-query';
-import { Bell, Cable, ChevronRight, LayoutDashboard, MessageSquare, Moon, ReceiptText, RefreshCw, Search, Send, Settings, ShoppingBag, Smartphone, Sun, type LucideIcon } from 'lucide-react';
-import { Toaster } from 'sonner';
+import { AlertTriangle, Bell, Cable, CalendarClock, ChevronRight, LayoutDashboard, MessageSquare, Moon, ReceiptText, RefreshCw, Search, Send, Settings, ShoppingBag, Smartphone, Sun, type LucideIcon } from 'lucide-react';
+import { toast, Toaster } from 'sonner';
 import type { PcConnection, PcSession, User } from '../../api/contracts';
 import { queryClient, workspaceApi as api } from '../../api/query-client';
 import { AdminAccountMenu } from '../../admin/Presentation';
@@ -10,10 +10,12 @@ import { Sidebar, SidebarProvider, SidebarTrigger, useSidebar } from '../../ui/s
 import { DropdownMenuItem } from '../../ui/dropdown-menu';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from '../../ui/command';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../ui/dialog';
+import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover';
 import { navigate } from '../../../app/router';
 import { connectionHealth, connectionHealthLabel } from '../pc/shared';
 import { pcAgentPages, type PcAgentPage } from '../navigation';
-import { badAlertKinds } from './diagnosis';
+import { alertMeta, alertUnits, badAlertKinds } from './diagnosis';
+import { alertIcons } from './icons';
 import { formatDateTime, useAgo } from './primitives';
 import { matchNumbers, phoneKey } from './NumberPicker';
 import Overview from './pages/Overview';
@@ -62,7 +64,7 @@ function ConsoleSidebar({ page, badge, user, connection }: { page: PcAgentPage; 
 }
 
 export default function ConsoleShell({ user, session, connection, address, onLogout, onRefresh, loggingOut }: {
-  user: User; session: PcSession; connection: PcConnection; address: string; onLogout: () => void; onRefresh: () => void; loggingOut: boolean;
+  user: User; session: PcSession; connection: PcConnection; address: string; onLogout: () => void; onRefresh: () => Promise<boolean>; loggingOut: boolean;
 }) {
   const p = useDisplayPreferences();
   const path = pathOf(address);
@@ -70,6 +72,8 @@ export default function ConsoleShell({ user, session, connection, address, onLog
   const params = new URLSearchParams(address.split('?')[1] ?? '');
   const [saleId, setSaleId] = useState<string | null>(() => params.get('id'));
   const [palette, setPalette] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [stale, setStale] = useState('');
   const [search, setSearch] = useState('');
   const [scrolled, setScrolled] = useState(false);
   const overview = useQuery({ queryKey: ['pc-shop-overview', user.id], queryFn: async ({ signal }) => (await api.pcShopOverview({ signal })).data, refetchInterval: 30_000 }, queryClient);
@@ -82,6 +86,9 @@ export default function ConsoleShell({ user, session, connection, address, onLog
   const pageTerm = term.toLowerCase();
   const pageHits = pcAgentPages.filter(item => !pageTerm || p.t(item.title).toLowerCase().includes(pageTerm) || item.title.includes(term));
   const bad = overview.data?.alerts.filter(alert => badAlertKinds.includes(alert.kind)).reduce((sum, alert) => sum + alert.count, 0) ?? 0;
+  const endingSoon = overview.data?.endingSoon ?? 0;
+  // Impact-blocking alerts first; the bell lists the same items the overview card shows.
+  const alertList = [...(overview.data?.alerts ?? [])].sort((a, b) => Number(badAlertKinds.includes(b.kind)) - Number(badAlertKinds.includes(a.kind)));
 
   useEffect(() => { setSaleId(new URLSearchParams(address.split('?')[1] ?? '').get('id')); }, [address]);
   useEffect(() => {
@@ -107,15 +114,16 @@ export default function ConsoleShell({ user, session, connection, address, onLog
     if (id) window.setTimeout(() => document.querySelector<HTMLElement>(`[data-allocation="${id}"]`)?.focus(), 0);
   }
   function go(href: string) { setPalette(false); setSearch(''); navigate(href); }
-  function showAlerts() {
-    if (page.id !== 'overview') { navigate('/agent'); return; }
-    document.getElementById('lp-console-alerts')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  async function refreshAll() {
+    const ok = await onRefresh();
+    setStale(ok ? '' : p.t('刷新失败，数据可能不是最新。'));
+    if (!ok) toast.error(p.t('刷新失败，数据可能不是最新'));
   }
 
   const content = page.id === 'overview' ? <Overview user={user} session={session} connection={connection} onOpenSale={openSale} onSearch={() => setPalette(true)} />
     : page.id === 'sales' ? <Sales user={user} params={params} onOpenSale={openSale} />
       : page.id === 'deliveries' ? <Deliveries user={user} params={params} onOpenSale={openSale} />
-        : page.id === 'inventory' ? <Inventory key={params.get('numberId') ?? ''} user={user} session={session} connection={connection} params={params} onOpenSale={openSale} onRefresh={onRefresh} refreshing={fetching} />
+        : page.id === 'inventory' ? <Inventory key={params.get('numberId') ?? ''} user={user} session={session} connection={connection} params={params} onOpenSale={openSale} onRefresh={onRefresh} />
           : page.id === 'pricing' ? <Shop user={user} />
             : page.id === 'messages' ? <Messages user={user} session={session} connection={connection} numberId={params.get('numberId') ?? ''} />
               : page.id === 'connection' ? <Connection user={user} session={session} connection={connection} />
@@ -128,14 +136,36 @@ export default function ConsoleShell({ user, session, connection, address, onLog
         <SidebarTrigger className="lp-console-icon-btn" aria-label={p.t('展开 / 收起导航')} />
         <nav className="lp-console-breadcrumb" aria-label={p.t('面包屑')}><span>{p.t('代理工作台')}</span><ChevronRight size={13} aria-hidden="true" /><strong>{p.t(page.title)}</strong></nav>
         <button type="button" className="lp-console-search" onClick={() => setPalette(true)} aria-label={p.t('搜索订单号或号码')}><Search size={15} aria-hidden="true" /><span>{p.t('搜索订单号、号码…')}</span><kbd>Ctrl K</kbd></button>
-        <button type="button" className="lp-console-icon-btn" aria-label={bad ? p.t('{count} 个问题影响收码', { count: bad }) : p.t('待处理问题')} onClick={showAlerts}><Bell size={16} aria-hidden="true" />{bad > 0 && <i aria-hidden="true" />}</button>
-        <button type="button" className="lp-console-icon-btn" aria-label={p.t('刷新数据')} aria-busy={fetching} onClick={onRefresh}><RefreshCw size={16} aria-hidden="true" /></button>
+        <Popover open={alertsOpen} onOpenChange={setAlertsOpen}>
+          <PopoverTrigger asChild>
+            <button type="button" className="lp-console-icon-btn" aria-label={bad ? p.t('{count} 个问题影响收码', { count: bad }) : p.t('待处理问题')} aria-haspopup="dialog"><Bell size={16} aria-hidden="true" />{bad > 0 && <i aria-hidden="true" />}</button>
+          </PopoverTrigger>
+          <PopoverContent align="end" sideOffset={8} className={`lp-console lp-console-alerts-pop${p.theme === 'dark' ? ' lp-console-dark' : ''}`} data-theme={p.theme}>
+            <div className="lp-console-alerts-pop-head"><b>{p.t('待处理')}</b><span>{p.t('点击直达相关订单或记录')}</span></div>
+            {alertList.length || endingSoon ? <div className="lp-console-alerts-pop-list">
+              {alertList.slice(0, 6).map(alert => {
+                const meta = alertMeta[alert.kind]; const Icon = alertIcons[alert.kind];
+                return <a key={alert.kind} className="lp-console-alert-pop" href={meta.href} onClick={() => setAlertsOpen(false)}>
+                  <span className="lp-console-alert-icon" data-tone={meta.tone}><Icon size={16} aria-hidden="true" /></span>
+                  <span><b>{p.t(meta.title)}</b><small>{p.n(alert.count)} {p.t(alertUnits[alert.kind])}</small></span>
+                </a>;
+              })}
+              {endingSoon > 0 && <a className="lp-console-alert-pop" href="/agent/sales?status=ACTIVE" onClick={() => setAlertsOpen(false)}>
+                <span className="lp-console-alert-icon" data-tone="warn"><CalendarClock size={16} aria-hidden="true" /></span>
+                <span><b>{p.t('{count} 个服务 3 天内结束', { count: p.n(endingSoon) })}</b><small>{p.n(endingSoon)} {p.t('笔服务')}</small></span>
+              </a>}
+            </div> : <div className="lp-console-alerts-pop-empty">{p.t('没有待处理问题')}</div>}
+            <a className="lp-console-alerts-pop-all" href="/agent#lp-console-alerts" onClick={() => setAlertsOpen(false)}>{p.t('查看全部待处理')}<ChevronRight size={14} aria-hidden="true" /></a>
+          </PopoverContent>
+        </Popover>
+        <button type="button" className="lp-console-icon-btn" aria-label={p.t('刷新数据')} aria-busy={fetching} onClick={() => void refreshAll()}><RefreshCw size={16} aria-hidden="true" /></button>
         <button type="button" className="lp-console-icon-btn" aria-label={p.t('切换深浅色')} onClick={p.toggleTheme}>{p.theme === 'dark' ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}</button>
         <AdminAccountMenu user={user} logout={onLogout} busy={loggingOut} roleLabel="PinClode 代理">
           <DropdownMenuItem asChild><a href="/agent/settings"><Settings size={16} />{p.t('代理设置')}</a></DropdownMenuItem>
           <DropdownMenuItem asChild><a href="/login?switchAccount=local&redirect=%2Fapp"><ShoppingBag size={16} />{p.t('切换本站账号进入工作台')}</a></DropdownMenuItem>
         </AdminAccountMenu>
       </header>
+      {stale && <div className="lp-console-banner" data-tone="warn" role="alert" style={{ margin: '12px clamp(18px, 3vw, 40px) 0' }}><AlertTriangle size={17} aria-hidden="true" /><span>{stale}</span><button type="button" className="lp-console-btn" data-size="sm" onClick={() => void refreshAll()}>{p.t('重试')}</button></div>}
       <main className="lp-console-content" key={page.id}>{content}</main>
       <nav className="lp-console-bottomnav" aria-label={p.t('代理快捷导航')}>{bottomPages.map(id => {
         const item = pcAgentPages.find(value => value.id === id)!; const Icon = pageIcons[id];
