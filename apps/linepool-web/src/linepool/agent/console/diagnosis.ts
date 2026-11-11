@@ -13,6 +13,7 @@ const sales = (query: string) => `/agent/sales?${query}`;
 export const alertMeta: Record<AgentShopAlertKind, AlertMeta> = {
   SHOP_SUSPENDED_WITH_ACTIVE_SERVICES: { tone: 'bad', title: '店铺已停用，仍有服务中的订单', description: '这些买家收不到码，请联系平台', href: sales('status=ACTIVE') },
   CONNECTION_STALE: { tone: 'bad', title: 'PC 连接没有在同步', description: '新短信进不来，请检查连接', href: '/agent/connection' },
+  POLLING_PAUSED: { tone: 'warn', title: '已被平台暂停同步', description: '平台暂停了这条连接的同步，如有疑问请联系平台', href: '/agent/connection' },
   RESOURCE_EXPIRES_BEFORE_SERVICE: { tone: 'bad', title: '号码会比服务先到期', description: '到期后买家收不到码，请去 PC 续期', href: sales('risk=RESOURCE_EXPIRES_BEFORE_SERVICE') },
   RESOURCE_UNAVAILABLE: { tone: 'bad', title: '已售号码在上游下线', description: '买家当前收不到新验证码', href: sales('risk=RESOURCE_UNAVAILABLE') },
   DELIVERY_FAILED: { tone: 'bad', title: '验证码投递失败', description: '已停止自动重试，等待平台管理员处理', href: '/agent/deliveries?outcome=FAILED' },

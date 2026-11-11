@@ -33,6 +33,7 @@ export default function Connection({ user, session, connection }: { user: User; 
   return <Page>
     <PageHead eyebrow={p.t('工具')} title={p.t('PC 连接')} lead={p.t('号码和短信从你自己的 PC 连接同步。代理名称和密码由 PinClode 管理。')}
       actions={<PcLoginButton purpose="REAUTHORIZE" label="重新授权 PinClode" />} />
+    {connection.pollingPausedAt && <div className="lp-console-banner" data-tone="warn" role="status"><Info size={17} aria-hidden="true" /><span>{p.t('平台已暂停同步，如有疑问请联系平台')}</span></div>}
     {connection.problem && <div className="lp-console-banner" data-tone="bad"><AlertTriangle size={17} aria-hidden="true" /><span>{p.t('连接提示：')}<span className="lp-console-mono">{connection.problem}</span></span></div>}
     <div className="lp-console-grid">
       <Card span={7} title="授权与同步" description={<>{p.t('PC 账号')} <span className="lp-console-mono">{connection.externalAccountId}</span> · PinClode</>} action={<PcConnectionStatus connection={connection} />}>

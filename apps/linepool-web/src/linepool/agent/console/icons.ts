@@ -4,7 +4,7 @@ import type { AgentDiagnosisCode, AgentShopAlertKind } from '../../api/contracts
 export const alertIcons: Record<AgentShopAlertKind, LucideIcon> = {
   SHOP_SUSPENDED_WITH_ACTIVE_SERVICES: Store, CONNECTION_STALE: Unplug, RESOURCE_EXPIRES_BEFORE_SERVICE: Clock3,
   RESOURCE_UNAVAILABLE: Unlink, DELIVERY_FAILED: AlertTriangle, DELIVERY_RETRYING: RefreshCw, UNMATCHED_RECENT: HelpCircle,
-  LOW_STOCK: PackageOpen, PRODUCT_HELD: PauseCircle, CONNECTION_ATTENTION: Cable,
+  LOW_STOCK: PackageOpen, PRODUCT_HELD: PauseCircle, CONNECTION_ATTENTION: Cable, POLLING_PAUSED: PauseCircle,
 };
 export const diagnosisIcons: Record<AgentDiagnosisCode, LucideIcon> = {
   SHOP_SUSPENDED_WITH_ACTIVE_SERVICES: Store, CONNECTION_STALE: Unplug, DELIVERY_FAILING: AlertTriangle, RESOURCE_UNAVAILABLE: Unlink,

@@ -116,6 +116,13 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
     adminPcPoll(id: string) {
       return request(`/admin/pc/connections/${uuidSchema.parse(id)}/poll`, dataResponseSchema(z.object({ requested: z.boolean() })), { method: 'POST', body: {} });
     },
+    adminPcPause(id: string, reason: string) {
+      return request(`/admin/pc/connections/${uuidSchema.parse(id)}/pause`, dataResponseSchema(z.object({ paused: z.boolean() })),
+        { method: 'POST', body: z.object({ reason: z.string().min(1).max(200) }).parse({ reason }) });
+    },
+    adminPcResume(id: string) {
+      return request(`/admin/pc/connections/${uuidSchema.parse(id)}/resume`, dataResponseSchema(z.object({ resumed: z.boolean() })), { method: 'POST', body: {} });
+    },
     sandboxStatus(options?: ApiRequestOptions) { return request('/sandbox', dataResponseSchema(z.object({enabled:z.boolean()})), options); },
     sandboxCredit() { return request('/sandbox/credit', dataResponseSchema(z.object({status:z.string()})), {method:'POST',body:{}}); },
     sandboxFulfill(orderId:string,outcome:'SUCCESS'|'FAILED'|'UNKNOWN') { return request('/sandbox/fulfill',dataResponseSchema(z.object({status:z.string()})),{method:'POST',body:{orderId,outcome}}); },
