@@ -10,19 +10,21 @@ import { availableStock } from '../platform-inventory.js';
 export type ShopProductRow = {
   id: string; shop_id: string; region_id: ShopProduct['region']; platform_id: string; platform_name: string; duration_days: number; plan: string;
   name: string; unit_points: number; is_active: boolean; admin_hold: boolean; admin_hold_reason: string | null; version: number;
-  available_count: number; updated_at: Date;
+  available_count: number; sales30d: number; updated_at: Date;
 };
-/** Shop products with the number of that shop's numbers currently sellable for each. Aliases: sp, sh, f. */
+/** Shop products with the number of that shop's numbers currently sellable for each, plus 30-day completed orders. Aliases: sp, sh, f. */
 export const shopProductSelect = `SELECT sp.*,f.name AS platform_name,sh.kind AS shop_kind,
   (SELECT count(*)::int FROM number_platforms s JOIN phone_numbers n ON n.id=s.number_id
     WHERE n.upstream_account_id=sh.connection_id AND n.region_id=sp.region_id AND s.platform_id=sp.platform_id
-      AND s.provider='pingcode' AND n.capability='RECEIVE' AND ${availableStock('sp.duration_days')}) AS available_count
+      AND s.provider='pingcode' AND n.capability='RECEIVE' AND ${availableStock('sp.duration_days')}) AS available_count,
+  (SELECT count(*)::int FROM orders o WHERE o.shop_product_id=sp.id AND o.fulfillment_status='COMPLETED'
+    AND o.completed_at>=now()-interval '30 days') AS sales30d
   FROM shop_products sp JOIN shops sh ON sh.id=sp.shop_id JOIN platforms f ON f.id=sp.platform_id`;
 export const shopProductView = (row: ShopProductRow): ShopProduct => ({
   id: row.id, shopId: row.shop_id, region: row.region_id, platformId: row.platform_id, platformName: row.platform_name,
   durationDays: row.duration_days, plan: row.plan, name: row.name, unitPoints: row.unit_points, isActive: row.is_active,
   adminHold: row.admin_hold, adminHoldReason: row.admin_hold_reason, version: row.version, availableCount: row.available_count,
-  updatedAt: row.updated_at.toISOString(),
+  sales30d: row.sales30d, updatedAt: row.updated_at.toISOString(),
 });
 
 /** "Each shop sells its own": only the agent who runs an ACTIVE shop edits that shop's products and prices. */

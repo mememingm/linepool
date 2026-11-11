@@ -12,8 +12,9 @@ import { AgentAftersales } from '../../src/pc/agent-aftersales.js';
 import { PcConnections } from '../../src/pc/connections.js';
 import { localProjectId } from '../../src/pc/local-inventory.js';
 import { ShopDelivery } from '../../src/pc/shop-delivery.js';
+import { ShopProducts } from '../../src/pc/shop-products.js';
 import { PcShopOrdering } from '../../src/pc/shop-ordering.js';
-import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
+import { creditPoints, lockPointAccount, reserveOrderPoints } from '../../src/points-wallet.js';
 import { MockReceivingProvider } from '../../src/providers/mock-receiving-provider.js';
 import { Workspace } from '../../src/workspace.js';
 
@@ -424,6 +425,31 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
     assert.match(dates.at(-1)!, /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(overview.ordersByDay.at(-1)!.orders >= 1);
     assert.ok(overview.sales.orders7d >= overview.ordersByDay.at(-1)!.orders);
+  });
+
+  await test('Shop products report 30-day completed sales', async () => {
+    const products = new ShopProducts(db, new Environment());
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const buyerId = await buyer(db);
+    const { rows: [product] } = await db.query<{ id: string; plan: string | null; duration_days: number; unit_points: number }>(
+      `SELECT id,plan,duration_days,unit_points FROM shop_products WHERE shop_id=$1`, [fixtures.shopId]);
+    assert.ok(product);
+    const before = await products.own(aUser);
+    const beforeSales = before.products.find(item => item.id === product.id)?.sales30d ?? 0;
+    // The wallet binding is deferred to commit, so the reservation is created in the same transaction.
+    await db.transaction(async client => {
+      const orderId = randomUUID();
+      await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
+        duration_days,idempotency_key,fulfillment_status,completed_at,shop_id,shop_product_id)
+        VALUES($1,$2,$3,'us','Telegram',$4,'Integration shop week',1,$5,$5,$6,$7,'COMPLETED',now(),$8,$9)`,
+      [orderId, `LP-ITEST-${orderId}`, buyerId, product.plan, product.unit_points,
+        product.duration_days, randomUUID(), fixtures.shopId, product.id]);
+      const reservation = await reserveOrderPoints(client, await lockPointAccount(client, buyerId),
+        { orderId, points: product.unit_points, description: 'Integration shop sale' });
+      await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
+    });
+    const shop = await products.own(aUser);
+    assert.equal(shop.products.find(item => item.id === product.id)?.sales30d, beforeSales + 1);
   });
 
   await test('Agent aftersales isolates shops and hides buyer identity', async () => {

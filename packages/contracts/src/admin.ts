@@ -190,7 +190,7 @@ export const shopProductSchema = z.object({
   id: uuidSchema, shopId: uuidSchema, region: regionIdSchema, platformId: serviceSchema, platformName: z.string(),
   durationDays: z.number().int(), plan: z.string(), name: z.string(), unitPoints: z.number().int(),
   isActive: z.boolean(), adminHold: z.boolean(), adminHoldReason: z.string().nullable(), version: z.number().int(),
-  availableCount: z.number().int(), updatedAt: z.string(),
+  availableCount: z.number().int(), sales30d: z.number().int().nonnegative(), updatedAt: z.string(),
 });
 export const agentShopSchema = z.object({
   shop: z.object({ id: uuidSchema, kind: z.enum(['OFFICIAL', 'AGENT']) }).nullable(),
