@@ -9,6 +9,7 @@ import { LinePoolReceiving } from '../../src/linepool-receiving.js';
 import { MockFulfillment } from '../../src/mock-fulfillment.js';
 import { Ordering } from '../../src/ordering.js';
 import { AgentAftersales } from '../../src/pc/agent-aftersales.js';
+import { PcConnections } from '../../src/pc/connections.js';
 import { localProjectId } from '../../src/pc/local-inventory.js';
 import { ShopDelivery } from '../../src/pc/shop-delivery.js';
 import { PcShopOrdering } from '../../src/pc/shop-ordering.js';
@@ -335,6 +336,69 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
     const single = await aftersales.deliveries(aUser, { page: 1, pageSize: 10, outcome: 'AMBIGUOUS', from, to });
     assert.ok(single.data.length > 0);
     assert.ok(single.data.every(row => row.outcome === 'AMBIGUOUS'));
+  });
+
+  await test('Agent sales filters RECEIVING_EXCEPTION by number and service window', async () => {
+    const aftersales = new AgentAftersales(db, shop);
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const buyerId = await buyer(db);
+    const number = await stock(db, fixtures, '210');
+    const order = await ordering(db, shop).create(buyerId, request('210'));
+    const allocationId = order.numbers[0]!.allocationId;
+    const receiptId = `itest-receiving-exception:${randomUUID()}`;
+    const occurredAt = new Date().toISOString();
+    await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+      external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload,received_at)
+      VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,now())`, [receiptId,
+      fixtures.connectionId, number.externalNumberId, fixtures.agentId, number.numberId, JSON.stringify({
+        connectionId: fixtures.connectionId, ownerAgentId: fixtures.agentId, upstreamAccountId: fixtures.connectionId,
+        externalNumberId: number.externalNumberId, phoneNumber: number.phoneNumber, sender: 'UNKNOWN',
+        content: 'Message from an unidentified platform', occurredAt,
+      })]);
+    // UNMATCHED facts cannot reference an allocation, so the filter links them by number and window.
+    await db.query(`INSERT INTO shop_message_deliveries(provider,external_message_id,shop_id,connection_id,number_id,outcome,occurred_at)
+      VALUES('pingcode',$1,$2,$3,$4,'UNMATCHED',$5)`, [receiptId, fixtures.shopId, fixtures.connectionId, number.numberId, occurredAt]);
+    const filtered = await aftersales.sales(aUser, { page: 1, pageSize: 50, risk: 'RECEIVING_EXCEPTION' });
+    assert.ok(filtered.data.some(row => row.allocationId === allocationId));
+    const resourceOnly = await aftersales.sales(aUser, { page: 1, pageSize: 50, risk: 'RESOURCE_UNAVAILABLE' });
+    assert.equal(resourceOnly.data.some(row => row.allocationId === allocationId), false);
+  });
+
+  await test('Connection messages expose the shop delivery outcome', async () => {
+    // The seeded connection uses the test application identity, so point the environment at it for this instance only.
+    const saved = (['SITE_ID', 'PC_MODE', 'PC_APPLICATION_ID', 'PC_ISSUER'] as const).map(key => [key, process.env[key]] as const);
+    Object.assign(process.env, { SITE_ID: 'linepool', PC_MODE: 'real', PC_APPLICATION_ID: 'itest-linepool', PC_ISSUER: 'itest-local' });
+    let connections: PcConnections;
+    try { connections = new PcConnections(db, new Environment()); }
+    finally {
+      for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    }
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const number = await stock(db, fixtures, '211');
+    const occurredAt = new Date().toISOString();
+    const unrecognizedId = `itest-msg-unrecognized:${randomUUID()}`;
+    const retryingId = `itest-msg-retrying:${randomUUID()}`;
+    const plainId = `itest-msg-plain:${randomUUID()}`;
+    for (const [id, sender] of [[unrecognizedId, 'BANK'], [retryingId, 'TELCO'], [plainId, 'OTHER']] as const) {
+      await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+        external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload,received_at)
+        VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,now())`, [id,
+        fixtures.connectionId, number.externalNumberId, fixtures.agentId, number.numberId, JSON.stringify({
+          connectionId: fixtures.connectionId, ownerAgentId: fixtures.agentId, upstreamAccountId: fixtures.connectionId,
+          externalNumberId: number.externalNumberId, phoneNumber: number.phoneNumber, sender,
+          content: 'Outcome fixture', occurredAt,
+        })]);
+    }
+    await db.query(`INSERT INTO shop_message_deliveries(provider,external_message_id,shop_id,connection_id,number_id,outcome,occurred_at)
+      VALUES('pingcode',$1,$2,$3,$4,'UNMATCHED',$5)`, [unrecognizedId, fixtures.shopId, fixtures.connectionId, number.numberId, occurredAt]);
+    await db.query(`INSERT INTO shop_delivery_attempts(provider,external_message_id,connection_id,number_id,attempts,last_error,status,next_attempt_at)
+      VALUES('pingcode',$1,$2,$3,1,'itest retry','RETRYING',now()+interval '30 seconds')`,
+    [retryingId, fixtures.connectionId, number.numberId]);
+    const list = await connections.messages(aUser, { numberId: number.numberId, page: 1, pageSize: 10 });
+    const outcomes = new Map(list.data.map(message => [message.id, message.deliveryOutcome]));
+    assert.equal(outcomes.get(unrecognizedId), 'UNMATCHED');
+    assert.equal(outcomes.get(retryingId), 'RETRYING');
+    assert.equal(outcomes.get(plainId), null);
   });
 
   await test('Agent aftersales isolates shops and hides buyer identity', async () => {

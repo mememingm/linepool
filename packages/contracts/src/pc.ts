@@ -24,6 +24,8 @@ export const pcPlanSchema = pcPlanInputSchema.extend({ id: uuidSchema });
 export const pcMessageSchema = z.object({
   id: z.string(), numberId: uuidSchema, phoneNumber: z.string(), sender: z.string(), body: z.string(),
   verificationCode: z.string().nullable(), receivedAt: timestampSchema, isRead: z.boolean(),
+  /** Where the shop delivery pipeline sent this message, or null when no shop processed it. */
+  deliveryOutcome: z.union([shopDeliveryOutcomeSchema, z.enum(['RETRYING', 'FAILED'])]).nullable(),
 });
 export const pcSessionSchema = z.object({
   connection: pcConnectionSchema.nullable(), numbers: z.array(pcNumberSchema), plans: z.array(pcPlanSchema),
@@ -73,7 +75,7 @@ export const agentShopOverviewSchema = z.object({
   alerts: z.array(agentShopAlertSchema),
 });
 export const agentSaleStatusSchema = z.enum(['ACTIVE', 'EXPIRED', 'RELEASED']);
-export const agentSaleRiskSchema = z.enum(['RESOURCE_EXPIRES_BEFORE_SERVICE', 'RESOURCE_UNAVAILABLE']);
+export const agentSaleRiskSchema = z.enum(['RESOURCE_EXPIRES_BEFORE_SERVICE', 'RESOURCE_UNAVAILABLE', 'RECEIVING_EXCEPTION']);
 export const agentSalesQuerySchema = paginationQuerySchema.extend({
   status: agentSaleStatusSchema.optional(), platformId: serviceSchema.optional(),
   q: z.string().trim().max(200).optional(), risk: agentSaleRiskSchema.optional(),

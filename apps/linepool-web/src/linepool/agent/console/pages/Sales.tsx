@@ -10,7 +10,8 @@ import { Chip, Empty, LinkButton, Page, PageHead, Pager, SkeletonRows } from '..
 
 const statuses: Array<[AgentSaleStatus | '', string]> = [['', '全部'], ['ACTIVE', '服务中'], ['EXPIRED', '已到期'], ['RELEASED', '已释放']];
 const isStatus = (value: string | null): value is AgentSaleStatus => value === 'ACTIVE' || value === 'EXPIRED' || value === 'RELEASED';
-const isRisk = (value: string | null): value is AgentSaleRisk => value === 'RESOURCE_EXPIRES_BEFORE_SERVICE' || value === 'RESOURCE_UNAVAILABLE';
+const risks: AgentSaleRisk[] = ['RESOURCE_EXPIRES_BEFORE_SERVICE', 'RESOURCE_UNAVAILABLE', 'RECEIVING_EXCEPTION'];
+const isRisk = (value: string | null): value is AgentSaleRisk => risks.some(item => item === value);
 
 export default function Sales({ user, params, onOpenSale }: { user: User; params: URLSearchParams; onOpenSale: (id: string) => void }) {
   const p = useDisplayPreferences();
@@ -40,6 +41,7 @@ export default function Sales({ user, params, onOpenSale }: { user: User; params
           {statuses.map(([value, label]) => <Chip key={label} active={status === value && !risk} onClick={() => pickStatus(value)}>{p.t(label)}</Chip>)}
           <Chip tone="warn" active={risk === 'RESOURCE_EXPIRES_BEFORE_SERVICE'} count={riskCount('RESOURCE_EXPIRES_BEFORE_SERVICE')} onClick={() => pickRisk('RESOURCE_EXPIRES_BEFORE_SERVICE')}>{p.t('号码先到期')}</Chip>
           <Chip tone="bad" active={risk === 'RESOURCE_UNAVAILABLE'} count={riskCount('RESOURCE_UNAVAILABLE')} onClick={() => pickRisk('RESOURCE_UNAVAILABLE')}>{p.t('号码下线')}</Chip>
+          <Chip tone="bad" active={risk === 'RECEIVING_EXCEPTION'} onClick={() => pickRisk('RECEIVING_EXCEPTION')}>{p.t('收码异常')}</Chip>
         </div>
         <span className="lp-console-grow" />
         <select className="lp-console-select" aria-label={p.t('平台')} value={platformId} onChange={event => { setPlatform(event.target.value); setPage(1); }}>

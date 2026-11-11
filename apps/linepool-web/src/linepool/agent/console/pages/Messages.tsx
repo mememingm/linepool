@@ -7,7 +7,8 @@ import { useDisplayPreferences } from '../../../preferences/useDisplayPreference
 import { navigate } from '../../../../app/router';
 import { pcError } from '../../pc-components';
 import { canReceive, numberState, numberStateLabels, smsEnabled, usePcMessages } from '../../pc/shared';
-import { Chip, CodePill, Empty, Page, PageHead, Pager, SkeletonRows, useAgo, useCopy } from '../primitives';
+import { Chip, CodePill, Empty, Page, PageHead, Pager, Pill, SkeletonRows, useAgo, useCopy } from '../primitives';
+import { deliveryOutcomeMeta } from '../diagnosis';
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
@@ -127,6 +128,7 @@ export default function Messages({ user, session, connection, numberId }: { user
           <span className="lp-console-unread" data-read={message.isRead || undefined} aria-label={p.t(message.isRead ? '已读' : '未读')} />
           <div style={{ minWidth: 0 }}><div className="lp-console-msg-head"><b>{message.phoneNumber}</b><span>{message.sender}</span><span title={message.receivedAt}>{ago(message.receivedAt)}</span></div><p>{message.body}</p></div>
           {message.verificationCode ? <CodePill code={message.verificationCode} /> : <span className="lp-console-faint" style={{ fontSize: 12 }}>{p.t('未提取验证码')}</span>}
+          {message.deliveryOutcome && <Pill tone={deliveryOutcomeMeta[message.deliveryOutcome].tone}>{p.t(deliveryOutcomeMeta[message.deliveryOutcome].label)}</Pill>}
           {message.isRead ? <span className="lp-console-faint" style={{ fontSize: 12 }}>{p.t('已读')}</span> : <button type="button" className="lp-console-btn" data-variant="ghost" data-size="sm" disabled={Boolean(busy)} onClick={() => void markRead([message.id])}>{p.t('标为已读')}</button>}
         </div>)}</div>
           : <Empty icon={MessageSquare} title={unreadOnly ? '本页没有未读短信' : '暂无短信'} description={waiting ? '正在等待这个号码的新短信…' : selected ? '这个号码还没有收到短信。' : '同步到本连接的短信会显示在这里。'} />}

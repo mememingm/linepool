@@ -1,4 +1,4 @@
-import type { AgentDiagnosisCode, AgentShopAlertKind, AgentTimelineEntry } from '../../api/contracts';
+import type { AgentDelivery, AgentDiagnosisCode, AgentShopAlertKind, AgentTimelineEntry } from '../../api/contracts';
 
 export type Tone = 'ok' | 'info' | 'warn' | 'bad' | 'mute';
 export type AlertMeta = { tone: Tone; title: string; description: string; href: string };
@@ -46,6 +46,13 @@ export const outcomeMeta: Record<NonNullable<AgentTimelineEntry['outcome']>, { t
   DELIVERED: { tone: 'ok', label: '已投递' }, NO_BUYER: { tone: 'mute', label: '无对应买家' },
   UNMATCHED: { tone: 'warn', label: '未识别平台' }, AMBIGUOUS: { tone: 'warn', label: '无法判定' },
   PENDING: { tone: 'mute', label: '处理中' }, NOT_PROCESSED: { tone: 'mute', label: '未处理' },
+};
+
+export type DeliveryOutcome = AgentDelivery['outcome'];
+export const deliveryOutcomeMeta: Record<DeliveryOutcome, { tone: Tone; label: string }> = {
+  DELIVERED: { tone: 'ok', label: '已投递' }, NO_BUYER: { tone: 'mute', label: '无对应买家' },
+  UNMATCHED: { tone: 'warn', label: '未识别平台' }, AMBIGUOUS: { tone: 'warn', label: '无法判定' },
+  RETRYING: { tone: 'info', label: '重试中' }, FAILED: { tone: 'bad', label: '投递失败' },
 };
 
 export const primaryDiagnosis = (diagnosis: AgentDiagnosisCode[]) =>

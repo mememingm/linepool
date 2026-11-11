@@ -6,15 +6,10 @@ import { queryClient, workspaceApi as api } from '../../../api/query-client';
 import { useDisplayPreferences } from '../../../preferences/useDisplayPreferences';
 import { pcError } from '../../pc-components';
 import type { Tone } from '../diagnosis';
+import { deliveryOutcomeMeta } from '../diagnosis';
 import { Chip, CodePill, Empty, Page, PageHead, Pager, Pill, SkeletonRows, formatDateTime, useAgo } from '../primitives';
 
-type Outcome = AgentDelivery['outcome'];
-type Filter = Outcome | 'UNRECOGNIZED' | '';
-const outcomeMeta: Record<Outcome, { label: string; tone: Tone }> = {
-  DELIVERED: { label: '已投递', tone: 'ok' }, NO_BUYER: { label: '无对应买家', tone: 'mute' },
-  UNMATCHED: { label: '未识别平台', tone: 'warn' }, AMBIGUOUS: { label: '无法判定', tone: 'warn' },
-  RETRYING: { label: '重试中', tone: 'info' }, FAILED: { label: '投递失败', tone: 'bad' },
-};
+type Filter = AgentDelivery['outcome'] | 'UNRECOGNIZED' | '';
 // UNRECOGNIZED is one filter for both unrecognized outcomes, so its count matches the overview alert.
 const filters: Array<{ value: Filter; label: string; tone?: Tone }> = [
   { value: '', label: '全部' }, { value: 'DELIVERED', label: '已投递', tone: 'ok' }, { value: 'NO_BUYER', label: '无对应买家', tone: 'mute' },
@@ -51,7 +46,7 @@ export default function Deliveries({ user, params, onOpenSale }: { user: User; p
               <td><span className="lp-console-cell-main lp-console-mono" style={{ fontWeight: 500 }}>{row.phoneNumber}</span><span className="lp-console-cell-sub">{row.platformName ?? row.sender}</span></td>
               <td className="lp-console-hide-m"><span className="lp-console-clamp">{row.body}</span></td>
               <td>{row.verificationCode ? <CodePill code={row.verificationCode} /> : <span className="lp-console-faint">—</span>}</td>
-              <td><Pill tone={outcomeMeta[row.outcome].tone}>{p.t(outcomeMeta[row.outcome].label)}</Pill>{row.attempt && <span className="lp-console-cell-sub">{row.attempt.status === 'FAILED' ? p.t('已尝试 {count} 次', { count: row.attempt.attempts }) : p.t('第 {count} 次 · 稍后重试', { count: row.attempt.attempts })}</span>}</td>
+              <td><Pill tone={deliveryOutcomeMeta[row.outcome].tone}>{p.t(deliveryOutcomeMeta[row.outcome].label)}</Pill>{row.attempt && <span className="lp-console-cell-sub">{row.attempt.status === 'FAILED' ? p.t('已尝试 {count} 次', { count: row.attempt.attempts }) : p.t('第 {count} 次 · 稍后重试', { count: row.attempt.attempts })}</span>}</td>
               <td className="lp-console-hide-m">{row.orderNumber ? <span className="lp-console-link lp-console-mono">{row.orderNumber}<ArrowRight size={12} aria-hidden="true" /></span> : <span className="lp-console-faint" style={{ fontSize: 12 }}>{p.t(reason(row))}</span>}</td>
             </tr>)}</tbody>
           </table></div>

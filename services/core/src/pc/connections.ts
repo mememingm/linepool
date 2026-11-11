@@ -84,15 +84,22 @@ export class PcConnections {
       WHERE provider=$4 AND connection_id=$1 AND owner_agent_id=$2 AND processing_status='CONNECTION_IMPORTED'
         AND ($3::uuid IS NULL OR number_id=$3)`, [connection.id, user.agentId, input.numberId ?? null, connection.provider]);
     const { rows } = await this.db.query<{ external_message_id: string; number_id: string; normalized_payload: {
-      phoneNumber: string; sender: string; content: string; code: string | null; occurredAt: string }; connection_read_at: Date | null }>(
-      `SELECT external_message_id,number_id,normalized_payload,connection_read_at FROM provider_message_receipts
-       WHERE provider=$6 AND connection_id=$1 AND owner_agent_id=$2 AND processing_status='CONNECTION_IMPORTED'
-         AND ($3::uuid IS NULL OR number_id=$3) ORDER BY (normalized_payload->>'occurredAt') DESC,external_message_id DESC LIMIT $4 OFFSET $5`,
+      phoneNumber: string; sender: string; content: string; code: string | null; occurredAt: string }; connection_read_at: Date | null;
+      delivery_outcome: PcMessage['deliveryOutcome']; attempt_status: PcMessage['deliveryOutcome'] }>(
+      `SELECT r.external_message_id,r.number_id,r.normalized_payload,r.connection_read_at,
+         (SELECT d.outcome FROM shop_message_deliveries d WHERE d.provider=r.provider
+            AND d.external_message_id=r.external_message_id AND d.connection_id=r.connection_id LIMIT 1) delivery_outcome,
+         (SELECT at.status FROM shop_delivery_attempts at WHERE at.provider=r.provider
+            AND at.external_message_id=r.external_message_id AND at.connection_id=r.connection_id LIMIT 1) attempt_status
+       FROM provider_message_receipts r
+       WHERE r.provider=$6 AND r.connection_id=$1 AND r.owner_agent_id=$2 AND r.processing_status='CONNECTION_IMPORTED'
+         AND ($3::uuid IS NULL OR r.number_id=$3) ORDER BY (r.normalized_payload->>'occurredAt') DESC,r.external_message_id DESC LIMIT $4 OFFSET $5`,
     [connection.id, user.agentId, input.numberId ?? null, input.pageSize, (input.page - 1) * input.pageSize, connection.provider]);
     const totalItems = count?.total ?? 0;
     return { data: rows.map((row): PcMessage => ({ id: row.external_message_id, numberId: row.number_id,
       phoneNumber: row.normalized_payload.phoneNumber, sender: row.normalized_payload.sender, body: row.normalized_payload.content,
-      verificationCode: row.normalized_payload.code, receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null })),
+      verificationCode: row.normalized_payload.code, receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null,
+      deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null })),
       pagination: { page: input.page, pageSize: input.pageSize, totalItems, totalPages: Math.ceil(totalItems / input.pageSize) } };
   }
   async read(user: User, ids: string[]) {

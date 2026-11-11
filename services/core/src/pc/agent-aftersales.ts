@@ -45,8 +45,10 @@ const alertOrder: readonly AgentShopAlertKind[] = [
 const serviceStatus = (row: Pick<SaleRow, 'released_at' | 'service_expires_at'>, now: Date): AgentSaleStatus =>
   row.released_at ? 'RELEASED' : row.service_expires_at.getTime() <= now.getTime() ? 'EXPIRED' : 'ACTIVE';
 const iso = (value: Date | null) => value?.toISOString() ?? null;
-const serviceRisks = (row: Pick<SaleRow, 'resource_expires_at' | 'source_missing' | 'resource_status' | 'service_expires_at'>): AgentSaleRisk[] => {
-  const risks: AgentSaleRisk[] = [];
+/** Filter-only RECEIVING_EXCEPTION is never derived from the sale row, so it stays out of this list. */
+type ResourceRisk = Exclude<AgentSaleRisk, 'RECEIVING_EXCEPTION'>;
+const serviceRisks = (row: Pick<SaleRow, 'resource_expires_at' | 'source_missing' | 'resource_status' | 'service_expires_at'>): ResourceRisk[] => {
+  const risks: ResourceRisk[] = [];
   if (row.resource_expires_at && row.resource_expires_at.getTime() < row.service_expires_at.getTime()) risks.push('RESOURCE_EXPIRES_BEFORE_SERVICE');
   if (row.source_missing || !['LOCAL', 'ONLINE'].includes(row.resource_status)) risks.push('RESOURCE_UNAVAILABLE');
   return risks;
@@ -110,7 +112,14 @@ export class AgentAftersales {
       OR replace(replace(n.phone_number,'+',''),' ','') ILIKE '%' || replace(replace($4,'+',''),' ','') || '%')
     AND ($5::text IS NULL OR
       ($5='RESOURCE_EXPIRES_BEFORE_SERVICE' AND n.resource_expires_at IS NOT NULL AND n.resource_expires_at<a.expires_at) OR
-      ($5='RESOURCE_UNAVAILABLE' AND (n.source_missing OR n.resource_status NOT IN ('LOCAL','ONLINE'))))`;
+      ($5='RESOURCE_UNAVAILABLE' AND (n.source_missing OR n.resource_status NOT IN ('LOCAL','ONLINE'))) OR
+      ($5='RECEIVING_EXCEPTION' AND EXISTS(
+        SELECT 1 FROM provider_message_receipts mr
+        LEFT JOIN shop_message_deliveries md ON md.provider=mr.provider AND md.external_message_id=mr.external_message_id AND md.connection_id=mr.connection_id
+        LEFT JOIN shop_delivery_attempts ma ON ma.provider=mr.provider AND ma.external_message_id=mr.external_message_id AND ma.connection_id=mr.connection_id
+        WHERE mr.number_id=a.number_id AND mr.received_at>=a.assigned_at
+          AND mr.received_at<=COALESCE(a.released_at,a.expires_at,now())
+          AND (md.outcome IN ('UNMATCHED','AMBIGUOUS') OR ma.status='FAILED'))))`;
 
   async overview(user: User): Promise<AgentShopOverview> {
     const agentId = this.requireAgent(user);
