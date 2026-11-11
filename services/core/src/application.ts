@@ -107,9 +107,9 @@ export class RuntimeModule {
       // Global per-account (or per-IP before login) budget; local sandboxes run several polling tabs at once.
       imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: environment.values.LOCAL_SANDBOX && environment.values.NODE_ENV !== 'production' ? 600 : 120 }])],
       controllers: [
-        AuthController, PasswordRecoveryController, HealthController, AgentInventoryController,
+        AuthController, PasswordRecoveryController, HealthController,
         PcAuthController, PcController, PcAdminController,
-        ...(linepool ? [WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController] : [SiteAccountController]),
+        ...(linepool ? [WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController, AgentInventoryController] : [SiteAccountController]),
         ...(once ? [OnceCatalogController, OnceLeaseController, OnceMessageController, OncePointsController, OnceAdminPointsController, OnceAdminController, OnceMockWebhookController] : []),
         ...(linepool ? [PingCodeWebhookController] : []),
       ],

@@ -83,6 +83,21 @@ export async function failSnapshotTasks(client: PoolClient, connection: Connecti
   }
 }
 
+/** Pause or a lost claim must not turn an admin-requested sync into a permanent failure. */
+export async function releaseSnapshotTasks(client: PoolClient, connection: ConnectionRow, reason: string) {
+  await client.query('SELECT id FROM upstream_accounts WHERE id=$1 FOR UPDATE', [connection.id]);
+  const { rows } = await client.query<SnapshotTask>(`UPDATE provider_sync_tasks SET status='PENDING',started_at=NULL,
+    pc_poll_claim_id=NULL,error_message=$3::text,result=jsonb_build_object('status','PENDING','reason',$3::text)
+    WHERE upstream_account_id=$1 AND pc_poll_claim_id=$2 AND status='RUNNING'
+    RETURNING id,scope_kind,external_project_id`, [connection.id, connection.poll_claim_id, reason]);
+  for (const task of rows) if (task.scope_kind === 'PROJECT') {
+    await client.query(`UPDATE provider_projects SET sync_status='IDLE',last_sync_error=$3::text,
+      last_sync_result=jsonb_build_object('taskId',$4::text,'status','PENDING','reason',$3::text)
+      WHERE provider=$1 AND external_project_id=$2 AND upstream_account_id=$5`,
+    [connection.provider, task.external_project_id, reason, task.id, connection.id]);
+  }
+}
+
 /** A superseded or expired poll cannot later complete its queued admin tasks. */
 export async function recoverSnapshotTasks(db: Database, scope: string[], provider: string, workerScope: WorkerScope) {
   await db.transaction(async client => {

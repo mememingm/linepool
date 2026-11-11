@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { CreateOrderInput, OrderDetail, User } from '@linepool/contracts';
 import { Database } from '../../src/database.js';
-import { Environment } from '../../src/environment.js';
+import { Environment, validateDeployment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
 import { LinePoolReceiving } from '../../src/linepool-receiving.js';
 import { MockFulfillment } from '../../src/mock-fulfillment.js';
@@ -12,6 +12,12 @@ import { AgentAftersales } from '../../src/pc/agent-aftersales.js';
 import { PcConnections } from '../../src/pc/connections.js';
 import { localProjectId } from '../../src/pc/local-inventory.js';
 import { ShopDelivery } from '../../src/pc/shop-delivery.js';
+import { PcWorker } from '../../src/pc/worker.js';
+import { advanceMessageCheckpoint, parseMessageCheckpoint } from '../../src/pc/message-checkpoint.js';
+import { releaseSnapshotTasks } from '../../src/pc/snapshot-tasks.js';
+import { RuntimeModule } from '../../src/application.js';
+import { AgentInventoryController } from '../../src/agent-inventory-controller.js';
+import { AdminGuard } from '../../src/administration.js';
 import { ShopProducts } from '../../src/pc/shop-products.js';
 import { claimPollCandidate, claimRefreshCandidate, type WorkerScope } from '../../src/pc/worker-scope.js';
 import { PcShopOrdering } from '../../src/pc/shop-ordering.js';
@@ -95,7 +101,23 @@ async function withItestEnvironment<T>(run: (environment: Environment) => Promis
   finally { process.env = previous; }
 }
 
+async function withEnvironment<T>(site: 'linepool' | 'once', run: (environment: Environment) => Promise<T> | T): Promise<T> {
+  const previous = process.env;
+  const databaseUrl = previous.DATABASE_URL?.trim() || 'postgresql://itest@127.0.0.1:5433/itest';
+  const product = site === 'once' ? 'NUMBER_LEASE' : 'SMS_CODE';
+  process.env = {
+    NODE_ENV: 'development', SITE_ID: site, PRODUCT: product, ENABLED_MODULES: product, DATABASE_URL: databaseUrl,
+    PC_MODE: 'real', LOCAL_SANDBOX: 'false', PROCESS_ROLE: 'api',
+    PC_BASE_URL: 'http://127.0.0.1:1', PC_CLIENT_SECRET: 'itest-client-secret',
+    PC_APPLICATION_ID: 'itest-linepool', PC_ISSUER: 'itest-local',
+    PC_AUTH_CALLBACK_URL: 'http://127.0.0.1:5178/api/pc/auth/callback', PC_NUMBER_REGION: 'us',
+  };
+  try { return await run(new Environment()); }
+  finally { process.env = previous; }
+}
+
 async function buyer(db: Database) {
+
   const userId = randomUUID();
   await db.transaction(async client => {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name)
@@ -755,5 +777,189 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
       assert.equal(counts.PC_POLLING_PAUSE, 1);
       assert.equal(counts.PC_POLLING_RESUME, 1);
     });
+  });
+
+  await test('F1 production LinePool rejects unsafe deployment switches', async () => {
+    const base = {
+      NODE_ENV: 'production' as const, SITE_ID: 'linepool' as const, PROCESS_ROLE: 'worker' as const,
+      PC_MODE: 'real' as const, LOCAL_SANDBOX: false, PC_WORKER_SCOPE: 'agents' as const,
+      PC_WORKER_CONNECTION_IDS: [] as string[], SHOP_DELIVERY_SWEEP_SINCE: '2026-11-10T04:07:23.515Z',
+    };
+    const raw = { PC_WORKER_SCOPE: 'agents' };
+    assert.deepEqual(validateDeployment(base, raw), []);
+    assert.ok(validateDeployment({ ...base, PC_MODE: 'mock' }, raw).some(error => error.includes('PC_MODE')));
+    assert.ok(validateDeployment({ ...base, LOCAL_SANDBOX: true }, raw).some(error => error.includes('LOCAL_SANDBOX')));
+    assert.ok(validateDeployment(base, {}).some(error => error.includes('PC_WORKER_SCOPE')));
+    assert.ok(validateDeployment({ ...base, PC_WORKER_SCOPE: 'list' }, raw)
+      .some(error => error.includes('PC_WORKER_CONNECTION_IDS')));
+    assert.ok(validateDeployment({ ...base, SHOP_DELIVERY_SWEEP_SINCE: undefined }, raw)
+      .some(error => error.includes('SHOP_DELIVERY_SWEEP_SINCE')));
+    assert.deepEqual(validateDeployment({ ...base, NODE_ENV: 'development' }, {}), []);
+    assert.deepEqual(validateDeployment({ ...base, SITE_ID: 'once' }, {}), []);
+  });
+
+  await test('F2/F3/F4 message checkpoints recover from repeated cursor, missing time and corrupt data', async () => {
+    const number = await stock(db, fixtures, '214');
+    const claimId = randomUUID();
+    const setCheckpoint = async (checkpoint: unknown) => {
+      await db.query(`UPDATE upstream_accounts SET poll_claim_id=$2,poll_claim_deadline=now()+interval '1 hour',
+        message_checkpoint=$3::jsonb,problem=NULL,auth_status='ACTIVE' WHERE id=$1`,
+      [fixtures.connectionId, claimId, JSON.stringify(checkpoint)]);
+      const { rows: [row] } = await db.query<{ id: string; message_checkpoint: unknown }>(
+        'SELECT * FROM upstream_accounts WHERE id=$1', [fixtures.connectionId]);
+      return row!;
+    };
+    const message = (id: string, createdAt: string | null) => ({
+      externalMessageId: id, externalNumberId: number.externalNumberId, phoneNumber: number.phoneNumber,
+      sender: 'ITEST', body: 'checkpoint fixture', receivedAt: new Date().toISOString(), upstreamCreatedAt: createdAt,
+    });
+    const inbox = { ingestTrusted: async () => ({ status: 'IMPORTED' }) };
+    const run = async (http: { messages: () => Promise<unknown> }, checkpoint: unknown) => {
+      const connection = await setCheckpoint(checkpoint);
+      const worker = new PcWorker(db, shop, {} as never, inbox as never, http as never, {} as never);
+      const result = await (worker as unknown as { pollRealMessages: (row: typeof connection) => Promise<string | null> })
+        .pollRealMessages(connection);
+      const { rows: [after] } = await db.query<{ message_checkpoint: { scan: unknown; completedThrough: string | null }; problem: string | null }>(
+        'SELECT message_checkpoint,problem FROM upstream_accounts WHERE id=$1', [fixtures.connectionId]);
+      return { result, after: after! };
+    };
+
+    const repeated = await run({ messages: async () => ({
+      messages: [message(`itest-cursor:${randomUUID()}`, new Date().toISOString())],
+      page: { hasMore: true, nextCursor: 'same-cursor' },
+    }) }, { version: 1, completedThrough: '2026-01-01T00:00:00.000Z',
+      scan: { createdAfter: null, cursor: 'same-cursor', headCreatedAt: null } });
+    assert.equal(repeated.result, 'MESSAGE_CURSOR_RESET');
+    assert.equal(repeated.after.problem, 'MESSAGE_CURSOR_RESET');
+    assert.equal(repeated.after.message_checkpoint.scan, null);
+    assert.equal(repeated.after.message_checkpoint.completedThrough, '2026-01-01T00:00:00.000Z');
+
+    const missing = await run({ messages: async () => ({
+      messages: [message(`itest-missing:${randomUUID()}`, null), message(`itest-valid:${randomUUID()}`, new Date().toISOString())],
+      page: { hasMore: false, nextCursor: null },
+    }) }, { version: 1, completedThrough: null, scan: null });
+    assert.equal(missing.result, 'MESSAGE_CREATED_AT_MISSING');
+    assert.equal(missing.after.problem, 'MESSAGE_CREATED_AT_MISSING');
+    assert.equal(missing.after.message_checkpoint.scan, null);
+    assert.ok(missing.after.message_checkpoint.completedThrough);
+
+    const corrupt = await run({ messages: async () => { throw new Error('should not request messages for a corrupt checkpoint'); } },
+      { version: 1, completedThrough: 'not-a-time', scan: { createdAfter: null, cursor: 'x', headCreatedAt: null } });
+    assert.equal(corrupt.result, 'MESSAGE_CHECKPOINT_INVALID');
+    assert.equal(corrupt.after.problem, 'MESSAGE_CHECKPOINT_INVALID');
+    assert.equal(corrupt.after.message_checkpoint.scan, null);
+    assert.equal(corrupt.after.message_checkpoint.completedThrough, null);
+
+    // Pure helper boundaries, so a future refactor cannot silently change the persisted shape.
+    const parsed = parseMessageCheckpoint({ version: 1, completedThrough: null, scan: null });
+    assert.equal(parsed.corrupt, false);
+    const advanced = advanceMessageCheckpoint(parsed.checkpoint, [], { hasMore: false, nextCursor: null }, new Set(), null);
+    assert.equal(advanced.repeatedCursor, false);
+    await resetPollState(db);
+  });
+
+  await test('F5 admin checkpoint reset preserves completedThrough and writes audit', async () => {
+    await db.query(`UPDATE upstream_accounts SET message_checkpoint=$2::jsonb,problem='MESSAGE_CURSOR_RESET' WHERE id=$1`,
+      [fixtures.connectionId, JSON.stringify({ version: 1, completedThrough: '2026-01-02T00:00:00.000Z',
+        scan: { createdAfter: null, cursor: 'stuck', headCreatedAt: null } })]);
+    const connections = new PcConnections(db, shop);
+    const result = await connections.resetMessageCheckpoint(fixtures.adminId, fixtures.connectionId, 'itest reset');
+    assert.deepEqual(result, { reset: true });
+    const { rows: [row] } = await db.query<{ message_checkpoint: { scan: unknown; completedThrough: string | null }; problem: string | null }>(
+      'SELECT message_checkpoint,problem FROM upstream_accounts WHERE id=$1', [fixtures.connectionId]);
+    assert.equal(row?.message_checkpoint.scan, null);
+    assert.equal(row?.message_checkpoint.completedThrough, '2026-01-02T00:00:00.000Z');
+    assert.equal(row?.problem, null);
+    const { rows: [audit] } = await db.query<{ count: number }>(`SELECT count(*)::int count FROM admin_audit
+      WHERE action='PC_MESSAGE_CHECKPOINT_RESET' AND target_id=$1`, [fixtures.connectionId]);
+    assert.equal(audit?.count, 1);
+    await connections.resetMessageCheckpoint(fixtures.adminId, fixtures.connectionId, 'itest reset again');
+    const guard = new AdminGuard();
+    assert.throws(() => guard.canActivate({ switchToHttp: () => ({ getRequest: () => ({ user: { role: 'USER' } }) }) } as never),
+      error => error instanceof ApiFailure && error.getStatus() === 403);
+  });
+
+  await test('F6 pause revokes an in-flight poll claim without failing its sync task', async () => {
+    await resetPollState(db);
+    const claimId = randomUUID();
+    await db.query(`UPDATE upstream_accounts SET poll_claim_id=$2,poll_claim_deadline=now()+interval '1 hour',
+      poll_version=poll_version+1,access_expires_at=now()+interval '10 seconds',refresh_token='itest-refresh',
+      refresh_expires_at=now()+interval '1 day',auth_status='ACTIVE' WHERE id=$1`, [fixtures.connectionId, claimId]);
+    await db.query(`INSERT INTO provider_sync_tasks(provider,external_project_id,mode,status,started_at,pc_poll_claim_id,upstream_account_id)
+      VALUES('pingcode',$1,'MANUAL','RUNNING',now(),$2,$3)`, [fixtures.projectId, claimId, fixtures.connectionId]);
+    const { rows: [inflight] } = await db.query('SELECT * FROM upstream_accounts WHERE id=$1', [fixtures.connectionId]);
+    const connections = new PcConnections(db, shop);
+    await connections.pause(fixtures.adminId, fixtures.connectionId, 'itest in-flight pause');
+    const { rows: [paused] } = await db.query<{ poll_claim_id: string | null; poll_version: string }>(
+      'SELECT poll_claim_id,poll_version FROM upstream_accounts WHERE id=$1', [fixtures.connectionId]);
+    assert.equal(paused?.poll_claim_id, null);
+    const { rows: [running] } = await db.query<{ status: string; pc_poll_claim_id: string | null }>(
+      "SELECT status,pc_poll_claim_id FROM provider_sync_tasks WHERE external_project_id=$1 AND status='RUNNING'", [fixtures.projectId]);
+    assert.equal(running?.status, 'RUNNING');
+    await db.transaction(client => releaseSnapshotTasks(client, inflight as never, 'PC_POLL_SUPERSEDED'));
+    const { rows: [released] } = await db.query<{ status: string }>(
+      "SELECT status FROM provider_sync_tasks WHERE external_project_id=$1", [fixtures.projectId]);
+    assert.equal(released?.status, 'PENDING');
+    const refreshed = await claimRefreshCandidate(db, { ...claimBase, claimId: randomUUID(), earlySeconds: 7200,
+      scope: { mode: 'list', ids: [fixtures.connectionId], exclude: [] } });
+    assert.equal(refreshed?.id, fixtures.connectionId);
+    await db.query("UPDATE provider_sync_tasks SET status='SUCCEEDED' WHERE external_project_id=$1", [fixtures.projectId]);
+    await db.query(`UPDATE upstream_accounts SET refresh_claim_id=NULL,refresh_claim_deadline=NULL,auth_status='ACTIVE' WHERE id=$1`,
+      [fixtures.connectionId]);
+    await connections.resume(fixtures.adminId, fixtures.connectionId);
+  });
+
+  await test('F7 old messages never reach a current buyer and repeats stay idempotent', async () => {
+    const userId = await buyer(db);
+    const number = await stock(db, fixtures, '213');
+    // An earlier aftersales case suspends the seeded shop; open a new active official shop for this scenario.
+    const officialShopId = randomUUID();
+    await db.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by)
+      VALUES($1,'linepool','OFFICIAL',$2,$3,$4)`, [officialShopId, fixtures.agentId, fixtures.connectionId, fixtures.adminId]);
+    await db.query(`INSERT INTO shop_products(shop_id,region_id,platform_id,duration_days,name,unit_points)
+      VALUES($1,'us','Telegram',7,'Integration shop week',$2)`, [officialShopId, unitPoints]);
+    const purchased = await ordering(db, shop).create(userId, request('213'));
+    assert.equal(purchased.status, 'COMPLETED');
+    await db.query(`INSERT INTO lp_platform_code_rules(platform_id,enabled,rule,updated_by)
+      VALUES('Telegram',true,$1::jsonb,$2) ON CONFLICT(platform_id) DO UPDATE SET enabled=true,rule=EXCLUDED.rule`,
+    [JSON.stringify({ senderAllowlist: ['ITEST'], bodyPrefix: 'Your integration code is ', bodySuffix: '.', codeLength: 6 }), fixtures.adminId]);
+    const oldId = `itest-old:${randomUUID()}`;
+    const currentId = `itest-current:${randomUUID()}`;
+    for (const id of [oldId, currentId]) {
+      await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+        external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload)
+        VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb)`,
+      [id, fixtures.connectionId, number.externalNumberId, fixtures.agentId, number.numberId, JSON.stringify({
+        connectionId: fixtures.connectionId, upstreamAccountId: fixtures.connectionId,
+        ownerAgentId: fixtures.agentId, phoneNumber: number.phoneNumber,
+      })]);
+    }
+    const delivery = new ShopDelivery(shop);
+    const old = await db.transaction(client => delivery.deliver(client, {
+      provider: 'pingcode', externalMessageId: oldId, connectionId: fixtures.connectionId, numberId: number.numberId,
+      occurredAt: new Date(Date.now() - 3600000), sender: 'ITEST', body: 'Your integration code is 111111.',
+    }));
+    assert.equal(old?.outcome, 'NO_BUYER');
+    const { rows: [before] } = await db.query<{ count: number }>('SELECT count(*)::int count FROM sms_messages WHERE user_id=$1', [userId]);
+    assert.equal(before?.count, 0);
+    const { rows: [clock] } = await db.query<{ occurred_at: Date }>('SELECT clock_timestamp() AS occurred_at');
+    assert.ok(clock);
+    const input = { provider: 'pingcode', externalMessageId: currentId, connectionId: fixtures.connectionId,
+      numberId: number.numberId, occurredAt: clock.occurred_at, sender: 'ITEST', body: 'Your integration code is 222222.' };
+    const first = await db.transaction(client => delivery.deliver(client, input));
+    const second = await db.transaction(client => delivery.deliver(client, input));
+    assert.equal(first?.outcome, 'DELIVERED');
+    assert.deepEqual(second, { ...first, basis: null });
+    const { rows: [after] } = await db.query<{ count: number }>('SELECT count(*)::int count FROM sms_messages WHERE user_id=$1', [userId]);
+    assert.equal(after?.count, 1);
+  });
+
+  await test('F8 /agent-inventory is only registered on LinePool', async () => {
+    const linepoolControllers = await withEnvironment('linepool', environment =>
+      Promise.resolve(RuntimeModule.forRoot(environment, db).controllers ?? []));
+    assert.ok(linepoolControllers.includes(AgentInventoryController));
+    const onceControllers = await withEnvironment('once', environment =>
+      Promise.resolve(RuntimeModule.forRoot(environment, db).controllers ?? []));
+    assert.equal(onceControllers.includes(AgentInventoryController), false);
   });
 }

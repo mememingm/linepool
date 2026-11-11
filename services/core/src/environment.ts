@@ -7,6 +7,33 @@ export type SiteId = 'linepool' | 'once';
 export type SiteProduct = 'SMS_CODE' | 'NUMBER_LEASE';
 const productSchema = z.enum(['SMS_CODE', 'NUMBER_LEASE']);
 
+export type DeploymentValidationValues = {
+  NODE_ENV: 'development' | 'production' | 'test';
+  SITE_ID: SiteId;
+  PROCESS_ROLE: 'api' | 'worker';
+  PC_MODE: 'mock' | 'real';
+  LOCAL_SANDBOX: boolean;
+  PC_WORKER_SCOPE: 'list' | 'agents';
+  PC_WORKER_CONNECTION_IDS: string[];
+  SHOP_DELIVERY_SWEEP_SINCE?: string;
+};
+
+/** Production LinePool must declare every switch that would otherwise fail open into a silent no-op. */
+export function validateDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv = process.env): string[] {
+  if (values.NODE_ENV !== 'production' || values.SITE_ID !== 'linepool') return [];
+  const errors: string[] = [];
+  if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
+  if (values.LOCAL_SANDBOX) errors.push('LOCAL_SANDBOX must be "false"');
+  if (values.PROCESS_ROLE === 'worker') {
+    if (!String(rawEnv.PC_WORKER_SCOPE ?? '').trim()) errors.push('PC_WORKER_SCOPE must be set explicitly');
+    if (values.PC_WORKER_SCOPE === 'list' && values.PC_WORKER_CONNECTION_IDS.length === 0) {
+      errors.push('PC_WORKER_CONNECTION_IDS must not be empty when PC_WORKER_SCOPE=list');
+    }
+    if (!values.SHOP_DELIVERY_SWEEP_SINCE) errors.push('SHOP_DELIVERY_SWEEP_SINCE must be set');
+  }
+  return errors;
+}
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   SITE_ID: z.enum(['linepool', 'once']).default('linepool'),
@@ -117,6 +144,10 @@ export class Environment {
   get siteName() { return this.siteId === 'once' ? 'ONCE' : 'LINEPOOL'; }
   get passwordResetUrl() { return this.values.PASSWORD_RESET_URL; }
   constructor() {
+    const deploymentErrors = validateDeployment(this.values, process.env);
+    if (deploymentErrors.length) {
+      throw new Error(`Unsafe production deployment configuration:\n- ${deploymentErrors.join('\n- ')}`);
+    }
     if (this.values.PC_MODE === 'real') {
       const missing = ['PC_BASE_URL', 'PC_CLIENT_SECRET', 'PC_APPLICATION_ID', 'PC_ISSUER', 'PC_AUTH_CALLBACK_URL', 'PC_NUMBER_REGION']
         .filter(key => !this.values[key as keyof typeof this.values]);

@@ -221,6 +221,30 @@ export class PcConnections {
     if (!result.rowCount) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
     return { requested: true };
   }
+  /** Clears only the resumable scan cursor; completedThrough stays so old messages are not re-evaluated. */
+  async resetMessageCheckpoint(actorId: string, id: string, reason: string) {
+    this.requireModule();
+    return this.db.transaction(async client => {
+      const { rows: [row] } = await client.query<ConnectionRow>(`SELECT * FROM upstream_accounts
+        WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only FOR UPDATE`,
+      [id, this.environment.siteId, this.environment.pcProvider]);
+      if (!row) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
+      const { rows: [after] } = await client.query<ConnectionRow>(`UPDATE upstream_accounts SET
+        message_checkpoint=jsonb_build_object('version',1,
+          'completedThrough',CASE WHEN jsonb_typeof(message_checkpoint->'completedThrough')='string'
+            THEN message_checkpoint->'completedThrough' ELSE 'null'::jsonb END,
+          'scan',NULL),
+        problem=CASE WHEN problem IN ('MESSAGE_CURSOR_RESET','MESSAGE_CREATED_AT_MISSING','MESSAGE_CHECKPOINT_INVALID')
+          THEN NULL ELSE problem END,
+        next_poll_at=now() WHERE id=$1 RETURNING *`, [id]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'PC_MESSAGE_CHECKPOINT_RESET',$2,$3,$4::jsonb,$5::jsonb)`,
+      [actorId, id, reason, JSON.stringify({ messageCheckpoint: row?.message_checkpoint ?? null, problem: row?.problem ?? null }),
+        JSON.stringify({ messageCheckpoint: after?.message_checkpoint ?? null, problem: after?.problem ?? null })]);
+      return { reset: true };
+    });
+  }
+
   /** Pausing stops message polling only; refresh keeps running so the agent never has to re-authorize. */
   async pause(actorId: string, id: string, reason: string) {
     return this.db.transaction(async client => {
@@ -230,7 +254,8 @@ export class PcConnections {
       if (!row) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
       if (row.owner_kind !== 'AGENT') throw new ApiFailure(400, 'PC_PAUSE_NOT_AGENT', 'Only agent connections can be paused');
       if (row.polling_paused_at) throw new ApiFailure(409, 'PC_POLLING_ALREADY_PAUSED', 'Polling is already paused');
-      await client.query(`UPDATE upstream_accounts SET polling_paused_at=now(),polling_paused_by=$2,polling_pause_reason=$3 WHERE id=$1`,
+      await client.query(`UPDATE upstream_accounts SET polling_paused_at=now(),polling_paused_by=$2,polling_pause_reason=$3,
+        poll_claim_id=NULL,poll_claim_deadline=NULL,poll_version=poll_version+1 WHERE id=$1`,
         [id, actorId, reason]);
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
         VALUES($1,'PC_POLLING_PAUSE',$2,$3,'{}'::jsonb,$4::jsonb)`,

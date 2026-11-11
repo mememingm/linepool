@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { pcAuthStartInputSchema, pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema,
-  pcReadInputSchema, pcWaitInputSchema, agentSalesQuerySchema, agentDeliveriesQuerySchema, uuidSchema,
+  pcReadInputSchema, pcWaitInputSchema, pcMessageCheckpointResetInputSchema, agentSalesQuerySchema, agentDeliveriesQuerySchema, uuidSchema,
   type PcAuthStartInput, type PcPlanInput, type AgentDeliveriesQuery } from '@linepool/contracts';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
@@ -122,6 +122,11 @@ export class PcAdminController {
   async pause(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
     @Body(new SchemaPipe(pauseInput)) input: z.infer<typeof pauseInput>) {
     return { data: await this.connections.pause(request.user.id, id, input.reason) };
+  }
+  @Post(':id/reset-message-checkpoint')
+  async resetMessageCheckpoint(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(pcMessageCheckpointResetInputSchema)) input: z.infer<typeof pcMessageCheckpointResetInputSchema>) {
+    return { data: await this.connections.resetMessageCheckpoint(request.user.id, id, input.reason) };
   }
   @Post(':id/resume')
   async resume(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string) {

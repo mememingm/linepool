@@ -6,13 +6,13 @@ import { Environment } from '../environment.js';
 import { WebhookInbox } from '../providers/webhook-inbox.js';
 import { MockPcFailure, MockPcProvider, MockPcSnapshotFailure } from './mock-provider.js';
 import { PcHttpFailure, PcHttpProvider, PcHttpSnapshotFailure } from './http-provider.js';
-import { z } from 'zod';
 import type { ProviderInbound } from '../providers/pingcode-adapter.js';
 import type { ConnectionRow, PcResource, MockSnapshotProgress, PcMessageCheckpoint } from './model.js';
 import { ApiFailure } from '../http.js';
-import { claimSnapshotTasks, completeSnapshotTasks, failSnapshotTasks, recoverSnapshotTasks, type ExistingSnapshotResource } from './snapshot-tasks.js';
+import { claimSnapshotTasks, completeSnapshotTasks, failSnapshotTasks, recoverSnapshotTasks, releaseSnapshotTasks, type ExistingSnapshotResource } from './snapshot-tasks.js';
 import { claimPollCandidate, claimRefreshCandidate, workerScopeClause, workerScopeValues, type WorkerScope } from './worker-scope.js';
 import { linePoolWaitServiceScope } from './connections.js';
+import { advanceMessageCheckpoint, parseMessageCheckpoint } from './message-checkpoint.js';
 import { LocalPlatformInventory } from './local-inventory.js';
 
 /** Database claims fence independent workers; only this explicit worker lifecycle calls the ongoing provider. */
@@ -26,11 +26,12 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private stopping = false;
   onApplicationBootstrap() {
     if (!this.environment.isWorker || !this.environment.isModuleEnabled(this.environment.product)) return;
+    const sweepSince = this.environment.values.SHOP_DELIVERY_SWEEP_SINCE;
+    console.log(`site=${this.environment.siteId} role=${this.environment.processRole} mode=${this.environment.values.PC_MODE} `
+      + `scope=${this.workerScope.mode} exclude=${this.workerScope.exclude.length} sweep=${sweepSince ? `on(${sweepSince})` : 'off'}`);
     if (this.workerScope.mode === 'list' && !this.workerScope.ids.length) {
       console.warn('PC_WORKER_SCOPE=list with an empty PC_WORKER_CONNECTION_IDS; no connection will be polled');
     }
-    console.log(`PC worker scope: ${this.workerScope.mode}` + (this.workerScope.mode === 'agents'
-      ? `; excluding ${this.workerScope.exclude.length} connection(s)` : `; allow-list ${this.workerScope.ids.length} connection(s)`));
     this.timer = setInterval(() => this.schedule(), 1000);
     this.schedule();
   }
@@ -109,6 +110,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   }
   private async poll(connection: ConnectionRow) {
     let snapshotProgress: MockSnapshotProgress | null = null;
+    let checkpointProblem: string | null = null;
     try {
       const tasks = await this.db.transaction(async client => {
         if (!await this.liveClaim(client, connection)) return null;
@@ -151,7 +153,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       });
       if (!synced) return;
       // Self-service code receiving through PC messages is not enabled yet; only agent connections import messages.
-      if (connection.provider === 'pingcode') { if (!localSelfService) await this.pollRealMessages(connection); }
+      if (connection.provider === 'pingcode') { if (!localSelfService) checkpointProblem = await this.pollRealMessages(connection); }
       else {
       let cursor = connection.message_cursor;
       // A bounded batch preserves its durable cursor and continues next cadence without dropping later pages.
@@ -180,19 +182,26 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
             ? `EXISTS(SELECT 1 FROM number_allocations a JOIN phone_numbers n ON n.id=a.number_id
               WHERE a.id=d.allocation_id AND n.id=d.number_id AND ${linePoolWaitServiceScope(this.environment.pcProvider)})` : 'false'})))
           THEN $5::integer ELSE $6::integer END)*interval '1 second' END),
-        problem=CASE WHEN EXISTS(SELECT 1 FROM pc_connection_issues WHERE connection_id=$1 AND resolved_at IS NULL) THEN 'SOURCE_RESOURCE_ISSUE'
+        problem=CASE WHEN $9::text IS NOT NULL THEN $9 WHEN EXISTS(SELECT 1 FROM pc_connection_issues WHERE connection_id=$1 AND resolved_at IS NULL) THEN 'SOURCE_RESOURCE_ISSUE'
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='QUARANTINED') THEN 'INBOX_QUARANTINED'
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='FAILED') THEN 'INBOX_RETRY_PENDING' ELSE NULL END
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
       [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version,
-        this.environment.values.PC_POLL_WAIT_SECONDS, this.environment.values.PC_POLL_IDLE_SECONDS, this.environment.selfServiceExternalAccountId]);
+        this.environment.values.PC_POLL_WAIT_SECONDS, this.environment.values.PC_POLL_IDLE_SECONDS, this.environment.selfServiceExternalAccountId, checkpointProblem]);
     } catch (failure) {
       const rejected = (failure instanceof MockPcFailure || failure instanceof PcHttpFailure) && failure.outcome === 'REJECTED';
       const refreshAccess = connection.provider === 'pingcode' && failure instanceof PcHttpFailure && failure.status === 401;
       const reason = failure instanceof MockPcSnapshotFailure || failure instanceof PcHttpSnapshotFailure ? failure.reason
         : failure instanceof PcHttpFailure ? failure.reason : rejected ? 'PC_ACCESS_REJECTED' : 'PC_SNAPSHOT_FAILED';
-      await this.db.transaction(client => failSnapshotTasks(client, connection, reason,
-        failure instanceof MockPcSnapshotFailure || failure instanceof PcHttpSnapshotFailure ? failure.snapshot : snapshotProgress));
+      const { rows: [current] } = await this.db.query<{ superseded: boolean }>(`SELECT (polling_paused_at IS NOT NULL
+        OR poll_claim_id IS DISTINCT FROM $2 OR poll_version IS DISTINCT FROM $3) AS superseded
+        FROM upstream_accounts WHERE id=$1`, [connection.id, connection.poll_claim_id, connection.poll_version]);
+      if (current?.superseded) {
+        await this.db.transaction(client => releaseSnapshotTasks(client, connection, 'PC_POLL_SUPERSEDED'));
+      } else {
+        await this.db.transaction(client => failSnapshotTasks(client, connection, reason,
+          failure instanceof MockPcSnapshotFailure || failure instanceof PcHttpSnapshotFailure ? failure.snapshot : snapshotProgress));
+      }
       await this.db.query(`UPDATE upstream_accounts SET poll_claim_id=NULL,poll_claim_deadline=NULL,
         next_poll_at=CASE WHEN $7 THEN now() ELSE COALESCE(next_poll_at,now()+$5*interval '1 second') END,
         auth_status=CASE WHEN $6 AND NOT $7 THEN 'REAUTH_REQUIRED' ELSE auth_status END,
@@ -234,14 +243,17 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       if (code !== 'PROVIDER_EVENT_CONFLICT' && code !== 'PROVIDER_MESSAGE_CONFLICT') throw failure;
     }
   }
-  private async pollRealMessages(connection: ConnectionRow) {
-    const timestamp = z.iso.datetime({ offset: true });
-    const checkpointSchema = z.object({ version: z.literal(1), completedThrough: timestamp.nullable(),
-      scan: z.object({ createdAfter: timestamp.nullable(), cursor: z.string().min(1), headCreatedAt: timestamp.nullable() }).nullable() });
-    let checkpoint: PcMessageCheckpoint = connection.message_checkpoint == null
-      ? { version: 1, completedThrough: null, scan: null } : checkpointSchema.parse(connection.message_checkpoint);
+  /** Returns a checkpoint problem that the caller must persist after the poll finishes, or null. */
+  private async pollRealMessages(connection: ConnectionRow): Promise<string | null> {
+    const parsed = parseMessageCheckpoint(connection.message_checkpoint);
+    if (parsed.corrupt) {
+      await this.persistCheckpoint(connection, parsed.checkpoint, 'MESSAGE_CHECKPOINT_INVALID');
+      return 'MESSAGE_CHECKPOINT_INVALID';
+    }
+    let checkpoint = parsed.checkpoint;
     const cursors = new Set<string>();
     if (checkpoint.scan) cursors.add(checkpoint.scan.cursor);
+    let missingCreatedAt = 0;
     for (let page = 0; page < 10 && !this.stopping; page++) {
       await this.extendClaim(connection);
       // Freeze the lower bound for the entire descending scan. The next scan starts at its head,
@@ -250,26 +262,37 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         ? new Date(Date.parse(checkpoint.completedThrough) - 1).toISOString() : null);
       const result = await this.http.messages(connection.access_token!, {
         ...(checkpoint.scan ? { cursor: checkpoint.scan.cursor } : {}), ...(createdAfter ? { createdAfter } : {}) });
-      let headCreatedAt = checkpoint.scan?.headCreatedAt ?? null;
-      for (const message of result.messages) {
-        if (!message.upstreamCreatedAt) throw new Error('PC_MESSAGE_CREATED_AT_MISSING');
-        if (!headCreatedAt || Date.parse(message.upstreamCreatedAt) > Date.parse(headCreatedAt)) headCreatedAt = message.upstreamCreatedAt;
-        await this.routeMessage(connection, message);
+      // A message without upstreamCreatedAt is still routed; the helper only keeps it out of the next time boundary.
+      for (const message of result.messages) await this.routeMessage(connection, message);
+      const advanced = advanceMessageCheckpoint(checkpoint, result.messages, result.page, cursors, createdAfter);
+      missingCreatedAt += advanced.missingCreatedAt;
+      if (advanced.repeatedCursor) {
+        await this.persistCheckpoint(connection, { ...checkpoint, scan: null }, 'MESSAGE_CURSOR_RESET');
+        return 'MESSAGE_CURSOR_RESET';
       }
-      const nextCursor = result.page.hasMore ? result.page.nextCursor! : null;
-      if (nextCursor && cursors.has(nextCursor)) throw new Error('PC_CURSOR_REPEATED');
-      const next: PcMessageCheckpoint = { version: 1,
-        completedThrough: nextCursor ? checkpoint.completedThrough : headCreatedAt ?? checkpoint.completedThrough,
-        scan: nextCursor ? { createdAfter, cursor: nextCursor, headCreatedAt } : null };
-      // Every item has a committed durable route before this page cursor can advance.
-      const saved = await this.db.query(`UPDATE upstream_accounts SET message_checkpoint=$5::jsonb,poll_claim_deadline=now()+interval '60 seconds'
-        WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE' AND poll_claim_deadline>now()`,
-      [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version, JSON.stringify(next)]);
-      if (!saved.rowCount) throw new Error('PC_POLL_CLAIM_LOST');
-      checkpoint = next;
-      if (!nextCursor) break;
-      cursors.add(nextCursor);
+      await this.persistCheckpoint(connection, advanced.checkpoint, null);
+      checkpoint = advanced.checkpoint;
+      if (!checkpoint.scan) break;
+      cursors.add(checkpoint.scan.cursor);
     }
+    if (missingCreatedAt) {
+      await this.db.query(`UPDATE upstream_accounts SET problem='MESSAGE_CREATED_AT_MISSING'
+        WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4`,
+      [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version]);
+      console.warn('PC messages without upstreamCreatedAt were routed outside the checkpoint boundary',
+        { connectionId: connection.id, missing: missingCreatedAt });
+      return 'MESSAGE_CREATED_AT_MISSING';
+    }
+    return null;
+  }
+  private async persistCheckpoint(connection: ConnectionRow, checkpoint: PcMessageCheckpoint, problem: string | null) {
+    const saved = await this.db.query(`UPDATE upstream_accounts SET message_checkpoint=$5::jsonb,
+      problem=COALESCE($6::text,problem),
+      next_poll_at=CASE WHEN $6::text IS NULL THEN next_poll_at ELSE now() END,
+      poll_claim_deadline=now()+interval '60 seconds'
+      WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE' AND poll_claim_deadline>now()`,
+    [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version, JSON.stringify(checkpoint), problem]);
+    if (!saved.rowCount) throw new Error('PC_POLL_CLAIM_LOST');
   }
   private async persistResource(client: PoolClient, account: ConnectionRow, source: PcResource) {
     if (source.resource_expires_at !== null && !Number.isFinite(source.resource_expires_at.getTime())) throw new Error('PC_RESOURCE_EXPIRY_UNCONFIRMED');

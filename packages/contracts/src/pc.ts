@@ -42,6 +42,8 @@ export const pcSessionSchema = z.object({
 });
 export const pcAuthStartInputSchema = z.strictObject({ purpose: z.enum(['AGENT_LOGIN', 'REAUTHORIZE', 'SELF_SERVICE']) });
 export const pcAuthStartSchema = z.object({ authorizeUrl: z.string().url() });
+/** Admin-only: clear the scan cursor while keeping the completed time boundary. */
+export const pcMessageCheckpointResetInputSchema = z.strictObject({ reason: z.string().trim().min(1).max(200) });
 export const pcConnectionInputSchema = z.strictObject({ enabledCapabilities: z.array(pcCapabilitySchema).max(3) })
   .refine(value => new Set(value.enabledCapabilities).size === value.enabledCapabilities.length,
     { message: 'Capabilities must be unique', path: ['enabledCapabilities'] });
@@ -49,6 +51,7 @@ export const pcMessagesQuerySchema = paginationQuerySchema.extend({ numberId: uu
 export const pcReadInputSchema = z.strictObject({ ids: z.array(z.string().min(1).max(200)).min(1).max(100) });
 export const pcWaitInputSchema = z.strictObject({ numberId: uuidSchema.nullable(), waiting: z.boolean() });
 export const pcWaitSchema = z.object({ waitingUntil: timestampSchema.nullable() });
+export type PcMessageCheckpointResetInput = z.infer<typeof pcMessageCheckpointResetInputSchema>;
 export type PcCapability = z.infer<typeof pcCapabilitySchema>;
 export type PcConnection = z.infer<typeof pcConnectionSchema>;
 export type PcNumber = z.infer<typeof pcNumberSchema>;
