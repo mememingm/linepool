@@ -1694,6 +1694,20 @@ ALTER TABLE upstream_accounts
 - 收尾：2026-11-11 17:47 由 llinepool-33776 提交 `c144151`（23 文件），并以 `lp-api4` 重启 LP API（3010 health ok，`/api/admin/number-stats` 已注册）；前端 5178、Worker 未重启。
 - 报告：`output/reports/lp-admin-polish-1-bc-20261111.md`。
 
+#### RUN-20261111-llinepool-8072-01
+
+- 日期、执行者、模式：2026-11-11，llinepool-8072，change；任务单 `D:/lp-audit-fix-1-task.md`（审计修复第 1 单，后端·上线前必须）。
+- 范围：正式环境启动校验（V1–V5）、消息 checkpoint 自愈与管理端重置、暂停撤销在途 claim、`/agent-inventory` 仅 LP 注册、部署模板/README、F1–F8 集成用例。未改 `administration.ts`、`AdminShell.tsx`、`ShopDeliveries.tsx`、`admin/primitives.tsx`；未新建迁移。
+- 调查结论：LP 第一期当前 `linepool_v42_sandbox` 的 4 条连接均为 `AGENT/pingcode`，没有 `SELF_SERVICE` 连接；`agents` 模式不轮询自营连接，与第一期范围不冲突。
+- 关键实现：`environment.ts` 新增纯函数 `validateDeployment`，生产 + linepool 下 V1–V5 不满足即拒绝启动；worker 启动改为单行摘要 `site/role/mode/scope/exclude/sweep`；`message-checkpoint.ts` 解析/推进 checkpoint，重复游标清 `scan`、保留 `completedThrough` 并写 `MESSAGE_CURSOR_RESET`，缺 `upstreamCreatedAt` 仍投递但不参与 head 并写 `MESSAGE_CREATED_AT_MISSING`，损坏 checkpoint 清 `completedThrough` 并写 `MESSAGE_CHECKPOINT_INVALID`；`POST /admin/pc/connections/:id/reset-message-checkpoint` 写审计 `PC_MESSAGE_CHECKPOINT_RESET`；`pause()` 清 `poll_claim_id/deadline` 并 bump `poll_version`，worker 对被取代的 poll 用 `releaseSnapshotTasks` 退回 PENDING，不再标记永久失败；`AgentInventoryController` 仅在 linepool 注册。
+- 投递边界核实：旧消息是否投给当前买家由 `pc/shop-delivery.ts:157-171` 的 `a.assigned_at<=$4 AND $4<LEAST(a.expires_at,COALESCE(a.released_at,a.expires_at))` 与 `052_lp_shop_message_deliveries.sql:45-60` 的 trigger 双重把关；已投递不会重复由 advisory lock（`shop-delivery.ts:136-139`）、`existing()`（`:181-195`）与 052 主键（`052:16-17`）保证。
+- 暂停核实：pause 后 `liveClaim`/`extendClaim` 失配；`poll()` catch 检测 `polling_paused_at`/claim/version 被取代后调用 `releaseSnapshotTasks`，RUNNING 任务退回 PENDING，`provider_projects.sync_status='IDLE'`；刷新路径只用 `refresh_claim_id`，F6 断言暂停后仍可 claim refresh。
+- 验证：`typecheck:all`、`build:all` 退出 0；upstream 117 / catalog 13 未变；`test:integration` 30/30 通过（新增 F1–F8，`_itest` 已删）。salt/凭据未打印。
+- 运行：重启前发现 `lp-worker2`、`lp-worker3` 两个 worker 同时 ready，均指向同一 `lp-app.env`；本轮停止两者与 `lp-api4`，启动单一 `lp-api4` 后继 `lp-api5`（3010）和 `lp-worker4`。启动摘要 `site=linepool role=worker mode=real scope=agents exclude=1 sweep=on(2026-11-10T04:07:23.515Z)`；`/api/health`、5178 代理 health 均 `ok/database ok/mode real`；subject 8/30/5 的 `last_synced_at` 在 11:10Z 后继续更新（8/5 仍为既有 `SOURCE_RESOURCE_ISSUE`，不扩大处理）。
+- 提交：`7470d95`（后端/契约/F1–F8）、`2e17f21`（PcConnections + i18n）、`docs: record audit fix 1 and deployment checklist`（本记录、CURRENT、deploy；哈希见 `git log -1`）。未 push。
+- 未做：未在 sandbox 执行暂停或重置；未接正式 PC/数据库迁移/支付。
+- 收尾：CURRENT 已覆盖改写；正式环境启动校验已上线，部署前必须看 `deploy/README.md` 的 LP 检查清单。
+
 ## 11. 给后续 agent 的启动提示词
 
 当前启动接续以RUN-20261110-llinepool-24092-01为准：原5433 PostgreSQL已只启动；仅linepool_v42_sandbox应用051。LP API 3010、PC8/oncetest UUID白名单Worker及前端5178均ready/persistent，ONCE不恢复。shop_products目前0行，下一步由oncetest新增店铺商品后，再由普通LP账号验收购买；不要重跑051、重建库或按下方历史暂停快照停止本轮已获准LP进程。

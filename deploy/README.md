@@ -157,6 +157,25 @@ Nginx 静态根目录只能指向本站前端构建产物：LP 的 `apps/linepoo
 
 当前网站接口、会话方式、响应格式和真实业务缺口统一见 [应用 README](../apps/linepool-web/README.md#api-对接边界)，字段以 `packages/contracts/src/index.ts` 为准。生产环境不要公开数据库端口或把供应商密钥写进 `VITE_*`。PC 上游由本站 worker 按连接拉取；保留的验签 Webhook 仅用于受控本地 Mock 演示，不是实际 PC 推送依赖。历史入口说明见 [API / Webhook 接入指南](../apps/linepool-web/docs/api-webhook-integration-guide.md)。真实适配源码、构建结果与真实联调分别登记于总文档；网站会话 API 不能直接作为第三方开放 API 发布。
 
+
+## LP 上线检查与应急
+
+正式 LP 的启动校验只对 `NODE_ENV=production` 且 `SITE_ID=linepool` 生效；不满足时 API/worker 直接拒绝启动，错误只列变量名和原因，不打印值。
+
+| 检查 | 进程 | 要求 |
+| --- | --- | --- |
+| V1 | API、worker | `PC_MODE=real` |
+| V2 | worker | `PC_WORKER_SCOPE` 必须显式写入环境变量，不能靠默认值 |
+| V3 | worker | `PC_WORKER_SCOPE=list` 时 `PC_WORKER_CONNECTION_IDS` 不能为空 |
+| V4 | worker | `SHOP_DELIVERY_SWEEP_SINCE` 必须配置 |
+| V5 | API、worker | `LOCAL_SANDBOX=false`（生产环境本身也会拒绝 Sandbox） |
+
+- `SHOP_DELIVERY_SWEEP_SINCE` 取正式库应用 `052_lp_shop_message_deliveries.sql` 的时间；不能取滚动值，也不能回补早于该迁移的历史短信。
+- 代理连接异常：在管理后台“PC 连接”暂停该代理的连接；暂停后不再拉取，令牌仍会续期。
+- 平台自营连接异常：把它加入 `PC_WORKER_EXCLUDE_CONNECTION_IDS` 后重启 Worker。第一期只提供这一书面预案，不在页面暂停自营连接。
+- 消息同步卡住：在“PC 连接”的更多菜单中选择“重置消息同步进度”，填写原因后提交。只清空扫描游标、保留已完成时间点；下一轮从最新消息重新扫描，已投递短信不会重复投递。
+- 055 迁移：正式环境是新库、空表，不存在锁表窗口；若以后在已有大表上重跑，需另行评估锁窗口与分批回填。
+
 ## 发布核对与回退
 
 在目标服务器检查登录、注册、退出以及 `/app/*` 的直接访问和刷新，确认会话 Cookie、API 和数据库连接正常；本地构建成功不能代替这些检查。
