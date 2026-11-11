@@ -60,6 +60,7 @@ import { LinePoolReceiving } from './linepool-receiving.js';
 import { PcShopOrdering } from './pc/shop-ordering.js';
 import { ShopDelivery } from './pc/shop-delivery.js';
 import { ShopDeliverySweep } from './pc/shop-delivery-sweep.js';
+import { AgentAftersales } from './pc/agent-aftersales.js';
 
 /** Site and process role are deployment configuration; no request can select a module or database. */
 @Module({})
@@ -71,7 +72,7 @@ export class RuntimeModule {
       { provide: Environment, useValue: environment },
       { provide: Database, useValue: database },
       Authentication, SessionGuard, PasswordRecovery, Workspace, Administration, AdminGuard, Recharge,
-      ReceivingSync, WebhookInbox, LinePoolReceiving, ShopDelivery, ProviderSyncService, PcHttpProvider, LocalPlatformInventory,
+      ReceivingSync, WebhookInbox, LinePoolReceiving, ShopDelivery, ProviderSyncService, PcHttpProvider, LocalPlatformInventory, AgentAftersales,
       { provide: MockReceivingProvider, useFactory: (config: Environment) => new MockReceivingProvider(config), inject: [Environment] },
       { provide: ReceivingProvider, useExisting: MockReceivingProvider },
     ];

@@ -3,7 +3,8 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { pcAuthStartInputSchema, pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema,
-  pcReadInputSchema, pcWaitInputSchema, uuidSchema, type PcAuthStartInput, type PcPlanInput } from '@linepool/contracts';
+  pcReadInputSchema, pcWaitInputSchema, agentSalesQuerySchema, agentDeliveriesQuerySchema, uuidSchema,
+  type PcAuthStartInput, type PcPlanInput, type AgentDeliveriesQuery } from '@linepool/contracts';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { SchemaPipe } from '../http.js';
@@ -11,6 +12,7 @@ import { PcAuthorization } from './authorization.js';
 import { PcConnections } from './connections.js';
 import { shopProductInputSchema, type ShopProductInput } from '@linepool/contracts/admin';
 import { ShopProducts } from './shop-products.js';
+import { AgentAftersales } from './agent-aftersales.js';
 
 const consentInput = z.strictObject({ state: z.string().regex(/^[a-f0-9]{64}$/),
   fixture: z.string().min(1).max(120).regex(/^[a-z0-9][a-z0-9-]*$/) });
@@ -47,9 +49,24 @@ export class PcAuthController {
 @Controller('pc')
 @UseGuards(SessionGuard)
 export class PcController {
-  constructor(private readonly connections: PcConnections, private readonly shopProducts: ShopProducts) {}
+  constructor(private readonly connections: PcConnections, private readonly shopProducts: ShopProducts,
+    private readonly aftersales: AgentAftersales) {}
   @Get('shop')
   async shop(@Req() request: SessionRequest) { return { data: await this.shopProducts.own(request.user) }; }
+  @Get('shop/overview')
+  async shopOverview(@Req() request: SessionRequest) { return { data: await this.aftersales.overview(request.user) }; }
+  @Get('shop/sales')
+  sales(@Req() request: SessionRequest, @Query(new SchemaPipe(agentSalesQuerySchema)) input: z.infer<typeof agentSalesQuerySchema>) {
+    return this.aftersales.sales(request.user, input);
+  }
+  @Get('shop/sales/:allocationId')
+  async sale(@Req() request: SessionRequest, @Param('allocationId', new SchemaPipe(uuidSchema)) allocationId: string) {
+    return { data: await this.aftersales.sale(request.user, allocationId) };
+  }
+  @Get('shop/deliveries')
+  deliveries(@Req() request: SessionRequest, @Query(new SchemaPipe(agentDeliveriesQuerySchema)) input: AgentDeliveriesQuery) {
+    return this.aftersales.deliveries(request.user, input);
+  }
   @Post('shop/products')
   async createShopProduct(@Req() request: SessionRequest, @Body(new SchemaPipe(shopProductInputSchema)) input: ShopProductInput) {
     return { data: await this.shopProducts.save(request.user, input) };

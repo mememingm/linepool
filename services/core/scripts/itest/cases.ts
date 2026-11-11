@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import type { CreateOrderInput } from '@linepool/contracts';
+import type { CreateOrderInput, User } from '@linepool/contracts';
 import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
 import { LinePoolReceiving } from '../../src/linepool-receiving.js';
 import { MockFulfillment } from '../../src/mock-fulfillment.js';
 import { Ordering } from '../../src/ordering.js';
+import { AgentAftersales } from '../../src/pc/agent-aftersales.js';
 import { localProjectId } from '../../src/pc/local-inventory.js';
 import { ShopDelivery } from '../../src/pc/shop-delivery.js';
 import { PcShopOrdering } from '../../src/pc/shop-ordering.js';
@@ -19,11 +20,11 @@ const initialPoints = 1000;
 const unitPoints = 37;
 const mockConnectionId = '00000000-0000-4000-8000-000000000031';
 
-type Fixtures = { adminId: string; agentId: string; connectionId: string; shopId: string; projectId: string };
+type Fixtures = { adminId: string; agentId: string; agentUserId: string; connectionId: string; shopId: string; projectId: string };
 
 async function seed(db: Database): Promise<Fixtures> {
   const fixtures = {
-    adminId: randomUUID(), agentId: randomUUID(), connectionId: randomUUID(), shopId: randomUUID(), projectId: '',
+    adminId: randomUUID(), agentId: randomUUID(), agentUserId: randomUUID(), connectionId: randomUUID(), shopId: randomUUID(), projectId: '',
   };
   fixtures.projectId = localProjectId(fixtures.connectionId, 'Telegram');
   await db.transaction(async client => {
@@ -32,16 +33,16 @@ async function seed(db: Database): Promise<Fixtures> {
       VALUES('us','Telegram','week','Integration hosted week',7,$1)`, [unitPoints]);
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,role)
       VALUES($1,'itest-admin@example.invalid','itest-no-login','Integration administrator','ADMIN')`, [fixtures.adminId]);
-    const agentUserId = randomUUID();
+    const agentUserId = fixtures.agentUserId;
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,auth_kind)
       VALUES($1,'itest-agent@example.invalid','itest-no-login','Integration agent','PINCLODE')`, [agentUserId]);
     await client.query("INSERT INTO agents(id,user_id,name) VALUES($1,$2,'Integration shop agent')", [fixtures.agentId, agentUserId]);
     await client.query(`INSERT INTO pc_agent_identities(site_id,application_id,issuer,subject,user_id,agent_id)
       VALUES('linepool','itest-linepool','itest-local','itest-agent',$1,$2)`, [agentUserId, fixtures.agentId]);
     await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,
-      application_id,issuer,subject,auth_status,capabilities,enabled_capabilities,access_expires_at)
+      application_id,issuer,subject,auth_status,capabilities,enabled_capabilities,access_expires_at,last_synced_at)
       VALUES($1,'pingcode','itest-agent','linepool','AGENT',$2,'itest-linepool','itest-local','itest-agent','ACTIVE',
-        ARRAY['SMS_CODE'],ARRAY['SMS_CODE'],now()+interval '1 day')`, [fixtures.connectionId, fixtures.agentId]);
+        ARRAY['SMS_CODE'],ARRAY['SMS_CODE'],now()+interval '1 day',now())`, [fixtures.connectionId, fixtures.agentId]);
     await client.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by)
       VALUES($1,'linepool','OFFICIAL',$2,$3,$4)`, [fixtures.shopId, fixtures.agentId, fixtures.connectionId, fixtures.adminId]);
     await client.query(`INSERT INTO shop_products(shop_id,region_id,platform_id,duration_days,name,unit_points)
@@ -54,6 +55,25 @@ async function seed(db: Database): Promise<Fixtures> {
   return fixtures;
 }
 
+async function secondAgent(db: Database, adminId: string) {
+  const agentId = randomUUID(), userId = randomUUID(), connectionId = randomUUID(), shopId = randomUUID();
+  await db.transaction(async client => {
+    await client.query(`INSERT INTO users(id,email,password_hash,display_name,auth_kind)
+      VALUES($1,$2,'itest-no-login','Integration second agent','PINCLODE')`, [userId, `itest-second-${userId}@example.invalid`]);
+    await client.query("INSERT INTO agents(id,user_id,name) VALUES($1,$2,'Integration second agent')", [agentId, userId]);
+    await client.query(`INSERT INTO pc_agent_identities(site_id,application_id,issuer,subject,user_id,agent_id)
+      VALUES('linepool','itest-linepool','itest-local',$1,$2,$3)`, [`itest-b-${agentId}`, userId, agentId]);
+    await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,
+      application_id,issuer,subject,auth_status,capabilities,enabled_capabilities,access_expires_at,last_synced_at)
+      VALUES($1,'pingcode',$2,'linepool','AGENT',$3,'itest-linepool','itest-local',$2,'ACTIVE',
+        ARRAY['SMS_CODE'],ARRAY['SMS_CODE'],now()+interval '1 day',now())`, [connectionId, `itest-b-${agentId}`, agentId]);
+    await client.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by)
+      VALUES($1,'linepool','AGENT',$2,$3,$4)`, [shopId, agentId, connectionId, adminId]);
+  });
+  return { agentId, userId, connectionId, shopId };
+}
+
+
 async function buyer(db: Database) {
   const userId = randomUUID();
   await db.transaction(async client => {
@@ -65,6 +85,11 @@ async function buyer(db: Database) {
     });
   });
   return userId;
+}
+
+function agentUser(userId: string, agentId: string): User {
+  return { id: userId, email: `${userId}@example.invalid`, displayName: 'Integration agent', isDemo: false,
+    pointsBalance: 0, createdAt: new Date().toISOString(), role: 'USER', authKind: 'PINCLODE', agentId };
 }
 
 async function stock(db: Database, fixtures: Fixtures, areaCode: string, provider: 'pingcode' | 'pingcode-mock' = 'pingcode') {
@@ -236,5 +261,175 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
           WHERE d.provider=$1 AND d.external_message_id=$2 AND m.id=$4 AND m.user_id=$3 AND m.allocation_id=$5) AS linked_messages`,
       [input.provider, externalMessageId, userId, first.smsMessageId, first.allocationId]);
     assert.deepEqual(counts, { deliveries: 1, messages: 1, linked_messages: 1 });
+  });
+
+  await test('Agent aftersales diagnoses delivered and unrecognized messages', async () => {
+    const aftersales = new AgentAftersales(db, shop);
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const buyerId = await buyer(db);
+    const number = await stock(db, fixtures, '208');
+    const order = await ordering(db, shop).create(buyerId, request('208'));
+    const allocationId = order.numbers[0]!.allocationId;
+    assert.ok(allocationId);
+    const deliveredId = `itest-delivered:${randomUUID()}`;
+    const unmatchedId = `itest-unmatched:${randomUUID()}`;
+    const occurredAt = new Date().toISOString();
+    await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+      external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload,received_at)
+      VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,now())`, [deliveredId,
+      fixtures.connectionId, number.externalNumberId, fixtures.agentId, number.numberId, JSON.stringify({
+        connectionId: fixtures.connectionId, ownerAgentId: fixtures.agentId, upstreamAccountId: fixtures.connectionId,
+        externalNumberId: number.externalNumberId, phoneNumber: number.phoneNumber, sender: 'ITEST',
+        content: 'Your integration code is 654321.', code: '654321', occurredAt,
+      })]);
+    await db.query(`INSERT INTO lp_platform_code_rules(platform_id,enabled,rule,updated_by)
+      VALUES('Telegram',true,$1::jsonb,$2) ON CONFLICT(platform_id) DO UPDATE SET enabled=true,rule=EXCLUDED.rule,updated_by=EXCLUDED.updated_by`,
+    [JSON.stringify({ senderAllowlist: ['ITEST'], bodyPrefix: 'Your integration code is ', bodySuffix: '.', codeLength: 6 }), fixtures.adminId]);
+    const delivered = await db.transaction(client => new ShopDelivery(shop).deliver(client, {
+      provider: 'pingcode', externalMessageId: deliveredId, connectionId: fixtures.connectionId, numberId: number.numberId,
+      occurredAt, sender: 'ITEST', body: 'Your integration code is 654321.',
+    }));
+    assert.equal(delivered?.outcome, 'DELIVERED');
+    await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+      external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload,received_at)
+      VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,now())`, [unmatchedId,
+      fixtures.connectionId, number.externalNumberId, fixtures.agentId, number.numberId, JSON.stringify({
+        connectionId: fixtures.connectionId, ownerAgentId: fixtures.agentId, upstreamAccountId: fixtures.connectionId,
+        externalNumberId: number.externalNumberId, phoneNumber: number.phoneNumber, sender: 'UNKNOWN',
+        content: 'No matching platform keyword', occurredAt,
+      })]);
+    await db.query(`INSERT INTO shop_message_deliveries(provider,external_message_id,shop_id,connection_id,number_id,outcome,occurred_at)
+      VALUES('pingcode',$1,$2,$3,$4,'UNMATCHED',$5)`, [unmatchedId, fixtures.shopId, fixtures.connectionId, number.numberId, occurredAt]);
+    const detail = await aftersales.sale(aUser, allocationId);
+    assert.ok(detail.diagnosis.includes('DELIVERED_OK'));
+    assert.ok(detail.diagnosis.includes('MESSAGE_UNRECOGNIZED'));
+  });
+
+  await test('Agent deliveries filters UNRECOGNIZED as UNMATCHED plus AMBIGUOUS', async () => {
+    const aftersales = new AgentAftersales(db, shop);
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const number = await stock(db, fixtures, '209');
+    const occurredAt = new Date().toISOString();
+    const rows = [
+      { id: `itest-unmatched-filter:${randomUUID()}`, outcome: 'UNMATCHED', sender: 'UNKNOWN-A' },
+      { id: `itest-ambiguous-filter:${randomUUID()}`, outcome: 'AMBIGUOUS', sender: 'UNKNOWN-B' },
+    ];
+    for (const row of rows) {
+      await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+        external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload,received_at)
+        VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,now())`, [row.id,
+        fixtures.connectionId, number.externalNumberId, fixtures.agentId, number.numberId, JSON.stringify({
+          connectionId: fixtures.connectionId, ownerAgentId: fixtures.agentId, upstreamAccountId: fixtures.connectionId,
+          externalNumberId: number.externalNumberId, phoneNumber: number.phoneNumber, sender: row.sender,
+          content: 'Message from an unidentified platform', occurredAt,
+        })]);
+      await db.query(`INSERT INTO shop_message_deliveries(provider,external_message_id,shop_id,connection_id,number_id,outcome,occurred_at)
+        VALUES('pingcode',$1,$2,$3,$4,$5,$6)`, [row.id, fixtures.shopId, fixtures.connectionId, number.numberId, row.outcome, occurredAt]);
+    }
+    const from = new Date(Date.now() - 86400000).toISOString();
+    const to = new Date(Date.now() + 60000).toISOString();
+    const body = 'Message from an unidentified platform';
+    const unrecognized = await aftersales.deliveries(aUser, { page: 1, pageSize: 10, outcome: 'UNRECOGNIZED', from, to });
+    // Earlier tests persist their own unrecognized rows in the same shop and window.
+    assert.deepEqual(unrecognized.data.filter(row => row.body === body).map(row => row.outcome).sort(), ['AMBIGUOUS', 'UNMATCHED']);
+    const single = await aftersales.deliveries(aUser, { page: 1, pageSize: 10, outcome: 'AMBIGUOUS', from, to });
+    assert.ok(single.data.length > 0);
+    assert.ok(single.data.every(row => row.outcome === 'AMBIGUOUS'));
+  });
+
+  await test('Agent aftersales isolates shops and hides buyer identity', async () => {
+    const aftersales = new AgentAftersales(db, shop);
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const localUser: User = { ...aUser, id: randomUUID(), authKind: 'LOCAL', agentId: null };
+    const buyerId = await buyer(db);
+    const number = await stock(db, fixtures, '206');
+    const order = await ordering(db, shop).create(buyerId, request('206'));
+    assert.equal(order.status, 'COMPLETED');
+    const allocationId = order.numbers[0]!.allocationId;
+    assert.ok(allocationId);
+
+    const sales = await aftersales.sales(aUser, { page: 1, pageSize: 10 });
+    assert.ok(sales.data.some(row => row.allocationId === allocationId));
+    const detail = await aftersales.sale(aUser, allocationId);
+    assert.match(detail.buyer.ref, /^[a-f0-9]{8}$/);
+    assert.equal(JSON.stringify({ sales, detail }).includes(`itest-${buyerId}`), false);
+
+    const second = await secondAgent(db, fixtures.adminId);
+    // A separate number on B's connection proves the shop/connection boundary. The schema's
+    // number identity guard rejects moving a referenced number to another connection, so this
+    // fixture keeps the same-number transfer out of the SQL setup while the query still filters
+    // every receipt by the agent's connection_id.
+    const secondNumberId = randomUUID();
+    const secondExternalNumberId = `itest-b:${secondNumberId}`;
+    await db.query(`INSERT INTO phone_numbers(id,region_id,phone_number,upstream_account_id,resource_status,resource_expires_at,pc_capabilities)
+      VALUES($1,'us',$2,$3,'ONLINE',now()+interval '90 days',ARRAY['SMS_CODE'])`,
+    [secondNumberId, `+12065550199`, second.connectionId]);
+    await db.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id)
+      VALUES('pingcode',$1,$2)`, [secondExternalNumberId, secondNumberId]);
+    const externalMessageId = `itest-b:${randomUUID()}`;
+    await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+      external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload,received_at)
+      VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,now())`, [externalMessageId,
+      second.connectionId, secondExternalNumberId, second.agentId, secondNumberId, JSON.stringify({
+        connectionId: second.connectionId, ownerAgentId: second.agentId, upstreamAccountId: second.connectionId,
+        externalNumberId: secondExternalNumberId, phoneNumber: '+12065550199', sender: 'B-ONLY',
+        content: 'B-only message', code: '999999', occurredAt: new Date().toISOString(),
+      })]);
+    const after = await aftersales.sale(aUser, allocationId);
+    assert.equal(after.timeline.some(entry => entry.kind === 'MESSAGE' && entry.body === 'B-only message'), false);
+    const secondSales = await aftersales.sales(agentUser(second.userId, second.agentId), { page: 1, pageSize: 10 });
+    assert.equal(secondSales.data.length, 0);
+    await assert.rejects(aftersales.sale(aUser, randomUUID()), error => error instanceof ApiFailure && error.getStatus() === 404);
+    await assert.rejects(aftersales.overview(localUser), error => error instanceof ApiFailure && error.getStatus() === 403);
+  });
+
+  await test('Agent aftersales diagnoses pending, stale and resource risk', async () => {
+    const aftersales = new AgentAftersales(db, shop);
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const buyerId = await buyer(db);
+    const number = await stock(db, fixtures, '207');
+    const order = await ordering(db, shop).create(buyerId, request('207'));
+    const allocationId = order.numbers[0]!.allocationId;
+    assert.ok(allocationId);
+    const insertReceipt = async (externalMessageId: string, receivedAt: string, body: string) => {
+      await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
+        external_number_id,connection_id,owner_agent_id,number_id,processing_status,normalized_payload,received_at)
+        VALUES('pingcode',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,$7)`, [externalMessageId,
+        fixtures.connectionId, number.externalNumberId, fixtures.agentId, number.numberId, JSON.stringify({
+          connectionId: fixtures.connectionId, ownerAgentId: fixtures.agentId, upstreamAccountId: fixtures.connectionId,
+          externalNumberId: number.externalNumberId, phoneNumber: number.phoneNumber, sender: 'ITEST',
+          content: body, code: '123456', occurredAt: receivedAt,
+        }), receivedAt]);
+    };
+    const pendingId = `itest-pending:${randomUUID()}`;
+    const oldId = `itest-old:${randomUUID()}`;
+    await insertReceipt(pendingId, new Date().toISOString(), 'Pending body');
+    await insertReceipt(oldId, new Date(Date.now() - 3600000).toISOString(), 'Old body');
+    const detail = await aftersales.sale(aUser, allocationId);
+    const messageOutcomes = detail.timeline.filter(entry => entry.kind === 'MESSAGE').map(entry => entry.outcome);
+    assert.ok(messageOutcomes.includes('PENDING'));
+    assert.ok(messageOutcomes.includes('NOT_PROCESSED'));
+    assert.equal(detail.diagnosis.includes('NO_MESSAGE_RECEIVED'), false);
+    assert.equal(detail.diagnosis.includes('CONNECTION_STALE'), false);
+
+    await db.query("UPDATE upstream_accounts SET last_synced_at=now()-interval '20 minutes' WHERE id=$1", [fixtures.connectionId]);
+    const stale = await aftersales.sale(aUser, allocationId);
+    assert.ok(stale.diagnosis.includes('CONNECTION_STALE'));
+    assert.equal(stale.diagnosis.includes('NO_MESSAGE_RECEIVED'), false);
+    const staleOverview = await aftersales.overview(aUser);
+    assert.ok(staleOverview.alerts.some(alert => alert.kind === 'CONNECTION_STALE'));
+    await db.query('UPDATE upstream_accounts SET last_synced_at=now() WHERE id=$1', [fixtures.connectionId]);
+
+    await db.query("UPDATE phone_numbers SET resource_expires_at=now()+interval '1 day' WHERE id=$1", [number.numberId]);
+    const risk = await aftersales.sale(aUser, allocationId);
+    assert.ok(risk.risks.includes('RESOURCE_EXPIRES_BEFORE_SERVICE'));
+    assert.ok((await aftersales.overview(aUser)).alerts.some(alert => alert.kind === 'RESOURCE_EXPIRES_BEFORE_SERVICE'));
+    await db.query('UPDATE phone_numbers SET resource_expires_at=NULL WHERE id=$1', [number.numberId]);
+    assert.equal((await aftersales.sale(aUser, allocationId)).risks.includes('RESOURCE_EXPIRES_BEFORE_SERVICE'), false);
+
+    await db.query("UPDATE shops SET status='SUSPENDED',suspended_at=now() WHERE id=$1", [fixtures.shopId]);
+    const suspended = await aftersales.overview(aUser);
+    assert.ok(suspended.alerts.some(alert => alert.kind === 'SHOP_SUSPENDED_WITH_ACTIVE_SERVICES'));
+    assert.ok((await aftersales.sale(aUser, allocationId)).diagnosis.includes('SHOP_SUSPENDED_WITH_ACTIVE_SERVICES'));
   });
 }
