@@ -420,7 +420,7 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 本次恢复沿用RUN-02收窄后的方案，没有额外全库备份；用户在查看启动原数据库、对两功能库应用045及重启四个后端的具体范围后明确回复“启动”，该具体范围已执行。此前未授权/未执行状态保留在RUN-01/02，不能再按旧停止点重复操作。
 
-2026-11-11 运行现场（RUN-33776-01/-02/-03）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投已恢复，起点固定为 052 应用时间 `2026-11-10T04:07:23.515Z` 并写入持久配置。已提交 `b54c4ff`（售后接口）、`656d5c9`（新工作台 + 删旧页）、`1fc6041`（短信投递结果 + 收码异常筛选）。投递「未识别」= `UNRECOGNIZED`。typecheck/build 通过，集成测试 9/9。下一步是用户实页验收，之后做 B1；B2/B3/B4/B7 视验收结果。待办见 `output/lp-待做-20261111.txt`。
+2026-11-11 运行现场（RUN-33776-01~04）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投已恢复，起点固定为 052 应用时间 `2026-11-10T04:07:23.515Z` 并写入持久配置。已提交 `b54c4ff`、`656d5c9`、`1fc6041`、`bf63f03`（售后接口 / 新工作台+删旧页 / 短信结果+收码异常 / 每日订单数）。投递「未识别」= `UNRECOGNIZED`。typecheck/build 通过，集成测试 10/10；用户已实页验收通过。只剩 B2/B3/B4/B7 展示性项待选择。
 
 此表是发布时快照；若实际工作区已有更新，先按证据补录，不因表中“未开始”重复实施。
 
@@ -1478,6 +1478,17 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 - 提交：`1fc6041 feat(lp): surface delivery outcome and receiving exceptions`（同分支）；文档随下一次提交。工作区仅剩未跟踪 `functions.ask`。
 - 边界：未加迁移、未改数据库结构；`RECEIVING_EXCEPTION` 不写入任何持久字段；未写 sandbox 业务数据；未推送。
 - 剩余：用户实页验收；之后 B1（`ordersByDay`）；B2/B3/B4/B7 视验收结果再定；上线前 7 项仍需单独立项。
+
+#### RUN-20261111-llinepool-33776-04
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；用户在浏览器实页验收通过（无修改单），随即执行计划中的 B1。
+- 契约：`agentShopOverviewSchema` 增加 `ordersByDay: {date,orders}[]`（最近 30 天，含 0 值，升序）。
+- 后端：`overview()` 增加按天聚合查询（`date_trunc('day',completed_at)`，仅 `COMPLETED` 且 `completed_at` 非空），服务端补齐 30 天序列；空店返回 `ordersByDay: []`。别名用 `day_key`——`day` 是 Postgres 保留字，直接别名会语法错误。
+- 前端：`Overview.tsx` 趋势与 7 天 sparkline 改读 `ordersByDay`（按 7/14/30 切片），删除 `pcShopSales({pageSize:100})` 抽样与「仅统计最近 100 单」提示；「最近订单」保留一个 `pageSize:6` 的独立查询。
+- 测试：新增「Agent overview reports a filled 30-day order series」，断言 30 项、日期升序、末项为今天且订单 ≥1、7 天计数 ≥ 当日。
+- 校验：`typecheck:all`、`build:all` 通过；`test:integration` 10/10；upstream 117 / catalog 13 未变；5178 的 `Overview.tsx` 模块 200，3010 的 `/api/pc/shop/overview` 未登录返回 401（路由存活）。
+- 提交：`bf63f03 feat(lp): per-day order counts from the overview`；文档随下一次提交。工作区仅剩 `functions.ask`。
+- 剩余：B2/B3/B4/B7 四项展示性增补待用户选择；上线前 7 项仍需单独立项。
 
 ## 11. 给后续 agent 的启动提示词
 
