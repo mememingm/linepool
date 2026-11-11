@@ -420,9 +420,11 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 本次恢复沿用RUN-02收窄后的方案，没有额外全库备份；用户在查看启动原数据库、对两功能库应用045及重启四个后端的具体范围后明确回复“启动”，该具体范围已执行。此前未授权/未执行状态保留在RUN-01/02，不能再按旧停止点重复操作。
 
-2026-11-11 运行现场（RUN-33776-01~05）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投起点固定 `2026-11-10T04:07:23.515Z`（持久配置）。已提交 `b54c4ff`、`656d5c9`、`1fc6041`、`bf63f03`、`99c015b`。用户已实页验收通过。B3/B7/B2 的前端施工单在 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`（后端字段已就绪），B4 待定销量口径。集成测试 10/10。
+2026-11-11 运行现场（RUN-33776-01~06）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投起点固定 `2026-11-10T04:07:23.515Z`。已提交 `b54c4ff`、`656d5c9`、`1fc6041`、`bf63f03`、`99c015b`、`4deb382`、`95070d8`。用户已实页验收通过。B2/B3/B4/B7 后端字段全部就绪，前端施工单 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`；切日显式 `Asia/Shanghai`。集成测试 11/11。
 
 此表是发布时快照；若实际工作区已有更新，先按证据补录，不因表中“未开始”重复实施。
+
+2026-11-11 B3/B7/B2 前端已完成（未提交）：总览「今日订单」显示较昨日 ±N/持平；「待处理」末尾加「N 个服务 3 天内结束」行，跳 `/agent/sales?status=ACTIVE`（链接文案「查看服务中订单」），为 0 不显示；号码库存加「在售平台」列（手机隐藏）与详情一行。sandbox `SHOW timezone` = `Asia/Shanghai`。见 RUN-20261111-llinepool-claude-01。
 
 ## 10. 执行结果记录（每轮必须追加）
 
@@ -1501,6 +1503,34 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 - 校验：`typecheck:all`、`build:all` 通过；`test:integration` 10/10；upstream 117 / catalog 13 未变。
 - 提交：`99c015b feat(lp): expose number platforms and services ending soon`；文档随下一次提交。工作区仅剩 `functions.ask`。
 - 剩余：前端执行者完成 B3/B7/B2；B4 待口径决定；上线前 7 项仍需单独立项。
+
+#### RUN-20261111-llinepool-claude-01
+
+- 日期、执行者、模式：2026-11-11，Claude（用户指定本会话负责前端），change；按 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md` 实施 B3/B7/B2。
+- 改动（仅 `apps/linepool-web/src/linepool/**`）：
+  - `agent/console/pages/Overview.tsx`：B3 取 `ordersByDay` 末两项相减，「今日订单」foot 加 Pill（>0 `ok`「较昨日 +N」，<0 `mute`「较昨日 -N」，=0 `mute`「与昨日持平」，不足两项不渲染）；B7 `endingSoon>0` 时在「待处理」列表末尾加一行（CalendarClock、warn、「{count} 个服务 3 天内结束」/「到期后买家收不到新验证码」/「查看服务中订单」），`href=/agent/sales?status=ACTIVE`，与告警同为 `<a href>`；告警为空但 endingSoon>0 时显示该行而非「一切正常」。「待处理问题」KPI 计数未把 endingSoon 计入。
+  - `agent/console/pages/Inventory.tsx`：表格在号码与状态之间加「在售平台」列（`lp-console-hide-m`）：空 `—`（faint）、一个显示名称、多个显示 `PlatformLogo`（最多 4 个，超出 `+N`，`title`/`aria-label` 为全部名称、顿号分隔，不换行）；不按平台 id 分支。号码详情加「在售平台」一行，手机端隐藏列后仍可看到。表格无跨列 colSpan，空状态是独立 Empty，无需同步。
+  - `agent/console/console.css`：新增 `.lp-console-plats`（inline-flex、nowrap）。
+  - `i18n/pc-console-messages.ts`：新增 7 个键。
+- 校验：`npm run typecheck --workspace @linepool/ui-react` 通过；`npm run build:all` exit 0；`Upstream integrity: 117 files unchanged`；`Catalog upstream integrity: 13 files unchanged`。未跑测试。
+- 实页（假数据）：沿用 cc-12 第五轮 CDP 拦截脚本（无头 Edge 打开 5178 真实页面，`/api/*` 全部本地假数据，不登录、不连后端），号码均为 `+1555…` 假号。浅色/深色 1440、手机 390 的总览与号码库存截图在会话 scratchpad，不进仓库。DOM 断言：昨 2 今 4 →「较昨日 +2」；昨 3 今 1 →「较昨日 -2」；两天 0 →「与昨日持平」；endingSoon 2 出现行、0 不出现；平台列 Telegram / T W G / — / 「Foo 平台」（未知 id）/ 6 个显示 4 个 +2；390px 下「在售平台」列 `display:none`，`scrollWidth=clientWidth=390`；无脚本报错、无未拦截接口。
+- 4.1 时区：sandbox（127.0.0.1:5433/linepool_v42_sandbox）只读事务执行 `SHOW timezone` = `Asia/Shanghai`，`date_trunc('day', now())` = `2026-11-11 00:00:00+08`。sandbox 按北京时间切日，B3 不偏；但 `database.ts` 未显式设置，依赖库默认值，正式库需同样核对或由后端显式设置。
+- 附注：契约 `pcNumberSchema.platforms` 的注释写「where it is in service」，与施工单「在售，不是服务中」的口径不一致；前端文案已按施工单，契约注释留给后端顺手改（本单禁改契约）。
+- 报告：`output/reports/lp-agent-console-b2-b3-b7-20261111.md`。
+- 提交：未提交，等待用户授权。
+- 剩余：用户实页确认；提交授权；B4 另开后端单；正式库时区核对。
+
+#### RUN-20261111-llinepool-33776-06
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；用户问 B4 后端单能否写，并要求交付给前端其他人。
+- 可行性结论：可做且不需要迁移。`051` 已给 `orders` 增加 `shop_product_id`（FK `orders_shop_product_fk`，下单时 `ordering.ts` 写入），销量可按商品精确统计；051 之前的订单无商品归属，不计入。
+- B4 实现：`shopProductSchema` 增加 `sales30d`；`shopProductSelect` 增加子查询（`COMPLETED` 且 `completed_at>=now()-30d`）；`shopProductView` 映射。后台商品列表与代理商品页共用该视图，两处同时获得字段。
+- 时区（用户在前端单 §4.1 提出的问题）：sandbox `SHOW timezone = Asia/Shanghai`，此前切日恰好正确但依赖库默认值。`overview()` 改为显式 `Asia/Shanghai`：`ordersToday` 用 `(date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')`；`ordersByDay` 改用 `generate_series` 生成 30 天并 LEFT JOIN，去掉 JS 补零。
+- 测试：新增「Shop products report 30-day completed sales」——直接插入一条带 `shop_product_id` 的完成订单会触发钱包延迟约束，故在同一事务内用 `reserveOrderPoints` 建立匹配预留后再断言销量递增；订单商品身份不可改写，所以断言用「插前 vs 插后」。总测试 11/11。
+- 校验：`typecheck:all`、`build:all` 通过；upstream 117 / catalog 13 未变；`_itest` 库结束删除。
+- 提交：`4deb382 feat(lp): report 30-day sales per shop product`、`95070d8 feat(lp): pin shop day boundaries and report product sales`；文档随下一次提交。
+- 施工单更新：B4 从「另开后端单」改为「后端已就绪，前端加一格」；§4.1 时区问题标为已查清并修复。
+- 剩余：前端执行者完成 B2/B3/B4/B7；上线前 7 项仍需单独立项。
 
 ## 11. 给后续 agent 的启动提示词
 

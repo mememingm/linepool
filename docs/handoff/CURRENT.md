@@ -44,11 +44,11 @@
 ### 4.1 Git
 
 - 分支 `feature/lp-unified-shop`，已推送到 `origin`。
-- 最新提交：`b54c4ff`、`656d5c9`、`1fc6041`、`bf63f03`、`99c015b`（售后接口 / 工作台+删旧页 / 短信结果+收码异常 / 每日订单数 / 号码平台与即将结束计数），文档随本提交入库。
+- 最新提交：`b54c4ff`、`656d5c9`、`1fc6041`、`bf63f03`、`99c015b`、`4deb382`、`95070d8`（售后接口 / 工作台+删旧页 / 短信结果+收码异常 / 每日订单数 / 号码平台与即将结束 / 商品 30 天销量 / 时区固化+销量合并），文档随本提交入库。
 - 回退点：tag `pre-maintenance-m1-20261110`（指向 `13fa80d`）。
 - 备份目录：`D:/llinepool-backup/pre-m1-20261110`。里面含凭据，不得打印、上传或加入 Git。
 - 工作区只剩未跟踪的 `functions.ask`（永不提交）；没有其他未提交改动。
-- 本轮校验（2026-11-11）：`typecheck:all`、`build:all` 通过；`verify:upstream` 117 未变、`verify:catalog-upstream` 13 未变；`test:integration` 10/10 通过（`UNRECOGNIZED`、`RECEIVING_EXCEPTION`、短信 outcome、30 天订单序列各一条），使用一次性 `_itest` 库并已删除。
+- 本轮校验（2026-11-11）：`typecheck:all`、`build:all` 通过；`verify:upstream` 117 未变、`verify:catalog-upstream` 13 未变；`test:integration` 11/11 通过（`UNRECOGNIZED`、`RECEIVING_EXCEPTION`、短信 outcome、30 天订单序列、商品销量各一条），使用一次性 `_itest` 库并已删除。sandbox `SHOW timezone` = `Asia/Shanghai`，切日已改为 SQL 显式指定该时区。
 - 历史说明：RUN-48480-04 曾删除 `AgentSidebar`/`AgentTopbar`/`pc/OverviewPage`，cc-12 第五轮用 `git restore` 恢复它们以修补排版，所以"文件仍在磁盘"是两轮操作叠加，不是记录写错。本轮已随工作台切换把它们连同 `PricingPage` 等 7 个 `pc/*` 页面一并删除。
 
 ### 4.2 已完成
@@ -64,7 +64,7 @@
 | 投递「未识别」筛选含 `AMBIGUOUS` | 已提交（`UNRECOGNIZED` 过滤 + 集成用例） | RUN-33776-02 |
 | B5 订单「收码异常」筛选、B6 短信带投递结果 | 已提交（`1fc6041`）；两条集成用例 | RUN-33776-03 |
 | B1 总览订单趋势改后端聚合 | 已提交（`bf63f03`）；overview 返回 30 天填充序列，前端不再抽样最近 100 单 | RUN-33776-04 |
-| B2/B7 后端字段 | 已提交（`99c015b`）：`session.numbers[].platforms`、`overview.endingSoon`；前端施工单 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md` | RUN-33776-05 |
+| B2/B4/B7 后端字段 | 已提交（`99c015b`、`4deb382`、`95070d8`）：`numbers[].platforms`、`endingSoon`、`products[].sales30d`；切日显式 `Asia/Shanghai`。前端施工单 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md` | RUN-33776-05/06 |
 
 ### 4.3 运行现场（sandbox，real 模式）
 
@@ -84,9 +84,9 @@
 2. **提交已完成**：`b54c4ff`（售后后端）、`656d5c9`（工作台前端 + 删除旧页 + 登录入口）、文档三笔在本轮收尾；同分支，未另开分支。校验见 4.1。
 3. **旧文件已删除**：`pc/` 下 7 个页面（Overview/Inventory/ShopProducts/Messages/Pricing/Settings/Connection）、`AgentSidebar.tsx`、`AgentTopbar.tsx`、`agent-center.css`，以及 `legacy-shared.tsx` 里失去引用的 `AgentChartPanel`/`Filter`/metric 辅助。保留仍在使用的 `pc/shared.tsx`、`pc-components.tsx`、`pc.css`、`legacy-shared.tsx`（`money`、`exportCsv`）。
 4. **工作台后续**：
-   - 已完成：投递 `UNRECOGNIZED`、B5、B6、B1；
-   - B3 与 B7 的后端数据已就绪，前端施工单：`docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`（B3 纯前端，B7 读 `overview.endingSoon`，B2 读 `session.numbers[].platforms`）；
-   - B4 暂不派单：订单不引用 `shop_products.id`，先定销量口径；
+   - 已完成：投递 `UNRECOGNIZED`、B5、B6、B1、B2/B4/B7 的后端字段；
+   - 前端施工单：`docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`（B3 纯前端；B2 读 `numbers[].platforms`；B4 读 `products[].sales30d`；B7 读 `endingSoon`）；
+   - 切日已显式 `Asia/Shanghai`，前端不需要时区换算；
    - 轮询定案：总览/订单 30s、投递记录 60s。
 5. **待核实（已排查，无产物）**：RUN-48480-04 自述"无头 Chromium + oncetest 会话"验收过 `/agent`。2026-11-11 排查：`output/playwright/` 最新产物是 10-27，`.playwright-cli/` 最新是 10-28，全仓没有任何脚本引用 `/agent/sales`、`/agent/deliveries` 或 `ConsoleShell`；报告自述截图已删。结论：无脚本、无日志、无 profile，**该次检查不可复现**，会话与凭据来源只能由用户说明。新工作台的实际验收仍以用户本轮浏览器为准。
 
