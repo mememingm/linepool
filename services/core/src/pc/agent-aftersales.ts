@@ -129,11 +129,11 @@ export class AgentAftersales {
     const display = shops.find(shop => shop.status === 'ACTIVE') ?? shops[0] ?? null;
     const empty: AgentShopOverview = {
       shop: display ? { id: display.id, kind: display.kind, status: display.status } : null,
-      sales: { ordersToday: 0, orders7d: 0, activeServices: 0 }, ordersByDay: [],
+      sales: { ordersToday: 0, orders7d: 0, activeServices: 0 }, endingSoon: 0, ordersByDay: [],
       delivery7d: { delivered: 0, unmatched: 0, ambiguous: 0, noBuyer: 0, retrying: 0, failed: 0 }, alerts: [],
     };
     if (!shops.length) return empty;
-    const [orderCounts, activeServices, deliveryCounts, attemptCounts, dailyOrders] = await Promise.all([
+    const [orderCounts, activeServices, deliveryCounts, attemptCounts, dailyOrders, endingSoon] = await Promise.all([
       this.db.query<{ today: number; seven: number }>(`SELECT
         count(*) FILTER (WHERE completed_at>=date_trunc('day',now()))::int today,
         count(*) FILTER (WHERE completed_at>=now()-interval '7 days')::int seven
@@ -151,6 +151,10 @@ export class AgentAftersales {
       this.db.query<{ day_key: string; orders: number }>(`SELECT to_char(date_trunc('day',completed_at),'YYYY-MM-DD') day_key,count(*)::int orders
         FROM orders WHERE shop_id=ANY($1::uuid[]) AND fulfillment_status='COMPLETED' AND completed_at IS NOT NULL
           AND completed_at>=date_trunc('day',now())-interval '29 days' GROUP BY 1 ORDER BY 1`, [shopIds]),
+      this.db.query<{ count: number }>(`SELECT count(*)::int count FROM number_allocations a JOIN orders o ON o.id=a.order_id
+        WHERE o.shop_id=ANY($1::uuid[]) AND o.fulfillment_status='COMPLETED' AND a.allocation_type='PLATFORM'
+          AND a.receiving_mode='HOSTED' AND a.released_at IS NULL AND a.expires_at>now()
+          AND a.expires_at<=now()+interval '3 days'`, [shopIds]),
     ]);
     // The server fills the gaps so the console never guesses days it did not see.
     const perDay = new Map(dailyOrders.rows.map(row => [row.day_key, row.orders]));
@@ -165,6 +169,7 @@ export class AgentAftersales {
       sales: { ordersToday: orderCounts.rows[0]?.today ?? 0, orders7d: orderCounts.rows[0]?.seven ?? 0,
         activeServices: activeServices.rows[0]?.count ?? 0 },
       ordersByDay,
+      endingSoon: endingSoon.rows[0]?.count ?? 0,
       delivery7d: { delivered: deliveryCounts.rows[0]?.delivered ?? 0, unmatched: deliveryCounts.rows[0]?.unmatched ?? 0,
         ambiguous: deliveryCounts.rows[0]?.ambiguous ?? 0, noBuyer: deliveryCounts.rows[0]?.no_buyer ?? 0,
         retrying: attemptCounts.rows[0]?.retrying ?? 0, failed: attemptCounts.rows[0]?.failed ?? 0 },

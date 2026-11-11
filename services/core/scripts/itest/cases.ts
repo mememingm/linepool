@@ -399,6 +399,9 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
     assert.equal(outcomes.get(unrecognizedId), 'UNMATCHED');
     assert.equal(outcomes.get(retryingId), 'RETRYING');
     assert.equal(outcomes.get(plainId), null);
+    const session = await connections.session(aUser);
+    const listed = session.numbers.find(item => item.id === number.numberId);
+    assert.deepEqual(listed?.platforms.map(platform => platform.id), ['Telegram']);
   });
 
   await test('Agent overview reports a filled 30-day order series', async () => {
@@ -409,6 +412,12 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
     const order = await ordering(db, shop).create(buyerId, request('212'));
     assert.ok(order.numbers[0]?.allocationId);
     const overview = await aftersales.overview(aUser);
+    // Purchased periods are immutable, so endingSoon is checked against the same rule instead of being faked.
+    const { rows: [{ count: endingSoon }] } = await db.query<{ count: number }>(`SELECT count(*)::int count
+      FROM number_allocations a JOIN orders o ON o.id=a.order_id WHERE o.shop_id=$1 AND o.fulfillment_status='COMPLETED'
+        AND a.allocation_type='PLATFORM' AND a.receiving_mode='HOSTED' AND a.released_at IS NULL
+        AND a.expires_at>now() AND a.expires_at<=now()+interval '3 days'`, [fixtures.shopId]);
+    assert.equal(overview.endingSoon, endingSoon);
     assert.equal(overview.ordersByDay.length, 30);
     const dates = overview.ordersByDay.map(row => row.date);
     assert.deepEqual(dates, [...dates].sort());

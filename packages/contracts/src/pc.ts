@@ -14,6 +14,8 @@ export const pcConnectionSchema = z.object({
 export const pcNumberSchema = z.object({
   id: uuidSchema, phoneNumber: z.string(), regionId: z.string(),
   resourceExpiresAt: timestampSchema.nullable(), sourceMissing: z.boolean(), capabilities: z.array(pcCapabilitySchema),
+  /** Platforms this number is currently listed on, so the console can show where it is in service. */
+  platforms: z.array(z.object({ id: serviceSchema, name: z.string() })),
 });
 export const pcPlanInputSchema = z.strictObject({
   name: z.string().trim().min(1).max(120), durationDays: z.number().int().min(1).max(3650),
@@ -67,6 +69,8 @@ export const agentShopAlertSchema = z.object({
 export const agentShopOverviewSchema = z.object({
   shop: z.object({ id: uuidSchema, kind: z.enum(['OFFICIAL', 'AGENT']), status: z.enum(['ACTIVE', 'SUSPENDED']) }).nullable(),
   sales: z.object({ ordersToday: z.number().int().nonnegative(), orders7d: z.number().int().nonnegative(), activeServices: z.number().int().nonnegative() }),
+  /** Hosted services expiring within 3 days, so the agent can renew or prepare the buyer. */
+  endingSoon: z.number().int().nonnegative(),
   /** Completed orders per day for the last 30 days, oldest first; the console slices 7/14/30. */
   ordersByDay: z.array(z.object({ date: z.string(), orders: z.number().int().nonnegative() })),
   delivery7d: z.object({

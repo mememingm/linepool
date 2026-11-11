@@ -56,13 +56,16 @@ export class PcConnections {
       `SELECT 1 FROM shops WHERE connection_id=$1 AND site_id='linepool' AND kind='OFFICIAL' AND status='ACTIVE'`, [connection.id])).rowCount);
     const [numbers, plans] = await Promise.all([
       this.db.query<{ id: string; phone_number: string; region_id: string; resource_expires_at: Date | null;
-        source_missing: boolean; pc_capabilities: PcCapability[] }>(`SELECT id,phone_number,region_id,resource_expires_at,source_missing,pc_capabilities
-          FROM phone_numbers WHERE upstream_account_id=$1 ORDER BY phone_number,id`, [connection.id]),
+        source_missing: boolean; pc_capabilities: PcCapability[]; platforms: Array<{ id: string; name: string }> }>(
+        `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,n.source_missing,n.pc_capabilities,
+          COALESCE((SELECT json_agg(json_build_object('id',p.id,'name',p.name) ORDER BY p.name)
+            FROM number_platforms np JOIN platforms p ON p.id=np.platform_id WHERE np.number_id=n.id),'[]'::json) platforms
+          FROM phone_numbers n WHERE n.upstream_account_id=$1 ORDER BY n.phone_number,n.id`, [connection.id]),
       this.db.query<PlanRow>('SELECT * FROM pc_plans WHERE connection_id=$1 AND archived_at IS NULL ORDER BY created_at,id', [connection.id]),
     ]);
     return { connection: connectionView(connection, this.environment.isModuleEnabled(this.environment.product)), numbers: numbers.rows.map((row): PcNumber => ({ id: row.id,
       phoneNumber: row.phone_number, regionId: row.region_id, resourceExpiresAt: row.resource_expires_at?.toISOString() ?? null,
-      sourceMissing: row.source_missing, capabilities: this.environment.isModuleEnabled(this.environment.product) ? row.pc_capabilities : [] })), plans: plans.rows.map(planView), officialShop };
+      sourceMissing: row.source_missing, platforms: row.platforms, capabilities: this.environment.isModuleEnabled(this.environment.product) ? row.pc_capabilities : [] })), plans: plans.rows.map(planView), officialShop };
   }
   async capabilities(user: User, enabled: PcCapability[]) {
     this.requireModule();
