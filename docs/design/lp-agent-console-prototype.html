@@ -1,0 +1,1097 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>代理工作台</title>
+<style>
+/* =========================================================
+   LINEPOOL Agent Console — prototype (mock data only)
+   Palette follows the LinePool home / sign-in pages.
+   ========================================================= */
+:root {
+  --paper: #efebe3; --paper-2: #e7e2d7; --paper-3: #ddd7ca;
+  --card: #f8f5ef; --card-2: #fcfaf6; --card-hover: #fffdf9;
+  --ink-0: #151412; --ink-1: #3f3b36; --ink-2: #6b665d; --ink-3: #8a847a; --ink-4: #a59f94;
+  --rule: #d9d2c5; --rule-2: #e5dfd3; --rule-3: #ece7dd;
+  --signal: #e8461e; --signal-2: #ff6a3d; --signal-soft: #fbe5dc; --signal-ink: #fff4ee;
+  --board: #161513; --board-2: #1d1c19; --tile: #23211e; --tile-2: #2c2a26; --tile-ink: #f3eee4; --board-mute: #8f887c; --board-rule: #ffffff1a;
+  --ok: #1d7f47; --ok-soft: #dbeee1; --info: #2e5bc9; --info-soft: #e1e8f8; --warn: #a95a0b; --warn-soft: #f5e6cf; --bad: #c0321a; --bad-soft: #f7ddd5; --mute: #9d978c;
+  --mono: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, Consolas, monospace;
+  --serif: Georgia, 'Times New Roman', 'Noto Serif SC', 'Songti SC', serif;
+  --sans: Inter, 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --r-sm: 8px; --r: 12px; --r-lg: 16px;
+  --ease: cubic-bezier(.2, .8, .2, 1); --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --shadow-1: 0 1px 0 rgb(42 32 20 / 4%), 0 1px 2px rgb(42 32 20 / 4%);
+  --shadow-2: 0 1px 0 rgb(42 32 20 / 4%), 0 8px 24px -12px rgb(42 32 20 / 22%);
+  --shadow-3: 0 24px 64px -20px rgb(21 20 18 / 45%);
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --paper: #11100e; --paper-2: #191815; --paper-3: #22201c;
+  --card: #181714; --card-2: #1c1b18; --card-hover: #201f1b;
+  --ink-0: #ede8de; --ink-1: #cfc8bb; --ink-2: #a19a8e; --ink-3: #847e73; --ink-4: #6a655c;
+  --rule: #2f2c27; --rule-2: #272521; --rule-3: #22201d;
+  --signal: #ff5a2e; --signal-2: #ff7a52; --signal-soft: #35190f;
+  --board: #0a0908; --board-2: #12110f; --tile: #1d1b18; --tile-2: #262420;
+  --ok: #4fc282; --ok-soft: #14301f; --info: #7f9ff2; --info-soft: #18213b; --warn: #e2a256; --warn-soft: #33250f; --bad: #ff7d60; --bad-soft: #3a1a12; --mute: #6a655c;
+  --shadow-1: 0 1px 0 rgb(255 255 255 / 3%);
+  --shadow-2: 0 1px 0 rgb(255 255 255 / 3%), 0 10px 30px -14px #000;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+html { scroll-behavior: smooth; }
+body { min-height: 100dvh; background: var(--paper); color: var(--ink-0); font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; transition: background .3s var(--ease), color .3s var(--ease); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+a { color: inherit; text-decoration: none; }
+svg { flex-shrink: 0; }
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--ink-2); }
+.faint { color: var(--ink-3); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 6px; }
+::selection { background: var(--signal); color: #fff; }
+
+/* ---------- Shell ---------- */
+.app { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100dvh; }
+.side { position: sticky; top: 0; z-index: 20; display: flex; flex-direction: column; height: 100dvh; padding: 22px 14px 14px; background: var(--board); color: var(--tile-ink); isolation: isolate; overflow: hidden; }
+.side::before { content: ''; position: absolute; inset: 0; z-index: -1; background-image: radial-gradient(circle, #ffffff0d 1px, transparent 1.4px); background-size: 14px 14px; mask-image: linear-gradient(to bottom, #000 0%, transparent 45%); }
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 10px 22px; }
+.brand-word { font-size: 21px; font-weight: 800; letter-spacing: .02em; line-height: 1; }
+.brand-word em { font-family: var(--serif); font-weight: 400; font-size: 23px; color: var(--signal); }
+.brand small { padding: 3px 6px; border: 1px solid var(--board-rule); border-radius: 5px; font: 600 9px/1 var(--mono); letter-spacing: .18em; color: var(--board-mute); }
+.nav { display: grid; gap: 2px; overflow-y: auto; scrollbar-width: none; }
+.nav-label { margin: 18px 12px 6px; font: 600 11px var(--sans); letter-spacing: .12em; color: #7d776c; }
+.nav-label:first-child { margin-top: 0; }
+.nav-item { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; height: 38px; padding: 0 12px; border: 0; border-radius: 9px; background: none; color: #b9b2a5; font-size: 13.5px; text-align: left; transition: background .18s var(--ease), color .18s var(--ease); }
+.nav-item svg { color: #8a8378; transition: color .18s var(--ease); }
+.nav-item:hover { background: #ffffff0b; color: var(--tile-ink); }
+.nav-item:hover svg { color: var(--tile-ink); }
+.nav-item[aria-current="page"] { background: #ffffff10; color: #fff; font-weight: 600; }
+.nav-item[aria-current="page"] svg { color: var(--signal); }
+.nav-item[aria-current="page"]::before { content: ''; position: absolute; left: -14px; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--signal); box-shadow: 0 0 12px var(--signal); }
+.nav-badge { margin-left: auto; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; background: var(--signal); color: #fff; font: 600 11px/20px var(--mono); text-align: center; }
+.nav-badge.soft { background: #ffffff14; color: #d9d2c5; }
+.side-foot { display: grid; gap: 12px; margin-top: auto; padding: 14px; border: 1px solid var(--board-rule); border-radius: var(--r); background: #ffffff05; }
+.conn-line { display: flex; align-items: center; gap: 9px; font-size: 13px; }
+.pulse { position: relative; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex-shrink: 0; }
+.pulse::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: inherit; animation: ping 2s var(--ease) infinite; }
+@keyframes ping { 0% { transform: scale(1); opacity: .6; } 80%, 100% { transform: scale(2.8); opacity: 0; } }
+.conn-sub { font: 11px var(--mono); letter-spacing: .04em; color: var(--board-mute); }
+.who { display: flex; align-items: center; gap: 10px; padding-top: 12px; border-top: 1px dashed var(--board-rule); }
+.avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; background: linear-gradient(135deg, var(--signal-2), var(--signal)); color: #fff; font-weight: 700; font-size: 14px; }
+.who b { display: block; font-size: 13px; font-weight: 600; }
+.who span { font: 10.5px var(--mono); letter-spacing: .08em; color: var(--board-mute); }
+
+.main { min-width: 0; }
+.topbar { position: sticky; top: 0; z-index: 15; display: flex; align-items: center; gap: 12px; min-height: 68px; padding: 12px clamp(18px, 3vw, 40px); background: color-mix(in srgb, var(--paper) 82%, transparent); backdrop-filter: saturate(1.4) blur(14px); -webkit-backdrop-filter: saturate(1.4) blur(14px); border-bottom: 1px solid transparent; transition: border-color .2s var(--ease); }
+.topbar.scrolled { border-bottom-color: var(--rule-2); }
+.crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; font-size: 13px; color: var(--ink-3); }
+.crumbs b { color: var(--ink-0); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd { display: flex; align-items: center; gap: 10px; width: min(340px, 34vw); height: 38px; padding: 0 8px 0 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--card); color: var(--ink-3); font-size: 13px; text-align: left; transition: border-color .15s, box-shadow .15s, background .15s; }
+.cmd:hover { border-color: var(--ink-4); background: var(--card-hover); }
+.cmd span { flex: 1; }
+kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 6px; background: var(--paper); color: var(--ink-3); font: 11px var(--mono); }
+.icon-btn { position: relative; display: grid; place-items: center; width: 38px; height: 38px; border: 1px solid var(--rule); border-radius: 10px; background: var(--card); color: var(--ink-2); transition: color .15s, border-color .15s, background .15s, transform .1s; }
+.icon-btn:hover { color: var(--ink-0); border-color: var(--ink-4); background: var(--card-hover); }
+.icon-btn:active { transform: scale(.96); }
+.icon-btn .dot { position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border: 2px solid var(--card); border-radius: 50%; background: var(--signal); }
+
+.content { padding: 8px clamp(18px, 3vw, 40px) 64px; max-width: 1480px; }
+.page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 10px 0 24px; }
+.page-head h1 { margin: 0; font-size: 28px; font-weight: 800; line-height: 1.15; letter-spacing: -.025em; }
+.page-head h1 em { font-family: var(--serif); font-weight: 400; color: var(--signal); }
+.page-head p { margin: 6px 0 0; color: var(--ink-2); font-size: 13.5px; }
+.page-head .eyebrow { display: block; margin-bottom: 8px; font: 11px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-3); }
+
+/* Page transitions */
+.page { display: none; }
+.page.on { display: block; }
+.page.on > * { animation: rise .5s var(--ease-out) both; }
+.page.on > *:nth-child(2) { animation-delay: 40ms; } .page.on > *:nth-child(3) { animation-delay: 80ms; } .page.on > *:nth-child(4) { animation-delay: 120ms; } .page.on > *:nth-child(5) { animation-delay: 160ms; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+
+/* ---------- Buttons ---------- */
+.btn { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; padding: 0 15px; border: 1px solid var(--rule); border-radius: 10px; background: var(--card); color: var(--ink-0); font-weight: 600; font-size: 13px; white-space: nowrap; transition: background .15s var(--ease), border-color .15s var(--ease), transform .12s var(--ease), box-shadow .15s var(--ease); }
+.btn:hover { border-color: var(--ink-4); background: var(--card-hover); }
+.btn:active { transform: translateY(1px) scale(.99); }
+.btn.primary { border-color: var(--ink-0); background: var(--ink-0); color: var(--paper); }
+.btn.primary:hover { background: color-mix(in srgb, var(--ink-0) 88%, var(--signal)); box-shadow: 0 6px 18px -8px color-mix(in srgb, var(--ink-0) 60%, transparent); }
+.btn.signal { border-color: var(--signal); background: var(--signal); color: #fff; }
+.btn.signal:hover { background: color-mix(in srgb, var(--signal) 90%, #000); box-shadow: 0 6px 18px -6px color-mix(in srgb, var(--signal) 70%, transparent); }
+.btn.ghost { border-color: transparent; background: transparent; }
+.btn.ghost:hover { background: var(--paper-2); border-color: transparent; }
+.btn.sm { height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; gap: 6px; }
+.btn[disabled] { opacity: .45; cursor: not-allowed; transform: none; box-shadow: none; }
+.btn.board { border-color: #ffffff26; background: #ffffff0a; color: var(--tile-ink); }
+.btn.board:hover { background: #ffffff16; border-color: #ffffff3a; }
+.link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--ink-2); font-size: 12.5px; font-weight: 600; transition: color .15s, gap .2s var(--ease); }
+.link:hover { color: var(--signal); gap: 7px; }
+
+/* ---------- Cards ---------- */
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
+.s12 { grid-column: span 12; } .s8 { grid-column: span 8; } .s7 { grid-column: span 7; } .s6 { grid-column: span 6; } .s5 { grid-column: span 5; } .s4 { grid-column: span 4; } .s3 { grid-column: span 3; }
+.card { position: relative; min-width: 0; border: 1px solid var(--rule-2); border-radius: var(--r-lg); background: var(--card); box-shadow: var(--shadow-1); }
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 4px; }
+.card-head h2 { margin: 0; font-size: 14.5px; font-weight: 700; letter-spacing: -.005em; }
+.card-head p { margin: 3px 0 0; font-size: 12.5px; color: var(--ink-3); }
+.card-body { padding: 14px 20px 20px; }
+.kicker { font: 10.5px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--ink-3); }
+.divider { height: 1px; margin: 0 20px; background: repeating-linear-gradient(90deg, var(--rule) 0 4px, transparent 4px 8px); }
+
+/* ---------- KPI ---------- */
+.kpi { position: relative; display: grid; align-content: start; gap: 6px; min-height: 132px; padding: 18px 20px; overflow: hidden; text-align: left; transition: border-color .2s var(--ease), transform .2s var(--ease), box-shadow .2s var(--ease); }
+button.kpi:hover { border-color: var(--rule); transform: translateY(-2px); box-shadow: var(--shadow-2); }
+.kpi-label { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
+.kpi-label svg { color: var(--ink-3); }
+.kpi-value { font: 700 34px/1.1 var(--sans); letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.kpi-value small { margin-left: 4px; font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--ink-3); }
+.kpi-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 6px; font-size: 12px; color: var(--ink-2); }
+.delta { display: inline-flex; align-items: center; gap: 2px; font: 600 11.5px var(--mono); }
+.delta.up { color: var(--ok); } .delta.down { color: var(--bad); } .delta.flat { color: var(--ink-3); }
+.kpi .ring { position: absolute; top: 16px; right: 16px; width: 48px; height: 48px; }
+.kpi .ring circle:last-child { transition: stroke-dasharray 1.1s var(--ease-out); }
+.kpi .spark { position: absolute; right: 16px; top: 20px; width: 88px; height: 34px; overflow: visible; }
+.kpi.alert { background: linear-gradient(160deg, color-mix(in srgb, var(--signal) 9%, var(--card)), var(--card) 60%); border-color: color-mix(in srgb, var(--signal) 28%, var(--rule-2)); }
+.kpi.alert .kpi-value { color: var(--signal); }
+
+/* ---------- Pills / tags ---------- */
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600; white-space: nowrap; line-height: 1; }
+.pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); } .pill.info { background: var(--info-soft); color: var(--info); } .pill.warn { background: var(--warn-soft); color: var(--warn); } .pill.bad { background: var(--bad-soft); color: var(--bad); } .pill.mute { background: var(--paper-2); color: var(--ink-2); } .pill.ink { background: var(--ink-0); color: var(--paper); }
+.dotlabel { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; white-space: nowrap; }
+.dotlabel i { width: 7px; height: 7px; border-radius: 50%; }
+.plogo { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: #fff; font: 700 12px var(--sans); flex-shrink: 0; box-shadow: inset 0 0 0 1px #0000000f; }
+.plogo.lg { width: 38px; height: 38px; border-radius: 10px; font-size: 15px; }
+.plogos { display: inline-flex; }
+.plogos .plogo { width: 22px; height: 22px; font-size: 10px; border: 2px solid var(--card); border-radius: 7px; }
+.plogos .plogo + .plogo { margin-left: -6px; }
+.code-pill { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 3px 0 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--card-2); font: 700 13.5px var(--mono); letter-spacing: .14em; white-space: nowrap; }
+.code-pill button { display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: none; color: var(--ink-3); transition: background .15s, color .15s; }
+.code-pill button:hover { background: var(--paper-2); color: var(--ink-0); }
+
+/* ---------- Alerts (待处理) ---------- */
+.alerts { display: grid; padding: 6px 10px 10px; }
+.alert-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto 18px; align-items: center; gap: 14px; padding: 12px 10px; border: 0; border-radius: 12px; background: none; text-align: left; transition: background .18s var(--ease); }
+.alert-row:hover { background: var(--paper-2); }
+.alert-row:hover .chev { transform: translateX(3px); color: var(--ink-0); }
+.alert-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; }
+.alert-icon.bad { background: var(--bad-soft); color: var(--bad); } .alert-icon.warn { background: var(--warn-soft); color: var(--warn); } .alert-icon.info { background: var(--info-soft); color: var(--info); } .alert-icon.ok { background: var(--ok-soft); color: var(--ok); }
+.alert-row b { display: block; font-size: 13.5px; font-weight: 600; }
+.alert-row small { display: block; margin-top: 2px; color: var(--ink-3); font-size: 12px; line-height: 1.5; }
+.alert-count { font: 700 18px var(--sans); font-variant-numeric: tabular-nums; }
+.chev { color: var(--ink-4); transition: transform .2s var(--ease), color .2s; }
+.all-clear { display: grid; justify-items: center; gap: 10px; padding: 36px 20px; text-align: center; color: var(--ink-2); }
+
+/* ---------- Delivery distribution ---------- */
+.rate { display: flex; align-items: baseline; gap: 10px; }
+.rate b { font: 700 40px/1 var(--sans); letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.rate span { color: var(--ink-3); font-size: 12.5px; }
+.stackbar { display: flex; gap: 3px; height: 12px; margin: 16px 0 6px; border-radius: 999px; overflow: hidden; }
+.stackbar span { flex-basis: 0; min-width: 5px; transform-origin: left; animation: grow .9s var(--ease-out) both; }
+@keyframes grow { from { transform: scaleX(0); } }
+.legend { display: grid; margin: 8px 0 0; padding: 0; list-style: none; }
+.legend li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 44px; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--rule-3); font-size: 13px; }
+.legend li:first-child { border-top: 0; }
+.legend i { width: 9px; height: 9px; border-radius: 3px; }
+.legend b { font: 600 13px var(--mono); }
+.legend small { text-align: right; color: var(--ink-3); font: 11.5px var(--mono); }
+.note { display: flex; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--paper-2); color: var(--ink-2); font-size: 12px; line-height: 1.55; }
+
+/* ---------- Chart ---------- */
+.seg { display: inline-flex; padding: 3px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); }
+.seg button { position: relative; height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--ink-3); font-size: 12.5px; font-weight: 600; transition: color .15s, background .2s var(--ease), box-shadow .2s var(--ease); }
+.seg button:hover { color: var(--ink-0); }
+.seg button[aria-pressed="true"] { background: var(--card); color: var(--ink-0); box-shadow: 0 1px 2px rgb(0 0 0 / 10%), 0 0 0 1px var(--rule-2); }
+.chart-stats { display: flex; flex-wrap: wrap; gap: 8px 32px; padding: 10px 20px 0; }
+.chart-stats div { display: grid; gap: 1px; }
+.chart-stats b { font: 700 22px var(--sans); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.chart-stats span { color: var(--ink-3); font-size: 12px; }
+.chart { padding: 14px 20px 18px; }
+.plot { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: end; gap: var(--gap, 8px); height: 196px; padding-top: 24px; border-bottom: 1px solid var(--rule); background: linear-gradient(var(--rule-3) 1px, transparent 1px) 0 24px / 100% 25%; }
+.bar-col { position: relative; display: flex; justify-content: center; align-items: flex-end; height: 100%; }
+.bar { width: min(100%, 22px); height: var(--h); border-radius: 5px 5px 2px 2px; background: var(--ink-0); transform-origin: bottom; animation: rise-bar .8s var(--ease-out) both; animation-delay: calc(var(--i) * 18ms); transition: background .15s; }
+@keyframes rise-bar { from { transform: scaleY(0); } }
+.bar.zero { height: 3px; background: var(--rule); border-radius: 2px; }
+.bar-col.today .bar { background: var(--signal); }
+.bar-col:hover .bar:not(.zero) { background: var(--signal); }
+.bar-col .tip { position: absolute; bottom: calc(var(--h) + 10px); left: 50%; z-index: 3; padding: 5px 9px; border-radius: 7px; background: var(--ink-0); color: var(--paper); font: 11.5px/1.3 var(--mono); white-space: nowrap; opacity: 0; transform: translate(-50%, 4px); transition: opacity .15s, transform .15s var(--ease); pointer-events: none; }
+.bar-col:hover .tip { opacity: 1; transform: translate(-50%, 0); }
+.axis { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--gap, 8px); padding-top: 8px; color: var(--ink-3); font: 10.5px var(--mono); text-align: center; white-space: nowrap; }
+
+/* ---------- Health ---------- */
+.health-list { display: grid; gap: 10px; }
+.health-row { display: grid; grid-template-columns: 82px minmax(0, 1fr) 36px; align-items: center; gap: 12px; font-size: 12.5px; }
+.health-row span:first-child { color: var(--ink-2); }
+.track { height: 8px; border-radius: 999px; background: var(--paper-2); overflow: hidden; }
+.track span { display: block; height: 100%; border-radius: inherit; transform-origin: left; animation: grow .9s var(--ease-out) both; }
+.health-row b { font: 600 12.5px var(--mono); text-align: right; }
+
+/* ---------- Tables ---------- */
+.toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--rule-2); }
+.toolbar .grow { flex: 1; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--card); color: var(--ink-1); font-size: 12.5px; font-weight: 600; transition: all .18s var(--ease); }
+.chip:hover { border-color: var(--ink-4); }
+.chip i { width: 6px; height: 6px; border-radius: 50%; }
+.chip b { font: 600 11px var(--mono); color: var(--ink-3); }
+.chip[aria-pressed="true"] { border-color: var(--ink-0); background: var(--ink-0); color: var(--paper); }
+.chip[aria-pressed="true"] b { color: color-mix(in srgb, var(--paper) 70%, transparent); }
+.input { position: relative; display: flex; align-items: center; }
+.input svg { position: absolute; left: 10px; color: var(--ink-3); pointer-events: none; }
+.input input, .select { height: 32px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 9px; background: var(--card); outline: none; font-size: 13px; transition: border-color .15s, box-shadow .15s; }
+.input input { width: 220px; padding-left: 32px; }
+.input input:focus, .select:focus { border-color: var(--ink-0); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink-0) 9%, transparent); }
+.table-wrap { overflow-x: auto; scrollbar-width: thin; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; }
+th { position: sticky; top: 0; padding: 10px 16px; background: var(--card); font: 500 10.5px var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); text-align: left; white-space: nowrap; border-bottom: 1px solid var(--rule-2); }
+td { padding: 13px 16px; border-bottom: 1px solid var(--rule-3); font-size: 13px; vertical-align: middle; }
+tbody tr { transition: background .15s var(--ease); }
+tbody tr.clickable { cursor: pointer; }
+tbody tr.clickable:hover { background: var(--card-hover); }
+tbody tr.sel { background: var(--paper-2); }
+tbody tr:last-child td { border-bottom: 0; }
+td.r, th.r { text-align: right; }
+.cell-main { display: block; font-weight: 600; }
+.cell-sub { display: block; margin-top: 2px; color: var(--ink-3); font-size: 12px; }
+.period { display: grid; gap: 6px; min-width: 150px; }
+.period-track { position: relative; height: 5px; border-radius: 999px; background: var(--paper-2); overflow: hidden; }
+.period-track span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--ink-0); }
+.period-track span.done { background: var(--ink-4); }
+.period-track em { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--bad); border-radius: 2px; }
+.period small { display: flex; justify-content: space-between; color: var(--ink-3); font: 11px var(--mono); }
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--rule-2); font-size: 12.5px; color: var(--ink-2); }
+.pager-btns { display: flex; align-items: center; gap: 6px; }
+.empty { display: grid; justify-items: center; gap: 8px; padding: 52px 20px; text-align: center; color: var(--ink-2); }
+.empty .ico { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: var(--paper-2); color: var(--ink-3); }
+.empty b { color: var(--ink-0); font-size: 14.5px; }
+.empty span { max-width: 360px; font-size: 13px; }
+
+/* ---------- Drawer ---------- */
+.scrim { position: fixed; inset: 0; z-index: 40; background: rgb(21 20 18 / 38%); backdrop-filter: blur(2px); opacity: 0; pointer-events: none; transition: opacity .3s var(--ease); }
+.scrim.open { opacity: 1; pointer-events: auto; }
+.drawer { position: fixed; top: 10px; right: 10px; bottom: 10px; z-index: 41; display: flex; flex-direction: column; width: min(520px, calc(100vw - 20px)); border: 1px solid var(--rule); border-radius: 18px; background: var(--card); box-shadow: var(--shadow-3); transform: translateX(calc(100% + 24px)); transition: transform .45s var(--ease-out); }
+.drawer.open { transform: none; }
+.drawer-head { display: flex; align-items: flex-start; gap: 12px; padding: 20px 20px 16px; border-bottom: 1px solid var(--rule-2); }
+.drawer-head h3 { margin: 4px 0 0; font: 700 19px var(--mono); letter-spacing: .02em; }
+.drawer-body { flex: 1; overflow-y: auto; padding: 18px 20px 24px; scrollbar-width: thin; }
+.drawer-foot { display: flex; gap: 8px; padding: 14px 20px; border-top: 1px solid var(--rule-2); }
+.verdict { position: relative; display: grid; gap: 8px; padding: 16px 16px 16px 18px; border-radius: 14px; overflow: hidden; }
+.verdict::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: currentColor; }
+.verdict.ok { background: var(--ok-soft); color: var(--ok); } .verdict.warn { background: var(--warn-soft); color: var(--warn); } .verdict.bad { background: var(--bad-soft); color: var(--bad); } .verdict.info { background: var(--info-soft); color: var(--info); }
+.verdict-title { display: flex; align-items: center; gap: 9px; font-size: 14.5px; font-weight: 700; }
+.verdict p { margin: 0; color: var(--ink-1); font-size: 13px; line-height: 1.65; }
+.verdict-more { display: flex; flex-wrap: wrap; gap: 6px; }
+.reply { display: grid; gap: 10px; margin-top: 14px; padding: 14px; border: 1px dashed var(--rule); border-radius: 12px; background: var(--card-2); }
+.reply-head { display: flex; justify-content: space-between; align-items: center; }
+.reply p { margin: 0; font-size: 13px; line-height: 1.7; color: var(--ink-1); }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; margin: 16px 0 0; overflow: hidden; border: 1px solid var(--rule-2); border-radius: 12px; background: var(--rule-2); }
+.facts div { display: grid; gap: 3px; padding: 11px 13px; background: var(--card); }
+.facts dt { color: var(--ink-3); font-size: 11.5px; }
+.facts dd { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.timeline { position: relative; margin: 10px 0 0; padding: 0 0 0 4px; list-style: none; }
+.timeline li { position: relative; display: grid; gap: 4px; padding: 0 0 18px 24px; }
+.timeline li::before { content: ''; position: absolute; left: 5px; top: 16px; bottom: -2px; width: 1px; background: var(--rule); }
+.timeline li:last-child::before { display: none; }
+.timeline .tdot { position: absolute; left: 0; top: 4px; width: 11px; height: 11px; border: 2px solid var(--card); border-radius: 50%; background: var(--ink-4); box-shadow: 0 0 0 1px var(--rule); }
+.timeline .tdot.ok { background: var(--ok); } .timeline .tdot.bad { background: var(--bad); } .timeline .tdot.warn { background: var(--warn); } .timeline .tdot.info { background: var(--info); } .timeline .tdot.ink { background: var(--ink-0); }
+.timeline .t-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; }
+.timeline .t-head b { font-weight: 600; }
+.timeline .t-head time { color: var(--ink-3); font: 11.5px var(--mono); }
+.timeline .t-body { padding: 10px 12px; border-radius: 10px; background: var(--paper-2); font-size: 12.5px; line-height: 1.6; color: var(--ink-1); }
+.timeline .t-body .code-pill { margin-top: 8px; }
+.section-title { display: flex; align-items: center; justify-content: space-between; margin: 24px 0 4px; }
+
+/* ---------- Command palette ---------- */
+.palette { position: fixed; inset: 0; z-index: 60; display: grid; place-items: start center; padding-top: 12vh; background: rgb(21 20 18 / 36%); backdrop-filter: blur(4px); opacity: 0; pointer-events: none; transition: opacity .2s var(--ease); }
+.palette.open { opacity: 1; pointer-events: auto; }
+.palette-box { width: min(620px, calc(100vw - 32px)); overflow: hidden; border: 1px solid var(--rule); border-radius: 16px; background: var(--card); box-shadow: var(--shadow-3); transform: translateY(-8px) scale(.98); transition: transform .3s var(--ease-out); }
+.palette.open .palette-box { transform: none; }
+.palette-input { display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--rule-2); }
+.palette-input svg { color: var(--ink-3); }
+.palette-input input { flex: 1; height: 54px; border: 0; outline: none; background: none; font-size: 15px; }
+.palette-list { max-height: 380px; overflow-y: auto; padding: 8px; }
+.palette-group { padding: 8px 10px 4px; font: 10.5px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); }
+.palette-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 10px; border: 0; border-radius: 10px; background: none; text-align: left; font-size: 13.5px; }
+.palette-item .sub { margin-left: auto; color: var(--ink-3); font-size: 12px; }
+.palette-item[aria-selected="true"] { background: var(--paper-2); }
+.palette-item svg { color: var(--ink-3); }
+.palette-foot { display: flex; gap: 14px; padding: 10px 16px; border-top: 1px solid var(--rule-2); color: var(--ink-3); font-size: 11.5px; }
+.palette-foot span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ---------- Shop ---------- */
+.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
+.product { position: relative; display: flex; flex-direction: column; gap: 14px; padding: 18px; border: 1px solid var(--rule-2); border-radius: 14px; background: var(--card-2); transition: border-color .2s var(--ease), transform .2s var(--ease), box-shadow .2s var(--ease); }
+.product:hover { border-color: var(--rule); transform: translateY(-2px); box-shadow: var(--shadow-2); }
+.product.held { border-style: dashed; border-color: color-mix(in srgb, var(--bad) 40%, var(--rule)); }
+.product.off { opacity: .78; }
+.p-top { display: flex; align-items: flex-start; gap: 12px; }
+.p-top > div { flex: 1; min-width: 0; }
+.p-top b { display: block; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.p-top span { font-size: 12px; color: var(--ink-3); }
+.price { display: flex; align-items: baseline; gap: 6px; }
+.price b { font: 700 30px/1 var(--sans); letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.price span { font-size: 12px; color: var(--ink-3); }
+.p-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.p-stats div { display: grid; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--paper-2); }
+.p-stats small { color: var(--ink-3); font-size: 11.5px; }
+.p-stats b { font: 700 16px var(--sans); font-variant-numeric: tabular-nums; }
+.p-stats b.low { color: var(--warn); } .p-stats b.none { color: var(--bad); }
+.hold-note { display: flex; gap: 8px; padding: 9px 11px; border-radius: 9px; background: var(--bad-soft); color: var(--bad); font-size: 12px; line-height: 1.5; }
+.p-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 12px; border-top: 1px dashed var(--rule); }
+.switch { display: inline-flex; align-items: center; gap: 9px; padding: 0; border: 0; background: none; color: var(--ink-1); font-size: 12.5px; font-weight: 600; }
+.switch i { position: relative; width: 36px; height: 21px; border-radius: 999px; background: var(--paper-3); transition: background .25s var(--ease); }
+.switch i::after { content: ''; position: absolute; top: 2.5px; left: 2.5px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 25%); transition: transform .3s var(--ease-out); }
+.switch[aria-checked="true"] i { background: var(--ok); }
+.switch[aria-checked="true"] i::after { transform: translateX(15px); }
+.switch[disabled] { opacity: .5; cursor: not-allowed; }
+.add-card { display: grid; place-items: center; align-content: center; gap: 10px; min-height: 260px; border: 1.5px dashed var(--rule); border-radius: 14px; background: none; color: var(--ink-2); transition: all .2s var(--ease); }
+.add-card:hover { border-color: var(--ink-0); color: var(--ink-0); background: var(--card-2); }
+.add-card .ico { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--paper-2); transition: transform .3s var(--ease-out); }
+.add-card:hover .ico { transform: rotate(90deg); }
+
+/* Dialog */
+.modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; background: rgb(21 20 18 / 42%); backdrop-filter: blur(3px); opacity: 0; pointer-events: none; transition: opacity .25s var(--ease); }
+.modal.open { opacity: 1; pointer-events: auto; }
+.modal-box { display: grid; grid-template-columns: minmax(0, 1fr) 280px; width: min(800px, 100%); max-height: calc(100dvh - 32px); overflow: auto; border: 1px solid var(--rule); border-radius: 20px; background: var(--card); box-shadow: var(--shadow-3); transform: translateY(12px) scale(.98); transition: transform .4s var(--ease-out); }
+.modal.open .modal-box { transform: none; }
+.form { display: grid; gap: 16px; padding: 26px; }
+.form h3 { margin: 0; font-size: 19px; letter-spacing: -.01em; }
+.form label, .form .label { display: grid; gap: 7px; font-size: 12.5px; font-weight: 600; color: var(--ink-1); }
+.form .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.field { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--card-2); outline: none; font-size: 14px; transition: border-color .15s, box-shadow .15s; }
+.field:focus { border-color: var(--ink-0); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink-0) 9%, transparent); }
+.field:disabled { opacity: .6; }
+.hint { font-weight: 400; font-size: 12px; color: var(--ink-3); }
+.seg.full { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+.seg.full button { height: 32px; }
+.form-actions { display: flex; justify-content: flex-end; gap: 10px; padding-top: 6px; }
+.preview-pane { display: grid; align-content: start; gap: 12px; padding: 26px 20px; border-left: 1px dashed var(--rule); background: var(--paper); }
+
+/* ---------- Board (dark) ---------- */
+.board { position: relative; overflow: hidden; border-radius: var(--r-lg); background: var(--board); color: var(--tile-ink); box-shadow: var(--shadow-2); isolation: isolate; }
+.board::before { content: ''; position: absolute; inset: 0; z-index: -1; background-image: radial-gradient(circle, #ffffff10 1px, transparent 1.4px); background-size: 14px 14px; mask-image: radial-gradient(ellipse at 80% 0%, #000, transparent 70%); }
+.board-head { display: flex; align-items: center; gap: 10px; padding: 18px 22px 0; font: 10.5px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--board-mute); }
+.live { display: inline-flex; align-items: center; gap: 7px; color: var(--signal-2); }
+.live i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; animation: blink 1.6s infinite; }
+@keyframes blink { 50% { opacity: .2; } }
+.wait-console { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 20px 28px; align-items: end; padding: 18px 22px 22px; }
+.wait-console select { width: 100%; height: 44px; padding: 0 14px; border: 1px solid #ffffff24; border-radius: 10px; background: #ffffff0a; color: var(--tile-ink); font: 14px var(--mono); outline: none; }
+.wait-console select:focus { border-color: var(--signal-2); }
+.wait-console select option { color: #000; }
+.clock { font: 700 46px/1 var(--mono); letter-spacing: .02em; font-variant-numeric: tabular-nums; color: #ffb199; text-align: right; transition: color .3s; }
+.clock.idle { color: #ffffff26; }
+.flaps { display: flex; gap: 5px; }
+.flap { position: relative; display: grid; place-items: center; width: 40px; height: 54px; border-radius: 6px; background: linear-gradient(var(--tile-2) 50%, var(--tile) 50%); color: #ffb199; font: 700 28px var(--mono); box-shadow: inset 0 -1px 0 #0006, 0 2px 0 #0004; animation: flip .55s var(--ease-out) both; animation-delay: calc(var(--i) * 55ms); }
+.flap::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #0008; }
+@keyframes flip { from { transform: perspective(200px) rotateX(-90deg); opacity: 0; } }
+.feed .msg { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--rule-3); transition: background .2s; }
+.feed .msg:last-child { border-bottom: 0; }
+.feed .msg:hover { background: var(--card-hover); }
+.feed .msg.new { animation: newmsg 1.6s var(--ease-out); }
+@keyframes newmsg { 0% { background: var(--signal-soft); } 100% { background: transparent; } }
+.unread { width: 8px; height: 8px; border-radius: 50%; background: var(--signal); }
+.unread.read { background: transparent; box-shadow: inset 0 0 0 1.5px var(--rule); }
+.msg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 12px; color: var(--ink-3); }
+.msg-head b { color: var(--ink-0); font: 600 13px var(--mono); }
+.msg p { margin: 4px 0 0; font-size: 13px; color: var(--ink-1); overflow-wrap: anywhere; }
+
+/* ---------- Skeleton ---------- */
+.sk { position: relative; overflow: hidden; border-radius: 8px; background: var(--paper-2); }
+.sk::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--card) 70%, transparent), transparent); transform: translateX(-100%); animation: shimmer 1.2s infinite; }
+@keyframes shimmer { to { transform: translateX(100%); } }
+
+/* ---------- Toast ---------- */
+.toasts { position: fixed; left: 50%; bottom: 24px; z-index: 70; display: grid; gap: 8px; justify-items: center; transform: translateX(-50%); pointer-events: none; }
+.toast { display: flex; align-items: center; gap: 10px; padding: 10px 14px 10px 12px; border-radius: 12px; background: var(--ink-0); color: var(--paper); font-size: 13px; box-shadow: 0 14px 32px -12px rgb(0 0 0 / 50%); animation: toast-in .45s var(--ease-out) both; }
+.toast.out { animation: toast-out .3s var(--ease) both; }
+.toast svg { color: var(--ok); }
+:root[data-theme="dark"] .toast svg { color: #1d7f47; }
+.toast .mono { color: #ffb199; letter-spacing: .12em; }
+:root[data-theme="dark"] .toast .mono { color: var(--signal); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(14px) scale(.96); } }
+@keyframes toast-out { to { opacity: 0; transform: translateY(8px) scale(.98); } }
+
+.split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.sticky { position: sticky; top: 84px; }
+.mini-list { margin: 0; padding: 0; list-style: none; }
+.mini-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid var(--rule-3); font-size: 12.5px; }
+.tabbar { display: none; }
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1240px) {
+  .s8, .s7, .s6, .s5, .s4 { grid-column: span 12; }
+  .s3 { grid-column: span 6; }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .sticky { position: static; }
+}
+@media (max-width: 860px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .side { display: none; }
+  .topbar { padding-inline: 16px; }
+  .cmd { width: 38px; padding: 0; justify-content: center; }
+  .cmd span, .cmd kbd { display: none; }
+  .content { padding: 4px 16px 104px; }
+  .page-head h1 { font-size: 24px; }
+  .s3 { grid-column: span 6; }
+  .kpi { min-height: 118px; padding: 16px; }
+  .kpi-value { font-size: 28px; }
+  .kpi .spark, .kpi .ring { transform: scale(.85); transform-origin: top right; }
+  .hide-m { display: none; }
+  .wait-console { grid-template-columns: minmax(0, 1fr); }
+  .clock { text-align: left; font-size: 38px; }
+  .modal-box { grid-template-columns: minmax(0, 1fr); }
+  .preview-pane { display: none; }
+  .input input { width: 100%; }
+  .input { flex: 1 1 100%; }
+  .drawer { top: auto; left: 0; right: 0; bottom: 0; width: 100%; max-height: 92dvh; border-radius: 20px 20px 0 0; transform: translateY(100%); }
+  .facts { grid-template-columns: minmax(0, 1fr); }
+  .tabbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); background: color-mix(in srgb, var(--board) 94%, transparent); backdrop-filter: blur(12px); }
+  .tabbar button { position: relative; display: grid; justify-items: center; gap: 3px; padding: 7px 0; border: 0; background: none; color: #9a9387; font-size: 10.5px; }
+  .tabbar button[aria-current="page"] { color: #fff; }
+  .tabbar button[aria-current="page"] svg { color: var(--signal); }
+  .tabbar .nav-badge { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 16px; height: 16px; font-size: 9.5px; line-height: 16px; padding: 0 4px; }
+}
+:root.still *, :root.still *::before, :root.still *::after { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0ms !important; transition-duration: .001ms !important; } html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side" aria-label="代理导航">
+    <div class="brand"><span class="brand-word">LINE<em>pool</em></span><small>AGENT</small></div>
+    <nav class="nav" id="nav"></nav>
+    <div class="side-foot">
+      <div class="conn-line"><span class="pulse"></span>PC 连接正常</div>
+      <div class="conn-sub">最近同步 · <span id="syncAgo">刚刚</span></div>
+      <div class="who"><span class="avatar">X</span><div><b>xiaoming</b><span>官方店铺 · PINCLODE</span></div></div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar" id="topbar">
+      <div class="crumbs"><span class="hide-m">代理工作台</span><span class="hide-m">/</span><b id="crumb"></b></div>
+      <button class="cmd" id="cmdBtn" aria-label="搜索订单号或号码"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span>搜索订单号、号码…</span><kbd>Ctrl K</kbd></button>
+      <button class="icon-btn" id="bellBtn" aria-label="待处理问题"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="dot" id="bellDot"></span></button>
+      <button class="icon-btn" id="themeBtn" aria-label="切换深浅色"><svg id="themeIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>
+    </header>
+    <main class="content" id="content"></main>
+  </div>
+</div>
+<nav class="tabbar" id="tabbar" aria-label="代理导航"></nav>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer" tabindex="-1" style="outline:none" role="dialog" aria-modal="true" aria-labelledby="drawerTitle"></aside>
+<div class="palette" id="palette" role="dialog" aria-modal="true" aria-label="搜索">
+  <div class="palette-box">
+    <div class="palette-input"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="palQ" placeholder="输入订单号、号码，或页面名称" autocomplete="off"><kbd>Esc</kbd></div>
+    <div class="palette-list" id="palList" role="listbox"></div>
+    <div class="palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd>选择</span><span><kbd>Enter</kbd>打开</span><span>买家报订单号时，在这里直接查</span></div>
+  </div>
+</div>
+<div class="modal" id="modal"></div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script>
+'use strict';
+/* =================== Icons =================== */
+const P = {
+  overview: '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  sales: '<path d="M4 2v20l3-2 3 2 3-2 3 2 3-2 1 .7V2l-1 .7-3-2-3 2-3-2-3 2-3-2z" transform="scale(.92) translate(1 1)"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  deliveries: '<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
+  numbers: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M11 18h2"/>',
+  shop: '<path d="M4 7h16l-1.4 12.2a2 2 0 0 1-2 1.8H7.4a2 2 0 0 1-2-1.8z"/><path d="M8.5 7V6a3.5 3.5 0 0 1 7 0v1"/>',
+  messages: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 13h5"/>',
+  connection: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  chev: '<path d="m9 18 6-6-6-6"/>',
+  alert: '<path d="m10.3 3.9-8.2 14A2 2 0 0 0 3.8 21h16.4a2 2 0 0 0 1.7-3.1l-8.2-14a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="m8.5 12 2.5 2.5 5-5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/>',
+  unlink: '<path d="m18.8 13.4 1.7-1.7a5 5 0 0 0-7-7l-1.7 1.7M5.2 10.6l-1.7 1.7a5 5 0 0 0 7 7l1.7-1.7M8 2v3M2 8h3M16 22v-3M22 16h-3"/>',
+  retry: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  hold: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  download: '<path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  cart: '<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.6 12.4a2 2 0 0 0 2 1.6h8.2a2 2 0 0 0 2-1.6L21 7H6"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v7H2v-7z"/>',
+};
+const ic = (n, s = 18, w = 2) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
+
+/* =================== Mock data (illustrative only) =================== */
+let seed = 20261110; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const pick = a => a[Math.floor(rnd() * a.length)];
+const NOW = Date.now(), H = 36e5, DAY = 864e5;
+const PLATFORMS = { google: { name: 'Google', color: '#4285f4' }, telegram: { name: 'Telegram', color: '#229ed9' }, whatsapp: { name: 'WhatsApp', color: '#25a35a' }, openai: { name: 'OpenAI', color: '#2b2a27' } };
+const STATES = { AVAILABLE: ['可取码', 'var(--ok)'], TERM_PENDING: ['期限待确认', 'var(--info)'], EXPIRED: ['资源已到期', 'var(--warn)'], SOURCE_MISSING: ['上游已缺失', 'var(--bad)'], UNSUPPORTED: ['本站不可用', 'var(--mute)'] };
+const SENDER = { google: ['22000', 'G-{c} 是你的 Google 验证码。'], telegram: ['85474', 'Telegram code: {c}. Do not give this code to anyone.'], whatsapp: ['29283', '你的 WhatsApp 代码：{c}。请勿与他人分享。'], openai: ['OpenAI', 'Your OpenAI verification code is {c}'] };
+const code6 = () => String(100000 + Math.floor(rnd() * 899999));
+
+const numbers = Array.from({ length: 120 }, (_, i) => {
+  const region = rnd() < .86 ? 'US' : 'GB'; const r = rnd();
+  const phone = region === 'US' ? `+1 ${pick(['415', '628', '213', '646', '312'])} ${200 + Math.floor(rnd() * 799)} ${1000 + Math.floor(rnd() * 8999)}` : `+44 7700 ${100000 + Math.floor(rnd() * 899999)}`;
+  const state = r < .5 ? 'AVAILABLE' : r < .76 ? 'TERM_PENDING' : r < .95 ? 'EXPIRED' : r < .98 ? 'SOURCE_MISSING' : 'UNSUPPORTED';
+  const exp = state === 'AVAILABLE' ? NOW + (8 + rnd() * 60) * DAY : state === 'EXPIRED' ? NOW - (1 + rnd() * 20) * DAY : state === 'TERM_PENDING' ? null : NOW + rnd() * 30 * DAY;
+  return { id: 'n' + i, phone, region, state, resourceExpiresAt: exp, sourceMissing: state === 'SOURCE_MISSING', resourceStatus: state === 'SOURCE_MISSING' ? 'OFFLINE' : 'ONLINE' };
+});
+const products = [
+  { id: 'p1', platform: 'google', region: 'US', days: 30, name: '美国 Google 30 天托管', points: 10, stock: 34, active: true, hold: null },
+  { id: 'p2', platform: 'telegram', region: 'US', days: 7, name: 'Telegram 7 天托管', points: 1, stock: 3, active: true, hold: null },
+  { id: 'p3', platform: 'whatsapp', region: 'GB', days: 30, name: '英国 WhatsApp 30 天', points: 18, stock: 0, active: false, hold: null },
+  { id: 'p4', platform: 'openai', region: 'US', days: 7, name: 'OpenAI 7 天托管', points: 6, stock: 21, active: true, hold: '平台核对中：近 24 小时买家反馈较多，核对后恢复' },
+];
+const buyers = Array.from({ length: 26 }, () => Math.floor(rnd() * 0xffffffff).toString(16).padStart(8, '0'));
+const sellable = numbers.filter(n => n.state === 'AVAILABLE' || n.state === 'TERM_PENDING');
+const sales = Array.from({ length: 64 }, (_, i) => {
+  const product = pick([products[0], products[0], products[1], products[3], products[2]]);
+  const at = i < 4 ? NOW - (i * 2.3 + rnd()) * H : NOW - (rnd() ** 1.35) * 32 * DAY;
+  const n = pick(sellable);
+  const d = new Date(at); const no = `LP${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}${String(1000 + i * 37 % 9000)}`;
+  const expires = at + product.days * DAY;
+  return { id: 'a' + i, orderNumber: no, orderedAt: at, productId: product.id, productName: product.name, platform: product.platform, region: product.region, days: product.days, points: product.points, numberId: n.id, phone: n.phone, startsAt: at + 4e3, expiresAt: expires, releasedAt: null, buyer: pick(buyers) };
+}).sort((a, b) => b.orderedAt - a.orderedAt);
+sales[30].releasedAt = sales[30].orderedAt + 2 * DAY;
+const active = s => !s.releasedAt && s.expiresAt > NOW;
+// Plant risks: three active services whose number expires first, one on a missing source.
+sales.filter(active).slice(5, 8).forEach((s, k) => { const n = numbers.find(x => x.id === s.numberId); n.state = 'AVAILABLE'; n.resourceExpiresAt = Math.min(s.expiresAt - DAY, NOW + (2 + k * 3) * DAY); });
+{ const s = sales.filter(active)[9]; const n = numbers.find(x => x.id === s.numberId); n.state = 'SOURCE_MISSING'; n.sourceMissing = true; n.resourceStatus = 'OFFLINE'; }
+
+/* Messages + delivery outcomes */
+let msgSeq = 0;
+const deliveries = [];
+function addMsg(numberId, platform, at, outcome, saleId, extra = {}) {
+  const n = numbers.find(x => x.id === numberId); const c = code6();
+  const [sender, tpl] = platform ? SENDER[platform] : ['10690', '【验证】您的验证码为 {c}，5 分钟内有效。'];
+  deliveries.push({ id: 'm' + (msgSeq++), numberId, phone: n.phone, sender, body: tpl.replace('{c}', c), code: c, at, outcome, platform, saleId, read: at < NOW - 3 * H, ...extra });
+}
+sales.forEach((s, i) => {
+  const end = Math.min(NOW, s.releasedAt || s.expiresAt);
+  const k = i % 9 === 4 ? 0 : 1 + Math.floor(rnd() * 3);
+  for (let j = 0; j < k; j++) { const at = s.startsAt + rnd() * Math.min(end - s.startsAt, 6 * DAY); if (at < NOW) addMsg(s.numberId, s.platform, at, 'DELIVERED', s.id); }
+});
+{ const s = sales.filter(active)[2]; deliveries.filter(d => d.saleId === s.id).forEach(d => { d.outcome = 'UNMATCHED'; d.platform = null; d.sender = '10690'; d.body = `【验证】您的验证码为 ${d.code}，5 分钟内有效。`; d.saleId = null; }); if (!deliveries.some(d => d.numberId === s.numberId && d.outcome === 'UNMATCHED')) addMsg(s.numberId, null, NOW - 40 * 6e4, 'UNMATCHED', null); }
+{ const s = sales.filter(active)[3]; addMsg(s.numberId, s.platform, NOW - 25 * 6e4, 'RETRYING', null, { attempt: { status: 'RETRYING', attempts: 2, nextAttemptAt: NOW + 4 * 6e4 } }); }
+{ const s = sales.filter(active)[11]; addMsg(s.numberId, s.platform, NOW - 5 * H, 'FAILED', null, { attempt: { status: 'FAILED', attempts: 5, nextAttemptAt: null } }); }
+for (let i = 0; i < 7; i++) { const n = pick(sellable); addMsg(n.id, pick(['google', 'telegram', 'whatsapp']), NOW - rnd() * 6 * DAY, 'NO_BUYER', null); }
+addMsg(pick(sellable).id, null, NOW - 30 * H, 'UNMATCHED', null);
+addMsg(pick(sellable).id, 'google', NOW - 50 * H, 'AMBIGUOUS', null);
+deliveries.sort((a, b) => b.at - a.at);
+deliveries.slice(0, 3).forEach(d => d.read = false);
+
+/* =================== Helpers =================== */
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const fmt = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const fmtDay = t => { const d = new Date(t); return `${d.getMonth() + 1}月${d.getDate()}日`; };
+const ago = t => { const s = (Date.now() - t) / 1e3; if (s < 45) return '刚刚'; if (s < 3600) return `${Math.round(s / 60)} 分钟前`; if (s < 86400) return `${Math.floor(s / 3600)} 小时前`; return `${Math.floor(s / 86400)} 天前`; };
+const inDays = t => Math.ceil((t - NOW) / DAY);
+const region = r => ({ US: '美国', GB: '英国' }[r] || r);
+const plogo = (p, cls = '') => `<span class="plogo ${cls}" style="background:${PLATFORMS[p].color}" title="${PLATFORMS[p].name}">${PLATFORMS[p].name[0]}</span>`;
+const startOfDay = (offset = 0) => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - offset); return +d; };
+const numberOf = s => numbers.find(n => n.id === s.numberId);
+function status(s) { if (s.releasedAt) return 'RELEASED'; return s.expiresAt <= NOW ? 'EXPIRED' : 'ACTIVE'; }
+const STATUS = { ACTIVE: ['服务中', 'ok'], EXPIRED: ['已到期', 'mute'], RELEASED: ['已释放', 'mute'] };
+const OUTCOME = { DELIVERED: ['已投递', 'ok', 'check'], NO_BUYER: ['无对应买家', 'mute', 'user'], UNMATCHED: ['未识别平台', 'warn', 'help'], AMBIGUOUS: ['无法判定', 'warn', 'help'], RETRYING: ['重试中', 'info', 'retry'], FAILED: ['投递失败', 'bad', 'alert'], PENDING: ['处理中', 'mute', 'clock'] };
+const pill = (label, tone, dot = true) => `<span class="pill ${tone}">${dot ? '<i></i>' : ''}${label}</span>`;
+function risks(s) {
+  if (status(s) !== 'ACTIVE') return [];
+  const n = numberOf(s), out = [];
+  if (n.resourceExpiresAt != null && n.resourceExpiresAt < s.expiresAt) out.push('RESOURCE_EXPIRES_BEFORE_SERVICE');
+  if (n.sourceMissing || !['LOCAL', 'ONLINE'].includes(n.resourceStatus)) out.push('RESOURCE_UNAVAILABLE');
+  return out;
+}
+
+/* Diagnosis mirrors the backend rules in docs/handoff/lp-agent-aftersales-backend-brief.md §4.3. */
+function diagnose(s) {
+  const st = status(s), n = numberOf(s), end = Math.min(NOW, s.releasedAt || s.expiresAt);
+  const inWindow = deliveries.filter(d => d.numberId === s.numberId && d.at >= s.startsAt && d.at <= end);
+  const codes = [];
+  if (inWindow.some(d => d.saleId === s.id && d.outcome === 'DELIVERED')) codes.push('DELIVERED_OK');
+  if (!inWindow.length) codes.push('NO_MESSAGE_RECEIVED');
+  if (inWindow.some(d => d.outcome === 'UNMATCHED' || d.outcome === 'AMBIGUOUS')) codes.push('MESSAGE_UNRECOGNIZED');
+  if (inWindow.some(d => (d.outcome === 'DELIVERED' || d.outcome === 'NO_BUYER') && d.platform && d.platform !== s.platform)) codes.push('MESSAGE_FOR_OTHER_PLATFORM');
+  if (inWindow.some(d => d.outcome === 'RETRYING' || d.outcome === 'FAILED')) codes.push('DELIVERY_FAILING');
+  codes.push(...risks(s));
+  if (st !== 'ACTIVE') codes.push('SERVICE_ENDED');
+  return { codes, inWindow };
+}
+const DIAG = {
+  DELIVERY_FAILING: { tone: 'bad', icon: 'alert', title: '验证码到了，但还没投递成功', text: '号码已经收到这一平台的短信，系统正在自动重试投递。连续失败会由平台管理员处理。', reply: s => `您好，订单 ${s.orderNumber} 的验证码已经到达，系统正在重新发送到您的订单页面，请 2–3 分钟后刷新查看。如仍未显示，请回复我们，我们会尽快处理。` },
+  RESOURCE_UNAVAILABLE: { tone: 'bad', icon: 'unlink', title: '号码在上游已下线', text: '这条服务对应的号码在 PC 上缺失或离线，买家目前收不到新验证码。请在 PC 检查号码状态。', reply: s => `您好，订单 ${s.orderNumber} 使用的号码暂时无法接收短信，我们正在处理，处理完成后会第一时间通知您。给您带来不便，非常抱歉。` },
+  MESSAGE_UNRECOGNIZED: { tone: 'warn', icon: 'help', title: '收到了短信，但没识别出平台', text: '号码收到了短信，但发信方或内容不符合任何平台的识别规则，所以没有投递给买家。可以把这条短信反馈给平台补充识别规则。', reply: s => `您好，订单 ${s.orderNumber} 的号码收到了一条短信，但无法确认来自 ${PLATFORMS[s.platform].name}。请确认您在 ${PLATFORMS[s.platform].name} 填写的号码正确，并重新获取一次验证码。` },
+  MESSAGE_FOR_OTHER_PLATFORM: { tone: 'info', icon: 'info', title: '收到的是其他平台的短信', text: '服务期内号码收到的短信来自其他平台，不属于这笔订单。', reply: s => `您好，订单 ${s.orderNumber} 对应的是 ${PLATFORMS[s.platform].name} 验证码服务。请在 ${PLATFORMS[s.platform].name} 重新获取验证码，验证码会自动显示在订单页面。` },
+  NO_MESSAGE_RECEIVED: { tone: 'warn', icon: 'inbox', title: '服务期内还没有收到任何短信', text: '号码在服务期内一条短信都没收到。多数情况是买家还没在平台点“发送验证码”，或填写的号码有误。', reply: s => `您好，订单 ${s.orderNumber} 的号码 ${s.phone} 目前还没有收到短信。请在 ${PLATFORMS[s.platform].name} 确认填写的是这个号码，然后点击“发送验证码”，验证码会自动显示在订单页面。` },
+  RESOURCE_EXPIRES_BEFORE_SERVICE: { tone: 'warn', icon: 'clock', title: '号码会比服务先到期', text: '号码在 PC 上的资源到期时间早于买家的服务到期时间。到期后买家就收不到码了，请尽快在 PC 续期。', reply: null },
+  DELIVERED_OK: { tone: 'ok', icon: 'check', title: '验证码已成功投递', text: '这笔订单的验证码已经自动投递到买家的订单页面。', reply: s => { const last = deliveries.find(d => d.saleId === s.id && d.outcome === 'DELIVERED'); return `您好，订单 ${s.orderNumber} 的验证码已于 ${last ? fmt(last.at) : ''} 发送到您的订单页面，请刷新订单详情查看。`; } },
+  SERVICE_ENDED: { tone: 'info', icon: 'clock', title: '服务已结束', text: '这笔订单的服务期已经结束，号码不再为该买家接收验证码。', reply: s => `您好，订单 ${s.orderNumber} 的服务已于 ${fmt(s.releasedAt || s.expiresAt)} 结束。如需继续使用，请重新下单。` },
+};
+const DIAG_ORDER = ['DELIVERY_FAILING', 'RESOURCE_UNAVAILABLE', 'MESSAGE_UNRECOGNIZED', 'NO_MESSAGE_RECEIVED', 'RESOURCE_EXPIRES_BEFORE_SERVICE', 'MESSAGE_FOR_OTHER_PLATFORM', 'SERVICE_ENDED', 'DELIVERED_OK'];
+const primaryDiag = codes => DIAG_ORDER.find(c => codes.includes(c));
+
+/* Overview aggregates (mirror GET /pc/shop/overview) */
+function overview() {
+  const today = startOfDay(), yesterday = startOfDay(1), week = startOfDay(6);
+  const d7 = deliveries.filter(d => d.at >= week);
+  const count = o => d7.filter(d => d.outcome === o).length;
+  const act = sales.filter(active);
+  const alerts = [
+    { kind: 'RESOURCE_EXPIRES_BEFORE_SERVICE', tone: 'bad', icon: 'clock', title: '号码会比服务先到期', desc: '到期后买家收不到码，请去 PC 续期', items: act.filter(s => risks(s).includes('RESOURCE_EXPIRES_BEFORE_SERVICE')), go: ['sales', { risk: 'RESOURCE_EXPIRES_BEFORE_SERVICE' }] },
+    { kind: 'RESOURCE_UNAVAILABLE', tone: 'bad', icon: 'unlink', title: '已售号码在上游下线', desc: '买家当前收不到新验证码', items: act.filter(s => risks(s).includes('RESOURCE_UNAVAILABLE')), go: ['sales', { risk: 'RESOURCE_UNAVAILABLE' }] },
+    { kind: 'DELIVERY_FAILED', tone: 'bad', icon: 'alert', title: '验证码投递失败', desc: '已停止自动重试，等待平台管理员处理', items: deliveries.filter(d => d.outcome === 'FAILED'), go: ['deliveries', { outcome: 'FAILED' }] },
+    { kind: 'DELIVERY_RETRYING', tone: 'info', icon: 'retry', title: '正在重试投递', desc: '系统会自动重试，一般几分钟内完成', items: deliveries.filter(d => d.outcome === 'RETRYING'), go: ['deliveries', { outcome: 'RETRYING' }] },
+    { kind: 'UNMATCHED_RECENT', tone: 'warn', icon: 'help', title: '短信没识别出平台', desc: '近 7 天，可反馈给平台补充识别规则', items: d7.filter(d => d.outcome === 'UNMATCHED' || d.outcome === 'AMBIGUOUS'), go: ['deliveries', { outcome: 'UNMATCHED' }] },
+    { kind: 'LOW_STOCK', tone: 'warn', icon: 'box', title: '商品库存偏低', desc: '可售号码 ≤ 3，卖完后买家无法下单', items: products.filter(p => p.active && !p.hold && p.stock <= 3), go: ['shop', {}] },
+    { kind: 'PRODUCT_HELD', tone: 'warn', icon: 'hold', title: '商品被平台下架', desc: '查看下架原因', items: products.filter(p => p.hold), go: ['shop', {}] },
+  ].filter(a => a.items.length);
+  return {
+    ordersToday: sales.filter(s => s.orderedAt >= today).length, ordersYesterday: sales.filter(s => s.orderedAt >= yesterday && s.orderedAt < today).length,
+    orders7d: sales.filter(s => s.orderedAt >= week).length, activeServices: act.length,
+    d7: { delivered: count('DELIVERED'), unmatched: count('UNMATCHED'), ambiguous: count('AMBIGUOUS'), noBuyer: count('NO_BUYER'), retrying: count('RETRYING'), failed: count('FAILED') },
+    alerts,
+  };
+}
+
+/* =================== UI primitives =================== */
+function toast(html, icon = 'check') {
+  const t = document.createElement('div'); t.className = 'toast'; t.innerHTML = ic(icon, 16) + `<span>${html}</span>`;
+  $('#toasts').append(t); setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, 2000);
+}
+function copy(text, label) { navigator.clipboard?.writeText(text).catch(() => {}); toast(label || `已复制 <span class="mono">${esc(text)}</span>`); }
+function countUp(root) {
+  root.querySelectorAll('[data-count]').forEach(el => {
+    const target = +el.dataset.count, dec = +(el.dataset.dec || 0), suffix = el.dataset.suffix || '';
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.documentElement.classList.contains('still')) { el.textContent = target.toFixed(dec) + suffix; return; }
+    const t0 = performance.now(), dur = 900;
+    const step = now => { const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 4); el.textContent = (target * e).toFixed(dec) + suffix; if (k < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  });
+}
+const ring = (v, total, color) => { const r = 19, c = 2 * Math.PI * r, f = total ? v / total : 0; return `<svg class="ring" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="${r}" fill="none" stroke="var(--rule-2)" stroke-width="5"/><circle cx="24" cy="24" r="${r}" fill="none" stroke="${color}" stroke-width="5" stroke-linecap="round" stroke-dasharray="0 ${c}" data-dash="${c * f} ${c}" transform="rotate(-90 24 24)"/></svg>`; };
+function spark(values) {
+  const max = Math.max(1, ...values), w = 88, h = 34, step = w / (values.length - 1);
+  const pts = values.map((v, i) => [i * step, h - 4 - (v / max) * (h - 8)]);
+  const line = pts.map(p => p.map(n => n.toFixed(1)).join(',')).join(' ');
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" aria-hidden="true"><defs><linearGradient id="sg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="var(--signal)" stop-opacity=".25"/><stop offset="1" stop-color="var(--signal)" stop-opacity="0"/></linearGradient></defs><polygon points="0,${h} ${line} ${w},${h}" fill="url(#sg)"/><polyline points="${line}" fill="none" stroke="var(--signal)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="${pts.at(-1)[0]}" cy="${pts.at(-1)[1]}" r="3" fill="var(--signal)"/></svg>`;
+}
+function bars(buckets) {
+  const max = Math.max(1, ...buckets.map(b => b.value)); const step = buckets.length > 16 ? Math.ceil(buckets.length / 8) : 1; const gap = buckets.length > 20 ? '4px' : '10px';
+  return `<div class="plot" style="--gap:${gap}" role="img" aria-label="${esc(buckets.map(b => `${b.tip} ${b.value}`).join('，'))}">${buckets.map((b, i) => `<div class="bar-col ${b.today ? 'today' : ''}" style="--h:${b.value ? Math.max(4, b.value / max * 100) : 0}%"><span class="tip">${b.tip} · ${b.value} 单</span><span class="bar ${b.value ? '' : 'zero'}" style="--i:${i}"></span></div>`).join('')}</div>
+    <div class="axis" style="--gap:${gap}">${buckets.map((b, i) => `<span>${i % step === 0 || i === buckets.length - 1 ? b.label : ''}</span>`).join('')}</div>`;
+}
+const empty = (icon, title, text) => `<div class="empty"><span class="ico">${ic(icon, 22)}</span><b>${title}</b><span>${text}</span></div>`;
+
+/* =================== Navigation =================== */
+const NAV = [
+  { group: '经营', items: [['overview', '总览'], ['sales', '订单与售后'], ['deliveries', '投递记录']] },
+  { group: '资源', items: [['numbers', '号码库存'], ['shop', '店铺商品']] },
+  { group: '工具', items: [['messages', '短信取码'], ['connection', 'PC 连接']] },
+];
+const TITLES = Object.fromEntries(NAV.flatMap(g => g.items));
+const TABS = ['overview', 'sales', 'deliveries', 'shop', 'messages'];
+let current = 'overview'; const view = { sales: { status: '', risk: '', platform: '', q: '', page: 1 }, deliveries: { outcome: '', page: 1 }, numbers: { state: '', page: 1, sel: null }, messages: { filter: 'ALL' } };
+function renderNav() {
+  const ov = overview(), urgent = ov.alerts.filter(a => a.tone === 'bad').reduce((n, a) => n + a.items.length, 0);
+  const unread = deliveries.filter(d => !d.read).length;
+  const badge = id => id === 'overview' && urgent ? `<span class="nav-badge">${urgent}</span>` : id === 'messages' && unread ? `<span class="nav-badge soft">${unread}</span>` : '';
+  $('#nav').innerHTML = NAV.map(g => `<div class="nav-label">${g.group}</div>${g.items.map(([id, label]) => `<button class="nav-item" data-nav="${id}" aria-current="${id === current ? 'page' : 'false'}">${ic(id, 17)}<span>${label}</span>${badge(id)}</button>`).join('')}`).join('');
+  $('#tabbar').innerHTML = TABS.map(id => `<button data-nav="${id}" aria-current="${id === current ? 'page' : 'false'}">${ic(id, 20)}<span>${TITLES[id].replace('订单与售后', '订单').replace('投递记录', '投递').replace('短信取码', '短信').replace('店铺商品', '店铺')}</span>${badge(id)}</button>`).join('');
+  $('#bellDot').style.display = urgent ? '' : 'none';
+}
+const PAGES = {};
+function go(id, state) {
+  if (!PAGES[id]) id = 'overview';
+  if (state) Object.assign(view[id] || {}, state, { page: 1 });
+  const swap = () => {
+    current = id; $('#crumb').textContent = TITLES[id]; document.title = `${TITLES[id]} · 代理工作台`;
+    $('#content').innerHTML = `<section class="page on" data-page="${id}">${PAGES[id]()}</section>`;
+    after(id); renderNav(); window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+    if (location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
+  };
+  document.startViewTransition && id !== current ? document.startViewTransition(swap) : swap();
+}
+function rerender() { const sec = $('#content .page'); sec.innerHTML = PAGES[current](); sec.classList.remove('on'); void sec.offsetWidth; sec.classList.add('on'); after(current); renderNav(); }
+function refresh() { const sec = $('#content .page'); sec.innerHTML = PAGES[current](); after(current, true); renderNav(); }
+function after(id, quiet) {
+  const root = $('#content');
+  if (!quiet) countUp(root); else root.querySelectorAll('[data-count]').forEach(el => el.textContent = (+el.dataset.count).toFixed(+(el.dataset.dec || 0)) + (el.dataset.suffix || ''));
+  requestAnimationFrame(() => root.querySelectorAll('[data-dash]').forEach(c => c.setAttribute('stroke-dasharray', c.dataset.dash)));
+  HOOKS[id]?.();
+}
+const HOOKS = {};
+
+/* =================== Page: Overview =================== */
+let range = 14;
+PAGES.overview = () => {
+  const o = overview(); const d = o.d7;
+  const denom = d.delivered + d.unmatched + d.ambiguous + d.failed; const rate = denom ? d.delivered / denom * 100 : 100;
+  const delta = o.ordersToday - o.ordersYesterday;
+  const week = Array.from({ length: 7 }, (_, i) => sales.filter(s => s.orderedAt >= startOfDay(6 - i) && s.orderedAt < startOfDay(5 - i) + (i === 6 ? DAY : 0)).length);
+  const urgentCount = o.alerts.filter(a => a.tone === 'bad').reduce((n, a) => n + a.items.length, 0);
+  const total = o.alerts.reduce((n, a) => n + a.items.length, 0);
+  const hour = new Date().getHours(); const greet = hour < 6 ? '夜深了' : hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好';
+  const buckets = Array.from({ length: range }, (_, i) => { const s = startOfDay(range - 1 - i), e = s + DAY; return { label: `${new Date(s).getMonth() + 1}/${new Date(s).getDate()}`, tip: fmtDay(s), value: sales.filter(x => x.orderedAt >= s && x.orderedAt < e).length, today: i === range - 1 }; });
+  const sum = buckets.reduce((n, b) => n + b.value, 0); const best = buckets.reduce((a, b) => b.value > a.value ? b : a);
+  const health = Object.keys(STATES).map(k => [k, numbers.filter(n => n.state === k).length]).filter(x => x[1]);
+  const distRows = [['DELIVERED', d.delivered, 'var(--ok)'], ['NO_BUYER', d.noBuyer, 'var(--ink-4)'], ['UNMATCHED', d.unmatched + d.ambiguous, 'var(--warn)'], ['RETRYING', d.retrying, 'var(--info)'], ['FAILED', d.failed, 'var(--bad)']].filter(r => r[1]);
+  const distTotal = distRows.reduce((n, r) => n + r[1], 0);
+  return `
+  <div class="page-head"><div><span class="eyebrow">${new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })} · 官方店铺</span><h1>${greet}，<em>xiaoming</em></h1><p>${urgentCount ? `有 <b style="color:var(--bad)">${urgentCount}</b> 个问题会影响买家收码，建议先处理。` : total ? '没有紧急问题，下面有几项可以留意。' : '一切正常，买家的验证码都在按时送达。'}</p></div>
+    <div style="display:flex;gap:8px"><button class="btn" data-nav="shop">${ic('shop', 15)}管理商品</button><button class="btn primary" data-palette>${ic('search', 15)}查订单</button></div></div>
+  <div class="grid">
+    <button class="card kpi s3" data-nav="sales"><span class="kpi-label">${ic('cart', 15)}今日订单</span><span class="kpi-value" data-count="${o.ordersToday}">0</span>${spark(week)}<span class="kpi-foot"><span class="delta ${delta > 0 ? 'up' : delta < 0 ? 'down' : 'flat'}">${delta > 0 ? '↑' : delta < 0 ? '↓' : '—'} ${Math.abs(delta)}</span>较昨日 · 近 7 天 ${o.orders7d} 单</span></button>
+    <button class="card kpi s3" data-go="sales" data-state='{"status":"ACTIVE"}'><span class="kpi-label">${ic('clock', 15)}服务中的订单</span><span class="kpi-value" data-count="${o.activeServices}">0</span><span class="kpi-foot">${pill(`${sales.filter(s => active(s) && inDays(s.expiresAt) <= 3).length} 单 3 天内结束`, 'mute', false)}</span></button>
+    <button class="card kpi s3" data-nav="deliveries"><span class="kpi-label">${ic('deliveries', 15)}投递成功率 · 7 天</span><span class="kpi-value"><span data-count="${rate.toFixed(1)}" data-dec="1">0</span><small>%</small></span>${ring(rate, 100, rate >= 95 ? 'var(--ok)' : rate >= 85 ? 'var(--warn)' : 'var(--bad)')}<span class="kpi-foot">${d.delivered} 条已送达买家</span></button>
+    <button class="card kpi s3 ${urgentCount ? 'alert' : ''}" data-scroll="alerts"><span class="kpi-label">${ic('alert', 15)}待处理问题</span><span class="kpi-value" data-count="${total}">0</span><span class="kpi-foot">${urgentCount ? pill(`${urgentCount} 个影响收码`, 'bad') : pill('无紧急问题', 'ok')}</span></button>
+
+    <div class="card s7" id="alerts"><div class="card-head"><div><h2>待处理</h2><p>按影响程度排序，点击直接定位到相关订单或记录</p></div></div>
+      ${o.alerts.length ? `<div class="alerts">${o.alerts.map(a => `<button class="alert-row" data-go="${a.go[0]}" data-state='${JSON.stringify(a.go[1])}'><span class="alert-icon ${a.tone}">${ic(a.icon, 18)}</span><span><b>${a.title}</b><small>${a.desc}</small></span><span class="alert-count">${a.items.length}</span><span class="chev">${ic('chev', 16)}</span></button>`).join('')}</div>`
+        : `<div class="all-clear"><span class="alert-icon ok" style="width:48px;height:48px;border-radius:14px">${ic('check', 22)}</span><b>没有需要处理的问题</b><span>号码、投递和商品都正常。</span></div>`}
+    </div>
+
+    <div class="card s5"><div class="card-head"><div><h2>投递结果 · 近 7 天</h2><p>号码收到的每条短信最终去了哪里</p></div><button class="link" data-nav="deliveries">明细 ${ic('arrow', 13)}</button></div>
+      <div class="card-body"><div class="rate"><b data-count="${distTotal}">0</b><span>条短信</span></div>
+        <div class="stackbar">${distRows.map(r => `<span style="flex-grow:${r[1]};background:${r[2]}"></span>`).join('')}</div>
+        <ul class="legend">${distRows.map(r => `<li><i style="background:${r[2]}"></i><span>${OUTCOME[r[0]][0]}</span><b>${r[1]}</b><small>${Math.round(r[1] / distTotal * 100)}%</small></li>`).join('')}</ul>
+        <div class="note">${ic('info', 15)}<span>“无对应买家”指号码收到某平台短信时，该平台没有正在服务的订单，属于正常情况，不计入失败。</span></div></div>
+    </div>
+
+    <div class="card s8"><div class="card-head"><div><h2>订单趋势</h2><p>按下单时间统计，本机时区</p></div><div class="seg" id="rangeSeg">${[7, 14, 30].map(r => `<button data-range="${r}" aria-pressed="${r === range}">${r} 天</button>`).join('')}</div></div>
+      <div class="chart-stats"><div><b data-count="${sum}">0</b><span>订单数</span></div><div><b>${(sum / range).toFixed(1)}</b><span>日均</span></div><div><b>${best.value ? best.tip : '—'}</b><span>最多的一天 · ${best.value} 单</span></div></div>
+      <div class="chart">${bars(buckets)}</div>
+    </div>
+
+    <div class="card s4"><div class="card-head"><div><h2>号码库存</h2><p>${numbers.length} 个号码 · 来自你的 PC 连接</p></div><button class="link" data-nav="numbers">查看 ${ic('arrow', 13)}</button></div>
+      <div class="card-body"><div class="health-list">${health.map(([k, v]) => `<div class="health-row"><span>${STATES[k][0]}</span><div class="track"><span style="width:${v / numbers.length * 100}%;background:${STATES[k][1]}"></span></div><b>${v}</b></div>`).join('')}</div>
+        <div class="divider" style="margin:18px 0 14px"></div>
+        <div class="kicker" style="margin-bottom:6px">店铺货架</div>
+        <ul class="mini-list">${products.map(p => `<li><span style="display:flex;align-items:center;gap:10px;min-width:0">${plogo(p.platform)}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span></span>${p.hold ? pill('已下架', 'bad', false) : !p.active ? pill('未上架', 'mute', false) : p.stock <= 3 ? pill(`剩 ${p.stock}`, 'warn', false) : `<span class="mono faint">${p.stock} 可售</span>`}</li>`).join('')}</ul></div>
+    </div>
+
+    <div class="card s12"><div class="card-head"><div><h2>最近订单</h2><p>点击查看投递情况和售后诊断</p></div><button class="link" data-nav="sales">全部订单 ${ic('arrow', 13)}</button></div>
+      ${salesTable(sales.slice(0, 6), true)}
+    </div>
+  </div>`;
+};
+HOOKS.overview = () => {
+  $('#rangeSeg')?.addEventListener('click', e => { const b = e.target.closest('[data-range]'); if (b) { range = +b.dataset.range; refresh(); $$('.bar').forEach(x => x.style.animation = 'none'); requestAnimationFrame(() => $$('.bar').forEach(x => x.style.animation = '')); } });
+};
+
+/* =================== Page: Sales =================== */
+function salesTable(rows, compact) {
+  if (!rows.length) return empty('sales', '没有符合条件的订单', '换个筛选条件，或清空搜索。');
+  return `<div class="table-wrap"><table><thead><tr><th>订单</th><th>号码 · 平台</th><th class="hide-m">服务期</th><th class="hide-m">投递</th><th>状态</th>${compact ? '' : '<th class="hide-m">买家</th>'}<th></th></tr></thead><tbody>${rows.map(s => {
+    const st = status(s), rk = risks(s), dg = primaryDiag(diagnose(s).codes), del = deliveries.filter(d => d.saleId === s.id && d.outcome === 'DELIVERED');
+    const total = s.expiresAt - s.startsAt, done = Math.min(1, Math.max(0, (Math.min(NOW, s.releasedAt || NOW) - s.startsAt) / total)); const n = numberOf(s);
+    const cut = rk.includes('RESOURCE_EXPIRES_BEFORE_SERVICE') ? (n.resourceExpiresAt - s.startsAt) / total : null;
+    const flag = ['DELIVERY_FAILING', 'RESOURCE_UNAVAILABLE'].includes(dg) ? pill(DIAG[dg].title.length > 8 ? (dg === 'DELIVERY_FAILING' ? '投递异常' : '号码下线') : DIAG[dg].title, 'bad') : rk.length ? pill('号码先到期', 'warn') : ['MESSAGE_UNRECOGNIZED', 'NO_MESSAGE_RECEIVED'].includes(dg) && st === 'ACTIVE' ? pill(dg === 'NO_MESSAGE_RECEIVED' ? '未收到短信' : '短信未识别', 'warn') : pill(STATUS[st][0], STATUS[st][1]);
+    return `<tr class="clickable" data-sale="${s.id}"><td><span class="cell-main mono">${s.orderNumber}</span><span class="cell-sub">${fmt(s.orderedAt)} · ${s.points} 积分</span></td>
+      <td><span style="display:flex;align-items:center;gap:10px">${plogo(s.platform)}<span><span class="cell-main mono" style="font-weight:500">${esc(s.phone)}</span><span class="cell-sub">${esc(s.productName)}</span></span></span></td>
+      <td class="hide-m"><div class="period"><div class="period-track"><span class="${st === 'ACTIVE' ? '' : 'done'}" style="width:${done * 100}%"></span>${cut != null ? `<em style="left:${Math.max(0, Math.min(99, cut * 100))}%" title="号码资源到期"></em>` : ''}</div><small><span>${st === 'ACTIVE' ? `剩 ${inDays(s.expiresAt)} 天` : '已结束'}</span><span>${fmt(s.expiresAt).split(' ')[0]}</span></small></div></td>
+      <td class="hide-m">${del.length ? `<span class="cell-main num">${del.length} 条</span><span class="cell-sub">最近 ${ago(del[0].at)}</span>` : '<span class="faint">—</span>'}</td>
+      <td>${flag}</td>${compact ? '' : `<td class="hide-m"><span class="mono faint" title="同一买家编号表示同一个买家">#${s.buyer.slice(0, 6)}</span></td>`}
+      <td class="r"><span class="chev">${ic('chev', 16)}</span></td></tr>`;
+  }).join('')}</tbody></table></div>`;
+}
+PAGES.sales = () => {
+  const v = view.sales; const q = v.q.replace(/[\s+]/g, '').toLowerCase();
+  const rows = sales.filter(s => (!v.status || status(s) === v.status) && (!v.risk || risks(s).includes(v.risk) || (v.risk === 'ISSUE' && ['DELIVERY_FAILING', 'RESOURCE_UNAVAILABLE', 'MESSAGE_UNRECOGNIZED'].includes(primaryDiag(diagnose(s).codes)))) && (!v.platform || s.platform === v.platform) && (!q || s.orderNumber.toLowerCase().includes(q) || s.phone.replace(/[\s+]/g, '').includes(q)));
+  const per = 12, pages = Math.max(1, Math.ceil(rows.length / per)); v.page = Math.min(v.page, pages);
+  const cnt = st => sales.filter(s => status(s) === st).length;
+  const riskN = k => sales.filter(s => risks(s).includes(k)).length;
+  const chips = [['', '全部', sales.length], ['ACTIVE', '服务中', cnt('ACTIVE')], ['EXPIRED', '已到期', cnt('EXPIRED')], ['RELEASED', '已释放', cnt('RELEASED')]];
+  return `
+  <div class="page-head"><div><span class="eyebrow">经营</span><h1>订单与售后</h1><p>每一行是一笔订单分配到的“号码 × 平台”。点开查看投递时间线、问题诊断和可直接发给买家的回复。</p></div>
+    <button class="btn" data-export>${ic('download', 15)}导出</button></div>
+  <div class="card">
+    <div class="toolbar"><div class="chips">${chips.map(([k, l, c]) => `<button class="chip" data-sstatus="${k}" aria-pressed="${v.status === k && !v.risk}">${l}<b>${c}</b></button>`).join('')}
+      <button class="chip" data-srisk="ISSUE" aria-pressed="${v.risk === 'ISSUE'}"><i style="background:var(--bad)"></i>收码异常</button>
+      <button class="chip" data-srisk="RESOURCE_EXPIRES_BEFORE_SERVICE" aria-pressed="${v.risk === 'RESOURCE_EXPIRES_BEFORE_SERVICE'}"><i style="background:var(--warn)"></i>号码先到期<b>${riskN('RESOURCE_EXPIRES_BEFORE_SERVICE')}</b></button></div>
+      <span class="grow"></span>
+      <select class="select" id="sPlatform" aria-label="平台"><option value="">全部平台</option>${Object.entries(PLATFORMS).map(([k, p]) => `<option value="${k}" ${v.platform === k ? 'selected' : ''}>${p.name}</option>`).join('')}</select>
+      <label class="input">${ic('search', 15)}<input id="sQ" value="${esc(v.q)}" placeholder="订单号或号码" aria-label="搜索订单号或号码"></label>
+    </div>
+    ${salesTable(rows.slice((v.page - 1) * per, v.page * per))}
+    <div class="pager"><span>共 ${rows.length} 笔${v.status || v.risk || v.platform || v.q ? ' · 已筛选' : ''}</span><span class="pager-btns"><button class="btn sm" data-spage="-1" ${v.page <= 1 ? 'disabled' : ''}>上一页</button><span class="mono">${v.page} / ${pages}</span><button class="btn sm" data-spage="1" ${v.page >= pages ? 'disabled' : ''}>下一页</button></span></div>
+  </div>`;
+};
+HOOKS.sales = () => {
+  $('#sPlatform').onchange = e => { view.sales.platform = e.target.value; view.sales.page = 1; refresh(); };
+  const q = $('#sQ'); let t; q.oninput = () => { clearTimeout(t); t = setTimeout(() => { view.sales.q = q.value; view.sales.page = 1; refresh(); const n = $('#sQ'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }, 180); };
+};
+
+/* =================== Drawer: sale detail =================== */
+function openSale(id) {
+  const s = sales.find(x => x.id === id); if (!s) return;
+  const st = status(s), n = numberOf(s), { codes, inWindow } = diagnose(s), main = primaryDiag(codes), dg = DIAG[main];
+  const others = codes.filter(c => c !== main && DIAG[c] && c !== 'DELIVERED_OK' && c !== 'SERVICE_ENDED');
+  const reply = dg.reply ? dg.reply(s) : null;
+  const timeline = [
+    { at: s.orderedAt, tone: 'ink', title: '买家下单', body: `${esc(s.productName)} · ${s.points} 积分` },
+    { at: s.startsAt, tone: 'ink', title: '分配号码', body: `<span class="mono">${esc(s.phone)}</span> · ${PLATFORMS[s.platform].name} 托管 ${s.days} 天` },
+    ...inWindow.map(d => { const o = OUTCOME[d.outcome]; const mine = d.saleId === s.id; return { at: d.at, tone: o[1] === 'mute' ? '' : o[1], title: `${mine ? '验证码已投递给买家' : o[0]}${d.attempt ? ` · 第 ${d.attempt.attempts} 次` : ''}`, tag: pill(o[0], o[1], false), body: `<div class="t-body"><span class="faint mono" style="font-size:11.5px">${esc(d.sender)}</span><br>${esc(d.body)}<br><span class="code-pill">${d.code}<button data-copy="${d.code}" aria-label="复制验证码">${ic('copy', 14)}</button></span></div>` }; }),
+    ...(n.resourceExpiresAt && n.resourceExpiresAt < s.expiresAt ? [{ at: n.resourceExpiresAt, tone: 'warn', title: '号码资源到期', body: '<span style="color:var(--warn)">早于服务结束时间</span>', future: n.resourceExpiresAt > NOW }] : []),
+    { at: s.releasedAt || s.expiresAt, tone: st === 'ACTIVE' ? '' : 'ink', title: s.releasedAt ? '服务已释放' : st === 'ACTIVE' ? '服务将结束' : '服务已结束', body: '', future: !s.releasedAt && s.expiresAt > NOW },
+  ].sort((a, b) => a.at - b.at);
+  $('#drawer').innerHTML = `
+    <div class="drawer-head"><div style="flex:1;min-width:0"><span class="kicker">订单 · ${fmt(s.orderedAt)}</span><h3 id="drawerTitle">${s.orderNumber}</h3><div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap">${pill(STATUS[st][0], STATUS[st][1])}${pill(PLATFORMS[s.platform].name, 'mute', false)}<span class="pill mute mono" title="同一买家编号表示同一个买家">买家 #${s.buyer.slice(0, 6)}</span></div></div>
+      <button class="icon-btn" data-close aria-label="关闭">${ic('x', 17)}</button></div>
+    <div class="drawer-body">
+      <div class="verdict ${dg.tone}"><div class="verdict-title">${ic(dg.icon, 18)}${dg.title}</div><p>${dg.text}</p>${others.length ? `<div class="verdict-more">${others.map(c => pill(DIAG[c].title, DIAG[c].tone, false)).join('')}</div>` : ''}</div>
+      ${reply ? `<div class="reply"><div class="reply-head"><span class="kicker">建议回复买家</span><button class="btn sm" data-copytext="${esc(reply)}">${ic('copy', 14)}复制</button></div><p>${esc(reply)}</p></div>` : ''}
+      <dl class="facts">
+        <div><dt>号码</dt><dd class="mono">${esc(s.phone)}</dd></div><div><dt>商品</dt><dd>${esc(s.productName)}</dd></div>
+        <div><dt>服务期</dt><dd class="mono" style="font-weight:500">${fmt(s.startsAt)} → ${fmt(s.expiresAt)}</dd></div><div><dt>号码资源到期</dt><dd class="mono" style="font-weight:500;${risks(s).includes('RESOURCE_EXPIRES_BEFORE_SERVICE') ? 'color:var(--bad)' : ''}">${n.resourceExpiresAt ? fmt(n.resourceExpiresAt) : '上游未提供'}</dd></div>
+        <div><dt>号码状态</dt><dd><span class="dotlabel"><i style="background:${STATES[n.state][1]}"></i>${STATES[n.state][0]}</span></dd></div><div><dt>价格</dt><dd>${s.points} 积分</dd></div>
+      </dl>
+      <div class="section-title"><span class="kicker">时间线</span><span class="faint" style="font-size:12px">服务期内该号码的全部短信</span></div>
+      <ol class="timeline">${timeline.map(t => `<li style="${t.future ? 'opacity:.55' : ''}"><span class="tdot ${t.tone}"></span><div class="t-head"><b>${t.title}</b><time>${fmt(t.at)}${t.future ? ' · 未来' : ''}</time></div>${t.body && !t.body.startsWith('<div') ? `<span class="faint" style="font-size:12.5px">${t.body}</span>` : t.body}</li>`).join('')}</ol>
+    </div>
+    <div class="drawer-foot"><button class="btn" data-copytext="订单 ${s.orderNumber}\n号码 ${s.phone}\n平台 ${PLATFORMS[s.platform].name}\n服务期 ${fmt(s.startsAt)} - ${fmt(s.expiresAt)}">${ic('copy', 15)}复制订单信息</button><span style="flex:1"></span><button class="btn primary" data-gonum="${s.numberId}">查看号码 ${ic('arrow', 14)}</button></div>`;
+  openLayer('#drawer'); setTimeout(() => $('#drawer').focus({ preventScroll: true }), 50);
+}
+let lastFocus = null;
+function openLayer(sel) { lastFocus = document.activeElement; $(sel).classList.add('open'); if (sel === '#drawer') $('#scrim').classList.add('open'); document.body.style.overflow = 'hidden'; }
+function closeLayers() { ['#drawer', '#scrim', '#palette', '#modal'].forEach(s => $(s).classList.remove('open')); document.body.style.overflow = ''; lastFocus?.focus?.(); }
+
+/* =================== Page: Deliveries =================== */
+PAGES.deliveries = () => {
+  const v = view.deliveries; const week = startOfDay(6);
+  const base = deliveries.filter(d => d.at >= startOfDay(30));
+  const rows = base.filter(d => !v.outcome || d.outcome === v.outcome || (v.outcome === 'UNMATCHED' && d.outcome === 'AMBIGUOUS'));
+  const per = 14, pages = Math.max(1, Math.ceil(rows.length / per)); v.page = Math.min(v.page, pages);
+  const c = o => base.filter(d => d.outcome === o).length;
+  const chips = [['', '全部', base.length], ['DELIVERED', '已投递', c('DELIVERED')], ['NO_BUYER', '无对应买家', c('NO_BUYER')], ['UNMATCHED', '未识别', c('UNMATCHED') + c('AMBIGUOUS')], ['RETRYING', '重试中', c('RETRYING')], ['FAILED', '失败', c('FAILED')]];
+  return `
+  <div class="page-head"><div><span class="eyebrow">经营</span><h1>投递记录</h1><p>近 30 天号码收到的每条短信，以及系统把它投递给了哪笔订单。</p></div></div>
+  <div class="card">
+    <div class="toolbar"><div class="chips">${chips.map(([k, l, n]) => `<button class="chip" data-dout="${k}" aria-pressed="${v.outcome === k}">${k ? `<i style="background:var(--${OUTCOME[k][1] === 'mute' ? 'ink-4' : OUTCOME[k][1]})"></i>` : ''}${l}<b>${n}</b></button>`).join('')}</div></div>
+    ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>时间</th><th>号码</th><th class="hide-m">短信</th><th>验证码</th><th>结果</th><th class="hide-m">去向</th></tr></thead><tbody>${rows.slice((v.page - 1) * per, v.page * per).map(d => { const o = OUTCOME[d.outcome]; const s = d.saleId && sales.find(x => x.id === d.saleId);
+      return `<tr ${s ? `class="clickable" data-sale="${s.id}"` : ''}><td><span class="cell-main mono" style="font-weight:500">${fmt(d.at)}</span><span class="cell-sub">${ago(d.at)}</span></td><td><span class="cell-main mono" style="font-weight:500">${esc(d.phone)}</span><span class="cell-sub">${d.platform ? PLATFORMS[d.platform].name : esc(d.sender)}</span></td>
+        <td class="hide-m" style="max-width:320px"><span style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--ink-1)">${esc(d.body)}</span></td>
+        <td><span class="code-pill">${d.code}<button data-copy="${d.code}" aria-label="复制验证码">${ic('copy', 14)}</button></span></td>
+        <td>${pill(o[0], o[1])}${d.attempt ? `<span class="cell-sub">${d.attempt.status === 'FAILED' ? `已尝试 ${d.attempt.attempts} 次` : `第 ${d.attempt.attempts} 次 · ${Math.max(1, Math.round((d.attempt.nextAttemptAt - NOW) / 6e4))} 分钟后重试`}</span>` : ''}</td>
+        <td class="hide-m">${s ? `<span class="link mono">${s.orderNumber} ${ic('arrow', 12)}</span>` : `<span class="faint" style="font-size:12px">${d.outcome === 'NO_BUYER' ? '该平台没有服务中的订单' : d.outcome === 'UNMATCHED' || d.outcome === 'AMBIGUOUS' ? '未投递 · 可反馈平台' : '—'}</span>`}</td></tr>`; }).join('')}</tbody></table></div>` : empty('deliveries', '这一类没有记录', '近 30 天没有符合条件的短信。')}
+    <div class="pager"><span>共 ${rows.length} 条</span><span class="pager-btns"><button class="btn sm" data-dpage="-1" ${v.page <= 1 ? 'disabled' : ''}>上一页</button><span class="mono">${v.page} / ${pages}</span><button class="btn sm" data-dpage="1" ${v.page >= pages ? 'disabled' : ''}>下一页</button></span></div>
+  </div>`;
+};
+
+/* =================== Page: Numbers =================== */
+PAGES.numbers = () => {
+  const v = view.numbers;
+  const soon = n => n.resourceExpiresAt && n.resourceExpiresAt > NOW && inDays(n.resourceExpiresAt) <= 7;
+  const rows = numbers.filter(n => !v.state || (v.state === 'SOON' ? soon(n) : v.state === 'SOLD' ? sales.some(s => s.numberId === n.id && active(s)) : n.state === v.state));
+  const per = 12, pages = Math.max(1, Math.ceil(rows.length / per)); v.page = Math.min(v.page, pages);
+  const sel = numbers.find(n => n.id === v.sel);
+  const chips = [['', '全部', numbers.length], ['SOLD', '有在服务订单', numbers.filter(n => sales.some(s => s.numberId === n.id && active(s))).length], ...Object.keys(STATES).map(k => [k, STATES[k][0], numbers.filter(n => n.state === k).length]).filter(x => x[2]), ['SOON', '7 天内到期', numbers.filter(soon).length]];
+  const soldOn = n => [...new Set(sales.filter(s => s.numberId === n.id && active(s)).map(s => s.platform))];
+  const expTag = n => n.resourceExpiresAt == null ? pill('待确认', 'info', false) : n.resourceExpiresAt <= NOW ? pill('已到期', 'warn', false) : inDays(n.resourceExpiresAt) <= 7 ? pill(`剩 ${inDays(n.resourceExpiresAt)} 天`, 'bad', false) : `<span class="mono faint">剩 ${inDays(n.resourceExpiresAt)} 天</span>`;
+  return `
+  <div class="page-head"><div><span class="eyebrow">资源</span><h1>号码库存</h1><p>号码来自你自己的 PC 连接。同一个号码可以按平台分别卖给不同买家。</p></div><button class="btn" data-export>${ic('download', 15)}导出</button></div>
+  <div class="split">
+    <div class="card"><div class="toolbar"><div class="chips">${chips.map(([k, l, c]) => `<button class="chip" data-nstate="${k}" aria-pressed="${v.state === k}">${STATES[k] ? `<i style="background:${STATES[k][1]}"></i>` : ''}${l}<b>${c}</b></button>`).join('')}</div></div>
+      ${rows.length ? `<div class="table-wrap"><table><thead><tr><th>号码</th><th>状态</th><th>资源到期</th><th>在售平台</th><th class="hide-m">最近短信</th></tr></thead><tbody>${rows.slice((v.page - 1) * per, v.page * per).map(n => { const last = deliveries.find(d => d.numberId === n.id); const on = soldOn(n);
+        return `<tr class="clickable ${v.sel === n.id ? 'sel' : ''}" data-num="${n.id}"><td><span class="cell-main mono">${esc(n.phone)}</span><span class="cell-sub">${region(n.region)}</span></td><td><span class="dotlabel"><i style="background:${STATES[n.state][1]}"></i>${STATES[n.state][0]}</span></td><td>${expTag(n)}</td><td>${on.length ? `<span class="plogos">${on.map(p => plogo(p)).join('')}</span>` : '<span class="faint">—</span>'}</td><td class="hide-m">${last ? `<span class="faint" style="font-size:12.5px">${last.platform ? PLATFORMS[last.platform].name : esc(last.sender)} · ${ago(last.at)}</span>` : '<span class="faint">—</span>'}</td></tr>`; }).join('')}</tbody></table></div>` : empty('numbers', '没有匹配的号码', '换个筛选条件试试。')}
+      <div class="pager"><span>共 ${rows.length} 个号码</span><span class="pager-btns"><button class="btn sm" data-npage="-1" ${v.page <= 1 ? 'disabled' : ''}>上一页</button><span class="mono">${v.page} / ${pages}</span><button class="btn sm" data-npage="1" ${v.page >= pages ? 'disabled' : ''}>下一页</button></span></div></div>
+    <aside class="card sticky">${sel ? numberDetail(sel) : empty('numbers', '选择一个号码', '查看资源到期、正在服务的订单和最近短信。')}</aside>
+  </div>`;
+};
+function numberDetail(n) {
+  const orders = sales.filter(s => s.numberId === n.id).slice(0, 5); const msgs = deliveries.filter(d => d.numberId === n.id).slice(0, 3);
+  return `<div class="card-head" style="padding-bottom:14px;border-bottom:1px dashed var(--rule)"><div><span class="kicker">${region(n.region)} · 号码详情</span><div class="mono" style="margin-top:6px;font-size:20px;font-weight:700">${esc(n.phone)}</div><div style="display:flex;gap:8px;margin-top:10px"><span class="dotlabel"><i style="background:${STATES[n.state][1]}"></i>${STATES[n.state][0]}</span></div></div></div>
+    <div class="card-body"><dl class="facts" style="margin:0"><div><dt>资源到期</dt><dd class="mono" style="font-weight:500">${n.resourceExpiresAt ? fmt(n.resourceExpiresAt) : '待确认'}</dd></div><div><dt>上游状态</dt><dd>${n.sourceMissing ? '已缺失' : n.resourceStatus === 'ONLINE' ? '在线' : '离线'}</dd></div></dl>
+      <div class="section-title" style="margin-top:18px"><span class="kicker">订单</span></div>
+      <ul class="mini-list">${orders.length ? orders.map(s => `<li class="clickable" data-sale="${s.id}" style="cursor:pointer"><span style="display:flex;gap:8px;align-items:center">${plogo(s.platform)}<span class="mono">${s.orderNumber}</span></span>${pill(STATUS[status(s)][0], STATUS[status(s)][1], false)}</li>`).join('') : '<li class="faint">还没有卖出</li>'}</ul>
+      <div class="section-title" style="margin-top:18px"><span class="kicker">最近短信</span></div>
+      <ul class="mini-list">${msgs.length ? msgs.map(d => `<li><span style="min-width:0"><span class="faint" style="font-size:11.5px">${d.platform ? PLATFORMS[d.platform].name : esc(d.sender)} · ${ago(d.at)}</span><br>${pill(OUTCOME[d.outcome][0], OUTCOME[d.outcome][1], false)}</span><span class="code-pill">${d.code}<button data-copy="${d.code}" aria-label="复制">${ic('copy', 14)}</button></span></li>`).join('') : '<li class="faint">没有短信</li>'}</ul></div>`;
+}
+
+/* =================== Page: Shop =================== */
+function productCard(p, preview) {
+  const status = p.hold ? pill('平台已下架', 'bad') : p.active ? pill('在售', 'ok') : pill('未上架', 'mute');
+  const sold30 = sales.filter(s => s.productId === p.id && s.orderedAt >= startOfDay(29)).length;
+  return `<article class="product ${p.hold ? 'held' : ''} ${!p.active && !p.hold ? 'off' : ''}">
+    <div class="p-top">${plogo(p.platform, 'lg')}<div><b>${esc(p.name)}</b><span>${region(p.region)} · ${PLATFORMS[p.platform].name} · ${p.days} 天</span></div>${preview ? '' : status}</div>
+    <div class="price"><b>${p.points}</b><span>积分 / 个</span></div>
+    <div class="p-stats"><div><small>可售号码</small><b class="${p.stock === 0 ? 'none' : p.stock <= 3 ? 'low' : ''}">${p.stock}</b></div><div><small>近 30 天售出</small><b>${preview ? '—' : sold30}</b></div></div>
+    ${p.hold ? `<div class="hold-note">${ic('alert', 15)}<span>${esc(p.hold)}</span></div>` : ''}
+    ${preview ? `<button class="btn primary" style="width:100%" tabindex="-1">立即购买</button>` : `<div class="p-foot"><button class="switch" role="switch" aria-checked="${p.active}" data-toggle="${p.id}" ${p.hold ? 'disabled title="被平台下架时不能上架"' : ''}><i></i>${p.active ? '已上架' : '未上架'}</button><button class="btn sm ghost" data-edit="${p.id}">编辑</button></div>`}
+  </article>`;
+}
+PAGES.shop = () => {
+  const listed = products.filter(p => p.active && !p.hold);
+  return `
+  <div class="page-head"><div><span class="eyebrow">资源 · 官方店铺</span><h1>店铺商品</h1><p>买家在前台用站点积分购买，系统从你的号码中自动分配。价格由你自己决定。</p></div><button class="btn primary" data-edit="">${ic('plus', 15)}新增商品</button></div>
+  <div class="grid" style="margin-bottom:16px">
+    <div class="card kpi s3"><span class="kpi-label">在售商品</span><span class="kpi-value" data-count="${listed.length}">0</span><span class="kpi-foot">共 ${products.length} 个商品</span></div>
+    <div class="card kpi s3"><span class="kpi-label">在售商品的可售号码</span><span class="kpi-value" data-count="${listed.reduce((n, p) => n + p.stock, 0)}">0</span><span class="kpi-foot">${listed.some(p => p.stock <= 3) ? pill('有商品库存偏低', 'warn') : '库存充足'}</span></div>
+    <div class="card kpi s3"><span class="kpi-label">近 30 天售出</span><span class="kpi-value" data-count="${sales.filter(s => s.orderedAt >= startOfDay(29)).length}">0</span><span class="kpi-foot">单</span></div>
+    <div class="card kpi s3"><span class="kpi-label">未上架 / 被下架</span><span class="kpi-value" data-count="${products.length - listed.length}">0</span><span class="kpi-foot">${products.some(p => p.hold) ? pill(`${products.filter(p => p.hold).length} 个被平台下架`, 'bad') : '—'}</span></div>
+  </div>
+  <div class="products">${products.map(p => productCard(p)).join('')}<button class="add-card" data-edit=""><span class="ico">${ic('plus', 20)}</span><b>新增商品</b><span class="faint" style="font-size:12px">选择国家、平台、时长并定价</span></button></div>`;
+};
+let draft = null;
+function openEditor(id) {
+  const p = products.find(x => x.id === id);
+  draft = p ? { ...p } : { id: null, platform: 'google', region: 'US', days: 7, name: '', points: 12, stock: 12, active: true, hold: null };
+  const locked = Boolean(p);
+  $('#modal').innerHTML = `<form class="modal-box" id="editor"><div class="form"><div><span class="kicker">${locked ? '编辑' : '新增'}</span><h3>${locked ? esc(p.name) : '新增店铺商品'}</h3></div>
+    <div class="row2"><label>国家<select class="field" name="region" ${locked ? 'disabled' : ''}><option value="US">美国</option><option value="GB">英国</option></select></label>
+      <label>平台<select class="field" name="platform" ${locked ? 'disabled' : ''}>${Object.entries(PLATFORMS).map(([k, x]) => `<option value="${k}">${x.name}</option>`).join('')}</select></label></div>
+    <div class="label">服务时长<div class="seg full" id="eDays">${[7, 30].map(d => `<button type="button" data-days="${d}" aria-pressed="${draft.days === d}" ${locked ? 'disabled' : ''}>${d} 天</button>`).join('')}</div></div>
+    ${locked ? '<span class="hint" style="margin-top:-8px">国家、平台和时长不能修改；需要其他组合请新增商品。</span>' : ''}
+    <label>价格（积分）<input class="field" name="points" type="number" min="1" max="1000000" step="1" inputmode="numeric" required value="${draft.points}"><span class="hint">买家下单时按此价格扣除站点积分。</span></label>
+    <label>商品名称<input class="field" name="name" maxlength="120" value="${esc(draft.name)}" placeholder="${draft.days} 天托管接码"></label>
+    <button type="button" class="switch" role="switch" aria-checked="${draft.active}" id="eActive" ${draft.hold ? 'disabled' : ''}><i></i>上架（买家可以在前台看到并购买）</button>
+    <div class="form-actions"><button type="button" class="btn" data-close>取消</button><button class="btn primary" type="submit">保存商品</button></div></div>
+    <div class="preview-pane"><span class="kicker">前台预览</span><div id="ePreview"></div><span class="hint">买家看到的样子。可售数量来自你的号码库存。</span></div></form>`;
+  const f = $('#editor'); f.region.value = draft.region; f.platform.value = draft.platform;
+  const sync = () => { draft.region = f.region.value; draft.platform = f.platform.value; draft.points = Math.max(0, +f.points.value || 0); draft.name = f.name.value; f.name.placeholder = `${draft.days} 天托管接码`; $('#ePreview').innerHTML = productCard({ ...draft, name: draft.name.trim() || `${draft.days} 天托管接码` }, true); };
+  f.addEventListener('input', sync);
+  $('#eDays').onclick = e => { const b = e.target.closest('[data-days]'); if (!b || b.disabled) return; draft.days = +b.dataset.days; $$('#eDays button').forEach(x => x.setAttribute('aria-pressed', String(x === b))); sync(); };
+  $('#eActive').onclick = e => { draft.active = !draft.active; e.currentTarget.setAttribute('aria-checked', String(draft.active)); };
+  f.onsubmit = e => { e.preventDefault(); const data = { ...draft, name: draft.name.trim() || `${draft.days} 天托管接码`, points: Math.max(1, draft.points) };
+    if (p) Object.assign(p, data); else products.push({ ...data, id: 'p' + Date.now() }); closeLayers(); toast('商品已保存'); if (current === 'shop') rerender(); };
+  sync(); openLayer('#modal'); setTimeout(() => f.points.focus(), 80);
+}
+
+/* =================== Page: Messages (tool) =================== */
+let waiting = null, waitTimer = null, arriveTimer = null;
+PAGES.messages = () => {
+  const v = view.messages; const eligible = numbers.filter(n => n.state === 'AVAILABLE' || n.state === 'TERM_PENDING');
+  const rows = deliveries.filter(d => v.filter === 'ALL' || (v.filter === 'UNREAD' ? !d.read : d.platform === v.filter)).filter(d => !waiting || d.numberId === waiting.numberId).slice(0, 30);
+  const latest = deliveries[0];
+  return `
+  <div class="page-head"><div><span class="eyebrow">工具</span><h1>短信取码</h1><p>查看自己号码上的全部短信。买家的验证码会自动投递，这里用于你自己取码或核对。</p></div></div>
+  <div class="board" style="margin-bottom:16px">
+    <div class="board-head"><span class="live"><i></i>${waiting ? '等待中' : '取码台'}</span><span style="flex:1"></span><span>${waiting ? '每 5 秒刷新' : '最新 · ' + ago(latest.at)}</span></div>
+    <div class="wait-console">
+      <div style="display:grid;gap:12px">
+        <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap"><div class="flaps" aria-label="最新验证码 ${latest.code}">${[...latest.code].map((c, i) => `<span class="flap" style="--i:${i}">${c}</span>`).join('')}</div>
+          <div style="min-width:0"><div class="mono" style="font-size:11px;letter-spacing:.14em;color:var(--signal-2)">${latest.platform ? PLATFORMS[latest.platform].name.toUpperCase() : esc(latest.sender)}</div><div class="mono" style="margin-top:4px">${esc(latest.phone)}</div></div>
+          <button class="btn board sm" data-copy="${latest.code}">${ic('copy', 14)}复制</button></div>
+        <select id="waitSel" aria-label="选择等待验证码的号码" ${waiting ? 'disabled' : ''}>${eligible.map(n => `<option value="${n.id}" ${waiting?.numberId === n.id ? 'selected' : ''}>${n.phone}</option>`).join('')}</select>
+      </div>
+      <div style="display:grid;justify-items:end;gap:12px"><span class="clock ${waiting ? '' : 'idle'}" id="clock">${waiting ? '' : '00:00'}</span><button class="btn ${waiting ? 'board' : 'signal'}" id="waitBtn">${ic(waiting ? 'x' : 'clock', 15)}${waiting ? '停止等待' : '等待新验证码'}</button></div>
+    </div>
+  </div>
+  <div class="card"><div class="toolbar"><div class="chips">${[['ALL', '全部'], ['UNREAD', `未读`], ...Object.entries(PLATFORMS).map(([k, p]) => [k, p.name])].map(([k, l]) => `<button class="chip" data-mfilter="${k}" aria-pressed="${v.filter === k}">${l}${k === 'UNREAD' ? `<b>${deliveries.filter(d => !d.read).length}</b>` : ''}</button>`).join('')}</div><span class="grow"></span><button class="btn sm" id="readAll">全部标为已读</button></div>
+    <div class="feed">${rows.length ? rows.map((d, i) => `<div class="msg ${d.fresh ? 'new' : ''}" data-msg="${d.id}"><span class="unread ${d.read ? 'read' : ''}"></span><div style="min-width:0"><div class="msg-head"><b>${esc(d.phone)}</b><span>${d.platform ? PLATFORMS[d.platform].name : esc(d.sender)}</span><span>${ago(d.at)}</span>${pill(OUTCOME[d.outcome][0], OUTCOME[d.outcome][1], false)}</div><p>${esc(d.body)}</p></div><span class="code-pill">${d.code}<button data-copy="${d.code}" aria-label="复制验证码">${ic('copy', 14)}</button></span></div>`).join('') : empty('inbox', '暂无短信', waiting ? '正在等待这个号码的新短信…' : '同步到本连接的短信会显示在这里。')}</div></div>`;
+};
+HOOKS.messages = () => {
+  $('#waitBtn').onclick = () => waiting ? stopWait('等待已结束') : startWait();
+  $('#readAll').onclick = () => { deliveries.forEach(d => d.read = true); refresh(); toast('已全部标为已读'); };
+  tick();
+};
+function startWait() {
+  const id = $('#waitSel').value; waiting = { numberId: id, until: Date.now() + 5 * 6e4 };
+  clearInterval(waitTimer); waitTimer = setInterval(tick, 1000); clearTimeout(arriveTimer); arriveTimer = setTimeout(arrive, 5000);
+  refresh(); toast('已开始等待新验证码', 'clock');
+}
+function stopWait(msg) { waiting = null; clearInterval(waitTimer); clearTimeout(arriveTimer); if (current === 'messages') refresh(); if (msg) toast(msg, 'info'); }
+function tick() { const el = $('#clock'); if (!waiting || !el) return; const left = Math.max(0, waiting.until - Date.now()); el.textContent = `${pad(Math.floor(left / 6e4))}:${pad(Math.floor(left / 1e3) % 60)}`; if (!left) stopWait('本次等待已到期，可以重新开始'); }
+function arrive() {
+  if (!waiting) return; const n = numbers.find(x => x.id === waiting.numberId); const c = code6();
+  deliveries.unshift({ id: 'm' + (msgSeq++), numberId: n.id, phone: n.phone, sender: '22000', body: `G-${c} 是你的 Google 验证码。`, code: c, at: Date.now(), outcome: 'NO_BUYER', platform: 'google', saleId: null, read: false, fresh: true });
+  if (current === 'messages') rerender(); toast(`收到新验证码 <span class="mono">${c}</span>`, 'messages'); setTimeout(() => deliveries.forEach(d => delete d.fresh), 1800);
+}
+
+/* =================== Page: Connection =================== */
+PAGES.connection = () => `
+  <div class="page-head"><div><span class="eyebrow">工具</span><h1>PC 连接</h1><p>号码和短信从你自己的 PC 连接同步。代理名称和密码由 PinClode 管理。</p></div><button class="btn primary">${ic('retry', 15)}重新授权 PinClode</button></div>
+  <div class="grid">
+    <div class="card s7"><div class="card-head"><div><h2>授权与同步</h2><p>PC 账号 8 · PinClode 登录</p></div>${pill('连接正常', 'ok')}</div>
+      <div class="card-body"><dl class="facts" style="margin:0">${[['访问授权到期', fmt(NOW + 2 * H)], ['续期授权到期', fmt(NOW + 29 * DAY)], ['最近同步', fmt(NOW - 2 * 6e4)], ['下次轮询', fmt(NOW + 13e3)], ['已同步号码', numbers.length + ' 个'], ['可取码号码', numbers.filter(n => n.state === 'AVAILABLE').length + ' 个']].map(([k, v]) => `<div><dt>${k}</dt><dd class="mono" style="font-weight:500">${v}</dd></div>`).join('')}</dl></div></div>
+    <div class="card s5"><div class="card-head"><div><h2>连接能力</h2><p>关闭后停止新增取码操作，保留历史记录</p></div></div>
+      <div class="card-body" style="display:grid;gap:16px"><button class="switch" role="switch" aria-checked="true" id="smsSwitch"><i></i>启用短信验证码</button>
+        <dl class="facts" style="margin:0"><div><dt>PC 授权的能力</dt><dd>短信验证码</dd></div><div><dt>本站已启用</dt><dd id="smsOn">短信验证码</dd></div></dl>
+        <div class="note">${ic('info', 15)}<span>关闭短信验证码后，买家已购买的服务也会收不到新验证码，请谨慎操作。</span></div></div></div>
+  </div>`;
+HOOKS.connection = () => { $('#smsSwitch').onclick = e => { const on = e.currentTarget.getAttribute('aria-checked') !== 'true'; e.currentTarget.setAttribute('aria-checked', String(on)); $('#smsOn').textContent = on ? '短信验证码' : '未启用'; toast('能力设置已保存'); }; };
+
+/* =================== Command palette =================== */
+let palHits = [], palIdx = 0;
+function openPalette(prefill = '') { openLayer('#palette'); const q = $('#palQ'); q.value = prefill; renderPalette(); setTimeout(() => q.focus(), 30); }
+function renderPalette() {
+  const raw = $('#palQ').value.trim(), q = raw.replace(/[\s+]/g, '').toLowerCase();
+  const pages = Object.entries(TITLES).filter(([, t]) => !raw || t.includes(raw)).map(([id, t]) => ({ group: '页面', icon: id, label: t, sub: '', run: () => go(id) }));
+  const orders = q ? sales.filter(s => s.orderNumber.toLowerCase().includes(q) || s.phone.replace(/[\s+]/g, '').includes(q)).slice(0, 6).map(s => ({ group: '订单', icon: 'sales', label: `<span class="mono">${s.orderNumber}</span>`, sub: `${PLATFORMS[s.platform].name} · ${esc(s.phone)}`, run: () => openSale(s.id) })) : sales.slice(0, 3).map(s => ({ group: '最近订单', icon: 'sales', label: `<span class="mono">${s.orderNumber}</span>`, sub: ago(s.orderedAt), run: () => openSale(s.id) }));
+  const nums = q.length >= 3 ? numbers.filter(n => n.phone.replace(/[\s+]/g, '').includes(q)).slice(0, 4).map(n => ({ group: '号码', icon: 'numbers', label: `<span class="mono">${esc(n.phone)}</span>`, sub: STATES[n.state][0], run: () => { view.numbers.sel = n.id; view.numbers.state = ''; go('numbers'); } })) : [];
+  palHits = [...orders, ...nums, ...pages]; palIdx = Math.min(palIdx, Math.max(0, palHits.length - 1));
+  let g = ''; $('#palList').innerHTML = palHits.length ? palHits.map((h, i) => `${h.group !== g ? `<div class="palette-group">${g = h.group}</div>` : ''}<button class="palette-item" role="option" data-pal="${i}" aria-selected="${i === palIdx}">${ic(h.icon, 16)}<span>${h.label}</span><span class="sub">${h.sub}</span></button>`).join('') : `<div class="empty" style="padding:32px">${'<b>没有找到</b><span>订单号区分大小写无关，号码可以只输入后几位。</span>'}</div>`;
+  $('#palList [aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+}
+$('#palQ').addEventListener('input', () => { palIdx = 0; renderPalette(); });
+$('#palQ').addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown') { palIdx = Math.min(palHits.length - 1, palIdx + 1); renderPalette(); e.preventDefault(); }
+  if (e.key === 'ArrowUp') { palIdx = Math.max(0, palIdx - 1); renderPalette(); e.preventDefault(); }
+  if (e.key === 'Enter' && palHits[palIdx]) { const h = palHits[palIdx]; closeLayers(); h.run(); }
+});
+$('#palette').addEventListener('click', e => { if (e.target.id === 'palette') closeLayers(); const b = e.target.closest('[data-pal]'); if (b) { const h = palHits[+b.dataset.pal]; closeLayers(); h.run(); } });
+
+/* =================== Global events =================== */
+document.addEventListener('click', e => {
+  const t = e.target;
+  const cp = t.closest('[data-copy]'); if (cp) { e.stopPropagation(); copy(cp.dataset.copy); return; }
+  const ct = t.closest('[data-copytext]'); if (ct) { copy(ct.dataset.copytext, '已复制，可以直接粘贴给买家'); return; }
+  if (t.closest('[data-close]') || t.id === 'scrim' || t.id === 'modal') { closeLayers(); return; }
+  const nav = t.closest('[data-nav]'); if (nav) { closeLayers(); go(nav.dataset.nav); return; }
+  const g = t.closest('[data-go]'); if (g) { go(g.dataset.go, g.dataset.state ? JSON.parse(g.dataset.state) : null); return; }
+  const sc = t.closest('[data-scroll]'); if (sc) { $('#' + sc.dataset.scroll)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+  if (t.closest('[data-palette]')) { openPalette(); return; }
+  const sale = t.closest('[data-sale]'); if (sale) { openSale(sale.dataset.sale); return; }
+  const gn = t.closest('[data-gonum]'); if (gn) { closeLayers(); view.numbers.sel = gn.dataset.gonum; view.numbers.state = ''; go('numbers'); return; }
+  const ss = t.closest('[data-sstatus]'); if (ss) { Object.assign(view.sales, { status: ss.dataset.sstatus, risk: '', page: 1 }); refresh(); return; }
+  const sr = t.closest('[data-srisk]'); if (sr) { Object.assign(view.sales, { risk: view.sales.risk === sr.dataset.srisk ? '' : sr.dataset.srisk, status: '', page: 1 }); refresh(); return; }
+  const sp = t.closest('[data-spage]'); if (sp) { view.sales.page += +sp.dataset.spage; refresh(); return; }
+  const dout = t.closest('[data-dout]'); if (dout) { Object.assign(view.deliveries, { outcome: dout.dataset.dout, page: 1 }); refresh(); return; }
+  const dp = t.closest('[data-dpage]'); if (dp) { view.deliveries.page += +dp.dataset.dpage; refresh(); return; }
+  const ns = t.closest('[data-nstate]'); if (ns) { Object.assign(view.numbers, { state: ns.dataset.nstate, page: 1 }); refresh(); return; }
+  const np = t.closest('[data-npage]'); if (np) { view.numbers.page += +np.dataset.npage; refresh(); return; }
+  const num = t.closest('[data-num]'); if (num) { view.numbers.sel = num.dataset.num; refresh(); return; }
+  const mf = t.closest('[data-mfilter]'); if (mf) { view.messages.filter = mf.dataset.mfilter; refresh(); return; }
+  const msg = t.closest('[data-msg]'); if (msg) { const d = deliveries.find(x => x.id === msg.dataset.msg); if (d && !d.read) { d.read = true; refresh(); } return; }
+  const tg = t.closest('[data-toggle]'); if (tg && !tg.disabled) { const p = products.find(x => x.id === tg.dataset.toggle); p.active = !p.active; tg.setAttribute('aria-checked', String(p.active)); setTimeout(() => { refresh(); }, 280); toast(p.active ? '商品已上架' : '商品已下架'); return; }
+  const ed = t.closest('[data-edit]'); if (ed) { openEditor(ed.dataset.edit); return; }
+  if (t.closest('[data-export]')) { toast('已导出当前筛选结果（示例）', 'download'); return; }
+});
+$('#cmdBtn').onclick = () => openPalette();
+$('#bellBtn').onclick = () => { if (current !== 'overview') go('overview'); setTimeout(() => $('#alerts')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120); };
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+  else if (e.key === '/' && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); openPalette(); }
+  else if (e.key === 'Escape') closeLayers();
+});
+window.addEventListener('scroll', () => $('#topbar').classList.toggle('scrolled', scrollY > 4), { passive: true });
+const setThemeIcon = () => { $('#themeIcon').innerHTML = P[document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon']; };
+$('#themeBtn').onclick = () => { const r = document.documentElement; const next = r.dataset.theme === 'dark' ? 'light' : 'dark'; const apply = () => { r.dataset.theme = next; setThemeIcon(); }; document.startViewTransition ? document.startViewTransition(apply) : apply(); try { localStorage.setItem('lp-agent-theme', next); } catch {} };
+setInterval(() => { $('#syncAgo').textContent = ['刚刚', '1 分钟前', '2 分钟前'][Math.floor((Date.now() / 6e4) % 3)]; }, 30e3);
+window.addEventListener('hashchange', () => { const id = location.hash.slice(1); if (id !== current && PAGES[id]) go(id); });
+
+/* =================== Boot =================== */
+(function boot() {
+  const qs = new URLSearchParams(location.search);
+  if (qs.has('instant')) document.documentElement.classList.add('still');
+  let theme = qs.get('theme'); try { theme = theme || localStorage.getItem('lp-agent-theme'); } catch {}
+  if (theme === 'dark') document.documentElement.dataset.theme = 'dark'; setThemeIcon();
+  const start = qs.get('page') || location.hash.slice(1) || 'overview';
+  // Skeleton first, then content — mirrors the real loading state.
+  $('#content').innerHTML = `<div class="page-head"><div style="display:grid;gap:10px"><div class="sk" style="width:160px;height:12px"></div><div class="sk" style="width:280px;height:30px"></div></div></div><div class="grid">${'<div class="card s3" style="height:132px;padding:18px;display:grid;gap:12px;align-content:start"><div class="sk" style="width:60%;height:12px"></div><div class="sk" style="width:40%;height:30px"></div></div>'.repeat(4)}<div class="card s7" style="height:300px"></div><div class="card s5" style="height:300px"></div></div>`;
+  renderNav(); $('#crumb').textContent = TITLES[start] || '总览';
+  setTimeout(() => { go(start); if (qs.get('sale')) openSale(sales.find(s => diagnose(s).codes.includes(qs.get('sale')))?.id || sales[0].id); if (qs.get('palette')) openPalette(qs.get('palette')); }, qs.has('instant') ? 0 : 450);
+})();
+</script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 # Repository boundaries
 
+**新会话先读 `docs/handoff/CURRENT.md`（今日现场：进度、下一步、禁区），再按其中指引开工；结束会话时覆盖改写它。**
+
 This is a multi-application workspace. Read `docs/handoff/lp-once-v41-master-plan.md` as the current v4.2 execution authority (the filename is retained), including its progress table and latest execution records; execute only the user-authorized scope. The old S1–S8 plan is historical. LinePool UI rules are in `apps/linepool-web/AGENTS.md`.
 
 - `apps/linepool-web/`: LinePool React frontend; port 5178.

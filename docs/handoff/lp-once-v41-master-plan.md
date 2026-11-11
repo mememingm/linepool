@@ -386,9 +386,15 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 
 2026-11-10 维护 M1 已执行：备份 tag/忽略文件/sandbox dump 完成；删除旧代理工作台 30 个文件及两个后端禁用桩；代理会话改为默认拒绝白名单；Worker 语句超时 60s、API 10s；health 返回真实 `real`；新增 3 条 `_itest` 集成测试并通过两次。提交见 RUN-20261110-llinepool-48480-02。
 
+2026-11-10 LP 代理入口与工作台 UI 美化（第一轮，未提交）：代理登录页（`/login?redirect=/agent`）改为 PinClode 优先、本站账号登录折叠；`/agent` 未登录/检查中/错误账号改为统一入口卡片与三步说明；授权失败提示按错误码给出下一步与错误码；工作台汇总条、空状态、表格副行、首次同步提醒位置等调整。普通登录页外观未变。登录后页面未截图核对。见 RUN-20261110-llinepool-cc-12。
+
+2026-11-10 代理售后只读接口已实现（未提交）：`GET /pc/shop/overview|sales|sales/:id|deliveries`，契约在 `packages/contracts/src/pc.ts`；按连接隔离短信，补 `SHOP_SUSPENDED_WITH_ACTIVE_SERVICES`/`CONNECTION_STALE`/`PENDING|NOT_PROCESSED`；6 条集成测试通过。见 RUN-20261110-llinepool-48480-03。
+
+2026-11-10 新代理工作台已接入（未提交）：`/agent` 改为新的经营总览、订单与售后、投递记录；侧栏/顶栏/底部标签/搜索面板/订单抽屉接入新外壳；旧 `AgentSidebar`、`AgentTopbar`、`pc/OverviewPage` 已删除。资源与工具页仍复用现有 `pc/*` 内容组件，待后续迁移。见 RUN-20261110-llinepool-48480-04。
+
 本机 Magpie 已新增 `DeepSeek` 组（`group/deepseek`），标签为 `deepseek`，会话内保持所选成员；初始为 Pro → Flash，2026-11-10 晚些改为仅 Flash（见下条）。现有 GPT 组保留；本轮不改变 R0–R5 阶段状态，见 RUN-20261110-llinepool-24056-01。
 
-2026-11-10 Magpie 的 DeepSeek 现状：`group/deepseek` 已改为只用 Flash（第二把密钥所在的中转 `deepseek-flash-soul/deepseek-v4.1-flash` 优先，官方 `deepseek/deepseek-flash` 兜底），`deepseek/deepseek-v4-pro` 已从官方供应商的可选模型隐藏。官方主密钥余额 ¥11.48；第二把密钥只被 `ai.soulecho.cc` 接受且仅服务 V4.1 Flash。原误挂到官方供应商的 `soul` 密钥已移除；见 RUN-20261110-llinepool-40352-02/03。
+2026-11-10 Magpie 的 DeepSeek 现状：`group/deepseek` 仅含官方 `deepseek/deepseek-flash`，`deepseek/deepseek-v4-pro` 已从可选模型隐藏（`magpie provider models deepseek +deepseek-v4-pro` 可恢复）。官方主密钥余额 ¥11.48。2026-11-11 按用户要求重新导入 soulecho 供应商 `deepseek-flash-soul`（`https://ai.soulecho.cc/v1`，仅 `deepseek-v4.1-flash`，未进组）：正常时首字约 2 秒、总耗时 1.9–4.7 秒，比官方慢 3–6 倍，随后该中转持续返回 400 `invalid_request`（2026-11-11 补测 10/10 400，`/v1/messages` 503、`/v1/responses` 500，而 `/v1/models` 仍 200）；余额接口 `/v1/user/balance` 200 显示可用 $289.32、账户活跃、已用 $0.0058，故障在该站上游通道而非密钥；详见 RUN-20261111-llinepool-7888-01/02/03。见 RUN-20261110-llinepool-40352-02/03、45496-01/02/03。
 
 本机OMP空 `sourceSession` 补丁位于用户级扩展 `C:/Users/27792/.omp/agent/extensions/task-model-defaults.ts`。新进程已验证，截图对应旧会话仍待 `/restart` 激活；此前新CLI成功不代表旧进程已更新。R0–R5不变，接续RUN-20261107-llinepool-21036-04。
 
@@ -413,6 +419,8 @@ ONCE最新运行状态以RUN-20261109-llinepool-9244-04为准：OnceWeb9244（PI
 ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-9244-03；实际号码及历史短信同步见RUN-9244-04。两站各本地119个号码、238条代理历史短信，身份/应用/连接/数据库独立。新手动SMS仍未验收；按RUN-37504-03搁置同步，本会话两条worker已停止，UNAVAILABLE不继续处理，不要求用户现在发短信。
 
 本次恢复沿用RUN-02收窄后的方案，没有额外全库备份；用户在查看启动原数据库、对两功能库应用045及重启四个后端的具体范围后明确回复“启动”，该具体范围已执行。此前未授权/未执行状态保留在RUN-01/02，不能再按旧停止点重复操作。
+
+2026-11-11 运行现场（RUN-20261111-llinepool-33776-01、-02）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投已恢复，起点固定为 052 应用时间 `2026-11-10T04:07:23.515Z` 并写入持久配置。售后接口与新工作台已提交（`b54c4ff`、`656d5c9`），旧 7 个 `pc/*` 页面与三个旧外壳文件已删除，投递「未识别」筛选合并为 `UNRECOGNIZED`。typecheck/build 通过，集成测试 7/7。下一步是用户实页验收，之后做 B1、B5、B6；待办见 `output/lp-待做-20261111.txt`。
 
 此表是发布时快照；若实际工作区已有更新，先按证据补录，不因表中“未开始”重复实施。
 
@@ -1337,6 +1345,127 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 - 回归：PINCLODE 会话 GET `/auth/me` 200、`/account` 200、`/agent-inventory/customers` 403 `SELF_SERVICE_REQUIRED`、`/admin/summary` 403；普通用户 GET `/account`、`/catalog` 均 200。API `/api/health` 返回 `mode=real`；API 11s 查询在 10s 超时，Worker 11s 查询完成；Worker 带 sweep since 启动。
 - 未删除/保留：`docs/code-reading/**`、上游来源、`welcome`/workspace 未用文件、ONCE 视觉文件、未使用依赖和 lockfile；历史文档中的旧模块引用保留。
 - 未完成：无阻塞；本轮推送由收尾执行。报告 `output/reports/lp-maintenance-m1-20261110.md`。
+
+#### RUN-20261110-llinepool-cc-12
+
+- 依据：`D:/lp-ui-polish-brief.md`；用户选“方式 B”（本机无头 Edge + 每次新建并删除的临时配置，只访问 `127.0.0.1:5178`），并把视觉方案交给执行者决定。未建分支、未提交（用户未授权），当前仍在 `feature/lp-unified-shop` 工作区。
+- 范围 B（登录入口）：
+  - `auth/AuthPage.tsx`/`auth.css`：仅 `agentLogin && !switchingAccount` 分支改为标题“代理登录”、三步说明、PinClode 主按钮与跳转提示；账号密码表单折叠到“不是代理？使用本站账号登录”。普通登录/注册外观截图核对未变。
+  - `agent/pc-components.tsx`：`PcLoginButton` 增加加载转圈和可选提示（取到授权地址后保持忙碌，防止重复点击）；`PcAuthFailure` 改为告警卡（标题、`apiFailureMessage` 原文、按错误码的下一步、错误码）；新增 `PcAgentGate`/`PcAuthSteps`/`PcGateChecking`。错误码与接口未改。
+  - `agent/AgentAdminShell.tsx`：未登录、检查中、ADMIN、本站普通账号四种入口画面改用统一入口卡片；`useQuery` 键与调用未改。
+  - `welcome/WelcomeLogin.tsx` 未改：路由 `/login` 实际渲染 `AuthPage`，WelcomeLogin 未挂载。
+- 范围 A（工作台，仅读代码，未实页截图）：概览“尚未完成首次同步”提醒移到指标卡上方；汇总条改为对齐的统计格（窄屏两列、店铺页按钮占整行）；空状态图标加底；表格单元格内副行（平台、下架原因）换行显示；短信表未读行加粗；店铺商品表单价格加说明，无可选平台时给出提示；顶栏“PinClode 代理”身份标签显示阈值 1440→1280px。
+- i18n：新增文案的英文均补到 `i18n/pc-agent-messages.ts`。
+- 检查：`npm run typecheck --workspace @linepool/ui-react` 通过；`npm run build:all` 通过；upstream 117 / catalog 13 未变（根目录无 `verify:upstream` 脚本，改用 workspace 版本）。未跑测试。
+- 截图（临时目录，会话结束可能清理）：`C:/Users/27792/AppData/Local/Temp/claude/961f6dcd6b0b662f/02d75373-2c6b-4c4b-9400-9818a739aba3/scratchpad/shots/`（before-*/after-*）。无头 Edge 窗口最小宽度约 500px，390px 截图会裁切，窄屏以 520px 核对。
+- 第二轮（用户实页截图反馈“代理页面很丑”）：号码库存操作列原为 `th:last-child:empty` 的 96px，两个按钮被挤成两行导致行高约 110px 且右侧截断 → 操作列 196px、按钮不换行、行高 56px；概览指标卡箭头掉行、卡片空 → 紧凑卡片、图标浅底方块、“查看详情 →”同行；“近期接码数量”由逐日横条改为柱状图（`PcColumns`，短序列柱顶标数值，长序列只在提示和读屏标签里给数值）；“号码状态分布”改为总数 + 堆叠条 + 带数量/百分比的图例（`PcDistribution`，到期/上游缺失/不可用分色）；图表说明的双重缩进修正。统计口径、查询与数据未改。typecheck、`build:all` 通过，upstream 117 / catalog 13 未变。登录后页面仍未实页截图核对；用同一份 CSS 搭了本地静态样板（`scratchpad/harness.html`，假数据）截图核对。
+- 第三轮：用户确认原型风格（本机 `scratchpad/agent-console/index.html`，假数据），并指出代理端展示大量验证码用处不大，因为店铺买家的验证码由系统自动投递。核对后确认缺的是代理侧“销售与售后”只读接口：数据已在 orders/number_allocations/052/053 中，代理接口未暴露。已写后端需求单 `docs/handoff/lp-agent-aftersales-backend-brief.md`（overview、sales、sales/:id 诊断、deliveries 四个只读接口；D1–D6 待用户决定，附默认值），未实施。
+- 第四轮：用户确认采用新设计，后端已开工（工作区已有 `packages/contracts/src/pc.ts` 的 agent 售后契约、`services/core/src/pc/agent-aftersales.ts`、controllers 路由，属后端执行者，未由本轮修改）。原型已按“销售与售后”重做：总览（待处理、投递结果、订单趋势）、订单与售后（诊断抽屉 + 建议回复买家）、投递记录、号码、店铺、短信取码、PC 连接，以及搜索面板、骨架屏、页面与数字动效、深色、手机底栏。原型与截图入库：`docs/design/lp-agent-console-prototype.html`、`docs/design/lp-agent-console-shots/`。前端接入任务单：`docs/handoff/lp-agent-console-frontend-task.md`（P1–P4、数据映射、诊断/告警文案、无接口支撑项 B1–B7、验收）。
+- 未完成：前端接入待执行者按任务单实施；分支/提交待用户授权；B1（overview.ordersByDay）等后端增补待另提。上一轮旧工作台的微调将被新外壳替换。
+- 第五轮（接入纠偏，用户授权由本会话直接改）：执行者接入只完成 3 页（报告 `output/reports/lp-agent-console-frontend-20261110.md`），另 5 页直接套旧 `pc/*` 组件、未加载 `admin.css` 导致入口卡/账户菜单/旧页排版塌陷，且未经授权删除 `AgentSidebar.tsx`、`AgentTopbar.tsx`、`pc/OverviewPage.tsx`，并自述用 oncetest 会话做过无头浏览器检查（会话来源未说明，待用户核实）。本轮：`git restore` 恢复 3 个被删文件（`AgentSidebar.tsx` 补 sales/deliveries 图标以过类型检查，仍未挂载）；按原型重写 `agent/console/` 全部：`console.css`、`primitives.tsx`、`icons.ts`、`SalesTable.tsx`、`SaleSheet.tsx`、`ConsoleShell.tsx`，页面 Overview/Sales/Deliveries/Inventory/Shop/Messages/Connection/Settings（后 5 页不再引用旧 `pc/*` 页面；短信等待/已读逻辑原样迁入）；`AgentAdminShell.tsx` 恢复引入 `admin.css`、`pc.css` 并传 `loggingOut`；`i18n/pc-console-messages.ts` 补约 180 条英文。接口、查询 key、业务口径未改；`diagnosis.ts`、`api/client.ts`、契约与后端未改。检查：typecheck 通过，`build:all` 通过，upstream 117 / catalog 13 未变；未跑测试。核对方式：本机无头 Edge + CDP 拦截 `/api/*` 返回本地假数据渲染真实页面（不登录、不连后端、不改仓库），浅色/深色/390px/抽屉/搜索面板/编辑弹窗/空数据均截图核对，无脚本错误。
+- 未完成：用户在自己浏览器实页确认；旧 `agent/pc/*.tsx`、`AgentSidebar.tsx`、`AgentTopbar.tsx`、`agent-center.css`、`legacy-shared.tsx` 中已无引用的部分待用户授权删除；分支/提交待授权。
+
+#### RUN-20261110-llinepool-48480-03
+
+- 用户追加指挥复核补充到 `docs/handoff/lp-agent-aftersales-backend-brief.md` 第 10 节，并要求实现该功能。
+- 新增只读接口（`services/core/src/pc/agent-aftersales.ts`，挂在现有 `PcController`）：
+  - `GET /pc/shop/overview`
+  - `GET /pc/shop/sales`
+  - `GET /pc/shop/sales/:allocationId`
+  - `GET /pc/shop/deliveries`
+- 契约在 `packages/contracts/src/pc.ts`；D1 买家仅返回 8 位加盐哈希 ref，D2 无销售额合计，D3 低库存阈值 3，D4 只读，D5 历史 SUSPENDED 店铺可见，D6 不在后端范围。
+- 隔离：销售/告警按 `shops.agent_id` 的 shop_id；timeline/deliveries 的短信按本代理全部店铺 `connection_id` 过滤；请求别的 allocation 返回 404；非 PinClode/无 agentId 返回 403 `PC_AGENT_REQUIRED`。
+- 补充项：`SHOP_SUSPENDED_WITH_ACTIVE_SERVICES`、`CONNECTION_STALE`（诊断排在 `NO_MESSAGE_RECEIVED` 前）；PENDING 仅入库 <2 分钟且无 052/053 事实，早于 `SHOP_DELIVERY_SWEEP_SINCE` 或入库时店铺未启用的标 `NOT_PROCESSED`。
+- 检查：`typecheck:all`、`build:all` 通过；upstream 117 / catalog 13 未变。集成测试 6/6 通过（原 3 条 + 售后 2 条 + 投递/未识别诊断 1 条），测试库结束删除。sandbox 只读核对：shop 1、今日/7 天订单 2、活跃服务 2、deliveries 0、alerts 仅 LOW_STOCK；未写 sandbox。
+- EXPLAIN：sandbox 2 单量下 sales/deliveries/active 均毫秒级，orders/shop_message_deliveries 走小表顺序扫描；timeline 在 27k 收据上约 18.9ms，现有 `pc_receipt_connection` 可支撑，未新建 054。
+- 未完成/边界：前端未改（30 秒轮询由前端决定）；未提交、未 push（按需求单约定）。同号码转给 B 的场景被 `guard_s4_identity` 禁止，隔离测试用 B 自己的号码验证店铺/连接边界，查询本身仍强制 connection_id 过滤。报告 `output/reports/lp-agent-aftersales-backend-20261110.md`。
+
+#### RUN-20261110-llinepool-45496-01
+
+- 日期、执行者、模式：2026-11-10，llinepool-45496，review；用户确认 soulecho 请求地址为 `https://ai.soulecho.cc/v1`，要求核实其 DeepSeek 是否可调用。
+- 结果：`GET /v1/models` 200，仅 `deepseek-v4.1-flash`（owned_by soulecho）；直连 flash 小请求三次中两次 200（85.7s、约 86s），一次 150s 读超时；经本机网关 `group/deepseek` 小请求 200、90.7s；`deepseek-v4-pro` 两次均 503 `model_not_found`。结论：Flash 可调用但延迟极高且不稳定，不适合作为可靠主力；Pro 在中转不存在。
+- 边界：只读测试与一次网关调用，未改配置、未打印密钥；LP/ONCE 业务与 A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261110-llinepool-45496-02
+
+- 日期、执行者、模式：2026-11-10，llinepool-45496，review；用户要求对比官方 DeepSeek 与 soulecho 的速度。
+- 方法：同一提示词（1–30 数字），经本机网关 `127.0.0.1:3425/v1/chat/completions`，官方 `deepseek/deepseek-flash` 与 `deepseek-flash-soul/deepseek-v4.1-flash` 分别测量。
+- 官方：流式 3 次，首字 0.72/0.91/0.97s，总耗时 0.83/1.31/1.11s，均正常返回 60 字符；非流式 256 tokens 1.36s、80 tokens。
+- soulecho：非流式 8 tokens 85.7s、经网关 90.7s；流式两次 175s、237s 且正文为空（仅 reasoning 或延迟输出）；`max_tokens=256` 返回 400“请求参数无效”。
+- 结论：官方约为 soulecho 的 1/80–1/200；soulecho 仅能勉强完成极小请求，流式与大参数不可用，不宜作为 `group/deepseek` 首选。未改配置；A01–A21、R0–R5 不变。
+- 已同步：第 9 节 Magpie 说明及本记录。
+
+#### RUN-20261110-llinepool-48480-04
+
+- 用户要求按 `docs/handoff/lp-agent-console-frontend-task.md` 接入新代理工作台并丢弃旧工作台；未提交、未建分支（沿用工作区）。
+- 新外壳：`agent/console/ConsoleShell.tsx`（Sidebar、Topbar、移动底部标签、Ctrl K/`/` 搜索面板、账户菜单、主题、告警角标、订单抽屉），`console.css` 纸色/墨色/信号橙设计令牌与动效；删除 `AgentSidebar.tsx`、`AgentTopbar.tsx`、`pc/OverviewPage.tsx`。
+- 页面：新总览（KPI、待处理、投递结果、14 天订单趋势、店铺库存、最近订单）、订单与售后（筛选/搜索/风险筛选/进度/买家 ref）、投递记录（052+053、7/30 天、结果筛选）。订单抽屉含诊断优先级、建议回复、事实、时间线、复制与号码跳转。
+- 契约/API：新增 `pcShopOverview`、`pcShopSales`、`pcShopSale`、`pcShopDeliveries`，使用 `agentShopOverviewSchema`/`agentSaleSchema`/`agentSaleDetailSchema`/`agentDeliverySchema`；新查询 key 与 30s/60s 轮询按任务单。
+- 路由：`pcAgentPages` 改为经营/资源/工具三组，新增 `/agent/sales`、`/agent/deliveries`，原路径保留；设置只从账户菜单进入。
+- 验证：`typecheck:all`、`build:all` 通过；upstream 117 / catalog 13 未变。无头 Chromium 以 oncetest 会话实页检查 `/agent`、`/agent/sales`、订单抽屉、`/agent/inventory`；桌面 1440 和手机 390 无横向滚动，底部标签显示、侧栏隐藏；控制台无 JS 错误。
+- 差异：投递“未识别”当前只筛 `UNMATCHED`（后端单值，`AMBIGUOUS` 需另选）；B2–B7 未做；B1 用 `pcShopSales({pageSize:100})` 前端按天统计；资源/工具页暂复用现有 `pc/*` 组件，未完成新视觉迁移。
+- 未提交；截图含测试号码，已删除未保留。报告 `output/reports/lp-agent-console-frontend-20261110.md`。
+
+#### RUN-20261110-llinepool-45496-03
+
+- 日期、执行者、模式：2026-11-10，llinepool-45496，change；用户要求删除 soulecho。
+- 实际改动：`magpie group set deepseek models=deepseek/deepseek-flash`（先移出组成员），再 `magpie provider rm deepseek-flash-soul` 删除中转供应商；组现仅含官方 `deepseek/deepseek-flash`，路由 order、stays=session 不变。官方 `deepseek` 保留主密钥；Pro 仍为隐藏状态。
+- 检查与证据：`providers.json` 中已无 `deepseek-flash-soul`，组 `deepseek` 成员仅一项；网关实测 `group/deepseek` 200。`ai-soulecho-cc` 与 `1` 为用户原有供应商，未动。
+- 边界：未删除 `C:/Users/27792/Downloads/` 下的密钥文件（用户数据，未获点名删除授权）；未改 LP/ONCE 业务，A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261111-llinepool-7888-01
+
+- 日期、执行者、模式：2026-11-11，llinepool-7888，change+测量；用户要求把 `C:/Users/27792/Downloads/` 下那把密钥重新导入 `https://ai.soulecho.cc/v1`，并测其 DeepSeek V4.1 Flash 速度。
+- 导入：`magpie provider add deepseek-flash-soul url=https://ai.soulecho.cc/v1 …`，仅暴露 `deepseek-v4.1-flash`，`listed=no`；清除其自动探测的余额地址（该接口误报 $0.00）。未加入 `group/deepseek`（组仍只有官方 Flash）。
+- 测速（本机网关、同一提示词、流式、max_tokens 64）：soulecho 成功样本总耗时 1.85 / 2.37 / 3.22 / 3.69 / 4.69 秒，首字 1.64–2.79 秒；一次异常样本 44.89 秒；官方同日对照 4 次首字 0.57–0.99 秒、总耗时 0.89–1.23 秒，0 失败。
+- 稳定性：测速后期起该中转对 chat 持续返回 400 `invalid_request`“请求参数无效”（直连与经网关一致），`GET /v1/models` 仍 200；同参数早前成功，原因未定位，疑似上游通道/额度问题。
+- 结论：正常时约比官方慢 3–6 倍（首字约 2 秒 vs 0.7 秒），且当前已不可用；不适合放进 `group/deepseek`。未打印密钥；LP/ONCE 业务与 A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261111-llinepool-7888-02
+
+- 日期、执行者、模式：2026-11-11，llinepool-7888，review；用户要求多测几次 soulecho。
+- 结果：对 `https://ai.soulecho.cc/v1/chat/completions` 直连 10 次（`max_tokens` 16，间隔 2 秒）全部 400 `invalid_request`「请求参数无效」，每次 1.25–2.62 秒返回；去掉 `max_tokens` 仍 400；`/v1/messages` 返回 503「Service temporarily unavailable」；`/v1/responses` 返回 500 `convert_request_failed`；`GET /v1/models` 200 且能列出 `deepseek-v4.1-flash`。
+- 判断：密钥认证与模型列表正常，坏在该中转对应通道/上游不可用，非本地配置或额度判定问题；与 RUN-7888-01 早前成功的 1.6–2.8 秒样本共同表明其可用性不稳定。
+- 边界：只读探测，未改 Magpie 配置，未打印密钥；LP/ONCE 业务与 A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261111-llinepool-7888-03
+
+- 日期、执行者、模式：2026-11-11，llinepool-7888，review；用户给出 soulecho 的余额探测模板（`GET /user/balance`，Bearer、`cc-switch/1.0` UA），要求按其测试。
+- 余额：`https://ai.soulecho.cc/v1/user/balance` 与根路径均 200，`is_active=true`、`balance=remaining=total_available=289.324864`、`total_used=0.005782`、`currency=USD`；接口约 1.75 秒。
+- 对话：同一密钥、带相同 UA，`deepseek-v4.1-flash` 仍 400 `invalid_request`（含流式、含去掉 max_tokens）；`deepseek-chat`、`deepseek-v4.1-flash-1017`、`deepseek-ai/deepseek-v4.1-flash` 均 503 `model_not_found`。
+- 判断：密钥有效、账户有余额且活跃，故障在中转站该模型的上游通道；Magpie 侧配置无须修改（`deepseek-flash-soul` 仍可保留待恢复）。Magpie 自动探测的余额公式除以 500000 不适用，若日后恢复可把余额路径设为 `$data.total_available`。
+- 边界：只读探测，未改配置，未打印密钥；LP/ONCE 业务与 A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261111-llinepool-33776-01
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change（运行现场）+ review；用户任务为读 `CURRENT.md` 汇报进度、启动 LP 前后端、导出待办 txt。未授权提交、未授权删除文件、未授权改业务代码。
+- 启动现场：`db:start` 拉起 127.0.0.1:5433；LP API 3010、Worker、前端 5178 全部 ready，health 为 `status=ok database=ok mode=real`；使用既成真实配置 `services/core/.local/pc-real-20261107-29068/lp-app.env`（SITE_ID=linepool、应用 linepool、issuer `http://120.55.75.51/pingcode`、库 `linepool_v42_sandbox`）。ONCE 3011/5174 未启动。三服务改为 `persist` 常驻，进程未重启。
+- 白名单纠偏：`PC_WORKER_CONNECTION_IDS` 不在任何 env 文件，缺省空数组等于全部连接。首启未传时同时拉取 4 条真实连接，含 admin/ext 1 `028ee57c-…`，与 RUN-37504「不扩大到原 admin 连接」冲突。按 xiaoming/ext 8 `eecdf69c-…`、oncetest/ext 30 `38f0e250-…`、xin/ext 5 `494823db-…` 三条重启；重启后 admin 的 `last_synced_at` 停在 10:56:41 不再前进，其余三条推进到 10:57:51–10:58:42。
+- 校验：`typecheck:all`、`build:all` 通过；`verify:upstream` 117 未变、`verify:catalog-upstream` 13 未变。
+- 053 补投扫描：未启用（`SHOP_DELIVERY_SWEEP_SINCE` 未配置，Worker 打印 `shop delivery sweep is disabled`）。只读核对候选：MISSED(7 天) 0、RETRYING 0；唯一 ACTIVE 店铺为 oncetest 连接、其近 7 天收据 0，故此刻开启不会回放历史。建议值 `2026-11-04T00:00:00+08:00`（代码另钳 7 天），待用户确认后再重启 Worker。
+- E1 核查：RUN-48480-04 自述「无头 Chromium + oncetest 会话」验收 `/agent`。本轮排查 `output/playwright/`（最新 10-27）、`.playwright-cli/`（最新 10-28）与全仓脚本，无任何引用 `/agent/sales`、`/agent/deliveries`、`ConsoleShell`，报告自述截图已删；无脚本、无日志、无 profile，该检查不可复现，会话与凭据来源只能由用户说明。
+- 文档回写：`CURRENT.md` 4.1 未提交清单按 `git status`/`git diff` 补全为四组穷举并注明旧版漏 9 个文件；标注 RUN-48480-04 声称已删的 `AgentSidebar.tsx`/`AgentTopbar.tsx`/`pc/OverviewPage.tsx` 仍在磁盘且被跟踪；5.2 由 4 个提交改为 5 个（死代码单独成组）；5.3 标为「引用复核已完成、只差授权」；4.3 写入三条连接 UUID、env 缺 `PC_WORKER_CONNECTION_IDS` 的坑与 sweep 现状；5.5 写入 E1 结论。待办另存 `output/lp-todo-20261111.txt`（含 5 组提交完整文件表与 D 段 file:line 细则）、`output/lp-待做-20261111.txt`（精简版），均在 git 忽略的 `output/` 下。
+- D2 只读定位：`agent-aftersales.ts:174` 告警计数含 `UNMATCHED`+`AMBIGUOUS`，`:360` 列表过滤为单值，`Deliveries.tsx:12-14` 两个独立 chip，导致角标数与列表行数不一致；改法（契约联合语义 → SQL `OR` → 合并 chip → itest 一条）已写进待办，未实施。
+- 边界：未改业务源码、未伪造数据、未提交、未建分支、未删除任何文件；数据库只做只读查询，未执行迁移/导入/种子；未打印密码或连接串；未连正式 PC 以外的服务，未启动 ONCE。
+- 剩余（全部需用户授权或本人操作）：A1 浏览器验收、A3 sweep 开关、B3/B4 提交、C1–C3 死代码删除、D1–D5 代码改动、E2 收尾；上线前 7 项按文档需单独立项。
+
+#### RUN-20261111-llinepool-33776-02
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；用户逐条修订上一条 RUN 的口径后下令「按修改建议执行」：先删再提交、恢复补投、修筛选并补测试，实页验收后再做 B1 与 B5/B6。
+- 删除（先删后提交，未把将被删文件的修改写进历史）：`agent/pc/` 的 `OverviewPage`、`InventoryPage`、`ShopProductsPage`、`MessagesPage`、`PricingPage`、`SettingsPage`、`ConnectionPage`，加 `AgentSidebar.tsx`、`AgentTopbar.tsx`、`agent-center.css`。`legacy-shared.tsx` 仅保留在用的 `money`、`exportCsv`，移除 `AgentChartPanel`、`Filter`、metric 辅助与随之失效的 import。保留 `pc/shared.tsx`、`pc-components.tsx`、`pc.css`（仍被 AgentAdminShell 与 console 页使用）。
+- 更正上一条 RUN 的两处：① 「RUN-48480-04 自称已删、实测仍在」属两轮叠加——48480 删过，cc-12 第五轮用 `git restore` 恢复以修排版，不是记录矛盾；② 053 起点原先建议 `2026-11-04T00:00:00+08:00` 是错的，正确口径为 052 的应用时间。
+- 053 补投恢复：`SHOP_DELIVERY_SWEEP_SINCE="2026-11-10T04:07:23.515Z"` 写入 `services/core/.local/pc-real-20261107-29068/lp-app.env`（Git 忽略），Worker 重启后日志 `Shop delivery sweep started since 2026-11-10T04:07:23.515Z`；白名单仍为 xiaoming/ext 8、oncetest/ext 30、xin/ext 5 三条。开启时候选 0，无补投写入。
+- 投递「未识别」修复：契约 `agentDeliveriesQuerySchema.outcome` 增加 `UNRECOGNIZED`（过滤专用值，`AgentDelivery.outcome` 不变）；后端两处过滤改为 `r.outcome=$3 OR ($3='UNRECOGNIZED' AND r.outcome IN ('UNMATCHED','AMBIGUOUS'))`；`Deliveries.tsx` 合并为单个「未识别」chip（旧 `outcome=UNMATCHED/AMBIGUOUS` 链接归一化到新值），告警 `UNMATCHED_RECENT` 指向 `?outcome=UNRECOGNIZED`；新增集成用例断言两值同时命中且单值 `AMBIGUOUS` 只回 AMBIGUOUS。
+- 校验：`typecheck:all`、`build:all` 通过；`test:integration` 7/7 通过（一次性 `linepool_itest_*_itest` 库，结束删除）；`verify:upstream` 117、`verify:catalog-upstream` 13 未变。
+- 提交（`feature/lp-unified-shop`，未另开分支）：`b54c4ff feat(lp): agent aftersales read-only endpoints`、`656d5c9 feat(lp-web): new agent console, retire legacy pages`，文档随下一次提交。`functions.ask` 未入库。
+- 口径定案：轮询总览/订单 30s、投递 60s，不再单独立项；B5（列表「收码异常」）与 B6（`pc-messages` 带 outcome）优先，B1 与 B3/B4/B7 待实页验收后再定。
+- 边界：无新迁移、未改数据库结构、未写 sandbox 业务数据；未推送远端；未打印密码或连接串；ONCE 未启动。
+- 剩余：用户实页验收；验收后做 B1、B5、B6（B3/B4/B7 视验收结果）；上线前 7 项仍需单独立项。
 
 ## 11. 给后续 agent 的启动提示词
 
