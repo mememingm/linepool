@@ -133,9 +133,11 @@ export class AgentAftersales {
       delivery7d: { delivered: 0, unmatched: 0, ambiguous: 0, noBuyer: 0, retrying: 0, failed: 0 }, alerts: [],
     };
     if (!shops.length) return empty;
+    // Shop days follow the storefront's timezone, not the database session default.
+    const dayStart = (offset: number) => `(date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')${offset ? ` - interval '${offset} days'` : ''}`;
     const [orderCounts, activeServices, deliveryCounts, attemptCounts, dailyOrders, endingSoon] = await Promise.all([
       this.db.query<{ today: number; seven: number }>(`SELECT
-        count(*) FILTER (WHERE completed_at>=date_trunc('day',now()))::int today,
+        count(*) FILTER (WHERE completed_at>=${dayStart(0)})::int today,
         count(*) FILTER (WHERE completed_at>=now()-interval '7 days')::int seven
         FROM orders WHERE shop_id=ANY($1::uuid[]) AND fulfillment_status='COMPLETED'`, [shopIds]),
       this.db.query<{ count: number }>(`SELECT count(*)::int count FROM number_allocations a JOIN orders o ON o.id=a.order_id
@@ -148,22 +150,18 @@ export class AgentAftersales {
       this.db.query<{ retrying: number; failed: number }>(`SELECT
         count(*) FILTER (WHERE status='RETRYING')::int retrying, count(*) FILTER (WHERE status='FAILED')::int failed
         FROM shop_delivery_attempts WHERE connection_id=ANY($1::uuid[])`, [connectionIds]),
-      this.db.query<{ day_key: string; orders: number }>(`SELECT to_char(date_trunc('day',completed_at),'YYYY-MM-DD') day_key,count(*)::int orders
-        FROM orders WHERE shop_id=ANY($1::uuid[]) AND fulfillment_status='COMPLETED' AND completed_at IS NOT NULL
-          AND completed_at>=date_trunc('day',now())-interval '29 days' GROUP BY 1 ORDER BY 1`, [shopIds]),
+      this.db.query<{ day_key: string; orders: number }>(`SELECT to_char(d.day,'YYYY-MM-DD') day_key,count(o.id)::int orders
+        FROM generate_series(${dayStart(29)},${dayStart(0)},interval '1 day') AS d(day)
+        LEFT JOIN orders o ON o.shop_id=ANY($1::uuid[]) AND o.fulfillment_status='COMPLETED'
+          AND o.completed_at>=d.day AND o.completed_at<d.day+interval '1 day'
+        GROUP BY d.day ORDER BY d.day`, [shopIds]),
       this.db.query<{ count: number }>(`SELECT count(*)::int count FROM number_allocations a JOIN orders o ON o.id=a.order_id
         WHERE o.shop_id=ANY($1::uuid[]) AND o.fulfillment_status='COMPLETED' AND a.allocation_type='PLATFORM'
           AND a.receiving_mode='HOSTED' AND a.released_at IS NULL AND a.expires_at>now()
           AND a.expires_at<=now()+interval '3 days'`, [shopIds]),
     ]);
-    // The server fills the gaps so the console never guesses days it did not see.
-    const perDay = new Map(dailyOrders.rows.map(row => [row.day_key, row.orders]));
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const ordersByDay = Array.from({ length: 30 }, (_, index) => {
-      const day = new Date(today); day.setDate(today.getDate() - (29 - index));
-      const key = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`;
-      return { date: key, orders: perDay.get(key) ?? 0 };
-    });
+    // generate_series already returns every day, including empty ones.
+    const ordersByDay = dailyOrders.rows.map(row => ({ date: row.day_key, orders: row.orders }));
     const result: AgentShopOverview = {
       ...empty,
       sales: { ordersToday: orderCounts.rows[0]?.today ?? 0, orders7d: orderCounts.rows[0]?.seven ?? 0,
