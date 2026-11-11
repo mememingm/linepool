@@ -245,6 +245,9 @@
 .lp-admin .lp-admin-todo-item[data-attention="true"] { color: var(--foreground); border-color: color-mix(in srgb, var(--admin-warning-ink) 35%, var(--border)); }
 .lp-admin-todo-item[data-attention="true"] > svg:first-child, .lp-admin-todo-item strong { color: var(--admin-warning-ink); }
 .lp-admin .lp-admin-todo-item:hover { border-color: var(--primary); }
+/* Highest-severity overview alert (redelivery loop stalled). */
+.lp-admin .lp-admin-todo-item[data-tone="danger"] { color: var(--destructive); border-color: color-mix(in srgb, var(--destructive) 45%, var(--border)); background: var(--admin-danger-bg); }
+.lp-admin-todo-item[data-tone="danger"] > svg:first-child { color: var(--destructive); }
 .lp-admin-quick { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
 .lp-admin-quick > span { margin-right: 4px; color: var(--muted-foreground); font-size: 13px; }
 .lp-admin .lp-admin-quick a { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--foreground); background: var(--card); font-size: 14px; transition: border-color 150ms ease, color 150ms ease; }

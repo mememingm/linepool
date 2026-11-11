@@ -50,9 +50,18 @@ export function txKindLabel(orderNumber: string, kind: string) {
   if (prefix === 'A' && kind === 'TRANSFER') return '号码分配给客户';
   return (prefix && byPrefix[prefix]) ?? ({ PURCHASE: '购买', RENEW: '续费', TRANSFER: '转账', ADJUSTMENT: '余额调整' } as Record<string, string>)[kind] ?? kind;
 }
+/**
+ * Display form of an identifier. Compact numbers without a dash (orders `LP2611110042`, users `U100023`) are already
+ * short and shown whole; legacy dashed numbers (`LP-3F9A0C21-…`, `LP-R-…`) and UUIDs keep their prefix plus 8 characters.
+ */
+export function shortDisplayId(value: string) {
+  if (!value.includes('-') && value.length <= 16) return value;
+  return value.replace(/^((?:[A-Z]+-)*)([0-9A-Za-z]{8})[-0-9A-Za-z]*$/, (_, head = '', body) => `${head}${body}`);
+}
 /** Long generated identifiers are shortened for display; the full value stays in a tooltip. */
 export function ShortId({ value, prefix = '' }: { value: string; prefix?: string }) {
-  const short = value.replace(/^((?:[A-Z]+-)*)([0-9A-Za-z]{8})[-0-9A-Za-z]*$/, (_, head = '', body) => `${head}${body}`);
+  const short = shortDisplayId(value);
+  if (short === value) return <span className="lp-admin-short-id lp-admin-mono">{prefix}{value}</span>;
   return <AdminTooltip label={value}><span tabIndex={0} className="lp-admin-short-id lp-admin-mono">{prefix}{short}</span></AdminTooltip>;
 }
 /** True only for a plain click on the row itself, not on its controls or on portal content (menus, dialogs) rendered from it. */

@@ -123,4 +123,10 @@ export const adminPolishMessages: Readonly<Record<string, string>> = {
   '按店铺筛选': 'Filter by shop', '全部店铺': 'All shops', '按平台筛选': 'Filter by platform', '按状态筛选': 'Filter by status',
   '在售': 'On sale', '店铺未上架': 'Not listed by shop', '平台已下架': 'Taken off sale by platform', '没有符合条件的商品。': 'No products match.',
   '全站旧商品只在演示模式使用，真实前台不再出售。': 'Legacy site-wide products are used only in demo mode and are no longer sold on the real storefront.', '返回店铺商品': 'Back to shop products',
+  // Audit fix 2: missed-delivery alerts and manual handling
+  '补投没有在运行，有 {value1} 条短信卡在重试中。请检查 Worker 和补投配置': 'Redelivery is not running: {value1} messages are stuck in retry. Check the Worker and redelivery settings',
+  '最近 24 小时有 {value1} 条短信识别出了平台，但当时没有有效买家': '{value1} messages in the last 24 hours matched a platform but had no active buyer at the time',
+  '这类短信不会自动重新投递，修改识别规则也只影响之后收到的短信。代理在自己的工作台里能看到这条短信。如果确认是买家的验证码，请联系代理，让他转告买家。': "These messages are never redelivered automatically, and changing a code rule only affects messages received afterwards. The agent can see the message in their own workspace. If it is a buyer's code, contact the agent and ask them to pass it on.",
+  '所属代理 / 店铺': 'Agent / shop',
+  '修改只对之后收到的短信生效，已经判为“未识别”的短信不会重新处理。': 'Changes only apply to messages received afterwards; messages already marked "not recognized" are not processed again.',
 };

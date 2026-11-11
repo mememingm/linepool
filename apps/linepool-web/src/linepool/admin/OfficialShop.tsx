@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Store } from 'lucide-react';
 import { queryClient, workspaceApi as api } from '../api/query-client';
 import { Card } from '../ui/card';
@@ -8,6 +8,7 @@ import SelectField from '../SelectField';
 import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
 import { apiMessage } from '../workspace-reference/workspace-data';
 import { ActionButton, DateText, Facts, State } from './primitives';
+import { useAdminQueryActivity } from './Presentation';
 import './official-shop.css';
 
 /**
@@ -16,7 +17,8 @@ import './official-shop.css';
  */
 export default function OfficialShop({ revision }: { revision: number }) {
   const p = useDisplayPreferences();
-  const shops = useQuery({ queryKey: ['admin-shops', revision], queryFn: async ({ signal }) => (await api.adminShops({ signal })).data, staleTime: 0 }, queryClient);
+  const shops = useQuery({ queryKey: ['admin-shops', revision], queryFn: async ({ signal }) => (await api.adminShops({ signal })).data, staleTime: 0, placeholderData: keepPreviousData }, queryClient);
+  useAdminQueryActivity(shops.isFetching);
   const [agentId, setAgentId] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);

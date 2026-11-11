@@ -36,7 +36,7 @@ import PcConnections from './PcConnections';
 import { ReceivingReviewModal } from './ReceivingControls';
 import PlatformsPage from './PlatformsPage';
 import ShopProducts from './ShopProducts';
-import ShopDeliveries from './ShopDeliveries';
+import ShopDeliveries, { failedDeliveryCountKey, useFailedDeliveryCount } from './ShopDeliveries';
 import { isConnectionAbnormal } from './connection-health';
 import type { ReactNode } from 'react';
 import './admin.css';
@@ -549,11 +549,17 @@ const searchLabels: Partial<Record<AdminPage, string>> = { users: '搜索用户'
 /** Received messages and shop deliveries in one place; tabs live in the URL so dashboard links open the right view. */
 function ReceiptsPage({ tab, params, input, revision, update }: { tab: 'deliveries' | 'failed' | 'legacy'; params: URLSearchParams; input: Partial<AdminQuery>; revision: number; update: (key: string, value: string) => void }) {
   const p = useDisplayPreferences();
-  const failed = useResource('receipts-failed-count', signal => api.adminShopDeliveryAttempts({ page: 1, pageSize: 1, status: 'FAILED' }, { signal }), revision);
+  const failed = useFailedDeliveryCount();
+  const countedRevision = useRef(revision);
+  useEffect(() => {
+    if (countedRevision.current === revision) return;
+    countedRevision.current = revision;
+    void queryClient.invalidateQueries({ queryKey: failedDeliveryCountKey });
+  }, [revision]);
   const pageSize = [5, 10, 20].includes(Number(params.get('pageSize'))) ? Number(params.get('pageSize')) as 5 | 10 | 20 : 20;
   const tabs = [['deliveries', '店铺投递'], ['failed', '投递失败'], ['legacy', '自营收信（旧）']] as const;
-  return <><div className="lp-admin-tabs" role="tablist" aria-label={p.t('收信与投递视图')}>{tabs.map(([key, label]) => <a key={key} role="tab" aria-selected={tab === key} className="lp-admin-tab" href={adminHref('receipts', key === 'deliveries' ? {} : key === 'failed' ? { tab: key, outcome: 'FAILED' } : { tab: key })}>{p.t(label)}{key === 'failed' && failed.data && failed.data.pagination.totalItems > 0 && <span className="lp-admin-tab-count">{p.n(failed.data.pagination.totalItems)}</span>}</a>)}</div>
-    {tab === 'legacy' ? <ReceiptsList input={input} revision={revision} update={update} /> : <ShopDeliveries key={tab} tab={tab} outcome={params.get('outcome') ?? ''} today={params.get('view') === 'today'} page={input.page ?? 1} pageSize={pageSize} update={update} />}</>;
+  return <><div className="lp-admin-tabs" role="tablist" aria-label={p.t('收信与投递视图')}>{tabs.map(([key, label]) => <a key={key} role="tab" aria-selected={tab === key} className="lp-admin-tab" href={adminHref('receipts', key === 'deliveries' ? {} : key === 'failed' ? { tab: key, outcome: 'FAILED' } : { tab: key })}>{p.t(label)}{key === 'failed' && failed.data ? <span className="lp-admin-tab-count">{p.n(failed.data)}</span> : null}</a>)}</div>
+    {tab === 'legacy' ? <ReceiptsList input={input} revision={revision} update={update} /> : <ShopDeliveries key={tab} tab={tab} outcome={params.get('outcome') ?? ''} today={params.get('view') === 'today'} page={input.page ?? 1} pageSize={pageSize} revision={revision} update={update} />}</>;
 }
 function WebhookPage({ input, revision, update }: Pick<ListProps, 'input' | 'revision' | 'update'>) {
   const p = useDisplayPreferences();
@@ -654,6 +660,11 @@ function Dashboard({ revision, detail }: { revision: number; detail: (value: Det
     { label: p.t("使用中的号码"), value: s.activeNumbers, href: adminHref('numbers', { status: 'ACTIVE' }), hint: p.t("已卖出且在服务期内"), icon: Smartphone },
     { label: p.t("可售号码"), value: s.saleNumbers, href: adminHref('numbers', { status: 'AVAILABLE' }), hint: p.t("仅统计前台开放的地区"), icon: PackageCheck },
   ];
+  // Shown only while non-zero: a stalled redelivery loop is the most urgent item; NO_BUYER messages need a manual follow-up.
+  const alerts = ([
+    { count: s.stalledRetries, tone: 'danger', text: (count: number) => p.t('补投没有在运行，有 {value1} 条短信卡在重试中。请检查 Worker 和补投配置', { value1: p.n(count) }), href: adminHref('receipts', { tab: 'failed', outcome: 'RETRYING' }), icon: AlertCircle },
+    { count: s.recentNoBuyer, tone: 'warning', text: (count: number) => p.t('最近 24 小时有 {value1} 条短信识别出了平台，但当时没有有效买家', { value1: p.n(count) }), href: adminHref('receipts', { outcome: 'NO_BUYER' }), icon: MessageSquareWarning },
+  ] as const).filter(item => (item.count ?? 0) > 0);
   const todos = ([
     { count: s.failedDeliveries, label: p.t("条短信投递失败，需要手动重试"), empty: p.t("没有投递失败"), href: adminHref('receipts', { tab: 'failed', outcome: 'FAILED' }), icon: SendHorizontal },
     { count: abnormal ?? 0, label: p.t("个 PC 连接状态异常"), empty: abnormal === null ? p.t("连接状态读取中…") : p.t("PC 连接都正常"), href: adminHref('connections', { abnormal: '1' }), icon: Network },
@@ -661,10 +672,10 @@ function Dashboard({ revision, detail }: { revision: number; detail: (value: Det
     { count: s.exceptionOrders, label: p.t("笔订单需要核对"), empty: p.t("订单都正常"), href: adminHref('orders', { view: 'attention' }), icon: AlertCircle },
     { count: s.expiringNumbers, label: p.t("个号码 3 天内到期"), empty: p.t("近 3 天没有到期的号码"), href: adminHref('numbers', { status: 'expiring' }), icon: Clock3 },
   ] as { count: number | undefined; label: string; empty: string; href: string; icon: typeof Clock3 }[]).filter((item): item is { count: number; label: string; empty: string; href: string; icon: typeof Clock3 } => item.count !== undefined);
-  const pending = todos.filter(item => item.count > 0).length;
+  const pending = todos.filter(item => item.count > 0).length + alerts.length;
   return <><State {...result} />
     <section className="lp-admin-todo" data-attention={pending > 0} aria-label={p.t("待处理事项")}><div className="lp-admin-todo-title">{pending ? <AlertCircle size={20} /> : <Check size={20} />}<div><h2>{pending ? p.t("有 {value1} 件事需要你看一下", { value1: pending }) : p.t("一切正常，暂时没有要处理的事")}</h2><p>{p.t("点击下面的条目可以直接跳到对应列表。")}</p></div></div>
-      <div className="lp-admin-todo-items">{todos.map(item => { const Icon = item.icon; return <a key={item.label} className="lp-admin-todo-item" data-attention={item.count > 0} href={item.href}><Icon size={18} aria-hidden="true" /><span>{item.count > 0 ? <><strong>{item.count}</strong> {item.label}</> : item.empty}</span><ArrowUpRight size={15} aria-hidden="true" /></a>; })}</div></section>
+      <div className="lp-admin-todo-items">{alerts.map(item => { const Icon = item.icon; return <a key={item.href} className="lp-admin-todo-item" data-attention="true" data-tone={item.tone} href={item.href}><Icon size={18} aria-hidden="true" /><span>{item.text(item.count!)}</span><ArrowUpRight size={15} aria-hidden="true" /></a>; })}{todos.map(item => { const Icon = item.icon; return <a key={item.label} className="lp-admin-todo-item" data-attention={item.count > 0} href={item.href}><Icon size={18} aria-hidden="true" /><span>{item.count > 0 ? <><strong>{item.count}</strong> {item.label}</> : item.empty}</span><ArrowUpRight size={15} aria-hidden="true" /></a>; })}</div></section>
     <div className="lp-admin-metrics">{metrics.map(m => { const Icon = m.icon; return <Card className="lp-admin-metric" key={m.label}><a href={m.href}><span>{m.label}</span><Icon size={18} className="lp-admin-metric-icon" aria-hidden="true" /><strong>{m.value === undefined ? '—' : m.value.toLocaleString()}</strong><small>{m.hint}</small></a></Card>; })}</div>
     <nav className="lp-admin-quick" aria-label={p.t("常用操作")}><span>{p.t("常用操作")}</span>
       <a href={adminHref('orders')}><Search size={16} />{p.t("查订单")}</a>

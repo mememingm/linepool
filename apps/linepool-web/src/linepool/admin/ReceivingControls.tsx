@@ -58,6 +58,7 @@ function CodeRuleForm({ platformId, platformName, initial, onSaved, onCancel, bu
       <label className="lp-admin-checkbox lp-admin-span"><Checkbox checked={enabled} onCheckedChange={value => setEnabled(value === true)} />{p.t('启用这条识别规则')}</label>
       <label className="lp-admin-span">{p.t('操作原因')}<Textarea required minLength={3} maxLength={500} value={reason} onChange={event => setReason(event.target.value)} /><small>{p.t('会写入操作记录（至少 3 个字）。')}</small></label>
       {error && <p className="lp-admin-error lp-admin-span" role="alert">{error}</p>}
+      <p className="lp-admin-context lp-admin-span" role="note">{p.t('修改只对之后收到的短信生效，已经判为“未识别”的短信不会重新处理。')}</p>
     </fieldset>
   </div><footer><ActionButton onClick={onCancel} disabled={busy}>{p.t('取消')}</ActionButton><ActionButton type="submit" variant="accent" busy={busy} disabled={reason.trim().length < 3 || !senders.trim()}>{p.t('保存识别规则')}</ActionButton></footer></form>;
 }

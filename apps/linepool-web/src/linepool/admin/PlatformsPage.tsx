@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import type { AdminPlatform } from '@linepool/contracts/admin';
 import { queryClient, workspaceApi as api } from '../api/query-client';
@@ -9,10 +9,13 @@ import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
 import { apiMessage } from '../workspace-reference/workspace-data';
 import { ActionButton, Badge, DateText, Modal, State, Table } from './primitives';
 import { CodeRuleModal } from './ReceivingControls';
+import { useAdminQueryActivity } from './Presentation';
 
 export const adminPlatformsKey = ['admin-platforms'] as const;
 export function useAdminPlatforms(revision = 0) {
-  return useQuery({ queryKey: [...adminPlatformsKey, revision], queryFn: async ({ signal }) => (await api.adminPlatforms({ signal })).data, staleTime: 0 }, queryClient);
+  const platforms = useQuery({ queryKey: [...adminPlatformsKey, revision], queryFn: async ({ signal }) => (await api.adminPlatforms({ signal })).data, staleTime: 0, placeholderData: keepPreviousData }, queryClient);
+  useAdminQueryActivity(platforms.isFetching);
+  return platforms;
 }
 
 function PlatformEditor({ platform, onClose, onSaved }: { platform: AdminPlatform | null; onClose: () => void; onSaved: () => void }) {

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { AdminShopDeliveryAttempt } from '@linepool/contracts/admin';
@@ -9,6 +9,7 @@ import RecordPagination from '../workspace-reference/RecordPagination';
 import type { RecordPageSize } from '../workspace-reference/useRecordPagination';
 import SelectField from '../SelectField';
 import { ActionButton, DateText, Modal, Table } from './primitives';
+import { useAdminQueryActivity } from './Presentation';
 
 const outcomeLabels: Record<string, string> = {
   DELIVERED: '已送达用户',
@@ -31,11 +32,25 @@ export function deliveryErrorLabel(raw: string) {
   return '系统内部错误';
 }
 
+/** One shared query for the FAILED count: the tab badge and the failed list read the same cache entry, so it is requested once. */
+export const failedDeliveryCountKey = ['admin-shop-delivery-failed-count'] as const;
+export function useFailedDeliveryCount() {
+  const count = useQuery({
+    queryKey: failedDeliveryCountKey,
+    queryFn: async ({ signal }) => (await api.adminShopDeliveryAttempts({ page: 1, pageSize: 1, status: 'FAILED' }, { signal })).pagination.totalItems,
+    staleTime: 0,
+  }, queryClient);
+  useAdminQueryActivity(count.isFetching);
+  return count;
+}
+/** These outcomes are never redelivered automatically; operators follow up by hand (phase-1 decision, 2026-11-11). */
+const manualOutcomes = new Set(['UNRECOGNIZED', 'NO_BUYER']);
+
 export type DeliveryTab = 'deliveries' | 'failed';
-type Props = { tab: DeliveryTab; outcome: string; today: boolean; page: number; pageSize: RecordPageSize; update: (key: string, value: string) => void };
+type Props = { tab: DeliveryTab; outcome: string; today: boolean; page: number; pageSize: RecordPageSize; revision: number; update: (key: string, value: string) => void };
 
 /** Shop delivery outcomes and failed attempts; filters live in the URL so dashboard links land on the same rows they count. */
-export default function ShopDeliveries({ tab, outcome, today, page, pageSize, update }: Props) {
+export default function ShopDeliveries({ tab, outcome, today, page, pageSize, revision, update }: Props) {
   const p = useDisplayPreferences();
   const [confirming, setConfirming] = useState<AdminShopDeliveryAttempt | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -50,13 +65,17 @@ export default function ShopDeliveries({ tab, outcome, today, page, pageSize, up
   const attempts = useQuery({
     queryKey: ['admin-shop-delivery-attempts', attemptStatus, tab === 'failed' ? page : 1, pageSize],
     queryFn: async ({ signal }) => api.adminShopDeliveryAttempts({ page: tab === 'failed' ? page : 1, pageSize, ...(attemptStatus ? { status: attemptStatus } : {}) }, { signal }),
-    staleTime: 0,
+    enabled: tab === 'failed', staleTime: 0,
   }, queryClient);
-  const failedCount = useQuery({
-    queryKey: ['admin-shop-delivery-attempts', 'FAILED', 'count'],
-    queryFn: async ({ signal }) => (await api.adminShopDeliveryAttempts({ page: 1, pageSize: 1, status: 'FAILED' }, { signal })).pagination.totalItems,
-    staleTime: 0,
-  }, queryClient);
+  const failedCount = useFailedDeliveryCount();
+  useAdminQueryActivity(deliveries.isFetching || attempts.isFetching);
+  // The header's "refresh" bumps revision; refetch in place so the rows stay visible while they reload.
+  const shownRevision = useRef(revision);
+  useEffect(() => {
+    if (shownRevision.current === revision) return;
+    shownRevision.current = revision;
+    void queryClient.invalidateQueries({ queryKey: [tab === 'deliveries' ? 'admin-shop-deliveries' : 'admin-shop-delivery-attempts'] });
+  }, [revision, tab]);
   const deliveryRows = deliveries.data?.data ?? [];
   const attemptRows = attempts.data?.data ?? [];
   const active = tab === 'deliveries' ? deliveries : attempts;
@@ -71,6 +90,7 @@ export default function ShopDeliveries({ tab, outcome, today, page, pageSize, up
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['admin-shop-delivery-attempts'] }),
         queryClient.invalidateQueries({ queryKey: ['admin-shop-deliveries'] }),
+        queryClient.invalidateQueries({ queryKey: failedDeliveryCountKey }),
       ]);
     } catch (cause) { setRetryError(apiMessage(cause)); }
     finally { setRetrying(false); }
@@ -94,13 +114,15 @@ export default function ShopDeliveries({ tab, outcome, today, page, pageSize, up
       ]} />
       {failedCount.data ? <p className="lp-admin-context">{p.t('{value1} 条需要手动重试。系统会自动重试 5 次，仍失败的才需要你处理。', { value1: p.n(failedCount.data) })}</p> : null}
     </div>}
+    {tab === 'deliveries' && outcomeFilter && manualOutcomes.has(outcomeFilter) && <p className="lp-admin-warning" role="note">{p.t('这类短信不会自动重新投递，修改识别规则也只影响之后收到的短信。代理在自己的工作台里能看到这条短信。如果确认是买家的验证码，请联系代理，让他转告买家。')}</p>}
     {active.isError && <p className="lp-admin-error" role="alert">{apiMessage(active.error)}</p>}
     {active.isPending && <p className="lp-admin-context" role="status">{p.t('正在读取…')}</p>}
     {tab === 'deliveries' && <>
-      {Boolean(deliveryRows.length) && <Table label={p.t('店铺投递')} columns={[p.t('收到时间'), p.t('号码'), p.t('发送方'), p.t('识别平台'), p.t('投递结果'), p.t('买家')]}>
+      {Boolean(deliveryRows.length) && <Table label={p.t('店铺投递')} columns={[p.t('收到时间'), p.t('号码'), p.t('所属代理 / 店铺'), p.t('发送方'), p.t('识别平台'), p.t('投递结果'), p.t('买家')]}>
         {deliveryRows.map(row => <tr key={`${row.provider}/${row.externalMessageId}`}>
           <td><DateText value={row.occurredAt} /></td>
           <td><strong className="lp-admin-mono">{row.phoneNumber ?? '—'}</strong></td>
+          <td>{row.agentName ?? '—'}</td>
           <td>{row.sender || '—'}</td>
           <td>{row.platformName ?? row.platformId ?? <span className="lp-admin-faint">{p.t('未识别')}</span>}</td>
           <td><span className="lp-admin-status" data-tone={outcomeTones[row.outcome]}>{p.t(outcomeRowLabels[row.outcome] ?? row.outcome)}</span></td>

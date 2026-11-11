@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { BookOpen, Webhook, ChevronDown, ClipboardList, FolderSync, Languages, LayoutDashboard, LogOut, MessageSquare, Moon, ShoppingBag, Smartphone, Sun, Users, WalletCards, Boxes, Network, Shapes } from 'lucide-react';
 import type { User } from '../api/contracts';
 import { Button } from '../ui/button';
@@ -19,6 +19,11 @@ export function AdminActivityProvider({ children }: { children: ReactNode }) {
   return <LoadActivity.Provider value={value}>{children}</LoadActivity.Provider>;
 }
 export const useAdminActivity = () => useContext(LoadActivity);
+/** Reports a TanStack query's fetching state to the header, so "refresh" keeps spinning until that page has reloaded. */
+export function useAdminQueryActivity(fetching: boolean) {
+  const { begin } = useAdminActivity();
+  useEffect(() => fetching ? begin() : undefined, [fetching, begin]);
+}
 export function AdminTooltip({ label, children, side = 'top' }: { label: string; children: ReactNode; side?: 'right' | 'top' | 'bottom' }) {
   const p = useDisplayPreferences();
   return <Tooltip><TooltipTrigger asChild>{children}</TooltipTrigger><TooltipContent className="lp-admin-tooltip lp-admin-theme" data-theme={p.theme} side={side} sideOffset={6} collisionPadding={12}>{label}</TooltipContent></Tooltip>;

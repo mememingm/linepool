@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { AdminShopProduct } from '@linepool/contracts/admin';
 import { queryClient, workspaceApi as api } from '../api/query-client';
 import { Input } from '../ui/input';
@@ -10,6 +10,7 @@ import type { RecordPageSize } from '../workspace-reference/useRecordPagination'
 import AppSearchInput from '../AppSearchInput';
 import SelectField from '../SelectField';
 import { ActionButton, Modal, State, Table, regionName } from './primitives';
+import { useAdminQueryActivity } from './Presentation';
 
 type ProductState = 'ON_SALE' | 'SHOP_OFF' | 'HELD';
 const stateOf = (product: AdminShopProduct): ProductState => product.adminHold ? 'HELD' : product.isActive ? 'ON_SALE' : 'SHOP_OFF';
@@ -22,7 +23,8 @@ const stateTones: Record<ProductState, string> = { ON_SALE: 'success', SHOP_OFF:
  */
 export default function ShopProducts({ revision }: { revision: number }) {
   const p = useDisplayPreferences();
-  const products = useQuery({ queryKey: ['admin-shop-products', revision], queryFn: async ({ signal }) => (await api.adminShopProducts({ signal })).data, staleTime: 0 }, queryClient);
+  const products = useQuery({ queryKey: ['admin-shop-products', revision], queryFn: async ({ signal }) => (await api.adminShopProducts({ signal })).data, staleTime: 0, placeholderData: keepPreviousData }, queryClient);
+  useAdminQueryActivity(products.isFetching);
   const [target, setTarget] = useState<AdminShopProduct | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
