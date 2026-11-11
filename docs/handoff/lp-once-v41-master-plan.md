@@ -420,11 +420,11 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 本次恢复沿用RUN-02收窄后的方案，没有额外全库备份；用户在查看启动原数据库、对两功能库应用045及重启四个后端的具体范围后明确回复“启动”，该具体范围已执行。此前未授权/未执行状态保留在RUN-01/02，不能再按旧停止点重复操作。
 
-2026-11-11 运行现场（RUN-33776-01~06）：LP 数据库 5433、API 3010、Worker、前端 5178 全部 ready 且 persist，health `mode=real`；Worker 必须显式传三条连接 UUID（xiaoming/ext 8、oncetest/ext 30、xin/ext 5），排除 admin/ext 1。053 补投起点固定 `2026-11-10T04:07:23.515Z`。已提交 `b54c4ff`、`656d5c9`、`1fc6041`、`bf63f03`、`99c015b`、`4deb382`、`95070d8`。用户已实页验收通过。B2/B3/B4/B7 后端字段全部就绪，前端施工单 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`；切日显式 `Asia/Shanghai`。集成测试 11/11。
+2026-11-11 运行现场（RUN-33776-07）：迁移 054（暂停字段）已应用；Worker 新增 `PC_WORKER_SCOPE=list|agents` 与排除名单，共用谓词覆盖维护、刷新候选、拉取候选与快照恢复，暂停只停拉取。管理端 pause/resume + 审计、管理页与代理页提示、`POLLING_PAUSED` 告警已提交（`724ebf7`、`e16aac8`），集成测试 17/17。**Worker 仍是 list 模式**：sandbox 有 6 条 AGENT 连接，其中 `61cbcfad`、`88c3433c` 两条旧 mock 代理（provider `pingcode-mock`）需用户确认后才会切换；Telegram `Telegram login code` 关键词待用户在后台添加。补投起点仍为 `2026-11-10T04:07:23.515Z`。
 
 此表是发布时快照；若实际工作区已有更新，先按证据补录，不因表中“未开始”重复实施。
 
-2026-11-11 B3/B7/B2 前端已完成（未提交）：总览「今日订单」显示较昨日 ±N/持平；「待处理」末尾加「N 个服务 3 天内结束」行，跳 `/agent/sales?status=ACTIVE`（链接文案「查看服务中订单」），为 0 不显示；号码库存加「在售平台」列（手机隐藏）与详情一行。sandbox `SHOW timezone` = `Asia/Shanghai`。见 RUN-20261111-llinepool-claude-01。
+2026-11-11 B3/B7/B2/B4 前端已完成（未提交）：商品卡显示「近 30 天售出 N」（0 也显示）；总览「今日订单」显示较昨日 ±N/持平；「待处理」末尾加「N 个服务 3 天内结束」行，跳 `/agent/sales?status=ACTIVE`（链接文案「查看服务中订单」），为 0 不显示；号码库存加「在售平台」列（手机隐藏）与详情一行。sandbox `SHOW timezone` = `Asia/Shanghai`。见 RUN-20261111-llinepool-claude-01。
 
 ## 10. 执行结果记录（每轮必须追加）
 
@@ -1514,11 +1514,13 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
   - `i18n/pc-console-messages.ts`：新增 7 个键。
 - 校验：`npm run typecheck --workspace @linepool/ui-react` 通过；`npm run build:all` exit 0；`Upstream integrity: 117 files unchanged`；`Catalog upstream integrity: 13 files unchanged`。未跑测试。
 - 实页（假数据）：沿用 cc-12 第五轮 CDP 拦截脚本（无头 Edge 打开 5178 真实页面，`/api/*` 全部本地假数据，不登录、不连后端），号码均为 `+1555…` 假号。浅色/深色 1440、手机 390 的总览与号码库存截图在会话 scratchpad，不进仓库。DOM 断言：昨 2 今 4 →「较昨日 +2」；昨 3 今 1 →「较昨日 -2」；两天 0 →「与昨日持平」；endingSoon 2 出现行、0 不出现；平台列 Telegram / T W G / — / 「Foo 平台」（未知 id）/ 6 个显示 4 个 +2；390px 下「在售平台」列 `display:none`，`scrollWidth=clientWidth=390`；无脚本报错、无未拦截接口。
-- 4.1 时区：sandbox（127.0.0.1:5433/linepool_v42_sandbox）只读事务执行 `SHOW timezone` = `Asia/Shanghai`，`date_trunc('day', now())` = `2026-11-11 00:00:00+08`。sandbox 按北京时间切日，B3 不偏；但 `database.ts` 未显式设置，依赖库默认值，正式库需同样核对或由后端显式设置。
-- 附注：契约 `pcNumberSchema.platforms` 的注释写「where it is in service」，与施工单「在售，不是服务中」的口径不一致；前端文案已按施工单，契约注释留给后端顺手改（本单禁改契约）。
+- 4.1 时区：sandbox（127.0.0.1:5433/linepool_v42_sandbox）只读事务执行 `SHOW timezone` = `Asia/Shanghai`，`date_trunc('day', now())` = `2026-11-11 00:00:00+08`。后端随后在 `95070d8` 改为 SQL 显式 `Asia/Shanghai` 切日，前端无需处理。
+- 附注：契约 `platforms` 注释原写 “in service”，后端已在 `0e87055` 更正。
+- 补充（同会话，施工单更新后）：B4 前端——`agent/console/pages/Shop.tsx` 商品卡在「可售号码」下加一行「近 30 天售出 N」（读 `products[].sales30d`，`p.n()`，0 也显示；编辑弹窗的前台预览不显示）；i18n 加 `近 30 天售出`。typecheck、`build:all` 再次通过，upstream 117 / catalog 13 未变；假数据 6/0/2/13 四张卡均正确显示，浅色 1440 与深色 390 无报错。
+- 说明：本条 RUN 的初版被并行会话的文档提交 `fce5f82` 一并入库（该提交包含当时工作区里的总文档）；前端代码本身未提交。
 - 报告：`output/reports/lp-agent-console-b2-b3-b7-20261111.md`。
 - 提交：未提交，等待用户授权。
-- 剩余：用户实页确认；提交授权；B4 另开后端单；正式库时区核对。
+- 剩余：用户实页确认；前端 5 个文件提交授权。
 
 #### RUN-20261111-llinepool-33776-06
 
@@ -1531,6 +1533,32 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 - 提交：`4deb382 feat(lp): report 30-day sales per shop product`、`95070d8 feat(lp): pin shop day boundaries and report product sales`；文档随下一次提交。
 - 施工单更新：B4 从「另开后端单」改为「后端已就绪，前端加一格」；§4.1 时区问题标为已查清并修复。
 - 剩余：前端执行者完成 B2/B3/B4/B7；上线前 7 项仍需单独立项。
+
+#### RUN-20261111-llinepool-33776-07
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；执行 `D:/lp-worker-auto-onboarding-task.md`（指挥任务单）。允许改 core/contracts、新建迁移 054 并只在 sandbox 用 lp_v42_owner 执行、改持久配置、各重启 Worker/API 一次、跑 `test:integration`/`build:all`/`typecheck:all`、分 3 个提交。
+- 迁移 054（`services/core/db/migrations/054_lp_pc_polling_pause.sql`，已应用，`schema_migrations` 最新一条仅此文件）：
+
+```sql
+ALTER TABLE upstream_accounts
+  ADD COLUMN polling_paused_at timestamptz,
+  ADD COLUMN polling_paused_by uuid REFERENCES users(id),
+  ADD COLUMN polling_pause_reason text CHECK (char_length(polling_pause_reason) BETWEEN 1 AND 200),
+  ADD CONSTRAINT pc_polling_pause_shape CHECK (
+    (polling_paused_at IS NULL AND polling_paused_by IS NULL AND polling_pause_reason IS NULL)
+    OR (polling_paused_at IS NOT NULL AND polling_paused_by IS NOT NULL AND polling_pause_reason IS NOT NULL));
+```
+
+- 执行方式与坑：`node --env-file=.local/r5-20261106-16872/lp-owner.env dist/core/scripts/migrate.js`。首次失败 `对模式 public 权限不够`，原因是持久 shell 已导出 app 角色 `DATABASE_URL`，而 `--env-file` 不覆盖已存在变量；`unset DATABASE_URL` 后重跑成功。核对：`current_user=lp_v42_owner`、库 `linepool_v42_sandbox`、`SHOW timezone=Asia/Shanghai`。
+- 范围与暂停：新增 `PC_WORKER_SCOPE=list|agents`（默认 list）与 `PC_WORKER_EXCLUDE_CONNECTION_IDS`（UUID 校验）。`worker-scope.ts` 提供唯一谓词：list = 名单非空且命中；agents = `owner_kind='AGENT'` 且不在排除名单。该谓词用于 3 条维护 UPDATE、刷新候选、拉取候选与 `recoverSnapshotTasks`；`claimRefreshCandidate`/`claimPollCandidate` 抽出以便测试。**暂停仅加在拉取候选**（`polling_paused_at IS NULL`），刷新与超时维护照常。list 名单为空不再等于全部，启动日志警告。
+- 管理端：`POST /admin/pc/connections/:id/pause`（reason 1–200）与 `/resume`，同控制器同鉴权；仅 `AGENT` 可暂停（否则 400），重复暂停 409，未暂停恢复 409；分别写 `admin_audit` 的 `PC_POLLING_PAUSE` / `PC_POLLING_RESUME`。`pcConnectionSchema` 增 `pollingPausedAt`（代理可见）与可选 `pollingPauseReason`（仅管理端列表返回）。
+- 告警：新增告警种类 `POLLING_PAUSED`；`CONNECTION_STALE` 查询排除暂停连接，暂停时代理看到“已被平台暂停同步”而不是同步延迟。
+- 前端：管理连接表新增暂停（原因弹窗）/恢复按钮与暂停原因展示；代理连接页显示暂停横幅；`diagnosis.ts`/`icons.ts` 增 `POLLING_PAUSED`；i18n 增 10 条中英键。
+- 测试：新增 W1–W6（agents 选中名单外 AGENT、SELF_SERVICE 不选、排除名单不选、暂停不拉但刷新仍选、list 空名单不选、暂停接口 400/409 与两条审计），共 17/17 通过；`typecheck:all`、`build:all` 通过；upstream 117 / catalog 13 未变；`_itest` 库结束删除。测试环境改为完整替换 `process.env`（避免持久 shell 的 CRLF 污染）。
+- 提交：`724ebf7 feat(lp): auto-onboard agent PC connections with admin pause`、`e16aac8 feat(lp): show polling pause in admin and agent console`；文档随下一次提交。
+- sandbox 连接核对（切换前，只读）：AGENT 共 6 条——`38f0e250`(ext30 oncetest)、`494823db`(ext5 xin)、`eecdf69c`(ext8 xiaoming)、`028ee57c`(ext1 admin)、`61cbcfad`(pc-mock agent-a)、`88c3433c`(pc-mock agent-b)；SELF_SERVICE 为 `00000000`(mock-linepool) 的 historical 行。原白名单只有前三条。
+- 阻塞（按任务单要求先停下）：多出的两条 mock AGENT 连接需用户确认纳入还是排除后才切 `agents`；两者 provider 为 `pingcode-mock`，真实 Worker（provider=pingcode）匹配不到，实际不会被拉取。
+- 未完成：agents 配置写入与重启、切换后日志/last_synced_at/xin 首轮耗时、暂停与恢复实测（用户操作）、Telegram 关键词（用户后台改，之后核对与回放）。补投仍启用，起点未变。
 
 ## 11. 给后续 agent 的启动提示词
 
