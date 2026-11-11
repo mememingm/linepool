@@ -13,14 +13,12 @@ import { Bars, Card, CountUp, Empty, Kpi, LinkButton, Page, PageHead, Pill, Plat
 
 type Props = { user: User; session: PcSession; connection: PcConnection; onOpenSale: (id: string) => void; onSearch: () => void };
 const stateTones: Record<NumberState, Tone> = { AVAILABLE: 'ok', TERM_PENDING: 'info', EXPIRED: 'warn', SOURCE_MISSING: 'bad', UNSUPPORTED: 'mute' };
-const dayKey = (date: Date) => `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-const SAMPLE = 100;
 
 export default function Overview({ user, session, onOpenSale, onSearch }: Props) {
   const p = useDisplayPreferences();
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const overview = useQuery({ queryKey: ['pc-shop-overview', user.id], queryFn: async ({ signal }) => (await api.pcShopOverview({ signal })).data, refetchInterval: 30_000 }, queryClient);
-  const sample = useQuery({ queryKey: ['pc-shop-sales', user.id, { pageSize: SAMPLE }], queryFn: ({ signal }) => api.pcShopSales({ pageSize: SAMPLE }, { signal }), refetchInterval: 60_000 }, queryClient);
+  const recent = useQuery({ queryKey: ['pc-shop-sales', user.id, { pageSize: 6 }], queryFn: ({ signal }) => api.pcShopSales({ pageSize: 6 }, { signal }), refetchInterval: 60_000 }, queryClient);
   const shop = useQuery({ queryKey: ['pc-shop', user.id], queryFn: async ({ signal }) => (await api.pcShop({ signal })).data, staleTime: 30_000 }, queryClient);
   const data = overview.data;
   const now = new Date();
@@ -40,15 +38,15 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
   ] : [];
   const distTotal = distribution.reduce((sum, row) => sum + row.value, 0);
 
-  // Order trend is sampled from the newest orders until the overview returns per-day counts (task B1).
-  const orders = sample.data?.data ?? [];
-  const sampleComplete = !sample.data || sample.data.pagination.totalItems <= orders.length;
-  const days = (count: number) => Array.from({ length: count }, (_, index) => { const day = new Date(now); day.setHours(0, 0, 0, 0); day.setDate(day.getDate() - (count - 1 - index)); return day; });
-  const countOn = (day: Date) => orders.filter(order => dayKey(new Date(order.orderedAt)) === dayKey(day)).length;
-  const trend = days(range).map((day, index) => ({ key: dayKey(day), label: `${day.getMonth() + 1}/${day.getDate()}`, tip: p.date(day, { month: 'long', day: 'numeric' }), value: countOn(day), today: index === range - 1 }));
+  // The overview returns 30 filled days, so the chart no longer samples the newest orders.
+  const trendSeries = (data?.ordersByDay ?? []).slice(-range).map((row, index, all) => {
+    const day = new Date(`${row.date}T00:00:00`);
+    return { key: row.date, label: `${day.getMonth() + 1}/${day.getDate()}`, tip: p.date(day, { month: 'long', day: 'numeric' }), value: row.orders, today: index === all.length - 1 };
+  });
+  const trend = trendSeries.length ? trendSeries : Array.from({ length: range }, (_, index) => ({ key: String(index), label: '—', tip: '—', value: 0, today: index === range - 1 }));
   const trendTotal = trend.reduce((sum, row) => sum + row.value, 0);
   const best = trend.reduce((top, row) => row.value > top.value ? row : top, trend[0]!);
-  const week = days(7).map(countOn);
+  const week = (data?.ordersByDay ?? []).slice(-7).map(row => row.orders);
 
   const nowMs = now.getTime();
   const health = numberStates.map(state => ({ state, value: session.numbers.filter(number => numberState(number, nowMs) === state).length })).filter(row => row.value);
@@ -99,8 +97,8 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
       </div>
 
       <div className="lp-console-grid">
-        <Card span={8} title="订单趋势" description={sampleComplete ? '按下单时间统计，本机时区' : '按下单时间统计；仅统计最近 100 单'} action={<div className="lp-console-seg" role="group" aria-label={p.t('时间范围')}>{([7, 14, 30] as const).map(value => <button key={value} type="button" aria-pressed={range === value} onClick={() => setRange(value)}>{value} {p.t('天')}</button>)}</div>}>
-          {sample.isPending ? <SkeletonRows rows={5} /> : <>
+        <Card span={8} title="订单趋势" description="按下单时间统计，本机时区" action={<div className="lp-console-seg" role="group" aria-label={p.t('时间范围')}>{([7, 14, 30] as const).map(value => <button key={value} type="button" aria-pressed={range === value} onClick={() => setRange(value)}>{value} {p.t('天')}</button>)}</div>}>
+          {!data ? <SkeletonRows rows={5} /> : <>
             <div className="lp-console-chart-stats"><div><b>{p.n(trendTotal)}</b><span>{p.t('订单数')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{p.t('日均')}</span></div><div><b>{best.value ? best.tip : '—'}</b><span>{p.t('最多的一天')}{best.value ? ` · ${p.n(best.value)} ${p.t('单')}` : ''}</span></div></div>
             <div className="lp-console-chart" key={range}>{trendTotal ? <Bars rows={trend} label="订单趋势" unit="单" /> : <Empty icon={ShoppingCart} title="这段时间还没有订单" description="买家在你的店铺下单后，趋势会显示在这里。" />}</div>
           </>}
@@ -120,7 +118,7 @@ export default function Overview({ user, session, onOpenSale, onSearch }: Props)
       </div>
 
       <Card title="最近订单" description="点击查看投递情况和售后诊断" action={<TextLink href="/agent/sales">{p.t('全部订单')}</TextLink>}>
-        {sample.isPending ? <SkeletonRows rows={4} /> : orders.length ? <SalesTable rows={orders.slice(0, 6)} onOpen={onOpenSale} compact /> : <Empty icon={ShoppingCart} title="还没有订单" description="买家在你的店铺下单后，订单会出现在这里。" action={<LinkButton href="/agent/products" size="sm"><Store size={14} aria-hidden="true" />{p.t('检查店铺商品')}</LinkButton>} />}
+        {recent.isPending ? <SkeletonRows rows={4} /> : recent.data?.data.length ? <SalesTable rows={recent.data.data} onOpen={onOpenSale} compact /> : <Empty icon={ShoppingCart} title="还没有订单" description="买家在你的店铺下单后，订单会出现在这里。" action={<LinkButton href="/agent/products" size="sm"><Store size={14} aria-hidden="true" />{p.t('检查店铺商品')}</LinkButton>} />}
       </Card>
     </>}
   </Page>;

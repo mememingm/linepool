@@ -401,6 +401,22 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
     assert.equal(outcomes.get(plainId), null);
   });
 
+  await test('Agent overview reports a filled 30-day order series', async () => {
+    const aftersales = new AgentAftersales(db, shop);
+    const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);
+    const buyerId = await buyer(db);
+    await stock(db, fixtures, '212');
+    const order = await ordering(db, shop).create(buyerId, request('212'));
+    assert.ok(order.numbers[0]?.allocationId);
+    const overview = await aftersales.overview(aUser);
+    assert.equal(overview.ordersByDay.length, 30);
+    const dates = overview.ordersByDay.map(row => row.date);
+    assert.deepEqual(dates, [...dates].sort());
+    assert.match(dates.at(-1)!, /^\d{4}-\d{2}-\d{2}$/);
+    assert.ok(overview.ordersByDay.at(-1)!.orders >= 1);
+    assert.ok(overview.sales.orders7d >= overview.ordersByDay.at(-1)!.orders);
+  });
+
   await test('Agent aftersales isolates shops and hides buyer identity', async () => {
     const aftersales = new AgentAftersales(db, shop);
     const aUser = agentUser(fixtures.agentUserId, fixtures.agentId);

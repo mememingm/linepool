@@ -67,6 +67,8 @@ export const agentShopAlertSchema = z.object({
 export const agentShopOverviewSchema = z.object({
   shop: z.object({ id: uuidSchema, kind: z.enum(['OFFICIAL', 'AGENT']), status: z.enum(['ACTIVE', 'SUSPENDED']) }).nullable(),
   sales: z.object({ ordersToday: z.number().int().nonnegative(), orders7d: z.number().int().nonnegative(), activeServices: z.number().int().nonnegative() }),
+  /** Completed orders per day for the last 30 days, oldest first; the console slices 7/14/30. */
+  ordersByDay: z.array(z.object({ date: z.string(), orders: z.number().int().nonnegative() })),
   delivery7d: z.object({
     delivered: z.number().int().nonnegative(), unmatched: z.number().int().nonnegative(),
     ambiguous: z.number().int().nonnegative(), noBuyer: z.number().int().nonnegative(),
