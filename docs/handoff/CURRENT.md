@@ -1,6 +1,6 @@
 # 今日现场（新会话第一份读物）
 
-> **更新：** 2026-11-11 · 前端会话（打磨第 1 轮：号码选择器 / 焦点样式 / 搜索面板）
+> **更新：** 2026-11-11 · 执行会话（打磨第 2 轮 D01–D29 完成并提交）
 > **用途：** 新会话 5 分钟内知道“现在在哪、下一步做什么、什么不能碰”，然后直接开工。
 > **维护规则：** 本文件只保存**当前快照**，每次结束会话时**覆盖改写**，不追加历史。历史、证据和授权记录写进总执行文档 `lp-once-v41-master-plan.md` 的 10.3 节。本文与总文档冲突时，以总文档最新的 RUN 记录为准，并顺手修正本文。
 
@@ -37,14 +37,11 @@
 
 ### 4.1 Git
 
-- 分支 `feature/lp-unified-shop`，未推送本轮提交。
-- 本轮提交：`724ebf7 feat(lp): auto-onboard agent PC connections with admin pause`、`e16aac8 feat(lp): show polling pause in admin and agent console`，文档随本提交。
-- 之前提交：`b54c4ff`（售后接口）、`656d5c9`（新工作台 + 删旧页）、`1fc6041`（短信结果 + 收码异常）、`bf63f03`（每日订单数）、`99c015b` + `4deb382` + `95070d8`（B2/B4/B7 后端字段、时区、商品销量）、`0e87055`（注释）。
+- 分支 `feature/lp-unified-shop`，未推送。
+- 本轮提交：`f07aa50`（B2/B3/B4/B7 + 打磨第 1 轮）、`7df0797`（打磨第 2 轮 A）、`9ab256a`（B）、`cc266ae`（C）；文档随本轮提交。
+- 之前提交：`724ebf7`（暂停字段接入）、`e16aac8`（暂停提示）、`b54c4ff`（售后接口）、`656d5c9`（新工作台 + 删旧页）、`1fc6041`（短信结果 + 收码异常）、`bf63f03`（每日订单数）、`99c015b` + `4deb382` + `95070d8`（B2/B4/B7 后端字段、时区、商品销量）、`0e87055`（注释）。
 - 回退点：tag `pre-maintenance-m1-20261110`（`13fa80d`）。备份 `D:/llinepool-backup/pre-m1-20261110`（含凭据，不得打印/上传/入库）。
-- 工作区有**前端会话未提交**的改动，不要回滚，等用户授权提交（`3599a50` 之后）：
-  - B2/B3/B4/B7（RUN-claude-01）：`pages/Overview.tsx`、`pages/Inventory.tsx`、`pages/Shop.tsx`、`console.css`；其中 i18n 部分已被 `e16aac8` 一并提交。
-  - 打磨第 1 轮（RUN-claude-02）：新增 `agent/console/Picker.tsx`、`agent/console/NumberPicker.tsx`；改 `ConsoleShell.tsx`、`pages/Messages.tsx`、`pages/Sales.tsx`、`pages/Shop.tsx`、`console.css`、`i18n/pc-console-messages.ts`。
-- `functions.ask` 永远不进提交。
+- 工作区仅 `functions.ask` 未跟踪，永远不进提交；前端无未提交改动。
 
 ### 4.2 已完成（本轮）
 
@@ -58,8 +55,9 @@
 | 管理页暂停/恢复 + 原因弹窗；代理页暂停提示；`POLLING_PAUSED` 告警 | 已提交 | RUN-33776-07 |
 | 集成测试 W1–W6 | 17/17 通过 | RUN-33776-07 |
 | 校验 | typecheck/build 过；upstream 117 / catalog 13 未变 | RUN-33776-07 |
-| B2/B3/B4/B7 前端 | 完成，**未提交** | RUN-claude-01 |
-| 打磨第 1 轮：可搜索号码选择器（桌面 Popover / 手机底部 Sheet，最多 50 行）、平台选择器、焦点样式统一、Ctrl K 面板 | 完成，**未提交**；1000 号码/60 平台假数据验收通过；报告 `output/reports/lp-console-polish-1-20261111.md` | RUN-claude-02 |
+| B2/B3/B4/B7 前端 | 已提交（`f07aa50`） | RUN-claude-01 |
+| 打磨第 1 轮：可搜索号码选择器（桌面 Popover / 手机底部 Sheet，最多 50 行）、平台选择器、焦点样式统一、Ctrl K 面板 | 已提交（`f07aa50`）；报告 `output/reports/lp-console-polish-1-20261111.md` | RUN-claude-02 |
+| 打磨第 2 轮 D01–D29 | 已提交（`7df0797` / `9ab256a` / `cc266ae`）；A 28、B 41、C 17 项假数据断言通过；报告 `output/reports/lp-console-polish-2-{a,b,c}-20261111.md` | RUN-20261111-llinepool-38964-01 |
 
 ### 4.3 运行现场（sandbox，real 模式）
 
@@ -76,10 +74,9 @@
 
 1. **用户暂停/恢复实测**：后台暂停 xin → `last_synced_at` 停止前进、令牌仍刷新、代理端显示“平台已暂停同步”→ 恢复后 1 分钟内重新同步。
 2. **Telegram 关键词**：用户在管理后台把 `Telegram login code` 加进 Telegram 规则（发送方 85474、长度 5 不变）；之后只读核对规则行与审计，并用回放脚本验证 `Telegram login code: 12345` 识别为 Telegram。
-3. **前端改动待确认与提交**：B2/B3/B4/B7 与打磨第 1 轮均已完成未提交。用户刷新 `/agent/messages`（号码选择器）、`/agent/sales`（平台选择器）、`/agent/products` 新增商品弹窗、Ctrl K 面板确认后授权提交。
-   - 已知遗留（不在打磨第 1 轮范围）：短信列表某条带“已投递”标签时，“标为已读”按钮会掉到下一行（`.lp-console-msg` 列数不够），已并入打磨第 2 轮 C 批 D25。
-4. **打磨第 2 轮任务单已写好**：`D:/lp-console-polish-2-task.md`，依据仅为 `output/reports/lp-console-dogfood-20261111-b.md`；按 A/B/C 三次交付，执行前等用户指定会话。
-5. 总文档 10.3 追加后续 RUN；会话结束前覆盖改写本文件。
+3. **打磨第 2 轮验收**：用户刷新 `/agent` 各页确认——真实连接上暂停/恢复、重新授权提示、断网刷新提示、订单行 Enter 打开详情、390px 订单卡片、店铺商品筛选与下架确认。
+4. **下一批功能（未做）**：批量调价、按买家查看全部订单、投递记录「反馈给平台」按钮、浏览器通知/声音；补偿/退积分措辞留业务决定。
+5. 总文档 10.3 已追加 RUN-20261111-llinepool-38964-01；本文件已更新。
 
 ## 6. 上线前清单（还没做）
 
