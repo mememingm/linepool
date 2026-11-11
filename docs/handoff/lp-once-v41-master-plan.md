@@ -394,7 +394,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 
 本机 Magpie 已新增 `DeepSeek` 组（`group/deepseek`），标签为 `deepseek`，会话内保持所选成员；初始为 Pro → Flash，2026-11-10 晚些改为仅 Flash（见下条）。现有 GPT 组保留；本轮不改变 R0–R5 阶段状态，见 RUN-20261110-llinepool-24056-01。
 
-2026-11-10 Magpie 的 DeepSeek 现状：`group/deepseek` 仅含官方 `deepseek/deepseek-flash`，`deepseek/deepseek-v4-pro` 已从可选模型隐藏（`magpie provider models deepseek +deepseek-v4-pro` 可恢复）。官方主密钥余额 ¥11.48。2026-11-11 按用户要求重新导入 soulecho 供应商 `deepseek-flash-soul`（`https://ai.soulecho.cc/v1`，仅 `deepseek-v4.1-flash`，未进组）：正常时首字约 2 秒、总耗时 1.9–4.7 秒，比官方慢 3–6 倍，随后该中转持续返回 400 `invalid_request`（2026-11-11 补测 10/10 400，`/v1/messages` 503、`/v1/responses` 500，而 `/v1/models` 仍 200）；余额接口 `/v1/user/balance` 200 显示可用 $289.32、账户活跃、已用 $0.0058，故障在该站上游通道而非密钥；详见 RUN-20261111-llinepool-7888-01/02/03。见 RUN-20261110-llinepool-40352-02/03、45496-01/02/03。
+2026-11-10 Magpie 的 DeepSeek 现状：`group/deepseek` 仅含官方 `deepseek/deepseek-flash`，`deepseek/deepseek-v4-pro` 已从可选模型隐藏（`magpie provider models deepseek +deepseek-v4-pro` 可恢复）。官方主密钥余额 ¥11.48。2026-11-11 按用户要求重新导入 soulecho 供应商 `deepseek-flash-soul`（`https://ai.soulecho.cc/v1`，仅 `deepseek-v4.1-flash`，未进组）：正常时首字约 2 秒、总耗时 1.9–4.7 秒，比官方慢 3–6 倍，随后该中转持续返回 400 `invalid_request`（2026-11-11 补测 10/10 400，`/v1/messages` 503、`/v1/responses` 500，而 `/v1/models` 仍 200）；余额接口 `/v1/user/balance` 200 显示可用 $289.32、账户活跃、已用 $0.0058，故障在该站上游通道而非密钥；当日稍后已恢复：直连 5/5、网关 3/3 成功，直连 2.7–3.7 秒（均值 3.0 秒）、网关首字 1.6–4.3 秒，约为官方 3–5 倍慢。详见 RUN-20261111-llinepool-7888-01/02/03/04。见 RUN-20261110-llinepool-40352-02/03、45496-01/02/03。
 
 本机OMP空 `sourceSession` 补丁位于用户级扩展 `C:/Users/27792/.omp/agent/extensions/task-model-defaults.ts`。新进程已验证，截图对应旧会话仍待 `/restart` 激活；此前新CLI成功不代表旧进程已更新。R0–R5不变，接续RUN-20261107-llinepool-21036-04。
 
@@ -1559,6 +1559,34 @@ ALTER TABLE upstream_accounts
 - sandbox 连接核对（切换前，只读）：AGENT 共 6 条——`38f0e250`(ext30 oncetest)、`494823db`(ext5 xin)、`eecdf69c`(ext8 xiaoming)、`028ee57c`(ext1 admin)、`61cbcfad`(pc-mock agent-a)、`88c3433c`(pc-mock agent-b)；SELF_SERVICE 为 `00000000`(mock-linepool) 的 historical 行。原白名单只有前三条。
 - 阻塞（按任务单要求先停下）：多出的两条 mock AGENT 连接需用户确认纳入还是排除后才切 `agents`；两者 provider 为 `pingcode-mock`，真实 Worker（provider=pingcode）匹配不到，实际不会被拉取。
 - 未完成：agents 配置写入与重启、切换后日志/last_synced_at/xin 首轮耗时、暂停与恢复实测（用户操作）、Telegram 关键词（用户后台改，之后核对与回放）。补投仍启用，起点未变。
+
+#### RUN-20261111-llinepool-7888-04
+
+- 日期、执行者、模式：2026-11-11，llinepool-7888，review；用户要求再测 soulecho 是否可用。
+- 现状：`/v1/models` 200、`/v1/user/balance` 200（可用 $289.32、active）；`deepseek-v4.1-flash` chat 恢复 200，非流式与流式均能返回正文，说明上游通道已恢复。
+- 测速（`list 1 to 20`，`max_tokens` 64）：直连 5/5 成功，2.73 / 2.84 / 2.89 / 3.06 / 3.66 秒，均值 3.04 秒；经本机网关 3/3 成功，首字 1.57 / 1.68 / 4.31 秒，总耗时 3.03 / 4.49 / 5.40 秒。
+- 对照：同日官方 Flash 首字 0.57–0.99 秒、总耗时 0.87–1.23 秒；soulecho 约为其 3–5 倍。
+- 边界：只读测量，未改配置（`deepseek-flash-soul` 仍不进 `group/deepseek`），未打印密钥；LP/ONCE 业务与 A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261111-llinepool-7888-05
+
+- 日期、执行者、模式：2026-11-11，llinepool-7888，review；用户问 soulecho 为什么慢。
+- 网络：TCP 握手 `ai.soulecho.cc` 0.273s、TLS 0.279s（合计约 0.55s）；`api.deepseek.com` 0.020/0.021s（约 0.04s），即路径/跨境多约 0.5s。
+- 分段（流式，`1–60`，max_tokens 128，各 3 次）：soulecho 连接 0.56/0.70/0.75s、首字 3.81/4.78/4.59s、总 4.22/5.30/5.12s、生成速率 292.6/229.3/225.8 tok/s；官方连接 0.09/0.11/0.09s、首字 0.79/0.88/0.64s、总 1.18/1.28/1.04s、生成速率 304.9/319.9/293.7 tok/s。
+- 结论：两端模型生成速率基本相同（约 230–320 tok/s），差距全在首字之前——网络多约 0.5s，中转排队/上游调度再多约 3s；偶发可升到 44s。交互体验的主要成本是 TTFT，不是吞吐。
+- 边界：只读测量，未改配置；LP/ONCE 与 A01–A21、R0–R5 不变。
+- 已同步：第 9 节 DeepSeek 现状及本记录。
+
+#### RUN-20261111-llinepool-33776-08
+
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；用户确认「多出的两条 mock AGENT 连接用不到，删了」。
+- 删除（sandbox，单事务，按外键顺序）：`provider_event_attempts` 4、`provider_event_receipts` 4、`provider_message_receipts` 4、`number_platforms` 4、`provider_resource_bindings` 4、`pc_plans` 2、`phone_numbers` 4、`provider_projects` 2、`upstream_accounts` 2（`61cbcfad`/`88c3433c`）。删除前已确认 shops/orders/allocations/sms/deliveries/attempts 均为 0，无买家或投递数据受影响。
+- 配置（`services/core/.local/pc-real-20261107-29068/lp-app.env`，Git 忽略）：新增 `PC_WORKER_SCOPE="agents"`、`PC_WORKER_EXCLUDE_CONNECTION_IDS="028ee57c-9536-4fae-9687-49721d883b6c"`；`SHOP_DELIVERY_SWEEP_SINCE` 保持 `2026-11-10T04:07:23.515Z`。
+- 重启：Worker 与 API 各一次（14:23）。Worker 日志：`Shop delivery sweep started since 2026-11-10T04:07:23.515Z`、`PC worker scope: agents; excluding 1 connection(s)`；API 路由表含 `POST /api/admin/pc/connections/:id/pause|resume`，健康检查 ok。
+- 切换后只读核对：oncetest(ext30) `last_synced_at` 14:23:47、xin(ext5) 14:24:00、xiaoming(ext8) 14:24:19；admin(ext1) 停在 10:56:41 未前进。同一轮内按 id 顺序串行，xin 的 630 个号码此前已同步，本轮为增量短信轮询（无快照任务行可计时），约 13 秒完成，未造成其他连接超时；`shop_message_deliveries` 与 `shop_delivery_attempts` 仍为 0。
+- 边界：未动前端、未写业务数据（除删除上述 mock 行）、未推送；未打印任何凭据。
+- 剩余：用户在后台对 xin 做暂停/恢复实测；Telegram `Telegram login code` 关键词由用户添加后核对与回放。
 
 ## 11. 给后续 agent 的启动提示词
 

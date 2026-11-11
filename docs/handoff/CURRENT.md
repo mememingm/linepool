@@ -59,22 +59,21 @@
 
 ### 4.3 运行现场（sandbox，real 模式）
 
-- LP API 3010、Worker、前端 5178 由用户启动；需要重启时先问用户（本单授权了各重启一次，尚未执行）。
-- **Worker 目前仍是 `list` 模式**，白名单三条：xiaoming/ext 8 `eecdf69c`、oncetest/ext 30 `38f0e250`、xin/ext 5 `494823db`。
-- sandbox 共 6 条 AGENT 连接；除上面三条与 admin/ext 1 `028ee57c` 外，还有两条旧 mock 代理 `61cbcfad`、`88c3433c`（provider `pingcode-mock`，真实 Worker 的 `provider=pingcode` 匹配不到它们）。
-- **切换 `agents` 前等用户确认**这两条 mock 连接是纳入还是排除。
+- LP API 3010、Worker、前端 5178 由用户启动；本单已按授权各重启 Worker 与 API 一次（14:23），前端未动。
+- **Worker 已是 `agents` 模式**（2026-11-11 14:23 重启）：日志 `Shop delivery sweep started since 2026-11-10T04:07:23.515Z` + `PC worker scope: agents; excluding 1 connection(s)`。
+- 两条旧 mock AGENT 连接（`61cbcfad`、`88c3433c`）已按用户指示删除：连同 4 条事件/4 条收据/4 个号码/2 个项目/2 条连接，单事务完成。
+- 现存连接 4 条：oncetest/ext 30（3 个号码）、xin/ext 5（**630 个号码**）、xiaoming/ext 8（120 个号码）、admin/ext 1（已排除，`last_synced_at` 停在 10:56:41）。
+- 切换后首轮同步：oncetest 14:23:47、xin 14:24:00、xiaoming 14:24:19（同一轮按 id 顺序串行；xin 的 630 个号码此前已同步，本轮是增量短信轮询，无快照任务行可计时）。
+- 投递 0、尝试 0，补投无回放。
 - 053 补投已开启，起点固定 `2026-11-10T04:07:23.515Z`（写在 `services/core/.local/pc-real-20261107-29068/lp-app.env`）。
 - 平台规则 3 条：Telegram `85474`、WhatsApp `29283`、Google `22000`。
 
 ## 5. 下一步
 
-1. **用户确认 agents 范围**：两条 mock AGENT 连接纳入还是排除；确认后把
-   `PC_WORKER_SCOPE=agents`、`PC_WORKER_EXCLUDE_CONNECTION_IDS=<ext1>` 写进同一持久配置，重启 Worker 与 API 各一次。
-2. **切换后只读核对**：Worker 日志出现 `PC worker scope: agents`、补投已启动；PC8/oncetest/xin 的 `last_synced_at` 前进，ext1 不变；记录 xin 首轮同步耗时。
-3. **用户暂停/恢复实测**：后台暂停 xin → 同步停止、令牌仍刷新、代理端显示“平台已暂停同步”→ 恢复后 1 分钟内重新同步。
-4. **Telegram 关键词**：用户在管理后台把 `Telegram login code` 加进 Telegram 规则（发送方 85474、长度 5 不变）；之后只读核对规则行与审计，并用回放脚本验证 `Telegram login code: 12345` 识别为 Telegram。
-5. **前端会话**：完成 B2/B3/B4 页面改动并提交（后端字段已就绪，施工单 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`）。
-6. 总文档 10.3 追加后续 RUN；会话结束前覆盖改写本文件。
+1. **用户暂停/恢复实测**：后台暂停 xin → `last_synced_at` 停止前进、令牌仍刷新、代理端显示“平台已暂停同步”→ 恢复后 1 分钟内重新同步。
+2. **Telegram 关键词**：用户在管理后台把 `Telegram login code` 加进 Telegram 规则（发送方 85474、长度 5 不变）；之后只读核对规则行与审计，并用回放脚本验证 `Telegram login code: 12345` 识别为 Telegram。
+3. **前端会话**：完成 B2/B3/B4 页面改动并提交（后端字段已就绪，施工单 `docs/handoff/lp-agent-console-frontend-b2-b3-b7.md`）。
+4. 总文档 10.3 追加后续 RUN；会话结束前覆盖改写本文件。
 
 ## 6. 上线前清单（还没做）
 
