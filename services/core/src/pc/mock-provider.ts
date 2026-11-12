@@ -115,6 +115,8 @@ export class MockPcProvider {
     if (!result.rowCount) throw new MockPcFailure('REJECTED', 'MOCK_ACCESS_REJECTED');
   }
   private async ensureResources(client: PoolClient, fixture: MockFixture) {
+    // OwnLine inventory is explicitly seeded or purchased upstream; the generic legacy fixtures are not US E.164 numbers.
+    if (this.environment.siteId === 'ownline') return;
     // Two fixed source facts per named account, retained across consent and process restarts. No rolling resource renewal.
     const prefix = digest([...this.scope, fixture.external_account_id].join(':')).slice(0, 20);
     let project: { external_project_id: string; platform_id: string } | undefined;

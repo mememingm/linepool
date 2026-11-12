@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
 import { Database } from '../database.js';
@@ -43,7 +43,7 @@ type Connection = { id: string; provider: string; owner_kind: 'SELF_SERVICE' | '
 @Injectable()
 export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(private readonly db: Database, private readonly environment: Environment,
-    private readonly receiving: LinePoolReceiving, private readonly delivery: ShopDelivery) {}
+    @Optional() private readonly receiving: LinePoolReceiving, @Optional() private readonly delivery: ShopDelivery) {}
   private timer?: NodeJS.Timeout;
   private running?: Promise<unknown>;
 

@@ -7,6 +7,8 @@ import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { runIntegrationTests } from './cases.js';
 import { runOwnlineIntegrationTests } from './ownline-cases.js';
+import { runOwnlineStockTests } from './ownline-stock-cases.js';
+import { runOwnlineShopTests } from './ownline-shop-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
@@ -119,8 +121,11 @@ async function main() {
     const mock = environment(target, 'mock');
     const shop = environment(target, 'real');
     db = new Database(mock);
-    if (site === 'ownline') await runOwnlineIntegrationTests(db, mock, testConfig);
-    else await runIntegrationTests(db, mock, shop);
+    if (site === 'ownline') {
+      await runOwnlineIntegrationTests(db, mock, testConfig);
+      await runOwnlineStockTests(db, mock);
+      await runOwnlineShopTests(db, mock);
+    } else await runIntegrationTests(db, mock, shop);
   } finally {
     try {
       await db?.onModuleDestroy();

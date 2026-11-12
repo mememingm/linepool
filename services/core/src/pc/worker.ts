@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -20,7 +20,7 @@ import { LocalPlatformInventory } from './local-inventory.js';
 export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(private readonly db: Database, private readonly environment: Environment,
     private readonly provider: MockPcProvider, private readonly inbox: WebhookInbox,
-    private readonly http: PcHttpProvider, private readonly localInventory: LocalPlatformInventory) {}
+    private readonly http: PcHttpProvider, @Optional() private readonly localInventory: LocalPlatformInventory) {}
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private stopping = false;

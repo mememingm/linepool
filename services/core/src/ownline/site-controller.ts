@@ -1,0 +1,78 @@
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { z } from 'zod';
+import { pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema, pcReadInputSchema, pcWaitInputSchema,
+  preferencesInputSchema, uuidSchema, type PcPlanInput } from '@linepool/contracts';
+import { SessionGuard, toUser, type SessionRequest, type UserRow } from '../authentication.js';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { ApiFailure, SchemaPipe } from '../http.js';
+import { PcConnections } from '../pc/connections.js';
+
+const profileInput = z.strictObject({ displayName: z.string().trim().min(2).max(40) });
+
+/** OwnLine account surface uses its existing nickname-only form; credential recovery remains in shared auth. */
+@Controller('account')
+@UseGuards(SessionGuard)
+export class OwnlineAccountController {
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
+
+  @Get()
+  async account(@Req() request: SessionRequest) {
+    const { rows: [row] } = await this.db.query<UserRow & { phone_number: string | null }>(`SELECT u.*,COALESCE(p.available_points,0) AS points_balance,
+      (SELECT id FROM agents WHERE user_id=u.id) AS agent_id FROM users u LEFT JOIN point_accounts p ON p.user_id=u.id WHERE u.id=$1`, [request.user.id]);
+    if (!row) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
+    return { data: { ...toUser(row), phoneNumber: row.phone_number, preferences: { expiryNotice: row.expiry_notice, language: 'zh-CN' },
+      sandboxEnabled: this.environment.values.LOCAL_SANDBOX && this.environment.values.NODE_ENV !== 'production' } };
+  }
+
+  @Patch('profile')
+  async profile(@Req() request: SessionRequest, @Body(new SchemaPipe(profileInput)) input: z.infer<typeof profileInput>) {
+    const updated = await this.db.query(`UPDATE users SET display_name=$2 WHERE id=$1 AND account_status='ACTIVE'`, [request.user.id, input.displayName]);
+    if (!updated.rowCount) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
+    return this.account(request);
+  }
+
+  @Patch('preferences')
+  async preferences(@Req() request: SessionRequest, @Body(new SchemaPipe(preferencesInputSchema)) input: z.infer<typeof preferencesInputSchema>) {
+    await this.db.query('UPDATE users SET expiry_notice=$2 WHERE id=$1', [request.user.id, input.expiryNotice]);
+    return { data: { expiryNotice: input.expiryNotice, language: 'zh-CN' } };
+  }
+}
+
+/** Shared trusted-PC data operations without registering LinePool shop product or aftersales controllers. */
+@Controller('pc')
+@UseGuards(SessionGuard)
+export class OwnlinePcController {
+  constructor(private readonly connections: PcConnections) {}
+  @Get('session')
+  async session(@Req() request: SessionRequest) { return { data: await this.connections.session(request.user) }; }
+  @Patch('connection')
+  async capabilities(@Req() request: SessionRequest, @Body(new SchemaPipe(pcConnectionInputSchema)) input: z.infer<typeof pcConnectionInputSchema>) {
+    return { data: await this.connections.capabilities(request.user, input.enabledCapabilities) };
+  }
+  @Get('messages')
+  messages(@Req() request: SessionRequest, @Query(new SchemaPipe(pcMessagesQuerySchema)) input: z.infer<typeof pcMessagesQuerySchema>) {
+    return this.connections.messages(request.user, input);
+  }
+  @Post('messages/read')
+  async read(@Req() request: SessionRequest, @Body(new SchemaPipe(pcReadInputSchema)) input: z.infer<typeof pcReadInputSchema>) {
+    return { data: await this.connections.read(request.user, input.ids) };
+  }
+  @Post('wait')
+  async wait(@Req() request: SessionRequest, @Body(new SchemaPipe(pcWaitInputSchema)) input: z.infer<typeof pcWaitInputSchema>) {
+    return { data: await this.connections.wait(request.user, request.sessionToken, input) };
+  }
+  @Post('plans')
+  async createPlan(@Req() request: SessionRequest, @Body(new SchemaPipe(pcPlanInputSchema)) input: PcPlanInput) {
+    return { data: await this.connections.savePlan(request.user, input) };
+  }
+  @Patch('plans/:id')
+  async plan(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(pcPlanInputSchema)) input: PcPlanInput) {
+    return { data: await this.connections.savePlan(request.user, input, id) };
+  }
+  @Delete('plans/:id')
+  async archivePlan(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string) {
+    return { data: await this.connections.archivePlan(request.user, id) };
+  }
+}

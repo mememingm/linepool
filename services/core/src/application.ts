@@ -71,7 +71,11 @@ export class RuntimeModule {
     const linepool = environment.siteId === 'linepool' && environment.isModuleEnabled('SMS_CODE');
     const once = environment.siteId === 'once' && environment.isModuleEnabled('NUMBER_LEASE');
     const ownline = environment.siteId === 'ownline' && environment.isModuleEnabled('NUMBER_LEASE');
-    const providers: Provider[] = [
+    const providers: Provider[] = ownline ? [
+      { provide: Environment, useValue: environment },
+      { provide: Database, useValue: database },
+      Authentication, SessionGuard, PasswordRecovery, AdminGuard, WebhookInbox, PcHttpProvider,
+    ] : [
       { provide: Environment, useValue: environment },
       { provide: Database, useValue: database },
       Authentication, SessionGuard, PasswordRecovery, Workspace, Administration, AdminGuard, AdminPointsGrant, Recharge,
@@ -100,20 +104,22 @@ export class RuntimeModule {
       if (linepool) providers.push(ShopDeliverySweep);
       return { module: RuntimeModule, providers };
     }
-    providers.push(AgentInventory, ShopProducts,
-      PcAuthorization, MockPcProvider, PcConnections,
+    if (!ownline) providers.push(AgentInventory, ShopProducts);
+    providers.push(PcAuthorization, MockPcProvider, PcConnections,
       { provide: APP_GUARD, useClass: OriginGuard },
       { provide: APP_GUARD, useClass: BusinessThrottlerGuard },
-      { provide: APP_GUARD, useClass: SelfServiceGuard },
-      { provide: APP_GUARD, useClass: LegacyDistributionGuard });
+      ...(ownline ? [] : [
+        { provide: APP_GUARD, useClass: SelfServiceGuard },
+        { provide: APP_GUARD, useClass: LegacyDistributionGuard },
+      ]));
     return {
       module: RuntimeModule,
       // Global per-account (or per-IP before login) budget; local sandboxes run several polling tabs at once.
       imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: environment.values.LOCAL_SANDBOX && environment.values.NODE_ENV !== 'production' ? 600 : 120 }])],
       controllers: [
         AuthController, PasswordRecoveryController, HealthController,
-        PcAuthController, PcController, PcAdminController,
-        ...(linepool ? [CatalogSummaryController, WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController, AgentInventoryController] : [SiteAccountController]),
+        PcAuthController, ...(ownline ? [] : [PcController]), PcAdminController,
+        ...(linepool ? [CatalogSummaryController, WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController, AgentInventoryController] : ownline ? [] : [SiteAccountController]),
         ...(once ? [OnceCatalogController, OnceLeaseController, OnceMessageController, OncePointsController, OnceAdminPointsController, OnceAdminController, OnceMockWebhookController] : []),
         ...(linepool ? [PingCodeWebhookController] : []),
         ...(ownline ? ownlineControllers(environment) : []),

@@ -183,3 +183,30 @@ Nginx 静态根目录只能指向本站前端构建产物：LP 的 `apps/linepoo
 在目标服务器检查登录、注册、退出以及 `/app/*` 的直接访问和刷新，确认会话 Cookie、API 和数据库连接正常；本地构建成功不能代替这些检查。
 
 更新时先备份数据库，在新版本目录安装和构建，确认迁移与旧版本兼容后执行迁移，再切换 `current` 并重启 API。保留上一个版本目录。回退代码可把 `current` 指回旧版本并重启服务；数据库迁移不会自动回退，不兼容的迁移需要单独制定数据恢复方案。
+
+## OwnLine 本地 mock 全流程
+
+OwnLine 使用独立 `ownline_sandbox`、`ownline_owner` / `ownline_app`、API 3030 和单独 Worker。仅在已经授权 `127.0.0.1:5433/ownline_sandbox` 建库/迁移/种子数据时，从仓库根目录执行：
+
+```sh
+npm run api:build
+node services/core/dist/core/scripts/ownline-provision.js
+```
+
+命令从既有本机 PostgreSQL 私有文件读取管理员凭据，不打印；随机生成的 OwnLine 凭据、app/owner 环境文件只写入 `services/core/.local/`。重复执行不覆盖已有密码、套餐价格、号码期限或再次发放种子积分；不会连接 LP/ONCE 业务库。迁移沿既有链运行，不改历史文件。运行角色无建库、建角色和 schema CREATE 权限。
+
+从 `services/core` 启动（先清理外部导出的 `NODE_ENV`、`SITE_ID`、`PRODUCT`、`DATABASE_URL`，避免它们覆盖文件配置）：
+
+```sh
+CORE_ENV_FILE=.local/ownline-app.env node scripts/run-runtime.mjs api ownline
+CORE_ENV_FILE=.local/ownline-app.env node scripts/run-runtime.mjs worker ownline
+```
+
+API 与 Worker 各一个进程；不得启动第二个 Worker。检查 `GET /api/health` 的 database/status 为 ok、mode 为 mock。前端由其负责者启动，目标 API 通过 `OWNLINE_API_TARGET` 设为 3030；`VITE_OWNLINE_MOCK` 未启用时请求真实本地 API。
+
+种子官方店铺和白标店铺使用不同的 mock AGENT 连接；官方目录只展示官方连接。白标预览 `/s/lin-shop`。7/30 天价格和短信包价格是本地演示值，真实接入前重新定价。进货 mock 默认 30 秒完成，`OWNLINE_MOCK_STOCK_SCENARIO=FAILURE|SLOW` 分别模拟失败或 120 秒完成；额度场景 `OWNLINE_MOCK_QUOTA_SCENARIO=normal|exhausted|unknown`。这些开关只用于本地 mock，不能用于真实 PC。
+
+OwnLine 锁号 10 分钟，每买家一个；到期保留 7 天后进入待处理，满 30 天由管理员手动重新上架。只收不发，买家短信按本人的已付费租期过滤，保留期断档不补给买家。`OWNLINE_DELIVERY_SINCE` 是固定补投起点，不能设为滚动窗口。
+
+本机集成验收仅使用 `npm run test:integration`，默认 LP；`ITEST_SITE=ownline` 切 OwnLine。维护凭据只通过环境注入；runner 创建严格命名的本机 `_itest` 库并在 finally 删除，不允许将测试指向 sandbox。OwnLine 条件迁移还会比较 LP 的实际 schema 定义，确认结构不变。真实 PC 的进货/额度/充值以及支付仍需独立协议、实现与授权，本地 mock 验收不代表已接入。
+

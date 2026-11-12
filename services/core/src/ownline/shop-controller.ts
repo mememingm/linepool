@@ -1,0 +1,54 @@
+import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { z } from 'zod';
+import { ownlineOpenShopInputSchema, ownlineReasonInputSchema, ownlineShopProfileInputSchema, ownlineShopSlugSchema,
+  type OwnlineOpenShopInput, type OwnlineShopProfileInput } from '@linepool/contracts/ownline';
+import { SessionGuard, type SessionRequest } from '../authentication.js';
+import { AdminGuard } from '../administration.js';
+import { SchemaPipe } from '../http.js';
+import { OwnlineShops } from './shops.js';
+
+const shopIdPipe = new SchemaPipe(z.uuid());
+
+@Controller('ownline/admin/shops')
+@UseGuards(SessionGuard, AdminGuard)
+export class OwnlineAdminShopController {
+  constructor(private readonly shops: OwnlineShops) {}
+
+  @Get()
+  async list() { return { data: await this.shops.adminList() }; }
+
+  @Post()
+  async open(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineOpenShopInputSchema)) input: OwnlineOpenShopInput) {
+    return { data: await this.shops.openShop(request.user.id, input) };
+  }
+
+  @Post(':id/suspend')
+  async suspend(@Req() request: SessionRequest, @Param('id', shopIdPipe) id: string,
+    @Body(new SchemaPipe(ownlineReasonInputSchema)) input: { reason: string }) {
+    return { data: await this.shops.suspendShop(request.user.id, id, input.reason) };
+  }
+}
+
+@Controller('ownline/agent/shop')
+@UseGuards(SessionGuard)
+export class OwnlineAgentShopController {
+  constructor(private readonly shops: OwnlineShops) {}
+
+  @Get()
+  async get(@Req() request: SessionRequest) { return { data: await this.shops.agentShop(request.user) }; }
+
+  @Patch()
+  async patch(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineShopProfileInputSchema)) input: OwnlineShopProfileInput) {
+    return { data: await this.shops.updateAgentShop(request.user, input) };
+  }
+}
+
+@Controller('ownline/shops')
+export class OwnlinePublicShopController {
+  constructor(private readonly shops: OwnlineShops) {}
+
+  @Get(':slug')
+  async get(@Param('slug', new SchemaPipe(ownlineShopSlugSchema)) slug: string) {
+    return { data: await this.shops.publicShowcase(slug) };
+  }
+}
