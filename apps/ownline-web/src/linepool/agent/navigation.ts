@@ -27,7 +27,8 @@ export function agentTier(context: AgentContext): AgentTier {
 }
 
 export function isAgentPath(path: string) {
-  return path === '/agent' || visibleAgentPages.some(page => page.path === path);
+  // OwnLine's agent console owns every /agent route.
+  return path === '/agent' || path.startsWith('/agent/');
 }
 
 export function agentHref(page: AgentPage = 'dashboard', filters: Record<string, string> = {}) {

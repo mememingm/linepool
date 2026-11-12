@@ -1,6 +1,4 @@
-import { isShellPath } from '../linepool/workspace-reference/navigation';
-import { isAdminPath } from '../linepool/admin/navigation';
-import { isAgentPath } from '../linepool/agent/navigation';
+import { isOwnlinePath } from '../ownline/routes';
 
 export function navigate(href: string, replace = false) {
   const url = new URL(href, window.location.origin);
@@ -25,7 +23,7 @@ export function normalizeAddress() {
 }
 
 function isAppPage(path: string) {
-  return path === '/' || path === '/login' || path === '/register' || path === '/forgot-password' || path === '/reset-password' || isShellPath(path) || isAdminPath(path) || isAgentPath(path);
+  return path === '/login' || path === '/register' || path === '/forgot-password' || path === '/reset-password' || isOwnlinePath(path);
 }
 
 // Use composedPath so links inside the homepage's Shadow DOM work too.

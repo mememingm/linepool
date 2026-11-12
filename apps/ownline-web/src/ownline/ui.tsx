@@ -1,0 +1,126 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { navigate } from '../app/router';
+import { errorText } from './api';
+import { BRAND, markUrl } from './brand';
+import './ownline.css';
+
+/** +12135550123 → +1 (213) 555-0123. Numbers are shown in full on public pages (P5). */
+export function formatPhone(value: string) {
+  const match = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(value);
+  return match ? `+1 (${match[1]}) ${match[2]}-${match[3]}` : value;
+}
+export function areaOf(value: string) { return /^\+1(\d{3})/.exec(value)?.[1] ?? ''; }
+export function formatTime(value: string | null | undefined) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+export function formatDate(value: string | null | undefined) { return value ? formatTime(value).slice(0, 10) : '—'; }
+export function daysLeft(value: string) { return Math.ceil((new Date(value).getTime() - Date.now()) / 86400000); }
+
+export function useTitle(title: string) {
+  useEffect(() => { document.title = title ? `${title} · ${BRAND.name}` : BRAND.title; }, [title]);
+}
+
+/** Loads data with an abortable loader; `reload` re-runs it. */
+export function useLoad<T>(loader: (signal: AbortSignal) => Promise<T>, deps: unknown[] = [], intervalMs?: number) {
+  const [state, setState] = useState<{ data?: T; error?: unknown; loading: boolean }>({ loading: true });
+  const [tick, setTick] = useState(0);
+  const loaderRef = useRef(loader);
+  loaderRef.current = loader;
+  useEffect(() => {
+    const controller = new AbortController();
+    setState(current => ({ ...current, loading: true }));
+    loaderRef.current(controller.signal).then(data => { if (!controller.signal.aborted) setState({ data, loading: false }); },
+      error => { if (!controller.signal.aborted) setState(current => ({ data: current.data, error, loading: false })); });
+    return () => controller.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [...deps, tick]);
+  useEffect(() => {
+    if (!intervalMs) return;
+    const timer = window.setInterval(() => setTick(value => value + 1), intervalMs);
+    return () => window.clearInterval(timer);
+  }, [intervalMs]);
+  const reload = useCallback(() => setTick(value => value + 1), []);
+  return { ...state, reload };
+}
+
+export function Button({ children, variant = 'primary', size = 'md', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'ghost' | 'danger' | 'quiet'; size?: 'sm' | 'md' | 'lg' }) {
+  return <button type="button" {...props} className={`ol-btn ol-btn-${variant} ol-btn-${size} ${props.className ?? ''}`}>{children}</button>;
+}
+export function LinkButton({ href, children, variant = 'primary', size = 'md' }: { href: string; children: ReactNode; variant?: 'primary' | 'ghost' | 'quiet'; size?: 'sm' | 'md' | 'lg' }) {
+  return <a href={href} className={`ol-btn ol-btn-${variant} ol-btn-${size}`}>{children}</a>;
+}
+export function Card({ children, className = '', title, action }: { children: ReactNode; className?: string; title?: ReactNode; action?: ReactNode }) {
+  return <section className={`ol-card ${className}`}>{(title || action) && <header className="ol-card-head">{title && <h2>{title}</h2>}{action}</header>}{children}</section>;
+}
+export function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'good' | 'warn' | 'bad' | 'info'; children: ReactNode }) {
+  return <span className={`ol-badge ol-badge-${tone}`}>{children}</span>;
+}
+export function Empty({ title, children }: { title: string; children?: ReactNode }) {
+  return <div className="ol-empty" role="status"><p>{title}</p>{children}</div>;
+}
+export function Loading({ label = '正在加载' }: { label?: string }) {
+  return <div className="ol-loading" role="status" aria-live="polite"><span className="ol-spinner" aria-hidden="true" />{label}</div>;
+}
+export function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+  return <div className="ol-error" role="alert"><p>{errorText(error)}</p>{onRetry && <Button size="sm" variant="ghost" onClick={onRetry}>重试</Button>}</div>;
+}
+export function Notice({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'bad' | 'good'; children: ReactNode }) {
+  return <div className={`ol-notice ol-notice-${tone}`} role={tone === 'bad' ? 'alert' : 'status'}>{children}</div>;
+}
+
+export function Modal({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return <div className="ol-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <div className="ol-modal" role="dialog" aria-modal="true" aria-label={title}>
+      <header><h2>{title}</h2><button type="button" className="ol-icon-btn" aria-label="关闭" onClick={onClose}>×</button></header>
+      <div className="ol-modal-body">{children}</div>
+      {footer && <footer>{footer}</footer>}
+    </div>
+  </div>;
+}
+
+/** mm:ss until `until`; calls onExpire once. */
+export function Countdown({ until, onExpire }: { until: string; onExpire?: () => void }) {
+  const [now, setNow] = useState(Date.now());
+  const fired = useRef(false);
+  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
+  const left = Math.max(0, new Date(until).getTime() - now);
+  useEffect(() => { if (left === 0 && !fired.current) { fired.current = true; onExpire?.(); } }, [left, onExpire]);
+  const minutes = Math.floor(left / 60000), seconds = Math.floor((left % 60000) / 1000);
+  return <span className={`ol-countdown${left < 60000 ? ' is-urgent' : ''}`} aria-live="off">{String(minutes).padStart(2, '0')}:{String(seconds).padStart(2, '0')}</span>;
+}
+
+export function ThemeToggle() {
+  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
+  const toggle = () => {
+    const next = !dark;
+    document.documentElement.classList.toggle('dark', next);
+    document.documentElement.classList.toggle('light', !next);
+    document.documentElement.style.colorScheme = next ? 'dark' : 'light';
+    try { localStorage.setItem('theme', next ? 'dark' : 'light'); } catch { /* storage may be unavailable */ }
+    setDark(next);
+  };
+  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? '切换到浅色' : '切换到深色'} title={dark ? '浅色' : '深色'}>{dark ? '☀' : '☾'}</button>;
+}
+
+export function Brand({ href = '/' }: { href?: string }) {
+  return <a href={href} className="ol-brand" aria-label={BRAND.title}><img src={markUrl} alt="" width={26} height={26} /><span><b>Own</b>Line</span><small>{BRAND.nameZh}</small></a>;
+}
+
+/** Copies text and briefly shows "已复制". */
+export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(text).catch(() => undefined); setDone(true); window.setTimeout(() => setDone(false), 1500); }}>{done ? '已复制' : label}</Button>;
+}
+
+export function go(href: string, replace = false) { navigate(href, replace); }
+
+export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: ReactNode }) {
+  return <label className="ol-field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;
+}

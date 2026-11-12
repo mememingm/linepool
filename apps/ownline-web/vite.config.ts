@@ -6,7 +6,10 @@ import { readdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 const path = (value: string) => fileURLToPath(new URL(value, import.meta.url));
 const apiTarget = process.env.OWNLINE_API_TARGET ?? 'http://127.0.0.1:3030';
+// Front-end Mock mode (VITE_OWNLINE_MOCK=1) has no API behind it, so page protection is left to the client.
+const mockMode = process.env.VITE_OWNLINE_MOCK === '1';
 async function protectWorkspacePages(request: IncomingMessage, response: ServerResponse, next: () => void) {
+  if (mockMode) return next();
   const address = request.url ?? '/';
   const pathname = new URL(address, 'http://localhost').pathname;
   if (!/^\/(app|admin)(\/|$)/.test(pathname)) return next();

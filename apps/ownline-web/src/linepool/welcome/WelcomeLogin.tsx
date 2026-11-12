@@ -6,7 +6,8 @@ import { createLinepoolApi, LinepoolApiError } from '../api/client';
 import { primeWorkspace, queryClient } from '../api/query-client';
 import { isAdminPath } from '../admin/navigation';
 import { isAgentPath } from '../agent/navigation';
-import { parseShellRoute, shellHref } from '../workspace-reference/navigation';
+import { shellHref } from '../workspace-reference/navigation';
+import { isAdminReturnPath as isOwnlineAdminPath, isBuyerReturnPath } from '../../ownline/routes';
 import { navigate } from '../../app/router';
 import { PreferenceControls, useWelcomePreferences } from './WelcomeShared';
 
@@ -20,8 +21,8 @@ export function loginDestination(user: User) {
       const url = new URL(redirect, window.location.origin);
       const localRoute = url.pathname + url.search;
       const allowed = role === 'ADMIN'
-        ? isAdminPath(url.pathname)
-        : parseShellRoute(localRoute).page !== 'not-found';
+        ? isOwnlineAdminPath(url.pathname)
+        : isBuyerReturnPath(url.pathname);
       if (url.origin === window.location.origin && !url.hash && allowed) return localRoute;
     } catch { /* Invalid return addresses fall back to the role's home page. */ }
   }

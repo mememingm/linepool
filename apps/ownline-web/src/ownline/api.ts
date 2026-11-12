@@ -1,0 +1,143 @@
+import { z } from 'zod';
+import { userSchema, type User } from '@linepool/contracts';
+import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema } from '@linepool/contracts';
+import {
+  ownlineResponses as R, ownlineNumberTakenDetailsSchema,
+  type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput, type OwnlineStockInput,
+  type OwnlineShopProfileInput, type OwnlineOpenShopInput,
+} from '@linepool/contracts/ownline';
+
+/** API failure carrying the server's stable error code (and optional details such as NUMBER_TAKEN alternatives). */
+export class OwnlineApiError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) { super(message); }
+}
+
+const errorSchema = z.object({ error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }) });
+
+type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; idempotent?: boolean; signal?: AbortSignal };
+
+export function idempotencyKey() {
+  return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+async function request<T extends z.ZodTypeAny>(path: string, schema: T, options: Options = {}): Promise<z.infer<T>> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (options.idempotent) headers['Idempotency-Key'] = idempotencyKey();
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method: options.method ?? 'GET', headers, credentials: 'same-origin', signal: options.signal,
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    throw new OwnlineApiError(0, 'NETWORK', '网络连接失败，请稍后重试');
+  }
+  const text = await response.text();
+  let json: unknown = null;
+  try { json = text ? JSON.parse(text) : null; } catch { /* handled below */ }
+  if (!response.ok) {
+    const parsed = errorSchema.safeParse(json);
+    if (parsed.success) throw new OwnlineApiError(response.status, parsed.data.error.code, parsed.data.error.message, parsed.data.error.details);
+    throw new OwnlineApiError(response.status, response.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED', '服务暂不可用');
+  }
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) throw new OwnlineApiError(response.status, 'RESPONSE_INVALID', '服务返回了无法识别的数据');
+  return parsed.data;
+}
+const q = (params: Record<string, string | number | undefined | null>) => {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null && value !== '') search.set(key, String(value));
+  return search.size ? `?${search}` : '';
+};
+const data = <T extends z.ZodTypeAny>(schema: T) => z.object({ data: schema });
+
+/** The alternatives a NUMBER_TAKEN failure carries, or an empty list. */
+export function takenAlternatives(error: unknown) {
+  if (!(error instanceof OwnlineApiError) || error.code !== 'NUMBER_TAKEN') return [];
+  const parsed = ownlineNumberTakenDetailsSchema.safeParse(error.details);
+  return parsed.success ? parsed.data.alternatives : [];
+}
+
+export const api = {
+  // shared auth / account (same routes as every site)
+  me: (signal?: AbortSignal) => request('/auth/me', data(userSchema), { signal }).then(r => r.data as User),
+  logout: () => request('/auth/logout', data(z.object({ loggedOut: z.boolean() })), { method: 'POST' }),
+  adminSession: (signal?: AbortSignal) => request('/admin/session', data(z.unknown()), { signal }),
+  updateProfile: (displayName: string) => request('/account/profile', data(z.unknown()), { method: 'PATCH', body: { displayName } }),
+
+  // public catalog
+  summary: (signal?: AbortSignal) => request('/ownline/catalog/summary', R.catalogSummary, { signal }).then(r => r.data),
+  areas: (signal?: AbortSignal) => request(`/ownline/catalog/areas${q({ country: 'us' })}`, R.areas, { signal }).then(r => r.data),
+  numbers: (area: string, cursor?: string | null, signal?: AbortSignal) =>
+    request(`/ownline/catalog/numbers${q({ country: 'us', area, cursor, limit: 24 })}`, R.numbers, { signal }).then(r => r.data),
+  numberOffer: (id: string, signal?: AbortSignal) => request(`/ownline/catalog/numbers/${encodeURIComponent(id)}`, R.numberOffer, { signal }).then(r => r.data),
+
+  // holds and orders
+  hold: (input: OwnlineHoldInput) => request('/ownline/holds', R.hold, { method: 'POST', body: input }).then(r => r.data),
+  currentHold: (signal?: AbortSignal) => request('/ownline/holds/current', R.currentHold, { signal }).then(r => r.data),
+  releaseHold: (id: string) => request(`/ownline/holds/${encodeURIComponent(id)}`, R.holdRelease, { method: 'DELETE' }).then(r => r.data),
+  rent: (input: OwnlineRentInput) => request('/ownline/orders', R.order, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
+  order: (id: string, signal?: AbortSignal) => request(`/ownline/orders/${encodeURIComponent(id)}`, R.order, { signal }).then(r => r.data),
+  orders: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/orders${q({ cursor })}`, R.orders, { signal }).then(r => r.data),
+
+  // leases
+  leases: (signal?: AbortSignal) => request('/ownline/leases', R.leases, { signal }).then(r => r.data.items),
+  lease: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}`, R.leaseDetail, { signal }).then(r => r.data),
+  messages: (id: string, cursor?: string | null, signal?: AbortSignal) =>
+    request(`/ownline/leases/${encodeURIComponent(id)}/messages${q({ cursor })}`, R.messages, { signal }).then(r => r.data),
+  markRead: (id: string, ids?: string[]) => request(`/ownline/leases/${encodeURIComponent(id)}/messages/read`, R.markRead, { method: 'POST', body: ids ? { ids } : {} }).then(r => r.data),
+  renewalOptions: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}/renewal-options`, R.renewalOptions, { signal }).then(r => r.data),
+  renew: (id: string, input: OwnlineRenewInput) => request(`/ownline/leases/${encodeURIComponent(id)}/renewals`, R.order, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
+  packs: (signal?: AbortSignal) => request('/ownline/sms-packs', R.packs, { signal }).then(r => r.data.packs),
+  buyPack: (id: string, input: OwnlinePackInput) => request(`/ownline/leases/${encodeURIComponent(id)}/sms-packs`, R.order, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
+  points: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/points${q({ cursor })}`, R.points, { signal }).then(r => r.data),
+
+  // agent
+  pcSession: (signal?: AbortSignal) => request('/pc/session', data(pcSessionSchema), { signal }).then(r => r.data),
+  pcMessages: (numberId?: string, signal?: AbortSignal) => request(`/pc/messages${q({ numberId, pageSize: 50 })}`, z.object({ data: z.array(pcMessageSchema) }).passthrough(), { signal }).then(r => r.data),
+  pcWait: (numberId: string | null, waiting: boolean) => request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting } }).then(r => r.data),
+  pcAuthStart: (purpose: 'AGENT_LOGIN' | 'REAUTHORIZE') => request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
+  stockOrders: (signal?: AbortSignal) => request('/ownline/agent/stock-orders', R.stockOrders, { signal }).then(r => r.data.items),
+  createStock: (input: OwnlineStockInput) => request('/ownline/agent/stock-orders', R.stockOrder, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
+  agentNumbers: (signal?: AbortSignal) => request('/ownline/agent/numbers', R.agentNumbers, { signal }).then(r => r.data.items),
+  agentShop: (signal?: AbortSignal) => request('/ownline/agent/shop', R.agentShop, { signal }).then(r => r.data),
+  updateAgentShop: (input: OwnlineShopProfileInput) => request('/ownline/agent/shop', R.agentShop, { method: 'PATCH', body: input }).then(r => r.data),
+
+  // shop showcase (public)
+  shop: (slug: string, signal?: AbortSignal) => request(`/ownline/shops/${encodeURIComponent(slug)}`, R.shopShowcase, { signal }).then(r => r.data),
+
+  // admin
+  adminOverview: (signal?: AbortSignal) => request('/ownline/admin/overview', R.adminOverview, { signal }).then(r => r.data),
+  adminNumbers: (params: { status?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
+  relist: (id: string, reason: string) => request(`/ownline/admin/numbers/${encodeURIComponent(id)}/relist`, R.adminNumber, { method: 'POST', body: { reason } }).then(r => r.data),
+  adminOrders: (params: { search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
+  adminStockOrders: (signal?: AbortSignal) => request('/ownline/admin/stock-orders', R.adminStockOrders, { signal }).then(r => r.data.items),
+  adminUsers: (params: { search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
+  grantPoints: (id: string, points: number, reason: string) =>
+    request(`/ownline/admin/users/${encodeURIComponent(id)}/points-grant`, R.pointsGrant, { method: 'POST', body: { points, reason }, idempotent: true }).then(r => r.data),
+  adminShops: (signal?: AbortSignal) => request('/ownline/admin/shops', R.adminShops, { signal }).then(r => r.data),
+  openShop: (input: OwnlineOpenShopInput) => request('/ownline/admin/shops', R.adminShop, { method: 'POST', body: input }).then(r => r.data),
+  suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
+  adminDeliveries: (params: { outcome?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
+  retryDelivery: (provider: string, id: string) => request(`/ownline/admin/deliveries/${encodeURIComponent(provider)}/${encodeURIComponent(id)}/retry`, data(z.unknown()), { method: 'POST', body: {} }),
+  adminConnections: (signal?: AbortSignal) => request('/admin/pc/connections', data(z.array(pcConnectionSchema)), { signal }).then(r => r.data),
+};
+
+/** Buyer-facing message for an API failure. Never shows backend wording for 5xx. */
+export function errorText(error: unknown): string {
+  if (!(error instanceof OwnlineApiError)) return '操作没有完成，请稍后重试';
+  const messages: Record<string, string> = {
+    NETWORK: '网络连接失败，请稍后重试', SERVICE_UNAVAILABLE: '服务暂不可用，请稍后重试', UNAUTHENTICATED: '请先登录',
+    NUMBER_TAKEN: '这个号码刚刚被别人买走了', NUMBER_NOT_FOUND: '这个号码已经下架或不存在', PLAN_UNAVAILABLE: '这个号码暂时不能购买该套餐',
+    PRICE_CHANGED: '价格已更新，请确认新价格后再支付', HOLD_EXPIRED: '锁定已超时，号码已释放', HOLD_NOT_FOUND: '锁定已失效，请重新选择',
+    INSUFFICIENT_POINTS: '积分不足', LEASE_NOT_RENEWABLE: '这个号码已过保留期，不能再续费', LEASE_NOT_FOUND: '找不到这个号码',
+    PACK_UNAVAILABLE: '叠加包暂时不可购买', AGENT_CONNECTION_REQUIRED: '请先完成 PinClode 授权', SHOP_NOT_FOUND: '页面不存在',
+    RELIST_TOO_EARLY: '冷却期还没到，暂时不能重新上架', NUMBER_NOT_PENDING: '这个号码不在待处理状态', SHOP_SLUG_TAKEN: '这个店铺地址已被使用',
+    SHOP_ALREADY_OPEN: '这个代理已经有店铺了', OFFICIAL_SHOP_NOT_CONFIGURED: '暂未开售', SELF_SERVICE_ACCOUNT_REQUIRED: '请使用本站账号购买',
+    VALIDATION_ERROR: '填写的内容不完整或格式不对', IDEMPOTENCY_CONFLICT: '请求重复，请刷新后再试', REASON_REQUIRED: '请填写原因',
+  };
+  return messages[error.code] ?? (error.status >= 500 ? '服务暂不可用，请稍后重试' : `操作没有完成（${error.code}）`);
+}
