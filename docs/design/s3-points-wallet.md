@@ -12,7 +12,7 @@
 
 用户已批准本设计并明确要求并行实施。以下保留设计契约，实际实施记录见第 9 节。
 
-依据：[分阶段执行方案 S3](../handoff/lp-once-unification-plan.md)、[数据库方案第 0 节批准结论](../handoff/unified-core-database-proposal.md)、[交接说明](../handoff/next-session-handoff.md)。数据库方案第 0 节优先于正文中旧的全量迁表建议。
+依据：[分阶段执行方案 S3](../handoff/lp-once-unification-plan.md)、[数据库方案第 0 节批准结论](../handoff/unified-core-database-proposal.md)、[交接说明](../handoff/archive/next-session-handoff.md)。数据库方案第 0 节优先于正文中旧的全量迁表建议。
 
 本轮用户明确暂缓 S2 的 F1/F2，批准直接实施 S3。seed 仅适配资金写入，不修其号码账户遗漏；收信实现不改，不将 S2 记成业务验收通过。代理结算保留币种金额已批准，不重复要求确认。
 

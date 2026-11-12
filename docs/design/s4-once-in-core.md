@@ -230,7 +230,7 @@ stateDiagram-v2
 
 ### 必须解决的既有依赖 F2
 
-[交接 F2](../handoff/next-session-handoff.md#f2同一-mock-来源的收信路径使用两种-provider-去重标识) 仍真实存在：Webhook 用 pingcode 保存同一 Mock 来源，拉取用 pingcode-mock；payload/fingerprint 形状也不同。S4 收信若绕过它会产生跨入口重复，不能继续宣称可用。因此把统一 Mock 来源、规范化内容和持久冲突处理纳入本设计的必要改动，范围限于本次共用收件箱。
+[交接 F2](../handoff/archive/next-session-handoff.md#f2同一-mock-来源的收信路径使用两种-provider-去重标识) 仍真实存在：Webhook 用 pingcode 保存同一 Mock 来源，拉取用 pingcode-mock；payload/fingerprint 形状也不同。S4 收信若绕过它会产生跨入口重复，不能继续宣称可用。因此把统一 Mock 来源、规范化内容和持久冲突处理纳入本设计的必要改动，范围限于本次共用收件箱。
 
 旧数据迁移先报告 provider 双份键、消息 ID、账户证据、内容/时间和已导入关系。无确证的历史账户标签不用于自动路由。涉及历史 provider 转换或两个已导入 SMS 的冲突，必须列出实际影响和具体处置获得批准；不直接删消息、改归属或批量替换字符串。
 
