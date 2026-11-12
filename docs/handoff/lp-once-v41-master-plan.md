@@ -6,6 +6,36 @@
 
 本文记录当前架构方向、实施范围与接续规则，不表示代码或数据库已经完成改造。2026-11-06 的总文档创建与 v4.2 修订均仅修改文档。当前进度见第 9 节，每轮实际执行必须按第 10 节回写结果。
 
+## 第一期状态（2026-11-12）
+
+第一期只上 LP；管理后台与买家工作台改版、ONCE 清理均放第二期。代码已收尾，下一步是上线准备（L1–L7）。
+
+**已完成**
+
+| 事项 | 提交 |
+|---|---|
+| 审计修复第 1 单：生产启动校验 V1–V5、消息 checkpoint 自愈与后台重置、暂停撤销在途 claim、部署清单 | `7470d95` |
+| 审计修复第 1 单：连接页重置入口与 i18n | `2e17f21` |
+| 审计修复第 1 单文档记录与部署检查清单 | `7068275` |
+| 审计修复第 2 单：总览补投/无买家提醒、北京时间切日、投递代理列、G1–G4 测试 | `31f286b` |
+| 审计修复第 2 单：短号显示、刷新与失败数、人工处理指引、i18n | `9e199d7` |
+| 审计修复第 2 单文档记录 | `58bd064` |
+| 第一期收尾整理：删死代码、归档文档、上线清单 | 见第 10 节最新 RUN 记录 |
+
+**上线前清单（本单只记录，不执行）**
+
+| # | 事项 | 现状 |
+|---|---|---|
+| L1 | 正式环境部署方案：服务器、域名、HTTPS、正式 PC 应用 | 未开始，需用户另行授权 |
+| L2 | 正式库按 `deploy/README.md` 清单配置，`SHOP_DELIVERY_SWEEP_SINCE` 取正式库应用 052 的时间 | 清单已有 |
+| L3 | 真实短信全流程：代理开店 → 买家下单 → 发送验证码 → 买家页面收到 | 上线时做 |
+| L4 | 收集 Google（22000）真实短信样本，核对识别规则 | 未做 |
+| L5 | 补索引 `provider_message_receipts (connection_id, ingested_at)`、052/053 按实际过滤列建索引（P3-7） | 未做，需新迁移另开任务单 |
+| L6 | 买家端界面看到一条真实投递 | 随 L3 一起验证 |
+| L7 | 确认 GitHub 仓库私有 | 由用户确认 |
+
+**第二期范围：** 一次性接码、ONCE、更多平台；审计报告标【第二期前】的项（投递识别加强、补测试、拆 AdminShell 与 agent-inventory、清理依赖、清理 ONCE 死代码）；管理后台改版、买家工作台改版。
+
 ## 0. 如何使用与依据优先级
 
 后续 agent 开始时依次执行：
@@ -1725,7 +1755,28 @@ ALTER TABLE upstream_accounts
 - 提交：`31f286b`（后端/契约/G1–G4）、`9e199d7`（前端/i18n）、`docs: record audit fix 2`（本记录、CURRENT）。未 push。
 - 下一步：用户按原方式启动 LP API（3010）和单一 Worker 后，按任务单 §5.2 做页面检查（新标签页、只读、平台规则弹窗点取消、号码打码、深浅色与 390px）。
 
+#### RUN-20261112-llinepool-18848-01
+
+- 日期、执行者、模式：2026-11-12，`llinepool-18848`（用户直接派发），change；任务单 `D:/lp-phase1-wrapup-task.md`（第一期收尾：删死代码、归档文档、整理上线清单）。基线 `58bd064`，分支 `feature/lp-unified-shop`。
+- 用户已定：第一期只上 LP、不动 ONCE；mock/sandbox/seed/集成测试全部保留；管理后台本单不做界面改动；不改业务行为，只删确认无引用的代码并整理文档。
+- 本轮结果：完成。改动只涉及无引用代码、文档与提交；无业务逻辑、路由、接口或页面变更。
+- 实际改动（删除）：`apps/linepool-web/src/linepool/workspace-reference/NumberServices.tsx` 与 `.css`。删除前复查：`apps/linepool-web/src` 内无 import、`App.tsx` 路由表与 `lazy(` 无命中、`import.meta.glob` 唯一处在 `WorkspaceDetails.tsx:16`（平台 logo）。仅 `apps/linepool-web/README.md:139`、`docs/upstream-audit-checklist.md:109` 文字提及，属文档失效链接，按本单边界未改。
+- 实际改动（修改）：`apps/linepool-web/src/linepool/agent/navigation.ts` 删除 `agentMenu`、`agentAllowedPages`、`parseAgentPath`、`canonicalAgentPath`、`subagentHref`、`AgentMenuGroup`、`AgentRoute`、`uuidPattern`、`legacyPages`、`agentPageTitle`、`agentTierLabels`、`partnerTitles`、`subagentTitles`，`agentPages`/`AgentPage` 改为模块内私有；保留 `isAgentPath`、`agentHref`、`pcAgentPages`、`pcAgentMenu`、`PcAgentPage`、`AgentTier`、`agentTier`。`pcAgentMenu` 经全仓 grep 与 Knip 复核均为 0 外部引用，因任务单明确要求保留而保留，属已知例外。
+- 实际改动（移动）：5 个旧交接文档 → `docs/handoff/archive/`（`next-session-handoff`、`v42-market-research-prompt-20261107`、`v42-next-agent-handoff-20261107`、`v42-r5-summary-and-handoff`、`v42-status-summary-20261107`）；同步修正活链接 `lp-once-v41-master-plan.md`（第 23、33、277 行附近）、`docs/design/s3-points-wallet.md:15`、`docs/design/s4-once-in-core.md:233`；新增 `archive/README.md`。历史 RUN 记录里的同名纯文本路径未改。
+- 实际改动（新增）：`docs/handoff/archive/briefs-2026-11/` 复制 15 份 `D:/lp-*.md` 与索引 `README.md`（文件名、说明、对应提交哈希）。8 份任务单因含真实手机号（1 份兼含买家邮箱）未复制入库，文件名与原因见本期汇报，正文不落库。D 盘原文件未动。
+- 实际改动（文档状态）：master plan 顶部新增“第一期状态（2026-11-12）”29 行（已完成事项+哈希、L1–L7、第二期范围），第 11 节标题下加历史快照提示；`CURRENT.md` 覆盖改写为第一期收尾现场。
+- D3 Knip：按 `D:/llinepool-audit-20261111/knip.audit.json` 在 `D:/tmp/knip-rerun-20261112` 独立安装 knip 6.45.1 重跑（仓库未写文件、未装依赖）。范围内（`apps/linepool-web/src/linepool/**`、`services/core/src/**`）**新出现的未引用文件 0、未使用导出 0**；文件候选只剩明确保留的 4 个（`WelcomePage.tsx`、`WorkspaceAccess.tsx`、`authkit-home-motion.ts`、`workspace/upstream/slide-arrow-button.tsx`），`NumberServices.tsx` 已随本单消失；`navigation.ts` 仅剩 `pcAgentMenu` 一项，同为保留例外。其余未使用导出（ui 组件、`pc/shared.tsx`、`pc/index.ts` 转发、`test-database.ts` 等）与审计基线一致，本单只列不删。
+- 检查与证据：`typecheck:all` 退出 0；`build:all` 退出 0，`Upstream integrity: 117 files unchanged`；`verify:catalog-upstream` 13 files unchanged；`test:integration` **34/34**，一次性库建后即删，另以只读查询确认 `pg_database` 中残留 `_itest` 库 0 个，凭据未打印。页面抽查 5178（headless、只读、未登录）：`/app`、`/admin` 正常 302 到登录页，`/agent` 显示代理入口，三页控制台错误 0。
+- 数据库与外部操作：未建库、未迁移、未 seed、未写库演示；未连真实 PC 或短信渠道；未 push、未建分支、未改 Git 配置。
+- 提交：`bfede2b`（代码删除）、`bf6a695`（归档文档）；本记录、`CURRENT.md` 与 master plan 状态节在第 3 个提交 `docs: phase 1 status and launch checklist`。
+- 决定与偏差：`pcAgentMenu` 属“无引用但任务单明确保留”的例外，未删除，交付说明中单列。master plan 的两处链接修正与新增状态节同处一文件，第 2 个提交只暂存链接修正，状态节随第 3 个提交入库。
+- 未完成/阻塞：L1 正式部署方案（需另行授权）、L2 正式库按 `deploy/README.md` 配置、L3/L6 真实短信全流程、L4 Google（22000）样本、L5 索引补建（需新迁移另开单）、L7 仓库私有确认；第 2 单残留的 §5.2 写操作页面检查仍未做。
+- 下一步：按 L1–L7 推进上线准备；管理后台与买家工作台改版、ONCE 清理、审计【第二期前】项（投递识别加强、补测试、拆 AdminShell 与 agent-inventory、清理依赖）另开任务单。
+- 已同步：本文顶部“第一期状态”、第 11 节提示、`docs/handoff/CURRENT.md`、`docs/handoff/archive/README.md` 与 `briefs-2026-11/README.md`。
+
 ## 11. 给后续 agent 的启动提示词
+
+> 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
 
 当前启动接续以RUN-20261110-llinepool-24092-01为准：原5433 PostgreSQL已只启动；仅linepool_v42_sandbox应用051。LP API 3010、PC8/oncetest UUID白名单Worker及前端5178均ready/persistent，ONCE不恢复。shop_products目前0行，下一步由oncetest新增店铺商品后，再由普通LP账号验收购买；不要重跑051、重建库或按下方历史暂停快照停止本轮已获准LP进程。
 
