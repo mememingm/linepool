@@ -3,9 +3,16 @@ import { z } from 'zod';
 import { rechargeRulesSchema } from '@linepool/contracts';
 import { validateTestDatabase, validateTestSchema } from './test-database.js';
 
-export type SiteId = 'linepool' | 'once';
+export type SiteId = 'linepool' | 'once' | 'ownline';
 export type SiteProduct = 'SMS_CODE' | 'NUMBER_LEASE';
 const productSchema = z.enum(['SMS_CODE', 'NUMBER_LEASE']);
+
+/** Per-site deployment defaults. LinePool and ONCE values are the historical ones, unchanged. */
+export const SITE_DEFAULTS: Record<SiteId, { product: SiteProduct; apiPort: number; webPort: number; cookie: string; name: string }> = {
+  linepool: { product: 'SMS_CODE', apiPort: 3010, webPort: 5178, cookie: 'linepool_react_session', name: 'LINEPOOL' },
+  once: { product: 'NUMBER_LEASE', apiPort: 3011, webPort: 5174, cookie: 'once_core_session', name: 'ONCE' },
+  ownline: { product: 'NUMBER_LEASE', apiPort: 3030, webPort: 5198, cookie: 'ownline_session', name: 'OWNLINE' },
+};
 
 export type DeploymentValidationValues = {
   NODE_ENV: 'development' | 'production' | 'test';
@@ -16,10 +23,12 @@ export type DeploymentValidationValues = {
   PC_WORKER_SCOPE: 'list' | 'agents';
   PC_WORKER_CONNECTION_IDS: string[];
   SHOP_DELIVERY_SWEEP_SINCE?: string;
+  OWNLINE_DELIVERY_SINCE?: string;
 };
 
 /** Production LinePool must declare every switch that would otherwise fail open into a silent no-op. */
 export function validateDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv = process.env): string[] {
+  if (values.NODE_ENV === 'production' && values.SITE_ID === 'ownline') return validateOwnlineDeployment(values, rawEnv);
   if (values.NODE_ENV !== 'production' || values.SITE_ID !== 'linepool') return [];
   const errors: string[] = [];
   if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
@@ -34,9 +43,24 @@ export function validateDeployment(values: DeploymentValidationValues, rawEnv: N
   return errors;
 }
 
+/** OwnLine production: V1 real PC, V2 no sandbox, V4 explicit non-empty worker scope, and an explicit delivery start. */
+function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv): string[] {
+  const errors: string[] = [];
+  if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
+  if (values.LOCAL_SANDBOX) errors.push('LOCAL_SANDBOX must be "false"');
+  if (values.PROCESS_ROLE === 'worker') {
+    if (!String(rawEnv.PC_WORKER_SCOPE ?? '').trim()) errors.push('PC_WORKER_SCOPE must be set explicitly');
+    if (values.PC_WORKER_SCOPE === 'list' && values.PC_WORKER_CONNECTION_IDS.length === 0) {
+      errors.push('PC_WORKER_CONNECTION_IDS must not be empty when PC_WORKER_SCOPE=list');
+    }
+    if (!values.OWNLINE_DELIVERY_SINCE) errors.push('OWNLINE_DELIVERY_SINCE must be set');
+  }
+  return errors;
+}
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  SITE_ID: z.enum(['linepool', 'once']).default('linepool'),
+  SITE_ID: z.enum(['linepool', 'once', 'ownline']).default('linepool'),
   PRODUCT: productSchema.optional(),
   PROCESS_ROLE: z.enum(['api', 'worker']).default('api'),
   ENABLED_MODULES: z.string().transform(value => value.split(',').map(module => module.trim()).filter(Boolean))
@@ -69,6 +93,7 @@ const schema = z.object({
   // Trusted local Mock account identifiers select database routing; they are not credentials.
   PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-linepool'),
   ONCE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-once'),
+  OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-ownline'),
   PC_MODE: z.enum(['mock', 'real']).default('mock'),
   PC_BASE_URL: z.string().url().refine(value => {
     const url = new URL(value);
@@ -96,6 +121,11 @@ const schema = z.object({
   PC_WORKER_EXCLUDE_CONNECTION_IDS: z.string().default('').transform(value => value.split(',').map(id => id.trim()).filter(Boolean))
     .pipe(z.array(z.uuid())),
   SHOP_DELIVERY_SWEEP_SINCE: z.iso.datetime({ offset: true }).optional(),
+  // OwnLine only: lifecycle windows (days) and the first occurrence time the delivery sweep may retry.
+  OWNLINE_DELIVERY_SINCE: z.iso.datetime({ offset: true }).optional(),
+  OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(7),
+  OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
+  OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
   PC_MOCK_REFRESH_MODE: z.enum(['SUCCESS', 'REJECTED', 'UNKNOWN']).default('SUCCESS'),
   PC_MOCK_SNAPSHOT_PAGE_SIZE: z.coerce.number().int().min(1).max(1000).default(100),
   PC_MOCK_SNAPSHOT_FAIL_ACCOUNT: z.string().trim().max(200).default(''),
@@ -107,14 +137,14 @@ const schema = z.object({
     catch { context.addIssue({ code: 'custom', message: 'RECHARGE_RULES must be a valid recharge rules JSON object' }); return z.NEVER; }
   }),
 }).transform(values => {
-  const once = values.SITE_ID === 'once';
-  const product = values.PRODUCT ?? (once ? 'NUMBER_LEASE' : 'SMS_CODE');
-  const origin = values.WEB_ORIGIN ?? `http://127.0.0.1:${once ? 5174 : 5178}`;
+  const site = SITE_DEFAULTS[values.SITE_ID];
+  const product = values.PRODUCT ?? site.product;
+  const origin = values.WEB_ORIGIN ?? `http://127.0.0.1:${site.webPort}`;
   return {
     ...values,
     PRODUCT: product,
     ENABLED_MODULES: values.ENABLED_MODULES ?? [product],
-    API_PORT: values.API_PORT ?? (once ? 3011 : 3010),
+    API_PORT: values.API_PORT ?? site.apiPort,
     WEB_ORIGIN: origin,
     PASSWORD_RESET_URL: values.PASSWORD_RESET_URL ?? `${origin}/reset-password`,
     PC_APPLICATION_ID: values.PC_APPLICATION_ID ?? (values.PC_MODE === 'mock' ? `mock-${values.SITE_ID}` : ''),
@@ -136,14 +166,15 @@ export class Environment {
   get processRole(): 'api' | 'worker' { return this.values.PROCESS_ROLE; }
   get isApi() { return this.processRole === 'api'; }
   get isWorker() { return this.processRole === 'worker'; }
-  get cookieName() { return this.siteId === 'once' ? 'once_core_session' : 'linepool_react_session'; }
+  get cookieName() { return SITE_DEFAULTS[this.siteId].cookie; }
   get pcProvider(): 'pingcode-mock' | 'pingcode' { return this.values.PC_MODE === 'real' ? 'pingcode' : 'pingcode-mock'; }
   get selfServiceExternalAccountId() {
+    if (this.siteId === 'ownline') return this.values.OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID;
     return this.siteId === 'once' ? this.values.ONCE_PINGCODE_EXTERNAL_ACCOUNT_ID : this.values.PINGCODE_EXTERNAL_ACCOUNT_ID;
   }
   get enabledModules(): readonly SiteProduct[] { return this.values.ENABLED_MODULES; }
   isModuleEnabled(product: SiteProduct) { return this.enabledModules.includes(product); }
-  get siteName() { return this.siteId === 'once' ? 'ONCE' : 'LINEPOOL'; }
+  get siteName() { return SITE_DEFAULTS[this.siteId].name; }
   get passwordResetUrl() { return this.values.PASSWORD_RESET_URL; }
   constructor() {
     const deploymentErrors = validateDeployment(this.values, process.env);
@@ -157,7 +188,7 @@ export class Environment {
       if (this.values.NODE_ENV === 'production' && (!this.values.PC_BASE_URL!.startsWith('https://')
         || !this.values.PC_AUTH_CALLBACK_URL.startsWith('https://'))) throw new Error('Production PinClode URLs must use HTTPS');
     }
-    const expectedProduct = this.siteId === 'once' ? 'NUMBER_LEASE' : 'SMS_CODE';
+    const expectedProduct = SITE_DEFAULTS[this.siteId].product;
     if (this.product !== expectedProduct || this.enabledModules.some(product => product !== expectedProduct)) {
       throw new Error('PRODUCT and ENABLED_MODULES must match SITE_ID');
     }

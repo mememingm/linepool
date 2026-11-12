@@ -6,6 +6,7 @@ import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { connectionView, planView, digest, type ConnectionRow, type PlanRow } from './model.js';
 import { linePoolAllocationScope } from '../platform-inventory.js';
+import { siteCapabilities as siteCapabilityList } from './site.js';
 
 /** Aliases a/n/c/u are the selected allocation, number, connection and session owner. */
 export const linePoolWaitServiceScope = (provider: 'pingcode-mock' | 'pingcode') => `${linePoolAllocationScope()}
@@ -62,7 +63,7 @@ export class PcConnections {
     return connection;
   }
   private support(connection: ConnectionRow, capability: PcCapability, enable: boolean) {
-    const siteCapabilities = this.environment.siteId === 'linepool' ? ['SMS_CODE'] : ['NUMBER_LEASE', 'SEND_SMS'];
+    const siteCapabilities: string[] = siteCapabilityList(this.environment.siteId);
     if (!siteCapabilities.includes(capability) || !connection.capabilities.includes(capability)
       || (enable && !this.environment.isModuleEnabled(this.environment.product))) {
       throw new ApiFailure(409, 'PC_CAPABILITY_UNAVAILABLE', 'This capability is unavailable for the site or provider account');

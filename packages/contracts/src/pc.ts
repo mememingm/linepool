@@ -5,7 +5,7 @@ import { shopDeliveryOutcomeSchema } from './admin.js';
 export const pcCapabilitySchema = z.enum(['SMS_CODE', 'NUMBER_LEASE', 'SEND_SMS']);
 export const pcConnectionSchema = z.object({
   id: uuidSchema, ownerKind: z.enum(['SELF_SERVICE', 'AGENT']), agentId: uuidSchema.nullable(),
-  externalAccountId: z.string(), siteId: z.enum(['linepool', 'once']),
+  externalAccountId: z.string(), siteId: z.enum(['linepool', 'once', 'ownline']),
   status: z.enum(['ACTIVE', 'UNAUTHORIZED', 'REFRESHING', 'UNKNOWN', 'REAUTH_REQUIRED']),
   capabilities: z.array(pcCapabilitySchema), enabledCapabilities: z.array(pcCapabilitySchema),
   accessExpiresAt: timestampSchema.nullable(), refreshExpiresAt: timestampSchema.nullable(),

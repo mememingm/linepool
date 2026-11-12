@@ -17,9 +17,9 @@ export const POINTS_GRANT_DESCRIPTION = '平台发放积分';
 @Injectable()
 export class AdminPointsGrant {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
-  get enabled() { return this.environment.siteId === 'linepool' && this.environment.values.ADMIN_POINTS_GRANT_ENABLED; }
+  get enabled() { return ['linepool', 'ownline'].includes(this.environment.siteId) && this.environment.values.ADMIN_POINTS_GRANT_ENABLED; }
   async grant(actorId: string, userId: string, input: AdminPointsGrantInput) {
-    if (this.environment.siteId !== 'linepool') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    if (this.environment.siteId !== 'linepool' && this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     if (!this.enabled) throw new ApiFailure(403, 'ADMIN_POINTS_GRANT_DISABLED', 'Manual point grants are disabled on this deployment');
     const points = input.points;
     if (!Number.isInteger(points) || points < 1 || points > 10000) throw new ApiFailure(400, 'INVALID_POINTS', 'Points must be an integer from 1 to 10000');

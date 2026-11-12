@@ -6,6 +6,7 @@ import { Environment } from '../environment.js';
 import { mapPingCodeInbound, normalizePhone, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
 import type { AuthState, MockSnapshotProgress, MockTokens, PcResource } from './model.js';
 import type { PcSmsResult } from './protocol.js';
+import { siteCapabilities } from './site.js';
 
 const time = z.iso.datetime({ offset: true });
 const tokensSchema = z.object({ accessToken: z.string().min(1), refreshToken: z.string().min(1), expiresAt: time, refreshExpiresAt: time });
@@ -23,7 +24,7 @@ export class PcHttpSnapshotFailure extends PcHttpFailure {
 export class PcHttpProvider {
   constructor(private readonly environment: Environment) {}
   get capabilities(): PcCapability[] {
-    return this.environment.siteId === 'linepool' ? ['SMS_CODE'] : ['NUMBER_LEASE', ...this.environment.values.PC_NUMBER_CAPABILITIES];
+    return siteCapabilities(this.environment.siteId, this.environment.values.PC_NUMBER_CAPABILITIES);
   }
   private endpoint(path: string, query?: Record<string, string>) {
     if (this.environment.values.PC_MODE !== 'real' || !this.environment.values.PC_BASE_URL) throw new PcHttpFailure('REJECTED', 'PC_REAL_UNAVAILABLE');

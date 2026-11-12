@@ -6,6 +6,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import type { ProviderInbound } from '../providers/pingcode-adapter.js';
+import { siteCapabilities } from './site.js';
 import { digest, type AuthState, type MockFixture, type MockResource, type MockSnapshotProgress, type MockTokens } from './model.js';
 
 const opaque = () => randomBytes(32).toString('hex');
@@ -28,7 +29,7 @@ export class MockPcProvider {
   async ensureFixtures(client: PoolClient) {
     this.requireSandbox();
     const suffix = digest(this.scope.join(':')).slice(0, 12);
-    const capabilities: PcCapability[] = this.environment.siteId === 'linepool' ? ['SMS_CODE'] : ['NUMBER_LEASE', 'SEND_SMS'];
+    const capabilities: PcCapability[] = siteCapabilities(this.environment.siteId);
     for (const [key, name, enabled] of [['agent-a', 'Mock Agent A', true], ['agent-b', 'Mock Agent B', true],
       ['not-enabled', 'Mock application not enabled', false], ['self-service', `${this.environment.siteName} Mock self-service`, true]] as const) {
       await client.query(`INSERT INTO pc_mock_fixtures(site_id,application_id,issuer,fixture_key,subject,external_account_id,

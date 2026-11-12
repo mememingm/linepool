@@ -62,6 +62,7 @@ import { PcShopOrdering } from './pc/shop-ordering.js';
 import { ShopDelivery } from './pc/shop-delivery.js';
 import { ShopDeliverySweep } from './pc/shop-delivery-sweep.js';
 import { AgentAftersales } from './pc/agent-aftersales.js';
+import { ownlineControllers, ownlineProviders } from './ownline/module.js';
 
 /** Site and process role are deployment configuration; no request can select a module or database. */
 @Module({})
@@ -69,6 +70,7 @@ export class RuntimeModule {
   static forRoot(environment: Environment, database: Database): DynamicModule {
     const linepool = environment.siteId === 'linepool' && environment.isModuleEnabled('SMS_CODE');
     const once = environment.siteId === 'once' && environment.isModuleEnabled('NUMBER_LEASE');
+    const ownline = environment.siteId === 'ownline' && environment.isModuleEnabled('NUMBER_LEASE');
     const providers: Provider[] = [
       { provide: Environment, useValue: environment },
       { provide: Database, useValue: database },
@@ -92,8 +94,9 @@ export class RuntimeModule {
         { provide: NumberServiceProvider, useClass: MockNumberServiceProvider });
       if (environment.isWorker) providers.push(AllocationExpiry);
     }
+    if (ownline) providers.push(...ownlineProviders(environment));
     if (environment.isWorker) {
-      if (linepool || once) providers.push(MockPcProvider, PcWorker);
+      if (linepool || once || ownline) providers.push(MockPcProvider, PcWorker);
       if (linepool) providers.push(ShopDeliverySweep);
       return { module: RuntimeModule, providers };
     }
@@ -113,6 +116,7 @@ export class RuntimeModule {
         ...(linepool ? [CatalogSummaryController, WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController, AgentInventoryController] : [SiteAccountController]),
         ...(once ? [OnceCatalogController, OnceLeaseController, OnceMessageController, OncePointsController, OnceAdminPointsController, OnceAdminController, OnceMockWebhookController] : []),
         ...(linepool ? [PingCodeWebhookController] : []),
+        ...(ownline ? ownlineControllers(environment) : []),
       ],
       providers,
     };

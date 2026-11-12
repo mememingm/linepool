@@ -3,7 +3,7 @@ import type { PcCapability, PcConnection, PcPlan } from '@linepool/contracts';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ConnectionRow = {
-  id: string; provider: string; external_account_id: string; storefront_id: 'linepool' | 'once';
+  id: string; provider: string; external_account_id: string; storefront_id: 'linepool' | 'once' | 'ownline';
   owner_kind: 'SELF_SERVICE' | 'AGENT'; agent_id: string | null; status: string;
   application_id: string | null; issuer: string | null; subject: string | null;
   auth_status: PcConnection['status']; capabilities: PcCapability[]; enabled_capabilities: PcCapability[];
