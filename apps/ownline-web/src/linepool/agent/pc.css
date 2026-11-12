@@ -1,0 +1,76 @@
+/* PC connection views compose the existing admin primitives and theme tokens. */
+.lp-pc-panel { padding: 24px; }
+.lp-pc-panel h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.lp-pc-section-head, .lp-pc-section-head h2 { display: flex; align-items: center; gap: 12px; }
+.lp-pc-section-head { justify-content: space-between; flex-wrap: wrap; margin-bottom: 20px; }
+.lp-pc-panel .lp-admin-facts { margin-bottom: 20px; }
+.lp-pc-panel .lp-admin-warning { margin-bottom: 16px; }
+.lp-pc-capabilities { padding-top: 16px; border-top: 1px solid var(--border); }
+.lp-pc-capabilities .lp-admin-context { margin: 10px 0 0; }
+.lp-pc-status { display: inline-flex; align-items: center; padding: 3px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; white-space: normal; }
+.lp-pc-status[data-tone="success"] { color: var(--admin-success); background: var(--admin-success-bg); }
+.lp-pc-status[data-tone="info"] { color: var(--primary); background: var(--admin-info-bg); }
+.lp-pc-status[data-tone="warning"] { color: var(--admin-warning-ink); background: var(--admin-warning-bg); }
+.lp-pc-login { display: grid; gap: 10px; min-width: 0; }
+.lp-pc-login .lp-admin-error { margin: 0; overflow-wrap: anywhere; }
+.lp-pc-message-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 24px 18px; }
+.lp-pc-message-toolbar > :first-child { min-width: 200px; max-width: 100%; }
+.lp-pc-notice { color: var(--admin-success); font-size: 14px; }
+.lp-pc-wait, .lp-pc-inline { margin: 0; padding: 0 24px 18px; font-size: 14px; }
+.lp-pc-wait { color: var(--muted-foreground); }
+.lp-pc-message-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.lp-admin-table-scroll[aria-label="PC 连接号码"] table, .lp-admin-table-scroll[aria-label="PC 套餐配置"] table { min-width: 720px; }
+.lp-admin-table-scroll[aria-label="PC 连接短信"] table { min-width: 860px; }
+.lp-admin-table-scroll[aria-label="PC 连接短信"] th:nth-child(3) { width: 32%; }
+.lp-admin-table-scroll[aria-label="本站 PC 连接"] table { min-width: 1040px; }
+.lp-admin-table-scroll[aria-label="本站 PC 连接"] th:last-child { width: 125px; }
+.lp-pc-form label { display: grid; gap: 8px; }
+.lp-pc-form .lp-admin-checkbox { display: flex; }
+.lp-agent :is(#pc-connection, #pc-numbers, #pc-plans, #pc-messages) { scroll-margin-top: 88px; }
+.lp-admin-access .lp-pc-login { justify-items: center; margin: 16px 0; }
+.lp-admin-access .lp-pc-login .lp-admin-error { max-width: 520px; }
+.lp-pc-login-hint { margin: 0; color: var(--muted-foreground, var(--ink-4)); font-size: 12.5px; line-height: 1.6; }
+.lp-pc-spin { flex-shrink: 0; }
+@media (prefers-reduced-motion: no-preference) { .lp-pc-spin { animation: lp-pc-spin 1s linear infinite; } }
+@keyframes lp-pc-spin { to { transform: rotate(360deg); } }
+
+/* Authorization failure: what happened, what to do next, and the code to quote. */
+.lp-pc-failure { display: flex; gap: 12px; width: 100%; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--destructive) 25%, var(--border)); border-radius: 10px; background: var(--admin-danger-bg); color: var(--foreground); text-align: left; font-size: 13.5px; line-height: 1.6; }
+.lp-pc-failure > svg { flex-shrink: 0; margin-top: 2px; color: var(--destructive); }
+.lp-pc-failure > div { display: grid; gap: 4px; min-width: 0; }
+.lp-pc-failure strong { color: var(--destructive); font-size: 14px; font-weight: 600; }
+.lp-pc-failure p { margin: 0; overflow-wrap: anywhere; }
+.lp-pc-failure .lp-pc-failure-next { color: var(--muted-foreground); }
+.lp-pc-failure code { justify-self: start; margin-top: 4px; padding: 1px 7px; border: 1px solid var(--border); border-radius: 5px; background: var(--card); color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
+.lp-admin-content > .lp-pc-failure { margin-bottom: 20px; }
+
+/* Agent entry gate (signed out / checking / wrong account). */
+.lp-pc-gate { align-content: center; gap: 16px; background: radial-gradient(1200px 520px at 50% -10%, var(--admin-info-bg), transparent 70%), var(--background); }
+.lp-pc-gate-card { display: grid; gap: 18px; width: min(100%, 440px); padding: 32px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); box-shadow: 0 1px 2px rgb(15 23 42 / 4%), 0 12px 32px -12px rgb(15 23 42 / 12%); }
+.lp-admin-access .lp-pc-gate-brand { display: inline-flex; align-items: center; gap: 9px; justify-self: start; color: var(--foreground); font-size: 16px; font-weight: 700; letter-spacing: .02em; }
+.lp-pc-gate-brand small { padding: 2px 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 9px; font-weight: 600; letter-spacing: .06em; }
+.lp-admin-access .lp-pc-gate-card h1 { margin: 6px 0 0; font-size: 24px; font-weight: 650; line-height: 1.3; letter-spacing: -.01em; }
+.lp-pc-gate-description { margin: -8px 0 0; color: var(--muted-foreground); font-size: 14px; line-height: 1.7; }
+.lp-pc-steps { display: grid; gap: 0; margin: 0; padding: 4px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--background); list-style: none; counter-reset: none; }
+.lp-pc-steps li { display: flex; align-items: center; gap: 12px; padding: 11px 0; font-size: 13.5px; line-height: 1.5; }
+.lp-pc-steps li + li { border-top: 1px dashed var(--border); }
+.lp-pc-steps li > span { display: grid; place-items: center; flex: 0 0 22px; width: 22px; height: 22px; border-radius: 999px; background: var(--accent); color: var(--primary); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.lp-admin-access .lp-pc-gate-card .lp-pc-login { justify-items: stretch; margin: 0; }
+.lp-pc-gate-card .lp-pc-login .lp-admin-button { width: 100%; height: 44px; font-size: 15px; }
+.lp-pc-gate-card .lp-pc-login-hint { text-align: center; }
+.lp-pc-gate-card .lp-admin-state { min-height: 0; padding: 8px 0; }
+.lp-pc-gate-alt { margin: 0; padding-top: 16px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 13.5px; text-align: center; }
+.lp-pc-gate-alt a { margin-left: 6px; }
+.lp-admin-access .lp-pc-gate-link { justify-self: start; font-size: 14px; }
+.lp-pc-gate-checking { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 0; padding: 20px 0; color: var(--muted-foreground); font-size: 14px; }
+.lp-pc-gate-foot { max-width: 440px; margin: 0; color: var(--admin-faint); font-size: 12px; line-height: 1.6; text-align: center; }
+@media (max-width: 520px) {
+  .lp-pc-gate { align-content: start; padding: 32px 16px; }
+  .lp-pc-gate-card { padding: 24px 20px; }
+}
+@media (max-width: 767px) {
+  .lp-pc-panel { padding: 20px 16px; }
+  .lp-pc-message-toolbar { padding-inline: 16px; }
+  .lp-pc-message-toolbar > :first-child { width: 100%; }
+  .lp-pc-wait, .lp-pc-inline { padding-inline: 16px; }
+}
