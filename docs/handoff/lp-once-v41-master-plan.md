@@ -1846,6 +1846,17 @@ ALTER TABLE upstream_accounts
 - 补充（同日，用户答复）：Q1 采纳建议，用 `NUMBER_LEASE`；Q2 OwnLine 官方店铺**不和** LP 共用 PC 账号；Q8 采纳建议，前端业务目录用 `src/ownline/**`；Q4 用户请执行方给方案，已写进报告 H5（租期 → 宽限期 3 天 → 释放 → 冷却期 7 天 → 重新可售；短信按号码存储，买家只看自己已付费时间段内的短信；额度跟着卡走）。宽限期和冷却期这两个默认值待用户确认。报告新增 H4、H5，`OWNLINE-CURRENT.md` 已同步。
 - 提交：无（按任务单不提交）。
 
+#### RUN-20261112-llinepool-claude-03-O1
+
+- 日期、执行者、模式：2026-11-12，Claude（执行会话），change；总任务单 `D:/ownline-master-task.md` 的 O1，执行依据 `D:/ownline-o1-skeleton-task.md`。只在 `D:/ownline`（`feature/ownline`）。
+- 结果：完成。提交：`9f39060`（调研记录和仓库规则）、`f8a4cfe`（逐字节复制 linepool-web，542 个文件，git blob 全部相同）、`7136c12`（OwnLine 骨架：包名 `@ownline/ui-react`、库文件 `ownline-ui`、端口 5198 和 3030、品牌和 Logo、摘掉按平台的路由、根 workspaces 和 3 个 `ownline:web:*` 脚本、`npm install`），以及本记录所在的提交。
+- 验收：K1 verify 117（lock 里实际有 117 个文件条目）、K2 13、K3 禁改目录逐字节相同、K4 和 K5 typecheck 及 build（含 `typecheck:all` 和 `build:all`）通过、K6 LP、ONCE、services、packages 没有差异、K7 剩余命中都已写明原因、K8 `/` 返回 200 且标题是 OwnLine，`/app` 返回 503 且是 OwnLine 品牌、K9 6 张截图正常（没进仓库）、K10 工作区干净。
+- `package-lock.json`：只新增 workspace 条目和链接（54 行），没有任何版本变化。
+- 偏差：① 新 worktree 用 autocrlf 检出后，禁改目录的字节和 lock 对不上，LP 自己的 verify 也会失败。我从 LP 主工作区只读地按字节复制，覆盖了两个应用的禁改目录（Git 判断内容没变）。② `showcase/` 被工作台首页引用，没有删除。③ 删除了 `apps/ownline-web/docs/`（复制来的 LP 历史文档）。
+- 数据库与外部操作：无；Vite 冒烟检查后已停止。
+- 报告：`output/reports/ownline-o1-skeleton-20261112.md`。
+- 下一步：O2 后端站点接入和契约。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
