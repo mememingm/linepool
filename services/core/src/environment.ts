@@ -126,6 +126,8 @@ const schema = z.object({
   OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(7),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
   OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
+  OWNLINE_MOCK_STOCK_SCENARIO: z.enum(['SUCCESS', 'FAILURE', 'SLOW']).default('SUCCESS'),
+  OWNLINE_MOCK_QUOTA_SCENARIO: z.enum(['normal', 'exhausted', 'unknown']).default('normal'),
   PC_MOCK_REFRESH_MODE: z.enum(['SUCCESS', 'REJECTED', 'UNKNOWN']).default('SUCCESS'),
   PC_MOCK_SNAPSHOT_PAGE_SIZE: z.coerce.number().int().min(1).max(1000).default(100),
   PC_MOCK_SNAPSHOT_FAIL_ACCOUNT: z.string().trim().max(200).default(''),
@@ -203,8 +205,10 @@ export class Environment {
     }
     if (this.values.LOCAL_SANDBOX) {
       const database = new URL(this.values.DATABASE_URL);
+      const sandboxDatabase = /_(sandbox|test)$/.test(database.pathname)
+        || (this.siteId === 'ownline' && /^\/ownline_itest_[a-f0-9]{16}_itest$/.test(database.pathname));
       if (this.values.NODE_ENV === 'production' || this.values.API_HOST !== '127.0.0.1'
-        || !['127.0.0.1','localhost'].includes(database.hostname) || !/_(sandbox|test)$/.test(database.pathname)
+        || !['127.0.0.1','localhost'].includes(database.hostname) || !sandboxDatabase
         || new URL(this.values.WEB_ORIGIN).hostname !== '127.0.0.1'
         || this.allowedOrigins.some(origin => new URL(origin).hostname !== '127.0.0.1')) throw new Error('Sandbox requires an explicit isolated local database and loopback services');
     }

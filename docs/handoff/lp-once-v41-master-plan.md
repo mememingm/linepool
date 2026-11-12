@@ -408,6 +408,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | R4 | PC代理工作台主体已重建（代码已集成／待实页验收） | LP按“保留PC数据层、移植旧版界面”方案重建：AgentAdminShell只负责身份分流与外壳，主体拆为agent/pc/六页（概览/号码库存/套餐与价格/验证码与短信/PC连接/代理设置），复用旧AgentChartPanel、指标卡、筛选栏、库存表、分页与汇总条；旧pages.tsx九页及/agent-inventory数据层不挂载（写操作仍由LegacyDistributionGuard拒绝）。ONCE无旧版工作台，仅补号码筛选/分页、概览最近消息与消息数。两站tsc、生产构建及upstream117/catalog13校验通过；本轮未做浏览器实页观察。同步继续搁置，UNAVAILABLE不处理 | RUN-20261109-llinepool-cc-01；RUN-20261109-llinepool-9244-04 |
 | R5 | LP/ONCE本机测试服务已启动；ONCE无worker | 原5433集群不初始化；仅linepool_v42_sandbox执行051。LP API使用real应用配置，Worker使用PC8 subject8与oncetest subject30的两个连接UUID白名单，5178前端已启动，三个进程均ready/persistent；直连API、5178代理health和前端首页返回200。两连接最近同步时间更新；本轮未新增店铺商品或下单。ONCE API/前端随后由RUN-24056-02启动（real登录配置，worker未启动），ONCE数据/迁移未操作 | RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-02 |
 
+
+OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
 2026-11-12 买家端上线修复（任务单 `D:/lp-buyer-launch-fix-task.md`）已提交（`b3d4d1f`、`7a7923e`）：官方店铺号码可等码、后台内测加积分（开关默认关）、首页改读公开汇总 `/api/catalog/summary`、买家文案与客服占位。LP API 尚未重启，下一步重新执行《上线前本地测试》。见 RUN-20261112-llinepool-claude-02。
 
 2026-11-11 管理后台打磨第 1 轮 A 批（任务单 `D:/lp-admin-polish-1-task.md`）已完成并提交（`c144151`）：订单一页通、投递失败分页与重试确认、PC 连接代理名与异常筛选、概览新增今日充值和三类待处理、店铺商品搜索分页、侧栏重组；旧全站商品因查询约 18 秒超时改为默认隐藏。B/C 批随后完成（RUN-20261111-commander-02），仅 vite.config 页面登录检查相关两项待用户决定。LP API 已于 17:47 以 `lp-api4` 重启。见 RUN-20261111-commander-01/02。
@@ -1876,6 +1878,16 @@ ALTER TABLE upstream_accounts
 - 数据库与外部操作：无（Vite 5198 mock 模式，检查后已停止）。
 - 报告：`output/reports/ownline-o3-frontend-mock-20261112.md`。
 - 下一步：O4 建 `ownline_sandbox` 并执行迁移。
+
+#### RUN-20261112-ownline-46724-O4
+
+- 日期、执行者、模式：2026-11-12；ownline-46724；change。用户恢复总任务单第 4 节 O4–O9，要求阶段报告并明确 ovnfs 多 agent 并行；覆盖任务单旧单 agent 限制。不声称 Stop That Shit Guard 已确认机器模式。
+- O4 结果：启动既有 5433 集群，创建 `ownline_sandbox` 与 `ownline_owner`、`ownline_app`，持久站点标记 ownline；owner 执行 51 个有效迁移至 056，42 个 mock 号码（官方 30、代理 12）、7/30 天套餐、叠加包价格、两组独立代理/连接和店铺、首个 LOCAL 管理员与买家已初始化。已有迁移不改；不连接其他业务库，不操作 LP/ONCE 服务。
+- 代码：新增 ownline-provision、ownline-seed、itest/schema-snapshot；runner 加 OwnLine seed 和 LP 结构快照比较；环境仅新增 OwnLine mock 配置及严格 OwnLine `_itest` sandbox 名支持。
+- 证据：typecheck:all/build:all 退出 0；LP test:integration 44/44、OwnLine 6/6，两次一次性库均删除；pg_catalog 对比显示 OwnLine 条件迁移对 LP schema unchanged。API 3030、单 worker 正常启动；`/api/health` status/database ok、mode mock。
+- 凭据只写忽略目录 `.local/`，未打印。阶段报告 `output/reports/ownline-o4-database-20261112.md` 包含决策、证据和启动方式。
+- 并行：O5 `O:/ownline-o5-commerce`、O6 `O:/ownline-o6-messages`、O7 `O:/ownline-o7-stock`、O8 `O:/ownline-o8-shops`；只在各自 ovnfs 改新后端文件，不独立跑检查/数据库/服务；父会话集成。前端现有 WIP 不接管、不提交。
+- 下一步：按 O5–O8 阶段集成并验证，完成 O9 业务联调后再标全流程完成。
 
 ## 11. 给后续 agent 的启动提示词
 

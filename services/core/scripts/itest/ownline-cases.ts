@@ -37,4 +37,21 @@ export async function runOwnlineIntegrationTests(db: Database, environment: Envi
     assert.deepEqual(siteCapabilities('linepool'), ['SMS_CODE']);
     assert.deepEqual(siteCapabilities('once', ['SEND_SMS']), ['NUMBER_LEASE', 'SEND_SMS']);
   });
+  await test('OW4 OwnLine seed has two isolated agents and five official US areas', async () => {
+    const { rows } = await db.query<{ area: string; count: number }>(`SELECT substring(n.phone_number FROM 3 FOR 3) AS area,count(*)::int
+      FROM phone_numbers n JOIN shops s ON s.connection_id=n.upstream_account_id
+      WHERE s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE' GROUP BY 1 ORDER BY 1`);
+    assert.deepEqual(rows.map(row => row.area), ['213','305','415','512','646']);
+    assert.ok(rows.every(row => row.count >= 5 && row.count <= 8));
+    const { rows: shops } = await db.query<{ connections: number; kinds: number }>(`SELECT count(DISTINCT connection_id)::int AS connections,
+      count(DISTINCT kind)::int AS kinds FROM shops WHERE site_id='ownline' AND status='ACTIVE'`);
+    assert.equal(shops[0]?.connections, 2);
+    assert.equal(shops[0]?.kinds, 2);
+  });
+  await test('OW5 OwnLine database rejects SEND_SMS capabilities', async () => {
+    await assert.rejects(db.transaction(async client => {
+      await client.query(`UPDATE upstream_accounts SET capabilities=ARRAY['NUMBER_LEASE','SEND_SMS']
+        WHERE storefront_id='ownline' AND external_account_id='mock-ownline-official'`);
+    }), /capabilities exceed storefront product/);
+  });
 }
