@@ -6,6 +6,7 @@ This is a multi-application workspace. Read `docs/handoff/lp-once-v41-master-pla
 
 - `apps/linepool-web/`: LinePool React frontend; port 5178.
 - `apps/once-web/`: ONCE React frontend; port 5174; keep the legacy API on port 3000 until an authorized cutover.
+- `apps/ownline-web/`: OwnLine（专属号）React 前端，端口 5198；API 端口 3030（尚未实现）。OwnLine 工作在 worktree `D:\ownline`、分支 `feature/ownline`，现场文件是 `docs/handoff/OWNLINE-CURRENT.md`。
 - `services/core/`: shared NestJS source, originally the LinePool backend; target separate LP/ONCE instances and logical databases, with API and worker in separate processes per site. LP currently uses port 3010; record the ONCE instance port when implemented.
 - `packages/contracts/`: shared TypeScript and Zod contracts.
 - `services/once-api-legacy/`: copied ONCE backend; independent installation and lockfile, outside the root workspaces.
@@ -23,5 +24,6 @@ This is a multi-application workspace. Read `docs/handoff/lp-once-v41-master-pla
 - Preserve ONCE's existing visual style and LinePool's upstream visual components. LinePool business changes belong only in `apps/linepool-web/src/linepool/**`, using composition and existing upstream props. Preserve licenses and static resources.
 - Do not refactor unrelated code, upgrade dependency versions, change formatting configuration or rename unrelated files.
 - Never edit existing database migrations. Allocate new numbers after checking the current maximum across the main workspace and relevant worktrees; do not fill the historical gap at 027. Creating databases, executing migrations or imports, seeding and write-producing demonstrations require explicit authorization for the concrete local target; never run migrations on a remote database or reuse old S3 approval for a new target.
+- 以后任何迁移如果 `CREATE OR REPLACE` 了 `guard_pc_connection`、`guard_resource_binding`、`guard_provider_scope`、`guard_once_order`，或者改了 `shops` 的站点约束、`orders_product_shape`，必须保留 `ownline` 分支，或者紧接着追加一条 OwnLine 条件迁移把分支补回来。
 - Stop and report if work requires files outside the authorized stage, conflicts with the current decisions, needs deletion of tracked files, or a build/typecheck fix would change business logic. Respect explicit exceptions authorized in the conversation.
 - The target is shared code with independently deployed LP/ONCE sites, databases, users and funds. Self-service customers use site points; agents sign in through PinClode with a trusted subject, use their own connection and may view its verification codes. The platform does not handle agent sales proceeds; wholesale purchasing, stock distribution, settlement and agent-customer site accounts are disabled/deferred, with historical tables preserved. Follow R0–R5 in the master plan; do not infer real-provider or database-operation authorization from the architecture update.

@@ -1827,6 +1827,25 @@ ALTER TABLE upstream_accounts
 - 提交：`b3d4d1f`（后端、契约、集成测试）、`7a7923e`（前端、i18n）、`docs: record buyer launch fixes`（`deploy/`、本记录、本文顶部状态、`CURRENT.md`）。未 push。
 - 已同步：本文顶部“第一期状态”、第 9 节、`docs/handoff/CURRENT.md`、`deploy/README.md`、`deploy/backend.env.example`。
 
+#### RUN-20261112-llinepool-claude-03
+
+- 日期、执行者、模式：2026-11-12，Claude（执行会话），review（只读调研）；任务单 `D:/ownline/ownline-survey-task.md`（OwnLine 专属号开工准备）。**本记录只写在 `feature/ownline` worktree（`D:/ownline`）的总文档里，LP 主工作区 `D:/llinepool` 的总文档没有改。**
+- 授权范围：建 worktree `D:/ownline` 和分支 `feature/ownline`（从 `c407228` 开出）；在 worktree 里只读；写报告；在本节追加记录；新建 `docs/handoff/OWNLINE-CURRENT.md`。不授权：commit、push、改业务代码、装依赖、建库、迁移、启动服务、测试、连 PC。
+- worktree：执行前核对了 `D:/llinepool`，`git status` 只有 `functions.ask` 未跟踪，HEAD 是 `c407228f…`。`git worktree add -b feature/ownline D:/ownline c407228` 成功。偏差：`D:/ownline` 事先已经存在，里面只有任务单。我先把任务单移到会话临时目录，建好 worktree 后再放回，现在它是 worktree 里唯一的未跟踪文件。没有复制 `functions.ask`、`.local/`、`.env*`。
+- 迁移编号：主目录和所有 worktree、所有本地分支的最大编号都是 **055**。OwnLine 的第一条迁移是 **056**。
+- 主要结论（详见报告）：
+  - 前端可以按字节复制 LP。
+  - 后端不能直接套用 ONCE 的整号租约。原因是触发器 `guard_resource_binding`（048:42）、`guard_pc_connection`（048:26）、`guard_provider_scope`（046:137）、`guard_once_order`（046:37）、`shops` 的 CHECK（049:8）写死了 `'once'`、`'linepool'` 和自营连接。
+  - 建议：在 `services/core/src/ownline/` 写新逻辑，新建 `ownline_*` 表；复用钱包、`orders`、PC 连接、Worker、`provider_message_receipts`；迁移 056 写成只在 `app.site_id='ownline'` 的库里生效的条件块。
+  - 另外 `http-provider.ts:26` 和 `mock-provider.ts:31` 会让不是 LP 的站点默认带上 `SEND_SMS` 能力，必须给 OwnLine 显式加分支，才能保证只收不发。
+- 检查与证据：只读 grep 和文件阅读，行号已写进报告；没有跑 build 或 typecheck（不需要，本单也没有装依赖）。
+- 数据库与外部操作：无。
+- 待决定：报告 H2 列了 12 个问题（Q1–Q12）。最关键的是：Q1 站点产品值；Q2 OwnLine 官方店铺是否和 LP 共用同一个 PC 账号（共用就会破坏整号独占，还会出现两个 Worker 抢同一个账号）；Q4 到期和保留期规则（续费依赖它）；Q8 前端业务目录名。
+- 报告：`D:/ownline/output/reports/ownline-survey-20261112.md`（`output/` 被 Git 忽略）。
+- 下一步：指挥审阅报告，回答 Q1、Q2、Q4、Q8，然后按 H1 写 O1（前端骨架和 workspace）、O2（后端站点接入，迁移只写不执行）的任务单；O3（前端 mock 走通）可以和 O2 同时进行。
+- 补充（同日，用户答复）：Q1 采纳建议，用 `NUMBER_LEASE`；Q2 OwnLine 官方店铺**不和** LP 共用 PC 账号；Q8 采纳建议，前端业务目录用 `src/ownline/**`；Q4 用户请执行方给方案，已写进报告 H5（租期 → 宽限期 3 天 → 释放 → 冷却期 7 天 → 重新可售；短信按号码存储，买家只看自己已付费时间段内的短信；额度跟着卡走）。宽限期和冷却期这两个默认值待用户确认。报告新增 H4、H5，`OWNLINE-CURRENT.md` 已同步。
+- 提交：无（按任务单不提交）。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
