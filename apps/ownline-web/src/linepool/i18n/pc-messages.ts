@@ -26,7 +26,7 @@ export const pcMessages: Readonly<Record<string, string>> = {
   '请尝试其他号码。': 'Try another number.', '当前 PC 连接尚无已同步号码。': 'This PC connection has no synchronized numbers.',
   'PC 授权已建立，等待首次号码同步。': 'PC is authorized. Waiting for the first number synchronization.',
   '查看连接状态': 'View connection status',
-  'LINEPOOL 代理中心': 'LINEPOOL Agent Center', '已同步号码': 'Synchronized numbers',
+  'OwnLine 代理中心': 'OwnLine Agent Center', '已同步号码': 'Synchronized numbers',
   '套餐与价格': 'Plans and pricing', '新增套餐': 'Add plan', '编辑套餐': 'Edit plan', '套餐名称': 'Plan name', '使用天数': 'Service days', '币种': 'Currency', '天数': 'Days',
   '价格（最小货币单位）': 'Price (minor currency units)', '例如 USD 的 100 表示 1 美元。价格仅作为你的套餐配置。': 'For example, 100 USD minor units means 1 US dollar. Prices configure your own plans.',
   '启用套餐': 'Enable plan', '保存套餐': 'Save plan', '套餐已保存': 'Plan saved', '停用套餐': 'Archive plan', '确认停用': 'Confirm archive',
@@ -64,5 +64,5 @@ export const pcMessages: Readonly<Record<string, string>> = {
   '以下路径来自 PinClode 应用 API，相对于': 'The following PinClode application API paths are relative to',
   '。服务端使用每个连接的访问令牌：': '. The server uses each connection’s access token: ',
   '。代理通过 PinClode 登录；应用密钥和访问令牌由服务端管理。': '. Agents sign in with PinClode. Application secrets and access tokens are managed by the server.',
-  '号码购买、上游续期与划拨在 PC 完成。LP 自营接码须等待可信的平台项目标识协议确认。': 'Purchase, renew and transfer numbers in PC. LinePool self-service codes require confirmation of a trusted platform project metadata protocol.'
+  '号码购买、上游续期与划拨在 PC 完成。LP 自营接码须等待可信的平台项目标识协议确认。': 'Purchase, renew and transfer numbers in PC. OwnLine self-service codes require confirmation of a trusted platform project metadata protocol.'
 };

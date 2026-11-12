@@ -34,10 +34,10 @@ export function WebhookManagement({ status, children }: { status: AdminUpstreamS
   const endpoint = `${window.location.origin}${webhook.path}`;
   const date = (value: string | null) => value ? p.date(value, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : p.t("暂无记录");
   return <div className="lp-integration-page">
-    <div className="lp-integration-intro"><p>{p.t("管理 PC 推送到 LINEPOOL 的短信接收入口与处理记录。")}</p><a href={adminHref('api-docs')}><BookOpen size={16} />{p.t("查看 API 文档")}<ArrowRight size={15} /></a></div>
+    <div className="lp-integration-intro"><p>{p.t("管理 PC 推送到 OwnLine 的短信接收入口与处理记录。")}</p><a href={adminHref('api-docs')}><BookOpen size={16} />{p.t("查看 API 文档")}<ArrowRight size={15} /></a></div>
     <ContractNote />
     <section className="lp-webhook-card" aria-labelledby="lp-webhook-receive-title">
-      <div className="lp-webhook-card-label"><span className="lp-webhook-icon"><ArrowDownToLine size={23} /></span><span className="lp-integration-eyebrow">PC → LINEPOOL</span><h2 id="lp-webhook-receive-title">{p.t("接收 Webhook")}</h2><p>{p.t("上游收到新短信时，将事件推送到此地址。LP 验签后保存，并匹配号码、平台和用户服务。")}</p><span className="lp-admin-status" data-tone={webhook.secretConfigured ? 'success' : 'warning'}>{webhook.secretConfigured ? p.t("接收入口已启用") : p.t("未配置签名密钥")}</span></div>
+      <div className="lp-webhook-card-label"><span className="lp-webhook-icon"><ArrowDownToLine size={23} /></span><span className="lp-integration-eyebrow">PC → OwnLine</span><h2 id="lp-webhook-receive-title">{p.t("接收 Webhook")}</h2><p>{p.t("上游收到新短信时，将事件推送到此地址。LP 验签后保存，并匹配号码、平台和用户服务。")}</p><span className="lp-admin-status" data-tone={webhook.secretConfigured ? 'success' : 'warning'}>{webhook.secretConfigured ? p.t("接收入口已启用") : p.t("未配置签名密钥")}</span></div>
       <div className="lp-webhook-card-body"><div className="lp-webhook-address-heading"><strong>{p.t("接收地址")}</strong><span className="lp-integration-method">POST</span></div>
         <div className="lp-webhook-address"><Input aria-label={p.t("Webhook 接收地址")} readOnly value={endpoint} onFocus={event => event.currentTarget.select()} /><CopyButton value={endpoint} label={p.t("复制地址")} /></div>
         <p className="lp-integration-caption">{p.t("当前站点地址。正式联调时，请将可被 PC 访问的 HTTPS 地址配置到上游；本机地址仅用于本地联调。")}</p>
@@ -125,7 +125,7 @@ export function ApiDocumentation() {
   const p = useDisplayPreferences();
   const endpoint = `${window.location.origin}/api/webhooks/pingcode`;
   return <div className="lp-integration-page">
-    <div className="lp-integration-intro"><p>{p.t("PC 与 LINEPOOL 上游对接参考 · 当前 LP 实现")}</p><a href={adminHref('webhooks')}>{p.t("查看 Webhook 状态")}<ArrowRight size={15} /></a></div><ContractNote />
+    <div className="lp-integration-intro"><p>{p.t("PC 与 OwnLine 上游对接参考 · 当前 LP 实现")}</p><a href={adminHref('webhooks')}>{p.t("查看 Webhook 状态")}<ArrowRight size={15} /></a></div><ContractNote />
     <div className="lp-api-layout"><nav className="lp-api-toc" aria-label={p.t("API 文档目录")}><span>{p.t("对接指南")}</span>{[
       ['overview', p.t("接入概览")], ['pc-api', p.t("PC API 读取能力")], ['webhook', p.t("Webhook 接收接口")], ['signature', p.t("签名与连通性检查")], ['routing', p.t("去重与归属处理")], ['responses', p.t("响应与错误")], ['pending', p.t("正式联调待确认")],
     ].map(([id, label]) => <a key={id} href={`#lp-api-${id}`}>{label}</a>)}</nav>

@@ -43,7 +43,7 @@
 
 /* Right: boarding pass */
 .lp-auth-main { position: relative; display: flex; flex-direction: column; min-width: 0; padding: 28px clamp(20px, 5vw, 72px) 48px; overflow: hidden; }
-.lp-auth-main::before { content: 'pool'; position: absolute; right: -2vw; bottom: -6vw; font-family: var(--serif); font-style: italic; font-size: clamp(160px, 22vw, 340px); line-height: 1; color: transparent; -webkit-text-stroke: 1px var(--rule); pointer-events: none; user-select: none; }
+.lp-auth-main::before { content: 'line'; position: absolute; right: -2vw; bottom: -6vw; font-family: var(--serif); font-style: italic; font-size: clamp(160px, 22vw, 340px); line-height: 1; color: transparent; -webkit-text-stroke: 1px var(--rule); pointer-events: none; user-select: none; }
 .lp-auth-top { position: relative; display: flex; justify-content: flex-end; align-items: center; gap: 18px; }
 .lp-auth-brand-mobile { display: none; margin-right: auto; }
 .lp-auth-back { display: inline-flex; align-items: center; gap: 6px; }

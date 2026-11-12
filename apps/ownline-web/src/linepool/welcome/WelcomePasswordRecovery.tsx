@@ -24,7 +24,7 @@ export default function WelcomePasswordRecovery({ reset }: { reset: boolean }) {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = `${p.t(title)} · LINEPOOL`;
+    document.title = `${p.t(title)} · OwnLine`;
     return () => { document.title = previous; };
   }, [title, p.locale]);
   useEffect(() => {
@@ -56,8 +56,8 @@ export default function WelcomePasswordRecovery({ reset }: { reset: boolean }) {
   }
 
   return <div className="lp-welcome-page"><main className="lp-welcome-auth" data-theme={p.theme} lang={p.locale}>
-    <header className="lp-welcome-masthead"><a className="lp-welcome-brand" href="/">LINEPOOL</a><div className="lp-welcome-header-actions"><PreferenceControls preferences={p} /><a href="/login"><ArrowLeft size={15} />{p.t('返回登录')}</a></div></header>
-    <div className="lp-welcome-auth-layout"><section className="lp-welcome-introduction"><p>LINEPOOL</p><h1>{p.t('你的号码与短信，')}<br />{p.t('在这里连接。')}</h1><p>{p.t('一个账户，管理号码、使用期限与收到的短信。')}</p></section>
+    <header className="lp-welcome-masthead"><a className="lp-welcome-brand" href="/">OwnLine</a><div className="lp-welcome-header-actions"><PreferenceControls preferences={p} /><a href="/login"><ArrowLeft size={15} />{p.t('返回登录')}</a></div></header>
+    <div className="lp-welcome-auth-layout"><section className="lp-welcome-introduction"><p>OwnLine</p><h1>{p.t('你的号码与短信，')}<br />{p.t('在这里连接。')}</h1><p>{p.t('一个账户，管理号码、使用期限与收到的短信。')}</p></section>
       <section className="lp-welcome-auth-panel" aria-labelledby="lp-recovery-title">
         <div className="lp-welcome-auth-heading"><h2 id="lp-recovery-title">{p.t(changed ? '密码已重置' : title)}</h2><p>{p.t(changed ? '请使用新密码重新登录，其他设备上的登录已失效。' : reset ? '设置新密码，重新访问你的账户。' : '输入注册邮箱，我们会向该邮箱发送重置链接。')}</p></div>
         {invalidToken && <p className="lp-welcome-error" role="alert">{p.t('重置链接无效或已过期，请重新申请。')}</p>}

@@ -102,7 +102,7 @@ export default function WelcomePage() {
     shadow.querySelectorAll('.hero, .features-slider, .dashboard, .customui, .security, .complete, .cta').forEach(el => observer.observe(el));
     const stopMotion = mountHomeMotion(shadow);
     const title = document.title;
-    document.title = 'LINEPOOL · 号码与短信服务';
+    document.title = 'OwnLine · 号码与短信服务';
     return () => { stopCards(); stopMotion(); events.abort(); observer.disconnect(); document.title = title; };
   }, []);
   useEffect(() => {
@@ -113,7 +113,7 @@ export default function WelcomePage() {
     const period = root.querySelector<HTMLElement>('[data-period][aria-pressed="true"]')?.dataset.period ?? '7';
     const selected = root.querySelector('[data-selected-period]');
     if (selected) selected.textContent = preferences.t('{days} 天', { days: period });
-    document.title = `LINEPOOL · ${preferences.t('号码与短信服务')}`;
+    document.title = `OwnLine · ${preferences.t('号码与短信服务')}`;
   }, [root, preferences.language, preferences.theme]);
   return <div className="lp-welcome-page"><div ref={host} className="authkit-home" data-theme={preferences.theme} lang={preferences.locale} />{controls && createPortal(<PreferenceControls preferences={preferences} />, controls)}</div>;
 }

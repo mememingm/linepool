@@ -1,5 +1,5 @@
 {
-  "name": "@linepool/ui-react",
+  "name": "@ownline/ui-react",
   "version": "0.1.0",
   "private": true,
   "engines": {
@@ -12,9 +12,9 @@
   "exports": {
     ".": {
       "types": "./dist/types/index.d.ts",
-      "import": "./dist/linepool-ui.js"
+      "import": "./dist/ownline-ui.js"
     },
-    "./styles.css": "./dist/linepool-ui.css"
+    "./styles.css": "./dist/ownline-ui.css"
   },
   "files": [
     "dist",
@@ -24,7 +24,7 @@
   ],
   "scripts": {
     "predev": "npm run build",
-    "dev": "vite --host 127.0.0.1 --port 5178 --strictPort",
+    "dev": "vite --host 127.0.0.1 --port 5198 --strictPort",
     "verify:upstream": "node scripts/verify-upstream.mjs",
     "verify:catalog-upstream": "node scripts/verify-catalog-upstream.mjs",
     "pretypecheck": "npm run build",

@@ -67,7 +67,7 @@ export function PcAgentGate({ theme, title, description, authError, children }: 
   const p = useDisplayPreferences();
   return <main className="lp-admin-access lp-admin-theme lp-pc-gate" data-theme={theme}>
     <section className="lp-pc-gate-card" aria-labelledby="lp-pc-gate-title">
-      <a className="lp-pc-gate-brand" href="/"><span className="lp-admin-brand-mark" aria-hidden="true">L</span><span>LINEPOOL</span><small>AGENT</small></a>
+      <a className="lp-pc-gate-brand" href="/"><span className="lp-admin-brand-mark" aria-hidden="true">L</span><span>OwnLine</span><small>AGENT</small></a>
       <h1 id="lp-pc-gate-title">{title}</h1>
       {description && <p className="lp-pc-gate-description">{description}</p>}
       <PcAuthFailure code={authError} />

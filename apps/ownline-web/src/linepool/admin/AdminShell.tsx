@@ -162,7 +162,7 @@ function orderDiagnosis(messages: AdminOrderMessage[], platformId: string | unde
   const unrecognized = count('UNMATCHED', 'AMBIGUOUS'), failed = count('FAILED', 'RETRYING');
   if (messages[0]!.outcome === 'DELIVERED') return { tone: 'success', text: t('最近一条短信已送达用户收件箱。如果用户仍说没收到，请让他刷新收件箱，或核对是不是在看另一个号码。') };
   if (failed) return { tone: 'danger', text: t('有 {value1} 条短信投递失败，用户没收到。可以到投递失败列表手动重试。', { value1: failed }), href: adminHref('receipts', { tab: 'failed', outcome: 'FAILED' }), link: t('去投递失败列表') };
-  if (unrecognized) return { tone: 'warning', text: t('有 {value1} 条短信没识别出平台，所以没有投递。多半是这个平台的识别规则缺了发送方或关键词。', { value1: unrecognized }), href: adminHref('platforms', platformId ? { rule: platformId } : {}), link: t('去检查识别规则') };
+  if (unrecognized) return { tone: 'warning', text: t('有 {value1} 条短信没识别出平台，所以没有投递。多半是这个平台的识别规则缺了发送方或关键词。', { value1: unrecognized }) };
   if (count('NO_BUYER')) return { tone: 'neutral', text: t('短信识别出了平台，但当时这个号码在该平台没有有效买家（服务期外或已回收）。') };
   return { tone: 'success', text: t('服务期内的短信都已送达。') };
 }
@@ -494,14 +494,14 @@ function ReceiptDiagnosis({ receipt }: { receipt: AdminReceipt }) {
   const p = useDisplayPreferences();
   const steps = [
     { ok: Boolean(receipt.phone_number), label: p.t('号码'), okText: p.t('已对上本站号码 {value1}', { value1: receipt.phone_number ?? '' }), failText: p.t('这条短信的号码不在本站号码里'), next: p.t('核对这个号码是否已同步到本站；同步后可以重新处理。') },
-    { ok: Boolean(receipt.platform), label: p.t('平台'), okText: p.t('识别为 {value1}', { value1: receipt.platform ?? '' }), failText: p.t('没识别出是哪个平台的短信'), next: p.t('检查对应平台的识别规则是否缺了这个发送方或关键词。'), href: adminHref('platforms'), link: p.t('去平台与识别规则') },
+    { ok: Boolean(receipt.platform), label: p.t('平台'), okText: p.t('识别为 {value1}', { value1: receipt.platform ?? '' }), failText: p.t('没识别出是哪个平台的短信'), next: p.t('检查对应平台的识别规则是否缺了这个发送方或关键词。') },
     { ok: Boolean(receipt.owner_name), label: p.t('用户服务'), okText: p.t('已送到 {value1}', { value1: receipt.owner_name ?? '' }), failText: p.t('收到时，这个号码在该平台没有有效的用户服务'), next: p.t('可能是服务已到期、已回收，或者还没卖出；这种情况不需要处理。') },
   ];
   const failed = steps.find(step => !step.ok);
   return <div className="lp-admin-diagnosis" data-tone={failed ? 'warning' : 'success'} role="status"><div>
     <ol className="lp-admin-diagnosis-steps">{steps.map(step => <li key={step.label} data-ok={step.ok || undefined}><strong>{step.label}</strong> {step.ok ? step.okText : step.failText}</li>)}</ol>
     {failed && <p>{failed.next}</p>}
-  </div>{failed?.href && <a href={failed.href}>{failed.link} <ArrowUpRight size={14} /></a>}</div>;
+  </div></div>;
 }
 function ReceiptsList({ input, revision, update, onProcessed }: Pick<ListProps, 'input' | 'revision' | 'update'> & { onProcessed?: () => void }) {
   const p = useDisplayPreferences();
@@ -686,7 +686,7 @@ function Dashboard({ revision, detail }: { revision: number; detail: (value: Det
     </nav>
     <Card className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("最近订单")}</h2><a href={adminHref('orders')}>{p.t("全部订单 ")}<ArrowUpRight size={14} /></a></div><OrderTable orders={s.recentOrders} onDetail={id => detail({ section: 'orders', id })} />{!s.recentOrders.length && <p className="lp-admin-context">{p.t("还没有订单")}</p>}</Card>
     <div className="lp-admin-two-column"><Card className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("即将到期的号码")}</h2><a href={adminHref('numbers', { status: 'expiring' })}>{p.t("查看全部 ")}<ArrowUpRight size={14} /></a></div>{s.expiring.length ? <Table columns={[p.t("号码 / 用户"), p.t("到期时间")]} label={p.t("即将到期")}>{s.expiring.map(n => <tr key={n.id}><td><button className="lp-admin-text-button lp-admin-mono" onClick={() => detail({ section: 'numbers', id: n.id })}>{n.phone_number}</button><small>{n.owner_name} · {n.service}</small></td><td><DateText value={n.expires_at} /></td></tr>)}</Table> : <p className="lp-admin-context">{p.t("近 3 天没有到期的号码。")}</p>}</Card>
-    <Card className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("系统接入状态")}</h2><span>{p.t("技术人员关注")}</span></div><a className="lp-admin-task" href={adminHref('projects')}><FolderSync size={18} /><span>{p.t("上游号码同步")}</span><Badge value="NOT_CONNECTED" /><ArrowUpRight size={15} /></a><a className="lp-admin-task" href={adminHref('webhooks')}><MessageSquare size={18} /><span>{p.t("上游短信推送")}</span><Badge value="UNVERIFIED" /><ArrowUpRight size={15} /></a><p className="lp-admin-context lp-admin-payment-note"><ShieldCheck size={15} />{p.t("在线支付与退款：未接入，目前使用演示号码库存。")}</p></Card></div>
+    <Card className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("系统接入状态")}</h2><span>{p.t("技术人员关注")}</span></div><a className="lp-admin-task" href={adminHref('connections')}><FolderSync size={18} /><span>{p.t("PC 连接")}</span><ArrowUpRight size={15} /></a><p className="lp-admin-context lp-admin-payment-note"><ShieldCheck size={15} />{p.t("在线支付与退款：未接入，目前使用演示号码库存。")}</p></Card></div>
     <Card id="lp-admin-audit" className="lp-admin-section"><div className="lp-admin-section-heading"><h2>{p.t("操作记录")}</h2><span>{p.t("谁在什么时候做了什么")}</span></div><State {...audit} columns={5} />{audit.data && <Table columns={[p.t("时间"), p.t("管理员"), p.t("操作"), p.t("对象"), p.t("原因")]} label={p.t("管理审计")}>{audit.data.data.map(a => <tr key={a.id}><td><DateText value={a.created_at} /></td><td>{a.actor_name}</td><td>{({ ADMIN_BOOTSTRAP: p.t("初始化管理员"), USER_STATUS: p.t("修改用户状态"), USER_PASSWORD_RESET: p.t("重置用户密码"), NUMBER_ASSIGN: p.t("分配号码"), NUMBER_RECLAIM: p.t("回收号码"), NUMBER_SALE: p.t("号码上 / 下架"), PRODUCT_CREATE: p.t("创建商品"), PRODUCT_UPDATE: p.t("编辑商品"), RECHARGE_SETTINGS: p.t("修改充值规则"), WEBHOOK_RETRY: p.t("重新处理短信"), LP_CODE_RULE: p.t("修改识别规则"), LP_RECEIVING_REVIEW: p.t("核对一次性接码"), PLATFORM_CREATE: p.t("新增平台"), PLATFORM_UPDATE: p.t("修改平台"), SHOP_PRODUCT_HOLD: p.t("下架店铺商品"), SHOP_PRODUCT_RELEASE: p.t("恢复店铺商品"), SHOP_DELIVERY_RETRY: p.t("重试短信投递"), OFFICIAL_SHOP_SET: p.t("更换官方店铺"), USER_POINTS_GRANT: p.t("手动加积分"), PC_POLLING_PAUSE: p.t("暂停 PC 同步"), PC_POLLING_RESUME: p.t("恢复 PC 同步") } as Record<string, string>)[a.action] ?? p.t("其他操作")}</td><td>{a.target_label ?? (a.target_id === 'recharge' ? p.t("充值规则") : /^[0-9a-f-]{36}$/i.test(a.target_id) ? <ShortId value={a.target_id} /> : a.target_id)}</td><td className="lp-admin-reason">{a.reason}</td></tr>)}</Table>}<RecordPagination busy={audit.loading} page={auditPage} pageSize={auditPageSize} totalPages={audit.data?.pagination.totalPages ?? 0} totalItems={audit.data?.pagination.totalItems ?? 0} controls="lp-admin-audit" onPageChange={setAuditPage} onPageSizeChange={size => { setAuditPageSize(size); setAuditPage(1); }} /></Card>
   </>;
 }
@@ -696,7 +696,7 @@ function GlobalSearch({ onClose }: { onClose: () => void }) {
   const [term, setTerm] = useState('');
   const value = term.trim();
   const digits = value.replace(/[\s()+-]/g, '');
-  const guess: AdminPage = /^LP/i.test(value) ? 'orders' : /^U\d{6,}$/i.test(value) || value.includes('@') ? 'users' : /^\+?\d{6,}$/.test(digits) && !/^U/i.test(value) ? 'numbers' : 'orders';
+  const guess: AdminPage = /^(LP|OL)/i.test(value) ? 'orders' : /^U\d{6,}$/i.test(value) || value.includes('@') ? 'users' : /^\+?\d{6,}$/.test(digits) && !/^U/i.test(value) ? 'numbers' : 'orders';
   const targets: { page: AdminPage; label: string }[] = [
     { page: 'orders', label: p.t('在订单里搜') }, { page: 'users', label: p.t('在用户里搜') }, { page: 'numbers', label: p.t('在号码里搜') },
   ].sort((a, b) => Number(b.page === guess) - Number(a.page === guess)) as { page: AdminPage; label: string }[];
@@ -746,7 +746,7 @@ function AdminMain({ user, address, sessionError, retrySession }: { user: User; 
   const refreshLock = useRef(false);
   const [loggingOut, setLoggingOut] = useState(false);
   useEffect(() => { if (pending > 0) refreshLock.current = false; }, [pending]);
-  useEffect(() => { setSearch(new URLSearchParams(address.split('?')[1]).get('search') ?? ''); setDetail(null); setAction(null); setProduct(undefined); setSyncingProducts(false); document.title = `${p.t(adminTitles[page])} · LINEPOOL Admin`;}, [address, page]);
+  useEffect(() => { setSearch(new URLSearchParams(address.split('?')[1]).get('search') ?? ''); setDetail(null); setAction(null); setProduct(undefined); setSyncingProducts(false); document.title = `${p.t(adminTitles[page])} · OwnLine Admin`;}, [address, page]);
   function update(key: string, value: string) { const next = new URLSearchParams(params); if (value) next.set(key, value); else next.delete(key); if (key !== 'page') next.delete('page'); navigate(`${path}${next.size ? `?${next}` : ''}`); }
   function success() { setAction(null); setProduct(undefined); setRevision(x => x + 1); toast.success(p.t("操作成功，已记录审计日志。")); }
   async function logout() { setLoggingOut(true); try { await api.logout(); queryClient.clear(); navigate('/login'); } catch (cause) { toast.error(errorMessage(cause)); } finally { setLoggingOut(false); } }
@@ -783,7 +783,7 @@ function AdminAccess({ address }: { address: string }) {
     };
   }, [Boolean(result.data)]);
   if (result.errorCode === 'ADMIN_REQUIRED' || (result.data && result.data.data.role !== 'ADMIN')) return <main className="lp-admin-access" data-theme={p.theme}><ShieldCheck size={32} /><h1>{p.t("403 · 无管理后台访问权限")}</h1><p>{p.t("当前账号无法访问管理后台。")}</p><a href="/">{p.t("返回首页")}</a><a href="/login?switchAccount=local&redirect=%2Fapp">{p.t("切换本站账号进入工作台")}</a></main>;
-  if (!result.data) return <main className="lp-admin-access" data-theme={p.theme}><a href="/">LINEPOOL</a><State {...result} /></main>;
+  if (!result.data) return <main className="lp-admin-access" data-theme={p.theme}><a href="/">OwnLine</a><State {...result} /></main>;
   return <AdminActivityProvider><AdminMain user={result.data.data} address={address} sessionError={result.error} retrySession={result.retry} /></AdminActivityProvider>;
 }
 export default function AdminShell({ address }: { address: string }) {

@@ -13,6 +13,7 @@ import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
 import { Flaps, reducedMotion, useClock } from '../home/Flaps';
 import '../home/home.css';
 import './auth.css';
+import { BrandWord } from '../../ownline/BrandMark';
 
 const api = createLinepoolApi();
 export const AUTH_PATHS = { login: '/login', register: '/register' } as const;
@@ -101,7 +102,7 @@ export default function AuthPage({ register }: { register: boolean }) {
   }, [checkSession]);
   useEffect(() => {
     const title = document.title;
-    document.title = `${t(register ? '注册' : agentLogin ? '代理登录' : '登录')} · LINEPOOL`;
+    document.title = `${t(register ? '注册' : agentLogin ? '代理登录' : '登录')} · OwnLine`;
     return () => { document.title = title; };
   }, [register, agentLogin, t]);
 
@@ -136,9 +137,9 @@ export default function AuthPage({ register }: { register: boolean }) {
   const cancelLabel = currentUser?.role === 'ADMIN' ? '返回管理后台' : currentUser?.authKind === 'PINCLODE' ? '取消切换，返回代理中心' : currentUser ? '返回工作台' : '返回首页';
 
   return <div className="lp-home lp-auth" lang={p.locale}>
-    <aside className="lp-auth-board" aria-label={t('LINEPOOL 账户')} onPointerMove={spotlight} onPointerLeave={dim}>
+    <aside className="lp-auth-board" aria-label={t('OwnLine 账户')} onPointerMove={spotlight} onPointerLeave={dim}>
       <div className="lp-auth-board-top">
-        <a href="/" className="lp-auth-brand"><b>LINE</b><em>pool</em></a>
+        <a href="/" className="lp-auth-brand"><BrandWord /></a>
         <span className="lp-auth-clock"><i className="lp-dot" />UTC {clock}</span>
       </div>
       <div className="lp-auth-board-title">
@@ -151,14 +152,14 @@ export default function AuthPage({ register }: { register: boolean }) {
 
     <main className="lp-auth-main">
       <header className="lp-auth-top">
-        <a href="/" className="lp-auth-brand lp-auth-brand-mobile"><b>LINE</b><em>pool</em></a>
+        <a href="/" className="lp-auth-brand lp-auth-brand-mobile"><BrandWord /></a>
         <DisplayToolbar />
         <a href="/" className="lp-home-text-link lp-auth-back"><ArrowLeft size={15} />{t('返回首页')}</a>
       </header>
 
       <section className="lp-pass" aria-labelledby="lp-auth-title">
         <div className="lp-pass-head">
-          <span>LINEPOOL · {register ? 'NEW PASS' : agentLogin ? 'AGENT PASS' : 'BOARDING PASS'}</span>
+          <span>OwnLine · {register ? 'NEW PASS' : agentLogin ? 'AGENT PASS' : 'BOARDING PASS'}</span>
           <span>GATE {register ? 'R-02' : 'L-01'}</span>
         </div>
         <div className="lp-pass-tabs" role="tablist" aria-label={t('账户入口')} data-active={register ? 'register' : 'login'}>
@@ -166,7 +167,7 @@ export default function AuthPage({ register }: { register: boolean }) {
           <button type="button" role="tab" aria-selected={register} onClick={() => !register && switchTo('register')}>{t('注册')}</button>
         </div>
         <div className="lp-pass-body">
-          <h1 id="lp-auth-title">{checking ? t('正在加载账户') : register ? t('创建你的 LINEPOOL 账户') : switchingAccount ? t('切换本站账号') : agentEntry ? t('代理登录') : t('欢迎回来')}</h1>
+          <h1 id="lp-auth-title">{checking ? t('正在加载账户') : register ? t('创建你的 OwnLine 账户') : switchingAccount ? t('切换本站账号') : agentEntry ? t('代理登录') : t('欢迎回来')}</h1>
           <p className="lp-pass-sub">{switchingAccount ? t('登录后进入该账号的工作台或管理后台，PC 连接授权会保留。') : register ? t('从一个账户开始，选择适合你的号码。') : t(agentEntry ? '代理账号由 PinClode 管理。点击下方按钮前往 PinClode 授权，完成后自动回到代理中心。' : '登录后继续查看你的号码、短信与积分。')}</p>
 
           {agentEntry && <div className="lp-auth-agent">

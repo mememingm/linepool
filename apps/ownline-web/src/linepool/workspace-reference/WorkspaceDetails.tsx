@@ -104,9 +104,9 @@ function OrderDetails({ data, actions, route }: { data: WorkspaceData; actions: 
       <dl className="lp-shell-detail-facts">
         <div><dt>{copy.labels.orderNumber}</dt><dd className="lp-shell-detail-copy">{order.orderNumber}<CopyValue labels={p.copyLabels} value={order.orderNumber} label={copy.links.copyOrder} /></dd></div>
         <div><dt>{copy.labels.orderId}</dt><dd>{order.id}</dd></div>
-        <div><dt>{copy.labels.region}</dt><dd><DetailLink href={detailHref({ page: 'region-detail', region: order.region })}>{p.t(order.country)}</DetailLink></dd></div>
-        <div><dt>{copy.labels.service}</dt><dd><DetailLink href={detailHref({ page: 'service-detail', service: order.service })}>{order.service}</DetailLink></dd></div>
-        <div><dt>{copy.labels.plan}</dt><dd><DetailLink href={detailHref({ page: 'offer-detail', ...order })}>{p.t(order.planName)}</DetailLink></dd></div>
+        <div><dt>{copy.labels.region}</dt><dd>{p.t(order.country)}</dd></div>
+        <div><dt>{copy.labels.service}</dt><dd>{order.service}</dd></div>
+        <div><dt>{copy.labels.plan}</dt><dd>{p.t(order.planName)}</dd></div>
         <div><dt>{p.t("服务期限")}</dt><dd>{receivingTerm(order, p)}</dd></div>
         {order.areaCode && <div><dt>{p.t('区号')}</dt><dd>{p.t('区号 {code}', { code: order.areaCode })}</dd></div>}
         <div><dt>{p.t("服务类型")}</dt><dd>{p.t(receivingModeLabel(order))}</dd></div>

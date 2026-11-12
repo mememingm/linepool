@@ -67,7 +67,7 @@ export default function ReferenceWorkspace({ links = {}, messageHref, numberHref
   const balance = data?.balance ?? demoBalance;
   const name = data?.userName ?? '林晓';
   const services = data?.services ?? ['Google', 'Telegram', 'WhatsApp'];
-  const destinations = { dashboard: shellHref('dashboard'), purchase: shellHref('purchase'), numbers: shellHref('numbers'), inbox: shellHref('inbox'), orders: shellHref('orders'), services: shellHref('regions'), ...links };
+  const destinations = { dashboard: shellHref('dashboard'), purchase: '/', numbers: shellHref('numbers'), inbox: shellHref('inbox'), orders: shellHref('orders'), services: '/', ...links };
   const [query, setQuery] = useState('');
   const [month, setMonth] = useState(data?.currentMonth ?? '10');
   const [range, setRange] = useState('30');
@@ -138,7 +138,7 @@ export default function ReferenceWorkspace({ links = {}, messageHref, numberHref
     window.scrollTo(0, 0);
     return () => { document.title = title; };
   }, []);
-  useEffect(() => { document.title = `LINEPOOL · ${p.t("个人工作台")}`; }, [p.locale]);
+  useEffect(() => { document.title = `OwnLine · ${p.t("个人工作台")}`; }, [p.locale]);
   useEffect(() => {
     if (selected && dialog.current && !dialog.current.open) dialog.current.showModal();
     if (!selected && dialog.current?.open) dialog.current.close();
@@ -201,7 +201,7 @@ export default function ReferenceWorkspace({ links = {}, messageHref, numberHref
   return <main className={`lp-reference${data ? ' has-chart-axes is-overview' : ''}${enhancedMotion ? ' is-enhanced-motion' : ''}${showSearch ? '' : ' is-searchless'}`} lang={p.locale}>
     <section className="lp-ref-main">
       {showHeader ? <header className="lp-ref-header">
-        <a href={destinations.dashboard} className="lp-ref-brand" title={p.t("LINEPOOL 工作台")} aria-label={p.t("LINEPOOL 工作台")}><span /><span /><span /></a>
+        <a href={destinations.dashboard} className="lp-ref-brand" title={p.t("OwnLine 工作台")} aria-label={p.t("OwnLine 工作台")}><span /><span /><span /></a>
         <div className="lp-ref-welcome"><h1>{p.t("欢迎回来，{name}", { name })}</h1><p>{p.t(data ? "标准账户" : "演示账户")}</p></div>
         {showSearch && <AppSearchInput className="lp-ref-search" type="text" aria-label={p.t("搜索号码或验证码")} placeholder={p.t("搜索")} value={query} onValueChange={setQuery} />}
         {!data && <RoundButton label={p.t("购买号码")} href={destinations.purchase}><ShoppingBag size={19} strokeWidth={1.5} /></RoundButton>}

@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client';
-import { LinePoolUIProvider } from '@linepool/ui-react';
-import '@linepool/ui-react/styles.css';
+import { LinePoolUIProvider } from '@ownline/ui-react';
+import '@ownline/ui-react/styles.css';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';

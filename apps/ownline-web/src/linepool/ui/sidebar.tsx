@@ -1,4 +1,4 @@
-// Adapted from shadcn/ui Sidebar (MIT). Only the primitives used by LINEPOOL are included.
+// Adapted from shadcn/ui Sidebar (MIT). Only the primitives used by OwnLine are included.
 // https://ui.shadcn.com/docs/components/sidebar
 import { createContext, useContext, useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { Dialog as Sheet, Slot } from 'radix-ui';

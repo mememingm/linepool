@@ -5,15 +5,15 @@
       "name": "api",
       "cwd": "../../..",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "api:dev"],
-      "port": 3010
+      "runtimeArgs": ["run", "ownline:api:dev"],
+      "port": 3030
     },
     {
       "name": "web",
       "cwd": "..",
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
-      "port": 5178
+      "port": 5198
     }
   ]
 }

@@ -1,5 +1,5 @@
 export const authMessages: Readonly<Record<string, string>> = {
-  'LINEPOOL 账户': 'LINEPOOL account', '账户入口': 'Account access', '代理工作台': 'Agent center', '账户通道': 'Account access',
+  'OwnLine 账户': 'OwnLine account', '账户入口': 'Account access', '代理工作台': 'Agent center', '账户通道': 'Account access',
   '一个账户，开始接收验证码。': 'One account to start receiving codes.', '你的库存与客户，在这里管理。': 'Your inventory and customers, managed here.', '你的号码与短信，都在这里。': 'Your numbers and messages, all in one place.',
   '号码': 'Numbers', '短信': 'Messages', '积分': 'Points', '库存': 'Inventory', '客户': 'Customers', '结算': 'Settlement',
   '已购号码与剩余有效期': 'Your numbers and time left', '按号码查看验证码': 'Codes grouped by number', '充值与收支记录': 'Top-ups and transactions',

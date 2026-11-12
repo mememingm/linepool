@@ -56,6 +56,8 @@ export function parseShellRoute(address: string): ShellRoute {
   catch { return empty; }
   if (!segments.every(validSegment)) return empty;
   const [group, first, second, third] = segments;
+  // OwnLine: per-platform purchase and catalog pages are not reachable.
+  if (group === 'purchase' || group === 'regions' || group === 'services' || group === 'offers') return empty;
   if (segments.length === 1 && Object.hasOwn(pageTitles, group)) return { ...route, page: group as ShellPage };
   if (segments.length === 2 && group === 'regions') return { ...route, page: 'region-detail', region: first };
   if (segments.length === 2 && group === 'services') return { ...route, page: 'service-detail', service: first };

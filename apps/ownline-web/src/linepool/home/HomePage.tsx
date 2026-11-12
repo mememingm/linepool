@@ -10,6 +10,8 @@ import { useScrollScenes } from './useScrollScenes';
 import { createLinepoolApi } from '../api/client';
 import type { CatalogSummary } from '../api/contracts';
 import './home.css';
+import { BrandWord } from '../../ownline/BrandMark';
+import { BRAND } from '../../ownline/brand';
 
 // Everything on this page that names platforms, terms, prices or regions comes from the public catalog summary,
 // so the home page only promises what can be bought right now (live stock stays behind sign-in).
@@ -74,7 +76,7 @@ export default function HomePage() {
   useScrollScenes(root);
   useEffect(() => {
     const title = document.title;
-    document.title = `LINEPOOL · ${t('海外号码，专收验证码')}`;
+    document.title = BRAND.title;
     return () => { document.title = title; };
   }, [t]);
   const catalog = useCatalogSummary();
@@ -110,7 +112,7 @@ export default function HomePage() {
   ];
   return <div ref={root} className="lp-home" lang={p.locale}>
     <header className="lp-home-header">
-      <a href="/" className="lp-home-brand"><span>LINE</span><em>pool</em></a>
+      <a href="/" className="lp-home-brand"><BrandWord outer="span" /></a>
       <nav aria-label={t('首页导航')} className="lp-home-nav">
         <a href="#regions">{t('地区')}</a><a href="#how">{t('使用流程')}</a><a href="#plans">{t('期限方案')}</a><a href="#faq">{t('常见问题')}</a>
       </nav>
@@ -233,6 +235,6 @@ export default function HomePage() {
       </section>
     </main>
 
-    <footer className="lp-home-footer"><span><b>LINE</b><em>pool</em></span><span className="lp-mono">{t('号码与短信服务')} · {t('仅接收短信')}</span></footer>
+    <footer className="lp-home-footer"><span><BrandWord /></span><span className="lp-mono">{t('号码与短信服务')} · {t('仅接收短信')}</span></footer>
   </div>;
 }

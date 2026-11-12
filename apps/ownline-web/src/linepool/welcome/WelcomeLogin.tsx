@@ -48,7 +48,7 @@ export function WelcomeAccess({ loading, error, needsLogin, authenticate, retry,
   const [failure, setFailure] = useState('');
   useEffect(() => {
     const title = document.title;
-    document.title = `${p.t(register ? '注册' : agentLogin ? '代理登录' : '登录')} · LINEPOOL`;
+    document.title = `${p.t(register ? '注册' : agentLogin ? '代理登录' : '登录')} · OwnLine`;
     return () => { document.title = title; };
   }, [register, agentLogin, p.locale]);
   async function submit() {
@@ -63,9 +63,9 @@ export function WelcomeAccess({ loading, error, needsLogin, authenticate, retry,
     finally { setBusy(false); }
   }
   return <div className="lp-welcome-page"><main className="lp-welcome-auth" data-theme={p.theme} lang={p.locale}>
-    <header className="lp-welcome-masthead"><a className="lp-welcome-brand" href="/">LINEPOOL</a><div className="lp-welcome-header-actions"><PreferenceControls preferences={p} /><a href="/"><ArrowLeft size={15} />{p.t('返回首页')}</a></div></header>
-    <div className="lp-welcome-auth-layout"><section className="lp-welcome-introduction"><p>LINEPOOL</p><h1>{p.t(agentLogin ? '你的连接与验证码，' : '你的号码与短信，')}<br />{p.t('在这里连接。')}</h1><p>{p.t(agentLogin ? '代理通过 PinClode 登录，查看自有连接的号码和验证码。' : '一个账户，管理号码、使用期限与收到的短信。')}</p></section>
-      <section className="lp-welcome-auth-panel" aria-labelledby="lp-welcome-auth-title"><div className="lp-welcome-auth-heading"><h2 id="lp-welcome-auth-title">{loading ? p.t('正在加载账户') : !needsLogin && error ? p.t('连接失败') : register ? p.t('创建你的 LINEPOOL 账户') : p.t('登录 LINEPOOL')}</h2><p>{register ? p.t('从一个账户开始，选择适合你的号码。') : p.t('欢迎回来。登录并继续访问你的工作台。')}</p></div>
+    <header className="lp-welcome-masthead"><a className="lp-welcome-brand" href="/">OwnLine</a><div className="lp-welcome-header-actions"><PreferenceControls preferences={p} /><a href="/"><ArrowLeft size={15} />{p.t('返回首页')}</a></div></header>
+    <div className="lp-welcome-auth-layout"><section className="lp-welcome-introduction"><p>OwnLine</p><h1>{p.t(agentLogin ? '你的连接与验证码，' : '你的号码与短信，')}<br />{p.t('在这里连接。')}</h1><p>{p.t(agentLogin ? '代理通过 PinClode 登录，查看自有连接的号码和验证码。' : '一个账户，管理号码、使用期限与收到的短信。')}</p></section>
+      <section className="lp-welcome-auth-panel" aria-labelledby="lp-welcome-auth-title"><div className="lp-welcome-auth-heading"><h2 id="lp-welcome-auth-title">{loading ? p.t('正在加载账户') : !needsLogin && error ? p.t('连接失败') : register ? p.t('创建你的 OwnLine 账户') : p.t('登录 OwnLine')}</h2><p>{register ? p.t('从一个账户开始，选择适合你的号码。') : p.t('欢迎回来。登录并继续访问你的工作台。')}</p></div>
         {loading ? <p role="status">{p.t('正在连接 API…')}</p> : needsLogin ? <form onSubmit={event => { event.preventDefault(); void submit(); }} aria-busy={busy}><fieldset disabled={busy}>
           {register && <label>{p.t('昵称')}<input name="displayName" autoComplete="nickname" required maxLength={80} placeholder={p.t('怎么称呼你')} value={displayName} onChange={event => setDisplayName(event.target.value)} /></label>}
           <label>{p.t(register ? '邮箱' : '账号')}<input name="email" type={register ? 'email' : 'text'} autoComplete="username" inputMode={register ? 'email' : 'text'} required maxLength={254} placeholder={p.t(register ? '输入你的邮箱地址' : '输入账号或邮箱')} value={email} onChange={event => setEmail(event.target.value)} aria-describedby={failure || error ? 'lp-welcome-auth-error' : undefined} /></label>

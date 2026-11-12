@@ -15,6 +15,9 @@ export const pcAgentPages = [
   { id: 'settings', path: '/agent/settings', group: '设置', title: '代理设置', description: '查看代理身份，调整界面显示偏好。' },
 ] as const;
 export type PcAgentPage = typeof pcAgentPages[number]['id'];
+/** OwnLine does not sell per-platform shop products; these LinePool pages stay unreachable. '/agent' opens the first visible page. */
+export const ownlineHiddenAgentPages: ReadonlySet<PcAgentPage> = new Set<PcAgentPage>(['overview', 'sales', 'deliveries', 'pricing']);
+export const visibleAgentPages = pcAgentPages.filter(page => !ownlineHiddenAgentPages.has(page.id));
 
 /** PARTNER = 合作伙伴代理（一级，平台直签）; SUBAGENT = 下级代理（二级）. */
 export type AgentTier = 'PARTNER' | 'SUBAGENT';
@@ -24,7 +27,7 @@ export function agentTier(context: AgentContext): AgentTier {
 }
 
 export function isAgentPath(path: string) {
-  return pcAgentPages.some(page => page.path === path);
+  return path === '/agent' || visibleAgentPages.some(page => page.path === path);
 }
 
 export function agentHref(page: AgentPage = 'dashboard', filters: Record<string, string> = {}) {

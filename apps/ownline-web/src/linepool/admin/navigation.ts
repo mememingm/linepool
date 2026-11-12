@@ -27,13 +27,13 @@ export const adminDescriptions: Record<AdminPage, string> = {
  */
 export const adminNavGroups: { label: string; pages: AdminPage[]; advanced?: boolean }[] = [
   { label: '日常运营', pages: ['dashboard', 'orders', 'users', 'receipts', 'numbers'] },
-  { label: '店铺与商品', pages: ['products', 'platforms', 'recharges'] },
+  { label: '积分', pages: ['recharges'] },
   { label: '代理与连接', pages: ['connections'] },
-  { label: '历史', pages: ['agents', 'inventory'], advanced: true },
-  { label: '技术', pages: ['projects', 'api-docs'], advanced: true },
 ];
+/** OwnLine has no per-platform products, platform rules, local projects, distribution history or upstream push pages. */
+export const ownlineHiddenAdminPages: ReadonlySet<AdminPage> = new Set<AdminPage>(['platforms', 'products', 'projects', 'agents', 'inventory', 'api-docs', 'webhooks']);
 export function isAdminPath(path: string) {
-  return path === '/admin' || adminPages.slice(1).some(page => path === `/admin/${page}`);
+  return path === '/admin' || adminPages.slice(1).some(page => !ownlineHiddenAdminPages.has(page) && path === `/admin/${page}`);
 }
 export function adminHref(page: AdminPage, filters: Record<string, string> = {}) {
   const query = new URLSearchParams(filters).toString();

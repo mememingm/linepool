@@ -39,7 +39,7 @@ export function AdminSidebar({ page }: { page: AdminPage }) {
   function toggleAdvanced(label: string) { setOpenGroups(current => { const next = { ...current, [label]: !current[label] }; try { window.localStorage.setItem(advancedKey, JSON.stringify(next)); } catch { /* storage is optional */ } return next; }); }
   const iconOnly = !open && !isMobile;
   return <Sidebar theme={p.theme} className="lp-admin-sidebar lp-admin-theme">
-    <a className="lp-admin-brand" href="/admin" aria-label="LINEPOOL Admin"><span className="lp-admin-brand-mark" aria-hidden="true">L</span><span className="lp-admin-brand-text">LINEPOOL<small>ADMIN</small></span></a>
+    <a className="lp-admin-brand" href="/admin" aria-label="OwnLine Admin"><span className="lp-admin-brand-mark" aria-hidden="true">L</span><span className="lp-admin-brand-text">OwnLine<small>ADMIN</small></span></a>
     <nav aria-label={p.t("后台导航")}>{adminNavGroups.map(group => {
       // The advanced group stays expanded while one of its pages is open.
       const expanded = !group.advanced || iconOnly || Boolean(openGroups[group.label]) || group.pages.includes(page);

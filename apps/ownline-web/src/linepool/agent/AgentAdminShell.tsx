@@ -8,7 +8,7 @@ import { State } from '../admin/primitives';
 import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
 import { navigate } from '../../app/router';
 import { PcAgentGate, PcAuthSteps, PcGateChecking, PcLoginButton, pcError } from './pc-components';
-import { pcAgentPages } from './navigation';
+import { visibleAgentPages } from './navigation';
 import { usePcSession } from './pc/shared';
 import ConsoleShell from './console/ConsoleShell';
 import '../admin/admin.css';
@@ -25,9 +25,9 @@ export default function AgentAdminShell({ address }: { address: string }) {
   const params = new URLSearchParams(address.split('?')[1] ?? '');
   const authError = params.get('authError');
   const pagePath = address.split(/[?#]/)[0].replace(/\/$/, '') || '/agent';
-  const page = pcAgentPages.find(item => item.path === pagePath) ?? pcAgentPages[0];
+  const page = visibleAgentPages.find(item => item.path === pagePath) ?? visibleAgentPages[0]!;
   useEffect(() => {
-    const title = document.title; document.title = `${p.t(page.title)} · LINEPOOL`;
+    const title = document.title; document.title = `${p.t(page.title)} · OwnLine`;
     if (pagePath !== page.path) navigate(page.path, true);
     return () => { document.title = title; };
   }, [page.path, page.title, pagePath, p.locale]);

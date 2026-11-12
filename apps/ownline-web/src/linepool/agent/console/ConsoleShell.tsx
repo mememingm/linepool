@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../ui/
 import { Popover, PopoverContent, PopoverTrigger } from '../../ui/popover';
 import { navigate } from '../../../app/router';
 import { connectionHealth, connectionHealthLabel } from '../pc/shared';
-import { pcAgentPages, type PcAgentPage } from '../navigation';
+import { pcAgentPages, visibleAgentPages, type PcAgentPage } from '../navigation';
 import { alertMeta, alertUnits, badAlertKinds } from './diagnosis';
 import { alertIcons } from './icons';
 import { formatDateTime, useAgo } from './primitives';
@@ -29,12 +29,13 @@ import SettingsPage from './pages/Settings';
 import SaleSheet from './SaleSheet';
 import '../pc.css';
 import './console.css';
+import { markUrl } from '../../../ownline/brand';
 
 const pageIcons: Record<PcAgentPage, LucideIcon> = {
   overview: LayoutDashboard, sales: ReceiptText, deliveries: Send, inventory: Smartphone,
   pricing: ShoppingBag, messages: MessageSquare, connection: Cable, settings: Settings,
 };
-const bottomPages: PcAgentPage[] = ['overview', 'sales', 'deliveries', 'pricing', 'messages'];
+const bottomPages: PcAgentPage[] = ['inventory', 'messages', 'connection', 'settings'];
 const shortTitles: Partial<Record<PcAgentPage, string>> = { sales: '订单', deliveries: '投递', pricing: '店铺', messages: '短信' };
 const pathOf = (address: string) => address.split(/[?#]/)[0].replace(/\/$/, '') || '/agent';
 
@@ -45,10 +46,10 @@ function ConsoleSidebar({ page, badge, user, connection }: { page: PcAgentPage; 
   const health = connectionHealth(connection);
   const healthTone = health === 'OK' ? undefined : health === 'PAUSED' || health === 'STALE' ? 'warn' : 'bad';
   return <Sidebar theme={p.theme} className="lp-console lp-console-sidebar">
-    <a className="lp-console-brand" href="/agent" aria-label={p.t('LINEPOOL 代理工作台')}><span className="lp-console-brand-word">LINE<em>pool</em></span><small>AGENT</small></a>
-    <nav className="lp-console-nav" aria-label={p.t('代理导航')}>{(['经营', '资源', '工具'] as const).map(group => <div key={group}>
+    <a className="lp-console-brand" href="/agent" aria-label={p.t('OwnLine 代理工作台')}><span className="lp-console-brand-word"><img src={markUrl} alt="" aria-hidden="true" width={18} height={18} style={{ verticalAlign: '-3px', marginRight: 6, borderRadius: 4 }} />Own<em>Line</em></span><small>AGENT</small></a>
+    <nav className="lp-console-nav" aria-label={p.t('代理导航')}>{(['经营', '资源', '工具'] as const).filter(group => visibleAgentPages.some(item => item.group === group)).map(group => <div key={group}>
       <div className="lp-console-nav-label">{p.t(group)}</div>
-      <ul>{pcAgentPages.filter(item => item.group === group).map(item => {
+      <ul>{visibleAgentPages.filter(item => item.group === group).map(item => {
         const Icon = pageIcons[item.id];
         return <li key={item.id}><a href={item.path} aria-current={item.id === page ? 'page' : undefined} title={p.t(item.title)} onClick={() => setOpenMobile(false)}>
           <Icon size={17} aria-hidden="true" /><span>{p.t(item.title)}</span>{item.id === 'overview' && badge > 0 && <span className="lp-console-nav-badge">{p.n(badge)}</span>}
@@ -68,7 +69,7 @@ export default function ConsoleShell({ user, session, connection, address, onLog
 }) {
   const p = useDisplayPreferences();
   const path = pathOf(address);
-  const page = pcAgentPages.find(item => item.path === path) ?? pcAgentPages[0];
+  const page = visibleAgentPages.find(item => item.path === path) ?? visibleAgentPages[0]!;
   const params = new URLSearchParams(address.split('?')[1] ?? '');
   const [saleId, setSaleId] = useState<string | null>(() => params.get('id'));
   const [palette, setPalette] = useState(false);
@@ -85,7 +86,7 @@ export default function ConsoleShell({ user, session, connection, address, onLog
   const numberTotal = phoneKey(term).length >= 3 ? matchNumbers(session.numbers, term).length : 0;
   const numberHits = numberTotal ? matchNumbers(session.numbers, term).slice(0, 5) : [];
   const pageTerm = term.toLowerCase();
-  const pageHits = pcAgentPages.filter(item => !pageTerm || p.t(item.title).toLowerCase().includes(pageTerm) || item.title.includes(term));
+  const pageHits = visibleAgentPages.filter(item => !pageTerm || p.t(item.title).toLowerCase().includes(pageTerm) || item.title.includes(term));
   const bad = overview.data?.alerts.filter(alert => badAlertKinds.includes(alert.kind)).reduce((sum, alert) => sum + alert.count, 0) ?? 0;
   const endingSoon = overview.data?.endingSoon ?? 0;
   // Impact-blocking alerts first; the bell lists the same items the overview card shows.

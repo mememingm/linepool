@@ -10,7 +10,8 @@
     "packages/contracts",
     "services/core",
     "apps/linepool-web",
-    "apps/once-web"
+    "apps/once-web",
+    "apps/ownline-web"
   ],
   "scripts": {
     "dev:all": "npm run contracts:build && npm run build --workspace @linepool/ui-react && concurrently -k --names web,api,contracts \"npm exec --workspace @linepool/ui-react -- vite --host 127.0.0.1 --port 5178 --strictPort\" \"npm run api:dev\" \"npm run contracts:watch\"",
@@ -41,6 +42,9 @@
     "db:create": "npm run db:create --prefix services/core",
     "db:migrate": "npm run db:migrate --prefix services/core",
     "db:seed": "npm run db:seed --prefix services/core",
+    "ownline:web:dev": "npm run contracts:build && npm run dev --workspace @ownline/ui-react",
+    "ownline:web:typecheck": "npm run contracts:build && npm run typecheck --workspace @ownline/ui-react",
+    "ownline:web:build": "npm run contracts:build && npm run build:web --workspace @ownline/ui-react",
     "admin:grant": "npm run admin:grant --prefix services/core --"
   }
 }

@@ -15,8 +15,9 @@ import PageContainer from './PageContainer';
 import WorkspacePages from './WorkspacePages';
 import './WorkspaceReferenceShell.css';
 import './WorkspaceVisual.css';
+import { markUrl } from '../../ownline/brand';
 
-const homepageLinks = { dashboard: shellHref('dashboard'), purchase: shellHref('purchase'), numbers: shellHref('numbers'), inbox: shellHref('inbox'), orders: shellHref('orders'), services: shellHref('regions') };
+const homepageLinks = { dashboard: shellHref('dashboard'), purchase: '/', numbers: shellHref('numbers'), inbox: shellHref('inbox'), orders: shellHref('orders'), services: '/' };
 
 function WorkspaceLoading({ error, retry }: { error: string; retry: () => void }) {
   return <main className="lp-shell-page lp-shell-loading" role={error ? 'alert' : 'status'} aria-label={error ? '工作台加载失败' : '正在加载工作台'}><aside><i /><i /><i /><i /></aside><section><header><i /><i /></header><div className="lp-shell-loading-cards"><i /><i /><i /></div>{error && <div className="lp-shell-loading-error"><p>{error}</p><button type="button" onClick={retry}>重试</button></div>}</section></main>;
@@ -69,7 +70,7 @@ export default function WorkspaceReferenceShell() {
       : data && ['region-detail', 'service-detail', 'offer-detail'].includes(route.page)
         ? catalogDetailTitle(data.catalog, route, p.locale)
         : p.t(shellPageTitle(route));
-    document.title = `${title} · LINEPOOL`;
+    document.title = `${title} · OwnLine`;
   }, [routeKey, data?.catalog, p.locale]);
 
   useEffect(() => {
@@ -156,10 +157,9 @@ export default function WorkspaceReferenceShell() {
       <button type="button" className="lp-shell-sidebar-toggle" aria-label={sidebarCollapsed ? p.t("展开侧边栏") : p.t("收纳侧边栏")} title={sidebarCollapsed ? p.t("展开侧边栏") : p.t("收纳侧边栏")} aria-expanded={!sidebarCollapsed} aria-controls="lp-shell-sidebar" onClick={() => setSidebarCollapsed(value => !value)}>{sidebarCollapsed ? <ChevronsRight size={17} strokeWidth={1.5} /> : <ChevronsLeft size={17} strokeWidth={1.5} />}</button>
       <div className="lp-shell-sidebar-content">
         <div className="lp-shell-drawer-header"><h2>{p.t("工作台导航")}</h2><button className="lp-shell-drawer-close" type="button" aria-label={p.t("关闭账户导航")} title={p.t("关闭账户导航")} onClick={() => closeSidebar()}><X size={17} /></button></div>
-        <a className="lp-shell-account" href={shellHref('account')} aria-label={p.t("我的账户")} aria-current={route.page === 'account' ? 'page' : undefined} title={`${p.t("我的账户")} · ${data.account.displayName}`}><UserAvatar name={data.account.displayName} /><span><strong>LINEPOOL</strong><small>{data.account.displayName} · {p.t("标准账户")}</small></span></a>
+        <a className="lp-shell-account" href={shellHref('account')} aria-label={p.t("我的账户")} aria-current={route.page === 'account' ? 'page' : undefined} title={`${p.t("我的账户")} · ${data.account.displayName}`}><UserAvatar name={data.account.displayName} /><span><strong><img src={markUrl} alt="" aria-hidden="true" width={16} height={16} style={{ verticalAlign: '-2px', marginRight: 5, borderRadius: 3 }} />OwnLine</strong><small>{data.account.displayName} · {p.t("标准账户")}</small></span></a>
         <nav className="lp-shell-primary" aria-label={p.t("主导航")}>
           <SidebarItem label={p.t("工作台")} active={isDashboard} href={shellHref('dashboard')} icon={<LayoutDashboard size={17} strokeWidth={1.45} />} />
-          <SidebarItem label={p.t("购买服务")} active={sidebarPage === 'purchase'} href={shellHref('purchase')} icon={<ShoppingBag size={17} strokeWidth={1.45} />} />
           <SidebarItem label={p.t("短信中心")} active={route.page === 'inbox'} href={shellHref('inbox')} badge={unread ? p.n(unread) : undefined} icon={<MessageCircle size={17} strokeWidth={1.45} />} />
           <SidebarItem label={p.t("账户设置")} active={route.page === 'settings'} href={shellHref('settings')} icon={<Settings2 size={17} strokeWidth={1.45} />} />
         </nav>
@@ -171,7 +171,7 @@ export default function WorkspaceReferenceShell() {
       </div>
       <SidebarTools />
     </aside>
-    <header className="lp-shell-mobile-header"><button ref={mobileToggleRef} type="button" className="lp-shell-mobile-toggle" inert={sidebarOpen} aria-label={sidebarOpen ? p.t("关闭账户导航") : p.t("展开账户导航")} aria-expanded={sidebarOpen} aria-controls="lp-shell-sidebar" onClick={() => setSidebarOpen(value => !value)}><Menu size={17} /></button><span>LINEPOOL</span></header>
+    <header className="lp-shell-mobile-header"><button ref={mobileToggleRef} type="button" className="lp-shell-mobile-toggle" inert={sidebarOpen} aria-label={sidebarOpen ? p.t("关闭账户导航") : p.t("展开账户导航")} aria-expanded={sidebarOpen} aria-controls="lp-shell-sidebar" onClick={() => setSidebarOpen(value => !value)}><Menu size={17} /></button><span><img src={markUrl} alt="" aria-hidden="true" width={16} height={16} style={{ verticalAlign: '-2px', marginRight: 5, borderRadius: 3 }} />OwnLine</span></header>
     <div className="lp-shell-body">
       {workspace.error && <aside className="lp-shell-api-banner" role="alert"><span>{p.t(workspace.error)}</span><button type="button" disabled={workspace.loading} onClick={() => void workspace.refresh()}>{p.t("重试")}</button></aside>}
       <div ref={referenceRef} className="lp-shell-reference" hidden={!isDashboard} inert={sidebarOpen} tabIndex={-1} role="region" aria-label={p.t("工作台")}>{isDashboard && <PageContainer title={p.t('工作台')} titleId="lp-dashboard-title"><ReferenceWorkspace showHeader={false} showSearch={false} enhancedMotion links={homepageLinks} messageHref={message => shellHref('inbox', { number: message.numberId, message: message.id })} numberHref={numberId => shellHref('numbers', { number: numberId })} data={liveReference} refreshing={workspace.loading} onRefresh={workspace.refresh} onMarkRead={workspace.markRead} /></PageContainer>}</div>

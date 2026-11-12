@@ -5,7 +5,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { readdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 const path = (value: string) => fileURLToPath(new URL(value, import.meta.url));
-const apiTarget = process.env.LINEPOOL_API_TARGET ?? 'http://127.0.0.1:3010';
+const apiTarget = process.env.OWNLINE_API_TARGET ?? 'http://127.0.0.1:3030';
 async function protectWorkspacePages(request: IncomingMessage, response: ServerResponse, next: () => void) {
   const address = request.url ?? '/';
   const pathname = new URL(address, 'http://localhost').pathname;
@@ -31,7 +31,7 @@ async function protectWorkspacePages(request: IncomingMessage, response: ServerR
   } catch { response.statusCode = 503; }
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const denied = response.statusCode === 403;
-  response.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${denied ? '无访问权限' : '服务暂不可用'} · LINEPOOL</title><body><main><h1>${denied ? '403 · 无管理后台访问权限' : '503 · 暂时无法验证身份'}</h1><p>${denied ? '当前账号无法访问管理后台。' : '请稍后重试。'}</p>${denied ? '<a href="/">返回首页 / Back to home</a> <a href="/login?switchAccount=local&amp;redirect=%2Fapp">切换本站账号进入工作台 / Use a local account for the workspace</a>' : '<a href="/app">返回工作台</a>'}</main></body></html>`);
+  response.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${denied ? '无访问权限' : '服务暂不可用'} · OwnLine</title><body><main><h1>${denied ? '403 · 无管理后台访问权限' : '503 · 暂时无法验证身份'}</h1><p>${denied ? '当前账号无法访问管理后台。' : '请稍后重试。'}</p>${denied ? '<a href="/">返回首页 / Back to home</a> <a href="/login?switchAccount=local&amp;redirect=%2Fapp">切换本站账号进入工作台 / Use a local account for the workspace</a>' : '<a href="/app">返回工作台</a>'}</main></body></html>`);
 }
 const pageAuthentication: Plugin = {
   name: 'workspace-page-authentication',
@@ -40,8 +40,8 @@ const pageAuthentication: Plugin = {
 };
 export default defineConfig(({ mode }) => ({
   resolve: { alias: [
-    { find: /^@linepool\/ui-react$/, replacement: path('./dist/linepool-ui.js') },
-    { find: '@linepool/ui-react/styles.css', replacement: path('./dist/linepool-ui.css') },
+    { find: /^@ownline\/ui-react$/, replacement: path('./dist/ownline-ui.js') },
+    { find: '@ownline/ui-react/styles.css', replacement: path('./dist/ownline-ui.css') },
   ] },
   // The site consumes an already compiled library; do not Fast Refresh that bundle.
   plugins: [pageAuthentication, react({ exclude: /\/dist\// }), tailwindcss(), {
@@ -71,17 +71,17 @@ export default defineConfig(({ mode }) => ({
   }],
   appType: 'spa',
   server: {
-    host: '127.0.0.1', port: 5178, strictPort: true,
+    host: '127.0.0.1', port: 5198, strictPort: true,
     proxy: { '/api': apiTarget },
   },
   preview: {
-    host: '127.0.0.1', port: 5178, strictPort: true,
+    host: '127.0.0.1', port: 5198, strictPort: true,
     proxy: { '/api': apiTarget },
   },
   build: mode === 'web' ? { outDir: 'web-dist', copyPublicDir: false } : {
     // Keep the compiled component package watched during site development.
     outDir: mode === 'development' ? 'web-dist' : 'dist',
-    lib: { entry: path('./src/index.ts'), formats: ['es'], fileName: 'linepool-ui', cssFileName: 'linepool-ui' },
+    lib: { entry: path('./src/index.ts'), formats: ['es'], fileName: 'ownline-ui', cssFileName: 'ownline-ui' },
     rollupOptions: { external: (id: string) => /^(react|react-dom|motion|next-themes|class-variance-authority|clsx|tailwind-merge|glimm|liveline|iconoir-react)(\/|$)/.test(id) },
   },
 }));

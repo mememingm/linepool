@@ -56,7 +56,7 @@ export const pcConsoleMessages: Readonly<Record<string, string>> = {
   '没有待处理问题': 'No open issues', '新的投递失败、号码下线或库存风险会出现在这里。': 'New delivery failures, offline numbers or stock risks appear here.',
 
   // Console rewrite (2026-11-10): shell, overview, alerts and diagnosis.
-  'LINEPOOL 代理工作台': 'LINEPOOL agent console', '搜索订单号、号码…': 'Search orders or numbers…', '{count} 个问题影响收码': '{count} issues affect code delivery',
+  'OwnLine 代理工作台': 'OwnLine agent console', '搜索订单号、号码…': 'Search orders or numbers…', '{count} 个问题影响收码': '{count} issues affect code delivery',
   '切换深浅色': 'Toggle dark mode', '输入订单号、号码，或页面名称…': 'Order number, phone number or page…', '正在查找…': 'Searching…',
   '没有找到。号码可以只输入后几位。': 'Nothing found. You can type just the last digits of a number.', '投递': 'Deliveries', '打开': 'Open',
   '店铺已停用，仍有服务中的订单': 'Shop suspended with active orders', '这些买家收不到码，请联系平台': 'These buyers no longer get codes. Contact the platform.',
