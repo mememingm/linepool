@@ -1857,6 +1857,16 @@ ALTER TABLE upstream_accounts
 - 报告：`output/reports/ownline-o1-skeleton-20261112.md`。
 - 下一步：O2 后端站点接入和契约。
 
+#### RUN-20261112-llinepool-claude-03-O2
+
+- 日期、执行者、模式：2026-11-12，Claude（执行会话），change；总任务单 O2。只在 `D:/ownline`。
+- 结果：完成。提交：`c8504de`（共享核心只加 ownline 分支：按站点查表的默认值、生产校验、只收不发的能力、空模块、订单号前缀、脚本和 env 示例）、`3427383`（契约 `@linepool/contracts/ownline`）、`77ca91a`（条件迁移 056、itest 的 `ITEST_SITE`）。
+- 验收：`typecheck:all`、`build:all` 退出码 0；LP 集成测试改前 44/44，改后 44/44；OwnLine 集成测试 4/4；`RuntimeModule` 在 linepool 和 once（api、worker）下注册的模块与环境派生值，改前改后完全一致（对比清单在报告里）。
+- 迁移：最大编号核对后仍为 055；056 只在 `app.site_id='ownline'` 的库里生效。守卫函数由脚本从 048、046、049 的当前定义提取后加 ownline 分支。本阶段迁移只在 `_itest` 一次性库里执行过，sandbox 没动。
+- 数据库与外部操作：只创建和删除了 `linepool_itest_*`、`ownline_itest_*` 一次性库（4 次，都已删除）。
+- 报告：`output/reports/ownline-o2-site-20261112.md`（含决策记录）。
+- 下一步：O3 前端 mock 走通。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
