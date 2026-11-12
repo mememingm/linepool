@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
 import type { InboxWaitInput, PcCapability, PcMessage, PcNumber, PcPlanInput, User } from '@linepool/contracts';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -22,6 +23,25 @@ export const linePoolWaitServiceScope = (provider: 'pingcode-mock' | 'pingcode')
   AND EXISTS(SELECT 1 FROM number_platforms p JOIN provider_projects project
     ON project.provider=p.provider AND project.external_project_id=p.external_project_id AND project.platform_id=p.platform_id
     WHERE p.number_id=n.id AND p.platform_id=a.platform_id AND (p.is_available OR a.receiving_status='WAITING') AND p.provider=c.provider AND project.upstream_account_id=c.id)`;
+/** The single ACTIVE official shop whose agent connection owns number alias `n`. */
+const officialShopOf = (number: string) => `SELECT official.id,official.connection_id FROM shops official
+  WHERE official.connection_id=${number}.upstream_account_id AND official.site_id='linepool' AND official.kind='OFFICIAL' AND official.status='ACTIVE'`;
+/**
+ * Hosted service sold by the ACTIVE official shop: the buyer may ask the Worker to poll that agent connection sooner.
+ * Mirrors shop delivery eligibility (pc/shop-delivery.ts) plus the agent wait() number checks.
+ * Aliases a/n/c/o/sh/u are allocation, number, agent connection, order, shop and session owner.
+ */
+export const linePoolOfficialWaitScope = (provider: 'pingcode-mock' | 'pingcode') => `${linePoolAllocationScope()}
+  AND a.user_id=u.id AND a.number_id=n.id AND a.assigned_at<=now() AND a.released_at IS NULL
+  AND a.receiving_mode='HOSTED' AND a.expires_at>now()
+  AND o.id=a.order_id AND o.user_id=a.user_id AND o.fulfillment_status='COMPLETED' AND o.shop_id=sh.id
+  AND sh.connection_id=c.id AND sh.site_id='linepool' AND sh.kind='OFFICIAL' AND sh.status='ACTIVE'
+  AND u.auth_kind='LOCAL' AND u.account_status='ACTIVE'
+  AND (u.role='ADMIN' OR NOT EXISTS(SELECT 1 FROM agents g WHERE g.user_id=u.id AND g.status<>'ACTIVE'))
+  AND n.upstream_account_id=c.id AND NOT n.source_missing AND n.resource_status IN ('LOCAL','ONLINE')
+  AND (n.resource_expires_at>now() OR (c.provider='pingcode' AND n.resource_expires_at IS NULL))
+  AND c.storefront_id='linepool' AND c.owner_kind='AGENT' AND c.provider='${provider}'
+  AND NOT c.historical_only AND c.status='ACTIVE' AND c.auth_status='ACTIVE'`;
 
 @Injectable()
 export class PcConnections {
@@ -155,10 +175,12 @@ export class PcConnections {
       if (!input.waiting) {
         await client.query(`DELETE FROM pc_wait_demands d USING upstream_accounts c
           WHERE d.connection_id=c.id AND d.session_hash=$1 AND d.allocation_id=$2
-            AND c.storefront_id=$3 AND c.owner_kind='SELF_SERVICE'`, [sessionHash, input.allocationId, this.environment.siteId]);
+            AND c.storefront_id=$3 AND c.owner_kind IN ('SELF_SERVICE','AGENT')`, [sessionHash, input.allocationId, this.environment.siteId]);
         return { waitingUntil: null };
       }
       this.requireModule();
+      const official = await this.waitOfficialShop(client, user, sessionHash, input.allocationId);
+      if (official) return official;
       if (this.environment.pcProvider === 'pingcode') throw new ApiFailure(409, 'PC_PLATFORM_PROJECT_UNCONFIRMED', 'Real LinePool self-service requires the documented project metadata protocol');
       const { rows: [connection] } = await client.query<ConnectionRow>(`SELECT * FROM upstream_accounts
         WHERE storefront_id=$1 AND application_id=$2 AND issuer=$3 AND external_account_id=$4
@@ -186,6 +208,33 @@ export class PcConnections {
       await client.query('UPDATE upstream_accounts SET next_poll_at=LEAST(COALESCE(next_poll_at,now()),now()) WHERE id=$1', [connection.id]);
       return { waitingUntil: saved!.waiting_until.toISOString() };
     });
+  }
+  /**
+   * Official shop numbers belong to an AGENT connection whose codes the Worker delivers automatically; waiting only
+   * records a demand so the Worker polls that connection at PC_POLL_WAIT_SECONDS. Returns null for other sources.
+   */
+  private async waitOfficialShop(client: PoolClient, user: User, sessionHash: string, allocationId: string) {
+    const { rows: [shop] } = await client.query<{ connection_id: string }>(`SELECT official.connection_id
+      FROM number_allocations a JOIN phone_numbers n ON n.id=a.number_id
+      JOIN LATERAL (${officialShopOf('n')}) official ON true
+      WHERE a.id=$1 AND a.allocation_type='PLATFORM'`, [allocationId]);
+    if (!shop) return null;
+    await client.query('SELECT id FROM upstream_accounts WHERE id=$1 FOR UPDATE', [shop.connection_id]);
+    const { rows: [service] } = await client.query<{ number_id: string; waiting_until: Date }>(`SELECT a.number_id,
+      LEAST(a.expires_at,s.expires_at,clock_timestamp()+$5*interval '1 second') AS waiting_until
+      FROM number_allocations a JOIN phone_numbers n ON n.id=a.number_id JOIN upstream_accounts c ON c.id=n.upstream_account_id
+      JOIN orders o ON o.id=a.order_id JOIN shops sh ON sh.id=o.shop_id
+      JOIN sessions s ON s.token_hash=$4 JOIN users u ON u.id=s.user_id
+      WHERE a.id=$1 AND a.user_id=$2 AND c.id=$3 AND s.expires_at>now() AND ${linePoolOfficialWaitScope(this.environment.pcProvider)}
+      FOR SHARE OF a,n`, [allocationId, user.id, shop.connection_id, sessionHash, this.environment.values.PC_WAIT_SECONDS]);
+    if (!service) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'The selected platform service is unavailable or no longer assigned to this account');
+    // ON CONFLICT(connection_id,session_hash): repeated waits from one session renew the same demand.
+    const { rows: [saved] } = await client.query<{ waiting_until: Date }>(`INSERT INTO pc_wait_demands(connection_id,session_hash,number_id,allocation_id,waiting_until)
+      VALUES($1,$2,$3,$4,$5) ON CONFLICT(connection_id,session_hash) DO UPDATE
+        SET number_id=EXCLUDED.number_id,allocation_id=EXCLUDED.allocation_id,waiting_until=EXCLUDED.waiting_until RETURNING waiting_until`,
+    [shop.connection_id, sessionHash, service.number_id, allocationId, service.waiting_until]);
+    await client.query('UPDATE upstream_accounts SET next_poll_at=LEAST(COALESCE(next_poll_at,now()),now()) WHERE id=$1', [shop.connection_id]);
+    return { waitingUntil: saved!.waiting_until.toISOString() };
   }
   async savePlan(user: User, input: PcPlanInput, id?: string) {
     this.requireModule();

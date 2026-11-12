@@ -88,6 +88,8 @@ const schema = z.object({
   PC_POLL_IDLE_SECONDS: z.coerce.number().int().min(1).max(86400).default(60),
   PC_POLL_WAIT_SECONDS: z.coerce.number().int().min(1).max(86400).default(5),
   PC_WAIT_SECONDS: z.coerce.number().int().min(1).max(3600).default(120),
+  /** LinePool beta only: lets administrators grant points manually until real payment opens. */
+  ADMIN_POINTS_GRANT_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   PC_WORKER_CONNECTION_IDS: z.string().default('').transform(value => value.split(',').map(id => id.trim()).filter(Boolean))
     .pipe(z.array(z.uuid())),
   PC_WORKER_SCOPE: z.enum(['list', 'agents']).default('list'),

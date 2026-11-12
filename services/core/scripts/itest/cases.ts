@@ -26,6 +26,11 @@ import { MockReceivingProvider } from '../../src/providers/mock-receiving-provid
 import { Workspace } from '../../src/workspace.js';
 import { reserveOrderNumber } from '../../src/order-numbers.js';
 import { toUser, type UserRow } from '../../src/authentication.js';
+import { AdminController } from '../../src/admin-controller.js';
+import { CatalogSummaryController } from '../../src/controllers.js';
+import { AdminPointsGrant } from '../../src/admin-points-grant.js';
+import { digest } from '../../src/pc/model.js';
+import { adminPointsGrantInputSchema } from '@linepool/contracts/admin';
 
 const initialPoints = 1000;
 const unitPoints = 37;
@@ -101,7 +106,8 @@ async function withItestEnvironment<T>(run: (environment: Environment) => Promis
   finally { process.env = previous; }
 }
 
-async function withEnvironment<T>(site: 'linepool' | 'once', run: (environment: Environment) => Promise<T> | T): Promise<T> {
+async function withEnvironment<T>(site: 'linepool' | 'once', run: (environment: Environment) => Promise<T> | T,
+  extra: Record<string, string> = {}): Promise<T> {
   const previous = process.env;
   const databaseUrl = previous.DATABASE_URL?.trim() || 'postgresql://itest@127.0.0.1:5433/itest';
   const product = site === 'once' ? 'NUMBER_LEASE' : 'SMS_CODE';
@@ -110,7 +116,7 @@ async function withEnvironment<T>(site: 'linepool' | 'once', run: (environment: 
     PC_MODE: 'real', LOCAL_SANDBOX: 'false', PROCESS_ROLE: 'api',
     PC_BASE_URL: 'http://127.0.0.1:1', PC_CLIENT_SECRET: 'itest-client-secret',
     PC_APPLICATION_ID: 'itest-linepool', PC_ISSUER: 'itest-local',
-    PC_AUTH_CALLBACK_URL: 'http://127.0.0.1:5178/api/pc/auth/callback', PC_NUMBER_REGION: 'us',
+    PC_AUTH_CALLBACK_URL: 'http://127.0.0.1:5178/api/pc/auth/callback', PC_NUMBER_REGION: 'us', ...extra,
   };
   try { return await run(new Environment()); }
   finally { process.env = previous; }
@@ -1038,5 +1044,192 @@ export async function runIntegrationTests(db: Database, mock: Environment, shop:
     const row = page.data.find(item => item.shopId === fixtures.shopId);
     assert.equal(row?.agentName, 'Integration agent');
     assert.ok(page.data.every(item => item.outcome === 'NO_BUYER'));
+  });
+
+  const codeOf = (failure: unknown) => ((failure as ApiFailure).getResponse() as { error?: { code?: string } }).error?.code;
+  // K1–K4b: buyer waits on official shop numbers (real PC mode; SQL only, no provider client is constructed).
+  const localUser = (id: string): User => ({ id, email: `${id}@example.invalid`, displayName: 'Integration buyer', isDemo: false,
+    pointsBalance: 0, createdAt: new Date().toISOString(), role: 'USER', authKind: 'LOCAL', agentId: null });
+  const session = async (userId: string) => {
+    const token = `itest-session-${randomUUID()}-${randomUUID()}`;
+    await db.query("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 day')", [digest(token), userId]);
+    return token;
+  };
+  const officialService = async (areaCode: string) => {
+    const userId = await buyer(db);
+    await stock(db, fixtures, areaCode);
+    const order = await ordering(db, shop).create(userId, request(areaCode));
+    assert.equal(order.status, 'COMPLETED');
+    const { rows: [allocation] } = await db.query<{ id: string }>('SELECT id FROM number_allocations WHERE order_id=$1', [order.id]);
+    assert.ok(allocation);
+    return { userId, allocationId: allocation.id };
+  };
+  const demands = async (where: string, values: unknown[]) => (await db.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM pc_wait_demands WHERE ${where}`, values)).rows[0]!.count;
+  const deferPolling = () => db.query("UPDATE upstream_accounts SET next_poll_at=now()+interval '1 hour' WHERE id=$1", [fixtures.connectionId]);
+  const pollDue = async () => (await db.query<{ due: boolean }>('SELECT next_poll_at<=now() AS due FROM upstream_accounts WHERE id=$1',
+    [fixtures.connectionId])).rows[0]!.due;
+  const waits = await withEnvironment('linepool', environment => new PcConnections(db, environment));
+  const k: { userId: string; allocationId: string; token: string } = { userId: '', allocationId: '', token: '' };
+
+  await test('K1 a buyer waits on an official shop number in real PC mode', async () => {
+    const service = await officialService('891');
+    const token = await session(service.userId);
+    Object.assign(k, service, { token });
+    await deferPolling();
+    const result = await waits.waitInbox(localUser(service.userId), token, { allocationId: service.allocationId, waiting: true });
+    assert.ok(result.waitingUntil && Date.parse(result.waitingUntil) > Date.now());
+    assert.equal(await demands('connection_id=$1 AND session_hash=$2 AND allocation_id=$3', [fixtures.connectionId, digest(token), service.allocationId]), 1);
+    assert.equal(await pollDue(), true);
+  });
+
+  await test('K2 repeated waits from one session renew the same demand', async () => {
+    const before = await demands('connection_id=$1', [fixtures.connectionId]);
+    const again = await waits.waitInbox(localUser(k.userId), k.token, { allocationId: k.allocationId, waiting: true });
+    assert.ok(again.waitingUntil);
+    assert.equal(await demands('connection_id=$1', [fixtures.connectionId]), before);
+    assert.equal(await demands('session_hash=$1', [digest(k.token)]), 1);
+  });
+
+  await test('K3 cancelling removes only the current session and allocation', async () => {
+    const otherToken = await session(k.userId);
+    await waits.waitInbox(localUser(k.userId), otherToken, { allocationId: k.allocationId, waiting: true });
+    const agentToken = await session(fixtures.agentUserId);
+    await db.query(`INSERT INTO pc_wait_demands(connection_id,session_hash,number_id,waiting_until)
+      VALUES($1,$2,NULL,now()+interval '2 minutes')`, [fixtures.connectionId, digest(agentToken)]);
+    const cancelled = await waits.waitInbox(localUser(k.userId), k.token, { allocationId: k.allocationId, waiting: false });
+    assert.equal(cancelled.waitingUntil, null);
+    assert.equal(await demands('session_hash=$1', [digest(k.token)]), 0);
+    assert.equal(await demands('session_hash=$1 AND allocation_id=$2', [digest(otherToken), k.allocationId]), 1);
+    assert.equal(await demands('session_hash=$1 AND allocation_id IS NULL', [digest(agentToken)]), 1);
+  });
+
+  await test('K4 foreign, expired and released official services are rejected without writes', async () => {
+    const stranger = await buyer(db);
+    const strangerToken = await session(stranger);
+    // Service periods are immutable, so the expired service is a completed official order seeded in the past.
+    const expired = { userId: await buyer(db), allocationId: '' };
+    const expiredNumber = await stock(db, fixtures, '892');
+    // Earlier cases replace the seeded shop, so the fixture follows the currently ACTIVE official shop.
+    const { rows: [product] } = await db.query<{ id: string; shop_id: string; plan: string | null; duration_days: number; unit_points: number }>(
+      `SELECT p.id,p.shop_id,p.plan,p.duration_days,p.unit_points FROM shop_products p JOIN shops s ON s.id=p.shop_id
+        WHERE s.site_id='linepool' AND s.kind='OFFICIAL' AND s.status='ACTIVE' AND s.connection_id=$1
+          AND p.region_id='us' AND p.platform_id='Telegram' AND p.is_active AND NOT p.admin_hold ORDER BY p.created_at LIMIT 1`, [fixtures.connectionId]);
+    assert.ok(product);
+    await db.transaction(async client => {
+      const orderId = randomUUID();
+      await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
+        duration_days,idempotency_key,fulfillment_status,completed_at,shop_id,shop_product_id)
+        VALUES($1,$2,$3,'us','Telegram',$4,'Expired official week',1,$5,$5,$6,$7,'COMPLETED',now(),$8,$9)`,
+      [orderId, `LP-ITEST-K4-${orderId}`, expired.userId, product.plan, product.unit_points, product.duration_days, randomUUID(), product.shop_id, product.id]);
+      const reservation = await reserveOrderPoints(client, await lockPointAccount(client, expired.userId),
+        { orderId, points: product.unit_points, description: 'Expired service fixture' });
+      await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
+      const { rows: [allocation] } = await client.query<{ id: string }>(`INSERT INTO number_allocations(number_id,platform_id,user_id,order_id,assigned_at,expires_at)
+        VALUES($1,'Telegram',$2,$3,now()-interval '8 days',now()-interval '1 day') RETURNING id`, [expiredNumber.numberId, expired.userId, orderId]);
+      expired.allocationId = allocation!.id;
+    });
+    const released = await officialService('893');
+    await db.query('UPDATE number_allocations SET released_at=now() WHERE id=$1', [released.allocationId]);
+    const cases: Array<[string, string, string]> = [
+      [stranger, strangerToken, k.allocationId],
+      [expired.userId, await session(expired.userId), expired.allocationId],
+      [released.userId, await session(released.userId), released.allocationId],
+    ];
+    for (const [userId, token, allocationId] of cases) {
+      await deferPolling();
+      await assert.rejects(waits.waitInbox(localUser(userId), token, { allocationId, waiting: true }),
+        (failure: unknown) => failure instanceof ApiFailure && failure.getStatus() === 404);
+      assert.equal(await demands('session_hash=$1', [digest(token)]), 0);
+      assert.equal(await pollDue(), false);
+    }
+  });
+
+  await test('K4b non-official services keep the real-PC 409', async () => {
+    const userId = await buyer(db);
+    const number = await stock(db, fixtures, '894', 'pingcode-mock');
+    const { rows: [allocation] } = await db.query<{ id: string }>(`INSERT INTO number_allocations(number_id,platform_id,user_id,assigned_at,expires_at)
+      VALUES($1,'Telegram',$2,now(),now()+interval '7 days') RETURNING id`, [number.numberId, userId]);
+    const token = await session(userId);
+    await assert.rejects(waits.waitInbox(localUser(userId), token, { allocationId: allocation!.id, waiting: true }),
+      (failure: unknown) => failure instanceof ApiFailure && failure.getStatus() === 409
+        && codeOf(failure) === 'PC_PLATFORM_PROJECT_UNCONFIRMED');
+    assert.equal(await demands('session_hash=$1', [digest(token)]), 0);
+  });
+
+  // K5–K8: LinePool beta-only manual point grants.
+  const grants = await withEnvironment('linepool', environment => new AdminPointsGrant(db, environment), { ADMIN_POINTS_GRANT_ENABLED: 'true' });
+  const grantInput = (points = 50, reason = 'Beta tester top-up') => ({ points, reason, idempotencyKey: `itest-grant-${randomUUID()}` });
+  const status = (expected: number) => (failure: unknown) => failure instanceof ApiFailure && failure.getStatus() === expected;
+
+  await test('K5 a grant credits COMPENSATION points with a neutral buyer description and an audit', async () => {
+    const userId = await buyer(db);
+    const before = await wallet(db, userId);
+    const input = grantInput(50, 'Beta tester top-up');
+    const result = await grants.grant(fixtures.adminId, userId, input);
+    const after = await wallet(db, userId);
+    assert.equal(after.available_points - before.available_points, 50);
+    assert.deepEqual(result, { userId, points: 50, availablePoints: after.available_points, frozenPoints: after.frozen_points });
+    const { rows: [entry] } = await db.query<{ type: string; delta: number; description: string }>(`SELECT l.type,l.delta,l.description
+      FROM point_ledger l JOIN point_accounts a ON a.id=l.account_id WHERE a.user_id=$1 ORDER BY l.sequence DESC LIMIT 1`, [userId]);
+    assert.deepEqual(entry, { type: 'COMPENSATION', delta: 50, description: '平台发放积分' });
+    const { rows: audits } = await db.query<{ reason: string; after_data: { points: number; reason: string } }>(
+      "SELECT reason,after_data FROM admin_audit WHERE action='USER_POINTS_GRANT' AND target_id=$1", [userId]);
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0]!.reason, 'Beta tester top-up');
+    assert.equal(audits[0]!.after_data.points, 50);
+  });
+
+  await test('K6 one idempotency key grants once; different parameters conflict', async () => {
+    const userId = await buyer(db);
+    const before = await wallet(db, userId);
+    const input = grantInput(30);
+    const first = await grants.grant(fixtures.adminId, userId, input);
+    const repeated = await grants.grant(fixtures.adminId, userId, input);
+    assert.deepEqual(repeated, first);
+    assert.equal((await wallet(db, userId)).available_points - before.available_points, 30);
+    await assert.rejects(grants.grant(fixtures.adminId, userId, { ...input, points: 31 }),
+      (failure: unknown) => status(409)(failure) && codeOf(failure) === 'IDEMPOTENCY_CONFLICT');
+  });
+
+  await test('K7 grants reject a closed switch, non-admins, invalid input and disabled users', async () => {
+    const userId = await buyer(db);
+    const closed = await withEnvironment('linepool', environment => new AdminPointsGrant(db, environment));
+    assert.equal(closed.enabled, false);
+    await assert.rejects(closed.grant(fixtures.adminId, userId, grantInput()), status(403));
+    await assert.rejects(grants.grant(userId, userId, grantInput()), status(403));
+    for (const points of [0, -5, 1.5, 10001]) await assert.rejects(grants.grant(fixtures.adminId, userId, grantInput(points)), status(400));
+    for (const reason of ['', ' ', 'x', 'y'.repeat(201)]) await assert.rejects(grants.grant(fixtures.adminId, userId, grantInput(10, reason)), status(400));
+    assert.equal(adminPointsGrantInputSchema.safeParse(grantInput(0)).success, false);
+    assert.equal(adminPointsGrantInputSchema.safeParse(grantInput(10, 'x')).success, false);
+    await assert.rejects(grants.grant(fixtures.adminId, randomUUID(), grantInput()), status(404));
+    await db.query("UPDATE users SET account_status='DISABLED' WHERE id=$1", [userId]);
+    await assert.rejects(grants.grant(fixtures.adminId, userId, grantInput()),
+      (failure: unknown) => status(403)(failure) && codeOf(failure) === 'ACCOUNT_RESTRICTED');
+    const { rows: [audit] } = await db.query<{ count: number }>("SELECT count(*)::int AS count FROM admin_audit WHERE action='USER_POINTS_GRANT' AND target_id=$1", [userId]);
+    assert.equal(audit!.count, 0);
+  });
+
+  await test('K8 the grant endpoint does not exist on ONCE', async () => {
+    const onceControllers = await withEnvironment('once', environment =>
+      Promise.resolve(RuntimeModule.forRoot(environment, db).controllers ?? []));
+    assert.equal(onceControllers.includes(AdminController), false);
+    const onceGrants = await withEnvironment('once', environment => new AdminPointsGrant(db, environment), { ADMIN_POINTS_GRANT_ENABLED: 'true' });
+    assert.equal(onceGrants.enabled, false);
+    await assert.rejects(onceGrants.grant(fixtures.adminId, randomUUID(), grantInput()), status(404));
+  });
+
+  await test('K9 the public catalog summary lists only stocked offers and never stock counts', async () => {
+    await stock(db, fixtures, '895');
+    const summary = await new Workspace(db, shop).catalogSummary();
+    assert.ok(summary.platforms.includes('Telegram'));
+    assert.ok(summary.durationsDays.includes(7));
+    assert.ok(summary.minUnitPoints !== null && summary.minUnitPoints > 0);
+    assert.deepEqual(summary.regions.map(region => region.id), ['us']);
+    assert.equal(summary.oneTime, false);
+    assert.equal(JSON.stringify(summary).includes('vailableCount'), false);
+    const linepoolControllers = await withEnvironment('linepool', environment =>
+      Promise.resolve(RuntimeModule.forRoot(environment, db).controllers ?? []));
+    assert.ok(linepoolControllers.includes(CatalogSummaryController));
   });
 }

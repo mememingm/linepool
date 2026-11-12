@@ -143,6 +143,13 @@ export class NumberServicesController {
     return { data: await this.numbers.usage(request.user.id, id, input) };
   }
 }
+/** Public, aggregated storefront summary for the home page (no session; no stock counts). */
+@Controller('catalog')
+export class CatalogSummaryController {
+  constructor(private readonly workspace: Workspace) {}
+  @Get('summary')
+  async summary() { return { data: await this.workspace.catalogSummary() }; }
+}
 @Controller('health')
 export class HealthController {
   constructor(private readonly db: Database, private readonly environment: Environment) {}

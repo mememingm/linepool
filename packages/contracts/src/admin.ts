@@ -28,6 +28,14 @@ export type AdminOrdersQuery = z.infer<typeof adminOrdersQuerySchema>;
 export const serviceDurationSchema = z.union([z.literal(7), z.literal(30)]);
 export const reasonSchema = z.string().trim().min(3).max(500);
 export const adminPasswordResetInputSchema = z.strictObject({ newPassword: passwordSchema, reason: reasonSchema });
+/** LinePool beta-only manual grant: positive points only; the key is created when the dialog opens. */
+export const adminPointsGrantInputSchema = z.strictObject({
+  points: z.number().int().min(1).max(10000),
+  reason: z.string().trim().min(2).max(200),
+  idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,128}$/),
+});
+export type AdminPointsGrantInput = z.infer<typeof adminPointsGrantInputSchema>;
+export const adminPointsGrantResultSchema = z.object({ userId: uuidSchema, points: z.number().int(), availablePoints: z.number(), frozenPoints: z.number() });
 export type AdminPasswordResetInput = z.infer<typeof adminPasswordResetInputSchema>;
 export const userStatusInputSchema = z.strictObject({ status: z.enum(['ACTIVE', 'DISABLED']), reason: reasonSchema });
 export const numberActionInputSchema = z.discriminatedUnion('action', [

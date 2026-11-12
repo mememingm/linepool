@@ -4,7 +4,7 @@ import { Throttle } from '@nestjs/throttler';
 import { uuidSchema, serviceSchema, adminRechargeQuerySchema, rechargeSettingsInputSchema,
   platformCodeRuleInputSchema, receivingReviewInputSchema, type PlatformCodeRuleInput, type ReceivingReviewInput,
   type AdminRechargeQuery, type RechargeSettingsInput } from '@linepool/contracts';
-import { adminPasswordResetInputSchema, type AdminPasswordResetInput, adminQuerySchema, numberActionInputSchema, productInputSchema, userStatusInputSchema,
+import { adminPasswordResetInputSchema, type AdminPasswordResetInput, adminPointsGrantInputSchema, type AdminPointsGrantInput, adminQuerySchema, numberActionInputSchema, productInputSchema, userStatusInputSchema,
   adminWebhookRetryInputSchema, type AdminWebhookRetryInput, productSyncInputSchema, type ProductSyncInput, platformInputSchema, type PlatformInput, officialShopInputSchema, type OfficialShopInput, shopProductHoldInputSchema, type ShopProductHoldInput,
   adminShopDeliveryQuerySchema, type AdminShopDeliveryQuery,
   adminShopDeliveryAttemptQuerySchema, type AdminShopDeliveryAttemptQuery,
@@ -12,6 +12,7 @@ import { adminPasswordResetInputSchema, type AdminPasswordResetInput, adminQuery
 import { SessionGuard, type SessionRequest } from './authentication.js';
 import { SchemaPipe } from './http.js';
 import { Administration, AdminGuard, type AdminSection } from './administration.js';
+import { AdminPointsGrant } from './admin-points-grant.js';
 import { Recharge } from './recharge.js';
 import { UpstreamIntegration } from './upstream-integration.js';
 import { WebhookInbox } from './providers/webhook-inbox.js';
@@ -23,7 +24,8 @@ const detailSectionSchema = z.enum(['users', 'numbers', 'orders']);
 @UseGuards(SessionGuard, AdminGuard)
 export class AdminController {
   constructor(private readonly admin: Administration, private readonly recharge: Recharge,
-    private readonly integration: UpstreamIntegration, private readonly inbox: WebhookInbox, private readonly receiving: LinePoolReceiving) {}
+    private readonly integration: UpstreamIntegration, private readonly inbox: WebhookInbox, private readonly receiving: LinePoolReceiving,
+    private readonly pointsGrant: AdminPointsGrant) {}
   @Get('session')
   session(@Req() request: SessionRequest) { return { data: request.user }; }
   @Get('summary')
@@ -117,12 +119,21 @@ export class AdminController {
     @Query(new SchemaPipe(adminQuerySchema)) input: AdminQuery) { return this.admin.list(section, input); }
   @Get(':section/:id')
   async detail(@Param('section', new SchemaPipe(detailSectionSchema)) section: 'users' | 'numbers' | 'orders',
-    @Param('id', new SchemaPipe(uuidSchema)) id: string) { return { data: await this.admin.detail(section, id) }; }
+    @Param('id', new SchemaPipe(uuidSchema)) id: string) {
+    const detail = await this.admin.detail(section, id);
+    return { data: section === 'users' ? { ...detail, pointsGrantEnabled: this.pointsGrant.enabled } : detail };
+  }
   @Post('users/:id/reset-password')
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async resetPassword(@Req() req: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
     @Body(new SchemaPipe(adminPasswordResetInputSchema)) input: AdminPasswordResetInput) {
     return { data: await this.admin.resetPassword(req.user.id, id, input) };
+  }
+  @Post('users/:id/points-grant')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async grantPoints(@Req() req: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(adminPointsGrantInputSchema)) input: AdminPointsGrantInput) {
+    return { data: await this.pointsGrant.grant(req.user.id, id, input) };
   }
   @Patch('users/:id/status')
   async userStatus(@Req() req: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,

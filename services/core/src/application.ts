@@ -3,7 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { Authentication, SessionGuard } from './authentication.js';
 import { PasswordRecovery } from './password-recovery.js';
-import { AuthController, PasswordRecoveryController, HealthController, WorkspaceController, NumberServicesController } from './controllers.js';
+import { AuthController, PasswordRecoveryController, HealthController, WorkspaceController, NumberServicesController, CatalogSummaryController } from './controllers.js';
 import { SiteAccountController } from './account-controller.js';
 import { Database } from './database.js';
 import { Environment } from './environment.js';
@@ -12,6 +12,7 @@ import { Ordering } from './ordering.js';
 import { Workspace } from './workspace.js';
 import { AdminController } from './admin-controller.js';
 import { Administration, AdminGuard } from './administration.js';
+import { AdminPointsGrant } from './admin-points-grant.js';
 import { NumberServices } from './number-services.js';
 import { NumberServiceProvider, MockNumberServiceProvider } from './number-service-provider.js';
 import { ReceivingProvider } from './providers/receiving-provider.js';
@@ -71,7 +72,7 @@ export class RuntimeModule {
     const providers: Provider[] = [
       { provide: Environment, useValue: environment },
       { provide: Database, useValue: database },
-      Authentication, SessionGuard, PasswordRecovery, Workspace, Administration, AdminGuard, Recharge,
+      Authentication, SessionGuard, PasswordRecovery, Workspace, Administration, AdminGuard, AdminPointsGrant, Recharge,
       ReceivingSync, WebhookInbox, LinePoolReceiving, ShopDelivery, ProviderSyncService, PcHttpProvider, LocalPlatformInventory, AgentAftersales,
       { provide: MockReceivingProvider, useFactory: (config: Environment) => new MockReceivingProvider(config), inject: [Environment] },
       { provide: ReceivingProvider, useExisting: MockReceivingProvider },
@@ -109,7 +110,7 @@ export class RuntimeModule {
       controllers: [
         AuthController, PasswordRecoveryController, HealthController,
         PcAuthController, PcController, PcAdminController,
-        ...(linepool ? [WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController, AgentInventoryController] : [SiteAccountController]),
+        ...(linepool ? [CatalogSummaryController, WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController, AgentInventoryController] : [SiteAccountController]),
         ...(once ? [OnceCatalogController, OnceLeaseController, OnceMessageController, OncePointsController, OnceAdminPointsController, OnceAdminController, OnceMockWebhookController] : []),
         ...(linepool ? [PingCodeWebhookController] : []),
       ],

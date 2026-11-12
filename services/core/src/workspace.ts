@@ -2,8 +2,9 @@ import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import type {
   Account, AssignedNumber, InboxQuery, NumbersQuery, ListQuery, PointsQuery, Order, OrderDetail,
-  PaginationQuery, PaginatedResponse, SmsMessage, ReceivingMode, ReceivingStatus,
+  PaginationQuery, PaginatedResponse, SmsMessage, ReceivingMode, ReceivingStatus, CatalogSummary,
 } from '@linepool/contracts';
+import { isStorefrontRegion } from '@linepool/contracts';
 import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { type UserRow, toUser } from './authentication.js';
@@ -130,6 +131,21 @@ export class Workspace {
       })),
       platforms: platformCatalog.map(platform => ({ ...platform, available: offers.rows.some(offer => offer.service === platform.name && offer.available_count > 0) })),
       isDemo: true as const,
+    };
+  }
+  /** Public: only offers with stock today, aggregated so the home page never claims what cannot be bought. */
+  async catalogSummary(): Promise<CatalogSummary> {
+    const catalog = await this.catalog();
+    const offers = catalog.offers.filter(offer => offer.availableCount > 0 && isStorefrontRegion(offer.region) && (offer.receivingMode === 'ONE_TIME'
+      ? offer.durationDays === null && offer.windowMinutes === 15 : offer.durationDays === 7 || offer.durationDays === 30));
+    const hosted = offers.filter(offer => offer.receivingMode !== 'ONE_TIME');
+    return {
+      platforms: [...new Set(offers.map(offer => offer.service))].sort(),
+      durationsDays: [...new Set(hosted.map(offer => offer.durationDays!))].sort((a, b) => a - b),
+      minUnitPoints: offers.length ? Math.min(...offers.map(offer => offer.unitPoints)) : null,
+      regions: catalog.regions.filter(region => offers.some(offer => offer.region === region.id))
+        .map(region => ({ id: region.id, name: region.name, english: region.english, prefix: region.prefix, area: region.area })),
+      oneTime: offers.some(offer => offer.receivingMode === 'ONE_TIME'),
     };
   }
   private async readPage<T, Row extends Record<string, unknown>>(

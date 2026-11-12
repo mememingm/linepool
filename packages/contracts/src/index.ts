@@ -96,6 +96,11 @@ export const catalogSchema = z.object({
   regions: z.array(regionSchema), services: z.array(serviceSchema), offers: z.array(offerSchema), isDemo: z.literal(true),
   platforms: z.array(z.object({ name: z.string(), slug: z.string(), popular: z.boolean(), available: z.boolean() })).optional(),
 });
+/** Public home-page summary of what is on sale now; no stock counts (live stock stays behind sign-in). */
+export const catalogSummarySchema = z.object({
+  platforms: z.array(z.string()), durationsDays: z.array(z.number().int().positive()), minUnitPoints: z.number().int().nonnegative().nullable(),
+  regions: z.array(z.object({ id: regionIdSchema, name: z.string(), english: z.string(), prefix: z.string(), area: z.string() })), oneTime: z.boolean(),
+});
 export const createOrderInputSchema = z.strictObject({
   region: regionIdSchema, service: serviceSchema, plan: planIdSchema,
   receivingMode: receivingModeSchema.default('HOSTED'),
@@ -173,5 +178,6 @@ export type PointsResponse = z.infer<typeof pointsResponseSchema>;
 export type Account = z.infer<typeof accountSchema>;
 export type AccountProfileInput = z.infer<typeof accountProfileInputSchema>;
 export type Catalog = z.infer<typeof catalogSchema>;
+export type CatalogSummary = z.infer<typeof catalogSummarySchema>;
 export type Dashboard = z.infer<typeof dashboardSchema>;
 export type PaginatedResponse<T> = { data: T[]; pagination: z.infer<typeof paginationSchema> };
