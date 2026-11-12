@@ -1867,6 +1867,16 @@ ALTER TABLE upstream_accounts
 - 报告：`output/reports/ownline-o2-site-20261112.md`（含决策记录）。
 - 下一步：O3 前端 mock 走通。
 
+#### RUN-20261112-llinepool-claude-03-O3
+
+- 日期、执行者、模式：2026-11-12，Claude（执行会话），change；总任务单 O3。
+- 结果：完成。提交：`b590853`（删除 ownline-web 中经导入图确认不可达的 LP 按平台页面，共 139 个文件）、`51779e1`（OwnLine 公开选号、买家、代理、白标店铺、管理后台页面，基于契约的客户端，前端 Mock API）。
+- 验收：40 步 mock 端到端流程全部符合预期（含被抢号推荐、锁号超时、积分不足、额度用完、进货失败、空列表、服务不可用，以及上一任号主的短信不可见）；浅色、深色、390px 共 90 张截图，没有 LINEPOOL、"平台"、"托管"、UUID 文字，没有横向溢出，没有运行时异常；正式构建产物里搜不到 mock 代码；`typecheck:all`、`build:all` 通过；LP 集成测试 44/44；LP 和 ONCE 前端没有改动。
+- 决策：代理工作台、管理后台、买家工作台在 `src/ownline/` 下重写（LP 版本绑定 LP 专属接口）；登录和注册沿用 LP 页面，只改回跳白名单；积分文案改为"官方发放积分"。
+- 数据库与外部操作：无（Vite 5198 mock 模式，检查后已停止）。
+- 报告：`output/reports/ownline-o3-frontend-mock-20261112.md`。
+- 下一步：O4 建 `ownline_sandbox` 并执行迁移。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
