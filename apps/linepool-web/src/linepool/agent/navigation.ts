@@ -15,7 +15,6 @@ export const pcAgentPages = [
   { id: 'settings', path: '/agent/settings', group: '设置', title: '代理设置', description: '查看代理身份，调整界面显示偏好。' },
 ] as const;
 export type PcAgentPage = typeof pcAgentPages[number]['id'];
-export const pcAgentMenu = (['经营', '资源', '工具'] as const).map(label => ({ label, pages: pcAgentPages.filter(page => page.group === label) }));
 
 /** PARTNER = 合作伙伴代理（一级，平台直签）; SUBAGENT = 下级代理（二级）. */
 export type AgentTier = 'PARTNER' | 'SUBAGENT';
