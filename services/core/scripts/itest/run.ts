@@ -6,6 +6,11 @@ import { migrateDatabase } from '../../db/migrate.js';
 import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { runIntegrationTests } from './cases.js';
+import { runOwnlineIntegrationTests } from './ownline-cases.js';
+
+/** Site under test: `linepool` (default, the historical suite) or `ownline`. Selected only by ITEST_SITE. */
+const site = process.env.ITEST_SITE === 'ownline' ? 'ownline' : 'linepool';
+if (process.env.ITEST_SITE && process.env.ITEST_SITE !== site) throw new Error('ITEST_SITE must be linepool or ownline');
 
 // Explicit maintenance credentials only: never load .env or fall back to DATABASE_URL/PG*.
 function targets() {
@@ -18,13 +23,13 @@ function targets() {
     || !admin.username || !admin.password || admin.pathname !== '/postgres' || admin.search || admin.hash) {
     throw new Error('Maintenance URL requires credentials, host 127.0.0.1, a non-5432 port, /postgres, and no URL options');
   }
-  const database = `linepool_itest_${randomBytes(8).toString('hex')}_itest`;
+  const database = `${site}_itest_${randomBytes(8).toString('hex')}_itest`;
   const target = new URL(admin.href);
   target.pathname = `/${database}`;
   // Hard-coded target policy; no environment flag can permit sandbox, remote hosts or another database name.
   if (target.hostname !== '127.0.0.1' || Number(target.port) === 5432
-    || !/^linepool_itest_[a-f0-9]{16}_itest$/.test(database) || !database.endsWith('_itest')) {
-    throw new Error('Integration target must be a fresh local linepool_itest_<suffix>_itest database');
+    || !/^(linepool|ownline)_itest_[a-f0-9]{16}_itest$/.test(database) || !database.endsWith('_itest')) {
+    throw new Error('Integration target must be a fresh local <site>_itest_<suffix>_itest database');
   }
   const config = {
     host: '127.0.0.1', port: Number(admin.port),
@@ -40,12 +45,12 @@ function environment(target: URL, mode: 'mock' | 'real') {
     // The existing NODE_ENV=test helper permits *_test, not *_itest. This harness enforces its own stricter
     // database boundary above and supplies a completely isolated development configuration to the services.
     process.env = {
-      NODE_ENV: 'development', SITE_ID: 'linepool', DATABASE_URL: target.href, PC_MODE: mode,
+      NODE_ENV: 'development', SITE_ID: site, DATABASE_URL: target.href, PC_MODE: mode,
       LOCAL_SANDBOX: 'false', PROCESS_ROLE: 'api',
       // Only the SQL-backed shop ordering/delivery classes are constructed; no real provider client exists.
       PC_BASE_URL: 'http://127.0.0.1:1', PC_CLIENT_SECRET: 'itest-local-unused',
-      PC_APPLICATION_ID: 'itest-linepool', PC_ISSUER: 'itest-local',
-      PC_AUTH_CALLBACK_URL: 'http://127.0.0.1:5178/api/pc/auth/callback', PC_NUMBER_REGION: 'us',
+      PC_APPLICATION_ID: `itest-${site}`, PC_ISSUER: 'itest-local',
+      PC_AUTH_CALLBACK_URL: `http://127.0.0.1:${site === 'ownline' ? 5198 : 5178}/api/pc/auth/callback`, PC_NUMBER_REGION: 'us',
     };
     return new Environment();
   } finally {
@@ -70,7 +75,7 @@ async function main() {
     await assertIdentity(admin, 'postgres', adminConfig.port);
     await admin.query(`CREATE DATABASE "${database}" TEMPLATE template0`);
     created = true;
-    await admin.query(`ALTER DATABASE "${database}" SET app.site_id='linepool'`);
+    await admin.query(`ALTER DATABASE "${database}" SET app.site_id='${site}'`);
     console.log(`Created integration database ${database}`);
     const migration = new pg.Client(testConfig);
     try {
@@ -84,7 +89,7 @@ async function main() {
         { email: 'itest-legacy-middle@example.invalid', name: 'Legacy middle', at: '2025-01-02T00:00:00Z' },
       ];
       const applied = await migrateDatabase(migration, new URL('../../../../db/migrations/', import.meta.url), async file => {
-        if (!file.startsWith('055_')) return;
+        if (!file.startsWith('055_') || site !== 'linepool') return;
         for (const user of legacyUsers) {
           await migration.query('INSERT INTO users(email,password_hash,display_name,created_at) VALUES($1,$2,$3,$4)',
             [user.email, 'itest-no-login', user.name, user.at]);
@@ -97,7 +102,8 @@ async function main() {
     const mock = environment(target, 'mock');
     const shop = environment(target, 'real');
     db = new Database(mock);
-    await runIntegrationTests(db, mock, shop);
+    if (site === 'ownline') await runOwnlineIntegrationTests(db, mock, testConfig);
+    else await runIntegrationTests(db, mock, shop);
   } finally {
     try {
       await db?.onModuleDestroy();
