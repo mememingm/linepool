@@ -21,6 +21,8 @@
 | 审计修复第 2 单：短号显示、刷新与失败数、人工处理指引、i18n | `9e199d7` |
 | 审计修复第 2 单文档记录 | `58bd064` |
 | 第一期收尾整理：删死代码、归档文档、上线清单 | 见第 10 节最新 RUN 记录 |
+| 买家端上线修复：官方店铺等码、后台内测加积分（`ADMIN_POINTS_GRANT_ENABLED`）、公开在售汇总、K1–K9 | `b3d4d1f` |
+| 买家端上线修复：首页按在售显示、买家文案、客服占位、深色订单卡片、侧栏去代理中心、后台加积分对话框 | `7a7923e` |
 
 **上线前清单（本单只记录，不执行）**
 
@@ -405,6 +407,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | R3 | 店铺各自定价闭环已实页验收（本机sandbox）；新接码规则仍待验收 | 既有ONE_TIME/HOSTED规则及047/048/049/050状态见历史RUN。用户确认各店自定商品后，cc-10集成051与店铺商品路径；24092仅对linepool_v42_sandbox/lp_v42_owner应用051，核验46条迁移全齐、shop_products表/索引及orders新列存在，表当前0行。2026-11-10用户手动实页验证：oncetest创建“测试”（美国/Google/30天/100积分），前台仅见该商品，85积分提示不足；只读核对shop_products 1行、admin_hold=false、catalog仅该offer、无新shop订单/Google分配。后续用户将测试改为10积分、新增测试2（Telegram/1积分）；两笔店铺订单COMPLETED，余额85→75→74，Google/Telegram各分配1个号码，catalog可售2/1，快照含shopId/shopProductId/version。管理员下架/恢复已实际发生：`SHOP_PRODUCT_HOLD`（reason 123，v2→v3）与 `SHOP_PRODUCT_RELEASE`（reason 111，v3→v4），当前 `admin_hold=false`，catalog 恢复两项可售 2/1，audit 记录完整 | RUN-20261110-llinepool-cc-10；RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-05；RUN-20261110-llinepool-24056-06；RUN-20261110-llinepool-24056-07 |
 | R4 | PC代理工作台主体已重建（代码已集成／待实页验收） | LP按“保留PC数据层、移植旧版界面”方案重建：AgentAdminShell只负责身份分流与外壳，主体拆为agent/pc/六页（概览/号码库存/套餐与价格/验证码与短信/PC连接/代理设置），复用旧AgentChartPanel、指标卡、筛选栏、库存表、分页与汇总条；旧pages.tsx九页及/agent-inventory数据层不挂载（写操作仍由LegacyDistributionGuard拒绝）。ONCE无旧版工作台，仅补号码筛选/分页、概览最近消息与消息数。两站tsc、生产构建及upstream117/catalog13校验通过；本轮未做浏览器实页观察。同步继续搁置，UNAVAILABLE不处理 | RUN-20261109-llinepool-cc-01；RUN-20261109-llinepool-9244-04 |
 | R5 | LP/ONCE本机测试服务已启动；ONCE无worker | 原5433集群不初始化；仅linepool_v42_sandbox执行051。LP API使用real应用配置，Worker使用PC8 subject8与oncetest subject30的两个连接UUID白名单，5178前端已启动，三个进程均ready/persistent；直连API、5178代理health和前端首页返回200。两连接最近同步时间更新；本轮未新增店铺商品或下单。ONCE API/前端随后由RUN-24056-02启动（real登录配置，worker未启动），ONCE数据/迁移未操作 | RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-02 |
+
+2026-11-12 买家端上线修复（任务单 `D:/lp-buyer-launch-fix-task.md`）已提交（`b3d4d1f`、`7a7923e`）：官方店铺号码可等码、后台内测加积分（开关默认关）、首页改读公开汇总 `/api/catalog/summary`、买家文案与客服占位。LP API 尚未重启，下一步重新执行《上线前本地测试》。见 RUN-20261112-llinepool-claude-02。
 
 2026-11-11 管理后台打磨第 1 轮 A 批（任务单 `D:/lp-admin-polish-1-task.md`）已完成并提交（`c144151`）：订单一页通、投递失败分页与重试确认、PC 连接代理名与异常筛选、概览新增今日充值和三类待处理、店铺商品搜索分页、侧栏重组；旧全站商品因查询约 18 秒超时改为默认隐藏。B/C 批随后完成（RUN-20261111-commander-02），仅 vite.config 页面登录检查相关两项待用户决定。LP API 已于 17:47 以 `lp-api4` 重启。见 RUN-20261111-commander-01/02。
 
@@ -1773,6 +1777,55 @@ ALTER TABLE upstream_accounts
 - 未完成/阻塞：L1 正式部署方案（需另行授权）、L2 正式库按 `deploy/README.md` 配置、L3/L6 真实短信全流程、L4 Google（22000）样本、L5 索引补建（需新迁移另开单）、L7 仓库私有确认；第 2 单残留的 §5.2 写操作页面检查仍未做。
 - 下一步：按 L1–L7 推进上线准备；管理后台与买家工作台改版、ONCE 清理、审计【第二期前】项（投递识别加强、补测试、拆 AdminShell 与 agent-inventory、清理依赖）另开任务单。
 - 已同步：本文顶部“第一期状态”、第 11 节提示、`docs/handoff/CURRENT.md`、`docs/handoff/archive/README.md` 与 `briefs-2026-11/README.md`。
+
+#### RUN-20261112-llinepool-claude-02
+
+- 日期、执行者、模式：2026-11-12，Claude（指挥会话；用户在会话中先让优化任务单，随后直接要求执行），change；任务单 `D:/lp-buyer-launch-fix-task.md`（买家端上线修复：等码、手动加积分、首页与文案，依据买家走查报告 `output/reports/lp-buyer-dogfood-20261112.md` 的 U01、U03～U08、U13、U15）。基线 `b91921a`，分支 `feature/lp-unified-shop`。
+- 用户已定：内测期间积分由管理员在后台手动发放（仅内测）；客服只放占位入口；第一期只上 LP、只卖官方店铺商品，一次性接码不做，买家工作台改版放第二期。会话中新增一项决定：首页数据改用新的**公开汇总接口** `GET /api/catalog/summary`（只给平台、期限、最低价、地区，不给库存数），`/api/catalog` 仍需登录。原因是 `/api/catalog` 有 `SessionGuard`，未登录访客读不到。
+- 本轮结果：完成。代码、集成测试、页面检查和文档均已完成；未在 sandbox 做任何写操作，未重启 LP API/Worker。
+- 后端（提交 `b3d4d1f`）：
+  - `pc/connections.ts`：在 `waitInbox()` 的 `pcProvider` 判断之前插入 `waitOfficialShop()`。判断依据是号码的 `upstream_account_id` 等于 `shops(kind='OFFICIAL', status='ACTIVE')` 的 `connection_id`。分配有效时，在该代理连接上写入或续期等待记录（带 `allocation_id`），并把 `next_poll_at` 拉到当前时间；无效时（他人、过期、已释放）返回 404，不写记录；非官方店铺来源仍返回原来的 409。新增 `linePoolOfficialWaitScope`，判定条件与 `shop-delivery.ts` 的买家判定一致，并加上代理 `wait()` 的号码检查。原 `linePoolWaitServiceScope` 未改。取消等待时同时覆盖 `SELF_SERVICE` 和 `AGENT` 连接，仍只删当前会话、当前分配的那一条。
+  - 新增 `admin-points-grant.ts`，`admin-controller.ts` 新增 `POST /admin/users/:id/points-grant`（只在 LP 注册 `AdminController`，ONCE 上为 404）。依次调用共享的 `pointReason`/`pointKey` → `adminPointReplay` → `requirePointUser` → `lockPointAccount(..., false)` → `compensatePoints` → `saveAdminPointResult` → `pointAudit`；ONCE 的 `adjust()` 未改。传给 `compensatePoints` 的说明固定为“平台发放积分”，管理员填写的原因只写入审计（`USER_POINTS_GRANT`）和幂等记录。用户详情响应新增 `pointsGrantEnabled`。`environment.ts` 新增 `ADMIN_POINTS_GRANT_ENABLED`，默认 false。
+  - `controllers.ts` 新增 `CatalogSummaryController`（无会话），`workspace.ts` 新增 `catalogSummary()`；契约同步新增 `catalogSummarySchema`、`adminPointsGrantInputSchema`、`adminPointsGrantResultSchema`。
+  - 未建迁移：幂等记录复用迁移 039 的 `once_admin_idempotency`，等待复用 `pc_wait_demands`。
+- 前端（提交 `7a7923e`）：
+  - 首页改为读取公开汇总：平台、期限、最低价按实际在售显示，地区写“目前仅支持美国号码”；汇总为空或请求失败时显示“暂未开售”。示例看板与跑马灯也取自汇总数据。常见问题和充值弹窗补充说明“内测期间积分由平台发放”。
+  - 购买页：没有一次性商品时不显示该选项卡，默认进入“按天服务”。
+  - 文案替换：
+    - 托管接码 → 按天服务
+    - N 天托管 → N 天号码
+    - 服务窗口 → 有效期
+    - “分配方式”行删除，只在指定了区号时显示“区号 213”
+    - 号码页的“接码模式”行删除
+    - 168／720 那句改为：“从拿到号码起计时……不能续费。”
+    - 托管选项卡的副标题同步修改
+    - 中英文都已改
+  - 刻意未改：仅一次性接码才会出现的文案（第一期不渲染）、购买页第 2 步的“自动分配 / 指定区号”选择器（属于功能，不是展示行）、后台和代理端用语、地址栏 UUID（第二期处理）。
+  - 短信中心：等待中显示“一般 1 分钟内到达”；等待失败时统一显示友好文案和“收不到验证码？联系客服”，不显示原始错误文字。`api-errors.ts` 中 `PC_PLATFORM_PROJECT_UNCONFIRMED` 的买家文案已改，并新增 `INVALID_POINTS`、`REASON_REQUIRED`、`ACCOUNT_RESTRICTED`、`ADMIN_POINTS_GRANT_DISABLED` 四条。
+  - 客服占位：新增 `support.tsx`，`SUPPORT_CONTACT = null`，入口在侧栏底部、短信中心（空状态和等待失败提示）、订单详情三处。有订单号时显示“复制订单号”。
+  - 积分明细：`COMPENSATION` 显示为“平台发放积分”，鼠标悬停也显示这个标签。
+  - 账户设置：去掉 UUID、代理绑定说明和“请前往我的账户”，改为显示公开编号 U100023。
+  - 深色模式：订单卡片和订单抽屉改用深色令牌，抽屉加了 `data-theme`。
+  - 侧栏去掉“代理中心”，登录页和找回密码页的 PinClode 入口保留。
+  - 后台用户详情：新增“加积分”两步对话框，确认页显示“将给 U100023 加 N 积分”；开关关闭时不显示该按钮；审计列表新增“手动加积分”。
+- 部署文档（本记录所在的提交）：`deploy/backend.env.example` 新增 `ADMIN_POINTS_GRANT_ENABLED=false`（注释写明仅内测使用）；`deploy/README.md` 的 LP 检查清单新增两条：内测积分开关的用法；`PC_WORKER_SCOPE=list` 时，官方店铺连接必须列在 `PC_WORKER_CONNECTION_IDS` 中。两处都只新增内容。
+- 第 1 节核实结果：
+  - Worker 拉取间隔：`worker.ts:177-183` 在完成一次拉取、重算 `next_poll_at` 时，`c.owner_kind='AGENT'` 分支（第 181 行）只要存在未到期、会话有效的等待记录，就使用 `PC_POLL_WAIT_SECONDS`（第 190 行传入，默认 5 秒，见 `environment.ts:89`）；过期记录在 `worker.ts:71` 清理。
+  - AGENT 分支不检查分配是否仍有效，最坏情况是在等待期（`PC_WAIT_SECONDS`，默认 120 秒）内多拉几次，不影响投递正确性，本单不改。
+  - 等待记录数量：冲突键为 `(connection_id, session_hash)`。同一会话重复点等待只续期；同一会话在同一连接上切换到另一个分配会覆盖原记录；每条连接上的记录数最多等于有效会话数，并随 `waiting_until` 自动清理。目前不需要另加上限。
+  - 更换官方店铺后，旧店卖出的号码走原路径返回 409，前端显示友好文案。
+- 第 2 节：`allowRestricted=false`。理由是被禁用的买家无法使用积分，恢复账户是另一个需要审计的决定。ONCE 的 `adjust()` 传 `true` 用于历史纠错，与本场景不同。LP 中 `compensatePoints` 只有本功能调用（已 grep 确认）。买家积分明细接口逐字段映射，不返回 `payload`。
+- 检查与证据：
+  - `typecheck:all`、`build:all` 退出 0；`verify:upstream` 117、`verify:catalog-upstream` 13，均未变（workspace 版本）。
+  - `test:integration` **44/44**，新增 K1–K4b、K5–K9。一次性库 `linepool_itest_6a4b45bf89b15755_itest` 已删除，复核残留 `_itest` 库为 0；凭据只从 `.local` 读入环境变量，未输出。
+  - 页面检查：用无头 Chrome 走 CDP，拦截全部 `/api/*` 返回假数据，`/app` 和 `/admin` 返回 SPA 外壳，不登录、不连后端。**95/95 通过**，页面异常 0。覆盖范围：首页（有数据和空数据）、购买页、订单列表与抽屉、短信中心（等待中和 409）、号码页、积分明细、账户设置、三处客服入口、深色模式、后台加积分（确认后点取消、未发请求；开关关闭时无按钮），中英文各一遍，1280px 和 390px 各一遍。截图只存在系统临时目录，未进仓库。
+  - 首轮页面检查发现账户设置页报 `publicUserNo is not defined`，原因是 Vite 的文件监听漏掉了两次连续写入中的后一次，源码本身正确；touch 文件后复跑通过。
+- 数据库与外部操作：未建库（集成测试的一次性库除外）、未迁移、未写 sandbox；未连真实 PC、短信或支付；未 push、未建分支。
+- 决定与偏差：新增公开接口 `/api/catalog/summary`（用户在本会话中选定）。官方店铺等待的判定以“店铺投递资格 + 代理号码检查”为准，未要求连接开启 `SMS_CODE` 或令牌未过期，以免 Worker 续期令牌的间隙误报 404。
+- 未完成/阻塞：LP API 尚未重启，`/api/catalog/summary` 和加积分接口要等重启后才生效；套餐名“测试2”是代理录入的数据，需在上线前改名；上线环境需显式设置 `ADMIN_POINTS_GRANT_ENABLED=true`，正式开通支付后关闭。
+- 下一步：重启 LP API（3010）与单一 Worker 后，重新执行《上线前本地测试》，包括真实等码和后台加积分（需对具体目标另行授权）。
+- 提交：`b3d4d1f`（后端、契约、集成测试）、`7a7923e`（前端、i18n）、`docs: record buyer launch fixes`（`deploy/`、本记录、本文顶部状态、`CURRENT.md`）。未 push。
+- 已同步：本文顶部“第一期状态”、第 9 节、`docs/handoff/CURRENT.md`、`deploy/README.md`、`deploy/backend.env.example`。
 
 ## 11. 给后续 agent 的启动提示词
 
