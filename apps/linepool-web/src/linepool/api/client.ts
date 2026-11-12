@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { adminQuerySchema, adminOrdersQuerySchema, adminSummarySchema, adminUserSchema, adminNumberSchema, adminOrderSchema,
-  adminPasswordResetInputSchema, type AdminPasswordResetInput,
+  adminPasswordResetInputSchema, type AdminPasswordResetInput, adminPointsGrantInputSchema, adminPointsGrantResultSchema, type AdminPointsGrantInput,
   allocationSchema, productInputSchema, numberActionInputSchema, userStatusInputSchema,
   adminUpstreamStatusSchema, adminWebhookRetryInputSchema, adminWebhookRetryResultSchema,
   productOptionSchema, productSyncInputSchema, productSyncResultSchema, type ProductSyncInput,
@@ -10,7 +10,7 @@ import { adminQuerySchema, adminOrdersQuerySchema, adminSummarySchema, adminUser
   adminShopDeliveryAttemptQuerySchema, adminShopDeliveryAttemptPageSchema, shopDeliveryRetryResultSchema, type AdminShopDeliveryAttemptQuery, adminOrderMessageSchema, adminNumberStatSchema,
   type AdminQuery, type NumberActionInput, type ProductInput, type UserStatusInput } from '@linepool/contracts/admin';
 import {
-  accountProfileInputSchema, accountSchema, apiErrorSchema, catalogSchema, createOrderInputSchema, dashboardSchema,
+  accountProfileInputSchema, accountSchema, apiErrorSchema, catalogSchema, catalogSummarySchema, createOrderInputSchema, dashboardSchema,
   dataResponseSchema, inboxQuerySchema, inboxWaitInputSchema, inboxWaitSchema, listQuerySchema, loginInputSchema, markReadInputSchema,
   numberSchema, numbersQuerySchema, orderDetailSchema, orderSchema, paginatedResponseSchema,
   pointsQuerySchema, pointsResponseSchema, preferencesInputSchema, preferencesSchema,
@@ -320,7 +320,7 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
       return request('/agent-inventory/balance-adjustments', dataResponseSchema(txOrderSchema), { method: 'POST', body: adjustBalanceInputSchema.parse(input) });
     },
     adminUser(id: string, options?: ApiRequestOptions) {
-      return request(`/admin/users/${uuidSchema.parse(id)}`, dataResponseSchema(z.object({ user: adminUserSchema, numbers: z.array(adminNumberSchema), orders: z.array(adminOrderSchema) })), options);
+      return request(`/admin/users/${uuidSchema.parse(id)}`, dataResponseSchema(z.object({ user: adminUserSchema, numbers: z.array(adminNumberSchema), orders: z.array(adminOrderSchema), pointsGrantEnabled: z.boolean().default(false) })), options);
     },
     adminNumber(id: string, options?: ApiRequestOptions) {
       return request(`/admin/numbers/${uuidSchema.parse(id)}`, dataResponseSchema(z.object({ number: adminNumberSchema, allocations: z.array(allocationSchema) })), options);
@@ -330,6 +330,10 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
     },
     adminResetPassword(id: string, input: AdminPasswordResetInput) {
       return request(`/admin/users/${uuidSchema.parse(id)}/reset-password`, dataResponseSchema(z.object({ changed: z.literal(true) })), { method: 'POST', body: adminPasswordResetInputSchema.parse(input) });
+    },
+    /** LinePool beta-only manual point grant (server switch ADMIN_POINTS_GRANT_ENABLED). */
+    adminGrantPoints(id: string, input: AdminPointsGrantInput) {
+      return request(`/admin/users/${uuidSchema.parse(id)}/points-grant`, dataResponseSchema(adminPointsGrantResultSchema), { method: 'POST', body: adminPointsGrantInputSchema.parse(input) });
     },
     adminUserStatus(id: string, input: UserStatusInput) {
       return request(`/admin/users/${uuidSchema.parse(id)}/status`, dataResponseSchema(z.object({ changed: z.boolean() })), { method: 'PATCH', body: userStatusInputSchema.parse(input) });
@@ -358,6 +362,8 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
     resetPassword(input: ResetPasswordInput) {
       return request('/auth/reset-password', dataResponseSchema(z.object({ changed: z.literal(true) })), { method: 'POST', body: resetPasswordInputSchema.parse(input) });
     },
+    /** Public home-page summary; no session required. */
+    catalogSummary(options?: ApiRequestOptions) { return request('/catalog/summary', dataResponseSchema(catalogSummarySchema), options); },
     me(options?: ApiRequestOptions) { return request('/auth/me', dataResponseSchema(userSchema), options); },
     logout(options?: ApiRequestOptions) {
       return request('/auth/logout', dataResponseSchema(z.object({ loggedOut: z.literal(true) })), { ...options, method: 'POST', body: {} });

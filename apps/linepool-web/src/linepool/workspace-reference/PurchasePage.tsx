@@ -33,13 +33,21 @@ function writeStored(key: string, value: unknown) {
   try { if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, JSON.stringify(value)); }
   catch { /* Same-tab state and idempotency still work when storage is unavailable. */ }
 }
+/** Receiving modes that have at least one listed offer; a mode without offers gets no tab (phase 1 sells HOSTED only). */
+export function listedModes(catalog: Catalog): Array<'ONE_TIME' | 'HOSTED'> {
+  const modes = (['HOSTED', 'ONE_TIME'] as const).filter(mode => saleOffers(catalog).some(offer => offer.receivingMode === mode));
+  return modes.length ? modes : ['HOSTED'];
+}
 function restore(catalog: Catalog, route: ShellRoute, userId: string, pending: CreateOrderInput | null): Draft {
   // Restore selections and unresolved order intent, but always enter at the platform step (zero-based).
   if (pending) return { ...pending, step: 0 };
+  const modes = listedModes(catalog);
   const saved = draftSchema.safeParse(readStored(`linepool:purchase-draft:${userId}`));
-  const candidate = route.service || route.region || route.plan
-    ? { service: route.service, region: route.region, plan: route.plan, receivingMode: 'ONE_TIME' as const, quantity: 1 }
-    : saved.success ? saved.data : { service: '', region: '', plan: '', receivingMode: 'ONE_TIME' as const, quantity: 1 };
+  const fallback = modes[0]!;
+  const restored = route.service || route.region || route.plan
+    ? { service: route.service, region: route.region, plan: route.plan, receivingMode: fallback, quantity: 1 }
+    : saved.success ? saved.data : { service: '', region: '', plan: '', receivingMode: fallback, quantity: 1 };
+  const candidate = modes.includes(restored.receivingMode) ? restored : { ...restored, receivingMode: fallback, plan: '' };
   const service = catalog.services.find(item => item === candidate.service) ?? '';
   const region = service && catalog.regions.some(item => item.id === storefrontRegionIds[0]) ? storefrontRegionIds[0] : '';
   const candidates = saleOffers(catalog).filter(offer => offer.service === service && offer.region === region);
@@ -95,7 +103,7 @@ export default function PurchasePage({ data, actions, route }: { data: Workspace
   const quoteError = !country || !offer ? '请选择有效的平台、国家和服务期限' : !validQuantity ? draft.receivingMode === 'ONE_TIME' ? '一次性接码每单仅限 1 个号码' : '数量必须是 1 到 10 的整数'
     : stock < draft.quantity ? draft.areaCode ? '所选区号库存不足，请切换区号或自动分配' : '所选服务库存不足，请重新选择'
     : total > data.account.pointsBalance ? '积分余额不足' : '';
-  const allocation = draft.areaCode ? p.t('指定区号 {code}', { code: draft.areaCode }) : p.t('自动分配');
+  const modes = listedModes(data.catalog);
 
   useEffect(() => {
     if (!pending && !createdOrder) {
@@ -146,7 +154,7 @@ export default function PurchasePage({ data, actions, route }: { data: Workspace
     return <dl className="lp-shell-view-facts lp-purchase-facts">
       <div><dt>{p.t('平台')}</dt><dd>{draft.service ? <ServiceLabel service={draft.service} /> : '--'}</dd></div>
       <div><dt>{p.t('国家')}</dt><dd>{country ? p.t(country.name) : '--'}</dd></div>
-      <div><dt>{p.t('分配方式')}</dt><dd>{allocation}</dd></div>
+      {draft.areaCode && <div><dt>{p.t('区号')}</dt><dd>{p.t('区号 {code}', { code: draft.areaCode })}</dd></div>}
       <div><dt>{p.t('服务类型')}</dt><dd>{p.t(receivingModeLabel(draft))}</dd></div>
       <div><dt>{p.t('服务期限')}</dt><dd>{offer ? receivingTerm(offer, p) : '--'}</dd></div>
       <div><dt>{p.t('服务数量')}</dt><dd>{validQuantity ? p.n(draft.quantity) : '—'}</dd></div>
@@ -157,8 +165,8 @@ export default function PurchasePage({ data, actions, route }: { data: Workspace
     <header><CheckCircle2 size={30} aria-hidden="true" /><div><h2 role="status">{p.t('服务订单已创建')}</h2><p title={createdOrder.orderNumber}>{createdOrder.orderNumber.length > 16 ? `${createdOrder.orderNumber.slice(0, 11)}…${createdOrder.orderNumber.slice(-4)}` : createdOrder.orderNumber}</p><CopyValue labels={p.copyLabels} value={createdOrder.orderNumber} label={p.t('复制订单号')} /></div></header>
     <PlatformSmsNotice />
     {createdOrder.status === 'PROCESSING' && <p role="status">{p.t('订单处理中，尚未交付号码。请到订单记录核对履约结果。')}</p>}
-    <dl className="lp-purchase-result-facts"><div><dt>{p.t('平台')}</dt><dd><ServiceLabel service={createdOrder.service} /></dd></div><div><dt>{p.t('国家')}</dt><dd>{p.t(createdOrder.country)}</dd></div><div><dt>{p.t('服务期限')}</dt><dd>{receivingTerm(createdOrder, p)}</dd></div><div><dt>{p.t('分配方式')}</dt><dd>{createdOrder.areaCode ? p.t('指定区号 {code}', { code: createdOrder.areaCode }) : p.t('自动分配')}</dd></div><div><dt>{p.t('订单积分')}</dt><dd>{p.n(createdOrder.totalPoints)}</dd></div></dl>
-    <div className="lp-shell-view-table-scroll"><table className="lp-purchase-result-table"><thead><tr><th>{p.t('已分配服务号码')}</th><th>{p.t('服务窗口')}</th><th>{p.t('接码状态')}</th><th>{p.t('操作')}</th></tr></thead><tbody>{createdOrder.numbers.map(number => <tr key={number.allocationId ?? number.id}><td><div className="lp-purchase-number">{number.phoneNumber}<CopyValue labels={p.copyLabels} value={number.phoneNumber} label={p.t('复制号码')} /></div></td><td><ReceivingWindow number={number} /></td><td><ReceivingStatus number={number} /></td><td><Link href={shellHref('inbox', { number: number.id, allocation: number.allocationId, message: number.firstMessageId ?? undefined })}>{p.t(number.receivingStatus === 'SUCCESS' ? '回看首码' : '进入收件箱')}</Link></td></tr>)}</tbody></table></div>
+    <dl className="lp-purchase-result-facts"><div><dt>{p.t('平台')}</dt><dd><ServiceLabel service={createdOrder.service} /></dd></div><div><dt>{p.t('国家')}</dt><dd>{p.t(createdOrder.country)}</dd></div><div><dt>{p.t('服务期限')}</dt><dd>{receivingTerm(createdOrder, p)}</dd></div>{createdOrder.areaCode && <div><dt>{p.t('区号')}</dt><dd>{p.t('区号 {code}', { code: createdOrder.areaCode })}</dd></div>}<div><dt>{p.t('订单积分')}</dt><dd>{p.n(createdOrder.totalPoints)}</dd></div></dl>
+    <div className="lp-shell-view-table-scroll"><table className="lp-purchase-result-table"><thead><tr><th>{p.t('已分配服务号码')}</th><th>{p.t('有效期')}</th><th>{p.t('接码状态')}</th><th>{p.t('操作')}</th></tr></thead><tbody>{createdOrder.numbers.map(number => <tr key={number.allocationId ?? number.id}><td><div className="lp-purchase-number">{number.phoneNumber}<CopyValue labels={p.copyLabels} value={number.phoneNumber} label={p.t('复制号码')} /></div></td><td><ReceivingWindow number={number} /></td><td><ReceivingStatus number={number} /></td><td><Link href={shellHref('inbox', { number: number.id, allocation: number.allocationId, message: number.firstMessageId ?? undefined })}>{p.t(number.receivingStatus === 'SUCCESS' ? '回看首码' : '进入收件箱')}</Link></td></tr>)}</tbody></table></div>
     <footer><Link href={shellHref('orders')}>{p.t('查看订单记录')}</Link><ActionButton onClick={() => { setCreatedOrder(null); setDraft({ service: '', region: '', plan: '', receivingMode: draft.receivingMode, quantity: 1, step: 0 }); }}>{p.t('继续创建服务')}<ArrowRight size={16} /></ActionButton></footer>
   </section>;
   return <div className="lp-purchase-flow">
@@ -169,7 +177,7 @@ export default function PurchasePage({ data, actions, route }: { data: Workspace
         <div className="lp-purchase-heading"><h2 ref={stepHeading} tabIndex={-1}>{p.t(steps[draft.step])}</h2>{draft.step > 0 && <ActionButton size="sm" variant="quiet" disabled={frozen} onClick={() => update({ step: draft.step - 1 })}><ArrowLeft size={15} />{p.t('上一步')}</ActionButton>}</div>
         <fieldset className="lp-purchase-fields" disabled={frozen}>
           {draft.step === 0 && <>
-            <div className="lp-purchase-plans" role="radiogroup" aria-label={p.t('接码模式')}>{(['ONE_TIME', 'HOSTED'] as const).map(receivingMode => <label key={receivingMode} className={draft.receivingMode === receivingMode ? 'is-selected' : ''}><input type="radio" name="receiving-mode" value={receivingMode} checked={draft.receivingMode === receivingMode} onChange={() => update({ receivingMode, service: '', region: '', plan: '', areaCode: undefined, quantity: 1, step: 0 })} /><span><strong>{p.t(receivingModeLabel({ receivingMode }))}</strong><small>{p.t(receivingMode === 'ONE_TIME' ? '交付起 15 分钟，仅交付首个有效验证码' : '交付起完整 7 天或 30 天，不自动续期')}</small></span></label>)}</div>
+            {modes.length > 1 && <div className="lp-purchase-plans" role="radiogroup" aria-label={p.t('服务类型')}>{modes.map(receivingMode => <label key={receivingMode} className={draft.receivingMode === receivingMode ? 'is-selected' : ''}><input type="radio" name="receiving-mode" value={receivingMode} checked={draft.receivingMode === receivingMode} onChange={() => update({ receivingMode, service: '', region: '', plan: '', areaCode: undefined, quantity: 1, step: 0 })} /><span><strong>{p.t(receivingModeLabel({ receivingMode }))}</strong><small>{p.t(receivingMode === 'ONE_TIME' ? '交付起 15 分钟，仅交付首个有效验证码' : '按天计时，到期后号码停用，不能续费')}</small></span></label>)}</div>}
             <AppSearchInput className="lp-purchase-search" placeholder={p.t('搜索平台')} aria-label={p.t('搜索平台')} value={search} onValueChange={setSearch} />
             <div className="lp-purchase-platforms">{visiblePlatforms.map(platform => <button type="button" key={platform.slug} disabled={!platform.available} className={`lp-purchase-platform${draft.service === platform.name ? ' is-selected' : ''}`} aria-label={`${platform.name} · ${p.t(platform.available ? '可选' : '暂不可用')}`} onClick={() => selectPlatform(platform.name)}><ServiceLabel service={platform.name} /><span className="lp-purchase-platform-status">{p.t(platform.available ? '可选' : '暂不可用')}{platform.available && <ArrowRight size={14} aria-hidden="true" />}</span></button>)}</div>
             {!visiblePlatforms.length && <div className="lp-purchase-empty"><Search size={24} /><p>{p.t('没有找到符合条件的平台')}</p></div>}
@@ -187,10 +195,10 @@ export default function PurchasePage({ data, actions, route }: { data: Workspace
             {draft.areaCode && areaCodes.length > 1 && <div className="lp-purchase-area-code"><label className="lp-purchase-field-label" htmlFor="lp-purchase-area-code">{p.t('美国区号')}</label><SelectField id="lp-purchase-area-code" aria-label={p.t('美国区号')} disabled={frozen} value={draft.areaCode} onValueChange={areaCode => update({ areaCode })} options={areaCodes.map(code => ({ value: code, label: `+1 ${code}` }))} /></div>}
             <div className="lp-purchase-next"><ActionButton variant="accent" disabled={!country || !countryStock || Boolean(draft.areaCode && !areaCodes.includes(draft.areaCode))} onClick={() => update({ step: 2 })}>{p.t('选择服务期限')}<ArrowRight size={16} /></ActionButton></div>
           </>}
-          {draft.step === 2 && <><div className="lp-purchase-context"><ServiceLabel service={draft.service} />{country && <span><Flag code={country.id} />{p.t(country.name)}</span>}<span>{allocation}</span></div>
+          {draft.step === 2 && <><div className="lp-purchase-context"><ServiceLabel service={draft.service} />{country && <span><Flag code={country.id} />{p.t(country.name)}</span>}{draft.areaCode && <span>{p.t('区号 {code}', { code: draft.areaCode })}</span>}</div>
             <div className="lp-purchase-capability"><Inbox size={16} aria-hidden="true" /><span>{p.t(receivingModeLabel(draft))}</span></div>
             <div className="lp-purchase-plans" role="radiogroup" aria-label={p.t('服务期限')}>{plans.map(plan => <label className={draft.plan === plan.plan ? 'is-selected' : ''} key={plan.plan}><input type="radio" name="plan" aria-label={receivingTerm(plan, p)} value={plan.plan} checked={draft.plan === plan.plan} onChange={() => update({ plan: plan.plan })} /><span><strong>{receivingTerm(plan, p)}</strong><small>{p.t(plan.name)}</small></span><b>{p.n(plan.unitPoints)}<small>{p.t('积分 / 个')}</small></b></label>)}</div>
-            <p className="lp-shell-view-meta">{p.t(draft.receivingMode === 'ONE_TIME' ? '交付起 15 分钟，仅交付首个有效验证码；窗口结束后仍可能核对结果。刷新或登记等待不会重置窗口。' : '托管按完整 168／720 小时计时，沿现有收信能力与限频，不设本地总条数限制，不自动续期。')}</p>
+            <p className="lp-shell-view-meta">{p.t(draft.receivingMode === 'ONE_TIME' ? '交付起 15 分钟，仅交付首个有效验证码；窗口结束后仍可能核对结果。刷新或登记等待不会重置窗口。' : '从拿到号码起计时，期间这个平台发来的验证码都会收到。到期后号码停用，不能续费。')}</p>
             {draft.receivingMode === 'ONE_TIME' && <p className="lp-shell-view-meta">{p.t('按 PC 实际接收时间判断是否在窗口内；同步到本站的时间不改变结果。')}</p>}
             <p className="lp-shell-view-meta" id="lp-purchase-quantity-hint">{p.t(draft.receivingMode === 'ONE_TIME' ? '一次性接码每单仅限 1 个号码' : '每次最多 10 个')}</p>
             <div className="lp-purchase-quantity"><label htmlFor="lp-purchase-quantity">{p.t('服务数量')}</label><div className="lp-shell-view-stepper"><button type="button" title={p.t('减少数量')} aria-label={p.t('减少数量')} disabled={draft.receivingMode === 'ONE_TIME' || !validQuantity || draft.quantity <= 1} onClick={() => update({ quantity: draft.quantity - 1 })}><Minus size={16} /></button><input id="lp-purchase-quantity" aria-describedby="lp-purchase-quantity-hint" type="number" min="1" max={draft.receivingMode === 'ONE_TIME' ? 1 : 10} step="1" readOnly={draft.receivingMode === 'ONE_TIME'} value={Number.isFinite(draft.quantity) ? draft.quantity : ''} onChange={event => update({ quantity: event.currentTarget.valueAsNumber })} /><button type="button" title={p.t('增加数量')} aria-label={p.t('增加数量')} disabled={draft.receivingMode === 'ONE_TIME' || !validQuantity || draft.quantity >= Math.min(10, stock)} onClick={() => update({ quantity: draft.quantity + 1 })}><Plus size={16} /></button></div><span>{p.t('可用库存 {count}', { count: p.n(stock) })}</span></div>

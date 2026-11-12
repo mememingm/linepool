@@ -14,6 +14,7 @@ import { ServiceLabel } from './WorkspaceDetails';
 import { shellHref } from './navigation';
 import { apiMessage, type WorkspaceActions } from './workspace-data';
 import { receivingModeLabel, receivingTerm, ReceivingStatus, ReceivingWindow } from './ReceivingService';
+import { SupportLink } from '../support';
 import './OrderSheet.css';
 
 function OrderBadge({ order }: { order: Order }) {
@@ -53,7 +54,7 @@ export default function OrderSheet({ order, open, actions, triggerRef }: { order
   if (!order) return null;
   const currentDetail = detail?.id === order.id ? detail : null;
   const displayOrder = currentDetail ?? order;
-  return <SheetContent className="lp-order-sheet" overlayClassName="lp-order-sheet-overlay" side="right" showCloseButton={false} lang={p.locale}
+  return <SheetContent className="lp-order-sheet" overlayClassName="lp-order-sheet-overlay" side="right" showCloseButton={false} lang={p.locale} data-theme={p.theme}
     onCloseAutoFocus={event => {
       // One Sheet serves all rows; return to the row that actually opened it, without scrolling.
       event.preventDefault();
@@ -85,7 +86,7 @@ export default function OrderSheet({ order, open, actions, triggerRef }: { order
           <div><dt>{p.t('平台')}</dt><dd><ServiceLabel service={displayOrder.service} /></dd></div>
           <div><dt>{p.t('服务类型')}</dt><dd>{p.t(receivingModeLabel(displayOrder))}</dd></div>
           <div><dt>{p.t('服务期限')}</dt><dd>{receivingTerm(displayOrder, p)}</dd></div>
-          <div><dt>{p.t('分配方式')}</dt><dd>{displayOrder.areaCode ? p.t('指定区号 {code}', { code: displayOrder.areaCode }) : p.t('自动分配')}</dd></div>
+          {displayOrder.areaCode && <div><dt>{p.t('区号')}</dt><dd>{p.t('区号 {code}', { code: displayOrder.areaCode })}</dd></div>}
           <div><dt>{p.t('服务数量')}</dt><dd>{p.n(displayOrder.quantity)} {p.t('个')}</dd></div>
         </dl>
       </section>
@@ -98,7 +99,7 @@ export default function OrderSheet({ order, open, actions, triggerRef }: { order
         {!busy && !error && <ul className="lp-order-sheet-numbers">{currentDetail?.numbers.map(number => <li key={number.allocationId ?? number.id}>
           <span><Smartphone size={16} aria-hidden="true" />{number.phoneNumber}<CopyValue labels={p.copyLabels} value={number.phoneNumber} label={p.t('复制号码')} /></span>
           <Button asChild variant="ghost"><a href={shellHref('inbox', { number: number.id, allocation: number.allocationId, message: number.firstMessageId ?? undefined })}>{p.t(number.receivingStatus === 'SUCCESS' ? '回看首码' : '收件箱')}<ArrowRight size={15} aria-hidden="true" /></a></Button>
-          <dl className="lp-order-sheet-facts lp-order-receiving"><div><dt>{p.t('服务窗口')}</dt><dd><ReceivingWindow number={number} /></dd></div><div><dt>{p.t('接码状态')}</dt><dd><ReceivingStatus number={number} /></dd></div></dl>
+          <dl className="lp-order-sheet-facts lp-order-receiving"><div><dt>{p.t('有效期')}</dt><dd><ReceivingWindow number={number} /></dd></div><div><dt>{p.t('接码状态')}</dt><dd><ReceivingStatus number={number} /></dd></div></dl>
         </li>)}</ul>}
       </section>
       <Separator className="lp-order-sheet-separator" />
@@ -109,6 +110,8 @@ export default function OrderSheet({ order, open, actions, triggerRef }: { order
           <div><dt>{p.t('扣除积分')}</dt><dd className="lp-order-sheet-points">{p.n(displayOrder.totalPoints)} {p.t('积分')}</dd></div>
         </dl>
       </section>
+      <Separator className="lp-order-sheet-separator" />
+      <section className="lp-order-sheet-section lp-order-sheet-support" aria-label={p.t('联系客服')}><SupportLink orderNumber={displayOrder.orderNumber} /></section>
     </div>
   </SheetContent>;
 }

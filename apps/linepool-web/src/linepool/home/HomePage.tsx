@@ -7,24 +7,31 @@ import { DisplayToolbar } from '../preferences/DisplayControls';
 import { useDisplayPreferences } from '../preferences/useDisplayPreferences';
 import { Flaps, reducedMotion, useClock } from './Flaps';
 import { useScrollScenes } from './useScrollScenes';
+import { createLinepoolApi } from '../api/client';
+import type { CatalogSummary } from '../api/contracts';
 import './home.css';
 
-// Mirrors regionIdSchema / serviceSchema in packages/contracts; live stock and prices stay behind sign-in.
-const regions = [
-  { code: 'US', name: '美国', prefix: '+1', area: '北美', note: '可指定区号' },
-  { code: 'GB', name: '英国', prefix: '+44', area: '欧洲' },
-  { code: 'CA', name: '加拿大', prefix: '+1', area: '北美' },
-  { code: 'SG', name: '新加坡', prefix: '+65', area: '亚洲' },
-  { code: 'DE', name: '德国', prefix: '+49', area: '欧洲' },
-  { code: 'NL', name: '荷兰', prefix: '+31', area: '欧洲' },
-] as const;
-const platforms = ['Telegram', 'WhatsApp', 'Google'] as const;
-// Board samples only; the hero labels them as an example.
-const arrivals = [
-  { from: 'TELEGRAM', to: '+1 415 ··· 0142', code: '482137' },
-  { from: 'WHATSAPP', to: '+44 7700 ··· 21', code: '602117' },
-  { from: 'GOOGLE', to: '+65 8123 ··· 07', code: '735190' },
-] as const;
+// Everything on this page that names platforms, terms, prices or regions comes from the public catalog summary,
+// so the home page only promises what can be bought right now (live stock stays behind sign-in).
+type Summary = { state: 'loading' } | { state: 'empty' } | { state: 'ready'; summary: CatalogSummary };
+const api = createLinepoolApi();
+function useCatalogSummary(): Summary {
+  const [value, setValue] = useState<Summary>({ state: 'loading' });
+  useEffect(() => {
+    const controller = new AbortController();
+    void api.catalogSummary({ signal: controller.signal })
+      .then(result => setValue(result.data.platforms.length ? { state: 'ready', summary: result.data } : { state: 'empty' }))
+      .catch(() => { if (!controller.signal.aborted) setValue({ state: 'empty' }); });
+    return () => controller.abort();
+  }, []);
+  return value;
+}
+// Board samples only; the hero labels them as an example. Sample numbers follow the only sold region (US).
+const sampleNumbers = ['+1 415 ··· 0142', '+1 213 ··· 0627', '+1 646 ··· 0381'];
+const sampleCodes = ['482137', '602117', '735190'];
+function sampleArrivals(platforms: string[]) {
+  return platforms.slice(0, 3).map((platform, index) => ({ from: platform.toUpperCase(), to: sampleNumbers[index]!, code: sampleCodes[index]! }));
+}
 /** Splits a heading into characters that rise in one after another once the heading is revealed. */
 function SplitText({ text, start = 0 }: { text: string; start?: number }) {
   return <>{[...text].map((char, index) => <span key={index} className="lp-split" style={{ '--i': start + index } as CSSProperties}><span>{char}</span></span>)}</>;
@@ -33,16 +40,17 @@ function SplitHeading({ id, lead, accent }: { id: string; lead: string; accent?:
   return <h2 id={id} aria-label={lead + (accent ?? '')}><span aria-hidden><SplitText text={lead} />{accent && <em><SplitText text={accent} start={[...lead].length} /></em>}</span></h2>;
 }
 
-function ArrivalBoard({ t }: { t: (source: string) => string }) {
+function ArrivalBoard({ t, arrivals }: { t: (source: string) => string; arrivals: ReturnType<typeof sampleArrivals> }) {
   const [index, setIndex] = useState(0);
   const clock = useClock();
   const paused = useRef(false);
   useEffect(() => {
-    if (reducedMotion()) return;
+    if (reducedMotion() || arrivals.length < 2) return;
     const timer = window.setInterval(() => { if (!paused.current) setIndex(value => (value + 1) % arrivals.length); }, 5200);
     return () => window.clearInterval(timer);
-  }, []);
-  const arrival = arrivals[index];
+  }, [arrivals.length]);
+  const arrival = arrivals[index % arrivals.length];
+  if (!arrival) return null;
   return <figure className="lp-board" onMouseEnter={() => { paused.current = true; }} onMouseLeave={() => { paused.current = false; }}>
     <div className="lp-board-bar">
       <span><i className="lp-dot" />{t('收码中')}</span>
@@ -69,15 +77,24 @@ export default function HomePage() {
     document.title = `LINEPOOL · ${t('海外号码，专收验证码')}`;
     return () => { document.title = title; };
   }, [t]);
+  const catalog = useCatalogSummary();
+  const summary = catalog.state === 'ready' ? catalog.summary : null;
+  const list = (items: string[]) => items.join(p.locale === 'en-US' ? ', ' : '、');
+  const days = summary?.durationsDays ?? [];
+  const daysText = days.map(day => p.n(day)).join(' / ');
+  const usOnly = Boolean(summary && summary.regions.length === 1 && summary.regions[0]!.id === 'us');
+  const regionLine = !summary ? t('暂未开售') : usOnly ? t('目前仅支持美国号码') : t('可选地区：{regions}', { regions: list(summary.regions.map(region => t(region.name))) });
+  const priceLine = summary?.minUnitPoints != null ? t('最低 {points} 积分起', { points: p.n(summary.minUnitPoints) }) : '';
   const steps = [
-    { label: 'STEP 01', title: '选地区与平台', text: '6 个地区，Telegram、WhatsApp、Google 三个平台。美国号码可以指定区号。', stamp: '选号' },
-    { label: 'STEP 02', title: '选期限并下单', text: '7 天或 30 天，一次 1–10 个号码，用账户积分结算。', stamp: '下单' },
+    { label: 'STEP 01', title: '选平台', text: summary ? t('可选平台：{platforms}。{regions}', { platforms: list(summary.platforms), regions: regionLine }) : t('暂未开售'), stamp: '选号' },
+    { label: 'STEP 02', title: '选期限并下单', text: summary ? t('{days} 天，一次 1–10 个号码，用账户积分结算，{price}。', { days: daysText, price: priceLine }) : t('暂未开售'), stamp: '下单' },
     { label: 'STEP 03', title: '请求验证码并查收', text: '在目标平台用这个号码请求验证码，回到短信中心点击刷新。', stamp: '收码' },
   ];
-  const editions = [
+  const allEditions = [
     { no: 'NO. 007', days: 7, name: '7 天短期服务', fit: '一次性注册与验证', points: ['期限内使用同一个号码', '期限内可反复接收短信', '验证码按号码归档'] },
     { no: 'NO. 030', days: 30, name: '30 天短期服务', fit: '需要多次登录验证', points: ['期限内使用同一个号码', '期限内可反复接收短信', '到期前 3 天提醒'], featured: true },
   ];
+  const editions = allEditions.filter(edition => days.includes(edition.days));
   const clauses = [
     { title: '只接收，不发送', text: '号码仅用于接收短信，不支持发送短信或拨打电话。' },
     { title: '到期即失效', text: '服务期限结束后号码失效，不支持续费，请在期限内完成验证。' },
@@ -85,8 +102,8 @@ export default function HomePage() {
     { title: '不会重复扣费', text: '下单超时后重试会复用原订单请求，不会重复扣除积分。' },
   ];
   const faqs = [
-    { q: '支持哪些平台和地区？', a: '目前支持 Telegram、WhatsApp、Google，地区包括美国、英国、加拿大、新加坡、德国、荷兰。实时库存登录后在购买页查看。' },
-    { q: '如何付款？', a: '使用账户积分结算。登录后可在积分充值页充值，下单前会显示单价、合计和下单后余额。' },
+    { q: '支持哪些平台和地区？', a: summary ? t('目前可选平台：{platforms}。{regions}。实时库存登录后在购买页查看。', { platforms: list(summary.platforms), regions: regionLine }) : t('暂未开售。开售后这里会列出可选平台。') },
+    { q: '如何付款？', a: '使用账户积分结算。内测期间积分由平台发放，开通在线充值后会另行通知。' },
     { q: '下单后多久能用？', a: '订单完成后号码会出现在“我的号码”中。如果订单显示处理中，请在订单记录中确认结果，不要重复购买。' },
     { q: '收不到验证码怎么办？', a: '先确认已在目标平台用该号码请求验证码，再在短信中心点击“刷新短信”。刷新不会延长号码有效期。' },
     { q: '号码可以续费吗？', a: '不可以。短期服务到期后号码失效，需要时请重新下单。' },
@@ -108,45 +125,45 @@ export default function HomePage() {
     <main>
       <section className="lp-home-hero" aria-labelledby="lp-home-title" data-scene="exit">
         <div className="lp-home-hero-copy">
-          <p className="lp-home-kicker"><i className="lp-dot" />{t('短期号码 · 仅接收短信 · 7 / 30 天')}</p>
+          <p className="lp-home-kicker"><i className="lp-dot" />{t('短期号码 · 仅接收短信')}{days.length ? ` · ${daysText}${t(' 天')}` : ''}</p>
           <h1 id="lp-home-title">{t('海外号码，')}<br /><mark>{t('专收')}</mark>{t('验证码。')}</h1>
-          <p className="lp-home-lede">{t('选一个地区和平台，拿到一个短期号码。Telegram、WhatsApp、Google 发来的验证码，都落进同一个短信中心。')}</p>
+          <p className="lp-home-lede">{t('选一个平台，拿到一个短期号码。这个平台发来的验证码，都落进同一个短信中心。')}</p>
           <div className="lp-home-cta">
             <a href="/register" className="lp-home-block lp-home-block-lg">{t('注册并选号')}<ArrowRight size={18} /></a>
             <a href="/login" className="lp-home-text-link">{t('已有账号，登录')}</a>
           </div>
         </div>
-        <BlurFade delay={0.1} className="lp-home-hero-board"><ArrivalBoard t={t} /></BlurFade>
-        <dl className="lp-home-specs">
-          <div><dt>{t('地区')}</dt><dd>06</dd></div>
-          <div><dt>{t('平台')}</dt><dd>03</dd></div>
-          <div><dt>{t('期限')}</dt><dd>7 / 30<small>{t(' 天')}</small></dd></div>
-          <div><dt>{t('单次数量')}</dt><dd>1–10</dd></div>
-        </dl>
+        <BlurFade delay={0.1} className="lp-home-hero-board">{summary && <ArrivalBoard t={t} arrivals={sampleArrivals(summary.platforms)} />}</BlurFade>
+        {catalog.state === 'empty' ? <p className="lp-home-specs lp-home-unavailable" role="status">{t('暂未开售')}</p> : <dl className="lp-home-specs" aria-busy={catalog.state === 'loading'}>
+          <div><dt>{t('地区')}</dt><dd>{summary ? (usOnly ? t('美国') : String(summary.regions.length).padStart(2, '0')) : '—'}</dd></div>
+          <div><dt>{t('平台')}</dt><dd>{summary ? String(summary.platforms.length).padStart(2, '0') : '—'}</dd></div>
+          <div><dt>{t('期限')}</dt><dd>{days.length ? <>{daysText}<small>{t(' 天')}</small></> : '—'}</dd></div>
+          <div><dt>{t('起步价')}</dt><dd>{summary?.minUnitPoints != null ? <>{p.n(summary.minUnitPoints)}<small>{t(' 积分起')}</small></> : '—'}</dd></div>
+        </dl>}
       </section>
 
-      <div className="lp-home-ticker" aria-hidden>
+      {summary && <div className="lp-home-ticker" aria-hidden>
         <Marquee pauseOnHover className="lp-home-marquee">
-          {[...regions.map(region => `${region.code} ${region.prefix}`), ...platforms.map(platform => platform.toUpperCase())].map(item => <span key={item}>{item}<i>✦</i></span>)}
+          {[...summary.regions.map(region => `${region.id.toUpperCase()} ${region.prefix}`), ...summary.platforms.map(platform => platform.toUpperCase())].map(item => <span key={item}>{item}<i>✦</i></span>)}
         </Marquee>
-      </div>
+      </div>}
 
       <section id="regions" className="lp-home-section" aria-labelledby="regions-title">
         <div className="lp-home-head" data-reveal>
           <p className="lp-home-eyebrow">§ 01 · {t('地区')}</p>
-          <SplitHeading id="regions-title" lead={t('六个地区，')} accent={t('随时出发')} />
+          <SplitHeading id="regions-title" lead={t('在售地区，')} accent={summary ? (usOnly ? t('目前仅美国') : t('随时出发')) : t('暂未开售')} />
           <p>{t('实时库存与单价登录后在购买页查看。')}</p>
         </div>
         <div className="lp-departures" role="table" aria-label={t('可选地区')} data-reveal>
           <div className="lp-departures-row lp-departures-head" role="row">
             <span role="columnheader">{t('代码')}</span><span role="columnheader">{t('地区')}</span><span role="columnheader">{t('国际区号')}</span><span role="columnheader">{t('所属区域')}</span><span role="columnheader">{t('期限')}</span><span role="columnheader" />
           </div>
-          {regions.map((region, index) => <a key={region.code} href="/register" className="lp-departures-row" role="row" style={{ '--i': index } as CSSProperties}>
-            <span role="cell" className="lp-departures-code">{region.code}</span>
-            <span role="cell">{t(region.name)}{'note' in region && <small>{t(region.note)}</small>}</span>
+          {(summary?.regions ?? []).map((region, index) => <a key={region.id} href="/register" className="lp-departures-row" role="row" style={{ '--i': index } as CSSProperties}>
+            <span role="cell" className="lp-departures-code">{region.id.toUpperCase()}</span>
+            <span role="cell">{t(region.name)}</span>
             <span role="cell" className="lp-mono">{region.prefix}</span>
             <span role="cell">{t(region.area)}</span>
-            <span role="cell" className="lp-mono">7 · 30 D</span>
+            <span role="cell" className="lp-mono">{days.join(' · ')} D</span>
             <span role="cell" className="lp-departures-go">{t('选号')}<ArrowUpRight size={16} /></span>
           </a>)}
         </div>
@@ -172,8 +189,8 @@ export default function HomePage() {
       <section id="plans" className="lp-home-section" aria-labelledby="plans-title">
         <div className="lp-home-head" data-reveal>
           <p className="lp-home-eyebrow">§ 03 · {t('期限方案')}</p>
-          <SplitHeading id="plans-title" lead={t('两种期限，')} accent={t('按需选择')} />
-          <p>{t('价格以积分计，随地区和平台不同。')}</p>
+          <SplitHeading id="plans-title" lead={t(editions.length === 2 ? '两种期限，' : '在售期限，')} accent={t(editions.length ? '按需选择' : '暂未开售')} />
+          <p>{priceLine ? t('价格以积分计，{price}。', { price: priceLine }) : t('价格以积分计，开售后登录查看。')}</p>
         </div>
         <div className="lp-editions" data-reveal>
           {editions.map(edition => <article key={edition.no} className="lp-edition" data-featured={edition.featured || undefined}>

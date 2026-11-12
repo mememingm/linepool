@@ -6,6 +6,7 @@ import { pcMessages } from './pc-messages';
 import { pcAgentMessages } from './pc-agent-messages';
 import { pcConsoleMessages } from './pc-console-messages';
 import { adminPolishMessages } from './admin-polish-messages';
+import { launchMessages } from './launch-messages';
 
 export const workspaceMessages: Readonly<Record<string, string>> = {
   // Listed first so any existing translation of the same key keeps precedence.
@@ -174,4 +175,6 @@ export const workspaceMessages: Readonly<Record<string, string>> = {
   '消息同步卡住时使用。只清空扫描游标，保留已完成时间点；下一轮会从最新消息重新扫描，已投递的短信不会再次投递。': 'Use this when message sync is stuck. It clears only the scan cursor and keeps the completed boundary; the next round rescans from the newest messages and already delivered SMS are not delivered again.',
   '重置原因（1–200 字）': 'Reset reason (1–200 characters)', '确认重置': 'Confirm reset',
   '已重置消息同步进度，下一轮会从最新消息重新扫描。': 'Message sync progress was reset. The next round rescans from the newest messages.',
+  // Listed last: the launch wording replaces any earlier translation of the same key.
+  ...launchMessages,
 };

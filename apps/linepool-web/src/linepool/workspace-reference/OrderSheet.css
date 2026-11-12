@@ -89,3 +89,22 @@
   .lp-order-sheet[data-state], .lp-order-sheet-overlay[data-state] { animation-duration: .01ms; }
   .lp-shell-page .lp-order-row, .lp-order-sheet button, .lp-order-sheet a { transition-duration: .01ms; }
 }
+
+/* Dark theme (U13): order cards follow the shell tokens; the portaled sheet carries its own data-theme. */
+.lp-shell-page[data-theme="dark"] .lp-order-row { border-color: var(--shell-line); background: var(--shell-surface); color: var(--shell-ink); }
+.lp-shell-page[data-theme="dark"] .lp-order-row:hover { border-color: #3b5a8a; box-shadow: none; }
+.lp-shell-page[data-theme="dark"] :is(.lp-order-row-service small, .lp-order-row-payment time) { color: var(--shell-muted); }
+.lp-shell-page[data-theme="dark"] .lp-order-row-arrow { color: var(--shell-muted); }
+.lp-order-sheet[data-theme="dark"] {
+  --order-ink: var(--lp-dark-ink, #eef0f4); --order-muted: var(--lp-dark-muted, #a3adbb); --order-line: var(--lp-dark-line, #3a414d);
+  --order-blue: #8ab4ff; background: var(--lp-dark-surface, #20242c); color: var(--order-ink); color-scheme: dark;
+}
+.lp-order-sheet[data-theme="dark"] :is(button, a[data-slot="button"]) { background: transparent; }
+.lp-order-sheet[data-theme="dark"] :is(button, a[data-slot="button"]):hover { border-color: #3b5a8a; background: #233552; }
+:is(.lp-shell-page, .lp-order-sheet)[data-theme="dark"] .lp-order-badge { border-color: var(--lp-dark-line, #3a414d); color: var(--lp-dark-muted, #a3adbb); background: #282e38; }
+:is(.lp-shell-page, .lp-order-sheet)[data-theme="dark"] .lp-order-badge[data-status="COMPLETED"] { color: #86efac; background: #14301f; border-color: #1f4d31; }
+:is(.lp-shell-page, .lp-order-sheet)[data-theme="dark"] .lp-order-badge[data-status="PROCESSING"] { color: #fcd34d; background: #33280f; border-color: #53401a; }
+:is(.lp-shell-page, .lp-order-sheet)[data-theme="dark"] .lp-order-badge[data-status="FAILED"] { color: #fda4af; background: #3a1820; border-color: #5c2530; }
+.lp-order-sheet-support { display: flex; }
+.lp-order-sheet .lp-order-sheet-support button.lp-support-link { height: auto; padding: 0; border: 0; background: none; color: var(--order-blue); font-size: 13px; }
+.lp-order-sheet[data-theme] .lp-order-sheet-support button.lp-support-link:hover { border: 0; background: none; text-decoration: underline; }

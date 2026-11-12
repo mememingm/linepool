@@ -439,3 +439,5 @@ a.lp-admin-tab { display: inline-flex; align-items: center; gap: 6px; text-decor
 .lp-admin-number-stats { margin: 0 24px 16px; overflow: hidden; }
 .lp-admin-number-stats > .lp-admin-table-scroll { width: auto; margin: 0; overflow-x: auto; }
 .lp-admin-number-stats > .lp-admin-context { margin: 10px 16px 12px; }
+.lp-admin-points-grant { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0 0 16px; }
+.lp-admin-points-grant small { color: var(--muted-foreground, #64748b); font-size: 12px; }

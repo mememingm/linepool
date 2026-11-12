@@ -7,13 +7,13 @@ type ReceivingTermData = Pick<Catalog['offers'][number] | Order, 'receivingMode'
 type Display = Pick<DisplayPreferences, 't' | 'n'>;
 
 export function receivingModeLabel(service: Pick<AssignedNumber, 'receivingMode'>) {
-  return service.receivingMode === 'ONE_TIME' ? '一次性接码' : '托管接码';
+  return service.receivingMode === 'ONE_TIME' ? '一次性接码' : '按天服务';
 }
 
 export function receivingTerm(service: ReceivingTermData, display: Display) {
   return service.receivingMode === 'ONE_TIME' ? display.t('一次性 · 15 分钟')
     : service.durationDays === null ? display.t('服务期限待确认')
-    : display.t('{days} 天托管', { days: display.n(service.durationDays) });
+    : display.t('{days} 天号码', { days: display.n(service.durationDays) });
 }
 
 export function receivingWindow(number: AssignedNumber) {

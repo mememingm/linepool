@@ -1,0 +1,32 @@
+button.lp-support-link, a.lp-support-link {
+  display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none;
+  color: var(--lp-blue, #2876fa); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer;
+}
+button.lp-support-link:hover, a.lp-support-link:hover { text-decoration: underline; }
+button.lp-support-link:focus-visible, a.lp-support-link:focus-visible { outline: 2px solid var(--lp-blue, #2876fa); outline-offset: 2px; border-radius: 4px; }
+.lp-support-dialog {
+  --support-surface: #fff; --support-ink: #0f172a; --support-muted: #64748b; --support-line: #e3e7ed; --support-field: #f5f7fa;
+  display: flex; flex-direction: column; gap: 16px; padding: 24px;
+  width: min(420px, calc(100vw - 32px)); max-width: none;
+  border: 1px solid var(--support-line); border-radius: 20px;
+  color: var(--support-ink); background: var(--support-surface); color-scheme: light;
+  font-family: Inter, 'Reference Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif; font-size: 14px; line-height: 1.5;
+  box-shadow: 0 24px 80px rgb(18 27 45 / .16);
+}
+.lp-support-dialog[data-theme="dark"] {
+  --support-surface: var(--lp-dark-surface, #20242c); --support-ink: var(--lp-dark-ink, #eef0f4);
+  --support-muted: var(--lp-dark-muted, #a3adbb); --support-line: var(--lp-dark-line, #3a414d); --support-field: #282e38; color-scheme: dark;
+}
+.lp-support-dialog *, .lp-support-dialog *::before, .lp-support-dialog *::after { box-sizing: border-box; }
+.lp-support-heading { gap: 8px; padding-right: 32px; text-align: left; }
+.lp-support-heading [data-slot="dialog-title"] { margin: 0; font-size: 18px; font-weight: 600; }
+.lp-support-heading [data-slot="dialog-description"] { margin: 0; color: var(--support-muted); font-size: 13px; line-height: 1.6; }
+.lp-support-icon { display: inline-flex; width: 36px; height: 36px; align-items: center; justify-content: center; border-radius: 10px; color: var(--lp-blue, #2876fa); background: var(--support-field); }
+button.lp-support-close { position: absolute; top: 18px; right: 18px; width: 32px; height: 32px; padding: 0; border-radius: 9px; color: var(--support-muted); background: transparent; }
+button.lp-support-close:hover { color: var(--support-ink); background: var(--support-field); }
+.lp-support-order { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--support-field); color: var(--support-muted); font-size: 12px; }
+.lp-support-order code { color: var(--support-ink); font-size: 13px; overflow-wrap: anywhere; }
+.lp-support-footer { display: flex; justify-content: flex-end; }
+.lp-support-footer button { border-color: var(--support-line); color: var(--support-ink); background: transparent; }
+.lp-shell-support-entry { display: grid; }
+.lp-shell-support-entry > button { width: 100%; }
