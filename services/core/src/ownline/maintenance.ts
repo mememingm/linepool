@@ -1,0 +1,49 @@
+import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+
+const TICK_MS = 60_000;
+
+/**
+ * Worker-only lock/lease lifecycle (P7, P8). Expiry moves ACTIVE -> HELD, then HELD -> RELEASED once `hold_until` passes.
+ * Release history records the hold end as the release moment and the cooldown for a manual relist. Nothing re-lists a
+ * number automatically; the administrator relist route is the only path back to sale.
+ */
+@Injectable()
+export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
+  private timer?: NodeJS.Timeout;
+
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
+
+  onModuleInit() {
+    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    this.timer = setInterval(() => void this.tick().catch(error => console.error('OwnLine lifecycle tick failed', {
+      type: error instanceof Error ? error.name : 'unknown',
+    })), TICK_MS);
+    this.timer.unref();
+  }
+
+  onModuleDestroy() { clearInterval(this.timer); }
+
+  async tick(): Promise<void> {
+    if (this.environment.siteId !== 'ownline') return;
+    await this.db.transaction(async client => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('ownline:maintenance',0))`);
+      await client.query('DELETE FROM ownline_number_locks WHERE expires_at<=now()');
+      await client.query(`UPDATE ownline_leases SET status='HELD',updated_at=now()
+        WHERE status='ACTIVE' AND expires_at<=now()`);
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT id FROM ownline_leases
+          WHERE status='HELD' AND hold_until<=now() ORDER BY hold_until,id FOR UPDATE SKIP LOCKED`);
+      for (const lease of rows) {
+        await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=hold_until,updated_at=now()
+          WHERE id=$1 AND status='HELD'`, [lease.id]);
+        await client.query(`INSERT INTO ownline_number_releases(number_id,lease_id,released_at,relist_available_at)
+          SELECT number_id,id,hold_until,hold_until+$2::int*interval '24 hours'
+          FROM ownline_leases WHERE id=$1
+          ON CONFLICT (number_id) WHERE relisted_at IS NULL DO NOTHING`,
+        [lease.id, this.environment.values.OWNLINE_RESALE_COOLDOWN_DAYS]);
+      }
+    });
+  }
+}

@@ -25,7 +25,7 @@ export async function seedOwnline(client: Pick<PoolClient, 'query'>, passwordHas
   ]) {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,auth_kind,is_demo)
       VALUES($1,$2,$3,$4,$5,true) ON CONFLICT(id) DO NOTHING`, [id(key!), email, passwordHash, name, kind]);
-    if (kind === 'LOCAL') await client.query('INSERT INTO point_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING', [id(key!)]);
+    await client.query('INSERT INTO point_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING', [id(key!)]);
   }
   const adminId = id('admin');
   const { rows: [admin] } = await client.query<{ role: string }>('SELECT role FROM users WHERE id=$1 FOR UPDATE', [adminId]);

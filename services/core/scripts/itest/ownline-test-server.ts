@@ -12,7 +12,7 @@ import { ApiErrorFilter } from '../../src/http.js';
 /** Real HTTP surface on the disposable OwnLine database. A separate pool keeps the suite's own client open. */
 export async function openOwnlineTestServer(db: Database, environment: Environment, emails: Record<string, string>) {
   const runtimeDatabase = new Database(environment);
-  const app = await NestFactory.create<NestExpressApplication>(RuntimeModule.forRoot(environment, runtimeDatabase), { logger: false, bodyParser: false });
+  const app = await NestFactory.create<NestExpressApplication>(RuntimeModule.forRoot(environment, runtimeDatabase), { logger: false, bodyParser: false, abortOnError: false });
   app.setGlobalPrefix('api');
   app.use(json({ limit: '16kb' }));
   app.use(cookieParser());

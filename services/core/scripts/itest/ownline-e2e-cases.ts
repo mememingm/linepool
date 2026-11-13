@@ -37,7 +37,7 @@ export async function runOwnlineE2eTests(db: Database, environment: Environment)
       const holdResponse = await ownlineFetch(server.base, '/ownline/holds', buyer, origin, {
         method: 'POST', body: { numberId: candidate.id },
       });
-      assert.equal(holdResponse.status, 200);
+      assert.equal(holdResponse.status, 201);
       const hold = ownlineResponses.hold.parse(await holdResponse.json()).data;
       assert.equal(hold.numberId, candidate.id);
       const current = await ownlineFetch(server.base, '/ownline/holds/current', buyer, origin);

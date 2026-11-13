@@ -107,6 +107,7 @@ export const ownlineRentInputSchema = z.strictObject({ holdId: uuid, planDays: o
 export type OwnlineRentInput = z.infer<typeof ownlineRentInputSchema>;
 /** GET /api/ownline/orders?cursor= ; GET /api/ownline/orders/:id */
 export const ownlineOrdersPageSchema = page(ownlineOrderSchema);
+export type OwnlineOrdersPage = z.infer<typeof ownlineOrdersPageSchema>;
 
 // ---------------------------------------------------------------- leases (session)
 /** ACTIVE: in a paid period. HELD: expired, renewable for OWNLINE_HOLD_DAYS (P7). RELEASED: past the hold; history only (P8). */

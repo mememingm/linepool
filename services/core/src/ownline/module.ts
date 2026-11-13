@@ -1,5 +1,16 @@
 import type { Provider, Type } from '@nestjs/common';
 import type { Environment } from '../environment.js';
+import { OwnlineAdmin } from './admin.js';
+import { OwnlineAdminController, OwnlineAdminSessionController } from './admin-controller.js';
+import { OwnlineCatalog } from './catalog.js';
+import { OwnlineCatalogController, OwnlineHoldsController, OwnlineLeasesController, OwnlineOrdersController, OwnlinePointsController } from './commerce-controller.js';
+import { OwnlineHolds } from './holds.js';
+import { OwnlineLeases } from './leases.js';
+import { OwnlineMaintenance } from './maintenance.js';
+import { OwnlineOrdering } from './ordering.js';
+import { OwnlineDelivery, OwnlineDeliverySweep } from './delivery.js';
+import { OwnlineMessageController, OwnlineMessaging, OwnlinePackController } from './message-controller.js';
+import { OwnlinePackSweep, OwnlineQuotaService, OwnlineQuotaSweep, OwnlineSmsPacks } from './quota.js';
 import { MockOwnlinePcProvider } from './pc-mock.js';
 import { OwnlinePcProvider } from './pc-provider.js';
 import { OwnlineAgentShopController, OwnlineAdminShopController, OwnlinePublicShopController } from './shop-controller.js';
@@ -18,13 +29,17 @@ function mockSandbox(environment: Environment) {
 }
 
 export function ownlineProviders(environment: Environment): Provider[] {
-  const shops = [OwnlineShops];
-  if (!mockSandbox(environment)) return shops;
-  return [...shops, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock];
+  const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
+    OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep];
+  if (!mockSandbox(environment)) return commerce;
+  return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
+    OwnlineQuotaService, OwnlineSmsPacks, OwnlineQuotaSweep, OwnlinePackSweep];
 }
 
 export function ownlineControllers(environment: Environment): Type<unknown>[] {
-  const controllers: Type<unknown>[] = [OwnlineAccountController, OwnlinePcController,
-    OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController];
-  return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController] : controllers;
+  const controllers: Type<unknown>[] = [OwnlineAccountController, OwnlinePcController, OwnlineAdminSessionController,
+    OwnlineCatalogController, OwnlineHoldsController, OwnlineOrdersController, OwnlineLeasesController, OwnlinePointsController,
+    OwnlineMessageController,
+    OwnlineAdminController, OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController];
+  return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

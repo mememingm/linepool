@@ -1,0 +1,261 @@
+import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { safeErrorDetails } from '../error-summary.js';
+
+export type OwnlineDeliveryInput = {
+  provider: string;
+  externalMessageId: string;
+  connectionId: string;
+  numberId: string;
+  occurredAt: string | Date;
+  sender: string;
+  body: string;
+  code?: string | null;
+};
+export type OwnlineDeliveryOutcome = 'DELIVERED' | 'NO_LEASE';
+export type OwnlineDeliveryResult = {
+  outcome: OwnlineDeliveryOutcome;
+  leaseId: string | null;
+  messageId: string;
+  occurredAt: Date;
+};
+
+type DeliveryRow = {
+  outcome: OwnlineDeliveryOutcome; lease_id: string | null; message_id: string; occurred_at: Date;
+};
+
+function errorSummary(error: unknown) {
+  const raw = error instanceof Error ? `${error.name}: ${error.message}` : 'OWNLINE_DELIVERY_FAILED';
+  return raw.replace(/\d{4,}/g, '####').replace(/\s+/g, ' ').slice(0, 300) || 'OWNLINE_DELIVERY_FAILED';
+}
+
+/**
+ * Runs one delivery in a savepoint so a projection failure cannot roll back the agent's imported receipt.
+ * Retry state lives in ownline_delivery_attempts; the receipt and its delivery fact stay independent.
+ */
+export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDelivery, 'deliver'>,
+  input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
+  await client.query('SAVEPOINT ownline_delivery');
+  try {
+    const result = await delivery.deliver(client, input);
+    if (result) await client.query('DELETE FROM ownline_delivery_attempts WHERE provider=$1 AND external_message_id=$2',
+      [input.provider, input.externalMessageId]);
+    await client.query('RELEASE SAVEPOINT ownline_delivery');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK TO SAVEPOINT ownline_delivery');
+    await client.query('RELEASE SAVEPOINT ownline_delivery');
+    const summary = errorSummary(error);
+    await client.query('SAVEPOINT ownline_delivery_attempt');
+    try {
+      await client.query(`INSERT INTO ownline_delivery_attempts(provider,external_message_id,connection_id,number_id,
+        attempts,last_error,status,next_attempt_at)
+        VALUES($1,$2,$3,$4,1,$5,'RETRYING',now()+interval '2 minutes')
+        ON CONFLICT(provider,external_message_id) DO UPDATE SET
+          attempts=ownline_delivery_attempts.attempts+1,
+          last_error=EXCLUDED.last_error,
+          status=CASE WHEN ownline_delivery_attempts.attempts+1>=5 THEN 'FAILED' ELSE 'RETRYING' END,
+          next_attempt_at=CASE WHEN ownline_delivery_attempts.attempts+1>=5 THEN now()
+            ELSE now()+(LEAST(POWER(2,ownline_delivery_attempts.attempts+1),60)*interval '1 minute') END,
+          updated_at=now()`,
+      [input.provider, input.externalMessageId, input.connectionId, input.numberId, summary]);
+      await client.query('RELEASE SAVEPOINT ownline_delivery_attempt');
+    } catch (attemptError) {
+      await client.query('ROLLBACK TO SAVEPOINT ownline_delivery_attempt');
+      await client.query('RELEASE SAVEPOINT ownline_delivery_attempt');
+      console.error('OwnLine delivery attempt recording failed', {
+        externalMessageId: input.externalMessageId, ...safeErrorDetails(attemptError),
+      });
+    }
+    console.error('OwnLine delivery failed; agent receipt preserved', {
+      externalMessageId: input.externalMessageId, connectionId: input.connectionId,
+      numberId: input.numberId, ...safeErrorDetails(error),
+    });
+    return null;
+  }
+}
+
+/**
+ * Projects one trusted agent-connection SMS to the buyer whose own paid period contains occurred_at.
+ * Messages are stored per number; a gap or prior-owner receipt is recorded as NO_LEASE and never attached
+ * to another buyer's lease. Delivery facts are insert-only so a later retry can never rewrite history.
+ */
+@Injectable()
+export class OwnlineDelivery {
+  constructor(private readonly environment: Environment) {}
+
+  async deliver(client: PoolClient, input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
+    if (this.environment.siteId !== 'ownline') return null;
+    const occurredAt = new Date(input.occurredAt);
+    if (!Number.isFinite(occurredAt.getTime())) throw new Error('OwnLine delivery occurrence time is invalid');
+    const { rowCount: owned } = await client.query(`SELECT 1 FROM phone_numbers n
+      JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='ownline'
+      WHERE n.id=$1 AND n.upstream_account_id=$2`, [input.numberId, input.connectionId]);
+    if (!owned) throw new Error('OwnLine delivery number does not belong to the connection');
+
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
+      [`ownline-delivery:${input.provider}:${input.externalMessageId}`]);
+    const existing = await this.existing(client, input);
+    if (existing) return existing;
+
+    const { rows: [period] } = await client.query<{ lease_id: string }>(`SELECT lease_id
+      FROM ownline_lease_periods WHERE number_id=$1 AND starts_at<=$2 AND $2<ends_at
+      ORDER BY starts_at DESC LIMIT 1`, [input.numberId, occurredAt]);
+
+    const { rows: [inserted] } = await client.query<{ id: string }>(`INSERT INTO ownline_messages
+      (provider,external_message_id,number_id,sender,body,code,received_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7)
+      ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
+    [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
+      input.code ?? input.body.match(/(?<![0-9])[0-9]{4,8}(?![0-9])/)?.[0] ?? null, occurredAt]);
+    const messageId = inserted?.id ?? (await client.query<{ id: string }>(
+      'SELECT id FROM ownline_messages WHERE provider=$1 AND external_message_id=$2',
+      [input.provider, input.externalMessageId])).rows[0]?.id;
+    if (!messageId) throw new Error('OwnLine message was not stored');
+
+    const outcome: OwnlineDeliveryOutcome = period ? 'DELIVERED' : 'NO_LEASE';
+    const { rows: [row] } = await client.query<DeliveryRow>(`INSERT INTO ownline_message_deliveries
+      (provider,external_message_id,number_id,outcome,lease_id,message_id,occurred_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7)
+      RETURNING outcome,lease_id,message_id,occurred_at`,
+    [input.provider, input.externalMessageId, input.numberId, outcome, period?.lease_id ?? null, messageId, occurredAt]);
+    return {
+      outcome: row!.outcome, leaseId: row!.lease_id, messageId: row!.message_id, occurredAt: row!.occurred_at,
+    };
+  }
+
+  private async existing(client: PoolClient, input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
+    const { rows: [row] } = await client.query<DeliveryRow>(`SELECT outcome,lease_id,message_id,occurred_at
+      FROM ownline_message_deliveries WHERE provider=$1 AND external_message_id=$2`,
+    [input.provider, input.externalMessageId]);
+    return row ? { outcome: row.outcome, leaseId: row.lease_id, messageId: row.message_id, occurredAt: row.occurred_at } : null;
+  }
+}
+
+export type OwnlineDeliveryCandidate = {
+  source: 'MISSED' | 'RETRY';
+  provider: string;
+  externalMessageId: string;
+  connectionId: string;
+  numberId: string;
+  sender: string;
+  body: string;
+  occurredAt: string;
+};
+type CandidateRow = {
+  source: 'MISSED' | 'RETRY'; provider: string; external_message_id: string; connection_id: string;
+  number_id: string; sender: string; body: string; occurred_at: string;
+};
+
+/** Candidate query shared by the worker and the messaging integration suite. */
+export async function findOwnlineDeliveryCandidates(client: Pick<PoolClient, 'query'>, since: string,
+  limit = 50): Promise<OwnlineDeliveryCandidate[]> {
+  const { rows } = await client.query<CandidateRow>(`WITH ownline_receipts AS (
+      SELECT c.provider,c.external_message_id,c.connection_id,c.number_id,c.ingested_at,
+        c.normalized_payload->>'sender' AS sender,c.normalized_payload->>'content' AS body,
+        c.normalized_payload->>'occurredAt' AS occurred_at
+      FROM provider_message_receipts c
+      JOIN upstream_accounts a ON a.id=c.connection_id AND a.storefront_id='ownline' AND a.provider=c.provider
+      WHERE c.provider IN ('pingcode','pingcode-mock') AND c.processing_status='CONNECTION_IMPORTED'
+        AND c.connection_id IS NOT NULL AND c.number_id IS NOT NULL
+        AND c.normalized_payload IS NOT NULL AND c.ingested_at IS NOT NULL
+    ), candidates AS (
+      SELECT 'MISSED'::text AS source,r.* FROM ownline_receipts r
+      WHERE r.ingested_at < now()-interval '2 minutes'
+        AND r.ingested_at >= GREATEST($1::timestamptz, now() - interval '7 days')
+        AND NOT EXISTS(SELECT 1 FROM ownline_message_deliveries d WHERE d.provider=r.provider AND d.external_message_id=r.external_message_id)
+        AND NOT EXISTS(SELECT 1 FROM ownline_delivery_attempts a WHERE a.provider=r.provider AND a.external_message_id=r.external_message_id)
+      UNION ALL
+      SELECT 'RETRY'::text AS source,r.* FROM ownline_receipts r
+      JOIN ownline_delivery_attempts a ON a.provider=r.provider AND a.external_message_id=r.external_message_id
+      WHERE a.status='RETRYING' AND a.next_attempt_at<=now()
+    )
+    SELECT * FROM candidates ORDER BY source,occurred_at,external_message_id LIMIT $2`, [since, limit]);
+  return rows.map(row => ({
+    source: row.source, provider: row.provider, externalMessageId: row.external_message_id,
+    connectionId: row.connection_id, numberId: row.number_id, sender: row.sender,
+    body: row.body, occurredAt: row.occurred_at,
+  }));
+}
+
+/** Processes one candidate inside the caller's transaction. Returns true when a final delivery fact exists. */
+export async function processOwnlineDeliveryCandidate(client: PoolClient, candidate: OwnlineDeliveryCandidate,
+  delivery: Pick<OwnlineDelivery, 'deliver'>): Promise<boolean> {
+  const { rows: [receipt] } = await client.query<{
+    provider: string; external_message_id: string; connection_id: string | null; number_id: string | null;
+    processing_status: string; normalized_payload: { sender?: string; content?: string; occurredAt?: string; code?: string | null } | null;
+  }>(`SELECT provider,external_message_id,connection_id,number_id,processing_status,normalized_payload
+      FROM provider_message_receipts WHERE provider=$1 AND external_message_id=$2 FOR UPDATE SKIP LOCKED`,
+  [candidate.provider, candidate.externalMessageId]);
+  if (!receipt || receipt.processing_status !== 'CONNECTION_IMPORTED'
+    || receipt.connection_id !== candidate.connectionId || receipt.number_id !== candidate.numberId
+    || !receipt.normalized_payload?.sender || !receipt.normalized_payload.content || !receipt.normalized_payload.occurredAt) {
+    return false;
+  }
+  const result = await deliverSafely(client, delivery, {
+    provider: candidate.provider, externalMessageId: candidate.externalMessageId,
+    connectionId: candidate.connectionId, numberId: candidate.numberId,
+    sender: receipt.normalized_payload.sender, body: receipt.normalized_payload.content,
+    occurredAt: receipt.normalized_payload.occurredAt,
+    code: receipt.normalized_payload.code,
+  });
+  if (!result) return false;
+  return true;
+}
+
+/** Worker-only recovery loop. The explicit start bound keeps historical receipts out of OwnLine inboxes. */
+@Injectable()
+export class OwnlineDeliverySweep implements OnApplicationBootstrap, OnModuleDestroy {
+  private timer?: NodeJS.Timeout;
+  private running?: Promise<void>;
+  constructor(private readonly db: Database, private readonly environment: Environment,
+    private readonly delivery: OwnlineDelivery) {}
+
+  onApplicationBootstrap() {
+    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    const since = this.environment.values.OWNLINE_DELIVERY_SINCE;
+    if (!since) {
+      console.warn('OWNLINE_DELIVERY_SINCE is not set; OwnLine delivery sweep is disabled');
+      return;
+    }
+    console.log(`OwnLine delivery sweep started since ${since}`);
+    this.timer = setInterval(() => this.tick(since), 60000);
+    this.timer.unref();
+    this.tick(since);
+  }
+
+  private tick(since: string) {
+    if (this.running) return;
+    this.running = this.cycle(since).catch(error => console.error('OwnLine delivery sweep failed', safeErrorDetails(error)))
+      .finally(() => { this.running = undefined; });
+  }
+
+  async cycle(since: string) {
+    const client = await this.db.pool.connect();
+    let candidates;
+    try {
+      candidates = await findOwnlineDeliveryCandidates(client, since, 50);
+    } finally {
+      client.release();
+    }
+    for (const candidate of candidates) {
+      try {
+        await this.db.transaction(async transaction => {
+          await processOwnlineDeliveryCandidate(transaction, candidate, this.delivery);
+        });
+      } catch (error) {
+        console.error('OwnLine delivery candidate failed', {
+          externalMessageId: candidate.externalMessageId, ...safeErrorDetails(error),
+        });
+      }
+    }
+  }
+
+  async onModuleDestroy() {
+    clearInterval(this.timer);
+    await this.running;
+  }
+}
+

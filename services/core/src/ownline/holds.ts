@@ -1,0 +1,93 @@
+import { Injectable } from '@nestjs/common';
+import type { PoolClient } from 'pg';
+import type { OwnlineHold } from '@linepool/contracts/ownline';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { ApiFailure } from '../http.js';
+import {
+  alternativeNumbers, availableNumber, lockCommerceResources, plansForNumber, planView, quotaForNumber,
+} from './commerce-common.js';
+
+type HoldRow = { id: string; number_id: string; phone_number: string; provider: string; expires_at: Date };
+
+const holdSelect = `SELECT held.id,held.number_id,n.phone_number,a.provider,held.expires_at
+  FROM ownline_number_locks held JOIN phone_numbers n ON n.id=held.number_id
+  JOIN upstream_accounts a ON a.id=n.upstream_account_id`;
+
+@Injectable()
+export class OwnlineHolds {
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
+
+  private async holdView(client: Pick<PoolClient, 'query'>, row: HoldRow): Promise<OwnlineHold> {
+    const [plans, quota] = await Promise.all([
+      plansForNumber(client, row.number_id),
+      quotaForNumber(client, row.number_id, row.provider),
+    ]);
+    return {
+      id: row.id,
+      numberId: row.number_id,
+      number: row.phone_number,
+      area: row.phone_number.slice(2, 5),
+      expiresAt: row.expires_at.toISOString(),
+      plans: plans.map(planView),
+      quota,
+    };
+  }
+
+  private async taken(client: Pick<PoolClient, 'query'>, numberId: string): Promise<never> {
+    const { rows: [number] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [numberId]);
+    throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
+      { alternatives: number ? await alternativeNumbers(client, number.phone_number.slice(2, 5)) : [] });
+  }
+
+  async create(userId: string, numberId: string): Promise<OwnlineHold> {
+    return this.db.transaction(async client => {
+      // Same lock order as purchase: user row, then the user and number advisory keys.
+      const { rows: [buyer] } = await client.query<{ auth_kind: string; account_status: string }>(
+        'SELECT auth_kind,account_status FROM users WHERE id=$1 FOR UPDATE', [userId]);
+      if (!buyer || buyer.auth_kind !== 'LOCAL') {
+        throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local self-service account is required');
+      }
+      if (buyer.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
+      await lockCommerceResources(client, userId, numberId);
+      await client.query('DELETE FROM ownline_number_locks WHERE expires_at<=now() AND (number_id=$1 OR user_id=$2)', [numberId, userId]);
+      const { rows: [current] } = await client.query<HoldRow>(`${holdSelect}
+        WHERE held.user_id=$1 AND held.expires_at>now() FOR UPDATE OF held`, [userId]);
+      // A repeat for the same number keeps the original expiry (P6) instead of extending the lock.
+      if (current?.number_id === numberId) {
+        if (!await availableNumber(client, numberId, userId)) return this.taken(client, numberId);
+        return this.holdView(client, current);
+      }
+      const number = await availableNumber(client, numberId, userId);
+      if (!number) {
+        const { rowCount } = await client.query(`SELECT 1 FROM phone_numbers n JOIN upstream_accounts a ON a.id=n.upstream_account_id
+          WHERE n.id=$1 AND a.storefront_id='ownline' AND a.owner_kind='AGENT'`, [numberId]);
+        if (!rowCount) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
+        return this.taken(client, numberId);
+      }
+      // A new hold for this buyer replaces the previous one instead of leaving two locks.
+      await client.query('DELETE FROM ownline_number_locks WHERE user_id=$1', [userId]);
+      const { rows: [created] } = await client.query<HoldRow>(`INSERT INTO ownline_number_locks(id,user_id,number_id,created_at,expires_at)
+        VALUES(gen_random_uuid(),$1,$2,now(),now()+$3::int*interval '1 minute')
+        RETURNING id,number_id,
+          (SELECT phone_number FROM phone_numbers WHERE id=$2) AS phone_number,
+          (SELECT a.provider FROM phone_numbers n JOIN upstream_accounts a ON a.id=n.upstream_account_id WHERE n.id=$2) AS provider,
+          expires_at`, [userId, numberId, this.environment.values.OWNLINE_LOCK_MINUTES]);
+      if (!created) throw new Error('OwnLine hold insert did not return a row');
+      return this.holdView(client, created);
+    });
+  }
+
+  async current(userId: string): Promise<OwnlineHold | null> {
+    return this.db.transaction(async client => {
+      const { rows: [row] } = await client.query<HoldRow>(`${holdSelect}
+        WHERE held.user_id=$1 AND held.expires_at>now()`, [userId]);
+      return row ? this.holdView(client, row) : null;
+    });
+  }
+
+  async release(userId: string, holdId: string) {
+    const { rowCount } = await this.db.query('DELETE FROM ownline_number_locks WHERE id=$1 AND user_id=$2', [holdId, userId]);
+    return { released: rowCount === 1 };
+  }
+}

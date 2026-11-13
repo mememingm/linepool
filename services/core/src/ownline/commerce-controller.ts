@@ -1,0 +1,124 @@
+import { Body, Controller, Delete, Get, Headers, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { z } from 'zod';
+import {
+  ownlineAreasQuerySchema, ownlineHoldInputSchema, ownlineNumbersQuerySchema, ownlinePageQuerySchema, ownlineRentInputSchema,
+  ownlineRenewInputSchema, type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput,
+} from '@linepool/contracts/ownline';
+import { SessionGuard, type SessionRequest } from '../authentication.js';
+import { SchemaPipe } from '../http.js';
+import { OwnlineCatalog } from './catalog.js';
+import { OwnlineHolds } from './holds.js';
+import { OwnlineLeases } from './leases.js';
+import { OwnlineOrdering } from './ordering.js';
+import { idempotencyKey } from './commerce-common.js';
+
+const uuid = z.string().uuid();
+
+/** Public catalog: no session, only sellable official-shop numbers. */
+@Controller('ownline/catalog')
+export class OwnlineCatalogController {
+  constructor(private readonly catalog: OwnlineCatalog) {}
+
+  @Get('summary')
+  async summary() { return { data: await this.catalog.summary() }; }
+
+  @Get('areas')
+  async areas(@Query(new SchemaPipe(ownlineAreasQuerySchema)) _input: { country: 'us' }) {
+    return { data: await this.catalog.areas() };
+  }
+
+  @Get('numbers')
+  async numbers(@Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area: string; cursor?: string; limit: number }) {
+    return { data: await this.catalog.numbers(input) };
+  }
+
+  @Get('numbers/:id')
+  async offer(@Param('id', new SchemaPipe(uuid)) id: string) {
+    return { data: await this.catalog.numberOffer(id) };
+  }
+}
+
+@Controller('ownline/holds')
+@UseGuards(SessionGuard)
+export class OwnlineHoldsController {
+  constructor(private readonly holds: OwnlineHolds) {}
+
+  @Post()
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  async create(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineHoldInputSchema)) input: OwnlineHoldInput) {
+    return { data: await this.holds.create(request.user.id, input.numberId) };
+  }
+
+  @Get('current')
+  async current(@Req() request: SessionRequest) {
+    return { data: await this.holds.current(request.user.id) };
+  }
+
+  @Delete(':id')
+  async release(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string) {
+    return { data: await this.holds.release(request.user.id, id) };
+  }
+}
+
+@Controller('ownline/orders')
+@UseGuards(SessionGuard)
+export class OwnlineOrdersController {
+  constructor(private readonly ordering: OwnlineOrdering) {}
+
+  @Get()
+  async list(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlinePageQuerySchema)) input: { cursor?: string; limit: number }) {
+    return { data: await this.ordering.list(request.user.id, input) };
+  }
+
+  @Get(':id')
+  async detail(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string) {
+    return { data: await this.ordering.detail(request.user.id, id) };
+  }
+
+  @Post()
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  async rent(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineRentInputSchema)) input: OwnlineRentInput,
+    @Headers('idempotency-key') key: string) {
+    return { data: await this.ordering.rent(request.user.id, input, idempotencyKey(key)) };
+  }
+}
+
+@Controller('ownline/leases')
+@UseGuards(SessionGuard)
+export class OwnlineLeasesController {
+  constructor(private readonly leases: OwnlineLeases, private readonly ordering: OwnlineOrdering) {}
+
+  @Get()
+  async list(@Req() request: SessionRequest) {
+    return { data: await this.leases.list(request.user.id) };
+  }
+
+  @Get(':id')
+  async detail(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string) {
+    return { data: await this.leases.detail(request.user.id, id) };
+  }
+
+  @Get(':id/renewal-options')
+  async renewalOptions(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string) {
+    return { data: await this.leases.renewalOptions(request.user.id, id) };
+  }
+
+  @Post(':id/renewals')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  async renew(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string,
+    @Body(new SchemaPipe(ownlineRenewInputSchema)) input: OwnlineRenewInput, @Headers('idempotency-key') key: string) {
+    return { data: await this.ordering.renew(request.user.id, id, input, idempotencyKey(key)) };
+  }
+}
+
+@Controller('ownline/points')
+@UseGuards(SessionGuard)
+export class OwnlinePointsController {
+  constructor(private readonly ordering: OwnlineOrdering) {}
+
+  @Get()
+  async history(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlinePageQuerySchema)) input: { cursor?: string; limit: number }) {
+    return { data: await this.ordering.points(request.user.id, input) };
+  }
+}

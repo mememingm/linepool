@@ -11,6 +11,7 @@ import { normalizePhone, type ProviderInbound } from './pingcode-adapter.js';
 import { requireMessageSandbox } from '../once/message-access.js';
 import { LinePoolReceiving } from '../linepool-receiving.js';
 import { ShopDelivery, deliverSafely } from '../pc/shop-delivery.js';
+import { OwnlineDelivery, deliverSafely as deliverOwnlineSafely } from '../ownline/delivery.js';
 
 const id = z.string().trim().min(1).max(200);
 const phone = z.string().regex(/^\+[1-9][0-9]{1,14}$/);
@@ -43,7 +44,8 @@ type Connection = { id: string; provider: string; owner_kind: 'SELF_SERVICE' | '
 @Injectable()
 export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(private readonly db: Database, private readonly environment: Environment,
-    @Optional() private readonly receiving: LinePoolReceiving, @Optional() private readonly delivery: ShopDelivery) {}
+    @Optional() private readonly receiving: LinePoolReceiving, @Optional() private readonly delivery: ShopDelivery,
+    @Optional() private readonly ownlineDelivery?: OwnlineDelivery) {}
   private timer?: NodeJS.Timeout;
   private running?: Promise<unknown>;
 
@@ -361,6 +363,13 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         await deliverSafely(client, this.delivery, {
           provider: item.provider, externalMessageId: item.externalMessageId, connectionId: account.id,
           numberId: receipt.number_id!, occurredAt: item.occurredAt, sender: item.sender, body: item.content,
+        });
+      }
+      if (this.environment.siteId === 'ownline') {
+        if (!this.ownlineDelivery) throw new Error('OwnLine delivery service is not registered');
+        await deliverOwnlineSafely(client, this.ownlineDelivery, {
+          provider: item.provider, externalMessageId: item.externalMessageId, connectionId: account.id,
+          numberId: receipt.number_id!, occurredAt: item.occurredAt, sender: item.sender, body: item.content, code: item.code,
         });
       }
       return imported;

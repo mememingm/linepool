@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -72,7 +72,7 @@ async function addLease(db: Database, buyerId: string, number: NumberFixture, sh
         number_snapshot,quote_version,request_payload,fulfillment_status,completed_at,receiving_mode)
       VALUES($1,$2,$3,'us',NULL,NULL,'OwnLine integration fixture',1,$4,$4,$5,$6,'OWNLINE','RENT','POINTS','ownline',$7,$8,$9,1,
         '{"source":"itest"}'::jsonb,'COMPLETED',now(),'HOSTED')`,
-    [orderId, `OLITEST-${randomUUID()}`, buyerId, plan.points_price, plan.days, randomUUID(), plan.id, number.id, number.phone]);
+    [orderId, 'OL' + randomInt(0, 10_000_000_000).toString().padStart(10, '0'), buyerId, plan.points_price, plan.days, randomUUID(), plan.id, number.id, number.phone]);
     await client.query(`INSERT INTO point_reservations(id,account_id,kind,business_id,points,request_payload)
       VALUES($1,$2,'ORDER',$3,$4,'{"source":"itest"}'::jsonb)`, [reservationId, account.id, orderId, plan.points_price]);
     await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservationId]);

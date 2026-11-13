@@ -9,6 +9,11 @@ import { runIntegrationTests } from './cases.js';
 import { runOwnlineIntegrationTests } from './ownline-cases.js';
 import { runOwnlineStockTests } from './ownline-stock-cases.js';
 import { runOwnlineShopTests } from './ownline-shop-cases.js';
+import { runOwnlineAdminTests } from './ownline-admin-cases.js';
+import { runOwnlineCommerceTests } from './ownline-commerce-cases.js';
+import { runOwnlineMessagingTests } from './ownline-messaging-cases.js';
+import { runOwnlineRuntimeTests } from './ownline-runtime-cases.js';
+import { runOwnlineE2eTests } from './ownline-e2e-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
@@ -125,6 +130,11 @@ async function main() {
       await runOwnlineIntegrationTests(db, mock, testConfig);
       await runOwnlineStockTests(db, mock);
       await runOwnlineShopTests(db, mock);
+      await runOwnlineAdminTests(db, mock);
+      await runOwnlineCommerceTests(db, mock);
+      await runOwnlineMessagingTests(db, mock);
+      await runOwnlineRuntimeTests(db, mock);
+      await runOwnlineE2eTests(db, mock);
     } else await runIntegrationTests(db, mock, shop);
   } finally {
     try {
