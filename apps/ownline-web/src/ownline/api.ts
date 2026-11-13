@@ -3,7 +3,7 @@ import { userSchema, type User } from '@linepool/contracts';
 import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema } from '@linepool/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
-  type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput, type OwnlineStockInput,
+  type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput,
 } from '@linepool/contracts/ownline';
 
@@ -118,8 +118,6 @@ export const api = {
   pcMessages: (numberId?: string, signal?: AbortSignal) => request(`/pc/messages${q({ numberId, pageSize: 50 })}`, z.object({ data: z.array(pcMessageSchema) }).passthrough(), { signal }).then(r => r.data),
   pcWait: (numberId: string | null, waiting: boolean) => request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting } }).then(r => r.data),
   pcAuthStart: (purpose: 'AGENT_LOGIN' | 'REAUTHORIZE') => request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
-  stockOrders: (signal?: AbortSignal) => request('/ownline/agent/stock-orders', R.stockOrders, { signal }).then(r => r.data.items),
-  createStock: (input: OwnlineStockInput) => request('/ownline/agent/stock-orders', R.stockOrder, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
   agentNumbers: (signal?: AbortSignal) => request('/ownline/agent/numbers', R.agentNumbers, { signal }).then(r => r.data.items),
   agentShop: (signal?: AbortSignal) => request('/ownline/agent/shop', R.agentShop, { signal }).then(r => r.data),
   updateAgentShop: (input: OwnlineShopProfileInput) => request('/ownline/agent/shop', R.agentShop, { method: 'PATCH', body: input }).then(r => r.data),
@@ -133,7 +131,6 @@ export const api = {
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
   relist: (id: string, reason: string) => request(`/ownline/admin/numbers/${encodeURIComponent(id)}/relist`, R.adminNumber, { method: 'POST', body: { reason } }).then(r => r.data),
   adminOrders: (params: { search?: string; kind?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
-  adminStockOrders: (signal?: AbortSignal) => request('/ownline/admin/stock-orders', R.adminStockOrders, { signal }).then(r => r.data.items),
   adminUsers: (params: { search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
   grantPoints: (id: string, points: number, reason: string) =>
     request(`/ownline/admin/users/${encodeURIComponent(id)}/points-grant`, R.pointsGrant, { method: 'POST', body: { points, reason }, idempotent: true }).then(r => r.data),

@@ -1,17 +1,17 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, BadgeCheck, CalendarClock, Cable, CheckCircle2, Coins, Download, Gift, LayoutDashboard, PackagePlus, ReceiptText, RefreshCw, Repeat,
-  RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, Truck, UserPlus, Users as UsersIcon, XCircle,
+  AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
+  RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, UserPlus, Users as UsersIcon, XCircle,
 } from 'lucide-react';
 import type { OwnlineAdminNumber, OwnlineNumberStatus } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { loginHref, logout, useSession } from '../session';
-import { Button, Card, ErrorBox, Field, Loading, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
+import { Button, Card, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
-  AlertList, Bars, Chips, Dot, Empty, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
-  exportCsv, greeting, todayLine, useAgo, useDaily, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
+  AlertList, Bars, Chips, Dot, Empty, Kpi, Legend, PageHead, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
+  exportCsv, greeting, todayLine, useAgo, useDaily, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 
 const NAV: NavGroup[] = [
@@ -22,7 +22,6 @@ const NAV: NavGroup[] = [
   ] },
   { label: '资源', items: [
     { path: '/admin/numbers', label: '号码', icon: Smartphone, desc: '所有号码与重新上架' },
-    { path: '/admin/stock', label: '进货单', icon: Truck, desc: '代理向 PC 进货的记录' },
     { path: '/admin/shops', label: '店铺', icon: Store, desc: '官方店铺与代理店铺' },
   ] },
   { label: '运维', items: [
@@ -39,7 +38,6 @@ const STATUS: Record<OwnlineNumberStatus, { label: string; tone: Tone }> = {
 };
 const KIND = { RENT: { label: '租号', tone: 'seal' as Tone, icon: Smartphone }, RENEW: { label: '续费', tone: 'info' as Tone, icon: Repeat }, SMS_PACK: { label: '叠加包', tone: 'ok' as Tone, icon: Gift } };
 const ORDER_STATUS = { COMPLETED: { label: '已完成', tone: 'ok' as Tone }, PENDING: { label: '处理中', tone: 'info' as Tone }, FAILED: { label: '失败', tone: 'bad' as Tone } };
-const STOCK = { SUBMITTED: { label: '已提交', tone: 'info' as Tone }, PROCESSING: { label: '处理中', tone: 'info' as Tone }, SUCCEEDED: { label: '成功', tone: 'ok' as Tone }, FAILED: { label: '失败', tone: 'bad' as Tone } };
 const OUTCOME = { DELIVERED: { label: '已投递', tone: 'ok' as Tone }, NO_LEASE: { label: '当时无号主', tone: 'mute' as Tone }, RETRYING: { label: '重试中', tone: 'info' as Tone }, FAILED: { label: '投递失败', tone: 'bad' as Tone } };
 const DAY = 86400000;
 type AdminOrder = Awaited<ReturnType<typeof api.adminOrders>>['items'][number];
@@ -61,7 +59,6 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
   if (o?.deliveryFailed) alerts.push({ key: 'delivery', tone: 'bad', icon: ShieldAlert, title: '短信投递失败', desc: '号主可能没收到短信，需要检查后重试', count: o.deliveryFailed, unit: '条', href: '/admin/deliveries?outcome=FAILED' });
   if (o?.numbers.PENDING) alerts.push({ key: 'pending', tone: 'warn', icon: TimerReset, title: '号码待处理', desc: '过了保留期，满冷却期后可以手动重新上架', count: o.numbers.PENDING, unit: '个号码', href: '/admin/numbers?status=PENDING' });
   if (o?.expiringSoon) alerts.push({ key: 'soon', tone: 'warn', icon: CalendarClock, title: '号码 3 天内到期', desc: '到期后进入 7 天保留期，号主可以续费', count: o.expiringSoon, unit: '个号码', href: '/admin/numbers?status=LEASED' });
-  if (o?.stockProcessing) alerts.push({ key: 'stock', tone: 'info', icon: Truck, title: '进货单处理中', desc: '代理向 PC 进货，完成后号码自动入库', count: o.stockProcessing, unit: '张', href: '/admin/stock' });
   const search = (term: string): PaletteHit[] => {
     const t = term.trim();
     if (t.length < 2) return [];
@@ -75,7 +72,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
   const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/admin' ? { ...item, badge: alerts.filter(a => a.tone !== 'info').length || undefined } : item) }));
   const pages: Record<string, ReactNode> = {
     '/admin': <Overview overview={overview} alerts={alerts} name={name} />, '/admin/users': <Users />, '/admin/numbers': <Numbers counts={o?.numbers} />, '/admin/orders': <Orders />,
-    '/admin/stock': <Stock />, '/admin/shops': <Shops />, '/admin/connections': <Connections />, '/admin/deliveries': <Deliveries />,
+    '/admin/shops': <Shops />, '/admin/connections': <Connections />, '/admin/deliveries': <Deliveries />,
   };
   return <ConsoleShell area="管理后台" brandHref="/admin" groups={groups} current={pages[path] ? path : '/admin'} alerts={alerts} search={search}
     onRefresh={() => { overview.reload(); setTick(v => v + 1); }} user={{ name, sub: '管理员' }} onLogout={() => void logout()}
@@ -117,7 +114,7 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
       </div>
       <div className="oc-grid">
         <Panel span={7} title="待处理" desc="按影响程度排序，点击直接定位">{!o ? <SkeletonRows /> :
-          <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>没有待办</b><span>投递、号码和进货都正常。新的事项会第一时间出现在这里。</span></>} />}</Panel>
+          <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>没有待办</b><span>投递和号码都正常。新的事项会第一时间出现在这里。</span></>} />}</Panel>
         <Panel span={5} title="号码状态" desc={`共 ${totalNumbers} 个号码`} action={<a href="/admin/numbers">查看</a>}>{!o ? <SkeletonRows /> : <>
           <div className="ol-row" style={{ justifyContent: 'space-between', marginBottom: 14 }}><div className="oc-big" style={{ margin: 0 }}><b>{o.numbers.AVAILABLE ?? 0}</b><span>个可售</span></div>
             {totalNumbers > 0 && <Ring value={leased / totalNumbers * 100} tone="seal" label={`租出占比 ${Math.round(leased / totalNumbers * 100)}%`} />}</div>
@@ -309,47 +306,6 @@ function Orders() {
       {orders.error ? <div className="oc-panel-body"><ErrorBox error={orders.error} onRetry={orders.reload} /></div> : !orders.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={ReceiptText} title="没有订单" desc={search || kind ? '换个条件试试。' : undefined} /> : <OrderTable rows={items} />}
       <More list={orders} />
     </section>
-  </>;
-}
-
-// ---------------------------------------------------------------- 进货单
-function Stock() {
-  useTitle('进货单');
-  const stock = useLoad(signal => api.adminStockOrders(signal), [], 10000);
-  const [filter, setFilter] = useState<keyof typeof STOCK | ''>('');
-  const ago = useAgo();
-  const all = stock.data ?? [];
-  const rows = all.filter(o => !filter || o.status === filter);
-  const paged = usePaged(rows, 15, filter);
-  const byAgent = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const o of all) if (o.status === 'SUCCEEDED') map.set(o.agent, (map.get(o.agent) ?? 0) + o.delivered);
-    return [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
-  }, [all]);
-  const maxAgent = Math.max(1, ...byAgent.map(([, v]) => v));
-  return <>
-    <PageHead eyebrow="资源" title="进货单" lead="代理向 PC 进货的记录。进货费用由 PC 结算，本站不记录成本。" />
-    <div className="oc-kpis">
-      <Kpi label="进货单" icon={Truck} value={stock.data ? all.length : undefined} />
-      <Kpi label="处理中" icon={PackagePlus} tone="info" value={stock.data ? all.filter(o => o.status === 'SUBMITTED' || o.status === 'PROCESSING').length : undefined} foot={<span>每 10 秒自动刷新</span>} />
-      <Kpi label="累计到号" icon={CheckCircle2} tone="ok" value={stock.data ? all.filter(o => o.status === 'SUCCEEDED').reduce((s, o) => s + o.delivered, 0) : undefined} suffix="个" />
-      <Kpi label="失败" icon={XCircle} tone={all.some(o => o.status === 'FAILED') ? 'bad' : undefined} value={stock.data ? all.filter(o => o.status === 'FAILED').length : undefined} href={undefined} />
-    </div>
-    <div className="oc-grid">
-      <section className="oc-panel" style={{ gridColumn: 'span 8' }}>
-        <div className="oc-toolbar"><Chips label="按状态筛选" value={filter} onChange={setFilter} items={[{ value: '', label: '全部', count: all.length }, ...(Object.keys(STOCK) as (keyof typeof STOCK)[]).map(s => ({ value: s as keyof typeof STOCK | '', label: STOCK[s].label, tone: STOCK[s].tone, count: all.filter(o => o.status === s).length })).filter(c => c.count)]} /></div>
-        {stock.error ? <div className="oc-panel-body"><ErrorBox error={stock.error} onRetry={stock.reload} /></div> : !stock.data ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !paged.visible.length ? <Empty icon={Truck} title="还没有进货单" /> :
-          <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>时间</th><th>代理</th><th>区号</th><th>数量</th><th>到号</th><th>状态</th><th>说明</th></tr></thead>
-            <tbody>{paged.visible.map(o => <tr key={o.id}><td title={formatTime(o.createdAt)}>{ago(o.createdAt)}</td><td>{o.agent}</td><td className="oc-num">{o.areaCode ?? '不限'}</td><td>{o.quantity}</td>
-              <td style={{ minWidth: 110 }}>{o.status === 'SUCCEEDED' ? <Track value={o.delivered / o.quantity * 100} tone="ok" /> : <span className="ol-muted">—</span>}</td>
-              <td><Pill tone={STOCK[o.status].tone}>{STOCK[o.status].label}</Pill></td><td className="ol-muted" style={{ whiteSpace: 'normal', minWidth: 140 }}>{o.failureReason ?? (o.status === 'SUCCEEDED' ? `已到 ${o.delivered} 个` : '')}</td></tr>)}</tbody></table></div>}
-        <Pager page={paged.page} pages={paged.pages} total={paged.total} unit="张进货单" onPage={paged.setPage} />
-      </section>
-      <Panel span={4} title="代理到号排行" desc="成功进货的号码数">{!stock.data ? <SkeletonRows /> : byAgent.length ? <div className="oc-rows">
-        {byAgent.map(([agent, v], i) => <div key={agent} className="oc-row-bar" style={{ gridTemplateColumns: '24px minmax(0, 1fr) 40px' }}><span className="oc-num" style={{ color: i === 0 ? 'var(--ol-seal)' : undefined }}>{i + 1}</span>
-          <span style={{ display: 'grid', gap: 4 }}><span style={{ fontSize: 13, color: 'var(--ol-text)' }}>{agent}</span><Track value={v / maxAgent * 100} tone={i === 0 ? 'seal' : 'ok'} /></span><b>{v}</b></div>)}</div>
-        : <Empty icon={Truck} title="还没有成功的进货" />}</Panel>
-    </div>
   </>;
 }
 
