@@ -149,9 +149,12 @@ function safeSearch(value: string | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
 }
+/** Site-scoped administrator check. A trusted PinClode identity can carry the ADMIN role, so authority comes from
+ *  the active role rather than the authentication provider; target-specific rules (e.g. grants only to LOCAL
+ *  accounts) stay in their own checks. */
 async function requireActiveAdmin(client: Pick<PoolClient, 'query'>, actorId: string) {
   const { rowCount } = await client.query(`SELECT 1 FROM users
-    WHERE id=$1 AND role='ADMIN' AND account_status='ACTIVE' AND auth_kind='LOCAL' FOR SHARE`, [actorId]);
+    WHERE id=$1 AND role='ADMIN' AND account_status='ACTIVE' FOR SHARE`, [actorId]);
   if (rowCount !== 1) fail(403, 'FORBIDDEN', 'Active administrator access is required');
 }
 async function writeAudit(client: Pick<PoolClient, 'query'>, actorId: string, action: string,
