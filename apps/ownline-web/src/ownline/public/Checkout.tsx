@@ -6,6 +6,7 @@ import { Button, Card, Countdown, ErrorBox, Loading, Notice, formatPhone, go, us
 import { NumberSummary, Steps } from './Buy';
 import { PublicLayout } from './PublicLayout';
 import { QuotaLine } from '../buyer/Quota';
+import { Incense, Seal, useInitialSpan } from '../ink';
 
 type HoldState = { status: 'idle' } | { status: 'locking' } | { status: 'held'; hold: OwnlineHold } | { status: 'expired' }
   | { status: 'taken'; alternatives: { id: string; number: string }[] } | { status: 'error'; error: unknown };
@@ -78,6 +79,7 @@ export default function Checkout() {
   };
 
   const area = offer.data?.number.area;
+  const lockSpan = useInitialSpan(hold.status === 'held' ? hold.hold.expiresAt : null);
   return <PublicLayout active="buy"><main className="ol-main ol-narrow">
     <Steps current={hold.status === 'held' ? 4 : 3} />
     <div className="ol-page-head"><div><h1>确认订单</h1><p>选择时长，确认后用积分支付。</p></div>{area && <a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/buy/us/${area}`}>← 换个号码</a>}</div>
@@ -105,7 +107,11 @@ export default function Checkout() {
             {hold.status === 'error' && <ErrorBox error={hold.error} onRetry={() => void lock()} />}
             {hold.status === 'expired' && <Notice tone="warn">锁定已超时，号码已释放。<Button size="sm" variant="ghost" onClick={() => void lock()} style={{ marginLeft: 8 }}>重新锁定</Button></Notice>}
             {hold.status === 'held' && <>
-              <Notice tone="info">号码已为你锁定，剩余 <Countdown until={hold.hold.expiresAt} onExpire={() => setHold({ status: 'expired' })} />，超时自动释放。</Notice>
+              <div className="ol-lock-panel" role="status">
+                <Seal chars="已锁" size={52} stamp />
+                <p>号码已为你锁定，剩余 <Countdown until={hold.hold.expiresAt} onExpire={() => setHold({ status: 'expired' })} />，香燃尽前完成支付，超时自动释放。</p>
+                <Incense until={hold.hold.expiresAt} total={lockSpan} />
+              </div>
               <dl className="ol-kv" style={{ marginTop: 14 }}>
                 <dt>号码</dt><dd className="ol-mono">{formatPhone(hold.hold.number)}</dd>
                 <dt>时长</dt><dd>{selected?.days} 天</dd>

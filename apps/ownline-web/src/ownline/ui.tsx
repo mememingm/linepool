@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { navigate } from '../app/router';
 import { errorText } from './api';
-import { BRAND, markUrl } from './brand';
+import { BRAND } from './brand';
+import { Seal } from './ink';
 import './ownline.css';
+
+// Ink spreads from where the pointer enters a choice slip (.ol-choice::before reads --mx/--my).
+if (typeof document !== 'undefined' && !(window as { __olInk?: boolean }).__olInk) {
+  (window as { __olInk?: boolean }).__olInk = true;
+  document.addEventListener('pointerover', event => {
+    const el = (event.target as Element | null)?.closest?.('.ol-choice') as HTMLElement | null;
+    if (!el || el.contains(event.relatedTarget as Node | null)) return;
+    const box = el.getBoundingClientRect();
+    el.style.setProperty('--mx', `${event.clientX - box.left}px`);
+    el.style.setProperty('--my', `${event.clientY - box.top}px`);
+  }, { passive: true });
+}
 
 /** +12135550123 → +1 (213) 555-0123. Numbers are shown in full on public pages (P5). */
 export function formatPhone(value: string) {
@@ -70,19 +84,30 @@ export function Notice({ tone = 'info', children }: { tone?: 'info' | 'warn' | '
   return <div className={`ol-notice ol-notice-${tone}`} role={tone === 'bad' ? 'alert' : 'status'}>{children}</div>;
 }
 
-export function Modal({ title, onClose, children, footer }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+/**
+ * Dialog rendered into document.body, so a transformed/animated ancestor can never trap the fixed backdrop.
+ * `seal` adds a vermilion seal to the ink header; `desc` is a one-line explanation under the title.
+ */
+export function Modal({ title, desc, seal, wide = false, onClose, children, footer }: { title: string; desc?: ReactNode; seal?: string; wide?: boolean; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => { window.removeEventListener('keydown', onKey); document.body.style.overflow = overflow; };
   }, [onClose]);
-  return <div className="ol-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="ol-modal" role="dialog" aria-modal="true" aria-label={title}>
-      <header><h2>{title}</h2><button type="button" className="ol-icon-btn" aria-label="关闭" onClick={onClose}>×</button></header>
-      <div className="ol-modal-body">{children}</div>
-      {footer && <footer>{footer}</footer>}
+  return createPortal(<div className="ol-portal">
+    <div className="ol-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+      <div className={`ol-modal${wide ? ' is-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
+        <header>
+          <div className="ol-modal-title">{seal && <Seal chars={seal} size={42} />}<div><h2>{title}</h2>{desc && <p>{desc}</p>}</div></div>
+          <button type="button" className="ol-modal-close" aria-label="关闭" onClick={onClose}>×</button>
+        </header>
+        <div className="ol-modal-body">{children}</div>
+        {footer && <footer>{footer}</footer>}
+      </div>
     </div>
-  </div>;
+  </div>, document.body);
 }
 
 /** mm:ss until `until`; calls onExpire once. */
@@ -106,11 +131,11 @@ export function ThemeToggle() {
     try { localStorage.setItem('theme', next ? 'dark' : 'light'); } catch { /* storage may be unavailable */ }
     setDark(next);
   };
-  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? '切换到浅色' : '切换到深色'} title={dark ? '浅色' : '深色'}>{dark ? '☀' : '☾'}</button>;
+  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? '切换到浅色' : '切换到深色'} title={dark ? '昼' : '夜'} style={{ fontFamily: 'var(--ol-brush-font)' }}>{dark ? '昼' : '夜'}</button>;
 }
 
 export function Brand({ href = '/' }: { href?: string }) {
-  return <a href={href} className="ol-brand" aria-label={BRAND.title}><img src={markUrl} alt="" width={26} height={26} /><span><b>Own</b>Line</span><small>{BRAND.nameZh}</small></a>;
+  return <a href={href} className="ol-brand" aria-label={BRAND.title}><Seal chars="专属" size={40} /><span className="ol-brand-word"><b>Own<i>Line</i></b><small>{BRAND.nameZh}</small></span></a>;
 }
 
 /** Copies text and briefly shows "已复制". */

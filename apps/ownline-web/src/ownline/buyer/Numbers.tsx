@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
 import { api, errorText, OwnlineApiError } from '../api';
 import { Badge, Button, Card, CopyButton, Empty, ErrorBox, LinkButton, Loading, Modal, Notice, daysLeft, formatPhone, formatTime, useLoad, useTitle } from '../ui';
@@ -21,8 +21,8 @@ export function NumbersPage() {
     <div className="ol-page-head"><div><h1>我的号码</h1><p>租期内号码收到的所有短信都在这里。</p></div><LinkButton href="/buy" variant="ghost">挑新号码</LinkButton></div>
     {leases.error ? <ErrorBox error={leases.error} onRetry={leases.reload} /> : leases.loading && !leases.data ? <Loading /> :
       !list.length ? <Card><Empty title="你还没有号码"><LinkButton href="/buy">去挑一个号码</LinkButton></Empty></Card> :
-      <div className="ol-grid ol-grid-2">{list.map(lease => <a key={lease.id} href={`/app/numbers/${lease.id}`} className="ol-card ol-lease">
-        <div className="ol-row" style={{ justifyContent: 'space-between' }}><span className="ol-number" style={{ fontSize: 20 }}>{formatPhone(lease.number)}</span>{leaseBadge(lease)}</div>
+      <div className="ol-grid ol-grid-2">{list.map((lease, index) => <a key={lease.id} href={`/app/numbers/${lease.id}`} className="ol-card ol-lease" style={{ '--i': index } as CSSProperties}>
+        <div className="ol-row" style={{ justifyContent: 'space-between' }}><span className="ol-number" style={{ fontSize: 24 }}>{formatPhone(lease.number)}</span>{leaseBadge(lease)}</div>
         <div className="ol-row ol-muted" style={{ fontSize: 13, justifyContent: 'space-between' }}>
           <span>{lease.status === 'HELD' ? `保留到 ${formatTime(lease.holdUntil)}` : `到期 ${formatTime(lease.expiresAt)}`}</span>
           {lease.unread > 0 && <Badge tone="info">{lease.unread} 条未读</Badge>}</div>
@@ -65,7 +65,7 @@ export function NumberDetailPage({ leaseId, balance, onPointsChanged }: { leaseI
   const done = (text: string) => { setModal(null); setToast(text); detail.reload(); first.reload(); onPointsChanged(); window.setTimeout(() => setToast(''), 4000); };
   return <main className="ol-main">
     <div className="ol-page-head"><div><a href="/app" className="ol-muted" style={{ fontSize: 13 }}>← 我的号码</a>
-      <h1 className="ol-mono" style={{ marginTop: 6 }}>{formatPhone(lease.number)}</h1></div>
+      <h1 style={{ marginTop: 6, fontFamily: 'var(--ol-num)', letterSpacing: '0.03em' }}>{formatPhone(lease.number)}</h1></div>
       <div className="ol-row">{leaseBadge(lease)}
         {lease.renewable && <Button onClick={() => setModal('renew')}>续费</Button>}
         {lease.status !== 'RELEASED' && <Button variant="ghost" onClick={() => setModal('pack')}>买叠加包</Button>}</div></div>
@@ -77,7 +77,7 @@ export function NumberDetailPage({ leaseId, balance, onPointsChanged }: { leaseI
       <Card title="收到的短信" action={<Button size="sm" variant="ghost" onClick={first.reload}>刷新</Button>}>
         {first.error ? <ErrorBox error={first.error} onRetry={first.reload} /> : first.loading && !messages.length ? <Loading /> :
           !messages.length ? <Empty title="还没有收到短信">新短信一般 1 分钟内出现，页面每 10 秒自动刷新。</Empty> :
-          <div>{messages.map(message => <div key={message.id} className={`ol-msg${message.readAt ? '' : ' is-unread'}`}>
+          <div>{messages.map(message => <div key={message.id} className={`ol-msg${message.readAt ? '' : ' is-unread'}`} style={{ animationDelay: `${Math.min(messages.indexOf(message), 10) * 40}ms` }}>
             <div><div className="ol-msg-meta">{message.sender} · {formatTime(message.receivedAt)}</div><div className="ol-msg-body" style={{ marginTop: 4, overflowWrap: 'anywhere' }}>{message.body}</div></div>
             {message.code ? <div className="ol-row" style={{ alignSelf: 'center' }}><span className="ol-code">{message.code}</span><CopyButton text={message.code} /></div> : <span />}
           </div>)}
@@ -114,7 +114,7 @@ function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; 
     catch (failure) { setError(failure); if (failure instanceof OwnlineApiError && failure.code === 'PRICE_CHANGED') options.reload(); }
     finally { setBusy(false); }
   };
-  return <Modal title={`续费 ${formatPhone(lease.number)}`} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button disabled={busy || !chosen || !options.data?.renewable} onClick={submit}>{busy ? '正在支付…' : `支付 ${chosen?.points ?? ''} 积分`}</Button></>}>
+  return <Modal title={`续费 ${formatPhone(lease.number)}`} desc="续费后继续使用同一个号码" seal="续" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button disabled={busy || !chosen || !options.data?.renewable} onClick={submit}>{busy ? '正在支付…' : `支付 ${chosen?.points ?? ''} 积分`}</Button></>}>
     {options.error ? <ErrorBox error={options.error} onRetry={options.reload} /> : !options.data ? <Loading /> : !options.data.renewable ? <Notice tone="warn">这个号码已过保留期，不能再续费。</Notice> : <>
       <div className="ol-choice-grid">{list.map(option => <button key={option.days} type="button" className="ol-choice" aria-pressed={chosen?.days === option.days} onClick={() => setDays(option.days)}>
         <strong>{option.days} 天</strong><small className="ol-mono">{option.points} 积分</small><small>到期 {formatTime(option.newExpiresAt)}</small></button>)}</div>
@@ -136,7 +136,7 @@ function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; bal
     setBusy(true); setError(null);
     try { await api.buyPack(leaseId, { size: chosen.size }); onDone(); } catch (failure) { setError(failure); } finally { setBusy(false); }
   };
-  return <Modal title="买叠加包" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button disabled={busy || !chosen || chosen.points === null} onClick={submit}>{busy ? '正在支付…' : chosen?.points ? `支付 ${chosen.points} 积分` : '即将开放'}</Button></>}>
+  return <Modal title="买叠加包" desc="给这个号码增加短信额度" seal="包" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>取消</Button><Button disabled={busy || !chosen || chosen.points === null} onClick={submit}>{busy ? '正在支付…' : chosen?.points ? `支付 ${chosen.points} 积分` : '即将开放'}</Button></>}>
     {packs.error ? <ErrorBox error={packs.error} onRetry={packs.reload} /> : !packs.data ? <Loading /> : <>
       <div className="ol-choice-grid">{list.map(pack => <button key={pack.size} type="button" className="ol-choice" disabled={pack.points === null} aria-pressed={chosen?.size === pack.size} onClick={() => setSize(pack.size)}>
         <strong>{pack.size} 条</strong><small className="ol-mono">{pack.points === null ? '即将开放' : `${pack.points} 积分`}</small></button>)}</div>

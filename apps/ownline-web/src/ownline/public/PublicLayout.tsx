@@ -20,6 +20,6 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
         : <><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/login">登录</a><a className="ol-btn ol-btn-primary ol-btn-sm" href="/register">注册</a></>}
     </header>
     {children}
-    <footer className="ol-foot">{BRAND.title} · 只收短信，不能发送 · 积分购买</footer>
+    <footer className="ol-foot"><b>{BRAND.name} · {BRAND.nameZh}</b><p style={{ marginTop: 8 }}>美国专属号码 · 只收短信，不能发送 · 积分购买</p></footer>
   </div>;
 }

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, type CSSProperties } from 'react';
 import { api, OwnlineApiError } from '../api';
 import { Loading, ThemeToggle, useLoad } from '../ui';
 
@@ -26,7 +26,7 @@ export default function Showcase({ slug }: { slug: string }) {
       <section className="ol-shop-hero"><h1>{s.name}</h1>{s.intro && <p className="ol-muted" style={{ marginTop: 10, fontSize: 17, whiteSpace: 'pre-wrap' }}>{s.intro}</p>}</section>
       <section style={{ marginTop: 28 }}>
         <div className="ol-page-head"><div><h2 style={{ fontSize: 20 }}>可选号码</h2><p>美国号码，整号独占、只收短信。共 {s.totalAvailable} 个可选。</p></div></div>
-        {s.areas.length ? <div className="ol-choice-grid">{s.areas.map(area => <div key={area.code} className="ol-shop-area">
+        {s.areas.length ? <div className="ol-choice-grid">{s.areas.map((area, index) => <div key={area.code} className="ol-shop-area" style={{ '--i': index } as CSSProperties}>
           <strong className="ol-mono" style={{ fontSize: 18 }}>{area.code}</strong><div>{area.city} · {area.state}</div><div className="ol-muted" style={{ fontSize: 13 }}>{area.available} 个可选</div></div>)}</div>
           : <p className="ol-muted">暂时没有可选号码。</p>}
       </section>

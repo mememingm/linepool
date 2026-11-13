@@ -113,7 +113,7 @@ export const api = {
   adminNumbers: (params: { status?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
   relist: (id: string, reason: string) => request(`/ownline/admin/numbers/${encodeURIComponent(id)}/relist`, R.adminNumber, { method: 'POST', body: { reason } }).then(r => r.data),
-  adminOrders: (params: { search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
+  adminOrders: (params: { search?: string; kind?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
   adminStockOrders: (signal?: AbortSignal) => request('/ownline/admin/stock-orders', R.adminStockOrders, { signal }).then(r => r.data.items),
   adminUsers: (params: { search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
   grantPoints: (id: string, points: number, reason: string) =>

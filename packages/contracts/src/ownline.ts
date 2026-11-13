@@ -172,7 +172,11 @@ export const ownlineStockOrdersSchema = z.object({ items: z.array(ownlineStockOr
 export const ownlineNumberStatusSchema = z.enum(['AVAILABLE', 'LOCKED', 'LEASED', 'HELD', 'PENDING', 'UNAVAILABLE']);
 export type OwnlineNumberStatus = z.infer<typeof ownlineNumberStatusSchema>;
 /** GET /api/ownline/agent/numbers — the agent's own connection only. */
-export const ownlineAgentNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema.nullable(), status: ownlineNumberStatusSchema, leaseExpiresAt: timestamp.nullable() });
+/** Why an agent's number is UNAVAILABLE (null otherwise): MISSING = absent from the latest PC snapshot; EXPIRY_UNKNOWN = PC sent no expiry. */
+export const ownlineUnavailableReasonSchema = z.enum(['OFFLINE', 'EXPIRED', 'EXPIRY_UNKNOWN', 'MISSING']);
+export type OwnlineUnavailableReason = z.infer<typeof ownlineUnavailableReasonSchema>;
+export const ownlineAgentNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema.nullable(), status: ownlineNumberStatusSchema, leaseExpiresAt: timestamp.nullable(),
+  unavailableReason: ownlineUnavailableReasonSchema.nullable(), pcExpiresAt: timestamp.nullable() });
 export const ownlineAgentNumbersSchema = z.object({ items: z.array(ownlineAgentNumberSchema) });
 /** GET /api/ownline/agent/shop ; PATCH /api/ownline/agent/shop */
 export const ownlineShopThemeSchema = z.enum(['teal', 'ink', 'amber', 'rose', 'violet', 'slate']);

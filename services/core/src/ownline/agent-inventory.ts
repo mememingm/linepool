@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
+import type { OwnlineNumberStatus, OwnlineUnavailableReason } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 
 type AgentIdentity = { id: string; authKind: 'LOCAL' | 'PINCLODE'; agentId: string | null };
-type NumberRow = { id: string; phone_number: string; status: OwnlineNumberStatus; lease_expires_at: Date | null };
+type NumberRow = { id: string; phone_number: string; status: OwnlineNumberStatus; lease_expires_at: Date | null;
+  resource_status: string | null; source_missing: boolean; resource_expires_at: Date | null };
 
 /**
  * Read-only inventory for a trusted agent connection. Purchase/quota stay behind the mock-only provider, so this
@@ -17,6 +18,7 @@ export class OwnlineAgentInventory {
 
   async numbers(user: AgentIdentity): Promise<{ items: {
     id: string; number: string; area: string | null; status: OwnlineNumberStatus; leaseExpiresAt: string | null;
+    unavailableReason: OwnlineUnavailableReason | null; pcExpiresAt: string | null;
   }[] }> {
     if (user.authKind !== 'PINCLODE' || !user.agentId) {
       throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
@@ -31,7 +33,7 @@ export class OwnlineAgentInventory {
           AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1
         FOR SHARE OF a,g,u,i`, [user.id, user.agentId, this.environment.pcProvider]);
       if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
-      const { rows } = await client.query<NumberRow>(`SELECT n.id,n.phone_number,
+      const { rows } = await client.query<NumberRow>(`SELECT n.id,n.phone_number,n.resource_status,n.source_missing,n.resource_expires_at,
           CASE WHEN lease.status='ACTIVE' THEN 'LEASED'
             WHEN lease.status='HELD' THEN 'HELD'
             WHEN release.id IS NOT NULL THEN 'PENDING'
@@ -50,7 +52,17 @@ export class OwnlineAgentInventory {
         area: /^\+1([2-9]\d{2})/.exec(row.phone_number)?.[1] ?? null,
         status: row.status,
         leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
+        unavailableReason: row.status === 'UNAVAILABLE' ? unavailableReason(row) : null,
+        pcExpiresAt: row.resource_expires_at?.toISOString() ?? null,
       })) };
     });
   }
+}
+
+/** Mirrors the AVAILABLE predicate above; checked in snapshot order: missing, offline, no expiry, expired. */
+function unavailableReason(row: NumberRow): OwnlineUnavailableReason {
+  if (row.source_missing) return 'MISSING';
+  if (row.resource_status !== 'ONLINE') return 'OFFLINE';
+  if (!row.resource_expires_at) return 'EXPIRY_UNKNOWN';
+  return 'EXPIRED';
 }

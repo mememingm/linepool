@@ -390,6 +390,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | A19 | 完整列表后才确认号码消失，失败/部分列表不误判全部消失，保留历史消息/订单/期间 | 两站Mock第2页失败/完整恢复沿RUN-35548-02保留。RUN-9244-04真实分页同步后本地各119个有号码资源，其中2 ONLINE/117 OFFLINE；修正不可用条目号码可空、真实有效期可空的适配，不伪造号码或期限。119是本地持久数，不作上游总数声明；未向真实PC注入分页故障或删除资源 |
 | A20 | 两站API/worker分进程；先发布一站观察再发布另一站；实际发布/恢复与schema兼容性证据 | RUN-9244-04两条真实worker已停止，ONCE前端/API继续保持未启动。RUN-37504-05记录的旧LP监督任务退出127保留；本轮按用户批准启动原5433数据库、051及LP API/Worker/5178前端，三个LP服务均ready/persistent，health与前端首页200；未启动ONCE，不据此宣称发布/版本兼容或全部业务验收；RUN-20261110-llinepool-24092-01 |
 | A21 | 获准的模拟上游容量场景覆盖连接量、等待/空闲轮询、续期与发送负载；记录实际请求率/延迟/错误及通过标准，不推断真实 PC 上限 | 受阻／用户已要求暂停：两个新库各39项迁移至044、角色隔离及LP100连接/200号码准备完成；首组真实预热通过，但首host样本可用内存3.97716%触发15%止损，startAt=null，八单元均未测量。自建进程已停、LP夹具全停用、会话已撤销，旧历史摘要未变；无容量结论，最终analyze按暂停指令未运行；RUN-20261106-llinepool-35548-05/06 |
+| OWN-RUN | OwnLine 前后端监听、前端代理可达、首页实页可用 | 2026-11-13：补启 5198，复用既有 3030；直连及代理 health 均 200、status/database ok、mode mock。首页实页渲染 30 个可选号码、70 积分起、五个官方区号，浏览器无错误；页面内 `/api/health` 200。启动初期 `fx/fx.css` 由并行会话补齐后恢复，未改前端源码。RUN-20261113-ownline-26076-startup |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -407,9 +408,11 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | R3 | 店铺各自定价闭环已实页验收（本机sandbox）；新接码规则仍待验收 | 既有ONE_TIME/HOSTED规则及047/048/049/050状态见历史RUN。用户确认各店自定商品后，cc-10集成051与店铺商品路径；24092仅对linepool_v42_sandbox/lp_v42_owner应用051，核验46条迁移全齐、shop_products表/索引及orders新列存在，表当前0行。2026-11-10用户手动实页验证：oncetest创建“测试”（美国/Google/30天/100积分），前台仅见该商品，85积分提示不足；只读核对shop_products 1行、admin_hold=false、catalog仅该offer、无新shop订单/Google分配。后续用户将测试改为10积分、新增测试2（Telegram/1积分）；两笔店铺订单COMPLETED，余额85→75→74，Google/Telegram各分配1个号码，catalog可售2/1，快照含shopId/shopProductId/version。管理员下架/恢复已实际发生：`SHOP_PRODUCT_HOLD`（reason 123，v2→v3）与 `SHOP_PRODUCT_RELEASE`（reason 111，v3→v4），当前 `admin_hold=false`，catalog 恢复两项可售 2/1，audit 记录完整 | RUN-20261110-llinepool-cc-10；RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-05；RUN-20261110-llinepool-24056-06；RUN-20261110-llinepool-24056-07 |
 | R4 | PC代理工作台主体已重建（代码已集成／待实页验收） | LP按“保留PC数据层、移植旧版界面”方案重建：AgentAdminShell只负责身份分流与外壳，主体拆为agent/pc/六页（概览/号码库存/套餐与价格/验证码与短信/PC连接/代理设置），复用旧AgentChartPanel、指标卡、筛选栏、库存表、分页与汇总条；旧pages.tsx九页及/agent-inventory数据层不挂载（写操作仍由LegacyDistributionGuard拒绝）。ONCE无旧版工作台，仅补号码筛选/分页、概览最近消息与消息数。两站tsc、生产构建及upstream117/catalog13校验通过；本轮未做浏览器实页观察。同步继续搁置，UNAVAILABLE不处理 | RUN-20261109-llinepool-cc-01；RUN-20261109-llinepool-9244-04 |
 | R5 | LP/ONCE本机测试服务已启动；ONCE无worker | 原5433集群不初始化；仅linepool_v42_sandbox执行051。LP API使用real应用配置，Worker使用PC8 subject8与oncetest subject30的两个连接UUID白名单，5178前端已启动，三个进程均ready/persistent；直连API、5178代理health和前端首页返回200。两连接最近同步时间更新；本轮未新增店铺商品或下单。ONCE API/前端随后由RUN-24056-02启动（real登录配置，worker未启动），ONCE数据/迁移未操作 | RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-02 |
+| OwnLine 运行 | 前端 5198、后端 3030 均运行并实页验证 | 前端 `ownline-web-26076`（PID 22300）新启，后端 3030 原实例复用；直连与前端代理 health 均 200；首页实页渲染 30 个可选号码、70 积分起、五个官方区号，浏览器无错误。未改 `apps/ownline-web` 源码，未重启其他服务 | RUN-20261113-ownline-26076-startup |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
+2026-11-13 OwnLine O5–O9：O5–O8 后端已集成验收（OwnLine 41/41、LP 44/44、typecheck/build 通过），实页全流程在隔离副本 5199 对本地 API 完成（注册回跳锁号、积分不足、后台加积分、`OL2611130001`、mock 收码、续费、叠加包、`NUMBER_TAKEN` 推荐）。用户随后要求并授权接入真实 PC：应用 `ownline`、issuer/base `http://120.55.75.51/pingcode`、回调 5198，API `mode=real`、用户已登录、连接 `ACTIVE`、单 real Worker 首次同步成功但上游账号暂无号码；真实进货/额度/短信包协议仍未实现。见 RUN-20261113-ownline-20648-O5-O9。
 2026-11-12 买家端上线修复（任务单 `D:/lp-buyer-launch-fix-task.md`）已提交（`b3d4d1f`、`7a7923e`）：官方店铺号码可等码、后台内测加积分（开关默认关）、首页改读公开汇总 `/api/catalog/summary`、买家文案与客服占位。LP API 尚未重启，下一步重新执行《上线前本地测试》。见 RUN-20261112-llinepool-claude-02。
 
 2026-11-11 管理后台打磨第 1 轮 A 批（任务单 `D:/lp-admin-polish-1-task.md`）已完成并提交（`c144151`）：订单一页通、投递失败分页与重试确认、PC 连接代理名与异常筛选、概览新增今日充值和三类待处理、店铺商品搜索分页、侧栏重组；旧全站商品因查询约 18 秒超时改为默认隐藏。B/C 批随后完成（RUN-20261111-commander-02），仅 vite.config 页面登录检查相关两项待用户决定。LP API 已于 17:47 以 `lp-api4` 重启。见 RUN-20261111-commander-01/02。
@@ -1889,6 +1892,49 @@ ALTER TABLE upstream_accounts
 - 并行：O5 `O:/ownline-o5-commerce`、O6 `O:/ownline-o6-messages`、O7 `O:/ownline-o7-stock`、O8 `O:/ownline-o8-shops`；只在各自 ovnfs 改新后端文件，不独立跑检查/数据库/服务；父会话集成。前端现有 WIP 不接管、不提交。
 - 下一步：按 O5–O8 阶段集成并验证，完成 O9 业务联调后再标全流程完成。
 
+#### RUN-20261112-ownline-46724-O7-O8
+
+- 日期、执行者、模式：2026-11-12；ownline-46724；change。O7 由 OwnlineProcurement、O8 由 OwnlineShops 在 ovnfs 副本实现，父会话集成。
+- O7：新增 OwnlinePcProvider 抽象、MockOwnlinePcProvider、OwnlineStock 与代理/管理端接口；进货成功只写 pc_mock_resources 并排 ACCOUNT 快照，由 PcWorker 导入号码；状态机定时推进、幂等键冲突、A/B 隔离、额度/充值 mock 均已实现。`OWNLINE_MOCK_STOCK_SCENARIO`、`OWNLINE_MOCK_QUOTA_SCENARIO` 只允许本地 mock。
+- O8：新增 OwnlineShops 与后台开店/停用、代理店铺资料、公开白标 `/api/ownline/shops/:slug`；未知与停用同中性 404，响应无内部 ID/品牌；可售数量按本店连接实时统计，排除锁、租约、待处理释放和 PC 有效期不足。
+- 修复集成缺陷：子任务返回类型缺 `>`；stock 测试错误引用 `a.site_id`（应为 `a.storefront_id`）；shop 测试复用共享 Database 池导致重复 `end`，改为应用独立池。
+- 共享接线：OwnLine 专属模块注册在 ownline 分支；LP/ONCE 模块集合不变；OwnLine mock 登录不再生成 `+1999…` 通用号码；PcWorker 的 LP 专属 LocalPlatformInventory 改为可选注入；WebhookInbox 的 LP 专属依赖改为可选。
+- 证据：`npm run api:typecheck` 通过；OwnLine `test:integration` 13/13（O4 6 条 + O7 6 条 + O8 1 条），一次性 `_itest` 库已删除。O7/O8 尚未做浏览器页面验收，留 O9。
+- 报告：`output/reports/ownline-o7-stock-20261112.md`、`ownline-o8-shops-20261112.md`。
+- 提交：`28445f5`（未 push）。
+- 下一步：集成 O5 交易、O6 收码额度、管理后台，并在 O9 完成真实 HTTP 与页面联调。
+
+#### RUN-20261113-ownline-26076-startup
+
+- 日期、执行者、范围：2026-11-13；ownline-26076；仅按用户要求启动 OwnLine 前后端，避免影响多个并行 agent。Stop That Shit 仍为 watch-only，未声称 Guard 已确认模式或阻止操作。
+- 运行操作：3030 原有 PID 14388 健康，直接复用；5198 原无监听，以 `npm exec --workspace @ownline/ui-react -- vite --host 127.0.0.1 --port 5198 --strictPort` 启动持久服务 `ownline-web-26076`，实际监听 PID 22300。未触发共享构建，未重启 API/Worker 或其他站点服务。
+- 证据：直连 `http://127.0.0.1:3030/api/health` 与前端代理 `http://127.0.0.1:5198/api/health` 均 HTTP 200，响应 `status=ok`、`database=ok`、`mode=mock`。
+- 过程阻塞（已解除）：启动初期首页 `src/ownline/public/Home.tsx:6:7` 引用的 `../fx/fx.css` 尚由并行前端会话未创建，Vite 报导入错误。遵守不影响并行修改的边界，未改源码、未隐藏错误、未切旧构建。
+- 最终实页验证：该文件 10:47 由前端实施会话补齐后，首页完整渲染 30 个可选号码、70 积分起、Los Angeles/Miami/San Francisco/Austin/New York 五区号；浏览器 `errors()` 为空；页面内 `fetch('/api/health')` 返回 200，证明 5198→3030→`ownline_sandbox` 数据链路已通。验证使用本会话独立标签页，未操纵其他 agent 的浏览器状态。
+- 交接：服务保持运行（`proc://ownline-web-26076`；API 由既有实例提供）。未运行测试、迁移、seed 或写库演示，未执行 Git 变更操作，未改 `apps/ownline-web` 源码。下一步按 O5–O9 并行集成继续，不扩大本轮启动范围。
+
+#### RUN-20261113-ownline-26076-grant
+
+- 日期、执行者、范围：2026-11-13；ownline-26076；用户点名本地 `ownline_sandbox` 的 `11@11.com` 发放 200 积分，构成对该具体目标的写库授权。Stop That Shit 仍为 watch-only。
+- 方式：经 OwnLine 自身后台接口 `POST /api/ownline/admin/users/247e1487-0a43-4817-9ca1-5c0ee3c45207/points-grant`，管理员 `admin@ownline.local`（U100013）会话、幂等键、`reason=内测发放：用户 11@11.com 请求 200 积分`；`ADMIN_POINTS_GRANT_ENABLED` 在该运行实例为 true。未直接改表，未打印凭据。
+- 结果：HTTP 201，`{balance:200,points:200}`。`admin_audit` 新增 `OWNLINE_POINTS_GRANT`（target 11@11.com，after `{points:200,balance:200}`）；`point_ledger` 新增 `COMPENSATION +200 / balance_after=200`，business_id 为 `admin_points_grant:<actor>:<key>`。
+- 后续事实：02:58:43Z 该用户下单 30 天租号，订单 `OL2611130004` 扣 200 分（`ORDER_RESERVE -200`、`ORDER_CAPTURE 0`），当前余额 0，租约 ACTIVE 至 2026-12-13、保留至 2026-12-20。积分为该用户自身业务消耗，非重复发放；未追加第二次发放。
+- 影响面：仅 `ownline_sandbox` 的该用户钱包/订单/租约及审计；未改源码、未启停服务、未操作 LP/ONCE 库。下一次如需可见余额，需用户确认后再发；本次不自动补发。
+
+#### RUN-20261113-ownline-20648-O5-O9
+
+- 日期、执行者、模式：2026-11-13；ownline-20648；change。接续 ownline-46724 的 O5–O9；用户中途要求“直接上真实的pc链接”，明确授权 OwnLine 使用新的真实 PC 应用（`ownline`），不再跑 mock 测试。
+- 集成结果：恢复并接线 O5 交易/租约、O6 收码/额度/叠加包、管理后台聚合；OwnLine 集成 **41/41**、LP 回归 **44/44**、`typecheck:all`/`build:all` 退出 0；一次性 `_itest` 库全部删除。修复项包括：种子 PINCLIDE 代理缺零余额积分账户导致会话 401、锁号接口 201 的断言、订单 `failure_reason` 取包记录、维护任务清理过期锁、契约要求的 OrdersPage 类型。
+- 实页全流程（隔离副本 5199 → 本地 API 3030，不触碰前端 agent 的 5198 与浏览器）：匿名选号→去支付→注册回跳并锁号 10 分钟→余额 0 时提示“积分不足：还差 200 积分”且无订单→管理员加 500 分→支付 30 天 `OL2611130001`→mock 短信入买家详情页（验证码 482913，额度 100→99）→续费 7 天（到期 12-13→12-20）→100 条叠加包 APPLIED（额度 99→199）→积分明细无“平台”字样。
+- 抢号与边界：买家 B 先锁、买家 A 真实 HTTP 再锁 → 409 `NUMBER_TAKEN` + 同区号推荐 0104/0105；已租号码直达页显示“已下架或不存在”。real 模式下 `agent/stock-orders` 与 `sms-packs` 返回 404（mock-only 未注册），符合当前实现。
+- 真实 PC：配置仅写入忽略文件 `.local/ownline-real.env`（`PC_MODE=real`、应用 `ownline`、issuer/base `http://120.55.75.51/pingcode`、回调 5198、密钥取自用户提供的 `miyao.txt`，未回显未入库）；API 重启后 health `mode=real`，`/api/pc/auth/start` 返回 `120.55.75.51/pingcode/app-login`。用户已在自己 Chrome 完成登录；连接 `pingcode/ownline/ACTIVE`、1 个身份；唯一 real Worker 首次同步 `2026-11-13T03:11:04Z`、无连接问题，上游账号当前 0 个号码。
+- 阻塞与风险：真实 PC 进货/额度/充值协议未实现（O7 交付仅 mock），补齐前 real 模式不提供代理进货与短信包；omp 托管浏览器外网被 `ERR_BLOCKED_BY_CLIENT` 拦截，真实登录只能在用户浏览器完成；relay 版本过旧未使用；上游无号码，真实号码的买家流程尚无法验证。
+- 数据库与外部操作：仅写 `127.0.0.1:5433/ownline_sandbox`；建立两条本地测试买家、给其中一条发放 500 分（后台接口）、三笔订单与一个 100 条叠加包、一条注入的 mock 短信、两个技术性零余额积分账户；未连 LP/ONCE 库、未改已有迁移、未 push、未提交前端 WIP。
+- 报告：`output/reports/ownline-o5-commerce-20261113.md`、`ownline-o6-messaging-20261113.md`、`ownline-final-20261113.md`；交接 `docs/handoff/OWNLINE-CURRENT.md`。
+- 下一步：PC 侧给 `ownline` 账号分配号码后验证真实快照/租号/收码；实现 `OwnlinePcProvider` 真实进货与额度；补“重新上架”页面路径。
+- 追加（同日，用户要求“PC 的 admin 登录应该是管理员”）：将真实身份 `a8445a00-fbd7-40b3-91e5-52901161bb1e`（`application=ownline`、`subject=1`、PINCLODE、ACTIVE）提升为 `ADMIN`，写 `admin_audit` 的 `OWNLINE_ADMIN_GRANT`；`ownline/admin.ts` 的 `requireActiveAdmin` 去掉 `auth_kind='LOCAL'`，改为 ACTIVE+ADMIN 角色判定，发放对象仍限 LOCAL。验证：临时会话（用后删除）访问 `/api/admin/session` 200、`overview/users` 200、relist 探针返回 `NUMBER_NOT_FOUND`（守卫已放行）、`POST /ownline/holds` 返回 `SELF_SERVICE_ACCOUNT_REQUIRED`。提交 `5815e4c`，OwnLine 集成 41/41 复跑通过。
+- 追加（用户报告 xiaoming 登录后号码库存 NOT_FOUND/0 个）：真实 `subject=8` 连接已同步 120 个号码（3 ONLINE、117 OFFLINE，74 个过期）。根因是 `GET /api/ownline/agent/numbers` 只在 mock 注册。新增 `OwnlineAgentInventory` + `OwnlineAgentInventoryController`，real/mock 均注册；`OwnlineStock.agentNumbers` 改为委托，stock 测试构造同步更新。实测该接口 200、120 条；`agent/stock-orders` 仍 404（上游购买协议缺失）。提交 `5d55aee`，集成 41/41。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
@@ -1916,3 +1962,20 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 文件链接补充：RUN-20261107-llinepool-39468-01 已完成本机 Tern `/D:/...` 路由修复并热加载；`windows-file-links` 插件保存在用户级插件目录，文件、目录、行列和编码文件名已实际验证。此结果补充前条 Task 维护记录未涉及的文件链接故障，不改变业务阶段授权。
 
 登录输入调查补充：RUN-20261107-llinepool-21036-03仅确认本机版本、当前故障页缺失及Tern相似公开报告；输入框闪烁尚未修复。继续诊断需保留故障页再看native焦点状态，不能用隐藏业务页状态或其他触发路径冒充本例证据。
+
+#### RUN-20261113-ownline-review-mock-cleanup（OwnLine 上线前审阅 + mock 清理）
+
+- 用户授权：审阅剩余功能/接口，并“检查到可删的 mock 就直接删”。
+- 已删：前端 mock API `apps/ownline-web/src/ownline/mock/{install,panel}.ts`（`git rm`），并移除 `main.tsx` 的 `VITE_OWNLINE_MOCK` 动态加载、`env.d.ts` 类型、`vite.config.ts` 的 `mockMode` 旁路；`deploy/README.md` 第 205 行改为“前端始终请求真实 API”。
+- 保留（理由）：后端 `MockPcProvider`/`pc-mock.ts`/`/api/pc/mock/authorize` 等在共享 core 中，LP/ONCE 与 41 条 OwnLine 集成测试依赖；生产启动校验已拒绝 `PC_MODE≠real`、`LOCAL_SANDBOX=true`，`requireSandbox()` 在 real/生产下返回 503，外部不可达。`OwnlineStock`/额度/叠加包当前只有 mock 实现，real 不注册，删了等于删掉待接上游的业务代码。
+- 证据：`npm exec --workspace @ownline/ui-react -- tsc --noEmit` 退出 0、无输出；未重建 `dist`，未启停 5198/3030/5199；未运行测试、迁移、提交。
+- 上线阻塞：见 `output/reports/ownline-remaining-20261113.md` 第 8 节。
+- 下一步：处理第 8 节阻塞项；前端 agent 的 WIP 合入后跑根目录 `build:all`。
+
+#### RUN-20261113-ownline-review-fixes（不依赖上游的项先行处理）
+
+- 用户要求：先解决当前能解决的问题。
+- 完成：B4 新增 `deploy/ownline-nginx.conf.example`、`ownline-api.service.example`、`ownline-worker.service.example`，README 补说明；F3 后端在代理库存接口返回 `unavailableReason`、`pcExpiresAt`（契约同步）。F4 复核已实现。
+- 证据：contracts/core/ownline-web 类型检查退出 0；OwnLine 集成 41/41，`_itest` 库已删除；日志 `services/core/.local/ownline-integration-20261113d.log`。
+- 未动：前端 agent WIP 文件（F1/F2/F7）、运行中的 3030/5198/5199 进程；未提交。
+- 下一步：用户处理 B1/B2/B3/B5/F8；前端 agent 接入 `unavailableReason` 与 F1/F2；重启 3030 使新字段生效。

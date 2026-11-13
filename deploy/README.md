@@ -202,11 +202,13 @@ CORE_ENV_FILE=.local/ownline-app.env node scripts/run-runtime.mjs api ownline
 CORE_ENV_FILE=.local/ownline-app.env node scripts/run-runtime.mjs worker ownline
 ```
 
-API 与 Worker 各一个进程；不得启动第二个 Worker。检查 `GET /api/health` 的 database/status 为 ok、mode 为 mock。前端由其负责者启动，目标 API 通过 `OWNLINE_API_TARGET` 设为 3030；`VITE_OWNLINE_MOCK` 未启用时请求真实本地 API。
+API 与 Worker 各一个进程；不得启动第二个 Worker。检查 `GET /api/health` 的 database/status 为 ok、mode 为 mock。前端由其负责者启动，目标 API 通过 `OWNLINE_API_TARGET` 设为 3030，前端始终请求真实 API（前端 mock 已于 2026-11-13 删除）。
 
 种子官方店铺和白标店铺使用不同的 mock AGENT 连接；官方目录只展示官方连接。白标预览 `/s/lin-shop`。7/30 天价格和短信包价格是本地演示值，真实接入前重新定价。进货 mock 默认 30 秒完成，`OWNLINE_MOCK_STOCK_SCENARIO=FAILURE|SLOW` 分别模拟失败或 120 秒完成；额度场景 `OWNLINE_MOCK_QUOTA_SCENARIO=normal|exhausted|unknown`。这些开关只用于本地 mock，不能用于真实 PC。
 
 OwnLine 锁号 10 分钟，每买家一个；到期保留 7 天后进入待处理，满 30 天由管理员手动重新上架。只收不发，买家短信按本人的已付费租期过滤，保留期断档不补给买家。`OWNLINE_DELIVERY_SINCE` 是固定补投起点，不能设为滚动窗口。
+
+OwnLine 生产部署件：`ownline.env.example`（服务器上填写）、`ownline-api.service.example` / `ownline-worker.service.example`（Worker 只能一个）、`ownline-nginx.conf.example`（API 3030，静态目录为 `apps/ownline-web/web-dist`，由 `npm run build:web --workspace @ownline/ui-react` 生成）。`/app`、`/admin` 页面同样经 `auth_request` 走本站 `/api/auth/me` 与 `/api/admin/session`，未登录跳 `/login?redirect=…`；必须启用 `ngx_http_auth_request_module`，不得代理到 LP 或 ONCE API。
 
 本机集成验收仅使用 `npm run test:integration`，默认 LP；`ITEST_SITE=ownline` 切 OwnLine。维护凭据只通过环境注入；runner 创建严格命名的本机 `_itest` 库并在 finally 删除，不允许将测试指向 sandbox。OwnLine 条件迁移还会比较 LP 的实际 schema 定义，确认结构不变。真实 PC 的进货/额度/充值以及支付仍需独立协议、实现与授权，本地 mock 验收不代表已接入。
 

@@ -1,0 +1,24 @@
+[Unit]
+Description=OwnLine API
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=ownline
+Group=ownline
+WorkingDirectory=/srv/ownline/current/services/core
+# .env is filled from deploy/ownline.env.example on the server only. Adjust the absolute Node.js path.
+ExecStart=/usr/bin/node --env-file=.env dist/core/src/main.js
+Environment=NODE_ENV=production
+Environment=SITE_ID=ownline
+Environment=PROCESS_ROLE=api
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
