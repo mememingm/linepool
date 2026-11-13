@@ -14,9 +14,7 @@ const leaseFields = `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
   CASE WHEN l.status='RELEASED' OR l.hold_until<=now() THEN 'RELEASED'
     WHEN l.status='HELD' OR l.expires_at<=now() THEN 'HELD' ELSE 'ACTIVE' END AS status,
   l.started_at,l.expires_at,l.hold_until,
-  EXISTS(SELECT 1 FROM lease_plans plan WHERE plan.storefront_id='ownline' AND plan.active AND plan.days IN (7,30)
-    AND (n.resource_expires_at IS NULL
-      OR n.resource_expires_at>=GREATEST(now(),l.expires_at)+plan.days*interval '24 hours')) AS plan_available,
+  EXISTS(SELECT 1 FROM lease_plans plan WHERE plan.storefront_id='ownline' AND plan.active AND plan.days IN (7,30)) AS plan_available,
   (SELECT count(*)::int FROM ownline_messages m WHERE m.number_id=l.number_id
     AND EXISTS(SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND m.received_at>=p.starts_at AND m.received_at<p.ends_at)
     AND NOT EXISTS(SELECT 1 FROM ownline_message_reads r WHERE r.message_id=m.id AND r.user_id=l.user_id)) AS unread

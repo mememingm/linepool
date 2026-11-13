@@ -54,7 +54,7 @@ export class OwnlineCatalog {
       ? await this.db.query<{ number_id: string; days: 7 | 30 }>(`SELECT n.id AS number_id,plan.days FROM phone_numbers n
           JOIN lease_plans plan ON plan.storefront_id='ownline' AND plan.active AND plan.days IN (7,30)
           WHERE n.id=ANY($1::uuid[])
-            AND (n.resource_expires_at IS NULL OR n.resource_expires_at>=now()+plan.days*interval '24 hours')
+            AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
           ORDER BY plan.days`, [pageRows.map(row => row.id)])
       : { rows: [] as Array<{ number_id: string; days: 7 | 30 }> };
     const byNumber = new Map<string, Array<7 | 30>>();

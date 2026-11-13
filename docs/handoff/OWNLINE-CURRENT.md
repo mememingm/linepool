@@ -1,11 +1,11 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
-> **更新：** 2026-11-13 · O5–O8 后端已集成并 41/41 通过；O9 实页全流程通过（mock），随后按用户要求切到**真实 PC**：登录、连接与首次同步已通，上游账号暂无号码。详见第 3 节。
+> **更新：** 2026-11-13 · 三条旧服务退出记录已核对；当前真实 API 3030 与单一 real Worker 运行，直连及 5198 代理健康均 200。最新业务决策以 `OWNLINE-DEV-GUIDE.md`、`BUSINESS-OVERVIEW.md`、`OWNLINE-REFERRAL-SPEC.md` 为准；下文阶段与早期记录保留各自适用时间。
 > **维护规则：** 每阶段覆盖改写本文；证据与授权追加在本 worktree 总文档 `lp-once-v41-master-plan.md` 第 10.3 节。LP `CURRENT.md` 是冻结快照，不改。
 
 ## 1. 依据与本轮责任
 
-根 `AGENTS.md` → 本文 → `D:/ownline-master-task.md`。总任务单 P1–P16 优先于调研报告历史 H5。O4–O9 由 ownline-46724 负责；本轮续接为 ownline-20648。
+根 `AGENTS.md` → 本文 → `D:/工作文档/ownline/任务单/ownline-master-task.md`。总任务单 P1–P16 优先于调研报告历史 H5。O4–O9 由 ownline-46724 负责；本轮续接为 ownline-20648。
 
 前端有独立 agent（ownline-26076）在实施。不得改写、提交其 `apps/ownline-web` WIP，也不得启停其 5198 服务或操纵其浏览器状态。父会话负责数据库、集成、检查与报告；子任务仅在各自副本实现分配的后端文件。
 
@@ -33,7 +33,8 @@
 - 实页验证：首页（`http://127.0.0.1:5198/`）完整渲染 30 个可选号码、70 积分起、五个官方区号（Los Angeles/Miami/San Francisco/Austin/New York），浏览器 `errors()` 为空；页面内 `fetch('/api/health')` 返回 200，确认 5198→3030 代理与 `ownline_sandbox` 实际数据链路。
 - 启动初期首页曾因并行 WIP 尚未创建的 `src/ownline/fx/fx.css` 触发 Vite 导入错误；该文件 10:47 由前端实施会话补齐后，页面恢复。本轮未改任何 `apps/ownline-web` 源码，未隐藏错误、未改用旧构建。
 - 2026-11-13 追加：按用户要求为 `11@11.com`（U100018，LOCAL/ACTIVE）经 OwnLine 自身后台接口发放 200 积分，成功；29 秒后该用户 30 天租号订单 `OL2611130004` 扣 200 分，余额回 0，租约 ACTIVE 至 2026-12-13。流水 `COMPENSATION`、`admin_audit` 的 `OWNLINE_POINTS_GRANT` 均存在。详见 `RUN-20261113-ownline-26076-grant`。
-- 未启停其他服务、未执行测试/迁移/seed；仅更新运行交接。记录见 `RUN-20261113-ownline-26076-startup`。
+- 2026-11-13 12:40 按用户要求重启 3030：旧 PID 39608 已停止；本会话启动的 `ownline-api-26076`（API 11620）在 12:40:50 因并行会话的新实例接管端口而退出（exit 1）。当前 3030 由 PID 25936（launcher 20088，同为 `ownline-real.env`）提供，直连与 5198 代理 health 均 200、`mode=real`。现场存在两个 Worker（20528 用 `ownline-app.env`、24180 用 `ownline-real.env`），违反“只允许一个 Worker”，本会话未处置，待用户决定。详见 `RUN-20261113-ownline-26076-restart`。
+- 边界：除按指令重启 API 外，本轮未启停 Worker、前端或其他站点服务；未执行测试/迁移/seed。启动记录见 `RUN-20261113-ownline-26076-startup`。
 
 ### 3.2 后端集成与实页全流程（ownline-20648）
 
@@ -75,8 +76,13 @@
 
 ## 6. 运行现场
 
-- API（real）：`proc://ownline-api-real-20648`，3030。
-- Worker（real，唯一）：`proc://ownline-worker-real-20648`。
-- 隔离验收前端：`proc://ownline-web-poll-20648`，5199（`O:/ownline-o9-e2e`）。
+- API（real）：`proc://ownline-api-real`，3030（2026-11-13 18:32 重启，PID 43328，`ownline-real.env`）。
+- Worker（real，唯一）：`proc://ownline-worker-real`，PID 41212（同上重启；旧的 `ownline-app.env` mock Worker 已停止，现场恢复单 Worker）。
+- 隔离验收前端 `ownline-web-poll-20648`（5199）已在此前结束；当前使用前端 5198。
 - 前端 agent 的 5198 服务未启停、未改代码。
 - 启动命令（`services/core`，先清理冲突变量）：`CORE_ENV_FILE=.local/ownline-real.env node scripts/run-runtime.mjs api|worker ownline`。
+- 本会话核对时并行会话已恢复上述服务，本会话保留现有实例，未再次启停或接管。API launcher PID 44700、Nest PID 43328；Worker launcher PID 21076、Nest PID 41212，启动日志 `mode=real scope=agents`。
+- 实际验证：3030 直连 `/api/health` 与 5198 代理 `/api/health` 均 HTTP 200，`status=ok/database=ok/mode=real`。前端 5198 PID 22300、数据库 5433 PID 28228 保留。
+- 旧 `ownline-worker-20648`（mock）、`ownline-worker-real-20648`、`ownline-api-real5-20648` 均记录 exit 127；旧 mock Worker 已不在进程表，不恢复。保留日志不足以确定终止原因，不能仅凭 127 断言“监督外壳退出、应用未崩”。
+- 再次收到旧服务失败通知时先核对实际监听与进程身份；保留其他会话的健康实例，只恢复缺失服务。保持一个 real Worker，不同时启用 mock Worker。
+- 证据：总文档 `RUN-20261113-ownline-20648-runtime-check`。本次未构建/测试/迁移、未写业务数据、未改私有配置或其他站点。

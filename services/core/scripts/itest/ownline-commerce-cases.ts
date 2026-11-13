@@ -145,7 +145,8 @@ async function seed(db: Database): Promise<Fixtures> {
       lock: await phone(db, official.connection_id, '213', 90),
       replacement: await phone(db, official.connection_id, '213', 90),
       rent: await phone(db, official.connection_id, '415', 90),
-      expiry5: await phone(db, official.connection_id, '415', 5),
+      // Expired at PC (negative days): the only expiry state that blocks a new rental.
+      expiry5: await phone(db, official.connection_id, '415', -1),
       expiry10: await phone(db, official.connection_id, '646', 10),
       lifecycle: await phone(db, official.connection_id, '646', 90),
       insufficient: await phone(db, official.connection_id, '305', 90),
@@ -244,27 +245,22 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     assert.notEqual(second.items[0]?.id, first.items[0]?.id);
   });
 
-  await test('OWC2 PC resource expiry filters sellable plan tiers (P16)', async () => {
+  await test('OWC2 a short PC expiry no longer limits plans; an expired PC number is not sellable', async () => {
+    // PC keeps a number usable for as long as OwnLine requests, so 10 days left still offers every plan.
     const page = ownlineNumbersPageSchema.parse(await catalog.numbers({ area: '646', limit: 100 }));
     const short = page.items.find(item => item.id === fixtures.numbers.expiry10.id);
     assert.ok(short);
-    assert.deepEqual(short.planDays, [7]);
-    assert.ok(!page.items.some(item => item.id === fixtures.numbers.expiry5.id));
-    await rejects(catalog.numberOffer(fixtures.numbers.expiry5.id), 'NUMBER_NOT_FOUND', 404);
-
+    assert.deepEqual(short.planDays, [7, 30]);
     const offer = ownlineNumberOfferSchema.parse(await catalog.numberOffer(fixtures.numbers.expiry10.id));
-    assert.deepEqual(offer.plans.map(item => item.days), [7]);
-
+    assert.deepEqual(offer.plans.map(item => item.days), [7, 30]);
     const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.numbers.expiry10.id));
-    const thirty = await plan(db, 30);
-    const before = { wallet: await available(db, fixtures.buyerA), leases: await leaseCount(db, fixtures.numbers.expiry10.id) };
-    await rejects(ordering.rent(fixtures.buyerA,
-      { holdId: hold.id, planDays: 30, quoteVersion: thirty.version }, `OWC2-${randomUUID()}`), 'PLAN_UNAVAILABLE', 409);
-    assert.equal(await available(db, fixtures.buyerA), before.wallet);
-    assert.equal(await leaseCount(db, fixtures.numbers.expiry10.id), before.leases);
-    assert.equal(await orderCount(db, fixtures.buyerA), 0);
     await holds.release(fixtures.buyerA, hold.id);
+
+    const expired = ownlineNumbersPageSchema.parse(await catalog.numbers({ area: '415', limit: 100 }));
+    assert.ok(!expired.items.some(item => item.id === fixtures.numbers.expiry5.id));
+    await rejects(catalog.numberOffer(fixtures.numbers.expiry5.id), 'NUMBER_NOT_FOUND', 404);
     await rejects(holds.create(fixtures.buyerA, fixtures.numbers.expiry5.id), 'NUMBER_TAKEN', 409);
+    assert.equal(await orderCount(db, fixtures.buyerA), 0);
   });
 
   await test('OWC3 concurrent holds for one number allow exactly one buyer', async () => {
@@ -383,7 +379,7 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     const detail = ownlineLeaseDetailSchema.parse(await leases.detail(fixtures.buyerA, leaseId));
     assert.equal(detail.lease.status, 'ACTIVE');
     assert.equal(detail.periods.length, 2);
-    near(detail.lease.holdUntil, new Date(expiry.getTime() + (7 + 7) * DAY));
+    near(detail.lease.holdUntil, new Date(expiry.getTime() + (7 + environment.values.OWNLINE_HOLD_DAYS) * DAY));
     const after = ownlineRenewalOptionsSchema.parse(await leases.renewalOptions(fixtures.buyerA, leaseId));
     near(required(after.options.find(option => option.days === 7), 'the 7-day option must remain').newExpiresAt,
       new Date(expiry.getTime() + (7 + 7) * DAY));

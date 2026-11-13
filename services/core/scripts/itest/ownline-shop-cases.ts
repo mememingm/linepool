@@ -183,7 +183,8 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       const plan = minimumPlan.rows[0];
       assert.ok(plan, 'at least one active OwnLine lease plan is seeded');
       const validExpiry = new Date(Date.now() + plan.days * DAY + 60_000);
-      const shortExpiry = new Date(Date.now() + plan.days * DAY - 60_000);
+      // PC renews on request, so only an already expired PC number is unsellable (2026-11-13).
+      const expiredAtPc = new Date(Date.now() - 60_000);
       await addNumber(db, environment, alpha.connectionId, '702', '7001');
       await addNumber(db, environment, alpha.connectionId, '702', '7002', { expiresAt: validExpiry });
       const locked = await addNumber(db, environment, alpha.connectionId, '213', '7003');
@@ -197,7 +198,7 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       await db.query(`INSERT INTO ownline_number_releases(number_id,released_at,relist_available_at)
         VALUES($1,now()-interval '1 day',now()+interval '29 days')`, [pendingRelease.id]);
       await addNumber(db, environment, alpha.connectionId, '213', '7007', { status: 'OFFLINE' });
-      await addNumber(db, environment, alpha.connectionId, '646', '7008', { expiresAt: shortExpiry });
+      await addNumber(db, environment, alpha.connectionId, '646', '7008', { expiresAt: expiredAtPc });
       const unresolved = await addNumber(db, environment, alpha.connectionId, '415', '7009');
       await db.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind) VALUES($1,$2,'SOURCE_UNAVAILABLE')`, [alpha.connectionId, unresolved.id]);
       await addNumber(db, environment, alpha.connectionId, '305', '7010', { bind: false });

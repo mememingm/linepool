@@ -88,5 +88,5 @@ eSIM 能收发验证码、短信、彩信，也能打语音。但每个网站往
 ## 9. 相关文档
 
 - OwnLine 开发手册：`docs/handoff/OWNLINE-DEV-GUIDE.md`（在 `D:\ownline` 的 `feature/ownline` 分支上）
-- OwnLine 产品规则 P1–P16：`D:/ownline-master-task.md`
+- OwnLine 产品规则 P1–P16：`D:/工作文档/ownline/任务单/ownline-master-task.md`
 - 整体执行计划：`docs/handoff/lp-once-v41-master-plan.md`

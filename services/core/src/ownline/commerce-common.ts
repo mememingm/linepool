@@ -53,7 +53,7 @@ export function availableNumbersSql(ignoreOwnerLock = false) {
       AND EXISTS (SELECT 1 FROM shops s WHERE s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE' AND s.connection_id=a.id)
       AND EXISTS (SELECT 1 FROM provider_resource_bindings b WHERE b.provider=a.provider AND b.number_id=n.id AND b.external_project_id IS NULL)
       AND EXISTS (SELECT 1 FROM lease_plans p WHERE p.storefront_id='ownline' AND p.active AND p.days IN (7,30)
-        AND (n.resource_expires_at IS NULL OR n.resource_expires_at>=clock_timestamp()+p.days*interval '24 hours'))
+        AND (n.resource_expires_at IS NULL OR n.resource_expires_at>clock_timestamp()))
       AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
@@ -74,12 +74,16 @@ export async function alternativeNumbers(client: SqlClient, area: string, limit 
   return rows.map(row => ({ id: row.id, number: row.phone_number }));
 }
 
+/**
+ * PC keeps a number usable for as long as OwnLine asks (renewal requests), so the PC expiry no longer has to cover
+ * the whole term. A new rental only needs a number that is not already expired (unknown expiry is accepted);
+ * a renewal (startsAt given) never depends on the PC expiry.
+ */
 export async function plansForNumber(client: SqlClient, numberId: string, startsAt?: Date) {
   const { rows } = await client.query<OwnlinePlanRow>(`SELECT p.id,p.days,p.points_price,p.version,p.price_minor,p.currency,p.label
     FROM lease_plans p JOIN phone_numbers n ON n.id=$1
     WHERE p.storefront_id='ownline' AND p.active AND p.days IN (7,30)
-      AND (n.resource_expires_at IS NULL OR n.resource_expires_at>=
-        GREATEST(clock_timestamp(),COALESCE($2::timestamptz,clock_timestamp()))+p.days*interval '24 hours')
+      AND ($2::timestamptz IS NOT NULL OR n.resource_expires_at IS NULL OR n.resource_expires_at>clock_timestamp())
     ORDER BY p.days FOR SHARE OF p`, [numberId, startsAt ?? null]);
   return rows;
 }

@@ -117,6 +117,9 @@ async function main() {
         await migration.query('BEGIN');
         try {
           await seedOwnline(migration, await hash(randomBytes(24).toString('hex'), 4));
+          // The product sells 30-day leases only, but the suites still exercise the generic plan logic with a 7-day fixture.
+          await migration.query(`INSERT INTO lease_plans(storefront_id,days,price_minor,points_price,currency,label)
+            VALUES('ownline',7,0,70,'CNY','7 天') ON CONFLICT(storefront_id,days) DO NOTHING`);
           await migration.query('COMMIT');
         } catch (error) { await migration.query('ROLLBACK'); throw error; }
       }

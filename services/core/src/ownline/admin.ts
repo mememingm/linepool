@@ -65,9 +65,8 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
         AND account.enabled_capabilities @> ARRAY['NUMBER_LEASE']::text[]
         AND n.resource_status IN ('LOCAL','ONLINE') AND NOT n.source_missing AND n.sale_enabled AND NOT n.manual_hold
         AND n.pc_capabilities @> ARRAY['NUMBER_LEASE']::text[]
-        AND (n.resource_expires_at IS NULL OR EXISTS (
-          SELECT 1 FROM lease_plans plan WHERE plan.storefront_id='ownline' AND plan.active AND plan.days IN (7,30)
-            AND n.resource_expires_at>=now()+plan.days*interval '1 day'))
+        AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
+        AND EXISTS (SELECT 1 FROM lease_plans plan WHERE plan.storefront_id='ownline' AND plan.active AND plan.days IN (7,30))
         THEN 'AVAILABLE'
       ELSE 'UNAVAILABLE'
     END AS status,

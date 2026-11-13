@@ -90,14 +90,16 @@ export class OwnlineOrdering {
     return prior.id;
   }
 
-  /** P16: the PC resource expiry must cover the whole purchased term; NULL means no known limit. */
-  private async assertCoverage(client: PoolClient, numberId: string, days: number, leaseId?: string) {
+  /**
+   * PC renews a number for as long as OwnLine requests (renewal requests), so the PC expiry no longer has to cover
+   * the purchased term. A new rental only rejects a number whose PC expiry has already passed; renewals are not
+   * limited by the PC expiry.
+   */
+  private async assertCoverage(client: PoolClient, numberId: string, _days: number, leaseId?: string) {
+    if (leaseId) return;
     const { rows: [fit] } = await client.query<{ ok: boolean }>(
-      `SELECT (n.resource_expires_at IS NULL OR n.resource_expires_at>=
-        GREATEST(now(),COALESCE((SELECT expires_at FROM ownline_leases WHERE id=$3),now()))
-          +$2::int*interval '24 hours') AS ok
-        FROM phone_numbers n WHERE n.id=$1`, [numberId, days, leaseId ?? null]);
-    if (!fit?.ok) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'The number expiry does not cover this plan');
+      `SELECT (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) AS ok FROM phone_numbers n WHERE n.id=$1`, [numberId]);
+    if (!fit?.ok) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'The number has expired at PC');
   }
 
   private async quote(client: PoolClient, days: number, version: number): Promise<Plan> {

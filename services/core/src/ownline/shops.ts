@@ -44,8 +44,7 @@ const availableShopNumbers = `
       AND NOT EXISTS(SELECT 1 FROM ownline_leases active_lease WHERE active_lease.number_id=n.id AND active_lease.status IN ('ACTIVE','HELD'))
       AND NOT EXISTS(SELECT 1 FROM ownline_number_releases pending_release WHERE pending_release.number_id=n.id AND pending_release.relisted_at IS NULL)
       AND plan.days IS NOT NULL
-      AND (n.resource_expires_at IS NULL OR (isfinite(n.resource_expires_at)
-        AND n.resource_expires_at>=now()+plan.days*interval '1 day'))
+      AND (n.resource_expires_at IS NULL OR (isfinite(n.resource_expires_at) AND n.resource_expires_at>now()))
   )`;
 
 type ShopStatus = 'ACTIVE' | 'SUSPENDED';

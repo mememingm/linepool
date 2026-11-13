@@ -37,10 +37,10 @@ export async function seedOwnline(client: Pick<PoolClient, 'query'>, passwordHas
     await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
       VALUES($1::uuid,'ADMIN_BOOTSTRAP',$1::text,'Explicit OwnLine local operator bootstrap','{"role":"USER"}','{"role":"ADMIN","site":"ownline"}')`, [adminId]);
   }
-  for (const days of [7, 30]) {
-    await client.query(`INSERT INTO lease_plans(storefront_id,days,price_minor,points_price,currency,label)
-      VALUES('ownline',$1,0,$2,'CNY',$3) ON CONFLICT(storefront_id,days) DO NOTHING`, [days, days === 7 ? 70 : 200, `${days} 天`]);
-  }
+  // Only 30-day leases are sold (2026-11-13): carrier renewal is monthly and 7-day resale would hand a number to a
+  // new owner while third-party accounts are still bound to it.
+  await client.query(`INSERT INTO lease_plans(storefront_id,days,price_minor,points_price,currency,label)
+    VALUES('ownline',30,0,200,'CNY','30 天') ON CONFLICT(storefront_id,days) DO NOTHING`);
   for (const [size, points] of [[100, 50], [300, 120], [500, 180]]) {
     await client.query('INSERT INTO ownline_pack_prices(size,points) VALUES($1,$2) ON CONFLICT(size) DO NOTHING', [size, points]);
   }

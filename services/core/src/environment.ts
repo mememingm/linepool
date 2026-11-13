@@ -123,7 +123,7 @@ const schema = z.object({
   SHOP_DELIVERY_SWEEP_SINCE: z.iso.datetime({ offset: true }).optional(),
   // OwnLine only: lifecycle windows (days) and the first occurrence time the delivery sweep may retry.
   OWNLINE_DELIVERY_SINCE: z.iso.datetime({ offset: true }).optional(),
-  OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(7),
+  OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(29),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
   OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
   OWNLINE_MOCK_STOCK_SCENARIO: z.enum(['SUCCESS', 'FAILURE', 'SLOW']).default('SUCCESS'),

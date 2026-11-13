@@ -38,7 +38,7 @@ export class OwnlineAgentInventory {
             WHEN lease.status='HELD' THEN 'HELD'
             WHEN release.id IS NOT NULL THEN 'PENDING'
             WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
-            WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND n.resource_expires_at>now() THEN 'AVAILABLE'
+            WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) THEN 'AVAILABLE'
             ELSE 'UNAVAILABLE' END AS status,
           CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at
         FROM phone_numbers n
@@ -59,10 +59,9 @@ export class OwnlineAgentInventory {
   }
 }
 
-/** Mirrors the AVAILABLE predicate above; checked in snapshot order: missing, offline, no expiry, expired. */
+/** Mirrors the AVAILABLE predicate above (an unknown PC expiry is sellable); order: missing, offline, expired. */
 function unavailableReason(row: NumberRow): OwnlineUnavailableReason {
   if (row.source_missing) return 'MISSING';
   if (row.resource_status !== 'ONLINE') return 'OFFLINE';
-  if (!row.resource_expires_at) return 'EXPIRY_UNKNOWN';
   return 'EXPIRED';
 }

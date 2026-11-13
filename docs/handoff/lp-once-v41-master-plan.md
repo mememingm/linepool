@@ -390,7 +390,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | A19 | 完整列表后才确认号码消失，失败/部分列表不误判全部消失，保留历史消息/订单/期间 | 两站Mock第2页失败/完整恢复沿RUN-35548-02保留。RUN-9244-04真实分页同步后本地各119个有号码资源，其中2 ONLINE/117 OFFLINE；修正不可用条目号码可空、真实有效期可空的适配，不伪造号码或期限。119是本地持久数，不作上游总数声明；未向真实PC注入分页故障或删除资源 |
 | A20 | 两站API/worker分进程；先发布一站观察再发布另一站；实际发布/恢复与schema兼容性证据 | RUN-9244-04两条真实worker已停止，ONCE前端/API继续保持未启动。RUN-37504-05记录的旧LP监督任务退出127保留；本轮按用户批准启动原5433数据库、051及LP API/Worker/5178前端，三个LP服务均ready/persistent，health与前端首页200；未启动ONCE，不据此宣称发布/版本兼容或全部业务验收；RUN-20261110-llinepool-24092-01 |
 | A21 | 获准的模拟上游容量场景覆盖连接量、等待/空闲轮询、续期与发送负载；记录实际请求率/延迟/错误及通过标准，不推断真实 PC 上限 | 受阻／用户已要求暂停：两个新库各39项迁移至044、角色隔离及LP100连接/200号码准备完成；首组真实预热通过，但首host样本可用内存3.97716%触发15%止损，startAt=null，八单元均未测量。自建进程已停、LP夹具全停用、会话已撤销，旧历史摘要未变；无容量结论，最终analyze按暂停指令未运行；RUN-20261106-llinepool-35548-05/06 |
-| OWN-RUN | OwnLine 前后端监听、前端代理可达、首页实页可用 | 2026-11-13：补启 5198，复用既有 3030；直连及代理 health 均 200、status/database ok、mode mock。首页实页渲染 30 个可选号码、70 积分起、五个官方区号，浏览器无错误；页面内 `/api/health` 200。启动初期 `fx/fx.css` 由并行会话补齐后恢复，未改前端源码。RUN-20261113-ownline-26076-startup |
+| OWN-RUN | OwnLine API 与前端代理可达、仅一个真实 Worker | 2026-11-13 18:32 后：3030 Nest PID 43328，真实 Worker PID 41212，均用 ownline-real.env；旧 mock Worker 已不在进程表。直连 3030 与 5198 代理 health 均 200、status/database ok、mode real。本会话保留并行会话已恢复的实例，无再次启停 | RUN-20261113-ownline-20648-runtime-check |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -408,14 +408,14 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | R3 | 店铺各自定价闭环已实页验收（本机sandbox）；新接码规则仍待验收 | 既有ONE_TIME/HOSTED规则及047/048/049/050状态见历史RUN。用户确认各店自定商品后，cc-10集成051与店铺商品路径；24092仅对linepool_v42_sandbox/lp_v42_owner应用051，核验46条迁移全齐、shop_products表/索引及orders新列存在，表当前0行。2026-11-10用户手动实页验证：oncetest创建“测试”（美国/Google/30天/100积分），前台仅见该商品，85积分提示不足；只读核对shop_products 1行、admin_hold=false、catalog仅该offer、无新shop订单/Google分配。后续用户将测试改为10积分、新增测试2（Telegram/1积分）；两笔店铺订单COMPLETED，余额85→75→74，Google/Telegram各分配1个号码，catalog可售2/1，快照含shopId/shopProductId/version。管理员下架/恢复已实际发生：`SHOP_PRODUCT_HOLD`（reason 123，v2→v3）与 `SHOP_PRODUCT_RELEASE`（reason 111，v3→v4），当前 `admin_hold=false`，catalog 恢复两项可售 2/1，audit 记录完整 | RUN-20261110-llinepool-cc-10；RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-05；RUN-20261110-llinepool-24056-06；RUN-20261110-llinepool-24056-07 |
 | R4 | PC代理工作台主体已重建（代码已集成／待实页验收） | LP按“保留PC数据层、移植旧版界面”方案重建：AgentAdminShell只负责身份分流与外壳，主体拆为agent/pc/六页（概览/号码库存/套餐与价格/验证码与短信/PC连接/代理设置），复用旧AgentChartPanel、指标卡、筛选栏、库存表、分页与汇总条；旧pages.tsx九页及/agent-inventory数据层不挂载（写操作仍由LegacyDistributionGuard拒绝）。ONCE无旧版工作台，仅补号码筛选/分页、概览最近消息与消息数。两站tsc、生产构建及upstream117/catalog13校验通过；本轮未做浏览器实页观察。同步继续搁置，UNAVAILABLE不处理 | RUN-20261109-llinepool-cc-01；RUN-20261109-llinepool-9244-04 |
 | R5 | LP/ONCE本机测试服务已启动；ONCE无worker | 原5433集群不初始化；仅linepool_v42_sandbox执行051。LP API使用real应用配置，Worker使用PC8 subject8与oncetest subject30的两个连接UUID白名单，5178前端已启动，三个进程均ready/persistent；直连API、5178代理health和前端首页返回200。两连接最近同步时间更新；本轮未新增店铺商品或下单。ONCE API/前端随后由RUN-24056-02启动（real登录配置，worker未启动），ONCE数据/迁移未操作 | RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-02 |
-| OwnLine 运行 | 前端 5198、后端 3030 均运行并实页验证 | 前端 `ownline-web-26076`（PID 22300）新启，后端 3030 原实例复用；直连与前端代理 health 均 200；首页实页渲染 30 个可选号码、70 积分起、五个官方区号，浏览器无错误。未改 `apps/ownline-web` 源码，未重启其他服务 | RUN-20261113-ownline-26076-startup |
+| OwnLine 运行 | 真实 API 与单一 real Worker 已运行 | 并行会话已启动 `ownline-api-real`（Nest 43328）与 `ownline-worker-real`（Nest 41212）；本会话核对命令行、进程树与双入口 health 200，未接管服务。前端 5198 保留。三条旧服务 exit 127 的终止原因未确定，不把监督记录直接当应用根因 | RUN-20261113-ownline-20648-runtime-check |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
 2026-11-13 OwnLine O5–O9：O5–O8 后端已集成验收（OwnLine 41/41、LP 44/44、typecheck/build 通过），实页全流程在隔离副本 5199 对本地 API 完成（注册回跳锁号、积分不足、后台加积分、`OL2611130001`、mock 收码、续费、叠加包、`NUMBER_TAKEN` 推荐）。用户随后要求并授权接入真实 PC：应用 `ownline`、issuer/base `http://120.55.75.51/pingcode`、回调 5198，API `mode=real`、用户已登录、连接 `ACTIVE`、单 real Worker 首次同步成功但上游账号暂无号码；真实进货/额度/短信包协议仍未实现。见 RUN-20261113-ownline-20648-O5-O9。
-2026-11-12 买家端上线修复（任务单 `D:/lp-buyer-launch-fix-task.md`）已提交（`b3d4d1f`、`7a7923e`）：官方店铺号码可等码、后台内测加积分（开关默认关）、首页改读公开汇总 `/api/catalog/summary`、买家文案与客服占位。LP API 尚未重启，下一步重新执行《上线前本地测试》。见 RUN-20261112-llinepool-claude-02。
+2026-11-12 买家端上线修复（任务单 `D:/工作文档/linepool/任务单/lp-buyer-launch-fix-task.md`）已提交（`b3d4d1f`、`7a7923e`）：官方店铺号码可等码、后台内测加积分（开关默认关）、首页改读公开汇总 `/api/catalog/summary`、买家文案与客服占位。LP API 尚未重启，下一步重新执行《上线前本地测试》。见 RUN-20261112-llinepool-claude-02。
 
-2026-11-11 管理后台打磨第 1 轮 A 批（任务单 `D:/lp-admin-polish-1-task.md`）已完成并提交（`c144151`）：订单一页通、投递失败分页与重试确认、PC 连接代理名与异常筛选、概览新增今日充值和三类待处理、店铺商品搜索分页、侧栏重组；旧全站商品因查询约 18 秒超时改为默认隐藏。B/C 批随后完成（RUN-20261111-commander-02），仅 vite.config 页面登录检查相关两项待用户决定。LP API 已于 17:47 以 `lp-api4` 重启。见 RUN-20261111-commander-01/02。
+2026-11-11 管理后台打磨第 1 轮 A 批（任务单 `D:/工作文档/linepool/任务单/lp-admin-polish-1-task.md`）已完成并提交（`c144151`）：订单一页通、投递失败分页与重试确认、PC 连接代理名与异常筛选、概览新增今日充值和三类待处理、店铺商品搜索分页、侧栏重组；旧全站商品因查询约 18 秒超时改为默认隐藏。B/C 批随后完成（RUN-20261111-commander-02），仅 vite.config 页面登录检查相关两项待用户决定。LP API 已于 17:47 以 `lp-api4` 重启。见 RUN-20261111-commander-01/02。
 
 2026-11-10 店铺买家收码第一期（托管接码）：迁移 052、投递服务、管理端店铺投递视图、平台关键词表单与回滚回放脚本已集成；052 已应用到 `linepool_v42_sandbox`。平台规则已录入 3 条；用例 2 的 Telegram 历史分配来自 `shop_id=null` 的全站订单，按任务单候选规则为 `NO_BUYER`。当前无持久投递记录；见 RUN-20261110-llinepool-24056-10。
 
@@ -1125,7 +1125,7 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 - ONCE改动（`apps/once-web/src/pages/AgentPage.tsx`、`styles/agent.css`）：核对`D:/once`与once-web后确认ONCE没有旧版代理工作台，现有PC页即RUN-9244-03用户确认版本，保持ONCE原有平静风格，只补：概览第四项“收到的消息”、“最近收到的消息”面板，号码页搜索/来源筛选/每页20条分页及清除筛选。
 - 检查：根目录`npm exec --workspace @linepool/ui-react -- tsc --noEmit`、`npm exec --workspace once-web -- tsc --noEmit`退出0；`npm run build:web --workspace @linepool/ui-react`、`npm run build --workspace once-web`退出0（保留原Zod注释/chunk大小提示）；构建内upstream117文件未变，`verify:catalog-upstream`13项未变；改写文件行尾保持LF。未运行测试、负载，未改vendor/public/锁文件、core、contracts或数据库。
 - 未完成：本会话无可用浏览器工具，**未做实页观察**；5178/5174开发服务在运行，热更新已加载新代码，但页面效果、窄屏布局与交互（筛选、分页、抽屉、等待/离页清理、主题切换）待用户或后续会话以PINCLODE身份实页确认。未启停任何服务或Worker，未发真实PC请求。
-- 接续：先以xiaoming/PC8在LP `/agent`各子页及ONCE `/agent`各section实页验收上述项；发现问题只在两站代理页范围内修正。问题一（PC管理员角色识别）、多域名店铺方案v0.2（`D:/lp-pc-multi-domain-agent-storefront-proposal-v0.2.md`，用户暂缓）、同步/UNAVAILABLE、交易/资金均不随本轮扩大。
+- 接续：先以xiaoming/PC8在LP `/agent`各子页及ONCE `/agent`各section实页验收上述项；发现问题只在两站代理页范围内修正。问题一（PC管理员角色识别）、多域名店铺方案v0.2（`D:/工作文档/linepool/任务单/lp-pc-multi-domain-agent-storefront-proposal-v0.2.md`，用户暂缓）、同步/UNAVAILABLE、交易/资金均不随本轮扩大。
 
 #### RUN-20261109-llinepool-cc-02
 
@@ -1178,12 +1178,12 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 - 执行（用户授权1–5）：lp_v42_owner对linepool_v42_sandbox应用048；`pc-self-service --external-account-id=30 --apply`退役mock-linepool（历史保留）并预置自营连接`6303cbc6-2414-4ce4-a803-760725323111`；忽略的lp-app.env自营账号改为30；LP API/Worker重启（后因系统内存不足被会话回收，经用户同意改为独立进程启动；白名单PC8+6303cbc6）。用户要求放宽限流：`/pc/auth/start`每分钟10→30、`/auth/login`5→10。
 - 授权与同步：用户首次误用xiaoming代理“重新授权”（REAUTHORIZE，预期subject 8）被PC_IDENTITY_MISMATCH拒绝；改由PC1管理员发起SELF_SERVICE授权成功（subject 30）。首次快照失败为本轮local-inventory.ts参数类型bug（`$1`同时作uuid与文本拼接），经回滚事务复现、修复、重建后同步成功：3个号码（PC返回均无expiresAt）、9个本地槽位全部可用。
-- 用户随后用oncetest在`/agent`登录失败（AGENT_LOGIN，subject 30已绑定为SELF_SERVICE），据此提出“平台自营与代理本质都是代理，平台自营也应有代理工作台”。用户选择方案1：重构为统一代理模型（平台=被管理员指定为官方店铺的代理）；到期时间方案B后续再做。重构方案见`D:/lp-unified-agent-model-plan.md`，待用户确认后实施；其中删除6303cbc6及其当日附属测试数据须另行批准。此决定将覆盖“平台自营连接独立准备、个人代理连接不改绑平台”等既有表述。
+- 用户随后用oncetest在`/agent`登录失败（AGENT_LOGIN，subject 30已绑定为SELF_SERVICE），据此提出“平台自营与代理本质都是代理，平台自营也应有代理工作台”。用户选择方案1：重构为统一代理模型（平台=被管理员指定为官方店铺的代理）；到期时间方案B后续再做。重构方案见`D:/工作文档/linepool/任务单/lp-unified-agent-model-plan.md`，待用户确认后实施；其中删除6303cbc6及其当日附属测试数据须另行批准。此决定将覆盖“平台自营连接独立准备、个人代理连接不改绑平台”等既有表述。
 - 当前运行：LP API 3010与Worker为独立进程（日志在会话scratchpad的lp-api5/lp-worker5），ONCE API 3011未动。代码与配置改动均未提交。
 
 #### RUN-20261109-llinepool-cc-07
 
-- 用户确认`D:/lp-unified-agent-model-plan.md`（统一代理模型：所有PC账号都是代理，前台卖ACTIVE官方店铺所指定代理的号码；到期方案B后续再做），并批准删除测试数据、执行049、恢复配置与重启。
+- 用户确认`D:/工作文档/linepool/任务单/lp-unified-agent-model-plan.md`（统一代理模型：所有PC账号都是代理，前台卖ACTIVE官方店铺所指定代理的号码；到期方案B后续再做），并批准删除测试数据、执行049、恢复配置与重启。
 - 代码（未提交）：`049_lp_shops.sql`（shops表：OFFICIAL/AGENT、每站一个ACTIVE官方店铺、不可删/身份不可改/停用不可重开，连接须为该代理自己的真实LP连接；guard_platform_allocation自048复制，仅把“必须SELF_SERVICE”放宽为“SELF_SERVICE或ACTIVE店铺连接”）；`platform-inventory.ts`新增shopConnection并扩展linePoolResourceScope；`pc/local-inventory.ts`按ACTIVE店铺连接生成本地槽位；`pc/shop-ordering.ts`（原self-service-ordering，按官方店铺连接选号分配）；worker对LP真实连接同步后按连接重建槽位；后台`GET /admin/shops`、`POST /admin/shops/official`（停用旧店铺、新建、审计、重建库存）与LP后台“PC连接”页“官方店铺”面板（自营授权按钮仅在存在SELF_SERVICE连接时显示）；pcSession增加officialShop，代理概览显示“官方店铺”。未用到的视图number_platform_inventory仍按SELF_SERVICE显示，业务代码不使用，留待后续。
 - 检查：`npm run build:all`退出0（upstream117未变），catalog13未变；未运行测试。
 - 执行（linepool_v42_sandbox）：只读预览后单事务删除测试自营连接6303cbc6及当日附属行（number_platforms 9、provider_resource_bindings 3、phone_numbers 3、provider_projects 3、pc_auth_states 3、upstream_accounts 1；订单/分配/短信0），已提交；lp_v42_owner应用049；忽略的lp-app.env自营账号恢复mock-linepool；LP API/Worker以独立进程重启（Worker白名单暂仅PC8），ONCE 3011未动。
@@ -1202,7 +1202,7 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 #### RUN-20261110-llinepool-cc-10
 
-- 用户验证：普通账号11@11.com在真实模式前台购买成功（订单LP-B26E56FB…，Telegram 30天，15积分，号码+12138296885来自官方店铺oncetest；钱包100→85、流水RESERVE/CAPTURE一致）。用户指出价格应为oncetest设置的“30天100 USD”而非15积分；原因是代理旧套餐（pc_plans，货币计价）未接入前台，前台卖的是全站offers。用户确认`D:/lp-shop-pricing-plan.md`（“各卖各的”，D1–D6按建议）。Mock遗留PROCESSING订单用户明确不处理。
+- 用户验证：普通账号11@11.com在真实模式前台购买成功（订单LP-B26E56FB…，Telegram 30天，15积分，号码+12138296885来自官方店铺oncetest；钱包100→85、流水RESERVE/CAPTURE一致）。用户指出价格应为oncetest设置的“30天100 USD”而非15积分；原因是代理旧套餐（pc_plans，货币计价）未接入前台，前台卖的是全站offers。用户确认`D:/工作文档/linepool/任务单/lp-shop-pricing-plan.md`（“各卖各的”，D1–D6按建议）。Mock遗留PROCESSING订单用户明确不处理。
 - 代码（未提交）：`051_lp_shop_products.sql`（shop_products：店铺×国家×平台×7/30天、积分价格、上架、管理员下架及原因、版本，不可删、身份不可改；orders增加shop_id/shop_product_id；001的orders→offers复合外键改由guard_order_product触发器承担——非店铺订单仍须引用现有offer，店铺订单须与在售店铺商品一致；offers被订单引用时不可删/改键）；`pc/shop-products.ts`与`GET /pc/shop`、`POST|PATCH /pc/shop/products`（仅ACTIVE店铺的代理本人）；`GET /admin/shop-products`、`POST /admin/shop-products/:id/hold`（只下架/恢复并审计，不改价）；`workspace.ts`真实模式目录改读官方店铺商品并只计该店连接库存；`ordering.ts`真实模式按店铺商品价格下单并写shop_id/shop_product_id与快照。LP前端：代理工作台“套餐与价格”替换为“店铺商品”（未开店显示“尚未开店”，旧PricingPage文件保留未挂载），概览指标改“在售商品”；后台“商品管理”改为店铺商品列表+下架/恢复，全站旧商品折叠保留。
 - 检查：根`npm run build:all`退出0（upstream117未变），catalog13未变；未运行测试。
 - 现场：2026-11-10发现本机5433数据库、LP 3010、ONCE 3011、前端5178/5174全部未监听（疑似机器重启）；本轮未启动任何服务，051尚未执行。
@@ -1327,13 +1327,13 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 #### RUN-20261110-llinepool-cc-11
 
-- 指挥决定（用户确认）：提交已完成（分支`feature/lp-unified-shop`，`c9fedb6`，1039文件；functions.ask按计划排除）。用户确认收码设计R1–R5（`D:/lp-shop-receiving-design.md`），开发暂缓后改为继续。PC5作为替代号码源测试时，新短信同样落到正式PC服务器；用户确认120后台短信已全部转移到正式服务器，120已无可用收信号码。
+- 指挥决定（用户确认）：提交已完成（分支`feature/lp-unified-shop`，`c9fedb6`，1039文件；functions.ask按计划排除）。用户确认收码设计R1–R5（`D:/工作文档/linepool/任务单/lp-shop-receiving-design.md`），开发暂缓后改为继续。PC5作为替代号码源测试时，新短信同样落到正式PC服务器；用户确认120后台短信已全部转移到正式服务器，120已无可用收信号码。
 - 决定：跳过“新短信实时到达PC→LP”验收，待其他功能全部完成后统一进行；届时连接正式PC须单独出方案并单独授权（正式应用登记/回调地址/数据库目标/撤回方案），不得把本机sandbox直接接入正式服务器。买家收码功能照常开发，以sandbox内PC8的真实历史短信（CONNECTION_IMPORTED 238条，含发送方85474的Telegram验证码）回放验收识别、提取与投递逻辑。
 - 本会话角色：自2026-11-10起仅作指挥（拆任务、出任务单与验收标准、复核报告），执行交由其他执行者。
 
 #### RUN-20261110-llinepool-24056-10
 
-- 任务：按 `D:/lp-shop-receiving-phase1-task.md` 实现 LP 店铺买家收码第一期（仅真实模式、HOSTED）；未操作 ONCE，未提交，未运行测试；构建、类型检查、upstream 校验可用。
+- 任务：按 `D:/工作文档/linepool/任务单/lp-shop-receiving-phase1-task.md` 实现 LP 店铺买家收码第一期（仅真实模式、HOSTED）；未操作 ONCE，未提交，未运行测试；构建、类型检查、upstream 校验可用。
 - 迁移：新增 `052_lp_shop_message_deliveries.sql`（投递形状 CHECK、回执联合主键、DELIVERED 买家有效性触发器、UPDATE/DELETE 拒绝），已在 `127.0.0.1:5433/linepool_v42_sandbox` 以 `lp_v42_owner` 应用，输出 `Applied migrations: 052_lp_shop_message_deliveries.sql`，应用时间 `2026-11-10T04:07:23.515Z`。
 - 代码：`ShopDelivery`（发送方/正文关键词识别、宽松验证码提取、买家选择、幂等投递）接入 `webhook-inbox` 的 `CONNECTION_MESSAGE_IMPORTED` 同事务；新增 `GET /admin/shop-deliveries`、后台“店铺投递”视图、平台规则表单“正文关键词”、`replay-shop-delivery.ts`。`bodyKeywords` 为可选字段，无默认值，避免旧一次性规则快照 JSON 与 047 触发器比较失配。
 - 预检：在必回滚事务中临时插入 Telegram/WhatsApp/Google 规则后调用同一 `deliver`：case1 Telegram DELIVERED（code 48291）、case2 Google DELIVERED（482915）、case3 UNMATCHED、case4 两次调用仅 1 条投递、case5 到期 NO_BUYER、case6 回执仍 CONNECTION_IMPORTED。事务已回滚；库内 `lp_platform_code_rules` 0 行、`shop_message_deliveries` 0 行、`sms_messages` 22 行不变。
@@ -1342,7 +1342,7 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 #### RUN-20261110-llinepool-24056-11
 
-- 按 `D:/lp-shop-receiving-phase1-decisions.md` 实施方案 A：`ShopDelivery` 抽出 `identifyPlatform(rules,sender,body)`，发送方优先、全站启用规则、`basis` 只进返回值/回放/汇报；052 未改，未建 053，未加 `requireCode`/`NO_CODE`/`codeRegex`。
+- 按 `D:/工作文档/linepool/任务单/lp-shop-receiving-phase1-decisions.md` 实施方案 A：`ShopDelivery` 抽出 `identifyPlatform(rules,sender,body)`，发送方优先、全站启用规则、`basis` 只进返回值/回放/汇报；052 未改，未建 053，未加 `requireCode`/`NO_CODE`/`codeRegex`。
 - 回放脚本增加 `basis`、覆盖度与发送方纯度：PC8 238 条历史；Telegram `85474` 2/2=100%；WhatsApp 17 条，`+19592104809` 6/6、`+12403486504` 5/5、`29283` 3/3、`+18602221429` 3/3 均 100%；Google `22000` 0 条历史、纯度 null，唯一 Google 标记是 `+18337924420` 的 Cash App 付款通知，不是 Google 验证码。
 - 临时规则回滚预检：case1 basis SENDER；case2 Google DELIVERED / Telegram NO_BUYER；case8 两条 Telegram 均 DELIVERED；case9 22000+Telegram 关键词→Google basis SENDER；case10 普通发送方+双关键词→AMBIGUOUS 且无 `sms_messages`。
 - 构建：`build:all` 退出 0，`Upstream integrity: 117 files unchanged`；`Catalog upstream integrity: 13 files unchanged`。API/Worker 已重启加载新代码（API 3010、Worker 白名单 8/30/5）。
@@ -1385,8 +1385,8 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 #### RUN-20261110-llinepool-48480-02
 
-- 用户要求按 `D:/lp-maintenance-m1-task.md` 执行维护，并多 agent 并行；本轮完成 M1 全部步骤。
-- 安全网：本地 tag `pre-maintenance-m1-20261110` @ `13fa80d`；备份 `D:/llinepool-backup/pre-m1-20261110`（core-local 1.0G、output 114M、sandbox dump 38M、`functions.ask`、`D:/lp-*.md`）；根 `.local` 不存在，未复制；tag 已推送到 `origin`。
+- 用户要求按 `D:/工作文档/linepool/任务单/lp-maintenance-m1-task.md` 执行维护，并多 agent 并行；本轮完成 M1 全部步骤。
+- 安全网：本地 tag `pre-maintenance-m1-20261110` @ `13fa80d`；备份 `D:/工作文档/linepool/旧备份/llinepool-backup/pre-m1-20261110`（core-local 1.0G、output 114M、sandbox dump 38M、`functions.ask`、`D:/工作文档/linepool/任务单/lp-*.md`）；根 `.local` 不存在，未复制；tag 已推送到 `origin`。
 - 提交（`feature/lp-unified-shop`）：
   - `4954499` `refactor: remove legacy LP agent workbench`：30 个旧代理文件删除；`agent/legacy-shared.tsx` 保留 PC 页仍需的 Filter/exportCsv/money/AgentChartPanel；PC 页和结算抽屉改引用；CSS 删除 `AgentShell.css`、`Subagents.css`；i18n 键未动。
   - `3b6f96f` `chore: remove disabled backend stubs`：删除 `agent-inventory-expiry.ts`、`mock-whole-inventory-provider.ts`；仅 `docs/code-reading/**` 与设计文档保留历史引用。
@@ -1399,7 +1399,7 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 #### RUN-20261110-llinepool-cc-12
 
-- 依据：`D:/lp-ui-polish-brief.md`；用户选“方式 B”（本机无头 Edge + 每次新建并删除的临时配置，只访问 `127.0.0.1:5178`），并把视觉方案交给执行者决定。未建分支、未提交（用户未授权），当前仍在 `feature/lp-unified-shop` 工作区。
+- 依据：`D:/工作文档/linepool/任务单/lp-ui-polish-brief.md`；用户选“方式 B”（本机无头 Edge + 每次新建并删除的临时配置，只访问 `127.0.0.1:5178`），并把视觉方案交给执行者决定。未建分支、未提交（用户未授权），当前仍在 `feature/lp-unified-shop` 工作区。
 - 范围 B（登录入口）：
   - `auth/AuthPage.tsx`/`auth.css`：仅 `agentLogin && !switchingAccount` 分支改为标题“代理登录”、三步说明、PinClode 主按钮与跳转提示；账号密码表单折叠到“不是代理？使用本站账号登录”。普通登录/注册外观截图核对未变。
   - `agent/pc-components.tsx`：`PcLoginButton` 增加加载转圈和可选提示（取到授权地址后保持忙碌，防止重复点击）；`PcAuthFailure` 改为告警卡（标题、`apiFailureMessage` 原文、按错误码的下一步、错误码）；新增 `PcAgentGate`/`PcAuthSteps`/`PcGateChecking`。错误码与接口未改。
@@ -1585,7 +1585,7 @@ ONCE代理页反馈已解决，用户确认与三项真实链路授权见RUN-924
 
 #### RUN-20261111-llinepool-33776-07
 
-- 日期、执行者、模式：2026-11-11，llinepool-33776，change；执行 `D:/lp-worker-auto-onboarding-task.md`（指挥任务单）。允许改 core/contracts、新建迁移 054 并只在 sandbox 用 lp_v42_owner 执行、改持久配置、各重启 Worker/API 一次、跑 `test:integration`/`build:all`/`typecheck:all`、分 3 个提交。
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；执行 `D:/工作文档/linepool/任务单/lp-worker-auto-onboarding-task.md`（指挥任务单）。允许改 core/contracts、新建迁移 054 并只在 sandbox 用 lp_v42_owner 执行、改持久配置、各重启 Worker/API 一次、跑 `test:integration`/`build:all`/`typecheck:all`、分 3 个提交。
 - 迁移 054（`services/core/db/migrations/054_lp_pc_polling_pause.sql`，已应用，`schema_migrations` 最新一条仅此文件）：
 
 ```sql
@@ -1639,7 +1639,7 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261111-llinepool-claude-02
 
-- 日期、执行者、模式：2026-11-11，Claude（前端），change；任务单 `D:/lp-console-polish-1-task.md`（打磨第 1 轮）。
+- 日期、执行者、模式：2026-11-11，Claude（前端），change；任务单 `D:/工作文档/linepool/任务单/lp-console-polish-1-task.md`（打磨第 1 轮）。
 - 新增：`agent/console/Picker.tsx`（通用可搜索选择器：桌面 `ui/popover`+`ui/command`，≤640px 用 `ui/sheet` 底部 80vh；`shouldFilter={false}` 自行过滤；`PICKER_LIMIT=50`；附 `PlatformPicker`）；`agent/console/NumberPicker.tsx`（`phoneKey`/`matchNumbers`：去 `+`/空格/`-`，任意位置匹配，≥3 位时末尾匹配优先；分类 可接码/全部/已到期·不可用，口径用 `canReceive`/`numberState`；首项“全部号码”、最近收到短信 ≤5 个（只读 `pc-messages` 查询缓存，无新请求）、其余按号码排序；当前分类无匹配时给出“在全部号码中查看 N 个匹配”）。
 - 修改：`pages/Messages.tsx` 用 `NumberPicker` 替换 `<select>`（等待中禁用，选择后仍走 `?numberId=` 导航；等待逻辑、查询 key、轮询未改）；`pages/Sales.tsx` 与 `pages/Shop.tsx` 平台下拉改 `PlatformPicker`（国家下拉选项少，保留原生 select，加自绘箭头）；`ConsoleShell.tsx` 搜索面板由 `CommandDialog` 改为 `Dialog`+`Command shouldFilter={false}`，号码用同一匹配函数，页面按标题过滤；`console.css` 焦点规则（`:where(button,a,summary,[tabindex])` 外框，输入类 outline none，看板内 `--signal-2`，导航/表格行内收，顶栏图标与账户按钮去掉 ui 光环防双框）、选择器样式、面板输入行对齐与细滚动条、原生 select 箭头；删除不再使用的 `.lp-console-wait select` 样式；`i18n/pc-console-messages.ts` 新增 12 个键。
 - 验收（假数据，CDP 拦截 `/api/*`，1000 号码含 300 到期 + 20 不可用、200 短信覆盖 30 个号码、60 平台；不登录、不连后端）：
@@ -1670,7 +1670,7 @@ ALTER TABLE upstream_accounts
 #### RUN-20261111-llinepool-38964-01
 
 - 日期、执行者、模式：2026-11-11，llinepool-38964，change。用户确认 `lp-console-dogfood-20261111-b.md` 与评价、D07 采用 A，并授权任务单和分三次提交。
-- 范围：按 `D:/lp-console-polish-2-task.md` 完成 D01–D29（A/B/C 三批），只采用 -b 报告，14:42 第一轮报告不纳入。
+- 范围：按 `D:/工作文档/linepool/任务单/lp-console-polish-2-task.md` 完成 D01–D29（A/B/C 三批），只采用 -b 报告，14:42 第一轮报告不纳入。
 - 提交：`f07aa50`（此前未提交的 B2/B3/B4/B7 与打磨第 1 轮）、`7df0797`（A 批 D01–D09）、`9ab256a`（B 批 D10–D23）、`cc266ae`（C 批 D24–D29）。未 push。
 - 决策落实：在售平台只显示本店 `isActive && !adminHold` 的商品平台（D07=A），PC 可卖未上架的进悬停提示；无到期时间的号码显示「长期（PC 未设到期）」，取码台与库存共用状态与计数；受影响买家视图并入号码详情；批量调价、按买家查看、反馈按钮、通知留待下一批，补偿措辞不做。
 - 验证：web `typecheck`/`build` 与 api `typecheck`/`build` 通过，`Upstream integrity: 117 files unchanged`；未跑测试脚本。假数据 Playwright 断言 A 28/28、B 41/41、C 17/17 通过，A/B 回归复跑通过；D01 另用 sandbox 只读 SQL 验证前缀命中、大小写、非前缀与 `%` 不通配。未写库、未保存商品、未连正式 PC。
@@ -1679,7 +1679,7 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261111-llinepool-33776-09
 
-- 日期、执行者、模式：2026-11-11，llinepool-33776，change；任务单 `D:/lp-shortids-task.md`；用户确认代理不买号、界面不再显示 UUID。
+- 日期、执行者、模式：2026-11-11，llinepool-33776，change；任务单 `D:/工作文档/linepool/任务单/lp-shortids-task.md`；用户确认代理不买号、界面不再显示 UUID。
 - 迁移 055（`055_lp_short_ids.sql`）：`order_number_counters(site_id,day,last_value)`；`users_public_no_seq START 100001`；`users.public_no bigint UNIQUE`；按 `created_at,id` 用 `row_number()+setval` 回填（不依赖 nextval 顺序）；设为默认值并 NOT NULL。仅对 `127.0.0.1:5433/linepool_v42_sandbox` 以 `lp_v42_owner` 执行，输出 `Applied migrations: 055_lp_short_ids.sql`，未改已有迁移。
 - 取号：`services/core/src/order-numbers.ts` 在订单事务内 `INSERT ... ON CONFLICT DO UPDATE ... RETURNING`，按 `Asia/Shanghai` 切日，格式 `LP`+`YYMMDD`+≥4 位；失败回滚不占号；重复幂等请求不取号。ONCE 路径未改，老订单号未改写。
 - 契约/后台：`userSchema.publicNo`（PINCLODE 省略且 email 置空），`adminUserSchema.public_no`，`adminOrderSchema.owner_public_no`；用户列表/详情、订单列表/详情显示 `U` 编号，UUID 收进折叠技术信息；用户搜索支持 `U100023`/`100023`；PINCLODE 邮箱列显示“PinClode 代理”；历史代理列表不再返回 PINCLODE 占位邮箱。
@@ -1714,7 +1714,7 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261111-commander-01
 
-- 日期、执行者、模式：2026-11-11，指挥会话（用户当次要求直接执行），change；任务单 `D:/lp-admin-polish-1-task.md`（Q1–Q6 用户确认全部按建议）；问题来源 `output/reports/lp-admin-dogfood-20261111.md`。
+- 日期、执行者、模式：2026-11-11，指挥会话（用户当次要求直接执行），change；任务单 `D:/工作文档/linepool/任务单/lp-admin-polish-1-task.md`（Q1–Q6 用户确认全部按建议）；问题来源 `output/reports/lp-admin-dogfood-20261111.md`。
 - A 批 A01–A07 完成：订单详情一页通（短信/投递结果/中文结论，按买家隔离，不返回正文与验证码）；投递失败分页、中文原因、重试前确认；PC 连接显示代理名、复用代理端 D02/D03 状态口径、只看异常；概览加今日充值、投递失败、异常连接、今日未识别（点进去条数一致）；店铺商品前端搜索/筛选/分页。
 - A07 诊断：旧全站商品列表查询在 sandbox 只读复现约 18 秒（库存子查询），超过 API 10 秒超时致 500；按 Q2 默认隐藏，仅 `/admin/products?legacy=1` 可见。
 - 顺带：侧栏重组（日常运营含“收信与投递”；历史、技术默认折叠；Webhook 移出侧栏）；A11/A13 部分/A14（审计中文名 + `target_label`）/A15/A16/A17 部分/A19/A25。
@@ -1726,7 +1726,7 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261111-commander-02
 
-- 日期、执行者、模式：2026-11-11，指挥会话（用户要求接着做；暂不重启、提交交他人），change；任务单 `D:/lp-admin-polish-1-task.md` B/C 批。
+- 日期、执行者、模式：2026-11-11，指挥会话（用户要求接着做；暂不重启、提交交他人），change；任务单 `D:/工作文档/linepool/任务单/lp-admin-polish-1-task.md` B/C 批。
 - 完成：A08 平台行内“识别规则”弹窗（`?rule=` 深链，订单诊断直达）；A09 规则字段改运营用语并实时示例；A10 未匹配收信按号码→平台→用户服务三步说明，技术 ID 收进折叠；A12 号码按平台×状态汇总（新 `GET /api/admin/number-stats`）与平台筛选；A16 平台页改为店铺在售计数；A17 充值今日到账汇总；A18 管理员访问 `/agent` 跳 `/admin?from=agent` 并说明；A20 手机订单卡片；A22 空状态进表格；A23 平台 ID 只读文字、停用单独警告、原因必填；A24 一次 Esc 关闭且焦点回原按钮；A26 Ctrl K 全局搜索。
 - 未改（边界外，待用户决定）：A18 代理访问 `/admin` 与 A21 断网冷启动，根源在 `apps/linepool-web/vite.config.ts` 页面登录检查（代理 Cookie 仅 `/api` 路径；无 Cookie 即 302 登录、API 不通为 503 页）。A13 后半按 Q6 下一批。
 - 契约/后端只加法、无迁移：`adminQuerySchema.platform`、`adminNumberStatSchema`、`adminPlatformSchema.shopProductsOnSale`；`administration.numberStats()`、号码平台筛选、平台店铺在售计数。
@@ -1737,7 +1737,7 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261111-llinepool-8072-01
 
-- 日期、执行者、模式：2026-11-11，llinepool-8072，change；任务单 `D:/lp-audit-fix-1-task.md`（审计修复第 1 单，后端·上线前必须）。
+- 日期、执行者、模式：2026-11-11，llinepool-8072，change；任务单 `D:/工作文档/linepool/任务单/lp-audit-fix-1-task.md`（审计修复第 1 单，后端·上线前必须）。
 - 范围：正式环境启动校验（V1–V5）、消息 checkpoint 自愈与管理端重置、暂停撤销在途 claim、`/agent-inventory` 仅 LP 注册、部署模板/README、F1–F8 集成用例。未改 `administration.ts`、`AdminShell.tsx`、`ShopDeliveries.tsx`、`admin/primitives.tsx`；未新建迁移。
 - 调查结论：LP 第一期当前 `linepool_v42_sandbox` 的 4 条连接均为 `AGENT/pingcode`，没有 `SELF_SERVICE` 连接；`agents` 模式不轮询自营连接，与第一期范围不冲突。
 - 关键实现：`environment.ts` 新增纯函数 `validateDeployment`，生产 + linepool 下 V1–V5 不满足即拒绝启动；worker 启动改为单行摘要 `site/role/mode/scope/exclude/sweep`；`message-checkpoint.ts` 解析/推进 checkpoint，重复游标清 `scan`、保留 `completedThrough` 并写 `MESSAGE_CURSOR_RESET`，缺 `upstreamCreatedAt` 仍投递但不参与 head 并写 `MESSAGE_CREATED_AT_MISSING`，损坏 checkpoint 清 `completedThrough` 并写 `MESSAGE_CHECKPOINT_INVALID`；`POST /admin/pc/connections/:id/reset-message-checkpoint` 写审计 `PC_MESSAGE_CHECKPOINT_RESET`；`pause()` 清 `poll_claim_id/deadline` 并 bump `poll_version`，worker 对被取代的 poll 用 `releaseSnapshotTasks` 退回 PENDING，不再标记永久失败；`AgentInventoryController` 仅在 linepool 注册。
@@ -1751,7 +1751,7 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261112-llinepool-claude-01
 
-- 日期、执行者、模式：2026-11-11 至 11-12，Claude（用户在会话中直接要求执行任务单），change；任务单 `D:/lp-audit-fix-2-task.md`（审计修复第 2 单：管理后台短号、刷新、漏投提醒、切日时区；审计依据 P2-1、P2-4、P2-14）。开工前确认第 1 单三个提交 `7470d95`、`2e17f21`、`7068275` 已存在。
+- 日期、执行者、模式：2026-11-11 至 11-12，Claude（用户在会话中直接要求执行任务单），change；任务单 `D:/工作文档/linepool/任务单/lp-audit-fix-2-task.md`（审计修复第 2 单：管理后台短号、刷新、漏投提醒、切日时区；审计依据 P2-1、P2-4、P2-14）。开工前确认第 1 单三个提交 `7470d95`、`2e17f21`、`7068275` 已存在。
 - 用户已定（本单）：第一期只上 LP，ONCE 审计项 P2-2/P2-3 不做；漏投（未识别 / 没有买家）**第一期人工处理**，只做“看得见、有提醒、告诉怎么处理”，052 已写结果不改、不建重新判定队列。
 - 后端：`summary()` 新增 `recentNoBuyer`（052 `outcome='NO_BUYER' AND occurred_at>=now()-24h`）与 `stalledRetries`（053 `status='RETRYING' AND next_attempt_at<now()-10min`），契约同步为可选字段；`shopDeliveries()` 经 `shops→agents→users` 只带出代理显示名 `agentName`。新增 `services/core/src/day-boundary.ts`（`SHOP_TIME_ZONE`、`shanghaiDayStart`）。
 - 切日替换清单（原 `date_trunc('day',now())`）：`administration.ts` 订单列表 `view=today`、`summary()` 的 `todayOrders`/`todayRecharges`/`todayRechargePoints`/`todayUnrecognized`、`shopDeliveries()` `view=today`；`recharge.ts` `view=today`；`pc/agent-aftersales.ts`（95070d8 那处）改为引用共享常量。ONCE 目录未动。**未改**：`workspace.ts:247` 的 `date_trunc('month',now())` 与 `:254` 买家首页 30 天序列——属买家工作台、不在本单授权文件内且会改变返回的日期值，留待单独处理。
@@ -1766,15 +1766,15 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261112-llinepool-18848-01
 
-- 日期、执行者、模式：2026-11-12，`llinepool-18848`（用户直接派发），change；任务单 `D:/lp-phase1-wrapup-task.md`（第一期收尾：删死代码、归档文档、整理上线清单）。基线 `58bd064`，分支 `feature/lp-unified-shop`。
+- 日期、执行者、模式：2026-11-12，`llinepool-18848`（用户直接派发），change；任务单 `D:/工作文档/linepool/任务单/lp-phase1-wrapup-task.md`（第一期收尾：删死代码、归档文档、整理上线清单）。基线 `58bd064`，分支 `feature/lp-unified-shop`。
 - 用户已定：第一期只上 LP、不动 ONCE；mock/sandbox/seed/集成测试全部保留；管理后台本单不做界面改动；不改业务行为，只删确认无引用的代码并整理文档。
 - 本轮结果：完成。改动只涉及无引用代码、文档与提交；无业务逻辑、路由、接口或页面变更。
 - 实际改动（删除）：`apps/linepool-web/src/linepool/workspace-reference/NumberServices.tsx` 与 `.css`。删除前复查：`apps/linepool-web/src` 内无 import、`App.tsx` 路由表与 `lazy(` 无命中、`import.meta.glob` 唯一处在 `WorkspaceDetails.tsx:16`（平台 logo）。仅 `apps/linepool-web/README.md:139`、`docs/upstream-audit-checklist.md:109` 文字提及，属文档失效链接，按本单边界未改。
 - 实际改动（修改）：`apps/linepool-web/src/linepool/agent/navigation.ts` 删除 `agentMenu`、`agentAllowedPages`、`parseAgentPath`、`canonicalAgentPath`、`subagentHref`、`AgentMenuGroup`、`AgentRoute`、`uuidPattern`、`legacyPages`、`agentPageTitle`、`agentTierLabels`、`partnerTitles`、`subagentTitles`，`agentPages`/`AgentPage` 改为模块内私有；保留 `isAgentPath`、`agentHref`、`pcAgentPages`、`PcAgentPage`、`AgentTier`、`agentTier`。`pcAgentMenu` 在任务单保留清单内，但全仓 grep 与 Knip 均为 0 外部引用，与 D2「删完后不能留下未使用导出」冲突；按该验收条款在收尾第 4 个提交中删除，未改变任何调用方。
 - 实际改动（移动）：5 个旧交接文档 → `docs/handoff/archive/`（`next-session-handoff`、`v42-market-research-prompt-20261107`、`v42-next-agent-handoff-20261107`、`v42-r5-summary-and-handoff`、`v42-status-summary-20261107`）；同步修正活链接 `lp-once-v41-master-plan.md`（第 23、33、277 行附近）、`docs/design/s3-points-wallet.md:15`、`docs/design/s4-once-in-core.md:233`；新增 `archive/README.md`。历史 RUN 记录里的同名纯文本路径未改。
-- 实际改动（新增）：`docs/handoff/archive/briefs-2026-11/` 复制 15 份 `D:/lp-*.md` 与索引 `README.md`（文件名、说明、对应提交哈希）。8 份任务单因含真实手机号（1 份兼含买家邮箱）未复制入库，文件名与原因见本期汇报，正文不落库。D 盘原文件未动。
+- 实际改动（新增）：`docs/handoff/archive/briefs-2026-11/` 复制 15 份 `D:/工作文档/linepool/任务单/lp-*.md` 与索引 `README.md`（文件名、说明、对应提交哈希）。8 份任务单因含真实手机号（1 份兼含买家邮箱）未复制入库，文件名与原因见本期汇报，正文不落库。D 盘原文件未动。
 - 实际改动（文档状态）：master plan 顶部新增“第一期状态（2026-11-12）”29 行（已完成事项+哈希、L1–L7、第二期范围），第 11 节标题下加历史快照提示；`CURRENT.md` 覆盖改写为第一期收尾现场。
-- D3 Knip：按 `D:/llinepool-audit-20261111/knip.audit.json` 在 `D:/tmp/knip-rerun-20261112` 独立安装 knip 6.45.1 重跑（仓库未写文件、未装依赖）。范围内（`apps/linepool-web/src/linepool/**`、`services/core/src/**`）**新出现的未引用文件 0、未使用导出 0**；文件候选只剩明确保留的 4 个（`WelcomePage.tsx`、`WorkspaceAccess.tsx`、`authkit-home-motion.ts`、`workspace/upstream/slide-arrow-button.tsx`），`NumberServices.tsx` 已随本单消失；`navigation.ts` 复跑后只剩 `pcAgentMenu` 一项，亦已删除。其余未使用导出（ui 组件、`pc/shared.tsx`、`pc/index.ts` 转发、`test-database.ts` 等）与审计基线一致，本单只列不删。
+- D3 Knip：按 `D:/工作文档/linepool/审计/llinepool-audit-20261111/knip.audit.json` 在 `D:/tmp/knip-rerun-20261112` 独立安装 knip 6.45.1 重跑（仓库未写文件、未装依赖）。范围内（`apps/linepool-web/src/linepool/**`、`services/core/src/**`）**新出现的未引用文件 0、未使用导出 0**；文件候选只剩明确保留的 4 个（`WelcomePage.tsx`、`WorkspaceAccess.tsx`、`authkit-home-motion.ts`、`workspace/upstream/slide-arrow-button.tsx`），`NumberServices.tsx` 已随本单消失；`navigation.ts` 复跑后只剩 `pcAgentMenu` 一项，亦已删除。其余未使用导出（ui 组件、`pc/shared.tsx`、`pc/index.ts` 转发、`test-database.ts` 等）与审计基线一致，本单只列不删。
 - 检查与证据：`typecheck:all` 退出 0；`build:all` 退出 0，`Upstream integrity: 117 files unchanged`；`verify:catalog-upstream` 13 files unchanged；`test:integration` **34/34**，一次性库建后即删，另以只读查询确认 `pg_database` 中残留 `_itest` 库 0 个，凭据未打印。页面抽查 5178（headless、只读、未登录）：`/app`、`/admin` 正常 302 到登录页，`/agent` 显示代理入口，三页控制台错误 0。
 - 数据库与外部操作：未建库、未迁移、未 seed、未写库演示；未连真实 PC 或短信渠道；未 push、未建分支、未改 Git 配置。
 - 提交：`bfede2b`（代码删除）、`bf6a695`（归档文档）；本记录、`CURRENT.md` 与 master plan 状态节在第 3 个提交 `docs: phase 1 status and launch checklist`。收尾第 4 个提交 `chore(lp): drop unused pcAgentMenu export` 删除 `pcAgentMenu` 并同步本记录；`typecheck:all`、`build:all` 复跑退出 0，upstream 117 未变。
@@ -1785,7 +1785,7 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261112-llinepool-claude-02
 
-- 日期、执行者、模式：2026-11-12，Claude（指挥会话；用户在会话中先让优化任务单，随后直接要求执行），change；任务单 `D:/lp-buyer-launch-fix-task.md`（买家端上线修复：等码、手动加积分、首页与文案，依据买家走查报告 `output/reports/lp-buyer-dogfood-20261112.md` 的 U01、U03～U08、U13、U15）。基线 `b91921a`，分支 `feature/lp-unified-shop`。
+- 日期、执行者、模式：2026-11-12，Claude（指挥会话；用户在会话中先让优化任务单，随后直接要求执行），change；任务单 `D:/工作文档/linepool/任务单/lp-buyer-launch-fix-task.md`（买家端上线修复：等码、手动加积分、首页与文案，依据买家走查报告 `output/reports/lp-buyer-dogfood-20261112.md` 的 U01、U03～U08、U13、U15）。基线 `b91921a`，分支 `feature/lp-unified-shop`。
 - 用户已定：内测期间积分由管理员在后台手动发放（仅内测）；客服只放占位入口；第一期只上 LP、只卖官方店铺商品，一次性接码不做，买家工作台改版放第二期。会话中新增一项决定：首页数据改用新的**公开汇总接口** `GET /api/catalog/summary`（只给平台、期限、最低价、地区，不给库存数），`/api/catalog` 仍需登录。原因是 `/api/catalog` 有 `SessionGuard`，未登录访客读不到。
 - 本轮结果：完成。代码、集成测试、页面检查和文档均已完成；未在 sandbox 做任何写操作，未重启 LP API/Worker。
 - 后端（提交 `b3d4d1f`）：
@@ -1853,7 +1853,7 @@ ALTER TABLE upstream_accounts
 
 #### RUN-20261112-llinepool-claude-03-O1
 
-- 日期、执行者、模式：2026-11-12，Claude（执行会话），change；总任务单 `D:/ownline-master-task.md` 的 O1，执行依据 `D:/ownline-o1-skeleton-task.md`。只在 `D:/ownline`（`feature/ownline`）。
+- 日期、执行者、模式：2026-11-12，Claude（执行会话），change；总任务单 `D:/工作文档/ownline/任务单/ownline-master-task.md` 的 O1，执行依据 `D:/工作文档/ownline/任务单/ownline-o1-skeleton-task.md`。只在 `D:/ownline`（`feature/ownline`）。
 - 结果：完成。提交：`9f39060`（调研记录和仓库规则）、`f8a4cfe`（逐字节复制 linepool-web，542 个文件，git blob 全部相同）、`7136c12`（OwnLine 骨架：包名 `@ownline/ui-react`、库文件 `ownline-ui`、端口 5198 和 3030、品牌和 Logo、摘掉按平台的路由、根 workspaces 和 3 个 `ownline:web:*` 脚本、`npm install`），以及本记录所在的提交。
 - 验收：K1 verify 117（lock 里实际有 117 个文件条目）、K2 13、K3 禁改目录逐字节相同、K4 和 K5 typecheck 及 build（含 `typecheck:all` 和 `build:all`）通过、K6 LP、ONCE、services、packages 没有差异、K7 剩余命中都已写明原因、K8 `/` 返回 200 且标题是 OwnLine，`/app` 返回 503 且是 OwnLine 品牌、K9 6 张截图正常（没进仓库）、K10 工作区干净。
 - `package-lock.json`：只新增 workspace 条目和链接（54 行），没有任何版本变化。
@@ -1921,6 +1921,16 @@ ALTER TABLE upstream_accounts
 - 后续事实：02:58:43Z 该用户下单 30 天租号，订单 `OL2611130004` 扣 200 分（`ORDER_RESERVE -200`、`ORDER_CAPTURE 0`），当前余额 0，租约 ACTIVE 至 2026-12-13、保留至 2026-12-20。积分为该用户自身业务消耗，非重复发放；未追加第二次发放。
 - 影响面：仅 `ownline_sandbox` 的该用户钱包/订单/租约及审计；未改源码、未启停服务、未操作 LP/ONCE 库。下一次如需可见余额，需用户确认后再发；本次不自动补发。
 
+#### RUN-20261113-ownline-26076-restart
+
+- 日期、执行者、范围：2026-11-13；ownline-26076；用户明确要求“重启 3030”，仅重建 OwnLine API，不涉及 worker、前端、数据库或其他站点。
+- 操作：3030 原进程为 PID 39608（`--env-file=.local/ownline-real.env`，launcher 33852）；先停子进程再停 launcher，确认端口释放后，于 `services/core` 执行 `unset NODE_ENV SITE_ID PRODUCT DATABASE_URL; CORE_ENV_FILE=.local/ownline-real.env node scripts/run-runtime.mjs api ownline`，新服务 `ownline-api-26076`（launcher 35632，API 11620）。
+- 证据：`http://127.0.0.1:3030/api/health` 与 `http://127.0.0.1:5198/api/health` 均 HTTP 200，`{status:ok,database:ok,mode:real}`；Nest 路由注册完整、启动无校验错误。
+- 进程竞争：12:40:50 并行会话启动新 launcher（20088）与 API（25936，同 `ownline-real.env`）接管 3030，本会话受管进程 11620 因端口替换退出（exit 1）；当前服务为 25936，观察 3 秒仍健康。未再启动第三个实例，避免端口争抢。
+- 配置一致性：`PC_MODE=real`、`PC_APPLICATION_ID=ownline`、`PC_ISSUER=http://120.55.75.51/pingcode`、`PC_AUTH_CALLBACK_URL=http://127.0.0.1:5198/api/pc/auth/callback`，与 PC 应用表单建议值一致；`ADMIN_POINTS_GRANT_ENABLED` 仍为 true。未输出任何密钥。
+- 未处置的现场风险：检测到两个 OwnLine Worker —— PID 20528（`ownline-app.env`，11:22 启动）与 PID 24180（`ownline-real.env`，11:51 启动）。本项目只允许一个 Worker，重复运行可能双份轮询/状态推进。本会话按用户“只重启 3030”的边界未杀任何 Worker，待用户指示停哪一个。
+- 影响面：未改源码、未迁移、未写业务数据、未操作 Git；仅 API 进程被替换。
+
 #### RUN-20261113-ownline-20648-O5-O9
 
 - 日期、执行者、模式：2026-11-13；ownline-20648；change。接续 ownline-46724 的 O5–O9；用户中途要求“直接上真实的pc链接”，明确授权 OwnLine 使用新的真实 PC 应用（`ownline`），不再跑 mock 测试。
@@ -1934,6 +1944,15 @@ ALTER TABLE upstream_accounts
 - 下一步：PC 侧给 `ownline` 账号分配号码后验证真实快照/租号/收码；实现 `OwnlinePcProvider` 真实进货与额度；补“重新上架”页面路径。
 - 追加（同日，用户要求“PC 的 admin 登录应该是管理员”）：将真实身份 `a8445a00-fbd7-40b3-91e5-52901161bb1e`（`application=ownline`、`subject=1`、PINCLODE、ACTIVE）提升为 `ADMIN`，写 `admin_audit` 的 `OWNLINE_ADMIN_GRANT`；`ownline/admin.ts` 的 `requireActiveAdmin` 去掉 `auth_kind='LOCAL'`，改为 ACTIVE+ADMIN 角色判定，发放对象仍限 LOCAL。验证：临时会话（用后删除）访问 `/api/admin/session` 200、`overview/users` 200、relist 探针返回 `NUMBER_NOT_FOUND`（守卫已放行）、`POST /ownline/holds` 返回 `SELF_SERVICE_ACCOUNT_REQUIRED`。提交 `5815e4c`，OwnLine 集成 41/41 复跑通过。
 - 追加（用户报告 xiaoming 登录后号码库存 NOT_FOUND/0 个）：真实 `subject=8` 连接已同步 120 个号码（3 ONLINE、117 OFFLINE，74 个过期）。根因是 `GET /api/ownline/agent/numbers` 只在 mock 注册。新增 `OwnlineAgentInventory` + `OwnlineAgentInventoryController`，real/mock 均注册；`OwnlineStock.agentNumbers` 改为委托，stock 测试构造同步更新。实测该接口 200、120 条；`agent/stock-orders` 仍 404（上游购买协议缺失）。提交 `5d55aee`，集成 41/41。
+
+#### RUN-20261113-ownline-20648-runtime-check
+
+- 日期、执行者、范围：2026-11-13；ownline-20648；接续用户报告旧 mock Worker、旧 real Worker 与旧 API 的 exit 127 通知，按现有真实 PC 本地运行授权核对服务可用性。
+- 实际现场：开始核对时并行会话已恢复真实服务，未由本会话重复启动。3030 为 Nest PID 43328（launcher 44700），`ownline-real.env`；唯一 OwnLine Worker 为 PID 41212（launcher 21076），同配置，启动日志 `mode=real scope=agents`。前端 5198 PID 22300、数据库 5433 PID 28228 保留。
+- 证据：操作系统监听与进程树；`ownline-worker-real` 启动记录；直连 3030 和前端 5198 代理的 `/api/health` 均 HTTP 200，响应 `status=ok/database=ok/mode=real`。旧 mock Worker 已不在进程表，不恢复。
+- 退出原因：旧 `ownline-worker-20648`、`ownline-worker-real-20648`、`ownline-api-real5-20648` 的监督记录为 exit 127；real Worker/API 保留日志中无可定因的终止信息。旧 mock Worker 有额度刷新 ApiFailure，但不能据此认定三条进程同一退出原因。更正此前仅凭 127 断言“监督外壳退出、应用未崩”的说法。
+- 变更与边界：只更新 OwnLine 运行交接、验收/进度表和本条记录；未启停进程、未改源码/私有配置、未构建/测试/迁移、未写业务数据、未操作 LP/ONCE、未提交。
+- 后续：保持现有真实 API 和单一 Worker；旧监督记录不能作为强杀其他会话健康实例的依据。新业务决策以 OWNLINE-DEV-GUIDE、BUSINESS-OVERVIEW 和 OWNLINE-REFERRAL-SPEC 为准。
 
 ## 11. 给后续 agent 的启动提示词
 
