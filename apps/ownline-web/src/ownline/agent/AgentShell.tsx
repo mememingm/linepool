@@ -1,29 +1,31 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, Cable, CalendarClock, CheckCircle2, Clock3, Download, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
-  RefreshCw, Settings, ShieldCheck, Smartphone, Store, TimerReset, Truck, XCircle,
+  RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, XCircle,
 } from 'lucide-react';
 import type { PcSession } from '@linepool/contracts';
-import type { OwnlineNumberStatus, OwnlineShopProfileInput, OwnlineStockInput } from '@linepool/contracts/ownline';
-import { api, errorText, OwnlineApiError } from '../api';
+import type { OwnlineNumberStatus, OwnlineShopProfileInput } from '@linepool/contracts/ownline';
+import { api, errorText } from '../api';
 import { logout, useSession } from '../session';
-import { Button, ErrorBox, Loading, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
+import { Button, ErrorBox, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
   AlertList, Bars, Chips, CodePill, Dot, Empty, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
   exportCsv, greeting, todayLine, useAgo, useDaily, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
+import '../buyer/buyer.css';
 
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
-type StockOrder = Awaited<ReturnType<typeof api.stockOrders>>[number];
+/** PC back office where agents buy numbers; numbers bought there arrive here on the next sync. Override with VITE_OWNLINE_PC_URL. */
+const PC_URL: string = (import.meta.env.VITE_OWNLINE_PC_URL as string | undefined)?.trim() || 'https://pinclode.net/';
 type Connection = NonNullable<PcSession['connection']>;
 
 const NAV: NavGroup[] = [
   { label: '经营', items: [
     { path: '/agent', label: '总览', icon: LayoutDashboard, desc: '今天的号码、短信和待处理问题' },
     { path: '/agent/inventory', label: '号码库存', icon: Smartphone, desc: '自己 PC 连接里的号码' },
-    { path: '/agent/stock', label: '进货', icon: PackagePlus, desc: '向 PC 下单买号' },
+    { path: '/agent/stock', label: '去 PC 买号', icon: PackagePlus, desc: '在 PC 后台买号，自动同步进库存' },
   ] },
   { label: '工具', items: [
     { path: '/agent/messages', label: '短信取码', icon: MessageSquare, desc: '查看号码收到的短信和验证码' },
@@ -44,9 +46,6 @@ const UNAVAILABLE: Record<NonNullable<AgentNumber['unavailableReason']>, { label
   MISSING: { label: 'PC 已移除', hint: '最近一次同步时 PC 上已经没有这个号码。' },
 };
 const statusLabel = (n: AgentNumber) => n.status === 'UNAVAILABLE' && n.unavailableReason ? `不可用 · ${UNAVAILABLE[n.unavailableReason].label}` : STATUS[n.status].label;
-const STOCK: Record<StockOrder['status'], { label: string; tone: Tone; step: number }> = {
-  SUBMITTED: { label: '已提交', tone: 'info', step: 1 }, PROCESSING: { label: '处理中', tone: 'info', step: 2 }, SUCCEEDED: { label: '成功', tone: 'ok', step: 3 }, FAILED: { label: '失败', tone: 'bad', step: 3 },
-};
 const DAY = 86400000;
 const digits = (value: string) => value.replace(/\D/g, '');
 const soon = (n: AgentNumber) => n.status === 'LEASED' && !!n.leaseExpiresAt && new Date(n.leaseExpiresAt).getTime() - Date.now() < 3 * DAY;
@@ -71,16 +70,12 @@ export default function AgentShell({ path }: { path: string }) {
 function AgentConsole({ path, name }: { path: string; name: string }) {
   const pc = useLoad(signal => api.pcSession(signal), [], 30000);
   const numbers = useLoad(signal => api.agentNumbers(signal), [], 30000);
-  // Real-PC mode does not register stock ordering until PC offers a purchase API (404); stop polling and explain instead.
-  const [stockOff, setStockOff] = useState(false);
-  const stock = useLoad(signal => api.stockOrders(signal), [], stockOff ? undefined : 8000);
-  useEffect(() => { if (stock.error instanceof OwnlineApiError && stock.error.status === 404) setStockOff(true); }, [stock.error]);
   const shop = useLoad(signal => api.agentShop(signal), []);
   const messages = useLoad(signal => api.pcMessages(undefined, signal), [], 20000);
   const connection = pc.data?.connection;
   const health = connectionHealth(connection);
   const list = numbers.data ?? [];
-  const reload = () => { pc.reload(); numbers.reload(); stock.reload(); shop.reload(); messages.reload(); };
+  const reload = () => { pc.reload(); numbers.reload(); shop.reload(); messages.reload(); };
 
   const alerts: AlertItem[] = [];
   if (pc.data && health.tone !== 'ok') alerts.push({ key: 'conn', tone: health.tone, icon: health.tone === 'bad' ? XCircle : PauseCircle, title: health.label, desc: health.tone === 'bad' ? '号码和短信暂时无法同步，请重新授权 PinClode' : '同步没有按时完成，号码和短信可能不是最新', href: '/agent/connection' });
@@ -90,8 +85,6 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   if (ending) alerts.push({ key: 'soon', tone: 'warn', icon: CalendarClock, title: '已售号码 3 天内到期', desc: '到期后号主进入 7 天保留期', count: ending, unit: '个号码', href: '/agent/inventory?status=SOON' });
   const held = list.filter(n => n.status === 'HELD').length;
   if (held) alerts.push({ key: 'held', tone: 'info', icon: Clock3, title: '号码在保留期', desc: '号主仍可续费，期间不会再卖', count: held, unit: '个号码', href: '/agent/inventory?status=HELD' });
-  const failed = (stock.data ?? []).filter(o => o.status === 'FAILED' && Date.now() - new Date(o.createdAt).getTime() < 7 * DAY).length;
-  if (failed) alerts.push({ key: 'stock', tone: 'bad', icon: AlertTriangle, title: '进货失败', desc: '近 7 天有进货单没有完成，可以查看原因后重新进货', count: failed, unit: '张进货单', href: '/agent/stock?status=FAILED' });
   if (shop.data === null) alerts.push({ key: 'shop', tone: 'mute', icon: Store, title: '还没有店铺', desc: '店铺由管理员开设，开设后可以在这里编辑资料', href: '/agent/settings' });
   else if (shop.data?.status === 'SUSPENDED') alerts.push({ key: 'shop', tone: 'bad', icon: Store, title: '店铺已停用', desc: '店铺页面对外显示"页面不存在"', href: '/agent/settings' });
   alerts.sort((a, b) => ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(a.tone) - ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(b.tone));
@@ -102,9 +95,9 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
     return list.filter(n => digits(n.number).includes(d)).slice(0, 6).map(n => ({ key: n.id, label: formatPhone(n.number), sub: `${statusLabel(n)}${n.leaseExpiresAt ? ` · 到期 ${formatTime(n.leaseExpiresAt)}` : ''}`, href: `/agent/inventory?numberId=${n.id}`, icon: Smartphone }));
   };
   const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/agent' ? { ...item, badge: alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length || undefined } : item) }));
-  const ctx = { pc, numbers, stock, stockOff, shop, messages, name, alerts, health };
+  const ctx = { pc, numbers, shop, messages, name, alerts, health };
   const pages: Record<string, ReactNode> = {
-    '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <Stock {...ctx} />,
+    '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <BuyOnPc {...ctx} />,
     '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />,
   };
   return <ConsoleShell area="代理工作台" brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
@@ -116,13 +109,13 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
 }
 
 type Ctx = {
-  pc: ReturnType<typeof useLoad<PcSession>>; numbers: ReturnType<typeof useLoad<AgentNumber[]>>; stock: ReturnType<typeof useLoad<StockOrder[]>>;
+  pc: ReturnType<typeof useLoad<PcSession>>; numbers: ReturnType<typeof useLoad<AgentNumber[]>>;
   shop: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.agentShop>>>>; messages: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.pcMessages>>>>;
-  name: string; alerts: AlertItem[]; health: ReturnType<typeof connectionHealth>; stockOff: boolean;
+  name: string; alerts: AlertItem[]; health: ReturnType<typeof connectionHealth>;
 };
 
 // ---------------------------------------------------------------- 总览
-function Overview({ numbers, stock, stockOff, shop, messages, name, alerts, health }: Ctx) {
+function Overview({ pc, numbers, shop, messages, name, alerts, health }: Ctx) {
   useTitle('代理总览');
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const list = numbers.data;
@@ -146,7 +139,7 @@ function Overview({ numbers, stock, stockOff, shop, messages, name, alerts, heal
     <PageHead eyebrow={<>{todayLine()} · {shop.data ? shop.data.profile.name : shop.data === null ? '尚未开店' : '代理'}</>}
       title={<>{greeting()}，<em>{name}</em></>}
       lead={!list ? '正在汇总你的号码和短信…' : urgent ? <>有 <b>{urgent}</b> 项问题会影响收码，建议先处理。</> : alerts.length ? '没有紧急问题，下面有几项可以留意。' : '一切正常，号码和短信都在按时同步。'}
-      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/agent/messages"><MessageSquare size={15} aria-hidden="true" />取码</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/agent/stock"><PackagePlus size={15} aria-hidden="true" />进货</a></>} />
+      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/agent/messages"><MessageSquare size={15} aria-hidden="true" />取码</a><PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />去 PC 买号</PcBuyLink></>} />
     <div className="oc-kpis">
       <Kpi label="号码总数" icon={Smartphone} value={list ? total : undefined} href="/agent/inventory" side={list && total ? <Ring value={sold / total * 100} tone="seal" label={`已售占比 ${Math.round(sold / total * 100)}%`} /> : undefined} foot={list && <span>已售占比 · 含保留期与锁定</span>} />
       <Kpi label="在售号码" icon={CheckCircle2} tone="ok" value={list ? count('AVAILABLE') : undefined} href="/agent/inventory?status=AVAILABLE" foot={list && (count('LOCKED') ? <Pill tone="info">{count('LOCKED')} 个正被买家锁定</Pill> : <span>官方站可选号码</span>)} />
@@ -155,7 +148,7 @@ function Overview({ numbers, stock, stockOff, shop, messages, name, alerts, heal
     </div>
     <div className="oc-grid">
       <Panel span={7} title="待处理" desc="按影响程度排序，点击直接定位">{!list ? <SkeletonRows /> :
-        <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>没有需要处理的问题</b><span>号码、连接和进货都正常。新的问题会第一时间出现在这里。</span></>} />}</Panel>
+        <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>没有需要处理的问题</b><span>号码和连接都正常。新的问题会第一时间出现在这里。</span></>} />}</Panel>
       <Panel span={5} title="号码状态" desc={`共 ${total} 个号码`} action={<a href="/agent/inventory">查看</a>}>{!list ? <SkeletonRows /> : <>
         <div className="oc-big"><b>{total ? Math.round(count('AVAILABLE') / total * 100) : 0}%</b><span>在售比例</span></div>
         <StackBar rows={distribution} /><Legend rows={distribution} /></>}</Panel>
@@ -166,29 +159,17 @@ function Overview({ numbers, stock, stockOff, shop, messages, name, alerts, heal
           <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>条短信</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>日均</span></div><div><b>{health.label}</b><span>连接</span></div></div>
           {trendTotal ? <Bars key={range} rows={trend} unit=" 条" /> : <Empty icon={MessageSquare} title="这段时间没有短信" desc="号码收到短信后，趋势会显示在这里。" />}</>}
       </Panel>
-      <Panel span={4} title="区号分布" desc="在售 / 全部" action={<a href="/agent/stock">补货</a>}>{!list ? <SkeletonRows /> : areas.length ? <div className="oc-rows">
+      <Panel span={4} title="区号分布" desc="在售 / 全部" action={<PcBuyLink>补货</PcBuyLink>}>{!list ? <SkeletonRows /> : areas.length ? <div className="oc-rows">
         {areas.map(([area, row]) => <div key={area} className="oc-row-bar"><span className="oc-num">{area}</span><Track value={row.total ? row.available / row.total * 100 : 0} tone={row.available ? 'ok' : 'warn'} /><b>{row.available}/{row.total}</b></div>)}
-      </div> : <Empty icon={Smartphone} title="还没有号码" action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/stock">去进货</a>} />}</Panel>
+      </div> : <Empty icon={Smartphone} title="还没有号码" action={<PcBuyLink className="ol-btn ol-btn-ghost ol-btn-sm">去 PC 买号</PcBuyLink>} />}</Panel>
     </div>
     <div className="oc-grid">
       <Panel span={7} title="最新短信" desc="自己连接下所有号码" action={<a href="/agent/messages">全部短信</a>} pad={false}>
         {!msgs ? <div className="oc-panel-body"><SkeletonRows /></div> : msgs.length ? <div className="oc-feed">{msgs.slice(0, 5).map(m => <MessageRow key={m.id} m={m} ago={ago} />)}</div>
           : <Empty icon={MessageSquare} title="还没有短信" />}</Panel>
-      <Panel span={5} title="进货动态" action={<a href="/agent/stock">全部进货单</a>}>{stockOff ? <Empty icon={Truck} title="在线进货暂未开通" desc="请在 PC 后台买号，号码会自动同步到库存。" /> : !stock.data ? <SkeletonRows /> : stock.data.length ? <div className="oc-rows">
-        {stock.data.slice(0, 5).map(o => <StockLine key={o.id} o={o} ago={ago} />)}</div>
-        : <Empty icon={Truck} title="还没有进货单" action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/stock">第一次进货</a>} />}</Panel>
+      <Panel span={5} title="怎么补货" desc="号码在 PC 后台买，本站只负责同步和售卖"><BuySteps pc={pc} /></Panel>
     </div>
   </>;
-}
-
-function StockLine({ o, ago }: { o: StockOrder; ago: (v: string) => string }) {
-  const s = STOCK[o.status];
-  return <div style={{ display: 'grid', gap: 6 }}>
-    <div className="ol-row" style={{ justifyContent: 'space-between' }}><span><b className="oc-num">{o.areaCode ?? '不限区号'}</b> · {o.quantity} 个</span><Pill tone={s.tone}>{s.label}</Pill></div>
-    <div className="ol-row" style={{ justifyContent: 'space-between', fontSize: 12, color: 'var(--ol-muted)' }}>
-      <span className="oc-steps" data-tone={s.tone}>{[1, 2, 3].map(i => <i key={i} data-on={i < s.step || (i === s.step && (o.status === 'SUCCEEDED' || o.status === 'FAILED')) || undefined} data-run={i === s.step && o.status !== 'SUCCEEDED' && o.status !== 'FAILED' || undefined} />)}</span>
-      <span>{o.status === 'SUCCEEDED' ? `到号 ${o.delivered}/${o.quantity}` : o.status === 'FAILED' ? (o.failureReason ?? '失败') : '处理中'} · {ago(o.createdAt)}</span></div>
-  </div>;
 }
 
 function MessageRow({ m, ago, fresh }: { m: Awaited<ReturnType<typeof api.pcMessages>>[number]; ago: (v: string) => string; fresh?: boolean }) {
@@ -232,7 +213,7 @@ function Inventory({ pc, numbers }: Ctx) {
     <PageHead eyebrow="资源" title="号码库存" lead="号码来自你自己的 PC 连接。在售号码会出现在官方站或你的店铺；已售号码显示号主的到期时间。"
       actions={<><Button variant="ghost" onClick={numbers.reload}><RefreshCw size={15} aria-hidden="true" />刷新</Button>
         <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [['号码', '区号', '状态', '已售到期'], ...rows.map(n => [n.number, n.area, statusLabel(n), n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />导出</Button>
-        <a className="ol-btn ol-btn-primary ol-btn-md" href="/agent/stock"><PackagePlus size={15} aria-hidden="true" />进货</a></>} />
+        <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />去 PC 买号</PcBuyLink></>} />
     <div className="oc-split">
       <section className="oc-panel">
         <div className="oc-toolbar">
@@ -250,8 +231,8 @@ function Inventory({ pc, numbers }: Ctx) {
               <td>{n.leaseExpiresAt ? <ExpiryTag at={n.leaseExpiresAt} /> : <span className="ol-muted">—</span>}</td>
               <td style={{ textAlign: 'right' }}><a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/agent/messages?numberId=${pc.data?.numbers.find(p => digits(p.phoneNumber) === digits(n.number))?.id ?? n.id}`} onClick={event => event.stopPropagation()}>看码</a></td>
             </tr>)}</tbody></table></div>
-            : <Empty icon={Smartphone} title={list.length ? '没有匹配的号码' : '还没有号码'} desc={list.length ? '换个筛选条件，或清空搜索。' : '进货成功后，号码会在下一次同步时出现在这里。'}
-              action={list.length ? <Button size="sm" variant="ghost" onClick={() => { setFilter(''); setArea(''); setTerm(''); }}>清除筛选</Button> : <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/stock">去进货</a>} />}
+            : <Empty icon={Smartphone} title={list.length ? '没有匹配的号码' : '还没有号码'} desc={list.length ? '换个筛选条件，或清空搜索。' : '在 PC 后台买到的号码，会在下一次同步时出现在这里。'}
+              action={list.length ? <Button size="sm" variant="ghost" onClick={() => { setFilter(''); setArea(''); setTerm(''); }}>清除筛选</Button> : <PcBuyLink className="ol-btn ol-btn-ghost ol-btn-sm">去 PC 买号</PcBuyLink>} />}
         <Pager page={paged.page} pages={paged.pages} total={paged.total} unit="个号码" onPage={paged.setPage} />
       </section>
       <aside id="oc-number-detail" className="oc-panel oc-sticky">{detail ? <NumberDetail key={detail.id} n={detail} pcNumberId={pcNumber?.id} pcExpires={pcNumber?.resourceExpiresAt ?? null} />
@@ -291,73 +272,34 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
   </>;
 }
 
-// ---------------------------------------------------------------- 进货
-const QUICK_AREAS = ['213', '310', '415', '646', '212', '305', '312', '512', '702', '206'];
-function Stock({ stock, numbers, stockOff }: Ctx) {
-  useTitle('进货');
-  const statusParam = useQueryParam('status');
-  const [filter, setFilter] = useState<StockOrder['status'] | ''>((statusParam as StockOrder['status']) || '');
-  const [form, setForm] = useState<{ areaCode: string; quantity: number }>({ areaCode: '', quantity: 5 });
-  const [state, setState] = useState<{ busy: boolean; error?: unknown; ok?: boolean }>({ busy: false });
-  const ago = useAgo();
-  const areaValid = !form.areaCode || /^[2-9]\d{2}$/.test(form.areaCode);
-  const orders = stock.data ?? [];
-  const mine = [...new Set((numbers.data ?? []).map(n => n.area).filter(Boolean) as string[])];
-  const quick = [...new Set([...mine, ...QUICK_AREAS])].slice(0, 10);
-  const submit = async () => {
-    const input: OwnlineStockInput = { country: 'us', quantity: form.quantity, ...(form.areaCode ? { areaCode: form.areaCode } : {}) };
-    setState({ busy: true });
-    try { await api.createStock(input); setState({ busy: false, ok: true }); stock.reload(); window.setTimeout(() => setState(s => ({ ...s, ok: false })), 4000); } catch (error) { setState({ busy: false, error }); }
-  };
-  const rows = orders.filter(o => !filter || o.status === filter);
-  const paged = usePaged(rows, 10, filter);
-  const delivered = orders.filter(o => o.status === 'SUCCEEDED').reduce((s, o) => s + o.delivered, 0);
-  const running = orders.filter(o => o.status === 'SUBMITTED' || o.status === 'PROCESSING').length;
-  const done = orders.filter(o => o.status === 'SUCCEEDED' || o.status === 'FAILED');
-  const rate = done.length ? done.filter(o => o.status === 'SUCCEEDED').length / done.length * 100 : 0;
-  if (stockOff) return <>
-    <PageHead eyebrow="资源" title="进货" lead="在线进货需要 PC 提供买号接口，目前尚未开通。" />
-    <Panel span={12} title="在线进货暂未开通"><Empty icon={PackagePlus} title="请先在 PC 后台购买号码" desc="在 PC 后台买到的号码会在下一次同步时自动进入号码库存，无需在这里操作。PC 开放买号接口后，这里会自动启用。"
-      action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/inventory">查看号码库存</a>} /></Panel>
-  </>;
+// ---------------------------------------------------------------- 去 PC 买号
+/** Opens the PC back office in a new tab. */
+function PcBuyLink({ className, children }: { className?: string; children: ReactNode }) {
+  return <a className={className} href={PC_URL} target="_blank" rel="noopener noreferrer">{children}</a>;
+}
+
+function BuySteps({ pc }: { pc: Ctx['pc'] }) {
+  const synced = pc.data?.connection?.lastSyncedAt;
+  return <ol className="ob-steps" style={{ gridTemplateColumns: '1fr' }}>
+    <li><Seal chars="买" size={40} /><b>在 PC 后台买号</b><p>买卡、写卡和托管都在 PC 完成，费用由 PC 从你的账户扣除，本站不经手。</p></li>
+    <li><Seal chars="同" size={40} tone="hollow" /><b>自动同步</b><p>本站定时读取你的 PC 连接，新号码会出现在号码库存。{synced ? `最近一次同步：${formatTime(synced)}。` : ''}</p></li>
+    <li><Seal chars="售" size={40} tone="hollow" /><b>上架售卖</b><p>在线且有效期足够的号码自动进入在售，买家下单后你可以随时看码。</p></li>
+  </ol>;
+}
+
+function BuyOnPc({ pc, numbers }: Ctx) {
+  useTitle('去 PC 买号');
+  const list = numbers.data;
+  const order: OwnlineNumberStatus[] = ['AVAILABLE', 'LOCKED', 'LEASED', 'HELD', 'PENDING', 'UNAVAILABLE'];
+  const fresh = list ? [...list].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status)).slice(0, 6) : undefined;
   return <>
-    <PageHead eyebrow="资源" title="进货" lead="向 PC 下单买号，买卡、写卡由 PC 完成。成功后号码会在下一次同步时进入库存。进货费用由 PC 从你的账户扣除，本站不记录成本。" />
-    <div className="oc-kpis">
-      <Kpi label="进货单" icon={Truck} value={stock.data ? orders.length : undefined} foot={<span>全部进货记录</span>} />
-      <Kpi label="处理中" icon={Radio} tone="info" value={stock.data ? running : undefined} foot={<span>每 8 秒自动刷新</span>} />
-      <Kpi label="累计到号" icon={CheckCircle2} tone="ok" value={stock.data ? delivered : undefined} suffix="个" foot={<span>成功进货的号码数</span>} />
-      <Kpi label="成功率" icon={ShieldCheck} tone={rate >= 80 || !done.length ? 'ok' : 'warn'} value={stock.data ? Math.round(rate) : undefined} suffix="%" side={done.length ? <Ring value={rate} tone={rate >= 80 ? 'ok' : 'warn'} /> : undefined} foot={<span>已结束的 {done.length} 张进货单</span>} />
-    </div>
+    <PageHead eyebrow="资源" title={<>去 <em>PC</em> 买号</>} lead="号码统一在 PC 后台购买。买到的号码会在下一次同步时自动进入号码库存，本站不需要再下单。"
+      actions={<PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />打开 PC 后台</PcBuyLink>} />
     <div className="oc-grid">
-      <Panel span={4} title="新进货单" desc="美国号码，一次 1–20 个">
-        <div className="ol-stack">
-          <div className="ol-field"><span>区号</span>
-            <div className="oc-area-pick"><button type="button" className="oc-chip" aria-pressed={!form.areaCode} onClick={() => setForm({ ...form, areaCode: '' })}>不限</button>
-              {quick.map(a => <button key={a} type="button" className="oc-chip" aria-pressed={form.areaCode === a} onClick={() => setForm({ ...form, areaCode: a })}>{a}</button>)}</div>
-            <input className="ol-input ol-mono" inputMode="numeric" maxLength={3} placeholder="或输入其他区号，例如 917" value={form.areaCode} onChange={event => setForm({ ...form, areaCode: event.target.value.replace(/\D/g, '') })} aria-label="区号" />
-            {!areaValid && <small style={{ color: 'var(--ol-bad)' }}>区号是 3 位数字，首位 2–9</small>}</div>
-          <div className="ol-field"><span>数量</span>
-            <div className="oc-qty"><button type="button" className="oc-icon" aria-label="减少" disabled={form.quantity <= 1} onClick={() => setForm({ ...form, quantity: form.quantity - 1 })}>−</button>
-              <input type="range" min={1} max={20} value={form.quantity} onChange={event => setForm({ ...form, quantity: Number(event.target.value) })} aria-label="数量" />
-              <output>{form.quantity}</output></div></div>
-          <div className="oc-summary">将向 PC 进货 <b>{form.quantity}</b> 个{form.areaCode ? <> 区号 <b>{form.areaCode}</b> 的</> : '不限区号的'}美国号码。</div>
-          {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : state.ok ? <Notice tone="good">已提交，正在处理</Notice> : null}
-          <Button size="lg" disabled={state.busy || !areaValid} onClick={() => void submit()}>{state.busy ? '正在提交…' : '提交进货'}</Button>
-        </div>
-      </Panel>
-      <section className="oc-panel" style={{ gridColumn: 'span 8' }}>
-        <div className="oc-toolbar"><Chips label="按状态筛选" value={filter} onChange={setFilter} items={[{ value: '', label: '全部', count: orders.length },
-          ...(Object.keys(STOCK) as StockOrder['status'][]).map(s => ({ value: s, label: STOCK[s].label, tone: STOCK[s].tone, count: orders.filter(o => o.status === s).length })).filter(c => c.count)]} /></div>
-        {stock.error ? <div className="oc-panel-body"><ErrorBox error={stock.error} onRetry={stock.reload} /></div> : !stock.data ? <div className="oc-panel-body"><SkeletonRows rows={5} /></div> : !paged.visible.length ? <Empty icon={Truck} title="还没有进货单" desc="在左边填好区号和数量，提交后会显示在这里。" /> :
-          <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>时间</th><th>区号</th><th>数量</th><th>进度</th><th>状态</th><th>说明</th></tr></thead>
-            <tbody>{paged.visible.map(o => { const s = STOCK[o.status]; return <tr key={o.id}>
-              <td><span className="oc-cell-main" style={{ fontWeight: 500 }}>{ago(o.createdAt)}</span><span className="oc-cell-sub">{formatTime(o.createdAt)}</span></td>
-              <td className="oc-num">{o.areaCode ?? '不限'}</td><td>{o.quantity}</td>
-              <td style={{ minWidth: 120 }}>{o.status === 'SUCCEEDED' ? <Track value={o.delivered / o.quantity * 100} tone="ok" /> : <span className="oc-steps" data-tone={s.tone}>{[1, 2, 3].map(i => <i key={i} data-on={i < s.step || (o.status === 'FAILED' && i === 3) || undefined} data-run={i === s.step && o.status !== 'FAILED' || undefined} />)}</span>}</td>
-              <td><Pill tone={s.tone}>{s.label}</Pill></td>
-              <td className="ol-muted" style={{ whiteSpace: 'normal', minWidth: 140 }}>{o.status === 'FAILED' ? o.failureReason : o.status === 'SUCCEEDED' ? `已到 ${o.delivered} 个` : '处理中，请稍候'}</td></tr>; })}</tbody></table></div>}
-        <Pager page={paged.page} pages={paged.pages} total={paged.total} unit="张进货单" onPage={paged.setPage} />
-      </section>
+      <Panel span={7} title="补货流程"><BuySteps pc={pc} /></Panel>
+      <Panel span={5} title="库存速览" desc={list ? `共 ${list.length} 个，在售 ${list.filter(n => n.status === 'AVAILABLE').length} 个` : undefined} action={<a href="/agent/inventory">号码库存</a>}>{!fresh ? <SkeletonRows /> : fresh.length ? <div className="oc-rows">
+        {fresh.map(n => <div key={n.id} className="ol-row" style={{ justifyContent: 'space-between' }}><b className="oc-num">{formatPhone(n.number)}</b><Pill tone={STATUS[n.status].tone}>{statusLabel(n)}</Pill></div>)}</div>
+        : <Empty icon={Smartphone} title="还没有号码" desc="在 PC 后台买号后，等一次同步就会出现在这里。" />}</Panel>
     </div>
   </>;
 }

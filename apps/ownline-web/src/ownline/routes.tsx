@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from 'react';
 import Home from './public/Home';
+import './invite';
 
 const Buy = lazy(() => import('./public/Buy'));
 const Checkout = lazy(() => import('./public/Checkout'));

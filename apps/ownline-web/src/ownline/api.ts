@@ -60,6 +60,25 @@ export function takenAlternatives(error: unknown) {
   return parsed.success ? parsed.data.alternatives : [];
 }
 
+// ---------------------------------------------------------------- referral (front-end contract; see docs/handoff/OWNLINE-REFERRAL-SPEC.md)
+const referralFriendSchema = z.object({
+  id: z.string(), name: z.string(), joinedAt: z.string(), firstOrderAt: z.string().nullable(),
+  spentPoints: z.number().int().nonnegative(), earnedPoints: z.number().int().nonnegative(), rewardUntil: z.string().nullable(),
+});
+const referralRewardSchema = z.object({
+  id: z.string(), friend: z.string(), orderNo: z.string(), orderPoints: z.number().int().nonnegative(), points: z.number().int(),
+  status: z.enum(['PENDING', 'GRANTED', 'REVOKED']), createdAt: z.string(), grantedAt: z.string().nullable(),
+});
+export const referralSchema = z.object({
+  enabled: z.boolean(), code: z.string().nullable(),
+  rule: z.object({ ratePercent: z.number().positive(), rewardDays: z.number().int().positive().nullable(), capPerFriend: z.number().int().positive().nullable(), settleDays: z.number().int().nonnegative() }),
+  stats: z.object({ invited: z.number().int().nonnegative(), ordered: z.number().int().nonnegative(), earned: z.number().int().nonnegative(), pending: z.number().int().nonnegative() }),
+});
+export type Referral = z.infer<typeof referralSchema>;
+export type ReferralFriend = z.infer<typeof referralFriendSchema>;
+export type ReferralReward = z.infer<typeof referralRewardSchema>;
+const referralPage = <T extends z.ZodTypeAny>(item: T) => z.object({ data: z.object({ items: z.array(item), nextCursor: z.string().nullable() }) });
+
 export const api = {
   // shared auth / account (same routes as every site)
   me: (signal?: AbortSignal) => request('/auth/me', data(userSchema), { signal }).then(r => r.data as User),
@@ -123,6 +142,11 @@ export const api = {
   suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
   adminDeliveries: (params: { outcome?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
   retryDelivery: (provider: string, id: string) => request(`/ownline/admin/deliveries/${encodeURIComponent(provider)}/${encodeURIComponent(id)}/retry`, data(z.unknown()), { method: 'POST', body: {} }),
+  // referral (buyer)
+  referral: (signal?: AbortSignal) => request('/ownline/referral', data(referralSchema), { signal }).then(r => r.data),
+  referralFriends: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/referral/friends${q({ cursor })}`, referralPage(referralFriendSchema), { signal }).then(r => r.data),
+  referralRewards: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/referral/rewards${q({ cursor })}`, referralPage(referralRewardSchema), { signal }).then(r => r.data),
+
   adminConnections: (signal?: AbortSignal) => request('/admin/pc/connections', data(z.array(pcConnectionSchema)), { signal }).then(r => r.data),
 };
 
