@@ -139,8 +139,12 @@ export function useReveal(deps: unknown[] = []) {
 
 /** Text split into characters that ink in one by one when the parent reveals. */
 export function SplitText({ text, className = '', delay = 0 }: { text: string; className?: string; delay?: number }) {
-  return <span className={`ol-split ${className}`} aria-label={text}>{[...text].map((ch, i) =>
-    <span key={i} aria-hidden="true" style={{ '--ci': i, '--cd': `${delay}ms` } as CSSProperties}>{ch === ' ' ? ' ' : ch}</span>)}</span>;
+  // Words stay together (English must not break mid-word); each character still inks in on its own.
+  let i = 0;
+  return <span className={`ol-split ${className}`} aria-label={text}>{text.split(/(\s+)/).filter(Boolean).map((word, w) => /^\s+$/.test(word)
+    ? <span key={w} className="ol-ch" aria-hidden="true" style={{ '--ci': i++, '--cd': `${delay}ms` } as CSSProperties}>{' '}</span>
+    : <span key={w} className="ol-split-word" aria-hidden="true">{[...word].map((ch, c) =>
+      <span key={c} className="ol-ch" style={{ '--ci': i++, '--cd': `${delay}ms` } as CSSProperties}>{ch}</span>)}</span>)}</span>;
 }
 
 /** Number that rolls up when it enters the viewport. */

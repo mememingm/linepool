@@ -15,8 +15,9 @@
 
 /* split characters ink in one by one */
 .ol-split { display: inline; }
-.ol-split > span { display: inline-block; animation: ol-char 1s cubic-bezier(0.2, 0.75, 0.2, 1) both paused; animation-delay: calc(var(--cd, 0ms) + var(--ci) * 75ms); }
-.ol-fx-hero .ol-split > span, .is-in .ol-split > span { animation-play-state: running; }
+.ol-split-word { display: inline-block; white-space: nowrap; }
+.ol-split .ol-ch { display: inline-block; animation: ol-char 1s cubic-bezier(0.2, 0.75, 0.2, 1) both paused; animation-delay: calc(var(--cd, 0ms) + var(--ci) * 75ms); }
+.ol-fx-hero .ol-split .ol-ch, .is-in .ol-split .ol-ch { animation-play-state: running; }
 @keyframes ol-char { 0% { opacity: 0; transform: translateY(0.35em) scale(1.35) rotate(9deg); filter: blur(12px); } 55% { opacity: 1; filter: blur(1.5px); } 100% { opacity: 1; transform: none; filter: none; } }
 .ol-fx-title { text-shadow: 0 0 40px color-mix(in srgb, var(--ol-bg) 80%, transparent); }
 .ol-fx-title em .ol-brush path { animation-delay: 1.3s; }
@@ -149,7 +150,7 @@ html.ol-has-cursor .ol-app, html.ol-has-cursor .ol-app a, html.ol-has-cursor .ol
 }
 @media (prefers-reduced-motion: reduce) {
   [data-reveal] { opacity: 1; transform: none; filter: none; }
-  .ol-split > span { animation: none; }
+  .ol-split .ol-ch { animation: none; }
   .ol-hs { height: auto; }
   .ol-hs-stage { position: relative; height: auto; }
   .ol-hs-track { flex-direction: column; width: auto; transform: none !important; }
@@ -161,3 +162,6 @@ html.ol-has-cursor .ol-app, html.ol-has-cursor .ol-app a, html.ol-has-cursor .ol
 .ol-fx-closing .ol-fluid { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; display: block; }
 .ol-fx-closing .ol-fluid[data-off] { display: none; }
 .ol-faq summary::after { line-height: 1; padding-bottom: 2px; }
+
+/* English: the wide tracking that suits Chinese brush labels makes Latin text fall apart. */
+html[lang='en'] .ol-app [class], html[lang='en'] .ol-app [style] { letter-spacing: normal !important; }

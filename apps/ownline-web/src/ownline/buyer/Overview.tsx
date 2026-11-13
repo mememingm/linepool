@@ -9,8 +9,9 @@ import {
 } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
 import { CodeHero, LeaseCard, MessageItem, NotifyCard, last4, senderMark, time, type InboxMessage } from './parts';
+import { L } from '../i18n';
 
-const POINT_KIND = { GRANT: '官方发放积分', SPEND: '消费', REFUND: '退回', OTHER: '其他' } as const;
+const POINT_KIND = { GRANT: L('官方发放积分', 'Officially issued points'), SPEND: L('消费', 'Spent'), REFUND: L('退回', 'Refunded'), OTHER: L('其他', 'Other') } as const;
 
 /** Top senders — which apps/services this buyer uses their numbers for. */
 function useSenders(messages: InboxMessage[] | null | undefined, limit = 6) {
@@ -25,22 +26,22 @@ function useSenders(messages: InboxMessage[] | null | undefined, limit = 6) {
   }, [messages, limit]);
 }
 
-export function Senders({ messages, empty = '收到短信后，这里会列出最常给你发码的应用。' }: { messages: InboxMessage[] | null | undefined; empty?: string }) {
+export function Senders({ messages, empty = L('收到短信后，这里会列出最常给你发码的应用。', 'Once messages arrive, the apps that text you most will be listed here.') }: { messages: InboxMessage[] | null | undefined; empty?: string }) {
   const senders = useSenders(messages);
   const ago = useAgo();
   if (!messages) return <SkeletonRows />;
-  if (!senders.length) return <Empty icon={MessageSquare} title="还没有发件方" desc={empty} />;
+  if (!senders.length) return <Empty icon={MessageSquare} title={L('还没有发件方', 'No senders yet')} desc={empty} />;
   const max = senders[0]![1].count;
   return <div className="ob-senders">{senders.map(([name, row], i) => <div key={name} className="ob-sender-row" style={{ animationDelay: `${i * 50}ms` }}>
     <span className="oc-msg-avatar" aria-hidden="true">{senderMark(name)}</span>
     <div><b>{name}</b><span className="oc-track" data-tone={i ? 'info' : 'seal'}><i style={{ width: `${row.count / max * 100}%` }} /></span></div>
-    <div className="ob-sender-n"><b>{row.count}</b><small>{row.codes ? `${row.codes} 个码 · ` : ''}{ago(row.last)}</small></div>
+    <div className="ob-sender-n"><b>{row.count}</b><small>{row.codes ? L(`${row.codes} 个码 · `, `${row.codes} codes · `) : ''}{ago(row.last)}</small></div>
   </div>)}</div>;
 }
 
 // ---------------------------------------------------------------- 总览
 export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
-  useTitle('我的工作台');
+  useTitle(L('我的工作台', 'My console'));
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const ago = useAgo();
   const list = leases.data;
@@ -59,71 +60,71 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
   const urgent = alerts.filter(a => a.tone === 'bad').length;
   const shown = (list ?? []).filter(l => l.status !== 'RELEASED');
 
-  const lead = !list ? '正在读取你的号码和短信…'
-    : !list.length ? '欢迎来到专属号。挑一个号码，它在租期内只属于你。'
-    : urgent ? <>有 <b>{urgent}</b> 件事会影响收码，建议先处理。</>
-    : unread ? `${active.length} 个号码在线，${unread} 条短信还没看。`
-    : `${active.length} 个号码在线，一切正常。`;
+  const lead = !list ? L('正在读取你的号码和短信…', 'Loading your numbers and messages…')
+    : !list.length ? L('欢迎来到专属号。挑一个号码，它在租期内只属于你。', 'Welcome to OwnLine. Pick a number — it\'s yours alone for the whole term.')
+    : urgent ? L(<>有 <b>{urgent}</b> 件事会影响收码，建议先处理。</>, <><b>{urgent}</b> issues are affecting your messages — handle them first.</>)
+    : unread ? L(`${active.length} 个号码在线，${unread} 条短信还没看。`, `${active.length} numbers online, ${unread} unread messages.`)
+    : L(`${active.length} 个号码在线，一切正常。`, `${active.length} numbers online, all good.`);
 
   return <>
     <PageHead eyebrow={<>{todayLine()}{user.publicNo ? ` · U${user.publicNo}` : ''}</>} title={<>{greeting()}，<em>{user.displayName}</em></>} lead={lead}
-      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />收件箱{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy"><ShoppingBag size={15} aria-hidden="true" />挑新号码</a></>} />
+      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />{L('收件箱', 'Inbox')}{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy"><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a></>} />
 
     {list && !list.length ? <Welcome balance={user.pointsBalance} /> : <>
       <div className="oc-kpis">
-        <Kpi label="在用号码" icon={Smartphone} tone="seal" value={list ? active.length : undefined} href="/app/numbers"
-          side={list && list.length ? <Ring value={active.length / list.length * 100} tone="seal" label={`在用 ${active.length} / ${list.length}`} /> : undefined}
-          foot={list && <span>{list.length - active.length ? `另有 ${list.length - active.length} 个已到期或回收` : '全部号码都在租期内'}</span>} />
-        <Kpi label="未读短信" icon={MailOpen} tone={unread ? 'info' : undefined} value={list ? unread : undefined} href="/app/inbox" foot={list && <span>{unread ? '打开收件箱查看' : '全部已读'}</span>} />
-        <Kpi label="近 7 天验证码" icon={KeyRound} tone="ok" value={msgs ? codesWeek : undefined} href="/app/inbox?only=code"
-          side={msgs ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={msgs && <span>共 {week.reduce((s, r) => s + r.value, 0)} 条短信</span>} />
-        <Kpi label="积分余额" icon={Coins} value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
-          foot={<span>{quotaTotal ? `在用号码剩余额度 ${quotaLeft}/${quotaTotal} 条` : '内测期间由官方发放'}</span>} />
+        <Kpi label={L('在用号码', 'Active numbers')} icon={Smartphone} tone="seal" value={list ? active.length : undefined} href="/app/numbers"
+          side={list && list.length ? <Ring value={active.length / list.length * 100} tone="seal" label={L(`在用 ${active.length} / ${list.length}`, `Active ${active.length} / ${list.length}`)} /> : undefined}
+          foot={list && <span>{list.length - active.length ? L(`另有 ${list.length - active.length} 个已到期或回收`, `${list.length - active.length} more expired or released`) : L('全部号码都在租期内', 'All numbers are within their term')}</span>} />
+        <Kpi label={L('未读短信', 'Unread')} icon={MailOpen} tone={unread ? 'info' : undefined} value={list ? unread : undefined} href="/app/inbox" foot={list && <span>{unread ? L('打开收件箱查看', 'Open the inbox') : L('全部已读', 'All read')}</span>} />
+        <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={msgs ? codesWeek : undefined} href="/app/inbox?only=code"
+          side={msgs ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={msgs && <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span>} />
+        <Kpi label={L('积分余额', 'Points balance')} icon={Coins} value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
+          foot={<span>{quotaTotal ? L(`在用号码剩余额度 ${quotaLeft}/${quotaTotal} 条`, `Quota left on active numbers: ${quotaLeft}/${quotaTotal}`) : L('内测期间由官方发放', 'Issued officially during the beta')}</span>} />
       </div>
 
       <div className="oc-grid">
-        <Panel span={7} title="验证码" desc="所有号码里最新的一条，点数字即可复制" action={<a href="/app/inbox?only=code">全部验证码</a>}>
+        <Panel span={7} title={L('验证码', 'Codes')} desc={L('所有号码里最新的一条，点数字即可复制', 'The newest code across all numbers — tap it to copy')} action={<a href="/app/inbox?only=code">{L('全部验证码', 'All codes')}</a>}>
           <CodeHero message={latestCode} ago={ago} />
           {msgs && msgs.filter(m => m.code).length > 1 && <div className="ob-recent">
-            <p>更早的验证码</p>
+            <p>{L('更早的验证码', 'Earlier codes')}</p>
             {msgs.filter(m => m.code).slice(1, 5).map(m => <div key={m.id} className="ob-recent-row">
               <span className="oc-msg-avatar" aria-hidden="true">{senderMark(m.sender)}</span>
-              <span><b>{m.sender}</b><small>尾号 {last4(m.number)} · {ago(m.receivedAt)}</small></span>
+              <span><b>{m.sender}</b><small>{L('尾号', 'Ending')} {last4(m.number)} · {ago(m.receivedAt)}</small></span>
               <CodePill code={m.code!} /></div>)}
           </div>}
         </Panel>
-        <Panel span={5} title="需要留意" desc="到期、额度和未读，按紧急程度排序">{!list ? <SkeletonRows /> :
-          <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>一切安好</b><span>号码在租期内、额度充足，新的提醒会出现在这里。</span></>} />}</Panel>
+        <Panel span={5} title={L('需要留意', 'Needs attention')} desc={L('到期、额度和未读，按紧急程度排序', 'Expiry, quota and unread, most urgent first')}>{!list ? <SkeletonRows /> :
+          <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>{L('一切安好', 'All good')}</b><span>{L('号码在租期内、额度充足，新的提醒会出现在这里。', 'Your numbers are active with quota to spare. New reminders will appear here.')}</span></>} />}</Panel>
       </div>
 
       <div className="oc-grid">
-        <Panel span={12} title="我的号码" desc={list ? `${shown.length} 个号码 · 点开查看短信、续费或买叠加包` : undefined} action={<a href="/app/numbers">管理号码</a>}>
+        <Panel span={12} title={L('我的号码', 'My numbers')} desc={list ? L(`${shown.length} 个号码 · 点开查看短信、续费或买叠加包`, `${shown.length} numbers · open one to see messages, renew or buy an SMS pack`) : undefined} action={<a href="/app/numbers">{L('管理号码', 'Manage')}</a>}>
           {!list ? <SkeletonRows /> : shown.length ? <div className="ob-leases">{shown.map((l, i) => <LeaseCard key={l.id} lease={l} index={i} latest={latestByLease.get(l.id)} />)}
-            <a href="/buy" className="ob-lease ob-lease-add"><Sparkles size={22} aria-hidden="true" /><b>再挑一个号码</b><span>不同业务用不同号码，互不干扰</span></a></div>
-            : <Empty icon={Smartphone} title="号码都已回收" desc="历史短信仍然可以在“我的号码”里查看。" action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">挑新号码</a>} />}
+            <a href="/buy" className="ob-lease ob-lease-add"><Sparkles size={22} aria-hidden="true" /><b>{L('再挑一个号码', 'Get another number')}</b><span>{L('不同业务用不同号码，互不干扰', 'Use separate numbers for separate things')}</span></a></div>
+            : <Empty icon={Smartphone} title={L('号码都已回收', 'All numbers have been released')} desc={L('历史短信仍然可以在“我的号码”里查看。', 'Past messages are still available in "My numbers".')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('挑新号码', 'Get a number')}</a>} />}
         </Panel>
       </div>
 
       <div className="oc-grid">
-        <Panel span={8} title="收码趋势" desc="按收到时间统计" action={<Segmented label="时间范围" value={range} onChange={setRange} options={[{ value: 7, label: '7 天' }, { value: 14, label: '14 天' }, { value: 30, label: '30 天' }]} />}>
+        <Panel span={8} title={L('收码趋势', 'Message trend')} desc={L('按收到时间统计', 'By time received')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
           {!msgs ? <SkeletonRows rows={5} /> : <>
-            <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>条短信</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>日均</span></div>
-              <div><b>{msgs.filter(m => m.code && Date.now() - time(m.receivedAt) < range * 86400000).length}</b><span>个验证码</span></div></div>
-            {trendTotal ? <Bars key={range} rows={trend} unit=" 条" /> : <Empty icon={MessageSquare} title="这段时间没有短信" desc="号码收到短信后，趋势会显示在这里。" />}</>}
+            <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{L('条短信', 'messages')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
+              <div><b>{msgs.filter(m => m.code && Date.now() - time(m.receivedAt) < range * 86400000).length}</b><span>{L('个验证码', 'codes')}</span></div></div>
+            {trendTotal ? <Bars key={range} rows={trend} unit={L(' 条', ' SMS')} /> : <Empty icon={MessageSquare} title={L('这段时间没有短信', 'No messages in this period')} desc={L('号码收到短信后，趋势会显示在这里。', 'The trend appears once your numbers receive messages.')} />}</>}
         </Panel>
-        <Panel span={4} title="常用于" desc="最常给你发短信的应用"><Senders messages={msgs} /></Panel>
+        <Panel span={4} title={L('常用于', 'Used for')} desc={L('最常给你发短信的应用', 'Apps that text you most')}><Senders messages={msgs} /></Panel>
       </div>
 
       <div className="oc-grid">
-        <Panel span={7} title="最新短信" desc="全部号码，最新的在最上面" action={<a href="/app/inbox">收件箱</a>} pad={false}>
+        <Panel span={7} title={L('最新短信', 'Latest messages')} desc={L('全部号码，最新的在最上面', 'All numbers, newest first')} action={<a href="/app/inbox">{L('收件箱', 'Inbox')}</a>} pad={false}>
           {!msgs ? <div className="oc-panel-body"><SkeletonRows /></div> : msgs.length ? <div className="oc-feed">{msgs.slice(0, 6).map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={!m.readAt} />)}</div>
-            : <Empty icon={MessageSquare} title="还没有短信" desc="新短信一般 1 分钟内出现，页面会自动刷新。" />}
+            : <Empty icon={MessageSquare} title={L('还没有短信', 'No messages yet')} desc={L('新短信一般 1 分钟内出现，页面会自动刷新。', 'New messages usually appear within a minute; the page refreshes automatically.')} />}
         </Panel>
-        <Panel span={5} title="账户动态" desc="积分的每一笔进出" action={<a href="/app/points">积分明细</a>}>
+        <Panel span={5} title={L('账户动态', 'Account activity')} desc={L('积分的每一笔进出', 'Every point in and out')} action={<a href="/app/points">{L('积分明细', 'Points history')}</a>}>
           {!points.data ? <SkeletonRows /> : points.data.items.length ? <ol className="ob-timeline">{points.data.items.slice(0, 6).map(p => <li key={p.id} data-tone={p.points >= 0 ? 'ok' : 'seal'}>
             <span><b>{POINT_KIND[p.kind]}</b><small>{p.description}</small></span>
             <span className="ob-tl-amt"><b>{p.points > 0 ? `+${p.points}` : p.points}</b><small>{ago(p.createdAt)}</small></span></li>)}</ol>
-            : <Empty icon={Coins} title="还没有积分记录" />}
+            : <Empty icon={Coins} title={L('还没有积分记录', 'No points activity yet')} />}
         </Panel>
       </div>
     </>}
@@ -134,27 +135,27 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
 function Welcome({ balance }: { balance: number }) {
   const summary = useLoad(signal => api.summary(signal));
   const steps = [
-    { n: '一', t: '挑号码', d: '按区号挑一个美国号码，号码锁定 10 分钟等你付款。' },
-    { n: '二', t: '用积分付款', d: '按天数选套餐，积分立即扣除，号码马上归你。' },
-    { n: '三', t: '收验证码', d: '在任何 App 填这个号码，验证码会出现在工作台。' },
+    { n: '一', t: L('挑号码', 'Pick a number'), d: L('按区号挑一个美国号码，号码锁定 10 分钟等你付款。', 'Choose a US number by area code; it\'s held for 10 minutes while you pay.') },
+    { n: '二', t: L('用积分付款', 'Pay with points'), d: L('按天数选套餐，积分立即扣除，号码马上归你。', 'Choose a plan by days; points are deducted and the number is yours right away.') },
+    { n: '三', t: L('收验证码', 'Receive codes'), d: L('在任何 App 填这个号码，验证码会出现在工作台。', 'Use the number in any app — codes show up in your console.') },
   ];
   return <div className="oc-grid">
-    <Panel span={8} title="三步拥有专属号码" desc="号码在租期内只属于你，不会再卖给别人">
+    <Panel span={8} title={L('三步拥有专属号码', 'Your own number in three steps')} desc={L('号码在租期内只属于你，不会再卖给别人', 'During the term the number is yours and won\'t be sold to anyone else')}>
       <ol className="ob-steps">{steps.map((s, i) => <li key={s.n} style={{ animationDelay: `${i * 90}ms` }}><Seal chars={s.n} size={44} tone={i ? 'hollow' : 'red'} /><b>{s.t}</b><p>{s.d}</p></li>)}</ol>
-      <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy"><ShoppingBag size={16} aria-hidden="true" />现在去挑号码</a>
-        <span>当前积分 <b className="oc-num">{balance}</b></span></div>
+      <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy"><ShoppingBag size={16} aria-hidden="true" />{L('现在去挑号码', 'Pick a number now')}</a>
+        <span>{L('当前积分', 'Current points')} <b className="oc-num">{balance}</b></span></div>
     </Panel>
-    <Panel span={4} title="套餐价格" desc="积分由官方发放">{!summary.data ? <SkeletonRows /> : <div className="ob-plans">
-      {summary.data.plans.map(p => <div key={p.days} data-ok={balance >= p.points || undefined}><b>{p.days}<small> 天</small></b><span className="oc-num">{p.points} 积分</span>
-        {balance >= p.points ? <Pill tone="ok">余额够用</Pill> : <Pill>还差 {p.points - balance}</Pill>}</div>)}
-      <p>{summary.data.countries.map(c => `${c.name} · ${c.available} 个号码可选`).join('，')}</p></div>}</Panel>
+    <Panel span={4} title={L('套餐价格', 'Plan prices')} desc={L('积分由官方发放', 'Points are issued officially')}>{!summary.data ? <SkeletonRows /> : <div className="ob-plans">
+      {summary.data.plans.map(p => <div key={p.days} data-ok={balance >= p.points || undefined}><b>{p.days}<small> {L('天', 'days')}</small></b><span className="oc-num">{p.points} {L('积分', 'points')}</span>
+        {balance >= p.points ? <Pill tone="ok">{L('余额够用', 'Enough balance')}</Pill> : <Pill>{L('还差', 'Short by')} {p.points - balance}</Pill>}</div>)}
+      <p>{summary.data.countries.map(c => L(`${c.name} · ${c.available} 个号码可选`, `${c.id === 'us' ? 'United States' : c.name} · ${c.available} numbers available`)).join(L('，', ', '))}</p></div>}</Panel>
   </div>;
 }
 
 // ---------------------------------------------------------------- 收件箱
 type Only = 'all' | 'code' | 'unread';
 export function InboxPage({ leases, inbox }: BuyerCtx) {
-  useTitle('收件箱');
+  useTitle(L('收件箱', 'Inbox'));
   const ago = useAgo();
   const initial = new URLSearchParams(window.location.search);
   const [lease, setLease] = useState(initial.get('lease') ?? 'all');
@@ -177,29 +178,29 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
   const rows = (msgs ?? []).filter(m => (lease === 'all' || m.leaseId === lease) && (only !== 'code' || m.code) && (only !== 'unread' || unreadAtOpen.current?.has(m.id))
     && (!t || m.sender.toLowerCase().includes(t) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
   const paged = usePaged(rows, 20, `${lease}|${only}|${t}`);
-  const chips: ChipItem<string>[] = [{ value: 'all', label: '全部号码', count: msgs?.length }, ...list.map(l => ({ value: l.id, label: `尾号 ${last4(l.number)}`, count: (msgs ?? []).filter(m => m.leaseId === l.id).length, tone: l.status === 'ACTIVE' ? 'ok' as const : 'mute' as const }))];
+  const chips: ChipItem<string>[] = [{ value: 'all', label: L('全部号码', 'All numbers'), count: msgs?.length }, ...list.map(l => ({ value: l.id, label: L(`尾号 ${last4(l.number)}`, `Ending ${last4(l.number)}`), count: (msgs ?? []).filter(m => m.leaseId === l.id).length, tone: l.status === 'ACTIVE' ? 'ok' as const : 'mute' as const }))];
   const scoped = lease === 'all' ? msgs : msgs?.filter(m => m.leaseId === lease);
   const latestCode = !scoped ? undefined : scoped.find(m => m.code) ?? null;
 
   return <>
-    <PageHead eyebrow="收件箱" title="所有号码的短信" lead="每 12 秒自动检查一次新短信；打开这个页面即视为已读。只显示你租期内收到的短信。" />
+    <PageHead eyebrow={L('收件箱', 'Inbox')} title={L('所有号码的短信', 'Messages from all numbers')} lead={L('每 12 秒自动检查一次新短信；打开这个页面即视为已读。只显示你租期内收到的短信。', 'Checks for new messages every 12 seconds; opening this page marks them read. Only messages from your term are shown.')} />
     <div className="oc-split">
       <Panel pad={false}>
-        <div className="oc-toolbar"><Chips label="按号码筛选" items={chips} value={lease} onChange={setLease} /></div>
+        <div className="oc-toolbar"><Chips label={L('按号码筛选', 'Filter by number')} items={chips} value={lease} onChange={setLease} /></div>
         <div className="oc-toolbar">
-          <Segmented label="类型" value={only} onChange={setOnly} options={[{ value: 'all', label: '全部' }, { value: 'code', label: '只看验证码' }, { value: 'unread', label: '本次新到' }]} />
-          <span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder="搜索发件方、内容或验证码" />
+          <Segmented label={L('类型', 'Type')} value={only} onChange={setOnly} options={[{ value: 'all', label: L('全部', 'All') }, { value: 'code', label: L('只看验证码', 'Codes only') }, { value: 'unread', label: L('本次新到', 'New this visit') }]} />
+          <span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索发件方、内容或验证码', 'Search sender, text or code')} />
         </div>
         {!msgs ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !rows.length
-          ? <Empty icon={Inbox} title={msgs.length ? '没有符合条件的短信' : '收件箱是空的'} desc={msgs.length ? '换个筛选条件试试。' : '在 App 里填入你的号码请求验证码，短信会出现在这里。'} />
+          ? <Empty icon={Inbox} title={msgs.length ? L('没有符合条件的短信', 'No matching messages') : L('收件箱是空的', 'Your inbox is empty')} desc={msgs.length ? L('换个筛选条件试试。', 'Try a different filter.') : L('在 App 里填入你的号码请求验证码，短信会出现在这里。', 'Enter your number in an app to request a code — messages will appear here.')} />
           : <div className="oc-feed">{paged.visible.map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={unreadAtOpen.current?.has(m.id)} showNumber={lease === 'all'} />)}</div>}
-        <Pager page={paged.page} pages={paged.pages} total={paged.total} unit="条短信" onPage={paged.setPage} />
+        <Pager page={paged.page} pages={paged.pages} total={paged.total} unit={L('条短信', 'messages')} onPage={paged.setPage} />
       </Panel>
       <div className="oc-sticky ob-side">
-        <Panel title="最新验证码" desc={lease === 'all' ? '全部号码' : `尾号 ${last4(list.find(l => l.id === lease)?.number ?? '')}`}><CodeHero message={latestCode} ago={ago} showNumber={lease === 'all'} /></Panel>
-        <Panel title="发件方" desc="谁在给这些号码发短信"><Senders messages={scoped} /></Panel>
+        <Panel title={L('最新验证码', 'Latest code')} desc={lease === 'all' ? L('全部号码', 'All numbers') : L(`尾号 ${last4(list.find(l => l.id === lease)?.number ?? '')}`, `Ending ${last4(list.find(l => l.id === lease)?.number ?? '')}`)}><CodeHero message={latestCode} ago={ago} showNumber={lease === 'all'} /></Panel>
+        <Panel title={L('发件方', 'Senders')} desc={L('谁在给这些号码发短信', 'Who\'s texting these numbers')}><Senders messages={scoped} /></Panel>
         <NotifyCard />
-        <p className="ob-side-note"><BellRing size={13} aria-hidden="true" />每页只读取每个号码最近的短信；更早的记录在 <a href="/app/numbers">号码详情</a> 里翻看。</p>
+        <p className="ob-side-note"><BellRing size={13} aria-hidden="true" />{L('每页只读取每个号码最近的短信；更早的记录在', 'Each page loads only recent messages per number; find older ones in')} <a href="/app/numbers">{L('号码详情', 'number details')}</a> {L('里翻看。', '.')}</p>
       </div>
     </div>
   </>;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Check, ChevronLeft, ChevronRight, Copy, Search, type LucideIcon } from 'lucide-react';
 import { CountUp } from '../fx/effects';
+import { L } from '../i18n';
 
 /** Shared console building blocks for the agent and admin workbenches (ink style). */
 
@@ -115,10 +116,10 @@ export function usePaged<T>(rows: T[], per: number, resetKey: unknown) {
 }
 export function Pager({ page, pages, total, unit, onPage }: { page: number; pages: number; total: number; unit: string; onPage: (page: number) => void }) {
   if (total === 0) return null;
-  return <div className="oc-pager"><span>共 {total} {unit}</span>{pages > 1 && <div>
-    <button type="button" className="oc-icon" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label="上一页"><ChevronLeft size={15} /></button>
+  return <div className="oc-pager"><span>{L('共', 'Total')} {total} {unit}</span>{pages > 1 && <div>
+    <button type="button" className="oc-icon" disabled={page <= 1} onClick={() => onPage(page - 1)} aria-label={L('上一页', 'Previous')}><ChevronLeft size={15} /></button>
     <span className="oc-mono">{page} / {pages}</span>
-    <button type="button" className="oc-icon" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label="下一页"><ChevronRight size={15} /></button>
+    <button type="button" className="oc-icon" disabled={page >= pages} onClick={() => onPage(page + 1)} aria-label={L('下一页', 'Next')}><ChevronRight size={15} /></button>
   </div>}</div>;
 }
 
@@ -140,15 +141,16 @@ export function useAgo() {
     if (!value) return '—';
     const diff = Date.now() - new Date(value).getTime();
     const abs = Math.abs(diff), future = diff < 0;
-    const text = abs < 60000 ? '刚刚' : abs < 3600000 ? `${Math.round(abs / 60000)} 分钟` : abs < 86400000 ? `${Math.round(abs / 3600000)} 小时` : `${Math.round(abs / 86400000)} 天`;
-    return text === '刚刚' ? text : future ? `${text}后` : `${text}前`;
+    if (abs < 60000) return L('刚刚', 'just now');
+    const text = abs < 3600000 ? L(`${Math.round(abs / 60000)} 分钟`, `${Math.round(abs / 60000)} min`) : abs < 86400000 ? L(`${Math.round(abs / 3600000)} 小时`, `${Math.round(abs / 3600000)} h`) : L(`${Math.round(abs / 86400000)} 天`, `${Math.round(abs / 86400000)} d`);
+    return future ? L(`${text}后`, `in ${text}`) : L(`${text}前`, `${text} ago`);
   };
 }
 
 export function CodePill({ code }: { code: string }) {
   const [done, setDone] = useState(false);
-  return <button type="button" className="oc-code" onClick={() => { void navigator.clipboard?.writeText(code).catch(() => undefined); setDone(true); window.setTimeout(() => setDone(false), 1400); }} title="点击复制">
-    <span>{code}</span>{done ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}<span className="oc-sr">{done ? '已复制' : '复制'}</span>
+  return <button type="button" className="oc-code" onClick={() => { void navigator.clipboard?.writeText(code).catch(() => undefined); setDone(true); window.setTimeout(() => setDone(false), 1400); }} title={L('点击复制', 'Click to copy')}>
+    <span>{code}</span>{done ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}<span className="oc-sr">{done ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
   </button>;
 }
 
@@ -179,7 +181,7 @@ export function lastDays(count: number) {
   for (let i = count - 1; i >= 0; i--) {
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
     const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    out.push({ key, label: `${d.getMonth() + 1}/${d.getDate()}`, tip: `${d.getMonth() + 1} 月 ${d.getDate()} 日` });
+    out.push({ key, label: `${d.getMonth() + 1}/${d.getDate()}`, tip: L(`${d.getMonth() + 1} 月 ${d.getDate()} 日`, d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })) });
   }
   return out;
 }
@@ -198,11 +200,11 @@ export function useDaily<T>(items: T[] | undefined, at: (item: T) => string, day
 
 export function greeting() {
   const h = new Date().getHours();
-  return h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好';
+  return h < 5 ? L('夜深了', 'Up late') : h < 11 ? L('早上好', 'Good morning') : h < 13 ? L('中午好', 'Good afternoon') : h < 18 ? L('下午好', 'Good afternoon') : L('晚上好', 'Good evening');
 }
 export function todayLine() {
   const d = new Date();
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${'日一二三四五六'[d.getDay()]}`;
+  return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 · 星期${'日一二三四五六'[d.getDay()]}`, d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' }));
 }
 
 /** Current value of a URL query parameter; follows in-app navigation (popstate). */

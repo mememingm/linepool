@@ -8,20 +8,21 @@ import { Seal } from '../ink';
 import { Empty, Kpi, PageHead, Panel, Pill, SkeletonRows, useAgo, type Tone } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
 import { useCopy } from './parts';
+import { L } from '../i18n';
 
 const REWARD: Record<ReferralReward['status'], { label: string; tone: Tone }> = {
-  PENDING: { label: '待到账', tone: 'info' }, GRANTED: { label: '已到账', tone: 'ok' }, REVOKED: { label: '已撤销', tone: 'mute' },
+  PENDING: { label: L('待到账', 'Pending'), tone: 'info' }, GRANTED: { label: L('已到账', 'Credited'), tone: 'ok' }, REVOKED: { label: L('已撤销', 'Revoked'), tone: 'mute' },
 };
 /** The referral API is not deployed yet when it answers 404; show the "coming soon" page instead of an error. */
 const notReady = (error: unknown) => error instanceof OwnlineApiError && (error.status === 404 || error.code === 'NOT_FOUND' || error.code === 'REFERRAL_DISABLED');
 
 export function InvitePage(_: BuyerCtx) {
-  useTitle('邀请好友');
+  useTitle(L('邀请好友', 'Invite friends'));
   const referral = useLoad(signal => api.referral(signal), [], 60000);
   const r = referral.data;
   const off = notReady(referral.error) || (r && !r.enabled);
-  const head = <PageHead eyebrow="邀请" title={<>邀请好友，<em>消费返积分</em></>}
-    lead={r?.enabled ? `好友用你的链接注册后，每次消费成功，你都能拿到消费额 ${r.rule.ratePercent}% 的积分。` : '好友用你的链接注册后，每次消费成功，你都能按比例拿到积分返利。'} />;
+  const head = <PageHead eyebrow={L('邀请', 'Referral')} title={<>{L('邀请好友，', 'Invite friends, ')}<em>{L('消费返积分', 'earn points back')}</em></>}
+    lead={r?.enabled ? L(`好友用你的链接注册后，每次消费成功，你都能拿到消费额 ${r.rule.ratePercent}% 的积分。`, `When friends sign up with your link, you get ${r.rule.ratePercent}% of every successful purchase in points.`) : L('好友用你的链接注册后，每次消费成功，你都能按比例拿到积分返利。', 'When friends sign up with your link, you earn a share of every purchase in points.')} />;
 
   if (referral.error && !off) return <>{head}<ErrorBox error={referral.error} onRetry={referral.reload} /></>;
   if (off) return <>{head}<ComingSoon /></>;
@@ -30,18 +31,18 @@ export function InvitePage(_: BuyerCtx) {
   return <>
     {head}
     <div className="oc-kpis">
-      <Kpi label="已邀请" icon={UserPlus} tone="seal" value={r.stats.invited} foot={<span>通过你的链接注册</span>} />
-      <Kpi label="已消费的好友" icon={Users} tone="ok" value={r.stats.ordered} foot={<span>{r.stats.invited ? `转化 ${Math.round(r.stats.ordered / r.stats.invited * 100)}%` : '还没有好友下单'}</span>} />
-      <Kpi label="累计返利" icon={HandCoins} tone="seal" value={r.stats.earned} suffix="积分" foot={<span>已到账，可直接使用</span>} />
-      <Kpi label="待到账" icon={Gift} tone="info" value={r.stats.pending} suffix="积分" foot={<span>{r.rule.settleDays ? `消费 ${r.rule.settleDays} 天后到账` : '消费成功后到账'}</span>} />
+      <Kpi label={L('已邀请', 'Invited')} icon={UserPlus} tone="seal" value={r.stats.invited} foot={<span>{L('通过你的链接注册', 'Signed up via your link')}</span>} />
+      <Kpi label={L('已消费的好友', 'Friends who bought')} icon={Users} tone="ok" value={r.stats.ordered} foot={<span>{r.stats.invited ? L(`转化 ${Math.round(r.stats.ordered / r.stats.invited * 100)}%`, `${Math.round(r.stats.ordered / r.stats.invited * 100)}% converted`) : L('还没有好友下单', 'No friend has ordered yet')}</span>} />
+      <Kpi label={L('累计返利', 'Earned')} icon={HandCoins} tone="seal" value={r.stats.earned} suffix={L('积分', 'points')} foot={<span>{L('已到账，可直接使用', 'Credited and ready to use')}</span>} />
+      <Kpi label={L('待到账', 'Pending')} icon={Gift} tone="info" value={r.stats.pending} suffix={L('积分', 'points')} foot={<span>{r.rule.settleDays ? L(`消费 ${r.rule.settleDays} 天后到账`, `Credited ${r.rule.settleDays} days after purchase`) : L('消费成功后到账', 'Credited after purchase')}</span>} />
     </div>
     <div className="oc-grid">
-      <Panel span={7} title="我的邀请码" desc="发给朋友，对方注册时自动绑定，不需要手动填写">{r.code ? <ShareCard code={r.code} rate={r.rule.ratePercent} /> : <Empty icon={Gift} title="邀请码生成中" desc="稍后刷新页面即可看到。" />}</Panel>
-      <Panel span={5} title="能拿多少" desc="拖动看看好友消费后你的返利"><Calculator rule={r.rule} /></Panel>
+      <Panel span={7} title={L('我的邀请码', 'My invite code')} desc={L('发给朋友，对方注册时自动绑定，不需要手动填写', 'Share it — friends are linked automatically when they sign up')}>{r.code ? <ShareCard code={r.code} rate={r.rule.ratePercent} /> : <Empty icon={Gift} title={L('邀请码生成中', 'Generating your code')} desc={L('稍后刷新页面即可看到。', 'Refresh in a moment to see it.')} />}</Panel>
+      <Panel span={5} title={L('能拿多少', 'How much can I earn')} desc={L('拖动看看好友消费后你的返利', 'Drag to see what you\'d earn')}><Calculator rule={r.rule} /></Panel>
     </div>
     <div className="oc-grid">
-      <Panel span={7} title="我邀请的好友" desc="名字已做脱敏处理" pad={false}><Friends /></Panel>
-      <Panel span={5} title="返利记录" desc="好友的每一笔消费返利"><Rewards /></Panel>
+      <Panel span={7} title={L('我邀请的好友', 'My friends')} desc={L('名字已做脱敏处理', 'Names are masked')} pad={false}><Friends /></Panel>
+      <Panel span={5} title={L('返利记录', 'Rewards')} desc={L('好友的每一笔消费返利', 'A reward for each friend purchase')}><Rewards /></Panel>
     </div>
     <Rules rule={r.rule} />
   </>;
@@ -50,22 +51,22 @@ export function InvitePage(_: BuyerCtx) {
 function ShareCard({ code, rate }: { code: string; rate: number }) {
   const { done, copy } = useCopy();
   const link = inviteLink(code);
-  const text = `我在用${BRAND.nameZh}收验证码，美国号码租期内只属于自己，只收不发很安心。用我的链接注册：${link}`;
+  const text = L(`我在用${BRAND.nameZh}收验证码，美国号码租期内只属于自己，只收不发很安心。用我的链接注册：${link}`, `I use ${BRAND.name} to receive verification codes — a US number that's mine alone for the whole rental, receive-only. Sign up with my link: ${link}`);
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
   return <div className="ob-invite">
     <div className="ob-invite-code">
-      <button type="button" className="ob-code" onClick={() => copy(code)} aria-label={`复制邀请码 ${code}`}>
+      <button type="button" className="ob-code" onClick={() => copy(code)} aria-label={L(`复制邀请码 ${code}`, `Copy invite code ${code}`)}>
         {[...code].map((ch, i) => <span key={i} style={{ '--i': i } as CSSProperties}>{ch}</span>)}
-        <em>{done === code ? <><Check size={16} aria-hidden="true" />已复制</> : <><Copy size={16} aria-hidden="true" />复制</>}</em>
+        <em>{done === code ? <><Check size={16} aria-hidden="true" />{L('已复制', 'Copied')}</> : <><Copy size={16} aria-hidden="true" />{L('复制', 'Copy')}</>}</em>
       </button>
       <Seal chars="返利" size={62} className="ob-invite-seal" />
     </div>
-    <div className="ol-input-group ob-invite-link"><span><Link2 size={15} aria-hidden="true" /></span><input className="ol-input" readOnly value={link} aria-label="邀请链接" onFocus={e => e.currentTarget.select()} />
-      <button type="button" onClick={() => copy(link)}>{done === link ? '已复制' : '复制链接'}</button></div>
+    <div className="ol-input-group ob-invite-link"><span><Link2 size={15} aria-hidden="true" /></span><input className="ol-input" readOnly value={link} aria-label={L('邀请链接', 'Invite link')} onFocus={e => e.currentTarget.select()} />
+      <button type="button" onClick={() => copy(link)}>{done === link ? L('已复制', 'Copied') : L('复制链接', 'Copy link')}</button></div>
     <div className="ob-invite-text"><p>{text}</p>
-      <div className="ol-row"><Button size="sm" variant="ghost" onClick={() => copy(text)}>{done === text ? <><Check size={14} aria-hidden="true" />已复制文案</> : <><Copy size={14} aria-hidden="true" />复制分享文案</>}</Button>
-        {canShare && <Button size="sm" onClick={() => void navigator.share({ title: BRAND.title, text, url: link }).catch(() => undefined)}><Share2 size={14} aria-hidden="true" />分享给朋友</Button>}</div></div>
-    <p className="ob-small">好友每次消费成功，你得到消费额 {rate}% 的积分。自己邀请自己、退款订单都不计返利。</p>
+      <div className="ol-row"><Button size="sm" variant="ghost" onClick={() => copy(text)}>{done === text ? <><Check size={14} aria-hidden="true" />{L('已复制文案', 'Copied')}</> : <><Copy size={14} aria-hidden="true" />{L('复制分享文案', 'Copy message')}</>}</Button>
+        {canShare && <Button size="sm" onClick={() => void navigator.share({ title: BRAND.title, text, url: link }).catch(() => undefined)}><Share2 size={14} aria-hidden="true" />{L('分享给朋友', 'Share')}</Button>}</div></div>
+    <p className="ob-small">{L('好友每次消费成功，你得到消费额', 'Each time a friend\'s purchase succeeds, you get')} {rate}{L('% 的积分。自己邀请自己、退款订单都不计返利。', '% of it in points. Self-invites and refunded orders don\'t count.')}</p>
   </div>;
 }
 
@@ -75,10 +76,10 @@ function Calculator({ rule }: { rule: { ratePercent: number; capPerFriend: numbe
   const per = Math.floor(spend * rule.ratePercent / 100);
   const monthly = per * friends;
   return <div className="ob-calc">
-    <label><span>邀请好友 <b className="oc-num">{friends}</b> 人</span><input type="range" min={1} max={20} value={friends} onChange={e => setFriends(Number(e.target.value))} /></label>
-    <label><span>每人每月消费 <b className="oc-num">{spend}</b> 积分</span><input type="range" min={90} max={1500} step={30} value={spend} onChange={e => setSpend(Number(e.target.value))} /></label>
-    <div className="ob-calc-out"><small>你每月大约可得</small><b key={monthly}>{monthly}</b><span>积分</span></div>
-    <p className="ob-small">{per} 积分 / 人 / 月 · 返利比例 {rule.ratePercent}%{rule.capPerFriend ? ` · 每位好友最多返 ${rule.capPerFriend} 积分` : ''}{rule.rewardDays ? ` · 好友注册后 ${rule.rewardDays} 天内有效` : ''}。仅为估算。</p>
+    <label><span>{L(<>邀请好友 <b className="oc-num">{friends}</b> 人</>, <>Invite <b className="oc-num">{friends}</b> friends</>)}</span><input type="range" min={1} max={20} value={friends} onChange={e => setFriends(Number(e.target.value))} /></label>
+    <label><span>{L(<>每人每月消费 <b className="oc-num">{spend}</b> {L('积分', 'points')}</>, <>Each spends <b className="oc-num">{spend}</b> points / month</>)}</span><input type="range" min={90} max={1500} step={30} value={spend} onChange={e => setSpend(Number(e.target.value))} /></label>
+    <div className="ob-calc-out"><small>{L('你每月大约可得', 'You\'d earn about')}</small><b key={monthly}>{monthly}</b><span>{L('积分', 'points')}</span></div>
+    <p className="ob-small">{L(<>{per} 积分 / 人 / 月 · 返利比例 {rule.ratePercent}%{rule.capPerFriend ? ` · 每位好友最多返 ${rule.capPerFriend} 积分` : ''}{rule.rewardDays ? ` · 好友注册后 ${rule.rewardDays} 天内有效` : ''}。仅为估算。</>, <>{per} points / friend / month · {rule.ratePercent}% rate{rule.capPerFriend ? ` · up to ${rule.capPerFriend} points per friend` : ''}{rule.rewardDays ? ` · valid for ${rule.rewardDays} days after sign-up` : ''}. Estimate only.</>)}</p>
   </div>;
 }
 
@@ -91,15 +92,15 @@ function Friends() {
   const more = async () => { if (!cursor) return; const next = await api.referralFriends(cursor); setItems(c => [...c, ...next.items]); setCursor(next.nextCursor); };
   if (first.error && !first.data) return <div className="oc-panel-body"><ErrorBox error={first.error} onRetry={first.reload} /></div>;
   if (!first.data) return <div className="oc-panel-body"><SkeletonRows /></div>;
-  if (!items.length) return <Empty icon={UserPlus} title="还没有邀请到好友" desc="把邀请链接发到群里或朋友圈，好友注册后会出现在这里。" />;
+  if (!items.length) return <Empty icon={UserPlus} title={L('还没有邀请到好友', 'No friends invited yet')} desc={L('把邀请链接发到群里或朋友圈，好友注册后会出现在这里。', 'Share your link in group chats or on social media — friends appear here once they sign up.')} />;
   return <>
-    <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>好友</th><th>注册</th><th>状态</th><th>好友消费</th><th>你的返利</th></tr></thead>
+    <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('好友', 'Friend')}</th><th>{L('注册', 'Joined')}</th><th>{L('状态', 'Status')}</th><th>{L('好友消费', 'Friend\'s spending')}</th><th>{L('你的返利', 'Your reward')}</th></tr></thead>
       <tbody>{items.map(f => <tr key={f.id}>
         <td><span className="ob-friend"><i aria-hidden="true">{f.name.slice(0, 1)}</i>{f.name}</span></td>
         <td title={formatTime(f.joinedAt)}>{ago(f.joinedAt)}</td>
-        <td>{f.firstOrderAt ? (f.rewardUntil && new Date(f.rewardUntil).getTime() < Date.now() ? <Pill>返利期已过</Pill> : <Pill tone="ok">已消费</Pill>) : <Pill tone="info">未下单</Pill>}</td>
+        <td>{f.firstOrderAt ? (f.rewardUntil && new Date(f.rewardUntil).getTime() < Date.now() ? <Pill>{L('返利期已过', 'Reward period ended')}</Pill> : <Pill tone="ok">{L('已消费', 'Purchased')}</Pill>) : <Pill tone="info">{L('未下单', 'No orders')}</Pill>}</td>
         <td className="oc-num">{f.spentPoints}</td><td className="oc-num" style={{ color: 'var(--ol-seal)' }}>+{f.earnedPoints}</td></tr>)}</tbody></table></div>
-    {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" onClick={() => void more()}>加载更多</Button></div>}
+    {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" onClick={() => void more()}>{L('加载更多', 'Load more')}</Button></div>}
   </>;
 }
 
@@ -108,25 +109,25 @@ function Rewards() {
   const ago = useAgo();
   if (first.error && !first.data) return <ErrorBox error={first.error} onRetry={first.reload} />;
   if (!first.data) return <SkeletonRows />;
-  if (!first.data.items.length) return <Empty icon={HandCoins} title="还没有返利" desc="好友消费成功后，返利会一笔一笔记在这里。" />;
+  if (!first.data.items.length) return <Empty icon={HandCoins} title={L('还没有返利', 'No rewards yet')} desc={L('好友消费成功后，返利会一笔一笔记在这里。', 'Each reward is listed here after a friend\'s purchase succeeds.')} />;
   return <ol className="ob-timeline">{first.data.items.slice(0, 12).map(x => <li key={x.id} data-tone={REWARD[x.status].tone}>
-    <span><b>{x.friend} 消费 {x.orderPoints} 积分</b><small>{x.orderNo} · {ago(x.createdAt)}</small></span>
+    <span><b>{x.friend} {L('消费', 'spent')} {x.orderPoints} {L('积分', 'points')}</b><small>{x.orderNo} · {ago(x.createdAt)}</small></span>
     <span className="ob-tl-amt"><b>{x.status === 'REVOKED' ? '0' : `+${x.points}`}</b><Pill tone={REWARD[x.status].tone}>{REWARD[x.status].label}</Pill></span></li>)}</ol>;
 }
 
 function Rules({ rule }: { rule?: { ratePercent: number; settleDays: number; rewardDays: number | null; capPerFriend: number | null } }) {
-  return <Panel title="规则说明">
+  return <Panel title={L('规则说明', 'Rules')}>
     <ol className="ob-steps">
-      <li><Seal chars="一" size={44} /><b>发出链接</b><p>把你的邀请链接或邀请码发给朋友。朋友打开链接后 30 天内注册，都会算作你邀请的。</p></li>
-      <li><Seal chars="二" size={44} tone="hollow" /><b>好友消费</b><p>好友用积分租号、续费或买叠加包，每笔成功的订单都计入返利。</p></li>
-      <li><Seal chars="三" size={44} tone="hollow" /><b>积分到账</b><p>{rule ? `你得到消费额 ${rule.ratePercent}% 的积分，${rule.settleDays ? `订单完成 ${rule.settleDays} 天后` : '订单完成后'}自动到账。` : '你按比例得到积分，订单完成后自动到账。'}</p></li>
+      <li><Seal chars="一" size={44} /><b>{L('发出链接', 'Share your link')}</b><p>{L('把你的邀请链接或邀请码发给朋友。朋友打开链接后 30 天内注册，都会算作你邀请的。', 'Send your link or code to friends. Anyone who signs up within 30 days of opening it counts as yours.')}</p></li>
+      <li><Seal chars="二" size={44} tone="hollow" /><b>{L('好友消费', 'Friend\'s spending')}</b><p>{L('好友用积分租号、续费或买叠加包，每笔成功的订单都计入返利。', 'Friends rent, renew or buy SMS packs with points — every successful order counts.')}</p></li>
+      <li><Seal chars="三" size={44} tone="hollow" /><b>{L('积分到账', 'Points credited')}</b><p>{rule ? L(`你得到消费额 ${rule.ratePercent}% 的积分，${rule.settleDays ? `订单完成 ${rule.settleDays} 天后` : '订单完成后'}自动到账。`, `You get ${rule.ratePercent}% of the spend in points, credited ${rule.settleDays ? `${rule.settleDays} days after the order completes` : 'when the order completes'}.`) : L('你按比例得到积分，订单完成后自动到账。', 'You get a share in points, credited when the order completes.')}</p></li>
     </ol>
     <ul className="ob-fine">
-      <li>不能邀请自己；同一设备或同一人重复注册的账号不计返利。</li>
-      <li>订单失败或积分退回时，对应的返利会撤销；已到账的返利可以直接用来租号。</li>
-      {rule?.rewardDays ? <li>每位好友注册后 {rule.rewardDays} 天内的消费计入返利。</li> : null}
-      {rule?.capPerFriend ? <li>每位好友最多为你带来 {rule.capPerFriend} 积分返利。</li> : null}
-      <li>返利以积分形式发放，不能提现；规则如有调整以页面说明为准。</li>
+      <li>{L('不能邀请自己；同一设备或同一人重复注册的账号不计返利。', 'You can\'t invite yourself; repeat sign-ups from the same device or person don\'t count.')}</li>
+      <li>{L('订单失败或积分退回时，对应的返利会撤销；已到账的返利可以直接用来租号。', 'If an order fails or is refunded, its reward is revoked. Credited rewards can be used to rent numbers.')}</li>
+      {rule?.rewardDays ? <li>{L('每位好友注册后', 'Spending within')} {rule.rewardDays} {L('天内的消费计入返利。', 'days of each friend\'s sign-up counts.')}</li> : null}
+      {rule?.capPerFriend ? <li>{L('每位好友最多为你带来', 'Each friend can earn you up to')} {rule.capPerFriend} {L('积分返利。', 'points.')}</li> : null}
+      <li>{L('返利以积分形式发放，不能提现；规则如有调整以页面说明为准。', 'Rewards are paid in points and can\'t be withdrawn. If the rules change, this page is authoritative.')}</li>
     </ul>
   </Panel>;
 }
@@ -137,7 +138,7 @@ function ComingSoon() {
       <Panel span={12}>
         <div className="ob-soon">
           <Seal chars="候" size={84} tone="hollow" />
-          <div><b>邀请返利即将开放</b><p>开放后，这里会显示你的专属邀请码和邀请链接。好友通过链接注册并消费后，你会按比例拿到积分返利，好友、返利明细都能在这里查到。</p></div>
+          <div><b>{L('邀请返利即将开放', 'Referral rewards are coming soon')}</b><p>{L('开放后，这里会显示你的专属邀请码和邀请链接。好友通过链接注册并消费后，你会按比例拿到积分返利，好友、返利明细都能在这里查到。', 'Once it opens, your invite code and link will appear here. When friends sign up through your link and buy, you earn a share in points — with friends and rewards listed here.')}</p></div>
         </div>
       </Panel>
     </div>

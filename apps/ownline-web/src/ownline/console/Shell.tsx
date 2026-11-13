@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Bell, ChevronRight, CornerDownLeft, LogOut, Menu, RefreshCw, Search, X, type LucideIcon } from 'lucide-react';
-import { Brand, ThemeToggle, go } from '../ui';
+import { Brand, LangToggle, ThemeToggle, go } from '../ui';
 import { Seal } from '../ink';
 import { AlertList, type AlertItem } from './kit';
 import './console.css';
+import { L } from '../i18n';
 
 export type NavItem = { path: string; label: string; icon: LucideIcon; badge?: number; desc?: string };
 export type NavGroup = { label: string; items: NavItem[] };
@@ -40,8 +41,8 @@ export function ConsoleShell({ area, brandHref, groups, current, alerts, status,
   const refresh = () => { if (!onRefresh) return; setSpin(true); onRefresh(); window.setTimeout(() => setSpin(false), 800); };
 
   return <div className="ol-app oc-shell">
-    <a className="oc-skip" href="#oc-content">跳到正文</a>
-    <aside className={`oc-side${open ? ' is-open' : ''}`} aria-label={`${area}导航`}>
+    <a className="oc-skip" href="#oc-content">{L('跳到正文', 'Skip to content')}</a>
+    <aside className={`oc-side${open ? ' is-open' : ''}`} aria-label={L(`${area}导航`, `${area} navigation`)}>
       <div className="oc-side-brand"><Brand href={brandHref} /><span className="oc-side-area">{area}</span></div>
       <nav className="oc-nav">{groups.map(group => <div key={group.label}>
         <p>{group.label}</p>
@@ -54,27 +55,28 @@ export function ConsoleShell({ area, brandHref, groups, current, alerts, status,
         {status}
         <div className="oc-who"><span className="oc-avatar" aria-hidden="true">{user.name.slice(0, 1).toUpperCase()}</span>
           <div><b>{user.name}</b><small>{user.sub}</small></div>
-          <button type="button" className="oc-icon oc-icon-light" onClick={onLogout} aria-label="退出登录" title="退出"><LogOut size={15} /></button>
+          <button type="button" className="oc-icon oc-icon-light" onClick={onLogout} aria-label={L('退出登录', 'Sign out')} title={L('退出', 'Sign out')}><LogOut size={15} /></button>
         </div>
       </div>
     </aside>
     {open && <div className="oc-scrim" onClick={() => setOpen(false)} aria-hidden="true" />}
     <div className="oc-main">
       <header className="oc-top" data-scrolled={scrolled || undefined}>
-        <button type="button" className="oc-icon oc-menu" aria-label="打开导航" aria-expanded={open} onClick={() => setOpen(v => !v)}><Menu size={17} /></button>
-        <nav className="oc-crumb" aria-label="面包屑"><span>{area}</span><ChevronRight size={13} aria-hidden="true" /><strong>{page?.label ?? '页面'}</strong></nav>
-        <button type="button" className="oc-search-btn" onClick={() => setPalette(true)} aria-label="搜索页面和号码"><Search size={15} aria-hidden="true" /><span>搜索页面、号码…</span><kbd>Ctrl K</kbd></button>
+        <button type="button" className="oc-icon oc-menu" aria-label={L('打开导航', 'Open navigation')} aria-expanded={open} onClick={() => setOpen(v => !v)}><Menu size={17} /></button>
+        <nav className="oc-crumb" aria-label={L('面包屑', 'Breadcrumb')}><span>{area}</span><ChevronRight size={13} aria-hidden="true" /><strong>{page?.label ?? L('页面', 'Page')}</strong></nav>
+        <button type="button" className="oc-search-btn" onClick={() => setPalette(true)} aria-label={L('搜索页面和号码', 'Search pages and numbers')}><Search size={15} aria-hidden="true" /><span>{L('搜索页面、号码…', 'Search pages, numbers…')}</span><kbd>Ctrl K</kbd></button>
         <span className="oc-grow" />
-        {onRefresh && <button type="button" className="oc-icon" data-spin={spin || undefined} onClick={refresh} aria-label="刷新数据" title="刷新"><RefreshCw size={16} /></button>}
+        {onRefresh && <button type="button" className="oc-icon" data-spin={spin || undefined} onClick={refresh} aria-label={L('刷新数据', 'Refresh data')} title={L('刷新', 'Refresh')}><RefreshCw size={16} /></button>}
         <div className="oc-bell-wrap">
-          <button type="button" className="oc-icon" aria-haspopup="dialog" aria-expanded={bell} onClick={() => setBell(v => !v)} aria-label={urgent ? `${urgent} 个紧急问题` : '待处理'}>
+          <button type="button" className="oc-icon" aria-haspopup="dialog" aria-expanded={bell} onClick={() => setBell(v => !v)} aria-label={urgent ? L(`${urgent} 个紧急问题`, `${urgent} urgent issues`) : L('待处理', 'To do')}>
             <Bell size={16} />{alerts.length > 0 && <i className="oc-bell-dot" data-tone={urgent ? 'bad' : 'warn'} aria-hidden="true" />}
           </button>
-          {bell && <><div className="oc-pop-scrim" onClick={() => setBell(false)} aria-hidden="true" /><div className="oc-pop" role="dialog" aria-label="待处理">
-            <div className="oc-pop-head"><b>待处理</b><span>点击直达相关页面</span></div>
-            <div onClick={() => setBell(false)}><AlertList items={alerts.slice(0, 6)} empty={<span>没有需要处理的事情</span>} /></div>
+          {bell && <><div className="oc-pop-scrim" onClick={() => setBell(false)} aria-hidden="true" /><div className="oc-pop" role="dialog" aria-label={L('待处理', 'To do')}>
+            <div className="oc-pop-head"><b>{L('待处理', 'To do')}</b><span>{L('点击直达相关页面', 'Click to jump to the page')}</span></div>
+            <div onClick={() => setBell(false)}><AlertList items={alerts.slice(0, 6)} empty={<span>{L('没有需要处理的事情', 'Nothing needs your attention')}</span>} /></div>
           </div></>}
         </div>
+        <LangToggle />
         <ThemeToggle />
       </header>
       <div id="oc-content" className="oc-content" key={current}>{children}</div>
@@ -96,31 +98,31 @@ function Palette({ groups, search, onClose }: { groups: NavGroup[]; search?: (te
   useEffect(() => setIndex(0), [term]);
   const open = (hit: PaletteHit | undefined) => { if (!hit) return; onClose(); go(hit.href); };
   return <div className="oc-palette-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <div className="oc-palette" role="dialog" aria-modal="true" aria-label="搜索">
+    <div className="oc-palette" role="dialog" aria-modal="true" aria-label={L('搜索', 'Search')}>
       <div className="oc-palette-input"><Search size={17} aria-hidden="true" />
-        <input ref={input} value={term} onChange={event => setTerm(event.target.value)} placeholder="输入页面名称或号码片段…" aria-label="搜索"
+        <input ref={input} value={term} onChange={event => setTerm(event.target.value)} placeholder={L('输入页面名称或号码片段…', 'Type a page name or part of a number…')} aria-label={L('搜索', 'Search')}
           onKeyDown={event => {
             if (event.key === 'ArrowDown') { event.preventDefault(); setIndex(i => Math.min(all.length - 1, i + 1)); }
             if (event.key === 'ArrowUp') { event.preventDefault(); setIndex(i => Math.max(0, i - 1)); }
             if (event.key === 'Enter') { event.preventDefault(); open(all[index]); }
             if (event.key === 'Escape') onClose();
           }} />
-        <button type="button" className="oc-icon" onClick={onClose} aria-label="关闭"><X size={15} /></button></div>
+        <button type="button" className="oc-icon" onClick={onClose} aria-label={L('关闭', 'Close')}><X size={15} /></button></div>
       <div className="oc-palette-list" role="listbox">
-        {hits.length > 0 && <p>号码与记录</p>}
+        {hits.length > 0 && <p>{L('号码与记录', 'Numbers & records')}</p>}
         {all.map((hit, i) => { const Icon = hit.icon; return <Fragment key={hit.key}>
-          {i === hits.length && <p>页面</p>}
+          {i === hits.length && <p>{L('页面', 'Page')}</p>}
           <button type="button" role="option" aria-selected={i === index} onMouseEnter={() => setIndex(i)} onClick={() => open(hit)}>
             <Icon size={16} aria-hidden="true" /><span><b>{hit.label}</b>{hit.sub && <small>{hit.sub}</small>}</span>{i === index && <CornerDownLeft size={14} aria-hidden="true" />}
           </button></Fragment>; })}
-        {!all.length && <div className="oc-palette-empty">没有匹配的结果</div>}
+        {!all.length && <div className="oc-palette-empty">{L('没有匹配的结果', 'No matches')}</div>}
       </div>
-      <div className="oc-palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+      <div className="oc-palette-foot"><span><kbd>↑</kbd><kbd>↓</kbd> {L('选择', 'select')}</span><span><kbd>Enter</kbd> {L('打开', 'open')}</span><span><kbd>Esc</kbd> {L('关闭', 'Close')}</span></div>
     </div>
   </div>;
 }
 
 /** Full-screen loading state shown while the session is resolved. */
-export function ConsoleLoading({ label = '正在进入工作台' }: { label?: string }) {
+export function ConsoleLoading({ label = L('正在进入工作台', 'Opening your console') }: { label?: string }) {
   return <div className="ol-app oc-shell" style={{ display: 'block' }}><div className="oc-loading" role="status" aria-live="polite"><Seal chars="专属" size={64} /><span>{label}</span></div></div>;
 }

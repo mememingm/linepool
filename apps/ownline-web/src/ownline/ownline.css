@@ -141,6 +141,8 @@
 .ol-btn-danger { background: var(--ol-bad); color: #fff; }
 .ol-icon-btn { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--ol-ink) 35%, transparent); background: transparent; color: var(--ol-text); cursor: pointer; font-size: 16px; transition: transform 0.4s, background 0.2s; }
 .ol-icon-btn:hover { background: var(--ol-ink); color: var(--ol-on-ink); transform: rotate(-20deg); }
+.ol-lang-btn { font-family: var(--ol-num, inherit); font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
+.ol-lang-btn:lang(zh-CN) { font-family: var(--ol-brush-font); font-size: 15px; }
 .ol-field { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
 .ol-field > span { font-weight: 600; }
 .ol-field small { color: var(--ol-muted); }
@@ -525,3 +527,28 @@
 }
 .ol-choice-grid:has(.ol-num-card) { grid-template-columns: repeat(auto-fill, minmax(min(236px, 100%), 1fr)); }
 .ol-num-card .ol-number { white-space: nowrap; }
+
+/* ---------------------------------------------------------------- scroll ink (replaces the page scrollbar) */
+html.ol-no-scrollbar { scrollbar-width: none; }
+html.ol-no-scrollbar::-webkit-scrollbar { width: 0; height: 0; display: none; }
+.ol-scrollink { position: fixed; z-index: 95; top: 6px; bottom: 6px; right: 0; width: 16px; pointer-events: none; }
+.ol-scrollink[data-near] { pointer-events: auto; cursor: pointer; }
+.ol-scrollink::before { content: ''; position: absolute; top: 0; bottom: 0; right: 4px; width: 2px; border-radius: 2px; opacity: 0; transition: opacity 0.3s;
+  background: repeating-linear-gradient(180deg, color-mix(in srgb, var(--ol-ink, #2b2620) 22%, transparent) 0 6px, transparent 6px 11px); }
+.ol-scrollink[data-near]::before { opacity: 1; }
+.ol-scrollink-thumb { position: absolute; top: 0; right: 3px; width: 4px; border-radius: 4px; pointer-events: auto; cursor: grab; touch-action: none;
+  opacity: 0; transition: opacity 0.35s, width 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), right 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  background: linear-gradient(180deg, #e2563e 0%, #b8321f 45%, #7a1f12 100%);
+  box-shadow: 0 0 10px #c8402b66, inset 0 0 0 1px #ffffff22; }
+.ol-scrollink-thumb::before, .ol-scrollink-thumb::after { content: ''; position: absolute; left: 50%; width: 140%; height: 7px; transform: translateX(-50%); border-radius: 50%; background: inherit; filter: blur(1.5px); }
+.ol-scrollink-thumb::before { top: -3px; }
+.ol-scrollink-thumb::after { bottom: -3px; background: #7a1f12; }
+.ol-scrollink[data-shown] .ol-scrollink-thumb { opacity: 0.9; }
+.ol-scrollink[data-near] .ol-scrollink-thumb { width: 8px; right: 4px; opacity: 1; }
+.ol-scrollink-thumb:active { cursor: grabbing; }
+.ol-scrollink-tag { position: absolute; top: 50%; right: 14px; transform: translate(6px, -50%); padding: 2px 7px; border-radius: 999px; font: 600 10.5px/1.4 var(--ol-mono, ui-monospace, monospace); font-style: normal;
+  color: #fbf3e4; background: #b8321f; box-shadow: 0 4px 12px #0003; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 0.25s, transform 0.25s; }
+.ol-scrollink[data-shown] .ol-scrollink-tag { opacity: 1; transform: translate(0, -50%); }
+@media (hover: none) { .ol-scrollink-tag { display: none; } }
+@media (prefers-reduced-motion: reduce) { .ol-scrollink-thumb, .ol-scrollink-tag, .ol-scrollink::before { transition: none; } }
+@media print { .ol-scrollink { display: none; } }

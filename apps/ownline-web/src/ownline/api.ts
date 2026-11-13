@@ -6,6 +6,7 @@ import {
   type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput,
 } from '@linepool/contracts/ownline';
+import { L } from './i18n';
 
 /** API failure carrying the server's stable error code (and optional details such as NUMBER_TAKEN alternatives). */
 export class OwnlineApiError extends Error {
@@ -32,7 +33,7 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
-    throw new OwnlineApiError(0, 'NETWORK', '网络连接失败，请稍后重试');
+    throw new OwnlineApiError(0, 'NETWORK', L('网络连接失败，请稍后重试', 'Network error, please try again'));
   }
   const text = await response.text();
   let json: unknown = null;
@@ -40,10 +41,10 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
   if (!response.ok) {
     const parsed = errorSchema.safeParse(json);
     if (parsed.success) throw new OwnlineApiError(response.status, parsed.data.error.code, parsed.data.error.message, parsed.data.error.details);
-    throw new OwnlineApiError(response.status, response.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED', '服务暂不可用');
+    throw new OwnlineApiError(response.status, response.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED', L('服务暂不可用', 'Service unavailable'));
   }
   const parsed = schema.safeParse(json);
-  if (!parsed.success) throw new OwnlineApiError(response.status, 'RESPONSE_INVALID', '服务返回了无法识别的数据');
+  if (!parsed.success) throw new OwnlineApiError(response.status, 'RESPONSE_INVALID', L('服务返回了无法识别的数据', 'The service returned unexpected data'));
   return parsed.data;
 }
 const q = (params: Record<string, string | number | undefined | null>) => {
@@ -149,16 +150,16 @@ export const api = {
 
 /** Buyer-facing message for an API failure. Never shows backend wording for 5xx. */
 export function errorText(error: unknown): string {
-  if (!(error instanceof OwnlineApiError)) return '操作没有完成，请稍后重试';
+  if (!(error instanceof OwnlineApiError)) return L('操作没有完成，请稍后重试', 'That didn\'t go through, please try again');
   const messages: Record<string, string> = {
-    NETWORK: '网络连接失败，请稍后重试', SERVICE_UNAVAILABLE: '服务暂不可用，请稍后重试', UNAUTHENTICATED: '请先登录',
-    NUMBER_TAKEN: '这个号码刚刚被别人买走了', NUMBER_NOT_FOUND: '这个号码已经下架或不存在', PLAN_UNAVAILABLE: '这个号码暂时不能购买该套餐',
-    PRICE_CHANGED: '价格已更新，请确认新价格后再支付', HOLD_EXPIRED: '锁定已超时，号码已释放', HOLD_NOT_FOUND: '锁定已失效，请重新选择',
-    INSUFFICIENT_POINTS: '积分不足', LEASE_NOT_RENEWABLE: '这个号码已过保留期，不能再续费', LEASE_NOT_FOUND: '找不到这个号码',
-    PACK_UNAVAILABLE: '叠加包暂时不可购买', AGENT_CONNECTION_REQUIRED: '请先完成 PinClode 授权', SHOP_NOT_FOUND: '页面不存在',
-    RELIST_TOO_EARLY: '冷却期还没到，暂时不能重新上架', NUMBER_NOT_PENDING: '这个号码不在待处理状态', SHOP_SLUG_TAKEN: '这个店铺地址已被使用',
-    SHOP_ALREADY_OPEN: '这个代理已经有店铺了', OFFICIAL_SHOP_EXISTS: '已有一家官方店铺在营业，请先停用它再任命新的官方店铺', OFFICIAL_SHOP_NOT_CONFIGURED: '暂未开售', SELF_SERVICE_ACCOUNT_REQUIRED: '请使用本站账号购买',
-    VALIDATION_ERROR: '填写的内容不完整或格式不对', IDEMPOTENCY_CONFLICT: '请求重复，请刷新后再试', REASON_REQUIRED: '请填写原因',
+    NETWORK: L('网络连接失败，请稍后重试', 'Network error, please try again'), SERVICE_UNAVAILABLE: L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later'), UNAUTHENTICATED: L('请先登录', 'Please sign in first'),
+    NUMBER_TAKEN: L('这个号码刚刚被别人买走了', 'Someone just took this number'), NUMBER_NOT_FOUND: L('这个号码已经下架或不存在', 'This number is no longer available'), PLAN_UNAVAILABLE: L('这个号码暂时不能购买该套餐', 'This plan isn\'t available for this number right now'),
+    PRICE_CHANGED: L('价格已更新，请确认新价格后再支付', 'The price has changed, please confirm the new price'), HOLD_EXPIRED: L('锁定已超时，号码已释放', 'Your hold expired and the number was released'), HOLD_NOT_FOUND: L('锁定已失效，请重新选择', 'Your hold is no longer valid, please pick again'),
+    INSUFFICIENT_POINTS: L('积分不足', 'Not enough points'), LEASE_NOT_RENEWABLE: L('这个号码已过保留期，不能再续费', 'This number is past its grace period and can\'t be renewed'), LEASE_NOT_FOUND: L('找不到这个号码', 'Number not found'),
+    PACK_UNAVAILABLE: L('叠加包暂时不可购买', 'SMS packs aren\'t available right now'), AGENT_CONNECTION_REQUIRED: L('请先完成 PinClode 授权', 'Please authorize PinClode first'), SHOP_NOT_FOUND: L('页面不存在', 'Page not found'),
+    RELIST_TOO_EARLY: L('冷却期还没到，暂时不能重新上架', 'The cooldown hasn\'t ended yet, can\'t relist'), NUMBER_NOT_PENDING: L('这个号码不在待处理状态', 'This number isn\'t pending'), SHOP_SLUG_TAKEN: L('这个店铺地址已被使用', 'This shop address is taken'),
+    SHOP_ALREADY_OPEN: L('这个代理已经有店铺了', 'This agent already has a shop'), OFFICIAL_SHOP_EXISTS: L('已有一家官方店铺在营业，请先停用它再任命新的官方店铺', 'An official shop is already open; suspend it before appointing a new one'), OFFICIAL_SHOP_NOT_CONFIGURED: L('暂未开售', 'Not on sale yet'), SELF_SERVICE_ACCOUNT_REQUIRED: L('请使用本站账号购买', 'Please buy with an OwnLine account'),
+    VALIDATION_ERROR: L('填写的内容不完整或格式不对', 'Some fields are missing or invalid'), IDEMPOTENCY_CONFLICT: L('请求重复，请刷新后再试', 'Duplicate request, please refresh and try again'), REASON_REQUIRED: L('请填写原因', 'Please enter a reason'),
   };
-  return messages[error.code] ?? (error.status >= 500 ? '服务暂不可用，请稍后重试' : `操作没有完成（${error.code}）`);
+  return messages[error.code] ?? (error.status >= 500 ? L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later') : L(`操作没有完成（${error.code}）`, `Something went wrong (${error.code})`));
 }

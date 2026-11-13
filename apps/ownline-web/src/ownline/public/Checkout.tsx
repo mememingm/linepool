@@ -7,6 +7,7 @@ import { NumberSummary, Steps } from './Buy';
 import { PublicLayout } from './PublicLayout';
 import { QuotaLine } from '../buyer/Quota';
 import { Incense, Seal, useInitialSpan } from '../ink';
+import { L } from '../i18n';
 
 type HoldState = { status: 'idle' } | { status: 'locking' } | { status: 'held'; hold: OwnlineHold } | { status: 'expired' }
   | { status: 'taken'; alternatives: { id: string; number: string }[] } | { status: 'error'; error: unknown };
@@ -18,7 +19,7 @@ function releaseOnExit(id: string) {
 
 /** /buy/checkout?number=<id>&plan=<7|30> — plan choice, lock countdown after login, and payment with points. */
 export default function Checkout() {
-  useTitle('确认订单');
+  useTitle(L('确认订单', 'Confirm order'));
   const params = new URLSearchParams(window.location.search);
   const numberId = params.get('number') ?? '';
   const { session, refresh } = useSession();
@@ -82,49 +83,49 @@ export default function Checkout() {
   const lockSpan = useInitialSpan(hold.status === 'held' ? hold.hold.expiresAt : null);
   return <PublicLayout active="buy"><main className="ol-main ol-narrow">
     <Steps current={hold.status === 'held' ? 4 : 3} />
-    <div className="ol-page-head"><div><h1>确认订单</h1><p>选择时长，确认后用积分支付。</p></div>{area && <a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/buy/us/${area}`}>← 换个号码</a>}</div>
-    {offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title="这个号码已经被买走或下架了">
-      <p className="ol-muted">号码列表每次打开都会刷新，回去挑一个还能选的号码吧。</p>
-      <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy/us">重新选号</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">返回首页</a></div>
+    <div className="ol-page-head"><div><h1>{L('确认订单', 'Confirm order')}</h1><p>{L('选择时长，确认后用积分支付。', 'Choose a duration, then pay with points.')}</p></div>{area && <a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/buy/us/${area}`}>{L('← 换个号码', '← Pick another number')}</a>}</div>
+    {offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title={L('这个号码已经被买走或下架了', 'This number has been taken or removed')}>
+      <p className="ol-muted">{L('号码列表每次打开都会刷新，回去挑一个还能选的号码吧。', 'The list refreshes every time you open it — go back and pick one that\'s still available.')}</p>
+      <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy/us">{L('重新选号', 'Pick again')}</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">{L('返回首页', 'Back to home')}</a></div>
     </Card> : offer.error ? <ErrorBox error={offer.error} onRetry={offer.reload} /> : offer.loading && !offer.data ? <Loading /> : offer.data && <div className="ol-stack">
-      {hold.status === 'taken' ? <Card title="这个号码刚刚被别人买走了">
-        <p className="ol-muted">换一个同区号的号码试试：</p>
+      {hold.status === 'taken' ? <Card title={L('这个号码刚刚被别人买走了', 'Someone just took this number')}>
+        <p className="ol-muted">{L('换一个同区号的号码试试：', 'Try another number in the same area code:')}</p>
         <div className="ol-choice-grid" style={{ marginTop: 12 }}>{hold.alternatives.map(item =>
           <a key={item.id} className="ol-choice" href={`/buy/checkout?number=${item.id}&plan=${planDays}`}><span className="ol-number">{formatPhone(item.number)}</span></a>)}</div>
-        {!hold.alternatives.length && <p className="ol-muted">这个区号暂时没有其他号码了。</p>}
-        <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-ghost ol-btn-sm" href={`/buy/us/${area}`}>回到号码列表</a></div>
+        {!hold.alternatives.length && <p className="ol-muted">{L('这个区号暂时没有其他号码了。', 'No other numbers in this area code right now.')}</p>}
+        <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-ghost ol-btn-sm" href={`/buy/us/${area}`}>{L('回到号码列表', 'Back to the list')}</a></div>
       </Card> : <>
         <NumberSummary number={offer.data.number.number} />
-        <Card title="选择时长">
+        <Card title={L('选择时长', 'Choose a duration')}>
           <div className="ol-choice-grid">{plans.map(plan => <button key={plan.days} type="button" className="ol-choice" aria-pressed={selected?.days === plan.days} onClick={() => setPlan(plan.days)}>
-            <strong>{plan.days} 天</strong><small className="ol-mono">{plan.points} 积分</small></button>)}</div>
-          {!plans.length && <Notice tone="warn">这个号码剩余有效期不足，暂时不能购买。</Notice>}
+            <strong>{plan.days} {L('天', 'days')}</strong><small className="ol-mono">{plan.points} {L('积分', 'points')}</small></button>)}</div>
+          {!plans.length && <Notice tone="warn">{L('这个号码剩余有效期不足，暂时不能购买。', 'This number doesn\'t have enough validity left to buy right now.')}</Notice>}
           <div style={{ marginTop: 14 }}><QuotaLine quota={offer.data.quota} /></div>
         </Card>
-        <Card title="支付">
+        <Card title={L('支付', 'Payment')}>
           {session.status === 'loading' ? <Loading /> : session.status !== 'user' ? <>
-            <p className="ol-muted">支付前需要登录或注册，完成后会回到这一页继续。</p>
-            <div className="ol-row" style={{ marginTop: 14 }}><Button size="lg" disabled={!selected} onClick={pay}>去支付</Button></div>
-          </> : !buyer ? <Notice tone="warn">请使用本站买家账号购买。代理和管理员账号不能下单。</Notice> : <>
-            {hold.status === 'locking' && <Loading label="正在为你锁定号码" />}
+            <p className="ol-muted">{L('支付前需要登录或注册，完成后会回到这一页继续。', 'Sign in or sign up to pay — you\'ll come right back to this page.')}</p>
+            <div className="ol-row" style={{ marginTop: 14 }}><Button size="lg" disabled={!selected} onClick={pay}>{L('去支付', 'Continue to pay')}</Button></div>
+          </> : !buyer ? <Notice tone="warn">{L('请使用本站买家账号购买。代理和管理员账号不能下单。', 'Please use a buyer account. Agent and admin accounts can\'t place orders.')}</Notice> : <>
+            {hold.status === 'locking' && <Loading label={L('正在为你锁定号码', 'Holding the number for you')} />}
             {hold.status === 'error' && <ErrorBox error={hold.error} onRetry={() => void lock()} />}
-            {hold.status === 'expired' && <Notice tone="warn">锁定已超时，号码已释放。<Button size="sm" variant="ghost" onClick={() => void lock()} style={{ marginLeft: 8 }}>重新锁定</Button></Notice>}
+            {hold.status === 'expired' && <Notice tone="warn">{L('锁定已超时，号码已释放。', 'Your hold expired and the number was released.')}<Button size="sm" variant="ghost" onClick={() => void lock()} style={{ marginLeft: 8 }}>{L('重新锁定', 'Hold again')}</Button></Notice>}
             {hold.status === 'held' && <>
               <div className="ol-lock-panel" role="status">
                 <Seal chars="已锁" size={52} stamp />
-                <p>号码已为你锁定，剩余 <Countdown until={hold.hold.expiresAt} onExpire={() => setHold({ status: 'expired' })} />，香燃尽前完成支付，超时自动释放。</p>
+                <p>{L('号码已为你锁定，剩余', 'The number is held for you —')} <Countdown until={hold.hold.expiresAt} onExpire={() => setHold({ status: 'expired' })} />{L('，香燃尽前完成支付，超时自动释放。', 'left. Pay before the incense burns out, or it\'s released automatically.')}</p>
                 <Incense until={hold.hold.expiresAt} total={lockSpan} />
               </div>
               <dl className="ol-kv" style={{ marginTop: 14 }}>
-                <dt>号码</dt><dd className="ol-mono">{formatPhone(hold.hold.number)}</dd>
-                <dt>时长</dt><dd>{selected?.days} 天</dd>
-                <dt>应付</dt><dd className="ol-mono">{selected?.points} 积分</dd>
-                <dt>当前余额</dt><dd className="ol-mono">{session.user.pointsBalance} 积分</dd>
+                <dt>{L('号码', 'Number')}</dt><dd className="ol-mono">{formatPhone(hold.hold.number)}</dd>
+                <dt>{L('时长', 'Duration')}</dt><dd>{selected?.days} {L('天', 'days')}</dd>
+                <dt>{L('应付', 'Total')}</dt><dd className="ol-mono">{selected?.points} {L('积分', 'points')}</dd>
+                <dt>{L('当前余额', 'Balance')}</dt><dd className="ol-mono">{session.user.pointsBalance} {L('积分', 'points')}</dd>
               </dl>
               {payError ? <div style={{ marginTop: 12 }}>{payError instanceof OwnlineApiError && payError.code === 'INSUFFICIENT_POINTS'
-                ? <Notice tone="bad">积分不足：还差 {Math.max(0, (selected?.points ?? 0) - session.user.pointsBalance)} 积分。内测期间积分由官方发放，请联系客服。</Notice>
+                ? <Notice tone="bad">{L('积分不足：还差', 'Not enough points: short by')} {Math.max(0, (selected?.points ?? 0) - session.user.pointsBalance)} {L('积分。内测期间积分由官方发放，请联系客服。', 'points. During the beta, points are issued officially — please contact support.')}</Notice>
                 : <Notice tone="bad">{errorText(payError)}</Notice>}</div> : null}
-              <div className="ol-row" style={{ marginTop: 16 }}><Button size="lg" disabled={paying || !selected} onClick={pay}>{paying ? '正在支付…' : `支付 ${selected?.points ?? ''} 积分`}</Button></div>
+              <div className="ol-row" style={{ marginTop: 16 }}><Button size="lg" disabled={paying || !selected} onClick={pay}>{paying ? L('正在支付…', 'Paying…') : L(`支付 ${selected?.points ?? ''} 积分`, `Pay ${selected?.points ?? ''} points`)}</Button></div>
             </>}
           </>}
         </Card>

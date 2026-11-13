@@ -4,6 +4,7 @@ import { navigate } from '../app/router';
 import { errorText } from './api';
 import { BRAND } from './brand';
 import { Seal } from './ink';
+import { L, LANG, setLang } from './i18n';
 import './ownline.css';
 
 // Ink spreads from where the pointer enters a choice slip (.ol-choice::before reads --mx/--my).
@@ -74,11 +75,11 @@ export function Badge({ tone = 'neutral', children }: { tone?: 'neutral' | 'good
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return <div className="ol-empty" role="status"><p>{title}</p>{children}</div>;
 }
-export function Loading({ label = '正在加载' }: { label?: string }) {
+export function Loading({ label = L('正在加载', 'Loading') }: { label?: string }) {
   return <div className="ol-loading" role="status" aria-live="polite"><span className="ol-spinner" aria-hidden="true" />{label}</div>;
 }
 export function ErrorBox({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  return <div className="ol-error" role="alert"><p>{errorText(error)}</p>{onRetry && <Button size="sm" variant="ghost" onClick={onRetry}>重试</Button>}</div>;
+  return <div className="ol-error" role="alert"><p>{errorText(error)}</p>{onRetry && <Button size="sm" variant="ghost" onClick={onRetry}>{L('重试', 'Retry')}</Button>}</div>;
 }
 export function Notice({ tone = 'info', children }: { tone?: 'info' | 'warn' | 'bad' | 'good'; children: ReactNode }) {
   return <div className={`ol-notice ol-notice-${tone}`} role={tone === 'bad' ? 'alert' : 'status'}>{children}</div>;
@@ -101,7 +102,7 @@ export function Modal({ title, desc, seal, wide = false, onClose, children, foot
       <div className={`ol-modal${wide ? ' is-wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <header>
           <div className="ol-modal-title">{seal && <Seal chars={seal} size={42} />}<div><h2>{title}</h2>{desc && <p>{desc}</p>}</div></div>
-          <button type="button" className="ol-modal-close" aria-label="关闭" onClick={onClose}>×</button>
+          <button type="button" className="ol-modal-close" aria-label={L('关闭', 'Close')} onClick={onClose}>×</button>
         </header>
         <div className="ol-modal-body">{children}</div>
         {footer && <footer>{footer}</footer>}
@@ -131,7 +132,14 @@ export function ThemeToggle() {
     try { localStorage.setItem('theme', next ? 'dark' : 'light'); } catch { /* storage may be unavailable */ }
     setDark(next);
   };
-  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? '切换到浅色' : '切换到深色'} title={dark ? '昼' : '夜'} style={{ fontFamily: 'var(--ol-brush-font)' }}>{dark ? '昼' : '夜'}</button>;
+  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? L('切换到浅色', 'Switch to light mode') : L('切换到深色', 'Switch to dark mode')} title={dark ? L('昼', 'Light') : L('夜', 'Dark')} style={{ fontFamily: 'var(--ol-brush-font)' }}>{dark ? '昼' : '夜'}</button>;
+}
+
+/** 中 / EN switch; the choice is remembered and the page reloads in that language. */
+export function LangToggle({ className = 'ol-icon-btn' }: { className?: string }) {
+  const next = LANG === 'zh' ? 'en' : 'zh';
+  return <button type="button" className={`${className} ol-lang-btn`} onClick={() => setLang(next)} lang={next === 'en' ? 'en' : 'zh-CN'}
+    aria-label={LANG === 'zh' ? 'Switch to English' : '切换到中文'} title={LANG === 'zh' ? 'English' : '中文'}>{LANG === 'zh' ? 'EN' : '中'}</button>;
 }
 
 export function Brand({ href = '/' }: { href?: string }) {
@@ -139,9 +147,9 @@ export function Brand({ href = '/' }: { href?: string }) {
 }
 
 /** Copies text and briefly shows "已复制". */
-export function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
+export function CopyButton({ text, label = L('复制', 'Copy') }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
-  return <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(text).catch(() => undefined); setDone(true); window.setTimeout(() => setDone(false), 1500); }}>{done ? '已复制' : label}</Button>;
+  return <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(text).catch(() => undefined); setDone(true); window.setTimeout(() => setDone(false), 1500); }}>{done ? L('已复制', 'Copied') : label}</Button>;
 }
 
 export function go(href: string, replace = false) { navigate(href, replace); }
