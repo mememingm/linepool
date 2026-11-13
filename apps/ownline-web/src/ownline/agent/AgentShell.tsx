@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import type { PcSession } from '@linepool/contracts';
 import type { OwnlineNumberStatus, OwnlineShopProfileInput, OwnlineStockInput } from '@linepool/contracts/ownline';
-import { api, errorText } from '../api';
+import { api, errorText, OwnlineApiError } from '../api';
 import { logout, useSession } from '../session';
 import { Button, ErrorBox, Loading, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
@@ -36,6 +36,14 @@ export const STATUS: Record<OwnlineNumberStatus, { label: string; tone: Tone }> 
   AVAILABLE: { label: '在售', tone: 'ok' }, LOCKED: { label: '锁定中', tone: 'info' }, LEASED: { label: '已售', tone: 'seal' },
   HELD: { label: '保留期', tone: 'warn' }, PENDING: { label: '待处理', tone: 'warn' }, UNAVAILABLE: { label: '不可用', tone: 'bad' },
 };
+/** Why an UNAVAILABLE number cannot be sold (from the inventory API). */
+const UNAVAILABLE: Record<NonNullable<AgentNumber['unavailableReason']>, { label: string; hint: string }> = {
+  OFFLINE: { label: '离线', hint: 'PC 显示号码离线，请在 PC 侧恢复在线后再上架。' },
+  EXPIRED: { label: 'PC 已过期', hint: '号码在 PC 上已过期，请在 PC 续期，同步后自动恢复。' },
+  EXPIRY_UNKNOWN: { label: '缺少有效期', hint: 'PC 没有返回号码有效期，平台无法确认能租多久，暂不上架。' },
+  MISSING: { label: 'PC 已移除', hint: '最近一次同步时 PC 上已经没有这个号码。' },
+};
+const statusLabel = (n: AgentNumber) => n.status === 'UNAVAILABLE' && n.unavailableReason ? `不可用 · ${UNAVAILABLE[n.unavailableReason].label}` : STATUS[n.status].label;
 const STOCK: Record<StockOrder['status'], { label: string; tone: Tone; step: number }> = {
   SUBMITTED: { label: '已提交', tone: 'info', step: 1 }, PROCESSING: { label: '处理中', tone: 'info', step: 2 }, SUCCEEDED: { label: '成功', tone: 'ok', step: 3 }, FAILED: { label: '失败', tone: 'bad', step: 3 },
 };
@@ -56,14 +64,17 @@ export default function AgentShell({ path }: { path: string }) {
   const { session, refresh } = useSession();
   if (session.status === 'loading') return <ConsoleLoading />;
   if (session.status === 'error') return <div className="ol-app"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
-  if (session.status === 'anonymous' || session.user.authKind !== 'PINCLODE' || session.user.role === 'ADMIN') return <AgentLogin signedIn={session.status === 'user'} />;
+  if (session.status === 'anonymous' || session.user.authKind !== 'PINCLODE' || session.user.role === 'ADMIN') return <AgentLogin signedIn={session.status === 'user'} admin={session.status === 'user' && session.user.role === 'ADMIN'} />;
   return <AgentConsole path={path} name={session.user.displayName} />;
 }
 
 function AgentConsole({ path, name }: { path: string; name: string }) {
   const pc = useLoad(signal => api.pcSession(signal), [], 30000);
   const numbers = useLoad(signal => api.agentNumbers(signal), [], 30000);
-  const stock = useLoad(signal => api.stockOrders(signal), [], 8000);
+  // Real-PC mode does not register stock ordering until PC offers a purchase API (404); stop polling and explain instead.
+  const [stockOff, setStockOff] = useState(false);
+  const stock = useLoad(signal => api.stockOrders(signal), [], stockOff ? undefined : 8000);
+  useEffect(() => { if (stock.error instanceof OwnlineApiError && stock.error.status === 404) setStockOff(true); }, [stock.error]);
   const shop = useLoad(signal => api.agentShop(signal), []);
   const messages = useLoad(signal => api.pcMessages(undefined, signal), [], 20000);
   const connection = pc.data?.connection;
@@ -88,10 +99,10 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   const search = (term: string): PaletteHit[] => {
     const d = digits(term);
     if (d.length < 2) return [];
-    return list.filter(n => digits(n.number).includes(d)).slice(0, 6).map(n => ({ key: n.id, label: formatPhone(n.number), sub: `${STATUS[n.status].label}${n.leaseExpiresAt ? ` · 到期 ${formatTime(n.leaseExpiresAt)}` : ''}`, href: `/agent/inventory?numberId=${n.id}`, icon: Smartphone }));
+    return list.filter(n => digits(n.number).includes(d)).slice(0, 6).map(n => ({ key: n.id, label: formatPhone(n.number), sub: `${statusLabel(n)}${n.leaseExpiresAt ? ` · 到期 ${formatTime(n.leaseExpiresAt)}` : ''}`, href: `/agent/inventory?numberId=${n.id}`, icon: Smartphone }));
   };
   const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/agent' ? { ...item, badge: alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length || undefined } : item) }));
-  const ctx = { pc, numbers, stock, shop, messages, name, alerts, health };
+  const ctx = { pc, numbers, stock, stockOff, shop, messages, name, alerts, health };
   const pages: Record<string, ReactNode> = {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <Stock {...ctx} />,
     '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />,
@@ -107,11 +118,11 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
 type Ctx = {
   pc: ReturnType<typeof useLoad<PcSession>>; numbers: ReturnType<typeof useLoad<AgentNumber[]>>; stock: ReturnType<typeof useLoad<StockOrder[]>>;
   shop: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.agentShop>>>>; messages: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.pcMessages>>>>;
-  name: string; alerts: AlertItem[]; health: ReturnType<typeof connectionHealth>;
+  name: string; alerts: AlertItem[]; health: ReturnType<typeof connectionHealth>; stockOff: boolean;
 };
 
 // ---------------------------------------------------------------- 总览
-function Overview({ numbers, stock, shop, messages, name, alerts, health }: Ctx) {
+function Overview({ numbers, stock, stockOff, shop, messages, name, alerts, health }: Ctx) {
   useTitle('代理总览');
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const list = numbers.data;
@@ -163,7 +174,7 @@ function Overview({ numbers, stock, shop, messages, name, alerts, health }: Ctx)
       <Panel span={7} title="最新短信" desc="自己连接下所有号码" action={<a href="/agent/messages">全部短信</a>} pad={false}>
         {!msgs ? <div className="oc-panel-body"><SkeletonRows /></div> : msgs.length ? <div className="oc-feed">{msgs.slice(0, 5).map(m => <MessageRow key={m.id} m={m} ago={ago} />)}</div>
           : <Empty icon={MessageSquare} title="还没有短信" />}</Panel>
-      <Panel span={5} title="进货动态" action={<a href="/agent/stock">全部进货单</a>}>{!stock.data ? <SkeletonRows /> : stock.data.length ? <div className="oc-rows">
+      <Panel span={5} title="进货动态" action={<a href="/agent/stock">全部进货单</a>}>{stockOff ? <Empty icon={Truck} title="在线进货暂未开通" desc="请在 PC 后台买号，号码会自动同步到库存。" /> : !stock.data ? <SkeletonRows /> : stock.data.length ? <div className="oc-rows">
         {stock.data.slice(0, 5).map(o => <StockLine key={o.id} o={o} ago={ago} />)}</div>
         : <Empty icon={Truck} title="还没有进货单" action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/stock">第一次进货</a>} />}</Panel>
     </div>
@@ -220,7 +231,7 @@ function Inventory({ pc, numbers }: Ctx) {
   return <>
     <PageHead eyebrow="资源" title="号码库存" lead="号码来自你自己的 PC 连接。在售号码会出现在官方站或你的店铺；已售号码显示号主的到期时间。"
       actions={<><Button variant="ghost" onClick={numbers.reload}><RefreshCw size={15} aria-hidden="true" />刷新</Button>
-        <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [['号码', '区号', '状态', '已售到期'], ...rows.map(n => [n.number, n.area, STATUS[n.status].label, n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />导出</Button>
+        <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [['号码', '区号', '状态', '已售到期'], ...rows.map(n => [n.number, n.area, statusLabel(n), n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />导出</Button>
         <a className="ol-btn ol-btn-primary ol-btn-md" href="/agent/stock"><PackagePlus size={15} aria-hidden="true" />进货</a></>} />
     <div className="oc-split">
       <section className="oc-panel">
@@ -235,7 +246,7 @@ function Inventory({ pc, numbers }: Ctx) {
           paged.visible.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>号码</th><th>状态</th><th>已售到期</th><th /></tr></thead>
             <tbody>{paged.visible.map(n => <tr key={n.id} data-clickable tabIndex={0} aria-selected={selected === n.id} onClick={() => select(n.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(n.id); } }}>
               <td><span className="oc-num">{formatPhone(n.number)}</span><span className="oc-cell-sub">区号 {n.area ?? '—'}</span></td>
-              <td><Dot tone={STATUS[n.status].tone}>{STATUS[n.status].label}</Dot></td>
+              <td><Dot tone={STATUS[n.status].tone}>{statusLabel(n)}</Dot></td>
               <td>{n.leaseExpiresAt ? <ExpiryTag at={n.leaseExpiresAt} /> : <span className="ol-muted">—</span>}</td>
               <td style={{ textAlign: 'right' }}><a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/agent/messages?numberId=${pc.data?.numbers.find(p => digits(p.phoneNumber) === digits(n.number))?.id ?? n.id}`} onClick={event => event.stopPropagation()}>看码</a></td>
             </tr>)}</tbody></table></div>
@@ -264,11 +275,12 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
       <div className="ol-row" style={{ marginTop: 10 }}><Dot tone={s.tone}>{s.label}</Dot>{n.leaseExpiresAt && <ExpiryTag at={n.leaseExpiresAt} />}</div></header>
     <div className="oc-panel-body">
       {n.status === 'LEASED' && <Notice tone="info">号码已售出，号主租期内收到的短信只投给号主。你仍可以在这里看到自己连接上的短信。</Notice>}
+      {n.status === 'UNAVAILABLE' && n.unavailableReason && <Notice tone="bad">{UNAVAILABLE[n.unavailableReason].hint}</Notice>}
       {n.status === 'PENDING' && <Notice tone="warn">号码过了保留期，正在等待管理员满冷却期后重新上架，期间不会再卖。</Notice>}
       <dl className="oc-facts" style={{ marginTop: 14 }}>
-        <dt>状态</dt><dd>{s.label}</dd>
+        <dt>状态</dt><dd>{statusLabel(n)}</dd>
         <dt>号主到期</dt><dd>{n.leaseExpiresAt ? formatTime(n.leaseExpiresAt) : '—'}</dd>
-        <dt>PC 有效期</dt><dd>{pcExpires ? formatTime(pcExpires) : '长期有效'}</dd>
+        <dt>PC 有效期</dt><dd>{pcExpires ? formatTime(pcExpires) : 'PC 未提供'}</dd>
       </dl>
       <div className="ol-row" style={{ marginTop: 16 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href={`/agent/messages?numberId=${id}`}><MessageSquare size={14} aria-hidden="true" />去取码</a></div>
       <p className="oc-section-label">最近短信</p>
@@ -281,7 +293,7 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
 
 // ---------------------------------------------------------------- 进货
 const QUICK_AREAS = ['213', '310', '415', '646', '212', '305', '312', '512', '702', '206'];
-function Stock({ stock, numbers }: Ctx) {
+function Stock({ stock, numbers, stockOff }: Ctx) {
   useTitle('进货');
   const statusParam = useQueryParam('status');
   const [filter, setFilter] = useState<StockOrder['status'] | ''>((statusParam as StockOrder['status']) || '');
@@ -303,6 +315,11 @@ function Stock({ stock, numbers }: Ctx) {
   const running = orders.filter(o => o.status === 'SUBMITTED' || o.status === 'PROCESSING').length;
   const done = orders.filter(o => o.status === 'SUCCEEDED' || o.status === 'FAILED');
   const rate = done.length ? done.filter(o => o.status === 'SUCCEEDED').length / done.length * 100 : 0;
+  if (stockOff) return <>
+    <PageHead eyebrow="资源" title="进货" lead="在线进货需要 PC 提供买号接口，目前尚未开通。" />
+    <Panel span={12} title="在线进货暂未开通"><Empty icon={PackagePlus} title="请先在 PC 后台购买号码" desc="在 PC 后台买到的号码会在下一次同步时自动进入号码库存，无需在这里操作。PC 开放买号接口后，这里会自动启用。"
+      action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/inventory">查看号码库存</a>} /></Panel>
+  </>;
   return <>
     <PageHead eyebrow="资源" title="进货" lead="向 PC 下单买号，买卡、写卡由 PC 完成。成功后号码会在下一次同步时进入库存。进货费用由 PC 从你的账户扣除，本站不记录成本。" />
     <div className="oc-kpis">
@@ -496,7 +513,7 @@ function SettingsPage({ shop, numbers }: { shop: Ctx['shop']; numbers: AgentNumb
 }
 
 // ---------------------------------------------------------------- 登录
-function AgentLogin({ signedIn }: { signedIn: boolean }) {
+function AgentLogin({ signedIn, admin }: { signedIn: boolean; admin: boolean }) {
   useTitle('代理登录');
   const [error, setError] = useState<unknown>(null);
   const start = async () => {
@@ -510,10 +527,10 @@ function AgentLogin({ signedIn }: { signedIn: boolean }) {
           <h1 style={{ fontSize: 'clamp(30px, 5vw, 44px)', marginTop: 8 }}>代理工作台</h1></div>
         <Seal chars="代理" size={64} stamp />
       </div>
-      <p className="ol-muted" style={{ marginTop: 14 }}>代理使用 PinClode 账号登录，只能查看自己 PC 连接下的号码和短信。{signedIn ? '当前登录的不是代理账号。' : ''}</p>
+      <p className="ol-muted" style={{ marginTop: 14 }}>代理使用 PinClode 账号登录，只能查看自己 PC 连接下的号码和短信。{admin ? '当前登录的是管理员账号，管理员请使用管理后台。' : signedIn ? '当前登录的不是代理账号。' : ''}</p>
       <ol style={{ margin: '22px 0 0', paddingLeft: 20, display: 'grid', gap: 6, color: 'var(--ol-ink-2)' }}><li>前往 PinClode 登录</li><li>确认授权</li><li>自动回到代理工作台</li></ol>
       {error ? <div style={{ marginTop: 14 }}><Notice tone="bad">{errorText(error)}</Notice></div> : null}
-      <div className="ol-row" style={{ marginTop: 22 }}><Button size="lg" onClick={() => void start()}>使用 PinClode 登录</Button><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">返回首页</a></div>
+      <div className="ol-row" style={{ marginTop: 22 }}>{admin ? <a className="ol-btn ol-btn-primary ol-btn-lg" href="/admin">进入管理后台</a> : null}<Button size="lg" variant={admin ? 'ghost' : undefined} onClick={() => void start()}>{admin ? '换代理账号登录' : '使用 PinClode 登录'}</Button><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">返回首页</a></div>
     </div>
   </main></div>;
 }

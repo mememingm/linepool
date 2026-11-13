@@ -83,7 +83,10 @@ export default function Checkout() {
   return <PublicLayout active="buy"><main className="ol-main ol-narrow">
     <Steps current={hold.status === 'held' ? 4 : 3} />
     <div className="ol-page-head"><div><h1>确认订单</h1><p>选择时长，确认后用积分支付。</p></div>{area && <a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/buy/us/${area}`}>← 换个号码</a>}</div>
-    {offer.error ? <ErrorBox error={offer.error} /> : offer.loading && !offer.data ? <Loading /> : offer.data && <div className="ol-stack">
+    {offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title="这个号码已经被买走或下架了">
+      <p className="ol-muted">号码列表每次打开都会刷新，回去挑一个还能选的号码吧。</p>
+      <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy/us">重新选号</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">返回首页</a></div>
+    </Card> : offer.error ? <ErrorBox error={offer.error} onRetry={offer.reload} /> : offer.loading && !offer.data ? <Loading /> : offer.data && <div className="ol-stack">
       {hold.status === 'taken' ? <Card title="这个号码刚刚被别人买走了">
         <p className="ol-muted">换一个同区号的号码试试：</p>
         <div className="ol-choice-grid" style={{ marginTop: 12 }}>{hold.alternatives.map(item =>

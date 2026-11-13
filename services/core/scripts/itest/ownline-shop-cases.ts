@@ -235,7 +235,7 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
         agentId: officialCandidate.agentId, kind: 'OFFICIAL', reason: 'Check unique official shop',
       });
       assert.equal(existingOfficial.status, 409);
-      assert.equal(existingOfficial.body.error?.code, 'SHOP_ALREADY_OPEN');
+      assert.equal(existingOfficial.body.error?.code, 'OFFICIAL_SHOP_EXISTS');
       const activeOfficialCount = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM shops
         WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE'`);
       assert.equal(activeOfficialCount.rows[0]?.count, 1);

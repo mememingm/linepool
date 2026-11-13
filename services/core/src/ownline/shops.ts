@@ -158,7 +158,7 @@ export class OwnlineShops {
         if (existingAgentShop) throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'This agent already has an active shop');
         if (input.kind === 'OFFICIAL') {
           const { rowCount } = await client.query(`SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' FOR UPDATE`);
-          if (rowCount) throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'An official shop is already active');
+          if (rowCount) throw new ApiFailure(409, 'OFFICIAL_SHOP_EXISTS', 'An official shop is already active; suspend it first');
         }
         if (input.slug) {
           const { rowCount } = await client.query('SELECT 1 FROM ownline_shop_profiles WHERE slug=$1', [input.slug]);
@@ -181,8 +181,11 @@ export class OwnlineShops {
       });
     } catch (error) {
       if (failureCode(error, 'ownline_shop_profiles_slug_key')) throw new ApiFailure(409, 'SHOP_SLUG_TAKEN', 'This shop address is already in use');
-      if (failureCode(error, 'shops_one_active_per_agent') || failureCode(error, 'shops_one_active_official')) {
-        throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'An active shop already exists for this agent or the official storefront');
+      if (failureCode(error, 'shops_one_active_official')) {
+        throw new ApiFailure(409, 'OFFICIAL_SHOP_EXISTS', 'An official shop is already active; suspend it first');
+      }
+      if (failureCode(error, 'shops_one_active_per_agent')) {
+        throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'This agent already has an active shop');
       }
       throw error;
     }

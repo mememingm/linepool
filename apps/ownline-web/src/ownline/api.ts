@@ -136,7 +136,7 @@ export function errorText(error: unknown): string {
     INSUFFICIENT_POINTS: '积分不足', LEASE_NOT_RENEWABLE: '这个号码已过保留期，不能再续费', LEASE_NOT_FOUND: '找不到这个号码',
     PACK_UNAVAILABLE: '叠加包暂时不可购买', AGENT_CONNECTION_REQUIRED: '请先完成 PinClode 授权', SHOP_NOT_FOUND: '页面不存在',
     RELIST_TOO_EARLY: '冷却期还没到，暂时不能重新上架', NUMBER_NOT_PENDING: '这个号码不在待处理状态', SHOP_SLUG_TAKEN: '这个店铺地址已被使用',
-    SHOP_ALREADY_OPEN: '这个代理已经有店铺了', OFFICIAL_SHOP_NOT_CONFIGURED: '暂未开售', SELF_SERVICE_ACCOUNT_REQUIRED: '请使用本站账号购买',
+    SHOP_ALREADY_OPEN: '这个代理已经有店铺了', OFFICIAL_SHOP_EXISTS: '已有一家官方店铺在营业，请先停用它再任命新的官方店铺', OFFICIAL_SHOP_NOT_CONFIGURED: '暂未开售', SELF_SERVICE_ACCOUNT_REQUIRED: '请使用本站账号购买',
     VALIDATION_ERROR: '填写的内容不完整或格式不对', IDEMPOTENCY_CONFLICT: '请求重复，请刷新后再试', REASON_REQUIRED: '请填写原因',
   };
   return messages[error.code] ?? (error.status >= 500 ? '服务暂不可用，请稍后重试' : `操作没有完成（${error.code}）`);

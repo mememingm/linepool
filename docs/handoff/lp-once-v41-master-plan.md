@@ -1979,3 +1979,11 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 - 证据：contracts/core/ownline-web 类型检查退出 0；OwnLine 集成 41/41，`_itest` 库已删除；日志 `services/core/.local/ownline-integration-20261113d.log`。
 - 未动：前端 agent WIP 文件（F1/F2/F7）、运行中的 3030/5198/5199 进程；未提交。
 - 下一步：用户处理 B1/B2/B3/B5/F8；前端 agent 接入 `unavailableReason` 与 F1/F2；重启 3030 使新字段生效。
+
+#### RUN-20261113-ownline-mock-retire-and-ui-fixes
+
+- 用户授权：提交前端 WIP 后直接改 F1/F2/F7；删除 mock 账号；保留代理套餐接口并计划代理自定价。
+- 提交 `266916f`（前端 WIP + mock 删除 + 部署件）。随后在 `ownline_sandbox` 单事务下线 mock 店铺/连接/代理/用户并写审计；未物理删除（删除守卫、身份不可变守卫、订单与积分外键）。
+- 新错误码 `OFFICIAL_SHOP_EXISTS` 修复“该代理已经有店铺了”误报；F1/F2/F7 与库存不可用原因展示完成。
+- 证据：ownline-web tsc 0；OwnLine 集成 41/41，`_itest` 已删。详见 `output/reports/ownline-remaining-20261113.md` 第 11 节。
+- 下一步：用户在后台把选定的真实代理（role=USER）任命为官方店铺；PC 为号码补 `expiresAt` 并恢复在线；重启 3030 使后端改动生效；代理自定价另立任务。
