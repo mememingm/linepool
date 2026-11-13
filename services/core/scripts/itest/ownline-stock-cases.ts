@@ -6,6 +6,7 @@ import { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
 import { MockOwnlinePcProvider } from '../../src/ownline/pc-mock.js';
 import { OwnlineStock } from '../../src/ownline/stock.js';
+import { OwnlineAgentInventory } from '../../src/ownline/agent-inventory.js';
 
 type AgentFixture = {
   userId: string;
@@ -98,7 +99,7 @@ async function expireMockOperations(db: Database) {
 
 async function openStock(db: Database, environment: Environment) {
   const provider = new MockOwnlinePcProvider(db, environment);
-  return { provider, stock: new OwnlineStock(db, environment, provider) };
+  return { provider, stock: new OwnlineStock(db, environment, provider, new OwnlineAgentInventory(db, environment)) };
 }
 
 export async function runOwnlineStockTests(db: Database, environment: Environment): Promise<void> {

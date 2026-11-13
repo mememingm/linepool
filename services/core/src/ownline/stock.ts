@@ -6,6 +6,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { OwnlinePcProvider } from './pc-provider.js';
+import { OwnlineAgentInventory } from './agent-inventory.js';
 
 type AgentIdentity = { id: string; authKind: 'LOCAL' | 'PINCLODE'; agentId: string | null };
 type AgentConnection = {
@@ -33,8 +34,6 @@ type StockRow = {
   created_at: Date;
   updated_at: Date;
 };
-type NumberRow = { id: string; phone_number: string; status: OwnlineNumberStatus; lease_expires_at: Date | null };
-
 function stockView(row: StockRow): OwnlineStockOrder {
   return { id: row.id, country: row.country, areaCode: row.area_code, quantity: row.quantity, status: row.status,
     delivered: row.delivered, failureReason: row.failure_reason, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString() };
@@ -46,7 +45,8 @@ export class OwnlineStock implements OnApplicationBootstrap, OnModuleDestroy {
   private running?: Promise<void>;
   private stopping = false;
 
-  constructor(private readonly db: Database, private readonly environment: Environment, private readonly provider: OwnlinePcProvider) {}
+  constructor(private readonly db: Database, private readonly environment: Environment, private readonly provider: OwnlinePcProvider,
+    private readonly inventory: OwnlineAgentInventory) {}
 
   private requireSandbox() {
     const values = this.environment.values;
@@ -119,29 +119,7 @@ export class OwnlineStock implements OnApplicationBootstrap, OnModuleDestroy {
   async agentNumbers(user: AgentIdentity): Promise<{ items: {
     id: string; number: string; area: string | null; status: OwnlineNumberStatus; leaseExpiresAt: string | null;
   }[] }> {
-    return this.db.transaction(async client => {
-      const connection = await this.ownConnection(client, user, false);
-      const { rows } = await client.query<NumberRow>(`SELECT n.id,n.phone_number,
-          CASE WHEN lease.status='ACTIVE' THEN 'LEASED'
-            WHEN lease.status='HELD' THEN 'HELD'
-            WHEN release.id IS NOT NULL THEN 'PENDING'
-            WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
-            WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND n.resource_expires_at>now() THEN 'AVAILABLE'
-            ELSE 'UNAVAILABLE' END AS status,
-          CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at
-        FROM phone_numbers n
-        LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
-        LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
-        LEFT JOIN ownline_number_locks lock ON lock.number_id=n.id AND lock.expires_at>now()
-        WHERE n.upstream_account_id=$1 ORDER BY n.created_at DESC,n.id DESC`, [connection.id]);
-      return { items: rows.map(row => ({
-        id: row.id,
-        number: row.phone_number,
-        area: /^\+1([2-9]\d{2})/.exec(row.phone_number)?.[1] ?? null,
-        status: row.status,
-        leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
-      })) };
-    });
+    return this.inventory.numbers(user);
   }
 
   async adminOrders(): Promise<{ items: (OwnlineStockOrder & { agent: string })[] }> {

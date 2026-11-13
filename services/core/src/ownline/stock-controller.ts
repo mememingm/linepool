@@ -22,11 +22,6 @@ export class OwnlineStockController {
   async orders(@Req() request: SessionRequest) {
     return { data: await this.stock.agentOrders(request.user) };
   }
-
-  @Get('numbers')
-  async numbers(@Req() request: SessionRequest) {
-    return { data: await this.stock.agentNumbers(request.user) };
-  }
 }
 
 @Controller('ownline/admin')

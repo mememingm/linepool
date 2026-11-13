@@ -1,0 +1,56 @@
+import { Injectable } from '@nestjs/common';
+import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { ApiFailure } from '../http.js';
+
+type AgentIdentity = { id: string; authKind: 'LOCAL' | 'PINCLODE'; agentId: string | null };
+type NumberRow = { id: string; phone_number: string; status: OwnlineNumberStatus; lease_expires_at: Date | null };
+
+/**
+ * Read-only inventory for a trusted agent connection. Purchase/quota stay behind the mock-only provider, so this
+ * service must not depend on it: a real-PC agent still needs to see which numbers the snapshot imported.
+ */
+@Injectable()
+export class OwnlineAgentInventory {
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
+
+  async numbers(user: AgentIdentity): Promise<{ items: {
+    id: string; number: string; area: string | null; status: OwnlineNumberStatus; leaseExpiresAt: string | null;
+  }[] }> {
+    if (user.authKind !== 'PINCLODE' || !user.agentId) {
+      throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
+    }
+    return this.db.transaction(async client => {
+      const { rows: [connection] } = await client.query<{ id: string }>(`SELECT a.id FROM upstream_accounts a
+        JOIN agents g ON g.id=a.agent_id AND g.user_id=$1 AND g.status='ACTIVE'
+        JOIN users u ON u.id=g.user_id AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
+        JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
+          AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
+        WHERE a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
+          AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1
+        FOR SHARE OF a,g,u,i`, [user.id, user.agentId, this.environment.pcProvider]);
+      if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
+      const { rows } = await client.query<NumberRow>(`SELECT n.id,n.phone_number,
+          CASE WHEN lease.status='ACTIVE' THEN 'LEASED'
+            WHEN lease.status='HELD' THEN 'HELD'
+            WHEN release.id IS NOT NULL THEN 'PENDING'
+            WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
+            WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND n.resource_expires_at>now() THEN 'AVAILABLE'
+            ELSE 'UNAVAILABLE' END AS status,
+          CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at
+        FROM phone_numbers n
+        LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
+        LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
+        LEFT JOIN ownline_number_locks lock ON lock.number_id=n.id AND lock.expires_at>now()
+        WHERE n.upstream_account_id=$1 ORDER BY n.created_at DESC,n.id DESC`, [connection.id]);
+      return { items: rows.map(row => ({
+        id: row.id,
+        number: row.phone_number,
+        area: /^\+1([2-9]\d{2})/.exec(row.phone_number)?.[1] ?? null,
+        status: row.status,
+        leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
+      })) };
+    });
+  }
+}

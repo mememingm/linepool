@@ -18,6 +18,8 @@ import { OwnlineShops } from './shops.js';
 import { OwnlineAccountController, OwnlinePcController } from './site-controller.js';
 import { OwnlineStock } from './stock.js';
 import { OwnlineAdminStockController, OwnlineStockController } from './stock-controller.js';
+import { OwnlineAgentInventory } from './agent-inventory.js';
+import { OwnlineAgentInventoryController } from './agent-inventory-controller.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -30,7 +32,7 @@ function mockSandbox(environment: Environment) {
 
 export function ownlineProviders(environment: Environment): Provider[] {
   const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
-    OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep];
+    OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory];
   if (!mockSandbox(environment)) return commerce;
   return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
     OwnlineQuotaService, OwnlineSmsPacks, OwnlineQuotaSweep, OwnlinePackSweep];
@@ -40,6 +42,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
   const controllers: Type<unknown>[] = [OwnlineAccountController, OwnlinePcController, OwnlineAdminSessionController,
     OwnlineCatalogController, OwnlineHoldsController, OwnlineOrdersController, OwnlineLeasesController, OwnlinePointsController,
     OwnlineMessageController,
-    OwnlineAdminController, OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController];
+    OwnlineAdminController, OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController,
+    OwnlineAgentInventoryController];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }
