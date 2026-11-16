@@ -65,7 +65,7 @@ function near(actual: string | Date, expected: Date, tolerance = 10_000) {
   assert.ok(Math.abs(value - expected.getTime()) <= tolerance, `${new Date(value).toISOString()} is not within ${tolerance}ms of ${expected.toISOString()}`);
 }
 
-async function phone(db: Database, connectionId: string, area: string, days: number): Promise<NumberFixture> {
+async function phone(db: Database, connectionId: string, area: string, days: number, shopId: string | null): Promise<NumberFixture> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const number = `+1${area}${randomInt(2, 10)}${randomInt(0, 1_000_000).toString().padStart(6, '0')}`;
     const id = randomUUID();
@@ -77,6 +77,11 @@ async function phone(db: Database, connectionId: string, area: string, days: num
           VALUES($1,'us',$2,$3,'ONLINE',now()+$4::int*interval '1 day',ARRAY['NUMBER_LEASE'])`, [id, number, connectionId, days]);
         await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
           VALUES($1,$2,$3,NULL)`, [account.provider, `itest-ownline:${id}`, id]);
+        if (shopId) {
+          const { rowCount } = await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+            SELECT $1,$2,true,created_by FROM shops WHERE id=$2`, [id, shopId]);
+          assert.equal(rowCount, 1, 'listed commerce fixture must belong to its shop');
+        }
       });
       return { id, number, area };
     } catch (error) {
@@ -101,10 +106,10 @@ async function buyer(db: Database, points: number) {
   return userId;
 }
 
-async function plan(db: Database, days: 7 | 30) {
+async function plan(db: Database, shopId: string, days: 7 | 30) {
   const { rows: [row] } = await db.query<{ days: 7 | 30; points_price: number; version: number }>(
-    `SELECT days,points_price,version FROM lease_plans WHERE storefront_id='ownline' AND days=$1 AND active`, [days]);
-  assert.ok(row, `OwnLine ${days}-day plan must be seeded`);
+    'SELECT days,points_price,version FROM ownline_shop_plans WHERE shop_id=$1 AND days=$2 AND active', [shopId, days]);
+  assert.ok(row, `OwnLine shop ${shopId} ${days}-day plan must be seeded`);
   return row;
 }
 
@@ -121,6 +126,10 @@ async function seed(db: Database): Promise<Fixtures> {
       FROM shops shop JOIN upstream_accounts account ON account.id=shop.connection_id
       WHERE shop.site_id='ownline' AND shop.kind='OFFICIAL' AND shop.status='ACTIVE'`);
   assert.ok(official, 'OwnLine seed must create an active official shop');
+  await db.query(`INSERT INTO ownline_plan_durations(days,enabled,sort_order) VALUES(7,true,-1)
+    ON CONFLICT(days) DO UPDATE SET enabled=true,sort_order=excluded.sort_order,updated_at=now()`);
+  await db.query(`INSERT INTO ownline_shop_plans(shop_id,days,points_price) VALUES($1,7,70)
+    ON CONFLICT(shop_id,days) DO NOTHING`, [official.shop_id]);
 
   // A second AGENT connection with no official shop proves that only official-shop numbers are sold.
   const agentUserId = randomUUID(), agentId = randomUUID(), connectionId = randomUUID(), subject = `itest-ownline-${randomUUID()}`;
@@ -136,23 +145,23 @@ async function seed(db: Database): Promise<Fixtures> {
         ARRAY['NUMBER_LEASE'],ARRAY['NUMBER_LEASE'],now()+interval '1 day',now())`,
     [connectionId, `itest-ownline-${randomUUID()}`, agentId, subject]);
   });
-  const agentOnly = await phone(db, connectionId, '213', 90);
+  const agentOnly = await phone(db, connectionId, '213', 90, null);
 
   return {
     adminId: admin.id, shopId: official.shop_id, provider: official.provider,
     buyerA: await buyer(db, 2000), buyerB: await buyer(db, 1000), poorBuyer: await buyer(db, 0),
     numbers: {
-      lock: await phone(db, official.connection_id, '213', 90),
-      replacement: await phone(db, official.connection_id, '213', 90),
-      rent: await phone(db, official.connection_id, '415', 90),
+      lock: await phone(db, official.connection_id, '213', 90, official.shop_id),
+      replacement: await phone(db, official.connection_id, '213', 90, official.shop_id),
+      rent: await phone(db, official.connection_id, '415', 90, official.shop_id),
       // Expired at PC (negative days): the only expiry state that blocks a new rental.
-      expiry5: await phone(db, official.connection_id, '415', -1),
-      expiry10: await phone(db, official.connection_id, '646', 10),
-      lifecycle: await phone(db, official.connection_id, '646', 90),
-      insufficient: await phone(db, official.connection_id, '305', 90),
-      renew: await phone(db, official.connection_id, '512', 90),
-      renewHeld: await phone(db, official.connection_id, '305', 90),
-      renewExpired: await phone(db, official.connection_id, '512', 90),
+      expiry5: await phone(db, official.connection_id, '415', -1, official.shop_id),
+      expiry10: await phone(db, official.connection_id, '646', 10, official.shop_id),
+      lifecycle: await phone(db, official.connection_id, '646', 90, official.shop_id),
+      insufficient: await phone(db, official.connection_id, '305', 90, official.shop_id),
+      renew: await phone(db, official.connection_id, '512', 90, official.shop_id),
+      renewHeld: await phone(db, official.connection_id, '305', 90, official.shop_id),
+      renewExpired: await phone(db, official.connection_id, '512', 90, official.shop_id),
       agentOnly,
     },
   };
@@ -213,16 +222,16 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
   });
 
   await test('OWC1 public catalog exposes only allowed number fields', async () => {
-    const summary = ownlineCatalogSummarySchema.parse(await catalog.summary());
+    const summary = ownlineCatalogSummarySchema.parse(await catalog.summary(fixtures.shopId));
     assert.deepEqual(summary.countries.map(country => country.id), ['us']);
     assert.deepEqual(summary.plans.map(item => item.days), [7, 30]);
     assert.ok(summary.minPoints !== null);
 
-    const areas = ownlineAreasSchema.parse(await catalog.areas());
+    const areas = ownlineAreasSchema.parse(await catalog.areas(fixtures.shopId));
     assert.equal(areas.country, 'us');
     assert.ok(areas.areas.some(area => area.code === '213' && area.available >= 1));
 
-    const page = ownlineNumbersPageSchema.parse(await catalog.numbers({ area: '213', limit: 100 }));
+    const page = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '213', limit: 100 }));
     assert.ok(page.items.length >= 1);
     for (const item of page.items) {
       assert.deepEqual(Object.keys(item).sort(), ['area', 'id', 'number', 'planDays']);
@@ -232,41 +241,41 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     assert.ok(!page.items.some(item => item.id === fixtures.numbers.agentOnly.id));
     assert.ok(!page.items.some(item => item.id === fixtures.numbers.expiry5.id));
 
-    const offer = ownlineNumberOfferSchema.parse(await catalog.numberOffer(fixtures.numbers.lock.id));
+    const offer = ownlineNumberOfferSchema.parse(await catalog.numberOffer(fixtures.shopId, fixtures.numbers.lock.id));
     assert.equal(offer.number.id, fixtures.numbers.lock.id);
     assert.deepEqual(offer.plans.map(item => item.days), [7, 30]);
     assert.equal(offer.quota.state, 'UNKNOWN');
     assert.equal(offer.quota.source, fixtures.provider === 'pingcode-mock' ? 'mock' : 'pc');
 
-    const first = ownlineNumbersPageSchema.parse(await catalog.numbers({ area: '213', limit: 1 }));
+    const first = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '213', limit: 1 }));
     assert.equal(first.items.length, 1);
     const firstCursor = required(first.nextCursor, 'a second 213 page is expected');
-    const second = ownlineNumbersPageSchema.parse(await catalog.numbers({ area: '213', limit: 1, cursor: firstCursor }));
+    const second = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '213', limit: 1, cursor: firstCursor }));
     assert.notEqual(second.items[0]?.id, first.items[0]?.id);
   });
 
   await test('OWC2 a short PC expiry no longer limits plans; an expired PC number is not sellable', async () => {
     // PC keeps a number usable for as long as OwnLine requests, so 10 days left still offers every plan.
-    const page = ownlineNumbersPageSchema.parse(await catalog.numbers({ area: '646', limit: 100 }));
+    const page = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '646', limit: 100 }));
     const short = page.items.find(item => item.id === fixtures.numbers.expiry10.id);
     assert.ok(short);
     assert.deepEqual(short.planDays, [7, 30]);
-    const offer = ownlineNumberOfferSchema.parse(await catalog.numberOffer(fixtures.numbers.expiry10.id));
+    const offer = ownlineNumberOfferSchema.parse(await catalog.numberOffer(fixtures.shopId, fixtures.numbers.expiry10.id));
     assert.deepEqual(offer.plans.map(item => item.days), [7, 30]);
-    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.numbers.expiry10.id));
+    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.expiry10.id));
     await holds.release(fixtures.buyerA, hold.id);
 
-    const expired = ownlineNumbersPageSchema.parse(await catalog.numbers({ area: '415', limit: 100 }));
+    const expired = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '415', limit: 100 }));
     assert.ok(!expired.items.some(item => item.id === fixtures.numbers.expiry5.id));
-    await rejects(catalog.numberOffer(fixtures.numbers.expiry5.id), 'NUMBER_NOT_FOUND', 404);
-    await rejects(holds.create(fixtures.buyerA, fixtures.numbers.expiry5.id), 'NUMBER_TAKEN', 409);
+    await rejects(catalog.numberOffer(fixtures.shopId, fixtures.numbers.expiry5.id), 'NUMBER_NOT_FOUND', 404);
+    await rejects(holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.expiry5.id), 'NUMBER_TAKEN', 409);
     assert.equal(await orderCount(db, fixtures.buyerA), 0);
   });
 
   await test('OWC3 concurrent holds for one number allow exactly one buyer', async () => {
     const results = await Promise.allSettled([
-      holds.create(fixtures.buyerA, fixtures.numbers.lock.id),
-      holds.create(fixtures.buyerB, fixtures.numbers.lock.id),
+      holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.lock.id),
+      holds.create(fixtures.buyerB, fixtures.shopId, fixtures.numbers.lock.id),
     ]);
     const fulfilled = results.filter((result): result is PromiseFulfilledResult<OwnlineHold> => result.status === 'fulfilled');
     const rejected = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
@@ -284,47 +293,47 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
   await test('OWC4 a replacement hold releases the previous lock and repeats keep the expiry', async () => {
     assert.ok(winner);
     const previous = required(winnerHoldId, 'the winning hold must be recorded');
-    const replacement = ownlineHoldSchema.parse(await holds.create(winner, fixtures.numbers.replacement.id));
+    const replacement = ownlineHoldSchema.parse(await holds.create(winner, fixtures.shopId, fixtures.numbers.replacement.id));
     assert.equal((await db.query('SELECT 1 FROM ownline_number_locks WHERE id=$1', [previous])).rowCount, 0);
     assert.equal((await db.query('SELECT 1 FROM ownline_number_locks WHERE user_id=$1', [winner])).rowCount, 1);
-    const repeat = ownlineHoldSchema.parse(await holds.create(winner, fixtures.numbers.replacement.id));
+    const repeat = ownlineHoldSchema.parse(await holds.create(winner, fixtures.shopId, fixtures.numbers.replacement.id));
     assert.equal(repeat.id, replacement.id);
     assert.equal(repeat.expiresAt, replacement.expiresAt);
-    assert.equal((await holds.current(winner))?.id, replacement.id);
+    assert.equal((await holds.current(winner, fixtures.shopId))?.id, replacement.id);
     assert.equal((await holds.release(winner, replacement.id)).released, true);
-    assert.equal(await holds.current(winner), null);
+    assert.equal(await holds.current(winner, fixtures.shopId), null);
   });
 
   await test('OWC5 an expired hold is not current and frees the number', async () => {
-    const expired = ownlineHoldSchema.parse(await holds.create(fixtures.buyerB, fixtures.numbers.replacement.id));
+    const expired = ownlineHoldSchema.parse(await holds.create(fixtures.buyerB, fixtures.shopId, fixtures.numbers.replacement.id));
     await db.query(`UPDATE ownline_number_locks SET created_at=now()-interval '20 minutes',expires_at=now()-interval '10 minutes' WHERE id=$1`, [expired.id]);
-    assert.equal(await holds.current(fixtures.buyerB), null);
-    const taken = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.numbers.replacement.id));
+    assert.equal(await holds.current(fixtures.buyerB, fixtures.shopId), null);
+    const taken = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.replacement.id));
     assert.equal((await db.query('SELECT 1 FROM ownline_number_locks WHERE id=$1', [expired.id])).rowCount, 0);
-    assert.equal((await holds.current(fixtures.buyerA))?.id, taken.id);
+    assert.equal((await holds.current(fixtures.buyerA, fixtures.shopId))?.id, taken.id);
   });
 
   await test('OWC6 insufficient points leave no order, lease or ledger writes', async () => {
-    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.poorBuyer, fixtures.numbers.insufficient.id));
-    const seven = await plan(db, 7);
+    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.poorBuyer, fixtures.shopId, fixtures.numbers.insufficient.id));
+    const seven = await plan(db, fixtures.shopId, 7);
     const key = `OWC6-${randomUUID()}`;
-    await rejects(ordering.rent(fixtures.poorBuyer, { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, key), 'INSUFFICIENT_POINTS', 409);
+    await rejects(ordering.rent(fixtures.poorBuyer, fixtures.shopId, { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, key), 'INSUFFICIENT_POINTS', 409);
     assert.equal(await orderCount(db, fixtures.poorBuyer), 0);
     assert.equal(await leaseCount(db, fixtures.numbers.insufficient.id), 0);
     assert.equal((await db.query('SELECT 1 FROM orders WHERE user_id=$1 AND idempotency_key=$2', [fixtures.poorBuyer, key])).rowCount, 0);
     assert.equal((await db.query(`SELECT 1 FROM point_ledger ledger JOIN orders o ON o.id=ledger.reference_id
       WHERE o.user_id=$1 AND o.idempotency_key=$2`, [fixtures.poorBuyer, key])).rowCount, 0);
     assert.equal(await available(db, fixtures.poorBuyer), 0);
-    assert.equal((await holds.current(fixtures.poorBuyer))?.id, hold.id);
+    assert.equal((await holds.current(fixtures.poorBuyer, fixtures.shopId))?.id, hold.id);
     await holds.release(fixtures.poorBuyer, hold.id);
   });
 
   await test('OWC7 rent completes atomically, replays idempotently and rejects payload conflicts', async () => {
-    const seven = await plan(db, 7);
-    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.numbers.rent.id));
+    const seven = await plan(db, fixtures.shopId, 7);
+    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.rent.id));
     const key = `OWC7-${randomUUID()}`;
     const walletBefore = await available(db, fixtures.buyerA);
-    const order = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA,
+    const order = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
       { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, key));
     rentOrderIds.push(order.id);
     const orderLeaseId = required(order.leaseId, 'a rent order must link its lease');
@@ -344,22 +353,22 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     assert.equal((await leaseRow(db, orderLeaseId)).status, 'ACTIVE');
     assert.equal((await db.query('SELECT 1 FROM ownline_lease_periods WHERE lease_id=$1', [orderLeaseId])).rowCount, 1);
 
-    const replayed = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA,
+    const replayed = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
       { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, key));
     assert.equal(replayed.id, order.id);
     assert.equal(await orderCount(db, fixtures.buyerA), 1);
     assert.equal(await available(db, fixtures.buyerA), walletBefore - seven.points_price);
 
-    await rejects(holds.create(fixtures.buyerB, fixtures.numbers.rent.id), 'NUMBER_TAKEN', 409);
-    const thirty = await plan(db, 30);
-    await rejects(ordering.rent(fixtures.buyerA, { holdId: hold.id, planDays: 30, quoteVersion: thirty.version }, key),
+    await rejects(holds.create(fixtures.buyerB, fixtures.shopId, fixtures.numbers.rent.id), 'NUMBER_TAKEN', 409);
+    const thirty = await plan(db, fixtures.shopId, 30);
+    await rejects(ordering.rent(fixtures.buyerA, fixtures.shopId, { holdId: hold.id, planDays: 30, quoteVersion: thirty.version }, key),
       'IDEMPOTENCY_CONFLICT', 409);
   });
 
   await test('OWC8 active renewal starts at the current expiry and extends the hold', async () => {
-    const seven = await plan(db, 7);
-    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.numbers.renew.id));
-    const first = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA,
+    const seven = await plan(db, fixtures.shopId, 7);
+    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.renew.id));
+    const first = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
       { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, `OWC8-${randomUUID()}`));
     rentOrderIds.push(first.id);
     const leaseId = required(first.leaseId, 'a rent order must link its lease');
@@ -386,9 +395,9 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
   });
 
   await test('OWC9 held leases renew from now; released leases reject renewal', async () => {
-    const seven = await plan(db, 7);
-    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.numbers.renewHeld.id));
-    const first = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA,
+    const seven = await plan(db, fixtures.shopId, 7);
+    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.renewHeld.id));
+    const first = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
       { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, `OWC9-${randomUUID()}`));
     rentOrderIds.push(first.id);
     const leaseId = required(first.leaseId, 'a rent order must link its lease');
@@ -404,8 +413,8 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     near(required(renewed.expiresAt, 'a renewal must expose the new expiry'), new Date(Date.now() + 7 * DAY));
     assert.equal((await leaseRow(db, leaseId)).status, 'ACTIVE');
 
-    const hold2 = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.numbers.renewExpired.id));
-    const expired = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA,
+    const hold2 = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.renewExpired.id));
+    const expired = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
       { holdId: hold2.id, planDays: 7, quoteVersion: seven.version }, `OWC9E-${randomUUID()}`));
     rentOrderIds.push(expired.id);
     const expiredLeaseId = required(expired.leaseId, 'a rent order must link its lease');
@@ -419,9 +428,9 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
   });
 
   await test('OWC10 lifecycle queues release history and requires a manual relist after the cooldown', async () => {
-    const seven = await plan(db, 7);
-    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.numbers.lifecycle.id));
-    const order = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA,
+    const seven = await plan(db, fixtures.shopId, 7);
+    const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.lifecycle.id));
+    const order = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
       { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, `OWC10-${randomUUID()}`));
     rentOrderIds.push(order.id);
     const leaseId = required(order.leaseId, 'a rent order must link its lease');
@@ -441,7 +450,7 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     assert.equal(history.released_at.getTime(), released.hold_until.getTime());
     assert.equal(history.relist_available_at.getTime() - history.released_at.getTime(),
       environment.values.OWNLINE_RESALE_COOLDOWN_DAYS * DAY);
-    await rejects(catalog.numberOffer(fixtures.numbers.lifecycle.id), 'NUMBER_NOT_FOUND', 404);
+    await rejects(catalog.numberOffer(fixtures.shopId, fixtures.numbers.lifecycle.id), 'NUMBER_NOT_FOUND', 404);
 
     await assert.rejects(db.query(`UPDATE ownline_number_releases SET relisted_at=now(),relisted_by=$2,relist_reason='integration'
       WHERE number_id=$1 AND relisted_at IS NULL`, [fixtures.numbers.lifecycle.id, fixtures.adminId]),
@@ -450,7 +459,7 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     const { rowCount } = await db.query(`UPDATE ownline_number_releases SET relisted_at=relist_available_at,relisted_by=$2,relist_reason='integration'
       WHERE number_id=$1 AND relisted_at IS NULL`, [fixtures.numbers.lifecycle.id, fixtures.adminId]);
     assert.equal(rowCount, 1);
-    const offer = ownlineNumberOfferSchema.parse(await catalog.numberOffer(fixtures.numbers.lifecycle.id));
+    const offer = ownlineNumberOfferSchema.parse(await catalog.numberOffer(fixtures.shopId, fixtures.numbers.lifecycle.id));
     assert.equal(offer.number.id, fixtures.numbers.lifecycle.id);
   });
 
@@ -496,5 +505,9 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     assert.ok(other.items.every(item => !list.items.some(own => own.id === item.id)));
     const owned = required(list.items[0], 'buyer A must own at least one lease');
     await rejects(leases.detail(fixtures.buyerB, owned.id), 'LEASE_NOT_FOUND', 404);
+  });
+  await test('OWC13 commerce fixture restores the seeded 30-day-only duration configuration', async () => {
+    await db.query("UPDATE ownline_shop_plans SET active=false,updated_at=now() WHERE shop_id=$1 AND days=7", [fixtures.shopId]);
+    await db.query('UPDATE ownline_plan_durations SET enabled=false,updated_at=now() WHERE days=7');
   });
 }

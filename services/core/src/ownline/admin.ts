@@ -12,6 +12,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { compensatePoints, lockPointAccount } from '../points-wallet.js';
+import { shopHasPlanSql } from './commerce-common.js';
 
 const uuidSchema = z.uuid();
 const adminGrantScope = 'admin_points_grant';
@@ -27,7 +28,7 @@ type Cursor = z.infer<typeof cursorSchema>;
 type CursorPosition = { time: string; id: string; tie?: string };
 type PageRow = { id: string; cursor_time: string; cursor_tie?: string };
 type UserPageRow = PageRow & {
-  public_no: string | number; email: string; display_name: string; account_status: string;
+  public_no: string | number; email: string; display_name: string; account_status: string; shop_id: string | null; shop_name: string;
   balance: number; leases: number; created_at: Date;
 };
 type NumberPageRow = PageRow & {
@@ -66,7 +67,8 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
         AND n.resource_status IN ('LOCAL','ONLINE') AND NOT n.source_missing AND n.sale_enabled AND NOT n.manual_hold
         AND n.pc_capabilities @> ARRAY['NUMBER_LEASE']::text[]
         AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
-        AND EXISTS (SELECT 1 FROM lease_plans plan WHERE plan.storefront_id='ownline' AND plan.active AND plan.days IN (7,30))
+        AND ${shopHasPlanSql('shop.id')}
+        AND EXISTS (SELECT 1 FROM ownline_number_listings listing WHERE listing.number_id=n.id AND listing.shop_id=shop.id AND listing.listed)
         THEN 'AVAILABLE'
       ELSE 'UNAVAILABLE'
     END AS status,
@@ -213,12 +215,16 @@ export class OwnlineAdmin {
     const publicSearch = /^u?\d+$/i.test(publicTerm) ? publicTerm.replace(/^u/i, '') : null;
     const scope = `ownline-admin-users:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
-    const { rows } = await this.db.query<UserPageRow>(`SELECT u.id,u.public_no,u.email,u.display_name,u.account_status,
+    const { rows } = await this.db.query<UserPageRow>(`SELECT u.id,u.public_no,u.email,u.display_name,u.account_status,u.shop_id,
+      CASE WHEN u.shop_id IS NULL THEN '官方范围' ELSE COALESCE(NULLIF(scope_profile.name,''),scope_agent.name,'店铺') END AS shop_name,
       wallet.available_points AS balance,
       (SELECT count(*)::int FROM ownline_leases lease WHERE lease.user_id=u.id AND lease.status IN ('ACTIVE','HELD')
         AND lease.hold_until>now()) AS leases,
       u.created_at,to_char(u.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
       FROM users u JOIN point_accounts wallet ON wallet.user_id=u.id
+      LEFT JOIN shops scope_shop ON scope_shop.id=u.shop_id AND scope_shop.site_id='ownline'
+      LEFT JOIN agents scope_agent ON scope_agent.id=scope_shop.agent_id
+      LEFT JOIN ownline_shop_profiles scope_profile ON scope_profile.shop_id=scope_shop.id
       WHERE u.auth_kind='LOCAL' AND ($1::text IS NULL OR strpos(lower(u.email),lower($1))>0
         OR strpos(lower(u.display_name),lower($1))>0 OR strpos(u.id::text,lower($1))>0
         OR ($2::text IS NOT NULL AND strpos(u.public_no::text,$2)>0))
@@ -226,11 +232,12 @@ export class OwnlineAdmin {
       ORDER BY u.created_at DESC,u.id ASC LIMIT $5`, [search, publicSearch, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
     return pageOf(rows, query.limit, scope, row => ({
       id: row.id, publicNo: publicNo(row.public_no), email: row.email, displayName: row.display_name,
+      shopId: row.shop_id, shopName: row.shop_name,
       status: row.account_status, balance: row.balance, leases: row.leases, createdAt: iso(row.created_at)!,
     }));
   }
 
-  async grantPoints(actorId: string, targetUserId: string, rawInput: unknown, rawKey: unknown): Promise<GrantResult> {
+  async grantPoints(actorId: string, targetUserId: string, shopId: string | null, rawInput: unknown, rawKey: unknown): Promise<GrantResult> {
     this.requireOwnline();
     actorId = uuidSchema.parse(actorId);
     targetUserId = uuidSchema.parse(targetUserId);
@@ -239,7 +246,7 @@ export class OwnlineAdmin {
     if (!this.environment.values.ADMIN_POINTS_GRANT_ENABLED) {
       fail(403, 'ADMIN_POINTS_GRANT_DISABLED', 'Manual point grants are disabled on this deployment');
     }
-    const requestPayload = { actorId, targetUserId, points: input.points, reason: input.reason };
+    const requestPayload = { actorId, targetUserId, shopId, points: input.points, reason: input.reason };
     const requestHash = createHash('sha256').update(JSON.stringify(requestPayload)).digest('hex');
     return this.db.transaction(async client => {
       await requireActiveAdmin(client, actorId);
@@ -251,8 +258,8 @@ export class OwnlineAdmin {
       if (prior.request_hash !== requestHash) fail(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key was used for a different request');
       if (prior.response !== null) return prior.response;
 
-      const { rows: [target] } = await client.query<{ id: string; auth_kind: string; account_status: string }>(
-        'SELECT id,auth_kind,account_status FROM users WHERE id=$1 FOR UPDATE', [targetUserId]);
+      const { rows: [target] } = await client.query<{ id: string; shop_id: string | null; auth_kind: string; account_status: string }>(
+        'SELECT id,shop_id,auth_kind,account_status FROM users WHERE id=$1 AND shop_id IS NOT DISTINCT FROM $2::uuid FOR UPDATE', [targetUserId, shopId]);
       if (!target) fail(404, 'NOT_FOUND', 'User not found');
       if (target.auth_kind !== 'LOCAL') fail(409, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'Points can only be granted to local users');
       if (target.account_status !== 'ACTIVE') fail(409, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'Points can only be granted to active users');

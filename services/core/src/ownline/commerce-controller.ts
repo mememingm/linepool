@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, Headers, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import type { Request } from 'express';
 import { z } from 'zod';
 import {
   ownlineAreasQuerySchema, ownlineHoldInputSchema, ownlineNumbersQuerySchema, ownlinePageQuerySchema, ownlineRentInputSchema,
@@ -12,47 +13,49 @@ import { OwnlineHolds } from './holds.js';
 import { OwnlineLeases } from './leases.js';
 import { OwnlineOrdering } from './ordering.js';
 import { idempotencyKey } from './commerce-common.js';
+import { OwnlineScopes, ownlineScopeOf } from './scope.js';
 
 const uuid = z.string().uuid();
 
-/** Public catalog: no session, only sellable official-shop numbers. */
+/** Public catalog: no session; sells only the shop resolved from the request host (official host = official shop). */
 @Controller('ownline/catalog')
 export class OwnlineCatalogController {
-  constructor(private readonly catalog: OwnlineCatalog) {}
+  constructor(private readonly catalog: OwnlineCatalog, private readonly scopes: OwnlineScopes) {}
+  private shop(request: Request) { return this.scopes.sellingShopId(ownlineScopeOf(request)); }
 
   @Get('summary')
-  async summary() { return { data: await this.catalog.summary() }; }
+  async summary(@Req() request: Request) { return { data: await this.catalog.summary(await this.shop(request)) }; }
 
   @Get('areas')
-  async areas(@Query(new SchemaPipe(ownlineAreasQuerySchema)) _input: { country: 'us' }) {
-    return { data: await this.catalog.areas() };
+  async areas(@Req() request: Request, @Query(new SchemaPipe(ownlineAreasQuerySchema)) _input: { country: 'us' }) {
+    return { data: await this.catalog.areas(await this.shop(request)) };
   }
 
   @Get('numbers')
-  async numbers(@Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area: string; cursor?: string; limit: number }) {
-    return { data: await this.catalog.numbers(input) };
+  async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area: string; cursor?: string; limit: number }) {
+    return { data: await this.catalog.numbers(await this.shop(request), input) };
   }
 
   @Get('numbers/:id')
-  async offer(@Param('id', new SchemaPipe(uuid)) id: string) {
-    return { data: await this.catalog.numberOffer(id) };
+  async offer(@Req() request: Request, @Param('id', new SchemaPipe(uuid)) id: string) {
+    return { data: await this.catalog.numberOffer(await this.shop(request), id) };
   }
 }
 
 @Controller('ownline/holds')
 @UseGuards(SessionGuard)
 export class OwnlineHoldsController {
-  constructor(private readonly holds: OwnlineHolds) {}
+  constructor(private readonly holds: OwnlineHolds, private readonly scopes: OwnlineScopes) {}
 
   @Post()
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   async create(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineHoldInputSchema)) input: OwnlineHoldInput) {
-    return { data: await this.holds.create(request.user.id, input.numberId) };
+    return { data: await this.holds.create(request.user.id, await this.scopes.sellingShopId(ownlineScopeOf(request)), input.numberId) };
   }
 
   @Get('current')
   async current(@Req() request: SessionRequest) {
-    return { data: await this.holds.current(request.user.id) };
+    return { data: await this.holds.current(request.user.id, await this.scopes.sellingShopId(ownlineScopeOf(request))) };
   }
 
   @Delete(':id')
@@ -64,7 +67,7 @@ export class OwnlineHoldsController {
 @Controller('ownline/orders')
 @UseGuards(SessionGuard)
 export class OwnlineOrdersController {
-  constructor(private readonly ordering: OwnlineOrdering) {}
+  constructor(private readonly ordering: OwnlineOrdering, private readonly scopes: OwnlineScopes) {}
 
   @Get()
   async list(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlinePageQuerySchema)) input: { cursor?: string; limit: number }) {
@@ -80,7 +83,7 @@ export class OwnlineOrdersController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   async rent(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineRentInputSchema)) input: OwnlineRentInput,
     @Headers('idempotency-key') key: string) {
-    return { data: await this.ordering.rent(request.user.id, input, idempotencyKey(key)) };
+    return { data: await this.ordering.rent(request.user.id, await this.scopes.sellingShopId(ownlineScopeOf(request)), input, idempotencyKey(key)) };
   }
 }
 

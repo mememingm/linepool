@@ -116,10 +116,13 @@ export class Recharge {
 
   /** Payment provider callback boundary: caller must verify signature externally before invoking this transaction. */
   async creditVerified(orderId: string, input: CreditInput) {
+    return this.db.transaction(client => this.creditVerifiedInTransaction(client, orderId, input));
+  }
+
+  async creditVerifiedInTransaction(client: WalletClient, orderId: string, input: CreditInput) {
     if (typeof input.providerTransactionId !== 'string' || !input.providerTransactionId.trim()) throw new ApiFailure(400, 'PAYMENT_TRANSACTION_REQUIRED', 'A provider transaction ID is required');
     if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0 || !/^[A-Z]{3}$/.test(input.currency)
       || (input.paidAt !== undefined && !Number.isFinite(Date.parse(input.paidAt)))) throw new ApiFailure(400, 'PAYMENT_EVIDENCE_INVALID', 'Payment amount, currency and paid time must be valid');
-    return this.db.transaction(async client => {
       const { rows: [owner] } = await client.query<{ user_id: string }>('SELECT user_id FROM recharge_orders WHERE id=$1 AND sales_storefront_id=$2', [orderId, this.environment.siteId]);
       if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
       const account = await lockPointAccount(client, owner.user_id, true);
@@ -153,7 +156,6 @@ export class Recharge {
       await client.query(`UPDATE recharge_orders SET status='SUCCEEDED',credited_at=now(),points_ledger_id=$2,last_error=NULL WHERE id=$1`,
         [orderId, ledger.id]);
       return { orderId, status: 'SUCCEEDED' as const, idempotent: false, points: order.points, balance: ledger.balance_after };
-    });
   }
 }
 @Controller('account/recharge')

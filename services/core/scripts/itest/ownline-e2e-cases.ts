@@ -8,6 +8,10 @@ import { openOwnlineTestServer, ownlineFetch } from './ownline-test-server.js';
 
 /** End-to-end HTTP flow against the real OwnLine routers and the disposable database, with the local Mock PC. */
 export async function runOwnlineE2eTests(db: Database, environment: Environment) {
+  const { rows: [previousSeven] } = await db.query<{ enabled: boolean; sort_order: number }>(
+    'SELECT enabled,sort_order FROM ownline_plan_durations WHERE days=7');
+  const { rows: [previousShopPlan] } = await db.query<{ active: boolean }>(`SELECT p.active FROM ownline_shop_plans p
+    JOIN shops s ON s.id=p.shop_id WHERE s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE' AND p.days=7`);
   const server = await openOwnlineTestServer(db, environment, {
     buyer: 'buyer@ownline.local', admin: 'admin@ownline.local', agent: 'official@ownline.local',
   });
@@ -16,6 +20,15 @@ export async function runOwnlineE2eTests(db: Database, environment: Environment)
   const agent = server.cookies['agent']!;
   const origin = environment.values.WEB_ORIGIN;
   try {
+    // This suite exercises generic seven-day commerce; the product configuration remains thirty-day only.
+    await db.query(`INSERT INTO ownline_plan_durations(days,enabled,sort_order) VALUES(7,true,-1)
+      ON CONFLICT(days) DO UPDATE SET enabled=true,sort_order=-1`);
+    await db.query(`INSERT INTO ownline_shop_plans(shop_id,days,points_price)
+      SELECT id,7,70 FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE'
+      ON CONFLICT(shop_id,days) DO UPDATE SET active=true`);
+    await db.query(`INSERT INTO ownline_shop_profiles(shop_id,slug,name,intro,contact,footer,theme,updated_by)
+      SELECT id,'itest-official-e2e','Official E2E shop','','','','amber',created_by FROM shops
+      WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' ON CONFLICT(shop_id) DO NOTHING`);
     await test('OWE2E1 public catalog, hold, rent, renewal, pack and points work together', async () => {
       const areasResponse = await fetch(`${server.base}/ownline/catalog/areas?country=us`);
       assert.equal(areasResponse.status, 200);
@@ -103,13 +116,21 @@ export async function runOwnlineE2eTests(db: Database, environment: Environment)
       assert.ok(numbers.items.length >= 1);
       const agentNumbers = ownlineResponses.agentNumbers.parse(await (await ownlineFetch(server.base, '/ownline/agent/numbers', agent, origin)).json()).data;
       assert.ok(agentNumbers.items.some(item => item.status === 'LEASED' && item.leaseExpiresAt));
-      const shop = ownlineResponses.shopShowcase.parse(await (await fetch(`${server.base}/ownline/shops/lin-shop`)).json()).data;
+      const ownShop = ownlineResponses.agentShop.parse(await (await ownlineFetch(server.base, '/ownline/agent/shop', agent, origin)).json()).data;
+      assert.ok(ownShop?.slug);
+      const shop = ownlineResponses.shopShowcase.parse(await (await fetch(`${server.base}/ownline/shops/${ownShop.slug}`)).json()).data;
       assert.ok(shop.totalAvailable >= 0);
-      assert.deepEqual(Object.keys(shop).sort(), ['areas', 'contact', 'footer', 'intro', 'name', 'theme', 'totalAvailable']);
+      assert.deepEqual(Object.keys(shop).sort(), ['areas', 'brandColor', 'contact', 'faviconUrl', 'footer', 'intro', 'logoUrl', 'name', 'theme', 'totalAvailable']);
       const denied = await ownlineFetch(server.base, '/ownline/admin/overview', buyer, origin);
       assert.equal(denied.status, 403);
     });
   } finally {
-    await server.close();
+    try {
+      await db.query('UPDATE ownline_plan_durations SET enabled=$1,sort_order=$2 WHERE days=7',
+        [previousSeven?.enabled ?? false, previousSeven?.sort_order ?? -1]);
+      await db.query(`UPDATE ownline_shop_plans p SET active=$1 FROM shops s
+        WHERE s.id=p.shop_id AND s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE' AND p.days=7`,
+        [previousShopPlan?.active ?? false]);
+    } finally { await server.close(); }
   }
 }

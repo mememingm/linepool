@@ -1,0 +1,636 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import { calculateRechargePoints, rechargeRulesSchema, type PaginatedResponse, type RechargeRules } from '@linepool/contracts';
+import type {
+  OwnlineAdminRechargeQuery,
+  OwnlineAdminRechargeRecord,
+  OwnlineRechargeCreateInput,
+  OwnlineRechargeOverview,
+  OwnlineRechargeOrder,
+  OwnlineRechargeQuery,
+  OwnlineRechargeRecord,
+} from '@linepool/contracts/ownline';
+import { MockPayssionProvider, type MockPayssionState, type PayssionProvider, type PayssionTransaction, type VerifiedPayssionNotification } from '../payment/payssion.js';
+import { Recharge } from '../recharge.js';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { ApiFailure } from '../http.js';
+import { lockPointAccount, type WalletClient } from '../points-wallet.js';
+import type { UserShopScope } from '../shop-scope.js';
+import { pagination } from '../workspace.js';
+import { normalizeHost, OwnlineScopes, type OwnlineScope } from './scope.js';
+
+export const OWNLINE_PAYSSION_PROVIDER = Symbol('OWNLINE_PAYSSION_PROVIDER');
+const ORDER_FIELDS = `r.id,r.user_id,r.order_number,r.currency,r.fraction_digits,r.amount_minor::float8 AS amount_minor,
+  r.points,r.status,r.payment_method,r.provider_transaction_id,r.created_at,r.paid_at,r.credited_at,r.source_payload,r.last_error`;
+const RECHARGE_META_KEY = 'ownlineRecharge';
+
+type PaymentMode = 'mock' | 'real';
+type RechargeRow = {
+  id: string;
+  user_id: string;
+  order_number: string;
+  currency: string;
+  fraction_digits: number;
+  amount_minor: number;
+  points: number;
+  status: string;
+  payment_method: string | null;
+  provider_transaction_id: string | null;
+  created_at: Date;
+  paid_at: Date | null;
+  credited_at: Date | null;
+  source_payload: unknown;
+  last_error: string | null;
+};
+type RechargeRecordRow = Omit<OwnlineRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt'> & {
+  createdAt: Date; paidAt: Date | null; creditedAt: Date | null;
+};
+type AdminRechargeRecordRow = Omit<OwnlineAdminRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt'> & {
+  createdAt: Date; paidAt: Date | null; creditedAt: Date | null;
+};
+type RechargeMeta = {
+  providerMode?: PaymentMode;
+  providerName?: string;
+  pmId?: string | null;
+  providerTransactionId?: string | null;
+  redirectUrl?: string | null;
+  createState?: 'STARTED' | 'CREATED' | 'FAILED' | 'UNKNOWN';
+  providerState?: string | null;
+  mockState?: MockPayssionState;
+  lastNotificationState?: string | null;
+};
+type RechargeSettingsRow = { rules: unknown; version: number };
+type RechargeOwnerRow = { user_id: string };
+type BuyerRow = { role: string; auth_kind: string; shop_id: string | null; account_status: string; available_points: number | null };
+type CreateReservation = { row: RechargeRow; email: string; created: boolean };
+type MockPayState = 'completed' | 'failed';
+
+function objectValue(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function rechargeMeta(payload: unknown): RechargeMeta {
+  return objectValue(objectValue(payload)[RECHARGE_META_KEY]) as RechargeMeta;
+}
+function mergePayload(payload: unknown, patch: Record<string, unknown>): Record<string, unknown> {
+  const source = objectValue(payload);
+  const previous = objectValue(source[RECHARGE_META_KEY]);
+  return { ...source, [RECHARGE_META_KEY]: { ...previous, ...patch } };
+}
+function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
+  const meta = rechargeMeta(row.source_payload);
+  return {
+    id: row.id,
+    orderNumber: row.order_number,
+    currency: row.currency,
+    fractionDigits: row.fraction_digits,
+    amountMinor: row.amount_minor,
+    points: row.points,
+    status: row.status as OwnlineRechargeOrder['status'],
+    paymentMethod: row.payment_method,
+    pmId: meta.pmId ?? null,
+    providerState: meta.providerState ?? null,
+    redirectUrl: meta.redirectUrl ?? null,
+    createdAt: row.created_at.toISOString(),
+    paidAt: row.paid_at?.toISOString() ?? null,
+    creditedAt: row.credited_at?.toISOString() ?? null,
+  };
+}
+function providerErrorCode(error: unknown): string {
+  if (error instanceof ApiFailure) {
+    const response = objectValue(error.getResponse());
+    const details = objectValue(response.error);
+    const code = details.code;
+    if (typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code)) return code;
+  }
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[A-Z0-9_]{1,80}$/.test(code)) return code;
+  }
+  return 'PAYMENT_PROVIDER_UNAVAILABLE';
+}
+function isManualProviderState(state: string): boolean {
+  return ['paid_partial', 'paid_more', 'awaiting_confirm', 'refunded', 'chargeback'].includes(state.toLowerCase());
+}
+function mockState(value: unknown): MockPayssionState {
+  const supported: MockPayssionState[] = ['pending', 'completed', 'failed', 'awaiting_confirm', 'paid_partial', 'paid_more', 'refunded', 'chargeback'];
+  return typeof value === 'string' && supported.includes(value as MockPayssionState) ? value as MockPayssionState : 'pending';
+}
+function decodeNotificationOrderId(rawBody: string | Uint8Array): string {
+  let source: string;
+  if (typeof rawBody === 'string') {
+    if (Buffer.byteLength(rawBody, 'utf8') > 16 * 1024) throw new ApiFailure(413, 'PAYMENT_NOTIFICATION_TOO_LARGE', 'Payment notification is too large');
+    source = rawBody;
+  } else {
+    if (rawBody.byteLength > 16 * 1024) throw new ApiFailure(413, 'PAYMENT_NOTIFICATION_TOO_LARGE', 'Payment notification is too large');
+    try { source = new TextDecoder('utf-8', { fatal: true }).decode(rawBody); }
+    catch { throw new ApiFailure(400, 'PAYMENT_NOTIFICATION_INVALID', 'Payment notification is invalid'); }
+  }
+  let orderId: unknown;
+  try {
+    if (source.trimStart().startsWith('{')) {
+      const parsed: unknown = JSON.parse(source);
+      orderId = objectValue(parsed).order_id;
+    } else {
+      orderId = new URLSearchParams(source).get('order_id');
+    }
+  } catch {
+    throw new ApiFailure(400, 'PAYMENT_NOTIFICATION_INVALID', 'Payment notification is invalid');
+  }
+  if (typeof orderId !== 'string' || !/^OL-R-[A-F0-9]{32}$/.test(orderId)) {
+    throw new ApiFailure(400, 'PAYMENT_NOTIFICATION_INVALID', 'Payment notification is invalid');
+  }
+  return orderId;
+}
+
+@Injectable()
+export class OwnlineRecharge {
+  constructor(
+    private readonly recharge: Recharge,
+    private readonly db: Database,
+    private readonly environment: Environment,
+    private readonly scopes: OwnlineScopes,
+    @Inject(OWNLINE_PAYSSION_PROVIDER) private readonly provider: PayssionProvider,
+  ) {}
+
+  async overview(userId: string, siteScope: OwnlineScope, userScope: UserShopScope): Promise<OwnlineRechargeOverview> {
+    if (siteScope.kind === 'SHOP') return this.disabledOverview();
+    this.assertOfficial(siteScope, userScope);
+    const buyer = await this.buyer(userId);
+    const settings = await this.recharge.settings('ownline');
+    const rules = this.usableRules(settings.rules) ? settings.rules : null;
+    const payment = this.paymentAvailability();
+    return {
+      enabled: Boolean(rules?.enabled && payment.available),
+      pointsBalance: buyer.available_points ?? 0,
+      rules,
+      paymentMode: payment.mode,
+    };
+  }
+
+  async createOrder(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeCreateInput) {
+    this.assertOfficial(siteScope, userScope);
+    if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) {
+      throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount is invalid');
+    }
+    const reservation = await this.db.transaction(async client => {
+      const account = await lockPointAccount(client, userId, true);
+      const buyer = await this.lockedBuyer(client, userId);
+      if (buyer.role !== 'USER' || buyer.auth_kind !== 'LOCAL' || buyer.shop_id !== null || account.user_id !== userId) {
+        throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'OwnLine recharge is available to official local users only');
+      }
+      const requestPayload = JSON.stringify({ amountMinor: input.amountMinor });
+      const { rows: [existing] } = await client.query<RechargeRow & { same_request: boolean }>(
+        `SELECT ${ORDER_FIELDS},request_payload=$3::jsonb AND sales_storefront_id='ownline' AS same_request
+         FROM recharge_orders r WHERE r.user_id=$1 AND r.idempotency_key=$2 FOR UPDATE`,
+        [userId, input.idempotencyKey, requestPayload]);
+      if (existing) {
+        if (!existing.same_request) throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key was used for a different recharge request');
+        return { row: existing, email: '', created: false } satisfies CreateReservation;
+      }
+      if (buyer.account_status !== 'ACTIVE' || account.status !== 'ACTIVE') {
+        throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Point account is restricted');
+      }
+
+      const { rows: [settings] } = await client.query<RechargeSettingsRow>(
+        `SELECT rules,version FROM recharge_settings WHERE storefront_id='ownline' FOR SHARE`);
+      const rules = settings?.rules === null || settings?.rules === undefined ? null : rechargeRulesSchema.parse(settings.rules);
+      if (!rules) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'OwnLine recharge is not configured');
+      if (!rules.enabled) throw new ApiFailure(409, 'RECHARGE_DISABLED', 'OwnLine recharge is disabled');
+      if (!this.usableRules(rules)) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'OwnLine recharge requires a USD exchange rate and amount presets');
+      if (!this.paymentAvailability().available) throw new ApiFailure(409, 'PAYMENT_NOT_CONFIGURED', 'OwnLine payment is not available');
+      if (!rules.presetsMinor.includes(input.amountMinor)) throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Choose one of the configured recharge amounts');
+      const converted = calculateRechargePoints(input.amountMinor, rules);
+      if (converted.error) throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount cannot be converted to points');
+      const id = randomUUID();
+      const orderNumber = `OL-R-${randomUUID().replaceAll('-', '').toUpperCase()}`;
+      const payment = this.paymentAvailability();
+      const conversion = JSON.stringify({ kind: 'RULES', rulesVersion: settings.version,
+        exchangeAmountMinor: rules.exchangeAmountMinor, exchangePoints: rules.exchangePoints,
+        currency: 'USD', fractionDigits: 2 });
+      const sourcePayload = JSON.stringify({ [RECHARGE_META_KEY]: {
+        providerName: 'payssion', providerMode: payment.mode, pmId: payment.pmId,
+        redirectUrl: null, createState: 'STARTED', providerState: null,
+        ...(payment.mode === 'mock' ? { mockState: 'pending' } : {}),
+      } });
+      const { rows: [row] } = await client.query<RechargeRow>(`INSERT INTO recharge_orders
+        (id,order_number,user_id,currency,fraction_digits,amount_minor,points,status,payment_method,idempotency_key,
+         request_payload,conversion_snapshot,sales_storefront_id,source_payload)
+        VALUES($1,$2,$3,'USD',2,$4,$5,'CHECKING',$6,$7,$8::jsonb,$9::jsonb,'ownline',$10::jsonb)
+        RETURNING ${ORDER_FIELDS.replaceAll('r.', '')}`,
+      [id, orderNumber, userId, input.amountMinor, converted.points, payment.mode === 'mock' ? 'MOCK' : 'PAYSSION',
+        input.idempotencyKey, requestPayload, conversion, sourcePayload]);
+      const { rows: [user] } = await client.query<{ email: string }>('SELECT email FROM users WHERE id=$1', [userId]);
+      return { row: row!, email: user!.email, created: true } satisfies CreateReservation;
+    });
+
+    if (reservation.created) await this.startProviderCheckout(userId, reservation.row, reservation.email);
+    return this.detail(userId, siteScope, userScope, reservation.row.id);
+  }
+
+  async detail(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string): Promise<OwnlineRechargeOrder> {
+    this.assertOfficial(siteScope, userScope);
+    await this.buyer(userId);
+    const { rows: [row] } = await this.db.query<RechargeRow>(
+      `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline'`, [orderId, userId]);
+    if (!row) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+    return viewOrder(row);
+  }
+
+  async refresh(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string): Promise<OwnlineRechargeOrder> {
+    this.assertOfficial(siteScope, userScope);
+    await this.buyer(userId);
+    const { rows: [owner] } = await this.db.query<RechargeOwnerRow>(
+      `SELECT user_id FROM recharge_orders WHERE id=$1 AND user_id=$2 AND sales_storefront_id='ownline'`, [orderId, userId]);
+    if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+    await this.observeByRefresh(userId, orderId);
+    return this.detail(userId, siteScope, userScope, orderId);
+  }
+
+  async records(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeQuery): Promise<PaginatedResponse<OwnlineRechargeRecord>> {
+    this.assertOfficial(siteScope, userScope);
+    await this.buyer(userId);
+    const values: unknown[] = [userId];
+    const clauses = ["r.sales_storefront_id='ownline'", 'r.user_id=$1'];
+    const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
+    if (input.status) add('r.status=?', input.status);
+    if (input.search) add('r.order_number ILIKE ?', `%${input.search.replace(/[\\%_]/g, '\\$&')}%`);
+    const where = clauses.join(' AND ');
+    return this.db.transaction(async client => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const { rows: [count] } = await client.query<{ total: number }>(
+        `SELECT count(*)::int AS total FROM recharge_orders r WHERE ${where}`, values);
+      const { rows } = await client.query<RechargeRecordRow>(`SELECT r.id,r.order_number AS "orderNumber",r.currency,
+        r.fraction_digits AS "fractionDigits",r.amount_minor::float8 AS "amountMinor",r.points,r.status,
+        r.payment_method AS "paymentMethod",r.created_at AS "createdAt",r.paid_at AS "paidAt",r.credited_at AS "creditedAt"
+        FROM recharge_orders r WHERE ${where} ORDER BY r.created_at DESC,r.id DESC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+      [...values, input.pageSize, (input.page - 1) * input.pageSize]);
+      const data: OwnlineRechargeRecord[] = rows.map(row => ({ ...row, createdAt: row.createdAt.toISOString(),
+        paidAt: row.paidAt?.toISOString() ?? null, creditedAt: row.creditedAt?.toISOString() ?? null }));
+      return { data, pagination: pagination(input, count!.total) };
+    });
+  }
+  async adminRecords(input: OwnlineAdminRechargeQuery): Promise<PaginatedResponse<OwnlineAdminRechargeRecord>> {
+    const values: unknown[] = [];
+    const clauses = ["r.sales_storefront_id='ownline'"];
+    const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
+    if (input.status) add('r.status=?', input.status);
+    if (input.search) {
+      const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
+      values.push(search);
+      const p = `$${values.length}`;
+      clauses.push(`(r.order_number ILIKE ${p} OR u.email ILIKE ${p} OR u.display_name ILIKE ${p}`
+        + ` OR r.provider_transaction_id ILIKE ${p} OR r.last_error ILIKE ${p}`
+        + ` OR r.source_payload#>>'{${RECHARGE_META_KEY},providerState}' ILIKE ${p})`);
+    }
+    const where = clauses.join(' AND ');
+    return this.db.transaction(async client => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const from = 'FROM recharge_orders r JOIN users u ON u.id=r.user_id';
+      const listFrom = `${from}
+        LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('kind',e.kind,'details',e.details,'createdAt',e.created_at)
+          ORDER BY e.created_at) AS exceptions,count(*)>0 AS has_open_exception
+          FROM point_exceptions e WHERE e.recharge_order_id=r.id AND e.status='OPEN') ex ON true`;
+      const { rows: [count] } = await client.query<{ total: number }>(`SELECT count(*)::int AS total ${from} WHERE ${where}`, values);
+      const { rows } = await client.query<AdminRechargeRecordRow>(`SELECT r.id,r.order_number AS "orderNumber",r.currency,
+        r.fraction_digits AS "fractionDigits",r.amount_minor::float8 AS "amountMinor",r.points,r.status,
+        r.payment_method AS "paymentMethod",r.provider_transaction_id AS "providerTransactionId",
+        r.source_payload#>>'{${RECHARGE_META_KEY},providerState}' AS "providerState",r.last_error AS "lastError",
+        r.created_at AS "createdAt",r.paid_at AS "paidAt",r.credited_at AS "creditedAt",
+        r.user_id AS "userId",u.display_name AS "ownerName",u.email,
+        COALESCE(ex.exceptions,'[]'::jsonb) AS exceptions,
+        (COALESCE(ex.has_open_exception,false) OR r.status='PAID_UNCREDITED') AS "manualReview"
+        ${listFrom} WHERE ${where} ORDER BY r.created_at DESC,r.id DESC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+      [...values, input.pageSize, (input.page - 1) * input.pageSize]);
+      const data: OwnlineAdminRechargeRecord[] = rows.map(row => ({ ...row, createdAt: row.createdAt.toISOString(),
+        paidAt: row.paidAt?.toISOString() ?? null, creditedAt: row.creditedAt?.toISOString() ?? null }));
+      return { data, pagination: pagination(input, count!.total) };
+    });
+  }
+
+  async notify(rawBody: string | Uint8Array, siteScope: OwnlineScope): Promise<{ accepted: true; status: string; orderId: string }> {
+    if (siteScope.kind !== 'OFFICIAL' || !this.scopes.officialHosts.has(normalizeHost(siteScope.host))) {
+      throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    }
+    const orderNumber = decodeNotificationOrderId(rawBody);
+    const { rows: [initial] } = await this.db.query<RechargeOwnerRow & { id: string }>(
+      `SELECT id,user_id FROM recharge_orders WHERE order_number=$1 AND sales_storefront_id='ownline'`, [orderNumber]);
+    if (!initial) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+
+    const outcome = await this.db.transaction(async client => {
+      const account = await lockPointAccount(client, initial.user_id, true);
+      const { rows: [order] } = await client.query<RechargeRow>(
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`,
+        [initial.id, initial.user_id]);
+      if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+      const transactionId = await this.restoreOrFindTransaction(order);
+      if (!transactionId) throw new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available for verification');
+      let verified: VerifiedPayssionNotification;
+      try {
+        verified = await this.provider.verifyNotify(rawBody, {
+          transactionId, orderId: order.order_number, amountMinor: order.amount_minor, currency: order.currency,
+        });
+      } catch (error) {
+        if (error instanceof ApiFailure && error.getStatus() < 500) throw error;
+        await this.markProviderUnavailable(client, order, error);
+        return { status: order.status === 'PENDING' ? 'CHECKING' : order.status };
+      }
+      const result = await this.applyObservation(client, order, verified.transaction, verified.notificationState, transactionId);
+      return { status: result.status };
+    });
+    return { accepted: true, status: outcome.status, orderId: initial.id };
+  }
+
+  async mockPay(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string, state: MockPayState) {
+    this.assertOfficial(siteScope, userScope);
+    this.requireMockPay();
+    await this.buyer(userId);
+    const { rows: [owner] } = await this.db.query<RechargeOwnerRow>(
+      `SELECT user_id FROM recharge_orders WHERE id=$1 AND user_id=$2 AND sales_storefront_id='ownline'`, [orderId, userId]);
+    if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+    const mockProvider = this.mockProvider();
+    const setup = await this.db.transaction(async client => {
+      const account = await lockPointAccount(client, userId, true);
+      const { rows: [order] } = await client.query<RechargeRow>(
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [orderId, userId]);
+      if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+      this.restoreMock(order);
+      const providerState: MockPayssionState = state;
+      const transaction = mockProvider.setState(order.order_number, providerState);
+      const updated = await this.persistMeta(client, order, {
+        mockState: providerState,
+        providerTransactionId: transaction.transactionId,
+        pmId: transaction.pmId,
+        createState: 'CREATED',
+        redirectUrl: `/app/points/mock?orderId=${encodeURIComponent(order.id)}`,
+      }, { providerTransactionId: transaction.transactionId, status: order.status === 'CHECKING' ? 'PENDING' : undefined, clearError: true });
+      return { order: updated };
+    });
+    this.restoreMock(setup.order);
+    const body = mockProvider.createNotifyBody(setup.order.order_number, { state });
+    await this.notify(body, siteScope);
+    return this.detail(userId, siteScope, userScope, orderId);
+  }
+
+  private assertOfficial(siteScope: OwnlineScope, userScope: UserShopScope) {
+    if (siteScope.kind !== 'OFFICIAL' || !this.scopes.officialHosts.has(normalizeHost(siteScope.host)) || userScope.shopId !== null) {
+      throw new ApiFailure(409, 'OWNLINE_RECHARGE_UNAVAILABLE', 'Recharge is available on the official OwnLine site only');
+    }
+  }
+
+  private async buyer(userId: string): Promise<BuyerRow> {
+    const { rows: [row] } = await this.db.query<BuyerRow>(`SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points
+      FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`, [userId]);
+    if (!row) throw new ApiFailure(401, 'AUTH_REQUIRED', 'Authentication required');
+    if (row.role !== 'USER' || row.auth_kind !== 'LOCAL' || row.shop_id !== null) {
+      throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'OwnLine recharge is available to official local users only');
+    }
+    return row;
+  }
+
+  private async lockedBuyer(client: WalletClient, userId: string): Promise<BuyerRow> {
+    const { rows: [row] } = await client.query<BuyerRow>(`SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points
+      FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`, [userId]);
+    if (!row) throw new ApiFailure(401, 'AUTH_REQUIRED', 'Authentication required');
+    if (row.role !== 'USER' || row.auth_kind !== 'LOCAL' || row.shop_id !== null) {
+      throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'OwnLine recharge is available to official local users only');
+    }
+    return row;
+  }
+
+  private disabledOverview(): OwnlineRechargeOverview {
+    return { enabled: false, pointsBalance: 0, rules: null, paymentMode: this.environment.values.PAYMENT_MODE };
+  }
+
+  private usableRules(rules: RechargeRules | null): rules is RechargeRules {
+    return rules !== null && rules.currency === 'USD' && rules.fractionDigits === 2
+      && rules.exchangeAmountMinor !== null && rules.exchangePoints !== null && rules.presetsMinor.length > 0;
+  }
+
+
+  private paymentAvailability(): { available: boolean; mode: PaymentMode; pmId: string | null } {
+    const config = this.environment.values;
+    const mode = config.PAYMENT_MODE;
+    const isMock = this.provider instanceof MockPayssionProvider;
+    if (mode === 'mock') {
+      const available = isMock && this.environment.values.NODE_ENV !== 'production';
+      return { available, mode, pmId: available ? 'mock' : null };
+    }
+    const pmId = config.PAYSSION_PM_ID || null;
+    const available = !isMock && pmId !== null;
+    return { available, mode, pmId: available ? pmId : null };
+  }
+
+  private requireMockPay() {
+    if (this.environment.values.NODE_ENV !== 'development' || this.environment.values.PAYMENT_MODE !== 'mock'
+      || !(this.provider instanceof MockPayssionProvider)) {
+      throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    }
+  }
+
+  private mockProvider(): MockPayssionProvider {
+    if (!(this.provider instanceof MockPayssionProvider)) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    return this.provider;
+  }
+
+  private async startProviderCheckout(userId: string, order: RechargeRow, payerEmail: string) {
+    const availability = this.paymentAvailability();
+    let created: { transactionId: string; redirectUrl: string };
+    try {
+      created = await this.provider.create({
+        orderId: order.order_number,
+        amountMinor: order.amount_minor,
+        currency: 'USD',
+        description: 'OwnLine points recharge',
+        payerEmail,
+      });
+    } catch (error) {
+      const code = providerErrorCode(error);
+      const definitive = code === 'PAYMENT_PROVIDER_REJECTED';
+      await this.db.transaction(async client => {
+        await lockPointAccount(client, userId, true);
+        const { rows: [current] } = await client.query<RechargeRow>(
+          `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [order.id, userId]);
+        if (!current || current.status === 'SUCCEEDED') return;
+        await this.persistMeta(client, current, { createState: definitive ? 'FAILED' : 'UNKNOWN' }, {
+          status: definitive && current.status === 'CHECKING' ? 'FAILED' : undefined, lastError: code,
+        });
+        if (!definitive) await this.openException(client, current, 'PAYMENT_CREATE_OUTCOME_UNKNOWN', { code });
+      });
+      return;
+    }
+
+    await this.db.transaction(async client => {
+      await lockPointAccount(client, userId, true);
+      const { rows: [current] } = await client.query<RechargeRow>(
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [order.id, userId]);
+      if (!current || current.status === 'SUCCEEDED') return;
+      if (current.provider_transaction_id && current.provider_transaction_id !== created.transactionId) {
+        await this.persistMeta(client, current, { createState: 'UNKNOWN' }, { lastError: 'PAYMENT_TRANSACTION_MISMATCH' });
+        await this.openException(client, current, 'PAYMENT_TRANSACTION_MISMATCH', { providerTransactionId: created.transactionId });
+        return;
+      }
+      const redirectUrl = availability.mode === 'mock'
+        ? `/app/points/mock?orderId=${encodeURIComponent(current.id)}`
+        : created.redirectUrl;
+      await this.persistMeta(client, current, {
+        providerMode: availability.mode,
+        pmId: availability.pmId,
+        providerTransactionId: created.transactionId,
+        redirectUrl,
+        createState: 'CREATED',
+        providerState: availability.mode === 'mock' ? 'pending' : rechargeMeta(current.source_payload).providerState ?? null,
+        ...(availability.mode === 'mock' ? { mockState: 'pending' as const } : {}),
+      }, { providerTransactionId: created.transactionId, status: current.status === 'CHECKING' ? 'PENDING' : undefined, clearError: true });
+    });
+  }
+
+  private async observeByRefresh(userId: string, orderId: string) {
+    await this.db.transaction(async client => {
+      const account = await lockPointAccount(client, userId, true);
+      const { rows: [order] } = await client.query<RechargeRow>(
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [orderId, userId]);
+      if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+      const transactionId = await this.restoreOrFindTransaction(order);
+      if (!transactionId) {
+        await this.markProviderUnavailable(client, order, new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available'));
+        return;
+      }
+      this.restoreMock(order);
+      let transaction: PayssionTransaction;
+      try {
+        transaction = await this.provider.details({ transactionId, orderId: order.order_number });
+      } catch (error) {
+        await this.markProviderUnavailable(client, order, error);
+        return;
+      }
+      await this.applyObservation(client, order, transaction, null, transactionId);
+    });
+  }
+
+  private async restoreOrFindTransaction(order: RechargeRow): Promise<string | null> {
+    const existing = order.provider_transaction_id ?? rechargeMeta(order.source_payload).providerTransactionId ?? null;
+    if (this.provider instanceof MockPayssionProvider && this.environment.values.PAYMENT_MODE !== 'real') {
+      const restored = this.provider.restore({ orderId: order.order_number, transactionId: existing ?? undefined,
+        amountMinor: order.amount_minor, state: mockState(rechargeMeta(order.source_payload).mockState) });
+      return restored.transactionId;
+    }
+    return existing;
+  }
+
+  private restoreMock(order: RechargeRow) {
+    if (!(this.provider instanceof MockPayssionProvider) || this.environment.values.PAYMENT_MODE === 'real') return;
+    this.provider.restore({ orderId: order.order_number,
+      transactionId: order.provider_transaction_id ?? rechargeMeta(order.source_payload).providerTransactionId ?? undefined,
+      amountMinor: order.amount_minor, state: mockState(rechargeMeta(order.source_payload).mockState) });
+  }
+
+  private async applyObservation(client: WalletClient, order: RechargeRow, transaction: PayssionTransaction,
+    notificationState: string | null, expectedTransactionId: string) {
+    const expectedPmId = this.paymentAvailability().pmId;
+    const matches = transaction.transactionId === expectedTransactionId
+      && (order.provider_transaction_id === null || order.provider_transaction_id === transaction.transactionId)
+      && transaction.orderId === order.order_number && transaction.pmId === expectedPmId
+      && transaction.amountMinor === order.amount_minor && transaction.currency === 'USD'
+      && order.currency === 'USD' && order.fraction_digits === 2;
+    const notificationPatch = notificationState === null ? {} : { lastNotificationState: notificationState };
+    if (!matches) {
+      const code = 'PAYMENT_EVIDENCE_MISMATCH';
+      await this.persistMeta(client, order, { providerState: transaction.state, ...notificationPatch }, { lastError: code });
+      await this.openException(client, order, code, { transactionId: transaction.transactionId, orderId: transaction.orderId,
+        pmId: transaction.pmId, amountMinor: transaction.amountMinor, currency: transaction.currency, state: transaction.state });
+      return { status: order.status };
+    }
+
+    const updated = await this.persistMeta(client, order, {
+      providerTransactionId: transaction.transactionId,
+      pmId: transaction.pmId,
+      providerState: transaction.state,
+      ...notificationPatch,
+    }, { providerTransactionId: transaction.transactionId, clearError: true });
+    const state = transaction.state;
+
+    if (order.status === 'SUCCEEDED') {
+      if (state !== 'completed') {
+        const code = 'PAYMENT_STATE_AFTER_SUCCESS';
+        await this.persistMeta(client, updated, {}, { lastError: code });
+        await this.openException(client, order, code, { transactionId: transaction.transactionId, state: transaction.state, notificationState });
+      }
+      return { status: 'SUCCEEDED' };
+    }
+
+    if (state === 'completed') {
+      if (!['PENDING', 'CHECKING', 'EXPIRED', 'PAID_UNCREDITED'].includes(order.status)) {
+        const code = 'PAYMENT_COMPLETED_FOR_CLOSED_ORDER';
+        await this.persistMeta(client, updated, {}, { lastError: code });
+        await this.openException(client, order, code, { transactionId: transaction.transactionId, state: transaction.state,
+          notificationState, status: order.status });
+        return { status: order.status };
+      }
+      const credited = await this.recharge.creditVerifiedInTransaction(client, order.id, {
+        providerTransactionId: transaction.transactionId,
+        amountMinor: transaction.amountMinor,
+        currency: transaction.currency,
+      });
+      return { status: credited.status };
+    }
+
+    if (isManualProviderState(state)) {
+      const kind = `PAYMENT_${state.toUpperCase()}`;
+      await this.persistMeta(client, updated, {}, { lastError: kind });
+      await this.openException(client, order, kind, { transactionId: transaction.transactionId, state: transaction.state,
+        notificationState, amountMinor: transaction.amountMinor, currency: transaction.currency });
+      return { status: order.status };
+    }
+
+    if (state === 'failed') {
+      const nextStatus = ['PENDING', 'CHECKING'].includes(order.status) ? 'FAILED' : undefined;
+      await this.persistMeta(client, updated, {}, { status: nextStatus, clearError: true });
+      return { status: nextStatus ?? order.status };
+    }
+
+    if (state === 'pending') {
+      const nextStatus = order.status === 'CHECKING' ? 'PENDING' : undefined;
+      await this.persistMeta(client, updated, {}, { status: nextStatus, clearError: true });
+      return { status: nextStatus ?? order.status };
+    }
+
+    const code = 'PAYMENT_STATE_REQUIRES_REVIEW';
+    await this.persistMeta(client, updated, {}, { lastError: code });
+    await this.openException(client, order, code, { transactionId: transaction.transactionId, state: transaction.state,
+      notificationState, amountMinor: transaction.amountMinor, currency: transaction.currency });
+    return { status: order.status };
+  }
+
+  private async markProviderUnavailable(client: WalletClient, order: RechargeRow, error: unknown) {
+    const code = providerErrorCode(error);
+    await this.persistMeta(client, order, {}, {
+      status: order.status === 'PENDING' ? 'CHECKING' : undefined, lastError: code,
+    });
+  }
+
+
+  private async persistMeta(client: WalletClient, row: RechargeRow, patch: Record<string, unknown>, options: {
+    providerTransactionId?: string;
+    status?: string;
+    lastError?: string;
+    clearError?: boolean;
+  } = {}) {
+    const sourcePayload = JSON.stringify(mergePayload(row.source_payload, patch));
+    const { rows: [updated] } = await client.query<RechargeRow>(`UPDATE recharge_orders r SET
+      source_payload=$2::jsonb,
+      provider_transaction_id=COALESCE($3,r.provider_transaction_id),
+      status=COALESCE($4,r.status),
+      last_error=CASE WHEN $5::boolean THEN NULL WHEN $6::text IS NOT NULL THEN $6 ELSE r.last_error END
+      WHERE r.id=$1 RETURNING ${ORDER_FIELDS.replaceAll('r.', '')}`,
+    [row.id, sourcePayload, options.providerTransactionId ?? null, options.status ?? null, options.clearError ?? false, options.lastError ?? null]);
+    return updated!;
+  }
+
+  private async openException(client: WalletClient, order: RechargeRow, kind: string, details: Record<string, unknown>) {
+    await client.query(`INSERT INTO point_exceptions(user_id,recharge_order_id,kind,details)
+      SELECT $1,$2,$3,$4::jsonb WHERE NOT EXISTS(SELECT 1 FROM point_exceptions
+        WHERE user_id=$1 AND recharge_order_id=$2 AND kind=$3 AND status='OPEN')`,
+    [order.user_id, order.id, kind, JSON.stringify(details)]);
+  }
+}

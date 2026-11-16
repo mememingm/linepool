@@ -150,7 +150,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
     }
     await client.query('SELECT pg_advisory_xact_lock(734102611)');
     const { rows: [user] } = await client.query<{ id: string; role: 'USER' | 'ADMIN'; account_status: string }>(
-      "SELECT id,role,account_status FROM users WHERE email=$1 AND auth_kind='LOCAL' FOR UPDATE", [input.email]);
+      `SELECT id,role,account_status FROM users WHERE email=$1 AND auth_kind='LOCAL'${environment.siteId === 'ownline' ? ' AND shop_id IS NULL' : ''} FOR UPDATE`, [input.email]);
     if (!user || user.account_status !== 'ACTIVE') throw new CommandError('An existing ACTIVE LOCAL account is required; --email never grants a PC identity');
     let granted = false;
     if (user.role !== 'ADMIN') {

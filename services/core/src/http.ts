@@ -5,6 +5,7 @@ import {
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { Environment } from './environment.js';
+import { userScopeOf } from './shop-scope.js';
 
 export class ApiFailure extends HttpException {
   constructor(status: number, code: string, message: string, details?: unknown) {
@@ -35,6 +36,13 @@ export class OriginGuard implements CanActivate {
     if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return true;
     const handler = typeof context.getHandler === 'function' ? context.getHandler() : undefined;
     if (handler && Reflect.getMetadata(signedWebhookMetadata, handler) === true) return true;
+    // OwnLine requests are bound to the resolved host. A configured official Origin must never authorize a
+    // mutation issued from a different shop domain. Signed webhooks were already exempted above.
+    const scopedOrigin = userScopeOf(request)?.origin;
+    if (scopedOrigin !== undefined) {
+      if (request.headers.origin === scopedOrigin) return true;
+      throw new ApiFailure(403, 'ORIGIN_REJECTED', 'Request origin is not allowed');
+    }
     if (!request.headers.origin || !this.environment.allowedOrigins.includes(request.headers.origin)) {
       throw new ApiFailure(403, 'ORIGIN_REJECTED', 'Request origin is not allowed');
     }

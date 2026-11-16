@@ -2,20 +2,29 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Injectable, type CanActivate, type ExecutionContext } from '@nestjs/common';
 import { compare, hash, hashSync } from 'bcryptjs';
 import type { Request, Response, CookieOptions } from 'express';
+import type { PoolClient } from 'pg';
 import type { Account, AccountProfileInput, LoginInput, RegisterInput, User } from '@linepool/contracts';
 import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { ApiFailure } from './http.js';
+import { userScopeOf, type UserShopScope } from './shop-scope.js';
 
 export type UserRow = {
   id: string; email: string; password_hash: string; display_name: string;
   is_demo: boolean; points_balance: number; expiry_notice: boolean; created_at: Date;
   role: 'USER' | 'ADMIN'; account_status: 'ACTIVE' | 'DISABLED';
   auth_kind: 'LOCAL' | 'PINCLODE'; agent_id?: string | null; public_no?: string | number | null;
+  /** OwnLine only: the shop a buyer account belongs to (null = official scope). Absent on other sites. */
+  shop_id?: string | null;
 };
 export type SessionRequest = Request & { user: User; sessionToken: string; sessionExpiresAt: Date };
 const dummyHash = hashSync('invalid-account-placeholder', 12);
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
+const userEmailConstraints = ['users_email_key', 'users_email_official', 'users_email_per_shop'];
+function isEmailUniqueViolation(error: unknown) {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === '23505'
+    && 'constraint' in error && typeof error.constraint === 'string' && userEmailConstraints.includes(error.constraint);
+}
 export function toUser(row: UserRow): User {
   const pinclode = row.auth_kind === 'PINCLODE';
   const publicNo = row.public_no === null || row.public_no === undefined ? null : Number(row.public_no);
@@ -58,7 +67,8 @@ export class Authentication {
     this.setSessionCookie(token, expiresAt, response);
     return user;
   }
-  async login(input: LoginInput, response: Response) {
+  /** `scope` is set only by OwnLine; undefined keeps the site-wide account behaviour of LinePool and ONCE. */
+  async login(input: LoginInput, response: Response, scope?: UserShopScope) {
     const demoAlias = input.email === 'admin';
     const email = demoAlias
       ? this.environment.values.NODE_ENV !== 'production' ? this.environment.values.DEMO_EMAIL : undefined
@@ -66,20 +76,23 @@ export class Authentication {
     const { rows: [row] } = await this.db.query<UserRow>(
       `SELECT u.*,a.available_points AS points_balance,(SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id
        FROM users u JOIN point_accounts a ON a.user_id=u.id WHERE u.email=$1 AND u.auth_kind='LOCAL'
-       AND ($2::boolean=false OR u.is_demo=true)`, [email, demoAlias],
+       AND ($2::boolean=false OR u.is_demo=true)${scope ? ' AND u.shop_id IS NOT DISTINCT FROM $3::uuid' : ''}`,
+      scope ? [email, demoAlias, scope.shopId] : [email, demoAlias],
     );
     const valid = await compare(input.password, row?.password_hash ?? dummyHash);
     if (!row || !valid) throw new ApiFailure(401, 'INVALID_CREDENTIALS', 'Invalid account or password');
     if (row.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Account is disabled');
     return this.issueSession(toUser(row), response, row.password_hash);
   }
-  async register(input: RegisterInput, response: Response) {
+  async register(input: RegisterInput, response: Response, scope?: UserShopScope) {
     const passwordHash = await hash(input.password, 12);
     const row = await this.db.transaction(async client => {
-      const { rows: [created] } = await client.query<{ id: string }>(
-        'INSERT INTO users(email,password_hash,display_name) VALUES($1,$2,$3) ON CONFLICT(email) DO NOTHING RETURNING id',
-        [input.email, passwordHash, input.displayName],
-      );
+      const { rows: [created] } = scope
+        ? await this.insertScopedUser(client, input, passwordHash, scope)
+        : await client.query<{ id: string }>(
+          'INSERT INTO users(email,password_hash,display_name) VALUES($1,$2,$3) ON CONFLICT(email) DO NOTHING RETURNING id',
+          [input.email, passwordHash, input.displayName],
+        );
       if (!created) throw new ApiFailure(409, 'EMAIL_EXISTS', 'Email is already registered');
       await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [created.id]);
       const { rows: [user] } = await client.query<UserRow>(
@@ -91,13 +104,34 @@ export class Authentication {
     });
     return this.issueSession(toUser(row), response, row.password_hash);
   }
-  async updateProfile(userId: string, sessionToken: string, input: AccountProfileInput): Promise<Account> {
+  /**
+   * Scoped registration works both while users.email is still globally unique and after it becomes unique per shop:
+   * any unique violation inside a savepoint means the email is taken in this scope (or, before the switch, anywhere).
+   */
+  private async insertScopedUser(client: Pick<PoolClient, 'query'>, input: RegisterInput, passwordHash: string, scope: UserShopScope) {
+    await client.query('SAVEPOINT scoped_register');
+    try {
+      const result = await client.query<{ id: string }>(
+        'INSERT INTO users(email,password_hash,display_name,shop_id) VALUES($1,$2,$3,$4) RETURNING id',
+        [input.email, passwordHash, input.displayName, scope.shopId]);
+      await client.query('RELEASE SAVEPOINT scoped_register');
+      return result;
+    } catch (failure) {
+      await client.query('ROLLBACK TO SAVEPOINT scoped_register');
+      await client.query('RELEASE SAVEPOINT scoped_register');
+      if (isEmailUniqueViolation(failure)) return { rows: [] as Array<{ id: string }> };
+      throw failure;
+    }
+  }
+  async updateProfile(userId: string, sessionToken: string, input: AccountProfileInput, scope?: UserShopScope): Promise<Account> {
     const tokenHash = digest(sessionToken);
     try {
       return await this.db.transaction(async client => {
+        const scopeCondition = scope ? ' AND u.shop_id IS NOT DISTINCT FROM $2::uuid' : '';
+        const values = scope ? [userId, scope.shopId] : [userId];
         const { rows: [row] } = await client.query<UserRow & { phone_number: string | null }>(
           `SELECT u.*,a.available_points AS points_balance,(SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id
-           FROM users u JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1 FOR UPDATE OF u`, [userId],
+           FROM users u JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1${scopeCondition} FOR UPDATE OF u`, values,
         );
         // Check again after acquiring the user lock, using a fresh statement snapshot after any concurrent email change.
         const session = await client.query(
@@ -127,9 +161,7 @@ export class Authentication {
           preferences: { expiryNotice: updated.expiry_notice, language: 'zh-CN' } };
       });
     } catch (failure) {
-      if (input.field === 'email' && typeof failure === 'object' && failure !== null
-        && 'code' in failure && failure.code === '23505'
-        && 'constraint' in failure && failure.constraint === 'users_email_key') {
+      if (input.field === 'email' && isEmailUniqueViolation(failure)) {
         throw new ApiFailure(409, 'EMAIL_EXISTS', 'Email is already registered');
       }
       throw failure;
@@ -150,7 +182,11 @@ export class Authentication {
          WHERE identity.user_id=u.id AND identity.site_id=$2 AND identity.application_id=$3 AND identity.issuer=$4))`,
       [digest(token), this.environment.siteId, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER],
     );
-    return row ? { user: toUser(row), token, expiresAt: row.session_expires_at } : null;
+    if (!row) return null;
+    // OwnLine: a session only counts on hosts of the scope its account belongs to (cookies are host-only too).
+    const scope = userScopeOf(request);
+    if (scope && (row.shop_id ?? null) !== scope.shopId) return null;
+    return { user: toUser(row), token, expiresAt: row.session_expires_at };
   }
   async logout(request: SessionRequest, response: Response) {
     await this.db.query('DELETE FROM sessions WHERE token_hash=$1', [digest(request.sessionToken)]);

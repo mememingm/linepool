@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { Module } from '@nestjs/common';
-import { NestFactory } from '@nestjs/core';
+import { APP_GUARD, NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import { test } from 'node:test';
 import { ownlineAdminShopSchema, ownlineAdminShopsSchema, ownlineAgentShopSchema, ownlineShopShowcaseSchema } from '@linepool/contracts/ownline';
@@ -13,6 +14,9 @@ import { Environment } from '../../src/environment.js';
 import { ApiErrorFilter } from '../../src/http.js';
 import { OwnlineAgentShopController, OwnlineAdminShopController, OwnlinePublicShopController } from '../../src/ownline/shop-controller.js';
 import { OwnlineShops } from '../../src/ownline/shops.js';
+import { OwnlineHostGuard, OwnlineScopes } from '../../src/ownline/scope.js';
+import { configureOwnlineHttp } from '../../src/ownline/http-configuration.js';
+import { ownlineHostFetch } from './ownline-test-server.js';
 
 type AgentFixture = { userId: string; agentId: string; connectionId: string; sessionToken: string };
 type ApiBody = { data?: unknown; error?: { code?: string; message?: string } };
@@ -58,6 +62,12 @@ async function addNumber(db: Database, environment: Environment, connectionId: s
     await db.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
       VALUES($1,$2,$3,NULL)`, [environment.pcProvider, `itest-ownline-number:${randomUUID()}`, id]);
   }
+  const { rows: [shop] } = await db.query<{ id: string }>(`SELECT id FROM shops
+    WHERE site_id='ownline' AND status='ACTIVE' AND connection_id=$1`, [connectionId]);
+  assert.ok(shop, 'number fixture must belong to an active OwnLine shop');
+  const { rowCount } = await db.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+    SELECT $1,$2,true,created_by FROM shops WHERE id=$2`, [id, shop.id]);
+  assert.equal(rowCount, 1);
   return { id, phone };
 }
 
@@ -86,11 +96,12 @@ async function addLease(db: Database, buyerId: string, number: NumberFixture, sh
 }
 
 async function send(origin: string, cookieName: string, path: string, token?: string,
-  method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: unknown) {
+  method: 'GET' | 'POST' | 'PATCH' = 'GET', body?: unknown, host?: string) {
   const headers: Record<string, string> = {};
   if (token) headers.cookie = `${cookieName}=${token}`;
   if (body !== undefined) headers['content-type'] = 'application/json';
-  const response = await fetch(`${origin}/api${path}`, {
+  if (host) headers.host = host;
+  const response = await ownlineHostFetch(`${origin}/api${path}`, {
     method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   return { status: response.status, body: await response.json() as ApiBody };
@@ -116,11 +127,13 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       controllers: [OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController],
       providers: [
         { provide: Database, useValue: runtimeDatabase }, { provide: Environment, useValue: environment },
-        OwnlineShops, Authentication, SessionGuard, AdminGuard,
+        OwnlineShops, OwnlineScopes, Authentication, SessionGuard, AdminGuard,
+        { provide: APP_GUARD, useClass: OwnlineHostGuard },
       ],
     })(ShopItestModule);
-    const app = await NestFactory.create(ShopItestModule, { logger: false });
+    const app = await NestFactory.create<NestExpressApplication>(ShopItestModule, { logger: false });
     app.setGlobalPrefix('api');
+    configureOwnlineHttp(app);
     app.use(cookieParser());
     app.useGlobalFilters(new ApiErrorFilter());
     try {
@@ -179,11 +192,15 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       assert.equal(crossShopEdit.body.error?.code, 'VALIDATION_ERROR');
 
       const minimumPlan = await db.query<{ id: string; days: number; points_price: number }>(`SELECT id,days,points_price FROM lease_plans
-        WHERE storefront_id='ownline' AND active ORDER BY days,id LIMIT 1`);
+        WHERE storefront_id='ownline' AND active AND EXISTS(
+          SELECT 1 FROM ownline_plan_durations duration WHERE duration.days=lease_plans.days AND duration.enabled)
+        ORDER BY days,id LIMIT 1`);
       const plan = minimumPlan.rows[0];
-      assert.ok(plan, 'at least one active OwnLine lease plan is seeded');
-      const validExpiry = new Date(Date.now() + plan.days * DAY + 60_000);
+      assert.ok(plan, 'an active OwnLine plan for an enabled duration is seeded');
+      await db.query(`INSERT INTO ownline_shop_plans(shop_id,days,points_price)
+        VALUES($1,$3,$4),($2,$3,$4) ON CONFLICT(shop_id,days) DO NOTHING`, [alphaShop.id, betaShop.id, plan.days, plan.points_price]);
       // PC renews on request, so only an already expired PC number is unsellable (2026-11-13).
+      const validExpiry = new Date(Date.now() + DAY);
       const expiredAtPc = new Date(Date.now() - 60_000);
       await addNumber(db, environment, alpha.connectionId, '702', '7001');
       await addNumber(db, environment, alpha.connectionId, '702', '7002', { expiresAt: validExpiry });
@@ -203,14 +220,24 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       await db.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind) VALUES($1,$2,'SOURCE_UNAVAILABLE')`, [alpha.connectionId, unresolved.id]);
       await addNumber(db, environment, alpha.connectionId, '305', '7010', { bind: false });
       await addNumber(db, environment, beta.connectionId, '646', '7101');
+      const alphaHost = `alpha-itest-${randomUUID()}.test`;
+      const betaHost = `beta-itest-${randomUUID()}.test`;
+      await db.query(`INSERT INTO ownline_shop_domains(id,shop_id,hostname,status,is_primary,verification_token_hash,created_by,verified_at,activated_at)
+        VALUES($1,$2,$3,'ACTIVE',true,$4,$5,now(),now()),($6,$7,$8,'ACTIVE',true,$9,$10,now(),now())`, [
+        randomUUID(), alphaShop.id, alphaHost, createHash('sha256').update(randomBytes(32)).digest('hex'), alpha.userId,
+        randomUUID(), betaShop.id, betaHost, createHash('sha256').update(randomBytes(32)).digest('hex'), beta.userId,
+      ]);
 
-      const alphaShowcaseResponse = await send(origin, environment.cookieName, '/ownline/shops/alpha-itest-shop');
+      const alphaShowcaseResponse = await send(origin, environment.cookieName, '/ownline/shops/alpha-itest-shop', undefined, 'GET', undefined, alphaHost);
+      const betaShowcaseResponse = await send(origin, environment.cookieName, '/ownline/shops/beta-itest-shop', undefined, 'GET', undefined, betaHost);
+      const crossShopShowcase = await send(origin, environment.cookieName, '/ownline/shops/beta-itest-shop', undefined, 'GET', undefined, alphaHost);
+      assert.equal(crossShopShowcase.status, 404);
+      assert.equal(crossShopShowcase.body.error?.code, 'SHOP_NOT_FOUND');
       assert.equal(alphaShowcaseResponse.status, 200);
       const alphaShowcase = ownlineShopShowcaseSchema.parse(alphaShowcaseResponse.body.data);
-      assert.deepEqual(Object.keys(alphaShowcase).sort(), ['areas', 'contact', 'footer', 'intro', 'name', 'theme', 'totalAvailable']);
+      assert.deepEqual(Object.keys(alphaShowcase).sort(), ['areas', 'brandColor', 'contact', 'faviconUrl', 'footer', 'intro', 'logoUrl', 'name', 'theme', 'totalAvailable']);
       assert.equal(alphaShowcase.totalAvailable, 2);
       assert.deepEqual(alphaShowcase.areas, [{ code: '702', state: 'NV', city: 'Las Vegas', available: 2 }]);
-      const betaShowcaseResponse = await send(origin, environment.cookieName, '/ownline/shops/beta-itest-shop');
       assert.equal(betaShowcaseResponse.status, 200);
       const betaShowcase = ownlineShopShowcaseSchema.parse(betaShowcaseResponse.body.data);
       assert.deepEqual(betaShowcase.areas, [{ code: '646', state: 'NY', city: 'New York', available: 1 }]);
@@ -268,7 +295,7 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
         name: 'Beta Reopened', intro: '', contact: '', footer: '', theme: 'amber',
       });
       assert.equal(patchSuspended.status, 409);
-      assert.equal(patchSuspended.body.error?.code, 'SHOP_NOT_FOUND');
+      assert.equal(patchSuspended.body.error?.code, 'SHOP_SUSPENDED');
 
       const unknownShop = await send(origin, environment.cookieName, '/ownline/shops/no-such-itest-shop');
       const suspendedShowcase = await send(origin, environment.cookieName, '/ownline/shops/beta-itest-shop');

@@ -1,4 +1,5 @@
 import type { Provider, Type } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import type { Environment } from '../environment.js';
 import { OwnlineAdmin } from './admin.js';
 import { OwnlineAdminController, OwnlineAdminSessionController } from './admin-controller.js';
@@ -20,6 +21,14 @@ import { OwnlineStock } from './stock.js';
 import { OwnlineAdminStockController, OwnlineStockController } from './stock-controller.js';
 import { OwnlineAgentInventory } from './agent-inventory.js';
 import { OwnlineAgentInventoryController } from './agent-inventory-controller.js';
+import { OwnlineHostGuard, OwnlineScopes } from './scope.js';
+import { OwnlineAgentBuyers, OwnlineListings, OwnlineShopDomains, OwnlineShopPlans } from './selfserve.js';
+import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, OwnlineSiteController } from './selfserve-controller.js';
+import { Recharge } from '../recharge.js';
+import { Workspace } from '../workspace.js';
+import { createPayssionProvider } from '../payment/payssion.js';
+import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER } from './recharge.js';
+import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -32,7 +41,21 @@ function mockSandbox(environment: Environment) {
 
 export function ownlineProviders(environment: Environment): Provider[] {
   const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
-    OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory];
+    OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
+    OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
+    ...(environment.isApi ? [Workspace, Recharge, OwnlineRecharge, {
+      provide: OWNLINE_PAYSSION_PROVIDER,
+      useFactory: () => {
+        const config = environment.values;
+        return config.PAYMENT_MODE === 'mock' ? createPayssionProvider({ mode: 'mock' }) : createPayssionProvider({
+          mode: 'real', apiKey: config.PAYSSION_API_KEY ?? '', secretKey: config.PAYSSION_SECRET_KEY ?? '',
+          baseUrl: config.PAYSSION_BASE_URL ?? '', pmId: config.PAYSSION_PM_ID ?? '',
+          redirectHosts: config.PAYSSION_REDIRECT_HOSTS ?? [], returnUrl: config.PAYMENT_RETURN_URL ?? '',
+        });
+      },
+    }] : []),
+    // Resolves the request host to a shop scope before every other guard (OriginGuard reads the result).
+    ...(environment.isApi ? [{ provide: APP_GUARD, useClass: OwnlineHostGuard }] : [])];
   if (!mockSandbox(environment)) return commerce;
   return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
     OwnlineQuotaService, OwnlineSmsPacks, OwnlineQuotaSweep, OwnlinePackSweep];
@@ -43,6 +66,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineCatalogController, OwnlineHoldsController, OwnlineOrdersController, OwnlineLeasesController, OwnlinePointsController,
     OwnlineMessageController,
     OwnlineAdminController, OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController,
-    OwnlineAgentInventoryController];
+    OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAgentSelfServeController, OwnlineAdminSelfServeController,
+    OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

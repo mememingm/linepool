@@ -18,9 +18,9 @@ const holdSelect = `SELECT held.id,held.number_id,n.phone_number,a.provider,held
 export class OwnlineHolds {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
-  private async holdView(client: Pick<PoolClient, 'query'>, row: HoldRow): Promise<OwnlineHold> {
+  private async holdView(client: Pick<PoolClient, 'query'>, shopId: string | null, row: HoldRow): Promise<OwnlineHold> {
     const [plans, quota] = await Promise.all([
-      plansForNumber(client, row.number_id),
+      plansForNumber(client, shopId, row.number_id),
       quotaForNumber(client, row.number_id, row.provider),
     ]);
     return {
@@ -34,13 +34,14 @@ export class OwnlineHolds {
     };
   }
 
-  private async taken(client: Pick<PoolClient, 'query'>, numberId: string): Promise<never> {
+  private async taken(client: Pick<PoolClient, 'query'>, shopId: string | null, numberId: string): Promise<never> {
     const { rows: [number] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [numberId]);
     throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
-      { alternatives: number ? await alternativeNumbers(client, number.phone_number.slice(2, 5)) : [] });
+      { alternatives: number ? await alternativeNumbers(client, shopId, number.phone_number.slice(2, 5)) : [] });
   }
 
-  async create(userId: string, numberId: string): Promise<OwnlineHold> {
+  /** `shopId` is the selling shop of the request host; the number must be listed by that shop. */
+  async create(userId: string, shopId: string | null, numberId: string): Promise<OwnlineHold> {
     return this.db.transaction(async client => {
       // Same lock order as purchase: user row, then the user and number advisory keys.
       const { rows: [buyer] } = await client.query<{ auth_kind: string; account_status: string }>(
@@ -55,15 +56,15 @@ export class OwnlineHolds {
         WHERE held.user_id=$1 AND held.expires_at>now() FOR UPDATE OF held`, [userId]);
       // A repeat for the same number keeps the original expiry (P6) instead of extending the lock.
       if (current?.number_id === numberId) {
-        if (!await availableNumber(client, numberId, userId)) return this.taken(client, numberId);
-        return this.holdView(client, current);
+        if (!await availableNumber(client, shopId, numberId, userId)) return this.taken(client, shopId, numberId);
+        return this.holdView(client, shopId, current);
       }
-      const number = await availableNumber(client, numberId, userId);
+      const number = await availableNumber(client, shopId, numberId, userId);
       if (!number) {
-        const { rowCount } = await client.query(`SELECT 1 FROM phone_numbers n JOIN upstream_accounts a ON a.id=n.upstream_account_id
-          WHERE n.id=$1 AND a.storefront_id='ownline' AND a.owner_kind='AGENT'`, [numberId]);
+        const { rowCount } = await client.query(`SELECT 1 FROM phone_numbers n JOIN shops s ON s.connection_id=n.upstream_account_id
+          WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id='ownline'`, [numberId, shopId]);
         if (!rowCount) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
-        return this.taken(client, numberId);
+        return this.taken(client, shopId, numberId);
       }
       // A new hold for this buyer replaces the previous one instead of leaving two locks.
       await client.query('DELETE FROM ownline_number_locks WHERE user_id=$1', [userId]);
@@ -74,15 +75,15 @@ export class OwnlineHolds {
           (SELECT a.provider FROM phone_numbers n JOIN upstream_accounts a ON a.id=n.upstream_account_id WHERE n.id=$2) AS provider,
           expires_at`, [userId, numberId, this.environment.values.OWNLINE_LOCK_MINUTES]);
       if (!created) throw new Error('OwnLine hold insert did not return a row');
-      return this.holdView(client, created);
+      return this.holdView(client, shopId, created);
     });
   }
 
-  async current(userId: string): Promise<OwnlineHold | null> {
+  async current(userId: string, shopId: string | null): Promise<OwnlineHold | null> {
     return this.db.transaction(async client => {
       const { rows: [row] } = await client.query<HoldRow>(`${holdSelect}
         WHERE held.user_id=$1 AND held.expires_at>now()`, [userId]);
-      return row ? this.holdView(client, row) : null;
+      return row ? this.holdView(client, shopId, row) : null;
     });
   }
 

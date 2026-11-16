@@ -7,6 +7,7 @@ import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { ApiFailure } from './http.js';
 import { safeErrorDetails } from './error-summary.js';
+import type { UserShopScope } from './shop-scope.js';
 
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 
@@ -15,7 +16,8 @@ export class PasswordRecovery {
   private readonly logger = new Logger(PasswordRecovery.name);
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
-  async request(input: ForgotPasswordInput) {
+  /** OwnLine passes the buyer scope: lookup is limited to that shop and the link points at the requesting host. */
+  async request(input: ForgotPasswordInput, scope?: UserShopScope) {
     const config = this.environment.values;
     if (!config.SMTP_HOST || !config.SMTP_FROM) {
       throw new ApiFailure(503, 'PASSWORD_RECOVERY_UNAVAILABLE', 'Password recovery email is not configured');
@@ -24,7 +26,8 @@ export class PasswordRecovery {
     const tokenHash = digest(token);
     const recipient = await this.db.transaction(async client => {
       const { rows: [user] } = await client.query<{ id: string; email: string }>(
-        "SELECT id,email FROM users WHERE email=$1 AND account_status='ACTIVE' AND auth_kind='LOCAL' FOR UPDATE", [input.email]);
+        `SELECT id,email FROM users WHERE email=$1 AND account_status='ACTIVE' AND auth_kind='LOCAL'
+          ${scope ? 'AND shop_id IS NOT DISTINCT FROM $2::uuid' : ''} FOR UPDATE`, scope ? [input.email, scope.shopId] : [input.email]);
       if (!user) return null;
       // Serialize issuance with profile changes, resets and account disabling.
       const result = await client.query(`INSERT INTO password_reset_tokens(user_id,token_hash,expires_at)
@@ -45,9 +48,17 @@ export class PasswordRecovery {
       });
       try {
         // The fragment is kept out of HTTP requests, access logs and Referer headers.
-        const link = new URL(this.environment.passwordResetUrl);
+        const configured = new URL(this.environment.passwordResetUrl);
+        const link = scope ? new URL(`${configured.pathname}`, scope.origin) : configured;
         link.hash = new URLSearchParams({ token }).toString();
-        const siteName = this.environment.siteName;
+        const siteName = !scope ? this.environment.siteName : scope.shopId
+          ? (await this.db.query<{ name: string }>('SELECT name FROM ownline_shop_profiles WHERE shop_id=$1', [scope.shopId])).rows[0]?.name
+            ?? (this.environment.siteId === 'ownline' ? '店铺' : this.environment.siteName)
+          : this.environment.siteId === 'ownline'
+            ? (await this.db.query<{ name: string }>(`SELECT COALESCE(NULLIF(p.name,''),g.name) AS name
+                FROM shops s JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
+                WHERE s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE' ORDER BY s.created_at,s.id LIMIT 1`)).rows[0]?.name ?? '店铺'
+            : this.environment.siteName;
         const result = await transport.sendMail({
           from: { name: siteName, address: config.SMTP_FROM }, to: recipient,
           subject: `重置你的 ${siteName} 密码 / Reset your ${siteName} password`,
@@ -64,7 +75,7 @@ export class PasswordRecovery {
     return { accepted: true as const };
   }
 
-  async reset(input: ResetPasswordInput) {
+  async reset(input: ResetPasswordInput, scope?: UserShopScope) {
     const tokenHash = digest(input.token);
     const passwordHash = await hash(input.newPassword, 12);
     await this.db.transaction(async client => {
@@ -72,9 +83,10 @@ export class PasswordRecovery {
         'SELECT user_id FROM password_reset_tokens WHERE token_hash=$1', [tokenHash]);
       const invalid = () => new ApiFailure(400, 'INVALID_RESET_TOKEN', 'Password reset link is invalid or expired');
       if (!pending) throw invalid();
-      const { rows: [user] } = await client.query<{ account_status: string; auth_kind: string }>(
-        'SELECT account_status,auth_kind FROM users WHERE id=$1 FOR UPDATE', [pending.user_id]);
+      const { rows: [user] } = await client.query<{ account_status: string; auth_kind: string; shop_id?: string | null }>(
+        'SELECT * FROM users WHERE id=$1 FOR UPDATE', [pending.user_id]);
       if (!user || user.account_status !== 'ACTIVE' || user.auth_kind !== 'LOCAL') throw invalid();
+      if (scope && (user.shop_id ?? null) !== scope.shopId) throw invalid();
       // Recheck after acquiring the user lock: concurrent resets can consume this token.
       const consumed = await client.query(`DELETE FROM password_reset_tokens
         WHERE user_id=$1 AND token_hash=$2 AND expires_at>clock_timestamp() RETURNING user_id`, [pending.user_id, tokenHash]);

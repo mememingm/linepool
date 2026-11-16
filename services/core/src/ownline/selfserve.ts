@@ -1,0 +1,264 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { resolveTxt } from 'node:dns/promises';
+import { Injectable, Logger } from '@nestjs/common';
+import type {
+  OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPlan, OwnlineAgentPlanInput, OwnlineAgentPointsInput, OwnlineListingInput,
+} from '@linepool/contracts/ownline';
+import type { User } from '@linepool/contracts';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { ApiFailure } from '../http.js';
+import { adjustPoints, lockPointAccount } from '../points-wallet.js';
+import { OwnlineScopes, normalizeHost } from './scope.js';
+import { OwnlineShops } from './shops.js';
+
+const iso = (value: Date | null) => value?.toISOString() ?? null;
+
+/** Platform-enabled durations (administrator) and each shop's own price per duration (agent). */
+@Injectable()
+export class OwnlineShopPlans {
+  constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
+
+  async agentPlans(user: User): Promise<{ items: OwnlineAgentPlan[] }> {
+    const shop = await this.shops.requireAgentShop(user);
+    const { rows } = await this.db.query<{ days: number; enabled: boolean; points_price: number | null; active: boolean | null; version: number | null }>(
+      `SELECT d.days,d.enabled,p.points_price,p.active,p.version FROM ownline_plan_durations d
+        LEFT JOIN ownline_shop_plans p ON p.days=d.days AND p.shop_id=$1
+        WHERE d.enabled OR p.id IS NOT NULL ORDER BY d.sort_order,d.days`, [shop.shopId]);
+    return { items: rows.map(row => ({ days: row.days, enabledByPlatform: row.enabled, points: row.points_price,
+      active: row.active ?? false, version: row.version })) };
+  }
+
+  async savePlan(user: User, days: number, input: OwnlineAgentPlanInput) {
+    await this.db.transaction(async client => {
+      const shop = await this.shops.requireActiveAgentShop(user, client, true);
+      const { rows: [duration] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM ownline_plan_durations WHERE days=$1', [days]);
+      if (!duration?.enabled) throw new ApiFailure(409, 'PLAN_DURATION_DISABLED', 'This duration is not open for sale');
+      const { rows: [current] } = await client.query<{ id: string; points_price: number; active: boolean; version: number }>(
+        'SELECT id,points_price,active,version FROM ownline_shop_plans WHERE shop_id=$1 AND days=$2 FOR UPDATE', [shop.shopId, days]);
+      if (!current) {
+        await client.query(`INSERT INTO ownline_shop_plans(id,shop_id,days,points_price,active) VALUES($1,$2,$3,$4,$5)`,
+          [randomUUID(), shop.shopId, days, input.points, input.active]);
+      } else if (current.points_price !== input.points || current.active !== input.active) {
+        // A price change bumps the quote version so open checkouts must re-quote (PRICE_CHANGED).
+        await client.query(`UPDATE ownline_shop_plans SET points_price=$2,active=$3,
+            version=version+CASE WHEN points_price<>$2 THEN 1 ELSE 0 END,updated_at=now() WHERE id=$1`,
+        [current.id, input.points, input.active]);
+      }
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_SHOP_PLAN',$2,'Agent set shop plan',$3::jsonb,$4::jsonb)`, [user.id, shop.shopId,
+        JSON.stringify(current ? { days, points: current.points_price, active: current.active } : null),
+        JSON.stringify({ days, points: input.points, active: input.active })]);
+    });
+    return this.agentPlans(user);
+  }
+
+  async durations() {
+    const { rows } = await this.db.query<{ days: number; enabled: boolean }>('SELECT days,enabled FROM ownline_plan_durations ORDER BY sort_order,days');
+    return { items: rows };
+  }
+
+  async setDuration(actorId: string, days: number, enabled: boolean) {
+    await this.db.transaction(async client => {
+      const { rows: [before] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM ownline_plan_durations WHERE days=$1 FOR UPDATE', [days]);
+      if (!before) {
+        await client.query('INSERT INTO ownline_plan_durations(days,enabled,sort_order) VALUES($1,$2,$1)', [days, enabled]);
+      } else {
+        await client.query('UPDATE ownline_plan_durations SET enabled=$2,updated_at=now() WHERE days=$1', [days, enabled]);
+      }
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_PLAN_DURATION',NULL,'Administrator changed sellable duration',$2::jsonb,$3::jsonb)`,
+      [actorId, JSON.stringify(before ? { days, enabled: before.enabled } : null), JSON.stringify({ days, enabled })]);
+    });
+    return this.durations();
+  }
+}
+
+/** Agents decide which of their own numbers their shop sells. */
+@Injectable()
+export class OwnlineListings {
+  constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
+
+  async set(user: User, input: OwnlineListingInput) {
+    return this.db.transaction(async client => {
+      const shop = await this.shops.requireActiveAgentShop(user, client, true);
+      const ids = [...new Set(input.numberIds)];
+      const { rows: owned } = await client.query<{ id: string }>(
+        'SELECT id FROM phone_numbers WHERE id=ANY($1::uuid[]) AND upstream_account_id=$2', [ids, shop.connectionId]);
+      if (owned.length !== ids.length) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Some numbers do not belong to your shop');
+      await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+          SELECT id,$2,$3,$4 FROM unnest($1::uuid[]) AS id
+        ON CONFLICT(number_id) DO UPDATE SET listed=EXCLUDED.listed,updated_by=EXCLUDED.updated_by,updated_at=now()
+          WHERE ownline_number_listings.shop_id=EXCLUDED.shop_id`, [ids, shop.shopId, input.listed, user.id]);
+      return { updated: ids.length, listed: input.listed };
+    });
+  }
+}
+
+/** Agents credit or debit points for buyers registered on their own shop's domains. */
+@Injectable()
+export class OwnlineAgentBuyers {
+  constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
+
+  async list(user: User, search?: string): Promise<{ items: OwnlineAgentBuyer[] }> {
+    const shop = await this.shops.requireAgentShop(user);
+    const term = search?.trim().toLowerCase() || null;
+    const { rows } = await this.db.query<{ id: string; email: string; display_name: string; balance: number; created_at: Date }>(
+      `SELECT u.id,u.email,u.display_name,COALESCE(a.available_points,0) AS balance,u.created_at
+        FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id
+        WHERE u.shop_id=$1 AND u.auth_kind='LOCAL' AND u.role='USER'
+          AND ($2::text IS NULL OR strpos(lower(u.email),$2)>0 OR strpos(lower(u.display_name),$2)>0)
+        ORDER BY u.created_at DESC,u.id LIMIT 100`, [shop.shopId, term]);
+    return { items: rows.map(row => ({ id: row.id, email: row.email, displayName: row.display_name, balance: row.balance,
+      createdAt: row.created_at.toISOString() })) };
+  }
+
+  async adjust(user: User, buyerId: string, input: OwnlineAgentPointsInput, key: string) {
+    return this.db.transaction(async client => {
+      const shop = await this.shops.requireActiveAgentShop(user, client);
+      const { rows: [buyer] } = await client.query<{ id: string; shop_id: string | null; account_status: string }>(
+        'SELECT id,shop_id,account_status FROM users WHERE id=$1 FOR UPDATE', [buyerId]);
+      if (!buyer || buyer.shop_id !== shop.shopId) throw new ApiFailure(404, 'BUYER_NOT_FOUND', 'Buyer not found in your shop');
+      const { rows: [prior] } = await client.query<{ delta: number; buyer_user_id: string; reason: string; ledger_id: string }>(
+        'SELECT delta,buyer_user_id,reason,ledger_id FROM ownline_agent_point_grants WHERE actor_user_id=$1 AND idempotency_key=$2', [user.id, key]);
+      if (prior) {
+        if (prior.buyer_user_id !== buyerId || prior.delta !== input.delta || prior.reason !== input.reason) {
+          throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used with a different request');
+        }
+        const { rows: [ledger] } = await client.query<{ balance_after: number }>('SELECT balance_after FROM point_ledger WHERE id=$1', [prior.ledger_id]);
+        return { balance: ledger!.balance_after, delta: prior.delta };
+      }
+      const account = await lockPointAccount(client, buyerId);
+      if (input.delta < 0 && account.available_points + input.delta < 0) {
+        throw new ApiFailure(409, 'INSUFFICIENT_POINTS', 'The buyer does not have that many points');
+      }
+      const payload = { shopId: shop.shopId, actorId: user.id, delta: input.delta, reason: input.reason };
+      const entry = await adjustPoints(client, account, { delta: input.delta, businessId: `ownline-agent-points:${user.id}:${key}`,
+        description: input.delta > 0 ? `店铺发放积分：${input.reason}` : `店铺扣减积分：${input.reason}`, payload });
+      await client.query(`INSERT INTO ownline_agent_point_grants(id,shop_id,actor_user_id,buyer_user_id,ledger_id,delta,reason,idempotency_key)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [randomUUID(), shop.shopId, user.id, buyerId, entry.id, input.delta, input.reason, key]);
+      return { balance: entry.balance_after, delta: input.delta };
+    });
+  }
+}
+
+type DomainRow = {
+  id: string; hostname: string; status: OwnlineAgentDomain['status']; is_primary: boolean; verification_token_hash: string;
+  redirect_until: Date | null; created_at: Date;
+};
+
+/** Agent-owned domains (DNS TXT verification, primary switch with timed redirect). Hostnames are never deleted or reused. */
+@Injectable()
+export class OwnlineShopDomains {
+  private readonly logger = new Logger(OwnlineShopDomains.name);
+  constructor(private readonly db: Database, private readonly environment: Environment, private readonly shops: OwnlineShops,
+    private readonly scopes: OwnlineScopes) {}
+
+  /** TXT value is derived from the stored hash so the plain token never needs to be kept. */
+  private recordValue(row: Pick<DomainRow, 'verification_token_hash'>) { return `ownline-verify=${row.verification_token_hash.slice(0, 32)}`; }
+  private recordName(hostname: string) { return `_ownline-verify.${hostname}`; }
+
+  private view(row: DomainRow): OwnlineAgentDomain {
+    return { id: row.id, hostname: row.hostname, status: row.status, isPrimary: row.is_primary,
+      verification: row.status === 'PENDING' ? { recordName: this.recordName(row.hostname), recordValue: this.recordValue(row) } : null,
+      redirectUntil: iso(row.redirect_until), createdAt: row.created_at.toISOString() };
+  }
+
+  async list(user: User) {
+    const shop = await this.shops.requireAgentShop(user);
+    const { rows } = await this.db.query<DomainRow>(`SELECT id,hostname,status,is_primary,verification_token_hash,redirect_until,created_at
+      FROM ownline_shop_domains WHERE shop_id=$1 ORDER BY (status='DISABLED'),created_at DESC`, [shop.shopId]);
+    return { items: rows.map(row => this.view(row)), dnsTarget: this.environment.values.OWNLINE_DNS_TARGET ?? null };
+  }
+
+  async add(user: User, rawHostname: string) {
+    const hostname = normalizeHost(rawHostname);
+    if (!hostname || this.scopes.officialHosts.has(hostname)) throw new ApiFailure(409, 'DOMAIN_UNAVAILABLE', 'This domain cannot be used');
+    try {
+      await this.db.transaction(async client => {
+        const shop = await this.shops.requireActiveAgentShop(user, client, true);
+        const { rowCount: open } = await client.query(
+          `SELECT 1 FROM ownline_shop_domains WHERE shop_id=$1 AND status<>'DISABLED'`, [shop.shopId]);
+        if ((open ?? 0) >= 5) throw new ApiFailure(409, 'DOMAIN_LIMIT', 'A shop can have at most five domains in use');
+        const token = randomBytes(32).toString('hex');
+        await client.query(`INSERT INTO ownline_shop_domains(id,shop_id,hostname,status,verification_token_hash,created_by)
+          VALUES($1,$2,$3,'PENDING',$4,$5)`, [randomUUID(), shop.shopId, hostname, createHash('sha256').update(token).digest('hex'), user.id]);
+      });
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505') {
+        throw new ApiFailure(409, 'DOMAIN_UNAVAILABLE', 'This domain is already registered');
+      }
+      throw error;
+    }
+    return this.list(user);
+  }
+
+  private async lockedDomain(user: User, id: string, client: Parameters<Parameters<Database['transaction']>[0]>[0]) {
+    const shop = await this.shops.requireActiveAgentShop(user, client, true);
+    const { rows: [row] } = await client.query<DomainRow>(`SELECT id,hostname,status,is_primary,verification_token_hash,redirect_until,created_at
+      FROM ownline_shop_domains WHERE id=$1 AND shop_id=$2 FOR UPDATE`, [id, shop.shopId]);
+    if (!row) throw new ApiFailure(404, 'DOMAIN_NOT_FOUND', 'Domain not found');
+    return { shop, row };
+  }
+
+  private async txtMatches(row: DomainRow) {
+    if (this.environment.values.OWNLINE_DOMAIN_VERIFY === 'mock' && this.environment.values.NODE_ENV !== 'production') return true;
+    try {
+      const records = await resolveTxt(this.recordName(row.hostname));
+      return records.some(parts => parts.join('') === this.recordValue(row));
+    } catch (error) {
+      this.logger.warn(`TXT lookup failed for a shop domain: ${error instanceof Error && 'code' in error ? String(error.code) : 'unknown'}`);
+      return false;
+    }
+  }
+
+  async verify(user: User, id: string) {
+    const { row: pending } = await this.db.transaction(client => this.lockedDomain(user, id, client));
+    if (pending.status !== 'PENDING') throw new ApiFailure(409, 'DOMAIN_STATE', 'Only a pending domain can be verified');
+    // DNS is looked up outside the transaction; the state is re-checked under lock before it changes.
+    if (!await this.txtMatches(pending)) throw new ApiFailure(409, 'DOMAIN_NOT_VERIFIED', 'The TXT record was not found yet');
+    await this.db.transaction(async client => {
+      const { row } = await this.lockedDomain(user, id, client);
+      if (row.status !== 'PENDING') return;
+      await client.query(`UPDATE ownline_shop_domains SET status='VERIFIED',verified_at=now() WHERE id=$1`, [id]);
+    });
+    return this.list(user);
+  }
+
+  /** Make a verified domain the primary one; the old primary redirects for OWNLINE_DOMAIN_REDIRECT_DAYS. */
+  async activate(user: User, id: string) {
+    await this.db.transaction(async client => {
+      const { shop, row } = await this.lockedDomain(user, id, client);
+      // Domains only move forward (PENDING→VERIFIED→ACTIVE→REDIRECTING→DISABLED); an old domain cannot become primary again.
+      if (!['VERIFIED', 'ACTIVE'].includes(row.status)) throw new ApiFailure(409, 'DOMAIN_STATE', 'Only a verified domain can become primary');
+      if (row.status === 'ACTIVE' && row.is_primary) return;
+      await client.query(`UPDATE ownline_shop_domains SET status='REDIRECTING',is_primary=false,
+          redirect_until=now()+$2::int*interval '1 day' WHERE shop_id=$1 AND status='ACTIVE' AND id<>$3`,
+      [shop.shopId, this.environment.values.OWNLINE_DOMAIN_REDIRECT_DAYS, id]);
+      await client.query(`UPDATE ownline_shop_domains SET status='ACTIVE',is_primary=true,activated_at=COALESCE(activated_at,now()),
+          redirect_until=NULL WHERE id=$1`, [id]);
+    });
+    this.scopes.invalidate();
+    return this.list(user);
+  }
+
+  async disable(user: User, id: string) {
+    await this.db.transaction(async client => {
+      const { row } = await this.lockedDomain(user, id, client);
+      if (row.status === 'DISABLED') return;
+      await client.query(`UPDATE ownline_shop_domains SET status='DISABLED',is_primary=false,disabled_at=now() WHERE id=$1`, [id]);
+    });
+    this.scopes.invalidate();
+    return this.list(user);
+  }
+
+  /** Reverse-proxy on-demand TLS pre-check: only official hosts and verified/active/redirecting shop domains get certificates. */
+  async tlsAllowed(rawHost: string) {
+    const host = normalizeHost(rawHost);
+    if (!host) return false;
+    if (this.scopes.officialHosts.has(host)) return true;
+    const { rowCount } = await this.db.query(`SELECT 1 FROM ownline_shop_domains d JOIN shops s ON s.id=d.shop_id AND s.status='ACTIVE'
+      WHERE d.hostname=$1 AND d.status IN ('VERIFIED','ACTIVE','REDIRECTING')`, [host]);
+    return (rowCount ?? 0) > 0;
+  }
+}

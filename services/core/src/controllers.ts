@@ -19,19 +19,20 @@ import { Workspace } from './workspace.js';
 import { NumberServices } from './number-services.js';
 import { PasswordRecovery } from './password-recovery.js';
 import { PcConnections } from './pc/connections.js';
+import { userScopeOf } from './shop-scope.js';
 
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: Authentication) {}
   @Post('login')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
-  async login(@Body(new SchemaPipe(loginInputSchema)) input: LoginInput, @Res({ passthrough: true }) response: Response) {
-    return { data: await this.auth.login(input, response) };
+  async login(@Req() request: SessionRequest, @Body(new SchemaPipe(loginInputSchema)) input: LoginInput, @Res({ passthrough: true }) response: Response) {
+    return { data: await this.auth.login(input, response, userScopeOf(request)) };
   }
   @Post('register')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
-  async register(@Body(new SchemaPipe(registerInputSchema)) input: RegisterInput, @Res({ passthrough: true }) response: Response) {
-    return { data: await this.auth.register(input, response) };
+  async register(@Req() request: SessionRequest, @Body(new SchemaPipe(registerInputSchema)) input: RegisterInput, @Res({ passthrough: true }) response: Response) {
+    return { data: await this.auth.register(input, response, userScopeOf(request)) };
   }
   @Get('me')
   @UseGuards(SessionGuard)
@@ -52,13 +53,13 @@ export class PasswordRecoveryController {
   constructor(private readonly recovery: PasswordRecovery) {}
   @Post('forgot-password')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
-  async forgotPassword(@Body(new SchemaPipe(forgotPasswordInputSchema)) input: ForgotPasswordInput) {
-    return { data: await this.recovery.request(input) };
+  async forgotPassword(@Req() request: SessionRequest, @Body(new SchemaPipe(forgotPasswordInputSchema)) input: ForgotPasswordInput) {
+    return { data: await this.recovery.request(input, userScopeOf(request)) };
   }
   @Post('reset-password')
   @Throttle({ default: { limit: 5, ttl: 60000 } })
-  async resetPassword(@Body(new SchemaPipe(resetPasswordInputSchema)) input: ResetPasswordInput) {
-    return { data: await this.recovery.reset(input) };
+  async resetPassword(@Req() request: SessionRequest, @Body(new SchemaPipe(resetPasswordInputSchema)) input: ResetPasswordInput) {
+    return { data: await this.recovery.reset(input, userScopeOf(request)) };
   }
 }
 @Controller()

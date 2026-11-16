@@ -24,6 +24,14 @@ export type DeploymentValidationValues = {
   PC_WORKER_CONNECTION_IDS: string[];
   SHOP_DELIVERY_SWEEP_SINCE?: string;
   OWNLINE_DELIVERY_SINCE?: string;
+  PAYMENT_MODE?: 'mock' | 'real';
+  PAYSSION_API_KEY?: string;
+  PAYSSION_SECRET_KEY?: string;
+  PAYSSION_BASE_URL?: string;
+  PAYSSION_PM_ID?: string;
+  PAYSSION_REDIRECT_HOSTS?: string[];
+  PAYMENT_RETURN_URL?: string;
+  PAYMENT_NOTIFY_URL?: string;
 };
 
 /** Production LinePool must declare every switch that would otherwise fail open into a silent no-op. */
@@ -43,11 +51,37 @@ export function validateDeployment(values: DeploymentValidationValues, rawEnv: N
   return errors;
 }
 
-/** OwnLine production: V1 real PC, V2 no sandbox, V4 explicit non-empty worker scope, and an explicit delivery start. */
+function isHttpsUrl(value: string | undefined): boolean {
+  if (!value?.trim()) return false;
+  try { return new URL(value).protocol === 'https:'; }
+  catch { return false; }
+}
+
+/** OwnLine production: V1 real PC, V2 no sandbox, explicit worker scope and delivery start; real payments require provider credentials and HTTPS URLs. */
 function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv): string[] {
   const errors: string[] = [];
   if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
   if (values.LOCAL_SANDBOX) errors.push('LOCAL_SANDBOX must be "false"');
+  if (String(rawEnv.OWNLINE_DOMAIN_VERIFY ?? '').trim() === 'mock') errors.push('OWNLINE_DOMAIN_VERIFY must not be "mock"');
+  if (values.PAYMENT_MODE === 'real') {
+    const apiKey = values.PAYSSION_API_KEY ?? rawEnv.PAYSSION_API_KEY;
+    const secretKey = values.PAYSSION_SECRET_KEY ?? rawEnv.PAYSSION_SECRET_KEY;
+    const pmId = values.PAYSSION_PM_ID ?? rawEnv.PAYSSION_PM_ID;
+    const redirectHosts = values.PAYSSION_REDIRECT_HOSTS
+      ?? rawEnv.PAYSSION_REDIRECT_HOSTS?.split(',').map(host => host.trim()).filter(Boolean);
+    if (!apiKey?.trim()) errors.push('PAYSSION_API_KEY must be set');
+    if (!secretKey?.trim()) errors.push('PAYSSION_SECRET_KEY must be set');
+    if (!pmId?.trim()) errors.push('PAYSSION_PM_ID must be set');
+    if (!redirectHosts?.some(host => host.trim())) errors.push('PAYSSION_REDIRECT_HOSTS must contain at least one host');
+    const urls: [string, string | undefined][] = [
+      ['PAYSSION_BASE_URL', values.PAYSSION_BASE_URL ?? rawEnv.PAYSSION_BASE_URL],
+      ['PAYMENT_RETURN_URL', values.PAYMENT_RETURN_URL ?? rawEnv.PAYMENT_RETURN_URL],
+      ['PAYMENT_NOTIFY_URL', values.PAYMENT_NOTIFY_URL ?? rawEnv.PAYMENT_NOTIFY_URL],
+    ];
+    for (const [name, value] of urls) {
+      if (!isHttpsUrl(value)) errors.push(`${name} must be an HTTPS URL`);
+    }
+  }
   if (values.PROCESS_ROLE === 'worker') {
     if (!String(rawEnv.PC_WORKER_SCOPE ?? '').trim()) errors.push('PC_WORKER_SCOPE must be set explicitly');
     if (values.PC_WORKER_SCOPE === 'list' && values.PC_WORKER_CONNECTION_IDS.length === 0) {
@@ -95,6 +129,14 @@ const schema = z.object({
   ONCE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-once'),
   OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-ownline'),
   PC_MODE: z.enum(['mock', 'real']).default('mock'),
+  PAYMENT_MODE: z.enum(['mock', 'real']).default('mock'),
+  PAYSSION_API_KEY: z.string().trim().optional(),
+  PAYSSION_SECRET_KEY: z.string().trim().optional(),
+  PAYSSION_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  PAYSSION_PM_ID: z.string().trim().optional(),
+  PAYSSION_REDIRECT_HOSTS: z.string().transform(value => value.split(',').map(host => host.trim()).filter(Boolean)).optional(),
+  PAYMENT_RETURN_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  PAYMENT_NOTIFY_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
   PC_BASE_URL: z.string().url().refine(value => {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
@@ -126,6 +168,13 @@ const schema = z.object({
   OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(29),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
   OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
+  // Hosts that serve the official shop, the agent workbench and the admin console (comma list; WEB_ORIGIN's host is always included).
+  OWNLINE_OFFICIAL_HOSTS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
+  // How agent shop domains prove control: a DNS TXT record, or (non-production sandboxes only) an automatic mock pass.
+  OWNLINE_DOMAIN_VERIFY: z.enum(['dns', 'mock']).default('dns'),
+  // Optional CNAME target shown to agents when they point a domain at the site.
+  OWNLINE_DNS_TARGET: z.string().trim().max(253).optional(),
+  OWNLINE_DOMAIN_REDIRECT_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   OWNLINE_MOCK_STOCK_SCENARIO: z.enum(['SUCCESS', 'FAILURE', 'SLOW']).default('SUCCESS'),
   OWNLINE_MOCK_QUOTA_SCENARIO: z.enum(['normal', 'exhausted', 'unknown']).default('normal'),
   PC_MOCK_REFRESH_MODE: z.enum(['SUCCESS', 'REJECTED', 'UNKNOWN']).default('SUCCESS'),

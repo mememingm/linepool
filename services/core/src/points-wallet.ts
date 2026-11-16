@@ -214,3 +214,21 @@ export async function compensatePoints(client: WalletClient, account: PointAccou
   return writeLedger(client, account, { type: 'COMPENSATION', delta: input.points, frozenDelta: 0,
     businessId: input.businessId, payload, description: input.reason });
 }
+
+/**
+ * Shop-owner adjustment (OwnLine agents crediting or debiting their own shop's buyers). Positive or negative, never
+ * below zero; idempotent by business ID. The caller owns the transaction, the user/account locks and authorization.
+ */
+export async function adjustPoints(client: WalletClient, account: PointAccount, input: {
+  delta: number; businessId: string; description: string; payload: Record<string, unknown>;
+}): Promise<PointWalletEntry> {
+  requireActiveAccount(account);
+  if (!Number.isSafeInteger(input.delta) || input.delta === 0 || Math.abs(input.delta) > MAX_POINTS) {
+    fail(400, 'INVALID_POINTS', 'Points must be a non-zero supported integer amount');
+  }
+  validateNewIdentity(input.businessId, input.description);
+  const prior = await findEntry(client, account.id, 'ADJUSTMENT', input.businessId, input.payload);
+  if (prior) return prior;
+  return writeLedger(client, account, { type: 'ADJUSTMENT', delta: input.delta, frozenDelta: 0,
+    businessId: input.businessId, payload: input.payload, description: input.description });
+}

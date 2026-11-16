@@ -2,19 +2,20 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuard
 import { z } from 'zod';
 import { pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema, pcReadInputSchema, pcWaitInputSchema,
   preferencesInputSchema, uuidSchema, type PcPlanInput } from '@linepool/contracts';
-import { SessionGuard, toUser, type SessionRequest, type UserRow } from '../authentication.js';
+import { ownlineAccountProfileInputSchema } from '@linepool/contracts/ownline';
+import { Authentication, SessionGuard, toUser, type SessionRequest, type UserRow } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { PcConnections } from '../pc/connections.js';
+import { userScopeOf } from '../shop-scope.js';
+const profileInput = ownlineAccountProfileInputSchema;
 
-const profileInput = z.strictObject({ displayName: z.string().trim().min(2).max(40) });
-
-/** OwnLine account surface uses its existing nickname-only form; credential recovery remains in shared auth. */
+/** OwnLine's shared profile route preserves the nickname payload and also supports email/password updates. */
 @Controller('account')
 @UseGuards(SessionGuard)
 export class OwnlineAccountController {
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(private readonly db: Database, private readonly environment: Environment, private readonly authentication: Authentication) {}
 
   @Get()
   async account(@Req() request: SessionRequest) {
@@ -27,9 +28,8 @@ export class OwnlineAccountController {
 
   @Patch('profile')
   async profile(@Req() request: SessionRequest, @Body(new SchemaPipe(profileInput)) input: z.infer<typeof profileInput>) {
-    const updated = await this.db.query(`UPDATE users SET display_name=$2 WHERE id=$1 AND account_status='ACTIVE'`, [request.user.id, input.displayName]);
-    if (!updated.rowCount) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
-    return this.account(request);
+    const profile = 'field' in input ? input : { field: 'displayName' as const, displayName: input.displayName };
+    return { data: await this.authentication.updateProfile(request.user.id, request.sessionToken, profile, userScopeOf(request)) };
   }
 
   @Patch('preferences')

@@ -1,11 +1,13 @@
 import { Injectable } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import type { OwnlineOpenShopInput, OwnlineShopProfileInput } from '@linepool/contracts/ownline';
+import type { OwnlineAgentOpenShopInput, OwnlineOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput, OwnlineSite } from '@linepool/contracts/ownline';
 import type { User } from '@linepool/contracts';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
+import { shopHasPlanSql, type SqlClient } from './commerce-common.js';
+import { OwnlineScopes, type OwnlineScope } from './scope.js';
 
 const areaLocations: Record<string, { state: string; city: string }> = {
   '213': { state: 'CA', city: 'Los Angeles' },
@@ -16,10 +18,8 @@ const areaLocations: Record<string, { state: string; city: string }> = {
   '702': { state: 'NV', city: 'Las Vegas' },
 };
 
-const availableShopNumbers = `
-  WITH shortest_active_plan AS (
-    SELECT min(days)::int AS days FROM lease_plans WHERE storefront_id='ownline' AND active
-  ), available_numbers AS (
+const availableShopNumbers = /* sql */ `
+  WITH available_numbers AS (
     SELECT sh.id AS shop_id, substring(n.phone_number FROM 3 FOR 3) AS area_code
     FROM shops sh
     JOIN agents g ON g.id=sh.agent_id
@@ -27,8 +27,8 @@ const availableShopNumbers = `
     JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id='ownline'
     JOIN upstream_accounts a ON a.id=sh.connection_id AND a.agent_id=g.id AND a.owner_kind='AGENT'
       AND a.storefront_id='ownline' AND a.application_id=i.application_id AND a.issuer=i.issuer AND a.subject=i.subject
-    CROSS JOIN shortest_active_plan plan
     JOIN phone_numbers n ON n.upstream_account_id=a.id
+    JOIN ownline_number_listings listing ON listing.number_id=n.id AND listing.shop_id=sh.id AND listing.listed
     WHERE sh.site_id='ownline' AND sh.status='ACTIVE'
       AND i.application_id=$2 AND i.issuer=$3
       AND g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
@@ -43,7 +43,7 @@ const availableShopNumbers = `
       AND NOT EXISTS(SELECT 1 FROM ownline_number_locks number_lock WHERE number_lock.number_id=n.id AND number_lock.expires_at>now())
       AND NOT EXISTS(SELECT 1 FROM ownline_leases active_lease WHERE active_lease.number_id=n.id AND active_lease.status IN ('ACTIVE','HELD'))
       AND NOT EXISTS(SELECT 1 FROM ownline_number_releases pending_release WHERE pending_release.number_id=n.id AND pending_release.relisted_at IS NULL)
-      AND plan.days IS NOT NULL
+      AND ${shopHasPlanSql('sh.id')}
       AND (n.resource_expires_at IS NULL OR (isfinite(n.resource_expires_at) AND n.resource_expires_at>now()))
   )`;
 
@@ -53,8 +53,26 @@ type AdminShopRow = {
   agent: string; name: string | null; available: number; created_at: Date;
 };
 type ShopProfileRow = {
-  id: string; status: ShopStatus; slug: string; name: string; intro: string; contact: string; footer: string; theme: OwnlineShopProfileInput['theme'];
+  id: string; status: ShopStatus; kind: 'OFFICIAL' | 'AGENT'; slug: string | null; name: string | null; intro: string | null;
+  contact: string | null; footer: string | null; theme: OwnlineShopProfileInput['theme'] | null; brand_color: string | null;
+  logo_asset_id: string | null; favicon_asset_id: string | null; agent_name: string; primary_host: string | null;
 };
+/** Agent shop identity used by every self-service endpoint. */
+export type AgentShopRef = { agentId: string; shopId: string; connectionId: string; status: ShopStatus; kind: 'OFFICIAL' | 'AGENT' };
+
+const profileSelect = `SELECT sh.id,sh.status,sh.kind,p.slug,p.name,p.intro,p.contact,p.footer,p.theme,p.brand_color,
+    p.logo_asset_id,p.favicon_asset_id,g.name AS agent_name,
+    (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
+  FROM shops sh JOIN agents g ON g.id=sh.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=sh.id`;
+
+const assetUrl = (id: string | null) => id ? `/api/ownline/shop-assets/${id}` : null;
+const imageTypes: Record<string, (bytes: Buffer) => boolean> = {
+  'image/png': bytes => bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  'image/jpeg': bytes => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff,
+  'image/webp': bytes => bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP',
+  'image/x-icon': bytes => bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0,
+};
+export const MAX_SHOP_ASSET_BYTES = 524288;
 type PgFailure = { code?: unknown; constraint?: unknown };
 
 function failureCode(error: unknown, constraint: string) {
@@ -62,13 +80,18 @@ function failureCode(error: unknown, constraint: string) {
     && (error as PgFailure).code === '23505' && (error as PgFailure).constraint === constraint;
 }
 
-function profileView(row: ShopProfileRow) {
-  return { name: row.name, intro: row.intro, contact: row.contact, footer: row.footer, theme: row.theme };
+function profileView(row: ShopProfileRow): OwnlineShopProfileInput {
+  return { name: row.name ?? row.agent_name, intro: row.intro ?? '', contact: row.contact ?? '', footer: row.footer ?? '',
+    theme: row.theme ?? 'teal', brandColor: row.brand_color };
+}
+
+function brandView(row: ShopProfileRow): OwnlineShopBrand {
+  return { ...profileView(row), logoUrl: assetUrl(row.logo_asset_id), faviconUrl: assetUrl(row.favicon_asset_id) };
 }
 
 @Injectable()
 export class OwnlineShops {
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(private readonly db: Database, private readonly environment: Environment, private readonly scopes: OwnlineScopes) {}
 
   // Mock connections are a local-sandbox provider only; production OwnLine deployment validation requires real PC.
   private get shopProvider(): 'pingcode' | 'pingcode-mock' | null {
@@ -191,7 +214,7 @@ export class OwnlineShops {
   }
 
   async suspendShop(actorId: string, shopId: string, reason: string) {
-    return this.db.transaction(async client => {
+    const result = await this.db.transaction(async client => {
       const { rows: [before] } = await client.query<{ id: string; status: ShopStatus; kind: string; agent_id: string; connection_id: string }>(`SELECT id,status,kind,agent_id,connection_id
         FROM shops WHERE id=$1 AND site_id='ownline' FOR UPDATE`, [shopId]);
       if (!before) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
@@ -204,6 +227,8 @@ export class OwnlineShops {
         JSON.stringify({ id: after!.id, status: after!.status, suspendedAt: after!.suspended_at.toISOString() })]);
       return this.adminShopById(shopId, client);
     });
+    this.scopes.invalidate();
+    return result;
   }
 
   private async trustedAgentId(user: User) {
@@ -217,53 +242,192 @@ export class OwnlineShops {
     return agent.id;
   }
 
+  /** The signed-in agent's own shop (official or not). Never takes a shop id from the client. */
+  async requireAgentShop(user: User, client?: SqlClient, lock = false): Promise<AgentShopRef> {
+    const agentId = await this.trustedAgentId(user);
+    const runner: SqlClient = client ?? this.db;
+    const { rows: [shop] } = await runner.query<{ id: string; connection_id: string; status: ShopStatus; kind: 'OFFICIAL' | 'AGENT' }>(
+      `SELECT id,connection_id,status,kind FROM shops WHERE site_id='ownline' AND agent_id=$1
+        ORDER BY (status='ACTIVE') DESC,created_at DESC,id LIMIT 1 ${lock ? 'FOR UPDATE' : ''}`, [agentId]);
+    if (!shop) throw new ApiFailure(404, 'SHOP_NOT_OPEN', 'Open your shop first');
+    return { agentId, shopId: shop.id, connectionId: shop.connection_id, status: shop.status, kind: shop.kind };
+  }
+
+  async requireActiveAgentShop(user: User, client?: SqlClient, lock = false) {
+    const shop = await this.requireAgentShop(user, client, lock);
+    if (shop.status !== 'ACTIVE') throw new ApiFailure(409, 'SHOP_SUSPENDED', 'This shop is suspended');
+    return shop;
+  }
+
+  private async profileRow(shopId: string, client?: SqlClient) {
+    const runner: SqlClient = client ?? this.db;
+    const { rows: [row] } = await runner.query<ShopProfileRow>(`${profileSelect} WHERE sh.id=$1`, [shopId]);
+    if (!row) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
+    return row;
+  }
+
+  private agentShopView(row: ShopProfileRow) {
+    return { slug: row.slug ?? '', status: row.status, kind: row.kind, profile: profileView(row), brand: brandView(row), primaryHost: row.primary_host };
+  }
+
   async agentShop(user: User) {
     const agentId = await this.trustedAgentId(user);
-    const { rows: [row] } = await this.db.query<ShopProfileRow>(`SELECT sh.id,sh.status,p.slug,p.name,p.intro,p.contact,p.footer,p.theme
-      FROM shops sh JOIN ownline_shop_profiles p ON p.shop_id=sh.id
-      WHERE sh.site_id='ownline' AND sh.kind='AGENT' AND sh.agent_id=$1
-      ORDER BY (sh.status='ACTIVE') DESC,sh.created_at DESC,sh.id LIMIT 1`, [agentId]);
-    return row ? { slug: row.slug, status: row.status, profile: profileView(row) } : null;
+    const { rows: [row] } = await this.db.query<ShopProfileRow>(`${profileSelect}
+      WHERE sh.site_id='ownline' AND sh.agent_id=$1 ORDER BY (sh.status='ACTIVE') DESC,sh.created_at DESC,sh.id LIMIT 1`, [agentId]);
+    return row ? this.agentShopView(row) : null;
+  }
+
+  /** Self-service: a trusted PinClode agent opens its own AGENT shop on its own connection. */
+  async openAgentShop(user: User, input: OwnlineAgentOpenShopInput) {
+    if (!this.shopProvider) throw new ApiFailure(409, 'AGENT_CONNECTION_REQUIRED', 'An active OwnLine agent connection is required');
+    const agentId = await this.trustedAgentId(user);
+    try {
+      return await this.db.transaction(async client => {
+        const { rows: [connection] } = await client.query<{ connection_id: string }>(`SELECT a.id AS connection_id
+          FROM agents g JOIN users u ON u.id=g.user_id
+          JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id='ownline'
+          JOIN upstream_accounts a ON a.agent_id=g.id AND a.owner_kind='AGENT' AND a.storefront_id='ownline'
+            AND a.application_id=i.application_id AND a.issuer=i.issuer AND a.subject=i.subject
+          WHERE g.id=$1 AND u.id=$2 AND g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
+            AND i.application_id=$3 AND i.issuer=$4 AND a.provider=$5 AND NOT a.historical_only
+            AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()
+            AND 'NUMBER_LEASE'=ANY(a.capabilities) AND 'NUMBER_LEASE'=ANY(a.enabled_capabilities)
+          FOR UPDATE OF g,a`, [agentId, user.id, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, this.shopProvider]);
+        if (!connection) throw new ApiFailure(409, 'AGENT_CONNECTION_REQUIRED', 'Sign in with PinClode again to refresh your connection');
+        const { rowCount: existing } = await client.query(`SELECT 1 FROM shops WHERE site_id='ownline' AND agent_id=$1 AND status='ACTIVE' FOR UPDATE`, [agentId]);
+        if (existing) throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'You already have a shop');
+        const { rowCount: slugTaken } = await client.query('SELECT 1 FROM ownline_shop_profiles WHERE slug=$1', [input.slug]);
+        if (slugTaken) throw new ApiFailure(409, 'SHOP_SLUG_TAKEN', 'This shop address is already in use');
+        const id = randomUUID();
+        await client.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by) VALUES($1,'ownline','AGENT',$2,$3,$4)`,
+          [id, agentId, connection.connection_id, user.id]);
+        const profile = input.profile;
+        await client.query(`INSERT INTO ownline_shop_profiles(shop_id,slug,name,intro,contact,footer,theme,brand_color,updated_by)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [id, input.slug, profile.name, profile.intro, profile.contact, profile.footer, profile.theme, profile.brandColor, user.id]);
+        await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+          VALUES($1,'OWNLINE_AGENT_SHOP_OPEN',$2,'Agent opened own shop',NULL,$3::jsonb)`,
+        [user.id, id, JSON.stringify({ id, agentId, connectionId: connection.connection_id, slug: input.slug, profile })]);
+        return this.agentShopView(await this.profileRow(id, client));
+      });
+    } catch (error) {
+      if (failureCode(error, 'ownline_shop_profiles_slug_key')) throw new ApiFailure(409, 'SHOP_SLUG_TAKEN', 'This shop address is already in use');
+      if (failureCode(error, 'shops_one_active_per_agent')) throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'You already have a shop');
+      throw error;
+    }
   }
 
   async updateAgentShop(user: User, input: OwnlineShopProfileInput) {
-    const agentId = await this.trustedAgentId(user);
     return this.db.transaction(async client => {
-      const { rows: [shop] } = await client.query<ShopProfileRow>(`SELECT sh.id,sh.status,p.slug,p.name,p.intro,p.contact,p.footer,p.theme
-        FROM shops sh JOIN ownline_shop_profiles p ON p.shop_id=sh.id
-        WHERE sh.site_id='ownline' AND sh.kind='AGENT' AND sh.agent_id=$1
-        ORDER BY (sh.status='ACTIVE') DESC,sh.created_at DESC,sh.id LIMIT 1 FOR UPDATE OF sh,p`, [agentId]);
-      if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
-      if (shop.status !== 'ACTIVE') throw new ApiFailure(409, 'SHOP_NOT_FOUND', 'A suspended shop profile cannot be changed');
-      const next = { ...input };
-      const { rows: [updated] } = await client.query<ShopProfileRow>(`UPDATE ownline_shop_profiles
-        SET name=$2,intro=$3,contact=$4,footer=$5,theme=$6,updated_by=$7,updated_at=now()
-        WHERE shop_id=$1 RETURNING shop_id AS id,$8::text AS status,slug,name,intro,contact,footer,theme`,
-      [shop.id, next.name, next.intro, next.contact, next.footer, next.theme, user.id, shop.status]);
+      const shop = await this.requireActiveAgentShop(user, client, true);
+      const before = await this.profileRow(shop.shopId, client);
+      if (before.slug === null) {
+        // Legacy shops opened by an administrator without a profile get one on their first edit.
+        await client.query(`INSERT INTO ownline_shop_profiles(shop_id,slug,name,intro,contact,footer,theme,brand_color,updated_by)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [shop.shopId, `shop-${shop.shopId.slice(0, 8)}`, input.name, input.intro,
+          input.contact, input.footer, input.theme, input.brandColor, user.id]);
+      } else {
+        await client.query(`UPDATE ownline_shop_profiles
+          SET name=$2,intro=$3,contact=$4,footer=$5,theme=$6,brand_color=$7,updated_by=$8,updated_at=now() WHERE shop_id=$1`,
+        [shop.shopId, input.name, input.intro, input.contact, input.footer, input.theme, input.brandColor, user.id]);
+      }
+      const after = await this.profileRow(shop.shopId, client);
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
         VALUES($1,'OWNLINE_AGENT_SHOP_PROFILE',$2,'Agent updated own shop profile',$3::jsonb,$4::jsonb)`,
-      [user.id, shop.id, JSON.stringify(profileView(shop)), JSON.stringify(profileView(updated!))]);
-      return { slug: updated!.slug, status: updated!.status, profile: profileView(updated!) };
+      [user.id, shop.shopId, JSON.stringify(profileView(before)), JSON.stringify(profileView(after))]);
+      return this.agentShopView(after);
     });
   }
 
-  async publicShowcase(slug: string) {
+  /** Stores a logo or favicon (magic bytes must match the declared type; SVG is never accepted). */
+  async uploadAsset(user: User, kind: 'LOGO' | 'FAVICON', contentType: string, bytes: Buffer) {
+    const type = contentType.split(';')[0]!.trim().toLowerCase();
+    const matches = imageTypes[type];
+    if (!matches) throw new ApiFailure(415, 'UNSUPPORTED_IMAGE', 'Use a PNG, JPEG, WebP or ICO image');
+    if (!bytes.length || bytes.length > MAX_SHOP_ASSET_BYTES) throw new ApiFailure(413, 'IMAGE_TOO_LARGE', 'Images must be 512 KB or smaller');
+    if (!matches(bytes)) throw new ApiFailure(415, 'UNSUPPORTED_IMAGE', 'The file content does not match its image type');
+    return this.db.transaction(async client => {
+      const shop = await this.requireActiveAgentShop(user, client, true);
+      const before = await this.profileRow(shop.shopId, client);
+      if (before.slug === null) throw new ApiFailure(409, 'SHOP_PROFILE_REQUIRED', 'Save the shop profile first');
+      const id = randomUUID();
+      await client.query(`INSERT INTO ownline_shop_assets(id,shop_id,kind,content_type,bytes,sha256,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [id, shop.shopId, kind, type, bytes, createHash('sha256').update(bytes).digest('hex'), user.id]);
+      await client.query(`UPDATE ownline_shop_profiles SET ${kind === 'LOGO' ? 'logo_asset_id' : 'favicon_asset_id'}=$2,updated_by=$3,updated_at=now()
+        WHERE shop_id=$1`, [shop.shopId, id, user.id]);
+      return this.agentShopView(await this.profileRow(shop.shopId, client));
+    });
+  }
+
+  async removeAsset(user: User, kind: 'LOGO' | 'FAVICON') {
+    return this.db.transaction(async client => {
+      const shop = await this.requireActiveAgentShop(user, client, true);
+      await client.query(`UPDATE ownline_shop_profiles SET ${kind === 'LOGO' ? 'logo_asset_id' : 'favicon_asset_id'}=NULL,updated_by=$2,updated_at=now()
+        WHERE shop_id=$1`, [shop.shopId, user.id]);
+      return this.agentShopView(await this.profileRow(shop.shopId, client));
+    });
+  }
+
+  /** Public image bytes; only assets of active shops are served. */
+  async asset(id: string) {
+    const { rows: [row] } = await this.db.query<{ content_type: string; bytes: Buffer; sha256: string }>(`SELECT a.content_type,a.bytes,a.sha256
+      FROM ownline_shop_assets a JOIN shops sh ON sh.id=a.shop_id AND sh.status='ACTIVE' WHERE a.id=$1`, [id]);
+    if (!row) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    return row;
+  }
+
+  /** Administrator: make this active shop the official one; the previous official shop becomes an ordinary agent shop. */
+  async setOfficial(actorId: string, shopId: string, reason: string) {
+    const result = await this.db.transaction(async client => {
+      const { rows: [target] } = await client.query<{ id: string; kind: string; status: ShopStatus }>(
+        `SELECT id,kind,status FROM shops WHERE id=$1 AND site_id='ownline' FOR UPDATE`, [shopId]);
+      if (!target) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
+      if (target.status !== 'ACTIVE') throw new ApiFailure(409, 'SHOP_SUSPENDED', 'Only an active shop can become official');
+      const { rows: [current] } = await client.query<{ id: string }>(
+        `SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' FOR UPDATE`);
+      if (current?.id === shopId) return this.adminShopById(shopId, client);
+      if (current) await client.query(`UPDATE shops SET kind='AGENT' WHERE id=$1`, [current.id]);
+      await client.query(`UPDATE shops SET kind='OFFICIAL' WHERE id=$1`, [shopId]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_SHOP_SET_OFFICIAL',$2,$3,$4::jsonb,$5::jsonb)`, [actorId, shopId, reason,
+        JSON.stringify({ officialShopId: current?.id ?? null }), JSON.stringify({ officialShopId: shopId })]);
+      return this.adminShopById(shopId, client);
+    });
+    this.scopes.invalidate();
+    return result;
+  }
+
+  /** What the current host serves, for the web app shell (brand, redirect, or neutral not-found). */
+  async site(scope: OwnlineScope): Promise<OwnlineSite> {
+    if (scope.kind === 'UNKNOWN') return { kind: 'UNKNOWN' };
+    if (scope.kind === 'REDIRECT') return { kind: 'REDIRECT', location: scope.location };
+    const shopId = await this.scopes.sellingShopId(scope);
+    if (scope.kind === 'SHOP') return { kind: 'SHOP', shop: brandView(await this.profileRow(scope.shopId)) };
+    if (!shopId) return { kind: 'OFFICIAL', shop: null };
+    const row = await this.profileRow(shopId);
+    return { kind: 'OFFICIAL', shop: row.slug === null ? null : brandView(row) };
+  }
+
+  async publicShowcase(slug: string, shopId: string | null) {
+    if (!shopId) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
     const sql = `${availableShopNumbers}
-      SELECT p.name,p.intro,p.contact,p.footer,p.theme,
+      SELECT p.name,p.intro,p.contact,p.footer,p.theme,p.brand_color,p.logo_asset_id,p.favicon_asset_id,
         COALESCE(json_agg(json_build_object('code',areas.area_code,'available',areas.available) ORDER BY areas.area_code)
           FILTER (WHERE areas.area_code IS NOT NULL),'[]'::json) AS areas,
         COALESCE(sum(areas.available),0)::int AS total_available
       FROM ownline_shop_profiles p JOIN shops sh ON sh.id=p.shop_id
       LEFT JOIN (SELECT shop_id,area_code,count(*)::int AS available FROM available_numbers GROUP BY shop_id,area_code) areas
         ON areas.shop_id=sh.id
-      WHERE p.slug=$4 AND sh.site_id='ownline' AND sh.kind='AGENT' AND sh.status='ACTIVE'
-      GROUP BY p.shop_id,p.name,p.intro,p.contact,p.footer,p.theme`;
+      WHERE p.slug=$4 AND sh.id=$5 AND sh.site_id='ownline' AND sh.status='ACTIVE'
+      GROUP BY p.shop_id,p.name,p.intro,p.contact,p.footer,p.theme,p.brand_color,p.logo_asset_id,p.favicon_asset_id`;
     const { rows: [row] } = await this.db.query<{ name: string; intro: string; contact: string; footer: string;
-      theme: OwnlineShopProfileInput['theme']; areas: Array<{ code: string; available: number }>; total_available: number }>(sql,
-    [this.shopProvider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, slug]);
+      theme: OwnlineShopProfileInput['theme']; brand_color: string | null; logo_asset_id: string | null; favicon_asset_id: string | null;
+      areas: Array<{ code: string; available: number }>; total_available: number }>(sql,
+    [this.shopProvider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, slug, shopId]);
     if (!row) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
     return {
       name: row.name, intro: row.intro, contact: row.contact, footer: row.footer, theme: row.theme,
+      brandColor: row.brand_color, logoUrl: assetUrl(row.logo_asset_id), faviconUrl: assetUrl(row.favicon_asset_id),
       areas: row.areas.map(area => ({ code: area.code, ...(areaLocations[area.code] ?? { state: '—', city: '—' }), available: area.available })),
       totalAvailable: row.total_available,
     };

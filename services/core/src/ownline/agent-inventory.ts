@@ -6,7 +6,7 @@ import { ApiFailure } from '../http.js';
 
 type AgentIdentity = { id: string; authKind: 'LOCAL' | 'PINCLODE'; agentId: string | null };
 type NumberRow = { id: string; phone_number: string; status: OwnlineNumberStatus; lease_expires_at: Date | null;
-  resource_status: string | null; source_missing: boolean; resource_expires_at: Date | null };
+  resource_status: string | null; source_missing: boolean; resource_expires_at: Date | null; listed: boolean };
 
 /**
  * Read-only inventory for a trusted agent connection. Purchase/quota stay behind the mock-only provider, so this
@@ -18,7 +18,7 @@ export class OwnlineAgentInventory {
 
   async numbers(user: AgentIdentity): Promise<{ items: {
     id: string; number: string; area: string | null; status: OwnlineNumberStatus; leaseExpiresAt: string | null;
-    unavailableReason: OwnlineUnavailableReason | null; pcExpiresAt: string | null;
+    unavailableReason: OwnlineUnavailableReason | null; pcExpiresAt: string | null; listed: boolean;
   }[] }> {
     if (user.authKind !== 'PINCLODE' || !user.agentId) {
       throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
@@ -40,7 +40,9 @@ export class OwnlineAgentInventory {
             WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
             WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) THEN 'AVAILABLE'
             ELSE 'UNAVAILABLE' END AS status,
-          CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at
+          CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at,
+          EXISTS(SELECT 1 FROM ownline_number_listings listing JOIN shops sh ON sh.id=listing.shop_id AND sh.status='ACTIVE'
+            WHERE listing.number_id=n.id AND listing.listed) AS listed
         FROM phone_numbers n
         LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
         LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
@@ -54,6 +56,7 @@ export class OwnlineAgentInventory {
         leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
         unavailableReason: row.status === 'UNAVAILABLE' ? unavailableReason(row) : null,
         pcExpiresAt: row.resource_expires_at?.toISOString() ?? null,
+        listed: row.listed,
       })) };
     });
   }

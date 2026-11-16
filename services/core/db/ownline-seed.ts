@@ -23,9 +23,26 @@ export async function seedOwnline(client: Pick<PoolClient, 'query'>, passwordHas
     ['official', 'official@ownline.local', '官方店铺代理', 'PINCLODE'],
     ['agent', 'agent@ownline.local', '林记号码', 'PINCLODE'],
   ]) {
-    await client.query(`INSERT INTO users(id,email,password_hash,display_name,auth_kind,is_demo)
-      VALUES($1,$2,$3,$4,$5,true) ON CONFLICT(id) DO NOTHING`, [id(key!), email, passwordHash, name, kind]);
-    await client.query('INSERT INTO point_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING', [id(key!)]);
+    const userId = id(key!);
+    const { rows: [sameScopeEmail] } = await client.query<{ id: string }>(
+      'SELECT id FROM users WHERE email=$1 AND shop_id IS NOT DISTINCT FROM NULL::uuid FOR UPDATE', [email]);
+    if (sameScopeEmail && sameScopeEmail.id !== userId) {
+      throw new Error(`OwnLine seed email ${email} is already used by another account in the official scope`);
+    }
+    try {
+      await client.query(`INSERT INTO users(id,email,password_hash,display_name,auth_kind,is_demo,shop_id)
+        VALUES($1,$2,$3,$4,$5,true,NULL) ON CONFLICT(id) DO NOTHING`, [userId, email, passwordHash, name, kind]);
+    } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505'
+        && 'constraint' in error && ['users_email_key','users_email_official','users_email_per_shop'].includes(String(error.constraint))) {
+        throw new Error(`OwnLine seed email ${email} is already assigned to a different shop scope`);
+      }
+      throw error;
+    }
+    const { rowCount: exactIdentity } = await client.query(`SELECT id FROM users
+      WHERE id=$1 AND email=$2 AND auth_kind=$3 AND shop_id IS NOT DISTINCT FROM NULL::uuid`, [userId, email, kind]);
+    if (exactIdentity !== 1) throw new Error(`OwnLine seed identity for ${email} does not match its official scope`);
+    await client.query('INSERT INTO point_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING', [userId]);
   }
   const adminId = id('admin');
   const { rows: [admin] } = await client.query<{ role: string }>('SELECT role FROM users WHERE id=$1 FOR UPDATE', [adminId]);
@@ -79,6 +96,9 @@ export async function seedOwnline(client: Pick<PoolClient, 'query'>, passwordHas
         VALUES($1,'lin-shop','林记号码','美国本地号码，整号独占。','请联系店主咨询','林记号码','amber',$2)
         ON CONFLICT(shop_id) DO NOTHING`, [shopId, adminId]);
     }
+    // Shop plans and listings are per shop (057): both seed shops sell the 30-day plan and list every seeded number.
+    await client.query(`INSERT INTO ownline_shop_plans(id,shop_id,days,points_price) VALUES($1,$2,30,200)
+      ON CONFLICT(shop_id,days) DO NOTHING`, [id(`${key}:plan:30`), shopId]);
     for (const area of key === 'official' ? ['213', '415', '646', '305', '512'] : ['213', '702']) {
       for (let i = 0; i < 6; i++) {
         const externalNumberId = `ownline-seed:${key}:${area}:${i}`;
@@ -95,8 +115,11 @@ export async function seedOwnline(client: Pick<PoolClient, 'query'>, passwordHas
           VALUES('pingcode-mock',$1,$2) ON CONFLICT(provider,number_id) DO NOTHING`, [externalNumberId, numberId]);
         await client.query(`INSERT INTO ownline_quota_snapshots(number_id,state,total,remaining,source)
           VALUES($1,'OK',100,100,'mock') ON CONFLICT(number_id) DO NOTHING`, [numberId]);
+        await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by) VALUES($1,$2,true,$3)
+          ON CONFLICT(number_id) DO NOTHING`, [numberId, shopId, adminId]);
       }
     }
   }
-  return { adminId, buyerId: id('buyer'), officialConnectionId: id('official:connection'), agentConnectionId: id('agent:connection') };
+  return { adminId, buyerId: id('buyer'), officialConnectionId: id('official:connection'), agentConnectionId: id('agent:connection'),
+    officialShopId: id('official:shop'), agentShopId: id('agent:shop') };
 }

@@ -1,10 +1,12 @@
 import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import type { Request } from 'express';
 import { z } from 'zod';
 import { ownlineOpenShopInputSchema, ownlineReasonInputSchema, ownlineShopProfileInputSchema, ownlineShopSlugSchema,
   type OwnlineOpenShopInput, type OwnlineShopProfileInput } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { SchemaPipe } from '../http.js';
+import { OwnlineScopes, ownlineScopeOf } from './scope.js';
 import { OwnlineShops } from './shops.js';
 
 const shopIdPipe = new SchemaPipe(z.uuid());
@@ -45,10 +47,11 @@ export class OwnlineAgentShopController {
 
 @Controller('ownline/shops')
 export class OwnlinePublicShopController {
-  constructor(private readonly shops: OwnlineShops) {}
+  constructor(private readonly shops: OwnlineShops, private readonly scopes: OwnlineScopes) {}
 
   @Get(':slug')
-  async get(@Param('slug', new SchemaPipe(ownlineShopSlugSchema)) slug: string) {
-    return { data: await this.shops.publicShowcase(slug) };
+  async get(@Req() request: Request, @Param('slug', new SchemaPipe(ownlineShopSlugSchema)) slug: string) {
+    const shopId = await this.scopes.sellingShopId(ownlineScopeOf(request));
+    return { data: await this.shops.publicShowcase(slug, shopId) };
   }
 }

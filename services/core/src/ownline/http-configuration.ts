@@ -1,0 +1,49 @@
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { Request, RequestHandler } from 'express';
+import { OwnlineScopes, normalizeHost } from './scope.js';
+import { payssionNotificationBody } from '../payment/notification-body.js';
+
+/** Use the same host routing and CORS policy for the API runtime and its HTTP integration harness. */
+export function configureOwnlineHttp(app: NestExpressApplication) {
+  app.use('/api/ownline/recharge/notify', payssionNotificationBody);
+  const scopes = app.get(OwnlineScopes);
+  const hostIndependentPaths: Record<string, true> = {
+    '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,
+  };
+  const routeHost: RequestHandler = (request, response, next) => {
+    void scopes.resolve(normalizeHost(request.hostname)).then(scope => {
+      const requestPath = (request.originalUrl ?? request.url).split('?')[0]!.replace(/\/+$/, '') || '/';
+      if (scope.kind === 'REDIRECT') {
+        response.setHeader('Cache-Control', 'no-store');
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          response.status(404).type('text/plain').end('Not found');
+          return;
+        }
+        response.redirect(301, `${scope.location}${request.originalUrl ?? request.url}`);
+        return;
+      }
+      if (scope.kind === 'UNKNOWN' && !Object.hasOwn(hostIndependentPaths, requestPath)) {
+        response.setHeader('Cache-Control', 'no-store');
+        response.status(404).type('text/plain').end('Not found');
+        return;
+      }
+      next();
+    }).catch(next);
+  };
+  app.use(routeHost);
+  app.enableCors((request: Request, callback) => {
+    const origin = request.headers.origin;
+    const options = (allowedOrigin: string | false) => ({
+      origin: allowedOrigin, credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Idempotency-Key'],
+    });
+    if (!origin) { callback(null, options(false)); return; }
+    const path = (request.originalUrl ?? request.url).split('?')[0]!.replace(/\/+$/, '');
+    if (path === '/api/ownline/recharge/notify') { callback(null, options(false)); return; }
+    void scopes.resolve(normalizeHost(request.hostname)).then(scope => {
+      const allowed = (scope.kind === 'OFFICIAL' || scope.kind === 'SHOP') && origin === scopes.originFor(scope.host);
+      callback(null, options(allowed ? origin : false));
+    }).catch(() => callback(null, options(false)));
+  });
+}

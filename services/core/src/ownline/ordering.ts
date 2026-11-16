@@ -19,7 +19,7 @@ type OrderRow = {
   lease_id: string | null; lease_expires_at: Date | null; pack_size: 100 | 300 | 500 | null; failure_reason: string | null;
 };
 
-type Plan = { id: string; days: 7 | 30; points_price: number; version: number; price_minor: string; currency: string; label: string };
+type Plan = { id: string; shop_id: string; days: number; points_price: number; version: number };
 
 /** Reads the code from an ApiFailure body without trusting an unchecked shape. */
 function failureCode(body: unknown): string | undefined {
@@ -48,7 +48,7 @@ function orderView(row: OrderRow): OwnlineOrder {
     status: row.fulfillment_status === 'COMPLETED' ? 'COMPLETED' : row.fulfillment_status === 'FAILED' ? 'FAILED' : 'PENDING',
     number: row.number_snapshot ?? '',
     leaseId: row.lease_id,
-    planDays: row.operation_kind === 'SMS_PACK' ? null : row.duration_days as 7 | 30 | null,
+    planDays: row.operation_kind === 'SMS_PACK' ? null : row.duration_days,
     packSize: row.pack_size,
     points: row.total_points,
     createdAt: row.created_at.toISOString(),
@@ -102,13 +102,30 @@ export class OwnlineOrdering {
     if (!fit?.ok) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'The number has expired at PC');
   }
 
-  private async quote(client: PoolClient, days: number, version: number): Promise<Plan> {
-    const { rows: [plan] } = await client.query<Plan>(
-      `SELECT id,days,points_price,version,price_minor,currency,label FROM lease_plans
-        WHERE storefront_id='ownline' AND days=$1 AND active FOR SHARE`, [days]);
+  private async quote(client: PoolClient, shopId: string | null, days: number, version: number): Promise<Plan> {
+    const { rows: [plan] } = shopId ? await client.query<Plan>(
+      `SELECT p.id,p.shop_id,p.days,p.points_price,p.version FROM ownline_shop_plans p
+        JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
+        WHERE p.shop_id=$1 AND p.days=$2 AND p.active FOR SHARE OF p`, [shopId, days]) : { rows: [] as Plan[] };
     if (!plan) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'Plan is not available');
     if (plan.version !== version) throw new ApiFailure(409, 'PRICE_CHANGED', 'Plan price changed; request a current quote');
     return plan;
+  }
+
+  /** Orders keep the shop plan they were priced with (ownline_order_plans); orders.lease_plan_id stays NULL. */
+  private async insertOrder(client: PoolClient, input: { orderId: string; orderNo: string; userId: string; kind: 'RENT' | 'RENEW';
+    plan: Plan; key: string; numberId: string; phone: string; payload: Record<string, unknown> }) {
+    const { plan } = input;
+    await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
+        duration_days,idempotency_key,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,target_number_id,
+        number_snapshot,quote_version,request_payload,fulfillment_status,source_channel,receiving_mode,product_snapshot)
+      VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,$6,$7,'OWNLINE',$8,'POINTS','ownline',NULL,$9,$10,$11,$12::jsonb,
+        'PROCESSING','DIRECT','HOSTED',$13::jsonb)`,
+    [input.orderId, input.orderNo, input.userId, `${plan.days} 天`, plan.points_price, plan.days, input.key, input.kind,
+      input.numberId, input.phone, plan.version, JSON.stringify(input.payload),
+      JSON.stringify({ number: input.phone, planDays: plan.days, quoteVersion: plan.version, shopPlanId: plan.id, shopId: plan.shop_id })]);
+    await client.query(`INSERT INTO ownline_order_plans(order_id,shop_id,shop_plan_id,plan_version,days,points_price)
+      VALUES($1,$2,$3,$4,$5,$6)`, [input.orderId, plan.shop_id, plan.id, plan.version, plan.days, plan.points_price]);
   }
 
   private async reserve(client: PoolClient, account: PointAccount, orderId: string, points: number, description: string) {
@@ -125,7 +142,8 @@ export class OwnlineOrdering {
     }
   }
 
-  async rent(userId: string, input: OwnlineRentInput, key: string): Promise<OwnlineOrder> {
+  /** `shopId` is the selling shop of the request host; the held number must still be listed by it. */
+  async rent(userId: string, shopId: string | null, input: OwnlineRentInput, key: string): Promise<OwnlineOrder> {
     return this.db.transaction(async client => {
       const account = await this.wallet(client, userId);
       const payload = { kind: 'RENT', holdId: input.holdId, planDays: input.planDays, quoteVersion: input.quoteVersion };
@@ -136,35 +154,23 @@ export class OwnlineOrdering {
       if (!hold) throw new ApiFailure(404, 'HOLD_NOT_FOUND', 'Number hold was not found');
       if (hold.expires_at <= new Date()) throw new ApiFailure(409, 'HOLD_EXPIRED', 'The number hold has expired');
       await lockCommerceResources(client, userId, hold.number_id);
-      const number = await availableNumber(client, hold.number_id, userId);
+      const number = await availableNumber(client, shopId, hold.number_id, userId);
       if (!number) {
         const { rows: [raw] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [hold.number_id]);
         throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
-          { alternatives: raw ? await alternativeNumbers(client, raw.phone_number.slice(2, 5)) : [] });
+          { alternatives: raw ? await alternativeNumbers(client, shopId, raw.phone_number.slice(2, 5)) : [] });
       }
-      const plan = await this.quote(client, input.planDays, input.quoteVersion);
+      const plan = await this.quote(client, shopId, input.planDays, input.quoteVersion);
       await this.assertCoverage(client, number.id, plan.days);
-      const { rows: [shop] } = await client.query<{ id: string }>(
-        `SELECT shop.id FROM shops shop JOIN phone_numbers n ON n.upstream_account_id=shop.connection_id
-          WHERE n.id=$1 AND shop.site_id='ownline' AND shop.kind='OFFICIAL' AND shop.status='ACTIVE'
-          ORDER BY shop.created_at,shop.id LIMIT 1`, [number.id]);
-      if (!shop) throw new ApiFailure(409, 'OFFICIAL_SHOP_NOT_CONFIGURED', 'The official shop is not configured');
       const orderNo = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
       const orderId = randomUUID();
-      await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
-          duration_days,idempotency_key,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,target_number_id,
-          number_snapshot,quote_version,amount_minor,currency,request_payload,fulfillment_status,source_channel,receiving_mode,product_snapshot)
-        VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,$6,$7,'OWNLINE','RENT','POINTS','ownline',$8,$9,$10,$11,$12,$13,$14::jsonb,
-          'PROCESSING','DIRECT','HOSTED',$15::jsonb)`,
-      [orderId, orderNo, userId, plan.label, plan.points_price, plan.days, key, plan.id, number.id, number.phone_number,
-        plan.version, plan.price_minor, plan.currency, JSON.stringify(payload),
-        JSON.stringify({ number: number.phone_number, planDays: plan.days, quoteVersion: plan.version, planId: plan.id })]);
+      await this.insertOrder(client, { orderId, orderNo, userId, kind: 'RENT', plan, key, numberId: number.id, phone: number.phone_number, payload });
       const reservation = await this.reserve(client, account, orderId, plan.points_price, `OwnLine rent ${number.phone_number}`);
       const { rows: [lease] } = await client.query<{ id: string }>(
         `INSERT INTO ownline_leases(user_id,number_id,shop_id,initial_order_id,status,started_at,expires_at,hold_until)
           VALUES($1,$2,$3,$4,'ACTIVE',now(),now()+$5::int*interval '24 hours',
             now()+($5::int+$6::int)*interval '24 hours') RETURNING id`,
-        [userId, number.id, shop.id, orderId, plan.days, this.environment.values.OWNLINE_HOLD_DAYS]);
+        [userId, number.id, plan.shop_id, orderId, plan.days, this.environment.values.OWNLINE_HOLD_DAYS]);
       await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,order_id,days,starts_at,ends_at)
         VALUES($1,$2,$3,$4,$5,now(),now()+$5::int*interval '24 hours')`, [lease!.id, number.id, userId, orderId, plan.days]);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
@@ -180,8 +186,8 @@ export class OwnlineOrdering {
       const payload = { kind: 'RENEW', leaseId, planDays: input.planDays, quoteVersion: input.quoteVersion };
       const replay = await this.replay(client, userId, key, payload);
       if (replay) return readOwnlineOrder(client, replay, userId);
-      const { rows: [existing] } = await client.query<{ id: string; number_id: string; phone_number: string; expires_at: Date; hold_until: Date; status: string }>(
-        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status
+      const { rows: [existing] } = await client.query<{ id: string; number_id: string; phone_number: string; expires_at: Date; hold_until: Date; status: string; shop_id: string }>(
+        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,lease.shop_id
           FROM ownline_leases lease JOIN phone_numbers n ON n.id=lease.number_id WHERE lease.id=$1 AND lease.user_id=$2`, [leaseId, userId]);
       if (!existing) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
       await lockCommerceResources(client, userId, existing.number_id);
@@ -194,18 +200,12 @@ export class OwnlineOrdering {
       if (lease.status === 'RELEASED' || lease.hold_until <= new Date()) {
         throw new ApiFailure(409, 'LEASE_NOT_RENEWABLE', 'The hold period has ended');
       }
-      const plan = await this.quote(client, input.planDays, input.quoteVersion);
+      // Renewals keep the shop that sold the lease and use its current price.
+      const plan = await this.quote(client, existing.shop_id, input.planDays, input.quoteVersion);
       await this.assertCoverage(client, lease.number_id, plan.days, lease.id);
       const orderId = randomUUID();
       const orderNo = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
-      await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
-          duration_days,idempotency_key,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,target_number_id,
-          number_snapshot,quote_version,amount_minor,currency,request_payload,fulfillment_status,source_channel,receiving_mode,product_snapshot)
-        VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,$6,$7,'OWNLINE','RENEW','POINTS','ownline',$8,$9,$10,$11,$12,$13,$14::jsonb,
-          'PROCESSING','DIRECT','HOSTED',$15::jsonb)`,
-      [orderId, orderNo, userId, plan.label, plan.points_price, plan.days, key, plan.id, lease.number_id, lease.phone_number,
-        plan.version, plan.price_minor, plan.currency, JSON.stringify(payload),
-        JSON.stringify({ number: lease.phone_number, planDays: plan.days, quoteVersion: plan.version, planId: plan.id })]);
+      await this.insertOrder(client, { orderId, orderNo, userId, kind: 'RENEW', plan, key, numberId: lease.number_id, phone: lease.phone_number, payload });
       const reservation = await this.reserve(client, account, orderId, plan.points_price, `OwnLine renewal ${lease.phone_number}`);
       await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,order_id,days,starts_at,ends_at)
         VALUES($1,$2,$3,$4,$5,
@@ -257,8 +257,9 @@ export class OwnlineOrdering {
       const hasMore = rows.length > input.limit;
       const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
       const last = pageRows.at(-1);
-      const kind = (type: string, delta: number): 'GRANT' | 'SPEND' | 'REFUND' | 'OTHER' => {
-        if (type === 'SEED_CREDIT' || type === 'RECHARGE') return 'GRANT';
+      const kind = (type: string, delta: number): 'GRANT' | 'RECHARGE' | 'SPEND' | 'REFUND' | 'OTHER' => {
+        if (type === 'RECHARGE') return 'RECHARGE';
+        if (type === 'SEED_CREDIT') return 'GRANT';
         if (type === 'ORDER_RELEASE' || type === 'ORDER_REFUND') return 'REFUND';
         if (type === 'ORDER_RESERVE' || type === 'ORDER_DEBIT') return 'SPEND';
         if (type === 'ADJUSTMENT') return delta > 0 ? 'GRANT' : 'OTHER';
@@ -268,7 +269,7 @@ export class OwnlineOrdering {
         balance: account.available_points,
         items: pageRows.map(row => ({
           id: row.id, kind: kind(row.type, row.delta), points: row.delta, balanceAfter: row.balance_after,
-          description: row.description, orderNo: row.order_number, createdAt: row.created_at.toISOString(),
+          description: row.type === 'RECHARGE' ? '积分充值' : row.description, orderNo: row.order_number, createdAt: row.created_at.toISOString(),
         })),
         nextCursor: hasMore && last ? encodeCursor({ seq: last.sequence }) : null,
       };

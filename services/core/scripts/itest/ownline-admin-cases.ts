@@ -129,26 +129,26 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
   await test('OWA2 points grant enforces the toggle, active local target, actor, idempotency and neutral description', async () => {
     const beforeDisabled = await balance(buyerUser.id);
     await withGrantEnabled(false, () => assert.rejects(
-      admin.grantPoints(adminUser.id, buyerUser.id, { points: 5, reason: grantReason }, grantKey('disabled')),
+      admin.grantPoints(adminUser.id, buyerUser.id, null, { points: 5, reason: grantReason }, grantKey('disabled')),
       apiFailure(403, 'ADMIN_POINTS_GRANT_DISABLED')));
     assert.equal(await balance(buyerUser.id), beforeDisabled);
 
     await withGrantEnabled(true, async () => {
-      await assert.rejects(admin.grantPoints(adminUser.id, buyerUser.id, { points: 5, reason: grantReason }, undefined),
+      await assert.rejects(admin.grantPoints(adminUser.id, buyerUser.id, null, { points: 5, reason: grantReason }, undefined),
         apiFailure(400, 'IDEMPOTENCY_KEY_REQUIRED'));
-      await assert.rejects(admin.grantPoints(adminUser.id, buyerUser.id, { points: 5, reason: grantReason }, 'short'),
+      await assert.rejects(admin.grantPoints(adminUser.id, buyerUser.id, null, { points: 5, reason: grantReason }, 'short'),
         apiFailure(400, 'VALIDATION_ERROR'));
-      await assert.rejects(admin.grantPoints(buyerUser.id, buyerUser.id, { points: 5, reason: grantReason }, grantKey('actor')),
+      await assert.rejects(admin.grantPoints(buyerUser.id, buyerUser.id, null, { points: 5, reason: grantReason }, grantKey('actor')),
         apiFailure(403, 'FORBIDDEN'));
-      await assert.rejects(admin.grantPoints(adminUser.id, officialUser.id, { points: 5, reason: grantReason }, grantKey('pinclode')),
+      await assert.rejects(admin.grantPoints(adminUser.id, officialUser.id, null, { points: 5, reason: grantReason }, grantKey('pinclode')),
         apiFailure(409, 'SELF_SERVICE_ACCOUNT_REQUIRED'));
       const inactive = await newLocalUser('DISABLED');
-      await assert.rejects(admin.grantPoints(adminUser.id, inactive, { points: 5, reason: grantReason }, grantKey('inactive')),
+      await assert.rejects(admin.grantPoints(adminUser.id, inactive, null, { points: 5, reason: grantReason }, grantKey('inactive')),
         apiFailure(409, 'SELF_SERVICE_ACCOUNT_REQUIRED'));
 
       const before = await balance(buyerUser.id);
       const key = grantKey('success');
-      const result = await admin.grantPoints(adminUser.id, buyerUser.id, { points: 7, reason: grantReason }, key);
+      const result = await admin.grantPoints(adminUser.id, buyerUser.id, null, { points: 7, reason: grantReason }, key);
       assert.deepEqual(result, { balance: before + 7, points: 7 });
       assert.equal(await balance(buyerUser.id), before + 7);
 
@@ -170,13 +170,13 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
         'SELECT count(*)::int AS count FROM point_ledger WHERE business_id=$1', [`admin_points_grant:${adminUser.id}:${key}`]);
       assert.equal(businessCount?.count, 1);
 
-      assert.deepEqual(await admin.grantPoints(adminUser.id, buyerUser.id, { points: 7, reason: grantReason }, key), result);
+      assert.deepEqual(await admin.grantPoints(adminUser.id, buyerUser.id, null, { points: 7, reason: grantReason }, key), result);
       assert.equal(await balance(buyerUser.id), before + 7, 'a replayed key grants once');
-      await assert.rejects(admin.grantPoints(adminUser.id, buyerUser.id, { points: 8, reason: grantReason }, key),
+      await assert.rejects(admin.grantPoints(adminUser.id, buyerUser.id, null, { points: 8, reason: grantReason }, key),
         apiFailure(409, 'IDEMPOTENCY_CONFLICT'));
       const otherTarget = await newLocalUser('ACTIVE');
       const otherBefore = await balance(otherTarget);
-      await assert.rejects(admin.grantPoints(adminUser.id, otherTarget, { points: 7, reason: grantReason }, key),
+      await assert.rejects(admin.grantPoints(adminUser.id, otherTarget, null, { points: 7, reason: grantReason }, key),
         apiFailure(409, 'IDEMPOTENCY_CONFLICT'));
       assert.equal(await balance(otherTarget), otherBefore);
       assert.equal(await balance(buyerUser.id), before + 7);

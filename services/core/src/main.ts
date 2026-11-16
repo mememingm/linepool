@@ -2,12 +2,13 @@ import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
-import { json, urlencoded } from 'express';
+import { json, raw, urlencoded } from 'express';
 import helmet from 'helmet';
 import { RuntimeModule } from './application.js';
 import { Environment } from './environment.js';
 import { ApiErrorFilter } from './http.js';
 import { type RawWebhookRequest } from './providers/pingcode-webhook.js';
+import { configureOwnlineHttp } from './ownline/http-configuration.js';
 import { prepareRuntimeDatabase } from './runtime-database.js';
 
 async function main() {
@@ -18,6 +19,14 @@ async function main() {
   if (environment.values.TRUSTED_PROXY_IPS.length) app.set('trust proxy', environment.values.TRUSTED_PROXY_IPS);
   app.setGlobalPrefix('api');
   app.use(helmet());
+  if (environment.siteId === 'ownline') {
+    configureOwnlineHttp(app);
+  } else {
+    app.enableCors({
+      origin: environment.allowedOrigins, credentials: true,
+      methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'], allowedHeaders: ['Content-Type', 'Idempotency-Key'],
+    });
+  }
   app.use('/api/once', json({ limit: '32kb', verify: (request, _response, body) => {
     const path = (request as RawWebhookRequest).originalUrl?.split('?')[0]?.replace(/\/+$/, '');
     if (path === '/api/once/webhooks/pingcode/receive' || path === '/api/once/webhooks/pingcode/send') {
@@ -25,6 +34,8 @@ async function main() {
     }
   } }));
   app.use('/api/pc/mock/authorize', urlencoded({ extended: false, limit: '16kb' }));
+  // OwnLine shop logos/favicons arrive as a raw image body (validated by type and magic bytes in OwnlineShops).
+  if (environment.siteId === 'ownline') app.use('/api/ownline/agent/shop/assets', raw({ type: () => true, limit: '600kb' }));
   app.use(json({ limit: '16kb', verify: (request, _response, body) => {
     if (request.url?.split('?')[0]?.replace(/\/+$/, '') === '/api/webhooks/pingcode') {
       (request as RawWebhookRequest).rawBody = Buffer.from(body);
@@ -34,10 +45,6 @@ async function main() {
   app.use((_request: unknown, response: { setHeader: (name: string, value: string) => void }, next: () => void) => {
     response.setHeader('Cache-Control', 'no-store');
     next();
-  });
-  app.enableCors({
-    origin: environment.allowedOrigins, credentials: true,
-    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'], allowedHeaders: ['Content-Type', 'Idempotency-Key'],
   });
   app.useGlobalFilters(new ApiErrorFilter());
   app.enableShutdownHooks();

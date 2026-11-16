@@ -30,6 +30,9 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
     await this.db.transaction(async client => {
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('ownline:maintenance',0))`);
       await client.query('DELETE FROM ownline_number_locks WHERE expires_at<=now()');
+      // Old shop domains stop redirecting once their window ends (the API resolver already ignores expired redirects).
+      await client.query(`UPDATE ownline_shop_domains SET status='DISABLED',disabled_at=now()
+        WHERE status='REDIRECTING' AND redirect_until<=now()`);
       await client.query(`UPDATE ownline_leases SET status='HELD',updated_at=now()
         WHERE status='ACTIVE' AND expires_at<=now()`);
       const { rows } = await client.query<{ id: string }>(

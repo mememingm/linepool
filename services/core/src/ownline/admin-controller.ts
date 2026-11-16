@@ -6,7 +6,8 @@ import {
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
-import { SchemaPipe } from '../http.js';
+import { ApiFailure, SchemaPipe } from '../http.js';
+import { userScopeOf } from '../shop-scope.js';
 import { OwnlineAdmin } from './admin.js';
 
 const uuidSchema = z.uuid();
@@ -39,7 +40,9 @@ export class OwnlineAdminController {
   async grantPoints(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
     @Body(new SchemaPipe(ownlinePointsGrantInputSchema)) input: z.infer<typeof ownlinePointsGrantInputSchema>,
     @Headers('idempotency-key') key: string) {
-    return { data: await this.admin.grantPoints(request.user.id, id, input, key) };
+    const scope = userScopeOf(request);
+    if (!scope) throw new ApiFailure(500, 'INTERNAL_ERROR', 'OwnLine host scope is missing');
+    return { data: await this.admin.grantPoints(request.user.id, id, scope.shopId, input, key) };
   }
 
   @Get('numbers')

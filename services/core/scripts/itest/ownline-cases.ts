@@ -12,14 +12,16 @@ export async function runOwnlineIntegrationTests(db: Database, environment: Envi
     assert.equal(environment.product, 'NUMBER_LEASE');
     assert.equal(environment.cookieName, 'ownline_session');
   });
-  await test('OW1 migration 056 created the OwnLine storefront and tables', async () => {
+  await test('OW1 migrations 056 and 057 created the OwnLine tables', async () => {
     const { rows: [storefront] } = await db.query<{ product: string }>("SELECT product FROM storefronts WHERE id='ownline'");
     assert.equal(storefront?.product, 'NUMBER_LEASE');
-    const { rows } = await db.query<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name LIKE 'ownline\_%' ORDER BY 1");
+    const { rows } = await db.query<{ table_name: string }>("SELECT table_name FROM information_schema.tables WHERE table_schema='public' AND table_name LIKE 'ownline\\_%' ORDER BY 1");
     assert.deepEqual(rows.map(row => row.table_name), [
-      'ownline_delivery_attempts', 'ownline_idempotency', 'ownline_lease_periods', 'ownline_leases', 'ownline_message_deliveries',
-      'ownline_message_reads', 'ownline_messages', 'ownline_mock_operations', 'ownline_number_locks', 'ownline_number_releases',
-      'ownline_pack_prices', 'ownline_quota_snapshots', 'ownline_shop_profiles', 'ownline_sms_packs', 'ownline_stock_orders',
+      'ownline_agent_point_grants', 'ownline_delivery_attempts', 'ownline_idempotency', 'ownline_lease_periods', 'ownline_leases',
+      'ownline_message_deliveries', 'ownline_message_reads', 'ownline_messages', 'ownline_mock_operations', 'ownline_number_listings',
+      'ownline_number_locks', 'ownline_number_releases', 'ownline_order_plans', 'ownline_pack_prices', 'ownline_plan_durations',
+      'ownline_quota_snapshots', 'ownline_shop_assets', 'ownline_shop_domains', 'ownline_shop_plans', 'ownline_shop_profiles',
+      'ownline_sms_packs', 'ownline_stock_orders',
     ]);
   });
   await test('OW2 production OwnLine refuses unsafe deployment switches', () => {
