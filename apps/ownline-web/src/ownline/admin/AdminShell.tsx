@@ -332,9 +332,10 @@ function Shops() {
   const [opening, setOpening] = useState(false);
   const [suspend, setSuspend] = useState<{ id: string; name: string } | null>(null);
   const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
+  const [official, setOfficial] = useState<{ id: string; name: string } | null>(null);
   const items = shops.data?.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺卖自营号码，在官方站可以直接下单；代理店铺是白标展示页，只展示、不下单。', 'The official shop sells its own numbers with direct checkout on the official site; agent shops are white-label showcase pages without checkout.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺的号码在官方站出售；代理店铺在代理自己的域名出售，买家用代理发放的积分租号。', 'The official shop sells on the official site; agent shops sell on their own domains, where buyers rent with points granted by the agent.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
     {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={<Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
       <div className="oc-cards">{items.map((shop, i) => <article key={shop.id} className="oc-shopcard" data-off={shop.status !== 'ACTIVE' || undefined} style={{ animationDelay: `${i * 50}ms`, ['--shop' as string]: shop.kind === 'OFFICIAL' ? 'var(--ol-seal)' : 'var(--ol-ink)' }}>
         <div className="ol-row" style={{ justifyContent: 'space-between' }}><Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'mute'}>{shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : L('代理店铺', 'Agent shop')}</Pill>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Open')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</div>
@@ -344,12 +345,13 @@ function Shops() {
           <div style={{ textAlign: 'right' }}><span className="ol-muted" style={{ fontSize: 12 }}>{L('可售号码', 'Available numbers')}</span><div className="oc-num" style={{ fontSize: 30 }}>{shop.available}</div></div></div>
         <div className="ol-row" style={{ justifyContent: 'space-between', paddingTop: 10, borderTop: '1px dashed var(--ol-line)' }}>
           {shop.slug ? <a className="oc-mono" style={{ fontSize: 13 }} href={`/s/${shop.slug}`} target="_blank" rel="noreferrer">/s/{shop.slug}</a> : <span className="ol-muted" style={{ fontSize: 13 }}>{L('在官方站销售', 'Sold on the official site')}</span>}
-          <div className="ol-row">{shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}{shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>}</div>
+          <div className="ol-row">{shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}{shop.kind !== 'OFFICIAL' && shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setOfficial({ id: shop.id, name: shop.name ?? shop.agent })}>{L('设为官方', 'Make official')}</Button>}{shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>}</div>
         </div>
       </article>)}</div>}
     {opening && shops.data && <OpenShopModal agents={shops.data.agents} onClose={() => setOpening(false)} onDone={() => { setOpening(false); shops.reload(); }} />}
     {suspend && <SuspendModal shop={suspend} onClose={() => setSuspend(null)} onDone={() => { setSuspend(null); shops.reload(); }} />}
     {holdShop && <OfficialHoldPricesModal shop={holdShop} onClose={() => setHoldShop(null)} />}
+    {official && <MakeOfficialModal shop={official} onClose={() => setOfficial(null)} onDone={() => { setOfficial(null); shops.reload(); }} />}
   </>;
 }
 
@@ -480,6 +482,17 @@ function SuspendModal({ shop, onClose, onDone }: { shop: { id: string; name: str
   const submit = async () => { setState({ busy: true }); try { await api.suspendShop(shop.id, reason.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
   return <Modal title={L(`停用 ${shop.name}`, `Suspend ${shop.name}`)} desc={L('停用后不能重新开启，请确认', 'Suspended shops can\'t be reopened — please confirm')} seal="停" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button variant="danger" disabled={state.busy || reason.trim().length < 3} onClick={() => void submit()}>{L('停用', 'Suspend')}</Button></>}>
     <Notice tone="warn">{L('停用后店铺页面显示“页面不存在”，停用的店铺不能重新开启。', 'Once suspended the shop page shows "Page not found" and can\'t be reopened.')}</Notice>
+    <Field label={L('原因（只记入审计）', 'Reason (audit log only)')}><textarea className="ol-textarea" rows={2} value={reason} placeholder={L('至少 3 个字', 'At least 3 characters')} onChange={event => setReason(event.target.value)} /></Field>
+    {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+  </Modal>;
+}
+
+function MakeOfficialModal({ shop, onClose, onDone }: { shop: { id: string; name: string }; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState('');
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  const submit = async () => { setState({ busy: true }); try { await api.makeShopOfficial(shop.id, reason.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
+  return <Modal title={L(`把 ${shop.name} 设为官方店铺`, `Make ${shop.name} the official shop`)} desc={L('官方站首页会改卖这家店的号码和套餐', 'The official site will sell this shop\'s numbers and plans')} seal="官" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={state.busy || reason.trim().length < 3} onClick={() => void submit()}>{state.busy ? L('正在设置…', 'Saving…') : L('设为官方店铺', 'Make official')}</Button></>}>
+    <Notice tone="warn">{L('官方站只能有一家官方店铺。如果已经有官方店铺，它会变回普通代理店铺。这家店上架的号码和定价的套餐会出现在官方站首页。', 'There is only one official shop. An existing official shop becomes a regular agent shop. This shop\'s listed numbers and priced plans appear on the official site.')}</Notice>
     <Field label={L('原因（只记入审计）', 'Reason (audit log only)')}><textarea className="ol-textarea" rows={2} value={reason} placeholder={L('至少 3 个字', 'At least 3 characters')} onChange={event => setReason(event.target.value)} /></Field>
     {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
   </Modal>;

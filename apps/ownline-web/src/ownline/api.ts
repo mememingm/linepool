@@ -148,6 +148,7 @@ export const api = {
   updateAgentHoldPlan: (days: number, input: OwnlineAgentPlanInput) => request(`/ownline/agent/hold-plans/${days}`, R.agentPlans, { method: 'PUT', body: input }).then(r => r.data.items),
   updateAgentShop: (input: OwnlineShopProfileInput) => request('/ownline/agent/shop', R.agentShop, { method: 'PATCH', body: input }).then(r => r.data),
   openAgentShop: (input: OwnlineAgentOpenShopInput) => request('/ownline/agent/shop', R.agentShop, { method: 'POST', body: input }).then(r => r.data),
+  makeShopOfficial: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/official`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
 
   // shop showcase (public)
   shop: (slug: string, signal?: AbortSignal) => request(`/ownline/shops/${encodeURIComponent(slug)}`, R.shopShowcase, { signal }).then(r => r.data),
