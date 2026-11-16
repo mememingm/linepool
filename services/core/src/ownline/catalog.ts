@@ -24,7 +24,7 @@ export class OwnlineCatalog {
         JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=$1 AND p.active AND EXISTS (
           SELECT 1 FROM (${availableNumbersSql()}) available
-          WHERE available.resource_expires_at IS NULL OR available.resource_expires_at>=now()+p.days*interval '24 hours')
+          WHERE available.resource_expires_at IS NULL OR available.resource_expires_at>now())
         ORDER BY d.sort_order,p.days`, [shopId]),
     ]);
     const available = stock.rows[0]?.available ?? 0;
@@ -58,7 +58,7 @@ export class OwnlineCatalog {
         SELECT array_agg(p.days ORDER BY d.sort_order,p.days) AS days
         FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=$1 AND p.active
-          AND (available.resource_expires_at IS NULL OR available.resource_expires_at>=now()+p.days*interval '24 hours')
+          AND (available.resource_expires_at IS NULL OR available.resource_expires_at>now())
       ) eligible
       WHERE cardinality(eligible.days)>0 AND substring(available.phone_number FROM 3 FOR 3)=$2
         AND ($3::text IS NULL OR (available.phone_number,available.id)>($3::text,$4::uuid))

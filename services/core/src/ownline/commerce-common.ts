@@ -64,7 +64,7 @@ export function availableNumbersSql(ignoreOwnerLock = false) {
       AND EXISTS (SELECT 1 FROM provider_resource_bindings b WHERE b.provider=a.provider AND b.number_id=n.id AND b.external_project_id IS NULL)
       AND EXISTS (SELECT 1 FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=s.id AND p.active
-          AND (n.resource_expires_at IS NULL OR n.resource_expires_at>=now()+p.days*interval '24 hours'))
+          AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()))
       AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
@@ -88,9 +88,8 @@ export async function alternativeNumbers(client: SqlClient, shopId: string | nul
 }
 
 /**
- * PC keeps a number usable for as long as OwnLine asks (renewal requests), so a new rental needs coverage through its
- * full term when the PC resource has an expiry. Unknown expiry is accepted. Renewal quotes pass `startsAt` and skip
- * coverage because PC controls whether the requested renewal can be fulfilled.
+ * A new rental only needs a PC resource that has not expired yet; PC owns renewal of the upstream period, so the
+ * upstream expiry is not required to cover the whole term. Unknown expiry is accepted. Renewal quotes pass `startsAt`.
  */
 
 export async function plansForNumber(client: SqlClient, shopId: string | null, numberId: string, startsAt?: Date) {
@@ -99,7 +98,7 @@ export async function plansForNumber(client: SqlClient, shopId: string | null, n
     FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
     JOIN phone_numbers n ON n.id=$2
     WHERE p.shop_id=$1 AND p.active
-      AND ($3::timestamptz IS NOT NULL OR n.resource_expires_at IS NULL OR n.resource_expires_at>=now()+p.days*interval '24 hours')
+      AND ($3::timestamptz IS NOT NULL OR n.resource_expires_at IS NULL OR n.resource_expires_at>now())
     ORDER BY d.sort_order,p.days FOR SHARE OF p`, [shopId, numberId, startsAt ?? null]);
   return rows;
 }

@@ -267,7 +267,7 @@ export class OwnlineAdmin {
       const beforeBalance = account.available_points;
       const businessId = `${adminGrantScope}:${actorId}:${key}`;
       const ledger = await compensatePoints(client, account, {
-        points: input.points, actorId, reason: '官方发放积分', businessId,
+        points: input.points, actorId, reason: '官方发放积分', businessId, allowPinclodeAdmin: true,
       });
       const result = { balance: ledger.balance_after, points: input.points };
       await writeAudit(client, actorId, 'OWNLINE_POINTS_GRANT', targetUserId, input.reason,

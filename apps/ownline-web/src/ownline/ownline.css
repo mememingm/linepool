@@ -5,9 +5,9 @@
  */
 :root {
   --ol-paper: #f2ebdd; --ol-bg: #f2ebdd; --ol-surface: #fbf7ee; --ol-surface-2: #ebe2cf; --ol-border: #d6c8ab; --ol-line: #1c1a1726;
-  --ol-ink: #141a2e; --ol-ink-2: #3a3530; --ol-text: #141a2e; --ol-muted: #6e6557;
-  --ol-seal: #2563eb; --ol-seal-text: #ffffff; --ol-seal-soft: #dce7ff; --ol-gold: #9b7a3c;
-  --ol-brand: #2563eb; --ol-brand-strong: #1d4ed8; --ol-brand-soft: #dce7ff; --ol-accent: #2563eb;
+  --ol-ink: #1c1a17; --ol-ink-2: #3a3530; --ol-text: #1c1a17; --ol-muted: #6e6557;
+  --ol-seal: #b8321f; --ol-seal-text: #fbf3e4; --ol-seal-soft: #f3d9cf; --ol-gold: #9b7a3c;
+  --ol-brand: #b8321f; --ol-brand-strong: #932515; --ol-brand-soft: #f4dfd5; --ol-accent: #b8321f;
   --ol-on-ink: #f6efe0;
   --ol-good: #2f6b5e; --ol-good-soft: #dbe8dc; --ol-warn: #a8661a; --ol-warn-soft: #f4e4c4; --ol-bad: #9e2a1c; --ol-bad-soft: #f5d8cf;
   --ol-info: #33507a; --ol-info-soft: #dbe2ea;
@@ -23,8 +23,8 @@
 :root.dark {
   --ol-paper: #0e0f11; --ol-bg: #0e0f11; --ol-surface: #16171a; --ol-surface-2: #1e1f23; --ol-border: #34312b; --ol-line: #e9e1cf22;
   --ol-ink: #ece5d5; --ol-ink-2: #c9c0ad; --ol-text: #ece5d5; --ol-muted: #9b9282;
-  --ol-seal: #7aa7ff; --ol-seal-text: #141a2e; --ol-seal-soft: #1b2944; --ol-gold: #d1ad66;
-  --ol-brand: #7aa7ff; --ol-brand-strong: #a3c3ff; --ol-brand-soft: #1b2944; --ol-accent: #7aa7ff;
+  --ol-seal: #d9503a; --ol-seal-text: #1a0f0c; --ol-seal-soft: #3a1a14; --ol-gold: #d1ad66;
+  --ol-brand: #e2654d; --ol-brand-strong: #f08a74; --ol-brand-soft: #3a1b15; --ol-accent: #d1ad66;
   --ol-on-ink: #121214;
   --ol-good: #7fb8a6; --ol-good-soft: #15281f; --ol-warn: #e0a957; --ol-warn-soft: #2f2410; --ol-bad: #ec7c66; --ol-bad-soft: #36160f;
   --ol-info: #9fb6d6; --ol-info-soft: #172131;

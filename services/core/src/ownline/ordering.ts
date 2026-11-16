@@ -94,15 +94,15 @@ export class OwnlineOrdering {
   }
 
   /**
-   * New rentals require the PC resource to remain valid through the full purchased term; renewals skip this check.
-   * PC handles renewal availability after OwnLine submits the request.
-   *
+   * New rentals only need a PC resource that is not expired: PC owns renewal of the upstream period (agents renew on
+   * PC), so requiring the upstream expiry to cover the whole term left monthly-renewed numbers permanently unsellable.
+   * Renewals skip this check.
    */
-  private async assertCoverage(client: PoolClient, numberId: string, days: number, leaseId?: string) {
+  private async assertCoverage(client: PoolClient, numberId: string, _days: number, leaseId?: string) {
     if (leaseId) return;
     const { rows: [fit] } = await client.query<{ ok: boolean }>(
-      `SELECT (n.resource_expires_at IS NULL OR n.resource_expires_at>=now()+$2::int*interval '24 hours') AS ok
-        FROM phone_numbers n WHERE n.id=$1`, [numberId, days]);
+      `SELECT (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) AS ok
+        FROM phone_numbers n WHERE n.id=$1`, [numberId]);
     if (!fit?.ok) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'The number is not available for this plan');
   }
 

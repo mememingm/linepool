@@ -202,11 +202,14 @@ export async function refundOrderPoints(client: WalletClient, account: PointAcco
 /** Protected administrative caller owns the user/account locks and transaction. */
 export async function compensatePoints(client: WalletClient, account: PointAccount, input: {
   points: number; actorId: string; reason: string; businessId: string;
+  /** OwnLine administrators sign in through PinClode; LinePool/ONCE keep the LOCAL-only rule by omitting this. */
+  allowPinclodeAdmin?: boolean;
 }): Promise<PointWalletEntry> {
   validPoints(input.points);
   validateNewIdentity(input.businessId, input.reason);
   if (input.reason.trim().length < 2 || input.reason.length > 500) fail(400, 'REASON_REQUIRED', 'A reason of 2–500 characters is required');
-  const { rowCount } = await client.query("SELECT 1 FROM users WHERE id=$1 AND role='ADMIN' AND account_status='ACTIVE' AND auth_kind='LOCAL'", [input.actorId]);
+  const { rowCount } = await client.query(`SELECT 1 FROM users WHERE id=$1 AND role='ADMIN' AND account_status='ACTIVE'
+    AND ${input.allowPinclodeAdmin ? "auth_kind IN ('LOCAL','PINCLODE')" : "auth_kind='LOCAL'"}`, [input.actorId]);
   if (rowCount !== 1) fail(403, 'ADMIN_REQUIRED', 'Active administrator access is required');
   const payload = { points: input.points, actorId: input.actorId, reason: input.reason };
   const prior = await findEntry(client, account.id, 'COMPENSATION', input.businessId, payload);
