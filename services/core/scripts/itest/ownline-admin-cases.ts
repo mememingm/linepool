@@ -10,6 +10,7 @@ import type { Database } from '../../src/database.js';
 import { ApiFailure } from '../../src/http.js';
 import { OwnlineAdmin } from '../../src/ownline/admin.js';
 import { OwnlineAdminController } from '../../src/ownline/admin-controller.js';
+import { familyContext } from './family-context.js';
 
 type FixtureUser = { id: string; email: string };
 type FixtureConnection = { id: string; agent_id: string; external_account_id: string };
@@ -30,19 +31,22 @@ function grantKey(label: string) {
   return `owgrant-${label}-${randomUUID()}`;
 }
 
-/** Integration cases for OwnLine administrator endpoints (ITEST_SITE=ownline, seeded ownline_itest_* database). */
+/** Integration cases for the shared lease-family administrator endpoints on generated local integration databases. */
 export async function runOwnlineAdminTests(db: Database, environment: Environment): Promise<void> {
+  const family = familyContext(environment);
   const admin = new OwnlineAdmin(db, environment);
-  const { rows: [adminUser] } = await db.query<FixtureUser>("SELECT id,email FROM users WHERE email='admin@ownline.local'");
-  const { rows: [buyerUser] } = await db.query<FixtureUser>("SELECT id,email FROM users WHERE email='buyer@ownline.local'");
-  assert.ok(adminUser, 'seed administrator admin@ownline.local is required');
-  assert.ok(buyerUser, 'seed buyer buyer@ownline.local is required');
+  const { rows: [adminUser] } = await db.query<FixtureUser>('SELECT id,email FROM users WHERE email=$1', [family.accountEmail('admin')]);
+  const { rows: [buyerUser] } = await db.query<FixtureUser>('SELECT id,email FROM users WHERE email=$1', [family.accountEmail('buyer')]);
+  assert.ok(adminUser, `seed administrator ${family.accountEmail('admin')} is required`);
+  assert.ok(buyerUser, `seed buyer ${family.accountEmail('buyer')} is required`);
   const { rows: [officialConnection] } = await db.query<FixtureConnection>(
-    `SELECT id,agent_id,external_account_id FROM upstream_accounts WHERE storefront_id='ownline' AND external_account_id='mock-ownline-official'`);
+    'SELECT id,agent_id,external_account_id FROM upstream_accounts WHERE storefront_id=$1 AND external_account_id=$2',
+    [family.storefrontId, family.externalAccountId('official')]);
   const { rows: [agentConnection] } = await db.query<FixtureConnection>(
-    `SELECT id,agent_id,external_account_id FROM upstream_accounts WHERE storefront_id='ownline' AND external_account_id='mock-ownline-agent'`);
-  assert.ok(officialConnection, 'seed official ownline connection is required');
-  assert.ok(agentConnection, 'seed independent ownline agent connection is required');
+    'SELECT id,agent_id,external_account_id FROM upstream_accounts WHERE storefront_id=$1 AND external_account_id=$2',
+    [family.storefrontId, family.externalAccountId('agent')]);
+  assert.ok(officialConnection, `seed official ${family.fixtureName} connection is required`);
+  assert.ok(agentConnection, `seed independent ${family.fixtureName} agent connection is required`);
   const { rows: [officialUser] } = await db.query<{ id: string }>(
     'SELECT user_id AS id FROM agents WHERE id=$1', [officialConnection.agent_id]);
   assert.ok(officialUser, 'official shop agent user is required');
@@ -65,7 +69,7 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
     const userId = randomUUID();
     await db.transaction(async client => {
       await client.query(`INSERT INTO users(id,email,password_hash,display_name,account_status)
-        VALUES($1,$2,'itest-no-login','集成测试用户',$3)`, [userId, `itest-admin-${userId}@example.invalid`, status]);
+        VALUES($1,$2,'itest-no-login','集成测试用户',$3)`, [userId, `itest-${family.site}-admin-${userId}@example.invalid`, status]);
       await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [userId]);
     });
     return userId;
@@ -80,13 +84,13 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
   async function freeOfficialNumber() {
     const { rows: [row] } = await db.query<{ id: string; phone_number: string }>(`SELECT n.id,n.phone_number
       FROM phone_numbers n
-      JOIN shops shop ON shop.connection_id=n.upstream_account_id AND shop.site_id='ownline' AND shop.kind='OFFICIAL' AND shop.status='ACTIVE'
+      JOIN shops shop ON shop.connection_id=n.upstream_account_id AND shop.site_id=$1 AND shop.kind='OFFICIAL' AND shop.status='ACTIVE'
       WHERE n.resource_status IN ('LOCAL','ONLINE') AND NOT n.source_missing AND n.sale_enabled AND NOT n.manual_hold
-        AND NOT (n.id=ANY($1::uuid[]))
+        AND NOT (n.id=ANY($2::uuid[]))
         AND NOT EXISTS(SELECT 1 FROM ownline_leases lease WHERE lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD'))
         AND NOT EXISTS(SELECT 1 FROM ownline_number_locks number_lock WHERE number_lock.number_id=n.id)
         AND NOT EXISTS(SELECT 1 FROM ownline_number_releases release WHERE release.number_id=n.id AND release.relisted_at IS NULL)
-      ORDER BY n.phone_number LIMIT 1`, [usedNumbers]);
+      ORDER BY n.phone_number LIMIT 1`, [family.site, usedNumbers]);
     assert.ok(row, 'an unused seeded official number is required');
     usedNumbers.push(row.id);
     return row;
@@ -111,8 +115,8 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
     assert.ok(firstUsers.nextCursor, 'more than one local user exists');
     const secondUsers = await admin.users({ limit: 1, cursor: firstUsers.nextCursor! });
     assert.notEqual(secondUsers.items[0]?.id, firstUsers.items[0]?.id);
-    const buyerPage = await admin.users({ limit: 10, search: 'buyer@ownline.local' });
-    assert.ok(buyerPage.items.some(user => user.id === buyerUser.id && user.email === 'buyer@ownline.local'));
+    const buyerPage = await admin.users({ limit: 10, search: family.accountEmail('buyer') });
+    assert.ok(buyerPage.items.some(user => user.id === buyerUser.id && user.email === family.accountEmail('buyer')));
 
     const firstNumbers = await admin.numbers({ limit: 2, search: '213' });
     ownlineAdminNumbersPageSchema.parse(firstNumbers);

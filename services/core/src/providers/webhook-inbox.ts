@@ -12,6 +12,7 @@ import { requireMessageSandbox } from '../once/message-access.js';
 import { LinePoolReceiving } from '../linepool-receiving.js';
 import { ShopDelivery, deliverSafely } from '../pc/shop-delivery.js';
 import { OwnlineDelivery, deliverSafely as deliverOwnlineSafely } from '../ownline/delivery.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 const id = z.string().trim().min(1).max(200);
 const phone = z.string().regex(/^\+[1-9][0-9]{1,14}$/);
@@ -365,7 +366,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
           numberId: receipt.number_id!, occurredAt: item.occurredAt, sender: item.sender, body: item.content,
         });
       }
-      if (this.environment.siteId === 'ownline') {
+      if (isLeaseFamily(this.environment.siteId)) {
         if (!this.ownlineDelivery) throw new Error('OwnLine delivery service is not registered');
         await deliverOwnlineSafely(client, this.ownlineDelivery, {
           provider: item.provider, externalMessageId: item.externalMessageId, connectionId: account.id,

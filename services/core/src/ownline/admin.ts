@@ -11,6 +11,7 @@ import {
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { compensatePoints, lockPointAccount } from '../points-wallet.js';
 import { shopHasPlanSql } from './commerce-common.js';
 
@@ -81,8 +82,8 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
     release.released_at,release.relist_available_at,n.created_at,
     to_char(n.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
   FROM phone_numbers n
-  JOIN upstream_accounts account ON account.id=n.upstream_account_id AND account.storefront_id='ownline' AND account.owner_kind='AGENT'
-  LEFT JOIN shops shop ON shop.connection_id=account.id AND shop.site_id='ownline' AND shop.status='ACTIVE'
+  JOIN upstream_accounts account ON account.id=n.upstream_account_id AND account.storefront_id=$1 AND account.owner_kind='AGENT'
+  LEFT JOIN shops shop ON shop.connection_id=account.id AND shop.site_id=$1 AND shop.status='ACTIVE'
   LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
   LEFT JOIN agents agent ON agent.id=shop.agent_id
   LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
@@ -170,29 +171,29 @@ export class OwnlineAdmin {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   private requireOwnline() {
-    if (this.environment.siteId !== 'ownline') fail(404, 'NOT_FOUND', 'Not found');
+    if (!isLeaseFamily(this.environment.siteId)) fail(404, 'NOT_FOUND', 'Not found');
   }
 
   async overview(): Promise<OwnlineAdminOverview> {
     this.requireOwnline();
     const [numberCounts, today, extra, recent] = await Promise.all([
       this.db.query<{ status: OwnlineNumberStatus; count: number }>(`${ownlineNumberRows}
-        SELECT status,count(*)::int AS count FROM ownline_admin_numbers GROUP BY status`),
+        SELECT status,count(*)::int AS count FROM ownline_admin_numbers GROUP BY status`, [this.environment.siteId]),
       this.db.query<{ rentals: number; renewals: number; packs: number; points: number }>(`SELECT
         count(*) FILTER (WHERE operation_kind='RENT')::int AS rentals,
         count(*) FILTER (WHERE operation_kind='RENEW')::int AS renewals,
         count(*) FILTER (WHERE operation_kind='SMS_PACK')::int AS packs,
         COALESCE(sum(total_points),0)::int AS points
-        FROM orders WHERE product_type='OWNLINE' AND sales_storefront_id='ownline'
-          AND created_at>=date_trunc('day',now())`),
+        FROM orders WHERE product_type='OWNLINE' AND sales_storefront_id=$1
+          AND created_at>=date_trunc('day',now())`, [this.environment.siteId]),
       this.db.query<{ expiring_soon: number; stock_processing: number; delivery_failed: number }>(`SELECT
         (SELECT count(*)::int FROM ownline_leases WHERE status IN ('ACTIVE','HELD')
           AND expires_at>now() AND expires_at<=now()+interval '3 days') AS expiring_soon,
         (SELECT count(*)::int FROM ownline_stock_orders WHERE status IN ('SUBMITTED','PROCESSING')) AS stock_processing,
         (SELECT count(*)::int FROM ownline_delivery_attempts WHERE status='FAILED') AS delivery_failed`),
       this.db.query<OrderRow>(`${this.orderSelect()}
-        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'
-        ORDER BY o.created_at DESC,o.id ASC LIMIT 6`),
+        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id=$1
+        ORDER BY o.created_at DESC,o.id ASC LIMIT 6`, [this.environment.siteId]),
     ]);
     const numbers: Record<OwnlineNumberStatus, number> = {
       AVAILABLE: 0, LOCKED: 0, LEASED: 0, HELD: 0, PENDING: 0, UNAVAILABLE: 0,
@@ -222,14 +223,14 @@ export class OwnlineAdmin {
         AND lease.hold_until>now()) AS leases,
       u.created_at,to_char(u.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
       FROM users u JOIN point_accounts wallet ON wallet.user_id=u.id
-      LEFT JOIN shops scope_shop ON scope_shop.id=u.shop_id AND scope_shop.site_id='ownline'
+      LEFT JOIN shops scope_shop ON scope_shop.id=u.shop_id AND scope_shop.site_id=$5
       LEFT JOIN agents scope_agent ON scope_agent.id=scope_shop.agent_id
       LEFT JOIN ownline_shop_profiles scope_profile ON scope_profile.shop_id=scope_shop.id
       WHERE u.auth_kind='LOCAL' AND ($1::text IS NULL OR strpos(lower(u.email),lower($1))>0
         OR strpos(lower(u.display_name),lower($1))>0 OR strpos(u.id::text,lower($1))>0
         OR ($2::text IS NOT NULL AND strpos(u.public_no::text,$2)>0))
         AND ($3::timestamptz IS NULL OR u.created_at<$3 OR (u.created_at=$3 AND u.id>$4::uuid))
-      ORDER BY u.created_at DESC,u.id ASC LIMIT $5`, [search, publicSearch, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
+      ORDER BY u.created_at DESC,u.id ASC LIMIT $6`, [search, publicSearch, cursor?.time ?? null, cursor?.id ?? null, this.environment.siteId, query.limit + 1]);
     return pageOf(rows, query.limit, scope, row => ({
       id: row.id, publicNo: publicNo(row.public_no), email: row.email, displayName: row.display_name,
       shopId: row.shop_id, shopName: row.shop_name,
@@ -288,12 +289,12 @@ export class OwnlineAdmin {
       SELECT number.id,number.phone_number,number.area,number.status,number.shop,number.owner_public_no,number.owner_display_name,
         number.lease_expires_at,number.released_at,number.relist_available_at,number.cursor_time
       FROM ownline_admin_numbers number
-      WHERE ($1::text IS NULL OR strpos(number.phone_number,$1)>0
-        OR strpos(number.id::text,lower($1))>0 OR strpos(COALESCE(number.area,''),$1)>0)
-        AND ($2::text IS NULL OR number.status=$2)
-        AND ($3::timestamptz IS NULL OR number.created_at<$3 OR (number.created_at=$3 AND number.id>$4::uuid))
-      ORDER BY number.created_at DESC,number.id ASC LIMIT $5`,
-    [search, query.status ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
+      WHERE ($2::text IS NULL OR strpos(number.phone_number,$2)>0
+        OR strpos(number.id::text,lower($2))>0 OR strpos(COALESCE(number.area,''),$2)>0)
+        AND ($3::text IS NULL OR number.status=$3)
+        AND ($4::timestamptz IS NULL OR number.created_at<$4 OR (number.created_at=$4 AND number.id>$5::uuid))
+      ORDER BY number.created_at DESC,number.id ASC LIMIT $6`,
+    [this.environment.siteId, search, query.status ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
     return pageOf(rows, query.limit, scope, numberView);
   }
 
@@ -303,10 +304,10 @@ export class OwnlineAdmin {
     numberId = uuidSchema.parse(numberId);
     const input = ownlineReasonInputSchema.parse(rawInput);
     return this.db.transaction(async client => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ownline:number:'||$1,0))", [numberId]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`${this.environment.siteId}:number:${numberId}`]);
       const { rowCount: numberExists } = await client.query(`SELECT number.id FROM phone_numbers number
         JOIN upstream_accounts account ON account.id=number.upstream_account_id
-        WHERE number.id=$1 AND account.storefront_id='ownline' FOR UPDATE OF number`, [numberId]);
+        WHERE number.id=$1 AND account.storefront_id=$2 FOR UPDATE OF number`, [numberId, this.environment.siteId]);
       if (numberExists !== 1) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
       await requireActiveAdmin(client, actorId);
       const { rows: [release] } = await client.query<{ id: string; released_at: Date; relist_available_at: Date }>(
@@ -331,7 +332,7 @@ export class OwnlineAdmin {
       const { rows: [number] } = await client.query<NumberViewRow>(`${ownlineNumberRows}
         SELECT id,phone_number,area,status,shop,owner_public_no,owner_display_name,lease_expires_at,released_at,
           relist_available_at,cursor_time
-        FROM ownline_admin_numbers WHERE id=$1`, [numberId]);
+        FROM ownline_admin_numbers WHERE id=$2`, [this.environment.siteId, numberId]);
       if (!number) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
       return numberView({ ...number, released_at: updated.released_at, relist_available_at: null });
     });
@@ -357,15 +358,15 @@ export class OwnlineAdmin {
     const scope = `ownline-admin-orders:${query.kind ?? ''}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
     const { rows } = await this.db.query<OrderRow>(`${this.orderSelect()}
-      WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'
-        AND ($1::text IS NULL OR strpos(lower(o.order_number),lower($1))>0
-          OR strpos(lower(COALESCE(n.phone_number,o.number_snapshot)),lower($1))>0
-          OR strpos(lower(u.display_name),lower($1))>0 OR strpos(lower(u.email),lower($1))>0
-          OR strpos(o.id::text,lower($1))>0)
-        AND ($2::text IS NULL OR o.operation_kind=$2)
-        AND ($3::timestamptz IS NULL OR o.created_at<$3 OR (o.created_at=$3 AND o.id>$4::uuid))
-      ORDER BY o.created_at DESC,o.id ASC LIMIT $5`,
-    [search, query.kind ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
+      WHERE o.product_type='OWNLINE' AND o.sales_storefront_id=$1
+        AND ($2::text IS NULL OR strpos(lower(o.order_number),lower($2))>0
+          OR strpos(lower(COALESCE(n.phone_number,o.number_snapshot)),lower($2))>0
+          OR strpos(lower(u.display_name),lower($2))>0 OR strpos(lower(u.email),lower($2))>0
+          OR strpos(o.id::text,lower($2))>0)
+        AND ($3::text IS NULL OR o.operation_kind=$3)
+        AND ($4::timestamptz IS NULL OR o.created_at<$4 OR (o.created_at=$4 AND o.id>$5::uuid))
+      ORDER BY o.created_at DESC,o.id ASC LIMIT $6`,
+    [this.environment.siteId, search, query.kind ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
     return pageOf(rows, query.limit, scope, mapOrder);
   }
 
@@ -427,14 +428,14 @@ export class OwnlineAdmin {
       if (!attempt || attempt.status !== 'FAILED') fail(409, 'DELIVERY_NOT_RETRYABLE', 'Delivery attempt is not retryable');
       const { rows: [connection] } = await client.query<{ id: string }>(`SELECT account.id
         FROM upstream_accounts account
-        JOIN pc_agent_identities identity ON identity.site_id='ownline'
+        JOIN pc_agent_identities identity ON identity.site_id=$4
           AND identity.agent_id=account.agent_id AND identity.user_id=(SELECT agent.user_id FROM agents agent WHERE agent.id=account.agent_id)
           AND identity.application_id=account.application_id AND identity.issuer=account.issuer AND identity.subject=account.subject
-        WHERE account.id=$1 AND account.storefront_id='ownline' AND account.provider=$2
+        WHERE account.id=$1 AND account.storefront_id=$4 AND account.provider=$2
           AND account.owner_kind='AGENT' AND account.agent_id IS NOT NULL AND NOT account.historical_only
           AND account.status='ACTIVE' AND account.auth_status='ACTIVE' AND account.access_expires_at>now()
           AND EXISTS(SELECT 1 FROM phone_numbers number WHERE number.id=$3 AND number.upstream_account_id=account.id)
-        FOR SHARE OF account`, [attempt.connection_id, provider, attempt.number_id]);
+        FOR SHARE OF account`, [attempt.connection_id, provider, attempt.number_id, this.environment.siteId]);
       if (!connection) fail(409, 'DELIVERY_NOT_RETRYABLE', 'Delivery attempt is not retryable for this connection');
       const { rowCount: hasFact } = await client.query(`SELECT 1 FROM ownline_message_deliveries
         WHERE provider=$1 AND external_message_id=$2`, [provider, externalMessageId]);

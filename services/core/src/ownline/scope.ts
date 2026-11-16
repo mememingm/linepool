@@ -31,6 +31,7 @@ export class OwnlineScopes {
   constructor(private readonly db: Database, private readonly environment: Environment) {
     const values = environment.values;
     const hosts = new Set(values.OWNLINE_OFFICIAL_HOSTS.map(normalizeHost).filter(Boolean));
+    // Keep the established OwnLine host alias setting; WEB_ORIGIN always adds the active site's official host.
     hosts.add(normalizeHost(new URL(values.WEB_ORIGIN).host));
     if (values.NODE_ENV !== 'production') { hosts.add('127.0.0.1'); hosts.add('localhost'); }
     this.officialHosts = hosts;
@@ -57,8 +58,8 @@ export class OwnlineScopes {
     const { rows: [row] } = await this.db.query<{ shop_id: string; status: string; redirect_live: boolean; primary_host: string | null }>(
       `SELECT d.shop_id,d.status,(d.status='REDIRECTING' AND d.redirect_until>now()) AS redirect_live,
           (SELECT p.hostname FROM ownline_shop_domains p WHERE p.shop_id=d.shop_id AND p.status='ACTIVE' AND p.is_primary) AS primary_host
-        FROM ownline_shop_domains d JOIN shops s ON s.id=d.shop_id AND s.site_id='ownline' AND s.status='ACTIVE'
-        WHERE d.hostname=$1 AND d.status IN ('ACTIVE','REDIRECTING')`, [host]);
+        FROM ownline_shop_domains d JOIN shops s ON s.id=d.shop_id AND s.site_id=$2 AND s.status='ACTIVE'
+        WHERE d.hostname=$1 AND d.status IN ('ACTIVE','REDIRECTING')`, [host, this.environment.siteId]);
     let scope: OwnlineScope = { kind: 'UNKNOWN', host };
     if (row?.status === 'ACTIVE') scope = { kind: 'SHOP', host, shopId: row.shop_id };
     else if (row?.redirect_live && row.primary_host) scope = { kind: 'REDIRECT', host, location: this.originFor(row.primary_host) };
@@ -71,7 +72,7 @@ export class OwnlineScopes {
     if (scope.kind === 'SHOP') return scope.shopId;
     if (scope.kind !== 'OFFICIAL') return null;
     const { rows: [shop] } = await this.db.query<{ id: string }>(
-      `SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' ORDER BY created_at,id LIMIT 1`);
+      `SELECT id FROM shops WHERE site_id=$1 AND kind='OFFICIAL' AND status='ACTIVE' ORDER BY created_at,id LIMIT 1`, [this.environment.siteId]);
     return shop?.id ?? null;
   }
 }

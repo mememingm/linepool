@@ -14,15 +14,18 @@ import { MockPayssionProvider, type MockPayssionState, type PayssionProvider, ty
 import { Recharge } from '../recharge.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
 import { ApiFailure } from '../http.js';
 import { lockPointAccount, type WalletClient } from '../points-wallet.js';
 import type { UserShopScope } from '../shop-scope.js';
 import { pagination } from '../workspace.js';
 import { normalizeHost, OwnlineScopes, type OwnlineScope } from './scope.js';
 
+// Keep the existing OwnLine provider DI token stable for family wiring.
 export const OWNLINE_PAYSSION_PROVIDER = Symbol('OWNLINE_PAYSSION_PROVIDER');
 const ORDER_FIELDS = `r.id,r.user_id,r.order_number,r.currency,r.fraction_digits,r.amount_minor::float8 AS amount_minor,
   r.points,r.status,r.payment_method,r.provider_transaction_id,r.created_at,r.paid_at,r.credited_at,r.source_payload,r.last_error`;
+// Keep the persisted OwnLine metadata key stable so existing recharge payloads remain readable.
 const RECHARGE_META_KEY = 'ownlineRecharge';
 
 type PaymentMode = 'mock' | 'real';
@@ -116,7 +119,7 @@ function mockState(value: unknown): MockPayssionState {
   const supported: MockPayssionState[] = ['pending', 'completed', 'failed', 'awaiting_confirm', 'paid_partial', 'paid_more', 'refunded', 'chargeback'];
   return typeof value === 'string' && supported.includes(value as MockPayssionState) ? value as MockPayssionState : 'pending';
 }
-function decodeNotificationOrderId(rawBody: string | Uint8Array): string {
+function decodeNotificationOrderId(rawBody: string | Uint8Array, orderPrefix: string): string {
   let source: string;
   if (typeof rawBody === 'string') {
     if (Buffer.byteLength(rawBody, 'utf8') > 16 * 1024) throw new ApiFailure(413, 'PAYMENT_NOTIFICATION_TOO_LARGE', 'Payment notification is too large');
@@ -137,7 +140,7 @@ function decodeNotificationOrderId(rawBody: string | Uint8Array): string {
   } catch {
     throw new ApiFailure(400, 'PAYMENT_NOTIFICATION_INVALID', 'Payment notification is invalid');
   }
-  if (typeof orderId !== 'string' || !/^OL-R-[A-F0-9]{32}$/.test(orderId)) {
+  if (typeof orderId !== 'string' || !new RegExp(`^${orderPrefix}-R-[A-F0-9]{32}$`).test(orderId)) {
     throw new ApiFailure(400, 'PAYMENT_NOTIFICATION_INVALID', 'Payment notification is invalid');
   }
   return orderId;
@@ -152,12 +155,17 @@ export class OwnlineRecharge {
     private readonly scopes: OwnlineScopes,
     @Inject(OWNLINE_PAYSSION_PROVIDER) private readonly provider: PayssionProvider,
   ) {}
+  private orderIdentity() {
+    const siteId = this.environment.siteId;
+    if (!isLeaseFamily(siteId)) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    return { siteId, orderPrefix: LEASE_FAMILY_DEFAULTS[siteId].orderPrefix };
+  }
 
   async overview(userId: string, siteScope: OwnlineScope, userScope: UserShopScope): Promise<OwnlineRechargeOverview> {
     if (siteScope.kind === 'SHOP') return this.disabledOverview();
     this.assertOfficial(siteScope, userScope);
     const buyer = await this.buyer(userId);
-    const settings = await this.recharge.settings('ownline');
+    const settings = await this.recharge.settings(this.environment.siteId);
     const rules = this.usableRules(settings.rules) ? settings.rules : null;
     const payment = this.paymentAvailability();
     return {
@@ -169,6 +177,7 @@ export class OwnlineRecharge {
   }
 
   async createOrder(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeCreateInput) {
+    const { siteId, orderPrefix } = this.orderIdentity();
     this.assertOfficial(siteScope, userScope);
     if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) {
       throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount is invalid');
@@ -181,9 +190,9 @@ export class OwnlineRecharge {
       }
       const requestPayload = JSON.stringify({ amountMinor: input.amountMinor });
       const { rows: [existing] } = await client.query<RechargeRow & { same_request: boolean }>(
-        `SELECT ${ORDER_FIELDS},request_payload=$3::jsonb AND sales_storefront_id='ownline' AS same_request
+        `SELECT ${ORDER_FIELDS},request_payload=$3::jsonb AND sales_storefront_id=$4 AS same_request
          FROM recharge_orders r WHERE r.user_id=$1 AND r.idempotency_key=$2 FOR UPDATE`,
-        [userId, input.idempotencyKey, requestPayload]);
+        [userId, input.idempotencyKey, requestPayload, siteId]);
       if (existing) {
         if (!existing.same_request) throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key was used for a different recharge request');
         return { row: existing, email: '', created: false } satisfies CreateReservation;
@@ -193,7 +202,7 @@ export class OwnlineRecharge {
       }
 
       const { rows: [settings] } = await client.query<RechargeSettingsRow>(
-        `SELECT rules,version FROM recharge_settings WHERE storefront_id='ownline' FOR SHARE`);
+        `SELECT rules,version FROM recharge_settings WHERE storefront_id=$1 FOR SHARE`, [siteId]);
       const rules = settings?.rules === null || settings?.rules === undefined ? null : rechargeRulesSchema.parse(settings.rules);
       if (!rules) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'OwnLine recharge is not configured');
       if (!rules.enabled) throw new ApiFailure(409, 'RECHARGE_DISABLED', 'OwnLine recharge is disabled');
@@ -203,7 +212,7 @@ export class OwnlineRecharge {
       const converted = calculateRechargePoints(input.amountMinor, rules);
       if (converted.error) throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount cannot be converted to points');
       const id = randomUUID();
-      const orderNumber = `OL-R-${randomUUID().replaceAll('-', '').toUpperCase()}`;
+      const orderNumber = `${orderPrefix}-R-${randomUUID().replaceAll('-', '').toUpperCase()}`;
       const payment = this.paymentAvailability();
       const conversion = JSON.stringify({ kind: 'RULES', rulesVersion: settings.version,
         exchangeAmountMinor: rules.exchangeAmountMinor, exchangePoints: rules.exchangePoints,
@@ -216,10 +225,10 @@ export class OwnlineRecharge {
       const { rows: [row] } = await client.query<RechargeRow>(`INSERT INTO recharge_orders
         (id,order_number,user_id,currency,fraction_digits,amount_minor,points,status,payment_method,idempotency_key,
          request_payload,conversion_snapshot,sales_storefront_id,source_payload)
-        VALUES($1,$2,$3,'USD',2,$4,$5,'CHECKING',$6,$7,$8::jsonb,$9::jsonb,'ownline',$10::jsonb)
+        VALUES($1,$2,$3,'USD',2,$4,$5,'CHECKING',$6,$7,$8::jsonb,$9::jsonb,$11,$10::jsonb)
         RETURNING ${ORDER_FIELDS.replaceAll('r.', '')}`,
       [id, orderNumber, userId, input.amountMinor, converted.points, payment.mode === 'mock' ? 'MOCK' : 'PAYSSION',
-        input.idempotencyKey, requestPayload, conversion, sourcePayload]);
+        input.idempotencyKey, requestPayload, conversion, sourcePayload, siteId]);
       const { rows: [user] } = await client.query<{ email: string }>('SELECT email FROM users WHERE id=$1', [userId]);
       return { row: row!, email: user!.email, created: true } satisfies CreateReservation;
     });
@@ -232,7 +241,8 @@ export class OwnlineRecharge {
     this.assertOfficial(siteScope, userScope);
     await this.buyer(userId);
     const { rows: [row] } = await this.db.query<RechargeRow>(
-      `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline'`, [orderId, userId]);
+      `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3`,
+      [orderId, userId, this.environment.siteId]);
     if (!row) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
     return viewOrder(row);
   }
@@ -241,7 +251,8 @@ export class OwnlineRecharge {
     this.assertOfficial(siteScope, userScope);
     await this.buyer(userId);
     const { rows: [owner] } = await this.db.query<RechargeOwnerRow>(
-      `SELECT user_id FROM recharge_orders WHERE id=$1 AND user_id=$2 AND sales_storefront_id='ownline'`, [orderId, userId]);
+      `SELECT user_id FROM recharge_orders WHERE id=$1 AND user_id=$2 AND sales_storefront_id=$3`,
+      [orderId, userId, this.environment.siteId]);
     if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
     await this.observeByRefresh(userId, orderId);
     return this.detail(userId, siteScope, userScope, orderId);
@@ -250,8 +261,8 @@ export class OwnlineRecharge {
   async records(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeQuery): Promise<PaginatedResponse<OwnlineRechargeRecord>> {
     this.assertOfficial(siteScope, userScope);
     await this.buyer(userId);
-    const values: unknown[] = [userId];
-    const clauses = ["r.sales_storefront_id='ownline'", 'r.user_id=$1'];
+    const values: unknown[] = [this.environment.siteId, userId];
+    const clauses = ['r.sales_storefront_id=$1', 'r.user_id=$2'];
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
     if (input.status) add('r.status=?', input.status);
     if (input.search) add('r.order_number ILIKE ?', `%${input.search.replace(/[\\%_]/g, '\\$&')}%`);
@@ -271,8 +282,8 @@ export class OwnlineRecharge {
     });
   }
   async adminRecords(input: OwnlineAdminRechargeQuery): Promise<PaginatedResponse<OwnlineAdminRechargeRecord>> {
-    const values: unknown[] = [];
-    const clauses = ["r.sales_storefront_id='ownline'"];
+    const values: unknown[] = [this.environment.siteId];
+    const clauses = ['r.sales_storefront_id=$1'];
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
     if (input.status) add('r.status=?', input.status);
     if (input.search) {
@@ -312,16 +323,17 @@ export class OwnlineRecharge {
     if (siteScope.kind !== 'OFFICIAL' || !this.scopes.officialHosts.has(normalizeHost(siteScope.host))) {
       throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     }
-    const orderNumber = decodeNotificationOrderId(rawBody);
+    const { siteId, orderPrefix } = this.orderIdentity();
+    const orderNumber = decodeNotificationOrderId(rawBody, orderPrefix);
     const { rows: [initial] } = await this.db.query<RechargeOwnerRow & { id: string }>(
-      `SELECT id,user_id FROM recharge_orders WHERE order_number=$1 AND sales_storefront_id='ownline'`, [orderNumber]);
+      `SELECT id,user_id FROM recharge_orders WHERE order_number=$1 AND sales_storefront_id=$2`, [orderNumber, siteId]);
     if (!initial) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
 
     const outcome = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, initial.user_id, true);
       const { rows: [order] } = await client.query<RechargeRow>(
-        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`,
-        [initial.id, initial.user_id]);
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
+        [initial.id, initial.user_id, siteId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
       const transactionId = await this.restoreOrFindTransaction(order);
       if (!transactionId) throw new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available for verification');
@@ -346,13 +358,15 @@ export class OwnlineRecharge {
     this.requireMockPay();
     await this.buyer(userId);
     const { rows: [owner] } = await this.db.query<RechargeOwnerRow>(
-      `SELECT user_id FROM recharge_orders WHERE id=$1 AND user_id=$2 AND sales_storefront_id='ownline'`, [orderId, userId]);
+      `SELECT user_id FROM recharge_orders WHERE id=$1 AND user_id=$2 AND sales_storefront_id=$3`,
+      [orderId, userId, this.environment.siteId]);
     if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
     const mockProvider = this.mockProvider();
     const setup = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
       const { rows: [order] } = await client.query<RechargeRow>(
-        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [orderId, userId]);
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
+        [orderId, userId, this.environment.siteId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
       this.restoreMock(order);
       const providerState: MockPayssionState = state;
@@ -450,7 +464,8 @@ export class OwnlineRecharge {
       await this.db.transaction(async client => {
         await lockPointAccount(client, userId, true);
         const { rows: [current] } = await client.query<RechargeRow>(
-          `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [order.id, userId]);
+          `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
+          [order.id, userId, this.environment.siteId]);
         if (!current || current.status === 'SUCCEEDED') return;
         await this.persistMeta(client, current, { createState: definitive ? 'FAILED' : 'UNKNOWN' }, {
           status: definitive && current.status === 'CHECKING' ? 'FAILED' : undefined, lastError: code,
@@ -463,7 +478,8 @@ export class OwnlineRecharge {
     await this.db.transaction(async client => {
       await lockPointAccount(client, userId, true);
       const { rows: [current] } = await client.query<RechargeRow>(
-        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [order.id, userId]);
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
+        [order.id, userId, this.environment.siteId]);
       if (!current || current.status === 'SUCCEEDED') return;
       if (current.provider_transaction_id && current.provider_transaction_id !== created.transactionId) {
         await this.persistMeta(client, current, { createState: 'UNKNOWN' }, { lastError: 'PAYMENT_TRANSACTION_MISMATCH' });
@@ -489,7 +505,8 @@ export class OwnlineRecharge {
     await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
       const { rows: [order] } = await client.query<RechargeRow>(
-        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [orderId, userId]);
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
+        [orderId, userId, this.environment.siteId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
       const transactionId = await this.restoreOrFindTransaction(order);
       if (!transactionId) {

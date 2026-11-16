@@ -7,6 +7,7 @@ import { ApiFailure } from '../../src/http.js';
 import { MockOwnlinePcProvider } from '../../src/ownline/pc-mock.js';
 import { OwnlineStock } from '../../src/ownline/stock.js';
 import { OwnlineAgentInventory } from '../../src/ownline/agent-inventory.js';
+import { familyContext } from './family-context.js';
 
 type AgentFixture = {
   userId: string;
@@ -43,6 +44,7 @@ const areaCodes = ['213', '415', '646', '305', '512'];
 
 /** One isolated trusted OwnLine agent with a mock connection, two upstream resources and one bound number. */
 async function agentFixture(db: Database, environment: Environment): Promise<AgentFixture> {
+  const family = familyContext(environment);
   const userId = randomUUID();
   const agentId = randomUUID();
   const connectionId = randomUUID();
@@ -59,19 +61,19 @@ async function agentFixture(db: Database, environment: Environment): Promise<Age
     await client.query('INSERT INTO agents(id,user_id,name) VALUES($1,$2,$3)',
       [agentId, userId, `O7 agent ${suffix.slice(0, 6)}`]);
     await client.query(`INSERT INTO pc_agent_identities(site_id,application_id,issuer,subject,user_id,agent_id)
-      VALUES('ownline',$1,$2,$3,$4,$5)`, [environment.values.PC_APPLICATION_ID, environment.values.PC_ISSUER,
-      `itest-o7-subject:${suffix}`, userId, agentId]);
+      VALUES($6,$1,$2,$3,$4,$5)`, [family.applicationId, family.issuer,
+      `itest-o7-subject:${suffix}`, userId, agentId, family.site]);
     await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,
         application_id,issuer,subject,auth_status,capabilities,enabled_capabilities)
-      VALUES($1,'pingcode-mock',$2,'ownline','AGENT',$3,$4,$5,$6,'ACTIVE',ARRAY['NUMBER_LEASE']::text[],
-        ARRAY['NUMBER_LEASE']::text[])`, [connectionId, externalAccountId, agentId, environment.values.PC_APPLICATION_ID,
-      environment.values.PC_ISSUER, `itest-o7-subject:${suffix}`]);
+      VALUES($1,'pingcode-mock',$2,$7,'AGENT',$3,$4,$5,$6,'ACTIVE',ARRAY['NUMBER_LEASE']::text[],
+        ARRAY['NUMBER_LEASE']::text[])`, [connectionId, externalAccountId, agentId, family.applicationId,
+      family.issuer, `itest-o7-subject:${suffix}`, family.site]);
     await client.query(`INSERT INTO pc_mock_resources(site_id,application_id,issuer,external_account_id,external_number_id,
         phone_number,region_id,capabilities,resource_expires_at)
-      VALUES('ownline',$1,$2,$3,$4,$5,'us',ARRAY['NUMBER_LEASE']::text[],now()+interval '90 days'),
-        ('ownline',$1,$2,$3,$6,$7,'us',ARRAY['NUMBER_LEASE']::text[],now()+interval '90 days')`,
-    [environment.values.PC_APPLICATION_ID, environment.values.PC_ISSUER, externalAccountId, externalNumberId, phoneNumber,
-      `${externalNumberId}:2`, `+1${areaCode}${'3' + digits(6)}`]);
+      VALUES($8,$1,$2,$3,$4,$5,'us',ARRAY['NUMBER_LEASE']::text[],now()+interval '90 days'),
+        ($8,$1,$2,$3,$6,$7,'us',ARRAY['NUMBER_LEASE']::text[],now()+interval '90 days')`,
+    [family.applicationId, family.issuer, externalAccountId, externalNumberId, phoneNumber,
+      `${externalNumberId}:2`, `+1${areaCode}${'3' + digits(6)}`, family.site]);
     await client.query(`INSERT INTO phone_numbers(id,region_id,phone_number,upstream_account_id,resource_status,
         resource_expires_at,pc_capabilities,capability)
       VALUES($1,'us',$2,$3,'ONLINE',now()+interval '90 days',ARRAY['NUMBER_LEASE']::text[],'RECEIVE')`,

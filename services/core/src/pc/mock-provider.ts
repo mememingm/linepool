@@ -6,6 +6,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import type { ProviderInbound } from '../providers/pingcode-adapter.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { siteCapabilities } from './site.js';
 import { digest, type AuthState, type MockFixture, type MockResource, type MockSnapshotProgress, type MockTokens } from './model.js';
 
@@ -115,8 +116,8 @@ export class MockPcProvider {
     if (!result.rowCount) throw new MockPcFailure('REJECTED', 'MOCK_ACCESS_REJECTED');
   }
   private async ensureResources(client: PoolClient, fixture: MockFixture) {
-    // OwnLine inventory is explicitly seeded or purchased upstream; the generic legacy fixtures are not US E.164 numbers.
-    if (this.environment.siteId === 'ownline') return;
+    // Lease-family inventory is explicitly seeded or purchased upstream; generic legacy fixtures are not US E.164 numbers.
+    if (isLeaseFamily(this.environment.siteId)) return;
     // Two fixed source facts per named account, retained across consent and process restarts. No rolling resource renewal.
     const prefix = digest([...this.scope, fixture.external_account_id].join(':')).slice(0, 20);
     let project: { external_project_id: string; platform_id: string } | undefined;

@@ -9,6 +9,7 @@ import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { ownlineCursor, ownlinePage, requireLocalBuyer } from './messaging-access.js';
 import { OwnlineSmsPacks } from './quota.js';
 
@@ -33,7 +34,7 @@ export class OwnlineMessaging {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   private requireSite() {
-    if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    if (!isLeaseFamily(this.environment.siteId)) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
   }
 
   private async ownedLease(client: Pick<PoolClient, 'query'>, userId: string, leaseId: string) {

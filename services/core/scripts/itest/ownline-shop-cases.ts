@@ -17,6 +17,7 @@ import { OwnlineShops } from '../../src/ownline/shops.js';
 import { OwnlineHostGuard, OwnlineScopes } from '../../src/ownline/scope.js';
 import { configureOwnlineHttp } from '../../src/ownline/http-configuration.js';
 import { ownlineHostFetch } from './ownline-test-server.js';
+import { familyContext, type FamilyContext } from './family-context.js';
 
 type AgentFixture = { userId: string; agentId: string; connectionId: string; sessionToken: string };
 type ApiBody = { data?: unknown; error?: { code?: string; message?: string } };
@@ -31,28 +32,30 @@ async function createSession(db: Database, userId: string) {
 }
 
 async function createAgent(db: Database, environment: Environment, label: string): Promise<AgentFixture> {
+  const family = familyContext(environment);
   const userId = randomUUID(), agentId = randomUUID(), connectionId = randomUUID();
   const suffix = randomUUID();
-  const applicationId = environment.values.PC_APPLICATION_ID;
-  const issuer = environment.values.PC_ISSUER;
+  const applicationId = family.applicationId;
+  const issuer = family.issuer;
   await db.transaction(async client => {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,role,account_status,auth_kind)
-      VALUES($1,$2,'itest-no-login',$3,'USER','ACTIVE','PINCLODE')`, [userId, `ownline-shop-${suffix}@example.invalid`, `${label} Agent`]);
+      VALUES($1,$2,'itest-no-login',$3,'USER','ACTIVE','PINCLODE')`, [userId, `${family.site}-shop-${suffix}@example.invalid`, `${label} Agent`]);
     await client.query('INSERT INTO point_accounts(user_id) VALUES($1) ON CONFLICT(user_id) DO NOTHING', [userId]);
     await client.query('INSERT INTO agents(id,user_id,name,level) VALUES($1,$2,$3,1)', [agentId, userId, `${label} Agent`]);
     await client.query(`INSERT INTO pc_agent_identities(site_id,application_id,issuer,subject,user_id,agent_id)
-      VALUES('ownline',$1,$2,$3,$4,$5)`, [applicationId, issuer, `itest-${suffix}`, userId, agentId]);
+      VALUES($1,$2,$3,$4,$5,$6)`, [family.site, applicationId, issuer, `itest-${suffix}`, userId, agentId]);
     await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,status,owner_kind,historical_only,
         agent_id,application_id,issuer,subject,auth_status,capabilities,enabled_capabilities,access_token,refresh_token,access_expires_at,refresh_expires_at)
-      VALUES($1,$2,$3,'ownline','ACTIVE','AGENT',false,$4,$5,$6,$7,'ACTIVE',ARRAY['NUMBER_LEASE'],ARRAY['NUMBER_LEASE'],
+      VALUES($1,$2,$3,$4,'ACTIVE','AGENT',false,$5,$6,$7,$8,'ACTIVE',ARRAY['NUMBER_LEASE'],ARRAY['NUMBER_LEASE'],
         'itest-access','itest-refresh',now()+interval '1 hour',now()+interval '7 days')`,
-    [connectionId, environment.pcProvider, `itest-ownline-${suffix}`, agentId, applicationId, issuer, `itest-${suffix}`]);
+    [connectionId, environment.pcProvider, `itest-${family.site}-${suffix}`, family.storefrontId, agentId, applicationId, issuer, `itest-${suffix}`]);
   });
   return { userId, agentId, connectionId, sessionToken: await createSession(db, userId) };
 }
 
 async function addNumber(db: Database, environment: Environment, connectionId: string, area: string, lastFour: string,
   options: { status?: 'ONLINE' | 'OFFLINE'; expiresAt?: Date | null; bind?: boolean } = {}): Promise<NumberFixture> {
+  const family = familyContext(environment);
   const id = randomUUID();
   const phone = `+1${area}555${lastFour}`;
   await db.query(`INSERT INTO phone_numbers(id,upstream_account_id,region_id,phone_number,resource_status,resource_expires_at,pc_capabilities,capability)
@@ -60,11 +63,11 @@ async function addNumber(db: Database, environment: Environment, connectionId: s
   [id, connectionId, phone, options.status ?? 'ONLINE', options.expiresAt ?? null]);
   if (options.bind !== false) {
     await db.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
-      VALUES($1,$2,$3,NULL)`, [environment.pcProvider, `itest-ownline-number:${randomUUID()}`, id]);
+      VALUES($1,$2,$3,NULL)`, [environment.pcProvider, `itest-${family.site}-number:${randomUUID()}`, id]);
   }
   const { rows: [shop] } = await db.query<{ id: string }>(`SELECT id FROM shops
-    WHERE site_id='ownline' AND status='ACTIVE' AND connection_id=$1`, [connectionId]);
-  assert.ok(shop, 'number fixture must belong to an active OwnLine shop');
+    WHERE site_id=$1 AND status='ACTIVE' AND connection_id=$2`, [family.site, connectionId]);
+  assert.ok(shop, 'number fixture must belong to an active lease-family shop');
   const { rowCount } = await db.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
     SELECT $1,$2,true,created_by FROM shops WHERE id=$2`, [id, shop.id]);
   assert.equal(rowCount, 1);
@@ -72,7 +75,7 @@ async function addNumber(db: Database, environment: Environment, connectionId: s
 }
 
 async function addLease(db: Database, buyerId: string, number: NumberFixture, shopId: string,
-  status: 'ACTIVE' | 'HELD', plan: { id: string; days: number; points_price: number }) {
+  status: 'ACTIVE' | 'HELD', plan: { id: string; days: number; points_price: number }, family: FamilyContext) {
   const orderId = randomUUID(), reservationId = randomUUID(), leaseId = randomUUID();
   await db.transaction(async client => {
     const { rows: [account] } = await client.query<{ id: string }>('SELECT id FROM point_accounts WHERE user_id=$1', [buyerId]);
@@ -80,9 +83,9 @@ async function addLease(db: Database, buyerId: string, number: NumberFixture, sh
     await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
         duration_days,idempotency_key,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,target_number_id,
         number_snapshot,quote_version,request_payload,fulfillment_status,completed_at,receiving_mode)
-      VALUES($1,$2,$3,'us',NULL,NULL,'OwnLine integration fixture',1,$4,$4,$5,$6,'OWNLINE','RENT','POINTS','ownline',$7,$8,$9,1,
+      VALUES($1,$2,$3,'us',NULL,NULL,'Lease-family integration fixture',1,$4,$4,$5,$6,'OWNLINE','RENT','POINTS',$10,$7,$8,$9,1,
         '{"source":"itest"}'::jsonb,'COMPLETED',now(),'HOSTED')`,
-    [orderId, 'OL' + randomInt(0, 10_000_000_000).toString().padStart(10, '0'), buyerId, plan.points_price, plan.days, randomUUID(), plan.id, number.id, number.phone]);
+    [orderId, `${family.orderPrefix}${randomInt(0, 10_000_000_000).toString().padStart(10, '0')}`, buyerId, plan.points_price, plan.days, randomUUID(), plan.id, number.id, number.phone, family.storefrontId]);
     await client.query(`INSERT INTO point_reservations(id,account_id,kind,business_id,points,request_payload)
       VALUES($1,$2,'ORDER',$3,$4,'{"source":"itest"}'::jsonb)`, [reservationId, account.id, orderId, plan.points_price]);
     await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservationId]);
@@ -109,12 +112,13 @@ async function send(origin: string, cookieName: string, path: string, token?: st
 
 export async function runOwnlineShopTests(db: Database, environment: Environment): Promise<void> {
   await test('OW8 admin, agent and public shop routes preserve shop ownership and inventory scope', async () => {
-    const admin = await db.query<{ id: string }>(`SELECT id FROM users WHERE email='admin@ownline.local' AND role='ADMIN' AND account_status='ACTIVE'`);
-    const buyer = await db.query<{ id: string }>(`SELECT id FROM users WHERE email='buyer@ownline.local' AND account_status='ACTIVE'`);
+    const family = familyContext(environment);
+    const admin = await db.query<{ id: string }>('SELECT id FROM users WHERE email=$1 AND role=\'ADMIN\' AND account_status=\'ACTIVE\'', [family.accountEmail('admin')]);
+    const buyer = await db.query<{ id: string }>('SELECT id FROM users WHERE email=$1 AND account_status=\'ACTIVE\'', [family.accountEmail('buyer')]);
     const adminUser = admin.rows[0];
     const buyerUser = buyer.rows[0];
-    assert.ok(adminUser, 'seeded OwnLine administrator exists');
-    assert.ok(buyerUser, 'seeded OwnLine buyer exists');
+    assert.ok(adminUser, `seeded ${family.fixtureName} administrator exists`);
+    assert.ok(buyerUser, `seeded ${family.fixtureName} buyer exists`);
     const adminToken = await createSession(db, adminUser.id);
     const buyerToken = await createSession(db, buyerUser.id);
     const alpha = await createAgent(db, environment, 'Alpha');
@@ -192,9 +196,9 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       assert.equal(crossShopEdit.body.error?.code, 'VALIDATION_ERROR');
 
       const minimumPlan = await db.query<{ id: string; days: number; points_price: number }>(`SELECT id,days,points_price FROM lease_plans
-        WHERE storefront_id='ownline' AND active AND EXISTS(
+        WHERE storefront_id=$1 AND active AND EXISTS(
           SELECT 1 FROM ownline_plan_durations duration WHERE duration.days=lease_plans.days AND duration.enabled)
-        ORDER BY days,id LIMIT 1`);
+        ORDER BY days,id LIMIT 1`, [family.storefrontId]);
       const plan = minimumPlan.rows[0];
       assert.ok(plan, 'an active OwnLine plan for an enabled duration is seeded');
       await db.query(`INSERT INTO ownline_shop_plans(shop_id,days,points_price)
@@ -208,9 +212,9 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       await db.query(`INSERT INTO ownline_number_locks(number_id,user_id,created_at,expires_at)
         VALUES($1,$2,now(),now()+interval '10 minutes')`, [locked.id, alpha.userId]);
       const activeLease = await addNumber(db, environment, alpha.connectionId, '415', '7004');
-      await addLease(db, buyerUser.id, activeLease, alphaShop.id, 'ACTIVE', plan);
+      await addLease(db, buyerUser.id, activeLease, alphaShop.id, 'ACTIVE', plan, family);
       const heldLease = await addNumber(db, environment, alpha.connectionId, '305', '7005');
-      await addLease(db, buyerUser.id, heldLease, alphaShop.id, 'HELD', plan);
+      await addLease(db, buyerUser.id, heldLease, alphaShop.id, 'HELD', plan, family);
       const pendingRelease = await addNumber(db, environment, alpha.connectionId, '512', '7006');
       await db.query(`INSERT INTO ownline_number_releases(number_id,released_at,relist_available_at)
         VALUES($1,now()-interval '1 day',now()+interval '29 days')`, [pendingRelease.id]);
@@ -265,7 +269,7 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       assert.equal(existingOfficial.status, 409);
       assert.equal(existingOfficial.body.error?.code, 'OFFICIAL_SHOP_EXISTS');
       const activeOfficialCount = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM shops
-        WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE'`);
+        WHERE site_id=$1 AND kind='OFFICIAL' AND status='ACTIVE'`, [family.site]);
       assert.equal(activeOfficialCount.rows[0]?.count, 1);
       const officialIndex = await db.query<{ indexdef: string }>(`SELECT indexdef FROM pg_indexes
         WHERE schemaname='public' AND tablename='shops' AND indexname='shops_one_active_official'`);

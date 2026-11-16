@@ -394,6 +394,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-057 | 057 仅 OwnLine 生效，旧功能兼容，sandbox 应用后核对 | 057 已于 2026-11-16 获授权应用；本轮修复 OW1 和调用夹具，基线 OwnLine 42/42、LP 44/44/schema unchanged；sandbox 52 项至 057，30 天 200 分、120 条上架、10 个用户 shop_id 全 NULL 均核对。历史区号 3→当前 0，三条 ONLINE 号码连接 auth_status=UNKNOWN，未修改业务数据或调用真实 PC。RUN-20261116-ownline-30220-selfserve |
 | OWN-SELF | 开店、套餐、上架、买家与积分隔离、域名和品牌 | OwnLine 48/48；含同邮箱跨店会话/余额隔离、代理越权拒绝、官方/代理目录隔离、保留路径与查询串的 HTTP 301、中性未知域名 404。058 已写且一次性库通过，应用 sandbox 等用户专项授权。接口清单 `output/reports/ownline-selfserve-api-20261116.md`；RUN-20261116-ownline-30220-selfserve |
 | OWN-LAN | 同事可通过局域网地址访问当前 OwnLine 页面，本站账号登录不被 Origin 错误拦截 | `192.168.0.102:5198` 与原 loopback 前端并存；已将 LAN Origin 加入明确白名单、登记官方 host 并关闭本机专用 sandbox 模式，API 3030 重启生效。LAN/loopback 登录空输入均 400 VALIDATION_ERROR，外部 Origin 仍 403；真实页面使用不存在账号提交得到 401 INVALID_CREDENTIALS，已进入正常密码校验。health 200；未用用户凭据验证登录成功 | RUN-20261116-ownline-40296-lan-login |
+| DX-D1 | Duplex 专属号家族化、060 追平且 OwnLine/LP 行为保持 | 后端已集成，LP 44/44、OwnLine 60/60、Duplex 61/61，LP/OwnLine schema unchanged；4233 条定义等价比较通过。API/前端定向构建通过；全仓两命令因 LinePool 19 项上游完整性错误受阻。RUN-20261116-ownline-26996-duplex-d1 |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -415,6 +416,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 057/自助开店 | 代码已集成；隔离验证通过 | OW1/夹具修复；开店、套餐、上下架、账户/钱包范围、代理加分、域名与不可变品牌资源完整。OwnLine 48/48、LP 44/44/schema unchanged；057 sandbox 只读核对完成，目录与历史快照的差异已记录为连接状态变化 | RUN-20261116-ownline-30220-selfserve |
 | OwnLine 058 | 代码已集成／待 sandbox 授权 | 已核对 19 个 worktree 编号及实际 users_email_key，新增两个范围唯一索引；一次性库成功应用，同邮箱跨店用例通过。未应用 ownline_sandbox，057 旧授权不扩大到 058 | RUN-20261116-ownline-30220-selfserve |
 | OwnLine 局域网预览 | 页面可达；本站账号登录的 Origin 拦截已修复 | 前端 `ownline-web-lan-40296`（Vite PID 30048）绑定 `192.168.0.102:5198`，代理 API `ownline-api-lan-40296`（Nest 34996）。`.local/ownline-real.env` 授权 LAN+loopback Origin、官方 host，并设 LOCAL_SANDBOX=false；只重启 API。浏览器无效账号返回正常凭据错误，外部 Origin 仍拒绝；保留原前端和 Worker | RUN-20261116-ownline-40296-lan-login |
+| Duplex D1 | 代码已集成／全仓验收受阻 | `D:/duplex` / `feature/duplex`；独立配置、业务家族化、060、DX 契约与同套用例完成；LP 44/44、OwnLine 60/60、Duplex 61/61，schema 等价通过，临时库均删除。全仓验收被受保护上游完整性错误阻塞；未建 sandbox、未启动常驻 3060，D3/T1/T2 后续阶段未实施 | RUN-20261116-ownline-26996-duplex-d1 |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2023,6 +2025,21 @@ ALTER TABLE upstream_accounts
 - 前端交付：`output/reports/ownline-selfserve-api-20261116.md` 包含完整路径、契约、Host/Origin/Cookie 范围、二进制上传、重定向及 058 前置条件。自助开店前端不在本任务范围；支付前端按另一任务单实施。
 - 运行边界：本轮未启停现有 API/Worker/5198，未改私有 env，未连真实 PC/Payssion。LAN 预览与用户既有 real Worker 保留；源码集成不代表现有 3030 已重载。
 - 下一步：完成支付任务集成验证；单独取得 sandbox 058 应用授权，再执行对应迁移并核对索引与数据。第 8/9 节已同步；OWNLINE-CURRENT 在本轮交付时覆盖更新。
+
+#### RUN-20261116-ownline-26996-duplex-d1
+
+- 用户要求：读取 `output/reports/duplex-d2-frontend-20261116.md` 和 `DUPLEX-CURRENT.md` 后实现后端；当前可执行任务单为 `DUPLEX-D1-BACKEND-FAMILY.md`，按 change 实施，不声称 watch-only Guard 已建立机器约束。
+- 范围：专属号家族等价改造、独立 Duplex 配置与 060 条件追平、同套用例参数化；D1 明确不发送。T1/061、T2/062 和地区 063 已在 OwnLine 目录，但不属于 Duplex 059 基线和本轮 D1 追平内容。
+- 编号核对：Duplex 059、OwnLine 063、prelive 056、LP 055；旧 s3/s4 工作区最高 031–036，rove 工作区没有 core 迁移目录；均无 060，使用已协调预留号。
+- 改造前基线：`ITEST_SITE=ownline npm run test:integration` 退出 0，60/60，54 条迁移；`ownline_itest_80c60bfb229b71c3_itest` 已删除；日志 `services/core/.local/duplex-d1-ownline-baseline.log`。
+- 必要调用方范围：测试种子 `db/ownline-seed.ts` 需参数化以复用用例，保留 OwnLine 原默认行为且只新增 Duplex 一次性库目标；`scripts/admin-grant.ts` 的官方站本地管理员账号过滤使用家族谓词，避免选择同邮箱店铺买家。没有执行业务 seed 或管理员赋权。
+- 实际实现：站点/API/Worker/Cookie/PC 独立配置、家族模块注册、16 个业务文件站点参数化、`OL|DX` 与 PC 站点契约、060 条件追平、种子与全部 D1 用例参数化完成。补齐 Catalog/Quota 构造参数和官方店铺查询返回；060 收敛为原有站点规则加 Duplex，不额外放行 ONCE 店铺，不改原数据库错误语义。
+- 最终证据：API typecheck 退出 0；core/contracts build 退出 0；Duplex 前端 typecheck/build 均 0；LP 44/44、OwnLine 60/60、Duplex 61/61，全部 0。LP/OwnLine 条件迁移 schema unchanged；4233 条实际定义比较通过，15 项文本差异仅为站点扩展或无语义格式。日志 `services/core/.local/duplex-d1-*-final.log`，完整差异 `duplex-d1-schema-diff.json`，报告 `output/reports/duplex-d1-backend-family-20261116.md`。
+- 最终一次性目标：`127.0.0.1:5433` 的 linepool_itest_6bb4d9333cedea05_itest、ownline_itest_1b1661fd7562fcfa_itest、duplex_itest_4d8c4f74ce0cbac4_itest，均应用 55 条迁移并 DROP；本轮前序临时库亦均删除，没有 sandbox 迁移/seed。
+- 全量阻塞：`typecheck:all` 与 `build:all` 均退出 1，停于 LinePool `verify:upstream` 的 19 项 magic 文件不匹配；没有修改受保护 vendor、锁或绕过检查。因此 D1 不能标为任务单全部验收通过，记录为代码已集成／全仓验收受阻。
+- 路径错误与恢复：测试子任务继承默认 cwd 后误写 D:/ownline。父代理按工具 journal 与首次 read 原文恢复全部 15 个路径（14 原文件恢复、1 误建 helper 删除），保留原用户未提交内容；关键原始指纹 seed198F/run3D0E/cases6177/stockA486。仅把 D1 公共用例归属变更迁入 Duplex，未带入 T1/T2 专用用例。恢复原文快照和补丁保存在 Duplex `.local/`；共享上下文缺失现象已报工具 QA。
+- 边界与下一步：未创建/迁移 sandbox、未启停既有业务服务、未连真实 PC/支付/推送、未提交/推送/建分支；001–059 和受保护资源不改。先单独处理全仓上游完整性阻塞，再按具体目标授权准备 duplex_sandbox/3060 与 D2 实库联调；D3、T1/T2/061–063 后续家族功能独立接续。
+- 清理与交接：临时 `duplex-d1-verify.mjs`、`duplex-d1-schema-diff.mjs` 已删除；日志、raw schema、差异 JSON、原始恢复快照保留。已更新第 8/9 节、DUPLEX-SITE-PLAN、DUPLEX-CURRENT、通用 CURRENT 和后端报告，未额外扩大检查或修改受保护资源。
 
 ## 11. 给后续 agent 的启动提示词
 

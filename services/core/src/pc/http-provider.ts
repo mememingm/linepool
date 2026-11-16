@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import type { PcCapability } from '@linepool/contracts';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { mapPingCodeInbound, normalizePhone, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
 import type { AuthState, MockSnapshotProgress, MockTokens, PcResource } from './model.js';
 import type { PcSmsResult } from './protocol.js';
@@ -110,8 +111,8 @@ export class PcHttpProvider {
         const page: z.output<typeof numbersPageSchema> = this.parse(numbersPageSchema,
           await this.request('/api/app/v1/numbers', { token: accessToken, query: { limit: '100', ...(cursor ? { cursor } : {}) } }));
         for (const number of page.data) {
-          // OwnLine sells only ACTIVE numbers (READY = not yet activated, cannot receive SMS); other sites keep READY.
-          const available = number.status === 'ACTIVE' || (number.status === 'READY' && this.environment.siteId !== 'ownline');
+          // Lease-family sites sell only ACTIVE numbers (READY = not yet activated, cannot receive SMS); other sites keep READY.
+          const available = number.status === 'ACTIVE' || (number.status === 'READY' && !isLeaseFamily(this.environment.siteId));
           if (!number.phoneNumber && available) throw new PcHttpFailure('UNKNOWN', 'PC_RESOURCE_PHONE_MISSING');
           resources.push({ external_number_id: String(number.id), phone_number: number.phoneNumber ? normalizePhone(number.phoneNumber) : null,
             region_id: this.environment.values.PC_NUMBER_REGION!, external_project_id: null, platform_id: null,

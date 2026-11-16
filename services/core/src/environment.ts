@@ -2,8 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { rechargeRulesSchema } from '@linepool/contracts';
 import { validateTestDatabase, validateTestSchema } from './test-database.js';
+import { isLeaseFamily } from './lease-family.js';
 
-export type SiteId = 'linepool' | 'once' | 'ownline';
+export type SiteId = 'linepool' | 'once' | 'ownline' | 'duplex';
 export type SiteProduct = 'SMS_CODE' | 'NUMBER_LEASE';
 const productSchema = z.enum(['SMS_CODE', 'NUMBER_LEASE']);
 
@@ -12,6 +13,7 @@ export const SITE_DEFAULTS: Record<SiteId, { product: SiteProduct; apiPort: numb
   linepool: { product: 'SMS_CODE', apiPort: 3010, webPort: 5178, cookie: 'linepool_react_session', name: 'LINEPOOL' },
   once: { product: 'NUMBER_LEASE', apiPort: 3011, webPort: 5174, cookie: 'once_core_session', name: 'ONCE' },
   ownline: { product: 'NUMBER_LEASE', apiPort: 3030, webPort: 5198, cookie: 'ownline_session', name: 'OWNLINE' },
+  duplex: { product: 'NUMBER_LEASE', apiPort: 3060, webPort: 5228, cookie: 'duplex_session', name: 'DUPLEX' },
 };
 
 export type DeploymentValidationValues = {
@@ -36,7 +38,7 @@ export type DeploymentValidationValues = {
 
 /** Production LinePool must declare every switch that would otherwise fail open into a silent no-op. */
 export function validateDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv = process.env): string[] {
-  if (values.NODE_ENV === 'production' && values.SITE_ID === 'ownline') return validateOwnlineDeployment(values, rawEnv);
+  if (values.NODE_ENV === 'production' && isLeaseFamily(values.SITE_ID)) return validateOwnlineDeployment(values, rawEnv);
   if (values.NODE_ENV !== 'production' || values.SITE_ID !== 'linepool') return [];
   const errors: string[] = [];
   if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
@@ -57,7 +59,7 @@ function isHttpsUrl(value: string | undefined): boolean {
   catch { return false; }
 }
 
-/** OwnLine production: V1 real PC, V2 no sandbox, explicit worker scope and delivery start; real payments require provider credentials and HTTPS URLs. */
+/** Lease-family production uses the existing OWNLINE_* configuration keys on each independent deployment. */
 function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv): string[] {
   const errors: string[] = [];
   if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
@@ -94,7 +96,7 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  SITE_ID: z.enum(['linepool', 'once', 'ownline']).default('linepool'),
+  SITE_ID: z.enum(['linepool', 'once', 'ownline', 'duplex']).default('linepool'),
   PRODUCT: productSchema.optional(),
   PROCESS_ROLE: z.enum(['api', 'worker']).default('api'),
   ENABLED_MODULES: z.string().transform(value => value.split(',').map(module => module.trim()).filter(Boolean))
@@ -128,6 +130,7 @@ const schema = z.object({
   PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-linepool'),
   ONCE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-once'),
   OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-ownline'),
+  DUPLEX_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-duplex'),
   PC_MODE: z.enum(['mock', 'real']).default('mock'),
   PAYMENT_MODE: z.enum(['mock', 'real']).default('mock'),
   PAYSSION_API_KEY: z.string().trim().optional(),
@@ -163,7 +166,7 @@ const schema = z.object({
   PC_WORKER_EXCLUDE_CONNECTION_IDS: z.string().default('').transform(value => value.split(',').map(id => id.trim()).filter(Boolean))
     .pipe(z.array(z.uuid())),
   SHOP_DELIVERY_SWEEP_SINCE: z.iso.datetime({ offset: true }).optional(),
-  // OwnLine only: lifecycle windows (days) and the first occurrence time the delivery sweep may retry.
+  // Lease-family configuration retains the OWNLINE_* keys for both deployments.
   OWNLINE_DELIVERY_SINCE: z.iso.datetime({ offset: true }).optional(),
   OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(29),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
@@ -221,6 +224,7 @@ export class Environment {
   get pcProvider(): 'pingcode-mock' | 'pingcode' { return this.values.PC_MODE === 'real' ? 'pingcode' : 'pingcode-mock'; }
   get selfServiceExternalAccountId() {
     if (this.siteId === 'ownline') return this.values.OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID;
+    if (this.siteId === 'duplex') return this.values.DUPLEX_PINGCODE_EXTERNAL_ACCOUNT_ID;
     return this.siteId === 'once' ? this.values.ONCE_PINGCODE_EXTERNAL_ACCOUNT_ID : this.values.PINGCODE_EXTERNAL_ACCOUNT_ID;
   }
   get enabledModules(): readonly SiteProduct[] { return this.values.ENABLED_MODULES; }
@@ -255,7 +259,8 @@ export class Environment {
     if (this.values.LOCAL_SANDBOX) {
       const database = new URL(this.values.DATABASE_URL);
       const sandboxDatabase = /_(sandbox|test)$/.test(database.pathname)
-        || (this.siteId === 'ownline' && /^\/ownline_itest_[a-f0-9]{16}_itest$/.test(database.pathname));
+        || (isLeaseFamily(this.siteId) && /^\/(ownline|duplex)_itest_[a-f0-9]{16}_itest$/.test(database.pathname)
+          && database.pathname.startsWith(`/${this.siteId}_itest_`));
       if (this.values.NODE_ENV === 'production' || this.values.API_HOST !== '127.0.0.1'
         || !['127.0.0.1','localhost'].includes(database.hostname) || !sandboxDatabase
         || new URL(this.values.WEB_ORIGIN).hostname !== '127.0.0.1'

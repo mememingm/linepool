@@ -1,10 +1,10 @@
 /**
- * OwnLine (专属号) API contract. Imported only through the `@linepool/contracts/ownline` subpath so LinePool and ONCE
+ * Shared OwnLine/Duplex lease-family API contract. Imported through `@linepool/contracts/ownline` so LinePool and ONCE
  * bundles never include it. Every endpoint lives under `/api/ownline` except the shared auth/account routes and the
  * admin session probe (`GET /api/admin/session`) that the page middleware calls.
  *
  * Envelope: success `{ data }`; failure `{ error: { code, message, details? } }` (see services/core/src/http.ts).
- * OwnLine is receive-only: this contract defines no outbound-SMS operation.
+ * Both sites are receive-only in D1: this contract defines no outbound-SMS operation.
  */
 import {
   accountProfileInputSchema,
@@ -33,8 +33,8 @@ export const ownlineAccountProfileInputSchema = z.union([
 ]);
 export type OwnlineAccountProfileInput = z.infer<typeof ownlineAccountProfileInputSchema>;
 export const ownlinePackSizeSchema = z.union([z.literal(100), z.literal(300), z.literal(500)]);
-/** Display number: `OL` + YYMMDD + 4-digit daily sequence (P15). */
-export const ownlineOrderNoSchema = z.string().regex(/^OL\d{10}$/);
+/** Display number: site prefix (`OL` or `DX`) + YYMMDD + 4-digit daily sequence. */
+export const ownlineOrderNoSchema = z.string().regex(/^(OL|DX)\d{10}$/);
 const cursorSchema = z.string().min(1).max(512);
 export const ownlinePageQuerySchema = z.object({ cursor: cursorSchema.optional(), limit: z.coerce.number().int().min(1).max(100).default(30) });
 const page = <T extends z.ZodTypeAny>(item: T) => z.object({ items: z.array(item), nextCursor: cursorSchema.nullable() });

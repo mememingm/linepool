@@ -29,9 +29,9 @@ export class OwnlineAgentInventory {
         JOIN users u ON u.id=g.user_id AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
         JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
           AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
-        WHERE a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
+        WHERE a.storefront_id=$4 AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
           AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1
-        FOR SHARE OF a,g,u,i`, [user.id, user.agentId, this.environment.pcProvider]);
+        FOR SHARE OF a,g,u,i`, [user.id, user.agentId, this.environment.pcProvider, this.environment.siteId]);
       if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
       const { rows } = await client.query<NumberRow>(`SELECT n.id,n.phone_number,n.resource_status,n.source_missing,n.resource_expires_at,
           CASE WHEN lease.status='ACTIVE' THEN 'LEASED'

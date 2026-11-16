@@ -5,6 +5,7 @@ import nodemailer from 'nodemailer';
 import type { ForgotPasswordInput, ResetPasswordInput } from '@linepool/contracts';
 import { Database } from './database.js';
 import { Environment } from './environment.js';
+import { isLeaseFamily } from './lease-family.js';
 import { ApiFailure } from './http.js';
 import { safeErrorDetails } from './error-summary.js';
 import type { UserShopScope } from './shop-scope.js';
@@ -53,11 +54,12 @@ export class PasswordRecovery {
         link.hash = new URLSearchParams({ token }).toString();
         const siteName = !scope ? this.environment.siteName : scope.shopId
           ? (await this.db.query<{ name: string }>('SELECT name FROM ownline_shop_profiles WHERE shop_id=$1', [scope.shopId])).rows[0]?.name
-            ?? (this.environment.siteId === 'ownline' ? '店铺' : this.environment.siteName)
-          : this.environment.siteId === 'ownline'
+            ?? (isLeaseFamily(this.environment.siteId) ? '店铺' : this.environment.siteName)
+          : isLeaseFamily(this.environment.siteId)
             ? (await this.db.query<{ name: string }>(`SELECT COALESCE(NULLIF(p.name,''),g.name) AS name
                 FROM shops s JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
-                WHERE s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE' ORDER BY s.created_at,s.id LIMIT 1`)).rows[0]?.name ?? '店铺'
+                WHERE s.site_id=$1 AND s.kind='OFFICIAL' AND s.status='ACTIVE' ORDER BY s.created_at,s.id LIMIT 1`,
+              [this.environment.siteId])).rows[0]?.name ?? '店铺'
             : this.environment.siteName;
         const result = await transport.sendMail({
           from: { name: siteName, address: config.SMTP_FROM }, to: recipient,

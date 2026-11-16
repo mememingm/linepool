@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { openOwnlineTestServer, ownlineHostFetch } from './ownline-test-server.js';
+import { familyContext } from './family-context.js';
 
 type ApiBody = { data?: unknown; error?: { code?: string; message?: string } };
 type HttpResult = { status: number; headers: Headers; text: string; body: ApiBody };
@@ -83,29 +84,31 @@ function responseCookie(result: HttpResult, cookieName: string) {
 }
 
 async function createAgent(db: Database, environment: Environment, label: string): Promise<Omit<AgentFixture, 'cookie'>> {
+  const family = familyContext(environment);
   const userId = randomUUID(), agentId = randomUUID(), connectionId = randomUUID();
   const suffix = randomUUID();
-  const email = `ownline-selfserve-${label}-${suffix}@example.invalid`;
-  const subject = `itest-ownline-${suffix}`;
-  const applicationId = environment.values.PC_APPLICATION_ID;
-  const issuer = environment.values.PC_ISSUER;
+  const email = `${family.site}-selfserve-${label}-${suffix}@example.invalid`;
+  const subject = `itest-${family.site}-${suffix}`;
+  const applicationId = family.applicationId;
+  const issuer = family.issuer;
   await db.transaction(async client => {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,role,account_status,auth_kind)
       VALUES($1,$2,'itest-no-login',$3,'USER','ACTIVE','PINCLODE')`, [userId, email, `${label} Self-serve Agent`]);
     await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [userId]);
     await client.query('INSERT INTO agents(id,user_id,name,level) VALUES($1,$2,$3,1)', [agentId, userId, `${label} Self-serve Agent`]);
     await client.query(`INSERT INTO pc_agent_identities(site_id,application_id,issuer,subject,user_id,agent_id)
-      VALUES('ownline',$1,$2,$3,$4,$5)`, [applicationId, issuer, subject, userId, agentId]);
+      VALUES($1,$2,$3,$4,$5,$6)`, [family.site, applicationId, issuer, subject, userId, agentId]);
     await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,status,owner_kind,historical_only,
         agent_id,application_id,issuer,subject,auth_status,capabilities,enabled_capabilities,access_token,refresh_token,access_expires_at,refresh_expires_at)
-      VALUES($1,$2,$3,'ownline','ACTIVE','AGENT',false,$4,$5,$6,$7,'ACTIVE',ARRAY['NUMBER_LEASE'],ARRAY['NUMBER_LEASE'],
+      VALUES($1,$2,$3,$4,'ACTIVE','AGENT',false,$5,$6,$7,$8,'ACTIVE',ARRAY['NUMBER_LEASE'],ARRAY['NUMBER_LEASE'],
         'itest-access','itest-refresh',now()+interval '1 hour',now()+interval '7 days')`,
-    [connectionId, environment.pcProvider, `itest-ownline-selfserve-${suffix}`, agentId, applicationId, issuer, subject]);
+    [connectionId, environment.pcProvider, `itest-${family.site}-selfserve-${suffix}`, family.storefrontId, agentId, applicationId, issuer, subject]);
   });
   return { userId, agentId, connectionId, email };
 }
 
 async function addNumber(db: Database, environment: Environment, connectionId: string, area: string) {
+  const family = familyContext(environment);
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const id = randomUUID();
     const number = `+1${area}${randomInt(2, 10)}${randomInt(0, 1_000_000).toString().padStart(6, '0')}`;
@@ -114,14 +117,14 @@ async function addNumber(db: Database, environment: Environment, connectionId: s
         await client.query(`INSERT INTO phone_numbers(id,region_id,phone_number,upstream_account_id,resource_status,resource_expires_at,pc_capabilities,capability)
           VALUES($1,'us',$2,$3,'ONLINE',now()+interval '90 days',ARRAY['NUMBER_LEASE'],'RECEIVE')`, [id, number, connectionId]);
         await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
-          VALUES($1,$2,$3,NULL)`, [environment.pcProvider, `itest-ownline-selfserve:${id}`, id]);
+          VALUES($1,$2,$3,NULL)`, [environment.pcProvider, `itest-${family.site}-selfserve:${id}`, id]);
       });
       return { id, number };
     } catch (error) {
       if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== '23505') throw error;
     }
   }
-  throw new Error('Could not allocate a unique OwnLine self-serve fixture number');
+  throw new Error(`Could not allocate a unique ${family.fixtureName} self-serve fixture number`);
 }
 
 async function addDomain(db: Database, shopId: string, actorId: string, hostname: string, status: 'ACTIVE' | 'VERIFIED', primary: boolean) {
@@ -165,7 +168,7 @@ async function createScenario(db: Database, environment: Environment): Promise<S
       });
       assertStatus(opened, 201);
       const { rows: [storedShop] } = await db.query<{ id: string }>(`SELECT id FROM shops
-        WHERE site_id='ownline' AND agent_id=$1 AND status='ACTIVE'`, [shop.agentId]);
+        WHERE site_id=$1 AND agent_id=$2 AND status='ACTIVE'`, [familyContext(environment).site, shop.agentId]);
       assert.ok(storedShop, `${label} agent API must create its shop`);
       shop.shopId = storedShop.id;
 

@@ -2,6 +2,7 @@ import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@
 import type { PoolClient } from 'pg';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { safeErrorDetails } from '../error-summary.js';
 
 export type OwnlineDeliveryInput = {
@@ -87,16 +88,16 @@ export class OwnlineDelivery {
   constructor(private readonly environment: Environment) {}
 
   async deliver(client: PoolClient, input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
-    if (this.environment.siteId !== 'ownline') return null;
+    if (!isLeaseFamily(this.environment.siteId)) return null;
     const occurredAt = new Date(input.occurredAt);
     if (!Number.isFinite(occurredAt.getTime())) throw new Error('OwnLine delivery occurrence time is invalid');
     const { rowCount: owned } = await client.query(`SELECT 1 FROM phone_numbers n
-      JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='ownline'
-      WHERE n.id=$1 AND n.upstream_account_id=$2`, [input.numberId, input.connectionId]);
+      JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id=$3
+      WHERE n.id=$1 AND n.upstream_account_id=$2`, [input.numberId, input.connectionId, this.environment.siteId]);
     if (!owned) throw new Error('OwnLine delivery number does not belong to the connection');
 
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
-      [`ownline-delivery:${input.provider}:${input.externalMessageId}`]);
+      [`${this.environment.siteId}-delivery:${input.provider}:${input.externalMessageId}`]);
     const existing = await this.existing(client, input);
     if (existing) return existing;
 
@@ -150,21 +151,21 @@ type CandidateRow = {
 };
 
 /** Candidate query shared by the worker and the messaging integration suite. */
-export async function findOwnlineDeliveryCandidates(client: Pick<PoolClient, 'query'>, since: string,
+export async function findOwnlineDeliveryCandidates(client: Pick<PoolClient, 'query'>, siteId: string, since: string,
   limit = 50): Promise<OwnlineDeliveryCandidate[]> {
   const { rows } = await client.query<CandidateRow>(`WITH ownline_receipts AS (
       SELECT c.provider,c.external_message_id,c.connection_id,c.number_id,c.ingested_at,
         c.normalized_payload->>'sender' AS sender,c.normalized_payload->>'content' AS body,
         c.normalized_payload->>'occurredAt' AS occurred_at
       FROM provider_message_receipts c
-      JOIN upstream_accounts a ON a.id=c.connection_id AND a.storefront_id='ownline' AND a.provider=c.provider
+      JOIN upstream_accounts a ON a.id=c.connection_id AND a.storefront_id=$1 AND a.provider=c.provider
       WHERE c.provider IN ('pingcode','pingcode-mock') AND c.processing_status='CONNECTION_IMPORTED'
         AND c.connection_id IS NOT NULL AND c.number_id IS NOT NULL
         AND c.normalized_payload IS NOT NULL AND c.ingested_at IS NOT NULL
     ), candidates AS (
       SELECT 'MISSED'::text AS source,r.* FROM ownline_receipts r
       WHERE r.ingested_at < now()-interval '2 minutes'
-        AND r.ingested_at >= GREATEST($1::timestamptz, now() - interval '7 days')
+        AND r.ingested_at >= GREATEST($2::timestamptz, now() - interval '7 days')
         AND NOT EXISTS(SELECT 1 FROM ownline_message_deliveries d WHERE d.provider=r.provider AND d.external_message_id=r.external_message_id)
         AND NOT EXISTS(SELECT 1 FROM ownline_delivery_attempts a WHERE a.provider=r.provider AND a.external_message_id=r.external_message_id)
       UNION ALL
@@ -172,7 +173,7 @@ export async function findOwnlineDeliveryCandidates(client: Pick<PoolClient, 'qu
       JOIN ownline_delivery_attempts a ON a.provider=r.provider AND a.external_message_id=r.external_message_id
       WHERE a.status='RETRYING' AND a.next_attempt_at<=now()
     )
-    SELECT * FROM candidates ORDER BY source,occurred_at,external_message_id LIMIT $2`, [since, limit]);
+    SELECT * FROM candidates ORDER BY source,occurred_at,external_message_id LIMIT $3`, [siteId, since, limit]);
   return rows.map(row => ({
     source: row.source, provider: row.provider, externalMessageId: row.external_message_id,
     connectionId: row.connection_id, numberId: row.number_id, sender: row.sender,
@@ -214,7 +215,8 @@ export class OwnlineDeliverySweep implements OnApplicationBootstrap, OnModuleDes
     private readonly delivery: OwnlineDelivery) {}
 
   onApplicationBootstrap() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)) return;
+    // Reuse the established family sweep bound; each site's receipt data remains isolated in its own database.
     const since = this.environment.values.OWNLINE_DELIVERY_SINCE;
     if (!since) {
       console.warn('OWNLINE_DELIVERY_SINCE is not set; OwnLine delivery sweep is disabled');
@@ -236,7 +238,7 @@ export class OwnlineDeliverySweep implements OnApplicationBootstrap, OnModuleDes
     const client = await this.db.pool.connect();
     let candidates;
     try {
-      candidates = await findOwnlineDeliveryCandidates(client, since, 50);
+      candidates = await findOwnlineDeliveryCandidates(client, this.environment.siteId, since, 50);
     } finally {
       client.release();
     }

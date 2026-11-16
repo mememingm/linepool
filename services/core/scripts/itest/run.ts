@@ -1,10 +1,12 @@
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
 import pg from 'pg';
 import { migrateDatabase } from '../../db/migrate.js';
 import { Database } from '../../src/database.js';
-import { Environment } from '../../src/environment.js';
+import { Environment, SITE_DEFAULTS } from '../../src/environment.js';
+import { isLeaseFamily } from '../../src/lease-family.js';
 import { runIntegrationTests } from './cases.js';
 import { runOwnlineIntegrationTests } from './ownline-cases.js';
 import { runOwnlineStockTests } from './ownline-stock-cases.js';
@@ -20,9 +22,9 @@ import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
 
-/** Site under test: `linepool` (default, the historical suite) or `ownline`. Selected only by ITEST_SITE. */
-const site = process.env.ITEST_SITE === 'ownline' ? 'ownline' : 'linepool';
-if (process.env.ITEST_SITE && process.env.ITEST_SITE !== site) throw new Error('ITEST_SITE must be linepool or ownline');
+/** Site under test is selected only by the explicit integration switch. */
+const site = process.env.ITEST_SITE === 'duplex' ? 'duplex' : process.env.ITEST_SITE === 'ownline' ? 'ownline' : 'linepool';
+if (process.env.ITEST_SITE && process.env.ITEST_SITE !== site) throw new Error('ITEST_SITE must be linepool, ownline or duplex');
 
 // Explicit maintenance credentials only: never load .env or fall back to DATABASE_URL/PG*.
 function targets() {
@@ -40,7 +42,7 @@ function targets() {
   target.pathname = `/${database}`;
   // Hard-coded target policy; no environment flag can permit sandbox, remote hosts or another database name.
   if (target.hostname !== '127.0.0.1' || Number(target.port) === 5432
-    || !/^(linepool|ownline)_itest_[a-f0-9]{16}_itest$/.test(database) || !database.endsWith('_itest')) {
+    || !/^(linepool|ownline|duplex)_itest_[a-f0-9]{16}_itest$/.test(database) || !database.endsWith('_itest')) {
     throw new Error('Integration target must be a fresh local <site>_itest_<suffix>_itest database');
   }
   const config = {
@@ -58,12 +60,12 @@ function environment(target: URL, mode: 'mock' | 'real') {
     // database boundary above and supplies a completely isolated development configuration to the services.
     process.env = {
       NODE_ENV: 'development', SITE_ID: site, DATABASE_URL: target.href, PC_MODE: mode,
-      LOCAL_SANDBOX: site === 'ownline' ? 'true' : 'false', PROCESS_ROLE: 'api',
-      ADMIN_POINTS_GRANT_ENABLED: site === 'ownline' ? 'true' : 'false',
+      LOCAL_SANDBOX: isLeaseFamily(site) ? 'true' : 'false', PROCESS_ROLE: 'api',
+      ADMIN_POINTS_GRANT_ENABLED: isLeaseFamily(site) ? 'true' : 'false',
       // Only the SQL-backed shop ordering/delivery classes are constructed; no real provider client exists.
       PC_BASE_URL: 'http://127.0.0.1:1', PC_CLIENT_SECRET: 'itest-local-unused',
-      PC_APPLICATION_ID: site === 'ownline' ? 'mock-ownline' : `itest-${site}`, PC_ISSUER: site === 'ownline' ? 'mock-pinclode' : 'itest-local',
-      PC_AUTH_CALLBACK_URL: `http://127.0.0.1:${site === 'ownline' ? 5198 : 5178}/api/pc/auth/callback`, PC_NUMBER_REGION: 'us',
+      PC_APPLICATION_ID: isLeaseFamily(site) ? `mock-${site}` : `itest-${site}`, PC_ISSUER: isLeaseFamily(site) ? 'mock-pinclode' : 'itest-local',
+      PC_AUTH_CALLBACK_URL: `http://127.0.0.1:${SITE_DEFAULTS[site].webPort}/api/pc/auth/callback`, PC_NUMBER_REGION: 'us',
     };
     return new Environment();
   } finally {
@@ -88,7 +90,9 @@ async function main() {
     await assertIdentity(admin, 'postgres', adminConfig.port);
     await admin.query(`CREATE DATABASE "${database}" TEMPLATE template0`);
     created = true;
-    await admin.query(`ALTER DATABASE "${database}" SET app.site_id='${site}'`);
+    const { rows: [siteSetting] } = await admin.query<{ statement: string }>(
+      'SELECT format(\'ALTER DATABASE %I SET app.site_id=%L\',$1::text,$2::text) AS statement', [database, site]);
+    await admin.query(siteSetting!.statement);
     console.log(`Created integration database ${database}`);
     const migration = new pg.Client(testConfig);
     try {
@@ -102,8 +106,10 @@ async function main() {
         { email: 'itest-legacy-middle@example.invalid', name: 'Legacy middle', at: '2025-01-02T00:00:00Z' },
       ];
       let legacySchema: SchemaDefinition[] | undefined;
+      let ownlineSchema: SchemaDefinition[] | undefined;
       const applied = await migrateDatabase(migration, new URL('../../../../db/migrations/', import.meta.url), async file => {
         if (site === 'linepool' && Number(file.slice(0, 3)) >= 56 && !legacySchema) legacySchema = await schemaSnapshot(migration);
+        if (site === 'ownline' && file.startsWith('060_')) ownlineSchema = await schemaSnapshot(migration);
         if (!file.startsWith('055_') || site !== 'linepool') return;
         for (const user of legacyUsers) {
           await migration.query('INSERT INTO users(email,password_hash,display_name,created_at) VALUES($1,$2,$3,$4)',
@@ -115,13 +121,20 @@ async function main() {
         assert.deepEqual(await schemaSnapshot(migration), legacySchema, 'OwnLine conditional migrations must preserve every LP schema definition');
         console.log('OwnLine conditional migration schema comparison: unchanged');
       }
-      if (site === 'ownline') {
+      if (ownlineSchema) {
+        assert.deepEqual(await schemaSnapshot(migration), ownlineSchema, 'Duplex 060 must preserve every OwnLine schema definition');
+        console.log('Duplex conditional migration OwnLine schema comparison: unchanged');
+      }
+      if (isLeaseFamily(site)) {
+        const snapshotDirectory = new URL('../../../../.local/', import.meta.url);
+        await mkdir(snapshotDirectory, { recursive: true });
+        await writeFile(new URL(`duplex-d1-${site}-schema.json`, snapshotDirectory), JSON.stringify(await schemaSnapshot(migration), null, 2));
         await migration.query('BEGIN');
         try {
-          await seedOwnline(migration, await hash(randomBytes(24).toString('hex'), 4));
+          await seedOwnline(migration, await hash(randomBytes(24).toString('hex'), 4), site);
           // The product sells 30-day leases only, but the suites still exercise the generic plan logic with a 7-day fixture.
           await migration.query(`INSERT INTO lease_plans(storefront_id,days,price_minor,points_price,currency,label)
-            VALUES('ownline',7,0,70,'CNY','7 天') ON CONFLICT(storefront_id,days) DO NOTHING`);
+            VALUES($1,7,0,70,'CNY','7 天') ON CONFLICT(storefront_id,days) DO NOTHING`, [site]);
           await migration.query('COMMIT');
         } catch (error) { await migration.query('ROLLBACK'); throw error; }
       }
@@ -131,7 +144,7 @@ async function main() {
     const mock = environment(target, 'mock');
     const shop = environment(target, 'real');
     db = new Database(mock);
-    if (site === 'ownline') {
+    if (isLeaseFamily(site)) {
       await runOwnlineIntegrationTests(db, mock, testConfig);
       await runOwnlineStockTests(db, mock);
       await runOwnlineShopTests(db, mock);

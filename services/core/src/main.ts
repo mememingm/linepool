@@ -10,6 +10,7 @@ import { ApiErrorFilter } from './http.js';
 import { type RawWebhookRequest } from './providers/pingcode-webhook.js';
 import { configureOwnlineHttp } from './ownline/http-configuration.js';
 import { prepareRuntimeDatabase } from './runtime-database.js';
+import { isLeaseFamily } from './lease-family.js';
 
 async function main() {
   const environment = new Environment();
@@ -19,7 +20,7 @@ async function main() {
   if (environment.values.TRUSTED_PROXY_IPS.length) app.set('trust proxy', environment.values.TRUSTED_PROXY_IPS);
   app.setGlobalPrefix('api');
   app.use(helmet());
-  if (environment.siteId === 'ownline') {
+  if (isLeaseFamily(environment.siteId)) {
     configureOwnlineHttp(app);
   } else {
     app.enableCors({
@@ -34,8 +35,8 @@ async function main() {
     }
   } }));
   app.use('/api/pc/mock/authorize', urlencoded({ extended: false, limit: '16kb' }));
-  // OwnLine shop logos/favicons arrive as a raw image body (validated by type and magic bytes in OwnlineShops).
-  if (environment.siteId === 'ownline') app.use('/api/ownline/agent/shop/assets', raw({ type: () => true, limit: '600kb' }));
+  // Lease-family shop assets retain the shared /api/ownline route and raw image validation.
+  if (isLeaseFamily(environment.siteId)) app.use('/api/ownline/agent/shop/assets', raw({ type: () => true, limit: '600kb' }));
   app.use(json({ limit: '16kb', verify: (request, _response, body) => {
     if (request.url?.split('?')[0]?.replace(/\/+$/, '') === '/api/webhooks/pingcode') {
       (request as RawWebhookRequest).rawBody = Buffer.from(body);

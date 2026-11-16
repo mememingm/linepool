@@ -1,6 +1,7 @@
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import type { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { OwnlineAdmin } from './admin.js';
 import { OwnlineAdminController, OwnlineAdminSessionController } from './admin-controller.js';
 import { OwnlineCatalog } from './catalog.js';
@@ -31,11 +32,11 @@ import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER } from './recharge.js';
 import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
 
 /**
- * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
- * OwnLine is receive-only: no outbound SMS provider or controller may be added here.
+ * OwnLine business module set for the ownline/duplex lease family; RuntimeModule registers it only for this family.
+ * D1 keeps both sites receive-only: no outbound SMS provider or controller may be added here.
  */
 function mockSandbox(environment: Environment) {
-  return environment.siteId === 'ownline' && environment.values.PC_MODE === 'mock'
+  return isLeaseFamily(environment.siteId) && environment.values.PC_MODE === 'mock'
     && environment.values.LOCAL_SANDBOX && environment.values.NODE_ENV !== 'production';
 }
 

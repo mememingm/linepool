@@ -64,14 +64,15 @@ import { ShopDeliverySweep } from './pc/shop-delivery-sweep.js';
 import { AgentAftersales } from './pc/agent-aftersales.js';
 import { ownlineControllers, ownlineProviders } from './ownline/module.js';
 
+import { isLeaseFamily } from './lease-family.js';
 /** Site and process role are deployment configuration; no request can select a module or database. */
 @Module({})
 export class RuntimeModule {
   static forRoot(environment: Environment, database: Database): DynamicModule {
     const linepool = environment.siteId === 'linepool' && environment.isModuleEnabled('SMS_CODE');
     const once = environment.siteId === 'once' && environment.isModuleEnabled('NUMBER_LEASE');
-    const ownline = environment.siteId === 'ownline' && environment.isModuleEnabled('NUMBER_LEASE');
-    const providers: Provider[] = ownline ? [
+    const leaseFamily = isLeaseFamily(environment.siteId) && environment.isModuleEnabled('NUMBER_LEASE');
+    const providers: Provider[] = leaseFamily ? [
       { provide: Environment, useValue: environment },
       { provide: Database, useValue: database },
       Authentication, SessionGuard, PasswordRecovery, AdminGuard, WebhookInbox, PcHttpProvider,
@@ -98,17 +99,17 @@ export class RuntimeModule {
         { provide: NumberServiceProvider, useClass: MockNumberServiceProvider });
       if (environment.isWorker) providers.push(AllocationExpiry);
     }
-    if (ownline) providers.push(...ownlineProviders(environment));
+    if (leaseFamily) providers.push(...ownlineProviders(environment));
     if (environment.isWorker) {
-      if (linepool || once || ownline) providers.push(MockPcProvider, PcWorker);
+      if (linepool || once || leaseFamily) providers.push(MockPcProvider, PcWorker);
       if (linepool) providers.push(ShopDeliverySweep);
       return { module: RuntimeModule, providers };
     }
-    if (!ownline) providers.push(AgentInventory, ShopProducts);
+    if (!leaseFamily) providers.push(AgentInventory, ShopProducts);
     providers.push(PcAuthorization, MockPcProvider, PcConnections,
       { provide: APP_GUARD, useClass: OriginGuard },
       { provide: APP_GUARD, useClass: BusinessThrottlerGuard },
-      ...(ownline ? [] : [
+      ...(leaseFamily ? [] : [
         { provide: APP_GUARD, useClass: SelfServiceGuard },
         { provide: APP_GUARD, useClass: LegacyDistributionGuard },
       ]));
@@ -118,11 +119,11 @@ export class RuntimeModule {
       imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: environment.values.LOCAL_SANDBOX && environment.values.NODE_ENV !== 'production' ? 600 : 120 }])],
       controllers: [
         AuthController, PasswordRecoveryController, HealthController,
-        PcAuthController, ...(ownline ? [] : [PcController]), PcAdminController,
-        ...(linepool ? [CatalogSummaryController, WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController, AgentInventoryController] : ownline ? [] : [SiteAccountController]),
+        PcAuthController, ...(leaseFamily ? [] : [PcController]), PcAdminController,
+        ...(linepool ? [CatalogSummaryController, WorkspaceController, AdminController, NumberServicesController, SandboxController, RechargeController, AgentInventoryController] : leaseFamily ? [] : [SiteAccountController]),
         ...(once ? [OnceCatalogController, OnceLeaseController, OnceMessageController, OncePointsController, OnceAdminPointsController, OnceAdminController, OnceMockWebhookController] : []),
         ...(linepool ? [PingCodeWebhookController] : []),
-        ...(ownline ? ownlineControllers(environment) : []),
+        ...(leaseFamily ? ownlineControllers(environment) : []),
       ],
       providers,
     };

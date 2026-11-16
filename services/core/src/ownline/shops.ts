@@ -18,18 +18,20 @@ const areaLocations: Record<string, { state: string; city: string }> = {
   '702': { state: 'NV', city: 'Las Vegas' },
 };
 
-const availableShopNumbers = /* sql */ `
+function availableShopNumbers(sitePosition = 4) {
+  const site = `$${sitePosition}`;
+  return /* sql */ `
   WITH available_numbers AS (
     SELECT sh.id AS shop_id, substring(n.phone_number FROM 3 FOR 3) AS area_code
     FROM shops sh
     JOIN agents g ON g.id=sh.agent_id
     JOIN users u ON u.id=g.user_id
-    JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id='ownline'
+    JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id=${site}
     JOIN upstream_accounts a ON a.id=sh.connection_id AND a.agent_id=g.id AND a.owner_kind='AGENT'
-      AND a.storefront_id='ownline' AND a.application_id=i.application_id AND a.issuer=i.issuer AND a.subject=i.subject
+      AND a.storefront_id=${site} AND a.application_id=i.application_id AND a.issuer=i.issuer AND a.subject=i.subject
     JOIN phone_numbers n ON n.upstream_account_id=a.id
     JOIN ownline_number_listings listing ON listing.number_id=n.id AND listing.shop_id=sh.id AND listing.listed
-    WHERE sh.site_id='ownline' AND sh.status='ACTIVE'
+    WHERE sh.site_id=${site} AND sh.status='ACTIVE'
       AND i.application_id=$2 AND i.issuer=$3
       AND g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
       AND a.provider=$1 AND NOT a.historical_only AND a.status='ACTIVE' AND a.auth_status='ACTIVE'
@@ -46,7 +48,7 @@ const availableShopNumbers = /* sql */ `
       AND ${shopHasPlanSql('sh.id')}
       AND (n.resource_expires_at IS NULL OR (isfinite(n.resource_expires_at) AND n.resource_expires_at>now()))
   )`;
-
+}
 type ShopStatus = 'ACTIVE' | 'SUSPENDED';
 type AdminShopRow = {
   id: string; slug: string | null; kind: 'OFFICIAL' | 'AGENT'; status: ShopStatus;
@@ -107,14 +109,14 @@ export class OwnlineShops {
   }
 
   private async adminShopById(id: string, client?: PoolClient) {
-    const sql = `${availableShopNumbers}
+    const sql = `${availableShopNumbers()}
       SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
         COALESCE(counts.available,0)::int AS available, sh.created_at
       FROM shops sh JOIN agents g ON g.id=sh.agent_id
       LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
       LEFT JOIN (SELECT shop_id,count(*)::int AS available FROM available_numbers GROUP BY shop_id) counts ON counts.shop_id=sh.id
-      WHERE sh.id=$4 AND sh.site_id='ownline'`;
-    const values = [this.shopProvider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, id];
+      WHERE sh.id=$5 AND sh.site_id=$4`;
+    const values = [this.shopProvider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, this.environment.siteId, id];
     const result = client ? await client.query<AdminShopRow>(sql, values) : await this.db.query<AdminShopRow>(sql, values);
     const row = result.rows[0];
     if (!row) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
@@ -125,25 +127,25 @@ export class OwnlineShops {
     const provider = this.shopProvider;
     const values = [provider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER];
     const [shops, agents] = await Promise.all([
-      this.db.query<AdminShopRow>(`${availableShopNumbers}
+      this.db.query<AdminShopRow>(`${availableShopNumbers()}
         SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
           COALESCE(counts.available,0)::int AS available, sh.created_at
         FROM shops sh JOIN agents g ON g.id=sh.agent_id
         LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
         LEFT JOIN (SELECT shop_id,count(*)::int AS available FROM available_numbers GROUP BY shop_id) counts ON counts.shop_id=sh.id
-        WHERE sh.site_id='ownline' ORDER BY sh.created_at DESC,sh.id`, values),
+        WHERE sh.site_id=$4 ORDER BY sh.created_at DESC,sh.id`, [...values, this.environment.siteId]),
       this.db.query<{ id: string; name: string; has_shop: boolean }>(`SELECT g.id,g.name,
-          EXISTS(SELECT 1 FROM shops sh WHERE sh.site_id='ownline' AND sh.agent_id=g.id AND sh.status='ACTIVE') AS has_shop
+          EXISTS(SELECT 1 FROM shops sh WHERE sh.site_id=$4 AND sh.agent_id=g.id AND sh.status='ACTIVE') AS has_shop
         FROM agents g JOIN users u ON u.id=g.user_id
         WHERE g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
           AND EXISTS(SELECT 1 FROM pc_agent_identities i JOIN upstream_accounts a ON a.agent_id=g.id
-            AND a.storefront_id='ownline' AND a.owner_kind='AGENT'
+            AND a.storefront_id=$4 AND a.owner_kind='AGENT'
             AND a.application_id=i.application_id AND a.issuer=i.issuer AND a.subject=i.subject
-            WHERE i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id='ownline'
+            WHERE i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id=$4
               AND i.application_id=$1 AND i.issuer=$2 AND a.provider=$3 AND NOT a.historical_only
               AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()
               AND 'NUMBER_LEASE'=ANY(a.capabilities) AND 'NUMBER_LEASE'=ANY(a.enabled_capabilities))
-        ORDER BY g.name,g.id`, [this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, provider]),
+        ORDER BY g.name,g.id`, [this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, provider, this.environment.siteId]),
     ]);
     return {
       items: shops.rows.map(row => this.mapAdminShop(row)),
@@ -164,22 +166,22 @@ export class OwnlineShops {
       return await this.db.transaction(async client => {
         const { rows: [connection] } = await client.query<{ agent_id: string; connection_id: string }>(`SELECT g.id AS agent_id,a.id AS connection_id
           FROM agents g JOIN users u ON u.id=g.user_id
-          JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id='ownline'
-          JOIN upstream_accounts a ON a.agent_id=g.id AND a.owner_kind='AGENT' AND a.storefront_id='ownline'
+          JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id=$5
+          JOIN upstream_accounts a ON a.agent_id=g.id AND a.owner_kind='AGENT' AND a.storefront_id=$5
             AND a.application_id=i.application_id AND a.issuer=i.issuer AND a.subject=i.subject
           WHERE g.id=$1 AND g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
             AND i.application_id=$2 AND i.issuer=$3 AND a.provider=$4 AND NOT a.historical_only
             AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()
             AND 'NUMBER_LEASE'=ANY(a.capabilities) AND 'NUMBER_LEASE'=ANY(a.enabled_capabilities)
           FOR UPDATE OF g,u,a`, [input.agentId, this.environment.values.PC_APPLICATION_ID,
-          this.environment.values.PC_ISSUER, this.shopProvider]);
+          this.environment.values.PC_ISSUER, this.shopProvider, this.environment.siteId]);
         if (!connection) throw new ApiFailure(409, 'AGENT_CONNECTION_REQUIRED', 'An active trusted OwnLine agent connection is required');
 
         const { rows: [existingAgentShop] } = await client.query<{ id: string }>(`SELECT id FROM shops
-          WHERE site_id='ownline' AND agent_id=$1 AND status='ACTIVE' FOR UPDATE`, [connection.agent_id]);
+          WHERE site_id=$2 AND agent_id=$1 AND status='ACTIVE' FOR UPDATE`, [connection.agent_id, this.environment.siteId]);
         if (existingAgentShop) throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'This agent already has an active shop');
         if (input.kind === 'OFFICIAL') {
-          const { rowCount } = await client.query(`SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' FOR UPDATE`);
+          const { rowCount } = await client.query(`SELECT id FROM shops WHERE site_id=$1 AND kind='OFFICIAL' AND status='ACTIVE' FOR UPDATE`, [this.environment.siteId]);
           if (rowCount) throw new ApiFailure(409, 'OFFICIAL_SHOP_EXISTS', 'An official shop is already active; suspend it first');
         }
         if (input.slug) {
@@ -189,7 +191,7 @@ export class OwnlineShops {
 
         const id = randomUUID();
         await client.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by)
-          VALUES($1,'ownline',$2,$3,$4,$5)`, [id, input.kind, connection.agent_id, connection.connection_id, actorId]);
+          VALUES($1,$2,$3,$4,$5,$6)`, [id, this.environment.siteId, input.kind, connection.agent_id, connection.connection_id, actorId]);
         if (input.kind === 'AGENT') {
           const profile = input.profile!;
           await client.query(`INSERT INTO ownline_shop_profiles(shop_id,slug,name,intro,contact,footer,theme,updated_by)
@@ -216,11 +218,11 @@ export class OwnlineShops {
   async suspendShop(actorId: string, shopId: string, reason: string) {
     const result = await this.db.transaction(async client => {
       const { rows: [before] } = await client.query<{ id: string; status: ShopStatus; kind: string; agent_id: string; connection_id: string }>(`SELECT id,status,kind,agent_id,connection_id
-        FROM shops WHERE id=$1 AND site_id='ownline' FOR UPDATE`, [shopId]);
+        FROM shops WHERE id=$1 AND site_id=$2 FOR UPDATE`, [shopId, this.environment.siteId]);
       if (!before) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
       if (before.status === 'SUSPENDED') throw new ApiFailure(409, 'SHOP_NOT_FOUND', 'A suspended shop cannot be reopened or suspended again');
       const { rows: [after] } = await client.query<{ id: string; status: ShopStatus; suspended_at: Date }>(`UPDATE shops
-        SET status='SUSPENDED',suspended_at=now() WHERE id=$1 AND site_id='ownline' RETURNING id,status,suspended_at`, [shopId]);
+        SET status='SUSPENDED',suspended_at=now() WHERE id=$1 AND site_id=$2 RETURNING id,status,suspended_at`, [shopId, this.environment.siteId]);
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
         VALUES($1,'OWNLINE_SHOP_SUSPEND',$2,$3,$4::jsonb,$5::jsonb)`, [actorId, shopId, reason,
         JSON.stringify({ id: before.id, kind: before.kind, status: before.status, agentId: before.agent_id, connectionId: before.connection_id }),
@@ -236,8 +238,8 @@ export class OwnlineShops {
     const { rows: [agent] } = await this.db.query<{ id: string }>(`SELECT g.id FROM agents g JOIN users u ON u.id=g.user_id
       JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id
       WHERE g.id=$1 AND g.user_id=$2 AND g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
-        AND i.site_id='ownline' AND i.application_id=$3 AND i.issuer=$4`,
-    [user.agentId, user.id, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER]);
+        AND i.site_id=$5 AND i.application_id=$3 AND i.issuer=$4`,
+    [user.agentId, user.id, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, this.environment.siteId]);
     if (!agent) throw new ApiFailure(403, 'AGENT_REQUIRED', 'A trusted PinClode agent login is required');
     return agent.id;
   }
@@ -247,8 +249,8 @@ export class OwnlineShops {
     const agentId = await this.trustedAgentId(user);
     const runner: SqlClient = client ?? this.db;
     const { rows: [shop] } = await runner.query<{ id: string; connection_id: string; status: ShopStatus; kind: 'OFFICIAL' | 'AGENT' }>(
-      `SELECT id,connection_id,status,kind FROM shops WHERE site_id='ownline' AND agent_id=$1
-        ORDER BY (status='ACTIVE') DESC,created_at DESC,id LIMIT 1 ${lock ? 'FOR UPDATE' : ''}`, [agentId]);
+      `SELECT id,connection_id,status,kind FROM shops WHERE site_id=$2 AND agent_id=$1
+        ORDER BY (status='ACTIVE') DESC,created_at DESC,id LIMIT 1 ${lock ? 'FOR UPDATE' : ''}`, [agentId, this.environment.siteId]);
     if (!shop) throw new ApiFailure(404, 'SHOP_NOT_OPEN', 'Open your shop first');
     return { agentId, shopId: shop.id, connectionId: shop.connection_id, status: shop.status, kind: shop.kind };
   }
@@ -261,7 +263,7 @@ export class OwnlineShops {
 
   private async profileRow(shopId: string, client?: SqlClient) {
     const runner: SqlClient = client ?? this.db;
-    const { rows: [row] } = await runner.query<ShopProfileRow>(`${profileSelect} WHERE sh.id=$1`, [shopId]);
+    const { rows: [row] } = await runner.query<ShopProfileRow>(`${profileSelect} WHERE sh.id=$1 AND sh.site_id=$2`, [shopId, this.environment.siteId]);
     if (!row) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
     return row;
   }
@@ -273,7 +275,7 @@ export class OwnlineShops {
   async agentShop(user: User) {
     const agentId = await this.trustedAgentId(user);
     const { rows: [row] } = await this.db.query<ShopProfileRow>(`${profileSelect}
-      WHERE sh.site_id='ownline' AND sh.agent_id=$1 ORDER BY (sh.status='ACTIVE') DESC,sh.created_at DESC,sh.id LIMIT 1`, [agentId]);
+      WHERE sh.site_id=$2 AND sh.agent_id=$1 ORDER BY (sh.status='ACTIVE') DESC,sh.created_at DESC,sh.id LIMIT 1`, [agentId, this.environment.siteId]);
     return row ? this.agentShopView(row) : null;
   }
 
@@ -285,22 +287,22 @@ export class OwnlineShops {
       return await this.db.transaction(async client => {
         const { rows: [connection] } = await client.query<{ connection_id: string }>(`SELECT a.id AS connection_id
           FROM agents g JOIN users u ON u.id=g.user_id
-          JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id='ownline'
-          JOIN upstream_accounts a ON a.agent_id=g.id AND a.owner_kind='AGENT' AND a.storefront_id='ownline'
+          JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id AND i.site_id=$6
+          JOIN upstream_accounts a ON a.agent_id=g.id AND a.owner_kind='AGENT' AND a.storefront_id=$6
             AND a.application_id=i.application_id AND a.issuer=i.issuer AND a.subject=i.subject
           WHERE g.id=$1 AND u.id=$2 AND g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
             AND i.application_id=$3 AND i.issuer=$4 AND a.provider=$5 AND NOT a.historical_only
             AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()
             AND 'NUMBER_LEASE'=ANY(a.capabilities) AND 'NUMBER_LEASE'=ANY(a.enabled_capabilities)
-          FOR UPDATE OF g,a`, [agentId, user.id, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, this.shopProvider]);
+          FOR UPDATE OF g,a`, [agentId, user.id, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, this.shopProvider, this.environment.siteId]);
         if (!connection) throw new ApiFailure(409, 'AGENT_CONNECTION_REQUIRED', 'Sign in with PinClode again to refresh your connection');
-        const { rowCount: existing } = await client.query(`SELECT 1 FROM shops WHERE site_id='ownline' AND agent_id=$1 AND status='ACTIVE' FOR UPDATE`, [agentId]);
+        const { rowCount: existing } = await client.query(`SELECT 1 FROM shops WHERE site_id=$2 AND agent_id=$1 AND status='ACTIVE' FOR UPDATE`, [agentId, this.environment.siteId]);
         if (existing) throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'You already have a shop');
         const { rowCount: slugTaken } = await client.query('SELECT 1 FROM ownline_shop_profiles WHERE slug=$1', [input.slug]);
         if (slugTaken) throw new ApiFailure(409, 'SHOP_SLUG_TAKEN', 'This shop address is already in use');
         const id = randomUUID();
-        await client.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by) VALUES($1,'ownline','AGENT',$2,$3,$4)`,
-          [id, agentId, connection.connection_id, user.id]);
+        await client.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by) VALUES($1,$2,'AGENT',$3,$4,$5)`,
+          [id, this.environment.siteId, agentId, connection.connection_id, user.id]);
         const profile = input.profile;
         await client.query(`INSERT INTO ownline_shop_profiles(shop_id,slug,name,intro,contact,footer,theme,brand_color,updated_by)
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
@@ -371,7 +373,7 @@ export class OwnlineShops {
   /** Public image bytes; only assets of active shops are served. */
   async asset(id: string) {
     const { rows: [row] } = await this.db.query<{ content_type: string; bytes: Buffer; sha256: string }>(`SELECT a.content_type,a.bytes,a.sha256
-      FROM ownline_shop_assets a JOIN shops sh ON sh.id=a.shop_id AND sh.status='ACTIVE' WHERE a.id=$1`, [id]);
+      FROM ownline_shop_assets a JOIN shops sh ON sh.id=a.shop_id AND sh.status='ACTIVE' AND sh.site_id=$2 WHERE a.id=$1`, [id, this.environment.siteId]);
     if (!row) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     return row;
   }
@@ -380,14 +382,14 @@ export class OwnlineShops {
   async setOfficial(actorId: string, shopId: string, reason: string) {
     const result = await this.db.transaction(async client => {
       const { rows: [target] } = await client.query<{ id: string; kind: string; status: ShopStatus }>(
-        `SELECT id,kind,status FROM shops WHERE id=$1 AND site_id='ownline' FOR UPDATE`, [shopId]);
+        `SELECT id,kind,status FROM shops WHERE id=$1 AND site_id=$2 FOR UPDATE`, [shopId, this.environment.siteId]);
       if (!target) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
       if (target.status !== 'ACTIVE') throw new ApiFailure(409, 'SHOP_SUSPENDED', 'Only an active shop can become official');
       const { rows: [current] } = await client.query<{ id: string }>(
-        `SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' FOR UPDATE`);
+        `SELECT id FROM shops WHERE site_id=$1 AND kind='OFFICIAL' AND status='ACTIVE' FOR UPDATE`, [this.environment.siteId]);
       if (current?.id === shopId) return this.adminShopById(shopId, client);
-      if (current) await client.query(`UPDATE shops SET kind='AGENT' WHERE id=$1`, [current.id]);
-      await client.query(`UPDATE shops SET kind='OFFICIAL' WHERE id=$1`, [shopId]);
+      if (current) await client.query(`UPDATE shops SET kind='AGENT' WHERE id=$1 AND site_id=$2`, [current.id, this.environment.siteId]);
+      await client.query(`UPDATE shops SET kind='OFFICIAL' WHERE id=$1 AND site_id=$2`, [shopId, this.environment.siteId]);
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
         VALUES($1,'OWNLINE_SHOP_SET_OFFICIAL',$2,$3,$4::jsonb,$5::jsonb)`, [actorId, shopId, reason,
         JSON.stringify({ officialShopId: current?.id ?? null }), JSON.stringify({ officialShopId: shopId })]);
@@ -410,7 +412,7 @@ export class OwnlineShops {
 
   async publicShowcase(slug: string, shopId: string | null) {
     if (!shopId) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
-    const sql = `${availableShopNumbers}
+    const sql = `${availableShopNumbers(6)}
       SELECT p.name,p.intro,p.contact,p.footer,p.theme,p.brand_color,p.logo_asset_id,p.favicon_asset_id,
         COALESCE(json_agg(json_build_object('code',areas.area_code,'available',areas.available) ORDER BY areas.area_code)
           FILTER (WHERE areas.area_code IS NOT NULL),'[]'::json) AS areas,
@@ -418,12 +420,12 @@ export class OwnlineShops {
       FROM ownline_shop_profiles p JOIN shops sh ON sh.id=p.shop_id
       LEFT JOIN (SELECT shop_id,area_code,count(*)::int AS available FROM available_numbers GROUP BY shop_id,area_code) areas
         ON areas.shop_id=sh.id
-      WHERE p.slug=$4 AND sh.id=$5 AND sh.site_id='ownline' AND sh.status='ACTIVE'
+      WHERE p.slug=$4 AND sh.id=$5 AND sh.site_id=$6 AND sh.status='ACTIVE'
       GROUP BY p.shop_id,p.name,p.intro,p.contact,p.footer,p.theme,p.brand_color,p.logo_asset_id,p.favicon_asset_id`;
     const { rows: [row] } = await this.db.query<{ name: string; intro: string; contact: string; footer: string;
       theme: OwnlineShopProfileInput['theme']; brand_color: string | null; logo_asset_id: string | null; favicon_asset_id: string | null;
       areas: Array<{ code: string; available: number }>; total_available: number }>(sql,
-    [this.shopProvider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, slug, shopId]);
+    [this.shopProvider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, slug, shopId, this.environment.siteId]);
     if (!row) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
     return {
       name: row.name, intro: row.intro, contact: row.contact, footer: row.footer, theme: row.theme,

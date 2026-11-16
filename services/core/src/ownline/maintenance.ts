@@ -1,6 +1,7 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 const TICK_MS = 60_000;
 
@@ -16,7 +17,7 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   onModuleInit() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)) return;
     this.timer = setInterval(() => void this.tick().catch(error => console.error('OwnLine lifecycle tick failed', {
       type: error instanceof Error ? error.name : 'unknown',
     })), TICK_MS);
@@ -26,9 +27,9 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
   onModuleDestroy() { clearInterval(this.timer); }
 
   async tick(): Promise<void> {
-    if (this.environment.siteId !== 'ownline') return;
+    if (!isLeaseFamily(this.environment.siteId)) return;
     await this.db.transaction(async client => {
-      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('ownline:maintenance',0))`);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`${this.environment.siteId}:maintenance`]);
       await client.query('DELETE FROM ownline_number_locks WHERE expires_at<=now()');
       // Old shop domains stop redirecting once their window ends (the API resolver already ignores expired redirects).
       await client.query(`UPDATE ownline_shop_domains SET status='DISABLED',disabled_at=now()
@@ -41,6 +42,7 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
       for (const lease of rows) {
         await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=hold_until,updated_at=now()
           WHERE id=$1 AND status='HELD'`, [lease.id]);
+        // Keep the existing OWNLINE_RESALE_COOLDOWN_DAYS setting for both lease-family sites.
         await client.query(`INSERT INTO ownline_number_releases(number_id,lease_id,released_at,relist_available_at)
           SELECT number_id,id,hold_until,hold_until+$2::int*interval '24 hours'
           FROM ownline_leases WHERE id=$1

@@ -37,7 +37,7 @@ export class OwnlineHolds {
   private async taken(client: Pick<PoolClient, 'query'>, shopId: string | null, numberId: string): Promise<never> {
     const { rows: [number] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [numberId]);
     throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
-      { alternatives: number ? await alternativeNumbers(client, shopId, number.phone_number.slice(2, 5)) : [] });
+      { alternatives: number ? await alternativeNumbers(client, shopId, this.environment.siteId, number.phone_number.slice(2, 5)) : [] });
   }
 
   /** `shopId` is the selling shop of the request host; the number must be listed by that shop. */
@@ -56,18 +56,19 @@ export class OwnlineHolds {
         WHERE held.user_id=$1 AND held.expires_at>now() FOR UPDATE OF held`, [userId]);
       // A repeat for the same number keeps the original expiry (P6) instead of extending the lock.
       if (current?.number_id === numberId) {
-        if (!await availableNumber(client, shopId, numberId, userId)) return this.taken(client, shopId, numberId);
+        if (!await availableNumber(client, shopId, this.environment.siteId, numberId, userId)) return this.taken(client, shopId, numberId);
         return this.holdView(client, shopId, current);
       }
-      const number = await availableNumber(client, shopId, numberId, userId);
+      const number = await availableNumber(client, shopId, this.environment.siteId, numberId, userId);
       if (!number) {
         const { rowCount } = await client.query(`SELECT 1 FROM phone_numbers n JOIN shops s ON s.connection_id=n.upstream_account_id
-          WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id='ownline'`, [numberId, shopId]);
+          WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id=$3`, [numberId, shopId, this.environment.siteId]);
         if (!rowCount) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
         return this.taken(client, shopId, numberId);
       }
       // A new hold for this buyer replaces the previous one instead of leaving two locks.
       await client.query('DELETE FROM ownline_number_locks WHERE user_id=$1', [userId]);
+      // Retain OWNLINE_LOCK_MINUTES as the established shared lease-family setting.
       const { rows: [created] } = await client.query<HoldRow>(`INSERT INTO ownline_number_locks(id,user_id,number_id,created_at,expires_at)
         VALUES(gen_random_uuid(),$1,$2,now(),now()+$3::int*interval '1 minute')
         RETURNING id,number_id,
