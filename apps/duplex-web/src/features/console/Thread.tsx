@@ -1,0 +1,227 @@
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
+import { api, errorText } from '../../lib/api';
+import { L } from '../../lib/i18n';
+import { dayHeading, isShortCode, listTime, phoneText, tailDigits, timeText } from '../../lib/format';
+import { Bubble, DayDivider } from '../../design/Bubble';
+import { CodeCard, CopyButton } from '../../design/CodeCard';
+import { SkeletonRows } from '../../design/feedback';
+import { IconArrowLeft, IconCheck, IconSearch } from '../../design/icons';
+import { Composer } from '../../design/Composer';
+import { StatusGlyph } from '../../design/StatusGlyph';
+import { ThreadList, type ThreadSummary } from '../../design/ThreadList';
+import { Arrow, Button, Label, LinkButton, Notice } from '../../design/primitives';
+import { ConsoleShell } from './ConsoleShell';
+import { leaseStatusText } from './Numbers';
+import { groupConversations, latestCode } from './threads';
+
+export function ThreadPage() {
+  const { leaseId = '' } = useParams();
+  return (
+    <ConsoleShell fill leaseId={leaseId} lineHref={id => `/app/n/${id}`}>
+      {leases => {
+        const lease = leases.find(item => item.id === leaseId);
+        if (!lease) {
+          return (
+            <div className="dx-page">
+              <Notice role="alert">{L('找不到这条线路，可能已经释放。', 'This line was not found; it may have been released.')}</Notice>
+              <LinkButton to="/app" variant="outline">{L('回到我的号码', 'Back to my numbers')}</LinkButton>
+            </div>
+          );
+        }
+        return <Conversations key={lease.id} lease={lease} />;
+      }}
+    </ConsoleShell>
+  );
+}
+
+function counterpartyTitle(counterparty: string) {
+  return isShortCode(counterparty) ? L(`短号 ${counterparty}`, `Short code ${counterparty}`) : phoneText(counterparty);
+}
+
+function Conversations({ lease }: { lease: OwnlineLease }) {
+  const [search, setSearch] = useSearchParams();
+  const [asideOpen, setAsideOpen] = useState(false);
+  const [filter, setFilter] = useState('');
+  const client = useQueryClient();
+  const messages = useInfiniteQuery({
+    queryKey: ['messages', lease.id],
+    queryFn: ({ pageParam, signal }) => api.messages(lease.id, pageParam, signal),
+    initialPageParam: null as string | null,
+    getNextPageParam: last => last.nextCursor ?? undefined,
+    refetchInterval: 10_000,
+  });
+  const all = useMemo(() => messages.data?.pages.flatMap(page => page.items) ?? [], [messages.data]);
+  const conversations = useMemo(() => groupConversations(all), [all]);
+  const requested = search.get('with');
+  const active = conversations.find(item => item.counterparty === requested) ?? null;
+  const desktopActive = active ?? conversations[0] ?? null;
+  const code = latestCode(all);
+
+  const markRead = useMutation({
+    mutationFn: (ids: string[]) => api.markRead(lease.id, ids),
+    onSuccess: () => { for (const key of [['messages', lease.id], ['inbox-page', lease.id], ['leases']]) client.invalidateQueries({ queryKey: key }); },
+  });
+  // On a phone the list is shown alone until a conversation is opened; only an opened conversation counts as read.
+  const wide = useWide();
+  const viewing = wide ? desktopActive : active;
+  const unreadIds = viewing?.messages.filter(item => !item.readAt).map(item => item.id) ?? [];
+  const unreadKey = unreadIds.join(',');
+  useEffect(() => {
+    if (unreadIds.length && !markRead.isPending) markRead.mutate(unreadIds.slice(0, 200));
+  }, [unreadKey]);
+
+  const needle = filter.trim().toLowerCase();
+  const threads: ThreadSummary[] = conversations.filter(item => !needle || item.counterparty.toLowerCase().includes(needle)
+    || item.messages.some(message => message.body.toLowerCase().includes(needle))).map(item => ({
+    key: item.counterparty,
+    counterparty: item.counterparty,
+    title: counterpartyTitle(item.counterparty),
+    time: listTime(item.latest.receivedAt),
+    last: item.latest.body,
+    unread: item.unread > 0,
+    to: `/app/n/${lease.id}?with=${encodeURIComponent(item.counterparty)}`,
+  }));
+
+  const layout = ['dx-thread-layout', active ? 'dx-thread-layout--has-thread' : '', asideOpen ? 'dx-thread-layout--aside-open' : ''].join(' ');
+  const held = lease.status !== 'ACTIVE';
+
+  return (
+    <div className={layout}>
+      <section className="dx-thread-layout__list" aria-label={L('会话', 'Conversations')}>
+        <div className="dx-thread-tools">
+          <label className="dx-search">
+            <IconSearch size={16} />
+            <span className="dx-visually-hidden">{L('搜索会话', 'Search conversations')}</span>
+            <input type="search" value={filter} onChange={event => setFilter(event.target.value)} placeholder={L('搜索号码或内容', 'Search number or text')} />
+          </label>
+          <button type="button" className="dx-icon-btn dx-icon-btn--line" title={L('全部标为已读', 'Mark all read')} aria-label={L('全部标为已读', 'Mark all read')}
+            disabled={!all.some(item => !item.readAt) || markRead.isPending}
+            onClick={() => markRead.mutate(all.filter(item => !item.readAt).map(item => item.id).slice(0, 200))}><IconCheck size={18} /></button>
+        </div>
+        {messages.isPending ? <div style={{ padding: 14 }}><SkeletonRows rows={5} height={64} /></div> : null}
+        {messages.isError ? <div style={{ padding: 22 }}><Notice role="alert">{errorText(messages.error)}</Notice></div> : null}
+        {messages.isSuccess && conversations.length === 0 ? (
+          <div style={{ padding: 22, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Label>{L('还没有短信', 'No messages yet')}</Label>
+            <p className="dx-muted" style={{ margin: 0 }}>{L(`把 ${phoneText(lease.number)} 填到需要验证的地方，短信到了会自动出现在这里。`, `Use ${phoneText(lease.number)} wherever you need a code; texts appear here automatically.`)}</p>
+          </div>
+        ) : null}
+        <ThreadList threads={threads} activeKey={desktopActive?.counterparty ?? null} label={L('会话列表', 'Conversation list')} />
+        {messages.hasNextPage ? (
+          <div style={{ padding: 16 }}>
+            <Button variant="outline" block onClick={() => messages.fetchNextPage()} disabled={messages.isFetchingNextPage}>
+              {messages.isFetchingNextPage ? L('读取中', 'Loading') : L('更早的短信', 'Older messages')}
+            </Button>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="dx-thread-layout__conv" aria-label={desktopActive ? L(`与 ${counterpartyTitle(desktopActive.counterparty)} 的会话`, `Conversation with ${counterpartyTitle(desktopActive.counterparty)}`) : L('会话', 'Conversation')}>
+        <div className="dx-conv-head">
+          <Link to={`/app/n/${lease.id}`} className="dx-icon-btn dx-conv-head__back" onClick={() => setSearch({})} aria-label={L('返回会话列表', 'Back to conversations')}><IconArrowLeft /></Link>
+          <span className="dx-conv-head__title">
+            <strong>{desktopActive ? counterpartyTitle(desktopActive.counterparty) : L('会话', 'Conversation')}</strong>
+            <span>{L(`经 ${phoneText(lease.number)}`, `via ${phoneText(lease.number)}`)}{desktopActive ? ` · ${L(`${desktopActive.messages.length} 条`, `${desktopActive.messages.length} messages`)}` : ''}</span>
+          </span>
+          {desktopActive && !isShortCode(desktopActive.counterparty) ? <CopyButton text={desktopActive.counterparty} className="dx-btn--ghost" label={L('复制号码', 'Copy number')} /> : null}
+          <Button variant="outline" className="dx-conv-head__details" onClick={() => setAsideOpen(open => !open)} aria-expanded={asideOpen}>{L('详情', 'Details')}</Button>
+        </div>
+        <ConversationScroll key={desktopActive?.counterparty ?? 'none'} messages={desktopActive?.messages ?? []} />
+        {held ? (
+          <div style={{ padding: '14px 24px', borderTop: 'var(--dx-rule) solid var(--dx-ink)', display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>{leaseStatusText(lease)}</span>
+            {lease.renewable ? <LinkButton to={`/app/numbers/${lease.id}?renew=1`}>{L('续租恢复收码', 'Renew to resume')} <Arrow /></LinkButton> : null}
+          </div>
+        ) : null}
+        <Composer
+          from={phoneText(lease.number).replace('+1 ', '')}
+          enabled={false}
+          disabledReason={L('发送功能即将开放，现在可以正常收短信', 'Sending is coming soon; receiving works now')}
+        />
+      </section>
+
+      <aside className="dx-thread-layout__aside" aria-label={L('详情', 'Details')}>
+        {asideOpen ? (
+          <div style={{ padding: '12px 16px', borderBottom: 'var(--dx-rule) solid var(--dx-ink)' }}>
+            <Button variant="ghost" onClick={() => setAsideOpen(false)}>{L('关闭', 'Close')}</Button>
+          </div>
+        ) : null}
+        {desktopActive ? (
+          <div className="dx-aside-block">
+            <Label>{L('对方', 'Contact')}</Label>
+            <span className="dx-numeral-l" aria-hidden="true" style={{ fontSize: `min(72px, calc(100cqw / ${(tailDigits(desktopActive.counterparty).length * 0.98).toFixed(2)}))` }}>
+              {tailDigits(desktopActive.counterparty)}
+            </span>
+            <span style={{ fontSize: 15 }}>{counterpartyTitle(desktopActive.counterparty)}</span>
+            <span className="dx-muted" style={{ fontSize: 13 }}>{L(`共 ${desktopActive.messages.length} 条`, `${desktopActive.messages.length} messages`)}</span>
+          </div>
+        ) : null}
+        <CodeCard code={code?.code ?? null} source={code ? counterpartyTitle(code.sender) : undefined} time={code ? listTime(code.receivedAt) : undefined} />
+        <div className="dx-aside-block">
+          <Label>{L('线路', 'Line')}</Label>
+          <span style={{ fontSize: 15 }}>{leaseStatusText(lease)}</span>
+          {lease.renewable ? <LinkButton to={`/app/numbers/${lease.id}?renew=1`} variant="outline">{L('续租', 'Renew')}</LinkButton> : null}
+          <LinkButton to={`/app/forwarding?lease=${lease.id}`} variant="ghost" style={{ paddingLeft: 0, justifyContent: 'flex-start' }}>{L('设置验证码转发', 'Set up forwarding')} <Arrow /></LinkButton>
+        </div>
+        <div className="dx-aside-block" style={{ borderBottom: 0 }}>
+          <Label>{L('发送状态', 'Delivery')}</Label>
+          <div className="dx-legend">
+            <StatusGlyph glyph="queued" />
+            <StatusGlyph glyph="sending" />
+            <StatusGlyph glyph="delivered" />
+            <StatusGlyph glyph="failed" text={L('未送达 · 可重发', 'Not delivered · retry')} />
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}
+
+function useWide() {
+  const query = '(min-width: 720px)';
+  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const update = () => setWide(list.matches);
+    list.addEventListener('change', update);
+    return () => list.removeEventListener('change', update);
+  }, []);
+  return wide;
+}
+
+function ConversationScroll({ messages }: { messages: OwnlineMessage[] }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const seen = useRef<Set<string> | null>(null);
+  const last = messages[messages.length - 1]?.id;
+  useEffect(() => {
+    const element = ref.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [last]);
+  // Messages present when the conversation first has data are not "new"; only later arrivals animate in.
+  const firstPaint = seen.current === null && messages.length > 0;
+  if (firstPaint) seen.current = new Set(messages.map(item => item.id));
+  useEffect(() => { if (seen.current) messages.forEach(item => seen.current!.add(item.id)); });
+
+  if (messages.length === 0) {
+    return <div ref={ref} className="dx-conv-scroll"><p className="dx-muted" style={{ margin: 'auto', textAlign: 'center' }}>{L('选择左侧的会话', 'Pick a conversation')}</p></div>;
+  }
+  let previousDay = '';
+  return (
+    <div ref={ref} className="dx-conv-scroll" aria-live="polite" aria-relevant="additions">
+      {messages.map(message => {
+        const day = dayHeading(message.receivedAt);
+        const divider = day !== previousDay;
+        previousDay = day;
+        return (
+          <Fragment key={message.id}>
+            {divider ? <DayDivider>{day}</DayDivider> : null}
+            <Bubble direction="in" body={message.body} code={message.code} time={timeText(message.receivedAt)} fresh={Boolean(seen.current) && !seen.current!.has(message.id)} />
+          </Fragment>
+        );
+      })}
+    </div>
+  );
+}

@@ -1,0 +1,278 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import type { OwnlineLease } from '@linepool/contracts/ownline';
+import { api, errorText, isNotOpen, newKey } from '../../lib/api';
+import { L } from '../../lib/i18n';
+import { dateText, daysLeft, phoneText } from '../../lib/format';
+import { useSession } from '../../lib/session';
+import { CopyButton } from '../../design/CodeCard';
+import { NumberDisplay } from '../../design/NumberDisplay';
+import { QuotaTicks } from '../../design/QuotaTicks';
+import { ComingSoon, Dialog, SkeletonRows, useToast } from '../../design/feedback';
+import { IconChat, IconChevron, IconCode, IconForward, IconPack, IconRefresh, IconShield } from '../../design/icons';
+import { Button, Label, LinkButton, Notice, Pulse } from '../../design/primitives';
+import { PlanPicker } from '../buy/PlanPicker';
+import { ConsoleShell } from './ConsoleShell';
+import { leaseStatusText } from './Numbers';
+
+export function NumberDetail() {
+  const { leaseId = '' } = useParams();
+  return (
+    <ConsoleShell>
+      {leases => {
+        const lease = leases.find(item => item.id === leaseId);
+        if (!lease) {
+          return (
+            <div className="dx-page">
+              <Notice role="alert">{L('找不到这个号码。', 'Number not found.')}</Notice>
+              <LinkButton to="/app/numbers" variant="outline">{L('回到我的号码', 'Back to my numbers')}</LinkButton>
+            </div>
+          );
+        }
+        return <Detail key={lease.id} lease={lease} />;
+      }}
+    </ConsoleShell>
+  );
+}
+
+function Detail({ lease }: { lease: OwnlineLease }) {
+  const [search, setSearch] = useSearchParams();
+  const [dialog, setDialog] = useState<'renew' | 'pack' | 'hold' | null>(null);
+  useEffect(() => {
+    if (search.get('renew')) setDialog('renew');
+    else if (search.get('pack')) setDialog('pack');
+    else if (search.get('hold')) setDialog('hold');
+  }, [search]);
+  const close = () => { setDialog(null); if ([...search.keys()].length) setSearch({}, { replace: true }); };
+  const detail = useQuery({ queryKey: ['lease', lease.id], queryFn: ({ signal }) => api.lease(lease.id, signal) });
+  const released = lease.status === 'RELEASED';
+  const held = lease.status === 'HELD';
+  const total = Math.max(1, (new Date(lease.expiresAt).getTime() - new Date(lease.startedAt).getTime()) / 86_400_000);
+  const used = Math.min(1, Math.max(0, (Date.now() - new Date(lease.startedAt).getTime()) / 86_400_000 / total));
+
+  return (
+    <div className="dx-page dx-console__main">
+      <nav aria-label={L('位置', 'Breadcrumb')} className="dx-crumbs"><Link to="/app/numbers">{L('我的号码', 'My numbers')}</Link><IconChevron size={14} /><span>{phoneText(lease.number)}</span></nav>
+
+      <section className="dx-number-hero">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+          <Label>{leaseStatusText(lease)}</Label>
+          <NumberDisplay number={lease.number} size="xl" signal={0} thin={2} />
+        </div>
+        <div className="dx-number-hero__actions">
+          <CopyButton text={phoneText(lease.number).replace(/\s/g, '')} className="dx-btn--outline" label={L('复制号码', 'Copy number')} />
+          {!released ? <LinkButton to={`/app/n/${lease.id}`} variant="ink"><IconChat size={18} />{L('打开对话', 'Open messages')}</LinkButton> : null}
+        </div>
+      </section>
+
+      {held ? (
+        <Notice role="status">
+          <span style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>{L(`这个号码已到期，停止收码。保留到 ${dateText(lease.holdUntil)}，过后会被回收。`, `This number has ended and stopped receiving. It is kept until ${dateText(lease.holdUntil)}.`)}</span>
+            {lease.renewable ? <Button onClick={() => setDialog('renew')}>{L('续租恢复收码', 'Renew to resume')}</Button> : null}
+          </span>
+        </Notice>
+      ) : null}
+      {released ? <Notice>{L('号码已过保留期并被回收，下面只保留你租用期间的记录。', 'This number was released; only your own history is kept below.')}</Notice> : null}
+
+      {!released ? (
+        <div className="dx-action-grid">
+          <ActionTile icon={<IconRefresh />} title={L('续租', 'Renew')} text={L('从到期日往后顺延，号码不会断。', 'Extends from the end date without a gap.')} onClick={() => setDialog('renew')} disabled={!lease.renewable} />
+          <ActionTile icon={<IconPack />} title={L('加购短信包', 'Add messages')} text={L('额度用完或不够时补充。', 'Top up when the allowance runs low.')} onClick={() => setDialog('pack')} disabled={held} />
+          <ActionTile icon={<IconShield />} title={L('保号', 'Keep number')} text={L('暂时不用也把号码留给你。', 'Keep it yours while you don’t need it.')} onClick={() => setDialog('hold')} soon />
+          <ActionTile icon={<IconForward />} title={L('验证码转发', 'Forwarding')} text={L('推到 Telegram、邮箱或 Webhook。', 'Push to Telegram, email or a webhook.')} to={`/app/forwarding?lease=${lease.id}`} />
+        </div>
+      ) : null}
+
+      <div className="dx-grid-2">
+        <section className="dx-panel" aria-label={L('租期', 'Term')}>
+          <header className="dx-panel__head"><span className="dx-label">{L('号码的一生', 'Lifecycle')}</span></header>
+          <div className="dx-panel__body">
+            <div className="dx-lifecycle">
+              <div className={held || released ? 'dx-lifecycle__seg dx-lifecycle__seg--past' : 'dx-lifecycle__seg dx-lifecycle__seg--now'} style={!held && !released ? { borderImage: `linear-gradient(90deg, var(--dx-signal) ${used * 100}%, var(--dx-off) ${used * 100}%) 1` } : undefined}>
+                <strong>{L('租期', 'Term')}</strong>{dateText(lease.startedAt)} – {dateText(lease.expiresAt)}
+              </div>
+              <div className={held ? 'dx-lifecycle__seg dx-lifecycle__seg--now' : released ? 'dx-lifecycle__seg dx-lifecycle__seg--past' : 'dx-lifecycle__seg'}>
+                <strong>{L('保留期', 'Hold')}</strong>{L(`到 ${dateText(lease.holdUntil)}`, `until ${dateText(lease.holdUntil)}`)}
+              </div>
+              <div className={released ? 'dx-lifecycle__seg dx-lifecycle__seg--now' : 'dx-lifecycle__seg'}><strong>{L('回收', 'Released')}</strong>{L('之后可能给别人', 'may go to someone else')}</div>
+            </div>
+            <p className="dx-muted" style={{ margin: 0, fontSize: 14 }}>
+              {L('到期后号码先替你保留，期间续租可以保住号码；保留期内收到的短信不会显示。', 'After the end date the number is kept for you; renewing in that window keeps it. Texts during the hold are not shown.')}
+            </p>
+            {!released && !held ? <span style={{ fontWeight: 600 }}>{L(`还有 ${daysLeft(lease.expiresAt)} 天到期`, `${daysLeft(lease.expiresAt)} days left`)}</span> : null}
+          </div>
+        </section>
+
+        <section className="dx-panel" aria-label={L('额度', 'Allowance')}>
+          <header className="dx-panel__head"><span className="dx-label">{L('短信额度', 'Message allowance')}</span>
+            {!released && !held ? <Button variant="ghost" onClick={() => setDialog('pack')}>{L('加购', 'Add')}</Button> : null}</header>
+          <div className="dx-panel__body">
+            <QuotaTicks quota={lease.quota} />
+            <p className="dx-muted" style={{ margin: 0, fontSize: 14 }}>{L('收到和发出的短信都会占用额度。额度由运营商统计，可能有几分钟延迟。', 'Both received and sent texts use the allowance. Counts come from the carrier and may lag a few minutes.')}</p>
+            {detail.data?.packs.length ? (
+              <ul className="dx-rows">
+                {detail.data.packs.map(pack => (
+                  <li key={pack.id} className="dx-row" style={{ padding: '10px 0' }}>
+                    <span className="dx-row__main"><span className="dx-row__title">{L(`短信包 ${pack.size} 条`, `${pack.size}-message pack`)}</span><span className="dx-row__sub">{pack.orderNo} · {dateText(pack.createdAt)}</span></span>
+                    <span className="dx-row__end">{pack.status === 'APPLIED' ? L('已到账', 'Applied') : pack.status === 'PENDING' ? L('处理中', 'Processing') : L('失败，已退积分', 'Failed, refunded')}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </section>
+      </div>
+
+      <section className="dx-panel" aria-label={L('租用记录', 'Paid periods')}>
+        <header className="dx-panel__head"><span className="dx-label">{L('租用记录', 'Paid periods')}</span><Link to={`/app/codes?lease=${lease.id}`}><IconCode size={16} /> {L('这个号码的验证码', 'Codes on this number')}</Link></header>
+        {detail.isPending ? <div className="dx-panel__body"><SkeletonRows rows={2} height={40} /></div> : null}
+        {detail.isError ? <div className="dx-panel__body"><Notice role="alert">{errorText(detail.error)}</Notice></div> : null}
+        {detail.data ? (
+          <div className="dx-table-wrap" style={{ border: 0 }}>
+            <table className="dx-table dx-table--stack">
+              <thead><tr><th>{L('订单', 'Order')}</th><th>{L('时长', 'Term')}</th><th>{L('开始', 'From')}</th><th>{L('结束', 'To')}</th></tr></thead>
+              <tbody>
+                {detail.data.periods.map(period => (
+                  <tr key={period.orderNo}><td className="dx-mono">{period.orderNo}</td><td data-label={L('时长', 'Term')}>{L(`${period.days} 天`, `${period.days} days`)}</td><td data-label={L('开始', 'From')}>{dateText(period.startsAt)}</td><td data-label={L('结束', 'To')}>{dateText(period.endsAt)}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+        <div className="dx-panel__body" style={{ paddingTop: 12 }}>
+          <span className="dx-muted" style={{ fontSize: 14 }}>{L('你只能看到自己租用期间收到的短信，之前和之后的都看不到。', 'You only see texts received during your own paid periods.')}</span>
+        </div>
+      </section>
+
+      <RenewDialog lease={lease} open={dialog === 'renew'} onClose={close} />
+      <PackDialog lease={lease} open={dialog === 'pack'} onClose={close} />
+      <HoldDialog lease={lease} open={dialog === 'hold'} onClose={close} />
+    </div>
+  );
+}
+
+function ActionTile({ icon, title, text, onClick, to, disabled, soon }: { icon: ReactNode; title: string; text: string; onClick?: () => void; to?: string; disabled?: boolean; soon?: boolean }) {
+  const body = (
+    <>
+      <span className="dx-action__icon">{icon}</span>
+      <span className="dx-action__title">{title}{soon ? <span className="dx-side__soon" style={{ marginLeft: 8 }}>{L('预告', 'Soon')}</span> : null}</span>
+      <span className="dx-action__text">{text}</span>
+    </>
+  );
+  return to
+    ? <Link to={to} className="dx-action">{body}</Link>
+    : <button type="button" className="dx-action" onClick={onClick} disabled={disabled}>{body}</button>;
+}
+
+function useAfterOrder(lease: OwnlineLease) {
+  const { refresh } = useSession();
+  const client = useQueryClient();
+  return async () => {
+    await refresh();
+    for (const key of [['leases'], ['lease', lease.id], ['renewal', lease.id], ['points'], ['orders']]) client.invalidateQueries({ queryKey: key });
+  };
+}
+
+function Balance() {
+  const { session } = useSession();
+  return session.status === 'user'
+    ? <span className="dx-muted" style={{ fontSize: 14 }}>{L(`当前余额 ${session.user.pointsBalance} 积分`, `Balance ${session.user.pointsBalance} points`)} · <Link to="/app/points">{L('充值', 'Top up')}</Link></span>
+    : null;
+}
+
+function RenewDialog({ lease, open, onClose }: { lease: OwnlineLease; open: boolean; onClose: () => void }) {
+  const toast = useToast();
+  const [days, setDays] = useState<number | null>(null);
+  const [key, setKey] = useState(newKey);
+  const after = useAfterOrder(lease);
+  const options = useQuery({ queryKey: ['renewal', lease.id], queryFn: ({ signal }) => api.renewalOptions(lease.id, signal), enabled: open });
+  const plans = options.data?.options ?? [];
+  useEffect(() => { if (days === null && plans.length) setDays(plans.slice().sort((a, b) => a.days - b.days)[0]!.days); }, [plans, days]);
+  const chosen = plans.find(plan => plan.days === days) ?? null;
+  const renew = useMutation({
+    mutationFn: () => api.renew(lease.id, { planDays: chosen!.days, quoteVersion: chosen!.quoteVersion }, key),
+    onSuccess: async order => { setKey(newKey()); await after(); toast(L(`已续租，到期日 ${order.expiresAt ? dateText(order.expiresAt) : ''}`, `Renewed until ${order.expiresAt ? dateText(order.expiresAt) : ''}`), 'signal'); onClose(); },
+  });
+  return (
+    <Dialog open={open} onClose={onClose} title={L(`续租 ${phoneText(lease.number)}`, `Renew ${phoneText(lease.number)}`)}
+      footer={<>
+        <Button variant="outline" onClick={onClose}>{L('取消', 'Cancel')}</Button>
+        <Button disabled={!chosen || renew.isPending} onClick={() => renew.mutate()}>
+          {renew.isPending ? L('处理中', 'Working') : chosen ? L(`用 ${chosen.points} 积分续租`, `Renew for ${chosen.points} points`) : L('选择时长', 'Choose a term')}
+        </Button>
+      </>}>
+      {options.isPending ? <Pulse label={L('正在读取价格', 'Loading prices')} /> : null}
+      {options.isError ? <Notice role="alert">{errorText(options.error)}</Notice> : null}
+      {options.isSuccess && !options.data.renewable ? <Notice>{L('这个号码现在不能续租。', 'This number can’t be renewed right now.')}</Notice> : null}
+      {plans.length ? <PlanPicker plans={plans} value={days} onChange={setDays} name={`renew-${lease.id}`} /> : null}
+      {chosen ? <span>{L(`续租后到期：`, `New end date: `)}<strong>{dateText(chosen.newExpiresAt)}</strong></span> : null}
+      {renew.isError ? <Notice role="alert">{errorText(renew.error)}</Notice> : null}
+      <Balance />
+    </Dialog>
+  );
+}
+
+function PackDialog({ lease, open, onClose }: { lease: OwnlineLease; open: boolean; onClose: () => void }) {
+  const toast = useToast();
+  const [size, setSize] = useState<number | null>(null);
+  const [key, setKey] = useState(newKey);
+  const after = useAfterOrder(lease);
+  const packs = useQuery({ queryKey: ['packs'], queryFn: ({ signal }) => api.packs(signal), enabled: open, retry: false });
+  const available = (packs.data ?? []).filter(pack => pack.points !== null);
+  const chosen = available.find(pack => pack.size === size) ?? null;
+  const buy = useMutation({
+    mutationFn: () => api.buyPack(lease.id, { size: chosen!.size }, key),
+    onSuccess: async () => { setKey(newKey()); await after(); toast(L('短信包已提交，到账后额度会自动增加', 'Pack ordered; the allowance updates once applied'), 'signal'); onClose(); },
+  });
+  const notOpen = packs.isError && isNotOpen(packs.error);
+  return (
+    <Dialog open={open} onClose={onClose} title={L('加购短信包', 'Add messages')}
+      footer={<>
+        <Button variant="outline" onClick={onClose}>{L('取消', 'Cancel')}</Button>
+        <Button disabled={!chosen || buy.isPending || notOpen} onClick={() => buy.mutate()}>{chosen ? L(`用 ${chosen.points} 积分购买`, `Buy for ${chosen.points} points`) : L('选择数量', 'Choose a size')}</Button>
+      </>}>
+      <QuotaTicks quota={lease.quota} />
+      {packs.isPending ? <Pulse label={L('正在读取', 'Loading')} /> : null}
+      {notOpen ? <ComingSoon>{L('短信包暂未开放，开放后可以在这里直接购买。', 'Message packs aren’t open yet; you’ll buy them here once they are.')}</ComingSoon> : null}
+      {packs.isError && !notOpen ? <Notice role="alert">{errorText(packs.error)}</Notice> : null}
+      {available.length ? (
+        <div className="dx-presets" role="radiogroup" aria-label={L('短信包', 'Packs')}>
+          {available.map(pack => (
+            <button key={pack.size} type="button" role="radio" aria-checked={size === pack.size} className="dx-area" aria-pressed={size === pack.size} onClick={() => setSize(pack.size)}>
+              <span className="dx-area__code">{pack.size}</span><span className="dx-area__meta" style={{ fontSize: 13 }}>{L(`${pack.points} 积分`, `${pack.points} pts`)}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <span className="dx-muted" style={{ fontSize: 14 }}>{L('短信包只用于这个号码，到账后额度累加，到期不退。', 'Packs apply to this number only, add to the allowance and are non-refundable.')}</span>
+      {buy.isError ? <Notice role="alert">{errorText(buy.error)}</Notice> : null}
+      <Balance />
+    </Dialog>
+  );
+}
+
+/** Paid hold (task T2): UI ready; the order endpoint is not live yet, so the action stays disabled. */
+function HoldDialog({ lease, open, onClose }: { lease: OwnlineLease; open: boolean; onClose: () => void }) {
+  const [days, setDays] = useState(30);
+  return (
+    <Dialog open={open} onClose={onClose} title={L('保号', 'Keep this number')}
+      footer={<>
+        <Button variant="outline" onClick={onClose}>{L('关闭', 'Close')}</Button>
+        <Button disabled>{L(`保号 ${days} 天`, `Keep for ${days} days`)}</Button>
+      </>}>
+      <ComingSoon />
+      <p style={{ margin: 0 }}>{L('暂时不需要收码，但想把号码一直留着？保号期间号码只属于你，不会给别人。', 'Not using it for now but want to keep it? While kept, the number stays yours.')}</p>
+      <div className="dx-presets" role="radiogroup" aria-label={L('保号时长', 'Hold length')}>
+        {[30, 90, 180].map(value => (
+          <button key={value} type="button" role="radio" aria-checked={days === value} aria-pressed={days === value} className="dx-area" onClick={() => setDays(value)}>
+            <span className="dx-area__code">{value}</span><span className="dx-area__meta" style={{ fontSize: 13 }}>{L('天', 'days')}</span>
+          </button>
+        ))}
+      </div>
+      <Notice>{L('保号期间不能收短信，也不会转发。想收码时正常续租即可。', 'Texts are not received or forwarded while kept. Renew whenever you need codes again.')}</Notice>
+      <span className="dx-muted" style={{ fontSize: 14 }}>{L(`当前保留到 ${dateText(lease.holdUntil)}。`, `Currently kept until ${dateText(lease.holdUntil)}.`)}</span>
+    </Dialog>
+  );
+}

@@ -11,7 +11,8 @@
     "services/core",
     "apps/linepool-web",
     "apps/once-web",
-    "apps/ownline-web"
+    "apps/ownline-web",
+    "apps/duplex-web"
   ],
   "scripts": {
     "dev:all": "npm run contracts:build && npm run build --workspace @linepool/ui-react && concurrently -k --names web,api,contracts \"npm exec --workspace @linepool/ui-react -- vite --host 127.0.0.1 --port 5178 --strictPort\" \"npm run api:dev\" \"npm run contracts:watch\"",
@@ -49,6 +50,13 @@
     "ownline:api:start": "npm run start:ownline --workspace @linepool/react-backend",
     "ownline:worker:dev": "npm run contracts:build && npm run dev:ownline:worker --workspace @linepool/react-backend",
     "ownline:worker:start": "npm run start:ownline:worker --workspace @linepool/react-backend",
+    "duplex:api:dev": "npm run contracts:build && npm run dev:duplex --workspace @linepool/react-backend",
+    "duplex:api:start": "npm run start:duplex --workspace @linepool/react-backend",
+    "duplex:worker:dev": "npm run contracts:build && npm run dev:duplex:worker --workspace @linepool/react-backend",
+    "duplex:worker:start": "npm run start:duplex:worker --workspace @linepool/react-backend",
+    "duplex:web:dev": "npm run contracts:build && npm run dev --workspace @duplex/web",
+    "duplex:web:typecheck": "npm run contracts:build && npm run typecheck --workspace @duplex/web",
+    "duplex:web:build": "npm run contracts:build && npm run build --workspace @duplex/web",
     "admin:grant": "npm run admin:grant --prefix services/core --"
   }
 }
