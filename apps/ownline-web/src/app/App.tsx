@@ -4,8 +4,15 @@ import { OriginalScene } from '../linepool/welcome/WelcomeShared';
 const AuthPage = lazy(() => import('../linepool/auth/AuthPage'));
 import { ownlineRoute } from '../ownline/routes';
 import { handleSiteLink, normalizeAddress } from './router';
+import { SiteGate, SiteNotFound, useSite } from '../ownline/site';
+import { ShopHome } from '../ownline/shop/Showcase';
 
 export default function App() {
+  return <SiteGate><SiteRoutes /></SiteGate>;
+}
+
+function SiteRoutes() {
+  const site = useSite();
   const [address, setAddress] = useState(() => window.location.pathname + window.location.search);
   useEffect(() => {
     const sync = () => {
@@ -22,6 +29,8 @@ export default function App() {
     };
   }, []);
   const path = address.split('?')[0]!;
+  if (site.kind === 'SHOP' && /^\/(agent|admin|s)(\/|$)/.test(path)) return <SiteNotFound />;
+  if (site.kind === 'SHOP' && path === '/') return <ShopHome />;
   // OwnLine pages: home, buy flow, buyer, agent, admin and the white-label shop preview.
   const ownline = ownlineRoute(path);
   if (ownline) return ownline;

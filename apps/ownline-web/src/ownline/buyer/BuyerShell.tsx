@@ -19,6 +19,7 @@ import { MockPaymentPage } from '../payment/MockPaymentPage';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
 import { digits, formatSender, readNotify, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
+import { useSiteBrand } from '../site';
 
 const NAV: NavGroup[] = [
   { label: L('我的', 'Mine'), items: [
@@ -43,10 +44,11 @@ const NAV: NavGroup[] = [
 /** /app, /app/inbox, /app/numbers, /app/numbers/:leaseId, /app/orders, /app/points, /app/account */
 export default function BuyerShell({ path }: { path: string }) {
   const { session, refresh } = useSession();
+  const { isShop } = useSiteBrand();
   useEffect(() => {
     if (session.status === 'anonymous') go(loginHref(), true);
-    if (session.status === 'user' && session.user.authKind === 'PINCLODE' && session.user.role !== 'ADMIN') go('/agent', true);
-  }, [session]);
+    if (session.status === 'user' && session.user.authKind === 'PINCLODE' && session.user.role !== 'ADMIN') go(isShop ? '/' : '/agent', true);
+  }, [session, isShop]);
   if (session.status === 'loading' || session.status === 'anonymous') return <ConsoleLoading label={L('正在打开你的号码', 'Opening your numbers')} />;
   if (session.status === 'error') return <div className="ol-app"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
   return <BuyerConsole path={path} user={session.user} refresh={refresh} />;
@@ -63,7 +65,7 @@ export type BuyerCtx = {
 };
 
 function BuyerConsole({ path, user, refresh }: { path: string; user: User; refresh: () => void }) {
-  const site = useLoad(signal => api.site(signal));
+  const { isShop } = useSiteBrand();
   const leases = useLoad(signal => api.leases(signal), [], 30000);
   const list = leases.data ?? [];
   const ids = list.map(l => l.id).join(',');
@@ -78,7 +80,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   }, [ids, leases.data ? 1 : 0], 12000);
   const orders = useLoad(signal => api.orders(null, signal), [], 60000);
   const points = useLoad(signal => api.points(null, signal), [], 60000);
-  const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); site.reload(); refresh(); };
+  const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); refresh(); };
 
   // New-code toast (and optional browser notification) for messages that arrive while the console is open.
   const seen = useRef<Set<string> | null>(null);
@@ -131,7 +133,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   else if (segments[1] === 'numbers' && segments[2]) { current = '/app/numbers'; page = <NumberDetailPage key={segments[2]} leaseId={segments[2]} balance={user.pointsBalance} onChanged={reloadAll} />; }
   else if (segments[1] === 'numbers') { current = '/app/numbers'; page = <NumbersPage {...ctx} />; }
   else if (segments[1] === 'orders') { current = '/app/orders'; page = <OrdersPage {...ctx} />; }
-  else if (segments[1] === 'points' && segments[2] === 'mock') {
+  else if (segments[1] === 'points' && segments[2] === 'mock' && !isShop) {
     current = '/app/points';
     page = <MockPaymentPage orderId={new URLSearchParams(window.location.search).get('orderId')} getOverview={api.rechargeOverview} getOrder={api.rechargeOrder} mockPay={api.mockRechargePay} />;
   }
@@ -147,10 +149,9 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   const next = [...active].sort((a, b) => time(a.expiresAt) - time(b.expiresAt))[0];
   const tone = alerts.some(a => a.tone === 'bad') ? 'bad' : alerts.some(a => a.tone === 'warn') ? 'warn' : 'ok';
   const groups = NAV.map(group => ({ ...group, items: group.items.map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: alerts.filter(alert => alert.tone === 'bad' || alert.tone === 'warn').length || undefined } : item) }));
-  const brand = site.error || !site.data || (site.data.kind !== 'SHOP' && site.data.kind !== 'OFFICIAL') ? null : site.data.kind === 'SHOP' ? { name: site.data.shop.name, logoUrl: site.data.shop.logoUrl } : undefined;
 
-  return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" brand={brand} groups={groups} current={current} alerts={alerts} onRefresh={reloadAll} search={search}
-    user={{ name: user.displayName, sub: user.publicNo ? L(`U${user.publicNo} · 本站账号`, `U${user.publicNo} · Local account`) : L('本站账号', 'Local account') }} onLogout={() => void logout()}
+  return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" groups={groups} current={current} alerts={alerts} onRefresh={reloadAll} search={search}
+    user={{ name: user.displayName, sub: isShop ? user.publicNo ? L(`U${user.publicNo} · 本店买家账号`, `U${user.publicNo} · Shop buyer account`) : L('本店买家账号', 'Shop buyer account') : user.publicNo ? L(`U${user.publicNo} · 本站账号`, `U${user.publicNo} · Local account`) : L('本站账号', 'Local account') }} onLogout={() => void logout()}
     status={<a href="/app/points" className="oc-status ob-status">
       <strong><i className="oc-status-dot" data-tone={tone} aria-hidden="true" />{L('积分', 'Points')} <b className="ob-status-pts">{user.pointsBalance}</b></strong>
       <span>{leases.data ? L(`${active.length} 个号码使用中`, `${active.length} numbers in use`) : L('正在读取号码…', 'Loading numbers…')}</span>

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Bell, ChevronRight, CornerDownLeft, LogOut, Menu, RefreshCw, Search, X, type LucideIcon } from 'lucide-react';
-import { Brand, ConsoleBrandContext, LangToggle, ThemeToggle, go } from '../ui';
-import { Seal } from '../ink';
+import { Brand, LangToggle, ThemeToggle, go } from '../ui';
+import { BrandSymbol } from '../BrandMark';
 import { AlertList, type AlertItem } from './kit';
 import './console.css';
 import { L } from '../i18n';
@@ -14,8 +14,8 @@ export type PaletteHit = { key: string; label: string; sub?: string; href: strin
  * Workbench frame shared by the agent and admin consoles: ink sidebar with grouped navigation and a status block,
  * a top bar with breadcrumb, Ctrl+K command palette, alert bell and refresh.
  */
-export function ConsoleShell({ area, brandHref, brand, groups, current, alerts, status, user, onLogout, onRefresh, search, children }: {
-  area: string; brandHref: string; brand?: { name: string; logoUrl: string | null } | null; groups: NavGroup[]; current: string; alerts: AlertItem[]; status?: ReactNode;
+export function ConsoleShell({ area, brandHref, groups, current, alerts, status, user, onLogout, onRefresh, search, children }: {
+  area: string; brandHref: string; groups: NavGroup[]; current: string; alerts: AlertItem[]; status?: ReactNode;
   user: { name: string; sub: string }; onLogout: () => void; onRefresh?: () => void; search?: (term: string) => PaletteHit[]; children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -40,12 +40,10 @@ export function ConsoleShell({ area, brandHref, brand, groups, current, alerts, 
   }, []);
   const refresh = () => { if (!onRefresh) return; setSpin(true); onRefresh(); window.setTimeout(() => setSpin(false), 800); };
 
-  return <ConsoleBrandContext.Provider value={brand === null ? L('号码服务', 'Number service') : brand?.name}><div className="ol-app oc-shell">
+  return <div className="ol-app oc-shell">
     <a className="oc-skip" href="#oc-content">{L('跳到正文', 'Skip to content')}</a>
     <aside className={`oc-side${open ? ' is-open' : ''}`} aria-label={L(`${area}导航`, `${area} navigation`)}>
-      <div className="oc-side-brand">{brand === undefined ? <Brand href={brandHref} /> : brand === null ? <span className="ol-brand" aria-hidden="true" /> : <a href={brandHref} className="ol-brand" aria-label={brand.name}>
-        {brand.logoUrl ? <img src={brand.logoUrl} alt="" style={{ width: 40, height: 40, objectFit: 'contain', borderRadius: 6 }} /> : <Seal chars={brand.name.slice(0, 2)} size={40} />}
-        <span className="ol-brand-word"><b>{brand.name}</b></span></a>}<span className="oc-side-area">{area}</span></div>
+      <div className="oc-side-brand"><Brand href={brandHref} /><span className="oc-side-area">{area}</span></div>
       <nav className="oc-nav">{groups.map(group => <div key={group.label}>
         <p>{group.label}</p>
         <ul>{group.items.map(item => { const Icon = item.icon; return <li key={item.path}>
@@ -84,7 +82,7 @@ export function ConsoleShell({ area, brandHref, brand, groups, current, alerts, 
       <div id="oc-content" className="oc-content" key={current}>{children}</div>
     </div>
     {palette && <Palette groups={groups} search={search} onClose={() => setPalette(false)} />}
-  </div></ConsoleBrandContext.Provider>;
+  </div>;
 }
 
 function Palette({ groups, search, onClose }: { groups: NavGroup[]; search?: (term: string) => PaletteHit[]; onClose: () => void }) {
@@ -126,5 +124,5 @@ function Palette({ groups, search, onClose }: { groups: NavGroup[]; search?: (te
 
 /** Full-screen loading state shown while the session is resolved. */
 export function ConsoleLoading({ label = L('正在进入工作台', 'Opening your console') }: { label?: string }) {
-  return <div className="ol-app oc-shell" style={{ display: 'block' }}><div className="oc-loading" role="status" aria-live="polite"><Seal chars="专属" size={64} /><span>{label}</span></div></div>;
+  return <div className="ol-app oc-shell" style={{ display: 'block' }}><div className="oc-loading" role="status" aria-live="polite"><BrandSymbol size={64} /><span>{label}</span></div></div>;
 }

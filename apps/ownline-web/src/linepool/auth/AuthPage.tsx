@@ -14,6 +14,8 @@ import { Flaps, reducedMotion, useClock } from '../home/Flaps';
 import '../home/home.css';
 import './auth.css';
 import { BrandWord } from '../../ownline/BrandMark';
+import { useSiteBrand } from '../../ownline/site';
+import { useTitle } from '../../ownline/ui';
 
 const api = createLinepoolApi();
 export const AUTH_PATHS = { login: '/login', register: '/register' } as const;
@@ -62,9 +64,11 @@ function strength(password: string) {
 export default function AuthPage({ register }: { register: boolean }) {
   const p = useDisplayPreferences();
   const { t } = p;
+  const brand = useSiteBrand();
   const clock = useClock();
-  const agentLogin = !register && isAgentRedirect();
-  const switchingAccount = new URLSearchParams(window.location.search).get('switchAccount') === 'local';
+  const agentLogin = !brand.isShop && !register && isAgentRedirect();
+  const switchingAccount = !brand.isShop && new URLSearchParams(window.location.search).get('switchAccount') === 'local';
+  useTitle(t(register ? '注册' : agentLogin ? '代理登录' : '登录'));
   const [checking, setChecking] = useState(true);
   const [connection, setConnection] = useState('');
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -87,24 +91,19 @@ export default function AuthPage({ register }: { register: boolean }) {
       const result = await api.me({ signal });
       if (!signal?.aborted) {
         setCurrentUser(result.data);
-        if (!switchingAccount) navigate(loginDestination(result.data), true);
+        if (!switchingAccount) navigate(brand.isShop ? '/app' : loginDestination(result.data), true);
       }
     } catch (cause) {
       if (signal?.aborted) return;
       if (cause instanceof LinepoolApiError && cause.status === 401) setCurrentUser(null);
       else setConnection(apiMessage(cause));
     } finally { if (!signal?.aborted) setChecking(false); }
-  }, [switchingAccount]);
+  }, [switchingAccount, brand.isShop]);
   useEffect(() => {
     const controller = new AbortController();
     void checkSession(controller.signal);
     return () => controller.abort();
   }, [checkSession]);
-  useEffect(() => {
-    const title = document.title;
-    document.title = `${t(register ? '注册' : agentLogin ? '代理登录' : '登录')} · OwnLine`;
-    return () => { document.title = title; };
-  }, [register, agentLogin, t]);
 
   async function submit() {
     if (busy) return;
@@ -117,7 +116,7 @@ export default function AuthPage({ register }: { register: boolean }) {
       setPassword(''); setConfirmation('');
       queryClient.clear();
       await primeWorkspace(result.data);
-      navigate(loginDestination(result.data), true);
+      navigate(brand.isShop ? '/app' : loginDestination(result.data), true);
     } catch (cause) { setFailure(apiMessage(cause)); }
     finally { setBusy(false); }
   }
@@ -137,7 +136,7 @@ export default function AuthPage({ register }: { register: boolean }) {
   const cancelLabel = currentUser?.role === 'ADMIN' ? '返回管理后台' : currentUser?.authKind === 'PINCLODE' ? '取消切换，返回代理中心' : currentUser ? '返回工作台' : '返回首页';
 
   return <div className="lp-home lp-auth" lang={p.locale}>
-    <aside className="lp-auth-board" aria-label={t('OwnLine 账户')} onPointerMove={spotlight} onPointerLeave={dim}>
+    <aside className="lp-auth-board" aria-label={p.locale === 'en-US' ? `${brand.name} account` : `${brand.name}账户`} onPointerMove={spotlight} onPointerLeave={dim}>
       <div className="lp-auth-board-top">
         <a href="/" className="lp-auth-brand"><BrandWord /></a>
         <span className="lp-auth-clock"><i className="lp-dot" />UTC {clock}</span>
@@ -159,7 +158,7 @@ export default function AuthPage({ register }: { register: boolean }) {
 
       <section className="lp-pass" aria-labelledby="lp-auth-title">
         <div className="lp-pass-head">
-          <span>OwnLine · {register ? 'NEW PASS' : agentLogin ? 'AGENT PASS' : 'BOARDING PASS'}</span>
+          <span>{brand.name} · {register ? 'NEW PASS' : agentLogin ? 'AGENT PASS' : 'BOARDING PASS'}</span>
           <span>GATE {register ? 'R-02' : 'L-01'}</span>
         </div>
         <div className="lp-pass-tabs" role="tablist" aria-label={t('账户入口')} data-active={register ? 'register' : 'login'}>
@@ -167,7 +166,7 @@ export default function AuthPage({ register }: { register: boolean }) {
           <button type="button" role="tab" aria-selected={register} onClick={() => !register && switchTo('register')}>{t('注册')}</button>
         </div>
         <div className="lp-pass-body">
-          <h1 id="lp-auth-title">{checking ? t('正在加载账户') : register ? t('创建你的 OwnLine 账户') : switchingAccount ? t('切换本站账号') : agentEntry ? t('代理登录') : t('欢迎回来')}</h1>
+          <h1 id="lp-auth-title">{checking ? t('正在加载账户') : register ? p.locale === 'en-US' ? `Create your ${brand.name} account` : `创建你的${brand.name}账户` : switchingAccount ? t('切换本站账号') : agentEntry ? t('代理登录') : t('欢迎回来')}</h1>
           <p className="lp-pass-sub">{switchingAccount ? t('登录后进入该账号的工作台或管理后台，PC 连接授权会保留。') : register ? t('从一个账户开始，选择适合你的号码。') : t(agentEntry ? '代理账号由 PinClode 管理。点击下方按钮前往 PinClode 授权，完成后自动回到代理中心。' : '登录后继续查看你的号码、短信与积分。')}</p>
 
           {agentEntry && <div className="lp-auth-agent">
@@ -196,10 +195,10 @@ export default function AuthPage({ register }: { register: boolean }) {
           {agentEntry && !showForm && error && <p id="lp-auth-error" className="lp-auth-error" role="alert">{t(error)}</p>}
           {switchingAccount && <p className="lp-auth-switch"><button type="button" className="lp-auth-link" disabled={busy || checking} onClick={() => navigate(cancelDestination)}>{t(cancelLabel)}</button></p>}
           {showForm && <p className="lp-auth-switch">{register ? t('已有账户？') : t('没有账户？')}<button type="button" className="lp-auth-link" disabled={busy} onClick={() => switchTo(register ? 'login' : 'register')}>{register ? t('登录') : t('注册')}</button></p>}
-          {!register && !agentEntry && <div className="lp-auth-pc-entry"><PcLoginButton appearance="auth" /></div>}
+          {!brand.isShop && !register && !agentEntry && <div className="lp-auth-pc-entry"><PcLoginButton appearance="auth" /></div>}
         </div>
         <div className="lp-pass-stub">
-          <p>{register ? t('注册后自动进入工作台，新账户积分余额为 0。') : t('本站普通用户使用账号或邮箱与密码登录。代理使用 PinClode 登录。')}</p>
+          <p>{register ? t('注册后自动进入工作台，新账户积分余额为 0。') : brand.isShop ? p.locale === 'en-US' ? 'Shop buyers sign in with their registered email and password.' : '本店买家账号使用注册邮箱与密码登录。' : t('本站普通用户使用账号或邮箱与密码登录。代理使用 PinClode 登录。')}</p>
           <span className="lp-barcode" aria-hidden />
           <span className="lp-pass-stub-code" aria-hidden>ADMIT ONE · RECEIVE ONLY</span>
         </div>

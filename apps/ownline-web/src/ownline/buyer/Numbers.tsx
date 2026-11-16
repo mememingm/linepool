@@ -10,6 +10,7 @@ import { Senders } from './Overview';
 import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, type InboxMessage, type LeaseKey } from './parts';
 import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
+import { useSiteBrand } from '../site';
 
 const DAY = 86400000;
 
@@ -192,6 +193,7 @@ function Lifecycle({ lease }: { lease: OwnlineLease }) {
 }
 
 function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; balance: number; onClose: () => void; onDone: (expiresAt: string) => void }) {
+  const { isShop } = useSiteBrand();
   const options = useLoad(signal => api.renewalOptions(lease.id, signal), [lease.id]);
   const [days, setDays] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -219,10 +221,11 @@ function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; 
       })}</div>
       <p className="ol-muted" style={{ fontSize: 13 }}>{L(<>续费从{lease.status === 'ACTIVE' ? '当前到期时间' : L('现在', 'Now')}开始计算。当前余额 {balance} {L('积分。', 'points.')}</>, <>The renewal starts from {lease.status === 'ACTIVE' ? 'the current expiry' : 'now'}. Balance: {balance} points.</>)}</p>
     </>}
-    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? L('积分不足。内测期间积分由官方发放，请联系客服。', 'Not enough points. During the beta, points are issued officially — please contact support.') : errorText(error)}</Notice> : null}
+    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('积分不足。积分由店主发放，请联系店主购买积分；付款由店主在站外处理。', 'Not enough points. Points are issued by the shop owner. Contact the owner to buy points; payment is handled off-platform.') : L('积分不足。内测期间积分由官方发放，请联系客服。', 'Not enough points. During the beta, points are issued officially — please contact support.') : errorText(error)}</Notice> : null}
   </Modal>;
 }
 function HoldModal({ lease, onClose, onDone }: { lease: OwnlineLease; onClose: () => void; onDone: (holdUntil: string) => void }) {
+  const { isShop } = useSiteBrand();
   const options = useLoad(signal => api.holdOptions(lease.id, signal), [lease.id]);
   const [purchaseKey] = useState(idempotencyKey);
   const [days, setDays] = useState<number | null>(null);
@@ -250,11 +253,12 @@ function HoldModal({ lease, onClose, onDone }: { lease: OwnlineLease; onClose: (
       </button>)}</div>
       <p className="ol-muted">{L(`最多可保留 ${options.data.maxDays} 天；当前保留到 ${formatTime(lease.holdUntil)}。`, `Maximum retention is ${options.data.maxDays} days; current date is ${formatTime(lease.holdUntil)}.`)}</p>
     </>}
-    {Boolean(error) && <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? L('积分不足。', 'Not enough points.') : errorText(error)}</Notice>}
+    {Boolean(error) && <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('积分不足。积分由店主发放，请联系店主购买积分；付款由店主在站外处理。', 'Not enough points. Points are issued by the shop owner. Contact the owner to buy points; payment is handled off-platform.') : L('积分不足。', 'Not enough points.') : errorText(error)}</Notice>}
   </Modal>;
 }
 
 function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; balance: number; onClose: () => void; onDone: () => void }) {
+  const { isShop } = useSiteBrand();
   const packs = useLoad(signal => api.packs(signal));
   const [size, setSize] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -272,6 +276,6 @@ function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; bal
         <strong>{pack.size} {L('条', 'SMS')}</strong><small className="ol-mono">{pack.points === null ? L('即将开放', 'Coming soon') : L(`${pack.points} 积分`, `${pack.points} points`)}</small></button>)}</div>
       <p className="ol-muted" style={{ fontSize: 13 }}>{L('叠加包只用于这个号码，到账后额度累加，到期不退。当前余额', 'SMS packs apply to this number only, add to its quota, and aren\'t refunded at expiry. Balance:')} {balance} {L('积分。', 'points.')}</p>
     </>}
-    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? L('积分不足。内测期间积分由官方发放，请联系客服。', 'Not enough points. During the beta, points are issued officially — please contact support.') : errorText(error)}</Notice> : null}
+    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('积分不足。积分由店主发放，请联系店主购买积分；付款由店主在站外处理。', 'Not enough points. Points are issued by the shop owner. Contact the owner to buy points; payment is handled off-platform.') : L('积分不足。内测期间积分由官方发放，请联系客服。', 'Not enough points. During the beta, points are issued officially — please contact support.') : errorText(error)}</Notice> : null}
   </Modal>;
 }

@@ -10,6 +10,7 @@ import { QuotaLine } from '../buyer/Quota';
 import { Incense, Seal, useInitialSpan } from '../ink';
 import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
+import { useSiteBrand } from '../site';
 
 type HoldState = { status: 'idle' } | { status: 'locking' } | { status: 'held'; hold: OwnlineHold } | { status: 'expired' }
   | { status: 'taken'; alternatives: { id: string; number: string }[] } | { status: 'error'; error: unknown };
@@ -21,6 +22,7 @@ function releaseOnExit(id: string) {
 
 /** /buy/checkout?number=<id>&plan=<days> — plan choice, lock countdown after login, and payment with points. */
 export default function Checkout() {
+  const { isShop } = useSiteBrand();
   useTitle(L('确认订单', 'Confirm order'));
   const params = new URLSearchParams(window.location.search);
   const numberId = params.get('number') ?? '';
@@ -132,7 +134,7 @@ export default function Checkout() {
                 <dt>{L('当前余额', 'Balance')}</dt><dd className="ol-mono">{session.user.pointsBalance} {L('积分', 'points')}</dd>
               </dl>
               {payError ? <div style={{ marginTop: 12 }}>{payError instanceof OwnlineApiError && payError.code === 'INSUFFICIENT_POINTS'
-                ? <Notice tone="bad">{L('积分不足：还差', 'Not enough points: short by')} {Math.max(0, (selected?.points ?? 0) - session.user.pointsBalance)} {L('积分。内测期间积分由官方发放，请联系客服。', 'points. During the beta, points are issued officially — please contact support.')}</Notice>
+                ? <Notice tone="bad">{L('积分不足：还差', 'Not enough points: short by')} {Math.max(0, (selected?.points ?? 0) - session.user.pointsBalance)} {L('积分。', 'points.')}{isShop ? L('积分由店主发放，请联系店主购买积分；付款由店主在站外处理。', 'Points are issued by the shop owner. Contact the owner to buy points; payment is handled off-platform.') : L('内测期间积分由官方发放，请联系客服。', 'During the beta, points are issued officially — please contact support.')}</Notice>
                 : <Notice tone="bad">{errorText(payError)}</Notice>}</div> : null}
               <div className="ol-row" style={{ marginTop: 16 }}><Button size="lg" disabled={paying || !selected} onClick={pay}>{paying ? L('正在支付…', 'Paying…') : L(`支付 ${selected?.points ?? ''} 积分`, `Pay ${selected?.points ?? ''} points`)}</Button></div>
             </>}

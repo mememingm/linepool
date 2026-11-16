@@ -1,9 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { navigate } from '../app/router';
 import { errorText } from './api';
 import { BRAND } from './brand';
 import { Seal } from './ink';
+import { BrandSymbol } from './BrandMark';
+import { useSiteBrand } from './site';
 import { L, LANG, setLang } from './i18n';
 import './ownline.css';
 
@@ -33,11 +35,9 @@ export function formatTime(value: string | null | undefined) {
 export function formatDate(value: string | null | undefined) { return value ? formatTime(value).slice(0, 10) : '—'; }
 export function daysLeft(value: string) { return Math.ceil((new Date(value).getTime() - Date.now()) / 86400000); }
 
-export const ConsoleBrandContext = createContext<string | undefined>(undefined);
-
 export function useTitle(title: string) {
-  const brand = useContext(ConsoleBrandContext);
-  useEffect(() => { document.title = title ? `${title} · ${brand ?? BRAND.name}` : brand ?? BRAND.title; }, [title, brand]);
+  const brand = useSiteBrand();
+  useEffect(() => { document.title = title ? `${title} · ${brand.name}` : brand.title; }, [title, brand.name, brand.title]);
 }
 
 /** Loads data with an abortable loader; `reload` re-runs it. */
@@ -146,13 +146,21 @@ export function LangToggle({ className = 'ol-icon-btn' }: { className?: string }
 }
 
 export function Brand({ href = '/' }: { href?: string }) {
-  return <a href={href} className="ol-brand" aria-label={BRAND.title}><Seal chars="专属" size={40} /><span className="ol-brand-word"><b>Own<i>Line</i></b><small>{BRAND.nameZh}</small></span></a>;
+  const { isShop, name, title } = useSiteBrand();
+  return <a href={href} className="ol-brand" aria-label={title}><BrandSymbol /><span className="ol-brand-word"><b>{isShop ? name : <>Own<i>Line</i></>}</b>{!isShop && <small>{BRAND.nameZh}</small>}</span></a>;
 }
 
 /** Copies text and briefly shows "已复制". */
 export function CopyButton({ text, label = L('复制', 'Copy') }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  return <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(text).catch(() => undefined); setDone(true); window.setTimeout(() => setDone(false), 1500); }}>{done ? L('已复制', 'Copied') : label}</Button>;
+  const [status, setStatus] = useState<'idle' | 'done' | 'failed'>('idle');
+  return <Button size="sm" variant="ghost" onClick={async () => {
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      setStatus('done');
+      window.setTimeout(() => setStatus('idle'), 1500);
+    } catch { setStatus('failed'); }
+  }}>{status === 'done' ? L('已复制', 'Copied') : status === 'failed' ? L('请手动复制', 'Please copy manually') : label}</Button>;
 }
 
 export function go(href: string, replace = false) { navigate(href, replace); }

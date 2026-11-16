@@ -182,7 +182,7 @@ function Users() {
   const balance = items.reduce((s, u) => s + u.balance, 0);
   const maxBalance = Math.max(1, ...items.map(u => u.balance));
   return <>
-    <PageHead eyebrow={L('经营', 'Business')} title={L('用户', 'Users')} lead={L('注册用户和积分余额。内测期间由管理员发放积分，买家看到的说明是“官方发放积分”。', 'Registered users and their balances. During the beta, admins grant points; buyers see "Officially issued points".')} />
+    <PageHead eyebrow={L('经营', 'Business')} title={L('用户', 'Users')} lead={L('官方范围用户由管理员发放积分；代理店买家由店主发放积分。', 'Admins grant points to official-scope users; agent shop owners issue points to their buyers.')} />
     <div className="oc-kpis">
       <Kpi label={L('已加载用户', 'Users loaded')} icon={UsersIcon} value={users.items ? items.length : undefined} foot={<span>{users.hasMore ? L('还有更多，可在下方加载', 'More available below') : L('全部用户', 'All users')}</span>} />
       <Kpi label={L('积分余额合计', 'Total balance')} icon={Coins} tone="warn" value={users.items ? balance : undefined} foot={<span>{L('以上用户的积分余额', 'Across the users above')}</span>} />
@@ -190,17 +190,18 @@ function Users() {
       <Kpi label={L('近 7 天注册', 'Joined in the last 7 days')} icon={UserPlus} tone="ok" value={users.items ? items.filter(u => Date.now() - new Date(u.createdAt).getTime() < 7 * DAY).length : undefined} foot={<span>{L('以上用户中', 'Among the users above')}</span>} />
     </div>
     <section className="oc-panel">
-      <div className="oc-toolbar"><span className="ol-muted" style={{ fontSize: 13 }}>{L('点击“加积分”给用户发放积分，需要二次确认', 'Click "Add points" to grant points (requires confirmation)')}</span><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索邮箱、昵称或 U 编号', 'Search email, name or U-ID')} /></div>
+      <div className="oc-toolbar"><span className="ol-muted" style={{ fontSize: 13 }}>{L('仅官方范围用户可由管理员加积分；代理店买家由店主发放。', 'Admins can grant points only to official-scope users; agent shop owners issue points to their buyers.')}</span><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索邮箱、昵称或 U 编号', 'Search email, name or U-ID')} /></div>
       {users.error ? <div className="oc-panel-body"><ErrorBox error={users.error} onRetry={users.reload} /></div> : !users.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={UsersIcon} title={L('没有用户', 'No users')} desc={search ? L('换个关键词试试。', 'Try another keyword.') : undefined} /> :
-        <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('用户', 'Users')}</th><th>{L('邮箱', 'Email')}</th><th>{L('积分', 'Points')}</th><th>{L('号码', 'Numbers')}</th><th>{L('注册', 'Joined')}</th><th /></tr></thead>
+        <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('用户', 'Users')}</th><th>{L('邮箱', 'Email')}</th><th>{L('店铺范围', 'Shop scope')}</th><th>{L('积分', 'Points')}</th><th>{L('号码', 'Numbers')}</th><th>{L('注册', 'Joined')}</th><th /></tr></thead>
           <tbody>{items.map(user => <tr key={user.id}>
             <td><div className="ol-row" style={{ flexWrap: 'nowrap' }}><span className="oc-avatar" style={{ width: 30, height: 30, fontSize: 14 }} aria-hidden="true">{user.displayName.slice(0, 1)}</span>
               <span><span className="oc-cell-main">{user.displayName}</span><span className="oc-cell-sub oc-mono">U{user.publicNo.replace(/^U/, '')}</span></span></div></td>
             <td>{user.email}</td>
+            <td title={user.shopId ? `shopId: ${user.shopId}` : L('官方范围用户，无 shopId', 'Official-scope user with no shopId')}>{user.shopId ? <><span>{user.shopName || L('未命名店铺', 'Unnamed shop')}</span><small className="oc-cell-sub oc-mono">{user.shopId}</small></> : L('官方范围', 'Official scope')}</td>
             <td style={{ minWidth: 130 }}><span className="oc-num">{user.balance}</span><Track value={user.balance / maxBalance * 100} tone="warn" /></td>
             <td>{user.leases ? <Pill tone="seal">{user.leases} {L('个', 'numbers')}</Pill> : <span className="ol-muted">—</span>}</td>
             <td title={formatTime(user.createdAt)}>{ago(user.createdAt)}</td>
-            <td style={{ textAlign: 'right' }}><Button size="sm" variant="ghost" onClick={() => setGrant({ id: user.id, label: `U${user.publicNo.replace(/^U/, '')} ${user.displayName}`, balance: user.balance })}><Coins size={13} aria-hidden="true" />{L('加积分', 'Add points')}</Button></td></tr>)}</tbody></table></div>}
+            <td style={{ textAlign: 'right' }}>{user.shopId === null ? <Button size="sm" variant="ghost" onClick={() => setGrant({ id: user.id, label: `U${user.publicNo.replace(/^U/, '')} ${user.displayName}`, balance: user.balance })}><Coins size={13} aria-hidden="true" />{L('加积分', 'Add points')}</Button> : <span className="ol-muted">{L('店主发放积分', 'Shop owner issues points')}</span>}</td></tr>)}</tbody></table></div>}
       <More list={users} />
     </section>
     {grant && <GrantModal target={grant} onClose={() => setGrant(null)} onDone={() => { setGrant(null); users.reload(); }} />}
@@ -331,11 +332,11 @@ function Shops() {
   const shops = useLoad(signal => api.adminShops(signal));
   const [opening, setOpening] = useState(false);
   const [suspend, setSuspend] = useState<{ id: string; name: string } | null>(null);
-  const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
   const [official, setOfficial] = useState<{ id: string; name: string } | null>(null);
+  const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
   const items = shops.data?.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺的号码在官方站出售；代理店铺在代理自己的域名出售，买家用代理发放的积分租号。', 'The official shop sells on the official site; agent shops sell on their own domains, where buyers rent with points granted by the agent.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用积分租号，积分由代理发放；代理站外收款，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers with points issued by the agent; the agent collects payment off-platform, and the platform does not handle agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
     {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={<Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
       <div className="oc-cards">{items.map((shop, i) => <article key={shop.id} className="oc-shopcard" data-off={shop.status !== 'ACTIVE' || undefined} style={{ animationDelay: `${i * 50}ms`, ['--shop' as string]: shop.kind === 'OFFICIAL' ? 'var(--ol-seal)' : 'var(--ol-ink)' }}>
         <div className="ol-row" style={{ justifyContent: 'space-between' }}><Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'mute'}>{shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : L('代理店铺', 'Agent shop')}</Pill>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Open')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</div>
@@ -345,14 +346,25 @@ function Shops() {
           <div style={{ textAlign: 'right' }}><span className="ol-muted" style={{ fontSize: 12 }}>{L('可售号码', 'Available numbers')}</span><div className="oc-num" style={{ fontSize: 30 }}>{shop.available}</div></div></div>
         <div className="ol-row" style={{ justifyContent: 'space-between', paddingTop: 10, borderTop: '1px dashed var(--ol-line)' }}>
           {shop.slug ? <a className="oc-mono" style={{ fontSize: 13 }} href={`/s/${shop.slug}`} target="_blank" rel="noreferrer">/s/{shop.slug}</a> : <span className="ol-muted" style={{ fontSize: 13 }}>{L('在官方站销售', 'Sold on the official site')}</span>}
-          <div className="ol-row">{shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}{shop.kind !== 'OFFICIAL' && shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setOfficial({ id: shop.id, name: shop.name ?? shop.agent })}>{L('设为官方', 'Make official')}</Button>}{shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>}</div>
+          <div className="ol-row">{shop.status === 'ACTIVE' && shop.kind === 'AGENT' && <Button size="sm" variant="ghost" onClick={() => setOfficial({ id: shop.id, name: shop.name ?? L('代理店铺', 'Agent shop') })}>{L('设为官方店', 'Make official')}</Button>}{shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}{shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>}</div>
         </div>
       </article>)}</div>}
     {opening && shops.data && <OpenShopModal agents={shops.data.agents} onClose={() => setOpening(false)} onDone={() => { setOpening(false); shops.reload(); }} />}
     {suspend && <SuspendModal shop={suspend} onClose={() => setSuspend(null)} onDone={() => { setSuspend(null); shops.reload(); }} />}
     {holdShop && <OfficialHoldPricesModal shop={holdShop} onClose={() => setHoldShop(null)} />}
-    {official && <MakeOfficialModal shop={official} onClose={() => setOfficial(null)} onDone={() => { setOfficial(null); shops.reload(); }} />}
+    {official && <OfficialShopModal shop={official} onClose={() => setOfficial(null)} onDone={() => { setOfficial(null); shops.reload(); }} />}
   </>;
+}
+function OfficialShopModal({ shop, onClose, onDone }: { shop: { id: string; name: string }; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  const submit = async () => { setState({ busy: true }); try { await api.makeShopOfficial(shop.id, reason.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
+  return <Modal title={L(`设 ${shop.name} 为官方店`, `Make ${shop.name} the official shop`)} desc={L('需要填写原因并确认', 'A reason and confirmation are required')} seal="官" onClose={onClose}
+    footer={<><Button variant="ghost" onClick={confirm ? () => setConfirm(false) : onClose}>{confirm ? L('返回修改', 'Back') : L('取消', 'Cancel')}</Button>{confirm ? <Button disabled={state.busy} onClick={() => void submit()}>{L('确认设为官方店', 'Confirm official shop')}</Button> : <Button disabled={reason.trim().length < 3} onClick={() => setConfirm(true)}>{L('下一步', 'Next')}</Button>}</>}>
+    {confirm ? <Notice tone="warn">{L(<>设为官方店后，原官方店将转为代理店；{shop.name} 的号码将在官方域名销售。</>, <>After this change, the current official shop becomes an agent shop, and numbers from {shop.name} will be sold on the official domain.</>)}</Notice> : <Field label={L('原因（至少 3 个字）', 'Reason (at least 3 characters)')}><textarea className="ol-textarea" rows={3} value={reason} placeholder={L('填写设为官方店的原因', 'Enter why this shop should become official')} onChange={event => setReason(event.target.value)} /></Field>}
+    {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+  </Modal>;
 }
 
 type DurationItem = { days: number; enabled: boolean };
@@ -363,33 +375,44 @@ function PlanDurations() {
   const rental = useLoad(signal => api.adminPlanDurations(signal));
   const hold = useLoad(signal => api.adminHoldDurations(signal));
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('套餐时长', 'Plan durations')} lead={L('控制买家和代理可使用的租用、保号时长。关闭后不会再出现在新报价中。', 'Control which rental and number hold durations buyers and agents can use. Disabled durations are removed from new quotes.')} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('套餐时长', 'Plan durations')} lead={L('控制租用和保号时长。租用 30 天是基础套餐，前端不提供关闭操作；其他时长开关都需二次确认。', 'Control rental and number hold durations. The 30-day rental is the base plan and cannot be disabled here; all other duration changes require confirmation.')} />
     <div className="oc-grid">
-      <DurationSection title={L('租用时长', 'Rental durations')} items={rental.data} loading={rental.loading} error={rental.error} reload={rental.reload} update={api.setAdminPlanDuration} />
+      <DurationSection title={L('租用时长', 'Rental durations')} items={rental.data} loading={rental.loading} error={rental.error} reload={rental.reload} update={api.setAdminPlanDuration} baseDays={30} />
       <DurationSection title={L('保号时长', 'Number hold durations')} items={hold.data} loading={hold.loading} error={hold.error} reload={hold.reload} update={api.setAdminHoldDuration} />
     </div>
   </>;
 }
 
-function DurationSection({ title, items, loading, error, reload, update }: { title: string; items?: DurationItem[]; loading: boolean; error: unknown; reload: () => void; update: DurationUpdate }) {
+function DurationSection({ title, items, loading, error, reload, update, baseDays }: { title: string; items?: DurationItem[]; loading: boolean; error: unknown; reload: () => void; update: DurationUpdate; baseDays?: number }) {
   const [busyDay, setBusyDay] = useState<number | null>(null);
   const [savedDay, setSavedDay] = useState<number | null>(null);
   const [failure, setFailure] = useState<{ days: number; error: unknown } | null>(null);
-  const toggle = async (item: DurationItem) => {
+  const [selected, setSelected] = useState<DurationItem | null>(null);
+  const confirm = async () => {
+    if (!selected) return;
+    const item = selected;
     setBusyDay(item.days); setSavedDay(null); setFailure(null);
-    try { await update(item.days, !item.enabled); setSavedDay(item.days); reload(); }
+    try { await update(item.days, !item.enabled); setSavedDay(item.days); setSelected(null); reload(); }
     catch (error) { setFailure({ days: item.days, error }); }
     finally { setBusyDay(null); }
   };
-  return <Panel span={6} title={title}>
-    {error ? <ErrorBox error={error} onRetry={reload} /> : loading && !items ? <SkeletonRows rows={4} /> : !items?.length ? <Empty icon={CalendarClock} title={L('暂无可管理时长', 'No durations to manage')} /> : <div className="ol-stack">
-      {items.map(item => <div key={item.days} className="ol-row" style={{ justifyContent: 'space-between', borderBottom: '1px solid var(--ol-line)', padding: '10px 0' }}>
-        <span><b>{item.days} {L('天', 'days')}</b><small className="oc-cell-sub">{item.enabled ? L('已开放', 'Enabled') : L('已关闭', 'Disabled')}</small>
-          {failure?.days === item.days && <small className="oc-cell-sub" role="alert">{errorText(failure.error)}</small>}{savedDay === item.days && <small className="oc-cell-sub">{L('已保存', 'Saved')}</small>}</span>
-        <Button size="sm" variant={item.enabled ? 'ghost' : 'primary'} disabled={busyDay !== null} aria-pressed={item.enabled} onClick={() => void toggle(item)}>{busyDay === item.days ? L('正在保存…', 'Saving…') : item.enabled ? L('关闭', 'Disable') : L('开放', 'Enable')}</Button>
-      </div>)}
-    </div>}
-  </Panel>;
+  return <>
+    <Panel span={6} title={title}>
+      {error ? <ErrorBox error={error} onRetry={reload} /> : loading && !items ? <SkeletonRows rows={4} /> : !items?.length ? <Empty icon={CalendarClock} title={L('暂无可管理时长', 'No durations to manage')} /> : <div className="ol-stack">
+        {items.map(item => <div key={item.days} className="ol-row" style={{ justifyContent: 'space-between', borderBottom: '1px solid var(--ol-line)', padding: '10px 0' }}>
+          <span><b>{item.days} {L('天', 'days')}</b><small className="oc-cell-sub">{item.enabled ? L('已开放', 'Enabled') : L('已关闭', 'Disabled')}</small>
+            {item.days === baseDays && <small className="oc-cell-sub">{L('基础套餐，前端不可关闭', 'Base plan; cannot be disabled here')}</small>}
+            {failure?.days === item.days && <small className="oc-cell-sub" role="alert">{errorText(failure.error)}</small>}{savedDay === item.days && <small className="oc-cell-sub">{L('已保存', 'Saved')}</small>}</span>
+          <Button size="sm" variant={item.enabled ? 'ghost' : 'primary'} disabled={busyDay !== null || (item.days === baseDays && item.enabled)} title={item.days === baseDays && item.enabled ? L('30 天为基础套餐，不能关闭', 'The 30-day base plan cannot be disabled') : undefined} aria-pressed={item.enabled} onClick={() => { setFailure(null); setSelected(item); }}>{busyDay === item.days ? L('正在保存…', 'Saving…') : item.days === baseDays && item.enabled ? L('基础套餐', 'Base plan') : item.enabled ? L('关闭', 'Disable') : L('开放', 'Enable')}</Button>
+        </div>)}
+      </div>}
+    </Panel>
+    {selected && <Modal title={selected.enabled ? L(`关闭 ${selected.days} 天时长`, `Disable ${selected.days}-day duration`) : L(`开放 ${selected.days} 天时长`, `Enable ${selected.days}-day duration`)} desc={L('请确认套餐时长变更', 'Confirm the duration change')} seal={selected.enabled ? '关' : '开'} onClose={() => { if (busyDay === null) setSelected(null); }}
+      footer={<><Button variant="ghost" disabled={busyDay !== null} onClick={() => setSelected(null)}>{L('取消', 'Cancel')}</Button><Button variant={selected.enabled ? 'danger' : 'primary'} disabled={busyDay !== null} onClick={() => void confirm()}>{busyDay === selected.days ? L('正在保存…', 'Saving…') : selected.enabled ? L('确认关闭', 'Confirm disable') : L('确认开放', 'Confirm enable')}</Button></>}>
+      <Notice tone="warn">{selected.enabled ? L(<>关闭后，代理店将不能启用 {selected.days} 天套餐。</>, <>Disabling this duration prevents agent shops from enabling the {selected.days}-day plan.</>) : L(<>开放后，代理可以为 {selected.days} 天套餐设置积分价格并启用。</>, <>After opening it, agents can set a points price and enable the {selected.days}-day plan.</>)}</Notice>
+      {failure?.days === selected.days && <Notice tone="bad">{errorText(failure.error)}</Notice>}
+    </Modal>}
+  </>;
 }
 
 function OfficialHoldPricesModal({ shop, onClose }: { shop: { id: string; name: string }; onClose: () => void }) {
@@ -454,7 +477,7 @@ function OpenShopModal({ agents, onClose, onDone }: { agents: { id: string; name
       <div className="ol-field"><span>{L('店铺类型 *', 'Shop type *')}</span>
         <div className="ol-options" role="radiogroup" aria-label={L('店铺类型', 'Shop type')}>
           <button type="button" className="ol-option" role="radio" aria-checked={form.kind === 'AGENT'} aria-pressed={form.kind === 'AGENT'} onClick={() => setForm({ ...form, kind: 'AGENT' })}>
-            <i><Store size={18} aria-hidden="true" /></i><b>{L('代理店铺', 'Agent shop')}</b><small>{L('白标展示页，只展示号码，买家联系店主在站外交易', 'White-label showcase; buyers contact the owner and buy off-site')}</small></button>
+            <i><Store size={18} aria-hidden="true" /></i><b>{L('代理店铺', 'Agent shop')}</b><small>{L('买家在店铺域名用店主发放的积分租号；代理站外收款，平台不经手销售款。', 'Buyers rent numbers on the shop domain using points issued by the owner; the agent collects payment off-platform, and the platform does not handle sales funds.')}</small></button>
           <button type="button" className="ol-option" role="radio" aria-checked={form.kind === 'OFFICIAL'} aria-pressed={form.kind === 'OFFICIAL'} onClick={() => setForm({ ...form, kind: 'OFFICIAL' })}>
             <i><BadgeCheck size={18} aria-hidden="true" /></i><b>{L('官方店铺', 'Official shop')}</b><small>{L('自营号码，直接在官方站上架，买家用积分下单', 'Own numbers listed on the official site; buyers pay with points')}</small></button>
         </div></div>
@@ -482,17 +505,6 @@ function SuspendModal({ shop, onClose, onDone }: { shop: { id: string; name: str
   const submit = async () => { setState({ busy: true }); try { await api.suspendShop(shop.id, reason.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
   return <Modal title={L(`停用 ${shop.name}`, `Suspend ${shop.name}`)} desc={L('停用后不能重新开启，请确认', 'Suspended shops can\'t be reopened — please confirm')} seal="停" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button variant="danger" disabled={state.busy || reason.trim().length < 3} onClick={() => void submit()}>{L('停用', 'Suspend')}</Button></>}>
     <Notice tone="warn">{L('停用后店铺页面显示“页面不存在”，停用的店铺不能重新开启。', 'Once suspended the shop page shows "Page not found" and can\'t be reopened.')}</Notice>
-    <Field label={L('原因（只记入审计）', 'Reason (audit log only)')}><textarea className="ol-textarea" rows={2} value={reason} placeholder={L('至少 3 个字', 'At least 3 characters')} onChange={event => setReason(event.target.value)} /></Field>
-    {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
-  </Modal>;
-}
-
-function MakeOfficialModal({ shop, onClose, onDone }: { shop: { id: string; name: string }; onClose: () => void; onDone: () => void }) {
-  const [reason, setReason] = useState('');
-  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
-  const submit = async () => { setState({ busy: true }); try { await api.makeShopOfficial(shop.id, reason.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
-  return <Modal title={L(`把 ${shop.name} 设为官方店铺`, `Make ${shop.name} the official shop`)} desc={L('官方站首页会改卖这家店的号码和套餐', 'The official site will sell this shop\'s numbers and plans')} seal="官" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={state.busy || reason.trim().length < 3} onClick={() => void submit()}>{state.busy ? L('正在设置…', 'Saving…') : L('设为官方店铺', 'Make official')}</Button></>}>
-    <Notice tone="warn">{L('官方站只能有一家官方店铺。如果已经有官方店铺，它会变回普通代理店铺。这家店上架的号码和定价的套餐会出现在官方站首页。', 'There is only one official shop. An existing official shop becomes a regular agent shop. This shop\'s listed numbers and priced plans appear on the official site.')}</Notice>
     <Field label={L('原因（只记入审计）', 'Reason (audit log only)')}><textarea className="ol-textarea" rows={2} value={reason} placeholder={L('至少 3 个字', 'At least 3 characters')} onChange={event => setReason(event.target.value)} /></Field>
     {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
   </Modal>;

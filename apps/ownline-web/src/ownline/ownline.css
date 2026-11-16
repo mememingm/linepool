@@ -1,13 +1,13 @@
 /*
  * OwnLine · 水墨 × 信号
- * Rice paper, ink, vermilion seals; night mode is ink silk with gold lines.
+ * Rice paper, ink and the blue signal mark; scoped business styles.
  * Scoped to .ol-* classes; does not override upstream component selectors.
  */
 :root {
   --ol-paper: #f2ebdd; --ol-bg: #f2ebdd; --ol-surface: #fbf7ee; --ol-surface-2: #ebe2cf; --ol-border: #d6c8ab; --ol-line: #1c1a1726;
-  --ol-ink: #1c1a17; --ol-ink-2: #3a3530; --ol-text: #1c1a17; --ol-muted: #6e6557;
-  --ol-seal: #b8321f; --ol-seal-text: #fbf3e4; --ol-seal-soft: #f3d9cf; --ol-gold: #9b7a3c;
-  --ol-brand: #b8321f; --ol-brand-strong: #932515; --ol-brand-soft: #f4dfd5; --ol-accent: #b8321f;
+  --ol-ink: #141a2e; --ol-ink-2: #3a3530; --ol-text: #141a2e; --ol-muted: #6e6557;
+  --ol-seal: #2563eb; --ol-seal-text: #ffffff; --ol-seal-soft: #dce7ff; --ol-gold: #9b7a3c;
+  --ol-brand: #2563eb; --ol-brand-strong: #1d4ed8; --ol-brand-soft: #dce7ff; --ol-accent: #2563eb;
   --ol-on-ink: #f6efe0;
   --ol-good: #2f6b5e; --ol-good-soft: #dbe8dc; --ol-warn: #a8661a; --ol-warn-soft: #f4e4c4; --ol-bad: #9e2a1c; --ol-bad-soft: #f5d8cf;
   --ol-info: #33507a; --ol-info-soft: #dbe2ea;
@@ -23,8 +23,8 @@
 :root.dark {
   --ol-paper: #0e0f11; --ol-bg: #0e0f11; --ol-surface: #16171a; --ol-surface-2: #1e1f23; --ol-border: #34312b; --ol-line: #e9e1cf22;
   --ol-ink: #ece5d5; --ol-ink-2: #c9c0ad; --ol-text: #ece5d5; --ol-muted: #9b9282;
-  --ol-seal: #d9503a; --ol-seal-text: #1a0f0c; --ol-seal-soft: #3a1a14; --ol-gold: #d1ad66;
-  --ol-brand: #e2654d; --ol-brand-strong: #f08a74; --ol-brand-soft: #3a1b15; --ol-accent: #d1ad66;
+  --ol-seal: #7aa7ff; --ol-seal-text: #141a2e; --ol-seal-soft: #1b2944; --ol-gold: #d1ad66;
+  --ol-brand: #7aa7ff; --ol-brand-strong: #a3c3ff; --ol-brand-soft: #1b2944; --ol-accent: #7aa7ff;
   --ol-on-ink: #121214;
   --ol-good: #7fb8a6; --ol-good-soft: #15281f; --ol-warn: #e0a957; --ol-warn-soft: #2f2410; --ol-bad: #ec7c66; --ol-bad-soft: #36160f;
   --ol-info: #9fb6d6; --ol-info-soft: #172131;
@@ -40,7 +40,7 @@
   background-attachment: fixed; overflow-x: clip; }
 :root.dark .ol-app { background-image: var(--ol-grain),
     radial-gradient(1000px 520px at 85% -10%, #d1ad6614, transparent 60%),
-    radial-gradient(700px 500px at 5% 40%, #d9503a10, transparent 60%),
+    radial-gradient(700px 500px at 5% 40%, color-mix(in srgb, var(--ol-seal) 6%, transparent), transparent 60%),
     linear-gradient(180deg, #121316, #0c0d0f); }
 .ol-app *, .ol-app *::before, .ol-app *::after { box-sizing: border-box; }
 :where(.ol-app) a { color: inherit; }
@@ -67,11 +67,13 @@
 .ol-top nav a:hover::after, .ol-top nav a[aria-current='page']::after { transform: scaleX(1); }
 .ol-top .ol-spacer { flex: 1; }
 .ol-brand { display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ol-text); }
-.ol-brand .ol-seal { transform: rotate(-4deg); transition: transform 0.4s cubic-bezier(0.2, 1.6, 0.4, 1); }
-.ol-brand:hover .ol-seal { transform: rotate(3deg) scale(1.06); }
+.ol-brand-symbol { display: inline-block; flex: none; vertical-align: middle; background: var(--ol-seal); mask-position: center; mask-size: contain; mask-repeat: no-repeat; -webkit-mask-position: center; -webkit-mask-size: contain; -webkit-mask-repeat: no-repeat; }
+.ol-shop-logo { display: inline-block; flex: none; object-fit: contain; vertical-align: middle; border-radius: 4px; }
+.ol-shop-monogram { display: inline-flex; flex: none; align-items: center; justify-content: center; border-radius: 6px; background: var(--ol-seal-soft); color: var(--ol-seal); font-weight: 700; font-size: 22px; }
+.lp-auth-brand .ol-brand-symbol, .lp-auth-brand .ol-shop-logo, .lp-auth-brand .ol-shop-monogram { margin-right: 6px; vertical-align: -3px; }
 .ol-brand-word { display: flex; flex-direction: column; line-height: 1; }
-.ol-brand-word b { font-family: var(--ol-num); font-size: 21px; font-weight: 700; font-style: italic; letter-spacing: 0.01em; }
-.ol-brand-word b i { font-style: italic; color: var(--ol-seal); }
+.ol-brand-word b { font-family: var(--ol-font); font-size: 21px; font-weight: 700; letter-spacing: -0.025em; }
+.ol-brand-word b i { font-style: normal; color: var(--ol-seal); }
 .ol-brand-word small { margin-top: 4px; font-family: var(--ol-brush-font); font-size: 12px; letter-spacing: 0.5em; color: var(--ol-muted); }
 
 /* ------------------------------------------------------------------ layout */
@@ -80,7 +82,7 @@
 .ol-page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 26px; }
 .ol-page-head h1 { position: relative; display: table; font-size: clamp(28px, 4vw, 38px); line-height: 1.15; padding-bottom: 6px; }
 .ol-page-head h1::after { content: ''; position: absolute; left: -4px; right: 30%; bottom: -2px; height: 9px; opacity: 0.85;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 12' preserveAspectRatio='none'%3E%3Cpath d='M2 8 C 40 3 120 2 190 5 S 270 9 298 4 L 296 8 C 250 11 160 9 90 9 S 20 11 2 8 Z' fill='%23b8321f'/%3E%3C/svg%3E") left center/100% 100% no-repeat;
+  background: var(--ol-seal); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 12' preserveAspectRatio='none'%3E%3Cpath d='M2 8 C 40 3 120 2 190 5 S 270 9 298 4 L 296 8 C 250 11 160 9 90 9 S 20 11 2 8 Z' fill='black'/%3E%3C/svg%3E") left center/100% 100% no-repeat;
   animation: ol-sweep 0.9s cubic-bezier(0.6, 0, 0.2, 1) both 0.15s; transform-origin: left; }
 @keyframes ol-sweep { from { transform: scaleX(0); } to { transform: scaleX(1); } }
 .ol-page-head p { color: var(--ol-muted); margin-top: 10px; }
@@ -416,7 +418,7 @@
 .ol-modal.is-wide { width: min(720px, 100%); }
 @keyframes ol-modal-in { from { opacity: 0; transform: translateY(18px) scale(0.97); } }
 .ol-modal header { position: relative; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 20px 22px 18px; overflow: hidden; isolation: isolate;
-  background: #1a1813; color: #f3ecdd; background-image: var(--ol-grain), radial-gradient(360px 160px at 100% 0%, #b8321f40, transparent 70%); }
+  background: #1a1813; color: #f3ecdd; background-image: var(--ol-grain), radial-gradient(360px 160px at 100% 0%, color-mix(in srgb, var(--ol-seal) 25%, transparent), transparent 70%); }
 :root.dark .ol-modal header { background-color: #0a0a0b; border-bottom: 1px solid #d1ad6633; background-image: var(--ol-grain), radial-gradient(360px 160px at 100% 0%, #d1ad6626, transparent 70%); }
 .ol-modal header::after { content: ''; position: absolute; z-index: -1; left: 0; right: 0; bottom: 0; height: 46px; opacity: 0.6; pointer-events: none;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 46' preserveAspectRatio='none'%3E%3Cpath d='M0 30 C 60 14 110 8 170 20 S 280 40 340 24 S 460 4 520 18 S 590 34 600 26 L600 46 L0 46Z' fill='%23f3ecdd' fill-opacity='.07'/%3E%3Cpath d='M0 40 C 80 30 150 26 220 34 S 380 44 460 34 S 570 30 600 36 L600 46 L0 46Z' fill='%23f3ecdd' fill-opacity='.09'/%3E%3C/svg%3E") bottom/100% 100% no-repeat; }
@@ -477,7 +479,7 @@
 .ol-foot b { font-family: var(--ol-brush-font); font-size: 16px; color: var(--ol-text); letter-spacing: 0.2em; }
 
 /* ------------------------------------------------------------------ white-label shop (no site brand) */
-.ol-shop { --shop: #1c1a17; --shop-soft: #ebe2cf; }
+.ol-shop { --shop: var(--ol-seal); --shop-soft: var(--ol-seal-soft); }
 .ol-shop[data-theme-preset='ink'] { --shop: #1f2937; --shop-soft: #e5e7eb; }
 .ol-shop[data-theme-preset='amber'] { --shop: #a8661a; --shop-soft: #f4e4c4; }
 .ol-shop[data-theme-preset='rose'] { --shop: #b8321f; --shop-soft: #f4dfd5; }
@@ -538,16 +540,16 @@ html.ol-no-scrollbar::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .ol-scrollink[data-near]::before { opacity: 1; }
 .ol-scrollink-thumb { position: absolute; top: 0; right: 3px; width: 4px; border-radius: 4px; pointer-events: auto; cursor: grab; touch-action: none;
   opacity: 0; transition: opacity 0.35s, width 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), right 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
-  background: linear-gradient(180deg, #e2563e 0%, #b8321f 45%, #7a1f12 100%);
-  box-shadow: 0 0 10px #c8402b66, inset 0 0 0 1px #ffffff22; }
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ol-seal) 75%, white) 0%, var(--ol-seal) 45%, color-mix(in srgb, var(--ol-seal) 70%, black) 100%);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--ol-seal) 40%, transparent), inset 0 0 0 1px #ffffff22; }
 .ol-scrollink-thumb::before, .ol-scrollink-thumb::after { content: ''; position: absolute; left: 50%; width: 140%; height: 7px; transform: translateX(-50%); border-radius: 50%; background: inherit; filter: blur(1.5px); }
 .ol-scrollink-thumb::before { top: -3px; }
-.ol-scrollink-thumb::after { bottom: -3px; background: #7a1f12; }
+.ol-scrollink-thumb::after { bottom: -3px; background: color-mix(in srgb, var(--ol-seal) 70%, black); }
 .ol-scrollink[data-shown] .ol-scrollink-thumb { opacity: 0.9; }
 .ol-scrollink[data-near] .ol-scrollink-thumb { width: 8px; right: 4px; opacity: 1; }
 .ol-scrollink-thumb:active { cursor: grabbing; }
 .ol-scrollink-tag { position: absolute; top: 50%; right: 14px; transform: translate(6px, -50%); padding: 2px 7px; border-radius: 999px; font: 600 10.5px/1.4 var(--ol-mono, ui-monospace, monospace); font-style: normal;
-  color: #fbf3e4; background: #b8321f; box-shadow: 0 4px 12px #0003; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 0.25s, transform 0.25s; }
+  color: var(--ol-seal-text); background: var(--ol-seal); box-shadow: 0 4px 12px #0003; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity 0.25s, transform 0.25s; }
 .ol-scrollink[data-shown] .ol-scrollink-tag { opacity: 1; transform: translate(0, -50%); }
 @media (hover: none) { .ol-scrollink-tag { display: none; } }
 @media (prefers-reduced-motion: reduce) { .ol-scrollink-thumb, .ol-scrollink-tag, .ol-scrollink::before { transition: none; } }

@@ -5,6 +5,7 @@ import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
+  type OwnlineAgentPointsInput, type OwnlineListingInput,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
   type OwnlineRechargeCreateInput, type OwnlineRechargeMockPayInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery,
 } from '@linepool/contracts/ownline';
@@ -25,13 +26,13 @@ export function idempotencyKey() {
 
 async function request<T extends z.ZodTypeAny>(path: string, schema: T, options: Options = {}): Promise<z.infer<T>> {
   const headers: Record<string, string> = { Accept: 'application/json' };
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (options.body !== undefined) headers['Content-Type'] = options.body instanceof Blob ? options.body.type : 'application/json';
   if (options.idempotent) headers['Idempotency-Key'] = typeof options.idempotent === 'string' ? options.idempotent : idempotencyKey();
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
       method: options.method ?? 'GET', headers, credentials: 'same-origin', signal: options.signal,
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      ...(options.body === undefined ? {} : { body: options.body instanceof Blob ? options.body : JSON.stringify(options.body) }),
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -148,7 +149,16 @@ export const api = {
   updateAgentHoldPlan: (days: number, input: OwnlineAgentPlanInput) => request(`/ownline/agent/hold-plans/${days}`, R.agentPlans, { method: 'PUT', body: input }).then(r => r.data.items),
   updateAgentShop: (input: OwnlineShopProfileInput) => request('/ownline/agent/shop', R.agentShop, { method: 'PATCH', body: input }).then(r => r.data),
   openAgentShop: (input: OwnlineAgentOpenShopInput) => request('/ownline/agent/shop', R.agentShop, { method: 'POST', body: input }).then(r => r.data),
-  makeShopOfficial: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/official`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
+  uploadShopAsset: (kind: 'LOGO' | 'FAVICON', file: File) => request(`/ownline/agent/shop/assets/${kind}`, R.agentShop, { method: 'POST', body: file }).then(r => r.data),
+  removeShopAsset: (kind: 'LOGO' | 'FAVICON') => request(`/ownline/agent/shop/assets/${kind}`, R.agentShop, { method: 'DELETE' }).then(r => r.data),
+  setAgentListing: (input: OwnlineListingInput) => request('/ownline/agent/numbers/listing', data(z.object({ updated: z.number().int().nonnegative(), listed: z.boolean() })), { method: 'PATCH', body: input }).then(r => r.data),
+  agentBuyers: (search: string, signal?: AbortSignal) => request(`/ownline/agent/buyers${q({ search })}`, R.agentBuyers, { signal }).then(r => r.data),
+  adjustAgentBuyerPoints: (id: string, input: OwnlineAgentPointsInput, key: string) => request(`/ownline/agent/buyers/${encodeURIComponent(id)}/points`, R.agentPoints, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
+  agentDomains: (signal?: AbortSignal) => request('/ownline/agent/domains', R.agentDomains, { signal }).then(r => r.data),
+  addAgentDomain: (hostname: string) => request('/ownline/agent/domains', R.agentDomains, { method: 'POST', body: { hostname } }).then(r => r.data),
+  verifyAgentDomain: (id: string) => request(`/ownline/agent/domains/${encodeURIComponent(id)}/verify`, R.agentDomains, { method: 'POST' }).then(r => r.data),
+  activateAgentDomain: (id: string) => request(`/ownline/agent/domains/${encodeURIComponent(id)}/activate`, R.agentDomains, { method: 'POST' }).then(r => r.data),
+  disableAgentDomain: (id: string) => request(`/ownline/agent/domains/${encodeURIComponent(id)}/disable`, R.agentDomains, { method: 'POST' }).then(r => r.data),
 
   // shop showcase (public)
   shop: (slug: string, signal?: AbortSignal) => request(`/ownline/shops/${encodeURIComponent(slug)}`, R.shopShowcase, { signal }).then(r => r.data),
@@ -166,6 +176,7 @@ export const api = {
   adminShops: (signal?: AbortSignal) => request('/ownline/admin/shops', R.adminShops, { signal }).then(r => r.data),
   openShop: (input: OwnlineOpenShopInput) => request('/ownline/admin/shops', R.adminShop, { method: 'POST', body: input }).then(r => r.data),
   suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
+  makeShopOfficial: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/official`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
   adminDeliveries: (params: { outcome?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
   retryDelivery: (provider: string, id: string) => request(`/ownline/admin/deliveries/${encodeURIComponent(provider)}/${encodeURIComponent(id)}/retry`, data(z.unknown()), { method: 'POST', body: {} }),
   adminPlanDurations: (signal?: AbortSignal) => request('/ownline/admin/plan-durations', R.planDurations, { signal }).then(r => r.data.items),
@@ -198,6 +209,11 @@ export function errorText(error: unknown): string {
     RELIST_TOO_EARLY: L('冷却期还没到，暂时不能重新上架', 'The cooldown hasn\'t ended yet, can\'t relist'), NUMBER_NOT_PENDING: L('这个号码不在待处理状态', 'This number isn\'t pending'), SHOP_SLUG_TAKEN: L('这个店铺地址已被使用', 'This shop address is taken'),
     SHOP_ALREADY_OPEN: L('这个代理已经有店铺了', 'This agent already has a shop'), SHOP_NOT_OPEN: L('还没有开店，请先在“店铺与设置”里开店', 'Open your shop first in Shop & settings'), OFFICIAL_SHOP_EXISTS: L('已有一家官方店铺在营业，请先停用它再任命新的官方店铺', 'An official shop is already open; suspend it before appointing a new one'), OFFICIAL_SHOP_NOT_CONFIGURED: L('暂未开售', 'Not on sale yet'), SELF_SERVICE_ACCOUNT_REQUIRED: L('请使用本站账号购买', 'Please use a buyer account for this site'),
     VALIDATION_ERROR: L('填写的内容不完整或格式不对', 'Some fields are missing or invalid'), IDEMPOTENCY_CONFLICT: L('请求重复，请刷新后再试', 'Duplicate request, please refresh and try again'), REASON_REQUIRED: L('请填写原因', 'Please enter a reason'),
+    PLAN_DURATION_DISABLED: L('平台暂未开放这个天数，请刷新套餐', 'This duration is not enabled by the platform; refresh the plans'), SHOP_SUSPENDED: L('店铺已停用，请联系平台管理员', 'This shop is suspended; contact the administrator'),
+    DOMAIN_UNAVAILABLE: L('这个域名已被使用或不允许绑定，请换一个域名', 'This domain is unavailable; choose another domain'), DOMAIN_LIMIT: L('最多可以同时使用五个域名，请先停用不再使用的域名', 'You can use up to five domains; disable an unused domain first'),
+    DOMAIN_NOT_FOUND: L('域名不存在，请刷新列表', 'Domain not found; refresh the list'), DOMAIN_STATE: L('域名状态已变化，请刷新后操作', 'The domain status changed; refresh before continuing'), DOMAIN_NOT_VERIFIED: L('尚未查到匹配的 TXT 记录，请核对名称和值并等待 DNS 生效后重试', 'The matching TXT record was not found; check its name and value, allow DNS to update, then retry'),
+    UNSUPPORTED_IMAGE: L('请选择 PNG、JPEG、WebP 或 ICO 图片', 'Choose a PNG, JPEG, WebP or ICO image'), IMAGE_TOO_LARGE: L('图片不能超过 512 KB', 'The image must be no larger than 512 KB'), BUYER_NOT_FOUND: L('找不到本店买家，请刷新列表', 'Buyer not found in this shop; refresh the list'),
+    AGENT_REQUIRED: L('请先使用代理账号登录', 'Sign in with your agent account first'), SHOP_PROFILE_REQUIRED: L('请先保存店铺资料，再上传品牌图片', 'Save your shop profile before uploading brand images'),
   };
   return messages[error.code] ?? (error.status >= 500 ? L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later') : L(`操作没有完成（${error.code}）`, `Something went wrong (${error.code})`));
 }

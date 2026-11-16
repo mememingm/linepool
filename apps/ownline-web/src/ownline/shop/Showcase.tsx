@@ -1,42 +1,59 @@
-import { useEffect, type CSSProperties } from 'react';
-import { api, OwnlineApiError } from '../api';
-import { Loading, ThemeToggle, useLoad } from '../ui';
+import type { CSSProperties } from 'react';
+import type { OwnlineShopShowcase } from '@linepool/contracts/ownline';
+import { api } from '../api';
+import { ErrorBox, Loading, ThemeToggle, useLoad } from '../ui';
 import { L } from '../i18n';
+import { SiteNotFound, SiteProvider, useSiteBrand } from '../site';
+import { PublicLayout } from '../public/PublicLayout';
+import { BrandSymbol } from '../BrandMark';
 
-/**
- * /s/:slug — white-label, read-only agent shop preview (P13). No site brand, no login, no points, no ordering:
- * buyers contact the shop owner and trade off-site. Production serves this on the shop's own domain (later round).
- */
+/** The current domain supplies identity; catalog and account routes keep their existing scope. */
+export function ShopHome() {
+  const { shop } = useSiteBrand();
+  const catalog = useLoad(async signal => {
+    const [summary, areas] = await Promise.all([api.summary(signal), api.areas(signal)]);
+    return { areas: areas.areas, totalAvailable: summary.countries.reduce((sum, country) => sum + country.available, 0) };
+  });
+  if (!shop) return <SiteNotFound />;
+  if (catalog.error) return <PublicLayout active="home"><main className="ol-main"><ErrorBox error={catalog.error} onRetry={catalog.reload} /></main></PublicLayout>;
+  if (!catalog.data) return <PublicLayout active="home"><Loading /></PublicLayout>;
+  return <ShopPage shop={{ ...shop, ...catalog.data }} transactional />;
+}
+
+/** A public preview remains available on the official domain; buyers use the shop's bound domain. */
 export default function Showcase({ slug }: { slug: string }) {
   const shop = useLoad(signal => api.shop(slug, signal), [slug]);
-  const s = shop.data;
-  useEffect(() => {
-    document.title = s ? s.name : L('店铺', 'Shop');
-    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-    if (icon) icon.href = 'data:,';
-  }, [s]);
-  if (shop.error) {
-    const missing = shop.error instanceof OwnlineApiError && shop.error.status === 404;
-    return <div className="ol-app"><main className="ol-main ol-narrow" style={{ textAlign: 'center', paddingTop: 96 }}>
-      <h1 style={{ fontSize: 22 }}>{missing ? L('页面不存在', 'Page not found') : L('暂时无法打开', 'Can\'t open right now')}</h1><p className="ol-muted" style={{ marginTop: 8 }}>{missing ? L('这个地址没有对应的页面。', 'There is no page at this address.') : L('请稍后再试。', 'Please try again later.')}</p></main></div>;
-  }
-  if (!s) return <div className="ol-app"><Loading /></div>;
-  return <div className="ol-app ol-shop" data-theme-preset={s.theme}>
-    <main className="ol-main">
-      <div className="ol-row" style={{ justifyContent: 'flex-end' }}><ThemeToggle /></div>
-      <section className="ol-shop-hero"><h1>{s.name}</h1>{s.intro && <p className="ol-muted" style={{ marginTop: 10, fontSize: 17, whiteSpace: 'pre-wrap' }}>{s.intro}</p>}</section>
-      <section style={{ marginTop: 28 }}>
-        <div className="ol-page-head"><div><h2 style={{ fontSize: 20 }}>{L('可选号码', 'Available numbers')}</h2><p>{L('美国号码，整号独占、只收短信。共', 'US numbers, exclusively yours, receive-only SMS. Total')} {s.totalAvailable} {L('个可选。', 'available.')}</p></div></div>
-        {s.areas.length ? <div className="ol-choice-grid">{s.areas.map((area, index) => <div key={area.code} className="ol-shop-area" style={{ '--i': index } as CSSProperties}>
-          <strong className="ol-mono" style={{ fontSize: 18 }}>{area.code}</strong><div>{area.city} · {area.state}</div><div className="ol-muted" style={{ fontSize: 13 }}>{area.available} {L('个可选', 'available')}</div></div>)}</div>
-          : <p className="ol-muted">{L('暂时没有可选号码。', 'No numbers available right now.')}</p>}
-      </section>
-      <section className="ol-card" style={{ marginTop: 28 }}>
-        <h2 style={{ fontSize: 17 }}>{L('联系店主', 'Contact the owner')}</h2>
-        <p style={{ marginTop: 10, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{s.contact || L('店主暂未填写联系方式。', 'The owner hasn\'t added contact details yet.')}</p>
-        <p className="ol-muted" style={{ marginTop: 12, fontSize: 13 }}>{L('本店交易由店主直接处理。', 'Purchases in this shop are handled directly by the owner.')}</p>
-      </section>
-    </main>
-    <footer className="ol-foot">{s.footer || s.name}</footer>
+  if (shop.error) return <div className="ol-app"><main className="ol-main ol-narrow"><ErrorBox error={shop.error} onRetry={shop.reload} /></main></div>;
+  if (!shop.data) return <div className="ol-app"><Loading /></div>;
+  return <SiteProvider site={{ kind: 'SHOP', shop: shop.data }}><ShopPage shop={shop.data} /></SiteProvider>;
+}
+
+function ShopPage({ shop: s, transactional = false }: { shop: OwnlineShopShowcase; transactional?: boolean }) {
+  const content = <main className="ol-main ol-shop" data-theme-preset={s.theme} style={s.brandColor ? { '--shop': s.brandColor } as CSSProperties : undefined}>
+    <section className="ol-shop-hero"><h1>{s.name}</h1>{s.intro && <p className="ol-muted" style={{ marginTop: 10, fontSize: 17, whiteSpace: 'pre-wrap' }}>{s.intro}</p>}
+      {transactional && <a className="ol-btn ol-btn-primary" href="/buy" style={{ marginTop: 24 }}>{L('选择专属号码', 'Pick your number')}</a>}
+    </section>
+    <section style={{ marginTop: 28 }}>
+      <div className="ol-page-head"><div><h2 style={{ fontSize: 20 }}>{L('可选号码', 'Available numbers')}</h2><p>{L('美国号码，整号独占、只收短信。共', 'Exclusive US numbers with receive-only SMS. Total')} {s.totalAvailable} {L('个可选。', 'available.')}</p></div></div>
+      {s.areas.length ? <div className="ol-choice-grid">{s.areas.map((area, index) => {
+        const contents = <><strong className="ol-mono" style={{ fontSize: 18 }}>{area.code}</strong><div>{area.city} · {area.state}</div><div className="ol-muted" style={{ fontSize: 13 }}>{area.available} {L('个可选', 'available')}</div></>;
+        const style = { '--i': index } as CSSProperties;
+        return transactional ? <a key={area.code} className="ol-shop-area" href={`/buy/us/${area.code}`} style={style}>{contents}</a>
+          : <div key={area.code} className="ol-shop-area" style={style}>{contents}</div>;
+      })}</div> : <p className="ol-muted">{L('暂时没有可选号码。', 'No numbers available right now.')}</p>}
+    </section>
+    <section className="ol-card" id="faq" style={{ marginTop: 28 }}>
+      <h2 style={{ fontSize: 17 }}>{L('租号与积分', 'Rentals and points')}</h2>
+      <p style={{ marginTop: 10 }}>{L('买家在本店用积分租号。积分由店主发放，你在站外向店主付款，平台不经手店铺销售款。', 'Rent a number here with points issued by the owner. Pay the owner outside the site; the platform does not handle shop sales proceeds.')}</p>
+      <p className="ol-muted" style={{ marginTop: 10 }}>{transactional ? L('请在本店域名注册、登录，租号后在“我的号码”查看验证码。号码只收短信，不能发送。', 'Register and sign in on this shop domain. After renting, view verification codes in My numbers. Numbers receive SMS only and cannot send messages.') : L('这是店铺预览。请向店主索取已绑定的店铺域名，在该域名注册并租号。', 'This is a shop preview. Ask the owner for the bound shop domain to register and rent a number.')}</p>
+    </section>
+    <section className="ol-card" style={{ marginTop: 28 }}>
+      <h2 style={{ fontSize: 17 }}>{L('联系店主', 'Contact the owner')}</h2>
+      <p style={{ marginTop: 10, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{s.contact || L('店主暂未填写联系方式。', 'The owner has not added contact details yet.')}</p>
+    </section>
+  </main>;
+  return transactional ? <PublicLayout active="home">{content}</PublicLayout> : <div className="ol-app">
+    <header className="ol-top"><div className="ol-brand"><BrandSymbol /><b>{s.name}</b></div><span className="ol-spacer" /><ThemeToggle /></header>
+    {content}<footer className="ol-foot">{s.footer || s.name}</footer>
   </div>;
 }

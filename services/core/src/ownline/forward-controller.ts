@@ -21,7 +21,8 @@ export class OwnlineForwardController {
 
   private async shop(request: SessionRequest) {
     const shopId = await this.scopes.sellingShopId(ownlineScopeOf(request));
-    if (!shopId) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    // No official shop yet (or none for this host): say so instead of a bare NOT_FOUND on the buyer page.
+    if (!shopId) throw new ApiFailure(409, 'OFFICIAL_SHOP_NOT_CONFIGURED', 'No shop is selling on this site yet');
     return shopId;
   }
 

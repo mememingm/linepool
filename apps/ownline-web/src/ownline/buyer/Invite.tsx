@@ -9,6 +9,7 @@ import { Empty, Kpi, PageHead, Panel, Pill, SkeletonRows, useAgo, type Tone } fr
 import type { BuyerCtx } from './BuyerShell';
 import { useCopy } from './parts';
 import { L } from '../i18n';
+import { useSiteBrand } from '../site';
 
 const REWARD: Record<ReferralReward['status'], { label: string; tone: Tone }> = {
   PENDING: { label: L('待到账', 'Pending'), tone: 'info' }, GRANTED: { label: L('已到账', 'Credited'), tone: 'ok' }, REVOKED: { label: L('已撤销', 'Revoked'), tone: 'mute' },
@@ -18,6 +19,7 @@ const notReady = (error: unknown) => error instanceof OwnlineApiError && (error.
 
 export function InvitePage(_: BuyerCtx) {
   useTitle(L('邀请好友', 'Invite friends'));
+  const brand = useSiteBrand();
   const referral = useLoad(signal => api.referral(signal), [], 60000);
   const r = referral.data;
   const off = notReady(referral.error) || (r && !r.enabled);
@@ -37,7 +39,7 @@ export function InvitePage(_: BuyerCtx) {
       <Kpi label={L('待到账', 'Pending')} icon={Gift} tone="info" value={r.stats.pending} suffix={L('积分', 'points')} foot={<span>{r.rule.settleDays ? L(`消费 ${r.rule.settleDays} 天后到账`, `Credited ${r.rule.settleDays} days after purchase`) : L('消费成功后到账', 'Credited after purchase')}</span>} />
     </div>
     <div className="oc-grid">
-      <Panel span={7} title={L('我的邀请码', 'My invite code')} desc={L('发给朋友，对方注册时自动绑定，不需要手动填写', 'Share it — friends are linked automatically when they sign up')}>{r.code ? <ShareCard code={r.code} rate={r.rule.ratePercent} /> : <Empty icon={Gift} title={L('邀请码生成中', 'Generating your code')} desc={L('稍后刷新页面即可看到。', 'Refresh in a moment to see it.')} />}</Panel>
+      <Panel span={7} title={L('我的邀请码', 'My invite code')} desc={L('发给朋友，对方注册时自动绑定，不需要手动填写', 'Share it — friends are linked automatically when they sign up')}>{r.code ? <ShareCard code={r.code} rate={r.rule.ratePercent} name={brand.isShop ? brand.name : BRAND.nameZh} title={brand.isShop ? brand.title : BRAND.title} /> : <Empty icon={Gift} title={L('邀请码生成中', 'Generating your code')} desc={L('稍后刷新页面即可看到。', 'Refresh in a moment to see it.')} />}</Panel>
       <Panel span={5} title={L('能拿多少', 'How much can I earn')} desc={L('拖动看看好友消费后你的返利', 'Drag to see what you\'d earn')}><Calculator rule={r.rule} /></Panel>
     </div>
     <div className="oc-grid">
@@ -48,10 +50,10 @@ export function InvitePage(_: BuyerCtx) {
   </>;
 }
 
-function ShareCard({ code, rate }: { code: string; rate: number }) {
+function ShareCard({ code, rate, name, title }: { code: string; rate: number; name: string; title: string }) {
   const { done, copy } = useCopy();
   const link = inviteLink(code);
-  const text = L(`我在用${BRAND.nameZh}收验证码，美国号码租期内只属于自己，只收不发很安心。用我的链接注册：${link}`, `I use ${BRAND.name} to receive verification codes — a US number that's mine alone for the whole rental, receive-only. Sign up with my link: ${link}`);
+  const text = L(`我在用${name}收验证码，美国号码租期内只属于自己，只收不发很安心。用我的链接注册：${link}`, `I use ${name} to receive verification codes — a US number that's mine alone for the whole rental, receive-only. Sign up with my link: ${link}`);
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
   return <div className="ob-invite">
     <div className="ob-invite-code">
@@ -65,7 +67,7 @@ function ShareCard({ code, rate }: { code: string; rate: number }) {
       <button type="button" onClick={() => copy(link)}>{done === link ? L('已复制', 'Copied') : L('复制链接', 'Copy link')}</button></div>
     <div className="ob-invite-text"><p>{text}</p>
       <div className="ol-row"><Button size="sm" variant="ghost" onClick={() => copy(text)}>{done === text ? <><Check size={14} aria-hidden="true" />{L('已复制文案', 'Copied')}</> : <><Copy size={14} aria-hidden="true" />{L('复制分享文案', 'Copy message')}</>}</Button>
-        {canShare && <Button size="sm" onClick={() => void navigator.share({ title: BRAND.title, text, url: link }).catch(() => undefined)}><Share2 size={14} aria-hidden="true" />{L('分享给朋友', 'Share')}</Button>}</div></div>
+        {canShare && <Button size="sm" onClick={() => void navigator.share({ title, text, url: link }).catch(() => undefined)}><Share2 size={14} aria-hidden="true" />{L('分享给朋友', 'Share')}</Button>}</div></div>
     <p className="ob-small">{L('好友每次消费成功，你得到消费额', 'Each time a friend\'s purchase succeeds, you get')} {rate}{L('% 的积分。自己邀请自己、退款订单都不计返利。', '% of it in points. Self-invites and refunded orders don\'t count.')}</p>
   </div>;
 }

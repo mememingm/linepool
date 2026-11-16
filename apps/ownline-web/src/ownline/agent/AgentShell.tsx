@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, Cable, CalendarClock, CheckCircle2, Clock3, Coins, Download, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
-  RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, XCircle,
+  AlertTriangle, Cable, CalendarClock, CheckCircle2, Clock3, Coins, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
+  RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, XCircle,
 } from 'lucide-react';
 import type { PcSession } from '@linepool/contracts';
-import type { OwnlineNumberStatus, OwnlineShopProfileInput } from '@linepool/contracts/ownline';
+import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { logout, useSession } from '../session';
 import { Button, ErrorBox, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
@@ -16,8 +16,8 @@ import {
 } from '../console/kit';
 import '../buyer/buyer.css';
 import { AgentPlansPage } from './AgentPlans';
+import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
 import { L } from '../i18n';
-
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
 /** PC back office where agents buy numbers; numbers bought there arrive here on the next sync. Override with VITE_OWNLINE_PC_URL. */
 const PC_URL: string = (import.meta.env.VITE_OWNLINE_PC_URL as string | undefined)?.trim() || 'https://pinclode.net/';
@@ -35,7 +35,9 @@ const NAV: NavGroup[] = [
   ] },
   { label: L('店铺', 'Shop'), items: [
     { path: '/agent/plans', label: L('套餐定价', 'Plan pricing'), icon: Coins, desc: L('设置租用套餐和保号价格', 'Set rental and number hold prices') },
-    { path: '/agent/settings', label: L('店铺与设置', 'Shop & settings'), icon: Store, desc: L('白标店铺资料和主题', 'White-label shop profile and theme') },
+    { path: '/agent/settings', label: L('店铺与设置', 'Shop & settings'), icon: Store, desc: L('开设店铺并管理资料和品牌', 'Open your shop and manage its profile and branding') },
+    { path: '/agent/buyers', label: L('我的买家', 'My buyers'), icon: Users, desc: L('搜索买家并调整积分', 'Search buyers and adjust points') },
+    { path: '/agent/domains', label: L('店铺域名', 'Shop domains'), icon: Globe2, desc: L('验证和管理店铺域名', 'Verify and manage shop domains') },
   ] },
 ];
 
@@ -101,9 +103,14 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   };
   const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/agent' ? { ...item, badge: alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length || undefined } : item) }));
   const ctx = { pc, numbers, shop, messages, name, alerts, health };
+  const plansPage = shop.error ? <ErrorBox error={shop.error} onRetry={shop.reload} />
+    : shop.data === undefined ? <Panel><SkeletonRows rows={3} /></Panel>
+      : shop.data === null ? <Panel title={L('先开设店铺', 'Open your shop first')}><Notice>{L('开店后即可为本店套餐定价。', 'Open your shop before setting its plan prices.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></Panel>
+        : <AgentPlansPage />;
   const pages: Record<string, ReactNode> = {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <BuyOnPc {...ctx} />,
-    '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': <AgentPlansPage />,
+    '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
+    '/agent/buyers': <BuyersPage shop={shop} />, '/agent/domains': <DomainsPage shop={shop} />,
   };
   return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
     user={{ name, sub: connection ? L(`服务账号 · ${connection.externalAccountId}`, `Service account · ${connection.externalAccountId}`) : L('服务账号', 'Service account') }} onLogout={() => void logout()}
@@ -188,7 +195,7 @@ function MessageRow({ m, ago, fresh }: { m: Awaited<ReturnType<typeof api.pcMess
 
 // ---------------------------------------------------------------- 号码库存
 type InvFilter = OwnlineNumberStatus | 'SOON' | '';
-function Inventory({ pc, numbers }: Ctx) {
+function Inventory({ pc, numbers, shop }: Ctx) {
   useTitle(L('号码库存', 'Inventory'));
   const statusParam = useQueryParam('status');
   const numberParam = useQueryParam('numberId');
@@ -197,6 +204,11 @@ function Inventory({ pc, numbers }: Ctx) {
   const [term, setTerm] = useState('');
   const [sort, setSort] = useState<'number' | 'expiry'>('number');
   const [selected, setSelected] = useState(numberParam);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [selectionLimitHit, setSelectionLimitHit] = useState(false);
+  const [listingBusy, setListingBusy] = useState(false);
+  const [listingError, setListingError] = useState<unknown>(null);
+  const [listingNotice, setListingNotice] = useState<string | null>(null);
   useEffect(() => { if (statusParam) setFilter(statusParam as InvFilter); }, [statusParam]);
   useEffect(() => { if (numberParam) setSelected(numberParam); }, [numberParam]);
   const list = numbers.data ?? [];
@@ -215,10 +227,42 @@ function Inventory({ pc, numbers }: Ctx) {
     setSelected(id);
     if (window.matchMedia('(max-width: 1180px)').matches) window.setTimeout(() => document.getElementById('oc-number-detail')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
   };
+  const toggleNumber = (id: string, checked: boolean) => {
+    if (checked && selectedIds.size >= 500 && !selectedIds.has(id)) { setSelectionLimitHit(true); return; }
+    setSelectedIds(current => {
+      const next = new Set(current);
+      if (checked) next.add(id); else next.delete(id);
+      return next;
+    });
+  };
+  const togglePage = (checked: boolean) => {
+    const additions = paged.visible.filter(number => !selectedIds.has(number.id));
+    if (checked && selectedIds.size + additions.length > 500) setSelectionLimitHit(true);
+    setSelectedIds(current => {
+      const next = new Set(current);
+      if (!checked) for (const number of paged.visible) next.delete(number.id);
+      else for (const number of paged.visible) { if (next.size >= 500) break; next.add(number.id); }
+      return next;
+    });
+  };
+  const selectedNumbers = list.filter(number => selectedIds.has(number.id));
+  const listable = selectedNumbers.filter(number => number.status === 'AVAILABLE' && !number.listed);
+  const unlistable = selectedNumbers.filter(number => number.listed);
+  const changeListing = async (listed: boolean) => {
+    const targets = listed ? listable : unlistable;
+    if (listingBusy || !targets.length || targets.length > 500) return;
+    setListingBusy(true); setListingError(null); setListingNotice(null);
+    try {
+      const result = await api.setAgentListing({ numberIds: targets.map(number => number.id), listed });
+      setListingNotice(L(`${result.updated} 个号码已${result.listed ? '上架' : '下架'}。`, `${result.updated} numbers ${result.listed ? 'listed' : 'unlisted'}.`));
+      setSelectedIds(new Set()); setSelectionLimitHit(false);
+    } catch (error) { setListingError(error); }
+    finally { numbers.reload(); setListingBusy(false); }
+  };
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('号码库存', 'Inventory')} lead={L('号码来自你授权的号码服务连接。在售号码会出现在官方站或你的店铺；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection. Available ones appear on the official site or your shop; sold ones show the owner\'s expiry.')}
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('号码库存', 'Inventory')} lead={L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection. Only available numbers can be listed; resource and listing status are separate, and sold numbers show the owner\'s expiry.')}
       actions={<><Button variant="ghost" onClick={numbers.reload}><RefreshCw size={15} aria-hidden="true" />{L('刷新', 'Refresh')}</Button>
-        <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [[L('号码', 'Number'), L('区号', 'Area code'), L('状态', 'Status'), L('已售到期', 'Owner expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+        <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [[L('号码', 'Number'), L('区号', 'Area code'), L('资源状态', 'Resource status'), L('上架状态', 'Listing'), L('已售到期', 'Owner expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted'), n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
         <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
     <div className="oc-split">
       <section className="oc-panel">
@@ -229,15 +273,26 @@ function Inventory({ pc, numbers }: Ctx) {
           <select className="oc-select" aria-label={L('排序', 'Sort')} value={sort} onChange={event => setSort(event.target.value as typeof sort)}><option value="number">{L('按号码', 'By number')}</option><option value="expiry">{L('按到期时间', 'By expiry')}</option></select>
           <SearchField value={term} onChange={setTerm} placeholder={L('搜索号码', 'Search numbers')} />
         </div>
+        <div className="ol-row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap', padding: '0 14px 12px' }}>
+          <span className="ol-muted">{L(`${selectedIds.size} 个已选（最多 500）`, `${selectedIds.size} selected (max 500)`)}{selectedNumbers.some(number => number.status !== 'AVAILABLE') ? L(' · 只有后端标记为可用的号码可以上架。', ' · Only numbers the server marks available can be listed.') : ''}</span>
+          <Button size="sm" disabled={shop.data?.status !== 'ACTIVE' || listingBusy || !listable.length} onClick={() => void changeListing(true)}>{L('上架选中', 'List selected')}</Button>
+          <Button size="sm" variant="ghost" disabled={shop.data?.status !== 'ACTIVE' || listingBusy || !unlistable.length} onClick={() => void changeListing(false)}>{L('下架选中', 'Unlist selected')}</Button>
+          <Button size="sm" variant="quiet" disabled={listingBusy || !selectedIds.size} onClick={() => { setSelectedIds(new Set()); setSelectionLimitHit(false); }}>{L('清除选择', 'Clear selection')}</Button>
+        </div>
+        {shop.error ? <div className="oc-panel-body"><ErrorBox error={shop.error} onRetry={shop.reload} /></div> : shop.data === null ? <div className="oc-panel-body"><Notice>{L('先开店后即可上架号码。', 'Open your shop before listing numbers.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></div> : null}
+        {selectionLimitHit && <div className="oc-panel-body"><Notice tone="warn">{L('每次最多选择 500 个号码。', 'You can select up to 500 numbers at a time.')}</Notice></div>}
+        {Boolean(listingError) && <div className="oc-panel-body"><ErrorBox error={listingError} /></div>}{listingNotice && <div className="oc-panel-body"><Notice tone="good">{listingNotice}</Notice></div>}
         {numbers.error ? <div className="oc-panel-body"><ErrorBox error={numbers.error} onRetry={numbers.reload} /></div> : !numbers.data ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> :
-          paged.visible.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('号码', 'Number')}</th><th>{L('状态', 'Status')}</th><th>{L('已售到期', 'Owner expiry')}</th><th /></tr></thead>
+          paged.visible.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th><input type="checkbox" aria-label={L('全选当前页', 'Select current page')} checked={paged.visible.length > 0 && paged.visible.every(number => selectedIds.has(number.id))} onClick={event => event.stopPropagation()} onChange={event => togglePage(event.target.checked)} /></th><th>{L('号码', 'Number')}</th><th>{L('资源状态', 'Resource status')}</th><th>{L('上架状态', 'Listing')}</th><th>{L('已售到期', 'Owner expiry')}</th><th /></tr></thead>
             <tbody>{paged.visible.map(n => {
               const pcNumber = pcNumbers.get(digits(n.number));
               const resourceExpiry = n.pcExpiresAt;
               const leaseOutlivesNumber = !!n.leaseExpiresAt && !!resourceExpiry && new Date(n.leaseExpiresAt).getTime() > new Date(resourceExpiry).getTime();
               return <tr key={n.id} data-clickable tabIndex={0} aria-selected={selected === n.id} onClick={() => select(n.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(n.id); } }}>
+                <td onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><input type="checkbox" aria-label={L(`选择号码 ${formatPhone(n.number)}`, `Select number ${formatPhone(n.number)}`)} checked={selectedIds.has(n.id)} onChange={event => toggleNumber(n.id, event.target.checked)} /></td>
                 <td><span className="oc-num">{formatPhone(n.number)}</span><span className="oc-cell-sub">{L('区号', 'Area code')} {n.area ?? '—'}</span></td>
                 <td><Dot tone={STATUS[n.status].tone}>{statusLabel(n)}</Dot></td>
+                <td><Pill tone={n.listed ? 'ok' : 'mute'}>{n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted')}</Pill></td>
                 <td>{n.leaseExpiresAt ? <><ExpiryTag at={n.leaseExpiresAt} />{leaseOutlivesNumber && <div style={{ marginTop: 4 }}><Pill tone="bad">{L('租约晚于号码有效期', 'Lease exceeds number validity')}</Pill></div>}</> : <span className="ol-muted">—</span>}</td>
                 <td style={{ textAlign: 'right' }}><a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/agent/messages?numberId=${pcNumber?.id ?? n.id}`} onClick={event => event.stopPropagation()}>{L('看码', 'Messages')}</a></td>
               </tr>;
@@ -416,77 +471,6 @@ function ConnectionPage({ pc }: { pc: Ctx['pc'] }) {
   </>;
 }
 
-// ---------------------------------------------------------------- 店铺与设置
-const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
-function OpenShopPanel({ onOpened }: { onOpened: () => void }) {
-  const [slug, setSlug] = useState('');
-  const [name, setName] = useState('');
-  const [contact, setContact] = useState('');
-  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
-  const valid = SLUG_PATTERN.test(slug) && name.trim().length >= 2 && name.trim().length <= 30;
-  const open = async () => {
-    setState({ busy: true });
-    try {
-      await api.openAgentShop({ slug, profile: { name: name.trim(), intro: '', contact: contact.trim(), footer: '', theme: 'teal', brandColor: null } });
-      setState({ busy: false }); onOpened();
-    } catch (error) { setState({ busy: false, error }); }
-  };
-  return <Panel title={L('开店', 'Open your shop')} desc={L('开店后可以给套餐定价、上架号码，并给自己店铺的买家发放积分。', 'After opening you can price plans, list numbers and grant points to your shop\'s buyers.')}><div className="ol-stack">
-    <label className="ol-field"><span>{L('店铺地址', 'Shop address')}</span><input className="ol-input" maxLength={32} value={slug} placeholder="my-shop" onChange={event => setSlug(event.target.value.toLowerCase())} /><small>{L('小写字母、数字或连字符，3–32 位，开店后不能修改', '3–32 lowercase letters, digits or hyphens; cannot be changed later')}</small></label>
-    <label className="ol-field"><span>{L('店铺名称', 'Shop name')}</span><input className="ol-input" maxLength={30} value={name} onChange={event => setName(event.target.value)} /><small>{name.length}/30</small></label>
-    <label className="ol-field"><span>{L('联系方式说明（可选）', 'Contact details (optional)')}</span><textarea className="ol-textarea" maxLength={500} value={contact} onChange={event => setContact(event.target.value)} /></label>
-    {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
-    <div className="ol-row"><Button disabled={!valid || state.busy} onClick={() => void open()}>{state.busy ? L('正在开店…', 'Opening…') : L('开店', 'Open shop')}</Button></div>
-  </div></Panel>;
-}
-const THEMES: [OwnlineShopProfileInput['theme'], string][] = [['teal', L('墨绿', 'Ink green')], ['ink', L('墨黑', 'Ink black')], ['amber', L('琥珀', 'Amber')], ['rose', L('朱砂', 'Vermilion')], ['violet', L('紫藤', 'Wisteria')], ['slate', L('黛蓝', 'Indigo')]];
-function SettingsPage({ shop, numbers }: { shop: Ctx['shop']; numbers: AgentNumber[] }) {
-  useTitle(L('店铺与设置', 'Shop & settings'));
-  const [form, setForm] = useState<OwnlineShopProfileInput | null>(null);
-  const [state, setState] = useState<{ busy: boolean; ok?: boolean; error?: unknown }>({ busy: false });
-  useEffect(() => { if (shop.data) setForm({ ...shop.data.profile }); }, [shop.data]);
-  const save = async () => {
-    if (!form) return;
-    setState({ busy: true });
-    try { await api.updateAgentShop(form); setState({ busy: false, ok: true }); shop.reload(); window.setTimeout(() => setState(s => ({ ...s, ok: false })), 3000); } catch (error) { setState({ busy: false, error }); }
-  };
-  const areas = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const n of numbers) if (n.status === 'AVAILABLE' && n.area) map.set(n.area, (map.get(n.area) ?? 0) + 1);
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 8);
-  }, [numbers]);
-  const dirty = !!form && !!shop.data && JSON.stringify(form) !== JSON.stringify(shop.data.profile);
-  return <>
-    <PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺与设置', 'Shop & settings')} lead={L('买家在你的店铺注册，用你发放的积分租号；积分由你发放，你在站外收款，平台不经手。右侧是实时预览。', 'Buyers register on your shop and rent numbers with points you grant. You collect payment off-site; the platform never handles it. Live preview on the right.')}
-      actions={shop.data ? <a className="ol-btn ol-btn-ghost ol-btn-md" href={`/s/${shop.data.slug}`} target="_blank" rel="noreferrer"><Store size={15} aria-hidden="true" />{L('打开店铺', 'Open shop')}</a> : undefined} />
-    {shop.error ? <ErrorBox error={shop.error} onRetry={shop.reload} /> : shop.loading && !shop.data ? <Panel><SkeletonRows rows={6} /></Panel>
-      : !shop.data ? <OpenShopPanel onOpened={shop.reload} /> : form && <div className="oc-grid">
-        <Panel span={6} title={L('店铺资料', 'Shop profile')} action={shop.data.status === 'ACTIVE' ? <Pill tone="ok">{L('营业中', 'Open')}</Pill> : <Pill tone="bad">{L('已停用', 'Suspended')}</Pill>}><div className="ol-stack">
-          <label className="ol-field"><span>{L('店铺名称', 'Shop name')}</span><input className="ol-input" maxLength={30} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} /><small>{form.name.length}/30</small></label>
-          <label className="ol-field"><span>{L('简介', 'Intro')}</span><textarea className="ol-textarea" maxLength={200} value={form.intro} onChange={event => setForm({ ...form, intro: event.target.value })} /><small>{form.intro.length}/200</small></label>
-          <label className="ol-field"><span>{L('联系方式说明', 'Contact details')}</span><textarea className="ol-textarea" maxLength={500} value={form.contact} onChange={event => setForm({ ...form, contact: event.target.value })} /><small>{L('纯文本，网址不会变成链接 ·', 'Plain text; URLs won\'t become links ·')} {form.contact.length}/500</small></label>
-          <label className="ol-field"><span>{L('页脚文字', 'Footer text')}</span><input className="ol-input" maxLength={100} value={form.footer} onChange={event => setForm({ ...form, footer: event.target.value })} /></label>
-          <div className="ol-field"><span>{L('主题色', 'Theme color')}</span><div className="oc-swatches">{THEMES.map(([value, label]) => <button key={value} type="button" className="oc-swatch ol-shop" data-theme-preset={value} aria-pressed={form.theme === value} onClick={() => setForm({ ...form, theme: value })}><i />{label}</button>)}</div></div>
-          {state.ok && <Notice tone="good">{L('已保存', 'Saved')}</Notice>}{state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
-          <div className="ol-row"><Button disabled={state.busy || form.name.trim().length < 2 || !dirty} onClick={() => void save()}>{state.busy ? L('正在保存…', 'Saving…') : L('保存', 'Save')}</Button>{dirty && <Button variant="ghost" onClick={() => setForm({ ...shop.data!.profile })}>{L('撤销修改', 'Discard changes')}</Button>}</div>
-        </div></Panel>
-        <Panel span={6} title={L('实时预览', 'Live preview')} desc={L('买家打开店铺时看到的样子', 'What buyers see')}>
-          <div className="oc-preview ol-shop" data-theme-preset={form.theme}>
-            <div className="oc-preview-bar"><i /><i /><i /><span>/s/{shop.data.slug}</span></div>
-            <div className="oc-preview-body">
-              <h3>{form.name || L('店铺名称', 'Shop name')}</h3>
-              {form.intro && <p>{form.intro}</p>}
-              <p style={{ fontWeight: 600, color: 'var(--ol-text)', marginTop: 18 }}>{L('可选号码', 'Available numbers')}</p>
-              {areas.length ? <div className="oc-preview-areas">{areas.map(([a, c]) => <span key={a}>{a}<small>{c} {L('个可选', 'available')}</small></span>)}</div> : <p>{L('暂时没有可选号码。', 'No numbers available right now.')}</p>}
-              <p style={{ fontWeight: 600, color: 'var(--ol-text)', marginTop: 18 }}>{L('联系店主', 'Contact the owner')}</p>
-              <p>{form.contact || L('店主暂未填写联系方式。', 'The owner hasn\'t added contact details yet.')}</p>
-              <p style={{ marginTop: 18, paddingTop: 12, borderTop: '1px dashed var(--ol-line)', textAlign: 'center', fontSize: 12 }}>{form.footer || form.name}</p>
-            </div>
-          </div>
-        </Panel>
-      </div>}
-  </>;
-}
 
 // ---------------------------------------------------------------- 登录
 function AgentLogin({ signedIn, admin }: { signedIn: boolean; admin: boolean }) {
