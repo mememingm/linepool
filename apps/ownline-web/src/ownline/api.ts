@@ -5,6 +5,7 @@ import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
   type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput,
+  type OwnlineRechargeCreateInput, type OwnlineRechargeMockPayInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery,
 } from '@linepool/contracts/ownline';
 import { L } from './i18n';
 
@@ -88,6 +89,7 @@ export const api = {
   updateProfile: (displayName: string) => request('/account/profile', data(z.unknown()), { method: 'PATCH', body: { displayName } }),
 
   // public catalog
+  site: (signal?: AbortSignal) => request('/ownline/site', R.site, { signal }).then(r => r.data),
   summary: (signal?: AbortSignal) => request('/ownline/catalog/summary', R.catalogSummary, { signal }).then(r => r.data),
   areas: (signal?: AbortSignal) => request(`/ownline/catalog/areas${q({ country: 'us' })}`, R.areas, { signal }).then(r => r.data),
   numbers: (area: string, cursor?: string | null, signal?: AbortSignal) =>
@@ -113,6 +115,14 @@ export const api = {
   packs: (signal?: AbortSignal) => request('/ownline/sms-packs', R.packs, { signal }).then(r => r.data.packs),
   buyPack: (id: string, input: OwnlinePackInput) => request(`/ownline/leases/${encodeURIComponent(id)}/sms-packs`, R.order, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
   points: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/points${q({ cursor })}`, R.points, { signal }).then(r => r.data),
+  // recharge
+  rechargeOverview: (signal?: AbortSignal) => request('/ownline/recharge', R.rechargeOverview, { signal }).then(r => r.data),
+  createRecharge: (input: OwnlineRechargeCreateInput) => request('/ownline/recharge/orders', R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
+  rechargeOrder: (id: string, signal?: AbortSignal) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}`, R.rechargeOrder, { signal }).then(r => r.data),
+  refreshRechargeOrder: (id: string) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/refresh`, R.rechargeOrder, { method: 'POST', body: {} }).then(r => r.data),
+  mockRechargePay: (id: string, input: OwnlineRechargeMockPayInput) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/mock-pay`, R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
+  rechargeRecords: (query: OwnlineRechargeQuery, signal?: AbortSignal) => request(`/ownline/recharge/records${q({ ...query })}`, R.rechargeRecords, { signal }),
+
 
   // agent
   pcSession: (signal?: AbortSignal) => request('/pc/session', data(pcSessionSchema), { signal }).then(r => r.data),
@@ -132,6 +142,7 @@ export const api = {
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
   relist: (id: string, reason: string) => request(`/ownline/admin/numbers/${encodeURIComponent(id)}/relist`, R.adminNumber, { method: 'POST', body: { reason } }).then(r => r.data),
   adminOrders: (params: { search?: string; kind?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
+  adminRecharges: (query: OwnlineAdminRechargeQuery, signal?: AbortSignal) => request(`/ownline/admin/recharges${q({ ...query })}`, R.adminRecharges, { signal }),
   adminUsers: (params: { search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
   grantPoints: (id: string, points: number, reason: string) =>
     request(`/ownline/admin/users/${encodeURIComponent(id)}/points-grant`, R.pointsGrant, { method: 'POST', body: { points, reason }, idempotent: true }).then(r => r.data),

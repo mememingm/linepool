@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { BellRing, Coins, Download, KeyRound, LifeBuoy, Mail, ReceiptText, RotateCcw, ShieldCheck, Smartphone, TrendingDown, TrendingUp, UserRound } from 'lucide-react';
 import type { OwnlineOrder, OwnlinePoints } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
+import { RechargePanel } from '../payment/RechargePanel';
 import { Button, ErrorBox, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { Bars, Chips, Empty, Kpi, PageHead, Panel, Pill, SearchField, Segmented, SkeletonRows, Sparkline, exportCsv, useDaily, type ChipItem, type Tone } from '../console/kit';
@@ -64,15 +65,17 @@ export function OrdersPage(_: BuyerCtx) {
 
 // ---------------------------------------------------------------- 积分
 const POINT_KIND: Record<OwnlinePoints['items'][number]['kind'], { label: string; tone: Tone }> = {
-  GRANT: { label: L('官方发放积分', 'Officially issued points'), tone: 'ok' }, SPEND: { label: L('消费', 'Spent'), tone: 'seal' }, REFUND: { label: L('退回', 'Refunded'), tone: 'info' }, OTHER: { label: L('其他', 'Other'), tone: 'mute' },
+  GRANT: { label: L('积分发放', 'Points granted'), tone: 'ok' }, SPEND: { label: L('消费', 'Spent'), tone: 'seal' }, REFUND: { label: L('退回', 'Refunded'), tone: 'info' }, RECHARGE: { label: L('充值', 'Recharge'), tone: 'info' }, OTHER: { label: L('其他', 'Other'), tone: 'mute' },
 };
 type PointFilter = 'all' | OwnlinePoints['items'][number]['kind'];
-export function PointsPage({ user }: BuyerCtx) {
+export function PointsPage({ user, reloadAll }: BuyerCtx) {
   useTitle(L('积分', 'Points'));
+  const site = useLoad(api.site);
   const [items, setItems] = useState<OwnlinePoints['items']>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [filter, setFilter] = useState<PointFilter>('all');
   const [range, setRange] = useState<14 | 30>(30);
+  const isOfficialStore = site.data?.kind === 'OFFICIAL' && user.role === 'USER' && user.authKind === 'LOCAL';
   const first = useLoad(signal => api.points(null, signal));
   useEffect(() => { if (first.data) { setItems(first.data.items); setCursor(first.data.nextCursor); } }, [first.data]);
   const loadMore = async () => { if (!cursor) return; const next = await api.points(cursor); setItems(current => [...current, ...next.items]); setCursor(next.nextCursor); };
@@ -83,15 +86,16 @@ export function PointsPage({ user }: BuyerCtx) {
   const curve = useMemo(() => [...items].reverse().map(p => p.balanceAfter), [items]);
   const daily = useDaily(items.filter(p => p.points < 0), p => p.createdAt, range, p => -p.points);
   const rows = items.filter(p => filter === 'all' || p.kind === filter);
-  const chips: ChipItem<PointFilter>[] = [{ value: 'all', label: L('全部', 'All'), count: items.length }, ...(['GRANT', 'SPEND', 'REFUND'] as const).map(k => ({ value: k, label: POINT_KIND[k].label, count: items.filter(p => p.kind === k).length, tone: POINT_KIND[k].tone }))];
+  const visibleKinds: OwnlinePoints['items'][number]['kind'][] = site.data?.kind === 'OFFICIAL' ? ['GRANT', 'SPEND', 'REFUND', 'RECHARGE'] : ['GRANT', 'SPEND', 'REFUND'];
+  const chips: ChipItem<PointFilter>[] = [{ value: 'all', label: L('全部', 'All'), count: items.length }, ...visibleKinds.map(k => ({ value: k, label: POINT_KIND[k].label, count: items.filter(p => p.kind === k).length, tone: POINT_KIND[k].tone }))];
   const loaded = first.data !== undefined;
 
   return <>
-    <PageHead eyebrow={L('账户', 'Account')} title={L('积分', 'Points')} lead={L('内测期间积分由官方发放，用于租号、续费和购买叠加包。', 'During the beta, points are issued officially and used for rentals, renewals and SMS packs.')}
+    <PageHead eyebrow={L('账户', 'Account')} title={L('积分', 'Points')} lead={L('积分用于租号、续费和购买叠加包。', 'Use points for rentals, renewals and SMS packs.')}
       actions={<a className="ol-btn ol-btn-primary ol-btn-md" href="/buy">{L('用积分挑号码', 'Use points for a number')}</a>} />
     <div className="oc-kpis">
       <Kpi label={L('当前余额', 'Balance')} icon={Coins} tone="seal" value={balance} side={curve.length > 1 ? <Sparkline values={curve} /> : undefined} foot={<span>{L('余额走势', 'Balance trend')}</span>} />
-      <Kpi label={L('累计获得', 'Total received')} icon={TrendingUp} tone="ok" value={loaded ? income : undefined} foot={loaded && <span>{L('官方发放与退回', 'Issued and refunded')}</span>} />
+      <Kpi label={L('累计获得', 'Total received')} icon={TrendingUp} tone="ok" value={loaded ? income : undefined} foot={loaded && <span>{L('充值与积分发放', 'Recharges and grants')}</span>} />
       <Kpi label={L('累计消费', 'Total spent')} icon={TrendingDown} value={loaded ? spend : undefined} foot={loaded && <span>{L('租号、续费、叠加包', 'Rentals, renewals, SMS packs')}</span>} />
       <Kpi label={L('退回', 'Refunded')} icon={RotateCcw} tone="info" value={loaded ? refund : undefined} foot={loaded && <span>{L('失败订单自动退回', 'Failed orders refunded automatically')}</span>} />
     </div>
@@ -99,9 +103,9 @@ export function PointsPage({ user }: BuyerCtx) {
       <Panel span={8} title={L('消费节奏', 'Spending')} desc={L('每天花掉的积分', 'Points spent per day')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
         {!loaded ? <SkeletonRows rows={5} /> : daily.some(r => r.value) ? <Bars key={range} rows={daily} unit={L(' 积分', ' points')} /> : <Empty icon={Coins} title={L('这段时间没有消费', 'No spending in this period')} />}
       </Panel>
-      <Panel span={4} title={L('积分怎么用', 'How points work')} desc={L('内测期间的规则', 'Beta rules')}>
+      <Panel span={4} title={L('积分怎么用', 'How points work')} desc={L('积分使用规则', 'How points work')}>
         <ol className="ob-rules">
-          <li><Seal chars="发" size={30} /><span><b>{L('官方发放', 'Issued officially')}</b>{L('积分由官方直接发到你的账户，不支持自行充值。', 'Points are added to your account officially; self top-up isn\'t available.')}</span></li>
+          <li><Seal chars="发" size={30} /><span><b>{L('积分来源', 'Point sources')}</b>{L('查看积分明细了解每笔积分的来源。', 'Check your points history to see where each change came from.')}</span></li>
           <li><Seal chars="用" size={30} tone="hollow" /><span><b>{L('即时扣除', 'Deducted instantly')}</b>{L('下单时按套餐价格扣除，号码立刻归你。', 'The plan price is deducted when you order and the number is yours immediately.')}</span></li>
           <li><Seal chars="退" size={30} tone="ink" /><span><b>{L('失败退回', 'Refunded on failure')}</b>{L('订单或叠加包没有完成时，积分自动原路退回。', 'If an order or SMS pack doesn\'t complete, the points go back automatically.')}</span></li>
         </ol>
@@ -118,6 +122,8 @@ export function PointsPage({ user }: BuyerCtx) {
             <td className="oc-num">{p.balanceAfter}</td></tr>)}</tbody></table></div>}
       {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" onClick={() => void loadMore()}>{L('加载更多', 'Load more')}</Button></div>}
     </Panel>
+    <RechargePanel isOfficialStore={isOfficialStore} getOverview={api.rechargeOverview} createOrder={api.createRecharge}
+      getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder} onBalanceRefresh={() => { first.reload(); reloadAll(); }} />
   </>;
 }
 

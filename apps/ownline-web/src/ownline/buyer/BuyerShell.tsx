@@ -12,6 +12,7 @@ import { CodePill, Empty, type AlertItem } from '../console/kit';
 import { InboxPage, Overview } from './Overview';
 import { InvitePage } from './Invite';
 import { NumbersPage, NumberDetailPage } from './Numbers';
+import { MockPaymentPage } from '../payment/MockPaymentPage';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
 import { digits, formatSender, readNotify, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
@@ -120,6 +121,10 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   else if (segments[1] === 'numbers' && segments[2]) { current = '/app/numbers'; page = <NumberDetailPage key={segments[2]} leaseId={segments[2]} balance={user.pointsBalance} onChanged={reloadAll} />; }
   else if (segments[1] === 'numbers') { current = '/app/numbers'; page = <NumbersPage {...ctx} />; }
   else if (segments[1] === 'orders') { current = '/app/orders'; page = <OrdersPage {...ctx} />; }
+  else if (segments[1] === 'points' && segments[2] === 'mock') {
+    current = '/app/points';
+    page = <MockPaymentPage orderId={new URLSearchParams(window.location.search).get('orderId')} getOverview={api.rechargeOverview} getOrder={api.rechargeOrder} mockPay={api.mockRechargePay} />;
+  }
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }
   else if (segments[1] === 'invite') { current = '/app/invite'; page = <InvitePage {...ctx} />; }
   else if (segments[1] === 'account') { current = '/app/account'; page = <AccountPage {...ctx} />; }

@@ -13,6 +13,7 @@ import {
   AlertList, Bars, Chips, Dot, Empty, Kpi, Legend, PageHead, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
   exportCsv, greeting, todayLine, useAgo, useDaily, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
+import { AdminRechargeRecords } from '../payment/AdminRechargeRecords';
 import { L } from '../i18n';
 
 const NAV: NavGroup[] = [
@@ -284,6 +285,16 @@ function RelistModal({ item, onClose, onDone }: { item: OwnlineAdminNumber; onCl
 
 // ---------------------------------------------------------------- 订单
 function Orders() {
+  const [showRecharges, setShowRecharges] = useState(false);
+  return showRecharges ? <>
+    <div className="oc-toolbar" style={{ marginTop: 0 }}>
+      <Button variant="ghost" onClick={() => setShowRecharges(false)}><ReceiptText size={15} aria-hidden="true" />{L('返回租号订单', 'Back to lease orders')}</Button>
+    </div>
+    <AdminRechargeRecords loadRecords={api.adminRecharges} />
+  </> : <LeaseOrders onRecharges={() => setShowRecharges(true)} />;
+}
+
+function LeaseOrders({ onRecharges }: { onRecharges: () => void }) {
   useTitle(L('订单', 'Orders'));
   const kindParam = useQueryParam('kind');
   const searchParam = useQueryParam('search');
@@ -297,7 +308,10 @@ function Orders() {
   const points = items.filter(o => o.status === 'COMPLETED').reduce((s, o) => s + o.points, 0);
   return <>
     <PageHead eyebrow={L('经营', 'Business')} title={L('订单', 'Orders')} lead={L('买家用积分产生的租号、续费和叠加包订单。', 'Rentals, renewals and SMS packs paid with points.')}
-      actions={<Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-orders.csv', [[L('订单号', 'Order no.'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('积分', 'Points'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, o.points, ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>} />
+      actions={<div className="ol-row" style={{ gap: 8 }}>
+        <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-orders.csv', [[L('订单号', 'Order no.'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('积分', 'Points'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, o.points, ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+        <Button variant="ghost" onClick={onRecharges}><Coins size={15} aria-hidden="true" />{L('充值记录', 'Recharge records')}</Button>
+      </div>} />
     <section className="oc-panel">
       <div className="oc-toolbar">
         <Chips label={L('按类型筛选', 'Filter by type')} value={kind} onChange={setKind} items={[{ value: '', label: L('全部', 'All') }, ...(Object.keys(KIND) as (keyof typeof KIND)[]).map(k => ({ value: k as keyof typeof KIND | '', label: KIND[k].label, tone: KIND[k].tone }))]} />
