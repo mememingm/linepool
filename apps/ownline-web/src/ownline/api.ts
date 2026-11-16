@@ -142,6 +142,7 @@ export const api = {
   pcWait: (numberId: string | null, waiting: boolean) => request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting } }).then(r => r.data),
   pcAuthStart: (purpose: 'AGENT_LOGIN' | 'REAUTHORIZE') => request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
   agentNumbers: (signal?: AbortSignal) => request('/ownline/agent/numbers', R.agentNumbers, { signal }).then(r => r.data.items),
+  agentSyncNumbers: () => request('/ownline/agent/numbers/sync', data(z.object({ queued: z.boolean() })), { method: 'POST', body: {} }).then(r => r.data),
   agentShop: (signal?: AbortSignal) => request('/ownline/agent/shop', R.agentShop, { signal }).then(r => r.data),
   agentPlans: (signal?: AbortSignal) => request('/ownline/agent/plans', R.agentPlans, { signal }).then(r => r.data.items),
   updateAgentPlan: (days: number, input: OwnlineAgentPlanInput) => request(`/ownline/agent/plans/${days}`, R.agentPlans, { method: 'PUT', body: input }).then(r => r.data.items),

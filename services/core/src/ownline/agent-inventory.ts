@@ -60,6 +60,33 @@ export class OwnlineAgentInventory {
       })) };
     });
   }
+
+  /**
+   * Agent-requested refresh of the number list (e.g. right after buying numbers on PC). Queues one account-scope sync
+   * task; the Worker snapshots that connection on its next tick instead of waiting for PC_POLL_IDLE_SECONDS.
+   */
+  async syncNow(user: AgentIdentity): Promise<{ queued: boolean }> {
+    if (user.authKind !== 'PINCLODE' || !user.agentId) {
+      throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
+    }
+    return this.db.transaction(async client => {
+      const { rows: [connection] } = await client.query<{ id: string; provider: string }>(`SELECT a.id,a.provider FROM upstream_accounts a
+        JOIN agents g ON g.id=a.agent_id AND g.user_id=$1 AND g.status='ACTIVE'
+        WHERE a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3 AND a.status='ACTIVE'
+          AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1 FOR UPDATE OF a`,
+      [user.id, user.agentId, this.environment.pcProvider]);
+      if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
+      // One queued sync per connection is enough; a repeat click just reports that it is already on its way.
+      const { rowCount: pending } = await client.query(`SELECT 1 FROM provider_sync_tasks WHERE provider=$1 AND scope_kind='ACCOUNT'
+        AND upstream_account_id=$2 AND external_project_id IS NULL AND status IN ('PENDING','RUNNING')`, [connection.provider, connection.id]);
+      if (!pending) {
+        await client.query(`INSERT INTO provider_sync_tasks(provider,scope_kind,upstream_account_id,external_project_id,mode,status)
+          VALUES($1,'ACCOUNT',$2,NULL,'MANUAL','PENDING')`, [connection.provider, connection.id]);
+      }
+      await client.query('UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1', [connection.id]);
+      return { queued: !pending };
+    });
+  }
 }
 
 /** Mirrors the AVAILABLE predicate above (an unknown PC expiry is sellable); order: missing, offline, expired. */

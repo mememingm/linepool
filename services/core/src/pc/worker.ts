@@ -192,7 +192,8 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       if (connection.provider === 'pingcode' && this.environment.siteId === 'ownline') {
         const { rows: [hook] } = await this.db.query<{ pushed: boolean }>(`SELECT EXISTS(SELECT 1 FROM ownline_pc_webhooks
           WHERE connection_id=$1 AND enabled AND (last_event_at IS NOT NULL OR last_test_at IS NOT NULL)) AS pushed`, [connection.id]);
-        if (hook?.pushed) pullSeconds = this.environment.values.PC_POLL_IDLE_SECONDS;
+        // Backup pull for pushed connections: at most once a minute, even when number snapshots are rarer.
+        if (hook?.pushed) pullSeconds = Math.max(pullSeconds, Math.min(60, this.environment.values.PC_POLL_IDLE_SECONDS));
       }
       await this.db.query(`UPDATE upstream_accounts c SET poll_claim_id=NULL,poll_claim_deadline=NULL,
         next_poll_at=COALESCE(next_poll_at,CASE WHEN EXISTS(SELECT 1 FROM provider_sync_tasks WHERE upstream_account_id=$1 AND status='PENDING') THEN now()
@@ -358,8 +359,11 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
         VALUES($1,$2,$3,$4)`, [account.provider, source.external_number_id, numberId, source.external_project_id]);
     }
+    // Most snapshots change nothing; skip the write (and its row version / WAL) unless a synced field differs.
     await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
-      capability=$5 WHERE id=$1 AND upstream_account_id=$6`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
+      capability=$5 WHERE id=$1 AND upstream_account_id=$6
+        AND (source_missing OR resource_status IS DISTINCT FROM $2 OR resource_expires_at IS DISTINCT FROM $3
+          OR pc_capabilities IS DISTINCT FROM $4::text[] OR capability IS DISTINCT FROM $5)`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
       source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id]);
     if (source.platform_id && source.external_project_id) {
       await client.query(`INSERT INTO number_platforms(number_id,platform_id,provider,external_project_id,is_available)

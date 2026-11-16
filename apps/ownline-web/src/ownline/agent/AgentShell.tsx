@@ -209,6 +209,17 @@ function Inventory({ pc, numbers, shop }: Ctx) {
   const [listingBusy, setListingBusy] = useState(false);
   const [listingError, setListingError] = useState<unknown>(null);
   const [listingNotice, setListingNotice] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  // The number list is refreshed from PC every few minutes; this asks the Worker to do it now and re-reads twice.
+  const syncNow = async () => {
+    setSyncing(true); setListingError(null); setListingNotice(null);
+    try {
+      await api.agentSyncNumbers();
+      setListingNotice(L('已请求同步，新号码会在几秒内出现。', 'Sync requested — new numbers will appear within a few seconds.'));
+      window.setTimeout(numbers.reload, 5000); window.setTimeout(numbers.reload, 15000);
+    } catch (error) { setListingError(error); }
+    finally { window.setTimeout(() => setSyncing(false), 5000); }
+  };
   useEffect(() => { if (statusParam) setFilter(statusParam as InvFilter); }, [statusParam]);
   useEffect(() => { if (numberParam) setSelected(numberParam); }, [numberParam]);
   const list = numbers.data ?? [];
@@ -261,7 +272,7 @@ function Inventory({ pc, numbers, shop }: Ctx) {
   };
   return <>
     <PageHead eyebrow={L('资源', 'Resources')} title={L('号码库存', 'Inventory')} lead={L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection. Only available numbers can be listed; resource and listing status are separate, and sold numbers show the owner\'s expiry.')}
-      actions={<><Button variant="ghost" onClick={numbers.reload}><RefreshCw size={15} aria-hidden="true" />{L('刷新', 'Refresh')}</Button>
+      actions={<><Button variant="ghost" disabled={syncing} title={L('马上从号码服务拉取号码列表，适合刚在 PC 上买完号时使用', 'Pull the number list from the number service now — handy right after buying numbers on PC')} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('从号码服务同步', 'Sync from number service')}</Button>
         <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [[L('号码', 'Number'), L('区号', 'Area code'), L('资源状态', 'Resource status'), L('上架状态', 'Listing'), L('已售到期', 'Owner expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted'), n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
         <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
     <div className="oc-split">
