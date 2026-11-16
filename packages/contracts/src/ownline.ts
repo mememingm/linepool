@@ -412,7 +412,7 @@ export const ownlineAdminDeliveriesPageSchema = page(ownlineAdminDeliverySchema)
 // ---------------------------------------------------------------- PinClode receive webhooks (admin)
 export const ownlinePcWebhookSchema = z.object({
   connectionId: uuid, agentName: z.string().nullable(), subject: z.string(), authStatus: z.string(),
-  configured: z.boolean(), enabled: z.boolean(), callbackUrl: z.string().nullable(),
+  configured: z.boolean(), secretSet: z.boolean(), enabled: z.boolean(), callbackUrl: z.string().nullable(),
   lastEventAt: timestamp.nullable(), lastTestAt: timestamp.nullable(),
   lastRejectedAt: timestamp.nullable(), lastRejectedReason: z.string().nullable(),
 });
@@ -420,12 +420,17 @@ export type OwnlinePcWebhook = z.infer<typeof ownlinePcWebhookSchema>;
 export const ownlinePcWebhooksSchema = z.object({
   items: z.array(ownlinePcWebhookSchema), publicBaseUrl: z.string().nullable(), keyConfigured: z.boolean(),
 });
+/** An agent's own connection; `item` is null until the agent has authorized PinClode. */
+export const ownlineAgentPcWebhookSchema = z.object({
+  item: ownlinePcWebhookSchema.nullable(), publicBaseUrl: z.string().nullable(), keyConfigured: z.boolean(),
+});
+export type OwnlineAgentPcWebhook = z.infer<typeof ownlineAgentPcWebhookSchema>;
 /** The signing secret PinClode shows once when the receive webhook is created. */
 export const ownlinePcWebhookSecretInputSchema = z.strictObject({ secret: z.string().trim().min(8).max(512) });
 
 // ---------------------------------------------------------------- response envelopes
 export const ownlineResponses = {
-  pcWebhooks: data(ownlinePcWebhooksSchema),
+  pcWebhooks: data(ownlinePcWebhooksSchema), agentPcWebhook: data(ownlineAgentPcWebhookSchema),
   account: data(accountSchema), accountProfile: data(accountSchema),
   catalogSummary: data(ownlineCatalogSummarySchema), areas: data(ownlineAreasSchema), numbers: data(ownlineNumbersPageSchema),
   numberOffer: data(ownlineNumberOfferSchema), hold: data(ownlineHoldSchema), currentHold: data(ownlineHoldSchema.nullable()),

@@ -543,6 +543,7 @@ function PcWebhooksPanel() {
   const [editing, setEditing] = useState<PcWebhookItem | null>(null);
   const [removing, setRemoving] = useState<PcWebhookItem | null>(null);
   const status = (h: PcWebhookItem): { tone: Tone; label: string } => !h.configured ? { tone: 'mute', label: L('未配置', 'Not set up') }
+    : !h.secretSet ? { tone: 'warn', label: L('已生成地址，等待填写密钥', 'URL issued, waiting for the secret') }
     : h.lastRejectedAt && (!h.lastEventAt || h.lastRejectedAt > h.lastEventAt) && (!h.lastTestAt || h.lastRejectedAt > h.lastTestAt)
       ? { tone: 'bad', label: L(`推送被拒：${h.lastRejectedReason ?? ''}`, `Push rejected: ${h.lastRejectedReason ?? ''}`) }
     : h.lastEventAt || h.lastTestAt ? { tone: 'ok', label: L('推送正常', 'Receiving pushes') } : { tone: 'warn', label: L('等待首次推送', 'Waiting for first push') };

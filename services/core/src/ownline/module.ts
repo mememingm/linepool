@@ -35,7 +35,7 @@ import { OwnlineForwardController, OwnlineForwardMockController } from './forwar
 import { OwnlineHoldPlans } from './hold-plans.js';
 import { OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController } from './hold-controller.js';
 import { OwnlinePcWebhooks } from './pc-webhooks.js';
-import { OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController } from './pc-webhook-controller.js';
+import { OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController } from './pc-webhook-controller.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -77,7 +77,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAgentSelfServeController, OwnlineAdminSelfServeController,
     OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController, OwnlineForwardController,
     OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController,
-    OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController,
+    OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

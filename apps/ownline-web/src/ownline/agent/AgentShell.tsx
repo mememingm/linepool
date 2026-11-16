@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, Cable, CalendarClock, CheckCircle2, Clock3, Coins, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
+  AlertTriangle, BellRing, Cable, CalendarClock, CheckCircle2, Clock3, Coins, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
   RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, XCircle,
 } from 'lucide-react';
 import type { PcSession } from '@linepool/contracts';
@@ -17,6 +17,7 @@ import {
 import '../buyer/buyer.css';
 import { AgentPlansPage } from './AgentPlans';
 import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
+import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { L } from '../i18n';
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
 /** PC back office where agents buy numbers; numbers bought there arrive here on the next sync. Override with VITE_OWNLINE_PC_URL. */
@@ -32,6 +33,7 @@ const NAV: NavGroup[] = [
   { label: L('工具', 'Tools'), items: [
     { path: '/agent/messages', label: L('短信取码', 'Messages'), icon: MessageSquare, desc: L('查看号码收到的短信和验证码', 'Messages and codes your numbers receive') },
     { path: '/agent/connection', label: L('服务连接', 'Service connection'), icon: Cable, desc: L('授权状态与数据同步', 'Authorization and data sync') },
+    { path: '/agent/push', label: L('短信推送', 'SMS push'), icon: BellRing, desc: L('让号码服务收到短信后马上通知本站', 'Have the number service notify this site the moment an SMS arrives') },
   ] },
   { label: L('店铺', 'Shop'), items: [
     { path: '/agent/plans', label: L('套餐定价', 'Plan pricing'), icon: Coins, desc: L('设置租用套餐和保号价格', 'Set rental and number hold prices') },
@@ -79,13 +81,16 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   const numbers = useLoad(signal => api.agentNumbers(signal), [], 30000);
   const shop = useLoad(signal => api.agentShop(signal), []);
   const messages = useLoad(signal => api.pcMessages(undefined, signal), [], 20000);
+  const push = useLoad(signal => api.agentPcWebhook(signal), [], 60000);
   const connection = pc.data?.connection;
   const health = connectionHealth(connection);
   const list = numbers.data ?? [];
-  const reload = () => { pc.reload(); numbers.reload(); shop.reload(); messages.reload(); };
+  const reload = () => { pc.reload(); numbers.reload(); shop.reload(); messages.reload(); push.reload(); };
 
   const alerts: AlertItem[] = [];
   if (pc.data && health.tone !== 'ok') alerts.push({ key: 'conn', tone: health.tone, icon: health.tone === 'bad' ? XCircle : PauseCircle, title: health.label, desc: health.tone === 'bad' ? L('号码和短信暂时无法同步，请重新授权号码服务', 'Numbers and messages can\'t sync — please re-authorize the number service') : L('同步没有按时完成，号码和短信可能不是最新', 'Sync is late; numbers and messages may be out of date'), href: '/agent/connection' });
+  const pushStatus = push.data ? pushState(push.data.item) : null;
+  if (pushStatus && pushStatus !== 'OK' && pushStatus !== 'NO_CONNECTION') alerts.push({ key: 'push', tone: pushStatus === 'REJECTED' ? 'bad' : 'warn', icon: BellRing, title: PUSH_LABEL[pushStatus].label, desc: L('配置短信推送后，买家几秒内就能收到验证码；不配置只能靠定时拉取，会慢不少', 'With SMS push, buyers get codes within seconds; without it messages arrive by slower polling'), href: '/agent/push' });
   const pending = list.filter(n => n.status === 'PENDING').length;
   if (pending) alerts.push({ key: 'pending', tone: 'warn', icon: TimerReset, title: L('号码待处理', 'Numbers pending'), desc: L('过了保留期，等待管理员满冷却期后重新上架', 'Past grace; waiting for an admin to relist after the cooldown'), count: pending, unit: L('个号码', 'numbers'), href: '/agent/inventory?status=PENDING' });
   const ending = list.filter(soon).length;
@@ -102,14 +107,14 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
     return list.filter(n => digits(n.number).includes(d)).slice(0, 6).map(n => ({ key: n.id, label: formatPhone(n.number), sub: `${statusLabel(n)}${n.leaseExpiresAt ? L(` · 到期 ${formatTime(n.leaseExpiresAt)}`, ` · expires ${formatTime(n.leaseExpiresAt)}`) : ''}`, href: `/agent/inventory?numberId=${n.id}`, icon: Smartphone }));
   };
   const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/agent' ? { ...item, badge: alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length || undefined } : item) }));
-  const ctx = { pc, numbers, shop, messages, name, alerts, health };
+  const ctx = { pc, numbers, shop, messages, push, name, alerts, health };
   const plansPage = shop.error ? <ErrorBox error={shop.error} onRetry={shop.reload} />
     : shop.data === undefined ? <Panel><SkeletonRows rows={3} /></Panel>
       : shop.data === null ? <Panel title={L('先开设店铺', 'Open your shop first')}><Notice>{L('开店后即可为本店套餐定价。', 'Open your shop before setting its plan prices.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></Panel>
         : <AgentPlansPage />;
   const pages: Record<string, ReactNode> = {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <BuyOnPc {...ctx} />,
-    '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
+    '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
     '/agent/buyers': <BuyersPage shop={shop} />, '/agent/domains': <DomainsPage shop={shop} />,
   };
   return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
@@ -123,12 +128,28 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
 type Ctx = {
   pc: ReturnType<typeof useLoad<PcSession>>; numbers: ReturnType<typeof useLoad<AgentNumber[]>>;
   shop: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.agentShop>>>>; messages: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.pcMessages>>>>;
+  push: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.agentPcWebhook>>>>;
   name: string; alerts: AlertItem[]; health: ReturnType<typeof connectionHealth>;
 };
 
 // ---------------------------------------------------------------- 总览
-function Overview({ pc, numbers, shop, messages, name, alerts, health }: Ctx) {
+function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: Ctx) {
   useTitle(L('代理总览', 'Agent overview'));
+  const hasShop = Boolean(shop.data);
+  const plans = useLoad(signal => hasShop ? api.agentPlans(signal) : Promise.resolve(null), [hasShop]);
+  // Shown until every step is done; each row links to the page that completes it.
+  const checklist = pc.data && push.data && shop.data !== undefined && numbers.data ? [
+    { key: 'connection', done: Boolean(pc.data.connection) && health.tone !== 'bad', href: '/agent/connection',
+      title: L('授权号码服务', 'Authorize the number service'), desc: L('用 PinClode 账号授权，号码会自动同步过来。', 'Authorize with your PinClode account so your numbers sync here.') },
+    { key: 'push', done: pushState(push.data.item) === 'OK', href: '/agent/push',
+      title: L('配置短信推送', 'Set up SMS push'), desc: L('几分钟搞定，买家几秒内就能收到验证码。', 'Takes a few minutes; buyers then get codes within seconds.') },
+    { key: 'shop', done: hasShop, href: '/agent/settings',
+      title: L('开店', 'Open your shop'), desc: L('填写店铺地址和名称。', 'Choose a shop address and name.') },
+    { key: 'plans', done: Boolean(plans.data?.some(plan => plan.active && plan.points)), href: '/agent/plans',
+      title: L('给套餐定价', 'Price your plans'), desc: L('至少开启一档租用套餐。', 'Turn on at least one rental plan.') },
+    { key: 'listing', done: numbers.data.some(number => number.listed), href: '/agent/inventory',
+      title: L('上架号码', 'List numbers'), desc: L('在号码库存里选择号码上架。', 'Pick numbers to list in Inventory.') },
+  ] : null;
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const list = numbers.data;
   const count = (s: OwnlineNumberStatus) => list?.filter(n => n.status === s).length ?? 0;
@@ -152,6 +173,7 @@ function Overview({ pc, numbers, shop, messages, name, alerts, health }: Ctx) {
       title={<>{greeting()}，<em>{name}</em></>}
       lead={!list ? L('正在汇总你的号码和短信…', 'Summarizing your numbers and messages…') : urgent ? L(<>有 <b>{urgent}</b> 项问题会影响收码，建议先处理。</>, <><b>{urgent}</b> issues are affecting your messages — handle them first.</>) : alerts.length ? L('没有紧急问题，下面有几项可以留意。', 'Nothing urgent, a few things worth a look below.') : L('一切正常，号码和短信都在按时同步。', 'All good — numbers and messages are syncing on time.')}
       actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/agent/messages"><MessageSquare size={15} aria-hidden="true" />{L('取码', 'Messages')}</a><PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
+    {checklist && <SetupChecklist items={checklist} />}
     <div className="oc-kpis">
       <Kpi label={L('号码总数', 'Total numbers')} icon={Smartphone} value={list ? total : undefined} href="/agent/inventory" side={list && total ? <Ring value={sold / total * 100} tone="seal" label={L(`已售占比 ${Math.round(sold / total * 100)}%`, `${Math.round(sold / total * 100)}% sold`)} /> : undefined} foot={list && <span>{L('已售占比 · 含保留期与锁定', 'Sold share · incl. grace and held')}</span>} />
       <Kpi label={L('在售号码', 'Available')} icon={CheckCircle2} tone="ok" value={list ? count('AVAILABLE') : undefined} href="/agent/inventory?status=AVAILABLE" foot={list && (count('LOCKED') ? <Pill tone="info">{count('LOCKED')} {L('个正被买家锁定', 'held by buyers')}</Pill> : <span>{L('官方站可选号码', 'Listed on the official site')}</span>)} />

@@ -31,6 +31,29 @@ export class OwnlinePcWebhookReceiver {
   }
 }
 
+/** An agent sets up the receive webhook for their own PinClode account (callback URL first, then the secret). */
+@Controller('ownline/agent/pc-webhook')
+@UseGuards(SessionGuard)
+export class OwnlineAgentPcWebhookController {
+  constructor(private readonly webhooks: OwnlinePcWebhooks) {}
+
+  @Get()
+  async view(@Req() request: SessionRequest) { return { data: await this.webhooks.agentView(request.user) }; }
+
+  @Post('route')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async issue(@Req() request: SessionRequest) { return { data: await this.webhooks.agentIssueRoute(request.user) }; }
+
+  @Put()
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async save(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlinePcWebhookSecretInputSchema)) input: { secret: string }) {
+    return { data: await this.webhooks.agentSaveSecret(request.user, input.secret) };
+  }
+
+  @Delete()
+  async remove(@Req() request: SessionRequest) { return { data: await this.webhooks.agentRemove(request.user) }; }
+}
+
 @Controller('ownline/admin/pc-webhooks')
 @UseGuards(SessionGuard, AdminGuard)
 export class OwnlineAdminPcWebhookController {
