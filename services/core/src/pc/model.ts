@@ -13,6 +13,7 @@ export type ConnectionRow = {
   message_checkpoint?: PcMessageCheckpoint | null;
   last_synced_at: Date | null; next_poll_at: Date | null; problem: string | null;
   polling_paused_at: Date | null; polling_paused_by: string | null; polling_pause_reason: string | null;
+  created_at?: Date;
 };
 export type PlanRow = { id: string; name: string; duration_days: number; amount_minor: string; currency: string;
   capability: PcCapability; enabled: boolean };

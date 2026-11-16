@@ -285,12 +285,21 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     const cursors = new Set<string>();
     if (checkpoint.scan) cursors.add(checkpoint.scan.cursor);
     let missingCreatedAt = 0;
+    // OwnLine buyers only see messages inside their paid periods, so a newly connected agent account must not first
+    // replay days of upstream history (which delays live codes behind thousands of old rows). The first scan starts at
+    // the later of OWNLINE_DELIVERY_SINCE and ten minutes before the connection was created. LinePool is unchanged.
+    let initialFloor: string | null = null;
+    if (this.environment.siteId === 'ownline' && !checkpoint.scan && !checkpoint.completedThrough) {
+      const since = this.environment.values.OWNLINE_DELIVERY_SINCE ? Date.parse(this.environment.values.OWNLINE_DELIVERY_SINCE) : 0;
+      const connected = connection.created_at ? connection.created_at.getTime() - 10 * 60_000 : Date.now() - 10 * 60_000;
+      initialFloor = new Date(Math.max(Number.isFinite(since) ? since : 0, connected)).toISOString();
+    }
     for (let page = 0; page < 10 && !this.stopping; page++) {
       await this.extendClaim(connection);
       // Freeze the lower bound for the entire descending scan. The next scan starts at its head,
       // with a one-millisecond overlap so strict createdAfter filtering cannot drop timestamp ties.
       const createdAfter = checkpoint.scan?.createdAfter ?? (checkpoint.completedThrough
-        ? new Date(Date.parse(checkpoint.completedThrough) - 1).toISOString() : null);
+        ? new Date(Date.parse(checkpoint.completedThrough) - 1).toISOString() : initialFloor);
       const result = await this.http.messages(connection.access_token!, {
         ...(checkpoint.scan ? { cursor: checkpoint.scan.cursor } : {}), ...(createdAfter ? { createdAfter } : {}) });
       // A message without upstreamCreatedAt is still routed; the helper only keeps it out of the next time boundary.

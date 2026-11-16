@@ -59,6 +59,18 @@ const DAY = 86400000;
 const digits = (value: string) => value.replace(/\D/g, '');
 const soon = (n: AgentNumber) => n.status === 'LEASED' && !!n.leaseExpiresAt && new Date(n.leaseExpiresAt).getTime() - Date.now() < 3 * DAY;
 
+/** Plain-language explanations of connection problem codes; unknown codes fall back to a generic retry message. */
+const PROBLEM_TEXT: Record<string, { tone: 'info' | 'warn' | 'bad'; text: string; href?: string; link?: string }> = {
+  SOURCE_RESOURCE_ISSUE: { tone: 'info', text: L('连接正常。部分号码在号码服务中已过期、离线或被移除，这些号码不会上架；在号码服务续期后，下次同步会自动恢复。', 'The connection is fine. Some numbers are expired, offline or removed on the number service and will not be listed; they recover automatically after renewal.'),
+    href: '/agent/inventory?status=UNAVAILABLE', link: L('查看这些号码', 'View these numbers') },
+  PC_REGION_NOT_CONFIGURED: { tone: 'bad', text: L('站点还没有配置号码所在地区，号码暂时无法同步，请联系平台管理员。', 'The site has no region configured for these numbers, so they cannot sync. Contact the platform administrator.') },
+  ACCESS_REFRESH_REQUIRED: { tone: 'warn', text: L('授权正在自动刷新，稍后会恢复。', 'Authorization is refreshing automatically.') },
+  PROVIDER_ACCESS_REJECTED: { tone: 'bad', text: L('号码服务拒绝了访问，请重新授权。', 'The number service rejected access; please re-authorize.') },
+  REFRESH_REJECTED: { tone: 'bad', text: L('授权已失效，请重新授权号码服务。', 'Authorization expired; please re-authorize the number service.') },
+  PC_SNAPSHOT_FAILED: { tone: 'warn', text: L('号码同步暂时失败，系统会自动重试。', 'Number sync failed for now; it will retry automatically.') },
+  INBOX_RETRY_PENDING: { tone: 'warn', text: L('有短信正在重新投递，稍后会自动完成。', 'Some messages are being re-delivered automatically.') },
+};
+
 function connectionHealth(connection: Connection | null | undefined): { tone: Tone; label: string; seal: string } {
   if (!connection) return { tone: 'bad', label: L('尚未连接', 'Not connected'), seal: '断' };
   if (connection.pollingPausedAt) return { tone: 'warn', label: L('同步已暂停', 'Sync paused'), seal: '停' };
@@ -478,7 +490,9 @@ function ConnectionPage({ pc }: { pc: Ctx['pc'] }) {
           <div className="oc-conn-seal"><b>{health.seal}</b></div>
           <div><h2>{health.label}</h2><p>{health.tone === 'ok' ? L('号码和短信正在按时同步。', 'Numbers and messages are syncing on time.') : health.tone === 'warn' ? L('同步没有按时完成，数据可能不是最新。', 'Sync is late; data may be out of date.') : L('授权已失效，请重新授权号码服务。', 'Authorization expired — please re-authorize the number service.')}</p>
             <div className="ol-row" style={{ marginTop: 12 }}><Pill tone="mute">{L('账号', 'Account')} {connection.externalAccountId}</Pill><Pill tone={connection.enabledCapabilities.includes('NUMBER_LEASE') ? 'ok' : 'warn'}>{connection.enabledCapabilities.includes('NUMBER_LEASE') ? L('整号收码已开启', 'Whole-number receiving on') : L('整号收码未开启', 'Whole-number receiving off')}</Pill></div>
-            {connection.problem && <div style={{ marginTop: 12 }}><Notice tone="warn">{L('问题代码：', 'Issue code:')}<span className="oc-mono">{connection.problem}</span></Notice></div>}</div>
+            {connection.problem && <div style={{ marginTop: 12 }}><Notice tone={PROBLEM_TEXT[connection.problem]?.tone ?? 'warn'}>{PROBLEM_TEXT[connection.problem]?.text ?? L('同步时遇到问题，系统会自动重试。', 'Sync hit a problem; it will retry automatically.')}
+              {PROBLEM_TEXT[connection.problem]?.href && <> <a href={PROBLEM_TEXT[connection.problem]!.href}>{PROBLEM_TEXT[connection.problem]!.link}</a></>}
+              <small className="oc-mono ol-muted" style={{ marginLeft: 8 }}>{connection.problem}</small></Notice></div>}</div>
           <div className="oc-conn-stats">
             <div><b>{pc.data.numbers.length}</b><span>{L('同步到的号码', 'Synced numbers')}</span></div>
             <div><b>{ago(connection.lastSyncedAt)}</b><span>{L('上次同步', 'Last sync')}</span></div>
