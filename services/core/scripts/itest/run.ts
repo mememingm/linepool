@@ -16,6 +16,8 @@ import { runOwnlineRuntimeTests } from './ownline-runtime-cases.js';
 import { runOwnlineE2eTests } from './ownline-e2e-cases.js';
 import { runOwnlineSelfserveTests, runOwnlineSelfserveEmailIsolationTests } from './ownline-selfserve-cases.js';
 import { runOwnlinePaymentTests } from './ownline-payment-cases.js';
+import { runOwnlineForwardTests } from './ownline-forward-cases.js';
+import { runOwnlineHoldPlanTests } from './ownline-hold-plan-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
@@ -143,6 +145,8 @@ async function main() {
       await runOwnlineSelfserveTests(db, mock);
       await runOwnlineSelfserveEmailIsolationTests(db, mock);
       await runOwnlinePaymentTests(db, mock);
+      await runOwnlineForwardTests(db, mock);
+      await runOwnlineHoldPlanTests(db, mock);
     } else await runIntegrationTests(db, mock, shop);
   } finally {
     try {

@@ -46,6 +46,9 @@ export const ownlineErrorCodes = [
   'NUMBER_NOT_FOUND', 'NUMBER_TAKEN', 'PLAN_UNAVAILABLE', 'PRICE_CHANGED',
   'HOLD_NOT_FOUND', 'HOLD_EXPIRED', 'INSUFFICIENT_POINTS', 'SELF_SERVICE_ACCOUNT_REQUIRED', 'OFFICIAL_SHOP_NOT_CONFIGURED',
   'LEASE_NOT_FOUND', 'LEASE_NOT_RENEWABLE', 'PACK_UNAVAILABLE',
+  'HOLD_LIMIT_EXCEEDED', 'FORWARD_TARGET_LIMIT', 'FORWARD_NOT_VERIFIED', 'FORWARD_DESTINATION_REJECTED', 'FORWARD_VERIFY_EXPIRED',
+  'LEASE_NOT_HOLDABLE',
+  'FORWARD_TARGET_SCOPE_INVALID', 'FORWARD_VERIFY_INVALID', 'FORWARD_DISABLED', 'FORWARD_DELIVERY_FAILED',
   'AGENT_REQUIRED', 'AGENT_CONNECTION_REQUIRED', 'STOCK_ORDER_NOT_FOUND',
   'SHOP_NOT_FOUND', 'SHOP_SLUG_TAKEN', 'SHOP_ALREADY_OPEN', 'OFFICIAL_SHOP_EXISTS',
   'NUMBER_NOT_PENDING', 'RELIST_TOO_EARLY', 'DELIVERY_NOT_RETRYABLE', 'REASON_REQUIRED',
@@ -107,14 +110,14 @@ export type OwnlineHold = z.infer<typeof ownlineHoldSchema>;
 export const ownlineHoldReleaseSchema = z.object({ released: z.boolean() });
 
 // ---------------------------------------------------------------- orders (session, Idempotency-Key on POST)
-export const ownlineOrderKindSchema = z.enum(['RENT', 'RENEW', 'SMS_PACK']);
+export const ownlineOrderKindSchema = z.enum(['RENT', 'RENEW', 'SMS_PACK', 'HOLD_EXTEND']);
 export const ownlineOrderStatusSchema = z.enum(['COMPLETED', 'PENDING', 'FAILED']);
 export const ownlineOrderSchema = z.object({
   id: uuid, orderNo: ownlineOrderNoSchema, kind: ownlineOrderKindSchema, status: ownlineOrderStatusSchema,
   number: ownlinePhoneSchema, leaseId: uuid.nullable(),
   planDays: ownlinePlanDaysSchema.nullable(), packSize: ownlinePackSizeSchema.nullable(),
   points: z.number().int().nonnegative(), createdAt: timestamp,
-  /** Lease expiry after this order (RENT/RENEW). */
+  /** Lease expiry after RENT/RENEW; retained-until time after HOLD_EXTEND. */
   expiresAt: timestamp.nullable(),
   failureReason: z.string().nullable(),
 });
@@ -140,7 +143,7 @@ export const ownlineLeasesSchema = z.object({ items: z.array(ownlineLeaseSchema)
 export const ownlinePeriodSchema = z.object({ orderNo: ownlineOrderNoSchema, days: ownlinePlanDaysSchema, startsAt: timestamp, endsAt: timestamp });
 export const ownlinePackPurchaseSchema = z.object({ id: uuid, orderNo: ownlineOrderNoSchema, size: ownlinePackSizeSchema, status: z.enum(['PENDING', 'APPLIED', 'FAILED']), createdAt: timestamp });
 /** GET /api/ownline/leases/:id */
-export const ownlineLeaseDetailSchema = z.object({ lease: ownlineLeaseSchema, periods: z.array(ownlinePeriodSchema), packs: z.array(ownlinePackPurchaseSchema) });
+export const ownlineLeaseDetailSchema = z.object({ lease: ownlineLeaseSchema, periods: z.array(ownlinePeriodSchema), packs: z.array(ownlinePackPurchaseSchema), forwardingTargetCount: z.number().int().nonnegative() });
 export type OwnlineLeaseDetail = z.infer<typeof ownlineLeaseDetailSchema>;
 /** GET /api/ownline/leases/:id/messages?cursor= — only messages received inside this buyer's own paid periods (P2). */
 export const ownlineMessageSchema = z.object({
@@ -157,6 +160,53 @@ export const ownlineRenewalOptionsSchema = z.object({
   options: z.array(ownlinePlanSchema.extend({ newExpiresAt: timestamp })),
 });
 export type OwnlineRenewalOptions = z.infer<typeof ownlineRenewalOptionsSchema>;
+/** Retention extends ownership only; no paid receiving period is added. */
+export const ownlineHoldExtendInputSchema = z.strictObject({ planDays: ownlinePlanDaysSchema, quoteVersion: z.number().int().positive() });
+export type OwnlineHoldExtendInput = z.infer<typeof ownlineHoldExtendInputSchema>;
+export const ownlineHoldOptionsSchema = z.object({
+  available: z.boolean(), maxDays: z.number().int().positive(),
+  options: z.array(ownlinePlanSchema.extend({ newHoldUntil: timestamp })),
+});
+export type OwnlineHoldOptions = z.infer<typeof ownlineHoldOptionsSchema>;
+
+// ---------------------------------------------------------------- buyer forwarding (verified targets; free)
+export const ownlineForwardChannelSchema = z.enum(['EMAIL', 'TELEGRAM', 'WEBHOOK', 'FEISHU', 'WECOM']);
+export type OwnlineForwardChannel = z.infer<typeof ownlineForwardChannelSchema>;
+export const ownlineForwardTargetInputSchema = z.strictObject({
+  channel: ownlineForwardChannelSchema, destination: z.string().trim().max(2048),
+  scope: z.enum(['ALL', 'LEASE']), leaseId: uuid.nullable().optional(), contentMode: z.enum(['CODE_ONLY', 'FULL']).default('CODE_ONLY'),
+}).refine(value => value.scope === 'LEASE' ? Boolean(value.leaseId) : !value.leaseId, { message: 'Lease scope requires a lease; all-number scope must omit it' });
+export type OwnlineForwardTargetInput = z.infer<typeof ownlineForwardTargetInputSchema>;
+export const ownlineForwardTargetUpdateInputSchema = z.strictObject({
+  contentMode: z.enum(['CODE_ONLY', 'FULL']).optional(), status: z.enum(['ACTIVE', 'PAUSED']).optional(),
+}).refine(value => value.contentMode !== undefined || value.status !== undefined);
+export type OwnlineForwardTargetUpdateInput = z.infer<typeof ownlineForwardTargetUpdateInputSchema>;
+export const ownlineForwardVerifyInputSchema = z.strictObject({ code: z.string().regex(/^\d{6}$/) });
+export type OwnlineForwardVerifyInput = z.infer<typeof ownlineForwardVerifyInputSchema>;
+export const ownlineForwardMockBindInputSchema = z.strictObject({ token: z.string().min(1).max(256), chatId: z.string().regex(/^-?\d{1,20}$/) });
+export const ownlineForwardTargetSchema = z.object({
+  id: uuid, channel: ownlineForwardChannelSchema, destination: z.string(), scope: z.enum(['ALL', 'LEASE']), leaseId: uuid.nullable(),
+  contentMode: z.enum(['CODE_ONLY', 'FULL']), status: z.enum(['PENDING_VERIFY', 'ACTIVE', 'PAUSED', 'DISABLED']),
+  verifiedAt: timestamp.nullable(), consecutiveFailures: z.number().int().nonnegative(), createdAt: timestamp,
+});
+export type OwnlineForwardTarget = z.infer<typeof ownlineForwardTargetSchema>;
+export const ownlineForwardTargetsSchema = z.object({ items: z.array(ownlineForwardTargetSchema), mode: z.enum(['mock', 'real']) });
+export const ownlineForwardCreateSchema = z.object({
+  target: ownlineForwardTargetSchema, secret: z.string().nullable(),
+  verification: z.object({ expiresAt: timestamp, telegramUrl: z.string().nullable(), mockCode: z.string().nullable(), mockToken: z.string().nullable() }),
+});
+export type OwnlineForwardCreate = z.infer<typeof ownlineForwardCreateSchema>;
+export const ownlineForwardTestSchema = z.object({
+  target: ownlineForwardTargetSchema, verification: z.object({ expiresAt: timestamp, mockCode: z.string().nullable() }).nullable(),
+});
+export type OwnlineForwardTest = z.infer<typeof ownlineForwardTestSchema>;
+export const ownlineForwardJobSchema = z.object({
+  id: uuid, targetId: uuid, messageId: uuid, channel: ownlineForwardChannelSchema, destination: z.string(),
+  status: z.enum(['PENDING', 'SENT', 'RETRYING', 'FAILED', 'SKIPPED']), attempts: z.number().int().nonnegative(),
+  lastError: z.string().max(300).nullable(), createdAt: timestamp, sentAt: timestamp.nullable(),
+});
+export type OwnlineForwardJob = z.infer<typeof ownlineForwardJobSchema>;
+export const ownlineForwardJobsSchema = z.object({ items: z.array(ownlineForwardJobSchema) });
 /** POST /api/ownline/leases/:id/renewals → order */
 export const ownlineRenewInputSchema = z.strictObject({ planDays: ownlinePlanDaysSchema, quoteVersion: z.number().int().positive() });
 export type OwnlineRenewInput = z.infer<typeof ownlineRenewInputSchema>;
@@ -378,4 +428,7 @@ export const ownlineResponses = {
   site: data(ownlineSiteSchema), agentPlans: data(ownlineAgentPlansSchema), agentBuyers: data(ownlineAgentBuyersSchema),
   agentPoints: data(ownlineAgentPointsResultSchema), agentDomains: data(ownlineAgentDomainsSchema), agentDomain: data(ownlineAgentDomainSchema),
   planDurations: data(ownlinePlanDurationsSchema),
+  holdOptions: data(ownlineHoldOptionsSchema), forwardTargets: data(ownlineForwardTargetsSchema),
+  forwardTarget: data(ownlineForwardTargetSchema), forwardCreate: data(ownlineForwardCreateSchema), forwardJobs: data(ownlineForwardJobsSchema),
+  forwardTest: data(ownlineForwardTestSchema),
 } as const;

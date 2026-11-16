@@ -1,0 +1,73 @@
+import { useEffect, useState } from 'react';
+import { CalendarClock } from 'lucide-react';
+import type { OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
+import { api, errorText } from '../api';
+import { Button, ErrorBox, Notice, useLoad, useTitle } from '../ui';
+import { Empty, PageHead, Panel, Pill, SkeletonRows } from '../console/kit';
+import { exceedsMonthlyTotal, monthlyEquivalent } from '../plan-pricing';
+import { L } from '../i18n';
+
+type PlanKind = 'rental' | 'hold';
+
+export function AgentPlansPage() {
+  useTitle(L('套餐定价', 'Plan pricing'));
+  const rental = useLoad(signal => api.agentPlans(signal));
+  const hold = useLoad(signal => api.agentHoldPlans(signal));
+  return <>
+    <PageHead eyebrow={L('店铺', 'Shop')} title={L('套餐定价', 'Plan pricing')} lead={L('为已开放的租用和保号时长设置积分价格。', 'Set point prices for durations enabled for rentals and number holds.')} />
+    <div className="oc-grid">
+      <PlanEditor kind="rental" plans={rental.data} loading={rental.loading} error={rental.error} reload={rental.reload} />
+      <PlanEditor kind="hold" plans={hold.data} loading={hold.loading} error={hold.error} reload={hold.reload} />
+    </div>
+  </>;
+}
+
+function PlanEditor({ kind, plans, loading, error, reload }: { kind: PlanKind; plans?: OwnlineAgentPlan[]; loading: boolean; error: unknown; reload: () => void }) {
+  const [busyDays, setBusyDays] = useState<number | null>(null);
+  const [savedDays, setSavedDays] = useState<number | null>(null);
+  const [saveError, setSaveError] = useState<unknown>(null);
+  const [errorDays, setErrorDays] = useState<number | null>(null);
+  const isHold = kind === 'hold';
+  const baseline = plans?.find(plan => plan.days === 30 && plan.points !== null)?.points ?? null;
+  const save = async (days: number, input: OwnlineAgentPlanInput) => {
+    setBusyDays(days); setSavedDays(null); setSaveError(null); setErrorDays(null);
+    try {
+      if (isHold) await api.updateAgentHoldPlan(days, input);
+      else await api.updateAgentPlan(days, input);
+      setSavedDays(days); reload();
+    } catch (failure) { setSaveError(failure); setErrorDays(days); }
+    finally { setBusyDays(null); }
+  };
+  return <Panel span={6} title={isHold ? L('保号定价', 'Number hold pricing') : L('租用套餐定价', 'Rental plan pricing')}
+    desc={isHold ? L('只可为管理员已开放的保号天数定价。保号不增加收码时间。', 'Prices can be set only for durations enabled by an administrator. Holds do not add receiving time.') : L('每个已开放时长均可单独定价。长周期价格会折算为 30 天，并与按月累计价格比较。', 'Set each enabled duration independently. Long plans show their 30-day equivalent and a comparison with buying monthly.')}> 
+    {error ? <ErrorBox error={error} onRetry={reload} /> : loading && !plans ? <SkeletonRows rows={4} /> : !plans?.length ? <Empty icon={CalendarClock} title={isHold ? L('暂无保号时长', 'No hold durations') : L('暂无租用时长', 'No rental durations')} /> : <div className="ol-stack">
+      {plans.map(plan => <PlanPriceRow key={plan.days} plan={plan} kind={kind} monthlyPoints={baseline} busy={busyDays === plan.days} saved={savedDays === plan.days} saveError={errorDays === plan.days ? saveError : null} onSave={input => void save(plan.days, input)} />)}
+    </div>}
+  </Panel>;
+}
+
+function PlanPriceRow({ plan, kind, monthlyPoints, busy, saved, saveError, onSave }: {
+  plan: OwnlineAgentPlan; kind: PlanKind; monthlyPoints: number | null; busy: boolean; saved: boolean; saveError: unknown; onSave: (input: OwnlineAgentPlanInput) => void;
+}) {
+  const [points, setPoints] = useState(plan.points?.toString() ?? '');
+  const [active, setActive] = useState(plan.active);
+  useEffect(() => { setPoints(plan.points?.toString() ?? ''); setActive(plan.active); }, [plan.points, plan.active]);
+  const value = Number(points);
+  const valid = Number.isInteger(value) && value > 0 && value <= 1000000;
+  const warning = kind === 'rental' && valid && exceedsMonthlyTotal({ days: plan.days, points: value }, monthlyPoints);
+  const dirty = points !== (plan.points?.toString() ?? '') || active !== plan.active;
+  return <div className="oc-panel-body" style={{ padding: 14, border: '1px solid var(--ol-line)', borderRadius: 10 }}>
+    <div className="ol-row" style={{ justifyContent: 'space-between' }}><b>{plan.days} {L('天', 'days')}</b>{plan.enabledByPlatform ? <Pill tone="ok">{L('已开放', 'Enabled')}</Pill> : <Pill tone="mute">{L('未开放', 'Not enabled')}</Pill>}</div>
+    <div className="ol-row" style={{ alignItems: 'flex-end', marginTop: 12 }}>
+      <label className="ol-field" style={{ flex: 1 }}><span>{L('积分价格', 'Point price')}</span><input className="ol-input" type="number" min={1} max={1000000} step={1} value={points} disabled={!plan.enabledByPlatform || busy} onChange={event => setPoints(event.target.value)} aria-label={L(`${plan.days} 天积分价格`, `${plan.days}-day point price`)} /></label>
+      <label className="ol-field"><span>{L('在店铺销售', 'Sell in shop')}</span><input type="checkbox" checked={active} disabled={!plan.enabledByPlatform || !valid || busy} onChange={event => setActive(event.target.checked)} aria-label={L(`启用 ${plan.days} 天套餐`, `Enable ${plan.days}-day plan`)} /></label>
+    </div>
+    {kind === 'rental' && valid && <p className="ol-muted" style={{ margin: '8px 0 0' }}>{L('折合每 30 天', 'Per 30 days')} {monthlyEquivalent(value, plan.days)} {L('积分', 'points')}</p>}
+    {warning && <Notice tone="warn">{L('这档价格高于按 30 天套餐累计的积分总额。', 'This price is higher than buying 30-day plans for the same total duration.')}</Notice>}
+    {!plan.enabledByPlatform && <p className="ol-muted">{L('管理员开放时长后才能设置价格。', 'Pricing is available after an administrator enables this duration.')}</p>}
+    {Boolean(saveError) && <Notice tone="bad">{errorText(saveError)}</Notice>}
+    {saved && <Notice tone="good">{L('已保存', 'Saved')}</Notice>}
+    <div className="ol-row" style={{ marginTop: 10 }}><Button size="sm" disabled={!plan.enabledByPlatform || !valid || !dirty || busy} onClick={() => onSave({ points: value, active })}>{busy ? L('正在保存…', 'Saving…') : L('保存价格', 'Save price')}</Button></div>
+  </div>;
+}
+

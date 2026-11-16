@@ -165,7 +165,14 @@ const schema = z.object({
   SHOP_DELIVERY_SWEEP_SINCE: z.iso.datetime({ offset: true }).optional(),
   // OwnLine only: lifecycle windows (days) and the first occurrence time the delivery sweep may retry.
   OWNLINE_DELIVERY_SINCE: z.iso.datetime({ offset: true }).optional(),
-  OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(29),
+  OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(7),
+  OWNLINE_HOLD_MAX_DAYS: z.coerce.number().int().min(1).max(3650).default(365),
+  OWNLINE_FORWARD_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  OWNLINE_FORWARD_MODE: z.enum(['mock', 'real']).default('mock'),
+  OWNLINE_FORWARD_SECRET_KEY: z.string().trim().refine(value => /^[a-f0-9]{64}$/i.test(value)
+    || /^[A-Za-z0-9+/]{43}=$/.test(value), 'Forwarding encryption key must encode exactly 32 bytes').optional(),
+  OWNLINE_TELEGRAM_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
+  OWNLINE_TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
   OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
   // Hosts that serve the official shop, the agent workbench and the admin console (comma list; WEB_ORIGIN's host is always included).
@@ -251,6 +258,12 @@ export class Environment {
     }
     if (Boolean(this.values.SMTP_USER) !== Boolean(this.values.SMTP_PASSWORD)) {
       throw new Error('SMTP_USER and SMTP_PASSWORD must be configured together');
+    }
+    if (this.siteId === 'ownline' && this.values.OWNLINE_FORWARD_ENABLED && this.values.OWNLINE_FORWARD_MODE === 'real') {
+      const required = ['OWNLINE_FORWARD_SECRET_KEY', 'OWNLINE_TELEGRAM_BOT_TOKEN', 'OWNLINE_TELEGRAM_BOT_USERNAME',
+        'SMTP_HOST', 'SMTP_FROM', 'SMTP_USER', 'SMTP_PASSWORD'] as const;
+      const missing = required.filter(key => !this.values[key]);
+      if (missing.length) throw new Error(`Real forwarding requires explicit configuration: ${missing.join(', ')}`);
     }
     if (this.values.LOCAL_SANDBOX) {
       const database = new URL(this.values.DATABASE_URL);

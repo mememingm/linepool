@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, BatteryLow, CalendarClock, Clock3, Coins, Gift, Inbox, LayoutDashboard, MailOpen, ReceiptText, Settings, ShoppingBag, Smartphone, X,
+  AlertTriangle, BatteryLow, CalendarClock, Clock3, Code2, Coins, Gift, Inbox, LayoutDashboard, MailOpen, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, Users, X,
 } from 'lucide-react';
 import type { User } from '@linepool/contracts';
 import { api } from '../api';
@@ -12,6 +12,9 @@ import { CodePill, Empty, type AlertItem } from '../console/kit';
 import { InboxPage, Overview } from './Overview';
 import { InvitePage } from './Invite';
 import { NumbersPage, NumberDetailPage } from './Numbers';
+import { ForwardingPage } from './Forwarding';
+import { TeamPage } from './Team';
+import { ApiAccessPage } from './ApiAccess';
 import { MockPaymentPage } from '../payment/MockPaymentPage';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
 import { digits, formatSender, readNotify, time, type InboxMessage } from './parts';
@@ -22,13 +25,18 @@ const NAV: NavGroup[] = [
     { path: '/app', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('最新验证码、号码状态和提醒', 'Latest codes, number status and reminders') },
     { path: '/app/inbox', label: L('收件箱', 'Inbox'), icon: Inbox, desc: L('所有号码收到的短信', 'Messages across all your numbers') },
     { path: '/app/numbers', label: L('我的号码', 'My numbers'), icon: Smartphone, desc: L('租期、额度、续费和叠加包', 'Term, quota, renewals and SMS packs') },
+    { path: '/app/forwarding', label: L('验证码转发', 'Code forwarding'), icon: Radio, desc: L('把租期内的已投递短信转发到已验证目标', 'Forward delivered messages from paid terms to verified destinations') },
   ] },
   { label: L('账户', 'Account'), items: [
     { path: '/app/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
     { path: '/app/points', label: L('积分', 'Points'), icon: Coins, desc: L('余额与收支明细', 'Balance and history') },
     { path: '/app/account', label: L('账号设置', 'Settings'), icon: Settings, desc: L('资料、通知与安全', 'Profile, notifications and security') },
   ] },
-  { label: L('推广', 'Referral'), items: [{ path: '/app/invite', label: L('邀请好友', 'Invite friends'), icon: Gift, desc: L('好友消费，你拿积分返利', 'Earn points when friends spend') }] },
+  { label: L('推广', 'Referral'), items: [
+    { path: '/app/invite', label: L('邀请好友', 'Invite friends'), icon: Gift, desc: L('好友消费，你拿积分返利', 'Earn points when friends spend') },
+    { path: '/app/team', label: L('团队版', 'Team'), icon: Users, desc: L('子账号、批量续费和统一转发', 'Subaccounts, batch renewals and shared forwarding') },
+    { path: '/app/api', label: L('API 接入', 'API access'), icon: Code2, desc: L('程序化读取验证码和 Webhook 推送', 'Programmatic code retrieval and webhook delivery') },
+  ] },
   { label: L('选号', 'Shop'), items: [{ path: '/buy', label: L('挑新号码', 'Get a number'), icon: ShoppingBag, desc: L('去选一个新的专属号码', 'Pick a new private number') }] },
 ];
 
@@ -55,20 +63,22 @@ export type BuyerCtx = {
 };
 
 function BuyerConsole({ path, user, refresh }: { path: string; user: User; refresh: () => void }) {
+  const site = useLoad(signal => api.site(signal));
   const leases = useLoad(signal => api.leases(signal), [], 30000);
   const list = leases.data ?? [];
   const ids = list.map(l => l.id).join(',');
   // First page of every number's messages, merged newest first. null = numbers not loaded yet.
   const inbox = useLoad<InboxMessage[] | null>(async signal => {
-    if (!leases.data) return null;
-    const pages = await Promise.all(leases.data.map(lease => api.messages(lease.id, null, signal)
+    const loaded = leases.data;
+    if (!loaded) return null;
+    const pages = await Promise.all(loaded.map(lease => api.messages(lease.id, null, signal)
       .then(page => page.items.map(m => ({ ...m, leaseId: lease.id, number: lease.number })))
       .catch(error => { if (signal.aborted) throw error; return [] as InboxMessage[]; })));
     return pages.flat().sort((a, b) => time(b.receivedAt) - time(a.receivedAt));
   }, [ids, leases.data ? 1 : 0], 12000);
   const orders = useLoad(signal => api.orders(null, signal), [], 60000);
   const points = useLoad(signal => api.points(null, signal), [], 60000);
-  const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); refresh(); };
+  const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); site.reload(); refresh(); };
 
   // New-code toast (and optional browser notification) for messages that arrive while the console is open.
   const seen = useRef<Set<string> | null>(null);
@@ -127,16 +137,20 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   }
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }
   else if (segments[1] === 'invite') { current = '/app/invite'; page = <InvitePage {...ctx} />; }
+  else if (segments[1] === 'forwarding') { current = '/app/forwarding'; page = <ForwardingPage />; }
+  else if (segments[1] === 'team') { current = '/app/team'; page = <TeamPage />; }
+  else if (segments[1] === 'api') { current = '/app/api'; page = <ApiAccessPage />; }
   else if (segments[1] === 'account') { current = '/app/account'; page = <AccountPage {...ctx} />; }
   else page = <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app">{L('回到总览', 'Back to overview')}</a>} />;
 
   const active = list.filter(l => l.status === 'ACTIVE');
   const next = [...active].sort((a, b) => time(a.expiresAt) - time(b.expiresAt))[0];
   const tone = alerts.some(a => a.tone === 'bad') ? 'bad' : alerts.some(a => a.tone === 'warn') ? 'warn' : 'ok';
-  const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length || undefined } : item) }));
+  const groups = NAV.map(group => ({ ...group, items: group.items.map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: alerts.filter(alert => alert.tone === 'bad' || alert.tone === 'warn').length || undefined } : item) }));
+  const brand = site.error || !site.data || (site.data.kind !== 'SHOP' && site.data.kind !== 'OFFICIAL') ? null : site.data.kind === 'SHOP' ? { name: site.data.shop.name, logoUrl: site.data.shop.logoUrl } : undefined;
 
-  return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" groups={groups} current={current} alerts={alerts} onRefresh={reloadAll} search={search}
-    user={{ name: user.displayName, sub: user.publicNo ? L(`U${user.publicNo} · 本站账号`, `U${user.publicNo} · OwnLine account`) : L('本站账号', 'OwnLine account') }} onLogout={() => void logout()}
+  return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" brand={brand} groups={groups} current={current} alerts={alerts} onRefresh={reloadAll} search={search}
+    user={{ name: user.displayName, sub: user.publicNo ? L(`U${user.publicNo} · 本站账号`, `U${user.publicNo} · Local account`) : L('本站账号', 'Local account') }} onLogout={() => void logout()}
     status={<a href="/app/points" className="oc-status ob-status">
       <strong><i className="oc-status-dot" data-tone={tone} aria-hidden="true" />{L('积分', 'Points')} <b className="ob-status-pts">{user.pointsBalance}</b></strong>
       <span>{leases.data ? L(`${active.length} 个号码使用中`, `${active.length} numbers in use`) : L('正在读取号码…', 'Loading numbers…')}</span>

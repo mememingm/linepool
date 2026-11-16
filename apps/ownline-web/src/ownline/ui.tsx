@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { navigate } from '../app/router';
 import { errorText } from './api';
@@ -33,8 +33,11 @@ export function formatTime(value: string | null | undefined) {
 export function formatDate(value: string | null | undefined) { return value ? formatTime(value).slice(0, 10) : '—'; }
 export function daysLeft(value: string) { return Math.ceil((new Date(value).getTime() - Date.now()) / 86400000); }
 
+export const ConsoleBrandContext = createContext<string | undefined>(undefined);
+
 export function useTitle(title: string) {
-  useEffect(() => { document.title = title ? `${title} · ${BRAND.name}` : BRAND.title; }, [title]);
+  const brand = useContext(ConsoleBrandContext);
+  useEffect(() => { document.title = title ? `${title} · ${brand ?? BRAND.name}` : brand ?? BRAND.title; }, [title, brand]);
 }
 
 /** Loads data with an abortable loader; `reload` re-runs it. */

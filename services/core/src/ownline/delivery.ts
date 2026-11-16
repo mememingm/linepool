@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { safeErrorDetails } from '../error-summary.js';
+import { enqueueOwnlineForwardJobs } from './forwarding.js';
 
 export type OwnlineDeliveryInput = {
   provider: string;
@@ -40,6 +41,17 @@ export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDe
   await client.query('SAVEPOINT ownline_delivery');
   try {
     const result = await delivery.deliver(client, input);
+    if (result?.outcome === 'DELIVERED') {
+      await client.query('SAVEPOINT ownline_forward_enqueue');
+      try {
+        await enqueueOwnlineForwardJobs(client, result.messageId, result.occurredAt);
+        await client.query('RELEASE SAVEPOINT ownline_forward_enqueue');
+      } catch {
+        await client.query('ROLLBACK TO SAVEPOINT ownline_forward_enqueue');
+        await client.query('RELEASE SAVEPOINT ownline_forward_enqueue');
+        console.warn('OwnLine forwarding enqueue failed; delivery was preserved');
+      }
+    }
     if (result) await client.query('DELETE FROM ownline_delivery_attempts WHERE provider=$1 AND external_message_id=$2',
       [input.provider, input.externalMessageId]);
     await client.query('RELEASE SAVEPOINT ownline_delivery');

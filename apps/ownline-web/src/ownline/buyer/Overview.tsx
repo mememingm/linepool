@@ -8,10 +8,10 @@ import {
   greeting, todayLine, useAgo, useDaily, usePaged, type ChipItem,
 } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
-import { CodeHero, LeaseCard, MessageItem, NotifyCard, last4, senderMark, time, type InboxMessage } from './parts';
+import { CodeHero, LeaseCard, MessageItem, NotifyCard, last4, pointsDescription, senderMark, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
 
-const POINT_KIND = { GRANT: L('官方发放积分', 'Officially issued points'), SPEND: L('消费', 'Spent'), REFUND: L('退回', 'Refunded'), OTHER: L('其他', 'Other') } as const;
+const POINT_KIND = { GRANT: L('官方发放积分', 'Officially issued points'), RECHARGE: L('积分充值', 'Points recharge'), SPEND: L('消费', 'Spent'), REFUND: L('退回', 'Refunded'), OTHER: L('其他', 'Other') } as const;
 
 /** Top senders — which apps/services this buyer uses their numbers for. */
 function useSenders(messages: InboxMessage[] | null | undefined, limit = 6) {
@@ -122,7 +122,7 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
         </Panel>
         <Panel span={5} title={L('账户动态', 'Account activity')} desc={L('积分的每一笔进出', 'Every point in and out')} action={<a href="/app/points">{L('积分明细', 'Points history')}</a>}>
           {!points.data ? <SkeletonRows /> : points.data.items.length ? <ol className="ob-timeline">{points.data.items.slice(0, 6).map(p => <li key={p.id} data-tone={p.points >= 0 ? 'ok' : 'seal'}>
-            <span><b>{POINT_KIND[p.kind]}</b><small>{p.description}</small></span>
+            <span><b>{POINT_KIND[p.kind]}</b><small>{pointsDescription(p.description)}</small></span>
             <span className="ob-tl-amt"><b>{p.points > 0 ? `+${p.points}` : p.points}</b><small>{ago(p.createdAt)}</small></span></li>)}</ol>
             : <Empty icon={Coins} title={L('还没有积分记录', 'No points activity yet')} />}
         </Panel>

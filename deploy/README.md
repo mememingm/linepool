@@ -212,3 +212,17 @@ OwnLine 生产部署件：`ownline.env.example`（服务器上填写）、`ownli
 
 本机集成验收仅使用 `npm run test:integration`，默认 LP；`ITEST_SITE=ownline` 切 OwnLine。维护凭据只通过环境注入；runner 创建严格命名的本机 `_itest` 库并在 finally 删除，不允许将测试指向 sandbox。OwnLine 条件迁移还会比较 LP 的实际 schema 定义，确认结构不变。真实 PC 的进货/额度/充值以及支付仍需独立协议、实现与授权，本地 mock 验收不代表已接入。
 
+### OwnLine 验证码转发、保号与长套餐
+
+先应用 `061_ownline_forwarding.sql`、`062_ownline_hold_plans.sql`，再使用同一版本的 OwnLine API、Worker 与前端。两条迁移仅在 OwnLine/Duplex 家族站点生效；060 为 Duplex 追平任务预留。迁移只能在已获具体授权的目标执行；本功能的集成验收只使用一次性 `_itest` 数据库。
+
+`OWNLINE_FORWARD_ENABLED=true`、`OWNLINE_FORWARD_MODE=mock` 为缺省。mock 发送只写本地转发记录，不连接邮箱、Telegram 或 webhook 目标。买家在“验证码转发”中添加并验证自己的目标，最多五个；可选全部号码或一个租约，默认只转发尾号、发送方与验证码。只有买家已付款时段的短信进入发件箱，收码事务通过 savepoint 隔离入队故障。转发 Worker 只在 OwnLine Worker 进程运行，保留单 Worker 部署规则。
+
+真实转发需对具体外部目标另行授权，并在 API 与 Worker 上一致配置 `OWNLINE_FORWARD_MODE=real`、`OWNLINE_FORWARD_SECRET_KEY`（32 字节，64 位 hex 或 base64）、`OWNLINE_TELEGRAM_BOT_TOKEN`、`OWNLINE_TELEGRAM_BOT_USERNAME`，以及既有 `SMTP_HOST/PORT/SECURE/USER/PASSWORD/FROM`。缺少必需配置会拒绝启动。邮件使用店铺显示名，机器人名称应中性；webhook secret 只在创建响应显示一次，存储时加密。webhook 必须 HTTPS；开发时仅允许 `http://127.0.0.1`，每次连接均检查解析地址、禁止跳转并限制五秒超时。
+
+新租和续租的免费保留期默认七天，`OWNLINE_HOLD_DAYS` 不回填已有租约。付费保号默认开放 30/90 天，初始价格 60/150 积分，由各店调整；保号只延长 `hold_until`，不增加收码时段、不退款，续租不会缩短已购保留期。`OWNLINE_HOLD_MAX_DAYS=365` 限制保留截止与收码到期之间的总天数。
+
+租号时长由后台开关与店铺价格共同决定。90/180/365 天官方初始价格为 540/1020/1920 积分；迁移只准备价格，不自动开放长时长，60 天继续关闭。新租必须有足够的已知号码有效期；未知有效期按既有规则放行，续租继续跳过该检查。应用 sandbox 迁移、开放长时长和改实际店铺价格仍需分别取得授权。
+
+团队版与 API 接入为静态“即将开放”说明页，没有对应业务 API 或报名入口。
+

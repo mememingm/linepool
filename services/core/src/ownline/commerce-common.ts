@@ -46,9 +46,9 @@ export function ownlineArea(code: string, count: number, metadata?: Record<strin
 }
 
 /**
- * SQL relation for numbers a shop currently sells: the shop's own connection, listed by the agent, online, not expired
- * (unknown expiry is accepted), free, and the shop has a plan. `$1` is always the shop id; with `ignoreOwnerLock`,
- * `$2` is a buyer whose own hold is ignored.
+ * SQL relation for numbers a shop currently sells: the shop's own connection, listed by the agent, online, covered by
+ * at least one enabled plan through the PC resource expiry, free, and available. `$1` is the shop id; with
+ * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored.
  */
 export function availableNumbersSql(ignoreOwnerLock = false) {
   const ownLock = ignoreOwnerLock ? 'AND held.user_id<>$2::uuid' : '';
@@ -62,8 +62,9 @@ export function availableNumbersSql(ignoreOwnerLock = false) {
       AND a.provider IN ('pingcode','pingcode-mock') AND a.status='ACTIVE' AND a.auth_status='ACTIVE'
       AND a.enabled_capabilities @> ARRAY['NUMBER_LEASE']::text[]
       AND EXISTS (SELECT 1 FROM provider_resource_bindings b WHERE b.provider=a.provider AND b.number_id=n.id AND b.external_project_id IS NULL)
-      AND (n.resource_expires_at IS NULL OR n.resource_expires_at>clock_timestamp())
-      AND ${shopHasPlanSql('s.id')}
+      AND EXISTS (SELECT 1 FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
+        WHERE p.shop_id=s.id AND p.active
+          AND (n.resource_expires_at IS NULL OR n.resource_expires_at>=now()+p.days*interval '24 hours'))
       AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
@@ -87,17 +88,18 @@ export async function alternativeNumbers(client: SqlClient, shopId: string | nul
 }
 
 /**
- * PC keeps a number usable for as long as OwnLine asks (renewal requests), so the PC expiry no longer has to cover
- * the whole term. A new rental only needs a number that is not already expired (unknown expiry is accepted);
- * a renewal (startsAt given) never depends on the PC expiry.
+ * PC keeps a number usable for as long as OwnLine asks (renewal requests), so a new rental needs coverage through its
+ * full term when the PC resource has an expiry. Unknown expiry is accepted. Renewal quotes pass `startsAt` and skip
+ * coverage because PC controls whether the requested renewal can be fulfilled.
  */
+
 export async function plansForNumber(client: SqlClient, shopId: string | null, numberId: string, startsAt?: Date) {
   if (!shopId) return [];
   const { rows } = await client.query<OwnlinePlanRow>(`SELECT p.id,p.shop_id,p.days,p.points_price,p.version
     FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
     JOIN phone_numbers n ON n.id=$2
     WHERE p.shop_id=$1 AND p.active
-      AND ($3::timestamptz IS NOT NULL OR n.resource_expires_at IS NULL OR n.resource_expires_at>clock_timestamp())
+      AND ($3::timestamptz IS NOT NULL OR n.resource_expires_at IS NULL OR n.resource_expires_at>=now()+p.days*interval '24 hours')
     ORDER BY d.sort_order,p.days FOR SHARE OF p`, [shopId, numberId, startsAt ?? null]);
   return rows;
 }

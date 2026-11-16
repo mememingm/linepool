@@ -21,7 +21,11 @@ export class OwnlineCatalog {
     const [stock, planRows] = await Promise.all([
       this.db.query<CountRow>(`SELECT count(*)::int AS available FROM (${availableNumbersSql()}) available`, [shopId]),
       this.db.query<{ days: number; points_price: number }>(`SELECT p.days,p.points_price FROM ownline_shop_plans p
-        JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled WHERE p.shop_id=$1 AND p.active ORDER BY d.sort_order,p.days`, [shopId]),
+        JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
+        WHERE p.shop_id=$1 AND p.active AND EXISTS (
+          SELECT 1 FROM (${availableNumbersSql()}) available
+          WHERE available.resource_expires_at IS NULL OR available.resource_expires_at>=now()+p.days*interval '24 hours')
+        ORDER BY d.sort_order,p.days`, [shopId]),
     ]);
     const available = stock.rows[0]?.available ?? 0;
     const plans = planRows.rows.map(row => ({ days: row.days, points: row.points_price }));
@@ -48,24 +52,25 @@ export class OwnlineCatalog {
       throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
     }
     if (!shopId) return { items: [], nextCursor: null };
-    const { rows } = await this.db.query<OwnlineNumberRow>(`SELECT * FROM (${availableNumbersSql()}) available
-      WHERE substring(phone_number FROM 3 FOR 3)=$2
-        AND ($3::text IS NULL OR (phone_number,id)>($3::text,$4::uuid))
-      ORDER BY phone_number,id LIMIT $5`, [shopId, input.area, cursor?.number ?? null, cursor?.id ?? null, input.limit + 1]);
+    const { rows } = await this.db.query<OwnlineNumberRow & { plan_days: number[] }>(`SELECT available.*,eligible.days AS plan_days
+      FROM (${availableNumbersSql()}) available
+      CROSS JOIN LATERAL (
+        SELECT array_agg(p.days ORDER BY d.sort_order,p.days) AS days
+        FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
+        WHERE p.shop_id=$1 AND p.active
+          AND (available.resource_expires_at IS NULL OR available.resource_expires_at>=now()+p.days*interval '24 hours')
+      ) eligible
+      WHERE cardinality(eligible.days)>0 AND substring(available.phone_number FROM 3 FOR 3)=$2
+        AND ($3::text IS NULL OR (available.phone_number,available.id)>($3::text,$4::uuid))
+      ORDER BY available.phone_number,available.id LIMIT $5`, [shopId, input.area, cursor?.number ?? null, cursor?.id ?? null, input.limit + 1]);
     const hasMore = rows.length > input.limit;
     const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
-    // Every listed row already passed the shop-has-plan and not-expired checks, so it sells every active shop plan.
-    const { rows: planRows } = pageRows.length
-      ? await this.db.query<{ days: number }>(`SELECT p.days FROM ownline_shop_plans p
-          JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled WHERE p.shop_id=$1 AND p.active ORDER BY d.sort_order,p.days`, [shopId])
-      : { rows: [] as Array<{ days: number }> };
-    const planDays = planRows.map(plan => plan.days);
-    const items = planDays.length ? pageRows.map(row => ({
+    const items = pageRows.map(row => ({
       id: row.id,
       number: row.phone_number,
       area: row.phone_number.slice(2, 5),
-      planDays,
-    })) : [];
+      planDays: row.plan_days,
+    }));
     const last = pageRows.at(-1);
     return { items, nextCursor: hasMore && last ? encodeCursor({ number: last.phone_number, id: last.id }) : null };
   }

@@ -199,8 +199,8 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       assert.ok(plan, 'an active OwnLine plan for an enabled duration is seeded');
       await db.query(`INSERT INTO ownline_shop_plans(shop_id,days,points_price)
         VALUES($1,$3,$4),($2,$3,$4) ON CONFLICT(shop_id,days) DO NOTHING`, [alphaShop.id, betaShop.id, plan.days, plan.points_price]);
-      // PC renews on request, so only an already expired PC number is unsellable (2026-11-13).
-      const validExpiry = new Date(Date.now() + DAY);
+      // A dated resource must cover the enabled rental plan; an unknown expiry remains eligible.
+      const validExpiry = new Date(Date.now() + (plan.days + 1) * DAY);
       const expiredAtPc = new Date(Date.now() - 60_000);
       await addNumber(db, environment, alpha.connectionId, '702', '7001');
       await addNumber(db, environment, alpha.connectionId, '702', '7002', { expiresAt: validExpiry });

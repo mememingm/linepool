@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import type { OwnlineLease, OwnlineLeaseDetail, OwnlineRenewalOptions } from '@linepool/contracts/ownline';
+import type { OwnlineHoldOptions, OwnlineLease, OwnlineLeaseDetail, OwnlineRenewalOptions } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
+import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { plansForNumber, quotaForNumber, shopHasPlanSql, type SqlClient } from './commerce-common.js';
 
@@ -22,7 +23,7 @@ const leaseFields = () => `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
 
 @Injectable()
 export class OwnlineLeases {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   private async view(client: SqlClient, row: LeaseRow): Promise<OwnlineLease> {
     const quota = await quotaForNumber(client, row.number_id, row.provider);
@@ -53,7 +54,7 @@ export class OwnlineLeases {
   async detail(userId: string, leaseId: string): Promise<OwnlineLeaseDetail> {
     return this.db.transaction(async client => {
       const { rows: [lease] } = await client.query<LeaseRow>(`SELECT ${leaseFields()} WHERE l.id=$1 AND l.user_id=$2`, [leaseId, userId]);
-      const { rows: periods } = await client.query<{ order_no: string; days: 7 | 30; starts_at: Date; ends_at: Date }>(
+      const { rows: periods } = await client.query<{ order_no: string; days: number; starts_at: Date; ends_at: Date }>(
         `SELECT o.order_number AS order_no,period.days,period.starts_at,period.ends_at
           FROM ownline_lease_periods period JOIN orders o ON o.id=period.order_id
           WHERE period.lease_id=$1 ORDER BY period.starts_at,period.id`, [leaseId]);
@@ -61,15 +62,44 @@ export class OwnlineLeases {
         `SELECT pack.id,o.order_number AS order_no,pack.size,pack.status,pack.created_at
           FROM ownline_sms_packs pack JOIN orders o ON o.id=pack.order_id
           WHERE pack.lease_id=$1 ORDER BY pack.created_at DESC,pack.id`, [leaseId]);
+      const owned = await this.owned(lease);
+      const { rows: [targetCount] } = await client.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM ownline_forward_targets target
+          WHERE target.user_id=$1 AND target.status='ACTIVE' AND target.verified_at IS NOT NULL
+            AND target.shop_id=(SELECT shop_id FROM ownline_leases WHERE id=$2)
+            AND EXISTS (SELECT 1 FROM ownline_leases live WHERE live.id=$2 AND live.status IN ('ACTIVE','HELD') AND live.hold_until>now())
+            AND (target.scope='ALL' OR (target.scope='LEASE' AND target.lease_id=$3))`, [userId, leaseId, leaseId]);
       return {
-        lease: await this.view(client, await this.owned(lease)),
+        lease: await this.view(client, owned),
         periods: periods.map(row => ({ orderNo: row.order_no, days: row.days, startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString() })),
         packs: packs.map(row => ({ id: row.id, orderNo: row.order_no, size: row.size, status: row.status, createdAt: row.created_at.toISOString() })),
+        forwardingTargetCount: targetCount?.count ?? 0,
       };
     });
   }
 
-  /** P7/P16: renewable inside the hold window, and only plan lengths the PC resource expiry still covers. */
+  /** Hold extensions add to hold_until and never create or lengthen a paid lease period. */
+  async holdOptions(userId: string, leaseId: string): Promise<OwnlineHoldOptions> {
+    const maxDays = this.environment.values.OWNLINE_HOLD_MAX_DAYS;
+    const { rows: [lease] } = await this.db.query<{ id: string; status: string; hold_until: Date }>(
+      'SELECT id,status,hold_until FROM ownline_leases WHERE id=$1 AND user_id=$2', [leaseId, userId]);
+    if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
+    if (!['ACTIVE', 'HELD'].includes(lease.status) || lease.hold_until <= new Date()) {
+      return { available: false, options: [], maxDays };
+    }
+    const { rows } = await this.db.query<{ days: number; points_price: number; version: number; new_hold_until: Date }>(
+      `SELECT p.days,p.points_price,p.version,l.hold_until+p.days*interval '24 hours' AS new_hold_until
+        FROM ownline_leases l JOIN ownline_shop_hold_plans p ON p.shop_id=l.shop_id
+        JOIN ownline_hold_durations d ON d.days=p.days AND d.enabled
+        WHERE l.id=$1 AND l.user_id=$2 AND l.status IN ('ACTIVE','HELD') AND l.hold_until>now() AND p.active
+          AND l.hold_until+p.days*interval '24 hours'<=l.expires_at+$3::int*interval '24 hours'
+        ORDER BY d.sort_order,p.days`, [leaseId, userId, maxDays]);
+    const options = rows.map(row => ({ days: row.days, points: row.points_price, quoteVersion: row.version,
+      newHoldUntil: row.new_hold_until.toISOString() }));
+    return { available: options.length > 0, options, maxDays };
+  }
+
+  /** Renewals continue to skip PC resource expiry coverage; the new rent quote filters by term coverage. */
   async renewalOptions(userId: string, leaseId: string): Promise<OwnlineRenewalOptions> {
     const { rows: [lease] } = await this.db.query<{ id: string; number_id: string; expires_at: Date; hold_until: Date; status: string; shop_id: string }>(
       'SELECT id,number_id,expires_at,hold_until,status,shop_id FROM ownline_leases WHERE id=$1 AND user_id=$2', [leaseId, userId]);

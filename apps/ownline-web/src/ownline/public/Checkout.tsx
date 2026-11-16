@@ -3,10 +3,12 @@ import type { OwnlineHold, OwnlinePlan } from '@linepool/contracts/ownline';
 import { api, errorText, OwnlineApiError, takenAlternatives } from '../api';
 import { loginHref, useSession } from '../session';
 import { Button, Card, Countdown, ErrorBox, Loading, Notice, formatPhone, go, useLoad, useTitle } from '../ui';
+import { Pill } from '../console/kit';
 import { NumberSummary, Steps } from './Buy';
 import { PublicLayout } from './PublicLayout';
 import { QuotaLine } from '../buyer/Quota';
 import { Incense, Seal, useInitialSpan } from '../ink';
+import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
 
 type HoldState = { status: 'idle' } | { status: 'locking' } | { status: 'held'; hold: OwnlineHold } | { status: 'expired' }
@@ -17,7 +19,7 @@ function releaseOnExit(id: string) {
   try { void fetch(`/api/ownline/holds/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true, credentials: 'same-origin' }); } catch { /* ignore */ }
 }
 
-/** /buy/checkout?number=<id>&plan=<7|30> — plan choice, lock countdown after login, and payment with points. */
+/** /buy/checkout?number=<id>&plan=<days> — plan choice, lock countdown after login, and payment with points. */
 export default function Checkout() {
   useTitle(L('确认订单', 'Confirm order'));
   const params = new URLSearchParams(window.location.search);
@@ -51,8 +53,9 @@ export default function Checkout() {
     return () => { window.removeEventListener('pagehide', onHide); if (!paid.current) void api.releaseHold(holdId).catch(() => undefined); };
   }, [holdId]);
 
-  const plans: { days: number; points: number; quoteVersion?: number }[] = hold.status === 'held' ? hold.hold.plans : offer.data?.plans ?? [];
-  const selected = plans.find(plan => plan.days === planDays) ?? plans[plans.length - 1];
+  const plans: OwnlinePlan[] = hold.status === 'held' ? hold.hold.plans : offer.data?.plans ?? [];
+  const selected = plans.find(plan => plan.days === planDays) ?? plans[0];
+  const monthlyPoints = plans.find(plan => plan.days === 30)?.points ?? null;
   useEffect(() => { if (selected && selected.days !== planDays) setPlanDays(selected.days); }, [selected, planDays]);
   const setPlan = (days: number) => {
     setPlanDays(days);
@@ -65,7 +68,7 @@ export default function Checkout() {
     if (hold.status !== 'held' || !selected) return;
     setPaying(true); setPayError(null);
     try {
-      const order = await api.rent({ holdId: hold.hold.id, planDays: selected.days as 7 | 30, quoteVersion: (selected as OwnlinePlan).quoteVersion });
+      const order = await api.rent({ holdId: hold.hold.id, planDays: selected.days, quoteVersion: selected.quoteVersion });
       paid.current = true;
       go(`/buy/result?order=${order.id}`);
     } catch (error) {
@@ -97,8 +100,14 @@ export default function Checkout() {
       </Card> : <>
         <NumberSummary number={offer.data.number.number} />
         <Card title={L('选择时长', 'Choose a duration')}>
-          <div className="ol-choice-grid">{plans.map(plan => <button key={plan.days} type="button" className="ol-choice" aria-pressed={selected?.days === plan.days} onClick={() => setPlan(plan.days)}>
-            <strong>{plan.days} {L('天', 'days')}</strong><small className="ol-mono">{plan.points} {L('积分', 'points')}</small></button>)}</div>
+          <div className="ol-choice-grid">{plans.map(plan => {
+            const discount = savingsPercent(plan, monthlyPoints);
+            return <button key={plan.days} type="button" className="ol-choice" aria-pressed={selected?.days === plan.days} onClick={() => setPlan(plan.days)}>
+              <strong>{plan.days} {L('天', 'days')}</strong><small className="ol-mono">{plan.points} {L('积分', 'points')}</small>
+              <small>{L('折合 30 天', 'Per 30 days')} {monthlyEquivalent(plan.points, plan.days)} {L('积分', 'points')}</small>
+              {plan.days > 30 && discount !== null && discount > 0 && <Pill tone="ok">{L(`省 ${discount}%`, `Save ${discount}%`)}</Pill>}
+            </button>;
+          })}</div>
           {!plans.length && <Notice tone="warn">{L('这个号码剩余有效期不足，暂时不能购买。', 'This number doesn\'t have enough validity left to buy right now.')}</Notice>}
           <div style={{ marginTop: 14 }}><QuotaLine quota={offer.data.quota} /></div>
         </Card>

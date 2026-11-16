@@ -59,7 +59,7 @@ export function MockPaymentPage({ orderId, getOverview, getOrder, mockPay }: Moc
         <dt className="ol-muted">{L('创建时间', 'Created')}</dt><dd style={{ margin: 0 }}>{formatTime(order.data.createdAt)}</dd>
       </dl>
       {!canSimulate && <Notice tone="info">{L('该订单已离开待付款状态。返回积分页核对最新结果。', 'This order is no longer awaiting payment. Return to points to check its latest result.')}</Notice>}
-      {error && <div style={{ marginTop: 12 }}><ErrorBox error={error} onRetry={() => void simulate(retryState)} /></div>}
+      {Boolean(error) && <div style={{ marginTop: 12 }}><ErrorBox error={error} onRetry={() => void simulate(retryState)} /></div>}
       <div className="ol-row" style={{ gap: 10, marginTop: 18, flexWrap: 'wrap' }}>
         <Button disabled={!canSimulate || submitting} onClick={() => void simulate('completed')}><Check size={15} aria-hidden="true" />{submitting ? L('正在提交…', 'Submitting…') : L('模拟付款成功', 'Simulate completed payment')}</Button>
         <Button variant="danger" disabled={!canSimulate || submitting} onClick={() => void simulate('failed')}><CircleX size={15} aria-hidden="true" />{L('模拟付款失败', 'Simulate failed payment')}</Button>

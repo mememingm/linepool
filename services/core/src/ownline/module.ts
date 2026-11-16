@@ -29,6 +29,11 @@ import { Workspace } from '../workspace.js';
 import { createPayssionProvider } from '../payment/payssion.js';
 import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER } from './recharge.js';
 import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
+import { OwnlineForwarding } from './forwarding.js';
+import { OwnlineForwardWorker } from './forward-worker.js';
+import { OwnlineForwardController, OwnlineForwardMockController } from './forward-controller.js';
+import { OwnlineHoldPlans } from './hold-plans.js';
+import { OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController } from './hold-controller.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -43,6 +48,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
   const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
+    OwnlineForwarding, OwnlineHoldPlans, ...(environment.isWorker ? [OwnlineForwardWorker] : []),
     ...(environment.isApi ? [Workspace, Recharge, OwnlineRecharge, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
@@ -67,6 +73,8 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineMessageController,
     OwnlineAdminController, OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController,
     OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAgentSelfServeController, OwnlineAdminSelfServeController,
-    OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController];
+    OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController, OwnlineForwardController,
+    OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController,
+    ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

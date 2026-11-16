@@ -37,7 +37,7 @@ type NumberPageRow = PageRow & {
   lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
 };
 type OrderRow = PageRow & {
-  id: string; order_number: string; kind: 'RENT' | 'RENEW' | 'SMS_PACK'; fulfillment_status: string;
+  id: string; order_number: string; kind: 'RENT' | 'RENEW' | 'SMS_PACK' | 'HOLD_EXTEND'; fulfillment_status: string;
   number: string; lease_id: string | null; plan_days: number | null; pack_size: number | null;
   points: number; created_at: Date; expires_at: Date | null; buyer: string;
 };
@@ -339,15 +339,16 @@ export class OwnlineAdmin {
 
   private orderSelect() {
     return `SELECT o.id,o.order_number,o.operation_kind AS kind,o.fulfillment_status,
-      COALESCE(n.phone_number,o.number_snapshot) AS number,COALESCE(period.lease_id,pack.lease_id) AS lease_id,
-      CASE WHEN o.operation_kind IN ('RENT','RENEW') THEN o.duration_days END AS plan_days,
-      pack.size AS pack_size,o.total_points AS points,o.created_at,period.ends_at AS expires_at,
+      COALESCE(n.phone_number,o.number_snapshot) AS number,COALESCE(period.lease_id,pack.lease_id,hold_plan.lease_id) AS lease_id,
+      CASE WHEN o.operation_kind IN ('RENT','RENEW','HOLD_EXTEND') THEN o.duration_days END AS plan_days,
+      pack.size AS pack_size,o.total_points AS points,o.created_at,COALESCE(period.ends_at,hold_plan.hold_until) AS expires_at,
       COALESCE(NULLIF(u.display_name,''),u.email) AS buyer,
       to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
       FROM orders o JOIN users u ON u.id=o.user_id
       LEFT JOIN phone_numbers n ON n.id=o.target_number_id
       LEFT JOIN ownline_lease_periods period ON period.order_id=o.id
-      LEFT JOIN ownline_sms_packs pack ON pack.order_id=o.id`;
+      LEFT JOIN ownline_sms_packs pack ON pack.order_id=o.id
+      LEFT JOIN ownline_order_hold_plans hold_plan ON hold_plan.order_id=o.id`;
   }
 
   async orders(rawQuery: unknown) {

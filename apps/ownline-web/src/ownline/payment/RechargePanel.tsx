@@ -158,7 +158,7 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
             <p className="ol-muted" style={{ marginTop: 10 }}>{L('创建时间', 'Created')}: {formatTime(returnOrder.createdAt)}{returnOrder.paidAt ? ` · ${L('付款时间', 'Paid')}: ${formatTime(returnOrder.paidAt)}` : ''}</p>
             {balanceError && <ErrorBox error={balanceError} />}
           </> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
-      {returnError && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
+      {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
     <Panel title={L('选择充值金额', 'Choose an amount')} desc={L('选择金额，付款确认后积分自动到账。', 'Choose an amount. Points arrive after payment is confirmed.')}>
       <div className="ol-row" style={{ alignItems: 'center', gap: 16, marginBottom: 18, flexWrap: 'wrap' }}>

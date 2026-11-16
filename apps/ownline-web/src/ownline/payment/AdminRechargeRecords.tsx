@@ -45,7 +45,7 @@ export function AdminRechargeRecords({ loadRecords }: AdminRechargeRecordsProps)
               <td><span className="oc-cell-main">{row.paymentMethod ?? '—'}</span><span className="oc-cell-sub oc-mono">{row.providerTransactionId ?? '—'}</span></td>
               <td><span className="oc-cell-main">{new Date(row.createdAt).toLocaleString(LOCALE)}</span><span className="oc-cell-sub">{row.creditedAt ? new Date(row.creditedAt).toLocaleString(LOCALE) : L('尚未到账', 'Not credited')}</span></td>
             </tr>)}</tbody></table></div>}
-      {records.error && result && <div style={{ marginTop: 12 }}><ErrorBox error={records.error} onRetry={records.reload} /></div>}
+      {Boolean(records.error) && result && <div style={{ marginTop: 12 }}><ErrorBox error={records.error} onRetry={records.reload} /></div>}
       {result && <Pager page={result.pagination.page} pages={result.pagination.totalPages} total={result.pagination.totalItems} unit={L('笔充值', 'recharges')} onPage={setPage} />}
     </Panel>
     {result && <Panel title={L('异常信息', 'Exceptions')} desc={L('显示付款成功但未入账或支付核验异常的订单。', 'Payments awaiting credit or requiring payment review.')}>

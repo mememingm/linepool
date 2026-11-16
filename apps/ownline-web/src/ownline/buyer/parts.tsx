@@ -16,6 +16,11 @@ export const time = (value: string) => new Date(value).getTime();
 export const digits = (value: string) => value.replace(/\D/g, '');
 export const last4 = (value: string) => digits(value).slice(-4);
 
+export function pointsDescription(description: string) {
+  const hold = /^Number hold extension (\d+) days for ending (\S+)$/.exec(description);
+  return hold ? L(`保号 ${hold[1]} 天 · 尾号 ${hold[2]}`, `Hold ${hold[1]} days · ending ${hold[2]}`) : description;
+}
+
 export function leaseKey(lease: Pick<OwnlineLease, 'status' | 'expiresAt'>): LeaseKey {
   if (lease.status === 'HELD') return 'held';
   if (lease.status === 'RELEASED') return 'released';
@@ -126,7 +131,7 @@ export function LeaseCard({ lease, index = 0, latest }: { lease: OwnlineLease; i
     </div>
     <div className="ob-lease-foot">
       {latest ? <span>{L('最近 ·', 'Latest ·')} <b>{latest.sender}</b>{latest.code ? <> · <code>{latest.code}</code></> : null}</span> : <span>{L('还没有收到短信', 'No messages yet')}</span>}
-      <span>{key === 'held' ? L(`保留到 ${formatTime(lease.holdUntil).slice(5)}`, `Held until ${formatTime(lease.holdUntil).slice(5)}`) : key === 'released' ? L(`${formatTime(lease.expiresAt).slice(0, 10)} 到期`, `Expired ${formatTime(lease.expiresAt).slice(0, 10)}`) : L(`${formatTime(lease.expiresAt).slice(5)} 到期`, `Expires ${formatTime(lease.expiresAt).slice(5)}`)}</span>
+      <span>{key === 'held' || lease.status === 'ACTIVE' ? L(`保号到 ${formatTime(lease.holdUntil).slice(5)}`, `Held until ${formatTime(lease.holdUntil).slice(5)}`) : L(`${formatTime(lease.expiresAt).slice(0, 10)} 到期`, `Expired ${formatTime(lease.expiresAt).slice(0, 10)}`)}</span>
     </div>
   </a>;
 }

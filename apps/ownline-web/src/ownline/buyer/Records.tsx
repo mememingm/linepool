@@ -7,19 +7,25 @@ import { Button, ErrorBox, Notice, formatPhone, formatTime, useLoad, useTitle } 
 import { Seal } from '../ink';
 import { Bars, Chips, Empty, Kpi, PageHead, Panel, Pill, SearchField, Segmented, SkeletonRows, Sparkline, exportCsv, useDaily, type ChipItem, type Tone } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
-import { LeasePill, NotifyCard } from './parts';
+import { LeasePill, NotifyCard, pointsDescription } from './parts';
 import { L } from '../i18n';
 
-export const orderKind = { RENT: L('租号', 'Rental'), RENEW: L('续费', 'Renewal'), SMS_PACK: L('叠加包', 'SMS pack') } as const;
+export const orderKind = { RENT: L('租号', 'Rental'), RENEW: L('续费', 'Renewal'), SMS_PACK: L('叠加包', 'SMS pack'), HOLD_EXTEND: L('保号', 'Number hold') } as const;
 const ORDER_STATUS: Record<OwnlineOrder['status'], { label: string; tone: Tone }> = { COMPLETED: { label: L('已完成', 'Completed'), tone: 'ok' }, PENDING: { label: L('处理中', 'Processing'), tone: 'info' }, FAILED: { label: L('失败', 'Failed'), tone: 'bad' } };
 export function orderStatus(status: OwnlineOrder['status']) { return <Pill tone={ORDER_STATUS[status].tone}>{ORDER_STATUS[status].label}</Pill>; }
+function orderDetails(order: OwnlineOrder) {
+  if (order.kind === 'HOLD_EXTEND' && order.planDays) return L(`保号 ${order.planDays} 天`, `Hold number for ${order.planDays} days`);
+  if (order.planDays) return L(`${order.planDays} 天`, `${order.planDays} days`);
+  return order.packSize ? L(`${order.packSize} 条`, `${order.packSize} SMS`) : '—';
+}
+
 
 // ---------------------------------------------------------------- 订单
 type KindFilter = 'all' | OwnlineOrder['kind'] | 'FAILED';
 export function OrdersPage(_: BuyerCtx) {
   useTitle(L('订单', 'Orders'));
   const params = new URLSearchParams(window.location.search);
-  const [kind, setKind] = useState<KindFilter>((['RENT', 'RENEW', 'SMS_PACK', 'FAILED'] as const).find(k => k === params.get('kind')) ?? 'all');
+  const [kind, setKind] = useState<KindFilter>((['RENT', 'RENEW', 'SMS_PACK', 'HOLD_EXTEND', 'FAILED'] as const).find(k => k === params.get('kind')) ?? 'all');
   const [term, setTerm] = useState(params.get('q') ?? '');
   const [items, setItems] = useState<OwnlineOrder[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -34,12 +40,12 @@ export function OrdersPage(_: BuyerCtx) {
   const rows = items.filter(o => (kind === 'all' || (kind === 'FAILED' ? o.status === 'FAILED' : o.kind === kind)) && (!t || o.orderNo.includes(t) || (d.length >= 2 && o.number.includes(d))));
   const daily = useDaily(done, o => o.createdAt, 30, o => o.points);
   const chips: ChipItem<KindFilter>[] = [{ value: 'all', label: L('全部', 'All'), count: items.length }, { value: 'RENT', label: L('租号', 'Rental'), count: count('RENT') }, { value: 'RENEW', label: L('续费', 'Renewal'), count: count('RENEW') },
-    { value: 'SMS_PACK', label: L('叠加包', 'SMS pack'), count: count('SMS_PACK') }, { value: 'FAILED', label: L('失败', 'Failed'), count: items.filter(o => o.status === 'FAILED').length, tone: 'bad' }];
+    { value: 'SMS_PACK', label: L('叠加包', 'SMS pack'), count: count('SMS_PACK') }, { value: 'HOLD_EXTEND', label: L('保号', 'Number hold'), count: count('HOLD_EXTEND') }, { value: 'FAILED', label: L('失败', 'Failed'), count: items.filter(o => o.status === 'FAILED').length, tone: 'bad' }];
   const loaded = first.data !== undefined;
 
   return <>
-    <PageHead eyebrow={L('账户', 'Account')} title={L('订单', 'Orders')} lead={L('租号、续费和叠加包都用积分支付；失败的订单积分会自动退回。', 'Rentals, renewals and SMS packs are paid with points; failed orders are refunded automatically.')}
-      actions={<button type="button" className="ol-btn ol-btn-ghost ol-btn-md" disabled={!rows.length} onClick={() => exportCsv(`ownline-orders-${new Date().toISOString().slice(0, 10)}.csv`, [[L('订单号', 'Order no.'), L('类型', 'Type'), L('号码', 'Number'), L('内容', 'Details'), L('积分', 'Points'), L('状态', 'Status'), L('时间', 'Time'), L('到期', 'Expires')], ...rows.map(o => [o.orderNo, orderKind[o.kind], o.number, o.planDays ? L(`${o.planDays} 天`, `${o.planDays} days`) : o.packSize ? L(`${o.packSize} 条`, `${o.packSize} SMS`) : '', o.points, ORDER_STATUS[o.status].label, formatTime(o.createdAt), o.expiresAt ? formatTime(o.expiresAt) : ''])])}><Download size={15} aria-hidden="true" />{L('导出 CSV', 'Export CSV')}</button>} />
+    <PageHead eyebrow={L('账户', 'Account')} title={L('订单', 'Orders')} lead={L('租号、续费、叠加包和保号都用积分支付；保号费用不退。', 'Rentals, renewals, SMS packs and number holds use points; successful hold purchases are non-refundable.')}
+      actions={<button type="button" className="ol-btn ol-btn-ghost ol-btn-md" disabled={!rows.length} onClick={() => exportCsv(`ownline-orders-${new Date().toISOString().slice(0, 10)}.csv`, [[L('订单号', 'Order no.'), L('类型', 'Type'), L('号码', 'Number'), L('内容', 'Details'), L('积分', 'Points'), L('状态', 'Status'), L('时间', 'Time'), L('到期', 'Expires')], ...rows.map(o => [o.orderNo, orderKind[o.kind], o.number, orderDetails(o), o.points, ORDER_STATUS[o.status].label, formatTime(o.createdAt), o.expiresAt ? formatTime(o.expiresAt) : ''])])}><Download size={15} aria-hidden="true" />{L('导出 CSV', 'Export CSV')}</button>} />
     <div className="oc-kpis">
       <Kpi label={L('订单', 'Orders')} icon={ReceiptText} value={loaded ? items.length : undefined} foot={loaded && <span>{cursor ? L('已加载部分，可在下方加载更多', 'Partially loaded — load more below') : L('全部订单', 'All orders')}</span>} />
       <Kpi label={L('累计花费积分', 'Points spent')} icon={Coins} tone="seal" value={loaded ? spent : undefined} side={<Sparkline values={daily.map(r => r.value)} />} foot={loaded && <span>{L(`近 30 天 ${daily.reduce((s, r) => s + r.value, 0)} 积分`, `${daily.reduce((s, r) => s + r.value, 0)} points in the last 30 days`)}</span>} />
@@ -54,7 +60,7 @@ export function OrdersPage(_: BuyerCtx) {
           <tbody>{rows.map(o => <tr key={o.id}>
             <td><span className="oc-cell-main">{orderKind[o.kind]}</span><span className="oc-cell-sub oc-mono">{o.orderNo}</span></td>
             <td>{o.leaseId ? <a className="oc-num" href={`/app/numbers/${o.leaseId}`}>{formatPhone(o.number)}</a> : <span className="oc-num">{formatPhone(o.number)}</span>}</td>
-            <td><span className="oc-cell-main">{o.planDays ? L(`${o.planDays} 天`, `${o.planDays} days`) : o.packSize ? L(`${o.packSize} 条`, `${o.packSize} SMS`) : '—'}</span>{o.expiresAt && <span className="oc-cell-sub">{L('到期', 'Expires')} {formatTime(o.expiresAt)}</span>}</td>
+            <td><span className="oc-cell-main">{orderDetails(o)}</span>{o.expiresAt && <span className="oc-cell-sub">{o.kind === 'HOLD_EXTEND' ? L('保留到', 'Retained until') : L('到期', 'Expires')} {formatTime(o.expiresAt)}</span>}</td>
             <td className="oc-num">{o.points}</td>
             <td>{orderStatus(o.status)}{o.failureReason && <span className="oc-cell-sub">{o.failureReason}</span>}</td>
             <td>{formatTime(o.createdAt)}</td></tr>)}</tbody></table></div>}
@@ -91,13 +97,12 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
   const loaded = first.data !== undefined;
 
   return <>
-    <PageHead eyebrow={L('账户', 'Account')} title={L('积分', 'Points')} lead={L('积分用于租号、续费和购买叠加包。', 'Use points for rentals, renewals and SMS packs.')}
+    <PageHead eyebrow={L('账户', 'Account')} title={L('积分', 'Points')} lead={L('积分用于租号、续费、购买叠加包和保号；保号不增加收码时间，费用不退。', 'Points pay for rentals, renewals, SMS packs and number holds. Holds do not add receiving time and are non-refundable.')}
       actions={<a className="ol-btn ol-btn-primary ol-btn-md" href="/buy">{L('用积分挑号码', 'Use points for a number')}</a>} />
     <div className="oc-kpis">
       <Kpi label={L('当前余额', 'Balance')} icon={Coins} tone="seal" value={balance} side={curve.length > 1 ? <Sparkline values={curve} /> : undefined} foot={<span>{L('余额走势', 'Balance trend')}</span>} />
       <Kpi label={L('累计获得', 'Total received')} icon={TrendingUp} tone="ok" value={loaded ? income : undefined} foot={loaded && <span>{L('充值与积分发放', 'Recharges and grants')}</span>} />
-      <Kpi label={L('累计消费', 'Total spent')} icon={TrendingDown} value={loaded ? spend : undefined} foot={loaded && <span>{L('租号、续费、叠加包', 'Rentals, renewals, SMS packs')}</span>} />
-      <Kpi label={L('退回', 'Refunded')} icon={RotateCcw} tone="info" value={loaded ? refund : undefined} foot={loaded && <span>{L('失败订单自动退回', 'Failed orders refunded automatically')}</span>} />
+      <Kpi label={L('累计消费', 'Total spent')} icon={TrendingDown} value={loaded ? spend : undefined} foot={loaded && <span>{L('租号、续费、叠加包、保号', 'Rentals, renewals, SMS packs and number holds')}</span>} />
     </div>
     <div className="oc-grid">
       <Panel span={8} title={L('消费节奏', 'Spending')} desc={L('每天花掉的积分', 'Points spent per day')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
@@ -117,7 +122,7 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
         : !rows.length ? <Empty icon={Coins} title={L('还没有积分记录', 'No points activity yet')} />
         : <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('类型', 'Type')}</th><th>{L('说明', 'Description')}</th><th>{L('变动', 'Change')}</th><th>{L('余额', 'Balance')}</th></tr></thead>
           <tbody>{rows.map(p => <tr key={p.id}><td>{formatTime(p.createdAt)}</td><td><Pill tone={POINT_KIND[p.kind].tone}>{POINT_KIND[p.kind].label}</Pill></td>
-            <td><span className="oc-cell-main" style={{ fontWeight: 400 }}>{p.description}</span>{p.orderNo && <span className="oc-cell-sub oc-mono">{p.orderNo}</span>}</td>
+            <td><span className="oc-cell-main" style={{ fontWeight: 400 }}>{pointsDescription(p.description)}</span>{p.orderNo && <span className="oc-cell-sub oc-mono">{p.orderNo}</span>}</td>
             <td className="oc-num" style={{ color: p.points >= 0 ? 'var(--ol-good)' : 'var(--ol-seal)' }}>{p.points > 0 ? `+${p.points}` : p.points}</td>
             <td className="oc-num">{p.balanceAfter}</td></tr>)}</tbody></table></div>}
       {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" onClick={() => void loadMore()}>{L('加载更多', 'Load more')}</Button></div>}

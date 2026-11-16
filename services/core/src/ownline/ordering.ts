@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type {
-  OwnlineOrder, OwnlineOrdersPage, OwnlinePoints, OwnlineRentInput, OwnlineRenewInput,
+  OwnlineHoldExtendInput, OwnlineOrder, OwnlineOrdersPage, OwnlinePoints, OwnlineRentInput, OwnlineRenewInput,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -14,12 +14,13 @@ import {
 } from './commerce-common.js';
 
 type OrderRow = {
-  id: string; order_number: string; operation_kind: 'RENT' | 'RENEW' | 'SMS_PACK'; fulfillment_status: string;
+  id: string; order_number: string; operation_kind: 'RENT' | 'RENEW' | 'HOLD_EXTEND' | 'SMS_PACK'; fulfillment_status: string;
   number_snapshot: string | null; duration_days: number | null; total_points: number; created_at: Date;
   lease_id: string | null; lease_expires_at: Date | null; pack_size: 100 | 300 | 500 | null; failure_reason: string | null;
 };
 
 type Plan = { id: string; shop_id: string; days: number; points_price: number; version: number };
+type HoldPlan = { id: string; shop_id: string; days: number; points_price: number; version: number };
 
 /** Reads the code from an ApiFailure body without trusting an unchecked shape. */
 function failureCode(body: unknown): string | undefined {
@@ -34,8 +35,10 @@ const orderFields = `o.id,o.order_number,o.operation_kind,o.fulfillment_status,o
     o.request_payload->>'failureReason') AS failure_reason,
   COALESCE((SELECT period.lease_id FROM ownline_lease_periods period WHERE period.order_id=o.id),
     (SELECT pack.lease_id FROM ownline_sms_packs pack WHERE pack.order_id=o.id),
+    (SELECT hold.lease_id FROM ownline_order_hold_plans hold WHERE hold.order_id=o.id),
     (SELECT lease.id FROM ownline_leases lease WHERE lease.initial_order_id=o.id)) AS lease_id,
   COALESCE((SELECT period.ends_at FROM ownline_lease_periods period WHERE period.order_id=o.id),
+    (SELECT hold.hold_until FROM ownline_order_hold_plans hold WHERE hold.order_id=o.id),
     (SELECT lease.expires_at FROM ownline_leases lease WHERE lease.initial_order_id=o.id)) AS lease_expires_at,
   (SELECT pack.size FROM ownline_sms_packs pack WHERE pack.order_id=o.id) AS pack_size
   FROM orders o WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'`;
@@ -91,15 +94,16 @@ export class OwnlineOrdering {
   }
 
   /**
-   * PC renews a number for as long as OwnLine requests (renewal requests), so the PC expiry no longer has to cover
-   * the purchased term. A new rental only rejects a number whose PC expiry has already passed; renewals are not
-   * limited by the PC expiry.
+   * New rentals require the PC resource to remain valid through the full purchased term; renewals skip this check.
+   * PC handles renewal availability after OwnLine submits the request.
+   *
    */
-  private async assertCoverage(client: PoolClient, numberId: string, _days: number, leaseId?: string) {
+  private async assertCoverage(client: PoolClient, numberId: string, days: number, leaseId?: string) {
     if (leaseId) return;
     const { rows: [fit] } = await client.query<{ ok: boolean }>(
-      `SELECT (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) AS ok FROM phone_numbers n WHERE n.id=$1`, [numberId]);
-    if (!fit?.ok) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'The number has expired at PC');
+      `SELECT (n.resource_expires_at IS NULL OR n.resource_expires_at>=now()+$2::int*interval '24 hours') AS ok
+        FROM phone_numbers n WHERE n.id=$1`, [numberId, days]);
+    if (!fit?.ok) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'The number is not available for this plan');
   }
 
   private async quote(client: PoolClient, shopId: string | null, days: number, version: number): Promise<Plan> {
@@ -112,6 +116,28 @@ export class OwnlineOrdering {
     return plan;
   }
 
+  private async holdQuote(client: PoolClient, shopId: string, days: number, version: number): Promise<HoldPlan> {
+    const { rows: [plan] } = await client.query<HoldPlan>(
+      `SELECT p.id,p.shop_id,p.days,p.points_price,p.version FROM ownline_shop_hold_plans p
+        JOIN ownline_hold_durations d ON d.days=p.days AND d.enabled
+        WHERE p.shop_id=$1 AND p.days=$2 AND p.active FOR SHARE OF p`, [shopId, days]);
+    if (!plan) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'Hold plan is not available');
+    if (plan.version !== version) throw new ApiFailure(409, 'PRICE_CHANGED', 'Hold price changed; request a current quote');
+    return plan;
+  }
+
+  private async insertHoldOrder(client: PoolClient, input: { orderId: string; orderNo: string; userId: string;
+    plan: HoldPlan; key: string; numberId: string; phone: string; payload: Record<string, unknown> }) {
+    const { plan } = input;
+    await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
+        duration_days,idempotency_key,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,target_number_id,
+        number_snapshot,quote_version,request_payload,fulfillment_status,source_channel,receiving_mode,product_snapshot)
+      VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,$6,$7,'OWNLINE','HOLD_EXTEND','POINTS','ownline',NULL,$8,$9,$10,$11::jsonb,
+        'PROCESSING','DIRECT','HOSTED',$12::jsonb)`,
+    [input.orderId, input.orderNo, input.userId, `${plan.days} 天保号`, plan.points_price, plan.days, input.key,
+      input.numberId, input.phone, plan.version, JSON.stringify(input.payload),
+      JSON.stringify({ number: input.phone, holdDays: plan.days, quoteVersion: plan.version, shopHoldPlanId: plan.id, shopId: plan.shop_id })]);
+  }
   /** Orders keep the shop plan they were priced with (ownline_order_plans); orders.lease_plan_id stays NULL. */
   private async insertOrder(client: PoolClient, input: { orderId: string; orderNo: string; userId: string; kind: 'RENT' | 'RENEW';
     plan: Plan; key: string; numberId: string; phone: string; payload: Record<string, unknown> }) {
@@ -213,8 +239,56 @@ export class OwnlineOrdering {
           GREATEST(now(),(SELECT expires_at FROM ownline_leases WHERE id=$1))+$5::int*interval '24 hours')`,
       [lease.id, lease.number_id, userId, orderId, plan.days]);
       await client.query(`UPDATE ownline_leases SET expires_at=GREATEST(now(),expires_at)+$2::int*interval '24 hours',
-        hold_until=GREATEST(now(),expires_at)+($2::int+$3::int)*interval '24 hours',status='ACTIVE',updated_at=now() WHERE id=$1`,
+        hold_until=GREATEST(hold_until,GREATEST(now(),expires_at)+($2::int+$3::int)*interval '24 hours'),status='ACTIVE',updated_at=now() WHERE id=$1`,
       [lease.id, plan.days, this.environment.values.OWNLINE_HOLD_DAYS]);
+      await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
+      await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
+      return readOwnlineOrder(client, orderId, userId);
+    });
+  }
+
+  async extendHold(userId: string, leaseId: string, input: OwnlineHoldExtendInput, key: string): Promise<OwnlineOrder> {
+    return this.db.transaction(async client => {
+      const account = await this.wallet(client, userId);
+      const payload = { kind: 'HOLD_EXTEND', leaseId, planDays: input.planDays, quoteVersion: input.quoteVersion };
+      const replay = await this.replay(client, userId, key, payload);
+      if (replay) return readOwnlineOrder(client, replay, userId);
+      const { rows: [existing] } = await client.query<{ id: string; number_id: string; phone_number: string; shop_id: string }>(
+        `SELECT lease.id,lease.number_id,n.phone_number,lease.shop_id FROM ownline_leases lease
+          JOIN phone_numbers n ON n.id=lease.number_id WHERE lease.id=$1 AND lease.user_id=$2`, [leaseId, userId]);
+      if (!existing) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
+      await lockCommerceResources(client, userId, existing.number_id);
+      const { rows: [lease] } = await client.query<{ id: string; number_id: string; phone_number: string; expires_at: Date;
+        hold_until: Date; status: string; shop_id: string }>(
+        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,lease.shop_id
+          FROM ownline_leases lease JOIN phone_numbers n ON n.id=lease.number_id
+          WHERE lease.id=$1 AND lease.user_id=$2 FOR UPDATE OF lease`, [leaseId, userId]);
+      if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
+      if (lease.number_id !== existing.number_id || lease.shop_id !== existing.shop_id) {
+        throw new ApiFailure(409, 'LEASE_NOT_HOLDABLE', 'Lease no longer holds this number');
+      }
+      if (!['ACTIVE', 'HELD'].includes(lease.status) || lease.hold_until <= new Date()) {
+        throw new ApiFailure(409, 'LEASE_NOT_HOLDABLE', 'The active or hold period has ended');
+      }
+      const plan = await this.holdQuote(client, lease.shop_id, input.planDays, input.quoteVersion);
+      const { rows: [extension] } = await client.query<{ within_limit: boolean }>(
+        `SELECT hold_until+$2::int*interval '24 hours'<=expires_at+$3::int*interval '24 hours' AS within_limit
+          FROM ownline_leases WHERE id=$1`, [lease.id, plan.days, this.environment.values.OWNLINE_HOLD_MAX_DAYS]);
+      if (!extension?.within_limit) throw new ApiFailure(409, 'HOLD_LIMIT_EXCEEDED', 'The maximum hold period would be exceeded');
+      const orderId = randomUUID();
+      const orderNo = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
+      await this.insertHoldOrder(client, { orderId, orderNo, userId, plan, key, numberId: lease.number_id,
+        phone: lease.phone_number, payload });
+      const ending = lease.phone_number.slice(-4);
+      const reservation = await this.reserve(client, account, orderId, plan.points_price,
+        `Number hold extension ${plan.days} days for ending ${ending}`);
+      const updated = await client.query(
+        `UPDATE ownline_leases SET hold_until=hold_until+$2::int*interval '24 hours',updated_at=now()
+          WHERE id=$1`, [lease.id, plan.days]);
+      if (updated.rowCount !== 1) throw new ApiFailure(409, 'LEASE_NOT_HOLDABLE', 'Lease is no longer available for hold extension');
+      await client.query(`INSERT INTO ownline_order_hold_plans(order_id,shop_id,shop_hold_plan_id,lease_id,plan_version,days,points_price,hold_until)
+        SELECT $1,$2,$3,$4,$5,$6,$7,hold_until FROM ownline_leases WHERE id=$4`,
+      [orderId, plan.shop_id, plan.id, lease.id, plan.version, plan.days, plan.points_price]);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
       return readOwnlineOrder(client, orderId, userId);
