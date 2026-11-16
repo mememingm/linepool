@@ -390,9 +390,10 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | A19 | 完整列表后才确认号码消失，失败/部分列表不误判全部消失，保留历史消息/订单/期间 | 两站Mock第2页失败/完整恢复沿RUN-35548-02保留。RUN-9244-04真实分页同步后本地各119个有号码资源，其中2 ONLINE/117 OFFLINE；修正不可用条目号码可空、真实有效期可空的适配，不伪造号码或期限。119是本地持久数，不作上游总数声明；未向真实PC注入分页故障或删除资源 |
 | A20 | 两站API/worker分进程；先发布一站观察再发布另一站；实际发布/恢复与schema兼容性证据 | RUN-9244-04两条真实worker已停止，ONCE前端/API继续保持未启动。RUN-37504-05记录的旧LP监督任务退出127保留；本轮按用户批准启动原5433数据库、051及LP API/Worker/5178前端，三个LP服务均ready/persistent，health与前端首页200；未启动ONCE，不据此宣称发布/版本兼容或全部业务验收；RUN-20261110-llinepool-24092-01 |
 | A21 | 获准的模拟上游容量场景覆盖连接量、等待/空闲轮询、续期与发送负载；记录实际请求率/延迟/错误及通过标准，不推断真实 PC 上限 | 受阻／用户已要求暂停：两个新库各39项迁移至044、角色隔离及LP100连接/200号码准备完成；首组真实预热通过，但首host样本可用内存3.97716%触发15%止损，startAt=null，八单元均未测量。自建进程已停、LP夹具全停用、会话已撤销，旧历史摘要未变；无容量结论，最终analyze按暂停指令未运行；RUN-20261106-llinepool-35548-05/06 |
-| OWN-RUN | OwnLine API 与前端代理可达、仅一个真实 Worker | 本轮按专项授权仅重启 3030 API 为 ownline-api-payment-30220（Nest 36672）；直连、loopback/LAN 5198 health 均 200/database ok/mode real。唯一原 Worker PID 31604 保留，未把进程存活表述为真实同步已验收。RUN-20261116-ownline-30220-payment |
+| OWN-RUN | OwnLine API 与前端代理可达、仅一个真实 Worker | 最新：ownline-api-payment-30220 监督任务 failed/exit=127；既有输出为历史启动成功和 API request ECONNREFUSED，退出原因未明。ownline-45700 按任务单暂停合入与验证，未重放 health/检查端口、未恢复服务，不据监督失败推断全部子进程退出。原 Worker/两份 5198/prelive 未操作。RUN-20261116-ownline-45700-selfserve-web |
 | OWN-057 | 057 仅 OwnLine 生效，旧功能兼容，sandbox 应用后核对 | 057 已于 2026-11-16 获授权应用；本轮修复 OW1 和调用夹具，基线 OwnLine 42/42、LP 44/44/schema unchanged；sandbox 52 项至 057，30 天 200 分、120 条上架、10 个用户 shop_id 全 NULL 均核对。历史区号 3→当前 0，三条 ONLINE 号码连接 auth_status=UNKNOWN，未修改业务数据或调用真实 PC。RUN-20261116-ownline-30220-selfserve |
 | OWN-SELF | 开店、套餐、上架、买家与积分隔离、域名和品牌 | 自助开店阶段 48/48，支付集成后仍通过；同邮箱跨店、越权拒绝、目录隔离、真实 301 和中性 404 均有 HTTP 证据。058 已获本轮单独授权并应用 sandbox，原数据核对一致。接口与文件清单 output/reports/ownline-selfserve-api-20261116.md；RUN-20261116-ownline-30220-selfserve/payment |
+| OWN-WEB | 完整代理自助前端、站点品牌与买家范围、旧 LP 请求清除 | 完整实现与并发保号/转发功能融合保留在 O:/ownline-45700-selfserve-merge，未合主目录；App/query-client 合并待处理。合并前副本六项静态检查及最终 OwnLine 类型/构建退出 0，不能外推最新集成版；用户暂停验证，随后 API 监督退出 127 触发停工。无临时库/服务/截图。RUN-20261116-ownline-45700-selfserve-web |
 | OWN-PAY | 官方店 Mock 充值、单次入账、异常记录、充值后租号与管理只读页 | 最终 OwnLine 60/60、LP 44/44/schema unchanged；058/059 已应用 sandbox（54 条），数据与余额一致。独立实页完成充值、RECHARGE、租 30 天扣 200、管理记录；临时库/服务/脚本已清理。代码就绪，待真实联调授权；RUN-20261116-ownline-30220-payment |
 | OWN-LAN | 同事可通过局域网地址访问当前 OwnLine 页面，本站账号登录不被 Origin 错误拦截 | `192.168.0.102:5198` 与原 loopback 前端并存；已将 LAN Origin 加入明确白名单、登记官方 host 并关闭本机专用 sandbox 模式，API 3030 重启生效。LAN/loopback 登录空输入均 400 VALIDATION_ERROR，外部 Origin 仍 403；真实页面使用不存在账号提交得到 401 INVALID_CREDENTIALS，已进入正常密码校验。health 200；未用用户凭据验证登录成功 | RUN-20261116-ownline-40296-lan-login |
 | OWN-FWD | 买家验证目标后，只异步转发本人已付时段短信；失败不影响收码，限流、重试和跨店隔离有效 | OWF1–OWF9 全通过：五渠道 mock、前号主/保号期隔离、入队 savepoint、五次失败与二十次暂停、六十次小时上限和晚到合并重试、HTTP 买家/店铺隔离、real 缺配置拒绝启动。转发页/向导及 390px 白标浏览器检查完成；061 尚未应用 sandbox。RUN-20261116-ownline-41040-forward-hold-plans |
@@ -416,8 +417,9 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | R3 | 店铺各自定价闭环已实页验收（本机sandbox）；新接码规则仍待验收 | 既有ONE_TIME/HOSTED规则及047/048/049/050状态见历史RUN。用户确认各店自定商品后，cc-10集成051与店铺商品路径；24092仅对linepool_v42_sandbox/lp_v42_owner应用051，核验46条迁移全齐、shop_products表/索引及orders新列存在，表当前0行。2026-11-10用户手动实页验证：oncetest创建“测试”（美国/Google/30天/100积分），前台仅见该商品，85积分提示不足；只读核对shop_products 1行、admin_hold=false、catalog仅该offer、无新shop订单/Google分配。后续用户将测试改为10积分、新增测试2（Telegram/1积分）；两笔店铺订单COMPLETED，余额85→75→74，Google/Telegram各分配1个号码，catalog可售2/1，快照含shopId/shopProductId/version。管理员下架/恢复已实际发生：`SHOP_PRODUCT_HOLD`（reason 123，v2→v3）与 `SHOP_PRODUCT_RELEASE`（reason 111，v3→v4），当前 `admin_hold=false`，catalog 恢复两项可售 2/1，audit 记录完整 | RUN-20261110-llinepool-cc-10；RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-05；RUN-20261110-llinepool-24056-06；RUN-20261110-llinepool-24056-07 |
 | R4 | PC代理工作台主体已重建（代码已集成／待实页验收） | LP按“保留PC数据层、移植旧版界面”方案重建：AgentAdminShell只负责身份分流与外壳，主体拆为agent/pc/六页（概览/号码库存/套餐与价格/验证码与短信/PC连接/代理设置），复用旧AgentChartPanel、指标卡、筛选栏、库存表、分页与汇总条；旧pages.tsx九页及/agent-inventory数据层不挂载（写操作仍由LegacyDistributionGuard拒绝）。ONCE无旧版工作台，仅补号码筛选/分页、概览最近消息与消息数。两站tsc、生产构建及upstream117/catalog13校验通过；本轮未做浏览器实页观察。同步继续搁置，UNAVAILABLE不处理 | RUN-20261109-llinepool-cc-01；RUN-20261109-llinepool-9244-04 |
 | R5 | LP/ONCE本机测试服务已启动；ONCE无worker | 原5433集群不初始化；仅linepool_v42_sandbox执行051。LP API使用real应用配置，Worker使用PC8 subject8与oncetest subject30的两个连接UUID白名单，5178前端已启动，三个进程均ready/persistent；直连API、5178代理health和前端首页返回200。两连接最近同步时间更新；本轮未新增店铺商品或下单。ONCE API/前端随后由RUN-24056-02启动（real登录配置，worker未启动），ONCE数据/迁移未操作 | RUN-20261110-llinepool-24092-01；RUN-20261110-llinepool-24056-02 |
-| OwnLine 运行 | 前次支付阶段 API 与原 real Worker 现场保留；本次功能未重载 | 前次记录为 ownline-api-payment-30220（3030）和原 Worker PID 31604；原 loopback/LAN 5198 保留。本轮未启停这些服务、未改私有 env；新功能需要先授权应用 061/062，再重载同版本 API/单一 Worker | RUN-20261116-ownline-30220-payment；RUN-20261116-ownline-41040-forward-hold-plans |
+| OwnLine 运行 | API 监督任务异常；源码合入与验证暂停 | ownline-api-payment-30220 failed/exit=127，既有日志尾部 ECONNREFUSED；未确认全部子进程/端口状态，未自行重启。原 real Worker、两份 5198 与 prelive 未操作；061/062 和同版本运行重载仍需专项授权 | RUN-20261116-ownline-45700-selfserve-web；RUN-20261116-ownline-41040-forward-hold-plans |
 | OwnLine 057/自助开店 | 代码已集成；隔离验证通过 | OW1/夹具修复；开店、套餐、上下架、账户/钱包范围、代理加分、域名与不可变品牌资源完整。OwnLine 48/48、LP 44/44/schema unchanged；057 sandbox 只读核对完成，目录与历史快照的差异已记录为连接状态变化 | RUN-20261116-ownline-30220-selfserve |
+| OwnLine 自助开店前端 | 隔离实现已完成；主目录合入和最终验证暂停 | 新副本保留保号、转发、HOLD_EXTEND、团队/API 导航；自助开店/品牌资产/上下架/买家积分/域名、管理官方店/归属、全站品牌与 LP 预热清除已实现。用户采用前端现有后端行为的三项调整；最终集成版未检查。Vite Host 补丁未应用，避免 5198 自动重载；详见 output/reports/ownline-selfserve-web-45700.md | RUN-20261116-ownline-45700-selfserve-web |
 | OwnLine 058 | 已验收（结构与一次性库） | 用户本轮明确授权后，以 ownline_owner 在 127.0.0.1:5433/ownline_sandbox 应用 058、059；台账 54，官方/店铺范围唯一索引存在。原有用户、订单、流水数量及钱包总额不变；同邮箱跨店写入仅在一次性库验证 | RUN-20261116-ownline-30220-selfserve；RUN-20261116-ownline-30220-payment |
 | OwnLine 支付 | 代码就绪，待真实联调授权 | Mock/Real 提供方、原始通知校验与 details 复核、单次入账、PAID_UNCREDITED、官方店前端和管理只读记录已交付；059 仅允许 OwnLine provider 状态子对象更新，来源事实仍不可变。真实汇率、套餐、pm_id、公网 HTTPS 及真实接入授权待用户决定 | RUN-20261116-ownline-30220-payment |
 | OwnLine 局域网预览 | 页面可达；本站账号登录的 Origin 授权保留 | 原前端 ownline-web-lan-40296（Vite PID 30048）继续绑定 192.168.0.102:5198；3030 API 已由本轮 ownline-api-payment-30220（Nest 36672）接替。原 LAN+loopback Origin、官方 host、LOCAL_SANDBOX=false 配置保留；两个前端与唯一原 Worker 未启停，LAN health/site 200 | RUN-20261116-ownline-40296-lan-login；RUN-20261116-ownline-30220-payment |
@@ -2079,6 +2081,18 @@ ALTER TABLE upstream_accounts
 - 清理与运行边界：临时检查/浏览器脚本和本轮 ovnfs 副本已移除，日志和截图保留。本轮未迁移或写入 sandbox/prelive，未改私有 env，未启停既有 3030/5198/API/Worker，未接真实 Telegram、SMTP、webhook、PC 或支付目标；源码合入不代表既有进程已加载新功能。
 - 下一步与交付：对具体 sandbox 目标单独授权 061/062、必要配置和 API/单一 Worker 重载；长时长开放、正式价格及真实渠道另授权。报告 output/reports/ownline-forward-hold-plans-20261116.md；第 8/9 节已更新，OWNLINE-CURRENT 覆盖为本轮快照，LP CURRENT 冻结。
 
+#### RUN-20261116-ownline-45700-selfserve-web
+
+- 日期、执行者、依据：2026-11-16；ownline-45700；用户指定 D:/工作文档/ownline/任务单/ownline-selfserve-web-task.md，只做前端、品牌与 LP 预热清理，不改后端/契约/迁移。按 Stop That Shit change 范围执行，不声称机器 Guard 已建立完整契约。
+- 用户决定：明确选择 frontend_existing_behavior：平台租用 30 天仅前端禁关；改价提示未付款买家重新确认新价格；域名提示服务端配置期限，操作后展示真实截止时间。代理可停用本店套餐。随后用户明确“验证可以先暂停”。
+- 实施：O:/ownline-45700-selfserve-web 完成自助开店、资料/原始图片上传、批量上下架、搜索买家/两步幂等积分调整、域名；管理天数/官方店/用户归属；站点启动品牌上下文、官方新 SVG、SHOP/UNKNOWN 页面、登录与买家语境、停止两条 LP catalog/dashboard 预热请求。未重写买家交易流程。
+- 静态证据：上述副本根 npm run typecheck:all、npm run build:all、OwnLine tsc --noEmit/build:web、两项 workspace upstream 校验均退出 0；最后域名停用与 pattern 修正后的 OwnLine 类型/构建亦退出 0。首轮独立类型检查有 JSX unknown 条件及 RECHARGE 标签错误，修正后通过。日志已保存 D:/ownline/output/reports/ownline-selfserve-web-45700/，不把该证据外推为最终集成版已通过。
+- 并发接收：旧副本合入预检发现与 Root 新增保号/转发/长套餐/团队/API 工作重叠，未写入冲突标记。重新建立 O:/ownline-45700-selfserve-merge，在最新 Root 基础移植，保留七天默认保留、保号价格/时长、HOLD_EXTEND、pointsDescription、转发和团队/API；复用既有数组 API 及定价页面，不增加兼容别名。用户暂停后没有再运行验证。
+- 合入状态：两个 apply dry-run 均未写入。最新副本还有 App.tsx、query-client.ts 两处合并问题；实际 apply 未执行。准备合入时向主目录新写的 site.tsx、SelfservePages.tsx 和三个 SVG 已在运行异常后全部撤回，未回退用户的并发业务代码。完整实现保留两个隔离副本。
+- 运行阻塞：用户报告 ownline-api-payment-30220 退出 127，读取既有 proc 结果为 failed/exit=127，输出只含历史启动和 API request ECONNREFUSED，未取得解释 127 的完整原因。按任务单 §4 停止合入；未重放请求、检查端口或自行重启 API/Worker/5198/prelive，不把监督失败等同于所有子进程退出。
+- 未执行与边界：本轮未创建临时库、启动 3048/5228 或浏览器，没有实页截图、测试脚本、sandbox/prelive 数据写入、真实 PC/支付调用或 Git 提交/push/分支。Vite Host/中性错误补丁仅存 output/reports/ownline-selfserve-web-vite-host-45700.patch，未改主目录配置以免触发 5198 自动重载。
+- 下一步：先按独立授权处理 API 异常，再完成源码合并；用户恢复验证后检查最终版本并单独批准 Mock 实页目标。prelive 未同步，导出与迁移授权需考虑最新源码的 061/062 前置条件。报告 output/reports/ownline-selfserve-web-45700.md；OWNLINE-CURRENT 已同步，LP CURRENT 保持冻结。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
@@ -2141,3 +2155,24 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 - 新错误码 `OFFICIAL_SHOP_EXISTS` 修复“该代理已经有店铺了”误报；F1/F2/F7 与库存不可用原因展示完成。
 - 证据：ownline-web tsc 0；OwnLine 集成 41/41，`_itest` 已删。详见 `output/reports/ownline-remaining-20261113.md` 第 11 节。
 - 下一步：用户在后台把选定的真实代理（role=USER）任命为官方店铺；PC 为号码补 `expiresAt` 并恢复在线；重启 3030 使后端改动生效；代理自定价另立任务。
+
+#### RUN-20261116-ownline-62-sandbox-prod-pc
+
+- 日期、执行者、范围：2026-11-16；ownline-62（指挥会话亲自执行，用户要求“你来做吧，不要让其他agent来执行”）。依据任务单 D:/工作文档/ownline/任务单/ownline-sandbox-to-production-pc-task.md。
+- 用户授权原话：“采用b吧，连120的算废弃了用不到了”“1.是的（060 留给 duplex）2，默认开放（保号）然后事情都交给你吧”。授权范围：停 prelive 和 sandbox 的服务、备份后重建 ownline_sandbox、迁移到最新提交、改配置连正式 PinClode、重启 3030 和单一 Worker。不包括业务写入。
+- 提交：转发、保号、长套餐、团队/API 那批提交为 9e39249。提交前检查过：没有 vendor/public/锁文件和密钥，nodemailer 原来就在锁文件里。
+- 现场异常：开工时 PG 已停止（pg_ctl status=3，3030 health 返回 DATABASE_UNAVAILABLE），用 pg_ctl -l 拉起，PID 12592。local-postgres.js 因数据目录不同报 not initialized，没有使用。
+- 停止的进程：prelive Worker 47144/47708/44532、prelive API 29996/45716/45188、prelive 前端 3540/28768、sandbox Worker 20456/31604、sandbox API 16100/38764/36672。两个 5198 前端保留。
+- 备份：services/core/.local/backup/ownline_sandbox-20261116T082514Z.dump，738269 字节，pg_restore --list 能读出 103 个 TABLE DATA。旧 env 另存为 backup/ownline-real.env.120-20261116T082514Z。备份前数据：迁移 54、users 10、orders 4、ledger 12、numbers 165、connections 7、shops 3（reset-before-*.json）。
+- 重建：admin 终止连接 → DROP → CREATE OWNER ownline_owner TEMPLATE template0 → app.site_id=ownline → REVOKE PUBLIC 并 GRANT CONNECT 给 ownline_app → ownline_owner 执行 migrateDatabase，56 条到 062 → 按 provision 脚本授予 schema/表/序列权限和 default privileges。不跑 seed。之后核对：role ownline_app、site ownline、storefront 1 行，users/orders/ledger/numbers/shops 都是 0。connections 2 行是迁移自带的 linepool/once pingcode-mock 占位（reset-after-*.json）。
+- 配置：ownline-real.env 的 PC_BASE_URL/PC_ISSUER 改为 https://pinclode.net/pingcode；PC_CLIENT_SECRET 由脚本从用户指定的 C:/Users/27792/Downloads/key.txt 第 2 行写入（和 prelive 启动脚本同一来源），未输出；OWNLINE_DELIVERY_SINCE=2026-11-16T00:00:00Z；PAYMENT_MODE 和 OWNLINE_FORWARD_MODE 都是 mock。其他变量原样保留。
+- 构建与启动：根目录 npm run build:all 退出 0。API launcher 40772 / Nest 35688（3030），唯一 Worker launcher 35252 / Nest 34836，日志里有 mode=real scope=agents 和 sweep since 2026-11-16。3030 直连、127.0.0.1:5198 和 192.168.0.102:5198 的 health 都返回 200（ok/ok/real），/api/ownline/site 返回 200 OFFICIAL，POST /api/pc/auth/start 返回 201，地址为 https://pinclode.net/pingcode/app-login。进程表核对过，只有一个 Worker。
+- 没做：没跑测试，没写业务数据，没碰 ownline_prelive 库和 D:/ownline-prelive 目录，没连真实支付和转发渠道。
+- 下一步：用户在 Chrome 里用正式 PC 登录代理账号（回调 http://127.0.0.1:5198/api/pc/auth/callback 如果没登记，正式服会报错），之后只读核对首次同步。写操作逐步取得用户同意。
+- 追加（16:33）：用户在正式 PinClode 新建 ownline 应用，并把密钥放进 key.txt（单行）。由脚本写入 PC_CLIENT_SECRET，未输出；只重启了 API（launcher 42756 / Nest 6084）和唯一 Worker（launcher 45560 / Nest 17452）。health 返回 200 real，auth/start 指向 pinclode.net。
+- 追加（16:40–16:50，ownline-62）：
+  - 设管理员：用户要求把正式 PC 的 admin 登录（users 424ba03a…，PINCLODE，subject 1，issuer pinclode.net）设为 OwnLine 管理员。admin-grant 脚本的 PC 模式写死只支持 linepool，所以照 OwnLine 先例直接改：role USER→ADMIN，作废 1 个会话，写 admin_audit OWNLINE_ADMIN_GRANT。设成管理员后，这个账号进代理工作台会被引导去 /admin。
+  - 修复 PC_SNAPSHOT_FAILED：worker.ts 轮询收尾的 UPDATE 用了 $9，但参数只有 8 个。这是 LP 提交 7470d95 带进来的，ownline 下 $8 没被引用，PostgreSQL 报 42P18。改成 $8，并且之后没有分类的轮询失败会写一条不含令牌的错误日志。重启后一轮同步成功，problem=null，同步到 0 个号码（正式服 admin 账号没有号码）。
+  - 修复套餐定价页 SHOP_NOT_OPEN：没开店时显示“还没有开店”，并给出“去开店”按钮。“店铺与设置”页新增代理自助开店表单（POST /ownline/agent/shop），替换掉原来“店铺由管理员开设”的说法，店铺页说明改成新规则。OwnLine 前端 tsc --noEmit 退出 0，core 构建退出 0。
+  - 当前进程：API launcher 42756 / Nest 6084；唯一 Worker launcher 42340（日志后缀 20261116d）。
+  - 追加（16:55，ownline-62）：用户换成正式 PC 账号 subject 36 登录后，仍然报 PC_SNAPSHOT_FAILED。新加的日志显示真正原因是 phone_numbers_region_id_fkey（23503）：配置 PC_NUMBER_REGION=us，但地区 `us` 以前只由 ownline-seed.ts 写入，不跑 seed 的新库（以及将来的正式服务器）同步一定失败。根本修复：新增条件迁移 063_ownline_reference_regions.sql（ownline/duplex，ON CONFLICT DO NOTHING），已核对各 worktree 最大编号（ownline 062、duplex 059、llinepool 055）。按用户要求执行到 ownline_sandbox，台账 57 条。Worker 现在把这类错误标成 PC_REGION_NOT_CONFIGURED 并记日志。重建后重启 API（launcher 7104）和唯一 Worker（launcher 10780）：subject 36 同步成功，problem=null，5 个号码都在线且未过期。subject 1 仍是 0 个号码。

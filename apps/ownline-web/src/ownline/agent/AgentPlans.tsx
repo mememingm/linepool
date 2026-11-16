@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock } from 'lucide-react';
+import { CalendarClock, Store } from 'lucide-react';
 import type { OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
-import { api, errorText } from '../api';
+import { api, errorText, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Notice, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel, Pill, SkeletonRows } from '../console/kit';
 import { exceedsMonthlyTotal, monthlyEquivalent } from '../plan-pricing';
@@ -13,12 +13,14 @@ export function AgentPlansPage() {
   useTitle(L('套餐定价', 'Plan pricing'));
   const rental = useLoad(signal => api.agentPlans(signal));
   const hold = useLoad(signal => api.agentHoldPlans(signal));
+  const noShop = [rental.error, hold.error].some(error => error instanceof OwnlineApiError && error.code === 'SHOP_NOT_OPEN');
   return <>
     <PageHead eyebrow={L('店铺', 'Shop')} title={L('套餐定价', 'Plan pricing')} lead={L('为已开放的租用和保号时长设置积分价格。', 'Set point prices for durations enabled for rentals and number holds.')} />
-    <div className="oc-grid">
+    {noShop ? <Panel><Empty icon={Store} title={L('还没有开店', 'No shop yet')} desc={L('开店后才能给租用和保号套餐定价。', 'Open your shop first to set rental and hold prices.')}
+      action={<a className="ol-btn ol-btn-primary ol-btn-md" href="/agent/settings">{L('去开店', 'Open shop')}</a>} /></Panel> : <div className="oc-grid">
       <PlanEditor kind="rental" plans={rental.data} loading={rental.loading} error={rental.error} reload={rental.reload} />
       <PlanEditor kind="hold" plans={hold.data} loading={hold.loading} error={hold.error} reload={hold.reload} />
-    </div>
+    </div>}
   </>;
 }
 

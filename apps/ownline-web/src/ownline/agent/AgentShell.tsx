@@ -90,7 +90,7 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   if (ending) alerts.push({ key: 'soon', tone: 'warn', icon: CalendarClock, title: L('已售号码 3 天内到期', 'Sold numbers expiring within 3 days'), desc: L('到期后号主进入默认 7 天保留期', 'After expiry the owner enters the default 7-day retention period'), count: ending, unit: L('个号码', 'numbers'), href: '/agent/inventory?status=SOON' });
   const held = list.filter(n => n.status === 'HELD').length;
   if (held) alerts.push({ key: 'held', tone: 'info', icon: Clock3, title: L('号码在保留期', 'Numbers in grace period'), desc: L('号主仍可续费，期间不会再卖', 'The owner can still renew; not resold meanwhile'), count: held, unit: L('个号码', 'numbers'), href: '/agent/inventory?status=HELD' });
-  if (shop.data === null) alerts.push({ key: 'shop', tone: 'mute', icon: Store, title: L('还没有店铺', 'No shop yet'), desc: L('店铺由管理员开设，开设后可以在这里编辑资料', 'An admin opens your shop; then you can edit it here'), href: '/agent/settings' });
+  if (shop.data === null) alerts.push({ key: 'shop', tone: 'mute', icon: Store, title: L('还没有店铺', 'No shop yet'), desc: L('在“店铺与设置”里开店后，就能定价、上架号码', 'Open your shop in Shop & settings to price plans and list numbers'), href: '/agent/settings' });
   else if (shop.data?.status === 'SUSPENDED') alerts.push({ key: 'shop', tone: 'bad', icon: Store, title: L('店铺已停用', 'Shop suspended'), desc: L('店铺页面对外显示"页面不存在"', 'The shop page shows "Page not found" to visitors'), href: '/agent/settings' });
   alerts.sort((a, b) => ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(a.tone) - ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(b.tone));
 
@@ -417,6 +417,28 @@ function ConnectionPage({ pc }: { pc: Ctx['pc'] }) {
 }
 
 // ---------------------------------------------------------------- 店铺与设置
+const SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/;
+function OpenShopPanel({ onOpened }: { onOpened: () => void }) {
+  const [slug, setSlug] = useState('');
+  const [name, setName] = useState('');
+  const [contact, setContact] = useState('');
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  const valid = SLUG_PATTERN.test(slug) && name.trim().length >= 2 && name.trim().length <= 30;
+  const open = async () => {
+    setState({ busy: true });
+    try {
+      await api.openAgentShop({ slug, profile: { name: name.trim(), intro: '', contact: contact.trim(), footer: '', theme: 'teal', brandColor: null } });
+      setState({ busy: false }); onOpened();
+    } catch (error) { setState({ busy: false, error }); }
+  };
+  return <Panel title={L('开店', 'Open your shop')} desc={L('开店后可以给套餐定价、上架号码，并给自己店铺的买家发放积分。', 'After opening you can price plans, list numbers and grant points to your shop\'s buyers.')}><div className="ol-stack">
+    <label className="ol-field"><span>{L('店铺地址', 'Shop address')}</span><input className="ol-input" maxLength={32} value={slug} placeholder="my-shop" onChange={event => setSlug(event.target.value.toLowerCase())} /><small>{L('小写字母、数字或连字符，3–32 位，开店后不能修改', '3–32 lowercase letters, digits or hyphens; cannot be changed later')}</small></label>
+    <label className="ol-field"><span>{L('店铺名称', 'Shop name')}</span><input className="ol-input" maxLength={30} value={name} onChange={event => setName(event.target.value)} /><small>{name.length}/30</small></label>
+    <label className="ol-field"><span>{L('联系方式说明（可选）', 'Contact details (optional)')}</span><textarea className="ol-textarea" maxLength={500} value={contact} onChange={event => setContact(event.target.value)} /></label>
+    {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+    <div className="ol-row"><Button disabled={!valid || state.busy} onClick={() => void open()}>{state.busy ? L('正在开店…', 'Opening…') : L('开店', 'Open shop')}</Button></div>
+  </div></Panel>;
+}
 const THEMES: [OwnlineShopProfileInput['theme'], string][] = [['teal', L('墨绿', 'Ink green')], ['ink', L('墨黑', 'Ink black')], ['amber', L('琥珀', 'Amber')], ['rose', L('朱砂', 'Vermilion')], ['violet', L('紫藤', 'Wisteria')], ['slate', L('黛蓝', 'Indigo')]];
 function SettingsPage({ shop, numbers }: { shop: Ctx['shop']; numbers: AgentNumber[] }) {
   useTitle(L('店铺与设置', 'Shop & settings'));
@@ -435,10 +457,10 @@ function SettingsPage({ shop, numbers }: { shop: Ctx['shop']; numbers: AgentNumb
   }, [numbers]);
   const dirty = !!form && !!shop.data && JSON.stringify(form) !== JSON.stringify(shop.data.profile);
   return <>
-    <PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺与设置', 'Shop & settings')} lead={L('店铺只展示、不下单。买家在店铺看到号码后联系你，在站外完成交易。右侧是实时预览。', 'Your shop only showcases numbers. Buyers contact you and complete the deal off-site. Live preview on the right.')}
+    <PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺与设置', 'Shop & settings')} lead={L('买家在你的店铺注册，用你发放的积分租号；积分由你发放，你在站外收款，平台不经手。右侧是实时预览。', 'Buyers register on your shop and rent numbers with points you grant. You collect payment off-site; the platform never handles it. Live preview on the right.')}
       actions={shop.data ? <a className="ol-btn ol-btn-ghost ol-btn-md" href={`/s/${shop.data.slug}`} target="_blank" rel="noreferrer"><Store size={15} aria-hidden="true" />{L('打开店铺', 'Open shop')}</a> : undefined} />
     {shop.error ? <ErrorBox error={shop.error} onRetry={shop.reload} /> : shop.loading && !shop.data ? <Panel><SkeletonRows rows={6} /></Panel>
-      : !shop.data ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shop yet')} desc={L('店铺由管理员开设，开设后可以在这里编辑资料。', 'An admin opens your shop; then you can edit it here.')} /></Panel> : form && <div className="oc-grid">
+      : !shop.data ? <OpenShopPanel onOpened={shop.reload} /> : form && <div className="oc-grid">
         <Panel span={6} title={L('店铺资料', 'Shop profile')} action={shop.data.status === 'ACTIVE' ? <Pill tone="ok">{L('营业中', 'Open')}</Pill> : <Pill tone="bad">{L('已停用', 'Suspended')}</Pill>}><div className="ol-stack">
           <label className="ol-field"><span>{L('店铺名称', 'Shop name')}</span><input className="ol-input" maxLength={30} value={form.name} onChange={event => setForm({ ...form, name: event.target.value })} /><small>{form.name.length}/30</small></label>
           <label className="ol-field"><span>{L('简介', 'Intro')}</span><textarea className="ol-textarea" maxLength={200} value={form.intro} onChange={event => setForm({ ...form, intro: event.target.value })} /><small>{form.intro.length}/200</small></label>

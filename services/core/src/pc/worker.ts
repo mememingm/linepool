@@ -182,7 +182,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
             ? `EXISTS(SELECT 1 FROM number_allocations a JOIN phone_numbers n ON n.id=a.number_id
               WHERE a.id=d.allocation_id AND n.id=d.number_id AND ${linePoolWaitServiceScope(this.environment.pcProvider)})` : 'false'})))
           THEN $5::integer ELSE $6::integer END)*interval '1 second' END),
-        problem=CASE WHEN $9::text IS NOT NULL THEN $9 WHEN EXISTS(SELECT 1 FROM pc_connection_issues WHERE connection_id=$1 AND resolved_at IS NULL) THEN 'SOURCE_RESOURCE_ISSUE'
+        problem=CASE WHEN $8::text IS NOT NULL THEN $8 WHEN EXISTS(SELECT 1 FROM pc_connection_issues WHERE connection_id=$1 AND resolved_at IS NULL) THEN 'SOURCE_RESOURCE_ISSUE'
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='QUARANTINED') THEN 'INBOX_QUARANTINED'
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='FAILED') THEN 'INBOX_RETRY_PENDING' ELSE NULL END
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
@@ -191,8 +191,18 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     } catch (failure) {
       const rejected = (failure instanceof MockPcFailure || failure instanceof PcHttpFailure) && failure.outcome === 'REJECTED';
       const refreshAccess = connection.provider === 'pingcode' && failure instanceof PcHttpFailure && failure.status === 401;
+      const database = failure as { code?: string; constraint?: string };
+      // A configured PC_NUMBER_REGION missing from regions makes every snapshot fail; name it so operators can act.
+      const regionMissing = database?.code === '23503' && database.constraint === 'phone_numbers_region_id_fkey';
       const reason = failure instanceof MockPcSnapshotFailure || failure instanceof PcHttpSnapshotFailure ? failure.reason
-        : failure instanceof PcHttpFailure ? failure.reason : rejected ? 'PC_ACCESS_REJECTED' : 'PC_SNAPSHOT_FAILED';
+        : failure instanceof PcHttpFailure ? failure.reason : rejected ? 'PC_ACCESS_REJECTED'
+          : regionMissing ? 'PC_REGION_NOT_CONFIGURED' : 'PC_SNAPSHOT_FAILED';
+      if (reason === 'PC_SNAPSHOT_FAILED' || reason === 'PC_REGION_NOT_CONFIGURED') {
+        // Unclassified failures were previously silent; log only the class, message and database diagnostics (no tokens).
+        const detail = failure as { name?: string; message?: string; code?: string; constraint?: string; table?: string; column?: string };
+        console.error('PC poll failed', JSON.stringify({ connection: connection.id, name: detail?.name, message: detail?.message?.slice(0, 300),
+          code: detail?.code, constraint: detail?.constraint, table: detail?.table, column: detail?.column }));
+      }
       const { rows: [current] } = await this.db.query<{ superseded: boolean }>(`SELECT (polling_paused_at IS NOT NULL
         OR poll_claim_id IS DISTINCT FROM $2 OR poll_version IS DISTINCT FROM $3) AS superseded
         FROM upstream_accounts WHERE id=$1`, [connection.id, connection.poll_claim_id, connection.poll_version]);

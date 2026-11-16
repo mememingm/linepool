@@ -1,6 +1,6 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
-> **更新：** 2026-11-16 · 验证码转发、保号、长周期套餐和团队版/API 占位源码已集成；OwnLine 75/75、LP 44/44/schema unchanged，根构建/类型及 OwnLine 前端检查通过。061/062 尚未应用 sandbox，现有 API/Worker 未由本轮重载。
+> **更新：** 2026-11-16 16:30 · **sandbox 已改连正式 PinClode `https://pinclode.net/pingcode`，120 测试服废弃，prelive 停用。** 已经用户授权：备份后 DROP 并重建 `ownline_sandbox`，迁移 56 条到 062，不跑 seed，库现在是空的（无用户、无店、无号码）；转发等功能所在的提交 9e39249 已提交。3030 和唯一 Worker 都跑在 9e39249 的构建上，等用户在 Chrome 里用正式 PC 登录代理账号。详见 RUN-20261116-ownline-62-sandbox-prod-pc。
 > **维护：** 本文只保存当前快照；历史、证据与授权以总计划第 10.3 节 RUN 为准。LP CURRENT.md 继续冻结。
 
 ## 1. 接续依据
@@ -40,15 +40,19 @@
 
 ## 5. 下一步
 
-1. 对具体 sandbox 目标单独授权执行 061_ownline_forwarding.sql、062_ownline_hold_plans.sql 和必要配置；先迁移，再授权重载同版本 API 与单一 Worker。不得复用之前 058/059 的批准。
+1. ✅ 061/062 已随重建执行（RUN-20261116-ownline-62-sandbox-prod-pc）。下一步：用户在 Chrome 里用正式 PC 登录代理账号，核对首次同步结果；设管理员、加积分、锁号、租号等**写操作要逐步取得用户同意**，因为现在碰的是真实号码和真实短信。保号套餐按用户决定默认开放。
 2. T3.5 的 sandbox 90/180/365 开放和正式价格仍待专项授权；当前没有代替用户开放。
 3. 真实 Telegram/SMTP/webhook 需对具体目标另授权；保持 OWNLINE_FORWARD_MODE=mock。Payssion 的正式汇率/档位、pm_id、公网通知/返回地址及真实联调仍按支付任务另行决定。
 4. 自助开店完整前端、真实 PC 进货/额度/top-up 与原空目录/连接状态问题按各自任务接续；prelive 仍按 RUN-20261116-ownline-39352-prelive，不擅自启动其服务或迁移数据。
 
 ## 6. 运行现场
 
-- 本轮未启停既有 3030、5198、API 或 Worker，未改 services/core/.local/ownline-real.env。新功能尚未由本轮加载到既有 API/Worker。
-- 前次运行记录为 proc://ownline-api-payment-30220（3030，Nest 36672）、原 proc://ownline-worker-real（Nest 31604）和 loopback/LAN 5198；该记录的 health 与 PID 证据见 ownline-payment-runtime-30220.json，本轮没有重新验证其健康或同步。
+- PG：`D:/postgresql/bin/pg_ctl.exe -D D:/llinepool/services/core/.local/postgres -l D:/llinepool/services/core/.local/postgres-20261116.log -w start`，当前 PID 12592。2026-11-16 曾发现它已经停止。
+- API 3030：launcher 42756 / Nest 6084；Worker（唯一）：launcher 45560 / Nest 17452（16:33 换成正式服新建的 ownline 应用密钥后重启，密钥来自用户的 key.txt 单行，未输出；日志后缀 20261116b）。两者都以 Start-Process 隐藏窗口启动，启动前清掉了 shell 里会冲突的环境变量。日志在 `services/core/.local/ownline-{api,worker}-prodpc-20261116{,.err}.log`。
+- 5198 前端：loopback 14556、LAN 192.168.0.102 30048，未重启。health 三处都是 200（mode=real），`/api/pc/auth/start` 指向 pinclode.net。
+- env `ownline-real.env` 现在指向正式服，密钥取自用户指定的 key.txt 第 2 行，未输出。`PAYMENT_MODE=mock`、`OWNLINE_FORWARD_MODE=mock`，`OWNLINE_DELIVERY_SINCE=2026-11-16T00:00:00Z`。旧 120 配置和库的备份在 `services/core/.local/backup/`。
+- prelive 3040/5208/Worker 已全部停止；`D:\ownline-prelive` 和 `ownline_prelive` 库保留，删不删由用户决定。
+- 风险：5198 开放在局域网，局域网里的人能看到真实验证码。
 - 前次 LAN Origin、官方 host、LOCAL_SANDBOX=false 配置保留；只允许一个 Worker。常规入口为 services/core 下 CORE_ENV_FILE=.local/ownline-real.env node scripts/run-runtime.mjs api|worker ownline；具体重载须先核对身份和取得授权，凭据不输出。
 
 ## 7. 保持的边界
