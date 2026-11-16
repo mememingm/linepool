@@ -154,6 +154,8 @@ const schema = z.object({
   PC_REFRESH_EARLY_SECONDS: z.coerce.number().int().min(1).max(3600).default(300),
   PC_POLL_IDLE_SECONDS: z.coerce.number().int().min(1).max(86400).default(60),
   PC_POLL_WAIT_SECONDS: z.coerce.number().int().min(1).max(86400).default(5),
+  // Real PC message cadence between full number snapshots (which keep PC_POLL_IDLE_SECONDS). Unset = same as idle.
+  PC_POLL_MESSAGE_SECONDS: z.coerce.number().int().min(1).max(86400).optional(),
   PC_WAIT_SECONDS: z.coerce.number().int().min(1).max(3600).default(120),
   /** LinePool beta only: lets administrators grant points manually until real payment opens. */
   ADMIN_POINTS_GRANT_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
@@ -171,6 +173,11 @@ const schema = z.object({
   OWNLINE_FORWARD_MODE: z.enum(['mock', 'real']).default('mock'),
   OWNLINE_FORWARD_SECRET_KEY: z.string().trim().refine(value => /^[a-f0-9]{64}$/i.test(value)
     || /^[A-Za-z0-9+/]{43}=$/.test(value), 'Forwarding encryption key must encode exactly 32 bytes').optional(),
+  // Encrypts each PC connection's receive-webhook signing secret at rest (32 bytes, hex or base64).
+  OWNLINE_PC_WEBHOOK_KEY: z.string().trim().refine(value => /^[a-f0-9]{64}$/i.test(value)
+    || /^[A-Za-z0-9+/]{43}=$/.test(value), 'PC webhook encryption key must encode exactly 32 bytes').optional(),
+  // Public https origin PinClode can reach (shown to admins as the callback base); unset = path only.
+  OWNLINE_PUBLIC_BASE_URL: z.string().trim().url().optional(),
   OWNLINE_TELEGRAM_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
   OWNLINE_TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
@@ -255,6 +262,10 @@ export class Environment {
     }
     if (this.values.PC_POLL_WAIT_SECONDS > this.values.PC_POLL_IDLE_SECONDS) {
       throw new Error('PC_POLL_WAIT_SECONDS must not exceed PC_POLL_IDLE_SECONDS');
+    }
+    const messageSeconds = this.values.PC_POLL_MESSAGE_SECONDS;
+    if (messageSeconds !== undefined && (messageSeconds > this.values.PC_POLL_IDLE_SECONDS || messageSeconds < this.values.PC_POLL_WAIT_SECONDS)) {
+      throw new Error('PC_POLL_MESSAGE_SECONDS must be between PC_POLL_WAIT_SECONDS and PC_POLL_IDLE_SECONDS');
     }
     if (Boolean(this.values.SMTP_USER) !== Boolean(this.values.SMTP_PASSWORD)) {
       throw new Error('SMTP_USER and SMTP_PASSWORD must be configured together');

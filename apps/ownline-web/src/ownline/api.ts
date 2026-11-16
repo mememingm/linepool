@@ -191,6 +191,9 @@ export const api = {
   referralRewards: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/referral/rewards${q({ cursor })}`, referralPage(referralRewardSchema), { signal }).then(r => r.data),
 
   adminConnections: (signal?: AbortSignal) => request('/admin/pc/connections', data(z.array(pcConnectionSchema)), { signal }).then(r => r.data),
+  adminPcWebhooks: (signal?: AbortSignal) => request('/ownline/admin/pc-webhooks', R.pcWebhooks, { signal }).then(r => r.data),
+  saveAdminPcWebhook: (connectionId: string, secret: string) => request(`/ownline/admin/pc-webhooks/${encodeURIComponent(connectionId)}`, R.pcWebhooks, { method: 'PUT', body: { secret } }).then(r => r.data),
+  removeAdminPcWebhook: (connectionId: string) => request(`/ownline/admin/pc-webhooks/${encodeURIComponent(connectionId)}`, R.pcWebhooks, { method: 'DELETE' }).then(r => r.data),
 };
 
 /** Buyer-facing message for an API failure. Never shows backend wording for 5xx. */

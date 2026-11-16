@@ -6,7 +6,7 @@ import {
 import type { OwnlineAdminNumber, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { loginHref, logout, useSession } from '../session';
-import { Button, Card, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
+import { Button, Card, CopyButton, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
@@ -531,7 +531,53 @@ function Connections() {
       <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('代理', 'Agent')}</th><th>{L('账号', 'Account')}</th><th>{L('类型', 'Type')}</th><th>{L('状态', 'Status')}</th><th>{L('上次同步', 'Last sync')}</th><th>{L('授权有效至', 'Authorized until')}</th><th>{L('问题', 'Issue')}</th></tr></thead>
         <tbody>{list.map(c => { const h = health(c); return <tr key={c.id}><td>{c.agentName ?? L('自营', 'Own')}</td><td className="oc-mono">{c.externalAccountId}</td><td>{c.ownerKind === 'AGENT' ? L('代理', 'Agent') : L('自营', 'Own')}</td>
           <td><Dot tone={h.tone}>{h.label}</Dot></td><td title={formatTime(c.lastSyncedAt)}>{ago(c.lastSyncedAt)}</td><td>{formatTime(c.refreshExpiresAt)}</td><td className="oc-mono">{c.problem ?? '—'}</td></tr>; })}</tbody></table></div>}</Panel>
+    <PcWebhooksPanel />
   </>;
+}
+
+// PinClode receive webhooks: PC pushes new SMS here; the Worker then pulls that connection at once (polling stays as backup).
+type PcWebhookItem = Awaited<ReturnType<typeof api.adminPcWebhooks>>['items'][number];
+function PcWebhooksPanel() {
+  const hooks = useLoad(signal => api.adminPcWebhooks(signal), [], 30000);
+  const ago = useAgo();
+  const [editing, setEditing] = useState<PcWebhookItem | null>(null);
+  const [removing, setRemoving] = useState<PcWebhookItem | null>(null);
+  const status = (h: PcWebhookItem): { tone: Tone; label: string } => !h.configured ? { tone: 'mute', label: L('未配置', 'Not set up') }
+    : h.lastRejectedAt && (!h.lastEventAt || h.lastRejectedAt > h.lastEventAt) && (!h.lastTestAt || h.lastRejectedAt > h.lastTestAt)
+      ? { tone: 'bad', label: L(`推送被拒：${h.lastRejectedReason ?? ''}`, `Push rejected: ${h.lastRejectedReason ?? ''}`) }
+    : h.lastEventAt || h.lastTestAt ? { tone: 'ok', label: L('推送正常', 'Receiving pushes') } : { tone: 'warn', label: L('等待首次推送', 'Waiting for first push') };
+  return <Panel title={L('短信推送（Webhook）', 'SMS push (webhook)')}
+    desc={L('在 PinClode 该账号的「API → 接收 Webhook」里填下面的回调地址，再把 PinClode 显示的签名密钥填到这里。收到推送后会立刻拉取这个账号的短信，主动拉取只作备份。', 'In PinClode, open API → Receive webhook for that account, paste the callback URL below, then save the signing secret it shows here. A push triggers an immediate pull; polling remains as a backup.')}>
+    {hooks.error ? <ErrorBox error={hooks.error} onRetry={hooks.reload} /> : !hooks.data ? <SkeletonRows rows={3} /> : <div className="ol-stack">
+      {!hooks.data.keyConfigured && <Notice tone="warn">{L('服务端未配置 OWNLINE_PC_WEBHOOK_KEY，暂时不能保存签名密钥。', 'OWNLINE_PC_WEBHOOK_KEY is not configured on the server, so secrets cannot be saved yet.')}</Notice>}
+      {!hooks.data.publicBaseUrl && <Notice tone="warn">{L('还没有配置公网地址（OWNLINE_PUBLIC_BASE_URL），下面只显示路径；PinClode 需要能从公网访问到它。', 'No public address (OWNLINE_PUBLIC_BASE_URL) is configured, so only the path is shown; PinClode must be able to reach it from the internet.')}</Notice>}
+      {!hooks.data.items.length ? <Empty icon={Cable} title={L('还没有代理连接', 'No agent connections yet')} /> : <div className="oc-table-wrap"><table className="ol-table"><thead><tr>
+        <th>{L('代理', 'Agent')}</th><th>{L('PC 账号', 'PC account')}</th><th>{L('状态', 'Status')}</th><th>{L('回调地址', 'Callback URL')}</th><th>{L('最近推送', 'Last push')}</th><th /></tr></thead>
+        <tbody>{hooks.data.items.map(h => { const s = status(h); const last = [h.lastEventAt, h.lastTestAt].filter(Boolean).sort().pop() ?? null; return <tr key={h.connectionId}>
+          <td>{h.agentName ?? '—'}</td><td className="oc-mono">{h.subject}</td><td><Dot tone={s.tone}>{s.label}</Dot></td>
+          <td>{h.callbackUrl ? <span className="ol-row" style={{ gap: 6 }}><code className="oc-mono" style={{ overflowWrap: 'anywhere', fontSize: 12 }}>{h.callbackUrl}</code><CopyButton text={h.callbackUrl} /></span> : <span className="ol-muted">{L('保存密钥后生成', 'Issued after saving a secret')}</span>}</td>
+          <td title={formatTime(last)}>{last ? ago(last) : '—'}</td>
+          <td><span className="ol-row" style={{ gap: 6 }}><Button size="sm" variant="ghost" disabled={!hooks.data!.keyConfigured} onClick={() => setEditing(h)}>{h.configured ? L('更换密钥', 'Replace secret') : L('填写密钥', 'Add secret')}</Button>
+            {h.configured && <Button size="sm" variant="quiet" onClick={() => setRemoving(h)}>{L('移除', 'Remove')}</Button>}</span></td></tr>; })}</tbody></table></div>}
+    </div>}
+    {editing && <PcWebhookSecretModal item={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); hooks.reload(); }} />}
+    {removing && <Modal title={L('移除短信推送', 'Remove SMS push')} desc={`${removing.agentName ?? ''} · ${removing.subject}`} onClose={() => setRemoving(null)}
+      footer={<><Button variant="ghost" onClick={() => setRemoving(null)}>{L('取消', 'Cancel')}</Button><Button variant="danger" onClick={() => void api.removeAdminPcWebhook(removing.connectionId).then(() => { setRemoving(null); hooks.reload(); })}>{L('移除', 'Remove')}</Button></>}>
+      <Notice tone="warn">{L('移除后这个账号只靠主动拉取收短信；之后再填密钥会生成新的回调地址，需要到 PinClode 重新填写。', 'After removal this account relies on polling only; adding a secret again issues a new callback URL that must be re-entered in PinClode.')}</Notice>
+    </Modal>}
+  </Panel>;
+}
+
+function PcWebhookSecretModal({ item, onClose, onDone }: { item: PcWebhookItem; onClose: () => void; onDone: () => void }) {
+  const [secret, setSecret] = useState('');
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  const save = async () => { setState({ busy: true }); try { await api.saveAdminPcWebhook(item.connectionId, secret.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
+  return <Modal title={L('填写 Webhook 签名密钥', 'Webhook signing secret')} desc={`${item.agentName ?? ''} · PC ${item.subject}`} onClose={onClose}
+    footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={state.busy || secret.trim().length < 8} onClick={() => void save()}>{state.busy ? L('正在保存…', 'Saving…') : L('保存', 'Save')}</Button></>}>
+    <Notice>{L('密钥加密保存，保存后不会再显示。首次保存会生成这个账号专用的回调地址，复制到 PinClode 后点「发送测试」，这里会显示“推送正常”。', 'The secret is stored encrypted and never shown again. The first save issues this account\'s callback URL; paste it into PinClode and click "Send test" — this page will then show "Receiving pushes".')}</Notice>
+    <Field label={L('签名密钥', 'Signing secret')}><input className="ol-input" type="password" autoComplete="off" value={secret} onChange={event => setSecret(event.target.value)} /></Field>
+    {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+  </Modal>;
 }
 
 // ---------------------------------------------------------------- 投递记录

@@ -34,6 +34,8 @@ import { OwnlineForwardWorker } from './forward-worker.js';
 import { OwnlineForwardController, OwnlineForwardMockController } from './forward-controller.js';
 import { OwnlineHoldPlans } from './hold-plans.js';
 import { OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController } from './hold-controller.js';
+import { OwnlinePcWebhooks } from './pc-webhooks.js';
+import { OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController } from './pc-webhook-controller.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -48,7 +50,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
   const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
-    OwnlineForwarding, OwnlineHoldPlans, ...(environment.isWorker ? [OwnlineForwardWorker] : []),
+    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, ...(environment.isWorker ? [OwnlineForwardWorker] : []),
     ...(environment.isApi ? [Workspace, Recharge, OwnlineRecharge, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
@@ -75,6 +77,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAgentSelfServeController, OwnlineAdminSelfServeController,
     OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController, OwnlineForwardController,
     OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController,
+    OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

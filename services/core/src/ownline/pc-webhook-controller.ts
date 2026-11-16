@@ -1,0 +1,52 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Req, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import type { Request } from 'express';
+import { z } from 'zod';
+import { ownlinePcWebhookSecretInputSchema } from '@linepool/contracts/ownline';
+import { SessionGuard, type SessionRequest } from '../authentication.js';
+import { AdminGuard } from '../administration.js';
+import { ApiFailure, SchemaPipe, SignedWebhook } from '../http.js';
+import { OwnlinePcWebhooks } from './pc-webhooks.js';
+
+const tokenPipe = new SchemaPipe(z.string().regex(/^[A-Za-z0-9_-]{32,64}$/));
+const uuidPipe = new SchemaPipe(z.uuid());
+type RawRequest = Request & { rawBody?: Buffer };
+
+/** PinClode pushes here; no session. The path token selects the connection, the HMAC signature authenticates it. */
+@Controller('ownline/webhooks/pingcode')
+export class OwnlinePcWebhookReceiver {
+  constructor(private readonly webhooks: OwnlinePcWebhooks) {}
+
+  @Post(':token')
+  @HttpCode(200)
+  @SignedWebhook()
+  @Throttle({ default: { limit: 600, ttl: 60000 } })
+  async receive(@Req() request: RawRequest, @Param('token', tokenPipe) token: string) {
+    const raw = request.rawBody ?? (Buffer.isBuffer(request.body) ? request.body : undefined);
+    if (!raw) throw new ApiFailure(415, 'WEBHOOK_RAW_BODY_REQUIRED', 'Webhook requires its raw request body');
+    return { data: await this.webhooks.receive(token, raw, {
+      eventId: request.get('x-pingcode-event-id'), timestamp: request.get('x-pingcode-timestamp'),
+      signature: request.get('x-pingcode-signature'), test: request.get('x-pingcode-test'),
+    }) };
+  }
+}
+
+@Controller('ownline/admin/pc-webhooks')
+@UseGuards(SessionGuard, AdminGuard)
+export class OwnlineAdminPcWebhookController {
+  constructor(private readonly webhooks: OwnlinePcWebhooks) {}
+
+  @Get()
+  async list() { return { data: await this.webhooks.list() }; }
+
+  @Put(':connectionId')
+  async save(@Req() request: SessionRequest, @Param('connectionId', uuidPipe) connectionId: string,
+    @Body(new SchemaPipe(ownlinePcWebhookSecretInputSchema)) input: { secret: string }) {
+    return { data: await this.webhooks.saveSecret(request.user.id, connectionId, input.secret) };
+  }
+
+  @Delete(':connectionId')
+  async remove(@Req() request: SessionRequest, @Param('connectionId', uuidPipe) connectionId: string) {
+    return { data: await this.webhooks.remove(request.user.id, connectionId) };
+  }
+}

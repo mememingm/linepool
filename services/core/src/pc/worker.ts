@@ -24,6 +24,13 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private stopping = false;
+  /**
+   * When a real PC connection last completed a number snapshot. With PC_POLL_MESSAGE_SECONDS set, polls in between only
+   * pull messages; the full number list is refreshed at PC_POLL_IDLE_SECONDS (or immediately for queued sync tasks).
+   * In-memory is enough: the single Worker re-snapshots once after a restart.
+   */
+  private readonly lastSnapshotAt = new Map<string, number>();
+  private get messageSeconds() { return this.environment.values.PC_POLL_MESSAGE_SECONDS ?? this.environment.values.PC_POLL_IDLE_SECONDS; }
   onApplicationBootstrap() {
     if (!this.environment.isWorker || !this.environment.isModuleEnabled(this.environment.product)) return;
     const sweepSince = this.environment.values.SHOP_DELIVERY_SWEEP_SINCE;
@@ -121,6 +128,10 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       // Real LinePool: PC returns numbers only; a shop connection's platform slots come from LinePool-local projects.
       const realLinePool = connection.provider === 'pingcode' && this.environment.siteId === 'linepool';
       const localSelfService = realLinePool && connection.owner_kind === 'SELF_SERVICE';
+      const lastSnapshot = this.lastSnapshotAt.get(connection.id);
+      const snapshotDue = connection.provider !== 'pingcode' || tasks.length > 0 || lastSnapshot === undefined
+        || Date.now() - lastSnapshot >= this.environment.values.PC_POLL_IDLE_SECONDS * 1000;
+      if (snapshotDue) {
       const snapshot = connection.provider === 'pingcode'
         ? await this.http.snapshot(connection.access_token, connection.external_account_id, () => this.extendClaim(connection))
         : await this.provider.snapshot(connection.access_token, connection.external_account_id);
@@ -152,6 +163,8 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         return true;
       });
       if (!synced) return;
+      this.lastSnapshotAt.set(connection.id, Date.now());
+      }
       // Self-service code receiving through PC messages is not enabled yet; only agent connections import messages.
       if (connection.provider === 'pingcode') { if (!localSelfService) checkpointProblem = await this.pollRealMessages(connection); }
       else {
@@ -174,6 +187,13 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         if (messages.length < 100) break;
       }
       }
+      // A connection whose PinClode receive webhook has delivered (event or test) is pushed; polling is only a backup.
+      let pullSeconds = connection.provider === 'pingcode' ? this.messageSeconds : this.environment.values.PC_POLL_IDLE_SECONDS;
+      if (connection.provider === 'pingcode' && this.environment.siteId === 'ownline') {
+        const { rows: [hook] } = await this.db.query<{ pushed: boolean }>(`SELECT EXISTS(SELECT 1 FROM ownline_pc_webhooks
+          WHERE connection_id=$1 AND enabled AND (last_event_at IS NOT NULL OR last_test_at IS NOT NULL)) AS pushed`, [connection.id]);
+        if (hook?.pushed) pullSeconds = this.environment.values.PC_POLL_IDLE_SECONDS;
+      }
       await this.db.query(`UPDATE upstream_accounts c SET poll_claim_id=NULL,poll_claim_deadline=NULL,
         next_poll_at=COALESCE(next_poll_at,CASE WHEN EXISTS(SELECT 1 FROM provider_sync_tasks WHERE upstream_account_id=$1 AND status='PENDING') THEN now()
           ELSE now()+(CASE WHEN EXISTS(SELECT 1 FROM pc_wait_demands d JOIN sessions s ON s.token_hash=d.session_hash
@@ -187,7 +207,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='FAILED') THEN 'INBOX_RETRY_PENDING' ELSE NULL END
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
       [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version,
-        this.environment.values.PC_POLL_WAIT_SECONDS, this.environment.values.PC_POLL_IDLE_SECONDS, this.environment.selfServiceExternalAccountId, checkpointProblem]);
+        this.environment.values.PC_POLL_WAIT_SECONDS, pullSeconds, this.environment.selfServiceExternalAccountId, checkpointProblem]);
     } catch (failure) {
       const rejected = (failure instanceof MockPcFailure || failure instanceof PcHttpFailure) && failure.outcome === 'REJECTED';
       const refreshAccess = connection.provider === 'pingcode' && failure instanceof PcHttpFailure && failure.status === 401;

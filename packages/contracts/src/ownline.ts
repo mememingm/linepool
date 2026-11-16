@@ -409,8 +409,23 @@ export const ownlineAdminDeliverySchema = z.object({
 export const ownlineAdminDeliveriesQuerySchema = ownlinePageQuerySchema.extend({ outcome: ownlineDeliveryOutcomeSchema.optional() });
 export const ownlineAdminDeliveriesPageSchema = page(ownlineAdminDeliverySchema);
 
+// ---------------------------------------------------------------- PinClode receive webhooks (admin)
+export const ownlinePcWebhookSchema = z.object({
+  connectionId: uuid, agentName: z.string().nullable(), subject: z.string(), authStatus: z.string(),
+  configured: z.boolean(), enabled: z.boolean(), callbackUrl: z.string().nullable(),
+  lastEventAt: timestamp.nullable(), lastTestAt: timestamp.nullable(),
+  lastRejectedAt: timestamp.nullable(), lastRejectedReason: z.string().nullable(),
+});
+export type OwnlinePcWebhook = z.infer<typeof ownlinePcWebhookSchema>;
+export const ownlinePcWebhooksSchema = z.object({
+  items: z.array(ownlinePcWebhookSchema), publicBaseUrl: z.string().nullable(), keyConfigured: z.boolean(),
+});
+/** The signing secret PinClode shows once when the receive webhook is created. */
+export const ownlinePcWebhookSecretInputSchema = z.strictObject({ secret: z.string().trim().min(8).max(512) });
+
 // ---------------------------------------------------------------- response envelopes
 export const ownlineResponses = {
+  pcWebhooks: data(ownlinePcWebhooksSchema),
   account: data(accountSchema), accountProfile: data(accountSchema),
   catalogSummary: data(ownlineCatalogSummarySchema), areas: data(ownlineAreasSchema), numbers: data(ownlineNumbersPageSchema),
   numberOffer: data(ownlineNumberOfferSchema), hold: data(ownlineHoldSchema), currentHold: data(ownlineHoldSchema.nullable()),
