@@ -1,11 +1,11 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
-> **更新：** 2026-11-13 · 三条旧服务退出记录已核对；当前真实 API 3030 与单一 real Worker 运行，直连及 5198 代理健康均 200。最新业务决策以 `OWNLINE-DEV-GUIDE.md`、`BUSINESS-OVERVIEW.md`、`OWNLINE-REFERRAL-SPEC.md` 为准；下文阶段与早期记录保留各自适用时间。
+> **更新：** 2026-11-16 · 局域网 `http://192.168.0.102:5198/` 已开放，本站账号登录的“访问地址未获服务授权”已修复：明确授权 LAN Origin/官方 host，LOCAL_SANDBOX=false，仅重启 API。浏览器验证已进入正常密码校验，外部 Origin 仍被拒绝；未使用用户凭据。057 已按用户授权应用 sandbox，历史 OW1 旧清单问题保留。
 > **维护规则：** 每阶段覆盖改写本文；证据与授权追加在本 worktree 总文档 `lp-once-v41-master-plan.md` 第 10.3 节。LP `CURRENT.md` 是冻结快照，不改。
 
 ## 1. 依据与本轮责任
 
-根 `AGENTS.md` → 本文 → `D:/工作文档/ownline/任务单/ownline-master-task.md`。总任务单 P1–P16 优先于调研报告历史 H5。O4–O9 由 ownline-46724 负责；本轮续接为 ownline-20648。
+根 `AGENTS.md` → 本文 → `output/reports/ownline-migration-057-brief.md` 及 `ownline-agent-selfserve-plan.md`。本轮由 ownline-42084 执行 057；用户追加要求：验证只用已提交 HEAD + 本次 057，不带入其他 WIP；`db/ownline-seed.ts` 与 `scripts/itest/*` 由用户修改，必须先报告适配点。本轮记录 `RUN-20261113-ownline-42084-057`。
 
 前端有独立 agent（ownline-26076）在实施。不得改写、提交其 `apps/ownline-web` WIP，也不得启停其 5198 服务或操纵其浏览器状态。父会话负责数据库、集成、检查与报告；子任务仅在各自副本实现分配的后端文件。
 
@@ -22,6 +22,7 @@
 | O7 进货/代理 | 已验收（mock） | `ownline-o7-stock-20261112.md`；真实 PC 进货协议**未实现** |
 | O8 店铺 | 已验收（mock） | `ownline-o8-shops-20261112.md` |
 | O9 联调总验收 | 通过（mock 全流程）+ 真实 PC 登录/同步已通 | 第 3 节；总报告 `ownline-final-20261113.md` |
+| 057 自助店铺数据层 | 代码完成；sandbox 已应用（2026-11-16，用户授权），OW1 旧清单未适配 | 一次性库 52 项、40/41；`ownline_sandbox` 52 项，schema_migrations=52 |
 
 ## 3. 实际现场
 
@@ -56,6 +57,17 @@
 - 注意：前端 `AgentShell` 对 `role=ADMIN` 显示“当前不是代理账号”，不进代理工作台；管理员入口是 `/admin`。该文件属前端 agent WIP，本会话未改。
 - 2026-11-13 追加：xiaoming（真实 `subject=8`）登录后“号码库存”报 `NOT_FOUND`、显示 0 个号码。实际库里该连接已同步 **120 个号码**（3 ONLINE / 117 OFFLINE，74 个已过期），失败原因是 `GET /api/ownline/agent/numbers` 原本只在 mock 模式注册。已把只读库存查询拆为 `OwnlineAgentInventory`，real 模式同样注册；实测该接口 200、返回 120 条。进货仍为 404（依赖上游购买协议）。提交 `5d55aee`，集成 41/41。
 
+### 3.4 057 当前验证与阻塞（ownline-42084）
+
+- 新增 `services/core/db/migrations/057_ownline_shop_selfserve.sql`：自助开店、可售天数、店铺套餐/订单快照、上架、买家范围、代理积分归属、品牌资产与域名守卫。001–056 未改，未写 058。
+- VerifyPrerequisites 核对主仓及全部 18 个 worktree：主仓最高 055，本 worktree 最高 056，057 无冲突；Migration057 独占编写 SQL，父会话统一验证。
+- 主工作区业务 WIP 改动了店铺参数签名，首次 core typecheck 20 处报错；未修业务源码。最终验证使用 ovnfs 隔离副本的 HEAD `58db93b` 加唯一未跟踪源文件 057；contracts build、core typecheck 和 integration 自带完整构建通过。日志已保存到主工作区，临时副本 `O:/ownline-057-42084` 已移除。
+- OwnLine `ITEST_SITE=ownline npm run test:integration`：创建 `ownline_itest_8e0e7967626e24ba_itest`，52 项迁移成功，40/41，最后成功 DROP。唯一失败：`services/core/scripts/itest/ownline-cases.ts:18–23` 的 OW1 将所有 `ownline_*` 表固定为 056 的 15 表，057 新增 7 表后不再相等。已通知用户；本会话没有修改夹具或 seed，也未减少用例。
+- LP 默认 `npm run test:integration`：`linepool_itest_ac670f0b1128a6e8_itest` 成功应用 52 项迁移，实际 schema 对比 `unchanged`，44/44，最后成功 DROP。日志 `services/core/.local/lp-integration-057.log`；OwnLine 日志 `ownline-integration-057.log`；隔离编译日志 `ownline-contracts-057-isolated.log`、`ownline-core-typecheck-057-isolated.log`。
+- 2026-11-13T11:44:12Z sandbox 只读预检：`127.0.0.1:5433/ownline_sandbox`、owner `ownline_owner`、site ownline、51 项至 056；1 个 ACTIVE 店、120 个关联号码、10 个用户、无代理 ACTIVE 店重复、30 天原价 200。区号 API 200：213 可用 2、747 可用 1。证据 `services/core/.local/ownline-057-before.json`。
+- 只有 OwnLine 全部通过后才应用 sandbox；因此当前未执行 057，也没有迁移后的回填/接口对比结果。现有 API 3030、Worker、前端 5198 均保留。
+- 本会话可执行验证与交接已收尾；“OwnLine 全部通过”和“sandbox 应用后核对”仍未完成，转入下述接续事项，不因自动待办提醒重复运行相同失败用例。恢复条件是用户负责的 OW1 适配进入已提交 HEAD。
+
 ## 4. 不变的产品与边界
 
 - `SITE_ID=ownline`，`PRODUCT=NUMBER_LEASE`，订单 `product_type=OWNLINE`，`orders.shop_id` / `orders.lease_id` 必须 NULL，Cookie ownline_session，订单号 OL+YYMMDD+4 位流水。
@@ -67,6 +79,8 @@
 
 ## 5. 下一步
 
+优先完成 057：用户适配 OW1 并形成可用于 HEAD 验证的提交后，仅 HEAD + 057 重跑 OwnLine 集成；全部通过后应用已授权的 `127.0.0.1:5433/ownline_sandbox`，核对每 ACTIVE 店 30 天套餐、30/60/90 仅 30 开启、上架数、用户范围 NULL 及区号响应不变。禁止本会话改 seed/itest，禁止带入其他未提交业务改动。
+
 0. 未做功能与接口的完整清单：`output/reports/ownline-remaining-20261113.md`（第 8 节为上线阻塞项 B1–B6；前端 mock API 已于 2026-11-13 删除；B4 部署件、F3 后端字段已完成，见报告第 9 节；mock 账号已下线、官方店铺位已空出，F1/F2/F7 已改，见第 11 节）（含上游需新增的 5 个 PC 接口、我方 5 个待注册路由、前端 8 项、数据/配置缺口与产品决策）。
 
 1. 官方店铺连接仍是 0 个号码；xiaoming 的连接有 120 个但 117 个 OFFLINE、74 个已过期。需要在 PC 侧整理号码状态，并按清单第 5 节的产品决策确定官方店归属。
@@ -76,13 +90,17 @@
 
 ## 6. 运行现场
 
-- API（real）：`proc://ownline-api-real`，3030（2026-11-13 18:32 重启，PID 43328，`ownline-real.env`）。
-- Worker（real，唯一）：`proc://ownline-worker-real`，PID 41212（同上重启；旧的 `ownline-app.env` mock Worker 已停止，现场恢复单 Worker）。
+- API（real）：`proc://ownline-api-lan-40296`，3030（2026-11-16 12:15 重启，launcher 29160 / Nest 34996，`ownline-real.env`）；原 `ownline-api-real` 已停止，由此实例加载 LAN 授权配置。
+- Worker（real，唯一）：`proc://ownline-worker-real`，Nest PID 31604（2026-11-16 10:53 重启，`ownline-real.env`；现场单 Worker）。
 - 隔离验收前端 `ownline-web-poll-20648`（5199）已在此前结束；当前使用前端 5198。
-- 前端 agent 的 5198 服务未启停、未改代码。
+- 前端 5198 由 `ownline-web-35588`（Vite PID 14556）提供，未改前端代码。
 - 启动命令（`services/core`，先清理冲突变量）：`CORE_ENV_FILE=.local/ownline-real.env node scripts/run-runtime.mjs api|worker ownline`。
-- 本会话核对时并行会话已恢复上述服务，本会话保留现有实例，未再次启停或接管。API launcher PID 44700、Nest PID 43328；Worker launcher PID 21076、Nest PID 41212，启动日志 `mode=real scope=agents`。
-- 实际验证：3030 直连 `/api/health` 与 5198 代理 `/api/health` 均 HTTP 200，`status=ok/database=ok/mode=real`。前端 5198 PID 22300、数据库 5433 PID 28228 保留。
+- 2026-11-16 现场：旧 API/Worker/前端均已退出、5433 残留 pid 后停止；本会话重建 PG（PID 16832）并启动 API（launcher 18244 / Nest 17236）、单 Worker（Nest 31604）、前端（5198）。日志 `mode=real scope=agents`。
+- 实际验证：3030 直连 `/api/health` 与 5198 代理 `/api/health` 均 HTTP 200，`status=ok/database=ok/mode=real`；`/api/ownline/{site,catalog/summary,catalog/areas}` 200；浏览器首页与 `/buy/us` 正常。
 - 旧 `ownline-worker-20648`（mock）、`ownline-worker-real-20648`、`ownline-api-real5-20648` 均记录 exit 127；旧 mock Worker 已不在进程表，不恢复。保留日志不足以确定终止原因，不能仅凭 127 断言“监督外壳退出、应用未崩”。
 - 再次收到旧服务失败通知时先核对实际监听与进程身份；保留其他会话的健康实例，只恢复缺失服务。保持一个 real Worker，不同时启用 mock Worker。
 - 证据：总文档 `RUN-20261113-ownline-20648-runtime-check`。本次未构建/测试/迁移、未写业务数据、未改私有配置或其他站点。
+- 局域网预览：`http://192.168.0.102:5198/`；服务 `proc://ownline-web-lan-40296`，launcher PID 592 / Vite PID 30048。根目录启动命令：`npm exec --workspace @ownline/ui-react -- vite --host 192.168.0.102 --port 5198 --strictPort`。与原 `127.0.0.1:5198`（PID 14556）并存，不接管其他会话服务；`/api` 代理到原 3030。
+- LAN 验证：本机浏览器通过 LAN 地址打开首页和 `/buy/us`、无页面错误；当前公开库存为空。health/site/catalog summary/areas 均 HTTP 200、health `database=ok/mode=real`。已有匹配 Node TCP 的入站允许规则覆盖当前 WLAN/Public，未改系统防火墙；同事设备尚未实测。主机需开机联网，同事需同一局域网；IP 变化需重启此 LAN 服务并更新地址。记录 `RUN-20261116-ownline-40296-lan`，不据此宣布异机 PinClode 登录已验收。
+- LAN 本站登录修复：私有 `ownline-real.env` 的 SELF_SERVICE_ORIGINS 明确保留 `http://127.0.0.1:5198` 并新增 `http://192.168.0.102:5198`，OWNLINE_OFFICIAL_HOSTS=`192.168.0.102`，LOCAL_SANDBOX=false（该模式原本要求所有访问地址只能 loopback）。WEB_ORIGIN 与 PC 回调仍保留原值，数据库目标仍为 ownline_sandbox；不修改业务源码或 OriginGuard。
+- 生效验证：LAN/loopback 的登录空输入均 400 VALIDATION_ERROR，不受信任 Origin 仍 403 ORIGIN_REJECTED；真实浏览器 LAN 登录表单用不存在账号返回 401 INVALID_CREDENTIALS、显示正常密码错误。LAN health 200、database ok/mode real。仅重启 API，未启停 Worker/前端、未写业务数据；记录 `RUN-20261116-ownline-40296-lan-login`。用户刷新原页面后使用自己的凭据登录；异机 PinClode 回调尚未调整。
