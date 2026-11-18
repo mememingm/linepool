@@ -1,25 +1,22 @@
 # 今日现场
 
-> 更新：2026-11-16；本 worktree 为 Duplex。D1 后端已集成并通过三站定向验证，全仓验收因 LinePool 上游完整性错误受阻。
+> 更新：2026-11-18；Duplex 前端、API 和单一 Mock Worker 已重新启动，首页与接口验证通过。
 
-## 当前结果
+## 当前运行
 
-- 工作目录 `D:/duplex`，分支 `feature/duplex`；现场详见 `DUPLEX-CURRENT.md`。
-- D1：独立站点配置、专属号家族业务、060 条件追平、`DX` 订单号和集成夹具完成。
-- LP 44/44、OwnLine 60/60、Duplex 61/61；LP/OwnLine 条件迁移 schema unchanged；4233 条实际 schema 定义比较通过，15 项文本差异仅限站点扩展或无语义格式。
-- core/contracts 构建、API 类型检查、Duplex 前端 typecheck/build 通过；本轮一次性库均删除。
-- `typecheck:all` / `build:all` 均因 LinePool `src/vendor/magic/` 的 19 项上游完整性错误退出 1；受保护文件和锁未修改。
-- 后端报告：`output/reports/duplex-d1-backend-family-20261116.md`；执行记录：总文档 `RUN-20261116-ownline-26996-duplex-d1`。
+- 前端 `http://127.0.0.1:5228`：`duplex-web-17372`，ready/persistent。
+- API `http://127.0.0.1:3060`：`duplex-api-17372`，Nest PID 24732，ready/persistent。
+- Worker：`duplex-worker-17372`，Node PID 36464，ready/persistent；系统核对仅一例 Duplex Worker。
+- 原 PostgreSQL 数据目录当前运行在 `127.0.0.1:15433`；已用 duplex_app 核对原 `duplex_sandbox`、app.site_id=duplex、55 条迁移。共享数据库没有重启。
+- 私有 `.local/duplex-app.env` 仍保存 5433；本轮启动仅在进程环境把 DATABASE_URL 端口覆盖为 15433。重启方法见 `DUPLEX-CURRENT.md`，不能直接照旧连接 5433。
+- 直连及前端代理 health 均 200、database ok、mode mock；站点与目录接口 200，可售 29。两条演示连接 ACTIVE、problem=null，快照已更新。
+- 已打开真实浏览器：首页显示可租号码、5 个区号、30 天 200 积分；截图 `output/playwright/duplex-restart-17372.png`。
 
-## 下一步
+## 进度与接续
 
-1. 单独处理 LinePool 的 19 项受保护上游文件不匹配问题后，补齐 D1 全仓验收；本轮没有绕过校验。
-2. 对具体本机目标 `127.0.0.1:5433/duplex_sandbox` 取得建库/迁移授权后，再启动 3060 API、单一 Worker 和 D2 实库联调。
-3. D3 发送及 T1/T2/061–063 后续家族功能另按对应阶段实施；当前 Duplex 只收不发。
-
-## 边界
-
-- 未创建/迁移 sandbox，未启停既有业务服务，未连真实 PC/支付，未提交/推送/建分支。
-- 001–059 与受保护上游资源字节不改；060 已使用，061–063 属 OwnLine 后续迁移，不复用编号。
-- 测试子任务误写主目录的 15 个路径已按原始快照和改动归属恢复，保留用户原有未提交内容；原始恢复快照及全部验证证据保存在 Duplex `.local/`。
+- 之前的购买/收码实页与回归证据保留：订单 DX2611170001、验证码 246810；LP 44/44、OwnLine 61/61、Duplex 62/62。本轮只重启和检查运行，没有重新测试或购号演示。
+- D1 全仓仍有既有 LinePool 19 项上游完整性阻塞；D2 全页面清单、D3 发送、T1/T2 和 061–063 后续家族功能按原任务接续。
+- 演示买家 `buyer@duplex.local`；密码见忽略的 `services/core/.local/duplex-credentials.json` 的 buyerPassword，不写进共享文档或日志。
+- 本轮记录：总文档 `RUN-20261118-ownline-17372-duplex-restart`；证据 `services/core/.local/duplex-restart-17372.json`。
+- 保留现有服务与数据；不重复建库、迁移或 seed；不改受保护资源，不连真实供应商，不提交、推送或建分支。
 

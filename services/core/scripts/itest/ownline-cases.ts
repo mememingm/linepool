@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { INestApplicationContext } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
 import type pg from 'pg';
 import { Database } from '../../src/database.js';
 import { Environment, validateDeployment, type DeploymentValidationValues } from '../../src/environment.js';
 import { siteCapabilities } from '../../src/pc/site.js';
 import { familyContext } from './family-context.js';
+import { RuntimeModule } from '../../src/application.js';
+import { PcWorker } from '../../src/pc/worker.js';
 
 /** Shared receive-only suite on a generated local family integration database. */
 export async function runOwnlineIntegrationTests(db: Database, environment: Environment, _admin: pg.ClientConfig) {
@@ -57,5 +62,40 @@ export async function runOwnlineIntegrationTests(db: Database, environment: Envi
       await client.query(`UPDATE upstream_accounts SET capabilities=ARRAY['NUMBER_LEASE','SEND_SMS']
         WHERE storefront_id=$1 AND external_account_id=$2`, [family.site, family.externalAccountId('official')]);
     }), /capabilities exceed storefront product/);
+  });
+  await test('OW6 Mock worker finishes a successful poll without a false snapshot failure', async () => {
+    const { rows: [connection] } = await db.query<{ id: string; poll_version: string }>(
+      `SELECT id,poll_version FROM upstream_accounts WHERE storefront_id=$1 AND external_account_id=$2`,
+      [family.site, family.externalAccountId('official')]);
+    assert.ok(connection, 'seeded official Mock connection must exist');
+    const workerEnvironment = Object.create(environment) as Environment;
+    Object.defineProperty(workerEnvironment, 'values', { value: {
+      ...environment.values, PROCESS_ROLE: 'worker', PC_WORKER_SCOPE: 'list', PC_WORKER_CONNECTION_IDS: [connection.id],
+    }, enumerable: true });
+    const workerDatabase = new Database(workerEnvironment);
+    let app: INestApplicationContext | undefined;
+    try {
+      await db.query('UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1', [connection.id]);
+      app = await NestFactory.createApplicationContext(RuntimeModule.forRoot(workerEnvironment, workerDatabase), {
+        logger: false, abortOnError: false,
+      });
+      let settled: { problem: string | null; auth_status: string } | undefined;
+      const deadline = Date.now() + 10_000;
+      do {
+        const { rows: [state] } = await db.query<{ problem: string | null; auth_status: string }>(
+          `SELECT problem,auth_status FROM upstream_accounts WHERE id=$1 AND poll_version>$2::bigint
+            AND last_synced_at IS NOT NULL AND poll_claim_id IS NULL`, [connection.id, connection.poll_version]);
+        if (state) { settled = state; break; }
+        await delay(25);
+      } while (Date.now() < deadline);
+      assert.ok(settled, 'Mock worker must finish its claimed snapshot and release the poll claim');
+      assert.equal(settled.problem, null, 'a successful Mock snapshot must not show PC_SNAPSHOT_FAILED');
+      assert.equal(settled.auth_status, 'ACTIVE');
+    } finally {
+      if (app) {
+        try { await app.get(PcWorker).onModuleDestroy(); }
+        finally { await app.close(); }
+      } else await workerDatabase.onModuleDestroy();
+    }
   });
 }

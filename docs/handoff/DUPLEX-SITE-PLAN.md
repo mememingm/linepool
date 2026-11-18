@@ -75,8 +75,8 @@
 | 阶段 | 内容 | 依赖 |
 | --- | --- | --- |
 | D0 | 建 worktree 和分支；视觉方向选定 | **已完成**：信号几何 |
-| D1 | 【任务单 `DUPLEX-D1-BACKEND-FAMILY.md`】后端家族化与 060 追平 | **代码已集成／全仓验收受阻**：LP 44/44、OwnLine 60/60、Duplex 61/61，schema 等价通过；API/前端类型检查与构建通过；全仓命令被 LinePool 19 项上游完整性错误阻塞（报告 `output/reports/duplex-d1-backend-family-20261116.md`） |
-| D2 | 【任务单 `DUPLEX-D2-FRONTEND.md`】新前端骨架与设计规范：选号、购买、我的号码、积分（接现有接口） | **已完成，除联调**（2026-11-16，报告 `output/reports/duplex-d2-frontend-20261116.md`） |
+| D1 | 【任务单 `DUPLEX-D1-BACKEND-FAMILY.md`】后端家族化与 060 追平 | **代码已集成／全仓验收受阻**：Worker 收尾参数错误已修复；LP 44/44、OwnLine 61/61、Duplex 62/62，schema 等价及定向构建通过；原 LinePool 19 项上游完整性阻塞待单独处理，见报告第 11 节 |
+| D2 | 【任务单 `DUPLEX-D2-FRONTEND.md`】新前端骨架与设计规范：选号、购买、我的号码、积分（接现有接口） | **前端已完成；本机 Mock 实库购买/收码已验证**（2026-11-17）；5228 前端、3060 API、单一 Worker 已运行，全页面清单仍待逐项联调，见 `DUPLEX-CURRENT.md` |
 | D3 | 短信发送模块：发送、轮询状态、会话视图、通讯录、额度显示（先用 mock PC） | D1 |
 | D4 | 用真实 PC 的 `duplex` 应用联调（需新建 PC 应用和配置，单独授权） | PC 建应用 |
 | D5 | 彩信 | PC 补应用接口 |

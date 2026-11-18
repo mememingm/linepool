@@ -14,8 +14,8 @@ export async function seedOwnline(client: Pick<PoolClient, 'query'>, passwordHas
   const { rows: [site] } = await client.query<{ site: string; database: string }>(
     "SELECT current_setting('app.site_id',true) AS site,current_database() AS database");
   if (site?.site !== siteId || !((siteId === 'ownline' && /^(ownline_sandbox|ownline_itest_[a-f0-9]{16}_itest)$/.test(site.database))
-    || (siteId === 'duplex' && /^duplex_itest_[a-f0-9]{16}_itest$/.test(site.database)))) {
-    throw new Error('Lease-family seed requires the original OwnLine target or a disposable Duplex integration database');
+    || (siteId === 'duplex' && /^(duplex_sandbox|duplex_itest_[a-f0-9]{16}_itest)$/.test(site.database)))) {
+    throw new Error('Lease-family seed requires its named local sandbox or disposable integration database');
   }
   const brand = siteId === 'ownline' ? 'OwnLine' : 'Duplex';
   const applicationId = `mock-${siteId}`;

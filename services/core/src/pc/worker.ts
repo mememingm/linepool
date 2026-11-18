@@ -182,7 +182,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
             ? `EXISTS(SELECT 1 FROM number_allocations a JOIN phone_numbers n ON n.id=a.number_id
               WHERE a.id=d.allocation_id AND n.id=d.number_id AND ${linePoolWaitServiceScope(this.environment.pcProvider)})` : 'false'})))
           THEN $5::integer ELSE $6::integer END)*interval '1 second' END),
-        problem=CASE WHEN $9::text IS NOT NULL THEN $9 WHEN EXISTS(SELECT 1 FROM pc_connection_issues WHERE connection_id=$1 AND resolved_at IS NULL) THEN 'SOURCE_RESOURCE_ISSUE'
+        problem=CASE WHEN $8::text IS NOT NULL THEN $8 WHEN EXISTS(SELECT 1 FROM pc_connection_issues WHERE connection_id=$1 AND resolved_at IS NULL) THEN 'SOURCE_RESOURCE_ISSUE'
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='QUARANTINED') THEN 'INBOX_QUARANTINED'
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='FAILED') THEN 'INBOX_RETRY_PENDING' ELSE NULL END
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
