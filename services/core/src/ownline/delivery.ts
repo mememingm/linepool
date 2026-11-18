@@ -1,5 +1,6 @@
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
+import { matchOwnlineCode } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { safeErrorDetails } from '../error-summary.js';
@@ -13,7 +14,6 @@ export type OwnlineDeliveryInput = {
   occurredAt: string | Date;
   sender: string;
   body: string;
-  code?: string | null;
 };
 export type OwnlineDeliveryOutcome = 'DELIVERED' | 'NO_LEASE';
 export type OwnlineDeliveryResult = {
@@ -121,7 +121,7 @@ export class OwnlineDelivery {
       VALUES($1,$2,$3,$4,$5,$6,$7)
       ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
     [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
-      input.code ?? input.body.match(/(?<![0-9])[0-9]{4,8}(?![0-9])/)?.[0] ?? null, occurredAt]);
+      matchOwnlineCode(input.body)?.code ?? null, occurredAt]);
     const messageId = inserted?.id ?? (await client.query<{ id: string }>(
       'SELECT id FROM ownline_messages WHERE provider=$1 AND external_message_id=$2',
       [input.provider, input.externalMessageId])).rows[0]?.id;
@@ -197,7 +197,7 @@ export async function processOwnlineDeliveryCandidate(client: PoolClient, candid
   delivery: Pick<OwnlineDelivery, 'deliver'>): Promise<boolean> {
   const { rows: [receipt] } = await client.query<{
     provider: string; external_message_id: string; connection_id: string | null; number_id: string | null;
-    processing_status: string; normalized_payload: { sender?: string; content?: string; occurredAt?: string; code?: string | null } | null;
+    processing_status: string; normalized_payload: { sender?: string; content?: string; occurredAt?: string } | null;
   }>(`SELECT provider,external_message_id,connection_id,number_id,processing_status,normalized_payload
       FROM provider_message_receipts WHERE provider=$1 AND external_message_id=$2 FOR UPDATE SKIP LOCKED`,
   [candidate.provider, candidate.externalMessageId]);
@@ -211,7 +211,6 @@ export async function processOwnlineDeliveryCandidate(client: PoolClient, candid
     connectionId: candidate.connectionId, numberId: candidate.numberId,
     sender: receipt.normalized_payload.sender, body: receipt.normalized_payload.content,
     occurredAt: receipt.normalized_payload.occurredAt,
-    code: receipt.normalized_payload.code,
   });
   if (!result) return false;
   return true;

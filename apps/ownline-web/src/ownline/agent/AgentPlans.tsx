@@ -6,6 +6,7 @@ import { Button, ErrorBox, Modal, Notice, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel, Pill, SkeletonRows } from '../console/kit';
 import { exceedsMonthlyTotal, monthlyEquivalent } from '../plan-pricing';
 import { L } from '../i18n';
+import { centsFromInput, dollarsForInput, usd } from '../money';
 
 type PlanKind = 'rental' | 'hold';
 
@@ -15,7 +16,7 @@ export function AgentPlansPage() {
   const hold = useLoad(signal => api.agentHoldPlans(signal));
   const noShop = [rental.error, hold.error].some(error => error instanceof OwnlineApiError && error.code === 'SHOP_NOT_OPEN');
   return <>
-    <PageHead eyebrow={L('店铺', 'Shop')} title={L('套餐定价', 'Plan pricing')} lead={L('为已开放的租用和保号时长设置积分价格。', 'Set point prices for durations enabled for rentals and number holds.')} />
+    <PageHead eyebrow={L('店铺', 'Shop')} title={L('套餐定价', 'Plan pricing')} lead={L('为已开放的租用和保号时长设置价格（美元）。', 'Set US dollar prices for durations enabled for rentals and number holds.')} />
     {noShop ? <Panel><Empty icon={Store} title={L('还没有开店', 'No shop yet')} desc={L('开店后才能给租用和保号套餐定价。', 'Open your shop first to set rental and hold prices.')}
       action={<a className="ol-btn ol-btn-primary ol-btn-md" href="/agent/settings">{L('去开店', 'Open shop')}</a>} /></Panel> : <div className="oc-grid">
       <PlanEditor kind="rental" plans={rental.data} loading={rental.loading} error={rental.error} reload={rental.reload} />
@@ -63,21 +64,21 @@ function PlanEditor({ kind, plans, loading, error, reload }: { kind: PlanKind; p
 function PlanPriceRow({ plan, kind, monthlyPoints, busy, saved, saveError, onSave }: {
   plan: OwnlineAgentPlan; kind: PlanKind; monthlyPoints: number | null; busy: boolean; saved: boolean; saveError: unknown; onSave: (input: OwnlineAgentPlanInput) => void;
 }) {
-  const [points, setPoints] = useState(plan.points?.toString() ?? '');
+  const [points, setPoints] = useState(dollarsForInput(plan.points));
   const [active, setActive] = useState(plan.active);
-  useEffect(() => { setPoints(plan.points?.toString() ?? ''); setActive(plan.active); }, [plan.points, plan.active]);
-  const value = Number(points);
+  useEffect(() => { setPoints(dollarsForInput(plan.points)); setActive(plan.active); }, [plan.points, plan.active]);
+  const value = centsFromInput(points) ?? 0;
   const valid = Number.isInteger(value) && value > 0 && value <= 1000000;
   const warning = kind === 'rental' && valid && exceedsMonthlyTotal({ days: plan.days, points: value }, monthlyPoints);
-  const dirty = points !== (plan.points?.toString() ?? '') || active !== plan.active;
+  const dirty = value !== (plan.points ?? 0) || active !== plan.active;
   return <div className="oc-panel-body" style={{ padding: 14, border: '1px solid var(--ol-line)', borderRadius: 10 }}>
     <div className="ol-row" style={{ justifyContent: 'space-between' }}><b>{plan.days} {L('天', 'days')}</b>{plan.enabledByPlatform ? <Pill tone="ok">{L('已开放', 'Enabled')}</Pill> : <Pill tone="mute">{L('平台暂未开放', 'Not enabled by the platform')}</Pill>}</div>
     <div className="ol-row" style={{ alignItems: 'flex-end', marginTop: 12 }}>
-      <label className="ol-field" style={{ flex: 1 }}><span>{L('积分价格', 'Point price')}</span><input className="ol-input" type="number" min={1} max={1000000} step={1} value={points} disabled={!plan.enabledByPlatform || busy} onChange={event => setPoints(event.target.value)} aria-label={L(`${plan.days} 天积分价格`, `${plan.days}-day point price`)} /></label>
+      <label className="ol-field" style={{ flex: 1 }}><span>{L('价格（美元）', 'Price (USD)')}</span><input className="ol-input" inputMode="decimal" value={points} disabled={!plan.enabledByPlatform || busy} onChange={event => setPoints(event.target.value)} aria-label={L(`${plan.days} 天价格`, `${plan.days}-day price`)} /></label>
       <label className="ol-field"><span>{L('在店铺销售', 'Sell in shop')}</span><input type="checkbox" checked={active} disabled={!plan.enabledByPlatform || !valid || busy} onChange={event => setActive(event.target.checked)} aria-label={L(`启用 ${plan.days} 天套餐`, `Enable ${plan.days}-day plan`)} /></label>
     </div>
-    {kind === 'rental' && valid && <p className="ol-muted" style={{ margin: '8px 0 0' }}>{L('折合每 30 天', 'Per 30 days')} {monthlyEquivalent(value, plan.days)} {L('积分', 'points')}</p>}
-    {warning && <Notice tone="warn">{L('这档价格高于按 30 天套餐累计的积分总额。', 'This price is higher than buying 30-day plans for the same total duration.')}</Notice>}
+    {kind === 'rental' && valid && <p className="ol-muted" style={{ margin: '8px 0 0' }}>{L('折合每 30 天', 'Per 30 days')} {usd(monthlyEquivalent(value, plan.days))}</p>}
+    {warning && <Notice tone="warn">{L('这档价格高于按 30 天套餐累计的总价。', 'This price is higher than buying 30-day plans for the same total duration.')}</Notice>}
     {!plan.enabledByPlatform && <p className="ol-muted">{L('管理员开放时长后才能设置价格。', 'Pricing is available after an administrator enables this duration.')}</p>}
     {Boolean(saveError) && <Notice tone="bad">{errorText(saveError)}</Notice>}
     {saved && <Notice tone="good">{L('已保存', 'Saved')}</Notice>}

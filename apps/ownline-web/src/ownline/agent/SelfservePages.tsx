@@ -5,6 +5,7 @@ import { api, idempotencyKey, OwnlineApiError } from '../api';
 import { Button, CopyButton, ErrorBox, Modal, Notice, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel, Pill, SearchField, SkeletonRows } from '../console/kit';
 import { L } from '../i18n';
+import { centsFromInput, dollarsForInput, usd } from '../money';
 
 type Shop = { slug: string; status: 'ACTIVE' | 'SUSPENDED'; kind: 'OFFICIAL' | 'AGENT'; profile: OwnlineShopProfileInput; brand: OwnlineShopBrand; primaryHost: string | null };
 type ShopState = { data?: Shop | null; error?: unknown; loading: boolean; reload: () => void };
@@ -115,7 +116,7 @@ export function SettingsPage({ shop, numbers }: { shop: ShopState; numbers: Agen
   };
 
   return <>
-    <PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺与设置', 'Shop & settings')} lead={L('买家在你的店铺用积分租号；积分由你发放，你在站外收款，平台不经手。右侧为实时预览。', 'Buyers rent numbers in your shop using points. You issue the points and collect payment off-site; the platform does not handle those payments. Live preview on the right.')}
+    <PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺与设置', 'Shop & settings')} lead={L('买家在你的店铺用余额租号；余额由你充值，你在站外收款，平台不经手。右侧为实时预览。', 'Buyers rent numbers in your shop from a balance. You top it up and collect payment off-site; the platform does not handle those payments. Live preview on the right.')}
       actions={shop.data ? <StorefrontLink shop={shop.data} /> : undefined} />
     {shop.error ? <ErrorBox error={shop.error} onRetry={shop.reload} /> : shop.loading && !shop.data ? <Panel><SkeletonRows rows={6} /></Panel>
       : !shop.data ? <OpenShopForm slug={slug} setSlug={setSlug} form={openForm} setForm={setOpenForm} slugValid={slugValid} busy={openBusy} state={state} recovery={openRecovery} onSubmit={() => void openShop()} onReload={() => { shop.reload(); setOpenRecovery(null); setState({ busy: false }); }} />
@@ -179,7 +180,7 @@ function OpenShopForm({ slug, setSlug, form, setForm, slugValid, busy, state, re
   const alreadyOpen = code === 'SHOP_ALREADY_OPEN';
   return <Panel title={L('开设你的店铺', 'Open your shop')} desc={L('准备店铺地址与资料，提交后将创建你的买家店铺。', 'Choose a storefront address and profile. Submitting creates your buyer-facing shop.')}>
     <div className="ol-stack">
-      <Notice>{L('买家在你的店铺用积分租号；积分由你发放，你在站外收款，平台不经手。', 'Buyers rent numbers in your shop using points. You issue the points and collect payment off-site; the platform does not handle those payments.')}</Notice>
+      <Notice>{L('买家在你的店铺用余额租号；余额由你充值，你在站外收款，平台不经手。', 'Buyers rent numbers in your shop from a balance. You top it up and collect payment off-site; the platform does not handle those payments.')}</Notice>
       <label className="ol-field"><span>{L('店铺 slug', 'Store slug')}</span><input className="ol-input" required minLength={3} maxLength={32} pattern="[a-z0-9](?:[a-z0-9\-]{1,30}[a-z0-9])" value={slug} onChange={event => setSlug(event.target.value)} autoCapitalize="none" autoCorrect="off" /><small>{L('3–32 位，仅用小写字母、数字和连字符；首尾必须是字母或数字。买家访问地址使用已绑定的主域名。', '3–32 lowercase letters, digits or hyphens; start and end with a letter or digit. Buyers use the bound primary domain.')}</small></label>
       <ShopProfileFields form={form} setForm={setForm} />
       {Boolean(state.error) && <ErrorBox error={state.error} />}
@@ -203,7 +204,7 @@ function ShopProfileFields({ form, setForm }: { form: Profile; setForm: (value: 
 
 export function BuyersPage({ shop }: { shop: ShopState }) {
   useTitle(L('我的买家', 'My buyers'));
-  return <><PageHead eyebrow={L('店铺', 'Shop')} title={L('我的买家', 'My buyers')} lead={L('搜索店铺买家，并在确认后调整积分。', 'Search your shop buyers and adjust points after confirmation.')} /><ShopGate shop={shop}><BuyersContent /></ShopGate></>;
+  return <><PageHead eyebrow={L('店铺', 'Shop')} title={L('我的买家', 'My buyers')} lead={L('搜索店铺买家，并在确认后调整余额。', 'Search your shop buyers and adjust balances after confirmation.')} /><ShopGate shop={shop}><BuyersContent /></ShopGate></>;
 }
 
 function BuyersContent() {
@@ -218,7 +219,7 @@ function BuyersContent() {
   const busyRef = useRef(false);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const currentDelta = Number(delta);
+  const currentDelta = centsFromInput(delta) ?? 0;
   const validDelta = Number.isInteger(currentDelta) && currentDelta !== 0 && currentDelta >= -100000 && currentDelta <= 100000;
   const afterBalance = target ? target.balance + currentDelta : 0;
   const begin = (buyer: OwnlineAgentBuyer) => {
@@ -233,7 +234,7 @@ function BuyersContent() {
   };
   const close = () => { if (busyRef.current) return; setPhase(null); setTarget(null); setOperation(null); setError(null); };
   const editOperation = () => {
-    if (operation) { setTarget(operation.buyer); setDelta(String(operation.input.delta)); setReason(operation.input.reason); }
+    if (operation) { setTarget(operation.buyer); setDelta(dollarsForInput(operation.input.delta)); setReason(operation.input.reason); }
     setError(null); setPhase('form');
   };
   const execute = async () => {
@@ -241,32 +242,32 @@ function BuyersContent() {
     busyRef.current = true; setBusy(true); setError(null); setNotice(null);
     try {
       const result = await api.adjustAgentBuyerPoints(operation.buyer.id, operation.input, operation.key);
-      setNotice(L(`积分已调整 ${result.delta > 0 ? '+' : ''}${result.delta}，新余额 ${result.balance}。`, `Points adjusted by ${result.delta > 0 ? '+' : ''}${result.delta}; new balance ${result.balance}.`));
+      setNotice(L(`余额已调整 ${usd(result.delta, { sign: true })}，新余额 ${usd(result.balance)}。`, `Balance adjusted by ${usd(result.delta, { sign: true })}; new balance ${usd(result.balance)}.`));
       buyers.reload();
       setTarget(null); setOperation(null); setPhase(null);
     } catch (failure) { setError(failure); }
     finally { busyRef.current = false; setBusy(false); }
   };
   const visibleBuyers = buyers.data?.items ?? [];
-  return <Panel title={L('店铺买家', 'Shop buyers')} desc={L('积分变动需要填写原因并再次确认。', 'Point changes require a reason and a second confirmation.')}>
+  return <Panel title={L('店铺买家', 'Shop buyers')} desc={L('余额变动需要填写原因并再次确认。官方买家余额由官方管理。', 'Balance changes require a reason and a second confirmation. Official buyers are managed officially.')}>
     <div style={{ display: 'grid', gap: 14 }}>
       <SearchField value={search} onChange={setSearch} placeholder={L('搜索姓名或邮箱', 'Search name or email')} />
       {Boolean(error) && !phase ? <ErrorBox error={error} /> : null}{notice && <Notice tone="good">{notice}</Notice>}
-      {buyers.error ? <ErrorBox error={buyers.error} onRetry={buyers.reload} /> : !buyers.data ? <SkeletonRows rows={5} /> : visibleBuyers.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('买家', 'Buyer')}</th><th>{L('邮箱', 'Email')}</th><th>{L('积分余额', 'Balance')}</th><th>{L('加入时间', 'Joined')}</th><th /></tr></thead><tbody>{visibleBuyers.map(buyer => <tr key={buyer.id}>
-        <td>{buyer.displayName}</td><td>{buyer.email}</td><td><strong>{buyer.balance.toLocaleString()}</strong></td><td>{new Date(buyer.createdAt).toLocaleDateString()}</td><td><Button size="sm" onClick={() => begin(buyer)}><ArrowUp size={14} aria-hidden="true" /><ArrowDown size={14} aria-hidden="true" />{L('调整积分', 'Adjust points')}</Button></td>
+      {buyers.error ? <ErrorBox error={buyers.error} onRetry={buyers.reload} /> : !buyers.data ? <SkeletonRows rows={5} /> : visibleBuyers.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('买家', 'Buyer')}</th><th>{L('邮箱', 'Email')}</th><th>{L('余额', 'Balance')}</th><th>{L('加入时间', 'Joined')}</th><th /></tr></thead><tbody>{visibleBuyers.map(buyer => <tr key={buyer.id}>
+        <td>{buyer.displayName}</td><td>{buyer.email}</td><td><strong>{usd(buyer.balance)}</strong></td><td>{new Date(buyer.createdAt).toLocaleDateString()}</td><td>{buyer.canAdjustPoints ? <Button size="sm" onClick={() => begin(buyer)}><ArrowUp size={14} aria-hidden="true" /><ArrowDown size={14} aria-hidden="true" />{L('调整余额', 'Adjust balance')}</Button> : <span className="ol-muted">{L('只读', 'Read only')}</span>}</td>
       </tr>)}</tbody></table></div> : <Empty icon={Users} title={search.trim() ? L('没有匹配的买家', 'No buyers match your search') : L('还没有买家', 'No buyers yet')} />}
     </div>
-    {phase === 'form' && target && <Modal title={L('调整买家积分', 'Adjust buyer points')} desc={`${target.displayName} · ${target.email}`} onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={close}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !validDelta || reason.trim().length < 2} onClick={review}>{L('查看并确认', 'Review change')}</Button></>}>
+    {phase === 'form' && target && <Modal title={L('调整买家余额', 'Adjust buyer balance')} desc={`${target.displayName} · ${target.email}`} onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={close}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !validDelta || reason.trim().length < 2} onClick={review}>{L('查看并确认', 'Review change')}</Button></>}>
       <div className="ol-stack"><Notice>{L('当前余额', 'Current balance')}: <strong>{target.balance.toLocaleString()}</strong></Notice>
-        <label className="ol-field"><span>{L('积分变动（正数增加，负数扣减）', 'Point change (positive to add, negative to subtract)')}</span><input className="ol-input" type="number" min={-100000} max={100000} step={1} value={delta} onChange={event => setDelta(event.target.value)} /></label>
+        <label className="ol-field"><span>{L('金额变动，美元（正数增加，负数扣减，最多 ±$1,000）', 'Change in USD (positive adds, negative subtracts, up to ±$1,000)')}</span><input className="ol-input" inputMode="decimal" value={delta} onChange={event => setDelta(event.target.value)} /></label>
         <label className="ol-field"><span>{L('原因', 'Reason')}</span><textarea className="ol-textarea" minLength={2} maxLength={200} value={reason} onChange={event => setReason(event.target.value)} /></label>
         {validDelta && <Notice tone={afterBalance < 0 ? 'bad' : 'info'}>{L('确认后余额', 'Balance after confirmation')}: <strong>{afterBalance.toLocaleString()}</strong>{afterBalance < 0 && <span> · {L('余额不足，不能扣减到负数。', 'Insufficient balance; the balance cannot become negative.')}</span>}</Notice>}
       </div>
     </Modal>}
-    {phase === 'confirm' && target && operation && <Modal title={L('二次确认积分变动', 'Confirm point change')} desc={`${target.displayName} · ${target.email}`} onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={editOperation}>{L('返回修改', 'Edit details')}</Button><Button disabled={busy || target.balance + operation.input.delta < 0} onClick={() => void execute()}>{busy ? L('处理中…', 'Working…') : error ? L('使用同一请求重试', 'Retry same request') : L('确认调整', 'Confirm adjustment')}</Button></>}>
+    {phase === 'confirm' && target && operation && <Modal title={L('二次确认余额变动', 'Confirm balance change')} desc={`${target.displayName} · ${target.email}`} onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={editOperation}>{L('返回修改', 'Edit details')}</Button><Button disabled={busy || target.balance + operation.input.delta < 0} onClick={() => void execute()}>{busy ? L('处理中…', 'Working…') : error ? L('使用同一请求重试', 'Retry same request') : L('确认调整', 'Confirm adjustment')}</Button></>}>
       {Boolean(error) && <ErrorBox error={error} />}
-      {target.balance + operation.input.delta < 0 && <Notice tone="bad">{L('买家积分余额不足，无法完成本次扣减。', 'The buyer does not have enough points for this deduction.')}</Notice>}
-      <div className="ol-stack"><p>{L('本次调整', 'Adjustment')}: <strong>{operation.input.delta > 0 ? '+' : ''}{operation.input.delta}</strong> {L('积分', 'points')}</p><p>{L('调整前余额', 'Balance before')}: <strong>{target.balance.toLocaleString()}</strong></p><p>{L('调整后余额', 'Balance after')}: <strong>{(target.balance + operation.input.delta).toLocaleString()}</strong></p><p>{L('原因', 'Reason')}: {operation.input.reason}</p></div>
+      {target.balance + operation.input.delta < 0 && <Notice tone="bad">{L('买家余额不足，无法完成本次扣减。', 'The buyer does not have enough balance for this deduction.')}</Notice>}
+      <div className="ol-stack"><p>{L('本次调整', 'Adjustment')}: <strong>{usd(operation.input.delta, { sign: true })}</strong></p><p>{L('调整前余额', 'Balance before')}: <strong>{usd(target.balance)}</strong></p><p>{L('调整后余额', 'Balance after')}: <strong>{usd(target.balance + operation.input.delta)}</strong></p><p>{L('原因', 'Reason')}: {operation.input.reason}</p></div>
     </Modal>}
   </Panel>;
 }

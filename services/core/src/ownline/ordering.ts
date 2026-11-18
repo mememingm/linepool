@@ -7,11 +7,13 @@ import type {
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
-import { lockPointAccount, reserveOrderPoints, settleOrderPoints, type PointAccount } from '../points-wallet.js';
+import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import {
   alternativeNumbers, availableNumber, decodeCursor, encodeCursor, lockCommerceResources, type SqlClient,
 } from './commerce-common.js';
+import { bonusOf, reserveWithBonus } from './funding.js';
+import { recordReferralReward } from './referral.js';
 
 type OrderRow = {
   id: string; order_number: string; operation_kind: 'RENT' | 'RENEW' | 'HOLD_EXTEND' | 'SMS_PACK'; fulfillment_status: string;
@@ -157,7 +159,7 @@ export class OwnlineOrdering {
   private async reserve(client: PoolClient, account: PointAccount, orderId: string, points: number, description: string) {
     if (account.available_points < points) throw new ApiFailure(409, 'INSUFFICIENT_POINTS', 'Not enough points for this purchase');
     try {
-      const reservation = await reserveOrderPoints(client, account, { orderId, points, description });
+      const reservation = await reserveWithBonus(client, account, { orderId, points, description });
       await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
       return reservation;
     } catch (error) {
@@ -202,6 +204,7 @@ export class OwnlineOrdering {
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query('DELETE FROM ownline_number_locks WHERE id=$1 AND user_id=$2', [hold.id, userId]);
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
+      await recordReferralReward(client, this.environment, orderId);
       return readOwnlineOrder(client, orderId, userId);
     });
   }
@@ -243,6 +246,7 @@ export class OwnlineOrdering {
       [lease.id, plan.days, this.environment.values.OWNLINE_HOLD_DAYS]);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
+      await recordReferralReward(client, this.environment, orderId);
       return readOwnlineOrder(client, orderId, userId);
     });
   }
@@ -291,6 +295,7 @@ export class OwnlineOrdering {
       [orderId, plan.shop_id, plan.id, lease.id, plan.version, plan.days, plan.points_price]);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
+      await recordReferralReward(client, this.environment, orderId);
       return readOwnlineOrder(client, orderId, userId);
     });
   }
@@ -320,10 +325,11 @@ export class OwnlineOrdering {
       const { rows: [account] } = await client.query<{ id: string; available_points: number }>(
         'SELECT id,available_points FROM point_accounts WHERE user_id=$1', [userId]);
       if (!account) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
+      const bonus = await bonusOf(client, account.id);
       const { rows } = await client.query<{
         id: string; type: string; delta: number; balance_after: number; description: string; sequence: string;
-        order_number: string | null; created_at: Date;
-      }>(`SELECT ledger.id,ledger.type,ledger.delta,ledger.balance_after,ledger.description,ledger.sequence,
+        order_number: string | null; created_at: Date; business_id: string;
+      }>(`SELECT ledger.id,ledger.type,ledger.delta,ledger.balance_after,ledger.description,ledger.sequence,ledger.business_id,
         ledger.created_at,o.order_number
         FROM point_ledger ledger LEFT JOIN orders o ON o.id=ledger.reference_id AND o.product_type='OWNLINE'
         WHERE ledger.account_id=$1 AND ledger.type<>'ORDER_CAPTURE' AND ($2::bigint IS NULL OR ledger.sequence<$2::bigint)
@@ -331,8 +337,9 @@ export class OwnlineOrdering {
       const hasMore = rows.length > input.limit;
       const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
       const last = pageRows.at(-1);
-      const kind = (type: string, delta: number): 'GRANT' | 'RECHARGE' | 'SPEND' | 'REFUND' | 'OTHER' => {
+      const kind = (type: string, delta: number, businessId: string): 'GRANT' | 'RECHARGE' | 'SPEND' | 'REFUND' | 'REFERRAL' | 'OTHER' => {
         if (type === 'RECHARGE') return 'RECHARGE';
+        if (type === 'ADJUSTMENT' && businessId.startsWith('ownline-referral:')) return 'REFERRAL';
         if (type === 'SEED_CREDIT') return 'GRANT';
         if (type === 'ORDER_RELEASE' || type === 'ORDER_REFUND') return 'REFUND';
         if (type === 'ORDER_RESERVE' || type === 'ORDER_DEBIT') return 'SPEND';
@@ -341,9 +348,10 @@ export class OwnlineOrdering {
       };
       return {
         balance: account.available_points,
+        bonus,
         items: pageRows.map(row => ({
-          id: row.id, kind: kind(row.type, row.delta), points: row.delta, balanceAfter: row.balance_after,
-          description: row.type === 'RECHARGE' ? '积分充值' : row.description, orderNo: row.order_number, createdAt: row.created_at.toISOString(),
+          id: row.id, kind: kind(row.type, row.delta, row.business_id), points: row.delta, balanceAfter: row.balance_after,
+          description: row.type === 'RECHARGE' ? '余额充值' : row.description, orderNo: row.order_number, createdAt: row.created_at.toISOString(),
         })),
         nextCursor: hasMore && last ? encodeCursor({ seq: last.sequence }) : null,
       };

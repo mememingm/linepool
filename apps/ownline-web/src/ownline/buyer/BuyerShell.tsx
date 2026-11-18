@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, BatteryLow, CalendarClock, Clock3, Code2, Coins, Gift, Inbox, LayoutDashboard, MailOpen, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, Users, X,
+  AlertTriangle, BatteryLow, CalendarClock, Clock3, Code2, Coins, Gift, Inbox, LayoutDashboard, MailOpen, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, X,
 } from 'lucide-react';
 import type { User } from '@linepool/contracts';
 import { api } from '../api';
@@ -13,13 +13,13 @@ import { InboxPage, Overview } from './Overview';
 import { InvitePage } from './Invite';
 import { NumbersPage, NumberDetailPage } from './Numbers';
 import { ForwardingPage } from './Forwarding';
-import { TeamPage } from './Team';
 import { ApiAccessPage } from './ApiAccess';
 import { MockPaymentPage } from '../payment/MockPaymentPage';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
 import { digits, formatSender, readNotify, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
+import { usd } from '../money';
 
 const NAV: NavGroup[] = [
   { label: L('我的', 'Mine'), items: [
@@ -30,13 +30,12 @@ const NAV: NavGroup[] = [
   ] },
   { label: L('账户', 'Account'), items: [
     { path: '/app/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
-    { path: '/app/points', label: L('积分', 'Points'), icon: Coins, desc: L('余额与收支明细', 'Balance and history') },
+    { path: '/app/points', label: L('余额', 'Balance'), icon: Coins, desc: L('充值与收支明细', 'Top-ups and history') },
     { path: '/app/account', label: L('账号设置', 'Settings'), icon: Settings, desc: L('资料、通知与安全', 'Profile, notifications and security') },
+    { path: '/app/api', label: L('API 接入', 'API access'), icon: Code2, desc: L('管理只读密钥，查询在租号码', 'Manage your read-only key and list active rentals') },
   ] },
   { label: L('推广', 'Referral'), items: [
-    { path: '/app/invite', label: L('邀请好友', 'Invite friends'), icon: Gift, desc: L('好友消费，你拿积分返利', 'Earn points when friends spend') },
-    { path: '/app/team', label: L('团队版', 'Team'), icon: Users, desc: L('子账号、批量续费和统一转发', 'Subaccounts, batch renewals and shared forwarding') },
-    { path: '/app/api', label: L('API 接入', 'API access'), icon: Code2, desc: L('程序化读取验证码和 Webhook 推送', 'Programmatic code retrieval and webhook delivery') },
+    { path: '/app/invite', label: L('邀请好友', 'Invite friends'), icon: Gift, desc: L('好友消费，你拿 6% 返利', 'Earn 6% when friends spend') },
   ] },
   { label: L('选号', 'Shop'), items: [{ path: '/buy', label: L('挑新号码', 'Get a number'), icon: ShoppingBag, desc: L('去选一个新的专属号码', 'Pick a new private number') }] },
 ];
@@ -112,7 +111,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   }
   const unread = list.reduce((s, l) => s + l.unread, 0);
   if (unread) alerts.push({ key: 'unread', tone: 'info', icon: MailOpen, title: L('有未读短信', 'Unread messages'), desc: L('打开收件箱查看全部号码的新短信', 'Open the inbox to see new messages'), count: unread, unit: L('条', 'SMS'), href: '/app/inbox' });
-  if ((orders.data?.items ?? []).some(o => o.status === 'FAILED' && Date.now() - time(o.createdAt) < 7 * 86400000)) alerts.push({ key: 'failed', tone: 'bad', icon: AlertTriangle, title: L('有订单没有完成', 'Some orders didn\'t complete'), desc: L('近 7 天有订单失败，积分已按规则退回', 'Some orders failed in the last 7 days; points were refunded'), href: '/app/orders?kind=FAILED' });
+  if ((orders.data?.items ?? []).some(o => o.status === 'FAILED' && Date.now() - time(o.createdAt) < 7 * 86400000)) alerts.push({ key: 'failed', tone: 'bad', icon: AlertTriangle, title: L('有订单没有完成', 'Some orders didn\'t complete'), desc: L('近 7 天有订单失败，金额已退回余额', 'Some orders failed in the last 7 days; the money went back to your balance'), href: '/app/orders?kind=FAILED' });
   alerts.sort((a, b) => ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(a.tone) - ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(b.tone));
 
   const search = (term: string): PaletteHit[] => {
@@ -140,7 +139,6 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }
   else if (segments[1] === 'invite') { current = '/app/invite'; page = <InvitePage {...ctx} />; }
   else if (segments[1] === 'forwarding') { current = '/app/forwarding'; page = <ForwardingPage />; }
-  else if (segments[1] === 'team') { current = '/app/team'; page = <TeamPage />; }
   else if (segments[1] === 'api') { current = '/app/api'; page = <ApiAccessPage />; }
   else if (segments[1] === 'account') { current = '/app/account'; page = <AccountPage {...ctx} />; }
   else page = <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app">{L('回到总览', 'Back to overview')}</a>} />;
@@ -153,7 +151,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" groups={groups} current={current} alerts={alerts} onRefresh={reloadAll} search={search}
     user={{ name: user.displayName, sub: isShop ? user.publicNo ? L(`U${user.publicNo} · 本店买家账号`, `U${user.publicNo} · Shop buyer account`) : L('本店买家账号', 'Shop buyer account') : user.publicNo ? L(`U${user.publicNo} · 本站账号`, `U${user.publicNo} · Local account`) : L('本站账号', 'Local account') }} onLogout={() => void logout()}
     status={<a href="/app/points" className="oc-status ob-status">
-      <strong><i className="oc-status-dot" data-tone={tone} aria-hidden="true" />{L('积分', 'Points')} <b className="ob-status-pts">{user.pointsBalance}</b></strong>
+      <strong><i className="oc-status-dot" data-tone={tone} aria-hidden="true" />{L('余额', 'Balance')} <b className="ob-status-pts">{usd(user.pointsBalance)}</b></strong>
       <span>{leases.data ? L(`${active.length} 个号码使用中`, `${active.length} numbers in use`) : L('正在读取号码…', 'Loading numbers…')}</span>
       <span>{next ? L(`最近到期 · ${formatTime(next.expiresAt).slice(5)}`, `Next expiry · ${formatTime(next.expiresAt).slice(5)}`) : L('暂无即将到期的号码', 'Nothing expiring soon')}</span></a>}>
     {page}

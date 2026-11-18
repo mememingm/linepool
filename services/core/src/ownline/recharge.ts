@@ -402,9 +402,11 @@ export class OwnlineRecharge {
     return { enabled: false, pointsBalance: 0, rules: null, paymentMode: this.environment.values.PAYMENT_MODE };
   }
 
+  /** The OwnLine wallet counts US cents (2026-11-18), so only a 1:1 cent exchange is usable. */
   private usableRules(rules: RechargeRules | null): rules is RechargeRules {
     return rules !== null && rules.currency === 'USD' && rules.fractionDigits === 2
-      && rules.exchangeAmountMinor !== null && rules.exchangePoints !== null && rules.presetsMinor.length > 0;
+      && rules.exchangeAmountMinor !== null && rules.exchangePoints !== null
+      && rules.exchangeAmountMinor === rules.exchangePoints && rules.presetsMinor.length > 0;
   }
 
 

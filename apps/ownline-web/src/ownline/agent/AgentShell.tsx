@@ -15,10 +15,12 @@ import {
   exportCsv, greeting, todayLine, useAgo, useDaily, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import '../buyer/buyer.css';
+import '../buyer/receipt.css';
 import { AgentPlansPage } from './AgentPlans';
 import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { L } from '../i18n';
+import { MessageLine } from '../buyer/parts';
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
 /** PC back office where agents buy numbers; numbers bought there arrive here on the next sync. Override with VITE_OWNLINE_PC_URL. */
 const PC_URL: string = (import.meta.env.VITE_OWNLINE_PC_URL as string | undefined)?.trim() || 'https://pinclode.net/';
@@ -38,7 +40,7 @@ const NAV: NavGroup[] = [
   { label: L('店铺', 'Shop'), items: [
     { path: '/agent/plans', label: L('套餐定价', 'Plan pricing'), icon: Coins, desc: L('设置租用套餐和保号价格', 'Set rental and number hold prices') },
     { path: '/agent/settings', label: L('店铺与设置', 'Shop & settings'), icon: Store, desc: L('开设店铺并管理资料和品牌', 'Open your shop and manage its profile and branding') },
-    { path: '/agent/buyers', label: L('我的买家', 'My buyers'), icon: Users, desc: L('搜索买家并调整积分', 'Search buyers and adjust points') },
+    { path: '/agent/buyers', label: L('我的买家', 'My buyers'), icon: Users, desc: L('搜索买家并调整余额', 'Search buyers and adjust balances') },
     { path: '/agent/domains', label: L('店铺域名', 'Shop domains'), icon: Globe2, desc: L('验证和管理店铺域名', 'Verify and manage shop domains') },
   ] },
 ];
@@ -219,12 +221,8 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
 }
 
 function MessageRow({ m, ago, fresh }: { m: Awaited<ReturnType<typeof api.pcMessages>>[number]; ago: (v: string) => string; fresh?: boolean }) {
-  return <div className={`oc-msg${fresh ? ' is-new' : ''}`}>
-    <span className="oc-msg-avatar" aria-hidden="true">{(m.sender.replace(/^\+?\d+$/, '#') || '#').slice(0, 1).toUpperCase()}</span>
-    <div><div className="oc-msg-meta"><b>{m.sender}</b><span className="oc-num" style={{ fontSize: 13 }}>{formatPhone(m.phoneNumber)}</span><span title={formatTime(m.receivedAt)}>{ago(m.receivedAt)}</span></div>
-      <div className="oc-msg-body">{m.body}</div></div>
-    {m.verificationCode ? <CodePill code={m.verificationCode} /> : <span />}
-  </div>;
+  return <MessageLine sender={m.sender} body={m.body} code={m.verificationCode ?? null} receivedAt={m.receivedAt} ago={ago} fresh={fresh}
+    numberLabel={L(`尾号 ${m.phoneNumber.replace(/\D/g, '').slice(-4)}`, `Ending ${m.phoneNumber.replace(/\D/g, '').slice(-4)}`)} />;
 }
 
 // ---------------------------------------------------------------- 号码库存
@@ -530,7 +528,7 @@ function AgentLogin({ signedIn, admin }: { signedIn: boolean; admin: boolean }) 
   return <div className="ol-app"><main className="ol-main ol-narrow" style={{ paddingTop: 'clamp(40px, 10vh, 110px)' }}>
     <div className="ol-card" style={{ padding: 'clamp(24px, 5vw, 44px)' }}>
       <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-        <div><span className="oc-eyebrow" style={{ fontFamily: 'var(--ol-brush-font)', letterSpacing: '0.25em', color: 'var(--ol-seal)' }}>{L('OwnLine · 代理', 'OwnLine · Agents')}</span>
+        <div><span className="oc-eyebrow">{L('OwnLine · 代理', 'OwnLine · Agents')}</span>
           <h1 style={{ fontSize: 'clamp(30px, 5vw, 44px)', marginTop: 8 }}>{L('代理工作台', 'Agent console')}</h1></div>
         <Seal chars={L('代理', 'Agent')} size={64} stamp />
       </div>

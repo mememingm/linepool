@@ -22,6 +22,14 @@ const JOB_STATUS: Record<OwnlineForwardJob['status'], { label: string; tone: Ton
   RETRYING: { label: L('重试中', 'Retrying'), tone: 'warn' }, FAILED: { label: L('失败', 'Failed'), tone: 'bad' }, SKIPPED: { label: L('已跳过', 'Skipped'), tone: 'mute' },
 };
 
+type ContentMode = OwnlineForwardTarget['contentMode'];
+const contentLabels: Record<ContentMode, string> = { CODE_ONLY: L('仅验证码', 'Code only'), FULL: L('短信全文', 'Full message'), EVENT: L('仅收件事件', 'Receipt event only') };
+
+function ContentOptions({ channel, value, disabled, onChange }: { channel: OwnlineForwardChannel; value: ContentMode; disabled?: boolean; onChange: (mode: ContentMode) => void }) {
+  const modes: ContentMode[] = channel === 'WEBHOOK' ? ['EVENT', 'CODE_ONLY', 'FULL'] : ['CODE_ONLY', 'FULL'];
+  return <div className="ol-options" role="group" aria-label={L('转发内容模式', 'Forward content mode')}>{modes.map(mode =>
+    <button type="button" key={mode} className="ol-option" aria-pressed={value === mode} disabled={disabled || value === mode} onClick={() => onChange(mode)}>{contentLabels[mode]}</button>)}</div>;
+}
 type Challenge = { expiresAt: string; mockCode: string | null };
 
 export function ForwardingPage() {
@@ -37,7 +45,7 @@ export function ForwardingPage() {
   const targetCount = targets.data?.items.filter(target => target.status !== 'DISABLED').length ?? 0;
   const refreshTargets = () => { targets.reload(); jobs.reload(); };
 
-  const update = async (id: string, input: { contentMode?: 'CODE_ONLY' | 'FULL'; status?: 'ACTIVE' | 'PAUSED' }) => {
+  const update = async (id: string, input: { contentMode?: ContentMode; status?: 'ACTIVE' | 'PAUSED' }) => {
     setBusyId(id); setOperationError(null);
     try { await api.updateForwardTarget(id, input); refreshTargets(); }
     catch (error) { setOperationError(error); }
@@ -111,7 +119,7 @@ export function ForwardingPage() {
 
 function ForwardTargetCard({ target, leases, mode, busy, challenge, onUpdate, onDelete, onTest, onVerify, onBind }: {
   target: OwnlineForwardTarget; leases: Map<string, OwnlineLease>; mode: 'mock' | 'real'; busy: boolean; challenge: Challenge | null;
-  onUpdate: (input: { contentMode?: 'CODE_ONLY' | 'FULL'; status?: 'ACTIVE' | 'PAUSED' }) => void; onDelete: () => void; onTest: () => void; onVerify: (code: string) => void; onBind: (input: { token: string; chatId: string }) => void;
+  onUpdate: (input: { contentMode?: ContentMode; status?: 'ACTIVE' | 'PAUSED' }) => void; onDelete: () => void; onTest: () => void; onVerify: (code: string) => void; onBind: (input: { token: string; chatId: string }) => void;
 }) {
   const [code, setCode] = useState('');
   const [token, setToken] = useState('');
@@ -124,7 +132,7 @@ function ForwardTargetCard({ target, leases, mode, busy, challenge, onUpdate, on
   return <section className="oc-panel" aria-label={channel?.label ?? target.channel}>
     <div className="oc-detail-head"><div className="ol-row" style={{ justifyContent: 'space-between' }}><b>{channel?.label ?? target.channel}</b><Pill tone={status.tone}>{status.label}</Pill></div>
       <div className="ol-row" style={{ marginTop: 8, justifyContent: 'space-between', overflowWrap: 'anywhere' }}><span className="oc-mono">{target.destination || L('等待绑定', 'Waiting for binding')}</span><span className="ol-muted">{scope}</span></div>
-      <p className="ol-muted" style={{ margin: '8px 0 0' }}>{target.contentMode === 'CODE_ONLY' ? L('仅验证码', 'Code only') : L('短信全文', 'Full message')}</p>
+      <p className="ol-muted" style={{ margin: '8px 0 0' }}>{contentLabels[target.contentMode]}</p>
     </div>
     {target.consecutiveFailures > 0 && <div className="oc-panel-body"><Notice tone={target.status === 'PAUSED' ? 'bad' : 'warn'}>{L(`连续失败 ${target.consecutiveFailures} 次`, `${target.consecutiveFailures} consecutive failures`)}{target.status === 'PAUSED' ? L('，目标当前已暂停。', '; the destination is currently paused.') : ''}</Notice></div>}
     {target.status === 'PENDING_VERIFY' && <div className="oc-panel-body ol-stack">
@@ -146,10 +154,8 @@ function ForwardTargetCard({ target, leases, mode, busy, challenge, onUpdate, on
       {target.channel !== 'EMAIL' && target.channel !== 'TELEGRAM' && <div className="ol-row"><Button size="sm" disabled={busy} onClick={onTest}>{busy ? L('正在发送测试…', 'Sending test…') : L('发送测试并验证', 'Send test and verify')}</Button></div>}
     </div>}
     <div className="oc-panel-body ol-stack">
-      {target.status !== 'DISABLED' && <div className="ol-field"><span>{L('转发内容', 'Forwarded content')}</span><div className="ol-options" role="group" aria-label={L('转发内容模式', 'Forward content mode')}>
-        <button type="button" className="ol-option" aria-pressed={target.contentMode === 'CODE_ONLY'} disabled={busy || target.contentMode === 'CODE_ONLY'} onClick={() => onUpdate({ contentMode: 'CODE_ONLY' })}>{L('仅验证码', 'Code only')}</button>
-        <button type="button" className="ol-option" aria-pressed={target.contentMode === 'FULL'} disabled={busy || target.contentMode === 'FULL'} onClick={() => onUpdate({ contentMode: 'FULL' })}>{L('短信全文', 'Full message')}</button>
-      </div></div>}
+      {target.status !== 'DISABLED' && <div className="ol-field"><span>{L('转发内容', 'Forwarded content')}</span>
+        <ContentOptions channel={target.channel} value={target.contentMode} disabled={busy} onChange={contentMode => onUpdate({ contentMode })} /></div>}
       {target.status === 'ACTIVE' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => onUpdate({ status: 'PAUSED' })}>{L('暂停', 'Pause')}</Button>}
       {target.status === 'PAUSED' && <Button size="sm" disabled={busy} onClick={() => onUpdate({ status: 'ACTIVE' })}>{L('恢复', 'Resume')}</Button>}
       {target.status !== 'DISABLED' && <Button size="sm" variant="danger" disabled={busy} onClick={() => setDeleteOpen(true)}>{L('删除目标', 'Delete destination')}</Button>}
@@ -167,7 +173,7 @@ function CreateTargetWizard({ mode, leases, leasesLoading, leasesError, onClose,
   const [destination, setDestination] = useState('');
   const [scope, setScope] = useState<'ALL' | 'LEASE'>('ALL');
   const [leaseId, setLeaseId] = useState('');
-  const [contentMode, setContentMode] = useState<'CODE_ONLY' | 'FULL'>('CODE_ONLY');
+  const [contentMode, setContentMode] = useState<ContentMode>('CODE_ONLY');
   const [created, setCreated] = useState<OwnlineForwardCreate | null>(null);
   const [resendChallenge, setResendChallenge] = useState<Challenge | null>(null);
   const [code, setCode] = useState('');
@@ -222,7 +228,7 @@ function CreateTargetWizard({ mode, leases, leasesLoading, leasesError, onClose,
     seal="转" onClose={onClose} footer={footer}>
     {!created ? !channel ? <>
       <p className="ol-muted">{L('第一步：选择一个转发渠道。', 'Step 1: Choose a forwarding channel.')}</p>
-      <div className="ol-choice-grid">{CHANNELS.map(item => <button key={item.value} type="button" className="ol-choice" aria-pressed={channel === item.value} onClick={() => { setChannel(item.value); setDestination(''); }}>
+      <div className="ol-choice-grid">{CHANNELS.map(item => <button key={item.value} type="button" className="ol-choice" aria-pressed={channel === item.value} onClick={() => { setChannel(item.value); setDestination(''); setContentMode(item.value === 'WEBHOOK' ? 'EVENT' : 'CODE_ONLY'); }}>
         <strong>{item.label}</strong><small>{item.hint}</small></button>)}</div>
     </> : <div className="ol-stack">
       <p className="ol-muted">{L('第二步：填写转发地址和范围。', 'Step 2: Enter the destination and scope.')}</p>
@@ -234,9 +240,8 @@ function CreateTargetWizard({ mode, leases, leasesLoading, leasesError, onClose,
       {scope === 'LEASE' && <Field label={L('选择租约', 'Select lease')}>
         {leasesLoading ? <Loading label={L('正在读取号码…', 'Loading numbers…')} /> : leasesError ? <ErrorBox error={leasesError} /> : !leases.length ? <p className="ol-muted">{L('目前没有可选择的号码。', 'No numbers are available to select.')}</p> : <select className="ol-select" value={leaseId} onChange={event => setLeaseId(event.target.value)} aria-label={L('选择转发租约', 'Choose forwarding lease')}><option value="">{L('请选择', 'Select a number')}</option>{leases.filter(lease => lease.status !== 'RELEASED').map(lease => <option key={lease.id} value={lease.id}>{formatPhone(lease.number)} · {lease.status === 'HELD' ? L('保留期内不转发', 'No forwarding during retention') : L('租期内转发', 'Forward during paid term')}</option>)}</select>}
       </Field>}
-      <div className="ol-field"><span>{L('转发内容', 'Forwarded content')}</span><div className="ol-options" role="group" aria-label={L('转发内容模式', 'Forward content mode')}>
-        <button type="button" className="ol-option" aria-pressed={contentMode === 'CODE_ONLY'} onClick={() => setContentMode('CODE_ONLY')}>{L('仅验证码', 'Code only')}</button><button type="button" className="ol-option" aria-pressed={contentMode === 'FULL'} onClick={() => setContentMode('FULL')}>{L('短信全文', 'Full message')}</button>
-      </div><small>{contentMode === 'CODE_ONLY' ? L('没有识别出验证码时，只会提示有新短信，不发送全文。', 'If no code is recognized, only a new-message notice is sent; the full text is not included.') : L('会包含短信全文，请确认转发目标可信。', 'Includes the full SMS text; make sure you trust the destination.')}</small></div>
+      <div className="ol-field"><span>{L('转发内容', 'Forwarded content')}</span><ContentOptions channel={channel} value={contentMode} onChange={setContentMode} />
+        <small>{contentMode === 'EVENT' ? L('发送消息 ID、租约 ID 和接收时间。', 'Sends the message ID, lease ID and receipt time.') : contentMode === 'CODE_ONLY' ? L('没有识别出验证码时，只会提示有新短信，不发送全文。', 'If no code is recognized, only a new-message notice is sent; the full text is not included.') : L('会包含短信全文，请确认转发目标可信。', 'Includes the full SMS text; make sure you trust the destination.')}</small></div>
     </div> : <div className="ol-stack">
       <Pill tone={STATUS[created.target.status].tone}>{STATUS[created.target.status].label}</Pill>
       {created.target.status === 'ACTIVE' && <Notice tone="good">{L('目标已验证，可以接收租期内的转发。', 'Destination verified; it can receive forwarding during paid terms.')}</Notice>}

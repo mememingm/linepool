@@ -15,12 +15,13 @@ import {
 } from '../console/kit';
 import { AdminRechargeRecords } from '../payment/AdminRechargeRecords';
 import { L } from '../i18n';
+import { centsFromInput, dollarsForInput, usd } from '../money';
 
 const NAV: NavGroup[] = [
   { label: L('经营', 'Business'), items: [
     { path: '/admin', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('今天的经营情况和待办', 'Today\'s business and to-dos') },
     { path: '/admin/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
-    { path: '/admin/users', label: L('用户', 'Users'), icon: UsersIcon, desc: L('注册用户和积分发放', 'Registered users and point grants') },
+    { path: '/admin/users', label: L('用户', 'Users'), icon: UsersIcon, desc: L('注册用户和余额', 'Registered users and balances') },
   ] },
   { label: L('资源', 'Resources'), items: [
     { path: '/admin/numbers', label: L('号码', 'Numbers'), icon: Smartphone, desc: L('所有号码与重新上架', 'All numbers and relisting') },
@@ -80,7 +81,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
   return <ConsoleShell area={L('管理后台', 'Admin')} brandHref="/admin" groups={groups} current={pages[path] ? path : '/admin'} alerts={alerts} search={search}
     onRefresh={() => { overview.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}
     status={<div className="oc-status"><strong><i className="oc-status-dot" data-tone={alerts.some(a => a.tone === 'bad') ? 'bad' : alerts.length ? 'warn' : 'ok'} aria-hidden="true" />{alerts.some(a => a.tone === 'bad') ? L('有紧急事项', 'Urgent items') : alerts.length ? L(`${alerts.length} 项待办`, `${alerts.length} to-dos`) : L('运行正常', 'All systems normal')}</strong>
-      <span>{L('今日订单 ·', 'Orders today ·')} {o ? o.today.rentals + o.today.renewals + o.today.packs : '—'}</span><span>{L('今日消耗积分 ·', 'Points spent today ·')} {o?.today.points ?? '—'}</span></div>}>
+      <span>{L('今日订单 ·', 'Orders today ·')} {o ? o.today.rentals + o.today.renewals + o.today.packs : '—'}</span><span>{L('今日消费 ·', 'Spent today ·')} {usd(o?.today.points)}</span></div>}>
     <div key={tick} style={{ display: 'contents' }}>{pages[path] ?? <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/admin">{L('回到总览', 'Back to overview')}</a>} />}</div>
   </ConsoleShell>;
 }
@@ -107,13 +108,13 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
   return <>
     <PageHead eyebrow={todayLine()} title={<>{greeting()}，<em>{name}</em></>}
       lead={!o ? L('正在汇总今天的经营情况…', 'Summarizing today\'s business…') : urgent ? L(<>有 <b>{urgent}</b> 项紧急事项需要处理。</>, <><b>{urgent}</b> urgent items need attention.</>) : alerts.length ? L('没有紧急事项，下面有几项待办。', 'Nothing urgent, a few to-dos below.') : L('一切正常，今天还没有需要处理的事。', 'All good — nothing to handle today.')}
-      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/admin/orders"><ReceiptText size={15} aria-hidden="true" />{L('全部订单', 'All orders')}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/admin/users"><Coins size={15} aria-hidden="true" />{L('发放积分', 'Grant points')}</a></>} />
+      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/admin/orders"><ReceiptText size={15} aria-hidden="true" />{L('全部订单', 'All orders')}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/admin/users"><Coins size={15} aria-hidden="true" />{L('发放赠送金', 'Grant bonus')}</a></>} />
     {overview.error && !o ? <ErrorBox error={overview.error} onRetry={overview.reload} /> : <>
       <div className="oc-kpis">
         <Kpi label={L('今日租号', 'Rentals today')} icon={Smartphone} tone="seal" value={o?.today.rentals} href="/admin/orders?kind=RENT" side={<Sparkline values={spark.map(r => r.value)} />} foot={<span>{L(`近 7 天完成 ${spark.reduce((s, r) => s + r.value, 0)} 单`, `${spark.reduce((s, r) => s + r.value, 0)} completed, last 7 days`)}</span>} />
         <Kpi label={L('今日续费', 'Renewals today')} icon={Repeat} tone="info" value={o?.today.renewals} href="/admin/orders?kind=RENEW" foot={<span>{L('保留期内续费同一号码', 'Same number renewed in grace')}</span>} />
         <Kpi label={L('今日叠加包', 'SMS packs today')} icon={Gift} tone="ok" value={o?.today.packs} href="/admin/orders?kind=SMS_PACK" foot={<span>{L('额度用完后加购', 'Bought after quota ran out')}</span>} />
-        <Kpi label={L('今日消耗积分', 'Points spent today')} icon={Coins} tone="warn" value={o?.today.points} side={<Sparkline values={sparkPts.map(r => r.value)} />} foot={<span>{L('近 7 天', 'Last 7 days')} {sparkPts.reduce((s, r) => s + r.value, 0)} {L('积分', 'Points')}</span>} />
+        <Kpi label={L('今日消费', 'Spent today')} icon={Coins} tone="warn" money value={o?.today.points} side={<Sparkline values={sparkPts.map(r => r.value)} />} foot={<span>{L('近 7 天', 'Last 7 days')} {usd(sparkPts.reduce((s, r) => s + r.value, 0))}</span>} />
       </div>
       <div className="oc-grid">
         <Panel span={7} title={L('待处理', 'Pending')} desc={L('按影响程度排序，点击直接定位', 'By impact — click to jump')}>{!o ? <SkeletonRows /> :
@@ -125,17 +126,17 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
       </div>
       <div className="oc-grid">
         <Panel span={8} title={L('订单趋势', 'Order trend')} desc={L('按最近的已完成订单统计，本机时区', 'Recent completed orders, local time zone')}
-          action={<div className="ol-row"><Segmented label={L('指标', 'Metric')} value={metric} onChange={setMetric} options={[{ value: 'orders', label: L('订单', 'Orders') }, { value: 'points', label: L('积分', 'Points') }]} />
+          action={<div className="ol-row"><Segmented label={L('指标', 'Metric')} value={metric} onChange={setMetric} options={[{ value: 'orders', label: L('订单', 'Orders') }, { value: 'points', label: L('金额', 'Amount') }]} />
             <Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} /></div>}>
           {!orders ? <SkeletonRows rows={5} /> : <>
-            <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{metric === 'points' ? L('积分', 'Points') : L('订单数', 'Orders')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
-              <div><b>{best?.value ? best.tip : '—'}</b><span>{L('最多的一天', 'Busiest day')}{best?.value ? ` · ${best.value}` : ''}</span></div></div>
-            {trendTotal ? <Bars key={`${range}${metric}`} rows={trend} unit={metric === 'points' ? L(' 积分', ' points') : L(' 单', ' orders')} /> : <Empty icon={ReceiptText} title={L('这段时间还没有订单', 'No orders in this period')} />}</>}
+            <div className="oc-chart-stats"><div><b>{metric === 'points' ? usd(trendTotal) : trendTotal}</b><span>{metric === 'points' ? L('金额', 'Amount') : L('订单数', 'Orders')}</span></div><div><b>{metric === 'points' ? usd(Math.round(trendTotal / range)) : (trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
+              <div><b>{best?.value ? best.tip : '—'}</b><span>{L('最多的一天', 'Busiest day')}{best?.value ? ` · ${metric === 'points' ? usd(best.value) : best.value}` : ''}</span></div></div>
+            {trendTotal ? <Bars key={`${range}${metric}`} rows={trend} unit={L(' 单', ' orders')} format={metric === 'points' ? usd : undefined} /> : <Empty icon={ReceiptText} title={L('这段时间还没有订单', 'No orders in this period')} />}</>}
         </Panel>
         <Panel span={4} title={L('订单构成', 'Order mix')} desc={L('最近订单里各类型的占比', 'Share of each type in recent orders')}>{!orders ? <SkeletonRows /> : <>
           <div className="oc-big"><b>{done?.length ?? 0}</b><span>{L('笔已完成', 'completed')}</span></div><StackBar rows={kinds} /><Legend rows={kinds} /></>}</Panel>
       </div>
-      <Panel title={L('最近订单', 'Recent orders')} desc={L('买家用积分产生的订单', 'Orders buyers paid with points')} action={<a href="/admin/orders">{L('全部订单', 'All orders')}</a>} pad={false}>
+      <Panel title={L('最近订单', 'Recent orders')} desc={L('买家用余额支付的订单', 'Orders buyers paid from their balance')} action={<a href="/admin/orders">{L('全部订单', 'All orders')}</a>} pad={false}>
         {!o ? <div className="oc-panel-body"><SkeletonRows /></div> : o.recentOrders.length ? <OrderTable rows={o.recentOrders} /> : <Empty icon={ReceiptText} title={L('还没有订单', 'No orders yet')} />}</Panel>
     </>}
   </>;
@@ -143,10 +144,10 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
 
 function OrderTable({ rows }: { rows: AdminOrder[] }) {
   const ago = useAgo();
-  return <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('订单号', 'Order no.')}</th><th>{L('买家', 'Buyer')}</th><th>{L('类型', 'Type')}</th><th>{L('号码', 'Numbers')}</th><th>{L('内容', 'Details')}</th><th>{L('积分', 'Points')}</th><th>{L('状态', 'Status')}</th><th>{L('时间', 'Time')}</th></tr></thead>
+  return <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('订单号', 'Order no.')}</th><th>{L('买家', 'Buyer')}</th><th>{L('类型', 'Type')}</th><th>{L('号码', 'Numbers')}</th><th>{L('内容', 'Details')}</th><th>{L('金额', 'Amount')}</th><th>{L('状态', 'Status')}</th><th>{L('时间', 'Time')}</th></tr></thead>
     <tbody>{rows.map(order => { const k = KIND[order.kind]; const s = ORDER_STATUS[order.status]; return <tr key={order.id}>
       <td className="oc-mono">{order.orderNo}</td><td>{order.buyer}</td><td><Dot tone={k.tone}>{k.label}</Dot></td><td className="oc-num">{formatPhone(order.number)}</td>
-      <td>{order.planDays ? L(`${order.planDays} 天`, `${order.planDays} days`) : order.packSize ? L(`${order.packSize} 条`, `${order.packSize} SMS`) : '—'}</td><td className="oc-num">{order.points}</td><td><Pill tone={s.tone}>{s.label}</Pill></td>
+      <td>{order.planDays ? L(`${order.planDays} 天`, `${order.planDays} days`) : order.packSize ? L(`${order.packSize} 条`, `${order.packSize} SMS`) : '—'}</td><td className="oc-num">{usd(order.points)}</td><td><Pill tone={s.tone}>{s.label}</Pill></td>
       <td title={formatTime(order.createdAt)}>{ago(order.createdAt)}</td></tr>; })}</tbody></table></div>;
 }
 
@@ -182,26 +183,26 @@ function Users() {
   const balance = items.reduce((s, u) => s + u.balance, 0);
   const maxBalance = Math.max(1, ...items.map(u => u.balance));
   return <>
-    <PageHead eyebrow={L('经营', 'Business')} title={L('用户', 'Users')} lead={L('官方范围用户由管理员发放积分；代理店买家由店主发放积分。', 'Admins grant points to official-scope users; agent shop owners issue points to their buyers.')} />
+    <PageHead eyebrow={L('经营', 'Business')} title={L('用户', 'Users')} lead={L('官方范围用户自己充值，管理员可以发放赠送金；代理店买家的余额由店主充值。', 'Official-scope users top up themselves and admins can grant bonus; agent shop owners top up their buyers.')} />
     <div className="oc-kpis">
       <Kpi label={L('已加载用户', 'Users loaded')} icon={UsersIcon} value={users.items ? items.length : undefined} foot={<span>{users.hasMore ? L('还有更多，可在下方加载', 'More available below') : L('全部用户', 'All users')}</span>} />
-      <Kpi label={L('积分余额合计', 'Total balance')} icon={Coins} tone="warn" value={users.items ? balance : undefined} foot={<span>{L('以上用户的积分余额', 'Across the users above')}</span>} />
+      <Kpi label={L('余额合计', 'Total balance')} icon={Coins} tone="warn" money value={users.items ? balance : undefined} foot={<span>{L('以上用户的余额（含赠送金）', 'Across the users above, bonus included')}</span>} />
       <Kpi label={L('有号码的用户', 'Users with numbers')} icon={Smartphone} tone="seal" value={users.items ? items.filter(u => u.leases > 0).length : undefined} foot={<span>{L('至少租过一个号码', 'Rented at least one number')}</span>} />
       <Kpi label={L('近 7 天注册', 'Joined in the last 7 days')} icon={UserPlus} tone="ok" value={users.items ? items.filter(u => Date.now() - new Date(u.createdAt).getTime() < 7 * DAY).length : undefined} foot={<span>{L('以上用户中', 'Among the users above')}</span>} />
     </div>
     <section className="oc-panel">
-      <div className="oc-toolbar"><span className="ol-muted" style={{ fontSize: 13 }}>{L('仅官方范围用户可由管理员加积分；代理店买家由店主发放。', 'Admins can grant points only to official-scope users; agent shop owners issue points to their buyers.')}</span><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索邮箱、昵称或 U 编号', 'Search email, name or U-ID')} /></div>
+      <div className="oc-toolbar"><span className="ol-muted" style={{ fontSize: 13 }}>{L('仅官方范围用户可由管理员发放赠送金；代理店买家由店主充值。', 'Admins can grant bonus only to official-scope users; agent shop owners top up their buyers.')}</span><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索邮箱、昵称或 U 编号', 'Search email, name or U-ID')} /></div>
       {users.error ? <div className="oc-panel-body"><ErrorBox error={users.error} onRetry={users.reload} /></div> : !users.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={UsersIcon} title={L('没有用户', 'No users')} desc={search ? L('换个关键词试试。', 'Try another keyword.') : undefined} /> :
-        <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('用户', 'Users')}</th><th>{L('邮箱', 'Email')}</th><th>{L('店铺范围', 'Shop scope')}</th><th>{L('积分', 'Points')}</th><th>{L('号码', 'Numbers')}</th><th>{L('注册', 'Joined')}</th><th /></tr></thead>
+        <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('用户', 'Users')}</th><th>{L('邮箱', 'Email')}</th><th>{L('店铺范围', 'Shop scope')}</th><th>{L('余额', 'Balance')}</th><th>{L('号码', 'Numbers')}</th><th>{L('注册', 'Joined')}</th><th /></tr></thead>
           <tbody>{items.map(user => <tr key={user.id}>
             <td><div className="ol-row" style={{ flexWrap: 'nowrap' }}><span className="oc-avatar" style={{ width: 30, height: 30, fontSize: 14 }} aria-hidden="true">{user.displayName.slice(0, 1)}</span>
               <span><span className="oc-cell-main">{user.displayName}</span><span className="oc-cell-sub oc-mono">U{user.publicNo.replace(/^U/, '')}</span></span></div></td>
             <td>{user.email}</td>
             <td title={user.shopId ? `shopId: ${user.shopId}` : L('官方范围用户，无 shopId', 'Official-scope user with no shopId')}>{user.shopId ? <><span>{user.shopName || L('未命名店铺', 'Unnamed shop')}</span><small className="oc-cell-sub oc-mono">{user.shopId}</small></> : L('官方范围', 'Official scope')}</td>
-            <td style={{ minWidth: 130 }}><span className="oc-num">{user.balance}</span><Track value={user.balance / maxBalance * 100} tone="warn" /></td>
+            <td style={{ minWidth: 130 }}><span className="oc-num">{usd(user.balance)}</span><Track value={user.balance / maxBalance * 100} tone="warn" /></td>
             <td>{user.leases ? <Pill tone="seal">{user.leases} {L('个', 'numbers')}</Pill> : <span className="ol-muted">—</span>}</td>
             <td title={formatTime(user.createdAt)}>{ago(user.createdAt)}</td>
-            <td style={{ textAlign: 'right' }}>{user.shopId === null ? <Button size="sm" variant="ghost" onClick={() => setGrant({ id: user.id, label: `U${user.publicNo.replace(/^U/, '')} ${user.displayName}`, balance: user.balance })}><Coins size={13} aria-hidden="true" />{L('加积分', 'Add points')}</Button> : <span className="ol-muted">{L('店主发放积分', 'Shop owner issues points')}</span>}</td></tr>)}</tbody></table></div>}
+            <td style={{ textAlign: 'right' }}>{user.shopId === null ? <Button size="sm" variant="ghost" onClick={() => setGrant({ id: user.id, label: `U${user.publicNo.replace(/^U/, '')} ${user.displayName}`, balance: user.balance })}><Coins size={13} aria-hidden="true" />{L('发赠送金', 'Grant bonus')}</Button> : <span className="ol-muted">{L('店主充值', 'Topped up by shop owner')}</span>}</td></tr>)}</tbody></table></div>}
       <More list={users} />
     </section>
     {grant && <GrantModal target={grant} onClose={() => setGrant(null)} onDone={() => { setGrant(null); users.reload(); }} />}
@@ -209,18 +210,19 @@ function Users() {
 }
 
 function GrantModal({ target, onClose, onDone }: { target: { id: string; label: string; balance: number }; onClose: () => void; onDone: () => void }) {
-  const [points, setPoints] = useState(500);
+  const [amount, setAmount] = useState('5.00');
+  const points = centsFromInput(amount) ?? 0;
   const [reason, setReason] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
   const submit = async () => { setState({ busy: true }); try { await api.grantPoints(target.id, points, reason.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
-  return <Modal title={L('加积分', 'Add points')} desc={target.label} seal="积" onClose={onClose} footer={<><Button variant="ghost" onClick={confirm ? () => setConfirm(false) : onClose}>{confirm ? L('返回修改', 'Back') : L('取消', 'Cancel')}</Button>
-    {confirm ? <Button disabled={state.busy} onClick={() => void submit()}>{L('确认发放', 'Confirm grant')}</Button> : <Button disabled={points < 1 || reason.trim().length < 3} onClick={() => setConfirm(true)}>{L('下一步', 'Next')}</Button>}</>}>
+  return <Modal title={L('发放赠送金', 'Grant bonus')} desc={target.label} seal="赠" onClose={onClose} footer={<><Button variant="ghost" onClick={confirm ? () => setConfirm(false) : onClose}>{confirm ? L('返回修改', 'Back') : L('取消', 'Cancel')}</Button>
+    {confirm ? <Button disabled={state.busy} onClick={() => void submit()}>{L('确认发放', 'Confirm grant')}</Button> : <Button disabled={points < 1 || points > 100000 || reason.trim().length < 3} onClick={() => setConfirm(true)}>{L('下一步', 'Next')}</Button>}</>}>
     {confirm ? <div className="ol-stack"><div className="ol-row" style={{ justifyContent: 'center', gap: 18 }}><Seal chars="发放" size={64} stamp /><div><p className="ol-muted">{target.label}</p>
-      <p className="oc-num" style={{ fontSize: 28 }}>{target.balance} → {target.balance + points}</p></div></div>
-      <Notice tone="warn">{L(<>将给 {target.label} 加 {points} 积分。买家看到的说明是“官方发放积分”，原因只记入审计。</>, <>Add {points} points to {target.label}. The buyer sees "Officially issued points"; the reason is only kept in the audit log.</>)}</Notice></div> : <>
-      <Field label={L('积分', 'Points')}><input className="ol-input" type="number" min={1} max={100000} value={points} onChange={event => setPoints(Number(event.target.value) || 0)} /></Field>
-      <div className="oc-area-pick">{[100, 200, 500, 1000].map(v => <button key={v} type="button" className="oc-chip" aria-pressed={points === v} onClick={() => setPoints(v)}>{v}</button>)}</div>
+      <p className="oc-num" style={{ fontSize: 28 }}>{usd(target.balance)} → {usd(target.balance + points)}</p></div></div>
+      <Notice tone="warn">{L(<>将给 {target.label} 发放 {usd(points)} 赠送金（只能消费，不能提现，消费时先扣）。买家看到的说明是“官方发放”，原因只记入审计。</>, <>Grant {usd(points)} bonus to {target.label} (spend-only, spent first, not withdrawable). The buyer sees "Issued officially"; the reason is only kept in the audit log.</>)}</Notice></div> : <>
+      <Field label={L('金额（美元，最多 $1,000）', 'Amount (USD, up to $1,000)')}><input className="ol-input" inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} /></Field>
+      <div className="oc-area-pick">{[100, 500, 1000, 2000].map(v => <button key={v} type="button" className="oc-chip" aria-pressed={points === v} onClick={() => setAmount(dollarsForInput(v))}>{usd(v)}</button>)}</div>
       <Field label={L('原因（只记入审计）', 'Reason (audit log only)')}><input className="ol-input" value={reason} onChange={event => setReason(event.target.value)} placeholder={L('例如：内测体验', 'e.g. beta trial')} /></Field></>}
     {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
   </Modal>;
@@ -309,15 +311,15 @@ function LeaseOrders({ onRecharges }: { onRecharges: () => void }) {
   const items = (orders.items ?? []).filter(o => !kind || o.kind === kind);
   const points = items.filter(o => o.status === 'COMPLETED').reduce((s, o) => s + o.points, 0);
   return <>
-    <PageHead eyebrow={L('经营', 'Business')} title={L('订单', 'Orders')} lead={L('买家用积分产生的租号、续费和叠加包订单。', 'Rentals, renewals and SMS packs paid with points.')}
+    <PageHead eyebrow={L('经营', 'Business')} title={L('订单', 'Orders')} lead={L('买家用余额支付的租号、续费、保号和叠加包订单。', 'Rentals, renewals, holds and SMS packs paid from buyer balances.')}
       actions={<div className="ol-row" style={{ gap: 8 }}>
-        <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-orders.csv', [[L('订单号', 'Order no.'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('积分', 'Points'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, o.points, ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+        <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-orders.csv', [[L('订单号', 'Order no.'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('金额 (USD)', 'Amount (USD)'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, (o.points / 100).toFixed(2), ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
         <Button variant="ghost" onClick={onRecharges}><Coins size={15} aria-hidden="true" />{L('充值记录', 'Recharge records')}</Button>
       </div>} />
     <section className="oc-panel">
       <div className="oc-toolbar">
         <Chips label={L('按类型筛选', 'Filter by type')} value={kind} onChange={setKind} items={[{ value: '', label: L('全部', 'All') }, ...(Object.keys(KIND) as (keyof typeof KIND)[]).map(k => ({ value: k as keyof typeof KIND | '', label: KIND[k].label, tone: KIND[k].tone }))]} />
-        <span className="oc-grow" />{orders.items && <span className="ol-muted" style={{ fontSize: 13 }}>{L(<>已加载 {items.length} 笔 · 完成 {points} {L('积分', 'Points')}</>, <>{items.length} loaded · {points} points completed</>)}</span>}
+        <span className="oc-grow" />{orders.items && <span className="ol-muted" style={{ fontSize: 13 }}>{L(<>已加载 {items.length} 笔 · 完成 {usd(points)}</>, <>{items.length} loaded · {usd(points)} completed</>)}</span>}
         <SearchField value={term} onChange={setTerm} placeholder={L('搜索订单号或号码', 'Search order no. or number')} />
       </div>
       {orders.error ? <div className="oc-panel-body"><ErrorBox error={orders.error} onRetry={orders.reload} /></div> : !orders.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={ReceiptText} title={L('没有订单', 'No orders')} desc={search || kind ? L('换个条件试试。', 'Try different filters.') : undefined} /> : <OrderTable rows={items} />}
@@ -336,7 +338,7 @@ function Shops() {
   const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
   const items = shops.data?.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用积分租号，积分由代理发放；代理站外收款，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers with points issued by the agent; the agent collects payment off-platform, and the platform does not handle agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号，余额由代理充值；代理站外收款，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from a balance the agent tops up; the agent collects payment off-platform, and the platform does not handle agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
     {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={<Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
       <div className="oc-cards">{items.map((shop, i) => <article key={shop.id} className="oc-shopcard" data-off={shop.status !== 'ACTIVE' || undefined} style={{ animationDelay: `${i * 50}ms`, ['--shop' as string]: shop.kind === 'OFFICIAL' ? 'var(--ol-seal)' : 'var(--ol-ink)' }}>
         <div className="ol-row" style={{ justifyContent: 'space-between' }}><Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'mute'}>{shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : L('代理店铺', 'Agent shop')}</Pill>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Open')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</div>
@@ -409,7 +411,7 @@ function DurationSection({ title, items, loading, error, reload, update, baseDay
     </Panel>
     {selected && <Modal title={selected.enabled ? L(`关闭 ${selected.days} 天时长`, `Disable ${selected.days}-day duration`) : L(`开放 ${selected.days} 天时长`, `Enable ${selected.days}-day duration`)} desc={L('请确认套餐时长变更', 'Confirm the duration change')} seal={selected.enabled ? '关' : '开'} onClose={() => { if (busyDay === null) setSelected(null); }}
       footer={<><Button variant="ghost" disabled={busyDay !== null} onClick={() => setSelected(null)}>{L('取消', 'Cancel')}</Button><Button variant={selected.enabled ? 'danger' : 'primary'} disabled={busyDay !== null} onClick={() => void confirm()}>{busyDay === selected.days ? L('正在保存…', 'Saving…') : selected.enabled ? L('确认关闭', 'Confirm disable') : L('确认开放', 'Confirm enable')}</Button></>}>
-      <Notice tone="warn">{selected.enabled ? L(<>关闭后，代理店将不能启用 {selected.days} 天套餐。</>, <>Disabling this duration prevents agent shops from enabling the {selected.days}-day plan.</>) : L(<>开放后，代理可以为 {selected.days} 天套餐设置积分价格并启用。</>, <>After opening it, agents can set a points price and enable the {selected.days}-day plan.</>)}</Notice>
+      <Notice tone="warn">{selected.enabled ? L(<>关闭后，代理店将不能启用 {selected.days} 天套餐。</>, <>Disabling this duration prevents agent shops from enabling the {selected.days}-day plan.</>) : L(<>开放后，代理可以为 {selected.days} 天套餐设置价格并启用。</>, <>After opening it, agents can set a price and enable the {selected.days}-day plan.</>)}</Notice>
       {failure?.days === selected.days && <Notice tone="bad">{errorText(failure.error)}</Notice>}
     </Modal>}
   </>;
@@ -434,16 +436,16 @@ function OfficialHoldPricesModal({ shop, onClose }: { shop: { id: string; name: 
 }
 
 function OfficialHoldPriceRow({ plan, busy, saved, error, onSave }: { plan: OwnlineAgentPlan; busy: boolean; saved: boolean; error: unknown; onSave: (input: OwnlineAgentPlanInput) => void }) {
-  const [points, setPoints] = useState(plan.points?.toString() ?? '');
+  const [points, setPoints] = useState(dollarsForInput(plan.points));
   const [active, setActive] = useState(plan.active);
-  useEffect(() => { setPoints(plan.points?.toString() ?? ''); setActive(plan.active); }, [plan.points, plan.active]);
-  const value = Number(points);
+  useEffect(() => { setPoints(dollarsForInput(plan.points)); setActive(plan.active); }, [plan.points, plan.active]);
+  const value = centsFromInput(points) ?? 0;
   const valid = Number.isInteger(value) && value > 0 && value <= 1000000;
-  const dirty = points !== (plan.points?.toString() ?? '') || active !== plan.active;
+  const dirty = value !== (plan.points ?? 0) || active !== plan.active;
   return <div className="oc-panel-body" style={{ padding: 14, border: '1px solid var(--ol-line)', borderRadius: 10 }}>
     <div className="ol-row" style={{ justifyContent: 'space-between' }}><b>{plan.days} {L('天', 'days')}</b><Pill tone={plan.enabledByPlatform ? 'ok' : 'mute'}>{plan.enabledByPlatform ? L('已开放', 'Enabled') : L('未开放', 'Not enabled')}</Pill></div>
     <div className="ol-row" style={{ alignItems: 'flex-end', marginTop: 12 }}>
-      <label className="ol-field" style={{ flex: 1 }}><span>{L('积分价格', 'Point price')}</span><input className="ol-input" type="number" min={1} max={1000000} step={1} value={points} disabled={!plan.enabledByPlatform || busy} onChange={event => setPoints(event.target.value)} aria-label={L(`官方店 ${plan.days} 天保号价格`, `Official shop ${plan.days}-day hold price`)} /></label>
+      <label className="ol-field" style={{ flex: 1 }}><span>{L('价格（美元）', 'Price (USD)')}</span><input className="ol-input" inputMode="decimal" value={points} disabled={!plan.enabledByPlatform || busy} onChange={event => setPoints(event.target.value)} aria-label={L(`官方店 ${plan.days} 天保号价格`, `Official shop ${plan.days}-day hold price`)} /></label>
       <label className="ol-field"><span>{L('已启用', 'Active')}</span><input type="checkbox" checked={active} disabled={!plan.enabledByPlatform || !valid || busy} onChange={event => setActive(event.target.checked)} aria-label={L(`启用官方店 ${plan.days} 天保号价格`, `Enable official shop ${plan.days}-day hold price`)} /></label>
     </div>
     {!plan.enabledByPlatform && <p className="ol-muted">{L('先开放该保号时长，才能设置官方店价格。', 'Enable this hold duration before setting an official shop price.')}</p>}
@@ -477,9 +479,9 @@ function OpenShopModal({ agents, onClose, onDone }: { agents: { id: string; name
       <div className="ol-field"><span>{L('店铺类型 *', 'Shop type *')}</span>
         <div className="ol-options" role="radiogroup" aria-label={L('店铺类型', 'Shop type')}>
           <button type="button" className="ol-option" role="radio" aria-checked={form.kind === 'AGENT'} aria-pressed={form.kind === 'AGENT'} onClick={() => setForm({ ...form, kind: 'AGENT' })}>
-            <i><Store size={18} aria-hidden="true" /></i><b>{L('代理店铺', 'Agent shop')}</b><small>{L('买家在店铺域名用店主发放的积分租号；代理站外收款，平台不经手销售款。', 'Buyers rent numbers on the shop domain using points issued by the owner; the agent collects payment off-platform, and the platform does not handle sales funds.')}</small></button>
+            <i><Store size={18} aria-hidden="true" /></i><b>{L('代理店铺', 'Agent shop')}</b><small>{L('买家在店铺域名用店主充值的余额租号；代理站外收款，平台不经手销售款。', 'Buyers rent numbers on the shop domain from a balance the owner tops up; the agent collects payment off-platform, and the platform does not handle sales funds.')}</small></button>
           <button type="button" className="ol-option" role="radio" aria-checked={form.kind === 'OFFICIAL'} aria-pressed={form.kind === 'OFFICIAL'} onClick={() => setForm({ ...form, kind: 'OFFICIAL' })}>
-            <i><BadgeCheck size={18} aria-hidden="true" /></i><b>{L('官方店铺', 'Official shop')}</b><small>{L('自营号码，直接在官方站上架，买家用积分下单', 'Own numbers listed on the official site; buyers pay with points')}</small></button>
+            <i><BadgeCheck size={18} aria-hidden="true" /></i><b>{L('官方店铺', 'Official shop')}</b><small>{L('自营号码，直接在官方站上架，买家充值美元余额下单', 'Own numbers listed on the official site; buyers pay from a US dollar balance')}</small></button>
         </div></div>
       {form.kind === 'AGENT' && <div className="ol-form-row">
         <label className="ol-field"><span>{L('店铺地址 *', 'Shop address *')}<em>{L('3–32 位', '3–32 chars')}</em></span>
@@ -493,7 +495,7 @@ function OpenShopModal({ agents, onClose, onDone }: { agents: { id: string; name
         <textarea className="ol-textarea" rows={2} value={form.reason} placeholder={L('例如：合作代理，已完成线下签约', 'e.g. partner agent, contract signed')} onChange={event => setForm({ ...form, reason: event.target.value })} /></label>
       <div className="ol-recap"><Seal chars={form.kind === 'OFFICIAL' ? '官' : '店'} size={40} tone={form.kind === 'OFFICIAL' ? 'red' : 'ink'} />
         <b>{form.kind === 'OFFICIAL' ? L(`${agentName} 的号码将在官方站上架`, `${agentName}'s numbers will be listed on the official site`) : `${form.name.trim() || L('新店铺', 'New shop')} · ${agentName}`}</b>
-        <span>{form.kind === 'OFFICIAL' ? L('官方店铺只能有一家，买家在官方站用积分直接下单。', 'There can be only one official shop; buyers pay with points directly on the official site.') : L(<>{L('店铺地址', 'Shop address')} <code>/s/{form.slug || '…'}</code>，开设后代理可在工作台编辑简介、联系方式和主题色。</>, <>Shop address <code>/s/{form.slug || '…'}</code>. Once open, the agent can edit the intro, contact details and theme in their console.</>)}</span></div>
+        <span>{form.kind === 'OFFICIAL' ? L('官方店铺只能有一家，买家在官方站充值后直接下单。', 'There can be only one official shop; buyers top up and order directly on the official site.') : L(<>{L('店铺地址', 'Shop address')} <code>/s/{form.slug || '…'}</code>，开设后代理可在工作台编辑简介、联系方式和主题色。</>, <>Shop address <code>/s/{form.slug || '…'}</code>. Once open, the agent can edit the intro, contact details and theme in their console.</>)}</span></div>
     </>}
     {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
   </Modal>;
@@ -575,7 +577,7 @@ function PcWebhookSecretModal({ item, onClose, onDone }: { item: PcWebhookItem; 
   const save = async () => { setState({ busy: true }); try { await api.saveAdminPcWebhook(item.connectionId, secret.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
   return <Modal title={L('填写 Webhook 签名密钥', 'Webhook signing secret')} desc={`${item.agentName ?? ''} · PC ${item.subject}`} onClose={onClose}
     footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={state.busy || secret.trim().length < 8} onClick={() => void save()}>{state.busy ? L('正在保存…', 'Saving…') : L('保存', 'Save')}</Button></>}>
-    <Notice>{L('密钥加密保存，保存后不会再显示。首次保存会生成这个账号专用的回调地址，复制到 PinClode 后点「发送测试」，这里会显示“推送正常”。', 'The secret is stored encrypted and never shown again. The first save issues this account\'s callback URL; paste it into PinClode and click "Send test" — this page will then show "Receiving pushes".')}</Notice>
+    <Notice>{L('密钥加密保存，保存后不会再显示。将这个账号的回调地址填入同一个 PinClode 账号；号码收到短信后会自动推送，本页收到有效回调后会显示“推送正常”。', 'The secret is stored encrypted and never shown again. Set this account\'s callback URL in the same PinClode account. When a number receives an SMS, PinClode pushes automatically; a verified callback changes the status here to "Receiving pushes".')}</Notice>
     <Field label={L('签名密钥', 'Signing secret')}><input className="ol-input" type="password" autoComplete="off" value={secret} onChange={event => setSecret(event.target.value)} /></Field>
     {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
   </Modal>;

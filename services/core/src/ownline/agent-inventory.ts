@@ -19,12 +19,12 @@ export class OwnlineAgentInventory {
   async numbers(user: AgentIdentity): Promise<{ items: {
     id: string; number: string; area: string | null; status: OwnlineNumberStatus; leaseExpiresAt: string | null;
     unavailableReason: OwnlineUnavailableReason | null; pcExpiresAt: string | null; listed: boolean;
-  }[] }> {
+  }[]; syncProblem: string | null; lastSyncedAt: string | null }> {
     if (user.authKind !== 'PINCLODE' || !user.agentId) {
       throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
     }
     return this.db.transaction(async client => {
-      const { rows: [connection] } = await client.query<{ id: string }>(`SELECT a.id FROM upstream_accounts a
+      const { rows: [connection] } = await client.query<{ id: string; problem: string | null; last_synced_at: Date | null }>(`SELECT a.id,a.problem,a.last_synced_at FROM upstream_accounts a
         JOIN agents g ON g.id=a.agent_id AND g.user_id=$1 AND g.status='ACTIVE'
         JOIN users u ON u.id=g.user_id AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
         JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
@@ -57,7 +57,7 @@ export class OwnlineAgentInventory {
         unavailableReason: row.status === 'UNAVAILABLE' ? unavailableReason(row) : null,
         pcExpiresAt: row.resource_expires_at?.toISOString() ?? null,
         listed: row.listed,
-      })) };
+      })), syncProblem: connection.problem, lastSyncedAt: connection.last_synced_at?.toISOString() ?? null };
     });
   }
 

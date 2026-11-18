@@ -95,7 +95,7 @@ export class OwnlineListings {
   }
 }
 
-/** Agents credit or debit points for buyers registered on their own shop's domains. */
+/** Agents see registered shop buyers and official-site customers with a lease from their shop. */
 @Injectable()
 export class OwnlineAgentBuyers {
   constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
@@ -103,22 +103,25 @@ export class OwnlineAgentBuyers {
   async list(user: User, search?: string): Promise<{ items: OwnlineAgentBuyer[] }> {
     const shop = await this.shops.requireAgentShop(user);
     const term = search?.trim().toLowerCase() || null;
-    const { rows } = await this.db.query<{ id: string; email: string; display_name: string; balance: number; created_at: Date }>(
-      `SELECT u.id,u.email,u.display_name,COALESCE(a.available_points,0) AS balance,u.created_at
+    const { rows } = await this.db.query<{ id: string; email: string; display_name: string; balance: number; created_at: Date; can_adjust_points: boolean }>(
+      `SELECT u.id,u.email,u.display_name,COALESCE(a.available_points,0) AS balance,u.created_at,
+          (u.shop_id=$1 AND $3::boolean) IS TRUE AS can_adjust_points
         FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id
-        WHERE u.shop_id=$1 AND u.auth_kind='LOCAL' AND u.role='USER'
+        WHERE (u.shop_id=$1 OR (u.shop_id IS NULL AND EXISTS(
+          SELECT 1 FROM ownline_leases lease WHERE lease.shop_id=$1 AND lease.user_id=u.id)))
+          AND u.auth_kind='LOCAL' AND u.role='USER'
           AND ($2::text IS NULL OR strpos(lower(u.email),$2)>0 OR strpos(lower(u.display_name),$2)>0)
-        ORDER BY u.created_at DESC,u.id LIMIT 100`, [shop.shopId, term]);
+        ORDER BY u.created_at DESC,u.id LIMIT 100`, [shop.shopId, term, shop.status === 'ACTIVE']);
     return { items: rows.map(row => ({ id: row.id, email: row.email, displayName: row.display_name, balance: row.balance,
-      createdAt: row.created_at.toISOString() })) };
+      createdAt: row.created_at.toISOString(), canAdjustPoints: row.can_adjust_points })) };
   }
 
   async adjust(user: User, buyerId: string, input: OwnlineAgentPointsInput, key: string) {
     return this.db.transaction(async client => {
       const shop = await this.shops.requireActiveAgentShop(user, client);
-      const { rows: [buyer] } = await client.query<{ id: string; shop_id: string | null; account_status: string }>(
-        'SELECT id,shop_id,account_status FROM users WHERE id=$1 FOR UPDATE', [buyerId]);
-      if (!buyer || buyer.shop_id !== shop.shopId) throw new ApiFailure(404, 'BUYER_NOT_FOUND', 'Buyer not found in your shop');
+      const { rows: [buyer] } = await client.query<{ id: string }>(
+        'SELECT id FROM users WHERE id=$1 AND shop_id=$2 FOR UPDATE', [buyerId, shop.shopId]);
+      if (!buyer) throw new ApiFailure(404, 'BUYER_NOT_FOUND', 'Buyer not found in your shop');
       const { rows: [prior] } = await client.query<{ delta: number; buyer_user_id: string; reason: string; ledger_id: string }>(
         'SELECT delta,buyer_user_id,reason,ledger_id FROM ownline_agent_point_grants WHERE actor_user_id=$1 AND idempotency_key=$2', [user.id, key]);
       if (prior) {

@@ -1,10 +1,11 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { BellRing, Check, Copy, RefreshCw } from 'lucide-react';
-import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
+import { matchOwnlineCode, type OwnlineLease, type OwnlineMessage } from '@linepool/contracts/ownline';
 import { daysLeft, formatPhone, formatTime } from '../ui';
 import { Seal } from '../ink';
 import { CodePill, Pill, Track, type Tone } from '../console/kit';
 import './buyer.css';
+import './receipt.css';
 import { L } from '../i18n';
 
 /** A message from any of the buyer's numbers, tagged with the lease it belongs to. */
@@ -18,7 +19,10 @@ export const last4 = (value: string) => digits(value).slice(-4);
 
 export function pointsDescription(description: string) {
   const hold = /^Number hold extension (\d+) days for ending (\S+)$/.exec(description);
-  return hold ? L(`保号 ${hold[1]} 天 · 尾号 ${hold[2]}`, `Hold ${hold[1]} days · ending ${hold[2]}`) : description;
+  if (hold) return L(`保号 ${hold[1]} 天 · 尾号 ${hold[2]}`, `Hold ${hold[1]} days · ending ${hold[2]}`);
+  // Ledger rows written before the USD wallet (2026-11-18) still say 积分.
+  if (description === '官方发放积分') return L('官方发放', 'Issued officially');
+  return description;
 }
 
 export function leaseKey(lease: Pick<OwnlineLease, 'status' | 'expiresAt'>): LeaseKey {
@@ -72,6 +76,7 @@ export function useCopy() {
 /** The newest verification code, shown large with one-click copy. */
 export function CodeHero({ message, ago, showNumber = true, live = true, empty }: { message: InboxMessage | null | undefined; ago: (value: string) => string; showNumber?: boolean; live?: boolean; empty?: ReactNode }) {
   const { done, copy } = useCopy();
+  const [torn, setTorn] = useState(false);
   const [, tick] = useState(0);
   useEffect(() => { const t = window.setInterval(() => tick(v => v + 1), 15000); return () => window.clearInterval(t); }, []);
   if (message === undefined) return <div className="ob-hero is-loading"><span className="oc-skel" style={{ width: 120, height: 14 }} /><span className="oc-skel" style={{ width: '70%', height: 58 }} /><span className="oc-skel" style={{ width: '50%', height: 14 }} /></div>;
@@ -86,12 +91,12 @@ export function CodeHero({ message, ago, showNumber = true, live = true, empty }
       <span className="ob-hero-label">{fresh ? <><i className="ob-live" aria-hidden="true" />{L('刚收到的验证码', 'Just received')}</> : L('最近一次验证码', 'Latest code')}</span>
       {live && <span className="ob-hero-auto"><RefreshCw size={12} aria-hidden="true" />{L('自动刷新', 'Auto-refresh')}</span>}
     </div>
-    <button type="button" className="ob-code" onClick={() => copy(code)} aria-label={L(`复制验证码 ${code}`, `Copy code ${code}`)} title={L('点击复制', 'Click to copy')}>
+    <button type="button" className="ob-code" data-torn={torn || undefined} onClick={() => { copy(code); setTorn(true); window.setTimeout(() => setTorn(false), 900); }} aria-label={L(`复制验证码 ${code}`, `Copy code ${code}`)} title={L('点击复制', 'Click to copy')}>
       {[...code].map((ch, i) => <span key={i} style={{ '--i': i } as CSSProperties}>{ch}</span>)}
       <em>{done === code ? <><Check size={16} aria-hidden="true" />{L('已复制', 'Copied')}</> : <><Copy size={16} aria-hidden="true" />{L('复制', 'Copy')}</>}</em>
     </button>
     <div className="ob-hero-meta">
-      <span className="ob-sender"><i aria-hidden="true">{senderMark(message.sender)}</i>{message.sender}</span>
+      <span className="ob-sender">{serviceName(message.body) ? <><b>{serviceName(message.body)}</b><small>{L(`来自 ${message.sender}`, `from ${message.sender}`)}</small></> : message.sender}</span>
       {showNumber && <a href={`/app/numbers/${message.leaseId}`} className="oc-num">{formatPhone(message.number)}</a>}
       <span title={formatTime(message.receivedAt)}>{ago(message.receivedAt)}</span>
     </div>
@@ -99,16 +104,51 @@ export function CodeHero({ message, ago, showNumber = true, live = true, empty }
   </div>;
 }
 
+/** "Venmo: 123 is your code" → "Venmo"; null when the text doesn't start with a service name. */
+export function serviceName(body: string) {
+  // Title-case or all-caps words only ("Venmo", "MANSCAPED", "Bank Of X"), so "Verification code:" is not mistaken for a brand.
+  const name = /^\s*([A-Z][\w.&'+-]*(?: [A-Z][\w.&'+-]*){0,2})\s*[:：]\s/.exec(body)?.[1]?.trim();
+  return name && !/^(Your|Use|Code|Verification|The|Please|Hi|Hello|Dear)\b/i.test(name) && name.length <= 24 ? name : null;
+}
+/** Clock time for the log column: HH:mm today, MM-DD otherwise. */
+export function clockOf(value: string) {
+  const d = new Date(value), today = new Date();
+  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.toDateString() === today.toDateString() ? hm : `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+/** Message text with the code highlighted where it appears. */
+export function BodyWithCode({ body, code }: { body: string; code: string | null }) {
+  if (!body.trim()) return <span className="ol-muted">{L('（空短信）', '(empty message)')}</span>;
+  if (!code) return <>{body}</>;
+  const match = matchOwnlineCode(body);
+  if (match?.code !== code) return <>{body}</>;
+  return <>{body.slice(0, match.start)}<mark>{body.slice(match.start, match.end)}</mark>{body.slice(match.end)}</>;
+}
+
+/** One message as a log line: time · service · sender · number tail, body with the code marked, copy on the right. */
+export function MessageLine({ sender, body, code, receivedAt, unread, numberLabel, numberHref, ago, fresh }: {
+  sender: string; body: string; code: string | null; receivedAt: string; unread?: boolean; numberLabel?: string | null; numberHref?: string; ago: (value: string) => string; fresh?: boolean;
+}) {
+  const service = serviceName(body);
+  return <div className={`oc-msg ob-line${fresh ? ' is-new' : ''}`}>
+    <span className="ob-line-time" title={formatTime(receivedAt)}><b>{clockOf(receivedAt)}</b><small>{ago(receivedAt)}</small></span>
+    <div className="ob-line-main">
+      <div className="ob-line-head">
+        {service && <b className="ob-line-svc">{service}</b>}
+        <span className="ob-line-from">{service ? L(`来自 ${sender}`, `from ${sender}`) : <b>{sender}</b>}</span>
+        {numberLabel && (numberHref ? <a className="ob-line-num" href={numberHref}>{numberLabel}</a> : <span className="ob-line-num">{numberLabel}</span>)}
+        {unread && <span className="ob-line-unread">{L('未读', 'Unread')}</span>}
+      </div>
+      <p className="ob-line-body" title={body}><BodyWithCode body={body} code={code} /></p>
+    </div>
+    {code ? <CodePill code={code} /> : <span />}
+  </div>;
+}
+
 /** One message row in a feed. */
 export function MessageItem({ m, ago, fresh, showNumber = true }: { m: InboxMessage; ago: (value: string) => string; fresh?: boolean; showNumber?: boolean }) {
-  return <div className={`oc-msg${fresh ? ' is-new' : ''}`}>
-    <span className="oc-msg-avatar" aria-hidden="true">{senderMark(m.sender)}</span>
-    <div><div className="oc-msg-meta"><b>{m.sender}</b>
-      {showNumber && <a className="oc-num ob-msg-num" href={`/app/numbers/${m.leaseId}`}>{L('尾号', 'Ending')} {last4(m.number)}</a>}
-      <span title={formatTime(m.receivedAt)}>{ago(m.receivedAt)}</span>{!m.readAt && <Pill tone="seal">{L('未读', 'unread')}</Pill>}</div>
-      <div className="oc-msg-body">{m.body}</div></div>
-    {m.code ? <CodePill code={m.code} /> : <span />}
-  </div>;
+  return <MessageLine sender={m.sender} body={m.body} code={m.code} receivedAt={m.receivedAt} unread={!m.readAt} ago={ago} fresh={fresh}
+    numberLabel={showNumber ? L(`尾号 ${last4(m.number)}`, `Ending ${last4(m.number)}`) : null} numberHref={`/app/numbers/${m.leaseId}`} />;
 }
 
 /** Number card used on the overview and the number list. */

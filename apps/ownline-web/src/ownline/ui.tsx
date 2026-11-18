@@ -9,18 +9,6 @@ import { useSiteBrand } from './site';
 import { L, LANG, setLang } from './i18n';
 import './ownline.css';
 
-// Ink spreads from where the pointer enters a choice slip (.ol-choice::before reads --mx/--my).
-if (typeof document !== 'undefined' && !(window as { __olInk?: boolean }).__olInk) {
-  (window as { __olInk?: boolean }).__olInk = true;
-  document.addEventListener('pointerover', event => {
-    const el = (event.target as Element | null)?.closest?.('.ol-choice') as HTMLElement | null;
-    if (!el || el.contains(event.relatedTarget as Node | null)) return;
-    const box = el.getBoundingClientRect();
-    el.style.setProperty('--mx', `${event.clientX - box.left}px`);
-    el.style.setProperty('--my', `${event.clientY - box.top}px`);
-  }, { passive: true });
-}
-
 /** +12135550123 → +1 (213) 555-0123. Numbers are shown in full on public pages (P5). */
 export function formatPhone(value: string) {
   const match = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(value);
@@ -135,7 +123,7 @@ export function ThemeToggle() {
     try { localStorage.setItem('theme', next ? 'dark' : 'light'); } catch { /* storage may be unavailable */ }
     setDark(next);
   };
-  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? L('切换到浅色', 'Switch to light mode') : L('切换到深色', 'Switch to dark mode')} title={dark ? L('昼', 'Light') : L('夜', 'Dark')} style={{ fontFamily: 'var(--ol-brush-font)' }}>{dark ? '昼' : '夜'}</button>;
+  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? L('切换到浅色', 'Switch to light mode') : L('切换到深色', 'Switch to dark mode')} title={dark ? L('浅色', 'Light') : L('深色', 'Dark')}><span aria-hidden="true">{dark ? '☼' : '☾'}</span></button>;
 }
 
 /** 中 / EN switch; the choice is remembered and the page reloads in that language. */

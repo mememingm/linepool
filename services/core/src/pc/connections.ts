@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import type { InboxWaitInput, PcCapability, PcMessage, PcNumber, PcPlanInput, User } from '@linepool/contracts';
+import { matchOwnlineCode } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
@@ -122,7 +123,8 @@ export class PcConnections {
     const totalItems = count?.total ?? 0;
     return { data: rows.map((row): PcMessage => ({ id: row.external_message_id, numberId: row.number_id,
       phoneNumber: row.normalized_payload.phoneNumber, sender: row.normalized_payload.sender, body: row.normalized_payload.content,
-      verificationCode: row.normalized_payload.code, receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null,
+      verificationCode: this.environment.siteId === 'ownline' ? matchOwnlineCode(row.normalized_payload.content)?.code ?? null : row.normalized_payload.code,
+      receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null,
       deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null })),
       pagination: { page: input.page, pageSize: input.pageSize, totalItems, totalPages: Math.ceil(totalItems / input.pageSize) } };
   }

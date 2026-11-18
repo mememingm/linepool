@@ -6,6 +6,7 @@ import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, Panel, Pill } from '../console/kit';
 import { RECHARGE_STATUS } from './status';
+import { usd } from '../money';
 
 
 export type RechargePanelProps = {
@@ -132,8 +133,8 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
     }
   };
 
-  if (overview.error && !overview.data) return <Panel title={L('积分充值', 'Recharge points')}><ErrorBox error={overview.error} onRetry={overview.reload} /></Panel>;
-  if (!overview.data) return <Panel title={L('积分充值', 'Recharge points')}><div role="status" className="oc-panel-body">{L('正在读取充值规则…', 'Loading recharge options…')}</div></Panel>;
+  if (overview.error && !overview.data) return <Panel title={L('余额充值', 'Top up')}><ErrorBox error={overview.error} onRetry={overview.reload} /></Panel>;
+  if (!overview.data) return <Panel title={L('余额充值', 'Top up')}><div role="status" className="oc-panel-body">{L('正在读取充值规则…', 'Loading recharge options…')}</div></Panel>;
 
   const amountUnavailable = !rules || !overview.data.enabled || !rules.enabled || rules.presetsMinor.length === 0;
   const conversion = selectedMinor !== null && overview.data.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
@@ -141,18 +142,18 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
   const returnHasCredit = !!returnOrder?.creditedAt;
 
   return <>
-    {returnOrderId && <Panel title={L('充值结果', 'Recharge result')} desc={L('返回后可重新核对付款状态，余额和积分明细会同步刷新。', 'Check the payment status after returning; your balance and points history will refresh.')}
+    {returnOrderId && <Panel title={L('充值结果', 'Recharge result')} desc={L('返回后可重新核对付款状态，余额和明细会同步刷新。', 'Check the payment status after returning; your balance and history will refresh.')}
       action={<Button size="sm" variant="ghost" disabled={returnLoading} onClick={() => void onManualRefresh()}><RefreshCw size={14} aria-hidden="true" />{L('刷新状态', 'Refresh status')}</Button>}>
       {returnLoading && !returnOrder ? <p role="status">{L('正在核对充值订单…', 'Checking your recharge…')}</p>
         : returnError && !returnOrder ? <ErrorBox error={returnError} onRetry={() => void onManualRefresh()} />
           : returnOrder ? <>
             <div className="ol-row" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <div><Pill tone={RECHARGE_STATUS[returnOrder.status].tone}>{RECHARGE_STATUS[returnOrder.status].label}</Pill><p className="ol-muted" style={{ marginTop: 8 }}>{L('订单号', 'Order no.')}: <span className="ol-mono">{returnOrder.orderNumber}</span></p></div>
-              <div className="ol-num" style={{ fontSize: 20 }}>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {returnOrder.points} {L('积分', 'points')}</div>
+              <div className="ol-num" style={{ fontSize: 20 }}>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {L('到账', 'credited')} {usd(returnOrder.points)}</div>
             </div>
-            {returnHasCredit ? <Notice tone="good">{L('积分已到账。', 'Points have been credited.')}</Notice>
-              : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，积分仍在处理中。稍后刷新状态；如仍未到账，请联系支持。', 'Payment is confirmed and points are still processing. Refresh later; contact support if they remain missing.')}</Notice>
-                : returnOrder.status === 'PAID' || returnOrder.status === 'SUCCEEDED' ? <Notice tone="info">{L('付款已确认，正在同步积分余额。稍后可以再次刷新。', 'Payment is confirmed and your points are syncing. Refresh again in a moment.')}</Notice>
+            {returnHasCredit ? <Notice tone="good">{L('余额已到账。', 'Your balance has been topped up.')}</Notice>
+              : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，余额仍在处理中。稍后刷新状态；如仍未到账，请联系支持。', 'Payment is confirmed and your balance is still processing. Refresh later; contact support if it remains missing.')}</Notice>
+                : returnOrder.status === 'PAID' || returnOrder.status === 'SUCCEEDED' ? <Notice tone="info">{L('付款已确认，正在同步余额。稍后可以再次刷新。', 'Payment is confirmed and your balance is syncing. Refresh again in a moment.')}</Notice>
                   : returnOrder.status === 'FAILED' || returnOrder.status === 'EXPIRED' || returnOrder.status === 'CANCELLED' ? <Notice tone="bad">{L('这笔充值没有完成。', 'This recharge did not complete.')}</Notice>
                     : <Notice tone="info">{L('付款状态尚未确认，可以稍后刷新。', 'Payment is not confirmed yet. You can refresh again later.')}</Notice>}
             <p className="ol-muted" style={{ marginTop: 10 }}>{L('创建时间', 'Created')}: {formatTime(returnOrder.createdAt)}{returnOrder.paidAt ? ` · ${L('付款时间', 'Paid')}: ${formatTime(returnOrder.paidAt)}` : ''}</p>
@@ -160,9 +161,9 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
           </> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
-    <Panel title={L('选择充值金额', 'Choose an amount')} desc={L('选择金额，付款确认后积分自动到账。', 'Choose an amount. Points arrive after payment is confirmed.')}>
+    <Panel title={L('选择充值金额', 'Choose an amount')} desc={L('选择金额，付款确认后自动计入美元余额（USDT 按 1:1），余额长期有效。', 'Choose an amount. It is added to your US dollar balance (USDT 1:1) once payment is confirmed, and never expires.')}>
       <div className="ol-row" style={{ alignItems: 'center', gap: 16, marginBottom: 18, flexWrap: 'wrap' }}>
-        <span className="oc-kpi-icon" data-tone="seal"><WalletCards size={17} aria-hidden="true" /></span><span>{L('当前积分余额', 'Current points balance')}</span><strong className="ol-num" style={{ fontSize: 22 }}>{overview.data.pointsBalance} {L('积分', 'points')}</strong>
+        <span className="oc-kpi-icon" data-tone="seal"><WalletCards size={17} aria-hidden="true" /></span><span>{L('当前余额', 'Current balance')}</span><strong className="ol-num" style={{ fontSize: 22 }}>{usd(overview.data.pointsBalance)}</strong>
       </div>
       {amountUnavailable ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
         : <>
@@ -172,13 +173,13 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
               return <button key={amountMinor} type="button" className="ol-choice" style={{ '--i': index } as CSSProperties} aria-pressed={selectedMinor === amountMinor}
                 disabled={result.points === null || creating} onClick={() => chooseAmount(amountMinor)}>
                 <strong>{formatRechargeAmount(amountMinor, rules!, LOCALE)}</strong>
-                <small>{result.points === null ? L('当前档位不可用', 'This amount is unavailable') : <>{result.points} {L('积分', 'points')}</>}</small>
+                <small>{result.points === null ? L('当前档位不可用', 'This amount is unavailable') : <>{L('到账', 'Get')} {usd(result.points)}</>}</small>
               </button>;
             })}
           </div>
-          {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法按当前规则兑换为整数积分。', 'This amount cannot be converted to whole points with the current rules.')}</Notice>}
+          {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</Notice>}
           <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 16, marginTop: 18, flexWrap: 'wrap' }}>
-            <div><small className="ol-muted">{L('预计获得', 'Points to receive')}</small><div className="ol-num" style={{ fontSize: 23 }}>{conversion?.points ?? '—'} {L('积分', 'points')}</div></div>
+            <div><small className="ol-muted">{L('到账余额', 'Added to balance')}</small><div className="ol-num" style={{ fontSize: 23 }}>{conversion?.points === null || conversion?.points === undefined ? '—' : usd(conversion.points)}</div></div>
             <Button disabled={!canSubmit} onClick={() => void submit()}>{creating ? L('正在创建订单…', 'Creating order…') : <>{L('继续支付', 'Continue to payment')} <ArrowRight size={15} aria-hidden="true" /></>}</Button>
           </div>
           {createError && <div style={{ marginTop: 12 }}><ErrorBox error={createError} onRetry={() => void submit()} /></div>}

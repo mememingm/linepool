@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Req, UseGuar
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { ownlinePcWebhookSecretInputSchema } from '@linepool/contracts/ownline';
+import { ownlinePcWebhookCallbackInputSchema, ownlinePcWebhookSecretInputSchema } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { ApiFailure, SchemaPipe, SignedWebhook } from '../http.js';
@@ -43,6 +43,13 @@ export class OwnlineAgentPcWebhookController {
   @Post('route')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async issue(@Req() request: SessionRequest) { return { data: await this.webhooks.agentIssueRoute(request.user) }; }
+
+  @Put('callback')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async saveCallback(@Req() request: SessionRequest,
+    @Body(new SchemaPipe(ownlinePcWebhookCallbackInputSchema)) input: { callbackUrl: string | null }) {
+    return { data: await this.webhooks.agentSaveCallbackUrl(request.user, input.callbackUrl) };
+  }
 
   @Put()
   @Throttle({ default: { limit: 10, ttl: 60000 } })

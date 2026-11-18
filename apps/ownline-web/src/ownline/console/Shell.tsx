@@ -4,6 +4,7 @@ import { Brand, LangToggle, ThemeToggle, go } from '../ui';
 import { BrandSymbol } from '../BrandMark';
 import { AlertList, type AlertItem } from './kit';
 import './console.css';
+import './receipt.css';
 import { L } from '../i18n';
 
 export type NavItem = { path: string; label: string; icon: LucideIcon; badge?: number; desc?: string };

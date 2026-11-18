@@ -40,6 +40,15 @@ export const ownlinePageQuerySchema = z.object({ cursor: cursorSchema.optional()
 const page = <T extends z.ZodTypeAny>(item: T) => z.object({ items: z.array(item), nextCursor: cursorSchema.nullable() });
 const data = <T extends z.ZodTypeAny>(schema: T) => z.object({ data: schema });
 
+const buyerKey = z.object({ suffix: z.string().min(1), createdAt: timestamp });
+export const ownlineBuyerKeyStateSchema = z.object({ key: buyerKey.nullable() });
+export const ownlineBuyerKeyCreatedSchema = z.object({ key: buyerKey, secret: z.string().min(1) });
+export const ownlineBuyerKeyRevokedSchema = z.object({ revoked: z.boolean() });
+export const ownlineBuyerApiNumbersSchema = page(z.strictObject({ leaseId: uuid, number: ownlinePhoneSchema, expiresAt: timestamp }));
+const receiptEvent = z.strictObject({ messageId: uuid, leaseId: uuid, receivedAt: timestamp });
+export const ownlineBuyerApiEventsSchema = page(receiptEvent);
+export type OwnlineReceiptNotification = z.infer<typeof receiptEvent> & { type: 'sms.received' };
+
 // ---------------------------------------------------------------- errors
 export const ownlineErrorCodes = [
   'VALIDATION_ERROR', 'UNAUTHENTICATED', 'FORBIDDEN', 'NOT_FOUND', 'IDEMPOTENCY_KEY_REQUIRED', 'IDEMPOTENCY_CONFLICT',
@@ -145,6 +154,8 @@ export const ownlinePackPurchaseSchema = z.object({ id: uuid, orderNo: ownlineOr
 /** GET /api/ownline/leases/:id */
 export const ownlineLeaseDetailSchema = z.object({ lease: ownlineLeaseSchema, periods: z.array(ownlinePeriodSchema), packs: z.array(ownlinePackPurchaseSchema), forwardingTargetCount: z.number().int().nonnegative() });
 export type OwnlineLeaseDetail = z.infer<typeof ownlineLeaseDetailSchema>;
+export { matchOwnlineCode } from './ownline-code.js';
+
 /** GET /api/ownline/leases/:id/messages?cursor= — only messages received inside this buyer's own paid periods (P2). */
 export const ownlineMessageSchema = z.object({
   id: uuid, sender: z.string(), body: z.string(), code: z.string().nullable(), receivedAt: timestamp, readAt: timestamp.nullable(),
@@ -172,13 +183,15 @@ export type OwnlineHoldOptions = z.infer<typeof ownlineHoldOptionsSchema>;
 // ---------------------------------------------------------------- buyer forwarding (verified targets; free)
 export const ownlineForwardChannelSchema = z.enum(['EMAIL', 'TELEGRAM', 'WEBHOOK', 'FEISHU', 'WECOM']);
 export type OwnlineForwardChannel = z.infer<typeof ownlineForwardChannelSchema>;
+const forwardContentMode = z.enum(['CODE_ONLY', 'FULL', 'EVENT']);
 export const ownlineForwardTargetInputSchema = z.strictObject({
   channel: ownlineForwardChannelSchema, destination: z.string().trim().max(2048),
-  scope: z.enum(['ALL', 'LEASE']), leaseId: uuid.nullable().optional(), contentMode: z.enum(['CODE_ONLY', 'FULL']).default('CODE_ONLY'),
-}).refine(value => value.scope === 'LEASE' ? Boolean(value.leaseId) : !value.leaseId, { message: 'Lease scope requires a lease; all-number scope must omit it' });
+  scope: z.enum(['ALL', 'LEASE']), leaseId: uuid.nullable().optional(), contentMode: forwardContentMode.default('CODE_ONLY'),
+}).refine(value => value.scope === 'LEASE' ? Boolean(value.leaseId) : !value.leaseId, { message: 'Lease scope requires a lease; all-number scope must omit it' })
+  .refine(value => value.contentMode !== 'EVENT' || value.channel === 'WEBHOOK', { message: 'Receipt events require a Webhook' });
 export type OwnlineForwardTargetInput = z.infer<typeof ownlineForwardTargetInputSchema>;
 export const ownlineForwardTargetUpdateInputSchema = z.strictObject({
-  contentMode: z.enum(['CODE_ONLY', 'FULL']).optional(), status: z.enum(['ACTIVE', 'PAUSED']).optional(),
+  contentMode: forwardContentMode.optional(), status: z.enum(['ACTIVE', 'PAUSED']).optional(),
 }).refine(value => value.contentMode !== undefined || value.status !== undefined);
 export type OwnlineForwardTargetUpdateInput = z.infer<typeof ownlineForwardTargetUpdateInputSchema>;
 export const ownlineForwardVerifyInputSchema = z.strictObject({ code: z.string().regex(/^\d{6}$/) });
@@ -186,7 +199,7 @@ export type OwnlineForwardVerifyInput = z.infer<typeof ownlineForwardVerifyInput
 export const ownlineForwardMockBindInputSchema = z.strictObject({ token: z.string().min(1).max(256), chatId: z.string().regex(/^-?\d{1,20}$/) });
 export const ownlineForwardTargetSchema = z.object({
   id: uuid, channel: ownlineForwardChannelSchema, destination: z.string(), scope: z.enum(['ALL', 'LEASE']), leaseId: uuid.nullable(),
-  contentMode: z.enum(['CODE_ONLY', 'FULL']), status: z.enum(['PENDING_VERIFY', 'ACTIVE', 'PAUSED', 'DISABLED']),
+  contentMode: forwardContentMode, status: z.enum(['PENDING_VERIFY', 'ACTIVE', 'PAUSED', 'DISABLED']),
   verifiedAt: timestamp.nullable(), consecutiveFailures: z.number().int().nonnegative(), createdAt: timestamp,
 });
 export type OwnlineForwardTarget = z.infer<typeof ownlineForwardTargetSchema>;
@@ -218,10 +231,11 @@ export type OwnlinePackInput = z.infer<typeof ownlinePackInputSchema>;
 // ---------------------------------------------------------------- points (session)
 /** GET /api/ownline/points?cursor= */
 export const ownlinePointEntrySchema = z.object({
-  id: z.string(), kind: z.enum(['GRANT', 'SPEND', 'REFUND', 'OTHER', 'RECHARGE']), points: z.number().int(), balanceAfter: z.number().int(),
+  id: z.string(), kind: z.enum(['GRANT', 'SPEND', 'REFUND', 'OTHER', 'RECHARGE', 'REFERRAL']), points: z.number().int(), balanceAfter: z.number().int(),
   description: z.string(), orderNo: ownlineOrderNoSchema.nullable(), createdAt: timestamp,
 });
-export const ownlinePointsSchema = z.object({ balance: z.number().int(), items: z.array(ownlinePointEntrySchema), nextCursor: cursorSchema.nullable() });
+/** Wallet amounts are US cents (2026-11-18). `balance` is everything spendable; `bonus` is the non-withdrawable part of it. */
+export const ownlinePointsSchema = z.object({ balance: z.number().int(), bonus: z.number().int().default(0), items: z.array(ownlinePointEntrySchema), nextCursor: cursorSchema.nullable() });
 export type OwnlinePoints = z.infer<typeof ownlinePointsSchema>;
 
 // ---------------------------------------------------------------- recharge (official OwnLine buyers and admin)
@@ -282,7 +296,8 @@ export const ownlineUnavailableReasonSchema = z.enum(['OFFLINE', 'EXPIRED', 'EXP
 export type OwnlineUnavailableReason = z.infer<typeof ownlineUnavailableReasonSchema>;
 export const ownlineAgentNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema.nullable(), status: ownlineNumberStatusSchema, leaseExpiresAt: timestamp.nullable(),
   unavailableReason: ownlineUnavailableReasonSchema.nullable(), pcExpiresAt: timestamp.nullable(), listed: z.boolean() });
-export const ownlineAgentNumbersSchema = z.object({ items: z.array(ownlineAgentNumberSchema) });
+export const ownlineAgentNumbersSchema = z.object({ items: z.array(ownlineAgentNumberSchema),
+  syncProblem: z.string().nullable().optional(), lastSyncedAt: timestamp.nullable().optional() });
 /** GET /api/ownline/agent/shop ; PATCH /api/ownline/agent/shop */
 export const ownlineShopThemeSchema = z.enum(['teal', 'ink', 'amber', 'rose', 'violet', 'slate']);
 export const ownlineShopProfileInputSchema = z.strictObject({
@@ -327,7 +342,8 @@ export const ownlineListingInputSchema = z.strictObject({ numberIds: z.array(uui
 export type OwnlineListingInput = z.infer<typeof ownlineListingInputSchema>;
 
 /** GET /api/ownline/agent/buyers?search= ; POST /api/ownline/agent/buyers/:id/points (Idempotency-Key). */
-export const ownlineAgentBuyerSchema = z.object({ id: uuid, email: z.string(), displayName: z.string(), balance: z.number().int(), createdAt: timestamp });
+export const ownlineAgentBuyerSchema = z.object({ id: uuid, email: z.string(), displayName: z.string(), balance: z.number().int(), createdAt: timestamp,
+  canAdjustPoints: z.boolean() });
 export type OwnlineAgentBuyer = z.infer<typeof ownlineAgentBuyerSchema>;
 export const ownlineAgentBuyersSchema = z.object({ items: z.array(ownlineAgentBuyerSchema) });
 export const ownlineAgentBuyersQuerySchema = z.strictObject({ search: z.string().trim().max(120).optional() });
@@ -427,6 +443,17 @@ export const ownlineAgentPcWebhookSchema = z.object({
 export type OwnlineAgentPcWebhook = z.infer<typeof ownlineAgentPcWebhookSchema>;
 /** The signing secret PinClode shows once when the receive webhook is created. */
 export const ownlinePcWebhookSecretInputSchema = z.strictObject({ secret: z.string().trim().min(8).max(512) });
+/** A manually configured receive endpoint; null restores the generated address. */
+export const ownlinePcWebhookCallbackInputSchema = z.strictObject({
+  callbackUrl: z.string().trim().max(2048).nullable(),
+}).superRefine(({ callbackUrl }, context) => {
+  if (callbackUrl === null) return;
+  try {
+    const url = new URL(callbackUrl);
+    if (/^https?:\/\//i.test(callbackUrl) && !url.username && !url.password && !url.hash) return;
+  } catch { /* Invalid absolute URL. */ }
+  context.addIssue({ code: 'custom', path: ['callbackUrl'], message: 'Enter an absolute HTTP or HTTPS URL without credentials or a fragment' });
+});
 
 // ---------------------------------------------------------------- response envelopes
 export const ownlineResponses = {

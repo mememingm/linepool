@@ -22,6 +22,16 @@
 
 白标店铺：`/s/:slug`，只展示、不下单。
 
+### 买家 API 接入
+
+买家在登录店铺的 `/app/api` 创建或撤销只读密钥。每个账号最多一把有效密钥，创建时显示完整值。服务端请求使用同一店铺域名，通过 `Authorization: Bearer <key>` 认证。轮换时先撤销旧密钥，再生成新密钥。
+
+- `GET /api/ownline/v1/numbers` 返回本人在租号码的 `leaseId`、`number`、`expiresAt`。
+- `GET /api/ownline/v1/numbers/:leaseId/events` 按接收时间从新到旧返回 `messageId`、`leaseId` 和 `receivedAt`。两个接口都支持 `limit` 和 `cursor`。下一页使用响应里的 `data.nextCursor`。
+- 在 `/app/forwarding` 为 Webhook 选择收件事件模式。回调 JSON 的 `type` 为 `sms.received`，其余三个字段与查询接口一致。接收端使用 Webhook 自己的签名密钥，对原始 HTTP 正文字节计算 HMAC-SHA256，核对 `X-Signature`，然后按 `messageId` 去重。
+
+启用买家 API 的数据库前置条件是 OwnLine 迁移 `068`。
+
 ## 3. 功能现状（2026-11-13）
 
 | 功能 | 状态 | 说明 |

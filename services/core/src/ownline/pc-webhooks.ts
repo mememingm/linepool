@@ -20,7 +20,7 @@ const envelopeSchema = z.object({
 }).passthrough();
 
 type WebhookRow = {
-  connection_id: string; route_token: string; secret_encrypted: Buffer | null; enabled: boolean;
+  connection_id: string; route_token: string; callback_url: string | null; secret_encrypted: Buffer | null; enabled: boolean;
   last_event_at: Date | null; last_test_at: Date | null; last_rejected_at: Date | null; last_rejected_reason: string | null;
 };
 type ConnectionRow = {
@@ -63,7 +63,7 @@ export class OwnlinePcWebhooks {
 
   // ---------------------------------------------------------------- views
   private readonly selectSql = `SELECT a.id,a.subject,a.external_account_id,g.name AS agent_name,a.auth_status,
-      w.route_token,w.enabled,(w.secret_encrypted IS NOT NULL) AS secret_set,w.last_event_at,w.last_test_at,
+      w.route_token,w.callback_url,w.enabled,(w.secret_encrypted IS NOT NULL) AS secret_set,w.last_event_at,w.last_test_at,
       w.last_rejected_at,w.last_rejected_reason
     FROM upstream_accounts a LEFT JOIN agents g ON g.id=a.agent_id LEFT JOIN ownline_pc_webhooks w ON w.connection_id=a.id
     WHERE a.storefront_id='ownline' AND a.owner_kind='AGENT' AND a.provider='pingcode' AND NOT a.historical_only`;
@@ -71,7 +71,7 @@ export class OwnlinePcWebhooks {
     return {
       connectionId: row.id, agentName: row.agent_name, subject: row.subject, authStatus: row.auth_status,
       configured: Boolean(row.route_token), secretSet: Boolean(row.secret_set), enabled: row.enabled ?? false,
-      callbackUrl: row.route_token ? this.callbackUrl(row.route_token) : null,
+      callbackUrl: row.route_token ? row.callback_url ?? this.callbackUrl(row.route_token) : null,
       lastEventAt: row.last_event_at?.toISOString() ?? null, lastTestAt: row.last_test_at?.toISOString() ?? null,
       lastRejectedAt: row.last_rejected_at?.toISOString() ?? null, lastRejectedReason: row.last_rejected_reason ?? null,
     };
@@ -125,6 +125,20 @@ export class OwnlinePcWebhooks {
     await this.issueRoute(user.id, await this.requireAgentConnection(user));
     return this.agentView(user);
   }
+  async agentSaveCallbackUrl(user: { id: string; authKind: string; agentId?: string | null }, callbackUrl: string | null) {
+    const connectionId = await this.requireAgentConnection(user);
+    await this.db.transaction(async client => {
+      await this.requireConnection(client, connectionId);
+      await client.query(`INSERT INTO ownline_pc_webhooks(connection_id,route_token,secret_encrypted,callback_url,created_by)
+        VALUES($1,$2,NULL,$3,$4) ON CONFLICT(connection_id) DO UPDATE
+          SET callback_url=EXCLUDED.callback_url,updated_at=now()`,
+      [connectionId, randomBytes(24).toString('base64url'), callbackUrl, user.id]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_PC_WEBHOOK_CALLBACK',$2,'Agent saved a PinClode receive-webhook callback address',NULL,$3::jsonb)`,
+      [user.id, connectionId, JSON.stringify({ callbackUrl })]);
+    });
+    return this.agentView(user);
+  }
   async agentSaveSecret(user: { id: string; authKind: string; agentId?: string | null }, secret: string) {
     await this.saveSecret(user.id, await this.requireAgentConnection(user), secret);
     return this.agentView(user);
@@ -154,6 +168,10 @@ export class OwnlinePcWebhooks {
 
   async remove(actorId: string, connectionId: string) {
     await this.db.transaction(async client => {
+      // Only OwnLine connections; historical ones may still be cleaned up.
+      const { rowCount } = await client.query(`SELECT 1 FROM upstream_accounts WHERE id=$1 AND storefront_id='ownline'
+        AND provider='pingcode' FOR UPDATE`, [connectionId]);
+      if (!rowCount) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection not found');
       await client.query('DELETE FROM ownline_pc_webhooks WHERE connection_id=$1', [connectionId]);
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
         VALUES($1,'OWNLINE_PC_WEBHOOK_REMOVED',$2,'Administrator removed a PinClode receive webhook',NULL,NULL)`, [actorId, connectionId]);
@@ -186,8 +204,11 @@ export class OwnlinePcWebhooks {
 
   // ---------------------------------------------------------------- receiver
   async receive(token: string, rawBody: Buffer, headers: WebhookHeaders): Promise<{ accepted: true; duplicate?: true; test?: true }> {
+    // The route must belong to an OwnLine PinClode connection; anything else looks like a missing route.
     const { rows: [hook] } = await this.db.query<WebhookRow>(
-      'SELECT * FROM ownline_pc_webhooks WHERE route_token=$1 AND enabled', [token]);
+      `SELECT w.* FROM ownline_pc_webhooks w JOIN upstream_accounts a ON a.id=w.connection_id
+        AND a.storefront_id='ownline' AND a.provider='pingcode'
+        WHERE w.route_token=$1 AND w.enabled`, [token]);
     // Unknown tokens look exactly like a missing route.
     if (!hook) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     const reject = async (reason: string, status = 401): Promise<never> => {
@@ -228,7 +249,7 @@ export class OwnlinePcWebhooks {
       console.log('PC webhook accepted', JSON.stringify({ connectionId: hook.connection_id, event: envelope.event, eventId: envelope.eventId }));
       if (envelope.event === 'sms.received' || envelope.event === 'mms.received') {
         // Pull this connection's messages now; the Worker scheduler runs every second.
-        await client.query(`UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1 AND status='ACTIVE'
+        await client.query(`UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1 AND storefront_id='ownline' AND status='ACTIVE'
           AND (next_poll_at IS NULL OR next_poll_at>now())`, [hook.connection_id]);
       }
       return { accepted: true as const };

@@ -182,6 +182,12 @@ const schema = z.object({
   OWNLINE_TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
   OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
+  // Referral (2026-11-18): inviter gets RATE% of each friend order's cash part as bonus, SETTLE days after completion,
+  // for orders within REWARD_DAYS of the friend's sign-up (0 = no limit). Official shop buyers only.
+  OWNLINE_REFERRAL_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  OWNLINE_REFERRAL_RATE_PERCENT: z.coerce.number().int().min(1).max(50).default(6),
+  OWNLINE_REFERRAL_REWARD_DAYS: z.coerce.number().int().min(0).max(3650).default(365),
+  OWNLINE_REFERRAL_SETTLE_DAYS: z.coerce.number().int().min(0).max(90).default(7),
   // Hosts that serve the official shop, the agent workbench and the admin console (comma list; WEB_ORIGIN's host is always included).
   OWNLINE_OFFICIAL_HOSTS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
   // How agent shop domains prove control: a DNS TXT record, or (non-production sandboxes only) an automatic mock pass.

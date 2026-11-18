@@ -231,9 +231,9 @@ export class OwnlineShops {
     return result;
   }
 
-  private async trustedAgentId(user: User) {
+  private async trustedAgentId(user: User, client: SqlClient = this.db) {
     if (user.authKind !== 'PINCLODE' || !user.agentId) throw new ApiFailure(403, 'AGENT_REQUIRED', 'A trusted PinClode agent login is required');
-    const { rows: [agent] } = await this.db.query<{ id: string }>(`SELECT g.id FROM agents g JOIN users u ON u.id=g.user_id
+    const { rows: [agent] } = await client.query<{ id: string }>(`SELECT g.id FROM agents g JOIN users u ON u.id=g.user_id
       JOIN pc_agent_identities i ON i.agent_id=g.id AND i.user_id=g.user_id
       WHERE g.id=$1 AND g.user_id=$2 AND g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
         AND i.site_id='ownline' AND i.application_id=$3 AND i.issuer=$4`,
@@ -244,8 +244,8 @@ export class OwnlineShops {
 
   /** The signed-in agent's own shop (official or not). Never takes a shop id from the client. */
   async requireAgentShop(user: User, client?: SqlClient, lock = false): Promise<AgentShopRef> {
-    const agentId = await this.trustedAgentId(user);
     const runner: SqlClient = client ?? this.db;
+    const agentId = await this.trustedAgentId(user, runner);
     const { rows: [shop] } = await runner.query<{ id: string; connection_id: string; status: ShopStatus; kind: 'OFFICIAL' | 'AGENT' }>(
       `SELECT id,connection_id,status,kind FROM shops WHERE site_id='ownline' AND agent_id=$1
         ORDER BY (status='ACTIVE') DESC,created_at DESC,id LIMIT 1 ${lock ? 'FOR UPDATE' : ''}`, [agentId]);
@@ -371,7 +371,7 @@ export class OwnlineShops {
   /** Public image bytes; only assets of active shops are served. */
   async asset(id: string) {
     const { rows: [row] } = await this.db.query<{ content_type: string; bytes: Buffer; sha256: string }>(`SELECT a.content_type,a.bytes,a.sha256
-      FROM ownline_shop_assets a JOIN shops sh ON sh.id=a.shop_id AND sh.status='ACTIVE' WHERE a.id=$1`, [id]);
+      FROM ownline_shop_assets a JOIN shops sh ON sh.id=a.shop_id AND sh.site_id='ownline' AND sh.status='ACTIVE' WHERE a.id=$1`, [id]);
     if (!row) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     return row;
   }

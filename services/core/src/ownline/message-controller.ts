@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg';
 import { Body, Controller, Get, Headers, Injectable, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import {
+  matchOwnlineCode,
   ownlineMarkReadInputSchema, ownlinePackInputSchema, ownlinePageQuerySchema,
 } from '@linepool/contracts/ownline';
 import type { OwnlineMessage } from '@linepool/contracts/ownline';
@@ -13,7 +14,7 @@ import { ownlineCursor, ownlinePage, requireLocalBuyer } from './messaging-acces
 import { OwnlineSmsPacks } from './quota.js';
 
 type MessageRow = {
-  id: string; sender: string; body: string; code: string | null; received_at: Date; read_at: Date | null;
+  id: string; sender: string; body: string; received_at: Date; read_at: Date | null;
 };
 type PageQuery = z.infer<typeof ownlinePageQuerySchema>;
 
@@ -53,7 +54,7 @@ export class OwnlineMessaging {
     return this.db.transaction(async client => {
       await requireLocalBuyer(client, userId);
       const lease = await this.ownedLease(client, userId, leaseId);
-      const { rows } = await client.query<MessageRow>(`SELECT m.id,m.sender,m.body,m.code,m.received_at,
+      const { rows } = await client.query<MessageRow>(`SELECT m.id,m.sender,m.body,m.received_at,
           r.read_at FROM ownline_messages m
         LEFT JOIN ownline_message_reads r ON r.message_id=m.id AND r.user_id=$2
         WHERE m.number_id=$3 AND ${visibleMessage}
@@ -62,7 +63,7 @@ export class OwnlineMessaging {
       [leaseId, userId, lease.number_id, position?.time ?? null, position?.id ?? null, input.limit + 1]);
       const page = ownlinePage(rows, input.limit, scope, row => row.received_at);
       const items: OwnlineMessage[] = page.items.map(row => ({
-        id: row.id, sender: row.sender, body: row.body, code: row.code,
+        id: row.id, sender: row.sender, body: row.body, code: matchOwnlineCode(row.body)?.code ?? null,
         receivedAt: row.received_at.toISOString(), readAt: row.read_at ? row.read_at.toISOString() : null,
       }));
       return { items, nextCursor: page.nextCursor };

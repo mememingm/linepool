@@ -369,7 +369,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         if (!this.ownlineDelivery) throw new Error('OwnLine delivery service is not registered');
         await deliverOwnlineSafely(client, this.ownlineDelivery, {
           provider: item.provider, externalMessageId: item.externalMessageId, connectionId: account.id,
-          numberId: receipt.number_id!, occurredAt: item.occurredAt, sender: item.sender, body: item.content, code: item.code,
+          numberId: receipt.number_id!, occurredAt: item.occurredAt, sender: item.sender, body: item.content,
         });
       }
       return imported;

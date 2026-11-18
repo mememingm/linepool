@@ -43,8 +43,8 @@ function ShopPage({ shop: s, transactional = false }: { shop: OwnlineShopShowcas
       })}</div> : <p className="ol-muted">{L('暂时没有可选号码。', 'No numbers available right now.')}</p>}
     </section>
     <section className="ol-card" id="faq" style={{ marginTop: 28 }}>
-      <h2 style={{ fontSize: 17 }}>{L('租号与积分', 'Rentals and points')}</h2>
-      <p style={{ marginTop: 10 }}>{L('买家在本店用积分租号。积分由店主发放，你在站外向店主付款，平台不经手店铺销售款。', 'Rent a number here with points issued by the owner. Pay the owner outside the site; the platform does not handle shop sales proceeds.')}</p>
+      <h2 style={{ fontSize: 17 }}>{L('租号与付款', 'Rentals and payment')}</h2>
+      <p style={{ marginTop: 10 }}>{L('买家在本店用余额租号。余额由店主充值，你在站外向店主付款，本店不在线收款。', 'Rent a number here from a balance the owner tops up. Pay the owner outside the site; this shop does not take payments online.')}</p>
       <p className="ol-muted" style={{ marginTop: 10 }}>{transactional ? L('请在本店域名注册、登录，租号后在“我的号码”查看验证码。号码只收短信，不能发送。', 'Register and sign in on this shop domain. After renting, view verification codes in My numbers. Numbers receive SMS only and cannot send messages.') : L('这是店铺预览。请向店主索取已绑定的店铺域名，在该域名注册并租号。', 'This is a shop preview. Ask the owner for the bound shop domain to register and rent a number.')}</p>
     </section>
     <section className="ol-card" style={{ marginTop: 28 }}>

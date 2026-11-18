@@ -13,6 +13,7 @@ import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { compensatePoints, lockPointAccount } from '../points-wallet.js';
 import { shopHasPlanSql } from './commerce-common.js';
+import { addBonus } from './funding.js';
 
 const uuidSchema = z.uuid();
 const adminGrantScope = 'admin_points_grant';
@@ -267,8 +268,10 @@ export class OwnlineAdmin {
       const beforeBalance = account.available_points;
       const businessId = `${adminGrantScope}:${actorId}:${key}`;
       const ledger = await compensatePoints(client, account, {
-        points: input.points, actorId, reason: '官方发放积分', businessId, allowPinclodeAdmin: true,
+        points: input.points, actorId, reason: '官方发放', businessId, allowPinclodeAdmin: true,
       });
+      // Official grants are bonus (spend-only, spent first, marketing cost), not cash (2026-11-18).
+      if (account.available_points > beforeBalance) await addBonus(client, account, account.available_points - beforeBalance);
       const result = { balance: ledger.balance_after, points: input.points };
       await writeAudit(client, actorId, 'OWNLINE_POINTS_GRANT', targetUserId, input.reason,
         { balance: beforeBalance }, result);

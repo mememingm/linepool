@@ -5,7 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import nodemailer, { type Transporter } from 'nodemailer';
 import type { PoolClient } from 'pg';
-import type { OwnlineForwardChannel } from '@linepool/contracts/ownline';
+import type { OwnlineForwardChannel, OwnlineReceiptNotification } from '@linepool/contracts/ownline';
 import { Environment } from '../environment.js';
 
 export type ForwardMessage = {
@@ -226,27 +226,24 @@ export class OwnlineForwardSenders {
       return parsed.result?.message_id === undefined ? null : String(parsed.result.message_id);
     }
 
-    let endpoint = destination;
-    if (channel === 'WEBHOOK') {
-      if (!secret) throw new ForwardSendError('webhook_secret_missing');
-      const payload = webhookPayload(message);
-      const body = JSON.stringify(payload);
-      const timestamp = Math.floor(Date.now() / 1000).toString();
-      const signature = createHmac('sha256', secret).update(body).digest('hex');
-      const result = await postJson(endpoint, payload, this.config.NODE_ENV !== 'production', {
-        'X-Timestamp': timestamp,
-        'X-Signature': `sha256=${signature}`,
-      });
-      requireSuccess(result);
-      return null;
-    }
+    if (channel === 'WEBHOOK') return this.sendWebhook(destination, secret, webhookPayload(message));
 
     if (!secret) throw new ForwardSendError('destination_rejected');
-    endpoint = secret;
+    const endpoint = secret;
     const payload = channel === 'FEISHU'
       ? { msg_type: 'text', content: { text: message } }
       : { msgtype: 'text', text: { content: message } };
     const result = await postJson(endpoint, payload);
+    requireSuccess(result);
+    return null;
+  }
+
+  async sendWebhook(endpoint: string, secret: string | null, payload: OwnlineReceiptNotification | { message: string; sentAt: string }) {
+    if (!secret) throw new ForwardSendError('webhook_secret_missing');
+    const signature = createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
+    const result = await postJson(endpoint, payload, this.config.NODE_ENV !== 'production', {
+      'X-Timestamp': Math.floor(Date.now() / 1000).toString(), 'X-Signature': `sha256=${signature}`,
+    });
     requireSuccess(result);
     return null;
   }

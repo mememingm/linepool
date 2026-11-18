@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { BellRing, CheckCircle2, Circle, CircleDot } from 'lucide-react';
 import type { OwnlineAgentPcWebhook, OwnlinePcWebhook } from '@linepool/contracts/ownline';
+import { ownlinePcWebhookCallbackInputSchema } from '@linepool/contracts/ownline';
 import { api } from '../api';
 import { Button, CopyButton, ErrorBox, Modal, Notice, formatTime, useLoad, useTitle } from '../ui';
 import { PageHead, Panel, Pill, SkeletonRows, type Tone } from '../console/kit';
 import { L } from '../i18n';
 
-export type PushState = 'NO_CONNECTION' | 'NO_URL' | 'NO_SECRET' | 'WAITING_TEST' | 'REJECTED' | 'OK';
+export type PushState = 'NO_CONNECTION' | 'NO_URL' | 'NO_SECRET' | 'WAITING_PUSH' | 'REJECTED' | 'OK';
 
 /** Where the agent is in the four-step PinClode receive-webhook setup. */
 export function pushState(item: OwnlinePcWebhook | null | undefined): PushState {
@@ -15,14 +16,14 @@ export function pushState(item: OwnlinePcWebhook | null | undefined): PushState 
   if (!item.secretSet) return 'NO_SECRET';
   const lastOk = [item.lastEventAt, item.lastTestAt].filter(Boolean).sort().pop() ?? null;
   if (item.lastRejectedAt && (!lastOk || item.lastRejectedAt > lastOk)) return 'REJECTED';
-  return lastOk ? 'OK' : 'WAITING_TEST';
+  return lastOk ? 'OK' : 'WAITING_PUSH';
 }
 
 export const PUSH_LABEL: Record<PushState, { tone: Tone; label: string }> = {
   NO_CONNECTION: { tone: 'mute', label: L('先授权号码服务', 'Authorize the number service first') },
   NO_URL: { tone: 'warn', label: L('未配置短信推送', 'SMS push not set up') },
   NO_SECRET: { tone: 'warn', label: L('等待填写签名密钥', 'Waiting for the signing secret') },
-  WAITING_TEST: { tone: 'warn', label: L('等待 PinClode 发送测试', 'Waiting for a PinClode test') },
+  WAITING_PUSH: { tone: 'warn', label: L('等待首条短信推送', 'Waiting for the first SMS push') },
   REJECTED: { tone: 'bad', label: L('推送被拒绝', 'Push rejected') },
   OK: { tone: 'ok', label: L('推送正常', 'Receiving pushes') },
 };
@@ -30,7 +31,7 @@ export const PUSH_LABEL: Record<PushState, { tone: Tone; label: string }> = {
 const REJECT_HINT: Record<string, string> = {
   WEBHOOK_SIGNATURE_INVALID: L('签名对不上：OwnLine 里保存的密钥和 PinClode 显示的不一致，请重新复制密钥保存。', 'Signature mismatch: the saved secret differs from the one PinClode shows. Copy it again and save.'),
   WEBHOOK_SECRET_MISSING: L('还没有填写签名密钥，请完成第 3 步。', 'No signing secret saved yet — finish step 3.'),
-  WEBHOOK_TIMESTAMP_INVALID: L('推送时间和服务器时间相差太大，请稍后让 PinClode 再发一次。', 'The push timestamp is too far off; ask PinClode to send again shortly.'),
+  WEBHOOK_TIMESTAMP_INVALID: L('推送时间和服务器时间相差太大，请联系管理员核对时间，下一次短信推送会重新校验。', 'The push timestamp is too far off. Ask the administrator to check the clock; the next SMS push will be checked again.'),
 };
 
 type StepStatus = 'done' | 'current' | 'todo';
@@ -50,14 +51,20 @@ export function PushSetupPage() {
   const [error, setError] = useState<unknown>(null);
   const [secret, setSecret] = useState('');
   const [removing, setRemoving] = useState(false);
+  const [callbackDraft, setCallbackDraft] = useState<string | null>(null);
+  const [callbackSaved, setCallbackSaved] = useState(false);
   const hook = useLoad(signal => api.agentPcWebhook(signal), [], 5000);
   const run = async (action: () => Promise<OwnlineAgentPcWebhook>) => {
     setBusy(true); setError(null);
     try { await action(); hook.reload(); } catch (failure) { setError(failure); } finally { setBusy(false); }
   };
   const item = hook.data?.item;
+  const callbackValue = callbackDraft ?? item?.callbackUrl ?? '';
+  const callbackInput = callbackValue.trim() || null;
+  const callbackValid = ownlinePcWebhookCallbackInputSchema.safeParse({ callbackUrl: callbackInput }).success;
+  const callbackDirty = callbackDraft !== null && callbackValue.trim() !== (item?.callbackUrl ?? '');
   const state = pushState(item);
-  const order: PushState[] = ['NO_URL', 'NO_SECRET', 'WAITING_TEST', 'OK'];
+  const order: PushState[] = ['NO_URL', 'NO_SECRET', 'WAITING_PUSH', 'OK'];
   const at = state === 'REJECTED' ? 2 : order.indexOf(state);
   const status = (step: number): StepStatus => at > step || state === 'OK' ? 'done' : at === step ? 'current' : 'todo';
 
@@ -69,19 +76,30 @@ export function PushSetupPage() {
       : !item ? <Panel><Notice tone="warn">{L('请先在「服务连接」授权你的 PinClode 账号，再回来配置短信推送。', 'Authorize your PinClode account under Service connection first, then come back here.')} <a href="/agent/connection">{L('去授权', 'Authorize')}</a></Notice></Panel>
       : <div className="ol-stack" style={{ gap: 12 }}>
         {!hook.data.keyConfigured && <Notice tone="bad">{L('站点还没开启短信推送功能，请联系平台管理员。', 'SMS push is not enabled on this site yet; contact the platform administrator.')}</Notice>}
-        {!hook.data.publicBaseUrl && <Notice tone="warn">{L('站点还没有配置公网地址，下面的回调地址只显示路径，PinClode 暂时推送不进来。请联系平台管理员。', 'This site has no public address yet, so the callback below is only a path and PinClode cannot reach it. Contact the platform administrator.')}</Notice>}
+        {!hook.data.publicBaseUrl && !item.callbackUrl?.startsWith('http') && <Notice tone="warn">{L('站点还没有配置公网地址，请在第 1 步填写完整的 Webhook 地址。', 'This site has no public address yet. Enter a complete webhook URL in step 1.')}</Notice>}
         {Boolean(error) && <ErrorBox error={error} />}
 
-        <Step n={1} status={status(0)} title={L('生成你的专属回调地址', 'Get your callback URL')}>
-          {item.callbackUrl
-            ? <div className="ol-row" style={{ gap: 6, flexWrap: 'wrap' }}><code className="oc-mono" style={{ overflowWrap: 'anywhere' }}>{item.callbackUrl}</code><CopyButton text={item.callbackUrl} /></div>
-            : <div><Button disabled={busy || !hook.data.keyConfigured} onClick={() => void run(api.agentIssuePcWebhookRoute)}>{L('生成回调地址', 'Generate callback URL')}</Button></div>}
-          <small className="ol-muted">{L('这个地址只属于你的 PinClode 账号，不要发给别人。', 'This URL belongs to your PinClode account only; do not share it.')}</small>
+        <Step n={1} status={status(0)} title={L('设置你的回调地址', 'Set your callback URL')}>
+          <label className="ol-field"><span>{L('Webhook 地址', 'Webhook URL')}</span>
+            <input className="ol-input" type="url" value={callbackValue} placeholder="https://your-server.example/webhook" disabled={busy}
+              onChange={event => { setCallbackDraft(event.target.value); setCallbackSaved(false); }} />
+          </label>
+          <div className="ol-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <Button disabled={busy || !hook.data.keyConfigured || !callbackDirty || !callbackValid} onClick={() => void run(async () => {
+              const result = await api.agentSavePcWebhookCallback(callbackInput);
+              setCallbackDraft(result.item?.callbackUrl ?? ''); setCallbackSaved(true); return result;
+            })}>{L('保存回调地址', 'Save callback URL')}</Button>
+            {!item.configured && <Button variant="ghost" disabled={busy || !hook.data.keyConfigured} onClick={() => void run(api.agentIssuePcWebhookRoute)}>{L('生成默认地址', 'Generate default URL')}</Button>}
+            {item.callbackUrl && !callbackDirty && <CopyButton text={item.callbackUrl} label={L('复制已保存地址', 'Copy saved URL')} />}
+          </div>
+          {callbackDirty && !callbackValid && <Notice tone="bad">{L('请输入完整的 http:// 或 https:// 地址，不能包含账号密码或 # 片段。', 'Enter a complete http:// or https:// URL without credentials or a # fragment.')}</Notice>}
+          {callbackSaved && <Notice tone="good">{L('回调地址已保存，请在 PinClode 中同步更新。', 'Callback URL saved. Update it in PinClode too.')}</Notice>}
+          <small className="ol-muted">{L('可以填写自己的接收地址；留空保存可恢复当前账号的默认地址。要在本站处理推送，填写的接收服务需要将请求转到本站。', 'Use your own receiving URL, or save an empty field to restore this account\'s default. To process pushes here, your receiving service must forward them to this site.')}</small>
         </Step>
 
         <Step n={2} status={status(1)} title={L('在 PinClode 里新建「接收 Webhook」', 'Create a receive webhook in PinClode')}>
           <ol style={{ margin: 0, paddingLeft: 18, lineHeight: 1.8 }}>
-            <li>{L('用你的账号登录 PinClode，打开「API」页面。', 'Sign in to PinClode with your account and open the API page.')}</li>
+            <li>{L(`登录与本站相同的 PinClode 账号（${item.subject}），打开「API」页面。`, `Sign in to the same PinClode account used here (${item.subject}) and open the API page.`)}</li>
             <li>{L('找到「接收 Webhook」，把第 1 步的回调地址粘贴进去并保存。', 'Find "Receive webhook", paste the callback URL from step 1 and save.')}</li>
             <li>{L('保存后 PinClode 会显示一串「签名密钥」，复制它，只显示这一次。', 'PinClode then shows a signing secret once — copy it.')}</li>
           </ol>
@@ -98,12 +116,12 @@ export function PushSetupPage() {
           </div>}
         </Step>
 
-        <Step n={4} status={state === 'OK' ? 'done' : item.secretSet ? 'current' : 'todo'} title={L('在 PinClode 点「发送测试」', 'Click "Send test" in PinClode')}>
+        <Step n={4} status={state === 'OK' ? 'done' : item.secretSet ? 'current' : 'todo'} title={L('等待首条短信推送', 'Wait for the first SMS push')}>
           {state === 'OK'
-            ? <Notice tone="good">{L('已收到推送，配置完成。', 'Push received — setup complete.')} {item.lastEventAt ? L(`最近一次真实推送 ${formatTime(item.lastEventAt)}。`, `Last real push ${formatTime(item.lastEventAt)}.`) : L(`测试推送 ${formatTime(item.lastTestAt)} 已收到。`, `Test push received ${formatTime(item.lastTestAt)}.`)}</Notice>
+            ? <Notice tone="good">{L('已收到有效推送，配置完成。', 'Verified push received — setup complete.')} {item.lastEventAt ? L(`最近一次推送 ${formatTime(item.lastEventAt)}。`, `Last push ${formatTime(item.lastEventAt)}.`) : L(`最近一次验证回调 ${formatTime(item.lastTestAt)}。`, `Last verified callback ${formatTime(item.lastTestAt)}.`)}</Notice>
             : state === 'REJECTED'
-              ? <Notice tone="bad">{REJECT_HINT[item.lastRejectedReason ?? ''] ?? L(`推送被拒绝（${item.lastRejectedReason ?? ''}），请检查回调地址和密钥后再发一次测试。`, `Push rejected (${item.lastRejectedReason ?? ''}). Check the URL and secret, then send another test.`)}</Notice>
-              : <span className="ol-muted">{L('点完后这里会在几秒内自动变成“推送正常”。', 'This turns to "Receiving pushes" within a few seconds.')}</span>}
+              ? <Notice tone="bad">{REJECT_HINT[item.lastRejectedReason ?? ''] ?? L(`推送被拒绝（${item.lastRejectedReason ?? ''}），请核对同一账号的回调地址和密钥，下一条短信推送时会重新校验。`, `Push rejected (${item.lastRejectedReason ?? ''}). Check that the callback URL and secret belong to the same account; the next SMS push will be checked again.`)}</Notice>
+              : <span className="ol-muted">{L('让此账号的一个号码收到短信，PinClode 会自动通知本站。收到有效推送后，这里会自动更新为“推送正常”。', 'When a number on this account receives an SMS, PinClode automatically notifies this site. This page updates to "Receiving pushes" after a verified push arrives.')}</span>}
         </Step>
 
         {item.configured && <div><Button size="sm" variant="quiet" onClick={() => setRemoving(true)}>{L('停用短信推送', 'Turn off SMS push')}</Button></div>}

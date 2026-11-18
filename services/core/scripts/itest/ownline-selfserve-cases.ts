@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { openOwnlineTestServer, ownlineHostFetch } from './ownline-test-server.js';
+import { ownlineAgentBuyersSchema } from '@linepool/contracts/ownline';
+import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
 
 type ApiBody = { data?: unknown; error?: { code?: string; message?: string } };
 type HttpResult = { status: number; headers: Headers; text: string; body: ApiBody };
@@ -137,7 +139,7 @@ async function createScenario(db: Database, environment: Environment): Promise<S
   const suffix = randomUUID().replaceAll('-', '').slice(0, 10);
   const alphaAgent = await createAgent(db, environment, `alpha-${suffix}`);
   const betaAgent = await createAgent(db, environment, `beta-${suffix}`);
-  const server = await openOwnlineTestServer(db, environment, { alpha: alphaAgent.email, beta: betaAgent.email });
+  const server = await openOwnlineTestServer(db, environment, { alpha: alphaAgent.email, beta: betaAgent.email, admin: 'admin@ownline.local' });
   const officialHost = new URL(environment.values.WEB_ORIGIN).hostname;
   try {
     const alphaCookie = server.cookies['alpha'];
@@ -216,7 +218,7 @@ async function agentBuyerId(server: Scenario['server'], environment: Environment
     host, cookie: agent.cookie,
   });
   assertStatus(response, 200);
-  const data = apiData<{ items: Array<{ id: string; email: string; balance: number }> }>(response);
+  const data = ownlineAgentBuyersSchema.parse(response.body.data);
   const buyer = data.items.find(item => item.email === email);
   assert.ok(buyer, `agent must see buyer ${email} in its shop`);
   return buyer;
@@ -239,6 +241,7 @@ export async function runOwnlineSelfserveTests(db: Database, environment: Enviro
       const email = `buyer-${randomUUID()}@example.invalid`;
       const buyer = await registerBuyer(server, environment, alpha.host, email, 'Alpha-Selfserve-2026!', 'Alpha Buyer');
       const entry = await agentBuyerId(server, environment, officialHost, alpha, email);
+      assert.equal(entry.canAdjustPoints, true);
       const grant = await grantPoints(server, environment, officialHost, alpha, entry.id, 500);
       assert.deepEqual(grant, { balance: 500, delta: 500 });
 
@@ -304,6 +307,8 @@ export async function runOwnlineSelfserveTests(db: Database, environment: Enviro
       assertStatus(spoofedShop, 400);
       assert.equal(spoofedShop.body.error?.code, 'VALIDATION_ERROR');
 
+      const shopBefore = await send(server, environment, '/ownline/agent/shop', { host: officialHost, cookie: alpha.cookie });
+      assertStatus(shopBefore, 200);
       const secondShop = await send(server, environment, '/ownline/agent/shop', {
         host: officialHost, cookie: alpha.cookie, method: 'POST', body: {
           slug: `second-${alpha.slug}`, profile: { name: 'Second shop', intro: '', contact: '', footer: '', theme: 'amber', brandColor: null },
@@ -311,6 +316,9 @@ export async function runOwnlineSelfserveTests(db: Database, environment: Enviro
       });
       assertStatus(secondShop, 409);
       assert.equal(secondShop.body.error?.code, 'SHOP_ALREADY_OPEN');
+      const shopAfter = await send(server, environment, '/ownline/agent/shop', { host: officialHost, cookie: alpha.cookie });
+      assertStatus(shopAfter, 200);
+      assert.deepEqual(shopAfter.body.data, shopBefore.body.data, 'An existing shop must retain its profile after a rejected second opening');
 
       const shopAdmin = await send(server, environment, `/ownline/admin/shops/${beta.shopId}/suspend`, {
         host: officialHost, cookie: alpha.cookie, method: 'POST', body: { reason: 'cross-shop authorization test' },
@@ -362,6 +370,62 @@ export async function runOwnlineSelfserveTests(db: Database, environment: Enviro
       assertStatus(result, 404);
       assert.match(result.headers.get('content-type') ?? '', /^text\/plain/);
       assert.doesNotMatch(result.text, /ownline/i);
+    });
+
+    await test('OWS7 official purchasers stay visible only to their lease shop and their platform points remain protected', async () => {
+      const { rows: [original] } = await db.query<{ id: string }>("SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE'");
+      assert.ok(original);
+      const switchOfficial = async (shopId: string) => {
+        const response = await send(server, environment, `/ownline/admin/shops/${shopId}/official`, {
+          host: officialHost, cookie: server.cookies['admin'], method: 'POST', body: { reason: 'Buyer scope regression fixture' },
+        });
+        assertStatus(response, 201);
+      };
+      const email = `official-buyer-${randomUUID()}@example.invalid`;
+      const buyer = await registerBuyer(server, environment, officialHost, email, 'Official-Buyer-2026!', 'Official purchaser');
+      const unrelated = await registerBuyer(server, environment, officialHost, `unrelated-${randomUUID()}@example.invalid`, 'Unrelated-Buyer-2026!', 'Unrelated official buyer');
+      await db.transaction(async client => {
+        await creditPoints(client, await lockPointAccount(client, buyer.data.id), {
+          points: 1000, type: 'SEED_CREDIT', businessId: `buyer-scope:${buyer.data.id}`, description: 'Buyer scope fixture funding',
+        });
+      });
+      try {
+        await switchOfficial(alpha.shopId);
+        const offerResponse = await send(server, environment, `/ownline/catalog/numbers/${alpha.catalogNumberId}`, { host: officialHost });
+        assertStatus(offerResponse, 200);
+        const plan = apiData<{ plans: Array<{ days: number; points: number; quoteVersion: number }> }>(offerResponse).plans.find(item => item.days === 30);
+        assert.ok(plan);
+        const held = await send(server, environment, '/ownline/holds', {
+          host: officialHost, cookie: buyer.cookie, method: 'POST', body: { numberId: alpha.catalogNumberId },
+        });
+        assertStatus(held, 201);
+        const rented = await send(server, environment, '/ownline/orders', {
+          host: officialHost, cookie: buyer.cookie, method: 'POST', headers: { 'Idempotency-Key': `official-buyer-${randomUUID()}` },
+          body: { holdId: apiData<{ id: string }>(held).id, planDays: 30, quoteVersion: plan.quoteVersion },
+        });
+        assertStatus(rented, 201);
+        assert.equal(apiData<{ status: string }>(rented).status, 'COMPLETED');
+        const visible = await agentBuyerId(server, environment, officialHost, alpha, email);
+        assert.equal(visible.id, buyer.data.id);
+        assert.equal(visible.canAdjustPoints, false);
+        assert.equal(visible.balance, 1000 - plan.points);
+        for (const [agent, searched] of [[beta, email], [alpha, unrelated.data.email]] as const) {
+          const response = await send(server, environment, `/ownline/agent/buyers?search=${encodeURIComponent(searched)}`, { host: officialHost, cookie: agent.cookie });
+          assertStatus(response, 200);
+          assert.deepEqual(ownlineAgentBuyersSchema.parse(response.body.data).items, []);
+        }
+        const denied = await send(server, environment, `/ownline/agent/buyers/${buyer.data.id}/points`, {
+          host: officialHost, cookie: alpha.cookie, method: 'POST', headers: { 'Idempotency-Key': `denied-official-points-${randomUUID()}` },
+          body: { delta: 100, reason: 'Official wallet must remain platform-managed' },
+        });
+        assertStatus(denied, 404);
+        const { rows: [wallet] } = await db.query<{ available_points: number }>('SELECT available_points FROM point_accounts WHERE user_id=$1', [buyer.data.id]);
+        assert.equal(wallet?.available_points, visible.balance);
+      } finally {
+        await switchOfficial(original.id);
+      }
+      const historical = await agentBuyerId(server, environment, officialHost, alpha, email);
+      assert.equal(historical.canAdjustPoints, false, 'An official customer remains visible to the original lease shop after it becomes an agent shop');
     });
   } finally {
     await server.close();

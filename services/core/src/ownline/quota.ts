@@ -6,7 +6,9 @@ import type { OwnlineOrder, OwnlinePack, OwnlineQuota } from '@linepool/contract
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
-import { lockPointAccount, reserveOrderPoints, settleOrderPoints, type PointAccount } from '../points-wallet.js';
+import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
+import { releaseFunding, reserveWithBonus } from './funding.js';
+import { recordReferralReward } from './referral.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import { safeErrorDetails } from '../error-summary.js';
 import { requireLocalBuyer } from './messaging-access.js';
@@ -160,7 +162,7 @@ export class OwnlineSmsPacks {
           'POINTS','ownline',NULL,NULL,$8,$9,NULL,NULL,NULL,$10::jsonb,'HOSTED',NULL)`,
       [orderId, orderNumber, userId, lease.region_id, `SMS pack ${size}`, price.points, key, lease.number_id,
         lease.phone_number, JSON.stringify(payload)]);
-      const reservation = await reserveOrderPoints(client, account, {
+      const reservation = await reserveWithBonus(client, account, {
         orderId, points: price.points, description: `SMS pack ${size}`,
       });
       await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
@@ -247,6 +249,7 @@ export class OwnlineSmsPacks {
           updated_at=now() WHERE id=$1 AND status='PENDING'`, [pack.id, result.providerRef]);
       await settleOrderPoints(client, account, pack.point_reservation_id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [pack.order_id]);
+      await recordReferralReward(client, this.environment, pack.order_id);
       await this.quota.refresh(client, pack.connection_id, pack.number_id);
       return 'APPLIED';
     });
@@ -256,6 +259,7 @@ export class OwnlineSmsPacks {
     await client.query(`UPDATE ownline_sms_packs SET status='FAILED',failure_reason=$2,updated_at=now()
       WHERE id=$1 AND status='PENDING'`, [pack.id, failureReason(reason)]);
     await settleOrderPoints(client, account, pack.point_reservation_id!, 'RELEASED');
+    await releaseFunding(client, account, pack.order_id);
     await client.query("UPDATE orders SET fulfillment_status='FAILED',completed_at=NULL WHERE id=$1", [pack.order_id]);
   }
 }

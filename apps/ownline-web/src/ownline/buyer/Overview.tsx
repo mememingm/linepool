@@ -8,9 +8,10 @@ import {
   greeting, todayLine, useAgo, useDaily, usePaged, type ChipItem,
 } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
-import { CodeHero, LeaseCard, MessageItem, NotifyCard, last4, pointsDescription, senderMark, time, type InboxMessage } from './parts';
+import { CodeHero, LeaseCard, MessageItem, NotifyCard, clockOf, last4, pointsDescription, serviceName, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
+import { usd } from '../money';
 
 
 /** Top senders — which apps/services this buyer uses their numbers for. */
@@ -33,7 +34,7 @@ export function Senders({ messages, empty = L('收到短信后，这里会列出
   if (!senders.length) return <Empty icon={MessageSquare} title={L('还没有发件方', 'No senders yet')} desc={empty} />;
   const max = senders[0]![1].count;
   return <div className="ob-senders">{senders.map(([name, row], i) => <div key={name} className="ob-sender-row" style={{ animationDelay: `${i * 50}ms` }}>
-    <span className="oc-msg-avatar" aria-hidden="true">{senderMark(name)}</span>
+    <span className="ob-rank" aria-hidden="true">{String(i + 1).padStart(2, '0')}</span>
     <div><b>{name}</b><span className="oc-track" data-tone={i ? 'info' : 'seal'}><i style={{ width: `${row.count / max * 100}%` }} /></span></div>
     <div className="ob-sender-n"><b>{row.count}</b><small>{row.codes ? L(`${row.codes} 个码 · `, `${row.codes} codes · `) : ''}{ago(row.last)}</small></div>
   </div>)}</div>;
@@ -45,8 +46,8 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const { isShop, name } = useSiteBrand();
   const pointKind = {
-    GRANT: isShop ? L('店主发放积分', 'Points issued by the shop owner') : L('官方发放积分', 'Officially issued points'),
-    RECHARGE: L('积分充值', 'Points recharge'), SPEND: L('消费', 'Spent'), REFUND: L('退回', 'Refunded'), OTHER: L('其他', 'Other'),
+    GRANT: isShop ? L('店主充值', 'Topped up by the shop owner') : L('官方发放', 'Issued officially'),
+    REFERRAL: L('邀请返利', 'Referral reward'), RECHARGE: L('余额充值', 'Top-up'), SPEND: L('消费', 'Spent'), REFUND: L('退回', 'Refunded'), OTHER: L('其他', 'Other'),
   };
   const ago = useAgo();
   const list = leases.data;
@@ -83,8 +84,8 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
         <Kpi label={L('未读短信', 'Unread')} icon={MailOpen} tone={unread ? 'info' : undefined} value={list ? unread : undefined} href="/app/inbox" foot={list && <span>{unread ? L('打开收件箱查看', 'Open the inbox') : L('全部已读', 'All read')}</span>} />
         <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={msgs ? codesWeek : undefined} href="/app/inbox?only=code"
           side={msgs ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={msgs && <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span>} />
-        <Kpi label={L('积分余额', 'Points balance')} icon={Coins} value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
-          foot={<span>{quotaTotal ? L(`在用号码剩余额度 ${quotaLeft}/${quotaTotal} 条`, `Quota left on active numbers: ${quotaLeft}/${quotaTotal}`) : isShop ? L('积分由店主发放', 'Points are issued by the shop owner') : L('内测期间由官方发放', 'Issued officially during the beta')}</span>} />
+        <Kpi label={L('余额', 'Balance')} icon={Coins} money value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
+          foot={<span>{quotaTotal ? L(`在用号码剩余额度 ${quotaLeft}/${quotaTotal} 条`, `Quota left on active numbers: ${quotaLeft}/${quotaTotal}`) : isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元余额，长期有效', 'US dollar balance, never expires')}</span>} />
       </div>
 
       <div className="oc-grid">
@@ -93,8 +94,8 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
           {msgs && msgs.filter(m => m.code).length > 1 && <div className="ob-recent">
             <p>{L('更早的验证码', 'Earlier codes')}</p>
             {msgs.filter(m => m.code).slice(1, 5).map(m => <div key={m.id} className="ob-recent-row">
-              <span className="oc-msg-avatar" aria-hidden="true">{senderMark(m.sender)}</span>
-              <span><b>{m.sender}</b><small>{L('尾号', 'Ending')} {last4(m.number)} · {ago(m.receivedAt)}</small></span>
+              <span className="ob-line-time"><b>{clockOf(m.receivedAt)}</b><small>{ago(m.receivedAt)}</small></span>
+              <span><b>{serviceName(m.body) ?? m.sender}</b><small>{serviceName(m.body) ? L(`来自 ${m.sender} · `, `from ${m.sender} · `) : ''}{L('尾号', 'Ending')} {last4(m.number)}</small></span>
               <CodePill code={m.code!} /></div>)}
           </div>}
         </Panel>
@@ -125,11 +126,11 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
           {!msgs ? <div className="oc-panel-body"><SkeletonRows /></div> : msgs.length ? <div className="oc-feed">{msgs.slice(0, 6).map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={!m.readAt} />)}</div>
             : <Empty icon={MessageSquare} title={L('还没有短信', 'No messages yet')} desc={L('新短信一般 1 分钟内出现，页面会自动刷新。', 'New messages usually appear within a minute; the page refreshes automatically.')} />}
         </Panel>
-        <Panel span={5} title={L('账户动态', 'Account activity')} desc={L('积分的每一笔进出', 'Every point in and out')} action={<a href="/app/points">{L('积分明细', 'Points history')}</a>}>
+        <Panel span={5} title={L('账户动态', 'Account activity')} desc={L('余额的每一笔进出', 'Every change to your balance')} action={<a href="/app/points">{L('余额明细', 'Balance history')}</a>}>
           {!points.data ? <SkeletonRows /> : points.data.items.length ? <ol className="ob-timeline">{points.data.items.slice(0, 6).map(p => <li key={p.id} data-tone={p.points >= 0 ? 'ok' : 'seal'}>
             <span><b>{pointKind[p.kind]}</b><small>{pointsDescription(p.description)}</small></span>
-            <span className="ob-tl-amt"><b>{p.points > 0 ? `+${p.points}` : p.points}</b><small>{ago(p.createdAt)}</small></span></li>)}</ol>
-            : <Empty icon={Coins} title={L('还没有积分记录', 'No points activity yet')} />}
+            <span className="ob-tl-amt"><b>{usd(p.points, { sign: true })}</b><small>{ago(p.createdAt)}</small></span></li>)}</ol>
+            : <Empty icon={Coins} title={L('还没有余额记录', 'No balance activity yet')} />}
         </Panel>
       </div>
     </>}
@@ -142,18 +143,18 @@ function Welcome({ balance }: { balance: number }) {
   const summary = useLoad(signal => api.summary(signal));
   const steps = [
     { n: '一', t: L('挑号码', 'Pick a number'), d: L('按区号挑一个美国号码，号码锁定 10 分钟等你付款。', 'Choose a US number by area code; it\'s held for 10 minutes while you pay.') },
-    { n: '二', t: L('用积分付款', 'Pay with points'), d: L('按天数选套餐，积分立即扣除，号码马上归你。', 'Choose a plan by days; points are deducted and the number is yours right away.') },
+    { n: '二', t: L('用余额付款', 'Pay from your balance'), d: L('按天数选套餐，从余额扣款，号码马上归你。', 'Choose a plan by days; it is paid from your balance and the number is yours right away.') },
     { n: '三', t: L('收验证码', 'Receive codes'), d: L('在任何 App 填这个号码，验证码会出现在工作台。', 'Use the number in any app — codes show up in your console.') },
   ];
   return <div className="oc-grid">
     <Panel span={8} title={L('三步拥有专属号码', 'Your own number in three steps')} desc={L('号码在租期内只属于你，不会再卖给别人', 'During the term the number is yours and won\'t be sold to anyone else')}>
       <ol className="ob-steps">{steps.map((s, i) => <li key={s.n} style={{ animationDelay: `${i * 90}ms` }}><Seal chars={s.n} size={44} tone={i ? 'hollow' : 'red'} /><b>{s.t}</b><p>{s.d}</p></li>)}</ol>
       <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy"><ShoppingBag size={16} aria-hidden="true" />{L('现在去挑号码', 'Pick a number now')}</a>
-        <span>{L('当前积分', 'Current points')} <b className="oc-num">{balance}</b></span></div>
+        <span>{L('当前余额', 'Balance')} <b className="oc-num">{usd(balance)}</b></span></div>
     </Panel>
-    <Panel span={4} title={L('套餐价格', 'Plan prices')} desc={isShop ? L('积分由店主发放', 'Points are issued by the shop owner') : L('积分由官方发放', 'Points are issued officially')}>{!summary.data ? <SkeletonRows /> : <div className="ob-plans">
-      {summary.data.plans.map(p => <div key={p.days} data-ok={balance >= p.points || undefined}><b>{p.days}<small> {L('天', 'days')}</small></b><span className="oc-num">{p.points} {L('积分', 'points')}</span>
-        {balance >= p.points ? <Pill tone="ok">{L('余额够用', 'Enough balance')}</Pill> : <Pill>{L('还差', 'Short by')} {p.points - balance}</Pill>}</div>)}
+    <Panel span={4} title={L('套餐价格', 'Plan prices')} desc={isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元计价，从余额扣款', 'Priced in US dollars, paid from your balance')}>{!summary.data ? <SkeletonRows /> : <div className="ob-plans">
+      {summary.data.plans.map(p => <div key={p.days} data-ok={balance >= p.points || undefined}><b>{p.days}<small> {L('天', 'days')}</small></b><span className="oc-num">{usd(p.points)}</span>
+        {balance >= p.points ? <Pill tone="ok">{L('余额够用', 'Enough balance')}</Pill> : <Pill>{L('还差', 'Short by')} {usd(p.points - balance)}</Pill>}</div>)}
       <p>{summary.data.countries.map(c => L(`${c.name} · ${c.available} 个号码可选`, `${c.id === 'us' ? 'United States' : c.name} · ${c.available} numbers available`)).join(L('，', ', '))}</p></div>}</Panel>
   </div>;
 }

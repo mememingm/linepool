@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import type { IncomingMessage } from 'node:http';
 import https from 'node:https';
+import { ownlineBuyerApiNumbersSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyStateSchema } from '@linepool/contracts/ownline';
 import type { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
@@ -144,9 +145,9 @@ async function addReceipt(db: Database, base: BaseFixture, fixtureNumber: Number
       connectionId: base.connectionId, ownerAgentId: base.agentId, upstreamAccountId: base.connectionId,
       phoneNumber: fixtureNumber.number }), receivedAt]);
   return {
-    externalMessageId,
+    externalMessageId, code,
     input: { provider: base.provider, externalMessageId, connectionId: base.connectionId, numberId: fixtureNumber.id,
-      occurredAt: receivedAt, sender: 'OwnLine Forward Test', body, code },
+      occurredAt: receivedAt, sender: 'OwnLine Forward Test', body },
   };
 }
 
@@ -248,6 +249,81 @@ function assertHttpCode(result: HttpResult, expected: number) {
 
 /** T1.8 forwarding integration scenarios use the OwnLine disposable database and local HTTP runtime. */
 export async function runOwnlineForwardTests(db: Database, environment: Environment): Promise<void> {
+  await test('buyer API keys isolate rentals, expose event metadata and stop working on revocation', async () => {
+    const base = await fixture(db);
+    const owner = await buyer(db, 'api-owner');
+    const other = await buyer(db, 'api-other');
+    const mine = await rent(db, environment, base, owner);
+    const theirs = await rent(db, environment, base, other);
+    const shop = await createAgentShop(db, environment);
+    const server = await openOwnlineTestServer(db, environment, { owner: owner.email });
+    const host = new URL(environment.values.WEB_ORIGIN).hostname;
+    const keyPath = '/ownline/developer/key';
+    const numbers = '/ownline/v1/numbers';
+    const manager = (method: 'GET' | 'POST' | 'DELETE') => httpApi(server, environment, keyPath, { method, cookie: server.cookies.owner!, host });
+    try {
+      const created = await manager('POST');
+      assert.equal(created.response.status, 201);
+      const { key, secret } = ownlineBuyerKeyCreatedSchema.parse(created.body.data);
+      const stored = await manager('GET');
+      assert.deepEqual(stored.body.data, { key });
+      assert.ok(!stored.text.includes(secret));
+      assert.equal((await manager('POST')).response.status, 409);
+      const read = (path: string, targetHost = host) => ownlineHostFetch(`${server.base}${path}`, { headers: { Host: targetHost, Authorization: `Bearer ${secret}` } });
+      const list = await read(numbers);
+      assert.equal(list.status, 200);
+      assert.match(list.headers.get('cache-control') ?? '', /no-store/);
+      const { items } = ownlineBuyerApiNumbersSchema.parse((await list.json()).data);
+      assert.deepEqual(items.map(item => [item.leaseId, item.number]), [[mine.leaseId, mine.number]]);
+      assert.equal((await read(numbers, shop.host)).status, 401);
+      assert.equal((await read(`${numbers}/${theirs.leaseId}/events`)).status, 404);
+      assert.equal((await read(keyPath)).status, 401);
+      const eventPath = `${numbers}/${mine.leaseId}/events`;
+      const when = new Date();
+      const expected = [];
+      for (const label of ['one', 'two']) {
+        const receipt = await addReceipt(db, base, mine, label, when);
+        const delivered = await deliver(db, environment, receipt.input);
+        assert.ok(delivered?.messageId);
+        expected.push({ leaseId: mine.leaseId, messageId: delivered.messageId, receivedAt: when.toISOString() });
+      }
+      const first = await (await read(`${eventPath}?limit=1`)).json();
+      assert.equal(first.data.items.length, 1);
+      assert.ok(first.data.nextCursor);
+      const second = await (await read(`${eventPath}?limit=1&cursor=${encodeURIComponent(first.data.nextCursor)}`)).json();
+      assert.equal(second.data.nextCursor, null);
+      assert.deepEqual([...first.data.items, ...second.data.items].sort((a, b) => a.messageId.localeCompare(b.messageId)),
+        expected.sort((a, b) => a.messageId.localeCompare(b.messageId)));
+      await makeHeld(db, mine.leaseId);
+      assert.equal((await read(eventPath)).status, 404);
+      assert.deepEqual((await (await read(numbers)).json()).data.items, []);
+      assert.deepEqual((await manager('DELETE')).body.data, { revoked: true });
+      assert.equal(ownlineBuyerKeyStateSchema.parse((await manager('GET')).body.data).key, null);
+      assert.equal((await read(numbers)).status, 401);
+    } finally { await server.close(); }
+  });
+
+  await test('an opted-in webhook delivers only the receipt metadata for its selected lease', async () => {
+    const base = await fixture(db);
+    const owner = await buyer(db, 'metadata-hook');
+    const leased = await rent(db, environment, base, owner);
+    const forwarding = new OwnlineForwarding(db, environment);
+    const { target } = await forwarding.create(owner.id, base.shopId, {
+      channel: 'WEBHOOK', destination: 'https://example.invalid/events', scope: 'LEASE', leaseId: leased.leaseId, contentMode: 'EVENT',
+    });
+    await forwarding.test(owner.id, base.shopId, target.id);
+    const receipt = await addReceipt(db, base, leased, 'event');
+    const delivery = await deliver(db, environment, receipt.input);
+    assert.ok(delivery?.messageId);
+    const [job] = await jobsForMessage(db, delivery.messageId);
+    assert.equal(job?.target_id, target.id);
+    await forwarding.processClaimed(job.id, target.id);
+    const { rows: [result] } = await db.query<{ payload: unknown }>(
+      'SELECT payload FROM ownline_forward_mock_deliveries WHERE job_id=$1', [job.id]);
+    assert.deepEqual(result?.payload, { type: 'sms.received', messageId: delivery.messageId,
+      leaseId: leased.leaseId, receivedAt: receipt.input.occurredAt.toISOString() });
+  });
+
   await test('OWF1 only paid delivered messages enqueue and mock sends; NO_LEASE and held-window messages stay private', async () => {
     const base = await fixture(db);
     const owner = await buyer(db, 'delivery');
@@ -276,7 +352,7 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
     const { rows: [mock] } = await db.query<{ channel: string; payload: { message: string } }>(
       'SELECT channel,payload FROM ownline_forward_mock_deliveries WHERE job_id=$1', [sent.id]);
     assert.equal(mock?.channel, 'EMAIL');
-    assert.ok(mock?.payload.message.includes(paidReceipt.input.code));
+    assert.ok(mock?.payload.message.includes(paidReceipt.code));
     const secondLease = await rent(db, environment, base, owner);
     const secondReceipt = await addReceipt(db, base, secondLease, 'other-paid-lease');
     const secondDelivery = await deliver(db, environment, secondReceipt.input);

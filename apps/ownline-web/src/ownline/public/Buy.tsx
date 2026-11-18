@@ -4,6 +4,7 @@ import { api } from '../api';
 import { Button, Card, Empty, ErrorBox, Loading, formatPhone, go, useLoad, useTitle } from '../ui';
 import { PublicLayout } from './PublicLayout';
 import { NUMERALS, Seal } from '../ink';
+import { EGGS } from './eggs';
 import type { CSSProperties } from 'react';
 import { L } from '../i18n';
 
@@ -67,20 +68,59 @@ function NumberStep({ area }: { area: string }) {
     catch (error) { setMore({ loading: false, error }); }
   };
   const items = pages.flat();
+  const [tail, setTail] = useState(() => new URLSearchParams(window.location.search).get('tail')?.replace(/\D/g, '').slice(0, 7) ?? '');
+  const setTailParam = (value: string) => {
+    setTail(value);
+    const next = new URLSearchParams(window.location.search);
+    if (value) next.set('tail', value); else next.delete('tail');
+    window.history.replaceState(null, '', `${window.location.pathname}${next.size ? `?${next}` : ''}`);
+  };
+  // Filters the numbers loaded so far; "load more" widens the search.
+  const shown = tail ? items.filter(item => digits(item.number).slice(1).includes(tail)) : items;
   return <PublicLayout active="buy"><main className="ol-main">
     <Steps current={2} />
     <div className="ol-page-head"><div><h1>{L('区号', 'Area code')} <span className="ol-mono">{area}</span> {L('的号码', 'numbers')}</h1><p>{L('点一个号码进入下一步。号码列表公开，去支付时才需要登录。', 'Tap a number to continue. The list is public — you only sign in when you pay.')}</p></div>
       <div className="ol-row"><Button variant="ghost" size="sm" onClick={first.reload}>{L('换一批', 'Shuffle')}</Button><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy/us">{L('← 换区号', '← Change area code')}</a></div></div>
     {first.error ? <ErrorBox error={first.error} onRetry={first.reload} /> : first.loading && !items.length ? <Loading label={L('正在读取号码', 'Loading numbers')} /> :
       !items.length ? <Empty title={L('这个区号暂时没有可选号码', 'No numbers in this area code right now')}><a className="ol-btn ol-btn-ghost ol-btn-sm" href="/buy/us">{L('看看其他区号', 'See other area codes')}</a></Empty> : <>
-        <div className="ol-choice-grid">{items.map((item, index) => <a key={item.id} className="ol-choice ol-num-card" style={order(index)} href={`/buy/checkout?number=${item.id}`}>
-          <span className="ol-num-area">{L('区号', 'Area code')} {area}</span><span className="ol-number">{formatPhone(item.number)}</span><small>{L('可选', 'Plans')} {item.planDays.map(days => L(`${days} 天`, `${days} days`)).join(' / ')}</small></a>)}</div>
+        <label className="ol-tail">
+          <span>{L('想要的数字', 'Digits you want')}</span>
+          <input className="ol-input" inputMode="numeric" maxLength={7} autoComplete="off" value={tail} placeholder={L('比如 520', 'e.g. 520')} onChange={event => setTailParam(event.target.value.replace(/\D/g, ''))} />
+          <b>{tail ? L(`${shown.length} / ${items.length} 个匹配`, `${shown.length} / ${items.length} match`) : L(`${items.length} 个号码`, `${items.length} numbers`)}</b>
+        </label>
+        {tail && EGGS[tail] && <p className="ol-tail-egg"><b className="ol-hl">{EGGS[tail]}</b></p>}
+        {shown.length ? <div className="ol-table-wrap ol-numbers"><table className="ol-table">
+          <thead><tr><th>{L('号码', 'Number')}</th><th>{L('可选时长', 'Plans')}</th><th aria-label={L('操作', 'Action')} /></tr></thead>
+          <tbody>{shown.map((item, index) => <tr key={item.id} style={order(index)} onClick={() => go(`/buy/checkout?number=${item.id}`)} data-clickable>
+            <td><a className="ol-number" href={`/buy/checkout?number=${item.id}`} onClick={event => event.stopPropagation()}><Highlight number={item.number} tail={tail} /></a></td>
+            <td className="ol-muted">{item.planDays.map(days => L(`${days} 天`, `${days} d`)).join(' / ')}</td>
+            <td style={{ textAlign: 'right' }}><span className="ol-btn ol-btn-primary ol-btn-sm" aria-hidden="true">{L('选它 →', 'Pick →')}</span></td>
+          </tr>)}</tbody>
+        </table></div> : <Empty title={L(`已加载的号码里没有包含 ${tail} 的`, `No loaded number contains ${tail}`)}>{cursor ? <span>{L('点“加载更多”在更多号码里找，或者只输入后两三位。', 'Load more to search further, or type just the last two or three digits.')}</span> : <span>{L('试着只输入后两三位，或者换个区号。', 'Try just the last two or three digits, or another area code.')}</span>}</Empty>}
         {more.error ? <div style={{ marginTop: 12 }}><ErrorBox error={more.error} onRetry={loadMore} /></div> : null}
         {cursor && <div className="ol-row" style={{ justifyContent: 'center', marginTop: 16 }}><Button variant="ghost" disabled={more.loading} onClick={loadMore}>{more.loading ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button></div>}
       </>}
   </main></PublicLayout>;
 }
 
+const digits = (value: string) => value.replace(/\D/g, '');
+/** +1 (213) 555-0142 with the first match of `tail` (searched after the country code) highlighted. */
+function Highlight({ number, tail }: { number: string; tail: string }) {
+  const formatted = formatPhone(number);
+  if (!tail) return <>{formatted}</>;
+  const local = digits(number).slice(1);
+  const at = local.indexOf(tail);
+  if (at < 0) return <>{formatted}</>;
+  // map digit positions in `local` to character positions in `formatted` (skipping the leading +1)
+  const positions: number[] = [];
+  let seen = -1;
+  for (let i = 0; i < formatted.length; i++) if (/\d/.test(formatted[i]!)) { seen++; if (seen >= 1) positions.push(i); }
+  const start = positions[at], end = positions[at + tail.length - 1];
+  if (start === undefined || end === undefined) return <>{formatted}</>;
+  const from = start, to = end + 1;
+  return <>{formatted.slice(0, from)}<mark className="ol-hl">{formatted.slice(from, to)}</mark>{formatted.slice(to)}</>;
+}
+
 export function NumberSummary({ number }: { number: string }) {
-  return <Card><div className="ol-pick"><div><p className="ol-muted" style={{ fontFamily: 'var(--ol-brush-font)', letterSpacing: '0.2em' }}>{L('你选的号码', 'Your number')}</p><span className="ol-hero-number" style={{ marginTop: 6 }}>{formatPhone(number)}</span></div><Seal chars="此号" size={58} stamp /></div></Card>;
+  return <Card><div className="ol-pick"><div><p className="ol-pick-label">{L('你选的号码', 'Your number')}</p><span className="ol-hero-number" style={{ marginTop: 8 }}><mark className="ol-hl">{formatPhone(number)}</mark></span></div><Seal chars={L('就它了', 'THIS ONE')} size={54} stamp /></div></Card>;
 }

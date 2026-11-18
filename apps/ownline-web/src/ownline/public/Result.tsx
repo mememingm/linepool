@@ -3,6 +3,7 @@ import { Card, ErrorBox, LinkButton, Loading, Notice, formatPhone, formatTime, u
 import { PublicLayout } from './PublicLayout';
 import { Seal } from '../ink';
 import { L } from '../i18n';
+import { usd } from '../money';
 
 /** /buy/result?order=<id> */
 export default function Result() {
@@ -18,15 +19,16 @@ export default function Result() {
           {o.status === 'COMPLETED' && <span className="ol-hero-number" style={{ marginTop: 6, fontSize: 'clamp(22px, 4vw, 32px)' }}>{formatPhone(o.number)}</span>}</div>
       </div>
       {o.status === 'COMPLETED' ? <Notice tone="good">{L('号码已归你使用，从现在起收到的短信都会出现在"我的号码"里。', 'The number is yours. From now on every SMS it receives shows up in "My numbers".')}</Notice>
-        : o.status === 'FAILED' ? <Notice tone="bad">{o.failureReason ?? L('没有完成购买', 'The purchase didn\'t complete')}{L('，积分已退回。', ', your points have been refunded.')}</Notice>
+        : o.status === 'FAILED' ? <Notice tone="bad">{o.failureReason ?? L('没有完成购买', 'The purchase didn\'t complete')}{L('，金额已退回余额。', ', the money went back to your balance.')}</Notice>
         : <Notice tone="info">{L('正在处理，请稍后刷新。', 'Processing, please refresh in a moment.')}</Notice>}
       <dl className="ol-kv" style={{ marginTop: 16 }}>
         <dt>{L('订单号', 'Order no.')}</dt><dd className="ol-mono">{o.orderNo}</dd>
         <dt>{L('号码', 'Number')}</dt><dd className="ol-mono">{formatPhone(o.number)}</dd>
         {o.planDays && <><dt>{L('时长', 'Duration')}</dt><dd>{o.planDays} {L('天', 'days')}</dd></>}
-        <dt>{L('积分', 'points')}</dt><dd className="ol-mono">{o.points}</dd>
+        <dt>{L('金额', 'Amount')}</dt><dd className="ol-mono">{usd(o.points)}</dd>
         {o.expiresAt && <><dt>{L('到期时间', 'Expires')}</dt><dd>{formatTime(o.expiresAt)}</dd></>}
       </dl>
+      <p className="ol-receipt-end" aria-hidden="true">*** {L('谢谢惠顾', 'THANK YOU')} ***</p>
       <div className="ol-row" style={{ marginTop: 18 }}>
         {o.leaseId && o.status === 'COMPLETED' && <LinkButton href={`/app/numbers/${o.leaseId}`}>{L('去看短信', 'View messages')}</LinkButton>}
         <LinkButton href="/app/orders" variant="ghost">{L('我的订单', 'My orders')}</LinkButton>

@@ -3,8 +3,9 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, t
 import type { PoolClient } from 'pg';
 import type {
   OwnlineForwardChannel, OwnlineForwardCreate, OwnlineForwardJob, OwnlineForwardTarget,
-  OwnlineForwardTargetInput, OwnlineForwardTargetUpdateInput, OwnlineForwardTest,
+  OwnlineForwardTargetInput, OwnlineForwardTargetUpdateInput, OwnlineForwardTest, OwnlineReceiptNotification,
 } from '@linepool/contracts/ownline';
+import { matchOwnlineCode } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
@@ -23,7 +24,7 @@ const hashToken = (token: string) => createHash('sha256').update(token, 'utf8').
 
 type TargetRow = {
   id: string; channel: OwnlineForwardChannel; destination: string; scope: 'ALL' | 'LEASE'; lease_id: string | null;
-  content_mode: 'CODE_ONLY' | 'FULL'; status: OwnlineForwardTarget['status']; verified_at: Date | null;
+  content_mode: OwnlineForwardTarget['contentMode']; status: OwnlineForwardTarget['status']; verified_at: Date | null;
   consecutive_failures: number; created_at: Date;
 };
 
@@ -229,6 +230,7 @@ export class OwnlineForwarding {
       await this.buyer(client, userId, shopId);
       const target = await this.ownedTarget(client, userId, shopId, id, true);
       if (target.status === 'DISABLED') throw new ApiFailure(404, 'NOT_FOUND', 'Forwarding target not found');
+      if (input.contentMode === 'EVENT' && target.channel !== 'WEBHOOK') throw new ApiFailure(400, 'VALIDATION_ERROR', 'Receipt events require a Webhook');
       if (input.status && !target.verified_at) throw failure('FORWARD_NOT_VERIFIED', 409, 'Verify the forwarding target before changing its status');
       await client.query(`UPDATE ownline_forward_targets SET content_mode=COALESCE($4,content_mode),
         status=COALESCE($5,status),consecutive_failures=CASE WHEN $5='ACTIVE' THEN 0 ELSE consecutive_failures END
@@ -458,7 +460,7 @@ export class OwnlineForwarding {
       const sent = rate?.sent ?? 0;
       let aggregateCount = job.aggregate_count;
       let aggregate = job.is_aggregate;
-      if (sent >= 59 || aggregate) {
+      if (target.content_mode !== 'EVENT' && (sent >= 59 || aggregate)) {
         const { rows: overflow } = await client.query<{ id: string; aggregate_count: number }>(`SELECT id,aggregate_count FROM ownline_forward_jobs
           WHERE target_id=$1 AND id<>$2 AND status IN ('PENDING','RETRYING')
             AND (next_attempt_at<=now() OR (status='PENDING' AND is_aggregate))
@@ -480,32 +482,42 @@ export class OwnlineForwarding {
         return;
       }
 
-      const { rows: [message] } = await client.query<{ phone_number: string; sender: string; body: string; code: string | null;
-        shop_name: string | null; }>(`SELECT number.phone_number,message.sender,message.body,message.code,
-          COALESCE(NULLIF(profile.name,''),agent.name,'Shop') AS shop_name
-        FROM ownline_forward_jobs job JOIN ownline_messages message ON message.id=job.message_id
-        JOIN phone_numbers number ON number.id=message.number_id
-        JOIN ownline_forward_targets target ON target.id=job.target_id
-        JOIN shops shop ON shop.id=target.shop_id
-        LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
-        JOIN agents agent ON agent.id=shop.agent_id WHERE job.id=$1`, [job.id]);
-      if (!message) {
-        await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='message_missing' WHERE id=$1`, [job.id]);
-        return;
-      }
-      const content = aggregate
-        ? `还有 ${aggregateCount} 条新短信`
-        : formatForwardMessage({ phone: message.phone_number, sender: message.sender, body: message.body,
-          code: message.code, contentMode: target.content_mode } satisfies ForwardMessage);
+      const secret = () => target.webhook_secret_encrypted ? decryptSecret(this.secretKey, target.webhook_secret_encrypted) : null;
       try {
-        if (this.mode === 'mock') {
-          await this.senders.mock.send(client, job.id, target.id, target.channel, {
+        if (target.content_mode === 'EVENT') {
+          const { rows: [receipt] } = await client.query<{ lease_id: string; occurred_at: Date }>(`SELECT d.lease_id,d.occurred_at
+            FROM ownline_message_deliveries d JOIN ownline_leases l ON l.id=d.lease_id AND l.number_id=d.number_id
+            WHERE d.message_id=$1 AND d.outcome='DELIVERED' AND l.user_id=$2 AND l.shop_id=$3
+              AND l.status='ACTIVE' AND l.expires_at>now() AND ($4::uuid IS NULL OR l.id=$4)`,
+          [job.message_id, target.user_id, target.shop_id, target.lease_id]);
+          if (!receipt || job.is_aggregate) {
+            await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='event_unavailable' WHERE id=$1`, [job.id]);
+            return;
+          }
+          const event: OwnlineReceiptNotification = { type: 'sms.received', messageId: job.message_id,
+            leaseId: receipt.lease_id, receivedAt: receipt.occurred_at.toISOString() };
+          if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, 'WEBHOOK', event);
+          else await this.senders.sendWebhook(target.destination, secret(), event);
+        } else {
+          const { rows: [message] } = await client.query<{ phone_number: string; sender: string; body: string;
+            shop_name: string | null }>(`SELECT number.phone_number,message.sender,message.body,
+              COALESCE(NULLIF(profile.name,''),agent.name,'Shop') AS shop_name
+            FROM ownline_forward_jobs job JOIN ownline_messages message ON message.id=job.message_id
+            JOIN phone_numbers number ON number.id=message.number_id
+            JOIN ownline_forward_targets target ON target.id=job.target_id
+            JOIN shops shop ON shop.id=target.shop_id
+            LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
+            JOIN agents agent ON agent.id=shop.agent_id WHERE job.id=$1`, [job.id]);
+          if (!message) {
+            await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='message_missing' WHERE id=$1`, [job.id]);
+            return;
+          }
+          const content = aggregate ? `还有 ${aggregateCount} 条新短信` : formatForwardMessage({ phone: message.phone_number,
+            sender: message.sender, body: message.body, code: matchOwnlineCode(message.body)?.code ?? null, contentMode: target.content_mode } satisfies ForwardMessage);
+          if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, target.channel, {
             destination: target.destination, message: content, aggregateCount,
           });
-        } else {
-          const secret = target.webhook_secret_encrypted ? decryptSecret(this.secretKey, target.webhook_secret_encrypted) : null;
-          await this.senders.sendMessage(target.channel, target.destination, secret,
-            message.shop_name?.trim() || 'Shop', content);
+          else await this.senders.sendMessage(target.channel, target.destination, secret(), message.shop_name?.trim() || 'Shop', content);
         }
         await client.query(`UPDATE ownline_forward_jobs SET status='SENT',attempts=attempts+1,aggregate_count=$2,
           sent_at=now(),last_error=NULL,locked_until=NULL WHERE id=$1`, [job.id, aggregateCount]);

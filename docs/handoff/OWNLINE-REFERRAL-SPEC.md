@@ -1,73 +1,59 @@
-# OwnLine 邀请返利：接口约定（前端已就绪，等待后端）
+# OwnLine 美元钱包与邀请返利（2026-11-18 已实现，待 sandbox 迁移）
 
-状态：前端页面 `/app/invite` 已完成。后端未实现前，接口返回 404，页面显示"即将开放"，不展示任何假数据。
-规则选型（用户 2026-11-13 确认）：**按好友消费比例返积分**。
+状态：后端（迁移 067、钱包拆分、返利服务、Worker 结算）和前端（`$` 显示、`/app/invite`）都已完成。一次性库集成测试 OwnLine 83/83、LP 44/44 通过。sandbox 库还没有执行 067，需要用户按具体目标授权后才能执行。
+规则来源：用户 2026-11-18 确认，取代 11-13 的"按消费比例返积分（10%）"。
 
-## 1. 业务规则
+## 1. 钱包规则
 
-| 项 | 约定 | 建议默认值（配置项） |
+| 项 | 规则 |
+| --- | --- |
+| 计价单位 | 美元。钱包整数单位 = 1 美分；接口字段仍叫 `points` / `balance` / `pointsBalance`，前端统一用 `src/ownline/money.ts` 的 `usd()` 显示成 `$6.99`，页面不再出现"积分" |
+| 充值 | USDT/USD 按 1:1 计入，`recharge_settings` 的兑换规则固定 100 美分 = 100 单位（067 迁移改写；`usableRules` 只接受 1:1） |
+| 现金余额 | 用户自己充的钱，长期保留、不过期、不能提现（余额退现暂不做） |
+| 赠送金 | `ownline_bonus_balances.bonus_points`，是 `available_points` 里的一部分；来源：邀请返利、管理员"发放赠送金"。只能消费，不能提现，不过期 |
+| 扣款顺序 | 先扣赠送金，再扣现金；每笔订单写入 `ownline_order_funding(bonus_points, cash_points)` |
+| 退回 | 订单释放（叠加包失败）时，现金部分回到余额，赠送金部分回到赠送金 |
+| 其他扣减 | 代理对本店买家的负向调整等直接扣减，由触发器把赠送金压到不超过余额 |
+| 暂不做 | 补偿、充值赠送活动、余额退现、返利提现 |
+
+记账口径：收入 = 订单的 `cash_points`；营销成本 = `bonus_points`；欠用户的钱 = 现金余额合计（余额 − 赠送金）。
+
+## 2. 返利规则
+
+| 项 | 规则 | 配置项（默认） |
 | --- | --- | --- |
-| 返利比例 | 好友每笔**成功**订单（租号 / 续费 / 叠加包）的积分 × 比例，向下取整 | `OWNLINE_REFERRAL_RATE_PERCENT=10` |
-| 返利有效期 | 好友注册后 N 天内的订单才计返利；`null` 表示不限 | `OWNLINE_REFERRAL_REWARD_DAYS=365` |
-| 单个好友上限 | 每位好友累计返利上限；`null` 表示不限 | `OWNLINE_REFERRAL_CAP_PER_FRIEND=null` |
-| 到账延迟 | 订单完成 N 天后由 worker 发放（期间如退回则撤销）；0 表示立即 | `OWNLINE_REFERRAL_SETTLE_DAYS=7` |
-| 开关 | 关闭时 `enabled=false`，页面显示"即将开放" | `OWNLINE_REFERRAL_ENABLED=false` |
+| 比例 | 好友每笔成功订单的现金支付部分 × 6%，向下取整到美分；用赠送金付的部分不返 | `OWNLINE_REFERRAL_RATE_PERCENT=6` |
+| 层级 | 只返一级 | — |
+| 有效期 | 好友注册（绑定）后 365 天内的订单 | `OWNLINE_REFERRAL_REWARD_DAYS=365`（0 = 不限） |
+| 到账 | 订单完成 7 天后由 Worker 发放；到期时订单不是 COMPLETED 或已释放则 `REVOKED` | `OWNLINE_REFERRAL_SETTLE_DAYS=7` |
+| 发放形式 | 赠送金，流水类型 `ADJUSTMENT`，business_id 前缀 `ownline-referral:`，前端显示为"邀请返利" | — |
+| 范围 | 只限官方店本站买家（`auth_kind=LOCAL`、`role=USER`、`shop_id IS NULL`），代理店买家、代理和管理员都不参与 | — |
+| 开关 | 关闭时接口返回 404 `REFERRAL_DISABLED`，页面显示"即将开放" | `OWNLINE_REFERRAL_ENABLED=true` |
 
-- 只有本站账号（`authKind=LOCAL`）参与，代理和 PinClode 账号不参与。
-- 不能邀请自己；同一邀请人在同一 IP 或设备指纹短时间内的多次注册只算一次（具体防刷策略由后端定）。
-- 订单失败或退回积分时，对应返利记录改为 `REVOKED`；已到账的需要扣回（余额不足时记负数或冲抵后续返利，由后端定）。
-- 返利只发积分，不能提现。积分流水新增类型 `REFERRAL`（需要改 `ownlinePointEntrySchema.kind`；前端积分页的 `POINT_KIND` 会同步补上），说明文字为"邀请返利 · 好友 张**"。
-- 页面不能出现"平台"二字。
+## 3. 注册绑定
 
-## 2. 注册绑定
+- 前端在任意页面读取 `?invite=CODE`，写入 Cookie `ol_invite`（30 天）。注册表单不改。
+- `OwnlineReferralRegisterInterceptor`（只在 OwnLine API 注册的全局拦截器）在 `POST /api/auth/register` 成功后读取 Cookie，调用 `OwnlineReferrals.bind`，然后清掉 Cookie。共享的 Authentication 代码没有改。绑定失败不影响注册。
+- 能绑定的条件：邀请码存在；邀请人和被邀请人都是官方本站买家、不是同一人；邀请人状态正常；被邀请人还没有任何订单。一个账号只能绑定一次（`ownline_referrals` 不可修改）。
+- 尚未实现：按 IP 或设备防刷。
 
-- 邀请链接格式：`https://<站点>/?invite=CODE`，`CODE` 匹配 `^[A-Z0-9]{4,16}$`。
-- 前端（`src/ownline/invite.ts`）在任意 OwnLine 页面读取 `?invite=`，写入第一方 Cookie `ol_invite=CODE`（有效 30 天，`Path=/; SameSite=Lax`，HTTPS 下带 `Secure`）。**注册表单不改**。
-- 后端在 `POST /api/auth/register` 成功创建本站账号时读取 `ol_invite`。如果对应邀请人存在、且不是本人，就写入绑定关系；成功后清掉这个 Cookie。一个账号只能绑定一次，之后不可修改。
+## 4. 接口（需要登录；只在官方域名可用，代理店域名返回 404）
 
-## 3. 接口（均需本站账号登录态；响应外层统一 `{ data: ... }`）
+- `GET /api/ownline/referral` → `{ enabled, code, rule: { ratePercent, rewardDays, capPerFriend: null, settleDays }, stats: { invited, ordered, earned, pending } }`。邀请码第一次访问时生成，8 位，不含易混字符。
+- `GET /api/ownline/referral/friends?cursor=` → `{ items: [{ id, name: "张**", joinedAt, firstOrderAt, spentPoints, earnedPoints, rewardUntil }], nextCursor }`
+- `GET /api/ownline/referral/rewards?cursor=` → `{ items: [{ id, friend, orderNo, orderPoints, points, status, createdAt, grantedAt }], nextCursor }`
+- `GET /api/ownline/points` 新增 `bonus` 字段，流水类型新增 `REFERRAL`。
 
-### GET `/api/ownline/referral`
-```ts
-{
-  enabled: boolean,
-  code: string | null,              // 首次访问时懒生成，例如 8 位大写字母和数字
-  rule: { ratePercent: number, rewardDays: number | null, capPerFriend: number | null, settleDays: number },
-  stats: { invited: number, ordered: number, earned: number, pending: number }  // earned=已到账积分，pending=待到账积分
-}
-```
-功能未上线时，可以返回 404，或返回错误码 `REFERRAL_DISABLED`。前端遇到这两种情况都显示"即将开放"。
+金额字段都是美分。
 
-### GET `/api/ownline/referral/friends?cursor=`
-```ts
-{ items: Array<{
-    id: string, name: string,            // 脱敏后的昵称，例如 "张**"，不返回邮箱
-    joinedAt: string, firstOrderAt: string | null,
-    spentPoints: number,                  // 返利有效期内好友成功消费的积分
-    earnedPoints: number,                 // 这位好友已经为你带来的返利（包含待到账）
-    rewardUntil: string | null            // 返利有效期截止时间
-  }>, nextCursor: string | null }
-```
+## 5. 数据（迁移 067，只在 OwnLine/Duplex 执行，LP 结构不变）
 
-### GET `/api/ownline/referral/rewards?cursor=`
-```ts
-{ items: Array<{
-    id: string, friend: string, orderNo: string, orderPoints: number, points: number,
-    status: 'PENDING' | 'GRANTED' | 'REVOKED', createdAt: string, grantedAt: string | null
-  }>, nextCursor: string | null }
-```
+- `ownline_bonus_balances`、`ownline_order_funding`、`ownline_referral_codes`、`ownline_referrals`、`ownline_referral_rewards`；触发器 `ownline_bonus_balance_clamp`（挂在 `point_accounts` 上）。
+- 官方店新价格（美分）：租用 30 天 699、90 天 1899、180 天 3599、365 天 6599；保号 30 天 499、90 天 1399。版本号 +1，未付款的结账需要重新报价。代理店价格不改。新开的 OwnLine 店铺使用新默认值；Duplex 保持 062 的默认值。
+- 短信叠加包价格（50/120/180）没有调整：成本还不清楚，需要另行决定。
 
-时间统一用 ISO 8601 字符串。前端用 zod 校验（`apps/ownline-web/src/ownline/api.ts` 里的 `referralSchema` 等），字段名必须一致。正式落地时建议把这些 schema 移到 `packages/contracts/src/ownline.ts`。
+## 6. 代码位置
 
-## 4. 数据与任务（建议，由后端会话确定）
-
-- 新增表：`ownline_referral_codes(user_id, code)`、`ownline_referrals(invitee_id 唯一, inviter_id, bound_at, reward_until)`、`ownline_referral_rewards(order_id 唯一, inviter_id, invitee_id, order_points, points, status, settle_at, granted_at)`。
-- 迁移编号：先检查主仓和各 worktree 里的当前最大编号，再顺延；不改已有迁移，也不填补 027 的空缺。
-- 订单完成后写入一条 `PENDING` 返利；worker 到 `settle_at` 时发放积分，并写一条 `REFERRAL` 积分流水，状态改为 `GRANTED`。订单退回时改为 `REVOKED`。
-- 管理端后续可以加"邀请返利"统计和手动撤销功能（前端另做）。
-
-## 5. 前端位置
-
-- 页面：`apps/ownline-web/src/ownline/buyer/Invite.tsx`（侧栏"推广 → 邀请好友"）
-- 接口客户端：`apps/ownline-web/src/ownline/api.ts`（`api.referral`、`api.referralFriends`、`api.referralRewards`）
-- 邀请码捕获：`apps/ownline-web/src/ownline/invite.ts`
+- 后端：`services/core/src/ownline/funding.ts`、`referral.ts`、`referral-controller.ts`；`ordering.ts`、`quota.ts`、`admin.ts`、`recharge.ts` 接入钱包拆分。
+- 前端：`apps/ownline-web/src/ownline/money.ts`；`console/kit.tsx`（`Kpi` 新增 `money` 属性，`Bars` 新增 `format` 属性）；19 个页面文案改成余额和美元。
+- 测试：`services/core/scripts/itest/ownline-referral-cases.ts`（OWR1–OWR5）。

@@ -76,7 +76,7 @@ export default defineConfig(({ mode }) => ({
   },
   preview: {
     host: '127.0.0.1', port: 5198, strictPort: true,
-    proxy: { '/api': apiTarget },
+    proxy: { '/api': { target: apiTarget, changeOrigin: false } },
   },
   build: mode === 'web' ? { outDir: 'web-dist', copyPublicDir: false } : {
     // Keep the compiled component package watched during site development.

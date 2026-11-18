@@ -262,7 +262,7 @@ export async function runOwnlineHoldPlanTests(db: Database, environment: Environ
         phoneNumber: rented.number.number }), receivedAt]);
     const delivered = await db.transaction(client => deliverSafely(client, new OwnlineDelivery(environment), {
       provider: base.provider, externalMessageId, connectionId: base.connectionId,
-      numberId: leaseRow.number_id, occurredAt: receivedAt, sender: 'OwnLine test', body: 'Held window message 123456', code: '123456',
+      numberId: leaseRow.number_id, occurredAt: receivedAt, sender: 'OwnLine test', body: 'Held window message 123456',
     }));
     assert.equal(delivered?.outcome, 'NO_LEASE');
     assert.ok(delivered?.messageId, 'the out-of-period receipt remains stored for its number');
@@ -302,7 +302,7 @@ export async function runOwnlineHoldPlanTests(db: Database, environment: Environ
     assert.equal(release.released_at.getTime(), deadline.hold_until.getTime());
   });
 
-  await test('OWH6 opening 90 days enables rent and renewal, while expiry and closure filter or reject rent', async () => {
+  await test('OWH6 opening 90 days enables rent on unexpired PC resources and renewal, while closed plans reject rent', async () => {
     const base = await fixture(db);
     const { rows: [duration] } = await db.query<{ enabled: boolean }>(
       'SELECT enabled FROM ownline_plan_durations WHERE days=90');
@@ -334,9 +334,9 @@ export async function runOwnlineHoldPlanTests(db: Database, environment: Environ
       const numberPage = await catalog.numbers(base.shopId, { area: '213', limit: 100 });
       const shortItem = numberPage.items.find(item => item.id === insufficientNumber.id);
       assert.ok(shortItem);
-      assert.ok(!shortItem.planDays.includes(90), 'the number list hides 90 days when PC coverage is too short');
+      assert.ok(shortItem.planDays.includes(90), 'an unexpired PC resource can sell the enabled 90-day plan');
       const shortOffer = await catalog.numberOffer(base.shopId, insufficientNumber.id);
-      assert.ok(!shortOffer.plans.some(plan => plan.days === 90), 'the number offer hides 90 days when PC coverage is too short');
+      assert.ok(shortOffer.plans.some(plan => plan.days === 90), 'the offer follows the same non-expired resource rule');
 
       const longLock = await holds.create(base.buyerId, base.shopId, longNumber.id);
       const rented = await ordering.rent(base.buyerId, base.shopId,
@@ -352,9 +352,10 @@ export async function runOwnlineHoldPlanTests(db: Database, environment: Environ
       assert.equal(renewed90.planDays, 90, '90-day renewal remains available when PC expiry is short');
 
       const shortLock = await holds.create(base.buyerId, base.shopId, insufficientNumber.id);
-      await assert.rejects(ordering.rent(base.buyerId, base.shopId,
-        { holdId: shortLock.id, planDays: 90, quoteVersion: longPlan.quoteVersion }, randomUUID()), expectCode('PLAN_UNAVAILABLE'));
-      await db.query('DELETE FROM ownline_number_locks WHERE id=$1', [shortLock.id]);
+      const shortRented = await ordering.rent(base.buyerId, base.shopId,
+        { holdId: shortLock.id, planDays: 90, quoteVersion: longPlan.quoteVersion }, randomUUID());
+      assert.equal(shortRented.planDays, 90);
+      assert.ok(shortRented.leaseId, 'an unexpired upstream number can complete a longer local rental');
       const mixedNumber = await number(db, base, 365);
       const mixedLock = await holds.create(base.buyerId, base.shopId, mixedNumber.id);
       const mixedRented = await ordering.rent(base.buyerId, base.shopId,

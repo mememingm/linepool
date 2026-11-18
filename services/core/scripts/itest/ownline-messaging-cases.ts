@@ -127,25 +127,25 @@ async function addLease(db: Database, options: LeaseOptions) {
   return { leaseId, orderId };
 }
 
-async function addReceipt(db: Database, base: BaseFixture, number: NumberFixture, occurredAt: Date, label: string) {
+async function addReceipt(db: Database, base: BaseFixture, number: NumberFixture, occurredAt: Date, label: string, text?: string) {
   const externalMessageId = `ownline-itest:${label}:${randomUUID()}`;
-  const body = `OwnLine integration ${label}`;
   const code = String(123000 + label.length);
+  const body = text ?? `OwnLine integration ${label}, account ending 1096. Your login code is ${code}.`;
   await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
       external_number_id,external_project_id,connection_id,owner_agent_id,number_id,processing_status,
       normalized_payload,received_at,ingested_at)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,'CONNECTION_IMPORTED',$9::jsonb,now(),now())`,
   [base.connectionProvider, externalMessageId, base.connectionId, number.externalNumberId, number.externalProjectId,
     base.connectionId, base.agentId, number.id, JSON.stringify({
-      sender: 'OwnLine Test', content: body, code, occurredAt: occurredAt.toISOString(),
+      sender: 'OwnLine Test', content: body, code: '1096', occurredAt: occurredAt.toISOString(),
       connectionId: base.connectionId, ownerAgentId: base.agentId, upstreamAccountId: base.connectionId,
       phoneNumber: number.phoneNumber,
     })]);
   const input: OwnlineDeliveryInput = {
     provider: base.connectionProvider, externalMessageId, connectionId: base.connectionId, numberId: number.id,
-    occurredAt: occurredAt.toISOString(), sender: 'OwnLine Test', body, code,
+    occurredAt: occurredAt.toISOString(), sender: 'OwnLine Test', body,
   };
-  return { externalMessageId, input };
+  return { externalMessageId, input, code };
 }
 
 async function wallet(db: Database, userId: string) {
@@ -210,7 +210,7 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
     const leaseB = await addLease(db, { userId: current, number, base, status: 'ACTIVE', startsAt: bStart, endsAt: bEnd });
     const delivery = new OwnlineDelivery(environment);
     const before = await addReceipt(db, base, number, new Date(aStart.getTime() - DAY), 'before');
-    const insideA = await addReceipt(db, base, number, new Date(aStart.getTime() + DAY), 'prior');
+    const insideA = await addReceipt(db, base, number, new Date(aStart.getTime() + DAY), 'prior', 'Pizza special! Call: 203-632-5528');
     const gap = await addReceipt(db, base, number, new Date(aEnd.getTime() + DAY), 'gap');
     const insideB = await addReceipt(db, base, number, bStart, 'current');
     for (const receipt of [before, insideA, gap, insideB]) {
@@ -232,9 +232,10 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
     const priorMessages = await messaging.messages(prior, leaseA.leaseId, { limit: 30 });
     const currentMessages = await messaging.messages(current, leaseB.leaseId, { limit: 30 });
     assert.deepEqual(priorMessages.items.map(item => item.id), [byReceipt.get(insideA.externalMessageId)!.message_id]);
+    assert.equal(priorMessages.items[0]?.body, insideA.input.body);
+    assert.equal(priorMessages.items[0]?.code, null, 'A phone suffix must not become a copyable code');
     assert.deepEqual(currentMessages.items.map(item => item.id), [byReceipt.get(insideB.externalMessageId)!.message_id]);
-    assert.ok(!!insideB.input.code && currentMessages.items[0]?.code === insideB.input.code,
-      'The provider verification code must survive delivery projection');
+    assert.equal(currentMessages.items[0]?.code, insideB.code, 'Copy the login code, even when the account suffix comes first');
     assert.ok(!currentMessages.items.some(item => item.id === byReceipt.get(insideA.externalMessageId)!.message_id));
     assert.ok(!currentMessages.items.some(item => item.id === byReceipt.get(gap.externalMessageId)!.message_id));
 

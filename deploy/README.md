@@ -212,6 +212,14 @@ OwnLine 生产部署件：`ownline.env.example`（服务器上填写）、`ownli
 
 本机集成验收仅使用 `npm run test:integration`，默认 LP；`ITEST_SITE=ownline` 切 OwnLine。维护凭据只通过环境注入；runner 创建严格命名的本机 `_itest` 库并在 finally 删除，不允许将测试指向 sandbox。OwnLine 条件迁移还会比较 LP 的实际 schema 定义，确认结构不变。真实 PC 的进货/额度/充值以及支付仍需独立协议、实现与授权，本地 mock 验收不代表已接入。
 
+### OwnLine 自定义 PinClode 接收回调地址
+
+应用 `066_ownline_pc_webhook_callback_url.sql` 后，代理在“短信推送”第 1 步可以填写并保存完整的 HTTP/HTTPS 回调地址，刷新或重新登录后保留。留空保存恢复部署公网域名与账号令牌生成的默认地址；改地址、重复生成及更换密钥均不轮换现有账号令牌。
+
+保存接口为 `PUT /api/ownline/agent/pc-webhook/callback`，请求 `{ "callbackUrl": "https://your-server.example/webhook" }`；`null` 恢复默认。代理只能修改自己连接的地址，管理后台展示同一已保存地址。迁移仅对 OwnLine/Duplex 家族生效，应用具体业务库及重启 API 仍须取得该目标授权。
+
+这里填写的是 PinClode 的接收目标，保存不会向目标发送请求。使用自己的接收服务时，需要把原始请求体及签名头转到本站实际 `/api/ownline/webhooks/pingcode/:token` 接口，本站才能验签并唤起拉取；仅本机/局域网地址需要由能够访问该网络的发送方调用。
+
 ### OwnLine 验证码转发、保号与长套餐
 
 先应用 `061_ownline_forwarding.sql`、`062_ownline_hold_plans.sql`，再使用同一版本的 OwnLine API、Worker 与前端。两条迁移仅在 OwnLine/Duplex 家族站点生效；060 为 Duplex 追平任务预留。迁移只能在已获具体授权的目标执行；本功能的集成验收只使用一次性 `_itest` 数据库。

@@ -6,6 +6,7 @@ import { Button, ErrorBox, useLoad, useTitle } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, PageHead, Pager, Panel, Pill, SkeletonRows } from '../console/kit';
 import { RECHARGE_STATUS } from './status';
+import { usd } from '../money';
 
 export type AdminRechargeRecordsProps = {
   loadRecords: (query: { page: number; pageSize: number; status: RechargeStatus | ''; search: string }, signal: AbortSignal) => Promise<{
@@ -24,7 +25,7 @@ export function AdminRechargeRecords({ loadRecords }: AdminRechargeRecordsProps)
   const exceptions = (result?.data ?? []).filter(row => row.manualReview || row.lastError || row.status === 'PAID_UNCREDITED');
 
   return <>
-    <PageHead eyebrow={L('运维', 'Operations')} title={L('充值记录', 'Recharge records')} lead={L('查看支付状态、积分入账与异常信息。此页面只读。', 'Review payment status, point crediting, and exceptions. This page is read-only.')} />
+    <PageHead eyebrow={L('运维', 'Operations')} title={L('充值记录', 'Recharge records')} lead={L('查看支付状态、余额入账与异常信息。此页面只读。', 'Review payment status, balance crediting, and exceptions. This page is read-only.')} />
     <Panel title={L('充值与异常记录', 'Recharge and exception records')} desc={L('列表展示服务端记录，不提供人工更改支付状态的操作。', 'Records are read from the service; payment status cannot be changed here.')}
       action={<Button size="sm" variant="ghost" disabled={records.loading} onClick={records.reload}><RefreshCw size={14} aria-hidden="true" />{L('刷新', 'Refresh')}</Button>}>
       <div className="oc-toolbar" style={{ marginTop: 0, marginBottom: 14 }}>
@@ -37,10 +38,10 @@ export function AdminRechargeRecords({ loadRecords }: AdminRechargeRecordsProps)
         : !result ? <SkeletonRows rows={6} />
           : !result.data.length ? <Empty icon={AlertTriangle} title={L('没有符合条件的充值记录', 'No recharge records match')} desc={search || status ? L('请调整筛选条件。', 'Try changing the filters.') : L('有充值记录后会显示在这里。', 'Recharge records will appear here.')} />
             : <div className="oc-table-wrap"><table className="ol-table"><thead><tr>
-              <th>{L('充值单 / 用户', 'Recharge / buyer')}</th><th>{L('金额 / 积分', 'Amount / points')}</th><th>{L('状态', 'Status')}</th><th>{L('支付信息', 'Payment')}</th><th>{L('创建 / 到账', 'Created / credited')}</th>
+              <th>{L('充值单 / 用户', 'Recharge / buyer')}</th><th>{L('金额 / 到账', 'Amount / credited')}</th><th>{L('状态', 'Status')}</th><th>{L('支付信息', 'Payment')}</th><th>{L('创建 / 到账', 'Created / credited')}</th>
             </tr></thead><tbody>{result.data.map(row => <tr key={row.id}>
               <td><span className="oc-cell-main oc-mono">{row.orderNumber}</span><span className="oc-cell-sub">{row.ownerName} · {row.email}</span></td>
-              <td><span className="oc-cell-main">{formatRechargeAmount(row.amountMinor, row, LOCALE)}</span><span className="oc-cell-sub">{row.points} {L('积分', 'points')}</span></td>
+              <td><span className="oc-cell-main">{formatRechargeAmount(row.amountMinor, row, LOCALE)}</span><span className="oc-cell-sub">{usd(row.points)}</span></td>
               <td><Pill tone={RECHARGE_STATUS[row.status].tone}>{RECHARGE_STATUS[row.status].label}</Pill>{row.providerState && <span className="oc-cell-sub oc-mono">{row.providerState}</span>}</td>
               <td><span className="oc-cell-main">{row.paymentMethod ?? '—'}</span><span className="oc-cell-sub oc-mono">{row.providerTransactionId ?? '—'}</span></td>
               <td><span className="oc-cell-main">{new Date(row.createdAt).toLocaleString(LOCALE)}</span><span className="oc-cell-sub">{row.creditedAt ? new Date(row.creditedAt).toLocaleString(LOCALE) : L('尚未到账', 'Not credited')}</span></td>

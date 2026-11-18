@@ -36,6 +36,8 @@ function SiteAppearance() {
         '--ol-seal-text': luminance > 0.179 ? '#141a2e' : '#ffffff',
         '--ol-seal-soft': `color-mix(in srgb, ${color} 14%, var(--ol-bg))`,
         '--ol-brand-soft': `color-mix(in srgb, ${color} 14%, var(--ol-bg))`,
+        // the highlighter takes a light tint of the shop colour; text on it stays dark
+        '--ol-mark': `color-mix(in srgb, ${color} 34%, #ffffff)`, '--ol-mark-soft': `color-mix(in srgb, ${color} 12%, var(--ol-bg))`, '--ol-on-mark': '#0b0b0b',
       };
       for (const [key, value] of Object.entries(colors)) { previous.set(key, style.getPropertyValue(key)); style.setProperty(key, value); }
     }
