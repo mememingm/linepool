@@ -187,7 +187,7 @@ const schema = z.object({
   OWNLINE_REFERRAL_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   OWNLINE_REFERRAL_RATE_PERCENT: z.coerce.number().int().min(1).max(50).default(6),
   OWNLINE_REFERRAL_REWARD_DAYS: z.coerce.number().int().min(0).max(3650).default(365),
-  OWNLINE_REFERRAL_SETTLE_DAYS: z.coerce.number().int().min(0).max(90).default(7),
+  OWNLINE_REFERRAL_SETTLE_DAYS: z.coerce.number().int().min(0).max(90).default(0),
   // Hosts that serve the official shop, the agent workbench and the admin console (comma list; WEB_ORIGIN's host is always included).
   OWNLINE_OFFICIAL_HOSTS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
   // How agent shop domains prove control: a DNS TXT record, or (non-production sandboxes only) an automatic mock pass.

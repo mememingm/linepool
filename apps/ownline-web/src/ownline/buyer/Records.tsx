@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BellRing, Coins, Download, KeyRound, LifeBuoy, Mail, ReceiptText, RotateCcw, ShieldCheck, Smartphone, TrendingDown, TrendingUp, UserRound } from 'lucide-react';
+import { BellRing, Coins, Download, KeyRound, LifeBuoy, Mail, ReceiptText, RotateCcw, ShieldCheck, Smartphone, TrendingDown, TrendingUp, UserRound, Wallet } from 'lucide-react';
 import type { OwnlineOrder, OwnlinePoints } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { RechargePanel } from '../payment/RechargePanel';
@@ -103,7 +103,10 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
 
   return <>
     <PageHead eyebrow={L('账户', 'Account')} title={L('余额', 'Balance')} lead={L('余额以美元计，用于租号、续费、购买叠加包和保号，长期有效。保号不增加收码时间，费用不退。', 'Your balance is in US dollars and never expires. It pays for rentals, renewals, SMS packs and number holds. Holds do not add receiving time and are non-refundable.')}
-      actions={<a className="ol-btn ol-btn-primary ol-btn-md" href="/buy">{L('去挑号码', 'Pick a number')}</a>} />
+      actions={<>{isOfficialStore && <a className="ol-btn ol-btn-primary ol-btn-md" href="#recharge" onClick={event => { event.preventDefault(); document.getElementById('recharge')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><Wallet size={15} aria-hidden="true" />{L('充值', 'Top up')}</a>}
+        <a className={`ol-btn ${isOfficialStore ? 'ol-btn-ghost' : 'ol-btn-primary'} ol-btn-md`} href="/buy">{L('去挑号码', 'Pick a number')}</a></>} />
+    {isOfficialStore && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel isOfficialStore={isOfficialStore} getOverview={api.rechargeOverview} createOrder={api.createRecharge}
+      getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder} onBalanceRefresh={() => { first.reload(); reloadAll(); }} /></div>}
     <div className="oc-kpis">
       <Kpi label={L('当前余额', 'Balance')} icon={Coins} tone="seal" money value={balance} side={curve.length > 1 ? <Sparkline values={curve} /> : undefined} foot={<span>{bonus > 0 ? L(`其中赠送金 ${usd(bonus)}，消费时先扣`, `Includes ${usd(bonus)} bonus, spent first`) : L('余额走势', 'Balance trend')}</span>} />
       <Kpi label={L('累计获得', 'Total received')} icon={TrendingUp} tone="ok" money value={loaded ? income : undefined} foot={loaded && <span>{site.kind === 'SHOP' ? L('店主充值', 'Topped up by the shop owner') : L('充值与邀请返利', 'Top-ups and referral rewards')}</span>} />
@@ -132,8 +135,6 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
             <td className="oc-num">{usd(p.balanceAfter)}</td></tr>)}</tbody></table></div>}
       {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" onClick={() => void loadMore()}>{L('加载更多', 'Load more')}</Button></div>}
     </Panel>
-    {isOfficialStore && <RechargePanel isOfficialStore={isOfficialStore} getOverview={api.rechargeOverview} createOrder={api.createRecharge}
-      getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder} onBalanceRefresh={() => { first.reload(); reloadAll(); }} />}
   </>;
 }
 

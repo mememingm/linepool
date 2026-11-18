@@ -47,7 +47,8 @@ export function ownlineArea(code: string, count: number, metadata?: Record<strin
 
 /**
  * SQL relation for numbers a shop currently sells: the shop's own connection, listed by the agent, online, covered by
- * at least one enabled plan through the PC resource expiry, free, and available. `$1` is the shop id; with
+ * at least one enabled plan through the PC resource expiry, free, and available. A PC-aligned shop (migration 069)
+ * also needs a known PC expiry at least min_list_days away. `$1` is the shop id; with
  * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored.
  */
 export function availableNumbersSql(ignoreOwnerLock = false) {
@@ -65,6 +66,8 @@ export function availableNumbersSql(ignoreOwnerLock = false) {
       AND EXISTS (SELECT 1 FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=s.id AND p.active
           AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()))
+      AND NOT EXISTS (SELECT 1 FROM ownline_shop_term_pricing tp WHERE tp.shop_id=s.id
+        AND (n.resource_expires_at IS NULL OR n.resource_expires_at<now()+tp.min_list_days*interval '24 hours'))
       AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;

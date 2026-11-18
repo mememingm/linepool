@@ -1,6 +1,8 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { availableNumbersSql } from './commerce-common.js';
+import { loadTermPricing, refillPool } from './term-pricing.js';
 
 const TICK_MS = 60_000;
 
@@ -46,6 +48,16 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
           FROM ownline_leases WHERE id=$1
           ON CONFLICT (number_id) WHERE relisted_at IS NULL DO NOTHING`,
         [lease.id, this.environment.values.OWNLINE_RESALE_COOLDOWN_DAYS]);
+      }
+      // PC-aligned shops keep their sale pool topped up as numbers sell or fall under the minimum remaining days.
+      const { rows: pools } = await client.query<{ shop_id: string }>(
+        'SELECT shop_id FROM ownline_shop_term_pricing WHERE pool_size IS NOT NULL ORDER BY shop_id');
+      for (const pool of pools) {
+        const pricing = await loadTermPricing(client, pool.shop_id);
+        if (!pricing) continue;
+        const { rows: [sellable] } = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pool.shop_id]);
+        await refillPool(client, pricing, sellable?.count ?? 0);
       }
     });
   }

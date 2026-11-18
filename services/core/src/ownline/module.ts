@@ -23,6 +23,7 @@ import { OwnlineAgentInventory } from './agent-inventory.js';
 import { OwnlineAgentInventoryController } from './agent-inventory-controller.js';
 import { OwnlineHostGuard, OwnlineScopes } from './scope.js';
 import { OwnlineAgentBuyers, OwnlineListings, OwnlineShopDomains, OwnlineShopPlans } from './selfserve.js';
+import { OwnlineAgentRevenueController, OwnlineAgentRevenueService } from './agent-revenue.js';
 import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, OwnlineSiteController } from './selfserve-controller.js';
 import { Recharge } from '../recharge.js';
 import { Workspace } from '../workspace.js';
@@ -53,7 +54,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
   const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
-    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals,
+    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService,
     ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, {
       provide: OWNLINE_PAYSSION_PROVIDER,
@@ -83,7 +84,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController, OwnlineForwardController,
     OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController,
     OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
-    OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController,
+    OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController, OwnlineAgentRevenueController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

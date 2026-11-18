@@ -405,7 +405,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-FEEDBACK | 用户反馈与商品售卖观察形成文档，问题现象、代码事实和验收目标分开 | 已整理六项问题、国际化视觉需求及 911sms 商品结构、时长价格、选号、付款和续费；用户明确不研究其营销等其他内容。仅文档交付，未修复业务或验证交易。见 ownline-feedback-and-911sms-sales-20261116.md；RUN-20261116-ownline-18888-feedback-doc |
 | OWN-DB-REPORT | 用户可查看本地 HTML 数据库概况，区分入库日和短信发生日，略过低量表 | 单文件 `output/reports/ownline-db-overview-20261118.html` 已生成，内嵌 113 表精确计数及容量，默认显示 >10 行的 23 张表，支持搜索、排序、展开全部。11:33 只读快照：3 天入库、6 天短信、91,469 行、103.51 MiB。用户要求停止检查，未完成浏览器页面验收。RUN-20261118-ownline-21720-db-overview-html |
 | OWN-BUG-F2-F3 | 官方买家按本店租约可见且不能越权改积分；离线正确重试、恢复不自动上架 | 历史 OWS7/OWPC1 与 77/77 保留；28780 的事务连接复用、离线快照实际唤醒、积分 SQL 归属和只读入口修复已通过原类型/构建及隔离组件验证。32932 本轮已加载现有 API/Worker 产物，未运行资金、跨店或离线恢复业务场景；F1 未纳入修复。RUN-20261117-ownline-28780-db-fixes；RUN-20261117-ownline-32932-start-runtime |
-| OWN-LAN | 同事可通过局域网入口打开官网，API 保留站点和登录来源校验 | 本机 Chrome 经 Wi-Fi 地址打开首页，目录接口 200，登录同源请求进入表单校验，异源返回 403。跨设备连通性待同事实测。RUN-20261118-ownline-7788-lan |
+| OWN-LAN | 同事可从局域网官网进入 PC 登录流程 | HTTPS 首页在本机 Chrome 以 TLS 1.3 打开，目录 200，缺少 OAuth 状态的回调跳转至同一 HTTPS 主机的代理页。真实授权登录待 PC 应用发布后验收。RUN-20261118-ownline-7788-lan-https |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -433,12 +433,12 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 收件箱识码 | 代码与隔离页面已验证，本机服务已加载 | 买家、代理和转发按正文识别，历史消息读取沿用同一规则。 | RUN-20261118-ownline-7788-sms-code、RUN-20261118-ownline-7788-restart |
 | OwnLine 保号 | 已验收（源码、一次性库）；062 已执行，正式业务实测按授权推进 | 默认免费保留七天、保号版本报价与幂等扣分、续租保留较晚 hold_until、管理/代理定价与买家入口；062 已随授权重建应用 sandbox，保号默认开放按用户决定，不据此宣称正式号码业务已验收 | RUN-20261116-ownline-41040-forward-hold-plans；RUN-20261116-ownline-62-sandbox-prod-pc |
 | OwnLine 长套餐 | 既有业务规则保留，契约回归同步 | 新租仅要求 PC 资源未过期，不要求上游期限覆盖完整租期（既有 538a4d0 决定）；OWC2/OWH6 已同步并在 77/77 中通过。未修改业务库时长开放或价格 | RUN-20261116-ownline-30644-backend-bugs |
-| OwnLine 买家 API | 隔离验收通过，待 sandbox 部署 | 本店只读密钥、在租号码、收件事件分页和 Webhook 事件模式，依赖迁移 068 | RUN-20261118-ownline-7788-buyer-api |
+| OwnLine 买家 API | sandbox 已启用（068），待真实买家创建密钥实测 | 本店只读密钥、在租号码、收件事件分页和 Webhook 事件模式，依赖迁移 068 | RUN-20261118-ownline-7788-buyer-api |
 | OwnLine Webhook 地址 | 指引已修；401 账号错配已定位 | 当前公网入口保留；10:49 只读发现账号 18 自定义地址指向账号 36，36 缺密钥导致 10:48 WEBHOOK_SECRET_MISSING。已给 18 自己的地址及清空恢复默认的操作；前端不再要求 PC 手动发送测试，改等短信自动推送。真实配置与收信未由本轮改写或代验 | RUN-20261118-ownline-21720-push-guide-and-db-review |
 | OwnLine 用户反馈整理 | 文档已整理／尚未实施 | 六项问题与国际化视觉方向已写入 docs/handoff/ownline-feedback-and-911sms-sales-20261116.md；911sms 仅保留商品怎么卖。建议先处理店铺资料读取，再核对官方买家口径和离线恢复；原验证暂停状态保留 | RUN-20261116-ownline-18888-feedback-doc |
 | OwnLine 后端 bug 与审查修正 | 现有产物已加载；业务场景待验收 | 历史 F2/F3 回归保留；28780 修复连接池二次借连接、离线快照实际唤醒、只读买家入口及积分 SQL 归属，原类型/构建与实际组件夹具交互通过。32932 本轮重启 API/Worker 加载现有构建，仅完成启动烟测；F1 与资金/离线实际场景仍按专项接续 | RUN-20261117-ownline-32932-start-runtime；RUN-20261117-ownline-28780-db-fixes |
 | OwnLine 前端换肤「回执」 | 已实施；首页/区号页已接实际 API 打开 | 用户选定第三轮预览 B，国风存档不做切换；原类型/构建证据保留。32932 本轮以 5198 打开首页和 /buy/us，实际可售区号数据正常，截图 output/playwright/ownline-start-32932-home.png；其余页面及交易流程未由本轮验收 | RUN-20261117-ownline-32932-start-runtime；RUN-20261117-ownline-receipt-skin |
-| OwnLine 局域网访问 | Wi-Fi 入口已部署，本机已验证 | `http://192.168.0.100:5198/`，067 API 已恢复，Worker 处于停止状态 | RUN-20261118-ownline-7788-lan |
+| OwnLine 局域网访问 | 本机 Chrome 已验证 HTTPS 首页恢复 | 重启 15433 PostgreSQL 实例后，HTTPS 健康、站点信息和目录接口均恢复为 200。此前 HTTP 与授权回调验收保留。 | RUN-20261118-ownline-7788-lan-cutover-check、RUN-20261118-ownline-30532-https-recovery |
 | OwnLine 推送配置指引 | 已验收（类型/构建及实际组件） | 代理及后台去除虚构的“发送测试”操作；等待真实短信触发回调，保留已验签回调的正常状态。GET 夹具驱动实际页面自动切换等待→正常，有两张截图；非真实 PC 验收 | RUN-20261118-ownline-21720-push-guide-and-db-review |
 | OwnLine 数据量检查与 HTML | 只读统计完成，HTML 已生成；页面检查按用户要求停止 | 11:33 原库 108,533,439 字节 / 103.51 MiB（PG 104 MB）、113 表、43 张非空、91,469 行；来源短信 15,253，正常 15,156 / 隔离 97。11-16—18 三天入库，短信日期覆盖 11-13—18 六天。默认跳过 ≤10 行的小表，显示 23 张，保留完整清单开关；无业务写入 | RUN-20261118-ownline-21720-db-overview-html |
 | OwnLine 美元钱包与邀请返利 | 已在 sandbox 生效；登录后的实页验收待做 | 迁移 067：钱包单位改为美分，拆分现金余额和赠送金，先扣赠送金，订单记录资金拆分；6% 返利计入赠送金，7 天后结算；官方店新价格。OwnLine 集成测试 83/83（含 OWR1–5），LP 44/44，表结构不变；前后端类型检查和构建通过。sandbox 执行 067 需用户按具体目标授权 | RUN-20261118-ownline-usd-wallet-referral |
@@ -2336,6 +2336,35 @@ ALTER TABLE upstream_accounts
 - OwnLine 前端 typecheck 通过。Chrome 独立页面使用本地示例响应，实测创建、复制、刷新仅显示末六位、确认撤销，以及 Webhook 事件模式选择。回环 HTTP 首次返回 503，重新发送后返回 204，两次原始 JSON 完全一致且 HMAC 均通过。
 - 迁移 `068_ownline_buyer_api_keys.sql` 仅在一次性库执行。本机 `ownline_sandbox` 继续使用 067。取得该具体目标的迁移授权后再应用 068，部署前端并重启 OwnLine API 和唯一 Worker。
 
+#### RUN-20261118-ownline-buyer-api-068-enable
+
+- 用户截图「API 接入」页报 NOT_FOUND。原因：运行中的 3030/3043 API 是 067 构建，没有 `/ownline/developer/key` 和 `/ownline/v1/numbers` 路由（无密钥访问也是 404）。
+- 用户授权：对 `127.0.0.1:15433/ownline_sandbox` 执行 068，重新构建并重启 3030、3043 API 和局域网静态页，同时完善页面。
+- 执行：`npm run api:build` 退出 0；`node .local/ownline-068-apply.mjs check|apply`，核对 site=ownline，只允许 068。台账 61→62、表 118→119、转发目标 0→0。证据 `services/core/.local/ownline-068-apply.json`。
+- 页面：只改 `apps/ownline-web/src/ownline/buyer/ApiAccess.tsx`。403/404/API_KEY_EXISTS 显示中文说明；补密钥权限说明、两段返回 JSON 示例、limit 范围和错误码；「配置收件通知」改为按钮。OwnLine 前端 tsc 和 build 退出 0，并 `vite build --mode web` 输出到 `services/core/.local/ownline-lan-web`。
+- 重启：停 36308（3030）和 33556（3043），以 `run-ownline-32932.mjs api`（PID 34628）和 `ownline-lan-https.mjs api`（PID 38528）启动；两处 health 200 ok/ok/real。`https://192.168.0.100/api/ownline/v1/numbers` 无密钥 401 UNAUTHENTICATED，`/developer/key` 未登录 401。Worker 仍按原状停止，Webhook 事件投递需 Worker 运行后再验。
+- 未做：没有用真实买家创建密钥，下一步由用户刷新页面创建并用 curl 实测。
+
+#### RUN-20261118-ownline-buyer-api-code-redesign
+
+- 用户要求：API 接入页重新设计；API 直接返回验证码/正文；查看验证码识别优化。
+- 后端：`developer.ts` 收件事件联结 `ownline_messages`，每条加 `sender`、`body`、`code`（`matchOwnlineCode`，与收件箱一致，按读取时识别）。`forwarding.ts` 的 EVENT Webhook 推送同样带这三个字段。契约 `receiptEvent` 加字段；集成用例同步断言。前端「仅收件事件」更名「JSON 事件」并改说明。没有新增迁移。
+- 页面：`buyer/ApiAccess.tsx` 重写，新增 `buyer/api.css`（后台安静风格，1px 浅线）。包括密钥卡（权限说明、一次性显示）、三步指引和 curl/Python/Node 示例、高亮 code 的返回示例、「试一下」（用粘贴的密钥真实调用 GET，不写库）、参数与错误码表、Webhook 推送和 Node 校验示例。截图 `output/playwright/ownline-api-page-{dark-new,dark-key,light-new,mobile}.png`（临时预览入口只拦截密钥 GET，已删除）。
+- 验证：根 api:build、api:typecheck、contracts:build、OwnLine 前端 tsc/build（upstream 117 unchanged）退出 0。`npm run test:integration`（ITEST_SITE=ownline，127.0.0.1:15433 一次性 `_itest` 库）85 个用例通过 84 个，买家 API 和 JSON Webhook 用例通过；唯一失败为既有 OWA2「官方发放积分」文案断言。日志 `services/core/.local/buyer-api-code/integration.log`。
+- 运行：3030（启动 PID 29856）、3043（启动 PID 38720）重启，health 200；局域网静态页重建。Worker 仍停止，Webhook 实际投递未验。
+- 识别函数审阅：19 条常见样例中，WhatsApp/Telegram/Instagram/Apple/Facebook/Microsoft/Tinder/Uber 的「品牌 code」句式和「123456为您的验证码」「校验码」均不识别（只回落 body），未改代码，待用户决定是否放宽。
+
+#### RUN-20261118-ownline-pc-aligned-terms
+
+- 用户确认方案 E（报告 `output/reports/ownline-rental-final-plan-20261118.html`），要求实现并在代理工作台加收益统计。只用于官方店铺；代理店铺不受影响（无 term-pricing 行时保持原固定套餐）。
+- 迁移 `069_ownline_pc_aligned_terms.sql`（核对过主目录 055、duplex 060、本 worktree 068，取 069）：新增 `ownline_shop_term_pricing`、`ownline_shop_term_tiers`、只追加的 `ownline_order_terms`；为当时存在的 OFFICIAL 店写入 3/10/20/30 档、下架 3 天、在售池 50。不改已有表、函数、订单形状或站点守卫。
+- 后端：`term-pricing.ts`（剩余整天数、分档价、>30 天按整月+分档、选项=首期/首期+各套餐、报价版本=各来源版本之和、在售池补货）；`availableNumbersSql` 对分档店要求 PC 有效期≥下架天数；锁号/目录/报价返回 firstDays、addDays、fromPoints、tiers；`ordering.rentTerm` 一条租期记录覆盖整单，首期不超过 PC 有效期，写 `ownline_order_terms`，卖出后同事务补货；Worker 维护循环每分钟补货；`agent-revenue.ts` 提供 GET /agent/revenue（现金/赠送金、按类型、每日、在租、热门号码、需在 PinClode 续费的租约）与 GET/PUT /agent/term-pricing。续费、保号逻辑未改。
+- 前端：首页分档小票、号码列表“剩 N 天 · 价格”、结账“剩余 N 天 / N + 30 天”；代理工作台新增 `/agent/revenue`「收益统计」和套餐定价页「首期分档价」。截图 `output/playwright/ownline-agent-revenue-dark.png`（示例数据，临时入口已删除）。
+- 验证：根 api:typecheck/api:build、OwnLine 前端 tsc 退出 0；`npm run test:integration`（ITEST_SITE=ownline，127.0.0.1:15433 一次性 `_itest` 库）87 个通过 86 个，新增 OWT1/OWT2 通过，唯一失败为既有 OWA2 文案。日志 `services/core/.local/buyer-api-code/integration-terms.log`。
+- 意外：14:18:57 sandbox PostgreSQL 一个后端以 0xC000013A 结束后整库停止（非本会话命令）；15:42 用原 pg_ctl 命令重启，WAL 恢复完成，3030 health 200。
+- 上线（用户授权执行 069、重启并启动 Worker、停售 365 天）：`node .local/ownline-069-apply.mjs check|apply`，核对 site=ownline、只允许 069；台账 62→63、表 119→122；官方店 365 天 active=false 并写 admin_audit；证据 `services/core/.local/ownline-069-apply.json`。重建 OwnLine 前端（upstream 117 unchanged）与局域网静态页；停 3030（29856/34796）、3043（38720），启动 API（35412）、HTTPS API（26020）、唯一 Worker（3844）；两处 health 200。
+- 实测（15:47）：Worker 首次维护循环把官方店可售从 19 补到 50（26 个区号）；summary 返回三档、minPoints 199；201 区号列表显示“剩 28 天 · $5.49”等；报价为“剩余 28 天 $5.49 / 28+30 天 $12.48”；无密钥访问买家 API 与 /agent/revenue 均 401。截图 `output/playwright/ownline-terms-{home,list,checkout}.png`。未用真实买家下单，代理收益页未用真实代理登录验收。90/180 天因平台时长未开放，目前只有 +30 天加购。
+
 #### RUN-20261118-ownline-7788-lan
 
 - 用户要求同事从局域网访问 OwnLine。已启动独立静态预览 `proc://ownline-lan-web-7788`，绑定 WLAN `192.168.0.100:5198`。预览代理保留 Host，本机应用允许该主机和同源访问。
@@ -2346,6 +2375,22 @@ ALTER TABLE upstream_accounts
 
 - 用户授权将本地改动提交并覆盖 `unnamed-dev-lab/ming`。本地基线为 `43da2aa`，提交前有 67 个修改、1 个删除、19 个未跟踪文件，包括数据库迁移 066–068。
 - 已核对目标仓库为私有，默认分支 `feat/imei-template` 原指向 `b63375a5fe702336fcf29b2661eaed6c84d53849`。发布时以此提交校验远端没有并发更新，推送后核对默认分支与本地发布提交一致。
+
+#### RUN-20261118-ownline-7788-lan-https
+
+- 用户选择办公室局域网 HTTPS 方案。新入口 `https://192.168.0.100/` 绑定无线网卡，登录回调为 `https://192.168.0.100/api/pc/auth/callback`。该入口单独运行 067 API，让 PinClode 的 `redirect_uri` 和回站地址均使用 HTTPS。
+- 本机当前用户已信任 `output/OwnLine-LAN-Root.cer`。此证书的 SHA-256 为 `026720d72627971298e8d2469ead7def705514e4a5ca36dd1ba2f7b9a0b916be`。签发端仅在内存使用根私钥，服务器私钥保存在当前用户专用目录。证书有效至 2027-05-17。
+- 本机 Chrome 使用系统信任打开 HTTPS 首页和目录，TLS 1.3。回调缺少 state 时正确返回 303 并跳转至新 HTTPS 主机的 `/agent`。同源空表单到达参数校验，回调 Cookie 带 Secure。PC 管理员发布上述 URL 并完成实际登录后可验证授权闭环。
+
+#### RUN-20261118-ownline-7788-lan-cutover-check
+
+- 068 部署记录与 Windows 监听进程一致。13:46:42 新 API 接手回环端口 3030（PID 25184）和 3043（PID 38528）。`ownline-api-lan-7788` 和 `ownline-lan-https-api-7788` 的 127 告警属于此前两条监督任务。
+- 从两个局域网入口分别请求健康检查和目录摘要，四个请求均返回 200。使用局域网根证书校验 HTTPS，缺少授权状态的回调按预期返回 303，地址为 `https://192.168.0.100/agent?authError=PC_STATE_INVALID`。
+
+#### RUN-20261118-ownline-30532-https-recovery
+
+- 本机信任证书的 HTTPS 请求能读取首页 HTML 和 JavaScript，站点信息、目录及健康检查均返回 503 DATABASE_UNAVAILABLE。15433 的 PostgreSQL 仍监听，直接连接被重置。日志记录 15:56 autovacuum 子进程异常退出，随后多次为子进程预留共享内存失败（Windows 487）。
+- 用户授权重启整个 15433 实例。`pg_ctl restart -m fast -w` 完成后，`/api/health` 返回 200、database=ok，`/api/ownline/site` 和 `/api/ownline/catalog/summary` 均为 200。本机 Chrome 打开 `https://192.168.0.100/`，呈现 OwnLine 首页标题及七个选号链接。若其他设备仍打不开，按其浏览器报错区分局域网连接和证书信任问题。
 
 ## 11. 给后续 agent 的启动提示词
 

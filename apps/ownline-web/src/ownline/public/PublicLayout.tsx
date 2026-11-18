@@ -80,15 +80,22 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
       </nav>
     </div>}
     {children}
-    <footer className="ol-foot">{brand.isShop ? <>
-      <b>{brand.name}</b>
-      <p style={{ marginTop: 8 }}>{L('联系店主', 'Contact the shop owner')}：{brand.shop?.contact || L('店主暂未填写联系方式。', 'The owner has not added contact details yet.')}</p>
-      {brand.shop?.footer && <p style={{ marginTop: 8 }}>{brand.shop.footer}</p>}
-      <p style={{ marginTop: 8 }}>{L('余额由店主充值。请联系店主完成站外付款；本店不在线收款。', 'The shop owner tops up your balance. Contact the owner to pay off-site; this shop does not take payments online.')}</p>
-    </> : <>
-      <b>OwnLine</b>
-      <p style={{ marginTop: 8 }}>{brand.title} · {L('美国专属号码 · 只收短信，不能发送 · 美元计价', 'Private US numbers · Receive-only SMS · Priced in USD')}</p>
-    </>}</footer>
+    <footer className="ol-foot">
+      <div className="ol-foot-main">
+        <div className="ol-foot-brand"><b>{brand.isShop ? brand.name : 'OwnLine'}</b>
+          {brand.isShop ? <p>{L('联系店主', 'Contact the shop owner')}：{brand.shop?.contact || L('店主暂未填写联系方式。', 'The owner has not added contact details yet.')}</p>
+            : <p>{L('美国专属号码，只收不发。', 'Private US numbers, receive-only.')}</p>}
+          {brand.isShop && brand.shop?.footer && <p>{brand.shop.footer}</p>}
+        </div>
+        <nav className="ol-foot-cols" aria-label={L('页脚导航', 'Footer')}>
+          <div><h4>{L('产品', 'Product')}</h4><a href="/buy">{L('选号', 'Pick a number')}</a><a href="/#plans">{L('价格', 'Pricing')}</a><a href="/#help">{L('收不到怎么办', 'Codes not arriving?')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a></div>
+          <div><h4>{L('账户', 'Account')}</h4><a href="/login">{L('登录', 'Sign in')}</a><a href="/register">{L('注册', 'Sign up')}</a><a href="/app">{L('我的号码', 'My numbers')}</a></div>
+          {!brand.isShop && <div><h4>{L('合作', 'Partners')}</h4><a href="/agent">{L('代理入口', 'Agent console')}</a></div>}
+        </nav>
+      </div>
+      <div className="ol-foot-base"><span>© {new Date().getFullYear()} {brand.isShop ? brand.name : 'OwnLine'}</span>
+        <span>{brand.isShop ? L('余额由店主充值，本店不在线收款', 'Balance is topped up by the owner; no online payments') : L('只收不发 · 美元计价', 'Receive-only · Priced in USD')}</span></div>
+    </footer>
   </div>;
 }
 

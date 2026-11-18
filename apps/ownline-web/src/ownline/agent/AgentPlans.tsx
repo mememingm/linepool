@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CalendarClock, Store } from 'lucide-react';
-import type { OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
+import type { OwnlineAgentPlan, OwnlineAgentPlanInput, OwnlineTermPricing } from '@linepool/contracts/ownline';
 import { api, errorText, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Modal, Notice, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel, Pill, SkeletonRows } from '../console/kit';
@@ -14,6 +14,7 @@ export function AgentPlansPage() {
   useTitle(L('套餐定价', 'Plan pricing'));
   const rental = useLoad(signal => api.agentPlans(signal));
   const hold = useLoad(signal => api.agentHoldPlans(signal));
+  const term = useLoad(signal => api.agentTermPricing(signal));
   const noShop = [rental.error, hold.error].some(error => error instanceof OwnlineApiError && error.code === 'SHOP_NOT_OPEN');
   return <>
     <PageHead eyebrow={L('店铺', 'Shop')} title={L('套餐定价', 'Plan pricing')} lead={L('为已开放的租用和保号时长设置价格（美元）。', 'Set US dollar prices for durations enabled for rentals and number holds.')} />
@@ -21,8 +22,62 @@ export function AgentPlansPage() {
       action={<a className="ol-btn ol-btn-primary ol-btn-md" href="/agent/settings">{L('去开店', 'Open shop')}</a>} /></Panel> : <div className="oc-grid">
       <PlanEditor kind="rental" plans={rental.data} loading={rental.loading} error={rental.error} reload={rental.reload} />
       <PlanEditor kind="hold" plans={hold.data} loading={hold.loading} error={hold.error} reload={hold.reload} />
+      {term.data && <TermPricingEditor pricing={term.data} reload={term.reload} />}
     </div>}
   </>;
+}
+
+type TierDraft = { maxDays: string; price: string };
+
+/** PC-aligned shops: first-period tiers, the minimum remaining days to stay on sale, and the sale pool size. */
+function TermPricingEditor({ pricing, reload }: { pricing: NonNullable<OwnlineTermPricing['pricing']>; reload: () => void }) {
+  const initial = () => pricing.tiers.map(tier => ({ maxDays: String(tier.maxDays), price: dollarsForInput(tier.points) }));
+  const [tiers, setTiers] = useState<TierDraft[]>(initial);
+  const [minDays, setMinDays] = useState(String(pricing.minListDays));
+  const [pool, setPool] = useState(pricing.poolSize === null ? '' : String(pricing.poolSize));
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => { setTiers(initial()); setMinDays(String(pricing.minListDays)); setPool(pricing.poolSize === null ? '' : String(pricing.poolSize)); }, [pricing]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parsed = tiers.map(tier => ({ maxDays: Number(tier.maxDays), points: centsFromInput(tier.price) ?? 0 }));
+  const min = Number(minDays);
+  const poolSize = pool.trim() === '' ? null : Number(pool);
+  const valid = Number.isInteger(min) && min >= 1 && min <= 30 && (poolSize === null || (Number.isInteger(poolSize) && poolSize >= 1 && poolSize <= 1000))
+    && parsed.length > 0 && parsed.every(tier => Number.isInteger(tier.maxDays) && tier.maxDays >= min && tier.maxDays <= 30 && tier.points > 0)
+    && new Set(parsed.map(tier => tier.maxDays)).size === parsed.length && Math.max(...parsed.map(tier => tier.maxDays)) === 30;
+  const sorted = [...parsed].sort((a, b) => a.maxDays - b.maxDays);
+  const save = async () => {
+    setBusy(true); setSaved(false); setError(null);
+    try { await api.saveAgentTermPricing({ minListDays: min, poolSize, tiers: sorted }); setSaved(true); reload(); }
+    catch (failure) { setError(failure); }
+    finally { setBusy(false); }
+  };
+  return <Panel span={12} title={L('首期分档价', 'First-period tiers')}
+    desc={L('买家首次购买得到号码在号码服务中剩下的天数，按剩余天数分档定价；之后按上面的租用套餐续费，到期日和号码服务保持一致。', 'A first purchase gets the days left on the number service, priced by tier. Renewals then use the rental plans above and keep the same expiry as the number service.')}>
+    <div className="ol-stack">
+      <div className="ol-row" style={{ gap: 16, flexWrap: 'wrap' }}>
+        <label className="ol-field"><span>{L('剩余少于几天下架', 'Delist under (days)')}</span><input className="ol-input" inputMode="numeric" value={minDays} disabled={busy} onChange={event => setMinDays(event.target.value)} style={{ width: 120 }} /></label>
+        <label className="ol-field"><span>{L('在售号码数量（留空=不自动补货）', 'Numbers on sale (blank = no auto-refill)')}</span><input className="ol-input" inputMode="numeric" value={pool} disabled={busy} onChange={event => setPool(event.target.value)} style={{ width: 160 }} /></label>
+        <p className="ol-muted" style={{ margin: 0, alignSelf: 'flex-end' }}>{L(`当前上架 ${pricing.listed} 个，其中可售 ${pricing.sellable} 个。卖出或天数不足时自动补到设定数量。`, `${pricing.listed} listed, ${pricing.sellable} sellable now. Refilled automatically as numbers sell or run low.`)}</p>
+      </div>
+      <table className="ol-table"><thead><tr><th>{L('剩余天数', 'Days left')}</th><th>{L('首期价格（美元）', 'Price (USD)')}</th><th aria-label={L('操作', 'Action')} /></tr></thead>
+        <tbody>{tiers.map((tier, index) => {
+          const lower = index === 0 ? min : Number(tiers[index - 1]!.maxDays) + 1;
+          return <tr key={index}>
+            <td><span className="ol-row" style={{ gap: 6 }}>{Number.isFinite(lower) ? lower : '—'} – <input className="ol-input" inputMode="numeric" value={tier.maxDays} disabled={busy} style={{ width: 70 }} aria-label={L('上限天数', 'Up to days')}
+              onChange={event => setTiers(list => list.map((item, i) => i === index ? { ...item, maxDays: event.target.value } : item))} /> {L('天', 'days')}</span></td>
+            <td><input className="ol-input" inputMode="decimal" value={tier.price} disabled={busy} style={{ width: 110 }} aria-label={L('首期价格', 'Price')}
+              onChange={event => setTiers(list => list.map((item, i) => i === index ? { ...item, price: event.target.value } : item))} /></td>
+            <td style={{ textAlign: 'right' }}>{tiers.length > 1 && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setTiers(list => list.filter((_, i) => i !== index))}>{L('删除', 'Remove')}</Button>}</td>
+          </tr>;
+        })}</tbody></table>
+      <div className="ol-row"><Button size="sm" variant="ghost" disabled={busy || tiers.length >= 10} onClick={() => setTiers(list => [...list, { maxDays: '', price: '' }])}>{L('加一档', 'Add tier')}</Button></div>
+      {!valid && <p className="ol-muted" style={{ margin: 0 }}>{L('每档按上限天数从小到大排列，最后一档要到 30 天；上限不能低于下架天数。', 'Tiers go up by their upper bound and the last one must reach 30 days; no bound may be below the delist days.')}</p>}
+      {Boolean(error) && <Notice tone="bad">{errorText(error)}</Notice>}
+      {saved && <Notice tone="good">{L('已保存。未付款的买家需要按新价格重新确认。', 'Saved. Buyers who have not paid will confirm the new price.')}</Notice>}
+      <div className="ol-row"><Button disabled={!valid || busy} onClick={() => void save()}>{busy ? L('正在保存…', 'Saving…') : L('保存分档', 'Save tiers')}</Button></div>
+    </div>
+  </Panel>;
 }
 
 function PlanEditor({ kind, plans, loading, error, reload }: { kind: PlanKind; plans?: OwnlineAgentPlan[]; loading: boolean; error: unknown; reload: () => void }) {

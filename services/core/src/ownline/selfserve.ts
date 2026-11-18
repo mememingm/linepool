@@ -100,6 +100,7 @@ export class OwnlineListings {
 export class OwnlineAgentBuyers {
   constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
 
+  /** Shop buyers; the official shop also sees every official-site account (shop_id IS NULL), read-only. */
   async list(user: User, search?: string): Promise<{ items: OwnlineAgentBuyer[] }> {
     const shop = await this.shops.requireAgentShop(user);
     const term = search?.trim().toLowerCase() || null;
@@ -107,11 +108,11 @@ export class OwnlineAgentBuyers {
       `SELECT u.id,u.email,u.display_name,COALESCE(a.available_points,0) AS balance,u.created_at,
           (u.shop_id=$1 AND $3::boolean) IS TRUE AS can_adjust_points
         FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id
-        WHERE (u.shop_id=$1 OR (u.shop_id IS NULL AND EXISTS(
-          SELECT 1 FROM ownline_leases lease WHERE lease.shop_id=$1 AND lease.user_id=u.id)))
+        WHERE (u.shop_id=$1 OR (u.shop_id IS NULL AND ($4::boolean OR EXISTS(
+          SELECT 1 FROM ownline_leases lease WHERE lease.shop_id=$1 AND lease.user_id=u.id))))
           AND u.auth_kind='LOCAL' AND u.role='USER'
           AND ($2::text IS NULL OR strpos(lower(u.email),$2)>0 OR strpos(lower(u.display_name),$2)>0)
-        ORDER BY u.created_at DESC,u.id LIMIT 100`, [shop.shopId, term, shop.status === 'ACTIVE']);
+        ORDER BY u.created_at DESC,u.id LIMIT 100`, [shop.shopId, term, shop.status === 'ACTIVE', shop.kind === 'OFFICIAL']);
     return { items: rows.map(row => ({ id: row.id, email: row.email, displayName: row.display_name, balance: row.balance,
       createdAt: row.created_at.toISOString(), canAdjustPoints: row.can_adjust_points })) };
   }

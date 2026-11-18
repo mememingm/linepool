@@ -6,7 +6,7 @@ import {
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
-  type OwnlineAgentPointsInput, type OwnlineListingInput,
+  type OwnlineAgentPointsInput, type OwnlineListingInput, type OwnlineTermPricingInput,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
   type OwnlineRechargeCreateInput, type OwnlineRechargeMockPayInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery,
 } from '@linepool/contracts/ownline';
@@ -153,6 +153,9 @@ export const api = {
   agentRemovePcWebhook: () => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { method: 'DELETE' }).then(r => r.data),
   agentSyncNumbers: () => request('/ownline/agent/numbers/sync', data(z.object({ queued: z.boolean() })), { method: 'POST', body: {} }).then(r => r.data),
   agentShop: (signal?: AbortSignal) => request('/ownline/agent/shop', R.agentShop, { signal }).then(r => r.data),
+  agentRevenue: (days: number, signal?: AbortSignal) => request(`/ownline/agent/revenue?days=${days}`, R.agentRevenue, { signal }).then(r => r.data),
+  agentTermPricing: (signal?: AbortSignal) => request('/ownline/agent/term-pricing', R.agentTermPricing, { signal }).then(r => r.data.pricing),
+  saveAgentTermPricing: (input: OwnlineTermPricingInput) => request('/ownline/agent/term-pricing', R.agentTermPricing, { method: 'PUT', body: input }).then(r => r.data.pricing),
   agentPlans: (signal?: AbortSignal) => request('/ownline/agent/plans', R.agentPlans, { signal }).then(r => r.data.items),
   updateAgentPlan: (days: number, input: OwnlineAgentPlanInput) => request(`/ownline/agent/plans/${days}`, R.agentPlans, { method: 'PUT', body: input }).then(r => r.data.items),
   agentHoldPlans: (signal?: AbortSignal) => request('/ownline/agent/hold-plans', R.agentPlans, { signal }).then(r => r.data.items),

@@ -485,8 +485,10 @@ export class OwnlineForwarding {
       const secret = () => target.webhook_secret_encrypted ? decryptSecret(this.secretKey, target.webhook_secret_encrypted) : null;
       try {
         if (target.content_mode === 'EVENT') {
-          const { rows: [receipt] } = await client.query<{ lease_id: string; occurred_at: Date }>(`SELECT d.lease_id,d.occurred_at
+          const { rows: [receipt] } = await client.query<{ lease_id: string; occurred_at: Date; sender: string; body: string }>(`SELECT d.lease_id,d.occurred_at,
+              m.sender,m.body
             FROM ownline_message_deliveries d JOIN ownline_leases l ON l.id=d.lease_id AND l.number_id=d.number_id
+            JOIN ownline_messages m ON m.id=d.message_id
             WHERE d.message_id=$1 AND d.outcome='DELIVERED' AND l.user_id=$2 AND l.shop_id=$3
               AND l.status='ACTIVE' AND l.expires_at>now() AND ($4::uuid IS NULL OR l.id=$4)`,
           [job.message_id, target.user_id, target.shop_id, target.lease_id]);
@@ -495,7 +497,8 @@ export class OwnlineForwarding {
             return;
           }
           const event: OwnlineReceiptNotification = { type: 'sms.received', messageId: job.message_id,
-            leaseId: receipt.lease_id, receivedAt: receipt.occurred_at.toISOString() };
+            leaseId: receipt.lease_id, receivedAt: receipt.occurred_at.toISOString(),
+            sender: receipt.sender, body: receipt.body, code: matchOwnlineCode(receipt.body)?.code ?? null };
           if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, 'WEBHOOK', event);
           else await this.senders.sendWebhook(target.destination, secret(), event);
         } else {

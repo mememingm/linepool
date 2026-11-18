@@ -5,8 +5,9 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import {
-  alternativeNumbers, availableNumber, lockCommerceResources, plansForNumber, planView, quotaForNumber,
+  alternativeNumbers, availableNumber, lockCommerceResources, quotaForNumber,
 } from './commerce-common.js';
+import { offerPlans } from './term-pricing.js';
 
 type HoldRow = { id: string; number_id: string; phone_number: string; provider: string; expires_at: Date };
 
@@ -20,7 +21,7 @@ export class OwnlineHolds {
 
   private async holdView(client: Pick<PoolClient, 'query'>, shopId: string | null, row: HoldRow): Promise<OwnlineHold> {
     const [plans, quota] = await Promise.all([
-      plansForNumber(client, shopId, row.number_id),
+      offerPlans(client, shopId, row.number_id),
       quotaForNumber(client, row.number_id, row.provider),
     ]);
     return {
@@ -29,7 +30,7 @@ export class OwnlineHolds {
       number: row.phone_number,
       area: row.phone_number.slice(2, 5),
       expiresAt: row.expires_at.toISOString(),
-      plans: plans.map(planView),
+      plans,
       quota,
     };
   }

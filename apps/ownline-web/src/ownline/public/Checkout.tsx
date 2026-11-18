@@ -59,6 +59,7 @@ export default function Checkout() {
   const plans: OwnlinePlan[] = hold.status === 'held' ? hold.hold.plans : offer.data?.plans ?? [];
   const selected = plans.find(plan => plan.days === planDays) ?? plans[0];
   const monthlyPoints = plans.find(plan => plan.days === 30)?.points ?? null;
+  const aligned = Boolean(plans[0]?.firstDays);
   useEffect(() => { if (selected && selected.days !== planDays) setPlanDays(selected.days); }, [selected, planDays]);
   const setPlan = (days: number) => {
     setPlanDays(days);
@@ -103,7 +104,13 @@ export default function Checkout() {
       </Card> : <>
         <NumberSummary number={offer.data.number.number} />
         <Card title={L('选择时长', 'Choose a duration')}>
+          {aligned && <p className="ol-muted" style={{ marginBottom: 12 }}>{L(`这个号码本期还剩 ${plans[0]!.firstDays} 天，可以只买剩下的天数，也可以顺便加购。到期后按月续费。`, `This number has ${plans[0]!.firstDays} days left in its current period. Buy just those days or add more now; renew monthly afterwards.`)}</p>}
           <div className="ol-choice-grid">{plans.map(plan => {
+            if (plan.firstDays) return <button key={plan.days} type="button" className="ol-choice" aria-pressed={selected?.days === plan.days} onClick={() => setPlan(plan.days)}>
+              <strong>{plan.addDays ? L(`${plan.firstDays} + ${plan.addDays} 天`, `${plan.firstDays} + ${plan.addDays} days`) : L(`剩余 ${plan.firstDays} 天`, `${plan.firstDays} days left`)}</strong>
+              <small className="ol-mono">{usd(plan.points)}</small>
+              <small>{plan.addDays ? L(`共 ${plan.days} 天`, `${plan.days} days in total`) : L('只买本期剩下的天数', 'Just the days left')}</small>
+            </button>;
             const discount = savingsPercent(plan, monthlyPoints);
             return <button key={plan.days} type="button" className="ol-choice" aria-pressed={selected?.days === plan.days} onClick={() => setPlan(plan.days)}>
               <strong>{plan.days} {L('天', 'days')}</strong><small className="ol-mono">{usd(plan.points)}</small>
@@ -130,7 +137,7 @@ export default function Checkout() {
               </div>
               <dl className="ol-kv" style={{ marginTop: 14 }}>
                 <dt>{L('号码', 'Number')}</dt><dd className="ol-mono">{formatPhone(hold.hold.number)}</dd>
-                <dt>{L('时长', 'Duration')}</dt><dd>{selected?.days} {L('天', 'days')}</dd>
+                <dt>{L('时长', 'Duration')}</dt><dd>{selected?.days} {L('天', 'days')}{selected?.addDays ? L(`（剩余 ${selected.firstDays} + 加购 ${selected.addDays}）`, ` (${selected.firstDays} left + ${selected.addDays} added)`) : ''}</dd>
                 <dt>{L('锁号 10 分钟', '10-minute hold')}</dt><dd>{L('免费', 'Free')}</dd>
                 <dt>{L('发短信 / 打电话', 'Send SMS / calls')}</dt><dd style={{ color: 'var(--ol-bad)' }}>{L('不提供', 'Not offered')}</dd>
                 <dt>{L('当前余额', 'Balance')}</dt><dd className="ol-mono">{usd(session.user.pointsBalance)}</dd>

@@ -5,14 +5,15 @@ import { mergeMap, type Observable } from 'rxjs';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
-import { lockPointAccount } from '../points-wallet.js';
+import { lockPointAccount, type WalletClient } from '../points-wallet.js';
 import { decodeCursor, encodeCursor, type SqlClient } from './commerce-common.js';
 import { creditBonus } from './funding.js';
 
 /**
  * Referral rewards (2026-11-18, docs/handoff/OWNLINE-REFERRAL-SPEC.md). Official-shop local buyers only, one level.
  * A friend's completed order earns the inviter RATE% of the order's cash part (bonus spending earns nothing), as bonus
- * credited SETTLE days later by the worker if the order is still completed. Rewards cannot be withdrawn.
+ * credited SETTLE days later by the worker if the order is still completed; SETTLE=0 (default) credits it inside the
+ * purchase transaction. Rewards cannot be withdrawn.
  */
 export const INVITE_COOKIE = 'ol_invite';
 const CODE = /^[A-Z0-9]{4,16}$/;
@@ -37,7 +38,7 @@ function rule(environment: Environment) {
  * Inside the purchase transaction, after the order is COMPLETED and its points are captured: queue the inviter's
  * reward. No-op for unbound buyers, expired windows, bonus-only orders or a disabled programme.
  */
-export async function recordReferralReward(client: SqlClient, environment: Environment, orderId: string) {
+export async function recordReferralReward(client: WalletClient, environment: Environment, orderId: string) {
   const current = rule(environment);
   if (!current.enabled) return;
   const { rows: [row] } = await client.query<{ cash_points: number; inviter_id: string; invitee_id: string }>(
@@ -48,9 +49,20 @@ export async function recordReferralReward(client: SqlClient, environment: Envir
   if (!row) return;
   const points = Math.floor(row.cash_points * current.ratePercent / 100);
   if (points <= 0) return;
-  await client.query(`INSERT INTO ownline_referral_rewards(order_id,inviter_id,invitee_id,order_points,rate_percent,points,settle_at)
-    VALUES($1,$2,$3,$4,$5,$6,now()+$7::int*interval '24 hours') ON CONFLICT(order_id) DO NOTHING`,
+  const { rows: [reward] } = await client.query<{ id: string }>(`INSERT INTO ownline_referral_rewards(order_id,inviter_id,invitee_id,order_points,rate_percent,points,settle_at)
+    VALUES($1,$2,$3,$4,$5,$6,now()+$7::int*interval '24 hours') ON CONFLICT(order_id) DO NOTHING RETURNING id`,
   [orderId, row.inviter_id, row.invitee_id, row.cash_points, current.ratePercent, points, current.settleDays]);
+  if (!reward || current.settleDays > 0) return;
+  // Instant credit (settle days = 0). A failure here must never fail the friend's purchase: undo just this step
+  // and leave the reward PENDING for the worker sweep. No lock cycle: an inviter can never also be its invitee's invitee.
+  await client.query('SAVEPOINT ownline_referral_credit');
+  try {
+    await settleReward(client, reward.id, row.inviter_id);
+    await client.query('RELEASE SAVEPOINT ownline_referral_credit');
+  } catch (error) {
+    await client.query('ROLLBACK TO SAVEPOINT ownline_referral_credit');
+    console.error('OwnLine instant referral credit failed', { rewardId: reward.id, type: error instanceof Error ? error.name : 'unknown' });
+  }
 }
 
 type FriendRow = { id: string; display_name: string | null; email: string; bound_at: Date; reward_until: Date | null;
@@ -176,35 +188,38 @@ export class OwnlineReferrals {
   }
 
   private async settleOne(rewardId: string, inviterId: string): Promise<'granted' | 'revoked' | 'deferred' | null> {
-    return this.db.transaction(async client => {
-      // Same lock order as purchases: user, then point account, then the reward row.
-      const account = await lockPointAccount(client, inviterId, true);
-      const { rows: [reward] } = await client.query<{ id: string; points: number; status: string; order_ok: boolean;
-        inviter_ok: boolean; display_name: string | null; email: string }>(`SELECT w.id,w.points,w.status,
-          (o.fulfillment_status='COMPLETED' AND f.released_at IS NULL) AS order_ok,
-          (inviter.account_status='ACTIVE' AND inviter.shop_id IS NULL) AS inviter_ok,u.display_name,u.email
-        FROM ownline_referral_rewards w JOIN orders o ON o.id=w.order_id
-        JOIN ownline_order_funding f ON f.order_id=w.order_id
-        JOIN users inviter ON inviter.id=w.inviter_id JOIN users u ON u.id=w.invitee_id
-        WHERE w.id=$1 AND w.inviter_id=$2 FOR UPDATE OF w`, [rewardId, inviterId]);
-      if (!reward || reward.status !== 'PENDING') return null;
-      if (!reward.order_ok) {
-        await client.query(`UPDATE ownline_referral_rewards SET status='REVOKED',revoked_at=now(),revoke_reason='ORDER_NOT_COMPLETED'
-          WHERE id=$1 AND status='PENDING'`, [reward.id]);
-        return 'revoked';
-      }
-      if (!reward.inviter_ok || account.status !== 'ACTIVE') {
-        // A restricted inviter keeps the reward pending; try again tomorrow instead of every minute.
-        await client.query(`UPDATE ownline_referral_rewards SET settle_at=now()+interval '24 hours' WHERE id=$1 AND status='PENDING'`, [reward.id]);
-        return 'deferred';
-      }
-      const entry = await creditBonus(client, account, { points: reward.points, businessId: `ownline-referral:${reward.id}`,
-        description: `邀请返利 · 好友 ${maskName(reward.display_name, reward.email)}`, payload: { rewardId: reward.id, points: reward.points } });
-      await client.query(`UPDATE ownline_referral_rewards SET status='GRANTED',granted_at=now(),ledger_id=$2
-        WHERE id=$1 AND status='PENDING'`, [reward.id, entry.id]);
-      return 'granted';
-    });
+    return this.db.transaction(client => settleReward(client, rewardId, inviterId));
   }
+}
+
+/** Grants, revokes or defers one PENDING reward inside the caller's transaction. */
+async function settleReward(client: WalletClient, rewardId: string, inviterId: string): Promise<'granted' | 'revoked' | 'deferred' | null> {
+  // Same lock order as purchases: user, then point account, then the reward row.
+  const account = await lockPointAccount(client, inviterId, true);
+  const { rows: [reward] } = await client.query<{ id: string; points: number; status: string; order_ok: boolean;
+    inviter_ok: boolean; display_name: string | null; email: string }>(`SELECT w.id,w.points,w.status,
+      (o.fulfillment_status='COMPLETED' AND f.released_at IS NULL) AS order_ok,
+      (inviter.account_status='ACTIVE' AND inviter.shop_id IS NULL) AS inviter_ok,u.display_name,u.email
+    FROM ownline_referral_rewards w JOIN orders o ON o.id=w.order_id
+    JOIN ownline_order_funding f ON f.order_id=w.order_id
+    JOIN users inviter ON inviter.id=w.inviter_id JOIN users u ON u.id=w.invitee_id
+    WHERE w.id=$1 AND w.inviter_id=$2 FOR UPDATE OF w`, [rewardId, inviterId]);
+  if (!reward || reward.status !== 'PENDING') return null;
+  if (!reward.order_ok) {
+    await client.query(`UPDATE ownline_referral_rewards SET status='REVOKED',revoked_at=now(),revoke_reason='ORDER_NOT_COMPLETED'
+      WHERE id=$1 AND status='PENDING'`, [reward.id]);
+    return 'revoked';
+  }
+  if (!reward.inviter_ok || account.status !== 'ACTIVE') {
+    // A restricted inviter keeps the reward pending; try again tomorrow instead of every minute.
+    await client.query(`UPDATE ownline_referral_rewards SET settle_at=now()+interval '24 hours' WHERE id=$1 AND status='PENDING'`, [reward.id]);
+    return 'deferred';
+  }
+  const entry = await creditBonus(client, account, { points: reward.points, businessId: `ownline-referral:${reward.id}`,
+    description: `邀请返利 · 好友 ${maskName(reward.display_name, reward.email)}`, payload: { rewardId: reward.id, points: reward.points } });
+  await client.query(`UPDATE ownline_referral_rewards SET status='GRANTED',granted_at=now(),ledger_id=$2
+    WHERE id=$1 AND status='PENDING'`, [reward.id, entry.id]);
+  return 'granted';
 }
 
 /** Worker-only minute loop for due referral rewards. */

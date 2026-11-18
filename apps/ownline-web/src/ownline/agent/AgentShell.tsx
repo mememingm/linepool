@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, BellRing, Cable, CalendarClock, CheckCircle2, Clock3, Coins, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
-  RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, XCircle,
+  RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, Wallet, XCircle,
 } from 'lucide-react';
 import type { PcSession } from '@linepool/contracts';
 import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
@@ -17,6 +17,7 @@ import {
 import '../buyer/buyer.css';
 import '../buyer/receipt.css';
 import { AgentPlansPage } from './AgentPlans';
+import { RevenuePage } from './Revenue';
 import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { L } from '../i18n';
@@ -29,6 +30,7 @@ type Connection = NonNullable<PcSession['connection']>;
 const NAV: NavGroup[] = [
   { label: L('经营', 'Business'), items: [
     { path: '/agent', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('今天的号码、短信和待处理问题', 'Today\'s numbers, messages and issues') },
+    { path: '/agent/revenue', label: L('收益统计', 'Revenue'), icon: Wallet, desc: L('现金收入、订单构成和需要在 PinClode 续费的号码', 'Cash revenue, order mix and numbers to renew on PinClode') },
     { path: '/agent/inventory', label: L('号码库存', 'Inventory'), icon: Smartphone, desc: L('号码服务连接中的号码', 'Numbers on your number service connection') },
     { path: '/agent/stock', label: L('获取号码', 'Get numbers'), icon: PackagePlus, desc: L('通过号码服务购买号码，自动同步进库存', 'Get numbers through the number service; they sync into your inventory') },
   ] },
@@ -129,7 +131,7 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   const pages: Record<string, ReactNode> = {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <BuyOnPc {...ctx} />,
     '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
-    '/agent/buyers': <BuyersPage shop={shop} />, '/agent/domains': <DomainsPage shop={shop} />,
+    '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />, '/agent/domains': <DomainsPage shop={shop} />,
   };
   return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
     user={{ name, sub: connection ? L(`服务账号 · ${connection.externalAccountId}`, `Service account · ${connection.externalAccountId}`) : L('服务账号', 'Service account') }} onLogout={() => void logout()}

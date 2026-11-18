@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Controller, Delete, Get, Header, Injectable, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { ownlinePageQuerySchema } from '@linepool/contracts/ownline';
+import { matchOwnlineCode, ownlinePageQuerySchema } from '@linepool/contracts/ownline';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
@@ -105,9 +105,11 @@ export class OwnlineBuyerNumbersController {
     const cursor = decodeCursor(page.cursor);
     if (cursor && (!z.uuid().safeParse(cursor.id).success || !z.iso.datetime().safeParse(cursor.at).success)) throw invalidCursor();
     // LEFT JOIN preserves the distinction between an empty inbox and an inaccessible rental in one snapshot.
-    const { rows } = await this.keys.db.query<{ id: string | null; at: string }>(`SELECT e.id,e.at FROM ownline_leases l
-      LEFT JOIN LATERAL (SELECT d.message_id AS id,to_char(d.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at
-        FROM ownline_message_deliveries d WHERE d.lease_id=l.id AND d.number_id=l.number_id AND d.outcome='DELIVERED'
+    const { rows } = await this.keys.db.query<{ id: string | null; at: string; sender: string; body: string }>(`SELECT e.id,e.at,e.sender,e.body FROM ownline_leases l
+      LEFT JOIN LATERAL (SELECT d.message_id AS id,to_char(d.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,
+          m.sender,m.body
+        FROM ownline_message_deliveries d JOIN ownline_messages m ON m.id=d.message_id
+        WHERE d.lease_id=l.id AND d.number_id=l.number_id AND d.outcome='DELIVERED'
           AND ($4::timestamptz IS NULL OR (d.occurred_at,d.message_id)<($4,$5::uuid))
         ORDER BY d.occurred_at DESC,d.message_id DESC LIMIT $6) e ON true
       WHERE ${paidLease} AND l.id=$3 ORDER BY e.at DESC,e.id DESC`,
@@ -116,7 +118,8 @@ export class OwnlineBuyerNumbersController {
     const more = rows.length > page.limit;
     if (more) rows.pop();
     const last = rows.at(-1)!;
-    const items = rows[0]!.id ? rows.map(row => ({ messageId: row.id!, leaseId, receivedAt: new Date(row.at).toISOString() })) : [];
+    const items = rows[0]!.id ? rows.map(row => ({ messageId: row.id!, leaseId, receivedAt: new Date(row.at).toISOString(),
+      sender: row.sender, body: row.body, code: matchOwnlineCode(row.body)?.code ?? null })) : [];
     return { data: { items, nextCursor: more ? encodeCursor({ at: last.at, id: last.id! }) : null } };
   }
 }

@@ -7,6 +7,7 @@ import { NUMERALS, Seal } from '../ink';
 import { EGGS } from './eggs';
 import type { CSSProperties } from 'react';
 import { L } from '../i18n';
+import { usd } from '../money';
 
 const order = (index: number) => ({ '--i': Math.min(index, 24) }) as CSSProperties;
 
@@ -77,6 +78,7 @@ function NumberStep({ area }: { area: string }) {
   };
   // Filters the numbers loaded so far; "load more" widens the search.
   const shown = tail ? items.filter(item => digits(item.number).slice(1).includes(tail)) : items;
+  const aligned = items.some(item => item.firstDays);
   return <PublicLayout active="buy"><main className="ol-main">
     <Steps current={2} />
     <div className="ol-page-head"><div><h1>{L('区号', 'Area code')} <span className="ol-mono">{area}</span> {L('的号码', 'numbers')}</h1><p>{L('点一个号码进入下一步。号码列表公开，去支付时才需要登录。', 'Tap a number to continue. The list is public — you only sign in when you pay.')}</p></div>
@@ -90,10 +92,11 @@ function NumberStep({ area }: { area: string }) {
         </label>
         {tail && EGGS[tail] && <p className="ol-tail-egg"><b className="ol-hl">{EGGS[tail]}</b></p>}
         {shown.length ? <div className="ol-table-wrap ol-numbers"><table className="ol-table">
-          <thead><tr><th>{L('号码', 'Number')}</th><th>{L('可选时长', 'Plans')}</th><th aria-label={L('操作', 'Action')} /></tr></thead>
+          <thead><tr><th>{L('号码', 'Number')}</th><th>{aligned ? L('剩余天数 · 首期价', 'Days left · first period') : L('可选时长', 'Plans')}</th><th aria-label={L('操作', 'Action')} /></tr></thead>
           <tbody>{shown.map((item, index) => <tr key={item.id} style={order(index)} onClick={() => go(`/buy/checkout?number=${item.id}`)} data-clickable>
             <td><a className="ol-number" href={`/buy/checkout?number=${item.id}`} onClick={event => event.stopPropagation()}><Highlight number={item.number} tail={tail} /></a></td>
-            <td className="ol-muted">{item.planDays.map(days => L(`${days} 天`, `${days} d`)).join(' / ')}</td>
+            <td className="ol-muted">{item.firstDays ? <><b className="ol-hl">{L(`剩 ${item.firstDays} 天`, `${item.firstDays} days left`)}</b> · <span className="ol-mono">{item.fromPoints ? usd(item.fromPoints) : '—'}</span></>
+              : item.planDays.map(days => L(`${days} 天`, `${days} d`)).join(' / ')}</td>
             <td style={{ textAlign: 'right' }}><span className="ol-btn ol-btn-primary ol-btn-sm" aria-hidden="true">{L('选它 →', 'Pick →')}</span></td>
           </tr>)}</tbody>
         </table></div> : <Empty title={L(`已加载的号码里没有包含 ${tail} 的`, `No loaded number contains ${tail}`)}>{cursor ? <span>{L('点“加载更多”在更多号码里找，或者只输入后两三位。', 'Load more to search further, or type just the last two or three digits.')}</span> : <span>{L('试着只输入后两三位，或者换个区号。', 'Try just the last two or three digits, or another area code.')}</span>}</Empty>}

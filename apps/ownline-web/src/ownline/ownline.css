@@ -343,9 +343,17 @@ mark.ol-hl { font: inherit; }
 }
 
 /* ------------------------------------------------------------------ footer */
-.ol-foot { position: relative; margin-top: 40px; padding: 30px clamp(16px, 4vw, 40px) 40px; border-top: 3px solid var(--ol-ink); color: var(--ol-muted); font: 600 12.5px/1.6 var(--ol-mono); }
-.ol-foot b { display: block; font: 400 clamp(36px, 6vw, 72px)/0.9 var(--ol-display); color: var(--ol-text); text-transform: uppercase; letter-spacing: -0.01em; margin-bottom: 14px; overflow-wrap: anywhere; }
-.ol-foot p { font-family: var(--ol-font); font-weight: 500; font-size: 13px; max-width: 60em; }
+.ol-foot { position: relative; margin-top: 56px; padding: 40px clamp(16px, 4vw, 40px) 22px; border-top: 3px solid var(--ol-ink); color: var(--ol-muted); font: 500 13px/1.5 var(--ol-font); }
+.ol-foot-main { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 32px 64px; max-width: 1280px; margin: 0 auto; }
+.ol-foot-brand b { display: block; font: 400 40px/0.9 var(--ol-display); color: var(--ol-text); text-transform: uppercase; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.ol-foot-brand p { margin-top: 10px !important; max-width: 34em; }
+.ol-foot-cols { display: flex; flex-wrap: wrap; gap: 28px 56px; }
+.ol-foot-cols div { display: grid; align-content: start; gap: 8px; }
+.ol-foot-cols h4 { margin: 0 0 4px !important; font: 700 11.5px/1.2 var(--ol-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ol-text); }
+.ol-foot-cols a { color: var(--ol-muted); text-decoration: none; }
+.ol-foot-cols a:hover { color: var(--ol-text); text-decoration: underline; }
+.ol-foot-base { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; max-width: 1280px; margin: 32px auto 0; padding-top: 14px; border-top: 1px solid var(--ol-line); font: 600 12px/1.4 var(--ol-mono); }
+@media (max-width: 700px) { .ol-foot-main { grid-template-columns: minmax(0, 1fr); } }
 
 /* ------------------------------------------------------------------ white-label shop (no site brand) */
 .ol-shop { --shop: var(--ol-seal); --shop-soft: var(--ol-mark-soft); }

@@ -23,7 +23,7 @@ const JOB_STATUS: Record<OwnlineForwardJob['status'], { label: string; tone: Ton
 };
 
 type ContentMode = OwnlineForwardTarget['contentMode'];
-const contentLabels: Record<ContentMode, string> = { CODE_ONLY: L('仅验证码', 'Code only'), FULL: L('短信全文', 'Full message'), EVENT: L('仅收件事件', 'Receipt event only') };
+const contentLabels: Record<ContentMode, string> = { CODE_ONLY: L('仅验证码', 'Code only'), FULL: L('短信全文', 'Full message'), EVENT: L('JSON 事件', 'JSON event') };
 
 function ContentOptions({ channel, value, disabled, onChange }: { channel: OwnlineForwardChannel; value: ContentMode; disabled?: boolean; onChange: (mode: ContentMode) => void }) {
   const modes: ContentMode[] = channel === 'WEBHOOK' ? ['EVENT', 'CODE_ONLY', 'FULL'] : ['CODE_ONLY', 'FULL'];
@@ -241,7 +241,7 @@ function CreateTargetWizard({ mode, leases, leasesLoading, leasesError, onClose,
         {leasesLoading ? <Loading label={L('正在读取号码…', 'Loading numbers…')} /> : leasesError ? <ErrorBox error={leasesError} /> : !leases.length ? <p className="ol-muted">{L('目前没有可选择的号码。', 'No numbers are available to select.')}</p> : <select className="ol-select" value={leaseId} onChange={event => setLeaseId(event.target.value)} aria-label={L('选择转发租约', 'Choose forwarding lease')}><option value="">{L('请选择', 'Select a number')}</option>{leases.filter(lease => lease.status !== 'RELEASED').map(lease => <option key={lease.id} value={lease.id}>{formatPhone(lease.number)} · {lease.status === 'HELD' ? L('保留期内不转发', 'No forwarding during retention') : L('租期内转发', 'Forward during paid term')}</option>)}</select>}
       </Field>}
       <div className="ol-field"><span>{L('转发内容', 'Forwarded content')}</span><ContentOptions channel={channel} value={contentMode} onChange={setContentMode} />
-        <small>{contentMode === 'EVENT' ? L('发送消息 ID、租约 ID 和接收时间。', 'Sends the message ID, lease ID and receipt time.') : contentMode === 'CODE_ONLY' ? L('没有识别出验证码时，只会提示有新短信，不发送全文。', 'If no code is recognized, only a new-message notice is sent; the full text is not included.') : L('会包含短信全文，请确认转发目标可信。', 'Includes the full SMS text; make sure you trust the destination.')}</small></div>
+        <small>{contentMode === 'EVENT' ? L('推送带签名的 JSON，包含发件方、短信全文和识别出的验证码，适合程序接收。', 'Posts signed JSON with the sender, full text and recognized code, for programs to consume.') : contentMode === 'CODE_ONLY' ? L('没有识别出验证码时，只会提示有新短信，不发送全文。', 'If no code is recognized, only a new-message notice is sent; the full text is not included.') : L('会包含短信全文，请确认转发目标可信。', 'Includes the full SMS text; make sure you trust the destination.')}</small></div>
     </div> : <div className="ol-stack">
       <Pill tone={STATUS[created.target.status].tone}>{STATUS[created.target.status].label}</Pill>
       {created.target.status === 'ACTIVE' && <Notice tone="good">{L('目标已验证，可以接收租期内的转发。', 'Destination verified; it can receive forwarding during paid terms.')}</Notice>}

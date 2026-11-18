@@ -1,11 +1,21 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
+> **买家体验小修（2026-11-18 晚）：** 余额页充值面板移到页首并在右上加「充值」按钮（`buyer/Records.tsx`）；挑号列表「剩 N 天」去掉强制 `--ol-text` 颜色，深色主题不再白字叠黄底（`public/Buy.tsx`）。前端 typecheck 退出 0，已 `vite build --mode web` 重建 `services/core/.local/ownline-lan-web`，5198/443 均返回新入口 index-DNx1jRlQ.js。未做浏览器验收。
+> **官方店买家列表与邀请链接（同晚）：** ① `selfserve.ts` 买家列表：店铺为 OFFICIAL 时纳入全部官方站用户（shop_id IS NULL，只读），此前只显示在本店租过号的；只读查询官方站用户 12 个。② 邀请链接从未生效（ownline_referrals 0 条）：`captureInvite()` 只在买家工作台分包里执行，新访客落地 `/?invite=` 不写 `ol_invite` cookie；现于 `main.tsx` 入口显式调用（裸 import 会被 sideEffects 摇掉）。core build 0，3030/3043 API 已重启 health 200，Worker 未动；LAN 静态页已重建。未做浏览器验收，未写数据。
+> **邀请返利改为即时到账（同晚）：** `OWNLINE_REFERRAL_SETTLE_DAYS` 默认 7→0；为 0 时 `recordReferralReward` 在购买事务内用 SAVEPOINT 直接发放赠送金（失败只回滚该步，保留 PENDING 由 Worker 补发；N>0 时仍按旧逻辑延后）。邀请页无待到账时隐藏「待到账」卡，规则文案改「订单完成后立即到账」；SPEC 第 28 行同步。core/web typecheck 0，3030/3043 API 已重启 health 200，Worker 未重启，LAN 静态页已重建。未跑集成测试，未做真实下单验证。
+> **首页信号地图（同晚，用户选方向 A）：** 新增 `public/SignalMap.tsx`（WebGL1 点精灵，无依赖；无 WebGL 退 Canvas2D 静态，减少动效不播动画；按需绘制不常驻动画）与 `public/areaGeo.ts`（区号→城市/坐标，含 overlay；也补全区号格子里空白的城市名）。点亮城市=实时在售区号；选区号时涟漪+信号弧线飞向打印机，`Printer` 新增 `feedDelay` 让小票在落点时打印；主按钮移入地图读数区保证首屏可开始。FAQ 保留期 29→7 天（与 `OWNLINE_HOLD_DAYS` 一致）。web typecheck 0，Playwright 本机截图（亮/暗/悬停/弧线/390 手机）已看，LAN 静态页已重建。
+> **首页第二轮打磨（同晚，按用户反馈）：** 暗色「验证码」黄框居中；地图移出首屏成独立板块 01（含当前区号读数、按钮、尾号搜索，原 02 尾号板块并入，弧线改飞向读数）；价格三张小票一行；去掉板块 kicker 行和说明小字、首屏「注册时间」行；板块间距 110–184→64–112px（页高 5265→4253）；THANK YOU 换成深色收尾横幅（暗色模式保持深底），公共页脚改为品牌+三列链接+底栏（`PublicLayout.tsx`、`ownline.css`，代理店铺同用）。小票恢复「往下拽撕下即复制」：纯 HTML/CSS 变换（不再用会皱折切字的 WebGL 纸带），超过 96px 撕下、掉落、复制最新验证码并重新出纸；触屏只抓出纸口拉片以免挡住滚动。Playwright 验证剪贴板拿到验证码。
+
+> **局域网首页已恢复。** PostgreSQL 子进程异常退出后，HTTPS 站点信息和目录接口返回 503。经授权重启 15433 实例后，本机 Chrome 正常显示首页，健康、站点信息和目录接口均返回 200。见 `RUN-20261118-ownline-30532-https-recovery`。
+
 > **源码交付目标** `unnamed-dev-lab/ming`（私有），默认分支为 `feat/imei-template`。本地发布来源为 `feature/ownline`。本次 87 个文件的提交范围见 `RUN-20261118-ownline-30532-publish`。
 
-> **买家 API 接入已完成隔离验收。** 入口在「账户 → API 接入」。在租号码查询、收件事件分页、密钥撤销和签名 Webhook 见 `RUN-20261118-ownline-7788-buyer-api`。本机 sandbox 仍为 067，启用需执行 068 并部署对应构建。
+> **局域网 HTTPS 登录入口** `https://192.168.0.100/`，PC 应用回调填 `https://192.168.0.100/api/pc/auth/callback`。本机 Chrome 已信任局域网证书。同事需从站点负责人获取 `output/OwnLine-LAN-Root.cer` 并安装到当前用户的受信任根证书存储。详见 `RUN-20261118-ownline-7788-lan-https`。
+> **租期新规则已在 sandbox 生效（15:47）。** 069 已执行（台账 63、表 122），官方店首期按 PC 剩余整天数分档（3–10 天 $1.99 / 11–20 天 $3.99 / 21–30 天 $5.49，不足 3 天下架），可加购 30 天（$6.99）；365 天已停售；在售池 50 个已由 Worker 自动补满。3030/3043 API 与唯一 Worker 用新构建运行，局域网页面已重建。代理工作台新增「收益统计」和套餐定价页「首期分档价」。90/180 天因平台时长未开放目前不出现在加购选项。15:42 sandbox PostgreSQL 曾异常停止，已重启恢复。见 `RUN-20261118-ownline-pc-aligned-terms`。
+> **买家 API 接入已在 sandbox 启用并重做页面（14:00）。** 068 已执行；收件事件接口和「JSON 事件」Webhook 现在返回 sender、body、code（code 用 matchOwnlineCode 读取时识别）。页面改为密钥卡、三步指引（curl/Python/Node）、返回示例、试一下、参数与错误码、Webhook 校验示例。3030/3043 已重启，局域网静态页已重建。集成 84/85（唯一失败为既有 OWA2 文案）。见 `RUN-20261118-ownline-buyer-api-code-redesign`。
 > **更新：** 2026-11-18 · 已生成本地单文件数据库概况 `output/reports/ownline-db-overview-20261118.html`。11:33 只读快照：113 表、43 张非空、91,469 行、103.51 MiB（PG 显示 104 MB）；短信分 11-16—18 三天入库，实际发生日期覆盖 11-13—18 六天。页面默认略过 ≤10 行的小表，仅展示 23 张，支持搜索、排序和展开全部。用户要求“不检查了”，已停止页面验证，不宣称浏览器验收通过；本地报告入口 http://127.0.0.1:5246。此前推送指引和 401 定位见原 RUN，本轮未改业务数据或启停既有业务服务。
 > 本日收件箱修复已由 OwnLine API 与唯一 Worker 加载。24 个样例和隔离 Chrome 的筛选、高亮、剪贴板验证见 `RUN-20261118-ownline-7788-sms-code`。本机重启、API 健康及 Worker 数量见 `RUN-20261118-ownline-7788-restart`。
-> **局域网入口** `http://192.168.0.100:5198/`，本机仍可用 `http://127.0.0.1:5198/`。已恢复 067 构建的 API，Worker 自内存不足停止后仍处于停止状态。局域网主页、目录和登录来源校验见 `RUN-20261118-ownline-7788-lan`。
+> **局域网运行状态** 068 部署后，HTTP 入口 `http://192.168.0.100:5198/` 和 HTTPS 入口 `https://192.168.0.100/` 的健康与目录接口均返回 200。原两条 API 监督任务的退出告警对应已替换的进程。见 `RUN-20261118-ownline-7788-lan-cutover-check`。
 > **2026-11-18 美元钱包与邀请返利：** 067 已在 ownline_sandbox 执行（迁移 61 条，表 118 张），旧积分已清零（1 个账户 96900 → 0）。API 和 Worker 已用新构建重启：API Nest 32872，Worker Nest 20472，health 200。充值档位已写入（$5/$10/$20/$50，1:1，模拟支付，RUN-20261118-ownline-recharge-presets）。规则见 `OWNLINE-REFERRAL-SPEC.md`，证据见 RUN-20261118-ownline-067-sandbox-apply。
 > **维护：** 本文只保存当前快照；历史、证据与授权以总计划第 10.3 节 RUN 为准。LP `CURRENT.md` 继续冻结。
 
@@ -86,8 +96,9 @@
 - PG：原目录 `D:/llinepool/services/core/.local/postgres`，PID 27828，监听 `127.0.0.1:15433`，仍使用原 `ownline_sandbox`。本轮命令 `D:/postgresql/bin/pg_ctl.exe -D D:/llinepool/services/core/.local/postgres -l D:/llinepool/services/core/.local/postgres-ownline-start-21720.log -o "-p 15433" -w start` 成功；没有新建集群、修改 PG 配置或执行迁移。旧 5433 绑定问题沿此前 RUN 记录。
 - 此前业务只读记录（本轮未重做）：subject 18 为 OFFICIAL，库存 5121、上架 30，买家 1；subject 36 为 AGENT，库存 5、上架 5，买家 1。subject 18 的 syncProblem 为 SOURCE_RESOURCE_ISSUE，subject 36 为 null；不把历史数量或问题码当成当前实测。
 - 正式 PinClode：`https://pinclode.net/pingcode`；120 废弃，prelive 停用。密钥仅在私有配置，未输出。`PAYMENT_MODE=mock`、`OWNLINE_FORWARD_MODE=mock`。
-- API 为 `proc://ownline-api-lan-7788`，Nest PID 36308，监听 `127.0.0.1:3030`。恢复命令为在 `services/core` 执行 `node .local/run-ownline-32932.mjs api`。Worker 已停止。
+- API 监听 `127.0.0.1:3030`，068 构建，启动进程 PID 34628（原 36308 已停）。恢复命令为在 `services/core` 执行 `node .local/run-ownline-32932.mjs api`。Worker 已停止。
 - 前端：`proc://ownline-web-21720`，启动监督 PID 29540 / 实际监听 PID 16972，`http://127.0.0.1:5198/`。根目录命令 `npm exec --workspace @ownline/ui-react -- vite --host 127.0.0.1 --port 5198 --strictPort`。首页及代理 health 已验；本轮仅恢复 loopback。
+- HTTPS 前端为 `proc://ownline-https-web-h2-7788`，绑定 `192.168.0.100:443`。其 API 监听 `127.0.0.1:3043`，068 构建，启动进程 PID 38528（原 33556 已停）。恢复时在 `services/core` 依次启动 `node .local/ownline-lan-https.mjs api` 和 `node .local/ownline-lan-https.mjs web`。本机服务器密钥位于 `%LOCALAPPDATA%/OwnLine/lan-tls`，证书有效至 2027-05-17。
 - 同事在同一局域网访问 `http://192.168.0.100:5198/`。独立静态预览服务为 `proc://ownline-lan-web-7788`。恢复命令在仓库根执行 `npm run preview --workspace @ownline/ui-react -- --outDir ../../services/core/.local/ownline-lan-web --host 192.168.0.100 --port 5198 --strictPort`。无线网卡 IP 变化时同步更新绑定和本机应用的主机及来源配置。
 - 迁移历史：066 已由此前授权应用，台账 60 条、callback_url 可空、原连接数 1→1，证据 `services/core/.local/callback-34544/migration.json`、`runtime.json`。本轮只启动原数据目录，没有执行迁移、导入、seed 或真实账号演示保存。
 - `D:/ownline-prelive` 和 `ownline_prelive` 保留、服务已停；旧库/env 备份在 `services/core/.local/backup/`，不擅自删除或恢复。

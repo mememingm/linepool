@@ -45,7 +45,8 @@ export const ownlineBuyerKeyStateSchema = z.object({ key: buyerKey.nullable() })
 export const ownlineBuyerKeyCreatedSchema = z.object({ key: buyerKey, secret: z.string().min(1) });
 export const ownlineBuyerKeyRevokedSchema = z.object({ revoked: z.boolean() });
 export const ownlineBuyerApiNumbersSchema = page(z.strictObject({ leaseId: uuid, number: ownlinePhoneSchema, expiresAt: timestamp }));
-const receiptEvent = z.strictObject({ messageId: uuid, leaseId: uuid, receivedAt: timestamp });
+const receiptEvent = z.strictObject({ messageId: uuid, leaseId: uuid, receivedAt: timestamp,
+  sender: z.string(), body: z.string(), code: z.string().nullable() });
 export const ownlineBuyerApiEventsSchema = page(receiptEvent);
 export type OwnlineReceiptNotification = z.infer<typeof receiptEvent> & { type: 'sms.received' };
 
@@ -77,7 +78,13 @@ export const ownlineQuotaSchema = z.object({
   source: z.enum(['mock', 'pc']),
 });
 export type OwnlineQuota = z.infer<typeof ownlineQuotaSchema>;
-export const ownlinePlanSchema = z.object({ days: ownlinePlanDaysSchema, points: z.number().int().positive(), quoteVersion: z.number().int().positive() });
+/**
+ * A purchasable option. Fixed-duration shops only use days/points/quoteVersion. PC-aligned shops (migration 069) also send
+ * firstDays (the number's remaining PC days sold as the first period) and addDays (0, or a regular plan added on top);
+ * then days = firstDays + addDays and is what the rent request echoes back.
+ */
+export const ownlinePlanSchema = z.object({ days: ownlinePlanDaysSchema, points: z.number().int().positive(), quoteVersion: z.number().int().positive(),
+  firstDays: z.number().int().positive().nullable().optional(), addDays: z.number().int().nonnegative().nullable().optional() });
 export type OwnlinePlan = z.infer<typeof ownlinePlanSchema>;
 export const ownlinePackSchema = z.object({ size: ownlinePackSizeSchema, points: z.number().int().positive().nullable() });
 export type OwnlinePack = z.infer<typeof ownlinePackSchema>;
@@ -90,6 +97,8 @@ export const ownlineCatalogSummarySchema = z.object({
   countries: z.array(z.object({ id: ownlineCountrySchema, name: z.string(), available: z.number().int().nonnegative() })),
   plans: z.array(z.object({ days: ownlinePlanDaysSchema, points: z.number().int().positive() })),
   minPoints: z.number().int().positive().nullable(),
+  /** PC-aligned shops: first-period price tiers by remaining days; plans are then the renewal prices. */
+  tiers: z.array(z.object({ minDays: z.number().int().positive(), maxDays: z.number().int().positive(), points: z.number().int().positive() })).nullable().optional(),
 });
 export type OwnlineCatalogSummary = z.infer<typeof ownlineCatalogSummarySchema>;
 /** GET /api/ownline/catalog/areas?country=us */
@@ -98,7 +107,9 @@ export const ownlineAreasSchema = z.object({ country: ownlineCountrySchema, area
 export type OwnlineAreas = z.infer<typeof ownlineAreasSchema>;
 /** GET /api/ownline/catalog/numbers?country=us&area=213&cursor= — only id, number, area and sellable plan lengths. */
 export const ownlineNumbersQuerySchema = ownlinePageQuerySchema.extend({ country: ownlineCountrySchema.default('us'), area: ownlineAreaCodeSchema });
-export const ownlinePublicNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema, planDays: z.array(ownlinePlanDaysSchema).min(1) }).strict();
+export const ownlinePublicNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema, planDays: z.array(ownlinePlanDaysSchema).min(1),
+  /** PC-aligned shops: remaining days sold as the first period and its price. */
+  firstDays: z.number().int().positive().nullable().optional(), fromPoints: z.number().int().positive().nullable().optional() }).strict();
 export type OwnlinePublicNumber = z.infer<typeof ownlinePublicNumberSchema>;
 export const ownlineNumbersPageSchema = page(ownlinePublicNumberSchema);
 export type OwnlineNumbersPage = z.infer<typeof ownlineNumbersPageSchema>;
@@ -335,6 +346,36 @@ export const ownlineAgentPlanSchema = z.object({ days: ownlinePlanDaysSchema, en
 export type OwnlineAgentPlan = z.infer<typeof ownlineAgentPlanSchema>;
 export const ownlineAgentPlansSchema = z.object({ items: z.array(ownlineAgentPlanSchema) });
 export const ownlineAgentPlanInputSchema = z.strictObject({ points: z.number().int().min(1).max(1000000), active: z.boolean() });
+
+/** GET/PUT /api/ownline/agent/term-pricing — PC-aligned first-period tiers; null when the shop sells fixed durations. */
+const termTier = z.strictObject({ maxDays: z.number().int().min(1).max(30), points: z.number().int().min(1).max(1000000) });
+export const ownlineTermPricingInputSchema = z.strictObject({
+  minListDays: z.number().int().min(1).max(30), poolSize: z.number().int().min(1).max(1000).nullable(),
+  tiers: z.array(termTier).min(1).max(10),
+});
+export type OwnlineTermPricingInput = z.infer<typeof ownlineTermPricingInputSchema>;
+export const ownlineTermPricingSchema = z.object({ pricing: z.object({
+  minListDays: z.number().int(), poolSize: z.number().int().nullable(), version: z.number().int(),
+  tiers: z.array(z.object({ minDays: z.number().int(), maxDays: z.number().int(), points: z.number().int() })),
+  listed: z.number().int().nonnegative(), sellable: z.number().int().nonnegative(),
+}).nullable() });
+export type OwnlineTermPricing = z.infer<typeof ownlineTermPricingSchema>;
+
+/** GET /api/ownline/agent/revenue?days=30 — the signed-in agent's shop: cash revenue (bonus is marketing cost). */
+const revenueBucket = z.object({ orders: z.number().int().nonnegative(), cash: z.number().int(), bonus: z.number().int() });
+export const ownlineAgentRevenueSchema = z.object({
+  days: z.number().int(),
+  totals: revenueBucket,
+  previous: revenueBucket,
+  byKind: z.object({ RENT: revenueBucket, RENEW: revenueBucket, HOLD_EXTEND: revenueBucket, SMS_PACK: revenueBucket }),
+  daily: z.array(z.object({ date: z.string(), cash: z.number().int(), bonus: z.number().int(), orders: z.number().int() })),
+  activeLeases: z.number().int().nonnegative(),
+  buyers: z.number().int().nonnegative(),
+  topNumbers: z.array(z.object({ number: ownlinePhoneSchema, orders: z.number().int(), cash: z.number().int() })),
+  pcRenewals: z.array(z.object({ leaseId: uuid, number: ownlinePhoneSchema, leaseExpiresAt: timestamp, pcExpiresAt: timestamp.nullable() })),
+});
+export type OwnlineAgentRevenue = z.infer<typeof ownlineAgentRevenueSchema>;
+export const ownlineAgentRevenueQuerySchema = z.object({ days: z.coerce.number().int().refine(v => [7, 30, 90].includes(v)).default(30) });
 export type OwnlineAgentPlanInput = z.infer<typeof ownlineAgentPlanInputSchema>;
 
 /** PATCH /api/ownline/agent/numbers/listing — list or unlist the agent's own numbers. */
@@ -472,7 +513,7 @@ export const ownlineResponses = {
   adminOrders: data(ownlineAdminOrdersPageSchema), adminStockOrders: data(ownlineAdminStockOrdersSchema), adminUsers: data(ownlineAdminUsersPageSchema),
   pointsGrant: data(ownlinePointsGrantResultSchema), adminShops: data(ownlineAdminShopsSchema), adminShop: data(ownlineAdminShopSchema),
   adminDeliveries: data(ownlineAdminDeliveriesPageSchema),
-  site: data(ownlineSiteSchema), agentPlans: data(ownlineAgentPlansSchema), agentBuyers: data(ownlineAgentBuyersSchema),
+  site: data(ownlineSiteSchema), agentPlans: data(ownlineAgentPlansSchema), agentTermPricing: data(ownlineTermPricingSchema), agentRevenue: data(ownlineAgentRevenueSchema), agentBuyers: data(ownlineAgentBuyersSchema),
   agentPoints: data(ownlineAgentPointsResultSchema), agentDomains: data(ownlineAgentDomainsSchema), agentDomain: data(ownlineAgentDomainSchema),
   planDurations: data(ownlinePlanDurationsSchema),
   holdOptions: data(ownlineHoldOptionsSchema), forwardTargets: data(ownlineForwardTargetsSchema),

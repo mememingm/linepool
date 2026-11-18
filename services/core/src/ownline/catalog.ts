@@ -4,9 +4,10 @@ import { ownlinePhoneSchema } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { ApiFailure } from '../http.js';
 import {
-  availableNumbersSql, decodeCursor, encodeCursor, formatArea, plansForNumber, planView, quotaForNumber,
+  availableNumbersSql, decodeCursor, encodeCursor, formatArea, quotaForNumber,
   type OwnlineNumberRow,
 } from './commerce-common.js';
+import { firstPeriodPrice, loadTermPricing, offerPlans, remainingDays, tierRanges } from './term-pricing.js';
 
 type CountRow = { available: number };
 type AreaRow = { code: string; available: number; state: string | null; city: string | null };
@@ -29,10 +30,18 @@ export class OwnlineCatalog {
     ]);
     const available = stock.rows[0]?.available ?? 0;
     const plans = planRows.rows.map(row => ({ days: row.days, points: row.points_price }));
+    const pricing = await loadTermPricing(this.db, shopId);
+    if (pricing) {
+      // PC-aligned shop: plans are the renewal prices; the entry price is the cheapest tier.
+      const tiers = tierRanges(pricing);
+      return { countries: [{ id: 'us', name: 'United States', available }], plans, tiers,
+        minPoints: available && tiers.length ? Math.min(...tiers.map(tier => tier.points)) : null };
+    }
     return {
       countries: [{ id: 'us', name: 'United States', available }],
       plans,
       minPoints: plans.length ? Math.min(...plans.map(plan => plan.points)) : null,
+      tiers: null,
     };
   }
 
@@ -65,12 +74,18 @@ export class OwnlineCatalog {
       ORDER BY available.phone_number,available.id LIMIT $5`, [shopId, input.area, cursor?.number ?? null, cursor?.id ?? null, input.limit + 1]);
     const hasMore = rows.length > input.limit;
     const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
-    const items = pageRows.map(row => ({
-      id: row.id,
-      number: row.phone_number,
-      area: row.phone_number.slice(2, 5),
-      planDays: row.plan_days,
-    }));
+    const pricing = await loadTermPricing(this.db, shopId);
+    const monthly = pricing ? (await this.db.query<{ id: string; shop_id: string; days: number; points_price: number; version: number }>(
+      `SELECT p.id,p.shop_id,p.days,p.points_price,p.version FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
+        WHERE p.shop_id=$1 AND p.days=30 AND p.active`, [shopId])).rows[0] : undefined;
+    const items = pageRows.map(row => {
+      const base = { id: row.id, number: row.phone_number, area: row.phone_number.slice(2, 5), planDays: row.plan_days };
+      if (!pricing) return base;
+      const first = remainingDays(row.resource_expires_at);
+      const quote = first === null ? null : firstPeriodPrice(pricing, first, monthly);
+      return { ...base, planDays: first === null ? base.planDays : [first, ...row.plan_days.map(days => first + days).filter(days => days <= 365)],
+        firstDays: quote ? first : null, fromPoints: quote?.points ?? null };
+    });
     const last = pageRows.at(-1);
     return { items, nextCursor: hasMore && last ? encodeCursor({ number: last.phone_number, id: last.id }) : null };
   }
@@ -80,15 +95,16 @@ export class OwnlineCatalog {
     const { rows: [row] } = await this.db.query<OwnlineNumberRow>(
       `SELECT * FROM (${availableNumbersSql()}) available WHERE id=$2`, [shopId, numberId]);
     if (!row) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
-    const [planRows, quota] = await Promise.all([
-      plansForNumber(this.db, shopId, row.id),
+    const [plans, quota] = await Promise.all([
+      offerPlans(this.db, shopId, row.id),
       quotaForNumber(this.db, row.id, row.provider),
     ]);
-    if (!planRows.length) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
-    const planDays = planRows.map(plan => plan.days);
+    if (!plans.length) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
+    const first = plans[0]?.firstDays ?? null;
     return {
-      number: { id: row.id, number: row.phone_number, area: row.phone_number.slice(2, 5), planDays },
-      plans: planRows.map(planView),
+      number: { id: row.id, number: row.phone_number, area: row.phone_number.slice(2, 5), planDays: plans.map(plan => plan.days),
+        ...(first === null ? {} : { firstDays: first, fromPoints: plans[0]!.points }) },
+      plans,
       quota,
     };
   }

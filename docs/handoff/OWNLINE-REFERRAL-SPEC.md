@@ -25,7 +25,7 @@
 | 比例 | 好友每笔成功订单的现金支付部分 × 6%，向下取整到美分；用赠送金付的部分不返 | `OWNLINE_REFERRAL_RATE_PERCENT=6` |
 | 层级 | 只返一级 | — |
 | 有效期 | 好友注册（绑定）后 365 天内的订单 | `OWNLINE_REFERRAL_REWARD_DAYS=365`（0 = 不限） |
-| 到账 | 订单完成 7 天后由 Worker 发放；到期时订单不是 COMPLETED 或已释放则 `REVOKED` | `OWNLINE_REFERRAL_SETTLE_DAYS=7` |
+| 到账 | 2026-11-18 起默认即时：好友订单完成时在同一事务内发放（失败则保留 PENDING 由 Worker 补发）；若设置 N>0 天则 N 天后由 Worker 发放，到期时订单不是 COMPLETED 或已释放则 `REVOKED` | `OWNLINE_REFERRAL_SETTLE_DAYS=0`（默认） |
 | 发放形式 | 赠送金，流水类型 `ADJUSTMENT`，business_id 前缀 `ownline-referral:`，前端显示为"邀请返利" | — |
 | 范围 | 只限官方店本站买家（`auth_kind=LOCAL`、`role=USER`、`shop_id IS NULL`），代理店买家、代理和管理员都不参与 | — |
 | 开关 | 关闭时接口返回 404 `REFERRAL_DISABLED`，页面显示"即将开放" | `OWNLINE_REFERRAL_ENABLED=true` |

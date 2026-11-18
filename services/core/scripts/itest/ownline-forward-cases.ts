@@ -285,7 +285,8 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
         const receipt = await addReceipt(db, base, mine, label, when);
         const delivered = await deliver(db, environment, receipt.input);
         assert.ok(delivered?.messageId);
-        expected.push({ leaseId: mine.leaseId, messageId: delivered.messageId, receivedAt: when.toISOString() });
+        expected.push({ leaseId: mine.leaseId, messageId: delivered.messageId, receivedAt: when.toISOString(),
+          sender: receipt.input.sender, body: receipt.input.body, code: receipt.code });
       }
       const first = await (await read(`${eventPath}?limit=1`)).json();
       assert.equal(first.data.items.length, 1);
@@ -303,7 +304,7 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
     } finally { await server.close(); }
   });
 
-  await test('an opted-in webhook delivers only the receipt metadata for its selected lease', async () => {
+  await test('an opted-in webhook delivers the JSON event with sender, body and code for its selected lease', async () => {
     const base = await fixture(db);
     const owner = await buyer(db, 'metadata-hook');
     const leased = await rent(db, environment, base, owner);
@@ -321,7 +322,8 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
     const { rows: [result] } = await db.query<{ payload: unknown }>(
       'SELECT payload FROM ownline_forward_mock_deliveries WHERE job_id=$1', [job.id]);
     assert.deepEqual(result?.payload, { type: 'sms.received', messageId: delivery.messageId,
-      leaseId: leased.leaseId, receivedAt: receipt.input.occurredAt.toISOString() });
+      leaseId: leased.leaseId, receivedAt: receipt.input.occurredAt.toISOString(),
+      sender: receipt.input.sender, body: receipt.input.body, code: receipt.code });
   });
 
   await test('OWF1 only paid delivered messages enqueue and mock sends; NO_LEASE and held-window messages stay private', async () => {
