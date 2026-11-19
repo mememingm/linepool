@@ -214,7 +214,9 @@ export const ownlineForwardTargetSchema = z.object({
   verifiedAt: timestamp.nullable(), consecutiveFailures: z.number().int().nonnegative(), createdAt: timestamp,
 });
 export type OwnlineForwardTarget = z.infer<typeof ownlineForwardTargetSchema>;
-export const ownlineForwardTargetsSchema = z.object({ items: z.array(ownlineForwardTargetSchema), mode: z.enum(['mock', 'real']) });
+export const ownlineForwardTargetsSchema = z.object({ items: z.array(ownlineForwardTargetSchema), mode: z.enum(['mock', 'real']),
+  /** Channels that can send right now; absent from older servers, where every channel is assumed available. */
+  channels: z.array(ownlineForwardChannelSchema).optional() });
 export const ownlineForwardCreateSchema = z.object({
   target: ownlineForwardTargetSchema, secret: z.string().nullable(),
   verification: z.object({ expiresAt: timestamp, telegramUrl: z.string().nullable(), mockCode: z.string().nullable(), mockToken: z.string().nullable() }),

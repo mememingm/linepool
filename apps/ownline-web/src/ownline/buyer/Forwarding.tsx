@@ -104,7 +104,7 @@ export function ForwardingPage() {
         </ol>}
       </Panel>
     </div>
-    {adding && <CreateTargetWizard mode={targets.data?.mode ?? 'mock'} leases={leases.data ?? []} leasesLoading={leases.loading && !leases.data} leasesError={leases.error}
+    {adding && <CreateTargetWizard mode={targets.data?.mode ?? 'mock'} channels={targets.data?.channels} leases={leases.data ?? []} leasesLoading={leases.loading && !leases.data} leasesError={leases.error}
       onClose={() => setAdding(false)} onCreated={(created, challenge) => {
         targets.reload(); jobs.reload();
         setChallengeById(current => {
@@ -166,8 +166,8 @@ function ForwardTargetCard({ target, leases, mode, busy, challenge, onUpdate, on
   </section>;
 }
 
-function CreateTargetWizard({ mode, leases, leasesLoading, leasesError, onClose, onCreated }: {
-  mode: 'mock' | 'real'; leases: OwnlineLease[]; leasesLoading: boolean; leasesError: unknown; onClose: () => void; onCreated: (target: OwnlineForwardTarget, challenge: Challenge | null) => void;
+function CreateTargetWizard({ mode, channels, leases, leasesLoading, leasesError, onClose, onCreated }: {
+  mode: 'mock' | 'real'; channels?: OwnlineForwardChannel[]; leases: OwnlineLease[]; leasesLoading: boolean; leasesError: unknown; onClose: () => void; onCreated: (target: OwnlineForwardTarget, challenge: Challenge | null) => void;
 }) {
   const [channel, setChannel] = useState<OwnlineForwardChannel | null>(null);
   const [destination, setDestination] = useState('');
@@ -228,8 +228,8 @@ function CreateTargetWizard({ mode, leases, leasesLoading, leasesError, onClose,
     seal="转" onClose={onClose} footer={footer}>
     {!created ? !channel ? <>
       <p className="ol-muted">{L('第一步：选择一个转发渠道。', 'Step 1: Choose a forwarding channel.')}</p>
-      <div className="ol-choice-grid">{CHANNELS.map(item => <button key={item.value} type="button" className="ol-choice" aria-pressed={channel === item.value} onClick={() => { setChannel(item.value); setDestination(''); setContentMode(item.value === 'WEBHOOK' ? 'EVENT' : 'CODE_ONLY'); }}>
-        <strong>{item.label}</strong><small>{item.hint}</small></button>)}</div>
+      <div className="ol-choice-grid">{CHANNELS.map(item => <button key={item.value} type="button" className="ol-choice" aria-pressed={channel === item.value} disabled={!!channels && !channels.includes(item.value)} onClick={() => { setChannel(item.value); setDestination(''); setContentMode(item.value === 'WEBHOOK' ? 'EVENT' : 'CODE_ONLY'); }}>
+        <strong>{item.label}</strong><small>{channels && !channels.includes(item.value) ? L('暂未开放', 'Not available yet') : item.hint}</small></button>)}</div>
     </> : <div className="ol-stack">
       <p className="ol-muted">{L('第二步：填写转发地址和范围。', 'Step 2: Enter the destination and scope.')}</p>
       <Field label={channel === 'EMAIL' ? L('邮箱地址', 'Email address') : channel === 'TELEGRAM' ? L('绑定前可留空', 'Optional before binding') : channel === 'WEBHOOK' ? L('HTTPS 地址', 'HTTPS endpoint') : L('机器人 Webhook 地址', 'Bot webhook URL')} hint={channel === 'WEBHOOK' ? L('仅接受安全的 HTTPS 地址。密钥创建后只显示一次。', 'HTTPS only. The secret is shown once after creation.') : selectedChannel?.hint}>

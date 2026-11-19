@@ -145,6 +145,18 @@ function webhookPayload(message: string) {
   return { message, sentAt: new Date().toISOString() };
 }
 
+/** Email subject that shows the code in the inbox list, so the buyer rarely needs to open the mail. */
+export function forwardEmailSubject(message: ForwardMessage) {
+  const number = `尾号 ${message.phone.slice(-4)}`;
+  return message.code ? `验证码 ${message.code} · ${number}` : `新短信 · ${number} · ${message.sender}`.slice(0, 120);
+}
+
+const EMAIL_FOOTER = [
+  '', '', '——',
+  '这封邮件由验证码转发自动发送。不想再收到，可以在网站「转发」页面暂停或删除这个邮箱。',
+  'Sent automatically by code forwarding. Pause or remove this address on the Forwarding page to stop.',
+].join('\n');
+
 export function formatForwardMessage(message: ForwardMessage) {
   if (message.contentMode === 'CODE_ONLY' && !message.code) return '收到新短信，请登录查看';
   const number = `尾号 ${message.phone.slice(-4)}`;
@@ -181,13 +193,28 @@ export class OwnlineForwardSenders {
     }
   }
 
+  /** Channels that can actually send right now. Mock mode records every channel locally. */
+  availableChannels(mode: 'mock' | 'real'): OwnlineForwardChannel[] {
+    if (mode === 'mock') return ['EMAIL', 'TELEGRAM', 'WEBHOOK', 'FEISHU', 'WECOM'];
+    return [
+      ...(this.transporter ? ['EMAIL' as const] : []),
+      ...(this.config.OWNLINE_TELEGRAM_BOT_TOKEN && this.config.OWNLINE_TELEGRAM_BOT_USERNAME ? ['TELEGRAM' as const] : []),
+      'WEBHOOK', 'FEISHU', 'WECOM',
+    ];
+  }
+
   async sendEmailChallenge(recipient: string, shopName: string, code: string) {
     if (!this.transporter) throw new ForwardSendError('email_unavailable');
     try {
       const result = await this.transporter.sendMail({
         from: { name: shopName, address: this.config.SMTP_FROM }, to: recipient,
-        subject: 'Your email forwarding verification code',
-        text: `Your verification code is ${code}. It expires in 10 minutes.`,
+        subject: `邮箱验证码 ${code} / Email verification code`,
+        text: [
+          `你正在把这个邮箱设为 ${shopName} 的验证码转发地址。`, '',
+          `验证码：${code}`, '10 分钟内有效。如果不是你本人操作，请忽略这封邮件。', '',
+          `You are adding this address for code forwarding on ${shopName}.`,
+          `Verification code: ${code} (expires in 10 minutes). If this wasn't you, ignore this email.`,
+        ].join('\n'),
       });
       if (!result.accepted?.length) throw new ForwardSendError('email_not_accepted');
     } catch (error) {
@@ -197,13 +224,13 @@ export class OwnlineForwardSenders {
   }
 
   async sendMessage(channel: OwnlineForwardChannel, destination: string, secret: string | null,
-    shopName: string, message: string) {
+    shopName: string, message: string, subject?: string) {
     if (channel === 'EMAIL') {
       if (!this.transporter) throw new ForwardSendError('email_unavailable');
       try {
         const result = await this.transporter.sendMail({
           from: { name: shopName, address: this.config.SMTP_FROM }, to: destination,
-          subject: 'New verification message', text: message,
+          subject: subject ?? `新短信 / New message · ${shopName}`, text: message + EMAIL_FOOTER,
         });
         if (!result.accepted?.length) throw new ForwardSendError('email_not_accepted');
         return result.messageId ?? null;

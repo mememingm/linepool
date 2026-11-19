@@ -303,10 +303,12 @@ export class Environment {
       throw new Error('SMTP_USER and SMTP_PASSWORD must be configured together');
     }
     if (this.siteId === 'ownline' && this.values.OWNLINE_FORWARD_ENABLED && this.values.OWNLINE_FORWARD_MODE === 'real') {
-      const required = ['OWNLINE_FORWARD_SECRET_KEY', 'OWNLINE_TELEGRAM_BOT_TOKEN', 'OWNLINE_TELEGRAM_BOT_USERNAME',
-        'SMTP_HOST', 'SMTP_FROM', 'SMTP_USER', 'SMTP_PASSWORD'] as const;
-      const missing = required.filter(key => !this.values[key]);
-      if (missing.length) throw new Error(`Real forwarding requires explicit configuration: ${missing.join(', ')}`);
+      // Only the encryption key is mandatory. Each channel turns on by itself once its own settings are present:
+      // EMAIL needs SMTP_HOST + SMTP_FROM, TELEGRAM needs both bot settings; webhook, Feishu and WeCom need nothing.
+      if (!this.values.OWNLINE_FORWARD_SECRET_KEY) throw new Error('Real forwarding requires OWNLINE_FORWARD_SECRET_KEY');
+      if (Boolean(this.values.OWNLINE_TELEGRAM_BOT_TOKEN) !== Boolean(this.values.OWNLINE_TELEGRAM_BOT_USERNAME)) {
+        throw new Error('OWNLINE_TELEGRAM_BOT_TOKEN and OWNLINE_TELEGRAM_BOT_USERNAME must be configured together');
+      }
     }
     if (this.values.LOCAL_SANDBOX) {
       const database = new URL(this.values.DATABASE_URL);

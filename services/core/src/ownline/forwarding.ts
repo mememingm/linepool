@@ -10,7 +10,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import {
-  ForwardSendError, OwnlineForwardSenders, formatForwardMessage, validateForwardDestination,
+  ForwardSendError, OwnlineForwardSenders, formatForwardMessage, forwardEmailSubject, validateForwardDestination,
   type ForwardDestination, type ForwardMessage,
 } from './forward-senders.js';
 
@@ -168,11 +168,14 @@ export class OwnlineForwarding {
         WHERE user_id=$1 AND shop_id=$2 AND status<>'DISABLED' ORDER BY created_at DESC,id`, [userId, shopId]);
       return rows.map(asTarget);
     });
-    return { items, mode: this.mode };
+    return { items, mode: this.mode, channels: this.senders.availableChannels(this.mode) };
   }
 
   async create(userId: string, shopId: string, input: OwnlineForwardTargetInput): Promise<OwnlineForwardCreate> {
     this.requireEnabled();
+    if (!this.senders.availableChannels(this.mode).includes(input.channel)) {
+      throw failure('FORWARD_CHANNEL_UNAVAILABLE', 503, 'This forwarding channel is not available yet');
+    }
     let destination: ForwardDestination;
     try { destination = validateForwardDestination(input.channel, input.destination, this.environment.values.NODE_ENV); }
     catch { throw failure('FORWARD_DESTINATION_REJECTED', 400, 'Forwarding destination is not allowed'); }
@@ -320,7 +323,7 @@ export class OwnlineForwarding {
       };
     }
 
-    const message = 'Forwarding connection test';
+    const message = '转发测试：能看到这条消息，说明转发已经接通。\nForwarding test: if you can read this, forwarding works.';
     try {
       if (this.mode === 'mock') {
         await this.db.transaction(client => this.senders.mock.send(client, null, id, initial.channel, {
@@ -328,7 +331,7 @@ export class OwnlineForwarding {
         }, 'TEST'));
       } else {
         const secret = initial.encrypted ? decryptSecret(this.secretKey, initial.encrypted) : null;
-        await this.senders.sendMessage(initial.channel, initial.destination, secret, initial.shopName, message);
+        await this.senders.sendMessage(initial.channel, initial.destination, secret, initial.shopName, message, `转发测试 / Forwarding test · ${initial.shopName}`);
       }
     } catch (error) {
       if (error instanceof ForwardSendError && error.code === 'destination_rejected') {
@@ -515,12 +518,14 @@ export class OwnlineForwarding {
             await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='message_missing' WHERE id=$1`, [job.id]);
             return;
           }
-          const content = aggregate ? `还有 ${aggregateCount} 条新短信` : formatForwardMessage({ phone: message.phone_number,
-            sender: message.sender, body: message.body, code: matchOwnlineCode(message.body)?.code ?? null, contentMode: target.content_mode } satisfies ForwardMessage);
+          const forward = { phone: message.phone_number, sender: message.sender, body: message.body,
+            code: matchOwnlineCode(message.body)?.code ?? null, contentMode: target.content_mode } satisfies ForwardMessage;
+          const content = aggregate ? `还有 ${aggregateCount} 条新短信` : formatForwardMessage(forward);
+          const subject = aggregate ? `还有 ${aggregateCount} 条新短信 · 尾号 ${message.phone_number.slice(-4)}` : forwardEmailSubject(forward);
           if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, target.channel, {
             destination: target.destination, message: content, aggregateCount,
           });
-          else await this.senders.sendMessage(target.channel, target.destination, secret(), message.shop_name?.trim() || 'Shop', content);
+          else await this.senders.sendMessage(target.channel, target.destination, secret(), message.shop_name?.trim() || 'Shop', content, subject);
         }
         await client.query(`UPDATE ownline_forward_jobs SET status='SENT',attempts=attempts+1,aggregate_count=$2,
           sent_at=now(),last_error=NULL,locked_until=NULL WHERE id=$1`, [job.id, aggregateCount]);
@@ -545,6 +550,7 @@ export class OwnlineForwarding {
 
   async pollTelegramBindings() {
     if (this.environment.siteId !== 'ownline' || !this.enabled || this.mode !== 'real') return;
+    if (!this.senders.availableChannels(this.mode).includes('TELEGRAM')) return;
     await this.db.query(`INSERT INTO ownline_forward_worker_state(key,value) VALUES('telegram_offset','0') ON CONFLICT(key) DO NOTHING`);
     const { rows: [state] } = await this.db.query<{ value: string }>(`SELECT value FROM ownline_forward_worker_state WHERE key='telegram_offset'`);
     const offset = Number(state?.value ?? 0);
