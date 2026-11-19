@@ -439,6 +439,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 后端 bug 与审查修正 | 现有产物已加载；业务场景待验收 | 历史 F2/F3 回归保留；28780 修复连接池二次借连接、离线快照实际唤醒、只读买家入口及积分 SQL 归属，原类型/构建与实际组件夹具交互通过。32932 本轮重启 API/Worker 加载现有构建，仅完成启动烟测；F1 与资金/离线实际场景仍按专项接续 | RUN-20261117-ownline-32932-start-runtime；RUN-20261117-ownline-28780-db-fixes |
 | OwnLine 前端换肤「回执」 | 已实施；首页/区号页已接实际 API 打开 | 用户选定第三轮预览 B，国风存档不做切换；原类型/构建证据保留。32932 本轮以 5198 打开首页和 /buy/us，实际可售区号数据正常，截图 output/playwright/ownline-start-32932-home.png；其余页面及交易流程未由本轮验收 | RUN-20261117-ownline-32932-start-runtime；RUN-20261117-ownline-receipt-skin |
 | OwnLine 局域网访问 | 本机 Chrome 已验证 HTTPS 首页恢复 | 重启 15433 PostgreSQL 实例后，HTTPS 健康、站点信息和目录接口均恢复为 200。此前 HTTP 与授权回调验收保留。 | RUN-20261118-ownline-7788-lan-cutover-check、RUN-20261118-ownline-30532-https-recovery |
+| OwnLine Worker | 已启动并核对单实例 | 18:03，PID 32892，已连接 15433 | RUN-20261118-ownline-30532-worker |
 | OwnLine 推送配置指引 | 已验收（类型/构建及实际组件） | 代理及后台去除虚构的“发送测试”操作；等待真实短信触发回调，保留已验签回调的正常状态。GET 夹具驱动实际页面自动切换等待→正常，有两张截图；非真实 PC 验收 | RUN-20261118-ownline-21720-push-guide-and-db-review |
 | OwnLine 数据量检查与 HTML | 只读统计完成，HTML 已生成；页面检查按用户要求停止 | 11:33 原库 108,533,439 字节 / 103.51 MiB（PG 104 MB）、113 表、43 张非空、91,469 行；来源短信 15,253，正常 15,156 / 隔离 97。11-16—18 三天入库，短信日期覆盖 11-13—18 六天。默认跳过 ≤10 行的小表，显示 23 张，保留完整清单开关；无业务写入 | RUN-20261118-ownline-21720-db-overview-html |
 | OwnLine 美元钱包与邀请返利 | 已在 sandbox 生效；登录后的实页验收待做 | 迁移 067：钱包单位改为美分，拆分现金余额和赠送金，先扣赠送金，订单记录资金拆分；6% 返利计入赠送金，7 天后结算；官方店新价格。OwnLine 集成测试 83/83（含 OWR1–5），LP 44/44，表结构不变；前后端类型检查和构建通过。sandbox 执行 067 需用户按具体目标授权 | RUN-20261118-ownline-usd-wallet-referral |
@@ -2392,6 +2393,11 @@ ALTER TABLE upstream_accounts
 - 本机信任证书的 HTTPS 请求能读取首页 HTML 和 JavaScript，站点信息、目录及健康检查均返回 503 DATABASE_UNAVAILABLE。15433 的 PostgreSQL 仍监听，直接连接被重置。日志记录 15:56 autovacuum 子进程异常退出，随后多次为子进程预留共享内存失败（Windows 487）。
 - 用户授权重启整个 15433 实例。`pg_ctl restart -m fast -w` 完成后，`/api/health` 返回 200、database=ok，`/api/ownline/site` 和 `/api/ownline/catalog/summary` 均为 200。本机 Chrome 打开 `https://192.168.0.100/`，呈现 OwnLine 首页标题及七个选号链接。若其他设备仍打不开，按其浏览器报错区分局域网连接和证书信任问题。
 
+#### RUN-20261118-ownline-30532-worker
+
+- 用户要求启动 OwnLine Worker。核对既有 Worker 属于 Duplex 后，在 `services/core` 执行 `node .local/run-ownline-32932.mjs worker`，服务 `proc://ownline-worker-30532` 已就绪。
+- 18:03 日志显示 `site=ownline role=worker mode=real scope=agents`。系统核对唯一 OwnLine Worker PID 32892，与本地 15433 建立四条连接。18:01 两个 API 端口无监听，网页业务恢复需启动对应 API。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
@@ -2506,3 +2512,13 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 - 验证：根目录 `npm run api:typecheck` 退出 0。未运行测试，未构建运行产物，未连库，未启停 API/Worker/5198/PG，所以运行中的服务仍是旧代码。
 - 行为变化：管理员删除一个不存在或非 OwnLine 的连接 webhook，原来返回成功并写审计，现在返回 404。
 - 下一步：在服务授权范围内 `npm run api:build` 后重启 API，验证推送收信、测试事件和删除回调仍正常。未提交。
+
+#### RUN-20261119-ownline-security-hardening
+
+- 范围（用户授权「都执行」）：参照同事 NumDock 做 OwnLine 安全加固三项；071 迁移仅授权到本机 `127.0.0.1:15433/ownline_sandbox`。
+- ① 真实客户端 IP：Vite 代理 `xfwd: true`，`TRUSTED_PROXY_IPS="127.0.0.1,::1"`；同一邮箱 15 分钟失败 10 次锁定（`authentication.ts`）；前端 RATE_LIMITED 文案。实测同 IP 第 11 次 429、伪造 XFF 无效、不同 IP 分桶、同邮箱跨 IP 第 11 次 429。
+- ② Cookie：生产或 HTTPS 请求加 Secure（`authentication.ts`、`pc/authorization.ts`）。`NODE_ENV` 保持 development——模拟充值依赖它；上线公网前须接真实支付并切 production。
+- ③ 071 短信保留期 30 天 + 运营台读取记录（详见 OWNLINE-CURRENT 顶部）。台账 63→64，表 122。
+- 另修：管理员开关时长/保号时长 admin_audit.target_id 为 NULL 导致 500（`selfserve.ts`、`hold-plans.ts`）。PG 15433 11:17 异常退出，11:39 原目录重启恢复，日志改为 `postgres-ownline-20261119.log`。局域网地址改 192.168.0.101，新根证书。
+- 验证：api/web typecheck、api build、LAN 静态构建退出 0；未运行测试脚本。3043、443、唯一 Worker 运行，health 200。
+- 阻塞/下一步：上线前切 production + 真实支付；Webhook（账号 18 地址）按用户要求延后；迁移到另一台电脑见 `docs/handoff/ownline-move-to-remote-pc.md`。

@@ -20,8 +20,9 @@ export class PcAuthorization {
     if (this.environment.values.PC_MODE === 'mock') this.provider.requireSandbox();
   }
   private get stateCookie() { return `${this.environment.cookieName}_pc_state`; }
-  private get cookieOptions(): CookieOptions {
-    return { httpOnly: true, secure: this.environment.values.NODE_ENV === 'production', sameSite: 'lax', path: '/api/pc' };
+  private cookieOptions(response?: Response): CookieOptions {
+    const https = response?.req?.secure === true;
+    return { httpOnly: true, secure: this.environment.values.NODE_ENV === 'production' || https, sameSite: 'lax', path: '/api/pc' };
   }
   private async browserState(request: Request, stateValue: string) {
     const cookies: Record<string, unknown> = request.cookies ?? {};
@@ -78,7 +79,7 @@ export class PcAuthorization {
         requested_user_id,expected_connection_id,expected_subject,expected_external_account_id,expires_at)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, values);
     });
-    response.cookie(this.stateCookie, browser, { ...this.cookieOptions, expires: expiresAt });
+    response.cookie(this.stateCookie, browser, { ...this.cookieOptions(response), expires: expiresAt });
     return { authorizeUrl: verifier ? this.http.authorizeUrl(state, verifier)
       : `${this.environment.values.WEB_ORIGIN}/api/pc/mock/authorize?state=${state}` };
   }
@@ -201,10 +202,10 @@ export class PcAuthorization {
       });
       if (result.error) throw new ApiFailure(401, result.error, 'PinClode authorization was not accepted');
       if (result.user) await this.authentication.issueSession(result.user, response);
-      response.clearCookie(this.stateCookie, this.cookieOptions);
+      response.clearCookie(this.stateCookie, this.cookieOptions(response));
       response.redirect(303, `${this.environment.values.WEB_ORIGIN}/agent`);
     } catch (failure) {
-      response.clearCookie(this.stateCookie, this.cookieOptions);
+      response.clearCookie(this.stateCookie, this.cookieOptions(response));
       const payload = failure instanceof ApiFailure ? failure.getResponse() : null;
       const errorCode = typeof payload === 'object' && payload !== null && 'error' in payload
         && typeof payload.error === 'object' && payload.error !== null && 'code' in payload.error && typeof payload.error.code === 'string'

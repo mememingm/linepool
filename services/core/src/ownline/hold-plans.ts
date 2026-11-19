@@ -63,8 +63,8 @@ export class OwnlineHoldPlans {
         await client.query('UPDATE ownline_hold_durations SET enabled=$2,updated_at=now() WHERE days=$1', [days, enabled]);
       }
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
-        VALUES($1,'OWNLINE_HOLD_DURATION',NULL,'Administrator changed hold duration',$2::jsonb,$3::jsonb)`,
-      [actorId, JSON.stringify(before ? { days, enabled: before.enabled } : null), JSON.stringify({ days, enabled })]);
+        VALUES($1,'OWNLINE_HOLD_DURATION',$4,'Administrator changed hold duration',$2::jsonb,$3::jsonb)`,
+      [actorId, JSON.stringify(before ? { days, enabled: before.enabled } : null), JSON.stringify({ days, enabled }), `hold-duration/${days}`]);
     });
     return this.durations();
   }

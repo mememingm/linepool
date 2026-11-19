@@ -40,13 +40,37 @@ export function toUser(row: UserRow): User {
 export class Authentication {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
   get sandboxEnabled() { return this.environment.values.NODE_ENV !== 'production' && this.environment.values.LOCAL_SANDBOX; }
-  private cookieOptions(): CookieOptions {
-    return { httpOnly: true, secure: this.environment.values.NODE_ENV === 'production', sameSite: 'lax', path: '/' };
+  /** Secure in production, and on any request that reached us over HTTPS (trusted proxy sets X-Forwarded-Proto). */
+  private cookieOptions(response?: Response): CookieOptions {
+    const https = response?.req?.secure === true;
+    return { httpOnly: true, secure: this.environment.values.NODE_ENV === 'production' || https, sameSite: 'lax', path: '/' };
+  }
+  /** Failed password attempts per email, independent of client IP (blocks spread-out guessing on one account). */
+  private readonly loginFailures = new Map<string, { count: number; resetAt: number }>();
+  private static readonly LOGIN_FAILURE_LIMIT = 10;
+  private static readonly LOGIN_FAILURE_WINDOW_MS = 15 * 60_000;
+  private loginFailureKey(email: string | undefined, scope?: UserShopScope) {
+    return `${scope?.shopId ?? '-'}:${String(email ?? '').trim().toLowerCase()}`;
+  }
+  private assertLoginAllowed(key: string) {
+    const entry = this.loginFailures.get(key);
+    if (entry && entry.resetAt > Date.now() && entry.count >= Authentication.LOGIN_FAILURE_LIMIT) {
+      throw new ApiFailure(429, 'RATE_LIMITED', 'Too many failed sign-in attempts');
+    }
+  }
+  private recordLoginFailure(key: string) {
+    const now = Date.now();
+    if (this.loginFailures.size > 10_000) {
+      for (const [k, v] of this.loginFailures) if (v.resetAt <= now) this.loginFailures.delete(k);
+    }
+    const entry = this.loginFailures.get(key);
+    if (!entry || entry.resetAt <= now) this.loginFailures.set(key, { count: 1, resetAt: now + Authentication.LOGIN_FAILURE_WINDOW_MS });
+    else entry.count += 1;
   }
   setSessionCookie(token: string, expiresAt: Date, response: Response) {
     // Remove the legacy API-only cookie so two cookies with the same name cannot disagree.
-    response.clearCookie(this.environment.cookieName, { ...this.cookieOptions(), path: '/api' });
-    response.cookie(this.environment.cookieName, token, { ...this.cookieOptions(), expires: expiresAt });
+    response.clearCookie(this.environment.cookieName, { ...this.cookieOptions(response), path: '/api' });
+    response.cookie(this.environment.cookieName, token, { ...this.cookieOptions(response), expires: expiresAt });
   }
   async issueSession(user: User, response: Response, expectedPasswordHash?: string): Promise<User> {
     const token = randomBytes(32).toString('hex');
@@ -79,8 +103,14 @@ export class Authentication {
        AND ($2::boolean=false OR u.is_demo=true)${scope ? ' AND u.shop_id IS NOT DISTINCT FROM $3::uuid' : ''}`,
       scope ? [email, demoAlias, scope.shopId] : [email, demoAlias],
     );
+    const failureKey = this.loginFailureKey(email, scope);
+    this.assertLoginAllowed(failureKey);
     const valid = await compare(input.password, row?.password_hash ?? dummyHash);
-    if (!row || !valid) throw new ApiFailure(401, 'INVALID_CREDENTIALS', 'Invalid account or password');
+    if (!row || !valid) {
+      this.recordLoginFailure(failureKey);
+      throw new ApiFailure(401, 'INVALID_CREDENTIALS', 'Invalid account or password');
+    }
+    this.loginFailures.delete(failureKey);
     if (row.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Account is disabled');
     return this.issueSession(toUser(row), response, row.password_hash);
   }
@@ -190,8 +220,8 @@ export class Authentication {
   }
   async logout(request: SessionRequest, response: Response) {
     await this.db.query('DELETE FROM sessions WHERE token_hash=$1', [digest(request.sessionToken)]);
-    response.clearCookie(this.environment.cookieName, this.cookieOptions());
-    response.clearCookie(this.environment.cookieName, { ...this.cookieOptions(), path: '/api' });
+    response.clearCookie(this.environment.cookieName, this.cookieOptions(response));
+    response.clearCookie(this.environment.cookieName, { ...this.cookieOptions(response), path: '/api' });
   }
 }
 @Injectable()

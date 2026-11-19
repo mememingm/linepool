@@ -8,6 +8,7 @@ import { OwnlineCatalogController, OwnlineHoldsController, OwnlineLeasesControll
 import { OwnlineHolds } from './holds.js';
 import { OwnlineLeases } from './leases.js';
 import { OwnlineMaintenance } from './maintenance.js';
+import { OwnlineSmsRetention } from './sms-retention.js';
 import { OwnlineOrdering } from './ordering.js';
 import { OwnlineDelivery, OwnlineDeliverySweep } from './delivery.js';
 import { OwnlineMessageController, OwnlineMessaging, OwnlinePackController } from './message-controller.js';
@@ -55,7 +56,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService,
-    ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep] : []),
+    ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {

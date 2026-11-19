@@ -168,6 +168,8 @@ const schema = z.object({
   // OwnLine only: lifecycle windows (days) and the first occurrence time the delivery sweep may retry.
   OWNLINE_DELIVERY_SINCE: z.iso.datetime({ offset: true }).optional(),
   OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(7),
+  // SMS text and codes are cleared this many days after receipt (records stay; only content is removed).
+  OWNLINE_SMS_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
   OWNLINE_HOLD_MAX_DAYS: z.coerce.number().int().min(1).max(3650).default(365),
   OWNLINE_FORWARD_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   OWNLINE_FORWARD_MODE: z.enum(['mock', 'real']).default('mock'),

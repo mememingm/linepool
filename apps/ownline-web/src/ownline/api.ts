@@ -213,7 +213,7 @@ export const api = {
 export function errorText(error: unknown): string {
   if (!(error instanceof OwnlineApiError)) return L('操作没有完成，请稍后重试', 'That didn\'t go through, please try again');
   const messages: Record<string, string> = {
-    NETWORK: L('网络连接失败，请稍后重试', 'Network error, please try again'), SERVICE_UNAVAILABLE: L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later'), UNAUTHENTICATED: L('请先登录', 'Please sign in first'),
+    NETWORK: L('网络连接失败，请稍后重试', 'Network error, please try again'), SERVICE_UNAVAILABLE: L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later'), UNAUTHENTICATED: L('请先登录', 'Please sign in first'), RATE_LIMITED: L('尝试太频繁，请稍后再试', 'Too many attempts, please try again later'),
     NUMBER_TAKEN: L('这个号码刚刚被别人买走了', 'Someone just took this number'), NUMBER_NOT_FOUND: L('这个号码已经下架或不存在', 'This number is no longer available'), PLAN_UNAVAILABLE: L('这个号码暂时不能购买该套餐', 'This plan isn\'t available for this number right now'),
     PRICE_CHANGED: L('价格已更新，请确认新价格后再支付', 'The price has changed, please confirm the new price'), HOLD_EXPIRED: L('锁定已超时，号码已释放', 'Your hold expired and the number was released'), HOLD_NOT_FOUND: L('锁定已失效，请重新选择', 'Your hold is no longer valid, please pick again'),
     INSUFFICIENT_POINTS: L('余额不足', 'Not enough balance'), LEASE_NOT_RENEWABLE: L('这个号码已过保留期，不能再续费', 'This number is past its grace period and can\'t be renewed'), LEASE_NOT_FOUND: L('找不到这个号码', 'Number not found'),

@@ -126,6 +126,8 @@ export function BodyWithCode({ body, code }: { body: string; code: string | null
 }
 
 /** One message as a log line: time · service · sender · number tail, body with the code marked, copy on the right. */
+/** Shown when retention (default 30 days) has cleared an SMS's text; the record itself remains. */
+export const PURGED_TEXT = () => L('内容已超过保留期，已清除', 'Content cleared after the retention period');
 export function MessageLine({ sender, body, code, receivedAt, unread, numberLabel, numberHref, ago, fresh }: {
   sender: string; body: string; code: string | null; receivedAt: string; unread?: boolean; numberLabel?: string | null; numberHref?: string; ago: (value: string) => string; fresh?: boolean;
 }) {
@@ -139,7 +141,7 @@ export function MessageLine({ sender, body, code, receivedAt, unread, numberLabe
         {numberLabel && (numberHref ? <a className="ob-line-num" href={numberHref}>{numberLabel}</a> : <span className="ob-line-num">{numberLabel}</span>)}
         {unread && <span className="ob-line-unread">{L('未读', 'Unread')}</span>}
       </div>
-      <p className="ob-line-body" title={body}><BodyWithCode body={body} code={code} /></p>
+      <p className="ob-line-body" title={body}>{body ? <BodyWithCode body={body} code={code} /> : <span className="ol-muted">{PURGED_TEXT()}</span>}</p>
     </div>
     {code ? <CodePill code={code} /> : <span />}
   </div>;

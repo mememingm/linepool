@@ -43,7 +43,23 @@ export class OwnlineAccountController {
 @Controller('pc')
 @UseGuards(SessionGuard)
 export class OwnlinePcController {
-  constructor(private readonly connections: PcConnections) {}
+  constructor(private readonly connections: PcConnections, private readonly db: Database) {}
+  /** Last read-log time per operator + number filter; the console polls, so one entry per 10 minutes is enough. */
+  private readonly smsViewLogged = new Map<string, number>();
+  /** The operator console shows buyers' SMS text and codes, so each view is recorded in admin_audit (071 retention scope). */
+  private async logSmsView(userId: string, numberId: string | undefined, page: number) {
+    const key = `${userId}:${numberId ?? 'all'}`;
+    const now = Date.now();
+    if ((this.smsViewLogged.get(key) ?? 0) > now - 10 * 60_000) return;
+    this.smsViewLogged.set(key, now);
+    if (this.smsViewLogged.size > 5_000) {
+      for (const [k, at] of this.smsViewLogged) if (at <= now - 10 * 60_000) this.smsViewLogged.delete(k);
+    }
+    await this.db.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+      VALUES($1,'OWNLINE_SMS_VIEW',$2,'Operator viewed SMS list',NULL,$3::jsonb)`,
+    [userId, numberId ?? 'all-numbers', JSON.stringify({ numberId: numberId ?? null, page })])
+      .catch(error => console.error('OwnLine SMS view log failed', { type: error instanceof Error ? error.name : 'unknown' }));
+  }
   @Get('session')
   async session(@Req() request: SessionRequest) { return { data: await this.connections.session(request.user) }; }
   @Patch('connection')
@@ -51,8 +67,10 @@ export class OwnlinePcController {
     return { data: await this.connections.capabilities(request.user, input.enabledCapabilities) };
   }
   @Get('messages')
-  messages(@Req() request: SessionRequest, @Query(new SchemaPipe(pcMessagesQuerySchema)) input: z.infer<typeof pcMessagesQuerySchema>) {
-    return this.connections.messages(request.user, input);
+  async messages(@Req() request: SessionRequest, @Query(new SchemaPipe(pcMessagesQuerySchema)) input: z.infer<typeof pcMessagesQuerySchema>) {
+    const result = await this.connections.messages(request.user, input);
+    await this.logSmsView(request.user.id, input.numberId, input.page);
+    return result;
   }
   @Post('messages/read')
   async read(@Req() request: SessionRequest, @Body(new SchemaPipe(pcReadInputSchema)) input: z.infer<typeof pcReadInputSchema>) {
