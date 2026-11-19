@@ -1,3 +1,4 @@
+import { OwnlineQuotaRefresh } from './quota-refresh.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
@@ -58,7 +59,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService,
     ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention] : []),
-    ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, {
+    ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
         const config = environment.values;

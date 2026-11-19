@@ -7,6 +7,7 @@ import { NUMERALS, Seal } from '../ink';
 import { EGGS } from './eggs';
 import type { CSSProperties } from 'react';
 import { L } from '../i18n';
+import { areaCity } from './areaGeo';
 import { usd } from '../money';
 
 const order = (index: number) => ({ '--i': Math.min(index, 24) }) as CSSProperties;
@@ -20,21 +21,30 @@ export function Steps({ current }: { current: number }) {
 /** /buy and /buy/us → all numbers; /buy/us/:area → the same list filtered to one area code (kept for links from the home map). */
 export default function Buy({ path }: { path: string }) {
   const [, , country, area] = path.split('/');
-  if (country && country !== 'us') return <PublicLayout active="buy"><main className="ol-main"><Empty title={L('目前仅支持美国号码', 'Only US numbers are available for now')}><a href="/buy">{L('去选美国号码', 'Pick a US number')}</a></Empty></main></PublicLayout>;
+  if (country && country !== 'us' && country !== 'areas') return <PublicLayout active="buy"><main className="ol-main"><Empty title={L('目前仅支持美国号码', 'Only US numbers are available for now')}><a href="/buy">{L('去选美国号码', 'Pick a US number')}</a></Empty></main></PublicLayout>;
+  if (country === 'areas') return <AreaStep />;
   return <NumberStep key={area ?? 'all'} area={area ?? null} />;
 }
 
-/** Optional area-code filter: most buyers just want a working number, so "any" is the default. */
-function AreaFilter({ area }: { area: string | null }) {
+/** /buy/areas — the area-code grid (optional path for buyers who want a specific city). */
+function AreaStep() {
+  useTitle(L('按区号选号码', 'Pick by area code'));
   const areas = useLoad(signal => api.areas(signal));
-  const list = (areas.data?.areas ?? []).filter(item => item.available > 0 || item.code === area);
-  return <label className="ol-tail">
-    <span>{L('区号（可不选）', 'Area code (optional)')}</span>
-    <select className="ol-input" value={area ?? ''} onChange={event => go(event.target.value ? `/buy/us/${event.target.value}` : '/buy')} aria-label={L('区号', 'Area code')}>
-      <option value="">{L('不限，哪个都行', 'Any area code')}</option>
-      {list.map(item => <option key={item.code} value={item.code}>{item.code} · {item.city}, {item.state} · {L(`${item.available} 个`, `${item.available}`)}</option>)}
-    </select>
-  </label>;
+  const [filter, setFilter] = useState('');
+  const name = (item: { code: string; city: string }) => areaCity(item.code, item.city);
+  const list = (areas.data?.areas ?? []).filter(item => item.available > 0).filter(item => !filter || item.code.includes(filter)
+    || name(item).toLowerCase().includes(filter.toLowerCase()) || item.state.toLowerCase().includes(filter.toLowerCase()));
+  return <PublicLayout active="buy"><main className="ol-main">
+    <Steps current={0} />
+    <div className="ol-page-head"><div><h1>{L('按区号选号码', 'Pick by area code')}</h1><p>{L('美国号码按区号划分，区号通常对应一个城市或地区。不在意的话直接挑号码就行。', 'US numbers are grouped by area code, usually one city or region. If you don’t mind which, just pick any number.')}</p></div>
+      <div className="ol-row"><input className="ol-input" style={{ maxWidth: 240 }} placeholder={L('搜索区号或城市', 'Search area code or city')} value={filter} onChange={event => setFilter(event.target.value.trim())} aria-label={L('搜索区号或城市', 'Search area code or city')} />
+        <a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('← 看全部号码', '← All numbers')}</a></div></div>
+    {areas.error ? <ErrorBox error={areas.error} onRetry={areas.reload} /> : areas.loading && !areas.data ? <Loading /> :
+      !list.length ? <Empty title={filter ? L('没有匹配的区号', 'No matching area codes') : L('暂无可选号码', 'No numbers available')}>{!filter && <span>{L('号码补货后会显示在这里。', 'New numbers will show up here once restocked.')}</span>}</Empty> :
+      <div className="ol-choice-grid">{list.map((item, index) => <a key={item.code} className="ol-choice ol-area-card" style={order(index)} href={`/buy/us/${item.code}`}>
+        <strong className="ol-mono">{item.code}</strong><span>{[name(item), item.state].filter(Boolean).join(' · ') || L('美国', 'United States')}</span><small>{L(`${item.available} 个可选`, `${item.available} available`)}</small>
+        <span className="ol-area-bar" aria-hidden="true"><i style={{ width: `${Math.min(100, item.available * 12)}%` }} /></span></a>)}</div>}
+  </main></PublicLayout>;
 }
 
 function NumberStep({ area }: { area: string | null }) {
@@ -64,8 +74,9 @@ function NumberStep({ area }: { area: string | null }) {
   return <PublicLayout active="buy"><main className="ol-main">
     <Steps current={0} />
     <div className="ol-page-head"><div><h1>{L('挑一个美国号码', 'Pick a US number')}</h1><p>{L('选中就是你专属的，租期内一直归你，随时来收验证码。去支付时才需要登录。', 'Whichever you pick is yours alone for the whole term — come back for codes any time. You only sign in when you pay.')}</p></div>
-      <div className="ol-row"><Button variant="ghost" size="sm" onClick={first.reload}>{L('换一批', 'Shuffle')}</Button></div></div>
-    <AreaFilter area={area} />
+      <div className="ol-row"><Button variant="ghost" size="sm" onClick={first.reload}>{L('换一批', 'Shuffle')}</Button>
+        {area ? <><a className="ol-btn ol-btn-ghost ol-btn-sm" href="/buy/areas">{L(`区号 ${area} · 换一个`, `Area ${area} · change`)}</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('看全部号码', 'All numbers')}</a></>
+          : <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/buy/areas">{L('按区号选 →', 'Pick by area code →')}</a>}</div></div>
     {first.error ? <ErrorBox error={first.error} onRetry={first.reload} /> : first.loading && !items.length ? <Loading label={L('正在读取号码', 'Loading numbers')} /> :
       !items.length ? <Empty title={area ? L('这个区号暂时没有可选号码', 'No numbers in this area code right now') : L('暂时没有可选号码', 'No numbers available right now')}>{area ? <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/buy">{L('看看全部号码', 'See all numbers')}</a> : <span>{L('号码补货后会显示在这里。', 'New numbers will show up here once restocked.')}</span>}</Empty> : <>
         <label className="ol-tail">

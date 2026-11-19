@@ -28,7 +28,7 @@ export function ownlineRoute(path: string): ReactNode | null {
   if (clean === '/') return <><Home /><ScrollInk /></>;
   if (clean === '/buy/checkout') element = <Checkout />;
   else if (clean === '/buy/result') element = <Result />;
-  else if (/^\/buy(\/us(\/[2-9]\d{2})?)?$/.test(clean)) element = <Buy path={clean} />;
+  else if (/^\/buy(\/areas|\/us(\/[2-9]\d{2})?)?$/.test(clean)) element = <Buy path={clean} />;
   else if (/^\/app(\/|$)/.test(clean)) element = <BuyerShell path={clean} />;
   else if (/^\/agent(\/|$)/.test(clean)) element = <AgentShell path={clean} />;
   else if (/^\/admin(\/|$)/.test(clean)) element = <AdminShell path={clean} />;

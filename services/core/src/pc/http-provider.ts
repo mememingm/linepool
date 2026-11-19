@@ -133,6 +133,13 @@ export class PcHttpProvider {
       throw new PcHttpSnapshotFailure(progress, failure instanceof PcHttpFailure ? failure : new PcHttpFailure('UNKNOWN', 'PC_SNAPSHOT_FAILED'));
     }
   }
+  /** One number's SMS quota from PinClode's cached `usage` (null when PinClode has no reading yet). */
+  async numberSmsQuota(accessToken: string, externalNumberId: string) {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    const number = this.parse(pingCodeNumberSchema, await this.request(`/api/app/v1/numbers/${externalNumberId}`, { token: accessToken }));
+    if (String(number.id) !== externalNumberId) throw new PcHttpFailure('UNKNOWN', 'PC_NUMBER_IDENTITY_INVALID');
+    return pingCodeSmsQuota(number.usage);
+  }
   async messages(accessToken: string, input: { cursor?: string; createdAfter?: string }) {
     const result = this.parse(z.object({ data: z.array(pingCodeSmsSchema), page: pingCodePageSchema }),
       await this.request('/api/app/v1/sms', { token: accessToken, query: { limit: '100', direction: 'INBOUND', ...input } }));

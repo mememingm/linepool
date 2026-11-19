@@ -11,6 +11,7 @@ import { SchemaPipe } from '../http.js';
 import { OwnlineCatalog } from './catalog.js';
 import { OwnlineHolds } from './holds.js';
 import { OwnlineLeases } from './leases.js';
+import { OwnlineQuotaRefresh } from './quota-refresh.js';
 import { OwnlineOrdering } from './ordering.js';
 import { idempotencyKey } from './commerce-common.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';
@@ -90,7 +91,15 @@ export class OwnlineOrdersController {
 @Controller('ownline/leases')
 @UseGuards(SessionGuard)
 export class OwnlineLeasesController {
-  constructor(private readonly leases: OwnlineLeases, private readonly ordering: OwnlineOrdering) {}
+  constructor(private readonly leases: OwnlineLeases, private readonly ordering: OwnlineOrdering,
+    private readonly quota: OwnlineQuotaRefresh) {}
+
+  /** Buyer "check quota" button: asks PinClode for this number's latest cached SMS quota. */
+  @Post(':id/quota/refresh')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async refreshQuota(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string) {
+    return { data: await this.quota.refresh(request.user.id, id) };
+  }
 
   @Get()
   async list(@Req() request: SessionRequest) {

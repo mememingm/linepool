@@ -161,6 +161,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
               <dt>{L('更新', 'Updated')}</dt><dd>{lease.quota.updatedAt ? ago(lease.quota.updatedAt) : '—'}</dd></dl>
           </div>
           <p className="ob-small">{packsOn ? L('额度由运营商计数，叠加包到账后自动累加。', 'The carrier counts the quota; SMS packs add to it once applied.') : L('额度由运营商计数，定期同步。', 'The carrier counts the quota; it syncs periodically.')}</p>
+          {lease.status !== 'RELEASED' && <QuotaCheck leaseId={lease.id} onDone={() => { detail.reload(); onChanged(); }} />}
           {packsOn && lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('pack')}><PackagePlus size={14} aria-hidden="true" />{L('买叠加包', 'Buy SMS pack')}</Button>}
         </Panel>
         <Panel title={L('租期记录', 'Term history')} desc={L(`${periods.length} 段 · 共 ${totalDays} 天`, `${periods.length} periods · ${totalDays} days total`)}>{periods.length ? <ol className="ob-timeline">{periods.map(p => <li key={p.orderNo} data-tone="seal">
@@ -257,6 +258,27 @@ function HoldModal({ lease, onClose, onDone }: { lease: OwnlineLease; onClose: (
     </>}
     {Boolean(error) && <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('余额不足。余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'Not enough balance. The shop owner tops up your balance — contact the owner; payment is handled off-site.') : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice>}
   </Modal>;
+}
+
+/** Buyer-initiated quota check; the server asks PinClode at most once per number every 30 seconds. */
+function QuotaCheck({ leaseId, onDone }: { leaseId: string; onDone: () => void }) {
+  const [state, setState] = useState<{ busy: boolean; note?: string; error?: unknown }>({ busy: false });
+  const check = async () => {
+    setState({ busy: true });
+    try {
+      const { result } = await api.refreshQuota(leaseId);
+      setState({ busy: false, note: result === 'UPDATED' ? L('已更新为最新额度', 'Quota updated')
+        : result === 'TOO_SOON' ? L('刚查过，30 秒后可再查', 'Just checked — try again in 30 s')
+          : L('运营商还没有返回这个号码的额度，稍后再试', 'No quota reported for this number yet — try later') });
+      onDone();
+    } catch (error) { setState({ busy: false, error }); }
+  };
+  return <>
+    <Button size="sm" variant="ghost" className="ob-full" disabled={state.busy} onClick={() => void check()}>
+      <RefreshCw size={14} aria-hidden="true" />{state.busy ? L('正在查询…', 'Checking…') : L('查询额度', 'Check quota')}</Button>
+    {state.note && <p className="ob-small" role="status">{state.note}</p>}
+    {Boolean(state.error) && <p className="ob-small" role="alert" style={{ color: 'var(--ol-bad)' }}>{errorText(state.error)}</p>}
+  </>;
 }
 
 function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; balance: number; onClose: () => void; onDone: () => void }) {

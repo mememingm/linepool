@@ -20,6 +20,20 @@ const FAQ: [string, string][] = [
   [L('怎么付款？', 'How do I pay?'), L('先充值美元余额（USDT 按 1:1 计算），下单时直接从余额扣除；余额长期有效。', 'Top up a US dollar balance (USDT counts 1:1); orders are paid from it. Your balance never expires.')],
 ];
 
+/** Concrete things people receive codes for — names only, no logos. */
+const USES = [
+  { name: 'OpenAI', what: L('ChatGPT 注册验证', 'ChatGPT sign-up') },
+  { name: 'WhatsApp', what: L('激活与登录', 'Activation & login') },
+  { name: 'Telegram', what: L('注册与登录', 'Sign-up & login') },
+  { name: 'Google', what: L('账号验证', 'Account verification') },
+  { name: 'Discord', what: L('绑定手机', 'Phone verification') },
+  { name: 'Instagram', what: L('注册与找回', 'Sign-up & recovery') },
+  { name: 'X', what: L('Twitter 验证', 'Twitter verification') },
+  { name: 'TikTok', what: L('注册验证', 'Sign-up') },
+  { name: 'Microsoft', what: L('两步验证', '2-step verification') },
+  { name: 'Tinder', what: L('注册验证', 'Sign-up') },
+];
+
 export default function Home() {
   useTitle('');
   const summary = useLoad(signal => api.summary(signal));
@@ -51,6 +65,11 @@ export default function Home() {
           <div className="ol-leader"><span>{tiers ? L('首期', 'First period') : L('每 30 天', 'Every 30 days')}</span><i /><b>{fromPoints === undefined ? '—' : usd(fromPoints)}</b><span>{L('起', 'from')}</span></div>
           <div className="ol-leader is-small"><span>{L('今天在售', 'On sale today')}</span><i /><span>{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`${available} 个号码`, `${available} numbers`)}</span></div>
 
+          <div className="ol-codes-label">{L('常用来收这些验证码', 'Commonly used for codes from')}<span>{L('注册、登录、找回账号、两步验证', 'Sign-up, login, account recovery, 2-step verification')}</span></div>
+          <div className="ol-codes ol-uses" role="list">
+            {USES.map(use => <a key={use.name} role="listitem" className="ol-code-cell" href="/buy"><b>{use.name}</b><span>{use.what}</span></a>)}
+          </div>
+          <p className="ol-uses-note">{L('真实美国手机号，号码在租期内只归你一个人。各平台是否接受以其规则为准。', 'Real US mobile numbers, yours alone for the whole term. Whether a platform accepts a number is up to that platform.')}</p>
           <div className="ol-row" style={{ marginTop: 22, gap: 18 }}>
             <LinkButton href="/buy" size="lg">{L('挑一个号码 →', 'Pick a number →')}</LinkButton>
             {areaList.length > 0 && <a className="ol-btn ol-btn-quiet ol-btn-sm" href="#tail">{L('想要指定城市？按地图挑', 'Want a specific city? Use the map')}</a>}

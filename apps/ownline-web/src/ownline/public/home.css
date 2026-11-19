@@ -234,3 +234,9 @@ li[data-fresh] .ol-roll-code b::before { animation: ol-swipe 0.5s 0.45s cubic-be
   .ol-leader { font-size: 15px; }
   .ol-sec { margin-top: 88px; }
 }
+
+/* hero: concrete use cases (reuses the area-code cell grid) */
+.ol-uses .ol-code-cell { text-decoration: none; }
+.ol-uses .ol-code-cell b { font: 800 clamp(17px, 1.6vw, 22px)/1.1 var(--ol-font); letter-spacing: -0.01em; }
+.ol-uses-note { margin: 10px 0 0 !important; font: 500 12.5px/1.45 var(--ol-font); color: var(--ol-muted); max-width: 640px; }
+@media (max-width: 640px) { .ol-uses { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
