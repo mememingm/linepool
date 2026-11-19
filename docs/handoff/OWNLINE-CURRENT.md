@@ -1,5 +1,17 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
+> **前端四处小改（2026-11-19 16:50，仅源码，未发布到 Box）：** ① 收件箱工具栏加「输入手机号码查询」框（选「全部号码」时显示，忽略格式和 +1，`?number=` 可预填）；主搜索框对发件方号码也按纯数字匹配。② 充值面板重排：去掉重复的余额行（余额放面板右上），预设金额铺满一行、去掉「到账 $X」重复字样，其他金额改为带 $ 前缀的普通输入框、只在越界时报错；底部选中后才显示「需付款 / 到账 / 充值后余额」。`AmountPicker` 同时用于结账快捷充值，弹窗内只在差额场景显示「够付 / 不够这单」。③ 代理工作台库存：红色「租约晚于号码有效期」改为「N 天内去 PinClode 续费」（≤3 天红、其余黄，仅在售出且租约未结束时显示）；详情改为说明号主租到哪天、PC 付费到哪天，链接收益页待续费清单，字段名改「PinClode 付费到」。④ 首页「常用来收这些验证码」加平台 Logo（`public/logos/`，取自 `D:/llinepool/output/platform-logos`，原样复制；素材库无 Tinder，换成 Apple）；单色 Logo 深色模式反色。`apps/ownline-web` `tsc --noEmit` 0。未构建、未重启、未做实页检查。下一步：用户确认后重建局域网静态并发布到 Box。
+
+> **本机 OMP 已接入 Simular Box（2026-11-19）：** OAuth 授权通过，MCP 握手和 `box_list` 调用成功，看到运行中的 `main`。打开新会话，或在既有会话执行 `/mcp reload` 加载。见 `RUN-20261119-ownline-29012-box`。
+
+> **OwnLine 在 Box `main` 运行，同一局域网访问 `https://192.168.0.101/`。** 本机运行 `ownline-box-lan-relay`，将 `192.168.0.0/24` 的 HTTPS 请求转发到 Box。访问电脑需信任 `output/OwnLine-LAN-Root.cer`。Box 内浏览器仍可访问 `http://127.0.0.1:5198/`，本机原数据库保留。见 `RUN-20261119-ownline-29012-box-lan`。
+
+> **PinClode 回调的 Box 出站配置已修正。** OwnLine API 和 Worker 现在通过 Box 自带代理连接 PinClode。已确认两个服务加载代理，局域网首页、健康、站点和目录接口返回 200。用户需从登录入口重新发起一次授权，旧回调中的授权码不可复用。见 `RUN-20261119-ownline-29012-box-egress`。
+
+> **Box Worker 在运行。** 官方店 PinClode 账号 18 于北京时间 15:14 同步号码，近 20 分钟导入 45 条短信。账号 36 收到 `REFRESH_REJECTED`，需要用该账号重新通过 PC 登录。本机 HTTPS 转发已停用 Box 上游连接复用，重启后局域网健康、目录和代理页返回 200。见 `RUN-20261119-ownline-29012-box-worker`。
+
+> **Box 前端已发布结账快捷充值。** 局域网入口加载 `index-DMzfKS0E.js`，余额不足时官方店结账页可打开快捷充值弹窗。已核对新前端资源，充值业务验收由用户操作。见 `RUN-20261119-ownline-29012-box-quick-top-up`。
+
 > **安全加固 3/3：短信保留期（2026-11-19，用户选「保留期 + 读取记录」、30 天）：** 071 已在 `127.0.0.1:15433/ownline_sandbox` 执行（台账 63→64、表 122 不变，证据 `services/core/.local/ownline-071-apply.json`）。Worker 新任务 `ownline/sms-retention.ts` 每小时清除收件超过 `OWNLINE_SMS_RETENTION_DAYS`（默认 30）天的短信正文与验证码：`ownline_messages.body/code`（记 `content_purged_at`）、OwnLine 连接回执 `raw_payload.body` 与 `normalized_payload.content/code`（加 `contentPurgedAt`）、模拟转发记录；记录和元数据保留；仍在等待投递的回执跳过。071 仅在 OwnLine 库重建 `guard_receipt_allocation`（与 041 逐字相同，仅允许带 `ownline.sms_retention_purge` 标记的这一种改写）；回滚事务内实测：无标记改写被拒、正确清除通过、清除夹带其他改动被拒；任务 SQL 以 0 天在回滚事务内跑通（5/5）。目前最早短信 11-12，尚无可清除。读取记录：运营台 `/api/pc/messages`（`OwnlinePcController`，仅 OwnLine 注册）每位操作者每个号码筛选 10 分钟写一条 `admin_audit` OWNLINE_SMS_VIEW；admin 后台本身不展示短信正文。前端被清除的短信显示「内容已超过保留期，已清除」。未做全文加密（需改 LP 共用回执代码）；生产上用磁盘加密 + 加密备份。3043 API、唯一 Worker 已重启，health 200。
 > **安全加固 1/2（2026-11-19，参照同事 NumDock）：** ① 真实客户端 IP：Vite dev/preview 代理加 `xfwd: true`，`ownline-real.env` 新增 `TRUSTED_PROXY_IPS="127.0.0.1,::1"`（只信本机代理；备份 `.bak-20261119-security`）。此前所有经 443 的请求在 API 看来都是 127.0.0.1，登录 10 次/分、注册 3 次/分是全站共用。② `authentication.ts` 同一邮箱（按店铺范围）15 分钟内失败 10 次即 429 RATE_LIMITED，成功清零，进程内存计数；前端 `RATE_LIMITED` 显示「尝试太频繁，请稍后再试」。③ 会话 Cookie 与 PC 授权 state Cookie：生产模式或请求经 HTTPS 时加 Secure（`authentication.ts`、`pc/authorization.ts`）。实测：同 IP 第 11 次 429；伪造 XFF 绕不过；不同真实 IP 分桶（10.20.30.40→401，192.168.0.101→429）；同邮箱跨 IP 第 11 次 429、其他邮箱 401。均为不存在邮箱的失败登录，未写库。Secure 标志未做运行时观察。api/web typecheck、api build、LAN 静态重建 0；3043、443 已重启。
 > **仍为开发模式（有意）：** `NODE_ENV=development` 才能用模拟充值（`ownline/recharge.ts:418/427`）；`LOCAL_SANDBOX=false`、`PC_MODE=real` 已关掉其余 Mock 入口。**上线公网前必须**：接真实支付并 `NODE_ENV=production`（模拟充值等于白送余额）、所有来源改 HTTPS、去掉 127.0.0.1/局域网来源。
@@ -99,6 +111,9 @@
 4. 买家 API 启用顺序为取得本机 `ownline_sandbox` 的 068 迁移授权，执行迁移，部署对应前端、API 和唯一 Worker。真实出站 Webhook 另按转发渠道配置启用。
 
 ## 6. 当前运行现场
+
+- **当前以 Box `main` 为准。** 发布目录 `/workspace/ownline/current`，PostgreSQL `127.0.0.1:15433/ownline_sandbox`，API `127.0.0.1:3030`，前端 `127.0.0.1:5198`。由 `ownline-api.service`、`ownline-web.service` 和 `ownline-worker.service` 管理。以下本机条目供回退参考。
+- 局域网入口 `https://192.168.0.101/` 由本机后台服务 `ownline-box-lan-relay` 提供。需本机开机并联网。PinClode 登录回调为同域 `/api/pc/auth/callback`。
 
 - 18:03 已按用户要求启动 OwnLine Worker。`proc://ownline-worker-30532` 的 Node PID 为 32892，当时仅一个 OwnLine Worker，已连接 15433。18:01 核对时 3030、3043 均无监听。
 

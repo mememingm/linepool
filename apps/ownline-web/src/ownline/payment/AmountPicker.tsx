@@ -20,25 +20,22 @@ export function AmountPicker({ rules, value, onChange, disabled, shortfall }: {
     onChange(dollars !== null && dollars >= min && dollars <= max ? dollars * 100 : null);
   };
 
-  return <div className="ol-stack" style={{ gap: 12 }}>
-    <div className="ol-choice-grid" role="group" aria-label={L('充值金额', 'Top-up amount')}>
+  return <div className="ol-amt">
+    <div className="ol-choice-grid ol-amt-grid" role="group" aria-label={L('充值金额', 'Top-up amount')}>
       {rules.presetsMinor.map((amount, index) => <button key={amount} type="button" className="ol-choice" style={{ '--i': index } as CSSProperties}
         aria-pressed={!custom && value === amount} disabled={disabled} onClick={() => { setCustom(''); onChange(amount); }}>
         <strong>{usd(amount)}</strong>
-        <small>{shortfall && amount < shortfall ? L('不够这单', 'Not enough') : L(`到账 ${usd(amount)}`, `Get ${usd(amount)}`)}</small>
+        {shortfall ? <small>{amount < shortfall ? L('不够这单', 'Not enough') : L('够付这单', 'Covers this order')}</small> : null}
       </button>)}
     </div>
-    <label className="ol-tail" style={{ margin: 0 }}>
-      <span>{L('其他金额', 'Other amount')}</span>
-      <span className="ol-row" style={{ alignItems: 'center', gap: 6, flex: 1 }}>
-        <b aria-hidden="true">$</b>
-        <input className="ol-input" inputMode="numeric" pattern="[0-9]*" autoComplete="off" disabled={disabled} value={custom}
-          placeholder={L(`${min}–${max.toLocaleString()} 的整数`, `Whole number, ${min}–${max.toLocaleString()}`)} onChange={event => type(event.target.value)}
-          aria-invalid={outOfRange || undefined} aria-label={L('其他金额（美元整数）', 'Other amount (whole US dollars)')} />
+    <div className="ol-amt-custom" data-active={custom ? true : undefined} data-bad={outOfRange || undefined}>
+      <label htmlFor="ol-amt-input">{L('其他金额', 'Other amount')}</label>
+      <span className="ol-amt-box"><b aria-hidden="true">$</b>
+        <input id="ol-amt-input" inputMode="numeric" pattern="[0-9]*" autoComplete="off" disabled={disabled} value={custom}
+          placeholder={L(`${min}–${max.toLocaleString()} 的整数`, `${min}–${max.toLocaleString()}, whole dollars`)} onChange={event => type(event.target.value)}
+          aria-invalid={outOfRange || undefined} aria-describedby={outOfRange ? 'ol-amt-err' : undefined} />
       </span>
-    </label>
-    <small className="ol-muted" style={{ color: outOfRange ? 'var(--ol-bad)' : undefined }}>
-      {L(`请输入 ${min} 到 ${max.toLocaleString()} 之间的整数金额（美元，USDT 1:1）。`, `Enter a whole amount between ${min} and ${max.toLocaleString()} (USD, paid in USDT 1:1).`)}
-    </small>
+      {outOfRange && <small id="ol-amt-err" role="alert">{L(`请输入 ${min} 到 ${max.toLocaleString()} 之间的整数`, `Enter a whole amount between ${min} and ${max.toLocaleString()}`)}</small>}
+    </div>
   </div>;
 }

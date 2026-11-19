@@ -162,16 +162,20 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
           </> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
-    <Panel title={L('选择充值金额', 'Choose an amount')} desc={L('选一个金额或输入整数金额，付款确认后自动计入美元余额（USDT 按 1:1），余额长期有效。', 'Pick or type a whole amount. It is added to your US dollar balance (USDT 1:1) once payment is confirmed, and never expires.')}>
-      <div className="ol-row" style={{ alignItems: 'center', gap: 16, marginBottom: 18, flexWrap: 'wrap' }}>
-        <span className="oc-kpi-icon" data-tone="seal"><WalletCards size={17} aria-hidden="true" /></span><span>{L('当前余额', 'Current balance')}</span><strong className="ol-num" style={{ fontSize: 22 }}>{usd(overview.data.pointsBalance)}</strong>
-      </div>
+    <Panel title={L('充值', 'Top up')} desc={L('USDT 付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT; credited 1:1 to your US dollar balance, which never expires.')}
+      action={<span className="ol-amt-hint"><WalletCards size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6 }} />{L('当前余额', 'Balance')} <b className="ol-num">{usd(overview.data.pointsBalance)}</b></span>}>
       {amountUnavailable ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
         : <>
           <AmountPicker rules={rules!} value={selectedMinor} disabled={creating} onChange={amount => { if (amount === null) { setSelectedMinor(null); attempt.current = null; } else chooseAmount(amount); }} />
           {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</Notice>}
-          <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 16, marginTop: 18, flexWrap: 'wrap' }}>
-            <div><small className="ol-muted">{L('到账余额', 'Added to balance')}</small><div className="ol-num" style={{ fontSize: 23 }}>{conversion?.points === null || conversion?.points === undefined ? '—' : usd(conversion.points)}</div></div>
+          <div className="ol-amt-foot">
+            {conversion?.points != null && selectedMinor !== null
+              ? <dl className="ol-amt-sum">
+                <div><dt>{L('需付款', 'You pay')}</dt><dd>{formatRechargeAmount(selectedMinor, rules!, LOCALE)}</dd></div>
+                <div><dt>{L('到账', 'Credited')}</dt><dd>{usd(conversion.points)}</dd></div>
+                <div><dt>{L('充值后余额', 'Balance after')}</dt><dd>{usd(overview.data.pointsBalance + conversion.points)}</dd></div>
+              </dl>
+              : <span className="ol-amt-hint">{L('选一个金额，或在上面输入其他金额。', 'Pick an amount, or type another one above.')}</span>}
             <Button disabled={!canSubmit} onClick={() => void submit()}>{creating ? L('正在创建订单…', 'Creating order…') : <>{L('继续支付', 'Continue to payment')} <ArrowRight size={15} aria-hidden="true" /></>}</Button>
           </div>
           {createError && <div style={{ marginTop: 12 }}><ErrorBox error={createError} onRetry={() => void submit()} /></div>}

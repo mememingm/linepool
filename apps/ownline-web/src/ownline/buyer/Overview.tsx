@@ -168,6 +168,7 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
   const [lease, setLease] = useState(initial.get('lease') ?? 'all');
   const [only, setOnly] = useState<Only>(initial.get('only') === 'code' ? 'code' : initial.get('only') === 'unread' ? 'unread' : 'all');
   const [term, setTerm] = useState('');
+  const [phone, setPhone] = useState(initial.get('number') ?? '');
   const list = leases.data ?? [];
   const msgs = inbox.data;
   // Messages unread when this page opened keep their highlight for the visit, even after they are marked read.
@@ -182,9 +183,13 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [msgs]);
   const t = term.trim().toLowerCase();
+  const tDigits = t.replace(/\D/g, '');
+  // Number lookup ignores formatting and a leading US country code: "(201) 208-3048", "2012083048" and "+12012083048" all match.
+  const p = phone.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
   const rows = (msgs ?? []).filter(m => (lease === 'all' || m.leaseId === lease) && (only !== 'code' || m.code) && (only !== 'unread' || unreadAtOpen.current?.has(m.id))
-    && (!t || m.sender.toLowerCase().includes(t) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
-  const paged = usePaged(rows, 20, `${lease}|${only}|${t}`);
+    && (!p || m.number.replace(/\D/g, '').includes(p))
+    && (!t || m.sender.toLowerCase().includes(t) || (tDigits.length >= 3 && m.sender.replace(/\D/g, '').includes(tDigits)) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
+  const paged = usePaged(rows, 20, `${lease}|${only}|${t}|${p}`);
   const chips: ChipItem<string>[] = [{ value: 'all', label: L('全部号码', 'All numbers'), count: msgs?.length }, ...list.map(l => ({ value: l.id, label: L(`尾号 ${last4(l.number)}`, `Ending ${last4(l.number)}`), count: (msgs ?? []).filter(m => m.leaseId === l.id).length, tone: l.status === 'ACTIVE' ? 'ok' as const : 'mute' as const }))];
   const scoped = lease === 'all' ? msgs : msgs?.filter(m => m.leaseId === lease);
   const latestCode = !scoped ? undefined : scoped.find(m => m.code) ?? null;
@@ -196,7 +201,8 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
         <div className="oc-toolbar"><Chips label={L('按号码筛选', 'Filter by number')} items={chips} value={lease} onChange={setLease} /></div>
         <div className="oc-toolbar">
           <Segmented label={L('类型', 'Type')} value={only} onChange={setOnly} options={[{ value: 'all', label: L('全部', 'All') }, { value: 'code', label: L('只看验证码', 'Codes only') }, { value: 'unread', label: L('本次新到', 'New this visit') }]} />
-          <span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索发件方、内容或验证码', 'Search sender, text or code')} />
+          <span className="oc-grow" />{lease === 'all' && <SearchField value={phone} onChange={setPhone} inputMode="tel" placeholder={L('输入手机号码查询', 'Look up by phone number')} />}
+          <SearchField value={term} onChange={setTerm} placeholder={L('搜索发件方、内容或验证码', 'Search sender, text or code')} />
         </div>
         {!msgs ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !rows.length
           ? <Empty icon={Inbox} title={msgs.length ? L('没有符合条件的短信', 'No matching messages') : L('收件箱是空的', 'Your inbox is empty')} desc={msgs.length ? L('换个筛选条件试试。', 'Try a different filter.') : L('在 App 里填入你的号码请求验证码，短信会出现在这里。', 'Enter your number in an app to request a code — messages will appear here.')} />

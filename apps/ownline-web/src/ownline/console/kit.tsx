@@ -101,8 +101,8 @@ export function Chips<T extends string>({ items, value, onChange, label }: { ite
     </button>)}</div>;
 }
 
-export function SearchField({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) {
-  return <label className="oc-search"><Search size={15} aria-hidden="true" /><input value={value} maxLength={64} onChange={event => onChange(event.target.value)} placeholder={placeholder} aria-label={placeholder} /></label>;
+export function SearchField({ value, onChange, placeholder, inputMode }: { value: string; onChange: (value: string) => void; placeholder: string; inputMode?: 'text' | 'tel' | 'numeric' }) {
+  return <label className="oc-search"><Search size={15} aria-hidden="true" /><input value={value} maxLength={64} inputMode={inputMode} onChange={event => onChange(event.target.value)} placeholder={placeholder} aria-label={placeholder} /></label>;
 }
 
 export function Segmented<T extends string | number>({ options, value, onChange, label }: { options: { value: T; label: string }[]; value: T; onChange: (value: T) => void; label: string }) {

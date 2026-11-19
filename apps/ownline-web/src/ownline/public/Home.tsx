@@ -10,6 +10,16 @@ import { L } from '../i18n';
 import { EGGS } from './eggs';
 import './home.css';
 import { usd } from '../money';
+import openaiLogo from './logos/openai.svg';
+import whatsappLogo from './logos/whatsapp.svg';
+import telegramLogo from './logos/telegram.svg';
+import googleLogo from './logos/google.svg';
+import discordLogo from './logos/discord.svg';
+import instagramLogo from './logos/instagram.svg';
+import xLogo from './logos/x.svg';
+import tiktokLogo from './logos/tiktok.svg';
+import microsoftLogo from './logos/microsoft.svg';
+import appleLogo from './logos/apple.svg';
 
 const FAQ: [string, string][] = [
   [L('能发短信吗？', 'Can I send SMS?'), L('不能。专属号只接收短信。', 'No. OwnLine numbers only receive SMS.')],
@@ -20,18 +30,18 @@ const FAQ: [string, string][] = [
   [L('怎么付款？', 'How do I pay?'), L('先充值美元余额（USDT 按 1:1 计算），下单时直接从余额扣除；余额长期有效。', 'Top up a US dollar balance (USDT counts 1:1); orders are paid from it. Your balance never expires.')],
 ];
 
-/** Concrete things people receive codes for — names only, no logos. */
+/** Concrete things people receive codes for. `mono` logos are single-colour dark marks, inverted in dark mode. */
 const USES = [
-  { name: 'OpenAI', what: L('ChatGPT 注册验证', 'ChatGPT sign-up') },
-  { name: 'WhatsApp', what: L('激活与登录', 'Activation & login') },
-  { name: 'Telegram', what: L('注册与登录', 'Sign-up & login') },
-  { name: 'Google', what: L('账号验证', 'Account verification') },
-  { name: 'Discord', what: L('绑定手机', 'Phone verification') },
-  { name: 'Instagram', what: L('注册与找回', 'Sign-up & recovery') },
-  { name: 'X', what: L('Twitter 验证', 'Twitter verification') },
-  { name: 'TikTok', what: L('注册验证', 'Sign-up') },
-  { name: 'Microsoft', what: L('两步验证', '2-step verification') },
-  { name: 'Tinder', what: L('注册验证', 'Sign-up') },
+  { name: 'OpenAI', logo: openaiLogo, mono: true, what: L('ChatGPT 注册验证', 'ChatGPT sign-up') },
+  { name: 'WhatsApp', logo: whatsappLogo, what: L('激活与登录', 'Activation & login') },
+  { name: 'Telegram', logo: telegramLogo, what: L('注册与登录', 'Sign-up & login') },
+  { name: 'Google', logo: googleLogo, what: L('账号验证', 'Account verification') },
+  { name: 'Discord', logo: discordLogo, what: L('绑定手机', 'Phone verification') },
+  { name: 'Instagram', logo: instagramLogo, mono: true, what: L('注册与找回', 'Sign-up & recovery') },
+  { name: 'X', logo: xLogo, mono: true, what: L('Twitter 验证', 'Twitter verification') },
+  { name: 'TikTok', logo: tiktokLogo, mono: true, what: L('注册验证', 'Sign-up') },
+  { name: 'Microsoft', logo: microsoftLogo, what: L('两步验证', '2-step verification') },
+  { name: 'Apple', logo: appleLogo, mono: true, what: L('Apple ID 验证', 'Apple ID verification') },
 ];
 
 export default function Home() {
@@ -67,7 +77,7 @@ export default function Home() {
 
           <div className="ol-codes-label">{L('常用来收这些验证码', 'Commonly used for codes from')}<span>{L('注册、登录、找回账号、两步验证', 'Sign-up, login, account recovery, 2-step verification')}</span></div>
           <div className="ol-codes ol-uses" role="list">
-            {USES.map(use => <a key={use.name} role="listitem" className="ol-code-cell" href="/buy"><b>{use.name}</b><span>{use.what}</span></a>)}
+            {USES.map(use => <a key={use.name} role="listitem" className="ol-code-cell" href="/buy"><img src={use.logo} alt="" width={28} height={28} loading="lazy" data-mono={use.mono || undefined} /><b>{use.name}</b><span>{use.what}</span></a>)}
           </div>
           <p className="ol-uses-note">{L('真实美国手机号，号码在租期内只归你一个人。各平台是否接受以其规则为准。', 'Real US mobile numbers, yours alone for the whole term. Whether a platform accepts a number is up to that platform.')}</p>
           <div className="ol-row" style={{ marginTop: 22, gap: 18 }}>

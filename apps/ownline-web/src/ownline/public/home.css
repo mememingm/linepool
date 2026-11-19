@@ -236,7 +236,10 @@ li[data-fresh] .ol-roll-code b::before { animation: ol-swipe 0.5s 0.45s cubic-be
 }
 
 /* hero: concrete use cases (reuses the area-code cell grid) */
-.ol-uses .ol-code-cell { text-decoration: none; }
-.ol-uses .ol-code-cell b { font: 800 clamp(17px, 1.6vw, 22px)/1.1 var(--ol-font); letter-spacing: -0.01em; }
+.ol-uses .ol-code-cell { text-decoration: none; grid-template-columns: 28px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 10px; row-gap: 3px; align-items: center; padding: 12px 12px 10px; }
+.ol-uses .ol-code-cell img { grid-row: 1 / span 2; width: 28px; height: 28px; object-fit: contain; }
+.ol-uses .ol-code-cell b { font: 800 clamp(15px, 1.4vw, 19px)/1.1 var(--ol-font); letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root.dark .ol-uses .ol-code-cell img[data-mono] { filter: invert(1) hue-rotate(180deg); }
+:root.dark .ol-uses .ol-code-cell:hover img[data-mono] { filter: none; }
 .ol-uses-note { margin: 10px 0 0 !important; font: 500 12.5px/1.45 var(--ol-font); color: var(--ol-muted); max-width: 640px; }
 @media (max-width: 640px) { .ol-uses { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

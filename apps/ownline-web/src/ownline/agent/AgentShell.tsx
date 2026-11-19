@@ -331,14 +331,13 @@ function Inventory({ pc, numbers, shop }: Ctx) {
           paged.visible.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th><input type="checkbox" aria-label={L('全选当前页', 'Select current page')} checked={paged.visible.length > 0 && paged.visible.every(number => selectedIds.has(number.id))} onClick={event => event.stopPropagation()} onChange={event => togglePage(event.target.checked)} /></th><th>{L('号码', 'Number')}</th><th>{L('资源状态', 'Resource status')}</th><th>{L('上架状态', 'Listing')}</th><th>{L('已售到期', 'Owner expiry')}</th><th /></tr></thead>
             <tbody>{paged.visible.map(n => {
               const pcNumber = pcNumbers.get(digits(n.number));
-              const resourceExpiry = n.pcExpiresAt;
-              const leaseOutlivesNumber = !!n.leaseExpiresAt && !!resourceExpiry && new Date(n.leaseExpiresAt).getTime() > new Date(resourceExpiry).getTime();
+              const renewBy = pcRenewDue(n);
               return <tr key={n.id} data-clickable tabIndex={0} aria-selected={selected === n.id} onClick={() => select(n.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(n.id); } }}>
                 <td onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><input type="checkbox" aria-label={L(`选择号码 ${formatPhone(n.number)}`, `Select number ${formatPhone(n.number)}`)} checked={selectedIds.has(n.id)} onChange={event => toggleNumber(n.id, event.target.checked)} /></td>
                 <td><span className="oc-num">{formatPhone(n.number)}</span><span className="oc-cell-sub">{L('区号', 'Area code')} {n.area ?? '—'}</span></td>
                 <td><Dot tone={STATUS[n.status].tone}>{statusLabel(n)}</Dot></td>
                 <td><Pill tone={n.listed ? 'ok' : 'mute'}>{n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted')}</Pill></td>
-                <td>{n.leaseExpiresAt ? <><ExpiryTag at={n.leaseExpiresAt} />{leaseOutlivesNumber && <div style={{ marginTop: 4 }}><Pill tone="bad">{L('租约晚于号码有效期', 'Lease exceeds number validity')}</Pill></div>}</> : <span className="ol-muted">—</span>}</td>
+                <td>{n.leaseExpiresAt ? <><ExpiryTag at={n.leaseExpiresAt} />{renewBy && <div style={{ marginTop: 4 }} title={L(`号主租到 ${formatTime(n.leaseExpiresAt)}，号码在 PinClode 付费到 ${formatTime(renewBy.at)}`, `Owner rents until ${formatTime(n.leaseExpiresAt)}; PinClode is paid until ${formatTime(renewBy.at)}`)}><Pill tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{renewBy.days <= 0 ? L('PinClode 已到期，请尽快续费', 'PinClode expired — renew now') : L(`${renewBy.days} 天内去 PinClode 续费`, `Renew on PinClode within ${renewBy.days} d`)}</Pill></div>}</> : <span className="ol-muted">—</span>}</td>
                 <td style={{ textAlign: 'right' }}><a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/agent/messages?numberId=${pcNumber?.id ?? n.id}`} onClick={event => event.stopPropagation()}>{L('看码', 'Messages')}</a></td>
               </tr>;
             })}</tbody></table></div>
@@ -357,7 +356,19 @@ function ExpiryTag({ at }: { at: string }) {
   return <span title={formatTime(at)}>{days <= 0 ? <Pill tone="warn">{L('已到期', 'Expired')}</Pill> : days <= 3 ? <Pill tone="bad">{L('剩', '')} {days} {L('天', 'd left')}</Pill> : <span className="oc-mono" style={{ fontSize: 13 }}>{formatTime(at).slice(0, 10)} {L('· 剩', '·')} {days} {L('天', 'd left')}</span>}</span>;
 }
 
+/**
+ * A sold number whose owner's lease runs past the PinClode paid-until date. Under PC-aligned terms this is expected
+ * whenever a buyer adds a regular plan or renews; the shop renews on PinClode before that date.
+ */
+function pcRenewDue(n: AgentNumber): { at: string; days: number } | null {
+  if (n.status !== 'LEASED' || !n.leaseExpiresAt || !n.pcExpiresAt) return null;
+  const lease = new Date(n.leaseExpiresAt).getTime(), pc = new Date(n.pcExpiresAt).getTime();
+  if (lease <= Date.now() || lease <= pc) return null;
+  return { at: n.pcExpiresAt, days: Math.ceil((pc - Date.now()) / DAY) };
+}
+
 function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId?: string; pcExpires: string | null }) {
+  const renewBy = pcRenewDue(n);
   const id = pcNumberId ?? n.id;
   const recent = useLoad(signal => api.pcMessages(id, signal), [id], 20000);
   const ago = useAgo();
@@ -369,11 +380,11 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
       {n.status === 'LEASED' && <Notice tone="info">{L('号码已售出，号主租期内收到的短信只投给号主。你仍可以在这里看到自己连接上的短信。', 'This number is sold; messages during the owner\'s term go only to them. You can still see your connection\'s messages here.')}</Notice>}
       {n.status === 'UNAVAILABLE' && n.unavailableReason && <Notice tone="bad">{UNAVAILABLE[n.unavailableReason].hint}</Notice>}
       {n.status === 'PENDING' && <Notice tone="warn">{L('号码过了保留期，正在等待管理员满冷却期后重新上架，期间不会再卖。', 'Past its grace period; waiting for an admin to relist after the cooldown. Not sold meanwhile.')}</Notice>}
-      {n.leaseExpiresAt && pcExpires && new Date(n.leaseExpiresAt).getTime() > new Date(pcExpires).getTime() && <Notice tone="warn">{L('租约到期晚于号码有效期，号码可能先于租约到期。', 'Lease expiry is later than the number service validity. The number may expire first.')}</Notice>}
+      {renewBy && <Notice tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{L(`号主租到 ${formatTime(n.leaseExpiresAt!).slice(0, 10)}，号码在 PinClode 只付费到 ${formatTime(renewBy.at).slice(0, 10)}。请在这之前到 PinClode 续费，否则号主会提前收不到短信。`, `The owner rents until ${formatTime(n.leaseExpiresAt!).slice(0, 10)}, but PinClode is only paid until ${formatTime(renewBy.at).slice(0, 10)}. Renew on PinClode before then, or the owner stops receiving SMS early.`)} <a href="/agent/revenue">{L('查看待续费清单', 'See renewal list')}</a></Notice>}
       <dl className="oc-facts" style={{ marginTop: 14 }}>
         <dt>{L('状态', 'Status')}</dt><dd>{statusLabel(n)}</dd>
         <dt>{L('号主到期', 'Owner expiry')}</dt><dd>{n.leaseExpiresAt ? formatTime(n.leaseExpiresAt) : '—'}</dd>
-        <dt>{L('号码有效期', 'Number validity')}</dt><dd>{pcExpires ? formatTime(pcExpires) : L('服务未提供', 'Not provided by the service')}</dd>
+        <dt>{L('PinClode 付费到', 'PinClode paid until')}</dt><dd>{pcExpires ? formatTime(pcExpires) : L('服务未提供', 'Not provided by the service')}</dd>
       </dl>
       <div className="ol-row" style={{ marginTop: 16 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href={`/agent/messages?numberId=${id}`}><MessageSquare size={14} aria-hidden="true" />{L('去取码', 'View messages')}</a></div>
       <p className="oc-section-label">{L('最近短信', 'Recent messages')}</p>
