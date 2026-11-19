@@ -104,7 +104,7 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
       </div>
 
       <div className="oc-grid">
-        <Panel span={12} title={L('我的号码', 'My numbers')} desc={list ? L(`${shown.length} 个号码 · 点开查看短信、续费或买叠加包`, `${shown.length} numbers · open one to see messages, renew or buy an SMS pack`) : undefined} action={<a href="/app/numbers">{L('管理号码', 'Manage')}</a>}>
+        <Panel span={12} title={L('我的号码', 'My numbers')} desc={list ? L(`${shown.length} 个号码 · 点开查看短信或续费`, `${shown.length} numbers · open one to see messages or renew`) : undefined} action={<a href="/app/numbers">{L('管理号码', 'Manage')}</a>}>
           {!list ? <SkeletonRows /> : shown.length ? <div className="ob-leases">{shown.map((l, i) => <LeaseCard key={l.id} lease={l} index={i} latest={latestByLease.get(l.id)} />)}
             <a href="/buy" className="ob-lease ob-lease-add"><Sparkles size={22} aria-hidden="true" /><b>{L('再挑一个号码', 'Get another number')}</b><span>{L('不同业务用不同号码，互不干扰', 'Use separate numbers for separate things')}</span></a></div>
             : <Empty icon={Smartphone} title={L('号码都已回收', 'All numbers have been released')} desc={L('历史短信仍然可以在“我的号码”里查看。', 'Past messages are still available in "My numbers".')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('挑新号码', 'Get a number')}</a>} />}

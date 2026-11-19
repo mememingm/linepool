@@ -86,7 +86,7 @@ export async function alternativeNumbers(client: SqlClient, shopId: string | nul
   if (!shopId) return [];
   const { rows } = await client.query<{ id: string; phone_number: string }>(
     `SELECT id,phone_number FROM (${availableNumbersSql()}) available
-      WHERE substring(phone_number FROM 3 FOR 3)=$2 ORDER BY phone_number,id LIMIT $3`, [shopId, area, limit]);
+      ORDER BY substring(phone_number FROM 3 FOR 3)=$2 DESC,phone_number,id LIMIT $3`, [shopId, area, limit]);
   return rows.map(row => ({ id: row.id, number: row.phone_number }));
 }
 

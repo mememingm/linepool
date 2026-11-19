@@ -95,8 +95,8 @@ export const api = {
   site: (signal?: AbortSignal) => request('/ownline/site', R.site, { signal }).then(r => r.data),
   summary: (signal?: AbortSignal) => request('/ownline/catalog/summary', R.catalogSummary, { signal }).then(r => r.data),
   areas: (signal?: AbortSignal) => request(`/ownline/catalog/areas${q({ country: 'us' })}`, R.areas, { signal }).then(r => r.data),
-  numbers: (area: string, cursor?: string | null, signal?: AbortSignal) =>
-    request(`/ownline/catalog/numbers${q({ country: 'us', area, cursor, limit: 24 })}`, R.numbers, { signal }).then(r => r.data),
+  numbers: (area: string | null, cursor?: string | null, signal?: AbortSignal) =>
+    request(`/ownline/catalog/numbers${q({ country: 'us', area: area ?? undefined, cursor, limit: 24 })}`, R.numbers, { signal }).then(r => r.data),
   numberOffer: (id: string, signal?: AbortSignal) => request(`/ownline/catalog/numbers/${encodeURIComponent(id)}`, R.numberOffer, { signal }).then(r => r.data),
 
   // holds and orders

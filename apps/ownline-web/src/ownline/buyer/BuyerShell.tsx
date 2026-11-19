@@ -18,18 +18,18 @@ import { MockPaymentPage } from '../payment/MockPaymentPage';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
 import { digits, formatSender, readNotify, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
-import { useSiteBrand } from '../site';
+import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
 
 const NAV: NavGroup[] = [
   { label: L('我的', 'Mine'), items: [
     { path: '/app', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('最新验证码、号码状态和提醒', 'Latest codes, number status and reminders') },
     { path: '/app/inbox', label: L('收件箱', 'Inbox'), icon: Inbox, desc: L('所有号码收到的短信', 'Messages across all your numbers') },
-    { path: '/app/numbers', label: L('我的号码', 'My numbers'), icon: Smartphone, desc: L('租期、额度、续费和叠加包', 'Term, quota, renewals and SMS packs') },
+    { path: '/app/numbers', label: L('我的号码', 'My numbers'), icon: Smartphone, desc: L('租期、额度和续费', 'Term, quota and renewals') },
     { path: '/app/forwarding', label: L('验证码转发', 'Code forwarding'), icon: Radio, desc: L('把租期内的已投递短信转发到已验证目标', 'Forward delivered messages from paid terms to verified destinations') },
   ] },
   { label: L('账户', 'Account'), items: [
-    { path: '/app/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
+    { path: '/app/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费等订单', 'Rentals, renewals and other orders') },
     { path: '/app/points', label: L('余额', 'Balance'), icon: Coins, desc: L('充值与收支明细', 'Top-ups and history') },
     { path: '/app/account', label: L('账号设置', 'Settings'), icon: Settings, desc: L('资料、通知与安全', 'Profile, notifications and security') },
     { path: '/app/api', label: L('API 接入', 'API access'), icon: Code2, desc: L('管理只读密钥，查询在租号码', 'Manage your read-only key and list active rentals') },
@@ -100,12 +100,13 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   }, [inbox.data]);
   useEffect(() => { if (!toast) return; const t = window.setTimeout(() => setToast(null), 12000); return () => window.clearTimeout(t); }, [toast]);
 
+  const packsOn = usePacks();
   const alerts: AlertItem[] = [];
   for (const lease of list) {
     const href = `/app/numbers/${lease.id}`, tail = L(`尾号 ${digits(lease.number).slice(-4)}`, `Ending ${digits(lease.number).slice(-4)}`);
     const q = lease.quota;
-    if (lease.status !== 'RELEASED' && (q.state === 'EXHAUSTED' || q.remaining === 0)) alerts.push({ key: `q0-${lease.id}`, tone: 'bad', icon: BatteryLow, title: L(`${tail} 短信额度用完了`, `${tail}: SMS quota used up`), desc: L('号码暂时收不到新短信，买叠加包后立即恢复', 'This number can\'t receive new SMS until you buy an SMS pack'), href });
-    else if (lease.status !== 'RELEASED' && q.total && q.remaining !== null && q.remaining / q.total < 0.2) alerts.push({ key: `q-${lease.id}`, tone: 'info', icon: BatteryLow, title: L(`${tail} 额度不多了`, `${tail}: quota running low`), desc: L(`还剩 ${q.remaining} 条，可以提前买叠加包`, `${q.remaining} SMS left — consider an SMS pack`), href });
+    if (lease.status !== 'RELEASED' && (q.state === 'EXHAUSTED' || q.remaining === 0)) alerts.push({ key: `q0-${lease.id}`, tone: 'bad', icon: BatteryLow, title: L(`${tail} 短信额度用完了`, `${tail}: SMS quota used up`), desc: packsOn ? L('号码暂时收不到新短信，买叠加包后立即恢复', 'This number can\'t receive new SMS until you buy an SMS pack') : L('号码暂时收不到新短信', 'This number can\'t receive new SMS for now'), href });
+    else if (lease.status !== 'RELEASED' && q.total && q.remaining !== null && q.remaining / q.total < 0.2) alerts.push({ key: `q-${lease.id}`, tone: 'info', icon: BatteryLow, title: L(`${tail} 额度不多了`, `${tail}: quota running low`), desc: packsOn ? L(`还剩 ${q.remaining} 条，可以提前买叠加包`, `${q.remaining} SMS left — consider an SMS pack`) : L(`还剩 ${q.remaining} 条`, `${q.remaining} SMS left`), href });
     if (lease.status === 'HELD') alerts.push({ key: `h-${lease.id}`, tone: 'warn', icon: Clock3, title: L(`${tail} 已到期，正在保留`, `${tail}: expired, in grace period`), desc: L(`${formatTime(lease.holdUntil)} 前续费可以保住这个号码`, `Renew before ${formatTime(lease.holdUntil)} to keep this number`), href });
     else if (lease.status === 'ACTIVE' && daysLeft(lease.expiresAt) <= 3) alerts.push({ key: `s-${lease.id}`, tone: 'warn', icon: CalendarClock, title: L(`${tail} 快到期了`, `${tail}: expiring soon`), desc: L(`${formatTime(lease.expiresAt)} 到期，到期后进入保留期`, `Expires ${formatTime(lease.expiresAt)}, then enters the grace period`), count: Math.max(0, daysLeft(lease.expiresAt)), unit: L('天', 'days'), href });
   }

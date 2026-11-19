@@ -10,7 +10,7 @@ import { Senders } from './Overview';
 import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, type InboxMessage, type LeaseKey } from './parts';
 import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
-import { useSiteBrand } from '../site';
+import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
 
 const DAY = 86400000;
@@ -111,6 +111,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
   const clock = leaseClock(lease);
   const quota = quotaShare(lease);
   const exhausted = quota?.tone === 'bad';
+  const packsOn = usePacks();
   const totalDays = periods.reduce((s, p) => s + p.days, 0);
 
   return <>
@@ -127,7 +128,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
       {lease.status === 'ACTIVE' && <Notice tone="info">{L('租期内正常收码，号码保号到', 'SMS reception is active during your term; the number is held until')} {formatTime(lease.holdUntil)}{L('。', '.')}</Notice>}
       {lease.status === 'HELD' && <Notice tone="warn"><b>{L('已停止收码，号码保留到', 'SMS reception has stopped; the number is retained until')} {formatTime(lease.holdUntil)}</b><span>{L('。保号期间不能收短信，收到的短信不会显示或转发。续租可恢复收码；保号可延长保留时间。', '. Messages received during retention aren’t shown or forwarded. Renew to resume reception, or extend retention with a hold plan.')}</span></Notice>}
       {lease.status === 'RELEASED' && <Notice tone="info">{L('号码已过保留期并被回收，下面只保留你租用期间的短信。', 'The number passed its retention period and was released. Only messages from your paid term are kept below.')}</Notice>}
-      {exhausted && lease.status !== 'RELEASED' && <Notice tone="bad">{L('额度已用完，号码收不到新短信，只会收到运营商的提示。', 'Quota used up — the number won\'t receive new messages except carrier notices.')} <Button size="sm" variant="ghost" onClick={() => setModal('pack')}>{L('买叠加包', 'Buy SMS pack')}</Button></Notice>}
+      {exhausted && lease.status !== 'RELEASED' && <Notice tone="bad">{L('额度已用完，号码收不到新短信，只会收到运营商的提示。', 'Quota used up — the number won\'t receive new messages except carrier notices.')}{packsOn && <> <Button size="sm" variant="ghost" onClick={() => setModal('pack')}>{L('买叠加包', 'Buy SMS pack')}</Button></>}</Notice>}
       {lease.status !== 'RELEASED' && <Notice tone="info">{L(`已转发到 ${detail.data.forwardingTargetCount} 个目标`, `Forwarded to ${detail.data.forwardingTargetCount} destinations`)} · <a href="/app/forwarding">{L('管理转发', 'Manage forwarding')}</a></Notice>}
     </div>
     <div className="oc-split">
@@ -159,8 +160,8 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
             <dl className="oc-facts"><dt>{L('剩余', 'Left')}</dt><dd className="oc-num">{quota ? L(`${quota.remaining} 条`, `${quota.remaining} SMS`) : '—'}</dd><dt>{L('总额', 'Total')}</dt><dd className="oc-num">{quota ? L(`${quota.total} 条`, `${quota.total} SMS`) : '—'}</dd>
               <dt>{L('更新', 'Updated')}</dt><dd>{lease.quota.updatedAt ? ago(lease.quota.updatedAt) : '—'}</dd></dl>
           </div>
-          <p className="ob-small">{L('额度由运营商计数，叠加包到账后自动累加。', 'The carrier counts the quota; SMS packs add to it once applied.')}</p>
-          {lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('pack')}><PackagePlus size={14} aria-hidden="true" />{L('买叠加包', 'Buy SMS pack')}</Button>}
+          <p className="ob-small">{packsOn ? L('额度由运营商计数，叠加包到账后自动累加。', 'The carrier counts the quota; SMS packs add to it once applied.') : L('额度由运营商计数，定期同步。', 'The carrier counts the quota; it syncs periodically.')}</p>
+          {packsOn && lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('pack')}><PackagePlus size={14} aria-hidden="true" />{L('买叠加包', 'Buy SMS pack')}</Button>}
         </Panel>
         <Panel title={L('租期记录', 'Term history')} desc={L(`${periods.length} 段 · 共 ${totalDays} 天`, `${periods.length} periods · ${totalDays} days total`)}>{periods.length ? <ol className="ob-timeline">{periods.map(p => <li key={p.orderNo} data-tone="seal">
           <span><b>{p.days} {L('天', 'days')}</b><small className="oc-mono">{p.orderNo}</small></span>
@@ -173,7 +174,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
     </div>
     {modal === 'renew' && <RenewModal lease={lease} balance={balance} onClose={() => setModal(null)} onDone={at => done2(L(`续费成功，新的到期时间 ${formatTime(at)}`, `Renewed — new expiry ${formatTime(at)}`))} />}
     {modal === 'hold' && <HoldModal lease={lease} onClose={() => setModal(null)} onDone={at => done2(L(`保号成功，号码保留到 ${formatTime(at)}`, `Retention extended until ${formatTime(at)}`))} />}
-    {modal === 'pack' && <PackModal leaseId={lease.id} balance={balance} onClose={() => setModal(null)} onDone={() => done2(L('叠加包已提交，到账后额度会自动增加', 'SMS pack submitted — quota increases once it\'s applied'))} />}
+    {packsOn && modal === 'pack' && <PackModal leaseId={lease.id} balance={balance} onClose={() => setModal(null)} onDone={() => done2(L('叠加包已提交，到账后额度会自动增加', 'SMS pack submitted — quota increases once it\'s applied'))} />}
   </>;
 }
 

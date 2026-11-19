@@ -25,6 +25,7 @@ export function MockPaymentPage({ orderId, getOverview, getOrder, mockPay }: Moc
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<unknown>();
   const [retryState, setRetryState] = useState<'completed' | 'failed'>('completed');
+  const [closed, setClosed] = useState(false);
 
   if (overview.error && !overview.data) return <><PageHead title={L('模拟支付', 'Mock payment')} /><ErrorBox error={overview.error} onRetry={overview.reload} /></>;
   if (!overview.data) return <Loading label={L('正在确认支付模式…', 'Checking payment mode…')} />;
@@ -39,6 +40,8 @@ export function MockPaymentPage({ orderId, getOverview, getOrder, mockPay }: Moc
     setError(undefined);
     try {
       await mockPay(orderId, { state });
+      // Opened from checkout's top-up dialog: that page polls the order itself, so just close this tab.
+      if (new URLSearchParams(window.location.search).get('popup') === '1') { window.close(); setClosed(true); return; }
       window.location.assign(`/app/points?recharge=${encodeURIComponent(orderId)}`);
     } catch (failure) {
       setError(failure);
@@ -47,6 +50,7 @@ export function MockPaymentPage({ orderId, getOverview, getOrder, mockPay }: Moc
     }
   };
   const canSimulate = order.data.status === 'PENDING' || order.data.status === 'CHECKING';
+  if (closed) return <><PageHead title={L('付款已提交', 'Payment submitted')} /><Notice tone="good">{L('可以关闭这个页面，回到原来的页面继续。', 'You can close this tab and continue on the original page.')}</Notice></>;
 
   return <>
     <PageHead eyebrow={L('仅限 mock 模式', 'Mock mode only')} title={L('模拟支付', 'Mock payment')}

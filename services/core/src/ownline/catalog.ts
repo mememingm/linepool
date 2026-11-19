@@ -54,7 +54,7 @@ export class OwnlineCatalog {
     return { country: 'us', areas: rows.map(row => formatArea(row.code, row.available, row.state, row.city)) };
   }
 
-  async numbers(shopId: string | null, input: { area: string; cursor?: string; limit: number }): Promise<OwnlineNumbersPage> {
+  async numbers(shopId: string | null, input: { area?: string; cursor?: string; limit: number }): Promise<OwnlineNumbersPage> {
     const cursor = decodeCursor(input.cursor);
     if (cursor && (typeof cursor.number !== 'string' || !ownlinePhoneSchema.safeParse(cursor.number).success
       || typeof cursor.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(cursor.id))) {
@@ -69,9 +69,9 @@ export class OwnlineCatalog {
         WHERE p.shop_id=$1 AND p.active
           AND (available.resource_expires_at IS NULL OR available.resource_expires_at>now())
       ) eligible
-      WHERE cardinality(eligible.days)>0 AND substring(available.phone_number FROM 3 FOR 3)=$2
+      WHERE cardinality(eligible.days)>0 AND ($2::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$2)
         AND ($3::text IS NULL OR (available.phone_number,available.id)>($3::text,$4::uuid))
-      ORDER BY available.phone_number,available.id LIMIT $5`, [shopId, input.area, cursor?.number ?? null, cursor?.id ?? null, input.limit + 1]);
+      ORDER BY available.phone_number,available.id LIMIT $5`, [shopId, input.area ?? null, cursor?.number ?? null, cursor?.id ?? null, input.limit + 1]);
     const hasMore = rows.length > input.limit;
     const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
     const pricing = await loadTermPricing(this.db, shopId);

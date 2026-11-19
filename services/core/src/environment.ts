@@ -25,6 +25,7 @@ export type DeploymentValidationValues = {
   SHOP_DELIVERY_SWEEP_SINCE?: string;
   OWNLINE_DELIVERY_SINCE?: string;
   PAYMENT_MODE?: 'mock' | 'real';
+  PAYMENT_PROVIDER?: 'epusdt' | 'payssion';
   PAYSSION_API_KEY?: string;
   PAYSSION_SECRET_KEY?: string;
   PAYSSION_BASE_URL?: string;
@@ -63,7 +64,12 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
   if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
   if (values.LOCAL_SANDBOX) errors.push('LOCAL_SANDBOX must be "false"');
   if (String(rawEnv.OWNLINE_DOMAIN_VERIFY ?? '').trim() === 'mock') errors.push('OWNLINE_DOMAIN_VERIFY must not be "mock"');
-  if (values.PAYMENT_MODE === 'real') {
+  const provider = values.PAYMENT_PROVIDER ?? (rawEnv.PAYMENT_PROVIDER?.trim() || 'epusdt');
+  if (values.PAYMENT_MODE === 'real' && provider === 'epusdt') {
+    for (const name of ['EPUSDT_PID', 'EPUSDT_SECRET_KEY']) if (!rawEnv[name]?.trim()) errors.push(`${name} must be set`);
+    for (const name of ['EPUSDT_BASE_URL', 'EPUSDT_NOTIFY_URL']) if (!isHttpsUrl(rawEnv[name])) errors.push(`${name} must be an HTTPS URL`);
+  }
+  if (values.PAYMENT_MODE === 'real' && provider === 'payssion') {
     const apiKey = values.PAYSSION_API_KEY ?? rawEnv.PAYSSION_API_KEY;
     const secretKey = values.PAYSSION_SECRET_KEY ?? rawEnv.PAYSSION_SECRET_KEY;
     const pmId = values.PAYSSION_PM_ID ?? rawEnv.PAYSSION_PM_ID;
@@ -130,6 +136,24 @@ const schema = z.object({
   OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-ownline'),
   PC_MODE: z.enum(['mock', 'real']).default('mock'),
   PAYMENT_MODE: z.enum(['mock', 'real']).default('mock'),
+  /** Which real gateway PAYMENT_MODE=real uses. All gateway values below come from the environment, never code. */
+  PAYMENT_PROVIDER: z.enum(['epusdt', 'payssion']).default('epusdt'),
+  /** OwnLine top-up amounts in whole US dollars: quick-pick buttons and the custom-amount range. */
+  OWNLINE_RECHARGE_PRESETS: z.string().default('10,30,50,100').transform(value => value.split(',').map(item => item.trim()).filter(Boolean).map(Number))
+    .refine(list => list.length > 0 && list.length <= 12 && list.every(item => Number.isSafeInteger(item) && item > 0), 'OWNLINE_RECHARGE_PRESETS must be 1-12 positive whole dollar amounts'),
+  OWNLINE_RECHARGE_MIN: z.coerce.number().int().min(1).default(1),
+  OWNLINE_RECHARGE_MAX: z.coerce.number().int().min(1).max(1_000_000).default(100_000),
+  EPUSDT_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  EPUSDT_PID: z.string().trim().optional(),
+  EPUSDT_SECRET_KEY: z.string().trim().optional(),
+  EPUSDT_NOTIFY_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  /** Optional browser return page after paying on the gateway cashier. */
+  EPUSDT_REDIRECT_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  EPUSDT_NETWORK: z.string().trim().min(1).default('tron'),
+  EPUSDT_TOKEN: z.string().trim().min(1).default('usdt'),
+  EPUSDT_CURRENCY: z.string().trim().min(1).default('usd'),
+  /** Extra hosts allowed in the gateway's payment_url, besides EPUSDT_BASE_URL's own host. */
+  EPUSDT_PAYMENT_HOSTS: z.string().transform(value => value.split(',').map(host => host.trim()).filter(Boolean)).optional(),
   PAYSSION_API_KEY: z.string().trim().optional(),
   PAYSSION_SECRET_KEY: z.string().trim().optional(),
   PAYSSION_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),

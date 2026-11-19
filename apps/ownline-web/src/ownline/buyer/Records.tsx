@@ -9,7 +9,7 @@ import { Bars, Chips, Empty, Kpi, PageHead, Panel, Pill, SearchField, Segmented,
 import type { BuyerCtx } from './BuyerShell';
 import { LeasePill, NotifyCard, pointsDescription } from './parts';
 import { L } from '../i18n';
-import { useSite } from '../site';
+import { usePacks, useSite } from '../site';
 import { usd } from '../money';
 
 export const orderKind = { RENT: L('租号', 'Rental'), RENEW: L('续费', 'Renewal'), SMS_PACK: L('叠加包', 'SMS pack'), HOLD_EXTEND: L('保号', 'Number hold') } as const;
@@ -26,6 +26,7 @@ function orderDetails(order: OwnlineOrder) {
 type KindFilter = 'all' | OwnlineOrder['kind'] | 'FAILED';
 export function OrdersPage(_: BuyerCtx) {
   useTitle(L('订单', 'Orders'));
+  const packsOn = usePacks();
   const params = new URLSearchParams(window.location.search);
   const [kind, setKind] = useState<KindFilter>((['RENT', 'RENEW', 'SMS_PACK', 'HOLD_EXTEND', 'FAILED'] as const).find(k => k === params.get('kind')) ?? 'all');
   const [term, setTerm] = useState(params.get('q') ?? '');
@@ -42,17 +43,17 @@ export function OrdersPage(_: BuyerCtx) {
   const rows = items.filter(o => (kind === 'all' || (kind === 'FAILED' ? o.status === 'FAILED' : o.kind === kind)) && (!t || o.orderNo.includes(t) || (d.length >= 2 && o.number.includes(d))));
   const daily = useDaily(done, o => o.createdAt, 30, o => o.points);
   const chips: ChipItem<KindFilter>[] = [{ value: 'all', label: L('全部', 'All'), count: items.length }, { value: 'RENT', label: L('租号', 'Rental'), count: count('RENT') }, { value: 'RENEW', label: L('续费', 'Renewal'), count: count('RENEW') },
-    { value: 'SMS_PACK', label: L('叠加包', 'SMS pack'), count: count('SMS_PACK') }, { value: 'HOLD_EXTEND', label: L('保号', 'Number hold'), count: count('HOLD_EXTEND') }, { value: 'FAILED', label: L('失败', 'Failed'), count: items.filter(o => o.status === 'FAILED').length, tone: 'bad' }];
+    ...(packsOn || count('SMS_PACK') ? [{ value: 'SMS_PACK' as const, label: L('叠加包', 'SMS pack'), count: count('SMS_PACK') }] : []), { value: 'HOLD_EXTEND', label: L('保号', 'Number hold'), count: count('HOLD_EXTEND') }, { value: 'FAILED', label: L('失败', 'Failed'), count: items.filter(o => o.status === 'FAILED').length, tone: 'bad' }];
   const loaded = first.data !== undefined;
 
   return <>
-    <PageHead eyebrow={L('账户', 'Account')} title={L('订单', 'Orders')} lead={L('租号、续费、叠加包和保号都从余额扣款；保号费用不退。', 'Rentals, renewals, SMS packs and number holds are paid from your balance; successful hold purchases are non-refundable.')}
+    <PageHead eyebrow={L('账户', 'Account')} title={L('订单', 'Orders')} lead={L('租号、续费和保号都从余额扣款；保号费用不退。', 'Rentals, renewals and number holds are paid from your balance; successful hold purchases are non-refundable.')}
       actions={<button type="button" className="ol-btn ol-btn-ghost ol-btn-md" disabled={!rows.length} onClick={() => exportCsv(`ownline-orders-${new Date().toISOString().slice(0, 10)}.csv`, [[L('订单号', 'Order no.'), L('类型', 'Type'), L('号码', 'Number'), L('内容', 'Details'), L('金额 (USD)', 'Amount (USD)'), L('状态', 'Status'), L('时间', 'Time'), L('到期', 'Expires')], ...rows.map(o => [o.orderNo, orderKind[o.kind], o.number, orderDetails(o), (o.points / 100).toFixed(2), ORDER_STATUS[o.status].label, formatTime(o.createdAt), o.expiresAt ? formatTime(o.expiresAt) : ''])])}><Download size={15} aria-hidden="true" />{L('导出 CSV', 'Export CSV')}</button>} />
     <div className="oc-kpis">
       <Kpi label={L('订单', 'Orders')} icon={ReceiptText} value={loaded ? items.length : undefined} foot={loaded && <span>{cursor ? L('已加载部分，可在下方加载更多', 'Partially loaded — load more below') : L('全部订单', 'All orders')}</span>} />
       <Kpi label={L('累计花费', 'Total spent')} icon={Coins} tone="seal" money value={loaded ? spent : undefined} side={<Sparkline values={daily.map(r => r.value)} />} foot={loaded && <span>{L(`近 30 天 ${usd(daily.reduce((s, r) => s + r.value, 0))}`, `${usd(daily.reduce((s, r) => s + r.value, 0))} in the last 30 days`)}</span>} />
       <Kpi label={L('租号', 'Rental')} icon={Smartphone} tone="ok" value={loaded ? count('RENT') : undefined} foot={loaded && <span>{L(`续费 ${count('RENEW')} 次`, `${count('RENEW')} renewals`)}</span>} />
-      <Kpi label={L('叠加包', 'SMS pack')} icon={KeyRound} tone="info" value={loaded ? count('SMS_PACK') : undefined} foot={loaded && <span>{L('共', 'Total')} {items.filter(o => o.kind === 'SMS_PACK' && o.status === 'COMPLETED').reduce((s, o) => s + (o.packSize ?? 0), 0)} {L('条额度', 'SMS')}</span>} />
+      {(packsOn || count('SMS_PACK') > 0) && <Kpi label={L('叠加包', 'SMS pack')} icon={KeyRound} tone="info" value={loaded ? count('SMS_PACK') : undefined} foot={loaded && <span>{L('共', 'Total')} {items.filter(o => o.kind === 'SMS_PACK' && o.status === 'COMPLETED').reduce((s, o) => s + (o.packSize ?? 0), 0)} {L('条额度', 'SMS')}</span>} />}
     </div>
     <Panel pad={false}>
       <div className="oc-toolbar"><Chips label={L('订单类型', 'Order type')} items={chips} value={kind} onChange={setKind} /><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('订单号或号码', 'Order no. or number')} /></div>
@@ -102,7 +103,7 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
   const loaded = first.data !== undefined;
 
   return <>
-    <PageHead eyebrow={L('账户', 'Account')} title={L('余额', 'Balance')} lead={L('余额以美元计，用于租号、续费、购买叠加包和保号，长期有效。保号不增加收码时间，费用不退。', 'Your balance is in US dollars and never expires. It pays for rentals, renewals, SMS packs and number holds. Holds do not add receiving time and are non-refundable.')}
+    <PageHead eyebrow={L('账户', 'Account')} title={L('余额', 'Balance')} lead={L('余额以美元计，用于租号、续费和保号，长期有效。保号不增加收码时间，费用不退。', 'Your balance is in US dollars and never expires. It pays for rentals, renewals and number holds. Holds do not add receiving time and are non-refundable.')}
       actions={<>{isOfficialStore && <a className="ol-btn ol-btn-primary ol-btn-md" href="#recharge" onClick={event => { event.preventDefault(); document.getElementById('recharge')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><Wallet size={15} aria-hidden="true" />{L('充值', 'Top up')}</a>}
         <a className={`ol-btn ${isOfficialStore ? 'ol-btn-ghost' : 'ol-btn-primary'} ol-btn-md`} href="/buy">{L('去挑号码', 'Pick a number')}</a></>} />
     {isOfficialStore && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel isOfficialStore={isOfficialStore} getOverview={api.rechargeOverview} createOrder={api.createRecharge}
@@ -110,7 +111,7 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
     <div className="oc-kpis">
       <Kpi label={L('当前余额', 'Balance')} icon={Coins} tone="seal" money value={balance} side={curve.length > 1 ? <Sparkline values={curve} /> : undefined} foot={<span>{bonus > 0 ? L(`其中赠送金 ${usd(bonus)}，消费时先扣`, `Includes ${usd(bonus)} bonus, spent first`) : L('余额走势', 'Balance trend')}</span>} />
       <Kpi label={L('累计获得', 'Total received')} icon={TrendingUp} tone="ok" money value={loaded ? income : undefined} foot={loaded && <span>{site.kind === 'SHOP' ? L('店主充值', 'Topped up by the shop owner') : L('充值与邀请返利', 'Top-ups and referral rewards')}</span>} />
-      <Kpi label={L('累计消费', 'Total spent')} icon={TrendingDown} money value={loaded ? spend : undefined} foot={loaded && <span>{L('租号、续费、叠加包、保号', 'Rentals, renewals, SMS packs and number holds')}</span>} />
+      <Kpi label={L('累计消费', 'Total spent')} icon={TrendingDown} money value={loaded ? spend : undefined} foot={loaded && <span>{L('租号、续费、保号', 'Rentals, renewals and number holds')}</span>} />
     </div>
     <div className="oc-grid">
       <Panel span={8} title={L('消费节奏', 'Spending')} desc={L('每天花掉的金额', 'Spent per day')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
@@ -120,7 +121,7 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
         <ol className="ob-rules">
           <li><Seal chars="存" size={30} /><span><b>{L('长期有效', 'Never expires')}</b>{L('充值的余额一直保留，用不完也不会过期。邀请返利计入赠送金，消费时先扣赠送金；余额和返利都不能提现。', 'Top-ups stay in your balance and never expire. Referral rewards are bonus funds, spent before the rest; neither can be withdrawn.')}</span></li>
           <li><Seal chars="用" size={30} tone="hollow" /><span><b>{L('即时扣除', 'Deducted instantly')}</b>{L('下单时按套餐价格扣除，号码立刻归你。', 'The plan price is deducted when you order and the number is yours immediately.')}</span></li>
-          <li><Seal chars="退" size={30} tone="ink" /><span><b>{L('失败退回', 'Refunded on failure')}</b>{L('订单或叠加包没有完成时，金额自动原路退回余额。', 'If an order or SMS pack doesn\'t complete, the money goes back to your balance automatically.')}</span></li>
+          <li><Seal chars="退" size={30} tone="ink" /><span><b>{L('失败退回', 'Refunded on failure')}</b>{L('订单没有完成时，金额自动原路退回余额。', 'If an order doesn\'t complete, the money goes back to your balance automatically.')}</span></li>
         </ol>
       </Panel>
     </div>

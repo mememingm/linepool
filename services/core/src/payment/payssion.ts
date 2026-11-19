@@ -15,8 +15,9 @@ export type CreatePaymentInput = {
   payerEmail: string;
 };
 
-export type CreatePaymentResult = { transactionId: string; redirectUrl: string };
-export type PaymentDetailsInput = { transactionId: string; orderId: string };
+/** `snapshot` carries provider-specific order facts (e.g. Epusdt actual amount/address) persisted for reconciliation. */
+export type CreatePaymentResult = { transactionId: string; redirectUrl: string; snapshot?: unknown };
+export type PaymentDetailsInput = { transactionId: string; orderId: string; amountMinor?: number };
 export type PayssionTransaction = {
   transactionId: string;
   orderId: string;
@@ -28,6 +29,8 @@ export type PayssionTransaction = {
 export type PayssionOrderExpectation = PaymentDetailsInput & {
   amountMinor: number;
   currency: string;
+  /** Provider snapshot saved at create time (Epusdt). */
+  snapshot?: unknown;
 };
 export type VerifiedPayssionNotification = {
   /** Current provider state fetched with payment/details; use this state for payment decisions. */

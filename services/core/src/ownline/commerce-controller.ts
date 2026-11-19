@@ -32,7 +32,7 @@ export class OwnlineCatalogController {
   }
 
   @Get('numbers')
-  async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area: string; cursor?: string; limit: number }) {
+  async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area?: string; cursor?: string; limit: number }) {
     return { data: await this.catalog.numbers(await this.shop(request), input) };
   }
 

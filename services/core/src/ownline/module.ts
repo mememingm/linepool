@@ -1,3 +1,4 @@
+import { EpusdtProvider } from '../payment/epusdt.js';
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import type { Environment } from '../environment.js';
@@ -61,7 +62,14 @@ export function ownlineProviders(environment: Environment): Provider[] {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
         const config = environment.values;
-        return config.PAYMENT_MODE === 'mock' ? createPayssionProvider({ mode: 'mock' }) : createPayssionProvider({
+        if (config.PAYMENT_MODE === 'mock') return createPayssionProvider({ mode: 'mock' });
+        if (config.PAYMENT_PROVIDER === 'epusdt') return new EpusdtProvider({
+          baseUrl: config.EPUSDT_BASE_URL ?? '', pid: config.EPUSDT_PID ?? '', secretKey: config.EPUSDT_SECRET_KEY ?? '',
+          notifyUrl: config.EPUSDT_NOTIFY_URL ?? '', redirectUrl: config.EPUSDT_REDIRECT_URL || undefined,
+          network: config.EPUSDT_NETWORK, token: config.EPUSDT_TOKEN, currency: config.EPUSDT_CURRENCY,
+          paymentHosts: config.EPUSDT_PAYMENT_HOSTS ?? [],
+        });
+        return createPayssionProvider({
           mode: 'real', apiKey: config.PAYSSION_API_KEY ?? '', secretKey: config.PAYSSION_SECRET_KEY ?? '',
           baseUrl: config.PAYSSION_BASE_URL ?? '', pmId: config.PAYSSION_PM_ID ?? '',
           redirectHosts: config.PAYSSION_REDIRECT_HOSTS ?? [], returnUrl: config.PAYMENT_RETURN_URL ?? '',

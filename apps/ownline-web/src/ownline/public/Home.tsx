@@ -49,19 +49,11 @@ export default function Home() {
           <p className="ol-bracket">{L('[ 美国专属手机号 / 只收不发 / 整号独享 ]', '[ Private US number / receive-only / yours alone ]')}</p>
           <h1>{L(<>一个美国号码，<br />专门收你的<span className="ol-swipe">验证码</span>。</>, <>A US number that<br />only receives your <span className="ol-swipe">codes</span>.</>)}</h1>
           <div className="ol-leader"><span>{tiers ? L('首期', 'First period') : L('每 30 天', 'Every 30 days')}</span><i /><b>{fromPoints === undefined ? '—' : usd(fromPoints)}</b><span>{L('起', 'from')}</span></div>
-          <div className="ol-leader is-small"><span>{L('今天在售', 'On sale today')}</span><i /><span>{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`${available} 个号码 · ${areaList.length} 个区号`, `${available} numbers · ${areaList.length} area codes`)}</span></div>
+          <div className="ol-leader is-small"><span>{L('今天在售', 'On sale today')}</span><i /><span>{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`${available} 个号码`, `${available} numbers`)}</span></div>
 
-          {areaList.length > 0 && <>
-            <div className="ol-codes-label">{L('选区号', 'Pick an area code')}</div>
-            <div className="ol-codes" role="group" aria-label={L('区号', 'Area codes')}>
-              {areaList.slice(0, 10).map(item => <button key={item.code} type="button" className="ol-code-cell" aria-pressed={item.code === area?.code} onClick={() => setPicked(item.code)}>
-                <b>{item.code}</b><span>{areaName(item)}</span></button>)}
-            </div>
-          </>}
           <div className="ol-row" style={{ marginTop: 22, gap: 18 }}>
-            {area ? <LinkButton href={buyHref} size="lg">{L(`查看 ${area.code} 的 ${area.available} 个号码 →`, `See ${area.available} numbers in ${area.code} →`)}</LinkButton>
-              : <LinkButton href="/buy" size="lg">{L('开始选号 →', 'Pick a number →')}</LinkButton>}
-            {areaList.length > 10 && <a className="ol-btn ol-btn-quiet ol-btn-sm" href="#tail">{L(`全部 ${areaList.length} 个区号`, `All ${areaList.length} area codes`)}</a>}
+            <LinkButton href="/buy" size="lg">{L('挑一个号码 →', 'Pick a number →')}</LinkButton>
+            {areaList.length > 0 && <a className="ol-btn ol-btn-quiet ol-btn-sm" href="#tail">{L('想要指定城市？按地图挑', 'Want a specific city? Use the map')}</a>}
           </div>
         </div>
         <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 示例号码`, `${areaName(area) || area.code} · sample number`) : L('示例号码', 'Sample number')} egg={egg} ready={!areas.loading || !!areas.data} />

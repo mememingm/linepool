@@ -11,6 +11,7 @@ import type {
   OwnlineRechargeRecord,
 } from '@linepool/contracts/ownline';
 import { MockPayssionProvider, type MockPayssionState, type PayssionProvider, type PayssionTransaction, type VerifiedPayssionNotification } from '../payment/payssion.js';
+import { EpusdtProvider } from '../payment/epusdt.js';
 import { Recharge } from '../recharge.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -59,6 +60,8 @@ type RechargeMeta = {
   providerState?: string | null;
   mockState?: MockPayssionState;
   lastNotificationState?: string | null;
+  /** Gateway order snapshot (Epusdt: trade id, actual USDT amount, receive address, expiry). */
+  gateway?: unknown;
 };
 type RechargeSettingsRow = { rules: unknown; version: number };
 type RechargeOwnerRow = { user_id: string };
@@ -137,7 +140,7 @@ function decodeNotificationOrderId(rawBody: string | Uint8Array): string {
   } catch {
     throw new ApiFailure(400, 'PAYMENT_NOTIFICATION_INVALID', 'Payment notification is invalid');
   }
-  if (typeof orderId !== 'string' || !/^OL-R-[A-F0-9]{32}$/.test(orderId)) {
+  if (typeof orderId !== 'string' || !/^(OL-R-[A-F0-9]{32}|OLR[A-F0-9]{28})$/.test(orderId)) {
     throw new ApiFailure(400, 'PAYMENT_NOTIFICATION_INVALID', 'Payment notification is invalid');
   }
   return orderId;
@@ -158,7 +161,7 @@ export class OwnlineRecharge {
     this.assertOfficial(siteScope, userScope);
     const buyer = await this.buyer(userId);
     const settings = await this.recharge.settings('ownline');
-    const rules = this.usableRules(settings.rules) ? settings.rules : null;
+    const rules = this.usableRules(settings.rules) ? this.amountPolicy(settings.rules) : null;
     const payment = this.paymentAvailability();
     return {
       enabled: Boolean(rules?.enabled && payment.available),
@@ -199,17 +202,21 @@ export class OwnlineRecharge {
       if (!rules.enabled) throw new ApiFailure(409, 'RECHARGE_DISABLED', 'OwnLine recharge is disabled');
       if (!this.usableRules(rules)) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'OwnLine recharge requires a USD exchange rate and amount presets');
       if (!this.paymentAvailability().available) throw new ApiFailure(409, 'PAYMENT_NOT_CONFIGURED', 'OwnLine payment is not available');
-      if (!rules.presetsMinor.includes(input.amountMinor)) throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Choose one of the configured recharge amounts');
-      const converted = calculateRechargePoints(input.amountMinor, rules);
+      const policy = this.amountPolicy(rules);
+      if (input.amountMinor % 100 !== 0 || input.amountMinor < policy.minimumMinor || input.amountMinor > policy.maximumMinor) {
+        throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', `Enter a whole dollar amount between ${policy.minimumMinor / 100} and ${policy.maximumMinor / 100}`);
+      }
+      const converted = calculateRechargePoints(input.amountMinor, policy);
       if (converted.error) throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount cannot be converted to points');
       const id = randomUUID();
-      const orderNumber = `OL-R-${randomUUID().replaceAll('-', '').toUpperCase()}`;
+      // ≤ 32 chars (Epusdt order_id limit): OLR + 28 hex.
+      const orderNumber = `OLR${randomUUID().replaceAll('-', '').toUpperCase().slice(0, 28)}`;
       const payment = this.paymentAvailability();
       const conversion = JSON.stringify({ kind: 'RULES', rulesVersion: settings.version,
         exchangeAmountMinor: rules.exchangeAmountMinor, exchangePoints: rules.exchangePoints,
         currency: 'USD', fractionDigits: 2 });
       const sourcePayload = JSON.stringify({ [RECHARGE_META_KEY]: {
-        providerName: 'payssion', providerMode: payment.mode, pmId: payment.pmId,
+        providerName: this.provider instanceof EpusdtProvider ? 'epusdt' : 'payssion', providerMode: payment.mode, pmId: payment.pmId,
         redirectUrl: null, createState: 'STARTED', providerState: null,
         ...(payment.mode === 'mock' ? { mockState: 'pending' } : {}),
       } });
@@ -218,7 +225,7 @@ export class OwnlineRecharge {
          request_payload,conversion_snapshot,sales_storefront_id,source_payload)
         VALUES($1,$2,$3,'USD',2,$4,$5,'CHECKING',$6,$7,$8::jsonb,$9::jsonb,'ownline',$10::jsonb)
         RETURNING ${ORDER_FIELDS.replaceAll('r.', '')}`,
-      [id, orderNumber, userId, input.amountMinor, converted.points, payment.mode === 'mock' ? 'MOCK' : 'PAYSSION',
+      [id, orderNumber, userId, input.amountMinor, converted.points, payment.mode === 'mock' ? 'MOCK' : this.provider instanceof EpusdtProvider ? 'EPUSDT' : 'PAYSSION',
         input.idempotencyKey, requestPayload, conversion, sourcePayload]);
       const { rows: [user] } = await client.query<{ email: string }>('SELECT email FROM users WHERE id=$1', [userId]);
       return { row: row!, email: user!.email, created: true } satisfies CreateReservation;
@@ -329,6 +336,7 @@ export class OwnlineRecharge {
       try {
         verified = await this.provider.verifyNotify(rawBody, {
           transactionId, orderId: order.order_number, amountMinor: order.amount_minor, currency: order.currency,
+          snapshot: rechargeMeta(order.source_payload).gateway,
         });
       } catch (error) {
         if (error instanceof ApiFailure && error.getStatus() < 500) throw error;
@@ -410,6 +418,18 @@ export class OwnlineRecharge {
   }
 
 
+  /**
+   * OwnLine top-ups are whole US dollars: quick-pick presets plus any whole amount in [min, max], all from config
+   * (OWNLINE_RECHARGE_*). The stored rules still decide on/off and the 1:1 cent exchange.
+   */
+  private amountPolicy(rules: RechargeRules): RechargeRules {
+    const { OWNLINE_RECHARGE_PRESETS: presets, OWNLINE_RECHARGE_MIN: min, OWNLINE_RECHARGE_MAX: max } = this.environment.values;
+    const minimumMinor = Math.min(min, max) * 100, maximumMinor = Math.max(min, max) * 100;
+    const presetsMinor = [...new Set(presets.map(dollars => dollars * 100))]
+      .filter(amount => amount >= minimumMinor && amount <= maximumMinor).sort((a, b) => a - b);
+    return { ...rules, minimumMinor, maximumMinor, presetsMinor };
+  }
+
   private paymentAvailability(): { available: boolean; mode: PaymentMode; pmId: string | null } {
     const config = this.environment.values;
     const mode = config.PAYMENT_MODE;
@@ -418,7 +438,7 @@ export class OwnlineRecharge {
       const available = isMock && this.environment.values.NODE_ENV !== 'production';
       return { available, mode, pmId: available ? 'mock' : null };
     }
-    const pmId = config.PAYSSION_PM_ID || null;
+    const pmId = this.provider instanceof EpusdtProvider ? this.provider.pmId : config.PAYSSION_PM_ID || null;
     const available = !isMock && pmId !== null;
     return { available, mode, pmId: available ? pmId : null };
   }
@@ -437,7 +457,7 @@ export class OwnlineRecharge {
 
   private async startProviderCheckout(userId: string, order: RechargeRow, payerEmail: string) {
     const availability = this.paymentAvailability();
-    let created: { transactionId: string; redirectUrl: string };
+    let created: { transactionId: string; redirectUrl: string; snapshot?: unknown };
     try {
       created = await this.provider.create({
         orderId: order.order_number,
@@ -480,6 +500,7 @@ export class OwnlineRecharge {
         pmId: availability.pmId,
         providerTransactionId: created.transactionId,
         redirectUrl,
+        ...(created.snapshot ? { gateway: created.snapshot } : {}),
         createState: 'CREATED',
         providerState: availability.mode === 'mock' ? 'pending' : rechargeMeta(current.source_payload).providerState ?? null,
         ...(availability.mode === 'mock' ? { mockState: 'pending' as const } : {}),
@@ -501,7 +522,7 @@ export class OwnlineRecharge {
       this.restoreMock(order);
       let transaction: PayssionTransaction;
       try {
-        transaction = await this.provider.details({ transactionId, orderId: order.order_number });
+        transaction = await this.provider.details({ transactionId, orderId: order.order_number, amountMinor: order.amount_minor });
       } catch (error) {
         await this.markProviderUnavailable(client, order, error);
         return;
@@ -591,8 +612,15 @@ export class OwnlineRecharge {
       return { status: nextStatus ?? order.status };
     }
 
-    if (state === 'pending') {
+    // Epusdt: the unsigned status query saw a payment; only the signed callback may credit it.
+    if (state === 'pending' || state === 'paid_awaiting_callback') {
       const nextStatus = order.status === 'CHECKING' ? 'PENDING' : undefined;
+      await this.persistMeta(client, updated, {}, { status: nextStatus, clearError: true });
+      return { status: nextStatus ?? order.status };
+    }
+
+    if (state === 'expired') {
+      const nextStatus = ['PENDING', 'CHECKING'].includes(order.status) ? 'EXPIRED' : undefined;
       await this.persistMeta(client, updated, {}, { status: nextStatus, clearError: true });
       return { status: nextStatus ?? order.status };
     }

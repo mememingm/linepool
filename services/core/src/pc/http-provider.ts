@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import type { PcCapability } from '@linepool/contracts';
 import { Environment } from '../environment.js';
-import { mapPingCodeInbound, normalizePhone, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
+import { mapPingCodeInbound, normalizePhone, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsQuota, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
 import type { AuthState, MockSnapshotProgress, MockTokens, PcResource } from './model.js';
 import type { PcSmsResult } from './protocol.js';
 import { siteCapabilities } from './site.js';
@@ -116,7 +116,7 @@ export class PcHttpProvider {
           resources.push({ external_number_id: String(number.id), phone_number: number.phoneNumber ? normalizePhone(number.phoneNumber) : null,
             region_id: this.environment.values.PC_NUMBER_REGION!, external_project_id: null, platform_id: null,
             capabilities: this.capabilities, source_available: available,
-            resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null });
+            resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null, sms_quota: pingCodeSmsQuota(number.usage) });
         }
         const next: string | null = page.page.hasMore ? page.page.nextCursor! : null;
         progress.pages.push({ cursor, nextCursor: next, fetchedCount: page.data.length, status: 'SUCCEEDED' });

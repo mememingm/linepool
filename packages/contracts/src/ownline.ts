@@ -106,7 +106,7 @@ export const ownlineAreasQuerySchema = z.object({ country: ownlineCountrySchema.
 export const ownlineAreasSchema = z.object({ country: ownlineCountrySchema, areas: z.array(ownlineAreaSchema) });
 export type OwnlineAreas = z.infer<typeof ownlineAreasSchema>;
 /** GET /api/ownline/catalog/numbers?country=us&area=213&cursor= — only id, number, area and sellable plan lengths. */
-export const ownlineNumbersQuerySchema = ownlinePageQuerySchema.extend({ country: ownlineCountrySchema.default('us'), area: ownlineAreaCodeSchema });
+export const ownlineNumbersQuerySchema = ownlinePageQuerySchema.extend({ country: ownlineCountrySchema.default('us'), area: ownlineAreaCodeSchema.optional() });
 export const ownlinePublicNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema, planDays: z.array(ownlinePlanDaysSchema).min(1),
   /** PC-aligned shops: remaining days sold as the first period and its price. */
   firstDays: z.number().int().positive().nullable().optional(), fromPoints: z.number().int().positive().nullable().optional() }).strict();
@@ -334,8 +334,9 @@ export const ownlineShopAssetKindSchema = z.enum(['LOGO', 'FAVICON']);
 
 /** GET /api/ownline/site — what the current host serves. UNKNOWN hosts render a neutral not-found page. */
 export const ownlineSiteSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable() }),
-  z.object({ kind: z.literal('SHOP'), shop: ownlineShopBrandSchema }),
+  /** `packs`: SMS packs can be bought (local mock only — real PinClode has no quota top-up API yet). */
+  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional() }),
+  z.object({ kind: z.literal('SHOP'), shop: ownlineShopBrandSchema, packs: z.boolean().optional() }),
   z.object({ kind: z.literal('REDIRECT'), location: z.string() }),
   z.object({ kind: z.literal('UNKNOWN') }),
 ]);

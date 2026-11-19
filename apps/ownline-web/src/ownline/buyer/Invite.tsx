@@ -122,7 +122,7 @@ function Rules({ rule }: { rule?: { ratePercent: number; settleDays: number; rew
   return <Panel title={L('规则说明', 'Rules')}>
     <ol className="ob-steps">
       <li><Seal chars="一" size={44} /><b>{L('发出链接', 'Share your link')}</b><p>{L('把你的邀请链接或邀请码发给朋友。朋友打开链接后 30 天内注册，都会算作你邀请的。', 'Send your link or code to friends. Anyone who signs up within 30 days of opening it counts as yours.')}</p></li>
-      <li><Seal chars="二" size={44} tone="hollow" /><b>{L('好友消费', 'Friend\'s spending')}</b><p>{L('好友租号、续费、保号或买叠加包，每笔成功的订单都计入返利；好友用赠送金支付的部分不计。', 'Friends rent, renew, hold or buy SMS packs — every successful order counts, except the part they pay with bonus balance.')}</p></li>
+      <li><Seal chars="二" size={44} tone="hollow" /><b>{L('好友消费', 'Friend\'s spending')}</b><p>{L('好友租号、续费或保号，每笔成功的订单都计入返利；好友用赠送金支付的部分不计。', 'Friends rent, renew or hold numbers — every successful order counts, except the part they pay with bonus balance.')}</p></li>
       <li><Seal chars="三" size={44} tone="hollow" /><b>{L('返利到账', 'Reward credited')}</b><p>{rule ? L(`你得到实付金额 ${rule.ratePercent}% 的赠送金，${rule.settleDays ? `订单完成 ${rule.settleDays} 天后自动到账` : '订单完成后立即到账'}。`, `You get ${rule.ratePercent}% of what they paid as bonus balance, credited ${rule.settleDays ? `${rule.settleDays} days after the order completes` : 'as soon as the order completes'}.`) : L('你按比例得到赠送金，订单完成后自动到账。', 'You get a share as bonus balance, credited after the order completes.')}</p></li>
     </ol>
     <ul className="ob-fine">

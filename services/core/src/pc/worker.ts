@@ -145,6 +145,15 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         for (const source of snapshot.resources) {
           const numberId = await this.persistResource(client, connection, source);
           if (numberId !== null) seen.push(numberId);
+          // OwnLine shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
+          const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
+          if (numberId !== null && smsQuota && this.environment.siteId === 'ownline') {
+            await client.query(`INSERT INTO ownline_quota_snapshots(number_id,state,total,remaining,source,checked_at)
+              VALUES($1,$2,$3,$4,'pc',$5) ON CONFLICT(number_id) DO UPDATE SET state=EXCLUDED.state,total=EXCLUDED.total,
+                remaining=EXCLUDED.remaining,source='pc',checked_at=EXCLUDED.checked_at
+              WHERE ownline_quota_snapshots.checked_at<=EXCLUDED.checked_at`,
+            [numberId, smsQuota.state, smsQuota.total, smsQuota.remaining, smsQuota.queriedAt]);
+          }
         }
         // Disappearance is applied only after the entire successful snapshot has committed its resources.
         await client.query(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'

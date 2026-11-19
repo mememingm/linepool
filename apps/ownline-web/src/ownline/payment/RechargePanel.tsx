@@ -6,6 +6,7 @@ import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, Panel, Pill } from '../console/kit';
 import { RECHARGE_STATUS } from './status';
+import { AmountPicker } from './AmountPicker';
 import { usd } from '../money';
 
 
@@ -136,7 +137,7 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
   if (overview.error && !overview.data) return <Panel title={L('余额充值', 'Top up')}><ErrorBox error={overview.error} onRetry={overview.reload} /></Panel>;
   if (!overview.data) return <Panel title={L('余额充值', 'Top up')}><div role="status" className="oc-panel-body">{L('正在读取充值规则…', 'Loading recharge options…')}</div></Panel>;
 
-  const amountUnavailable = !rules || !overview.data.enabled || !rules.enabled || rules.presetsMinor.length === 0;
+  const amountUnavailable = !rules || !overview.data.enabled || !rules.enabled || rules.maximumMinor < rules.minimumMinor;
   const conversion = selectedMinor !== null && overview.data.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
   const canSubmit = overview.data.enabled && !!rules?.enabled && selectedMinor !== null && conversion?.points !== null && !creating;
   const returnHasCredit = !!returnOrder?.creditedAt;
@@ -161,22 +162,13 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
           </> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
-    <Panel title={L('选择充值金额', 'Choose an amount')} desc={L('选择金额，付款确认后自动计入美元余额（USDT 按 1:1），余额长期有效。', 'Choose an amount. It is added to your US dollar balance (USDT 1:1) once payment is confirmed, and never expires.')}>
+    <Panel title={L('选择充值金额', 'Choose an amount')} desc={L('选一个金额或输入整数金额，付款确认后自动计入美元余额（USDT 按 1:1），余额长期有效。', 'Pick or type a whole amount. It is added to your US dollar balance (USDT 1:1) once payment is confirmed, and never expires.')}>
       <div className="ol-row" style={{ alignItems: 'center', gap: 16, marginBottom: 18, flexWrap: 'wrap' }}>
         <span className="oc-kpi-icon" data-tone="seal"><WalletCards size={17} aria-hidden="true" /></span><span>{L('当前余额', 'Current balance')}</span><strong className="ol-num" style={{ fontSize: 22 }}>{usd(overview.data.pointsBalance)}</strong>
       </div>
       {amountUnavailable ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
         : <>
-          <div className="ol-choice-grid" role="group" aria-label={L('充值金额', 'Recharge amount')}>
-            {rules!.presetsMinor.map((amountMinor, index) => {
-              const result = calculateRechargePoints(amountMinor, rules);
-              return <button key={amountMinor} type="button" className="ol-choice" style={{ '--i': index } as CSSProperties} aria-pressed={selectedMinor === amountMinor}
-                disabled={result.points === null || creating} onClick={() => chooseAmount(amountMinor)}>
-                <strong>{formatRechargeAmount(amountMinor, rules!, LOCALE)}</strong>
-                <small>{result.points === null ? L('当前档位不可用', 'This amount is unavailable') : <>{L('到账', 'Get')} {usd(result.points)}</>}</small>
-              </button>;
-            })}
-          </div>
+          <AmountPicker rules={rules!} value={selectedMinor} disabled={creating} onChange={amount => { if (amount === null) { setSelectedMinor(null); attempt.current = null; } else chooseAmount(amount); }} />
           {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</Notice>}
           <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 16, marginTop: 18, flexWrap: 'wrap' }}>
             <div><small className="ol-muted">{L('到账余额', 'Added to balance')}</small><div className="ol-num" style={{ fontSize: 23 }}>{conversion?.points === null || conversion?.points === undefined ? '—' : usd(conversion.points)}</div></div>

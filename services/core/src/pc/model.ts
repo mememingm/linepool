@@ -34,6 +34,8 @@ export type PcMessageCheckpoint = { version: 1; completedThrough: string | null;
   scan: { createdAfter: string | null; cursor: string; headCreatedAt: string | null } | null };
 export type PcResource = Omit<MockResource, 'phone_number' | 'resource_expires_at'> & {
   phone_number: string | null; resource_expires_at: Date | null;
+  /** Real PinClode only: SMS quota from the number's usage cache (null = not cached / not reported). */
+  sms_quota?: import('../providers/pingcode-adapter.js').PingCodeSmsQuota | null;
 };
 export type MockFixture = { site_id: string; application_id: string; issuer: string; fixture_key: string; subject: string;
   external_account_id: string; display_name: string; application_enabled: boolean; owner_kind: 'SELF_SERVICE' | 'AGENT';

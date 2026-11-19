@@ -10,6 +10,8 @@ const SiteContext = createContext<ActiveSite>({ kind: 'OFFICIAL', shop: null });
 const shopColors = { teal: '#2f6b5e', ink: '#1f2937', amber: '#a8661a', rose: '#b8321f', violet: '#5b3f8c', slate: '#33507a' };
 
 export function useSite() { return useContext(SiteContext); }
+/** SMS packs are offered only where the server can top up quota (local mock); real PinClode has no top-up API. */
+export function usePacks() { const site = useContext(SiteContext); return 'packs' in site && site.packs === true; }
 export function useSiteBrand() {
   const site = useSite();
   const shop = site.kind === 'SHOP' ? site.shop : null;
