@@ -9,13 +9,16 @@ import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { PcConnections } from '../pc/connections.js';
 import { userScopeOf } from '../shop-scope.js';
+import { RegistrationEmail } from '../registration-email.js';
+import { Throttle } from '@nestjs/throttler';
 const profileInput = ownlineAccountProfileInputSchema;
 
 /** OwnLine's shared profile route preserves the nickname payload and also supports email/password updates. */
 @Controller('account')
 @UseGuards(SessionGuard)
 export class OwnlineAccountController {
-  constructor(private readonly db: Database, private readonly environment: Environment, private readonly authentication: Authentication) {}
+  constructor(private readonly db: Database, private readonly environment: Environment, private readonly authentication: Authentication,
+    private readonly registrationEmail: RegistrationEmail) {}
 
   @Get()
   async account(@Req() request: SessionRequest) {
@@ -27,8 +30,14 @@ export class OwnlineAccountController {
   }
 
   @Patch('profile')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   async profile(@Req() request: SessionRequest, @Body(new SchemaPipe(profileInput)) input: z.infer<typeof profileInput>) {
     const profile = 'field' in input ? input : { field: 'displayName' as const, displayName: input.displayName };
+    // Registration proves the email with a code; a plain email change would skip that and let anyone claim an address.
+    // OwnLine has no email-change screen, so the API refuses it while verification is on.
+    if (profile.field === 'email' && this.registrationEmail.required) {
+      throw new ApiFailure(409, 'EMAIL_CHANGE_UNAVAILABLE', 'Email changes need verification and are not available yet');
+    }
     return { data: await this.authentication.updateProfile(request.user.id, request.sessionToken, profile, userScopeOf(request)) };
   }
 

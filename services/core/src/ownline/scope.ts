@@ -92,7 +92,9 @@ export class OwnlineHostGuard implements CanActivate {
     const request = context.switchToHttp().getRequest<OwnlineScopedRequest>();
     const scope = await this.scopes.resolve(normalizeHost(request.hostname));
     request.ownlineScope = scope;
-    const path = (request.originalUrl ?? request.url).split('?')[0]!.replace(/\/+$/, '');
+    // Express matches routes case-insensitively and tolerates repeated slashes, so normalize the same way before the
+    // official-only check; otherwise /api/OWNLINE/... slipped past it on shop domains.
+    const path = (request.originalUrl ?? request.url).split('?')[0]!.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
     if (anyHostPaths.has(path)) return true;
     if (scope.kind === 'UNKNOWN' || scope.kind === 'REDIRECT') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     if (scope.kind === 'SHOP' && officialOnlyPrefixes.some(prefix => path === prefix || path.startsWith(`${prefix}/`))) {

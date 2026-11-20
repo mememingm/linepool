@@ -132,6 +132,15 @@ async function postJson(urlText: string, payload: unknown, allowLocalHttp = fals
       response.on('error', () => reject(new ForwardSendError('destination_unavailable')));
     });
     request.setTimeout(5000, () => request.destroy(new ForwardSendError('destination_timeout')));
+    // setTimeout above only fires on an idle socket; a receiver trickling one byte every few seconds would hold the
+    // single forwarding worker forever and stall every buyer's forwards. Hard total deadline:
+    const deadline = setTimeout(() => {
+      const timeout = new ForwardSendError('destination_timeout');
+      request.destroy(timeout);
+      reject(timeout);
+    }, 10_000);
+    deadline.unref();
+    request.on('close', () => clearTimeout(deadline));
     request.on('error', error => reject(error instanceof ForwardSendError ? error : new ForwardSendError('destination_unavailable')));
     request.end(body);
   });
@@ -253,9 +262,11 @@ export class OwnlineForwardSenders {
 
   async sendWebhook(endpoint: string, secret: string | null, payload: OwnlineReceiptNotification | { message: string; sentAt: string }) {
     if (!secret) throw new ForwardSendError('webhook_secret_missing');
-    const signature = createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
+    // Signs `${timestamp}.${body}` (same scheme PinClode uses with us) so a captured delivery can't be replayed later.
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const signature = createHmac('sha256', secret).update(`${timestamp}.${JSON.stringify(payload)}`).digest('hex');
     const result = await postJson(endpoint, payload, this.config.NODE_ENV !== 'production', {
-      'X-Timestamp': Math.floor(Date.now() / 1000).toString(), 'X-Signature': `sha256=${signature}`,
+      'X-Timestamp': timestamp, 'X-Signature': `sha256=${signature}`,
     });
     requireSuccess(result);
     return null;

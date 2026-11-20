@@ -63,10 +63,29 @@ export class OwnlineCatalogController {
 export class OwnlineHoldsController {
   constructor(private readonly holds: OwnlineHolds, private readonly scopes: OwnlineScopes) {}
 
+  /**
+   * Holds cost nothing, so a script with many free accounts could keep every number locked. Per client IP, at most
+   * MAX_HOLDERS_PER_IP accounts may hold a number at the same time (API memory; one API process). 2026-11-20.
+   */
+  private static readonly MAX_HOLDERS_PER_IP = 5;
+  private readonly holdersByIp = new Map<string, Map<string, number>>();
+
   @Post()
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   async create(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineHoldInputSchema)) input: OwnlineHoldInput) {
-    return { data: await this.holds.create(request.user.id, await this.scopes.sellingShopId(ownlineScopeOf(request)), input.numberId) };
+    const ip = request.ip ?? '-', now = Date.now();
+    const holders = this.holdersByIp.get(ip) ?? new Map<string, number>();
+    for (const [user, until] of holders) if (until <= now) holders.delete(user);
+    if (!holders.has(request.user.id) && holders.size >= OwnlineHoldsController.MAX_HOLDERS_PER_IP) {
+      throw new ApiFailure(429, 'HOLD_LIMIT', 'Too many numbers are being held from this network; try again in a few minutes');
+    }
+    const hold = await this.holds.create(request.user.id, await this.scopes.sellingShopId(ownlineScopeOf(request)), input.numberId);
+    holders.set(request.user.id, new Date(hold.expiresAt).getTime());
+    this.holdersByIp.set(ip, holders);
+    if (this.holdersByIp.size > 10_000) {
+      for (const [key, map] of this.holdersByIp) if ([...map.values()].every(until => until <= now)) this.holdersByIp.delete(key);
+    }
+    return { data: hold };
   }
 
   @Get('current')

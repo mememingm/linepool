@@ -45,16 +45,21 @@ export class Authentication {
     const https = response?.req?.secure === true;
     return { httpOnly: true, secure: this.environment.values.NODE_ENV === 'production' || https, sameSite: 'lax', path: '/' };
   }
-  /** Failed password attempts per email, independent of client IP (blocks spread-out guessing on one account). */
+  /**
+   * Failed password attempts, two layers (2026-11-20): per account + client IP (10 / 15 min) locks out only the guesser,
+   * and per account across all IPs (100 / 15 min) still stops spread-out guessing. A per-account-only limit let anyone
+   * lock the real owner (or an admin) out with 10 wrong passwords.
+   */
   private readonly loginFailures = new Map<string, { count: number; resetAt: number }>();
   private static readonly LOGIN_FAILURE_LIMIT = 10;
+  private static readonly LOGIN_FAILURE_ACCOUNT_LIMIT = 100;
   private static readonly LOGIN_FAILURE_WINDOW_MS = 15 * 60_000;
   private loginFailureKey(email: string | undefined, scope?: UserShopScope) {
     return `${scope?.shopId ?? '-'}:${String(email ?? '').trim().toLowerCase()}`;
   }
-  private assertLoginAllowed(key: string) {
+  private assertLoginAllowed(key: string, limit = Authentication.LOGIN_FAILURE_LIMIT) {
     const entry = this.loginFailures.get(key);
-    if (entry && entry.resetAt > Date.now() && entry.count >= Authentication.LOGIN_FAILURE_LIMIT) {
+    if (entry && entry.resetAt > Date.now() && entry.count >= limit) {
       throw new ApiFailure(429, 'RATE_LIMITED', 'Too many failed sign-in attempts');
     }
   }
@@ -92,7 +97,7 @@ export class Authentication {
     return user;
   }
   /** `scope` is set only by OwnLine; undefined keeps the site-wide account behaviour of LinePool and ONCE. */
-  async login(input: LoginInput, response: Response, scope?: UserShopScope) {
+  async login(input: LoginInput, response: Response, scope?: UserShopScope, clientIp = '-') {
     const demoAlias = input.email === 'admin';
     const email = demoAlias
       ? this.environment.values.NODE_ENV !== 'production' ? this.environment.values.DEMO_EMAIL : undefined
@@ -103,11 +108,14 @@ export class Authentication {
        AND ($2::boolean=false OR u.is_demo=true)${scope ? ' AND u.shop_id IS NOT DISTINCT FROM $3::uuid' : ''}`,
       scope ? [email, demoAlias, scope.shopId] : [email, demoAlias],
     );
-    const failureKey = this.loginFailureKey(email, scope);
+    const accountKey = this.loginFailureKey(email, scope);
+    const failureKey = `${accountKey}@${clientIp}`;
     this.assertLoginAllowed(failureKey);
+    this.assertLoginAllowed(accountKey, Authentication.LOGIN_FAILURE_ACCOUNT_LIMIT);
     const valid = await compare(input.password, row?.password_hash ?? dummyHash);
     if (!row || !valid) {
       this.recordLoginFailure(failureKey);
+      this.recordLoginFailure(accountKey);
       throw new ApiFailure(401, 'INVALID_CREDENTIALS', 'Invalid account or password');
     }
     this.loginFailures.delete(failureKey);

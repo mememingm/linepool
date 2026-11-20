@@ -656,7 +656,7 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
     const signature = captured.options.headers?.['X-Signature'];
     assert.ok(timestamp && /^\d{10}$/.test(timestamp));
     assert.ok(signature);
-    const expected = `sha256=${createHmac('sha256', secret).update(captured.body).digest('hex')}`;
+    const expected = `sha256=${createHmac('sha256', secret).update(`${timestamp}.${captured.body}`).digest('hex')}`;
     assert.equal(signature, expected);
     const payload: unknown = JSON.parse(captured.body);
     assert.ok(payload && typeof payload === 'object' && 'message' in payload && 'sentAt' in payload);

@@ -115,6 +115,24 @@ export class OwnlineForwarding {
     this.senders = new OwnlineForwardSenders(environment);
   }
 
+  /**
+   * Per-recipient limit on verification emails (60 s apart, 5 per hour), so the site can't be used to flood an inbox
+   * that isn't the buyer's. In API memory: one API process; a restart only resets the window.
+   */
+  private readonly emailChallengeSends = new Map<string, number[]>();
+  private reserveEmailChallenge(address: string) {
+    if (this.mode !== 'real') return;
+    const now = Date.now(), key = address.trim().toLowerCase();
+    const recent = (this.emailChallengeSends.get(key) ?? []).filter(at => at > now - 3_600_000);
+    const last = recent.at(-1);
+    if (last && now - last < 60_000) throw failure('FORWARD_EMAIL_TOO_SOON', 429, 'Wait a minute before sending another code to this address');
+    if (recent.length >= 5) throw failure('FORWARD_EMAIL_LIMIT', 429, 'Too many codes sent to this address; try again later');
+    this.emailChallengeSends.set(key, [...recent, now]);
+    if (this.emailChallengeSends.size > 5_000) {
+      for (const [k, times] of this.emailChallengeSends) if (times.every(at => at <= now - 3_600_000)) this.emailChallengeSends.delete(k);
+    }
+  }
+
   private requireSite() {
     if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
   }
@@ -180,6 +198,7 @@ export class OwnlineForwarding {
     let destination: ForwardDestination;
     try { destination = validateForwardDestination(input.channel, input.destination, this.environment.values.NODE_ENV); }
     catch { throw failure('FORWARD_DESTINATION_REJECTED', 400, 'Forwarding destination is not allowed'); }
+    if (input.channel === 'EMAIL') this.reserveEmailChallenge(destination.storedDestination);
 
     const webhookSecret = input.channel === 'WEBHOOK' ? randomBytes(32).toString('hex') : null;
     const encryptedEndpoint = destination.encryptedEndpoint;
@@ -308,6 +327,7 @@ export class OwnlineForwarding {
         return { target: asTarget(target), method: 'TELEGRAM_LINK' as const, token, expiresAt };
       }
       if (target.channel === 'EMAIL' && target.status === 'PENDING_VERIFY') {
+        this.reserveEmailChallenge(target.destination);
         const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
         const expiresAt = new Date(Date.now() + EMAIL_CHALLENGE_MS);
         await client.query(`INSERT INTO ownline_forward_verifications(target_id,kind,token_hash,expires_at,attempts,consumed_at,created_at)

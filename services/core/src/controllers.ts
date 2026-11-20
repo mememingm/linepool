@@ -38,7 +38,7 @@ export class AuthController {
   @Post('login')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async login(@Req() request: SessionRequest, @Body(new SchemaPipe(loginInputSchema)) input: LoginInput, @Res({ passthrough: true }) response: Response) {
-    return { data: await this.auth.login(input, response, userScopeOf(request)) };
+    return { data: await this.auth.login(input, response, userScopeOf(request), request.ip ?? '-') };
   }
   @Post('register')
   @Throttle({ default: { limit: 3, ttl: 60000 } })

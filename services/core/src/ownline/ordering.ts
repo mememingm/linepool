@@ -10,7 +10,7 @@ import { ApiFailure } from '../http.js';
 import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import {
-  alternativeNumbers, availableNumber, availableNumbersSql, decodeCursor, encodeCursor, lockCommerceResources, type SqlClient,
+  alternativeNumbers, availableNumber, availableNumbersSql, decodeCursor, encodeCursor, isCursorTime, isCursorUuid, lockCommerceResources, type SqlClient,
 } from './commerce-common.js';
 import { bonusOf, reserveWithBonus } from './funding.js';
 import { recordReferralReward } from './referral.js';
@@ -362,7 +362,7 @@ export class OwnlineOrdering {
 
   async list(userId: string, input: { cursor?: string; limit: number }): Promise<OwnlineOrdersPage> {
     const cursor = decodeCursor(input.cursor);
-    if (cursor && (!/^\d{4}-\d{2}-\d{2}T/.test(cursor.createdAt ?? '') || !/^[0-9a-f-]{36}$/i.test(cursor.id ?? ''))) {
+    if (cursor && (!isCursorTime(cursor.createdAt) || !isCursorUuid(cursor.id))) {
       throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
     }
     const { rows } = await this.db.query<OrderRow>(`SELECT ${orderFields}
@@ -379,7 +379,7 @@ export class OwnlineOrdering {
 
   async points(userId: string, input: { cursor?: string; limit: number }): Promise<OwnlinePoints> {
     const cursor = decodeCursor(input.cursor);
-    if (cursor && (cursor.seq === undefined || !/^\d+$/.test(cursor.seq))) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
+    if (cursor && (cursor.seq === undefined || !/^\d{1,18}$/.test(cursor.seq))) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const { rows: [account] } = await client.query<{ id: string; available_points: number }>(

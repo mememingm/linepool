@@ -108,8 +108,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 const app = express();
 app.post("/ownline", express.raw({ type: "application/json" }), (req, res) => {
+  const timestamp = req.get("X-Timestamp") ?? "";
+  // ${L('拒绝 5 分钟以前的请求，防止重放', 'reject requests older than 5 minutes to stop replays')}
+  if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return res.sendStatus(401);
   const expected = "sha256=" + createHmac("sha256", process.env.OWNLINE_WEBHOOK_SECRET)
-    .update(req.body).digest("hex");
+    .update(timestamp + "." + req.body).digest("hex");
   const got = req.get("X-Signature") ?? "";
   if (got.length !== expected.length || !timingSafeEqual(Buffer.from(got), Buffer.from(expected))) {
     return res.sendStatus(401);
@@ -266,7 +269,7 @@ export function ApiAccessPage() {
       action={<LinkButton href="/app/forwarding" variant="ghost" size="sm">{L('去添加 Webhook', 'Add a Webhook')}</LinkButton>}>
       <ol className="oa-steps oa-steps-row">
         <li><b>{L('添加地址', 'Add a URL')}</b><p>{L('在「转发」里添加 Webhook，内容选「JSON 事件」，完成地址验证。', 'In Forwarding, add a Webhook, choose JSON event and verify the URL.')}</p></li>
-        <li><b>{L('核对签名', 'Check the signature')}</b><p>{L('用 Webhook 密钥对原始请求体计算 HMAC-SHA256，与 X-Signature 比较。', 'Compute HMAC-SHA256 of the raw body with the Webhook secret and compare with X-Signature.')}</p></li>
+        <li><b>{L('核对签名', 'Check the signature')}</b><p>{L('用 Webhook 密钥对「X-Timestamp + . + 原始请求体」计算 HMAC-SHA256，与 X-Signature 比较；超过 5 分钟的时间戳直接拒绝。', 'Compute HMAC-SHA256 of “X-Timestamp + . + raw body” with the Webhook secret and compare with X-Signature; reject timestamps older than 5 minutes.')}</p></li>
         <li><b>{L('返回 2xx', 'Reply 2xx')}</b><p>{L('非 2xx 会稍后重发，同一条短信可能收到多次，请按 messageId 去重。', 'Non-2xx responses are retried, so deduplicate by messageId.')}</p></li>
       </ol>
       <div className="oa-grid oa-grid-tight">

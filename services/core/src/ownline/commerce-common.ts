@@ -123,6 +123,15 @@ export function encodeCursor(value: Record<string, string>) {
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
 
+/** Cursor timestamps must be a full ISO instant that parses; a bare date prefix let tampered values reach a SQL cast (500). */
+export function isCursorTime(value: string | undefined): value is string {
+  return typeof value === 'string' && value.length <= 40
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value))
+    // JS rolls 02-30 over to 03-02 but PostgreSQL rejects it, so the calendar date must survive a round trip (UTC values).
+    && (!value.endsWith('Z') || new Date(value).toISOString().slice(0, 10) === value.slice(0, 10));
+}
+export const isCursorUuid = (value: string | undefined) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
 export function decodeCursor(value: string | undefined): Record<string, string> | null {
   if (value === undefined) return null;
   try {

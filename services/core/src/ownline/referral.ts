@@ -6,7 +6,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { lockPointAccount, type WalletClient } from '../points-wallet.js';
-import { decodeCursor, encodeCursor, type SqlClient } from './commerce-common.js';
+import { decodeCursor, encodeCursor, isCursorTime, isCursorUuid, type SqlClient } from './commerce-common.js';
 import { creditBonus } from './funding.js';
 
 /**
@@ -111,7 +111,7 @@ export class OwnlineReferrals {
   async friends(userId: string, input: { cursor?: string; limit: number }) {
     await this.requireBuyer(userId);
     const cursor = decodeCursor(input.cursor);
-    if (cursor && (!/^\d{4}-\d{2}-\d{2}T/.test(cursor.at ?? '') || !/^[0-9a-f-]{36}$/i.test(cursor.id ?? ''))) {
+    if (cursor && (!isCursorTime(cursor.at) || !isCursorUuid(cursor.id))) {
       throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
     }
     const { rows } = await this.db.query<FriendRow>(`SELECT u.id,u.display_name,u.email,r.bound_at,r.reward_until,
@@ -135,7 +135,7 @@ export class OwnlineReferrals {
   async rewards(userId: string, input: { cursor?: string; limit: number }) {
     await this.requireBuyer(userId);
     const cursor = decodeCursor(input.cursor);
-    if (cursor && (!/^\d{4}-\d{2}-\d{2}T/.test(cursor.at ?? '') || !/^[0-9a-f-]{36}$/i.test(cursor.id ?? ''))) {
+    if (cursor && (!isCursorTime(cursor.at) || !isCursorUuid(cursor.id))) {
       throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
     }
     const { rows } = await this.db.query<RewardRow>(`SELECT w.id,u.display_name,u.email,o.order_number,w.order_points,w.points,
