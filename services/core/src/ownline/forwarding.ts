@@ -579,7 +579,7 @@ export class OwnlineForwarding {
         }
         nextOffset = Math.max(nextOffset, update.update_id + 1);
       }
-      await client.query(`UPDATE ownline_forward_worker_state SET value=$2,updated_at=now() WHERE key='telegram_offset'`, [nextOffset]);
+      await client.query(`UPDATE ownline_forward_worker_state SET value=$1,updated_at=now() WHERE key='telegram_offset'`, [String(nextOffset)]);
     });
   }
 
