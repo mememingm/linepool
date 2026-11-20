@@ -59,6 +59,25 @@ const q = (params: Record<string, string | number | undefined | null>) => {
 };
 const data = <T extends z.ZodTypeAny>(schema: T) => z.object({ data: schema });
 
+/** Agent-shop payment (own Epusdt merchant per shop; see services/core/src/ownline/shop-payments.ts). */
+export const shopPaymentSchema = z.object({
+  status: z.enum(['NONE', 'PENDING', 'ACTIVE', 'REJECTED', 'DISABLED']),
+  appliedAt: z.string().nullable(), contact: z.string().nullable(), note: z.string().nullable(),
+  reviewedAt: z.string().nullable(), reviewReason: z.string().nullable(),
+});
+export type ShopPayment = z.infer<typeof shopPaymentSchema>;
+const adminShopPaymentSchema = shopPaymentSchema.extend({
+  shopId: z.string(), shopName: z.string(), agentName: z.string(), primaryHost: z.string().nullable(),
+});
+const hostingContributionSchema = z.object({
+  hostingUsdPerCardMonth: z.number(),
+  total: z.object({ synced: z.number(), listed: z.number(), sold: z.number(), estimatedHostingUsdPerMonth: z.number() }),
+  accounts: z.array(z.object({
+    accountId: z.string(), externalAccountId: z.string(), shopKind: z.string().nullable(), shopName: z.string().nullable(),
+    synced: z.number(), listed: z.number(), leased: z.number(), held: z.number(), sold: z.number(), estimatedHostingUsdPerMonth: z.number(),
+  })),
+});
+
 /** The alternatives a NUMBER_TAKEN failure carries, or an empty list. */
 export function takenAlternatives(error: unknown) {
   if (!(error instanceof OwnlineApiError) || error.code !== 'NUMBER_TAKEN') return [];
@@ -158,6 +177,12 @@ export const api = {
   agentSyncNumbers: () => request('/ownline/agent/numbers/sync', data(z.object({ queued: z.boolean() })), { method: 'POST', body: {} }).then(r => r.data),
   agentShop: (signal?: AbortSignal) => request('/ownline/agent/shop', R.agentShop, { signal }).then(r => r.data),
   agentRevenue: (days: number, signal?: AbortSignal) => request(`/ownline/agent/revenue?days=${days}`, R.agentRevenue, { signal }).then(r => r.data),
+  agentPayment: (signal?: AbortSignal) => request('/ownline/agent/payment', data(shopPaymentSchema), { signal }).then(r => r.data),
+  applyAgentPayment: (input: { contact: string; note: string }) => request('/ownline/agent/payment/apply', data(shopPaymentSchema), { method: 'POST', body: input }).then(r => r.data),
+  adminShopPayments: (signal?: AbortSignal) => request('/ownline/admin/shop-payments', data(z.array(adminShopPaymentSchema)), { signal }).then(r => r.data),
+  reviewShopPayment: (shopId: string, input: { decision: 'DONE' | 'REJECTED'; reason: string }) =>
+    request(`/ownline/admin/shop-payments/${encodeURIComponent(shopId)}/review`, data(shopPaymentSchema), { method: 'POST', body: input }).then(r => r.data),
+  adminHostingContribution: (signal?: AbortSignal) => request('/ownline/admin/hosting-contribution', data(hostingContributionSchema), { signal }).then(r => r.data),
   agentTermPricing: (signal?: AbortSignal) => request('/ownline/agent/term-pricing', R.agentTermPricing, { signal }).then(r => r.data.pricing),
   saveAgentTermPricing: (input: OwnlineTermPricingInput) => request('/ownline/agent/term-pricing', R.agentTermPricing, { method: 'PUT', body: input }).then(r => r.data.pricing),
   agentPlans: (signal?: AbortSignal) => request('/ownline/agent/plans', R.agentPlans, { signal }).then(r => r.data.items),

@@ -27,6 +27,8 @@ import { OwnlineAgentInventoryController } from './agent-inventory-controller.js
 import { OwnlineHostGuard, OwnlineScopes } from './scope.js';
 import { OwnlineAgentBuyers, OwnlineListings, OwnlineShopDomains, OwnlineShopPlans } from './selfserve.js';
 import { OwnlineAgentRevenueController, OwnlineAgentRevenueService } from './agent-revenue.js';
+import { OwnlineAdminHostingContributionController, OwnlineHostingContribution } from './hosting-contribution.js';
+import { OwnlineAdminShopPaymentController, OwnlineAgentShopPaymentController, OwnlineShopPayments } from './shop-payments.js';
 import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, OwnlineSiteController } from './selfserve-controller.js';
 import { Recharge } from '../recharge.js';
 import { Workspace } from '../workspace.js';
@@ -58,7 +60,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
   const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
-    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService,
+    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments,
     ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
@@ -96,6 +98,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController,
     OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
     OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController, OwnlineAgentRevenueController,
+    OwnlineAdminHostingContributionController, OwnlineAgentShopPaymentController, OwnlineAdminShopPaymentController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

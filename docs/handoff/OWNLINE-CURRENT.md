@@ -1,5 +1,7 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
+> **代理店收款（方案 A，2026-11-20，未提交未发布）：** 代理用自己的 Epusdt 商户收款，钱直接到代理，平台不结算。代码：`ownline/shop-payments.ts`（PID/密钥在服务器文件 `OWNLINE_SHOP_PAYMENTS_FILE`，按店铺 ID 配置）、`recharge.ts` 按店铺选商户、`ownline/hosting-contribution.ts`、代理「收款开通」页和「店铺域名」页、后台「代理收款」和「托管贡献」页、`deploy/ownline-add-shop-domain.sh`。没有迁移。typecheck/build 通过；集成测试因本机 15433 内存不足没跑成；新 SQL 已在线上只读验证。待用户授权提交和发布。见 `RUN-20261120-ownline-shop-payment-a`。
+
 > **前端四处小改（2026-11-19 16:50，仅源码，未发布到 Box）：** ① 收件箱工具栏加「输入手机号码查询」框（选「全部号码」时显示，忽略格式和 +1，`?number=` 可预填）；主搜索框对发件方号码也按纯数字匹配。② 充值面板重排：去掉重复的余额行（余额放面板右上），预设金额铺满一行、去掉「到账 $X」重复字样，其他金额改为带 $ 前缀的普通输入框、只在越界时报错；底部选中后才显示「需付款 / 到账 / 充值后余额」。`AmountPicker` 同时用于结账快捷充值，弹窗内只在差额场景显示「够付 / 不够这单」。③ 代理工作台库存：红色「租约晚于号码有效期」改为「N 天内去 PinClode 续费」（≤3 天红、其余黄，仅在售出且租约未结束时显示）；详情改为说明号主租到哪天、PC 付费到哪天，链接收益页待续费清单，字段名改「PinClode 付费到」。④ 首页「常用来收这些验证码」加平台 Logo（`public/logos/`，取自 `D:/llinepool/output/platform-logos`，原样复制；素材库无 Tinder，换成 Apple）；单色 Logo 深色模式反色。`apps/ownline-web` `tsc --noEmit` 0。未构建、未重启、未做实页检查。下一步：用户确认后重建局域网静态并发布到 Box。
 
 > **本机 OMP 已接入 Simular Box（2026-11-19）：** OAuth 授权通过，MCP 握手和 `box_list` 调用成功，看到运行中的 `main`。打开新会话，或在既有会话执行 `/mcp reload` 加载。见 `RUN-20261119-ownline-29012-box`。

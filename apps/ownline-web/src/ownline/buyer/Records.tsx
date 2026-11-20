@@ -87,6 +87,9 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
   const [filter, setFilter] = useState<PointFilter>('all');
   const [range, setRange] = useState<14 | 30>(30);
   const isOfficialStore = site.kind === 'OFFICIAL' && user.role === 'USER' && user.authKind === 'LOCAL';
+  // Agent shops can top up once the shop has its own merchant (the server says so through `enabled`).
+  const shopRecharge = useLoad(signal => site.kind === 'SHOP' && user.role === 'USER' && user.authKind === 'LOCAL' ? api.rechargeOverview(signal) : Promise.resolve(null), [site.kind]);
+  const canTopUp = isOfficialStore || Boolean(shopRecharge.data?.enabled);
   const first = useLoad(signal => api.points(null, signal));
   useEffect(() => { if (first.data) { setItems(first.data.items); setCursor(first.data.nextCursor); } }, [first.data]);
   const loadMore = async () => { if (!cursor) return; const next = await api.points(cursor); setItems(current => [...current, ...next.items]); setCursor(next.nextCursor); };
@@ -98,15 +101,15 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
   const daily = useDaily(items.filter(p => p.points < 0), p => p.createdAt, range, p => -p.points);
   const rows = items.filter(p => filter === 'all' || p.kind === filter);
   const bonus = first.data?.bonus ?? 0;
-  const visibleKinds: OwnlinePoints['items'][number]['kind'][] = site.kind === 'OFFICIAL' ? ['RECHARGE', 'SPEND', 'REFUND', 'REFERRAL', 'GRANT'] : ['GRANT', 'SPEND', 'REFUND'];
+  const visibleKinds: OwnlinePoints['items'][number]['kind'][] = site.kind === 'OFFICIAL' ? ['RECHARGE', 'SPEND', 'REFUND', 'REFERRAL', 'GRANT'] : canTopUp ? ['RECHARGE', 'GRANT', 'SPEND', 'REFUND'] : ['GRANT', 'SPEND', 'REFUND'];
   const chips: ChipItem<PointFilter>[] = [{ value: 'all', label: L('全部', 'All'), count: items.length }, ...visibleKinds.map(k => ({ value: k, label: pointKind[k].label, count: items.filter(p => p.kind === k).length, tone: pointKind[k].tone }))];
   const loaded = first.data !== undefined;
 
   return <>
     <PageHead eyebrow={L('账户', 'Account')} title={L('余额', 'Balance')} lead={L('余额以美元计，用于租号、续费和保号，长期有效。保号不增加收码时间，费用不退。', 'Your balance is in US dollars and never expires. It pays for rentals, renewals and number holds. Holds do not add receiving time and are non-refundable.')}
-      actions={<>{isOfficialStore && <a className="ol-btn ol-btn-primary ol-btn-md" href="#recharge" onClick={event => { event.preventDefault(); document.getElementById('recharge')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><Wallet size={15} aria-hidden="true" />{L('充值', 'Top up')}</a>}
-        <a className={`ol-btn ${isOfficialStore ? 'ol-btn-ghost' : 'ol-btn-primary'} ol-btn-md`} href="/buy">{L('去挑号码', 'Pick a number')}</a></>} />
-    {isOfficialStore && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel isOfficialStore={isOfficialStore} getOverview={api.rechargeOverview} createOrder={api.createRecharge}
+      actions={<>{canTopUp && <a className="ol-btn ol-btn-primary ol-btn-md" href="#recharge" onClick={event => { event.preventDefault(); document.getElementById('recharge')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><Wallet size={15} aria-hidden="true" />{L('充值', 'Top up')}</a>}
+        <a className={`ol-btn ${canTopUp ? 'ol-btn-ghost' : 'ol-btn-primary'} ol-btn-md`} href="/buy">{L('去挑号码', 'Pick a number')}</a></>} />
+    {canTopUp && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel isOfficialStore={canTopUp} getOverview={api.rechargeOverview} createOrder={api.createRecharge}
       getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder} onBalanceRefresh={() => { first.reload(); reloadAll(); }} /></div>}
     <div className="oc-kpis">
       <Kpi label={L('当前余额', 'Balance')} icon={Coins} tone="seal" money value={balance} side={curve.length > 1 ? <Sparkline values={curve} /> : undefined} foot={<span>{bonus > 0 ? L(`其中赠送金 ${usd(bonus)}，消费时先扣`, `Includes ${usd(bonus)} bonus, spent first`) : L('余额走势', 'Balance trend')}</span>} />
@@ -187,7 +190,7 @@ export function AccountPage({ user, refreshUser, leases, orders }: BuyerCtx) {
             <dt><BellRing size={14} aria-hidden="true" />{L('验证码多久能收到？', 'How fast do codes arrive?')}</dt><dd>{L('一般 1 分钟内出现在工作台，页面会自动刷新。', 'Usually within a minute; the console refreshes automatically.')}</dd>
             <dt><Mail size={14} aria-hidden="true" />{L('号码能发短信吗？', 'Can the number send SMS?')}</dt><dd>{L('专属号只收不发，用于接收注册和登录验证码。', 'No — numbers here are receive-only, for sign-up and sign-in codes.')}</dd>
             <dt><UserRound size={14} aria-hidden="true" />{L('号码会被别人用吗？', 'Will anyone else use my number?')}</dt><dd>{L('租期和保留期内只属于你，回收后才会重新出售。', 'It\'s yours during the term and grace period; it\'s only resold after release.')}</dd>
-            <dt><LifeBuoy size={14} aria-hidden="true" />{L('余额不够怎么办？', 'Not enough balance?')}</dt><dd>{isShop ? L('余额由店主充值，请联系店主完成站外付款。', 'The shop owner tops up your balance. Contact the owner to pay off-site.') : L('在「余额」页充值，USDT 按 1:1 计入美元余额，余额长期有效。', 'Top up on the Balance page. USDT is credited 1:1 in US dollars and never expires.')}</dd>
+            <dt><LifeBuoy size={14} aria-hidden="true" />{L('余额不够怎么办？', 'Not enough balance?')}</dt><dd>{isShop ? L('店铺开通收款后可以在本页用 USDT 充值；否则请联系店主为你发放余额。', 'Once the shop accepts payments you can top up with USDT on this page; otherwise ask the shop owner to add balance.') : L('在「余额」页充值，USDT 按 1:1 计入美元余额，余额长期有效。', 'Top up on the Balance page. USDT is credited 1:1 in US dollars and never expires.')}</dd>
           </dl>
         </Panel>
       </div>

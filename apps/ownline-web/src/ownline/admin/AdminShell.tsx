@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
+  AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, CreditCard, Server, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
   RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, UserPlus, Users as UsersIcon, XCircle,
 } from 'lucide-react';
 import type { OwnlineAdminNumber, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
@@ -14,6 +14,7 @@ import {
   exportCsv, greeting, todayLine, useAgo, useDaily, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import { AdminRechargeRecords } from '../payment/AdminRechargeRecords';
+import { HostingContribution, ShopPayments } from './AdminShopPayments';
 import { L } from '../i18n';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 
@@ -22,10 +23,12 @@ const NAV: NavGroup[] = [
     { path: '/admin', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('今天的经营情况和待办', 'Today\'s business and to-dos') },
     { path: '/admin/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
     { path: '/admin/users', label: L('用户', 'Users'), icon: UsersIcon, desc: L('注册用户和余额', 'Registered users and balances') },
+    { path: '/admin/hosting', label: L('托管贡献', 'Hosting contribution'), icon: Server, desc: L('OwnLine 卖出的号码给 PinClode 带来多少托管费', 'PinClode hosting kept alive by numbers sold on OwnLine') },
   ] },
   { label: L('资源', 'Resources'), items: [
     { path: '/admin/numbers', label: L('号码', 'Numbers'), icon: Smartphone, desc: L('所有号码与重新上架', 'All numbers and relisting') },
     { path: '/admin/shops', label: L('店铺', 'Shops'), icon: Store, desc: L('官方店铺与代理店铺', 'Official and agent shops') },
+    { path: '/admin/shop-payments', label: L('代理收款', 'Agent payments'), icon: CreditCard, desc: L('代理申请开通自己的 USDT 收款', 'Agent applications for their own USDT merchant') },
     { path: '/admin/plan-durations', label: L('套餐时长', 'Plan durations'), icon: CalendarClock, desc: L('开放或关闭租用和保号时长', 'Enable or disable rental and retention durations') },
   ] },
   { label: L('运维', 'Operations'), items: [
@@ -77,6 +80,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
   const pages: Record<string, ReactNode> = {
     '/admin': <Overview overview={overview} alerts={alerts} name={name} />, '/admin/users': <Users />, '/admin/numbers': <Numbers counts={o?.numbers} />, '/admin/orders': <Orders />,
     '/admin/shops': <Shops />, '/admin/connections': <Connections />, '/admin/deliveries': <Deliveries />, '/admin/plan-durations': <PlanDurations />,
+    '/admin/shop-payments': <ShopPayments />, '/admin/hosting': <HostingContribution />,
   };
   return <ConsoleShell area={L('管理后台', 'Admin')} brandHref="/admin" groups={groups} current={pages[path] ? path : '/admin'} alerts={alerts} search={search}
     onRefresh={() => { overview.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}
@@ -339,7 +343,7 @@ function Shops() {
   const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
   const items = shops.data?.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号，余额由代理充值；代理站外收款，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from a balance the agent tops up; the agent collects payment off-platform, and the platform does not handle agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号；开通「代理收款」后买家可自己用 USDT 充值，钱直接到代理的地址，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from their balance; once Agent payments is open they top up with USDT straight to an address the agent owns, and the platform never handles agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
     {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={<Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
       <div className="oc-cards">{items.map((shop, i) => <article key={shop.id} className="oc-shopcard" data-off={shop.status !== 'ACTIVE' || undefined} style={{ animationDelay: `${i * 50}ms`, ['--shop' as string]: shop.kind === 'OFFICIAL' ? 'var(--ol-seal)' : 'var(--ol-ink)' }}>
         <div className="ol-row" style={{ justifyContent: 'space-between' }}><Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'mute'}>{shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : L('代理店铺', 'Agent shop')}</Pill>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Open')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</div>

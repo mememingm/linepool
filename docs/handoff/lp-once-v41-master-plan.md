@@ -2398,6 +2398,13 @@ ALTER TABLE upstream_accounts
 - 用户要求启动 OwnLine Worker。核对既有 Worker 属于 Duplex 后，在 `services/core` 执行 `node .local/run-ownline-32932.mjs worker`，服务 `proc://ownline-worker-30532` 已就绪。
 - 18:03 日志显示 `site=ownline role=worker mode=real scope=agents`。系统核对唯一 OwnLine Worker PID 32892，与本地 15433 建立四条连接。18:01 两个 API 端口无监听，网页业务恢复需启动对应 API。
 
+#### RUN-20261120-ownline-shop-payment-a
+
+- 用户决定（2026-11-20）：代理不收平台费；代理店收款走方案 A，每个代理店用自己的 Epusdt 商户（PID），买家充值直接到代理地址，平台不经手、不结算。代理在工作台申请，平台开 PID 后开通。腾讯云直接真实运行。
+- 实现，未加迁移：新增 `ownline/shop-payments.ts`，每个店的 PID/密钥放在服务器文件 `OWNLINE_SHOP_PAYMENTS_FILE`（JSON，按店铺 ID；修改时间变了就重新读取，不用重启；密钥不进数据库）；申请和驳回记在 `admin_audit`（`OWNLINE_PAYMENT_APPLY/REVIEW`，target `shop/<id>`）。`recharge.ts` 按访问域名选用店铺商户，订单 meta 记 `shopId`；回调仍走官方域名，按订单的店铺验签，配置缺失回 503 让网关重试。新增 `ownline/hosting-contribution.ts`（后台按 PC 账户统计在租+保号 ×1U/月，只读）。前端：代理「收款开通」页、恢复「店铺域名」页；后台「代理收款」「托管贡献」页；买家余额页在代理店开通收款后显示充值。`deploy/ownline-add-shop-domain.sh` 为代理域名签 Let’s Encrypt 证书，并按官方 443 配置生成站点。
+- 验证：api typecheck/build、web typecheck/build 退出 0。集成测试未跑成：本机 15433 连接 `ECONNRESET`，原因是内存不足，和上午一样。新 SQL 在线上库只读事务里执行通过（账户 18：同步 5354、上架 71、在租 13；账户 36 代理店「高玩1号店」：在租 1，还没有主域名）；`admin_audit` 无触发器，`ownline_app` 有插入权限。
+- 未提交、未发布。下一步需用户授权：提交 → 发布腾讯云 → 新建 `/etc/ownline/shop-payments.json`（`{}`）并在 runtime.env 加 `OWNLINE_SHOP_PAYMENTS_FILE` → 重启 API/Worker。代理域名证书按每次申请分别执行脚本。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。

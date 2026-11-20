@@ -154,6 +154,8 @@ const schema = z.object({
   EPUSDT_CURRENCY: z.string().trim().min(1).default('usd'),
   /** Extra hosts allowed in the gateway's payment_url, besides EPUSDT_BASE_URL's own host. */
   EPUSDT_PAYMENT_HOSTS: z.string().transform(value => value.split(',').map(host => host.trim()).filter(Boolean)).optional(),
+  /** Server file with each agent shop's own Epusdt PID/secret (see ownline/shop-payments.ts); unset = agent shops cannot collect. */
+  OWNLINE_SHOP_PAYMENTS_FILE: z.string().trim().optional(),
   PAYSSION_API_KEY: z.string().trim().optional(),
   PAYSSION_SECRET_KEY: z.string().trim().optional(),
   PAYSSION_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
