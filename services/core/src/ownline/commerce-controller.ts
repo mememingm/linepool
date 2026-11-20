@@ -5,6 +5,7 @@ import { z } from 'zod';
 import {
   ownlineAreasQuerySchema, ownlineHoldInputSchema, ownlineNumbersQuerySchema, ownlinePageQuerySchema, ownlineRentInputSchema,
   ownlineRenewInputSchema, type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput,
+  ownlineTierStockQuerySchema, ownlinePickInputSchema, type OwnlinePickInput,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { SchemaPipe } from '../http.js';
@@ -30,6 +31,17 @@ export class OwnlineCatalogController {
   @Get('areas')
   async areas(@Req() request: Request, @Query(new SchemaPipe(ownlineAreasQuerySchema)) _input: { country: 'us' }) {
     return { data: await this.catalog.areas(await this.shop(request)) };
+  }
+
+  @Get('tiers')
+  async tiers(@Req() request: Request, @Query(new SchemaPipe(ownlineTierStockQuerySchema)) input: { area?: string }) {
+    return { data: await this.catalog.tierStock(await this.shop(request), input.area) };
+  }
+
+  @Post('pick')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async pick(@Req() request: Request, @Body(new SchemaPipe(ownlinePickInputSchema)) input: OwnlinePickInput) {
+    return { data: await this.catalog.pick(await this.shop(request), input) };
   }
 
   @Get('numbers')

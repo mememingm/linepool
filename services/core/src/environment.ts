@@ -206,6 +206,9 @@ const schema = z.object({
   OWNLINE_PUBLIC_BASE_URL: z.string().trim().url().optional(),
   OWNLINE_TELEGRAM_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
   OWNLINE_TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
+  // Operator alerts when the official shop's PinClode connection stops syncing (worker connection watch).
+  OWNLINE_OPS_ALERT_EMAIL: z.string().trim().email().optional(),
+  OWNLINE_OPS_ALERT_TELEGRAM_CHAT: z.string().trim().regex(/^-?\d{1,20}$/).optional(),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
   OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
   // Referral (2026-11-18): inviter gets RATE% of each friend order's cash part as bonus, SETTLE days after completion,

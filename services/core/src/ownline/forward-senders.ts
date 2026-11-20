@@ -205,13 +205,13 @@ export class OwnlineForwardSenders {
   }
 
   async sendMessage(channel: OwnlineForwardChannel, destination: string, secret: string | null,
-    shopName: string, message: string, subject?: string, html?: string) {
+    shopName: string, message: string, subject?: string, html?: string, footer = true) {
     if (channel === 'EMAIL') {
       if (!this.transporter) throw new ForwardSendError('email_unavailable');
       try {
         const result = await this.transporter.sendMail({
           from: { name: shopName, address: this.config.SMTP_FROM }, to: destination,
-          subject: subject ?? `新短信 · ${shopName}`, text: message + EMAIL_FOOTER, ...(html ? { html } : {}),
+          subject: subject ?? `新短信 · ${shopName}`, text: footer ? message + EMAIL_FOOTER : message, ...(html ? { html } : {}),
         });
         if (!result.accepted?.length) throw new ForwardSendError('email_not_accepted');
         return result.messageId ?? null;

@@ -92,7 +92,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       if (!connection.refresh_token) throw new MockPcFailure('REJECTED', 'REFRESH_TOKEN_MISSING');
       const tokens = await (connection.provider === 'pingcode' ? this.http : this.provider).refresh(connection.refresh_token);
       await this.db.query(`UPDATE upstream_accounts SET access_token=$4,refresh_token=$5,access_expires_at=$6,
-        refresh_expires_at=LEAST(refresh_expires_at,$7::timestamptz),auth_status='ACTIVE',problem=NULL,
+        refresh_expires_at=$7::timestamptz,auth_status='ACTIVE',problem=NULL,
         refresh_claim_id=NULL,refresh_claim_deadline=NULL,token_version = (1 + token_version),next_poll_at=now()
         WHERE id=$1 AND refresh_claim_id=$2 AND token_version=$3 AND auth_status='REFRESHING' AND refresh_claim_deadline>now()`,
       [connection.id, connection.refresh_claim_id, connection.token_version, tokens.accessToken, tokens.refreshToken,

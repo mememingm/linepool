@@ -1,15 +1,15 @@
 import { useCallback, useMemo, useState, type CSSProperties } from 'react';
 import { api } from '../api';
-import { LinkButton, go, useLoad, useTitle } from '../ui';
+import { LinkButton, useLoad, useTitle } from '../ui';
 import { PublicLayout } from './PublicLayout';
 import { Printer } from './Printer';
 import { SignalMap } from './SignalMap';
 import { areaCity } from './areaGeo';
 import { Seal } from '../ink';
 import { L } from '../i18n';
-import { EGGS } from './eggs';
 import './home.css';
 import { usd } from '../money';
+import { Line, TierBills } from './TierBills';
 import openaiLogo from './logos/openai.svg';
 import whatsappLogo from './logos/whatsapp.svg';
 import telegramLogo from './logos/telegram.svg';
@@ -55,11 +55,9 @@ export default function Home() {
   const longest = plans.reduce((best, plan) => Math.max(best, plan.days), 0);
   const [picked, setPicked] = useState<string | null>(null);
   const area = areaList.find(item => item.code === picked) ?? areaList[0];
-  const [tail, setTail] = useState('');
   const [mapSec, setMapSec] = useState<HTMLElement | null>(null);
   const readoutTarget = useCallback(() => mapSec?.querySelector<HTMLElement>('.ol-map-code') ?? null, [mapSec]);
   const areaName = (item: { code: string; city: string }) => areaCity(item.code, item.city);
-  const egg = EGGS[tail] ? { key: tail, big: tail, line: EGGS[tail]! } : null;
   const fromPoints = s?.minPoints ?? plans[0]?.points;
   // PC-aligned shop: the first period is the number's remaining days, priced by tier; plans are then renewal prices.
   const tiers = s?.tiers ?? null;
@@ -85,25 +83,19 @@ export default function Home() {
             {areaList.length > 0 && <a className="ol-btn ol-btn-quiet ol-btn-sm" href="#tail">{L('想要指定城市？按地图挑', 'Want a specific city? Use the map')}</a>}
           </div>
         </div>
-        <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 示例号码`, `${areaName(area) || area.code} · sample number`) : L('示例号码', 'Sample number')} egg={egg} ready={!areas.loading || !!areas.data} />
+        <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 示例号码`, `${areaName(area) || area.code} · sample number`) : L('示例号码', 'Sample number')} ready={!areas.loading || !!areas.data} />
       </section>
 
       {areaList.length > 0 && <section className="ol-sec ol-sec-map" id="tail" ref={setMapSec}>
         <SecHead no="01" title={L('今天，这些城市有号。', 'Cities with numbers today.')} />
         <SignalMap areas={areaList} selected={area?.code} onPick={setPicked} hero={mapSec} target={readoutTarget}
-          action={area && <LinkButton href={tail ? `${buyHref}?tail=${tail}` : buyHref}>{L(`查看这 ${area.available} 个号码 →`, `See these ${area.available} numbers →`)}</LinkButton>}
-          extra={<form className="ol-tail-search" onSubmit={event => { event.preventDefault(); if (area) go(`${buyHref}${tail ? `?tail=${tail}` : ''}`); }}>
-            <label htmlFor="ol-tail">{L('想要的尾号', 'Digits you want')}</label>
-            <div><input id="ol-tail" inputMode="numeric" maxLength={7} autoComplete="off" value={tail} onChange={event => setTail(event.target.value.replace(/\D/g, ''))} placeholder={L('比如 520', 'e.g. 520')} />
-              <button type="submit" disabled={!area}>{L('去找', 'Find')}</button></div>
-            {egg && <p className="ol-tail-hit" key={egg.key}><b className="ol-hl">{egg.big}</b> {egg.line}</p>}
-          </form>} />
+          action={area && <LinkButton href={buyHref}>{L(`要 ${area.code} 区号的号码 →`, `Get a ${area.code} number →`)}</LinkButton>} />
       </section>}
 
       <section className="ol-sec" id="plans">
         <SecHead no="02" title={L('你付的钱，买到了什么。', 'What your money buys.')} note={L('号码自带短信额度，用完可加购短信包。目前仅支持美国号码。', 'Each number includes an SMS quota; add an SMS pack when it runs out. US numbers only for now.')} />
         <div className="ol-sec-body">
-          {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} href={buyHref} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
+          {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(_, index) => <a className={`ol-btn ${index === 0 ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref}>{L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
             {plan.days === longest && plans.length > 1 && <Seal chars={L('最划算', 'BEST VALUE')} size={44} className="ol-bill-stamp" />}
             <p className="ol-bill-top"><span>OWNLINE</span><span>{L('收据', 'RECEIPT')} #{String(plan.days).padStart(3, '0')}</span></p>
             <h3>{plan.days} DAYS</h3>
@@ -153,23 +145,3 @@ function SecHead({ no, title, note }: { no: string; title: string; note?: string
   </div>;
 }
 
-function Line({ k, v, no = false }: { k: string; v: string; no?: boolean }) {
-  return <div className={`ol-li${no ? ' is-no' : ''}`}><span>{k}</span><i /><b>{v}</b></div>;
-}
-
-/** Receipts for a PC-aligned shop: one per first-period tier, with the monthly renewal price spelled out. */
-function TierBills({ tiers, monthly, href }: { tiers: { minDays: number; maxDays: number; points: number }[]; monthly: number | null; href: string }) {
-  return <div className="ol-bills" data-count={tiers.length}>{tiers.map((tier, index) => <div key={tier.maxDays} className="ol-bill" style={{ '--i': index } as CSSProperties}>
-    {index === 0 && tiers.length > 1 && <Seal chars={L('最便宜', 'CHEAPEST')} size={44} className="ol-bill-stamp" />}
-    <p className="ol-bill-top"><span>OWNLINE</span><span>{L('收据', 'RECEIPT')} #{String(tier.maxDays).padStart(3, '0')}</span></p>
-    <h3>{tier.minDays}–{tier.maxDays} DAYS</h3>
-    <Line k={L('美国手机号 ×1', 'US number ×1')} v={L('整号独享', 'Yours alone')} />
-    <Line k={L('首期', 'First period')} v={L(`${tier.minDays}–${tier.maxDays} 天`, `${tier.minDays}–${tier.maxDays} days`)} />
-    <Line k={L('续费', 'Renewal')} v={monthly ? L(`每 30 天 ${usd(monthly)}`, `${usd(monthly)} / 30 days`) : L('可以', 'Yes')} />
-    <Line k={L('短信额度', 'SMS quota')} v={L('已含', 'Included')} />
-    <Line k={L('锁号 10 分钟', '10-minute hold')} v={L('免费', 'Free')} />
-    <Line k={L('发短信 / 打电话', 'Send SMS / calls')} v={L('不提供', 'Not offered')} no />
-    <div className="ol-total"><span>{L('首期合计', 'First period')}</span><b>{usd(tier.points)}</b></div>
-    <a className={`ol-btn ${index === 0 ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={href}>{L('去选号码', 'Pick a number')}</a>
-  </div>)}</div>;
-}
