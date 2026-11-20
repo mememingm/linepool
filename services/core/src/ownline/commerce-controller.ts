@@ -8,7 +8,8 @@ import {
   ownlineTierStockQuerySchema, ownlinePickInputSchema, type OwnlinePickInput,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
-import { SchemaPipe } from '../http.js';
+import { ApiFailure, SchemaPipe } from '../http.js';
+import { Environment } from '../environment.js';
 import { OwnlineCatalog } from './catalog.js';
 import { OwnlineHolds } from './holds.js';
 import { OwnlineLeases } from './leases.js';
@@ -22,7 +23,7 @@ const uuid = z.string().uuid();
 /** Public catalog: no session; sells only the shop resolved from the request host (official host = official shop). */
 @Controller('ownline/catalog')
 export class OwnlineCatalogController {
-  constructor(private readonly catalog: OwnlineCatalog, private readonly scopes: OwnlineScopes) {}
+  constructor(private readonly catalog: OwnlineCatalog, private readonly scopes: OwnlineScopes, private readonly environment: Environment) {}
   private shop(request: Request) { return this.scopes.sellingShopId(ownlineScopeOf(request)); }
 
   @Get('summary')
@@ -46,6 +47,8 @@ export class OwnlineCatalogController {
 
   @Get('numbers')
   async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area?: string; cursor?: string; limit: number }) {
+    // Tier selling (2026-11-20): the public site never lists numbers. The list stays for local development and tests.
+    if (this.environment.values.NODE_ENV === 'production') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     return { data: await this.catalog.numbers(await this.shop(request), input) };
   }
 

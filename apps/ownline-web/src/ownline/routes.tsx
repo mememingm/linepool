@@ -10,11 +10,10 @@ const Result = lazy(() => import('./public/Result'));
 const BuyerShell = lazy(() => import('./buyer/BuyerShell'));
 const AgentShell = lazy(() => import('./agent/AgentShell'));
 const AdminShell = lazy(() => import('./admin/AdminShell'));
-const Showcase = lazy(() => import('./shop/Showcase'));
 
 /** OwnLine-owned routes. Login, register and password recovery stay on the copied LinePool pages. */
 export function isOwnlinePath(path: string) {
-  return path === '/' || /^\/(buy|app|agent|admin)(\/|$)/.test(path) || /^\/s\/[a-z0-9-]+$/.test(path);
+  return path === '/' || /^\/(buy|app|agent|admin)(\/|$)/.test(path);
 }
 /** Where a signed-in buyer may be sent back to after login (P5). */
 export function isBuyerReturnPath(path: string) { return /^\/(buy|app)(\/|$)/.test(path); }
@@ -32,6 +31,5 @@ export function ownlineRoute(path: string): ReactNode | null {
   else if (/^\/app(\/|$)/.test(clean)) element = <BuyerShell path={clean} />;
   else if (/^\/agent(\/|$)/.test(clean)) element = <AgentShell path={clean} />;
   else if (/^\/admin(\/|$)/.test(clean)) element = <AdminShell path={clean} />;
-  else if (/^\/s\/[a-z0-9-]+$/.test(clean)) element = <Showcase slug={clean.slice(3)} />;
   return element ? <><Suspense fallback={fallback()}>{element}</Suspense><ScrollInk /></> : null;
 }

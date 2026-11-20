@@ -18,7 +18,7 @@ import '../buyer/buyer.css';
 import '../buyer/receipt.css';
 import { AgentPlansPage } from './AgentPlans';
 import { RevenuePage } from './Revenue';
-import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
+import { BuyersPage, SettingsPage } from './SelfservePages';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { L } from '../i18n';
 import { MessageLine, PURGED_TEXT } from '../buyer/parts';
@@ -43,7 +43,6 @@ const NAV: NavGroup[] = [
     { path: '/agent/plans', label: L('套餐定价', 'Plan pricing'), icon: Coins, desc: L('设置租用套餐和保号价格', 'Set rental and number hold prices') },
     { path: '/agent/settings', label: L('店铺与设置', 'Shop & settings'), icon: Store, desc: L('开设店铺并管理资料和品牌', 'Open your shop and manage its profile and branding') },
     { path: '/agent/buyers', label: L('我的买家', 'My buyers'), icon: Users, desc: L('搜索买家并调整余额', 'Search buyers and adjust balances') },
-    { path: '/agent/domains', label: L('店铺域名', 'Shop domains'), icon: Globe2, desc: L('验证和管理店铺域名', 'Verify and manage shop domains') },
   ] },
 ];
 
@@ -131,7 +130,7 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   const pages: Record<string, ReactNode> = {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <BuyOnPc {...ctx} />,
     '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
-    '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />, '/agent/domains': <DomainsPage shop={shop} />,
+    '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />,
   };
   return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
     user={{ name, sub: connection ? L(`服务账号 · ${connection.externalAccountId}`, `Service account · ${connection.externalAccountId}`) : L('服务账号', 'Service account') }} onLogout={() => void logout()}

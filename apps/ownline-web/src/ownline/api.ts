@@ -8,7 +8,7 @@ import {
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
   type OwnlineAgentPointsInput, type OwnlineListingInput, type OwnlineTermPricingInput,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
-  type OwnlineRechargeCreateInput, type OwnlineRechargeMockPayInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery,
+  type OwnlineRechargeCreateInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery,
 } from '@linepool/contracts/ownline';
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
 import { L } from './i18n';
@@ -98,8 +98,6 @@ export const api = {
   areas: (signal?: AbortSignal) => request(`/ownline/catalog/areas${q({ country: 'us' })}`, R.areas, { signal }).then(r => r.data),
   tierStock: (area: string | null, signal?: AbortSignal) => request(`/ownline/catalog/tiers${q({ area: area ?? undefined })}`, R.tierStock, { signal }).then(r => r.data),
   pick: (input: { minDays: number; maxDays: number; area?: string }) => request('/ownline/catalog/pick', R.pick, { method: 'POST', body: input }).then(r => r.data),
-  numbers: (area: string | null, cursor?: string | null, signal?: AbortSignal) =>
-    request(`/ownline/catalog/numbers${q({ country: 'us', area: area ?? undefined, cursor, limit: 24 })}`, R.numbers, { signal }).then(r => r.data),
   numberOffer: (id: string, signal?: AbortSignal) => request(`/ownline/catalog/numbers/${encodeURIComponent(id)}`, R.numberOffer, { signal }).then(r => r.data),
 
   // holds and orders
@@ -133,7 +131,6 @@ export const api = {
   deleteForwardTarget: (id: string) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}`, data(z.object({ disabled: z.boolean() })), { method: 'DELETE' }).then(r => r.data),
   verifyForwardTarget: (id: string, input: OwnlineForwardVerifyInput) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}/verify`, R.forwardTarget, { method: 'POST', body: input }).then(r => r.data),
   testForwardTarget: (id: string) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}/test`, R.forwardTest, { method: 'POST', body: {} }).then(r => r.data),
-  mockBindForwardTarget: (id: string, input: { token: string; chatId: string }) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}/mock-bind`, R.forwardTarget, { method: 'POST', body: input }).then(r => r.data),
   forwardJobs: (signal?: AbortSignal) => request('/ownline/forwarding/jobs', R.forwardJobs, { signal }).then(r => r.data.items),
   points: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/points${q({ cursor })}`, R.points, { signal }).then(r => r.data),
   // recharge
@@ -141,7 +138,6 @@ export const api = {
   createRecharge: (input: OwnlineRechargeCreateInput) => request('/ownline/recharge/orders', R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
   rechargeOrder: (id: string, signal?: AbortSignal) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}`, R.rechargeOrder, { signal }).then(r => r.data),
   refreshRechargeOrder: (id: string) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/refresh`, R.rechargeOrder, { method: 'POST', body: {} }).then(r => r.data),
-  mockRechargePay: (id: string, input: OwnlineRechargeMockPayInput) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/mock-pay`, R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
   rechargeRecords: (query: OwnlineRechargeQuery, signal?: AbortSignal) => request(`/ownline/recharge/records${q({ ...query })}`, R.rechargeRecords, { signal }),
 
 

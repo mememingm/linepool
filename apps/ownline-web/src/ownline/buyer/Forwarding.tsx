@@ -89,24 +89,18 @@ export function ForwardingPage() {
     catch (error) { setOperationError(error); }
     finally { setBusyId(null); }
   };
-  const bind = async (id: string, input: { token: string; chatId: string }) => {
-    setBusyId(id); setOperationError(null);
-    try { await api.mockBindForwardTarget(id, input); refreshTargets(); }
-    catch (error) { setOperationError(error); }
-    finally { setBusyId(null); }
-  };
 
   return <>
     <PageHead eyebrow={L('我的', 'Mine')} title={L('验证码转发', 'Code forwarding')} lead={L('把租期内已投递的短信转发到你验证过的目标。保号期间和租期外的短信不会转发。', 'Forward delivered messages from your paid terms to verified destinations. Messages outside your paid term, including retention time, are not forwarded.')}
       actions={<Button disabled={!targets.data || targetCount >= 5} onClick={() => setAdding(true)}>{L('添加目标', 'Add destination')} <span className="ol-mono">{targetCount}/5</span></Button>} />
-    {targets.data && <Notice tone={targets.data.mode === 'mock' ? 'warn' : 'info'}>{targets.data.mode === 'mock' ? L('当前为模拟模式。挑战码和 Telegram 绑定控件只在此模式下可用，不会连接真实外部服务。', 'Mock mode is active. Challenge codes and Telegram bind controls are available only in this mode; no real external service is contacted.') : L('当前为真实投递模式。创建密钥只显示一次，请妥善保存。', 'Real delivery mode is active. Creation secrets are shown once; store them safely.')}</Notice>}
+    {targets.data?.mode === 'mock' && <Notice tone="warn">{L('当前为模拟模式（仅本地开发），转发不会真正发出。', 'Mock mode (local development only): nothing is actually sent.')}</Notice>}
     {operationError && <Notice tone="bad">{errorText(operationError)}</Notice>}
     <div className="oc-grid">
       <Panel span={7} title={L('转发目标', 'Destinations')} desc={L('每个账号最多 5 个目标。验证码模式默认只发送号码尾号、发件方和识别出的验证码。', 'Up to 5 destinations per account. Code-only mode sends the number ending, sender and recognized code by default.')}
         action={<div className="ol-row">{targets.data && <Pill tone={targets.data.mode === 'mock' ? 'warn' : 'info'}>{targets.data.mode === 'mock' ? L('模拟', 'Mock') : L('真实', 'Real')}</Pill>}<Button size="sm" variant="ghost" onClick={refreshTargets}>{L('刷新', 'Refresh')}</Button></div>}>
         {targets.error ? <ErrorBox error={targets.error} onRetry={targets.reload} /> : !targets.data ? <SkeletonRows rows={4} /> : !targets.data.items.length ? <Empty icon={Radio} title={L('还没有转发目标', 'No forwarding destinations yet')} desc={L('添加并验证一个目标后，租期内的已投递短信会转发到这里。', 'Add and verify a destination to forward delivered messages from your paid terms.')} action={<Button size="sm" disabled={targetCount >= 5} onClick={() => setAdding(true)}>{L('添加第一个目标', 'Add the first destination')}</Button>} /> : <div className="ol-stack">
           {targets.data.items.map(target => <ForwardTargetCard key={target.id} target={target} leases={leaseById} mode={targets.data!.mode} busy={busyId === target.id}
-            challenge={challengeById[target.id] ?? null} onUpdate={input => void update(target.id, input)} onDelete={() => void remove(target.id)} onTest={() => void test(target.id)} onVerify={code => void verify(target.id, code)} onBind={input => void bind(target.id, input)} />)}
+            challenge={challengeById[target.id] ?? null} onUpdate={input => void update(target.id, input)} onDelete={() => void remove(target.id)} onTest={() => void test(target.id)} onVerify={code => void verify(target.id, code)} />)}
         </div>}
       </Panel>
       <Panel span={5} title={L('最近 20 条转发', 'Latest 20 forwarding jobs')} desc={L('这里只显示投递状态，不展示短信正文。', 'Delivery status only; message bodies are not shown.')}
@@ -133,13 +127,11 @@ export function ForwardingPage() {
   </>;
 }
 
-function ForwardTargetCard({ target, leases, mode, busy, challenge, onUpdate, onDelete, onTest, onVerify, onBind }: {
+function ForwardTargetCard({ target, leases, mode, busy, challenge, onUpdate, onDelete, onTest, onVerify }: {
   target: OwnlineForwardTarget; leases: Map<string, OwnlineLease>; mode: 'mock' | 'real'; busy: boolean; challenge: Challenge | null;
-  onUpdate: (input: { contentMode?: ContentMode; status?: 'ACTIVE' | 'PAUSED' }) => void; onDelete: () => void; onTest: () => void; onVerify: (code: string) => void; onBind: (input: { token: string; chatId: string }) => void;
+  onUpdate: (input: { contentMode?: ContentMode; status?: 'ACTIVE' | 'PAUSED' }) => void; onDelete: () => void; onTest: () => void; onVerify: (code: string) => void;
 }) {
   const [code, setCode] = useState('');
-  const [token, setToken] = useState('');
-  const [chatId, setChatId] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const status = STATUS[target.status];
   const channel = CHANNELS.find(item => item.value === target.channel);
@@ -154,18 +146,11 @@ function ForwardTargetCard({ target, leases, mode, busy, challenge, onUpdate, on
     {target.status === 'PENDING_VERIFY' && <div className="oc-panel-body ol-stack">
       {target.channel === 'EMAIL' && <>
         {challenge && <p className="ol-muted">{L('验证码有效至', 'Code expires')} {formatTime(challenge.expiresAt)}</p>}
-        {mode === 'mock' && challenge?.mockCode && <Notice tone="warn">{L('仅模拟模式：邮箱挑战码', 'Mock-only email challenge code')} <code>{challenge.mockCode}</code></Notice>}
         <Field label={L('6 位验证码', '6-digit code')}><input className="ol-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} aria-label={L('邮箱验证码', 'Email verification code')} /></Field>
         <div className="ol-row"><Button size="sm" disabled={busy || code.length !== 6} onClick={() => onVerify(code)}>{busy ? L('正在验证…', 'Verifying…') : L('验证邮箱', 'Verify email')}</Button><Button size="sm" variant="ghost" disabled={busy} onClick={onTest}>{L('重新发送验证码', 'Resend code')}</Button></div>
       </>}
       {target.channel === 'TELEGRAM' && <>
-        {mode === 'mock' ? <>
-          <Notice tone="warn">{L('仅模拟模式：将聊天 ID 与一次性绑定令牌提交给本地模拟接口。', 'Mock-only: submit the chat ID and one-time token to the local bind control.')}</Notice>
-          <Field label={L('一次性令牌', 'One-time token')}><input className="ol-input" value={token} onChange={event => setToken(event.target.value)} aria-label={L('Telegram 一次性令牌', 'Telegram one-time token')} /></Field>
-          <Field label={L('聊天 ID', 'Chat ID')}><input className="ol-input" inputMode="numeric" value={chatId} onChange={event => setChatId(event.target.value.trim())} aria-label={L('Telegram 聊天 ID', 'Telegram chat ID')} /></Field>
-          {challenge?.mockCode && <p className="ol-muted">{L('模拟绑定校验码', 'Mock bind check')} <code>{challenge.mockCode}</code></p>}
-          <Button size="sm" disabled={busy || !token || !/^-?\d{1,20}$/.test(chatId)} onClick={() => onBind({ token, chatId })}>{busy ? L('正在绑定…', 'Binding…') : L('模拟绑定', 'Mock bind')}</Button>
-        </> : challenge?.telegramUrl ? <TelegramBindLink url={challenge.telegramUrl} expiresAt={challenge.expiresAt} />
+        {challenge?.telegramUrl ? <TelegramBindLink url={challenge.telegramUrl} expiresAt={challenge.expiresAt} />
           : <div className="ol-row"><Button size="sm" disabled={busy} onClick={onTest}>{busy ? L('正在生成…', 'Generating…') : L('获取绑定链接', 'Get bind link')}</Button></div>}
       </>}
       {target.channel !== 'EMAIL' && target.channel !== 'TELEGRAM' && <div className="ol-row"><Button size="sm" disabled={busy} onClick={onTest}>{busy ? L('正在发送测试…', 'Sending test…') : L('发送测试并验证', 'Send test and verify')}</Button></div>}
@@ -194,8 +179,6 @@ function CreateTargetWizard({ mode, channels, leases, leasesLoading, leasesError
   const [created, setCreated] = useState<OwnlineForwardCreate | null>(null);
   const [resendChallenge, setResendChallenge] = useState<Challenge | null>(null);
   const [code, setCode] = useState('');
-  const [token, setToken] = useState('');
-  const [chatId, setChatId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const selectedChannel = CHANNELS.find(item => item.value === channel);
@@ -246,14 +229,6 @@ function CreateTargetWizard({ mode, channels, leases, leasesLoading, leasesError
   }, [waitingTelegram, createdId]);
   const telegramUrl = resendChallenge?.telegramUrl ?? created?.verification.telegramUrl ?? null;
   const telegramExpires = resendChallenge?.telegramUrl ? resendChallenge.expiresAt : created?.verification.expiresAt ?? '';
-  const bindToken = token || created?.verification.mockToken || '';
-  const bindMock = async () => {
-    if (!created || !bindToken || !/^-?\d{1,20}$/.test(chatId)) return;
-    setBusy(true); setError(null);
-    try { const target = await api.mockBindForwardTarget(created.target.id, { token: bindToken, chatId }); setCreated(current => current ? { ...current, target } : current); onCreated(target, null); }
-    catch (failure) { setError(failure); }
-    finally { setBusy(false); }
-  };
 
   const footer = created ? <><Button variant="ghost" onClick={onClose}>{L('关闭', 'Close')}</Button>{created.target.status === 'ACTIVE' && <Pill tone="ok">{L('已验证', 'Verified')}</Pill>}</>
     : <><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button>{channel && <Button variant="ghost" onClick={() => setChannel(null)}>{L('上一步', 'Back')}</Button>}<Button disabled={!valid || busy} onClick={() => void create()}>{busy ? L('正在添加…', 'Adding…') : L('创建并验证', 'Create and verify')}</Button></>;
@@ -281,18 +256,11 @@ function CreateTargetWizard({ mode, channels, leases, leasesLoading, leasesError
       {created.secret && <Notice tone="warn"><b>{L('创建密钥 · 仅显示一次', 'Creation secret · shown once')}</b><p className="oc-mono" style={{ overflowWrap: 'anywhere' }}>{created.secret}</p><CopyButton text={created.secret} label={L('复制密钥', 'Copy secret')} /></Notice>}
       {created.target.status === 'PENDING_VERIFY' && created.target.channel === 'EMAIL' && <>
         {challenge && <p className="ol-muted">{L('验证码有效至', 'Code expires')} {formatTime(challenge.expiresAt)}</p>}
-        {mode === 'mock' && challenge?.mockCode && <Notice tone="warn">{L('仅模拟模式：邮箱挑战码', 'Mock-only email challenge code')} <code>{challenge.mockCode}</code></Notice>}
         <Field label={L('6 位验证码', '6-digit code')}><input className="ol-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} aria-label={L('邮箱验证码', 'Email verification code')} /></Field>
         <div className="ol-row"><Button disabled={busy || code.length !== 6} onClick={() => void verify()}>{busy ? L('正在验证…', 'Verifying…') : L('验证邮箱', 'Verify email')}</Button><Button variant="ghost" disabled={busy} onClick={() => void runTest()}>{L('重新发送验证码', 'Resend code')}</Button></div>
       </>}
       {created.target.status === 'PENDING_VERIFY' && created.target.channel === 'TELEGRAM' && <>
         {telegramUrl && <TelegramBindLink url={telegramUrl} expiresAt={telegramExpires} />}
-        {mode === 'mock' && <div className="ol-stack"><Notice tone="warn">{L('仅模拟模式：以下控件调用本地模拟绑定接口，不连接 Telegram。', 'Mock-only: the following controls call the local bind endpoint and do not connect to Telegram.')}</Notice>
-          {created.verification.mockToken && <Notice tone="info">{L('模拟绑定令牌', 'Mock bind token')} <code>{created.verification.mockToken}</code></Notice>}
-          <Field label={L('一次性令牌', 'One-time token')}><input className="ol-input" value={token || created.verification.mockToken || ''} onChange={event => setToken(event.target.value)} aria-label={L('Telegram 一次性令牌', 'Telegram one-time token')} /></Field>
-          <Field label={L('聊天 ID', 'Chat ID')}><input className="ol-input" inputMode="numeric" value={chatId} onChange={event => setChatId(event.target.value.trim())} aria-label={L('Telegram 聊天 ID', 'Telegram chat ID')} /></Field>
-          <Button disabled={busy || !(token || created.verification.mockToken) || !/^-?\d{1,20}$/.test(chatId)} onClick={() => void bindMock()}>{busy ? L('正在绑定…', 'Binding…') : L('模拟绑定', 'Mock bind')}</Button>
-        </div>}
         {mode === 'real' && <div className="ol-row"><Button size="sm" variant="ghost" disabled={busy} onClick={() => void runTest()}>{busy ? L('正在生成…', 'Generating…') : L('重新获取链接', 'Get a new link')}</Button><span className="ol-muted">{L('正在等待绑定…', 'Waiting for binding…')}</span></div>}
       </>}
       {created.target.status === 'PENDING_VERIFY' && ['WEBHOOK', 'FEISHU', 'WECOM'].includes(created.target.channel) && <>
