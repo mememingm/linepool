@@ -145,26 +145,7 @@ function webhookPayload(message: string) {
   return { message, sentAt: new Date().toISOString() };
 }
 
-/** Email subject that shows the code in the inbox list, so the buyer rarely needs to open the mail. */
-export function forwardEmailSubject(message: ForwardMessage) {
-  const number = `尾号 ${message.phone.slice(-4)}`;
-  return message.code ? `验证码 ${message.code} · ${number}` : `新短信 · ${number} · ${message.sender}`.slice(0, 120);
-}
-
-const EMAIL_FOOTER = [
-  '', '', '——',
-  '这封邮件由验证码转发自动发送。不想再收到，可以在网站「转发」页面暂停或删除这个邮箱。',
-  'Sent automatically by code forwarding. Pause or remove this address on the Forwarding page to stop.',
-].join('\n');
-
-export function formatForwardMessage(message: ForwardMessage) {
-  if (message.contentMode === 'CODE_ONLY' && !message.code) return '收到新短信，请登录查看';
-  const number = `尾号 ${message.phone.slice(-4)}`;
-  const code = message.code ? `验证码 ${message.code}` : '';
-  const parts = [number, `发送方 ${message.sender}`, code];
-  if (message.contentMode === 'FULL') parts.push(`短信 ${message.body}`);
-  return parts.filter(Boolean).join('\n');
-}
+const EMAIL_FOOTER = '\n\n——\n这封邮件由验证码转发自动发送。不想再收到，可以在网站「转发」页面暂停或删除这个邮箱。';
 
 export class MockForwardSender {
   async send(client: Pick<PoolClient, 'query'>, jobId: string | null, targetId: string,
@@ -224,13 +205,13 @@ export class OwnlineForwardSenders {
   }
 
   async sendMessage(channel: OwnlineForwardChannel, destination: string, secret: string | null,
-    shopName: string, message: string, subject?: string) {
+    shopName: string, message: string, subject?: string, html?: string) {
     if (channel === 'EMAIL') {
       if (!this.transporter) throw new ForwardSendError('email_unavailable');
       try {
         const result = await this.transporter.sendMail({
           from: { name: shopName, address: this.config.SMTP_FROM }, to: destination,
-          subject: subject ?? `新短信 / New message · ${shopName}`, text: message + EMAIL_FOOTER,
+          subject: subject ?? `新短信 · ${shopName}`, text: message + EMAIL_FOOTER, ...(html ? { html } : {}),
         });
         if (!result.accepted?.length) throw new ForwardSendError('email_not_accepted');
         return result.messageId ?? null;

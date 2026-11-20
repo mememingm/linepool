@@ -223,7 +223,8 @@ export const ownlineForwardCreateSchema = z.object({
 });
 export type OwnlineForwardCreate = z.infer<typeof ownlineForwardCreateSchema>;
 export const ownlineForwardTestSchema = z.object({
-  target: ownlineForwardTargetSchema, verification: z.object({ expiresAt: timestamp, mockCode: z.string().nullable() }).nullable(),
+  target: ownlineForwardTargetSchema, verification: z.object({ expiresAt: timestamp, mockCode: z.string().nullable(),
+    /** Fresh one-time bind link when the target is an unbound Telegram chat. */ telegramUrl: z.string().url().nullable().optional() }).nullable(),
 });
 export type OwnlineForwardTest = z.infer<typeof ownlineForwardTestSchema>;
 export const ownlineForwardJobSchema = z.object({

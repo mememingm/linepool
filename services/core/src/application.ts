@@ -3,6 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { Authentication, SessionGuard } from './authentication.js';
 import { PasswordRecovery } from './password-recovery.js';
+import { RegistrationEmail } from './registration-email.js';
 import { AuthController, PasswordRecoveryController, HealthController, WorkspaceController, NumberServicesController, CatalogSummaryController } from './controllers.js';
 import { SiteAccountController } from './account-controller.js';
 import { Database } from './database.js';
@@ -74,11 +75,11 @@ export class RuntimeModule {
     const providers: Provider[] = ownline ? [
       { provide: Environment, useValue: environment },
       { provide: Database, useValue: database },
-      Authentication, SessionGuard, PasswordRecovery, AdminGuard, WebhookInbox, PcHttpProvider,
+      Authentication, SessionGuard, PasswordRecovery, RegistrationEmail, AdminGuard, WebhookInbox, PcHttpProvider,
     ] : [
       { provide: Environment, useValue: environment },
       { provide: Database, useValue: database },
-      Authentication, SessionGuard, PasswordRecovery, Workspace, Administration, AdminGuard, AdminPointsGrant, Recharge,
+      Authentication, SessionGuard, PasswordRecovery, RegistrationEmail, Workspace, Administration, AdminGuard, AdminPointsGrant, Recharge,
       ReceivingSync, WebhookInbox, LinePoolReceiving, ShopDelivery, ProviderSyncService, PcHttpProvider, LocalPlatformInventory, AgentAftersales,
       { provide: MockReceivingProvider, useFactory: (config: Environment) => new MockReceivingProvider(config), inject: [Environment] },
       { provide: ReceivingProvider, useExisting: MockReceivingProvider },

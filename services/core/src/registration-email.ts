@@ -1,0 +1,134 @@
+import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
+import { Injectable, Logger } from '@nestjs/common';
+import nodemailer, { type Transporter } from 'nodemailer';
+import { Database } from './database.js';
+import { Environment } from './environment.js';
+import { ApiFailure } from './http.js';
+import { safeErrorDetails } from './error-summary.js';
+import type { UserShopScope } from './shop-scope.js';
+
+const CODE_TTL_MS = 10 * 60_000;
+const RESEND_MS = 60_000;
+const MAX_SENDS_PER_HOUR = 5;
+const MAX_ATTEMPTS = 5;
+
+type Pending = { hash: Buffer; expiresAt: number; attempts: number; sentAt: number[] };
+
+const digest = (code: string) => createHash('sha256').update(code).digest();
+
+/**
+ * Email ownership check before an OwnLine account is created (2026-11-20). Codes live only in this API process's memory,
+ * so no table or migration is needed; an API restart simply means asking for a new code. Other sites and OwnLine without
+ * SMTP keep the old one-step registration.
+ */
+@Injectable()
+export class RegistrationEmail {
+  private readonly logger = new Logger(RegistrationEmail.name);
+  private readonly pending = new Map<string, Pending>();
+  private readonly transporter?: Transporter;
+
+  constructor(private readonly db: Database, private readonly environment: Environment) {
+    const config = environment.values;
+    if (environment.siteId === 'ownline' && config.SMTP_HOST && config.SMTP_FROM) {
+      this.transporter = nodemailer.createTransport({
+        host: config.SMTP_HOST, port: config.SMTP_PORT, secure: config.SMTP_SECURE,
+        requireTLS: config.NODE_ENV === 'production' && !config.SMTP_SECURE,
+        auth: config.SMTP_USER ? { user: config.SMTP_USER, pass: config.SMTP_PASSWORD } : undefined,
+        connectionTimeout: 6000, greetingTimeout: 6000, socketTimeout: 10000,
+        disableFileAccess: true, disableUrlAccess: true,
+      });
+    }
+  }
+
+  /** Whether registration must carry a verified email code on this site. */
+  get required() { return Boolean(this.transporter); }
+
+  private key(email: string, scope?: UserShopScope) {
+    return `${scope?.shopId ?? 'official'}|${email.trim().toLowerCase()}`;
+  }
+
+  private sweep(now: number) {
+    if (this.pending.size < 500) return;
+    for (const [key, entry] of this.pending) if (entry.expiresAt < now && entry.sentAt.every(at => at < now - 3_600_000)) this.pending.delete(key);
+  }
+
+  private async emailTaken(email: string, scope?: UserShopScope) {
+    const { rowCount } = scope
+      ? await this.db.query('SELECT 1 FROM users WHERE email=lower($1) AND shop_id IS NOT DISTINCT FROM $2::uuid', [email, scope.shopId])
+      : await this.db.query('SELECT 1 FROM users WHERE email=lower($1)', [email]);
+    return Boolean(rowCount);
+  }
+
+  private async siteName(scope?: UserShopScope) {
+    const { rows: [row] } = scope?.shopId
+      ? await this.db.query<{ name: string }>('SELECT name FROM ownline_shop_profiles WHERE shop_id=$1', [scope.shopId])
+      : await this.db.query<{ name: string }>(`SELECT COALESCE(NULLIF(p.name,''),g.name) AS name FROM shops s JOIN agents g ON g.id=s.agent_id
+          LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id WHERE s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE'
+          ORDER BY s.created_at,s.id LIMIT 1`);
+    return row?.name?.trim() || this.environment.siteName;
+  }
+
+  async send(email: string, scope?: UserShopScope) {
+    if (!this.transporter) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    if (await this.emailTaken(email, scope)) throw new ApiFailure(409, 'EMAIL_EXISTS', 'Email is already registered');
+    const now = Date.now();
+    this.sweep(now);
+    const key = this.key(email, scope);
+    const previous = this.pending.get(key);
+    const recent = (previous?.sentAt ?? []).filter(at => at > now - 3_600_000);
+    const last = recent.at(-1);
+    if (last && now - last < RESEND_MS) {
+      throw new ApiFailure(429, 'EMAIL_CODE_TOO_SOON', 'Wait before requesting another code', { retryAfterSeconds: Math.ceil((RESEND_MS - (now - last)) / 1000) });
+    }
+    if (recent.length >= MAX_SENDS_PER_HOUR) throw new ApiFailure(429, 'EMAIL_CODE_LIMIT', 'Too many codes requested for this email');
+    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const name = await this.siteName(scope);
+    try {
+      const result = await this.transporter.sendMail({
+        from: { name, address: this.environment.values.SMTP_FROM }, to: email,
+        subject: `${code} 是你的 ${name} 注册验证码`,
+        text: [`你正在注册 ${name}。`, '', `验证码：${code}`, '10 分钟内有效。如果不是你本人操作，请忽略这封邮件。'].join('\n'),
+        html: registrationHtml(name, code),
+      });
+      if (!result.accepted?.length) throw new Error('not accepted');
+    } catch (error) {
+      this.logger.error({ message: 'Registration code email failed; check SMTP configuration.', ...safeErrorDetails(error) });
+      throw new ApiFailure(503, 'EMAIL_DELIVERY_FAILED', 'Verification email could not be sent');
+    }
+    this.pending.set(key, { hash: digest(code), expiresAt: now + CODE_TTL_MS, attempts: 0, sentAt: [...recent, now] });
+    return { sent: true as const, expiresAt: new Date(now + CODE_TTL_MS).toISOString(), resendAfterSeconds: RESEND_MS / 1000 };
+  }
+
+  /** Throws unless `code` is the live code for this email; does not consume it (see `consume`). */
+  check(email: string, code: string | undefined, scope?: UserShopScope) {
+    if (!this.required) return;
+    if (!code) throw new ApiFailure(400, 'EMAIL_CODE_REQUIRED', 'Enter the code sent to your email');
+    const entry = this.pending.get(this.key(email, scope));
+    if (!entry || entry.expiresAt < Date.now() || entry.attempts >= MAX_ATTEMPTS) {
+      throw new ApiFailure(400, 'EMAIL_CODE_EXPIRED', 'The code has expired; request a new one');
+    }
+    if (!timingSafeEqual(entry.hash, digest(code))) {
+      entry.attempts += 1;
+      throw new ApiFailure(400, 'EMAIL_CODE_INVALID', 'The code is incorrect');
+    }
+  }
+
+  consume(email: string, scope?: UserShopScope) {
+    const entry = this.pending.get(this.key(email, scope));
+    if (entry) entry.expiresAt = 0;
+  }
+}
+
+function registrationHtml(name: string, code: string) {
+  const esc = (text: string) => text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#f0efeb">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f0efeb"><tr><td align="center" style="padding:24px 12px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#fff;border:1px solid #e2e1dc">
+<tr><td style="padding:22px 24px 4px;font-size:13px;color:#6b6b6b">${esc(name)} · 注册验证</td></tr>
+<tr><td style="padding:4px 24px 22px;font-family:-apple-system,'PingFang SC','Microsoft YaHei',Arial,sans-serif">
+<div style="font-size:16px;font-weight:700;color:#111">你的注册验证码</div>
+<div style="margin:6px 0 14px;font:700 34px/1.2 Consolas,'Courier New',monospace;letter-spacing:6px;color:#111">${esc(code)}</div>
+<p style="margin:0;font-size:14px;line-height:1.6;color:#444">把验证码填回注册页面即可完成注册，10 分钟内有效。</p></td></tr>
+<tr><td style="padding:14px 24px;border-top:1px solid #eee;font-size:12px;line-height:1.6;color:#8a8a8a">如果不是你本人操作，请忽略这封邮件，不会创建任何账户。</td></tr>
+</table></td></tr></table></body></html>`;
+}

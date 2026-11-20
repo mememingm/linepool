@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Radio } from 'lucide-react';
 import type { OwnlineForwardChannel, OwnlineForwardCreate, OwnlineForwardJob, OwnlineForwardTarget, OwnlineForwardTest, OwnlineLease } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
@@ -30,7 +30,23 @@ function ContentOptions({ channel, value, disabled, onChange }: { channel: Ownli
   return <div className="ol-options" role="group" aria-label={L('转发内容模式', 'Forward content mode')}>{modes.map(mode =>
     <button type="button" key={mode} className="ol-option" aria-pressed={value === mode} disabled={disabled || value === mode} onClick={() => onChange(mode)}>{contentLabels[mode]}</button>)}</div>;
 }
-type Challenge = { expiresAt: string; mockCode: string | null };
+type Challenge = { expiresAt: string; mockCode: string | null; telegramUrl?: string | null };
+
+/** The one-time Telegram bind link as an obvious button, with copy for opening it on another device. */
+function TelegramBindLink({ url, expiresAt }: { url: string; expiresAt: string }) {
+  return <div className="ol-stack" style={{ gap: 10 }}>
+    <ol className="ol-muted" style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
+      <li>{L('点下面的按钮，打开 Telegram 机器人', 'Tap the button below to open the Telegram bot')}</li>
+      <li>{L('在机器人对话里点「Start / 开始」', 'Tap “Start” in the bot chat')}</li>
+      <li>{L('回到这里，约 15 秒内自动显示「已启用」', 'Come back here; it shows “Active” within about 15 seconds')}</li>
+    </ol>
+    <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10 }}>
+      <a className="ol-btn ol-btn-primary ol-btn-md" href={url} target="_blank" rel="noreferrer">{L('打开 Telegram 完成绑定', 'Open Telegram to bind')}</a>
+      <CopyButton text={url} label={L('复制链接', 'Copy link')} />
+    </div>
+    <small className="ol-muted">{L('链接只能用一次，有效至', 'One-time link, valid until')} {formatTime(expiresAt)}{L('。过期了可以重新获取。', '. Get a new one if it expires.')}</small>
+  </div>;
+}
 
 export function ForwardingPage() {
   useTitle(L('验证码转发', 'Code forwarding'));
@@ -149,7 +165,8 @@ function ForwardTargetCard({ target, leases, mode, busy, challenge, onUpdate, on
           <Field label={L('聊天 ID', 'Chat ID')}><input className="ol-input" inputMode="numeric" value={chatId} onChange={event => setChatId(event.target.value.trim())} aria-label={L('Telegram 聊天 ID', 'Telegram chat ID')} /></Field>
           {challenge?.mockCode && <p className="ol-muted">{L('模拟绑定校验码', 'Mock bind check')} <code>{challenge.mockCode}</code></p>}
           <Button size="sm" disabled={busy || !token || !/^-?\d{1,20}$/.test(chatId)} onClick={() => onBind({ token, chatId })}>{busy ? L('正在绑定…', 'Binding…') : L('模拟绑定', 'Mock bind')}</Button>
-        </> : <Notice tone="info">{L('打开创建时提供的 Telegram 绑定链接完成验证，然后刷新此页。', 'Open the Telegram bind link from creation, then refresh this page.')}</Notice>}
+        </> : challenge?.telegramUrl ? <TelegramBindLink url={challenge.telegramUrl} expiresAt={challenge.expiresAt} />
+          : <div className="ol-row"><Button size="sm" disabled={busy} onClick={onTest}>{busy ? L('正在生成…', 'Generating…') : L('获取绑定链接', 'Get bind link')}</Button></div>}
       </>}
       {target.channel !== 'EMAIL' && target.channel !== 'TELEGRAM' && <div className="ol-row"><Button size="sm" disabled={busy} onClick={onTest}>{busy ? L('正在发送测试…', 'Sending test…') : L('发送测试并验证', 'Send test and verify')}</Button></div>}
     </div>}
@@ -208,11 +225,27 @@ function CreateTargetWizard({ mode, channels, leases, leasesLoading, leasesError
     try {
       const result: OwnlineForwardTest = await api.testForwardTarget(created.target.id);
       setCreated(current => current ? { ...current, target: result.target } : current);
-      const nextChallenge = result.verification ? { expiresAt: result.verification.expiresAt, mockCode: result.verification.mockCode } : null;
+      const nextChallenge = result.verification ? { expiresAt: result.verification.expiresAt, mockCode: result.verification.mockCode, telegramUrl: result.verification.telegramUrl ?? null } : null;
       setResendChallenge(nextChallenge); onCreated(result.target, nextChallenge);
     } catch (failure) { setError(failure); }
     finally { setBusy(false); }
   };
+  // While an unbound Telegram target is open here, watch for the bot binding it.
+  const waitingTelegram = mode === 'real' && created?.target.channel === 'TELEGRAM' && created.target.status === 'PENDING_VERIFY';
+  const createdId = created?.target.id;
+  useEffect(() => {
+    if (!waitingTelegram || !createdId) return;
+    const timer = window.setInterval(() => {
+      void api.forwardTargets().then(list => {
+        const target = list.items.find(item => item.id === createdId);
+        if (target && target.status !== 'PENDING_VERIFY') { setCreated(current => current ? { ...current, target } : current); onCreated(target, null); }
+      }).catch(() => undefined);
+    }, 4000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingTelegram, createdId]);
+  const telegramUrl = resendChallenge?.telegramUrl ?? created?.verification.telegramUrl ?? null;
+  const telegramExpires = resendChallenge?.telegramUrl ? resendChallenge.expiresAt : created?.verification.expiresAt ?? '';
   const bindToken = token || created?.verification.mockToken || '';
   const bindMock = async () => {
     if (!created || !bindToken || !/^-?\d{1,20}$/.test(chatId)) return;
@@ -253,14 +286,14 @@ function CreateTargetWizard({ mode, channels, leases, leasesLoading, leasesError
         <div className="ol-row"><Button disabled={busy || code.length !== 6} onClick={() => void verify()}>{busy ? L('正在验证…', 'Verifying…') : L('验证邮箱', 'Verify email')}</Button><Button variant="ghost" disabled={busy} onClick={() => void runTest()}>{L('重新发送验证码', 'Resend code')}</Button></div>
       </>}
       {created.target.status === 'PENDING_VERIFY' && created.target.channel === 'TELEGRAM' && <>
-        {created.verification.telegramUrl && <p><a href={created.verification.telegramUrl} target="_blank" rel="noreferrer">{L('打开 Telegram 绑定链接', 'Open Telegram bind link')}</a> <small>{L('链接有效至', 'Link expires')} {formatTime(created.verification.expiresAt)}</small></p>}
+        {telegramUrl && <TelegramBindLink url={telegramUrl} expiresAt={telegramExpires} />}
         {mode === 'mock' && <div className="ol-stack"><Notice tone="warn">{L('仅模拟模式：以下控件调用本地模拟绑定接口，不连接 Telegram。', 'Mock-only: the following controls call the local bind endpoint and do not connect to Telegram.')}</Notice>
           {created.verification.mockToken && <Notice tone="info">{L('模拟绑定令牌', 'Mock bind token')} <code>{created.verification.mockToken}</code></Notice>}
           <Field label={L('一次性令牌', 'One-time token')}><input className="ol-input" value={token || created.verification.mockToken || ''} onChange={event => setToken(event.target.value)} aria-label={L('Telegram 一次性令牌', 'Telegram one-time token')} /></Field>
           <Field label={L('聊天 ID', 'Chat ID')}><input className="ol-input" inputMode="numeric" value={chatId} onChange={event => setChatId(event.target.value.trim())} aria-label={L('Telegram 聊天 ID', 'Telegram chat ID')} /></Field>
           <Button disabled={busy || !(token || created.verification.mockToken) || !/^-?\d{1,20}$/.test(chatId)} onClick={() => void bindMock()}>{busy ? L('正在绑定…', 'Binding…') : L('模拟绑定', 'Mock bind')}</Button>
         </div>}
-        {mode === 'real' && <Notice tone="info">{L('在 Telegram 中完成绑定后，返回此页刷新转发目标状态。', 'Finish binding in Telegram, then refresh the destination status here.')}</Notice>}
+        {mode === 'real' && <div className="ol-row"><Button size="sm" variant="ghost" disabled={busy} onClick={() => void runTest()}>{busy ? L('正在生成…', 'Generating…') : L('重新获取链接', 'Get a new link')}</Button><span className="ol-muted">{L('正在等待绑定…', 'Waiting for binding…')}</span></div>}
       </>}
       {created.target.status === 'PENDING_VERIFY' && ['WEBHOOK', 'FEISHU', 'WECOM'].includes(created.target.channel) && <>
         <p className="ol-muted">{L('发送测试消息并确认响应成功后，目标才会启用。', 'The destination activates after a successful test response.')}</p>

@@ -7,6 +7,7 @@ import {
   accountProfileInputSchema, createOrderInputSchema, inboxQuerySchema, inboxWaitInputSchema, listQuerySchema, loginInputSchema, markReadInputSchema,
   createRenewalInputSchema, paginationQuerySchema, usageQuerySchema,
   numbersQuerySchema, pointsQuerySchema, preferencesInputSchema, registerInputSchema, uuidSchema,
+  registerEmailCodeInputSchema, type RegisterEmailCodeInput,
   type CreateOrderInput, type InboxQuery, type ListQuery, type LoginInput, type NumbersQuery,
   type AccountProfileInput, type PointsQuery, type RegisterInput, type CreateRenewalInput, type PaginationQuery, type UsageQuery,
 } from '@linepool/contracts';
@@ -18,12 +19,22 @@ import { Ordering } from './ordering.js';
 import { Workspace } from './workspace.js';
 import { NumberServices } from './number-services.js';
 import { PasswordRecovery } from './password-recovery.js';
+import { RegistrationEmail } from './registration-email.js';
 import { PcConnections } from './pc/connections.js';
 import { userScopeOf } from './shop-scope.js';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: Authentication) {}
+  constructor(private readonly auth: Authentication, private readonly registrationEmail: RegistrationEmail) {}
+  @Get('register/email-code')
+  registerEmailRequirement() {
+    return { data: { required: this.registrationEmail.required } };
+  }
+  @Post('register/email-code')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async registerEmailCode(@Req() request: SessionRequest, @Body(new SchemaPipe(registerEmailCodeInputSchema)) input: RegisterEmailCodeInput) {
+    return { data: await this.registrationEmail.send(input.email, userScopeOf(request)) };
+  }
   @Post('login')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async login(@Req() request: SessionRequest, @Body(new SchemaPipe(loginInputSchema)) input: LoginInput, @Res({ passthrough: true }) response: Response) {
@@ -32,7 +43,11 @@ export class AuthController {
   @Post('register')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   async register(@Req() request: SessionRequest, @Body(new SchemaPipe(registerInputSchema)) input: RegisterInput, @Res({ passthrough: true }) response: Response) {
-    return { data: await this.auth.register(input, response, userScopeOf(request)) };
+    const scope = userScopeOf(request);
+    this.registrationEmail.check(input.email, input.emailCode, scope);
+    const user = await this.auth.register(input, response, scope);
+    this.registrationEmail.consume(input.email, scope);
+    return { data: user };
   }
   @Get('me')
   @UseGuards(SessionGuard)

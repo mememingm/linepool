@@ -10,9 +10,10 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import {
-  ForwardSendError, OwnlineForwardSenders, formatForwardMessage, forwardEmailSubject, validateForwardDestination,
+  ForwardSendError, OwnlineForwardSenders, validateForwardDestination,
   type ForwardDestination, type ForwardMessage,
 } from './forward-senders.js';
+import { formatForwardMessage, formatPhone, forwardEmailHtml, forwardEmailSubject } from './forward-format.js';
 
 const BACKOFF_MINUTES = [1, 5, 15, 60, 240] as const;
 const MAX_ATTEMPTS = 5;
@@ -297,7 +298,14 @@ export class OwnlineForwarding {
       const target = await this.ownedTarget(client, userId, shopId, id, true);
       if (target.status === 'DISABLED') throw new ApiFailure(404, 'NOT_FOUND', 'Forwarding target not found');
       if (target.channel === 'TELEGRAM' && !target.verified_at) {
-        throw failure('FORWARD_NOT_VERIFIED', 409, 'Bind the Telegram target before testing it');
+        if (target.status !== 'PENDING_VERIFY') throw failure('FORWARD_NOT_VERIFIED', 409, 'Bind the Telegram target before testing it');
+        // An unbound Telegram target gets a fresh one-time bind link (the old one stops working).
+        const token = randomBytes(32).toString('base64url');
+        const expiresAt = new Date(Date.now() + TELEGRAM_CHALLENGE_MS);
+        await client.query(`INSERT INTO ownline_forward_verifications(target_id,kind,token_hash,expires_at,attempts,consumed_at,created_at)
+          VALUES($1,'TELEGRAM',$2,$3,0,NULL,now()) ON CONFLICT(target_id) DO UPDATE SET kind='TELEGRAM',token_hash=EXCLUDED.token_hash,
+            expires_at=EXCLUDED.expires_at,attempts=0,consumed_at=NULL,created_at=now()`, [id, hashToken(token), expiresAt]);
+        return { target: asTarget(target), method: 'TELEGRAM_LINK' as const, token, expiresAt };
       }
       if (target.channel === 'EMAIL' && target.status === 'PENDING_VERIFY') {
         const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
@@ -311,6 +319,14 @@ export class OwnlineForwarding {
       return { target: asTarget(target), method: 'MESSAGE' as const, channel: target.channel, destination: target.destination,
         encrypted: target.webhook_secret_encrypted, shopName: await this.shopNameFor(client, shopId) };
     });
+
+    if (initial.method === 'TELEGRAM_LINK') {
+      return {
+        target: initial.target,
+        verification: { expiresAt: initial.expiresAt.toISOString(), mockCode: this.mode === 'mock' ? initial.token : null,
+          telegramUrl: this.senders.telegramStartUrl(initial.token) },
+      };
+    }
 
     if (initial.method === 'EMAIL_CHALLENGE') {
       if (this.mode === 'real') {
@@ -520,12 +536,14 @@ export class OwnlineForwarding {
           }
           const forward = { phone: message.phone_number, sender: message.sender, body: message.body,
             code: matchOwnlineCode(message.body)?.code ?? null, contentMode: target.content_mode } satisfies ForwardMessage;
-          const content = aggregate ? `还有 ${aggregateCount} 条新短信` : formatForwardMessage(forward);
-          const subject = aggregate ? `还有 ${aggregateCount} 条新短信 · 尾号 ${message.phone_number.slice(-4)}` : forwardEmailSubject(forward);
+          const content = aggregate ? `${formatPhone(message.phone_number)} 还有 ${aggregateCount} 条新短信，请登录网站查看。` : formatForwardMessage(forward);
+          const subject = aggregate ? `还有 ${aggregateCount} 条新短信 · ${formatPhone(message.phone_number)}` : forwardEmailSubject(forward);
+          const shopName = message.shop_name?.trim() || 'Shop';
+          const html = aggregate ? undefined : forwardEmailHtml(forward, shopName, this.environment.values.OWNLINE_PUBLIC_BASE_URL?.replace(/\/$/, '') ?? null);
           if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, target.channel, {
             destination: target.destination, message: content, aggregateCount,
           });
-          else await this.senders.sendMessage(target.channel, target.destination, secret(), message.shop_name?.trim() || 'Shop', content, subject);
+          else await this.senders.sendMessage(target.channel, target.destination, secret(), shopName, content, subject, html);
         }
         await client.query(`UPDATE ownline_forward_jobs SET status='SENT',attempts=attempts+1,aggregate_count=$2,
           sent_at=now(),last_error=NULL,locked_until=NULL WHERE id=$1`, [job.id, aggregateCount]);
@@ -556,6 +574,7 @@ export class OwnlineForwarding {
     const offset = Number(state?.value ?? 0);
     const updates = await this.senders.telegramUpdates(offset);
     if (!updates.length) return;
+    const bound: string[] = [];
     await this.db.transaction(async client => {
       const { rows: [lock] } = await client.query<{ locked: boolean }>(`SELECT pg_try_advisory_xact_lock(hashtextextended('ownline-forward-telegram',0)) AS locked`);
       if (!lock?.locked) return;
@@ -575,12 +594,19 @@ export class OwnlineForwarding {
             WHERE verification.token_hash=$1 AND verification.kind='TELEGRAM' AND verification.consumed_at IS NULL
               AND verification.expires_at>now() AND verification.attempts<5 AND target.status='PENDING_VERIFY'
             FOR UPDATE OF verification,target`, [hashToken(token)]);
-          if (candidate?.channel === 'TELEGRAM') await this.acceptTelegramToken(client, candidate, token, String(chatId));
+          if (candidate?.channel === 'TELEGRAM' && await this.acceptTelegramToken(client, candidate, token, String(chatId)) === 'VERIFIED') {
+            bound.push(String(chatId));
+          }
         }
         nextOffset = Math.max(nextOffset, update.update_id + 1);
       }
       await client.query(`UPDATE ownline_forward_worker_state SET value=$1,updated_at=now() WHERE key='telegram_offset'`, [String(nextOffset)]);
     });
+    // Best effort, after commit: tell the chat it is bound so the buyer is not left guessing.
+    for (const chatId of bound) {
+      await this.senders.sendMessage('TELEGRAM', chatId, null, '',
+        '绑定成功，之后收到的验证码会转发到这里。\nBound. Codes you receive will be forwarded here.').catch(() => undefined);
+    }
   }
 
 }

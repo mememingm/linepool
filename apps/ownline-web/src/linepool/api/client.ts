@@ -15,7 +15,7 @@ import {
   numberSchema, numbersQuerySchema, orderDetailSchema, orderSchema, paginatedResponseSchema,
   pointsQuerySchema, pointsResponseSchema, preferencesInputSchema, preferencesSchema,
   forgotPasswordInputSchema, resetPasswordInputSchema, type ForgotPasswordInput, type ResetPasswordInput,
-  registerInputSchema, smsSchema, userSchema, uuidSchema, rechargeOverviewSchema,
+  registerInputSchema, registerEmailCodeInputSchema, smsSchema, userSchema, uuidSchema, rechargeOverviewSchema,
   rechargeRecordSchema, rechargeQuerySchema, rechargeSettingsSchema, rechargeSettingsInputSchema,
   type RechargeSettingsInput, type RechargeQuery, upsertPriceRuleInputSchema, transferBalanceInputSchema,
   createRenewalInputSchema, renewalOptionsSchema, renewalRecordSchema, numberUsageSchema, usageQuerySchema, paginationQuerySchema, paginationSchema,
@@ -355,6 +355,14 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
     },
     register(input: RegisterInput, options?: ApiRequestOptions) {
       return request('/auth/register', dataResponseSchema(userSchema), { ...options, method: 'POST', body: registerInputSchema.parse(input) });
+    },
+    /** Whether this site asks for an email code before creating an account (OwnLine with SMTP configured). */
+    registerEmailRequired(options?: ApiRequestOptions) {
+      return request('/auth/register/email-code', dataResponseSchema(z.object({ required: z.boolean() })), options);
+    },
+    sendRegisterEmailCode(email: string) {
+      return request('/auth/register/email-code', dataResponseSchema(z.object({ sent: z.literal(true), expiresAt: z.string(), resendAfterSeconds: z.number() })),
+        { method: 'POST', body: registerEmailCodeInputSchema.parse({ email }) });
     },
     forgotPassword(input: ForgotPasswordInput) {
       return request('/auth/forgot-password', dataResponseSchema(z.object({ accepted: z.literal(true) })), { method: 'POST', body: forgotPasswordInputSchema.parse(input) });

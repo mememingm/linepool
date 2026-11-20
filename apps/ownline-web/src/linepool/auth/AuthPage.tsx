@@ -81,6 +81,36 @@ export default function AuthPage({ register }: { register: boolean }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   // Agent entry (/login?redirect=/agent): PinClode first; the local password form stays one click away.
+  // OwnLine asks for an emailed 6-digit code before creating the account (only when the server says so).
+  const [codeRequired, setCodeRequired] = useState(false);
+  const [emailCode, setEmailCode] = useState('');
+  const [codeSentTo, setCodeSentTo] = useState('');
+  const [codeBusy, setCodeBusy] = useState(false);
+  const [codeNotice, setCodeNotice] = useState('');
+  const [resendIn, setResendIn] = useState(0);
+  useEffect(() => {
+    if (!register) return;
+    const controller = new AbortController();
+    api.registerEmailRequired({ signal: controller.signal }).then(result => setCodeRequired(result.data.required)).catch(() => undefined);
+    return () => controller.abort();
+  }, [register]);
+  useEffect(() => {
+    if (resendIn <= 0) return;
+    const timer = window.setTimeout(() => setResendIn(value => value - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [resendIn]);
+  async function sendCode() {
+    if (codeBusy || resendIn > 0) return;
+    const target = email.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) { setFailure('请先填写正确的邮箱地址'); return; }
+    setFailure(''); setCodeNotice(''); setCodeBusy(true);
+    try {
+      const result = await api.sendRegisterEmailCode(target);
+      setCodeSentTo(target.toLowerCase()); setResendIn(result.data.resendAfterSeconds);
+      setCodeNotice(`验证码已发送到 ${target}，10 分钟内有效。没收到请看看垃圾箱。`);
+    } catch (cause) { setFailure(apiMessage(cause)); }
+    finally { setCodeBusy(false); }
+  }
   const agentEntry = agentLogin && !switchingAccount;
   const [showLocal, setShowLocal] = useState(false);
   const showForm = !agentEntry || showLocal;
@@ -109,9 +139,10 @@ export default function AuthPage({ register }: { register: boolean }) {
     if (busy) return;
     setFailure('');
     if (register && password !== confirmation) { setFailure('两次输入的密码不一致'); return; }
+    if (register && codeRequired && !/^\d{6}$/.test(emailCode)) { setFailure(codeSentTo ? '请填写邮件里的 6 位验证码' : '请先点击「获取验证码」，验证你的邮箱'); return; }
     setBusy(true);
     try {
-      const input: LoginInput | RegisterInput = register ? { email, password, displayName } : { email, password };
+      const input: LoginInput | RegisterInput = register ? { email, password, displayName, ...(codeRequired ? { emailCode } : {}) } : { email, password };
       const result = 'displayName' in input ? await api.register(input) : await api.login(input);
       setPassword(''); setConfirmation('');
       queryClient.clear();
@@ -178,7 +209,13 @@ export default function AuthPage({ register }: { register: boolean }) {
           {showForm && <form className={agentEntry ? 'lp-auth-agent-local' : undefined} onSubmit={event => { event.preventDefault(); void submit(); }} aria-busy={busy}>
             <fieldset disabled={busy || checking}>
               {register && <label className="lp-line-field"><span>{t('昵称')}</span><input name="displayName" autoComplete="nickname" required maxLength={80} placeholder={t('怎么称呼你')} value={displayName} onChange={event => setDisplayName(event.target.value)} /></label>}
-              <label className="lp-line-field"><span>{t(register ? '邮箱' : '账号')}</span><input name="email" type={register ? 'email' : 'text'} autoComplete="username" inputMode={register ? 'email' : 'text'} required maxLength={254} placeholder={t(register ? '输入你的邮箱地址' : '输入账号或邮箱')} value={email} onChange={event => setEmail(event.target.value)} aria-describedby={error ? 'lp-auth-error' : undefined} /></label>
+              <label className="lp-line-field"><span>{t(register ? '邮箱' : '账号')}</span><input name="email" type={register ? 'email' : 'text'} autoComplete="username" inputMode={register ? 'email' : 'text'} required maxLength={254} placeholder={t(register ? '输入你的邮箱地址' : '输入账号或邮箱')} value={email} onChange={event => { setEmail(event.target.value); if (codeSentTo && event.target.value.trim().toLowerCase() !== codeSentTo) { setCodeNotice(''); setEmailCode(''); } }} aria-describedby={error ? 'lp-auth-error' : undefined} /></label>
+              {register && codeRequired && <div className="lp-line-field">
+                <label htmlFor="lp-auth-email-code">{t('邮箱验证码')}</label>
+                <span className="lp-line-code"><input id="lp-auth-email-code" name="emailCode" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder={t('6 位数字')} value={emailCode} onChange={event => setEmailCode(event.target.value.replace(/\D/g, '').slice(0, 6))} />
+                  <button type="button" className="lp-auth-link" disabled={codeBusy || resendIn > 0} onClick={() => void sendCode()}>{codeBusy ? t('正在发送…') : resendIn > 0 ? `${resendIn}s` : codeSentTo ? t('重新获取') : t('获取验证码')}</button></span>
+                {codeNotice && <small className="lp-line-hint" role="status">{codeNotice}</small>}
+              </div>}
               <div className="lp-line-field">
                 <span className="lp-line-field-row"><label htmlFor="lp-auth-password">{t('密码')}</label>{!register && <button type="button" className="lp-auth-link" onClick={() => navigate(`/forgot-password${email && email !== 'admin' ? `?email=${encodeURIComponent(email)}` : ''}`)}>{t('忘记密码？')}</button>}</span>
                 <span className="lp-line-password"><input id="lp-auth-password" name="password" type={showPassword ? 'text' : 'password'} autoComplete={register ? 'new-password' : 'current-password'} required minLength={8} maxLength={72} placeholder={register ? t('至少 8 个字符') : t('输入密码')} value={password} onChange={event => setPassword(event.target.value)} onKeyUp={trackCaps} onKeyDown={trackCaps} onBlur={() => setCapsLock(false)} /><button type="button" onClick={() => setShowPassword(value => !value)} aria-label={t(showPassword ? '隐藏密码' : '显示密码')} title={t(showPassword ? '隐藏密码' : '显示密码')}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></span>
