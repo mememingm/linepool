@@ -1,48 +1,5 @@
+import { ownlineSenderLabel } from '@linepool/contracts/ownline';
 import type { ForwardMessage } from './forward-senders.js';
-
-/** Services we can name from the SMS text. Order matters: more specific names first. */
-const SERVICES: Array<[name: string, pattern: RegExp]> = [
-  ['ChatGPT', /\b(chatgpt|openai)\b/i],
-  ['Google Gemini', /\bgemini\b/i],
-  ['Google', /\bgoogle\b|^G-\d{4,8}\b/i],
-  ['WhatsApp', /\bwhatsapp\b/i],
-  ['Telegram', /\btelegram\b/i],
-  ['Instagram', /\binstagram\b/i],
-  ['Facebook', /\bfacebook\b|\bmeta\b/i],
-  ['Messenger', /\bmessenger\b/i],
-  ['TikTok', /\btik\s?tok\b/i],
-  ['X (Twitter)', /\btwitter\b|\bon X\b|\bX verification\b/i],
-  ['Discord', /\bdiscord\b/i],
-  ['Microsoft', /\bmicrosoft\b|\boutlook\b|\bhotmail\b/i],
-  ['Apple', /\bapple\b|\bicloud\b/i],
-  ['Yahoo', /\byahoo\b/i],
-  ['Amazon', /\bamazon\b|\baws\b/i],
-  ['PayPal', /\bpaypal\b/i],
-  ['Tinder', /\btinder\b/i],
-  ['Snapchat', /\bsnapchat\b/i],
-  ['LinkedIn', /\blinkedin\b/i],
-  ['Reddit', /\breddit\b/i],
-  ['Signal', /\bsignal\b/i],
-  ['LINE', /\bLINE\b/],
-  ['Viber', /\bviber\b/i],
-  ['Uber', /\buber\b/i],
-  ['Airbnb', /\bairbnb\b/i],
-  ['Steam', /\bsteam\b/i],
-  ['GitHub', /\bgithub\b/i],
-  ['Netflix', /\bnetflix\b/i],
-  ['Spotify', /\bspotify\b/i],
-  ['Claude', /\bclaude\b|\banthropic\b/i],
-  ['eBay', /\bebay\b/i],
-  ['Stripe', /\bstripe\b/i],
-  ['Coinbase', /\bcoinbase\b/i],
-  ['Binance', /\bbinance\b/i],
-];
-
-/** The service an SMS is from, guessed from its text; null when nothing matches. */
-export function guessService(body: string): string | null {
-  for (const [name, pattern] of SERVICES) if (pattern.test(body)) return name;
-  return null;
-}
 
 /** +1 (201) 301-4943 for US numbers; other numbers keep their digits with a leading +. */
 export function formatPhone(raw: string) {
@@ -51,25 +8,15 @@ export function formatPhone(raw: string) {
   return us ? `+1 (${us.slice(0, 3)}) ${us.slice(3, 6)}-${us.slice(6)}` : digits ? `+${digits}` : raw;
 }
 
-/** Who sent the SMS, in words: short codes are what most services send codes from. */
-export function describeSender(sender: string, body: string) {
-  const service = guessService(body);
-  const digits = sender.replace(/\D/g, '');
-  const isDigits = digits.length > 0 && /^[\d\s+()-]+$/.test(sender);
-  const from = !isDigits ? sender.trim()
-    : digits.length <= 6 ? `短号码 ${digits}`
-      : formatPhone(sender);
-  return service && service.toLowerCase() !== sender.trim().toLowerCase() ? `${service}（${from}）` : from;
-}
-
 type Lines = { title: string; code: string | null; from: string; number: string; body: string | null };
 
+/** The sender as people know it: "OpenAI", not the shared short code it came from (that only shows when unknown). */
 function lines(message: ForwardMessage): Lines {
-  const service = guessService(message.body);
+  const { service, label } = ownlineSenderLabel(message.sender, message.body);
   return {
     title: message.code ? `${service ? `${service} ` : ''}验证码` : `${service ? `${service} ` : ''}新短信`,
     code: message.code,
-    from: describeSender(message.sender, message.body),
+    from: label,
     number: formatPhone(message.phone),
     body: message.contentMode === 'FULL' ? message.body : null,
   };
@@ -79,11 +26,11 @@ function lines(message: ForwardMessage): Lines {
 export function formatForwardMessage(message: ForwardMessage) {
   const l = lines(message);
   if (!l.code && !l.body) {
-    return [`收到一条新短信，请登录网站查看。`, `来自：${l.from}`, `收件号码：${l.number}`].join('\n');
+    return [`收到一条新短信，请登录网站查看。`, `发件方：${l.from}`, `收件号码：${l.number}`].join('\n');
   }
   return [
     l.code ? `${l.title}：${l.code}` : l.title,
-    `来自：${l.from}`,
+    `发件方：${l.from}`,
     `收件号码：${l.number}`,
     ...(l.body ? ['', `短信内容：`, l.body] : []),
   ].join('\n');
@@ -113,7 +60,7 @@ export function forwardEmailHtml(message: ForwardMessage, shopName: string, site
 <tr><td style="padding:22px 24px 6px;font-size:13px;color:#6b6b6b">${escape(shopName)} · 验证码转发</td></tr>
 <tr><td style="padding:4px 24px 22px;font-family:-apple-system,'PingFang SC','Microsoft YaHei',Arial,sans-serif">
 <div style="font-size:16px;font-weight:700;color:#111">${escape(l.title)}</div>${code}${empty}
-<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-top:1px solid #eee">${row('来自', l.from)}${row('收件号码', l.number)}</table>${body}
+<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-top:1px solid #eee">${row('发件方', l.from)}${row('收件号码', l.number)}</table>${body}
 </td></tr>
 <tr><td style="padding:14px 24px;border-top:1px solid #eee;font-size:12px;line-height:1.6;color:#8a8a8a">
 这封邮件由验证码转发自动发送。不想再收到，可以在网站「转发」页面暂停或删除这个邮箱。${link ? `<br>${link}` : ''}</td></tr>

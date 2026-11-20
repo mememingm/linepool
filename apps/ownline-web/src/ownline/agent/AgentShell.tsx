@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, BellRing, Cable, CalendarClock, CheckCircle2, Clock3, Coins, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
+  AlertTriangle, BellRing, Cable, CalendarClock, CheckCircle2, Clock3, Coins, CreditCard, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
   RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, Wallet, XCircle,
 } from 'lucide-react';
 import type { PcSession } from '@linepool/contracts';
@@ -18,10 +18,11 @@ import '../buyer/buyer.css';
 import '../buyer/receipt.css';
 import { AgentPlansPage } from './AgentPlans';
 import { RevenuePage } from './Revenue';
-import { BuyersPage, SettingsPage } from './SelfservePages';
+import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
+import { ShopPaymentPage } from './ShopPayment';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { L } from '../i18n';
-import { MessageLine, PURGED_TEXT } from '../buyer/parts';
+import { MessageLine, PURGED_TEXT, senderText } from '../buyer/parts';
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
 /** PC back office where agents buy numbers; numbers bought there arrive here on the next sync. Override with VITE_OWNLINE_PC_URL. */
 import { PC_URL } from '../pc-url';
@@ -43,6 +44,8 @@ const NAV: NavGroup[] = [
     { path: '/agent/plans', label: L('套餐定价', 'Plan pricing'), icon: Coins, desc: L('设置租用套餐和保号价格', 'Set rental and number hold prices') },
     { path: '/agent/settings', label: L('店铺与设置', 'Shop & settings'), icon: Store, desc: L('开设店铺并管理资料和品牌', 'Open your shop and manage its profile and branding') },
     { path: '/agent/buyers', label: L('我的买家', 'My buyers'), icon: Users, desc: L('搜索买家并调整余额', 'Search buyers and adjust balances') },
+    { path: '/agent/domains', label: L('店铺域名', 'Shop domains'), icon: Globe2, desc: L('验证和管理店铺域名', 'Verify and manage shop domains') },
+    { path: '/agent/payment', label: L('收款开通', 'Payments'), icon: CreditCard, desc: L('申请自己的 USDT 收款，买家充值直接到你的地址', 'Apply for your own USDT merchant; buyer top-ups go straight to you') },
   ] },
 ];
 
@@ -131,6 +134,7 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <BuyOnPc {...ctx} />,
     '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
     '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />,
+    '/agent/domains': <DomainsPage shop={shop} />, '/agent/payment': <ShopPaymentPage />,
   };
   return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
     user={{ name, sub: connection ? L(`服务账号 · ${connection.externalAccountId}`, `Service account · ${connection.externalAccountId}`) : L('服务账号', 'Service account') }} onLogout={() => void logout()}
@@ -392,7 +396,7 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
       <div className="ol-row" style={{ marginTop: 16 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href={`/agent/messages?numberId=${id}`}><MessageSquare size={14} aria-hidden="true" />{L('去取码', 'View messages')}</a></div>
       <p className="oc-section-label">{L('最近短信', 'Recent messages')}</p>
       {!recent.data ? <SkeletonRows rows={3} /> : recent.data.length ? <div className="oc-rows">{recent.data.slice(0, 4).map(m => <div key={m.id} className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-        <span style={{ minWidth: 0, flex: 1 }}><span className="ol-muted" style={{ fontSize: 12 }}>{m.sender} · {ago(m.receivedAt)}</span><span style={{ display: 'block', fontSize: 13, overflowWrap: 'anywhere' }}>{m.body ? <>{m.body.slice(0, 60)}{m.body.length > 60 ? '…' : ''}</> : PURGED_TEXT()}</span></span>
+        <span style={{ minWidth: 0, flex: 1 }}><span className="ol-muted" style={{ fontSize: 12 }} title={m.sender}>{senderText(m.sender, m.body)} · {ago(m.receivedAt)}</span><span style={{ display: 'block', fontSize: 13, overflowWrap: 'anywhere' }}>{m.body ? <>{m.body.slice(0, 60)}{m.body.length > 60 ? '…' : ''}</> : PURGED_TEXT()}</span></span>
         {m.verificationCode && <CodePill code={m.verificationCode} />}</div>)}</div> : <p className="ol-muted" style={{ fontSize: 13 }}>{L('还没有短信', 'No messages yet')}</p>}
     </div>
   </>;

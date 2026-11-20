@@ -7,6 +7,7 @@ import { CodePill, Pill, Track, type Tone } from '../console/kit';
 import './buyer.css';
 import './receipt.css';
 import { L } from '../i18n';
+import { ownlineSenderLabel, ownlineSmsService } from '@linepool/contracts/ownline';
 
 /** A message from any of the buyer's numbers, tagged with the lease it belongs to. */
 export type InboxMessage = OwnlineMessage & { leaseId: string; number: string };
@@ -96,7 +97,7 @@ export function CodeHero({ message, ago, showNumber = true, live = true, empty }
       <em>{done === code ? <><Check size={16} aria-hidden="true" />{L('已复制', 'Copied')}</> : <><Copy size={16} aria-hidden="true" />{L('复制', 'Copy')}</>}</em>
     </button>
     <div className="ob-hero-meta">
-      <span className="ob-sender">{serviceName(message.body) ? <><b>{serviceName(message.body)}</b><small>{L(`来自 ${message.sender}`, `from ${message.sender}`)}</small></> : message.sender}</span>
+      <span className="ob-sender" title={message.sender}><b>{senderText(message.sender, message.body)}</b></span>
       {showNumber && <a href={`/app/numbers/${message.leaseId}`} className="oc-num">{formatPhone(message.number)}</a>}
       <span title={formatTime(message.receivedAt)}>{ago(message.receivedAt)}</span>
     </div>
@@ -104,12 +105,10 @@ export function CodeHero({ message, ago, showNumber = true, live = true, empty }
   </div>;
 }
 
-/** "Venmo: 123 is your code" → "Venmo"; null when the text doesn't start with a service name. */
-export function serviceName(body: string) {
-  // Title-case or all-caps words only ("Venmo", "MANSCAPED", "Bank Of X"), so "Verification code:" is not mistaken for a brand.
-  const name = /^\s*([A-Z][\w.&'+-]*(?: [A-Z][\w.&'+-]*){0,2})\s*[:：]\s/.exec(body)?.[1]?.trim();
-  return name && !/^(Your|Use|Code|Verification|The|Please|Hi|Hello|Dear)\b/i.test(name) && name.length <= 24 ? name : null;
-}
+/** The service named in the SMS text (same rules as forwarding emails), or null. */
+export function serviceName(body: string) { return ownlineSmsService(body); }
+/** What to show as the sender: the service ("OpenAI"), or "短号码 28440" when the text doesn't name one. */
+export function senderText(sender: string, body: string) { return ownlineSenderLabel(sender, body).label; }
 /** Clock time for the log column: HH:mm today, MM-DD otherwise. */
 export function clockOf(value: string) {
   const d = new Date(value), today = new Date();
@@ -131,13 +130,12 @@ export const PURGED_TEXT = () => L('内容已超过保留期，已清除', 'Cont
 export function MessageLine({ sender, body, code, receivedAt, unread, numberLabel, numberHref, ago, fresh }: {
   sender: string; body: string; code: string | null; receivedAt: string; unread?: boolean; numberLabel?: string | null; numberHref?: string; ago: (value: string) => string; fresh?: boolean;
 }) {
-  const service = serviceName(body);
+  const label = senderText(sender, body);
   return <div className={`oc-msg ob-line${fresh ? ' is-new' : ''}`}>
     <span className="ob-line-time" title={formatTime(receivedAt)}><b>{clockOf(receivedAt)}</b><small>{ago(receivedAt)}</small></span>
     <div className="ob-line-main">
       <div className="ob-line-head">
-        {service && <b className="ob-line-svc">{service}</b>}
-        <span className="ob-line-from">{service ? L(`来自 ${sender}`, `from ${sender}`) : <b>{sender}</b>}</span>
+        <b className="ob-line-svc" title={sender}>{label}</b>
         {numberLabel && (numberHref ? <a className="ob-line-num" href={numberHref}>{numberLabel}</a> : <span className="ob-line-num">{numberLabel}</span>)}
         {unread && <span className="ob-line-unread">{L('未读', 'Unread')}</span>}
       </div>
@@ -172,7 +170,7 @@ export function LeaseCard({ lease, index = 0, latest }: { lease: OwnlineLease; i
       <span><em>{L('短信额度', 'SMS quota')}</em><b>{quota ? L(`${quota.remaining} / ${quota.total} 条`, `${quota.remaining} / ${quota.total} SMS`) : L('暂时查不到', 'Unavailable')}</b></span><Track value={quota?.pct ?? 0} tone={quota?.tone ?? 'mute'} />
     </div>
     <div className="ob-lease-foot">
-      {latest ? <span>{L('最近 ·', 'Latest ·')} <b>{latest.sender}</b>{latest.code ? <> · <code>{latest.code}</code></> : null}</span> : <span>{L('还没有收到短信', 'No messages yet')}</span>}
+      {latest ? <span>{L('最近 ·', 'Latest ·')} <b>{senderText(latest.sender, latest.body)}</b>{latest.code ? <> · <code>{latest.code}</code></> : null}</span> : <span>{L('还没有收到短信', 'No messages yet')}</span>}
       <span>{key === 'held' || lease.status === 'ACTIVE' ? L(`保号到 ${formatTime(lease.holdUntil).slice(5)}`, `Held until ${formatTime(lease.holdUntil).slice(5)}`) : L(`${formatTime(lease.expiresAt).slice(0, 10)} 到期`, `Expired ${formatTime(lease.expiresAt).slice(0, 10)}`)}</span>
     </div>
   </a>;
@@ -183,7 +181,7 @@ const NOTIFY_KEY = 'ownline.buyer.notify';
 export function readNotify() { try { return localStorage.getItem(NOTIFY_KEY) === '1'; } catch { return false; } }
 export function writeNotify(on: boolean) { try { localStorage.setItem(NOTIFY_KEY, on ? '1' : '0'); } catch { /* storage may be unavailable */ } }
 export function notifySupported() { return typeof window !== 'undefined' && 'Notification' in window; }
-export function formatSender(m: InboxMessage) { return L(`${m.sender} → 尾号 ${last4(m.number)}`, `${m.sender} → ending ${last4(m.number)}`); }
+export function formatSender(m: InboxMessage) { const who = senderText(m.sender, m.body); return L(`${who} → 尾号 ${last4(m.number)}`, `${who} → ending ${last4(m.number)}`); }
 
 /** Toggle for desktop notifications when a new code arrives while the console is in a background tab. */
 export function NotifyCard() {

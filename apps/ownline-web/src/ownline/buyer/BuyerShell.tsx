@@ -15,7 +15,7 @@ import { NumbersPage, NumberDetailPage } from './Numbers';
 import { ForwardingPage } from './Forwarding';
 import { ApiAccessPage } from './ApiAccess';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
-import { digits, formatSender, readNotify, time, type InboxMessage } from './parts';
+import { digits, formatSender, readNotify, senderText, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
 import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
@@ -93,7 +93,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
     setToast(top);
     leases.reload();
     if (readNotify() && 'Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
-      try { new Notification(top.code ? L(`验证码 ${top.code}`, `Code ${top.code}`) : L('收到新短信', 'New SMS'), { body: L(`${top.sender} → 尾号 ${digits(top.number).slice(-4)}`, `${top.sender} → ending ${digits(top.number).slice(-4)}`), tag: top.id }); } catch { /* some browsers only allow service-worker notifications */ }
+      try { new Notification(top.code ? L(`验证码 ${top.code}`, `Code ${top.code}`) : L('收到新短信', 'New SMS'), { body: L(`${senderText(top.sender, top.body)} → 尾号 ${digits(top.number).slice(-4)}`, `${senderText(top.sender, top.body)} → ending ${digits(top.number).slice(-4)}`), tag: top.id }); } catch { /* some browsers only allow service-worker notifications */ }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inbox.data]);

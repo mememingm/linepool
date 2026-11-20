@@ -180,6 +180,7 @@ export const ownlinePackPurchaseSchema = z.object({ id: uuid, orderNo: ownlineOr
 export const ownlineLeaseDetailSchema = z.object({ lease: ownlineLeaseSchema, periods: z.array(ownlinePeriodSchema), packs: z.array(ownlinePackPurchaseSchema), forwardingTargetCount: z.number().int().nonnegative() });
 export type OwnlineLeaseDetail = z.infer<typeof ownlineLeaseDetailSchema>;
 export { matchOwnlineCode } from './ownline-code.js';
+export { ownlineSenderLabel, ownlineSmsService } from './ownline-service.js';
 
 /** GET /api/ownline/leases/:id/messages?cursor= — only messages received inside this buyer's own paid periods (P2). */
 export const ownlineMessageSchema = z.object({

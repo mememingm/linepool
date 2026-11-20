@@ -8,7 +8,7 @@ import {
   greeting, todayLine, useAgo, useDaily, usePaged, type ChipItem,
 } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
-import { CodeHero, LeaseCard, MessageItem, NotifyCard, clockOf, last4, pointsDescription, serviceName, time, type InboxMessage } from './parts';
+import { CodeHero, LeaseCard, MessageItem, NotifyCard, clockOf, last4, pointsDescription, senderText, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
@@ -19,9 +19,11 @@ function useSenders(messages: InboxMessage[] | null | undefined, limit = 6) {
   return useMemo(() => {
     const map = new Map<string, { count: number; codes: number; last: string }>();
     for (const m of messages ?? []) {
-      const row = map.get(m.sender) ?? { count: 0, codes: 0, last: m.receivedAt };
+      // Group by service, not short code: one brand often texts from several numbers.
+      const who = senderText(m.sender, m.body);
+      const row = map.get(who) ?? { count: 0, codes: 0, last: m.receivedAt };
       row.count++; if (m.code) row.codes++; if (time(m.receivedAt) > time(row.last)) row.last = m.receivedAt;
-      map.set(m.sender, row);
+      map.set(who, row);
     }
     return [...map.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, limit);
   }, [messages, limit]);
@@ -95,7 +97,7 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
             <p>{L('更早的验证码', 'Earlier codes')}</p>
             {msgs.filter(m => m.code).slice(1, 5).map(m => <div key={m.id} className="ob-recent-row">
               <span className="ob-line-time"><b>{clockOf(m.receivedAt)}</b><small>{ago(m.receivedAt)}</small></span>
-              <span><b>{serviceName(m.body) ?? m.sender}</b><small>{serviceName(m.body) ? L(`来自 ${m.sender} · `, `from ${m.sender} · `) : ''}{L('尾号', 'Ending')} {last4(m.number)}</small></span>
+              <span><b title={m.sender}>{senderText(m.sender, m.body)}</b><small>{L('尾号', 'Ending')} {last4(m.number)}</small></span>
               <CodePill code={m.code!} /></div>)}
           </div>}
         </Panel>
