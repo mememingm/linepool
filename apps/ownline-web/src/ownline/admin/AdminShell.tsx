@@ -1,10 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
   RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, UserPlus, Users as UsersIcon, XCircle,
 } from 'lucide-react';
 import type { OwnlineAdminNumber, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
-import { api, errorText } from '../api';
+import { api, errorText, idempotencyKey } from '../api';
 import { loginHref, logout, useSession } from '../session';
 import { Button, Card, CopyButton, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
@@ -215,7 +215,8 @@ function GrantModal({ target, onClose, onDone }: { target: { id: string; label: 
   const [reason, setReason] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
-  const submit = async () => { setState({ busy: true }); try { await api.grantPoints(target.id, points, reason.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
+  const grantKey = useMemo(() => idempotencyKey(), [target.id, points, reason]);
+  const submit = async () => { setState({ busy: true }); try { await api.grantPoints(target.id, points, reason.trim(), grantKey); onDone(); } catch (error) { setState({ busy: false, error }); } };
   return <Modal title={L('发放赠送金', 'Grant bonus')} desc={target.label} seal="赠" onClose={onClose} footer={<><Button variant="ghost" onClick={confirm ? () => setConfirm(false) : onClose}>{confirm ? L('返回修改', 'Back') : L('取消', 'Cancel')}</Button>
     {confirm ? <Button disabled={state.busy} onClick={() => void submit()}>{L('确认发放', 'Confirm grant')}</Button> : <Button disabled={points < 1 || points > 100000 || reason.trim().length < 3} onClick={() => setConfirm(true)}>{L('下一步', 'Next')}</Button>}</>}>
     {confirm ? <div className="ol-stack"><div className="ol-row" style={{ justifyContent: 'center', gap: 18 }}><Seal chars="发放" size={64} stamp /><div><p className="ol-muted">{target.label}</p>

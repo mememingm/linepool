@@ -206,6 +206,9 @@ const schema = z.object({
   OWNLINE_PUBLIC_BASE_URL: z.string().trim().url().optional(),
   OWNLINE_TELEGRAM_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
   OWNLINE_TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
+  // Operator-facing time zone: alert timestamps and the default for console day boundaries.
+  OWNLINE_TIME_ZONE: z.string().trim().refine(zone => { try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return true; } catch { return false; } },
+    'OWNLINE_TIME_ZONE must be an IANA time zone').default('Asia/Shanghai'),
   // Operator alerts when the official shop's PinClode connection stops syncing (worker connection watch).
   OWNLINE_OPS_ALERT_EMAIL: z.string().trim().email().optional(),
   OWNLINE_OPS_ALERT_TELEGRAM_CHAT: z.string().trim().regex(/^-?\d{1,20}$/).optional(),

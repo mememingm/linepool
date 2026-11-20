@@ -293,6 +293,8 @@ async function testProductionValidation() {
     const invalidRaw: NodeJS.ProcessEnv = {
       OWNLINE_DOMAIN_VERIFY: 'dns',
       PAYMENT_MODE: 'real',
+      // The default gateway is Epusdt since 2026-11-19; this case checks Payssion explicitly.
+      PAYMENT_PROVIDER: 'payssion',
       PAYSSION_API_KEY: '',
       PAYSSION_SECRET_KEY: '',
       PAYSSION_BASE_URL: 'http://payments.example.test',
@@ -302,6 +304,10 @@ async function testProductionValidation() {
       PAYMENT_NOTIFY_URL: 'http://shop.example.test/api/ownline/recharge/notify',
     };
     const invalid = validateDeployment(invalidValues, invalidRaw);
+    // The live gateway (Epusdt) has the same production guard: identifiers present, HTTPS gateway and callback.
+    const epusdt = validateDeployment(invalidValues, { OWNLINE_DOMAIN_VERIFY: 'dns', PAYMENT_MODE: 'real', PAYMENT_PROVIDER: 'epusdt',
+      EPUSDT_PID: '', EPUSDT_SECRET_KEY: '', EPUSDT_BASE_URL: 'http://pay.example.test', EPUSDT_NOTIFY_URL: 'http://shop.example.test/api/ownline/recharge/epusdt/notify' });
+    for (const name of ['EPUSDT_PID', 'EPUSDT_SECRET_KEY', 'EPUSDT_BASE_URL', 'EPUSDT_NOTIFY_URL']) assert.ok(epusdt.some(message => message.includes(name)), name);
     assert.ok(invalid.some(message => /PAYSSION_API_KEY/i.test(message)));
     assert.ok(invalid.some(message => /PAYSSION_SECRET_KEY/i.test(message)));
     assert.ok(invalid.some(message => /PAYSSION_PM_ID/i.test(message)));

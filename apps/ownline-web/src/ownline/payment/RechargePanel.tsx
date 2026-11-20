@@ -8,6 +8,7 @@ import { Empty, Panel, Pill } from '../console/kit';
 import { RECHARGE_STATUS } from './status';
 import { AmountPicker } from './AmountPicker';
 import { usd } from '../money';
+import { OwnlineApiError } from '../api';
 
 
 export type RechargePanelProps = {
@@ -97,13 +98,17 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
     }
     setCreating(true);
     setCreateError(undefined);
+    let answered = false;
     try {
       const order = await createOrder({ amountMinor: selectedMinor, idempotencyKey });
+      answered = true;
       try { window.sessionStorage.setItem('ownline:last-recharge-id', order.id); } catch { /* a configured return URL may still include the order id */ }
       if (!order.redirectUrl) throw new Error(L('暂时无法打开支付页面，请重试。', 'The payment page is unavailable. Please try again.'));
       window.location.assign(order.redirectUrl);
     } catch (error) {
-      // Keep the UUID after a failed request so retrying cannot create another order.
+      // A lost response keeps the key, so a retry replays the order the server may already have opened.
+      // When the server did answer (an error, or an order without a payment page) that order is stuck: start a fresh one.
+      if (answered || error instanceof OwnlineApiError) attempt.current = null;
       setCreateError(error);
     } finally {
       setCreating(false);

@@ -243,6 +243,11 @@ export class OwnlineForwardSenders {
       : { msgtype: 'text', text: { content: message } };
     const result = await postJson(endpoint, payload);
     requireSuccess(result);
+    // Both bots report failures (revoked key, rate limit, bad payload) with HTTP 200 and an error code in the body.
+    let parsed: { code?: number; StatusCode?: number; errcode?: number };
+    try { parsed = JSON.parse(result.body) as typeof parsed; } catch { throw new ForwardSendError(`${channel.toLowerCase()}_invalid_response`); }
+    const code = channel === 'FEISHU' ? parsed.code ?? parsed.StatusCode ?? 0 : parsed.errcode ?? -1;
+    if (code !== 0) throw new ForwardSendError(`${channel.toLowerCase()}_error_${code}`);
     return null;
   }
 

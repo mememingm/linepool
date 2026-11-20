@@ -82,7 +82,13 @@ export class RegistrationEmail {
     }
     if (recent.length >= MAX_SENDS_PER_HOUR) throw new ApiFailure(429, 'EMAIL_CODE_LIMIT', 'Too many codes requested for this email');
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
-    const name = await this.siteName(scope);
+    // Reserve the send slot before the first await, so parallel requests for one address hit the limits above.
+    // The previous code stays valid until the new one is actually sent; a failed send gives the slot back.
+    const reserved: Pending = previous
+      ? { ...previous, sentAt: [...recent, now] }
+      : { hash: digest(randomInt(0, 1_000_000).toString()), expiresAt: 0, attempts: MAX_ATTEMPTS, sentAt: [now] };
+    this.pending.set(key, reserved);
+    const name = await this.siteName(scope).catch(() => this.environment.siteName);
     try {
       const result = await this.transporter.sendMail({
         from: { name, address: this.environment.values.SMTP_FROM }, to: email,
@@ -93,9 +99,12 @@ export class RegistrationEmail {
       if (!result.accepted?.length) throw new Error('not accepted');
     } catch (error) {
       this.logger.error({ message: 'Registration code email failed; check SMTP configuration.', ...safeErrorDetails(error) });
+      if (this.pending.get(key) === reserved) {
+        if (previous) this.pending.set(key, previous); else this.pending.delete(key);
+      }
       throw new ApiFailure(503, 'EMAIL_DELIVERY_FAILED', 'Verification email could not be sent');
     }
-    this.pending.set(key, { hash: digest(code), expiresAt: now + CODE_TTL_MS, attempts: 0, sentAt: [...recent, now] });
+    this.pending.set(key, { hash: digest(code), expiresAt: now + CODE_TTL_MS, attempts: 0, sentAt: reserved.sentAt });
     return { sent: true as const, expiresAt: new Date(now + CODE_TTL_MS).toISOString(), resendAfterSeconds: RESEND_MS / 1000 };
   }
 

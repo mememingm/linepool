@@ -12,7 +12,7 @@ import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
   AlertList, Bars, Chips, CodePill, Dot, Empty, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
-  exportCsv, greeting, todayLine, useAgo, useDaily, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
+  exportCsv, greeting, lastDays, todayLine, useAgo, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import '../buyer/buyer.css';
 import '../buyer/receipt.css';
@@ -24,7 +24,7 @@ import { L } from '../i18n';
 import { MessageLine, PURGED_TEXT } from '../buyer/parts';
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
 /** PC back office where agents buy numbers; numbers bought there arrive here on the next sync. Override with VITE_OWNLINE_PC_URL. */
-const PC_URL: string = (import.meta.env.VITE_OWNLINE_PC_URL as string | undefined)?.trim() || 'https://pinclode.net/';
+import { PC_URL } from '../pc-url';
 type Connection = NonNullable<PcSession['connection']>;
 
 const NAV: NavGroup[] = [
@@ -171,8 +171,12 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
   const total = list?.length ?? 0;
   const sold = count('LEASED') + count('HELD') + count('LOCKED');
   const msgs = messages.data;
-  const week = useDaily(msgs, m => m.receivedAt, 7);
-  const trend = useDaily(msgs, m => m.receivedAt, range);
+  // Counted on the server: the message list only holds the latest page, which made the trend look like "all today".
+  const daily = useLoad(signal => api.pcMessagesDaily(30, signal), [], 60000);
+  const perDay = useMemo(() => new Map((daily.data ?? []).map(row => [row.day, row.count])), [daily.data]);
+  const series = (days: number) => lastDays(days).map((d, i, all) => ({ ...d, value: perDay.get(d.key) ?? 0, highlight: i === all.length - 1 }));
+  const week = series(7);
+  const trend = series(range);
   const trendTotal = trend.reduce((s, r) => s + r.value, 0);
   const codes = msgs?.filter(m => m.verificationCode).length ?? 0;
   const distribution: StackRow[] = (Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({ key: s, label: STATUS[s].label, value: count(s), tone: STATUS[s].tone })).filter(r => r.value);
@@ -193,7 +197,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
       <Kpi label={L('号码总数', 'Total numbers')} icon={Smartphone} value={list ? total : undefined} href="/agent/inventory" side={list && total ? <Ring value={sold / total * 100} tone="seal" label={L(`已售占比 ${Math.round(sold / total * 100)}%`, `${Math.round(sold / total * 100)}% sold`)} /> : undefined} foot={list && <span>{L('已售占比 · 含保留期与锁定', 'Sold share · incl. grace and held')}</span>} />
       <Kpi label={L('在售号码', 'Available')} icon={CheckCircle2} tone="ok" value={list ? count('AVAILABLE') : undefined} href="/agent/inventory?status=AVAILABLE" foot={list && (count('LOCKED') ? <Pill tone="info">{count('LOCKED')} {L('个正被买家锁定', 'held by buyers')}</Pill> : <span>{L('官方站可选号码', 'Listed on the official site')}</span>)} />
       <Kpi label={L('已售号码', 'Sold')} icon={ShieldCheck} tone="seal" value={list ? count('LEASED') : undefined} href="/agent/inventory?status=LEASED" foot={list && (list.filter(soon).length ? <Pill tone="warn">{list.filter(soon).length} {L('个 3 天内到期', 'expiring within 3 days')}</Pill> : <span>{L('号主正在使用', 'In use by owners')}</span>)} />
-      <Kpi label={L('近 7 天短信', 'SMS, last 7 days')} icon={MessageSquare} tone="info" value={msgs ? week.reduce((s, r) => s + r.value, 0) : undefined} href="/agent/messages" side={<Sparkline values={week.map(r => r.value)} />} foot={msgs && <span>{L('其中', 'incl.')} {codes} {L('条带验证码', 'with codes')}</span>} />
+      <Kpi label={L('近 7 天短信', 'SMS, last 7 days')} icon={MessageSquare} tone="info" value={daily.data ? week.reduce((s, r) => s + r.value, 0) : undefined} href="/agent/messages" side={<Sparkline values={week.map(r => r.value)} />} foot={msgs && <span>{L(`最近 ${msgs.length} 条里 ${codes} 条带验证码`, `${codes} of the latest ${msgs.length} have codes`)}</span>} />
     </div>
     <div className="oc-grid">
       <Panel span={7} title={L('待处理', 'Pending')} desc={L('按影响程度排序，点击直接定位', 'By impact — click to jump')}>{!list ? <SkeletonRows /> :
@@ -204,7 +208,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
     </div>
     <div className="oc-grid">
       <Panel span={8} title={L('短信趋势', 'Message trend')} desc={L('按收到时间统计最近的短信', 'Recent messages by time received')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
-        {!msgs ? <SkeletonRows rows={5} /> : <>
+        {daily.error && !daily.data ? <ErrorBox error={daily.error} onRetry={daily.reload} /> : !daily.data ? <SkeletonRows rows={5} /> : <>
           <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{L('条短信', 'messages')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div><div><b>{health.label}</b><span>{L('连接', 'Connection')}</span></div></div>
           {trendTotal ? <Bars key={range} rows={trend} unit={L(' 条', ' SMS')} /> : <Empty icon={MessageSquare} title={L('这段时间没有短信', 'No messages in this period')} desc={L('号码收到短信后，趋势会显示在这里。', 'The trend appears once your numbers receive messages.')} />}</>}
       </Panel>

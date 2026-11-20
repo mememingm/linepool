@@ -3,7 +3,7 @@ import { ArrowRight } from 'lucide-react';
 import { formatRechargeAmount } from '@linepool/contracts';
 import { AmountPicker } from './AmountPicker';
 import type { OwnlineRechargeOrder } from '@linepool/contracts/ownline';
-import { api } from '../api';
+import { api, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { usd } from '../money';
@@ -39,7 +39,9 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
   useEffect(() => {
     if (!order || credited || FINAL_FAILED.has(order.status)) return;
     let active = true;
-    const timer = window.setInterval(async () => {
+    let timer: number | undefined;
+    // One check at a time: the next starts 3 s after the previous finished, so slow gateway checks never pile up.
+    const check = async () => {
       try {
         await api.refreshRechargeOrder(order.id).catch(() => undefined);
         const latest = await api.rechargeOrder(order.id);
@@ -47,8 +49,10 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
         setOrder(latest);
         if (latest.creditedAt) creditedRef.current();
       } catch { /* keep polling */ }
-    }, 3000);
-    return () => { active = false; window.clearInterval(timer); };
+      if (active) timer = window.setTimeout(() => void check(), 3000);
+    };
+    timer = window.setTimeout(() => void check(), 3000);
+    return () => { active = false; window.clearTimeout(timer); };
   }, [order, credited]);
 
   const pay = async () => {
@@ -58,14 +62,18 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
     let idempotencyKey = attempt.current?.amountMinor === selected ? attempt.current.idempotencyKey : null;
     if (!idempotencyKey) { idempotencyKey = crypto.randomUUID(); attempt.current = { amountMinor: selected, idempotencyKey }; }
     setCreating(true); setError(undefined);
+    let answered = false;
     try {
       const created = await api.createRecharge({ amountMinor: selected, idempotencyKey });
+      answered = true;
       if (!created.redirectUrl) throw new Error(L('暂时无法打开支付页面，请重试。', 'The payment page is unavailable. Please try again.'));
       const url = created.redirectUrl.startsWith('/') ? `${created.redirectUrl}${created.redirectUrl.includes('?') ? '&' : '?'}popup=1` : created.redirectUrl;
       if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, '_blank');
       setOrder(created);
     } catch (failure) {
       tab?.close();
+      // Same rule as the balance page: only a lost response keeps the key for a replay.
+      if (answered || failure instanceof OwnlineApiError) attempt.current = null;
       setError(failure);
     } finally { setCreating(false); }
   };

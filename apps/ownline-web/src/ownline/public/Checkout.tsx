@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OwnlineHold, OwnlinePlan } from '@linepool/contracts/ownline';
-import { api, errorText, OwnlineApiError, takenAlternatives } from '../api';
+import { api, errorText, idempotencyKey, OwnlineApiError, takenAlternatives } from '../api';
 import { loginHref, useSession } from '../session';
 import { Button, Card, Countdown, ErrorBox, Loading, Notice, formatPhone, go, useLoad, useTitle } from '../ui';
 import { Pill } from '../console/kit';
@@ -60,6 +60,8 @@ export default function Checkout() {
 
   const plans: OwnlinePlan[] = hold.status === 'held' ? hold.hold.plans : offer.data?.plans ?? [];
   const selected = plans.find(plan => plan.days === planDays) ?? plans[0];
+  // One key per held number and chosen plan: a retry after a lost response replays the same order instead of charging twice.
+  const rentKey = useMemo(() => idempotencyKey(), [hold.status === 'held' ? hold.hold.id : null, selected?.days, selected?.quoteVersion]);
   const monthlyPoints = plans.find(plan => plan.days === 30)?.points ?? null;
   const aligned = Boolean(plans[0]?.firstDays);
   useEffect(() => { if (selected && selected.days !== planDays) setPlanDays(selected.days); }, [selected, planDays]);
@@ -74,7 +76,7 @@ export default function Checkout() {
     if (hold.status !== 'held' || !selected) return;
     setPaying(true); setPayError(null);
     try {
-      const order = await api.rent({ holdId: hold.hold.id, planDays: selected.days, quoteVersion: selected.quoteVersion });
+      const order = await api.rent({ holdId: hold.hold.id, planDays: selected.days, quoteVersion: selected.quoteVersion }, rentKey);
       paid.current = true;
       go(`/buy/result?order=${order.id}`);
     } catch (error) {

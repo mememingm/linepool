@@ -60,15 +60,17 @@ export class OwnlineConnectionWatch implements OnModuleInit, OnModuleDestroy {
       const due = state !== 'OK' && (state !== previous || Date.now() - sentAt > REMIND_MS);
       const recovered = state === 'OK' && previous !== 'OK';
       if (!due && !recovered) continue;
-      await this.notify(row, state, recovered);
+      // Remember the state only once someone was actually told; a failed send is retried on the next tick.
+      if (!await this.notify(row, state, recovered)) continue;
       await this.db.query(`INSERT INTO ownline_forward_worker_state(key,value) VALUES($1,$2)
         ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`, [key, `${state}|${Date.now()}`]);
     }
   }
 
-  private async notify(row: Watched, state: State, recovered: boolean) {
+  private async notify(row: Watched, state: State, recovered: boolean): Promise<boolean> {
     const site = this.environment.values.OWNLINE_PUBLIC_BASE_URL?.replace(/\/$/, '') ?? '';
-    const last = row.last_synced_at ? row.last_synced_at.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '从未';
+    const last = row.last_synced_at
+      ? row.last_synced_at.toLocaleString('zh-CN', { timeZone: this.environment.values.OWNLINE_TIME_ZONE, hour12: false }) : '从未';
     const account = `${row.shop_name}（PinClode 账号 ${row.external_account_id}）`;
     const [subject, text] = recovered
       ? [`已恢复：${row.shop_name} 号码同步正常`, `${account} 的号码和短信同步已经恢复。`]
@@ -80,7 +82,11 @@ export class OwnlineConnectionWatch implements OnModuleInit, OnModuleDestroy {
           [`${account} 超过 ${STALE_MINUTES} 分钟没有成功同步。可能是 PinClode 暂时不可用，或服务器 Worker 停了。`, '',
             `上次成功同步：${last}`, `可以打开 ${site}/agent 查看连接状态。`].join('\n')];
     const { email, chat } = this.targets;
-    if (email) await this.senders.sendMessage('EMAIL', email, null, row.shop_name, text, subject, undefined, false).catch(() => console.error('OwnLine connection alert email failed'));
-    if (chat) await this.senders.sendMessage('TELEGRAM', chat, null, row.shop_name, `${subject}\n\n${text}`).catch(() => console.error('OwnLine connection alert Telegram failed'));
+    let delivered = false;
+    if (email) await this.senders.sendMessage('EMAIL', email, null, row.shop_name, text, subject, undefined, false)
+      .then(() => { delivered = true; }, () => console.error('OwnLine connection alert email failed'));
+    if (chat) await this.senders.sendMessage('TELEGRAM', chat, null, row.shop_name, `${subject}\n\n${text}`)
+      .then(() => { delivered = true; }, () => console.error('OwnLine connection alert Telegram failed'));
+    return delivered;
   }
 }

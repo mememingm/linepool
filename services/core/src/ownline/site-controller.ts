@@ -43,7 +43,7 @@ export class OwnlineAccountController {
 @Controller('pc')
 @UseGuards(SessionGuard)
 export class OwnlinePcController {
-  constructor(private readonly connections: PcConnections, private readonly db: Database) {}
+  constructor(private readonly connections: PcConnections, private readonly db: Database, private readonly environment: Environment) {}
   /** Last read-log time per operator + number filter; the console polls, so one entry per 10 minutes is enough. */
   private readonly smsViewLogged = new Map<string, number>();
   /** The operator console shows buyers' SMS text and codes, so each view is recorded in admin_audit (071 retention scope). */
@@ -71,6 +71,14 @@ export class OwnlinePcController {
     const result = await this.connections.messages(request.user, input);
     await this.logSmsView(request.user.id, input.numberId, input.page);
     return result;
+  }
+  /** Per-day counts for the console trend chart (the message list is paged, so it cannot be counted client-side). */
+  @Get('messages/daily')
+  async daily(@Req() request: SessionRequest, @Query(new SchemaPipe(z.object({ days: z.coerce.number().int().min(1).max(90).default(30),
+    tz: z.string().max(64).optional() }))) input: { days: number; tz?: string }) {
+    // Use the browser's zone only if PostgreSQL knows it (its tzdata can lag Node's); otherwise the configured zone.
+    const known = input.tz ? (await this.db.query('SELECT 1 FROM pg_timezone_names WHERE name=$1', [input.tz])).rowCount : 0;
+    return { data: await this.connections.dailyCounts(request.user, input.days, known ? input.tz! : this.environment.values.OWNLINE_TIME_ZONE) };
   }
   @Post('messages/read')
   async read(@Req() request: SessionRequest, @Body(new SchemaPipe(pcReadInputSchema)) input: z.infer<typeof pcReadInputSchema>) {

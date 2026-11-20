@@ -91,12 +91,15 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     try {
       if (!connection.refresh_token) throw new MockPcFailure('REJECTED', 'REFRESH_TOKEN_MISSING');
       const tokens = await (connection.provider === 'pingcode' ? this.http : this.provider).refresh(connection.refresh_token);
-      await this.db.query(`UPDATE upstream_accounts SET access_token=$4,refresh_token=$5,access_expires_at=$6,
+      // The old refresh token is already spent, so the new pair must be kept even if the claim's deadline passed while
+      // waiting: the claim id + token_version still prove nobody else took this refresh over.
+      const saved = await this.db.query(`UPDATE upstream_accounts SET access_token=$4,refresh_token=$5,access_expires_at=$6,
         refresh_expires_at=$7::timestamptz,auth_status='ACTIVE',problem=NULL,
         refresh_claim_id=NULL,refresh_claim_deadline=NULL,token_version = (1 + token_version),next_poll_at=now()
-        WHERE id=$1 AND refresh_claim_id=$2 AND token_version=$3 AND auth_status='REFRESHING' AND refresh_claim_deadline>now()`,
+        WHERE id=$1 AND refresh_claim_id=$2 AND token_version=$3 AND auth_status='REFRESHING'`,
       [connection.id, connection.refresh_claim_id, connection.token_version, tokens.accessToken, tokens.refreshToken,
         tokens.accessExpiresAt, tokens.refreshExpiresAt]);
+      if (!saved.rowCount) console.error('PC token refresh succeeded but the claim was lost; the connection will need re-authorization', { connectionId: connection.id });
     } catch (failure) {
       const rejected = (failure instanceof MockPcFailure || failure instanceof PcHttpFailure) && failure.outcome === 'REJECTED';
       await this.db.query(`UPDATE upstream_accounts SET auth_status=$4,problem=$5,refresh_token=NULL,

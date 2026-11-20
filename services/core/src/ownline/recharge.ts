@@ -341,11 +341,14 @@ export class OwnlineRecharge {
       } catch (error) {
         if (error instanceof ApiFailure && error.getStatus() < 500) throw error;
         await this.markProviderUnavailable(client, order, error);
-        return { status: order.status === 'PENDING' ? 'CHECKING' : order.status };
+        return { status: order.status === 'PENDING' ? 'CHECKING' : order.status, applied: false };
       }
       const result = await this.applyObservation(client, order, verified.transaction, verified.notificationState, transactionId);
-      return { status: result.status };
+      return { status: result.status, applied: true };
     });
+    // The signed callback is the only path that credits a payment. If it could not be verified, the order is marked
+    // CHECKING (committed above) and the gateway gets a non-2xx so it keeps retrying instead of hearing "ok".
+    if (!outcome.applied) throw new ApiFailure(503, 'PAYMENT_NOTIFY_RETRY', 'Payment notification could not be verified yet; please retry');
     return { accepted: true, status: outcome.status, orderId: initial.id };
   }
 
@@ -509,25 +512,26 @@ export class OwnlineRecharge {
   }
 
   private async observeByRefresh(userId: string, orderId: string) {
+    // The gateway status call can take seconds, so it runs before any row is locked; the result is applied to a fresh,
+    // locked copy of the order. Holding the buyer's wallet lock across HTTP stalled checkout and exhausted the pool.
+    const { rows: [snapshot] } = await this.db.query<RechargeRow>(
+      `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline'`, [orderId, userId]);
+    if (!snapshot) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+    const transactionId = await this.restoreOrFindTransaction(snapshot);
+    let observed: { transaction: PayssionTransaction } | { error: unknown };
+    if (!transactionId) observed = { error: new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available') };
+    else {
+      this.restoreMock(snapshot);
+      try { observed = { transaction: await this.provider.details({ transactionId, orderId: snapshot.order_number, amountMinor: snapshot.amount_minor }) }; }
+      catch (error) { observed = { error }; }
+    }
     await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [orderId, userId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
-      const transactionId = await this.restoreOrFindTransaction(order);
-      if (!transactionId) {
-        await this.markProviderUnavailable(client, order, new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available'));
-        return;
-      }
-      this.restoreMock(order);
-      let transaction: PayssionTransaction;
-      try {
-        transaction = await this.provider.details({ transactionId, orderId: order.order_number, amountMinor: order.amount_minor });
-      } catch (error) {
-        await this.markProviderUnavailable(client, order, error);
-        return;
-      }
-      await this.applyObservation(client, order, transaction, null, transactionId);
+      if ('error' in observed) { await this.markProviderUnavailable(client, order, observed.error); return; }
+      await this.applyObservation(client, order, observed.transaction, null, transactionId!);
     });
   }
 

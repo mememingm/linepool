@@ -409,11 +409,15 @@ export async function runOwnlineSelfserveTests(db: Database, environment: Enviro
         assert.equal(visible.id, buyer.data.id);
         assert.equal(visible.canAdjustPoints, false);
         assert.equal(visible.balance, 1000 - plan.points);
-        for (const [agent, searched] of [[beta, email], [alpha, unrelated.data.email]] as const) {
-          const response = await send(server, environment, `/ownline/agent/buyers?search=${encodeURIComponent(searched)}`, { host: officialHost, cookie: agent.cookie });
-          assertStatus(response, 200);
-          assert.deepEqual(ownlineAgentBuyersSchema.parse(response.body.data).items, []);
-        }
+        // Another agent's console never sees this official purchaser.
+        const other = await send(server, environment, `/ownline/agent/buyers?search=${encodeURIComponent(email)}`, { host: officialHost, cookie: beta.cookie });
+        assertStatus(other, 200);
+        assert.deepEqual(ownlineAgentBuyersSchema.parse(other.body.data).items, []);
+        // Since 2026-11-18 the official shop's console lists every official-site user, read-only, even without a lease.
+        const everyone = await send(server, environment, `/ownline/agent/buyers?search=${encodeURIComponent(unrelated.data.email)}`, { host: officialHost, cookie: alpha.cookie });
+        assertStatus(everyone, 200);
+        const listed = ownlineAgentBuyersSchema.parse(everyone.body.data).items;
+        assert.deepEqual(listed.map(item => [item.id, item.canAdjustPoints]), [[unrelated.data.id, false]]);
         const denied = await send(server, environment, `/ownline/agent/buyers/${buyer.data.id}/points`, {
           host: officialHost, cookie: alpha.cookie, method: 'POST', headers: { 'Idempotency-Key': `denied-official-points-${randomUUID()}` },
           body: { delta: 100, reason: 'Official wallet must remain platform-managed' },

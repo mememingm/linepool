@@ -158,8 +158,8 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
           ORDER BY ledger.sequence DESC LIMIT 1`, [buyerUser.id]);
       assert.equal(ledger?.type, 'COMPENSATION');
       assert.equal(ledger?.delta, 7);
-      assert.equal(ledger?.description, '官方发放积分');
-      assert.equal(ledger?.request_payload.reason, '官方发放积分', 'the buyer-facing ledger stays neutral');
+      assert.equal(ledger?.description, '官方发放');
+      assert.equal(ledger?.request_payload.reason, '官方发放', 'the buyer-facing ledger stays neutral');
       assert.notEqual(ledger?.request_payload.reason, grantReason, 'the private reason is not written to the buyer ledger');
       assert.equal(ledger?.request_payload.actorId, adminUser.id);
       const { rows: [audit] } = await db.query<{ action: string; target_id: string; reason: string }>(

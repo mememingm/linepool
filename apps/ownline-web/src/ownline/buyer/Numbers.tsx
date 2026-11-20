@@ -204,10 +204,12 @@ function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; 
   const list = options.data?.options ?? [];
   const chosen = list.find(option => option.days === days) ?? list[list.length - 1];
   const monthlyPoints = list.find(option => option.days === 30)?.points ?? null;
+  // One key per chosen plan and quote: a retry replays the same renewal, a different choice is a new request.
+  const renewKey = useMemo(() => idempotencyKey(), [chosen?.days, chosen?.quoteVersion]);
   const submit = async () => {
     if (!chosen) return;
     setBusy(true); setError(null);
-    try { const order = await api.renew(lease.id, { planDays: chosen.days, quoteVersion: chosen.quoteVersion }); onDone(order.expiresAt ?? chosen.newExpiresAt); }
+    try { const order = await api.renew(lease.id, { planDays: chosen.days, quoteVersion: chosen.quoteVersion }, renewKey); onDone(order.expiresAt ?? chosen.newExpiresAt); }
     catch (failure) { setError(failure); if (failure instanceof OwnlineApiError && failure.code === 'PRICE_CHANGED') options.reload(); }
     finally { setBusy(false); }
   };
@@ -289,10 +291,11 @@ function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; bal
   const [error, setError] = useState<unknown>(null);
   const list = packs.data ?? [];
   const chosen = list.find(pack => pack.size === size) ?? list.find(pack => pack.points !== null);
+  const packKey = useMemo(() => idempotencyKey(), [chosen?.size, chosen?.points]);
   const submit = async () => {
     if (!chosen || chosen.points === null) return;
     setBusy(true); setError(null);
-    try { await api.buyPack(leaseId, { size: chosen.size }); onDone(); } catch (failure) { setError(failure); } finally { setBusy(false); }
+    try { await api.buyPack(leaseId, { size: chosen.size }, packKey); onDone(); } catch (failure) { setError(failure); } finally { setBusy(false); }
   };
   return <Modal title={L('买叠加包', 'Buy SMS pack')} desc={L('给这个号码增加短信额度', 'Add SMS quota to this number')} seal="包" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !chosen || chosen.points === null} onClick={submit}>{busy ? L('正在支付…', 'Paying…') : chosen?.points ? L(`支付 ${usd(chosen.points)}`, `Pay ${usd(chosen.points)}`) : L('即将开放', 'Coming soon')}</Button></>}>
     {packs.error ? <ErrorBox error={packs.error} onRetry={packs.reload} /> : !packs.data ? <Loading /> : <>

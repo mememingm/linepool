@@ -550,7 +550,7 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
     const { rows: [summary] } = await db.query<{ message: string }>(`SELECT mock.payload->>'message' AS message
       FROM ownline_forward_mock_deliveries mock JOIN ownline_forward_jobs job ON job.id=mock.job_id
       WHERE job.target_id=$1 AND job.message_id=ANY($2::uuid[]) AND job.aggregate_count=2`, [targetId, messageIds]);
-    assert.equal(summary?.message, '还有 2 条新短信');
+    assert.match(String(summary?.message), /^\+1 \(\d{3}\) \d{3}-\d{4} 还有 2 条新短信，请登录网站查看。$/);
 
     const queueLate = async (suffix: string) => {
       const receipt = await addReceipt(db, base, leased, suffix);
@@ -589,7 +589,7 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
     await db.query('UPDATE ownline_forward_jobs SET next_attempt_at=now(),locked_until=NULL WHERE id=$1', [secondLate.id]);
     await drainForwarding(forwarding);
     const retriedSummary = await db.query<{ message: string }>(`SELECT payload->>'message' AS message FROM ownline_forward_mock_deliveries WHERE job_id=$1`, [secondLate.id]);
-    assert.equal(retriedSummary.rows[0]?.message, '还有 2 条新短信', 'a retry retains the merged count');
+    assert.match(String(retriedSummary.rows[0]?.message), /^\+1 \(\d{3}\) \d{3}-\d{4} 还有 2 条新短信，请登录网站查看。$/, 'a retry retains the merged count');
 
     await db.query(`UPDATE ownline_forward_jobs SET sent_at=now() WHERE id IN (
       SELECT id FROM ownline_forward_jobs WHERE target_id=$1 AND status='SENT' AND sent_at<now()-interval '1 hour'
@@ -601,7 +601,7 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
     await db.query('UPDATE ownline_forward_jobs SET next_attempt_at=now(),locked_until=NULL WHERE id=$1', [singleLate.id]);
     await drainForwarding(forwarding);
     const singleSummary = await db.query<{ message: string }>(`SELECT payload->>'message' AS message FROM ownline_forward_mock_deliveries WHERE job_id=$1`, [singleLate.id]);
-    assert.equal(singleSummary.rows[0]?.message, '还有 1 条新短信');
+    assert.match(String(singleSummary.rows[0]?.message), /^\+1 \(\d{3}\) \d{3}-\d{4} 还有 1 条新短信，请登录网站查看。$/);
   });
 
   await test('OWF6 webhook destinations reject private or HTTP endpoints and signatures verify without network I/O', async () => {
@@ -770,7 +770,11 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
       process.env.OWNLINE_FORWARD_ENABLED = 'true';
       process.env.OWNLINE_FORWARD_MODE = 'real';
       for (const key of required) delete process.env[key];
-      assert.throws(() => new Environment(), /Real forwarding requires explicit configuration/);
+      // 2026-11-20: only the encryption key is mandatory; each channel turns on when its own settings exist.
+      assert.throws(() => new Environment(), /Real forwarding requires OWNLINE_FORWARD_SECRET_KEY/);
+      process.env.OWNLINE_FORWARD_SECRET_KEY = 'a'.repeat(64);
+      process.env.OWNLINE_TELEGRAM_BOT_TOKEN = '123456:test-token';
+      assert.throws(() => new Environment(), /OWNLINE_TELEGRAM_BOT_TOKEN and OWNLINE_TELEGRAM_BOT_USERNAME must be configured together/);
     } finally {
       for (const key of keys) {
         const value = previous.get(key);

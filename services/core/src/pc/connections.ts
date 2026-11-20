@@ -128,6 +128,18 @@ export class PcConnections {
       deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null })),
       pagination: { page: input.page, pageSize: input.pageSize, totalItems, totalPages: Math.ceil(totalItems / input.pageSize) } };
   }
+  /** Imported messages per calendar day in `timeZone` for the last `days` days (oldest first, zero days included). */
+  async dailyCounts(user: User, days: number, timeZone: string) {
+    const connection = (await this.own(user))!;
+    const { rows } = await this.db.query<{ day: string; count: number }>(`WITH span AS (
+        SELECT generate_series((now() AT TIME ZONE $4)::date-($3::int-1),(now() AT TIME ZONE $4)::date,interval '1 day')::date AS day)
+      SELECT to_char(span.day,'YYYY-MM-DD') AS day,count(r.external_message_id)::int AS count FROM span
+      LEFT JOIN provider_message_receipts r ON r.provider=$5 AND r.connection_id=$1 AND r.owner_agent_id=$2
+        AND r.processing_status='CONNECTION_IMPORTED'
+        AND ((r.normalized_payload->>'occurredAt')::timestamptz AT TIME ZONE $4)::date=span.day
+      GROUP BY span.day ORDER BY span.day`, [connection.id, user.agentId, days, timeZone, connection.provider]);
+    return rows;
+  }
   async read(user: User, ids: string[]) {
     const connection = (await this.own(user))!;
     const result = await this.db.query(`UPDATE provider_message_receipts SET connection_read_at=now()

@@ -1,3 +1,4 @@
+import { PC_URL } from '../pc-url';
 import { useState } from 'react';
 import { CalendarClock, Gift, Receipt, Users, Wallet } from 'lucide-react';
 import { api, OwnlineApiError } from '../api';
@@ -49,7 +50,7 @@ export function RevenuePage() {
 
         <Panel span={7} title={<span className="ol-row" style={{ gap: 8 }}><CalendarClock size={17} aria-hidden="true" />{L('需要在 PinClode 续费', 'Renew on PinClode')}</span>}
           desc={L('这些号码的买家租期比号码服务的有效期长。请在号码服务到期前到 PinClode 续费，同步后会自动从这里消失。', 'These rentals run past the number service period. Renew them on PinClode before that expiry; they leave this list after the next sync.')}
-          action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="https://pinclode.net/" target="_blank" rel="noreferrer">{L('打开 PinClode', 'Open PinClode')}</a>}>
+          action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href={PC_URL} target="_blank" rel="noreferrer">{L('打开 PinClode', 'Open PinClode')}</a>}>
           {!data ? <SkeletonRows rows={3} /> : !data.pcRenewals.length ? <Empty icon={CalendarClock} title={L('暂时不用续费', 'Nothing to renew')} desc={L('所有在租号码都在号码服务的有效期内。', 'Every active rental is covered by the number service period.')} />
             : <table className="ol-table"><thead><tr><th>{L('号码', 'Number')}</th><th>{L('号码服务到期', 'Service expiry')}</th><th>{L('买家到期', 'Rental ends')}</th><th /></tr></thead>
               <tbody>{data.pcRenewals.map(row => {
