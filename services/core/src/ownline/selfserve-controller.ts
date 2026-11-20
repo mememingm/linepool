@@ -97,6 +97,12 @@ export class OwnlineAgentSelfServeController {
     return { data: await this.listings.set(request.user, input) };
   }
 
+  /** List every sellable number in one request (no selection). */
+  @Post('numbers/list-all')
+  async listAll(@Req() request: SessionRequest) {
+    return { data: await this.listings.listAll(request.user) };
+  }
+
   @Get('buyers')
   async buyerList(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlineAgentBuyersQuerySchema)) query: { search?: string }) {
     return { data: await this.buyers.list(request.user, query.search) };

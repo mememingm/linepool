@@ -7,7 +7,7 @@ import type { PcSession } from '@linepool/contracts';
 import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { logout, useSession } from '../session';
-import { Button, ErrorBox, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
+import { Button, ErrorBox, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
@@ -311,10 +311,28 @@ function Inventory({ pc, numbers, shop }: Ctx) {
     } catch (error) { setListingError(error); }
     finally { numbers.reload(); setListingBusy(false); }
   };
+  // One click for the whole inventory: the server lists every sellable number, so nothing needs selecting.
+  const unlistedAvailable = list.filter(number => number.status === 'AVAILABLE' && !number.listed).length;
+  const [confirmAll, setConfirmAll] = useState(false);
+  const listAll = async () => {
+    if (listingBusy) return;
+    setConfirmAll(false); setListingBusy(true); setListingError(null); setListingNotice(null);
+    try {
+      const result = await api.listAllAgentNumbers();
+      setListingNotice(result.updated ? L(`已上架 ${result.updated} 个号码。`, `${result.updated} numbers listed.`) : L('没有可以上架的号码。', 'No numbers could be listed.'));
+      setSelectedIds(new Set()); setSelectionLimitHit(false);
+    } catch (error) { setListingError(error); }
+    finally { numbers.reload(); setListingBusy(false); }
+  };
   return <>
+    {confirmAll && <Modal title={L('上架全部可售号码', 'List all sellable numbers')} onClose={() => setConfirmAll(false)}
+      footer={<><Button variant="ghost" onClick={() => setConfirmAll(false)}>{L('取消', 'Cancel')}</Button><Button disabled={listingBusy} onClick={() => void listAll()}>{L('确认全部上架', 'List all')}</Button></>}>
+      <p>{L(`会把库存里所有能卖、还没上架的号码一次上架（目前约 ${unlistedAvailable} 个）。已售、过期、离线或冷却中的号码不受影响。之后可以随时勾选下架。`, `Every sellable number not yet listed (about ${unlistedAvailable} now) will be listed at once. Sold, expired, offline or cooling-down numbers are not affected. You can unlist any of them later.`)}</p>
+    </Modal>}
     <PageHead eyebrow={L('资源', 'Resources')} title={L('号码库存', 'Inventory')} lead={L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection. Only available numbers can be listed; resource and listing status are separate, and sold numbers show the owner\'s expiry.')}
       actions={<><Button variant="ghost" disabled={syncing} title={L('马上从号码服务拉取号码列表，适合刚在 PC 上买完号时使用', 'Pull the number list from the number service now — handy right after buying numbers on PC')} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('从号码服务同步', 'Sync from number service')}</Button>
         <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [[L('号码', 'Number'), L('区号', 'Area code'), L('资源状态', 'Resource status'), L('上架状态', 'Listing'), L('已售到期', 'Owner expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted'), n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+        <Button variant="ghost" disabled={listingBusy || !unlistedAvailable} title={L('不用勾选，一次上架全部可售号码', 'List every sellable number at once, no selection needed')} onClick={() => setConfirmAll(true)}><Store size={15} aria-hidden="true" />{L(`一键上架全部（${unlistedAvailable}）`, `List all (${unlistedAvailable})`)}</Button>
         <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
     <div className="oc-split">
       <section className="oc-panel">

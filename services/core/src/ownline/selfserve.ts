@@ -93,6 +93,33 @@ export class OwnlineListings {
       return { updated: ids.length, listed: input.listed };
     });
   }
+
+  /**
+   * One click: list every sellable, unlisted number of the agent's connection (no selection, no 500 cap).
+   * Same eligibility as the term-pricing pool refill; a PC-aligned shop also keeps its minimum days left.
+   */
+  async listAll(user: User) {
+    return this.db.transaction(async client => {
+      const shop = await this.shops.requireActiveAgentShop(user, client, true);
+      const { rows: [pricing] } = await client.query<{ min_list_days: number }>(
+        'SELECT min_list_days FROM ownline_shop_term_pricing WHERE shop_id=$1', [shop.shopId]);
+      const { rowCount } = await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+        SELECT n.id,$1,true,$3 FROM phone_numbers n
+        JOIN upstream_accounts a ON a.id=n.upstream_account_id
+        LEFT JOIN ownline_number_listings li ON li.number_id=n.id
+        WHERE n.upstream_account_id=$2 AND (li.number_id IS NULL OR (NOT li.listed AND li.shop_id=$1))
+          AND n.resource_status IN ('LOCAL','ONLINE') AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
+          AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
+          AND ($4::int IS NULL AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
+            OR n.resource_expires_at>=now()+$4::int*interval '24 hours')
+          AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+          AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
+        ON CONFLICT (number_id) DO UPDATE SET listed=true,updated_by=EXCLUDED.updated_by,updated_at=now()
+          WHERE ownline_number_listings.shop_id=EXCLUDED.shop_id`,
+      [shop.shopId, shop.connectionId, user.id, pricing?.min_list_days ?? null]);
+      return { updated: rowCount ?? 0, listed: true };
+    });
+  }
 }
 
 /** Agents see registered shop buyers and official-site customers with a lease from their shop. */

@@ -193,6 +193,7 @@ export const api = {
   openAgentShop: (input: OwnlineAgentOpenShopInput) => request('/ownline/agent/shop', R.agentShop, { method: 'POST', body: input }).then(r => r.data),
   uploadShopAsset: (kind: 'LOGO' | 'FAVICON', file: File) => request(`/ownline/agent/shop/assets/${kind}`, R.agentShop, { method: 'POST', body: file }).then(r => r.data),
   removeShopAsset: (kind: 'LOGO' | 'FAVICON') => request(`/ownline/agent/shop/assets/${kind}`, R.agentShop, { method: 'DELETE' }).then(r => r.data),
+  listAllAgentNumbers: () => request('/ownline/agent/numbers/list-all', data(z.object({ updated: z.number().int().nonnegative(), listed: z.boolean() })), { method: 'POST', body: {} }).then(r => r.data),
   setAgentListing: (input: OwnlineListingInput) => request('/ownline/agent/numbers/listing', data(z.object({ updated: z.number().int().nonnegative(), listed: z.boolean() })), { method: 'PATCH', body: input }).then(r => r.data),
   agentBuyers: (search: string, signal?: AbortSignal) => request(`/ownline/agent/buyers${q({ search })}`, R.agentBuyers, { signal }).then(r => r.data),
   adjustAgentBuyerPoints: (id: string, input: OwnlineAgentPointsInput, key: string) => request(`/ownline/agent/buyers/${encodeURIComponent(id)}/points`, R.agentPoints, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
