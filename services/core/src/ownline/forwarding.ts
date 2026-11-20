@@ -173,10 +173,13 @@ export class OwnlineForwarding {
   }
 
   private async shopNameFor(client: Pick<PoolClient, 'query'>, shopId: string) {
-    const { rows: [row] } = await client.query<{ shop_name: string | null }>(`SELECT COALESCE(NULLIF(profile.name,''),agent.name,'Shop') AS shop_name
+    // Agent-chosen shop names never become an email sender name (anyone could call a shop "Apple ID"); only the
+    // official shop's own name is used, everything else sends as OwnLine.
+    const { rows: [row] } = await client.query<{ shop_name: string | null }>(`SELECT CASE WHEN shop.kind='OFFICIAL'
+        THEN COALESCE(NULLIF(profile.name,''),agent.name) END AS shop_name
       FROM shops shop LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
       JOIN agents agent ON agent.id=shop.agent_id WHERE shop.id=$1 AND shop.site_id='ownline'`, [shopId]);
-    return row?.shop_name?.trim() || 'Shop';
+    return row?.shop_name?.trim() || 'OwnLine';
   }
 
   async list(userId: string, shopId: string) {
@@ -543,7 +546,7 @@ export class OwnlineForwarding {
         } else {
           const { rows: [message] } = await client.query<{ phone_number: string; sender: string; body: string;
             shop_name: string | null }>(`SELECT number.phone_number,message.sender,message.body,
-              COALESCE(NULLIF(profile.name,''),agent.name,'Shop') AS shop_name
+              CASE WHEN shop.kind='OFFICIAL' THEN COALESCE(NULLIF(profile.name,''),agent.name) END AS shop_name
             FROM ownline_forward_jobs job JOIN ownline_messages message ON message.id=job.message_id
             JOIN phone_numbers number ON number.id=message.number_id
             JOIN ownline_forward_targets target ON target.id=job.target_id
@@ -558,7 +561,7 @@ export class OwnlineForwarding {
             code: matchOwnlineCode(message.body)?.code ?? null, contentMode: target.content_mode } satisfies ForwardMessage;
           const content = aggregate ? `${formatPhone(message.phone_number)} 还有 ${aggregateCount} 条新短信，请登录网站查看。` : formatForwardMessage(forward);
           const subject = aggregate ? `还有 ${aggregateCount} 条新短信 · ${formatPhone(message.phone_number)}` : forwardEmailSubject(forward);
-          const shopName = message.shop_name?.trim() || 'Shop';
+          const shopName = message.shop_name?.trim() || 'OwnLine';
           const html = aggregate ? undefined : forwardEmailHtml(forward, shopName, this.environment.values.OWNLINE_PUBLIC_BASE_URL?.replace(/\/$/, '') ?? null);
           if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, target.channel, {
             destination: target.destination, message: content, aggregateCount,
