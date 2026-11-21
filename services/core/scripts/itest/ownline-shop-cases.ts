@@ -316,4 +316,105 @@ export async function runOwnlineShopTests(db: Database, environment: Environment
       await app.close();
     }
   });
+
+  await test('OW8b default shop addresses {slug}.{base} resolve, redirect and stay isolated', async () => {
+    const admin = await db.query<{ id: string }>(`SELECT id FROM users WHERE email='admin@ownline.local' AND role='ADMIN' AND account_status='ACTIVE'`);
+    assert.ok(admin.rows[0], 'seeded OwnLine administrator exists');
+    const adminToken = await createSession(db, admin.rows[0].id);
+    const gamma = await createAgent(db, environment, 'Gamma');
+    const delta = await createAgent(db, environment, 'Delta');
+    const base = 'shops.itest', former = 'old-shops.itest';
+    const scoped: Environment = Object.create(environment, {
+      values: { value: { ...environment.values, OWNLINE_SHOP_BASE_DOMAINS: [base, former] } },
+    });
+
+    class DefaultAddressModule {}
+    const runtimeDatabase = new Database(scoped);
+    Module({
+      controllers: [OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController],
+      providers: [
+        { provide: Database, useValue: runtimeDatabase }, { provide: Environment, useValue: scoped },
+        OwnlineShops, OwnlineScopes, Authentication, SessionGuard, AdminGuard,
+        { provide: APP_GUARD, useClass: OwnlineHostGuard },
+      ],
+    })(DefaultAddressModule);
+    const app = await NestFactory.create<NestExpressApplication>(DefaultAddressModule, { logger: false });
+    app.setGlobalPrefix('api');
+    configureOwnlineHttp(app);
+    app.use(cookieParser());
+    app.useGlobalFilters(new ApiErrorFilter());
+    try {
+      const server = await app.listen(0, '127.0.0.1');
+      const address = server.address();
+      assert.ok(address && typeof address !== 'string');
+      const origin = `http://127.0.0.1:${(address as AddressInfo).port}`;
+      const raw = async (host: string, path: string, token?: string) => {
+        const headers: Record<string, string> = { host };
+        if (token) headers.cookie = `${scoped.cookieName}=${token}`;
+        return ownlineHostFetch(`${origin}/api${path}`, { headers, redirect: 'manual' });
+      };
+      const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const tag = randomInt(100_000, 999_999);
+      const gammaSlug = `g${tag}-itest`, deltaSlug = `d${tag}-itest`;
+      const profile = (name: string) => ({ name, intro: '', contact: '', footer: '', theme: 'teal' });
+
+      const reserved = await send(origin, scoped.cookieName, '/ownline/admin/shops', adminToken, 'POST', {
+        agentId: gamma.agentId, kind: 'AGENT', slug: 'admin', profile: profile('Reserved'), reason: 'Reserved slug test',
+      });
+      assert.equal(reserved.status, 409);
+      assert.equal(reserved.body.error?.code, 'SHOP_SLUG_TAKEN');
+      for (const [agent, slug] of [[gamma, gammaSlug], [delta, deltaSlug]] as const) {
+        const opened = await send(origin, scoped.cookieName, '/ownline/admin/shops', adminToken, 'POST', {
+          agentId: agent.agentId, kind: 'AGENT', slug, profile: profile(`Shop ${slug}`), reason: 'Default address test',
+        });
+        assert.equal(opened.status, 201);
+      }
+      const gammaShop = ownlineAgentShopSchema.parse((await send(origin, scoped.cookieName, '/ownline/agent/shop', gamma.sessionToken)).body.data);
+      assert.equal(gammaShop?.shopHost, `${gammaSlug}.${base}`);
+      assert.equal(gammaShop?.primaryHost, null);
+      const shopIdOf = async (slug: string) => (await db.query<{ shop_id: string }>('SELECT shop_id FROM ownline_shop_profiles WHERE slug=$1', [slug])).rows[0]!.shop_id;
+      const gammaShopId = await shopIdOf(gammaSlug), deltaShopId = await shopIdOf(deltaSlug);
+
+      // The default address serves its own shop only.
+      const own = await send(origin, scoped.cookieName, `/ownline/shops/${gammaSlug}`, undefined, 'GET', undefined, `${gammaSlug}.${base}`);
+      assert.equal(own.status, 200);
+      const cross = await send(origin, scoped.cookieName, `/ownline/shops/${deltaSlug}`, undefined, 'GET', undefined, `${gammaSlug}.${base}`);
+      assert.equal(cross.status, 404);
+      // Back-office routes do not exist on a shop address.
+      assert.equal((await raw(`${gammaSlug}.${base}`, '/ownline/admin/shops', adminToken)).status, 404);
+      assert.equal((await raw(`${gammaSlug}.${base}`, '/ownline/agent/shop', gamma.sessionToken)).status, 404);
+      // Reserved, unknown, nested and bare-base hosts are not shops.
+      for (const host of [`www.${base}`, `admin.${base}`, `nobody-${tag}.${base}`, `x.${gammaSlug}.${base}`, base]) {
+        assert.equal((await raw(host, `/ownline/shops/${gammaSlug}`)).status, 404, host);
+      }
+      // A former base forwards to the current one, keeping the path.
+      const moved = await raw(`${gammaSlug}.${former}`, `/ownline/shops/${gammaSlug}`);
+      assert.equal(moved.status, 301);
+      assert.match(moved.headers.get('location') ?? '', new RegExp(`^http://${escape(`${gammaSlug}.${base}`)}(:\\d+)?/api/ownline/shops/${gammaSlug}$`));
+      // Hosts under our base domains are ours; agents cannot bind them as their own domains.
+      const scopes = app.get(OwnlineScopes);
+      assert.equal(scopes.isUnderShopBase(`${deltaSlug}.${base}`), true);
+      assert.equal(scopes.isUnderShopBase(`deep.${former}`), true);
+      assert.equal(scopes.isUnderShopBase('shop.example.com'), false);
+
+      // An active primary custom domain takes over: the default address forwards there.
+      const custom = `gamma-${tag}.itest-custom.test`;
+      await db.query(`INSERT INTO ownline_shop_domains(id,shop_id,hostname,status,is_primary,verification_token_hash,created_by,verified_at,activated_at)
+        VALUES($1,$2,$3,'ACTIVE',true,$4,$5,now(),now())`, [randomUUID(), gammaShopId, custom, createHash('sha256').update(randomBytes(32)).digest('hex'), gamma.userId]);
+      scopes.invalidate();
+      const takenOver = await raw(`${gammaSlug}.${base}`, '/ownline/site');
+      assert.equal(takenOver.status, 301);
+      assert.match(takenOver.headers.get('location') ?? '', new RegExp(`^http://${escape(custom)}(:\\d+)?/api/ownline/site$`));
+      const gammaAfter = ownlineAgentShopSchema.parse((await send(origin, scoped.cookieName, '/ownline/agent/shop', gamma.sessionToken)).body.data);
+      assert.equal(gammaAfter?.shopHost, custom);
+
+      // A suspended shop's default address goes dark.
+      assert.equal((await send(origin, scoped.cookieName, `/ownline/shops/${deltaSlug}`, undefined, 'GET', undefined, `${deltaSlug}.${base}`)).status, 200);
+      const suspended = await send(origin, scoped.cookieName, `/ownline/admin/shops/${deltaShopId}/suspend`, adminToken, 'POST', { reason: 'Suspend default address test' });
+      assert.equal(suspended.status, 201);
+      assert.equal((await raw(`${deltaSlug}.${base}`, `/ownline/shops/${deltaSlug}`)).status, 404);
+    } finally {
+      await app.close();
+    }
+  });
 }

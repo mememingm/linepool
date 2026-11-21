@@ -3,11 +3,12 @@ import { ArrowDown, ArrowUp, ExternalLink, Globe2, ImagePlus, Store, Trash2, Use
 import type { OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPointsInput, OwnlineAgentOpenShopInput, OwnlineNumberStatus, OwnlineShopBrand, OwnlineShopProfileInput } from '@linepool/contracts/ownline';
 import { api, idempotencyKey, OwnlineApiError } from '../api';
 import { Button, CopyButton, ErrorBox, Modal, Notice, useLoad, useTitle } from '../ui';
+import { useSite } from '../site';
 import { Empty, PageHead, Panel, Pill, SearchField, SkeletonRows } from '../console/kit';
 import { L } from '../i18n';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 
-type Shop = { slug: string; status: 'ACTIVE' | 'SUSPENDED'; kind: 'OFFICIAL' | 'AGENT'; profile: OwnlineShopProfileInput; brand: OwnlineShopBrand; primaryHost: string | null };
+type Shop = { slug: string; status: 'ACTIVE' | 'SUSPENDED'; kind: 'OFFICIAL' | 'AGENT'; profile: OwnlineShopProfileInput; brand: OwnlineShopBrand; primaryHost: string | null; shopHost: string | null };
 type ShopState = { data?: Shop | null; error?: unknown; loading: boolean; reload: () => void };
 type AgentNumberSummary = { status: OwnlineNumberStatus; area: string | null };
 type Domain = OwnlineAgentDomain;
@@ -35,15 +36,24 @@ function profileFor(name = ''): Profile {
   return { name, intro: '', contact: '', footer: '', theme: 'teal', brandColor: null };
 }
 
-function StorefrontLink({ shop }: { shop: Shop }) {
-  if (!shop.primaryHost) return <Notice tone="warn"><span>{L('店铺尚未绑定主域名。添加并激活域名后，才能打开买家店铺。', 'No primary domain is bound. Add and activate a domain before opening the buyer storefront.')}</span> <a href="/agent/domains">{L('去绑定域名', 'Bind a domain')}</a></Notice>;
+function storefrontUrl(host: string) {
   const url = new URL(window.location.href);
-  url.hostname = shop.primaryHost;
+  url.hostname = host;
   url.port = window.location.port;
   url.pathname = '/';
   url.search = '';
   url.hash = '';
-  return <a className="ol-btn ol-btn-ghost ol-btn-md" href={url.toString()} target="_blank" rel="noreferrer"><ExternalLink size={15} aria-hidden="true" />{L('打开店铺', 'Open storefront')}</a>;
+  return url.toString();
+}
+
+function StorefrontLink({ shop }: { shop: Shop }) {
+  if (!shop.shopHost) return <Notice tone="warn"><span>{L('店铺还没有买家访问地址。添加并激活域名后，才能打开买家店铺。', 'The shop has no buyer address yet. Add and activate a domain before opening the buyer storefront.')}</span> <a href="/agent/domains">{L('去绑定域名', 'Bind a domain')}</a></Notice>;
+  const url = storefrontUrl(shop.shopHost);
+  return <div className="ol-row">
+    <span className="ol-muted">{L('店铺地址', 'Shop address')}</span><strong className="ol-mono">{shop.shopHost}</strong>
+    <CopyButton text={url} label={L('复制链接', 'Copy link')} />
+    <a className="ol-btn ol-btn-ghost ol-btn-md" href={url} target="_blank" rel="noreferrer"><ExternalLink size={15} aria-hidden="true" />{L('打开店铺', 'Open storefront')}</a>
+  </div>;
 }
 
 function ShopGate({ shop, children }: { shop: ShopState; children: ReactNode }) {
@@ -154,7 +164,7 @@ export function SettingsPage({ shop, numbers }: { shop: ShopState; numbers: Agen
         </Panel>
         <Panel span={6} title={L('实时预览', 'Live preview')} desc={L('预览图片只读取服务端已保存的品牌素材。', 'Preview uses brand assets saved on the server.')}>
           <div className="oc-preview ol-shop" data-theme-preset={form.theme} style={{ '--agent-preview-color': form.brandColor ?? undefined } as CSSProperties}>
-            <div className="oc-preview-bar"><i /><i /><i /><span>{shop.data.primaryHost ?? L('尚未绑定主域名', 'No primary domain')}</span>{shop.data.brand.faviconUrl && <img src={shop.data.brand.faviconUrl} alt={L('浏览器图标', 'Browser icon')} style={{ width: 16, height: 16, objectFit: 'contain' }} />}</div>
+            <div className="oc-preview-bar"><i /><i /><i /><span>{shop.data.shopHost ?? L('尚无访问地址', 'No address yet')}</span>{shop.data.brand.faviconUrl && <img src={shop.data.brand.faviconUrl} alt={L('浏览器图标', 'Browser icon')} style={{ width: 16, height: 16, objectFit: 'contain' }} />}</div>
             <div className="oc-preview-body">
               {shop.data.brand.logoUrl && <img src={shop.data.brand.logoUrl} alt={L('店铺 Logo', 'Shop logo')} style={{ maxWidth: 150, maxHeight: 48, objectFit: 'contain', marginBottom: 12 }} />}
               <h3 style={{ color: form.brandColor ?? undefined }}>{form.name || L('店铺名称', 'Shop name')}</h3>
@@ -178,10 +188,12 @@ function OpenShopForm({ slug, setSlug, form, setForm, slugValid, busy, state, re
   const code = recovery instanceof OwnlineApiError ? recovery.code : '';
   const reconnect = ['AGENT_CONNECTION_REQUIRED', 'PC_CONNECTION_UNAVAILABLE', 'PC_CAPABILITY_UNAVAILABLE', 'PC_CAPABILITY_DISABLED'].includes(code);
   const alreadyOpen = code === 'SHOP_ALREADY_OPEN';
+  const site = useSite();
+  const base = site.kind === 'OFFICIAL' ? site.shopBaseDomain ?? null : null;
   return <Panel title={L('开设你的店铺', 'Open your shop')} desc={L('准备店铺地址与资料，提交后将创建你的买家店铺。', 'Choose a storefront address and profile. Submitting creates your buyer-facing shop.')}>
     <div className="ol-stack">
       <Notice>{L('买家在你的店铺用余额租号；余额由你充值，你在站外收款，平台不经手。', 'Buyers rent numbers in your shop from a balance. You top it up and collect payment off-site; the platform does not handle those payments.')}</Notice>
-      <label className="ol-field"><span>{L('店铺 slug', 'Store slug')}</span><input className="ol-input" required minLength={3} maxLength={32} pattern="[a-z0-9](?:[a-z0-9\-]{1,30}[a-z0-9])" value={slug} onChange={event => setSlug(event.target.value)} autoCapitalize="none" autoCorrect="off" /><small>{L('3–32 位，仅用小写字母、数字和连字符；首尾必须是字母或数字。买家访问地址使用已绑定的主域名。', '3–32 lowercase letters, digits or hyphens; start and end with a letter or digit. Buyers use the bound primary domain.')}</small></label>
+      <label className="ol-field"><span>{L('店铺 slug', 'Store slug')}</span><input className="ol-input" required minLength={3} maxLength={32} pattern="[a-z0-9](?:[a-z0-9\-]{1,30}[a-z0-9])" value={slug} onChange={event => setSlug(event.target.value)} autoCapitalize="none" autoCorrect="off" /><small>{L('3–32 位，仅用小写字母、数字和连字符；首尾必须是字母或数字。开店后不能修改。', '3–32 lowercase letters, digits or hyphens; start and end with a letter or digit. It cannot be changed after opening.')}</small>{base && <small>{L('开店后买家访问地址：', 'Buyer address after opening: ')}<strong className="ol-mono">{`${slugValid ? slug : 'your-shop'}.${base}`}</strong>{L('，无需自己准备域名。', ' — no domain of your own needed.')}</small>}</label>
       <ShopProfileFields form={form} setForm={setForm} />
       {Boolean(state.error) && <ErrorBox error={state.error} />}
       {reconnect && <Notice tone="warn">{L('当前 PC 连接无效、已过期或未启用整号租赁能力。请重新授权 PinClode，并确认“整号收码”已启用；完成后刷新本页再试。', 'The PC connection is invalid, expired or lacks whole-number rental capability. Re-authorize PinClode, make sure whole-number receiving is enabled, then refresh this page and try again.')} <a href="/agent/connection">{L('前往 PC 连接', 'Open PC connection')}</a></Notice>}
@@ -274,7 +286,7 @@ function BuyersContent() {
 
 export function DomainsPage({ shop }: { shop: ShopState }) {
   useTitle(L('店铺域名', 'Shop domains'));
-  return <><PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺域名', 'Shop domains')} lead={L('绑定买家访问的域名，并按页面显示配置 DNS 验证记录。', 'Connect buyer-facing domains and configure the DNS verification records shown here.')} /><ShopGate shop={shop}><DomainsContent /></ShopGate></>;
+  return <><PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺域名', 'Shop domains')} lead={L('可选。店铺开设后已有默认地址，可以直接给买家使用；想用自己的品牌域名时再在这里绑定，激活后默认地址会自动跳转到你的域名。', 'Optional. Your shop already has a default address buyers can use. Bind your own brand domain here if you want one; once it is active, the default address forwards to it.')} /><ShopGate shop={shop}><DomainsContent /></ShopGate></>;
 }
 
 function DomainsContent() {

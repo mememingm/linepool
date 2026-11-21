@@ -345,6 +345,8 @@ export type OwnlineShopBrand = z.infer<typeof ownlineShopBrandSchema>;
 export const ownlineAgentShopSchema = z.object({
   slug: z.string(), status: z.enum(['ACTIVE', 'SUSPENDED']), kind: z.enum(['OFFICIAL', 'AGENT']), profile: ownlineShopProfileInputSchema,
   brand: ownlineShopBrandSchema, primaryHost: z.string().nullable(),
+  /** Where buyers reach the shop: the primary custom domain, else the default `{slug}.{base}` address. */
+  shopHost: z.string().nullable(),
 }).nullable();
 /** POST /api/ownline/agent/shop — the signed-in PinClode agent opens its own shop. */
 export const ownlineAgentOpenShopInputSchema = z.strictObject({ slug: z.string().regex(/^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/), profile: ownlineShopProfileInputSchema });
@@ -355,7 +357,8 @@ export const ownlineShopAssetKindSchema = z.enum(['LOGO', 'FAVICON']);
 /** GET /api/ownline/site — what the current host serves. UNKNOWN hosts render a neutral not-found page. */
 export const ownlineSiteSchema = z.discriminatedUnion('kind', [
   /** `packs`: SMS packs can be bought (local mock only — real PinClode has no quota top-up API yet). */
-  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional() }),
+  /** `shopBaseDomain`: agent shops get the default address `{slug}.{shopBaseDomain}`; null when that is off. */
+  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional(), shopBaseDomain: z.string().nullable().optional() }),
   z.object({ kind: z.literal('SHOP'), shop: ownlineShopBrandSchema, packs: z.boolean().optional() }),
   z.object({ kind: z.literal('REDIRECT'), location: z.string() }),
   z.object({ kind: z.literal('UNKNOWN') }),

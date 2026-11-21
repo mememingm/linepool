@@ -24,7 +24,8 @@ const assetKindPipe = new SchemaPipe(ownlineShopAssetKindSchema);
 /** Host discovery, public shop images and the reverse-proxy certificate pre-check. No session. */
 @Controller('ownline')
 export class OwnlineSiteController {
-  constructor(private readonly shops: OwnlineShops, private readonly domains: OwnlineShopDomains, private readonly environment: Environment) {}
+  constructor(private readonly shops: OwnlineShops, private readonly domains: OwnlineShopDomains, private readonly environment: Environment,
+    private readonly scopes: OwnlineScopes) {}
 
   @Get('site')
   async site(@Req() request: Request) {
@@ -32,7 +33,8 @@ export class OwnlineSiteController {
     // SMS packs need a provider quota top-up; only the local mock sandbox has one (same rule as the module wiring).
     const config = this.environment.values;
     const packs = config.PC_MODE === 'mock' && config.LOCAL_SANDBOX && config.NODE_ENV !== 'production';
-    return { data: site.kind === 'OFFICIAL' || site.kind === 'SHOP' ? { ...site, packs } : site };
+    if (site.kind === 'OFFICIAL') return { data: { ...site, packs, shopBaseDomain: this.scopes.shopBaseDomains[0] ?? null } };
+    return { data: site.kind === 'SHOP' ? { ...site, packs } : site };
   }
 
   @Get('shop-assets/:id')

@@ -224,6 +224,9 @@ const schema = z.object({
   OWNLINE_REFERRAL_SETTLE_DAYS: z.coerce.number().int().min(0).max(90).default(0),
   // Hosts that serve the official shop, the agent workbench and the admin console (comma list; WEB_ORIGIN's host is always included).
   OWNLINE_OFFICIAL_HOSTS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
+  // Base domains that give every agent shop a default address `{slug}.{base}` (comma list; empty = off). The first is
+  // current and used for links; later ones are former bases whose shop addresses 301 to the current base.
+  OWNLINE_SHOP_BASE_DOMAINS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
   // How agent shop domains prove control: a DNS TXT record, or (non-production sandboxes only) an automatic mock pass.
   OWNLINE_DOMAIN_VERIFY: z.enum(['dns', 'mock']).default('dns'),
   // Optional CNAME target shown to agents when they point a domain at the site.

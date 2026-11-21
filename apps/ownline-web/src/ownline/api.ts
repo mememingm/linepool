@@ -67,7 +67,7 @@ export const shopPaymentSchema = z.object({
 });
 export type ShopPayment = z.infer<typeof shopPaymentSchema>;
 const adminShopPaymentSchema = shopPaymentSchema.extend({
-  shopId: z.string(), shopName: z.string(), agentName: z.string(), primaryHost: z.string().nullable(),
+  shopId: z.string(), shopName: z.string(), agentName: z.string(), primaryHost: z.string().nullable(), shopHost: z.string().nullable(),
 });
 const hostingContributionSchema = z.object({
   hostingUsdPerCardMonth: z.number(),

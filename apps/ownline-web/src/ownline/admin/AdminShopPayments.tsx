@@ -30,17 +30,17 @@ export function ShopPayments() {
     {list.error ? <ErrorBox error={list.error} onRetry={list.reload} /> : !list.data ? <Panel><SkeletonRows rows={4} /></Panel>
       : !items.length ? <Panel><Empty icon={CreditCard} title={L('还没有代理店铺', 'No agent shops yet')} /></Panel>
       : <Panel pad={false}><table className="ol-table"><thead><tr>
-        <th>{L('店铺', 'Shop')}</th><th>{L('店铺 ID', 'Shop ID')}</th><th>{L('主域名', 'Primary domain')}</th><th>{L('联系方式', 'Contact')}</th><th>{L('申请时间', 'Applied')}</th><th>{L('状态', 'Status')}</th><th />
+        <th>{L('店铺', 'Shop')}</th><th>{L('店铺 ID', 'Shop ID')}</th><th>{L('店铺地址', 'Shop address')}</th><th>{L('联系方式', 'Contact')}</th><th>{L('申请时间', 'Applied')}</th><th>{L('状态', 'Status')}</th><th />
       </tr></thead><tbody>{items.map(item => <tr key={item.shopId}>
         <td><div>{item.shopName}</div><div className="ol-muted" style={{ fontSize: 12 }}>{item.agentName}</div>{item.note && <div className="ol-muted" style={{ fontSize: 12 }}>{item.note}</div>}</td>
         <td className="ol-mono" style={{ fontSize: 12 }}>{item.shopId}</td>
-        <td>{item.primaryHost ?? <span className="ol-muted">{L('未绑定', 'None')}</span>}</td>
+        <td>{item.shopHost ?? <span className="ol-muted">{L('无', 'None')}</span>}</td>
         <td>{item.contact ?? '—'}</td>
         <td>{formatTime(item.appliedAt)}</td>
         <td><Pill tone={STATUS[item.status].tone}>{STATUS[item.status].label}</Pill>{item.status === 'REJECTED' && item.reviewReason && <div className="ol-muted" style={{ fontSize: 12 }}>{item.reviewReason}</div>}</td>
         <td style={{ textAlign: 'right' }}>{item.status === 'PENDING' && <Button size="sm" variant="ghost" onClick={() => setReject(item)}>{L('驳回', 'Decline')}</Button>}</td>
       </tr>)}</tbody></table></Panel>}
-    {items.some(item => item.status === 'PENDING' && !item.primaryHost) && <div style={{ marginTop: 12 }}><Notice tone="warn">{L('有申请的店铺还没绑定主域名。没有域名，买家无法访问代理店，付款后也没法跳回店铺。', 'Some applicants have no primary domain yet. Without one, buyers cannot reach the shop or return to it after paying.')}</Notice></div>}
+    {items.some(item => item.status === 'PENDING' && !item.shopHost) && <div style={{ marginTop: 12 }}><Notice tone="warn">{L('有申请的店铺还没有访问地址。没有地址，买家无法访问代理店，付款后也没法跳回店铺。', 'Some applicants have no shop address yet. Without one, buyers cannot reach the shop or return to it after paying.')}</Notice></div>}
     {reject && <RejectModal item={reject} onClose={() => setReject(null)} onDone={() => { setReject(null); list.reload(); }} />}
   </>;
 }

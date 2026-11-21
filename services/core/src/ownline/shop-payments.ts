@@ -89,15 +89,16 @@ export class OwnlineShopPayments {
     if (config.PAYMENT_MODE !== 'real' || config.PAYMENT_PROVIDER !== 'epusdt') return null;
     const entry = this.configured(shopId);
     if (!entry) return null;
-    const { rows: [shop] } = await this.db.query<{ primary_host: string | null }>(`SELECT
+    const { rows: [shop] } = await this.db.query<{ slug: string | null; primary_host: string | null }>(`SELECT p.slug,
         (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=s.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
-      FROM shops s WHERE s.id=$1 AND s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE'`, [shopId]);
+      FROM shops s LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id WHERE s.id=$1 AND s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE'`, [shopId]);
     if (!shop) return null;
-    // After paying, send the buyer back to the same path on the shop's own domain.
+    // After paying, send the buyer back to the same path on the shop's own domain or default address.
     let redirectUrl: string | undefined;
-    if (config.EPUSDT_REDIRECT_URL && shop.primary_host) {
+    const shopHost = this.scopes.shopHost(shop.slug, shop.primary_host);
+    if (config.EPUSDT_REDIRECT_URL && shopHost) {
       const official = new URL(config.EPUSDT_REDIRECT_URL);
-      redirectUrl = `${this.scopes.originFor(shop.primary_host)}${official.pathname}${official.search}`;
+      redirectUrl = `${this.scopes.originFor(shopHost)}${official.pathname}${official.search}`;
     }
     const key = JSON.stringify([entry.pid, entry.secretKey, entry.network, entry.token, redirectUrl]);
     const cached = this.providers.get(shopId);
@@ -156,13 +157,14 @@ export class OwnlineShopPayments {
   }
 
   async adminList() {
-    const { rows } = await this.db.query<{ id: string; name: string | null; agent_name: string; primary_host: string | null }>(`SELECT s.id,
-        NULLIF(p.name,'') AS name,g.name AS agent_name,
+    const { rows } = await this.db.query<{ id: string; name: string | null; agent_name: string; slug: string | null; primary_host: string | null }>(`SELECT s.id,
+        NULLIF(p.name,'') AS name,g.name AS agent_name,p.slug,
         (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=s.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
       FROM shops s JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
       WHERE s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE' ORDER BY s.created_at DESC,s.id`);
     const items = await Promise.all(rows.map(async row => ({
       shopId: row.id, shopName: row.name ?? row.agent_name, agentName: row.agent_name, primaryHost: row.primary_host,
+      shopHost: this.scopes.shopHost(row.slug, row.primary_host),
       ...await this.view(row.id),
     })));
     const order: Record<OwnlineShopPaymentStatus, number> = { PENDING: 0, ACTIVE: 1, DISABLED: 2, REJECTED: 3, NONE: 4 };

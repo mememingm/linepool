@@ -7,7 +7,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { shopHasPlanSql, type SqlClient } from './commerce-common.js';
-import { OwnlineScopes, type OwnlineScope } from './scope.js';
+import { OwnlineScopes, RESERVED_SHOP_LABELS, normalizeHost, type OwnlineScope } from './scope.js';
 
 const areaLocations: Record<string, { state: string; city: string }> = {
   '213': { state: 'CA', city: 'Los Angeles' },
@@ -183,6 +183,7 @@ export class OwnlineShops {
           if (rowCount) throw new ApiFailure(409, 'OFFICIAL_SHOP_EXISTS', 'An official shop is already active; suspend it first');
         }
         if (input.slug) {
+          if (RESERVED_SHOP_LABELS.has(input.slug)) throw new ApiFailure(409, 'SHOP_SLUG_TAKEN', 'This shop address is already in use');
           const { rowCount } = await client.query('SELECT 1 FROM ownline_shop_profiles WHERE slug=$1', [input.slug]);
           if (rowCount) throw new ApiFailure(409, 'SHOP_SLUG_TAKEN', 'This shop address is already in use');
         }
@@ -267,7 +268,8 @@ export class OwnlineShops {
   }
 
   private agentShopView(row: ShopProfileRow) {
-    return { slug: row.slug ?? '', status: row.status, kind: row.kind, profile: profileView(row), brand: brandView(row), primaryHost: row.primary_host };
+    return { slug: row.slug ?? '', status: row.status, kind: row.kind, profile: profileView(row), brand: brandView(row), primaryHost: row.primary_host,
+      shopHost: row.kind === 'OFFICIAL' ? normalizeHost(new URL(this.environment.values.WEB_ORIGIN!).host) : this.scopes.shopHost(row.slug, row.primary_host) };
   }
 
   async agentShop(user: User) {
@@ -297,7 +299,7 @@ export class OwnlineShops {
         const { rowCount: existing } = await client.query(`SELECT 1 FROM shops WHERE site_id='ownline' AND agent_id=$1 AND status='ACTIVE' FOR UPDATE`, [agentId]);
         if (existing) throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'You already have a shop');
         const { rowCount: slugTaken } = await client.query('SELECT 1 FROM ownline_shop_profiles WHERE slug=$1', [input.slug]);
-        if (slugTaken) throw new ApiFailure(409, 'SHOP_SLUG_TAKEN', 'This shop address is already in use');
+        if (slugTaken || RESERVED_SHOP_LABELS.has(input.slug)) throw new ApiFailure(409, 'SHOP_SLUG_TAKEN', 'This shop address is already in use');
         const id = randomUUID();
         await client.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by) VALUES($1,'ownline','AGENT',$2,$3,$4)`,
           [id, agentId, connection.connection_id, user.id]);

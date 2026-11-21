@@ -204,7 +204,7 @@ export class OwnlineShopDomains {
 
   async add(user: User, rawHostname: string) {
     const hostname = normalizeHost(rawHostname);
-    if (!hostname || this.scopes.officialHosts.has(hostname)) throw new ApiFailure(409, 'DOMAIN_UNAVAILABLE', 'This domain cannot be used');
+    if (!hostname || this.scopes.officialHosts.has(hostname) || this.scopes.isUnderShopBase(hostname)) throw new ApiFailure(409, 'DOMAIN_UNAVAILABLE', 'This domain cannot be used');
     try {
       await this.db.transaction(async client => {
         const shop = await this.shops.requireActiveAgentShop(user, client, true);
