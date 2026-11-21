@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { calculateRechargePoints, rechargeRulesSchema, type PaginatedResponse, type RechargeRules } from '@linepool/contracts';
 import type {
   OwnlineAdminRechargeQuery,
@@ -150,8 +150,50 @@ function decodeNotificationOrderId(rawBody: string | Uint8Array): string {
   return orderId;
 }
 
+const STALE_SWEEP_MS = 10 * 60_000;
+const STALE_CHECK_AFTER = '1 hour';
+const STALE_FORCE_EXPIRE_AFTER = '24 hours';
+const STALE_BATCH = 20;
+
 @Injectable()
-export class OwnlineRecharge {
+export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
+  private staleTimer?: NodeJS.Timeout;
+
+  onModuleInit() {
+    if (!this.environment.isApi || this.environment.siteId !== 'ownline' || this.environment.values.PAYMENT_MODE !== 'real') return;
+    this.staleTimer = setInterval(() => void this.expireStale().catch(error => console.error('OwnLine recharge stale sweep failed', {
+      type: error instanceof Error ? error.name : 'unknown',
+    })), STALE_SWEEP_MS);
+    this.staleTimer.unref();
+  }
+
+  onModuleDestroy() { clearInterval(this.staleTimer); }
+
+  /**
+   * Abandoned checkouts otherwise stay PENDING until the buyer reopens them. Orders older than an hour are re-checked
+   * with their gateway (expired there -> EXPIRED); anything still open after a day is closed locally unless the gateway
+   * has seen a payment. A late signed callback can still credit an EXPIRED order, so closing one never loses money.
+   */
+  async expireStale(): Promise<void> {
+    const { rows } = await this.db.query<{ id: string; user_id: string }>(
+      `SELECT r.id,r.user_id FROM recharge_orders r
+        WHERE r.sales_storefront_id='ownline' AND r.status IN ('PENDING','CHECKING')
+          AND r.created_at < now() - $1::interval
+        ORDER BY r.created_at LIMIT $2`, [STALE_CHECK_AFTER, STALE_BATCH]);
+    for (const row of rows) {
+      try { await this.observeByRefresh(row.user_id, row.id); }
+      catch { /* gateway or lookup trouble: the local cut-off below still applies */ }
+      await this.db.transaction(async client => {
+        await lockPointAccount(client, row.user_id, true);
+        const { rows: [order] } = await client.query<RechargeRow>(
+          `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.status IN ('PENDING','CHECKING')
+            AND r.created_at < now() - $2::interval FOR UPDATE`, [row.id, STALE_FORCE_EXPIRE_AFTER]);
+        if (!order || rechargeMeta(order.source_payload).providerState === 'paid_awaiting_callback') return;
+        await this.persistMeta(client, order, {}, { status: 'EXPIRED', lastError: 'RECHARGE_STALE_EXPIRED' });
+      });
+    }
+  }
+
   constructor(
     private readonly recharge: Recharge,
     private readonly db: Database,
