@@ -252,8 +252,11 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       if (!this.usableRules(rules)) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'OwnLine recharge requires a USD exchange rate and amount presets');
       if (!this.paymentAvailability(context.provider).available) throw new ApiFailure(409, 'PAYMENT_NOT_CONFIGURED', 'OwnLine payment is not available');
       const policy = this.amountPolicy(rules);
-      if (input.amountMinor % 100 !== 0 || input.amountMinor < policy.minimumMinor || input.amountMinor > policy.maximumMinor) {
-        throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', `Enter a whole dollar amount between ${policy.minimumMinor / 100} and ${policy.maximumMinor / 100}`);
+      const isTestAmount = policy.presetsMinor.includes(input.amountMinor) && input.amountMinor === this.environment.values.OWNLINE_RECHARGE_TEST_CENTS;
+      const { OWNLINE_RECHARGE_MIN: min, OWNLINE_RECHARGE_MAX: max } = this.environment.values;
+      const wholeMinimum = Math.min(min, max) * 100;
+      if (!isTestAmount && (input.amountMinor % 100 !== 0 || input.amountMinor < wholeMinimum || input.amountMinor > policy.maximumMinor)) {
+        throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', `Enter a whole dollar amount between ${wholeMinimum / 100} and ${policy.maximumMinor / 100}`);
       }
       const converted = calculateRechargePoints(input.amountMinor, policy);
       if (converted.error) throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount cannot be converted to points');
@@ -509,6 +512,10 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const minimumMinor = Math.min(min, max) * 100, maximumMinor = Math.max(min, max) * 100;
     const presetsMinor = [...new Set(presets.map(dollars => dollars * 100))]
       .filter(amount => amount >= minimumMinor && amount <= maximumMinor).sort((a, b) => a - b);
+    // The test amount is one extra preset (the published minimum drops to it so the rules stay consistent);
+    // custom amounts are still checked against the whole-dollar [min, max] in createOrder.
+    const test = this.environment.values.OWNLINE_RECHARGE_TEST_CENTS;
+    if (test && presetsMinor.length < 12) return { ...rules, minimumMinor: test, maximumMinor, presetsMinor: [test, ...presetsMinor] };
     return { ...rules, minimumMinor, maximumMinor, presetsMinor };
   }
 

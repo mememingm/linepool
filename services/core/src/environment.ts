@@ -143,6 +143,8 @@ const schema = z.object({
     .refine(list => list.length > 0 && list.length <= 12 && list.every(item => Number.isSafeInteger(item) && item > 0), 'OWNLINE_RECHARGE_PRESETS must be 1-12 positive whole dollar amounts'),
   OWNLINE_RECHARGE_MIN: z.coerce.number().int().min(1).default(1),
   OWNLINE_RECHARGE_MAX: z.coerce.number().int().min(1).max(1_000_000).default(100_000),
+  /** Optional extra quick-pick in US cents below the whole-dollar rule, for cheap real-payment tests (e.g. 10 = $0.10). Unset = none. */
+  OWNLINE_RECHARGE_TEST_CENTS: z.coerce.number().int().min(1).max(99).optional(),
   EPUSDT_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
   EPUSDT_PID: z.string().trim().optional(),
   EPUSDT_SECRET_KEY: z.string().trim().optional(),
