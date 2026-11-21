@@ -71,7 +71,7 @@ export default function WelcomePasswordRecovery({ reset }: { reset: boolean }) {
         {changed ? <a className="lp-welcome-submit" href="/login">{p.t('返回登录')}</a> : <p className="lp-welcome-auth-switch">{reset && <a href="/forgot-password">{p.t('重新申请重置链接')}</a>}<a href="/login">{p.t('返回登录')}</a></p>}
         <div className="lp-welcome-account-note">{brand.isShop
           ? <p>{p.locale === 'en-US' ? 'For buyer accounts at this shop. Contact the shop owner if you cannot access your registered email.' : '仅适用于本店买家账号。无法使用注册邮箱时，请联系店主。'}</p>
-          : <><p>{p.t('仅适用本站普通账号。PinClode 代理请通过 PinClode 重新授权。')}</p><p>{p.t('无法使用注册邮箱时，请联系管理员协助重置密码。')}</p><a href="/agent">{p.t('使用 PinClode 登录代理中心')}</a></>}
+          : <p>{p.t('无法使用注册邮箱时，请联系管理员协助重置密码。')}</p>}
           <p>{p.t('重置链接 30 分钟内有效，且只能使用一次。')}</p></div>
       </section>
     </div>

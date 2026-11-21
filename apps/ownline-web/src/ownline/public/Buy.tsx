@@ -1,5 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import type { OwnlinePublicNumber } from '@linepool/contracts/ownline';
 import { api } from '../api';
+import { usd } from '../money';
+import { EGGS } from './eggs';
 import { Button, Card, Empty, ErrorBox, Loading, formatPhone, go, useLoad, useTitle } from '../ui';
 import { TierBills, type Tier } from './TierBills';
 import { PublicLayout } from './PublicLayout';
@@ -19,8 +22,9 @@ export function Steps({ current }: { current: number }) {
 /** /buy and /buy/us → tier cards; /buy/us/:area → the same with that area code preselected (links from the home map). */
 export default function Buy({ path }: { path: string }) {
   const [, , country, area] = path.split('/');
-  if (country && country !== 'us' && country !== 'areas') return <PublicLayout active="buy"><main className="ol-main"><Empty title={L('目前仅支持美国号码', 'Only US numbers are available for now')}><a href="/buy">{L('去选美国号码', 'Pick a US number')}</a></Empty></main></PublicLayout>;
+  if (country && country !== 'us' && country !== 'areas' && country !== 'pick') return <PublicLayout active="buy"><main className="ol-main"><Empty title={L('目前仅支持美国号码', 'Only US numbers are available for now')}><a href="/buy">{L('去选美国号码', 'Pick a US number')}</a></Empty></main></PublicLayout>;
   if (country === 'areas') return <AreaStep />;
+  if (country === 'pick') return <PickStep />;
   return <TierStep key={area ?? 'all'} area={area ?? null} />;
 }
 
@@ -47,7 +51,7 @@ function AreaStep() {
 
 /**
  * /buy — tier selling (2026-11-20): the buyer picks a first-period tier (and optionally an area code); the server picks a
- * random number in it and checkout shows and locks that number. The full number list is never shown.
+ * random number in it and checkout shows and locks that number. /buy/pick is the optional self-pick list.
  */
 function TierStep({ area: initialArea }: { area: string | null }) {
   useTitle(L('选择时长档位', 'Choose a tier'));
@@ -89,7 +93,92 @@ function TierStep({ area: initialArea }: { area: string | null }) {
           {busy === tier.maxDays ? L('正在分配…', 'Assigning…') : tier.available ? L('随机分配一个号码 →', 'Assign me a number →') : L('这一档已售完', 'Sold out')}</Button>} />
         <p className="ol-muted" style={{ marginTop: 14 }}>{L('分配后号码会为你保留 10 分钟。不想要这个号码，返回这里再分配一次即可。', 'The assigned number is held for you for 10 minutes. Not keen on it? Come back and assign again.')}</p>
       </>}
+    <div className="ol-row" style={{ marginTop: 28, gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+      <span className="ol-muted">{L('想要指定城市，或者带吉利数字的靓号？', 'Want a particular city or memorable digits?')}</span>
+      <a className="ol-btn ol-btn-ghost ol-btn-sm" href={`/buy/pick${area ? `?area=${area}` : ''}`}>{L('自己挑号码 →', 'Pick the number yourself →')}</a>
+    </div>
   </main></PublicLayout>;
+}
+
+/**
+ * /buy/pick — self-pick (restored 2026-11-21): choose an area code and search digits anywhere in the number (server-side),
+ * then open the same checkout. Price follows the number's remaining days, exactly as with tiers.
+ */
+function PickStep() {
+  useTitle(L('自己挑号码', 'Pick a number'));
+  const params = new URLSearchParams(window.location.search);
+  const [area, setArea] = useState(() => /^[2-9]\d{2}$/.test(params.get('area') ?? '') ? params.get('area')! : '');
+  const [input, setInput] = useState(() => (params.get('digits') ?? '').replace(/\D/g, '').slice(0, 7));
+  const [digits, setDigits] = useState(input);
+  useEffect(() => { const timer = window.setTimeout(() => setDigits(input), 350); return () => window.clearTimeout(timer); }, [input]);
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (area) next.set('area', area);
+    if (digits) next.set('digits', digits);
+    window.history.replaceState(null, '', `/buy/pick${next.size ? `?${next}` : ''}`);
+  }, [area, digits]);
+  const areas = useLoad(signal => api.areas(signal));
+  const first = useLoad(signal => api.numbers({ area: area || null, digits }, signal), [area, digits]);
+  const [pages, setPages] = useState<OwnlinePublicNumber[][]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [more, setMore] = useState<{ loading: boolean; error?: unknown }>({ loading: false });
+  useEffect(() => { if (first.data) { setPages([first.data.items]); setCursor(first.data.nextCursor); } }, [first.data]);
+  const loadMore = async () => {
+    if (!cursor) return;
+    setMore({ loading: true });
+    try { const next = await api.numbers({ area: area || null, digits, cursor }); setPages(current => [...current, next.items]); setCursor(next.nextCursor); setMore({ loading: false }); }
+    catch (error) { setMore({ loading: false, error }); }
+  };
+  const items = first.loading ? [] : pages.flat();
+  const areaList = (areas.data?.areas ?? []).filter(item => item.available > 0);
+  const aligned = items.some(item => item.firstDays);
+  return <PublicLayout active="buy"><main className="ol-main">
+    <Steps current={0} />
+    <div className="ol-page-head"><div><h1>{L('自己挑号码', 'Pick the number yourself')}</h1>
+      <p>{L('选区号、输入想要的数字（比如 520、888），挑中哪个就买哪个。价格按号码剩余天数计算，和档位一样。', 'Choose an area code and type the digits you want (e.g. 888). Price follows the days the number has left, same as the tiers.')}</p></div>
+      <div className="ol-row" style={{ gap: 10, alignItems: 'center' }}>
+        <select className="ol-select" style={{ minWidth: 220 }} value={area} onChange={event => setArea(event.target.value)} aria-label={L('区号', 'Area code')}>
+          <option value="">{L('不限区号', 'Any area')}</option>
+          {area && !areaList.some(item => item.code === area) && <option value={area}>{area}</option>}
+          {areaList.map(item => <option key={item.code} value={item.code}>{item.code} · {[areaCity(item.code, item.city), item.state].filter(Boolean).join(', ') || L('美国', 'US')} · {L(`${item.available} 个`, `${item.available}`)}</option>)}
+        </select>
+        <a className="ol-btn ol-btn-quiet ol-btn-sm" href={area ? `/buy/us/${area}` : '/buy'}>{L('← 按档位随机分配', '← Random by tier')}</a></div></div>
+    <label className="ol-tail">
+      <span>{L('想要的数字', 'Digits you want')}</span>
+      <input className="ol-input" inputMode="numeric" maxLength={7} autoComplete="off" value={input} placeholder={L('比如 520', 'e.g. 520')} onChange={event => setInput(event.target.value.replace(/\D/g, ''))} />
+      <b>{first.loading ? L('正在找…', 'Searching…') : L(`${items.length}${cursor ? '+' : ''} 个号码`, `${items.length}${cursor ? '+' : ''} numbers`)}</b>
+    </label>
+    {digits && EGGS[digits] && <p className="ol-tail-egg"><b className="ol-hl">{EGGS[digits]}</b></p>}
+    {first.error ? <ErrorBox error={first.error} onRetry={first.reload} /> : first.loading ? <Loading label={L('正在读取号码', 'Loading numbers')} />
+      : !items.length ? <Empty title={digits ? L(`没有包含 ${digits} 的号码`, `No number contains ${digits}`) : area ? L('这个区号暂时没有可选号码', 'No numbers in this area code right now') : L('暂时没有可选号码', 'No numbers available right now')}>
+        <span>{digits ? L('试着少输几位，或者把区号改成“不限”。', 'Try fewer digits, or set the area code to any.') : L('号码补货后会显示在这里。', 'New numbers will show up here once restocked.')}</span></Empty>
+      : <><div className="ol-table-wrap ol-numbers"><table className="ol-table">
+        <thead><tr><th>{L('号码', 'Number')}</th><th>{aligned ? L('剩余天数 · 首期价', 'Days left · first period') : L('可选时长', 'Plans')}</th><th aria-label={L('操作', 'Action')} /></tr></thead>
+        <tbody>{items.map((item, index) => <tr key={item.id} style={order(index)} onClick={() => go(`/buy/checkout?number=${item.id}`)} data-clickable>
+          <td><a className="ol-number" href={`/buy/checkout?number=${item.id}`} onClick={event => event.stopPropagation()}><Highlight number={item.number} digits={digits} /></a></td>
+          <td className="ol-muted">{item.firstDays ? <><b className="ol-hl">{L(`剩 ${item.firstDays} 天`, `${item.firstDays} days left`)}</b> · <span className="ol-mono">{item.fromPoints ? usd(item.fromPoints) : '—'}</span></>
+            : item.planDays.map(days => L(`${days} 天`, `${days} d`)).join(' / ')}</td>
+          <td style={{ textAlign: 'right' }}><span className="ol-btn ol-btn-primary ol-btn-sm" aria-hidden="true">{L('选它 →', 'Pick →')}</span></td>
+        </tr>)}</tbody>
+      </table></div>
+        {more.error ? <div style={{ marginTop: 12 }}><ErrorBox error={more.error} onRetry={loadMore} /></div> : null}
+        {cursor && <div className="ol-row" style={{ justifyContent: 'center', marginTop: 16 }}><Button variant="ghost" disabled={more.loading} onClick={loadMore}>{more.loading ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button></div>}
+      </>}
+  </main></PublicLayout>;
+}
+
+/** +1 (213) 555-0142 with the first match of `digits` (searched after the country code) highlighted. */
+function Highlight({ number, digits }: { number: string; digits: string }) {
+  const formatted = formatPhone(number);
+  if (!digits) return <>{formatted}</>;
+  const at = number.replace(/\D/g, '').slice(1).indexOf(digits);
+  if (at < 0) return <>{formatted}</>;
+  const positions: number[] = [];
+  let seen = -1;
+  for (let i = 0; i < formatted.length; i++) if (/\d/.test(formatted[i]!)) { seen++; if (seen >= 1) positions.push(i); }
+  const start = positions[at], end = positions[at + digits.length - 1];
+  if (start === undefined || end === undefined) return <>{formatted}</>;
+  return <>{formatted.slice(0, start)}<mark className="ol-hl">{formatted.slice(start, end + 1)}</mark>{formatted.slice(end + 1)}</>;
 }
 
 export function NumberSummary({ number }: { number: string }) {

@@ -117,6 +117,8 @@ export const api = {
   areas: (signal?: AbortSignal) => request(`/ownline/catalog/areas${q({ country: 'us' })}`, R.areas, { signal }).then(r => r.data),
   tierStock: (area: string | null, signal?: AbortSignal) => request(`/ownline/catalog/tiers${q({ area: area ?? undefined })}`, R.tierStock, { signal }).then(r => r.data),
   pick: (input: { minDays: number; maxDays: number; area?: string }) => request('/ownline/catalog/pick', R.pick, { method: 'POST', body: input }).then(r => r.data),
+  numbers: (input: { area: string | null; digits: string; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/ownline/catalog/numbers${q({ country: 'us', area: input.area ?? undefined, digits: input.digits || undefined, cursor: input.cursor, limit: 30 })}`, R.numbers, { signal }).then(r => r.data),
   numberOffer: (id: string, signal?: AbortSignal) => request(`/ownline/catalog/numbers/${encodeURIComponent(id)}`, R.numberOffer, { signal }).then(r => r.data),
 
   // holds and orders

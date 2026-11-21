@@ -232,10 +232,10 @@ export default function AuthPage({ register }: { register: boolean }) {
           {agentEntry && !showForm && error && <p id="lp-auth-error" className="lp-auth-error" role="alert">{t(error)}</p>}
           {switchingAccount && <p className="lp-auth-switch"><button type="button" className="lp-auth-link" disabled={busy || checking} onClick={() => navigate(cancelDestination)}>{t(cancelLabel)}</button></p>}
           {showForm && <p className="lp-auth-switch">{register ? t('已有账户？') : t('没有账户？')}<button type="button" className="lp-auth-link" disabled={busy} onClick={() => switchTo(register ? 'login' : 'register')}>{register ? t('登录') : t('注册')}</button></p>}
-          {!brand.isShop && !register && !agentEntry && <div className="lp-auth-pc-entry"><PcLoginButton appearance="auth" /></div>}
+          {/* PinClode sign-in is only offered on the agent entry (/agent -> /login?redirect=/agent), not to ordinary buyers. */}
         </div>
         <div className="lp-pass-stub">
-          <p>{register ? t('注册后自动进入工作台，新账户积分余额为 0。') : brand.isShop ? p.locale === 'en-US' ? 'Shop buyers sign in with their registered email and password.' : '本店买家账号使用注册邮箱与密码登录。' : t('本站普通用户使用账号或邮箱与密码登录。代理使用 PinClode 登录。')}</p>
+          <p>{register ? t('注册后自动进入工作台，新账户积分余额为 0。') : brand.isShop ? p.locale === 'en-US' ? 'Shop buyers sign in with their registered email and password.' : '本店买家账号使用注册邮箱与密码登录。' : t('使用注册的账号或邮箱与密码登录。')}</p>
           <span className="lp-barcode" aria-hidden />
           <span className="lp-pass-stub-code" aria-hidden>ADMIT ONE · RECEIVE ONLY</span>
         </div>

@@ -120,7 +120,9 @@ export const ownlinePickInputSchema = z.strictObject({
 export type OwnlinePickInput = z.infer<typeof ownlinePickInputSchema>;
 export const ownlinePickSchema = z.object({ numberId: z.string().uuid() });
 /** GET /api/ownline/catalog/numbers?country=us&area=213&cursor= — only id, number, area and sellable plan lengths. */
-export const ownlineNumbersQuerySchema = ownlinePageQuerySchema.extend({ country: ownlineCountrySchema.default('us'), area: ownlineAreaCodeSchema.optional() });
+export const ownlineNumbersQuerySchema = ownlinePageQuerySchema.extend({ country: ownlineCountrySchema.default('us'), area: ownlineAreaCodeSchema.optional(),
+  /** Digits that must appear somewhere in the 10-digit local number (lucky-number search). */
+  digits: z.string().regex(/^\d{1,7}$/).optional() });
 export const ownlinePublicNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema, planDays: z.array(ownlinePlanDaysSchema).min(1),
   /** PC-aligned shops: remaining days sold as the first period and its price. */
   firstDays: z.number().int().positive().nullable().optional(), fromPoints: z.number().int().positive().nullable().optional() }).strict();
