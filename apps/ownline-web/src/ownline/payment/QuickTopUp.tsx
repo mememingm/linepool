@@ -7,6 +7,7 @@ import { api, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { usd } from '../money';
+import { CryptoPayment, hasOwnPaymentPage } from './CryptoPayment';
 
 const FINAL_FAILED = new Set(['FAILED', 'EXPIRED', 'CANCELLED']);
 
@@ -17,6 +18,7 @@ const FINAL_FAILED = new Set(['FAILED', 'EXPIRED', 'CANCELLED']);
 export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: number; onClose: () => void; onCredited: () => void }) {
   const overview = useLoad(signal => api.rechargeOverview(signal));
   const rules = overview.data?.enabled && overview.data.rules?.enabled ? overview.data.rules : null;
+  const ownPage = overview.data?.ownPaymentPage === true;
   const [selected, setSelected] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -37,7 +39,7 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
 
   // Poll the order while the payment tab is open.
   useEffect(() => {
-    if (!order || credited || FINAL_FAILED.has(order.status)) return;
+    if (!order || credited || FINAL_FAILED.has(order.status) || hasOwnPaymentPage(order)) return;
     let active = true;
     let timer: number | undefined;
     // One check at a time: the next starts 3 s after the previous finished, so slow gateway checks never pile up.
@@ -58,7 +60,7 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
   const pay = async () => {
     if (!rules || selected === null || creating) return;
     // Open the tab inside the click so the browser doesn't block it; fill in the address once the order exists.
-    const tab = window.open('', '_blank');
+    const tab = ownPage ? null : window.open('', '_blank');
     let idempotencyKey = attempt.current?.amountMinor === selected ? attempt.current.idempotencyKey : null;
     if (!idempotencyKey) { idempotencyKey = crypto.randomUUID(); attempt.current = { amountMinor: selected, idempotencyKey }; }
     setCreating(true); setError(undefined);
@@ -66,6 +68,7 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
     try {
       const created = await api.createRecharge({ amountMinor: selected, idempotencyKey });
       answered = true;
+      if (hasOwnPaymentPage(created)) { tab?.close(); setOrder(created); return; }
       if (!created.redirectUrl) throw new Error(L('暂时无法打开支付页面，请重试。', 'The payment page is unavailable. Please try again.'));
       const url = created.redirectUrl.startsWith('/') ? `${created.redirectUrl}${created.redirectUrl.includes('?') ? '&' : '?'}popup=1` : created.redirectUrl;
       if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, '_blank');
@@ -84,7 +87,14 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
     <Notice tone="good">{L(`已到账 ${usd(order!.points)}，号码仍为你保留，现在可以支付了。`, `${usd(order!.points)} added. Your number is still held — you can pay now.`)}</Notice>
   </Modal>;
 
-  return <Modal title={title} desc={L(`还差 ${usd(shortfall)}。付款页会在新标签页打开，号码继续为你保留。`, `You're short by ${usd(shortfall)}. Payment opens in a new tab; your number stays held.`)} onClose={onClose}
+  if (order && hasOwnPaymentPage(order)) return <Modal title={L('USDT 付款', 'Pay with USDT')} wide
+    desc={L(`还差 ${usd(shortfall)}，这笔充值到账 ${usd(order.points)}。号码继续为你保留。`, `You're short by ${usd(shortfall)}; this top-up adds ${usd(order.points)}. Your number stays held.`)} onClose={onClose}>
+    <CryptoPayment order={order} onCredited={latest => { setOrder(latest); creditedRef.current(); }} onRestart={() => { setOrder(null); attempt.current = null; }} />
+  </Modal>;
+
+  return <Modal title={title} desc={ownPage
+    ? L(`还差 ${usd(shortfall)}。选好金额后，在这里用 USDT 付款，号码继续为你保留。`, `You're short by ${usd(shortfall)}. Pick an amount and pay in USDT right here; your number stays held.`)
+    : L(`还差 ${usd(shortfall)}。付款页会在新标签页打开，号码继续为你保留。`, `You're short by ${usd(shortfall)}. Payment opens in a new tab; your number stays held.`)} onClose={onClose}
     footer={order ? undefined : <Button disabled={!rules || selected === null || creating} onClick={() => void pay()}>
       {creating ? L('正在创建订单…', 'Creating order…') : <>{L('去付款', 'Pay')} {selected !== null && rules ? formatRechargeAmount(selected, rules, LOCALE) : ''} <ArrowRight size={15} aria-hidden="true" /></>}
     </Button>}>

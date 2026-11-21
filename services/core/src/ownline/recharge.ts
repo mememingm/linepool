@@ -84,6 +84,22 @@ function mergePayload(payload: unknown, patch: Record<string, unknown>): Record<
   const previous = objectValue(source[RECHARGE_META_KEY]);
   return { ...source, [RECHARGE_META_KEY]: { ...previous, ...patch } };
 }
+const TRON_ADDRESS = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+const DECIMAL_AMOUNT = /^\d{1,12}(?:\.\d{1,8})?$/;
+/**
+ * What the buyer must send, from the Epusdt create snapshot, so OwnLine shows its own payment page instead of
+ * the gateway cashier. Null when the snapshot is missing or does not look like a TRC20 transfer we can display.
+ */
+function paymentInstruction(meta: RechargeMeta): OwnlineRechargeOrder['payment'] {
+  const gateway = objectValue(meta.gateway);
+  const address = typeof gateway.receiveAddress === 'string' ? gateway.receiveAddress : '';
+  const amount = typeof gateway.actualAmount === 'string' ? gateway.actualAmount : '';
+  const network = typeof gateway.network === 'string' ? gateway.network.toLowerCase() : '';
+  const token = typeof gateway.token === 'string' ? gateway.token.toLowerCase() : '';
+  const expiresAt = typeof gateway.expiresAt === 'string' && !Number.isNaN(Date.parse(gateway.expiresAt)) ? gateway.expiresAt : null;
+  if (network !== 'tron' || token !== 'usdt' || !TRON_ADDRESS.test(address) || !DECIMAL_AMOUNT.test(amount) || Number(amount) <= 0) return null;
+  return { network, token, address, amount, expiresAt };
+}
 function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
   const meta = rechargeMeta(row.source_payload);
   return {
@@ -98,6 +114,7 @@ function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
     pmId: meta.pmId ?? null,
     providerState: meta.providerState ?? null,
     redirectUrl: meta.redirectUrl ?? null,
+    payment: paymentInstruction(meta),
     createdAt: row.created_at.toISOString(),
     paidAt: row.paid_at?.toISOString() ?? null,
     creditedAt: row.credited_at?.toISOString() ?? null,
@@ -216,6 +233,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       pointsBalance: buyer.available_points ?? 0,
       rules,
       paymentMode: payment.mode,
+      ownPaymentPage: payment.mode === 'real' && context.provider instanceof EpusdtProvider,
     };
   }
 

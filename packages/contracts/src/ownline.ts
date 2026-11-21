@@ -286,11 +286,19 @@ export type OwnlineAdminRechargeQuery = z.infer<typeof ownlineAdminRechargeQuery
 export const ownlineRechargeOverviewSchema = z.object({
   enabled: z.boolean(), pointsBalance: z.number().int().nonnegative(), rules: rechargeRulesSchema.nullable(),
   paymentMode: z.enum(['mock', 'real']),
+  /** True when orders carry `payment` and are paid on OwnLine's own page (no gateway redirect or new tab). */
+  ownPaymentPage: z.boolean().optional(),
 });
 export type OwnlineRechargeOverview = z.infer<typeof ownlineRechargeOverviewSchema>;
 export const ownlineRechargeOrderSchema = rechargeRecordSchema.extend({
   createdAt: timestamp, paidAt: timestamp.nullable(), creditedAt: timestamp.nullable(),
   pmId: z.string().nullable(), providerState: z.string().nullable(), redirectUrl: z.string().nullable(),
+  /** Crypto transfer to show on OwnLine's own payment page (Epusdt); null = use `redirectUrl` instead. */
+  payment: z.object({
+    network: z.string(), token: z.string(), address: z.string(),
+    /** Exact amount to send (the gateway matches orders by it), decimal string such as "0.1023". */
+    amount: z.string(), expiresAt: timestamp.nullable(),
+  }).nullable().optional(),
 });
 export type OwnlineRechargeOrder = z.infer<typeof ownlineRechargeOrderSchema>;
 export const ownlineRechargeRecordSchema = rechargeRecordSchema.extend({

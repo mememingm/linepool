@@ -9,6 +9,7 @@ import { RECHARGE_STATUS } from './status';
 import { AmountPicker } from './AmountPicker';
 import { usd } from '../money';
 import { OwnlineApiError } from '../api';
+import { CryptoPayment, hasOwnPaymentPage } from './CryptoPayment';
 
 
 export type RechargePanelProps = {
@@ -41,6 +42,10 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
     catch { return null; }
   });
   const [returnOrder, setReturnOrder] = useState<OwnlineRechargeOrder | null>(null);
+  /** Order being paid on OwnLine's own payment page, and the last one credited there. */
+  const [paying, setPaying] = useState<OwnlineRechargeOrder | null>(null);
+  const [credited, setCredited] = useState<OwnlineRechargeOrder | null>(null);
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [returnLoading, setReturnLoading] = useState(false);
   const [returnError, setReturnError] = useState<unknown>();
   const [balanceError, setBalanceError] = useState<unknown>();
@@ -103,6 +108,7 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
       const order = await createOrder({ amountMinor: selectedMinor, idempotencyKey });
       answered = true;
       try { window.sessionStorage.setItem('ownline:last-recharge-id', order.id); } catch { /* a configured return URL may still include the order id */ }
+      if (hasOwnPaymentPage(order)) { setCredited(null); setPaying(order); return; }
       if (!order.redirectUrl) throw new Error(L('暂时无法打开支付页面，请重试。', 'The payment page is unavailable. Please try again.'));
       window.location.assign(order.redirectUrl);
     } catch (error) {
@@ -146,9 +152,30 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
   const conversion = selectedMinor !== null && overview.data.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
   const canSubmit = overview.data.enabled && !!rules?.enabled && selectedMinor !== null && conversion?.points !== null && !creating;
   const returnHasCredit = !!returnOrder?.creditedAt;
+  const finishOwnPayment = (order: OwnlineRechargeOrder) => {
+    try { window.sessionStorage.removeItem('ownline:last-recharge-id'); } catch { /* session storage may be unavailable */ }
+    setPaying(null); setCredited(order); setReturnOrder(current => current?.id === order.id ? order : current);
+    attempt.current = null; setSelectedMinor(null);
+    void Promise.resolve(onBalanceRefresh()).catch(setBalanceError).finally(overview.reload);
+  };
+  const restartOwnPayment = () => {
+    try { window.sessionStorage.removeItem('ownline:last-recharge-id'); } catch { /* session storage may be unavailable */ }
+    setDismissedId(paying?.id ?? returnOrder?.id ?? null); setPaying(null); attempt.current = null;
+  };
+  // Coming back to a still-open order that OwnLine can show itself: resume its payment page.
+  const resumable = !paying && returnOrder && returnOrder.id !== dismissedId && !returnOrder.creditedAt && (returnOrder.status === 'PENDING' || returnOrder.status === 'CHECKING')
+    && hasOwnPaymentPage(returnOrder) ? returnOrder : null;
+  const ownPayment = paying && hasOwnPaymentPage(paying) ? paying : resumable;
+
+  if (ownPayment) return <Panel title={L('USDT 付款', 'Pay with USDT')}
+    desc={L(`充值 ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}，到账 ${usd(ownPayment.points)}。请用钱包按下面的信息转账。`, `Top up ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}; ${usd(ownPayment.points)} will be credited. Send the transfer below from your wallet.`)}
+    action={<Button size="sm" variant="ghost" onClick={restartOwnPayment}>{L('换个金额', 'Change amount')}</Button>}>
+    <CryptoPayment key={ownPayment.id} order={ownPayment} onCredited={finishOwnPayment} onRestart={restartOwnPayment} />
+  </Panel>;
 
   return <>
-    {returnOrderId && <Panel title={L('充值结果', 'Recharge result')} desc={L('返回后可重新核对付款状态，余额和明细会同步刷新。', 'Check the payment status after returning; your balance and history will refresh.')}
+    {credited && <Notice tone="good">{L(`充值成功，已到账 ${usd(credited.points)}。`, `Top-up complete: ${usd(credited.points)} added.`)}</Notice>}
+    {returnOrderId && !credited && <Panel title={L('充值结果', 'Recharge result')} desc={L('返回后可重新核对付款状态，余额和明细会同步刷新。', 'Check the payment status after returning; your balance and history will refresh.')}
       action={<Button size="sm" variant="ghost" disabled={returnLoading} onClick={() => void onManualRefresh()}><RefreshCw size={14} aria-hidden="true" />{L('刷新状态', 'Refresh status')}</Button>}>
       {returnLoading && !returnOrder ? <p role="status">{L('正在核对充值订单…', 'Checking your recharge…')}</p>
         : returnError && !returnOrder ? <ErrorBox error={returnError} onRetry={() => void onManualRefresh()} />
