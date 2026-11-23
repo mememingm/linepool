@@ -7,12 +7,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api.dart';
 import 'digest.dart';
 import 'models.dart';
+import 'i18n.dart';
 
 enum Skin { aurora, holo, noir, city, paper, glass, gold, print, stars, passport, sky, titanium, street, cloud, guofeng, crimson, twin, hill, silver }
 
-const skinNames = {
-  Skin.aurora: '极光', Skin.holo: '镭射', Skin.noir: '黑金', Skin.city: '城市', Skin.paper: '回执', Skin.glass: '冰川', Skin.gold: '金卡',
-  Skin.print: '指纹', Skin.stars: '星图', Skin.passport: '护照', Skin.sky: '时区', Skin.titanium: '钛金', Skin.street: '涂鸦', Skin.cloud: '云海', Skin.guofeng: '国风', Skin.crimson: '赤夜', Skin.twin: '双生', Skin.hill: '风丘', Skin.silver: '银冠',
+Map<Skin, String> get skinNames => {
+  Skin.aurora: L('极光', 'Aurora'), Skin.holo: L('镭射', 'Holo'), Skin.noir: L('黑金', 'Noir'), Skin.city: L('城市', 'City'), Skin.paper: L('回执', 'Receipt'), Skin.glass: L('冰川', 'Glacier'), Skin.gold: L('金卡', 'Gold'),
+  Skin.print: L('指纹', 'Print'), Skin.stars: L('星图', 'Star map'), Skin.passport: L('护照', 'Passport'), Skin.sky: L('时区', 'Time zone'), Skin.titanium: L('钛金', 'Titanium'), Skin.street: L('涂鸦', 'Graffiti'), Skin.cloud: L('云海', 'Cloud sea'), Skin.guofeng: L('国风', 'Ink'), Skin.crimson: L('赤夜', 'Crimson night'), Skin.twin: L('双生', 'Twin'), Skin.hill: L('风丘', 'Wind hill'), Skin.silver: L('银冠', 'Silver crown'),
 };
 
 /// A new SMS that carries a code, raised while the app is open.
@@ -229,6 +230,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// The official shop's support contact ('' = none entered; null = not loaded yet). Loaded once by 我的.
+  String? supportContact;
+  Future<void> loadSupport() async {
+    if (supportContact != null) return;
+    try {
+      supportContact = await api.supportContact();
+      notifyListeners();
+    } catch (_) {/* the row stays hidden; tried again next time 我的 opens */}
+  }
+
   /// Balance and profile, after buying, renewing or topping up.
   Future<void> refreshUser() async {
     if (user == null) return;
@@ -441,7 +452,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final n = _names[l.id];
     if (n != null) return n;
     final d = l.national.replaceAll(RegExp(r'\D'), '');
-    return '尾号 ${d.length >= 4 ? d.substring(d.length - 4) : d}';
+    return L('尾号 ${d.length >= 4 ? d.substring(d.length - 4) : d}', 'Ending ${d.length >= 4 ? d.substring(d.length - 4) : d}');
   }
 
   /// Plays the arrival animation with a sample message (labelled 演示) so the effect can be seen without an SMS.

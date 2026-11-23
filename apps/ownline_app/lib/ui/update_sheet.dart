@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/api.dart';
 import '../core/theme.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 /// What the server says the newest app is: `https://www.mime.monster/download/android/latest.json`.
 /// Publishing an update = upload the APK next to it, then rewrite this file (see deploy/ownline-app-release.sh).
@@ -35,11 +36,18 @@ class Updater {
   static final nav = GlobalKey<NavigatorState>();
   static String versionName = '';
   static int versionCode = 0;
-  static bool _shown = false;
+
+  /// The sheet is on screen (never stack a second one).
+  static bool _open = false;
+
+  /// "Later" on a version: not offered again for a few hours, then again on the next return to the app.
+  static int? _laterCode;
+  static DateTime? _laterAt;
 
   /// The launch check's answer, reused for 10 minutes so 检查更新 replies at once instead of waiting on the network.
   static AppRelease? _last;
   static DateTime? _lastAt;
+  static Future<AppRelease?>? _early;
 
   static Future<void> init() async {
     try {
@@ -47,6 +55,9 @@ class Updater {
       versionName = p.version;
       versionCode = int.tryParse(p.buildNumber) ?? 0;
     } catch (_) {}
+    // Ask the server while the splash plays, so a new version is offered the moment the first screen appears.
+    _early = fetch(fresh: true).catchError((Object _) => null);
+    WidgetsBinding.instance.addObserver(_Resume());
   }
 
   static Future<AppRelease?> fetch({bool fresh = false}) async {
@@ -59,16 +70,36 @@ class Updater {
     return _last;
   }
 
-  /// On launch: quietly look for a newer version and offer it once per launch. Network trouble is ignored.
+  /// Right after the splash: offer a newer version without the user having to look for it. Network trouble is ignored.
   static Future<void> checkOnLaunch() async {
-    if (_shown) return;
     try {
-      final rel = await fetch();
-      final ctx = nav.currentContext;
-      if (rel == null || rel.code <= versionCode || ctx == null || !ctx.mounted) return;
-      _shown = true;
-      await showUpdateSheet(ctx, rel);
+      await _offer(await (_early ?? fetch()));
     } catch (_) {}
+  }
+
+  /// Back from the background (Android keeps the app alive for days): look again, so a release published meanwhile
+  /// is offered without a restart.
+  static Future<void> checkOnResume() async {
+    try {
+      await _offer(await fetch());
+    } catch (_) {}
+  }
+
+  static Future<void> _offer(AppRelease? rel) async {
+    final ctx = nav.currentContext;
+    if (_open || rel == null || rel.code <= versionCode || ctx == null || !ctx.mounted) return;
+    final force = versionCode < rel.minCode;
+    final later = _laterAt;
+    if (!force && _laterCode == rel.code && later != null && DateTime.now().difference(later) < const Duration(hours: 4)) return;
+    _open = true;
+    try {
+      await showUpdateSheet(ctx, rel);
+    } finally {
+      _open = false;
+      // Closed without installing: hold off on this version for a while.
+      _laterCode = rel.code;
+      _laterAt = DateTime.now();
+    }
   }
 
   /// From 我的 → 检查更新: always answers, including "already the newest".
@@ -77,17 +108,17 @@ class Updater {
     final at = _lastAt;
     final cached = at != null && DateTime.now().difference(at) < const Duration(minutes: 10);
     // Something on screen the moment the row is tapped; the answer replaces it.
-    if (!cached) _toast(context, '正在检查更新…', long: true);
+    if (!cached) _toast(context, L('正在检查更新…', 'Checking for updates…'), long: true);
     try {
       rel = await fetch();
     } catch (_) {
-      if (context.mounted) _toast(context, '连不上更新服务器，稍后再试');
+      if (context.mounted) _toast(context, L('连不上更新服务器，稍后再试', 'Can\'t reach the update server, try later'));
       return;
     }
     if (!context.mounted) return;
     ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
     if (rel == null || rel.code <= versionCode) {
-      _toast(context, '已经是最新版本 $versionName');
+      _toast(context, L('已经是最新版本 $versionName', 'You\'re on the latest version $versionName'));
       return;
     }
     await showUpdateSheet(context, rel);
@@ -142,9 +173,9 @@ class _UpdateSheetState extends State<_UpdateSheet> {
     try {
       _sub = OtaUpdate()
           .execute(widget.rel.url, destinationFilename: 'OwnLine-${widget.rel.name}.apk', sha256checksum: widget.rel.sha256)
-          .listen(_onEvent, onError: (Object e) => _fail('下载没有完成，请检查网络后重试'));
+          .listen(_onEvent, onError: (Object e) => _fail(L('下载没有完成，请检查网络后重试', 'The download didn\'t finish, check your connection and retry')));
     } catch (_) {
-      _fail('无法开始下载');
+      _fail(L('无法开始下载', 'Couldn\'t start the download'));
     }
   }
 
@@ -160,17 +191,17 @@ class _UpdateSheetState extends State<_UpdateSheet> {
           _installing = true;
         });
       case OtaStatus.ALREADY_RUNNING_ERROR:
-        setState(() => _err = '已经在下载了，请稍等');
+        setState(() => _err = L('已经在下载了，请稍等', 'Already downloading, please wait'));
       case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
-        _fail('需要允许 OwnLine 安装应用：在系统设置里打开「安装未知应用」后再点更新');
+        _fail(L('需要允许 OwnLine 安装应用：在系统设置里打开「安装未知应用」后再点更新', 'OwnLine needs permission to install apps: turn on "Install unknown apps" in system settings, then tap Update'));
       case OtaStatus.CHECKSUM_ERROR:
-        _fail('下载的文件不完整，请重试');
+        _fail(L('下载的文件不完整，请重试', 'The download is incomplete, please retry'));
       case OtaStatus.CANCELED:
-        _fail('下载已取消');
+        _fail(L('下载已取消', 'Download cancelled'));
       case OtaStatus.DOWNLOAD_ERROR:
       case OtaStatus.INTERNAL_ERROR:
       case OtaStatus.INSTALLATION_ERROR:
-        _fail('更新没有完成，请重试，或用浏览器下载');
+        _fail(L('更新没有完成，请重试，或用浏览器下载', 'The update didn\'t finish; retry, or download it in the browser'));
     }
   }
 
@@ -191,9 +222,9 @@ class _UpdateSheetState extends State<_UpdateSheet> {
       padding: EdgeInsets.fromLTRB(22, 22, 22, 18 + MediaQuery.paddingOf(context).bottom),
       decoration: const BoxDecoration(color: C.sheet, borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('有新版本 ${r.name}', style: ts(20, w: FontWeight.w800)),
+        Text(L('有新版本 ${r.name}', 'New version ${r.name}'), style: ts(20, w: FontWeight.w800)),
         const SizedBox(height: 4),
-        Text(widget.force ? '这次更新是必须的，当前版本 ${Updater.versionName} 已不能继续使用。' : '当前版本 ${Updater.versionName}', style: ts(13, w: FontWeight.w500, c: C.muted)),
+        Text(widget.force ? L('这次更新是必须的，当前版本 ${Updater.versionName} 已不能继续使用。', 'This update is required; version ${Updater.versionName} can no longer be used.') : L('当前版本 ${Updater.versionName}', 'You have ${Updater.versionName}'), style: ts(13, w: FontWeight.w500, c: C.muted)),
         if (r.notes.isNotEmpty) ...[
           const SizedBox(height: 14),
           ConstrainedBox(
@@ -208,7 +239,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
             child: LinearProgressIndicator(value: _progress, minHeight: 6, backgroundColor: C.surface, color: C.ink),
           ),
           const SizedBox(height: 8),
-          Text(_installing ? '下载完成。在系统弹窗里点「安装」，装好后重新打开 OwnLine。' : '正在下载 ${((_progress ?? 0) * 100).round()}%', style: ts(13, w: FontWeight.w600, c: C.muted, h: 1.5)),
+          Text(_installing ? L('下载完成。在系统弹窗里点「安装」，装好后重新打开 OwnLine。', 'Downloaded. Tap "Install" in the system prompt, then open OwnLine again.') : L('正在下载 ${((_progress ?? 0) * 100).round()}%', 'Downloading ${((_progress ?? 0) * 100).round()}%'), style: ts(13, w: FontWeight.w600, c: C.muted, h: 1.5)),
           const SizedBox(height: 14),
         ],
         if (_err != null) ...[
@@ -222,7 +253,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
             height: 52,
             alignment: Alignment.center,
             decoration: BoxDecoration(color: busy ? C.muted : C.ink, borderRadius: BorderRadius.circular(99)),
-            child: Text(_installing ? '重新打开安装' : (busy ? '正在下载…' : '立即更新'), style: ts(15, w: FontWeight.w800, c: Colors.white)),
+            child: Text(_installing ? L('重新打开安装', 'Open the installer again') : (busy ? L('正在下载…', 'Downloading…') : L('立即更新', 'Update now')), style: ts(15, w: FontWeight.w800, c: Colors.white)),
           ),
         ),
         const SizedBox(height: 6),
@@ -230,15 +261,22 @@ class _UpdateSheetState extends State<_UpdateSheet> {
           if (_err != null)
             TextButton(
               onPressed: () => launchUrl(Uri.parse(r.url), mode: LaunchMode.externalApplication),
-              child: Text('用浏览器下载', style: ts(14, w: FontWeight.w700, c: C.muted)),
+              child: Text(L('用浏览器下载', 'Download in browser'), style: ts(14, w: FontWeight.w700, c: C.muted)),
             ),
           if (!widget.force)
             TextButton(
               onPressed: () => Navigator.pop(context),
-              child: Text('以后再说', style: ts(14, w: FontWeight.w700, c: C.muted)),
+              child: Text(L('以后再说', 'Later'), style: ts(14, w: FontWeight.w700, c: C.muted)),
             ),
         ]),
       ]),
     );
+  }
+}
+
+class _Resume with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) Updater.checkOnResume();
   }
 }

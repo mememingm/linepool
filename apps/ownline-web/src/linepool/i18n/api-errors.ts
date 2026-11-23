@@ -157,6 +157,7 @@ export const apiErrorMessages: Record<string, readonly [string, string]> = {
   RECHARGE_NOT_CONFIGURED: ['在线充值暂未开通，请联系客服', 'Online top-up is unavailable. Please contact support.'],
   RECHARGE_AMOUNT_INVALID: ['充值金额不符合要求，请重新填写', 'The top-up amount is invalid. Please enter it again.'],
   RECHARGE_ORDER_NOT_FOUND: ['充值订单不存在或无权查看', 'The top-up order was not found or is not accessible.'],
+  RECHARGE_ALREADY_PAID: ['这笔已经付过款，不能取消；到账后余额会自动增加', 'This top-up has already been paid and cannot be cancelled; your balance updates once it is credited.'],
   RECHARGE_ORDER_NOT_PENDING: ['充值订单状态已变化，请刷新后核对', 'The top-up order status has changed. Please refresh and check it.'],
   RECHARGE_SETTINGS_CHANGED: ['充值配置已被修改，请关闭弹窗、刷新后重新填写', 'Top-up settings have changed. Please close the dialog, refresh and try again.'],
   PAYMENT_AMOUNT_MISMATCH: ['付款金额与订单不一致，请联系客服核对', 'The payment amount does not match the order. Please contact support.'],

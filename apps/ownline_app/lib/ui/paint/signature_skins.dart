@@ -5,6 +5,7 @@ import 'package:flutter/rendering.dart';
 
 import '../../core/areas.dart';
 import '../../core/digest.dart';
+import '../../core/i18n.dart';
 
 /// The "alive" card faces: each is drawn from the number's own data instead of being a fixed picture.
 ///   print     — a fingerprint computed from the ten digits (no two numbers alike)
@@ -122,7 +123,7 @@ void paintStars(Canvas c, Size s, String national, List<ServiceStat> services, O
     final at = Offset(s.width * .72, s.height * .3);
     c.drawCircle(at, 6, Paint()..color = const Color(0x40FFFFFF)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5));
     c.drawCircle(at, 1.6, Paint()..color = const Color(0x99FFFFFF));
-    if (s.width >= 200) _label(c, '等待第一颗星', at + const Offset(6, -4), size: 7.5, color: const Color(0x80FFFFFF), ls: .4);
+    if (s.width >= 200) _label(c, L('等待第一颗星', 'Waiting for the first star'), at + const Offset(6, -4), size: 7.5, color: const Color(0x80FFFFFF), ls: .4);
     return;
   }
   final line = Paint()
@@ -325,7 +326,7 @@ void paintSky(Canvas c, Size s, String area, AreaInfo info, Offset tilt, CityArt
     }
   }
   final hh = t.hour.toString().padLeft(2, '0'), mm = t.minute.toString().padLeft(2, '0');
-  if (s.width >= 200) _label(c, '当地 $hh:$mm', Offset(s.width * .94, s.height * .25), right: true, size: 8, color: const Color(0xD9FFFFFF), ls: 1.4);
+  if (s.width >= 200) _label(c, L('当地 $hh:$mm', 'Local $hh:$mm'), Offset(s.width * .94, s.height * .25), right: true, size: 8, color: const Color(0xD9FFFFFF), ls: 1.4);
 }
 
 typedef CityArt = void Function(Canvas c, Size s, Color color);

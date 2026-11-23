@@ -9,6 +9,7 @@ import 'other_pages.dart';
 import 'packs_page.dart';
 import 'splash.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 /// Four tabs kept alive in a stack; switching slides/fades between them.
 /// The tab bar is always there, except while a pack is being opened (that flow ends with its own buttons).
@@ -22,7 +23,7 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   int _tab = 0;
   bool _immersive = false;
-  static const _names = ['收件箱', '号码', '开卡', '我的'];
+  static List<String> get _names => [L('收件箱', 'Inbox'), L('号码', 'Numbers'), L('开卡', 'Get'), L('我的', 'Me')];
   static const _icons = [Icons.inbox_rounded, Icons.credit_card_rounded, Icons.style_rounded, Icons.person_rounded];
 
   void _go(int i) {
@@ -45,6 +46,7 @@ class _ShellState extends State<Shell> {
       InboxPage(state: s, active: _tab == 0, onBuy: () => _go(2)),
       NumbersPage(
         state: s,
+        onBuy: () => _go(2),
         onOpenInbox: (l) {
           _go(0);
           s.focusLease.value = l.id;

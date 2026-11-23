@@ -10,6 +10,7 @@ import '../core/models.dart';
 import '../core/theme.dart';
 import 'messages_sheet.dart' show Segmented;
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 Future<void> openInvite(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
@@ -39,9 +40,9 @@ class InviteBanner extends StatelessWidget {
           const SizedBox(width: 14),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('邀请好友，拿消费返利', style: ts(15.5, w: FontWeight.w800, c: Colors.white)),
+              Text(L('邀请好友，拿消费返利', 'Invite friends, earn on what they spend'), style: ts(15.5, w: FontWeight.w800, c: Colors.white)),
               const SizedBox(height: 2),
-              Text('好友每买一次，你都有一份', style: ts(12.5, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
+              Text(L('好友每买一次，你都有一份', 'A share of every friend\'s purchase'), style: ts(12.5, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
             ]),
           ),
           const Icon(Icons.chevron_right_rounded, color: Color(0x99FFFFFF)),
@@ -80,7 +81,7 @@ class _InvitePageState extends State<InvitePage> {
       setState(() => _r = r);
       _more();
     } catch (e) {
-      if (mounted) setState(() => _err = e is ApiError && (e.status == 404 || e.code == 'REFERRAL_DISABLED') ? '邀请返利暂未开放' : errorText(e));
+      if (mounted) setState(() => _err = e is ApiError && (e.status == 404 || e.code == 'REFERRAL_DISABLED') ? L('邀请返利暂未开放', 'Invites are not open yet') : errorText(e));
     }
   }
 
@@ -142,13 +143,13 @@ class _InvitePageState extends State<InvitePage> {
                   child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
                 ),
                 const SizedBox(width: 14),
-                Text('邀请好友', style: ts(24, w: FontWeight.w800, ls: -.4)),
+                Text(L('邀请好友', 'Invite friends'), style: ts(24, w: FontWeight.w800, ls: -.4)),
               ]),
               const SizedBox(height: 20),
               if (_err != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 60),
-                  child: Center(child: Press(onTap: _load, child: Text('$_err · 点这里重试', style: ts(14, w: FontWeight.w600, c: C.red)))),
+                  child: Center(child: Press(onTap: _load, child: Text(L('$_err · 点这里重试', '$_err · tap to retry'), style: ts(14, w: FontWeight.w600, c: C.red)))),
                 )
               else if (r == null)
                 const Padding(padding: EdgeInsets.only(top: 80), child: Center(child: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))))
@@ -156,15 +157,15 @@ class _InvitePageState extends State<InvitePage> {
                 _hero(r),
                 const SizedBox(height: 12),
                 Row(children: [
-                  Expanded(child: _bigButton('复制邀请链接', Icons.link_rounded, true, () => _copy('我在用 OwnLine 收美国手机验证码，用我的链接注册：$_link', '邀请链接已复制，发给朋友吧'))),
+                  Expanded(child: _bigButton(L('复制邀请链接', 'Copy invite link'), Icons.link_rounded, true, () => _copy(L('我在用 OwnLine 收美国手机验证码，用我的链接注册：$_link', 'I get US phone verification codes with OwnLine. Sign up with my link: $_link'), L('邀请链接已复制，发给朋友吧', 'Invite link copied — send it to a friend')))),
                   const SizedBox(width: 10),
-                  Expanded(child: _bigButton('复制邀请码', Icons.content_copy_rounded, false, () => _copy(r.code, '邀请码 ${r.code} 已复制'))),
+                  Expanded(child: _bigButton(L('复制邀请码', 'Copy invite code'), Icons.content_copy_rounded, false, () => _copy(r.code, L('邀请码 ${r.code} 已复制', 'Invite code ${r.code} copied')))),
                 ]),
                 const SizedBox(height: 22),
                 _stats(r),
                 const SizedBox(height: 26),
                 Segmented(
-                  labels: const ['邀请的好友', '返利明细'],
+                  labels: [L('邀请的好友', 'Friends'), L('返利明细', 'Rewards')],
                   index: _tab,
                   onChanged: (i) {
                     setState(() => _tab = i);
@@ -207,14 +208,14 @@ class _InvitePageState extends State<InvitePage> {
                 const SizedBox(width: 10),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 6),
-                  child: Text('好友每笔消费\n都返给你', style: ts(13, w: FontWeight.w600, c: const Color(0xCCFFFFFF), h: 1.35)),
+                  child: Text(L('好友每笔消费\n都返给你', 'Earn on every\nfriend purchase'), style: ts(13, w: FontWeight.w600, c: const Color(0xCCFFFFFF), h: 1.35)),
                 ),
               ]),
               const Spacer(),
-              Text('我的邀请码', style: ts(12, w: FontWeight.w600, c: const Color(0x99FFFFFF))),
+              Text(L('我的邀请码', 'My invite code'), style: ts(12, w: FontWeight.w600, c: const Color(0x99FFFFFF))),
               const SizedBox(height: 4),
               Press(
-                onTap: () => _copy(r.code, '邀请码 ${r.code} 已复制'),
+                onTap: () => _copy(r.code, L('邀请码 ${r.code} 已复制', 'Invite code ${r.code} copied')),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   RollingText(r.code, style: ts(26, w: FontWeight.w700, c: Colors.white, f: F.mono, ls: 4), delay: const Duration(milliseconds: 300)),
                   const SizedBox(width: 10),
@@ -255,13 +256,13 @@ class _InvitePageState extends State<InvitePage> {
       padding: const EdgeInsets.symmetric(vertical: 16),
       decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
       child: Row(children: [
-        cell('${r.invited}', '已邀请'),
+        cell('${r.invited}', L('已邀请', 'Invited')),
         line(),
-        cell('${r.ordered}', '已下单'),
+        cell('${r.ordered}', L('已下单', 'Ordered')),
         line(),
-        cell(usd(r.earned), '已到账'),
+        cell(usd(r.earned), L('已到账', 'Paid out')),
         line(),
-        cell(usd(r.pending), '待到账'),
+        cell(usd(r.pending), L('待到账', 'Pending')),
       ]),
     );
   }
@@ -276,7 +277,7 @@ class _InvitePageState extends State<InvitePage> {
           child: Center(
             child: _listBusy
                 ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
-                : Text(friends ? '还没有好友。把链接发到群里试试' : '好友下单后，返利会出现在这里', style: ts(13.5, w: FontWeight.w500, c: C.muted)),
+                : Text(friends ? L('还没有好友。把链接发到群里试试', 'No friends yet. Try sharing the link in a group') : L('好友下单后，返利会出现在这里', 'Rewards show up here after friends buy'), style: ts(13.5, w: FontWeight.w500, c: C.muted)),
           ),
         ),
       ];
@@ -303,8 +304,8 @@ class _InvitePageState extends State<InvitePage> {
     if (friends) {
       return [
         for (final f in _friends)
-          row(Icons.person_rounded, f.firstOrderAt == null ? C.muted : C.green, f.name, '${dayLabel(f.joinedAt.toLocal())} 注册', f.earned > 0 ? '+${usd(f.earned)}' : '—',
-              f.firstOrderAt == null ? '还没下单' : '已消费 ${usd(f.spent)}', f.earned > 0 ? C.green : C.muted),
+          row(Icons.person_rounded, f.firstOrderAt == null ? C.muted : C.green, f.name, L('${dayLabel(f.joinedAt.toLocal())} 注册', 'Joined ${dayLabel(f.joinedAt.toLocal())}'), f.earned > 0 ? '+${usd(f.earned)}' : '—',
+              f.firstOrderAt == null ? L('还没下单', 'No orders yet') : L('已消费 ${usd(f.spent)}', 'Spent ${usd(f.spent)}'), f.earned > 0 ? C.green : C.muted),
       ];
     }
     return [
@@ -312,10 +313,10 @@ class _InvitePageState extends State<InvitePage> {
         row(
           w.status == 'REVOKED' ? Icons.undo_rounded : Icons.redeem_rounded,
           w.status == 'GRANTED' ? C.green : w.status == 'PENDING' ? const Color(0xFFD97706) : C.muted,
-          '${w.friend} 消费 ${usd(w.orderPoints)}',
+          L('${w.friend} 消费 ${usd(w.orderPoints)}', '${w.friend} spent ${usd(w.orderPoints)}'),
           '${dayLabel(w.createdAt.toLocal())} ${clock(w.createdAt.toLocal())}',
           '${w.status == 'REVOKED' ? '' : '+'}${usd(w.points)}',
-          switch (w.status) { 'GRANTED' => '已到账', 'PENDING' => '待到账', _ => '已撤销' },
+          switch (w.status) { 'GRANTED' => L('已到账', 'Paid out'), 'PENDING' => L('待到账', 'Pending'), _ => L('已撤销', 'Revoked') },
           w.status == 'GRANTED' ? C.green : C.muted,
         ),
     ];
@@ -337,12 +338,13 @@ class _InvitePageState extends State<InvitePage> {
           ]),
         );
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('怎么算', style: ts(16, w: FontWeight.w800)),
+      Text(L('怎么算', 'How it works'), style: ts(16, w: FontWeight.w800)),
       const SizedBox(height: 12),
-      step('1', '发出链接或邀请码', '朋友打开你的链接注册，或者在 App 注册时填你的邀请码，就绑定到你名下。'),
-      step('2', '好友消费', '好友开卡、续费，每笔成功的订单都算；用赠送金付的部分不算。'),
-      step('3', '返利到账', '你得到实付金额 ${r.rate}% 的赠送金，${r.settleDays > 0 ? '订单完成 ${r.settleDays} 天后' : '订单完成后'}自动到账${r.rewardDays != null ? '。每位好友注册后 ${r.rewardDays} 天内的消费都算' : ''}。'),
-      Text('不能邀请自己，只返一级；已经下过单的老账号不能再绑定。订单退回时返利会撤销。返利只能在本站消费，不能提现。', style: ts(12, w: FontWeight.w500, c: C.muted, h: 1.55)),
+      step('1', L('发出链接或邀请码', 'Share your link or code'), L('朋友打开你的链接注册，或者在 App 注册时填你的邀请码，就绑定到你名下。', 'When a friend signs up through your link, or enters your code when registering in the app, they are linked to you.')),
+      step('2', L('好友消费', 'Your friend buys'), L('好友开卡、续费，每笔成功的订单都算；用赠送金付的部分不算。', 'Every successful new number or renewal counts; the part paid with bonus credit does not.')),
+      step('3', L('返利到账', 'You get paid'), L('你得到实付金额 ${r.rate}% 的赠送金，${r.settleDays > 0 ? '订单完成 ${r.settleDays} 天后' : '订单完成后'}自动到账${r.rewardDays != null ? '。每位好友注册后 ${r.rewardDays} 天内的消费都算' : ''}。',
+          'You get ${r.rate}% of what they paid as bonus credit, added ${r.settleDays > 0 ? '${r.settleDays} days after the order completes' : 'once the order completes'}${r.rewardDays != null ? '. Purchases in each new friend’s first ${r.rewardDays} days count' : ''}.')),
+      Text(L('不能邀请自己，只返一级；已经下过单的老账号不能再绑定。订单退回时返利会撤销。返利只能在本站消费，不能提现。', 'You can\'t invite yourself, rewards are one level only, and accounts that have already ordered can\'t be linked. Refunded orders revoke their reward. Rewards are spent here and can\'t be withdrawn.'), style: ts(12, w: FontWeight.w500, c: C.muted, h: 1.55)),
     ]);
   }
 }
@@ -394,8 +396,8 @@ class _FlowPainter extends CustomPainter {
     final t = a.value;
     final travel = Curves.easeInOutCubic.transform((t / .7).clamp(0.0, 1.0));
     final arrive = t > .7 ? (t - .7) / .3 : 0.0;
-    node(from, '好友', const Color(0xFFB7CBE4), 0);
-    node(to, '你', const Color(0xFFFFD27A), arrive);
+    node(from, L('好友', 'Friend'), const Color(0xFFB7CBE4), 0);
+    node(to, L('你', 'You'), const Color(0xFFFFD27A), arrive);
     if (t < .72) {
       final pos = m.getTangentForOffset(m.length * travel)!.position;
       c.drawCircle(pos, 10, Paint()..color = const Color(0x66FFD27A)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));

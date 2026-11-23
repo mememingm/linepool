@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'core/api.dart';
 import 'core/app_state.dart';
+import 'core/i18n.dart';
 import 'core/perf.dart';
 import 'core/theme.dart';
 import 'ui/ambient.dart';
@@ -23,6 +24,7 @@ Future<void> main() async {
   ));
   Perf.start();
   await Updater.init(); // version shown in 我的 and compared with the server's newest
+  await Lang.load();
   runApp(const OwnLineApp());
 }
 
@@ -41,6 +43,7 @@ class _OwnLineAppState extends State<OwnLineApp> {
   void initState() {
     super.initState();
     state.addListener(_sessionChanged);
+    Lang.notifier.addListener(_relabel);
     state.start();
     Tilt.start();
   }
@@ -56,8 +59,21 @@ class _OwnLineAppState extends State<OwnLineApp> {
     });
   }
 
+  /// Language switched: rebuild every element in place. (It used to swap the whole MaterialApp by key, but the
+  /// navigator's GlobalKey carried the old routes across, so half the screen kept the old language and the switch
+  /// itself showed the old choice and could not be tapped back. 2026-11-23.)
+  void _relabel() {
+    void mark(Element e) {
+      e.markNeedsBuild();
+      e.visitChildren(mark);
+    }
+
+    if (mounted) (context as Element).visitChildren(mark);
+  }
+
   @override
   void dispose() {
+    Lang.notifier.removeListener(_relabel);
     Tilt.stop();
     state.removeListener(_sessionChanged);
     state.dispose();
@@ -66,6 +82,7 @@ class _OwnLineAppState extends State<OwnLineApp> {
 
   @override
   Widget build(BuildContext context) {
+    // A language switch rebuilds everything below in place (see _relabel; every string is read through L at build time).
     return MaterialApp(
       navigatorKey: Updater.nav,
       title: 'OwnLine',

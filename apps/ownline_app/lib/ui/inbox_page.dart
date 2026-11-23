@@ -18,6 +18,7 @@ import 'renew_sheet.dart';
 import 'splash.dart';
 import 'touch_fx.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 /// 收件箱 answers one question: "has the code I'm waiting for arrived?"
 /// The newest code is the hero; everything else is one tap away (services, full history, notices) instead of a long list.
@@ -153,7 +154,7 @@ class _InboxPageState extends State<InboxPage> {
         Expanded(
           child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(who.label, style: ts(14, c: Colors.white), overflow: TextOverflow.ellipsis),
-            Text('发至 ${formatNational(a.lease.national)} · 刚刚${a.demo ? ' · 演示' : ''}', style: ts(11, w: FontWeight.w600, c: const Color(0xFF9A9A9A))),
+            Text(L('发至 ${formatNational(a.lease.national)} · 刚刚${a.demo ? ' · 演示' : ''}', 'To ${formatNational(a.lease.national)} · just now${a.demo ? ' · demo' : ''}'), style: ts(11, w: FontWeight.w600, c: const Color(0xFF9A9A9A))),
           ]),
         ),
         Text(a.msg.code ?? '', style: ts(22, f: F.mono, c: Colors.white, ls: 1.5)),
@@ -251,7 +252,7 @@ class _InboxPageState extends State<InboxPage> {
                         child: Row(children: [
                           const Icon(Icons.cloud_off_rounded, size: 18, color: Color(0xFFB45309)),
                           const SizedBox(width: 10),
-                          Expanded(child: Text('连不上服务器，显示的是上次的数据。下拉重试。', style: ts(13, w: FontWeight.w600, c: const Color(0xFF92400E)))),
+                          Expanded(child: Text(L('连不上服务器，显示的是上次的数据。下拉重试。', 'Can\'t reach the server; showing the last data. Pull down to retry.'), style: ts(13, w: FontWeight.w600, c: const Color(0xFF92400E)))),
                         ]),
                       ),
                     )
@@ -289,7 +290,7 @@ class _InboxPageState extends State<InboxPage> {
                     // With a single service the strip would only repeat the code above.
                     if (services.length > 1) ...[
                       const SizedBox(height: 28),
-                      _sectionTitle('收过验证码的服务', '${services.length} 个'),
+                      _sectionTitle(L('收过验证码的服务', 'Services that sent codes'), L('${services.length} 个', '${services.length}')),
                       const SizedBox(height: 12),
                     ],
                   ],
@@ -425,7 +426,7 @@ class _InboxPageState extends State<InboxPage> {
               curve: M.spring,
               builder: (_, v, child) => Opacity(opacity: v.clamp(0.0, 1.0), child: Transform.translate(offset: Offset((1 - v) * 30, 0), child: child)),
               child: Press(
-                onTap: () => showMessagesSheet(context, title: sv.who.label, subtitle: '发到 ${formatNational(lease.national)} 的 ${sv.msgs.length} 条验证码', msgs: sv.msgs),
+                onTap: () => showMessagesSheet(context, title: sv.who.label, subtitle: L('发到 ${formatNational(lease.national)} 的 ${sv.msgs.length} 条验证码', '${sv.msgs.length} codes sent to ${formatNational(lease.national)}'), msgs: sv.msgs),
                 child: Container(
                   width: 112,
                   padding: const EdgeInsets.all(12),
@@ -455,18 +456,18 @@ class _InboxPageState extends State<InboxPage> {
       child: Column(children: [
         _folderRow(
           icon: Icons.forum_rounded,
-          title: '全部短信',
-          detail: msgs.isEmpty ? '暂无' : '${msgs.length} 条',
-          onTap: () => showMessagesSheet(context, title: '全部短信', subtitle: title, msgs: msgs, filterable: true,
+          title: L('全部短信', 'All messages'),
+          detail: msgs.isEmpty ? L('暂无', 'None') : L('${msgs.length} 条', '${msgs.length}'),
+          onTap: () => showMessagesSheet(context, title: L('全部短信', 'All messages'), subtitle: title, msgs: msgs, filterable: true,
               hasOlder: () => s.hasOlder(lease), loadOlder: () => s.loadOlder(lease)),
         ),
         if (other.isNotEmpty) ...[
           const Padding(padding: EdgeInsets.only(left: 62), child: Divider(height: 1, thickness: 1, color: Color(0x0F000000))),
           _folderRow(
             icon: Icons.notifications_none_rounded,
-            title: '通知和营销',
-            detail: '${other.length} 条',
-            onTap: () => showMessagesSheet(context, title: '通知和营销', subtitle: '不含验证码的短信，已帮你收起来', msgs: other),
+            title: L('通知和营销', 'Notices & promos'),
+            detail: L('${other.length} 条', '${other.length}'),
+            onTap: () => showMessagesSheet(context, title: L('通知和营销', 'Notices & promos'), subtitle: L('不含验证码的短信，已帮你收起来', 'Messages without a code, tucked away'), msgs: other),
           ),
         ],
       ]),
@@ -495,16 +496,16 @@ class _InboxPageState extends State<InboxPage> {
         padding: EdgeInsets.fromLTRB(24, top + 12, 24, 140),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Spacer(),
-          const Center(child: Opacity(opacity: .9, child: NumberCard(width: 300, face: CardFace(national: '0000000000', area: '213', skin: Skin.cloud, name: '你的第一张卡', days: null)))),
+          Center(child: Opacity(opacity: .9, child: NumberCard(width: 300, face: CardFace(national: '0000000000', area: '213', skin: Skin.cloud, name: L('你的第一张卡', 'Your first card'), days: null)))),
           const SizedBox(height: 28),
-          Center(child: Text('还没有号码', style: ts(20, w: FontWeight.w800))),
+          Center(child: Text(L('还没有号码', 'No numbers yet'), style: ts(20, w: FontWeight.w800))),
           const SizedBox(height: 6),
-          Center(child: Text('开一包，随机抽一个美国号码，验证码会出现在这里。', textAlign: TextAlign.center, style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.5))),
+          Center(child: Text(L('开一包，随机抽一个美国号码，验证码会出现在这里。', 'Open a pack to get a random US number; codes will show up here.'), textAlign: TextAlign.center, style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.5))),
           const SizedBox(height: 20),
           Center(
             child: Press(
               onTap: widget.onBuy,
-              child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text('去开卡包', style: ts(15, w: FontWeight.w800, c: Colors.white))),
+              child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡包', 'Open a pack'), style: ts(15, w: FontWeight.w800, c: Colors.white))),
             ),
           ),
           const Spacer(),
@@ -564,7 +565,7 @@ class _LatestCodeState extends State<_LatestCode> {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(who.label, style: ts(15, w: FontWeight.w800), overflow: TextOverflow.ellipsis),
-                Text('刚收到的验证码 · ${ago(m.receivedAt.toLocal())}', style: ts(12.5, w: FontWeight.w500, c: C.muted)),
+                Text(L('刚收到的验证码 · ${ago(m.receivedAt.toLocal())}', 'New code · ${ago(m.receivedAt.toLocal())}'), style: ts(12.5, w: FontWeight.w500, c: C.muted)),
               ]),
             ),
             const LiveDot(),
@@ -587,7 +588,7 @@ class _LatestCodeState extends State<_LatestCode> {
               child: Row(children: [
                 Icon(_copied ? Icons.check_rounded : Icons.content_copy_rounded, size: 16, color: Colors.white),
                 const SizedBox(width: 6),
-                Text(_copied ? '已复制' : '复制', style: ts(13.5, c: Colors.white)),
+                Text(_copied ? L('已复制', 'Copied') : L('复制', 'Copy'), style: ts(13.5, c: Colors.white)),
               ]),
             ),
           ]),
@@ -613,17 +614,17 @@ class _LatestCodeState extends State<_LatestCode> {
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
           if (l.active && widget.error == null) ...[const LiveDot(), const SizedBox(width: 10)],
-          Expanded(child: Text(l.active ? '用这个号码去注册' : '这个号码已到期', style: ts(16, w: FontWeight.w800))),
+          Expanded(child: Text(l.active ? L('用这个号码去注册', 'Sign up with this number') : L('这个号码已到期', 'This number has expired'), style: ts(16, w: FontWeight.w800))),
         ]),
         const SizedBox(height: 4),
         Text(
           widget.error != null
-              ? '暂时没取到短信：${widget.error}。下拉重试。'
+              ? L('暂时没取到短信：${widget.error}。下拉重试。', 'Couldn\'t load messages: ${widget.error}. Pull down to retry.')
               : l.active
-                  ? '复制后到要注册的 App 里粘贴。验证码到了，卡片会翻过来显示。'
+                  ? L('复制后到要注册的 App 里粘贴。验证码到了，卡片会翻过来显示。', 'Copy it, paste it into the app you\'re signing up for. When the code arrives the card flips to show it.')
                   : canRenew
-                      ? '续费后继续接收验证码。'
-                      : '这个号码已不能续费。',
+                      ? L('续费后继续接收验证码。', 'Renew to keep receiving codes.')
+                      : L('这个号码已不能续费。', 'This number can no longer be renewed.'),
           style: ts(13, w: FontWeight.w500, c: C.muted, h: 1.5),
         ),
         if (l.active || canRenew) ...[
@@ -649,7 +650,7 @@ class _LatestCodeState extends State<_LatestCode> {
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     child: Text(
-                      !l.active ? '续费' : (_numCopied ? '已复制，去粘贴吧' : '复制号码  +1 ${formatNational(l.national)}'),
+                      !l.active ? L('续费', 'Renew') : (_numCopied ? L('已复制，去粘贴吧', 'Copied — go paste it') : L('复制号码  +1 ${formatNational(l.national)}', 'Copy  +1 ${formatNational(l.national)}')),
                       style: ts(15, w: FontWeight.w800, c: Colors.white),
                     ),
                   ),
@@ -676,9 +677,9 @@ class _LatestCodeState extends State<_LatestCode> {
                 Ava.of(last.who, size: 24),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text('上一条 · ${last.who.label} · ${ago(last.receivedAt.toLocal())}', style: ts(13, w: FontWeight.w600, c: C.muted), overflow: TextOverflow.ellipsis),
+                  child: Text(L('上一条 · ${last.who.label} · ${ago(last.receivedAt.toLocal())}', 'Last · ${last.who.label} · ${ago(last.receivedAt.toLocal())}'), style: ts(13, w: FontWeight.w600, c: C.muted), overflow: TextOverflow.ellipsis),
                 ),
-                Text(_copied ? '已复制' : _spaced(last.code!), style: ts(15, f: _copied ? F.ui : F.mono, c: _copied ? C.green : C.ink)),
+                Text(_copied ? L('已复制', 'Copied') : _spaced(last.code!), style: ts(15, f: _copied ? F.ui : F.mono, c: _copied ? C.green : C.ink)),
               ]),
             ),
           ),

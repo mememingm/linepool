@@ -15,8 +15,10 @@ import 'ambient.dart';
 import 'reveal_stage.dart';
 import 'paint/city_art.dart';
 import 'paint/logo.dart';
+import 'pick_page.dart';
 import 'topup_page.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 /// Buying a number as a blind box. Each pack is a real first-period tier (3–10 / 11–20 / 21–30 days left).
 /// Swipe = pay: pick a random number in the tier → hold it → order it from the balance (the shake covers the wait)
@@ -147,12 +149,12 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
           _area = attempt.area;
           _cur = 0;
           _stock = TierStock([Tier(attempt.tier.minDays, attempt.tier.maxDays, attempt.plan.points, attempt.tier.available)], null);
-          _err = '上一单的结果还没确认，滑动可查询这一单。';
+          _err = L('上一单的结果还没确认，滑动可查询这一单。', 'The last order isn\'t confirmed yet. Swipe to check that order.');
         }
       });
       if (attempt == null) _load();
     } catch (_) {
-      if (_current) setState(() => _err = '暂时无法读取上一单记录，请重试');
+      if (_current) setState(() => _err = L('暂时无法读取上一单记录，请重试', 'Couldn\'t read the last order, please try again'));
     }
   }
 
@@ -262,7 +264,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
   Future<void> _pay() async {
     if (!_current || !_restored || _phase != _Phase.idle) return;
     if (_attemptKey == null) {
-      _halt('请重新登录后再试');
+      _halt(L('请重新登录后再试', 'Please sign in again and retry'));
       return;
     }
     final t = _tier;
@@ -302,7 +304,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
             a = _attempt = _Attempt(hold, plan, t, area);
             if (plan.points != confirmedPrice) {
               HapticFeedback.heavyImpact();
-              _halt('这一包的价格刚更新为 ${usd(plan.points)}（之前显示 ${usd(confirmedPrice)}）。号码已为你锁定，确认的话再滑一次。');
+              _halt(L('这一包的价格刚更新为 ${usd(plan.points)}（之前显示 ${usd(confirmedPrice)}）。号码已为你锁定，确认的话再滑一次。', 'This pack\'s price just changed to ${usd(plan.points)} (was ${usd(confirmedPrice)}). The number is held for you — swipe again to confirm.'));
               _load();
               return;
             }
@@ -341,14 +343,14 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
       }
       if (o.status != 'COMPLETED' && o.status != 'FAILED') {
         HapticFeedback.heavyImpact();
-        _halt('号码还在开通中，稍后会出现在「号码」页。再滑一次只会查询这一单，不会重复扣款。');
+        _halt(L('号码还在开通中，稍后会出现在「号码」页。再滑一次只会查询这一单，不会重复扣款。', 'The number is still being set up and will appear under Numbers. Swiping again only checks this order — no second charge.'));
         widget.state.refreshUser();
         widget.state.refresh();
         return;
       }
       await _forgetAttempt();
       if (!_current) return;
-      if (o.status == 'FAILED') throw ApiError(409, 'ORDER_FAILED', o.failureReason ?? '号码没有开通成功，扣款已退回余额');
+      if (o.status == 'FAILED') throw ApiError(409, 'ORDER_FAILED', o.failureReason ?? L('号码没有开通成功，扣款已退回余额', 'The number couldn\'t be set up; the charge went back to your balance'));
       _shake.stop();
       _shake.value = 0;
       HapticFeedback.lightImpact();
@@ -363,7 +365,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
       HapticFeedback.heavyImpact();
       final cur = _attempt;
       if (cur != null && cur.sent && (ordered || _outcomeUnknown(e))) {
-        _halt('暂时无法确认这一单的结果。再滑一次只会查询这一单，不会重复扣款。');
+        _halt(L('暂时无法确认这一单的结果。再滑一次只会查询这一单，不会重复扣款。', 'Couldn\'t confirm this order yet. Swiping again only checks it — no second charge.'));
         widget.state.refreshUser();
         return;
       }
@@ -381,6 +383,14 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
     }
   }
 
+  /// Self-pick; a bought number opens in 号码 like a pack's reveal would.
+  Future<void> _pickOwn() async {
+    final leaseId = await openPick(context, widget.state);
+    if (!mounted) return;
+    _load();
+    if (leaseId != null) widget.onOpenLease(leaseId);
+  }
+
   void _askTopUp(int price) {
     showModalBottomSheet<void>(
       context: context,
@@ -390,16 +400,16 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
         padding: EdgeInsets.fromLTRB(22, 22, 22, 20 + MediaQuery.paddingOf(ctx).bottom),
         decoration: BoxDecoration(color: C.sheet, borderRadius: BorderRadius.circular(32)),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text('余额不够开这一包', style: ts(22, w: FontWeight.w800)),
+          Text(L('余额不够开这一包', 'Not enough balance for this pack'), style: ts(22, w: FontWeight.w800)),
           const SizedBox(height: 6),
-          Text('这一包 ${usd(price)}，你的余额 ${usd(_balance)}，还差 ${usd(math.max(0, price - _balance))}。', style: ts(14.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
+          Text(L('这一包 ${usd(price)}，你的余额 ${usd(_balance)}，还差 ${usd(math.max(0, price - _balance))}。', 'This pack is ${usd(price)}, your balance is ${usd(_balance)}, short by ${usd(math.max(0, price - _balance))}.'), style: ts(14.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
           const SizedBox(height: 20),
           Press(
             onTap: () {
               Navigator.pop(ctx);
               openTopUp(context, widget.state);
             },
-            child: Container(height: 56, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text('去充值', style: ts(15.5, w: FontWeight.w800, c: Colors.white))),
+            child: Container(height: 56, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去充值', 'Top up'), style: ts(15.5, w: FontWeight.w800, c: Colors.white))),
           ),
         ]),
       ),
@@ -433,9 +443,9 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
           decoration: BoxDecoration(color: C.sheet, borderRadius: BorderRadius.circular(32)),
           child: ListView(controller: sc, padding: const EdgeInsets.fromLTRB(18, 14, 18, 30), children: [
             Center(child: Container(width: 40, height: 5, margin: const EdgeInsets.only(bottom: 14), decoration: BoxDecoration(color: C.line, borderRadius: BorderRadius.circular(3)))),
-            Text('选区号', style: ts(22, w: FontWeight.w800)),
+            Text(L('选区号', 'Area code'), style: ts(22, w: FontWeight.w800)),
             const SizedBox(height: 2),
-            Text('不在意的话选「任意」，库存最多。', style: ts(13.5, w: FontWeight.w500, c: C.muted)),
+            Text(L('不在意的话选「任意」，库存最多。', 'Not fussy? "Any" has the most numbers.'), style: ts(13.5, w: FontWeight.w500, c: C.muted)),
             const SizedBox(height: 14),
             Wrap(spacing: 8, runSpacing: 8, children: [
               for (final a in [null, ..._areas])
@@ -450,8 +460,8 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     decoration: BoxDecoration(color: _area == a?.code ? C.ink : C.surface, borderRadius: BorderRadius.circular(14)),
                     child: Text.rich(TextSpan(children: [
-                      TextSpan(text: a == null ? '任意' : a.code, style: ts(15, w: FontWeight.w800, c: _area == a?.code ? Colors.white : C.ink)),
-                      if (a != null) TextSpan(text: '  ${areaInfo(a.code).kind != CityKind.generic ? '${areaInfo(a.code).city} · ' : a.city.isNotEmpty ? '${a.city} · ' : ''}${a.available} 个', style: ts(12, w: FontWeight.w500, c: _area == a.code ? const Color(0xB3FFFFFF) : C.muted)),
+                      TextSpan(text: a == null ? L('任意', 'Any') : a.code, style: ts(15, w: FontWeight.w800, c: _area == a?.code ? Colors.white : C.ink)),
+                      if (a != null) TextSpan(text: '  ${areaInfo(a.code).kind != CityKind.generic ? '${areaInfo(a.code).city} · ' : a.city.isNotEmpty ? '${a.city} · ' : ''}${a.available}${L(' 个', '')}', style: ts(12, w: FontWeight.w500, c: _area == a.code ? const Color(0xB3FFFFFF) : C.muted)),
                     ])),
                   ),
                 ),
@@ -472,6 +482,20 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18),
           child: Row(children: [
+            // The other way to buy: choose the exact number (city, memorable digits) instead of a random one.
+            Press(
+              onTap: _phase == _Phase.idle && !_unresolved ? _pickOwn : null,
+              child: Container(
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.search_rounded, size: 17),
+                  const SizedBox(width: 5),
+                  Text(L('自选号码', 'Pick a number'), style: ts(13.5, w: FontWeight.w800)),
+                ]),
+              ),
+            ),
             const Spacer(),
             Press(
               onTap: _phase == _Phase.idle ? () => openTopUp(context, widget.state) : null,
@@ -538,7 +562,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                       ? Column(mainAxisSize: MainAxisSize.min, children: [
                           Text(_err!, textAlign: TextAlign.center, style: ts(14, w: FontWeight.w600, c: C.red)),
                           const SizedBox(height: 10),
-                          Press(onTap: _restored ? _load : _restoreAttempt, child: Text('重试', style: ts(14, w: FontWeight.w800))),
+                          Press(onTap: _restored ? _load : _restoreAttempt, child: Text(L('重试', 'Retry'), style: ts(14, w: FontWeight.w800))),
                         ])
                       : const CircularProgressIndicator(strokeWidth: 2.4, color: C.ink),
                 ),
@@ -547,21 +571,23 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
               // All tiers side by side, so they can be compared without swiping through the packs one by one.
               _tierBar(),
               const SizedBox(height: 12),
-              // What you get and what it costs afterwards — the renewal is the real long-term price, so it is
-              // written in ink, not as a grey footnote.
+              // One short tip: how long it lasts and what keeping it costs (2026-11-23: the two explanatory lines went).
               AnimatedSwitcher(
-                duration: M.mid,
-                child: Column(key: ValueKey('$_cur-${_tier!.points}-${_stock?.monthly}'), crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('随机 1 个美国号码，开出来就能收短信，可用 ${_tier!.minDays}–${_tier!.maxDays} 天', style: ts(13.5, w: FontWeight.w600, h: 1.45)),
-                  if (_stock?.monthly != null)
-                    Text.rich(
-                      TextSpan(children: [
-                        const TextSpan(text: '想继续用：'),
-                        TextSpan(text: '${usd(_stock!.monthly!)} / 30 天', style: ts(13.5, w: FontWeight.w800)),
-                        const TextSpan(text: ' 续费，不续就到期停用'),
-                      ]),
-                      style: ts(13.5, w: FontWeight.w500, c: C.muted, h: 1.45),
+                duration: M.fast,
+                child: Row(key: ValueKey('$_cur-${_tier!.minDays}-${_stock?.monthly}'), children: [
+                  const Icon(Icons.info_outline_rounded, size: 14, color: C.muted),
+                  const SizedBox(width: 5),
+                  Expanded(
+                    child: Text(
+                      [
+                        L('可用 ${_tier!.minDays}–${_tier!.maxDays} 天', '${_tier!.minDays}–${_tier!.maxDays} days'),
+                        if (_stock?.monthly != null) L('续费 ${usd(_stock!.monthly!)}/30 天', 'renew ${usd(_stock!.monthly!)}/30 days'),
+                      ].join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ts(12, w: FontWeight.w500, c: C.muted),
                     ),
+                  ),
                 ]),
               ),
               const SizedBox(height: 12),
@@ -573,25 +599,25 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
                     child: Row(children: [
-                      Text(_area == null ? '区号 · 任意' : '区号 · $_area', style: ts(13, w: FontWeight.w800, c: Colors.white)),
+                      Text(_area == null ? L('区号 · 任意', 'Area · any') : L('区号 · $_area', 'Area · $_area'), style: ts(13, w: FontWeight.w800, c: Colors.white)),
                       const SizedBox(width: 2),
                       const Icon(Icons.expand_more_rounded, size: 18, color: Colors.white),
                     ]),
                   ),
                 ),
                 const Spacer(),
-                Text(_tier!.available > 0 ? '这一档还剩 ${_tier!.available} 个' : '这一档暂时售罄', style: ts(13, w: FontWeight.w700, c: _tier!.available > 0 ? C.muted : C.red)),
+                Text(_tier!.available > 0 ? L('这一档还剩 ${_tier!.available} 个', '${_tier!.available} left in this pack') : L('这一档暂时售罄', 'This pack is sold out'), style: ts(13, w: FontWeight.w700, c: _tier!.available > 0 ? C.muted : C.red)),
               ]),
               if (_err != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_err!, style: ts(13, w: FontWeight.w600, c: C.red))),
               const SizedBox(height: 16),
               _SwipeToPay(
                 key: ValueKey('swipe$_round'),
                 label: switch (_phase) {
-                  _Phase.idle when _unresolved => '再滑一次 · 查询上一单结果',
-                  _Phase.idle => _tier!.available == 0 ? '这一档售罄了' : (_price > _balance ? '余额不足 · 滑动去充值' : '滑动支付 ${usd(_price)} · 开包'),
-                  _Phase.paying when _unresolved => '正在查询开通结果…',
-                  _Phase.paying => '正在扣款、分配号码…',
-                  _ => '号码到了 · 沿虚线撕开',
+                  _Phase.idle when _unresolved => L('再滑一次 · 查询上一单结果', 'Swipe again · check the last order'),
+                  _Phase.idle => _tier!.available == 0 ? L('这一档售罄了', 'Sold out') : (_price > _balance ? L('余额不足 · 滑动去充值', 'Low balance · swipe to top up') : L('滑动支付 ${usd(_price)} · 开包', 'Swipe to pay ${usd(_price)} · open')),
+                  _Phase.paying when _unresolved => L('正在查询开通结果…', 'Checking the order…'),
+                  _Phase.paying => L('正在扣款、分配号码…', 'Charging and picking your number…'),
+                  _ => L('号码到了 · 沿虚线撕开', 'Your number is here · tear along the line'),
                 },
                 locked: _phase != _Phase.idle || (!_unresolved && (_tier!.available == 0 || _loading)),
                 onDone: !_unresolved && _price > _balance
@@ -602,8 +628,11 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                     : _pay,
               ),
             ],
-            const SizedBox(height: 12),
-            Center(child: Text(_unresolved ? '继续查询上一单，不会重复扣款' : '滑到底即从余额扣款，号码开出后立刻能收短信', style: ts(12, w: FontWeight.w500, c: C.muted))),
+            // Only while a previous order is unconfirmed: the swipe then checks it instead of buying again.
+            if (_unresolved) ...[
+              const SizedBox(height: 12),
+              Center(child: Text(L('继续查询上一单，不会重复扣款', 'Checks the last order again — no second charge'), style: ts(12, w: FontWeight.w500, c: C.muted))),
+            ],
           ]),
         ),
       ]),
@@ -632,9 +661,9 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                   child: Opacity(
                     opacity: _tiers[i].available == 0 ? .4 : 1,
                     child: Column(children: [
-                      Text('${_tiers[i].minDays}–${_tiers[i].maxDays} 天', style: ts(12.5, w: FontWeight.w700, c: i == _cur ? const Color(0xB3FFFFFF) : C.muted)),
+                      Text(L('${_tiers[i].minDays}–${_tiers[i].maxDays} 天', '${_tiers[i].minDays}–${_tiers[i].maxDays} days'), style: ts(12.5, w: FontWeight.w700, c: i == _cur ? const Color(0xB3FFFFFF) : C.muted)),
                       const SizedBox(height: 1),
-                      Text(_tiers[i].available == 0 ? '售罄' : usd(_tiers[i].points), style: ts(18, w: FontWeight.w800, ls: -.3, c: i == _cur ? Colors.white : C.ink)),
+                      Text(_tiers[i].available == 0 ? L('售罄', 'Sold out') : usd(_tiers[i].points), style: ts(18, w: FontWeight.w800, ls: -.3, c: i == _cur ? Colors.white : C.ink)),
                     ]),
                   ),
                 ),
@@ -708,7 +737,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
         ),
       if (mine) Positioned(top: stripH - 2, left: 0, child: Container(width: pw * (_tornAway ? 1 : _tear), height: 4, decoration: BoxDecoration(color: const Color(0xFF111111), borderRadius: BorderRadius.circular(2)))),
       if (mine && _phase == _Phase.tear && _tear == 0)
-        Positioned(top: -30, left: 0, right: 0, child: Center(child: _Nudge(child: Text('沿虚线撕开 →', style: ts(12, w: FontWeight.w800))))),
+        Positioned(top: -30, left: 0, right: 0, child: Center(child: _Nudge(child: Text(L('沿虚线撕开 →', 'Tear along the line →'), style: ts(12, w: FontWeight.w800))))),
     ]);
     body = SizedBox(width: pw, height: ph, child: body);
     if (mine && _phase == _Phase.paying) {

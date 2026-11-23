@@ -1,3 +1,4 @@
+import 'i18n.dart';
 // Port of packages/contracts/src/ownline-service.ts (2026-11-20).
 // TODO(server-side): per the shared-backend plan the messages API should return `service` itself, so this
 // duplicate can be deleted. Until then keep it in step with the TypeScript original.
@@ -119,7 +120,7 @@ SenderLabel senderLabel(String sender, String body) {
   final detail = !isNumber
       ? sender.trim()
       : digits.length <= 6
-          ? '短号码 $digits'
+          ? L('短号码 $digits', 'Short code $digits')
           : us != null
               ? '+1 (${us.substring(0, 3)}) ${us.substring(3, 6)}-${us.substring(6)}'
               : '+$digits';

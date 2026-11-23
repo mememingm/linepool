@@ -164,3 +164,26 @@ curl -fsS https://www.mime.monster/api/health
 - 本轮含投递/转发恢复、库存失败隔离、返利锁序、补货不复活下架、精确游标、账单筛选汇总、App 会话隔离与开卡重放。APK `0.6.2+8` 由并发会话发布（`OwnLine-0.6.2-8.apk`，arm64，19.8MB）。
 - **迁移 072 未执行**：`072_ownline_sms_receipt_retention.sql` 已在提交中，但远程迁移需对具体数据库另行授权。应用前先在测试库验证两个 guard 的保留例外；应用后不要继续运行旧 Worker。未应用时事件/冲突正文清理与摘要去重不生效，其余修复正常。
 - 回退：`sudo ln -sfn /srv/ownline/releases/b83b56b /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
+
+## 中英文 + 自选号码 + 取消充值发布（2026-11-23 14:25，用户授权）
+
+- 线上版本 `20261123-1425`（工作区未提交，目录名用时间），从 `2acd9c235d` 复制后替换 `services/core/dist`、`packages/contracts/dist`、`apps/ownline-web/web-dist`；`2acd9c235d` 保留。依赖未变，无迁移。
+- 含：充值取消接口 `POST /ownline/recharge/orders/:id/cancel`（会话 ownline-7e）、号码列表 `messageCount`、网页找回密码页修复、`Records.tsx` 一处类型写法（`Boolean(first.error)`，不改逻辑）。
+- 核对：health `ok/ok/real`；首页 200、前端入口 `assets/index-C2J23rOY.js`；未登录 orders/points/cancel 401（cancel 部署前是 404）；重启后无 warning 以上日志。
+- APK `0.6.3+9`（arm64，19.1MB，sha256 `bffc3fb4…d7ac`）已用 `deploy/ownline-app-release.sh` 发布，说明 `D:/工作文档/ownline/app更新说明/0.6.3.txt`，下载校验一致。
+- 回退：`sudo ln -sfn /srv/ownline/releases/2acd9c235d /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
+
+## App 0.6.4+10（2026-11-23 16:20，用户授权）
+
+- 只发 App，后端不变（仍是 `20261123-1425`）。新 Logo、开卡页一行提示、号码页空状态、我的页精简。arm64，19.1MB，sha256 `c57448f7…7322`，下载校验一致。说明 `D:/工作文档/ownline/app更新说明/0.6.4.txt`。下次发版 0.6.5+11。
+
+## 支付网关换成 pay.pinclode.net（2026-11-23 16:34，用户提供参数）
+
+- 旧网关 `https://epusdt.121.40.200.35.sslip.io` 已无响应（从本机和服务器访问都不通）；新网关 `https://pay.pinclode.net`（后台 `/sign-in`）。
+- 只改了 `/etc/ownline/runtime.env` 的 `EPUSDT_BASE_URL`；`EPUSDT_PID=1002`、密钥、`EPUSDT_NOTIFY_URL`、`EPUSDT_REDIRECT_URL` 不变。付款链接白名单自动包含新网关域名。备份 `/etc/ownline/runtime.env.bak-20261123-163418-paygw`。重启 API/Worker 后 health ok，无报错。
+- 代理店收款文件 `/etc/ownline/shop-payments.json` 仍为空，代理店共用这个网关地址。仓库和 nginx 里没有写死旧网关地址。
+- 未做：真实下一笔小额充值验证（会在网关产生真实订单，需用户自己在 App 或网页试一笔，可用 `OWNLINE_RECHARGE_TEST_CENTS` 的小额档）。
+
+## App 0.6.5+11（2026-11-23 17:35，用户「有更新直接推送」）
+
+- 只发 App，后端不变。新开屏动画、中英文切换修复、号码页空状态居中、连接超时自动重试一次。arm64，19.1MB，sha256 `c43f8ef3…8572`。说明 `D:/工作文档/ownline/app更新说明/0.6.5.txt`。下次发版 0.6.6+12。

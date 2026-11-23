@@ -1,17 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Logo A ("号卡"): SIM tile with a clipped corner, white ring and dot. 64-unit artwork centred in the 108dp adaptive canvas. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+<!-- Logo A symbol (OwnLine_A_symbol.svg, 2026-11-23): ink on the brand paper background. The 256-unit artwork is
+     scaled so the symbol (158 units) spans 34 of the 108dp adaptive canvas, centred; lib/ui/splash.dart sizes its
+     in-app copy (_logo) to match this, so the launch icon and the splash line up. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <group android:translateX="26" android:translateY="26" android:scaleX="0.875" android:scaleY="0.875">
-        <path android:pathData="M15,4L41,4L60,23L60,49A11,11 0,0 1,49 60L15,60A11,11 0,0 1,4 49L4,15A11,11 0,0 1,15 4Z">
-            <aapt:attr name="android:fillColor">
-                <gradient android:type="linear" android:startX="4" android:startY="4" android:endX="60" android:endY="60">
-                    <item android:offset="0" android:color="#FF5B8CFF"/>
-                    <item android:offset="1" android:color="#FF1D4ED8"/>
-                </gradient>
-            </aapt:attr>
-        </path>
-        <path android:pathData="M30,23a12,12 0,1 1,0 24a12,12 0,1 1,0 -24" android:strokeColor="#FFFFFFFF" android:strokeWidth="6" android:fillColor="#00000000"/>
-        <path android:pathData="M30,31.2a3.8,3.8 0,1 1,0 7.6a3.8,3.8 0,1 1,0 -7.6" android:fillColor="#FFFFFFFF"/>
+    <group android:translateX="26.46" android:translateY="26.46" android:scaleX="0.2152" android:scaleY="0.2152">
+        <path android:fillColor="#FF171717"
+            android:pathData="M49,49 H94 V151 Q94,161 105,161 H207 V205 H96 Q49,205 49,158 Z" />
+        <path android:fillColor="#FF171717"
+            android:pathData="M112,49 H159 Q207,49 207,97 V142 H163 V101 Q163,93 155,93 H112 Z" />
     </group>
 </vector>

@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import WelcomePasswordRecovery from '../linepool/welcome/WelcomePasswordRecovery';
-import { OriginalScene } from '../linepool/welcome/WelcomeShared';
 const AuthPage = lazy(() => import('../linepool/auth/AuthPage'));
+const WelcomePasswordRecovery = lazy(() => import('../linepool/welcome/WelcomePasswordRecovery'));
 import { ownlineRoute } from '../ownline/routes';
 import { handleSiteLink, normalizeAddress } from './router';
 import { SiteGate, SiteNotFound, useSite } from '../ownline/site';
@@ -35,6 +34,6 @@ function SiteRoutes() {
   const ownline = ownlineRoute(path);
   if (ownline) return ownline;
   if (path === '/login' || path === '/register') return <Suspense fallback={null}><AuthPage key={path} register={path === '/register'} /></Suspense>;
-  if (path === '/forgot-password' || path === '/reset-password') return <><OriginalScene /><WelcomePasswordRecovery key={path} reset={path === '/reset-password'} /></>;
+  if (path === '/forgot-password' || path === '/reset-password') return <Suspense fallback={null}><WelcomePasswordRecovery key={path} reset={path === '/reset-password'} /></Suspense>;
   return <main className="lp-site-not-found"><h1>页面不存在</h1><p>这个页面已移除或地址不正确。</p><a href="/">返回首页</a></main>;
 }

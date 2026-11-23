@@ -10,6 +10,7 @@ import 'ambient.dart';
 import 'number_card.dart';
 import 'paint/skins.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 /// Faces in picker order: the ones drawn from the number's own data first, then the classic ones.
 const pickerSkins = [Skin.street, Skin.cloud, Skin.stars, Skin.crimson, Skin.twin, Skin.hill, Skin.silver];
@@ -59,7 +60,7 @@ class _SkinSheetState extends State<_SkinSheet> {
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 22),
           child: Row(children: [
-            Text('卡面', style: ts(22, w: FontWeight.w800)),
+            Text(L('卡面', 'Card face'), style: ts(22, w: FontWeight.w800)),
             const Spacer(),
             Text('${_cur + 1} / ${pickerSkins.length}', style: ts(13, w: FontWeight.w600, c: C.muted)),
           ]),
@@ -116,7 +117,7 @@ class _SkinSheetState extends State<_SkinSheet> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(color: const Color(0x1A2563EB), borderRadius: BorderRadius.circular(6)),
-                    child: Text('随号码变化', style: ts(11, w: FontWeight.w800, c: C.blue)),
+                    child: Text(L('随号码变化', 'Changes with the number'), style: ts(11, w: FontWeight.w800, c: C.blue)),
                   ),
                 ],
               ]),
@@ -144,7 +145,7 @@ class _SkinSheetState extends State<_SkinSheet> {
               height: 56,
               alignment: Alignment.center,
               decoration: BoxDecoration(color: using ? const Color(0x0F000000) : C.ink, borderRadius: BorderRadius.circular(99)),
-              child: Text(using ? '正在使用' : '用这个卡面', style: ts(15.5, w: FontWeight.w800, c: using ? C.muted : Colors.white)),
+              child: Text(using ? L('正在使用', 'In use') : L('用这个卡面', 'Use this face'), style: ts(15.5, w: FontWeight.w800, c: using ? C.muted : Colors.white)),
             ),
           ),
         ),

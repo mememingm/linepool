@@ -11,6 +11,7 @@ import 'paint/logo.dart';
 import 'paint/layered_skins.dart';
 import 'paint/skins.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 const cardRatio = 1.586;
 
@@ -137,9 +138,9 @@ class NumberCard extends StatelessWidget {
           Row(children: [
             const LiveDot(),
             const SizedBox(width: 7),
-            Text('接收中', style: sh(ts(11.5, c: ink.withValues(alpha: .9)))),
+            Text(L('接收中', 'Receiving'), style: sh(ts(11.5, c: ink.withValues(alpha: .9)))),
             const Spacer(),
-            if (face.days != null) Text('${face.days} 天', style: sh(ts(11.5, c: ink.withValues(alpha: .9)))),
+            if (face.days != null) Text(L('${face.days} 天', '${face.days} days'), style: sh(ts(11.5, c: ink.withValues(alpha: .9)))),
           ]),
         ]),
       ),
@@ -205,21 +206,21 @@ class CodeBack extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('${who.label} 验证码', style: ts(15, w: FontWeight.w800, c: Colors.white), overflow: TextOverflow.ellipsis),
-                  Text('发至 +1 ${formatNational(lease.national)}', style: ts(11, w: FontWeight.w600, c: const Color(0xFF8D8D93))),
+                  Text(L('${who.label} 验证码', '${who.label} code'), style: ts(15, w: FontWeight.w800, c: Colors.white), overflow: TextOverflow.ellipsis),
+                  Text(L('发至 +1 ${formatNational(lease.national)}', 'To +1 ${formatNational(lease.national)}'), style: ts(11, w: FontWeight.w600, c: const Color(0xFF8D8D93))),
                 ]),
               ),
-              if (demo) Text('演示', style: ts(10, c: const Color(0xFF8D8D93))),
+              if (demo) Text(L('演示', 'Demo'), style: ts(10, c: const Color(0xFF8D8D93))),
             ]),
             const Spacer(),
             FittedBox(child: RollingText(code, style: ts(big, f: F.mono, c: Colors.white, ls: 2), delay: const Duration(milliseconds: 250))),
             const Spacer(),
             Row(children: [
-              Text('刚刚收到', style: ts(12, c: const Color(0xFFA1A1A8))),
+              Text(L('刚刚收到', 'Just arrived'), style: ts(12, c: const Color(0xFFA1A1A8))),
               const Spacer(),
               const LiveDot(color: Colors.white),
               const SizedBox(width: 6),
-              Text('长按卡片复制', style: ts(12, c: Colors.white)),
+              Text(L('长按卡片复制', 'Long-press to copy'), style: ts(12, c: Colors.white)),
             ]),
           ]),
         ),

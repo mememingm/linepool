@@ -1,12 +1,17 @@
 import 'dart:ui' show Color;
 
+import 'i18n.dart';
+
 /// Which skyline the city art draws.
 enum CityKind { la, ny, miami, sf, chicago, generic, mystery }
 
 class AreaInfo {
-  const AreaInfo(this.city, this.en, this.kind, this.g);
-  final String city;
+  const AreaInfo(this.zh, this.en, this.kind, this.g);
+  final String zh;
   final String en;
+
+  /// The city as shown to the buyer, in the app's language ("Los Angeles" from LOS ANGELES).
+  String get city => Lang.en ? en.split(' ').map((w) => w.isEmpty ? w : '${w[0]}${w.substring(1).toLowerCase()}').join(' ') : zh;
   final CityKind kind;
 
   /// Sky gradient, top → horizon.

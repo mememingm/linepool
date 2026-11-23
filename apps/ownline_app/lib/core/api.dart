@@ -8,6 +8,7 @@ import 'package:dio_cookie_manager/dio_cookie_manager.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'models.dart';
+import 'i18n.dart';
 
 class ApiError implements Exception {
   ApiError(this.status, this.code, this.message, {this.details});
@@ -92,13 +93,13 @@ class Api {
       });
     } catch (_) {
       _checkSession(requests);
-      throw ApiError(0, 'NETWORK', '读取登录状态失败，请重试');
+      throw ApiError(0, 'NETWORK', L('读取登录状态失败，请重试', 'Could not read your sign-in status, please try again'));
     }
     _checkSession(requests);
     if (cookie.isNotEmpty) options.headers[HttpHeaders.cookieHeader] = cookie;
     final Response<dynamic> r;
     try {
-      r = await _dio.fetch<dynamic>(options);
+      r = await _fetchOnce(options, requests);
     } on DioException catch (e) {
       _checkSession(requests);
       throw _network(e);
@@ -117,10 +118,23 @@ class Api {
       final e = j is Map && j['error'] is Map ? j['error'] as Map : null;
       final code = e?['code'] as String? ?? (status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED');
       if (status == 401 || code == 'UNAUTHENTICATED' || code == 'AUTH_REQUIRED') onSessionExpired?.call();
-      throw ApiError(status, code, e?['message'] as String? ?? '服务暂不可用（$status）', details: e?['details']);
+      throw ApiError(status, code, e?['message'] as String? ?? L('服务暂不可用（$status）', 'Service unavailable ($status)'), details: e?['details']);
     }
-    if (j is! Map) throw ApiError(status, 'RESPONSE_INVALID', '服务返回了无法识别的数据（$status）');
+    if (j is! Map) throw ApiError(status, 'RESPONSE_INVALID', L('服务返回了无法识别的数据（$status）', 'The service sent data the app does not understand ($status)'));
     return j['data'];
+  }
+
+  /// A connect timeout means nothing reached the server, so trying once more is safe for any method. Phones on a
+  /// proxy or flaky mobile data drop a fresh socket now and then (2026-11-23: a nickname save never reached nginx while
+  /// the requests around it did).
+  Future<Response<dynamic>> _fetchOnce(RequestOptions options, CancelToken requests) async {
+    try {
+      return await _dio.fetch<dynamic>(options);
+    } on DioException catch (e) {
+      if (e.type != DioExceptionType.connectionTimeout) rethrow;
+      _checkSession(requests);
+      return _dio.fetch<dynamic>(options);
+    }
   }
 
   /// Says what kind of network failure it was, so a report from a phone can be acted on.
@@ -128,14 +142,14 @@ class Api {
     final inner = e.error;
     final host = Uri.parse(base).host;
     final msg = switch (e.type) {
-      DioExceptionType.connectionTimeout => '连接 $host 超时。请检查手机网络，或换 Wi-Fi / 移动数据再试',
-      DioExceptionType.receiveTimeout || DioExceptionType.sendTimeout => '服务器响应太慢，请稍后再试',
-      DioExceptionType.badCertificate => '证书校验失败。请检查手机日期和时间是否正确',
-      _ when inner is HandshakeException => '安全连接失败（${inner.osError?.message ?? inner.message}）。请检查手机日期和时间',
-      _ when inner is SocketException && (inner.message.contains('lookup') || inner.osError?.errorCode == 7) => '找不到服务器 $host（域名解析失败）。请换个网络再试',
-      _ when inner is SocketException => '连不上服务器 $host（${inner.osError?.message ?? inner.message}）',
-      DioExceptionType.connectionError => '连不上服务器 $host，请检查网络后重试',
-      _ => '网络连接失败，请检查网络后重试',
+      DioExceptionType.connectionTimeout => L('连接 $host 超时。请检查手机网络，或换 Wi-Fi / 移动数据再试', 'Connecting to $host timed out. Check your connection, or switch between Wi-Fi and mobile data'),
+      DioExceptionType.receiveTimeout || DioExceptionType.sendTimeout => L('服务器响应太慢，请稍后再试', 'The server is responding slowly, please try again shortly'),
+      DioExceptionType.badCertificate => L('证书校验失败。请检查手机日期和时间是否正确', 'Certificate check failed. Make sure the phone\'s date and time are correct'),
+      _ when inner is HandshakeException => L('安全连接失败（${inner.osError?.message ?? inner.message}）。请检查手机日期和时间', 'Secure connection failed (${inner.osError?.message ?? inner.message}). Check the phone\'s date and time'),
+      _ when inner is SocketException && (inner.message.contains('lookup') || inner.osError?.errorCode == 7) => L('找不到服务器 $host（域名解析失败）。请换个网络再试', 'Cannot find $host (DNS lookup failed). Try another network'),
+      _ when inner is SocketException => L('连不上服务器 $host（${inner.osError?.message ?? inner.message}）', 'Cannot reach $host (${inner.osError?.message ?? inner.message})'),
+      DioExceptionType.connectionError => L('连不上服务器 $host，请检查网络后重试', 'Cannot reach $host, check your connection and try again'),
+      _ => L('网络连接失败，请检查网络后重试', 'Network error, check your connection and try again'),
     };
     return ApiError(0, 'NETWORK', msg);
   }
@@ -194,6 +208,20 @@ class Api {
 
   Future<void> forgotPassword(String email) => _req('POST', '/auth/forgot-password', body: {'email': email});
 
+  /// Signed-in password change. The server keeps this session and signs out every other device.
+  Future<void> changePassword(String current, String next) =>
+      _req('PATCH', '/account/profile', body: {'field': 'password', 'currentPassword': current, 'newPassword': next});
+
+  /// The name shown in 我的 and to the shop (1–80 characters).
+  Future<void> updateDisplayName(String name) => _req('PATCH', '/account/profile', body: {'field': 'displayName', 'displayName': name});
+
+  /// How buyers reach support: the official shop's contact line from its profile ('' when none was entered).
+  Future<String> supportContact() async {
+    final d = await _req('GET', '/ownline/site');
+    final shop = d is Map ? d['shop'] : null;
+    return shop is Map ? (shop['contact'] as String? ?? '').trim() : '';
+  }
+
   // ------------------------------------------------------------------ numbers and messages
   Future<List<Map<String, dynamic>>> leasesRaw() async {
     final d = await _req('GET', '/ownline/leases') as Map<String, dynamic>;
@@ -220,6 +248,21 @@ class Api {
 
   Future<String> pick(Tier t, {String? area}) async =>
       ((await _req('POST', '/ownline/catalog/pick', body: {'minDays': t.minDays, 'maxDays': t.maxDays, 'area': ?area})) as Map)['numberId'] as String;
+
+  /// Self-pick: numbers for sale, optionally in one area and containing [digits] anywhere in the 10-digit number.
+  Future<(List<CatalogNumber>, String?)> catalogNumbers({String? area, String digits = '', String? cursor}) async {
+    final q = <String, String>{'country': 'us', 'limit': '30', 'area': ?area, if (digits.isNotEmpty) 'digits': digits, 'cursor': ?cursor};
+    final d = await _req('GET', '/ownline/catalog/numbers?${Uri(queryParameters: q).query}') as Map<String, dynamic>;
+    return ([for (final x in d['items'] as List) CatalogNumber.fromJson(x as Map<String, dynamic>)], d['nextCursor'] as String?);
+  }
+
+  /// Every purchase, renewal and pack, newest first.
+  Future<(List<OrderItem>, String?)> orders({String? cursor}) async {
+    final d = await _req('GET', '/ownline/orders${cursor == null ? '' : '?cursor=${Uri.encodeQueryComponent(cursor)}'}') as Map<String, dynamic>;
+    return ([for (final x in d['items'] as List) OrderItem.fromJson(x as Map<String, dynamic>)], d['nextCursor'] as String?);
+  }
+
+  Future<OrderItem> orderItem(String id) async => OrderItem.fromJson(await _req('GET', '/ownline/orders/${Uri.encodeComponent(id)}') as Map<String, dynamic>);
 
   Future<NumberHold> hold(String numberId) async => NumberHold.fromJson(await _req('POST', '/ownline/holds', body: {'numberId': numberId}) as Map<String, dynamic>);
 
@@ -293,38 +336,45 @@ class Api {
     return rechargeOrder((d.first as Map)['id'] as String);
   }
 
+  /// Give up an unpaid top-up. Refused (RECHARGE_ALREADY_PAID) once the gateway has seen the transfer; a transfer
+  /// that arrives later is still credited by the server.
+  Future<RechargeOrder> cancelRecharge(String id) async =>
+      RechargeOrder.fromJson(await _req('POST', '/ownline/recharge/orders/${Uri.encodeComponent(id)}/cancel', body: const <String, dynamic>{}) as Map<String, dynamic>);
+
   Future<RechargeOrder> refreshRecharge(String id) async =>
       RechargeOrder.fromJson(await _req('POST', '/ownline/recharge/orders/${Uri.encodeComponent(id)}/refresh', body: const <String, dynamic>{}) as Map<String, dynamic>);
 }
 
 String errorText(Object e) {
-  if (e is SessionChanged) return '登录状态已变化，请重试';
-  if (e is! ApiError) return '出了点问题，请重试';
-  const known = {
-    'INVALID_CREDENTIALS': '邮箱或密码不正确',
-    'RATE_LIMITED': '尝试太频繁，请稍后再试',
-    'ACCOUNT_DISABLED': '账号已停用',
-    'ACCOUNT_RESTRICTED': '账号受限，请联系客服',
-    'ORIGIN_REJECTED': '服务地址与站点不匹配',
-    'VALIDATION_ERROR': '请检查填写的内容',
-    'EMAIL_EXISTS': '这个邮箱已经注册过，直接登录就行',
-    'EMAIL_CODE_REQUIRED': '请先获取邮箱验证码',
-    'EMAIL_CODE_INVALID': '验证码不对，请再看一下邮件',
-    'EMAIL_CODE_EXPIRED': '验证码过期了，请重新获取',
-    'EMAIL_CODE_TOO_SOON': '刚发过验证码，请稍等一会儿再获取',
-    'EMAIL_CODE_LIMIT': '今天获取验证码的次数太多了',
-    'EMAIL_DELIVERY_FAILED': '邮件发送失败，请稍后再试',
-    'INSUFFICIENT_POINTS': '余额不足，请先充值',
-    'NUMBER_TAKEN': '这个号码刚被别人拿走了，请再开一次',
-    'TIER_SOLD_OUT': '这一档暂时没有号码了，换一档试试',
-    'HOLD_LIMIT_EXCEEDED': '当前网络下锁定的号码太多，请几分钟后再试',
-    'HOLD_EXPIRED': '锁定已过期，请再开一次',
-    'PRICE_CHANGED': '价格刚刚更新，请再试一次',
-    'PLAN_UNAVAILABLE': '这个时长现在买不了，换一个试试',
-    'LEASE_NOT_RENEWABLE': '这个号码现在不能续费',
-    'RECHARGE_DISABLED': '充值暂未开放',
-    'RECHARGE_AMOUNT_INVALID': '充值金额不在允许范围内',
-    'PAYMENT_PROVIDER_UNAVAILABLE': '支付通道暂时不可用，请稍后再试',
+  if (e is SessionChanged) return L('登录状态已变化，请重试', 'Your sign-in changed, please try again');
+  if (e is! ApiError) return L('出了点问题，请重试', 'Something went wrong, please try again');
+  final known = {
+    'INVALID_CREDENTIALS': L('邮箱或密码不正确', 'Wrong email or password'),
+    'INVALID_CURRENT_PASSWORD': L('当前密码不对', 'The current password is wrong'),
+    'RECHARGE_ALREADY_PAID': L('这笔已经付过款了，不能取消，到账后余额会自动增加', 'This one is already paid and can\'t be cancelled; your balance updates once it arrives'),
+    'RATE_LIMITED': L('尝试太频繁，请稍后再试', 'Too many attempts, please wait a moment'),
+    'ACCOUNT_DISABLED': L('账号已停用', 'This account is disabled'),
+    'ACCOUNT_RESTRICTED': L('账号受限，请联系客服', 'This account is restricted, please contact support'),
+    'ORIGIN_REJECTED': L('服务地址与站点不匹配', 'The service address does not match this site'),
+    'VALIDATION_ERROR': L('请检查填写的内容', 'Please check what you entered'),
+    'EMAIL_EXISTS': L('这个邮箱已经注册过，直接登录就行', 'This email already has an account — just sign in'),
+    'EMAIL_CODE_REQUIRED': L('请先获取邮箱验证码', 'Get the email code first'),
+    'EMAIL_CODE_INVALID': L('验证码不对，请再看一下邮件', 'That code is wrong, check the email again'),
+    'EMAIL_CODE_EXPIRED': L('验证码过期了，请重新获取', 'The code expired, get a new one'),
+    'EMAIL_CODE_TOO_SOON': L('刚发过验证码，请稍等一会儿再获取', 'A code was just sent, please wait a moment'),
+    'EMAIL_CODE_LIMIT': L('今天获取验证码的次数太多了', 'Too many codes requested today'),
+    'EMAIL_DELIVERY_FAILED': L('邮件发送失败，请稍后再试', 'Could not send the email, please try again later'),
+    'INSUFFICIENT_POINTS': L('余额不足，请先充值', 'Not enough balance, please top up first'),
+    'NUMBER_TAKEN': L('这个号码刚被别人拿走了，请再开一次', 'Someone just took that number, please try again'),
+    'TIER_SOLD_OUT': L('这一档暂时没有号码了，换一档试试', 'This pack is sold out for now, try another'),
+    'HOLD_LIMIT_EXCEEDED': L('当前网络下锁定的号码太多，请几分钟后再试', 'Too many numbers are held from this network, try again in a few minutes'),
+    'HOLD_EXPIRED': L('锁定已过期，请再开一次', 'The hold expired, please try again'),
+    'PRICE_CHANGED': L('价格刚刚更新，请再试一次', 'The price just changed, please try again'),
+    'PLAN_UNAVAILABLE': L('这个时长现在买不了，换一个试试', 'This length isn\'t available now, try another'),
+    'LEASE_NOT_RENEWABLE': L('这个号码现在不能续费', 'This number can\'t be renewed right now'),
+    'RECHARGE_DISABLED': L('充值暂未开放', 'Top-ups are not open yet'),
+    'RECHARGE_AMOUNT_INVALID': L('充值金额不在允许范围内', 'That amount is outside the allowed range'),
+    'PAYMENT_PROVIDER_UNAVAILABLE': L('支付通道暂时不可用，请稍后再试', 'Payments are unavailable right now, please try again later'),
   };
   return known[e.code] ?? e.message;
 }

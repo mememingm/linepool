@@ -8,6 +8,7 @@ import '../../core/digest.dart';
 import 'city_art.dart';
 import 'layered_skins.dart';
 import 'signature_skins.dart';
+import '../../core/i18n.dart';
 
 /// Text colour that reads on each skin.
 Color skinInk(Skin s) => switch (s) {
@@ -48,26 +49,26 @@ List<Color> skinAmbient(Skin s, AreaInfo a) => switch (s) {
     };
 
 /// One line under each face in the picker: what it is made of.
-const skinStory = {
-  Skin.print: '用这串号码算出来的纹路，换个号码就完全不同',
-  Skin.stars: '每个发来验证码的服务是一颗星，用得越多越亮',
-  Skin.passport: '每注册一个服务，就盖一枚入境章',
-  Skin.sky: '号码所在城市此刻的天色，凌晨是星空和灯火',
-  Skin.titanium: '拉丝金属，转动手机看光带扫过',
-  Skin.street: '撕纸、气泡和红色涂鸦，每个收过码的服务是一张拍立得',
-  Skin.cloud: '云团小精灵替你送信，转动手机云和星球分层移动',
-  Skin.crimson: '烛光、红帘和哥特长窗，空气里浮着青色光尘',
-  Skin.twin: '一半赤红一半冰蓝，中间一道闪电',
-  Skin.hill: '青色山坡、倒下的白石柱和远处的城堡',
-  Skin.silver: '银色长发、金冠和珍珠，转动手机看光扫过',
-  Skin.guofeng: '粉彩云、日轮、日食和松枝',
-  Skin.noir: '黑底金线，低调',
-  Skin.city: '区号所在城市的天际线',
-  Skin.holo: '镭射膜，随角度变色',
-  Skin.glass: '冰蓝磨砂',
-  Skin.paper: '纸质回执，带红色印章',
-  Skin.aurora: '极光渐变',
-  Skin.gold: '靓号专属',
+Map<Skin, String> get skinStory => {
+  Skin.print: L('用这串号码算出来的纹路，换个号码就完全不同', 'A pattern computed from your digits — every number looks different'),
+  Skin.stars: L('每个发来验证码的服务是一颗星，用得越多越亮', 'Each service that sends a code is a star; the more you use it, the brighter'),
+  Skin.passport: L('每注册一个服务，就盖一枚入境章', 'Every service you sign up for adds a stamp'),
+  Skin.sky: L('号码所在城市此刻的天色，凌晨是星空和灯火', 'The sky over the number\'s city right now — stars and lights before dawn'),
+  Skin.titanium: L('拉丝金属，转动手机看光带扫过', 'Brushed metal; tilt the phone to see the light sweep'),
+  Skin.street: L('撕纸、气泡和红色涂鸦，每个收过码的服务是一张拍立得', 'Torn paper, bubbles and red graffiti; each service is a polaroid'),
+  Skin.cloud: L('云团小精灵替你送信，转动手机云和星球分层移动', 'Cloud sprites deliver your mail; tilt to move the clouds and planets'),
+  Skin.crimson: L('烛光、红帘和哥特长窗，空气里浮着青色光尘', 'Candlelight, red drapes and gothic windows with drifting teal dust'),
+  Skin.twin: L('一半赤红一半冰蓝，中间一道闪电', 'Half crimson, half ice blue, split by lightning'),
+  Skin.hill: L('青色山坡、倒下的白石柱和远处的城堡', 'Green slopes, a fallen white column and a distant castle'),
+  Skin.silver: L('银色长发、金冠和珍珠，转动手机看光扫过', 'Silver hair, a gold crown and pearls; tilt to see the light'),
+  Skin.guofeng: L('粉彩云、日轮、日食和松枝', 'Pastel clouds, a sun disc, an eclipse and pine'),
+  Skin.noir: L('黑底金线，低调', 'Gold lines on black, understated'),
+  Skin.city: L('区号所在城市的天际线', 'The skyline of the area code\'s city'),
+  Skin.holo: L('镭射膜，随角度变色', 'Holographic film that shifts with the angle'),
+  Skin.glass: L('冰蓝磨砂', 'Frosted ice blue'),
+  Skin.paper: L('纸质回执，带红色印章', 'A paper receipt with a red stamp'),
+  Skin.aurora: L('极光渐变', 'Aurora gradient'),
+  Skin.gold: L('靓号专属', 'For lucky numbers'),
 };
 
 /// Card face background. [tilt] is the device tilt in -1..1 on each axis; reflections and colour fields follow it.

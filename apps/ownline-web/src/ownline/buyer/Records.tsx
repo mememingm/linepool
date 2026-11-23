@@ -140,7 +140,7 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
     </div>
     <Panel pad={false} title={L('余额明细', 'Balance history')} desc={filter === 'all' ? undefined : L('已按类型查询全部记录', 'All records of this type')}>
       <div className="oc-toolbar" style={{ marginTop: 12 }}><Chips label={L('类型', 'Type')} items={chips} value={filter} onChange={setFilter} /></div>
-      {first.error && loaded && <div className="oc-panel-body" style={{ paddingBottom: 0 }}><ErrorBox error={first.error} onRetry={first.reload} /></div>}
+      {Boolean(first.error) && loaded && <div className="oc-panel-body" style={{ paddingBottom: 0 }}><ErrorBox error={first.error} onRetry={first.reload} /></div>}
       {first.error && !loaded ? <div className="oc-panel-body"><ErrorBox error={first.error} onRetry={first.reload} /></div> : !loaded ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
         : !rows.length ? <Empty icon={Coins} title={filter === 'all' ? L('还没有余额记录', 'No balance activity yet') : L('这个类型还没有记录', 'No records of this type yet')} />
         : <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('类型', 'Type')}</th><th>{L('说明', 'Description')}</th><th>{L('变动', 'Change')}</th><th>{L('余额', 'Balance')}</th></tr></thead>

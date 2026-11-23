@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../core/api.dart';
 import '../core/app_state.dart';
+import '../core/i18n.dart';
 import '../core/models.dart';
 import '../core/sender.dart';
 import '../core/theme.dart';
@@ -147,9 +148,11 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
             padding: EdgeInsets.fromLTRB(28, pad.top + 18, 28, pad.bottom + 22),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                Logo(key: _logoKey, size: 30),
+                Logo(key: _logoKey, size: 30, mono: true),
                 const SizedBox(width: 10),
                 Text('OwnLine', style: ts(18, f: F.disp, w: FontWeight.w700, c: Colors.white)),
+                const Spacer(),
+                const LangSwitch(dark: true),
               ]),
               Expanded(
                 child: Center(
@@ -164,7 +167,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                 ),
               ),
               // The stage above already shows what it does; one line is enough.
-              Arrive(order: 1, child: Text('你的美国号码', style: ts(38, w: FontWeight.w800, c: Colors.white, ls: -1, h: 1.12))),
+              Arrive(order: 1, child: Text(L('你的美国号码', 'Your US number'), style: ts(38, w: FontWeight.w800, c: Colors.white, ls: -1, h: 1.12))),
               const SizedBox(height: 28),
               Arrive(order: 2, child: Press(
                 onTap: () => _openAuth(true),
@@ -172,7 +175,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                   height: 58,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(99)),
-                  child: Text('创建账号', style: ts(16, w: FontWeight.w800)),
+                  child: Text(L('创建账号', 'Create account'), style: ts(16, w: FontWeight.w800)),
                 ),
               )),
               const SizedBox(height: 6),
@@ -182,8 +185,8 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                   height: 50,
                   child: Center(
                     child: Text.rich(TextSpan(children: [
-                      TextSpan(text: '已有账号？', style: ts(14.5, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
-                      TextSpan(text: '登录', style: ts(14.5, w: FontWeight.w800, c: Colors.white)),
+                      TextSpan(text: L('已有账号？', 'Have an account? '), style: ts(14.5, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
+                      TextSpan(text: L('登录', 'Sign in'), style: ts(14.5, w: FontWeight.w800, c: Colors.white)),
                     ])),
                   ),
                 ),
@@ -299,7 +302,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
                 Text(who.label, style: ts(13.5, w: FontWeight.w800, c: Colors.white)),
-                Text('发至 +1 ${formatNational(d.national)}', style: ts(11.5, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
+                Text(L('发至 +1 ${formatNational(d.national)}', 'To +1 ${formatNational(d.national)}'), style: ts(11.5, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
               ]),
             ),
             Text(d.code, style: ts(20, f: F.mono, c: Colors.white, ls: 1.5)),
@@ -382,13 +385,13 @@ class _AuthSheetState extends State<AuthSheet> {
   bool get _emailOk => RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(_email.text.trim());
 
   Future<void> _sendCode() => _run(() async {
-        if (!_emailOk) throw ApiError(400, 'X', '先填一个正确的邮箱');
+        if (!_emailOk) throw ApiError(400, 'X', L('先填一个正确的邮箱', 'Enter a valid email first'));
         final wait = await widget.state.api.sendEmailCode(_email.text.trim().toLowerCase());
         HapticFeedback.mediumImpact();
         setState(() {
           _sent = true;
           _wait = wait;
-          _info = '已发送，去邮箱查收（可能在垃圾邮件里）';
+          _info = L('已发送，去邮箱查收（可能在垃圾邮件里）', 'Sent — check your inbox (and spam)');
         });
         _timer?.cancel();
         _timer = Timer.periodic(const Duration(seconds: 1), (t) {
@@ -407,169 +410,193 @@ class _AuthSheetState extends State<AuthSheet> {
     switch (_mode) {
       case AuthMode.login:
         await _run(() async {
-          if (email.isEmpty || _pass.text.isEmpty) throw ApiError(400, 'X', '请填写邮箱和密码');
+          if (email.isEmpty || _pass.text.isEmpty) throw ApiError(400, 'X', L('请填写邮箱和密码', 'Enter your email and password'));
           await widget.state.login(email, _pass.text);
           HapticFeedback.mediumImpact();
           if (mounted) Navigator.pop(context);
         });
       case AuthMode.register:
         await _run(() async {
-          if (!_emailOk) throw ApiError(400, 'X', '先填一个正确的邮箱');
-          if (_codeRequired && !RegExp(r'^\d{6}$').hasMatch(_code.text.trim())) throw ApiError(400, 'X', '请填写邮件里的 6 位验证码');
-          if (_pass.text.length < 8) throw ApiError(400, 'X', '密码至少 8 位');
+          if (!_emailOk) throw ApiError(400, 'X', L('先填一个正确的邮箱', 'Enter a valid email first'));
+          if (_codeRequired && !RegExp(r'^\d{6}$').hasMatch(_code.text.trim())) throw ApiError(400, 'X', L('请填写邮件里的 6 位验证码', 'Enter the 6-digit code from the email'));
+          if (_pass.text.length < 8) throw ApiError(400, 'X', L('密码至少 8 位', 'Password needs at least 8 characters'));
           final name = email.split('@').first; // changeable on the website; one less field here
           final inv = _invite.text.trim().toUpperCase();
-          if (inv.isNotEmpty && !RegExp(r'^[A-Z0-9]{4,16}$').hasMatch(inv)) throw ApiError(400, 'X', '邀请码是 4 到 16 位字母或数字');
+          if (inv.isNotEmpty && !RegExp(r'^[A-Z0-9]{4,16}$').hasMatch(inv)) throw ApiError(400, 'X', L('邀请码是 4 到 16 位字母或数字', 'Invite codes are 4–16 letters or digits'));
           await widget.state.register(email: email, password: _pass.text, displayName: name, emailCode: _codeRequired ? _code.text.trim() : null, invite: inv.isEmpty ? null : inv);
           HapticFeedback.heavyImpact();
           if (mounted) Navigator.pop(context);
         });
       case AuthMode.forgot:
         await _run(() async {
-          if (!_emailOk) throw ApiError(400, 'X', '先填一个正确的邮箱');
+          if (!_emailOk) throw ApiError(400, 'X', L('先填一个正确的邮箱', 'Enter a valid email first'));
           await widget.state.api.forgotPassword(email);
           setState(() => _resetSent = true);
         });
     }
   }
 
-  InputDecoration _dec(String hint, {Widget? suffix}) => InputDecoration(
+  InputDecoration _dec(String hint, {Widget? suffix, bool tight = false}) => InputDecoration(
         hintText: hint,
-        hintStyle: ts(15, w: FontWeight.w500, c: C.muted),
+        hintStyle: ts(15, w: FontWeight.w500, c: C.muted, f: F.ui, ls: 0), // not the code field's wide mono spacing
         filled: true,
         fillColor: const Color(0x0D000000),
         suffixIcon: suffix,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
+        contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: tight ? 14 : 17),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
         focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.ink, width: 1.6)),
       );
 
   @override
   Widget build(BuildContext context) {
-    final kb = MediaQuery.viewInsetsOf(context).bottom;
-    final title = switch (_mode) { AuthMode.login => '登录', AuthMode.register => '创建账号', AuthMode.forgot => '找回密码' };
     final mq = MediaQuery.of(context);
+    final kb = mq.viewInsets.bottom;
+    // With the keyboard up the room is short: tighter spacing, and the button stays pinned above the keyboard while
+    // only the fields scroll (it used to sit below the fold, under a form that ran up into the status bar).
+    final tight = kb > 0;
+    final gap = tight ? 8.0 : 10.0;
+    final title = switch (_mode) {
+      AuthMode.login => L('登录', 'Sign in'),
+      AuthMode.register => L('创建账号', 'Create account'),
+      AuthMode.forgot => L('找回密码', 'Reset password'),
+    };
+    final done = _mode == AuthMode.forgot && _resetSent;
     return Padding(
       padding: EdgeInsets.only(bottom: kb),
       child: Container(
         margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-        padding: EdgeInsets.fromLTRB(22, 10, 22, 18 + (kb > 0 ? 0 : MediaQuery.paddingOf(context).bottom)),
+        padding: EdgeInsets.fromLTRB(22, 10, 22, tight ? 10 : 18 + mq.padding.bottom),
         decoration: BoxDecoration(color: C.sheet, borderRadius: BorderRadius.circular(32)),
-        // Never taller than the room between the status bar and the keyboard: with the keyboard up the form scrolls
-        // inside the sheet instead of running under the status bar and being cut off at the bottom.
-        constraints: BoxConstraints(maxHeight: mq.size.height - kb - mq.padding.top - 16),
-        child: SingleChildScrollView(
-          physics: const ClampingScrollPhysics(),
-          child: AnimatedSize(
-          duration: M.mid,
-          curve: M.ease,
-          alignment: Alignment.topCenter,
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Center(child: Container(width: 40, height: 5, margin: const EdgeInsets.only(bottom: 18), decoration: BoxDecoration(color: C.line, borderRadius: BorderRadius.circular(3)))),
-            AnimatedSwitcher(
-              duration: M.fast,
-              child: Column(key: ValueKey(_mode), crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, style: ts(26, w: FontWeight.w800, ls: -.5)),
+        // Never taller than the room between the status bar and the keyboard.
+        constraints: BoxConstraints(maxHeight: mq.size.height - kb - mq.padding.top - 20),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Center(child: Container(width: 40, height: 5, margin: EdgeInsets.only(bottom: tight ? 12 : 18), decoration: BoxDecoration(color: C.line, borderRadius: BorderRadius.circular(3)))),
+          AnimatedSwitcher(
+            duration: M.fast,
+            child: Text(title, key: ValueKey(_mode), style: ts(tight ? 22 : 26, w: FontWeight.w800, ls: -.5)),
+          ),
+          SizedBox(height: tight ? 12 : 20),
+          Flexible(
+            child: SingleChildScrollView(
+              physics: const ClampingScrollPhysics(),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                if (done)
+                  _notice(Icons.mark_email_read_rounded, L('如果这个邮箱注册过，重置链接已经发出。打开邮件里的链接设置新密码，然后回来登录。',
+                      'If this email has an account, a reset link is on its way. Open it to set a new password, then sign in here.'))
+                else ...[
+                  TextField(
+                    controller: _email,
+                    keyboardType: TextInputType.emailAddress,
+                    autofillHints: const [AutofillHints.email],
+                    textInputAction: TextInputAction.next,
+                    style: ts(15.5, w: FontWeight.w600),
+                    decoration: _dec(L('邮箱', 'Email'), tight: tight),
+                    onChanged: (_) => setState(() {}),
+                  ),
+                  if (_mode == AuthMode.register && _codeRequired) ...[
+                    SizedBox(height: gap),
+                    Row(children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _code,
+                          keyboardType: TextInputType.number,
+                          maxLength: 6,
+                          autofillHints: const [AutofillHints.oneTimeCode],
+                          style: ts(17, f: F.mono, ls: 3),
+                          decoration: _dec(L('邮箱验证码', 'Email code'), tight: tight).copyWith(counterText: ''),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Press(
+                        onTap: _wait > 0 ? null : _sendCode,
+                        child: AnimatedContainer(
+                          duration: M.fast,
+                          height: tight ? 50 : 56,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(color: _wait > 0 || !_emailOk ? const Color(0x14000000) : C.ink, borderRadius: BorderRadius.circular(16)),
+                          child: Text(_wait > 0 ? L('${_wait}s 后重发', 'Resend in ${_wait}s') : (_sent ? L('重新获取', 'Resend') : L('获取验证码', 'Get code')),
+                              style: ts(14, w: FontWeight.w800, c: _wait > 0 || !_emailOk ? C.muted : Colors.white)),
+                        ),
+                      ),
+                    ]),
+                    // "Sent" is one quiet line under the code field, not a box that pushes the form down.
+                    if (_info != null && _err == null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                        child: Row(children: [
+                          const Icon(Icons.mark_email_unread_rounded, size: 15, color: C.muted),
+                          const SizedBox(width: 6),
+                          Expanded(child: Text(_info!, style: ts(12.5, w: FontWeight.w600, c: C.muted))),
+                        ]),
+                      ),
+                  ],
+                  if (_mode != AuthMode.forgot) ...[
+                    SizedBox(height: gap),
+                    TextField(
+                      controller: _pass,
+                      obscureText: !_showPass,
+                      autofillHints: [_mode == AuthMode.register ? AutofillHints.newPassword : AutofillHints.password],
+                      style: ts(15.5, w: FontWeight.w600),
+                      decoration: _dec(_mode == AuthMode.register ? L('设置密码（至少 8 位）', 'Password (8+ characters)') : L('密码', 'Password'),
+                          tight: tight,
+                          suffix: IconButton(onPressed: () => setState(() => _showPass = !_showPass), icon: Icon(_showPass ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 20, color: C.muted))),
+                      onSubmitted: (_) => _submit(),
+                    ),
+                  ],
+                  // Optional, so folded: most people have no invite code, and the form must fit above the keyboard.
+                  if (_mode == AuthMode.register)
+                    _showInvite
+                        ? Padding(
+                            padding: EdgeInsets.only(top: gap),
+                            child: TextField(controller: _invite, autofocus: true, textCapitalization: TextCapitalization.characters, style: ts(15.5, w: FontWeight.w600, ls: 1.5), decoration: _dec(L('邀请码', 'Invite code'), tight: tight)),
+                          )
+                        : Align(alignment: Alignment.centerLeft, child: _link(L('有邀请码？', 'Have an invite code?'), () => setState(() => _showInvite = true))),
+                ],
+                AnimatedSize(
+                  duration: M.mid,
+                  curve: M.spring,
+                  child: _err != null
+                      ? Padding(padding: EdgeInsets.only(top: gap), child: _notice(Icons.error_outline_rounded, _err!, bad: true))
+                      : _info != null && _mode != AuthMode.register
+                          ? Padding(padding: EdgeInsets.only(top: gap), child: _notice(Icons.mark_email_unread_rounded, _info!))
+                          : const SizedBox(width: double.infinity),
+                ),
               ]),
             ),
-            const SizedBox(height: 20),
-            if (_mode == AuthMode.forgot && _resetSent)
-              _notice(Icons.mark_email_read_rounded, '如果这个邮箱注册过，重置链接已经发出。打开邮件里的链接设置新密码，然后回来登录。')
-            else ...[
-              TextField(
-                controller: _email,
-                keyboardType: TextInputType.emailAddress,
-                autofillHints: const [AutofillHints.email],
-                textInputAction: TextInputAction.next,
-                style: ts(15.5, w: FontWeight.w600),
-                decoration: _dec('邮箱'),
-                onChanged: (_) => setState(() {}),
+          ),
+          SizedBox(height: tight ? 12 : 18),
+          if (!done)
+            Press(
+              onTap: _submit,
+              child: Container(
+                height: tight ? 52 : 58,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
+                child: _busy
+                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
+                    : Text(switch (_mode) {
+                        AuthMode.login => L('登录', 'Sign in'),
+                        AuthMode.register => L('注册并进入', 'Create account'),
+                        AuthMode.forgot => L('发送重置链接', 'Send reset link'),
+                      }, style: ts(16, w: FontWeight.w800, c: Colors.white)),
               ),
-              if (_mode == AuthMode.register && _codeRequired) ...[
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _code,
-                      keyboardType: TextInputType.number,
-                      maxLength: 6,
-                      autofillHints: const [AutofillHints.oneTimeCode],
-                      style: ts(17, f: F.mono, ls: 3),
-                      decoration: _dec('邮箱验证码').copyWith(counterText: ''),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Press(
-                    onTap: _wait > 0 ? null : _sendCode,
-                    child: AnimatedContainer(
-                      duration: M.fast,
-                      height: 56,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(color: _wait > 0 || !_emailOk ? const Color(0x14000000) : C.ink, borderRadius: BorderRadius.circular(16)),
-                      child: Text(_wait > 0 ? '${_wait}s 后重发' : (_sent ? '重新获取' : '获取验证码'),
-                          style: ts(14, w: FontWeight.w800, c: _wait > 0 || !_emailOk ? C.muted : Colors.white)),
-                    ),
-                  ),
-                ]),
-              ],
-              if (_mode != AuthMode.forgot) ...[
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _pass,
-                  obscureText: !_showPass,
-                  autofillHints: [_mode == AuthMode.register ? AutofillHints.newPassword : AutofillHints.password],
-                  style: ts(15.5, w: FontWeight.w600),
-                  decoration: _dec(_mode == AuthMode.register ? '设置密码（至少 8 位）' : '密码',
-                      suffix: IconButton(onPressed: () => setState(() => _showPass = !_showPass), icon: Icon(_showPass ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 20, color: C.muted))),
-                  onSubmitted: (_) => _submit(),
-                ),
-              ],
-              // Optional, so folded: most people have no invite code, and the form must fit above the keyboard.
-              if (_mode == AuthMode.register)
-                _showInvite
-                    ? Padding(
-                        padding: const EdgeInsets.only(top: 10),
-                        child: TextField(controller: _invite, autofocus: true, textCapitalization: TextCapitalization.characters, style: ts(15.5, w: FontWeight.w600, ls: 1.5), decoration: _dec('邀请码')),
-                      )
-                    : Align(alignment: Alignment.centerLeft, child: _link('有邀请码？', () => setState(() => _showInvite = true))),
-            ],
-            AnimatedSize(
-              duration: M.mid,
-              curve: M.spring,
-              child: _err != null
-                  ? Padding(padding: const EdgeInsets.only(top: 12), child: _notice(Icons.error_outline_rounded, _err!, bad: true))
-                  : _info != null
-                      ? Padding(padding: const EdgeInsets.only(top: 12), child: _notice(Icons.mark_email_unread_rounded, _info!))
-                      : const SizedBox(width: double.infinity),
             ),
-            const SizedBox(height: 18),
-            if (!(_mode == AuthMode.forgot && _resetSent))
-              Press(
-                onTap: _submit,
-                child: Container(
-                  height: 58,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
-                  child: _busy
-                      ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-                      : Text(switch (_mode) { AuthMode.login => '登录', AuthMode.register => '注册并进入', AuthMode.forgot => '发送重置链接' },
-                          style: ts(16, w: FontWeight.w800, c: Colors.white)),
-                ),
-              ),
-            const SizedBox(height: 8),
+          // Switching mode is not needed mid-typing; hiding it while the keyboard is up gives the fields their room.
+          if (!tight || done) ...[
+            const SizedBox(height: 4),
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               if (_mode == AuthMode.login) ...[
-                _link('忘记密码', () => _switch(AuthMode.forgot)),
+                _link(L('忘记密码', 'Forgot password'), () => _switch(AuthMode.forgot)),
                 Text('  ·  ', style: ts(13, c: C.muted)),
-                _link('没有账号？注册', () => _switch(AuthMode.register)),
+                _link(L('没有账号？注册', 'No account? Sign up'), () => _switch(AuthMode.register)),
               ] else
-                _link(_mode == AuthMode.register ? '已有账号？登录' : '返回登录', () => _switch(AuthMode.login)),
+                _link(_mode == AuthMode.register ? L('已有账号？登录', 'Have an account? Sign in') : L('返回登录', 'Back to sign in'), () => _switch(AuthMode.login)),
             ]),
-          ]),
-        ),
+          ],
+        ]),
       ),
-    ));
+    );
   }
 
   Widget _link(String t, VoidCallback onTap) => GestureDetector(

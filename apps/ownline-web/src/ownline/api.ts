@@ -9,6 +9,7 @@ import {
   type OwnlineAgentPointsInput, type OwnlineListingInput, type OwnlineTermPricingInput,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
   type OwnlineRechargeCreateInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery, type OwnlinePointsQuery,
+  type OwnlinePurchaseQuoteInput, type OwnlinePurchaseOrderInput,
 } from '@linepool/contracts/ownline';
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
 import { L } from './i18n';
@@ -169,6 +170,8 @@ export const api = {
   rechargeOverview: (signal?: AbortSignal) => request('/ownline/recharge', R.rechargeOverview, { signal }).then(r => r.data),
   createRecharge: (input: OwnlineRechargeCreateInput) => request('/ownline/recharge/orders', R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
   rechargeOrder: (id: string, signal?: AbortSignal) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}`, R.rechargeOrder, { signal }).then(r => r.data),
+  /** Give up an unpaid top-up; refused with RECHARGE_ALREADY_PAID once the gateway has seen the transfer. */
+  cancelRechargeOrder: (id: string) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/cancel`, R.rechargeOrder, { method: 'POST', body: {} }).then(r => r.data),
   refreshRechargeOrder: (id: string) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/refresh`, R.rechargeOrder, { method: 'POST', body: {} }).then(r => r.data),
   rechargeRecords: (query: OwnlineRechargeQuery, signal?: AbortSignal) => request(`/ownline/recharge/records${q({ ...query })}`, R.rechargeRecords, { signal }),
 
@@ -187,6 +190,13 @@ export const api = {
   agentSavePcWebhookSecret: (secret: string) => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { method: 'PUT', body: { secret } }).then(r => r.data),
   agentRemovePcWebhook: () => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { method: 'DELETE' }).then(r => r.data),
   agentSyncNumbers: () => request('/ownline/agent/numbers/sync', data(z.object({ queued: z.boolean() })), { method: 'POST', body: {} }).then(r => r.data),
+  // one-click number purchase on the agent's own PinClode account (PinClode charges and delivers; we only sync)
+  purchasePlans: (signal?: AbortSignal) => request('/ownline/agent/number-purchases/plans', R.purchasePlans, { signal }).then(r => r.data.plans),
+  purchaseQuote: (input: OwnlinePurchaseQuoteInput) => request('/ownline/agent/number-purchases/quotes', R.purchaseQuote, { method: 'POST', body: input }).then(r => r.data),
+  /** `key` is held by the caller: a retry after a lost answer must reuse it so PinClode replays instead of buying twice. */
+  purchaseOrder: (input: OwnlinePurchaseOrderInput, key: string) => request('/ownline/agent/number-purchases/orders', R.purchaseOrder, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
+  purchaseOrders: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/agent/number-purchases/orders${q({ cursor })}`, R.purchaseOrders, { signal }).then(r => r.data),
+  purchaseOrderDetail: (id: string, signal?: AbortSignal) => request(`/ownline/agent/number-purchases/orders/${encodeURIComponent(id)}`, R.purchaseOrder, { signal }).then(r => r.data),
   agentShop: (signal?: AbortSignal) => request('/ownline/agent/shop', R.agentShop, { signal }).then(r => r.data),
   agentRevenue: (days: number, signal?: AbortSignal) => request(`/ownline/agent/revenue?days=${days}`, R.agentRevenue, { signal }).then(r => r.data),
   agentPayment: (signal?: AbortSignal) => request('/ownline/agent/payment', data(shopPaymentSchema), { signal }).then(r => r.data),
@@ -267,6 +277,7 @@ export function errorText(error: unknown): string {
     RELIST_TOO_EARLY: L('冷却期还没到，暂时不能重新上架', 'The cooldown hasn\'t ended yet, can\'t relist'), NUMBER_NOT_PENDING: L('这个号码不在待处理状态', 'This number isn\'t pending'), SHOP_SLUG_TAKEN: L('这个店铺地址已被使用', 'This shop address is taken'),
     SHOP_ALREADY_OPEN: L('这个代理已经有店铺了', 'This agent already has a shop'), SHOP_NOT_OPEN: L('还没有开店，请先在“店铺与设置”里开店', 'Open your shop first in Shop & settings'), OFFICIAL_SHOP_EXISTS: L('已有一家官方店铺在营业，请先停用它再任命新的官方店铺', 'An official shop is already open; suspend it before appointing a new one'), OFFICIAL_SHOP_NOT_CONFIGURED: L('暂未开售', 'Not on sale yet'), SELF_SERVICE_ACCOUNT_REQUIRED: L('请使用本站账号购买', 'Please use a buyer account for this site'),
     QUOTA_UNAVAILABLE: L('暂时查不到额度，请稍后再试', 'Quota is unavailable right now, try again later'),
+    RECHARGE_ALREADY_PAID: L('这笔已经付过款，不能取消；到账后余额会自动增加', 'This top-up has already been paid and cannot be cancelled; your balance updates once it is credited.'),
     VALIDATION_ERROR: L('填写的内容不完整或格式不对', 'Some fields are missing or invalid'), IDEMPOTENCY_CONFLICT: L('请求重复，请刷新后再试', 'Duplicate request, please refresh and try again'), REASON_REQUIRED: L('请填写原因', 'Please enter a reason'),
     PLAN_DURATION_DISABLED: L('平台暂未开放这个天数，请刷新套餐', 'This duration is not enabled by the platform; refresh the plans'), SHOP_SUSPENDED: L('店铺已停用，请联系平台管理员', 'This shop is suspended; contact the administrator'),
     DOMAIN_UNAVAILABLE: L('这个域名已被使用或不允许绑定，请换一个域名', 'This domain is unavailable; choose another domain'), DOMAIN_LIMIT: L('最多可以同时使用五个域名，请先停用不再使用的域名', 'You can use up to five domains; disable an unused domain first'),

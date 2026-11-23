@@ -323,6 +323,29 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return this.detail(userId, siteScope, userScope, orderId);
   }
 
+  /**
+   * The buyer gives up an unpaid top-up (2026-11-23). Only an order still waiting for money can be cancelled; once the
+   * gateway has seen a transfer it cannot. Cancelling never loses money: if a transfer for it arrives anyway, the
+   * verified callback reopens and credits it (see applyObservation). Already closed orders are returned unchanged.
+   */
+  async cancel(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string): Promise<OwnlineRechargeOrder> {
+    await this.buyer(userId, this.scopeShopId(siteScope, userScope));
+    await this.db.transaction(async client => {
+      const account = await lockPointAccount(client, userId, true);
+      const { rows: [order] } = await client.query<RechargeRow>(
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [orderId, userId]);
+      if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+      const providerState = rechargeMeta(order.source_payload).providerState ?? null;
+      if (order.status === 'SUCCEEDED' || order.status === 'PAID_UNCREDITED'
+        || providerState === 'paid_awaiting_callback' || providerState === 'completed') {
+        throw new ApiFailure(409, 'RECHARGE_ALREADY_PAID', 'This recharge has already been paid and cannot be cancelled');
+      }
+      if (order.status !== 'PENDING' && order.status !== 'CHECKING') return;
+      await this.persistMeta(client, order, { cancelledAt: new Date().toISOString() }, { status: 'CANCELLED', lastError: 'CANCELLED_BY_BUYER' });
+    });
+    return this.detail(userId, siteScope, userScope, orderId);
+  }
+
   async records(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeQuery): Promise<PaginatedResponse<OwnlineRechargeRecord>> {
     await this.buyer(userId, this.scopeShopId(siteScope, userScope));
     const values: unknown[] = [userId];
@@ -692,6 +715,12 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     }
 
     if (state === 'completed') {
+      // The buyer cancelled, then paid anyway (or the transfer was already on its way): the money is real, so reopen
+      // the order and credit it like an expired one. The shared credit path accepts EXPIRED but not CANCELLED.
+      if (order.status === 'CANCELLED') {
+        await this.persistMeta(client, updated, { paidAfterCancel: true }, { status: 'EXPIRED' });
+        order = { ...order, status: 'EXPIRED' };
+      }
       if (!['PENDING', 'CHECKING', 'EXPIRED', 'PAID_UNCREDITED'].includes(order.status)) {
         const code = 'PAYMENT_COMPLETED_FOR_CLOSED_ORDER';
         await this.persistMeta(client, updated, {}, { lastError: code });

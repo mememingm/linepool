@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'sender.dart';
+import 'i18n.dart';
 
 class User {
   User({required this.email, required this.displayName, required this.pointsBalance, this.raw = const {}});
@@ -101,12 +102,12 @@ String formatNational(String n) => n.length == 10 ? '${n.substring(0, 3)} ${n.su
 
 String ago(DateTime t) {
   final d = DateTime.now().difference(t);
-  if (d.inMinutes < 1) return '刚刚';
-  if (d.inMinutes < 60) return '${d.inMinutes} 分钟前';
-  if (d.inHours < 24) return '${d.inHours} 小时前';
-  if (d.inDays < 2) return '昨天';
-  if (d.inDays < 30) return '${d.inDays} 天前';
-  return '${t.month} 月 ${t.day} 日';
+  if (d.inMinutes < 1) return L('刚刚', 'just now');
+  if (d.inMinutes < 60) return L('${d.inMinutes} 分钟前', '${d.inMinutes} min ago');
+  if (d.inHours < 24) return L('${d.inHours} 小时前', '${d.inHours} h ago');
+  if (d.inDays < 2) return L('昨天', 'yesterday');
+  if (d.inDays < 30) return L('${d.inDays} 天前', '${d.inDays} days ago');
+  return L('${t.month} 月 ${t.day} 日', '${monthName(t.month)} ${t.day}');
 }
 
 /// Money is US cents everywhere (wallet "points" = cents since 2026-11-18).
@@ -160,6 +161,55 @@ class NumberHold {
     if (base.isNotEmpty) return base.first;
     return (plans.toList()..sort((a, b) => a.points.compareTo(b.points))).first;
   }
+}
+
+/// One number in the self-pick list (no price detail until it is held).
+class CatalogNumber {
+  CatalogNumber(this.id, this.number, this.area, this.planDays, this.firstDays, this.fromPoints);
+  final String id, number, area;
+  final List<int> planDays;
+
+  /// PC-aligned shops: the days the number has left (sold as its first period) and that period's price.
+  final int? firstDays, fromPoints;
+  String get national => number.startsWith('+1') ? number.substring(2) : number;
+  factory CatalogNumber.fromJson(Map<String, dynamic> j) => CatalogNumber(j['id'] as String, j['number'] as String, j['area'] as String,
+      [for (final d in j['planDays'] as List) (d as num).toInt()], (j['firstDays'] as num?)?.toInt(), (j['fromPoints'] as num?)?.toInt());
+}
+
+/// A line of the order history (GET /ownline/orders).
+class OrderItem {
+  OrderItem({required this.id, required this.orderNo, required this.kind, required this.status, required this.number, required this.points,
+      required this.createdAt, this.leaseId, this.planDays, this.packSize, this.expiresAt, this.failureReason});
+  final String id, orderNo, kind, status, number;
+  final int points;
+  final DateTime createdAt;
+  final String? leaseId, failureReason;
+  final int? planDays, packSize;
+  final DateTime? expiresAt;
+  String get national => number.startsWith('+1') ? number.substring(2) : number;
+
+  /// RENT / RENEW / SMS_PACK / HOLD_EXTEND in the buyer's words.
+  String get label => switch (kind) {
+        'RENT' => L('开卡', 'New number'),
+        'RENEW' => L('续费', 'Renewal'),
+        'SMS_PACK' => L('短信叠加包', 'SMS pack'),
+        'HOLD_EXTEND' => L('延长保留', 'Hold extension'),
+        _ => L('订单', 'Order'),
+      };
+  factory OrderItem.fromJson(Map<String, dynamic> j) => OrderItem(
+        id: j['id'] as String,
+        orderNo: j['orderNo'] as String? ?? '',
+        kind: j['kind'] as String? ?? '',
+        status: j['status'] as String? ?? '',
+        number: j['number'] as String? ?? '',
+        points: (j['points'] as num?)?.toInt() ?? 0,
+        createdAt: DateTime.parse(j['createdAt'] as String),
+        leaseId: j['leaseId'] as String?,
+        planDays: (j['planDays'] as num?)?.toInt(),
+        packSize: (j['packSize'] as num?)?.toInt(),
+        expiresAt: j['expiresAt'] == null ? null : DateTime.parse(j['expiresAt'] as String),
+        failureReason: j['failureReason'] as String?,
+      );
 }
 
 class Order {
@@ -271,7 +321,7 @@ class RefFriend {
   final DateTime? firstOrderAt;
   final int spent, earned;
   factory RefFriend.fromJson(Map<String, dynamic> j) => RefFriend(
-        name: (j['name'] as String?) ?? '好友',
+        name: (j['name'] as String?) ?? L('好友', 'Friend'),
         joinedAt: DateTime.parse(j['joinedAt'] as String),
         firstOrderAt: j['firstOrderAt'] == null ? null : DateTime.parse(j['firstOrderAt'] as String),
         spent: (j['spentPoints'] as num?)?.toInt() ?? 0,
@@ -285,7 +335,7 @@ class RefReward {
   final int orderPoints, points;
   final DateTime createdAt;
   factory RefReward.fromJson(Map<String, dynamic> j) => RefReward(
-        friend: (j['friend'] as String?) ?? '好友',
+        friend: (j['friend'] as String?) ?? L('好友', 'Friend'),
         orderPoints: (j['orderPoints'] as num?)?.toInt() ?? 0,
         points: (j['points'] as num?)?.toInt() ?? 0,
         status: (j['status'] as String?) ?? 'PENDING',

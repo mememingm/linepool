@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 
 import '../../core/app_state.dart';
 import '../../core/digest.dart';
+import '../../core/i18n.dart';
 
 /// Illustrated faces, built on what the reference posters do (see 卡面美术-参考图学习笔记.md):
 /// a quiet low-saturation field with one or two small loud accents, grain and dry brush instead of flat fills,
@@ -725,7 +726,7 @@ void _starsMid(Canvas c, _Art a) {
     final at = a.p(.72, .3);
     c.drawCircle(at, 7, Paint()..color = const Color(0x40FFFFFF)..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5));
     c.drawCircle(at, 1.6, Paint()..color = const Color(0x99FFFFFF));
-    if (!a.small) _text(c, '等待第一颗星', at + const Offset(30, -6), 7.5, const Color(0x80FFFFFF), w: FontWeight.w600, f: null);
+    if (!a.small) _text(c, L('等待第一颗星', 'Waiting for the first star'), at + const Offset(30, -6), 7.5, const Color(0x80FFFFFF), w: FontWeight.w600, f: null);
     return;
   }
   for (var i = 1; i < chron.length; i++) {

@@ -11,6 +11,7 @@ import 'skin_sheet.dart';
 import 'reveal_stage.dart';
 import 'touch_fx.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 /// Every face at once, drawn with one of the user's own numbers so the data-driven ones show real stars and stickers.
 Future<void> openGallery(BuildContext context, AppState s) {
@@ -42,10 +43,10 @@ class GalleryPage extends StatelessWidget {
                 child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
               ),
               const SizedBox(width: 14),
-              Text('卡面图鉴', style: ts(24, w: FontWeight.w800, ls: -.4)),
+              Text(L('卡面图鉴', 'Card gallery'), style: ts(24, w: FontWeight.w800, ls: -.4)),
             ]),
             const SizedBox(height: 6),
-            Text(l == null ? '开卡后，卡面会画上你自己号码的数据' : '用 ${state.titleOf(l)} 的数据画出来的样子。轻点卡片看看它的反应；长按重播开卡动画。在号码详情页可以更换', style: ts(13.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
+            Text(l == null ? L('开卡后，卡面会画上你自己号码的数据', 'Once you have a number, faces are drawn from its own data') : L('用 ${state.titleOf(l)} 的数据画出来的样子。轻点卡片看看它的反应；长按重播开卡动画。在号码详情页可以更换', 'Drawn from ${state.titleOf(l)}. Tap a card to see it react; long-press to replay the reveal. Change faces on the number\'s page'), style: ts(13.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
             for (final skin in pickerSkins) ...[
               const SizedBox(height: 26),
               Center(
@@ -62,7 +63,7 @@ class GalleryPage extends StatelessWidget {
                       national: l?.national ?? '2135550147',
                       area: l?.area ?? '213',
                       skin: skin,
-                      name: l == null ? '示例' : state.titleOf(l),
+                      name: l == null ? L('示例', 'Sample') : state.titleOf(l),
                       days: l?.active == true ? l!.daysLeft : 30,
                       services: l == null ? const [] : state.servicesFor(l),
                       issued: l?.startedAt.toLocal(),

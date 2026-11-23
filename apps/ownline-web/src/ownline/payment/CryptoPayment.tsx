@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import type { OwnlineRechargeOrder } from '@linepool/contracts/ownline';
 import { api } from '../api';
-import { Button, CopyButton, Countdown, Loading, Notice } from '../ui';
+import { Button, CopyButton, Countdown, ErrorBox, Loading, Notice } from '../ui';
 import { L } from '../i18n';
 import { usd } from '../money';
 import './payment.css';
@@ -45,6 +45,8 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
 }) {
   const [order, setOrder] = useState<OwnlineRechargeOrder>(initial);
   const [expired, setExpired] = useState(() => Boolean(initial.payment.expiresAt && Date.parse(initial.payment.expiresAt) <= Date.now()));
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<unknown>(null);
   const callbacks = useRef(onCredited);
   callbacks.current = onCredited;
   const payment = order.payment ?? initial.payment;
@@ -72,9 +74,21 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
     return () => { active = false; window.clearTimeout(timer); };
   }, [order.id, credited, failed]);
 
+  /** Give up this top-up. A transfer that still arrives is credited by the server, so say so before confirming. */
+  async function cancel() {
+    if (cancelling || !window.confirm(L('取消这笔充值？取消后请不要再向这个地址转账；万一已经转了，系统确认后仍会自动入账。',
+      'Cancel this top-up? Do not send to this address afterwards; if you already sent funds, they are still credited once confirmed.'))) return;
+    setCancelling(true); setCancelError(null);
+    try { setOrder(await api.cancelRechargeOrder(order.id)); }
+    catch (error) { setCancelError(error); }
+    finally { setCancelling(false); }
+  }
+
   if (credited) return <Notice tone="good">{L(`已到账 ${usd(order.points)}。`, `${usd(order.points)} has been added to your balance.`)}</Notice>;
   if (failed || (expired && !paid)) return <div className="ol-pay">
-    <Notice tone="bad">{failed
+    <Notice tone="bad">{order.status === 'CANCELLED'
+      ? L('这笔充值已取消。万一已经转了账，系统确认后仍会自动入账。', 'This top-up was cancelled. If you already sent funds, they are still credited once confirmed.')
+      : failed
       ? L('这笔付款没有完成。如果你已经转账，请联系客服并提供订单号。', 'This payment did not complete. If you already sent funds, contact support with the order number.')
       : L('付款时间已到，请不要再向这个地址转账。需要充值请重新下单。', 'Time is up. Do not send to this address any more; place a new top-up instead.')}</Notice>
     <p className="ol-muted">{L('订单号', 'Order no.')}: <span className="ol-mono">{order.orderNumber}</span></p>
@@ -116,5 +130,7 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
       <Loading label={L('等待付款…', 'Waiting for your payment…')} />
       <span className="ol-muted">{L('订单号', 'Order no.')} <span className="ol-mono">{order.orderNumber}</span></span>
     </div>
+    {Boolean(cancelError) && <div style={{ marginTop: 10 }}><ErrorBox error={cancelError} /></div>}
+    <div className="ol-row" style={{ marginTop: 12 }}><Button variant="quiet" size="sm" disabled={cancelling} onClick={() => void cancel()}>{cancelling ? L('正在取消…', 'Cancelling…') : L('取消订单', 'Cancel order')}</Button></div>
   </div>;
 }

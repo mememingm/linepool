@@ -1,5 +1,6 @@
 import 'models.dart';
 import 'sender.dart';
+import 'i18n.dart';
 
 /// One service (OpenAI, WeChat…) that has sent codes to a number.
 class ServiceStat {
@@ -34,9 +35,9 @@ String dayLabel(DateTime t) {
   final d = DateTime(t.year, t.month, t.day);
   final today = DateTime(now.year, now.month, now.day);
   final diff = today.difference(d).inDays;
-  if (diff == 0) return '今天';
-  if (diff == 1) return '昨天';
-  return '${t.month} 月 ${t.day} 日';
+  if (diff == 0) return L('今天', 'Today');
+  if (diff == 1) return L('昨天', 'Yesterday');
+  return L('${t.month} 月 ${t.day} 日', '${monthName(t.month)} ${t.day}');
 }
 
 String clock(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
@@ -55,4 +56,4 @@ List<int> perDay(List<Msg> msgs, int days) {
   });
 }
 
-String fullDate(DateTime t) => '${t.year} 年 ${t.month} 月 ${t.day} 日';
+String fullDate(DateTime t) => L('${t.year} 年 ${t.month} 月 ${t.day} 日', '${monthName(t.month)} ${t.day}, ${t.year}');

@@ -10,6 +10,7 @@ import 'ambient.dart';
 import 'number_card.dart';
 import 'paint/skins.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 /// The moment a pack opens, in four beats:
 /// charge (light gathers, particles are pulled in, haptic ticks speed up) → burst (flash, shockwave, the card
@@ -86,9 +87,9 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
               child: Transform.translate(
                 offset: Offset(0, (1 - _seg(t, _settle - .04, _settle + .12)) * -16),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(widget.rare ? '恭喜，开出靓号！' : '你的新号码', style: ts(26, w: FontWeight.w800, c: Colors.white)),
+                  Text(widget.rare ? L('恭喜，开出靓号！', 'A lucky number!') : L('你的新号码', 'Your new number'), style: ts(26, w: FontWeight.w800, c: Colors.white)),
                   const SizedBox(height: 6),
-                  Text('${info.kind == CityKind.generic ? '美国' : info.city} · 区号 $code${widget.days == null ? '' : ' · 有效 ${widget.days} 天'}', style: ts(13.5, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
+                  Text(L('${info.kind == CityKind.generic ? '美国' : info.city} · 区号 $code${widget.days == null ? '' : ' · 有效 ${widget.days} 天'}', '${info.kind == CityKind.generic ? 'United States' : info.city} · area code $code${widget.days == null ? '' : ' · ${widget.days} days'}'), style: ts(13.5, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
                 ]),
               ),
             ),
@@ -104,12 +105,12 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
               child: Transform.translate(
                 offset: Offset(0, (1 - Curves.easeOutBack.transform(_seg(t, _settle, _settle + .16))) * 40),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text('拖动或转动手机，看看你的卡', style: ts(12.5, w: FontWeight.w600, c: const Color(0x80FFFFFF))),
+                  Text(L('拖动或转动手机，看看你的卡', 'Drag or tilt the phone to look at your card'), style: ts(12.5, w: FontWeight.w600, c: const Color(0x80FFFFFF))),
                   const SizedBox(height: 14),
                   Row(children: [
-                    Expanded(child: _btn('再开一包', false, settled ? widget.onAgain : null)),
+                    Expanded(child: _btn(L('再开一包', 'Open another'), false, settled ? widget.onAgain : null)),
                     const SizedBox(width: 10),
-                    Expanded(child: _btn('去收验证码', true, settled ? widget.onGo : null)),
+                    Expanded(child: _btn(L('去收验证码', 'Start receiving codes'), true, settled ? widget.onGo : null)),
                   ]),
                 ]),
               ),
@@ -137,7 +138,7 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
               eager: true,
               width: w,
               tilt: settled ? Offset((tilt.dx + _drag.dx).clamp(-1.0, 1.0), (tilt.dy + _drag.dy).clamp(-1.0, 1.0)) : Offset.zero,
-              face: CardFace(national: widget.national, area: widget.national.substring(0, 3), skin: widget.skin, name: '新号码', days: widget.days, badge: widget.rare ? '✦ 靓号' : 'NEW', rollNumber: true),
+              face: CardFace(national: widget.national, area: widget.national.substring(0, 3), skin: widget.skin, name: L('新号码', 'New number'), days: widget.days, badge: widget.rare ? L('✦ 靓号', '✦ Lucky') : 'NEW', rollNumber: true),
             ),
           );
     return GestureDetector(

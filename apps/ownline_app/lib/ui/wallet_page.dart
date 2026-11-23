@@ -8,6 +8,7 @@ import '../core/models.dart';
 import '../core/theme.dart';
 import 'topup_page.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 Future<void> openWallet(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
@@ -99,10 +100,10 @@ class _WalletPageState extends State<WalletPage> {
                 padding: const EdgeInsets.all(24),
                 child: Center(
                   child: _err != null
-                      ? Press(onTap: _more, child: Text('$_err · 点这里重试', style: ts(13.5, w: FontWeight.w600, c: C.red)))
+                      ? Press(onTap: _more, child: Text(L('$_err · 点这里重试', '$_err · tap to retry'), style: ts(13.5, w: FontWeight.w600, c: C.red)))
                       : _loading
                           ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
-                          : Text(_items.isEmpty ? '还没有账单' : '没有更早的记录了', style: ts(13, w: FontWeight.w500, c: C.muted)),
+                          : Text(_items.isEmpty ? L('还没有账单', 'Nothing here yet') : L('没有更早的记录了', 'No earlier records'), style: ts(13, w: FontWeight.w500, c: C.muted)),
                 ),
               );
             }
@@ -123,7 +124,7 @@ class _WalletPageState extends State<WalletPage> {
             child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
           ),
           const SizedBox(width: 14),
-          Text('账单', style: ts(24, w: FontWeight.w800, ls: -.4)),
+          Text(L('账单', 'History'), style: ts(24, w: FontWeight.w800, ls: -.4)),
         ]),
         const SizedBox(height: 20),
         Container(
@@ -132,9 +133,9 @@ class _WalletPageState extends State<WalletPage> {
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('余额', style: ts(13, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
+                Text(L('余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
                 Text(usd(_balance ?? widget.state.user?.pointsBalance ?? 0), style: ts(30, w: FontWeight.w800, c: Colors.white, ls: -.6)),
-                if ((_bonus ?? 0) > 0) Text('其中赠送 ${usd(_bonus!)}（不可提现）', style: ts(12, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
+                if ((_bonus ?? 0) > 0) Text(L('其中赠送 ${usd(_bonus!)}（不可提现）', 'Includes ${usd(_bonus!)} bonus (not withdrawable)'), style: ts(12, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
               ]),
             ),
             Press(
@@ -143,7 +144,7 @@ class _WalletPageState extends State<WalletPage> {
                 height: 42,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(99)),
-                child: Row(children: [const Icon(Icons.add_rounded, size: 18), const SizedBox(width: 4), Text('充值', style: ts(14, w: FontWeight.w800))]),
+                child: Row(children: [const Icon(Icons.add_rounded, size: 18), const SizedBox(width: 4), Text(L('充值', 'Top up'), style: ts(14, w: FontWeight.w800))]),
               ),
             ),
           ]),
@@ -182,7 +183,7 @@ class _WalletPageState extends State<WalletPage> {
         const SizedBox(width: 10),
         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
           Text('${plus ? '+' : '−'}${usd(e.points.abs())}', style: ts(15.5, w: FontWeight.w800, c: plus ? C.green : C.ink)),
-          Text('余 ${usd(e.balanceAfter)}', style: ts(11.5, w: FontWeight.w500, c: C.muted)),
+          Text(L('余 ${usd(e.balanceAfter)}', 'Bal. ${usd(e.balanceAfter)}'), style: ts(11.5, w: FontWeight.w500, c: C.muted)),
         ]),
       ]),
     );

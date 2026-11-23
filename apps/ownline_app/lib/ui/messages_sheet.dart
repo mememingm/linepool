@@ -9,6 +9,7 @@ import '../core/theme.dart';
 import 'island.dart';
 import 'number_card.dart';
 import 'widgets.dart';
+import '../core/i18n.dart';
 
 void copyCode(String code) {
   Clipboard.setData(ClipboardData(text: code));
@@ -113,7 +114,7 @@ class _MessagesSheetState extends State<_MessagesSheet> {
             if (widget.filterable) ...[
               const SizedBox(height: 14),
               Segmented(
-                labels: ['验证码 $codes', '全部 ${_msgs.length}${_more ? '+' : ''}'],
+                labels: [L('验证码 $codes', 'Codes $codes'), L('全部 ${_msgs.length}${_more ? '+' : ''}', 'All ${_msgs.length}${_more ? '+' : ''}')],
                 index: _codesOnly ? 0 : 1,
                 onChanged: (i) => setState(() => _codesOnly = i == 0),
               ),
@@ -123,7 +124,7 @@ class _MessagesSheetState extends State<_MessagesSheet> {
         ),
       ),
       if (list.isEmpty)
-        SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.all(40), child: Center(child: Text('这里还没有短信', style: ts(14, w: FontWeight.w500, c: C.muted))))),
+        SliverToBoxAdapter(child: Padding(padding: const EdgeInsets.all(40), child: Center(child: Text(L('这里还没有短信', 'No messages here yet'), style: ts(14, w: FontWeight.w500, c: C.muted))))),
       SliverPadding(
         padding: const EdgeInsets.fromLTRB(12, 0, 12, 40),
         sliver: SliverList.builder(
@@ -160,7 +161,7 @@ class _MessagesSheetState extends State<_MessagesSheet> {
                   decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
                   child: _loadingMore
                       ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
-                      : Text('加载更早的短信', style: ts(14, w: FontWeight.w800)),
+                      : Text(L('加载更早的短信', 'Load earlier messages'), style: ts(14, w: FontWeight.w800)),
                 ),
               ),
             ]),
@@ -213,7 +214,7 @@ class _MsgTileState extends State<MsgTile> {
                 curve: M.ease,
                 alignment: Alignment.topLeft,
                 child: Text(
-                  m.body.isEmpty ? '（空短信）' : (open ? m.body : m.body.replaceAll('\n', ' ')),
+                  m.body.isEmpty ? L('（空短信）', '(empty message)') : (open ? m.body : m.body.replaceAll('\n', ' ')),
                   style: ts(13.5, w: FontWeight.w500, c: open ? C.ink : C.muted, h: 1.45),
                   maxLines: open ? null : 1,
                   overflow: open ? TextOverflow.visible : TextOverflow.ellipsis,
@@ -221,7 +222,7 @@ class _MsgTileState extends State<MsgTile> {
               ),
               if (open && who.service != null) ...[
                 const SizedBox(height: 6),
-                Text('来自 ${who.detail}', style: ts(12, w: FontWeight.w500, c: C.muted)),
+                Text(L('来自 ${who.detail}', 'From ${who.detail}'), style: ts(12, w: FontWeight.w500, c: C.muted)),
               ],
             ]),
           ),
@@ -244,7 +245,7 @@ class _MsgTileState extends State<MsgTile> {
                 child: AnimatedSwitcher(
                   duration: M.fast,
                   child: _done
-                      ? Text('已复制', key: const ValueKey(1), style: ts(13, c: Colors.white))
+                      ? Text(L('已复制', 'Copied'), key: const ValueKey(1), style: ts(13, c: Colors.white))
                       : Text(m.code!, key: const ValueKey(0), style: ts(17, f: F.mono, ls: .5)),
                 ),
               ),
@@ -312,7 +313,7 @@ Future<void> showNumberPicker(BuildContext context, AppState s, String currentId
             if (i == 0) {
               return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 _handle(),
-                Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 10), child: Text('切换号码', style: ts(20, w: FontWeight.w800))),
+                Padding(padding: const EdgeInsets.fromLTRB(10, 0, 10, 10), child: Text(L('切换号码', 'Switch number'), style: ts(20, w: FontWeight.w800))),
               ]);
             }
             final l = list[i - 1];
@@ -340,7 +341,7 @@ Future<void> showNumberPicker(BuildContext context, AppState s, String currentId
                       Text(
                         [
                           ?s.nickname(l),
-                          s.servicesFor(l).isEmpty ? '还没收过验证码' : s.servicesFor(l).map((x) => x.who.label).take(3).join('、'),
+                          s.servicesFor(l).isEmpty ? L('还没收过验证码', 'No codes yet') : s.servicesFor(l).map((x) => x.who.label).take(3).join(L('、', ', ')),
                           if (last != null) ago(last.receivedAt.toLocal()),
                         ].join(' · '),
                         style: ts(12.5, w: FontWeight.w500, c: C.muted),

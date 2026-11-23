@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme.dart';
+import '../core/i18n.dart';
 
 enum IslandSize { hidden, mid, big }
 
@@ -33,10 +34,26 @@ class Island {
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           Container(width: 20, height: 20, decoration: const BoxDecoration(color: C.green, shape: BoxShape.circle), child: const Icon(Icons.check_rounded, size: 14, color: Colors.white)),
           const SizedBox(width: 8),
-          Text('已复制 ', style: ts(13, c: Colors.white)),
+          Text(L('已复制 ', 'Copied '), style: ts(13, c: Colors.white)),
           Text(code, style: ts(13, f: F.mono, c: Colors.white)),
         ]),
         hold: const Duration(milliseconds: 1500),
+      );
+
+  /// A finished action that needs a line of explanation (e.g. password changed → other devices signed out).
+  static void done(String title, String detail) => show(
+        IslandSize.big,
+        Row(children: [
+          Container(width: 28, height: 28, decoration: const BoxDecoration(color: C.green, shape: BoxShape.circle), child: const Icon(Icons.check_rounded, size: 18, color: Colors.white)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: ts(14, c: Colors.white)),
+              Text(detail, style: ts(11.5, w: FontWeight.w600, c: const Color(0xFF9A9A9A)), overflow: TextOverflow.ellipsis),
+            ]),
+          ),
+        ]),
+        hold: const Duration(milliseconds: 2600),
       );
 }
 

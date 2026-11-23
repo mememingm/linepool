@@ -37,7 +37,7 @@ function isAgentRedirect() {
   } catch { return false; }
 }
 
-function ArrivalsBoard({ t }: { t: (source: string) => string }) {
+export function ArrivalsBoard({ t }: { t: (source: string) => string }) {
   const [rows, setRows] = useState<Arrival[]>(() => senders.slice(0, 5).map((sender, index) => ({ id: index, time: utcMinute(), ...sender, code: sampleCode() })));
   useEffect(() => {
     if (reducedMotion()) return;

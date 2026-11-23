@@ -54,6 +54,14 @@ export class OwnlineRechargeController {
     return { data: await this.recharges.refresh(request.user.id, ownlineScopeOf(request), scope, id) };
   }
 
+  @Post('orders/:id/cancel')
+  @HttpCode(200)
+  async cancel(@Req() request: SessionRequest, @Param('id', orderIdPipe) id: string) {
+    const scope = userScopeOf(request);
+    if (!scope) throw new ApiFailure(500, 'INTERNAL_ERROR', 'OwnLine buyer scope was not resolved');
+    return { data: await this.recharges.cancel(request.user.id, ownlineScopeOf(request), scope, id) };
+  }
+
   @Get('records')
   async records(@Req() request: SessionRequest,
     @Query(new SchemaPipe(ownlineRechargeQuerySchema)) input: OwnlineRechargeQuery) {

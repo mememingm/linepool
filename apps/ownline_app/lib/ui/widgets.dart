@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_drawing/path_drawing.dart';
 
+import 'package:flutter/services.dart';
+
+import '../core/i18n.dart';
 import '../core/sender.dart';
 import '../core/theme.dart';
 import 'paint/brand_icons.dart';
@@ -222,6 +225,46 @@ class TopScrim extends StatelessWidget {
             gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [C.bg, C.bg.withValues(alpha: .85), C.bg.withValues(alpha: 0)], stops: const [0, .6, 1]),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 中 | EN: switches the whole app's language (saved on the phone). [dark] = on the dark sign-in stage.
+class LangSwitch extends StatelessWidget {
+  const LangSwitch({super.key, this.dark = false});
+  final bool dark;
+  @override
+  Widget build(BuildContext context) {
+    final on = dark ? Colors.white : C.ink;
+    final off = dark ? const Color(0x99FFFFFF) : C.muted;
+    Widget seg(String t, bool english) {
+      final sel = Lang.en == english;
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: sel
+            ? null
+            : () {
+                HapticFeedback.selectionClick();
+                Lang.set(english);
+              },
+        child: AnimatedContainer(
+          duration: M.fast,
+          height: 30,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(color: sel ? on : Colors.transparent, borderRadius: BorderRadius.circular(99)),
+          child: Text(t, style: ts(13, w: FontWeight.w800, c: sel ? (dark ? const Color(0xFF09090B) : Colors.white) : off)),
+        ),
+      );
+    }
+
+    return Semantics(
+      label: 'Language',
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(color: dark ? const Color(0x1FFFFFFF) : const Color(0x0F000000), borderRadius: BorderRadius.circular(99)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [seg('中', false), seg('EN', true)]),
       ),
     );
   }
