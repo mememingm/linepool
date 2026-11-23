@@ -540,8 +540,56 @@ export const ownlinePcWebhookCallbackInputSchema = z.strictObject({
   context.addIssue({ code: 'custom', path: ['callbackUrl'], message: 'Enter an absolute HTTP or HTTPS URL without credentials or a fragment' });
 });
 
+// ---------------------------------------------------------------- one-click number purchase (agent workbench)
+/**
+ * PinClode「一键买号托管」proxied for an agent (or the official shop) with its own PinClode connection. PinClode charges
+ * that account's balance and delivers the numbers into it; OwnLine stores nothing and only syncs the delivered numbers
+ * into the shop's stock. Amounts are PinClode micro-units (1 USDT = 1,000,000). Renewal is the account owner's choice
+ * on PinClode and is not managed here.
+ */
+const micro = z.number().int().nonnegative();
+export const ownlinePurchasePlanSchema = z.object({
+  planId: z.string(), planName: z.string(), currency: z.string(),
+  activationUnitMicro: micro, firstMonthHostingUnitMicro: micro,
+});
+export type OwnlinePurchasePlan = z.infer<typeof ownlinePurchasePlanSchema>;
+/** GET /api/ownline/agent/number-purchases/plans */
+export const ownlinePurchasePlansSchema = z.object({ plans: z.array(ownlinePurchasePlanSchema) });
+/** POST /api/ownline/agent/number-purchases/quotes */
+export const ownlinePurchaseQuoteInputSchema = z.strictObject({ planId: z.string().trim().min(1).max(64), quantity: z.number().int().min(1).max(100) });
+export type OwnlinePurchaseQuoteInput = z.infer<typeof ownlinePurchaseQuoteInputSchema>;
+export const ownlinePurchaseQuoteSchema = z.object({
+  quoteId: z.string(), planId: z.string(), quantity: z.number().int(), currency: z.string(),
+  activationMicro: micro, firstMonthHostingMicro: micro, totalMicro: micro,
+  maxQuantity: z.number().int().nonnegative(), balanceSufficient: z.boolean(), checkoutAllowed: z.boolean(),
+  blockingReasons: z.array(z.string()), expiresAt: z.string(),
+});
+export type OwnlinePurchaseQuote = z.infer<typeof ownlinePurchaseQuoteSchema>;
+/** POST /api/ownline/agent/number-purchases/orders (Idempotency-Key header held by the caller across retries) */
+export const ownlinePurchaseOrderInputSchema = z.strictObject({ quoteId: z.string().trim().min(1).max(120) });
+export type OwnlinePurchaseOrderInput = z.infer<typeof ownlinePurchaseOrderInputSchema>;
+export const ownlinePurchaseItemStatusSchema = z.string();
+export const ownlinePurchaseItemSchema = z.object({
+  itemId: z.string(), sequence: z.number().int(), status: ownlinePurchaseItemStatusSchema,
+  numberId: z.number().int().nullable().optional(), phoneNumber: z.string().nullable().optional(),
+  nextBillingOn: z.string().nullable().optional(), autoRenew: z.boolean().nullable().optional(),
+});
+export const ownlinePurchaseOrderSchema = z.object({
+  orderId: z.string(), status: z.string(), planId: z.string(), quantity: z.number().int(), deliveredCount: z.number().int(),
+  currency: z.string().optional(),
+  initialFees: z.object({ totalMicro: micro, paidMicro: micro, heldMicro: micro, releasedMicro: micro }).optional(),
+  items: z.array(ownlinePurchaseItemSchema).optional(),
+  createdAt: z.string(),
+});
+export type OwnlinePurchaseOrder = z.infer<typeof ownlinePurchaseOrderSchema>;
+/** GET /api/ownline/agent/number-purchases/orders?cursor= */
+export const ownlinePurchaseOrdersSchema = z.object({ items: z.array(ownlinePurchaseOrderSchema), nextCursor: z.string().nullable() });
+export type OwnlinePurchaseOrders = z.infer<typeof ownlinePurchaseOrdersSchema>;
+
 // ---------------------------------------------------------------- response envelopes
 export const ownlineResponses = {
+  purchasePlans: data(ownlinePurchasePlansSchema), purchaseQuote: data(ownlinePurchaseQuoteSchema),
+  purchaseOrder: data(ownlinePurchaseOrderSchema), purchaseOrders: data(ownlinePurchaseOrdersSchema),
   pcWebhooks: data(ownlinePcWebhooksSchema), agentPcWebhook: data(ownlineAgentPcWebhookSchema),
   account: data(accountSchema), accountProfile: data(accountSchema),
   catalogSummary: data(ownlineCatalogSummarySchema), areas: data(ownlineAreasSchema), numbers: data(ownlineNumbersPageSchema), tierStock: data(ownlineTierStockSchema), pick: data(ownlinePickSchema),

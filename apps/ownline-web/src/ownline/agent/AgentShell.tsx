@@ -20,12 +20,11 @@ import { AgentPlansPage } from './AgentPlans';
 import { RevenuePage } from './Revenue';
 import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
 import { ShopPaymentPage } from './ShopPayment';
+import { NumberPurchasePage } from './NumberPurchase';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { L } from '../i18n';
 import { MessageLine, PURGED_TEXT, senderText } from '../buyer/parts';
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
-/** PC back office where agents buy numbers; numbers bought there arrive here on the next sync. Override with VITE_OWNLINE_PC_URL. */
-import { PC_URL } from '../pc-url';
 type Connection = NonNullable<PcSession['connection']>;
 
 const NAV: NavGroup[] = [
@@ -33,7 +32,7 @@ const NAV: NavGroup[] = [
     { path: '/agent', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('今天的号码、短信和待处理问题', 'Today\'s numbers, messages and issues') },
     { path: '/agent/revenue', label: L('收益统计', 'Revenue'), icon: Wallet, desc: L('现金收入、订单构成和需要在 PinClode 续费的号码', 'Cash revenue, order mix and numbers to renew on PinClode') },
     { path: '/agent/inventory', label: L('号码库存', 'Inventory'), icon: Smartphone, desc: L('号码服务连接中的号码', 'Numbers on your number service connection') },
-    { path: '/agent/stock', label: L('获取号码', 'Get numbers'), icon: PackagePlus, desc: L('通过号码服务购买号码，自动同步进库存', 'Get numbers through the number service; they sync into your inventory') },
+    { path: '/agent/stock', label: L('获取号码', 'Get numbers'), icon: PackagePlus, desc: L('一键向号码服务买号写卡，交付后自动进库存', 'Buy numbers from the number service in one step; they join your inventory when delivered') },
   ] },
   { label: L('工具', 'Tools'), items: [
     { path: '/agent/messages', label: L('短信取码', 'Messages'), icon: MessageSquare, desc: L('查看号码收到的短信和验证码', 'Messages and codes your numbers receive') },
@@ -131,7 +130,7 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
       : shop.data === null ? <Panel title={L('先开设店铺', 'Open your shop first')}><Notice>{L('开店后即可为本店套餐定价。', 'Open your shop before setting its plan prices.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></Panel>
         : <AgentPlansPage />;
   const pages: Record<string, ReactNode> = {
-    '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <BuyOnPc {...ctx} />,
+    '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <NumberPurchasePage onDelivered={numbers.reload} />,
     '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
     '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />,
     '/agent/domains': <DomainsPage shop={shop} />, '/agent/payment': <ShopPaymentPage />,
@@ -420,36 +419,19 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
   </>;
 }
 
-// ---------------------------------------------------------------- 去 PC 买号
-/** Opens the PC back office in a new tab. */
+// ---------------------------------------------------------------- 获取号码
+/** Goes to 获取号码, where numbers are bought from the number service without leaving the workbench. */
 function PcBuyLink({ className, children }: { className?: string; children: ReactNode }) {
-  return <a className={className} href={PC_URL} target="_blank" rel="noopener noreferrer">{children}</a>;
+  return <a className={className} href="/agent/stock">{children}</a>;
 }
 
 function BuySteps({ pc }: { pc: Ctx['pc'] }) {
   const synced = pc.data?.connection?.lastSyncedAt;
   return <ol className="ob-steps" style={{ gridTemplateColumns: '1fr' }}>
-    <li><Seal chars="买" size={40} /><b>{L('在号码服务购买号码', 'Get numbers from the number service')}</b><p>{L('号码配置和托管由号码服务处理；费用直接从号码服务账户扣除，本站不代收。', 'The number service handles provisioning and hosting and charges its account directly; this site does not collect that payment.')}</p></li>
-    <li><Seal chars="同" size={40} tone="hollow" /><b>{L('自动同步', 'Automatic sync')}</b><p>{L('本站定时同步你的服务连接，新号码会出现在号码库存。', 'Your service connection syncs regularly; new numbers appear in inventory.')}{synced ? L(`最近一次同步：${formatTime(synced)}。`, `Last sync: ${formatTime(synced)}.`) : ''}</p></li>
+    <li><Seal chars="买" size={40} /><b>{L('在「获取号码」一键下单', 'Order under Get numbers')}</b><p>{L('号码服务负责写卡和托管，费用直接从你的号码服务账户扣，本站不代收。', 'The number service writes the cards and hosts them, charging your number service account directly; this site collects nothing.')}</p></li>
+    <li><Seal chars="同" size={40} tone="hollow" /><b>{L('自动同步', 'Automatic sync')}</b><p>{L('号码交付后自动同步进号码库存；在号码服务里另外买的号码也会定时同步进来。', 'Delivered numbers sync into your inventory automatically; numbers bought on the number service directly also sync regularly.')}{synced ? L(`最近一次同步：${formatTime(synced)}。`, `Last sync: ${formatTime(synced)}.`) : ''}</p></li>
     <li><Seal chars="售" size={40} tone="hollow" /><b>{L('上架售卖', 'Listed for sale')}</b><p>{L('在线且有效期足够的号码自动进入在售，买家下单后你可以随时看码。', 'Online numbers with enough validity are listed automatically; after a buyer orders you can still view messages.')}</p></li>
   </ol>;
-}
-
-function BuyOnPc({ pc, numbers }: Ctx) {
-  useTitle(L('获取号码', 'Get numbers'));
-  const list = numbers.data;
-  const order: OwnlineNumberStatus[] = ['AVAILABLE', 'LOCKED', 'LEASED', 'HELD', 'PENDING', 'UNAVAILABLE'];
-  const fresh = list ? [...list].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status)).slice(0, 6) : undefined;
-  return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('获取号码', 'Get numbers')} lead={L('通过已授权的号码服务购买号码。号码会在下一次同步时自动加入库存，无需在本站下单。', 'Get numbers through your authorized number service. They join your inventory on the next sync; no order is placed here.')}
-      actions={<PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('打开号码服务', 'Open number service')}</PcBuyLink>} />
-    <div className="oc-grid">
-      <Panel span={7} title={L('补货流程', 'Restocking')}><BuySteps pc={pc} /></Panel>
-      <Panel span={5} title={L('库存速览', 'Inventory at a glance')} desc={list ? L(`共 ${list.length} 个，在售 ${list.filter(n => n.status === 'AVAILABLE').length} 个`, `${list.length} total, ${list.filter(n => n.status === 'AVAILABLE').length} available`) : undefined} action={<a href="/agent/inventory">{L('号码库存', 'Inventory')}</a>}>{!fresh ? <SkeletonRows /> : fresh.length ? <div className="oc-rows">
-        {fresh.map(n => <div key={n.id} className="ol-row" style={{ justifyContent: 'space-between' }}><b className="oc-num">{formatPhone(n.number)}</b><Pill tone={STATUS[n.status].tone}>{statusLabel(n)}</Pill></div>)}</div>
-        : <Empty icon={Smartphone} title={L('还没有号码', 'No numbers yet')} desc={L('通过号码服务获取号码后，等一次同步就会出现在这里。', 'After getting numbers through the number service, they appear here after one sync.')} />}</Panel>
-    </div>
-  </>;
 }
 
 // ---------------------------------------------------------------- 短信取码

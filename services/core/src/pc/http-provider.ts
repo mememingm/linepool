@@ -97,6 +97,14 @@ export class PcHttpProvider {
     return { fixture: { subject: identity.subject, external_account_id: identity.subject, display_name: identity.username,
       owner_kind: state.purpose === 'SELF_SERVICE' ? 'SELF_SERVICE' as const : 'AGENT' as const, capabilities: this.capabilities }, tokens: this.tokens(identity) };
   }
+  /**
+   * 一键买号托管 (`/api/app/v1/number-purchases/...`) with a connection's application token. The body is returned
+   * as-is for the caller to validate; a non-accepted status throws PcHttpFailure with PinClode's error code.
+   */
+  async numberPurchase(accessToken: string, path: string, options: { body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[] } = {}) {
+    if (!/^\/(?:plans|quotes|orders(?:\/[A-Za-z0-9_-]{1,64})?)$/.test(path)) throw new PcHttpFailure('REJECTED', 'PC_PURCHASE_PATH_INVALID');
+    return this.request(`/api/app/v1/number-purchases${path}`, { token: accessToken, ...options });
+  }
   async refresh(refreshToken: string) {
     return this.tokens(this.parse(tokensSchema, await this.request('/api/public/v1/application-sso/refresh', {
       body: { ...this.credentials(), refreshToken } })));
