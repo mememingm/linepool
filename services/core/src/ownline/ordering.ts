@@ -13,12 +13,12 @@ import {
   alternativeNumbers, availableNumber, availableNumbersSql, decodeCursor, encodeCursor, isCursorTime, isCursorUuid, lockCommerceResources, type SqlClient,
 } from './commerce-common.js';
 import { bonusOf, reserveWithBonus } from './funding.js';
-import { recordReferralReward } from './referral.js';
-import { loadTermPricing, refillPool, termOptions, termPlan } from './term-pricing.js';
+import { lockReferralParticipants, recordReferralReward } from './referral.js';
+import { loadTermPricing, refillPool, termOptions, termPlan, type TermPricing } from './term-pricing.js';
 
 type OrderRow = {
   id: string; order_number: string; operation_kind: 'RENT' | 'RENEW' | 'HOLD_EXTEND' | 'SMS_PACK'; fulfillment_status: string;
-  number_snapshot: string | null; duration_days: number | null; total_points: number; created_at: Date;
+  number_snapshot: string | null; duration_days: number | null; total_points: number; created_at: Date; cursor_time: string;
   lease_id: string | null; lease_expires_at: Date | null; pack_size: 100 | 300 | 500 | null; failure_reason: string | null;
 };
 
@@ -43,7 +43,8 @@ const orderFields = `o.id,o.order_number,o.operation_kind,o.fulfillment_status,o
   COALESCE((SELECT period.ends_at FROM ownline_lease_periods period WHERE period.order_id=o.id),
     (SELECT hold.hold_until FROM ownline_order_hold_plans hold WHERE hold.order_id=o.id),
     (SELECT lease.expires_at FROM ownline_leases lease WHERE lease.initial_order_id=o.id)) AS lease_expires_at,
-  (SELECT pack.size FROM ownline_sms_packs pack WHERE pack.order_id=o.id) AS pack_size
+  (SELECT pack.size FROM ownline_sms_packs pack WHERE pack.order_id=o.id) AS pack_size,
+  to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
   FROM orders o WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'`;
 
 function orderView(row: OrderRow): OwnlineOrder {
@@ -174,6 +175,7 @@ export class OwnlineOrdering {
   /** `shopId` is the selling shop of the request host; the held number must still be listed by it. */
   async rent(userId: string, shopId: string | null, input: OwnlineRentInput, key: string): Promise<OwnlineOrder> {
     return this.db.transaction(async client => {
+      const inviter = await lockReferralParticipants(client, userId);
       const account = await this.wallet(client, userId);
       const payload = { kind: 'RENT', holdId: input.holdId, planDays: input.planDays, quoteVersion: input.quoteVersion };
       const replay = await this.replay(client, userId, key, payload);
@@ -190,24 +192,29 @@ export class OwnlineOrdering {
           { alternatives: raw ? await alternativeNumbers(client, shopId, raw.phone_number.slice(2, 5)) : [] });
       }
       const pricing = await loadTermPricing(client, shopId);
-      if (pricing) return this.rentTerm(client, { account, userId, key, payload, hold, number, pricing, input });
+      if (pricing) return this.rentTerm(client, { account, userId, key, payload, hold, number, pricing, input, inviter });
       const plan = await this.quote(client, shopId, input.planDays, input.quoteVersion);
       await this.assertCoverage(client, number.id, plan.days);
       const orderNo = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
       const orderId = randomUUID();
       await this.insertOrder(client, { orderId, orderNo, userId, kind: 'RENT', plan, key, numberId: number.id, phone: number.phone_number, payload });
       const reservation = await this.reserve(client, account, orderId, plan.points_price, `OwnLine rent ${number.phone_number}`);
-      const { rows: [lease] } = await client.query<{ id: string }>(
-        `INSERT INTO ownline_leases(user_id,number_id,shop_id,initial_order_id,status,started_at,expires_at,hold_until)
-          VALUES($1,$2,$3,$4,'ACTIVE',now(),now()+$5::int*interval '24 hours',
-            now()+($5::int+$6::int)*interval '24 hours') RETURNING id`,
+      // A paid period starts at the clock read after the number lock, never at transaction begin: an SMS that
+      // arrived while this transaction ran must fall inside the new period, not become a permanent NO_LEASE.
+      const { rows: [lease] } = await client.query<{ id: string; started_at: string }>(
+        `WITH instant AS (SELECT clock_timestamp() AS at)
+         INSERT INTO ownline_leases(user_id,number_id,shop_id,initial_order_id,status,started_at,expires_at,hold_until)
+         SELECT $1,$2,$3,$4,'ACTIVE',instant.at,instant.at+$5::int*interval '24 hours',
+           instant.at+($5::int+$6::int)*interval '24 hours' FROM instant
+         RETURNING id,started_at::text AS started_at`,
         [userId, number.id, plan.shop_id, orderId, plan.days, this.environment.values.OWNLINE_HOLD_DAYS]);
       await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,order_id,days,starts_at,ends_at)
-        VALUES($1,$2,$3,$4,$5,now(),now()+$5::int*interval '24 hours')`, [lease!.id, number.id, userId, orderId, plan.days]);
+        VALUES($1,$2,$3,$4,$5,$6::timestamptz,$6::timestamptz+$5::int*interval '24 hours')`,
+      [lease!.id, number.id, userId, orderId, plan.days, lease!.started_at]);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query('DELETE FROM ownline_number_locks WHERE id=$1 AND user_id=$2', [hold.id, userId]);
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
-      await recordReferralReward(client, this.environment, orderId);
+      await recordReferralReward(client, this.environment, orderId, inviter);
       return readOwnlineOrder(client, orderId, userId);
     });
   }
@@ -219,8 +226,8 @@ export class OwnlineOrdering {
    */
   private async rentTerm(client: PoolClient, input: { account: PointAccount; userId: string; key: string; payload: Record<string, unknown>;
     hold: { id: string }; number: { id: string; phone_number: string; resource_expires_at: Date | null };
-    pricing: NonNullable<Awaited<ReturnType<typeof loadTermPricing>>>; input: OwnlineRentInput }): Promise<OwnlineOrder> {
-    const { account, userId, key, payload, number, pricing } = input;
+    pricing: TermPricing; input: OwnlineRentInput; inviter: string | null }): Promise<OwnlineOrder> {
+    const { account, userId, key, payload, number, pricing, inviter } = input;
     const options = await termOptions(client, pricing, number.resource_expires_at);
     const option = options.find(item => item.days === input.input.planDays);
     if (!option || option.quoteVersion !== input.input.quoteVersion) {
@@ -248,20 +255,27 @@ export class OwnlineOrdering {
         VALUES($1,$2,$3,$4,$5,$6)`, [orderId, plan.shop_id, plan.id, plan.version, plan.days, plan.points_price]);
     }
     const reservation = await this.reserve(client, account, orderId, option.points, `OwnLine rent ${number.phone_number}`);
-    const { rows: [lease] } = await client.query<{ id: string }>(
-      `INSERT INTO ownline_leases(user_id,number_id,shop_id,initial_order_id,status,started_at,expires_at,hold_until)
-        VALUES($1,$2,$3,$4,'ACTIVE',now(),now()+$5::int*interval '24 hours',
-          now()+($5::int+$6::int)*interval '24 hours') RETURNING id`,
-      [userId, number.id, pricing.shopId, orderId, option.days, this.environment.values.OWNLINE_HOLD_DAYS]);
+    const { rows: [lease] } = await client.query<{ id: string; started_at: string }>(
+      `WITH instant AS (SELECT clock_timestamp() AS at)
+       INSERT INTO ownline_leases(user_id,number_id,shop_id,initial_order_id,status,started_at,expires_at,hold_until)
+       SELECT $1,$2,$3,$4,'ACTIVE',instant.at,instant.at+$5::int*interval '24 hours',
+         instant.at+($5::int+$6::int)*interval '24 hours' FROM instant
+       WHERE instant.at+$7::int*interval '24 hours' <= $8::timestamptz
+       RETURNING id,started_at::text AS started_at`,
+      [userId, number.id, pricing.shopId, orderId, option.days, this.environment.values.OWNLINE_HOLD_DAYS,
+        firstDays, number.resource_expires_at]);
+    // The captured start crossed the quoted day boundary: the first period would outlive the PC period it sells.
+    if (!lease) throw new ApiFailure(409, 'PRICE_CHANGED', 'Request a current quote');
     await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,order_id,days,starts_at,ends_at)
-      VALUES($1,$2,$3,$4,$5,now(),now()+$5::int*interval '24 hours')`, [lease!.id, number.id, userId, orderId, option.days]);
+      VALUES($1,$2,$3,$4,$5,$6::timestamptz,$6::timestamptz+$5::int*interval '24 hours')`,
+    [lease.id, number.id, userId, orderId, option.days, lease.started_at]);
     await client.query(`INSERT INTO ownline_order_terms(order_id,shop_id,lease_id,first_days,first_points,add_days,add_points,pricing_version,pc_expires_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-    [orderId, pricing.shopId, lease!.id, firstDays, option.points - addPoints, addDays, addPoints, pricing.version, number.resource_expires_at]);
+    [orderId, pricing.shopId, lease.id, firstDays, option.points - addPoints, addDays, addPoints, pricing.version, number.resource_expires_at]);
     await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
     await client.query('DELETE FROM ownline_number_locks WHERE id=$1 AND user_id=$2', [input.hold.id, userId]);
     await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
-    await recordReferralReward(client, this.environment, orderId);
+    await recordReferralReward(client, this.environment, orderId, inviter);
     // The sold number leaves the pool; list a replacement in the same transaction.
     const { rows: [sellable] } = await client.query<{ count: number }>(
       `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
@@ -271,6 +285,7 @@ export class OwnlineOrdering {
 
   async renew(userId: string, leaseId: string, input: OwnlineRenewInput, key: string): Promise<OwnlineOrder> {
     return this.db.transaction(async client => {
+      const inviter = await lockReferralParticipants(client, userId);
       const account = await this.wallet(client, userId);
       const payload = { kind: 'RENEW', leaseId, planDays: input.planDays, quoteVersion: input.quoteVersion };
       const replay = await this.replay(client, userId, key, payload);
@@ -296,23 +311,30 @@ export class OwnlineOrdering {
       const orderNo = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
       await this.insertOrder(client, { orderId, orderNo, userId, kind: 'RENEW', plan, key, numberId: lease.number_id, phone: lease.phone_number, payload });
       const reservation = await this.reserve(client, account, orderId, plan.points_price, `OwnLine renewal ${lease.phone_number}`);
-      await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,order_id,days,starts_at,ends_at)
-        VALUES($1,$2,$3,$4,$5,
-          GREATEST(now(),(SELECT expires_at FROM ownline_leases WHERE id=$1)),
-          GREATEST(now(),(SELECT expires_at FROM ownline_leases WHERE id=$1))+$5::int*interval '24 hours')`,
-      [lease.id, lease.number_id, userId, orderId, plan.days]);
-      await client.query(`UPDATE ownline_leases SET expires_at=GREATEST(now(),expires_at)+$2::int*interval '24 hours',
-        hold_until=GREATEST(hold_until,GREATEST(now(),expires_at)+($2::int+$3::int)*interval '24 hours'),status='ACTIVE',updated_at=now() WHERE id=$1`,
-      [lease.id, plan.days, this.environment.values.OWNLINE_HOLD_DAYS]);
+      // One clock read after the locks becomes the paid start when the lease already expired; an unexpired lease
+      // keeps its stored expiry. The period computes the anchor once and returns it for the lease update.
+      const { rows: [instant] } = await client.query<{ at: string }>('SELECT clock_timestamp()::text AS at');
+      const { rows: [period] } = await client.query<{ starts_at: string }>(
+        `INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,order_id,days,starts_at,ends_at)
+          SELECT lease.id,lease.number_id,lease.user_id,$3::uuid,$4::int,
+            GREATEST(lease.expires_at,$5::timestamptz),
+            GREATEST(lease.expires_at,$5::timestamptz)+$4::int*interval '24 hours'
+          FROM ownline_leases lease WHERE lease.id=$1 AND lease.user_id=$2
+          RETURNING starts_at::text AS starts_at`,
+        [lease.id, userId, orderId, plan.days, instant!.at]);
+      await client.query(`UPDATE ownline_leases SET expires_at=$2::timestamptz+$3::int*interval '24 hours',
+        hold_until=GREATEST(hold_until,$2::timestamptz+($3::int+$4::int)*interval '24 hours'),status='ACTIVE',updated_at=now() WHERE id=$1`,
+      [lease.id, period!.starts_at, plan.days, this.environment.values.OWNLINE_HOLD_DAYS]);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
-      await recordReferralReward(client, this.environment, orderId);
+      await recordReferralReward(client, this.environment, orderId, inviter);
       return readOwnlineOrder(client, orderId, userId);
     });
   }
 
   async extendHold(userId: string, leaseId: string, input: OwnlineHoldExtendInput, key: string): Promise<OwnlineOrder> {
     return this.db.transaction(async client => {
+      const inviter = await lockReferralParticipants(client, userId);
       const account = await this.wallet(client, userId);
       const payload = { kind: 'HOLD_EXTEND', leaseId, planDays: input.planDays, quoteVersion: input.quoteVersion };
       const replay = await this.replay(client, userId, key, payload);
@@ -355,7 +377,7 @@ export class OwnlineOrdering {
       [orderId, plan.shop_id, plan.id, lease.id, plan.version, plan.days, plan.points_price]);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
-      await recordReferralReward(client, this.environment, orderId);
+      await recordReferralReward(client, this.environment, orderId, inviter);
       return readOwnlineOrder(client, orderId, userId);
     });
   }
@@ -372,12 +394,12 @@ export class OwnlineOrdering {
     const hasMore = rows.length > input.limit;
     const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
     const last = pageRows.at(-1);
-    return { items: pageRows.map(orderView), nextCursor: hasMore && last ? encodeCursor({ createdAt: last.created_at.toISOString(), id: last.id }) : null };
+    return { items: pageRows.map(orderView), nextCursor: hasMore && last ? encodeCursor({ createdAt: last.cursor_time, id: last.id }) : null };
   }
 
   detail(userId: string, orderId: string) { return readOwnlineOrder(this.db, orderId, userId); }
 
-  async points(userId: string, input: { cursor?: string; limit: number }): Promise<OwnlinePoints> {
+  async points(userId: string, input: { cursor?: string; limit: number; kind?: string; tz?: string }): Promise<OwnlinePoints> {
     const cursor = decodeCursor(input.cursor);
     if (cursor && (cursor.seq === undefined || !/^\d{1,18}$/.test(cursor.seq))) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
     return this.db.transaction(async client => {
@@ -386,34 +408,55 @@ export class OwnlineOrdering {
         'SELECT id,available_points FROM point_accounts WHERE user_id=$1', [userId]);
       if (!account) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
       const bonus = await bonusOf(client, account.id);
+      const kindSql = `CASE
+        WHEN ledger.type='RECHARGE' THEN 'RECHARGE'
+        WHEN ledger.type='ADJUSTMENT' AND ledger.business_id LIKE 'ownline-referral:%' THEN 'REFERRAL'
+        WHEN ledger.type='COMPENSATION' OR ledger.type='SEED_CREDIT' THEN 'GRANT'
+        WHEN ledger.type='ORDER_RELEASE' OR ledger.type='ORDER_REFUND' THEN 'REFUND'
+        WHEN ledger.type='ORDER_RESERVE' OR ledger.type='ORDER_DEBIT' THEN 'SPEND'
+        WHEN ledger.type='ADJUSTMENT' AND ledger.delta>0 THEN 'GRANT'
+        ELSE 'OTHER' END`;
       const { rows } = await client.query<{
-        id: string; type: string; delta: number; balance_after: number; description: string; sequence: string;
-        order_number: string | null; created_at: Date; business_id: string;
-      }>(`SELECT ledger.id,ledger.type,ledger.delta,ledger.balance_after,ledger.description,ledger.sequence,ledger.business_id,
-        ledger.created_at,o.order_number
+        id: string; kind: 'GRANT' | 'RECHARGE' | 'SPEND' | 'REFUND' | 'REFERRAL' | 'OTHER'; delta: number;
+        balance_after: number; description: string; sequence: string; type: string;
+        order_number: string | null; created_at: Date;
+      }>(`SELECT ledger.id,${kindSql} AS kind,ledger.delta,ledger.balance_after,ledger.description,
+          ledger.sequence,ledger.type,ledger.created_at,o.order_number
         FROM point_ledger ledger LEFT JOIN orders o ON o.id=ledger.reference_id AND o.product_type='OWNLINE'
-        WHERE ledger.account_id=$1 AND ledger.type<>'ORDER_CAPTURE' AND ($2::bigint IS NULL OR ledger.sequence<$2::bigint)
-        ORDER BY ledger.sequence DESC LIMIT $3`, [account.id, cursor?.seq ?? null, input.limit + 1]);
+        WHERE ledger.account_id=$1 AND ledger.type<>'ORDER_CAPTURE'
+          AND ($2::bigint IS NULL OR ledger.sequence<$2::bigint)
+          AND ($3::text IS NULL OR ${kindSql}=$3)
+        ORDER BY ledger.sequence DESC LIMIT $4`, [account.id, cursor?.seq ?? null, input.kind ?? null, input.limit + 1]);
       const hasMore = rows.length > input.limit;
       const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
       const last = pageRows.at(-1);
-      const kind = (type: string, delta: number, businessId: string): 'GRANT' | 'RECHARGE' | 'SPEND' | 'REFUND' | 'REFERRAL' | 'OTHER' => {
-        if (type === 'RECHARGE') return 'RECHARGE';
-        if (type === 'ADJUSTMENT' && businessId.startsWith('ownline-referral:')) return 'REFERRAL';
-        if (type === 'SEED_CREDIT') return 'GRANT';
-        if (type === 'ORDER_RELEASE' || type === 'ORDER_REFUND') return 'REFUND';
-        if (type === 'ORDER_RESERVE' || type === 'ORDER_DEBIT') return 'SPEND';
-        if (type === 'ADJUSTMENT') return delta > 0 ? 'GRANT' : 'OTHER';
-        return 'OTHER';
-      };
+      let summary: OwnlinePoints['summary'];
+      if (input.tz && !cursor) {
+        // The buyer's browser zone is used only when PostgreSQL knows it (see the PC messages trend).
+        const known = (await client.query('SELECT 1 FROM pg_timezone_names WHERE name=$1', [input.tz])).rowCount;
+        const zone = known ? input.tz : this.environment.values.OWNLINE_TIME_ZONE;
+        // A reservation is not a purchase until captured: failed packs release it. Refunds are neither income nor spend.
+        const { rows: [totals] } = await client.query<{ received: number; spent: number }>(`SELECT
+            COALESCE(sum(delta) FILTER (WHERE delta>0 AND type NOT IN ('ORDER_RELEASE','ORDER_REFUND')),0)::int AS received,
+            COALESCE(sum(-delta) FILTER (WHERE delta<0 AND type<>'ORDER_RESERVE'),0)::int AS spent
+          FROM point_ledger WHERE account_id=$1`, [account.id]);
+        const { rows: daily } = await client.query<{ day: string; points: number }>(`WITH days AS (
+            SELECT generate_series((now() AT TIME ZONE $1)::date-29,(now() AT TIME ZONE $1)::date,interval '1 day')::date AS day)
+          SELECT to_char(days.day,'YYYY-MM-DD') AS day,COALESCE(sum(-ledger.delta),0)::int AS points
+          FROM days LEFT JOIN point_ledger ledger ON ledger.account_id=$2 AND ledger.delta<0 AND ledger.type<>'ORDER_RESERVE'
+            AND (ledger.created_at AT TIME ZONE $1)::date=days.day
+          GROUP BY days.day ORDER BY days.day`, [zone, account.id]);
+        summary = { received: totals?.received ?? 0, spent: totals?.spent ?? 0, dailySpent: daily };
+      }
       return {
         balance: account.available_points,
         bonus,
         items: pageRows.map(row => ({
-          id: row.id, kind: kind(row.type, row.delta, row.business_id), points: row.delta, balanceAfter: row.balance_after,
+          id: row.id, kind: row.kind, points: row.delta, balanceAfter: row.balance_after,
           description: row.type === 'RECHARGE' ? '余额充值' : row.description, orderNo: row.order_number, createdAt: row.created_at.toISOString(),
         })),
         nextCursor: hasMore && last ? encodeCursor({ seq: last.sequence }) : null,
+        ...(summary ? { summary } : {}),
       };
     });
   }

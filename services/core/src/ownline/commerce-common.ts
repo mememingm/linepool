@@ -151,9 +151,13 @@ export function idempotencyKey(value: unknown) {
   return value;
 }
 
+export async function lockOwnlineNumber(client: SqlClient, numberId: string) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline:number:${numberId}`]);
+}
+
 export async function lockCommerceResources(client: SqlClient, userId: string, numberId: string) {
-  const keys = [`ownline:number:${numberId}`, `ownline:user:${userId}`].sort();
-  for (const key of keys) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [key]);
+  await lockOwnlineNumber(client, numberId);
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline:user:${userId}`]);
 }
 
 export function formatArea(code: string, count: number, state: string | null, city: string | null): OwnlineArea {

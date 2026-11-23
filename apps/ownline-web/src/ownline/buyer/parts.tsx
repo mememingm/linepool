@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { BellRing, Check, Copy, RefreshCw } from 'lucide-react';
 import { matchOwnlineCode, type OwnlineLease, type OwnlineMessage } from '@linepool/contracts/ownline';
 import { daysLeft, formatPhone, formatTime } from '../ui';
@@ -21,9 +21,36 @@ export const last4 = (value: string) => digits(value).slice(-4);
 export function pointsDescription(description: string) {
   const hold = /^Number hold extension (\d+) days for ending (\S+)$/.exec(description);
   if (hold) return L(`保号 ${hold[1]} 天 · 尾号 ${hold[2]}`, `Hold ${hold[1]} days · ending ${hold[2]}`);
-  // Ledger rows written before the USD wallet (2026-11-18) still say 积分.
-  if (description === '官方发放积分') return L('官方发放', 'Issued officially');
+  // Ledger rows written before the USD wallet (2026-11-18) still say 积分; official grants carry the reason as-is.
+  if (description === '官方发放' || description === '官方发放积分') return L('官方发放', 'Issued officially');
   return description;
+}
+
+type CursorPage<T> = { items: T[]; nextCursor: string | null };
+
+/** Accumulates cursor pages with one request in flight; a filter change or unmount aborts the pending page. */
+export function useCursorPages<T>(first: CursorPage<T> | undefined, load: (cursor: string, signal: AbortSignal) => Promise<CursorPage<T>>) {
+  const [state, setState] = useState<{ first: CursorPage<T>; page: CursorPage<T>; loading: boolean; error?: unknown }>();
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => { pending.current?.abort(); pending.current = null; }, [first]);
+
+  const current = state?.first === first ? state : undefined;
+  const page = current?.page ?? first;
+  const loadMore = async () => {
+    if (!first || !page?.nextCursor || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState({ first, page, loading: true });
+    try {
+      const next = await load(page.nextCursor, controller.signal);
+      if (!controller.signal.aborted) setState({ first, page: { items: [...page.items, ...next.items], nextCursor: next.nextCursor }, loading: false });
+    } catch (error) {
+      if (!controller.signal.aborted) setState({ first, page, loading: false, error });
+    } finally {
+      if (pending.current === controller) pending.current = null;
+    }
+  };
+  return { items: page?.items ?? [], hasMore: Boolean(page?.nextCursor), loadingMore: Boolean(current?.loading), moreError: current?.error, loadMore };
 }
 
 export function leaseKey(lease: Pick<OwnlineLease, 'status' | 'expiresAt'>): LeaseKey {

@@ -38,6 +38,7 @@ export default function Checkout() {
   const paid = useRef(false);
   const holdId = hold.status === 'held' ? hold.hold.id : null;
   const buyer = session.status === 'user' && session.user.authKind === 'LOCAL' && session.user.role !== 'ADMIN';
+  const closeTopUp = useCallback(() => setTopUp(false), []);
 
   const lock = useCallback(async () => {
     setHold({ status: 'locking' }); setPayError(null);
@@ -132,7 +133,10 @@ export default function Checkout() {
           </> : !buyer ? <Notice tone="warn">{L('请使用本站买家账号购买。代理和管理员账号不能下单。', 'Please use a buyer account. Agent and admin accounts can\'t place orders.')}</Notice> : <>
             {hold.status === 'locking' && <Loading label={L('正在为你锁定号码', 'Holding the number for you')} />}
             {hold.status === 'error' && <ErrorBox error={hold.error} onRetry={() => void lock()} />}
-            {hold.status === 'expired' && <Notice tone="warn">{L('锁定已超时，号码已释放。', 'Your hold expired and the number was released.')}<Button size="sm" variant="ghost" onClick={() => void lock()} style={{ marginLeft: 8 }}>{L('重新锁定', 'Hold again')}</Button></Notice>}
+            {hold.status === 'expired' && <>
+              <Notice tone="warn">{L('锁定已超时，号码已释放。', 'Your hold expired and the number was released.')}<Button size="sm" variant="ghost" onClick={() => void lock()} style={{ marginLeft: 8 }}>{L('重新锁定', 'Hold again')}</Button></Notice>
+              {!isShop && <Button size="sm" variant="ghost" onClick={() => setTopUp(true)}>{L('充值或查看充值状态', 'Top up or check payment')}</Button>}
+            </>}
             {hold.status === 'held' && <>
               <div className="ol-lock-panel" role="status">
                 <Seal chars={L("已保留", "HELD")} size={52} stamp />
@@ -152,11 +156,11 @@ export default function Checkout() {
               <div className="ol-row" style={{ marginTop: 16 }}>{shortfall > 0 && !isShop
                 ? <Button size="lg" disabled={!selected} onClick={() => setTopUp(true)}>{L(`去充值（还差 ${usd(shortfall)}）`, `Top up (${usd(shortfall)} short)`)}</Button>
                 : <Button size="lg" disabled={paying || !selected || shortfall > 0} onClick={pay}>{paying ? L('正在支付…', 'Paying…') : L(`支付 ${selected ? usd(selected.points) : ''}`, `Pay ${selected ? usd(selected.points) : ''}`)}</Button>}</div>
-              {topUp && <QuickTopUp shortfall={shortfall} onClose={() => setTopUp(false)} onCredited={refresh} />}
             </>}
           </>}
         </Card>
       </>}
     </div>}
+    {topUp && buyer && !isShop && <QuickTopUp shortfall={hold.status === 'held' ? shortfall : 0} onClose={closeTopUp} onCredited={refresh} />}
   </main></PublicLayout>;
 }

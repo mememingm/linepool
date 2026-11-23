@@ -620,7 +620,7 @@ function Deliveries() {
           <tbody>{items.map(item => <tr key={`${item.provider}:${item.externalMessageId}`}><td title={formatTime(item.occurredAt)}>{ago(item.occurredAt)}</td><td className="oc-num">{formatPhone(item.number)}</td>
             <td><Dot tone={OUTCOME[item.outcome].tone}>{OUTCOME[item.outcome].label}</Dot></td><td>{item.buyer ?? <span className="ol-muted">—</span>}</td><td>{item.attempts}</td>
             <td className="oc-mono" style={{ fontSize: 12, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }} title={item.lastError ?? undefined}>{item.lastError ?? '—'}</td>
-            <td style={{ textAlign: 'right' }}>{item.outcome === 'FAILED' && <Button size="sm" variant="ghost" disabled={retrying === item.externalMessageId} onClick={() => void retry(item.provider, item.externalMessageId)}><RotateCcw size={13} aria-hidden="true" />{retrying === item.externalMessageId ? L('正在重试…', 'Retrying…') : L('重试', 'Retry')}</Button>}</td></tr>)}</tbody></table></div>}
+            <td style={{ textAlign: 'right' }}>{(item.retryable ?? item.outcome === 'FAILED') && <Button size="sm" variant="ghost" disabled={retrying === item.externalMessageId} onClick={() => void retry(item.provider, item.externalMessageId)}><RotateCcw size={13} aria-hidden="true" />{retrying === item.externalMessageId ? L('正在重试…', 'Retrying…') : item.outcome === 'DELIVERED' ? L('重试转发', 'Retry forwarding') : L('重试', 'Retry')}</Button>}</td></tr>)}</tbody></table></div>}
       <More list={deliveries} />
     </section>
   </>;

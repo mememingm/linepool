@@ -8,7 +8,7 @@ import { plansForNumber, quotaForNumber, shopHasPlanSql, type SqlClient } from '
 
 type LeaseRow = {
   id: string; user_id: string; number_id: string; phone_number: string; provider: string; status: OwnlineLease['status'];
-  started_at: Date; expires_at: Date; hold_until: Date; unread: number; plan_available: boolean;
+  started_at: Date; expires_at: Date; hold_until: Date; unread: number; message_count: number; plan_available: boolean;
 };
 
 const leaseFields = () => `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
@@ -18,7 +18,9 @@ const leaseFields = () => `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
   ${shopHasPlanSql('l.shop_id')} AS plan_available,
   (SELECT count(*)::int FROM ownline_messages m WHERE m.number_id=l.number_id
     AND EXISTS(SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND m.received_at>=p.starts_at AND m.received_at<p.ends_at)
-    AND NOT EXISTS(SELECT 1 FROM ownline_message_reads r WHERE r.message_id=m.id AND r.user_id=l.user_id)) AS unread
+    AND NOT EXISTS(SELECT 1 FROM ownline_message_reads r WHERE r.message_id=m.id AND r.user_id=l.user_id)) AS unread,
+  (SELECT count(*)::int FROM ownline_messages m WHERE m.number_id=l.number_id
+    AND EXISTS(SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND m.received_at>=p.starts_at AND m.received_at<p.ends_at)) AS message_count
   FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id JOIN upstream_accounts a ON a.id=n.upstream_account_id`;
 
 @Injectable()
@@ -38,6 +40,7 @@ export class OwnlineLeases {
       renewable: row.status !== 'RELEASED' && row.plan_available && row.hold_until > new Date(),
       quota,
       unread: row.unread,
+      messageCount: row.message_count,
     };
   }
 

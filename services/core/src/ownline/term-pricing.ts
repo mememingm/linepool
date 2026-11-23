@@ -1,5 +1,5 @@
 import type { OwnlinePlan } from '@linepool/contracts/ownline';
-import { plansForNumber, planView, type SqlClient } from './commerce-common.js';
+import { availableNumbersSql, plansForNumber, planView, type SqlClient } from './commerce-common.js';
 
 /**
  * PC-aligned rental terms (migration 069). A shop with a term-pricing row sells the remaining days of the number's
@@ -86,27 +86,45 @@ export async function termPlan(client: SqlClient, shopId: string, days: number) 
 }
 
 /**
- * Keeps up to `pool_size` sellable numbers listed: lists unlisted numbers of the shop connection that are otherwise
- * sellable and have at least min_list_days left. Only adds; the agent can still list or delist by hand.
+ * Keeps up to `pool_size` sellable numbers listed by adding numbers that have no listing row yet. An existing
+ * `listed=false` row is an explicit agent delist and is never flipped back. `sellableCount` is only a fast-path hint:
+ * the real count is read again after the lock, because a purchase or maintenance tick may have just changed it.
+ *
+ * Concurrent listing edits take the shop row first (agents lock their shop, this refill locks it too). Refill uses
+ * SKIP LOCKED there and on the listing foreign-key parents, so a purchase or the maintenance tick skips this pool
+ * for one cycle instead of waiting on, or deadlocking with, an agent edit. The worker retries on its next tick.
  */
 export async function refillPool(client: SqlClient, pricing: TermPricing, sellableCount: number): Promise<number> {
   if (!pricing.poolSize || sellableCount >= pricing.poolSize) return 0;
-  const { rowCount } = await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
-    SELECT n.id,s.id,true,s.created_by FROM phone_numbers n
-    JOIN upstream_accounts a ON a.id=n.upstream_account_id
-    JOIN shops s ON s.connection_id=a.id AND s.id=$1 AND s.status='ACTIVE'
-    LEFT JOIN ownline_number_listings li ON li.number_id=n.id
-    WHERE (li.number_id IS NULL OR (NOT li.listed AND li.shop_id=s.id))
-      AND n.region_id='us' AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
-      AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
-      AND n.resource_expires_at>=now()+$2::int*interval '24 hours'
-      AND EXISTS (SELECT 1 FROM provider_resource_bindings b WHERE b.provider=a.provider AND b.number_id=n.id AND b.external_project_id IS NULL)
-      AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
-      AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
-    ORDER BY md5(n.id::text||current_date::text) LIMIT $3
-    ON CONFLICT (number_id) DO UPDATE SET listed=true,updated_by=EXCLUDED.updated_by,updated_at=now()
-      WHERE ownline_number_listings.shop_id=EXCLUDED.shop_id`,
-  [pricing.shopId, pricing.minListDays, pricing.poolSize - sellableCount]);
+  const { rows: [shop] } = await client.query<{ created_by: string }>(
+    `SELECT created_by FROM shops WHERE id=$1 AND site_id='ownline' FOR NO KEY UPDATE SKIP LOCKED`, [pricing.shopId]);
+  if (!shop) return 0;
+  // Pre-lock every listing foreign-key parent; a locked parent means another writer owns this cycle.
+  const { rowCount: creator } = await client.query(
+    'SELECT 1 FROM users WHERE id=$1 FOR KEY SHARE SKIP LOCKED', [shop.created_by]);
+  if (creator !== 1) return 0;
+  const { rows: [sellable] } = await client.query<{ count: number }>(
+    `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
+  const missing = pricing.poolSize - (sellable?.count ?? 0);
+  if (missing <= 0) return 0;
+  const { rowCount } = await client.query(`WITH candidates AS (
+      SELECT n.id FROM phone_numbers n
+      JOIN upstream_accounts a ON a.id=n.upstream_account_id
+      JOIN shops s ON s.connection_id=a.id AND s.id=$1 AND s.status='ACTIVE'
+      LEFT JOIN ownline_number_listings li ON li.number_id=n.id
+      WHERE li.number_id IS NULL
+        AND n.region_id='us' AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
+        AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
+        AND n.resource_expires_at>=now()+$2::int*interval '24 hours'
+        AND EXISTS (SELECT 1 FROM provider_resource_bindings b WHERE b.provider=a.provider AND b.number_id=n.id AND b.external_project_id IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+        AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
+      ORDER BY md5(n.id::text||current_date::text) LIMIT $3
+      FOR KEY SHARE OF n SKIP LOCKED)
+    INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+    SELECT candidates.id,$1,true,$4 FROM candidates
+    ON CONFLICT (number_id) DO NOTHING`,
+  [pricing.shopId, pricing.minListDays, missing, shop.created_by]);
   return rowCount ?? 0;
 }
 

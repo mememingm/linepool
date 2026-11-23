@@ -28,7 +28,7 @@ export type TrustedInboxContext = { connectionId: string; upstreamAccountId: str
   ownerAgentId?: string; externalProjectId?: string };
 type InboundPayload = { kind: 'INBOUND'; provider: string; upstreamAccountId: string; externalProjectId: string | null;
   externalMessageId: string; externalNumberId: string; phoneNumber: string; sender: string; title: string; content: string; code: string | null;
-  occurredAt: string; connectionId?: string; ownerAgentId?: string };
+  occurredAt: string; connectionId?: string; ownerAgentId?: string; contentPurgedAt?: string; contentDigest?: string | null };
 type UnmappedInboundPayload = Omit<InboundPayload, 'phoneNumber' | 'connectionId' | 'ownerAgentId'> & {
   phoneNumber: string | null; sourceConnectionId: string; upstreamCreatedAt: string | null;
   quarantineReason: 'PC_MESSAGE_RESOURCE_UNCONFIRMED' };
@@ -39,6 +39,49 @@ type EventRow = { id: string; event_id: string; provider: string; event_kind: 'I
   number_id: string | null; outbound_id: string | null; status: string; attempts: number;
   normalized_payload: InboundPayload | UnmappedInboundPayload | OutboundPayload | null; payload: unknown; import_batch_id: string | null };
 type Connection = { id: string; provider: string; owner_kind: 'SELF_SERVICE' | 'AGENT'; agent_id: string | null };
+
+const smsTextKeys = ['body', 'content', 'title', 'code', 'verificationCode', 'verification_code', 'rawPayload'];
+
+function retainedRaw(payload: unknown): Record<string, unknown> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
+  const retained = { ...payload } as Record<string, unknown>;
+  for (const key of smsTextKeys) delete retained[key];
+  if (Object.hasOwn(retained, 'data')) {
+    const data = retained.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) delete retained.data;
+    else {
+      const fields = { ...data } as Record<string, unknown>;
+      for (const key of smsTextKeys) delete fields[key];
+      retained.data = fields;
+    }
+  }
+  return retained;
+}
+
+function retainedInbound(payload: InboundPayload | UnmappedInboundPayload, purgedAt: string, digest: string | null) {
+  return { ...payload, title: '', content: '', code: null, contentPurgedAt: purgedAt, contentDigest: digest };
+}
+
+// Use PostgreSQL's canonical JSONB serialization for both incoming observations and the retention job. Fields that can
+// be added or changed by normalization without changing the upstream message are excluded so an identical repeat keeps
+// the same identity across code versions.
+const digestIgnored = ['title', 'code', 'connectionId', 'ownerAgentId', 'sourceConnectionId', 'upstreamCreatedAt',
+  'quarantineReason', 'contentDigest', 'contentPurgedAt', 'rawPayload'];
+const payloadDigest = (payload: string) =>
+  `encode(sha256(convert_to(((${payload}) - ARRAY['${digestIgnored.join("','")}'])::text,'UTF8')),'hex')`;
+const retainedIdentity = (payload: string) => `(${payload} - ARRAY['title','content','code','contentPurgedAt','contentDigest'])`;
+const legacyIdentity = (payload: string) => `(${payload} - ARRAY['content','code','contentPurgedAt'])`;
+
+function samePayload(saved: string, observed: string, ownline: boolean) {
+  if (!ownline) return `${saved}=${observed}`;
+  return `CASE WHEN ${saved} ? 'contentPurgedAt' THEN
+      CASE WHEN ${saved}->>'contentDigest' IS NOT NULL THEN ${saved}->>'contentDigest' =
+        CASE WHEN ${observed} ? 'contentPurgedAt' THEN ${observed}->>'contentDigest' ELSE ${payloadDigest(observed)} END
+      WHEN ${saved} ? 'contentDigest' OR ${observed} ? 'contentPurgedAt' THEN ${retainedIdentity(saved)}=${retainedIdentity(observed)}
+      ELSE ${legacyIdentity(saved)}=${legacyIdentity(observed)} END
+    WHEN ${observed} ? 'contentPurgedAt' THEN ${payloadDigest(saved)}=${observed}->>'contentDigest'
+    ELSE ${saved}=${observed} END`;
+}
 
 /** Canonical observations derive source and ownership from the trusted connection. Real ingress is pull-only. */
 @Injectable()
@@ -216,20 +259,47 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     return this.result(saved);
   }
 
+  /** Migration 071 left the linked event as the source of truth for already cleared receipts. */
+  private async clearedReceipt(client: PoolClient, item: InboundPayload | UnmappedInboundPayload, observed: string) {
+    const { rows: [cleared] } = await client.query<{ purged_at: string; observed_digest: string; saved_digest: string | null }>(`SELECT
+      r.normalized_payload->>'contentPurgedAt' AS purged_at,
+      ${payloadDigest('$3::jsonb')} AS observed_digest,
+      COALESCE(r.normalized_payload->>'contentDigest',(
+        SELECT ${payloadDigest('e.normalized_payload')} FROM provider_event_receipts e
+        WHERE e.provider=r.provider AND e.external_message_id=r.external_message_id
+          AND e.upstream_account_id=r.upstream_account_id AND e.event_kind='INBOUND'
+          AND e.normalized_payload IS NOT NULL AND NOT (e.normalized_payload ? 'contentPurgedAt')
+          AND ${legacyIdentity('e.normalized_payload')}=${legacyIdentity('r.normalized_payload')}
+        ORDER BY e.received_at,e.id LIMIT 1
+      )) AS saved_digest
+      FROM provider_message_receipts r WHERE r.provider=$1 AND r.external_message_id=$2
+        AND r.normalized_payload ? 'contentPurgedAt'`, [item.provider, item.externalMessageId, observed]);
+    return cleared;
+  }
+
   private async record(client: PoolClient, eventId: string, normalized: InboundPayload | UnmappedInboundPayload | OutboundPayload, payload: unknown,
     agent?: { connectionId: string; numberId: string; agentId: string }) {
     if (this.environment.siteId === 'linepool') await this.receiving.lockSource(client, normalized.upstreamAccountId);
+    const observed = JSON.stringify(normalized);
+    const ownlineInbound = this.environment.siteId === 'ownline' && normalized.kind === 'INBOUND';
+    if (ownlineInbound) await client.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended('ownline:sms-retention',0))`);
+    const cleared = ownlineInbound ? await this.clearedReceipt(client, normalized, observed) : undefined;
+    const stored = cleared && normalized.kind === 'INBOUND'
+      ? JSON.stringify(retainedInbound(normalized, cleared.purged_at,
+        cleared.saved_digest ?? cleared.observed_digest)) : observed;
+    const raw = JSON.stringify(cleared ? retainedRaw(payload) : payload);
     await client.query(`INSERT INTO provider_event_receipts(provider,event_id,event_kind,external_message_id,
       provider_message_id,upstream_account_id,payload,normalized_payload,status)
       VALUES($7,$1,$2,NULL,$3,$4,$5::jsonb,$6::jsonb,'PENDING') ON CONFLICT(provider,event_id) DO NOTHING`,
     [eventId, normalized.kind, normalized.kind === 'OUTBOUND' ? normalized.providerMessageId : null,
-      normalized.upstreamAccountId, JSON.stringify(payload), JSON.stringify(normalized), normalized.provider]);
-    const { rows: [event] } = await client.query<EventRow & { same: boolean }>(`SELECT *,normalized_payload=$2::jsonb AS same
-      FROM provider_event_receipts WHERE provider=$3 AND event_id=$1 FOR UPDATE`, [eventId, JSON.stringify(normalized), normalized.provider]);
+      normalized.upstreamAccountId, raw, stored, normalized.provider]);
+    const { rows: [event] } = await client.query<EventRow & { same: boolean }>(`SELECT *,(${samePayload('normalized_payload', '$2::jsonb', ownlineInbound)}) AS same
+      FROM provider_event_receipts WHERE provider=$3 AND event_id=$1 FOR UPDATE`, [eventId, observed, normalized.provider]);
     if (!event) throw new Error('EVENT_NOT_SAVED');
     if (!event.import_batch_id) await client.query('UPDATE provider_event_receipts SET delivery_count=delivery_count+1,updated_at=now() WHERE id=$1', [event.id]);
     if (!event.same || event.upstream_account_id !== normalized.upstreamAccountId || event.event_kind !== normalized.kind) {
-      await this.conflict(client, event.id, payload, normalized, 'PROVIDER_EVENT_CONFLICT');
+      await this.conflict(client, event.id, payload, normalized, 'PROVIDER_EVENT_CONFLICT', Boolean(cleared));
+      if (cleared && event.status === 'PENDING') await this.transition(client, event, 'QUARANTINED', 'PROVIDER_EVENT_CONFLICT');
       return { id: event.id, status: event.status, conflict: 'PROVIDER_EVENT_CONFLICT' };
     }
     if (event.import_batch_id) return { id: event.id, status: event.status, conflict: null };
@@ -239,17 +309,18 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         connection_id,owner_agent_id,number_id,processing_status)
         VALUES($11,$1,$2,$3,$4::jsonb,$5::jsonb,$6,now(),$7,$8,$9,$10)
         ON CONFLICT(provider,external_message_id) DO NOTHING`,
-      [normalized.externalMessageId, normalized.externalProjectId, normalized.externalNumberId, JSON.stringify(payload),
-        JSON.stringify(normalized), normalized.upstreamAccountId, agent?.connectionId ?? null, agent?.agentId ?? null,
+      [normalized.externalMessageId, normalized.externalProjectId, normalized.externalNumberId, raw,
+        stored, normalized.upstreamAccountId, agent?.connectionId ?? null, agent?.agentId ?? null,
         agent?.numberId ?? null, agent ? 'CONNECTION_IMPORTED' : 'PENDING', normalized.provider]);
       const { rows: [receipt] } = await client.query<{ same: boolean; upstream_account_id: string; processing_status: string;
-        connection_id: string | null; owner_agent_id: string | null; number_id: string | null }>(`SELECT normalized_payload=$2::jsonb AS same,
+        connection_id: string | null; owner_agent_id: string | null; number_id: string | null }>(`SELECT
+        (${samePayload('normalized_payload', '$2::jsonb', ownlineInbound)}) AS same,
         upstream_account_id,processing_status,connection_id,owner_agent_id,number_id FROM provider_message_receipts
-        WHERE provider=$3 AND external_message_id=$1 FOR UPDATE`, [normalized.externalMessageId, JSON.stringify(normalized), normalized.provider]);
+        WHERE provider=$3 AND external_message_id=$1 FOR UPDATE`, [normalized.externalMessageId, observed, normalized.provider]);
       if (!receipt?.same || receipt.upstream_account_id !== normalized.upstreamAccountId
         || receipt.connection_id !== (agent?.connectionId ?? null) || receipt.owner_agent_id !== (agent?.agentId ?? null)
         || receipt.number_id !== (agent?.numberId ?? null)) {
-        await this.conflict(client, event.id, payload, normalized, 'PROVIDER_MESSAGE_CONFLICT');
+        await this.conflict(client, event.id, payload, normalized, 'PROVIDER_MESSAGE_CONFLICT', Boolean(cleared));
         if (event.status !== 'IMPORTED') await this.transition(client, event, 'QUARANTINED', 'PROVIDER_MESSAGE_CONFLICT');
         return { id: event.id, status: 'QUARANTINED', conflict: 'PROVIDER_MESSAGE_CONFLICT' };
       }
@@ -258,9 +329,15 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     return { id: event.id, status: event.status, conflict: null };
   }
 
-  private async conflict(client: PoolClient, eventId: string, payload: unknown, normalized: unknown, reason: string) {
+  private async conflict(client: PoolClient, eventId: string, payload: unknown,
+    normalized: InboundPayload | UnmappedInboundPayload | OutboundPayload, reason: string, scrub = false) {
+    const ownlineInbound = scrub && this.environment.siteId === 'ownline' && normalized.kind === 'INBOUND';
+    const observed = JSON.stringify(normalized);
     await client.query(`INSERT INTO provider_event_conflicts(event_id,payload,normalized_payload,reason,status)
-      VALUES($1,$2::jsonb,$3::jsonb,$4,'QUARANTINED')`, [eventId, JSON.stringify(payload), JSON.stringify(normalized), reason]);
+      VALUES($1,$2::jsonb,${ownlineInbound ? `$3::jsonb || jsonb_build_object('title','','content','','code',NULL,
+        'contentPurgedAt',COALESCE($3::jsonb->'contentPurgedAt',to_jsonb(now())),
+        'contentDigest',CASE WHEN $3::jsonb ? 'contentPurgedAt' THEN $3::jsonb->>'contentDigest' ELSE ${payloadDigest('$3::jsonb')} END)`
+        : '$3::jsonb'},$4,'QUARANTINED')`, [eventId, JSON.stringify(ownlineInbound ? retainedRaw(payload) : payload), observed, reason]);
   }
 
   private async transition(client: PoolClient, event: EventRow, status: string, reason: string | null, retry?: { actorId: string; reason: string }) {
@@ -336,11 +413,15 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private async routeInbound(client: PoolClient, event: EventRow, item: InboundPayload, account: Connection, retry?: { actorId: string; reason: string }) {
-    const { rows: [receipt] } = await client.query<{ processing_status: string; message_id: string | null; same: boolean;
-      connection_id: string | null; owner_agent_id: string | null; number_id: string | null; import_batch_id: string | null }>(`SELECT *,normalized_payload=$2::jsonb AS same
+    const ownline = this.environment.siteId === 'ownline';
+    const { rows: [receipt] } = await client.query<{ processing_status: string; same: boolean; content_purged: boolean;
+      connection_id: string | null; owner_agent_id: string | null; number_id: string | null; import_batch_id: string | null }>(`SELECT
+      processing_status,connection_id,owner_agent_id,number_id,import_batch_id,normalized_payload ? 'contentPurgedAt' AS content_purged,
+      (${samePayload('normalized_payload', '$2::jsonb', ownline)}) AS same
       FROM provider_message_receipts WHERE provider=$3 AND external_message_id=$1 FOR UPDATE`, [item.externalMessageId, JSON.stringify(item), item.provider]);
     if (!receipt?.same) {
-      await this.conflict(client, event.id, event.payload, item, 'RECEIPT_CONTENT_CONFLICT');
+      await this.conflict(client, event.id, event.payload, item, 'RECEIPT_CONTENT_CONFLICT',
+        (receipt?.content_purged ?? false) || Boolean(item.contentPurgedAt));
       return this.transition(client, event, 'QUARANTINED', 'RECEIPT_CONTENT_CONFLICT', retry);
     }
     if (receipt.import_batch_id) {
@@ -365,7 +446,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
           numberId: receipt.number_id!, occurredAt: item.occurredAt, sender: item.sender, body: item.content,
         });
       }
-      if (this.environment.siteId === 'ownline') {
+      if (ownline && !receipt.content_purged && !item.contentPurgedAt) {
         if (!this.ownlineDelivery) throw new Error('OwnLine delivery service is not registered');
         await deliverOwnlineSafely(client, this.ownlineDelivery, {
           provider: item.provider, externalMessageId: item.externalMessageId, connectionId: account.id,

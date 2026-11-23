@@ -242,7 +242,8 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
         VALUES('pingcode-mock',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,now())`,
       [externalMessageId, connection.id, binding.external_number_id, connection.agent_id, binding.number_id,
         JSON.stringify({ connectionId: connection.id, ownerAgentId: connection.agent_id,
-          upstreamAccountId: connection.id, phoneNumber: binding.phone_number })]);
+          upstreamAccountId: connection.id, phoneNumber: binding.phone_number,
+          sender: 'TELCO', content: '集成测试短信', occurredAt: new Date().toISOString() })]);
       return { externalMessageId, numberId: binding.number_id, phoneNumber: binding.phone_number };
     }
     async function attempt(externalMessageId: string, numberId: string, status: 'FAILED' | 'RETRYING', attempts = 2) {

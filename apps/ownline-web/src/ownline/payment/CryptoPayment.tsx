@@ -50,7 +50,9 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
   const payment = order.payment ?? initial.payment;
   const credited = Boolean(order.creditedAt);
   const failed = FINAL_FAILED.has(order.status);
-  const paid = order.status === 'PAID' || order.status === 'PAID_UNCREDITED' || order.status === 'SUCCEEDED';
+  // The gateway already saw the transfer (Epusdt reports it before the signed callback credits it): stop asking for it.
+  const paid = order.status === 'PAID' || order.status === 'PAID_UNCREDITED' || order.status === 'SUCCEEDED'
+    || order.providerState === 'paid_awaiting_callback';
 
   // One check at a time, 4 s apart; keep checking a little after expiry so a last-second transfer still shows.
   useEffect(() => {
@@ -79,6 +81,15 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
     <div className="ol-row"><Button onClick={onRestart}>{L('重新充值', 'Start a new top-up')}</Button></div>
   </div>;
 
+  // Paid, waiting to be credited: no address or amount any more, so nobody sends a second transfer.
+  if (paid) return <div className="ol-pay">
+    <Notice tone="good">{L('已收到你的转账，不用再转。确认完成后余额会自动增加，这个页面会自动更新。', 'Your transfer has arrived; do not send again. Your balance updates once it is confirmed, and this page refreshes by itself.')}</Notice>
+    <div className="ol-pay-status">
+      <Loading label={L('已收到付款，正在入账…', 'Payment received — crediting your balance…')} />
+      <span className="ol-muted">{L('订单号', 'Order no.')} <span className="ol-mono">{order.orderNumber}</span></span>
+    </div>
+  </div>;
+
   const network = NETWORK_LABEL[payment.network] ?? payment.network.toUpperCase();
   return <div className="ol-pay">
     <div className="ol-pay-grid">
@@ -102,8 +113,7 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
       <li>{L(`付款后通常 1–3 分钟到账，到账 ${usd(order.points)}，这个页面会自动更新，不用刷新。`, `Usually credited within 1–3 minutes (${usd(order.points)}). This page updates by itself.`)}</li>
     </ul>
     <div className="ol-pay-status">
-      {paid ? <Loading label={L('已收到付款，正在入账…', 'Payment received — crediting your balance…')} />
-        : <Loading label={L('等待付款…', 'Waiting for your payment…')} />}
+      <Loading label={L('等待付款…', 'Waiting for your payment…')} />
       <span className="ol-muted">{L('订单号', 'Order no.')} <span className="ol-mono">{order.orderNumber}</span></span>
     </div>
   </div>;

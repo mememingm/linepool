@@ -10,7 +10,7 @@ import { PcHttpFailure, PcHttpProvider, PcHttpSnapshotFailure } from './http-pro
 import type { ProviderInbound } from '../providers/pingcode-adapter.js';
 import type { ConnectionRow, PcResource, MockSnapshotProgress, PcMessageCheckpoint } from './model.js';
 import { ApiFailure } from '../http.js';
-import { claimSnapshotTasks, completeSnapshotTasks, failSnapshotTasks, recoverSnapshotTasks, releaseSnapshotTasks, type ExistingSnapshotResource } from './snapshot-tasks.js';
+import { claimSnapshotTasks, completeSnapshotTasks, failSnapshotTasks, recoverSnapshotTasks, releaseSnapshotTasks, type ExistingSnapshotResource, type SnapshotTask } from './snapshot-tasks.js';
 import { claimPollCandidate, claimRefreshCandidate, workerScopeClause, workerScopeValues, type WorkerScope } from './worker-scope.js';
 import { linePoolWaitServiceScope } from './connections.js';
 import { advanceMessageCheckpoint, parseMessageCheckpoint } from './message-checkpoint.js';
@@ -27,6 +27,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private stopping = false;
   /** Next real-provider snapshot deadline; no entry after restart snapshots immediately, and live offline OwnLine resources shorten it to at most 60s. */
   private readonly nextSnapshotAt = new Map<string, number>();
+  private readonly snapshotProblems = new Map<string, string>();
   private get messageSeconds() { return this.environment.values.PC_POLL_MESSAGE_SECONDS ?? this.environment.values.PC_POLL_IDLE_SECONDS; }
   onApplicationBootstrap() {
     if (!this.environment.isWorker || !this.environment.isModuleEnabled(this.environment.product)) return;
@@ -119,6 +120,9 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     let snapshotProgress: MockSnapshotProgress | null = null;
     let checkpointProblem: string | null = null;
     let snapshotPending = false;
+    let retrySnapshotSoon = false;
+    const ownLine = this.environment.siteId === 'ownline';
+    const ownLineReal = ownLine && connection.provider === 'pingcode';
     try {
       const tasks = await this.db.transaction(async client => {
         if (!await this.liveClaim(client, connection)) return null;
@@ -133,79 +137,85 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       const snapshotDue = connection.provider !== 'pingcode' || tasks.length > 0 || nextSnapshot === undefined
         || Date.now() >= nextSnapshot;
       if (snapshotDue) {
-      snapshotPending = true;
-      const snapshot = connection.provider === 'pingcode'
-        ? await this.http.snapshot(connection.access_token, connection.external_account_id, () => this.extendClaim(connection))
-        : await this.provider.snapshot(connection.access_token, connection.external_account_id);
-      snapshotProgress = snapshot.progress;
-      if (!snapshot.progress.complete) throw new Error('PC_SNAPSHOT_INCOMPLETE');
-      const synced = await this.db.transaction(async client => {
-        const current = await this.liveClaim(client, connection);
-        if (!current) return false;
-        const { rows: before } = await client.query<ExistingSnapshotResource>(`SELECT n.id AS number_id,b.external_number_id,b.external_project_id
-          FROM phone_numbers n LEFT JOIN provider_resource_bindings b ON b.number_id=n.id AND b.provider=$2
-          WHERE n.upstream_account_id=$1`, [connection.id, connection.provider]);
-        const seen: string[] = [];
-        for (const source of snapshot.resources) {
-          const numberId = await this.persistResource(client, connection, source);
-          if (numberId !== null) seen.push(numberId);
-          // OwnLine shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
-          const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
-          if (numberId !== null && smsQuota && this.environment.siteId === 'ownline') {
-            await saveSmsQuota(client, numberId, smsQuota);
+        snapshotPending = true;
+        try {
+          const snapshot = connection.provider === 'pingcode'
+            ? await this.http.snapshot(connection.access_token, connection.external_account_id, () => this.extendClaim(connection))
+            : await this.provider.snapshot(connection.access_token, connection.external_account_id);
+          snapshotProgress = snapshot.progress;
+          if (!snapshot.progress.complete) throw new Error('PC_SNAPSHOT_INCOMPLETE');
+          if (!await this.persistSnapshot(connection, tasks, snapshot.resources, snapshot.progress, realLinePool)) return;
+          const offlineUnexpired = ownLine && snapshot.resources.some(source => source.phone_number !== null
+            && !source.source_available && (source.resource_expires_at === null || source.resource_expires_at.getTime() > Date.now()));
+          const intervalSeconds = offlineUnexpired ? Math.min(this.environment.values.PC_POLL_IDLE_SECONDS, 60) : this.environment.values.PC_POLL_IDLE_SECONDS;
+          this.nextSnapshotAt.set(connection.id, Date.now() + intervalSeconds * 1000);
+          this.snapshotProblems.delete(connection.id);
+        } catch (failure) {
+          if (!ownLine || this.pollAccessRejected(failure, true)) throw failure;
+          const reason = this.pollFailureReason(failure, false);
+          this.logPollFailure(connection.id, failure, reason);
+          const canContinue = await this.db.transaction(async client => {
+            if (!await this.liveClaim(client, connection)) {
+              if (tasks.length) await releaseSnapshotTasks(client, connection, 'PC_POLL_SUPERSEDED');
+              return false;
+            }
+            if (tasks.length) await failSnapshotTasks(client, connection, reason,
+              failure instanceof MockPcSnapshotFailure || failure instanceof PcHttpSnapshotFailure ? failure.snapshot : snapshotProgress);
+            await client.query('UPDATE upstream_accounts SET problem=$2 WHERE id=$1', [connection.id, reason]);
+            return true;
+          });
+          if (!canContinue) return;
+          this.snapshotProblems.set(connection.id, reason);
+          const now = Date.now();
+          retrySnapshotSoon = failure instanceof PcHttpSnapshotFailure
+            && (failure.reason === 'PC_TRANSPORT_UNKNOWN' || (failure.status !== undefined && failure.status >= 500));
+          if (retrySnapshotSoon) {
+            this.nextSnapshotAt.delete(connection.id);
+          } else {
+            const retryAt = now + this.environment.values.PC_POLL_IDLE_SECONDS * 1000;
+            this.nextSnapshotAt.set(connection.id, nextSnapshot !== undefined && nextSnapshot > now ? Math.min(nextSnapshot, retryAt) : retryAt);
           }
         }
-        // Disappearance is applied only after the entire successful snapshot has committed its resources.
-        await client.query(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'
-          WHERE upstream_account_id=$1 AND NOT(id=ANY($2::uuid[]))`, [connection.id, seen]);
-        await client.query(`UPDATE number_platforms SET is_available=false,synced_at=now()
-          WHERE number_id IN (SELECT id FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing)`, [connection.id]);
-        await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind)
-          SELECT $1,id,'SOURCE_MISSING' FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing
-          ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL`, [connection.id]);
-        if (realLinePool) await this.localInventory.reconcile(client, connection.id);
-        await completeSnapshotTasks(client, connection, tasks, snapshot.resources, before, seen, snapshot.progress);
-        await client.query(`UPDATE upstream_accounts SET last_synced_at=now(),poll_claim_deadline=now()+interval '60 seconds'
-          WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3`, [connection.id, connection.poll_claim_id, connection.poll_version]);
-        return true;
-      });
-      if (!synced) return;
-      const offlineUnexpired = this.environment.siteId === 'ownline' && snapshot.resources.some(source => source.phone_number !== null
-        && !source.source_available && (source.resource_expires_at === null || source.resource_expires_at.getTime() > Date.now()));
-      const intervalSeconds = offlineUnexpired ? Math.min(this.environment.values.PC_POLL_IDLE_SECONDS, 60) : this.environment.values.PC_POLL_IDLE_SECONDS;
-      this.nextSnapshotAt.set(connection.id, Date.now() + intervalSeconds * 1000);
-      snapshotPending = false;
+        snapshotPending = false;
       }
       // Self-service code receiving through PC messages is not enabled yet; only agent connections import messages.
-      if (connection.provider === 'pingcode') { if (!localSelfService) checkpointProblem = await this.pollRealMessages(connection); }
-      else {
-      let cursor = connection.message_cursor;
-      // A bounded batch preserves its durable cursor and continues next cadence without dropping later pages.
-      for (let page = 0; page < 10 && !this.stopping; page++) {
-        const valid = await this.db.query(`SELECT id FROM upstream_accounts WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3
-          AND token_version=$4 AND auth_status='ACTIVE' AND poll_claim_deadline>now()`,
-        [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version]);
-        if (!valid.rowCount) return;
-        const messages = await this.provider.messages(connection.access_token, connection.external_account_id, cursor);
-        for (const item of messages) {
-          await this.routeMessage(connection, item.message);
-          const saved = await this.db.query(`UPDATE upstream_accounts SET message_cursor=$5,poll_claim_deadline=now()+interval '60 seconds'
-            WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
-          [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version, item.cursor]);
-          if (!saved.rowCount) return;
-          cursor = item.cursor;
+      if (connection.provider === 'pingcode') {
+        if (!localSelfService) checkpointProblem = await this.pollRealMessages(connection);
+      } else {
+        const deferUnboundMock = this.snapshotProblems.has(connection.id);
+        let cursor = connection.message_cursor;
+        let cursorBlocked = false;
+        // A bounded batch preserves its durable cursor and continues next cadence without dropping later pages.
+        for (let page = 0; page < 10 && !this.stopping; page++) {
+          const valid = await this.db.query(`SELECT id FROM upstream_accounts WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3
+            AND token_version=$4 AND auth_status='ACTIVE' AND poll_claim_deadline>now()`,
+          [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version]);
+          if (!valid.rowCount) return;
+          const messages = await this.provider.messages(connection.access_token, connection.external_account_id, cursor);
+          for (const item of messages) {
+            if (deferUnboundMock) await this.extendClaim(connection);
+            // Mock messages have no unmapped inbox. Keep reading known numbers without committing past the first gap.
+            if (!await this.routeMessage(connection, item.message, deferUnboundMock)) cursorBlocked = true;
+            cursor = item.cursor;
+            if (cursorBlocked) continue;
+            const saved = await this.db.query(`UPDATE upstream_accounts SET message_cursor=$5,poll_claim_deadline=now()+interval '60 seconds'
+              WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'
+                ${deferUnboundMock ? 'AND poll_claim_deadline>now()' : ''}`,
+            [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version, cursor]);
+            if (!saved.rowCount) return;
+          }
+          if (messages.length < 100) break;
         }
-        if (messages.length < 100) break;
-      }
       }
       // A connection whose PinClode receive webhook has delivered (event or test) is pushed; polling is only a backup.
       let pullSeconds = connection.provider === 'pingcode' ? this.messageSeconds : this.environment.values.PC_POLL_IDLE_SECONDS;
-      if (connection.provider === 'pingcode' && this.environment.siteId === 'ownline') {
+      if (ownLineReal) {
         const { rows: [hook] } = await this.db.query<{ pushed: boolean }>(`SELECT EXISTS(SELECT 1 FROM ownline_pc_webhooks
           WHERE connection_id=$1 AND enabled AND (last_event_at IS NOT NULL OR last_test_at IS NOT NULL)) AS pushed`, [connection.id]);
         // Backup pull for pushed connections: at most once a minute, even when number snapshots are rarer.
         if (hook?.pushed) pullSeconds = Math.max(pullSeconds, Math.min(60, this.environment.values.PC_POLL_IDLE_SECONDS));
       }
+      if (retrySnapshotSoon) pullSeconds = Math.min(pullSeconds, this.messageSeconds);
       // The in-memory snapshot deadline must also constrain durable poll wakeups.
       await this.db.query(`UPDATE upstream_accounts c SET poll_claim_id=NULL,poll_claim_deadline=NULL,
         next_poll_at=LEAST(COALESCE(next_poll_at,CASE WHEN EXISTS(SELECT 1 FROM provider_sync_tasks WHERE upstream_account_id=$1 AND status='PENDING') THEN now()
@@ -220,26 +230,15 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='FAILED') THEN 'INBOX_RETRY_PENDING' ELSE NULL END
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
       [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version,
-        this.environment.values.PC_POLL_WAIT_SECONDS, pullSeconds, this.environment.selfServiceExternalAccountId, checkpointProblem,
-        this.environment.siteId === 'ownline' && connection.provider === 'pingcode' ? this.nextSnapshotAt.get(connection.id) ?? null : null]);
+        this.environment.values.PC_POLL_WAIT_SECONDS, pullSeconds, this.environment.selfServiceExternalAccountId,
+        this.snapshotProblems.get(connection.id) ?? checkpointProblem,
+        ownLineReal ? this.nextSnapshotAt.get(connection.id) ?? null : null]);
     } catch (failure) {
-      const rejected = (failure instanceof MockPcFailure || failure instanceof PcHttpFailure) && failure.outcome === 'REJECTED';
+      const rejected = this.pollAccessRejected(failure, ownLine && snapshotPending);
       const refreshAccess = connection.provider === 'pingcode' && failure instanceof PcHttpFailure && failure.status === 401;
-      const database = failure as { code?: string; constraint?: string };
-      // A configured PC_NUMBER_REGION missing from regions makes every snapshot fail; name it so operators can act.
-      const regionMissing = database?.code === '23503' && database.constraint === 'phone_numbers_region_id_fkey';
-      const reason = failure instanceof MockPcSnapshotFailure || failure instanceof PcHttpSnapshotFailure ? failure.reason
-        : failure instanceof PcHttpFailure ? failure.reason : rejected ? 'PC_ACCESS_REJECTED'
-          : regionMissing ? 'PC_REGION_NOT_CONFIGURED' : 'PC_SNAPSHOT_FAILED';
-      if (reason === 'PC_SNAPSHOT_FAILED' || reason === 'PC_REGION_NOT_CONFIGURED') {
-        // Unclassified failures were previously silent; log only the class, message and database diagnostics (no tokens).
-        const detail = failure as { name?: string; message?: string; code?: string; constraint?: string; table?: string; column?: string };
-        console.error('PC poll failed', JSON.stringify({ connection: connection.id, name: detail?.name, message: detail?.message?.slice(0, 300),
-          code: detail?.code, constraint: detail?.constraint, table: detail?.table, column: detail?.column }));
-      }
-      const retrySnapshotSoon = this.environment.siteId === 'ownline' && snapshotPending && failure instanceof PcHttpSnapshotFailure
-        && (failure.reason === 'PC_TRANSPORT_UNKNOWN' || (failure.status !== undefined && failure.status >= 500));
-      if (retrySnapshotSoon) this.nextSnapshotAt.delete(connection.id);
+      const reason = this.pollFailureReason(failure, rejected);
+      const snapshotProblem = this.snapshotProblems.get(connection.id);
+      this.logPollFailure(connection.id, failure, reason, snapshotProblem !== undefined && !snapshotPending);
       const { rows: [current] } = await this.db.query<{ superseded: boolean }>(`SELECT (polling_paused_at IS NOT NULL
         OR poll_claim_id IS DISTINCT FROM $2 OR poll_version IS DISTINCT FROM $3) AS superseded
         FROM upstream_accounts WHERE id=$1`, [connection.id, connection.poll_claim_id, connection.poll_version]);
@@ -257,10 +256,63 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         problem=CASE WHEN $7 THEN 'ACCESS_REFRESH_REQUIRED' WHEN $6 THEN 'PROVIDER_ACCESS_REJECTED' ELSE $8 END
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
       [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version,
-        retrySnapshotSoon ? this.messageSeconds : this.environment.values.PC_POLL_IDLE_SECONDS, rejected, refreshAccess, reason,
-        !snapshotPending && this.environment.siteId === 'ownline' && connection.provider === 'pingcode'
-          ? this.nextSnapshotAt.get(connection.id) ?? null : null]);
+        retrySnapshotSoon ? this.messageSeconds : this.environment.values.PC_POLL_IDLE_SECONDS,
+        rejected, refreshAccess, snapshotPending ? reason : snapshotProblem ?? reason,
+        !snapshotPending && ownLineReal ? this.nextSnapshotAt.get(connection.id) ?? null : null]);
     }
+  }
+  private pollAccessRejected(failure: unknown, ownLineSnapshot: boolean) {
+    // The HTTP client labels every 4xx as rejected. Only access failures stop OwnLine snapshot fallback.
+    if (ownLineSnapshot && failure instanceof PcHttpFailure && failure.status !== undefined) {
+      return failure.status === 401 || failure.status === 403;
+    }
+    return (failure instanceof MockPcFailure || failure instanceof PcHttpFailure) && failure.outcome === 'REJECTED';
+  }
+  private pollFailureReason(failure: unknown, rejected: boolean) {
+    const database = failure as { code?: string; constraint?: string };
+    // A configured PC_NUMBER_REGION missing from regions makes every snapshot fail; name it so operators can act.
+    const regionMissing = database?.code === '23503' && database.constraint === 'phone_numbers_region_id_fkey';
+    return failure instanceof MockPcSnapshotFailure || failure instanceof PcHttpSnapshotFailure ? failure.reason
+      : failure instanceof PcHttpFailure ? failure.reason : rejected ? 'PC_ACCESS_REJECTED'
+        : regionMissing ? 'PC_REGION_NOT_CONFIGURED' : 'PC_SNAPSHOT_FAILED';
+  }
+  private logPollFailure(connectionId: string, failure: unknown, reason: string, shadowedBySnapshot = false) {
+    if (!shadowedBySnapshot && reason !== 'PC_SNAPSHOT_FAILED' && reason !== 'PC_REGION_NOT_CONFIGURED') return;
+    const detail = failure as { name?: string; message?: string; code?: string; constraint?: string; table?: string; column?: string };
+    console.error('PC poll failed', JSON.stringify({ connection: connectionId, reason, name: detail?.name, message: detail?.message?.slice(0, 300),
+      code: detail?.code, constraint: detail?.constraint, table: detail?.table, column: detail?.column }));
+  }
+  private async persistSnapshot(connection: ConnectionRow, tasks: SnapshotTask[], resources: PcResource[], progress: MockSnapshotProgress,
+    realLinePool: boolean) {
+    return this.db.transaction(async client => {
+      if (!await this.liveClaim(client, connection)) return false;
+      const { rows: before } = await client.query<ExistingSnapshotResource>(`SELECT n.id AS number_id,b.external_number_id,b.external_project_id
+        FROM phone_numbers n LEFT JOIN provider_resource_bindings b ON b.number_id=n.id AND b.provider=$2
+        WHERE n.upstream_account_id=$1`, [connection.id, connection.provider]);
+      const seen: string[] = [];
+      for (const source of resources) {
+        const numberId = await this.persistResource(client, connection, source);
+        if (numberId !== null) seen.push(numberId);
+        // OwnLine shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
+        const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
+        if (numberId !== null && smsQuota && this.environment.siteId === 'ownline') {
+          await saveSmsQuota(client, numberId, smsQuota);
+        }
+      }
+      // Disappearance is applied only after the entire successful snapshot has committed its resources.
+      await client.query(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'
+        WHERE upstream_account_id=$1 AND NOT(id=ANY($2::uuid[]))`, [connection.id, seen]);
+      await client.query(`UPDATE number_platforms SET is_available=false,synced_at=now()
+        WHERE number_id IN (SELECT id FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing)`, [connection.id]);
+      await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind)
+        SELECT $1,id,'SOURCE_MISSING' FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing
+        ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL`, [connection.id]);
+      if (realLinePool) await this.localInventory.reconcile(client, connection.id);
+      await completeSnapshotTasks(client, connection, tasks, resources, before, seen, progress);
+      await client.query(`UPDATE upstream_accounts SET last_synced_at=now(),poll_claim_deadline=now()+interval '60 seconds'
+        WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3`, [connection.id, connection.poll_claim_id, connection.poll_version]);
+      return true;
+    });
   }
   private async extendClaim(connection: ConnectionRow) {
     const changed = await this.db.query(`UPDATE upstream_accounts SET poll_claim_deadline=now()+interval '60 seconds'
@@ -269,18 +321,21 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version]);
     if (!changed.rowCount) throw new Error('PC_POLL_CLAIM_LOST');
   }
-  private async routeMessage(connection: ConnectionRow, message: ProviderInbound) {
+  private async routeMessage(connection: ConnectionRow, message: ProviderInbound, deferUnboundMock = false) {
     if (connection.provider === 'pingcode') await this.extendClaim(connection);
     const { rows: [binding] } = await this.db.query<{ number_id: string; external_project_id: string | null }>(`SELECT b.number_id,b.external_project_id
       FROM provider_resource_bindings b JOIN phone_numbers n ON n.id=b.number_id
       WHERE b.provider=$1 AND b.external_number_id=$2 AND n.upstream_account_id=$3`,
     [connection.provider, message.externalNumberId, connection.id]);
-    if (!binding && connection.provider !== 'pingcode') throw new Error('PC_MESSAGE_RESOURCE_UNCONFIRMED');
+    if (!binding && connection.provider !== 'pingcode') {
+      if (deferUnboundMock) return false;
+      throw new Error('PC_MESSAGE_RESOURCE_UNCONFIRMED');
+    }
     try {
       if (!binding) {
         const quarantined = await this.inbox.quarantineUnmappedInbound(connection.id, message);
         if (quarantined.status !== 'QUARANTINED') throw new Error('PC_MESSAGE_NOT_DURABLY_ROUTED');
-        return;
+        return true;
       }
       const ingested = await this.inbox.ingestTrusted({ connectionId: connection.id, upstreamAccountId: connection.id,
         numberId: binding.number_id, ...(connection.agent_id ? { ownerAgentId: connection.agent_id } : {}),
@@ -292,6 +347,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         && typeof payload.error === 'object' && payload.error !== null && 'code' in payload.error ? payload.error.code : null;
       if (code !== 'PROVIDER_EVENT_CONFLICT' && code !== 'PROVIDER_MESSAGE_CONFLICT') throw failure;
     }
+    return true;
   }
   /** Returns a checkpoint problem that the caller must persist after the poll finishes, or null. */
   private async pollRealMessages(connection: ConnectionRow): Promise<string | null> {

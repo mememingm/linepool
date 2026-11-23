@@ -49,8 +49,8 @@ async function buyer(db: Database, label: string) {
   return id;
 }
 
-/** A number of the official connection whose PC period ends `days` (fractional) from now. */
-async function number(db: Database, shop: Base, days: number, listed = true) {
+/** A number of the official connection whose PC period ends `days` (fractional) from now; `null` leaves no listing row. */
+async function number(db: Database, shop: Base, days: number, listed: boolean | null = true) {
   const id = randomUUID();
   const phone = `+1305${randomInt(2, 10)}${randomInt(0, 1_000_000).toString().padStart(6, '0')}`;
   await db.transaction(async client => {
@@ -58,8 +58,10 @@ async function number(db: Database, shop: Base, days: number, listed = true) {
       VALUES($1,'us',$2,$3,'ONLINE',now()+$4::float*interval '1 day',ARRAY['NUMBER_LEASE'])`, [id, phone, shop.connectionId, days]);
     await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
       VALUES($1,$2,$3,NULL)`, [shop.provider, `itest-ownline-term:${id}`, id]);
-    await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
-      SELECT $1,$2,$3,created_by FROM shops WHERE id=$2`, [id, shop.shopId, listed]);
+    if (listed !== null) {
+      await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+        SELECT $1,$2,$3,created_by FROM shops WHERE id=$2`, [id, shop.shopId, listed]);
+    }
   });
   return { id, phone };
 }
@@ -131,7 +133,8 @@ export async function runOwnlineTermTests(db: Database, environment: Environment
       const summary = await catalog.summary(shop.shopId);
       assert.deepEqual(summary.tiers?.map(tier => [tier.minDays, tier.maxDays, tier.points]), [[3, 10, 199], [11, 20, 399], [21, 30, 549]]);
 
-      await number(db, shop, 12.5, false);
+      const delisted = await number(db, shop, 12.5, false);
+      const fresh = await number(db, shop, 20.5, null);
       const pricing = (await loadTermPricing(db, shop.shopId))!;
       const { rows: [before] } = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM (${availableNumbersSql()}) a`, [shop.shopId]);
       assert.equal(await refillPool(db, pricing, before!.count), 0, 'no pool size means no refill');
@@ -139,6 +142,12 @@ export async function runOwnlineTermTests(db: Database, environment: Environment
       assert.equal(listed, 1);
       const { rows: [after] } = await db.query<{ count: number }>(`SELECT count(*)::int AS count FROM (${availableNumbersSql()}) a`, [shop.shopId]);
       assert.equal(after!.count, before!.count + 1);
+      const { rows: rows } = await db.query<{ number_id: string; listed: boolean }>(`SELECT number_id,listed
+        FROM ownline_number_listings WHERE shop_id=$1 AND number_id=ANY($2::uuid[])`,
+      [shop.shopId, [delisted.id, fresh.id]]);
+      assert.deepEqual(rows.sort((a, b) => a.number_id.localeCompare(b.number_id)),
+        [{ number_id: fresh.id, listed: true }, { number_id: delisted.id, listed: false }].sort((a, b) => a.number_id.localeCompare(b.number_id)),
+        'an explicit delist is never reversed by automatic refill');
     });
   });
 }

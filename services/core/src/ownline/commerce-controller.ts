@@ -6,6 +6,7 @@ import {
   ownlineAreasQuerySchema, ownlineHoldInputSchema, ownlineNumbersQuerySchema, ownlinePageQuerySchema, ownlineRentInputSchema,
   ownlineRenewInputSchema, type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput,
   ownlineTierStockQuerySchema, ownlinePickInputSchema, type OwnlinePickInput,
+  ownlinePointsQuerySchema, type OwnlinePointsQuery,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
@@ -162,7 +163,7 @@ export class OwnlinePointsController {
   constructor(private readonly ordering: OwnlineOrdering) {}
 
   @Get()
-  async history(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlinePageQuerySchema)) input: { cursor?: string; limit: number }) {
+  async history(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlinePointsQuerySchema)) input: OwnlinePointsQuery) {
     return { data: await this.ordering.points(request.user.id, input) };
   }
 }

@@ -1,0 +1,50 @@
+name: ownline_app
+description: "OwnLine Android app (Flutter). Same backend as apps/ownline-web."
+publish_to: 'none'
+version: 0.6.2+8
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.1.0
+  dio: ^5.7.0
+  dio_cookie_manager: ^3.1.1
+  cookie_jar: ^4.0.8
+  path_provider: ^2.1.4
+  shared_preferences: ^2.3.2
+  sensors_plus: ^6.0.1
+  qr_flutter: ^4.1.0
+  url_launcher: ^6.3.3
+  ota_update: ^7.1.0
+  package_info_plus: ^10.2.2
+  path_drawing: ^1.0.1
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  fonts:
+    - family: Manrope
+      fonts:
+        - asset: assets/fonts/manrope-latin-500-normal.ttf
+          weight: 500
+        - asset: assets/fonts/manrope-latin-700-normal.ttf
+          weight: 700
+        - asset: assets/fonts/manrope-latin-800-normal.ttf
+          weight: 800
+    - family: Unbounded
+      fonts:
+        - asset: assets/fonts/unbounded-latin-500-normal.ttf
+          weight: 500
+        - asset: assets/fonts/unbounded-latin-700-normal.ttf
+          weight: 700
+        - asset: assets/fonts/unbounded-latin-800-normal.ttf
+          weight: 800
+    - family: JetBrainsMono
+      fonts:
+        - asset: assets/fonts/jetbrains-mono-latin-700-normal.ttf
+          weight: 700

@@ -13,6 +13,7 @@ import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { compensatePoints, lockPointAccount } from '../points-wallet.js';
 import { shopHasPlanSql } from './commerce-common.js';
+import { forwardEnqueueFailed } from './delivery.js';
 import { addBonus } from './funding.js';
 
 const uuidSchema = z.uuid();
@@ -45,6 +46,7 @@ type OrderRow = PageRow & {
 type DeliveryRow = PageRow & {
   provider: string; external_message_id: string; number: string; outcome: 'DELIVERED' | 'NO_LEASE' | 'RETRYING' | 'FAILED';
   buyer: string | null; occurred_at: Date; attempts: number; last_error: string | null;
+  retryable: boolean;
 };
 type GrantResult = { balance: number; points: number };
 
@@ -389,7 +391,13 @@ export class OwnlineAdmin {
           fact_lease.user_id AS buyer_id,
           COALESCE(fact.occurred_at,message.received_at,receipt.received_at) AS occurred_at,
           COALESCE(attempt.attempts,0)::int AS attempts,
-          CASE WHEN fact.provider IS NOT NULL THEN NULL ELSE attempt.last_error END AS last_error,
+          attempt.last_error,
+          COALESCE(attempt.status='FAILED' AND (fact.provider IS NULL OR
+            (fact.outcome='DELIVERED' AND attempt.last_error='${forwardEnqueueFailed}'))
+            AND receipt.processing_status='CONNECTION_IMPORTED' AND NOT (receipt.normalized_payload ? 'contentPurgedAt')
+            AND jsonb_typeof(receipt.normalized_payload->'sender')='string'
+            AND jsonb_typeof(receipt.normalized_payload->'content')='string'
+            AND jsonb_typeof(receipt.normalized_payload->'occurredAt')='string',false) AS retryable,
           to_char(COALESCE(fact.occurred_at,message.received_at,receipt.received_at) AT TIME ZONE 'UTC',
             'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
         FROM keys entry
@@ -402,6 +410,7 @@ export class OwnlineAdmin {
       )
       SELECT deliveries.provider,deliveries.external_message_id,deliveries.number,deliveries.outcome,
         buyer.display_name AS buyer,deliveries.occurred_at,deliveries.attempts,deliveries.last_error,
+        deliveries.retryable,
         deliveries.external_message_id AS id,deliveries.cursor_time,deliveries.provider AS cursor_tie
       FROM deliveries LEFT JOIN users buyer ON buyer.id=deliveries.buyer_id
       WHERE ($1::text IS NULL OR deliveries.outcome=$1)
@@ -414,6 +423,7 @@ export class OwnlineAdmin {
     return pageOf(rows, query.limit, scope, row => ({
       provider: row.provider, externalMessageId: row.external_message_id, number: row.number, outcome: row.outcome,
       buyer: row.buyer, occurredAt: iso(row.occurred_at)!, attempts: row.attempts, lastError: row.last_error,
+      retryable: row.retryable,
     }));
   }
 
@@ -425,6 +435,14 @@ export class OwnlineAdmin {
     if (provider !== this.environment.pcProvider) fail(404, 'DELIVERY_NOT_RETRYABLE', 'Delivery attempt is not retryable');
     return this.db.transaction(async client => {
       await requireActiveAdmin(client, actorId);
+      // The sweep and retention also lock the source receipt before changing its attempt.
+      const { rows: [receipt] } = await client.query<{ retryable: boolean }>(`SELECT
+          COALESCE(processing_status='CONNECTION_IMPORTED' AND NOT (normalized_payload ? 'contentPurgedAt')
+            AND jsonb_typeof(normalized_payload->'sender')='string'
+            AND jsonb_typeof(normalized_payload->'content')='string'
+            AND jsonb_typeof(normalized_payload->'occurredAt')='string',false) AS retryable
+        FROM provider_message_receipts WHERE provider=$1 AND external_message_id=$2 FOR UPDATE`, [provider, externalMessageId]);
+      if (!receipt?.retryable) fail(409, 'DELIVERY_NOT_RETRYABLE', 'The source message is incomplete or its content has expired');
       const { rows: [attempt] } = await client.query<{ connection_id: string; number_id: string; attempts: number; last_error: string; status: string }>(
         `SELECT connection_id,number_id,attempts,last_error,status FROM ownline_delivery_attempts
           WHERE provider=$1 AND external_message_id=$2 FOR UPDATE`, [provider, externalMessageId]);
@@ -440,9 +458,11 @@ export class OwnlineAdmin {
           AND EXISTS(SELECT 1 FROM phone_numbers number WHERE number.id=$3 AND number.upstream_account_id=account.id)
         FOR SHARE OF account`, [attempt.connection_id, provider, attempt.number_id]);
       if (!connection) fail(409, 'DELIVERY_NOT_RETRYABLE', 'Delivery attempt is not retryable for this connection');
-      const { rowCount: hasFact } = await client.query(`SELECT 1 FROM ownline_message_deliveries
+      const { rows: [fact] } = await client.query<{ outcome: string }>(`SELECT outcome FROM ownline_message_deliveries
         WHERE provider=$1 AND external_message_id=$2`, [provider, externalMessageId]);
-      if (hasFact) fail(409, 'DELIVERY_NOT_RETRYABLE', 'A recorded delivery outcome cannot be retried');
+      if (fact && !(fact.outcome === 'DELIVERED' && attempt.last_error === forwardEnqueueFailed)) {
+        fail(409, 'DELIVERY_NOT_RETRYABLE', 'A recorded delivery outcome cannot be retried');
+      }
       const { rows: [updated] } = await client.query<{ attempts: number; status: string; next_attempt_at: Date }>(`UPDATE ownline_delivery_attempts
         SET status='RETRYING',next_attempt_at=clock_timestamp(),updated_at=clock_timestamp()
         WHERE provider=$1 AND external_message_id=$2 AND status='FAILED'

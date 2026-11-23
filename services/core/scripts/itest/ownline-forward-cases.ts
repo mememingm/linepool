@@ -10,7 +10,7 @@ import type { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
 import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
-import { OwnlineDelivery, deliverSafely } from '../../src/ownline/delivery.js';
+import { OwnlineDelivery, deliverSafely, findOwnlineDeliveryCandidates, processOwnlineDeliveryCandidate } from '../../src/ownline/delivery.js';
 import { OwnlineForwarding } from '../../src/ownline/forwarding.js';
 import {
   ForwardSendError, OwnlineForwardSenders, validateForwardDestination,
@@ -697,6 +697,18 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
       await db.query(`DROP TRIGGER IF EXISTS ${triggerName} ON ownline_forward_jobs`);
       await db.query(`DROP FUNCTION IF EXISTS ${functionName}()`);
     }
+    await db.query(`UPDATE ownline_delivery_attempts SET next_attempt_at=now()
+      WHERE provider=$1 AND external_message_id=$2`, [base.provider, receipt.input.externalMessageId]);
+    const candidate = (await db.transaction(client => findOwnlineDeliveryCandidates(client, new Date().toISOString(), 500)))
+      .find(entry => entry.externalMessageId === receipt.input.externalMessageId);
+    assert.ok(candidate, 'the committed inbox message still has a due forwarding retry');
+    const delivery = new OwnlineDelivery(environment);
+    assert.equal(await db.transaction(client => processOwnlineDeliveryCandidate(client, candidate, delivery)), true);
+    const jobs = await forwarding.enqueueDue(100);
+    const queued = jobs.filter(job => job.target_id === targetId);
+    assert.equal(queued.length, 1, 'delivery recovery enqueues exactly one forward');
+    assert.equal(await db.transaction(client => processOwnlineDeliveryCandidate(client, candidate, delivery)), false);
+    assert.deepEqual((await forwarding.enqueueDue(100)).filter(job => job.target_id === targetId), []);
   });
 
   await test('OWF8 HTTP forwarding targets are isolated between buyers and between official and agent shops', async () => {

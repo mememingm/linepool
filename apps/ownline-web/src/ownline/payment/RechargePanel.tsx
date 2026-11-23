@@ -8,8 +8,9 @@ import { Empty, Panel, Pill } from '../console/kit';
 import { RECHARGE_STATUS } from './status';
 import { AmountPicker } from './AmountPicker';
 import { usd } from '../money';
-import { OwnlineApiError } from '../api';
+import { answerLost } from '../api';
 import { CryptoPayment, hasOwnPaymentPage } from './CryptoPayment';
+import { forgetRecharge, readLastRechargeId, rememberRecharge } from './recharge-session';
 
 
 export type RechargePanelProps = {
@@ -37,9 +38,7 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
   const attempt = useRef<{ amountMinor: number; idempotencyKey: string } | null>(null);
   const [returnOrderId] = useState(() => {
     const queryId = new URLSearchParams(window.location.search).get('recharge');
-    if (queryId) return queryId;
-    try { return window.sessionStorage.getItem('ownline:last-recharge-id'); }
-    catch { return null; }
+    return queryId || readLastRechargeId();
   });
   const [returnOrder, setReturnOrder] = useState<OwnlineRechargeOrder | null>(null);
   /** Order being paid on OwnLine's own payment page, and the last one credited there. */
@@ -66,9 +65,7 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
         const latest = await returnOps.current.getOrder(returnOrderId);
         if (!active) return;
         setReturnOrder(latest);
-        if (latest.creditedAt) {
-          try { window.sessionStorage.removeItem('ownline:last-recharge-id'); } catch { /* session storage may be unavailable */ }
-        }
+        if (latest.creditedAt) forgetRecharge(latest.id);
         try { await returnOps.current.onBalanceRefresh(); }
         catch (error) { if (active) setBalanceError(error); }
         finally { if (active) returnOps.current.reloadOverview(); }
@@ -107,14 +104,14 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
     try {
       const order = await createOrder({ amountMinor: selectedMinor, idempotencyKey });
       answered = true;
-      try { window.sessionStorage.setItem('ownline:last-recharge-id', order.id); } catch { /* a configured return URL may still include the order id */ }
+      rememberRecharge(order.id);
       if (hasOwnPaymentPage(order)) { setCredited(null); setPaying(order); return; }
       if (!order.redirectUrl) throw new Error(L('暂时无法打开支付页面，请重试。', 'The payment page is unavailable. Please try again.'));
       window.location.assign(order.redirectUrl);
     } catch (error) {
       // A lost response keeps the key, so a retry replays the order the server may already have opened.
       // When the server did answer (an error, or an order without a payment page) that order is stuck: start a fresh one.
-      if (answered || error instanceof OwnlineApiError) attempt.current = null;
+      if (answered || !answerLost(error)) attempt.current = null;
       setCreateError(error);
     } finally {
       setCreating(false);
@@ -132,9 +129,7 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
       await refreshOrder(returnOrderId);
       const latest = await getOrder(returnOrderId);
       setReturnOrder(latest);
-      if (latest.creditedAt) {
-        try { window.sessionStorage.removeItem('ownline:last-recharge-id'); } catch { /* session storage may be unavailable */ }
-      }
+      if (latest.creditedAt) forgetRecharge(latest.id);
       try { await onBalanceRefresh(); }
       catch (error) { setBalanceError(error); }
       finally { overview.reload(); }
@@ -153,14 +148,15 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
   const canSubmit = overview.data.enabled && !!rules?.enabled && selectedMinor !== null && conversion?.points !== null && !creating;
   const returnHasCredit = !!returnOrder?.creditedAt;
   const finishOwnPayment = (order: OwnlineRechargeOrder) => {
-    try { window.sessionStorage.removeItem('ownline:last-recharge-id'); } catch { /* session storage may be unavailable */ }
+    forgetRecharge(order.id);
     setPaying(null); setCredited(order); setReturnOrder(current => current?.id === order.id ? order : current);
     attempt.current = null; setSelectedMinor(null);
     void Promise.resolve(onBalanceRefresh()).catch(setBalanceError).finally(overview.reload);
   };
   const restartOwnPayment = () => {
-    try { window.sessionStorage.removeItem('ownline:last-recharge-id'); } catch { /* session storage may be unavailable */ }
-    setDismissedId(paying?.id ?? returnOrder?.id ?? null); setPaying(null); attempt.current = null;
+    const orderId = paying?.id ?? returnOrder?.id ?? null;
+    if (orderId) forgetRecharge(orderId);
+    setDismissedId(orderId); setPaying(null); attempt.current = null;
   };
   // Coming back to a still-open order that OwnLine can show itself: resume its payment page.
   const resumable = !paying && returnOrder && returnOrder.id !== dismissedId && !returnOrder.creditedAt && (returnOrder.status === 'PENDING' || returnOrder.status === 'CHECKING')

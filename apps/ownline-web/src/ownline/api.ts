@@ -8,7 +8,7 @@ import {
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
   type OwnlineAgentPointsInput, type OwnlineListingInput, type OwnlineTermPricingInput,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
-  type OwnlineRechargeCreateInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery,
+  type OwnlineRechargeCreateInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery, type OwnlinePointsQuery,
 } from '@linepool/contracts/ownline';
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
 import { L } from './i18n';
@@ -16,6 +16,15 @@ import { L } from './i18n';
 /** API failure carrying the server's stable error code (and optional details such as NUMBER_TAKEN alternatives). */
 export class OwnlineApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) { super(message); }
+}
+
+/**
+ * True when a write may have reached the server without its answer reaching us (no connection, or a 5xx from the
+ * proxy): the caller keeps its idempotency key so a retry replays instead of creating a second record.
+ */
+export function answerLost(error: unknown): boolean {
+  if (!(error instanceof OwnlineApiError)) return !(error instanceof DOMException && error.name === 'AbortError');
+  return error.status === 0 || error.status >= 500;
 }
 
 const errorSchema = z.object({ error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }) });
@@ -154,7 +163,8 @@ export const api = {
   verifyForwardTarget: (id: string, input: OwnlineForwardVerifyInput) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}/verify`, R.forwardTarget, { method: 'POST', body: input }).then(r => r.data),
   testForwardTarget: (id: string) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}/test`, R.forwardTest, { method: 'POST', body: {} }).then(r => r.data),
   forwardJobs: (signal?: AbortSignal) => request('/ownline/forwarding/jobs', R.forwardJobs, { signal }).then(r => r.data.items),
-  points: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/points${q({ cursor })}`, R.points, { signal }).then(r => r.data),
+  points: (cursor?: string | null, signal?: AbortSignal, filters?: Pick<OwnlinePointsQuery, 'kind' | 'tz'>) =>
+    request(`/ownline/points${q({ cursor, ...filters })}`, R.points, { signal }).then(r => r.data),
   // recharge
   rechargeOverview: (signal?: AbortSignal) => request('/ownline/recharge', R.rechargeOverview, { signal }).then(r => r.data),
   createRecharge: (input: OwnlineRechargeCreateInput) => request('/ownline/recharge/orders', R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),

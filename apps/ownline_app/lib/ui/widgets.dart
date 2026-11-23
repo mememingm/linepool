@@ -1,0 +1,228 @@
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+import 'package:path_drawing/path_drawing.dart';
+
+import '../core/sender.dart';
+import '../core/theme.dart';
+import 'paint/brand_icons.dart';
+
+/// Shrinks a little under the finger and springs back: the basic "this is touchable" feel.
+class Press extends StatefulWidget {
+  const Press({super.key, required this.child, this.onTap, this.scale = .95});
+  final Widget child;
+  final VoidCallback? onTap;
+  final double scale;
+  @override
+  State<Press> createState() => _PressState();
+}
+
+class _PressState extends State<Press> {
+  bool _down = false;
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => setState(() => _down = true),
+        onTapCancel: () => setState(() => _down = false),
+        onTapUp: (_) => setState(() => _down = false),
+        onTap: widget.onTap,
+        child: AnimatedScale(scale: _down ? widget.scale : 1, duration: _down ? const Duration(milliseconds: 90) : M.mid, curve: M.spring, child: widget.child),
+      );
+}
+
+/// Digits roll into place like a slot machine, each column a little later than the one before.
+class RollingText extends StatefulWidget {
+  const RollingText(this.text, {super.key, required this.style, this.delay = Duration.zero, this.stagger = const Duration(milliseconds: 55), this.duration = const Duration(milliseconds: 1000)});
+  final String text;
+  final TextStyle style;
+  final Duration delay, stagger, duration;
+  @override
+  State<RollingText> createState() => _RollingTextState();
+}
+
+class _RollingTextState extends State<RollingText> with SingleTickerProviderStateMixin {
+  late final AnimationController _c;
+  late List<List<int>> _strips;
+  @override
+  void initState() {
+    super.initState();
+    final total = widget.delay + widget.duration + widget.stagger * widget.text.length;
+    _c = AnimationController(vsync: this, duration: total)..forward();
+    _build();
+  }
+
+  void _build() {
+    final r = math.Random();
+    _strips = [
+      for (var i = 0; i < widget.text.length; i++)
+        if (RegExp(r'\d').hasMatch(widget.text[i])) [for (var k = 0; k < 9 + i; k++) r.nextInt(10), int.parse(widget.text[i])] else const <int>[]
+    ];
+  }
+
+  @override
+  void didUpdateWidget(RollingText old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) {
+      _build();
+      _c.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final h = (widget.style.fontSize ?? 20) * 1.12;
+    final total = _c.duration!.inMicroseconds;
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (context, _) => Row(mainAxisSize: MainAxisSize.min, children: [
+        for (var i = 0; i < widget.text.length; i++)
+          if (_strips[i].isEmpty)
+            Text(widget.text[i], style: widget.style.copyWith(height: 1.12))
+          else
+            Builder(builder: (_) {
+              final start = (widget.delay + widget.stagger * i).inMicroseconds / total;
+              final end = math.min(1.0, start + widget.duration.inMicroseconds / total);
+              final t = const Cubic(.15, .85, .25, 1).transform(((_c.value - start) / (end - start)).clamp(0.0, 1.0));
+              final n = _strips[i].length - 1;
+              // A window one digit tall over a column of digits that slides up; sized by the digit itself.
+              return ClipRect(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  heightFactor: 1 / (n + 1),
+                  child: Transform.translate(
+                    offset: Offset(0, -t * n * h),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [for (final d in _strips[i]) SizedBox(height: h, child: Text('$d', style: widget.style.copyWith(height: 1.12)))]),
+                  ),
+                ),
+              );
+            }),
+      ]),
+    );
+  }
+}
+
+/// The breathing green "receiving" dot.
+class LiveDot extends StatefulWidget {
+  const LiveDot({super.key, this.color = C.live});
+  final Color color;
+  @override
+  State<LiveDot> createState() => _LiveDotState();
+}
+
+class _LiveDotState extends State<LiveDot> with SingleTickerProviderStateMixin {
+  // Two pulses when the dot appears say "live", then it rests. A pulse that never stops kept the whole screen
+  // redrawing 60 times a second while nothing was happening.
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 2400))..repeat(count: 2);
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (_, _) {
+          final t = Curves.easeOut.transform((_c.value / .7).clamp(0.0, 1.0));
+          return Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle, boxShadow: [
+              BoxShadow(color: widget.color.withValues(alpha: .6 * (1 - t)), spreadRadius: 9 * t),
+            ]),
+          );
+        },
+      ));
+}
+
+/// Letter avatar in the sender's colour.
+class Ava extends StatelessWidget {
+  const Ava(this.letter, this.color, {super.key, this.size = 40, this.service});
+
+  /// The sender's own mark when we know the service (OpenAI, Instagram, …), its first letter otherwise.
+  Ava.of(SenderLabel who, {Key? key, double size = 40}) : this(who.initial, who.color, key: key, size: size, service: who.service);
+  final String letter;
+  final Color color;
+  final double size;
+  final String? service;
+  @override
+  Widget build(BuildContext context) {
+    final brand = brandIcons[service];
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(color: brand?.color ?? color, borderRadius: BorderRadius.circular(size * .32)),
+      child: brand == null
+          ? Text(letter, style: ts(size * .38, w: FontWeight.w800, c: Colors.white))
+          : CustomPaint(size: Size.square(size * .56), painter: _GlyphPainter(brand)),
+    );
+  }
+}
+
+/// Parsed glyphs, kept: the same few senders repeat on every screen.
+final _glyphs = <String, Path>{};
+
+class _GlyphPainter extends CustomPainter {
+  _GlyphPainter(this.icon);
+  final BrandIcon icon;
+  @override
+  void paint(Canvas c, Size s) {
+    final path = _glyphs.putIfAbsent(icon.path, () => parseSvgPathData(icon.path));
+    c.scale(s.width / 24);
+    c.drawPath(path, Paint()..color = icon.color.computeLuminance() > .6 ? const Color(0xFF111111) : Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(_GlyphPainter old) => old.icon != icon;
+}
+
+/// Frosted rounded panel used for tiles and list rows.
+class Glass extends StatelessWidget {
+  const Glass({super.key, required this.child, this.padding = const EdgeInsets.all(14), this.radius = 22, this.border});
+  final Widget child;
+  final EdgeInsets padding;
+  final double radius;
+  final Color? border;
+  @override
+  Widget build(BuildContext context) => AnimatedContainer(
+        duration: M.slow,
+        curve: M.ease,
+        padding: padding,
+        decoration: BoxDecoration(
+          color: C.surface,
+          borderRadius: BorderRadius.circular(radius),
+          border: Border.all(color: border ?? const Color(0x08000000), width: border == null ? 1 : 2),
+        ),
+        child: child,
+      );
+}
+
+/// Fades the page colour in under the status bar so scrolled content never collides with the clock and icons.
+class TopScrim extends StatelessWidget {
+  const TopScrim({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final top = MediaQuery.paddingOf(context).top;
+    return Positioned(
+      left: 0,
+      right: 0,
+      top: 0,
+      height: top + 12,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [C.bg, C.bg.withValues(alpha: .85), C.bg.withValues(alpha: 0)], stops: const [0, .6, 1]),
+          ),
+        ),
+      ),
+    );
+  }
+}

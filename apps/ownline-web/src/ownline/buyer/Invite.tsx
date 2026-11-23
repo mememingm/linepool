@@ -1,13 +1,13 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Check, Copy, Gift, HandCoins, Link2, Share2, UserPlus, Users } from 'lucide-react';
-import { api, OwnlineApiError, type ReferralFriend, type ReferralReward } from '../api';
+import { api, OwnlineApiError, type ReferralReward } from '../api';
 import { BRAND } from '../brand';
 import { inviteLink } from '../invite';
 import { Button, ErrorBox, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { Empty, Kpi, PageHead, Panel, Pill, SkeletonRows, useAgo, type Tone } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
-import { useCopy } from './parts';
+import { useCopy, useCursorPages } from './parts';
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
@@ -87,12 +87,10 @@ function Calculator({ rule }: { rule: { ratePercent: number; capPerFriend: numbe
 }
 
 function Friends() {
-  const [items, setItems] = useState<ReferralFriend[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
   const first = useLoad(signal => api.referralFriends(null, signal));
+  const list = useCursorPages(first.data, (cursor, signal) => api.referralFriends(cursor, signal));
+  const items = list.items;
   const ago = useAgo();
-  useEffect(() => { if (first.data) { setItems(first.data.items); setCursor(first.data.nextCursor); } }, [first.data]);
-  const more = async () => { if (!cursor) return; const next = await api.referralFriends(cursor); setItems(c => [...c, ...next.items]); setCursor(next.nextCursor); };
   if (first.error && !first.data) return <div className="oc-panel-body"><ErrorBox error={first.error} onRetry={first.reload} /></div>;
   if (!first.data) return <div className="oc-panel-body"><SkeletonRows /></div>;
   if (!items.length) return <Empty icon={UserPlus} title={L('还没有邀请到好友', 'No friends invited yet')} desc={L('把邀请链接发到群里或朋友圈，好友注册后会出现在这里。', 'Share your link in group chats or on social media — friends appear here once they sign up.')} />;
@@ -103,19 +101,25 @@ function Friends() {
         <td title={formatTime(f.joinedAt)}>{ago(f.joinedAt)}</td>
         <td>{f.firstOrderAt ? (f.rewardUntil && new Date(f.rewardUntil).getTime() < Date.now() ? <Pill>{L('返利期已过', 'Reward period ended')}</Pill> : <Pill tone="ok">{L('已消费', 'Purchased')}</Pill>) : <Pill tone="info">{L('未下单', 'No orders')}</Pill>}</td>
         <td className="oc-num">{usd(f.spentPoints)}</td><td className="oc-num" style={{ color: 'var(--ol-seal)' }}>{usd(f.earnedPoints, { sign: true })}</td></tr>)}</tbody></table></div>
-    {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" onClick={() => void more()}>{L('加载更多', 'Load more')}</Button></div>}
+    {list.moreError !== undefined && <div className="oc-panel-body"><ErrorBox error={list.moreError} onRetry={() => void list.loadMore()} /></div>}
+    {list.hasMore && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={list.loadingMore} onClick={() => void list.loadMore()}>{list.loadingMore ? L('正在读取…', 'Loading…') : L('加载更多', 'Load more')}</Button></div>}
   </>;
 }
 
 function Rewards() {
   const first = useLoad(signal => api.referralRewards(null, signal));
+  const list = useCursorPages(first.data, (cursor, signal) => api.referralRewards(cursor, signal));
   const ago = useAgo();
   if (first.error && !first.data) return <ErrorBox error={first.error} onRetry={first.reload} />;
   if (!first.data) return <SkeletonRows />;
-  if (!first.data.items.length) return <Empty icon={HandCoins} title={L('还没有返利', 'No rewards yet')} desc={L('好友消费成功后，返利会一笔一笔记在这里。', 'Each reward is listed here after a friend\'s purchase succeeds.')} />;
-  return <ol className="ob-timeline">{first.data.items.slice(0, 12).map(x => <li key={x.id} data-tone={REWARD[x.status].tone}>
-    <span><b>{x.friend} {L('消费', 'spent')} {usd(x.orderPoints)}</b><small>{x.orderNo} · {ago(x.createdAt)}</small></span>
-    <span className="ob-tl-amt"><b>{x.status === 'REVOKED' ? usd(0) : usd(x.points, { sign: true })}</b><Pill tone={REWARD[x.status].tone}>{REWARD[x.status].label}</Pill></span></li>)}</ol>;
+  if (!list.items.length) return <Empty icon={HandCoins} title={L('还没有返利', 'No rewards yet')} desc={L('好友消费成功后，返利会一笔一笔记在这里。', 'Each reward is listed here after a friend\'s purchase succeeds.')} />;
+  return <>
+    <ol className="ob-timeline">{list.items.map(x => <li key={x.id} data-tone={REWARD[x.status].tone}>
+      <span><b>{x.friend} {L('消费', 'spent')} {usd(x.orderPoints)}</b><small>{x.orderNo} · {ago(x.createdAt)}</small></span>
+      <span className="ob-tl-amt"><b>{x.status === 'REVOKED' ? usd(0) : usd(x.points, { sign: true })}</b><Pill tone={REWARD[x.status].tone}>{REWARD[x.status].label}</Pill></span></li>)}</ol>
+    {list.moreError !== undefined && <div style={{ marginTop: 10 }}><ErrorBox error={list.moreError} onRetry={() => void list.loadMore()} /></div>}
+    {list.hasMore && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={list.loadingMore} onClick={() => void list.loadMore()}>{list.loadingMore ? L('正在读取…', 'Loading…') : L('加载更多', 'Load more')}</Button></div>}
+  </>;
 }
 
 function Rules({ rule }: { rule?: { ratePercent: number; settleDays: number; rewardDays: number | null; capPerFriend: number | null } }) {

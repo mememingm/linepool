@@ -172,6 +172,8 @@ export const ownlineLeaseSchema = z.object({
   id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema, status: ownlineLeaseStatusSchema,
   startedAt: timestamp, expiresAt: timestamp, holdUntil: timestamp, renewable: z.boolean(),
   quota: ownlineQuotaSchema, unread: z.number().int().nonnegative(),
+  /** Messages received in this lease's periods, read or not: grows on every arrival (a change signal that reading elsewhere cannot hide). */
+  messageCount: z.number().int().nonnegative().default(0),
 });
 export type OwnlineLease = z.infer<typeof ownlineLeaseSchema>;
 /** GET /api/ownline/leases */
@@ -260,13 +262,22 @@ export const ownlinePackInputSchema = z.strictObject({ size: ownlinePackSizeSche
 export type OwnlinePackInput = z.infer<typeof ownlinePackInputSchema>;
 
 // ---------------------------------------------------------------- points (session)
-/** GET /api/ownline/points?cursor= */
+/** GET /api/ownline/points — filter the ledger before paging; tz requests an account-wide summary on the first page. */
+export const ownlinePointKindSchema = z.enum(['GRANT', 'SPEND', 'REFUND', 'OTHER', 'RECHARGE', 'REFERRAL']);
+export const ownlinePointsQuerySchema = ownlinePageQuerySchema.extend({
+  kind: ownlinePointKindSchema.optional(),
+  tz: z.string().trim().min(1).max(100).optional(),
+});
+export type OwnlinePointsQuery = z.infer<typeof ownlinePointsQuerySchema>;
 export const ownlinePointEntrySchema = z.object({
-  id: z.string(), kind: z.enum(['GRANT', 'SPEND', 'REFUND', 'OTHER', 'RECHARGE', 'REFERRAL']), points: z.number().int(), balanceAfter: z.number().int(),
+  id: z.string(), kind: ownlinePointKindSchema, points: z.number().int(), balanceAfter: z.number().int(),
   description: z.string(), orderNo: ownlineOrderNoSchema.nullable(), createdAt: timestamp,
 });
 /** Wallet amounts are US cents (2026-11-18). `balance` is everything spendable; `bonus` is the non-withdrawable part of it. */
-export const ownlinePointsSchema = z.object({ balance: z.number().int(), bonus: z.number().int().default(0), items: z.array(ownlinePointEntrySchema), nextCursor: cursorSchema.nullable() });
+export const ownlinePointsSchema = z.object({ balance: z.number().int(), bonus: z.number().int().default(0), items: z.array(ownlinePointEntrySchema), nextCursor: cursorSchema.nullable(),
+  summary: z.object({ received: z.number().int().nonnegative(), spent: z.number().int().nonnegative(),
+    dailySpent: z.array(z.object({ day: z.iso.date(), points: z.number().int().nonnegative() })) }).optional(),
+});
 export type OwnlinePoints = z.infer<typeof ownlinePointsSchema>;
 
 // ---------------------------------------------------------------- recharge (official OwnLine buyers and admin)
@@ -494,6 +505,7 @@ export const ownlineDeliveryOutcomeSchema = z.enum(['DELIVERED', 'NO_LEASE', 'RE
 export const ownlineAdminDeliverySchema = z.object({
   provider: z.string(), externalMessageId: z.string(), number: ownlinePhoneSchema, outcome: ownlineDeliveryOutcomeSchema,
   buyer: z.string().nullable(), occurredAt: timestamp, attempts: z.number().int(), lastError: z.string().nullable(),
+  retryable: z.boolean().optional(),
 });
 export const ownlineAdminDeliveriesQuerySchema = ownlinePageQuerySchema.extend({ outcome: ownlineDeliveryOutcomeSchema.optional() });
 export const ownlineAdminDeliveriesPageSchema = page(ownlineAdminDeliverySchema);

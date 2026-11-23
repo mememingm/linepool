@@ -8,7 +8,7 @@ import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
 import { releaseFunding, reserveWithBonus } from './funding.js';
-import { recordReferralReward } from './referral.js';
+import { lockReferralParticipants, recordReferralReward } from './referral.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import { safeErrorDetails } from '../error-summary.js';
 import { requireLocalBuyer } from './messaging-access.js';
@@ -195,10 +195,12 @@ export class OwnlineSmsPacks {
 
   private async processOne(packId: string): Promise<'APPLIED' | 'FAILED' | 'PENDING' | 'SKIPPED'> {
     return this.db.transaction(async client => {
-      // Buying locks the wallet before its order/lease; lock in that same order to avoid a purchase/worker deadlock.
+      // A purchase locks referral users, then the wallet, then its order/lease; take the same order here.
       const { rows: [identity] } = await client.query<{ user_id: string }>(
         "SELECT user_id FROM ownline_sms_packs WHERE id=$1 AND status='PENDING'", [packId]);
       if (!identity) return 'SKIPPED';
+      // Same user-row order as a purchase: buyer and, when bound, inviter ascending, then the wallet.
+      const inviter = await lockReferralParticipants(client, identity.user_id);
       const account = await lockPointAccount(client, identity.user_id, true);
       const { rows: [pack] } = await client.query<PackRow>(`SELECT p.id,p.order_id,p.lease_id,p.number_id,p.user_id,
           p.size,p.status,p.provider_ref,o.point_reservation_id,o.user_id AS order_user_id,o.target_number_id,
@@ -249,7 +251,7 @@ export class OwnlineSmsPacks {
           updated_at=now() WHERE id=$1 AND status='PENDING'`, [pack.id, result.providerRef]);
       await settleOrderPoints(client, account, pack.point_reservation_id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [pack.order_id]);
-      await recordReferralReward(client, this.environment, pack.order_id);
+      await recordReferralReward(client, this.environment, pack.order_id, inviter);
       await this.quota.refresh(client, pack.connection_id, pack.number_id);
       return 'APPLIED';
     });

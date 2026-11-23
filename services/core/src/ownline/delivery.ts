@@ -4,6 +4,7 @@ import { matchOwnlineCode } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { safeErrorDetails } from '../error-summary.js';
+import { lockOwnlineNumber } from './commerce-common.js';
 import { enqueueOwnlineForwardJobs } from './forwarding.js';
 
 export type OwnlineDeliveryInput = {
@@ -32,6 +33,23 @@ function errorSummary(error: unknown) {
   return raw.replace(/\d{4,}/g, '####').replace(/\s+/g, ' ').slice(0, 300) || 'OWNLINE_DELIVERY_FAILED';
 }
 
+export const forwardEnqueueFailed = 'OWNLINE_FORWARD_ENQUEUE_FAILED';
+
+async function recordAttempt(client: PoolClient, input: Pick<OwnlineDeliveryInput, 'provider' | 'externalMessageId' | 'connectionId' | 'numberId'>,
+  reason: string, terminal = false) {
+  await client.query(`INSERT INTO ownline_delivery_attempts AS a(provider,external_message_id,connection_id,number_id,
+      attempts,last_error,status,next_attempt_at)
+    VALUES($1,$2,$3,$4,1,$5,CASE WHEN $6 THEN 'FAILED' ELSE 'RETRYING' END,now()+interval '2 minutes')
+    ON CONFLICT(provider,external_message_id) DO UPDATE SET
+      attempts=CASE WHEN EXCLUDED.last_error=$7 AND a.last_error<>$7 THEN 1 ELSE a.attempts+1 END,
+      last_error=EXCLUDED.last_error,
+      status=CASE WHEN $6 THEN 'FAILED' WHEN EXCLUDED.last_error=$7 AND a.last_error<>$7 THEN 'RETRYING'
+        WHEN a.attempts+1>=5 THEN 'FAILED' ELSE 'RETRYING' END,
+      next_attempt_at=CASE WHEN EXCLUDED.last_error=$7 AND a.last_error<>$7 THEN EXCLUDED.next_attempt_at
+        ELSE now()+(LEAST(POWER(2,a.attempts+1),60)*interval '1 minute') END,
+      updated_at=now()`, [input.provider, input.externalMessageId, input.connectionId, input.numberId, reason, terminal, forwardEnqueueFailed]);
+}
+
 /**
  * Runs one delivery in a savepoint so a projection failure cannot roll back the agent's imported receipt.
  * Retry state lives in ownline_delivery_attempts; the receipt and its delivery fact stay independent.
@@ -41,18 +59,23 @@ export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDe
   await client.query('SAVEPOINT ownline_delivery');
   try {
     const result = await delivery.deliver(client, input);
+    let enqueued = true;
     if (result?.outcome === 'DELIVERED') {
       await client.query('SAVEPOINT ownline_forward_enqueue');
       try {
         await enqueueOwnlineForwardJobs(client, result.messageId, result.occurredAt);
         await client.query('RELEASE SAVEPOINT ownline_forward_enqueue');
-      } catch {
+      } catch (error) {
         await client.query('ROLLBACK TO SAVEPOINT ownline_forward_enqueue');
         await client.query('RELEASE SAVEPOINT ownline_forward_enqueue');
-        console.warn('OwnLine forwarding enqueue failed; delivery was preserved');
+        await recordAttempt(client, input, forwardEnqueueFailed);
+        enqueued = false;
+        console.warn('OwnLine forwarding enqueue failed; delivery was preserved', {
+          externalMessageId: input.externalMessageId, ...safeErrorDetails(error),
+        });
       }
     }
-    if (result) await client.query('DELETE FROM ownline_delivery_attempts WHERE provider=$1 AND external_message_id=$2',
+    if (result && enqueued) await client.query('DELETE FROM ownline_delivery_attempts WHERE provider=$1 AND external_message_id=$2',
       [input.provider, input.externalMessageId]);
     await client.query('RELEASE SAVEPOINT ownline_delivery');
     return result;
@@ -62,17 +85,7 @@ export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDe
     const summary = errorSummary(error);
     await client.query('SAVEPOINT ownline_delivery_attempt');
     try {
-      await client.query(`INSERT INTO ownline_delivery_attempts(provider,external_message_id,connection_id,number_id,
-        attempts,last_error,status,next_attempt_at)
-        VALUES($1,$2,$3,$4,1,$5,'RETRYING',now()+interval '2 minutes')
-        ON CONFLICT(provider,external_message_id) DO UPDATE SET
-          attempts=ownline_delivery_attempts.attempts+1,
-          last_error=EXCLUDED.last_error,
-          status=CASE WHEN ownline_delivery_attempts.attempts+1>=5 THEN 'FAILED' ELSE 'RETRYING' END,
-          next_attempt_at=CASE WHEN ownline_delivery_attempts.attempts+1>=5 THEN now()
-            ELSE now()+(LEAST(POWER(2,ownline_delivery_attempts.attempts+1),60)*interval '1 minute') END,
-          updated_at=now()`,
-      [input.provider, input.externalMessageId, input.connectionId, input.numberId, summary]);
+      await recordAttempt(client, input, summary);
       await client.query('RELEASE SAVEPOINT ownline_delivery_attempt');
     } catch (attemptError) {
       await client.query('ROLLBACK TO SAVEPOINT ownline_delivery_attempt');
@@ -111,6 +124,9 @@ export class OwnlineDelivery {
       [`ownline-delivery:${input.provider}:${input.externalMessageId}`]);
     const existing = await this.existing(client, input);
     if (existing) return existing;
+
+    // Serialize the paid-period lookup with opening or extending this number's lease.
+    await lockOwnlineNumber(client, input.numberId);
 
     const { rows: [period] } = await client.query<{ lease_id: string }>(`SELECT lease_id
       FROM ownline_lease_periods WHERE number_id=$1 AND starts_at<=$2 AND $2<ends_at
@@ -174,17 +190,17 @@ export async function findOwnlineDeliveryCandidates(client: Pick<PoolClient, 'qu
         AND c.connection_id IS NOT NULL AND c.number_id IS NOT NULL
         AND c.normalized_payload IS NOT NULL AND c.ingested_at IS NOT NULL
     ), candidates AS (
-      SELECT 'MISSED'::text AS source,r.* FROM ownline_receipts r
+      SELECT 'MISSED'::text AS source,r.*,r.ingested_at+interval '2 minutes' AS due_at FROM ownline_receipts r
       WHERE r.ingested_at < now()-interval '2 minutes'
         AND r.ingested_at >= GREATEST($1::timestamptz, now() - interval '7 days')
         AND NOT EXISTS(SELECT 1 FROM ownline_message_deliveries d WHERE d.provider=r.provider AND d.external_message_id=r.external_message_id)
         AND NOT EXISTS(SELECT 1 FROM ownline_delivery_attempts a WHERE a.provider=r.provider AND a.external_message_id=r.external_message_id)
       UNION ALL
-      SELECT 'RETRY'::text AS source,r.* FROM ownline_receipts r
+      SELECT 'RETRY'::text AS source,r.*,a.next_attempt_at AS due_at FROM ownline_receipts r
       JOIN ownline_delivery_attempts a ON a.provider=r.provider AND a.external_message_id=r.external_message_id
       WHERE a.status='RETRYING' AND a.next_attempt_at<=now()
     )
-    SELECT * FROM candidates ORDER BY source,occurred_at,external_message_id LIMIT $2`, [since, limit]);
+    SELECT * FROM candidates ORDER BY due_at,external_message_id,provider LIMIT $2`, [since, limit]);
   return rows.map(row => ({
     source: row.source, provider: row.provider, externalMessageId: row.external_message_id,
     connectionId: row.connection_id, numberId: row.number_id, sender: row.sender,
@@ -197,20 +213,38 @@ export async function processOwnlineDeliveryCandidate(client: PoolClient, candid
   delivery: Pick<OwnlineDelivery, 'deliver'>): Promise<boolean> {
   const { rows: [receipt] } = await client.query<{
     provider: string; external_message_id: string; connection_id: string | null; number_id: string | null;
-    processing_status: string; normalized_payload: { sender?: string; content?: string; occurredAt?: string } | null;
+    processing_status: string; normalized_payload: { sender?: string; content?: string; occurredAt?: string; contentPurgedAt?: string } | null;
   }>(`SELECT provider,external_message_id,connection_id,number_id,processing_status,normalized_payload
       FROM provider_message_receipts WHERE provider=$1 AND external_message_id=$2 FOR UPDATE SKIP LOCKED`,
   [candidate.provider, candidate.externalMessageId]);
   if (!receipt || receipt.processing_status !== 'CONNECTION_IMPORTED'
-    || receipt.connection_id !== candidate.connectionId || receipt.number_id !== candidate.numberId
-    || !receipt.normalized_payload?.sender || !receipt.normalized_payload.content || !receipt.normalized_payload.occurredAt) {
+    || receipt.connection_id !== candidate.connectionId || receipt.number_id !== candidate.numberId) {
+    return false;
+  }
+  if (candidate.source === 'RETRY') {
+    const due = await client.query(`SELECT 1 FROM ownline_delivery_attempts
+      WHERE provider=$1 AND external_message_id=$2 AND status='RETRYING' AND next_attempt_at<=now()`,
+    [candidate.provider, candidate.externalMessageId]);
+    if (!due.rowCount) return false;
+  } else {
+    const existing = await client.query(`SELECT 1 FROM ownline_message_deliveries
+      WHERE provider=$1 AND external_message_id=$2`, [candidate.provider, candidate.externalMessageId]);
+    if (existing.rowCount) return false;
+  }
+  const payload = receipt.normalized_payload;
+  if (payload?.contentPurgedAt) {
+    await recordAttempt(client, candidate, 'OWNLINE_RECEIPT_CONTENT_PURGED', true);
+    return false;
+  }
+  if (typeof payload?.sender !== 'string' || typeof payload.content !== 'string'
+    || typeof payload.occurredAt !== 'string' || !Number.isFinite(Date.parse(payload.occurredAt))) {
+    await recordAttempt(client, candidate, 'OWNLINE_RECEIPT_INCOMPLETE', true);
     return false;
   }
   const result = await deliverSafely(client, delivery, {
     provider: candidate.provider, externalMessageId: candidate.externalMessageId,
     connectionId: candidate.connectionId, numberId: candidate.numberId,
-    sender: receipt.normalized_payload.sender, body: receipt.normalized_payload.content,
-    occurredAt: receipt.normalized_payload.occurredAt,
+    sender: payload.sender, body: payload.content, occurredAt: payload.occurredAt,
   });
   if (!result) return false;
   return true;
