@@ -4,6 +4,10 @@
 > **用途：** 新会话 5 分钟内知道“现在在哪、下一步做什么、什么不能碰”，然后直接开工。
 > **维护规则：** 本文件只保存**当前快照**，每次结束会话时**覆盖改写**，不追加历史。历史、证据和授权记录写进总执行文档 `lp-once-v41-master-plan.md` 的 10.3 节。本文与总文档冲突时，以总文档最新的 RUN 记录为准，并顺手修正本文。
 
+> **PingCode 接入资料** 源码在 `D:/PingCode-github`（`main`，`10f36e1`），公开应用 API 文档已导出到 `output/reports/pinclode-application-api.md`。见总文档 RUN-20261119-ownline-32436-01、RUN-20261119-ownline-32436-02。
+
+> **OwnLine 已切到腾讯云。** 公网入口 `https://www.mime.monster/`，线上版本 `2acd9c235d`（2026-11-23 审阅修复发布，APK `0.6.2+8`；迁移 072 未应用）。服务器、服务、数据库和 PinClode 待办见 [OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md)。
+
 ---
 
 ## 1. 开工顺序

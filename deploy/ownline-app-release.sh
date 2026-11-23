@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Publish a new OwnLine Android build so installed apps offer it (in-app update, see apps/ownline_app/lib/ui/update_sheet.dart).
 #
-# Run from the repository root after `flutter build apk --release` in apps/ownline_app:
+# Run from the repository root after building the 64-bit-only APK in apps/ownline_app:
+#   flutter build apk --release --target-platform android-arm64
+# then:
 #   bash deploy/ownline-app-release.sh <notes-file> [min-version-code]
 #
 #   notes-file        plain text shown in the update sheet (what changed, in the customer's words)
@@ -10,6 +12,8 @@
 #
 # Version name/code come from the built APK itself (pubspec.yaml `version: x.y.z+code`), so bump pubspec first.
 # The APK must be signed with the release key (android/key.properties); phones refuse updates signed differently.
+# 64-bit (arm64) only since 0.6.2 (user decision 2026-11-23): ~20 MB instead of ~55 MB, so the upload here
+# (~40 KB/s to the server) and customers' in-app downloads are much faster. Old 32-bit-only phones are not supported.
 set -euo pipefail
 
 NOTES=${1:?notes file}
@@ -26,6 +30,10 @@ NAME=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$BADGE")
 [[ -n "$CODE" && -n "$NAME" ]] || { echo "cannot read version from $APK" >&2; exit 1; }
 [[ "$NAME" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ && "$MIN" =~ ^[0-9]+$ ]] || { echo "invalid APK version name or minimum version code" >&2; exit 1; }
 "$BT/apksigner.bat" verify --print-certs "$APK" | grep -q "CN=OwnLine" || { echo "APK is not signed with the OwnLine release key" >&2; exit 1; }
+
+# The app's own code (libapp.so / libflutter.so) must exist for arm64 only; some plugins still bundle tiny helper
+# libraries for other ABIs, which are harmless without it.
+python -c 'import sys,zipfile; abis={n.split("/")[1] for n in zipfile.ZipFile(sys.argv[1]).namelist() if n.startswith("lib/") and n.split("/")[-1] in ("libapp.so","libflutter.so")}; sys.exit(0 if abis=={"arm64-v8a"} else "APK app code must be arm64-v8a only, found: %s (build with --target-platform android-arm64)" % sorted(abis))' "$APK"
 
 SHA=$(sha256sum "$APK" | cut -d' ' -f1)
 FILE="OwnLine-$NAME-$CODE.apk"

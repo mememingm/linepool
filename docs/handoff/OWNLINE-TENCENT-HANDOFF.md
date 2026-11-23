@@ -1,0 +1,166 @@
+# OwnLine 腾讯云部署交接
+
+OwnLine 已从 Simular Box 切换到腾讯云，当前站点是 **[https://www.mime.monster/](https://www.mime.monster/)**。后续发布和运维以腾讯云为目标。切换时 Simular 账号列表已无 `main`，腾讯云随后启动唯一的 OwnLine Worker。原局域网入口 `https://192.168.0.101/` 和 Box CLI 发布流程属于历史部署。
+
+## 服务器和服务
+
+| 项目 | 当前配置 |
+| --- | --- |
+| 腾讯云实例 | 硅谷轻量应用服务器 `43.153.7.111`，Ubuntu 26.04 LTS x86_64，2 核、2 GB 内存 |
+| SSH | `ssh ubuntu@43.153.7.111`，使用已绑定的 SSH 密钥 |
+| DNS | `www.mime.monster` 的 A 记录指向 `43.153.7.111` |
+| 公网入口 | Nginx 在 TCP `80` 和 `443` 提供服务。`80` 保留 ACME 验证路径，其余请求跳转 HTTPS。腾讯云实例防火墙已允许公网 IPv4 访问 `443` |
+| TLS | Let’s Encrypt 已签发 `www.mime.monster` 证书，由 `certbot.timer` 定期续签，部署钩子重载 Nginx |
+| 线上版本 | `ba0a51b`，发布目录 `/srv/ownline/releases/ba0a51b`，软链接 `/srv/ownline/current` 指向该目录 |
+| 前端 | Nginx 提供 `/srv/ownline/current/apps/ownline-web/web-dist`，站点配置 `/etc/nginx/sites-available/ownline` |
+| API | `ownline-api.service`，监听 `127.0.0.1:3030`，由 Nginx 转发 `/api/` |
+| Worker | `ownline-worker.service`，运行用户 `ownline`，只保留一个实例 |
+| 运行时 | Node.js `24.21.0`，路径 `/opt/ownline/node/bin/node`。API 也以 `ownline` 用户运行 |
+| 数据库 | PostgreSQL 18，服务 `postgresql@18-main.service`，应用连接 `127.0.0.1:5432/ownline_sandbox`，应用角色 `ownline_app`，属主 `ownline_owner` |
+| 私有配置 | `/etc/ownline/runtime.env`，由 API 和 Worker 读取。数据库口令、PinClode 应用密钥和 Webhook 加密密钥留在该文件中 |
+
+运行模式为 `NODE_ENV=production`、`SITE_ID=ownline`、`LOCAL_SANDBOX=false`、`PC_MODE=real`、`PC_WORKER_SCOPE=agents`。`WEB_ORIGIN`、`SELF_SERVICE_ORIGINS` 和 `OWNLINE_PUBLIC_BASE_URL` 均使用 `https://www.mime.monster`。生产模式下模拟充值入口关闭，真实支付仍待配置。API 和 PostgreSQL 仅监听回环，腾讯云防火墙无需放行 `3030` 或 `5432`。
+
+## 数据来源和切换验收
+
+按用户指定，迁移快照来自 Windows 本机 `127.0.0.1:15433/ownline_sandbox`。腾讯云以单事务恢复了快照，恢复时有 **64 条迁移记录、18 个用户、14 笔订单、5,132 个号码**。本机原库保留。Box 独有的数据不在这次快照内。此次通过恢复现有库部署，没有执行迁移文件。
+
+切换时确认 Nginx、API、Worker、PostgreSQL 均为 `active`，浏览器可加载公网首页，`/api/health`、`/api/ownline/site`、`/api/ownline/catalog/summary` 均返回 `200`。直接打开缺少授权参数的登录回调会返回 `303`，跳到新域名的 `/agent?authError=PC_STATE_INVALID`。这个结果确认回调路由可达，完整登录要等用户登记新域名后实测。
+
+## PinClode 待用户操作
+
+| PinClode OwnLine 应用字段 | 值 |
+| --- | --- |
+| 应用首页 URL | `https://www.mime.monster/` |
+| 登录回调 URL | `https://www.mime.monster/api/pc/auth/callback` |
+
+用户自行登记上述地址。切换时账号 `1`、`18`、`36` 的旧刷新令牌均被拒绝，状态为 `REAUTH_REQUIRED / REFRESH_REJECTED`。优先让官方店账号 `18` 从公网新站点「通过 PC 登录」重新授权，随后查看 Worker 的同步时间和收件记录。账号 `1`、`36` 如需继续同步，也分别重新授权。
+
+数据库中有一条自定义 Webhook 地址，优先于系统生成的新域名地址。启用推送时，从 OwnLine 的「短信推送」页面取对应账号的完整回调地址，并同步更新 OwnLine 保存值和 PinClode 的推送配置。
+
+## 接手后的常用操作
+
+先用只读命令确认现场：
+
+```bash
+ssh ubuntu@43.153.7.111
+readlink -f /srv/ownline/current
+systemctl is-active nginx ownline-api.service ownline-worker.service postgresql@18-main.service certbot.timer
+sudo journalctl -u ownline-api.service -u ownline-worker.service -n 80 --no-pager
+curl -fsS https://www.mime.monster/api/health
+```
+
+已授权发布时，从本地仓库根构建 `npm run api:build` 和 `npm run build:web --workspace @ownline/ui-react`，把 API、共享契约和前端静态产物上传到腾讯云的新版本目录。依赖按发布版本的锁文件安装，切换 `/srv/ownline/current` 前保留上一版。切换后重启 `ownline-api.service` 和 `ownline-worker.service`，核对 API 健康、前端资源和 Worker 启动日志。涉及版本回退或维护时，确保同一 PinClode 应用始终只有一个 Worker。数据库迁移或导入以另行授权的具体目标为准。
+
+详细执行记录见 [总计划中的腾讯云迁移记录](lp-once-v41-master-plan.md#run-20261119-ownline-29012-tencent)。
+
+## 真实支付（2026-11-19 19:34，用户授权）
+
+`/etc/ownline/runtime.env` 已改为 `PAYMENT_MODE='real'`、`PAYMENT_PROVIDER='epusdt'`，网关 `https://epusdt.121.40.200.35.sslip.io`；商户号和密钥来自用户提供的 `pay.txt`，只写在该文件里。回调 `https://www.mime.monster/api/ownline/recharge/epusdt/notify`，付款后返回 `https://www.mime.monster/app/points`。链、币种、法币用默认值 tron / usdt / usd。改动前的备份是 `/etc/ownline/runtime.env.bak-20261119-193407-payment`。已重启 API 和 Worker，两者均为 active；`/api/health` 返回 ok/ok/real；空请求打回调路由返回 415（路由可达）；从服务器访问网关首页返回 200。还没有做真实付款，待用户用 $1 实测：跳转付款页 → 付款 → 回调入账 → 余额更新。回退方法：用备份文件覆盖后重启两个服务。
+
+## 验证码转发与邮件（2026-11-19 20:20，用户授权）
+
+- 线上版本 `b0b6d1b`（`/srv/ownline/releases/b0b6d1b`，从 `ba0a51b` 复制依赖后替换 API、契约、前端三份构建产物，依赖未变）。上一版 `ba0a51b` 保留。`/srv/ownline` 和 `current` 属于 root，切换要用 `sudo ln -sfn … current.new && sudo mv -T current.new current`。
+- `/etc/ownline/runtime.env`：`OWNLINE_FORWARD_MODE='real'`，转发加密密钥在服务器上用 `openssl rand -hex 32` 生成（**丢失后已保存的飞书/企微/Webhook 密钥无法解密**，备份时要一起备份）；SMTP 走 Resend：`smtp.resend.com:465`、`SMTP_SECURE=true`、`SMTP_USER=resend`、`SMTP_FROM=noreply@mime.monster`，密码为 Resend API Key。备份 `/etc/ownline/runtime.env.bak-20261119-201955-forward`。Resend 域名 `mime.monster` 已 verified，DNS 在阿里云。
+- 当前可用渠道：邮件、Webhook、飞书、企业微信；Telegram 未配置，前端显示「暂未开放」。补 Telegram：加 `OWNLINE_TELEGRAM_BOT_TOKEN`、`OWNLINE_TELEGRAM_BOT_USERNAME`（两项必须一起）后重启两个服务。
+- 发布过程中第一次切换软链接因权限失败，服务用旧代码加新配置重启，启动失败约 1 分钟（20:20:32），改用 sudo 切换后 20:20:40 恢复。之后 health ok/ok/real，首页加载新前端 `index-DJUuofHU.js`，转发接口未登录返回 401。
+- 待用户实测：绑定邮箱、发送测试、找回密码。
+
+## Telegram 转发（2026-11-20 10:49，用户提供机器人信息）
+
+- `/etc/ownline/runtime.env` 加了 `OWNLINE_TELEGRAM_BOT_TOKEN` 和 `OWNLINE_TELEGRAM_BOT_USERNAME='jimingmingBot'`（getMe 验证有效）。备份 `/etc/ownline/runtime.env.bak-20261120-104542-telegram`。
+- 重启后 Worker 每 15 秒报一次 `OwnLine Telegram binding poll failed`。PG 日志显示原代码 `UPDATE ownline_forward_worker_state SET value=$2 … [nextOffset]` 只有一个参数却引用了 `$2`（真实模式下从来没跑到过这里）。修复提交 `9e7a6c3`，只替换编译后的 `forwarding.js`，从 `b0b6d1b` 复制出新版本目录 `/srv/ownline/releases/9e7a6c3` 后切换。重启后 45 秒内没有失败，`telegram_offset` 已推进到 269946474（之前发给机器人的 3 条不是绑定口令，按设计跳过）。
+- 现在五个渠道（邮件、Telegram、Webhook、飞书、企业微信）全部可用。保留的旧版本：`ba0a51b`、`b0b6d1b`。
+
+## 注册邮箱验证、转发格式、Telegram 绑定（2026-11-20 11:13，用户授权）
+
+- 线上版本 `8c0576c`（`/srv/ownline/releases/8c0576c`），从 `9e7a6c3` 复制后替换三份构建产物。保留 `ba0a51b`、`b0b6d1b`、`9e7a6c3`。
+- 注册邮箱验证：`GET/POST /api/auth/register/email-code`，线上 GET 返回 `required: true`。验证码只存在 API 进程内存（10 分钟、5 次、60 秒重发、每邮箱每小时 5 次），没有新表或迁移；API 重启后未用的验证码失效，用户重新获取即可。
+- 转发消息：完整号码、按短信内容识别平台（「Yahoo（短号码 28440）」），邮件标题带验证码，HTML 卡片；Telegram/飞书/企微同一文字格式。
+- Telegram：绑定按钮、可重新获取链接、弹窗自动检测、机器人回「绑定成功」。
+- 重启后 API、Worker active，health ok/ok/real，Worker 40 秒内无错误。待用户实测：新邮箱注册、Telegram 绑定、真实验证码的邮件和 Telegram 样式。
+
+## 按档位卖号、PinClode 续期、连接告警、清理（2026-11-20 11:47，用户授权）
+
+- 线上版本 `fefcbdc`（含 `fb20741`）。从 `8c0576c` 复制；后端和契约整份替换，前端只上传新增的 17 个文件，再删除新构建里没有的旧文件，核对前端目录与本地构建一致。保留 `ba0a51b`、`b0b6d1b`、`9e7a6c3`、`8c0576c`。
+- 挑号：`/buy` 显示三档收据和每档库存，可选区号；`POST /api/ownline/catalog/pick` 随机分配，结账页锁号。线上 `/api/ownline/catalog/tiers` 返回 3–10 天 4 个、11–20 天 15 个、21–30 天 31 个；公开号码列表 `/api/ownline/catalog/numbers` 在生产返回 404。
+- PinClode 续期改用 PinClode 返回的 `refreshExpiresAt`（`pc/worker.ts`，共用代码），每次续期得到新的 7 天，不再到期必断。
+- 连接告警（`ownline/connection-watch.ts`）已部署，但 `OWNLINE_OPS_ALERT_EMAIL` / `OWNLINE_OPS_ALERT_TELEGRAM_CHAT` 未设置，所以不会发送。用户决定邮箱暂不填。
+- systemd：给 `ownline-api`、`ownline-worker` 加了 `/etc/systemd/system/<unit>.service.d/restart.conf`（`Restart=always`、`RestartSec=5s`、`StartLimitIntervalSec=0`），任何退出都会自动拉起。
+- 清理：删除前端模拟支付页、转发页的模拟绑定控件，隐藏「店铺域名」页和 `/s/:slug` 店铺展示页。后端模拟代码保留，因为集成测试依赖它们，而且生产环境不会走到。
+
+## 审查修复与短信趋势（2026-11-20 12:27，用户授权）
+
+- 线上版本 `6cbbcc4`。另一个会话当时在工作区新增 `ownline/hosting-contribution.ts` 并改了 `module.ts`（未提交），所以这次从提交 `6cbbcc4` 用 `git archive` 导出干净代码到草稿目录构建，确认发布产物不含 `hosting-contribution.js`。前端增量上传 19 个文件，目录与构建一致。保留 `fefcbdc` 等旧版本。
+- 内容：钱相关重试用固定幂等键（下单/续费/叠加包/后台发放），充值失败后可重开订单、查状态不再持锁等网关，Epusdt 回调验证失败回 503 让网关重试，飞书/企微 200 内错误码判失败，告警发出才记录，注册验证码并发限额，PC 续期超时不丢新令牌，代理工作台短信趋势改为后端按天统计（`GET /api/pc/messages/daily`），新增 `OWNLINE_TIME_ZONE`（默认 Asia/Shanghai）。
+- 集成测试 88/88 通过（本机 15433 上的一次性 `_itest` 库；本机 PG 于 11-19 19:09 异常停止，今天 12:10 重新启动，自动恢复正常）。
+
+## 安全检查与修复（2026-11-20 12:43，用户授权）
+
+- 线上版本 `5dc3eb7`（同样从提交导出干净代码构建，不含另一个会话未提交的 `hosting-contribution`）。集成测试 88/88。
+- 外部检查通过的项：未登录访问受保护接口都返回 401；非法输入、SQL 注入、路径穿越被校验挡住，报错里没有堆栈；1MB 请求体返回 413；忘记密码不泄露邮箱是否注册；伪造的 Epusdt 回调被拒；其他网站来源和不带来源的写请求都被拒（ORIGIN_REJECTED）；跨域不放行；登录限流有效，伪造 X-Forwarded-For 绕不过。
+- 修复：转发请求加 10 秒总时限；邮箱转发验证码按收件地址限频（每分钟 1 次、每小时 5 次）；登录锁定改为「邮箱+IP」10 次加「邮箱」100 次两层；开启注册验证时拒绝未经验证的改邮箱，资料接口限 5 次/分；每个 IP 最多 5 个账号同时锁号；Webhook 签名改为签 `${X-Timestamp}.${body}`（买家接入文档已更新，已有接收方需要按新格式验签）；店铺域名的路径检查忽略大小写和重复斜杠；翻页游标严格校验。
+- Nginx：新增 `/etc/nginx/snippets/ownline-security-headers.conf`（HSTS、X-Frame-Options DENY、nosniff、Referrer-Policy、基础 CSP、Permissions-Policy），每个带 add_header 的 location 都 include 一次；`server_tokens off`。备份 `*.bak-20261120-124051`。
+- 未处理：转发验证邮件的发件人显示名用的是店铺名（代理店铺暂停，当前只有官方店，风险低）。
+
+## 发件人名称（2026-11-20 15:3x，用户授权）
+
+- 线上版本 `ac09e3e`（只换后端，从提交导出干净代码构建；前端沿用 `5dc3eb7`）。转发邮件和验证邮件的发件人名称：官方店用店铺名，代理店铺一律用「OwnLine」，防止代理用店铺名冒充其他品牌。
+- 本机 PostgreSQL（15433）因电脑内存不足无法创建新连接（日志 error code 487），这次没跑集成测试；改动的两条 SQL 在线上库用只读事务和 EXPLAIN 验证通过。重启后 health ok、45 秒内无错误。
+
+## 发件方显示、数据清理、每日备份（2026-11-20 17:14，用户授权）
+
+- 线上版本 `8a9c951`：转发邮件/Telegram 和网页统一显示平台名（「发件方：OpenAI」），短号码只在认不出平台时显示；验证码识别补了 Instagram/Cash App/Telegram/WeChat 等真实格式。识别逻辑在 `packages/contracts/src/ownline-service.ts`。`48299ce` 误带了另一个会话未提交的 AgentShell 改动（收款开通、店铺域名，引用未提交文件），已由 `8a9c951` 从提交中撤掉，工作区里对方的改动保留未动。
+- 表结构不删：空表（outbound_messages、purchase_intents、once_* 等）挂着触发器和外键，短信入库触发器和充值校验都依赖它们，删了会直接失败。
+- 数据清理（事务内）：删 12 个测试账号（10 个 @ownline.test 巡检号、aaa、liu）及其空钱包和邀请码；保留高玩1/3/4号和 PinClode 代理账号，用户剩 6 个；删 56 条过期 pc_auth_states、2212 条已解决 pc_connection_issues；VACUUM ANALYZE。清理前备份 `/var/backups/ownline/ownline_sandbox-20261120-165953-before-cleanup.dump`。
+- 每日备份：`/usr/local/bin/ownline-backup`，由 `ownline-backup.timer` 每天北京时间 03:30 执行（pg_dump -Fc，pg_restore -l 校验，本机保留 7 天）。首次执行 `ownline_sandbox-20261120-171437.dump`（23MB）。存在 `/etc/ownline/cos.env` 且装了 coscli 时会同时上传 COS——COS 尚未配置。
+
+## 代理店收款与一键上架（2026-11-20 17:33，用户授权）
+
+- 线上版本 `5efc406`（含 `3628f14`）。从 `8a9c951` 复制；后端和契约整份替换，前端换 17 个文件、删 16 个，与本地构建逐文件哈希一致。保留 `8a9c951`。
+- 代理店收款（方案 A）：每个代理店用自己的 Epusdt 商户，钱直接到代理，平台不结算。商户写在 `/etc/ownline/shop-payments.json`（root:ownline 640，按店铺 ID：`{"<shopId>":{"pid":"…","secretKey":"…","enabled":true}}`，可选 `network`、`token`），保存后 API 自动重读，不用重启。网关地址、回调地址、法币沿用官方的 `EPUSDT_*`，回调仍走官方域名。`runtime.env` 新增 `OWNLINE_SHOP_PAYMENTS_FILE`，备份 `runtime.env.bak-20261120-173259-shop-payments`。
+- 代理域名 HTTPS：代理把域名 A 记录指向本机，并在工作台验证后，执行 `sudo bash ownline-add-shop-domain.sh <域名>`（仓库 `deploy/`）。脚本签发 Let’s Encrypt 证书，并按官方 443 配置生成 `/etc/nginx/sites-available/ownline-shop-<域名>`。
+- 一键上架：`POST /api/ownline/agent/numbers/list-all`。
+- 检查：health ok/ok/real，新接口未登录 401，重启后无错误，只有一个 Worker。待测：代理店真实付款（同事）。
+
+## 代理店默认子域名（2026-11-21 11:2x，用户授权提交和发布）
+
+- 线上版本 `d891518`，从 `5efc406` 复制后替换三份构建产物，依赖不变。保留 `5efc406`。没有迁移，集成测试按用户要求没跑（用户自测）。
+- 功能：每个代理店开店就有 `https://{slug}.<主域>`；绑定自有主域名后，默认地址 301 跳到自有域名；`OWNLINE_SHOP_BASE_DOMAINS` 第一个是当前主域，后面的旧主域 301 到当前主域（换域名用）。保留名（www/admin/api 等）不能当 slug；主域下的域名不能被代理当自有域名绑定。
+- **当前未开启**：`runtime.env` 还没设 `OWNLINE_SHOP_BASE_DOMAINS`，线上 `/api/ownline/site` 返回 `shopBaseDomain: null`，行为与上一版相同。
+- 开启步骤：① 阿里云 DNS 加 `*` A 记录 → `43.153.7.111`；② `sudo Ali_Key=… Ali_Secret=… bash deploy/ownline-wildcard-shops.sh mime.monster`（acme.sh dns_ali 签泛域名证书并自动续期，生成 `/etc/nginx/sites-available/ownline-shops-mime.monster`）；③ `runtime.env` 加 `OWNLINE_SHOP_BASE_DOMAINS='mime.monster'`，重启 API 和 Worker。
+- 换主域名：新域名重复 ①②，然后改为 `OWNLINE_SHOP_BASE_DOMAINS='新域名,mime.monster'`，旧地址自动跳转。
+- **已开启（2026-11-21 11:34，用户授权）**：用户在阿里云加了 `*` A 记录；用用户提供的 RAM AccessKey（仅 DNS 权限）执行 `ownline-wildcard-shops.sh mime.monster`，acme.sh 签发 `CN=*.mime.monster`（到 2027-02-19，root crontab 自动续期，key 保存在 `/root/.acme.sh/account.conf`），证书 `/etc/ownline/tls/wildcard.mime.monster/`，站点 `/etc/nginx/sites-available/ownline-shops-mime.monster`。`runtime.env` 加了 `OWNLINE_SHOP_BASE_DOMAINS='mime.monster'`，备份 `runtime.env.bak-20261121-113348-shop-base`，已重启 API 和 Worker。
+- 实测：`https://testshop.mime.monster/` 200，站点信息为 SHOP（高玩1号店）；该子域名下后台和代理工作台接口 404；`admin.`、不存在的子域名为 UNKNOWN，业务接口 404；http 301 到 https；官方 `www` 不变。回退：用备份覆盖 `runtime.env` 后重启两个服务（子域名随即全部 404）。
+
+## 0.1U 测试充值（2026-11-21 11:45，用户要求）
+
+- 线上版本 `38f45c5`（从 `d891518` 复制，只替换后端 `environment.js`、`ownline/recharge.js`）。保留 `d891518`。
+- `runtime.env` 加 `OWNLINE_RECHARGE_TEST_CENTS=10`，备份 `runtime.env.bak-20261121-114458-test-cents`。充值页多一个 $0.10 按钮（官方店和代理店都有）；只有这个金额能绕过整美元规则，自定义金额仍须整美元。测完删掉这一行并重启 API/Worker 即关闭。
+
+## 自己的 USDT 付款页（2026-11-21，用户要求）
+
+- 线上版本 `b83b56b`（从 `38f45c5` 复制，替换后端 `ownline/recharge.js`、契约 dist、前端 web-dist）。保留 `38f45c5`。依赖不变（新增的 `qrcode-generator@1.4.4` 只打进前端包）。
+- 充值订单返回 `payment`（收款地址、精确 USDT 金额、过期时间，取自 Epusdt 下单快照；只接受 tron/usdt 与合法 T 地址）。充值页和结账快捷充值都在站内显示付款页：金额/地址复制、地址二维码、TRC20 与精确金额提示、倒计时、自动查询到账。不再跳转或新开网关收银台。网关回调和记账不变。
+- 刷新页面后回到未完成的订单会恢复付款页；超时后提示不要再转账并可重新下单。
+
+## 裸域修复与巡检（2026-11-23 11:00，用户授权）
+
+- 问题：`mime.monster` 裸域没有站点配置。http 落到 nginx 默认欢迎页；https 证书只有 www，访问报证书错误；跳过证书后 `/app`、`/admin/*` 返回 500。11-23 06:41 有真实访客从 Google 进来，连续碰到 6 次 500。500 的根因是 API 对未知 Host 返回 404，而 `auth_request` 只认 2xx/401/403。
+- 修复：
+  - 新增 `/etc/nginx/sites-available/ownline-apex`（已启用）：裸域 80 端口保留 ACME 路径，其余请求和 443 一律 301 到 `https://www.mime.monster$request_uri`。裸域不加安全头 snippet，以免 HSTS includeSubDomains 扩大到整个 `*.mime.monster`。
+  - 证书 `www.mime.monster` 用 webroot `--expand` 加入 `mime.monster`，到期 2027-02-21，续期配置里 webroot_map 已包含两个名字。
+  - `ownline` 和 `ownline-shops-mime.monster` 两个站点：在 `_ownline_session` / `_ownline_admin` 里加 `proxy_intercept_errors on; error_page 404 = @ownline_auth_deny;`（返回 403）。仓库模板 `deploy/ownline-nginx.conf.example` 同步修改；两个店铺脚本从线上主配置生成，会自动继承。
+  - 备份：`/etc/nginx/sites-available/ownline.bak-20261123-105946-apex`、`/root/ownline-shops-mime.monster.bak-20261123-105946-apex`。回退方法：用备份覆盖，删除 `sites-enabled/ownline-apex`，然后 reload。
+- 实测：http/https 裸域都 301 到 www；www 首页 200，`/app`、`/admin` 未登录 302 到登录页；`/api/health` 200；不存在的店铺子域 `/app`、`/admin` 403（原来是 500）。
+- 只读巡检（没有写库）：
+  - PC 连接 `3c9b31da…`（代理名下）从 11-18 12:32 起 `REAUTH_REQUIRED/REFRESH_REJECTED`。名下 5 个号，从来没有租约，对买家无影响。需要该代理重新用 PinClode 登录。连接告警目前没有配置收件人，所以掉线 5 天无人发现。
+  - 641 条 `QUARANTINED/PC_MESSAGE_RESOURCE_UNCONFIRMED`（11-16、20、21，同一个账号）是实时短信，到达时号码还没有本地绑定。涉及 210 个号码，现在全部已经绑定，0 条落在任何租约期内。属于设计内行为，不需要补投。
+
+## 审阅修复发布（2026-11-23 13:0x，用户授权）
+
+- 线上版本 `2acd9c235d`，目录 `/srv/ownline/releases/2acd9c235d`，从 `b83b56b` 复制后替换 `services/core/dist`、`packages/contracts/dist`、`apps/ownline-web/web-dist`。上一版 `b83b56b` 保留。依赖未变。
+- 重启 `ownline-api`、`ownline-worker`。核对：health `ok/ok/real`，首页与 `/api/ownline/site` 200，未登录 `/api/ownline/points`、`/api/ownline/admin/deliveries` 401，唯一 Worker，启动后两分钟无错误日志。前端入口 `assets/index-CGLo7Emw.js`。
+- 本轮含投递/转发恢复、库存失败隔离、返利锁序、补货不复活下架、精确游标、账单筛选汇总、App 会话隔离与开卡重放。APK `0.6.2+8` 由并发会话发布（`OwnLine-0.6.2-8.apk`，arm64，19.8MB）。
+- **迁移 072 未执行**：`072_ownline_sms_receipt_retention.sql` 已在提交中，但远程迁移需对具体数据库另行授权。应用前先在测试库验证两个 guard 的保留例外；应用后不要继续运行旧 Worker。未应用时事件/冲突正文清理与摘要去重不生效，其余修复正常。
+- 回退：`sudo ln -sfn /srv/ownline/releases/b83b56b /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
