@@ -2,8 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/api.dart';
-import '../core/app_state.dart';
 import '../core/theme.dart';
 import 'island.dart';
 import 'widgets.dart';
@@ -44,78 +42,6 @@ Widget _primary(String label, {required VoidCallback? onTap, bool busy = false})
     );
 
 // ------------------------------------------------------------------ nickname
-
-Future<void> showNameSheet(BuildContext context, AppState s) => _sheet(context, _NameSheet(s: s));
-
-class _NameSheet extends StatefulWidget {
-  const _NameSheet({required this.s});
-  final AppState s;
-  @override
-  State<_NameSheet> createState() => _NameSheetState();
-}
-
-class _NameSheetState extends State<_NameSheet> {
-  late final _name = TextEditingController(text: widget.s.user?.displayName ?? '');
-  bool _busy = false;
-  String? _err;
-
-  @override
-  void dispose() {
-    _name.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    final v = _name.text.trim();
-    if (v.isEmpty) return setState(() => _err = L('昵称不能为空', 'The nickname can\'t be empty'));
-    if (v == widget.s.user?.displayName) return Navigator.pop(context);
-    setState(() {
-      _busy = true;
-      _err = null;
-    });
-    try {
-      await widget.s.api.updateDisplayName(v);
-      await widget.s.refreshUser();
-      HapticFeedback.mediumImpact();
-      if (!mounted) return;
-      Navigator.pop(context);
-      Island.done(L('昵称已更新', 'Nickname updated'), v);
-    } catch (e) {
-      if (mounted) setState(() => _err = errorText(e));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => _frame(context, [
-        Text(L('昵称', 'Nickname'), style: ts(22, w: FontWeight.w800)),
-        const SizedBox(height: 4),
-        Text(L('只是给自己看的称呼，不影响登录。', 'Just what you\'re called here; it doesn\'t change how you sign in.'), style: ts(13.5, w: FontWeight.w500, c: C.muted)),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _name,
-          autofocus: true,
-          maxLength: 80,
-          textInputAction: TextInputAction.done,
-          onSubmitted: (_) => _save(),
-          style: ts(16, w: FontWeight.w700),
-          decoration: InputDecoration(
-            counterText: '',
-            filled: true,
-            fillColor: C.surface,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.ink, width: 1.6)),
-          ),
-        ),
-        if (_err != null) Padding(padding: const EdgeInsets.only(top: 10, left: 4), child: Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red))),
-        const SizedBox(height: 18),
-        _primary(L('保存', 'Save'), onTap: _save, busy: _busy),
-      ]);
-}
-
-// ------------------------------------------------------------------ support
 
 /// What the official shop wrote as its contact (free text, e.g. "Telegram @ownline_help" or an email). Offers copy,
 /// plus open when it holds a link, a Telegram handle or an email address.

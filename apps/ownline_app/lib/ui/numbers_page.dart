@@ -8,7 +8,6 @@ import '../core/areas.dart';
 import '../core/digest.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
-import 'ambient.dart';
 import 'island.dart';
 import 'messages_sheet.dart';
 import 'number_card.dart';
@@ -16,6 +15,9 @@ import 'paint/skins.dart';
 import 'renew_sheet.dart';
 import 'skin_sheet.dart';
 import 'campaigns.dart';
+import 'logo_refresh.dart';
+import 'morph.dart';
+import 'zoom_route.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
@@ -40,10 +42,7 @@ class NumbersPage extends StatelessWidget {
     final held = all.where((l) => l.status == 'HELD').length;
     final soon = all.where((l) => l.active && l.daysLeft <= 7).length;
     final active = all.where((l) => l.active).length;
-    return RefreshIndicator(
-      color: C.ink,
-      backgroundColor: C.sheet,
-      displacement: top + 30,
+    return LogoRefresh(
       onRefresh: state.refresh,
       child: ListView(
       physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
@@ -54,13 +53,13 @@ class NumbersPage extends StatelessWidget {
         if (attention.isEmpty && active > 0) _overview(all, active, soon, held),
         if (attention.isNotEmpty) ...[
           const SizedBox(height: 4),
-          _title(L('需要处理', 'Needs attention'), L('看绑过的服务再决定续不续', 'Check which services use it before deciding to renew')),
+          _title(L('需要处理', 'Needs attention')),
           const SizedBox(height: 10),
           _group(context, attention, 0),
         ],
         if (rest.isNotEmpty) ...[
           const SizedBox(height: 28),
-          _title(attention.isEmpty ? L('全部号码', 'All numbers') : L('使用中', 'Active'), L('按到期先后', 'By expiry')),
+          _title(attention.isEmpty ? L('全部号码', 'All numbers') : L('使用中', 'Active')),
           const SizedBox(height: 10),
           _group(context, rest, attention.length),
         ],
@@ -117,7 +116,7 @@ class NumbersPage extends StatelessWidget {
         _vline(),
         _stat('$soon', L('7 天内到期', 'Expiring in 7 days'), soon > 0 ? C.red : C.ink),
         _vline(),
-        _stat('$held', L('已到期保留', 'Expired, on hold'), held > 0 ? const Color(0xFFD97706) : C.ink),
+        _stat('$held', L('已到期保留', 'Expired, on hold'), held > 0 ? C.amber : C.ink),
       ]),
     );
   }
@@ -132,16 +131,16 @@ class NumbersPage extends StatelessWidget {
 
   Widget _vline() => Container(width: 1, height: 34, color: const Color(0x12000000));
 
-  Widget _title(String t, String hint) => Padding(
+  Widget _title(String t) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: Row(children: [Text(t, style: ts(15, w: FontWeight.w800)), const Spacer(), Text(hint, style: ts(12.5, w: FontWeight.w500, c: C.muted))]),
+        child: Text(t, style: ts(15)),
       );
 
   Widget _group(BuildContext context, List<Lease> list, int offset) => Container(
         decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
         child: Column(children: [
           for (var i = 0; i < list.length; i++) ...[
-            if (i > 0) const Padding(padding: EdgeInsets.only(left: 88), child: Divider(height: 1, thickness: 1, color: Color(0x0F000000))),
+            if (i > 0) const Padding(padding: EdgeInsets.only(left: 88), child: Divider(height: 1, thickness: 1, color: C.hair)),
             _Row(state: state, l: list[i], index: offset + i, onOpen: () => openNumber(context, state, list[i], onOpenInbox)),
           ],
         ]),
@@ -158,15 +157,16 @@ class _Row extends StatelessWidget {
   Widget build(BuildContext context) {
     final (label, color) = switch (l.status) {
       'ACTIVE' => (l.daysLeft <= 7 ? L('${l.daysLeft} 天后到期', 'Expires in ${l.daysLeft} days') : L('${l.daysLeft} 天', '${l.daysLeft} days'), l.daysLeft <= 7 ? C.red : C.muted),
-      'HELD' => (L('保留到 ${l.holdUntil.toLocal().month}/${l.holdUntil.toLocal().day}', 'Held until ${l.holdUntil.toLocal().month}/${l.holdUntil.toLocal().day}'), const Color(0xFFD97706)),
+      'HELD' => (L('保留到 ${l.holdUntil.toLocal().month}/${l.holdUntil.toLocal().day}', 'Held until ${l.holdUntil.toLocal().month}/${l.holdUntil.toLocal().day}'), C.amber),
       _ => (L('已释放', 'Released'), C.muted),
     };
     final warn = color != C.muted;
     // People tell numbers apart by what they used them for, so the services lead the second line.
     final services = state.servicesFor(l);
-    final usage = services.isNotEmpty
-        ? services.map((s) => s.who.label).take(3).join(L('、', ', ')) + (services.length > 3 ? L(' 等 ${services.length} 个', ' and ${services.length - 3} more') : '')
-        : (_needsAttention(l) ? L('没收过验证码，可以不续', 'No codes yet — fine to let it go') : L('还没收过验证码', 'No codes yet'));
+    // Nothing said when no service has used it yet (2026-11-24: "没收过验证码" on every new number was noise).
+    final usage = services.isEmpty
+        ? null
+        : services.map((s) => s.who.label).take(3).join(L('、', ', ')) + (services.length > 3 ? L(' 等 ${services.length} 个', ' and ${services.length - 3} more') : '');
     final nick = state.nickname(l);
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
@@ -179,28 +179,36 @@ class _Row extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
           child: Row(children: [
-            Hero(tag: 'card-${l.id}', flightShuttleBuilder: cardFlight, child: NumberCard(width: 60, face: CardFace(national: l.national, area: l.area, skin: state.skinOf(l), name: '', days: null, services: state.servicesFor(l), issued: l.startedAt.toLocal()))),
+            // A flat tile in the card's two colours with its area code (2026-11-24: the shrunken card art read as a smudge).
+            _AreaTile(colors: skinAmbient(state.skinOf(l), areaInfo(l.area)), area: l.area),
             const SizedBox(width: 14),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
                   // Shrinks instead of running into the days label when the system font is large.
-                  Flexible(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(formatNational(l.national), style: ts(15, f: F.disp, w: FontWeight.w500)))),
+                  Text(formatNational(l.national), maxLines: 1, softWrap: false, style: ts(15, f: F.disp, w: FontWeight.w500)),
                   if (nick != null) ...[
                     const SizedBox(width: 8),
-                    Flexible(child: Text(nick, style: ts(12, w: FontWeight.w700, c: C.muted), overflow: TextOverflow.ellipsis)),
+                    Expanded(child: Text(nick, maxLines: 1, style: ts(13, w: FontWeight.w500, c: C.muted), overflow: TextOverflow.ellipsis)),
                   ],
                 ]),
-                const SizedBox(height: 3),
-                Text(usage, maxLines: 2, style: ts(12.5, w: FontWeight.w500, c: services.isEmpty ? C.muted : C.ink), overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 4),
+                Text.rich(
+                  TextSpan(children: [
+                    TextSpan(text: label, style: ts(13, w: warn ? FontWeight.w700 : FontWeight.w500, c: color)),
+                    if (usage != null) TextSpan(text: '  ·  $usage', style: ts(13, w: FontWeight.w500, c: C.muted)),
+                  ]),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ]),
             ),
-            const SizedBox(width: 8),
-            Text(label, style: ts(12.5, w: warn ? FontWeight.w800 : FontWeight.w600, c: color)),
+            const SizedBox(width: 4),
             // Copying the number is the first step of using it, so it sits on the row; the rest of the row opens it.
             Press(
               onTap: () {
                 Clipboard.setData(ClipboardData(text: l.number));
+                state.waitForCode(l);
                 HapticFeedback.mediumImpact();
                 Island.copied(formatNational(l.national));
               },
@@ -213,18 +221,31 @@ class _Row extends StatelessWidget {
   }
 }
 
+class _AreaTile extends StatelessWidget {
+  const _AreaTile({required this.colors, required this.area});
+  final List<Color> colors;
+  final String area;
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 44,
+        height: 44,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [colors[0], colors[1]]),
+        ),
+        child: Text(area, style: ts(13, f: F.mono, c: Colors.white)),
+      );
+}
+
 /// During the flight always draw the big card, scaled to the moving box (the thumbnail has no number on it).
 Widget cardFlight(BuildContext _, Animation<double> _, HeroFlightDirection dir, BuildContext from, BuildContext to) =>
     FittedBox(child: ((dir == HeroFlightDirection.push ? to : from).widget as Hero).child);
 
 void openNumber(BuildContext context, AppState s, Lease l, ValueChanged<Lease> onOpenInbox) {
   HapticFeedback.selectionClick();
-  Navigator.of(context).push(PageRouteBuilder<void>(
-    transitionDuration: const Duration(milliseconds: 520),
-    reverseTransitionDuration: const Duration(milliseconds: 380),
-    pageBuilder: (_, _, _) => NumberDetailPage(state: s, leaseId: l.id, onOpenInbox: onOpenInbox),
-    transitionsBuilder: (_, a, _, child) => FadeTransition(opacity: CurvedAnimation(parent: a, curve: M.ease), child: child),
-  ));
+  // The row grows into the page (zoom_route.dart), the way the other pages open.
+  Navigator.of(context).push(ZoomRoute<void>(builder: (_) => NumberDetailPage(state: s, leaseId: l.id, onOpenInbox: onOpenInbox)));
 }
 
 /// One number: its card, what it is tied to, how much time is left.
@@ -274,9 +295,7 @@ class NumberDetailPage extends StatelessWidget {
               ),
               const Spacer(),
               if (l.status == 'HELD')
-                _pill(L('已到期 · 保留中', 'Expired · on hold'), const Color(0xFFD97706))
-              else if (l.active && l.daysLeft <= 7)
-                _pill(L('接收中 · ${l.daysLeft} 天后到期', 'Receiving · expires in ${l.daysLeft} days'), C.red)
+                _pill(L('已到期 · 保留中', 'Expired · on hold'), C.amber)
               else if (l.active)
                 _pill(L('接收中', 'Receiving'), C.green),
             ]),
@@ -285,16 +304,14 @@ class NumberDetailPage extends StatelessWidget {
               child: GestureDetector(
                 onTap: () {
                   Clipboard.setData(ClipboardData(text: l.number));
+                  state.waitForCode(l);
                   HapticFeedback.mediumImpact();
                   Island.copied(formatNational(l.national));
                 },
                 child: Hero(
                   tag: 'card-${l.id}',
                   flightShuttleBuilder: cardFlight,
-                  child: ValueListenableBuilder<Offset>(
-                    valueListenable: Tilt.notifier,
-                    builder: (_, t, _) => NumberCard(eager: true, width: cardW, tilt: t, face: CardFace(national: l.national, area: l.area, skin: skin, name: state.titleOf(l), days: l.active ? l.daysLeft : null, services: state.servicesFor(l), issued: l.startedAt.toLocal())),
-                  ),
+                  child: NumberCard(eager: true, width: cardW, face: CardFace(national: l.national, area: l.area, skin: skin, name: state.titleOf(l), days: l.active ? l.daysLeft : null, services: state.servicesFor(l), issued: l.startedAt.toLocal())),
                 ),
               ),
             ),
@@ -312,17 +329,7 @@ class NumberDetailPage extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 4),
-                Press(
-                  onTap: () => _rename(context, l),
-                  child: SizedBox(
-                    height: 44,
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.edit_rounded, size: 16, color: C.muted),
-                      if (state.nickname(l) == null) ...[const SizedBox(width: 4), Text(L('起名', 'Name'), style: ts(13, w: FontWeight.w700, c: C.muted))],
-                      const SizedBox(width: 8),
-                    ]),
-                  ),
-                ),
+                Press(onTap: () => _rename(context, l), child: _nameButton(l)),
               ]),
             ),
             Padding(
@@ -339,6 +346,7 @@ class NumberDetailPage extends StatelessWidget {
             Row(children: [
               _action(Icons.content_copy_rounded, L('复制号码', 'Copy number'), () {
                 Clipboard.setData(ClipboardData(text: l.number));
+                state.waitForCode(l);
                 HapticFeedback.mediumImpact();
                 Island.copied(formatNational(l.national));
               }),
@@ -353,26 +361,16 @@ class NumberDetailPage extends StatelessWidget {
             ]),
             const SizedBox(height: 28),
             _validity(context, l, unused: services.isEmpty),
-            // When nothing is bound, the validity card already says so (and what it means for renewing).
-            if (services.isNotEmpty || !(l.renewable || l.status == 'HELD')) ...[
-              const SizedBox(height: 28),
-              _head(L('绑定过的服务', 'Services using it'), services.isEmpty ? null : L('${services.length} 个', '${services.length}')),
-              const SizedBox(height: 4),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: Text(
-                  services.isEmpty ? L('这个号码还没有收到过验证码。', 'This number hasn\'t received any codes yet.') : L('这些服务给这个号码发过验证码。号码到期前，记得在这些账号里换绑。', 'These services sent codes to this number. Before it expires, switch those accounts to another number.'),
-                  style: ts(13, w: FontWeight.w500, c: C.muted, h: 1.5),
-                ),
-              ),
-            ],
+            // Nothing bound: the validity card already says so.
             if (services.isNotEmpty) ...[
+              const SizedBox(height: 28),
+              _head(L('绑定过的服务', 'Services using it'), L('到期前记得换绑', 'Rebind before it ends')),
               const SizedBox(height: 12),
               Container(
                 decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
                 child: Column(children: [
                   for (var i = 0; i < services.length; i++) ...[
-                    if (i > 0) const Padding(padding: EdgeInsets.only(left: 64), child: Divider(height: 1, thickness: 1, color: Color(0x0F000000))),
+                    if (i > 0) const Padding(padding: EdgeInsets.only(left: 64), child: Divider(height: 1, thickness: 1, color: C.hair)),
                     Press(
                       scale: .98,
                       onTap: () => showMessagesSheet(context, title: services[i].who.label, subtitle: L('发到 ${formatNational(l.national)} 的 ${services[i].msgs.length} 条验证码', '${services[i].msgs.length} codes sent to ${formatNational(l.national)}'), msgs: services[i].msgs),
@@ -450,7 +448,7 @@ class NumberDetailPage extends StatelessWidget {
   Widget _validity(BuildContext ctx, Lease l, {required bool unused}) {
     final warn = l.active && l.daysLeft <= 7 && !unused;
     final frac = l.active ? (l.daysLeft / math.max(30, l.spanDays)).clamp(0.0, 1.0) : 0.0;
-    final c = l.status == 'HELD' ? const Color(0xFFD97706) : (warn ? C.red : C.ink);
+    final c = l.status == 'HELD' ? C.amber : (warn ? C.red : C.ink);
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
@@ -467,7 +465,7 @@ class NumberDetailPage extends StatelessWidget {
                 height: 40,
                 padding: const EdgeInsets.symmetric(horizontal: 18),
                 alignment: Alignment.center,
-                decoration: BoxDecoration(color: warn || l.status == 'HELD' ? C.ink : const Color(0x0F000000), borderRadius: BorderRadius.circular(99)),
+                decoration: BoxDecoration(color: warn || l.status == 'HELD' ? C.ink : C.hair, borderRadius: BorderRadius.circular(99)),
                 child: Text(L('续费', 'Renew'), style: ts(14, w: FontWeight.w800, c: warn || l.status == 'HELD' ? Colors.white : C.ink)),
               ),
             ),
@@ -492,7 +490,7 @@ class NumberDetailPage extends StatelessWidget {
         ]),
         if (unused && (l.renewable || l.status == 'HELD')) ...[
           const SizedBox(height: 12),
-          Text(L('还没有服务给这个号码发过验证码，不续也不会影响你的账号。', 'No service has sent this number a code yet, so letting it expire won\'t affect any account.'), style: ts(12.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
+          Text(L('没收过验证码，不续不影响', 'No codes yet — fine to let it go'), style: ts(13, w: FontWeight.w500, c: C.muted)),
         ],
       ]),
     );
@@ -536,35 +534,49 @@ class NumberDetailPage extends StatelessWidget {
     );
   }
 
+  Widget _nameButton(Lease l) => SizedBox(
+        height: 44,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.edit_rounded, size: 16, color: C.muted),
+          if (state.nickname(l) == null) ...[const SizedBox(width: 4), Text(L('起名', 'Name'), style: ts(13, w: FontWeight.w500, c: C.muted))],
+          const SizedBox(width: 8),
+        ]),
+      );
+
+  /// The pencil grows into a one-field card (see morph.dart). Only saved on this phone.
   Future<void> _rename(BuildContext context, Lease l) async {
     final ctl = TextEditingController(text: state.nickname(l) ?? '');
-    final v = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: C.sheet,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-        title: Text(L('给号码起个名字', 'Name this number'), style: ts(18, w: FontWeight.w800)),
-        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(L('比如「注册 OpenAI 用」。只保存在这台手机上。', 'For example "OpenAI sign-up". Saved on this phone only.'), style: ts(13, w: FontWeight.w500, c: C.muted, h: 1.5)),
-          const SizedBox(height: 12),
+    final v = await showMorph<String>(
+      context,
+      closed: _nameButton(l),
+      size: const Size(300, 132),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           TextField(
             controller: ctl,
             autofocus: true,
             maxLength: 12,
-            style: ts(16, w: FontWeight.w600),
+            style: ts(15, w: FontWeight.w500),
             decoration: InputDecoration(
-              hintText: state.titleOf(l),
+              hintText: L('给号码起个名字', 'Name this number'),
+              hintStyle: ts(15, w: FontWeight.w500, c: C.muted),
+              counterText: '',
+              isDense: true,
               filled: true,
-              fillColor: const Color(0x0A000000),
+              fillColor: C.hair,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
             ),
             onSubmitted: (t) => Navigator.pop(ctx, t),
           ),
+          const Spacer(),
+          Row(children: [
+            if (state.nickname(l) != null) TextButton(onPressed: () => Navigator.pop(ctx, ''), child: Text(L('恢复默认', 'Reset'), style: ts(13, w: FontWeight.w500, c: C.muted))),
+            const Spacer(),
+            TextButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: Text(L('保存', 'Save'), style: ts(15))),
+          ]),
         ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, ''), child: Text(L('恢复默认', 'Reset'), style: ts(14, c: C.muted))),
-          TextButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: Text(L('保存', 'Save'), style: ts(14, w: FontWeight.w800))),
-        ],
       ),
     );
     if (v != null) state.setNickname(l, v);

@@ -15,7 +15,6 @@ dependencies:
   cookie_jar: ^4.0.8
   path_provider: ^2.1.4
   shared_preferences: ^2.3.2
-  sensors_plus: ^6.0.1
   qr_flutter: ^4.1.0
   url_launcher: ^6.3.3
   ota_update: ^7.1.0

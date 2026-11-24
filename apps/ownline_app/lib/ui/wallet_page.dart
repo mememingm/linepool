@@ -8,19 +8,12 @@ import '../core/models.dart';
 import '../core/theme.dart';
 import 'topup_page.dart';
 import 'widgets.dart';
+import 'zoom_route.dart';
 import '../core/i18n.dart';
 
 Future<void> openWallet(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
-  return Navigator.of(context).push(PageRouteBuilder<void>(
-    transitionDuration: const Duration(milliseconds: 460),
-    reverseTransitionDuration: const Duration(milliseconds: 320),
-    pageBuilder: (_, _, _) => WalletPage(state: s),
-    transitionsBuilder: (_, a, _, child) => SlideTransition(
-      position: Tween(begin: const Offset(0, .08), end: Offset.zero).animate(CurvedAnimation(parent: a, curve: M.ease)),
-      child: FadeTransition(opacity: a, child: child),
-    ),
-  ));
+  return Navigator.of(context).push(ZoomRoute<void>(builder: (_) => WalletPage(state: s)));
 }
 
 /// Where the money went: every top-up, purchase, renewal and refund, newest first, grouped by day.
@@ -133,7 +126,7 @@ class _WalletPageState extends State<WalletPage> {
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(L('余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
+                Text(L('余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: C.onInkMuted)),
                 Text(usd(_balance ?? widget.state.user?.pointsBalance ?? 0), style: ts(30, w: FontWeight.w800, c: Colors.white, ls: -.6)),
                 if ((_bonus ?? 0) > 0) Text(L('其中赠送 ${usd(_bonus!)}（不可提现）', 'Includes ${usd(_bonus!)} bonus (not withdrawable)'), style: ts(12, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
               ]),
@@ -163,7 +156,7 @@ class _WalletPageState extends State<WalletPage> {
     final (icon, tint) = switch (e.kind) {
       'RECHARGE' => (Icons.south_west_rounded, C.green),
       'REFUND' => (Icons.undo_rounded, C.green),
-      'REFERRAL' || 'GRANT' => (Icons.card_giftcard_rounded, const Color(0xFFD97706)),
+      'REFERRAL' || 'GRANT' => (Icons.card_giftcard_rounded, C.amber),
       _ when plus => (Icons.south_west_rounded, C.green),
       _ => (Icons.north_east_rounded, C.ink),
     };

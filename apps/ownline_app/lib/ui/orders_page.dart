@@ -8,19 +8,12 @@ import '../core/models.dart';
 import '../core/theme.dart';
 import 'island.dart';
 import 'widgets.dart';
+import 'zoom_route.dart';
 import '../core/i18n.dart';
 
 Future<void> openOrders(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
-  return Navigator.of(context).push(PageRouteBuilder<void>(
-    transitionDuration: const Duration(milliseconds: 460),
-    reverseTransitionDuration: const Duration(milliseconds: 320),
-    pageBuilder: (_, _, _) => OrdersPage(state: s),
-    transitionsBuilder: (_, a, _, child) => SlideTransition(
-      position: Tween(begin: const Offset(0, .08), end: Offset.zero).animate(CurvedAnimation(parent: a, curve: M.ease)),
-      child: FadeTransition(opacity: a, child: child),
-    ),
-  ));
+  return Navigator.of(context).push(ZoomRoute<void>(builder: (_) => OrdersPage(state: s)));
 }
 
 /// Every purchase: what was bought for which number, for how much, and whether it went through. The ledger (账单)
@@ -167,7 +160,7 @@ class _OrdersPageState extends State<OrdersPage> {
   Widget _row(OrderItem o) {
     final open = _open == o.id;
     final (statusText, statusColor) = switch (o.status) {
-      'PENDING' => (L('处理中', 'Processing'), const Color(0xFFD97706)),
+      'PENDING' => (L('处理中', 'Processing'), C.amber),
       'FAILED' => (L('没成功 · 已退回', 'Failed · refunded'), C.red),
       _ => (null, C.ink),
     };
@@ -205,7 +198,7 @@ class _OrdersPageState extends State<OrdersPage> {
             ]),
             if (open) ...[
               const SizedBox(height: 12),
-              const Divider(height: 1, thickness: 1, color: Color(0x0F000000)),
+              const Divider(height: 1, thickness: 1, color: C.hair),
               const SizedBox(height: 10),
               _kv(L('订单号', 'Order no.'), o.orderNo),
               if (o.expiresAt != null) _kv(o.kind == 'HOLD_EXTEND' ? L('保留到', 'Held until') : L('到期', 'Expires'), fullDate(o.expiresAt!.toLocal())),

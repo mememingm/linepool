@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
-import 'ambient.dart';
 import 'number_card.dart';
 import 'paint/skins.dart';
 import 'widgets.dart';
@@ -91,14 +90,10 @@ class _SkinSheetState extends State<_SkinSheet> {
                 );
               },
               child: Center(
-                child: ValueListenableBuilder<Offset>(
-                  valueListenable: Tilt.notifier,
-                  builder: (_, t, _) => NumberCard(
+                child: NumberCard(
                     width: w,
-                    tilt: i == _cur ? t : Offset.zero,
                     face: CardFace(national: l.national, area: l.area, skin: pickerSkins[i], name: s.titleOf(l), days: l.active ? l.daysLeft : null, services: s.servicesFor(l), issued: l.startedAt.toLocal()),
                   ),
-                ),
               ),
             ),
           ),
@@ -144,7 +139,7 @@ class _SkinSheetState extends State<_SkinSheet> {
               duration: M.fast,
               height: 56,
               alignment: Alignment.center,
-              decoration: BoxDecoration(color: using ? const Color(0x0F000000) : C.ink, borderRadius: BorderRadius.circular(99)),
+              decoration: BoxDecoration(color: using ? C.hair : C.ink, borderRadius: BorderRadius.circular(99)),
               child: Text(using ? L('正在使用', 'In use') : L('用这个卡面', 'Use this face'), style: ts(15.5, w: FontWeight.w800, c: using ? C.muted : Colors.white)),
             ),
           ),

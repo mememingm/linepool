@@ -11,19 +11,13 @@ import '../core/theme.dart';
 import 'messages_sheet.dart' show Segmented;
 import 'campaigns.dart';
 import 'widgets.dart';
+import 'zoom_route.dart';
 import '../core/i18n.dart';
+import '../core/native.dart';
 
 Future<void> openInvite(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
-  return Navigator.of(context).push(PageRouteBuilder<void>(
-    transitionDuration: const Duration(milliseconds: 460),
-    reverseTransitionDuration: const Duration(milliseconds: 320),
-    pageBuilder: (_, _, _) => InvitePage(state: s),
-    transitionsBuilder: (_, a, _, child) => SlideTransition(
-      position: Tween(begin: const Offset(0, .08), end: Offset.zero).animate(CurvedAnimation(parent: a, curve: M.ease)),
-      child: FadeTransition(opacity: a, child: child),
-    ),
-  ));
+  return Navigator.of(context).push(ZoomRoute<void>(builder: (_) => InvitePage(state: s)));
 }
 
 /// Entry on 我的.
@@ -42,8 +36,6 @@ class InviteBanner extends StatelessWidget {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(L('邀请好友，拿消费返利', 'Invite friends, earn rewards'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(15.5, w: FontWeight.w800, c: Colors.white)),
-              const SizedBox(height: 2),
-              Text(L('好友每买一次，你都有一份', 'A share of every purchase they make'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
             ]),
           ),
           const Icon(Icons.chevron_right_rounded, color: Color(0x99FFFFFF)),
@@ -115,6 +107,13 @@ class _InvitePageState extends State<InvitePage> {
 
   String get _link => '${Api.base}/?invite=${_r!.code}';
 
+  /// The phone's own "share to…" sheet; the text is on the clipboard too, for apps that are not in the sheet.
+  void _share(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    HapticFeedback.selectionClick();
+    Native.share(text);
+  }
+
   void _copy(String text, String toast) {
     Clipboard.setData(ClipboardData(text: text));
     HapticFeedback.mediumImpact();
@@ -161,7 +160,7 @@ class _InvitePageState extends State<InvitePage> {
                 _hero(r),
                 const SizedBox(height: 12),
                 Row(children: [
-                  Expanded(child: _bigButton(L('复制邀请链接', 'Copy invite link'), Icons.link_rounded, true, () => _copy(L('我在用 OwnLine 收美国手机验证码，用我的链接注册：$_link', 'I get US phone verification codes with OwnLine. Sign up with my link: $_link'), L('邀请链接已复制，发给朋友吧', 'Invite link copied — send it to a friend')))),
+                  Expanded(child: _bigButton(L('分享邀请链接', 'Share invite link'), Icons.ios_share_rounded, true, () => _share(L('我在用 OwnLine 收美国手机验证码，用我的链接注册：$_link', 'I get US phone verification codes with OwnLine. Sign up with my link: $_link')))),
                   const SizedBox(width: 10),
                   Expanded(child: _bigButton(L('复制邀请码', 'Copy invite code'), Icons.content_copy_rounded, false, () => _copy(r.code, L('邀请码 ${r.code} 已复制', 'Invite code ${r.code} copied')))),
                 ]),
@@ -327,7 +326,7 @@ class _InvitePageState extends State<InvitePage> {
       for (final w in _rewards)
         row(
           w.status == 'REVOKED' ? Icons.undo_rounded : Icons.redeem_rounded,
-          w.status == 'GRANTED' ? C.green : w.status == 'PENDING' ? const Color(0xFFD97706) : C.muted,
+          w.status == 'GRANTED' ? C.green : w.status == 'PENDING' ? C.amber : C.muted,
           L('${w.friend} 消费 ${usd(w.orderPoints)}', '${w.friend} spent ${usd(w.orderPoints)}'),
           '${dayLabel(w.createdAt.toLocal())} ${clock(w.createdAt.toLocal())}',
           '${w.status == 'REVOKED' ? '' : '+'}${usd(w.points)}',

@@ -20,7 +20,7 @@ import '../core/i18n.dart';
 /// Shown in 我的; keep in step with pubspec.yaml.
 String get appVersion => Updater.versionName;
 
-/// 我的, top to bottom in the order people need it: who is signed in, the money (and the two things done with it),
+/// 我的, top to bottom in the order people need it: the money (and the two things done with it),
 /// the invite, then records, then account and help. Sign-out sits apart so it is never hit on the way to something.
 class MePage extends StatefulWidget {
   const MePage({super.key, required this.state});
@@ -43,42 +43,17 @@ class _MePageState extends State<MePage> {
     final top = MediaQuery.paddingOf(context).top;
     final u = state.user;
     final cents = u?.pointsBalance ?? 0;
-    final name = (u?.displayName ?? '').trim();
-    final email = u?.email ?? '';
     final contact = state.supportContact ?? '';
     return ListView(
       physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.fromLTRB(20, top + 12, 20, 140),
       children: [
-        // Who is signed in. Tapping the name edits it; the email is the login and cannot change here.
-        Press(
-          scale: .98,
-          onTap: () => showNameSheet(context, state),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(4, 4, 4, 18),
-            child: Row(children: [
-              Ava((name.isNotEmpty ? name : email).characters.first.toUpperCase(), C.ink, size: 52),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [
-                    Flexible(child: Text(name.isNotEmpty ? name : L('设置昵称', 'Set a nickname'), style: ts(20, w: FontWeight.w800, c: name.isNotEmpty ? C.ink : C.muted), overflow: TextOverflow.ellipsis)),
-                    const SizedBox(width: 6),
-                    const Icon(Icons.edit_rounded, size: 16, color: C.muted),
-                  ]),
-                  const SizedBox(height: 2),
-                  Text(email, style: ts(13, w: FontWeight.w500, c: C.muted), overflow: TextOverflow.ellipsis),
-                ]),
-              ),
-            ]),
-          ),
-        ),
         // The money: how much, top up, and where it went.
         Container(
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
           decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(26)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(L('余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
+            Text(L('余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: C.onInkMuted)),
             const SizedBox(height: 2),
             TweenAnimationBuilder<double>(
               tween: Tween(begin: cents / 100, end: cents / 100),
@@ -97,37 +72,26 @@ class _MePageState extends State<MePage> {
         const SizedBox(height: 16),
         Press(scale: .98, onTap: () => openInvite(context, state), child: const InviteBanner()),
         const SizedBox(height: 16),
-        _group([
-          _row(Icons.shopping_bag_rounded, L('订单', 'Orders'), () => openOrders(context, state), detail: L('开卡和续费记录', 'Numbers and renewals')),
-          _row(Icons.style_rounded, L('卡面图鉴', 'Card gallery'), () => openGallery(context, state)),
-          if (Campaigns.giftCodes) _row(Icons.confirmation_number_rounded, L('兑换码', 'Gift code'), () => showRedeemSheet(context, state)),
+        Group(children: [
+          ListRow(icon: Icons.shopping_bag_rounded, title: L('订单', 'Orders'), onTap: () => openOrders(context, state)),
+          ListRow(icon: Icons.style_rounded, title: L('卡面图鉴', 'Card gallery'), onTap: () => openGallery(context, state)),
+          if (Campaigns.giftCodes) ListRow(icon: Icons.confirmation_number_rounded, title: L('兑换码', 'Gift code'), onTap: () => showRedeemSheet(context, state)),
         ]),
         const SizedBox(height: 16),
-        _group([
+        Group(children: [
           // Language: the switch itself sits in the row, one tap, no sheet.
-          SizedBox(
-            height: 56,
-            child: Row(children: [
-              const SizedBox(width: 18),
-              const Icon(Icons.translate_rounded, size: 20, color: C.muted),
-              const SizedBox(width: 20),
-              Text(L('语言', 'Language'), style: ts(15, w: FontWeight.w600)),
-              const Spacer(),
-              const LangSwitch(),
-              const SizedBox(width: 12),
-            ]),
-          ),
-          _row(Icons.key_rounded, L('修改密码', 'Change password'), () => showPasswordSheet(context, state)),
-          if (contact.isNotEmpty) _row(Icons.support_agent_rounded, L('联系客服', 'Contact support'), () => showSupportSheet(context, contact)),
-          _row(Icons.public_rounded, L('网页版', 'Website'), () => _web('/'), external: true),
-          _row(Icons.system_update_rounded, L('检查更新', 'Check for updates'), () => Updater.checkByHand(context), detail: 'v$appVersion'),
+          ListRow(icon: Icons.translate_rounded, title: L('语言', 'Language'), onTap: null, trailing: const LangSwitch()),
+          ListRow(icon: Icons.key_rounded, title: L('修改密码', 'Change password'), onTap: () => showPasswordSheet(context, state)),
+          if (contact.isNotEmpty) ListRow(icon: Icons.support_agent_rounded, title: L('联系客服', 'Contact support'), onTap: () => showSupportSheet(context, contact)),
+          ListRow(icon: Icons.public_rounded, title: L('网页版', 'Website'), onTap: () => _web('/'), external: true),
+          ListRow(icon: Icons.system_update_rounded, title: L('检查更新', 'Check for updates'), onTap: () => Updater.checkByHand(context), detail: 'v$appVersion'),
         ]),
         const SizedBox(height: 16),
-        _group([
+        Group(children: [
           Press(
             scale: .98,
             onTap: () => _confirmLogout(context),
-            child: SizedBox(height: 56, child: Center(child: Text(L('退出登录', 'Sign out'), style: ts(15, w: FontWeight.w700, c: C.red)))),
+            child: SizedBox(height: 56, child: Center(child: Text(L('退出登录', 'Sign out'), style: ts(15, w: FontWeight.w500, c: C.red)))),
           ),
         ]),
       ],
@@ -150,16 +114,6 @@ class _MePageState extends State<MePage> {
         ),
       );
 
-  Widget _group(List<Widget> rows) => Container(
-        decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
-        child: Column(children: [
-          for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0) const Padding(padding: EdgeInsets.only(left: 58), child: Divider(height: 1, thickness: 1, color: Color(0x0F000000))),
-            rows[i],
-          ],
-        ]),
-      );
-
   void _web(String path) => launchUrl(Uri.parse('${Api.base}$path'), mode: LaunchMode.externalApplication);
 
   Future<void> _confirmLogout(BuildContext context) async {
@@ -178,25 +132,4 @@ class _MePageState extends State<MePage> {
     );
     if (ok == true) state.logout();
   }
-
-  /// One row: what it is, a short hint of what is behind it (so rows differ), and where it leads.
-  Widget _row(IconData icon, String text, VoidCallback onTap, {String? detail, bool external = false}) => Press(
-        scale: .98,
-        onTap: onTap,
-        child: SizedBox(
-          height: 56,
-          child: Row(children: [
-            const SizedBox(width: 18),
-            Icon(icon, size: 20, color: C.muted),
-            const SizedBox(width: 20),
-            Text(text, style: ts(15, w: FontWeight.w600)),
-            const SizedBox(width: 12),
-            Expanded(child: Text(detail ?? '', textAlign: TextAlign.right, style: ts(13, w: FontWeight.w500, c: C.muted), overflow: TextOverflow.ellipsis)),
-            Padding(
-              padding: const EdgeInsets.only(left: 4, right: 12),
-              child: Icon(external ? Icons.open_in_new_rounded : Icons.chevron_right_rounded, size: external ? 17 : 22, color: C.muted),
-            ),
-          ]),
-        ),
-      );
 }

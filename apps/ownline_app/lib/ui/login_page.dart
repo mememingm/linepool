@@ -8,7 +8,6 @@ import '../core/api.dart';
 import '../core/app_state.dart';
 import '../core/i18n.dart';
 import '../core/theme.dart';
-import 'ambient.dart';
 import 'number_card.dart';
 import 'paint/logo.dart';
 import 'splash.dart';
@@ -109,10 +108,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                       valueListenable: Handoff.covering,
                       // Hidden while the splash card stands in for it, so it is not seen twice.
                       builder: (_, covering, child) => Opacity(opacity: covering ? 0 : 1, child: child),
-                      child: ValueListenableBuilder<Offset>(
-                        valueListenable: Tilt.notifier,
-                        builder: (_, t, _) => SizedBox(key: _cardKey, width: cardW, height: cardW / cardRatio, child: NumberCard(width: cardW, face: splashFace, tilt: t)),
-                      ),
+                      child: SizedBox(key: _cardKey, width: cardW, height: cardW / cardRatio, child: NumberCard(width: cardW, face: splashFace)),
                     ),
                   ),
                 ),

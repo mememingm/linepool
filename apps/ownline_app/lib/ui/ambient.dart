@@ -1,7 +1,4 @@
-import 'dart:async';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:sensors_plus/sensors_plus.dart';
 
 /// Two soft colour fields behind the page that follow the current card (or pack).
 class Ambient {
@@ -62,29 +59,5 @@ class AmbientView extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-/// Device tilt from the accelerometer, smoothed, in -1..1 on each axis. Drives card and pack reflections.
-class Tilt {
-  static final notifier = ValueNotifier<Offset>(Offset.zero);
-  static StreamSubscription<AccelerometerEvent>? _sub;
-  static Offset _v = Offset.zero;
-  static int updates = 0;
-
-  static void start() {
-    _sub ??= accelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen((e) {
-      final target = Offset((-e.x / 4).clamp(-1.0, 1.0), ((e.y - 7) / 4).clamp(-1.0, 1.0));
-      _v = Offset.lerp(_v, target, .12)!;
-      if ((_v - notifier.value).distance > .01) {
-        notifier.value = _v;
-        updates++;
-      }
-    }, onError: (Object _) {}, cancelOnError: true);
-  }
-
-  static void stop() {
-    _sub?.cancel();
-    _sub = null;
   }
 }

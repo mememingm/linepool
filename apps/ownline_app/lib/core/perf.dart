@@ -2,7 +2,6 @@
 
 import 'package:flutter/scheduler.dart';
 
-import '../ui/ambient.dart';
 
 /// Frame-time log for tuning, only in builds made with --dart-define=PERF=1.
 /// Every second with frames prints: frames, build avg/max, raster avg/max, frames over 16.7 ms.
@@ -25,8 +24,7 @@ class Perf {
       String avg(List<double> l) => (l.reduce((a, c) => a + c) / l.length).toStringAsFixed(1);
       String max(List<double> l) => l.reduce((a, c) => a > c ? a : c).toStringAsFixed(1);
       // ignore: avoid_print
-      print('PERF n=${_f.length} build=${avg(b)}/${max(b)} raster=${avg(r)}/${max(r)} jank=$jank tilt=${Tilt.updates}');
-      Tilt.updates = 0;
+      print('PERF n=${_f.length} build=${avg(b)}/${max(b)} raster=${avg(r)}/${max(r)} jank=$jank');
       _f.clear();
     });
   }

@@ -1,5 +1,8 @@
 package net.ownline.ownline_app
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -17,6 +20,40 @@ class MainActivity : FlutterActivity() {
                 result.success(Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID))
             } else {
                 result.notImplemented()
+            }
+        }
+        // Background waiting for a code, the code notification, and the system share sheet (see Waiting.kt).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ownline/native").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "askNotify" -> {
+                    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
+                    }
+                    result.success(null)
+                }
+                "waitStart" -> {
+                    try {
+                        Waiting.start(applicationContext, call.argument<String>("number"))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        // Starting a foreground service from the background is refused on Android 12+; nothing to do.
+                        result.success(false)
+                    }
+                }
+                "waitStop" -> {
+                    Waiting.stop(applicationContext)
+                    result.success(null)
+                }
+                "code" -> {
+                    Waiting.code(applicationContext, call.argument<String>("title") ?: "", call.argument<String>("body") ?: "", call.argument<String>("code"))
+                    result.success(null)
+                }
+                "share" -> {
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, call.argument<String>("text") ?: "")
+                    startActivity(Intent.createChooser(send, null))
+                    result.success(null)
+                }
+                else -> result.notImplemented()
             }
         }
     }

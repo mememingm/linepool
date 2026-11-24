@@ -241,7 +241,7 @@ class _MsgTileState extends State<MsgTile> {
                 height: 40,
                 alignment: Alignment.center,
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(color: _done ? C.ink : const Color(0x0F000000), borderRadius: BorderRadius.circular(12)),
+                decoration: BoxDecoration(color: _done ? C.ink : C.hair, borderRadius: BorderRadius.circular(12)),
                 child: AnimatedSwitcher(
                   duration: M.fast,
                   child: _done
@@ -267,7 +267,7 @@ class Segmented extends StatelessWidget {
   Widget build(BuildContext context) => Container(
         height: 40,
         padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(color: const Color(0x0F000000), borderRadius: BorderRadius.circular(12)),
+        decoration: BoxDecoration(color: C.hair, borderRadius: BorderRadius.circular(12)),
         child: LayoutBuilder(builder: (context, box) {
           final w = box.maxWidth / labels.length;
           return Stack(children: [

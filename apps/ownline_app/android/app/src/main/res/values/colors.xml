@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="brand_paper">#ECEAE6</color>
+    <!-- Launcher icon tile: white (2026-11-24: on the home screen the paper tone read as a grey, dirty tile). -->
+    <color name="icon_bg">#FFFFFF</color>
 </resources>

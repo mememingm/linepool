@@ -16,16 +16,30 @@ class Press extends StatefulWidget {
   final Widget child;
   final VoidCallback? onTap;
   final double scale;
+
+  /// The rect of the control tapped last, and when.
+  static (Rect, DateTime)? lastTapped;
+
   @override
   State<Press> createState() => _PressState();
 }
 
 class _PressState extends State<Press> {
   bool _down = false;
+
+  /// Remembers where this control is on screen as it is tapped, so a page it opens can grow out of it (ZoomRoute).
+  void _mark() {
+    final box = context.findRenderObject();
+    if (box is RenderBox && box.hasSize) Press.lastTapped = (box.localToGlobal(Offset.zero) & box.size, DateTime.now());
+  }
+
   @override
   Widget build(BuildContext context) => GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTapDown: (_) => setState(() => _down = true),
+        onTapDown: (_) {
+          _mark();
+          setState(() => _down = true);
+        },
         onTapCancel: () => setState(() => _down = false),
         onTapUp: (_) => setState(() => _down = false),
         onTap: widget.onTap,
@@ -263,9 +277,110 @@ class LangSwitch extends StatelessWidget {
       label: 'Language',
       child: Container(
         padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(color: dark ? const Color(0x1FFFFFFF) : const Color(0x0F000000), borderRadius: BorderRadius.circular(99)),
+        decoration: BoxDecoration(color: dark ? const Color(0x1FFFFFFF) : C.hair, borderRadius: BorderRadius.circular(99)),
         child: Row(mainAxisSize: MainAxisSize.min, children: [seg('中', false), seg('EN', true)]),
       ),
     );
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The shared component set (2026-11-24). Pages build from these instead of drawing their own look-alike copies, so a
+// group, a row, a chip and a button are the same thing on every screen.
+
+/// A rounded group of rows on the paper surface, hairlines between them (inset past the row icon).
+class Group extends StatelessWidget {
+  const Group({super.key, required this.children});
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) => Container(
+        decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
+        child: Column(children: [
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0) const Padding(padding: EdgeInsets.only(left: 58), child: Divider(height: 1, thickness: 1, color: C.hair)),
+            children[i],
+          ],
+        ]),
+      );
+}
+
+/// One row of a [Group]: icon, title, an optional short detail, and a chevron (or the "opens outside" mark).
+class ListRow extends StatelessWidget {
+  const ListRow({super.key, required this.icon, required this.title, required this.onTap, this.detail, this.external = false, this.trailing});
+  final IconData icon;
+  final String title;
+  final String? detail;
+  final VoidCallback? onTap;
+  final bool external;
+  /// Replaces the detail and chevron (e.g. a switch that works in place).
+  final Widget? trailing;
+  @override
+  Widget build(BuildContext context) => Press(
+        scale: .98,
+        onTap: onTap,
+        child: SizedBox(
+          height: 56,
+          child: Row(children: [
+            const SizedBox(width: 18),
+            Icon(icon, size: 20, color: C.muted),
+            const SizedBox(width: 20),
+            Text(title, style: ts(15, w: FontWeight.w500)),
+            const SizedBox(width: 12),
+            if (trailing != null) ...[const Spacer(), trailing!, const SizedBox(width: 12)] else ...[
+              Expanded(child: Text(detail ?? '', textAlign: TextAlign.right, style: ts(13, w: FontWeight.w500, c: C.muted), overflow: TextOverflow.ellipsis)),
+              Padding(
+                padding: const EdgeInsets.only(left: 4, right: 12),
+                child: Icon(external ? Icons.open_in_new_rounded : Icons.chevron_right_rounded, size: 20, color: C.muted),
+              ),
+            ],
+          ]),
+        ),
+      );
+}
+
+/// A small light chip at the top of a page: an optional icon and a label (pick a number, area, balance…).
+class Pill extends StatelessWidget {
+  const Pill({super.key, required this.label, this.icon, this.trailingIcon, this.onTap});
+  final String label;
+  final IconData? icon, trailingIcon;
+  final VoidCallback? onTap;
+  @override
+  Widget build(BuildContext context) => Press(
+        onTap: onTap,
+        child: Container(
+          height: 36,
+          padding: EdgeInsets.only(left: 12, right: trailingIcon == null ? 12 : 8),
+          decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (icon != null) ...[Icon(icon, size: 16), const SizedBox(width: 6)],
+            Text(label, style: ts(13)),
+            if (trailingIcon != null) ...[const SizedBox(width: 2), Icon(trailingIcon, size: 16, color: C.muted)],
+          ]),
+        ),
+      );
+}
+
+/// The page's one main action: a full-width ink pill. [onTap] null = disabled.
+class InkButton extends StatelessWidget {
+  const InkButton(this.label, {super.key, required this.onTap, this.icon});
+  final String label;
+  final IconData? icon;
+  final VoidCallback? onTap;
+  @override
+  Widget build(BuildContext context) => Press(
+        onTap: onTap,
+        child: AnimatedOpacity(
+          duration: M.fast,
+          opacity: onTap == null ? .4 : 1,
+          child: Container(
+            height: 54,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (icon != null) ...[Icon(icon, size: 18, color: Colors.white), const SizedBox(width: 8)],
+              Text(label, style: ts(15, c: Colors.white)),
+            ]),
+          ),
+        ),
+      );
 }

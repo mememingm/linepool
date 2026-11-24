@@ -9,6 +9,7 @@ import 'numbers_page.dart';
 import 'other_pages.dart';
 import 'packs_page.dart';
 import 'splash.dart';
+import 'tab_dock.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
@@ -101,12 +102,12 @@ class _ShellState extends State<Shell> {
             // two whole pages off-screen on every frame of the switch, which is where the stutter came from.
             child: AnimatedOpacity(
               opacity: i == _tab ? 1 : 0,
-              duration: i == _tab ? M.fast : Duration.zero,
-              curve: M.ease,
+              duration: i == _tab ? const Duration(milliseconds: 220) : Duration.zero,
+              curve: Curves.easeInOut,
               child: AnimatedSlide(
-                offset: i == _tab ? Offset.zero : Offset(i < _tab ? -.04 : .04, 0),
-                duration: i == _tab ? M.mid : Duration.zero,
-                curve: M.spring,
+                offset: i == _tab ? Offset.zero : Offset(i < _tab ? -.015 : .015, 0),
+                duration: i == _tab ? const Duration(milliseconds: 260) : Duration.zero,
+                curve: Curves.easeOutCubic,
                 // Hidden tabs stay built (so switching back is instant) but their animations pause.
                 child: TickerMode(enabled: i == _tab, child: RepaintBoundary(child: pages[i])),
               ),
@@ -126,51 +127,13 @@ class _ShellState extends State<Shell> {
               top: false,
               child: Padding(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: C.sheet, // opaque: rows scrolled underneath used to show through
-                      borderRadius: BorderRadius.circular(99),
-                      boxShadow: const [BoxShadow(color: Color(0x1F000000), blurRadius: 24, offset: Offset(0, 12)), BoxShadow(color: Color(0x0A000000), spreadRadius: 1)],
-                    ),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [for (var i = 0; i < 4; i++) _tabBtn(i)]),
-                  ),
-                ),
+                child: Center(child: TabDock(index: _tab, icons: _icons, labels: _names, onSelect: _go)),
               ),
             ),
           )),
         ),
       ]),
     ),
-    );
-  }
-
-  /// Every tab shows its label (icons alone are guesswork); the current one sits on an ink pill.
-  Widget _tabBtn(int i) {
-    final on = i == _tab;
-    return GestureDetector(
-      onTap: () => _go(i),
-      behavior: HitTestBehavior.opaque,
-      child: AnimatedContainer(
-        duration: M.mid,
-        curve: M.spring,
-        width: 74,
-        height: 54,
-        decoration: BoxDecoration(color: on ? C.ink : Colors.transparent, borderRadius: BorderRadius.circular(99)),
-        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          TweenAnimationBuilder<double>(
-            key: ValueKey('$i-$on'),
-            tween: Tween(begin: on ? 1.25 : 1, end: 1),
-            duration: M.mid,
-            curve: M.spring,
-            builder: (_, v, child) => Transform.scale(scale: v, child: child),
-            child: Icon(_icons[i], size: 21, color: on ? Colors.white : C.muted),
-          ),
-          const SizedBox(height: 2),
-          Text(_names[i], style: ts(11, w: FontWeight.w700, c: on ? Colors.white : C.muted)),
-        ]),
-      ),
     );
   }
 }

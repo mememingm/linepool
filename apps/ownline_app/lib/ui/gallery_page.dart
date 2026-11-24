@@ -4,19 +4,19 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
-import 'ambient.dart';
 import 'number_card.dart';
 import 'paint/skins.dart';
 import 'skin_sheet.dart';
 import 'reveal_stage.dart';
 import 'touch_fx.dart';
 import 'widgets.dart';
+import 'zoom_route.dart';
 import '../core/i18n.dart';
 
 /// Every face at once, drawn with one of the user's own numbers so the data-driven ones show real stars and stickers.
 Future<void> openGallery(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
-  return Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => GalleryPage(state: s)));
+  return Navigator.of(context).push(ZoomRoute<void>(builder: (_) => GalleryPage(state: s)));
 }
 
 class GalleryPage extends StatelessWidget {
@@ -54,11 +54,8 @@ class GalleryPage extends StatelessWidget {
                   onLongPress: () => _demoReveal(context, skin),
                   child: TouchFx(
                   skin: skin,
-                  child: ValueListenableBuilder<Offset>(
-                  valueListenable: Tilt.notifier,
-                  builder: (_, t, _) => NumberCard(
+                  child: NumberCard(
                     width: w,
-                    tilt: t,
                     face: CardFace(
                       national: l?.national ?? '2135550147',
                       area: l?.area ?? '213',
@@ -69,7 +66,6 @@ class GalleryPage extends StatelessWidget {
                       issued: l?.startedAt.toLocal(),
                     ),
                   ),
-                ),
                 ),
                 ),
               ),

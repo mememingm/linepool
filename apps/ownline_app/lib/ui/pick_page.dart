@@ -10,20 +10,13 @@ import '../core/models.dart';
 import '../core/theme.dart';
 import 'topup_page.dart';
 import 'widgets.dart';
+import 'zoom_route.dart';
 import '../core/i18n.dart';
 
 /// Opens self-pick; completes with the new lease id when a number was bought.
 Future<String?> openPick(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
-  return Navigator.of(context).push<String>(PageRouteBuilder<String>(
-    transitionDuration: const Duration(milliseconds: 460),
-    reverseTransitionDuration: const Duration(milliseconds: 320),
-    pageBuilder: (_, _, _) => PickPage(state: s),
-    transitionsBuilder: (_, a, _, child) => SlideTransition(
-      position: Tween(begin: const Offset(0, .08), end: Offset.zero).animate(CurvedAnimation(parent: a, curve: M.ease)),
-      child: FadeTransition(opacity: a, child: child),
-    ),
-  ));
+  return Navigator.of(context).push<String>(ZoomRoute<String>(builder: (_) => PickPage(state: s)));
 }
 
 /// Self-pick (the website's /buy/pick): choose an area code, type digits that must appear in the number, tap one to
@@ -159,7 +152,7 @@ class _PickPageState extends State<PickPage> {
                     decoration: BoxDecoration(color: _area == a?.code ? C.ink : C.surface, borderRadius: BorderRadius.circular(14)),
                     child: Text.rich(TextSpan(children: [
                       TextSpan(text: a == null ? L('任意', 'Any') : a.code, style: ts(15, w: FontWeight.w800, c: _area == a?.code ? Colors.white : C.ink)),
-                      if (a != null) TextSpan(text: '  ${_city(a.code, a.city)}${a.available}${L(' 个', '')}', style: ts(12, w: FontWeight.w500, c: _area == a.code ? const Color(0xB3FFFFFF) : C.muted)),
+                      if (a != null) TextSpan(text: '  ${_city(a.code, a.city)}${a.available}${L(' 个', '')}', style: ts(12, w: FontWeight.w500, c: _area == a.code ? C.onInkMuted : C.muted)),
                     ])),
                   ),
                 ),
@@ -496,10 +489,7 @@ class _BuySheetState extends State<_BuySheet> {
         if (_err != null) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_err!, style: ts(13.5, w: FontWeight.w600, c: _gone ? C.ink : C.red, h: 1.5))),
         const SizedBox(height: 16),
         if (_gone)
-          Press(
-            onTap: () => Navigator.pop(context),
-            child: Container(height: 56, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('换一个', 'Pick another'), style: ts(15.5, w: FontWeight.w800, c: Colors.white))),
-          )
+          InkButton(L('换一个', 'Pick another'), onTap: () => Navigator.pop(context))
         else if (p != null) ...[
           Press(
             onTap: _busy ? null : _pay,

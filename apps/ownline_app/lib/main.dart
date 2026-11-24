@@ -46,7 +46,6 @@ class _OwnLineAppState extends State<OwnLineApp> {
     state.addListener(_sessionChanged);
     Lang.notifier.addListener(_relabel);
     state.start();
-    Tilt.start();
   }
 
   void _sessionChanged() {
@@ -75,7 +74,6 @@ class _OwnLineAppState extends State<OwnLineApp> {
   @override
   void dispose() {
     Lang.notifier.removeListener(_relabel);
-    Tilt.stop();
     state.removeListener(_sessionChanged);
     state.dispose();
     super.dispose();

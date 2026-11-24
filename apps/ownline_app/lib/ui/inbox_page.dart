@@ -18,6 +18,7 @@ import 'paint/skins.dart';
 import 'renew_sheet.dart';
 import 'splash.dart';
 import 'touch_fx.dart';
+import 'logo_refresh.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
@@ -31,8 +32,6 @@ class InboxPage extends StatefulWidget {
   @override
   State<InboxPage> createState() => _InboxPageState();
 }
-
-final _still = ValueNotifier<Offset>(Offset.zero);
 
 class _InboxPageState extends State<InboxPage> {
   final _pc = PageController(viewportFraction: .86);
@@ -213,6 +212,7 @@ class _InboxPageState extends State<InboxPage> {
 
   void _copyNumber(Lease l) {
     Clipboard.setData(ClipboardData(text: l.number));
+    s.waitForCode(l);
     HapticFeedback.mediumImpact();
     Island.copied(formatNational(l.national));
   }
@@ -230,16 +230,14 @@ class _InboxPageState extends State<InboxPage> {
     if (widget.active && lease.unread > 0) WidgetsBinding.instance.addPostFrameCallback((_) => s.markSeen(lease));
     final services = servicesOf(msgs);
     final other = notices(msgs);
-    return RefreshIndicator(
-      color: C.ink,
-      backgroundColor: C.sheet,
-      displacement: top + 30,
+    return LogoRefresh(
       onRefresh: s.refresh,
       child: CustomScrollView(
         physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
         slivers: [
           SliverToBoxAdapter(child: SizedBox(height: top + 8)),
-          SliverToBoxAdapter(child: Arrive(order: 0, from: -10, child: _header(lease))),
+          // One number: nothing to switch between, so no header. Several: only where you are among them (the card names it).
+          SliverToBoxAdapter(child: leases.length > 1 ? Arrive(order: 0, from: -10, child: _header(lease)) : const SizedBox(height: 12)),
           SliverToBoxAdapter(
             child: AnimatedSize(
               duration: M.mid,
@@ -249,11 +247,11 @@ class _InboxPageState extends State<InboxPage> {
                       padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                        decoration: BoxDecoration(color: const Color(0x14D97706), borderRadius: BorderRadius.circular(14)),
+                        decoration: BoxDecoration(color: C.amber.withValues(alpha: .08), borderRadius: BorderRadius.circular(14)),
                         child: Row(children: [
-                          const Icon(Icons.cloud_off_rounded, size: 18, color: Color(0xFFB45309)),
-                          const SizedBox(width: 10),
-                          Expanded(child: Text(L('连不上服务器，显示的是上次的数据。下拉重试。', 'Can\'t reach the server; showing the last data. Pull down to retry.'), style: ts(13, w: FontWeight.w600, c: const Color(0xFF92400E)))),
+                          const Icon(Icons.cloud_off_rounded, size: 16, color: C.amber),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(L('连不上服务器 · 下拉重试', 'Offline · pull to retry'), style: ts(13, w: FontWeight.w500, c: C.amber))),
                         ]),
                       ),
                     )
@@ -286,6 +284,7 @@ class _InboxPageState extends State<InboxPage> {
                       highlight: latest != null && latest.id == _highlight,
                       error: msgs.isEmpty ? s.error : null,
                       onCopyNumber: () => _copyNumber(lease),
+                      onDemo: () => s.demoArrival(lease),
                       onRenew: () => showRenewSheet(context, s, lease),
                     ),
                     // With a single service the strip would only repeat the code above.
@@ -302,8 +301,8 @@ class _InboxPageState extends State<InboxPage> {
           if (services.length > 1) SliverToBoxAdapter(child: Arrive(order: 2, child: _serviceStrip(lease, services))),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 24, 20, 140),
-              child: Arrive(order: 3, child: _folders(lease, msgs, other)),
+              padding: EdgeInsets.fromLTRB(20, 24, 20, msgs.isEmpty ? 116 : 140),
+              child: msgs.isEmpty ? null : Arrive(order: 3, child: _folders(lease, msgs, other)),
             ),
           ),
         ],
@@ -319,24 +318,19 @@ class _InboxPageState extends State<InboxPage> {
             child: GestureDetector(
               onLongPress: () => s.demoArrival(lease),
               child: Container(
-              height: 40,
-              padding: const EdgeInsets.only(left: 14, right: 10),
-              decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
-              child: Row(children: [
-                AnimatedSwitcher(
-                  duration: M.fast,
-                  transitionBuilder: (c, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, .4), end: Offset.zero).animate(a), child: c)),
-                  child: ConstrainedBox(
-                    key: ValueKey(_cur),
-                    constraints: const BoxConstraints(maxWidth: 170),
-                    child: Text(s.titleOf(lease), style: ts(14, w: FontWeight.w800), maxLines: 1, overflow: TextOverflow.ellipsis),
+                height: 36,
+                padding: const EdgeInsets.only(left: 14, right: 8),
+                decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
+                child: Row(children: [
+                  AnimatedSwitcher(
+                    duration: M.fast,
+                    transitionBuilder: (c, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, .4), end: Offset.zero).animate(a), child: c)),
+                    child: Text('${_cur + 1} / ${leases.length}', key: ValueKey(_cur), style: ts(13, c: C.muted)),
                   ),
-                ),
-                Text('  ${_cur + 1} / ${leases.length}', style: ts(13, w: FontWeight.w600, c: C.muted)),
-                const SizedBox(width: 4),
-                const Icon(Icons.unfold_more_rounded, size: 18, color: C.muted),
-              ]),
-            ),
+                  const SizedBox(width: 2),
+                  const Icon(Icons.unfold_more_rounded, size: 16, color: C.muted),
+                ]),
+              ),
             ),
           ),
           const Spacer(),
@@ -377,21 +371,15 @@ class _InboxPageState extends State<InboxPage> {
                   onLongPress: () => _holdCard(i),
                   child: TouchFx(
                     skin: s.skinOf(l),
-                    // Only the front card follows the phone's tilt; side cards listen to a value that never changes,
-                    // so they do not rebuild on every sensor tick. (Same widget shape either way, so a flip in progress survives.)
-                    child: ValueListenableBuilder<Offset>(
-                      valueListenable: i == _cur ? Tilt.notifier : _still,
-                      builder: (_, t, _) => NumberCard(
+                    child: NumberCard(
                         // The front card is drawn at once (never its placeholder colours): it is what the splash
                         // lands on and what the user looks at. Neighbours are baked ahead in the background.
                         eager: i == _cur,
                         width: cardW,
-                        tilt: i == _cur && _showing == null ? t : Offset.zero,
                         flipped: _showing != null && _showing!.lease.id == l.id,
                         back: _showing != null && _showing!.lease.id == l.id ? CodeBack(msg: _showing!.msg, lease: l, demo: _showing!.demo) : null,
                         face: _face(l),
                       ),
-                    ),
                   ),
                 ),
               ),
@@ -403,7 +391,7 @@ class _InboxPageState extends State<InboxPage> {
   Widget _sectionTitle(String t, String? trailing) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Row(children: [
-          Text(t, style: ts(15, w: FontWeight.w800)),
+          Text(t, style: ts(15)),
           const Spacer(),
           if (trailing != null) Text(trailing, style: ts(13, w: FontWeight.w500, c: C.muted)),
         ]),
@@ -452,62 +440,37 @@ class _InboxPageState extends State<InboxPage> {
   /// Everything else, folded: full history and non-code texts.
   Widget _folders(Lease lease, List<Msg> msgs, List<Msg> other) {
     final title = '${s.titleOf(lease)} · ${formatNational(lease.national)}';
-    return Container(
-      decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
-      child: Column(children: [
-        _folderRow(
-          icon: Icons.forum_rounded,
-          title: L('全部短信', 'All messages'),
-          detail: msgs.isEmpty ? L('暂无', 'None') : L('${msgs.length} 条', '${msgs.length}'),
-          onTap: () => showMessagesSheet(context, title: L('全部短信', 'All messages'), subtitle: title, msgs: msgs, filterable: true,
-              hasOlder: () => s.hasOlder(lease), loadOlder: () => s.loadOlder(lease)),
+    return Group(children: [
+      ListRow(
+        icon: Icons.forum_rounded,
+        title: L('全部短信', 'All messages'),
+        detail: L('${msgs.length} 条', '${msgs.length}'),
+        onTap: () => showMessagesSheet(context, title: L('全部短信', 'All messages'), subtitle: title, msgs: msgs, filterable: true,
+            hasOlder: () => s.hasOlder(lease), loadOlder: () => s.loadOlder(lease)),
+      ),
+      if (other.isNotEmpty)
+        ListRow(
+          icon: Icons.notifications_none_rounded,
+          title: L('通知和营销', 'Notices & promos'),
+          detail: L('${other.length} 条', '${other.length}'),
+          onTap: () => showMessagesSheet(context, title: L('通知和营销', 'Notices & promos'), subtitle: title, msgs: other),
         ),
-        if (other.isNotEmpty) ...[
-          const Padding(padding: EdgeInsets.only(left: 62), child: Divider(height: 1, thickness: 1, color: Color(0x0F000000))),
-          _folderRow(
-            icon: Icons.notifications_none_rounded,
-            title: L('通知和营销', 'Notices & promos'),
-            detail: L('${other.length} 条', '${other.length}'),
-            onTap: () => showMessagesSheet(context, title: L('通知和营销', 'Notices & promos'), subtitle: L('不含验证码的短信，已帮你收起来', 'Messages without a code, tucked away'), msgs: other),
-          ),
-        ],
-      ]),
-    );
+    ]);
   }
-
-  Widget _folderRow({required IconData icon, required String title, required String detail, required VoidCallback onTap}) => Press(
-        scale: .98,
-        onTap: onTap,
-        child: SizedBox(
-          height: 60,
-          child: Row(children: [
-            const SizedBox(width: 18),
-            Icon(icon, size: 22, color: C.muted),
-            const SizedBox(width: 22),
-            Expanded(child: Text(title, style: ts(15, w: FontWeight.w700))),
-            Text(detail, style: ts(13.5, w: FontWeight.w500, c: C.muted)),
-            const SizedBox(width: 6),
-            const Icon(Icons.chevron_right_rounded, size: 22, color: C.muted),
-            const SizedBox(width: 12),
-          ]),
-        ),
-      );
 
   Widget _empty(double top) => Padding(
         padding: EdgeInsets.fromLTRB(24, top + 12, 24, 140),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Spacer(),
           // No sample card here (2026-11-23): new users took "your first card" for a number they had been given.
-          Center(child: Icon(Icons.inbox_rounded, size: 44, color: C.muted)),
+          Center(child: Icon(Icons.inbox_rounded, size: 40, color: C.muted)),
           const SizedBox(height: 16),
-          Center(child: Text(L('还没有号码', 'No numbers yet'), style: ts(20, w: FontWeight.w800))),
-          const SizedBox(height: 6),
-          Center(child: Text(L('开一包，随机抽一个美国号码，验证码会出现在这里。', 'Open a pack to get a random US number; codes will show up here.'), textAlign: TextAlign.center, style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.5))),
+          Center(child: Text(L('还没有号码', 'No numbers yet'), style: ts(20))),
           const SizedBox(height: 20),
           Center(
             child: Press(
               onTap: widget.onBuy,
-              child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡包', 'Open a pack'), style: ts(15, w: FontWeight.w800, c: Colors.white))),
+              child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡', 'Get a number'), style: ts(15, c: Colors.white))),
             ),
           ),
           TrialOffer(state: widget.state),
@@ -516,18 +479,21 @@ class _InboxPageState extends State<InboxPage> {
       );
 }
 
-/// What the selected number needs from the user right now:
+/// What the selected number needs from the user right now, in one block under the card:
 /// a code from the last 10 minutes → that code, big, tap to copy;
-/// otherwise → copy the number to go and sign up (the last code shrinks to one line);
-/// expired → renew.
+/// otherwise → one row: its state on the left, the one action on the right (copy the number, or renew);
+/// the previous code, if any, one quiet line below.
+/// No instructions (2026-11-24): people come here to receive codes; the row says what is happening, the button what to do.
 class _LatestCode extends StatefulWidget {
-  const _LatestCode({required this.lease, required this.msg, required this.highlight, required this.onCopyNumber, required this.onRenew, this.error});
+  const _LatestCode({required this.lease, required this.msg, required this.highlight, required this.onCopyNumber, required this.onRenew, required this.onDemo, this.error});
   final Lease lease;
   final Msg? msg;
   final bool highlight;
   final String? error;
   final VoidCallback onCopyNumber;
   final VoidCallback onRenew;
+  /// Long press on the state line plays a sample arrival (for showing the app to someone).
+  final VoidCallback onDemo;
   @override
   State<_LatestCode> createState() => _LatestCodeState();
 }
@@ -535,6 +501,19 @@ class _LatestCode extends StatefulWidget {
 class _LatestCodeState extends State<_LatestCode> {
   bool _copied = false;
   bool _numCopied = false;
+
+  static const _panel = BoxDecoration(
+    color: C.sheet,
+    borderRadius: BorderRadius.all(Radius.circular(24)),
+    boxShadow: [BoxShadow(color: Color(0x12000000), blurRadius: 20, offset: Offset(0, 10), spreadRadius: -6)],
+  );
+
+  void _flash(void Function(bool) set) {
+    setState(() => set(true));
+    Future.delayed(const Duration(milliseconds: 1500), () {
+      if (mounted) setState(() => set(false));
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -546,10 +525,7 @@ class _LatestCodeState extends State<_LatestCode> {
       scale: .98,
       onTap: () {
         copyCode(m.code!);
-        setState(() => _copied = true);
-        Future.delayed(const Duration(milliseconds: 1500), () {
-          if (mounted) setState(() => _copied = false);
-        });
+        _flash((v) => _copied = v);
       },
       child: AnimatedContainer(
         duration: M.slow,
@@ -557,21 +533,16 @@ class _LatestCodeState extends State<_LatestCode> {
         padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
         decoration: BoxDecoration(
           color: C.sheet,
-          borderRadius: BorderRadius.circular(26),
+          borderRadius: BorderRadius.circular(24),
           border: Border.all(color: widget.highlight ? who.color : const Color(0x00000000), width: 2),
           boxShadow: [BoxShadow(color: widget.highlight ? who.color.withValues(alpha: .35) : const Color(0x12000000), blurRadius: widget.highlight ? 30 : 20, offset: const Offset(0, 10), spreadRadius: -6)],
         ),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Ava.of(who, size: 32),
+            Ava.of(who, size: 28),
             const SizedBox(width: 10),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(who.label, style: ts(15, w: FontWeight.w800), overflow: TextOverflow.ellipsis),
-                Text(L('刚收到的验证码 · ${ago(m.receivedAt.toLocal())}', 'New code · ${ago(m.receivedAt.toLocal())}'), style: ts(12.5, w: FontWeight.w500, c: C.muted)),
-              ]),
-            ),
-            const LiveDot(),
+            Expanded(child: Text(who.label, style: ts(15), overflow: TextOverflow.ellipsis)),
+            Text(ago(m.receivedAt.toLocal()), style: ts(13, w: FontWeight.w500, c: C.muted)),
           ]),
           const SizedBox(height: 14),
           Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -583,104 +554,83 @@ class _LatestCodeState extends State<_LatestCode> {
               ),
             ),
             const SizedBox(width: 12),
-            AnimatedContainer(
-              duration: M.fast,
-              height: 40,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(color: _copied ? C.green : C.ink, borderRadius: BorderRadius.circular(99)),
-              child: Row(children: [
-                Icon(_copied ? Icons.check_rounded : Icons.content_copy_rounded, size: 16, color: Colors.white),
-                const SizedBox(width: 6),
-                Text(_copied ? L('已复制', 'Copied') : L('复制', 'Copy'), style: ts(13.5, c: Colors.white)),
-              ]),
-            ),
+            _pill(_copied ? Icons.check_rounded : Icons.content_copy_rounded, _copied ? L('已复制', 'Copied') : L('复制', 'Copy'), _copied),
           ]),
         ]),
       ),
     );
   }
 
+  /// The one action of the block: a small ink pill (it turns green for a moment once done).
+  Widget _pill(IconData icon, String label, bool done) => AnimatedContainer(
+        duration: M.fast,
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        decoration: BoxDecoration(color: done ? C.green : C.ink, borderRadius: BorderRadius.circular(99)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 16, color: Colors.white),
+          const SizedBox(width: 6),
+          Text(label, style: ts(13, c: Colors.white)),
+        ]),
+      );
+
   /// 384920 → 384 920: easier to read across to another app.
   String _spaced(String c) => c.length == 6 ? '${c.substring(0, 3)} ${c.substring(3)}' : c;
 
-  /// No usable code: the next step is to use the number (or renew it). The previous code, if any, stays one tap away.
   Widget _idle(Msg? last) {
     final l = widget.lease;
-    final canRenew = l.renewable || l.status == 'HELD';
+    final canRenew = !l.active && (l.renewable || l.status == 'HELD');
+    final err = widget.error != null;
+    final (String state, Color tone) = err
+        ? (L('短信没取到 · 下拉重试', 'Couldn\'t load · pull to retry'), C.red)
+        : l.active
+            ? (L('等验证码', 'Waiting for a code'), C.muted)
+            : (L('已到期', 'Expired'), C.amber);
     return Container(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-      decoration: BoxDecoration(
-        color: C.sheet,
-        borderRadius: BorderRadius.circular(26),
-        boxShadow: const [BoxShadow(color: Color(0x12000000), blurRadius: 20, offset: Offset(0, 10), spreadRadius: -6)],
-      ),
+      padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
+      decoration: _panel,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          if (l.active && widget.error == null) ...[const LiveDot(), const SizedBox(width: 10)],
-          Expanded(child: Text(l.active ? L('用这个号码去注册', 'Sign up with this number') : L('这个号码已到期', 'This number has expired'), style: ts(16, w: FontWeight.w800))),
-        ]),
-        const SizedBox(height: 4),
-        Text(
-          widget.error != null
-              ? L('暂时没取到短信：${widget.error}。下拉重试。', 'Couldn\'t load messages: ${widget.error}. Pull down to retry.')
-              : l.active
-                  ? L('复制后到要注册的 App 里粘贴。验证码到了，卡片会翻过来显示。', 'Copy it, paste it into the app you\'re signing up for. When the code arrives the card flips to show it.')
-                  : canRenew
-                      ? L('续费后继续接收验证码。', 'Renew to keep receiving codes.')
-                      : L('这个号码已不能续费。', 'This number can no longer be renewed.'),
-          style: ts(13, w: FontWeight.w500, c: C.muted, h: 1.5),
-        ),
-        if (l.active || canRenew) ...[
-          const SizedBox(height: 14),
-          Press(
-            scale: .98,
-            onTap: () {
-              if (!l.active) return widget.onRenew();
-              widget.onCopyNumber();
-              setState(() => _numCopied = true);
-              Future.delayed(const Duration(milliseconds: 1500), () {
-                if (mounted) setState(() => _numCopied = false);
-              });
-            },
-            child: AnimatedContainer(
-              duration: M.fast,
-              height: 52,
-              decoration: BoxDecoration(color: _numCopied ? C.green : C.ink, borderRadius: BorderRadius.circular(99)),
-              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                Icon(!l.active ? Icons.autorenew_rounded : (_numCopied ? Icons.check_rounded : Icons.content_copy_rounded), size: 18, color: Colors.white),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      !l.active ? L('续费', 'Renew') : (_numCopied ? L('已复制，去粘贴吧', 'Copied — go paste it') : L('复制号码  +1 ${formatNational(l.national)}', 'Copy  +1 ${formatNational(l.national)}')),
-                      style: ts(15, w: FontWeight.w800, c: Colors.white),
-                    ),
-                  ),
-                ),
-              ]),
+        SizedBox(
+          height: 40,
+          child: Row(children: [
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onLongPress: l.active ? widget.onDemo : null,
+                child: Row(children: [
+                  if (l.active && !err) ...[const LiveDot(), const SizedBox(width: 10)],
+                  Flexible(child: Text(state, style: ts(15, w: FontWeight.w500, c: tone), overflow: TextOverflow.ellipsis)),
+                ]),
+              ),
             ),
-          ),
-        ],
+            if (l.active)
+              Press(
+                onTap: () {
+                  widget.onCopyNumber();
+                  _flash((v) => _numCopied = v);
+                },
+                child: _pill(_numCopied ? Icons.check_rounded : Icons.content_copy_rounded, _numCopied ? L('已复制', 'Copied') : L('复制号码', 'Copy number'), _numCopied),
+              )
+            else if (canRenew)
+              Press(onTap: widget.onRenew, child: _pill(Icons.autorenew_rounded, L('续费', 'Renew'), false)),
+          ]),
+        ),
         if (last != null && last.code != null) ...[
           const SizedBox(height: 12),
-          const Divider(height: 1, thickness: 1, color: Color(0x0F000000)),
+          const Divider(height: 1, thickness: 1, color: C.hair),
           Press(
             scale: .98,
             onTap: () {
               copyCode(last.code!);
-              setState(() => _copied = true);
-              Future.delayed(const Duration(milliseconds: 1500), () {
-                if (mounted) setState(() => _copied = false);
-              });
+              _flash((v) => _copied = v);
             },
             child: Padding(
-              padding: const EdgeInsets.only(top: 12),
+              padding: const EdgeInsets.only(top: 12, right: 4),
               child: Row(children: [
                 Ava.of(last.who, size: 24),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(L('上一条 · ${last.who.label} · ${ago(last.receivedAt.toLocal())}', 'Last · ${last.who.label} · ${ago(last.receivedAt.toLocal())}'), style: ts(13, w: FontWeight.w600, c: C.muted), overflow: TextOverflow.ellipsis),
+                  child: Text('${last.who.label} · ${ago(last.receivedAt.toLocal())}', style: ts(13, w: FontWeight.w500, c: C.muted), overflow: TextOverflow.ellipsis),
                 ),
                 Text(_copied ? L('已复制', 'Copied') : _spaced(last.code!), style: ts(15, f: _copied ? F.ui : F.mono, c: _copied ? C.green : C.ink)),
               ]),

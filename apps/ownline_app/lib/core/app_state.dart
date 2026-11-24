@@ -8,6 +8,7 @@ import 'api.dart';
 import 'digest.dart';
 import 'models.dart';
 import 'i18n.dart';
+import 'native.dart';
 
 enum Skin { aurora, holo, noir, city, paper, glass, gold, print, stars, passport, sky, titanium, street, cloud, guofeng, crimson, twin, hill, silver }
 
@@ -25,7 +26,8 @@ class Arrival {
 }
 
 /// App-wide state: session, numbers, their messages and per-number card skins.
-/// New messages are found by polling while the app is in the foreground (push is a separate, unapproved item).
+/// New messages are found by polling while the app is in the foreground, and for [waitWindow] after the user copies a
+/// number even when it is in the background (see [waitForCode]; push is a separate, unapproved item).
 class AppState extends ChangeNotifier with WidgetsBindingObserver {
   AppState(this.api) {
     api.onSessionExpired = () {
@@ -58,6 +60,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Stream<Arrival> get arrivals => _arrivals.stream;
   Timer? _poll;
   SharedPreferences? _prefs;
+
+  /// How long the app keeps listening in the background after a number is copied: long enough to request a code
+  /// in another app, short enough not to drain the battery.
+  static const waitWindow = Duration(minutes: 10);
+  Timer? _waitEnd;
+  bool _background = false;
+  bool get _waiting => _waitEnd?.isActive ?? false;
   ({Future<void> future, bool full})? _sync;
   final Set<String> _pendingMessages = {};
 
@@ -65,6 +74,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> start() async {
     WidgetsBinding.instance.addObserver(this);
+    _arrivals.stream.listen(_notifyInBackground);
     final scope = session;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -186,6 +196,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     offline = false;
     error = null;
     _poll?.cancel();
+    if (_waiting) _stopWaiting();
     final cache = _clearCache();
     _sessionCleanup = Future.wait<void>([cookies, cache]).then<void>((_) {}, onError: (Object e) {
       if (_isCurrent(scope)) {
@@ -396,13 +407,44 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _background = false;
       // The balance too: a top-up made on the website meanwhile must not be refused here as "not enough".
       refreshUser();
       refresh();
       _startPolling();
     } else if (state == AppLifecycleState.paused) {
-      _poll?.cancel();
+      _background = true;
+      // While waiting for a code the poller keeps going (the foreground service keeps the process alive).
+      if (!_waiting) _poll?.cancel();
     }
+  }
+
+  /// The user copied [l]'s number to sign up somewhere: listen for its code for [waitWindow], in the background too.
+  /// The service has to start now, while the app is on screen (Android refuses to start it from the background).
+  void waitForCode(Lease l) {
+    if (user == null) return;
+    Native.askNotify();
+    Native.waitStart('+1 ${formatNational(l.national)}');
+    _waitEnd?.cancel();
+    _waitEnd = Timer(waitWindow, _stopWaiting);
+  }
+
+  void _stopWaiting() {
+    _waitEnd?.cancel();
+    _waitEnd = null;
+    Native.waitStop();
+    if (_background) _poll?.cancel();
+  }
+
+  void _notifyInBackground(Arrival a) {
+    if (!_background || a.demo) return;
+    final code = a.msg.code;
+    Native.code(
+      title: code == null ? a.msg.who.label : L('${a.msg.who.label} 验证码 $code', '${a.msg.who.label} code $code'),
+      body: L('发至 ${formatNational(a.lease.national)}', 'To ${formatNational(a.lease.national)}'),
+      code: code,
+    );
+    if (_waiting) _stopWaiting();
   }
 
   Skin skinOf(Lease l) {
@@ -476,6 +518,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     api.cancelRequests();
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
+    if (_waiting) _stopWaiting();
     _arrivals.close();
     super.dispose();
   }

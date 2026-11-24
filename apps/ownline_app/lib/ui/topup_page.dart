@@ -13,19 +13,12 @@ import '../core/theme.dart';
 import 'island.dart';
 import 'campaigns.dart';
 import 'widgets.dart';
+import 'zoom_route.dart';
 import '../core/i18n.dart';
 
 Future<void> openTopUp(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
-  return Navigator.of(context).push(PageRouteBuilder<void>(
-    transitionDuration: const Duration(milliseconds: 460),
-    reverseTransitionDuration: const Duration(milliseconds: 320),
-    pageBuilder: (_, _, _) => TopUpPage(state: s),
-    transitionsBuilder: (_, a, _, child) => SlideTransition(
-      position: Tween(begin: const Offset(0, .08), end: Offset.zero).animate(CurvedAnimation(parent: a, curve: M.ease)),
-      child: FadeTransition(opacity: a, child: child),
-    ),
-  ));
+  return Navigator.of(context).push(ZoomRoute<void>(builder: (_) => TopUpPage(state: s)));
 }
 
 /// USDT top-up: choose an amount → the server creates an order with an exact amount and an address → transfer →
@@ -294,7 +287,7 @@ class _TopUpPageState extends State<TopUpPage> {
         decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(24)),
         child: Row(children: [
           Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(L('当前余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
+            Text(L('当前余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: C.onInkMuted)),
             Text(usd(widget.state.user?.pointsBalance ?? ov.balance), style: ts(30, w: FontWeight.w800, c: Colors.white, ls: -.6)),
           ]),
           const Spacer(),
@@ -333,7 +326,7 @@ class _TopUpPageState extends State<TopUpPage> {
                 ),
                 child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                   Text(ov.amount(p).replaceAll(RegExp(r'\.0+$'), ''), style: ts(22, w: FontWeight.w800, c: _amount == p && _custom.text.isEmpty ? Colors.white : C.ink)),
-                  Text('USDT', style: ts(11, w: FontWeight.w700, c: _amount == p && _custom.text.isEmpty ? const Color(0xB3FFFFFF) : C.muted)),
+                  Text('USDT', style: ts(11, w: FontWeight.w700, c: _amount == p && _custom.text.isEmpty ? C.onInkMuted : C.muted)),
                 ]),
               ),
             ),
@@ -369,11 +362,6 @@ class _TopUpPageState extends State<TopUpPage> {
               : Text(_chosen == null ? L('选择金额', 'Choose an amount') : L('充值 ${ov.amount(_chosen!)} USDT', 'Top up ${ov.amount(_chosen!)} USDT'), style: ts(16, w: FontWeight.w800, c: Colors.white)),
         ),
       ),
-      const SizedBox(height: 14),
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        child: Text(L('下一步会给你一个收款地址和精确金额。用钱包或交易所转账，到账后余额自动增加。', 'Next you get an address and an exact amount. Send it from a wallet or exchange; your balance updates when it arrives.'), style: ts(13, w: FontWeight.w500, c: C.muted, h: 1.6)),
-      ),
     ]);
   }
 
@@ -395,10 +383,7 @@ class _TopUpPageState extends State<TopUpPage> {
         const SizedBox(height: 6),
         Text(L('余额 +${usd(o.points)}，现在是 ${usd(widget.state.user?.pointsBalance ?? 0)}', 'Balance +${usd(o.points)}, now ${usd(widget.state.user?.pointsBalance ?? 0)}'), style: ts(15, w: FontWeight.w500, c: C.muted)),
         const SizedBox(height: 30),
-        Press(
-          onTap: () => Navigator.pop(context),
-          child: Container(height: 58, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('完成', 'Done'), style: ts(16, w: FontWeight.w800, c: Colors.white))),
-        ),
+        InkButton(L('完成', 'Done'), onTap: () => Navigator.pop(context)),
       ]);
     }
     if (o.failed) {
@@ -415,10 +400,7 @@ class _TopUpPageState extends State<TopUpPage> {
               style: ts(15, w: FontWeight.w600, h: 1.6)),
         ),
         const SizedBox(height: 16),
-        Press(
-          onTap: () => setState(() => _order = null),
-          child: Container(height: 56, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('重新充值', 'Start again'), style: ts(15, w: FontWeight.w800, c: Colors.white))),
-        ),
+        InkButton(L('重新充值', 'Start again'), onTap: () => setState(() => _order = null)),
       ]);
     }
     if (o.received || o.timedOut) {
@@ -435,16 +417,13 @@ class _TopUpPageState extends State<TopUpPage> {
             const SizedBox(height: 8),
             Text(
                 o.received
-                    ? L('不用再转账。确认完成后余额会自动增加，这里每 5 秒检查一次。', 'No need to send again. Your balance updates once confirmed; this page checks every 5 seconds.')
+                    ? L('不用再转账，确认后自动入账。', 'No need to send again; it is credited once confirmed.')
                     : L('还没转账的话，请不要再转到这个地址，重新充值即可。如果已经转了，系统确认后会自动入账；长时间没到账请联系客服，订单号 ${o.orderNumber}。', 'If you haven\'t sent anything, don\'t send to this address — start a new top-up. If you did, it will be credited once confirmed; if it takes long, contact support with order ${o.orderNumber}.'),
                 style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.6)),
           ]),
         ),
         const SizedBox(height: 16),
-        Press(
-          onTap: _check,
-          child: Container(height: 56, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('立即检查', 'Check now'), style: ts(15, w: FontWeight.w800, c: Colors.white))),
-        ),
+        InkButton(L('立即检查', 'Check now'), onTap: _check),
         if (o.timedOut) ...[
           const SizedBox(height: 6),
           Press(
@@ -500,7 +479,7 @@ class _TopUpPageState extends State<TopUpPage> {
             child: QrImageView(data: o.address!, size: 196, padding: EdgeInsets.zero, eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.circle, color: C.ink), dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.circle, color: C.ink)),
           ),
           const SizedBox(height: 18),
-          Text(L('请转入这个精确金额', 'Send exactly this amount'), style: ts(13, w: FontWeight.w500, c: C.muted)),
+          Text(L('转入金额', 'Amount'), style: ts(13, w: FontWeight.w500, c: C.muted)),
           const SizedBox(height: 4),
           Press(
             onTap: () => _copy(o.amount!, L('金额', 'amount')),
@@ -512,7 +491,6 @@ class _TopUpPageState extends State<TopUpPage> {
               const Icon(Icons.content_copy_rounded, size: 18, color: C.muted),
             ]),
           ),
-          Text(L('金额要一分不差，系统按金额认领这笔转账', 'It must match to the last digit — the amount is how we find your transfer'), style: ts(12, w: FontWeight.w600, c: const Color(0xFFD97706))),
         ]),
       ),
       const SizedBox(height: 12),
@@ -525,7 +503,7 @@ class _TopUpPageState extends State<TopUpPage> {
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(L('收款地址（${o.network ?? ''}）', 'Address (${o.network ?? ''})'), style: ts(12.5, w: FontWeight.w500, c: C.muted)),
+                Text(L('收款地址', 'Address'), style: ts(12.5, w: FontWeight.w500, c: C.muted)),
                 const SizedBox(height: 4),
                 Text(o.address!, style: ts(14, f: F.mono, h: 1.4)),
               ]),
@@ -539,13 +517,10 @@ class _TopUpPageState extends State<TopUpPage> {
       Row(children: [
         const LiveDot(),
         const SizedBox(width: 10),
-        Expanded(child: Text(L('等待到账，每 5 秒自动检查一次', 'Waiting for it to arrive, checking every 5 seconds'), style: ts(13.5, w: FontWeight.w600))),
+        Expanded(child: Text(L('等待到账', 'Waiting for it to arrive'), style: ts(13.5, w: FontWeight.w600))),
       ]),
       const SizedBox(height: 16),
-      Press(
-        onTap: _check,
-        child: Container(height: 56, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('我已转账，立即检查', 'I\'ve sent it — check now'), style: ts(15, w: FontWeight.w800, c: Colors.white))),
-      ),
+      InkButton(L('我已转账，立即检查', 'I\'ve sent it — check now'), onTap: _check),
       _cancelLink(o),
       Center(child: Text(L('订单号 ${o.orderNumber}', 'Order ${o.orderNumber}'), style: ts(12, w: FontWeight.w500, c: C.muted))),
     ]);

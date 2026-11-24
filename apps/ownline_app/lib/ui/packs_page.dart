@@ -17,6 +17,7 @@ import 'paint/city_art.dart';
 import 'paint/logo.dart';
 import 'pick_page.dart';
 import 'topup_page.dart';
+import 'morph.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
@@ -171,6 +172,16 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
         if (r.length > 1) _areas = (r[1] as List<AreaStock>).where((a) => a.available > 0).toList();
         if (_attempt == null) _err = null;
       });
+      final tiers = _stock!.tiers;
+      final cur = _cur.clamp(0, math.max(0, tiers.length - 1)).toInt();
+      if (tiers.isNotEmpty && _phase == _Phase.idle && tiers[cur].available == 0) {
+        final open = tiers.indexWhere((t) => t.available > 0);
+        if (open >= 0) {
+          setState(() => _cur = open);
+          _ambient();
+          if (_pc.hasClients) _pc.jumpToPage(open);
+        }
+      }
     } catch (e) {
       if (_current && request == _catalogRequest && _attempt == null) setState(() => _err = errorText(e));
     } finally {
@@ -404,13 +415,10 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
           const SizedBox(height: 6),
           Text(L('这一包 ${usd(price)}，你的余额 ${usd(_balance)}，还差 ${usd(math.max(0, price - _balance))}。', 'This pack is ${usd(price)}, your balance is ${usd(_balance)}, short by ${usd(math.max(0, price - _balance))}.'), style: ts(14.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
           const SizedBox(height: 20),
-          Press(
-            onTap: () {
+          InkButton(L('去充值', 'Top up'), onTap: () {
               Navigator.pop(ctx);
               openTopUp(context, widget.state);
-            },
-            child: Container(height: 56, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去充值', 'Top up'), style: ts(15.5, w: FontWeight.w800, c: Colors.white))),
-          ),
+            }),
         ]),
       ),
     );
@@ -427,47 +435,49 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
     });
   }
 
+  Widget _areaPill({VoidCallback? onTap}) => Pill(
+        label: _area == null ? L('任意区号', 'Any area') : L('区号 $_area', 'Area $_area'),
+        trailingIcon: Icons.expand_more_rounded,
+        onTap: onTap,
+      );
+
+  /// The area pill grows into a card of area codes, in place (see morph.dart).
   void _areaSheet() {
-    HapticFeedback.selectionClick();
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => DraggableScrollableSheet(
-        initialChildSize: .6,
-        maxChildSize: .9,
-        minChildSize: .35,
-        expand: false,
-        builder: (ctx, sc) => Container(
-          margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-          decoration: BoxDecoration(color: C.sheet, borderRadius: BorderRadius.circular(32)),
-          child: ListView(controller: sc, padding: const EdgeInsets.fromLTRB(18, 14, 18, 30), children: [
-            Center(child: Container(width: 40, height: 5, margin: const EdgeInsets.only(bottom: 14), decoration: BoxDecoration(color: C.line, borderRadius: BorderRadius.circular(3)))),
-            Text(L('选区号', 'Area code'), style: ts(22, w: FontWeight.w800)),
-            const SizedBox(height: 2),
-            Text(L('不在意的话选「任意」，库存最多。', 'Not fussy? "Any" has the most numbers.'), style: ts(13.5, w: FontWeight.w500, c: C.muted)),
-            const SizedBox(height: 14),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final a in [null, ..._areas])
-                Press(
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    setState(() => _area = a?.code);
-                    _ambient();
-                    _load();
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    decoration: BoxDecoration(color: _area == a?.code ? C.ink : C.surface, borderRadius: BorderRadius.circular(14)),
-                    child: Text.rich(TextSpan(children: [
-                      TextSpan(text: a == null ? L('任意', 'Any') : a.code, style: ts(15, w: FontWeight.w800, c: _area == a?.code ? Colors.white : C.ink)),
-                      if (a != null) TextSpan(text: '  ${areaInfo(a.code).kind != CityKind.generic ? '${areaInfo(a.code).city} · ' : a.city.isNotEmpty ? '${a.city} · ' : ''}${a.available}${L(' 个', '')}', style: ts(12, w: FontWeight.w500, c: _area == a.code ? const Color(0xB3FFFFFF) : C.muted)),
-                    ])),
-                  ),
+    final rows = ((_areas.length + 1) / 3).ceil();
+    showMorph<void>(
+      context,
+      closed: _areaPill(),
+      size: Size(MediaQuery.sizeOf(context).width - 24, math.min(56.0 + rows * 50, 340)),
+      builder: (ctx) => ListView(
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
+        children: [
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final a in [null, ..._areas])
+              Press(
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() => _area = a?.code);
+                  _ambient();
+                  _load();
+                },
+                child: Container(
+                  height: 42,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  decoration: BoxDecoration(color: _area == a?.code ? C.ink : C.hair, borderRadius: BorderRadius.circular(99)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text(a == null ? L('任意', 'Any') : a.code, style: ts(15, c: _area == a?.code ? Colors.white : C.ink)),
+                    if (a != null) ...[
+                      const SizedBox(width: 6),
+                      Text(
+                        '${areaInfo(a.code).kind != CityKind.generic ? '${areaInfo(a.code).city} · ' : a.city.isNotEmpty ? '${a.city} · ' : ''}${a.available}',
+                        style: ts(13, w: FontWeight.w500, c: _area == a.code ? C.onInkMuted : C.muted),
+                      ),
+                    ],
+                  ]),
                 ),
-            ]),
+              ),
           ]),
-        ),
+        ],
       ),
     );
   }
@@ -483,35 +493,15 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
           padding: const EdgeInsets.symmetric(horizontal: 18),
           child: Row(children: [
             // The other way to buy: choose the exact number (city, memorable digits) instead of a random one.
-            Press(
-              onTap: _phase == _Phase.idle && !_unresolved ? _pickOwn : null,
-              child: Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  const Icon(Icons.search_rounded, size: 17),
-                  const SizedBox(width: 5),
-                  Text(L('自选号码', 'Pick a number'), style: ts(13.5, w: FontWeight.w800)),
-                ]),
-              ),
-            ),
+            Pill(icon: Icons.search_rounded, label: L('自选号码', 'Pick a number'), onTap: _phase == _Phase.idle && !_unresolved ? _pickOwn : null),
+            const SizedBox(width: 8),
+            _areaPill(onTap: _phase == _Phase.idle && !_unresolved && _areas.isNotEmpty ? _areaSheet : null),
             const Spacer(),
-            Press(
-              onTap: _phase == _Phase.idle ? () => openTopUp(context, widget.state) : null,
-              child: Container(
-                height: 36,
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  const Icon(Icons.account_balance_wallet_rounded, size: 16),
-                  const SizedBox(width: 6),
-                  Text(usd(_balance), style: ts(13.5, w: FontWeight.w800)),
-                ]),
-              ),
-            ),
+            Pill(icon: Icons.account_balance_wallet_rounded, label: usd(_balance), onTap: _phase == _Phase.idle ? () => openTopUp(context, widget.state) : null),
           ]),
         ),
+        // All tiers side by side, so they can be compared without swiping through the packs one by one.
+        if (_tier != null) Padding(padding: const EdgeInsets.fromLTRB(22, 14, 22, 0), child: _tierBar()),
         Expanded(
           child: LayoutBuilder(builder: (context, box) {
             // The pack takes the room it has (it used to stop at 330 and leave a blank band on tall phones).
@@ -552,64 +542,23 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
           duration: M.mid,
           curve: M.ease,
           // Leaves room for the tab bar while browsing; the bar hides once a pack is opened.
-          padding: EdgeInsets.fromLTRB(22, 0, 22, (_phase == _Phase.idle ? 92 : 18) + bottom),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          padding: EdgeInsets.fromLTRB(22, 0, 22, (_phase == _Phase.idle ? 104 : 18) + bottom),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             if (_tier == null)
               SizedBox(
-                height: 150,
+                height: 110,
                 child: Center(
                   child: _err != null
                       ? Column(mainAxisSize: MainAxisSize.min, children: [
-                          Text(_err!, textAlign: TextAlign.center, style: ts(14, w: FontWeight.w600, c: C.red)),
+                          Text(_err!, textAlign: TextAlign.center, style: ts(13, w: FontWeight.w500, c: C.red)),
                           const SizedBox(height: 10),
-                          Press(onTap: _restored ? _load : _restoreAttempt, child: Text(L('重试', 'Retry'), style: ts(14, w: FontWeight.w800))),
+                          Press(onTap: _restored ? _load : _restoreAttempt, child: Text(L('重试', 'Retry'), style: ts(15))),
                         ])
                       : const CircularProgressIndicator(strokeWidth: 2.4, color: C.ink),
                 ),
               )
             else ...[
-              // All tiers side by side, so they can be compared without swiping through the packs one by one.
-              _tierBar(),
-              const SizedBox(height: 12),
-              // One short tip: how long it lasts and what keeping it costs (2026-11-23: the two explanatory lines went).
-              AnimatedSwitcher(
-                duration: M.fast,
-                child: Row(key: ValueKey('$_cur-${_tier!.minDays}-${_stock?.monthly}'), children: [
-                  const Icon(Icons.info_outline_rounded, size: 14, color: C.muted),
-                  const SizedBox(width: 5),
-                  Expanded(
-                    child: Text(
-                      [
-                        L('可用 ${_tier!.minDays}–${_tier!.maxDays} 天', '${_tier!.minDays}–${_tier!.maxDays} days'),
-                        if (_stock?.monthly != null) L('续费 ${usd(_stock!.monthly!)}/30 天', 'renew ${usd(_stock!.monthly!)}/30 days'),
-                      ].join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: ts(12, w: FontWeight.w500, c: C.muted),
-                    ),
-                  ),
-                ]),
-              ),
-              const SizedBox(height: 12),
-              Row(children: [
-                Press(
-                  onTap: _phase == _Phase.idle && !_unresolved ? _areaSheet : null,
-                  child: Container(
-                    height: 36,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
-                    child: Row(children: [
-                      Text(_area == null ? L('区号 · 任意', 'Area · any') : L('区号 · $_area', 'Area · $_area'), style: ts(13, w: FontWeight.w800, c: Colors.white)),
-                      const SizedBox(width: 2),
-                      const Icon(Icons.expand_more_rounded, size: 18, color: Colors.white),
-                    ]),
-                  ),
-                ),
-                const Spacer(),
-                Text(_tier!.available > 0 ? L('这一档还剩 ${_tier!.available} 个', '${_tier!.available} left in this pack') : L('这一档暂时售罄', 'This pack is sold out'), style: ts(13, w: FontWeight.w700, c: _tier!.available > 0 ? C.muted : C.red)),
-              ]),
-              if (_err != null) Padding(padding: const EdgeInsets.only(top: 10), child: Text(_err!, style: ts(13, w: FontWeight.w600, c: C.red))),
-              const SizedBox(height: 16),
+              if (_err != null) Padding(padding: const EdgeInsets.only(bottom: 10), child: Text(_err!, textAlign: TextAlign.center, style: ts(13, w: FontWeight.w500, c: C.red))),
               _SwipeToPay(
                 key: ValueKey('swipe$_round'),
                 label: switch (_phase) {
@@ -627,11 +576,25 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                       }
                     : _pay,
               ),
-            ],
-            // Only while a previous order is unconfirmed: the swipe then checks it instead of buying again.
-            if (_unresolved) ...[
-              const SizedBox(height: 12),
-              Center(child: Text(L('继续查询上一单，不会重复扣款', 'Checks the last order again — no second charge'), style: ts(12, w: FontWeight.w500, c: C.muted))),
+              const SizedBox(height: 10),
+              // How long it lasts, what keeping it costs, how many are left — one line, no icon.
+              AnimatedSwitcher(
+                duration: M.fast,
+                child: Text(
+                  _unresolved
+                      ? L('只查询上一单，不会重复扣款', 'Only checks the last order — no second charge')
+                      : [
+                          L('可用 ${_tier!.minDays}–${_tier!.maxDays} 天', '${_tier!.minDays}–${_tier!.maxDays} days'),
+                          if (_stock?.monthly != null) L('续费 ${usd(_stock!.monthly!)}/30 天', 'renew ${usd(_stock!.monthly!)}/30 days'),
+                          if (_tier!.available > 0) L('剩 ${_tier!.available} 个', '${_tier!.available} left'),
+                        ].join(' · '),
+                  key: ValueKey('$_cur-$_unresolved-${_tier!.minDays}-${_tier!.available}-${_stock?.monthly}'),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: ts(13, w: FontWeight.w500, c: C.muted),
+                ),
+              ),
             ],
           ]),
         ),
@@ -643,7 +606,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
   /// One cell per tier: days and price. Tapping a cell brings that pack to the front.
   Widget _tierBar() => Container(
         padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(color: const Color(0x0F000000), borderRadius: BorderRadius.circular(18)),
+        decoration: BoxDecoration(color: C.hair, borderRadius: BorderRadius.circular(16)),
         child: Row(children: [
           for (var i = 0; i < _tiers.length; i++)
             Expanded(
@@ -655,15 +618,16 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                   curve: M.ease,
                   padding: const EdgeInsets.symmetric(vertical: 9),
                   decoration: BoxDecoration(
-                    color: i == _cur ? C.ink : Colors.transparent,
-                    borderRadius: BorderRadius.circular(14),
+                    color: i == _cur ? C.sheet : Colors.transparent,
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: i == _cur ? const [BoxShadow(color: Color(0x14000000), blurRadius: 8, offset: Offset(0, 2))] : null,
                   ),
                   child: Opacity(
                     opacity: _tiers[i].available == 0 ? .4 : 1,
                     child: Column(children: [
-                      Text(L('${_tiers[i].minDays}–${_tiers[i].maxDays} 天', '${_tiers[i].minDays}–${_tiers[i].maxDays} days'), style: ts(12.5, w: FontWeight.w700, c: i == _cur ? const Color(0xB3FFFFFF) : C.muted)),
+                      Text(L('${_tiers[i].minDays}–${_tiers[i].maxDays} 天', '${_tiers[i].minDays}–${_tiers[i].maxDays} days'), style: ts(13, w: FontWeight.w500, c: C.muted)),
                       const SizedBox(height: 1),
-                      Text(_tiers[i].available == 0 ? L('售罄', 'Sold out') : usd(_tiers[i].points), style: ts(18, w: FontWeight.w800, ls: -.3, c: i == _cur ? Colors.white : C.ink)),
+                      Text(_tiers[i].available == 0 ? L('售罄', 'Sold out') : usd(_tiers[i].points), style: ts(17, ls: -.3)),
                     ]),
                   ),
                 ),
@@ -676,10 +640,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
     final info = _info(i);
     final mine = i == _cur;
     final stripH = ph * .18;
-    final art = ValueListenableBuilder<Offset>(
-      valueListenable: Tilt.notifier,
-      builder: (_, t, _) => _PackArt(info: info, code: _packLabel(i), w: pw, h: ph, tilt: mine ? t : Offset.zero),
-    );
+    final art = _PackArt(info: info, code: _packLabel(i), w: pw, h: ph);
     Widget strip() => ClipRRect(
           borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
           child: SizedBox(width: pw, height: stripH, child: OverflowBox(alignment: Alignment.topCenter, maxHeight: ph, child: art)),
@@ -736,8 +697,6 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
           child: strip(),
         ),
       if (mine) Positioned(top: stripH - 2, left: 0, child: Container(width: pw * (_tornAway ? 1 : _tear), height: 4, decoration: BoxDecoration(color: const Color(0xFF111111), borderRadius: BorderRadius.circular(2)))),
-      if (mine && _phase == _Phase.tear && _tear == 0)
-        Positioned(top: -30, left: 0, right: 0, child: Center(child: _Nudge(child: Text(L('沿虚线撕开 →', 'Tear along the line →'), style: ts(12, w: FontWeight.w800))))),
     ]);
     body = SizedBox(width: pw, height: ph, child: body);
     if (mine && _phase == _Phase.paying) {
@@ -795,13 +754,12 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
       );
 }
 
-/// Pack face: sky gradient, sun, skyline, foil that shifts with tilt, crimped edges, outlined area code.
+/// Pack face: sky gradient, a faint sun, skyline, crimped edges, outlined area code.
 class _PackArt extends StatelessWidget {
-  const _PackArt({required this.info, required this.code, required this.w, required this.h, required this.tilt});
+  const _PackArt({required this.info, required this.code, required this.w, required this.h});
   final AreaInfo info;
   final String code;
   final double w, h;
-  final Offset tilt;
   @override
   Widget build(BuildContext context) {
     final big = h * .22;
@@ -809,7 +767,7 @@ class _PackArt extends StatelessWidget {
       width: w,
       height: h,
       child: Stack(children: [
-        Positioned.fill(child: CustomPaint(painter: _PackPainter(info, tilt, h * .18))),
+        Positioned.fill(child: CustomPaint(painter: _PackPainter(info, h * .18))),
         Positioned(top: h * .075, left: 0, right: 0, child: Center(child: Text('OWNLINE', style: ts(10, f: F.disp, c: Colors.white, ls: 3.2)))),
         Positioned(
           top: h * .25,
@@ -840,16 +798,16 @@ class _PackArt extends StatelessWidget {
 }
 
 class _PackPainter extends CustomPainter {
-  _PackPainter(this.info, this.tilt, this.tearY);
+  _PackPainter(this.info, this.tearY);
   final AreaInfo info;
-  final Offset tilt;
   final double tearY;
   @override
   void paint(Canvas c, Size s) {
     final r = Offset.zero & s;
-    final mx = (tilt.dx + 1) / 2, my = (tilt.dy + 1) / 2;
     c.drawRect(r, Paint()..shader = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: info.g, stops: const [0, .6, 1]).createShader(r));
-    paintSun(c, Offset(s.width * .5, s.height * .6), s.width * .3);
+    // A faint sun, not a bright spot (2026-11-24: the glowing centre and the rainbow foil were too flashy).
+    final sun = Offset(s.width * .5, s.height * .6);
+    c.drawCircle(sun, s.width * .3, Paint()..shader = const RadialGradient(colors: [Color(0x59FFFFFF), Color(0x1FFFFFFF), Color(0x00FFFFFF)], stops: [0, .45, 1]).createShader(Rect.fromCircle(center: sun, radius: s.width * .3)));
     CityArtPainter(info.kind, color: const Color(0x990A061E), seed: info.en.length).paint(c, s);
     final line = Paint()
       ..color = const Color(0x1FFFFFFF)
@@ -860,15 +818,6 @@ class _PackPainter extends CustomPainter {
       c.drawLine(Offset(x, -s.height), Offset(x, s.height * 2), line);
     }
     c.restore();
-    c.drawRect(
-        r,
-        Paint()
-          ..blendMode = BlendMode.overlay
-          ..shader = SweepGradient(
-            center: Alignment(mx * 2 - 1, my * 2 - 1),
-            transform: GradientRotation(mx * 5.6),
-            colors: const [Color(0xFFFF9BE3), Color(0xFFFFE08A), Color(0xFF9DFFC8), Color(0xFF8EEAFF), Color(0xFFC2A8FF), Color(0xFFFF9BE3)],
-          ).createShader(r));
     c.drawRect(r, Paint()..shader = const LinearGradient(colors: [Color(0x47000000), Color(0x00000000), Color(0x00000000), Color(0x47000000)], stops: [0, .1, .9, 1]).createShader(r));
     c.drawRect(r, Paint()..shader = const LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x40FFFFFF), Color(0x00FFFFFF), Color(0x00000000), Color(0x33000000)], stops: [0, .08, .92, 1]).createShader(r));
     final a = Paint()..color = const Color(0x2E000000), b = Paint()..color = const Color(0x47FFFFFF);
@@ -879,7 +828,7 @@ class _PackPainter extends CustomPainter {
       c.drawRect(Rect.fromLTWH(x + 2, s.height - 13, 2, 13), b);
     }
     final dash = Paint()
-      ..color = const Color(0xB3FFFFFF)
+      ..color = C.onInkMuted
       ..strokeWidth = 1.5;
     for (var x = 22.0; x < s.width - 8; x += 7) {
       c.drawLine(Offset(x, tearY), Offset(x + 3.5, tearY), dash);
@@ -889,7 +838,7 @@ class _PackPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_PackPainter o) => o.tilt != tilt || o.info != info;
+  bool shouldRepaint(_PackPainter o) => o.info != info;
 }
 
 class _SwipeToPay extends StatefulWidget {
@@ -988,27 +937,4 @@ class _Slide extends GradientTransform {
   final double t;
   @override
   Matrix4 transform(Rect bounds, {TextDirection? textDirection}) => Matrix4.translationValues(bounds.width * (t * 2 - 1), 0, 0);
-}
-
-class _Nudge extends StatefulWidget {
-  const _Nudge({required this.child});
-  final Widget child;
-  @override
-  State<_Nudge> createState() => _NudgeState();
-}
-
-class _NudgeState extends State<_Nudge> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500))..repeat();
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: _c,
-        builder: (_, child) => Transform.translate(offset: Offset(math.sin(_c.value * math.pi * 2) * 10, 0), child: child),
-        child: widget.child,
-      );
 }

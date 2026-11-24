@@ -6,15 +6,15 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/areas.dart';
 import '../core/theme.dart';
-import 'ambient.dart';
 import 'number_card.dart';
 import 'paint/skins.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
 /// The moment a pack opens, in four beats:
-/// charge (light gathers, particles are pulled in, haptic ticks speed up) → burst (flash, shockwave, the card
-/// spins out of the light) → land (number rolls in) → settle (the card stays in your hand: tilt it, drag it).
+/// charge (light gathers, a few sparks are pulled in, three haptic ticks) → burst (one ring, the card turns once out
+/// of the light) → land (number rolls in) → settle (the card stays in your hand: drag it).
+/// Toned down 2026-11-24: no white flash, no rotating rays, one turn instead of three, about half the particles.
 class RevealStage extends StatefulWidget {
   const RevealStage({super.key, required this.national, required this.days, required this.skin, required this.rare, required this.onAgain, required this.onGo});
   final String national;
@@ -26,7 +26,7 @@ class RevealStage extends StatefulWidget {
   State<RevealStage> createState() => _RevealStageState();
 }
 
-const _total = 2700;
+const _total = 2200;
 const _burst = .26; // where the light breaks
 const _land = .6; // the card has stopped spinning
 const _settle = .7; // copy and buttons arrive
@@ -41,14 +41,14 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
   void initState() {
     super.initState();
     // Charge: ticks that come closer and closer together, then the burst, then the landing.
-    for (final ms in [0, 220, 380, 490, 570, 630, 670]) {
+    for (final ms in [0, 260, 440]) {
       Future.delayed(Duration(milliseconds: ms), HapticFeedback.selectionClick);
     }
     Future.delayed(Duration(milliseconds: (_total * _burst).round()), HapticFeedback.heavyImpact);
     Future.delayed(Duration(milliseconds: (_total * _land).round()), () {
       if (widget.rare) {
-        for (var i = 0; i < 4; i++) {
-          Future.delayed(Duration(milliseconds: i * 90), HapticFeedback.heavyImpact);
+        for (var i = 0; i < 2; i++) {
+          Future.delayed(Duration(milliseconds: i * 110), HapticFeedback.mediumImpact);
         }
       } else {
         HapticFeedback.mediumImpact();
@@ -87,9 +87,9 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
               child: Transform.translate(
                 offset: Offset(0, (1 - _seg(t, _settle - .04, _settle + .12)) * -16),
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(widget.rare ? L('恭喜，开出靓号！', 'A lucky number!') : L('你的新号码', 'Your new number'), style: ts(26, w: FontWeight.w800, c: Colors.white)),
+                  Text(widget.rare ? L('靓号', 'A lucky number') : L('你的新号码', 'Your new number'), style: ts(24, c: Colors.white)),
                   const SizedBox(height: 6),
-                  Text(L('${info.kind == CityKind.generic ? '美国' : info.city} · 区号 $code${widget.days == null ? '' : ' · 有效 ${widget.days} 天'}', '${info.kind == CityKind.generic ? 'United States' : info.city} · area code $code${widget.days == null ? '' : ' · ${widget.days} days'}'), style: ts(13.5, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
+                  Text(L('${info.kind == CityKind.generic ? '美国' : info.city} · 区号 $code${widget.days == null ? '' : ' · ${widget.days} 天'}', '${info.kind == CityKind.generic ? 'United States' : info.city} · area code $code${widget.days == null ? '' : ' · ${widget.days} days'}'), style: ts(13, w: FontWeight.w500, c: C.onInkMuted)),
                 ]),
               ),
             ),
@@ -104,14 +104,10 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
               opacity: _seg(t, _settle, _settle + .12),
               child: Transform.translate(
                 offset: Offset(0, (1 - Curves.easeOutBack.transform(_seg(t, _settle, _settle + .16))) * 40),
-                child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(L('拖动或转动手机，看看你的卡', 'Drag or tilt the phone to look at your card'), style: ts(12.5, w: FontWeight.w600, c: const Color(0x80FFFFFF))),
-                  const SizedBox(height: 14),
-                  Row(children: [
-                    Expanded(child: _btn(L('再开一包', 'Open another'), false, settled ? widget.onAgain : null)),
-                    const SizedBox(width: 10),
-                    Expanded(child: _btn(L('去收验证码', 'Start receiving codes'), true, settled ? widget.onGo : null)),
-                  ]),
+                child: Row(children: [
+                  Expanded(child: _btn(L('再开一包', 'Open another'), false, settled ? widget.onAgain : null)),
+                  const SizedBox(width: 10),
+                  Expanded(child: _btn(L('去收验证码', 'Start receiving codes'), true, settled ? widget.onGo : null)),
                 ]),
               ),
             ),
@@ -123,8 +119,8 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
 
   Widget _card(double t, double w, bool settled) {
     final u = _seg(t, _burst, _land);
-    // Three fast turns out of the light, braking hard at the end.
-    final spin = (1 - Curves.easeOutCubic.transform(u)) * math.pi * 6;
+    // One turn out of the light, braking at the end.
+    final spin = (1 - Curves.easeOutCubic.transform(u)) * math.pi * 2;
     final scale = .15 + .85 * Curves.easeOutBack.transform(u);
     final lift = math.sin(u * math.pi) * -30;
     final face = spin % (math.pi * 2);
@@ -132,15 +128,12 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
     final h = w / cardRatio;
     final card = showBack
         ? SizedBox(width: w, height: h, child: ClipRRect(borderRadius: BorderRadius.circular(24), child: const RevealBack()))
-        : ValueListenableBuilder<Offset>(
-            valueListenable: Tilt.notifier,
-            builder: (_, tilt, _) => NumberCard(
+        : NumberCard(
               eager: true,
               width: w,
-              tilt: settled ? Offset((tilt.dx + _drag.dx).clamp(-1.0, 1.0), (tilt.dy + _drag.dy).clamp(-1.0, 1.0)) : Offset.zero,
+              tilt: settled ? Offset(_drag.dx.clamp(-1.0, 1.0), _drag.dy.clamp(-1.0, 1.0)) : Offset.zero,
               face: CardFace(national: widget.national, area: widget.national.substring(0, 3), skin: widget.skin, name: L('新号码', 'New number'), days: widget.days, badge: widget.rare ? L('✦ 靓号', '✦ Lucky') : 'NEW', rollNumber: true),
-            ),
-          );
+            );
     return GestureDetector(
       onPanStart: settled ? (_) => _back.stop() : null,
       onPanUpdate: settled
@@ -174,7 +167,7 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
           height: 56,
           alignment: Alignment.center,
           decoration: BoxDecoration(color: primary ? Colors.white : const Color(0x26FFFFFF), borderRadius: BorderRadius.circular(99)),
-          child: Text(t, style: ts(15, w: FontWeight.w800, c: primary ? C.ink : Colors.white)),
+          child: Text(t, style: ts(15, c: primary ? C.ink : Colors.white)),
         ),
       );
 }
@@ -187,7 +180,7 @@ class _StagePainter extends CustomPainter {
   final Color c1, c2;
   final bool rare;
 
-  static final _parts = List.generate(90, (i) {
+  static final _parts = List.generate(44, (i) {
     final r = math.Random(i * 977 + 13);
     return (r.nextDouble() * math.pi * 2, .35 + r.nextDouble() * .75, r.nextDouble(), r.nextDouble());
   });
@@ -218,24 +211,21 @@ class _StagePainter extends CustomPainter {
         c.drawLine(ctr + dir * from, ctr + dir * to, Paint()
           ..strokeWidth = 1.6
           ..strokeCap = StrokeCap.round
-          ..color = Color.lerp(c1, Colors.white, .5)!.withValues(alpha: .8 * k * p));
+          ..color = Color.lerp(c1, Colors.white, .5)!.withValues(alpha: .5 * k * p));
       }
     }
     // Burst: flash, shockwave rings, particles thrown outward.
     final b = _seg(t, _burst, _burst + .3);
     if (b > 0 && b < 1) {
       final e = Curves.easeOutCubic.transform(b);
-      for (var i = 0; i < 2; i++) {
-        final rr = e * big * (.6 + i * .25);
-        c.drawCircle(ctr, rr, Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = (1 - e) * (14 - i * 6) + 1
-          ..color = Color.lerp(c1, Colors.white, .6)!.withValues(alpha: (1 - e) * (.8 - i * .3)));
-      }
+      c.drawCircle(ctr, e * big * .6, Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = (1 - e) * 6 + 1
+        ..color = Color.lerp(c1, Colors.white, .6)!.withValues(alpha: (1 - e) * .5));
       for (final (a, dist, _, sz) in _parts) {
         final dir = Offset(math.cos(a), math.sin(a));
         final pos = ctr + dir * (dist * big * .6 * e) + Offset(0, 120 * b * b);
-        c.drawCircle(pos, (1.2 + sz * 3) * (1 - b), Paint()..color = (sz > .6 ? c2 : Color.lerp(c1, Colors.white, .5)!).withValues(alpha: 1 - b));
+        c.drawCircle(pos, (1 + sz * 2) * (1 - b), Paint()..color = (sz > .6 ? c2 : Color.lerp(c1, Colors.white, .5)!).withValues(alpha: .7 * (1 - b)));
       }
       if (rare) {
         for (final (a, dist, phase, sz) in _parts) {
@@ -249,29 +239,13 @@ class _StagePainter extends CustomPainter {
         }
       }
     }
-    final f = _seg(t, _burst - .01, _burst + .09);
-    if (f > 0 && f < 1) {
-      final flash = f < .25 ? f / .25 : 1 - (f - .25) / .75;
-      c.drawRect(Offset.zero & s, Paint()..color = Colors.white.withValues(alpha: .85 * flash));
-    }
-    // Settled: slow rays and drifting motes so the scene keeps breathing.
+    // Settled: a few motes drifting so the scene is not frozen.
     final st = _seg(t, _land - .05, _settle + .1);
     if (st > 0) {
-      final rp = Paint()..color = c1.withValues(alpha: .07 * st);
-      for (var i = 0; i < 16; i++) {
-        final a = d * math.pi * 2 + i * math.pi / 8;
-        c.drawPath(
-            Path()
-              ..moveTo(ctr.dx, ctr.dy)
-              ..lineTo(ctr.dx + math.cos(a) * big, ctr.dy + math.sin(a) * big)
-              ..lineTo(ctr.dx + math.cos(a + .09) * big, ctr.dy + math.sin(a + .09) * big)
-              ..close(),
-            rp);
-      }
-      for (final (a, dist, phase, sz) in _parts.take(40)) {
+      for (final (a, dist, phase, sz) in _parts.take(20)) {
         final y = ((phase - d * (1 + sz)) % 1) * s.height;
         final x = (a / (math.pi * 2)) * s.width + math.sin(d * math.pi * 2 * (1 + dist) + phase * 6) * 12;
-        c.drawCircle(Offset(x, y), .8 + sz * 1.6, Paint()..color = Colors.white.withValues(alpha: (.15 + sz * .4) * st));
+        c.drawCircle(Offset(x, y), .8 + sz * 1.2, Paint()..color = Colors.white.withValues(alpha: (.1 + sz * .25) * st));
       }
     }
   }
