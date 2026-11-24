@@ -518,12 +518,19 @@ export const ownlinePcWebhookSchema = z.object({
   lastRejectedAt: timestamp.nullable(), lastRejectedReason: z.string().nullable(),
 });
 export type OwnlinePcWebhook = z.infer<typeof ownlinePcWebhookSchema>;
+/** PinClode application-level receive webhook (one URL + secret for the app); status is kept since the API started. */
+export const ownlinePcAppWebhookSchema = z.object({
+  callbackUrl: z.string(), secretConfigured: z.boolean(),
+  lastEventAt: timestamp.nullable(), lastTestAt: timestamp.nullable(),
+  lastRejectedAt: timestamp.nullable(), lastRejectedReason: z.string().nullable(), lastUnmatchedAt: timestamp.nullable(),
+});
+export type OwnlinePcAppWebhook = z.infer<typeof ownlinePcAppWebhookSchema>;
 export const ownlinePcWebhooksSchema = z.object({
-  items: z.array(ownlinePcWebhookSchema), publicBaseUrl: z.string().nullable(), keyConfigured: z.boolean(),
+  items: z.array(ownlinePcWebhookSchema), publicBaseUrl: z.string().nullable(), keyConfigured: z.boolean(), app: ownlinePcAppWebhookSchema,
 });
 /** An agent's own connection; `item` is null until the agent has authorized PinClode. */
 export const ownlineAgentPcWebhookSchema = z.object({
-  item: ownlinePcWebhookSchema.nullable(), publicBaseUrl: z.string().nullable(), keyConfigured: z.boolean(),
+  item: ownlinePcWebhookSchema.nullable(), publicBaseUrl: z.string().nullable(), keyConfigured: z.boolean(), app: ownlinePcAppWebhookSchema,
 });
 export type OwnlineAgentPcWebhook = z.infer<typeof ownlineAgentPcWebhookSchema>;
 /** The signing secret PinClode shows once when the receive webhook is created. */

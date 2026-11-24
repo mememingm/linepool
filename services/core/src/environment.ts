@@ -206,6 +206,8 @@ const schema = z.object({
   // Encrypts each PC connection's receive-webhook signing secret at rest (32 bytes, hex or base64).
   OWNLINE_PC_WEBHOOK_KEY: z.string().trim().refine(value => /^[a-f0-9]{64}$/i.test(value)
     || /^[A-Za-z0-9+/]{43}=$/.test(value), 'PC webhook encryption key must encode exactly 32 bytes').optional(),
+  // Signing secret of the application-level receive webhook (PinClode 应用管理 → 收信 Webhook); unset = endpoint disabled.
+  OWNLINE_PC_APP_WEBHOOK_SECRET: z.string().trim().min(8).max(512).optional(),
   // Public https origin PinClode can reach (shown to admins as the callback base); unset = path only.
   OWNLINE_PUBLIC_BASE_URL: z.string().trim().url().optional(),
   OWNLINE_TELEGRAM_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),

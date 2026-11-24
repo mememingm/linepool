@@ -9,6 +9,7 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
   app.use('/api/ownline/recharge/epusdt/notify', payssionNotificationBody);
   // PinClode signs timestamp + "." + the exact body bytes; keep them raw for HMAC verification.
   app.use('/api/ownline/webhooks/pingcode', raw({ type: () => true, limit: '64kb' }));
+  app.use('/api/ownline/webhooks/pingcode-app', raw({ type: () => true, limit: '64kb' }));
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
     '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,

@@ -49,7 +49,7 @@ import { OwnlineReferralController } from './referral-controller.js';
 import { OwnlineCampaigns } from './campaigns.js';
 import { OwnlineAdminCampaignController, OwnlineCampaignController, OwnlineSignalInterceptor } from './campaign-controller.js';
 import { OwnlineBuyerKeys, OwnlineBuyerKeyController, OwnlineBuyerNumbersController } from './developer.js';
-import { OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController } from './pc-webhook-controller.js';
+import { OwnlinePcWebhookReceiver, OwnlinePcAppWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController } from './pc-webhook-controller.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -101,7 +101,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAgentSelfServeController, OwnlineAdminSelfServeController,
     OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController, OwnlineForwardController,
     OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController,
-    OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
+    OwnlinePcWebhookReceiver, OwnlinePcAppWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
     OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController, OwnlineAgentRevenueController,
     OwnlineAdminHostingContributionController, OwnlineAgentShopPaymentController, OwnlineAdminShopPaymentController, OwnlineNumberPurchaseController,
     OwnlineCampaignController, OwnlineAdminCampaignController,

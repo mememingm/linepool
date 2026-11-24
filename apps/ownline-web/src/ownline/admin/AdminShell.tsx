@@ -546,6 +546,7 @@ function Connections() {
 
 // PinClode receive webhooks: PC pushes new SMS here; the Worker then pulls that connection at once (polling stays as backup).
 type PcWebhookItem = Awaited<ReturnType<typeof api.adminPcWebhooks>>['items'][number];
+type PcAppWebhook = Awaited<ReturnType<typeof api.adminPcWebhooks>>['app'];
 function PcWebhooksPanel() {
   const hooks = useLoad(signal => api.adminPcWebhooks(signal), [], 30000);
   const ago = useAgo();
@@ -557,10 +558,13 @@ function PcWebhooksPanel() {
       ? { tone: 'bad', label: L(`推送被拒：${h.lastRejectedReason ?? ''}`, `Push rejected: ${h.lastRejectedReason ?? ''}`) }
     : h.lastEventAt || h.lastTestAt ? { tone: 'ok', label: L('推送正常', 'Receiving pushes') } : { tone: 'warn', label: L('等待首次推送', 'Waiting for first push') };
   return <Panel title={L('短信推送（Webhook）', 'SMS push (webhook)')}
-    desc={L('在 PinClode 该账号的「API → 接收 Webhook」里填下面的回调地址，再把 PinClode 显示的签名密钥填到这里。收到推送后会立刻拉取这个账号的短信，主动拉取只作备份。', 'In PinClode, open API → Receive webhook for that account, paste the callback URL below, then save the signing secret it shows here. A push triggers an immediate pull; polling remains as a backup.')}>
+    desc={L('PinClode 由平台统一推送：在 PinClode「应用服务 → 应用管理 → 收信 Webhook」填写下面的地址，签名密钥写入服务端 OWNLINE_PC_APP_WEBHOOK_SECRET。代理只需在 PinClode「应用服务 → 短信和彩信」授权接收新短信。收到推送会立刻拉取对应账号，定时拉取只作备份。', 'PinClode pushes for the whole application: enter the URL below under Application services → Application management → Receive webhook, and put the signing secret in OWNLINE_PC_APP_WEBHOOK_SECRET on the server. Agents only authorize "Receive new SMS" under Application services → SMS & MMS. A push triggers an immediate pull of that account; polling remains a backup.')}>
     {hooks.error ? <ErrorBox error={hooks.error} onRetry={hooks.reload} /> : !hooks.data ? <SkeletonRows rows={3} /> : <div className="ol-stack">
-      {!hooks.data.keyConfigured && <Notice tone="warn">{L('服务端未配置 OWNLINE_PC_WEBHOOK_KEY，暂时不能保存签名密钥。', 'OWNLINE_PC_WEBHOOK_KEY is not configured on the server, so secrets cannot be saved yet.')}</Notice>}
       {!hooks.data.publicBaseUrl && <Notice tone="warn">{L('还没有配置公网地址（OWNLINE_PUBLIC_BASE_URL），下面只显示路径；PinClode 需要能从公网访问到它。', 'No public address (OWNLINE_PUBLIC_BASE_URL) is configured, so only the path is shown; PinClode must be able to reach it from the internet.')}</Notice>}
+      <AppWebhookStatus app={hooks.data.app} ago={ago} />
+      <b style={{ marginTop: 8 }}>{L('旧版账号推送', 'Legacy per-account push')}</b>
+      <small className="ol-muted">{L('PinClode 以前按账号配置「接收 Webhook」。已配置的仍然可用，新代理不需要再配置；确认平台推送正常后可以逐个移除。', 'PinClode used to configure receive webhooks per account. Existing ones still work; new agents do not need one. Remove them once the platform push is confirmed working.')}</small>
+      {!hooks.data.keyConfigured && <Notice tone="warn">{L('服务端未配置 OWNLINE_PC_WEBHOOK_KEY，旧版推送不能保存签名密钥。', 'OWNLINE_PC_WEBHOOK_KEY is not configured on the server, so legacy secrets cannot be saved.')}</Notice>}
       {!hooks.data.items.length ? <Empty icon={Cable} title={L('还没有代理连接', 'No agent connections yet')} /> : <div className="oc-table-wrap"><table className="ol-table"><thead><tr>
         <th>{L('代理', 'Agent')}</th><th>{L('PC 账号', 'PC account')}</th><th>{L('状态', 'Status')}</th><th>{L('回调地址', 'Callback URL')}</th><th>{L('最近推送', 'Last push')}</th><th /></tr></thead>
         <tbody>{hooks.data.items.map(h => { const s = status(h); const last = [h.lastEventAt, h.lastTestAt].filter(Boolean).sort().pop() ?? null; return <tr key={h.connectionId}>
@@ -576,6 +580,24 @@ function PcWebhooksPanel() {
       <Notice tone="warn">{L('移除后这个账号只靠主动拉取收短信；之后再填密钥会生成新的回调地址，需要到 PinClode 重新填写。', 'After removal this account relies on polling only; adding a secret again issues a new callback URL that must be re-entered in PinClode.')}</Notice>
     </Modal>}
   </Panel>;
+}
+
+function AppWebhookStatus({ app, ago }: { app: PcAppWebhook; ago: (value: string) => string }) {
+  const lastOk = [app.lastEventAt, app.lastTestAt].filter(Boolean).sort().pop() ?? null;
+  const tone: Tone = !app.secretConfigured ? 'warn' : app.lastRejectedAt && (!lastOk || app.lastRejectedAt > lastOk) ? 'bad' : lastOk ? 'ok' : 'warn';
+  const label = !app.secretConfigured ? L('未配置签名密钥', 'Signing secret not configured')
+    : tone === 'bad' ? L(`推送被拒：${app.lastRejectedReason ?? ''}`, `Push rejected: ${app.lastRejectedReason ?? ''}`)
+    : lastOk ? L('推送正常', 'Receiving pushes') : L('等待首次推送', 'Waiting for first push');
+  return <div className="oc-panel ol-stack" style={{ padding: 16, gap: 8 }}>
+    <span className="ol-row" style={{ gap: 8, flexWrap: 'wrap' }}><b>{L('平台收信 Webhook', 'Platform receive webhook')}</b><Dot tone={tone}>{label}</Dot></span>
+    <span className="ol-row" style={{ gap: 6 }}><code className="oc-mono" style={{ overflowWrap: 'anywhere', fontSize: 12 }}>{app.callbackUrl}</code><CopyButton text={app.callbackUrl} /></span>
+    {!app.secretConfigured && <Notice tone="warn">{L('把 PinClode 显示的签名密钥写入服务端环境变量 OWNLINE_PC_APP_WEBHOOK_SECRET 并重启 API，地址才会开始接收。', 'Put the signing secret PinClode shows into OWNLINE_PC_APP_WEBHOOK_SECRET on the server and restart the API before this address accepts pushes.')}</Notice>}
+    <small className="ol-muted">
+      {L('最近推送', 'Last push')} {app.lastEventAt ? ago(app.lastEventAt) : '—'} · {L('最近测试', 'Last test')} {app.lastTestAt ? ago(app.lastTestAt) : '—'}
+      {app.lastUnmatchedAt ? <> · {L(`最近一次推送找不到对应账号 ${ago(app.lastUnmatchedAt)}`, `Last unmatched push ${ago(app.lastUnmatchedAt)}`)}</> : null}
+      {' · '}{L('状态从 API 启动起统计；在 PinClode 发送测试可以立即核对。', 'Status counts since the API started; send a test from PinClode to check right away.')}
+    </small>
+  </div>;
 }
 
 function PcWebhookSecretModal({ item, onClose, onDone }: { item: PcWebhookItem; onClose: () => void; onDone: () => void }) {

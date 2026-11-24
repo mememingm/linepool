@@ -109,8 +109,8 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
 
   const alerts: AlertItem[] = [];
   if (pc.data && health.tone !== 'ok') alerts.push({ key: 'conn', tone: health.tone, icon: health.tone === 'bad' ? XCircle : PauseCircle, title: health.label, desc: health.tone === 'bad' ? L('号码和短信暂时无法同步，请重新授权号码服务', 'Numbers and messages can\'t sync — please re-authorize the number service') : L('同步没有按时完成，号码和短信可能不是最新', 'Sync is late; numbers and messages may be out of date'), href: '/agent/connection' });
-  const pushStatus = push.data ? pushState(push.data.item) : null;
-  if (pushStatus && pushStatus !== 'OK' && pushStatus !== 'NO_CONNECTION') alerts.push({ key: 'push', tone: pushStatus === 'REJECTED' ? 'bad' : 'warn', icon: BellRing, title: PUSH_LABEL[pushStatus].label, desc: L('配置短信推送后，买家几秒内就能收到验证码；不配置只能靠定时拉取，会慢不少', 'With SMS push, buyers get codes within seconds; without it messages arrive by slower polling'), href: '/agent/push' });
+  const pushStatus = push.data ? pushState(push.data) : null;
+  if (pushStatus && pushStatus !== 'OK' && pushStatus !== 'NO_CONNECTION' && pushStatus !== 'SITE_OFF') alerts.push({ key: 'push', tone: 'warn', icon: BellRing, title: PUSH_LABEL[pushStatus].label, desc: L('在 PinClode 授权本站接收新短信后，买家几秒内就能收到验证码；不授权只能靠定时拉取，会慢不少', 'Once you let this site receive new SMS in PinClode, buyers get codes within seconds; otherwise messages arrive by slower polling'), href: '/agent/push' });
   const pending = list.filter(n => n.status === 'PENDING').length;
   if (pending) alerts.push({ key: 'pending', tone: 'warn', icon: TimerReset, title: L('号码待处理', 'Numbers pending'), desc: L('过了保留期，等待管理员满冷却期后重新上架', 'Past grace; waiting for an admin to relist after the cooldown'), count: pending, unit: L('个号码', 'numbers'), href: '/agent/inventory?status=PENDING' });
   const ending = list.filter(soon).length;
@@ -162,8 +162,8 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
   const checklist = pc.data && push.data && shop.data !== undefined && numbers.data ? [
     { key: 'connection', done: Boolean(pc.data.connection) && health.tone !== 'bad', href: '/agent/connection',
       title: L('授权号码服务', 'Authorize the number service'), desc: L('用 PinClode 账号授权，号码会自动同步过来。', 'Authorize with your PinClode account so your numbers sync here.') },
-    { key: 'push', done: pushState(push.data.item) === 'OK', href: '/agent/push',
-      title: L('配置短信推送', 'Set up SMS push'), desc: L('几分钟搞定，买家几秒内就能收到验证码。', 'Takes a few minutes; buyers then get codes within seconds.') },
+    ...(pushState(push.data) === 'SITE_OFF' ? [] : [{ key: 'push', done: pushState(push.data) === 'OK', href: '/agent/push',
+      title: L('开启短信推送', 'Turn on SMS push'), desc: L('在 PinClode 授权一次，买家几秒内就能收到验证码。', 'One authorization in PinClode; buyers then get codes within seconds.') }]),
     { key: 'shop', done: hasShop, href: '/agent/settings',
       title: L('开店', 'Open your shop'), desc: L('填写店铺地址和名称。', 'Choose a shop address and name.') },
     { key: 'plans', done: Boolean(plans.data?.some(plan => plan.active && plan.points)), href: '/agent/plans',

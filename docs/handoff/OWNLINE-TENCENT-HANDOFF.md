@@ -205,3 +205,11 @@ curl -fsS https://www.mime.monster/api/health
 ## 修复发布（2026-11-23 19:10，用户授权）
 
 - 线上 `/srv/ownline/releases/20261123-1910`（复制 1830，仅换 services/core/dist：体验号订单 quote_version 修复）。health ok，无 warning。App 0.6.9+15。回退：current 指回 `20261123-1830`。
+
+## 应用级收信 Webhook 上线（2026-11-24 15:55，用户「全交给你执行」）
+
+- 线上 `/srv/ownline/releases/20261124-1550`：复制 `20261123-1910` 后替换 `services/core/dist`、`packages/contracts/dist`、`apps/ownline-web/web-dist`（前端入口 `assets/index-BB1CQK9p.js`），依赖未变，未执行迁移（072 仍未执行，代码已兼容）。从工作区 HEAD `c128c2f` + 未提交的 Webhook 改动构建，因此**一并上线**了此前未部署的 `b99bd5d` 一键买号托管和 `202d5a8` PinClode 连接稳定性修复。
+- 核对：API/Worker active；health `ok/ok/real`；首页 200；公网 `POST /api/ownline/webhooks/pingcode-app` 返回业务 API 的 404 NOT_FOUND（未设 `OWNLINE_PC_APP_WEBHOOK_SECRET` 时按设计关闭）；重启后 2 分钟内无 warning 以上日志。
+- 待办：PinClode「应用管理 → 收信 Webhook」填 `https://www.mime.monster/api/ownline/webhooks/pingcode-app`，签名密钥写入 `/etc/ownline/runtime.env` 的 `OWNLINE_PC_APP_WEBHOOK_SECRET`（先备份），重启 API，PinClode 发测试后看管理后台状态；代理各自到「应用服务 → 短信和彩信」授权。
+- 回退：`sudo ln -sfn /srv/ownline/releases/20261123-1910 /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。- 16:26 密钥已写入 `/etc/ownline/runtime.env`（备份 `runtime.env.bak-20261124-162637-appwebhook`），只重启了 API。未签名请求返回 401 WEBHOOK_TIMESTAMP_INVALID；本机用同一密钥签名的测试事件（test=true）返回 200 accepted。剩余：PinClode 后台发测试、代理授权、看第一条真实短信推送。
+
