@@ -1,9 +1,14 @@
-import 'dart:ui' show lerpDouble;
+import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter/services.dart';
 
+import '../core/app_state.dart';
 import '../core/i18n.dart';
 import '../core/theme.dart';
+import 'number_card.dart';
 import 'paint/logo.dart';
 
 /// How the splash hands over to the first screen. The first screen registers where its main object sits
@@ -28,6 +33,31 @@ class Handoff {
   }
 }
 
+/// The card the splash flies in, and the sign-in page keeps on its stage: holographic, so it shifts colour as it turns.
+const splashFace = CardFace(national: '4155550199', area: '415', skin: Skin.street, name: 'OwnLine', days: 30);
+
+/// Card width on the splash and the sign-in page (the same, so the graffiti face is baked once).
+double splashCardWidth(Size screen) => (screen.width * .66).clamp(220.0, 340.0);
+
+/// The first launch plays the opening slowly; later launches play it briskly (user 2026-11-23).
+class SplashPace {
+  static const _key = 'splash_seen';
+  static double factor = 1;
+
+  static Future<void> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      factor = prefs.getBool(_key) == true ? 1.0 : 1.9;
+    } catch (_) {}
+  }
+
+  static Future<void> markSeen() async {
+    try {
+      await (await SharedPreferences.getInstance()).setBool(_key, true);
+    } catch (_) {}
+  }
+}
+
 /// Takes over from Android's own launch screen without a seam: it starts as the very same logo, at the same size
 /// and spot (the system draws the symbol ~90 dp wide, centred), then opens (2026-11-23 rework, after the user's
 /// reference keyframes):
@@ -46,12 +76,24 @@ class Splash extends StatefulWidget {
 }
 
 class _SplashState extends State<Splash> with TickerProviderStateMixin {
-  static const _introMs = 2100.0;
-  late final AnimationController _intro = AnimationController(vsync: this, duration: Duration(milliseconds: _introMs.round()))
+  /// The timeline below is written in these milliseconds; [SplashPace] stretches or shortens the real duration.
+  static const _introMs = 2500.0;
+  late final AnimationController _intro = AnimationController(vsync: this, duration: Duration(milliseconds: (_introMs * SplashPace.factor).round()))
     ..addStatusListener((s) {
       if (s == AnimationStatus.completed) _maybeLeave();
     })
+    ..addListener(_beats)
     ..forward();
+  int _beat = 0;
+
+  /// One thump when the card lands (user 2026-11-23: impact, but not flashy).
+  void _beats() {
+    final i = _intro.value * _introMs;
+    if (_beat == 0 && i >= 1600) {
+      _beat = 1;
+      HapticFeedback.mediumImpact();
+    }
+  }
   late final AnimationController _out = AnimationController(vsync: this, duration: const Duration(milliseconds: 760));
   Rect? _to;
   bool _leaving = false;
@@ -67,6 +109,14 @@ class _SplashState extends State<Splash> with TickerProviderStateMixin {
   void initState() {
     super.initState();
     _maybeLeave();
+    unawaited(SplashPace.markSeen());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // Bake the graffiti face while the logo opens, so the card flies in fully drawn.
+    unawaited(prebakeCard(splashFace, splashCardWidth(MediaQuery.sizeOf(context))));
   }
 
   @override
@@ -119,7 +169,7 @@ class _SplashState extends State<Splash> with TickerProviderStateMixin {
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final top = MediaQuery.paddingOf(context).top;
-    final cardW = (size.width * .66).clamp(220.0, 340.0);
+    final cardW = splashCardWidth(size);
     final rest = Rect.fromCenter(center: size.center(Offset(0, -size.height * .03)), width: cardW, height: cardW / 1.586);
     return IgnorePointer(
       ignoring: _out.isAnimating || _out.isCompleted,
@@ -130,25 +180,30 @@ class _SplashState extends State<Splash> with TickerProviderStateMixin {
             final i = _intro.value * _introMs; // ms into the intro
             final o = _out.value;
             final open = _seg(i, 120, 760, const Cubic(.7, 0, .2, 1));
+            // Light bursts out of the seam as the strokes part, then dims to the dark stage.
+            final burst = _seg(i, 140, 330, Curves.easeOut) * (1 - _seg(i, 480, 1000, Curves.easeInOut));
+            // The steps stack up from the bottom, slab by slab.
+            final build = _seg(i, 380, 1350, Curves.linear);
             final stageFade = 1 - _seg(o, .05, .6);
-            // The card flies in from deep in the tunnel, turned and tilted back, and settles at a slight angle.
-            final fly = _seg(i, 520, 1250, M.spring);
-            final cardIn = _seg(i, 520, 820);
+            // The card punches out of the tunnel, turned and tilted back, overshoots and settles at a slight angle.
+            final fly = _seg(i, 1050, 1650, const Cubic(.2, 1.25, .4, 1));
+            final cardIn = _seg(i, 1050, 1250);
+            final sweep = _seg(i, 1600, 2100, Curves.easeInOut);
             final move = M.spring.transform(_seg(o, 0, .82, Curves.linear));
             final to = _to;
             final cardRect = to == null ? rest : Rect.lerp(rest, to, move)!;
             final settle = to == null ? 0.0 : move;
             final zTurn = (-.62 + .5 * fly) * (1 - settle);
             final xTilt = (.9 - .78 * fly) * (1 - settle);
-            final scale = (.38 + .62 * fly) * (to == null ? 1 + .06 * _seg(o, 0, .6) : 1);
+            final scale = (.2 + .8 * fly) * (to == null ? 1 + .06 * _seg(o, 0, .6) : 1);
             final cardFade = to == null ? cardIn * (1 - _seg(o, 0, .5)) : cardIn * (1 - _seg(o, .62, .95));
-            final noteIn = _seg(i, 1180, 1560, M.spring);
+            final noteIn = _seg(i, 1800, 2150, M.spring);
             final noteFade = noteIn * (1 - _seg(o, 0, .35));
             return Stack(children: [
               Positioned.fill(
                 child: Opacity(
                   opacity: stageFade,
-                  child: CustomPaint(painter: _StagePainter(open: open, spin: _intro.value + o * .3, logo: _logo)),
+                  child: CustomPaint(painter: _StagePainter(open: open, spin: _intro.value + o * .3, logo: _logo, center: cardRect.center, burst: burst, build: build)),
                 ),
               ),
               if (cardFade > 0)
@@ -163,7 +218,25 @@ class _SplashState extends State<Splash> with TickerProviderStateMixin {
                         ..rotateX(xTilt)
                         ..rotateZ(zTurn)
                         ..scaleByDouble(scale, scale, 1, 1),
-                      child: _EsimCard(radius: lerpDouble(cardW * .07, 24, settle)!),
+                      // The holographic face catches the light as the card turns in (tilt drives its colour shift).
+                      child: Stack(fit: StackFit.expand, children: [
+                        FittedBox(child: NumberCard(width: cardW, face: splashFace, tilt: Offset(zTurn * 1.6, -xTilt * .8))),
+                        // A band of light sweeps across the face once it has landed.
+                        if (sweep > 0 && sweep < 1)
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(24),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment(-1.0 + 3.6 * sweep - 1.2, -1),
+                                  end: Alignment(-1.0 + 3.6 * sweep, 1),
+                                  colors: const [Color(0x00FFFFFF), Color(0x4DFFFFFF), Color(0x00FFFFFF)],
+                                  stops: const [0, .5, 1],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ]),
                     ),
                   ),
                 ),
@@ -172,7 +245,7 @@ class _SplashState extends State<Splash> with TickerProviderStateMixin {
                   left: 20,
                   right: 20,
                   top: top + 14 - (1 - noteIn) * 40,
-                  child: Opacity(opacity: noteFade.clamp(0.0, 1.0), child: _CodeNote(code: _code, typed: _seg(i, 1300, 1900, Curves.linear))),
+                  child: Opacity(opacity: noteFade.clamp(0.0, 1.0), child: _CodeNote(code: _code, typed: _seg(i, 1900, 2450, Curves.linear))),
                 ),
             ]);
           },
@@ -185,8 +258,9 @@ class _SplashState extends State<Splash> with TickerProviderStateMixin {
 /// Paper with the logo; its two strokes pull apart diagonally and the dark stage between their inner corners opens
 /// with them, holding a tunnel of stacked squares that turn a little further each layer.
 class _StagePainter extends CustomPainter {
-  _StagePainter({required this.open, required this.spin, required this.logo});
-  final double open, spin, logo;
+  _StagePainter({required this.open, required this.spin, required this.logo, required this.center, required this.burst, required this.build});
+  final double open, spin, logo, burst, build;
+  final Offset center;
 
   static const _stage = Color(0xFF0B0B0D);
 
@@ -218,7 +292,8 @@ class _StagePainter extends CustomPainter {
       canvas.save();
       canvas.clipRRect(rr);
       canvas.drawRect(stage, Paint()..color = _stage.withValues(alpha: (open * 6).clamp(0.0, 1.0)));
-      _tunnel(canvas, size, (open * 2.5).clamp(0.0, 1.0));
+      paintSteps(canvas, size, center, spin, (open * 2.5).clamp(0.0, 1.0), build: build);
+      if (burst > 0) _light(canvas, stage, size);
       canvas.restore();
     }
 
@@ -236,82 +311,115 @@ class _StagePainter extends CustomPainter {
     stroke(LogoPainter.right(u), cornerR, Offset(d, -d));
   }
 
-  /// Rounded squares from beyond the screen edge down to about the card's size, each turned a little more and lit
-  /// along one edge, so the layers read as steps going into the screen.
-  void _tunnel(Canvas canvas, Size size, double reveal) {
-    if (reveal <= 0) return;
-    final c = size.center(Offset(0, -size.height * .03));
-    const layers = 11;
-    var side = size.longestSide * 1.25;
-    for (var k = 0; k < layers; k++) {
-      final f = k / (layers - 1);
-      canvas.save();
-      canvas.translate(c.dx, c.dy);
-      canvas.rotate(.12 * k + .22 * spin);
-      final rect = Rect.fromCenter(center: Offset.zero, width: side, height: side);
-      final rr = RRect.fromRectAndRadius(rect, Radius.circular(side * .12));
-      canvas.drawRRect(rr, Paint()..color = Color.lerp(const Color(0xFF111114), const Color(0xFF1E1E23), f)!.withValues(alpha: reveal));
-      canvas.drawRRect(
-        rr,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2
-          ..shader = LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [Color.fromRGBO(255, 255, 255, .16 * reveal), Color.fromRGBO(255, 255, 255, .02 * reveal)],
-          ).createShader(rect),
-      );
-      canvas.restore();
-      side *= .8;
-    }
+  /// The burst: magenta-violet light flooding from the upper right (the reference's coloured V), with a white-hot
+  /// core along the seam the strokes opened, added onto the stage rather than painted over it.
+  void _light(Canvas canvas, Rect stage, Size size) {
+    final b = burst.clamp(0.0, 1.0) * .75;
+    canvas.drawRect(
+      stage,
+      Paint()
+        ..blendMode = BlendMode.plus
+        ..shader = LinearGradient(
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+          colors: [Color.fromRGBO(255, 46, 147, b), Color.fromRGBO(123, 60, 255, .85 * b), Color.fromRGBO(43, 91, 255, .25 * b), const Color(0x00000000)],
+          stops: const [0, .38, .62, .9],
+        ).createShader(stage),
+    );
+    final c = size.center(Offset.zero);
+    final r = size.longestSide * .55;
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..blendMode = BlendMode.plus
+        ..shader = RadialGradient(colors: [Color.fromRGBO(255, 255, 255, .4 * b * b), Color.fromRGBO(255, 160, 220, .15 * b), const Color(0x00000000)], stops: const [0, .25, 1])
+            .createShader(Rect.fromCircle(center: c, radius: r)),
+    );
   }
 
   @override
-  bool shouldRepaint(_StagePainter o) => o.open != open || o.spin != spin || o.logo != logo;
+  bool shouldRepaint(_StagePainter o) =>
+      o.open != open || o.spin != spin || o.logo != logo || o.center != center || o.burst != burst || o.build != build;
 }
 
-/// The eSIM card as it flies in: brand gradient, chip, symbol and an eSIM mark.
-class _EsimCard extends StatelessWidget {
-  const _EsimCard({required this.radius});
-  final double radius;
+/// The stage from the user's reference: a stepped pyramid of turned, rounded slabs seen from above at an angle, each
+/// smaller and turned a little more than the one below, built up from the bottom as [build] runs 0..1 (each slab drops
+/// onto the one below). [top] is where the summit lands on screen (the card sits on it).
+void paintSteps(Canvas canvas, Size size, Offset top, double spin, double reveal, {double build = 1}) {
+  if (reveal <= 0) return;
+  const layers = 9;
+  final base = size.longestSide * 1.1;
+  final step = size.shortestSide * .07;
+  Matrix4 at(Offset c, double z, double rot) => Matrix4.identity()
+    ..translateByDouble(c.dx, c.dy, 0, 1)
+    ..multiply(Matrix4.identity()..setEntry(3, 2, .0009))
+    ..rotateX(.6)
+    ..translateByDouble(0, 0, -z, 1)
+    ..rotateZ(rot);
+  // Shift the whole pile so its summit projects onto [top].
+  final summit = MatrixUtils.transformPoint(at(Offset.zero, (layers - 1) * step, 0), Offset.zero);
+  final c = top - summit;
+  for (var k = 0; k < layers; k++) {
+    final t = (build * (layers + 1.5) - k).clamp(0.0, 1.0);
+    if (t <= 0) break;
+    final e = Curves.easeOutCubic.transform(t);
+    final side = base * math.pow(.79, k);
+    final rot = .17 * k + .2 * spin;
+    final z = k * step + (1 - e) * step * 3;
+    final rect = Rect.fromCenter(center: Offset.zero, width: side, height: side);
+    final rr = RRect.fromRectAndRadius(rect, Radius.circular(side * .13));
+    final a = reveal * e;
+    // The slab's edge: copies stepping down from the top face, darkening.
+    for (var j = 4; j >= 1; j--) {
+      canvas.save();
+      canvas.transform(at(c, z - step * .85 * j / 4, rot).storage);
+      canvas.drawRRect(rr, Paint()..color = Color.lerp(const Color(0xFF1A1A1F), const Color(0xFF050506), j / 4)!.withValues(alpha: a));
+      canvas.restore();
+    }
+    canvas.save();
+    canvas.transform(at(c, z, rot).storage);
+    final f = k / (layers - 1);
+    canvas.drawRRect(
+      rr,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Color.lerp(const Color(0xFF1C1C21), const Color(0xFF2A2A31), f)!.withValues(alpha: a),
+            Color.lerp(const Color(0xFF0E0E11), const Color(0xFF16161A), f)!.withValues(alpha: a),
+          ],
+        ).createShader(rect),
+    );
+    canvas.drawRRect(
+      rr,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.fromRGBO(255, 255, 255, .22 * a), Color.fromRGBO(255, 255, 255, .03 * a)],
+        ).createShader(rect),
+    );
+    canvas.restore();
+  }
+}
+
+/// The splash's stepped stage on its own, slowly turning: the sign-in page's stage, so the splash fades onto the same scene.
+class TunnelPainter extends CustomPainter {
+  TunnelPainter({required this.center, required this.spin}) : super(repaint: spin);
+  final Offset center;
+  final Animation<double> spin;
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
-        final w = box.maxWidth;
-        return DecoratedBox(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(radius),
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF2B5BFF), Color(0xFF7B4DFF), Color(0xFFFF3EA5)],
-              stops: [0, .5, 1],
-            ),
-            boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 40, offset: Offset(0, 24))],
-          ),
-          child: Padding(
-            padding: EdgeInsets.all(w * .07),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Logo(size: w * .13, mono: true),
-                const Spacer(),
-                Text('eSIM', style: ts(w * .06, w: FontWeight.w800, c: Colors.white, ls: .5)),
-              ]),
-              const Spacer(),
-              Container(
-                width: w * .15,
-                height: w * .115,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(w * .022),
-                  gradient: const LinearGradient(colors: [Color(0xFFF3DFA2), Color(0xFFC9A75A)], begin: Alignment.topLeft, end: Alignment.bottomRight),
-                ),
-              ),
-              SizedBox(height: w * .05),
-              Text('+1  •••  •••  0423', style: ts(w * .058, w: FontWeight.w700, c: const Color(0xE6FFFFFF), f: F.mono)),
-            ]),
-          ),
-        );
-      });
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRect(Offset.zero & size, Paint()..color = const Color(0xFF0B0B0D));
+    paintSteps(canvas, size, center, 1 + spin.value, 1);
+  }
+
+  @override
+  bool shouldRepaint(TunnelPainter o) => o.center != center || o.spin != spin;
 }
 
 /// A verification code landing on the phone: a notification drops in and its digits arrive one by one.

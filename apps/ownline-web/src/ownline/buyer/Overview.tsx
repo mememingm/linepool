@@ -12,6 +12,7 @@ import { CodeHero, LeaseCard, MessageItem, NotifyCard, clockOf, last4, pointsDes
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
+import { CampaignStrip } from './Campaigns';
 
 
 /** Top senders — which apps/services this buyer uses their numbers for. */
@@ -43,7 +44,7 @@ export function Senders({ messages, empty = L('收到短信后，这里会列出
 }
 
 // ---------------------------------------------------------------- 总览
-export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
+export function Overview({ user, leases, inbox, points, alerts, reloadAll }: BuyerCtx) {
   useTitle(L('我的工作台', 'My console'));
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const { isShop, name } = useSiteBrand();
@@ -77,6 +78,7 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
   return <>
     <PageHead eyebrow={<>{todayLine()}{user.publicNo ? ` · U${user.publicNo}` : ''}</>} title={<>{greeting()}，<em>{user.displayName}</em></>} lead={lead}
       actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />{L('收件箱', 'Inbox')}{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy"><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a></>} />
+    <CampaignStrip onChanged={reloadAll} />
 
     {list && !list.length ? <Welcome balance={user.pointsBalance} /> : <>
       <div className="oc-kpis">

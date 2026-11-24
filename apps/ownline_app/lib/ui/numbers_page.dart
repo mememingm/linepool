@@ -15,6 +15,7 @@ import 'number_card.dart';
 import 'paint/skins.dart';
 import 'renew_sheet.dart';
 import 'skin_sheet.dart';
+import 'campaigns.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
@@ -84,6 +85,7 @@ class NumbersPage extends StatelessWidget {
             onTap: onBuy,
             child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡', 'Get a number'), style: ts(15, w: FontWeight.w800, c: Colors.white))),
           ),
+          TrialOffer(state: state),
         ]),
       ),
       );

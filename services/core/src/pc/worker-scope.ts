@@ -25,7 +25,8 @@ export type ClaimInput = {
 };
 
 /** Leases the next connection whose access token is due for refresh. Pause does not exclude a connection here. */
-export async function claimRefreshCandidate(db: Database, input: ClaimInput & { earlySeconds: number; scope: WorkerScope }): Promise<ConnectionRow | null> {
+/** [skipIds]: connections whose last refresh had an unclear result and are waiting out their retry backoff. */
+export async function claimRefreshCandidate(db: Database, input: ClaimInput & { earlySeconds: number; scope: WorkerScope; skipIds?: string[] }): Promise<ConnectionRow | null> {
   const { rows: [claimed] } = await db.query<ConnectionRow>(`WITH candidate AS (
     SELECT id FROM upstream_accounts WHERE storefront_id=$1 AND application_id=$2 AND issuer=$3
       AND provider=$6 AND status='ACTIVE' AND NOT historical_only AND auth_status='ACTIVE'
@@ -33,10 +34,12 @@ export async function claimRefreshCandidate(db: Database, input: ClaimInput & { 
       AND (access_expires_at IS NULL OR access_expires_at<=now()+$4*interval '1 second')
       AND (access_expires_at IS NULL OR access_expires_at<refresh_expires_at)
       AND ${workerScopeClause('upstream_accounts', 7, 8, 9)}
+      AND NOT (id=ANY($10::uuid[]))
     ORDER BY access_expires_at NULLS FIRST,id FOR UPDATE SKIP LOCKED LIMIT 1)
     UPDATE upstream_accounts a SET auth_status='REFRESHING',refresh_claim_id=$5,refresh_claim_deadline=now()+interval '30 seconds',
       token_version = (1 + a.token_version) FROM candidate c WHERE a.id=c.id RETURNING a.*`,
-  [input.storefrontId, input.applicationId, input.issuer, input.earlySeconds, input.claimId, input.provider, ...workerScopeValues(input.scope)]);
+  [input.storefrontId, input.applicationId, input.issuer, input.earlySeconds, input.claimId, input.provider, ...workerScopeValues(input.scope),
+    input.skipIds ?? []]);
   return claimed ?? null;
 }
 

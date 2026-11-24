@@ -28,6 +28,8 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   /** Next real-provider snapshot deadline; no entry after restart snapshots immediately, and live offline OwnLine resources shorten it to at most 60s. */
   private readonly nextSnapshotAt = new Map<string, number>();
   private readonly snapshotProblems = new Map<string, string>();
+  /** Unclear refresh results: when each connection may try again, and how many tries in a row failed. */
+  private readonly refreshRetry = new Map<string, { at: number; tries: number }>();
   private get messageSeconds() { return this.environment.values.PC_POLL_MESSAGE_SECONDS ?? this.environment.values.PC_POLL_IDLE_SECONDS; }
   onApplicationBootstrap() {
     if (!this.environment.isWorker || !this.environment.isModuleEnabled(this.environment.product)) return;
@@ -58,8 +60,10 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private async cycle() {
     const scope = this.workerScope;
     await recoverSnapshotTasks(this.db, this.scope, this.environment.pcProvider, scope);
-    // An abandoned single-use refresh cannot be replayed, even if its original access token still appears valid.
-    await this.db.query(`UPDATE upstream_accounts SET auth_status='UNKNOWN',problem='REFRESH_RESULT_UNKNOWN',refresh_token=NULL,
+    // An abandoned refresh (the Worker stopped mid-call) keeps its refresh token: if PinClode never rotated it, the next
+    // try succeeds; if it did, PinClode answers 401 and the connection asks for a new sign-in, exactly as before.
+    // Throwing the token away turned every interrupted refresh into a forced re-login.
+    await this.db.query(`UPDATE upstream_accounts SET auth_status='ACTIVE',problem='REFRESH_RESULT_UNKNOWN',
       refresh_claim_id=NULL,refresh_claim_deadline=NULL,token_version = (1 + token_version)
       WHERE storefront_id=$1 AND application_id=$2 AND issuer=$3 AND NOT historical_only
         AND provider=$4 AND auth_status='REFRESHING' AND refresh_claim_deadline<=now()
@@ -77,8 +81,10 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     const claimBase = { storefrontId: this.scope[0]!, applicationId: this.scope[1]!, issuer: this.scope[2]!,
       provider: this.environment.pcProvider, scope };
     for (let index = 0; index < 20 && !this.stopping; index++) {
+      const now = Date.now();
+      const skipIds = [...this.refreshRetry].filter(([, r]) => r.at > now).map(([id]) => id);
       const claimed = await claimRefreshCandidate(this.db, { ...claimBase, claimId: randomUUID(),
-        earlySeconds: this.environment.values.PC_REFRESH_EARLY_SECONDS });
+        earlySeconds: this.environment.values.PC_REFRESH_EARLY_SECONDS, skipIds });
       if (!claimed) break;
       await this.refresh(claimed);
     }
@@ -101,8 +107,24 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       [connection.id, connection.refresh_claim_id, connection.token_version, tokens.accessToken, tokens.refreshToken,
         tokens.accessExpiresAt, tokens.refreshExpiresAt]);
       if (!saved.rowCount) console.error('PC token refresh succeeded but the claim was lost; the connection will need re-authorization', { connectionId: connection.id });
+      this.refreshRetry.delete(connection.id);
     } catch (failure) {
       const rejected = (failure instanceof MockPcFailure || failure instanceof PcHttpFailure) && failure.outcome === 'REJECTED';
+      if (!rejected && connection.refresh_token) {
+        // Timeout, network error, 5xx or rate limit: the answer is unknown. Keep the refresh token and try again with a
+        // growing pause (15 s … 5 min). If PinClode had already rotated it, the retry gets a 401 and only then does the
+        // connection ask for a new sign-in. Until the refresh token itself expires this never costs the agent a login.
+        const previous = this.refreshRetry.get(connection.id)?.tries ?? 0;
+        const wait = failure instanceof PcHttpFailure && failure.status === 429 && failure.retryAfterSeconds
+          ? failure.retryAfterSeconds : Math.min(15 * 2 ** previous, 300);
+        this.refreshRetry.set(connection.id, { at: Date.now() + wait * 1000, tries: previous + 1 });
+        await this.db.query(`UPDATE upstream_accounts SET auth_status='ACTIVE',problem='REFRESH_RETRYING',
+          refresh_claim_id=NULL,refresh_claim_deadline=NULL,token_version = (1 + token_version)
+          WHERE id=$1 AND refresh_claim_id=$2 AND token_version=$3 AND auth_status='REFRESHING'`,
+        [connection.id, connection.refresh_claim_id, connection.token_version]);
+        return;
+      }
+      this.refreshRetry.delete(connection.id);
       await this.db.query(`UPDATE upstream_accounts SET auth_status=$4,problem=$5,refresh_token=NULL,
         refresh_claim_id=NULL,refresh_claim_deadline=NULL,token_version = (1 + token_version)
         WHERE id=$1 AND refresh_claim_id=$2 AND token_version=$3 AND auth_status='REFRESHING'`,
@@ -256,14 +278,18 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         problem=CASE WHEN $7 THEN 'ACCESS_REFRESH_REQUIRED' WHEN $6 THEN 'PROVIDER_ACCESS_REJECTED' ELSE $8 END
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
       [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version,
-        retrySnapshotSoon ? this.messageSeconds : this.environment.values.PC_POLL_IDLE_SECONDS,
+        // Rate limited: come back when PinClode allows (at least 30 s), not after the full idle interval.
+        failure instanceof PcHttpFailure && failure.status === 429 ? Math.max(failure.retryAfterSeconds ?? 30, 30)
+          : retrySnapshotSoon ? this.messageSeconds : this.environment.values.PC_POLL_IDLE_SECONDS,
         rejected, refreshAccess, snapshotPending ? reason : snapshotProblem ?? reason,
         !snapshotPending && ownLineReal ? this.nextSnapshotAt.get(connection.id) ?? null : null]);
     }
   }
-  private pollAccessRejected(failure: unknown, ownLineSnapshot: boolean) {
-    // The HTTP client labels every 4xx as rejected. Only access failures stop OwnLine snapshot fallback.
-    if (ownLineSnapshot && failure instanceof PcHttpFailure && failure.status !== undefined) {
+  private pollAccessRejected(failure: unknown, _ownLineSnapshot: boolean) {
+    // The HTTP client labels every 4xx as rejected, but only 401/403 say the account's access is gone. A 400/404/409
+    // or a 429 rate limit on one request must not mark the whole connection for re-authorization (it used to, which
+    // left the agent offline until they signed in again).
+    if (failure instanceof PcHttpFailure && failure.status !== undefined) {
       return failure.status === 401 || failure.status === 403;
     }
     return (failure instanceof MockPcFailure || failure instanceof PcHttpFailure) && failure.outcome === 'REJECTED';

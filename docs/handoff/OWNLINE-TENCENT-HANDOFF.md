@@ -187,3 +187,21 @@ curl -fsS https://www.mime.monster/api/health
 ## App 0.6.5+11（2026-11-23 17:35，用户「有更新直接推送」）
 
 - 只发 App，后端不变。新开屏动画、中英文切换修复、号码页空状态居中、连接超时自动重试一次。arm64，19.1MB，sha256 `c43f8ef3…8572`。说明 `D:/工作文档/ownline/app更新说明/0.6.5.txt`。下次发版 0.6.6+12。
+
+## App 0.6.6+12（2026-11-23 18:00）
+
+- 只发 App。开屏方案 A（克制版）、镭射卡面、登录页改用开屏场景。说明 `D:/工作文档/ownline/app更新说明/0.6.6.txt`。下次发版 0.6.7+13。
+
+## App 0.6.7+13（2026-11-23 18:30）
+
+- 只发 App。3D 台阶开屏、涂鸦卡面、首次慢之后快、英文邀请横幅修复。说明 `D:/工作文档/ownline/app更新说明/0.6.7.txt`。下次发版 0.6.8+14。
+
+## 活动上线（2026-11-23 18:30，用户授权只执行 073）
+
+- 迁移 073 以 `sudo -u postgres psql -d ownline_sandbox` + `SET LOCAL ROLE ownline_owner` 单事务执行并写入 schema_migrations（checksum `053dbab0…3ce0`）；备份 `/srv/ownline/backups/pre-073-20261123-182411.dump`。072 未执行。
+- 线上版本 `/srv/ownline/releases/20261123-1830`（复制 1425 后替换 core/contracts dist 与 web-dist 的 index.html+assets）。health ok；`/api/ownline/campaigns`、`/api/ownline/admin/campaigns` 未登录 401；重启后无 warning。
+- App 0.6.8+14 已发布。回退：current 指回 `20261123-1425` 并重启 API/Worker。
+
+## 修复发布（2026-11-23 19:10，用户授权）
+
+- 线上 `/srv/ownline/releases/20261123-1910`（复制 1830，仅换 services/core/dist：体验号订单 quote_version 修复）。health ok，无 warning。App 0.6.9+15。回退：current 指回 `20261123-1830`。

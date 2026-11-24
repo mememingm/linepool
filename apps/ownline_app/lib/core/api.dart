@@ -4,8 +4,11 @@ import 'dart:math';
 
 import 'package:cookie_jar/cookie_jar.dart';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:dio_cookie_manager/dio_cookie_manager.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 import 'i18n.dart';
@@ -75,6 +78,31 @@ class Api {
       validateStatus: (_) => true,
     ));
     _cookies = CookieManager(_jar);
+    // Reuse a connection for up to 50 s (nginx keeps it 65 s) instead of Dart's 15 s, so fewer fresh TLS handshakes.
+    _dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () => HttpClient()..idleTimeout = const Duration(seconds: 50));
+    final device = await _deviceId();
+    if (device != null) _dio.options.headers['X-Device-Id'] = device;
+  }
+
+  /// Android's per-app device ID (stable across reinstalls), else a random ID kept on the phone. Sent so the server can
+  /// limit launch offers to one per phone; it stores only a salted hash.
+  static Future<String?> _deviceId() async {
+    try {
+      final id = await const MethodChannel('ownline/device').invokeMethod<String>('id');
+      if (id != null && RegExp(r'^[A-Za-z0-9_-]{8,128}$').hasMatch(id)) return 'a-$id';
+    } catch (_) {}
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      var id = prefs.getString('device_id');
+      if (id == null) {
+        final r = Random.secure();
+        id = 'r-${List.generate(24, (_) => r.nextInt(16).toRadixString(16)).join()}';
+        await prefs.setString('device_id', id);
+      }
+      return id;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Whether a session cookie is stored, so start-up can skip the login screen without waiting for the network.
@@ -128,13 +156,24 @@ class Api {
   /// proxy or flaky mobile data drop a fresh socket now and then (2026-11-23: a nickname save never reached nginx while
   /// the requests around it did).
   Future<Response<dynamic>> _fetchOnce(RequestOptions options, CancelToken requests) async {
-    try {
-      return await _dio.fetch<dynamic>(options);
-    } on DioException catch (e) {
-      if (e.type != DioExceptionType.connectionTimeout) rethrow;
-      _checkSession(requests);
-      return _dio.fetch<dynamic>(options);
+    for (var attempt = 0;; attempt++) {
+      try {
+        return await _dio.fetch<dynamic>(options);
+      } on DioException catch (e) {
+        if (attempt >= 2 || !_notSent(e)) rethrow;
+        _checkSession(requests);
+        await Future<void>.delayed(Duration(milliseconds: 300 + attempt * 500));
+        _checkSession(requests);
+      }
     }
+  }
+
+  /// Failures that happen before any byte of the request reaches the server: safe to retry for any method.
+  /// (2026-11-23: on the user's proxied network, fresh TLS connections are sometimes cut mid-handshake.)
+  static bool _notSent(DioException e) {
+    final inner = e.error;
+    return e.type == DioExceptionType.connectionTimeout || inner is HandshakeException
+        || (e.type == DioExceptionType.connectionError && inner is SocketException);
   }
 
   /// Says what kind of network failure it was, so a report from a phone can be acted on.
@@ -205,6 +244,15 @@ class Api {
         'displayName': displayName,
         'emailCode': ?emailCode,
       }) as Map<String, dynamic>;
+
+  /// Launch campaigns: which offers are on and whether this account can still use them (see campaigns.ts).
+  Future<Map<String, dynamic>> campaigns() async => await _req('GET', '/ownline/campaigns') as Map<String, dynamic>;
+
+  /// Claims the free trial number; returns the completed order (its number is the new lease).
+  Future<Map<String, dynamic>> claimTrial() async => await _req('POST', '/ownline/campaigns/trial', body: <String, dynamic>{}) as Map<String, dynamic>;
+
+  /// Redeems a gift code; returns the bonus cents added.
+  Future<int> redeemGift(String code) async => ((await _req('POST', '/ownline/campaigns/redeem', body: {'code': code})) as Map)['points'] as int;
 
   Future<void> forgotPassword(String email) => _req('POST', '/auth/forgot-password', body: {'email': email});
 

@@ -46,6 +46,8 @@ import { OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHol
 import { OwnlinePcWebhooks } from './pc-webhooks.js';
 import { OwnlineReferralRegisterInterceptor, OwnlineReferralSweep, OwnlineReferrals } from './referral.js';
 import { OwnlineReferralController } from './referral-controller.js';
+import { OwnlineCampaigns } from './campaigns.js';
+import { OwnlineAdminCampaignController, OwnlineCampaignController, OwnlineSignalInterceptor } from './campaign-controller.js';
 import { OwnlineBuyerKeys, OwnlineBuyerKeyController, OwnlineBuyerNumbersController } from './developer.js';
 import { OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController } from './pc-webhook-controller.js';
 
@@ -62,7 +64,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
   const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
-    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases,
+    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns,
     ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
@@ -84,7 +86,8 @@ export function ownlineProviders(environment: Environment): Provider[] {
     }] : []),
     // Resolves the request host to a shop scope before every other guard (OriginGuard reads the result).
     ...(environment.isApi ? [{ provide: APP_GUARD, useClass: OwnlineHostGuard },
-      { provide: APP_INTERCEPTOR, useClass: OwnlineReferralRegisterInterceptor }] : [])];
+      { provide: APP_INTERCEPTOR, useClass: OwnlineReferralRegisterInterceptor },
+      { provide: APP_INTERCEPTOR, useClass: OwnlineSignalInterceptor }] : [])];
   if (!mockSandbox(environment)) return commerce;
   return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
     OwnlineQuotaService, OwnlineSmsPacks, OwnlineQuotaSweep, OwnlinePackSweep];
@@ -101,6 +104,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
     OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController, OwnlineAgentRevenueController,
     OwnlineAdminHostingContributionController, OwnlineAgentShopPaymentController, OwnlineAdminShopPaymentController, OwnlineNumberPurchaseController,
+    OwnlineCampaignController, OwnlineAdminCampaignController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

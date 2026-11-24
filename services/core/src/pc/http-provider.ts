@@ -13,8 +13,10 @@ const tokensSchema = z.object({ accessToken: z.string().min(1), refreshToken: z.
 const identitySchema = tokensSchema.extend({ subject: z.string().min(1).max(200), username: z.string().min(1).max(500), applicationCode: z.string() });
 const numbersPageSchema = z.object({ data: z.array(pingCodeNumberSchema), page: pingCodePageSchema });
 export class PcHttpFailure extends Error {
-  constructor(readonly outcome: 'REJECTED' | 'UNKNOWN', readonly reason: string, readonly status?: number) { super(reason); }
+  /** [retryAfterSeconds]: PinClode's Retry-After on a 429, when it sent one. */
+  constructor(readonly outcome: 'REJECTED' | 'UNKNOWN', readonly reason: string, readonly status?: number, readonly retryAfterSeconds?: number) { super(reason); }
 }
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 export class PcHttpSnapshotFailure extends PcHttpFailure {
   constructor(readonly snapshot: MockSnapshotProgress, failure: PcHttpFailure) { super(failure.outcome, failure.reason, failure.status); }
 }
@@ -70,6 +72,11 @@ export class PcHttpProvider {
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
       catch { throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_INVALID', response.status); }
       if (!(options.accepted ?? [200]).includes(response.status)) {
+        if (response.status === 429) {
+          // Rate limited: never an access problem. Callers back off for Retry-After instead of failing the connection.
+          const retry = Number(response.headers.get('retry-after'));
+          throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, Number.isFinite(retry) && retry > 0 ? Math.min(retry, 300) : undefined);
+        }
         const error = z.object({ error: z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{0,119}$/) }) }).safeParse(body);
         throw new PcHttpFailure(response.status >= 400 && response.status < 500 ? 'REJECTED' : 'UNKNOWN',
           error.success ? error.data.error.code : 'PC_REQUEST_FAILED', response.status);
@@ -115,8 +122,20 @@ export class PcHttpProvider {
     try {
       do {
         await extendClaim();
-        const page: z.output<typeof numbersPageSchema> = this.parse(numbersPageSchema,
-          await this.request('/api/app/v1/numbers', { token: accessToken, query: { limit: '100', ...(cursor ? { cursor } : {}) } }));
+        // A snapshot must see every page, and a large account needs many in a row: on a rate limit wait as PinClode
+        // asks and retry the same page, instead of throwing away the pages already read.
+        let raw: unknown;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            raw = await this.request('/api/app/v1/numbers', { token: accessToken, query: { limit: '100', ...(cursor ? { cursor } : {}) } });
+            break;
+          } catch (failure) {
+            if (!(failure instanceof PcHttpFailure) || failure.status !== 429 || attempt >= 5) throw failure;
+            await sleep(Math.min(Math.max(failure.retryAfterSeconds ?? 5, 2), 30) * 1000);
+            await extendClaim();
+          }
+        }
+        const page: z.output<typeof numbersPageSchema> = this.parse(numbersPageSchema, raw);
         for (const number of page.data) {
           // OwnLine sells only ACTIVE numbers (READY = not yet activated, cannot receive SMS); other sites keep READY.
           const available = number.status === 'ACTIVE' || (number.status === 'READY' && this.environment.siteId !== 'ownline');

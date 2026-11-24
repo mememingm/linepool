@@ -15,6 +15,7 @@ import {
 } from '../console/kit';
 import { AdminRechargeRecords } from '../payment/AdminRechargeRecords';
 import { HostingContribution, ShopPayments } from './AdminShopPayments';
+import { Campaigns } from './AdminCampaigns';
 import { L } from '../i18n';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 
@@ -23,6 +24,7 @@ const NAV: NavGroup[] = [
     { path: '/admin', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('今天的经营情况和待办', 'Today\'s business and to-dos') },
     { path: '/admin/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
     { path: '/admin/users', label: L('用户', 'Users'), icon: UsersIcon, desc: L('注册用户和余额', 'Registered users and balances') },
+    { path: '/admin/campaigns', label: L('活动', 'Campaigns'), icon: Gift, desc: L('体验号、兑换码、邀请奖励和首充赠送', 'Trial numbers, gift codes, invite and first top-up bonus') },
     { path: '/admin/hosting', label: L('托管贡献', 'Hosting contribution'), icon: Server, desc: L('OwnLine 卖出的号码给 PinClode 带来多少托管费', 'PinClode hosting kept alive by numbers sold on OwnLine') },
   ] },
   { label: L('资源', 'Resources'), items: [
@@ -80,7 +82,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
   const pages: Record<string, ReactNode> = {
     '/admin': <Overview overview={overview} alerts={alerts} name={name} />, '/admin/users': <Users />, '/admin/numbers': <Numbers counts={o?.numbers} />, '/admin/orders': <Orders />,
     '/admin/shops': <Shops />, '/admin/connections': <Connections />, '/admin/deliveries': <Deliveries />, '/admin/plan-durations': <PlanDurations />,
-    '/admin/shop-payments': <ShopPayments />, '/admin/hosting': <HostingContribution />,
+    '/admin/shop-payments': <ShopPayments />, '/admin/campaigns': <Campaigns />, '/admin/hosting': <HostingContribution />,
   };
   return <ConsoleShell area={L('管理后台', 'Admin')} brandHref="/admin" groups={groups} current={pages[path] ? path : '/admin'} alerts={alerts} search={search}
     onRefresh={() => { overview.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}

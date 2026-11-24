@@ -9,6 +9,7 @@ import '../core/digest.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
 import 'messages_sheet.dart' show Segmented;
+import 'campaigns.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
@@ -40,9 +41,9 @@ class InviteBanner extends StatelessWidget {
           const SizedBox(width: 14),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(L('邀请好友，拿消费返利', 'Invite friends, earn on what they spend'), style: ts(15.5, w: FontWeight.w800, c: Colors.white)),
+              Text(L('邀请好友，拿消费返利', 'Invite friends, earn rewards'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(15.5, w: FontWeight.w800, c: Colors.white)),
               const SizedBox(height: 2),
-              Text(L('好友每买一次，你都有一份', 'A share of every friend\'s purchase'), style: ts(12.5, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
+              Text(L('好友每买一次，你都有一份', 'A share of every purchase they make'), maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(12.5, w: FontWeight.w500, c: const Color(0xB3FFFFFF))),
             ]),
           ),
           const Icon(Icons.chevron_right_rounded, color: Color(0x99FFFFFF)),
@@ -75,6 +76,9 @@ class _InvitePageState extends State<InvitePage> {
 
   Future<void> _load() async {
     setState(() => _err = null);
+    Campaigns.load(widget.state).then((_) {
+      if (mounted) setState(() {});
+    });
     try {
       final r = await widget.state.api.referral();
       if (!mounted) return;
@@ -162,6 +166,17 @@ class _InvitePageState extends State<InvitePage> {
                   Expanded(child: _bigButton(L('复制邀请码', 'Copy invite code'), Icons.content_copy_rounded, false, () => _copy(r.code, L('邀请码 ${r.code} 已复制', 'Invite code ${r.code} copied')))),
                 ]),
                 const SizedBox(height: 22),
+                if (Campaigns.inviteBonus case final b?)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 14),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                    decoration: BoxDecoration(color: const Color(0x1A22C55E), borderRadius: BorderRadius.circular(14)),
+                    child: Text(
+                      L('好友第一次付款开卡后，你得 \$${(b.$1 / 100).toStringAsFixed(b.$1 % 100 == 0 ? 0 : 2)}，好友也得 \$${(b.$2 / 100).toStringAsFixed(b.$2 % 100 == 0 ? 0 : 2)} 赠送金',
+                          'When a friend first pays for a number, you get \$${(b.$1 / 100).toStringAsFixed(b.$1 % 100 == 0 ? 0 : 2)} and they get \$${(b.$2 / 100).toStringAsFixed(b.$2 % 100 == 0 ? 0 : 2)} bonus'),
+                      style: ts(13.5, w: FontWeight.w700, c: const Color(0xFF15803D)),
+                    ),
+                  ),
                 _stats(r),
                 const SizedBox(height: 26),
                 Segmented(

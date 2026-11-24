@@ -7,8 +7,6 @@ import 'package:flutter/services.dart';
 import '../core/api.dart';
 import '../core/app_state.dart';
 import '../core/i18n.dart';
-import '../core/models.dart';
-import '../core/sender.dart';
 import '../core/theme.dart';
 import 'ambient.dart';
 import 'number_card.dart';
@@ -16,8 +14,8 @@ import 'paint/logo.dart';
 import 'splash.dart';
 import 'widgets.dart';
 
-/// First screen for someone not signed in. A dark stage where the product explains itself without words:
-/// a code arrives, the card flips to show it, the next card comes forward. Then: create an account, or sign in.
+/// First screen for someone not signed in: the splash's stage stays (tunnel, holographic card), then one line,
+/// create an account, or sign in.
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key, required this.state});
   final AppState state;
@@ -25,74 +23,35 @@ class LoginPage extends StatefulWidget {
   State<LoginPage> createState() => _LoginPageState();
 }
 
-class _Demo {
-  const _Demo(this.national, this.area, this.skin, this.sender, this.body, this.code);
-  final String national, area, sender, body, code;
-  final Skin skin;
-}
-
-const _demos = [
-  _Demo('2135550147', '213', Skin.crimson, 'OpenAI', 'Your OpenAI verification code is 384920', '384920'),
-  _Demo('4155550199', '415', Skin.cloud, 'Telegram', 'Telegram code: 51820', '51820'),
-  _Demo('3055550188', '305', Skin.street, 'Discord', 'Your Discord security code is 662190', '662190'),
-];
-
-enum _Beat { idle, notify, flip, settle }
-
 class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
-  late final AnimationController _loop = AnimationController(vsync: this, duration: const Duration(milliseconds: 4600))..addListener(_tick);
   late final AnimationController _bob = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
-  int _front = 0;
-  _Beat _beat = _Beat.idle;
-  double _last = 0;
+  // The tunnel keeps turning slowly from where the splash left it (one unit every 40 s, never wrapping).
+  late final AnimationController _spin = AnimationController(vsync: this, upperBound: 1000)
+    ..repeat(min: 0, max: 1000, period: const Duration(seconds: 40000));
 
-  final _logoKey = GlobalKey();
+  final _cardKey = GlobalKey();
+  final _center = ValueNotifier<Offset?>(null);
 
   @override
   void initState() {
     super.initState();
-    // The splash tile shrinks into this logo.
-    Handoff.target = () => Handoff.rectOf(_logoKey);
-    Future.delayed(const Duration(milliseconds: 500), () {
-      if (mounted) _loop.repeat();
-    });
+    // The splash card flies onto this card; the splash's stage fades onto the same tunnel.
+    Handoff.target = () => Handoff.rectOf(_cardKey);
   }
 
   @override
   void dispose() {
-    _loop.dispose();
     _bob.dispose();
+    _spin.dispose();
+    _center.dispose();
     super.dispose();
   }
 
-  void _tick() {
-    final v = _loop.value;
-    if (v < _last) {
-      // One cycle done: the front card tucks behind, the next one comes forward.
-      setState(() => _front = (_front + 1) % _demos.length);
-      Ambient.set(_glow(_demos[_front].skin));
-    }
-    _last = v;
-    final b = v < .14 ? _Beat.idle : v < .26 ? _Beat.notify : v < .78 ? _Beat.flip : _Beat.settle;
-    if (b != _beat) {
-      setState(() => _beat = b);
-      if (b == _Beat.flip) HapticFeedback.selectionClick();
-    }
-  }
-
-  List<Color> _glow(Skin s) => switch (s) {
-        Skin.crimson => const [Color(0xFFC2412F), Color(0xFF1F4A52)],
-        Skin.cloud => const [Color(0xFF4F7FD0), Color(0xFFB7CBE4)],
-        Skin.street => const [Color(0xFFC8F04A), Color(0xFF6A4BE0)],
-        _ => const [Color(0xFFFF5E7E), Color(0xFF7C5CFF)],
-      };
-
   Future<void> _openAuth(bool register) async {
     HapticFeedback.mediumImpact();
-    // The demo behind the sheet holds still while the user types: it is covered anyway, and its frames
-    // competed with the keyboard and the text fields.
-    _loop.stop();
+    // The stage holds still behind the sheet: it is covered anyway, and its frames competed with the keyboard.
     _bob.stop();
+    _spin.stop();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -101,45 +60,32 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
       builder: (_) => AuthSheet(state: widget.state, register: register),
     );
     if (!mounted) return;
-    _loop.repeat();
     _bob.repeat();
+    _spin.repeat(min: 0, max: 1000, period: const Duration(seconds: 40000));
   }
 
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
     final pad = MediaQuery.paddingOf(context);
-    final cardW = math.min(size.width - 72, 380.0);
-    final d = _demos[_front];
+    final cardW = splashCardWidth(size);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final r = Handoff.rectOf(_cardKey);
+      if (r != null && mounted) _center.value = r.center;
+    });
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light.copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent),
       child: Scaffold(
-        backgroundColor: const Color(0xFF09090B),
+        backgroundColor: const Color(0xFF0B0B0D),
         body: Stack(children: [
-          // Stage light: two coloured fields that follow the front card.
-          // Soft gradients, not a blurred layer: the blur was redrawn on every frame, which is what made typing in the
-          // sign-in sheet stutter.
+          // The splash's scene, kept: the tunnel turning slowly behind the card (2026-11-23: replaced the stack of
+          // demo cards and the arriving-code loop, which repeated what the splash had just shown).
           Positioned.fill(
             child: IgnorePointer(
               child: RepaintBoundary(
-                child: ValueListenableBuilder<List<Color>>(
-                  valueListenable: Ambient.notifier,
-                  builder: (_, c, _) => Stack(children: [
-                    AnimatedPositioned(
-                      duration: const Duration(milliseconds: 1600),
-                      curve: M.ease,
-                      left: -size.width * .2,
-                      top: size.height * (.08 + (_front % 2) * .04),
-                      child: _blob(c[0].withValues(alpha: .55), size.width * .8, size.height * .32),
-                    ),
-                    AnimatedPositioned(
-                      duration: const Duration(milliseconds: 1600),
-                      curve: M.ease,
-                      right: -size.width * .25,
-                      top: size.height * (.2 - (_front % 2) * .04),
-                      child: _blob(c[1].withValues(alpha: .5), size.width * .75, size.height * .3),
-                    ),
-                  ]),
+                child: ValueListenableBuilder<Offset?>(
+                  valueListenable: _center,
+                  builder: (_, c, _) => CustomPaint(painter: TunnelPainter(center: c ?? size.center(Offset.zero), spin: _spin)),
                 ),
               ),
             ),
@@ -148,7 +94,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
             padding: EdgeInsets.fromLTRB(28, pad.top + 18, 28, pad.bottom + 22),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                Logo(key: _logoKey, size: 30, mono: true),
+                const Logo(size: 30, mono: true),
                 const SizedBox(width: 10),
                 Text('OwnLine', style: ts(18, f: F.disp, w: FontWeight.w700, c: Colors.white)),
                 const Spacer(),
@@ -156,17 +102,21 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
               ]),
               Expanded(
                 child: Center(
-                  child: SizedBox(
-                    width: cardW,
-                    height: cardW / cardRatio + 130,
-                    child: Stack(clipBehavior: Clip.none, alignment: Alignment.bottomCenter, children: [
-                      ..._stack(cardW),
-                      _notification(d, cardW),
-                    ]),
+                  child: AnimatedBuilder(
+                    animation: _bob,
+                    builder: (_, child) => Transform.translate(offset: Offset(0, math.sin(_bob.value * math.pi * 2) * 5), child: child),
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: Handoff.covering,
+                      // Hidden while the splash card stands in for it, so it is not seen twice.
+                      builder: (_, covering, child) => Opacity(opacity: covering ? 0 : 1, child: child),
+                      child: ValueListenableBuilder<Offset>(
+                        valueListenable: Tilt.notifier,
+                        builder: (_, t, _) => SizedBox(key: _cardKey, width: cardW, height: cardW / cardRatio, child: NumberCard(width: cardW, face: splashFace, tilt: t)),
+                      ),
+                    ),
                   ),
                 ),
               ),
-              // The stage above already shows what it does; one line is enough.
               Arrive(order: 1, child: Text(L('你的美国号码', 'Your US number'), style: ts(38, w: FontWeight.w800, c: Colors.white, ls: -1, h: 1.12))),
               const SizedBox(height: 28),
               Arrive(order: 2, child: Press(
@@ -194,120 +144,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
             ]),
           ),
         ]),
-      ),
-    );
-  }
-
-  /// A [w]x[h] ellipse with edges as soft as the 70 px blur it replaces (it overflows its slot by that much).
-  Widget _blob(Color c, double w, double h) {
-    const sp = 140.0;
-    final rw = w / 2 + sp, rh = h / 2 + sp;
-    return Transform.translate(
-      offset: const Offset(-sp, -sp),
-      child: SizedBox(
-        width: rw * 2,
-        height: rh * 2,
-        child: OverflowBox(
-          alignment: Alignment.topLeft,
-          maxHeight: rw * 2,
-          child: Transform(
-            transform: Matrix4.diagonal3Values(1, rh / rw, 1),
-            child: SizedBox.square(
-              dimension: rw * 2,
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: RadialGradient(
-                    colors: [c, c, c.withValues(alpha: c.a * .5), c.withValues(alpha: 0)],
-                    stops: [0, ((w / 2 - sp) / rw).clamp(0.0, .6), (w / 2) / rw, 1],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// Three cards in depth. Slot 0 is the front; the others sit behind, higher and smaller.
-  List<Widget> _stack(double w) {
-    final slots = [for (var i = 0; i < _demos.length; i++) (i - _front + _demos.length) % _demos.length];
-    final order = List.generate(_demos.length, (i) => i)..sort((a, b) => slots[b].compareTo(slots[a]));
-    return [
-      for (final i in order)
-        AnimatedContainer(
-          key: ValueKey(i),
-          duration: const Duration(milliseconds: 900),
-          curve: M.spring,
-          transformAlignment: Alignment.center,
-          transform: Matrix4.translationValues(0, -slots[i] * 34.0, 0)..multiply(Matrix4.diagonal3Values(1 - slots[i] * .07, 1 - slots[i] * .07, 1)),
-          // Cards behind are dimmed, not made see-through (overlapping translucent cards look muddy).
-          child: TweenAnimationBuilder<double>(
-            tween: Tween(end: slots[i] == 0 ? 0 : (slots[i] == 1 ? .38 : .62)),
-            duration: M.mid,
-            builder: (_, dim, child) => ColorFiltered(colorFilter: ColorFilter.mode(Color.fromRGBO(9, 9, 11, dim), BlendMode.srcATop), child: child),
-            child: AnimatedBuilder(
-              animation: _bob,
-              builder: (_, child) => Transform.translate(offset: Offset(0, math.sin(_bob.value * math.pi * 2 + i) * 5), child: child),
-              child: ValueListenableBuilder<Offset>(
-                valueListenable: Tilt.notifier,
-                builder: (_, t, _) => _card(i, w, slots[i] == 0 ? t : Offset.zero, slots[i] == 0 && (_beat == _Beat.flip)),
-              ),
-            ),
-          ),
-        ),
-    ];
-  }
-
-  Widget _card(int i, double w, Offset tilt, bool flipped) {
-    final d = _demos[i];
-    final lease = Lease(
-      id: 'demo-$i', number: '+1${d.national}', area: d.area, status: 'ACTIVE', startedAt: DateTime.now(), expiresAt: DateTime.now().add(const Duration(days: 30)),
-      holdUntil: DateTime.now(), renewable: true, unread: 0,
-    );
-    final msg = Msg(id: 'w$i', sender: '22395', body: d.body, code: d.code, receivedAt: DateTime.now(), readAt: null);
-    return NumberCard(
-      width: w,
-      tilt: tilt,
-      flipped: flipped,
-      back: CodeBack(msg: msg, lease: lease),
-      face: CardFace(national: d.national, area: d.area, skin: d.skin, name: 'OwnLine', days: 30),
-    );
-  }
-
-  /// The code arriving: drops in above the stack just before the card flips.
-  Widget _notification(_Demo d, double w) {
-    final show = _beat == _Beat.notify || _beat == _Beat.flip;
-    final who = senderLabel('22395', d.body);
-    return AnimatedPositioned(
-      duration: const Duration(milliseconds: 650),
-      curve: M.spring,
-      top: show ? 0 : -30,
-      left: 8,
-      right: 8,
-      child: AnimatedOpacity(
-        duration: M.fast,
-        opacity: show ? 1 : 0,
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(10, 10, 16, 10),
-          decoration: BoxDecoration(
-            color: const Color(0xE61C1C20),
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: const Color(0x1AFFFFFF)),
-            boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 30, offset: Offset(0, 14))],
-          ),
-          child: Row(children: [
-            Ava.of(who, size: 34),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                Text(who.label, style: ts(13.5, w: FontWeight.w800, c: Colors.white)),
-                Text(L('发至 +1 ${formatNational(d.national)}', 'To +1 ${formatNational(d.national)}'), style: ts(11.5, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
-              ]),
-            ),
-            Text(d.code, style: ts(20, f: F.mono, c: Colors.white, ls: 1.5)),
-          ]),
-        ),
       ),
     );
   }

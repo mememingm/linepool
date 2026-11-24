@@ -11,6 +11,7 @@ import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
 import 'island.dart';
+import 'campaigns.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
@@ -237,6 +238,7 @@ class _TopUpPageState extends State<TopUpPage> {
               Text(L('充值', 'Top up'), style: ts(24, w: FontWeight.w800, ls: -.4)),
             ]),
             const SizedBox(height: 20),
+            if (_order == null) FirstTopupHint(state: widget.state),
             AnimatedSwitcher(duration: M.mid, switchInCurve: M.ease, child: _order == null ? _choose() : _pay(_order!)),
           ],
         ),

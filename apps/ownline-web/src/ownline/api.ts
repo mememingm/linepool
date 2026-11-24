@@ -95,6 +95,29 @@ export function takenAlternatives(error: unknown) {
   return parsed.success ? parsed.data.alternatives : [];
 }
 
+// ---------------------------------------------------------------- launch campaigns (services/core/src/ownline/campaigns.ts)
+export const campaignStatusSchema = z.object({
+  trial: z.object({ enabled: z.boolean(), days: z.object({ min: z.number(), max: z.number() }).nullable(), leftToday: z.number(), leftTotal: z.number(),
+    claimed: z.boolean(), eligible: z.boolean() }),
+  giftCodes: z.object({ enabled: z.boolean() }),
+  invite: z.object({ enabled: z.boolean(), inviterPoints: z.number(), inviteePoints: z.number() }),
+  firstTopup: z.object({ enabled: z.boolean(), minPoints: z.number(), bonusPoints: z.number(), used: z.boolean() }),
+});
+export type CampaignStatus = z.infer<typeof campaignStatusSchema>;
+export type CampaignKey = 'trial_number' | 'gift_codes' | 'invite_bonus' | 'first_topup';
+const adminCampaignSchema = z.object({
+  key: z.enum(['trial_number', 'gift_codes', 'invite_bonus', 'first_topup']), enabled: z.boolean(), active: z.boolean(),
+  startsAt: z.string().nullable(), endsAt: z.string().nullable(), config: z.record(z.string(), z.number()), updatedAt: z.string(),
+  usage: z.object({ count: z.number(), points: z.number(), today: z.number().optional() }),
+});
+export type AdminCampaign = z.infer<typeof adminCampaignSchema>;
+const giftBatchSchema = z.object({ id: z.string(), name: z.string(), points: z.number(), enabled: z.boolean(), expiresAt: z.string().nullable(),
+  createdAt: z.string(), codes: z.number(), capacity: z.number(), used: z.number(), sharedCode: z.string().nullable() });
+export type GiftBatch = z.infer<typeof giftBatchSchema>;
+const trialClaimSchema = z.object({ id: z.string(), email: z.string(), name: z.string().nullable(), number: z.string(), days: z.number(),
+  points: z.number(), claimedAt: z.string(), device: z.string().nullable(), network: z.string().nullable() });
+export type TrialClaim = z.infer<typeof trialClaimSchema>;
+
 // ---------------------------------------------------------------- referral (front-end contract; see docs/handoff/OWNLINE-REFERRAL-SPEC.md)
 const referralFriendSchema = z.object({
   id: z.string(), name: z.string(), joinedAt: z.string(), firstOrderAt: z.string().nullable(),
@@ -136,6 +159,20 @@ export const api = {
   currentHold: (signal?: AbortSignal) => request('/ownline/holds/current', R.currentHold, { signal }).then(r => r.data),
   releaseHold: (id: string) => request(`/ownline/holds/${encodeURIComponent(id)}`, R.holdRelease, { method: 'DELETE' }).then(r => r.data),
   /** Money-moving calls take a caller-held key so a retry after a lost response replays instead of charging again. */
+  campaigns: (signal?: AbortSignal) => request('/ownline/campaigns', data(campaignStatusSchema), { signal }).then(r => r.data),
+  claimTrial: () => request('/ownline/campaigns/trial', R.order, { method: 'POST', body: {} }).then(r => r.data),
+  redeemGift: (code: string) => request('/ownline/campaigns/redeem', data(z.object({ points: z.number() })), { method: 'POST', body: { code } }).then(r => r.data),
+  adminCampaigns: (signal?: AbortSignal) => request('/ownline/admin/campaigns', data(z.array(adminCampaignSchema)), { signal }).then(r => r.data),
+  updateCampaign: (key: CampaignKey, patch: { enabled?: boolean; startsAt?: string | null; endsAt?: string | null; config?: Record<string, number> }) =>
+    request(`/ownline/admin/campaigns/${key}`, data(adminCampaignSchema), { method: 'PATCH', body: patch }).then(r => r.data),
+  adminTrialClaims: (signal?: AbortSignal) => request('/ownline/admin/campaigns/trial-claims', data(z.array(trialClaimSchema)), { signal }).then(r => r.data),
+  adminGiftBatches: (signal?: AbortSignal) => request('/ownline/admin/campaigns/gift-batches', data(z.array(giftBatchSchema)), { signal }).then(r => r.data),
+  createGiftBatch: (input: { name: string; points: number; count?: number; sharedCode?: string; maxUses?: number; expiresAt?: string | null }) =>
+    request('/ownline/admin/campaigns/gift-batches', data(z.object({ id: z.string() })), { method: 'POST', body: input }).then(r => r.data),
+  giftBatchCodes: (id: string) => request(`/ownline/admin/campaigns/gift-batches/${encodeURIComponent(id)}/codes`,
+    data(z.array(z.object({ code: z.string(), maxUses: z.number(), used: z.number() }))), {}).then(r => r.data),
+  setGiftBatch: (id: string, enabled: boolean) => request(`/ownline/admin/campaigns/gift-batches/${encodeURIComponent(id)}`,
+    data(z.object({ id: z.string(), enabled: z.boolean() })), { method: 'PATCH', body: { enabled } }).then(r => r.data),
   rent: (input: OwnlineRentInput, key: string) => request('/ownline/orders', R.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
   order: (id: string, signal?: AbortSignal) => request(`/ownline/orders/${encodeURIComponent(id)}`, R.order, { signal }).then(r => r.data),
   orders: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/orders${q({ cursor })}`, R.orders, { signal }).then(r => r.data),
@@ -277,6 +314,19 @@ export function errorText(error: unknown): string {
     RELIST_TOO_EARLY: L('冷却期还没到，暂时不能重新上架', 'The cooldown hasn\'t ended yet, can\'t relist'), NUMBER_NOT_PENDING: L('这个号码不在待处理状态', 'This number isn\'t pending'), SHOP_SLUG_TAKEN: L('这个店铺地址已被使用', 'This shop address is taken'),
     SHOP_ALREADY_OPEN: L('这个代理已经有店铺了', 'This agent already has a shop'), SHOP_NOT_OPEN: L('还没有开店，请先在“店铺与设置”里开店', 'Open your shop first in Shop & settings'), OFFICIAL_SHOP_EXISTS: L('已有一家官方店铺在营业，请先停用它再任命新的官方店铺', 'An official shop is already open; suspend it before appointing a new one'), OFFICIAL_SHOP_NOT_CONFIGURED: L('暂未开售', 'Not on sale yet'), SELF_SERVICE_ACCOUNT_REQUIRED: L('请使用本站账号购买', 'Please use a buyer account for this site'),
     QUOTA_UNAVAILABLE: L('暂时查不到额度，请稍后再试', 'Quota is unavailable right now, try again later'),
+    CAMPAIGN_CLOSED: L('活动已结束或暂未开放', "This offer has ended or is not open now"),
+    TRIAL_NOT_ELIGIBLE: L('体验号只给还没开过号码的新账号', "The trial number is for new accounts that have not had a number yet"),
+    TRIAL_SOLD_OUT: L('体验号已经领完了', "All trial numbers have been claimed"),
+    TRIAL_TODAY_SOLD_OUT: L('今天的体验号已领完，明天再来', "Today's trial numbers are gone; come back tomorrow"),
+    TRIAL_DEVICE_USED: L('这台手机已经领过体验号了', "This phone has already claimed a trial number"),
+    TRIAL_NETWORK_LIMIT: L('这个网络今天领取次数太多了，明天再试', "Too many claims from this network today; try tomorrow"),
+    GIFT_CODE_INVALID: L('兑换码不存在，请检查后重试', "This code does not exist; check it and try again"),
+    GIFT_CODE_EXPIRED: L('兑换码已过期', "This code has expired"),
+    GIFT_CODE_USED: L('兑换码已被用完', "This code has been used up"),
+    GIFT_CODE_ALREADY_REDEEMED: L('这一批兑换码你已经用过了', "You have already used a code from this batch"),
+    GIFT_CODE_DEVICE_USED: L('这台手机已经用过这一批兑换码了', "This phone has already used a code from this batch"),
+    GIFT_CODE_LOCKED: L('输错太多次，请 1 小时后再试', "Too many wrong codes; try again in an hour"),
+    GIFT_CODE_TAKEN: L('这个兑换码已被使用，换一个', "This code is already taken; choose another"),
     RECHARGE_ALREADY_PAID: L('这笔已经付过款，不能取消；到账后余额会自动增加', 'This top-up has already been paid and cannot be cancelled; your balance updates once it is credited.'),
     VALIDATION_ERROR: L('填写的内容不完整或格式不对', 'Some fields are missing or invalid'), IDEMPOTENCY_CONFLICT: L('请求重复，请刷新后再试', 'Duplicate request, please refresh and try again'), REASON_REQUIRED: L('请填写原因', 'Please enter a reason'),
     PLAN_DURATION_DISABLED: L('平台暂未开放这个天数，请刷新套餐', 'This duration is not enabled by the platform; refresh the plans'), SHOP_SUSPENDED: L('店铺已停用，请联系平台管理员', 'This shop is suspended; contact the administrator'),

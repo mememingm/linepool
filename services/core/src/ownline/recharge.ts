@@ -16,6 +16,7 @@ import { Recharge } from '../recharge.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
+import { grantFirstTopup } from './campaigns.js';
 import { lockPointAccount, type WalletClient } from '../points-wallet.js';
 import type { UserShopScope } from '../shop-scope.js';
 import { pagination } from '../workspace.js';
@@ -733,6 +734,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         amountMinor: transaction.amountMinor,
         currency: transaction.currency,
       });
+      if (credited.status === 'SUCCEEDED') await grantFirstTopup(client, order.id);
       return { status: credited.status };
     }
 

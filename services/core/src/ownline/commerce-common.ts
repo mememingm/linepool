@@ -51,8 +51,11 @@ export function ownlineArea(code: string, count: number, metadata?: Record<strin
  * also needs a known PC expiry at least min_list_days away. `$1` is the shop id; with
  * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored.
  */
-export function availableNumbersSql(ignoreOwnerLock = false) {
+/** `belowListing`: also numbers under the shop's listing minimum (the free trial gives out the last 1-2 days too). */
+export function availableNumbersSql(ignoreOwnerLock = false, belowListing = false) {
   const ownLock = ignoreOwnerLock ? 'AND held.user_id<>$2::uuid' : '';
+  const listingMinimum = belowListing ? '' : `AND NOT EXISTS (SELECT 1 FROM ownline_shop_term_pricing tp WHERE tp.shop_id=s.id
+        AND (n.resource_expires_at IS NULL OR n.resource_expires_at<now()+tp.min_list_days*interval '24 hours'))`;
   return `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,a.provider,n.created_at,n.display_metadata
     FROM phone_numbers n
     JOIN upstream_accounts a ON a.id=n.upstream_account_id
@@ -66,8 +69,7 @@ export function availableNumbersSql(ignoreOwnerLock = false) {
       AND EXISTS (SELECT 1 FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=s.id AND p.active
           AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()))
-      AND NOT EXISTS (SELECT 1 FROM ownline_shop_term_pricing tp WHERE tp.shop_id=s.id
-        AND (n.resource_expires_at IS NULL OR n.resource_expires_at<now()+tp.min_list_days*interval '24 hours'))
+      ${listingMinimum}
       AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;

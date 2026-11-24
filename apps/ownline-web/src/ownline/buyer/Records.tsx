@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { CampaignStrip } from './Campaigns';
 import { BellRing, Coins, Download, KeyRound, LifeBuoy, Mail, ReceiptText, RotateCcw, ShieldCheck, Smartphone, TrendingDown, TrendingUp, UserRound, Wallet } from 'lucide-react';
 import type { OwnlineOrder, OwnlinePoints } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
@@ -119,6 +120,7 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
     <PageHead eyebrow={L('账户', 'Account')} title={L('余额', 'Balance')} lead={L('余额以美元计，用于租号、续费和保号，长期有效。保号不增加收码时间，费用不退。', 'Your balance is in US dollars and never expires. It pays for rentals, renewals and number holds. Holds do not add receiving time and are non-refundable.')}
       actions={<>{canTopUp && <a className="ol-btn ol-btn-primary ol-btn-md" href="#recharge" onClick={event => { event.preventDefault(); document.getElementById('recharge')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><Wallet size={15} aria-hidden="true" />{L('充值', 'Top up')}</a>}
         <a className={`ol-btn ${canTopUp ? 'ol-btn-ghost' : 'ol-btn-primary'} ol-btn-md`} href="/buy">{L('去挑号码', 'Pick a number')}</a></>} />
+    {isOfficialStore && <CampaignStrip onChanged={() => { first.reload(); reloadAll(); }} />}
     {canTopUp && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel isOfficialStore={canTopUp} getOverview={api.rechargeOverview} createOrder={api.createRecharge}
       getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder} onBalanceRefresh={() => { first.reload(); reloadAll(); }} /></div>}
     <div className="oc-kpis">

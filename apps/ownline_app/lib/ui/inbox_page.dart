@@ -1,3 +1,4 @@
+import 'campaigns.dart';
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -496,8 +497,9 @@ class _InboxPageState extends State<InboxPage> {
         padding: EdgeInsets.fromLTRB(24, top + 12, 24, 140),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Spacer(),
-          Center(child: Opacity(opacity: .9, child: NumberCard(width: 300, face: CardFace(national: '0000000000', area: '213', skin: Skin.cloud, name: L('你的第一张卡', 'Your first card'), days: null)))),
-          const SizedBox(height: 28),
+          // No sample card here (2026-11-23): new users took "your first card" for a number they had been given.
+          Center(child: Icon(Icons.inbox_rounded, size: 44, color: C.muted)),
+          const SizedBox(height: 16),
           Center(child: Text(L('还没有号码', 'No numbers yet'), style: ts(20, w: FontWeight.w800))),
           const SizedBox(height: 6),
           Center(child: Text(L('开一包，随机抽一个美国号码，验证码会出现在这里。', 'Open a pack to get a random US number; codes will show up here.'), textAlign: TextAlign.center, style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.5))),
@@ -508,6 +510,7 @@ class _InboxPageState extends State<InboxPage> {
               child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡包', 'Open a pack'), style: ts(15, w: FontWeight.w800, c: Colors.white))),
             ),
           ),
+          TrialOffer(state: widget.state),
           const Spacer(),
         ]),
       );

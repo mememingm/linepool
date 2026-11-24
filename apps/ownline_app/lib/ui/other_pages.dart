@@ -13,6 +13,7 @@ import 'password_sheet.dart';
 import 'topup_page.dart';
 import 'update_sheet.dart';
 import 'wallet_page.dart';
+import 'campaigns.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
@@ -99,6 +100,7 @@ class _MePageState extends State<MePage> {
         _group([
           _row(Icons.shopping_bag_rounded, L('订单', 'Orders'), () => openOrders(context, state), detail: L('开卡和续费记录', 'Numbers and renewals')),
           _row(Icons.style_rounded, L('卡面图鉴', 'Card gallery'), () => openGallery(context, state)),
+          if (Campaigns.giftCodes) _row(Icons.confirmation_number_rounded, L('兑换码', 'Gift code'), () => showRedeemSheet(context, state)),
         ]),
         const SizedBox(height: 16),
         _group([

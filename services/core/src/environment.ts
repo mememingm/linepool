@@ -220,6 +220,8 @@ const schema = z.object({
   OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
   // Referral (2026-11-18): inviter gets RATE% of each friend order's cash part as bonus, SETTLE days after completion,
   // for orders within REWARD_DAYS of the friend's sign-up (0 = no limit). Official shop buyers only.
+  /** Salt for the hashed network / device signals used against campaign abuse (ownline/campaigns.ts). */
+  OWNLINE_SIGNAL_SALT: z.string().min(8).max(256).default('ownline-signal-v1'),
   OWNLINE_REFERRAL_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   OWNLINE_REFERRAL_RATE_PERCENT: z.coerce.number().int().min(1).max(50).default(6),
   OWNLINE_REFERRAL_REWARD_DAYS: z.coerce.number().int().min(0).max(3650).default(365),

@@ -25,6 +25,7 @@ Future<void> main() async {
   Perf.start();
   await Updater.init(); // version shown in 我的 and compared with the server's newest
   await Lang.load();
+  await SplashPace.load();
   runApp(const OwnLineApp());
 }
 

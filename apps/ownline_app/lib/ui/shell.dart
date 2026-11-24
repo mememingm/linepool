@@ -1,3 +1,4 @@
+import 'campaigns.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -23,6 +24,25 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> {
   int _tab = 0;
   bool _immersive = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // A new session: forget the last account's offers, then fetch this one's (the Me page's gift-code row follows).
+    Campaigns.notifier.value = null;
+    Campaigns.notifier.addListener(_offersChanged);
+    Campaigns.load(widget.state, force: true);
+  }
+
+  void _offersChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    Campaigns.notifier.removeListener(_offersChanged);
+    super.dispose();
+  }
   static List<String> get _names => [L('收件箱', 'Inbox'), L('号码', 'Numbers'), L('开卡', 'Get'), L('我的', 'Me')];
   static const _icons = [Icons.inbox_rounded, Icons.credit_card_rounded, Icons.style_rounded, Icons.person_rounded];
 

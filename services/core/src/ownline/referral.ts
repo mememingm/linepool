@@ -8,6 +8,7 @@ import { safeErrorDetails } from '../error-summary.js';
 import { ApiFailure } from '../http.js';
 import { lockPointAccount, type WalletClient } from '../points-wallet.js';
 import { decodeCursor, encodeCursor, isCursorTime, isCursorUuid, type SqlClient } from './commerce-common.js';
+import { grantInviteBonus } from './campaigns.js';
 import { creditBonus } from './funding.js';
 
 /**
@@ -63,6 +64,8 @@ export async function lockReferralParticipants(client: WalletClient, buyerId: st
  */
 export async function recordReferralReward(client: WalletClient, environment: Environment, orderId: string,
   inviterId: string | null) {
+  // The launch campaign's one-off bonus for both sides is switched separately from the percentage rebate.
+  await grantInviteBonus(client, orderId, inviterId);
   const current = rule(environment);
   if (!current.enabled || !inviterId) return;
   const { rows: [row] } = await client.query<{ cash_points: number; invitee_id: string }>(
