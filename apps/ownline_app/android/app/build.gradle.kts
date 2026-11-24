@@ -13,6 +13,10 @@ val keystoreProperties = Properties().apply {
     if (f.exists()) f.reader(Charsets.UTF_8).use { load(it) }
 }
 
+// v2 frontend preview (OWNLINE_V2=1): installs next to the real app as "OwnLine 新版", signed with the debug key so
+// the release key is never needed for it. Build: OWNLINE_V2=1 flutter build apk --release -t lib/main_v2.dart
+val v2Preview = System.getenv("OWNLINE_V2") == "1"
+
 android {
     namespace = "net.ownline.ownline_app"
     compileSdk = flutter.compileSdkVersion
@@ -38,6 +42,8 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["appLabel"] = if (v2Preview) "OwnLine 新版" else "OwnLine"
+        if (v2Preview) applicationIdSuffix = ".v2"
     }
 
     signingConfigs {
@@ -52,7 +58,7 @@ android {
     buildTypes {
         release {
             // Without key.properties the build fails instead of silently falling back to the debug key.
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName(if (v2Preview) "debug" else "release")
         }
     }
 }

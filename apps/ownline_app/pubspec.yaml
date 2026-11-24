@@ -48,3 +48,16 @@ flutter:
       fonts:
         - asset: assets/fonts/jetbrains-mono-latin-700-normal.ttf
           weight: 700
+    # v2 (direction A 纸墨): Noto Sans SC / Noto Serif SC, OFL, static 400/600 subsets built by tool/v2_fonts.py.
+    - family: NotoSansSCv2
+      fonts:
+        - asset: assets/fonts/noto-sans-sc-400.ttf
+          weight: 400
+        - asset: assets/fonts/noto-sans-sc-600.ttf
+          weight: 600
+    - family: NotoSerifSCv2
+      fonts:
+        - asset: assets/fonts/noto-serif-sc-400.ttf
+          weight: 400
+        - asset: assets/fonts/noto-serif-sc-600.ttf
+          weight: 600
