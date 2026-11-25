@@ -12,6 +12,7 @@ import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
 import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
+import { track } from '../analytics';
 
 const DAY = 86400000;
 
@@ -32,13 +33,13 @@ export function NumbersPage({ leases, inbox }: BuyerCtx) {
 
   return <>
     <PageHead eyebrow={L('号码', 'Numbers')} title={L('我的号码', 'My numbers')} lead={L('租期内号码只属于你。到期后进入保留期，保留期内续费还能继续用同一个号码。', 'During the term the number is yours. After expiry it enters a grace period, and renewing then keeps the same number.')}
-      actions={<a className="ol-btn ol-btn-primary ol-btn-md" href="/buy"><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a>} />
+      actions={<a className="ol-btn ol-btn-primary ol-btn-md" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a>} />
     <div className="oc-split">
       <Panel pad={false}>
         <div className="oc-toolbar"><Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={filter} onChange={setFilter} /><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索号码', 'Search numbers')} /></div>
         <div className="oc-panel-body">
           {leases.error && !list ? <ErrorBox error={leases.error} onRetry={leases.reload} /> : !list ? <SkeletonRows rows={5} />
-            : !list.length ? <Empty icon={Smartphone} title={L('你还没有号码', 'You don\'t have a number yet')} desc={L('挑一个号码，在任何 App 里用它接收验证码。', 'Pick a number and use it to receive codes in any app.')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('去挑号码', 'Pick a number')}</a>} />
+            : !list.length ? <Empty icon={Smartphone} title={L('你还没有号码', 'You don\'t have a number yet')} desc={L('挑一个号码，在任何 App 里用它接收验证码。', 'Pick a number and use it to receive codes in any app.')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}>{L('去挑号码', 'Pick a number')}</a>} />
             : !rows.length ? <Empty icon={Smartphone} title={L('没有符合条件的号码', 'No matching numbers')} />
             : <div className="ob-leases">{rows.map((l, i) => <LeaseCard key={l.id} lease={l} index={i} latest={latest.get(l.id)} />)}</div>}
         </div>
@@ -68,8 +69,9 @@ export function NumbersPage({ leases, inbox }: BuyerCtx) {
 export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: string; balance: number; onChanged: () => void }) {
   const detail = useLoad(signal => api.lease(leaseId, signal), [leaseId], 30000);
   const [messages, setMessages] = useState<OwnlineMessage[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<string | null>();
   const [older, setOlder] = useState(false);
+  const [olderError, setOlderError] = useState<unknown>();
   const first = useLoad(signal => api.messages(leaseId, null, signal), [leaseId], 10000);
   const [modal, setModal] = useState<'renew' | 'pack' | 'hold' | null>(null);
   const [toast, setToast] = useState('');
@@ -77,6 +79,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
   const [term, setTerm] = useState('');
   const ago = useAgo();
   const { done, copy } = useCopy();
+  const packsOn = usePacks();
   useTitle(detail.data ? formatPhone(detail.data.lease.number) : L('号码详情', 'Number details'));
   useEffect(() => {
     if (!first.data) return;
@@ -85,19 +88,22 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
       const kept = current.filter(item => !fresh.some(row => row.id === item.id) && fresh.length && time(item.receivedAt) < time(fresh[fresh.length - 1]!.receivedAt));
       return [...fresh, ...kept];
     });
-    setCursor(current => current ?? first.data!.nextCursor);
+    setCursor(current => current === undefined ? first.data!.nextCursor ?? undefined : current);
   }, [first.data]);
   useEffect(() => {
     const unread = (first.data?.items ?? []).filter(item => !item.readAt).map(item => item.id);
     if (unread.length) void api.markRead(leaseId, unread).catch(() => undefined);
   }, [first.data, leaseId]);
   const loadOlder = async () => {
-    if (!cursor) return;
+    if (!cursor || older) return;
     setOlder(true);
+    setOlderError(undefined);
     try {
       const next = await api.messages(leaseId, cursor);
       setMessages(current => [...current, ...next.items.filter(item => !current.some(row => row.id === item.id))]);
       setCursor(next.nextCursor);
+    } catch (error) {
+      setOlderError(error);
     } finally { setOlder(false); }
   };
   if (detail.error && !detail.data) return <><ErrorBox error={detail.error} onRetry={detail.reload} /><p style={{ marginTop: 12 }}><a href="/app/numbers">{L('回到我的号码', 'Back to my numbers')}</a></p></>;
@@ -111,7 +117,6 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
   const clock = leaseClock(lease);
   const quota = quotaShare(lease);
   const exhausted = quota?.tone === 'bad';
-  const packsOn = usePacks();
   const totalDays = periods.reduce((s, p) => s + p.days, 0);
 
   return <>
@@ -119,7 +124,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
       title={<span className="ob-title-num">{formatPhone(lease.number)}</span>}
       lead={<span className="ob-lead-row"><LeasePill lease={lease} /><span>{L('区号', 'Area code')} {lease.area}</span><span>{clock.text}</span>{totalDays ? <span>{L('累计租用', 'Total rented')} {totalDays} {L('天', 'days')}</span> : null}</span>}
       actions={<>
-        <button type="button" className="ol-btn ol-btn-ghost ol-btn-md" onClick={() => copy(lease.number)}>{done === lease.number ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{done === lease.number ? L('已复制号码', 'Number copied') : L('复制号码', 'Copy number')}</button>
+        <button type="button" className="ol-btn ol-btn-ghost ol-btn-md" onClick={() => { copy(lease.number); track('code_copy', { kind: 'number' }); }}>{done === lease.number ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{done === lease.number ? L('已复制号码', 'Number copied') : L('复制号码', 'Copy number')}</button>
         {lease.renewable && <Button onClick={() => setModal('renew')}><RotateCcw size={15} aria-hidden="true" />{lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费', 'Renew')}</Button>}
         {lease.status !== 'RELEASED' && <Button variant="ghost" onClick={() => setModal('hold')}><CalendarClock size={15} aria-hidden="true" />{L('保号', 'Hold number')}</Button>}
       </>} />
@@ -145,6 +150,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
             : first.loading && !first.data ? <div className="oc-panel-body"><SkeletonRows rows={5} /></div>
             : !rows.length ? <Empty icon={MessageSquare} title={messages.length ? L('没有符合条件的短信', 'No matching messages') : L('还没有收到短信', 'No messages yet')} desc={messages.length ? L('换个筛选条件试试。', 'Try a different filter.') : L('新短信一般 1 分钟内出现，页面每 10 秒自动刷新。', 'New messages usually arrive within a minute; this page refreshes every 10 seconds.')} />
             : <div className="oc-feed">{rows.map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={!m.readAt} showNumber={false} />)}</div>}
+          {olderError != null && <div className="oc-panel-body"><ErrorBox error={olderError} /></div>}
           {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={older} onClick={() => void loadOlder()}>{older ? L('正在读取…', 'Loading…') : L('更早的短信', 'Older messages')}</Button></div>}
         </Panel>
       </div>

@@ -7,6 +7,7 @@ import { SignalMap } from './SignalMap';
 import { areaCity } from './areaGeo';
 import { Seal } from '../ink';
 import { L } from '../i18n';
+import { track } from '../analytics';
 import './home.css';
 import { usd } from '../money';
 import { Line, TierBills } from './TierBills';
@@ -79,7 +80,7 @@ export default function Home() {
           </div>
           <p className="ol-uses-note">{L('真实美国手机号，号码在租期内只归你一个人。各平台是否接受以其规则为准。', 'Real US mobile numbers, yours alone for the whole term. Whether a platform accepts a number is up to that platform.')}</p>
           <div className="ol-row" style={{ marginTop: 22, gap: 18 }}>
-            <LinkButton href="/buy" size="lg">{L('挑一个号码 →', 'Pick a number →')}</LinkButton>
+            <LinkButton href="/buy" size="lg" onClick={() => track('cta_click', { button: 'pick_number', position: 'hero' })}>{L('挑一个号码 →', 'Pick a number →')}</LinkButton>
             {areaList.length > 0 && <a className="ol-btn ol-btn-quiet ol-btn-sm" href="#tail">{L('想要指定城市？按地图挑', 'Want a specific city? Use the map')}</a>}
           </div>
         </div>
@@ -88,14 +89,14 @@ export default function Home() {
 
       {areaList.length > 0 && <section className="ol-sec ol-sec-map" id="tail" ref={setMapSec}>
         <SecHead no="01" title={L('今天，这些城市有号。', 'Cities with numbers today.')} />
-        <SignalMap areas={areaList} selected={area?.code} onPick={setPicked} hero={mapSec} target={readoutTarget}
-          action={area && <LinkButton href={buyHref}>{L(`要 ${area.code} 区号的号码 →`, `Get a ${area.code} number →`)}</LinkButton>} />
+        <SignalMap areas={areaList} selected={area?.code} onPick={code => { setPicked(code); track('area_select', { area: code }); }} hero={mapSec} target={readoutTarget}
+          action={area && <LinkButton href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'map' })}>{L(`要 ${area.code} 区号的号码 →`, `Get a ${area.code} number →`)}</LinkButton>} />
       </section>}
 
       <section className="ol-sec" id="plans">
         <SecHead no="02" title={L('你付的钱，买到了什么。', 'What your money buys.')} note={L('号码自带短信额度，用完可加购短信包。目前仅支持美国号码。', 'Each number includes an SMS quota; add an SMS pack when it runs out. US numbers only for now.')} />
         <div className="ol-sec-body">
-          {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(_, index) => <a className={`ol-btn ${index === 0 ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref}>{L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
+          {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(_, index) => <a className={`ol-btn ${index === 0 ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
             {plan.days === longest && plans.length > 1 && <Seal chars={L('最划算', 'BEST VALUE')} size={44} className="ol-bill-stamp" />}
             <p className="ol-bill-top"><span>OWNLINE</span><span>{L('收据', 'RECEIPT')} #{String(plan.days).padStart(3, '0')}</span></p>
             <h3>{plan.days} DAYS</h3>
@@ -106,7 +107,7 @@ export default function Home() {
             <Line k={L('到期保留期', 'Grace period')} v={L('免费', 'Free')} />
             <Line k={L('发短信 / 打电话', 'Send SMS / calls')} v={L('不提供', 'Not offered')} no />
             <div className="ol-total"><span>{L('合计', 'Total')}</span><b>{usd(plan.points)}</b></div>
-            <a className={`ol-btn ${plan.days === longest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref}>{L(`选 ${plan.days} 天`, `Choose ${plan.days} days`)}</a>
+            <a className={`ol-btn ${plan.days === longest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L(`选 ${plan.days} 天`, `Choose ${plan.days} days`)}</a>
           </div>)}</div> : <p className="ol-muted">{summary.loading ? L('正在读取…', 'Loading…') : L('暂未开售', 'Not on sale yet')}</p>}
         </div>
       </section>
@@ -131,7 +132,7 @@ export default function Home() {
         <h2>{L(<>挑一个号码，<br />今天就开始收码。</>, <>Pick a number.<br />Start receiving today.</>)}</h2>
         <div className="ol-close-go">
           {fromPoints !== undefined && <p><span>{tiers ? L('首期', 'First period') : L('每 30 天', 'Every 30 days')}</span><b>{usd(fromPoints)}</b><span>{L('起', 'from')}</span></p>}
-          <LinkButton href={buyHref} size="lg">{L('开始选号 →', 'Pick a number →')}</LinkButton>
+          <LinkButton href={buyHref} size="lg" onClick={() => track('cta_click', { button: 'pick_number', position: 'closing' })}>{L('开始选号 →', 'Pick a number →')}</LinkButton>
         </div>
       </section>
     </main>

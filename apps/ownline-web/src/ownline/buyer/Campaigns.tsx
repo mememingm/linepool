@@ -6,6 +6,7 @@ import { Panel } from '../console/kit';
 import { L } from '../i18n';
 import { usd } from '../money';
 import { useSiteBrand } from '../site';
+import { track } from '../analytics';
 
 /**
  * Launch campaigns on the buyer console (official site only): the free trial number, gift-code redemption and the
@@ -33,6 +34,7 @@ export function CampaignStrip({ onChanged }: { onChanged: () => void }) {
 function TrialCard({ trial, onDone }: { trial: CampaignStatus['trial']; onDone: () => void }) {
   const [state, setState] = useState<{ busy: boolean; error?: unknown; number?: string }>({ busy: false });
   const claim = async () => {
+    track('cta_click', { button: 'claim_trial', position: 'buyer_home' });
     setState({ busy: true });
     try {
       const order = await api.claimTrial();

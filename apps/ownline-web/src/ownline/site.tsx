@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from '
 import type { OwnlineSite } from '@linepool/contracts/ownline';
 import { api, errorText } from './api';
 import { BRAND, faviconUrl } from './brand';
+import { setAnalyticsSite } from './analytics';
 import { L } from './i18n';
 import './ownline.css';
 
@@ -53,6 +54,8 @@ function SiteAppearance() {
 }
 
 export function SiteProvider({ site, children }: { site: ActiveSite; children: ReactNode }) {
+  // Official buyer analytics only; agent shops render through the same provider with kind SHOP.
+  setAnalyticsSite(site.kind);
   return <SiteContext.Provider value={site}><SiteAppearance />{children}</SiteContext.Provider>;
 }
 

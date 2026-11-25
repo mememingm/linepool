@@ -11,6 +11,7 @@ import { useCopy, useCursorPages } from './parts';
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
+import { track } from '../analytics';
 
 const REWARD: Record<ReferralReward['status'], { label: string; tone: Tone }> = {
   PENDING: { label: L('待到账', 'Pending'), tone: 'info' }, GRANTED: { label: L('已到账', 'Credited'), tone: 'ok' }, REVOKED: { label: L('已撤销', 'Revoked'), tone: 'mute' },
@@ -53,22 +54,23 @@ export function InvitePage(_: BuyerCtx) {
 
 function ShareCard({ code, rate, name, title }: { code: string; rate: number; name: string; title: string }) {
   const { done, copy } = useCopy();
+  const copyInvite = (value: string) => { copy(value); track('invite_share', {}); };
   const link = inviteLink(code);
   const text = L(`我在用${name}收验证码，美国号码租期内只属于自己，只收不发很安心。用我的链接注册：${link}`, `I use ${name} to receive verification codes — a US number that's mine alone for the whole rental, receive-only. Sign up with my link: ${link}`);
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
   return <div className="ob-invite">
     <div className="ob-invite-code">
-      <button type="button" className="ob-code" onClick={() => copy(code)} aria-label={L(`复制邀请码 ${code}`, `Copy invite code ${code}`)}>
+      <button type="button" className="ob-code" onClick={() => copyInvite(code)} aria-label={L(`复制邀请码 ${code}`, `Copy invite code ${code}`)}>
         {[...code].map((ch, i) => <span key={i} style={{ '--i': i } as CSSProperties}>{ch}</span>)}
         <em>{done === code ? <><Check size={16} aria-hidden="true" />{L('已复制', 'Copied')}</> : <><Copy size={16} aria-hidden="true" />{L('复制', 'Copy')}</>}</em>
       </button>
       <Seal chars="返利" size={62} className="ob-invite-seal" />
     </div>
     <div className="ol-input-group ob-invite-link"><span><Link2 size={15} aria-hidden="true" /></span><input className="ol-input" readOnly value={link} aria-label={L('邀请链接', 'Invite link')} onFocus={e => e.currentTarget.select()} />
-      <button type="button" onClick={() => copy(link)}>{done === link ? L('已复制', 'Copied') : L('复制链接', 'Copy link')}</button></div>
+      <button type="button" onClick={() => copyInvite(link)}>{done === link ? L('已复制', 'Copied') : L('复制链接', 'Copy link')}</button></div>
     <div className="ob-invite-text"><p>{text}</p>
-      <div className="ol-row"><Button size="sm" variant="ghost" onClick={() => copy(text)}>{done === text ? <><Check size={14} aria-hidden="true" />{L('已复制文案', 'Copied')}</> : <><Copy size={14} aria-hidden="true" />{L('复制分享文案', 'Copy message')}</>}</Button>
-        {canShare && <Button size="sm" onClick={() => void navigator.share({ title, text, url: link }).catch(() => undefined)}><Share2 size={14} aria-hidden="true" />{L('分享给朋友', 'Share')}</Button>}</div></div>
+      <div className="ol-row"><Button size="sm" variant="ghost" onClick={() => copyInvite(text)}>{done === text ? <><Check size={14} aria-hidden="true" />{L('已复制文案', 'Copied')}</> : <><Copy size={14} aria-hidden="true" />{L('复制分享文案', 'Copy message')}</>}</Button>
+        {canShare && <Button size="sm" onClick={() => { track('invite_share', {}); void navigator.share({ title, text, url: link }).catch(() => undefined); }}><Share2 size={14} aria-hidden="true" />{L('分享给朋友', 'Share')}</Button>}</div></div>
     <p className="ob-small">{L('好友每次消费成功，你得到消费额', 'Each time a friend\'s purchase succeeds, you get')} {rate}{L('% 的返利。自己邀请自己、退款订单都不计返利。', '% of it back. Self-invites and refunded orders don\'t count.')}</p>
   </div>;
 }

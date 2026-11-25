@@ -3,6 +3,7 @@ import { Check, ChevronLeft, ChevronRight, Copy, Search, type LucideIcon } from 
 import { CountUp } from '../fx/effects';
 import { L } from '../i18n';
 import { usd } from '../money';
+import { track } from '../analytics';
 
 /** Shared console building blocks for the agent and admin workbenches (ink style). */
 
@@ -152,7 +153,7 @@ export function useAgo() {
 
 export function CodePill({ code }: { code: string }) {
   const [done, setDone] = useState(false);
-  return <button type="button" className="oc-code" onClick={() => { void navigator.clipboard?.writeText(code).catch(() => undefined); setDone(true); window.setTimeout(() => setDone(false), 1400); }} title={L('点击复制', 'Click to copy')}>
+  return <button type="button" className="oc-code" onClick={() => { void navigator.clipboard?.writeText(code).catch(() => undefined); track('code_copy', { kind: 'code' }); setDone(true); window.setTimeout(() => setDone(false), 1400); }} title={L('点击复制', 'Click to copy')}>
     <span>{code}</span>{done ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}<span className="oc-sr">{done ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
   </button>;
 }

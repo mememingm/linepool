@@ -16,6 +16,7 @@ import './auth.css';
 import { BrandWord } from '../../ownline/BrandMark';
 import { useSiteBrand } from '../../ownline/site';
 import { useTitle } from '../../ownline/ui';
+import { authFailReason, trackAuthFail } from '../../ownline/analytics';
 
 const api = createLinepoolApi();
 export const AUTH_PATHS = { login: '/login', register: '/register' } as const;
@@ -102,13 +103,13 @@ export default function AuthPage({ register }: { register: boolean }) {
   async function sendCode() {
     if (codeBusy || resendIn > 0) return;
     const target = email.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) { setFailure('请先填写正确的邮箱地址'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) { setFailure('请先填写正确的邮箱地址'); trackAuthFail('INVALID_EMAIL'); return; }
     setFailure(''); setCodeNotice(''); setCodeBusy(true);
     try {
       const result = await api.sendRegisterEmailCode(target);
       setCodeSentTo(target.toLowerCase()); setResendIn(result.data.resendAfterSeconds);
       setCodeNotice(`验证码已发送到 ${target}，10 分钟内有效。没收到请看看垃圾箱。`);
-    } catch (cause) { setFailure(apiMessage(cause)); }
+    } catch (cause) { trackAuthFail(authFailReason(cause)); setFailure(apiMessage(cause)); }
     finally { setCodeBusy(false); }
   }
   const agentEntry = agentLogin && !switchingAccount;
@@ -138,8 +139,8 @@ export default function AuthPage({ register }: { register: boolean }) {
   async function submit() {
     if (busy) return;
     setFailure('');
-    if (register && password !== confirmation) { setFailure('两次输入的密码不一致'); return; }
-    if (register && codeRequired && !/^\d{6}$/.test(emailCode)) { setFailure(codeSentTo ? '请填写邮件里的 6 位验证码' : '请先点击「获取验证码」，验证你的邮箱'); return; }
+    if (register && password !== confirmation) { setFailure('两次输入的密码不一致'); trackAuthFail('PASSWORD_MISMATCH'); return; }
+    if (register && codeRequired && !/^\d{6}$/.test(emailCode)) { setFailure(codeSentTo ? '请填写邮件里的 6 位验证码' : '请先点击「获取验证码」，验证你的邮箱'); trackAuthFail('EMAIL_CODE_REQUIRED'); return; }
     setBusy(true);
     try {
       const input: LoginInput | RegisterInput = register ? { email, password, displayName, ...(codeRequired ? { emailCode } : {}) } : { email, password };
@@ -148,7 +149,7 @@ export default function AuthPage({ register }: { register: boolean }) {
       queryClient.clear();
       await primeWorkspace(result.data);
       navigate(brand.isShop ? '/app' : loginDestination(result.data), true);
-    } catch (cause) { setFailure(apiMessage(cause)); }
+    } catch (cause) { trackAuthFail(authFailReason(cause)); setFailure(apiMessage(cause)); }
     finally { setBusy(false); }
   }
   const switchTo = (next: 'login' | 'register') => navigate(AUTH_PATHS[next] + window.location.search);

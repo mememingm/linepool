@@ -49,7 +49,7 @@ export default function BuyerShell({ path }: { path: string }) {
   }, [session, isShop]);
   if (session.status === 'loading' || session.status === 'anonymous') return <ConsoleLoading label={L('正在打开你的号码', 'Opening your numbers')} />;
   if (session.status === 'error') return <div className="ol-app"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
-  return <BuyerConsole path={path} user={session.user} refresh={refresh} />;
+  return <BuyerConsole key={session.user.id} path={path} user={session.user} refresh={refresh} />;
 }
 
 export type BuyerCtx = {
@@ -66,16 +66,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   const { isShop } = useSiteBrand();
   const leases = useLoad(signal => api.leases(signal), [], 30000);
   const list = leases.data ?? [];
-  const ids = list.map(l => l.id).join(',');
-  // First page of every number's messages, merged newest first. null = numbers not loaded yet.
-  const inbox = useLoad<InboxMessage[] | null>(async signal => {
-    const loaded = leases.data;
-    if (!loaded) return null;
-    const pages = await Promise.all(loaded.map(lease => api.messages(lease.id, null, signal)
-      .then(page => page.items.map(m => ({ ...m, leaseId: lease.id, number: lease.number })))
-      .catch(error => { if (signal.aborted) throw error; return [] as InboxMessage[]; })));
-    return pages.flat().sort((a, b) => time(b.receivedAt) - time(a.receivedAt));
-  }, [ids, leases.data ? 1 : 0], 12000);
+  const inbox = useLoad<InboxMessage[] | null>(signal => api.inbox(signal), [], 12000);
   const orders = useLoad(signal => api.orders(null, signal), [], 60000);
   const points = useLoad(signal => api.points(null, signal), [], 60000);
   const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); refresh(); };

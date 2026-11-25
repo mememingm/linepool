@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, Coins, Inbox, KeyRound, MailOpen, MessageSquare, ShoppingBag, Smartphone, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import { useLoad, useTitle } from '../ui';
+import { ErrorBox, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import {
   AlertList, Bars, CodePill, Chips, Empty, Kpi, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline,
@@ -13,6 +13,7 @@ import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
 import { CampaignStrip } from './Campaigns';
+import { track } from '../analytics';
 
 
 /** Top senders — which apps/services this buyer uses their numbers for. */
@@ -77,7 +78,7 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll }: Buy
 
   return <>
     <PageHead eyebrow={<>{todayLine()}{user.publicNo ? ` · U${user.publicNo}` : ''}</>} title={<>{greeting()}，<em>{user.displayName}</em></>} lead={lead}
-      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />{L('收件箱', 'Inbox')}{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy"><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a></>} />
+      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />{L('收件箱', 'Inbox')}{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a></>} />
     <CampaignStrip onChanged={reloadAll} />
 
     {list && !list.length ? <Welcome balance={user.pointsBalance} /> : <>
@@ -153,7 +154,7 @@ function Welcome({ balance }: { balance: number }) {
   return <div className="oc-grid">
     <Panel span={8} title={L('三步拥有专属号码', 'Your own number in three steps')} desc={L('号码在租期内只属于你，不会再卖给别人', 'During the term the number is yours and won\'t be sold to anyone else')}>
       <ol className="ob-steps">{steps.map((s, i) => <li key={s.n} style={{ animationDelay: `${i * 90}ms` }}><Seal chars={s.n} size={44} tone={i ? 'hollow' : 'red'} /><b>{s.t}</b><p>{s.d}</p></li>)}</ol>
-      <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy"><ShoppingBag size={16} aria-hidden="true" />{L('现在去挑号码', 'Pick a number now')}</a>
+      <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={16} aria-hidden="true" />{L('现在去挑号码', 'Pick a number now')}</a>
         <span>{L('当前余额', 'Balance')} <b className="oc-num">{usd(balance)}</b></span></div>
     </Panel>
     <Panel span={4} title={L('套餐价格', 'Plan prices')} desc={isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元计价，从余额扣款', 'Priced in US dollars, paid from your balance')}>{!summary.data ? <SkeletonRows /> : <div className="ob-plans">
@@ -208,7 +209,8 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
           <span className="oc-grow" />{lease === 'all' && <SearchField value={phone} onChange={setPhone} inputMode="tel" placeholder={L('输入手机号码查询', 'Look up by phone number')} />}
           <SearchField value={term} onChange={setTerm} placeholder={L('搜索发件方、内容或验证码', 'Search sender, text or code')} />
         </div>
-        {!msgs ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !rows.length
+        {!msgs && inbox.error ? <div className="oc-panel-body"><ErrorBox error={inbox.error} onRetry={inbox.reload} /></div>
+          : !msgs ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !rows.length
           ? <Empty icon={Inbox} title={msgs.length ? L('没有符合条件的短信', 'No matching messages') : L('收件箱是空的', 'Your inbox is empty')} desc={msgs.length ? L('换个筛选条件试试。', 'Try a different filter.') : L('在 App 里填入你的号码请求验证码，短信会出现在这里。', 'Enter your number in an app to request a code — messages will appear here.')} />
           : <div className="oc-feed">{paged.visible.map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={unreadAtOpen.current?.has(m.id)} showNumber={lease === 'all'} />)}</div>}
         <Pager page={paged.page} pages={paged.pages} total={paged.total} unit={L('条短信', 'messages')} onPage={paged.setPage} />

@@ -3,6 +3,7 @@ import { userSchema, type User } from '@linepool/contracts';
 import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema } from '@linepool/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
+  ownlineAnalyticsReportSchema, type OwnlineAnalyticsQuery,
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
@@ -12,6 +13,7 @@ import {
   type OwnlinePurchaseQuoteInput, type OwnlinePurchaseOrderInput,
 } from '@linepool/contracts/ownline';
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
+import { visitorHeaders } from './analytics';
 import { L } from './i18n';
 
 /** API failure carrying the server's stable error code (and optional details such as NUMBER_TAKEN alternatives). */
@@ -30,14 +32,23 @@ export function answerLost(error: unknown): boolean {
 
 const errorSchema = z.object({ error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }) });
 
-type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT'; body?: unknown; idempotent?: boolean | string; signal?: AbortSignal };
+type SmsRead = 'inbox' | 'number';
+type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT'; body?: unknown; idempotent?: boolean | string; signal?: AbortSignal; smsRead?: SmsRead };
+// All lease IDs share the number-message limit. Pagination and manual refresh respect the same cooldown.
+const smsCooldown = new Map<SmsRead, { until: number; error: OwnlineApiError }>();
 
 export function idempotencyKey() {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 async function request<T extends z.ZodTypeAny>(path: string, schema: T, options: Options = {}): Promise<z.infer<T>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const { smsRead } = options;
+  if (smsRead) {
+    options.signal?.throwIfAborted();
+    const cooldown = smsCooldown.get(smsRead);
+    if (cooldown && Date.now() < cooldown.until) throw cooldown.error;
+  }
+  const headers: Record<string, string> = { Accept: 'application/json', ...visitorHeaders() };
   if (options.body !== undefined) headers['Content-Type'] = options.body instanceof Blob ? options.body.type : 'application/json';
   if (options.idempotent) headers['Idempotency-Key'] = typeof options.idempotent === 'string' ? options.idempotent : idempotencyKey();
   let response: Response;
@@ -55,8 +66,19 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
   try { json = text ? JSON.parse(text) : null; } catch { /* handled below */ }
   if (!response.ok) {
     const parsed = errorSchema.safeParse(json);
-    if (parsed.success) throw new OwnlineApiError(response.status, parsed.data.error.code, parsed.data.error.message, parsed.data.error.details);
-    throw new OwnlineApiError(response.status, response.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED', L('服务暂不可用', 'Service unavailable'));
+    const error = parsed.success
+      ? new OwnlineApiError(response.status, parsed.data.error.code, parsed.data.error.message, parsed.data.error.details)
+      : new OwnlineApiError(response.status, response.status === 429 ? 'RATE_LIMITED' : response.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED', L('服务暂不可用', 'Service unavailable'));
+    if (smsRead && error.status === 429) {
+      const retryAfter = response.headers.get('Retry-After');
+      const now = Date.now();
+      const until = retryAfter && /^\d+$/.test(retryAfter)
+        ? now + Number(retryAfter) * 1000
+        : retryAfter ? Date.parse(retryAfter) : NaN;
+      const deadline = Number.isFinite(until) ? until : now + 60_000;
+      if (deadline > (smsCooldown.get(smsRead)?.until ?? 0)) smsCooldown.set(smsRead, { until: deadline, error });
+    }
+    throw error;
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new OwnlineApiError(response.status, 'RESPONSE_INVALID', L('服务返回了无法识别的数据', 'The service returned unexpected data'));
@@ -118,6 +140,12 @@ const trialClaimSchema = z.object({ id: z.string(), email: z.string(), name: z.s
   points: z.number(), claimedAt: z.string(), device: z.string().nullable(), network: z.string().nullable() });
 export type TrialClaim = z.infer<typeof trialClaimSchema>;
 
+const feedbackItemSchema = z.object({ id: z.string(), body: z.string(), contact: z.string().nullable(), source: z.string(), appVersion: z.string().nullable(),
+  device: z.string().nullable(), lang: z.string().nullable(), status: z.enum(['NEW', 'READ', 'DONE']), createdAt: z.string(), email: z.string(), displayName: z.string().nullable() });
+export type FeedbackItem = z.infer<typeof feedbackItemSchema>;
+export type FeedbackStatus = FeedbackItem['status'];
+const feedbackListSchema = z.object({ counts: z.object({ new: z.number(), total: z.number() }), items: z.array(feedbackItemSchema) });
+
 // ---------------------------------------------------------------- referral (front-end contract; see docs/handoff/OWNLINE-REFERRAL-SPEC.md)
 const referralFriendSchema = z.object({
   id: z.string(), name: z.string(), joinedAt: z.string(), firstOrderAt: z.string().nullable(),
@@ -162,6 +190,8 @@ export const api = {
   campaigns: (signal?: AbortSignal) => request('/ownline/campaigns', data(campaignStatusSchema), { signal }).then(r => r.data),
   claimTrial: () => request('/ownline/campaigns/trial', R.order, { method: 'POST', body: {} }).then(r => r.data),
   redeemGift: (code: string) => request('/ownline/campaigns/redeem', data(z.object({ points: z.number() })), { method: 'POST', body: { code } }).then(r => r.data),
+  adminFeedback: (status: FeedbackStatus | 'ALL', signal?: AbortSignal) => request(`/ownline/admin/feedback?status=${status}`, data(feedbackListSchema), { signal }).then(r => r.data),
+  setFeedbackStatus: (id: string, status: FeedbackStatus) => request(`/ownline/admin/feedback/${id}`, data(z.object({ id: z.string(), status: z.string() })), { method: 'PATCH', body: { status } }).then(r => r.data),
   adminCampaigns: (signal?: AbortSignal) => request('/ownline/admin/campaigns', data(z.array(adminCampaignSchema)), { signal }).then(r => r.data),
   updateCampaign: (key: CampaignKey, patch: { enabled?: boolean; startsAt?: string | null; endsAt?: string | null; config?: Record<string, number> }) =>
     request(`/ownline/admin/campaigns/${key}`, data(adminCampaignSchema), { method: 'PATCH', body: patch }).then(r => r.data),
@@ -182,8 +212,9 @@ export const api = {
   refreshQuota: (id: string) => request(`/ownline/leases/${encodeURIComponent(id)}/quota/refresh`,
     z.object({ data: z.object({ quota: ownlineQuotaSchema, result: z.enum(['UPDATED', 'NO_DATA', 'TOO_SOON']) }) }), { method: 'POST', body: {} }).then(r => r.data),
   lease: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}`, R.leaseDetail, { signal }).then(r => r.data),
+  inbox: (signal?: AbortSignal) => request('/ownline/inbox', R.inbox, { signal, smsRead: 'inbox' }).then(r => r.data),
   messages: (id: string, cursor?: string | null, signal?: AbortSignal) =>
-    request(`/ownline/leases/${encodeURIComponent(id)}/messages${q({ cursor })}`, R.messages, { signal }).then(r => r.data),
+    request(`/ownline/leases/${encodeURIComponent(id)}/messages${q({ cursor })}`, R.messages, { signal, smsRead: 'number' }).then(r => r.data),
   markRead: (id: string, ids?: string[]) => request(`/ownline/leases/${encodeURIComponent(id)}/messages/read`, R.markRead, { method: 'POST', body: ids ? { ids } : {} }).then(r => r.data),
   holdOptions: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}/hold-options`, R.holdOptions, { signal }).then(r => r.data),
   extendHold: (id: string, input: OwnlineHoldExtendInput, key: string) => request(`/ownline/leases/${encodeURIComponent(id)}/hold-extensions`, R.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
@@ -266,6 +297,8 @@ export const api = {
   shop: (slug: string, signal?: AbortSignal) => request(`/ownline/shops/${encodeURIComponent(slug)}`, R.shopShowcase, { signal }).then(r => r.data),
 
   // admin
+  adminAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics${q(query)}`, data(ownlineAnalyticsReportSchema), { signal }).then(r => r.data),
   adminOverview: (signal?: AbortSignal) => request('/ownline/admin/overview', R.adminOverview, { signal }).then(r => r.data),
   adminNumbers: (params: { status?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),

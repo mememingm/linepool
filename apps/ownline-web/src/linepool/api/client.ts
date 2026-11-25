@@ -39,6 +39,7 @@ import {
   receivingReviewInputSchema, receivingReviewViewSchema, receivingReviewResultSchema,
   type PlatformCodeRuleInput, type ReceivingReviewInput,
 } from './contracts';
+import { visitorHeaders } from '../../ownline/analytics';
 
 export class LinepoolApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) {
@@ -63,7 +64,7 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
       const response = await fetch(`${baseUrl}${path}`, {
         method: options.method ?? 'GET', credentials: 'include', signal: controller.signal,
         cache: 'no-store', keepalive: options.keepalive,
-        headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json' },
+        headers: { ...visitorHeaders(), ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
       });
       const payload: unknown = await response.json().catch(() => null);

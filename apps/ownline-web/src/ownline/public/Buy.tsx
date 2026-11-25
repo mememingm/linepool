@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { OwnlinePublicNumber } from '@linepool/contracts/ownline';
 import { api } from '../api';
+import { daysTier, track } from '../analytics';
 import { usd } from '../money';
 import { EGGS } from './eggs';
 import { Button, Card, Empty, ErrorBox, Loading, formatPhone, go, useLoad, useTitle } from '../ui';
@@ -43,7 +44,7 @@ function AreaStep() {
         <a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('← 看全部号码', '← All numbers')}</a></div></div>
     {areas.error ? <ErrorBox error={areas.error} onRetry={areas.reload} /> : areas.loading && !areas.data ? <Loading /> :
       !list.length ? <Empty title={filter ? L('没有匹配的区号', 'No matching area codes') : L('暂无可选号码', 'No numbers available')}>{!filter && <span>{L('号码补货后会显示在这里。', 'New numbers will show up here once restocked.')}</span>}</Empty> :
-      <div className="ol-choice-grid">{list.map((item, index) => <a key={item.code} className="ol-choice ol-area-card" style={order(index)} href={`/buy/us/${item.code}`}>
+      <div className="ol-choice-grid">{list.map((item, index) => <a key={item.code} className="ol-choice ol-area-card" style={order(index)} href={`/buy/us/${item.code}`} onClick={() => track('area_select', { area: item.code })}>
         <strong className="ol-mono">{item.code}</strong><span>{[name(item), item.state].filter(Boolean).join(' · ') || L('美国', 'United States')}</span><small>{L(`${item.available} 个可选`, `${item.available} available`)}</small>
         <span className="ol-area-bar" aria-hidden="true"><i style={{ width: `${Math.min(100, item.available * 12)}%` }} /></span></a>)}</div>}
   </main></PublicLayout>;
@@ -62,12 +63,14 @@ function TierStep({ area: initialArea }: { area: string | null }) {
   const [error, setError] = useState<unknown>(null);
   const choose = (code: string) => {
     setArea(code); setError(null);
+    if (code) track('area_select', { area: code });
     window.history.replaceState(null, '', code ? `/buy/us/${code}` : '/buy');
   };
   const pick = async (tier: Tier) => {
     setBusy(tier.maxDays); setError(null);
     try {
       const { numberId } = await api.pick({ minDays: tier.minDays, maxDays: tier.maxDays, ...(area ? { area } : {}) });
+      track('number_view', { days_tier: daysTier(tier.maxDays), price: tier.points });
       go(`/buy/checkout?number=${numberId}`);
     } catch (failure) { setError(failure); stock.reload(); }
     finally { setBusy(null); }
@@ -137,7 +140,7 @@ function PickStep() {
     <div className="ol-page-head"><div><h1>{L('自己挑号码', 'Pick the number yourself')}</h1>
       <p>{L('选区号、输入想要的数字（比如 520、888），挑中哪个就买哪个。价格按号码剩余天数计算，和档位一样。', 'Choose an area code and type the digits you want (e.g. 888). Price follows the days the number has left, same as the tiers.')}</p></div>
       <div className="ol-row" style={{ gap: 10, alignItems: 'center' }}>
-        <select className="ol-select" style={{ minWidth: 220 }} value={area} onChange={event => setArea(event.target.value)} aria-label={L('区号', 'Area code')}>
+        <select className="ol-select" style={{ minWidth: 220 }} value={area} onChange={event => { const code = event.target.value; setArea(code); if (code) track('area_select', { area: code }); }} aria-label={L('区号', 'Area code')}>
           <option value="">{L('不限区号', 'Any area')}</option>
           {area && !areaList.some(item => item.code === area) && <option value={area}>{area}</option>}
           {areaList.map(item => <option key={item.code} value={item.code}>{item.code} · {[areaCity(item.code, item.city), item.state].filter(Boolean).join(', ') || L('美国', 'US')} · {L(`${item.available} 个`, `${item.available}`)}</option>)}
@@ -154,12 +157,14 @@ function PickStep() {
         <span>{digits ? L('试着少输几位，或者把区号改成“不限”。', 'Try fewer digits, or set the area code to any.') : L('号码补货后会显示在这里。', 'New numbers will show up here once restocked.')}</span></Empty>
       : <><div className="ol-table-wrap ol-numbers"><table className="ol-table">
         <thead><tr><th>{L('号码', 'Number')}</th><th>{aligned ? L('剩余天数 · 首期价', 'Days left · first period') : L('可选时长', 'Plans')}</th><th aria-label={L('操作', 'Action')} /></tr></thead>
-        <tbody>{items.map((item, index) => <tr key={item.id} style={order(index)} onClick={() => go(`/buy/checkout?number=${item.id}`)} data-clickable>
-          <td><a className="ol-number" href={`/buy/checkout?number=${item.id}`} onClick={event => event.stopPropagation()}><Highlight number={item.number} digits={digits} /></a></td>
+        <tbody>{items.map((item, index) => {
+          const view = () => { if (item.fromPoints != null) track('number_view', { days_tier: daysTier(item.firstDays ?? item.planDays[0]), price: item.fromPoints }); };
+          return <tr key={item.id} style={order(index)} onClick={() => { view(); go(`/buy/checkout?number=${item.id}`); }} data-clickable>
+          <td><a className="ol-number" href={`/buy/checkout?number=${item.id}`} onClick={event => { event.stopPropagation(); view(); }}><Highlight number={item.number} digits={digits} /></a></td>
           <td className="ol-muted">{item.firstDays ? <><b className="ol-hl">{L(`剩 ${item.firstDays} 天`, `${item.firstDays} days left`)}</b> · <span className="ol-mono">{item.fromPoints ? usd(item.fromPoints) : '—'}</span></>
             : item.planDays.map(days => L(`${days} 天`, `${days} d`)).join(' / ')}</td>
           <td style={{ textAlign: 'right' }}><span className="ol-btn ol-btn-primary ol-btn-sm" aria-hidden="true">{L('选它 →', 'Pick →')}</span></td>
-        </tr>)}</tbody>
+        </tr>; })}</tbody>
       </table></div>
         {more.error ? <div style={{ marginTop: 12 }}><ErrorBox error={more.error} onRetry={loadMore} /></div> : null}
         {cursor && <div className="ol-row" style={{ justifyContent: 'center', marginTop: 16 }}><Button variant="ghost" disabled={more.loading} onClick={loadMore}>{more.loading ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button></div>}

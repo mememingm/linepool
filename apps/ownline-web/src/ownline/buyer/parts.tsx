@@ -8,6 +8,7 @@ import './buyer.css';
 import './receipt.css';
 import { L } from '../i18n';
 import { ownlineSenderLabel, ownlineSmsService } from '@linepool/contracts/ownline';
+import { track } from '../analytics';
 
 /** A message from any of the buyer's numbers, tagged with the lease it belongs to. */
 export type InboxMessage = OwnlineMessage & { leaseId: string; number: string };
@@ -119,7 +120,7 @@ export function CodeHero({ message, ago, showNumber = true, live = true, empty }
       <span className="ob-hero-label">{fresh ? <><i className="ob-live" aria-hidden="true" />{L('刚收到的验证码', 'Just received')}</> : L('最近一次验证码', 'Latest code')}</span>
       {live && <span className="ob-hero-auto"><RefreshCw size={12} aria-hidden="true" />{L('自动刷新', 'Auto-refresh')}</span>}
     </div>
-    <button type="button" className="ob-code" data-torn={torn || undefined} onClick={() => { copy(code); setTorn(true); window.setTimeout(() => setTorn(false), 900); }} aria-label={L(`复制验证码 ${code}`, `Copy code ${code}`)} title={L('点击复制', 'Click to copy')}>
+    <button type="button" className="ob-code" data-torn={torn || undefined} onClick={() => { copy(code); track('code_copy', { kind: 'code' }); setTorn(true); window.setTimeout(() => setTorn(false), 900); }} aria-label={L(`复制验证码 ${code}`, `Copy code ${code}`)} title={L('点击复制', 'Click to copy')}>
       {[...code].map((ch, i) => <span key={i} style={{ '--i': i } as CSSProperties}>{ch}</span>)}
       <em>{done === code ? <><Check size={16} aria-hidden="true" />{L('已复制', 'Copied')}</> : <><Copy size={16} aria-hidden="true" />{L('复制', 'Copy')}</>}</em>
     </button>

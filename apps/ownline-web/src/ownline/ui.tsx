@@ -6,6 +6,7 @@ import { BRAND } from './brand';
 import { Seal } from './ink';
 import { BrandSymbol } from './BrandMark';
 import { useSiteBrand } from './site';
+import { track } from './analytics';
 import { L, LANG, setLang } from './i18n';
 import './ownline.css';
 
@@ -54,8 +55,8 @@ export function useLoad<T>(loader: (signal: AbortSignal) => Promise<T>, deps: un
 export function Button({ children, variant = 'primary', size = 'md', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'ghost' | 'danger' | 'quiet'; size?: 'sm' | 'md' | 'lg' }) {
   return <button type="button" {...props} className={`ol-btn ol-btn-${variant} ol-btn-${size} ${props.className ?? ''}`}>{children}</button>;
 }
-export function LinkButton({ href, children, variant = 'primary', size = 'md' }: { href: string; children: ReactNode; variant?: 'primary' | 'ghost' | 'quiet'; size?: 'sm' | 'md' | 'lg' }) {
-  return <a href={href} className={`ol-btn ol-btn-${variant} ol-btn-${size}`}>{children}</a>;
+export function LinkButton({ href, children, variant = 'primary', size = 'md', onClick }: { href: string; children: ReactNode; variant?: 'primary' | 'ghost' | 'quiet'; size?: 'sm' | 'md' | 'lg'; onClick?: () => void }) {
+  return <a href={href} onClick={onClick} className={`ol-btn ol-btn-${variant} ol-btn-${size}`}>{children}</a>;
 }
 export function Card({ children, className = '', title, action }: { children: ReactNode; className?: string; title?: ReactNode; action?: ReactNode }) {
   return <section className={`ol-card ${className}`}>{(title || action) && <header className="ol-card-head">{title && <h2>{title}</h2>}{action}</header>}{children}</section>;
@@ -138,14 +139,15 @@ export function Brand({ href = '/' }: { href?: string }) {
   return <a href={href} className="ol-brand" aria-label={title}><BrandSymbol /><span className="ol-brand-word"><b>{isShop ? name : <>Own<i>Line</i></>}</b>{!isShop && <small>{BRAND.nameZh}</small>}</span></a>;
 }
 
-/** Copies text and briefly shows "已复制". */
-export function CopyButton({ text, label = L('复制', 'Copy') }: { text: string; label?: string }) {
+/** Copies text and briefly shows "已复制". `kind` marks buyer code/number copies for analytics. */
+export function CopyButton({ text, label = L('复制', 'Copy'), kind }: { text: string; label?: string; kind?: 'code' | 'number' }) {
   const [status, setStatus] = useState<'idle' | 'done' | 'failed'>('idle');
   return <Button size="sm" variant="ghost" onClick={async () => {
     try {
       if (!navigator.clipboard) throw new Error('Clipboard unavailable');
       await navigator.clipboard.writeText(text);
       setStatus('done');
+      if (kind) track('code_copy', { kind });
       window.setTimeout(() => setStatus('idle'), 1500);
     } catch { setStatus('failed'); }
   }}>{status === 'done' ? L('已复制', 'Copied') : status === 'failed' ? L('请手动复制', 'Please copy manually') : label}</Button>;

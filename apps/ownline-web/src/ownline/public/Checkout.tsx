@@ -13,6 +13,7 @@ import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
 import { QuickTopUp } from '../payment/QuickTopUp';
+import { track } from '../analytics';
 
 type HoldState = { status: 'idle' } | { status: 'locking' } | { status: 'held'; hold: OwnlineHold } | { status: 'expired' }
   | { status: 'taken'; alternatives: { id: string; number: string }[] } | { status: 'error'; error: unknown };
@@ -66,6 +67,14 @@ export default function Checkout() {
   const monthlyPoints = plans.find(plan => plan.days === 30)?.points ?? null;
   const aligned = Boolean(plans[0]?.firstDays);
   useEffect(() => { if (selected && selected.days !== planDays) setPlanDays(selected.days); }, [selected, planDays]);
+  const viewed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!numberId || offer.loading || session.status === 'loading' || viewed.current === numberId) return;
+    viewed.current = numberId;
+    const price = selected?.points ?? null;
+    const balanceEnough = session.status === 'user' && price !== null ? session.user.pointsBalance >= price : null;
+    track('checkout_view', { price, balance_enough: balanceEnough });
+  }, [numberId, offer.loading, selected?.points, session]);
   const setPlan = (days: number) => {
     setPlanDays(days);
     const next = new URLSearchParams(window.location.search); next.set('plan', String(days));

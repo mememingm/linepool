@@ -4,6 +4,7 @@ const WelcomePasswordRecovery = lazy(() => import('../linepool/welcome/WelcomePa
 import { ownlineRoute } from '../ownline/routes';
 import { handleSiteLink, normalizeAddress } from './router';
 import { SiteGate, SiteNotFound, useSite } from '../ownline/site';
+import { track } from '../ownline/analytics';
 import { ShopHome } from '../ownline/shop/Showcase';
 
 export default function App() {
@@ -27,6 +28,8 @@ function SiteRoutes() {
       document.removeEventListener('click', handleSiteLink);
     };
   }, []);
+  // One page_view per buyer route change; the tracker folds identifiers into templates and drops non-buyer pages.
+  useEffect(() => { track('page_view', {}); }, [address, site.kind]);
   const path = address.split('?')[0]!;
   if (site.kind === 'SHOP' && /^\/(agent|admin|s)(\/|$)/.test(path)) return <SiteNotFound />;
   if (site.kind === 'SHOP' && path === '/') return <ShopHome />;
