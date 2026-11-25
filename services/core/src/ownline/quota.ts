@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import type { OwnlineOrder, OwnlinePack, OwnlineQuota } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
@@ -13,6 +13,8 @@ import { reserveOrderNumber } from '../order-numbers.js';
 import { safeErrorDetails } from '../error-summary.js';
 import { requireLocalBuyer } from './messaging-access.js';
 import { readOwnlineOrder } from './ordering.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { paymentOf, track } from './commerce-analytics.js';
 import { OwnlinePcProvider } from './pc-provider.js';
 
 const packSizes = [100, 300, 500] as const;
@@ -109,7 +111,8 @@ function failureReason(value: string | null | undefined): string {
 @Injectable()
 export class OwnlineSmsPacks {
   constructor(private readonly db: Database, private readonly environment: Environment,
-    private readonly provider: OwnlinePcProvider, private readonly quota: OwnlineQuotaService) {}
+    private readonly provider: OwnlinePcProvider, private readonly quota: OwnlineQuotaService,
+    @Optional() private readonly analytics?: OwnlineAnalytics) {}
 
   private requireSite() {
     if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
@@ -125,7 +128,7 @@ export class OwnlineSmsPacks {
   async purchase(userId: string, leaseId: string, input: { size: number }, rawKey: string | undefined): Promise<OwnlineOrder> {
     this.requireSite();
     const size = requireOwnlinePackSize(input.size), key = requirePackKey(rawKey);
-    return this.db.transaction(async client => {
+    const order = await this.db.transaction(async client => {
       await requireLocalBuyer(client, userId);
       const account = await lockPointAccount(client, userId);
       const payload = { operation: 'SMS_PACK', leaseId, size };
@@ -170,6 +173,25 @@ export class OwnlineSmsPacks {
         VALUES($1,$2,$3,$4,$5,'PENDING')`, [orderId, lease.id, lease.number_id, userId, size]);
       return readOwnlineOrder(client, orderId, userId);
     });
+    await this.trackPackBuy(userId, size, order);
+    return order;
+  }
+
+  private async trackPackBuy(userId: string, size: OwnlinePackSize, order: OwnlineOrder) {
+    if (!this.analytics) return;
+    try {
+      const { rows: [fundingRow] } = await this.db.query<{ cash_points: number; bonus_points: number }>(
+        'SELECT cash_points,bonus_points FROM ownline_order_funding WHERE order_id=$1', [order.id]);
+      const cash = Math.max(0, fundingRow?.cash_points ?? 0);
+      const props: Record<string, unknown> = { size, price: order.points };
+      if (fundingRow) {
+        props.payment = paymentOf(cash, Math.max(0, fundingRow.bonus_points));
+        props.cash_spend = cash;
+      }
+      await track(this.analytics, 'pack_buy', userId, props, { key: order.id });
+    } catch (error) {
+      console.error('OwnLine pack analytics failed', { type: error instanceof Error ? error.name : 'unknown' });
+    }
   }
 
   /** Worker retry: PENDING packs stay pending on provider PENDING/throw and settle exactly once on terminal state. */

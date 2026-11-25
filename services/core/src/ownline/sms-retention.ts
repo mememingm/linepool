@@ -64,7 +64,7 @@ export class OwnlineSmsRetention implements OnModuleInit, OnModuleDestroy {
                     WHERE d.provider=r.provider AND d.external_message_id=r.external_message_id)
                 OR EXISTS(SELECT 1 FROM ownline_delivery_attempts t WHERE t.provider=r.provider
                     AND t.external_message_id=r.external_message_id AND t.status='FAILED')))
-                OR (r.processing_status='QUARANTINED'${extended ? '' : ' AND r.connection_id IS NULL'})
+                OR (r.processing_status='QUARANTINED'${extended ? '' : ' AND r.connection_id IS NULL'}))
             ORDER BY r.received_at LIMIT $2 FOR UPDATE OF r SKIP LOCKED)`, [days, BATCH]);
         const events = !extended ? null : await client.query(`UPDATE provider_event_receipts e SET
             payload=ownline_sms_retention_raw(e.payload),

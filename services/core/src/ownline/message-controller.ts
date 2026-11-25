@@ -5,7 +5,7 @@ import {
   matchOwnlineCode,
   ownlineMarkReadInputSchema, ownlinePackInputSchema, ownlinePageQuerySchema,
 } from '@linepool/contracts/ownline';
-import type { OwnlineMessage } from '@linepool/contracts/ownline';
+import type { OwnlineInboxMessage, OwnlineMessage } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -14,20 +14,28 @@ import { ownlineCursor, ownlinePage, requireLocalBuyer } from './messaging-acces
 import { OwnlineSmsPacks } from './quota.js';
 
 type MessageRow = {
-  id: string; sender: string; body: string; received_at: Date; read_at: Date | null; cursor_time: string;
+  id: string; sender: string; body: string; received_at: Date; read_at: Date | null;
 };
 type PageQuery = z.infer<typeof ownlinePageQuerySchema>;
+const inboxPageSize = ownlinePageQuerySchema.parse({}).limit;
 
 /**
  * A message is visible only when the delivery fact points at this lease AND occurred_at falls inside one of
  * this buyer's own paid periods for the same number. Gap and prior-owner receipts therefore stay invisible.
  */
-const visibleMessage = `EXISTS(
+const visibleMessage = (lease: '$1' | 'l.id', buyer: '$2' | 'l.user_id') => `EXISTS(
   SELECT 1 FROM ownline_message_deliveries d
   JOIN ownline_lease_periods p ON p.lease_id=d.lease_id
-  WHERE d.message_id=m.id AND d.outcome='DELIVERED' AND d.lease_id=$1
-    AND d.number_id=m.number_id AND p.number_id=m.number_id AND p.user_id=$2
+  WHERE d.message_id=m.id AND d.outcome='DELIVERED' AND d.lease_id=${lease}
+    AND d.number_id=m.number_id AND p.number_id=m.number_id AND p.user_id=${buyer}
     AND d.occurred_at>=p.starts_at AND d.occurred_at<p.ends_at)`;
+
+function messageView(row: MessageRow): OwnlineMessage {
+  return {
+    id: row.id, sender: row.sender, body: row.body, code: matchOwnlineCode(row.body)?.code ?? null,
+    receivedAt: row.received_at.toISOString(), readAt: row.read_at?.toISOString() ?? null,
+  };
+}
 
 @Injectable()
 export class OwnlineMessaging {
@@ -44,6 +52,26 @@ export class OwnlineMessaging {
     return lease;
   }
 
+  async inbox(userId: string): Promise<OwnlineInboxMessage[]> {
+    this.requireSite();
+    return this.db.transaction(async client => {
+      await requireLocalBuyer(client, userId);
+      const { rows } = await client.query<MessageRow & { lease_id: string; phone_number: string }>(`
+        SELECT l.id AS lease_id,n.phone_number,recent.*,r.read_at
+        FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+        CROSS JOIN LATERAL (
+          SELECT m.id,m.sender,m.body,m.received_at
+          FROM ownline_messages m
+          WHERE m.number_id=l.number_id AND ${visibleMessage('l.id', 'l.user_id')}
+          ORDER BY m.received_at DESC,m.id ASC LIMIT $2
+        ) recent
+        LEFT JOIN ownline_message_reads r ON r.message_id=recent.id AND r.user_id=l.user_id
+        WHERE l.user_id=$1
+        ORDER BY recent.received_at DESC,recent.id ASC,l.id`, [userId, inboxPageSize]);
+      return rows.map(row => ({ ...messageView(row), leaseId: row.lease_id, number: row.phone_number }));
+    });
+  }
+
   async messages(userId: string, leaseId: string, input: PageQuery): Promise<{ items: OwnlineMessage[]; nextCursor: string | null }> {
     this.requireSite();
     if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100) {
@@ -54,20 +82,16 @@ export class OwnlineMessaging {
     return this.db.transaction(async client => {
       await requireLocalBuyer(client, userId);
       const lease = await this.ownedLease(client, userId, leaseId);
-      const { rows } = await client.query<MessageRow>(`SELECT m.id,m.sender,m.body,m.received_at,
+      const { rows } = await client.query<MessageRow & { cursor_time: string }>(`SELECT m.id,m.sender,m.body,m.received_at,
           r.read_at,to_char(m.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
         FROM ownline_messages m
         LEFT JOIN ownline_message_reads r ON r.message_id=m.id AND r.user_id=$2
-        WHERE m.number_id=$3 AND ${visibleMessage}
+        WHERE m.number_id=$3 AND ${visibleMessage('$1', '$2')}
           AND ($4::timestamptz IS NULL OR m.received_at<$4 OR (m.received_at=$4 AND m.id>$5::uuid))
         ORDER BY m.received_at DESC,m.id ASC LIMIT $6`,
       [leaseId, userId, lease.number_id, position?.time ?? null, position?.id ?? null, input.limit + 1]);
       const page = ownlinePage(rows, input.limit, scope, row => row.cursor_time);
-      const items: OwnlineMessage[] = page.items.map(row => ({
-        id: row.id, sender: row.sender, body: row.body, code: matchOwnlineCode(row.body)?.code ?? null,
-        receivedAt: row.received_at.toISOString(), readAt: row.read_at ? row.read_at.toISOString() : null,
-      }));
-      return { items, nextCursor: page.nextCursor };
+      return { items: page.items.map(messageView), nextCursor: page.nextCursor };
     });
   }
 
@@ -80,7 +104,7 @@ export class OwnlineMessaging {
       const lease = await this.ownedLease(client, userId, leaseId);
       const { rows } = await client.query<{ message_id: string }>(`WITH visible AS (
           SELECT m.id FROM ownline_messages m
-          WHERE m.number_id=$3 AND ${visibleMessage}
+          WHERE m.number_id=$3 AND ${visibleMessage('$1', '$2')}
             AND ($4::uuid[] IS NULL OR m.id=ANY($4::uuid[]))
         )
         INSERT INTO ownline_message_reads(message_id,user_id)
@@ -98,6 +122,11 @@ const uuid = new SchemaPipe(z.uuid());
 @UseGuards(SessionGuard)
 export class OwnlineMessageController {
   constructor(private readonly messaging: OwnlineMessaging) {}
+
+  @Get('inbox')
+  async inbox(@Req() request: SessionRequest) {
+    return { data: await this.messaging.inbox(request.user.id) };
+  }
 
   @Get('leases/:id/messages')
   async messages(@Req() request: SessionRequest, @Param('id', uuid) id: string,

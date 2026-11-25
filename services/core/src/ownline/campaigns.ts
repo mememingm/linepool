@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import type { Request } from 'express';
 import type { PoolClient } from 'pg';
@@ -12,6 +12,8 @@ import { availableNumbersSql, lockCommerceResources, type SqlClient } from './co
 import { creditBonus, reserveWithBonus } from './funding.js';
 import { readOwnlineOrder } from './ordering.js';
 import { loadTermPricing, refillPool, remainingDays } from './term-pricing.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { businessFailureCode, track } from './commerce-analytics.js';
 
 /**
  * Launch campaigns (migration 073, user decisions 2026-11-23). USDT is a high bar for first-time buyers, so:
@@ -186,7 +188,8 @@ const shanghaiToday = `(date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT 
 
 @Injectable()
 export class OwnlineCampaigns {
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(private readonly db: Database, private readonly environment: Environment,
+    @Optional() private readonly analytics?: OwnlineAnalytics) {}
 
   signals(request: Request) { return signalsOf(request, this.environment.values.OWNLINE_SIGNAL_SALT); }
 
@@ -232,6 +235,21 @@ export class OwnlineCampaigns {
    * it in one transaction, so the order, lease, ledger and stock are exactly those of a normal purchase.
    */
   async claimTrial(userId: string, shopId: string | null, signals: Signals) {
+    try {
+      const order = await this.claimTrialOrder(userId, shopId, signals);
+      await track(this.analytics, 'trial_claim', userId, {
+        success: true, days: order.planDays ?? 0,
+      }, { key: order.id });
+      return order;
+    } catch (error) {
+      await track(this.analytics, 'trial_claim', userId, {
+        success: false, reason: businessFailureCode(error),
+      });
+      throw error;
+    }
+  }
+
+  private async claimTrialOrder(userId: string, shopId: string | null, signals: Signals) {
     return this.db.transaction(async client => {
       // Serialises claims, so the daily and total counts below cannot be overshot.
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ownline:campaign:trial',0))");
@@ -322,48 +340,61 @@ export class OwnlineCampaigns {
 
   /** Redeems a gift code for bonus. Failed attempts count toward an hourly lockout per account and per network. */
   async redeem(userId: string, rawCode: string, signals: Signals) {
-    const campaign = await loadCampaign(this.db, 'gift_codes');
-    if (!campaign?.active) throw new ApiFailure(404, 'CAMPAIGN_CLOSED', 'Gift codes are not open now');
-    const limit = campaign.config.maxAttemptsPerHour;
-    const { rows: [tries] } = await this.db.query<{ mine: number; network: number }>(`SELECT
-        count(*) FILTER (WHERE user_id=$1)::int AS mine,
-        count(*) FILTER (WHERE $2::text IS NOT NULL AND ip_hash=$2)::int AS network
-      FROM ownline_gift_attempts WHERE attempted_at>now()-interval '1 hour' AND (user_id=$1 OR ip_hash=$2)`, [userId, signals.ip]);
-    if ((tries?.mine ?? 0) >= limit || (tries?.network ?? 0) >= limit * 3) {
-      throw new ApiFailure(429, 'GIFT_CODE_LOCKED', 'Too many wrong codes; try again in an hour');
+    let batchId: string | undefined;
+    try {
+      const campaign = await loadCampaign(this.db, 'gift_codes');
+      if (!campaign?.active) throw new ApiFailure(404, 'CAMPAIGN_CLOSED', 'Gift codes are not open now');
+      const limit = campaign.config.maxAttemptsPerHour;
+      const { rows: [tries] } = await this.db.query<{ mine: number; network: number }>(`SELECT
+          count(*) FILTER (WHERE user_id=$1)::int AS mine,
+          count(*) FILTER (WHERE $2::text IS NOT NULL AND ip_hash=$2)::int AS network
+        FROM ownline_gift_attempts WHERE attempted_at>now()-interval '1 hour' AND (user_id=$1 OR ip_hash=$2)`, [userId, signals.ip]);
+      if ((tries?.mine ?? 0) >= limit || (tries?.network ?? 0) >= limit * 3) {
+        throw new ApiFailure(429, 'GIFT_CODE_LOCKED', 'Too many wrong codes; try again in an hour');
+      }
+      const code = rawCode.toUpperCase();
+      const miss = async (status: number, errorCode: string, message: string) => {
+        await this.db.query('INSERT INTO ownline_gift_attempts(user_id,ip_hash) VALUES($1,$2)', [userId, signals.ip]);
+        return new ApiFailure(status, errorCode, message);
+      };
+      if (!/^[A-Z0-9]{6,24}$/.test(code)) throw await miss(404, 'GIFT_CODE_INVALID', 'This code does not exist');
+      if (!(await officialBuyer(this.db, userId))) throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Gift codes are for official buyer accounts');
+      const result = await this.db.transaction(async client => {
+        const { rows: [row] } = await client.query<{ id: string; batch_id: string; used: number; max_uses: number; points: number;
+          enabled: boolean; expired: boolean }>(`SELECT c.id,c.batch_id,c.used,c.max_uses,b.points,b.enabled,
+            (b.expires_at IS NOT NULL AND b.expires_at<=now()) AS expired
+          FROM ownline_gift_codes c JOIN ownline_gift_batches b ON b.id=c.batch_id WHERE c.code=$1 FOR UPDATE OF c`, [code]);
+        if (!row) return { miss: ['GIFT_CODE_INVALID', 'This code does not exist'] as const };
+        if (!row.enabled || row.expired) return { fail: new ApiFailure(410, 'GIFT_CODE_EXPIRED', 'This code has expired'), batchId: row.batch_id };
+        if (row.used >= row.max_uses) return { fail: new ApiFailure(409, 'GIFT_CODE_USED', 'This code has already been used'), batchId: row.batch_id };
+        const { rows: [dup] } = await client.query<{ mine: boolean; device: boolean }>(`SELECT
+            bool_or(user_id=$2) AS mine,bool_or($3::text IS NOT NULL AND device_hash=$3) AS device
+          FROM ownline_gift_redemptions WHERE batch_id=$1`, [row.batch_id, userId, signals.device]);
+        if (dup?.mine) return { fail: new ApiFailure(409, 'GIFT_CODE_ALREADY_REDEEMED', 'You have already used a code from this batch'), batchId: row.batch_id };
+        if (dup?.device) return { fail: new ApiFailure(409, 'GIFT_CODE_DEVICE_USED', 'This phone has already used a code from this batch'), batchId: row.batch_id };
+        const account = await lockPointAccount(client, userId);
+        const redemptionId = randomUUID();
+        const entry = await creditBonus(client, account, { points: row.points, businessId: `ownline-gift:${redemptionId}`,
+          description: '兑换码', payload: { redemptionId, batchId: row.batch_id } });
+        await client.query('UPDATE ownline_gift_codes SET used=used+1 WHERE id=$1', [row.id]);
+        await client.query(`INSERT INTO ownline_gift_redemptions(id,code_id,batch_id,user_id,points,ledger_id,device_hash,ip_hash)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [redemptionId, row.id, row.batch_id, userId, row.points, entry.id, signals.device, signals.ip]);
+        return { points: row.points, batchId: row.batch_id, redemptionId };
+      });
+      if ('batchId' in result && result.batchId) batchId = result.batchId;
+      if ('miss' in result && result.miss) throw await miss(404, result.miss[0], result.miss[1]);
+      if ('fail' in result && result.fail) throw result.fail;
+      const ok = result as { points: number; batchId: string; redemptionId: string };
+      await track(this.analytics, 'gift_redeem', userId, {
+        success: true, batch_id: ok.batchId, points: ok.points,
+      }, { key: ok.redemptionId });
+      return { points: ok.points };
+    } catch (error) {
+      await track(this.analytics, 'gift_redeem', userId, {
+        success: false, reason: businessFailureCode(error), ...(batchId ? { batch_id: batchId } : {}),
+      });
+      throw error;
     }
-    const code = rawCode.toUpperCase();
-    const miss = async (status: number, errorCode: string, message: string) => {
-      await this.db.query('INSERT INTO ownline_gift_attempts(user_id,ip_hash) VALUES($1,$2)', [userId, signals.ip]);
-      return new ApiFailure(status, errorCode, message);
-    };
-    if (!/^[A-Z0-9]{6,24}$/.test(code)) throw await miss(404, 'GIFT_CODE_INVALID', 'This code does not exist');
-    if (!(await officialBuyer(this.db, userId))) throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Gift codes are for official buyer accounts');
-    const result = await this.db.transaction(async client => {
-      const { rows: [row] } = await client.query<{ id: string; batch_id: string; used: number; max_uses: number; points: number;
-        enabled: boolean; expired: boolean }>(`SELECT c.id,c.batch_id,c.used,c.max_uses,b.points,b.enabled,
-          (b.expires_at IS NOT NULL AND b.expires_at<=now()) AS expired
-        FROM ownline_gift_codes c JOIN ownline_gift_batches b ON b.id=c.batch_id WHERE c.code=$1 FOR UPDATE OF c`, [code]);
-      if (!row) return { miss: ['GIFT_CODE_INVALID', 'This code does not exist'] as const };
-      if (!row.enabled || row.expired) return { fail: new ApiFailure(410, 'GIFT_CODE_EXPIRED', 'This code has expired') };
-      if (row.used >= row.max_uses) return { fail: new ApiFailure(409, 'GIFT_CODE_USED', 'This code has already been used') };
-      const { rows: [dup] } = await client.query<{ mine: boolean; device: boolean }>(`SELECT
-          bool_or(user_id=$2) AS mine,bool_or($3::text IS NOT NULL AND device_hash=$3) AS device
-        FROM ownline_gift_redemptions WHERE batch_id=$1`, [row.batch_id, userId, signals.device]);
-      if (dup?.mine) return { fail: new ApiFailure(409, 'GIFT_CODE_ALREADY_REDEEMED', 'You have already used a code from this batch') };
-      if (dup?.device) return { fail: new ApiFailure(409, 'GIFT_CODE_DEVICE_USED', 'This phone has already used a code from this batch') };
-      const account = await lockPointAccount(client, userId);
-      const redemptionId = randomUUID();
-      const entry = await creditBonus(client, account, { points: row.points, businessId: `ownline-gift:${redemptionId}`,
-        description: '兑换码', payload: { redemptionId, batchId: row.batch_id } });
-      await client.query('UPDATE ownline_gift_codes SET used=used+1 WHERE id=$1', [row.id]);
-      await client.query(`INSERT INTO ownline_gift_redemptions(id,code_id,batch_id,user_id,points,ledger_id,device_hash,ip_hash)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [redemptionId, row.id, row.batch_id, userId, row.points, entry.id, signals.device, signals.ip]);
-      return { points: row.points };
-    });
-    if ('miss' in result && result.miss) throw await miss(404, result.miss[0], result.miss[1]);
-    if ('fail' in result && result.fail) throw result.fail;
-    return { points: (result as { points: number }).points };
   }
 
   // -------------------------------------------------------------- admin

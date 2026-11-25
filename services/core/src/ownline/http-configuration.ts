@@ -40,7 +40,7 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
     const options = (allowedOrigin: string | false) => ({
       origin: allowedOrigin, credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Idempotency-Key'],
+      allowedHeaders: ['Content-Type', 'Idempotency-Key', 'X-Visitor-Id'],
     });
     if (!origin) { callback(null, options(false)); return; }
     const path = (request.originalUrl ?? request.url).split('?')[0]!.replace(/\/+$/, '');

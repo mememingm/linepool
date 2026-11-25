@@ -43,7 +43,7 @@ JSON=$(python -c 'import json,sys; print(json.dumps({"versionCode":int(sys.argv[
 echo "Publishing $NAME ($CODE), min $MIN, sha256 $SHA"
 STAGE=$(ssh "$HOST" 'mktemp -d /tmp/ownline-release.XXXXXXXX')
 trap 'ssh "$HOST" "rm -rf -- $STAGE"' EXIT
-scp -q "$APK" "$HOST:$STAGE/release.apk"
+scp "$APK" "$HOST:$STAGE/release.apk"
 printf '%s\n' "$JSON" | ssh "$HOST" "cat > $STAGE/latest.json"
 ssh "$HOST" "sudo bash -s -- '$DIR' '$STAGE' '$FILE' '$CODE' '$MIN' '$SHA'" <<'REMOTE'
 set -euo pipefail

@@ -1,12 +1,13 @@
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { matchOwnlineCode } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { safeErrorDetails } from '../error-summary.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { track } from './commerce-analytics.js';
 import { lockOwnlineNumber } from './commerce-common.js';
 import { enqueueOwnlineForwardJobs } from './forwarding.js';
-
 export type OwnlineDeliveryInput = {
   provider: string;
   externalMessageId: string;
@@ -109,8 +110,7 @@ export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDe
  */
 @Injectable()
 export class OwnlineDelivery {
-  constructor(private readonly environment: Environment) {}
-
+  constructor(private readonly environment: Environment, @Optional() private readonly analytics?: OwnlineAnalytics) {}
   async deliver(client: PoolClient, input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
     if (this.environment.siteId !== 'ownline') return null;
     const occurredAt = new Date(input.occurredAt);
@@ -128,10 +128,18 @@ export class OwnlineDelivery {
     // Serialize the paid-period lookup with opening or extending this number's lease.
     await lockOwnlineNumber(client, input.numberId);
 
-    const { rows: [period] } = await client.query<{ lease_id: string }>(`SELECT lease_id
-      FROM ownline_lease_periods WHERE number_id=$1 AND starts_at<=$2 AND $2<ends_at
-      ORDER BY starts_at DESC LIMIT 1`, [input.numberId, occurredAt]);
-
+    const { rows: [period] } = await client.query<{
+      lease_id: string; user_id: string; initial_order_id: string; started_at: Date;
+      trial: boolean; official: boolean; first_delivery: boolean;
+    }>(`SELECT p.lease_id,l.user_id,l.initial_order_id,l.started_at,
+        COALESCE(o.request_payload->>'kind','')='TRIAL' AS trial,COALESCE(s.kind='OFFICIAL',true) AS official,
+        NOT EXISTS(SELECT 1 FROM ownline_message_deliveries d WHERE d.lease_id=p.lease_id AND d.outcome='DELIVERED') AS first_delivery
+      FROM ownline_lease_periods p
+      JOIN ownline_leases l ON l.id=p.lease_id
+      JOIN orders o ON o.id=l.initial_order_id
+      LEFT JOIN shops s ON s.id=l.shop_id
+      WHERE p.number_id=$1 AND p.starts_at<=$2 AND $2<p.ends_at
+      ORDER BY p.starts_at DESC LIMIT 1`, [input.numberId, occurredAt]);
     const { rows: [inserted] } = await client.query<{ id: string }>(`INSERT INTO ownline_messages
       (provider,external_message_id,number_id,sender,body,code,received_at)
       VALUES($1,$2,$3,$4,$5,$6,$7)
@@ -149,6 +157,12 @@ export class OwnlineDelivery {
       VALUES($1,$2,$3,$4,$5,$6,$7)
       RETURNING outcome,lease_id,message_id,occurred_at`,
     [input.provider, input.externalMessageId, input.numberId, outcome, period?.lease_id ?? null, messageId, occurredAt]);
+    if (period?.official && period.first_delivery) {
+      const seconds = Math.max(0, Math.round((occurredAt.getTime() - period.started_at.getTime()) / 1000));
+      await track(this.analytics, 'first_sms', period.user_id, { seconds, trial: period.trial }, {
+        key: period.lease_id, origin: { event: ['rent_success', 'trial_claim'], key: period.initial_order_id },
+      });
+    }
     return {
       outcome: row!.outcome, leaseId: row!.lease_id, messageId: row!.message_id, occurredAt: row!.occurred_at,
     };

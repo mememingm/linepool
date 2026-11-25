@@ -71,6 +71,9 @@ export function availableNumbersSql(ignoreOwnerLock = false, belowListing = fals
           AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()))
       ${listingMinimum}
       AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+      -- PinClode reports a pre-offline line as ACTIVE (and keeps its paid-until date), so an exhausted carrier SMS
+      -- quota is the reliable sign that the line can no longer receive codes: never sell or give such a number away.
+      AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id AND q.state='EXHAUSTED')
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
 }

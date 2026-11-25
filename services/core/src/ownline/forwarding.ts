@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type {
@@ -13,6 +13,8 @@ import {
   ForwardSendError, OwnlineForwardSenders, validateForwardDestination,
   type ForwardDestination, type ForwardMessage,
 } from './forward-senders.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { track } from './commerce-analytics.js';
 import { formatForwardMessage, formatPhone, forwardEmailHtml, forwardEmailSubject } from './forward-format.js';
 
 const BACKOFF_MINUTES = [1, 5, 15, 60, 240] as const;
@@ -108,7 +110,8 @@ export class OwnlineForwarding {
   private readonly secretKey: Buffer;
   private readonly senders: OwnlineForwardSenders;
 
-  constructor(private readonly db: Database, private readonly environment: Environment) {
+  constructor(private readonly db: Database, private readonly environment: Environment,
+    @Optional() private readonly analytics?: OwnlineAnalytics) {
     this.mode = environment.values.OWNLINE_FORWARD_MODE;
     this.enabled = environment.values.OWNLINE_FORWARD_ENABLED;
     this.secretKey = keyFromEnvironment(environment);
@@ -238,6 +241,7 @@ export class OwnlineForwarding {
       try { await this.senders.sendEmailChallenge(destination.storedDestination, target.shopName, emailCode); }
       catch { throw failure('FORWARD_DELIVERY_FAILED', 503, 'Verification email could not be sent'); }
     }
+    await track(this.analytics, 'forward_setup', userId, { channel: target.target.channel.toLowerCase() }, { key: target.target.id });
     return {
       target: target.target,
       secret: webhookSecret,
@@ -307,10 +311,12 @@ export class OwnlineForwarding {
     if (outcome.outcome === 'EXPIRED') throw failure('FORWARD_VERIFY_EXPIRED', 409, 'Verification code expired or attempts were exhausted');
     if (outcome.outcome === 'WRONG') throw failure('FORWARD_VERIFY_INVALID', 400, 'Verification code is incorrect');
     if (outcome.outcome === 'INVALID') throw failure('FORWARD_NOT_VERIFIED', 409, 'This target does not accept an email verification code');
-    return this.db.transaction(async client => {
+    const verified = await this.db.transaction(async client => {
       await this.buyer(client, userId, shopId);
       return this.targetView(client, userId, shopId, id);
     });
+    await track(this.analytics, 'forward_setup', userId, { channel: verified.channel.toLowerCase() }, { key: verified.id });
+    return verified;
   }
 
   async test(userId: string, shopId: string, id: string): Promise<OwnlineForwardTest> {
@@ -386,6 +392,7 @@ export class OwnlineForwarding {
       [id, userId, shopId]);
       return this.targetView(client, userId, shopId, id);
     });
+    await track(this.analytics, 'forward_setup', userId, { channel: target.channel.toLowerCase() }, { key: target.id });
     return { target, verification: null };
   }
 
@@ -402,10 +409,12 @@ export class OwnlineForwarding {
     });
     if (outcome === 'EXPIRED') throw failure('FORWARD_VERIFY_EXPIRED', 409, 'Telegram binding token expired');
     if (outcome !== 'VERIFIED') throw failure('FORWARD_VERIFY_INVALID', 400, 'Telegram binding token is invalid');
-    return this.db.transaction(async client => {
+    const verified = await this.db.transaction(async client => {
       await this.buyer(client, userId, shopId);
       return this.targetView(client, userId, shopId, id);
     });
+    await track(this.analytics, 'forward_setup', userId, { channel: verified.channel.toLowerCase() }, { key: verified.id });
+    return verified;
   }
 
   private async acceptTelegramToken(client: Pick<PoolClient, 'query'>, target: TargetPrivateRow, token: string, chatId: string) {

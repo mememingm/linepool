@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type {
@@ -15,6 +15,8 @@ import {
 import { bonusOf, reserveWithBonus } from './funding.js';
 import { lockReferralParticipants, recordReferralReward } from './referral.js';
 import { loadTermPricing, refillPool, termOptions, termPlan, type TermPricing } from './term-pricing.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { businessFailureCode, paymentOf, track } from './commerce-analytics.js';
 
 type OrderRow = {
   id: string; order_number: string; operation_kind: 'RENT' | 'RENEW' | 'HOLD_EXTEND' | 'SMS_PACK'; fulfillment_status: string;
@@ -75,7 +77,8 @@ export async function readOwnlineOrder(client: SqlClient, orderId: string, userI
 
 @Injectable()
 export class OwnlineOrdering {
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(private readonly db: Database, private readonly environment: Environment,
+    @Optional() private readonly analytics?: OwnlineAnalytics) {}
 
   private async wallet(client: PoolClient, userId: string): Promise<PointAccount> {
     const { rows: [user] } = await client.query<{ auth_kind: string; account_status: string }>(
@@ -174,6 +177,17 @@ export class OwnlineOrdering {
 
   /** `shopId` is the selling shop of the request host; the held number must still be listed by it. */
   async rent(userId: string, shopId: string | null, input: OwnlineRentInput, key: string): Promise<OwnlineOrder> {
+    try {
+      const order = await this.rentOrder(userId, shopId, input, key);
+      await this.trackRentSuccess(userId, order);
+      return order;
+    } catch (error) {
+      await track(this.analytics, 'rent_fail', userId, { success: false, reason: businessFailureCode(error) });
+      throw error;
+    }
+  }
+
+  private async rentOrder(userId: string, shopId: string | null, input: OwnlineRentInput, key: string): Promise<OwnlineOrder> {
     return this.db.transaction(async client => {
       const inviter = await lockReferralParticipants(client, userId);
       const account = await this.wallet(client, userId);
@@ -284,6 +298,12 @@ export class OwnlineOrdering {
   }
 
   async renew(userId: string, leaseId: string, input: OwnlineRenewInput, key: string): Promise<OwnlineOrder> {
+    const order = await this.renewOrder(userId, leaseId, input, key);
+    await this.trackRenewSuccess(userId, order);
+    return order;
+  }
+
+  private async renewOrder(userId: string, leaseId: string, input: OwnlineRenewInput, key: string): Promise<OwnlineOrder> {
     return this.db.transaction(async client => {
       const inviter = await lockReferralParticipants(client, userId);
       const account = await this.wallet(client, userId);
@@ -330,6 +350,61 @@ export class OwnlineOrdering {
       await recordReferralReward(client, this.environment, orderId, inviter);
       return readOwnlineOrder(client, orderId, userId);
     });
+  }
+
+  /**
+   * Post-commit props for rent_success. `is_first` is judged from completed paid rentals only (a trial order is not a
+   * purchase), and payment/cash_spend come from the immutable order funding split.
+   */
+  private async trackRentSuccess(userId: string, order: OwnlineOrder) {
+    if (!this.analytics) return;
+    try {
+      const [funding, prior] = await Promise.all([
+        this.db.query<{ cash_points: number; bonus_points: number }>(
+          'SELECT cash_points,bonus_points FROM ownline_order_funding WHERE order_id=$1', [order.id]),
+        this.db.query<{ prior: boolean }>(`SELECT EXISTS(SELECT 1 FROM orders WHERE user_id=$1 AND product_type='OWNLINE'
+          AND sales_storefront_id='ownline' AND operation_kind='RENT' AND fulfillment_status='COMPLETED'
+          AND COALESCE(request_payload->>'kind','')<>'TRIAL' AND id<>$2) AS prior`, [userId, order.id]),
+      ]);
+      const fundingRow = funding.rows[0];
+      const cash = Math.max(0, fundingRow?.cash_points ?? 0);
+      const props: Record<string, unknown> = {
+        success: true, days: order.planDays ?? 0, price: order.points, is_first: prior.rows[0]?.prior !== true,
+      };
+      if (fundingRow) {
+        props.payment = paymentOf(cash, Math.max(0, fundingRow.bonus_points));
+        props.cash_spend = cash;
+      }
+      await track(this.analytics, 'rent_success', userId, props, { key: order.id });
+    } catch (error) {
+      console.error('OwnLine rent analytics failed', { type: error instanceof Error ? error.name : 'unknown' });
+    }
+  }
+
+  /** Renewal success: days bought, price, the funding split, and how early (period start minus order time) it was. */
+  private async trackRenewSuccess(userId: string, order: OwnlineOrder) {
+    if (!this.analytics) return;
+    try {
+      const [funding, period] = await Promise.all([
+        this.db.query<{ cash_points: number; bonus_points: number }>(
+          'SELECT cash_points,bonus_points FROM ownline_order_funding WHERE order_id=$1', [order.id]),
+        this.db.query<{ before: number }>(`SELECT (EXTRACT(EPOCH FROM (p.starts_at-o.created_at))/86400)::float8 AS before
+          FROM ownline_lease_periods p JOIN orders o ON o.id=p.order_id WHERE p.order_id=$1`, [order.id]),
+      ]);
+      const fundingRow = funding.rows[0];
+      const cash = Math.max(0, fundingRow?.cash_points ?? 0);
+      const before = Math.max(0, period.rows[0]?.before ?? 0);
+      const props: Record<string, unknown> = {
+        success: true, days: order.planDays ?? 0, price: order.points, before_expiry_days: Math.round(before * 10) / 10,
+      };
+      if (fundingRow) {
+        props.payment = paymentOf(cash, Math.max(0, fundingRow.bonus_points));
+        props.cash_spend = cash;
+      }
+      await track(this.analytics, 'renew', userId, props, { key: order.id });
+    } catch (error) {
+      console.error('OwnLine renew analytics failed', { type: error instanceof Error ? error.name : 'unknown' });
+    }
   }
 
   async extendHold(userId: string, leaseId: string, input: OwnlineHoldExtendInput, key: string): Promise<OwnlineOrder> {

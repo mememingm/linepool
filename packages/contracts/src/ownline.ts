@@ -23,6 +23,62 @@ const uuid = z.string().uuid();
 /** E.164 US number, shown in full on public pages (P5). */
 export const ownlinePhoneSchema = z.string().regex(/^\+1[2-9]\d{2}[2-9]\d{6}$/);
 export const ownlineAreaCodeSchema = z.string().regex(/^[2-9]\d{2}$/);
+
+export const ownlineAnalyticsAuthReasons = ['INVALID_EMAIL', 'PASSWORD_MISMATCH', 'EMAIL_CODE_REQUIRED',
+  'EMAIL_CODE_INVALID', 'EMAIL_CODE_EXPIRED', 'EMAIL_CODE_TOO_SOON', 'EMAIL_CODE_LIMIT', 'EMAIL_DELIVERY_FAILED',
+  'INVALID_CREDENTIALS', 'ACCOUNT_DISABLED', 'EMAIL_EXISTS', 'RATE_LIMITED', 'INVALID_INPUT', 'NETWORK_ERROR',
+  'REQUEST_TIMEOUT', 'REQUEST_FAILED'] as const;
+const analyticsHost = z.string().max(200).toLowerCase().regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/);
+const campaignTag = z.string().min(1).max(64).regex(/^[\p{L}\d ._-]+$/u)
+  .refine(tag => !/\d{7}|(?:\d{1,3}\.){3}\d{1,3}|(?:0x[\da-f]{40}|[a-z\d]{32,})/i.test(tag) && !/^[\d ().-]+$/.test(tag));
+const analyticsInvite = z.string().regex(/^[A-Z0-9]{4,16}$/).refine(value => !/^\d{7,}$/.test(value));
+export const ownlineAnalyticsFirstSourceSchema = z.object({
+  utm_source: campaignTag.optional(), utm_medium: campaignTag.optional(), utm_campaign: campaignTag.optional(),
+  invite: analyticsInvite.optional(), shop_host: analyticsHost.optional(),
+});
+const analyticsPage = z.string().min(1).max(200).transform((input, ctx) => {
+  const [path, query = ''] = input.split('#', 1)[0]!.split('?', 2);
+  const route = path!.replace(/\/+$/, '') || '/';
+  let safe = route;
+  if (/^\/buy\/us\/(?:[2-9]\d\d|:area)$/.test(route)) safe = '/buy/us/:area';
+  else if (/^\/app\/numbers\/(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|:leaseId)$/i.test(route)) safe = '/app/numbers/:leaseId';
+  else if (!/^(?:\/|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account))?|\/(?:login|register))$/.test(route)) {
+    ctx.addIssue({ code: 'custom', message: 'Unknown buyer page' });
+    return z.NEVER;
+  }
+  const params = new URLSearchParams(query);
+  const clean = new URLSearchParams();
+  for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'invite']) {
+    const value = params.get(key);
+    if (value && (key === 'invite' ? analyticsInvite : campaignTag).safeParse(value).success) clean.set(key, value);
+  }
+  const suffix = clean.toString();
+  return suffix && safe.length + suffix.length + 1 <= 200 ? `${safe}?${suffix}` : safe;
+});
+const analyticsCommon = z.strictObject({
+  visitor_id: uuid, session_id: uuid, page: analyticsPage,
+  referrer_host: analyticsHost.nullish(), first_source: ownlineAnalyticsFirstSourceSchema.nullish(),
+  device: z.string().regex(/^(mobile|desktop)(\/(chrome|edge|firefox|safari|other))?$/).nullish(),
+  lang: z.enum(['zh','en']).nullish(),
+});
+const analyticsPrice = z.number().int().nonnegative().max(2_147_483_647);
+export const ownlineWebAnalyticsEventSchema = z.discriminatedUnion('event', [
+  analyticsCommon.extend({ event: z.literal('page_view'), props: z.object({}) }),
+  analyticsCommon.extend({ event: z.literal('cta_click'), props: z.object({
+    button: z.enum(['pick_number','claim_trial','login','register']),
+    position: z.enum(['hero','map','pricing','closing','navigation','buyer_home','buyer_navigation']),
+  }) }),
+  analyticsCommon.extend({ event: z.literal('area_select'), props: z.object({ area: ownlineAreaCodeSchema }) }),
+  analyticsCommon.extend({ event: z.literal('number_view'), props: z.object({
+    days_tier: z.enum(['1-10','11-20','21-30','31+']), price: analyticsPrice,
+  }) }),
+  analyticsCommon.extend({ event: z.literal('auth_fail'), props: z.object({ reason: z.enum(ownlineAnalyticsAuthReasons) }) }),
+  analyticsCommon.extend({ event: z.literal('checkout_view'), props: z.object({ price: analyticsPrice.nullable(), balance_enough: z.boolean().nullable() }) }),
+  analyticsCommon.extend({ event: z.literal('invite_share'), props: z.object({}) }),
+  analyticsCommon.extend({ event: z.literal('code_copy'), props: z.object({ kind: z.enum(['code','number']) }) }),
+]);
+export type OwnlineWebAnalyticsEvent = z.infer<typeof ownlineWebAnalyticsEventSchema>;
+export const ownlineWebAnalyticsBatchSchema = z.strictObject({ events: z.array(ownlineWebAnalyticsEventSchema).min(1).max(20) });
 export const ownlineCountrySchema = z.enum(['us']);
 /** Sellable durations are platform configuration (ownline_plan_durations), not fixed in code. */
 export const ownlinePlanDaysSchema = z.number().int().min(1).max(365);
@@ -192,6 +248,9 @@ export const ownlineMessageSchema = z.object({
 });
 export type OwnlineMessage = z.infer<typeof ownlineMessageSchema>;
 export const ownlineMessagesPageSchema = page(ownlineMessageSchema);
+/** GET /api/ownline/inbox — the latest page of visible messages for every lease. */
+export const ownlineInboxMessageSchema = ownlineMessageSchema.extend({ leaseId: uuid, number: ownlinePhoneSchema });
+export type OwnlineInboxMessage = z.infer<typeof ownlineInboxMessageSchema>;
 /** POST /api/ownline/leases/:id/messages/read — omit ids to mark everything read. */
 export const ownlineMarkReadInputSchema = z.strictObject({ ids: z.array(uuid).max(200).optional() });
 export const ownlineMarkReadResultSchema = z.object({ updated: z.number().int().nonnegative() });
@@ -603,6 +662,7 @@ export const ownlineResponses = {
   numberOffer: data(ownlineNumberOfferSchema), hold: data(ownlineHoldSchema), currentHold: data(ownlineHoldSchema.nullable()),
   holdRelease: data(ownlineHoldReleaseSchema), order: data(ownlineOrderSchema), orders: data(ownlineOrdersPageSchema),
   leases: data(ownlineLeasesSchema), leaseDetail: data(ownlineLeaseDetailSchema), messages: data(ownlineMessagesPageSchema),
+  inbox: data(z.array(ownlineInboxMessageSchema)),
   markRead: data(ownlineMarkReadResultSchema), renewalOptions: data(ownlineRenewalOptionsSchema), packs: data(ownlinePacksSchema),
   rechargeOverview: data(ownlineRechargeOverviewSchema), rechargeOrder: data(ownlineRechargeOrderSchema),
   rechargeRecords: ownlineRechargeRecordsSchema, adminRecharges: ownlineAdminRechargesSchema,
@@ -619,3 +679,39 @@ export const ownlineResponses = {
   forwardTarget: data(ownlineForwardTargetSchema), forwardCreate: data(ownlineForwardCreateSchema), forwardJobs: data(ownlineForwardJobsSchema),
   forwardTest: data(ownlineForwardTestSchema),
 } as const;
+
+// Official buyer web analytics. Dates are inclusive UTC calendar dates, weeks begin on Monday.
+const analyticsDay = z.iso.date().refine(day => !day.startsWith('0000'));
+export const ownlineAnalyticsQuerySchema = z.strictObject({
+  from: analyticsDay.optional(), to: analyticsDay.optional(),
+  interval: z.enum(['day', 'week']).default('day'), source: z.string().trim().min(1).max(255).optional(),
+}).transform(query => {
+  const to = query.to ?? new Date().toISOString().slice(0, 10);
+  const from = query.from ?? new Date(Math.max(Date.parse('0001-01-01'), Date.parse(to) - 6 * 86400000)).toISOString().slice(0, 10);
+  return { ...query, from, to };
+}).refine(({ from, to }) => from <= to && Date.parse(to) - Date.parse(from) < 90 * 86400000,
+  { message: 'Select up to 90 consecutive calendar days', path: ['from'] });
+export type OwnlineAnalyticsQuery = z.output<typeof ownlineAnalyticsQuerySchema>;
+
+const analyticsCount = z.number().int().nonnegative();
+const analyticsSeconds = z.number().nonnegative();
+const analyticsFunnel = z.array(z.object({
+  step: z.enum(['visit', 'pick', 'number_view', 'number_hold', 'auth', 'recharge_paid', 'rent_success', 'first_sms', 'renew', 'trial_claim', 'later_paid']),
+  people: analyticsCount, conversion: z.number().min(0).max(1).nullable(),
+}));
+export const ownlineAnalyticsReportSchema = z.object({
+  from: analyticsDay, to: analyticsDay, interval: z.enum(['day', 'week']),
+  availableSources: z.array(z.string()),
+  funnel: analyticsFunnel, trialFunnel: analyticsFunnel,
+  periods: z.array(z.object({ start: analyticsDay, funnel: analyticsFunnel, trialFunnel: analyticsFunnel })),
+  sources: z.array(z.object({ source: z.string(), medium: z.string().nullable(), campaign: z.string().nullable(),
+    invite: z.string().nullable(), shopHost: z.string().nullable(),
+    visitors: analyticsCount, signups: analyticsCount, firstOrders: analyticsCount, rechargeAmount: analyticsCount })),
+  trial: z.object({ claims: analyticsCount, laterPaid: analyticsCount }),
+  gifts: z.array(z.object({ batchId: z.string(), batchName: z.string().nullable(), redemptions: analyticsCount, spend: analyticsCount, cashSpend: analyticsCount })),
+  invitations: z.object({ shares: analyticsCount, signups: analyticsCount, spend: analyticsCount, cashSpend: analyticsCount }),
+  firstSms: z.object({ p50Seconds: analyticsSeconds.nullable(), p90Seconds: analyticsSeconds.nullable(),
+    underMinute: analyticsCount, oneToTenMinutes: analyticsCount, overTenMinutes: analyticsCount }),
+  failures: z.array(z.object({ event: z.enum(['number_hold', 'rent_fail']), reason: z.string(), count: analyticsCount })),
+});
+export type OwnlineAnalyticsReportData = z.infer<typeof ownlineAnalyticsReportSchema>;

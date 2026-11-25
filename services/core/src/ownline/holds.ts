@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import type { OwnlineHold } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
@@ -8,6 +8,8 @@ import {
   alternativeNumbers, availableNumber, lockCommerceResources, quotaForNumber,
 } from './commerce-common.js';
 import { offerPlans } from './term-pricing.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { businessFailureCode, track } from './commerce-analytics.js';
 
 type HoldRow = { id: string; number_id: string; phone_number: string; provider: string; expires_at: Date };
 
@@ -17,7 +19,8 @@ const holdSelect = `SELECT held.id,held.number_id,n.phone_number,a.provider,held
 
 @Injectable()
 export class OwnlineHolds {
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(private readonly db: Database, private readonly environment: Environment,
+    @Optional() private readonly analytics?: OwnlineAnalytics) {}
 
   private async holdView(client: Pick<PoolClient, 'query'>, shopId: string | null, row: HoldRow): Promise<OwnlineHold> {
     const [plans, quota] = await Promise.all([
@@ -43,6 +46,18 @@ export class OwnlineHolds {
 
   /** `shopId` is the selling shop of the request host; the number must be listed by that shop. */
   async create(userId: string, shopId: string | null, numberId: string): Promise<OwnlineHold> {
+    try {
+      const hold = await this.reserve(userId, shopId, numberId);
+      // A repeat request for the same number returns the same lock id, so the event is stored once per hold.
+      await track(this.analytics, 'number_hold', userId, { success: true }, { key: hold.id });
+      return hold;
+    } catch (error) {
+      await track(this.analytics, 'number_hold', userId, { success: false, reason: businessFailureCode(error) });
+      throw error;
+    }
+  }
+
+  private async reserve(userId: string, shopId: string | null, numberId: string): Promise<OwnlineHold> {
     return this.db.transaction(async client => {
       // Same lock order as purchase: user row, then the user and number advisory keys.
       const { rows: [buyer] } = await client.query<{ auth_kind: string; account_status: string }>(

@@ -132,7 +132,7 @@ export class OwnlineScopes {
 /** Paths that answer on every host (health, site discovery, certificate pre-check). */
 const anyHostPaths = new Set(['/api/health', '/api/ownline/site', '/api/ownline/domains/tls-check']);
 /** Back-office surfaces exist only on official hosts; shop domains never expose them. */
-const officialOnlyPrefixes = ['/api/ownline/admin', '/api/ownline/agent', '/api/pc', '/api/admin', '/api/ownline/referral', '/api/ownline/campaigns'];
+const officialOnlyPrefixes = ['/api/ownline/admin', '/api/ownline/agent', '/api/pc', '/api/admin', '/api/ownline/referral', '/api/ownline/campaigns', '/api/ownline/app'];
 
 /**
  * Global OwnLine guard: resolves the host once per request and attaches both the commerce scope and the buyer
