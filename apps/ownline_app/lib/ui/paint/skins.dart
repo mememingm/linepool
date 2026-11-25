@@ -26,6 +26,7 @@ Color skinInk(Skin s) => switch (s) {
       Skin.gilt => const Color(0xFFF3E6C4),
       Skin.shark => const Color(0xFF17171A),
       Skin.airmail => const Color(0xFF1F2A55),
+      Skin.sunlit => const Color(0xFF1D1916),
       _ => const Color(0xFFFFFFFF),
     };
 
@@ -58,6 +59,8 @@ List<Color> skinAmbient(Skin s, AreaInfo a) => switch (s) {
       Skin.gate => const [Color(0xFFF3A465), Color(0xFFC23B2E)],
       Skin.airmail => const [Color(0xFFC8202F), Color(0xFF1F3A8A)],
       Skin.frost => const [Color(0xFF46709E), Color(0xFF9CC3E6)],
+      Skin.sunlit => const [Color(0xFFE8B577), Color(0xFFC9A27A)],
+      Skin.tempest => const [Color(0xFF3F5FA8), Color(0xFFE08A6A)],
     };
 
 /// One line under each face in the picker: what it is made of.
@@ -65,6 +68,8 @@ Map<Skin, String> get skinStory => {
   Skin.tide: L('水下透光，缓缓流动', 'Light under water, slowly drifting'),
   Skin.gilt: L('黑底上几道熔金慢慢流淌', 'Molten gold slowly flowing on black'),
   Skin.frost: L('冬夜车窗上的冰花，雪一直在飘，不时起一阵风', 'Frost on a winter-night window, snow falling, now and then a gust'),
+  Skin.sunlit: L('午后斜阳穿过窗棂落在灰泥墙上，树影随风轻晃，浮尘在光里发亮', 'Afternoon sun through the window onto plaster; leaf shadows sway, dust glints in the light'),
+  Skin.tempest: L('暮色里的积雨云翻涌，每隔几秒云层深处劈下一道闪电', 'Storm clouds rolling at dusk; every few seconds a bolt forks deep inside'),
   Skin.trail: L('星轨绕着卡外一点旋转，偶尔划过流星', 'Star trails circling a point off the card, now and then a meteor'),
   Skin.eclipse: L('日冕在呼吸，每 10 秒亮起一次钻石环', 'A breathing corona; every 10 seconds the diamond ring flashes'),
   Skin.shark: L('字符拼成的鲨鱼游过卡面', 'A shark made of characters swims across the card'),
@@ -116,7 +121,7 @@ class SkinPainter extends CustomPainter {
       case Skin.street || Skin.cloud || Skin.guofeng || Skin.stars || Skin.crimson || Skin.twin || Skin.hill || Skin.silver:
         break;
       // Drawn by FaceArt (new_faces.dart), never through this painter.
-      case Skin.tide || Skin.gilt || Skin.trail || Skin.eclipse || Skin.shark || Skin.gate || Skin.airmail || Skin.frost:
+      case Skin.tide || Skin.gilt || Skin.trail || Skin.eclipse || Skin.shark || Skin.gate || Skin.airmail || Skin.frost || Skin.sunlit || Skin.tempest:
         return;
       case Skin.print:
         paintPrint(canvas, size, national, areaCode, tilt);

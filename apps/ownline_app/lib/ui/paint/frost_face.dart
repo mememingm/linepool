@@ -7,8 +7,11 @@ part of 'new_faces.dart';
 /// The frost is baked once per card size into an image; each frame draws the night, ~95 flakes, the frost and the
 /// glint. Flake positions are worked out from the shared clock (not stepped), so a rebuilt card picks up where it was.
 class _FrostArt extends StatefulWidget {
-  const _FrostArt({required this.still});
+  const _FrostArt({required this.still, this.dpr});
   final bool still;
+
+  /// Resolution of the baked frost; the reveal's room (full screen, dimmed) uses 1 to keep the bake quick.
+  final double? dpr;
   @override
   State<_FrostArt> createState() => _FrostArtState();
 }
@@ -33,7 +36,7 @@ class _FrostArtState extends State<_FrostArt> with SingleTickerProviderStateMixi
   }
 
   @override
-  Widget build(BuildContext context) => CustomPaint(painter: _FrostPainter(_t, MediaQuery.devicePixelRatioOf(context)), isComplex: true, child: const SizedBox.expand());
+  Widget build(BuildContext context) => CustomPaint(painter: _FrostPainter(_t, widget.dpr ?? MediaQuery.devicePixelRatioOf(context)), isComplex: true, child: const SizedBox.expand());
 }
 
 /// The preview's random numbers (a 32-bit LCG), so the frost grows the same way as on the preview page.

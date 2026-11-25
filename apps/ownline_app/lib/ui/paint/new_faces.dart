@@ -20,14 +20,23 @@ part 'frost_face.dart';
 // its Ticker: hidden tabs and covered routes turn tickers off (TickerMode), and a backgrounded app draws no frames.
 
 /// The faces drawn by a fragment shader.
-const shaderSkins = {Skin.tide, Skin.gilt, Skin.trail, Skin.eclipse};
+const shaderSkins = {Skin.tide, Skin.gilt, Skin.trail, Skin.eclipse, Skin.sunlit, Skin.tempest};
 
 /// Everything added on 2026-11-24 (涂鸦 stays the old illustrated face).
-const newSkins = {Skin.tide, Skin.gilt, Skin.trail, Skin.eclipse, Skin.shark, Skin.gate, Skin.airmail, Skin.frost};
+const newSkins = {Skin.tide, Skin.gilt, Skin.trail, Skin.eclipse, Skin.shark, Skin.gate, Skin.airmail, Skin.frost, Skin.sunlit, Skin.tempest};
 
 /// One clock for every face, so a face does not restart when its card is rebuilt or swiped back to.
 final _clock = Stopwatch()..start();
-double get _now => _clock.elapsedMicroseconds / 1e6;
+double _shift = 0;
+double get _now => _clock.elapsedMicroseconds / 1e6 + _shift;
+
+/// Moves the shared clock (forward only) so that [inSeconds] from now a face on a [cycle]-second loop is at [target]:
+/// the reveal lands the 日蚀 card on its diamond ring and the 云雷 card on its bolt. Every face on screen jumps with it,
+/// which is fine: during a reveal only the revealed card is showing.
+void alignFaceClock(double cycle, double target, double inSeconds) {
+  final at = (_now + inSeconds) % cycle;
+  _shift += (target - at) % cycle;
+}
 
 /// Seconds on the faces' shared clock (日蚀's number sheen keeps time with its shader).
 double faceTime() => _now;
@@ -39,6 +48,7 @@ double _stillAt(Skin s) => switch (s) {
       Skin.trail => 3, // between meteors
       Skin.eclipse => 3, // totality, the corona at rest
       Skin.frost => 6, // snow falling, between gusts
+      Skin.tempest => 5.12, // the bolt
       _ => 4,
     };
 
@@ -51,6 +61,7 @@ double eclipseSheen(double t) {
 /// Loads the shader programs once (call early; faces painted before it finishes show their base colour).
 class Faces {
   static final _programs = <Skin, ui.FragmentProgram>{};
+  static ui.FragmentProgram? _room;
   static Future<void>? _loading;
   static final ready = ValueNotifier(false);
 
@@ -62,6 +73,9 @@ class Faces {
             // A device whose GPU cannot run it keeps the plain base colour rather than crashing.
           }
         }
+        try {
+          _room = await ui.FragmentProgram.fromAsset('shaders/eclipse_room.frag');
+        } catch (_) {}
         await _Noise.load();
         ready.value = true;
       }();
@@ -77,6 +91,8 @@ Color faceBase(Skin s) => switch (s) {
       Skin.gate => const Color(0xFF151D3A),
       Skin.airmail => const Color(0xFFF4EEE1),
       Skin.frost => const Color(0xFF0B1628),
+      Skin.sunlit => const Color(0xFFEAE1D3),
+      Skin.tempest => const Color(0xFF060810),
       _ => const Color(0xFF111111),
     };
 
@@ -881,4 +897,88 @@ class _AirmailPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_AirmailPainter old) => old.areaCode != areaCode || old.day != day;
+}
+
+// ---------------------------------------------------------------- the room behind a revealed card
+
+/// The revealed face's own world filling the room behind the card (pack reveal, 2026-11-25): 云雷's storm clouds,
+/// 日蚀's corona spilling out from behind the card, 斜阳's sunlit wall, 霜花's snowy night. [moon] is where the card's moon is on screen (centre and radius),
+/// for 日蚀. Rendered at half resolution: it sits behind the card, dimmed, and a soft image reads better there.
+class RoomArt extends StatefulWidget {
+  const RoomArt({super.key, required this.skin, this.moon, this.cardHeight = 216});
+  final Skin skin;
+  final (Offset, double)? moon;
+  final double cardHeight;
+
+  /// Whether [skin] has a room of its own.
+  static bool has(Skin s) => opacity(s) > 0;
+
+  /// How strongly the room shows over the dark stage (斜阳's wall is bright, so it stays dim; white copy sits on it).
+  static double opacity(Skin s) => switch (s) {
+        Skin.tempest => .62,
+        Skin.eclipse => .9,
+        Skin.sunlit => .42,
+        Skin.frost => .75,
+        _ => 0,
+      };
+
+  @override
+  State<RoomArt> createState() => _RoomArtState();
+}
+
+class _RoomArtState extends State<RoomArt> with SingleTickerProviderStateMixin<RoomArt>, _Paced<RoomArt> {
+  ui.FragmentShader? _shader;
+  ui.Image? _img;
+  Size _size = Size.zero;
+
+  @override
+  void dispose() {
+    _img?.dispose();
+    _shader?.dispose();
+    super.dispose();
+  }
+
+  ui.Image? _render(double t) {
+    final program = widget.skin == Skin.eclipse ? Faces._room : Faces._programs[widget.skin];
+    if (program == null || _size.isEmpty) return null;
+    const k = .5;
+    final w = (_size.width * k).round(), h = (_size.height * k).round();
+    final sh = _shader ??= program.fragmentShader();
+    sh
+      ..setFloat(0, w.toDouble())
+      ..setFloat(1, h.toDouble())
+      ..setFloat(2, t);
+    if (widget.skin == Skin.eclipse) {
+      final (c, r) = widget.moon ?? (Offset(_size.width * .75, _size.height * .47), 55.0);
+      sh
+        ..setFloat(3, c.dx * k)
+        ..setFloat(4, c.dy * k)
+        ..setFloat(5, r * k)
+        // The card's corona falls off per card height; out here it spreads about twice as far.
+        ..setFloat(6, _size.height / widget.cardHeight / 2);
+    }
+    final rec = ui.PictureRecorder();
+    Canvas(rec).drawRect(Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), Paint()..shader = sh);
+    final pic = rec.endRecording();
+    final img = pic.toImageSync(w, h);
+    pic.dispose();
+    return img;
+  }
+
+  @override
+  void frame(double t) {
+    final img = _render(t);
+    if (img == null) return;
+    setState(() {
+      _img?.dispose();
+      _img = img;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.skin == Skin.frost ? const _FrostArt(still: false, dpr: 1) : LayoutBuilder(builder: (context, c) {
+        _size = c.biggest;
+        startPacing();
+        return CustomPaint(size: _size, painter: _ImagePainter(_img, const Color(0x00000000)));
+      });
 }

@@ -37,7 +37,7 @@ class PacksPage extends StatefulWidget {
   State<PacksPage> createState() => _PacksPageState();
 }
 
-enum _Phase { idle, paying, tear, open }
+enum _Phase { idle, paying, open }
 
 /// One purchase in progress: the held number, the price the buyer confirmed and the order's idempotency key.
 /// It outlives a failed swipe and is saved before the order POST, so a restart can replay that same order
@@ -82,8 +82,9 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
   final _pc = PageController(viewportFraction: .52);
   int _cur = 0;
   _Phase _phase = _Phase.idle;
-  double _tear = 0;
-  bool _tornAway = false;
+  /// The pack in front, so the reveal can take it over exactly where it is.
+  final _packKey = GlobalKey();
+  Rect? _packRect;
   late final AnimationController _shake = AnimationController(vsync: this, duration: const Duration(milliseconds: 450));
   String? _number;
   String? _leaseId;
@@ -232,8 +233,6 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
   void _reset() => setState(() {
         if (_phase == _Phase.open && _stock?.tiers.length == 1) _loadAfterReveal();
         _phase = _Phase.idle;
-        _tear = 0;
-        _tornAway = false;
         _number = null;
         _leaseId = null;
         _round++;
@@ -370,7 +369,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
       _number = o.number.startsWith('+1') ? o.number.substring(2) : o.number;
       _leaseId = o.leaseId;
       _days = o.expiresAt == null ? t.maxDays : math.max(1, (o.expiresAt!.difference(DateTime.now()).inHours / 24).ceil());
-      setState(() => _phase = _Phase.tear);
+      _open();
       widget.state.refreshUser();
       widget.state.refresh();
     } catch (e) {
@@ -426,17 +425,15 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
     );
   }
 
+  /// Paid: the face is decided now (its grade drives the tear), and the reveal stage takes the pack over in place.
   void _open() {
     _rare = isLuckyNumber(_number!);
     final id = _leaseId;
     _face = id == null ? AppState.defaultSkinFor(_number!) : packFaceFor(id, _number!);
     _faceNew = id != null && widget.state.recordPackFace(id, _face);
-    HapticFeedback.heavyImpact();
-    setState(() => _tornAway = true);
-    // Let the strip fly off and the pack drop before the stage takes over.
-    Future.delayed(const Duration(milliseconds: 380), () {
-      if (_current) setState(() => _phase = _Phase.open);
-    });
+    final box = _packKey.currentContext?.findRenderObject() as RenderBox?;
+    _packRect = box == null || !box.hasSize ? null : box.localToGlobal(Offset.zero) & box.size;
+    setState(() => _phase = _Phase.open);
   }
 
   Widget _areaPill({VoidCallback? onTap}) => Pill(
@@ -643,66 +640,11 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
   Widget _pack(int i, double pw, double ph) {
     final info = _info(i);
     final mine = i == _cur;
-    final stripH = ph * .18;
-    final art = _PackArt(info: info, code: _packLabel(i), w: pw, h: ph);
-    Widget strip() => ClipRRect(
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
-          child: SizedBox(width: pw, height: stripH, child: OverflowBox(alignment: Alignment.topCenter, maxHeight: ph, child: art)),
-        );
-    Widget body = Stack(clipBehavior: Clip.none, children: [
-      Positioned(
-        top: stripH,
-        left: 0,
-        child: ClipRRect(
-          borderRadius: const BorderRadius.vertical(bottom: Radius.circular(14)),
-          child: SizedBox(width: pw, height: ph - stripH, child: OverflowBox(alignment: Alignment.bottomCenter, maxHeight: ph, child: art)),
-        ),
-      ),
-      if (!(mine && _tornAway))
-        Positioned(
-          top: 0,
-          left: 0,
-          child: GestureDetector(
-            onHorizontalDragUpdate: mine && _phase == _Phase.tear
-                ? (d) {
-                    final v = (_tear + d.delta.dx / (pw * .9)).clamp(0.0, 1.0);
-                    if ((v * 10).floor() != (_tear * 10).floor()) HapticFeedback.selectionClick();
-                    setState(() => _tear = v);
-                  }
-                : null,
-            onHorizontalDragEnd: mine && _phase == _Phase.tear
-                ? (_) {
-                    if (_tear > .6) {
-                      _open();
-                    } else {
-                      setState(() => _tear = 0);
-                    }
-                  }
-                : null,
-            child: AnimatedContainer(
-              duration: _tear == 0 ? M.mid : Duration.zero,
-              curve: M.spring,
-              transformAlignment: Alignment.bottomRight,
-              transform: Matrix4.translationValues(0, -_tear * 10, 0)..rotateZ(-_tear * .14),
-              child: strip(),
-            ),
-          ),
-        ),
-      if (mine && _tornAway)
-        TweenAnimationBuilder<double>(
-          tween: Tween(begin: 0, end: 1),
-          duration: const Duration(milliseconds: 700),
-          curve: M.ease,
-          builder: (_, v, child) => Positioned(
-            top: -v * 220,
-            left: v * 260,
-            child: Opacity(opacity: (1 - v).clamp(0.0, 1.0), child: Transform.rotate(angle: -v * .7, child: child)),
-          ),
-          child: strip(),
-        ),
-      if (mine) Positioned(top: stripH - 2, left: 0, child: Container(width: pw * (_tornAway ? 1 : _tear), height: 4, decoration: BoxDecoration(color: const Color(0xFF111111), borderRadius: BorderRadius.circular(2)))),
-    ]);
-    body = SizedBox(width: pw, height: ph, child: body);
+    final art = PackArt(info: info, code: _packLabel(i), w: pw, h: ph);
+    // Rounded like the stage's halves; the art's crimps and skyline run past its edges and must be clipped.
+    Widget body = ClipRRect(borderRadius: BorderRadius.circular(14), child: art);
+    // Once paid, the reveal stage draws this pack in the same spot and the buyer tears it there.
+    body = SizedBox(key: mine ? _packKey : null, width: pw, height: ph, child: Opacity(opacity: mine && _phase == _Phase.open ? 0 : 1, child: body));
     if (mine && _phase == _Phase.paying) {
       body = AnimatedBuilder(
         animation: _shake,
@@ -710,15 +652,6 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
           final a = math.sin(_shake.value * math.pi * 2);
           return Transform.translate(offset: Offset(0, -a.abs() * 3), child: Transform.rotate(angle: a * .028, child: child));
         },
-        child: body,
-      );
-    }
-    if (mine && _tornAway) {
-      body = TweenAnimationBuilder<double>(
-        tween: Tween(begin: 0, end: 1),
-        duration: const Duration(milliseconds: 650),
-        curve: M.ease,
-        builder: (_, v, child) => Opacity(opacity: (1 - v).clamp(0.0, 1.0), child: Transform.translate(offset: Offset(0, v * 320), child: child)),
         child: body,
       );
     }
@@ -740,6 +673,8 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
   Widget _reveal() => AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.light,
         child: RevealStage(
+          pack: (w, h) => PackArt(info: _info(_cur), code: _packLabel(_cur), w: w, h: h),
+          packRect: _packRect,
           national: _number!,
           days: _days,
           skin: _face,
@@ -760,8 +695,8 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
 }
 
 /// Pack face: sky gradient, a faint sun, skyline, crimped edges, outlined area code.
-class _PackArt extends StatelessWidget {
-  const _PackArt({required this.info, required this.code, required this.w, required this.h});
+class PackArt extends StatelessWidget {
+  const PackArt({super.key, required this.info, required this.code, required this.w, required this.h});
   final AreaInfo info;
   final String code;
   final double w, h;

@@ -11,7 +11,7 @@ import 'i18n.dart';
 import 'native.dart';
 
 // The older faces stay in the enum only so their drawing code compiles; since 2026-11-24 nothing offers or assigns them.
-enum Skin { aurora, holo, noir, city, paper, glass, gold, print, stars, passport, sky, titanium, street, cloud, guofeng, crimson, twin, hill, silver, tide, gilt, trail, eclipse, shark, gate, airmail, frost }
+enum Skin { aurora, holo, noir, city, paper, glass, gold, print, stars, passport, sky, titanium, street, cloud, guofeng, crimson, twin, hill, silver, tide, gilt, trail, eclipse, shark, gate, airmail, frost, sunlit, tempest }
 
 /// 日蚀 is meant to become a lucky-number face; until then everyone can pick it (2026-11-24). Set to false to take it
 /// out of the picker and of ordinary numbers' pack draws (lucky numbers can still draw it).
@@ -21,20 +21,24 @@ const eclipseForEveryone = true;
 /// offers faces this account has opened.
 const facesFreeForNow = true;
 
-/// Face tiers (2026-11-25): 0 = static, 1 = 潮汐/霜花, 2 = 星轨/字符鲨鱼, 3 = 日蚀. 霜花 replaced 鎏金 the same day.
+/// Face tiers, the pack's three grades (2026-11-25, second pass): 1 普通 = 涂鸦 航空信 潮汐 星轨, 2 稀有 = 斜阳 云雷 霜花,
+/// 3 传说 = 字符鲨鱼 日蚀. 金门 was retired the same day. 0 = an old face that is no longer offered.
 int faceTier(Skin s) => switch (s) {
-      Skin.tide || Skin.frost => 1,
-      Skin.trail || Skin.shark => 2,
-      Skin.eclipse => 3,
+      Skin.street || Skin.airmail || Skin.tide || Skin.trail => 1,
+      Skin.sunlit || Skin.tempest || Skin.frost => 2,
+      Skin.shark || Skin.eclipse => 3,
       _ => 0,
     };
-bool isAnimatedFace(Skin s) => faceTier(s) > 0;
 
 /// Static faces: what a number gets by default (self-pick, trial numbers, numbers from before the packs drew faces).
-const staticSkins = [Skin.street, Skin.gate, Skin.airmail];
+const staticSkins = [Skin.street, Skin.airmail];
+bool isAnimatedFace(Skin s) => faceTier(s) > 0 && !staticSkins.contains(s);
 
-/// The faces on offer, in picker and gallery order: static first, then each animated tier.
-const currentSkins = [Skin.street, Skin.gate, Skin.airmail, Skin.tide, Skin.frost, Skin.trail, Skin.shark, Skin.eclipse];
+const _tier1 = [Skin.street, Skin.airmail, Skin.tide, Skin.trail];
+const _tier2 = [Skin.sunlit, Skin.tempest, Skin.frost];
+
+/// The faces on offer, in picker and gallery order: tier by tier.
+const currentSkins = [..._tier1, ..._tier2, Skin.shark, Skin.eclipse];
 
 /// The same rule as the pack's gold reveal: a run of three or more, or 520 / 1314 / 8888 / 6666 after the area code.
 bool isLuckyNumber(String national) {
@@ -43,36 +47,30 @@ bool isLuckyNumber(String national) {
 }
 
 /// The face a pack reveals for this number, and the face the number wears from then on (2026-11-25: every number,
-/// also self-picked, trial and older numbers, wears what this draw gives it). Stable per number. Ordinary
-/// numbers are mostly static; lucky numbers always draw an animated face, with better odds on the higher tiers. The
-/// odds are not shown anywhere (blind box, fixed price).
+/// also self-picked, trial and older numbers, wears what this draw gives it). Stable per number. Ordinary numbers:
+/// 普通 72%, 稀有 22%, 传说 6%. Lucky numbers never get a static face and have better odds on the higher tiers. 日蚀 is
+/// only drawn by lucky numbers once [eclipseForEveryone] is off. The odds are not shown anywhere (blind box, fixed price).
 Skin packFaceFor(String leaseId, String national) {
   final h = leaseId.codeUnits.fold<int>(7, (a, b) => (a * 131 + b) & 0x7fffffff);
   final roll = h % 100;
   final pick = (h ~/ 100) % 2;
   final lucky = isLuckyNumber(national);
-  final int tier;
-  if (lucky) {
-    tier = roll < 55 ? 1 : roll < 88 ? 2 : 3;
-  } else {
-    final t = roll < 70 ? 0 : roll < 90 ? 1 : roll < 98 ? 2 : 3;
-    tier = t == 3 && !eclipseForEveryone ? 2 : t;
-  }
+  final spin = h ~/ 100;
+  final tier = lucky ? (roll < 30 ? 1 : roll < 75 ? 2 : 3) : (roll < 72 ? 1 : roll < 94 ? 2 : 3);
   return switch (tier) {
-    0 => staticSkins[(h ~/ 100) % staticSkins.length],
-    1 => pick == 0 ? Skin.tide : Skin.frost,
-    2 => pick == 0 ? Skin.trail : Skin.shark,
-    _ => Skin.eclipse,
+    1 => lucky ? (pick == 0 ? Skin.tide : Skin.trail) : _tier1[spin % _tier1.length],
+    2 => _tier2[spin % _tier2.length],
+    _ => pick == 0 && (lucky || eclipseForEveryone) ? Skin.eclipse : Skin.shark,
   };
 }
 
-/// 鎏金 was retired on 2026-11-25; a number that had opened or picked it wears 霜花, which took its place.
-String? _retired(String? name) => name == 'gilt' ? 'frost' : name;
+/// Retired faces map to the face that took their place: 鎏金 → 霜花, 金门 → 航空信 (both 2026-11-25).
+String? _retired(String? name) => switch (name) { 'gilt' => 'frost', 'gate' => 'airmail', _ => name };
 
 Map<Skin, String> get skinNames => {
   Skin.aurora: L('极光', 'Aurora'), Skin.holo: L('镭射', 'Holo'), Skin.noir: L('黑金', 'Noir'), Skin.city: L('城市', 'City'), Skin.paper: L('回执', 'Receipt'), Skin.glass: L('冰川', 'Glacier'), Skin.gold: L('金卡', 'Gold'),
   Skin.print: L('指纹', 'Print'), Skin.stars: L('星图', 'Star map'), Skin.passport: L('护照', 'Passport'), Skin.sky: L('时区', 'Time zone'), Skin.titanium: L('钛金', 'Titanium'), Skin.street: L('涂鸦', 'Graffiti'), Skin.cloud: L('云海', 'Cloud sea'), Skin.guofeng: L('国风', 'Ink'), Skin.crimson: L('赤夜', 'Crimson night'), Skin.twin: L('双生', 'Twin'), Skin.hill: L('风丘', 'Wind hill'), Skin.silver: L('银冠', 'Silver crown'),
-  Skin.tide: L('潮汐', 'Tide'), Skin.gilt: L('鎏金', 'Gilt'), Skin.trail: L('星轨', 'Star trails'), Skin.eclipse: L('日蚀', 'Eclipse'), Skin.shark: L('字符鲨鱼', 'ASCII shark'), Skin.gate: L('金门', 'Golden Gate'), Skin.airmail: L('航空信', 'Airmail'), Skin.frost: L('霜花', 'Frost'),
+  Skin.tide: L('潮汐', 'Tide'), Skin.gilt: L('鎏金', 'Gilt'), Skin.trail: L('星轨', 'Star trails'), Skin.eclipse: L('日蚀', 'Eclipse'), Skin.shark: L('字符鲨鱼', 'ASCII shark'), Skin.gate: L('金门', 'Golden Gate'), Skin.airmail: L('航空信', 'Airmail'), Skin.frost: L('霜花', 'Frost'), Skin.sunlit: L('斜阳', 'Low sun'), Skin.tempest: L('云雷', 'Thunderhead'),
 };
 
 /// A new SMS that carries a code, raised while the app is open.

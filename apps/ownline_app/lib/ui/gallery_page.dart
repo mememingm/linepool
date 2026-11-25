@@ -2,9 +2,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
+import '../core/areas.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
 import 'number_card.dart';
+import 'packs_page.dart' show PackArt;
 import 'paint/skins.dart';
 import 'skin_sheet.dart';
 import 'reveal_stage.dart';
@@ -85,10 +87,13 @@ class GalleryPage extends StatelessWidget {
   }
 }
 
-/// 静态 / 动态 ★ … ★★★, the face's tier (also used by the picker).
+/// 普通 ★ / 稀有 ★★ / 传说 ★★★, the face's tier and the pack grade it opens with (also used by the picker).
 String tierLabel(Skin s) {
   final t = faceTier(s);
-  return t == 0 ? L('静态', 'Static') : L('动态 ${'★' * t}', 'Animated ${'★' * t}');
+  if (t == 0) return '';
+  final word = [L('普通', 'Common'), L('稀有', 'Rare'), L('传说', 'Legendary')][t - 1];
+  final kind = isAnimatedFace(s) ? '' : L(' · 静态', ' · static');
+  return '$word ${'★' * t}$kind';
 }
 
 /// A face this account hasn't opened: a blank card back with a lock; nothing to tap.
@@ -137,6 +142,8 @@ class _ReplayState extends State<_Replay> {
   @override
   Widget build(BuildContext context) => RevealStage(
         key: ValueKey(_n),
+        pack: (w, h) => PackArt(info: areaInfo('213'), code: '30', w: w, h: h),
+        hint: true,
         national: '2135550147',
         days: 30,
         skin: widget.skin,
