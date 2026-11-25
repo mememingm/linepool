@@ -14,10 +14,10 @@ import '../core/i18n.dart';
 /// What the server says the newest app is: `https://www.mime.monster/download/android/latest.json`.
 /// Publishing an update = upload the APK next to it, then rewrite this file (see deploy/ownline-app-release.sh).
 class AppRelease {
-  AppRelease(this.code, this.name, this.url, this.notes, this.minCode, this.sha256);
+  AppRelease._(this.code, this.name, this.url, this.notes, this.minCode, this.sha256);
   final int code;
   final String name;
-  final String url;
+  final Uri url;
   final String notes;
 
   /// Installs older than this must update before they can be used (an API change they would break on).
@@ -28,7 +28,11 @@ class AppRelease {
     if (j is! Map) return null;
     final code = j['versionCode'], name = j['versionName'], url = j['url'];
     if (code is! int || name is! String || url is! String) return null;
-    return AppRelease(code, name, url, (j['notes'] as String?) ?? '', (j['minVersionCode'] as int?) ?? 0, j['sha256'] as String?);
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.scheme != 'https' || uri.host != Uri.parse(Api.base).host) return null;
+    final checksum = j['sha256'];
+    final sha256 = checksum is String && RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(checksum) ? checksum : null;
+    return AppRelease._(code, name, uri, (j['notes'] as String?) ?? '', (j['minVersionCode'] as int?) ?? 0, sha256);
   }
 }
 
@@ -36,92 +40,130 @@ class Updater {
   static final nav = GlobalKey<NavigatorState>();
   static String versionName = '';
   static int versionCode = 0;
+  static bool _versionLoaded = false;
 
-  /// The sheet is on screen (never stack a second one).
+  /// Reserved by a manual check or an open update sheet.
   static bool _open = false;
 
   /// "Later" on a version: not offered again for a few hours, then again on the next return to the app.
   static int? _laterCode;
   static DateTime? _laterAt;
 
-  /// The launch check's answer, reused for 10 minutes so 检查更新 replies at once instead of waiting on the network.
+  /// Automatic checks reuse a recent release response for 10 minutes.
   static AppRelease? _last;
   static DateTime? _lastAt;
   static Future<AppRelease?>? _early;
 
   static Future<void> init() async {
-    try {
-      final p = await PackageInfo.fromPlatform();
-      versionName = p.version;
-      versionCode = int.tryParse(p.buildNumber) ?? 0;
-    } catch (_) {}
+    await _loadVersion();
     // Ask the server while the splash plays, so a new version is offered the moment the first screen appears.
     _early = fetch(fresh: true).catchError((Object _) => null);
     WidgetsBinding.instance.addObserver(_Resume());
   }
 
+  static Future<void> _loadVersion() async {
+    if (_versionLoaded) return;
+    try {
+      final p = await PackageInfo.fromPlatform();
+      versionName = p.version;
+      final code = int.tryParse(p.buildNumber);
+      if (code == null || code <= 0) return;
+      versionCode = code;
+      _versionLoaded = true;
+    } catch (_) {
+      // A later check can retry a failed platform read.
+    }
+  }
+
   static Future<AppRelease?> fetch({bool fresh = false}) async {
-    final at = _lastAt;
-    if (!fresh && at != null && DateTime.now().difference(at) < const Duration(minutes: 10)) return _last;
+    final startedAt = DateTime.now();
+    final cachedAt = _lastAt;
+    if (!fresh && cachedAt != null && startedAt.difference(cachedAt) < const Duration(minutes: 10)) return _last;
     final r = await Dio(BaseOptions(connectTimeout: const Duration(seconds: 5), receiveTimeout: const Duration(seconds: 5)))
-        .get<Object?>('${Api.base}/download/android/latest.json', queryParameters: {'t': DateTime.now().millisecondsSinceEpoch});
-    _last = AppRelease.fromJson(r.data);
-    _lastAt = DateTime.now();
-    return _last;
+        .get<Object?>('${Api.base}/download/android/latest.json', queryParameters: {'t': startedAt.millisecondsSinceEpoch});
+    final release = AppRelease.fromJson(r.data);
+    final lastAt = _lastAt;
+    // The splash request may finish after a newer manual check.
+    if (lastAt == null || !startedAt.isBefore(lastAt)) {
+      _last = release;
+      _lastAt = startedAt;
+    }
+    return release;
   }
 
   /// Right after the splash: offer a newer version without the user having to look for it. Network trouble is ignored.
   static Future<void> checkOnLaunch() async {
+    if (_open) return;
     try {
-      await _offer(await (_early ?? fetch()));
+      await (_early ?? fetch());
+      await _offer();
     } catch (_) {}
   }
 
   /// Back from the background (Android keeps the app alive for days): look again, so a release published meanwhile
   /// is offered without a restart.
   static Future<void> checkOnResume() async {
+    if (_open) return;
     try {
-      await _offer(await fetch());
+      await fetch();
+      await _offer();
     } catch (_) {}
   }
 
-  static Future<void> _offer(AppRelease? rel) async {
+  static Future<void> _offer() async {
+    if (_open || _last == null) return;
+    await _loadVersion();
+    final rel = _last;
     final ctx = nav.currentContext;
-    if (_open || rel == null || rel.code <= versionCode || ctx == null || !ctx.mounted) return;
+    if (_open || !_versionLoaded || rel == null || rel.code <= versionCode || ctx == null || !ctx.mounted) return;
     final force = versionCode < rel.minCode;
     final later = _laterAt;
     if (!force && _laterCode == rel.code && later != null && DateTime.now().difference(later) < const Duration(hours: 4)) return;
     _open = true;
     try {
-      await showUpdateSheet(ctx, rel);
+      await _showUpdateSheet(ctx, rel);
     } finally {
-      _open = false;
       // Closed without installing: hold off on this version for a while.
       _laterCode = rel.code;
       _laterAt = DateTime.now();
+      _open = false;
     }
   }
 
-  /// From 我的 → 检查更新: always answers, including "already the newest".
+  /// From 我的 → 检查更新: asks the server for the current release.
   static Future<void> checkByHand(BuildContext context) async {
-    AppRelease? rel;
-    final at = _lastAt;
-    final cached = at != null && DateTime.now().difference(at) < const Duration(minutes: 10);
-    // Something on screen the moment the row is tapped; the answer replaces it.
-    if (!cached) _toast(context, L('正在检查更新…', 'Checking for updates…'), long: true);
+    if (_open || !context.mounted) return;
+    _open = true;
     try {
-      rel = await fetch();
-    } catch (_) {
-      if (context.mounted) _toast(context, L('连不上更新服务器，稍后再试', 'Can\'t reach the update server, try later'));
-      return;
+      _toast(context, L('正在检查更新…', 'Checking for updates…'), long: true);
+      await _loadVersion();
+      if (!context.mounted) return;
+      if (!_versionLoaded) {
+        _toast(context, L('无法读取当前版本', 'Couldn\'t read the installed version'));
+        return;
+      }
+
+      AppRelease? rel;
+      try {
+        rel = await fetch(fresh: true);
+      } catch (_) {
+        if (context.mounted) _toast(context, L('连不上更新服务器，稍后再试', 'Can\'t reach the update server, try later'));
+        return;
+      }
+      if (!context.mounted) return;
+      if (rel == null) {
+        _toast(context, L('无法读取更新信息，稍后再试', 'Couldn\'t read update information, try later'));
+        return;
+      }
+      if (rel.code <= versionCode) {
+        _toast(context, L('已经是最新版本 $versionName', 'You\'re on the latest version $versionName'));
+        return;
+      }
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+      await _showUpdateSheet(context, rel);
+    } finally {
+      _open = false;
     }
-    if (!context.mounted) return;
-    ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
-    if (rel == null || rel.code <= versionCode) {
-      _toast(context, L('已经是最新版本 $versionName', 'You\'re on the latest version $versionName'));
-      return;
-    }
-    await showUpdateSheet(context, rel);
   }
 
   static void _toast(BuildContext context, String t, {bool long = false}) {
@@ -131,7 +173,7 @@ class Updater {
   }
 }
 
-Future<void> showUpdateSheet(BuildContext context, AppRelease rel) {
+Future<void> _showUpdateSheet(BuildContext context, AppRelease rel) {
   final force = Updater.versionCode < rel.minCode;
   return showModalBottomSheet<void>(
     context: context,
@@ -164,16 +206,32 @@ class _UpdateSheetState extends State<_UpdateSheet> {
     super.dispose();
   }
 
-  void _start() {
+  Future<void> _start() async {
+    if (_progress != null && !_installing) return;
+    final previous = _sub;
+    _sub = null;
     setState(() {
       _progress = 0;
       _installing = false;
       _err = null;
     });
     try {
+      if (previous != null) await previous.cancel();
+      if (!mounted) return;
+      final rel = widget.rel;
+      final safeName = rel.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
       _sub = OtaUpdate()
-          .execute(widget.rel.url, destinationFilename: 'OwnLine-${widget.rel.name}.apk', sha256checksum: widget.rel.sha256)
-          .listen(_onEvent, onError: (Object e) => _fail(L('下载没有完成，请检查网络后重试', 'The download didn\'t finish, check your connection and retry')));
+          .execute(rel.url.toString(), destinationFilename: 'OwnLine-$safeName.apk', sha256checksum: rel.sha256)
+          .listen(
+            _onEvent,
+            onError: (Object _) => _fail(L('下载没有完成，请检查网络后重试', 'The download didn\'t finish, check your connection and retry')),
+            onDone: () {
+              _sub = null;
+              if (_progress != null && !_installing) {
+                _fail(L('更新没有完成，请重试，或用浏览器下载', 'The update didn\'t finish; retry, or download it in the browser'));
+              }
+            },
+          );
     } catch (_) {
       _fail(L('无法开始下载', 'Couldn\'t start the download'));
     }
@@ -191,7 +249,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
           _installing = true;
         });
       case OtaStatus.ALREADY_RUNNING_ERROR:
-        setState(() => _err = L('已经在下载了，请稍等', 'Already downloading, please wait'));
+        _fail(L('已经在下载了，请稍等片刻再试，或用浏览器下载', 'Already downloading; wait a moment and retry, or download in the browser'));
       case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
         _fail(L('需要允许 OwnLine 安装应用：在系统设置里打开「安装未知应用」后再点更新', 'OwnLine needs permission to install apps: turn on "Install unknown apps" in system settings, then tap Update'));
       case OtaStatus.CHECKSUM_ERROR:
@@ -260,7 +318,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           if (_err != null)
             TextButton(
-              onPressed: () => launchUrl(Uri.parse(r.url), mode: LaunchMode.externalApplication),
+              onPressed: () => launchUrl(r.url, mode: LaunchMode.externalApplication),
               child: Text(L('用浏览器下载', 'Download in browser'), style: ts(14, w: FontWeight.w700, c: C.muted)),
             ),
           if (!widget.force)

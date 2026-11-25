@@ -75,7 +75,8 @@ class ZoomRoute<T> extends PageRoute<T> {
                   child: Transform.scale(
                     scale: scale,
                     alignment: Alignment.topCenter,
-                    child: Opacity(opacity: Curves.easeOut.transform(fadeIn), child: child),
+                    // The page is painted once into its own layer; each frame only moves, scales and fades that layer.
+                    child: Opacity(opacity: Curves.easeOut.transform(fadeIn), child: RepaintBoundary(child: child)),
                   ),
                 ),
               ),

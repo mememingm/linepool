@@ -6,14 +6,17 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
+import 'gallery_page.dart' show tierLabel;
 import 'number_card.dart';
 import 'paint/skins.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
-/// Faces in picker order: the ones drawn from the number's own data first, then the classic ones.
-const pickerSkins = [Skin.street, Skin.cloud, Skin.stars, Skin.crimson, Skin.twin, Skin.hill, Skin.silver];
-const aliveSkins = {Skin.stars, Skin.street};
+/// Faces in picker order (2026-11-24).
+const pickerSkins = currentSkins;
+
+/// Faces drawn from the number's own data (涂鸦's polaroids, 航空信's postmark city).
+const aliveSkins = {Skin.street, Skin.airmail};
 
 Future<void> showSkinSheet(BuildContext context, AppState s, Lease l) => showModalBottomSheet<void>(
       context: context,
@@ -33,7 +36,9 @@ class _SkinSheet extends StatefulWidget {
 }
 
 class _SkinSheetState extends State<_SkinSheet> {
-  late final int _start = math.max(0, pickerSkins.indexOf(widget.s.skinOf(widget.lease)));
+  /// During the launch period every face; afterwards only the ones this account has opened.
+  late final _faces = pickerSkins.where(widget.s.canUseFace).toList();
+  late final int _start = math.max(0, _faces.indexOf(widget.s.skinOf(widget.lease)));
   late final _pc = PageController(viewportFraction: .8, initialPage: _start);
   late int _cur = _start;
 
@@ -48,7 +53,7 @@ class _SkinSheetState extends State<_SkinSheet> {
     final l = widget.lease;
     final s = widget.s;
     final w = MediaQuery.sizeOf(context).width * .8 - 20;
-    final skin = pickerSkins[_cur];
+    final skin = _faces[_cur];
     final using = s.skinOf(l) == skin;
     return Container(
       margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
@@ -61,7 +66,7 @@ class _SkinSheetState extends State<_SkinSheet> {
           child: Row(children: [
             Text(L('卡面', 'Card face'), style: ts(22, w: FontWeight.w800)),
             const Spacer(),
-            Text('${_cur + 1} / ${pickerSkins.length}', style: ts(13, w: FontWeight.w600, c: C.muted)),
+            Text('${_cur + 1} / ${_faces.length}', style: ts(13, w: FontWeight.w600, c: C.muted)),
           ]),
         ),
         const SizedBox(height: 14),
@@ -69,7 +74,7 @@ class _SkinSheetState extends State<_SkinSheet> {
           height: w / cardRatio + 30,
           child: PageView.builder(
             controller: _pc,
-            itemCount: pickerSkins.length,
+            itemCount: _faces.length,
             physics: const BouncingScrollPhysics(),
             onPageChanged: (i) {
               HapticFeedback.selectionClick();
@@ -92,7 +97,7 @@ class _SkinSheetState extends State<_SkinSheet> {
               child: Center(
                 child: NumberCard(
                     width: w,
-                    face: CardFace(national: l.national, area: l.area, skin: pickerSkins[i], name: s.titleOf(l), days: l.active ? l.daysLeft : null, services: s.servicesFor(l), issued: l.startedAt.toLocal()),
+                    face: CardFace(national: l.national, area: l.area, skin: _faces[i], name: s.titleOf(l), days: l.active ? l.daysLeft : null, services: s.servicesFor(l), issued: l.startedAt.toLocal()),
                   ),
               ),
             ),
@@ -107,6 +112,16 @@ class _SkinSheetState extends State<_SkinSheet> {
             child: Column(key: ValueKey(skin), crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
                 Text(skinNames[skin]!, style: ts(20, w: FontWeight.w800)),
+                const SizedBox(width: 8),
+                Text(tierLabel(skin), style: ts(12.5, w: FontWeight.w700, c: faceTier(skin) == 3 ? const Color(0xFFB8913C) : C.muted)),
+                if (facesFreeForNow && isAnimatedFace(skin) && !s.unlockedFaces.contains(skin)) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(color: const Color(0x1FB8913C), borderRadius: BorderRadius.circular(6)),
+                    child: Text(L('限时免费', 'Free for now'), style: ts(11, w: FontWeight.w800, c: const Color(0xFF8A6A1F))),
+                  ),
+                ],
                 if (aliveSkins.contains(skin)) ...[
                   const SizedBox(width: 8),
                   Container(

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../core/api.dart';
 import '../core/app_state.dart';
 import '../core/i18n.dart';
+import '../core/native.dart';
 import '../core/theme.dart';
 import 'number_card.dart';
 import 'paint/logo.dart';
@@ -24,25 +25,18 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
   late final AnimationController _bob = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
-  // The tunnel keeps turning slowly from where the splash left it (one unit every 40 s, never wrapping).
-  late final AnimationController _spin = AnimationController(vsync: this, upperBound: 1000)
-    ..repeat(min: 0, max: 1000, period: const Duration(seconds: 40000));
-
   final _cardKey = GlobalKey();
-  final _center = ValueNotifier<Offset?>(null);
 
   @override
   void initState() {
     super.initState();
-    // The splash card flies onto this card; the splash's stage fades onto the same tunnel.
+    // The splash card comes to rest on this card; the splash's paper fades onto the same paper (2026-11-24).
     Handoff.target = () => Handoff.rectOf(_cardKey);
   }
 
   @override
   void dispose() {
     _bob.dispose();
-    _spin.dispose();
-    _center.dispose();
     super.dispose();
   }
 
@@ -50,7 +44,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     HapticFeedback.mediumImpact();
     // The stage holds still behind the sheet: it is covered anyway, and its frames competed with the keyboard.
     _bob.stop();
-    _spin.stop();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -60,7 +53,6 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     );
     if (!mounted) return;
     _bob.repeat();
-    _spin.repeat(min: 0, max: 1000, period: const Duration(seconds: 40000));
   }
 
   @override
@@ -68,36 +60,20 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     final size = MediaQuery.sizeOf(context);
     final pad = MediaQuery.paddingOf(context);
     final cardW = splashCardWidth(size);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final r = Handoff.rectOf(_cardKey);
-      if (r != null && mounted) _center.value = r.center;
-    });
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light.copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent),
+      value: SystemUiOverlayStyle.dark.copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent),
       child: Scaffold(
-        backgroundColor: const Color(0xFF0B0B0D),
+        backgroundColor: C.bg,
         body: Stack(children: [
-          // The splash's scene, kept: the tunnel turning slowly behind the card (2026-11-23: replaced the stack of
-          // demo cards and the arriving-code loop, which repeated what the splash had just shown).
-          Positioned.fill(
-            child: IgnorePointer(
-              child: RepaintBoundary(
-                child: ValueListenableBuilder<Offset?>(
-                  valueListenable: _center,
-                  builder: (_, c, _) => CustomPaint(painter: TunnelPainter(center: c ?? size.center(Offset.zero), spin: _spin)),
-                ),
-              ),
-            ),
-          ),
           Padding(
             padding: EdgeInsets.fromLTRB(28, pad.top + 18, 28, pad.bottom + 22),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                const Logo(size: 30, mono: true),
+                const Logo(size: 30),
                 const SizedBox(width: 10),
-                Text('OwnLine', style: ts(18, f: F.disp, w: FontWeight.w700, c: Colors.white)),
+                Text('OwnLine', style: ts(17, f: F.disp)),
                 const Spacer(),
-                const LangSwitch(dark: true),
+                const LangSwitch(),
               ]),
               Expanded(
                 child: Center(
@@ -113,15 +89,15 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                   ),
                 ),
               ),
-              Arrive(order: 1, child: Text(L('你的美国号码', 'Your US number'), style: ts(38, w: FontWeight.w800, c: Colors.white, ls: -1, h: 1.12))),
+              Arrive(order: 1, child: Text(L('你的美国号码', 'Your US number'), style: ts(40, ls: -1, h: 1.12))),
               const SizedBox(height: 28),
               Arrive(order: 2, child: Press(
                 onTap: () => _openAuth(true),
                 child: Container(
                   height: 58,
                   alignment: Alignment.center,
-                  decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(99)),
-                  child: Text(L('创建账号', 'Create account'), style: ts(16, w: FontWeight.w800)),
+                  decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
+                  child: Text(L('创建账号', 'Create account'), style: ts(15, c: Colors.white)),
                 ),
               )),
               const SizedBox(height: 6),
@@ -131,8 +107,8 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                   height: 50,
                   child: Center(
                     child: Text.rich(TextSpan(children: [
-                      TextSpan(text: L('已有账号？', 'Have an account? '), style: ts(14.5, w: FontWeight.w500, c: const Color(0x99FFFFFF))),
-                      TextSpan(text: L('登录', 'Sign in'), style: ts(14.5, w: FontWeight.w800, c: Colors.white)),
+                      TextSpan(text: L('已有账号？', 'Have an account? '), style: ts(15, w: FontWeight.w500, c: C.muted)),
+                      TextSpan(text: L('登录', 'Sign in'), style: ts(15)),
                     ])),
                   ),
                 ),
@@ -163,7 +139,7 @@ class _AuthSheetState extends State<AuthSheet> {
   final _code = TextEditingController();
   final _name = TextEditingController();
   final _invite = TextEditingController();
-  bool _busy = false, _showPass = false, _sent = false, _resetSent = false, _showInvite = false;
+  bool _busy = false, _showPass = false, _sent = false, _resetSent = false, _showInvite = false, _inviteFromInstall = false, _checkedInstall = false;
   int _wait = 0;
   Timer? _timer;
   String? _err, _info;
@@ -177,6 +153,20 @@ class _AuthSheetState extends State<AuthSheet> {
     widget.state.api.emailCodeRequired().then((v) {
       if (mounted) setState(() => _codeRequired = v);
     }).catchError((Object _) {/* keep asking for the code; the server still validates */});
+    if (_mode == AuthMode.register) _readInstallInvite();
+  }
+
+  /// The invite code written into this app's own install package by the download link (/d/CODE); null for a plain install.
+  Future<void> _readInstallInvite() async {
+    if (_checkedInstall) return;
+    _checkedInstall = true;
+    final code = await Native.installInvite();
+    if (!mounted || code == null || _invite.text.trim().isNotEmpty) return;
+    setState(() {
+      _invite.text = code;
+      _showInvite = true;
+      _inviteFromInstall = true;
+    });
   }
 
   @override
@@ -195,6 +185,7 @@ class _AuthSheetState extends State<AuthSheet> {
       _err = null;
       _info = null;
     });
+    if (m == AuthMode.register) _readInstallInvite();
   }
 
   Future<void> _run(Future<void> Function() job) async {
@@ -381,7 +372,14 @@ class _AuthSheetState extends State<AuthSheet> {
                     _showInvite
                         ? Padding(
                             padding: EdgeInsets.only(top: gap),
-                            child: TextField(controller: _invite, autofocus: true, textCapitalization: TextCapitalization.characters, style: ts(15.5, w: FontWeight.w600, ls: 1.5), decoration: _dec(L('邀请码', 'Invite code'), tight: tight)),
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              TextField(controller: _invite, autofocus: !_inviteFromInstall, textCapitalization: TextCapitalization.characters, style: ts(15.5, w: FontWeight.w600, ls: 1.5), decoration: _dec(L('邀请码', 'Invite code'), tight: tight)),
+                              if (_inviteFromInstall)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
+                                  child: Text(L('已带上邀请码', 'Invite code added'), style: ts(12.5, w: FontWeight.w600, c: C.muted)),
+                                ),
+                            ]),
                           )
                         : Align(alignment: Alignment.centerLeft, child: _link(L('有邀请码？', 'Have an invite code?'), () => setState(() => _showInvite = true))),
                 ],

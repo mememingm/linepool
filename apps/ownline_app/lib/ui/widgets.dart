@@ -12,9 +12,12 @@ import 'paint/brand_icons.dart';
 
 /// Shrinks a little under the finger and springs back: the basic "this is touchable" feel.
 class Press extends StatefulWidget {
-  const Press({super.key, required this.child, this.onTap, this.scale = .95});
+  const Press({super.key, required this.child, this.onTap, this.onDown, this.scale = .95});
   final Widget child;
   final VoidCallback? onTap;
+
+  /// The finger has landed (before it is known to be a tap): a chance to start work the tap will need.
+  final VoidCallback? onDown;
   final double scale;
 
   /// The rect of the control tapped last, and when.
@@ -38,6 +41,7 @@ class _PressState extends State<Press> {
         behavior: HitTestBehavior.opaque,
         onTapDown: (_) {
           _mark();
+          widget.onDown?.call();
           setState(() => _down = true);
         },
         onTapCancel: () => setState(() => _down = false),

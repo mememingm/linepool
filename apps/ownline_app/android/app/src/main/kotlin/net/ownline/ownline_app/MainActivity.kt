@@ -33,7 +33,12 @@ class MainActivity : FlutterActivity() {
                 }
                 "waitStart" -> {
                     try {
-                        Waiting.start(applicationContext, call.argument<String>("number"))
+                        Waiting.start(
+                            applicationContext,
+                            number = call.argument<String>("number"),
+                            title = call.argument<String>("title"),
+                            channelName = call.argument<String>("channelName"),
+                        )
                         result.success(true)
                     } catch (e: Exception) {
                         // Starting a foreground service from the background is refused on Android 12+; nothing to do.
@@ -45,7 +50,13 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "code" -> {
-                    Waiting.code(applicationContext, call.argument<String>("title") ?: "", call.argument<String>("body") ?: "", call.argument<String>("code"))
+                    Waiting.code(
+                        applicationContext,
+                        title = call.argument<String>("title") ?: "",
+                        body = call.argument<String>("body") ?: "",
+                        code = call.argument<String>("code"),
+                        copyLabel = call.argument<String>("copyLabel"),
+                    )
                     result.success(null)
                 }
                 "share" -> {
@@ -53,9 +64,56 @@ class MainActivity : FlutterActivity() {
                     startActivity(Intent.createChooser(send, null))
                     result.success(null)
                 }
+                "installInvite" -> result.success(readInstallInvite())
+                "device" -> result.success("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")
                 else -> result.notImplemented()
             }
         }
+    }
+
+    // The invite code the download link (/d/CODE) wrote into this package's APK signing block as field 0x4F4C4956
+    // ("invite=CODE"). The v2 signature does not cover unknown fields, so the signature stays valid. Null when absent.
+    private fun readInstallInvite(): String? {
+        try {
+            java.io.RandomAccessFile(applicationInfo.sourceDir, "r").use { f ->
+                val len = f.length()
+                val tailLen = minOf(len, 65557L).toInt()
+                val tail = ByteArray(tailLen)
+                f.seek(len - tailLen)
+                f.readFully(tail)
+                var at = -1
+                for (i in tailLen - 22 downTo 0) {
+                    if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4b.toByte() && tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()) { at = i; break }
+                }
+                if (at < 0) return null
+                val bb = java.nio.ByteBuffer.wrap(tail).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                val cd = bb.getInt(at + 16).toLong() and 0xFFFFFFFFL
+                if (cd < 32) return null
+                val footer = ByteArray(24)
+                f.seek(cd - 24)
+                f.readFully(footer)
+                if (String(footer, 8, 16, Charsets.ISO_8859_1) != "APK Sig Block 42") return null
+                val fb = java.nio.ByteBuffer.wrap(footer).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                val size = fb.getLong(0)
+                if (size < 24 || size > cd) return null
+                val body = ByteArray((size - 24).toInt())
+                f.seek(cd - size - 8 + 8)
+                f.readFully(body)
+                val b = java.nio.ByteBuffer.wrap(body).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                var p = 0
+                while (p + 12 <= body.size) {
+                    val n = b.getLong(p)
+                    if (n < 4 || p + 8 + n > body.size) return null
+                    if (b.getInt(p + 8) == 0x4F4C4956) {
+                        val text = String(body, p + 12, (n - 4).toInt(), Charsets.UTF_8)
+                        return if (text.startsWith("invite=")) text.substring(7) else null
+                    }
+                    p += (8 + n).toInt()
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

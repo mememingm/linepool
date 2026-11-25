@@ -17,9 +17,9 @@ class Campaigns {
   /// Fetches the offers (at most once a minute unless [force]); failures just leave the offers hidden.
   static Future<void> load(AppState s, {bool force = false}) async {
     if (!force && _at != null && DateTime.now().difference(_at!) < const Duration(minutes: 1)) return;
-    _at = DateTime.now();
     try {
       notifier.value = await s.api.campaigns();
+      _at = DateTime.now();
     } catch (_) {}
   }
 
@@ -34,14 +34,14 @@ class Campaigns {
   static (int, int)? get firstTopup {
     final t = _part('firstTopup');
     if (t == null || t['enabled'] != true || t['used'] == true || (t['bonusPoints'] as num? ?? 0) <= 0) return null;
-    return ((t['minPoints'] as num).toInt(), (t['bonusPoints'] as num).toInt());
+    return ((t['minPoints'] as num?)?.toInt() ?? 0, (t['bonusPoints'] as num?)?.toInt() ?? 0);
   }
 
   /// (inviter, friend) bonus cents when the invite bonus is on.
   static (int, int)? get inviteBonus {
     final t = _part('invite');
     if (t == null || t['enabled'] != true) return null;
-    return ((t['inviterPoints'] as num).toInt(), (t['inviteePoints'] as num).toInt());
+    return ((t['inviterPoints'] as num?)?.toInt() ?? 0, (t['inviteePoints'] as num?)?.toInt() ?? 0);
   }
 }
 

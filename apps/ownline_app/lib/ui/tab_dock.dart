@@ -10,8 +10,11 @@ import '../core/theme.dart';
 ///
 /// One ink "lens" marks the current tab and springs from tab to tab — it stretches a little while it travels fast,
 /// like a drop of ink. Icons and labels are drawn twice: muted on the bar, white on the lens, the white copy clipped to
-/// the lens, so a tab turns white exactly where the lens passes over it. Pressing the bar swells it and lifts the
-/// lens; dragging along the bar slides the lens under the finger and selects where it is let go.
+/// the lens, so a tab turns white exactly where the lens passes over it.
+///
+/// Touching the bar lifts the lens off it (as in the user's FlClash recording): it grows past the bar's edges and turns
+/// into a pale glass through which the tabs show magnified and in ink; dragging slides it under the finger, tabs
+/// turning dark part by part as it passes, and letting go drops it back as the solid ink pill on the chosen tab.
 class TabDock extends StatefulWidget {
   const TabDock({super.key, required this.index, required this.icons, required this.labels, required this.onSelect});
   final int index;
@@ -35,6 +38,10 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
   late final AnimationController _press = AnimationController(vsync: this, duration: const Duration(milliseconds: 140), reverseDuration: const Duration(milliseconds: 320));
   int? _dragFrom;
 
+  /// While dragging: the finger's speed in tabs per second (smoothed), for the lens's stretch.
+  double _dragV = 0;
+  Duration? _lastMove;
+
   int get _n => widget.icons.length;
 
   @override
@@ -55,8 +62,6 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
 
   double _tabAt(double dx) => ((dx - _pad) / _itemW - .5).clamp(0.0, _n - 1.0);
 
-  void _down(TapDownDetails _) => _press.forward();
-
   void _up() => _press.reverse();
 
   void _tap(TapUpDetails d) {
@@ -71,24 +76,32 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
   }
 
   void _dragStart(DragStartDetails d) {
+    _pos.stop();
     _dragFrom = widget.index;
     _press.forward();
   }
 
   void _dragUpdate(DragUpdateDetails d) {
     final before = _pos.value.round();
-    // The lens follows the finger on the same spring, so it trails it a touch instead of being glued to it.
-    _springTo(_tabAt(d.localPosition.dx));
+    // Under the finger the lens is placed directly. (Restarting the spring on every move froze it: a restarted
+    // simulation starts from zero elapsed time each frame, so it never advanced while the finger kept moving.)
+    final at = _tabAt(d.localPosition.dx);
+    final ms = _lastMove == null ? 16 : math.max(1, d.sourceTimeStamp == null ? 16 : (d.sourceTimeStamp! - _lastMove!).inMilliseconds);
+    _lastMove = d.sourceTimeStamp;
+    _dragV = (_dragV * .6) + ((at - _pos.value) / (ms / 1000)) * .4;
+    _pos.value = at;
     if (_pos.value.round() != before) HapticFeedback.selectionClick();
   }
 
   void _dragEnd(DragEndDetails d) {
     _dragFrom = null;
+    _dragV = 0;
+    _lastMove = null;
     _up();
     // A flick carries on to the next tab in its direction, at most one past where it was let go.
     final v = d.velocity.pixelsPerSecond.dx / _itemW;
     var i = (_pos.value + (v.abs() > 4 ? v.sign * .5 : 0)).round().clamp(0, _n - 1);
-    _springTo(i.toDouble(), velocity: _pos.velocity);
+    _springTo(i.toDouble(), velocity: v);
     if (i != widget.index) {
       HapticFeedback.selectionClick();
       widget.onSelect(i);
@@ -98,16 +111,20 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final w = _itemW * _n + _pad * 2;
-    return GestureDetector(
+    return Listener(
+      onPointerDown: (_) => _press.forward(),
+      onPointerUp: (_) => _up(),
+      onPointerCancel: (_) => _up(),
+      child: GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: _down,
       onTapUp: _tap,
-      onTapCancel: _up,
       onHorizontalDragStart: _dragStart,
       onHorizontalDragUpdate: _dragUpdate,
       onHorizontalDragEnd: _dragEnd,
       onHorizontalDragCancel: () {
         _dragFrom = null;
+        _dragV = 0;
+        _lastMove = null;
         _up();
         _springTo(widget.index.toDouble());
       },
@@ -116,9 +133,14 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
         builder: (context, _) {
           final p = Curves.easeOut.transform(_press.value);
           // Travelling fast stretches the lens along its path (up to a third wider), and thins it a little.
-          final stretch = math.min(_pos.velocity.abs() * .045, .34);
-          final lensW = _itemW * (1 + stretch) * (1 + .06 * p);
-          final lensH = _itemH * (1 - stretch * .18) * (1 + .06 * p);
+          // Lifted, it grows past the bar: a quarter wider, and taller than the bar itself.
+          final speed = _dragFrom != null ? _dragV : _pos.velocity;
+          final stretch = math.min(speed.abs() * .045, .34);
+          final lensW = _itemW * (1 + stretch) * (1 + .22 * p);
+          final lensH = _itemH * (1 - stretch * .18) * (1 + .32 * p);
+          // Resting: solid ink, tabs on it white. Lifted: pale glass, tabs under it in ink.
+          final lensColor = Color.lerp(C.ink, const Color(0x1F000000), p)!;
+          final onLens = Color.lerp(Colors.white, C.ink, p)!;
           final cx = _pad + _itemW * (_pos.value + .5);
           final lens = Rect.fromCenter(center: Offset(cx, _pad + _itemH / 2), width: lensW, height: lensH);
           return Transform.scale(
@@ -134,30 +156,38 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
                   const BoxShadow(color: Color(0x0A000000), spreadRadius: 1),
                 ],
               ),
-              child: Stack(children: [
+              child: Stack(clipBehavior: Clip.none, children: [
                 // The lens.
                 Positioned.fromRect(
                   rect: lens,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: C.ink,
+                      color: lensColor,
                       borderRadius: BorderRadius.circular(99),
-                      boxShadow: p > 0 ? [BoxShadow(color: Color.fromRGBO(0, 0, 0, .18 * p), blurRadius: 12 * p, offset: Offset(0, 4 * p))] : null,
+                      border: p > 0 ? Border.all(color: Color.fromRGBO(255, 255, 255, .7 * p), width: 1) : null,
+                      boxShadow: p > 0 ? [BoxShadow(color: Color.fromRGBO(0, 0, 0, .10 * p), blurRadius: 16 * p, offset: Offset(0, 6 * p))] : null,
                     ),
                   ),
                 ),
-                // Tabs as they look on the bar…
-                _items(C.muted),
+                // Tabs as they look on the bar, everywhere but under the lens (else they would show through the glass
+                // next to their magnified copy)…
+                ClipPath(clipper: _OutsideLens(lens), child: _items(C.muted)),
                 // …and as they look on the lens: the same tabs in white, clipped to the lens.
+                // Lifted, the lens magnifies what is under it a little, around its own centre.
                 ClipRRect(
                   clipper: _LensClip(lens),
-                  child: _items(Colors.white),
+                  child: Transform.scale(
+                    scale: 1 + .12 * p,
+                    origin: Offset(cx - (_itemW * _n + _pad * 2) / 2, 0),
+                    child: _items(onLens),
+                  ),
                 ),
               ]),
             ),
           );
         },
       ),
+    ),
     );
   }
 
@@ -184,6 +214,18 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
             ),
         ]),
       );
+}
+
+class _OutsideLens extends CustomClipper<Path> {
+  _OutsideLens(this.lens);
+  final Rect lens;
+  @override
+  Path getClip(Size size) => Path()
+    ..fillType = PathFillType.evenOdd
+    ..addRect(Rect.fromLTWH(-40, -40, size.width + 80, size.height + 80))
+    ..addRRect(RRect.fromRectAndRadius(lens, const Radius.circular(99)));
+  @override
+  bool shouldReclip(_OutsideLens old) => old.lens != lens;
 }
 
 class _LensClip extends CustomClipper<RRect> {

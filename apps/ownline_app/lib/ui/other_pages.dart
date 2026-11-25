@@ -79,9 +79,13 @@ class _MePageState extends State<MePage> {
         ]),
         const SizedBox(height: 16),
         Group(children: [
+          // Account basics (2026-11-25): the nickname to edit, the sign-in email to see.
+          ListRow(icon: Icons.person_rounded, title: L('昵称', 'Nickname'), detail: u?.displayName ?? '', onTap: () => showNicknameSheet(context, state)),
+          ListRow(icon: Icons.mail_rounded, title: L('邮箱', 'Email'), onTap: null, trailing: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 210), child: Text(u?.email ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(13, w: FontWeight.w500, c: C.muted)))),
           // Language: the switch itself sits in the row, one tap, no sheet.
           ListRow(icon: Icons.translate_rounded, title: L('语言', 'Language'), onTap: null, trailing: const LangSwitch()),
           ListRow(icon: Icons.key_rounded, title: L('修改密码', 'Change password'), onTap: () => showPasswordSheet(context, state)),
+          ListRow(icon: Icons.rate_review_rounded, title: L('意见反馈', 'Feedback'), onTap: () => showFeedbackSheet(context, state, appVersion)),
           if (contact.isNotEmpty) ListRow(icon: Icons.support_agent_rounded, title: L('联系客服', 'Contact support'), onTap: () => showSupportSheet(context, contact)),
           ListRow(icon: Icons.public_rounded, title: L('网页版', 'Website'), onTap: () => _web('/'), external: true),
           ListRow(icon: Icons.system_update_rounded, title: L('检查更新', 'Check for updates'), onTap: () => Updater.checkByHand(context), detail: 'v$appVersion'),

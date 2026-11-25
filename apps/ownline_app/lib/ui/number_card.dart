@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/theme.dart';
 import 'paint/logo.dart';
 import 'paint/layered_skins.dart';
+import 'paint/new_faces.dart';
 import 'paint/skins.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
@@ -86,19 +87,40 @@ class NumberCard extends StatelessWidget {
     final ink = skinInk(face.skin);
     // Illustrated faces are busy; a shadow keeps light text readable wherever it lands. Unblurred on purpose: a blurred
     // text shadow costs an off-screen pass per line of text and doubled the frame time while swiping cards.
-    final shadow = layeredSkins.contains(face.skin) && ink.computeLuminance() > .5 ? const [Shadow(color: Color(0x73000000), offset: Offset(0, 1)), Shadow(color: Color(0x33000000), offset: Offset(0, 2)), Shadow(color: Color(0x26000000), offset: Offset(0, -1))] : null;
+    final fresh = newSkins.contains(face.skin);
+    final noChip = fresh || layeredSkins.contains(face.skin);
+    // 鎏金, 金门 and 霜花 carry a light shadow under the text in their previews.
+    final shadow = face.skin == Skin.gilt || face.skin == Skin.gate || face.skin == Skin.frost
+        ? const [Shadow(color: Color(0x80000000), offset: Offset(0, 1))]
+        : layeredSkins.contains(face.skin) && ink.computeLuminance() > .5 ? const [Shadow(color: Color(0x73000000), offset: Offset(0, 1)), Shadow(color: Color(0x33000000), offset: Offset(0, 2)), Shadow(color: Color(0x26000000), offset: Offset(0, -1))] : null;
     TextStyle sh(TextStyle t) => shadow == null ? t : t.copyWith(shadows: shadow);
     final numStyle = sh(ts(width * .062, w: FontWeight.w500, c: ink, f: face.skin == Skin.paper ? F.mono : F.disp, ls: .2));
     final numText = formatNational(face.national);
+    final art = fresh
+        ? Positioned.fill(child: FaceArt(skin: face.skin, areaCode: face.area, still: width < 200))
+        : Positioned.fill(child: CustomPaint(painter: SkinPainter(face.skin, area, tilt, national: face.national, areaCode: face.area, services: face.services, issued: face.issued, eager: eager)));
+    final eclipse = face.skin == Skin.eclipse;
     if (width < 200) {
       // Thumbnail: just the material and the chip.
       return Stack(children: [
-        Positioned.fill(child: CustomPaint(painter: SkinPainter(face.skin, area, tilt, national: face.national, areaCode: face.area, services: face.services, issued: face.issued, eager: eager))),
-        if (!layeredSkins.contains(face.skin)) Positioned(left: width * .09, top: h * .3, child: Transform.scale(scale: width / 220, alignment: Alignment.topLeft, child: const _Chip())),
+        if (fresh) art else Positioned.fill(child: CustomPaint(painter: SkinPainter(face.skin, area, tilt, national: face.national, areaCode: face.area, services: face.services, issued: face.issued, eager: eager))),
+        if (!noChip) Positioned(left: width * .09, top: h * .3, child: Transform.scale(scale: width / 220, alignment: Alignment.topLeft, child: const _Chip())),
       ]);
     }
     return Stack(children: [
-      Positioned.fill(child: CustomPaint(painter: SkinPainter(face.skin, area, tilt, national: face.national, areaCode: face.area, services: face.services, issued: face.issued, eager: eager))),
+      art,
+      // 日蚀: a thin gold edge just inside the card.
+      if (eclipse)
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: const Color(0x61E9C98A)),
+              ),
+            ),
+          ),
+        ),
       if (face.skin == Skin.paper)
         Positioned(
           right: 18,
@@ -116,7 +138,7 @@ class NumberCard extends StatelessWidget {
         padding: EdgeInsets.fromLTRB(width * .06, h * .085, width * .06, h * .08),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Row(children: [
-            Text(face.name, style: sh(ts(14, w: FontWeight.w800, c: ink))),
+            if (eclipse) const _LuckyTag() else Text(face.name, style: sh(ts(14, w: FontWeight.w800, c: ink))),
             const Spacer(),
             if (face.badge != null)
               Container(
@@ -125,14 +147,19 @@ class NumberCard extends StatelessWidget {
                 child: Text(face.badge!, style: ts(10, w: FontWeight.w800, c: ink, ls: 1.4)),
               )
             else
-              Text('${area.en} · ${face.area}', style: sh(ts(9.5, c: ink.withValues(alpha: .8), ls: 1.7))),
+              Text('${area.en} · ${face.area}', style: sh(ts(9.5, c: ink.withValues(alpha: .8), ls: 1.7)).copyWith(shadows: eclipse ? const [Shadow(color: Color(0xCC000000), offset: Offset(0, 1), blurRadius: 3)] : null)),
           ]),
           SizedBox(height: h * .09),
-          if (!layeredSkins.contains(face.skin)) const _Chip(),
+          if (!noChip) const _Chip(),
           const Spacer(),
           Row(children: [
             Text('+1  ', style: numStyle.copyWith(color: ink.withValues(alpha: .6))),
-            face.rollNumber ? RollingText(numText, style: numStyle, delay: const Duration(milliseconds: 500)) : Text(numText, style: numStyle),
+            if (face.rollNumber)
+              RollingText(numText, style: numStyle, delay: const Duration(milliseconds: 500))
+            else if (eclipse)
+              _GoldSheen(child: Text(numText, style: numStyle))
+            else
+              Text(numText, style: numStyle),
           ]),
           SizedBox(height: h * .07),
           Row(children: [
@@ -145,6 +172,70 @@ class NumberCard extends StatelessWidget {
         ]),
       ),
     ]);
+  }
+}
+
+/// 日蚀's gold "靓号" tag, in place of the number's name.
+class _LuckyTag extends StatelessWidget {
+  const _LuckyTag();
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+        decoration: BoxDecoration(
+          color: const Color(0x14E9C98A),
+          borderRadius: BorderRadius.circular(5.5),
+          border: Border.all(color: const Color(0x73E9C98A)),
+        ),
+        child: Text(L('靓号', 'LUCKY'), style: ts(11, w: FontWeight.w700, c: const Color(0xFFE9C98A), ls: 1.8)),
+      );
+}
+
+/// 日蚀's gold sheen across the digits, right after the diamond ring flashes (same 10 s clock as the shader).
+class _GoldSheen extends StatefulWidget {
+  const _GoldSheen({required this.child});
+  final Widget child;
+  @override
+  State<_GoldSheen> createState() => _GoldSheenState();
+}
+
+class _GoldSheenState extends State<_GoldSheen> {
+  // Rides on the face's own frames (faceTick) rather than a ticker of its own, which would ask for every vsync.
+  double _e = eclipseSheen(faceTime());
+
+  void _tick() {
+    final e = eclipseSheen(faceTick.value);
+    if (e != _e) setState(() => _e = e);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    faceTick.addListener(_tick);
+  }
+
+  @override
+  void dispose() {
+    faceTick.removeListener(_tick);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Outside the sweep the gradient sits off the text and the digits are plain white.
+    if (_e <= 0 || _e >= 1) return widget.child;
+    return ShaderMask(
+      blendMode: BlendMode.srcIn,
+      shaderCallback: (b) {
+        // CSS: a 100° gradient 3.2 × the text wide, its position sliding from 100 % to 0 %.
+        final w = b.width * 3.2, x0 = -2.2 * b.width * (1 - _e);
+        return LinearGradient(
+          transform: const GradientRotation(math.pi / 18),
+          colors: const [Colors.white, Colors.white, Color(0xFFFFE3A0), Color(0xFFFFF6DD), Color(0xFFF1C877), Colors.white, Colors.white],
+          stops: const [0, .42, .48, .50, .53, .59, 1],
+        ).createShader(Rect.fromLTWH(x0, 0, w, b.height));
+      },
+      child: widget.child,
+    );
   }
 }
 
@@ -220,7 +311,7 @@ class CodeBack extends StatelessWidget {
               const Spacer(),
               const LiveDot(color: Colors.white),
               const SizedBox(width: 6),
-              Text(L('长按卡片复制', 'Long-press to copy'), style: ts(12, c: Colors.white)),
+              Text(L('轻点卡片复制', 'Tap to copy'), style: ts(12, c: Colors.white)),
             ]),
           ]),
         ),

@@ -105,7 +105,7 @@ class _InvitePageState extends State<InvitePage> {
     }
   }
 
-  String get _link => '${Api.base}/?invite=${_r!.code}';
+  String get _link => '${Api.base}/d/${_r!.code}';
 
   /// The phone's own "share to…" sheet; the text is on the clipboard too, for apps that are not in the sheet.
   void _share(String text) {
@@ -160,7 +160,7 @@ class _InvitePageState extends State<InvitePage> {
                 _hero(r),
                 const SizedBox(height: 12),
                 Row(children: [
-                  Expanded(child: _bigButton(L('分享邀请链接', 'Share invite link'), Icons.ios_share_rounded, true, () => _share(L('我在用 OwnLine 收美国手机验证码，用我的链接注册：$_link', 'I get US phone verification codes with OwnLine. Sign up with my link: $_link')))),
+                  Expanded(child: _bigButton(L('分享邀请链接', 'Share invite link'), Icons.ios_share_rounded, true, () => _share(L('我在用 OwnLine 收美国手机验证码，下载 App：$_link （邀请码 ${r.code}）', 'I get US phone verification codes with OwnLine. Download the app: $_link (invite code ${r.code})')))),
                   const SizedBox(width: 10),
                   Expanded(child: _bigButton(L('复制邀请码', 'Copy invite code'), Icons.content_copy_rounded, false, () => _copy(r.code, L('邀请码 ${r.code} 已复制', 'Invite code ${r.code} copied')))),
                 ]),

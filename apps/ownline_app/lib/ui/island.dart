@@ -1,27 +1,57 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/sender.dart';
 import '../core/theme.dart';
+import 'dot_matrix.dart';
+import 'widgets.dart';
 import '../core/i18n.dart';
 
-enum IslandSize { hidden, mid, big }
+/// matrix: the dot-matrix animation a code arrives with; pill: the same capsule showing sender and code. Both are
+/// the size of the 已复制 capsule (2026-11-25: the user found a bigger screen too big).
+enum IslandSize { hidden, mid, big, matrix, pill }
 
 class IslandContent {
-  const IslandContent(this.size, this.child);
+  const IslandContent(this.size, this.child, {this.onTap});
   final IslandSize size;
   final Widget child;
+  final VoidCallback? onTap;
 }
 
 /// A black capsule that grows out of the top of the screen (where the camera sits) for arrivals and confirmations.
+/// Open, it sits just below the status bar (2026-11-25: over it, the time and battery icons showed through).
 class Island {
   static final notifier = ValueNotifier<IslandContent>(const IslandContent(IslandSize.hidden, SizedBox()));
   static Timer? _t;
 
-  static void show(IslandSize size, Widget child, {Duration? hold}) {
+  static void show(IslandSize size, Widget child, {Duration? hold, VoidCallback? onTap}) {
     _t?.cancel();
-    notifier.value = IslandContent(size, child);
+    notifier.value = IslandContent(size, child, onTap: onTap);
     if (hold != null) _t = Timer(hold, hide);
+  }
+
+  /// A code arriving while the app is open (2026-11-25): the island opens into a dot-matrix screen where a little
+  /// envelope stamps the digits in (~3 s), then folds into a pill with the sender and the code. A tap on the pill
+  /// runs [onTap] (copy); untouched, it goes away after about 8 s in all.
+  static void code(SenderLabel who, String code, {required VoidCallback onTap, bool demo = false}) {
+    show(IslandSize.matrix, DotMatrixCode(key: UniqueKey(), code: code));
+    _t = Timer(const Duration(milliseconds: 3000), () {
+      final shown = code.length == 6 ? '${code.substring(0, 3)} ${code.substring(3)}' : code;
+      show(
+        IslandSize.pill,
+        Row(children: [
+          Ava.of(who, size: 22),
+          const SizedBox(width: 9),
+          Expanded(child: Text(demo ? L('${who.label} · 演示', '${who.label} · demo') : who.label, style: ts(12.5, w: FontWeight.w600, c: const Color(0xA8FFFFFF)), overflow: TextOverflow.ellipsis)),
+          const SizedBox(width: 8),
+          Text(shown, style: ts(16, f: F.mono, c: Colors.white, ls: .5)),
+        ]),
+        hold: const Duration(milliseconds: 5000),
+        onTap: onTap,
+      );
+    });
   }
 
   static void hide() {
@@ -68,23 +98,28 @@ class IslandView extends StatelessWidget {
       builder: (context, v, _) {
         final (width, height, y) = switch (v.size) {
           IslandSize.hidden => (24.0, 24.0, top * .25),
-          IslandSize.mid => (230.0, 42.0, top * .2 + 4),
-          IslandSize.big => (w - 24, 80.0, top * .2 + 2),
+          IslandSize.mid => (230.0, 42.0, top + 4),
+          IslandSize.big => (w - 24, 80.0, top + 4),
+          IslandSize.matrix => (math.min(250.0, w - 64), 42.0, top + 4),
+          IslandSize.pill => (math.min(250.0, w - 64), 42.0, top + 4),
         };
+        final bleed = v.size == IslandSize.matrix;
         final open = v.size != IslandSize.hidden;
         return Positioned(
           top: 0,
           left: 0,
           right: 0,
           child: IgnorePointer(
-            ignoring: !open,
+            ignoring: !open || v.onTap == null && v.size != IslandSize.matrix,
             child: Align(
               alignment: Alignment.topCenter,
               child: AnimatedPadding(
                 duration: const Duration(milliseconds: 560),
                 curve: M.spring,
                 padding: EdgeInsets.only(top: y),
-                child: AnimatedOpacity(
+                child: GestureDetector(
+                  onTap: v.onTap,
+                  child: AnimatedOpacity(
                   duration: Duration(milliseconds: open ? 120 : 380),
                   opacity: open ? 1 : 0,
                   child: AnimatedContainer(
@@ -98,9 +133,10 @@ class IslandView extends StatelessWidget {
                       duration: Duration(milliseconds: open ? 300 : 120),
                       opacity: open ? 1 : 0,
                       curve: const Interval(.4, 1),
-                      child: OverflowBox(maxWidth: w - 24, maxHeight: 80, child: SizedBox(width: width, height: height, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: v.child))),
+                      child: OverflowBox(maxWidth: w - 24, maxHeight: 112, child: SizedBox(width: width, height: height, child: Padding(padding: EdgeInsets.symmetric(horizontal: bleed ? 0 : 16), child: v.child))),
                     ),
                   ),
+                ),
                 ),
               ),
             ),

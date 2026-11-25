@@ -2,6 +2,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../core/api.dart';
+import '../core/app_state.dart';
+import '../core/native.dart';
 import '../core/theme.dart';
 import 'island.dart';
 import 'widgets.dart';
@@ -42,6 +45,179 @@ Widget _primary(String label, {required VoidCallback? onTap, bool busy = false})
     );
 
 // ------------------------------------------------------------------ nickname
+
+/// Change the account's display name (PATCH /account/profile field=displayName, same as the web).
+Future<void> showNicknameSheet(BuildContext context, AppState s) => _sheet(context, _NicknameSheet(s: s));
+
+class _NicknameSheet extends StatefulWidget {
+  const _NicknameSheet({required this.s});
+  final AppState s;
+  @override
+  State<_NicknameSheet> createState() => _NicknameSheetState();
+}
+
+class _NicknameSheetState extends State<_NicknameSheet> {
+  late final _c = TextEditingController(text: widget.s.user?.displayName ?? '');
+  bool _busy = false;
+  String? _err;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final name = _c.text.trim();
+    if (name.isEmpty) {
+      setState(() => _err = L('昵称不能为空', "The nickname can't be empty"));
+      return;
+    }
+    if (name == widget.s.user?.displayName) {
+      Navigator.pop(context);
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _err = null;
+    });
+    try {
+      await widget.s.api.updateDisplayName(name);
+      await widget.s.refreshUser();
+      HapticFeedback.mediumImpact();
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _err = errorText(e);
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => _frame(context, [
+        Text(L('昵称', 'Nickname'), style: ts(22, w: FontWeight.w800)),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _c,
+          autofocus: true,
+          maxLength: 40,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _save(),
+          style: ts(17, w: FontWeight.w600),
+          decoration: InputDecoration(
+            counterText: '',
+            hintText: L('怎么称呼你', 'What should we call you'),
+            hintStyle: ts(15, w: FontWeight.w500, c: C.muted),
+            filled: true,
+            fillColor: C.surface,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
+          ),
+        ),
+        if (_err != null) ...[
+          const SizedBox(height: 10),
+          Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red)),
+        ],
+        const SizedBox(height: 18),
+        _primary(L('保存', 'Save'), onTap: _save, busy: _busy),
+      ]);
+}
+
+
+/// 我的 → 意见反馈 (2026-11-25): a short text and an optional contact, sent with the app version and phone model.
+Future<void> showFeedbackSheet(BuildContext context, AppState s, String appVersion) => _sheet(context, _FeedbackSheet(s: s, appVersion: appVersion));
+
+class _FeedbackSheet extends StatefulWidget {
+  const _FeedbackSheet({required this.s, required this.appVersion});
+  final AppState s;
+  final String appVersion;
+  @override
+  State<_FeedbackSheet> createState() => _FeedbackSheetState();
+}
+
+class _FeedbackSheetState extends State<_FeedbackSheet> {
+  final _body = TextEditingController();
+  final _contact = TextEditingController();
+  bool _busy = false;
+  String? _err;
+
+  @override
+  void dispose() {
+    _body.dispose();
+    _contact.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final body = _body.text.trim();
+    if (body.isEmpty) {
+      setState(() => _err = L('写点什么再发送吧', 'Write something first'));
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _err = null;
+    });
+    try {
+      await widget.s.api.sendFeedback(body: body, contact: _contact.text.trim(), appVersion: widget.appVersion, device: await Native.device(), lang: Lang.en ? 'en' : 'zh');
+      HapticFeedback.mediumImpact();
+      if (!mounted) return;
+      Navigator.pop(context);
+      Island.done(L('反馈已收到', 'Feedback sent'), L('谢谢你，我们会认真看每一条', 'Thank you, we read every one'));
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _err = errorText(e);
+        });
+      }
+    }
+  }
+
+  InputDecoration _field(String hint) => InputDecoration(
+        counterText: '',
+        hintText: hint,
+        hintStyle: ts(15, w: FontWeight.w500, c: C.muted),
+        filled: true,
+        fillColor: C.surface,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
+      );
+
+  @override
+  Widget build(BuildContext context) => _frame(context, [
+        Text(L('意见反馈', 'Feedback'), style: ts(22, w: FontWeight.w800)),
+        const SizedBox(height: 6),
+        Text(L('哪里不好用、想要什么功能，都可以告诉我们。', 'Tell us what does not work well or what you would like to see.'), style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.5)),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _body,
+          autofocus: true,
+          maxLength: 2000,
+          minLines: 4,
+          maxLines: 8,
+          style: ts(16, w: FontWeight.w500, h: 1.45),
+          decoration: _field(L('你的想法', 'Your thoughts')),
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _contact,
+          maxLength: 120,
+          textInputAction: TextInputAction.done,
+          style: ts(15, w: FontWeight.w500),
+          decoration: _field(L('联系方式（选填，方便我们回复你）', 'Contact (optional, so we can reply)')),
+        ),
+        if (_err != null) ...[
+          const SizedBox(height: 10),
+          Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red)),
+        ],
+        const SizedBox(height: 18),
+        _primary(L('发送', 'Send'), onTap: _send, busy: _busy),
+      ]);
+}
 
 /// What the official shop wrote as its contact (free text, e.g. "Telegram @ownline_help" or an email). Offers copy,
 /// plus open when it holds a link, a Telegram handle or an email address.

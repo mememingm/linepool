@@ -8,7 +8,6 @@ import 'number_card.dart';
 import 'paint/skins.dart';
 import 'skin_sheet.dart';
 import 'reveal_stage.dart';
-import 'touch_fx.dart';
 import 'widgets.dart';
 import 'zoom_route.dart';
 import '../core/i18n.dart';
@@ -30,6 +29,7 @@ class GalleryPage extends StatelessWidget {
     // Show the number with the most history, so stars and polaroids have something to draw.
     final ls = state.visibleLeases.toList()..sort((x, y) => state.servicesFor(y).length.compareTo(state.servicesFor(x).length));
     final Lease? l = ls.isEmpty ? null : ls.first;
+    final unlocked = state.unlockedFaces;
     return Scaffold(
       backgroundColor: C.bg,
       body: Stack(children: [
@@ -46,34 +46,35 @@ class GalleryPage extends StatelessWidget {
               Text(L('卡面图鉴', 'Card gallery'), style: ts(24, w: FontWeight.w800, ls: -.4)),
             ]),
             const SizedBox(height: 6),
-            Text(l == null ? L('开卡后，卡面会画上你自己号码的数据', 'Once you have a number, faces are drawn from its own data') : L('用 ${state.titleOf(l)} 的数据画出来的样子。轻点卡片看看它的反应；长按重播开卡动画。在号码详情页可以更换', 'Drawn from ${state.titleOf(l)}. Tap a card to see it react; long-press to replay the reveal. Change faces on the number\'s page'), style: ts(13.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
+            Text(L('已解锁 ${unlocked.length} / ${pickerSkins.length}。开卡包会随机开出卡面，开到过的才能在这里查看；长按一张重播开卡动画', 'Unlocked ${unlocked.length} / ${pickerSkins.length}. Packs reveal a random face; only faces you have opened show here. Long-press one to replay the reveal'), style: ts(13.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
             for (final skin in pickerSkins) ...[
               const SizedBox(height: 26),
               Center(
-                child: GestureDetector(
-                  onLongPress: () => _demoReveal(context, skin),
-                  child: TouchFx(
-                  skin: skin,
-                  child: NumberCard(
-                    width: w,
-                    face: CardFace(
-                      national: l?.national ?? '2135550147',
-                      area: l?.area ?? '213',
-                      skin: skin,
-                      name: l == null ? L('示例', 'Sample') : state.titleOf(l),
-                      days: l?.active == true ? l!.daysLeft : 30,
-                      services: l == null ? const [] : state.servicesFor(l),
-                      issued: l?.startedAt.toLocal(),
-                    ),
-                  ),
-                ),
-                ),
+                child: unlocked.contains(skin)
+                    ? GestureDetector(
+                        onLongPress: () => _demoReveal(context, skin),
+                        child: NumberCard(
+                          width: w,
+                          face: CardFace(
+                            national: l?.national ?? '2135550147',
+                            area: l?.area ?? '213',
+                            skin: skin,
+                            name: l == null ? L('示例', 'Sample') : state.titleOf(l),
+                            days: l?.active == true ? l!.daysLeft : 30,
+                            services: l == null ? const [] : state.servicesFor(l),
+                            issued: l?.startedAt.toLocal(),
+                          ),
+                        ),
+                      )
+                    : _Locked(width: w, tier: faceTier(skin)),
               ),
               const SizedBox(height: 12),
               Row(children: [
-                Text(skinNames[skin]!, style: ts(17, w: FontWeight.w800)),
+                Text(unlocked.contains(skin) ? skinNames[skin]! : L('未解锁', 'Locked'), style: ts(17, w: FontWeight.w800, c: unlocked.contains(skin) ? C.ink : C.muted)),
                 const SizedBox(width: 10),
-                Expanded(child: Text(skinStory[skin] ?? '', style: ts(13, w: FontWeight.w500, c: C.muted), maxLines: 2)),
+                Text(tierLabel(skin), style: ts(12.5, w: FontWeight.w700, c: faceTier(skin) == 3 ? const Color(0xFFB8913C) : C.muted)),
+                const SizedBox(width: 10),
+                Expanded(child: Text(unlocked.contains(skin) ? skinStory[skin] ?? '' : L('开卡包时可能开到', 'May turn up in a pack'), style: ts(13, w: FontWeight.w500, c: C.muted), maxLines: 2)),
               ]),
             ],
           ],
@@ -82,6 +83,31 @@ class GalleryPage extends StatelessWidget {
       ]),
     );
   }
+}
+
+/// 静态 / 动态 ★ … ★★★, the face's tier (also used by the picker).
+String tierLabel(Skin s) {
+  final t = faceTier(s);
+  return t == 0 ? L('静态', 'Static') : L('动态 ${'★' * t}', 'Animated ${'★' * t}');
+}
+
+/// A face this account hasn't opened: a blank card back with a lock; nothing to tap.
+class _Locked extends StatelessWidget {
+  const _Locked({required this.width, required this.tier});
+  final double width;
+  final int tier;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: width,
+        height: width / cardRatio,
+        decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(24), border: Border.all(color: C.line)),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          const Icon(Icons.lock_rounded, size: 30, color: C.muted),
+          const SizedBox(height: 10),
+          Text(tier == 0 ? '?' : '★' * tier, style: ts(16, w: FontWeight.w800, c: C.muted)),
+        ]),
+      );
 }
 
 /// Replays the pack-opening moment with a sample number, so the animation can be seen without buying.
@@ -111,10 +137,10 @@ class _ReplayState extends State<_Replay> {
   @override
   Widget build(BuildContext context) => RevealStage(
         key: ValueKey(_n),
-        national: '2135558888',
+        national: '2135550147',
         days: 30,
         skin: widget.skin,
-        rare: _n.isOdd,
+        rare: false,
         onAgain: () => setState(() => _n++),
         onGo: () => Navigator.pop(context),
       );

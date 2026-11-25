@@ -89,6 +89,8 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
   String? _leaseId;
   int _days = 30;
   bool _rare = false;
+  Skin _face = Skin.street;
+  bool _faceNew = false;
   int _round = 0;
   TierStock? _stock;
   List<AreaStock> _areas = const [];
@@ -425,8 +427,10 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
   }
 
   void _open() {
-    final rest = _number!.substring(3);
-    _rare = RegExp(r'(\d)\1{2,}|520|1314|8888|6666').hasMatch(rest);
+    _rare = isLuckyNumber(_number!);
+    final id = _leaseId;
+    _face = id == null ? AppState.defaultSkinFor(_number!) : packFaceFor(id, _number!);
+    _faceNew = id != null && widget.state.recordPackFace(id, _face);
     HapticFeedback.heavyImpact();
     setState(() => _tornAway = true);
     // Let the strip fly off and the pack drop before the stage takes over.
@@ -738,8 +742,9 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
         child: RevealStage(
           national: _number!,
           days: _days,
-          skin: _leaseId == null ? Skin.cloud : AppState.defaultSkinFor(_leaseId!),
+          skin: _face,
           rare: _rare,
+          faceNew: _faceNew,
           onAgain: _reset,
           onGo: () {
             final id = _leaseId;

@@ -106,7 +106,8 @@ class Api {
   }
 
   /// Whether a session cookie is stored, so start-up can skip the login screen without waiting for the network.
-  Future<bool> hasSession() => _withCookies(() async => (await _jar.loadForRequest(Uri.parse(base))).isNotEmpty);
+  Future<bool> hasSession() => _withCookies(() async =>
+      (await _jar.loadForRequest(Uri.parse(base))).any((c) => c.name != 'ol_invite' && c.value.isNotEmpty));
 
   Future<dynamic> _req(String method, String path, {Object? body, String? idempotency}) async {
     final requests = _requests;
@@ -263,6 +264,16 @@ class Api {
   /// The name shown in 我的 and to the shop (1–80 characters).
   Future<void> updateDisplayName(String name) => _req('PATCH', '/account/profile', body: {'field': 'displayName', 'displayName': name});
 
+  /// Sends feedback from 我的 → 意见反馈 (stored on the server, read in the admin console).
+  Future<void> sendFeedback({required String body, String? contact, String? appVersion, String? device, String? lang}) => _req('POST', '/ownline/feedback', body: {
+        'body': body,
+        if (contact != null && contact.isNotEmpty) 'contact': contact,
+        'source': 'APP',
+        if (appVersion != null && appVersion.isNotEmpty) 'appVersion': appVersion,
+        if (device != null && device.isNotEmpty) 'device': device.length > 80 ? device.substring(0, 80) : device,
+        'lang': ?lang,
+      });
+
   /// How buyers reach support: the official shop's contact line from its profile ('' when none was entered).
   Future<String> supportContact() async {
     final d = await _req('GET', '/ownline/site');
@@ -282,9 +293,18 @@ class Api {
     return ([for (final x in d['items'] as List) Msg.fromJson(x as Map<String, dynamic>)], d['nextCursor'] as String?);
   }
 
+  /// Asks the carrier for this number's quota now (the server allows one check per number every 30 seconds).
+  /// Returns UPDATED, NO_DATA or TOO_SOON.
+  Future<String> refreshQuota(String leaseId) async {
+    final d = await _req('POST', '/ownline/leases/${Uri.encodeComponent(leaseId)}/quota/refresh', body: <String, dynamic>{}) as Map;
+    return d['result'] as String? ?? 'NO_DATA';
+  }
+
   /// [ids] limits it to those messages (at most 200); without it every message of the lease is marked.
-  Future<void> markRead(String leaseId, {List<String>? ids}) =>
-      _req('POST', '/ownline/leases/${Uri.encodeComponent(leaseId)}/messages/read', body: <String, dynamic>{'ids': ?ids});
+  Future<int> markRead(String leaseId, {List<String>? ids}) async {
+    final d = await _req('POST', '/ownline/leases/${Uri.encodeComponent(leaseId)}/messages/read', body: <String, dynamic>{'ids': ?ids}) as Map;
+    return (d['updated'] as num).toInt();
+  }
 
   // ------------------------------------------------------------------ buying (tier selling: pick → hold → order)
   Future<TierStock> tiers({String? area}) async => TierStock.fromJson(await _req('GET', '/ownline/catalog/tiers${area == null ? '' : '?area=$area'}') as Map<String, dynamic>);
@@ -420,9 +440,29 @@ String errorText(Object e) {
     'PRICE_CHANGED': L('价格刚刚更新，请再试一次', 'The price just changed, please try again'),
     'PLAN_UNAVAILABLE': L('这个时长现在买不了，换一个试试', 'This length isn\'t available now, try another'),
     'LEASE_NOT_RENEWABLE': L('这个号码现在不能续费', 'This number can\'t be renewed right now'),
+    'IDEMPOTENCY_CONFLICT': L('这笔请求已经处理过，请关闭后刷新查看', 'This request was already processed; close and refresh to check'),
     'RECHARGE_DISABLED': L('充值暂未开放', 'Top-ups are not open yet'),
     'RECHARGE_AMOUNT_INVALID': L('充值金额不在允许范围内', 'That amount is outside the allowed range'),
     'PAYMENT_PROVIDER_UNAVAILABLE': L('支付通道暂时不可用，请稍后再试', 'Payments are unavailable right now, please try again later'),
+    // Launch campaigns (services/core/src/ownline/campaigns.ts).
+    'FEEDBACK_TOO_MANY': L('今天发的反馈有点多了，明天再来吧', 'That is a lot of feedback for one day; please try again tomorrow'),
+    'CAMPAIGN_CLOSED': L('活动现在没有开放', 'This offer is not open right now'),
+    'GIFT_CODE_INVALID': L('这个兑换码不存在，请检查一下', 'This code does not exist, please check it'),
+    'GIFT_CODE_EXPIRED': L('这个兑换码已经过期了', 'This code has expired'),
+    'GIFT_CODE_USED': L('这个兑换码已经被用过了', 'This code has already been used'),
+    'GIFT_CODE_ALREADY_REDEEMED': L('你已经用过这一批的兑换码了', 'You have already used a code from this batch'),
+    'GIFT_CODE_DEVICE_USED': L('这台手机已经用过这一批的兑换码了', 'This phone has already used a code from this batch'),
+    'GIFT_CODE_LOCKED': L('输错次数太多，请一小时后再试', 'Too many wrong codes; try again in an hour'),
+    'SELF_SERVICE_REQUIRED': L('这个账号不能使用兑换码', 'This account can\'t use gift codes'),
+    'TRIAL_NOT_ELIGIBLE': L('体验号只给还没有拿过号码的账号', 'The trial number is for accounts that haven\'t had a number yet'),
+    'TRIAL_SOLD_OUT': L('体验号已经领完了', 'All trial numbers have been claimed'),
+    'TRIAL_TODAY_SOLD_OUT': L('今天的体验号领完了，明天再来', 'Today\'s trial numbers are gone; try again tomorrow'),
+    'TRIAL_DEVICE_USED': L('这台手机已经领过体验号了', 'This phone has already claimed a trial number'),
+    'TRIAL_NETWORK_LIMIT': L('这个网络今天领得太多了，请换个网络或明天再试', 'Too many trial numbers from this network today'),
   };
-  return known[e.code] ?? e.message;
+  final hit = known[e.code];
+  if (hit != null) return hit;
+  // The server writes its messages in English; a Chinese screen never shows them raw.
+  if (!Lang.en && !RegExp(r'[一-鿿]').hasMatch(e.message)) return '操作没有成功，请稍后再试（${e.code}）';
+  return e.message;
 }

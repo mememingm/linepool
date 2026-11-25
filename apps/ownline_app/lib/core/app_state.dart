@@ -10,11 +10,69 @@ import 'models.dart';
 import 'i18n.dart';
 import 'native.dart';
 
-enum Skin { aurora, holo, noir, city, paper, glass, gold, print, stars, passport, sky, titanium, street, cloud, guofeng, crimson, twin, hill, silver }
+// The older faces stay in the enum only so their drawing code compiles; since 2026-11-24 nothing offers or assigns them.
+enum Skin { aurora, holo, noir, city, paper, glass, gold, print, stars, passport, sky, titanium, street, cloud, guofeng, crimson, twin, hill, silver, tide, gilt, trail, eclipse, shark, gate, airmail, frost }
+
+/// 日蚀 is meant to become a lucky-number face; until then everyone can pick it (2026-11-24). Set to false to take it
+/// out of the picker and of ordinary numbers' pack draws (lucky numbers can still draw it).
+const eclipseForEveryone = true;
+
+/// Launch period (2026-11-25): every face can be used on any number, unlocked or not. Set to false and the picker only
+/// offers faces this account has opened.
+const facesFreeForNow = true;
+
+/// Face tiers (2026-11-25): 0 = static, 1 = 潮汐/霜花, 2 = 星轨/字符鲨鱼, 3 = 日蚀. 霜花 replaced 鎏金 the same day.
+int faceTier(Skin s) => switch (s) {
+      Skin.tide || Skin.frost => 1,
+      Skin.trail || Skin.shark => 2,
+      Skin.eclipse => 3,
+      _ => 0,
+    };
+bool isAnimatedFace(Skin s) => faceTier(s) > 0;
+
+/// Static faces: what a number gets by default (self-pick, trial numbers, numbers from before the packs drew faces).
+const staticSkins = [Skin.street, Skin.gate, Skin.airmail];
+
+/// The faces on offer, in picker and gallery order: static first, then each animated tier.
+const currentSkins = [Skin.street, Skin.gate, Skin.airmail, Skin.tide, Skin.frost, Skin.trail, Skin.shark, Skin.eclipse];
+
+/// The same rule as the pack's gold reveal: a run of three or more, or 520 / 1314 / 8888 / 6666 after the area code.
+bool isLuckyNumber(String national) {
+  final rest = national.length > 3 ? national.substring(3) : national;
+  return RegExp(r'(\d)\1{2,}|520|1314|8888|6666').hasMatch(rest);
+}
+
+/// The face a pack reveals for this number, and the face the number wears from then on (2026-11-25: every number,
+/// also self-picked, trial and older numbers, wears what this draw gives it). Stable per number. Ordinary
+/// numbers are mostly static; lucky numbers always draw an animated face, with better odds on the higher tiers. The
+/// odds are not shown anywhere (blind box, fixed price).
+Skin packFaceFor(String leaseId, String national) {
+  final h = leaseId.codeUnits.fold<int>(7, (a, b) => (a * 131 + b) & 0x7fffffff);
+  final roll = h % 100;
+  final pick = (h ~/ 100) % 2;
+  final lucky = isLuckyNumber(national);
+  final int tier;
+  if (lucky) {
+    tier = roll < 55 ? 1 : roll < 88 ? 2 : 3;
+  } else {
+    final t = roll < 70 ? 0 : roll < 90 ? 1 : roll < 98 ? 2 : 3;
+    tier = t == 3 && !eclipseForEveryone ? 2 : t;
+  }
+  return switch (tier) {
+    0 => staticSkins[(h ~/ 100) % staticSkins.length],
+    1 => pick == 0 ? Skin.tide : Skin.frost,
+    2 => pick == 0 ? Skin.trail : Skin.shark,
+    _ => Skin.eclipse,
+  };
+}
+
+/// 鎏金 was retired on 2026-11-25; a number that had opened or picked it wears 霜花, which took its place.
+String? _retired(String? name) => name == 'gilt' ? 'frost' : name;
 
 Map<Skin, String> get skinNames => {
   Skin.aurora: L('极光', 'Aurora'), Skin.holo: L('镭射', 'Holo'), Skin.noir: L('黑金', 'Noir'), Skin.city: L('城市', 'City'), Skin.paper: L('回执', 'Receipt'), Skin.glass: L('冰川', 'Glacier'), Skin.gold: L('金卡', 'Gold'),
   Skin.print: L('指纹', 'Print'), Skin.stars: L('星图', 'Star map'), Skin.passport: L('护照', 'Passport'), Skin.sky: L('时区', 'Time zone'), Skin.titanium: L('钛金', 'Titanium'), Skin.street: L('涂鸦', 'Graffiti'), Skin.cloud: L('云海', 'Cloud sea'), Skin.guofeng: L('国风', 'Ink'), Skin.crimson: L('赤夜', 'Crimson night'), Skin.twin: L('双生', 'Twin'), Skin.hill: L('风丘', 'Wind hill'), Skin.silver: L('银冠', 'Silver crown'),
+  Skin.tide: L('潮汐', 'Tide'), Skin.gilt: L('鎏金', 'Gilt'), Skin.trail: L('星轨', 'Star trails'), Skin.eclipse: L('日蚀', 'Eclipse'), Skin.shark: L('字符鲨鱼', 'ASCII shark'), Skin.gate: L('金门', 'Golden Gate'), Skin.airmail: L('航空信', 'Airmail'), Skin.frost: L('霜花', 'Frost'),
 };
 
 /// A new SMS that carries a code, raised while the app is open.
@@ -65,6 +123,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   /// in another app, short enough not to drain the battery.
   static const waitWindow = Duration(minutes: 10);
   Timer? _waitEnd;
+  String? _waitingLeaseId;
   bool _background = false;
   bool get _waiting => _waitEnd?.isActive ?? false;
   ({Future<void> future, bool full})? _sync;
@@ -82,8 +141,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       _prefs = prefs;
       for (final k in _prefs!.getKeys().where((k) => k.startsWith('skin:'))) {
         final v = _prefs!.getString(k);
-        final s = Skin.values.where((e) => e.name == v);
+        final s = Skin.values.where((e) => e.name == _retired(v));
         if (s.isNotEmpty) _skins[k.substring(5)] = s.first;
+      }
+      for (final k in _prefs!.getKeys().where((k) => k.startsWith('drawn:'))) {
+        final v = _prefs!.getString(k);
+        final s = Skin.values.where((e) => e.name == _retired(v));
+        if (s.isNotEmpty) _drawn[k.substring(6)] = s.first;
       }
       for (final k in _prefs!.getKeys().where((k) => k.startsWith('name:'))) {
         final v = _prefs!.getString(k);
@@ -140,16 +204,36 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Tells the server the messages of [l] were seen (clears the unread count shown on the website too).
   final Set<String> _marking = {};
+  final Map<String, Set<String>> _seenLocal = {};
+  final Map<String, DateTime> _markRetryAt = {};
   /// Only the messages this phone has actually loaded are marked, never older ones it has not shown.
   Future<void> markSeen(Lease l) async {
-    if (user == null || l.unread == 0) return;
+    if (user == null || l.unread == 0 || _marking.contains(l.id)) return;
+    final retryAt = _markRetryAt[l.id];
+    if (retryAt != null && DateTime.now().isBefore(retryAt)) return;
     final scope = session;
-    final ids = [for (final m in messages[l.id] ?? const <Msg>[]) if (m.readAt == null && !m.id.startsWith('demo-')) m.id].take(200).toList();
-    if (ids.isEmpty || !_marking.add(l.id)) return;
+    final seen = _seenLocal[l.id];
+    final ids = (messages[l.id] ?? const <Msg>[])
+        .where((m) => m.readAt == null && !(seen?.contains(m.id) ?? false) && !m.id.startsWith('demo-'))
+        .take(200)
+        .map((m) => m.id)
+        .toList();
+    if (ids.isEmpty) return;
+    _marking.add(l.id);
     try {
-      await api.markRead(l.id, ids: ids);
+      final updated = await api.markRead(l.id, ids: ids);
+      if (!_isCurrent(scope)) return;
+      _markRetryAt.remove(l.id);
+      final index = leases.indexWhere((lease) => lease.id == l.id && lease.status != 'RELEASED');
+      if (index < 0) return;
+      (_seenLocal[l.id] ??= {}).addAll(ids);
+      // A concurrent list refresh may already have counted the read. Apply the delta only to the original snapshot.
+      if (updated > 0 && identical(leases[index], l)) {
+        leases[index] = Lease.fromJson({...l.raw, 'unread': (l.unread - updated).clamp(0, l.unread)});
+        notifyListeners();
+      }
     } catch (_) {
-      // Not important enough to bother the user; it is retried next time the number is opened.
+      if (_isCurrent(scope)) _markRetryAt[l.id] = DateTime.now().add(const Duration(seconds: 30));
     } finally {
       if (_isCurrent(scope)) _marking.remove(l.id);
     }
@@ -164,7 +248,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final l = _prefs!.getString('cache:leases');
       if (l != null) leases = [for (final x in jsonDecode(l) as List) Lease.fromJson(x as Map<String, dynamic>)];
-      for (final x in leases) {
+      for (final x in visibleLeases) {
         final m = _prefs!.getString('cache:msgs:${x.id}');
         if (m == null) continue;
         messages[x.id] = [for (final y in jsonDecode(m) as List) Msg.fromJson(y as Map<String, dynamic>)];
@@ -191,6 +275,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _older.clear();
     _pagedOlder.clear();
     _marking.clear();
+    _seenLocal.clear();
+    _markRetryAt.clear();
     _pendingMessages.clear();
     _sync = null;
     offline = false;
@@ -333,6 +419,20 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       final usable = unseen.where((a) => DateTime.now().difference(a.msg.receivedAt.toLocal()).inMinutes < 10).toList()
         ..sort((a, b) => b.msg.receivedAt.compareTo(a.msg.receivedAt));
       if (usable.isNotEmpty) _arrivals.add(usable.first);
+      if (full) {
+        final visibleIds = visible.map((l) => l.id).toSet();
+        _seenLocal.removeWhere((id, _) => !visibleIds.contains(id));
+        _markRetryAt.removeWhere((id, _) => !visibleIds.contains(id));
+        final prefs = _prefs;
+        if (prefs != null) {
+          const prefix = 'cache:msgs:';
+          await Future.wait([
+            for (final key in prefs.getKeys())
+              if (key.startsWith(prefix) && !visibleIds.contains(key.substring(prefix.length))) prefs.remove(key),
+          ]);
+          if (!_isCurrent(scope)) return;
+        }
+      }
       final e = failure;
       if (e == null) {
         error = null;
@@ -363,6 +463,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final quiet = <Msg>[];
     for (final m in items.reversed) {
       if (!_seen.add(m.id) || m.code == null) continue;
+      // A full refresh only presents its newest code, but any new code for the waiting number ends its wait.
+      if (_waitingLeaseId == l.id) _stopWaiting();
       if (announce) {
         _arrivals.add(Arrival(l, m));
       } else {
@@ -424,50 +526,94 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void waitForCode(Lease l) {
     if (user == null) return;
     Native.askNotify();
-    Native.waitStart('+1 ${formatNational(l.national)}');
+    Native.waitStart(
+      '+1 ${formatNational(l.national)}',
+      title: L('等验证码中', 'Waiting for a code'),
+      channelName: L('等验证码', 'Waiting for codes'),
+    );
     _waitEnd?.cancel();
+    _waitingLeaseId = l.id;
     _waitEnd = Timer(waitWindow, _stopWaiting);
   }
 
   void _stopWaiting() {
     _waitEnd?.cancel();
     _waitEnd = null;
+    _waitingLeaseId = null;
     Native.waitStop();
     if (_background) _poll?.cancel();
   }
 
   void _notifyInBackground(Arrival a) {
-    if (!_background || a.demo) return;
+    if (!_background) return;
     final code = a.msg.code;
     Native.code(
       title: code == null ? a.msg.who.label : L('${a.msg.who.label} 验证码 $code', '${a.msg.who.label} code $code'),
-      body: L('发至 ${formatNational(a.lease.national)}', 'To ${formatNational(a.lease.national)}'),
+      body: L('发至 ${formatNational(a.lease.national)}${a.demo ? ' · 演示' : ''}', 'To ${formatNational(a.lease.national)}${a.demo ? ' · demo' : ''}'),
+      copyLabel: L('复制', 'Copy'),
       code: code,
     );
-    if (_waiting) _stopWaiting();
   }
 
   Skin skinOf(Lease l) {
     final chosen = _skins[l.id];
-    // 国风 was retired (2026-11-23); a number someone had set to it falls back to its own default face.
-    return chosen == null || chosen == Skin.guofeng ? defaultSkinFor(l.id) : chosen;
+    // A face that is no longer offered (or no longer free and not unlocked) falls back to the number's own face.
+    if (chosen != null && currentSkins.contains(chosen) && canUseFace(chosen)) return chosen;
+    return _drawn[l.id] ?? packFaceFor(l.id, l.national);
   }
 
-  /// Stable per number (not by list position, which shifts every time a number is bought). The pack reveal uses it
-  /// too, so the face you open is the face the number keeps.
-  static Skin defaultSkinFor(String leaseId) {
-    // Still eight slots, so every other number keeps the face it already had; the slot that was 国风 (retired
-    // 2026-11-23) now picks one of the seven from the rest of the hash.
-    const faces = [Skin.street, Skin.cloud, Skin.stars, Skin.crimson, Skin.twin, Skin.hill, Skin.silver];
-    final h = leaseId.codeUnits.fold<int>(0, (a, b) => (a * 31 + b) & 0xfffffff);
-    final slot = h % 8;
-    return slot < faces.length ? faces[slot] : faces[(h ~/ 8) % faces.length];
+  /// Static, stable per number; only for a reveal that has no number id yet.
+  static Skin defaultSkinFor(String key) {
+    final h = key.codeUnits.fold<int>(0, (a, b) => (a * 31 + b) & 0xfffffff);
+    return staticSkins[h % staticSkins.length];
   }
 
   void setSkin(Lease l, Skin s) {
     _skins[l.id] = s;
     _prefs?.setString('skin:${l.id}', s.name);
     notifyListeners();
+  }
+
+  /// Faces drawn by pack reveals, per number; the number keeps the face it was opened with.
+  final Map<String, Skin> _drawn = {};
+
+  /// Faces this account has opened, kept on this phone (keyed by email, so another account on the same phone
+  /// starts its own collection).
+  final Set<Skin> _unlocked = {};
+  String? _unlockedFor;
+
+  String get _unlockKey => 'faces:${user?.email ?? ''}';
+
+  void _loadUnlocked() {
+    final key = _unlockKey;
+    if (_unlockedFor == key) return;
+    _unlockedFor = key;
+    _unlocked
+      ..clear()
+      ..addAll((_prefs?.getStringList(key) ?? const <String>[]).map((n) => Skin.values.where((e) => e.name == _retired(n))).expand((e) => e));
+  }
+
+  /// What the gallery shows: faces opened from packs, plus the faces this account's numbers wear by default.
+  Set<Skin> get unlockedFaces {
+    _loadUnlocked();
+    return {
+      ..._unlocked,
+      for (final l in leases) _drawn[l.id] ?? packFaceFor(l.id, l.national),
+    };
+  }
+
+  bool canUseFace(Skin s) => facesFreeForNow || unlockedFaces.contains(s);
+
+  /// Called when a pack reveals [leaseId]: records its face and unlocks it. Returns true when the face is new to
+  /// this account.
+  bool recordPackFace(String leaseId, Skin s) {
+    final isNew = !unlockedFaces.contains(s);
+    _drawn[leaseId] = s;
+    _prefs?.setString('drawn:$leaseId', s.name);
+    _unlocked.add(s);
+    _prefs?.setStringList(_unlockKey, _unlocked.map((e) => e.name).toList());
+    notifyListeners();
+    return isNew;
   }
 
   /// The user's own label for a number ("注册 OpenAI 用"), kept on this device only.
@@ -498,7 +644,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Plays the arrival animation with a sample message (labelled 演示) so the effect can be seen without an SMS.
-  void demoArrival(Lease l) {
+  /// [later]: the sample arrives after 5 s, so it can be seen with the app in the background (system notification).
+  void demoArrival(Lease l, {bool later = false}) {
+    if (later) {
+      // Like a real code: the waiting service keeps the app alive in the background, so the notification can show.
+      waitForCode(l);
+      Timer(const Duration(seconds: 5), () => demoArrival(l));
+      return;
+    }
     const samples = [('Discord', 'Your Discord security code is 384920', '384920'), ('Google', 'G-662190 is your Google verification code', '662190'), ('Tinder', 'Your Tinder code is 1314', '1314')];
     final s = samples[DateTime.now().second % samples.length];
     final m = Msg(id: 'demo-${DateTime.now().microsecondsSinceEpoch}', sender: '22395', body: s.$2, code: s.$3, receivedAt: DateTime.now(), readAt: null);

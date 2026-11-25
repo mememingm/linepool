@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/api.dart';
 import '../core/app_state.dart';
@@ -28,82 +31,169 @@ class _RenewSheet extends StatefulWidget {
   State<_RenewSheet> createState() => _RenewSheetState();
 }
 
+typedef _PendingRenewal = ({String key, RenewOption option});
+
 class _RenewSheetState extends State<_RenewSheet> {
   List<RenewOption>? _opts;
   bool _renewable = true;
   int _sel = 0;
   bool _busy = false;
   String? _err;
-  /// One key per quote: a retry of the same quote replays the order; a new quote gets a new key.
-  String _key = uuid4();
+  bool _loading = false;
+  bool _loadFailed = false;
+  late final Object _session;
+  late final String? _storageKey;
+  final _prefs = SharedPreferencesAsync();
+  _PendingRenewal? _pending;
+
+  bool get _current => mounted && _session == widget.s.session;
+  bool get _unknown => _pending != null;
+  String get _unconfirmed => L(
+    '暂时不确定是否已扣款。再点一次可确认这笔续费，不会重复扣款。',
+    'We couldn’t confirm whether you were charged. Tap again to check this renewal without paying twice.',
+  );
 
   @override
   void initState() {
     super.initState();
+    _session = widget.s.session;
+    final account = widget.s.user?.raw['id'];
+    _storageKey = account is String && account.isNotEmpty
+        ? 'pending:renew:${Api.base}:$account:${widget.lease.id}'
+        : null;
     _loadOptions();
   }
 
-  /// [note] replaces the error line after loading (used to explain a re-quote). Keeps the chosen length if it is still offered.
   Future<void> _loadOptions({String? note}) async {
-    final keepDays = _opts == null || _opts!.isEmpty ? null : _opts![_sel].days;
+    if (!_current || _loading) return;
+    final keepDays = _opts?.elementAtOrNull(_sel)?.days;
+    setState(() {
+      _loading = true;
+      _loadFailed = false;
+      _err = null;
+    });
+    _PendingRenewal? pending;
     try {
-      final r = await widget.s.api.renewalOptions(widget.lease.id);
-      if (!mounted) return;
+      final key = _storageKey;
+      if (key == null) throw StateError('Missing account ID');
+      final saved = await _prefs.getString(key);
+      if (!_current) return;
+      if (saved != null) {
+        final data = jsonDecode(saved) as Map<String, dynamic>;
+        pending = (key: data['key'] as String, option: RenewOption.fromJson(data));
+      }
+      final (renewable, options) = await widget.s.api.renewalOptions(widget.lease.id);
+      if (!_current) return;
+      final attempt = pending;
+      final i = options.indexWhere((o) => attempt == null
+          ? o.days == keepDays
+          : o.days == attempt.option.days && o.quoteVersion == attempt.option.quoteVersion);
       setState(() {
-        _renewable = r.$1;
-        _opts = r.$2;
-        final i = keepDays == null ? -1 : r.$2.indexWhere((x) => x.days == keepDays);
-        _sel = i >= 0 ? i : 0;
-        _key = uuid4();
-        _err = note;
+        _pending = attempt;
+        _renewable = renewable;
+        _opts = attempt != null && (!renewable || i < 0) ? [attempt.option] : options;
+        _sel = i >= 0 && (attempt == null || renewable) ? i : 0;
+        _err = attempt == null ? note : _unconfirmed;
       });
     } catch (e) {
-      if (mounted) setState(() => _err = errorText(e));
+      if (!_current) return;
+      final attempt = pending;
+      setState(() {
+        _pending = attempt;
+        _opts = attempt == null ? _opts : [attempt.option];
+        if (attempt != null) _sel = 0;
+        _loadFailed = attempt == null;
+        _err = attempt == null ? errorText(e) : _unconfirmed;
+      });
+    } finally {
+      if (_current) setState(() => _loading = false);
     }
   }
 
   int get _balance => widget.s.user?.pointsBalance ?? 0;
 
   Future<void> _pay() async {
-    final o = _opts?[_sel];
-    if (o == null || _busy) return;
-    if (o.points > _balance) {
+    final o = _pending?.option ?? _opts?.elementAtOrNull(_sel);
+    final storageKey = _storageKey;
+    if (!_current || o == null || storageKey == null || _busy || _loading || _loadFailed) return;
+    final s = widget.s;
+    if (!_unknown && o.points > _balance) {
       Navigator.pop(context);
-      openTopUp(context, widget.s);
+      openTopUp(context, s);
       return;
     }
     setState(() {
       _busy = true;
       _err = null;
     });
+    final retrying = _unknown;
+    final attempt = _pending ?? (key: uuid4(), option: o);
     try {
-      final order = await widget.s.api.renew(widget.lease.id, o, _key);
-      if (order.status == 'FAILED') throw ApiError(409, 'X', order.failureReason ?? L('续费没有成功，钱已退回余额', 'The renewal didn\'t go through; the money is back in your balance'));
+      if (!retrying) {
+        await _prefs.setString(storageKey, jsonEncode({
+          'key': attempt.key,
+          'days': o.days,
+          'quoteVersion': o.quoteVersion,
+          'points': o.points,
+          'newExpiresAt': o.newExpiresAt.toIso8601String(),
+        }));
+      }
+      _pending = attempt;
+      if (!mounted || _session != s.session || ModalRoute.of(context)?.isCurrent != true) return;
+      final order = await s.api.renew(widget.lease.id, o, attempt.key);
+      if (_session != s.session) return;
+      if (order.status == 'FAILED') throw ApiError(409, 'RENEWAL_FAILED', order.failureReason ?? L('续费没有成功，钱已退回余额', 'The renewal didn\'t go through; the money is back in your balance'));
+      await _forgetPending(storageKey, attempt.key);
+      if (_session != s.session) return;
       HapticFeedback.heavyImpact();
       final until = order.expiresAt ?? o.newExpiresAt;
       Island.show(IslandSize.mid, Center(child: Text(L('续费成功，到期延至 ${fullDate(until.toLocal())}', 'Renewed — now expires ${fullDate(until.toLocal())}'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 2200));
-      widget.s.refreshUser();
-      widget.s.refresh();
-      if (mounted) Navigator.pop(context);
+      s.refreshUser();
+      s.refresh();
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
     } catch (e) {
+      if (_session != s.session) return;
+      // A gateway or rate limit can reject the replay before the server gets to look up the original order.
+      final rejected = e is ApiError && (const {
+        'RENEWAL_FAILED', 'PRICE_CHANGED', 'PLAN_UNAVAILABLE', 'INSUFFICIENT_POINTS',
+        'LEASE_NOT_FOUND', 'LEASE_NOT_RENEWABLE', 'IDEMPOTENCY_CONFLICT',
+      }.contains(e.code) || (!retrying && e.status >= 400 && e.status < 500 && e.status != 408 && e.code != 'REQUEST_FAILED'));
+      if (_unknown && rejected) {
+        try {
+          await _forgetPending(storageKey, attempt.key);
+        } catch (_) {
+          if (_current) setState(() => _err = _unconfirmed);
+          return;
+        }
+      }
+      if (!_current) return;
       HapticFeedback.heavyImpact();
       if (e is ApiError && (e.code == 'PRICE_CHANGED' || e.code == 'PLAN_UNAVAILABLE')) {
-        // Nothing was charged: fetch today's price and let the buyer confirm it.
         await _loadOptions(note: L('价格刚更新，已换成最新价格，确认后再付一次', 'The price just changed; here is the new one — confirm to pay'));
-      } else if (mounted) {
-        setState(() => _err = errorText(e));
+      } else if (retrying && rejected) {
+        await _loadOptions(note: errorText(e));
+      } else {
+        setState(() => _err = _unknown ? _unconfirmed : errorText(e));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_current) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _forgetPending(String storageKey, String key) async {
+    final saved = await _prefs.getString(storageKey);
+    if (saved != null && (jsonDecode(saved) as Map)['key'] == key) {
+      await _prefs.remove(storageKey);
+    }
+    _pending = null;
   }
 
   @override
   Widget build(BuildContext context) {
     final opts = _opts;
-    final o = opts == null || opts.isEmpty ? null : opts[_sel];
-    final short = o != null && o.points > _balance;
-    return Container(
+    final o = _pending?.option ?? opts?.elementAtOrNull(_sel);
+    final short = !_unknown && o != null && o.points > _balance;
+    final sheet = Container(
       margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
       padding: EdgeInsets.fromLTRB(22, 10, 22, 20 + MediaQuery.paddingOf(context).bottom),
       decoration: BoxDecoration(color: C.sheet, borderRadius: BorderRadius.circular(32)),
@@ -117,15 +207,15 @@ class _RenewSheetState extends State<_RenewSheet> {
           const SizedBox(height: 2),
           Text(L('+1 ${formatNational(widget.lease.national)} · 现在 ${widget.lease.active ? '${widget.lease.daysLeft} 天后到期' : '已到期'}', '+1 ${formatNational(widget.lease.national)} · ${widget.lease.active ? 'expires in ${widget.lease.daysLeft} days' : 'expired'}'), style: ts(14, w: FontWeight.w500, c: C.muted)),
           const SizedBox(height: 18),
-          if (opts == null && _err == null)
+          if (_loading)
             const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(strokeWidth: 2.4, color: C.ink)))
-          else if (opts != null && (!_renewable || opts.isEmpty))
+          else if (!_loadFailed && opts != null && !_unknown && (!_renewable || opts.isEmpty))
             Text(L('这个号码现在不能续费。', 'This number can\'t be renewed right now.'), style: ts(15, w: FontWeight.w600))
-          else if (opts != null)
+          else if (!_loadFailed && opts != null)
             for (var i = 0; i < opts.length; i++) ...[
               Press(
                 scale: .98,
-                onTap: () {
+                onTap: _busy || _unknown ? null : () {
                   HapticFeedback.selectionClick();
                   setState(() => _sel = i);
                 },
@@ -150,8 +240,10 @@ class _RenewSheetState extends State<_RenewSheet> {
               const SizedBox(height: 10),
             ],
           if (_err != null) Padding(padding: const EdgeInsets.only(top: 4, bottom: 8), child: Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red))),
+          if (_loadFailed)
+            TextButton(onPressed: _busy ? null : _loadOptions, child: Text(L('重试', 'Retry'))),
           const SizedBox(height: 8),
-          if (o != null) ...[
+          if (o != null && !_loading && !_loadFailed && (_renewable || _unknown)) ...[
             Row(children: [
               Text(L('余额 ${usd(_balance)}', 'Balance ${usd(_balance)}'), style: ts(13.5, w: FontWeight.w600, c: short ? C.red : C.muted)),
               const Spacer(),
@@ -166,12 +258,13 @@ class _RenewSheetState extends State<_RenewSheet> {
                 decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
                 child: _busy
                     ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-                    : Text(short ? L('余额不足，去充值', 'Low balance — top up') : L('支付 ${usd(o.points)} 续费', 'Pay ${usd(o.points)} to renew'), style: ts(16, w: FontWeight.w800, c: Colors.white)),
+                    : Text(_unknown ? L('确认这笔续费', 'Check this renewal') : short ? L('余额不足，去充值', 'Low balance — top up') : L('支付 ${usd(o.points)} 续费', 'Pay ${usd(o.points)} to renew'), style: ts(16, w: FontWeight.w800, c: Colors.white)),
               ),
             ),
           ],
         ]),
       ),
     );
+    return PopScope(canPop: !_busy, child: sheet);
   }
 }

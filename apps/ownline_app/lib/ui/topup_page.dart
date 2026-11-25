@@ -51,9 +51,6 @@ class _TopUpPageState extends State<TopUpPage> {
   void initState() {
     super.initState();
     _load();
-    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _order != null) setState(() {});
-    });
   }
 
   @override
@@ -80,13 +77,26 @@ class _TopUpPageState extends State<TopUpPage> {
     }
   }
 
-  void _show(RechargeOrder o) {
+  void _show(RechargeOrder? o) {
+    _poll?.cancel();
+    _clock?.cancel();
     setState(() {
       _order = o;
       _resume = null;
     });
-    _poll?.cancel();
+    if (o == null || o.failed) return;
+    if (o.done) {
+      HapticFeedback.heavyImpact();
+      unawaited(widget.state.refreshUser());
+      return;
+    }
+    // The payment window can close before the server settles the order.
     _poll = Timer.periodic(const Duration(seconds: 5), (_) => _check(silent: true));
+    if (o.expiresAt == null || o.received || o.timedOut) return;
+    _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (o.timedOut) timer.cancel();
+      setState(() {});
+    });
   }
 
   int? get _chosen {
@@ -95,8 +105,11 @@ class _TopUpPageState extends State<TopUpPage> {
     final t = _custom.text.trim();
     if (t.isNotEmpty) {
       final v = double.tryParse(t);
-      if (v == null) return null;
-      return (v * math.pow(10, ov.digits)).round();
+      if (v == null || !v.isFinite || v <= 0) return null;
+      final scaled = v * math.pow(10, ov.digits);
+      if (!scaled.isFinite || scaled > 1e12) return null;
+      final minor = scaled.round();
+      return minor > 0 ? minor : null;
     }
     return _amount;
   }
@@ -118,7 +131,7 @@ class _TopUpPageState extends State<TopUpPage> {
     try {
       final o = await widget.state.api.createRecharge(a, key);
       _try = null;
-      HapticFeedback.mediumImpact();
+      if (!o.done) HapticFeedback.mediumImpact();
       if (!mounted) return;
       _show(o);
       if (o.address == null && o.redirectUrl != null) {
@@ -148,26 +161,28 @@ class _TopUpPageState extends State<TopUpPage> {
         ],
       ),
     );
-    if (ok != true || !mounted) return;
+    if (ok != true || !mounted || _busy) return;
+    final current = _order ?? _resume;
+    if (current == null || current.id != o.id || current.done || current.failed) return;
     setState(() => _busy = true);
     try {
       final n = await widget.state.api.cancelRecharge(o.id);
-      if (!mounted) return;
-      if (!n.failed) {
-        // Already paid (or the gateway saw the transfer meanwhile): keep showing it so it can be credited.
-        if (_order?.id == n.id) setState(() => _order = n);
+      if (!mounted || (_order ?? _resume)?.id != o.id || _order?.done == true) return;
+      if (n.status != 'CANCELLED') {
+        _show(n);
         return;
       }
-      _poll?.cancel();
       HapticFeedback.mediumImpact();
-      setState(() {
-        if (_order?.id == n.id) _order = null;
-        if (_resume?.id == n.id) _resume = null;
-      });
+      _show(null);
       Island.show(IslandSize.mid, Center(child: Text(L('订单已取消', 'Order cancelled'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1600));
     } catch (e) {
-      if (mounted) setState(() => _err = errorText(e));
-      if (e is ApiError && e.code == 'RECHARGE_ALREADY_PAID') _check(silent: true);
+      if (!mounted || (_order ?? _resume)?.id != o.id) return;
+      if (e is ApiError && e.code == 'RECHARGE_ALREADY_PAID') {
+        if (_order == null) _show(o);
+        await _check(silent: true);
+      } else {
+        setState(() => _err = errorText(e));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -186,17 +201,9 @@ class _TopUpPageState extends State<TopUpPage> {
     _checking = true;
     try {
       final n = await widget.state.api.refreshRecharge(o.id);
-      if (!mounted) return;
-      final cur = _order;
-      if (cur == null || cur.id != o.id || cur.done || cur.failed) return;
-      setState(() => _order = n);
-      if (n.done) {
-        _poll?.cancel();
-        HapticFeedback.heavyImpact();
-        widget.state.refreshUser();
-      } else if (n.failed) {
-        _poll?.cancel();
-      } else if (!silent) {
+      if (!mounted || !identical(_order, o)) return;
+      _show(n);
+      if (!n.done && !n.failed && !silent) {
         Island.show(IslandSize.mid, Center(child: Text(L('还没到账，区块确认通常要 1–3 分钟', 'Not arrived yet — confirmation usually takes 1–3 minutes'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1800));
       }
     } catch (e) {
@@ -258,11 +265,15 @@ class _TopUpPageState extends State<TopUpPage> {
       );
     }
     final open = _resume;
+    final digits = ov.digits;
+    final amountPattern = digits == 0 ? RegExp(r'^\d*$') : RegExp('^\\d*(?:\\.\\d{0,$digits})?\$');
     return Column(key: const ValueKey('choose'), crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (open != null) ...[
         Press(
           scale: .98,
-          onTap: () => _show(open),
+          onTap: () {
+            if (!_busy) _show(open);
+          },
           child: Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(20)),
@@ -335,7 +346,11 @@ class _TopUpPageState extends State<TopUpPage> {
       const SizedBox(height: 12),
       TextField(
         controller: _custom,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        keyboardType: TextInputType.numberWithOptions(decimal: digits > 0),
+        inputFormatters: [
+          TextInputFormatter.withFunction((oldValue, newValue) =>
+              amountPattern.hasMatch(newValue.text) ? newValue : oldValue),
+        ],
         style: ts(16, w: FontWeight.w700),
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
@@ -381,7 +396,13 @@ class _TopUpPageState extends State<TopUpPage> {
         const SizedBox(height: 20),
         Text(L('到账了', 'Arrived'), style: ts(26, w: FontWeight.w800)),
         const SizedBox(height: 6),
-        Text(L('余额 +${usd(o.points)}，现在是 ${usd(widget.state.user?.pointsBalance ?? 0)}', 'Balance +${usd(o.points)}, now ${usd(widget.state.user?.pointsBalance ?? 0)}'), style: ts(15, w: FontWeight.w500, c: C.muted)),
+        ListenableBuilder(
+          listenable: widget.state,
+          builder: (_, _) {
+            final balance = usd(widget.state.user?.pointsBalance ?? 0);
+            return Text(L('余额 +${usd(o.points)}，现在是 $balance', 'Balance +${usd(o.points)}, now $balance'), style: ts(15, w: FontWeight.w500, c: C.muted));
+          },
+        ),
         const SizedBox(height: 30),
         InkButton(L('完成', 'Done'), onTap: () => Navigator.pop(context)),
       ]);
@@ -400,7 +421,7 @@ class _TopUpPageState extends State<TopUpPage> {
               style: ts(15, w: FontWeight.w600, h: 1.6)),
         ),
         const SizedBox(height: 16),
-        InkButton(L('重新充值', 'Start again'), onTap: () => setState(() => _order = null)),
+        InkButton(L('重新充值', 'Start again'), onTap: () => _show(null)),
       ]);
     }
     if (o.received || o.timedOut) {
@@ -427,7 +448,9 @@ class _TopUpPageState extends State<TopUpPage> {
         if (o.timedOut) ...[
           const SizedBox(height: 6),
           Press(
-            onTap: () => setState(() => _order = null),
+            onTap: () {
+              if (!_busy) _show(null);
+            },
             child: Container(height: 52, alignment: Alignment.center, child: Text(L('重新充值', 'Start again'), style: ts(15, w: FontWeight.w800, c: C.blue))),
           ),
           _cancelLink(o),

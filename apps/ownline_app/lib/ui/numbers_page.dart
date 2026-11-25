@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../core/api.dart';
 import '../core/app_state.dart';
 import '../core/areas.dart';
 import '../core/digest.dart';
@@ -140,7 +141,7 @@ class NumbersPage extends StatelessWidget {
         decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
         child: Column(children: [
           for (var i = 0; i < list.length; i++) ...[
-            if (i > 0) const Padding(padding: EdgeInsets.only(left: 88), child: Divider(height: 1, thickness: 1, color: C.hair)),
+            if (i > 0) const Padding(padding: EdgeInsets.only(left: 14), child: Divider(height: 1, thickness: 1, color: C.hair)),
             _Row(state: state, l: list[i], index: offset + i, onOpen: () => openNumber(context, state, list[i], onOpenInbox)),
           ],
         ]),
@@ -155,11 +156,16 @@ class _Row extends StatelessWidget {
   final VoidCallback onOpen;
   @override
   Widget build(BuildContext context) {
-    final (label, color) = switch (l.status) {
+    var (label, color) = switch (l.status) {
       'ACTIVE' => (l.daysLeft <= 7 ? L('${l.daysLeft} 天后到期', 'Expires in ${l.daysLeft} days') : L('${l.daysLeft} 天', '${l.daysLeft} days'), l.daysLeft <= 7 ? C.red : C.muted),
       'HELD' => (L('保留到 ${l.holdUntil.toLocal().month}/${l.holdUntil.toLocal().day}', 'Held until ${l.holdUntil.toLocal().month}/${l.holdUntil.toLocal().day}'), C.amber),
       _ => (L('已释放', 'Released'), C.muted),
     };
+    // Quota trouble outranks the days: a number with no quota left receives nothing.
+    final q = l.status == 'RELEASED' ? null : l.quota;
+    if (q != null && q.known && (q.exhausted || q.low)) {
+      (label, color) = q.exhausted ? (L('短信额度用完了', 'SMS quota used up'), C.red) : (L('$label · 额度剩 ${q.remaining} 条', '$label · ${q.remaining} SMS left'), color == C.red ? C.red : C.amber);
+    }
     final warn = color != C.muted;
     // People tell numbers apart by what they used them for, so the services lead the second line.
     final services = state.servicesFor(l);
@@ -175,18 +181,16 @@ class _Row extends StatelessWidget {
       builder: (_, v, child) => Opacity(opacity: v.clamp(0.0, 1.0), child: Transform.translate(offset: Offset(0, (1 - v) * 18), child: child)),
       child: Press(
         scale: .98,
+        onDown: () => prebakeCard(CardFace(national: l.national, area: l.area, skin: state.skinOf(l), name: '', days: null, services: services, issued: l.startedAt.toLocal()), detailCardWidth(context)),
         onTap: onOpen,
         child: Padding(
           padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
           child: Row(children: [
-            // A flat tile in the card's two colours with its area code (2026-11-24: the shrunken card art read as a smudge).
-            _AreaTile(colors: skinAmbient(state.skinOf(l), areaInfo(l.area)), area: l.area),
-            const SizedBox(width: 14),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
                   // Shrinks instead of running into the days label when the system font is large.
-                  Text(formatNational(l.national), maxLines: 1, softWrap: false, style: ts(15, f: F.disp, w: FontWeight.w500)),
+                  Text(formatNational(l.national), maxLines: 1, softWrap: false, style: ts(17, ls: .2).copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
                   if (nick != null) ...[
                     const SizedBox(width: 8),
                     Expanded(child: Text(nick, maxLines: 1, style: ts(13, w: FontWeight.w500, c: C.muted), overflow: TextOverflow.ellipsis)),
@@ -221,29 +225,21 @@ class _Row extends StatelessWidget {
   }
 }
 
-class _AreaTile extends StatelessWidget {
-  const _AreaTile({required this.colors, required this.area});
-  final List<Color> colors;
-  final String area;
-  @override
-  Widget build(BuildContext context) => Container(
-        width: 44,
-        height: 44,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
-          gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [colors[0], colors[1]]),
-        ),
-        child: Text(area, style: ts(13, f: F.mono, c: Colors.white)),
-      );
-}
-
 /// During the flight always draw the big card, scaled to the moving box (the thumbnail has no number on it).
 Widget cardFlight(BuildContext _, Animation<double> _, HeroFlightDirection dir, BuildContext from, BuildContext to) =>
     FittedBox(child: ((dir == HeroFlightDirection.push ? to : from).widget as Hero).child);
 
-void openNumber(BuildContext context, AppState s, Lease l, ValueChanged<Lease> onOpenInbox) {
+/// How wide a number's own page draws its card.
+double detailCardWidth(BuildContext context) => math.min(MediaQuery.sizeOf(context).width - 56, 400.0);
+
+Future<void> openNumber(BuildContext context, AppState s, Lease l, ValueChanged<Lease> onOpenInbox) async {
   HapticFeedback.selectionClick();
+  // The row started drawing this card when the finger landed; give it a moment to finish so the zoom never draws it.
+  try {
+    await prebakeCard(CardFace(national: l.national, area: l.area, skin: s.skinOf(l), name: '', days: null, services: s.servicesFor(l), issued: l.startedAt.toLocal()), detailCardWidth(context))
+        .timeout(const Duration(milliseconds: 250));
+  } catch (_) {}
+  if (!context.mounted) return;
   // The row grows into the page (zoom_route.dart), the way the other pages open.
   Navigator.of(context).push(ZoomRoute<void>(builder: (_) => NumberDetailPage(state: s, leaseId: l.id, onOpenInbox: onOpenInbox)));
 }
@@ -267,8 +263,7 @@ class NumberDetailPage extends StatelessWidget {
 
   Widget _detail(BuildContext context, Lease l) {
     final top = MediaQuery.paddingOf(context).top;
-    final vw = MediaQuery.sizeOf(context).width;
-    final cardW = math.min(vw - 56, 400.0);
+    final cardW = detailCardWidth(context);
     final skin = state.skinOf(l);
     final glow = skinAmbient(skin, areaInfo(l.area));
     final msgs = state.messages[l.id] ?? const <Msg>[];
@@ -361,6 +356,10 @@ class NumberDetailPage extends StatelessWidget {
             ]),
             const SizedBox(height: 28),
             _validity(context, l, unused: services.isEmpty),
+            if (l.status != 'RELEASED') ...[
+              const SizedBox(height: 12),
+              _QuotaCard(state: state, lease: l),
+            ],
             // Nothing bound: the validity card already says so.
             if (services.isNotEmpty) ...[
               const SizedBox(height: 28),
@@ -580,5 +579,104 @@ class NumberDetailPage extends StatelessWidget {
       ),
     );
     if (v != null) state.setNickname(l, v);
+  }
+}
+
+/// SMS quota, as on the web's number page: what is left of the carrier's count, when it last synced, and a button
+/// that asks the carrier again (the server allows one check per number every 30 seconds).
+class _QuotaCard extends StatefulWidget {
+  const _QuotaCard({required this.state, required this.lease});
+  final AppState state;
+  final Lease lease;
+  @override
+  State<_QuotaCard> createState() => _QuotaCardState();
+}
+
+class _QuotaCardState extends State<_QuotaCard> {
+  bool _busy = false;
+  String? _note;
+
+  Future<void> _check() async {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _busy = true;
+      _note = null;
+    });
+    String note;
+    try {
+      final r = await widget.state.api.refreshQuota(widget.lease.id);
+      note = switch (r) {
+        'UPDATED' => L('已更新为最新额度', 'Quota updated'),
+        'TOO_SOON' => L('刚查过，30 秒后可以再查', 'Just checked — try again in 30 s'),
+        _ => L('运营商还没有返回这个号码的额度，稍后再试', 'No quota reported for this number yet — try later'),
+      };
+      await widget.state.refresh();
+    } catch (e) {
+      note = errorText(e);
+    }
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _note = note;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = widget.lease.quota;
+    final known = q != null && q.known;
+    final c = !known ? C.muted : q.exhausted ? C.red : q.low ? C.amber : C.ink;
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          if (known) ...[
+            Text('${q.remaining}', style: ts(36, w: FontWeight.w800, c: c, ls: -1, h: 1)),
+            const SizedBox(width: 6),
+            Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(L('/ ${q.total} 条短信额度', '/ ${q.total} SMS left'), style: ts(14, w: FontWeight.w600, c: C.muted))),
+          ] else
+            Text(L('短信额度暂时查不到', 'SMS quota unavailable'), style: ts(16, w: FontWeight.w800)),
+          const Spacer(),
+          Press(
+            onTap: _busy ? null : _check,
+            child: Container(
+              height: 40,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: C.hair, borderRadius: BorderRadius.circular(99)),
+              child: Text(_busy ? L('查询中…', 'Checking…') : L('查询额度', 'Check'), style: ts(14, w: FontWeight.w800)),
+            ),
+          ),
+        ]),
+        if (known) ...[
+          const SizedBox(height: 14),
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: q.share),
+            duration: const Duration(milliseconds: 900),
+            curve: M.ease,
+            builder: (_, v, _) => Container(
+              height: 8,
+              decoration: BoxDecoration(color: const Color(0x12000000), borderRadius: BorderRadius.circular(4)),
+              alignment: Alignment.centerLeft,
+              child: FractionallySizedBox(widthFactor: math.max(v, .02), child: Container(decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(4)))),
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+        Text(
+          _note ??
+              (known && q.exhausted
+                  ? L('额度用完了，号码收不到新短信，只会收到运营商的提示', 'Quota used up — no new messages except carrier notices')
+                  : known && q.low
+                      ? L('额度不多了', 'Running low')
+                      : q?.updatedAt != null
+                          ? L('运营商计数，${ago(q!.updatedAt!.toLocal())}更新', 'Counted by the carrier, updated ${ago(q.updatedAt!.toLocal())}')
+                          : L('额度由运营商计数，定期同步', 'Counted by the carrier, synced periodically')),
+          style: ts(12.5, w: FontWeight.w500, c: known && (q.exhausted || q.low) && _note == null ? c : C.muted, h: 1.4),
+        ),
+      ]),
+    );
   }
 }

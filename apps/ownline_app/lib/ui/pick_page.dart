@@ -38,6 +38,7 @@ class _PickPageState extends State<PickPage> {
   final List<CatalogNumber> _items = [];
   String? _cursor, _err;
   bool _loading = false, _end = false;
+  _BuySheetRoute? _buySheet;
 
   /// Bumped on every new search so a slow answer for an old query is dropped.
   int _gen = 0;
@@ -104,20 +105,40 @@ class _PickPageState extends State<PickPage> {
   }
 
   Future<void> _open(CatalogNumber n) async {
+    final previous = _buySheet;
+    if (previous?.isActive ?? false) return;
     HapticFeedback.selectionClick();
-    final leaseId = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      barrierColor: const Color(0x4D0A0A0C),
-      builder: (_) => _BuySheet(s: widget.state, n: n, digits: _query),
+    final navigator = Navigator.of(context);
+    final pickRoute = ModalRoute.of<String>(context);
+    final localizations = MaterialLocalizations.of(context);
+    final s = widget.state, digits = _query;
+    final session = s.session;
+    final after = previous?.settled;
+    late final _BuySheetRoute route;
+    route = _BuySheetRoute(
+      builder: (_) => _BuySheet(s: s, n: n, digits: digits, route: route),
+      capturedThemes: InheritedTheme.capture(from: context, to: navigator.context),
+      barrierLabel: localizations.scrimLabel,
+      barrierOnTapHint: localizations.scrimOnTapHint(localizations.bottomSheetLabel),
+      after: after,
+      hasSession: () => identical(s.session, session),
     );
-    if (!mounted) return;
-    if (leaseId != null) {
-      Navigator.pop(context, leaseId);
-    } else {
-      // Someone may have bought it meanwhile, or the price moved: show the list as it is now.
-      _search();
+    _buySheet = route;
+    try {
+      final leaseId = await navigator.push(route);
+      if (leaseId != null && pickRoute != null && pickRoute.isActive && route.hasSession()) {
+        if (pickRoute.isCurrent) {
+          navigator.pop(leaseId);
+        } else {
+          navigator.removeRoute(pickRoute, leaseId);
+        }
+      } else if (mounted) {
+        // Someone may have bought it meanwhile, or the price moved: show the list as it is now.
+        _search();
+      }
+      await route.settled;
+    } finally {
+      if (identical(_buySheet, route)) _buySheet = null;
     }
   }
 
@@ -324,12 +345,72 @@ class NumberDigits extends StatelessWidget {
   }
 }
 
+class _BuySheetRoute extends ModalBottomSheetRoute<String> {
+  _BuySheetRoute({
+    required super.builder,
+    required super.capturedThemes,
+    required super.barrierLabel,
+    required super.barrierOnTapHint,
+    required this.after,
+    required this.hasSession,
+  }) : super(
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          modalBarrierColor: const Color(0x4D0A0A0C),
+        );
+
+  final Future<void>? after;
+  final bool Function() hasSession;
+  bool _busy = false;
+  Future<void>? work;
+
+  // The backend reuses a hold for the same number. Wait for the previous sheet's release before holding again.
+  Future<void> get settled async {
+    await completed;
+    await after;
+    await work;
+  }
+
+  bool get busy => _busy;
+  bool get canStartPurchase => isCurrent && !_busy;
+
+  set busy(bool value) {
+    if (value == _busy) return;
+    _busy = value;
+    changedExternalState();
+    if (value) {
+      // A drag that started before the sheet rebuilt may have moved the animation controller.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (isActive && _busy && !controller!.isAnimating && !controller!.isCompleted) controller!.forward();
+      });
+    }
+  }
+
+  @override
+  bool get barrierDismissible => !_busy;
+
+  @override
+  bool get enableDrag => !_busy;
+
+  @override
+  bool didPop(String? result) {
+    // The sheet's drag handler calls pop directly, including before the rebuilt sheet disables dragging.
+    // Session expiry also pops the checkout stack directly.
+    if (_busy && hasSession()) {
+      if (!controller!.isCompleted) controller!.forward();
+      return false;
+    }
+    return super.didPop(result);
+  }
+}
+
 /// Hold the number, choose a length, pay from the balance. Pops with the lease id on success.
 class _BuySheet extends StatefulWidget {
-  const _BuySheet({required this.s, required this.n, required this.digits});
+  const _BuySheet({required this.s, required this.n, required this.digits, required this.route});
   final AppState s;
   final CatalogNumber n;
   final String digits;
+  final _BuySheetRoute route;
   @override
   State<_BuySheet> createState() => _BuySheetState();
 }
@@ -337,13 +418,19 @@ class _BuySheet extends StatefulWidget {
 class _BuySheetState extends State<_BuySheet> {
   NumberHold? _hold;
   int _sel = 0;
-  bool _busy = false, _bought = false, _gone = false;
+  bool _bought = false, _gone = false;
   String? _err;
 
   /// One key per held number and chosen price; kept after a lost answer so the retry replays instead of buying twice.
   String? _key;
   String? _keyFor;
   bool _unknown = false;
+  late final AppState _state;
+  late final _BuySheetRoute _route;
+
+  bool get _isOpen => mounted && _route.isActive;
+  bool get _hasSession => _route.hasSession();
+  bool get _busy => _route.busy;
 
   int get _balance => widget.s.user?.pointsBalance ?? 0;
   Plan? get _plan => _hold == null || _hold!.plans.isEmpty ? null : _hold!.plans[_sel.clamp(0, _hold!.plans.length - 1)];
@@ -351,21 +438,41 @@ class _BuySheetState extends State<_BuySheet> {
   @override
   void initState() {
     super.initState();
-    _lock();
+    _state = widget.s;
+    _route = widget.route;
+    _route.work = _lock(widget.n.id, after: _route.after);
   }
 
   @override
   void dispose() {
-    final h = _hold;
-    if (h != null && !_bought && !_unknown) widget.s.api.releaseHold(h.id).catchError((_) {});
+    if (!_busy) {
+      final release = _releaseUnusedHold();
+      if (release != null) _route.work = release;
+    }
     super.dispose();
   }
 
-  Future<void> _lock({String? note}) async {
+  Future<void>? _releaseUnusedHold() {
+    final h = _hold;
+    if (h == null || _bought || _unknown) return null;
+    _hold = null;
+    if (!_hasSession) return null;
+    return _state.api.releaseHold(h.id).catchError((_) {});
+  }
+
+  Future<void> _lock(String numberId, {Future<void>? after, String? note}) async {
+    final api = _state.api;
+    if (after != null) await after;
+    if (!_isOpen || !_hasSession) return;
     final keepDays = _plan?.days;
     try {
-      final h = await widget.s.api.hold(widget.n.id);
-      if (!mounted) return;
+      final h = await api.hold(numberId);
+      if (!_hasSession) return;
+      if (!_isOpen) {
+        _hold = null;
+        await api.releaseHold(h.id).catchError((_) {});
+        return;
+      }
       final plans = [...h.plans]..sort((a, b) => a.days.compareTo(b.days));
       final i = keepDays == null ? -1 : plans.indexWhere((p) => p.days == keepDays);
       setState(() {
@@ -374,7 +481,7 @@ class _BuySheetState extends State<_BuySheet> {
         _err = note;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!_isOpen || !_hasSession) return;
       setState(() {
         _gone = e is ApiError && (e.code == 'NUMBER_TAKEN' || e.code == 'NUMBER_NOT_FOUND');
         _err = _gone ? L('这个号码刚被别人买走了，换一个吧', 'Someone just bought this number — pick another') : errorText(e);
@@ -388,9 +495,9 @@ class _BuySheetState extends State<_BuySheet> {
     return add > 0 ? L('剩余 ${p.firstDays} 天 + 续 $add 天', '${p.firstDays} days left + $add more') : L('剩余 ${p.firstDays} 天', '${p.firstDays} days left');
   }
 
-  Future<void> _pay() async {
+  void _pay() {
     final h = _hold, p = _plan;
-    if (h == null || p == null || _busy) return;
+    if (h == null || p == null || !_hasSession || !_route.canStartPurchase) return;
     if (!_unknown && p.points > _balance) {
       Navigator.pop(context);
       openTopUp(context, widget.s);
@@ -402,47 +509,76 @@ class _BuySheetState extends State<_BuySheet> {
       _keyFor = quote;
     }
     setState(() {
-      _busy = true;
+      _route.busy = true;
       _err = null;
     });
+    _route.work = _submit(h, p, widget.n.id, _key!);
+  }
+
+  Future<void> _submit(NumberHold h, Plan p, String numberId, String key) async {
+    final api = _state.api;
+    var pending = false;
     try {
-      var o = await widget.s.api.rent(h.id, p, _key!);
-      for (var i = 0; i < 12 && o.status == 'PENDING'; i++) {
+      var o = await api.rent(h.id, p, key);
+      pending = o.status == 'PENDING';
+      for (var i = 0; i < 12 && pending && _isOpen && _hasSession; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 1500));
-        o = await widget.s.api.order(o.id);
+        if (!_isOpen || !_hasSession) break;
+        o = await api.order(o.id);
+        pending = o.status == 'PENDING';
       }
-      if (o.status == 'PENDING') {
+      if (!_hasSession) return;
+      if (pending) {
         _unknown = true;
-        if (mounted) setState(() => _err = L('号码还在开通中，稍后会出现在「号码」页。再点一次只会查询这一单，不会重复扣款。', 'The number is still being set up and will appear under Numbers. Tapping again only checks this order — no second charge.'));
+        if (_isOpen) setState(() => _err = L('号码还在开通中，稍后会出现在「号码」页。再点一次只会查询这一单，不会重复扣款。', 'The number is still being set up and will appear under Numbers. Tapping again only checks this order — no second charge.'));
         return;
       }
       _unknown = false;
       if (o.status != 'COMPLETED') throw ApiError(409, 'ORDER_FAILED', o.failureReason ?? L('号码没有开通成功，扣款已退回余额', 'The number couldn\'t be set up; the charge went back to your balance'));
       _bought = true;
-      HapticFeedback.heavyImpact();
-      widget.s.refreshUser();
-      await widget.s.refresh();
-      if (mounted) Navigator.pop(context, o.leaseId);
+      if (_isOpen) HapticFeedback.heavyImpact();
+      unawaited(_state.refreshUser());
+      await _state.refresh();
+      if (_isOpen && _hasSession) {
+        if (_route.isCurrent) {
+          _route.busy = false;
+          _route.navigator!.pop(o.leaseId);
+        } else {
+          _route.navigator!.removeRoute(_route, o.leaseId);
+        }
+      }
     } catch (e) {
-      HapticFeedback.heavyImpact();
-      final lost = e is! ApiError || e.status == 0 || e.status >= 500;
-      if (lost) {
+      if (!_hasSession) return;
+      if (_isOpen) HapticFeedback.heavyImpact();
+      // A failed status lookup leaves the already accepted order unresolved.
+      if (pending || e is! ApiError || e.status == 0 || e.status >= 500) {
         _unknown = true;
-        if (mounted) setState(() => _err = L('网络中断，暂时不确定是否已扣款。再点一次只会查询这一单的结果，不会重复扣款。', 'The connection dropped, so it\'s not clear yet whether you were charged. Tapping again only checks this order — no second charge.'));
-      } else if (e.code == 'PRICE_CHANGED') {
-        _keyFor = null;
-        await _lock(note: L('价格刚更新，已换成最新价格，确认后再付', 'The price just changed; here is the new one — confirm to pay'));
-      } else if ((e.code == 'HOLD_EXPIRED' || e.code == 'HOLD_NOT_FOUND')) {
-        _keyFor = null;
-        await _lock(note: L('保留时间到了，已重新为你保留，确认后再付', 'The hold ran out; it\'s held again — confirm to pay'));
-      } else if (mounted) {
-        setState(() {
-          _gone = e.code == 'NUMBER_TAKEN';
-          _err = _gone ? L('这个号码刚被别人买走了，换一个吧', 'Someone just bought this number — pick another') : errorText(e);
-        });
+        if (_isOpen) setState(() => _err = L('网络中断，暂时不确定是否已扣款。再点一次只会查询这一单的结果，不会重复扣款。', 'The connection dropped, so it\'s not clear yet whether you were charged. Tapping again only checks this order — no second charge.'));
+      } else {
+        _unknown = false;
+        if (!_isOpen) return;
+        if (e.code == 'PRICE_CHANGED') {
+          _keyFor = null;
+          await _lock(numberId, note: L('价格刚更新，已换成最新价格，确认后再付', 'The price just changed; here is the new one — confirm to pay'));
+        } else if (e.code == 'HOLD_EXPIRED' || e.code == 'HOLD_NOT_FOUND') {
+          _keyFor = null;
+          await _lock(numberId, note: L('保留时间到了，已重新为你保留，确认后再付', 'The hold ran out; it\'s held again — confirm to pay'));
+        } else {
+          setState(() {
+            _gone = e.code == 'NUMBER_TAKEN';
+            _err = _gone ? L('这个号码刚被别人买走了，换一个吧', 'Someone just bought this number — pick another') : errorText(e);
+          });
+        }
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (_isOpen) {
+        setState(() => _route.busy = false);
+      } else if (_hasSession && _unknown) {
+        unawaited(_state.refreshUser());
+        unawaited(_state.refresh());
+      } else {
+        await _releaseUnusedHold();
+      }
     }
   }
 
@@ -451,7 +587,7 @@ class _BuySheetState extends State<_BuySheet> {
     final h = _hold, p = _plan;
     final short = p != null && !_unknown && p.points > _balance;
     final city = areaInfo(widget.n.area).kind != CityKind.generic ? L('${areaInfo(widget.n.area).city} · 区号 ${widget.n.area}', '${areaInfo(widget.n.area).city} · area code ${widget.n.area}') : L('区号 ${widget.n.area}', 'Area code ${widget.n.area}');
-    return Container(
+    final content = Container(
       margin: const EdgeInsets.fromLTRB(8, 0, 8, 8),
       padding: EdgeInsets.fromLTRB(22, 14, 22, 20 + MediaQuery.paddingOf(context).bottom),
       decoration: BoxDecoration(color: C.sheet, borderRadius: BorderRadius.circular(32)),
@@ -507,6 +643,7 @@ class _BuySheetState extends State<_BuySheet> {
         ],
       ]),
     );
+    return PopScope<String>(canPop: !_busy, child: content);
   }
 
   static String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';

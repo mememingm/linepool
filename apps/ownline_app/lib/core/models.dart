@@ -73,6 +73,32 @@ class Lease {
 
   /// Length of the paid span shown by the ring (at least 1 day).
   int get spanDays => math.max(1, (expiresAt.difference(startedAt).inHours / 24).round());
+
+  /// The carrier's SMS quota for this number (null when the server sent none).
+  Quota? get quota => raw['quota'] is Map ? Quota.fromJson((raw['quota'] as Map).cast<String, dynamic>()) : null;
+}
+
+/// SMS quota as the web shows it (contracts `ownlineQuotaSchema`): counted by the carrier, synced periodically.
+class Quota {
+  Quota({required this.state, required this.total, required this.remaining, required this.updatedAt});
+  final String state; // OK | EXHAUSTED | UNKNOWN
+  final int? total, remaining;
+  final DateTime? updatedAt;
+
+  factory Quota.fromJson(Map<String, dynamic> j) => Quota(
+        state: j['state'] as String? ?? 'UNKNOWN',
+        total: (j['total'] as num?)?.toInt(),
+        remaining: (j['remaining'] as num?)?.toInt(),
+        updatedAt: j['updatedAt'] == null ? null : DateTime.tryParse(j['updatedAt'] as String),
+      );
+
+  /// Known numbers to show; false means "暂时查不到".
+  bool get known => state != 'UNKNOWN' && total != null && remaining != null;
+  bool get exhausted => state == 'EXHAUSTED' || remaining == 0;
+
+  /// Under a fifth left (the web's warning line).
+  bool get low => known && !exhausted && total! > 0 && remaining! / total! < .2;
+  double get share => known && total! > 0 ? (remaining! / total!).clamp(0.0, 1.0) : 0;
 }
 
 class Msg {

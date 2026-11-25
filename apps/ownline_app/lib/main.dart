@@ -9,6 +9,7 @@ import 'core/theme.dart';
 import 'ui/ambient.dart';
 import 'ui/island.dart';
 import 'ui/login_page.dart';
+import 'ui/paint/new_faces.dart';
 import 'ui/shell.dart';
 import 'ui/splash.dart';
 import 'ui/update_sheet.dart';
@@ -26,6 +27,7 @@ Future<void> main() async {
   await Updater.init(); // version shown in 我的 and compared with the server's newest
   await Lang.load();
   await SplashPace.load();
+  await Faces.load(); // card-face shaders and grain
   runApp(const OwnLineApp());
 }
 

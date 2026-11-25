@@ -14,10 +14,10 @@ import 'ambient.dart';
 import 'island.dart';
 import 'messages_sheet.dart';
 import 'number_card.dart';
+import 'numbers_page.dart' show openNumber;
 import 'paint/skins.dart';
 import 'renew_sheet.dart';
 import 'splash.dart';
-import 'touch_fx.dart';
 import 'logo_refresh.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
@@ -129,9 +129,6 @@ class _InboxPageState extends State<InboxPage> {
         final i = _cur + d;
         if (i >= 0 && i < n) prebakeCard(_face(leases[i]), _cardW);
       }
-      for (final l in leases) {
-        prebakeCard(_face(l), 60);
-      }
     });
   }
 
@@ -146,7 +143,15 @@ class _InboxPageState extends State<InboxPage> {
     final i = leases.indexWhere((l) => l.id == a.lease.id);
     if (i < 0) return;
     final who = a.msg.who;
-    Island.show(
+    final code = a.msg.code;
+    if (code != null && code.isNotEmpty) {
+      // 2026-11-25: a code arrives on the dot-matrix island, then sits in a pill; a tap on the pill copies it.
+      Island.code(who, code, demo: a.demo, onTap: () {
+        copyCode(code);
+        if (mounted && identical(_showing, a)) _settle(copied: true);
+      });
+    } else {
+      Island.show(
       IslandSize.big,
       Row(children: [
         Ava.of(who, size: 44),
@@ -161,6 +166,7 @@ class _InboxPageState extends State<InboxPage> {
       ]),
       hold: const Duration(milliseconds: 3400),
     );
+    }
     HapticFeedback.heavyImpact();
     Future.delayed(const Duration(milliseconds: 120), HapticFeedback.lightImpact);
     if (i != _cur && _pc.hasClients) {
@@ -178,7 +184,7 @@ class _InboxPageState extends State<InboxPage> {
     if (a == null) return;
     _back?.cancel();
     Future.delayed(Duration(milliseconds: copied ? 320 : 0), () {
-      if (!mounted) return;
+      if (!mounted || !identical(_showing, a)) return;
       setState(() => _showing = null);
       _syncAmbient();
     });
@@ -187,27 +193,27 @@ class _InboxPageState extends State<InboxPage> {
       if (a.demo) s.insertLocal(a.lease, a.msg);
       setState(() => _highlight = a.msg.id);
       Future.delayed(const Duration(milliseconds: 2400), () {
-        if (mounted) setState(() => _highlight = null);
+        if (mounted && _highlight == a.msg.id) setState(() => _highlight = null);
       });
     });
   }
 
-  /// A tap is play: the face answers with its own effect (TouchFx), and a side card comes to the front.
-  /// Copying is deliberate, so it is a long press (user feedback 2026-11-23: a tap that copied felt wrong).
+  /// A tap on a side card brings it to the front (cards have no touch effects since 2026-11-24).
+  /// While a fresh code is showing on the front card, a tap copies it.
   void _tapCard(int i) {
-    if (i != _cur) _pc.animateToPage(i, duration: M.mid, curve: M.ease);
-  }
-
-  /// Long press on the front card copies what the user needs next: the code while one is showing, otherwise the
-  /// number itself (the first step of signing up somewhere). Changing the face lives on the number's own page.
-  void _holdCard(int i) {
-    if (i != _cur) return;
-    if (_showing != null) {
+    if (i != _cur) {
+      _pc.animateToPage(i, duration: M.mid, curve: M.ease);
+    } else if (_showing != null) {
       copyCode(_showing!.msg.code ?? '');
       _settle(copied: true);
-    } else {
-      _copyNumber(leases[i]);
     }
+  }
+
+  /// Long press on the front card opens the number's own page (2026-11-25; it used to copy). Copying stays on the
+  /// panel's 复制 / 复制号码 buttons.
+  void _holdCard(int i) {
+    if (i != _cur) return;
+    openNumber(context, s, leases[i], (l) => s.focusLease.value = l.id);
   }
 
   void _copyNumber(Lease l) {
@@ -284,7 +290,11 @@ class _InboxPageState extends State<InboxPage> {
                       highlight: latest != null && latest.id == _highlight,
                       error: msgs.isEmpty ? s.error : null,
                       onCopyNumber: () => _copyNumber(lease),
-                      onDemo: () => s.demoArrival(lease),
+                      onDemo: () {
+                        // Long-press 等验证码: a sample code in 5 s; switch away to see the system notification.
+                        s.demoArrival(lease, later: true);
+                        Island.show(IslandSize.mid, Center(child: Text(L('5 秒后来一条演示验证码', 'A sample code in 5 s'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1600));
+                      },
                       onRenew: () => showRenewSheet(context, s, lease),
                     ),
                     // With a single service the strip would only repeat the code above.
@@ -369,9 +379,7 @@ class _InboxPageState extends State<InboxPage> {
                 child: GestureDetector(
                   onTap: () => _tapCard(i),
                   onLongPress: () => _holdCard(i),
-                  child: TouchFx(
-                    skin: s.skinOf(l),
-                    child: NumberCard(
+                  child: NumberCard(
                         // The front card is drawn at once (never its placeholder colours): it is what the splash
                         // lands on and what the user looks at. Neighbours are baked ahead in the background.
                         eager: i == _cur,
@@ -380,7 +388,6 @@ class _InboxPageState extends State<InboxPage> {
                         back: _showing != null && _showing!.lease.id == l.id ? CodeBack(msg: _showing!.msg, lease: l, demo: _showing!.demo) : null,
                         face: _face(l),
                       ),
-                  ),
                 ),
               ),
             );

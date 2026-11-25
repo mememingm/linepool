@@ -1,7 +1,7 @@
 name: ownline_app
 description: "OwnLine Android app (Flutter). Same backend as apps/ownline-web."
 publish_to: 'none'
-version: 0.6.9+15
+version: 0.7.4+20
 
 environment:
   sdk: ^3.14.0
@@ -26,6 +26,11 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  shaders:
+    - shaders/tide.frag
+    - shaders/gilt.frag
+    - shaders/trail.frag
+    - shaders/eclipse.frag
   fonts:
     - family: Manrope
       fonts:
