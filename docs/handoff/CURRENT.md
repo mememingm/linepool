@@ -1,12 +1,16 @@
 # 今日现场（新会话第一份读物）
 
-> **更新：** 2026-11-12 · 买家端上线修复已提交（等码、内测加积分、首页按在售显示、买家文案、客服占位）；下一步是重启 LP API/Worker 后重新执行《上线前本地测试》。
+> **更新：** OwnLine 买家网页短信限流已在本地修复。全局收件箱改为批量查询，发布需同步更新 API 与网页，见 RUN-20261125-ownline-12016-web-sms-rate-limit。LP 买家端下一步为重启 LP API/Worker 后执行《上线前本地测试》。
 > **用途：** 新会话 5 分钟内知道“现在在哪、下一步做什么、什么不能碰”，然后直接开工。
 > **维护规则：** 本文件只保存**当前快照**，每次结束会话时**覆盖改写**，不追加历史。历史、证据和授权记录写进总执行文档 `lp-once-v41-master-plan.md` 的 10.3 节。本文与总文档冲突时，以总文档最新的 RUN 记录为准，并顺手修正本文。
 
 > **PingCode 接入资料** 源码在 `D:/PingCode-github`（`main`，`10f36e1`），公开应用 API 文档已导出到 `output/reports/pinclode-application-api.md`。见总文档 RUN-20261119-ownline-32436-01、RUN-20261119-ownline-32436-02。
 
-> **OwnLine 已切到腾讯云。** 公网入口 `https://www.mime.monster/`，线上版本 `2acd9c235d`（2026-11-23 审阅修复发布，APK `0.6.2+8`；迁移 072 未应用）。服务器、服务、数据库和 PinClode 待办见 [OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md)。
+> **OwnLine 官网运行于腾讯云。** 当前发布目录为 `20261125-logo-a`，公网入口 `https://www.mime.monster/`。服务器与服务状态见 [OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md)。
+
+> OwnLine 网页 A 版 Logo 已上线。公网浏览器验证首页浅色和深色页眉、登录页及标签页图标。见 RUN-20261125-ownline-464-logo-release。
+
+> OwnLine APK 发布传输已于 2026-11-25 调整。线上更新清单为 `0.7.2 (18)`。本机 SSH 到腾讯云走 `127.0.0.1:7897`，发布脚本在交互终端显示 SCP 进度。已验证代理登录及只读下载，下次实际发版时观察整包上传速度。见 RUN-20261125-ownline-12016-01。
 
 ---
 

@@ -406,6 +406,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-DB-REPORT | 用户可查看本地 HTML 数据库概况，区分入库日和短信发生日，略过低量表 | 单文件 `output/reports/ownline-db-overview-20261118.html` 已生成，内嵌 113 表精确计数及容量，默认显示 >10 行的 23 张表，支持搜索、排序、展开全部。11:33 只读快照：3 天入库、6 天短信、91,469 行、103.51 MiB。用户要求停止检查，未完成浏览器页面验收。RUN-20261118-ownline-21720-db-overview-html |
 | OWN-BUG-F2-F3 | 官方买家按本店租约可见且不能越权改积分；离线正确重试、恢复不自动上架 | 历史 OWS7/OWPC1 与 77/77 保留；28780 的事务连接复用、离线快照实际唤醒、积分 SQL 归属和只读入口修复已通过原类型/构建及隔离组件验证。32932 本轮已加载现有 API/Worker 产物，未运行资金、跨店或离线恢复业务场景；F1 未纳入修复。RUN-20261117-ownline-28780-db-fixes；RUN-20261117-ownline-32932-start-runtime |
 | OWN-LAN | 同事可从局域网官网进入 PC 登录流程 | HTTPS 首页在本机 Chrome 以 TLS 1.3 打开，目录 200，缺少 OAuth 状态的回调跳转至同一 HTTPS 主机的代理页。真实授权登录待 PC 应用发布后验收。RUN-20261118-ownline-7788-lan-https |
+| OWN-APP-REVIEW | OwnLine App 审阅 P1–P10、L1–L6 | 源码修复完成。Flutter 静态分析与 Android `assembleDebug` 通过，真机业务场景待验收。RUN-20261125-ownline-12016-app-review |
+| OWN-WEB-SMS-RATE | 多号码买家的轮询不再按号码增发请求，短信权限、旧页与新短信提醒可用 | 本地浏览器用 24 个号码核对全局批量请求、单号轮询、翻页和 429 恢复。只读 SQL 比对 3 个账号、27 个租约，批量与逐号首页各 295 条，结果无差异。RUN-20261125-ownline-12016-web-sms-rate-limit |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -451,7 +453,11 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine Box 前端 | 已发布本机的结账快捷充值改动 | 局域网入口加载 `index-DMzfKS0E.js`，结账包 `Checkout-BJsIvFCi.js` 含快捷充值弹窗。 | RUN-20261119-ownline-29012-box-quick-top-up |
 | PingCode 源码副本 | 已克隆 | `D:/PingCode-github`，`main` 与 `origin/main` 一致，工作区干净，HEAD `10f36e1`。 | RUN-20261119-ownline-32436-01 |
 | PingCode 公开应用 API 文档 | 已导出 Markdown | `output/reports/pinclode-application-api.md`，核对 7 个业务接口、速查表 12 个接口和 20 处代码示例。 | RUN-20261119-ownline-32436-02 |
-| OwnLine 腾讯云部署 | `www.mime.monster` 已运行 `2acd9c235d` | `43.153.7.111`，版本 `2acd9c235d`（2026-11-23 发布；上一版 `b83b56b` 保留）。Nginx、API、唯一 Worker、PostgreSQL 运行，公网 health `ok/ok/real`，首页与站点接口 200。迁移 072 已提交但**未应用**。[接手说明](OWNLINE-TENCENT-HANDOFF.md) | RUN-20261123-ownline-31680-review-fixes-deploy；RUN-20261119-ownline-29012-tencent |
+| OwnLine 腾讯云部署 | `www.mime.monster` 已运行 `20261125-logo-a` | 网页 Logo 从 `20261124-1945` 发布。API、Worker 运行，公网健康接口返回 `ok/ok/real`。[接手说明](OWNLINE-TENCENT-HANDOFF.md) | RUN-20261125-ownline-464-logo-release |
+| OwnLine APK 发布传输 | 本机代理和终端进度已验证 | 腾讯云 SSH 通过 `127.0.0.1:7897`，发布脚本启用 SCP 进度。线上清单为 `0.7.2 (18)`，整包上传速率待下次发版实测。 | RUN-20261125-ownline-12016-01 |
+| OwnLine 网页 Logo | A 版已上线并通过实页验证 | 首页浅色和深色页眉、登录页和标签页图标已核对。 | RUN-20261125-ownline-464-logo-release |
+| OwnLine App 审阅修复 | 本地源码、静态分析及 debug 构建通过 | 全部 16 项已回填报告。下一步按报告做真机回归，未安装或发布。 | RUN-20261125-ownline-12016-app-review |
+| OwnLine 网页短信限流 | 源码、本地构建与浏览器回归通过 | 24 个号码时每分钟自动短信读取约从 126 次降到 11 次。待授权同步发布 API 和网页，无迁移。 | RUN-20261125-ownline-12016-web-sms-rate-limit |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2481,6 +2487,40 @@ ALTER TABLE upstream_accounts
 
 - 用户要求为另一位接手者编写交接。新增 [OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md)，整理访问入口、服务与配置路径、数据来源、部署状态和 PinClode 待办。全局与 OwnLine 现场均新增文档入口。运行事实沿腾讯云切换记录，后续优先登记新登录回调并重新授权官方店账号 18。
 
+
+#### RUN-20261125-ownline-12016-01
+
+- 2026-11-25，`ownline-12016`，本地改动。用户要求在本次 APK 传完后，为腾讯云 SSH 配置本机代理，并显示后续发布的上传进度。
+- 改动前，线上 `latest.json` 返回 `0.7.2 (18)`，本机查看不到该发布脚本或 `scp` 进程。`127.0.0.1:7897` 已在监听。
+- 本机 `~/.ssh/config` 已为 `43.153.7.111` 配置 Git for Windows `connect.exe` 的 SOCKS 代理。`deploy/ownline-app-release.sh` 去掉 `scp -q`。
+- `ssh -G` 显示代理命令生效。Windows OpenSSH 与 Git Bash 均以既有主机密钥严格校验、批处理模式登录成功。`bash -n deploy/ownline-app-release.sh` 通过。Git Bash 中 SCP 只读下载更新清单，终端观察到百分比、速率与 ETA，清单为 `0.7.2 (18)`。
+- 本轮未重新发版、写服务器发布目录、操作数据库或提交。代理是连接前提，实际 APK 上传速率待下次发版时观察。
+- 已同步第 9 节和 `CURRENT.md`、`OWNLINE-CURRENT.md`。本轮无 R0–R5 验收项。
+
+#### RUN-20261125-ownline-464-logo
+
+- 用户发来旧页眉和标签页图标截图，要求重试替换。公开站点入口 `index-DxLgI78I.js` 内嵌旧页眉和旧 favicon。本地此前只重建组件库，网站产物仍包含旧图形。
+- `npm run build:web --workspace @ownline/ui-react` 成功，生成 `index-Dati8V2K.js`。Playwright 用本地站点响应验证了首页浅色和深色下的新页眉标志、可加载的 favicon 以及登录页小标志。
+- 本轮在本地构建和预览。官网发布待用户授权，届时从线上对应基线仅带入 `ownline-mark.svg`、`ownline-mark-small.svg` 和 `favicon.svg`。本地整包包含其他未发布的工作区改动。
+
+#### RUN-20261125-ownline-12016-app-review
+
+- 用户要求执行 `output/reports/ownline-app-code-review-20261124.md`。保留已有工作区改动，修复 P1–P10、L1–L6，范围为 Flutter App 与 Android 原生配置。
+- `flutter analyze --no-pub` 输出 `No issues found!`。`flutter build apk --debug --no-pub` 完成 `assembleDebug`，生成 `apps/ownline_app/build/app/outputs/flutter-apk/app-debug.apk`。
+- 已把逐项结果、文件清单和真机用例回填原报告。真机待核对弱网续费重放、自选号关窗、两号码前后台收码、同卡来码、充值和更新弹窗。本轮未安装、发布、提交、运行测试脚本或操作线上业务。
+
+#### RUN-20261125-ownline-464-logo-release
+
+- 用户授权仅发布 Logo。以线上 `20261124-1945` 为基线生成 `20261125-logo-a`，替换入口模块内的三个 SVG，并重新命名入口和依赖它的模块以避开一年期静态缓存。原静态资源保留。
+- 发布前校验入口摘要并原子切换 `current`。公网 HTML 引用 `index-DxLgI78I-logo-02641abb2ac3.js`，资源 SHA-256 与发布包一致，原资源仍返回 200。Playwright 验证首页两种主题的页眉、可解码的 favicon 与登录页 Logo。
+- 本次发布范围为静态资源。API 和 Worker 持续 active，公网健康接口返回 `ok/ok/real`。可将 `current` 原子切回 `20261124-1945` 回退网页版本。
+
+#### RUN-20261125-ownline-12016-web-sms-rate-limit
+
+- 用户看到号码详情的「尝试太频繁」。线上访问日志可见 24 个租约在同一分钟产生 126 次短信读取，其中 102 次为 429。原买家全局收件箱每 12 秒逐号请求，号码详情每 10 秒另查当前租约。
+- 新增买家 `GET /api/ownline/inbox`，每个租约仍取最近 30 条，复用原送达记录及租期可见性条件。在本地网页的全局收件箱、通知与号码摘要共用这一批数据。详情保留按租约查询及历史翻页，两个读取接口各自遵守 429 的 `Retry-After`。
+- 共享契约、API、OwnLine 网页构建及网页 `tsc --noEmit` 通过。本地浏览器加载构建产物，以 24 个号码的模拟数据验证初次读取和首轮刷新合计 2 次收件箱请求、2 次当前号码请求，其余号码无逐号请求。历史翻页、429 冷却与自动恢复、其他号码的新验证码提醒均通过。线上只读 SQL 对 3 个账号、27 个租约比对，新旧各 295 条且差异为 0。
+- 本轮无数据库迁移或业务写入。官网待授权同步更新 API 与网页。工作区有其他未发布改动，发布时从线上基线提取本轮补丁。
 
 ## 11. 给后续 agent 的启动提示词
 

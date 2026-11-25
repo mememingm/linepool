@@ -11,7 +11,7 @@ OwnLine 已从 Simular Box 切换到腾讯云，当前站点是 **[https://www.m
 | DNS | `www.mime.monster` 的 A 记录指向 `43.153.7.111` |
 | 公网入口 | Nginx 在 TCP `80` 和 `443` 提供服务。`80` 保留 ACME 验证路径，其余请求跳转 HTTPS。腾讯云实例防火墙已允许公网 IPv4 访问 `443` |
 | TLS | Let’s Encrypt 已签发 `www.mime.monster` 证书，由 `certbot.timer` 定期续签，部署钩子重载 Nginx |
-| 线上版本 | `ba0a51b`，发布目录 `/srv/ownline/releases/ba0a51b`，软链接 `/srv/ownline/current` 指向该目录 |
+| 线上版本 | `20261125-logo-a`，发布目录 `/srv/ownline/releases/20261125-logo-a`，软链接 `/srv/ownline/current` 指向该目录 |
 | 前端 | Nginx 提供 `/srv/ownline/current/apps/ownline-web/web-dist`，站点配置 `/etc/nginx/sites-available/ownline` |
 | API | `ownline-api.service`，监听 `127.0.0.1:3030`，由 Nginx 转发 `/api/` |
 | Worker | `ownline-worker.service`，运行用户 `ownline`，只保留一个实例 |
@@ -212,4 +212,24 @@ curl -fsS https://www.mime.monster/api/health
 - 核对：API/Worker active；health `ok/ok/real`；首页 200；公网 `POST /api/ownline/webhooks/pingcode-app` 返回业务 API 的 404 NOT_FOUND（未设 `OWNLINE_PC_APP_WEBHOOK_SECRET` 时按设计关闭）；重启后 2 分钟内无 warning 以上日志。
 - 待办：PinClode「应用管理 → 收信 Webhook」填 `https://www.mime.monster/api/ownline/webhooks/pingcode-app`，签名密钥写入 `/etc/ownline/runtime.env` 的 `OWNLINE_PC_APP_WEBHOOK_SECRET`（先备份），重启 API，PinClode 发测试后看管理后台状态；代理各自到「应用服务 → 短信和彩信」授权。
 - 回退：`sudo ln -sfn /srv/ownline/releases/20261123-1910 /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。- 16:26 密钥已写入 `/etc/ownline/runtime.env`（备份 `runtime.env.bak-20261124-162637-appwebhook`），只重启了 API。未签名请求返回 401 WEBHOOK_TIMESTAMP_INVALID；本机用同一密钥签名的测试事件（test=true）返回 200 accepted。剩余：PinClode 后台发测试、代理授权、看第一条真实短信推送。
+
+## 邀请码下载接口与 `/d/邀请码` 短链接上线（2026-11-24 19:58，用户授权仅上线邀请相关改动）
+
+- 线上版本 `/srv/ownline/releases/20261124-1945`：从 `/srv/ownline/releases/20261124-1550` 复制，仅替换 `services/core/dist` 与 `apps/ownline-web/web-dist`（`packages/contracts/dist` 和 `node_modules` 未变，未执行迁移，未改 `runtime.env` 与 nginx）。
+- 构建来源：从 `HEAD`（`9c372ff`）干净导出至临时目录，只带入以下邀请相关改动（其余工作区未提交的统计分析、迁移 074、到期号码过滤、短信清理修复等均未带入，构建产物已校验不含 `analytics` 与 `track(`）：
+  - 后端：`services/core/src/ownline/app-download.ts`（新文件原样复制）、`services/core/src/ownline/scope.ts`（`officialOnlyPrefixes` 增加 `'/api/ownline/app'`）、`services/core/src/ownline/module.ts`（在 HEAD 版本上仅手动加入 `OwnlineAppDownloads` 与 `OwnlineAppDownloadController` 的 import、provider 和 controller 注册）。
+  - 前端：`apps/ownline-web/src/ownline/public/DirectDownload.tsx`（新文件原样复制）、`apps/ownline-web/src/ownline/public/GetApp.tsx`（新文件原样复制）、`apps/ownline-web/src/ownline/routes.tsx`（相对 HEAD 仅增加 `/get` 和 `/d/:code` 路由）。HEAD 的 `ui.tsx` 已包含 `CopyButton` 与 `LinkButton`，`ui.tsx`、`Home.tsx`、`site.tsx` 无需额外补片段即通过类型检查。
+- 线上验收：
+  - `GET https://www.mime.monster/api/health` 返回 `{"data":{"status":"ok","database":"ok","mode":"real"}}`；`ownline-api`、`ownline-worker` 均为 `active`，`journalctl -n 50` 无新报错。
+  - `curl -sI "https://www.mime.monster/api/ownline/app/android.apk?invite=8PJXX3H9"` 返回 `200 OK`，`Content-Length: 20164801`，`Content-Disposition: attachment; filename="OwnLine-0.7.1-17.apk"`。
+  - `invite=ZZZZ0000`（不存在的码）与 `invite=@@`（格式错误）均返回 `302 Found`，`Location: /download/android/OwnLine-latest.apk`。
+  - 下载 `invite=8PJXX3H9` 的 APK 到本地，`apksigner verify -v` 验证 v2 签名通过（`Verified using v2 scheme (APK Signature Scheme v2): true`）；按附录 A 原型读取签名块 `0x4F4C4956` 字段，成功读回 `invite=8PJXX3H9`。
+  - 浏览器打开 `https://www.mime.monster/d/8PJXX3H9` 与 `https://www.mime.monster/get` 均正常渲染。
+- 回退：`sudo ln -sfn /srv/ownline/releases/20261124-1550 /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
+
+## 网页 A 版 Logo 上线（2026-11-25）
+
+- 用户授权仅发布 Logo。基于 `20261124-1945` 的静态产物替换标准 Logo、小尺寸 Logo 和 favicon。入口为 `assets/index-DxLgI78I-logo-02641abb2ac3.js`。引用新入口的模块使用新地址，旧资源仍可请求。
+- 切换 `current` 后，公网健康接口返回 `ok/ok/real`，API 和 Worker 持续运行。Playwright 验证官网首页浅色和深色页眉、标签页图标及登录页标志。
+- 网页回退使用 `sudo ln -s /srv/ownline/releases/20261124-1945 /srv/ownline/current.logo-rollback.new && sudo mv -Tf /srv/ownline/current.logo-rollback.new /srv/ownline/current`。
 
