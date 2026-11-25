@@ -233,3 +233,12 @@ curl -fsS https://www.mime.monster/api/health
 - 切换 `current` 后，公网健康接口返回 `ok/ok/real`，API 和 Worker 持续运行。Playwright 验证官网首页浅色和深色页眉、标签页图标及登录页标志。
 - 网页回退使用 `sudo ln -s /srv/ownline/releases/20261124-1945 /srv/ownline/current.logo-rollback.new && sudo mv -Tf /srv/ownline/current.logo-rollback.new /srv/ownline/current`。
 
+
+
+## 意见反馈 + 积压修复上线，App 0.7.4（2026-11-25 14:20，用户授权「加迁移并部署」）
+
+- 迁移 075 以 `sudo -u postgres psql -d ownline_sandbox` + `SET LOCAL ROLE ownline_owner` 单事务执行并写入 schema_migrations（checksum `7f591bf8…e580`）；备份 `/srv/ownline/backups/pre-075-20261125-141429.dump`。072、074 未执行。
+- 线上版本 `/srv/ownline/releases/20261125-1420-feedback`：复制 `20261125-logo-a` 后替换 `services/core/dist`、`packages/contracts/dist`、`apps/ownline-web/web-dist`（依赖未变），来自提交 `c43becf`/`ad7b3cb`。一并上线：短信保留期清理 SQL 修复、额度用完的到期号码不再出售/领体验号、买家网页短信限流、埋点代码（074 未执行，写入失败被吞掉）、反馈接口与后台页。
+- 核对：API/Worker active；health `ok/ok/real`；`POST /api/ownline/feedback` 无 Origin 时 `ORIGIN_REJECTED`；重启后无 warning。
+- App 0.7.4 (20) 已发布（sha256 `58f67760…08b2`），latest.json 说明发布后手工补了一行。
+- 回退：`sudo ln -sfn /srv/ownline/releases/20261125-logo-a /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
