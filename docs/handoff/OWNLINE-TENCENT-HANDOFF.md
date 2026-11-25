@@ -242,3 +242,9 @@ curl -fsS https://www.mime.monster/api/health
 - 核对：API/Worker active；health `ok/ok/real`；`POST /api/ownline/feedback` 无 Origin 时 `ORIGIN_REJECTED`；重启后无 warning。
 - App 0.7.4 (20) 已发布（sha256 `58f67760…08b2`），latest.json 说明发布后手工补了一行。
 - 回退：`sudo ln -sfn /srv/ownline/releases/20261125-logo-a /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
+
+## 网页埋点启用（2026-11-25 15:14）
+
+- 用户明确授权在腾讯云生产库执行 074 的一次性例外。变更前备份 `/srv/ownline/backups/pre-074-20261125-151354.dump`，54,532,411 字节，权限 600，归档目录及数据流读取通过。
+- 在 `ownline_sandbox` 以 `ownline_owner` 单事务应用 `074_ownline_analytics_events.sql` 并登记校验和 `412f36360f7c0e27c3dfb04ebb90b41eac120db313f6bda90d8a34919d9170ff`。核对事件表、转发关联字段和 `ownline_app` 权限。072 未执行，075 保留。
+- 现网 `20261125-1420-feedback` 已包含埋点代码，沿用当前发布。API 与 Worker 仍 active，公网健康返回 `ok/ok/real`。匿名官网访问触发 `POST /api/ownline/events` 200，库中读到 1 条 `page_view`，线上报表服务按应用角色只读返回 9 个漏斗步骤和 1 位访问者。

@@ -408,6 +408,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-LAN | 同事可从局域网官网进入 PC 登录流程 | HTTPS 首页在本机 Chrome 以 TLS 1.3 打开，目录 200，缺少 OAuth 状态的回调跳转至同一 HTTPS 主机的代理页。真实授权登录待 PC 应用发布后验收。RUN-20261118-ownline-7788-lan-https |
 | OWN-APP-REVIEW | OwnLine App 审阅 P1–P10、L1–L6 | 源码修复完成。Flutter 静态分析与 Android `assembleDebug` 通过，真机业务场景待验收。RUN-20261125-ownline-12016-app-review |
 | OWN-WEB-SMS-RATE | 多号码买家的轮询不再按号码增发请求，短信权限、旧页与新短信提醒可用 | 本地浏览器用 24 个号码核对全局批量请求、单号轮询、翻页和 429 恢复。只读 SQL 比对 3 个账号、27 个租约，批量与逐号首页各 295 条，结果无差异。RUN-20261125-ownline-12016-web-sms-rate-limit |
+| OWN-WEB-ANALYTICS | 官网事件采集、管理后台数据页及 Worker 清理 | 生产 074 已应用。匿名官网访问上报 HTTP 200，实际入库一条 `page_view`，生产报表代码读到 1 位访问者。管理员 UI 与每日清理周期未实测。RUN-20261125-ownline-12016-analytics-074 |
+| OWN-API-REVIEW | 审阅 OwnLine 网页和 App 共用 API,追踪受影响的客户端行为 | 4 项 P1、19 项 P2、3 项 P3 已全部改代码。后端 `tsc`、契约、网页 `typecheck`/`build:web`、Flutter `analyze` 通过;网页夹具验证趋势统计、历史已读、正文到期隐藏和反馈翻页。资金、并发、072 批次等数据库场景待跑集成测试。RUN-20261125-ownline-12016-api-review、RUN-20261125-ownline-12016-api-review-fixes |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -458,6 +460,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 网页 Logo | A 版已上线并通过实页验证 | 首页浅色和深色页眉、登录页和标签页图标已核对。 | RUN-20261125-ownline-464-logo-release |
 | OwnLine App 审阅修复 | 本地源码、静态分析及 debug 构建通过 | 全部 16 项已回填报告。下一步按报告做真机回归，未安装或发布。 | RUN-20261125-ownline-12016-app-review |
 | OwnLine 网页短信限流 | 源码、本地构建与浏览器回归通过 | 24 个号码时每分钟自动短信读取约从 126 次降到 11 次。待授权同步发布 API 和网页，无迁移。 | RUN-20261125-ownline-12016-web-sms-rate-limit |
+| OwnLine 网页埋点 | 已上线，生产上报与报表服务通过 | 腾讯云 `ownline_sandbox` 应用 074，沿用 `20261125-1420-feedback`。管理员登录后的实页验收待补。 | RUN-20261125-ownline-12016-analytics-074 |
+| OwnLine 网页与 App 共享 API 审阅 | 26 项已修复,本地静态与网页回归通过 | P1 支付补账、停用店在途充值、试用并发、漏斗报表均已改。无新增迁移,但反馈状态更新与短信读接口改变了契约,后台/网页/App 与 API 需同批发布。集成测试与真机场景待做。 | RUN-20261125-ownline-12016-api-review-fixes |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2521,6 +2525,45 @@ ALTER TABLE upstream_accounts
 - 新增买家 `GET /api/ownline/inbox`，每个租约仍取最近 30 条，复用原送达记录及租期可见性条件。在本地网页的全局收件箱、通知与号码摘要共用这一批数据。详情保留按租约查询及历史翻页，两个读取接口各自遵守 429 的 `Retry-After`。
 - 共享契约、API、OwnLine 网页构建及网页 `tsc --noEmit` 通过。本地浏览器加载构建产物，以 24 个号码的模拟数据验证初次读取和首轮刷新合计 2 次收件箱请求、2 次当前号码请求，其余号码无逐号请求。历史翻页、429 冷却与自动恢复、其他号码的新验证码提醒均通过。线上只读 SQL 对 3 个账号、27 个租约比对，新旧各 295 条且差异为 0。
 - 本轮无数据库迁移或业务写入。官网待授权同步更新 API 与网页。工作区有其他未发布改动，发布时从线上基线提取本轮补丁。
+
+#### RUN-20261125-ownline-12016-analytics-release
+
+- 用户授权上线网页埋点，短信限流由另一会话发布。基于 `4137a3d` 的 OVNFS 隔离目录 `O:/ownline-analytics-release`，从 `7139192` 取埋点相关源码，保留生产已有的邀请下载和 Logo，排除反馈、短信限流及独立清理改动。
+- 共享契约、API/Worker 和网页构建通过，上游 117 文件校验通过。对隔离构建与线上 20 个非埋点 API 模块做换行归一化比较，内容一致。候选以 `20261125-logo-a` 为比对基线，切换前需确认其他会话的发布状态。
+- 本地归档 `output/ownline-analytics-release-candidate.tar.gz` 已核对包含网页、API/Worker、契约及 074。SHA-256 `36bc28230cb9f64002bdcd367c74841b0dd942b1aadd7204e93136d3c802b486`。
+- 腾讯云 `ownline_sandbox` 只读核对：075 已登记，074 未登记，`ownline_analytics_events` 和 `ownline_forward_verifications.analytics_visitor_id` 均不存在，转发表属主为 `ownline_owner`。仓库规则禁止远程迁移，未执行 074、未上传或切换服务。由生产数据库维护人员应用并核对 074 后，再发布 API、Worker 和网页，并验收上报入库及管理报表。
+
+#### RUN-20261125-ownline-12016-analytics-live-check
+
+- 用户明确授权执行 074 后上线。腾讯云现已运行 `20261125-1420-feedback`，API 和 Worker active，发布产物包含埋点网页、API 控制器和 Worker 清理模块。公网 `GET /api/ownline/admin/analytics` 无会话返回 `401 UNAUTHENTICATED`。
+- 生产库查询结果为 074 台账、`ownline_analytics_events` 和 `ownline_forward_verifications.analytics_visitor_id` 均缺失。074 原文件 SHA-256 `412f36360f7c0e27c3dfb04ebb90b41eac120db313f6bda90d8a34919d9170ff`。仓库 `AGENTS.md` 禁止远程库迁移，本会话只读，未更换发布目录或重启服务。
+- 前一轮候选包的基线是 `20261125-logo-a`。当前版本已有埋点与同批上线的反馈和短信限流，沿用当前线上代码。074 由数据库维护人员应用后，检查事件持久化与管理员报表。
+
+#### RUN-20261125-ownline-12016-analytics-074
+
+- 用户明确授权一次性例外，在腾讯云生产 `ownline_sandbox` 执行 074 后启用埋点。迁移前备份 `/srv/ownline/backups/pre-074-20261125-151354.dump`，54,532,411 字节，权限 600，`pg_restore` 目录及数据流校验通过。
+- `ownline_owner` 持标准迁移事务锁，于北京时间 15:14:28 单事务应用并登记 `074_ownline_analytics_events.sql`。SHA-256 `412f36360f7c0e27c3dfb04ebb90b41eac120db313f6bda90d8a34919d9170ff`。核对事件表、转发关联列以及 `ownline_app` 的表读写和序列使用权限。072 未执行，075 保留。
+- 沿用 `20261125-1420-feedback` 的网页、API 和 Worker。API、Worker 均 active，公网健康 `ok/ok/real`。浏览器匿名访问上报 HTTP 200，生产库实际读到 1 条 `page_view`。线上报表代码以 `ownline_app` 只读执行，返回 9 个漏斗步骤、1 位访问者。管理员登录后的「数据」页及 180 天清理周期未实测。
+
+#### RUN-20261125-ownline-12016-api-review
+
+- 范围：用户要求审阅 OwnLine 网页和 App 使用的后端。以本地 `56126e0` 为工作区基线，复核近期发布及相关共享实现。腾讯云发布交接记录中的服务端、网页和 App 提交分别为 `c43becf`、`ad7b3cb`、`63762a5`。本轮证据为源码、契约和部署交接，未做运行复现。
+- P1：已验签的 Epusdt `PAID_UNCREDITED` 缺少补账入口；代理店一旦停用，旧充值单无法按原商户验签；体验号在买家检查及加锁顺序上与付费买号存在竞争；埋点漏斗用独立人数相除，比例超过 1 时整个报表返回 500。
+- 其他：充值取消依据可能滞后的状态，成功充值可能误进人工队列；首条短信埋点在投递事务内等待另一条连接，JSON 转发会跳过租期内收到但晚发的短信；购赠奖励、兑换并发、补货候选、反馈并发及分页、登录埋点阻塞等需要后续修复。客户端路径另暴露保号期间晚到短信、短信缓存保留、已读和统计缺口。
+- 接续：先修四项 P1 和首条短信投递阻塞。072 仍未部署，其冲突记录清理应在 `LIMIT` 前过滤已清理记录。未改业务代码，未运行业务测试，未执行迁移、生产调用或发布。
+- 完整问题清单、严重度和源码位置见 [OwnLine 网页与 App 共享后端代码审阅](../../output/reports/ownline-api-code-review-20261125.md)。
+
+#### RUN-20261125-ownline-12016-api-review-fixes
+
+- 用户要求「先帮我修复这些问题」,范围即上条 RUN 的 26 项。按支付/活动/报表/投递/反馈/App 六片并行实施,每片独占文件,主会话统一核验。
+- 资金与交易:P1-01 用已持久化的签字付款证据补账;P1-02 旧单按原商户验签(新单仍要求店铺可用);P1-03 体验号与付费买号统一买家→钱包→交易锁序;P2-02 取消除网关复核;P2-03 无签名查询不能降级已确认付款;P2-05 首单门槛只作用于首笔现金订单;P2-06 冲突映射为 409。
+- 报表与埋点:P1-04 转化率改用前一步同期人群,四条漏斗路径一致;P2-07 兑换去重计数;P2-12 登录埋点移出响应链路;P2-01 首条短信改为提交后执行。
+- 短信与投递:P2-04 到期后仍按已记录投递事实发完队列;P2-19 冲突清理把条件移到 `LIMIT` 前;P3-03 全链路保留微秒;P3-02 新增 `GET /api/ownline/inbox/daily`;P2-11 读接口返回 `contentExpiresAt` 且超期不回正文;P3-01 网页与 App 按展示 ID 补标已读;P2-10 保号期按消息数变化补拉。
+- 反馈与客户端:P2-13 每账号锁内计数;P2-14 游标分页;P2-15 条件更新;P2-16 App 按 UTF-16 预校验;P2-17 重置改为已受理;P2-18 iPad 桌面模式走网页注册;P2-09 结果未定时遇 429 保留幂等键。
+- 验证:`contracts:build`、`api build`(tsc)、`ownline_web typecheck` 与 `build:web`、`flutter analyze`(0 issue)全部通过,上游 117 文件校验 unchanged。用隔离静态夹具(临时 Express,不进仓库,已停)在真实 Chrome 核对:30 天趋势读到 64 条/37 个验证码,历史翻页后旧短信被补标已读且未读数归零,`contentExpiresAt` 到期后正文替换为已清除提示,反馈列表显示分页控件。
+- 未做:未跑集成测试(`5433`/`15433` 均无监听),未执行迁移、未调用生产、未提交或发布。契约变化要求后台/网页/App 与 API 同批上线;无新增迁移。
+- 下一步:起本地测试库后跑 `npm run test:integration`(ITEST_SITE=ownline)覆盖资金、并发和投递;真机回归 App 收码、保号期晚到短信与离线缓存。
+
 
 ## 11. 给后续 agent 的启动提示词
 
