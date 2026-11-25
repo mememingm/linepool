@@ -194,13 +194,20 @@ export class MockPcProvider {
     this.requireSandbox();
     return this.db.transaction(async client => {
       await this.assertAccess(client, accessToken, externalAccountId);
+      const occurredAt = this.environment.siteId === 'ownline'
+        ? `to_char(m.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')` : 'm.occurred_at';
       const { rows } = await client.query<{ sequence: string; external_message_id: string; external_number_id: string;
-        phone_number: string; sender: string; body: string; occurred_at: Date }>(`SELECT m.*,r.phone_number FROM pc_mock_messages m
+        phone_number: string; sender: string; body: string; occurred_at: Date | string }>(`SELECT m.sequence,m.external_message_id,
+          m.external_number_id,r.phone_number,m.sender,m.body,${occurredAt} AS occurred_at FROM pc_mock_messages m
         JOIN pc_mock_resources r ON r.external_number_id=m.external_number_id WHERE r.site_id=$1 AND r.application_id=$2 AND r.issuer=$3
           AND r.external_account_id=$4 AND m.sequence>$5::bigint AND m.occurred_at<=now() ORDER BY m.sequence LIMIT 100`, [...this.scope, externalAccountId, cursor]);
-      return rows.map(row => ({ cursor: row.sequence, message: { externalMessageId: row.external_message_id,
-        externalNumberId: row.external_number_id, phoneNumber: row.phone_number, sender: row.sender, body: row.body,
-        receivedAt: row.occurred_at.toISOString(), upstreamCreatedAt: row.occurred_at.toISOString() } satisfies ProviderInbound }));
+      return rows.map(row => {
+        const at = typeof row.occurred_at === 'string'
+          ? row.occurred_at.replace(/(\.\d{3}\d*?)0+Z$/, '$1Z') : row.occurred_at.toISOString();
+        return { cursor: row.sequence, message: { externalMessageId: row.external_message_id,
+          externalNumberId: row.external_number_id, phoneNumber: row.phone_number, sender: row.sender, body: row.body,
+          receivedAt: at, upstreamCreatedAt: at } satisfies ProviderInbound };
+      });
     });
   }
 }

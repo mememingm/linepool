@@ -83,6 +83,13 @@ function samePayload(saved: string, observed: string, ownline: boolean) {
     ELSE ${saved}=${observed} END`;
 }
 
+function canonicalInboundTime(value: string, milliseconds: string) {
+  const fraction = value.match(/\.(\d+)/)?.[1]?.replace(/0+$/, '');
+  return fraction && fraction.length > 3 ? `${milliseconds.slice(0, -4)}${fraction}Z` : milliseconds;
+}
+
+type RoutedEvent = { status: string; afterCommit?: () => Promise<void> };
+
 /** Canonical observations derive source and ownership from the trusted connection. Real ingress is pull-only. */
 @Injectable()
 export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
@@ -108,12 +115,13 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     return account;
   }
 
-  private normalize(accountId: string, projectId: string | null, item: z.output<typeof inbound>, provider = 'pingcode-mock'): InboundPayload {
+  private normalize(accountId: string, projectId: string | null, item: z.output<typeof inbound>, provider = 'pingcode-mock',
+    occurredAt = new Date(item.occurredAt).toISOString()): InboundPayload {
     return { kind: 'INBOUND', provider, upstreamAccountId: accountId, externalProjectId: projectId,
       externalMessageId: item.messageId, externalNumberId: item.numberId, phoneNumber: normalizePhone(item.phoneNumber),
       sender: item.sender, title: item.title, content: item.content,
       code: item.code ?? item.content.match(/(?<![0-9])[0-9]{4,8}(?![0-9])/)?.[0] ?? null,
-      occurredAt: new Date(item.occurredAt).toISOString() };
+      occurredAt };
   }
 
   private time(occurredAt: string) {
@@ -149,6 +157,21 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         this.normalize(account.id, context.scopeKind === 'PROJECT' ? context.externalProjectId : null, item), item);
     });
     return this.result(saved, input.messageId);
+  }
+
+  private async ownlineOccurrence(client: PoolClient, connectionId: string, provider: string, messageId: string, value: string) {
+    const milliseconds = new Date(value).toISOString();
+    const precise = canonicalInboundTime(value, milliseconds);
+    if (precise === milliseconds) return milliseconds;
+
+    // A preexisting receipt may have canonicalized this same source instant to milliseconds.
+    const { rows: [previous] } = await client.query<{ received_at: string | null }>(`SELECT raw_payload->>'receivedAt' AS received_at
+      FROM provider_message_receipts WHERE provider=$1 AND external_message_id=$2 AND connection_id=$3
+        AND normalized_payload->>'occurredAt'=$4`, [provider, messageId, connectionId, milliseconds]);
+    const saved = z.iso.datetime({ offset: true }).safeParse(previous?.received_at);
+    if (saved.success && Number.isFinite(Date.parse(saved.data))
+      && canonicalInboundTime(saved.data, new Date(saved.data).toISOString()) === precise) return milliseconds;
+    return precise;
   }
 
   /** Worker ingress: the connection owns the number; a caller cannot choose another agent's ownership. */
@@ -221,7 +244,9 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         numberId: message.externalNumberId, phoneNumber: resource.phone_number, sender: message.sender,
         content: message.body, occurredAt: message.receivedAt, rawPayload: message });
       this.time(item.occurredAt);
-      const normalized = this.normalize(resource.id, resource.external_project_id, item, resource.provider);
+      const occurredAt = this.environment.siteId === 'ownline' && resource.owner_kind === 'AGENT'
+        ? await this.ownlineOccurrence(client, resource.id, resource.provider, messageId, item.occurredAt) : undefined;
+      const normalized = this.normalize(resource.id, resource.external_project_id, item, resource.provider, occurredAt);
       if (resource.owner_kind === 'AGENT') {
         normalized.connectionId = resource.id;
         normalized.ownerAgentId = resource.agent_id!;
@@ -370,7 +395,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
 
   async routeEvent(id: string, retry?: { actorId: string; reason: string }) {
     try {
-      return await this.db.transaction(async client => {
+      const { status, afterCommit } = await this.db.transaction<RoutedEvent>(async client => {
         if (this.environment.siteId === 'linepool') await this.receiving.prepareEvent(client, id);
         if (retry) {
           if (!retry.reason.trim()) throw new ApiFailure(400, 'REASON_REQUIRED', 'A retry reason is required');
@@ -400,6 +425,8 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         if ('quarantineReason' in item) return this.transition(client, event, 'QUARANTINED', item.quarantineReason, retry);
         return item.kind === 'INBOUND' ? this.routeInbound(client, event, item, source.rows[0], retry) : this.routeOutbound(client, event, item, retry);
       });
+      await afterCommit?.();
+      return { status };
     } catch (error) {
       if (error instanceof ApiFailure && [400, 403, 404, 409].includes(error.getStatus())) throw error;
       console.error('Webhook event processing failed', { eventId: id, ...safeErrorDetails(error) });
@@ -412,7 +439,8 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     }
   }
 
-  private async routeInbound(client: PoolClient, event: EventRow, item: InboundPayload, account: Connection, retry?: { actorId: string; reason: string }) {
+  private async routeInbound(client: PoolClient, event: EventRow, item: InboundPayload, account: Connection,
+    retry?: { actorId: string; reason: string }): Promise<RoutedEvent> {
     const ownline = this.environment.siteId === 'ownline';
     const { rows: [receipt] } = await client.query<{ processing_status: string; same: boolean; content_purged: boolean;
       connection_id: string | null; owner_agent_id: string | null; number_id: string | null; import_batch_id: string | null }>(`SELECT
@@ -448,10 +476,11 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
       }
       if (ownline && !receipt.content_purged && !item.contentPurgedAt) {
         if (!this.ownlineDelivery) throw new Error('OwnLine delivery service is not registered');
-        await deliverOwnlineSafely(client, this.ownlineDelivery, {
+        const delivered = await deliverOwnlineSafely(client, this.ownlineDelivery, {
           provider: item.provider, externalMessageId: item.externalMessageId, connectionId: account.id,
           numberId: receipt.number_id!, occurredAt: item.occurredAt, sender: item.sender, body: item.content,
         });
+        return { ...imported, afterCommit: delivered?.afterCommit };
       }
       return imported;
     }

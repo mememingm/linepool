@@ -15,7 +15,7 @@ import { NumbersPage, NumberDetailPage } from './Numbers';
 import { ForwardingPage } from './Forwarding';
 import { ApiAccessPage } from './ApiAccess';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
-import { digits, formatSender, readNotify, senderText, time, type InboxMessage } from './parts';
+import { digits, formatSender, readNotify, senderText, time, useRetainedMessages, type InboxMessage } from './parts';
 import { L } from '../i18n';
 import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
@@ -66,7 +66,8 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   const { isShop } = useSiteBrand();
   const leases = useLoad(signal => api.leases(signal), [], 30000);
   const list = leases.data ?? [];
-  const inbox = useLoad<InboxMessage[] | null>(signal => api.inbox(signal), [], 12000);
+  const inboxLoad = useLoad<InboxMessage[] | null>(signal => api.inbox(signal), [], 12000);
+  const inbox = { ...inboxLoad, data: useRetainedMessages(inboxLoad.data) };
   const orders = useLoad(signal => api.orders(null, signal), [], 60000);
   const points = useLoad(signal => api.points(null, signal), [], 60000);
   const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); refresh(); };
@@ -88,7 +89,12 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inbox.data]);
-  useEffect(() => { if (!toast) return; const t = window.setTimeout(() => setToast(null), 12000); return () => window.clearTimeout(t); }, [toast]);
+  useEffect(() => {
+    if (!toast) return;
+    const remaining = toast.contentExpiresAt ? time(toast.contentExpiresAt) - Date.now() : Infinity;
+    const timer = window.setTimeout(() => setToast(null), Math.max(0, Math.min(12000, remaining)));
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
   const packsOn = usePacks();
   const alerts: AlertItem[] = [];
@@ -120,7 +126,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   let current = '/app', page: ReactNode;
   if (segments.length === 1) page = <Overview {...ctx} />;
   else if (segments[1] === 'inbox') { current = '/app/inbox'; page = <InboxPage {...ctx} />; }
-  else if (segments[1] === 'numbers' && segments[2]) { current = '/app/numbers'; page = <NumberDetailPage key={segments[2]} leaseId={segments[2]} balance={user.pointsBalance} onChanged={reloadAll} />; }
+  else if (segments[1] === 'numbers' && segments[2]) { current = '/app/numbers'; page = <NumberDetailPage key={segments[2]} leaseId={segments[2]} balance={user.pointsBalance} onChanged={reloadAll} onRead={leases.reload} />; }
   else if (segments[1] === 'numbers') { current = '/app/numbers'; page = <NumbersPage {...ctx} />; }
   else if (segments[1] === 'orders') { current = '/app/orders'; page = <OrdersPage {...ctx} />; }
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }

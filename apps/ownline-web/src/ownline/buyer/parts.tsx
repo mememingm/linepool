@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { BellRing, Check, Copy, RefreshCw } from 'lucide-react';
 import { matchOwnlineCode, type OwnlineLease, type OwnlineMessage } from '@linepool/contracts/ownline';
 import { daysLeft, formatPhone, formatTime } from '../ui';
@@ -18,6 +18,39 @@ const DAY = 86400000;
 export const time = (value: string) => new Date(value).getTime();
 export const digits = (value: string) => value.replace(/\D/g, '');
 export const last4 = (value: string) => digits(value).slice(-4);
+
+/** Keeps cached metadata visible while removing content at the server's cutoff. */
+export function useRetainedMessages<T extends OwnlineMessage>(messages: T[] | null | undefined) {
+  const [tick, setTick] = useState(0);
+  const { visible, nextExpiry } = useMemo(() => {
+    if (!messages) return { visible: messages, nextExpiry: Infinity };
+    const now = Date.now();
+    let nextExpiry = Infinity;
+    let redacted: T[] | undefined;
+    messages.forEach((message, index) => {
+      if (!message.contentExpiresAt || (!message.body && !message.code)) return;
+      const expiry = time(message.contentExpiresAt);
+      if (expiry <= now) {
+        redacted ??= messages.slice();
+        redacted[index] = { ...message, body: '', code: null };
+      } else {
+        nextExpiry = Math.min(nextExpiry, expiry);
+      }
+    });
+    return { visible: redacted ?? messages, nextExpiry };
+  }, [messages, tick]);
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const refresh = () => setTick(value => value + 1);
+    const timer = window.setTimeout(refresh, Math.min(2147483647, Math.max(0, nextExpiry - Date.now())));
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [nextExpiry, tick]);
+  return visible;
+}
 
 export function pointsDescription(description: string) {
   const hold = /^Number hold extension (\d+) days for ending (\S+)$/.exec(description);

@@ -9,7 +9,7 @@ import 'widgets.dart';
 import '../core/i18n.dart';
 
 /// Change the password without leaving the app (2026-11-23: it used to open the website).
-/// Forgot the current one: the reset email is sent from here too; only its link opens in the browser.
+/// Forgot the current one: request a reset link from here, then open the link in the browser.
 Future<void> showPasswordSheet(BuildContext context, AppState s) => showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -29,7 +29,7 @@ class _PasswordSheetState extends State<_PasswordSheet> {
   final _current = TextEditingController();
   final _next = TextEditingController();
   final _again = TextEditingController();
-  bool _show = false, _busy = false, _resetSent = false;
+  bool _show = false, _busy = false, _resetRequested = false;
   String? _err;
 
   @override
@@ -71,13 +71,14 @@ class _PasswordSheetState extends State<_PasswordSheet> {
   Future<void> _forgot() async {
     final email = widget.s.user?.email;
     if (email == null || _busy) return;
+    FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _err = null;
     });
     try {
       await widget.s.api.forgotPassword(email);
-      if (mounted) setState(() => _resetSent = true);
+      if (mounted) setState(() => _resetRequested = true);
     } catch (e) {
       if (mounted) setState(() => _err = errorText(e));
     } finally {
@@ -123,8 +124,9 @@ class _PasswordSheetState extends State<_PasswordSheet> {
             Center(child: Container(width: 40, height: 5, margin: const EdgeInsets.only(bottom: 18), decoration: BoxDecoration(color: C.line, borderRadius: BorderRadius.circular(3)))),
             Text(L('修改密码', 'Change password'), style: ts(26, w: FontWeight.w800, ls: -.5)),
             const SizedBox(height: 20),
-            if (_resetSent)
-              _notice(L('重置链接已发到 ${widget.s.user?.email ?? '你的邮箱'}。打开邮件里的链接设置新密码，30 分钟内有效。', 'A reset link was sent to ${widget.s.user?.email ?? 'your email'}. Open it within 30 minutes to set a new password.'))
+            if (_resetRequested)
+              _notice(L('已受理密码重置请求。如果该邮箱已注册且账号可用，请检查收件箱和垃圾邮件，查找重置邮件。链接 30 分钟内有效。',
+                  'Reset request received. If this email belongs to an active account, check your inbox and spam folder for a reset email. The link is valid for 30 minutes.'))
             else ...[
               _field(_current, L('当前密码', 'Current password'), eye: true),
               const SizedBox(height: 10),
@@ -141,23 +143,23 @@ class _PasswordSheetState extends State<_PasswordSheet> {
             ),
             const SizedBox(height: 18),
             Press(
-              onTap: _resetSent ? () => Navigator.pop(context) : _submit,
+              onTap: _busy ? null : _resetRequested ? () => Navigator.pop(context) : _submit,
               child: Container(
                 height: 56,
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
                 child: _busy
                     ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-                    : Text(_resetSent ? L('好的', 'OK') : L('确认修改', 'Change password'), style: ts(16, w: FontWeight.w800, c: Colors.white)),
+                    : Text(_resetRequested ? L('好的', 'OK') : L('确认修改', 'Change password'), style: ts(16, w: FontWeight.w800, c: Colors.white)),
               ),
             ),
-            if (!_resetSent)
-              Center(
-                child: TextButton(
-                  onPressed: _busy ? null : _forgot,
-                  child: Text(L('忘记当前密码？发重置邮件', 'Forgot it? Email me a reset link'), style: ts(14, w: FontWeight.w700, c: C.muted)),
-                ),
+            Center(
+              child: TextButton(
+                onPressed: _busy || widget.s.user?.email == null ? null : _forgot,
+                child: Text(_resetRequested ? L('重新申请重置链接', 'Request another reset link') : L('忘记当前密码？申请重置链接', 'Forgot it? Request a reset link'),
+                    style: ts(14, w: FontWeight.w700, c: C.muted)),
               ),
+            ),
           ]),
         ),
       ),

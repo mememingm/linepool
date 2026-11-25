@@ -117,6 +117,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   final _arrivals = StreamController<Arrival>.broadcast();
   Stream<Arrival> get arrivals => _arrivals.stream;
   Timer? _poll;
+  Timer? _messageExpiry;
   SharedPreferences? _prefs;
 
   /// How long the app keeps listening in the background after a number is copied: long enough to request a code
@@ -202,40 +203,55 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     error = errorText(e);
   }
 
-  /// Tells the server the messages of [l] were seen (clears the unread count shown on the website too).
   final Set<String> _marking = {};
   final Map<String, Set<String>> _seenLocal = {};
+  final Map<String, Set<String>> _pendingReads = {};
   final Map<String, DateTime> _markRetryAt = {};
-  /// Only the messages this phone has actually loaded are marked, never older ones it has not shown.
-  Future<void> markSeen(Lease l) async {
-    if (user == null || l.unread == 0 || _marking.contains(l.id)) return;
-    final retryAt = _markRetryAt[l.id];
-    if (retryAt != null && DateTime.now().isBefore(retryAt)) return;
-    final scope = session;
-    final seen = _seenLocal[l.id];
-    final ids = (messages[l.id] ?? const <Msg>[])
-        .where((m) => m.readAt == null && !(seen?.contains(m.id) ?? false) && !m.id.startsWith('demo-'))
-        .take(200)
-        .map((m) => m.id)
-        .toList();
-    if (ids.isEmpty) return;
-    _marking.add(l.id);
+
+  /// Queues only the unread message IDs presented by a view in the same session.
+  void markSeen(String leaseId, Iterable<Msg> displayed, {required Object scope}) {
+    if (!_isCurrent(scope) || user == null) return;
+    final seen = _seenLocal[leaseId];
+    for (final m in displayed) {
+      if (m.readAt == null && !m.isDemo && !(seen?.contains(m.id) ?? false)) {
+        (_pendingReads[leaseId] ??= {}).add(m.id);
+      }
+    }
+    final pending = _pendingReads[leaseId];
+    final retryAt = _markRetryAt[leaseId];
+    if (pending == null || (retryAt != null && DateTime.now().isBefore(retryAt)) || !_marking.add(leaseId)) return;
+    unawaited(_flushSeen(leaseId, pending, scope));
+  }
+
+  Future<void> _flushSeen(String leaseId, Set<String> pending, Object scope) async {
     try {
-      final updated = await api.markRead(l.id, ids: ids);
-      if (!_isCurrent(scope)) return;
-      _markRetryAt.remove(l.id);
-      final index = leases.indexWhere((lease) => lease.id == l.id && lease.status != 'RELEASED');
-      if (index < 0) return;
-      (_seenLocal[l.id] ??= {}).addAll(ids);
-      // A concurrent list refresh may already have counted the read. Apply the delta only to the original snapshot.
-      if (updated > 0 && identical(leases[index], l)) {
-        leases[index] = Lease.fromJson({...l.raw, 'unread': (l.unread - updated).clamp(0, l.unread)});
-        notifyListeners();
+      while (pending.isNotEmpty && _isCurrent(scope)) {
+        final index = leases.indexWhere((lease) => lease.id == leaseId);
+        if (index < 0) {
+          pending.clear();
+          return;
+        }
+        final before = leases[index];
+        final ids = pending.take(200).toList();
+        final updated = await api.markRead(leaseId, ids: ids);
+        if (!_isCurrent(scope)) return;
+        pending.removeAll(ids);
+        (_seenLocal[leaseId] ??= {}).addAll(ids);
+        _markRetryAt.remove(leaseId);
+        // A concurrent list refresh may already have counted the read.
+        final current = leases.indexOf(before);
+        if (updated > 0 && current >= 0) {
+          leases[current] = Lease.fromJson({...before.raw, 'unread': (before.unread - updated).clamp(0, before.unread)});
+          notifyListeners();
+        }
       }
     } catch (_) {
-      if (_isCurrent(scope)) _markRetryAt[l.id] = DateTime.now().add(const Duration(seconds: 30));
+      if (_isCurrent(scope)) _markRetryAt[leaseId] = DateTime.now().add(const Duration(seconds: 30));
     } finally {
-      if (_isCurrent(scope)) _marking.remove(l.id);
+      if (_isCurrent(scope)) {
+        _marking.remove(leaseId);
+        if (pending.isEmpty) _pendingReads.remove(leaseId);
+      }
     }
   }
 
@@ -248,13 +264,62 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final l = _prefs!.getString('cache:leases');
       if (l != null) leases = [for (final x in jsonDecode(l) as List) Lease.fromJson(x as Map<String, dynamic>)];
-      for (final x in visibleLeases) {
-        final m = _prefs!.getString('cache:msgs:${x.id}');
+      const prefix = 'cache:msgs:';
+      final visibleIds = visibleLeases.map((l) => l.id).toSet();
+      for (final key in _prefs!.getKeys().where((k) => k.startsWith(prefix))) {
+        final leaseId = key.substring(prefix.length);
+        if (!visibleIds.contains(leaseId)) {
+          _prefs!.remove(key);
+          continue;
+        }
+        final m = _prefs!.getString(key);
         if (m == null) continue;
-        messages[x.id] = [for (final y in jsonDecode(m) as List) Msg.fromJson(y as Map<String, dynamic>)];
-        _seen.addAll(messages[x.id]!.map((e) => e.id));
+        try {
+          final rows = [for (final y in jsonDecode(m) as List) Msg.fromJson(y as Map<String, dynamic>, cached: true)];
+          messages[leaseId] = rows;
+          _seen.addAll(rows.map((e) => e.id));
+          _writeMessageCache(leaseId, rows);
+        } catch (_) {
+          _prefs!.remove(key);
+        }
       }
     } catch (_) {/* a bad cache only costs the instant start */}
+    _expireMessageContent();
+  }
+
+  void _writeMessageCache(String leaseId, List<Msg> rows) {
+    _prefs?.setString('cache:msgs:$leaseId', jsonEncode([
+      for (final m in rows.where((m) => !m.isDemo).take(40)) m.toCacheJson(),
+    ]));
+  }
+
+  /// Keeps open views and the persisted first page current even if a refresh is unavailable.
+  void _expireMessageContent({bool rebuild = false}) {
+    _messageExpiry?.cancel();
+    final now = DateTime.now();
+    DateTime? next;
+    var changed = false;
+    for (final entry in messages.entries) {
+      var leaseChanged = false;
+      for (final m in entry.value) {
+        final deadline = m.contentExpiresAt;
+        if (deadline == null || !m.hasStoredContent) continue;
+        if (!deadline.isAfter(now)) {
+          m.discardContent();
+          leaseChanged = true;
+        } else if (next == null || deadline.isBefore(next)) {
+          next = deadline;
+        }
+      }
+      if (leaseChanged) {
+        changed = true;
+        if (leases.any((l) => l.id == entry.key && l.status != 'RELEASED')) _writeMessageCache(entry.key, entry.value);
+      }
+    }
+    if (next != null) {
+      _messageExpiry = Timer(next.difference(DateTime.now()), () => _expireMessageContent(rebuild: true));
+    }
+    if (rebuild || changed) notifyListeners();
   }
 
   Future<void> _clearCache() async {
@@ -269,6 +334,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final scope = session;
     user = null;
     leases = [];
+    _messageExpiry?.cancel();
     messages.clear();
     focusLease.value = null;
     _seen.clear();
@@ -276,6 +342,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _pagedOlder.clear();
     _marking.clear();
     _seenLocal.clear();
+    _pendingReads.clear();
     _markRetryAt.clear();
     _pendingMessages.clear();
     _sync = null;
@@ -387,8 +454,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       for (final l in visible) {
         final was = before[l.id];
         // The total count sees arrivals already read on the website. The unread count covers older servers.
-        if (full || (l.active && (was == null || l.unread > was.unread ||
-            (l.messageCount != null && l.messageCount != was.messageCount)))) {
+        if (full || was == null || l.unread > was.unread ||
+            (l.messageCount != null && l.messageCount != was.messageCount)) {
           _pendingMessages.add(l.id);
         }
       }
@@ -416,7 +483,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
         if (full) notifyListeners();
       }
       // When returning from another app, present the newest code that is still usable.
-      final usable = unseen.where((a) => DateTime.now().difference(a.msg.receivedAt.toLocal()).inMinutes < 10).toList()
+      final usable = unseen.where((a) => a.msg.code != null && DateTime.now().difference(a.msg.receivedAt.toLocal()).inMinutes < 10).toList()
         ..sort((a, b) => b.msg.receivedAt.compareTo(a.msg.receivedAt));
       if (usable.isNotEmpty) _arrivals.add(usable.first);
       if (full) {
@@ -452,14 +519,20 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final (items, next) = await api.messages(l.id);
     if (!_isCurrent(scope)) return const [];
     // Until older pages were fetched, the newest page decides where "load older" continues from.
-    if (!_pagedOlder.contains(l.id)) _older[l.id] = next;
-    final fresh = {for (final m in items) m.id};
+    final paged = _pagedOlder.contains(l.id);
+    if (!paged) _older[l.id] = next;
+    final fresh = paged ? {for (final m in items) m.id} : null;
     // Keep older pages already loaded and demo cards; the newest page replaces its own range.
-    final kept = _pagedOlder.contains(l.id)
-        ? (messages[l.id] ?? const <Msg>[]).where((m) => !fresh.contains(m.id))
-        : (messages[l.id] ?? const <Msg>[]).where((m) => m.id.startsWith('demo-'));
-    messages[l.id] = [...kept, ...items]..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
-    _prefs?.setString('cache:msgs:${l.id}', jsonEncode([for (final m in items.take(40)) m.raw]));
+    final merged = <Msg>[];
+    for (final m in messages[l.id] ?? const <Msg>[]) {
+      final demo = m.isDemo;
+      if (!demo && (fresh == null || fresh.contains(m.id))) continue;
+      if (!demo && m.contentExpiresAt == null) m.discardContent();
+      merged.add(m);
+    }
+    messages[l.id] = merged..addAll(items)..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
+    _writeMessageCache(l.id, items);
+    _expireMessageContent();
     final quiet = <Msg>[];
     for (final m in items.reversed) {
       if (!_seen.add(m.id) || m.code == null) continue;
@@ -490,8 +563,12 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _pagedOlder.add(l.id);
     _older[l.id] = next;
     _seen.addAll(items.map((m) => m.id));
-    final have = {for (final m in messages[l.id] ?? const <Msg>[]) m.id};
-    messages[l.id] = [...?messages[l.id], ...items.where((m) => !have.contains(m.id))]..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
+    final fresh = {for (final m in items) m.id};
+    messages[l.id] = [
+      for (final m in messages[l.id] ?? const <Msg>[]) if (!fresh.contains(m.id)) m,
+      ...items,
+    ]..sort((a, b) => b.receivedAt.compareTo(a.receivedAt));
+    _expireMessageContent();
     notifyListeners();
     return messages[l.id];
   }
@@ -510,6 +587,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _background = false;
+      _expireMessageContent(rebuild: true);
       // The balance too: a top-up made on the website meanwhile must not be refused here as "not enough".
       refreshUser();
       refresh();
@@ -547,8 +625,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void _notifyInBackground(Arrival a) {
     if (!_background) return;
     final code = a.msg.code;
+    if (code == null) return;
     Native.code(
-      title: code == null ? a.msg.who.label : L('${a.msg.who.label} 验证码 $code', '${a.msg.who.label} code $code'),
+      title: L('${a.msg.who.label} 验证码 $code', '${a.msg.who.label} code $code'),
       body: L('发至 ${formatNational(a.lease.national)}${a.demo ? ' · 演示' : ''}', 'To ${formatNational(a.lease.national)}${a.demo ? ' · demo' : ''}'),
       copyLabel: L('复制', 'Copy'),
       code: code,
@@ -671,6 +750,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     api.cancelRequests();
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
+    _messageExpiry?.cancel();
     if (_waiting) _stopWaiting();
     _arrivals.close();
     super.dispose();

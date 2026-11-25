@@ -75,6 +75,8 @@ type CreateReservation = { row: RechargeRow; email: string; created: boolean };
 type MockPayState = 'completed' | 'failed';
 type PaymentContext = { shopId: string | null; provider: PayssionProvider };
 type RechargeTransition = 'paid' | 'cancelled' | 'timeout';
+type ObservationOutcome = { status: string; transition?: RechargeTransition };
+type GatewayObservation = { transactionId: string; provider: PayssionProvider; transaction: PayssionTransaction } | { error: unknown };
 
 function objectValue(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -105,6 +107,8 @@ function paymentInstruction(meta: RechargeMeta): OwnlineRechargeOrder['payment']
 }
 function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
   const meta = rechargeMeta(row.source_payload);
+  const signedCompletion = row.status === 'SUCCEEDED' && row.payment_method === 'EPUSDT'
+    && (meta.lastNotificationState === 'completed' || meta.lastNotificationState?.startsWith('completed:'));
   return {
     id: row.id,
     orderNumber: row.order_number,
@@ -115,7 +119,7 @@ function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
     status: row.status as OwnlineRechargeOrder['status'],
     paymentMethod: row.payment_method,
     pmId: meta.pmId ?? null,
-    providerState: meta.providerState ?? null,
+    providerState: signedCompletion ? 'completed' : meta.providerState ?? null,
     redirectUrl: meta.redirectUrl ?? null,
     payment: paymentInstruction(meta),
     createdAt: row.created_at.toISOString(),
@@ -139,6 +143,23 @@ function providerErrorCode(error: unknown): string {
 function isManualProviderState(state: string): boolean {
   return ['paid_partial', 'paid_more', 'awaiting_confirm', 'refunded', 'chargeback'].includes(state.toLowerCase());
 }
+
+function isAwaitingPayment(order: RechargeRow): boolean {
+  return order.status === 'PENDING' || order.status === 'CHECKING';
+}
+
+function hasSeenPaymentState(state: string): boolean {
+  return state === 'paid_awaiting_callback' || state === 'completed' || isManualProviderState(state);
+}
+
+function hasSeenPayment(order: RechargeRow): boolean {
+  return order.paid_at !== null || hasSeenPaymentState(rechargeMeta(order.source_payload).providerState ?? '');
+}
+
+function hasVerifiedUncreditedPayment(order: RechargeRow): order is RechargeRow & { provider_transaction_id: string } {
+  return order.status === 'PAID_UNCREDITED' && order.paid_at !== null && Boolean(order.provider_transaction_id);
+}
+
 function mockState(value: unknown): MockPayssionState {
   const supported: MockPayssionState[] = ['pending', 'completed', 'failed', 'awaiting_confirm', 'paid_partial', 'paid_more', 'refunded', 'chargeback'];
   return typeof value === 'string' && supported.includes(value as MockPayssionState) ? value as MockPayssionState : 'pending';
@@ -208,7 +229,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         const { rows: [order] } = await client.query<RechargeRow>(
           `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.status IN ('PENDING','CHECKING')
             AND r.created_at < now() - $2::interval FOR UPDATE`, [row.id, STALE_FORCE_EXPIRE_AFTER]);
-        if (!order || rechargeMeta(order.source_payload).providerState === 'paid_awaiting_callback') return;
+        if (!order || hasSeenPayment(order)) return;
         await this.persistMeta(client, order, {}, { status: 'EXPIRED', lastError: 'RECHARGE_STALE_EXPIRED' });
         return true;
       });
@@ -319,19 +340,20 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
 
   async detail(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string): Promise<OwnlineRechargeOrder> {
     await this.buyer(userId, this.scopeShopId(siteScope, userScope));
-    const { rows: [row] } = await this.db.query<RechargeRow>(
-      `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline'`, [orderId, userId]);
-    if (!row) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
-    return viewOrder(row);
+    return viewOrder(await this.readOrder(userId, orderId));
   }
 
   async refresh(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string): Promise<OwnlineRechargeOrder> {
     await this.buyer(userId, this.scopeShopId(siteScope, userScope));
-    const { rows: [owner] } = await this.db.query<RechargeOwnerRow>(
-      `SELECT user_id FROM recharge_orders WHERE id=$1 AND user_id=$2 AND sales_storefront_id='ownline'`, [orderId, userId]);
-    if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
     await this.observeByRefresh(userId, orderId);
     return this.detail(userId, siteScope, userScope, orderId);
+  }
+
+  private async readOrder(userId: string, orderId: string): Promise<RechargeRow> {
+    const { rows: [row] } = await this.db.query<RechargeRow>(
+      `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline'`, [orderId, userId]);
+    if (!row) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+    return row;
   }
 
   /**
@@ -341,21 +363,31 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
    */
   async cancel(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string): Promise<OwnlineRechargeOrder> {
     await this.buyer(userId, this.scopeShopId(siteScope, userScope));
-    const cancelled = await this.db.transaction(async client => {
+    const snapshot = await this.readOrder(userId, orderId);
+    const observed = isAwaitingPayment(snapshot) && !hasSeenPayment(snapshot) ? await this.queryGateway(snapshot) : null;
+    const outcome = await this.db.transaction<{ paid: boolean; transition?: RechargeTransition }>(async client => {
       const account = await lockPointAccount(client, userId, true);
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [orderId, userId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
-      const providerState = rechargeMeta(order.source_payload).providerState ?? null;
-      if (order.status === 'SUCCEEDED' || order.status === 'PAID_UNCREDITED'
-        || providerState === 'paid_awaiting_callback' || providerState === 'completed') {
-        throw new ApiFailure(409, 'RECHARGE_ALREADY_PAID', 'This recharge has already been paid and cannot be cancelled');
+      if (hasSeenPayment(order)) return { paid: true };
+      if (!isAwaitingPayment(order)) return { paid: false };
+      if (!observed || 'error' in observed || !this.matchesObservation(order, observed.transaction, observed.transactionId, observed.provider)) {
+        throw new ApiFailure(503, 'PAYMENT_PROVIDER_UNAVAILABLE', 'Payment status could not be verified. Please try again.');
       }
-      if (order.status !== 'PENDING' && order.status !== 'CHECKING') return;
+      const { transaction, transactionId, provider } = observed;
+      if (hasSeenPaymentState(transaction.state)) {
+        const { transition } = await this.applyObservation(client, order, transaction, null, transactionId, provider);
+        return { paid: true, transition };
+      }
+      if (transaction.state !== 'pending' && transaction.state !== 'expired' && transaction.state !== 'failed') {
+        throw new ApiFailure(503, 'PAYMENT_PROVIDER_UNAVAILABLE', 'Payment status could not be verified. Please try again.');
+      }
       await this.persistMeta(client, order, { cancelledAt: new Date().toISOString() }, { status: 'CANCELLED', lastError: 'CANCELLED_BY_BUYER' });
-      return true;
+      return { paid: false, transition: 'cancelled' };
     });
-    if (cancelled) await this.recordTransition(userId, orderId, 'cancelled');
+    if (outcome.transition) await this.recordTransition(userId, orderId, outcome.transition);
+    if (outcome.paid) throw new ApiFailure(409, 'RECHARGE_ALREADY_PAID', 'This recharge has already been paid and cannot be cancelled');
     return this.detail(userId, siteScope, userScope, orderId);
   }
 
@@ -398,15 +430,26 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const from = 'FROM recharge_orders r JOIN users u ON u.id=r.user_id';
+      const providerState = `r.source_payload#>>'{${RECHARGE_META_KEY},providerState}'`;
+      const signedCompletion = `(r.status='SUCCEEDED' AND r.payment_method='EPUSDT'
+        AND split_part(r.source_payload#>>'{${RECHARGE_META_KEY},lastNotificationState}', ':', 1)='completed')`;
+      const unsignedStates = "('pending','expired','paid_awaiting_callback')";
+      // A settled order no longer needs review for delayed credit or an unknown create outcome. The original
+      // exception rows retain their history, since changing their status requires a resolving actor.
       const listFrom = `${from}
         LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('kind',e.kind,'details',e.details,'createdAt',e.created_at)
           ORDER BY e.created_at) AS exceptions,count(*)>0 AS has_open_exception
-          FROM point_exceptions e WHERE e.recharge_order_id=r.id AND e.status='OPEN') ex ON true`;
+          FROM point_exceptions e WHERE e.recharge_order_id=r.id AND e.status='OPEN'
+            AND (r.status<>'SUCCEEDED' OR e.kind NOT IN ('PAID_UNCREDITED','PAYMENT_CREATE_OUTCOME_UNKNOWN'))
+            AND (${signedCompletion} AND e.kind='PAYMENT_STATE_AFTER_SUCCESS'
+              AND e.details->>'notificationState' IS NULL AND e.details->>'state' IN ${unsignedStates}) IS NOT TRUE) ex ON true`;
       const { rows: [count] } = await client.query<{ total: number }>(`SELECT count(*)::int AS total ${from} WHERE ${where}`, values);
       const { rows } = await client.query<AdminRechargeRecordRow>(`SELECT r.id,r.order_number AS "orderNumber",r.currency,
         r.fraction_digits AS "fractionDigits",r.amount_minor::float8 AS "amountMinor",r.points,r.status,
         r.payment_method AS "paymentMethod",r.provider_transaction_id AS "providerTransactionId",
-        r.source_payload#>>'{${RECHARGE_META_KEY},providerState}' AS "providerState",r.last_error AS "lastError",
+        CASE WHEN ${signedCompletion} THEN 'completed' ELSE ${providerState} END AS "providerState",
+        CASE WHEN ${signedCompletion} AND r.last_error='PAYMENT_STATE_AFTER_SUCCESS' AND ${providerState} IN ${unsignedStates}
+          THEN NULL ELSE r.last_error END AS "lastError",
         r.created_at AS "createdAt",r.paid_at AS "paidAt",r.credited_at AS "creditedAt",
         r.user_id AS "userId",u.display_name AS "ownerName",u.email,
         COALESCE(ex.exceptions,'[]'::jsonb) AS exceptions,
@@ -451,8 +494,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       }
       return this.applyObservation(client, order, verified.transaction, verified.notificationState, transactionId, provider);
     });
-    // The signed callback is the only path that credits a payment. If it could not be verified, the order is marked
-    // CHECKING (committed above) and the gateway gets a non-2xx so it keeps retrying instead of hearing "ok".
+    // New Epusdt payment evidence comes from the signed callback. A verification failure must return non-2xx
+    // so the gateway retries instead of hearing "ok".
     if (!outcome) throw new ApiFailure(503, 'PAYMENT_NOTIFY_RETRY', 'Payment notification could not be verified yet; please retry');
     if (outcome.transition) await this.recordTransition(initial.user_id, initial.id, outcome.transition);
     return { accepted: true, status: outcome.status, orderId: initial.id };
@@ -518,8 +561,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
   /** The gateway that created an order: its agent shop's merchant, or the official one. */
   private async orderProvider(sourcePayload: unknown): Promise<PayssionProvider> {
     const shopId = rechargeMeta(sourcePayload).shopId;
-    if (!shopId) return this.provider;
-    const provider = await this.shopPayments.provider(shopId);
+    if (shopId === null || shopId === undefined) return this.provider;
+    const provider = await this.shopPayments.provider(shopId, 'existing-order');
     // A non-2xx keeps the gateway retrying until the shop's config is back.
     if (!provider) throw new ApiFailure(503, 'PAYMENT_PROVIDER_UNAVAILABLE', 'The shop payment configuration is unavailable');
     return provider;
@@ -651,28 +694,33 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  private async queryGateway(order: RechargeRow): Promise<GatewayObservation> {
+    try {
+      const transactionId = await this.restoreOrFindTransaction(order);
+      const provider = await this.orderProvider(order.source_payload);
+      if (!transactionId) throw new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available');
+      this.restoreMock(order);
+      const transaction = await provider.details({ transactionId, orderId: order.order_number, amountMinor: order.amount_minor });
+      return { transactionId, provider, transaction };
+    } catch (error) { return { error }; }
+  }
+
   private async observeByRefresh(userId: string, orderId: string) {
-    // The gateway status call can take seconds, so it runs before any row is locked; the result is applied to a fresh,
-    // locked copy of the order. Holding the buyer's wallet lock across HTTP stalled checkout and exhausted the pool.
-    const { rows: [snapshot] } = await this.db.query<RechargeRow>(
-      `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline'`, [orderId, userId]);
-    if (!snapshot) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
-    const transactionId = await this.restoreOrFindTransaction(snapshot);
-    const provider = await this.orderProvider(snapshot.source_payload);
-    let observed: { transaction: PayssionTransaction } | { error: unknown };
-    if (!transactionId) observed = { error: new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available') };
-    else {
-      this.restoreMock(snapshot);
-      try { observed = { transaction: await provider.details({ transactionId, orderId: snapshot.order_number, amountMinor: snapshot.amount_minor }) }; }
-      catch (error) { observed = { error }; }
-    }
+    const snapshot = await this.readOrder(userId, orderId);
+    if (snapshot.status === 'SUCCEEDED' && snapshot.payment_method === 'EPUSDT') return;
+    // Do gateway I/O before locking the wallet. A previously verified payment needs only local settlement.
+    const observed = hasVerifiedUncreditedPayment(snapshot) ? null : await this.queryGateway(snapshot);
     const outcome = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`, [orderId, userId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+      if (hasVerifiedUncreditedPayment(order)) {
+        return this.creditConfirmedPayment(client, order, order.provider_transaction_id);
+      }
+      if (!observed) return;
       if ('error' in observed) { await this.markProviderUnavailable(client, order, observed.error); return; }
-      return this.applyObservation(client, order, observed.transaction, null, transactionId!, provider);
+      return this.applyObservation(client, order, observed.transaction, null, observed.transactionId, observed.provider);
     });
     if (outcome?.transition) await this.recordTransition(userId, orderId, outcome.transition);
   }
@@ -694,30 +742,37 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       amountMinor: order.amount_minor, state: mockState(rechargeMeta(order.source_payload).mockState) });
   }
 
-  private async applyObservation(client: WalletClient, order: RechargeRow, transaction: PayssionTransaction,
-    notificationState: string | null, expectedTransactionId: string, provider: PayssionProvider): Promise<{ status: string; transition?: RechargeTransition }> {
-    const expectedPmId = this.paymentAvailability(provider).pmId;
-    const matches = transaction.transactionId === expectedTransactionId
+  private matchesObservation(order: RechargeRow, transaction: PayssionTransaction, expectedTransactionId: string, provider: PayssionProvider): boolean {
+    return transaction.transactionId === expectedTransactionId
+      && transaction.pmId === this.paymentAvailability(provider).pmId
       && (order.provider_transaction_id === null || order.provider_transaction_id === transaction.transactionId)
-      && transaction.orderId === order.order_number && transaction.pmId === expectedPmId
+      && transaction.orderId === order.order_number
       && transaction.amountMinor === order.amount_minor && transaction.currency === 'USD'
       && order.currency === 'USD' && order.fraction_digits === 2;
+  }
+
+  private async applyObservation(client: WalletClient, order: RechargeRow, transaction: PayssionTransaction,
+    notificationState: string | null, expectedTransactionId: string, provider: PayssionProvider): Promise<ObservationOutcome> {
+    const unsignedEpusdt = notificationState === null && provider instanceof EpusdtProvider;
+    const state = unsignedEpusdt && transaction.state === 'completed' ? 'paid_awaiting_callback' : transaction.state;
+    // Retain confirmed payment or a previously observed transfer when an unsigned query races with it.
+    if (unsignedEpusdt && (order.paid_at !== null || (rechargeMeta(order.source_payload).providerState === 'paid_awaiting_callback'
+      && state !== 'paid_awaiting_callback'))) return { status: order.status };
     const notificationPatch = notificationState === null ? {} : { lastNotificationState: notificationState };
-    if (!matches) {
+    if (!this.matchesObservation(order, transaction, expectedTransactionId, provider)) {
       const code = 'PAYMENT_EVIDENCE_MISMATCH';
-      await this.persistMeta(client, order, { providerState: transaction.state, ...notificationPatch }, { lastError: code });
+      await this.persistMeta(client, order, { providerState: state, ...notificationPatch }, { lastError: code });
       await this.openException(client, order, code, { transactionId: transaction.transactionId, orderId: transaction.orderId,
         pmId: transaction.pmId, amountMinor: transaction.amountMinor, currency: transaction.currency, state: transaction.state });
       return { status: order.status };
     }
 
-    const updated = await this.persistMeta(client, order, {
+    let updated = await this.persistMeta(client, order, {
       providerTransactionId: transaction.transactionId,
       pmId: transaction.pmId,
-      providerState: transaction.state,
+      providerState: state,
       ...notificationPatch,
     }, { providerTransactionId: transaction.transactionId, clearError: true });
-    const state = transaction.state;
 
     if (order.status === 'SUCCEEDED') {
       if (state !== 'completed') {
@@ -732,24 +787,16 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       // The buyer cancelled, then paid anyway (or the transfer was already on its way): the money is real, so reopen
       // the order and credit it like an expired one. The shared credit path accepts EXPIRED but not CANCELLED.
       if (order.status === 'CANCELLED') {
-        await this.persistMeta(client, updated, { paidAfterCancel: true }, { status: 'EXPIRED' });
-        order = { ...order, status: 'EXPIRED' };
+        updated = await this.persistMeta(client, updated, { paidAfterCancel: true }, { status: 'EXPIRED' });
       }
-      if (!['PENDING', 'CHECKING', 'EXPIRED', 'PAID_UNCREDITED'].includes(order.status)) {
+      if (!isAwaitingPayment(updated) && updated.status !== 'EXPIRED' && updated.status !== 'PAID_UNCREDITED') {
         const code = 'PAYMENT_COMPLETED_FOR_CLOSED_ORDER';
         await this.persistMeta(client, updated, {}, { lastError: code });
         await this.openException(client, order, code, { transactionId: transaction.transactionId, state: transaction.state,
           notificationState, status: order.status });
         return { status: order.status };
       }
-      const credited = await this.recharge.creditVerifiedInTransaction(client, order.id, {
-        providerTransactionId: transaction.transactionId,
-        amountMinor: transaction.amountMinor,
-        currency: transaction.currency,
-      });
-      if (credited.status !== 'SUCCEEDED') return { status: credited.status };
-      await grantFirstTopup(client, order.id);
-      return { status: credited.status, transition: 'paid' };
+      return this.creditConfirmedPayment(client, updated, transaction.transactionId);
     }
 
     if (isManualProviderState(state)) {
@@ -761,7 +808,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     }
 
     if (state === 'failed') {
-      const nextStatus = ['PENDING', 'CHECKING'].includes(order.status) ? 'FAILED' : undefined;
+      const nextStatus = isAwaitingPayment(order) ? 'FAILED' : undefined;
       await this.persistMeta(client, updated, {}, { status: nextStatus, clearError: true });
       return { status: nextStatus ?? order.status };
     }
@@ -774,7 +821,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     }
 
     if (state === 'expired') {
-      const nextStatus = ['PENDING', 'CHECKING'].includes(order.status) ? 'EXPIRED' : undefined;
+      const nextStatus = isAwaitingPayment(order) ? 'EXPIRED' : undefined;
       await this.persistMeta(client, updated, {}, { status: nextStatus, clearError: true });
       return nextStatus ? { status: nextStatus, transition: 'timeout' } : { status: order.status };
     }
@@ -784,6 +831,21 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     await this.openException(client, order, code, { transactionId: transaction.transactionId, state: transaction.state,
       notificationState, amountMinor: transaction.amountMinor, currency: transaction.currency });
     return { status: order.status };
+  }
+
+  private async creditConfirmedPayment(client: WalletClient, order: RechargeRow, transactionId: string): Promise<ObservationOutcome> {
+    if (rechargeMeta(order.source_payload).providerState !== 'completed') {
+      await this.persistMeta(client, order, { providerState: 'completed' });
+    }
+    const credited = await this.recharge.creditVerifiedInTransaction(client, order.id, {
+      providerTransactionId: transactionId,
+      amountMinor: order.amount_minor,
+      currency: order.currency,
+      paidAt: order.paid_at?.toISOString(),
+    });
+    if (credited.status !== 'SUCCEEDED' || credited.idempotent) return { status: credited.status };
+    await grantFirstTopup(client, order.id);
+    return { status: credited.status, transition: 'paid' };
   }
 
   private async recordTransition(userId: string, orderId: string, transition: RechargeTransition) {
@@ -810,6 +872,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
   }
 
   private async markProviderUnavailable(client: WalletClient, order: RechargeRow, error: unknown) {
+    if (order.paid_at !== null) return;
     const code = providerErrorCode(error);
     await this.persistMeta(client, order, {}, {
       status: order.status === 'PENDING' ? 'CHECKING' : undefined, lastError: code,

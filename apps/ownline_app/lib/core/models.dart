@@ -102,26 +102,64 @@ class Quota {
 }
 
 class Msg {
-  Msg({required this.id, required this.sender, required this.body, required this.code, required this.receivedAt, required this.readAt, this.raw});
-  final Map<String, dynamic>? raw;
+  // Named arguments stay `body`/`code`, while the masking getters need private backing fields.
+  // ignore: prefer_initializing_formals
+  Msg({required this.id, required this.sender, required String body, required String? code,
+      required this.receivedAt, required this.readAt, this.contentExpiresAt}) : _body = body, _code = code;
   final String id;
   final String sender;
-  final String body;
-  final String? code;
+  String _body;
+  String? _code;
   final DateTime receivedAt;
   final DateTime? readAt;
+  final DateTime? contentExpiresAt;
 
-  factory Msg.fromJson(Map<String, dynamic> j) => Msg(
-        id: j['id'] as String,
-        sender: j['sender'] as String? ?? '',
-        body: j['body'] as String? ?? '',
-        code: (j['code'] as String?) ?? matchCode(j['body'] as String? ?? ''),
-        receivedAt: DateTime.parse(j['receivedAt'] as String),
-        readAt: j['readAt'] == null ? null : DateTime.parse(j['readAt'] as String),
-        raw: j,
-      );
+  bool get isDemo => id.startsWith('demo-');
+  bool get hasStoredContent => _body.isNotEmpty || _code != null;
+  bool get _expired => !(contentExpiresAt?.isAfter(DateTime.now()) ?? true);
+  String get body => _expired ? '' : _body;
+  String? get code => _expired ? null : _code;
 
-  late final SenderLabel who = senderLabel(sender, body);
+  factory Msg.fromJson(Map<String, dynamic> j, {bool cached = false}) {
+    final rawDeadline = j['contentExpiresAt'];
+    final parsed = rawDeadline is String ? DateTime.tryParse(rawDeadline) : null;
+    final deadline = parsed?.isUtc == true ? parsed : null;
+    // An older server can omit the deadline on a fresh response. Cached content needs a valid deadline.
+    final allowContent = deadline?.isAfter(DateTime.now()) ?? (!cached && !j.containsKey('contentExpiresAt'));
+    final body = allowContent ? j['body'] as String? ?? '' : '';
+    return Msg(
+      id: j['id'] as String,
+      sender: j['sender'] as String? ?? '',
+      body: body,
+      code: allowContent ? (j['code'] as String?) ?? matchCode(body) : null,
+      receivedAt: DateTime.parse(j['receivedAt'] as String),
+      readAt: j['readAt'] == null ? null : DateTime.parse(j['readAt'] as String),
+      contentExpiresAt: deadline,
+    );
+  }
+
+  void discardContent() {
+    _body = '';
+    _code = null;
+  }
+
+  Map<String, dynamic> toCacheJson() {
+    final deadline = contentExpiresAt;
+    final keepContent = deadline?.isAfter(DateTime.now()) ?? false;
+    return {
+      'id': id,
+      'sender': sender,
+      'body': keepContent ? _body : '',
+      'code': keepContent ? _code : null,
+      'receivedAt': receivedAt.toIso8601String(),
+      'readAt': readAt?.toIso8601String(),
+      if (deadline != null) 'contentExpiresAt': deadline.toIso8601String(),
+    };
+  }
+
+  late final SenderLabel _withBody = senderLabel(sender, _body);
+  late final SenderLabel _senderOnly = senderLabel(sender, '');
+  SenderLabel get who => body.isEmpty ? _senderOnly : _withBody;
 }
 
 String formatNational(String n) => n.length == 10 ? '${n.substring(0, 3)} ${n.substring(3, 6)} ${n.substring(6)}' : n;

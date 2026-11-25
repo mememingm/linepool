@@ -141,8 +141,9 @@ class _FeedbackSheet extends StatefulWidget {
 class _FeedbackSheetState extends State<_FeedbackSheet> {
   final _body = TextEditingController();
   final _contact = TextEditingController();
+  static final _nonWhitespace = RegExp(r'\S');
   bool _busy = false;
-  String? _err;
+  String? _err, _bodyError, _contactError;
 
   @override
   void dispose() {
@@ -151,18 +152,35 @@ class _FeedbackSheetState extends State<_FeedbackSheet> {
     super.dispose();
   }
 
+  // Dart RegExp uses ECMAScript whitespace, and String.length counts UTF-16 code units.
+  static String _trim(String value) {
+    final start = value.indexOf(_nonWhitespace);
+    if (start < 0) return '';
+    return value.substring(start, value.lastIndexOf(_nonWhitespace) + 1);
+  }
+
   Future<void> _send() async {
-    final body = _body.text.trim();
-    if (body.isEmpty) {
-      setState(() => _err = L('写点什么再发送吧', 'Write something first'));
-      return;
-    }
+    if (_busy) return;
+    final body = _trim(_body.text);
+    final contact = _trim(_contact.text);
+    final bodyError = body.isEmpty
+        ? L('请填写反馈内容', 'Enter your feedback')
+        : body.length > 2000
+            ? L('反馈内容最多 2000 个字符，部分表情占多个字符', 'Feedback can be up to 2,000 characters. Some emoji count as more than one.')
+            : null;
+    final contactError = contact.length > 120
+        ? L('联系方式最多 120 个字符，部分表情占多个字符', 'Contact details can be up to 120 characters. Some emoji count as more than one.')
+        : null;
+    final valid = bodyError == null && contactError == null;
     setState(() {
-      _busy = true;
+      _bodyError = bodyError;
+      _contactError = contactError;
       _err = null;
+      _busy = valid;
     });
+    if (!valid) return;
     try {
-      await widget.s.api.sendFeedback(body: body, contact: _contact.text.trim(), appVersion: widget.appVersion, device: await Native.device(), lang: Lang.en ? 'en' : 'zh');
+      await widget.s.api.sendFeedback(body: body, contact: contact, appVersion: widget.appVersion, device: await Native.device(), lang: Lang.en ? 'en' : 'zh');
       HapticFeedback.mediumImpact();
       if (!mounted) return;
       Navigator.pop(context);
@@ -177,8 +195,10 @@ class _FeedbackSheetState extends State<_FeedbackSheet> {
     }
   }
 
-  InputDecoration _field(String hint) => InputDecoration(
-        counterText: '',
+  InputDecoration _field(String hint, String? error) => InputDecoration(
+        errorText: error,
+        errorMaxLines: 3,
+        errorStyle: ts(13.5, w: FontWeight.w600, c: C.red),
         hintText: hint,
         hintStyle: ts(15, w: FontWeight.w500, c: C.muted),
         filled: true,
@@ -196,19 +216,23 @@ class _FeedbackSheetState extends State<_FeedbackSheet> {
         TextField(
           controller: _body,
           autofocus: true,
-          maxLength: 2000,
           minLines: 4,
           maxLines: 8,
           style: ts(16, w: FontWeight.w500, h: 1.45),
-          decoration: _field(L('你的想法', 'Your thoughts')),
+          decoration: _field(L('你的想法', 'Your thoughts'), _bodyError),
+          onChanged: (_) {
+            if (_bodyError != null) setState(() => _bodyError = null);
+          },
         ),
         const SizedBox(height: 10),
         TextField(
           controller: _contact,
-          maxLength: 120,
           textInputAction: TextInputAction.done,
           style: ts(15, w: FontWeight.w500),
-          decoration: _field(L('联系方式（选填，方便我们回复你）', 'Contact (optional, so we can reply)')),
+          decoration: _field(L('联系方式（选填，方便我们回复你）', 'Contact (optional, so we can reply)'), _contactError),
+          onChanged: (_) {
+            if (_contactError != null) setState(() => _contactError = null);
+          },
         ),
         if (_err != null) ...[
           const SizedBox(height: 10),

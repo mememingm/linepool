@@ -5,7 +5,7 @@ import { ErrorBox, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import {
   AlertList, Bars, CodePill, Chips, Empty, Kpi, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline,
-  greeting, todayLine, useAgo, useDaily, usePaged, type ChipItem,
+  greeting, lastDays, todayLine, useAgo, usePaged, type ChipItem,
 } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
 import { CodeHero, LeaseCard, MessageItem, NotifyCard, clockOf, last4, pointsDescription, senderText, time, type InboxMessage } from './parts';
@@ -48,6 +48,8 @@ export function Senders({ messages, empty = L('收到短信后，这里会列出
 export function Overview({ user, leases, inbox, points, alerts, reloadAll }: BuyerCtx) {
   useTitle(L('我的工作台', 'My console'));
   const [range, setRange] = useState<7 | 14 | 30>(14);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const daily = useLoad(signal => api.inboxDaily(tz, signal), [tz], 60000);
   const { isShop, name } = useSiteBrand();
   const pointKind = {
     GRANT: isShop ? L('店主充值', 'Topped up by the shop owner') : L('官方发放', 'Issued officially'),
@@ -59,10 +61,15 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll }: Buy
   const latestCode = msgs === null || msgs === undefined ? undefined : msgs.find(m => m.code) ?? null;
   const active = list?.filter(l => l.status === 'ACTIVE') ?? [];
   const unread = list?.reduce((s, l) => s + l.unread, 0) ?? 0;
-  const week = useDaily(msgs ?? undefined, m => m.receivedAt, 7);
-  const trend = useDaily(msgs ?? undefined, m => m.receivedAt, range);
-  const codesWeek = (msgs ?? []).filter(m => m.code && Date.now() - time(m.receivedAt) < 7 * 86400000).length;
-  const trendTotal = trend.reduce((s, r) => s + r.value, 0);
+  const counts = useMemo(() => new Map(daily.data?.map(row => [row.day, row])), [daily.data]);
+  const days = lastDays(30).map((day, index) => ({
+    ...day, value: counts.get(day.key)?.messages ?? 0, codes: counts.get(day.key)?.codes ?? 0, highlight: index === 29,
+  }));
+  const week = days.slice(-7);
+  const trend = days.slice(-range);
+  const codesWeek = week.reduce((sum, row) => sum + row.codes, 0);
+  const trendTotal = trend.reduce((sum, row) => sum + row.value, 0);
+  const codesTotal = trend.reduce((sum, row) => sum + row.codes, 0);
   const quotaLeft = active.reduce((s, l) => s + (l.quota.remaining ?? 0), 0);
   const quotaTotal = active.reduce((s, l) => s + (l.quota.total ?? 0), 0);
   const balances = useMemo(() => [...(points.data?.items ?? [])].reverse().map(p => p.balanceAfter), [points.data]);
@@ -87,8 +94,8 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll }: Buy
           side={list && list.length ? <Ring value={active.length / list.length * 100} tone="seal" label={L(`在用 ${active.length} / ${list.length}`, `Active ${active.length} / ${list.length}`)} /> : undefined}
           foot={list && <span>{list.length - active.length ? L(`另有 ${list.length - active.length} 个已到期或回收`, `${list.length - active.length} more expired or released`) : L('全部号码都在租期内', 'All numbers are within their term')}</span>} />
         <Kpi label={L('未读短信', 'Unread')} icon={MailOpen} tone={unread ? 'info' : undefined} value={list ? unread : undefined} href="/app/inbox" foot={list && <span>{unread ? L('打开收件箱查看', 'Open the inbox') : L('全部已读', 'All read')}</span>} />
-        <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={msgs ? codesWeek : undefined} href="/app/inbox?only=code"
-          side={msgs ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={msgs && <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span>} />
+        <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={daily.data ? codesWeek : undefined} href="/app/inbox?only=code"
+          side={daily.data ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={daily.data && <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span>} />
         <Kpi label={L('余额', 'Balance')} icon={Coins} money value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
           foot={<span>{quotaTotal ? L(`在用号码剩余额度 ${quotaLeft}/${quotaTotal} 条`, `Quota left on active numbers: ${quotaLeft}/${quotaTotal}`) : isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元余额，长期有效', 'US dollar balance, never expires')}</span>} />
       </div>
@@ -118,9 +125,9 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll }: Buy
 
       <div className="oc-grid">
         <Panel span={8} title={L('收码趋势', 'Message trend')} desc={L('按收到时间统计', 'By time received')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
-          {!msgs ? <SkeletonRows rows={5} /> : <>
+          {!daily.data && daily.error ? <ErrorBox error={daily.error} onRetry={daily.reload} /> : !daily.data ? <SkeletonRows rows={5} /> : <>
             <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{L('条短信', 'messages')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
-              <div><b>{msgs.filter(m => m.code && Date.now() - time(m.receivedAt) < range * 86400000).length}</b><span>{L('个验证码', 'codes')}</span></div></div>
+              <div><b>{codesTotal}</b><span>{L('个验证码', 'codes')}</span></div></div>
             {trendTotal ? <Bars key={range} rows={trend} unit={L(' 条', ' SMS')} /> : <Empty icon={MessageSquare} title={L('这段时间没有短信', 'No messages in this period')} desc={L('号码收到短信后，趋势会显示在这里。', 'The trend appears once your numbers receive messages.')} />}</>}
         </Panel>
         <Panel span={4} title={L('常用于', 'Used for')} desc={L('最常给你发短信的应用', 'Apps that text you most')}><Senders messages={msgs} /></Panel>

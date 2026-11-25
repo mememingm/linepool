@@ -362,6 +362,7 @@ class _BuySheetRoute extends ModalBottomSheetRoute<String> {
   final Future<void>? after;
   final bool Function() hasSession;
   bool _busy = false;
+  bool _unknown = false;
   Future<void>? work;
 
   // The backend reuses a hold for the same number. Wait for the previous sheet's release before holding again.
@@ -373,6 +374,14 @@ class _BuySheetRoute extends ModalBottomSheetRoute<String> {
 
   bool get busy => _busy;
   bool get canStartPurchase => isCurrent && !_busy;
+  bool get dismissible => !_busy && !_unknown;
+
+  bool get unknown => _unknown;
+  set unknown(bool value) {
+    if (value == _unknown) return;
+    _unknown = value;
+    changedExternalState();
+  }
 
   set busy(bool value) {
     if (value == _busy) return;
@@ -387,16 +396,16 @@ class _BuySheetRoute extends ModalBottomSheetRoute<String> {
   }
 
   @override
-  bool get barrierDismissible => !_busy;
+  bool get barrierDismissible => dismissible;
 
   @override
-  bool get enableDrag => !_busy;
+  bool get enableDrag => dismissible;
 
   @override
   bool didPop(String? result) {
     // The sheet's drag handler calls pop directly, including before the rebuilt sheet disables dragging.
     // Session expiry also pops the checkout stack directly.
-    if (_busy && hasSession()) {
+    if (!dismissible && hasSession()) {
       if (!controller!.isCompleted) controller!.forward();
       return false;
     }
@@ -424,13 +433,13 @@ class _BuySheetState extends State<_BuySheet> {
   /// One key per held number and chosen price; kept after a lost answer so the retry replays instead of buying twice.
   String? _key;
   String? _keyFor;
-  bool _unknown = false;
   late final AppState _state;
   late final _BuySheetRoute _route;
 
   bool get _isOpen => mounted && _route.isActive;
   bool get _hasSession => _route.hasSession();
   bool get _busy => _route.busy;
+  bool get _unknown => _route.unknown;
 
   int get _balance => widget.s.user?.pointsBalance ?? 0;
   Plan? get _plan => _hold == null || _hold!.plans.isEmpty ? null : _hold!.plans[_sel.clamp(0, _hold!.plans.length - 1)];
@@ -529,11 +538,11 @@ class _BuySheetState extends State<_BuySheet> {
       }
       if (!_hasSession) return;
       if (pending) {
-        _unknown = true;
+        _route.unknown = true;
         if (_isOpen) setState(() => _err = L('号码还在开通中，稍后会出现在「号码」页。再点一次只会查询这一单，不会重复扣款。', 'The number is still being set up and will appear under Numbers. Tapping again only checks this order — no second charge.'));
         return;
       }
-      _unknown = false;
+      _route.unknown = false;
       if (o.status != 'COMPLETED') throw ApiError(409, 'ORDER_FAILED', o.failureReason ?? L('号码没有开通成功，扣款已退回余额', 'The number couldn\'t be set up; the charge went back to your balance'));
       _bought = true;
       if (_isOpen) HapticFeedback.heavyImpact();
@@ -550,12 +559,13 @@ class _BuySheetState extends State<_BuySheet> {
     } catch (e) {
       if (!_hasSession) return;
       if (_isOpen) HapticFeedback.heavyImpact();
-      // A failed status lookup leaves the already accepted order unresolved.
-      if (pending || e is! ApiError || e.status == 0 || e.status >= 500) {
-        _unknown = true;
-        if (_isOpen) setState(() => _err = L('网络中断，暂时不确定是否已扣款。再点一次只会查询这一单的结果，不会重复扣款。', 'The connection dropped, so it\'s not clear yet whether you were charged. Tapping again only checks this order — no second charge.'));
+      // The order throttle runs before replay lookup, so 429 cannot resolve an earlier ambiguous submission.
+      final throttled = e is ApiError && e.status == 429;
+      if (pending || (_unknown && throttled) || e is! ApiError || e.status == 0 || e.status >= 500) {
+        _route.unknown = true;
+        if (_isOpen) setState(() => _err = throttled ? errorText(e) : L('网络中断，暂时不确定是否已扣款。再点一次只会查询这一单的结果，不会重复扣款。', 'The connection dropped, so it\'s not clear yet whether you were charged. Tapping again only checks this order — no second charge.'));
       } else {
-        _unknown = false;
+        _route.unknown = false;
         if (!_isOpen) return;
         if (e.code == 'PRICE_CHANGED') {
           _keyFor = null;
@@ -643,7 +653,7 @@ class _BuySheetState extends State<_BuySheet> {
         ],
       ]),
     );
-    return PopScope<String>(canPop: !_busy, child: content);
+    return PopScope<String>(canPop: _route.dismissible, child: content);
   }
 
   static String _hm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';

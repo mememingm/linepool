@@ -25,18 +25,36 @@ class IslandContent {
 class Island {
   static final notifier = ValueNotifier<IslandContent>(const IslandContent(IslandSize.hidden, SizedBox()));
   static Timer? _t;
+  static Timer? _contentExpiry;
 
-  static void show(IslandSize size, Widget child, {Duration? hold, VoidCallback? onTap}) {
+  static void show(IslandSize size, Widget child, {Duration? hold, VoidCallback? onTap, DateTime? contentExpiresAt}) {
     _t?.cancel();
+    _contentExpiry?.cancel();
+    final remaining = contentExpiresAt?.difference(DateTime.now());
+    if (remaining != null) {
+      if (remaining <= Duration.zero) {
+        _hideExpiredContent();
+        return;
+      }
+      _contentExpiry = Timer(remaining, _hideExpiredContent);
+    }
     notifier.value = IslandContent(size, child, onTap: onTap);
     if (hold != null) _t = Timer(hold, hide);
+  }
+
+  static void _hideExpiredContent() {
+    _t?.cancel();
+    _contentExpiry?.cancel();
+    _contentExpiry = null;
+    notifier.value = const IslandContent(IslandSize.hidden, SizedBox());
   }
 
   /// A code arriving while the app is open (2026-11-25): the island opens into a dot-matrix screen where a little
   /// envelope stamps the digits in (~3 s), then folds into a pill with the sender and the code. A tap on the pill
   /// runs [onTap] (copy); untouched, it goes away after about 8 s in all.
-  static void code(SenderLabel who, String code, {required VoidCallback onTap, bool demo = false}) {
-    show(IslandSize.matrix, DotMatrixCode(key: UniqueKey(), code: code));
+  static void code(SenderLabel who, String code, {required VoidCallback onTap, bool demo = false, DateTime? contentExpiresAt}) {
+    show(IslandSize.matrix, DotMatrixCode(key: UniqueKey(), code: code), contentExpiresAt: contentExpiresAt);
+    if (notifier.value.size == IslandSize.hidden) return;
     _t = Timer(const Duration(milliseconds: 3000), () {
       final shown = code.length == 6 ? '${code.substring(0, 3)} ${code.substring(3)}' : code;
       show(
@@ -49,6 +67,7 @@ class Island {
           Text(shown, style: ts(16, f: F.mono, c: Colors.white, ls: .5)),
         ]),
         hold: const Duration(milliseconds: 5000),
+        contentExpiresAt: contentExpiresAt,
         onTap: onTap,
       );
     });
@@ -57,9 +76,12 @@ class Island {
   static void hide() {
     _t?.cancel();
     notifier.value = IslandContent(IslandSize.hidden, notifier.value.child);
+    if (_contentExpiry?.isActive ?? false) {
+      _t = Timer(const Duration(milliseconds: 380), _hideExpiredContent);
+    }
   }
 
-  static void copied(String code) => show(
+  static void copied(String code, {DateTime? contentExpiresAt}) => show(
         IslandSize.mid,
         Row(mainAxisAlignment: MainAxisAlignment.center, children: [
           Container(width: 20, height: 20, decoration: const BoxDecoration(color: C.green, shape: BoxShape.circle), child: const Icon(Icons.check_rounded, size: 14, color: Colors.white)),
@@ -68,6 +90,7 @@ class Island {
           Text(code, style: ts(13, f: F.mono, c: Colors.white)),
         ]),
         hold: const Duration(milliseconds: 1500),
+        contentExpiresAt: contentExpiresAt,
       );
 
   /// A finished action that needs a line of explanation (e.g. password changed → other devices signed out).

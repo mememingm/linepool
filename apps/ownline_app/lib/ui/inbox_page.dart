@@ -138,41 +138,29 @@ class _InboxPageState extends State<InboxPage> {
     Ambient.set(_showing != null ? [_showing!.msg.who.color, _showing!.msg.who.color] : skinAmbient(s.skinOf(l), areaInfo(l.area)));
   }
 
+  Arrival? _arrivalFor(Lease lease) {
+    final arrival = _showing;
+    return arrival != null && arrival.lease.id == lease.id && arrival.msg.code != null ? arrival : null;
+  }
+
   Future<void> _onArrival(Arrival a) async {
     if (_showing != null) _settle(copied: false);
     final i = leases.indexWhere((l) => l.id == a.lease.id);
     if (i < 0) return;
-    final who = a.msg.who;
     final code = a.msg.code;
-    if (code != null && code.isNotEmpty) {
-      // 2026-11-25: a code arrives on the dot-matrix island, then sits in a pill; a tap on the pill copies it.
-      Island.code(who, code, demo: a.demo, onTap: () {
-        copyCode(code);
-        if (mounted && identical(_showing, a)) _settle(copied: true);
-      });
-    } else {
-      Island.show(
-      IslandSize.big,
-      Row(children: [
-        Ava.of(who, size: 44),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(who.label, style: ts(14, c: Colors.white), overflow: TextOverflow.ellipsis),
-            Text(L('发至 ${formatNational(a.lease.national)} · 刚刚${a.demo ? ' · 演示' : ''}', 'To ${formatNational(a.lease.national)} · just now${a.demo ? ' · demo' : ''}'), style: ts(11, w: FontWeight.w600, c: const Color(0xFF9A9A9A))),
-          ]),
-        ),
-        Text(a.msg.code ?? '', style: ts(22, f: F.mono, c: Colors.white, ls: 1.5)),
-      ]),
-      hold: const Duration(milliseconds: 3400),
-    );
-    }
+    if (code == null || code.isEmpty) return;
+    final scope = s.session;
+    // The island animates the arrival, then offers the same code as a tap-to-copy pill.
+    Island.code(a.msg.who, code, demo: a.demo, contentExpiresAt: a.msg.contentExpiresAt, onTap: () {
+      if (!mounted || s.session != scope || !copyCode(a.msg)) return;
+      if (identical(_showing, a)) _settle(copied: true);
+    });
     HapticFeedback.heavyImpact();
     Future.delayed(const Duration(milliseconds: 120), HapticFeedback.lightImpact);
     if (i != _cur && _pc.hasClients) {
       await _pc.animateToPage(i, duration: const Duration(milliseconds: 520), curve: M.ease);
     }
-    if (!mounted) return;
+    if (!mounted || s.session != scope || a.msg.code == null) return;
     setState(() => _showing = a);
     _syncAmbient();
     _back?.cancel();
@@ -204,8 +192,7 @@ class _InboxPageState extends State<InboxPage> {
     if (i != _cur) {
       _pc.animateToPage(i, duration: M.mid, curve: M.ease);
     } else if (_showing != null) {
-      copyCode(_showing!.msg.code ?? '');
-      _settle(copied: true);
+      _settle(copied: copyCode(_showing!.msg));
     }
   }
 
@@ -233,7 +220,15 @@ class _InboxPageState extends State<InboxPage> {
     final lease = leases[_cur.clamp(0, leases.length - 1)];
     final msgs = s.messages[lease.id] ?? const <Msg>[];
     final latest = latestCode(msgs);
-    if (widget.active && lease.unread > 0) WidgetsBinding.instance.addPostFrameCallback((_) => s.markSeen(lease));
+    final presented = _arrivalFor(lease)?.msg ?? latest;
+    if (widget.active && presented != null && ModalRoute.isCurrentOf(context) == true) {
+      final scope = s.session;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.active && ModalRoute.isCurrentOf(context) == true) {
+          s.markSeen(lease.id, [presented], scope: scope);
+        }
+      });
+    }
     final services = servicesOf(msgs);
     final other = notices(msgs);
     return LogoRefresh(
@@ -284,9 +279,10 @@ class _InboxPageState extends State<InboxPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     _LatestCode(
+                      state: s,
                       lease: lease,
                       // While the card is flipped, say the same thing below it (a demo code is only stored after it settles).
-                      msg: _showing != null && _showing!.lease.id == lease.id ? _showing!.msg : latest,
+                      msg: presented,
                       highlight: latest != null && latest.id == _highlight,
                       error: msgs.isEmpty ? s.error : null,
                       onCopyNumber: () => _copyNumber(lease),
@@ -363,6 +359,7 @@ class _InboxPageState extends State<InboxPage> {
           },
           itemBuilder: (context, i) {
             final l = leases[i];
+            final arrival = _arrivalFor(l);
             return AnimatedBuilder(
               animation: _pc,
               builder: (context, child) {
@@ -384,8 +381,8 @@ class _InboxPageState extends State<InboxPage> {
                         // lands on and what the user looks at. Neighbours are baked ahead in the background.
                         eager: i == _cur,
                         width: cardW,
-                        flipped: _showing != null && _showing!.lease.id == l.id,
-                        back: _showing != null && _showing!.lease.id == l.id ? CodeBack(msg: _showing!.msg, lease: l, demo: _showing!.demo) : null,
+                        flipped: arrival != null,
+                        back: arrival == null ? null : CodeBack(msg: arrival.msg, lease: l, demo: arrival.demo),
                         face: _face(l),
                       ),
                 ),
@@ -415,6 +412,7 @@ class _InboxPageState extends State<InboxPage> {
           separatorBuilder: (_, _) => const SizedBox(width: 10),
           itemBuilder: (context, i) {
             final sv = services[i];
+            final label = sv.who.label;
             return TweenAnimationBuilder<double>(
               key: ValueKey('${lease.id}-${sv.who.label}'),
               tween: Tween(begin: 0, end: 1),
@@ -422,7 +420,9 @@ class _InboxPageState extends State<InboxPage> {
               curve: M.spring,
               builder: (_, v, child) => Opacity(opacity: v.clamp(0.0, 1.0), child: Transform.translate(offset: Offset((1 - v) * 30, 0), child: child)),
               child: Press(
-                onTap: () => showMessagesSheet(context, title: sv.who.label, subtitle: L('发到 ${formatNational(lease.national)} 的 ${sv.msgs.length} 条验证码', '${sv.msgs.length} codes sent to ${formatNational(lease.national)}'), msgs: sv.msgs),
+                onTap: () => showMessagesSheet(context, state: s, lease: lease, title: label,
+                  subtitle: L('发到 ${formatNational(lease.national)} 的 ${sv.msgs.length} 条验证码', '${sv.msgs.length} codes sent to ${formatNational(lease.national)}'),
+                  select: (all) => all.where((m) => m.code != null && m.who.label == label).toList()),
                 child: Container(
                   width: 112,
                   padding: const EdgeInsets.all(12),
@@ -452,15 +452,16 @@ class _InboxPageState extends State<InboxPage> {
         icon: Icons.forum_rounded,
         title: L('全部短信', 'All messages'),
         detail: L('${msgs.length} 条', '${msgs.length}'),
-        onTap: () => showMessagesSheet(context, title: L('全部短信', 'All messages'), subtitle: title, msgs: msgs, filterable: true,
-            hasOlder: () => s.hasOlder(lease), loadOlder: () => s.loadOlder(lease)),
+        onTap: () => showMessagesSheet(context, state: s, lease: lease, title: L('全部短信', 'All messages'),
+            subtitle: title, filterable: true),
       ),
       if (other.isNotEmpty)
         ListRow(
           icon: Icons.notifications_none_rounded,
           title: L('通知和营销', 'Notices & promos'),
           detail: L('${other.length} 条', '${other.length}'),
-          onTap: () => showMessagesSheet(context, title: L('通知和营销', 'Notices & promos'), subtitle: title, msgs: other),
+          onTap: () => showMessagesSheet(context, state: s, lease: lease, title: L('通知和营销', 'Notices & promos'),
+              subtitle: title, select: notices),
         ),
     ]);
   }
@@ -492,7 +493,9 @@ class _InboxPageState extends State<InboxPage> {
 /// the previous code, if any, one quiet line below.
 /// No instructions (2026-11-24): people come here to receive codes; the row says what is happening, the button what to do.
 class _LatestCode extends StatefulWidget {
-  const _LatestCode({required this.lease, required this.msg, required this.highlight, required this.onCopyNumber, required this.onRenew, required this.onDemo, this.error});
+  const _LatestCode({required this.state, required this.lease, required this.msg, required this.highlight,
+    required this.onCopyNumber, required this.onRenew, required this.onDemo, this.error});
+  final AppState state;
   final Lease lease;
   final Msg? msg;
   final bool highlight;
@@ -523,15 +526,17 @@ class _LatestCodeState extends State<_LatestCode> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(listenable: widget.state, builder: (context, _) => _panelContent());
+
+  Widget _panelContent() {
     final m = widget.msg;
-    final fresh = m != null && DateTime.now().difference(m.receivedAt.toLocal()).inMinutes < 10;
-    if (!fresh) return _idle(m);
+    final code = m?.code;
+    if (m == null || code == null || DateTime.now().difference(m.receivedAt.toLocal()).inMinutes >= 10) return _idle(m);
     final who = m.who;
     return Press(
       scale: .98,
       onTap: () {
-        copyCode(m.code!);
+        if (!copyCode(m)) return;
         _flash((v) => _copied = v);
       },
       child: AnimatedContainer(
@@ -557,7 +562,7 @@ class _LatestCodeState extends State<_LatestCode> {
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
-                child: Text(_spaced(m.code!), style: ts(40, f: F.mono, ls: 2, h: 1.1)),
+                child: Text(_spaced(code), style: ts(40, f: F.mono, ls: 2, h: 1.1)),
               ),
             ),
             const SizedBox(width: 12),
@@ -586,6 +591,7 @@ class _LatestCodeState extends State<_LatestCode> {
 
   Widget _idle(Msg? last) {
     final l = widget.lease;
+    final code = last?.code;
     final canRenew = !l.active && (l.renewable || l.status == 'HELD');
     final err = widget.error != null;
     final (String state, Color tone) = err
@@ -622,13 +628,13 @@ class _LatestCodeState extends State<_LatestCode> {
               Press(onTap: widget.onRenew, child: _pill(Icons.autorenew_rounded, L('续费', 'Renew'), false)),
           ]),
         ),
-        if (last != null && last.code != null) ...[
+        if (last != null && code != null) ...[
           const SizedBox(height: 12),
           const Divider(height: 1, thickness: 1, color: C.hair),
           Press(
             scale: .98,
             onTap: () {
-              copyCode(last.code!);
+              if (!copyCode(last)) return;
               _flash((v) => _copied = v);
             },
             child: Padding(
@@ -639,7 +645,7 @@ class _LatestCodeState extends State<_LatestCode> {
                 Expanded(
                   child: Text('${last.who.label} · ${ago(last.receivedAt.toLocal())}', style: ts(13, w: FontWeight.w500, c: C.muted), overflow: TextOverflow.ellipsis),
                 ),
-                Text(_copied ? L('已复制', 'Copied') : _spaced(last.code!), style: ts(15, f: _copied ? F.ui : F.mono, c: _copied ? C.green : C.ink)),
+                Text(_copied ? L('已复制', 'Copied') : _spaced(code), style: ts(15, f: _copied ? F.ui : F.mono, c: _copied ? C.green : C.ink)),
               ]),
             ),
           ),

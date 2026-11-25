@@ -1,6 +1,6 @@
 import { Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
 import type { User } from '@linepool/contracts';
-import { mergeMap, type Observable } from 'rxjs';
+import { tap, type Observable } from 'rxjs';
 import { AuthController } from '../controllers.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { INVITE_COOKIE } from './referral.js';
@@ -19,18 +19,23 @@ export class OwnlineAuthAnalyticsInterceptor implements NestInterceptor {
     const request = context.switchToHttp().getRequest<OwnlineScopedRequest>();
     const visitorId = request.get('X-Visitor-Id');
     if (request.ownlineScope?.kind !== 'OFFICIAL' || !visitorId) return next.handle();
-    return next.handle().pipe(mergeMap(async (result: { data: User }) => {
+    return next.handle().pipe(tap((result: { data: User }) => {
       const user = result.data;
-      if (user.role !== 'USER' || user.authKind !== 'LOCAL' || user.agentId) return result;
-      await this.analytics.linkVisitor(user.id, visitorId);
-      if (signup) {
-        const invite: unknown = request.cookies?.[INVITE_COOKIE];
-        const invited = typeof invite === 'string' && /^[a-z0-9]{4,16}$/i.test(invite.trim());
-        await this.analytics.record('signup', user.id, { invited }, { visitorId, key: user.id });
-      } else {
-        await this.analytics.record('login', user.id, { method: 'password' }, { visitorId });
-      }
-      return result;
+      if (user.role !== 'USER' || user.authKind !== 'LOCAL' || user.agentId) return;
+      const invite: unknown = signup ? request.cookies?.[INVITE_COOKIE] : undefined;
+      const invited = typeof invite === 'string' && /^[a-z0-9]{4,16}$/i.test(invite.trim());
+      void this.recordAuth(user.id, visitorId, signup, invited).catch(error => {
+        console.error('OwnLine auth analytics failed', { type: error instanceof Error ? error.name : 'unknown' });
+      });
     }));
+  }
+
+  private async recordAuth(userId: string, visitorId: string, signup: boolean, invited: boolean) {
+    await this.analytics.linkVisitor(userId, visitorId);
+    if (signup) {
+      await this.analytics.record('signup', userId, { invited }, { visitorId, key: userId });
+    } else {
+      await this.analytics.record('login', userId, { method: 'password' }, { visitorId });
+    }
   }
 }

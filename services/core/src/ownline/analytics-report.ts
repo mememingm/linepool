@@ -5,12 +5,8 @@ import {
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 
-type FunnelCounts = {
-  visit: number; pick: number; number_view: number; number_hold: number; auth: number;
-  recharge_paid: number; rent_success: number; first_sms: number; renew: number;
-};
-type FunnelRow = FunnelCounts & { bucket: string | null };
-type TrialRow = { bucket: string | null; claims: number; later_paid: number; first_sms: number };
+type FunnelCounts<Step extends string> = Partial<Record<Step | `${Step}_from_previous`, number>>;
+type FunnelRow<Step extends string> = FunnelCounts<Step> & { bucket: string | null };
 type SourceRow = {
   source_key: string; medium: string | null; campaign: string | null; invite: string | null; shop_host: string | null;
   visitors: number; signups: number; first_orders: number; recharge_amount: number | string;
@@ -20,9 +16,6 @@ type InvitationRow = { shares: number; signups: number; spend: number | string; 
 type SmsRow = { p50: number | string | null; p90: number | string | null; under_minute: number; one_to_ten: number; over_ten: number };
 type FailureRow = { event: 'number_hold' | 'rent_fail'; reason: string; count: number };
 
-const EMPTY: FunnelCounts = {
-  visit: 0, pick: 0, number_view: 0, number_hold: 0, auth: 0, recharge_paid: 0, rent_success: 0, first_sms: 0, renew: 0,
-};
 const STEPS = ['visit', 'pick', 'number_view', 'number_hold', 'auth', 'recharge_paid', 'rent_success', 'first_sms', 'renew'] as const;
 const TRIAL_STEPS = ['visit', 'trial_claim', 'first_sms', 'later_paid'] as const;
 const int = (value: unknown) => {
@@ -40,7 +33,7 @@ const sourceCte = String.raw`WITH params AS (
   SELECT $1::date AS from_day, $2::date AS to_day, $3::text AS unit, NULLIF($4::text, '') AS source
 ),
 window_events AS (
-  SELECT e.event, e.user_id, e.visitor_id, e.page, e.props, e.created_at,
+  SELECT e.event, e.user_id, e.visitor_id, e.page, e.props, e.event_key, e.created_at,
     COALESCE(e.user_id::text, e.visitor_id::text) AS person,
     CASE WHEN p.unit = 'week' THEN date_trunc('week', e.created_at AT TIME ZONE 'UTC')::date::text
          ELSE (e.created_at AT TIME ZONE 'UTC')::date::text END AS bucket
@@ -79,40 +72,68 @@ scoped AS (
     OR lower(a.utm_source) = lower(p.source) OR upper(a.invite) = upper(p.source) OR lower(a.shop_host) = lower(p.source)
 )`;
 
-const funnelSql = `${sourceCte}
+const funnelSql = `${sourceCte},
+people AS (
+  SELECT bucket,
+    bool_or(event = 'page_view') AS visit,
+    bool_or((event = 'page_view' AND page LIKE '/buy%') OR event = 'area_select') AS pick,
+    bool_or(event = 'number_view') AS number_view,
+    bool_or(event = 'number_hold' AND props->>'success' = 'true') AS number_hold,
+    bool_or(event IN ('signup', 'login')) AS auth,
+    bool_or(event = 'recharge_paid') AS recharge_paid,
+    bool_or(event = 'rent_success') AS rent_success,
+    bool_or(event = 'first_sms') AS first_sms,
+    bool_or(event = 'renew') AS renew
+  FROM scoped GROUP BY GROUPING SETS ((bucket, person), (person))
+)
 SELECT bucket,
-  count(DISTINCT person) FILTER (WHERE event = 'page_view')::int AS visit,
-  count(DISTINCT person) FILTER (WHERE (event = 'page_view' AND page LIKE '/buy%') OR event = 'area_select')::int AS pick,
-  count(DISTINCT person) FILTER (WHERE event = 'number_view')::int AS number_view,
-  count(DISTINCT person) FILTER (WHERE event = 'number_hold' AND props->>'success' = 'true')::int AS number_hold,
-  count(DISTINCT person) FILTER (WHERE event IN ('signup', 'login'))::int AS auth,
-  count(DISTINCT person) FILTER (WHERE event = 'recharge_paid')::int AS recharge_paid,
-  count(DISTINCT person) FILTER (WHERE event = 'rent_success')::int AS rent_success,
-  count(DISTINCT person) FILTER (WHERE event = 'first_sms')::int AS first_sms,
-  count(DISTINCT person) FILTER (WHERE event = 'renew')::int AS renew
-FROM scoped GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket NULLS LAST`;
+  count(*) FILTER (WHERE visit)::int AS visit,
+  count(*) FILTER (WHERE pick)::int AS pick,
+  count(*) FILTER (WHERE visit AND pick)::int AS pick_from_previous,
+  count(*) FILTER (WHERE number_view)::int AS number_view,
+  count(*) FILTER (WHERE pick AND number_view)::int AS number_view_from_previous,
+  count(*) FILTER (WHERE number_hold)::int AS number_hold,
+  count(*) FILTER (WHERE number_view AND number_hold)::int AS number_hold_from_previous,
+  count(*) FILTER (WHERE auth)::int AS auth,
+  count(*) FILTER (WHERE number_hold AND auth)::int AS auth_from_previous,
+  count(*) FILTER (WHERE recharge_paid)::int AS recharge_paid,
+  count(*) FILTER (WHERE auth AND recharge_paid)::int AS recharge_paid_from_previous,
+  count(*) FILTER (WHERE rent_success)::int AS rent_success,
+  count(*) FILTER (WHERE recharge_paid AND rent_success)::int AS rent_success_from_previous,
+  count(*) FILTER (WHERE first_sms)::int AS first_sms,
+  count(*) FILTER (WHERE rent_success AND first_sms)::int AS first_sms_from_previous,
+  count(*) FILTER (WHERE renew)::int AS renew,
+  count(*) FILTER (WHERE first_sms AND renew)::int AS renew_from_previous
+FROM people GROUP BY bucket ORDER BY bucket NULLS LAST`;
 
-/** Trial numbers are their own short path: claim, first SMS on the trial lease, then a later paid rental. */
+/** Trial outcomes belong to the claim's bucket, with follow-up events through the end of the report range. */
 const trialSql = `${sourceCte},
 claims AS (
-  SELECT person, min(created_at) AS claimed_at FROM scoped
-  WHERE event = 'trial_claim' AND props->>'success' = 'true' GROUP BY person
+  SELECT DISTINCT ON (person) person, user_id, bucket, event_key, created_at AS claimed_at
+  FROM scoped WHERE event = 'trial_claim' AND props->>'success' = 'true'
+  ORDER BY person, created_at, event_key
 ),
 people AS (
-  SELECT c.person, c.claimed_at,
-    EXISTS (SELECT 1 FROM scoped s WHERE s.person = c.person AND s.event = 'rent_success'
-      AND s.created_at > c.claimed_at) AS paid,
-    EXISTS (SELECT 1 FROM scoped s WHERE s.person = c.person AND s.event = 'first_sms'
-      AND s.props->>'trial' = 'true' AND s.created_at > c.claimed_at) AS sms
+  SELECT c.bucket,
+    bool_or(s.event = 'page_view') AS visited,
+    bool_or(s.event = 'page_view' AND s.bucket = c.bucket) AS visited_in_bucket,
+    bool_or(s.event = 'rent_success' AND s.created_at > c.claimed_at) AS later_paid,
+    bool_or(s.event = 'first_sms' AND s.props->>'trial' = 'true'
+      AND s.event_key = l.id::text AND s.created_at > c.claimed_at) AS first_sms
   FROM claims c
+  LEFT JOIN ownline_leases l ON l.user_id = c.user_id AND l.initial_order_id::text = c.event_key
+  JOIN scoped s ON s.person = c.person
+  GROUP BY c.person, c.bucket
 )
-SELECT bucket, count(*)::int AS claims, count(*) FILTER (WHERE paid)::int AS later_paid,
-  count(*) FILTER (WHERE sms)::int AS first_sms
-FROM (
-  SELECT CASE WHEN p.unit = 'week' THEN date_trunc('week', t.claimed_at AT TIME ZONE 'UTC')::date::text
-              ELSE (t.claimed_at AT TIME ZONE 'UTC')::date::text END AS bucket, t.*
-  FROM people t CROSS JOIN params p
-) x GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket NULLS LAST`;
+SELECT bucket,
+  count(*)::int AS trial_claim,
+  CASE WHEN GROUPING(bucket) = 1 THEN count(*) FILTER (WHERE visited)::int
+       ELSE count(*) FILTER (WHERE visited_in_bucket)::int END AS trial_claim_from_previous,
+  count(*) FILTER (WHERE first_sms)::int AS first_sms,
+  count(*) FILTER (WHERE first_sms)::int AS first_sms_from_previous,
+  count(*) FILTER (WHERE later_paid)::int AS later_paid,
+  count(*) FILTER (WHERE first_sms AND later_paid)::int AS later_paid_from_previous
+FROM people GROUP BY GROUPING SETS ((bucket), ()) ORDER BY bucket NULLS LAST`;
 
 const sourceSql = `${sourceCte}
 SELECT source_key, medium, campaign, invite, shop_host,
@@ -132,17 +153,22 @@ redeems AS (
   WHERE s.event = 'gift_redeem' AND s.props->>'success' = 'true' AND NULLIF(s.props->>'batch_id', '') IS NOT NULL
   ORDER BY s.props->>'batch_id', s.person, s.created_at
 ),
+redemption_counts AS (
+  SELECT batch_id, count(*)::int AS redemptions FROM redeems GROUP BY batch_id
+),
 spend AS (
-  SELECT r.batch_id, count(*)::int AS redemptions,
-    COALESCE(sum(CASE WHEN s.props->>'price' ~ '^\d+$' THEN (s.props->>'price')::bigint ELSE 0 END), 0)::bigint AS spend,
-    COALESCE(sum(CASE WHEN s.props->>'cash_spend' ~ '^\d+$' THEN (s.props->>'cash_spend')::bigint ELSE 0 END), 0)::bigint AS cash_spend
-  FROM redeems r LEFT JOIN scoped s ON s.person = r.person
+  SELECT r.batch_id,
+    sum(CASE WHEN s.props->>'price' ~ '^[0-9]+$' THEN (s.props->>'price')::bigint ELSE 0 END)::bigint AS spend,
+    sum(CASE WHEN s.props->>'cash_spend' ~ '^[0-9]+$' THEN (s.props->>'cash_spend')::bigint ELSE 0 END)::bigint AS cash_spend
+  FROM redeems r JOIN scoped s ON s.person = r.person
     AND s.event IN ('rent_success', 'renew', 'pack_buy') AND s.created_at > r.redeemed_at
   GROUP BY r.batch_id
 )
-SELECT sp.batch_id, b.name AS batch_name, sp.redemptions, sp.spend, sp.cash_spend
-FROM spend sp LEFT JOIN ownline_gift_batches b ON b.id::text = sp.batch_id
-ORDER BY sp.redemptions DESC, sp.spend DESC`;
+SELECT r.batch_id, b.name AS batch_name, r.redemptions, COALESCE(sp.spend, 0) AS spend,
+  COALESCE(sp.cash_spend, 0) AS cash_spend
+FROM redemption_counts r LEFT JOIN spend sp ON sp.batch_id = r.batch_id
+LEFT JOIN ownline_gift_batches b ON b.id::text = r.batch_id
+ORDER BY r.redemptions DESC, spend DESC`;
 
 const invitationSql = `${sourceCte},
 invited AS (
@@ -177,10 +203,11 @@ FROM scoped
 WHERE (event = 'number_hold' AND props->>'success' = 'false') OR event = 'rent_fail'
 GROUP BY event, reason ORDER BY count DESC, reason LIMIT 20`;
 
-function steps(counts: readonly [string, number][]) {
-  let previous: number | null = null;
-  return counts.map(([step, people]) => {
-    const conversion = previous === null || previous === 0 ? null : people / previous;
+function steps<Step extends string>(order: readonly Step[], counts?: FunnelCounts<Step>) {
+  let previous = 0;
+  return order.map(step => {
+    const people = int(counts?.[step]);
+    const conversion = previous === 0 ? null : int(counts?.[`${step}_from_previous` as const]) / previous;
     previous = people;
     return { step, people, conversion };
   });
@@ -209,8 +236,8 @@ export class OwnlineAnalyticsReport {
     const query = ownlineAnalyticsQuerySchema.parse(rawQuery);
     const values = [query.from, query.to, query.interval, query.source ?? null];
     const [funnel, trial, sources, gifts, invitations, sms, failures] = await Promise.all([
-      this.db.query<FunnelRow>(funnelSql, values),
-      this.db.query<TrialRow>(trialSql, values),
+      this.db.query<FunnelRow<typeof STEPS[number]>>(funnelSql, values),
+      this.db.query<FunnelRow<typeof TRIAL_STEPS[number]>>(trialSql, values),
       this.db.query<SourceRow>(sourceSql, values),
       this.db.query<GiftRow>(giftSql, values),
       this.db.query<InvitationRow>(invitationSql, values),
@@ -218,28 +245,24 @@ export class OwnlineAnalyticsReport {
       this.db.query<FailureRow>(failureSql, values),
     ]);
 
-    const total = funnel.rows.find(row => row.bucket === null) ?? { ...EMPTY, bucket: null };
-    const trialTotal = trial.rows.find(row => row.bucket === null) ?? { bucket: null, claims: 0, later_paid: 0, first_sms: 0 };
+    const total = funnel.rows.find(row => row.bucket === null);
+    const trialTotal = trial.rows.find(row => row.bucket === null);
     const funnelByBucket = new Map(funnel.rows.filter(row => row.bucket !== null).map(row => [row.bucket!, row]));
     const trialByBucket = new Map(trial.rows.filter(row => row.bucket !== null).map(row => [row.bucket!, row]));
-    const overallSteps = steps(STEPS.map(step => [step, int(total[step])] as const));
     const share = invitations.rows[0] ?? { shares: 0, signups: 0, spend: 0, cash_spend: 0 };
     const smsRow = sms.rows[0] ?? { p50: null, p90: null, under_minute: 0, one_to_ten: 0, over_ten: 0 };
 
     return ownlineAnalyticsReportSchema.parse({
       from: query.from, to: query.to, interval: query.interval,
       availableSources: [...new Set(sources.rows.map(row => row.source_key))].sort(),
-      funnel: overallSteps,
-      trialFunnel: steps([['visit', int(total.visit)], ['trial_claim', int(trialTotal.claims)],
-        ['first_sms', int(trialTotal.first_sms)], ['later_paid', int(trialTotal.later_paid)]]),
+      funnel: steps(STEPS, total),
+      trialFunnel: steps(TRIAL_STEPS, { ...trialTotal, visit: total?.visit }),
       periods: buckets(query.from, query.to, query.interval).map(start => {
-        const row = funnelByBucket.get(start) ?? EMPTY;
-        const trialRow = trialByBucket.get(start);
+        const row = funnelByBucket.get(start);
         return {
           start,
-          funnel: steps(STEPS.map(step => [step, int(row[step])] as const)),
-          trialFunnel: steps([['visit', int(row.visit)], ['trial_claim', int(trialRow?.claims)],
-            ['first_sms', int(trialRow?.first_sms)], ['later_paid', int(trialRow?.later_paid)]]),
+          funnel: steps(STEPS, row),
+          trialFunnel: steps(TRIAL_STEPS, { ...trialByBucket.get(start), visit: row?.visit }),
         };
       }),
       sources: sources.rows.map(row => ({
@@ -247,7 +270,7 @@ export class OwnlineAnalyticsReport {
         visitors: int(row.visitors), signups: int(row.signups), firstOrders: int(row.first_orders),
         rechargeAmount: int(row.recharge_amount),
       })),
-      trial: { claims: int(trialTotal.claims), laterPaid: int(trialTotal.later_paid) },
+      trial: { claims: int(trialTotal?.trial_claim), laterPaid: int(trialTotal?.later_paid) },
       gifts: gifts.rows.map(row => ({
         batchId: row.batch_id, batchName: row.batch_name, redemptions: int(row.redemptions),
         spend: int(row.spend), cashSpend: int(row.cash_spend),

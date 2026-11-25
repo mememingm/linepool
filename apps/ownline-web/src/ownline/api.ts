@@ -144,7 +144,7 @@ const feedbackItemSchema = z.object({ id: z.string(), body: z.string(), contact:
   device: z.string().nullable(), lang: z.string().nullable(), status: z.enum(['NEW', 'READ', 'DONE']), createdAt: z.string(), email: z.string(), displayName: z.string().nullable() });
 export type FeedbackItem = z.infer<typeof feedbackItemSchema>;
 export type FeedbackStatus = FeedbackItem['status'];
-const feedbackListSchema = z.object({ counts: z.object({ new: z.number(), total: z.number() }), items: z.array(feedbackItemSchema) });
+const feedbackListSchema = z.object({ counts: z.object({ new: z.number(), total: z.number() }), items: z.array(feedbackItemSchema), nextCursor: z.string().nullable() });
 
 // ---------------------------------------------------------------- referral (front-end contract; see docs/handoff/OWNLINE-REFERRAL-SPEC.md)
 const referralFriendSchema = z.object({
@@ -190,8 +190,13 @@ export const api = {
   campaigns: (signal?: AbortSignal) => request('/ownline/campaigns', data(campaignStatusSchema), { signal }).then(r => r.data),
   claimTrial: () => request('/ownline/campaigns/trial', R.order, { method: 'POST', body: {} }).then(r => r.data),
   redeemGift: (code: string) => request('/ownline/campaigns/redeem', data(z.object({ points: z.number() })), { method: 'POST', body: { code } }).then(r => r.data),
-  adminFeedback: (status: FeedbackStatus | 'ALL', signal?: AbortSignal) => request(`/ownline/admin/feedback?status=${status}`, data(feedbackListSchema), { signal }).then(r => r.data),
-  setFeedbackStatus: (id: string, status: FeedbackStatus) => request(`/ownline/admin/feedback/${id}`, data(z.object({ id: z.string(), status: z.string() })), { method: 'PATCH', body: { status } }).then(r => r.data),
+  adminFeedback: (status: FeedbackStatus | 'ALL', cursor: string | null, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ status });
+    if (cursor) params.set('cursor', cursor);
+    return request(`/ownline/admin/feedback?${params}`, data(feedbackListSchema), { signal }).then(r => r.data);
+  },
+  setFeedbackStatus: (id: string, status: FeedbackStatus, expectedStatus: FeedbackStatus) =>
+    request(`/ownline/admin/feedback/${id}`, data(feedbackItemSchema.pick({ id: true, status: true })), { method: 'PATCH', body: { status, expectedStatus } }).then(r => r.data),
   adminCampaigns: (signal?: AbortSignal) => request('/ownline/admin/campaigns', data(z.array(adminCampaignSchema)), { signal }).then(r => r.data),
   updateCampaign: (key: CampaignKey, patch: { enabled?: boolean; startsAt?: string | null; endsAt?: string | null; config?: Record<string, number> }) =>
     request(`/ownline/admin/campaigns/${key}`, data(adminCampaignSchema), { method: 'PATCH', body: patch }).then(r => r.data),
@@ -213,6 +218,7 @@ export const api = {
     z.object({ data: z.object({ quota: ownlineQuotaSchema, result: z.enum(['UPDATED', 'NO_DATA', 'TOO_SOON']) }) }), { method: 'POST', body: {} }).then(r => r.data),
   lease: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}`, R.leaseDetail, { signal }).then(r => r.data),
   inbox: (signal?: AbortSignal) => request('/ownline/inbox', R.inbox, { signal, smsRead: 'inbox' }).then(r => r.data),
+  inboxDaily: (tz: string, signal?: AbortSignal) => request(`/ownline/inbox/daily${q({ tz })}`, R.inboxDaily, { signal }).then(r => r.data),
   messages: (id: string, cursor?: string | null, signal?: AbortSignal) =>
     request(`/ownline/leases/${encodeURIComponent(id)}/messages${q({ cursor })}`, R.messages, { signal, smsRead: 'number' }).then(r => r.data),
   markRead: (id: string, ids?: string[]) => request(`/ownline/leases/${encodeURIComponent(id)}/messages/read`, R.markRead, { method: 'POST', body: ids ? { ids } : {} }).then(r => r.data),

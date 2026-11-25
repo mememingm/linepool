@@ -11,10 +11,13 @@ import 'number_card.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
 
-void copyCode(String code) {
+bool copyCode(Msg msg) {
+  final code = msg.code;
+  if (code == null || code.isEmpty) return false;
   Clipboard.setData(ClipboardData(text: code));
   HapticFeedback.mediumImpact();
-  Island.copied(code);
+  Island.copied(code, contentExpiresAt: msg.contentExpiresAt);
+  return true;
 }
 
 /// The rounded sheet shell every list sheet uses: handle, title, drag to resize.
@@ -42,22 +45,25 @@ Future<void> _sheet(BuildContext context, Widget Function(ScrollController) body
 Widget _handle() => Center(child: Container(width: 40, height: 5, margin: const EdgeInsets.only(top: 10, bottom: 12), decoration: BoxDecoration(color: C.line, borderRadius: BorderRadius.circular(3))));
 
 /// Messages of one number, grouped by day. With [filterable] the sheet opens on codes and can switch to everything.
-/// [loadOlder] fetches the next older page and returns the whole list (null = nothing more); [hasOlder] says whether
-/// the server still has messages older than those loaded.
-Future<void> showMessagesSheet(BuildContext context, {required String title, String? subtitle, required List<Msg> msgs, bool filterable = false, Color? accent,
-        bool Function()? hasOlder, Future<List<Msg>?> Function()? loadOlder}) =>
-    _sheet(context, (sc) => _MessagesSheet(sc: sc, title: title, subtitle: subtitle, msgs: msgs, filterable: filterable, accent: accent, hasOlder: hasOlder, loadOlder: loadOlder));
+/// A sheet with [select] shows only the selected subset. Full history can also load older pages.
+Future<void> showMessagesSheet(BuildContext context, {required AppState state, required Lease lease,
+    required String title, String? subtitle, bool filterable = false, List<Msg> Function(List<Msg>)? select}) {
+  final scope = state.session;
+  return _sheet(context, (sc) => _MessagesSheet(sc: sc, state: state, lease: lease, scope: scope,
+      title: title, subtitle: subtitle, filterable: filterable, select: select));
+}
 
 class _MessagesSheet extends StatefulWidget {
-  const _MessagesSheet({required this.sc, required this.title, this.subtitle, required this.msgs, required this.filterable, this.accent, this.hasOlder, this.loadOlder});
+  const _MessagesSheet({required this.sc, required this.state, required this.lease, required this.scope,
+    required this.title, this.subtitle, required this.filterable, this.select});
   final ScrollController sc;
+  final AppState state;
+  final Lease lease;
+  final Object scope;
   final String title;
   final String? subtitle;
-  final List<Msg> msgs;
   final bool filterable;
-  final Color? accent;
-  final bool Function()? hasOlder;
-  final Future<List<Msg>?> Function()? loadOlder;
+  final List<Msg> Function(List<Msg>)? select;
   @override
   State<_MessagesSheet> createState() => _MessagesSheetState();
 }
@@ -65,24 +71,17 @@ class _MessagesSheet extends StatefulWidget {
 class _MessagesSheetState extends State<_MessagesSheet> {
   bool _codesOnly = true;
   String? _open;
-  late List<Msg> _msgs = widget.msgs;
-  late bool _more = widget.loadOlder != null && (widget.hasOlder?.call() ?? false);
   bool _loadingMore = false;
   String? _moreErr;
 
   Future<void> _loadMore() async {
-    if (_loadingMore) return;
+    if (_loadingMore || widget.state.session != widget.scope) return;
     setState(() {
       _loadingMore = true;
       _moreErr = null;
     });
     try {
-      final all = await widget.loadOlder!();
-      if (!mounted) return;
-      setState(() {
-        if (all != null) _msgs = all;
-        _more = all != null && (widget.hasOlder?.call() ?? false);
-      });
+      await widget.state.loadOlder(widget.lease);
     } catch (e) {
       if (mounted) setState(() => _moreErr = errorText(e));
     } finally {
@@ -91,9 +90,24 @@ class _MessagesSheetState extends State<_MessagesSheet> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final codes = _msgs.where((m) => m.code != null).length;
-    final list = widget.filterable && _codesOnly ? _msgs.where((m) => m.code != null).toList() : _msgs;
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.state,
+    builder: (context, _) => widget.state.session == widget.scope ? _history(context) : const SizedBox.shrink(),
+  );
+
+  Widget _history(BuildContext context) {
+    final all = widget.state.messages[widget.lease.id] ?? const <Msg>[];
+    final msgs = widget.select?.call(all) ?? all;
+    final more = widget.select == null && widget.state.hasOlder(widget.lease);
+    final codes = msgs.where((m) => m.code != null).length;
+    final list = widget.filterable && _codesOnly ? msgs.where((m) => m.code != null).toList() : msgs;
+    if (list.isNotEmpty && ModalRoute.isCurrentOf(context) == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && context.mounted && ModalRoute.isCurrentOf(context) == true) {
+          widget.state.markSeen(widget.lease.id, list, scope: widget.scope);
+        }
+      });
+    }
     // Day headers between rows.
     final items = <Object>[];
     String? day;
@@ -114,7 +128,7 @@ class _MessagesSheetState extends State<_MessagesSheet> {
             if (widget.filterable) ...[
               const SizedBox(height: 14),
               Segmented(
-                labels: [L('验证码 $codes', 'Codes $codes'), L('全部 ${_msgs.length}${_more ? '+' : ''}', 'All ${_msgs.length}${_more ? '+' : ''}')],
+                labels: [L('验证码 $codes', 'Codes $codes'), L('全部 ${msgs.length}${more ? '+' : ''}', 'All ${msgs.length}${more ? '+' : ''}')],
                 index: _codesOnly ? 0 : 1,
                 onChanged: (i) => setState(() => _codesOnly = i == 0),
               ),
@@ -136,6 +150,7 @@ class _MessagesSheetState extends State<_MessagesSheet> {
             }
             final m = it as Msg;
             return MsgTile(
+              key: ValueKey(m.id),
               msg: m,
               expanded: _open == m.id,
               showWho: true,
@@ -147,7 +162,7 @@ class _MessagesSheetState extends State<_MessagesSheet> {
           },
         ),
       ),
-      if (_more)
+      if (more)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(22, 0, 22, 40),
@@ -187,6 +202,8 @@ class _MsgTileState extends State<MsgTile> {
   @override
   Widget build(BuildContext context) {
     final m = widget.msg;
+    final body = m.body;
+    final code = m.code;
     final who = m.who;
     final open = widget.expanded;
     return GestureDetector(
@@ -214,7 +231,7 @@ class _MsgTileState extends State<MsgTile> {
                 curve: M.ease,
                 alignment: Alignment.topLeft,
                 child: Text(
-                  m.body.isEmpty ? L('（空短信）', '(empty message)') : (open ? m.body : m.body.replaceAll('\n', ' ')),
+                  body.isEmpty ? L('（短信正文不可用）', '(Message content unavailable)') : (open ? body : body.replaceAll('\n', ' ')),
                   style: ts(13.5, w: FontWeight.w500, c: open ? C.ink : C.muted, h: 1.45),
                   maxLines: open ? null : 1,
                   overflow: open ? TextOverflow.visible : TextOverflow.ellipsis,
@@ -226,11 +243,11 @@ class _MsgTileState extends State<MsgTile> {
               ],
             ]),
           ),
-          if (m.code != null) ...[
+          if (code != null) ...[
             const SizedBox(width: 10),
             Press(
               onTap: () {
-                copyCode(m.code!);
+                if (!copyCode(m)) return;
                 setState(() => _done = true);
                 Future.delayed(const Duration(milliseconds: 1400), () {
                   if (mounted) setState(() => _done = false);
@@ -246,7 +263,7 @@ class _MsgTileState extends State<MsgTile> {
                   duration: M.fast,
                   child: _done
                       ? Text(L('已复制', 'Copied'), key: const ValueKey(1), style: ts(13, c: Colors.white))
-                      : Text(m.code!, key: const ValueKey(0), style: ts(17, f: F.mono, ls: .5)),
+                      : Text(code, key: const ValueKey(0), style: ts(17, f: F.mono, ls: .5)),
                 ),
               ),
             ),

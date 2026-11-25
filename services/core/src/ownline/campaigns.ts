@@ -7,7 +7,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { reserveOrderNumber } from '../order-numbers.js';
-import { lockPointAccount, settleOrderPoints, type WalletClient } from '../points-wallet.js';
+import { lockPointAccount, settleOrderPoints, type PointAccount, type WalletClient } from '../points-wallet.js';
 import { availableNumbersSql, lockCommerceResources, type SqlClient } from './commerce-common.js';
 import { creditBonus, reserveWithBonus } from './funding.js';
 import { readOwnlineOrder } from './ordering.js';
@@ -110,9 +110,9 @@ async function shareSignals(client: SqlClient, a: string, b: string) {
   return row?.shared ?? false;
 }
 
-async function officialBuyer(client: SqlClient, userId: string) {
+async function officialBuyer(client: SqlClient, userId: string, lockRow = false) {
   const { rows: [user] } = await client.query<{ ok: boolean }>(`SELECT (auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL
-    AND account_status='ACTIVE') AS ok FROM users WHERE id=$1`, [userId]);
+    AND account_status='ACTIVE') AS ok FROM users WHERE id=$1 ${lockRow ? 'FOR UPDATE' : ''}`, [userId]);
   return user?.ok ?? false;
 }
 
@@ -140,11 +140,18 @@ export async function grantInviteBonus(client: WalletClient, orderId: string, in
     const campaign = await loadCampaign(client, 'invite_bonus');
     if (!campaign?.active) return;
     const { inviterPoints, inviteePoints, minCashPoints } = campaign.config;
+    // The caller has just completed this order under the buyer lock. Any other completed cash order came first,
+    // even if this transaction began earlier and therefore stored an earlier now() in completed_at.
     const { rows: [order] } = await client.query<{ invitee_id: string; cash_points: number }>(`SELECT f.user_id AS invitee_id,f.cash_points
       FROM ownline_order_funding f JOIN orders o ON o.id=f.order_id AND o.fulfillment_status='COMPLETED'
       JOIN ownline_referrals r ON r.invitee_id=f.user_id AND r.inviter_id=$2
-      WHERE f.order_id=$1 AND f.released_at IS NULL`, [orderId, inviterId]);
-    if (!order || order.cash_points < Math.max(1, minCashPoints)) return;
+      WHERE f.order_id=$1 AND f.released_at IS NULL AND f.cash_points>0
+        AND NOT EXISTS (
+          SELECT 1 FROM orders previous JOIN ownline_order_funding funding ON funding.order_id=previous.id
+          WHERE previous.user_id=f.user_id AND previous.id<>o.id AND previous.fulfillment_status='COMPLETED'
+            AND funding.cash_points>0 AND funding.released_at IS NULL
+        )`, [orderId, inviterId]);
+    if (!order || order.cash_points < minCashPoints) return;
     // Two accounts of one person (same phone or network) earn nothing.
     if (await shareSignals(client, inviterId, order.invitee_id)) return;
     for (const [kind, userId, points] of [
@@ -257,7 +264,8 @@ export class OwnlineCampaigns {
       if (!campaign?.active) throw new ApiFailure(404, 'CAMPAIGN_CLOSED', 'The free trial number is not available now');
       const prior = await client.query<{ order_id: string }>('SELECT order_id FROM ownline_trial_claims WHERE user_id=$1', [userId]);
       if (prior.rows[0]) return readOwnlineOrder(client, prior.rows[0].order_id, userId);
-      if (!(await officialBuyer(client, userId))) throw new ApiFailure(403, 'TRIAL_NOT_ELIGIBLE', 'Only official buyer accounts can claim a trial number');
+      // Paid purchases lock this buyer before creating a lease. Check eligibility after acquiring the same row lock.
+      if (!(await officialBuyer(client, userId, true))) throw new ApiFailure(403, 'TRIAL_NOT_ELIGIBLE', 'Only official buyer accounts can claim a trial number');
       const { rows: [history] } = await client.query<{ leased: boolean }>('SELECT EXISTS (SELECT 1 FROM ownline_leases WHERE user_id=$1) AS leased', [userId]);
       if (history?.leased) throw new ApiFailure(409, 'TRIAL_NOT_ELIGIBLE', 'The trial number is for accounts that have not had a number yet');
       const { config } = campaign;
@@ -279,13 +287,14 @@ export class OwnlineCampaigns {
         WHERE available.resource_expires_at IS NOT NULL
           AND floor(extract(epoch FROM available.resource_expires_at-now())/86400) BETWEEN $2 AND $3
         ORDER BY available.resource_expires_at DESC LIMIT 6`, [shopId, config.minDays, config.maxDays]);
+      const account = await lockPointAccount(client, userId);
       for (const candidate of candidates) {
         await lockCommerceResources(client, userId, candidate.id);
         const { rows: [number] } = await client.query<{ id: string; phone_number: string; resource_expires_at: Date }>(
           `SELECT * FROM (${pool}) available WHERE id=$2`, [shopId, candidate.id]);
         const days = number ? remainingDays(number.resource_expires_at) : null;
         if (!number || days === null || days < config.minDays || days > config.maxDays) continue;
-        const orderId = await this.buyTrial(client, { userId, shopId, number, days, price, signals, pricingVersion: pricing.version });
+        const orderId = await this.buyTrial(client, account, { shopId, number, days, price, signals, pricingVersion: pricing.version });
         const { rows: [sellable] } = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [shopId]);
         await refillPool(client, pricing, sellable?.count ?? 0);
         return readOwnlineOrder(client, orderId, userId);
@@ -294,13 +303,13 @@ export class OwnlineCampaigns {
     });
   }
 
-  private async buyTrial(client: PoolClient, input: { userId: string; shopId: string; number: { id: string; phone_number: string; resource_expires_at: Date };
+  private async buyTrial(client: PoolClient, account: PointAccount, input: { shopId: string; number: { id: string; phone_number: string; resource_expires_at: Date };
     days: number; price: number; signals: Signals; pricingVersion: number }) {
-    const { userId, shopId, number, days, price } = input;
+    const { shopId, number, days, price } = input;
+    const userId = account.user_id;
     // orders.quote_version must be positive: quote it at the shop's current term pricing version, as a sale would.
     const quoteVersion = Math.max(1, input.pricingVersion);
     const claimId = randomUUID();
-    const account = await lockPointAccount(client, userId);
     await creditBonus(client, account, { points: price, businessId: `ownline-trial:${claimId}`, description: '新人体验号',
       payload: { claimId, numberId: number.id } });
     const orderNo = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
@@ -365,13 +374,14 @@ export class OwnlineCampaigns {
             (b.expires_at IS NOT NULL AND b.expires_at<=now()) AS expired
           FROM ownline_gift_codes c JOIN ownline_gift_batches b ON b.id=c.batch_id WHERE c.code=$1 FOR UPDATE OF c`, [code]);
         if (!row) return { miss: ['GIFT_CODE_INVALID', 'This code does not exist'] as const };
-        if (!row.enabled || row.expired) return { fail: new ApiFailure(410, 'GIFT_CODE_EXPIRED', 'This code has expired'), batchId: row.batch_id };
-        if (row.used >= row.max_uses) return { fail: new ApiFailure(409, 'GIFT_CODE_USED', 'This code has already been used'), batchId: row.batch_id };
+        batchId = row.batch_id;
+        if (!row.enabled || row.expired) return { fail: new ApiFailure(410, 'GIFT_CODE_EXPIRED', 'This code has expired') };
+        if (row.used >= row.max_uses) return { fail: new ApiFailure(409, 'GIFT_CODE_USED', 'This code has already been used') };
         const { rows: [dup] } = await client.query<{ mine: boolean; device: boolean }>(`SELECT
             bool_or(user_id=$2) AS mine,bool_or($3::text IS NOT NULL AND device_hash=$3) AS device
           FROM ownline_gift_redemptions WHERE batch_id=$1`, [row.batch_id, userId, signals.device]);
-        if (dup?.mine) return { fail: new ApiFailure(409, 'GIFT_CODE_ALREADY_REDEEMED', 'You have already used a code from this batch'), batchId: row.batch_id };
-        if (dup?.device) return { fail: new ApiFailure(409, 'GIFT_CODE_DEVICE_USED', 'This phone has already used a code from this batch'), batchId: row.batch_id };
+        if (dup?.mine) return { fail: new ApiFailure(409, 'GIFT_CODE_ALREADY_REDEEMED', 'You have already used a code from this batch') };
+        if (dup?.device) return { fail: new ApiFailure(409, 'GIFT_CODE_DEVICE_USED', 'This phone has already used a code from this batch') };
         const account = await lockPointAccount(client, userId);
         const redemptionId = randomUUID();
         const entry = await creditBonus(client, account, { points: row.points, businessId: `ownline-gift:${redemptionId}`,
@@ -381,7 +391,6 @@ export class OwnlineCampaigns {
           VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [redemptionId, row.id, row.batch_id, userId, row.points, entry.id, signals.device, signals.ip]);
         return { points: row.points, batchId: row.batch_id, redemptionId };
       });
-      if ('batchId' in result && result.batchId) batchId = result.batchId;
       if ('miss' in result && result.miss) throw await miss(404, result.miss[0], result.miss[1]);
       if ('fail' in result && result.fail) throw result.fail;
       const ok = result as { points: number; batchId: string; redemptionId: string };
@@ -390,6 +399,14 @@ export class OwnlineCampaigns {
       }, { key: ok.redemptionId });
       return { points: ok.points };
     } catch (error) {
+      // The transaction has already rolled back the wallet credit and code use on a redemption conflict.
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505' && 'constraint' in error) {
+        if (error.constraint === 'ownline_gift_redemptions_batch_id_user_id_key') {
+          error = new ApiFailure(409, 'GIFT_CODE_ALREADY_REDEEMED', 'You have already used a code from this batch');
+        } else if (error.constraint === 'ownline_gift_redemptions_device') {
+          error = new ApiFailure(409, 'GIFT_CODE_DEVICE_USED', 'This phone has already used a code from this batch');
+        }
+      }
       await track(this.analytics, 'gift_redeem', userId, {
         success: false, reason: businessFailureCode(error), ...(batchId ? { batch_id: batchId } : {}),
       });

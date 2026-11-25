@@ -78,20 +78,17 @@ export class OwnlineShopPayments {
     return this.loaded.entries;
   }
 
-  private configured(shopId: string): FileEntry | null {
-    const entry = this.entries().get(shopId);
-    return entry?.enabled ? entry : null;
-  }
-
-  /** The gateway that collects for an agent shop, or null when its payment is not open. Real Epusdt mode only. */
-  async provider(shopId: string): Promise<EpusdtProvider | null> {
+  /** Existing orders use their shop's configured merchant even after checkout is disabled. */
+  async provider(shopId: string, purpose: 'checkout' | 'existing-order' = 'checkout'): Promise<EpusdtProvider | null> {
     const config = this.environment.values;
     if (config.PAYMENT_MODE !== 'real' || config.PAYMENT_PROVIDER !== 'epusdt') return null;
-    const entry = this.configured(shopId);
-    if (!entry) return null;
+    const existingOrder = purpose === 'existing-order';
+    const entry = this.entries().get(shopId);
+    if (!entry || (!existingOrder && !entry.enabled)) return null;
     const { rows: [shop] } = await this.db.query<{ slug: string | null; primary_host: string | null }>(`SELECT p.slug,
         (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=s.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
-      FROM shops s LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id WHERE s.id=$1 AND s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE'`, [shopId]);
+      FROM shops s LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
+      WHERE s.id=$1 AND s.site_id='ownline' AND s.kind='AGENT' AND ($2::boolean OR s.status='ACTIVE')`, [shopId, existingOrder]);
     if (!shop) return null;
     // After paying, send the buyer back to the same path on the shop's own domain or default address.
     let redirectUrl: string | undefined;

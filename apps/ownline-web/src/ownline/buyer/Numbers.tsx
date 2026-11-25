@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarClock, Check, Copy, MessageSquare, PackagePlus, RefreshCw, RotateCcw, ShoppingBag, Smartphone } from 'lucide-react';
 import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey, OwnlineApiError } from '../api';
@@ -7,7 +7,7 @@ import { Seal } from '../ink';
 import { Chips, Empty, PageHead, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, useAgo, type ChipItem } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
 import { Senders } from './Overview';
-import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, type InboxMessage, type LeaseKey } from './parts';
+import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, useRetainedMessages, type InboxMessage, type LeaseKey } from './parts';
 import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
 import { usePacks, useSiteBrand } from '../site';
@@ -66,41 +66,65 @@ export function NumbersPage({ leases, inbox }: BuyerCtx) {
 }
 
 // ---------------------------------------------------------------- 号码详情
-export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: string; balance: number; onChanged: () => void }) {
+export function NumberDetailPage({ leaseId, balance, onChanged, onRead }: { leaseId: string; balance: number; onChanged: () => void; onRead: () => void }) {
   const detail = useLoad(signal => api.lease(leaseId, signal), [leaseId], 30000);
   const [messages, setMessages] = useState<OwnlineMessage[]>([]);
   const [cursor, setCursor] = useState<string | null>();
   const [older, setOlder] = useState(false);
   const [olderError, setOlderError] = useState<unknown>();
+  const reading = useRef(new Set<string>());
   const first = useLoad(signal => api.messages(leaseId, null, signal), [leaseId], 10000);
   const [modal, setModal] = useState<'renew' | 'pack' | 'hold' | null>(null);
   const [toast, setToast] = useState('');
   const [only, setOnly] = useState<'all' | 'code'>('all');
   const [term, setTerm] = useState('');
+  const retained = useRetainedMessages(messages);
+  const matches = useMemo(() => {
+    const t = term.trim().toLowerCase();
+    return (retained ?? []).filter(m => (only === 'all' || m.code)
+      && (!t || m.sender.toLowerCase().includes(t) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
+  }, [retained, only, term]);
   const ago = useAgo();
   const { done, copy } = useCopy();
   const packsOn = usePacks();
   useTitle(detail.data ? formatPhone(detail.data.lease.number) : L('号码详情', 'Number details'));
   useEffect(() => {
-    if (!first.data) return;
+    const page = first.data;
+    if (!page) return;
     setMessages(current => {
-      const fresh = first.data!.items;
-      const kept = current.filter(item => !fresh.some(row => row.id === item.id) && fresh.length && time(item.receivedAt) < time(fresh[fresh.length - 1]!.receivedAt));
-      return [...fresh, ...kept];
+      if (!page.items.length) return [];
+      const fresh = new Set(page.items.map(item => item.id));
+      const read = new Map(current.filter(item => item.readAt).map(item => [item.id, item.readAt]));
+      return [
+        ...page.items.map(item => item.readAt || !read.has(item.id) ? item : { ...item, readAt: read.get(item.id)! }),
+        ...current.filter(item => !fresh.has(item.id)),
+      ];
     });
-    setCursor(current => current === undefined ? first.data!.nextCursor ?? undefined : current);
+    setCursor(current => current === undefined ? page.nextCursor ?? undefined : current);
   }, [first.data]);
   useEffect(() => {
-    const unread = (first.data?.items ?? []).filter(item => !item.readAt).map(item => item.id);
-    if (unread.length) void api.markRead(leaseId, unread).catch(() => undefined);
-  }, [first.data, leaseId]);
+    if (!detail.data) return;
+    const pending = reading.current;
+    const ids = matches.filter(item => !item.readAt && !pending.has(item.id)).slice(0, 200).map(item => item.id);
+    if (!ids.length) return;
+    ids.forEach(id => pending.add(id));
+    void api.markRead(leaseId, ids).then(() => {
+      const read = new Set(ids);
+      const readAt = new Date().toISOString();
+      setMessages(current => current.map(item => !item.readAt && read.has(item.id) ? { ...item, readAt } : item));
+      onRead();
+    }).catch(() => undefined).finally(() => ids.forEach(id => pending.delete(id)));
+  }, [detail.data, matches, leaseId, onRead]);
   const loadOlder = async () => {
     if (!cursor || older) return;
     setOlder(true);
     setOlderError(undefined);
     try {
       const next = await api.messages(leaseId, cursor);
-      setMessages(current => [...current, ...next.items.filter(item => !current.some(row => row.id === item.id))]);
+      setMessages(current => {
+        const known = new Set(current.map(item => item.id));
+        return [...current, ...next.items.filter(item => !known.has(item.id))];
+      });
       setCursor(next.nextCursor);
     } catch (error) {
       setOlderError(error);
@@ -110,10 +134,10 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
   if (!detail.data) return <><PageHead eyebrow={L('号码详情', 'Number details')} title={<span className="oc-skel" style={{ width: 280, height: 40 }} />} /><SkeletonRows rows={6} /></>;
   const { lease, periods, packs } = detail.data;
   const done2 = (text: string) => { setModal(null); setToast(text); detail.reload(); first.reload(); onChanged(); window.setTimeout(() => setToast(''), 5000); };
-  const tagged: InboxMessage[] = messages.map(m => ({ ...m, leaseId: lease.id, number: lease.number }));
+  const tag = (m: OwnlineMessage): InboxMessage => ({ ...m, leaseId: lease.id, number: lease.number });
+  const tagged = (retained ?? []).map(tag);
   const latestCode = first.data ? tagged.find(m => m.code) ?? null : undefined;
-  const t = term.trim().toLowerCase();
-  const rows = tagged.filter(m => (only === 'all' || m.code) && (!t || m.sender.toLowerCase().includes(t) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
+  const rows = matches.map(tag);
   const clock = leaseClock(lease);
   const quota = quotaShare(lease);
   const exhausted = quota?.tone === 'bad';

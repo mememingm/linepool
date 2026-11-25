@@ -8,8 +8,9 @@ import type { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
 import { creditPoints, lockPointAccount, reserveOrderPoints, settleOrderPoints } from '../../src/points-wallet.js';
 import { reserveOrderNumber } from '../../src/order-numbers.js';
+import { OwnlineAnalytics } from '../../src/ownline/analytics.js';
 import {
-  OwnlineDelivery, deliverSafely, findOwnlineDeliveryCandidates, processOwnlineDeliveryCandidate,
+  OwnlineDelivery, OwnlineDeliverySweep, deliverSafely, findOwnlineDeliveryCandidates,
   type OwnlineDeliveryInput,
 } from '../../src/ownline/delivery.js';
 import { OwnlineMessaging } from '../../src/ownline/message-controller.js';
@@ -257,10 +258,18 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
     const number = base.numbers[0]!;
     const userId = await buyer(db);
     const now = Date.now();
-    await addLease(db, { userId, number, base, status: 'ACTIVE',
+    const { leaseId } = await addLease(db, { userId, number, base, status: 'ACTIVE',
       startsAt: new Date(now - DAY), endsAt: new Date(now + 6 * DAY) });
     const receipt = await addReceipt(db, base, number, new Date(now - 1000), 'retry');
-    const delivery = new OwnlineDelivery(environment);
+    const analytics = new OwnlineAnalytics(db, environment, undefined!, undefined!);
+    const committedKeys: string[] = [];
+    analytics.record = async (event, buyerId, _props, options) => {
+      if (event !== 'first_sms' || buyerId !== userId || !options?.key) return;
+      const { rowCount } = await db.query(`SELECT 1 FROM ownline_message_deliveries
+        WHERE provider=$1 AND external_message_id=$2 AND outcome='DELIVERED'`, [receipt.input.provider, receipt.externalMessageId]);
+      if (rowCount === 1) committedKeys.push(options.key);
+    };
+    const delivery = new OwnlineDelivery(environment, analytics);
     let first = true;
     const flaky = {
       async deliver(client: PoolClient, input: OwnlineDeliveryInput) {
@@ -272,6 +281,7 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
       },
     };
     assert.equal(await db.transaction(client => deliverSafely(client, flaky, receipt.input)), null);
+    assert.deepEqual(committedKeys, []);
     const { rows: [receiptState] } = await db.query<{ processing_status: string }>(`SELECT processing_status
       FROM provider_message_receipts WHERE provider=$1 AND external_message_id=$2`,
     [receipt.input.provider, receipt.externalMessageId]);
@@ -290,7 +300,8 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
     const candidate = candidates.find(item => item.externalMessageId === receipt.externalMessageId);
     assert.ok(candidate);
     assert.equal(candidate.source, 'RETRY');
-    assert.equal(await db.transaction(client => processOwnlineDeliveryCandidate(client, candidate, delivery)), true);
+    await new OwnlineDeliverySweep(db, environment, delivery).cycle(new Date(now - HOUR).toISOString());
+    assert.deepEqual(committedKeys, [leaseId]);
     ({ rows: [attempt] } = await db.query<{ attempts: number; status: string; last_error: string }>(
       `SELECT attempts,status,last_error FROM ownline_delivery_attempts WHERE provider=$1 AND external_message_id=$2`,
       [receipt.input.provider, receipt.externalMessageId]));

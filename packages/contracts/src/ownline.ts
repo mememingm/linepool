@@ -245,12 +245,18 @@ export { ownlineSenderLabel, ownlineSmsService } from './ownline-service.js';
 /** GET /api/ownline/leases/:id/messages?cursor= — only messages received inside this buyer's own paid periods (P2). */
 export const ownlineMessageSchema = z.object({
   id: uuid, sender: z.string(), body: z.string(), code: z.string().nullable(), receivedAt: timestamp, readAt: timestamp.nullable(),
+  contentExpiresAt: timestamp.optional(),
 });
 export type OwnlineMessage = z.infer<typeof ownlineMessageSchema>;
 export const ownlineMessagesPageSchema = page(ownlineMessageSchema);
 /** GET /api/ownline/inbox — the latest page of visible messages for every lease. */
 export const ownlineInboxMessageSchema = ownlineMessageSchema.extend({ leaseId: uuid, number: ownlinePhoneSchema });
 export type OwnlineInboxMessage = z.infer<typeof ownlineInboxMessageSchema>;
+/** GET /api/ownline/inbox/daily — visible messages grouped by the buyer's local calendar date. */
+export const ownlineInboxDailyQuerySchema = z.strictObject({ tz: z.string().trim().min(1).max(100).optional() });
+const ownlineInboxDailySchema = z.array(z.object({
+  day: z.iso.date(), messages: z.number().int().nonnegative(), codes: z.number().int().nonnegative(),
+}));
 /** POST /api/ownline/leases/:id/messages/read — omit ids to mark everything read. */
 export const ownlineMarkReadInputSchema = z.strictObject({ ids: z.array(uuid).max(200).optional() });
 export const ownlineMarkReadResultSchema = z.object({ updated: z.number().int().nonnegative() });
@@ -662,7 +668,7 @@ export const ownlineResponses = {
   numberOffer: data(ownlineNumberOfferSchema), hold: data(ownlineHoldSchema), currentHold: data(ownlineHoldSchema.nullable()),
   holdRelease: data(ownlineHoldReleaseSchema), order: data(ownlineOrderSchema), orders: data(ownlineOrdersPageSchema),
   leases: data(ownlineLeasesSchema), leaseDetail: data(ownlineLeaseDetailSchema), messages: data(ownlineMessagesPageSchema),
-  inbox: data(z.array(ownlineInboxMessageSchema)),
+  inbox: data(z.array(ownlineInboxMessageSchema)), inboxDaily: data(ownlineInboxDailySchema),
   markRead: data(ownlineMarkReadResultSchema), renewalOptions: data(ownlineRenewalOptionsSchema), packs: data(ownlinePacksSchema),
   rechargeOverview: data(ownlineRechargeOverviewSchema), rechargeOrder: data(ownlineRechargeOrderSchema),
   rechargeRecords: ownlineRechargeRecordsSchema, adminRecharges: ownlineAdminRechargesSchema,

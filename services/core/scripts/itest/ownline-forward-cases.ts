@@ -10,6 +10,7 @@ import type { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
 import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
+import { OwnlineAnalytics } from '../../src/ownline/analytics.js';
 import { OwnlineDelivery, deliverSafely, findOwnlineDeliveryCandidates, processOwnlineDeliveryCandidate } from '../../src/ownline/delivery.js';
 import { OwnlineForwarding } from '../../src/ownline/forwarding.js';
 import {
@@ -17,6 +18,7 @@ import {
 } from '../../src/ownline/forward-senders.js';
 import { OwnlineHolds } from '../../src/ownline/holds.js';
 import { OwnlineOrdering } from '../../src/ownline/ordering.js';
+import { WebhookInbox } from '../../src/providers/webhook-inbox.js';
 import { openOwnlineTestServer, ownlineHostFetch } from './ownline-test-server.js';
 
 type BaseFixture = { shopId: string; connectionId: string; provider: string; agentId: string };
@@ -304,7 +306,7 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
     } finally { await server.close(); }
   });
 
-  await test('an opted-in webhook delivers the JSON event with sender, body and code for its selected lease', async () => {
+  await test('a precise paid receipt forwards its JSON event after the selected lease is released', async () => {
     const base = await fixture(db);
     const owner = await buyer(db, 'metadata-hook');
     const leased = await rent(db, environment, base, owner);
@@ -313,17 +315,52 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
       channel: 'WEBHOOK', destination: 'https://example.invalid/events', scope: 'LEASE', leaseId: leased.leaseId, contentMode: 'EVENT',
     });
     await forwarding.test(owner.id, base.shopId, target.id);
-    const receipt = await addReceipt(db, base, leased, 'event');
-    const delivery = await deliver(db, environment, receipt.input);
-    assert.ok(delivery?.messageId);
-    const [job] = await jobsForMessage(db, delivery.messageId);
-    assert.equal(job?.target_id, target.id);
-    await forwarding.processClaimed(job.id, target.id);
+    const millisecond = new Date().toISOString().slice(0, -1);
+    const receivedAt = `${millisecond}999Z`;
+    await db.query(`UPDATE ownline_lease_periods SET starts_at=$2::timestamptz,
+      ends_at=$2::timestamptz+days*interval '24 hours' WHERE lease_id=$1`, [leased.leaseId, `${millisecond}500Z`]);
+    const receipt = { externalMessageId: `IN-${randomUUID()}`, externalNumberId: leased.externalNumberId,
+      phoneNumber: leased.number, sender: 'OwnLine Forward Test', body: 'Your forwarding code is 123456',
+      receivedAt, upstreamCreatedAt: receivedAt };
+    let analyticsCalls = 0;
+    let committedDuringAnalytics = false;
+    let analyticsKey: string | undefined;
+    const analytics = new OwnlineAnalytics(db, environment, undefined!, undefined!);
+    analytics.record = async (event, userId, _props, options) => {
+      if (event !== 'first_sms' || userId !== owner.id) return;
+      analyticsCalls++;
+      analyticsKey = options?.key;
+      const fact = await db.query(`SELECT 1 FROM ownline_message_deliveries
+        WHERE provider=$1 AND external_message_id=$2`, [base.provider, receipt.externalMessageId]);
+      committedDuringAnalytics = fact.rowCount === 1;
+    };
+    const inbox = new WebhookInbox(db, environment, undefined!, undefined!, new OwnlineDelivery(environment, analytics));
+    const ingested = await inbox.ingestConnectionInbound(base.connectionId, leased.id, receipt);
+    assert.equal(ingested.status, 'IMPORTED');
+    assert.equal(committedDuringAnalytics, true);
+    assert.equal(analyticsKey, leased.leaseId);
+    const repeated = await inbox.ingestConnectionInbound(base.connectionId, leased.id,
+      { ...receipt, receivedAt: receivedAt.replace(/Z$/, '00+00:00') });
+    assert.equal(repeated.status, 'IMPORTED');
+    assert.equal(analyticsCalls, 1);
+    const { rows: [fact] } = await db.query<{ message_id: string; outcome: string; occurred_at: string; received_at: string }>(`SELECT d.message_id,d.outcome,
+      to_char(d.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS occurred_at,
+      to_char(m.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS received_at
+      FROM ownline_message_deliveries d JOIN ownline_messages m ON m.id=d.message_id
+      WHERE d.provider=$1 AND d.external_message_id=$2`, [base.provider, receipt.externalMessageId]);
+    assert.ok(fact);
+    assert.equal(fact.outcome, 'DELIVERED');
+    assert.equal(fact.occurred_at, receivedAt);
+    assert.equal(fact.received_at, receivedAt);
+    const [job] = await jobsForMessage(db, fact.message_id);
+    assert.ok(job);
+    assert.equal(job.target_id, target.id);
+    await db.query(`UPDATE ownline_leases SET status='RELEASED',released_at=now() WHERE id=$1`, [leased.leaseId]);
+    assert.ok((await drainForwarding(forwarding)).some(claimed => claimed.id === job.id));
     const { rows: [result] } = await db.query<{ payload: unknown }>(
       'SELECT payload FROM ownline_forward_mock_deliveries WHERE job_id=$1', [job.id]);
-    assert.deepEqual(result?.payload, { type: 'sms.received', messageId: delivery.messageId,
-      leaseId: leased.leaseId, receivedAt: receipt.input.occurredAt.toISOString(),
-      sender: receipt.input.sender, body: receipt.input.body, code: receipt.code });
+    assert.deepEqual(result?.payload, { type: 'sms.received', messageId: fact.message_id,
+      leaseId: leased.leaseId, receivedAt, sender: receipt.sender, body: receipt.body, code: '123456' });
   });
 
   await test('OWF1 only paid delivered messages enqueue and mock sends; NO_LEASE and held-window messages stay private', async () => {
@@ -703,11 +740,11 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
       .find(entry => entry.externalMessageId === receipt.input.externalMessageId);
     assert.ok(candidate, 'the committed inbox message still has a due forwarding retry');
     const delivery = new OwnlineDelivery(environment);
-    assert.equal(await db.transaction(client => processOwnlineDeliveryCandidate(client, candidate, delivery)), true);
+    assert.equal((await db.transaction(client => processOwnlineDeliveryCandidate(client, candidate, delivery)))?.outcome, 'DELIVERED');
     const jobs = await forwarding.enqueueDue(100);
     const queued = jobs.filter(job => job.target_id === targetId);
     assert.equal(queued.length, 1, 'delivery recovery enqueues exactly one forward');
-    assert.equal(await db.transaction(client => processOwnlineDeliveryCandidate(client, candidate, delivery)), false);
+    assert.equal(await db.transaction(client => processOwnlineDeliveryCandidate(client, candidate, delivery)), null);
     assert.deepEqual((await forwarding.enqueueDue(100)).filter(job => job.target_id === targetId), []);
   });
 

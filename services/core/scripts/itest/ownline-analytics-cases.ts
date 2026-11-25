@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { ownlineAnalyticsReportSchema } from '@linepool/contracts/ownline';
 import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
 import { OwnlineAnalyticsRetention } from '../../src/ownline/analytics-retention.js';
@@ -77,6 +78,16 @@ async function rows(db: Database, visitorId: string): Promise<StoredEvent[]> {
   const result = await db.query<StoredEvent>(
     `SELECT ${EVENT_COLUMNS} FROM ownline_analytics_events WHERE visitor_id=$1 ORDER BY id`, [visitorId]);
   return result.rows;
+}
+
+async function rowsAfterAuthEvent(db: Database, visitorId: string, event: 'signup' | 'login'): Promise<StoredEvent[]> {
+  // The event is written after visitor linking, independently of the auth response.
+  const deadline = Date.now() + 3000;
+  for (;;) {
+    const stored = await rows(db, visitorId);
+    if (stored.some(row => row.event === event) || Date.now() >= deadline) return stored;
+    await delay(25);
+  }
 }
 
 async function serverEvents(db: Database, userId: string): Promise<StoredEvent[]> {
@@ -303,7 +314,7 @@ export async function runOwnlineAnalyticsTests(db: Database, environment: Enviro
       })).status, 200);
 
       const linked = await registerBuyer(server, environment, 'linked', linkVisitor);
-      const stored = await rows(db, linkVisitor);
+      const stored = await rowsAfterAuthEvent(db, linkVisitor, 'signup');
       const anonymous = stored.filter(row => row.event !== 'signup');
       assert.equal(anonymous.length, 2);
       for (const row of anonymous) assert.equal(row.user_id, linked.id, 'registration links the pre-signup events');
@@ -325,12 +336,13 @@ export async function runOwnlineAnalyticsTests(db: Database, environment: Enviro
         method: 'POST', origin, visitor: cappedVisitor, body: { email: linked.email, password: linked.password },
       });
       assert.equal(login.status, 201, login.text);
+      const loginRows = await rowsAfterAuthEvent(db, cappedVisitor, 'login');
+      assert.equal(loginRows.filter(row => row.event === 'login' && row.user_id === linked.id).length, 1,
+        'login records its own server event for the same visitor');
       assert.equal(await count(db, `FROM ownline_analytics_events WHERE visitor_id=$1 AND user_id IS NULL
         AND created_at > now()-interval '30 days'`, [cappedVisitor]), 5, 'only the newest 500 anonymous events are linked');
       assert.equal(await count(db, `FROM ownline_analytics_events WHERE visitor_id=$1 AND user_id IS NULL
         AND created_at <= now()-interval '30 days'`, [cappedVisitor]), 2, 'events older than 30 days stay anonymous');
-      assert.equal(await count(db, `FROM ownline_analytics_events WHERE visitor_id=$1 AND event='login' AND user_id=$2`,
-        [cappedVisitor, linked.id]), 1, 'login records its own server event for the same visitor');
     });
 
     await test('OWA6 the administrator report is range-checked and closed to buyers', async () => {

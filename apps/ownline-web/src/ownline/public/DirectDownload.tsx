@@ -8,13 +8,14 @@ import { L } from '../i18n';
 const INVITE_RE = /^[A-Z0-9]{4,16}$/;
 const PLAIN_APK = '/download/android/OwnLine-latest.apk';
 
-type Mode = 'android' | 'inapp' | 'ios';
+type Mode = 'android' | 'inapp' | 'web';
 
 function detect(): Mode {
-  const ua = typeof navigator === 'undefined' ? '' : navigator.userAgent;
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
-  if (/MicroMessenger|QQ\//i.test(ua)) return 'inapp';
-  return 'android';
+  if (typeof navigator === 'undefined') return 'web';
+  const { userAgent, maxTouchPoints } = navigator;
+  if (/iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/i.test(userAgent) && maxTouchPoints > 1)) return 'web';
+  if (/MicroMessenger|QQ\//i.test(userAgent)) return 'inapp';
+  return /Android/i.test(userAgent) ? 'android' : 'web';
 }
 
 /** Short invite link /d/CODE: sends Android browsers straight to the invite-carrying APK download. */
@@ -30,7 +31,7 @@ export default function DirectDownload({ code: rawCode }: { code: string }) {
   useEffect(() => {
     if (code) captureInvite(`?invite=${code}`);
     if (mode === 'android') window.location.replace(apk);
-    else if (mode === 'ios') window.location.replace(code ? `/?invite=${encodeURIComponent(code)}` : '/');
+    else if (mode === 'web') window.location.replace(code ? `/?invite=${encodeURIComponent(code)}` : '/');
   }, [apk, code, mode]);
 
   if (mode === 'inapp') {
@@ -52,7 +53,7 @@ export default function DirectDownload({ code: rawCode }: { code: string }) {
       <Card>
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 14, paddingBlock: 16 }}>
           <BrandSymbol size={52} />
-          <p role="status">{L('正在下载 OwnLine…', 'Downloading OwnLine…')}</p>
+          <p role="status">{mode === 'android' ? L('正在下载 OwnLine…', 'Downloading OwnLine…') : L('正在打开 OwnLine…', 'Opening OwnLine…')}</p>
           {mode === 'android' && <p style={{ fontSize: 14 }}><a href={apk}>{L('没有开始？点这里重新下载', 'Did not start? Tap here to download again')}</a></p>}
         </div>
       </Card>

@@ -348,8 +348,8 @@ class NumberDetailPage extends StatelessWidget {
               const SizedBox(width: 10),
               // Opens here instead of jumping to the inbox: leaving the page meant system back then quit the app.
               _action(Icons.forum_rounded, msgs.isEmpty ? L('短信 · 0', 'SMS · 0') : L('短信 · ${msgs.length}', 'SMS · ${msgs.length}'), () {
-                showMessagesSheet(context, title: L('全部短信', 'All messages'), subtitle: '+1 ${formatNational(l.national)}', msgs: msgs, filterable: true,
-                    hasOlder: () => state.hasOlder(l), loadOlder: () => state.loadOlder(l));
+                showMessagesSheet(context, state: state, lease: l, title: L('全部短信', 'All messages'),
+                    subtitle: '+1 ${formatNational(l.national)}', filterable: true);
               }),
               const SizedBox(width: 10),
               _action(Icons.palette_rounded, L('换卡面', 'Card face'), () => showSkinSheet(context, state, l)),
@@ -372,7 +372,13 @@ class NumberDetailPage extends StatelessWidget {
                     if (i > 0) const Padding(padding: EdgeInsets.only(left: 64), child: Divider(height: 1, thickness: 1, color: C.hair)),
                     Press(
                       scale: .98,
-                      onTap: () => showMessagesSheet(context, title: services[i].who.label, subtitle: L('发到 ${formatNational(l.national)} 的 ${services[i].msgs.length} 条验证码', '${services[i].msgs.length} codes sent to ${formatNational(l.national)}'), msgs: services[i].msgs),
+                      onTap: () {
+                        final service = services[i];
+                        final label = service.who.label;
+                        showMessagesSheet(context, state: state, lease: l, title: label,
+                          subtitle: L('发到 ${formatNational(l.national)} 的 ${service.msgs.length} 条验证码', '${service.msgs.length} codes sent to ${formatNational(l.national)}'),
+                          select: (all) => all.where((m) => m.code != null && m.who.label == label).toList());
+                      },
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
                         child: Row(children: [

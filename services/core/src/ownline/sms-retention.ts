@@ -47,7 +47,7 @@ export class OwnlineSmsRetention implements OnModuleInit, OnModuleDestroy {
         await client.query(`SET LOCAL ownline.sms_retention_purge = 'on'`);
         const messages = await client.query(`UPDATE ownline_messages SET body='',code=NULL,content_purged_at=now()
           WHERE id IN (SELECT id FROM ownline_messages WHERE content_purged_at IS NULL
-            AND received_at < now() - make_interval(days => $1) ORDER BY received_at LIMIT $2 FOR UPDATE SKIP LOCKED)`,
+            AND received_at <= now() - ($1::int * interval '24 hours') ORDER BY received_at LIMIT $2 FOR UPDATE SKIP LOCKED)`,
         [days, BATCH]);
         const receipts = await client.query(`UPDATE provider_message_receipts c SET
             ${extended ? `normalized_payload=ownline_sms_retention_receipt_normalized(c,to_jsonb(now())),
@@ -87,16 +87,16 @@ export class OwnlineSmsRetention implements OnModuleInit, OnModuleDestroy {
             payload=ownline_sms_retention_raw(f.payload),
             normalized_payload=CASE WHEN f.normalized_payload IS NULL THEN NULL
               ELSE ownline_sms_retention_normalized(f.normalized_payload,to_jsonb(now())) END
-          WHERE (f.payload IS DISTINCT FROM ownline_sms_retention_raw(f.payload)
-            OR (f.normalized_payload IS NOT NULL AND f.normalized_payload IS DISTINCT FROM
-              ownline_sms_retention_normalized(f.normalized_payload,
-                COALESCE(f.normalized_payload->'contentPurgedAt',to_jsonb(now())))))
-            AND f.id IN (
+          WHERE f.id IN (
             SELECT c.id FROM provider_event_conflicts c JOIN provider_event_receipts e ON e.id=c.event_id
             JOIN upstream_accounts a ON a.id=e.upstream_account_id AND a.storefront_id='ownline' AND a.provider=e.provider
             WHERE e.event_kind='INBOUND' AND e.provider IN ('pingcode','pingcode-mock')
               AND e.import_batch_id IS NULL
               AND c.created_at < now() - make_interval(days => $1)
+              AND (c.payload IS DISTINCT FROM ownline_sms_retention_raw(c.payload)
+                OR (c.normalized_payload IS NOT NULL AND c.normalized_payload IS DISTINCT FROM
+                  ownline_sms_retention_normalized(c.normalized_payload,
+                    COALESCE(c.normalized_payload->'contentPurgedAt',to_jsonb(now())))))
             ORDER BY c.created_at,c.id LIMIT $2 FOR UPDATE OF c SKIP LOCKED)`, [days, BATCH]);
         const mockForwards = await client.query(`UPDATE ownline_forward_mock_deliveries SET payload='{"contentPurged":true}'::jsonb
           WHERE id IN (SELECT id FROM ownline_forward_mock_deliveries WHERE created_at < now() - make_interval(days => $1)

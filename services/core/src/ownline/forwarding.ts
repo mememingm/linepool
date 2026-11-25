@@ -457,9 +457,12 @@ export class OwnlineForwarding {
   async enqueueDue(limit = 50): Promise<ClaimedJob[]> {
     this.requireSite();
     return this.db.transaction(async client => {
+      // Keep active event targets available until their queued paid receipts have been processed.
       await client.query(`UPDATE ownline_forward_targets target SET status='DISABLED'
         WHERE target.scope='LEASE' AND target.status<>'DISABLED' AND NOT EXISTS (
-          SELECT 1 FROM ownline_leases lease WHERE lease.id=target.lease_id AND lease.status<>'RELEASED' AND lease.hold_until>now())`);
+          SELECT 1 FROM ownline_leases lease WHERE lease.id=target.lease_id AND lease.status<>'RELEASED' AND lease.hold_until>now())
+          AND NOT (target.content_mode='EVENT' AND target.status='ACTIVE' AND EXISTS (
+            SELECT 1 FROM ownline_forward_jobs pending WHERE pending.target_id=target.id AND pending.status IN ('PENDING','RETRYING')))`);
       await client.query(`UPDATE ownline_forward_jobs job SET status='SKIPPED',locked_until=NULL,last_error='target_unavailable'
         FROM ownline_forward_targets target WHERE target.id=job.target_id AND target.status<>'ACTIVE'
           AND job.status IN ('PENDING','RETRYING')`);
@@ -483,7 +486,7 @@ export class OwnlineForwarding {
       const { rows: [job] } = await client.query<JobRow>(`SELECT id,target_id,message_id,status,attempts,aggregate_count,is_aggregate,last_error,created_at,sent_at
         FROM ownline_forward_jobs WHERE id=$1 AND target_id=$2 FOR UPDATE`, [jobId, targetId]);
       if (!target || !job || !['PENDING','RETRYING'].includes(job.status)) return;
-      if (target.scope === 'LEASE') {
+      if (target.scope === 'LEASE' && target.content_mode !== 'EVENT') {
         const { rowCount } = await client.query(`SELECT 1 FROM ownline_leases WHERE id=$1 AND user_id=$2 AND shop_id=$3
           AND status<>'RELEASED' AND hold_until>now()`, [target.lease_id, target.user_id, target.shop_id]);
         if (!rowCount) {
@@ -536,19 +539,21 @@ export class OwnlineForwarding {
       const secret = () => target.webhook_secret_encrypted ? decryptSecret(this.secretKey, target.webhook_secret_encrypted) : null;
       try {
         if (target.content_mode === 'EVENT') {
-          const { rows: [receipt] } = await client.query<{ lease_id: string; occurred_at: Date; sender: string; body: string }>(`SELECT d.lease_id,d.occurred_at,
-              m.sender,m.body
+          const { rows: [receipt] } = await client.query<{ lease_id: string; occurred_at: string; sender: string; body: string }>(`SELECT d.lease_id,
+              to_char(d.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS occurred_at,m.sender,m.body
             FROM ownline_message_deliveries d JOIN ownline_leases l ON l.id=d.lease_id AND l.number_id=d.number_id
             JOIN ownline_messages m ON m.id=d.message_id
             WHERE d.message_id=$1 AND d.outcome='DELIVERED' AND l.user_id=$2 AND l.shop_id=$3
-              AND l.status='ACTIVE' AND l.expires_at>now() AND ($4::uuid IS NULL OR l.id=$4)`,
+              AND ($4::uuid IS NULL OR l.id=$4) AND EXISTS (
+                SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=d.lease_id AND p.number_id=d.number_id
+                  AND p.user_id=l.user_id AND p.starts_at<=d.occurred_at AND d.occurred_at<p.ends_at)`,
           [job.message_id, target.user_id, target.shop_id, target.lease_id]);
           if (!receipt || job.is_aggregate) {
             await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='event_unavailable' WHERE id=$1`, [job.id]);
             return;
           }
           const event: OwnlineReceiptNotification = { type: 'sms.received', messageId: job.message_id,
-            leaseId: receipt.lease_id, receivedAt: receipt.occurred_at.toISOString(),
+            leaseId: receipt.lease_id, receivedAt: receipt.occurred_at.replace(/(\.\d{3}\d*?)0+Z$/, '$1Z'),
             sender: receipt.sender, body: receipt.body, code: matchOwnlineCode(receipt.body)?.code ?? null };
           if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, 'WEBHOOK', event);
           else await this.senders.sendWebhook(target.destination, secret(), event);
@@ -644,7 +649,7 @@ export class OwnlineForwarding {
 }
 
 /** Called only after the delivery fact says DELIVERED; the caller owns its rollback savepoint. */
-export async function enqueueOwnlineForwardJobs(client: Pick<PoolClient, 'query'>, messageId: string, occurredAt: Date) {
+export async function enqueueOwnlineForwardJobs(client: Pick<PoolClient, 'query'>, messageId: string) {
   await client.query(`INSERT INTO ownline_forward_jobs(target_id,message_id)
     SELECT target.id,$1 FROM ownline_message_deliveries delivery
     JOIN ownline_lease_periods period ON period.lease_id=delivery.lease_id AND period.number_id=delivery.number_id
@@ -654,7 +659,7 @@ export async function enqueueOwnlineForwardJobs(client: Pick<PoolClient, 'query'
     JOIN ownline_forward_targets target ON target.user_id=period.user_id AND target.shop_id=lease.shop_id
       AND target.status='ACTIVE' AND target.created_at<=delivery.occurred_at
       AND (target.scope='ALL' OR target.lease_id=period.lease_id)
-    WHERE delivery.message_id=$1 AND delivery.outcome='DELIVERED' AND delivery.occurred_at=$2
+    WHERE delivery.message_id=$1 AND delivery.outcome='DELIVERED'
       AND (target.scope='ALL' OR (lease.status<>'RELEASED' AND lease.hold_until>now()))
-    ON CONFLICT(message_id,target_id) DO NOTHING`, [messageId, occurredAt]);
+    ON CONFLICT(message_id,target_id) DO NOTHING`, [messageId]);
 }
