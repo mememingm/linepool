@@ -248,3 +248,9 @@ curl -fsS https://www.mime.monster/api/health
 - 用户明确授权在腾讯云生产库执行 074 的一次性例外。变更前备份 `/srv/ownline/backups/pre-074-20261125-151354.dump`，54,532,411 字节，权限 600，归档目录及数据流读取通过。
 - 在 `ownline_sandbox` 以 `ownline_owner` 单事务应用 `074_ownline_analytics_events.sql` 并登记校验和 `412f36360f7c0e27c3dfb04ebb90b41eac120db313f6bda90d8a34919d9170ff`。核对事件表、转发关联字段和 `ownline_app` 权限。072 未执行，075 保留。
 - 现网 `20261125-1420-feedback` 已包含埋点代码，沿用当前发布。API 与 Worker 仍 active，公网健康返回 `ok/ok/real`。匿名官网访问触发 `POST /api/ownline/events` 200，库中读到 1 条 `page_view`，线上报表服务按应用角色只读返回 9 个漏斗步骤和 1 位访问者。
+
+## 审阅修复上线 + App 0.7.5（2026-11-25 17:45 / 19:30）
+
+- 17:45 线上版本 `/srv/ownline/releases/20261125-1745-review`：复制 `20261125-1420-feedback` 后替换 `services/core/dist`、`packages/contracts/dist`、`apps/ownline-web/web-dist`，来自提交 `07d58c1`（代码审阅修复：漏斗转化率、充值状态、试用锁顺序、补货、反馈分页等）。无新迁移，依赖未变。核对：本机 health `ok/ok/real`，首页 200，未登录 `/api/ownline/admin/feedback` 401，重启后无 warning。
+- 回退：`sudo ln -sfn /srv/ownline/releases/20261125-1420-feedback /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
+- 19:30 App `0.7.5+21` 已用 `deploy/ownline-app-release.sh` 发布（提交 `adaba6e`），说明 `D:/工作文档/ownline/app更新说明/0.7.5.txt`（6 行，线上 latest.json 与文件一致），APK 副本 `D:/工作文档/ownline/app安装包/OwnLine-0.7.5-release-20261125.apk`。内容：沿虚线撕开即蓄力的开包（预览 `D:/工作文档/ownline/卡面/2026-11-25/开包预览-撕开即蓄力.html`）、云雷/日蚀/斜阳/霜花的落定背景、新卡面斜阳与云雷、金门下架、普通/稀有/传说三档。

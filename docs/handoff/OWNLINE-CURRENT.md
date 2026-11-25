@@ -187,6 +187,8 @@
 - 回调编辑：OwnLine 最终 78/78（首次 77/78 是新夹具未创建 point_accounts 导致会话 401，补齐夹具后通过），LP 44/44、OwnLine 条件迁移对 LP schema unchanged；最终临时库均 DROP。日志 `services/core/.local/callback-34544/{ownline-first,ownline-final,linepool-final}.log`；隔离与主目录 contracts/API/UI 构建通过，OwnLine 独立 tsc 通过，upstream 117 unchanged。
 - UI 使用独立 5239 预览及 Playwright 验证实际 PushSetup 组件，API 拦截夹具只用于浏览器展示；持久化、权限、无效地址、恢复默认及令牌/密钥保持由真实 HTTP 集成用例 OWHTTP4 覆盖。截图 `output/playwright/ownline-callback-editor-34544.png`；临时浏览器、预览和入口已清理。
 
+> 2026-11-25 晚：审阅修复已部署（`20261125-1745-review`），App 0.7.5+21 已发布（开包改为撕开即蓄力、卡面三档、斜阳/云雷、金门下架）。详见 `OWNLINE-TENCENT-HANDOFF.md` 末节。下一版 App 从 0.7.6+22 起。未做：除云雷/日蚀/斜阳/霜花外的卡面还用暖灯背景；`facesFreeForNow`、`eclipseForEveryone` 上线前要关；演示验证码入口用户上线前自改；香港服务器迁移等用户购买。
+
 ## 5. 下一步
 
 0. **美元钱包**：067 已执行，服务已重启。充值档位已写入。接下来：用买家账号验收结账（先扣赠送金）、余额页、充值和邀请页；叠加包价格还没定。
