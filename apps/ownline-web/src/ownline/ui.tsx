@@ -4,20 +4,10 @@ import { navigate } from '../app/router';
 import { errorText } from './api';
 import { BRAND } from './brand';
 import { Seal } from './ink';
+import { BrandSymbol } from './BrandMark';
+import { useSiteBrand } from './site';
 import { L, LANG, setLang } from './i18n';
 import './ownline.css';
-
-// Ink spreads from where the pointer enters a choice slip (.ol-choice::before reads --mx/--my).
-if (typeof document !== 'undefined' && !(window as { __olInk?: boolean }).__olInk) {
-  (window as { __olInk?: boolean }).__olInk = true;
-  document.addEventListener('pointerover', event => {
-    const el = (event.target as Element | null)?.closest?.('.ol-choice') as HTMLElement | null;
-    if (!el || el.contains(event.relatedTarget as Node | null)) return;
-    const box = el.getBoundingClientRect();
-    el.style.setProperty('--mx', `${event.clientX - box.left}px`);
-    el.style.setProperty('--my', `${event.clientY - box.top}px`);
-  }, { passive: true });
-}
 
 /** +12135550123 → +1 (213) 555-0123. Numbers are shown in full on public pages (P5). */
 export function formatPhone(value: string) {
@@ -34,7 +24,8 @@ export function formatDate(value: string | null | undefined) { return value ? fo
 export function daysLeft(value: string) { return Math.ceil((new Date(value).getTime() - Date.now()) / 86400000); }
 
 export function useTitle(title: string) {
-  useEffect(() => { document.title = title ? `${title} · ${BRAND.name}` : BRAND.title; }, [title]);
+  const brand = useSiteBrand();
+  useEffect(() => { document.title = title ? `${title} · ${brand.name}` : brand.title; }, [title, brand.name, brand.title]);
 }
 
 /** Loads data with an abortable loader; `reload` re-runs it. */
@@ -132,7 +123,7 @@ export function ThemeToggle() {
     try { localStorage.setItem('theme', next ? 'dark' : 'light'); } catch { /* storage may be unavailable */ }
     setDark(next);
   };
-  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? L('切换到浅色', 'Switch to light mode') : L('切换到深色', 'Switch to dark mode')} title={dark ? L('昼', 'Light') : L('夜', 'Dark')} style={{ fontFamily: 'var(--ol-brush-font)' }}>{dark ? '昼' : '夜'}</button>;
+  return <button type="button" className="ol-icon-btn" onClick={toggle} aria-label={dark ? L('切换到浅色', 'Switch to light mode') : L('切换到深色', 'Switch to dark mode')} title={dark ? L('浅色', 'Light') : L('深色', 'Dark')}><span aria-hidden="true">{dark ? '☼' : '☾'}</span></button>;
 }
 
 /** 中 / EN switch; the choice is remembered and the page reloads in that language. */
@@ -143,13 +134,21 @@ export function LangToggle({ className = 'ol-icon-btn' }: { className?: string }
 }
 
 export function Brand({ href = '/' }: { href?: string }) {
-  return <a href={href} className="ol-brand" aria-label={BRAND.title}><Seal chars="专属" size={40} /><span className="ol-brand-word"><b>Own<i>Line</i></b><small>{BRAND.nameZh}</small></span></a>;
+  const { isShop, name, title } = useSiteBrand();
+  return <a href={href} className="ol-brand" aria-label={title}><BrandSymbol /><span className="ol-brand-word"><b>{isShop ? name : <>Own<i>Line</i></>}</b>{!isShop && <small>{BRAND.nameZh}</small>}</span></a>;
 }
 
 /** Copies text and briefly shows "已复制". */
 export function CopyButton({ text, label = L('复制', 'Copy') }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  return <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(text).catch(() => undefined); setDone(true); window.setTimeout(() => setDone(false), 1500); }}>{done ? L('已复制', 'Copied') : label}</Button>;
+  const [status, setStatus] = useState<'idle' | 'done' | 'failed'>('idle');
+  return <Button size="sm" variant="ghost" onClick={async () => {
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(text);
+      setStatus('done');
+      window.setTimeout(() => setStatus('idle'), 1500);
+    } catch { setStatus('failed'); }
+  }}>{status === 'done' ? L('已复制', 'Copied') : status === 'failed' ? L('请手动复制', 'Please copy manually') : label}</Button>;
 }
 
 export function go(href: string, replace = false) { navigate(href, replace); }

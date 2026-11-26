@@ -1,9 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Bell, ChevronRight, CornerDownLeft, LogOut, Menu, RefreshCw, Search, X, type LucideIcon } from 'lucide-react';
 import { Brand, LangToggle, ThemeToggle, go } from '../ui';
-import { Seal } from '../ink';
+import { BrandSymbol } from '../BrandMark';
 import { AlertList, type AlertItem } from './kit';
 import './console.css';
+import './receipt.css';
 import { L } from '../i18n';
 
 export type NavItem = { path: string; label: string; icon: LucideIcon; badge?: number; desc?: string };
@@ -124,5 +125,5 @@ function Palette({ groups, search, onClose }: { groups: NavGroup[]; search?: (te
 
 /** Full-screen loading state shown while the session is resolved. */
 export function ConsoleLoading({ label = L('正在进入工作台', 'Opening your console') }: { label?: string }) {
-  return <div className="ol-app oc-shell" style={{ display: 'block' }}><div className="oc-loading" role="status" aria-live="polite"><Seal chars="专属" size={64} /><span>{label}</span></div></div>;
+  return <div className="ol-app oc-shell" style={{ display: 'block' }}><div className="oc-loading" role="status" aria-live="polite"><BrandSymbol size={64} /><span>{label}</span></div></div>;
 }

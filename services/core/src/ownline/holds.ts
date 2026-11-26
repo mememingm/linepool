@@ -5,8 +5,9 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import {
-  alternativeNumbers, availableNumber, lockCommerceResources, plansForNumber, planView, quotaForNumber,
+  alternativeNumbers, availableNumber, lockCommerceResources, quotaForNumber,
 } from './commerce-common.js';
+import { offerPlans } from './term-pricing.js';
 
 type HoldRow = { id: string; number_id: string; phone_number: string; provider: string; expires_at: Date };
 
@@ -20,7 +21,7 @@ export class OwnlineHolds {
 
   private async holdView(client: Pick<PoolClient, 'query'>, shopId: string | null, row: HoldRow): Promise<OwnlineHold> {
     const [plans, quota] = await Promise.all([
-      plansForNumber(client, shopId, row.number_id),
+      offerPlans(client, shopId, row.number_id),
       quotaForNumber(client, row.number_id, row.provider),
     ]);
     return {
@@ -29,7 +30,7 @@ export class OwnlineHolds {
       number: row.phone_number,
       area: row.phone_number.slice(2, 5),
       expiresAt: row.expires_at.toISOString(),
-      plans: plans.map(planView),
+      plans,
       quota,
     };
   }
@@ -37,7 +38,7 @@ export class OwnlineHolds {
   private async taken(client: Pick<PoolClient, 'query'>, shopId: string | null, numberId: string): Promise<never> {
     const { rows: [number] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [numberId]);
     throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
-      { alternatives: number ? await alternativeNumbers(client, shopId, this.environment.siteId, number.phone_number.slice(2, 5)) : [] });
+      { alternatives: number ? await alternativeNumbers(client, shopId, number.phone_number.slice(2, 5)) : [] });
   }
 
   /** `shopId` is the selling shop of the request host; the number must be listed by that shop. */
@@ -56,10 +57,10 @@ export class OwnlineHolds {
         WHERE held.user_id=$1 AND held.expires_at>now() FOR UPDATE OF held`, [userId]);
       // A repeat for the same number keeps the original expiry (P6) instead of extending the lock.
       if (current?.number_id === numberId) {
-        if (!await availableNumber(client, shopId, this.environment.siteId, numberId, userId)) return this.taken(client, shopId, numberId);
+        if (!await availableNumber(client, shopId, numberId, userId)) return this.taken(client, shopId, numberId);
         return this.holdView(client, shopId, current);
       }
-      const number = await availableNumber(client, shopId, this.environment.siteId, numberId, userId);
+      const number = await availableNumber(client, shopId, numberId, userId);
       if (!number) {
         const { rowCount } = await client.query(`SELECT 1 FROM phone_numbers n JOIN shops s ON s.connection_id=n.upstream_account_id
           WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id=$3`, [numberId, shopId, this.environment.siteId]);

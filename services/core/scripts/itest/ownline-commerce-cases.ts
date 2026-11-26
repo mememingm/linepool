@@ -213,7 +213,7 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
   const catalog = new OwnlineCatalog(db, environment);
   const holds = new OwnlineHolds(db, environment);
   const ordering = new OwnlineOrdering(db, environment);
-  const leases = new OwnlineLeases(db);
+  const leases = new OwnlineLeases(db, environment);
   const maintenance = new OwnlineMaintenance(db, environment);
   const rentOrderIds: string[] = [];
   let winner = '';
@@ -257,8 +257,7 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     assert.notEqual(second.items[0]?.id, first.items[0]?.id);
   });
 
-  await test('OWC2 a short PC expiry no longer limits plans; an expired PC number is not sellable', async () => {
-    // PC keeps a number usable for as long as OwnLine requests, so 10 days left still offers every plan.
+  await test('OWC2 new rentals accept enabled plans on unexpired PC resources and reject expired numbers', async () => {
     const page = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '646', limit: 100 }));
     const short = page.items.find(item => item.id === fixtures.numbers.expiry10.id);
     assert.ok(short);
@@ -266,13 +265,19 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     const offer = ownlineNumberOfferSchema.parse(await catalog.numberOffer(fixtures.shopId, fixtures.numbers.expiry10.id));
     assert.deepEqual(offer.plans.map(item => item.days), [7, 30]);
     const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.expiry10.id));
-    await holds.release(fixtures.buyerA, hold.id);
+    const thirty = await plan(db, fixtures.shopId, 30);
+    const rented = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
+      { holdId: hold.id, planDays: 30, quoteVersion: thirty.version }, `OWC2-${randomUUID()}`));
+    assert.equal(rented.status, 'COMPLETED');
+    assert.equal(rented.planDays, 30);
+    assert.ok(rented.leaseId);
+    rentOrderIds.push(rented.id);
 
     const expired = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '415', limit: 100 }));
     assert.ok(!expired.items.some(item => item.id === fixtures.numbers.expiry5.id));
     await rejects(catalog.numberOffer(fixtures.shopId, fixtures.numbers.expiry5.id), 'NUMBER_NOT_FOUND', 404);
     await rejects(holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.expiry5.id), 'NUMBER_TAKEN', 409);
-    assert.equal(await orderCount(db, fixtures.buyerA), 0);
+    assert.equal(await orderCount(db, fixtures.buyerA), 1, 'expired-number attempts must not create another order');
   });
 
   await test('OWC3 concurrent holds for one number allow exactly one buyer', async () => {
@@ -336,6 +341,7 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     const hold = ownlineHoldSchema.parse(await holds.create(fixtures.buyerA, fixtures.shopId, fixtures.numbers.rent.id));
     const key = `OWC7-${randomUUID()}`;
     const walletBefore = await available(db, fixtures.buyerA);
+    const ordersBefore = await orderCount(db, fixtures.buyerA);
     const order = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
       { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, key));
     rentOrderIds.push(order.id);
@@ -359,7 +365,7 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     const replayed = ownlineOrderSchema.parse(await ordering.rent(fixtures.buyerA, fixtures.shopId,
       { holdId: hold.id, planDays: 7, quoteVersion: seven.version }, key));
     assert.equal(replayed.id, order.id);
-    assert.equal(await orderCount(db, fixtures.buyerA), 1);
+    assert.equal(await orderCount(db, fixtures.buyerA), ordersBefore + 1);
     assert.equal(await available(db, fixtures.buyerA), walletBefore - seven.points_price);
 
     await rejects(holds.create(fixtures.buyerB, fixtures.shopId, fixtures.numbers.rent.id), 'NUMBER_TAKEN', 409);

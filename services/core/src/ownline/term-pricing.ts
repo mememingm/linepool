@@ -1,0 +1,120 @@
+import type { OwnlinePlan } from '@linepool/contracts/ownline';
+import { plansForNumber, planView, type SqlClient } from './commerce-common.js';
+
+/**
+ * PC-aligned rental terms (migration 069). A shop with a term-pricing row sells the remaining days of the number's
+ * current PC period as the first period, priced by tier, optionally plus one regular plan on top. The first period is
+ * whole days counted down from the PC expiry, so the lease never ends after the PC period it was sold from.
+ */
+export type TermPricing = { shopId: string; minListDays: number; poolSize: number | null; version: number; tiers: { maxDays: number; points: number }[] };
+type ShopPlan = { id: string; shop_id: string; days: number; points_price: number; version: number };
+
+const DAY_MS = 86_400_000;
+const MAX_TERM_DAYS = 365;
+
+export async function loadTermPricing(client: SqlClient, shopId: string | null): Promise<TermPricing | null> {
+  if (!shopId) return null;
+  const { rows: [row] } = await client.query<{ min_list_days: number; pool_size: number | null; version: number }>(
+    'SELECT min_list_days,pool_size,version FROM ownline_shop_term_pricing WHERE shop_id=$1', [shopId]);
+  if (!row) return null;
+  const { rows: tiers } = await client.query<{ max_days: number; points_price: number }>(
+    'SELECT max_days,points_price FROM ownline_shop_term_tiers WHERE shop_id=$1 ORDER BY max_days', [shopId]);
+  return { shopId, minListDays: row.min_list_days, poolSize: row.pool_size, version: row.version,
+    tiers: tiers.map(tier => ({ maxDays: tier.max_days, points: tier.points_price })) };
+}
+
+/** Whole days left in the PC period; null when PC did not report an expiry (such numbers are not sold here). */
+export function remainingDays(resourceExpiresAt: Date | null, now = Date.now()) {
+  if (!resourceExpiresAt) return null;
+  return Math.floor((resourceExpiresAt.getTime() - now) / DAY_MS);
+}
+
+/** The tier list with each tier's lower bound, for display. */
+export function tierRanges(pricing: TermPricing) {
+  let floor = pricing.minListDays;
+  return pricing.tiers.filter(tier => tier.maxDays >= pricing.minListDays).map(tier => {
+    const range = { minDays: floor, maxDays: tier.maxDays, points: tier.points };
+    floor = tier.maxDays + 1;
+    return range;
+  });
+}
+
+/**
+ * Price of the first period. Up to 30 days uses the tier; a PC period renewed further ahead is priced as whole months
+ * at the shop's 30-day plan plus the tier for the rest (a rest below the lowest tier uses the lowest tier).
+ */
+export function firstPeriodPrice(pricing: TermPricing, days: number, monthly: ShopPlan | undefined): { points: number; version: number } | null {
+  if (days < pricing.minListDays || days > MAX_TERM_DAYS || !pricing.tiers.length) return null;
+  const tierFor = (value: number) => pricing.tiers.find(tier => tier.maxDays >= value)?.points;
+  if (days <= 30) {
+    const points = tierFor(days);
+    return points ? { points, version: pricing.version } : null;
+  }
+  if (!monthly) return null;
+  const months = Math.floor((days - 1) / 30);
+  const rest = days - months * 30;
+  const points = (tierFor(rest) ?? pricing.tiers[0]!.points) + months * monthly.points_price;
+  return { points, version: pricing.version + monthly.version };
+}
+
+/**
+ * Options for one number: the first period alone, then first period + each active plan. The quote version adds the
+ * versions it was priced from (all only increase), so any price change on either side changes it.
+ */
+export async function termOptions(client: SqlClient, pricing: TermPricing, resourceExpiresAt: Date | null): Promise<OwnlinePlan[]> {
+  const first = remainingDays(resourceExpiresAt);
+  if (first === null) return [];
+  const { rows: plans } = await client.query<ShopPlan>(`SELECT p.id,p.shop_id,p.days,p.points_price,p.version
+    FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
+    WHERE p.shop_id=$1 AND p.active ORDER BY d.sort_order,p.days`, [pricing.shopId]);
+  const quote = firstPeriodPrice(pricing, first, plans.find(plan => plan.days === 30));
+  if (!quote) return [];
+  const options: OwnlinePlan[] = [{ days: first, points: quote.points, quoteVersion: quote.version, firstDays: first, addDays: 0 }];
+  for (const plan of plans) {
+    if (first + plan.days > MAX_TERM_DAYS) continue;
+    options.push({ days: first + plan.days, points: quote.points + plan.points_price, quoteVersion: quote.version + plan.version,
+      firstDays: first, addDays: plan.days });
+  }
+  return options;
+}
+
+export async function termPlan(client: SqlClient, shopId: string, days: number) {
+  const { rows: [plan] } = await client.query<ShopPlan>(`SELECT p.id,p.shop_id,p.days,p.points_price,p.version
+    FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
+    WHERE p.shop_id=$1 AND p.days=$2 AND p.active FOR SHARE OF p`, [shopId, days]);
+  return plan ?? null;
+}
+
+/**
+ * Keeps up to `pool_size` sellable numbers listed: lists unlisted numbers of the shop connection that are otherwise
+ * sellable and have at least min_list_days left. Only adds; the agent can still list or delist by hand.
+ */
+export async function refillPool(client: SqlClient, pricing: TermPricing, sellableCount: number): Promise<number> {
+  if (!pricing.poolSize || sellableCount >= pricing.poolSize) return 0;
+  const { rowCount } = await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+    SELECT n.id,s.id,true,s.created_by FROM phone_numbers n
+    JOIN upstream_accounts a ON a.id=n.upstream_account_id
+    JOIN shops s ON s.connection_id=a.id AND s.id=$1 AND s.status='ACTIVE'
+    LEFT JOIN ownline_number_listings li ON li.number_id=n.id
+    WHERE (li.number_id IS NULL OR (NOT li.listed AND li.shop_id=s.id))
+      AND n.region_id='us' AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
+      AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
+      AND n.resource_expires_at>=now()+$2::int*interval '24 hours'
+      AND EXISTS (SELECT 1 FROM provider_resource_bindings b WHERE b.provider=a.provider AND b.number_id=n.id AND b.external_project_id IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+      AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
+    ORDER BY md5(n.id::text||current_date::text) LIMIT $3
+    ON CONFLICT (number_id) DO UPDATE SET listed=true,updated_by=EXCLUDED.updated_by,updated_at=now()
+      WHERE ownline_number_listings.shop_id=EXCLUDED.shop_id`,
+  [pricing.shopId, pricing.minListDays, pricing.poolSize - sellableCount]);
+  return rowCount ?? 0;
+}
+
+/** What a buyer can choose for one number in `shopId`: term options for a PC-aligned shop, fixed plans otherwise. */
+export async function offerPlans(client: SqlClient, shopId: string | null, numberId: string): Promise<OwnlinePlan[]> {
+  const pricing = await loadTermPricing(client, shopId);
+  if (!pricing) return (await plansForNumber(client, shopId, numberId)).map(planView);
+  const { rows: [number] } = await client.query<{ resource_expires_at: Date | null }>(
+    'SELECT resource_expires_at FROM phone_numbers WHERE id=$1', [numberId]);
+  return number ? termOptions(client, pricing, number.resource_expires_at) : [];
+}

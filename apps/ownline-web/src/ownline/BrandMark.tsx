@@ -1,7 +1,18 @@
-import { BRAND, markUrl } from './brand';
+import { markUrl, smallMarkUrl } from './brand';
+import { useSiteBrand } from './site';
 
-/** OwnLine mark plus the two-part word, styled by the host brand slot (`b`/`em`, or `span`/`em`). */
+export function BrandSymbol({ size = 40, small = false }: { size?: number; small?: boolean }) {
+  const { isShop, name, shop } = useSiteBrand();
+  if (isShop) return shop?.logoUrl
+    ? <img className="ol-shop-logo" src={shop.logoUrl} alt="" aria-hidden="true" width={size} height={size} />
+    : <span className="ol-shop-monogram" aria-hidden="true" style={{ width: size, height: size }}>{name.slice(0, 1)}</span>;
+  const image = `url("${small ? smallMarkUrl : markUrl}")`;
+  return <span className="ol-brand-symbol" aria-hidden="true" style={{ width: size, height: size, maskImage: image, WebkitMaskImage: image }} />;
+}
+
+/** Render the site's own name; the official wordmark uses the page's font. */
 export function BrandWord({ outer = 'b' }: { outer?: 'b' | 'span' }) {
   const Outer = outer;
-  return <><img src={markUrl} alt="" title={BRAND.title} aria-hidden="true" width={20} height={20} style={{ verticalAlign: '-3px', marginRight: 6, borderRadius: 4 }} /><Outer>Own</Outer><em>Line</em></>;
+  const { isShop, name } = useSiteBrand();
+  return <><BrandSymbol size={20} small /><Outer>{isShop ? name : 'Own'}</Outer>{!isShop && <em style={{ color: 'var(--ol-seal)', fontStyle: 'normal' }}>Line</em>}</>;
 }

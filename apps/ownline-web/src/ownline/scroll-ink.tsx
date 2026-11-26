@@ -22,7 +22,8 @@ export function ScrollInk() {
       const view = window.innerHeight, full = root.scrollHeight, y = window.scrollY;
       const scrollable = full > view + 2;
       const track = view - 12;
-      const size = scrollable ? Math.max(36, track * view / full) : 0;
+      // a short, fixed-feel thumb: proportional on long pages, but never a long bar on short ones
+      const size = scrollable ? Math.min(72, Math.max(28, track * view / full)) : 0;
       const max = Math.max(1, full - view);
       setGeo({ top: (track - size) * Math.min(1, y / max), size, pct: Math.round(Math.min(1, y / max) * 100), scrollable });
     };

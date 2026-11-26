@@ -1,11 +1,13 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import type { Request, RequestHandler } from 'express';
+import { raw, type Request, type RequestHandler } from 'express';
 import { OwnlineScopes, normalizeHost } from './scope.js';
 import { payssionNotificationBody } from '../payment/notification-body.js';
 
 /** Use the same host routing and CORS policy for the API runtime and its HTTP integration harness. */
 export function configureOwnlineHttp(app: NestExpressApplication) {
   app.use('/api/ownline/recharge/notify', payssionNotificationBody);
+  // PinClode signs timestamp + "." + the exact body bytes; keep them raw for HMAC verification.
+  app.use('/api/ownline/webhooks/pingcode', raw({ type: () => true, limit: '64kb' }));
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
     '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,

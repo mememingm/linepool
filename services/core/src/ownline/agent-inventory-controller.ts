@@ -1,4 +1,5 @@
-import { Controller, Get, Req, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Req, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { OwnlineAgentInventory } from './agent-inventory.js';
 
@@ -11,5 +12,12 @@ export class OwnlineAgentInventoryController {
   @Get('numbers')
   async numbers(@Req() request: SessionRequest) {
     return { data: await this.inventory.numbers(request.user) };
+  }
+
+  /** Pull the number list from PC now instead of waiting for the periodic snapshot. */
+  @Post('numbers/sync')
+  @Throttle({ default: { limit: 6, ttl: 60000 } })
+  async sync(@Req() request: SessionRequest) {
+    return { data: await this.inventory.syncNow(request.user) };
   }
 }

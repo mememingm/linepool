@@ -23,13 +23,5 @@ export async function primeWorkspace(user: User): Promise<void> {
       queryKey: key('account'),
       queryFn: async ({ signal }) => (await workspaceApi.account({ signal })).data,
     }),
-    queryClient.prefetchQuery({
-      queryKey: key('catalog'),
-      queryFn: async ({ signal }) => (await workspaceApi.catalog({ signal })).data,
-    }),
-    queryClient.prefetchQuery({
-      queryKey: [...key('dashboard'), 'overview'],
-      queryFn: async ({ signal }) => (await workspaceApi.dashboardOverview({ signal })).data,
-    }),
   ]);
 }

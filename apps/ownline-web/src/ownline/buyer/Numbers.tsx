@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarClock, Check, Copy, MessageSquare, PackagePlus, RefreshCw, RotateCcw, ShoppingBag, Smartphone } from 'lucide-react';
 import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
-import { api, errorText, OwnlineApiError } from '../api';
+import { api, errorText, idempotencyKey, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { Chips, Empty, PageHead, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, useAgo, type ChipItem } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
 import { Senders } from './Overview';
 import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, type InboxMessage, type LeaseKey } from './parts';
+import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
+import { useSiteBrand } from '../site';
+import { usd } from '../money';
 
 const DAY = 86400000;
 
@@ -68,7 +71,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
   const [cursor, setCursor] = useState<string | null>(null);
   const [older, setOlder] = useState(false);
   const first = useLoad(signal => api.messages(leaseId, null, signal), [leaseId], 10000);
-  const [modal, setModal] = useState<'renew' | 'pack' | null>(null);
+  const [modal, setModal] = useState<'renew' | 'pack' | 'hold' | null>(null);
   const [toast, setToast] = useState('');
   const [only, setOnly] = useState<'all' | 'code'>('all');
   const [term, setTerm] = useState('');
@@ -116,14 +119,16 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
       lead={<span className="ob-lead-row"><LeasePill lease={lease} /><span>{L('区号', 'Area code')} {lease.area}</span><span>{clock.text}</span>{totalDays ? <span>{L('累计租用', 'Total rented')} {totalDays} {L('天', 'days')}</span> : null}</span>}
       actions={<>
         <button type="button" className="ol-btn ol-btn-ghost ol-btn-md" onClick={() => copy(lease.number)}>{done === lease.number ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{done === lease.number ? L('已复制号码', 'Number copied') : L('复制号码', 'Copy number')}</button>
-        {lease.status !== 'RELEASED' && <Button variant="ghost" onClick={() => setModal('pack')}><PackagePlus size={15} aria-hidden="true" />{L('买叠加包', 'Buy SMS pack')}</Button>}
-        {lease.renewable && <Button onClick={() => setModal('renew')}><RotateCcw size={15} aria-hidden="true" />{L('续费', 'Renew')}</Button>}
+        {lease.renewable && <Button onClick={() => setModal('renew')}><RotateCcw size={15} aria-hidden="true" />{lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费', 'Renew')}</Button>}
+        {lease.status !== 'RELEASED' && <Button variant="ghost" onClick={() => setModal('hold')}><CalendarClock size={15} aria-hidden="true" />{L('保号', 'Hold number')}</Button>}
       </>} />
     <div className="ob-notices">
       {toast && <Notice tone="good">{toast}</Notice>}
-      {lease.status === 'HELD' && <Notice tone="warn">{L('号码已到期，保留到', 'The number has expired and is held until')} {formatTime(lease.holdUntil)}{L('。保留期内续费可以继续使用这个号码，到期期间收到的短信不会显示。', '. Renew during the grace period to keep using it; messages received while expired aren\'t shown.')}</Notice>}
-      {lease.status === 'RELEASED' && <Notice tone="info">{L('号码已过保留期并被回收，下面只保留你租用期间的短信。', 'The number passed its grace period and was released. Only messages from your term are kept below.')}</Notice>}
+      {lease.status === 'ACTIVE' && <Notice tone="info">{L('租期内正常收码，号码保号到', 'SMS reception is active during your term; the number is held until')} {formatTime(lease.holdUntil)}{L('。', '.')}</Notice>}
+      {lease.status === 'HELD' && <Notice tone="warn"><b>{L('已停止收码，号码保留到', 'SMS reception has stopped; the number is retained until')} {formatTime(lease.holdUntil)}</b><span>{L('。保号期间不能收短信，收到的短信不会显示或转发。续租可恢复收码；保号可延长保留时间。', '. Messages received during retention aren’t shown or forwarded. Renew to resume reception, or extend retention with a hold plan.')}</span></Notice>}
+      {lease.status === 'RELEASED' && <Notice tone="info">{L('号码已过保留期并被回收，下面只保留你租用期间的短信。', 'The number passed its retention period and was released. Only messages from your paid term are kept below.')}</Notice>}
       {exhausted && lease.status !== 'RELEASED' && <Notice tone="bad">{L('额度已用完，号码收不到新短信，只会收到运营商的提示。', 'Quota used up — the number won\'t receive new messages except carrier notices.')} <Button size="sm" variant="ghost" onClick={() => setModal('pack')}>{L('买叠加包', 'Buy SMS pack')}</Button></Notice>}
+      {lease.status !== 'RELEASED' && <Notice tone="info">{L(`已转发到 ${detail.data.forwardingTargetCount} 个目标`, `Forwarded to ${detail.data.forwardingTargetCount} destinations`)} · <a href="/app/forwarding">{L('管理转发', 'Manage forwarding')}</a></Notice>}
     </div>
     <div className="oc-split">
       <div className="ob-main-col">
@@ -145,7 +150,8 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
       <div className="oc-sticky ob-side">
         <Panel title={L('租期', 'Term')} desc={lease.status === 'ACTIVE' ? L(`${formatTime(lease.expiresAt)} 到期`, `Expires ${formatTime(lease.expiresAt)}`) : lease.status === 'HELD' ? L(`保留到 ${formatTime(lease.holdUntil)}`, `Held until ${formatTime(lease.holdUntil)}`) : L('已回收', 'Released')}>
           <Lifecycle lease={lease} />
-          {lease.renewable && <Button size="sm" className="ob-full" onClick={() => setModal('renew')}><RotateCcw size={14} aria-hidden="true" />{L('续费延长', 'Renew')}</Button>}
+          {lease.renewable && <Button size="sm" className="ob-full" onClick={() => setModal('renew')}><RotateCcw size={14} aria-hidden="true" />{lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费延长', 'Renew')}</Button>}
+          {lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('hold')}><CalendarClock size={14} aria-hidden="true" />{L('保号', 'Hold number')}</Button>}
         </Panel>
         <Panel title={L('短信额度', 'SMS quota')} desc={quota ? (quota.tone === 'bad' ? L('已用完', 'Used up') : quota.tone === 'warn' ? L('不多了，建议补充', 'Running low — top up soon') : L('充足', 'Plenty left')) : L('暂时查不到', 'Unavailable')}>
           <div className="ob-quota">
@@ -161,11 +167,12 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
           <span className="ob-tl-amt"><small>{formatTime(p.startsAt).slice(0, 10)}</small><small>→ {formatTime(p.endsAt).slice(0, 10)}</small></span></li>)}</ol> : <p className="ob-small">{L('暂无记录', 'No records')}</p>}</Panel>
         {packs.length > 0 && <Panel title={L('叠加包', 'SMS packs')} desc={L(`${packs.length} 次`, `${packs.length} times`)}><ol className="ob-timeline">{packs.map(p => <li key={p.id} data-tone={p.status === 'APPLIED' ? 'ok' : p.status === 'FAILED' ? 'bad' : 'info'}>
           <span><b>{p.size} {L('条', 'SMS')}</b><small>{formatTime(p.createdAt)}</small></span>
-          <Pill tone={p.status === 'APPLIED' ? 'ok' : p.status === 'FAILED' ? 'bad' : 'info'}>{p.status === 'APPLIED' ? L('已到账', 'Applied') : p.status === 'FAILED' ? L('失败，已退积分', 'Failed, points refunded') : L('充值中', 'Applying')}</Pill></li>)}</ol></Panel>}
+          <Pill tone={p.status === 'APPLIED' ? 'ok' : p.status === 'FAILED' ? 'bad' : 'info'}>{p.status === 'APPLIED' ? L('已到账', 'Applied') : p.status === 'FAILED' ? L('失败，已退回余额', 'Failed, refunded') : L('充值中', 'Applying')}</Pill></li>)}</ol></Panel>}
         <Panel title={L('发件方', 'Senders')} desc={L('谁在给这个号码发短信', 'Who\'s texting this number')}><Senders messages={first.data ? tagged : undefined} /></Panel>
       </div>
     </div>
     {modal === 'renew' && <RenewModal lease={lease} balance={balance} onClose={() => setModal(null)} onDone={at => done2(L(`续费成功，新的到期时间 ${formatTime(at)}`, `Renewed — new expiry ${formatTime(at)}`))} />}
+    {modal === 'hold' && <HoldModal lease={lease} onClose={() => setModal(null)} onDone={at => done2(L(`保号成功，号码保留到 ${formatTime(at)}`, `Retention extended until ${formatTime(at)}`))} />}
     {modal === 'pack' && <PackModal leaseId={lease.id} balance={balance} onClose={() => setModal(null)} onDone={() => done2(L('叠加包已提交，到账后额度会自动增加', 'SMS pack submitted — quota increases once it\'s applied'))} />}
   </>;
 }
@@ -187,7 +194,41 @@ function Lifecycle({ lease }: { lease: OwnlineLease }) {
 }
 
 function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; balance: number; onClose: () => void; onDone: (expiresAt: string) => void }) {
+  const { isShop } = useSiteBrand();
   const options = useLoad(signal => api.renewalOptions(lease.id, signal), [lease.id]);
+  const [days, setDays] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const list = options.data?.options ?? [];
+  const chosen = list.find(option => option.days === days) ?? list[list.length - 1];
+  const monthlyPoints = list.find(option => option.days === 30)?.points ?? null;
+  const submit = async () => {
+    if (!chosen) return;
+    setBusy(true); setError(null);
+    try { const order = await api.renew(lease.id, { planDays: chosen.days, quoteVersion: chosen.quoteVersion }); onDone(order.expiresAt ?? chosen.newExpiresAt); }
+    catch (failure) { setError(failure); if (failure instanceof OwnlineApiError && failure.code === 'PRICE_CHANGED') options.reload(); }
+    finally { setBusy(false); }
+  };
+  return <Modal title={L(`续费 ${formatPhone(lease.number)}`, `Renew ${formatPhone(lease.number)}`)} desc={L('续费后继续使用同一个号码', 'Keep using the same number after renewing')} seal="续" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !chosen || !options.data?.renewable} onClick={submit}>{busy ? L('正在支付…', 'Paying…') : L(`支付 ${chosen ? usd(chosen.points) : ''}`, `Pay ${chosen ? usd(chosen.points) : ''}`)}</Button></>}>
+    {options.error ? <ErrorBox error={options.error} onRetry={options.reload} /> : !options.data ? <Loading /> : !options.data.renewable ? <Notice tone="warn">{L('这个号码已过保留期，不能再续费。', 'This number is past its grace period and can\'t be renewed.')}</Notice> : <>
+      <div className="ol-choice-grid">{list.map(option => {
+        const discount = savingsPercent(option, monthlyPoints);
+        return <button key={option.days} type="button" className="ol-choice" aria-pressed={chosen?.days === option.days} onClick={() => setDays(option.days)}>
+          <strong>{option.days} {L('天', 'days')}</strong><small className="ol-mono">{usd(option.points)}</small>
+          <small>{L('折合 30 天', 'Per 30 days')} {usd(monthlyEquivalent(option.points, option.days))}</small>
+          {option.days > 30 && discount !== null && discount > 0 && <Pill tone="ok">{L(`省 ${discount}%`, `Save ${discount}%`)}</Pill>}
+          <small>{L('到期', 'Expiry')} {formatTime(option.newExpiresAt)}</small>
+        </button>;
+      })}</div>
+      <p className="ol-muted" style={{ fontSize: 13 }}>{L(<>续费从{lease.status === 'ACTIVE' ? '当前到期时间' : L('现在', 'Now')}开始计算。当前余额 {usd(balance)}。</>, <>The renewal starts from {lease.status === 'ACTIVE' ? 'the current expiry' : 'now'}. Balance: {usd(balance)}.</>)}</p>
+    </>}
+    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('余额不足。余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'Not enough balance. The shop owner tops up your balance — contact the owner; payment is handled off-site.') : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice> : null}
+  </Modal>;
+}
+function HoldModal({ lease, onClose, onDone }: { lease: OwnlineLease; onClose: () => void; onDone: (holdUntil: string) => void }) {
+  const { isShop } = useSiteBrand();
+  const options = useLoad(signal => api.holdOptions(lease.id, signal), [lease.id]);
+  const [purchaseKey] = useState(idempotencyKey);
   const [days, setDays] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -196,21 +237,29 @@ function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; 
   const submit = async () => {
     if (!chosen) return;
     setBusy(true); setError(null);
-    try { const order = await api.renew(lease.id, { planDays: chosen.days, quoteVersion: chosen.quoteVersion }); onDone(order.expiresAt ?? chosen.newExpiresAt); }
-    catch (failure) { setError(failure); if (failure instanceof OwnlineApiError && failure.code === 'PRICE_CHANGED') options.reload(); }
-    finally { setBusy(false); }
+    try {
+      const order = await api.extendHold(lease.id, { planDays: chosen.days, quoteVersion: chosen.quoteVersion }, purchaseKey);
+      onDone(order.expiresAt ?? chosen.newHoldUntil);
+    } catch (failure) {
+      setError(failure);
+      if (failure instanceof OwnlineApiError && failure.code === 'PRICE_CHANGED') options.reload();
+    } finally { setBusy(false); }
   };
-  return <Modal title={L(`续费 ${formatPhone(lease.number)}`, `Renew ${formatPhone(lease.number)}`)} desc={L('续费后继续使用同一个号码', 'Keep using the same number after renewing')} seal="续" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !chosen || !options.data?.renewable} onClick={submit}>{busy ? L('正在支付…', 'Paying…') : L(`支付 ${chosen?.points ?? ''} 积分`, `Pay ${chosen?.points ?? ''} points`)}</Button></>}>
-    {options.error ? <ErrorBox error={options.error} onRetry={options.reload} /> : !options.data ? <Loading /> : !options.data.renewable ? <Notice tone="warn">{L('这个号码已过保留期，不能再续费。', 'This number is past its grace period and can\'t be renewed.')}</Notice> : <>
-      <div className="ol-choice-grid">{list.map(option => <button key={option.days} type="button" className="ol-choice" aria-pressed={chosen?.days === option.days} onClick={() => setDays(option.days)}>
-        <strong>{option.days} {L('天', 'days')}</strong><small className="ol-mono">{option.points} {L('积分', 'points')}</small><small>{L('到期', 'Expiry')} {formatTime(option.newExpiresAt)}</small></button>)}</div>
-      <p className="ol-muted" style={{ fontSize: 13 }}>{L(<>续费从{lease.status === 'ACTIVE' ? '当前到期时间' : L('现在', 'Now')}开始计算。当前余额 {balance} {L('积分。', 'points.')}</>, <>The renewal starts from {lease.status === 'ACTIVE' ? 'the current expiry' : 'now'}. Balance: {balance} points.</>)}</p>
+  return <Modal title={L(`保号 ${formatPhone(lease.number)}`, `Hold ${formatPhone(lease.number)}`)} desc={L('延长号码保留时间，不会增加收码时段。', 'Extend number retention without adding a message-receiving term.')} seal="留" onClose={onClose}
+    footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !chosen || !options.data?.available} onClick={submit}>{busy ? L('正在支付…', 'Paying…') : chosen ? L(`确认保号 · ${usd(chosen.points)}`, `Confirm hold · ${usd(chosen.points)}`) : L('暂不可购买', 'Unavailable')}</Button></>}>
+    <Notice tone="warn">{L('保号期间不能收短信，期间收到的短信不会显示或转发。保号费用不退，未用完的保留时间不折算退款。', 'No SMS can be received, shown, or forwarded during retention. Hold purchases are non-refundable and unused retention time is not prorated.')}</Notice>
+    {options.error ? <ErrorBox error={options.error} onRetry={options.reload} /> : !options.data ? <Loading /> : !options.data.available ? <Notice tone="warn">{L('这个号码当前不能保号，或已达到最长保留时限。', 'This number cannot be held now or has reached the maximum retention period.')}</Notice> : !list.length ? <Empty icon={CalendarClock} title={L('暂无可购买的保号时长', 'No retention durations are available')} /> : <>
+      <div className="ol-choice-grid" role="group" aria-label={L('选择保号时长', 'Choose retention duration')}>{list.map(option => <button key={option.days} type="button" className="ol-choice" aria-pressed={chosen?.days === option.days} onClick={() => setDays(option.days)}>
+        <strong>{option.days} {L('天', 'days')}</strong><small className="ol-mono">{usd(option.points)}</small><small>{L('保留到', 'Retained until')} {formatTime(option.newHoldUntil)}</small>
+      </button>)}</div>
+      <p className="ol-muted">{L(`最多可保留 ${options.data.maxDays} 天；当前保留到 ${formatTime(lease.holdUntil)}。`, `Maximum retention is ${options.data.maxDays} days; current date is ${formatTime(lease.holdUntil)}.`)}</p>
     </>}
-    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? L('积分不足。内测期间积分由官方发放，请联系客服。', 'Not enough points. During the beta, points are issued officially — please contact support.') : errorText(error)}</Notice> : null}
+    {Boolean(error) && <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('余额不足。余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'Not enough balance. The shop owner tops up your balance — contact the owner; payment is handled off-site.') : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice>}
   </Modal>;
 }
 
 function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; balance: number; onClose: () => void; onDone: () => void }) {
+  const { isShop } = useSiteBrand();
   const packs = useLoad(signal => api.packs(signal));
   const [size, setSize] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -222,12 +271,12 @@ function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; bal
     setBusy(true); setError(null);
     try { await api.buyPack(leaseId, { size: chosen.size }); onDone(); } catch (failure) { setError(failure); } finally { setBusy(false); }
   };
-  return <Modal title={L('买叠加包', 'Buy SMS pack')} desc={L('给这个号码增加短信额度', 'Add SMS quota to this number')} seal="包" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !chosen || chosen.points === null} onClick={submit}>{busy ? L('正在支付…', 'Paying…') : chosen?.points ? L(`支付 ${chosen.points} 积分`, `Pay ${chosen.points} points`) : L('即将开放', 'Coming soon')}</Button></>}>
+  return <Modal title={L('买叠加包', 'Buy SMS pack')} desc={L('给这个号码增加短信额度', 'Add SMS quota to this number')} seal="包" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !chosen || chosen.points === null} onClick={submit}>{busy ? L('正在支付…', 'Paying…') : chosen?.points ? L(`支付 ${usd(chosen.points)}`, `Pay ${usd(chosen.points)}`) : L('即将开放', 'Coming soon')}</Button></>}>
     {packs.error ? <ErrorBox error={packs.error} onRetry={packs.reload} /> : !packs.data ? <Loading /> : <>
       <div className="ol-choice-grid">{list.map(pack => <button key={pack.size} type="button" className="ol-choice" disabled={pack.points === null} aria-pressed={chosen?.size === pack.size} onClick={() => setSize(pack.size)}>
-        <strong>{pack.size} {L('条', 'SMS')}</strong><small className="ol-mono">{pack.points === null ? L('即将开放', 'Coming soon') : L(`${pack.points} 积分`, `${pack.points} points`)}</small></button>)}</div>
-      <p className="ol-muted" style={{ fontSize: 13 }}>{L('叠加包只用于这个号码，到账后额度累加，到期不退。当前余额', 'SMS packs apply to this number only, add to its quota, and aren\'t refunded at expiry. Balance:')} {balance} {L('积分。', 'points.')}</p>
+        <strong>{pack.size} {L('条', 'SMS')}</strong><small className="ol-mono">{pack.points === null ? L('即将开放', 'Coming soon') : usd(pack.points)}</small></button>)}</div>
+      <p className="ol-muted" style={{ fontSize: 13 }}>{L('叠加包只用于这个号码，到账后额度累加，到期不退。当前余额', 'SMS packs apply to this number only, add to its quota, and aren\'t refunded at expiry. Balance:')} {usd(balance)}{L('。', '.')}</p>
     </>}
-    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? L('积分不足。内测期间积分由官方发放，请联系客服。', 'Not enough points. During the beta, points are issued officially — please contact support.') : errorText(error)}</Notice> : null}
+    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('余额不足。余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'Not enough balance. The shop owner tops up your balance — contact the owner; payment is handled off-site.') : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice> : null}
   </Modal>;
 }

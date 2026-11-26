@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from
 import { Check, ChevronLeft, ChevronRight, Copy, Search, type LucideIcon } from 'lucide-react';
 import { CountUp } from '../fx/effects';
 import { L } from '../i18n';
+import { usd } from '../money';
 
 /** Shared console building blocks for the agent and admin workbenches (ink style). */
 
@@ -21,10 +22,11 @@ export function Panel({ title, desc, action, children, span, className = '', pad
   </section>;
 }
 
-export function Kpi({ label, value, suffix, icon: Icon, tone, foot, side, href, decimals = 0 }: { label: string; value: number | undefined; suffix?: string; icon: LucideIcon; tone?: Tone; foot?: ReactNode; side?: ReactNode; href?: string; decimals?: number }) {
+/** `money`: the value is US cents and shows as $0.00. */
+export function Kpi({ label, value, suffix, icon: Icon, tone, foot, side, href, decimals = 0, money = false }: { label: string; value: number | undefined; suffix?: string; icon: LucideIcon; tone?: Tone; foot?: ReactNode; side?: ReactNode; href?: string; decimals?: number; money?: boolean }) {
   const body = <>
     <div className="oc-kpi-top"><span className="oc-kpi-icon" data-tone={tone}><Icon size={17} aria-hidden="true" /></span><span className="oc-kpi-label">{label}</span></div>
-    <div className="oc-kpi-mid"><strong>{value === undefined ? <span className="oc-skel" style={{ width: 70, height: 34 }} /> : decimals ? value.toFixed(decimals) : <CountUp value={value} duration={1100} />}{value !== undefined && suffix && <small>{suffix}</small>}</strong>{side}</div>
+    <div className="oc-kpi-mid"><strong>{value === undefined ? <span className="oc-skel" style={{ width: 70, height: 34 }} /> : money ? usd(value) : decimals ? value.toFixed(decimals) : <CountUp value={value} duration={1100} />}{value !== undefined && suffix && <small>{suffix}</small>}</strong>{side}</div>
     {foot && <div className="oc-kpi-foot">{foot}</div>}
   </>;
   return href ? <a className="oc-kpi" data-tone={tone} href={href}>{body}</a> : <div className="oc-kpi" data-tone={tone}>{body}</div>;
@@ -56,13 +58,14 @@ export function Ring({ value, tone = 'ok', size = 64, label }: { value: number; 
 
 export type BarRow = { key: string; label: string; value: number; tip?: string; highlight?: boolean; tone?: Tone };
 /** Vertical ink bars with labels; the highlighted bar is vermilion. */
-export function Bars({ rows, unit = '', height = 170 }: { rows: BarRow[]; unit?: string; height?: number }) {
+export function Bars({ rows, unit = '', height = 170, format }: { rows: BarRow[]; unit?: string; height?: number; format?: (value: number) => string }) {
+  const show = (value: number) => format ? format(value) : `${value}${unit}`;
   const max = Math.max(1, ...rows.map(r => r.value));
   const every = rows.length > 16 ? Math.ceil(rows.length / 8) : 1;
-  return <div className="oc-bars" style={{ height } as CSSProperties} role="img" aria-label={rows.map(r => `${r.tip ?? r.label} ${r.value}${unit}`).join('，')}>
+  return <div className="oc-bars" style={{ height } as CSSProperties} role="img" aria-label={rows.map(r => `${r.tip ?? r.label} ${show(r.value)}`).join('，')}>
     {[0.25, 0.5, 0.75, 1].map(g => <i key={g} className="oc-bars-grid" style={{ bottom: `calc(22px + (100% - 22px) * ${g})` }} />)}
-    {rows.map((row, index) => <div key={row.key} className="oc-bar" data-hl={row.highlight || undefined} data-tone={row.tone} title={`${row.tip ?? row.label} · ${row.value}${unit}`} style={{ '--h': row.value / max, '--i': index } as CSSProperties}>
-      <span className="oc-bar-val">{row.value || ''}</span><b /><small>{index % every === 0 || row.highlight ? row.label : ''}</small>
+    {rows.map((row, index) => <div key={row.key} className="oc-bar" data-hl={row.highlight || undefined} data-tone={row.tone} title={`${row.tip ?? row.label} · ${show(row.value)}`} style={{ '--h': row.value / max, '--i': index } as CSSProperties}>
+      <span className="oc-bar-val">{row.value ? (format ? format(row.value) : row.value) : ''}</span><b /><small>{index % every === 0 || row.highlight ? row.label : ''}</small>
     </div>)}
   </div>;
 }
