@@ -1,4 +1,5 @@
 import { L } from '../lib/i18n';
+import { pulse } from './flow';
 
 export type AreaOption = { code: string; city?: string; available: number };
 
@@ -16,7 +17,7 @@ export function AreaCodeGrid({ areas, selected, onSelect, columns = 3, showCity 
             className="dx-area"
             aria-pressed={selected === area.code}
             disabled={empty}
-            onClick={() => onSelect(area.code)}
+            onClick={event => { pulse(event.currentTarget, 0.8); onSelect(area.code); }}
           >
             <span className="dx-area__code">{area.code}</span>
             {showCity || empty ? (

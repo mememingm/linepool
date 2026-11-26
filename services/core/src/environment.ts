@@ -20,7 +20,7 @@ export type DeploymentValidationValues = {
   NODE_ENV: 'development' | 'production' | 'test';
   SITE_ID: SiteId;
   PROCESS_ROLE: 'api' | 'worker';
-  PC_MODE: 'mock' | 'real';
+  PC_MODE: 'mock' | 'real' | 'disabled';
   LOCAL_SANDBOX: boolean;
   PC_WORKER_SCOPE: 'list' | 'agents';
   PC_WORKER_CONNECTION_IDS: string[];
@@ -131,7 +131,7 @@ const schema = z.object({
   ONCE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-once'),
   OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-ownline'),
   DUPLEX_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-duplex'),
-  PC_MODE: z.enum(['mock', 'real']).default('mock'),
+  PC_MODE: z.enum(['mock', 'real', 'disabled']).default('mock'),
   PAYMENT_MODE: z.enum(['mock', 'real']).default('mock'),
   PAYSSION_API_KEY: z.string().trim().optional(),
   PAYSSION_SECRET_KEY: z.string().trim().optional(),
@@ -241,7 +241,7 @@ export class Environment {
   get isApi() { return this.processRole === 'api'; }
   get isWorker() { return this.processRole === 'worker'; }
   get cookieName() { return SITE_DEFAULTS[this.siteId].cookie; }
-  get pcProvider(): 'pingcode-mock' | 'pingcode' { return this.values.PC_MODE === 'real' ? 'pingcode' : 'pingcode-mock'; }
+  get pcProvider(): 'pingcode-mock' | 'pingcode' { return this.values.PC_MODE === 'mock' ? 'pingcode-mock' : 'pingcode'; }
   get selfServiceExternalAccountId() {
     if (this.siteId === 'ownline') return this.values.OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID;
     if (this.siteId === 'duplex') return this.values.DUPLEX_PINGCODE_EXTERNAL_ACCOUNT_ID;
@@ -255,6 +255,10 @@ export class Environment {
     const deploymentErrors = validateDeployment(this.values, process.env);
     if (deploymentErrors.length) {
       throw new Error(`Unsafe production deployment configuration:\n- ${deploymentErrors.join('\n- ')}`);
+    }
+    if (this.values.PC_MODE === 'disabled'
+      && (this.siteId !== 'duplex' || this.values.NODE_ENV !== 'development' || !this.isApi)) {
+      throw new Error('Disabled PC mode is only available to the local Duplex API');
     }
     if (this.values.PC_MODE === 'real') {
       const missing = ['PC_BASE_URL', 'PC_CLIENT_SECRET', 'PC_APPLICATION_ID', 'PC_ISSUER', 'PC_AUTH_CALLBACK_URL', 'PC_NUMBER_REGION']

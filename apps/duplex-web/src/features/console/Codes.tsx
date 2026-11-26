@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import type { OwnlineLease } from '@linepool/contracts/ownline';
 import { api, errorText } from '../../lib/api';
 import { L } from '../../lib/i18n';
-import { dateTimeText, isShortCode, listTime, phoneText, tailDigits } from '../../lib/format';
+import { dateTimeText, listTime, phoneText, senderText, serviceName, tailDigits } from '../../lib/format';
 import { CopyButton } from '../../design/CodeCard';
 import { EmptyState, SkeletonRows } from '../../design/feedback';
 import { IconSearch } from '../../design/icons';
@@ -70,17 +70,25 @@ function CodeStream({ leases }: { leases: OwnlineLease[] }) {
       ) : null}
       {codes.length ? (
         <ul className="dx-codes" aria-label={L('验证码列表', 'Code list')}>
-          {codes.map((message, index) => (
-            <li key={message.id}>
-              <span className="dx-label">{isShortCode(message.sender) ? L(`短号 ${message.sender}`, `Short code ${message.sender}`) : phoneText(message.sender)} · {index === 0 ? listTime(message.receivedAt) : dateTimeText(message.receivedAt)}</span>
-              <span className="dx-numeral-m" style={{ overflowWrap: 'anywhere' }}>{message.code}</span>
-              <span className="dx-muted" style={{ fontSize: 14, overflowWrap: 'anywhere' }}>{message.body}</span>
+          {codes.map((message, index) => {
+            const name = serviceName(message.sender, message.body);
+            return (
+            <li key={message.id} className={index === 0 ? 'dx-codes__latest' : undefined}>
+              <span className="dx-codes__head">
+                <strong>{name ?? senderText(message.sender)}</strong>
+                {index === 0 ? <span className="dx-codes__new">{L('最新', 'Latest')}</span> : null}
+                <span className="dx-codes__time">{index === 0 ? listTime(message.receivedAt) : dateTimeText(message.receivedAt)}</span>
+              </span>
+              {name && name !== message.sender ? <span className="dx-codes__from">{senderText(message.sender)}</span> : null}
+              <span className="dx-numeral-m dx-codes__value">{message.code}</span>
+              <span className="dx-muted dx-codes__body">{message.body}</span>
               <span style={{ display: 'flex', gap: 8, alignItems: 'center', justifyContent: 'space-between', marginTop: 'auto' }}>
                 <CopyButton text={message.code!} className={index === 0 ? 'dx-btn--primary' : 'dx-btn--outline'} />
-                <Link to={`/app/n/${message.leaseId}?with=${encodeURIComponent(message.sender)}`} className="dx-codes__line">{L(`尾号 ${tailDigits(message.line)}`, `Ending ${tailDigits(message.line)}`)}</Link>
+                <Link to={`/app/n/${message.leaseId}?with=${encodeURIComponent(message.sender)}`} className="dx-codes__line">{L(`尾号 ${tailDigits(message.line)} · 看原文`, `Ending ${tailDigits(message.line)} · open`)}</Link>
               </span>
             </li>
-          ))}
+            );
+          })}
         </ul>
       ) : null}
       {older.error ? <Notice role="alert">{errorText(older.error)}</Notice> : null}

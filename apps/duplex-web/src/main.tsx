@@ -11,10 +11,14 @@ import './design/polish.css';
 import './features/layout.css';
 import './features/shell.css';
 import './features/pages.css';
+import './design/calm.css';
+import './design/home.css';
 import { lang } from './lib/i18n';
 import { App } from './App';
+import { captureInvite } from './lib/invite';
 
 document.documentElement.lang = lang;
+captureInvite();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

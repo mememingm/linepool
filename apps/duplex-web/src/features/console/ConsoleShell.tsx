@@ -4,9 +4,10 @@ import { Link, Navigate, NavLink, useLocation, useNavigate } from 'react-router-
 import type { OwnlineLease } from '@linepool/contracts/ownline';
 import { api, errorText } from '../../lib/api';
 import { L } from '../../lib/i18n';
-import { phoneText, tailDigits } from '../../lib/format';
+import { phoneText, tailDigits, usd } from '../../lib/format';
 import { loginHref, useSession } from '../../lib/session';
 import { LogoMark } from '../../design/Logo';
+import { pulse } from '../../design/flow';
 import { QuotaTicks } from '../../design/QuotaTicks';
 import { Notice, SelectField } from '../../design/primitives';
 import { Badge, Drawer, SkeletonRows, useToast } from '../../design/feedback';
@@ -46,6 +47,7 @@ export function ConsoleShell({ children, leaseId, lineHref, fill }: Props) {
   useCodeNotifications(inbox.messages, message => {
     toast(message.code ? L(`新验证码 ${message.code} · 尾号 ${tailDigits(message.line)}`, `New code ${message.code} · ending ${tailDigits(message.line)}`)
       : L(`新短信 · 尾号 ${tailDigits(message.line)}`, `New message · ending ${tailDigits(message.line)}`), 'signal');
+    pulse({ x: window.innerWidth / 2, y: window.innerHeight - 40, strength: 1.4 });
     client.invalidateQueries({ queryKey: ['leases'] });
   });
 
@@ -61,6 +63,7 @@ export function ConsoleShell({ children, leaseId, lineHref, fill }: Props) {
   if (session.status === 'loading') return <div style={{ padding: 40 }}><SkeletonRows rows={3} /></div>;
   if (session.status === 'anonymous') return <Navigate to={loginHref()} replace />;
   if (session.status === 'error') return <div style={{ padding: 40 }}><Notice role="alert">{errorText(session.error)}</Notice></div>;
+  if (session.user.authKind === 'PINCLODE') return <Navigate to="/agent" replace />;
 
   const current = list.find(lease => lease.id === leaseId)
     ?? (lineHref ? list.find(lease => lease.status !== 'RELEASED') ?? null : null);
@@ -81,13 +84,13 @@ export function ConsoleShell({ children, leaseId, lineHref, fill }: Props) {
     ] },
     { label: L('账户', 'Account'), items: [
       { to: '/app/orders', label: L('订单', 'Orders'), icon: IconReceipt },
-      { to: '/app/points', label: L('积分', 'Points'), icon: IconCoins },
+      { to: '/app/points', label: L('余额', 'Balance'), icon: IconCoins },
       { to: '/app/account', label: L('设置', 'Settings'), icon: IconGear },
     ] },
     { label: L('更多', 'More'), items: [
       { to: '/app/invite', label: L('邀请好友', 'Invite'), icon: IconGift },
       { to: '/app/team', label: L('团队版', 'Teams'), icon: IconTeam, soon: true },
-      { to: '/app/api', label: L('API 接入', 'API'), icon: IconApi, soon: true },
+      { to: '/app/api', label: L('API 接入', 'API'), icon: IconApi },
     ] },
   ];
 
@@ -120,8 +123,8 @@ export function ConsoleShell({ children, leaseId, lineHref, fill }: Props) {
   const account = (
     <div className="dx-side__account">
       <Link to="/app/points" className="dx-side__points">
-        <span className="dx-label">{L('积分余额', 'Points')}</span>
-        <span className="dx-side__balance">{session.user.pointsBalance}</span>
+        <span className="dx-label">{L('余额', 'Balance')}</span>
+        <span className="dx-side__balance">{usd(session.user.pointsBalance)}</span>
       </Link>
       <div className="dx-side__me">
         <span style={{ minWidth: 0 }}>

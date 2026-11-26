@@ -58,13 +58,50 @@ export function daysLeft(iso: string, now = new Date()): number {
   return Math.max(0, Math.ceil((new Date(iso).getTime() - now.getTime()) / 86_400_000));
 }
 
-export function pointsText(points: number): string {
-  return `${new Intl.NumberFormat(locale()).format(points)} ${L('积分', 'pts')}`;
+/**
+ * Wallet amounts are US cents (migration 067): every API field still named `points`, `balance` or `pointsBalance` is a
+ * whole number of cents. Show them only through `usd` so the page never says "积分".
+ */
+export function usd(cents: number | null | undefined, options: { sign?: boolean } = {}): string {
+  if (cents === null || cents === undefined || !Number.isFinite(cents)) return '—';
+  const abs = Math.abs(Math.trunc(cents));
+  const text = `$${Math.floor(abs / 100).toLocaleString('en-US')}.${String(abs % 100).padStart(2, '0')}`;
+  if (cents < 0) return `-${text}`;
+  return options.sign && cents > 0 ? `+${text}` : text;
 }
+
+/** Kept for existing call sites: amounts are cents and render as dollars. */
+export const pointsText = (points: number) => usd(points);
 
 export function countdown(msLeft: number): string {
   const total = Math.max(0, Math.floor(msLeft / 1000));
   const minutes = Math.floor(total / 60);
   const seconds = total % 60;
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+/**
+ * A readable name for who sent a text. Alphanumeric senders already are names ("Venmo"); numeric senders often sign the
+ * body ("Venmo: …", "【微信】…", "Your Instagram code is …"). Returns null when nothing trustworthy is found.
+ */
+export function serviceName(sender: string, body: string): string | null {
+  if (/[A-Za-z一-鿿]/.test(sender)) return sender.trim();
+  const text = body.trim();
+  const patterns = [
+    /^【([^】]{1,16})】/,
+    /^\[([^\]]{1,24})\]/,
+    /\b(?:your|is your)\s+([A-Z][A-Za-z0-9]{1,20})\s+(?:verification\s+|security\s+|login\s+)?code\b/i,
+    /^([A-Z][A-Za-z0-9&.'-]{1,20}(?: [A-Z][A-Za-z0-9&.'-]{1,20})?)\s*[:：]/,
+  ];
+  for (const pattern of patterns) {
+    const hit = text.match(pattern)?.[1]?.trim();
+    if (hit && !/^(your|code|verification|security|login|g)$/i.test(hit) && !/^your\b/i.test(hit)) return hit.charAt(0).toUpperCase() + hit.slice(1);
+  }
+  return null;
+}
+
+/** "短号 32665" for short codes, "+1 415 555 0123" for phone numbers, the sender itself otherwise. */
+export function senderText(sender: string): string {
+  if (/[A-Za-z一-鿿]/.test(sender)) return sender;
+  return isShortCode(sender) ? L(`短号 ${sender}`, `Short code ${sender}`) : phoneText(sender);
 }

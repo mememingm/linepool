@@ -4,13 +4,12 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
 import { api, errorText } from '../../lib/api';
 import { L } from '../../lib/i18n';
-import { dayHeading, isShortCode, listTime, phoneText, tailDigits, timeText } from '../../lib/format';
+import { dayHeading, isShortCode, listTime, phoneText, senderText, serviceName, timeText } from '../../lib/format';
 import { Bubble, DayDivider } from '../../design/Bubble';
 import { CodeCard, CopyButton } from '../../design/CodeCard';
 import { SkeletonRows } from '../../design/feedback';
 import { IconArrowLeft, IconCheck, IconSearch } from '../../design/icons';
 import { Composer } from '../../design/Composer';
-import { StatusGlyph } from '../../design/StatusGlyph';
 import { ThreadList, type ThreadSummary } from '../../design/ThreadList';
 import { Arrow, Button, Label, LinkButton, Notice } from '../../design/primitives';
 import { ConsoleShell } from './ConsoleShell';
@@ -38,7 +37,16 @@ export function ThreadPage() {
 }
 
 function counterpartyTitle(counterparty: string) {
-  return isShortCode(counterparty) ? L(`短号 ${counterparty}`, `Short code ${counterparty}`) : phoneText(counterparty);
+  return senderText(counterparty);
+}
+
+/** The recognisable name for a conversation: the sender if it is a name, else a service signed in the latest text. */
+function conversationName(counterparty: string, messages: OwnlineMessage[]) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const name = serviceName(counterparty, messages[index]!.body);
+    if (name) return name;
+  }
+  return null;
 }
 
 function Conversations({ lease }: { lease: OwnlineLease }) {
@@ -79,6 +87,8 @@ function Conversations({ lease }: { lease: OwnlineLease }) {
     key: item.counterparty,
     counterparty: item.counterparty,
     title: counterpartyTitle(item.counterparty),
+    name: conversationName(item.counterparty, item.messages),
+    code: item.latest.code,
     time: listTime(item.latest.receivedAt),
     last: item.latest.body,
     unread: item.unread > 0,
@@ -123,15 +133,15 @@ function Conversations({ lease }: { lease: OwnlineLease }) {
         <div className="dx-conv-head">
           <Link to={`/app/n/${lease.id}`} className="dx-icon-btn dx-conv-head__back" onClick={() => setSearch({})} aria-label={L('返回会话列表', 'Back to conversations')}><IconArrowLeft /></Link>
           <span className="dx-conv-head__title">
-            <strong>{desktopActive ? counterpartyTitle(desktopActive.counterparty) : L('会话', 'Conversation')}</strong>
-            <span>{L(`经 ${phoneText(lease.number)}`, `via ${phoneText(lease.number)}`)}{desktopActive ? ` · ${L(`${desktopActive.messages.length} 条`, `${desktopActive.messages.length} messages`)}` : ''}</span>
+            <strong>{desktopActive ? (conversationName(desktopActive.counterparty, desktopActive.messages) ?? counterpartyTitle(desktopActive.counterparty)) : L('会话', 'Conversation')}</strong>
+            <span>{desktopActive && conversationName(desktopActive.counterparty, desktopActive.messages) && !/[A-Za-z]/.test(desktopActive.counterparty) ? `${counterpartyTitle(desktopActive.counterparty)} · ` : ''}{L(`收件号码 ${phoneText(lease.number)}`, `to ${phoneText(lease.number)}`)}{desktopActive ? ` · ${L(`${desktopActive.messages.length} 条`, `${desktopActive.messages.length} messages`)}` : ''}</span>
           </span>
           {desktopActive && !isShortCode(desktopActive.counterparty) ? <CopyButton text={desktopActive.counterparty} className="dx-btn--ghost" label={L('复制号码', 'Copy number')} /> : null}
           <Button variant="outline" className="dx-conv-head__details" onClick={() => setAsideOpen(open => !open)} aria-expanded={asideOpen}>{L('详情', 'Details')}</Button>
         </div>
         <ConversationScroll key={desktopActive?.counterparty ?? 'none'} messages={desktopActive?.messages ?? []} />
         {held ? (
-          <div style={{ padding: '14px 24px', borderTop: 'var(--dx-rule) solid var(--dx-ink)', display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div style={{ padding: '14px 24px', borderTop: '1px solid var(--dx-line)', display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
             <span>{leaseStatusText(lease)}</span>
             {lease.renewable ? <LinkButton to={`/app/numbers/${lease.id}?renew=1`}>{L('续租恢复收码', 'Renew to resume')} <Arrow /></LinkButton> : null}
           </div>
@@ -145,35 +155,25 @@ function Conversations({ lease }: { lease: OwnlineLease }) {
 
       <aside className="dx-thread-layout__aside" aria-label={L('详情', 'Details')}>
         {asideOpen ? (
-          <div style={{ padding: '12px 16px', borderBottom: 'var(--dx-rule) solid var(--dx-ink)' }}>
+          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--dx-line)' }}>
             <Button variant="ghost" onClick={() => setAsideOpen(false)}>{L('关闭', 'Close')}</Button>
           </div>
         ) : null}
         {desktopActive ? (
           <div className="dx-aside-block">
             <Label>{L('对方', 'Contact')}</Label>
-            <span className="dx-numeral-l" aria-hidden="true" style={{ fontSize: `min(72px, calc(100cqw / ${(tailDigits(desktopActive.counterparty).length * 0.98).toFixed(2)}))` }}>
-              {tailDigits(desktopActive.counterparty)}
-            </span>
-            <span style={{ fontSize: 15 }}>{counterpartyTitle(desktopActive.counterparty)}</span>
+            <strong className="dx-aside-name">{conversationName(desktopActive.counterparty, desktopActive.messages) ?? counterpartyTitle(desktopActive.counterparty)}</strong>
+            {(conversationName(desktopActive.counterparty, desktopActive.messages) ?? counterpartyTitle(desktopActive.counterparty)) !== counterpartyTitle(desktopActive.counterparty)
+              ? <span style={{ fontSize: 15 }}>{counterpartyTitle(desktopActive.counterparty)}</span> : null}
             <span className="dx-muted" style={{ fontSize: 13 }}>{L(`共 ${desktopActive.messages.length} 条`, `${desktopActive.messages.length} messages`)}</span>
           </div>
         ) : null}
-        <CodeCard code={code?.code ?? null} source={code ? counterpartyTitle(code.sender) : undefined} time={code ? listTime(code.receivedAt) : undefined} />
+        <CodeCard code={code?.code ?? null} source={code ? (serviceName(code.sender, code.body) ?? counterpartyTitle(code.sender)) : undefined} time={code ? listTime(code.receivedAt) : undefined} />
         <div className="dx-aside-block">
           <Label>{L('线路', 'Line')}</Label>
           <span style={{ fontSize: 15 }}>{leaseStatusText(lease)}</span>
           {lease.renewable ? <LinkButton to={`/app/numbers/${lease.id}?renew=1`} variant="outline">{L('续租', 'Renew')}</LinkButton> : null}
           <LinkButton to={`/app/forwarding?lease=${lease.id}`} variant="ghost" style={{ paddingLeft: 0, justifyContent: 'flex-start' }}>{L('设置验证码转发', 'Set up forwarding')} <Arrow /></LinkButton>
-        </div>
-        <div className="dx-aside-block" style={{ borderBottom: 0 }}>
-          <Label>{L('发送状态', 'Delivery')}</Label>
-          <div className="dx-legend">
-            <StatusGlyph glyph="queued" />
-            <StatusGlyph glyph="sending" />
-            <StatusGlyph glyph="delivered" />
-            <StatusGlyph glyph="failed" text={L('未送达 · 可重发', 'Not delivered · retry')} />
-          </div>
         </div>
       </aside>
     </div>

@@ -4,8 +4,9 @@ import { useMutation } from '@tanstack/react-query';
 import { api, errorText } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { safeRedirect, useSession } from '../../lib/session';
-import { Button, Field, Label, Notice } from '../../design/primitives';
+import { Button, Field, Label, Notice, Rule } from '../../design/primitives';
 import { PublicShell } from '../shell/PublicShell';
+import { PcLogin } from './PcLogin';
 
 type Mode = 'login' | 'register' | 'forgot';
 
@@ -22,7 +23,7 @@ export function Auth({ mode }: { mode: Mode }) {
             +<span style={{ color: 'var(--dx-signal)' }}>1</span>
           </span>
           <span className="dx-body-l" style={{ maxWidth: 420 }}>
-            {L('一个账号管理你所有的号码：收到的验证码、来往的短信、租期和积分，都在这里。', 'One account for all your numbers: codes, conversations, terms and points.')}
+            {L('一个账号管理你所有的号码：收到的验证码、来往的短信、租期和余额，都在这里。', 'One account for all your numbers: codes, conversations, terms and points.')}
           </span>
         </section>
         <section className="dx-auth__form">
@@ -33,6 +34,11 @@ export function Auth({ mode }: { mode: Mode }) {
             </nav>
           ) : null}
           {mode === 'login' ? <LoginForm redirect={redirect} /> : mode === 'register' ? <RegisterForm redirect={redirect} /> : <ForgotForm />}
+          {mode === 'login' ? <div style={{ marginTop: 28, display: 'grid', gap: 16 }}>
+            <Rule />
+            <p className="dx-muted">{L('提供号码？使用号码服务账号授权登录。', 'Providing numbers? Authorize with your number service account.')}</p>
+            <PcLogin />
+          </div> : null}
         </section>
       </div>
     </PublicShell>

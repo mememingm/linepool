@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { L } from './lib/i18n';
@@ -8,19 +8,22 @@ import { ToastProvider } from './design/feedback';
 import { LinkButton, Pulse } from './design/primitives';
 import { Home } from './features/public/Home';
 import { PublicShell } from './features/shell/PublicShell';
+import { FlowField } from './design/FlowField';
+import { readVariant } from './design/flow';
 
 const Buy = lazy(() => import('./features/buy/Buy').then(module => ({ default: module.Buy })));
 const Auth = lazy(() => import('./features/auth/Auth').then(module => ({ default: module.Auth })));
+const Agent = lazy(() => import('./features/agent/Agent').then(module => ({ default: module.Agent })));
 const Overview = lazy(() => import('./features/console/Overview').then(module => ({ default: module.Overview })));
 const Numbers = lazy(() => import('./features/console/Numbers').then(module => ({ default: module.Numbers })));
 const NumberDetail = lazy(() => import('./features/console/NumberDetail').then(module => ({ default: module.NumberDetail })));
 const Orders = lazy(() => import('./features/console/Orders').then(module => ({ default: module.Orders })));
 const Account = lazy(() => import('./features/console/Account').then(module => ({ default: module.Account })));
 const Invite = lazy(() => import('./features/console/Invite').then(module => ({ default: module.Invite })));
-const Forwarding = lazy(() => import('./features/console/Upcoming').then(module => ({ default: module.Forwarding })));
+const Forwarding = lazy(() => import('./features/console/Forwarding').then(module => ({ default: module.Forwarding })));
 const Contacts = lazy(() => import('./features/console/Upcoming').then(module => ({ default: module.Contacts })));
 const Team = lazy(() => import('./features/console/Upcoming').then(module => ({ default: module.Team })));
-const ApiAccess = lazy(() => import('./features/console/Upcoming').then(module => ({ default: module.ApiAccess })));
+const ApiAccess = lazy(() => import('./features/console/ApiAccess').then(module => ({ default: module.ApiAccess })));
 const InboxRedirect = lazy(() => import('./features/console/InboxRedirect').then(module => ({ default: module.InboxRedirect })));
 const BuyDone = lazy(() => import('./features/buy/Buy').then(module => ({ default: module.BuyDone })));
 const ThreadPage = lazy(() => import('./features/console/Thread').then(module => ({ default: module.ThreadPage })));
@@ -49,9 +52,10 @@ function PageTitle() {
       [/^\/$/, L('Duplex · 美国专属号码', 'Duplex · Your US number')],
       [/^\/buy/, L('选号 · Duplex', 'Numbers · Duplex')],
       [/^\/(login|register|forgot)/, L('账号 · Duplex', 'Account · Duplex')],
+      [/^\/agent/, L('号码连接 · Duplex', 'Number connection · Duplex')],
       [/^\/app\/n\//, L('对话 · Duplex', 'Messages · Duplex')],
       [/^\/app\/codes/, L('验证码 · Duplex', 'Codes · Duplex')],
-      [/^\/app\/points/, L('积分 · Duplex', 'Points · Duplex')],
+      [/^\/app\/points/, L('余额 · Duplex', 'Balance · Duplex')],
       [/^\/app\/numbers/, L('我的号码 · Duplex', 'My numbers · Duplex')],
       [/^\/app\/orders/, L('订单 · Duplex', 'Orders · Duplex')],
       [/^\/app\/forwarding/, L('验证码转发 · Duplex', 'Forwarding · Duplex')],
@@ -62,6 +66,14 @@ function PageTitle() {
     document.title = titles.find(([pattern]) => pattern.test(pathname))?.[1] ?? 'Duplex';
   }, [pathname]);
   return null;
+}
+
+/** One flow field for the whole site: full strength on public pages, quieter inside the workspace people use all day. */
+function GlobalFlow() {
+  const { pathname } = useLocation();
+  const [variant] = useState(readVariant);
+  const workspace = /^\/(app|agent)(\/|$)/.test(pathname);
+  return <FlowField variant={variant} intensity={workspace ? 0.45 : 1} />;
 }
 
 function NotFound() {
@@ -76,12 +88,21 @@ function NotFound() {
   );
 }
 
+/** Administrator console destination; agent authorization completes in this application. */
+const OPERATOR_CONSOLE = (import.meta.env.VITE_DUPLEX_OPERATOR_CONSOLE as string | undefined) ?? 'http://127.0.0.1:5229';
+function OperatorBridge() {
+  const { pathname, search } = useLocation();
+  useEffect(() => { window.location.replace(`${OPERATOR_CONSOLE}${pathname}${search}`); }, [pathname, search]);
+  return <div style={{ padding: 40 }}><Pulse label={L('正在打开运营后台', 'Opening the operator console')} /></div>;
+}
+
 export function App() {
   return (
     <QueryClientProvider client={client}>
       <BrowserRouter>
         <SessionProvider>
           <ToastProvider>
+          <GlobalFlow />
           <ScrollToTop />
           <PageTitle />
           <Suspense fallback={<div style={{ padding: 40 }}><Pulse label={L('加载中', 'Loading')} /></div>}>
@@ -107,6 +128,8 @@ export function App() {
               <Route path="/app/n/:leaseId" element={<ThreadPage />} />
               <Route path="/app/codes" element={<Codes />} />
               <Route path="/app/points" element={<Points />} />
+              <Route path="/agent" element={<Agent />} />
+              <Route path="/admin/*" element={<OperatorBridge />} />
               {DesignGallery ? <Route path="/_design" element={<DesignGallery />} /> : null}
               <Route path="*" element={<NotFound />} />
             </Routes>

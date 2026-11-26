@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import type { OwnlineOrder } from '@linepool/contracts/ownline';
 import { api, errorText } from '../../lib/api';
 import { L } from '../../lib/i18n';
-import { dateText, dateTimeText, phoneText } from '../../lib/format';
+import { dateText, dateTimeText, phoneText, usd } from '../../lib/format';
 import { EmptyState, Segmented, SkeletonRows } from '../../design/feedback';
 import { IconDownload, IconSearch } from '../../design/icons';
 import { Button, Notice } from '../../design/primitives';
@@ -22,7 +22,7 @@ function kindText(order: OwnlineOrder) {
 function statusText(order: OwnlineOrder) {
   if (order.status === 'COMPLETED') return L('已完成', 'Completed');
   if (order.status === 'PENDING') return L('处理中', 'Processing');
-  return L('失败，已退积分', 'Failed, refunded');
+  return L('失败，已退款', 'Failed, refunded');
 }
 
 function csvCell(value: string | number | null) {
@@ -45,8 +45,8 @@ export function Orders() {
     && (!query.trim() || order.orderNo.toUpperCase().includes(query.trim().toUpperCase()) || order.number.includes(query.replace(/\D/g, '') || '\u0000')));
 
   function exportCsv() {
-    const header = ['order', 'type', 'number', 'points', 'status', 'created', 'expires'];
-    const rows = visible.map(order => [order.orderNo, order.kind, order.number, order.points, order.status, order.createdAt, order.expiresAt].map(csvCell).join(','));
+    const header = ['order', 'type', 'number', 'amount_usd', 'status', 'created', 'expires'];
+    const rows = visible.map(order => [order.orderNo, order.kind, order.number, (order.points / 100).toFixed(2), order.status, order.createdAt, order.expiresAt].map(csvCell).join(','));
     const blob = new Blob([`﻿${header.join(',')}\n${rows.join('\n')}`], { type: 'text/csv;charset=utf-8' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
@@ -60,7 +60,7 @@ export function Orders() {
       {() => (
         <div className="dx-page dx-console__main">
           <PageHead label={L('订单', 'Orders')} title={L('全部订单', 'All orders')}
-            description={L('租号、续租和短信包。失败的订单会自动退回积分。', 'Rentals, renewals and message packs. Failed orders are refunded automatically.')}
+            description={L('租号、续租和短信包。失败的订单会自动退款到余额。', 'Rentals, renewals and message packs. Failed orders are refunded automatically.')}
             actions={<Button variant="outline" onClick={exportCsv} disabled={!visible.length}><IconDownload size={18} />{L('导出 CSV', 'Export CSV')}</Button>} />
           <div className="dx-toolbar">
             <Segmented<Kind> label={L('订单类型', 'Order type')} value={kind} onChange={value => { setKind(value); setSearch(value === 'ALL' ? {} : { kind: value }, { replace: true }); }} options={[
@@ -83,14 +83,14 @@ export function Orders() {
           {visible.length ? (
             <div className="dx-table-wrap">
               <table className="dx-table dx-table--stack">
-                <thead><tr><th>{L('订单号', 'Order')}</th><th>{L('类型', 'Type')}</th><th>{L('号码', 'Number')}</th><th>{L('积分', 'Points')}</th><th>{L('状态', 'Status')}</th><th>{L('时间', 'Time')}</th></tr></thead>
+                <thead><tr><th>{L('订单号', 'Order')}</th><th>{L('类型', 'Type')}</th><th>{L('号码', 'Number')}</th><th>{L('金额', 'Amount')}</th><th>{L('状态', 'Status')}</th><th>{L('时间', 'Time')}</th></tr></thead>
                 <tbody>
                   {visible.map(order => (
                     <tr key={order.id}>
                       <td className="dx-mono">{order.orderNo}</td>
                       <td data-label={L('类型', 'Type')}>{kindText(order)}</td>
                       <td data-label={L('号码', 'Number')}>{phoneText(order.number)}</td>
-                      <td data-label={L('积分', 'Points')} className="dx-mono">-{order.points}</td>
+                      <td data-label={L('金额', 'Amount')} className="dx-mono">-{usd(order.points)}</td>
                       <td data-label={L('状态', 'Status')}><span className={`dx-state dx-state--${order.status.toLowerCase()}`}>{statusText(order)}</span>{order.expiresAt ? <span className="dx-muted" style={{ display: 'block', fontSize: 12 }}>{L(`到期 ${dateText(order.expiresAt)}`, `Ends ${dateText(order.expiresAt)}`)}</span> : null}</td>
                       <td data-label={L('时间', 'Time')}>{dateTimeText(order.createdAt)}</td>
                     </tr>

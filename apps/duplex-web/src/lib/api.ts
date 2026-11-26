@@ -1,7 +1,9 @@
 import { z } from 'zod';
-import { userSchema, type User } from '@linepool/contracts';
+import { userSchema, pcAuthStartSchema, pcSessionSchema, type PcAuthStartInput, type User } from '@linepool/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema, ownlineSiteSchema,
+  ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
+  type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput, type OwnlineHoldExtendInput,
   type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineRechargeCreateInput, type OwnlineRechargeMockPayInput,
 } from '@linepool/contracts/ownline';
@@ -79,6 +81,9 @@ export const api = {
     request('/auth/register', data(userSchema), { method: 'POST', body: { email, password, displayName } }).then(r => r.data as User),
   forgotPassword: (email: string) => request('/auth/forgot-password', data(z.object({ accepted: z.literal(true) })), { method: 'POST', body: { email } }),
   logout: () => request('/auth/logout', data(z.object({ loggedOut: z.boolean() })), { method: 'POST', body: {} }),
+  pcStart: (purpose: PcAuthStartInput['purpose'] = 'AGENT_LOGIN') =>
+    request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
+  pcSession: (signal?: AbortSignal) => request('/pc/session', data(pcSessionSchema), { signal }).then(r => r.data),
 
   // public catalog
   site: (signal?: AbortSignal) => request('/ownline/site', data(ownlineSiteSchema), { signal }).then(r => r.data),
@@ -111,6 +116,27 @@ export const api = {
   buyPack: (leaseId: string, input: OwnlinePackInput, key: string) =>
     request(`/ownline/leases/${id(leaseId)}/sms-packs`, R.order, { method: 'POST', body: input, idempotencyKey: key }).then(r => r.data),
   updateProfile: (displayName: string) => request('/account/profile', data(z.unknown()), { method: 'PATCH', body: { displayName } }),
+
+  // paid number hold (retention only; no receiving period is added)
+  holdOptions: (leaseId: string, signal?: AbortSignal) => request(`/ownline/leases/${id(leaseId)}/hold-options`, R.holdOptions, { signal }).then(r => r.data),
+  extendHold: (leaseId: string, input: OwnlineHoldExtendInput, key: string) =>
+    request(`/ownline/leases/${id(leaseId)}/hold-extensions`, R.order, { method: 'POST', body: input, idempotencyKey: key }).then(r => r.data),
+
+  // code forwarding (verified targets; free). Mock-only bind/challenge controls are deliberately not exposed in Duplex.
+  forwardTargets: (signal?: AbortSignal) => request('/ownline/forwarding/targets', R.forwardTargets, { signal }).then(r => r.data),
+  createForwardTarget: (input: OwnlineForwardTargetInput) => request('/ownline/forwarding/targets', R.forwardCreate, { method: 'POST', body: input }).then(r => r.data),
+  updateForwardTarget: (targetId: string, input: OwnlineForwardTargetUpdateInput) =>
+    request(`/ownline/forwarding/targets/${id(targetId)}`, R.forwardTarget, { method: 'PATCH', body: input }).then(r => r.data),
+  deleteForwardTarget: (targetId: string) => request(`/ownline/forwarding/targets/${id(targetId)}`, data(z.object({ disabled: z.boolean() })), { method: 'DELETE' }).then(r => r.data),
+  verifyForwardTarget: (targetId: string, input: OwnlineForwardVerifyInput) =>
+    request(`/ownline/forwarding/targets/${id(targetId)}/verify`, R.forwardTarget, { method: 'POST', body: input }).then(r => r.data),
+  testForwardTarget: (targetId: string) => request(`/ownline/forwarding/targets/${id(targetId)}/test`, R.forwardTest, { method: 'POST', body: {} }).then(r => r.data),
+  forwardJobs: (signal?: AbortSignal) => request('/ownline/forwarding/jobs', R.forwardJobs, { signal }).then(r => r.data.items),
+
+  // buyer API key (one per account; the secret is shown once)
+  buyerKey: (signal?: AbortSignal) => request('/ownline/developer/key', data(ownlineBuyerKeyStateSchema), { signal }).then(r => r.data),
+  createBuyerKey: () => request('/ownline/developer/key', data(ownlineBuyerKeyCreatedSchema), { method: 'POST' }).then(r => r.data),
+  revokeBuyerKey: () => request('/ownline/developer/key', data(ownlineBuyerKeyRevokedSchema), { method: 'DELETE' }).then(r => r.data),
 
   // referral (front-end contract: docs/handoff/OWNLINE-REFERRAL-SPEC.md; 404 or REFERRAL_DISABLED means not open yet)
   referral: (signal?: AbortSignal) => request('/ownline/referral', data(referralSchema), { signal }).then(r => r.data),
@@ -150,6 +176,14 @@ export function errorText(error: unknown): string {
     SERVICE_UNAVAILABLE: L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later'),
     UNAUTHENTICATED: L('请先登录', 'Please sign in first'),
     INVALID_CREDENTIALS: L('邮箱或密码不对', 'Wrong email or password'),
+    PC_APPLICATION_NOT_ENABLED: L('这个号码服务账号尚未开通本应用，请先开通后重试', 'Enable this application in your number service account, then try again'),
+    PC_STATE_INVALID: L('授权已过期或不属于当前浏览器，请重新登录', 'Authorization expired or belongs to another browser. Please sign in again'),
+    PC_SESSION_CHANGED: L('登录状态已变化，请重新发起授权', 'Your session changed. Please start authorization again'),
+    PC_AGENT_NOT_ACTIVE: L('这个号码提供方账号已停用，请联系管理员', 'This number provider account is disabled. Please contact the administrator'),
+    PC_IDENTITY_MISMATCH: L('授权账号与原连接不一致，请使用原账号重试', 'This account differs from the original connection. Please use the original account'),
+    PC_REAL_UNAVAILABLE: L('授权登录暂不可用，请稍后重试', 'Authorization is unavailable. Please try again later'),
+    PC_AUTH_FAILED: L('授权未完成，请重新登录', 'Authorization did not complete. Please sign in again'),
+    PC_TRANSPORT_UNKNOWN: L('授权服务暂时无法连接，请重新登录', 'The authorization service could not be reached. Please sign in again'),
     EMAIL_EXISTS: L('这个邮箱已经注册过了', 'This email is already registered'),
     RATE_LIMITED: L('操作太频繁了，请稍等一会儿', 'Too many attempts, please wait a moment'),
     NUMBER_TAKEN: L('这个号码刚刚被别人租走了', 'Someone just took this number'),
@@ -158,7 +192,7 @@ export function errorText(error: unknown): string {
     PRICE_CHANGED: L('价格刚刚更新了，请确认新价格', 'The price just changed, please confirm it'),
     HOLD_EXPIRED: L('锁定超时，号码已经放回去了', 'Your hold expired and the number was released'),
     HOLD_NOT_FOUND: L('锁定已失效，请重新选号', 'Your hold is no longer valid, please pick again'),
-    INSUFFICIENT_POINTS: L('积分不够', 'Not enough points'),
+    INSUFFICIENT_POINTS: L('余额不足', 'Not enough balance'),
     LEASE_NOT_RENEWABLE: L('这个号码已过保留期，不能再续租', 'This number is past its hold period'),
     LEASE_NOT_FOUND: L('找不到这个号码', 'Number not found'),
     OFFICIAL_SHOP_NOT_CONFIGURED: L('暂未开售', 'Not on sale yet'),
@@ -185,8 +219,18 @@ export function errorText(error: unknown): string {
     OWNLINE_RECHARGE_UNAVAILABLE: L('充值暂时不可用，请稍后再试', 'Top-up is unavailable right now'),
     PAYMENT_PROVIDER_UNAVAILABLE: L('支付通道暂时不可用，请稍后再试', 'Payment is unavailable right now'),
     PAYMENT_PROVIDER_REJECTED: L('支付没有成功，请换一种方式再试', 'The payment was declined, please try another way'),
-    POINT_BALANCE_LIMIT: L('积分余额已达上限', 'Your points balance is at its limit'),
+    POINT_BALANCE_LIMIT: L('余额已达上限', 'Your balance is at its limit'),
     IDEMPOTENCY_KEY_REQUIRED: L('请求不完整，请刷新后再试', 'Incomplete request, please refresh and retry'),
+    LEASE_NOT_HOLDABLE: L('这个号码现在不能保号', 'This number can’t be kept right now'),
+    HOLD_LIMIT_EXCEEDED: L('超过可保留的最长天数', 'This would exceed the maximum retention period'),
+    FORWARD_DISABLED: L('验证码转发暂未开放', 'Code forwarding isn’t open yet'),
+    FORWARD_TARGET_LIMIT: L('最多添加 5 个转发目标', 'You can add up to 5 destinations'),
+    FORWARD_NOT_VERIFIED: L('请先验证这个转发目标', 'Verify this destination first'),
+    FORWARD_DESTINATION_REJECTED: L('这个地址不受支持，请检查后重试', 'This destination isn’t supported; check it and try again'),
+    FORWARD_VERIFY_EXPIRED: L('验证已过期，请重新发送', 'Verification expired; send it again'),
+    FORWARD_VERIFY_INVALID: L('验证码不正确，请重试', 'That code is incorrect; try again'),
+    FORWARD_TARGET_SCOPE_INVALID: L('这个号码目前不能用于转发', 'This number can’t be used for forwarding right now'),
+    FORWARD_DELIVERY_FAILED: L('投递没有完成，请检查目标地址后重试', 'Delivery didn’t complete; check the destination and try again'),
   };
   return messages[error.code]
     ?? (error.status >= 500 ? messages.SERVICE_UNAVAILABLE! : L(`操作没有完成，请稍后重试（${error.status}）`, `That didn’t go through, please try again (${error.status})`));

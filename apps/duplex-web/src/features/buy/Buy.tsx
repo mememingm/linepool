@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import type { OwnlineHold } from '@linepool/contracts/ownline';
 import { api, ApiError, errorText, newKey, takenAlternatives } from '../../lib/api';
 import { L } from '../../lib/i18n';
-import { countdown, phoneText } from '../../lib/format';
+import { countdown, phoneText, pointsText } from '../../lib/format';
 import { loginHref, useSession } from '../../lib/session';
 import { AreaCodeGrid } from '../../design/AreaCodeGrid';
 import { NumberDisplay } from '../../design/NumberDisplay';
@@ -247,13 +247,14 @@ function Confirm({ numberId, area }: { numberId: string; area: string }) {
       </div>
 
       <div className="dx-confirm__side">
+        {plans[0]?.firstDays ? <p className="dx-muted" style={{ margin: 0, fontSize: 14 }}>{L(`这个号码本期还剩 ${plans[0].firstDays} 天，可以只买剩下的天数，也可以顺便加购；之后按月续租。`, `This number has ${plans[0].firstDays} days left in its current period. Buy just those days or add more; renew monthly afterwards.`)}</p> : null}
         <PlanPicker plans={plans} value={days} onChange={setDays} name={`plan-${numberId}`} />
         {failure ? (
           <Notice role="alert">
             <span style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <span>{errorText(failure)}</span>
               {failure instanceof ApiError && failure.code === 'INSUFFICIENT_POINTS'
-                ? <Link to="/app/points">{L('去充值积分', 'Top up points')} <Arrow /></Link> : null}
+                ? <Link to="/app/points">{L('去充值', 'Top up')} <Arrow /></Link> : null}
               {alternatives.length ? (
                 <span style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {alternatives.map(item => (
@@ -272,11 +273,11 @@ function Confirm({ numberId, area }: { numberId: string; area: string }) {
           </Button>
         ) : (
           <Button size="lg" block onClick={() => pay.mutate()} disabled={pay.isPending || !plan}>
-            {pay.isPending ? L('付款中', 'Paying') : plan ? L(`用 ${plan.points} 积分付款`, `Pay ${plan.points} points`) : L('选择租期', 'Choose a term')}
+            {pay.isPending ? L('付款中', 'Paying') : plan ? L(`付款 ${pointsText(plan.points)}`, `Pay ${pointsText(plan.points)}`) : L('选择租期', 'Choose a term')}
           </Button>
         )}
         {session.status === 'user' ? (
-          <span className="dx-muted" style={{ fontSize: 14 }}>{L(`当前余额 ${session.user.pointsBalance} 积分`, `Balance ${session.user.pointsBalance} pts`)}</span>
+          <span className="dx-muted" style={{ fontSize: 14 }}>{L(`当前余额 ${pointsText(session.user.pointsBalance)}`, `Balance ${pointsText(session.user.pointsBalance)}`)}</span>
         ) : null}
       </div>
     </div>

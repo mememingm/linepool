@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { api, errorText, isNotOpen } from '../../lib/api';
 import { L } from '../../lib/i18n';
-import { dateText } from '../../lib/format';
+import { dateText, usd } from '../../lib/format';
 import { CopyButton } from '../../design/CodeCard';
 import { ComingSoon, EmptyState, SkeletonRows, Stat } from '../../design/feedback';
 import { Label, Notice } from '../../design/primitives';
@@ -19,13 +19,13 @@ function InviteBody() {
   const friends = useQuery({ queryKey: ['referral-friends'], queryFn: ({ signal }) => api.referralFriends(null, signal), enabled: open, retry: false });
   const notOpen = (referral.isError && isNotOpen(referral.error)) || (referral.isSuccess && !referral.data.enabled);
   const rate = referral.data?.rule.ratePercent ?? 10;
-  const [spend, setSpend] = useState(600);
+  const [spend, setSpend] = useState(2000);
   const link = referral.data?.code ? `${window.location.origin}/?invite=${referral.data.code}` : null;
 
   return (
     <div className="dx-page dx-console__main">
-      <PageHead label={L('邀请好友', 'Invite friends')} title={L('好友消费，你拿积分', 'Friends spend, you earn points')}
-        description={L('好友用你的链接注册后，每次租号、续租或买短信包成功，你都按比例拿到积分返利。', 'When friends sign up with your link, every successful order earns you a share in points.')} />
+      <PageHead label={L('邀请好友', 'Invite friends')} title={L('好友消费，你拿返利', 'Friends spend, you earn')}
+        description={L('好友用你的链接注册后，每次租号、续租或买短信包成功，你都按比例拿到返利，计入赠送金。', 'When friends sign up with your link, every successful order earns you a share, credited as bonus funds.')} />
       {referral.isPending ? <SkeletonRows rows={2} height={80} /> : null}
       {notOpen ? <ComingSoon>{L('开放后这里会显示你的邀请码和链接，好友和返利明细也都能在这里查到。', 'Once open you’ll find your code, link, friends and rewards here.')}</ComingSoon> : null}
       {referral.isError && !notOpen ? <Notice role="alert">{errorText(referral.error)}</Notice> : null}
@@ -47,18 +47,18 @@ function InviteBody() {
         <section className="dx-panel">
           <header className="dx-panel__head"><span className="dx-label">{L('返利计算', 'Reward estimate')}</span></header>
           <div className="dx-panel__body">
-            <label htmlFor="dx-spend">{L(`好友消费 ${spend} 积分`, `Friend spends ${spend} points`)}</label>
-            <input id="dx-spend" type="range" min={100} max={3000} step={100} value={spend} onChange={event => setSpend(Number(event.target.value))} className="dx-range" />
-            <span className="dx-stat__value" style={{ color: 'var(--dx-signal)' }}>+{Math.floor((spend * rate) / 100)}</span>
-            <span className="dx-muted" style={{ fontSize: 14 }}>{L(`按 ${rate}% 计算${referral.data?.rule.rewardDays ? `，好友注册后 ${referral.data.rule.rewardDays} 天内的消费计入` : ''}。返利只发积分，不能提现。`, `At ${rate}%. Rewards are paid in points only.`)}</span>
+            <label htmlFor="dx-spend">{L(`好友消费 ${usd(spend)}`, `Friend spends ${usd(spend)}`)}</label>
+            <input id="dx-spend" type="range" min={500} max={20000} step={500} value={spend} onChange={event => setSpend(Number(event.target.value))} className="dx-range" />
+            <span className="dx-stat__value" style={{ color: 'var(--dx-signal)' }}>{usd(Math.floor((spend * rate) / 100), { sign: true })}</span>
+            <span className="dx-muted" style={{ fontSize: 14 }}>{L(`按好友实付现金的 ${rate}% 计算${referral.data?.rule.rewardDays ? `，好友注册后 ${referral.data.rule.rewardDays} 天内的消费计入` : ''}。返利计入赠送金，不能提现。`, `${rate}% of what friends pay in cash. Rewards are bonus funds and cannot be withdrawn.`)}</span>
           </div>
         </section>
       </div>
 
       <div className="dx-grid-3">
         <Stat label={L('已邀请', 'Invited')} value={referral.data?.stats.invited ?? '—'} />
-        <Stat label={L('已到账', 'Earned')} value={referral.data?.stats.earned ?? '—'} note={L('积分', 'points')} />
-        <Stat label={L('待到账', 'Pending')} value={referral.data?.stats.pending ?? '—'} note={referral.data ? L(`订单完成 ${referral.data.rule.settleDays} 天后到账`, `Paid ${referral.data.rule.settleDays} days after the order`) : undefined} />
+        <Stat label={L('已到账', 'Earned')} value={referral.data ? usd(referral.data.stats.earned) : '—'} note={L('赠送金', 'bonus')} />
+        {referral.data?.stats.pending ? <Stat label={L('待到账', 'Pending')} value={usd(referral.data.stats.pending)} note={referral.data.rule.settleDays ? L(`订单完成 ${referral.data.rule.settleDays} 天后到账`, `Paid ${referral.data.rule.settleDays} days after the order`) : L('订单完成后立即到账', 'Paid when the order completes')} /> : null}
       </div>
 
       <section className="dx-panel">
@@ -68,7 +68,7 @@ function InviteBody() {
             {friends.data.items.map(friend => (
               <li key={friend.id} className="dx-row">
                 <span className="dx-row__main"><span className="dx-row__title">{friend.name}</span><span className="dx-row__sub">{L(`${dateText(friend.joinedAt)} 加入`, `Joined ${dateText(friend.joinedAt)}`)}</span></span>
-                <span className="dx-row__end"><Label>{L('带来', 'Earned')}</Label><strong className="dx-mono">+{friend.earnedPoints}</strong></span>
+                <span className="dx-row__end"><Label>{L('带来', 'Earned')}</Label><strong className="dx-mono">{usd(friend.earnedPoints, { sign: true })}</strong></span>
               </li>
             ))}
           </ul>

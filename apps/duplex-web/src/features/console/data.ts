@@ -10,7 +10,7 @@ export type InboxMessage = OwnlineMessage & { leaseId: string; line: string };
 
 export function useLeases() {
   const { session } = useSession();
-  return useQuery({ queryKey: ['leases'], queryFn: ({ signal }) => api.leases(signal), enabled: session.status === 'user', refetchInterval: 30_000 });
+  return useQuery({ queryKey: ['leases'], queryFn: ({ signal }) => api.leases(signal), enabled: session.status === 'user' && session.user.authKind === 'LOCAL', refetchInterval: 30_000 });
 }
 
 /** First page of every live line, merged newest first. Pages share the ['messages', leaseId] cache with the conversation view. */

@@ -2,6 +2,9 @@ import type { ReactNode } from 'react';
 import type { Glyph } from '../lib/sms';
 import { L } from '../lib/i18n';
 import { StatusGlyph } from './StatusGlyph';
+import { copyText } from './CodeCard';
+import { useToast } from './feedback';
+import { pulse } from './flow';
 
 type Props = {
   direction: 'in' | 'out';
@@ -14,11 +17,22 @@ type Props = {
   fresh?: boolean;
 };
 
+/** The code inside the text is itself a copy button, so nobody has to select digits by hand. */
+function CodeChip({ code }: { code: string }) {
+  const toast = useToast();
+  return (
+    <button type="button" className="dx-bubble__code" title={L('点击复制', 'Click to copy')}
+      onClick={async event => { const target = event.currentTarget; const ok = await copyText(code); if (ok) pulse(target, 1); toast(ok ? L(`已复制 ${code}`, `Copied ${code}`) : L('复制失败，请手动选择', 'Copy failed, select it manually'), 'signal'); }}>
+      {code}
+    </button>
+  );
+}
+
 function withCode(body: string, code: string | null | undefined): ReactNode {
   if (!code) return body;
   const at = body.indexOf(code);
-  if (at < 0) return body;
-  return <>{body.slice(0, at)}<span className="dx-bubble__code">{code}</span>{body.slice(at + code.length)}</>;
+  if (at < 0) return <>{body} <CodeChip code={code} /></>;
+  return <>{body.slice(0, at)}<CodeChip code={code} />{body.slice(at + code.length)}</>;
 }
 
 export function Bubble({ direction, body, code, time, glyph, onRetry, fresh }: Props) {

@@ -10,6 +10,7 @@ import { Button, Field, Notice } from '../../design/primitives';
 import { ConsoleShell } from './ConsoleShell';
 import { readNotify, writeNotify } from './data';
 import { PageHead } from './PageHead';
+import { readMotion, setMotion } from '../../design/flow';
 
 export function Account() {
   return <ConsoleShell>{() => <AccountBody />}</ConsoleShell>;
@@ -22,6 +23,7 @@ function AccountBody() {
   const [name, setName] = useState(user?.displayName ?? '');
   const [notify, setNotify] = useState(readNotify() && typeof Notification !== 'undefined' && Notification.permission === 'granted');
   const [theme, setThemeState] = useState<Theme>(readTheme());
+  const [motion, setMotionState] = useState(readMotion());
   const save = useMutation({ mutationFn: () => api.updateProfile(name.trim()), onSuccess: async () => { await refresh(); toast(L('已保存', 'Saved')); } });
   const submit = (event: FormEvent) => { event.preventDefault(); if (name.trim()) save.mutate(); };
 
@@ -71,6 +73,8 @@ function AccountBody() {
           <span style={{ fontWeight: 600, marginTop: 8 }}>{L('外观', 'Appearance')}</span>
           <Segmented<Theme> label={L('外观', 'Appearance')} value={theme} onChange={value => { setTheme(value); setThemeState(value); }}
             options={[{ value: 'system', label: L('跟随系统', 'System') }, { value: 'light', label: L('浅色', 'Light') }, { value: 'dark', label: L('深色', 'Dark') }]} />
+          <Switch label={L('背景动效', 'Background motion')} checked={motion} onChange={value => { setMotion(value); setMotionState(value); }}
+            description={L('关掉后背景停在一帧，更省电；系统开了“减少动态效果”时始终静止。', 'Off keeps one still frame and saves battery; always still when your system reduces motion.')} />
         </div>
       </section>
 

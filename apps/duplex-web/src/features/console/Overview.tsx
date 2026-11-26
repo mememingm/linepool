@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import type { OwnlineLease } from '@linepool/contracts/ownline';
 import { L } from '../../lib/i18n';
-import { dateText, daysLeft, isShortCode, listTime, phoneText, tailDigits } from '../../lib/format';
+import { dateText, daysLeft, isShortCode, listTime, phoneText, senderText, serviceName, tailDigits, usd } from '../../lib/format';
 import { useSession } from '../../lib/session';
 import { CodeCard } from '../../design/CodeCard';
 import { NumberDisplay } from '../../design/NumberDisplay';
@@ -46,7 +46,7 @@ function OverviewBody({ leases }: { leases: OwnlineLease[] }) {
         >
           <ol style={{ margin: 0, paddingLeft: 20, lineHeight: 2 }}>
             <li>{L('按区号挑一个号码，锁定 10 分钟。', 'Pick a number by area code; it is held for 10 minutes.')}</li>
-            <li>{L('选租期，用积分付款，号码立刻归你。', 'Choose a term and pay with points; it’s yours at once.')}</li>
+            <li>{L('选租期，用余额付款，号码立刻归你。', 'Choose a term and pay from your balance; it’s yours at once.')}</li>
             <li>{L('在任何 App 填这个号码，验证码和短信会出现在这里。', 'Use it anywhere; codes and texts land here.')}</li>
           </ol>
         </EmptyState>
@@ -63,7 +63,7 @@ function OverviewBody({ leases }: { leases: OwnlineLease[] }) {
         {inbox.pending ? <SkeletonRows rows={1} height={190} /> : (
           <CodeCard
             code={latest?.code ?? null}
-            source={latest ? (isShortCode(latest.sender) ? L(`短号 ${latest.sender}`, `Short code ${latest.sender}`) : phoneText(latest.sender)) : undefined}
+            source={latest ? (serviceName(latest.sender, latest.body) ?? senderText(latest.sender)) : undefined}
             time={latest ? `${listTime(latest.receivedAt)} · ${L('尾号', 'ending')} ${tailDigits(latest.line)}` : undefined}
           />
         )}
@@ -93,7 +93,7 @@ function OverviewBody({ leases }: { leases: OwnlineLease[] }) {
       <div className="dx-grid-3">
         <Stat label={L('在用号码', 'Active lines')} value={live.filter(lease => lease.status === 'ACTIVE').length} note={L(`共 ${live.length} 条线路`, `${live.length} lines in total`)} />
         <Stat label={L('近 7 天验证码', 'Codes, last 7 days')} value={inbox.pending ? '—' : codes7d} note={L('按收到时间统计', 'By time received')} />
-        <Stat label={L('积分余额', 'Points')} value={session.status === 'user' ? session.user.pointsBalance : '—'} note={<Link to="/app/points">{L('充值与明细', 'Top up & history')}</Link>} />
+        <Stat label={L('余额', 'Balance')} value={session.status === 'user' ? usd(session.user.pointsBalance) : '—'} note={<Link to="/app/points">{L('充值与明细', 'Top up & history')}</Link>} />
       </div>
 
       <div className="dx-grid-2">

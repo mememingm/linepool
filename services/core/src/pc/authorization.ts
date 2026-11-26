@@ -16,6 +16,7 @@ export class PcAuthorization {
     private readonly authentication: Authentication, private readonly provider: MockPcProvider,
     private readonly http: PcHttpProvider) {}
   private requireAuthorization() {
+    if (this.environment.values.PC_MODE === 'disabled') throw new ApiFailure(503, 'PC_REAL_UNAVAILABLE', 'PC authorization is disabled');
     if (!this.environment.isModuleEnabled(this.environment.product)) throw new ApiFailure(409, 'PC_MODULE_DISABLED', 'The site product module is disabled');
     if (this.environment.values.PC_MODE === 'mock') this.provider.requireSandbox();
   }

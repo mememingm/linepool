@@ -4,7 +4,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { OwnlineLease } from '@linepool/contracts/ownline';
 import { api, errorText, isNotOpen, newKey } from '../../lib/api';
 import { L } from '../../lib/i18n';
-import { dateText, daysLeft, phoneText } from '../../lib/format';
+import { dateText, daysLeft, phoneText, usd } from '../../lib/format';
 import { useSession } from '../../lib/session';
 import { CopyButton } from '../../design/CodeCard';
 import { NumberDisplay } from '../../design/NumberDisplay';
@@ -80,7 +80,7 @@ function Detail({ lease }: { lease: OwnlineLease }) {
         <div className="dx-action-grid">
           <ActionTile icon={<IconRefresh />} title={L('续租', 'Renew')} text={L('从到期日往后顺延，号码不会断。', 'Extends from the end date without a gap.')} onClick={() => setDialog('renew')} disabled={!lease.renewable} />
           <ActionTile icon={<IconPack />} title={L('加购短信包', 'Add messages')} text={L('额度用完或不够时补充。', 'Top up when the allowance runs low.')} onClick={() => setDialog('pack')} disabled={held} />
-          <ActionTile icon={<IconShield />} title={L('保号', 'Keep number')} text={L('暂时不用也把号码留给你。', 'Keep it yours while you don’t need it.')} onClick={() => setDialog('hold')} soon />
+          <ActionTile icon={<IconShield />} title={L('保号', 'Keep number')} text={L('暂时不用也把号码留给你。', 'Keep it yours while you don’t need it.')} onClick={() => setDialog('hold')} />
           <ActionTile icon={<IconForward />} title={L('验证码转发', 'Forwarding')} text={L('推到 Telegram、邮箱或 Webhook。', 'Push to Telegram, email or a webhook.')} to={`/app/forwarding?lease=${lease.id}`} />
         </div>
       ) : null}
@@ -116,7 +116,7 @@ function Detail({ lease }: { lease: OwnlineLease }) {
                 {detail.data.packs.map(pack => (
                   <li key={pack.id} className="dx-row" style={{ padding: '10px 0' }}>
                     <span className="dx-row__main"><span className="dx-row__title">{L(`短信包 ${pack.size} 条`, `${pack.size}-message pack`)}</span><span className="dx-row__sub">{pack.orderNo} · {dateText(pack.createdAt)}</span></span>
-                    <span className="dx-row__end">{pack.status === 'APPLIED' ? L('已到账', 'Applied') : pack.status === 'PENDING' ? L('处理中', 'Processing') : L('失败，已退积分', 'Failed, refunded')}</span>
+                    <span className="dx-row__end">{pack.status === 'APPLIED' ? L('已到账', 'Applied') : pack.status === 'PENDING' ? L('处理中', 'Processing') : L('失败，已退款', 'Failed, refunded')}</span>
                   </li>
                 ))}
               </ul>
@@ -178,7 +178,7 @@ function useAfterOrder(lease: OwnlineLease) {
 function Balance() {
   const { session } = useSession();
   return session.status === 'user'
-    ? <span className="dx-muted" style={{ fontSize: 14 }}>{L(`当前余额 ${session.user.pointsBalance} 积分`, `Balance ${session.user.pointsBalance} points`)} · <Link to="/app/points">{L('充值', 'Top up')}</Link></span>
+    ? <span className="dx-muted" style={{ fontSize: 14 }}>{L(`当前余额 ${usd(session.user.pointsBalance)}`, `Balance ${usd(session.user.pointsBalance)}`)} · <Link to="/app/points">{L('充值', 'Top up')}</Link></span>
     : null;
 }
 
@@ -200,7 +200,7 @@ function RenewDialog({ lease, open, onClose }: { lease: OwnlineLease; open: bool
       footer={<>
         <Button variant="outline" onClick={onClose}>{L('取消', 'Cancel')}</Button>
         <Button disabled={!chosen || renew.isPending} onClick={() => renew.mutate()}>
-          {renew.isPending ? L('处理中', 'Working') : chosen ? L(`用 ${chosen.points} 积分续租`, `Renew for ${chosen.points} points`) : L('选择时长', 'Choose a term')}
+          {renew.isPending ? L('处理中', 'Working') : chosen ? L(`续租 ${usd(chosen.points)}`, `Renew for ${usd(chosen.points)}`) : L('选择时长', 'Choose a term')}
         </Button>
       </>}>
       {options.isPending ? <Pulse label={L('正在读取价格', 'Loading prices')} /> : null}
@@ -231,7 +231,7 @@ function PackDialog({ lease, open, onClose }: { lease: OwnlineLease; open: boole
     <Dialog open={open} onClose={onClose} title={L('加购短信包', 'Add messages')}
       footer={<>
         <Button variant="outline" onClick={onClose}>{L('取消', 'Cancel')}</Button>
-        <Button disabled={!chosen || buy.isPending || notOpen} onClick={() => buy.mutate()}>{chosen ? L(`用 ${chosen.points} 积分购买`, `Buy for ${chosen.points} points`) : L('选择数量', 'Choose a size')}</Button>
+        <Button disabled={!chosen || buy.isPending || notOpen} onClick={() => buy.mutate()}>{chosen ? L(`购买 ${usd(chosen.points)}`, `Buy for ${usd(chosen.points)}`) : L('选择数量', 'Choose a size')}</Button>
       </>}>
       <QuotaTicks quota={lease.quota} />
       {packs.isPending ? <Pulse label={L('正在读取', 'Loading')} /> : null}
@@ -241,7 +241,7 @@ function PackDialog({ lease, open, onClose }: { lease: OwnlineLease; open: boole
         <div className="dx-presets" role="radiogroup" aria-label={L('短信包', 'Packs')}>
           {available.map(pack => (
             <button key={pack.size} type="button" role="radio" aria-checked={size === pack.size} className="dx-area" aria-pressed={size === pack.size} onClick={() => setSize(pack.size)}>
-              <span className="dx-area__code">{pack.size}</span><span className="dx-area__meta" style={{ fontSize: 13 }}>{L(`${pack.points} 积分`, `${pack.points} pts`)}</span>
+              <span className="dx-area__code">{pack.size}</span><span className="dx-area__meta" style={{ fontSize: 13 }}>{usd(pack.points)}</span>
             </button>
           ))}
         </div>
@@ -253,26 +253,51 @@ function PackDialog({ lease, open, onClose }: { lease: OwnlineLease; open: boole
   );
 }
 
-/** Paid hold (task T2): UI ready; the order endpoint is not live yet, so the action stays disabled. */
+/** Paid hold (task T2, backend 062): extends how long the number stays yours; no receiving period is added. */
 function HoldDialog({ lease, open, onClose }: { lease: OwnlineLease; open: boolean; onClose: () => void }) {
-  const [days, setDays] = useState(30);
+  const toast = useToast();
+  const [days, setDays] = useState<number | null>(null);
+  const [key, setKey] = useState(newKey);
+  const after = useAfterOrder(lease);
+  const options = useQuery({ queryKey: ['hold-options', lease.id], queryFn: ({ signal }) => api.holdOptions(lease.id, signal), enabled: open, retry: false });
+  const plans = options.data?.options ?? [];
+  useEffect(() => { if (days === null && plans.length) setDays(plans.slice().sort((a, b) => a.days - b.days)[0]!.days); }, [plans, days]);
+  const chosen = plans.find(plan => plan.days === days) ?? null;
+  const hold = useMutation({
+    mutationFn: () => api.extendHold(lease.id, { planDays: chosen!.days, quoteVersion: chosen!.quoteVersion }, key),
+    onSuccess: async () => {
+      setKey(newKey()); await after(); void options.refetch();
+      toast(L(`已保号，保留到 ${chosen ? dateText(chosen.newHoldUntil) : ''}`, `Kept until ${chosen ? dateText(chosen.newHoldUntil) : ''}`), 'signal'); onClose();
+    },
+  });
+  const notOpen = options.isError && isNotOpen(options.error);
   return (
     <Dialog open={open} onClose={onClose} title={L('保号', 'Keep this number')}
       footer={<>
-        <Button variant="outline" onClick={onClose}>{L('关闭', 'Close')}</Button>
-        <Button disabled>{L(`保号 ${days} 天`, `Keep for ${days} days`)}</Button>
+        <Button variant="outline" onClick={onClose}>{L('取消', 'Cancel')}</Button>
+        <Button disabled={!chosen || hold.isPending || !options.data?.available} onClick={() => hold.mutate()}>
+          {hold.isPending ? L('处理中', 'Working') : chosen ? L(`保号 ${chosen.days} 天 · ${usd(chosen.points)}`, `Keep ${chosen.days} days · ${usd(chosen.points)}`) : L('选择时长', 'Choose a length')}
+        </Button>
       </>}>
-      <ComingSoon />
       <p style={{ margin: 0 }}>{L('暂时不需要收码，但想把号码一直留着？保号期间号码只属于你，不会给别人。', 'Not using it for now but want to keep it? While kept, the number stays yours.')}</p>
-      <div className="dx-presets" role="radiogroup" aria-label={L('保号时长', 'Hold length')}>
-        {[30, 90, 180].map(value => (
-          <button key={value} type="button" role="radio" aria-checked={days === value} aria-pressed={days === value} className="dx-area" onClick={() => setDays(value)}>
-            <span className="dx-area__code">{value}</span><span className="dx-area__meta" style={{ fontSize: 13 }}>{L('天', 'days')}</span>
-          </button>
-        ))}
-      </div>
+      {options.isPending ? <Pulse label={L('正在读取价格', 'Loading prices')} /> : null}
+      {notOpen ? <ComingSoon>{L('保号暂未开放。', 'Keeping numbers isn’t open yet.')}</ComingSoon> : null}
+      {options.isError && !notOpen ? <Notice role="alert">{errorText(options.error)}</Notice> : null}
+      {options.isSuccess && !options.data.available ? <Notice>{L(`这个号码现在不能保号（最长可保留 ${options.data.maxDays} 天）。`, `This number can’t be kept right now (up to ${options.data.maxDays} days).`)}</Notice> : null}
+      {plans.length ? (
+        <div className="dx-presets" role="radiogroup" aria-label={L('保号时长', 'Hold length')}>
+          {plans.slice().sort((a, b) => a.days - b.days).map(plan => (
+            <button key={plan.days} type="button" role="radio" aria-checked={days === plan.days} aria-pressed={days === plan.days} className="dx-area" onClick={() => setDays(plan.days)}>
+              <span className="dx-area__code">{plan.days}</span><span className="dx-area__meta" style={{ fontSize: 13 }}>{L(`天 · ${usd(plan.points)}`, `days · ${usd(plan.points)}`)}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {chosen ? <span>{L('保号后保留到：', 'Kept until: ')}<strong>{dateText(chosen.newHoldUntil)}</strong></span> : null}
       <Notice>{L('保号期间不能收短信，也不会转发。想收码时正常续租即可。', 'Texts are not received or forwarded while kept. Renew whenever you need codes again.')}</Notice>
       <span className="dx-muted" style={{ fontSize: 14 }}>{L(`当前保留到 ${dateText(lease.holdUntil)}。`, `Currently kept until ${dateText(lease.holdUntil)}.`)}</span>
+      {hold.isError ? <Notice role="alert">{errorText(hold.error)}</Notice> : null}
+      <Balance />
     </Dialog>
   );
 }

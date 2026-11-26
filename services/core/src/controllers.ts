@@ -157,6 +157,6 @@ export class HealthController {
   @Get()
   async health() {
     await this.db.query('SELECT 1');
-    return { data: { status: 'ok', database: 'ok', mode: this.environment.pcProvider === 'pingcode' ? 'real' : 'mock' } };
+    return { data: { status: 'ok', database: 'ok', mode: this.environment.values.PC_MODE } };
   }
 }

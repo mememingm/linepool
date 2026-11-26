@@ -4,7 +4,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import type { OwnlineLease, OwnlineRechargeOrder } from '@linepool/contracts/ownline';
 import { api, ApiError, errorText, newKey } from '../../lib/api';
 import { L, lang } from '../../lib/i18n';
-import { dateTimeText } from '../../lib/format';
+import { dateTimeText, usd } from '../../lib/format';
 import { useSession } from '../../lib/session';
 import { NumberDisplay } from '../../design/NumberDisplay';
 import { Button, Label, Notice, Pulse } from '../../design/primitives';
@@ -20,7 +20,7 @@ export function Points() {
     <ConsoleShell>
       {leases => (
         <div className="dx-page dx-console__main">
-          <PageHead label={L('积分', 'Points')} title={L('积分与充值', 'Points & top-up')} description={L('积分用于租号、续租、短信包和保号。', 'Points pay for numbers, renewals, message packs and holds.')} />
+          <PageHead label={L('余额', 'Balance')} title={L('余额与充值', 'Balance & top-up')} description={L('余额用于租号、续租、短信包和保号，按美元计价。', 'Your balance pays for numbers, renewals, message packs and holds, in US dollars.')} />
           <div className="dx-split">
             <Balance />
             <Recharge />
@@ -36,11 +36,15 @@ export function Points() {
 function Balance() {
   const { session } = useSession();
   const balance = session.status === 'user' ? session.user.pointsBalance : 0;
+  const wallet = useQuery({ queryKey: ['points', 'summary'], queryFn: ({ signal }) => api.points(null, signal) });
+  const bonus = wallet.data?.bonus ?? 0;
   return (
     <section aria-label={L('余额', 'Balance')}>
       <Label>{L('当前余额', 'Balance')}</Label>
-      <span className="dx-balance">{new Intl.NumberFormat(lang === 'en' ? 'en-US' : 'zh-CN').format(balance)}</span>
-      <span className="dx-muted">{L('积分可用于租号、续租和保号。', 'Points pay for numbers, renewals and holds.')}</span>
+      <span className="dx-balance">{usd(balance)}</span>
+      <span className="dx-muted">{bonus > 0
+        ? L(`其中赠送金 ${usd(bonus)}，消费时先扣。`, `Includes ${usd(bonus)} bonus, spent first.`)
+        : L('充值的余额长期有效；邀请返利计入赠送金，消费时先扣。余额和返利都不能提现。', 'Top-ups never expire. Referral rewards are bonus funds, spent first. Neither can be withdrawn.')}</span>
     </section>
   );
 }
@@ -74,7 +78,7 @@ function Recharge() {
       <Label>{L('充值', 'Top up')}</Label>
       {overview.isPending ? <Pulse label={L('正在读取', 'Loading')} /> : null}
       {unavailable || (overview.isSuccess && (!overview.data.enabled || !rules)) ? (
-        <p className="dx-muted" style={{ margin: 0 }}>{L('充值暂未开放，请联系客服获取积分。', 'Top-up isn’t open yet; contact support for points.')}</p>
+        <p className="dx-muted" style={{ margin: 0 }}>{L('充值暂未开放，请联系客服。', 'Top-up isn’t open yet; please contact support.')}</p>
       ) : null}
       {overview.isError && !unavailable ? <Notice role="alert">{errorText(overview.error)}</Notice> : null}
       {overview.isSuccess && overview.data.enabled && rules ? (
@@ -140,11 +144,11 @@ function Ledger() {
   });
   const items = points.data?.pages.flatMap(page => page.items) ?? [];
   return (
-    <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }} aria-label={L('积分明细', 'History')}>
-      <h2 className="dx-h2">{L('积分明细', 'History')}</h2>
+    <section style={{ display: 'flex', flexDirection: 'column', gap: 16 }} aria-label={L('余额明细', 'History')}>
+      <h2 className="dx-h2">{L('余额明细', 'History')}</h2>
       {points.isPending ? <Pulse label={L('正在读取', 'Loading')} /> : null}
       {points.isError ? <Notice role="alert">{errorText(points.error)}</Notice> : null}
-      {points.isSuccess && items.length === 0 ? <p className="dx-muted" style={{ margin: 0 }}>{L('还没有积分记录。', 'No activity yet.')}</p> : null}
+      {points.isSuccess && items.length === 0 ? <p className="dx-muted" style={{ margin: 0 }}>{L('还没有记录。', 'No activity yet.')}</p> : null}
       {items.length ? (
         <ul className="dx-ledger">
           {items.map(item => (
@@ -154,7 +158,7 @@ function Ledger() {
                 <span className="dx-muted" style={{ fontSize: 13 }}>{dateTimeText(item.createdAt)}{item.orderNo ? ` · ${item.orderNo}` : ''}</span>
               </span>
               <span className={item.points > 0 ? 'dx-ledger__amount dx-ledger__amount--plus' : 'dx-ledger__amount'}>
-                {item.points > 0 ? `+${item.points}` : item.points}
+                {usd(item.points, { sign: true })}
               </span>
             </li>
           ))}

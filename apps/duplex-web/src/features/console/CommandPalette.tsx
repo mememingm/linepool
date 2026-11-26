@@ -11,7 +11,7 @@ type Hit = { key: string; group: string; title: string; sub: string; to: string;
 
 const PAGES = (): Hit[] => [
   ['/app', L('总览', 'Overview')], ['/app/codes', L('验证码', 'Codes')], ['/app/numbers', L('我的号码', 'My numbers')],
-  ['/app/forwarding', L('验证码转发', 'Forwarding')], ['/app/orders', L('订单', 'Orders')], ['/app/points', L('积分与充值', 'Points & top-up')],
+  ['/app/forwarding', L('验证码转发', 'Forwarding')], ['/app/orders', L('订单', 'Orders')], ['/app/points', L('余额与充值', 'Balance & top-up')],
   ['/app/account', L('账号设置', 'Settings')], ['/app/invite', L('邀请好友', 'Invite friends')], ['/buy', L('租新号码', 'Get a number')],
 ].map(([to, title]) => ({ key: `page-${to}`, group: L('页面', 'Pages'), title: title!, sub: to!, to: to!, icon: 'page' as const }));
 
