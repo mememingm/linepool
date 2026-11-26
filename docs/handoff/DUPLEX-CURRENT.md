@@ -1,5 +1,7 @@
 # Duplex 今日现场
 
+> **2026-11-26 晚：** T2 完成：`feature/ownline`（到 d05cf78）已合入 `feature/duplex`（提交 7be8b58），OL 新代码里写死 `'ownline'` 的站点判断改为 `isLeaseFamily` / `current_setting('app.site_id')`，后端 typecheck+build 与 ownline-web tsc 通过。T3 迁移文件已写：`077_duplex_catch_up_071_075_capability_tiers.sql`（补 071/072/074/075 + 功能档），**未在任何库执行**；076 在 OL 尚未提交，之后需单独追平。下一步 T4：后端套餐分档 + 发送模块。分支已推到私有仓库 github.com/mememingm/duplex（只推 feature/duplex）。
+
 > **2026-11-26 最新：** 用户确认 OL 保持只收不发，发短信放在 Duplex，Duplex 以 OL 为蓝本，**以 App 为主（网页只做管理，买家网页暂停），套餐按功能分四档，彩信和语音先占位**。下一步的任务、注意事项和坑见 `DUPLEX-SEND-PLAN-20261126.md`（先做 T1 问题单、T2 同步 OL 分支、T3 追平迁移）。下面是 11-18/19 的旧现场，仍然有效。
 
 > 更新：2026-11-18。用户要求退役 Mock、接正式 PC；代码与演示数据退役已完成，用户随后选择「暂时不搞」正式应用配置，接入暂停。未提交。
