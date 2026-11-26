@@ -5,6 +5,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { plansForNumber, quotaForNumber, shopHasPlanSql, type SqlClient } from './commerce-common.js';
+import { capabilityOffers, leaseCapability } from '../duplex/capabilities.js';
 
 type LeaseRow = {
   id: string; user_id: string; number_id: string; phone_number: string; provider: string; status: OwnlineLease['status'];
@@ -41,6 +42,8 @@ export class OwnlineLeases {
       quota,
       unread: row.unread,
       messageCount: row.message_count,
+      // ownline_leases.capability_tier exists only in the Duplex database (migration 077).
+      ...(this.environment.siteId === 'duplex' ? { capability: await leaseCapability(client, row.id) } : {}),
     };
   }
 
@@ -111,7 +114,10 @@ export class OwnlineLeases {
     const { rows: [bounds] } = await this.db.query<{ starts_at: Date }>(
       'SELECT GREATEST(now(),$1::timestamptz) AS starts_at', [lease.expires_at]);
     const plans = await plansForNumber(this.db, lease.shop_id, lease.number_id, bounds!.starts_at);
+    const duplex = this.environment.siteId === 'duplex'
+      ? { capabilities: await capabilityOffers(this.db, lease.shop_id), capability: await leaseCapability(this.db, lease.id) } : {};
     return {
+      ...duplex,
       renewable: plans.length > 0,
       options: plans.map(plan => ({
         days: plan.days,

@@ -10,6 +10,7 @@ import { ApiFailure } from '../http.js';
 import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
+import { applyCapability, chooseCapability } from '../duplex/capabilities.js';
 import {
   alternativeNumbers, availableNumber, availableNumbersSql, decodeCursor, encodeCursor, isCursorTime, isCursorUuid, lockCommerceResources, type SqlClient,
 } from './commerce-common.js';
@@ -153,14 +154,16 @@ export class OwnlineOrdering {
   }
   /** Orders keep the shop plan they were priced with (ownline_order_plans); orders.lease_plan_id stays NULL. */
   private async insertOrder(client: PoolClient, input: { orderId: string; orderNo: string; userId: string; kind: 'RENT' | 'RENEW';
-    plan: Plan; key: string; numberId: string; phone: string; payload: Record<string, unknown> }) {
+    plan: Plan; key: string; numberId: string; phone: string; payload: Record<string, unknown>; surcharge?: number }) {
     const { plan } = input;
+    // Duplex capability surcharge (0 on OwnLine) is part of what the buyer pays, not of the shop-plan snapshot.
+    const total = plan.points_price + (input.surcharge ?? 0);
     await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
         duration_days,idempotency_key,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,target_number_id,
         number_snapshot,quote_version,request_payload,fulfillment_status,source_channel,receiving_mode,product_snapshot)
       VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,$6,$7,'OWNLINE',$8,'POINTS',$14,NULL,$9,$10,$11,$12::jsonb,
         'PROCESSING','DIRECT','HOSTED',$13::jsonb)`,
-    [input.orderId, input.orderNo, input.userId, `${plan.days} 天`, plan.points_price, plan.days, input.key, input.kind,
+    [input.orderId, input.orderNo, input.userId, `${plan.days} 天`, total, plan.days, input.key, input.kind,
       input.numberId, input.phone, plan.version, JSON.stringify(input.payload),
       JSON.stringify({ number: input.phone, planDays: plan.days, quoteVersion: plan.version, shopPlanId: plan.id, shopId: plan.shop_id }), this.environment.siteId]);
     await client.query(`INSERT INTO ownline_order_plans(order_id,shop_id,shop_plan_id,plan_version,days,points_price)
@@ -198,7 +201,8 @@ export class OwnlineOrdering {
     return this.db.transaction(async client => {
       const inviter = await lockReferralParticipants(client, userId);
       const account = await this.wallet(client, userId);
-      const payload = { kind: 'RENT', holdId: input.holdId, planDays: input.planDays, quoteVersion: input.quoteVersion };
+      const payload = { kind: 'RENT', holdId: input.holdId, planDays: input.planDays, quoteVersion: input.quoteVersion,
+        capability: input.capability, capabilitySurcharge: input.capabilitySurcharge };
       const replay = await this.replay(client, userId, key, payload);
       if (replay) return readOwnlineOrder(client, siteId, replay, userId);
       const { rows: [hold] } = await client.query<{ id: string; number_id: string; expires_at: Date }>(
@@ -215,11 +219,13 @@ export class OwnlineOrdering {
       const pricing = await loadTermPricing(client, shopId);
       if (pricing) return this.rentTerm(client, { account, userId, key, payload, hold, number, pricing, input, inviter });
       const plan = await this.quote(client, shopId, input.planDays, input.quoteVersion);
+      const capability = await chooseCapability(client, siteId, plan.shop_id, input, plan.days);
       await this.assertCoverage(client, number.id, plan.days);
       const orderNo = await reserveOrderNumber(client, siteId, new Date(), orderPrefix);
       const orderId = randomUUID();
-      await this.insertOrder(client, { orderId, orderNo, userId, kind: 'RENT', plan, key, numberId: number.id, phone: number.phone_number, payload });
-      const reservation = await this.reserve(client, account, orderId, plan.points_price, `OwnLine rent ${number.phone_number}`);
+      await this.insertOrder(client, { orderId, orderNo, userId, kind: 'RENT', plan, key, numberId: number.id, phone: number.phone_number, payload,
+        surcharge: capability.surcharge });
+      const reservation = await this.reserve(client, account, orderId, plan.points_price + capability.surcharge, `OwnLine rent ${number.phone_number}`);
       // A paid period starts at the clock read after the number lock, never at transaction begin: an SMS that
       // arrived while this transaction ran must fall inside the new period, not become a permanent NO_LEASE.
       const { rows: [lease] } = await client.query<{ id: string; started_at: string }>(
@@ -232,6 +238,7 @@ export class OwnlineOrdering {
       await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,order_id,days,starts_at,ends_at)
         VALUES($1,$2,$3,$4,$5,$6::timestamptz,$6::timestamptz+$5::int*interval '24 hours')`,
       [lease!.id, number.id, userId, orderId, plan.days, lease!.started_at]);
+      await applyCapability(client, siteId, orderId, lease!.id, capability, plan.days);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query('DELETE FROM ownline_number_locks WHERE id=$1 AND user_id=$2', [hold.id, userId]);
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
@@ -259,6 +266,8 @@ export class OwnlineOrdering {
     const plan = addDays ? await termPlan(client, pricing.shopId, addDays) : null;
     if (addDays && !plan) throw new ApiFailure(409, 'PRICE_CHANGED', 'Request a current quote');
     const addPoints = plan?.points_price ?? 0;
+    const capability = await chooseCapability(client, this.environment.siteId, pricing.shopId, input.input, option.days);
+    const total = option.points + capability.surcharge;
     const orderNo = await reserveOrderNumber(client, this.orderIdentity().siteId, new Date(), this.orderIdentity().orderPrefix);
     const orderId = randomUUID();
     await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
@@ -266,7 +275,7 @@ export class OwnlineOrdering {
         number_snapshot,quote_version,request_payload,fulfillment_status,source_channel,receiving_mode,product_snapshot)
       VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,$6,$7,'OWNLINE','RENT','POINTS',current_setting('app.site_id'),NULL,$8,$9,$10,$11::jsonb,
         'PROCESSING','DIRECT','HOSTED',$12::jsonb)`,
-    [orderId, orderNo, userId, addDays ? `${firstDays}+${addDays} 天` : `${firstDays} 天`, option.points, option.days, key,
+    [orderId, orderNo, userId, addDays ? `${firstDays}+${addDays} 天` : `${firstDays} 天`, total, option.days, key,
       number.id, number.phone_number, option.quoteVersion, JSON.stringify(payload),
       JSON.stringify({ number: number.phone_number, planDays: option.days, firstDays, addDays, quoteVersion: option.quoteVersion,
         termPricingVersion: pricing.version, shopPlanId: plan?.id ?? null, shopId: pricing.shopId,
@@ -275,7 +284,7 @@ export class OwnlineOrdering {
       await client.query(`INSERT INTO ownline_order_plans(order_id,shop_id,shop_plan_id,plan_version,days,points_price)
         VALUES($1,$2,$3,$4,$5,$6)`, [orderId, plan.shop_id, plan.id, plan.version, plan.days, plan.points_price]);
     }
-    const reservation = await this.reserve(client, account, orderId, option.points, `OwnLine rent ${number.phone_number}`);
+    const reservation = await this.reserve(client, account, orderId, total, `OwnLine rent ${number.phone_number}`);
     const { rows: [lease] } = await client.query<{ id: string; started_at: string }>(
       `WITH instant AS (SELECT clock_timestamp() AS at)
        INSERT INTO ownline_leases(user_id,number_id,shop_id,initial_order_id,status,started_at,expires_at,hold_until)
@@ -293,6 +302,7 @@ export class OwnlineOrdering {
     await client.query(`INSERT INTO ownline_order_terms(order_id,shop_id,lease_id,first_days,first_points,add_days,add_points,pricing_version,pc_expires_at)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [orderId, pricing.shopId, lease.id, firstDays, option.points - addPoints, addDays, addPoints, pricing.version, number.resource_expires_at]);
+    await applyCapability(client, this.environment.siteId, orderId, lease.id, capability, option.days);
     await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
     await client.query('DELETE FROM ownline_number_locks WHERE id=$1 AND user_id=$2', [input.hold.id, userId]);
     await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
@@ -315,7 +325,8 @@ export class OwnlineOrdering {
     return this.db.transaction(async client => {
       const inviter = await lockReferralParticipants(client, userId);
       const account = await this.wallet(client, userId);
-      const payload = { kind: 'RENEW', leaseId, planDays: input.planDays, quoteVersion: input.quoteVersion };
+      const payload = { kind: 'RENEW', leaseId, planDays: input.planDays, quoteVersion: input.quoteVersion,
+        capability: input.capability, capabilitySurcharge: input.capabilitySurcharge };
       const replay = await this.replay(client, userId, key, payload);
       if (replay) return readOwnlineOrder(client, siteId, replay, userId);
       const { rows: [existing] } = await client.query<{ id: string; number_id: string; phone_number: string; expires_at: Date; hold_until: Date; status: string; shop_id: string }>(
@@ -334,11 +345,13 @@ export class OwnlineOrdering {
       }
       // Renewals keep the shop that sold the lease and use its current price.
       const plan = await this.quote(client, existing.shop_id, input.planDays, input.quoteVersion);
+      const capability = await chooseCapability(client, siteId, existing.shop_id, input, plan.days);
       await this.assertCoverage(client, lease.number_id, plan.days, lease.id);
       const orderId = randomUUID();
       const orderNo = await reserveOrderNumber(client, siteId, new Date(), orderPrefix);
-      await this.insertOrder(client, { orderId, orderNo, userId, kind: 'RENEW', plan, key, numberId: lease.number_id, phone: lease.phone_number, payload });
-      const reservation = await this.reserve(client, account, orderId, plan.points_price, `OwnLine renewal ${lease.phone_number}`);
+      await this.insertOrder(client, { orderId, orderNo, userId, kind: 'RENEW', plan, key, numberId: lease.number_id, phone: lease.phone_number, payload,
+        surcharge: capability.surcharge });
+      const reservation = await this.reserve(client, account, orderId, plan.points_price + capability.surcharge, `OwnLine renewal ${lease.phone_number}`);
       // One clock read after the locks becomes the paid start when the lease already expired; an unexpired lease
       // keeps its stored expiry. The period computes the anchor once and returns it for the lease update.
       const { rows: [instant] } = await client.query<{ at: string }>('SELECT clock_timestamp()::text AS at');
@@ -353,6 +366,7 @@ export class OwnlineOrdering {
       await client.query(`UPDATE ownline_leases SET expires_at=$2::timestamptz+$3::int*interval '24 hours',
         hold_until=GREATEST(hold_until,$2::timestamptz+($3::int+$4::int)*interval '24 hours'),status='ACTIVE',updated_at=now() WHERE id=$1`,
       [lease.id, period!.starts_at, plan.days, this.environment.values.OWNLINE_HOLD_DAYS]);
+      await applyCapability(client, siteId, orderId, lease.id, capability, plan.days);
       await settleOrderPoints(client, account, reservation.id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
       await recordReferralReward(client, this.environment, orderId, inviter);

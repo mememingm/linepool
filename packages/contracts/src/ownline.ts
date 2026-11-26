@@ -17,6 +17,7 @@ import {
   rechargeRulesSchema,
 } from './index.js';
 import { z } from 'zod';
+import { duplexCapabilityChoiceShape, duplexCapabilityCodeSchema, duplexCapabilityOfferSchema } from './duplex.js';
 
 const timestamp = z.string().datetime({ offset: true });
 const uuid = z.string().uuid();
@@ -196,6 +197,8 @@ export type OwnlineHoldInput = z.infer<typeof ownlineHoldInputSchema>;
 export const ownlineHoldSchema = z.object({
   id: uuid, numberId: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema,
   expiresAt: timestamp, plans: z.array(ownlinePlanSchema), quota: ownlineQuotaSchema,
+  /** Duplex only: the tiers the selling shop offers. */
+  capabilities: z.array(duplexCapabilityOfferSchema).optional(),
 });
 export type OwnlineHold = z.infer<typeof ownlineHoldSchema>;
 /** GET /api/ownline/holds/current → hold or null; DELETE /api/ownline/holds/:id → { released } */
@@ -215,7 +218,8 @@ export const ownlineOrderSchema = z.object({
 });
 export type OwnlineOrder = z.infer<typeof ownlineOrderSchema>;
 /** POST /api/ownline/orders */
-export const ownlineRentInputSchema = z.strictObject({ holdId: uuid, planDays: ownlinePlanDaysSchema, quoteVersion: z.number().int().positive() });
+export const ownlineRentInputSchema = z.strictObject({ holdId: uuid, planDays: ownlinePlanDaysSchema, quoteVersion: z.number().int().positive(),
+  ...duplexCapabilityChoiceShape });
 export type OwnlineRentInput = z.infer<typeof ownlineRentInputSchema>;
 /** GET /api/ownline/orders?cursor= ; GET /api/ownline/orders/:id */
 export const ownlineOrdersPageSchema = page(ownlineOrderSchema);
@@ -230,6 +234,8 @@ export const ownlineLeaseSchema = z.object({
   quota: ownlineQuotaSchema, unread: z.number().int().nonnegative(),
   /** Messages received in this lease's periods, read or not: grows on every arrival (a change signal that reading elsewhere cannot hide). */
   messageCount: z.number().int().nonnegative().default(0),
+  /** Duplex only: what this number may do now. */
+  capability: duplexCapabilityCodeSchema.optional(),
 });
 export type OwnlineLease = z.infer<typeof ownlineLeaseSchema>;
 /** GET /api/ownline/leases */
@@ -264,6 +270,9 @@ export const ownlineMarkReadResultSchema = z.object({ updated: z.number().int().
 export const ownlineRenewalOptionsSchema = z.object({
   renewable: z.boolean(),
   options: z.array(ownlinePlanSchema.extend({ newExpiresAt: timestamp })),
+  /** Duplex only: tiers offered for the renewal and the lease's current tier. */
+  capabilities: z.array(duplexCapabilityOfferSchema).optional(),
+  capability: duplexCapabilityCodeSchema.optional(),
 });
 export type OwnlineRenewalOptions = z.infer<typeof ownlineRenewalOptionsSchema>;
 /** Retention extends ownership only; no paid receiving period is added. */
@@ -319,7 +328,8 @@ export const ownlineForwardJobSchema = z.object({
 export type OwnlineForwardJob = z.infer<typeof ownlineForwardJobSchema>;
 export const ownlineForwardJobsSchema = z.object({ items: z.array(ownlineForwardJobSchema) });
 /** POST /api/ownline/leases/:id/renewals → order */
-export const ownlineRenewInputSchema = z.strictObject({ planDays: ownlinePlanDaysSchema, quoteVersion: z.number().int().positive() });
+export const ownlineRenewInputSchema = z.strictObject({ planDays: ownlinePlanDaysSchema, quoteVersion: z.number().int().positive(),
+  ...duplexCapabilityChoiceShape });
 export type OwnlineRenewInput = z.infer<typeof ownlineRenewInputSchema>;
 /** GET /api/ownline/sms-packs ; POST /api/ownline/leases/:id/sms-packs → order (PENDING until applied, P10) */
 export const ownlinePacksSchema = z.object({ packs: z.array(ownlinePackSchema) });
@@ -721,3 +731,5 @@ export const ownlineAnalyticsReportSchema = z.object({
   failures: z.array(z.object({ event: z.enum(['number_hold', 'rent_fail']), reason: z.string(), count: analyticsCount })),
 });
 export type OwnlineAnalyticsReportData = z.infer<typeof ownlineAnalyticsReportSchema>;
+
+export * from './duplex.js';

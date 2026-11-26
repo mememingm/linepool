@@ -8,6 +8,7 @@ import {
   alternativeNumbers, availableNumber, lockCommerceResources, quotaForNumber,
 } from './commerce-common.js';
 import { offerPlans } from './term-pricing.js';
+import { capabilityOffers } from '../duplex/capabilities.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { businessFailureCode, track } from './commerce-analytics.js';
 
@@ -35,6 +36,8 @@ export class OwnlineHolds {
       expiresAt: row.expires_at.toISOString(),
       plans,
       quota,
+      // Duplex sells capability tiers on top of the plan price; OwnLine's hold shape is unchanged.
+      ...(this.environment.siteId === 'duplex' ? { capabilities: await capabilityOffers(client, shopId) } : {}),
     };
   }
 

@@ -59,10 +59,11 @@ import { OwnlineAuthAnalyticsInterceptor } from './auth-analytics.js';
 import { OwnlineAnalyticsController, OwnlineAdminAnalyticsController } from './analytics-controller.js';
 import { OwnlineAnalyticsReport } from './analytics-report.js';
 import { OwnlineAppDownloadController, OwnlineAppDownloads } from './app-download.js';
+import { DuplexAdminSendController, DuplexMessagesController, DuplexOutboundService, DuplexSendWorker } from '../duplex/outbound.js';
 
 /**
  * OwnLine business module set for the ownline/duplex lease family; RuntimeModule registers it only for this family.
- * D1 keeps both sites receive-only: no outbound SMS provider or controller may be added here.
+ * OwnLine stays receive-only. Duplex adds sending (duplex/outbound.ts), registered only when the site is duplex.
  */
 function mockSandbox(environment: Environment) {
   return isLeaseFamily(environment.siteId) && environment.values.PC_MODE === 'mock'
@@ -70,7 +71,7 @@ function mockSandbox(environment: Environment) {
 }
 
 export function ownlineProviders(environment: Environment): Provider[] {
-  const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
+  const commerce: Provider[] = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns, OwnlineFeedback,
@@ -100,6 +101,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
       { provide: APP_INTERCEPTOR, useClass: OwnlineAuthAnalyticsInterceptor },
       { provide: APP_INTERCEPTOR, useClass: OwnlineReferralRegisterInterceptor },
       { provide: APP_INTERCEPTOR, useClass: OwnlineSignalInterceptor }] : [])];
+  if (environment.siteId === 'duplex') commerce.push(DuplexOutboundService, ...(environment.isWorker ? [DuplexSendWorker] : []));
   if (!mockSandbox(environment)) return commerce;
   return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
     OwnlineQuotaService, OwnlineSmsPacks, OwnlineQuotaSweep, OwnlinePackSweep];
@@ -119,5 +121,6 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
     OwnlineAppDownloadController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
+  if (environment.siteId === 'duplex') controllers.push(DuplexMessagesController, DuplexAdminSendController);
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }
