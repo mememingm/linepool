@@ -1,3 +1,5 @@
+import { OwnlineQuotaRefresh } from './quota-refresh.js';
+import { EpusdtProvider } from '../payment/epusdt.js';
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import type { Environment } from '../environment.js';
@@ -9,6 +11,7 @@ import { OwnlineCatalogController, OwnlineHoldsController, OwnlineLeasesControll
 import { OwnlineHolds } from './holds.js';
 import { OwnlineLeases } from './leases.js';
 import { OwnlineMaintenance } from './maintenance.js';
+import { OwnlineSmsRetention } from './sms-retention.js';
 import { OwnlineOrdering } from './ordering.js';
 import { OwnlineDelivery, OwnlineDeliverySweep } from './delivery.js';
 import { OwnlineMessageController, OwnlineMessaging, OwnlinePackController } from './message-controller.js';
@@ -22,9 +25,13 @@ import { OwnlineStock } from './stock.js';
 import { OwnlineAdminStockController, OwnlineStockController } from './stock-controller.js';
 import { OwnlineAgentInventory } from './agent-inventory.js';
 import { OwnlineAgentInventoryController } from './agent-inventory-controller.js';
+import { OwnlineNumberPurchases } from './number-purchases.js';
+import { OwnlineNumberPurchaseController } from './number-purchase-controller.js';
 import { OwnlineHostGuard, OwnlineScopes } from './scope.js';
 import { OwnlineAgentBuyers, OwnlineListings, OwnlineShopDomains, OwnlineShopPlans } from './selfserve.js';
 import { OwnlineAgentRevenueController, OwnlineAgentRevenueService } from './agent-revenue.js';
+import { OwnlineAdminHostingContributionController, OwnlineHostingContribution } from './hosting-contribution.js';
+import { OwnlineAdminShopPaymentController, OwnlineAgentShopPaymentController, OwnlineShopPayments } from './shop-payments.js';
 import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, OwnlineSiteController } from './selfserve-controller.js';
 import { Recharge } from '../recharge.js';
 import { Workspace } from '../workspace.js';
@@ -33,14 +40,25 @@ import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER } from './recharge.js';
 import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
 import { OwnlineForwarding } from './forwarding.js';
 import { OwnlineForwardWorker } from './forward-worker.js';
+import { OwnlineConnectionWatch } from './connection-watch.js';
 import { OwnlineForwardController, OwnlineForwardMockController } from './forward-controller.js';
 import { OwnlineHoldPlans } from './hold-plans.js';
 import { OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController } from './hold-controller.js';
 import { OwnlinePcWebhooks } from './pc-webhooks.js';
 import { OwnlineReferralRegisterInterceptor, OwnlineReferralSweep, OwnlineReferrals } from './referral.js';
 import { OwnlineReferralController } from './referral-controller.js';
+import { OwnlineCampaigns } from './campaigns.js';
+import { OwnlineAdminFeedbackController, OwnlineFeedback, OwnlineFeedbackController } from './feedback.js';
+import { OwnlineAdminCampaignController, OwnlineCampaignController, OwnlineSignalInterceptor } from './campaign-controller.js';
 import { OwnlineBuyerKeys, OwnlineBuyerKeyController, OwnlineBuyerNumbersController } from './developer.js';
-import { OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController } from './pc-webhook-controller.js';
+import { OwnlinePcWebhookReceiver, OwnlinePcAppWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController } from './pc-webhook-controller.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { OwnlineAnalyticsRetention } from './analytics-retention.js';
+import { OwnlineAnalyticsContextInterceptor } from './analytics-context.js';
+import { OwnlineAuthAnalyticsInterceptor } from './auth-analytics.js';
+import { OwnlineAnalyticsController, OwnlineAdminAnalyticsController } from './analytics-controller.js';
+import { OwnlineAnalyticsReport } from './analytics-report.js';
+import { OwnlineAppDownloadController, OwnlineAppDownloads } from './app-download.js';
 
 /**
  * OwnLine business module set for the ownline/duplex lease family; RuntimeModule registers it only for this family.
@@ -55,13 +73,21 @@ export function ownlineProviders(environment: Environment): Provider[] {
   const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
-    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService,
-    ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep] : []),
-    ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, {
+    OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns, OwnlineFeedback,
+    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppDownloads,
+    ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention] : []),
+    ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
         const config = environment.values;
-        return config.PAYMENT_MODE === 'mock' ? createPayssionProvider({ mode: 'mock' }) : createPayssionProvider({
+        if (config.PAYMENT_MODE === 'mock') return createPayssionProvider({ mode: 'mock' });
+        if (config.PAYMENT_PROVIDER === 'epusdt') return new EpusdtProvider({
+          baseUrl: config.EPUSDT_BASE_URL ?? '', pid: config.EPUSDT_PID ?? '', secretKey: config.EPUSDT_SECRET_KEY ?? '',
+          notifyUrl: config.EPUSDT_NOTIFY_URL ?? '', redirectUrl: config.EPUSDT_REDIRECT_URL || undefined,
+          network: config.EPUSDT_NETWORK, token: config.EPUSDT_TOKEN, currency: config.EPUSDT_CURRENCY,
+          paymentHosts: config.EPUSDT_PAYMENT_HOSTS ?? [],
+        });
+        return createPayssionProvider({
           mode: 'real', apiKey: config.PAYSSION_API_KEY ?? '', secretKey: config.PAYSSION_SECRET_KEY ?? '',
           baseUrl: config.PAYSSION_BASE_URL ?? '', pmId: config.PAYSSION_PM_ID ?? '',
           redirectHosts: config.PAYSSION_REDIRECT_HOSTS ?? [], returnUrl: config.PAYMENT_RETURN_URL ?? '',
@@ -70,7 +96,10 @@ export function ownlineProviders(environment: Environment): Provider[] {
     }] : []),
     // Resolves the request host to a shop scope before every other guard (OriginGuard reads the result).
     ...(environment.isApi ? [{ provide: APP_GUARD, useClass: OwnlineHostGuard },
-      { provide: APP_INTERCEPTOR, useClass: OwnlineReferralRegisterInterceptor }] : [])];
+      { provide: APP_INTERCEPTOR, useClass: OwnlineAnalyticsContextInterceptor },
+      { provide: APP_INTERCEPTOR, useClass: OwnlineAuthAnalyticsInterceptor },
+      { provide: APP_INTERCEPTOR, useClass: OwnlineReferralRegisterInterceptor },
+      { provide: APP_INTERCEPTOR, useClass: OwnlineSignalInterceptor }] : [])];
   if (!mockSandbox(environment)) return commerce;
   return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
     OwnlineQuotaService, OwnlineSmsPacks, OwnlineQuotaSweep, OwnlinePackSweep];
@@ -84,8 +113,11 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAgentSelfServeController, OwnlineAdminSelfServeController,
     OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController, OwnlineForwardController,
     OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController,
-    OwnlinePcWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
+    OwnlinePcWebhookReceiver, OwnlinePcAppWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
     OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController, OwnlineAgentRevenueController,
+    OwnlineAdminHostingContributionController, OwnlineAgentShopPaymentController, OwnlineAdminShopPaymentController, OwnlineNumberPurchaseController,
+    OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
+    OwnlineAppDownloadController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

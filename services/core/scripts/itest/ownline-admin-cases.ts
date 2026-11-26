@@ -162,8 +162,8 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
           ORDER BY ledger.sequence DESC LIMIT 1`, [buyerUser.id]);
       assert.equal(ledger?.type, 'COMPENSATION');
       assert.equal(ledger?.delta, 7);
-      assert.equal(ledger?.description, '官方发放积分');
-      assert.equal(ledger?.request_payload.reason, '官方发放积分', 'the buyer-facing ledger stays neutral');
+      assert.equal(ledger?.description, '官方发放');
+      assert.equal(ledger?.request_payload.reason, '官方发放', 'the buyer-facing ledger stays neutral');
       assert.notEqual(ledger?.request_payload.reason, grantReason, 'the private reason is not written to the buyer ledger');
       assert.equal(ledger?.request_payload.actorId, adminUser.id);
       const { rows: [audit] } = await db.query<{ action: string; target_id: string; reason: string }>(
@@ -246,7 +246,8 @@ export async function runOwnlineAdminTests(db: Database, environment: Environmen
         VALUES('pingcode-mock',$1,$2,$3,$2,$4,$5,'CONNECTION_IMPORTED',$6::jsonb,now())`,
       [externalMessageId, connection.id, binding.external_number_id, connection.agent_id, binding.number_id,
         JSON.stringify({ connectionId: connection.id, ownerAgentId: connection.agent_id,
-          upstreamAccountId: connection.id, phoneNumber: binding.phone_number })]);
+          upstreamAccountId: connection.id, phoneNumber: binding.phone_number,
+          sender: 'TELCO', content: '集成测试短信', occurredAt: new Date().toISOString() })]);
       return { externalMessageId, numberId: binding.number_id, phoneNumber: binding.phone_number };
     }
     async function attempt(externalMessageId: string, numberId: string, status: 'FAILED' | 'RETRYING', attempts = 2) {

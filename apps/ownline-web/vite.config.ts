@@ -72,11 +72,12 @@ export default defineConfig(({ mode }) => ({
   appType: 'spa',
   server: {
     host: '127.0.0.1', port: 5198, strictPort: true,
-    proxy: { '/api': apiTarget },
+    // xfwd: pass the real client IP/protocol; the API trusts it only from loopback (TRUSTED_PROXY_IPS).
+    proxy: { '/api': { target: apiTarget, xfwd: true } },
   },
   preview: {
     host: '127.0.0.1', port: 5198, strictPort: true,
-    proxy: { '/api': { target: apiTarget, changeOrigin: false } },
+    proxy: { '/api': { target: apiTarget, changeOrigin: false, xfwd: true } },
   },
   build: mode === 'web' ? { outDir: 'web-dist', copyPublicDir: false } : {
     // Keep the compiled component package watched during site development.

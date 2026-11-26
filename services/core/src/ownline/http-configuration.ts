@@ -6,8 +6,10 @@ import { payssionNotificationBody } from '../payment/notification-body.js';
 /** Use the same host routing and CORS policy for the API runtime and its HTTP integration harness. */
 export function configureOwnlineHttp(app: NestExpressApplication) {
   app.use('/api/ownline/recharge/notify', payssionNotificationBody);
+  app.use('/api/ownline/recharge/epusdt/notify', payssionNotificationBody);
   // PinClode signs timestamp + "." + the exact body bytes; keep them raw for HMAC verification.
   app.use('/api/ownline/webhooks/pingcode', raw({ type: () => true, limit: '64kb' }));
+  app.use('/api/ownline/webhooks/pingcode-app', raw({ type: () => true, limit: '64kb' }));
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
     '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,
@@ -38,11 +40,11 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
     const options = (allowedOrigin: string | false) => ({
       origin: allowedOrigin, credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Idempotency-Key'],
+      allowedHeaders: ['Content-Type', 'Idempotency-Key', 'X-Visitor-Id'],
     });
     if (!origin) { callback(null, options(false)); return; }
     const path = (request.originalUrl ?? request.url).split('?')[0]!.replace(/\/+$/, '');
-    if (path === '/api/ownline/recharge/notify') { callback(null, options(false)); return; }
+    if (path === '/api/ownline/recharge/notify' || path === '/api/ownline/recharge/epusdt/notify') { callback(null, options(false)); return; }
     void scopes.resolve(normalizeHost(request.hostname)).then(scope => {
       const allowed = (scope.kind === 'OFFICIAL' || scope.kind === 'SHOP') && origin === scopes.originFor(scope.host);
       callback(null, options(allowed ? origin : false));

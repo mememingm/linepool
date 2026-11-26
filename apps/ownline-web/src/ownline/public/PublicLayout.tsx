@@ -4,6 +4,7 @@ import { useSiteBrand } from '../site';
 import { useSession } from '../session';
 import { settleHash } from '../../app/router';
 import { L } from '../i18n';
+import { track } from '../analytics';
 
 type NavKey = 'home' | 'buy' | 'plans' | 'help' | 'faq';
 /** Home sections that light up a nav item while they are on screen; the tail search belongs to "pick a number". */
@@ -53,7 +54,7 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
     ? brand.isShop
       ? <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app">{L('我的号码', 'My numbers')}</a>
       : <a className="ol-btn ol-btn-ghost ol-btn-sm" href={session.user.role === 'ADMIN' ? '/admin' : session.user.authKind === 'PINCLODE' ? '/agent' : '/app'}>{session.user.role === 'ADMIN' ? L('管理后台', 'Admin') : session.user.authKind === 'PINCLODE' ? L('代理工作台', 'Agent console') : L('我的号码', 'My numbers')}</a>
-    : <><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/login">{L('登录', 'Sign in')}</a><a className="ol-btn ol-btn-primary ol-btn-sm" href="/register">{L('注册', 'Sign up')}</a></>;
+    : <><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/login" onClick={() => track('cta_click', { button: 'login', position: 'navigation' })}>{L('登录', 'Sign in')}</a><a className="ol-btn ol-btn-primary ol-btn-sm" href="/register" onClick={() => track('cta_click', { button: 'register', position: 'navigation' })}>{L('注册', 'Sign up')}</a></>;
 
   return <div className="ol-app">
     <header className="ol-top" data-scrolled={scrolled || undefined} data-menu={menu || undefined}>
@@ -62,6 +63,7 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
         <span className="ol-nav-ink" aria-hidden="true" data-show={ink ? '' : undefined} style={ink ? { transform: `translateX(${ink.x}px)`, width: ink.w } : undefined} />
         {items.map(item => <a key={item.key} href={item.href} data-nav={item.key} data-on={current === item.key || undefined} data-lit={target === item.key || undefined}
           aria-current={item.key === active && current === item.key ? 'page' : undefined}
+          onClick={() => { if (item.key === 'buy') track('cta_click', { button: 'pick_number', position: 'navigation' }); }}
           onPointerEnter={() => setHover(item.key)} onFocus={() => setHover(item.key)} onBlur={() => setHover(null)}>{item.label}</a>)}
       </nav>
       <span className="ol-spacer" />
@@ -74,7 +76,8 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
     </header>
     {menu && <div className="ol-menu" id="ol-menu" onClick={event => { if (event.target === event.currentTarget || (event.target as HTMLElement).closest('a')) setMenu(false); }}>
       <nav aria-label={L('菜单', 'Menu')}>
-        {items.map((item, index) => <a key={item.key} href={item.href} data-on={current === item.key || undefined} style={{ '--i': index } as CSSProperties}>
+        {items.map((item, index) => <a key={item.key} href={item.href} data-on={current === item.key || undefined} style={{ '--i': index } as CSSProperties}
+          onClick={() => { if (item.key === 'buy') track('cta_click', { button: 'pick_number', position: 'navigation' }); }}>
           <small>{String(index + 1).padStart(2, '0')}</small><span>{item.label}</span></a>)}
         <div className="ol-menu-account" style={{ '--i': items.length } as CSSProperties}>{account}</div>
       </nav>

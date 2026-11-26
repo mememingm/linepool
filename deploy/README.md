@@ -212,7 +212,13 @@ OwnLine 生产部署件：`ownline.env.example`（服务器上填写）、`ownli
 
 本机集成验收仅使用 `npm run test:integration`，默认 LP；`ITEST_SITE=ownline` 切 OwnLine。维护凭据只通过环境注入；runner 创建严格命名的本机 `_itest` 库并在 finally 删除，不允许将测试指向 sandbox。OwnLine 条件迁移还会比较 LP 的实际 schema 定义，确认结构不变。真实 PC 的进货/额度/充值以及支付仍需独立协议、实现与授权，本地 mock 验收不代表已接入。
 
-### OwnLine 自定义 PinClode 接收回调地址
+### OwnLine PinClode 应用级收信 Webhook（2026-11-24 起）
+
+PinClode 改为按应用推送 `sms.received` / `mms.received`：超管在 PinClode「应用服务 → 应用管理 → 收信 Webhook」填写 `<OWNLINE_PUBLIC_BASE_URL>/api/ownline/webhooks/pingcode-app`，把显示的签名密钥写入 `OWNLINE_PC_APP_WEBHOOK_SECRET` 并重启 API。用户（代理）在 PinClode「应用服务 → 短信和彩信」确认接收方并授权接收新短信，不再填写地址或密钥。PinClode 换地址后用户需重新授权。
+
+验签与旧接口相同（`timestamp + "." + 原始正文` 的 HMAC-SHA256，5 分钟窗口，按 `eventId` 去重）。按 `data.subject` 找到 OwnLine 连接后只唤起 Worker 立即拉取；找不到连接时返回 2xx 不入库。彩信正文和附件暂不导入（短信列表不含彩信），收到彩信只唤起拉取并记日志。测试事件和拒绝原因只保存在 API 进程内存，管理后台「服务连接」可查看。不需要迁移。下方旧版按账号路由继续可用，确认新推送正常后可逐个移除。
+
+### OwnLine 自定义 PinClode 接收回调地址（旧版按账号推送）
 
 应用 `066_ownline_pc_webhook_callback_url.sql` 后，代理在“短信推送”第 1 步可以填写并保存完整的 HTTP/HTTPS 回调地址，刷新或重新登录后保留。留空保存恢复部署公网域名与账号令牌生成的默认地址；改地址、重复生成及更换密钥均不轮换现有账号令牌。
 

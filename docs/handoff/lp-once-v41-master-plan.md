@@ -409,6 +409,10 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | DX-D1 | Duplex 专属号家族化、060 追平且 OwnLine/LP 行为保持 | 后端已集成；本轮 Worker 修复后 LP 44/44、OwnLine 61/61、Duplex 62/62，LP/OwnLine schema unchanged；原 4233 条定义等价比较通过。定向构建通过，全仓两命令仍受 LinePool 19 项上游完整性阻塞。RUN-20261116-ownline-26996-duplex-d1；RUN-20261117-ownline-29304-duplex-preview |
 | DX-RUN | Duplex 当前服务状态明确，退役演示后不误报正式可用 | 前端 5228 保持运行；Mock API/Worker 已停止，演示连接/库存退役；正式服务缺密钥且用户选择暂停，当前两种登录及业务 API 均不可用。历史重启验收见 RUN-20261118-ownline-17372-duplex-restart | RUN-20261118-ownline-17372-duplex-real-login-paused |
 | DX-SSO | 号码提供方可从 Duplex 授权登录并落到站内账号页 | 入口、共享授权/会话契约、回调错误、站内 /agent、买家/代理分流代码完成；前端构建及入口实图通过。正式 PC 未启动或联调，用户明确暂停应用与密钥配置 | RUN-20261118-ownline-17372-duplex-real-login-paused |
+| OWN-APP-REVIEW | OwnLine App 审阅 P1–P10、L1–L6 | 源码修复完成。Flutter 静态分析与 Android `assembleDebug` 通过，真机业务场景待验收。RUN-20261125-ownline-12016-app-review |
+| OWN-WEB-SMS-RATE | 多号码买家的轮询不再按号码增发请求，短信权限、旧页与新短信提醒可用 | 本地浏览器用 24 个号码核对全局批量请求、单号轮询、翻页和 429 恢复。只读 SQL 比对 3 个账号、27 个租约，批量与逐号首页各 295 条，结果无差异。RUN-20261125-ownline-12016-web-sms-rate-limit |
+| OWN-WEB-ANALYTICS | 官网事件采集、管理后台数据页及 Worker 清理 | 生产 074 已应用。匿名官网访问上报 HTTP 200，实际入库一条 `page_view`，生产报表代码读到 1 位访问者。管理员 UI 与每日清理周期未实测。RUN-20261125-ownline-12016-analytics-074 |
+| OWN-API-REVIEW | 审阅 OwnLine 网页和 App 共用 API,追踪受影响的客户端行为 | 4 项 P1、19 项 P2、3 项 P3 已全部改代码。后端 `tsc`、契约、网页 `typecheck`/`build:web`、Flutter `analyze` 通过;网页夹具验证趋势统计、历史已读、正文到期隐藏和反馈翻页。资金、并发、072 批次等数据库场景待跑集成测试。RUN-20261125-ownline-12016-api-review、RUN-20261125-ownline-12016-api-review-fixes |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -442,12 +446,27 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 后端 bug 与审查修正 | 现有产物已加载；业务场景待验收 | 历史 F2/F3 回归保留；28780 修复连接池二次借连接、离线快照实际唤醒、只读买家入口及积分 SQL 归属，原类型/构建与实际组件夹具交互通过。32932 本轮重启 API/Worker 加载现有构建，仅完成启动烟测；F1 与资金/离线实际场景仍按专项接续 | RUN-20261117-ownline-32932-start-runtime；RUN-20261117-ownline-28780-db-fixes |
 | OwnLine 前端换肤「回执」 | 已实施；首页/区号页已接实际 API 打开 | 用户选定第三轮预览 B，国风存档不做切换；原类型/构建证据保留。32932 本轮以 5198 打开首页和 /buy/us，实际可售区号数据正常，截图 output/playwright/ownline-start-32932-home.png；其余页面及交易流程未由本轮验收 | RUN-20261117-ownline-32932-start-runtime；RUN-20261117-ownline-receipt-skin |
 | OwnLine 局域网访问 | 本机 Chrome 已验证 HTTPS 首页恢复 | 重启 15433 PostgreSQL 实例后，HTTPS 健康、站点信息和目录接口均恢复为 200。此前 HTTP 与授权回调验收保留。 | RUN-20261118-ownline-7788-lan-cutover-check、RUN-20261118-ownline-30532-https-recovery |
+| OwnLine Worker | 已启动并核对单实例 | 18:03，PID 32892，已连接 15433 | RUN-20261118-ownline-30532-worker |
 | OwnLine 推送配置指引 | 已验收（类型/构建及实际组件） | 代理及后台去除虚构的“发送测试”操作；等待真实短信触发回调，保留已验签回调的正常状态。GET 夹具驱动实际页面自动切换等待→正常，有两张截图；非真实 PC 验收 | RUN-20261118-ownline-21720-push-guide-and-db-review |
 | OwnLine 数据量检查与 HTML | 只读统计完成，HTML 已生成；页面检查按用户要求停止 | 11:33 原库 108,533,439 字节 / 103.51 MiB（PG 104 MB）、113 表、43 张非空、91,469 行；来源短信 15,253，正常 15,156 / 隔离 97。11-16—18 三天入库，短信日期覆盖 11-13—18 六天。默认跳过 ≤10 行的小表，显示 23 张，保留完整清单开关；无业务写入 | RUN-20261118-ownline-21720-db-overview-html |
 | OwnLine 美元钱包与邀请返利 | 已在 sandbox 生效；登录后的实页验收待做 | 迁移 067：钱包单位改为美分，拆分现金余额和赠送金，先扣赠送金，订单记录资金拆分；6% 返利计入赠送金，7 天后结算；官方店新价格。OwnLine 集成测试 83/83（含 OWR1–5），LP 44/44，表结构不变；前后端类型检查和构建通过。sandbox 执行 067 需用户按具体目标授权 | RUN-20261118-ownline-usd-wallet-referral |
 | OwnLine 源码交付 | 已核对提交范围和目标分支 | 本地 `feature/ownline` 共 87 个待提交文件，目标为私有仓库 `unnamed-dev-lab/ming` 的默认分支 `feat/imei-template`。 | RUN-20261118-ownline-30532-publish |
 | Duplex D1 | 代码已集成／全仓验收受阻 | `D:/duplex` / `feature/duplex`；独立配置、家族化、060、DX 契约与同套用例完成；Worker 回归后 LP 44/44、OwnLine 61/61、Duplex 62/62，schema 等价通过，临时库均删除。原上游完整性阻塞待处理，D3/T1/T2 未实施 | RUN-20261117-ownline-29304-duplex-preview |
 | Duplex 正式登录 | 代码已集成；正式启用按用户要求暂停 | 5228 前端运行；Mock API/Worker 停止；2 条 Mock 连接、42 号码、2 店铺、3 演示账号已退役，订单/余额历史保留。前端构建通过；duplex-real.env 缺 PC_CLIENT_SECRET，用户选择 pending，正式服务及授权闭环未验收 | RUN-20261118-ownline-17372-duplex-real-login-paused |
+| 本机 OMP 的 Simular Box | OAuth 授权及 MCP 调用已验证 | `/mcp test box` 验证 36 个工具，`box_list` 返回一台运行中的 `main`；既有会话通过 `/mcp reload` 加载。 | RUN-20261119-ownline-29012-box |
+| OwnLine 迁往 Simular Box | Box `main` 已接管，本机提供局域网 HTTPS 转发 | `192.168.0.101:443` 经 Box CLI 转发到云端 Web 5198；前端、API、Worker 和 PostgreSQL 在 Box。HTTPS 首页和 API 健康从本机取得响应。 | RUN-20261119-ownline-29012-box-cutover；RUN-20261119-ownline-29012-box-lan |
+| OwnLine Box 出站 | API 与 Worker 已加载 Box 出站代理 | systemd 环境直连 PinClode 返回 `ENETUNREACH`；加载 Box 代理与 CA 后可建立 HTTPS 并收到上游响应。局域网健康、站点和目录接口均为 200。 | RUN-20261119-ownline-29012-box-egress |
+| OwnLine Box Worker | 官方店同步和收件正常，账号 36 待重新授权 | Box Worker 运行；账号 18 同步成功，近 20 分钟导入 45 条。账号 36 `REFRESH_REJECTED`。本机 HTTPS 转发已停用 Box 上游连接复用。 | RUN-20261119-ownline-29012-box-worker |
+| OwnLine Box 前端 | 已发布本机的结账快捷充值改动 | 局域网入口加载 `index-DMzfKS0E.js`，结账包 `Checkout-BJsIvFCi.js` 含快捷充值弹窗。 | RUN-20261119-ownline-29012-box-quick-top-up |
+| PingCode 源码副本 | 已克隆 | `D:/PingCode-github`，`main` 与 `origin/main` 一致，工作区干净，HEAD `10f36e1`。 | RUN-20261119-ownline-32436-01 |
+| PingCode 公开应用 API 文档 | 已导出 Markdown | `output/reports/pinclode-application-api.md`，核对 7 个业务接口、速查表 12 个接口和 20 处代码示例。 | RUN-20261119-ownline-32436-02 |
+| OwnLine 腾讯云部署 | `www.mime.monster` 已运行 `20261125-logo-a` | 网页 Logo 从 `20261124-1945` 发布。API、Worker 运行，公网健康接口返回 `ok/ok/real`。[接手说明](OWNLINE-TENCENT-HANDOFF.md) | RUN-20261125-ownline-464-logo-release |
+| OwnLine APK 发布传输 | 本机代理和终端进度已验证 | 腾讯云 SSH 通过 `127.0.0.1:7897`，发布脚本启用 SCP 进度。线上清单为 `0.7.2 (18)`，整包上传速率待下次发版实测。 | RUN-20261125-ownline-12016-01 |
+| OwnLine 网页 Logo | A 版已上线并通过实页验证 | 首页浅色和深色页眉、登录页和标签页图标已核对。 | RUN-20261125-ownline-464-logo-release |
+| OwnLine App 审阅修复 | 本地源码、静态分析及 debug 构建通过 | 全部 16 项已回填报告。下一步按报告做真机回归，未安装或发布。 | RUN-20261125-ownline-12016-app-review |
+| OwnLine 网页短信限流 | 源码、本地构建与浏览器回归通过 | 24 个号码时每分钟自动短信读取约从 126 次降到 11 次。待授权同步发布 API 和网页，无迁移。 | RUN-20261125-ownline-12016-web-sms-rate-limit |
+| OwnLine 网页埋点 | 已上线，生产上报与报表服务通过 | 腾讯云 `ownline_sandbox` 应用 074，沿用 `20261125-1420-feedback`。管理员登录后的实页验收待补。 | RUN-20261125-ownline-12016-analytics-074 |
+| OwnLine 网页与 App 共享 API 审阅 | 26 项已修复,本地静态与网页回归通过 | P1 支付补账、停用店在途充值、试用并发、漏斗报表均已改。无新增迁移,但反馈状态更新与短信读接口改变了契约,后台/网页/App 与 API 需同批发布。集成测试与真机场景待做。 | RUN-20261125-ownline-12016-api-review-fixes |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2445,6 +2464,159 @@ ALTER TABLE upstream_accounts
 - 验证：npm run duplex:web:build 退出 0，含 contracts 构建、前端类型检查与生产构建；Agent 按需包 gzip 2.35KB。Playwright 实际观察登录入口，截图 output/playwright/duplex-real-login-17372.png。未运行测试、迁移、seed 或真实 PC 请求；没有正式 SSO 闭环验收声明。
 - 用户暂停：在需要正式应用和密钥时，表单返回 setup=pending，应用编码框回复「这个暂时不搞」。按明确暂停意图处理，保留代码及 Mock 退役状态；没有将这段回复写为应用编码。恢复需用户明确继续，填写有效 PC_CLIENT_SECRET、确认实际 PC_APPLICATION_ID，并使用 LOCAL_SANDBOX=false 的 real 配置启动与验收。
 - 边界与交接：共享 Mock 实现继续供其他站点及集成夹具使用；没有删除旧订单、资金记录或改其他站点现场；未提交/推送/建分支。更新第 8/9 节、CURRENT、DUPLEX-CURRENT、原后端报告第 12 节，证据 services/core/.local/duplex-real-cutover-17372.json。只读 scout 因上游服务错误未产出，父代理直接完成必要代码核对。
+#### RUN-20261118-ownline-30532-worker
+
+- 用户要求启动 OwnLine Worker。核对既有 Worker 属于 Duplex 后，在 `services/core` 执行 `node .local/run-ownline-32932.mjs worker`，服务 `proc://ownline-worker-30532` 已就绪。
+- 18:03 日志显示 `site=ownline role=worker mode=real scope=agents`。系统核对唯一 OwnLine Worker PID 32892，与本地 15433 建立四条连接。18:01 两个 API 端口无监听，网页业务恢复需启动对应 API。
+
+#### RUN-20261119-ownline-29012-box
+
+- 用户要求把 Simular Box 接入 AI。Box 1.2.1 安装器不支持 OMP，采用 OMP 用户级 `~/.omp/agent/mcp.json`，以 Streamable HTTP 接入 `https://mcp.box.simular.ai/mcp`。
+- 用户在浏览器完成 OAuth 授权。OMP 报告重新连接成功，`/mcp test box` 返回 36 个工具，实际只读调用 `box_list` 返回一台运行中的 `main`。既有 OMP 会话用 `/mcp reload` 加载，打开新会话也可加载。
+
+#### RUN-20261119-ownline-29012-box-prep
+
+- 用户选择整站迁移的准备阶段，并自行负责验收。Box CLI 完成用户授权。`main` 为 Ubuntu 24.04 x64，已提供 Node 24.21.0。上传 `af8d5e1` 源码，`npm ci` 和后端编译完成。云端前端重建遇到上游文件哈希差异，已原样补传本机对应上游文件，并直接上传本机 HTTPS 服务当前使用的前端产物。程序入口 `/workspace/ownline/current`。
+- PostgreSQL 18.7 服务端与客户端安装命令退出 0。通过 `create_main_cluster = false` 跳过自动初始化，等待授权后创建目标集群和恢复业务库。Box 的私有配置目录为 `/workspace/ownline/config`。
+- 本机继续使用 `https://192.168.0.101/` 和同源 `/api/pc/auth/callback`。Box 切换时应使用实际指向 Box、浏览器可达的入口，首页与 PinClode 登录回调一并更新。数据库、私有配置和本机服务保持原状；未在 Box 启动 OwnLine。后续需确认入口和切换窗口，再迁移数据库并启动唯一 Worker。
+
+#### RUN-20261119-ownline-29012-box-cutover
+
+- 用户报告已自行验收并要求本机停服务，随后明确确认由 Simular Box `main` 接管。同意迁移本机 `127.0.0.1:15433/ownline_sandbox` 的数据及所需配置，保留本机原库；未指定 Box HTTPS 地址。
+- 停止本机 OwnLine Web（25920）、API（22040）及 Worker（19312/35464）。原机已无 OwnLine 启动进程，15433 PostgreSQL 仍在运行。停机后导出的业务库归档为 15,831,667 字节，已在 Box 的同名回环库以单事务恢复，临时归档已清理。Linux 目标使用 ICU `zh-Hans-CN` 代替 Windows 中文排序规则；本轮没有执行迁移文件。
+- Box 已启用 systemd Web、API、Worker 和 PostgreSQL，监听 `127.0.0.1:5198`、`127.0.0.1:3030`、`127.0.0.1:15433`。Worker 日志为 `site=ownline role=worker mode=real scope=agents`。本次核对服务启动状态，切换后的业务验收由用户操作。PinClode 首页、登录回调和 Webhook 公网入口待 Box HTTPS 地址确定后切换。
+- 回退先停 Box Web、API 和 Worker，确认迁移后新增数据的归属，再从原机 `services/core` 以 `node .local/ownline-lan-https.mjs api`、`node .local/ownline-lan-https.mjs web` 和 `node .local/run-ownline-32932.mjs worker` 恢复，避免在两处同时运行 Worker 或丢失云端新增数据。
+
+#### RUN-20261119-ownline-29012-box-lan
+
+- 用户要求自己和同一局域网的同事访问。原地址 `https://192.168.0.101/` 由本机 `ownline-box-lan-relay` 接收，仅允许 `192.168.0.0/24`，经已授权的 Box CLI 转发到 `main` 的 `127.0.0.1:5198`。本机运行脚本为 `services/core/.local/ownline-box-lan-proxy.mjs`，使用 `D:/nodejs/node.exe` 和其已放行的 WLAN 入站规则。业务进程仍在 Box。
+- Box 的 API 通过 systemd drop-in 配置同源 HTTPS 和 `/api/pc/auth/callback`，沿用此前配置的 PinClode 回调地址。访问电脑需信任 `output/OwnLine-LAN-Root.cer`。本机已安装该根，HTTPS 首页返回入口脚本，`/api/health` 返回 HTTP 200 和 `database=ok`。其他电脑的连通性、实际登录和 Webhook 由用户验收。
+
+#### RUN-20261119-ownline-29012-box-egress
+
+- 用户报告普通登录正常、PinClode 回调显示 `PC_TRANSPORT_UNKNOWN`，并询问其他服务访问。该错误由回调在交换授权码或查询应用状态的上游 HTTP 传输异常产生。同一 Node 版本在终端可经 Box 代理访问 PinClode，无代理的 systemd 环境返回 `ENETUNREACH`。复用 `/etc/environment.d/90-cocoonbox-proxy.conf`，为 OwnLine API 和唯一 Worker 增加 systemd drop-in，重启两服务。
+- 两个新进程均加载代理、`NO_PROXY` 及 Box CA。按这组环境发无凭据请求，PinClode 页面返回 200；SSO 接口对本地及 Box 的 HEAD 均返回 403。未重放授权码或代用户登录，完整登录由用户从入口重新发起。已有连接记录仍有一条 `PC_TRANSPORT_UNKNOWN` 和一条 `REFRESH_REJECTED`，未改连接或令牌。
+- Box 的 Web、API、Worker、PostgreSQL 均为 active，无失败 systemd 单元。局域网首页和 `/api/health`、`/api/ownline/site`、`/api/ownline/catalog/summary` 均为 200。本机 3030/3043/5198 旧站点端口、3058 旧 Webhook ingress 及 LP/ONCE 所检查端口均无监听。Box 的 OwnLine Web 和 API 只绑定回环，本地浏览器使用局域网 HTTPS 入口。
+
+#### RUN-20261119-ownline-29012-box-worker
+
+- 用户报告页面「服务暂不可用」并询问 Worker。Box 上 Worker PID 4909 正常运行，未重启。只读核对：官方店 PinClode 账号 18 在北京时间 15:14 完成号码同步，近 20 分钟 `CONNECTION_IMPORTED` 45 条，最后导入于 15:16:33。`SOURCE_RESOURCE_ISSUE` 对应 130 条 `RESOURCE_EXPIRED`。账号 36 为 `REAUTH_REQUIRED / REFRESH_REJECTED`，需用户使用该账号重新通过 PC 登录。
+- 本机转发曾反复记录 `socket hang up`。对 `services/core/.local/ownline-box-lan-proxy.mjs` 停用 Box 上游 HTTP 连接复用并重启 `ownline-box-lan-relay`。切换后健康、目录、代理页均 HTTP 200，未登录的收件接口按预期为 401。截图未包含具体请求，无法将这条页面错误确定为某个接口或代理断连。
+
+#### RUN-20261119-ownline-29012-box-quick-top-up
+
+- 比对本机与 Box，差异为 `Checkout.tsx`、`MockPaymentPage.tsx` 和新增 `QuickTopUp.tsx`。从包含本机改动的 ovnfs 副本执行 `npm run ownline:web:build` 成功，上游 117 个文件一致。通过 Box CLI 发布静态文件，保留旧资源并原子替换 HTML。旧 HTML 备份在 `/workspace/ownline/current/apps/ownline-web/web-dist.quick-top-up.fRqI5G/index.previous.html`。
+- 局域网 HTTPS 已返回新 HTML 入口 `index-DMzfKS0E.js` 及包含 `Top up balance` 的 `Checkout-BJsIvFCi.js`。业务充值和付款留给用户验收。API、Worker 和数据库未操作。
+
+#### RUN-20261119-ownline-32436-01
+
+- 用户授权拉取 `https://github.com/unnamed-dev-lab/PingCode.git`。`D:/PingCode` 已存在，新副本克隆到 `D:/PingCode-github`。
+- `git clone` 成功。`git status --short --branch` 返回 `main...origin/main`，工作区干净；`git log -1` 返回 `10f36e1`。本轮无阶段验收项或后续操作。
+
+#### RUN-20261119-ownline-32436-02
+
+- 用户指定 PinClode 公开应用接入页，已提取该页正文到 `output/reports/pinclode-application-api.md`。登录时序图以原页文字描述保留。
+- 核对 Markdown 与原页提取结果，保留 7 个业务接口详情、12 个接口速查条目、20 处代码示例及全部表格行。仅抓取文档页面，无业务 API 调用。本轮无阶段验收项或后续操作。
+
+#### RUN-20261119-ownline-29012-tencent
+
+- 用户指定迁移本机 OwnLine 到 `ubuntu@43.153.7.111`，使用 `www.mime.monster`，并自行处理 Box 和 PinClode 应用地址。腾讯云安装 Node 24.21.0、PostgreSQL 18、Nginx、Certbot。部署本机构建 `ba0a51b`，路径 `/srv/ownline/current`；业务配置在 `/etc/ownline/runtime.env`。公网站点使用生产模式，模拟充值关闭。
+- 快照来自 Windows `127.0.0.1:15433/ownline_sandbox`，在腾讯云同机 `127.0.0.1:5432/ownline_sandbox` 单事务恢复，台账 64、用户 18、订单 14、号码 5132。保留原库，未运行迁移文件。Box 列表已无 `main`，腾讯云随后启动唯一 Worker；Nginx、API、Worker、PostgreSQL 和 Certbot 定时器均 active。API 与 PostgreSQL 仅监听回环。
+- 用户放行公网 TCP 443，Let’s Encrypt 证书已签发，启用定时续签与续签后重载。独立浏览器呈现 OwnLine 首页，`/api/health`、`/api/ownline/site`、`/api/ownline/catalog/summary` 均 200；无授权状态的回调按预期 303 至新域名。PinClode 应用首页为 `https://www.mime.monster/`，登录回调为 `https://www.mime.monster/api/pc/auth/callback`，由用户登记。现有账号 1、18、36 都为 `REAUTH_REQUIRED / REFRESH_REJECTED`；需重新登录，优先官方店账号 18。Webhook 有一条自定义地址，需要在 OwnLine 和 PinClode 中同步新地址。
+
+#### RUN-20261120-ownline-mobile-m1
+
+- 用户决定（2026-11-20）：移动端用 Expo/React Native，先做安卓，并让指挥直接动手做。任务单 `D:/工作文档/ownline/任务单/ownline-mobile-expo-task.md`。
+- 新增 `apps/ownline-mobile/`（Expo SDK 58、RN 0.88、expo-router、TanStack Query），独立安装，不加入根 workspaces，根 package.json/lockfile 未动。买家专用：登录、我的号码（未读数，15 秒刷新）、短信页（最新验证码置顶，一键复制，打开时 5 秒刷新，查看即标记已读）、设置（账号、中英文切换、转发目标只读、退出）。不含任何购买、充值入口；代理和管理员账号会被提示去网站。
+- 后端零改动、无迁移：App 复用网站会话 cookie，写请求带站点 Origin 通过来源校验。用到的接口：`/auth/me|login|logout`、`/ownline/leases`、`/ownline/leases/:id/messages(+/read)`、`/ownline/forwarding/targets`，响应用 contracts 校验。Metro 用自定义 resolveRequest 让 contracts 内的 zod 从 App 解析。
+- 验证：`tsc --noEmit` 0；expo-doctor 20/20；`expo export --platform android` 打包成功（hbc 3.5MB，输出在会话临时目录）。未在真机或模拟器上运行：本机没有 Android SDK 和 adb，也没有连真实站点登录。
+- 下一步：用户在手机装 Expo Go（SDK 58），`.env.local` 填 `EXPO_PUBLIC_API_BASE`，执行 `npx expo start` 扫码实测；要出 APK 需先装 Android Studio。推送（设备令牌迁移和真实推送服务）放到 M2，需单独授权。未提交。
+
+#### RUN-20261120-ownline-shop-payment-a
+
+- 用户决定（2026-11-20）：代理不收平台费；代理店收款走方案 A，每个代理店用自己的 Epusdt 商户（PID），买家充值直接到代理地址，平台不经手、不结算。代理在工作台申请，平台开 PID 后开通。腾讯云直接真实运行。
+- 实现，未加迁移：新增 `ownline/shop-payments.ts`，每个店的 PID/密钥放在服务器文件 `OWNLINE_SHOP_PAYMENTS_FILE`（JSON，按店铺 ID；修改时间变了就重新读取，不用重启；密钥不进数据库）；申请和驳回记在 `admin_audit`（`OWNLINE_PAYMENT_APPLY/REVIEW`，target `shop/<id>`）。`recharge.ts` 按访问域名选用店铺商户，订单 meta 记 `shopId`；回调仍走官方域名，按订单的店铺验签，配置缺失回 503 让网关重试。新增 `ownline/hosting-contribution.ts`（后台按 PC 账户统计在租+保号 ×1U/月，只读）。前端：代理「收款开通」页、恢复「店铺域名」页；后台「代理收款」「托管贡献」页；买家余额页在代理店开通收款后显示充值。`deploy/ownline-add-shop-domain.sh` 为代理域名签 Let’s Encrypt 证书，并按官方 443 配置生成站点。
+- 验证：api typecheck/build、web typecheck/build 退出 0。集成测试未跑成：本机 15433 连接 `ECONNRESET`，原因是内存不足，和上午一样。新 SQL 在线上库只读事务里执行通过（账户 18：同步 5354、上架 71、在租 13；账户 36 代理店「高玩1号店」：在租 1，还没有主域名）；`admin_audit` 无触发器，`ownline_app` 有插入权限。
+- 用户授权提交并发布（17:3x）。提交 `3628f14`（方案 A），以及 `5efc406`：库存「一键上架全部」，`POST /api/ownline/agent/numbers/list-all`，条件同在售池补号，不限数量；线上只读核算官方店一次会上架 4558 个。从提交导出干净代码构建：只读基线 vendor/public/catalog 从工作区原样复制，仓库 autocrlf 导致导出的换行与锁文件不一致；verify:upstream 通过。腾讯云新版本 `/srv/ownline/releases/5efc406`，从 `8a9c951` 复制：后端和契约整份替换，前端换 17 个文件、删 16 个，与本地构建逐文件哈希一致。新建 `/etc/ownline/shop-payments.json`（`{}`，root:ownline 640），runtime.env 加 `OWNLINE_SHOP_PAYMENTS_FILE`，备份 `runtime.env.bak-20261120-173259-shop-payments`。切换后重启 API/Worker：health ok/ok/real，新接口未登录 401，list-all 无来源 403，首页 `index-DGB0ito9.js`，重启后 90 秒内无错误，只有一个 Worker。保留上一版 `8a9c951`；回退时切回软链接并还原备份。
+- 未验证：代理店真实付款，用户安排同事测；代理申请、驳回和一键上架尚未实页操作。代理域名证书按每次申请分别执行 `deploy/ownline-add-shop-domain.sh`；当前唯一代理店「高玩1号店」还没有主域名。
+
+#### RUN-20261119-ownline-29012-tencent-handoff
+
+- 用户要求为另一位接手者编写交接。新增 [OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md)，整理访问入口、服务与配置路径、数据来源、部署状态和 PinClode 待办。全局与 OwnLine 现场均新增文档入口。运行事实沿腾讯云切换记录，后续优先登记新登录回调并重新授权官方店账号 18。
+
+
+#### RUN-20261125-ownline-12016-01
+
+- 2026-11-25，`ownline-12016`，本地改动。用户要求在本次 APK 传完后，为腾讯云 SSH 配置本机代理，并显示后续发布的上传进度。
+- 改动前，线上 `latest.json` 返回 `0.7.2 (18)`，本机查看不到该发布脚本或 `scp` 进程。`127.0.0.1:7897` 已在监听。
+- 本机 `~/.ssh/config` 已为 `43.153.7.111` 配置 Git for Windows `connect.exe` 的 SOCKS 代理。`deploy/ownline-app-release.sh` 去掉 `scp -q`。
+- `ssh -G` 显示代理命令生效。Windows OpenSSH 与 Git Bash 均以既有主机密钥严格校验、批处理模式登录成功。`bash -n deploy/ownline-app-release.sh` 通过。Git Bash 中 SCP 只读下载更新清单，终端观察到百分比、速率与 ETA，清单为 `0.7.2 (18)`。
+- 本轮未重新发版、写服务器发布目录、操作数据库或提交。代理是连接前提，实际 APK 上传速率待下次发版时观察。
+- 已同步第 9 节和 `CURRENT.md`、`OWNLINE-CURRENT.md`。本轮无 R0–R5 验收项。
+
+#### RUN-20261125-ownline-464-logo
+
+- 用户发来旧页眉和标签页图标截图，要求重试替换。公开站点入口 `index-DxLgI78I.js` 内嵌旧页眉和旧 favicon。本地此前只重建组件库，网站产物仍包含旧图形。
+- `npm run build:web --workspace @ownline/ui-react` 成功，生成 `index-Dati8V2K.js`。Playwright 用本地站点响应验证了首页浅色和深色下的新页眉标志、可加载的 favicon 以及登录页小标志。
+- 本轮在本地构建和预览。官网发布待用户授权，届时从线上对应基线仅带入 `ownline-mark.svg`、`ownline-mark-small.svg` 和 `favicon.svg`。本地整包包含其他未发布的工作区改动。
+
+#### RUN-20261125-ownline-12016-app-review
+
+- 用户要求执行 `output/reports/ownline-app-code-review-20261124.md`。保留已有工作区改动，修复 P1–P10、L1–L6，范围为 Flutter App 与 Android 原生配置。
+- `flutter analyze --no-pub` 输出 `No issues found!`。`flutter build apk --debug --no-pub` 完成 `assembleDebug`，生成 `apps/ownline_app/build/app/outputs/flutter-apk/app-debug.apk`。
+- 已把逐项结果、文件清单和真机用例回填原报告。真机待核对弱网续费重放、自选号关窗、两号码前后台收码、同卡来码、充值和更新弹窗。本轮未安装、发布、提交、运行测试脚本或操作线上业务。
+
+#### RUN-20261125-ownline-464-logo-release
+
+- 用户授权仅发布 Logo。以线上 `20261124-1945` 为基线生成 `20261125-logo-a`，替换入口模块内的三个 SVG，并重新命名入口和依赖它的模块以避开一年期静态缓存。原静态资源保留。
+- 发布前校验入口摘要并原子切换 `current`。公网 HTML 引用 `index-DxLgI78I-logo-02641abb2ac3.js`，资源 SHA-256 与发布包一致，原资源仍返回 200。Playwright 验证首页两种主题的页眉、可解码的 favicon 与登录页 Logo。
+- 本次发布范围为静态资源。API 和 Worker 持续 active，公网健康接口返回 `ok/ok/real`。可将 `current` 原子切回 `20261124-1945` 回退网页版本。
+
+#### RUN-20261125-ownline-12016-web-sms-rate-limit
+
+- 用户看到号码详情的「尝试太频繁」。线上访问日志可见 24 个租约在同一分钟产生 126 次短信读取，其中 102 次为 429。原买家全局收件箱每 12 秒逐号请求，号码详情每 10 秒另查当前租约。
+- 新增买家 `GET /api/ownline/inbox`，每个租约仍取最近 30 条，复用原送达记录及租期可见性条件。在本地网页的全局收件箱、通知与号码摘要共用这一批数据。详情保留按租约查询及历史翻页，两个读取接口各自遵守 429 的 `Retry-After`。
+- 共享契约、API、OwnLine 网页构建及网页 `tsc --noEmit` 通过。本地浏览器加载构建产物，以 24 个号码的模拟数据验证初次读取和首轮刷新合计 2 次收件箱请求、2 次当前号码请求，其余号码无逐号请求。历史翻页、429 冷却与自动恢复、其他号码的新验证码提醒均通过。线上只读 SQL 对 3 个账号、27 个租约比对，新旧各 295 条且差异为 0。
+- 本轮无数据库迁移或业务写入。官网待授权同步更新 API 与网页。工作区有其他未发布改动，发布时从线上基线提取本轮补丁。
+
+#### RUN-20261125-ownline-12016-analytics-release
+
+- 用户授权上线网页埋点，短信限流由另一会话发布。基于 `4137a3d` 的 OVNFS 隔离目录 `O:/ownline-analytics-release`，从 `7139192` 取埋点相关源码，保留生产已有的邀请下载和 Logo，排除反馈、短信限流及独立清理改动。
+- 共享契约、API/Worker 和网页构建通过，上游 117 文件校验通过。对隔离构建与线上 20 个非埋点 API 模块做换行归一化比较，内容一致。候选以 `20261125-logo-a` 为比对基线，切换前需确认其他会话的发布状态。
+- 本地归档 `output/ownline-analytics-release-candidate.tar.gz` 已核对包含网页、API/Worker、契约及 074。SHA-256 `36bc28230cb9f64002bdcd367c74841b0dd942b1aadd7204e93136d3c802b486`。
+- 腾讯云 `ownline_sandbox` 只读核对：075 已登记，074 未登记，`ownline_analytics_events` 和 `ownline_forward_verifications.analytics_visitor_id` 均不存在，转发表属主为 `ownline_owner`。仓库规则禁止远程迁移，未执行 074、未上传或切换服务。由生产数据库维护人员应用并核对 074 后，再发布 API、Worker 和网页，并验收上报入库及管理报表。
+
+#### RUN-20261125-ownline-12016-analytics-live-check
+
+- 用户明确授权执行 074 后上线。腾讯云现已运行 `20261125-1420-feedback`，API 和 Worker active，发布产物包含埋点网页、API 控制器和 Worker 清理模块。公网 `GET /api/ownline/admin/analytics` 无会话返回 `401 UNAUTHENTICATED`。
+- 生产库查询结果为 074 台账、`ownline_analytics_events` 和 `ownline_forward_verifications.analytics_visitor_id` 均缺失。074 原文件 SHA-256 `412f36360f7c0e27c3dfb04ebb90b41eac120db313f6bda90d8a34919d9170ff`。仓库 `AGENTS.md` 禁止远程库迁移，本会话只读，未更换发布目录或重启服务。
+- 前一轮候选包的基线是 `20261125-logo-a`。当前版本已有埋点与同批上线的反馈和短信限流，沿用当前线上代码。074 由数据库维护人员应用后，检查事件持久化与管理员报表。
+
+#### RUN-20261125-ownline-12016-analytics-074
+
+- 用户明确授权一次性例外，在腾讯云生产 `ownline_sandbox` 执行 074 后启用埋点。迁移前备份 `/srv/ownline/backups/pre-074-20261125-151354.dump`，54,532,411 字节，权限 600，`pg_restore` 目录及数据流校验通过。
+- `ownline_owner` 持标准迁移事务锁，于北京时间 15:14:28 单事务应用并登记 `074_ownline_analytics_events.sql`。SHA-256 `412f36360f7c0e27c3dfb04ebb90b41eac120db313f6bda90d8a34919d9170ff`。核对事件表、转发关联列以及 `ownline_app` 的表读写和序列使用权限。072 未执行，075 保留。
+- 沿用 `20261125-1420-feedback` 的网页、API 和 Worker。API、Worker 均 active，公网健康 `ok/ok/real`。浏览器匿名访问上报 HTTP 200，生产库实际读到 1 条 `page_view`。线上报表代码以 `ownline_app` 只读执行，返回 9 个漏斗步骤、1 位访问者。管理员登录后的「数据」页及 180 天清理周期未实测。
+
+#### RUN-20261125-ownline-12016-api-review
+
+- 范围：用户要求审阅 OwnLine 网页和 App 使用的后端。以本地 `56126e0` 为工作区基线，复核近期发布及相关共享实现。腾讯云发布交接记录中的服务端、网页和 App 提交分别为 `c43becf`、`ad7b3cb`、`63762a5`。本轮证据为源码、契约和部署交接，未做运行复现。
+- P1：已验签的 Epusdt `PAID_UNCREDITED` 缺少补账入口；代理店一旦停用，旧充值单无法按原商户验签；体验号在买家检查及加锁顺序上与付费买号存在竞争；埋点漏斗用独立人数相除，比例超过 1 时整个报表返回 500。
+- 其他：充值取消依据可能滞后的状态，成功充值可能误进人工队列；首条短信埋点在投递事务内等待另一条连接，JSON 转发会跳过租期内收到但晚发的短信；购赠奖励、兑换并发、补货候选、反馈并发及分页、登录埋点阻塞等需要后续修复。客户端路径另暴露保号期间晚到短信、短信缓存保留、已读和统计缺口。
+- 接续：先修四项 P1 和首条短信投递阻塞。072 仍未部署，其冲突记录清理应在 `LIMIT` 前过滤已清理记录。未改业务代码，未运行业务测试，未执行迁移、生产调用或发布。
+- 完整问题清单、严重度和源码位置见 [OwnLine 网页与 App 共享后端代码审阅](../../output/reports/ownline-api-code-review-20261125.md)。
+
+#### RUN-20261125-ownline-12016-api-review-fixes
+
+- 用户要求「先帮我修复这些问题」,范围即上条 RUN 的 26 项。按支付/活动/报表/投递/反馈/App 六片并行实施,每片独占文件,主会话统一核验。
+- 资金与交易:P1-01 用已持久化的签字付款证据补账;P1-02 旧单按原商户验签(新单仍要求店铺可用);P1-03 体验号与付费买号统一买家→钱包→交易锁序;P2-02 取消除网关复核;P2-03 无签名查询不能降级已确认付款;P2-05 首单门槛只作用于首笔现金订单;P2-06 冲突映射为 409。
+- 报表与埋点:P1-04 转化率改用前一步同期人群,四条漏斗路径一致;P2-07 兑换去重计数;P2-12 登录埋点移出响应链路;P2-01 首条短信改为提交后执行。
+- 短信与投递:P2-04 到期后仍按已记录投递事实发完队列;P2-19 冲突清理把条件移到 `LIMIT` 前;P3-03 全链路保留微秒;P3-02 新增 `GET /api/ownline/inbox/daily`;P2-11 读接口返回 `contentExpiresAt` 且超期不回正文;P3-01 网页与 App 按展示 ID 补标已读;P2-10 保号期按消息数变化补拉。
+- 反馈与客户端:P2-13 每账号锁内计数;P2-14 游标分页;P2-15 条件更新;P2-16 App 按 UTF-16 预校验;P2-17 重置改为已受理;P2-18 iPad 桌面模式走网页注册;P2-09 结果未定时遇 429 保留幂等键。
+- 验证:`contracts:build`、`api build`(tsc)、`ownline_web typecheck` 与 `build:web`、`flutter analyze`(0 issue)全部通过,上游 117 文件校验 unchanged。用隔离静态夹具(临时 Express,不进仓库,已停)在真实 Chrome 核对:30 天趋势读到 64 条/37 个验证码,历史翻页后旧短信被补标已读且未读数归零,`contentExpiresAt` 到期后正文替换为已清除提示,反馈列表显示分页控件。
+- 未做:未跑集成测试(`5433`/`15433` 均无监听),未执行迁移、未调用生产、未提交或发布。契约变化要求后台/网页/App 与 API 同批上线;无新增迁移。
+- 下一步:起本地测试库后跑 `npm run test:integration`(ITEST_SITE=ownline)覆盖资金、并发和投递;真机回归 App 收码、保号期晚到短信与离线缓存。
+
 
 ## 11. 给后续 agent 的启动提示词
 
@@ -2560,3 +2732,22 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 - 验证：根目录 `npm run api:typecheck` 退出 0。未运行测试，未构建运行产物，未连库，未启停 API/Worker/5198/PG，所以运行中的服务仍是旧代码。
 - 行为变化：管理员删除一个不存在或非 OwnLine 的连接 webhook，原来返回成功并写审计，现在返回 404。
 - 下一步：在服务授权范围内 `npm run api:build` 后重启 API，验证推送收信、测试事件和删除回调仍正常。未提交。
+
+#### RUN-20261119-ownline-security-hardening
+
+- 范围（用户授权「都执行」）：参照同事 NumDock 做 OwnLine 安全加固三项；071 迁移仅授权到本机 `127.0.0.1:15433/ownline_sandbox`。
+- ① 真实客户端 IP：Vite 代理 `xfwd: true`，`TRUSTED_PROXY_IPS="127.0.0.1,::1"`；同一邮箱 15 分钟失败 10 次锁定（`authentication.ts`）；前端 RATE_LIMITED 文案。实测同 IP 第 11 次 429、伪造 XFF 无效、不同 IP 分桶、同邮箱跨 IP 第 11 次 429。
+- ② Cookie：生产或 HTTPS 请求加 Secure（`authentication.ts`、`pc/authorization.ts`）。`NODE_ENV` 保持 development——模拟充值依赖它；上线公网前须接真实支付并切 production。
+- ③ 071 短信保留期 30 天 + 运营台读取记录（详见 OWNLINE-CURRENT 顶部）。台账 63→64，表 122。
+- 另修：管理员开关时长/保号时长 admin_audit.target_id 为 NULL 导致 500（`selfserve.ts`、`hold-plans.ts`）。PG 15433 11:17 异常退出，11:39 原目录重启恢复，日志改为 `postgres-ownline-20261119.log`。局域网地址改 192.168.0.101，新根证书。
+- 验证：api/web typecheck、api build、LAN 静态构建退出 0；未运行测试脚本。3043、443、唯一 Worker 运行，health 200。
+- 阻塞/下一步：上线前切 production + 真实支付；Webhook（账号 18 地址）按用户要求延后；迁移到另一台电脑见 `docs/handoff/ownline-move-to-remote-pc.md`。
+
+#### RUN-20261123-ownline-31680-review-fixes-deploy
+
+- 依据：用户要求按另一份审阅批注实施剩余修复、提交并更新腾讯云；批注见 `output/reports/ownline-review-fix-task.md` 末段。
+- 后端：`delivery.ts` 付费时段查询加号码 advisory 锁、失败可重试、转发入队失败记录为可重试、已清理/不完整回执置终态；`ordering.ts` 租期起点改用加锁后 `clock_timestamp()` 微秒值、返利参与者升序加锁、账单 `kind`/`tz`/`summary`；`referral.ts` 同序锁与十分钟退避、精确游标；`term-pricing.ts` 补货不复活手动下架；`pc/worker.ts` OwnLine 库存失败不阻断短信拉取；`sms-retention.ts`/`webhook-inbox.ts` 支持 072 前的安全降级；新增 `072_ownline_sms_receipt_retention.sql`（未执行）。
+- 客户端：Flutter 会话隔离、Cookie 队列、开卡尝试持久化重放、续费实际到期、充值单飞、账单 mounted；Web 结账快捷充值脱离锁号分支可恢复、账单服务端筛选与账户级汇总、返利分页。
+- 验证：`flutter analyze` 0；`api:typecheck`、`api:build`、`build:web` 通过。未运行集成测试（本机 15433 未就绪）；未做真机交易。
+- 提交：`2acd9c235d`。发布：`/srv/ownline/releases/2acd9c235d`，API/Worker 重启，health `ok/ok/real`，home/site 200，单一 Worker；旧版 `b83b56b` 保留。APK `0.6.2+8` 由并发会话发布。
+- 阻塞/下一步：迁移 072 需对具体数据库另行授权后应用；应用前勿让旧 Worker 继续写。真机复验开卡断网恢复、USDT 已付待入账、网页已读后 App 刷新。

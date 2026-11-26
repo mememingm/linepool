@@ -1,10 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
+  AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, CreditCard, Server, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
+  ChartNoAxesColumn, MessageSquareText,
   RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, UserPlus, Users as UsersIcon, XCircle,
 } from 'lucide-react';
 import type { OwnlineAdminNumber, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
-import { api, errorText } from '../api';
+import { api, errorText, idempotencyKey } from '../api';
 import { loginHref, logout, useSession } from '../session';
 import { Button, Card, CopyButton, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
@@ -14,18 +15,27 @@ import {
   exportCsv, greeting, todayLine, useAgo, useDaily, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import { AdminRechargeRecords } from '../payment/AdminRechargeRecords';
+import { HostingContribution, ShopPayments } from './AdminShopPayments';
+import { Campaigns } from './AdminCampaigns';
+import { AdminAnalytics } from './AdminAnalytics';
+import { AdminFeedback } from './AdminFeedback';
 import { L } from '../i18n';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 
 const NAV: NavGroup[] = [
   { label: L('经营', 'Business'), items: [
     { path: '/admin', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('今天的经营情况和待办', 'Today\'s business and to-dos') },
+    { path: '/admin/analytics', label: L('数据', 'Analytics'), icon: ChartNoAxesColumn, desc: L('官方网页转化、渠道和活动成效', 'Official web conversions, channels and campaigns') },
     { path: '/admin/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
     { path: '/admin/users', label: L('用户', 'Users'), icon: UsersIcon, desc: L('注册用户和余额', 'Registered users and balances') },
+    { path: '/admin/campaigns', label: L('活动', 'Campaigns'), icon: Gift, desc: L('体验号、兑换码、邀请奖励和首充赠送', 'Trial numbers, gift codes, invite and first top-up bonus') },
+    { path: '/admin/feedback', label: L('反馈', 'Feedback'), icon: MessageSquareText, desc: L('用户在 App 里发来的意见反馈', 'Feedback users send from the app') },
+    { path: '/admin/hosting', label: L('托管贡献', 'Hosting contribution'), icon: Server, desc: L('OwnLine 卖出的号码给 PinClode 带来多少托管费', 'PinClode hosting kept alive by numbers sold on OwnLine') },
   ] },
   { label: L('资源', 'Resources'), items: [
     { path: '/admin/numbers', label: L('号码', 'Numbers'), icon: Smartphone, desc: L('所有号码与重新上架', 'All numbers and relisting') },
     { path: '/admin/shops', label: L('店铺', 'Shops'), icon: Store, desc: L('官方店铺与代理店铺', 'Official and agent shops') },
+    { path: '/admin/shop-payments', label: L('代理收款', 'Agent payments'), icon: CreditCard, desc: L('代理申请开通自己的 USDT 收款', 'Agent applications for their own USDT merchant') },
     { path: '/admin/plan-durations', label: L('套餐时长', 'Plan durations'), icon: CalendarClock, desc: L('开放或关闭租用和保号时长', 'Enable or disable rental and retention durations') },
   ] },
   { label: L('运维', 'Operations'), items: [
@@ -77,6 +87,8 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
   const pages: Record<string, ReactNode> = {
     '/admin': <Overview overview={overview} alerts={alerts} name={name} />, '/admin/users': <Users />, '/admin/numbers': <Numbers counts={o?.numbers} />, '/admin/orders': <Orders />,
     '/admin/shops': <Shops />, '/admin/connections': <Connections />, '/admin/deliveries': <Deliveries />, '/admin/plan-durations': <PlanDurations />,
+    '/admin/shop-payments': <ShopPayments />, '/admin/campaigns': <Campaigns />, '/admin/hosting': <HostingContribution />,
+    '/admin/analytics': <AdminAnalytics />, '/admin/feedback': <AdminFeedback />,
   };
   return <ConsoleShell area={L('管理后台', 'Admin')} brandHref="/admin" groups={groups} current={pages[path] ? path : '/admin'} alerts={alerts} search={search}
     onRefresh={() => { overview.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}
@@ -215,7 +227,8 @@ function GrantModal({ target, onClose, onDone }: { target: { id: string; label: 
   const [reason, setReason] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
-  const submit = async () => { setState({ busy: true }); try { await api.grantPoints(target.id, points, reason.trim()); onDone(); } catch (error) { setState({ busy: false, error }); } };
+  const grantKey = useMemo(() => idempotencyKey(), [target.id, points, reason]);
+  const submit = async () => { setState({ busy: true }); try { await api.grantPoints(target.id, points, reason.trim(), grantKey); onDone(); } catch (error) { setState({ busy: false, error }); } };
   return <Modal title={L('发放赠送金', 'Grant bonus')} desc={target.label} seal="赠" onClose={onClose} footer={<><Button variant="ghost" onClick={confirm ? () => setConfirm(false) : onClose}>{confirm ? L('返回修改', 'Back') : L('取消', 'Cancel')}</Button>
     {confirm ? <Button disabled={state.busy} onClick={() => void submit()}>{L('确认发放', 'Confirm grant')}</Button> : <Button disabled={points < 1 || points > 100000 || reason.trim().length < 3} onClick={() => setConfirm(true)}>{L('下一步', 'Next')}</Button>}</>}>
     {confirm ? <div className="ol-stack"><div className="ol-row" style={{ justifyContent: 'center', gap: 18 }}><Seal chars="发放" size={64} stamp /><div><p className="ol-muted">{target.label}</p>
@@ -338,7 +351,7 @@ function Shops() {
   const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
   const items = shops.data?.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号，余额由代理充值；代理站外收款，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from a balance the agent tops up; the agent collects payment off-platform, and the platform does not handle agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号；开通「代理收款」后买家可自己用 USDT 充值，钱直接到代理的地址，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from their balance; once Agent payments is open they top up with USDT straight to an address the agent owns, and the platform never handles agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
     {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={<Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
       <div className="oc-cards">{items.map((shop, i) => <article key={shop.id} className="oc-shopcard" data-off={shop.status !== 'ACTIVE' || undefined} style={{ animationDelay: `${i * 50}ms`, ['--shop' as string]: shop.kind === 'OFFICIAL' ? 'var(--ol-seal)' : 'var(--ol-ink)' }}>
         <div className="ol-row" style={{ justifyContent: 'space-between' }}><Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'mute'}>{shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : L('代理店铺', 'Agent shop')}</Pill>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Open')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</div>
@@ -539,6 +552,7 @@ function Connections() {
 
 // PinClode receive webhooks: PC pushes new SMS here; the Worker then pulls that connection at once (polling stays as backup).
 type PcWebhookItem = Awaited<ReturnType<typeof api.adminPcWebhooks>>['items'][number];
+type PcAppWebhook = Awaited<ReturnType<typeof api.adminPcWebhooks>>['app'];
 function PcWebhooksPanel() {
   const hooks = useLoad(signal => api.adminPcWebhooks(signal), [], 30000);
   const ago = useAgo();
@@ -550,10 +564,13 @@ function PcWebhooksPanel() {
       ? { tone: 'bad', label: L(`推送被拒：${h.lastRejectedReason ?? ''}`, `Push rejected: ${h.lastRejectedReason ?? ''}`) }
     : h.lastEventAt || h.lastTestAt ? { tone: 'ok', label: L('推送正常', 'Receiving pushes') } : { tone: 'warn', label: L('等待首次推送', 'Waiting for first push') };
   return <Panel title={L('短信推送（Webhook）', 'SMS push (webhook)')}
-    desc={L('在 PinClode 该账号的「API → 接收 Webhook」里填下面的回调地址，再把 PinClode 显示的签名密钥填到这里。收到推送后会立刻拉取这个账号的短信，主动拉取只作备份。', 'In PinClode, open API → Receive webhook for that account, paste the callback URL below, then save the signing secret it shows here. A push triggers an immediate pull; polling remains as a backup.')}>
+    desc={L('PinClode 由平台统一推送：在 PinClode「应用服务 → 应用管理 → 收信 Webhook」填写下面的地址，签名密钥写入服务端 OWNLINE_PC_APP_WEBHOOK_SECRET。代理只需在 PinClode「应用服务 → 短信和彩信」授权接收新短信。收到推送会立刻拉取对应账号，定时拉取只作备份。', 'PinClode pushes for the whole application: enter the URL below under Application services → Application management → Receive webhook, and put the signing secret in OWNLINE_PC_APP_WEBHOOK_SECRET on the server. Agents only authorize "Receive new SMS" under Application services → SMS & MMS. A push triggers an immediate pull of that account; polling remains a backup.')}>
     {hooks.error ? <ErrorBox error={hooks.error} onRetry={hooks.reload} /> : !hooks.data ? <SkeletonRows rows={3} /> : <div className="ol-stack">
-      {!hooks.data.keyConfigured && <Notice tone="warn">{L('服务端未配置 OWNLINE_PC_WEBHOOK_KEY，暂时不能保存签名密钥。', 'OWNLINE_PC_WEBHOOK_KEY is not configured on the server, so secrets cannot be saved yet.')}</Notice>}
       {!hooks.data.publicBaseUrl && <Notice tone="warn">{L('还没有配置公网地址（OWNLINE_PUBLIC_BASE_URL），下面只显示路径；PinClode 需要能从公网访问到它。', 'No public address (OWNLINE_PUBLIC_BASE_URL) is configured, so only the path is shown; PinClode must be able to reach it from the internet.')}</Notice>}
+      <AppWebhookStatus app={hooks.data.app} ago={ago} />
+      <b style={{ marginTop: 8 }}>{L('旧版账号推送', 'Legacy per-account push')}</b>
+      <small className="ol-muted">{L('PinClode 以前按账号配置「接收 Webhook」。已配置的仍然可用，新代理不需要再配置；确认平台推送正常后可以逐个移除。', 'PinClode used to configure receive webhooks per account. Existing ones still work; new agents do not need one. Remove them once the platform push is confirmed working.')}</small>
+      {!hooks.data.keyConfigured && <Notice tone="warn">{L('服务端未配置 OWNLINE_PC_WEBHOOK_KEY，旧版推送不能保存签名密钥。', 'OWNLINE_PC_WEBHOOK_KEY is not configured on the server, so legacy secrets cannot be saved.')}</Notice>}
       {!hooks.data.items.length ? <Empty icon={Cable} title={L('还没有代理连接', 'No agent connections yet')} /> : <div className="oc-table-wrap"><table className="ol-table"><thead><tr>
         <th>{L('代理', 'Agent')}</th><th>{L('PC 账号', 'PC account')}</th><th>{L('状态', 'Status')}</th><th>{L('回调地址', 'Callback URL')}</th><th>{L('最近推送', 'Last push')}</th><th /></tr></thead>
         <tbody>{hooks.data.items.map(h => { const s = status(h); const last = [h.lastEventAt, h.lastTestAt].filter(Boolean).sort().pop() ?? null; return <tr key={h.connectionId}>
@@ -569,6 +586,24 @@ function PcWebhooksPanel() {
       <Notice tone="warn">{L('移除后这个账号只靠主动拉取收短信；之后再填密钥会生成新的回调地址，需要到 PinClode 重新填写。', 'After removal this account relies on polling only; adding a secret again issues a new callback URL that must be re-entered in PinClode.')}</Notice>
     </Modal>}
   </Panel>;
+}
+
+function AppWebhookStatus({ app, ago }: { app: PcAppWebhook; ago: (value: string) => string }) {
+  const lastOk = [app.lastEventAt, app.lastTestAt].filter(Boolean).sort().pop() ?? null;
+  const tone: Tone = !app.secretConfigured ? 'warn' : app.lastRejectedAt && (!lastOk || app.lastRejectedAt > lastOk) ? 'bad' : lastOk ? 'ok' : 'warn';
+  const label = !app.secretConfigured ? L('未配置签名密钥', 'Signing secret not configured')
+    : tone === 'bad' ? L(`推送被拒：${app.lastRejectedReason ?? ''}`, `Push rejected: ${app.lastRejectedReason ?? ''}`)
+    : lastOk ? L('推送正常', 'Receiving pushes') : L('等待首次推送', 'Waiting for first push');
+  return <div className="oc-panel ol-stack" style={{ padding: 16, gap: 8 }}>
+    <span className="ol-row" style={{ gap: 8, flexWrap: 'wrap' }}><b>{L('平台收信 Webhook', 'Platform receive webhook')}</b><Dot tone={tone}>{label}</Dot></span>
+    <span className="ol-row" style={{ gap: 6 }}><code className="oc-mono" style={{ overflowWrap: 'anywhere', fontSize: 12 }}>{app.callbackUrl}</code><CopyButton text={app.callbackUrl} /></span>
+    {!app.secretConfigured && <Notice tone="warn">{L('把 PinClode 显示的签名密钥写入服务端环境变量 OWNLINE_PC_APP_WEBHOOK_SECRET 并重启 API，地址才会开始接收。', 'Put the signing secret PinClode shows into OWNLINE_PC_APP_WEBHOOK_SECRET on the server and restart the API before this address accepts pushes.')}</Notice>}
+    <small className="ol-muted">
+      {L('最近推送', 'Last push')} {app.lastEventAt ? ago(app.lastEventAt) : '—'} · {L('最近测试', 'Last test')} {app.lastTestAt ? ago(app.lastTestAt) : '—'}
+      {app.lastUnmatchedAt ? <> · {L(`最近一次推送找不到对应账号 ${ago(app.lastUnmatchedAt)}`, `Last unmatched push ${ago(app.lastUnmatchedAt)}`)}</> : null}
+      {' · '}{L('状态从 API 启动起统计；在 PinClode 发送测试可以立即核对。', 'Status counts since the API started; send a test from PinClode to check right away.')}
+    </small>
+  </div>;
 }
 
 function PcWebhookSecretModal({ item, onClose, onDone }: { item: PcWebhookItem; onClose: () => void; onDone: () => void }) {
@@ -615,7 +650,7 @@ function Deliveries() {
           <tbody>{items.map(item => <tr key={`${item.provider}:${item.externalMessageId}`}><td title={formatTime(item.occurredAt)}>{ago(item.occurredAt)}</td><td className="oc-num">{formatPhone(item.number)}</td>
             <td><Dot tone={OUTCOME[item.outcome].tone}>{OUTCOME[item.outcome].label}</Dot></td><td>{item.buyer ?? <span className="ol-muted">—</span>}</td><td>{item.attempts}</td>
             <td className="oc-mono" style={{ fontSize: 12, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }} title={item.lastError ?? undefined}>{item.lastError ?? '—'}</td>
-            <td style={{ textAlign: 'right' }}>{item.outcome === 'FAILED' && <Button size="sm" variant="ghost" disabled={retrying === item.externalMessageId} onClick={() => void retry(item.provider, item.externalMessageId)}><RotateCcw size={13} aria-hidden="true" />{retrying === item.externalMessageId ? L('正在重试…', 'Retrying…') : L('重试', 'Retry')}</Button>}</td></tr>)}</tbody></table></div>}
+            <td style={{ textAlign: 'right' }}>{(item.retryable ?? item.outcome === 'FAILED') && <Button size="sm" variant="ghost" disabled={retrying === item.externalMessageId} onClick={() => void retry(item.provider, item.externalMessageId)}><RotateCcw size={13} aria-hidden="true" />{retrying === item.externalMessageId ? L('正在重试…', 'Retrying…') : item.outcome === 'DELIVERED' ? L('重试转发', 'Retry forwarding') : L('重试', 'Retry')}</Button>}</td></tr>)}</tbody></table></div>}
       <More list={deliveries} />
     </section>
   </>;

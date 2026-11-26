@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { OwnlineArea, OwnlineCatalogSummary, OwnlineNumberOffer, OwnlineNumbersPage } from '@linepool/contracts/ownline';
+import type { OwnlineArea, OwnlineCatalogSummary, OwnlineNumberOffer, OwnlineNumbersPage, OwnlinePickInput, OwnlineTierStock } from '@linepool/contracts/ownline';
 import { ownlinePhoneSchema } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { ApiFailure } from '../http.js';
@@ -45,6 +45,43 @@ export class OwnlineCatalog {
     };
   }
 
+  /** Sellable stock per first-period tier (whole PC days left, same rounding as remainingDays), optionally in one area. */
+  async tierStock(shopId: string | null, area?: string): Promise<OwnlineTierStock> {
+    const pricing = await loadTermPricing(this.db, shopId);
+    if (!shopId || !pricing) return { tiers: [], monthly: null };
+    const { rows } = await this.db.query<{ days: number; available: number }>(`SELECT
+        floor(extract(epoch FROM available.resource_expires_at-now())/86400)::int AS days,count(*)::int AS available
+      FROM (${availableNumbersSql()}) available
+      WHERE available.resource_expires_at IS NOT NULL AND ($2::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$2)
+      GROUP BY 1`, [shopId, area ?? null]);
+    const { rows: [monthly] } = await this.db.query<{ points_price: number }>(`SELECT p.points_price FROM ownline_shop_plans p
+      JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled WHERE p.shop_id=$1 AND p.days=30 AND p.active`, [shopId]);
+    return {
+      tiers: tierRanges(pricing).map(tier => ({ ...tier,
+        available: rows.filter(row => row.days >= tier.minDays && row.days <= tier.maxDays).reduce((sum, row) => sum + row.available, 0) })),
+      monthly: monthly?.points_price ?? null,
+    };
+  }
+
+  /**
+   * A random sellable number whose first period falls in [minDays, maxDays] (and area). Candidates are re-checked with the
+   * same offer rules checkout uses, so the buyer lands on a number that can actually be bought. Checkout locks it.
+   */
+  async pick(shopId: string | null, input: OwnlinePickInput): Promise<{ numberId: string }> {
+    if (!shopId) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'No numbers are on sale');
+    const { rows } = await this.db.query<{ id: string }>(`SELECT available.id FROM (${availableNumbersSql()}) available
+      WHERE available.resource_expires_at IS NOT NULL
+        AND floor(extract(epoch FROM available.resource_expires_at-now())/86400) BETWEEN $2 AND $3
+        AND ($4::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$4)
+      ORDER BY random() LIMIT 8`, [shopId, input.minDays, input.maxDays, input.area ?? null]);
+    for (const row of rows) {
+      const plans = await offerPlans(this.db, shopId, row.id);
+      const first = plans[0]?.firstDays ?? null;
+      if (plans.length && (first === null || (first >= input.minDays && first <= input.maxDays))) return { numberId: row.id };
+    }
+    throw new ApiFailure(404, 'TIER_SOLD_OUT', 'No number is left in this tier');
+  }
+
   async areas(shopId: string | null): Promise<{ country: 'us'; areas: OwnlineArea[] }> {
     if (!shopId) return { country: 'us', areas: [] };
     const { rows } = await this.db.query<AreaRow>(`SELECT substring(phone_number FROM 3 FOR 3) AS code,count(*)::int AS available,
@@ -54,7 +91,7 @@ export class OwnlineCatalog {
     return { country: 'us', areas: rows.map(row => formatArea(row.code, row.available, row.state, row.city)) };
   }
 
-  async numbers(shopId: string | null, input: { area: string; cursor?: string; limit: number }): Promise<OwnlineNumbersPage> {
+  async numbers(shopId: string | null, input: { area?: string; digits?: string; cursor?: string; limit: number }): Promise<OwnlineNumbersPage> {
     const cursor = decodeCursor(input.cursor);
     if (cursor && (typeof cursor.number !== 'string' || !ownlinePhoneSchema.safeParse(cursor.number).success
       || typeof cursor.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(cursor.id))) {
@@ -69,9 +106,11 @@ export class OwnlineCatalog {
         WHERE p.shop_id=$1 AND p.active
           AND (available.resource_expires_at IS NULL OR available.resource_expires_at>now())
       ) eligible
-      WHERE cardinality(eligible.days)>0 AND substring(available.phone_number FROM 3 FOR 3)=$2
+      WHERE cardinality(eligible.days)>0 AND ($2::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$2)
         AND ($3::text IS NULL OR (available.phone_number,available.id)>($3::text,$4::uuid))
-      ORDER BY available.phone_number,available.id LIMIT $5`, [shopId, input.area, cursor?.number ?? null, cursor?.id ?? null, input.limit + 1]);
+        AND ($6::text IS NULL OR strpos(substring(available.phone_number FROM 3),$6)>0)
+      ORDER BY available.phone_number,available.id LIMIT $5`, [shopId, input.area ?? null, cursor?.number ?? null, cursor?.id ?? null, input.limit + 1,
+      input.digits ?? null]);
     const hasMore = rows.length > input.limit;
     const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
     const pricing = await loadTermPricing(this.db, shopId);

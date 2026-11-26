@@ -27,6 +27,7 @@ export type DeploymentValidationValues = {
   SHOP_DELIVERY_SWEEP_SINCE?: string;
   OWNLINE_DELIVERY_SINCE?: string;
   PAYMENT_MODE?: 'mock' | 'real';
+  PAYMENT_PROVIDER?: 'epusdt' | 'payssion';
   PAYSSION_API_KEY?: string;
   PAYSSION_SECRET_KEY?: string;
   PAYSSION_BASE_URL?: string;
@@ -65,7 +66,12 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
   if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
   if (values.LOCAL_SANDBOX) errors.push('LOCAL_SANDBOX must be "false"');
   if (String(rawEnv.OWNLINE_DOMAIN_VERIFY ?? '').trim() === 'mock') errors.push('OWNLINE_DOMAIN_VERIFY must not be "mock"');
-  if (values.PAYMENT_MODE === 'real') {
+  const provider = values.PAYMENT_PROVIDER ?? (rawEnv.PAYMENT_PROVIDER?.trim() || 'epusdt');
+  if (values.PAYMENT_MODE === 'real' && provider === 'epusdt') {
+    for (const name of ['EPUSDT_PID', 'EPUSDT_SECRET_KEY']) if (!rawEnv[name]?.trim()) errors.push(`${name} must be set`);
+    for (const name of ['EPUSDT_BASE_URL', 'EPUSDT_NOTIFY_URL']) if (!isHttpsUrl(rawEnv[name])) errors.push(`${name} must be an HTTPS URL`);
+  }
+  if (values.PAYMENT_MODE === 'real' && provider === 'payssion') {
     const apiKey = values.PAYSSION_API_KEY ?? rawEnv.PAYSSION_API_KEY;
     const secretKey = values.PAYSSION_SECRET_KEY ?? rawEnv.PAYSSION_SECRET_KEY;
     const pmId = values.PAYSSION_PM_ID ?? rawEnv.PAYSSION_PM_ID;
@@ -133,6 +139,28 @@ const schema = z.object({
   DUPLEX_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-duplex'),
   PC_MODE: z.enum(['mock', 'real', 'disabled']).default('mock'),
   PAYMENT_MODE: z.enum(['mock', 'real']).default('mock'),
+  /** Which real gateway PAYMENT_MODE=real uses. All gateway values below come from the environment, never code. */
+  PAYMENT_PROVIDER: z.enum(['epusdt', 'payssion']).default('epusdt'),
+  /** OwnLine top-up amounts in whole US dollars: quick-pick buttons and the custom-amount range. */
+  OWNLINE_RECHARGE_PRESETS: z.string().default('10,30,50,100').transform(value => value.split(',').map(item => item.trim()).filter(Boolean).map(Number))
+    .refine(list => list.length > 0 && list.length <= 12 && list.every(item => Number.isSafeInteger(item) && item > 0), 'OWNLINE_RECHARGE_PRESETS must be 1-12 positive whole dollar amounts'),
+  OWNLINE_RECHARGE_MIN: z.coerce.number().int().min(1).default(1),
+  OWNLINE_RECHARGE_MAX: z.coerce.number().int().min(1).max(1_000_000).default(100_000),
+  /** Optional extra quick-pick in US cents below the whole-dollar rule, for cheap real-payment tests (e.g. 10 = $0.10). Unset = none. */
+  OWNLINE_RECHARGE_TEST_CENTS: z.coerce.number().int().min(1).max(99).optional(),
+  EPUSDT_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  EPUSDT_PID: z.string().trim().optional(),
+  EPUSDT_SECRET_KEY: z.string().trim().optional(),
+  EPUSDT_NOTIFY_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  /** Optional browser return page after paying on the gateway cashier. */
+  EPUSDT_REDIRECT_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  EPUSDT_NETWORK: z.string().trim().min(1).default('tron'),
+  EPUSDT_TOKEN: z.string().trim().min(1).default('usdt'),
+  EPUSDT_CURRENCY: z.string().trim().min(1).default('usd'),
+  /** Extra hosts allowed in the gateway's payment_url, besides EPUSDT_BASE_URL's own host. */
+  EPUSDT_PAYMENT_HOSTS: z.string().transform(value => value.split(',').map(host => host.trim()).filter(Boolean)).optional(),
+  /** Server file with each agent shop's own Epusdt PID/secret (see ownline/shop-payments.ts); unset = agent shops cannot collect. */
+  OWNLINE_SHOP_PAYMENTS_FILE: z.string().trim().optional(),
   PAYSSION_API_KEY: z.string().trim().optional(),
   PAYSSION_SECRET_KEY: z.string().trim().optional(),
   PAYSSION_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
@@ -171,6 +199,8 @@ const schema = z.object({
   // Lease-family configuration retains the OWNLINE_* keys for both deployments.
   OWNLINE_DELIVERY_SINCE: z.iso.datetime({ offset: true }).optional(),
   OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(7),
+  // SMS text and codes are cleared this many days after receipt (records stay; only content is removed).
+  OWNLINE_SMS_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
   OWNLINE_HOLD_MAX_DAYS: z.coerce.number().int().min(1).max(3650).default(365),
   OWNLINE_FORWARD_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   OWNLINE_FORWARD_MODE: z.enum(['mock', 'real']).default('mock'),
@@ -179,20 +209,33 @@ const schema = z.object({
   // Encrypts each PC connection's receive-webhook signing secret at rest (32 bytes, hex or base64).
   OWNLINE_PC_WEBHOOK_KEY: z.string().trim().refine(value => /^[a-f0-9]{64}$/i.test(value)
     || /^[A-Za-z0-9+/]{43}=$/.test(value), 'PC webhook encryption key must encode exactly 32 bytes').optional(),
+  // Signing secret of the application-level receive webhook (PinClode 应用管理 → 收信 Webhook); unset = endpoint disabled.
+  OWNLINE_PC_APP_WEBHOOK_SECRET: z.string().trim().min(8).max(512).optional(),
   // Public https origin PinClode can reach (shown to admins as the callback base); unset = path only.
   OWNLINE_PUBLIC_BASE_URL: z.string().trim().url().optional(),
   OWNLINE_TELEGRAM_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
   OWNLINE_TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
+  // Operator-facing time zone: alert timestamps and the default for console day boundaries.
+  OWNLINE_TIME_ZONE: z.string().trim().refine(zone => { try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return true; } catch { return false; } },
+    'OWNLINE_TIME_ZONE must be an IANA time zone').default('Asia/Shanghai'),
+  // Operator alerts when the official shop's PinClode connection stops syncing (worker connection watch).
+  OWNLINE_OPS_ALERT_EMAIL: z.string().trim().email().optional(),
+  OWNLINE_OPS_ALERT_TELEGRAM_CHAT: z.string().trim().regex(/^-?\d{1,20}$/).optional(),
   OWNLINE_RESALE_COOLDOWN_DAYS: z.coerce.number().int().min(0).max(365).default(30),
   OWNLINE_LOCK_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
   // Referral (2026-11-18): inviter gets RATE% of each friend order's cash part as bonus, SETTLE days after completion,
   // for orders within REWARD_DAYS of the friend's sign-up (0 = no limit). Official shop buyers only.
+  /** Salt for the hashed network / device signals used against campaign abuse (ownline/campaigns.ts). */
+  OWNLINE_SIGNAL_SALT: z.string().min(8).max(256).default('ownline-signal-v1'),
   OWNLINE_REFERRAL_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
   OWNLINE_REFERRAL_RATE_PERCENT: z.coerce.number().int().min(1).max(50).default(6),
   OWNLINE_REFERRAL_REWARD_DAYS: z.coerce.number().int().min(0).max(3650).default(365),
   OWNLINE_REFERRAL_SETTLE_DAYS: z.coerce.number().int().min(0).max(90).default(0),
   // Hosts that serve the official shop, the agent workbench and the admin console (comma list; WEB_ORIGIN's host is always included).
   OWNLINE_OFFICIAL_HOSTS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
+  // Base domains that give every agent shop a default address `{slug}.{base}` (comma list; empty = off). The first is
+  // current and used for links; later ones are former bases whose shop addresses 301 to the current base.
+  OWNLINE_SHOP_BASE_DOMAINS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
   // How agent shop domains prove control: a DNS TXT record, or (non-production sandboxes only) an automatic mock pass.
   OWNLINE_DOMAIN_VERIFY: z.enum(['dns', 'mock']).default('dns'),
   // Optional CNAME target shown to agents when they point a domain at the site.
@@ -285,10 +328,12 @@ export class Environment {
       throw new Error('SMTP_USER and SMTP_PASSWORD must be configured together');
     }
     if ((this.siteId === 'ownline' || this.siteId === 'duplex') && this.values.OWNLINE_FORWARD_ENABLED && this.values.OWNLINE_FORWARD_MODE === 'real') {
-      const required = ['OWNLINE_FORWARD_SECRET_KEY', 'OWNLINE_TELEGRAM_BOT_TOKEN', 'OWNLINE_TELEGRAM_BOT_USERNAME',
-        'SMTP_HOST', 'SMTP_FROM', 'SMTP_USER', 'SMTP_PASSWORD'] as const;
-      const missing = required.filter(key => !this.values[key]);
-      if (missing.length) throw new Error(`Real forwarding requires explicit configuration: ${missing.join(', ')}`);
+      // Only the encryption key is mandatory. Each channel turns on by itself once its own settings are present:
+      // EMAIL needs SMTP_HOST + SMTP_FROM, TELEGRAM needs both bot settings; webhook, Feishu and WeCom need nothing.
+      if (!this.values.OWNLINE_FORWARD_SECRET_KEY) throw new Error('Real forwarding requires OWNLINE_FORWARD_SECRET_KEY');
+      if (Boolean(this.values.OWNLINE_TELEGRAM_BOT_TOKEN) !== Boolean(this.values.OWNLINE_TELEGRAM_BOT_USERNAME)) {
+        throw new Error('OWNLINE_TELEGRAM_BOT_TOKEN and OWNLINE_TELEGRAM_BOT_USERNAME must be configured together');
+      }
     }
     if (this.values.LOCAL_SANDBOX) {
       const database = new URL(this.values.DATABASE_URL);

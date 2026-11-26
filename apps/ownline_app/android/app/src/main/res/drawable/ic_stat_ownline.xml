@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status-bar icon: the Logo A symbol as a white silhouette (Android tints it). Same paths as ic_launcher_foreground. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="256" android:viewportHeight="256">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M49,49 H94 V151 Q94,161 105,161 H207 V205 H96 Q49,205 49,158 Z" />
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M112,49 H159 Q207,49 207,97 V142 H163 V101 Q163,93 155,93 H112 Z" />
+</vector>

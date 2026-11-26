@@ -6,7 +6,11 @@ import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, Panel, Pill } from '../console/kit';
 import { RECHARGE_STATUS } from './status';
+import { AmountPicker } from './AmountPicker';
 import { usd } from '../money';
+import { answerLost } from '../api';
+import { CryptoPayment, hasOwnPaymentPage } from './CryptoPayment';
+import { forgetRecharge, readLastRechargeId, rememberRecharge } from './recharge-session';
 
 
 export type RechargePanelProps = {
@@ -34,11 +38,13 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
   const attempt = useRef<{ amountMinor: number; idempotencyKey: string } | null>(null);
   const [returnOrderId] = useState(() => {
     const queryId = new URLSearchParams(window.location.search).get('recharge');
-    if (queryId) return queryId;
-    try { return window.sessionStorage.getItem('ownline:last-recharge-id'); }
-    catch { return null; }
+    return queryId || readLastRechargeId();
   });
   const [returnOrder, setReturnOrder] = useState<OwnlineRechargeOrder | null>(null);
+  /** Order being paid on OwnLine's own payment page, and the last one credited there. */
+  const [paying, setPaying] = useState<OwnlineRechargeOrder | null>(null);
+  const [credited, setCredited] = useState<OwnlineRechargeOrder | null>(null);
+  const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [returnLoading, setReturnLoading] = useState(false);
   const [returnError, setReturnError] = useState<unknown>();
   const [balanceError, setBalanceError] = useState<unknown>();
@@ -59,9 +65,7 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
         const latest = await returnOps.current.getOrder(returnOrderId);
         if (!active) return;
         setReturnOrder(latest);
-        if (latest.creditedAt) {
-          try { window.sessionStorage.removeItem('ownline:last-recharge-id'); } catch { /* session storage may be unavailable */ }
-        }
+        if (latest.creditedAt) forgetRecharge(latest.id);
         try { await returnOps.current.onBalanceRefresh(); }
         catch (error) { if (active) setBalanceError(error); }
         finally { if (active) returnOps.current.reloadOverview(); }
@@ -96,13 +100,18 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
     }
     setCreating(true);
     setCreateError(undefined);
+    let answered = false;
     try {
       const order = await createOrder({ amountMinor: selectedMinor, idempotencyKey });
-      try { window.sessionStorage.setItem('ownline:last-recharge-id', order.id); } catch { /* a configured return URL may still include the order id */ }
+      answered = true;
+      rememberRecharge(order.id);
+      if (hasOwnPaymentPage(order)) { setCredited(null); setPaying(order); return; }
       if (!order.redirectUrl) throw new Error(L('暂时无法打开支付页面，请重试。', 'The payment page is unavailable. Please try again.'));
       window.location.assign(order.redirectUrl);
     } catch (error) {
-      // Keep the UUID after a failed request so retrying cannot create another order.
+      // A lost response keeps the key, so a retry replays the order the server may already have opened.
+      // When the server did answer (an error, or an order without a payment page) that order is stuck: start a fresh one.
+      if (answered || !answerLost(error)) attempt.current = null;
       setCreateError(error);
     } finally {
       setCreating(false);
@@ -120,9 +129,7 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
       await refreshOrder(returnOrderId);
       const latest = await getOrder(returnOrderId);
       setReturnOrder(latest);
-      if (latest.creditedAt) {
-        try { window.sessionStorage.removeItem('ownline:last-recharge-id'); } catch { /* session storage may be unavailable */ }
-      }
+      if (latest.creditedAt) forgetRecharge(latest.id);
       try { await onBalanceRefresh(); }
       catch (error) { setBalanceError(error); }
       finally { overview.reload(); }
@@ -136,13 +143,35 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
   if (overview.error && !overview.data) return <Panel title={L('余额充值', 'Top up')}><ErrorBox error={overview.error} onRetry={overview.reload} /></Panel>;
   if (!overview.data) return <Panel title={L('余额充值', 'Top up')}><div role="status" className="oc-panel-body">{L('正在读取充值规则…', 'Loading recharge options…')}</div></Panel>;
 
-  const amountUnavailable = !rules || !overview.data.enabled || !rules.enabled || rules.presetsMinor.length === 0;
+  const amountUnavailable = !rules || !overview.data.enabled || !rules.enabled || rules.maximumMinor < rules.minimumMinor;
   const conversion = selectedMinor !== null && overview.data.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
   const canSubmit = overview.data.enabled && !!rules?.enabled && selectedMinor !== null && conversion?.points !== null && !creating;
   const returnHasCredit = !!returnOrder?.creditedAt;
+  const finishOwnPayment = (order: OwnlineRechargeOrder) => {
+    forgetRecharge(order.id);
+    setPaying(null); setCredited(order); setReturnOrder(current => current?.id === order.id ? order : current);
+    attempt.current = null; setSelectedMinor(null);
+    void Promise.resolve(onBalanceRefresh()).catch(setBalanceError).finally(overview.reload);
+  };
+  const restartOwnPayment = () => {
+    const orderId = paying?.id ?? returnOrder?.id ?? null;
+    if (orderId) forgetRecharge(orderId);
+    setDismissedId(orderId); setPaying(null); attempt.current = null;
+  };
+  // Coming back to a still-open order that OwnLine can show itself: resume its payment page.
+  const resumable = !paying && returnOrder && returnOrder.id !== dismissedId && !returnOrder.creditedAt && (returnOrder.status === 'PENDING' || returnOrder.status === 'CHECKING')
+    && hasOwnPaymentPage(returnOrder) ? returnOrder : null;
+  const ownPayment = paying && hasOwnPaymentPage(paying) ? paying : resumable;
+
+  if (ownPayment) return <Panel title={L('USDT 付款', 'Pay with USDT')}
+    desc={L(`充值 ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}，到账 ${usd(ownPayment.points)}。请用钱包按下面的信息转账。`, `Top up ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}; ${usd(ownPayment.points)} will be credited. Send the transfer below from your wallet.`)}
+    action={<Button size="sm" variant="ghost" onClick={restartOwnPayment}>{L('换个金额', 'Change amount')}</Button>}>
+    <CryptoPayment key={ownPayment.id} order={ownPayment} onCredited={finishOwnPayment} onRestart={restartOwnPayment} />
+  </Panel>;
 
   return <>
-    {returnOrderId && <Panel title={L('充值结果', 'Recharge result')} desc={L('返回后可重新核对付款状态，余额和明细会同步刷新。', 'Check the payment status after returning; your balance and history will refresh.')}
+    {credited && <Notice tone="good">{L(`充值成功，已到账 ${usd(credited.points)}。`, `Top-up complete: ${usd(credited.points)} added.`)}</Notice>}
+    {returnOrderId && !credited && <Panel title={L('充值结果', 'Recharge result')} desc={L('返回后可重新核对付款状态，余额和明细会同步刷新。', 'Check the payment status after returning; your balance and history will refresh.')}
       action={<Button size="sm" variant="ghost" disabled={returnLoading} onClick={() => void onManualRefresh()}><RefreshCw size={14} aria-hidden="true" />{L('刷新状态', 'Refresh status')}</Button>}>
       {returnLoading && !returnOrder ? <p role="status">{L('正在核对充值订单…', 'Checking your recharge…')}</p>
         : returnError && !returnOrder ? <ErrorBox error={returnError} onRetry={() => void onManualRefresh()} />
@@ -161,25 +190,20 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
           </> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
-    <Panel title={L('选择充值金额', 'Choose an amount')} desc={L('选择金额，付款确认后自动计入美元余额（USDT 按 1:1），余额长期有效。', 'Choose an amount. It is added to your US dollar balance (USDT 1:1) once payment is confirmed, and never expires.')}>
-      <div className="ol-row" style={{ alignItems: 'center', gap: 16, marginBottom: 18, flexWrap: 'wrap' }}>
-        <span className="oc-kpi-icon" data-tone="seal"><WalletCards size={17} aria-hidden="true" /></span><span>{L('当前余额', 'Current balance')}</span><strong className="ol-num" style={{ fontSize: 22 }}>{usd(overview.data.pointsBalance)}</strong>
-      </div>
+    <Panel title={L('充值', 'Top up')} desc={L('USDT 付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT; credited 1:1 to your US dollar balance, which never expires.')}
+      action={<span className="ol-amt-hint"><WalletCards size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6 }} />{L('当前余额', 'Balance')} <b className="ol-num">{usd(overview.data.pointsBalance)}</b></span>}>
       {amountUnavailable ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
         : <>
-          <div className="ol-choice-grid" role="group" aria-label={L('充值金额', 'Recharge amount')}>
-            {rules!.presetsMinor.map((amountMinor, index) => {
-              const result = calculateRechargePoints(amountMinor, rules);
-              return <button key={amountMinor} type="button" className="ol-choice" style={{ '--i': index } as CSSProperties} aria-pressed={selectedMinor === amountMinor}
-                disabled={result.points === null || creating} onClick={() => chooseAmount(amountMinor)}>
-                <strong>{formatRechargeAmount(amountMinor, rules!, LOCALE)}</strong>
-                <small>{result.points === null ? L('当前档位不可用', 'This amount is unavailable') : <>{L('到账', 'Get')} {usd(result.points)}</>}</small>
-              </button>;
-            })}
-          </div>
+          <AmountPicker rules={rules!} value={selectedMinor} disabled={creating} onChange={amount => { if (amount === null) { setSelectedMinor(null); attempt.current = null; } else chooseAmount(amount); }} />
           {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</Notice>}
-          <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 16, marginTop: 18, flexWrap: 'wrap' }}>
-            <div><small className="ol-muted">{L('到账余额', 'Added to balance')}</small><div className="ol-num" style={{ fontSize: 23 }}>{conversion?.points === null || conversion?.points === undefined ? '—' : usd(conversion.points)}</div></div>
+          <div className="ol-amt-foot">
+            {conversion?.points != null && selectedMinor !== null
+              ? <dl className="ol-amt-sum">
+                <div><dt>{L('需付款', 'You pay')}</dt><dd>{formatRechargeAmount(selectedMinor, rules!, LOCALE)}</dd></div>
+                <div><dt>{L('到账', 'Credited')}</dt><dd>{usd(conversion.points)}</dd></div>
+                <div><dt>{L('充值后余额', 'Balance after')}</dt><dd>{usd(overview.data.pointsBalance + conversion.points)}</dd></div>
+              </dl>
+              : <span className="ol-amt-hint">{L('选一个金额，或在上面输入其他金额。', 'Pick an amount, or type another one above.')}</span>}
             <Button disabled={!canSubmit} onClick={() => void submit()}>{creating ? L('正在创建订单…', 'Creating order…') : <>{L('继续支付', 'Continue to payment')} <ArrowRight size={15} aria-hidden="true" /></>}</Button>
           </div>
           {createError && <div style={{ marginTop: 12 }}><ErrorBox error={createError} onRetry={() => void submit()} /></div>}

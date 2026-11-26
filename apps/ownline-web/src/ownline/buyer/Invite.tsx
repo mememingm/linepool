@@ -1,16 +1,17 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Check, Copy, Gift, HandCoins, Link2, Share2, UserPlus, Users } from 'lucide-react';
-import { api, OwnlineApiError, type ReferralFriend, type ReferralReward } from '../api';
+import { api, OwnlineApiError, type ReferralReward } from '../api';
 import { BRAND } from '../brand';
 import { inviteLink } from '../invite';
 import { Button, ErrorBox, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { Empty, Kpi, PageHead, Panel, Pill, SkeletonRows, useAgo, type Tone } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
-import { useCopy } from './parts';
+import { useCopy, useCursorPages } from './parts';
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
+import { track } from '../analytics';
 
 const REWARD: Record<ReferralReward['status'], { label: string; tone: Tone }> = {
   PENDING: { label: L('待到账', 'Pending'), tone: 'info' }, GRANTED: { label: L('已到账', 'Credited'), tone: 'ok' }, REVOKED: { label: L('已撤销', 'Revoked'), tone: 'mute' },
@@ -53,22 +54,23 @@ export function InvitePage(_: BuyerCtx) {
 
 function ShareCard({ code, rate, name, title }: { code: string; rate: number; name: string; title: string }) {
   const { done, copy } = useCopy();
+  const copyInvite = (value: string) => { copy(value); track('invite_share', {}); };
   const link = inviteLink(code);
   const text = L(`我在用${name}收验证码，美国号码租期内只属于自己，只收不发很安心。用我的链接注册：${link}`, `I use ${name} to receive verification codes — a US number that's mine alone for the whole rental, receive-only. Sign up with my link: ${link}`);
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
   return <div className="ob-invite">
     <div className="ob-invite-code">
-      <button type="button" className="ob-code" onClick={() => copy(code)} aria-label={L(`复制邀请码 ${code}`, `Copy invite code ${code}`)}>
+      <button type="button" className="ob-code" onClick={() => copyInvite(code)} aria-label={L(`复制邀请码 ${code}`, `Copy invite code ${code}`)}>
         {[...code].map((ch, i) => <span key={i} style={{ '--i': i } as CSSProperties}>{ch}</span>)}
         <em>{done === code ? <><Check size={16} aria-hidden="true" />{L('已复制', 'Copied')}</> : <><Copy size={16} aria-hidden="true" />{L('复制', 'Copy')}</>}</em>
       </button>
       <Seal chars="返利" size={62} className="ob-invite-seal" />
     </div>
     <div className="ol-input-group ob-invite-link"><span><Link2 size={15} aria-hidden="true" /></span><input className="ol-input" readOnly value={link} aria-label={L('邀请链接', 'Invite link')} onFocus={e => e.currentTarget.select()} />
-      <button type="button" onClick={() => copy(link)}>{done === link ? L('已复制', 'Copied') : L('复制链接', 'Copy link')}</button></div>
+      <button type="button" onClick={() => copyInvite(link)}>{done === link ? L('已复制', 'Copied') : L('复制链接', 'Copy link')}</button></div>
     <div className="ob-invite-text"><p>{text}</p>
-      <div className="ol-row"><Button size="sm" variant="ghost" onClick={() => copy(text)}>{done === text ? <><Check size={14} aria-hidden="true" />{L('已复制文案', 'Copied')}</> : <><Copy size={14} aria-hidden="true" />{L('复制分享文案', 'Copy message')}</>}</Button>
-        {canShare && <Button size="sm" onClick={() => void navigator.share({ title, text, url: link }).catch(() => undefined)}><Share2 size={14} aria-hidden="true" />{L('分享给朋友', 'Share')}</Button>}</div></div>
+      <div className="ol-row"><Button size="sm" variant="ghost" onClick={() => copyInvite(text)}>{done === text ? <><Check size={14} aria-hidden="true" />{L('已复制文案', 'Copied')}</> : <><Copy size={14} aria-hidden="true" />{L('复制分享文案', 'Copy message')}</>}</Button>
+        {canShare && <Button size="sm" onClick={() => { track('invite_share', {}); void navigator.share({ title, text, url: link }).catch(() => undefined); }}><Share2 size={14} aria-hidden="true" />{L('分享给朋友', 'Share')}</Button>}</div></div>
     <p className="ob-small">{L('好友每次消费成功，你得到消费额', 'Each time a friend\'s purchase succeeds, you get')} {rate}{L('% 的返利。自己邀请自己、退款订单都不计返利。', '% of it back. Self-invites and refunded orders don\'t count.')}</p>
   </div>;
 }
@@ -87,12 +89,10 @@ function Calculator({ rule }: { rule: { ratePercent: number; capPerFriend: numbe
 }
 
 function Friends() {
-  const [items, setItems] = useState<ReferralFriend[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
   const first = useLoad(signal => api.referralFriends(null, signal));
+  const list = useCursorPages(first.data, (cursor, signal) => api.referralFriends(cursor, signal));
+  const items = list.items;
   const ago = useAgo();
-  useEffect(() => { if (first.data) { setItems(first.data.items); setCursor(first.data.nextCursor); } }, [first.data]);
-  const more = async () => { if (!cursor) return; const next = await api.referralFriends(cursor); setItems(c => [...c, ...next.items]); setCursor(next.nextCursor); };
   if (first.error && !first.data) return <div className="oc-panel-body"><ErrorBox error={first.error} onRetry={first.reload} /></div>;
   if (!first.data) return <div className="oc-panel-body"><SkeletonRows /></div>;
   if (!items.length) return <Empty icon={UserPlus} title={L('还没有邀请到好友', 'No friends invited yet')} desc={L('把邀请链接发到群里或朋友圈，好友注册后会出现在这里。', 'Share your link in group chats or on social media — friends appear here once they sign up.')} />;
@@ -103,26 +103,32 @@ function Friends() {
         <td title={formatTime(f.joinedAt)}>{ago(f.joinedAt)}</td>
         <td>{f.firstOrderAt ? (f.rewardUntil && new Date(f.rewardUntil).getTime() < Date.now() ? <Pill>{L('返利期已过', 'Reward period ended')}</Pill> : <Pill tone="ok">{L('已消费', 'Purchased')}</Pill>) : <Pill tone="info">{L('未下单', 'No orders')}</Pill>}</td>
         <td className="oc-num">{usd(f.spentPoints)}</td><td className="oc-num" style={{ color: 'var(--ol-seal)' }}>{usd(f.earnedPoints, { sign: true })}</td></tr>)}</tbody></table></div>
-    {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" onClick={() => void more()}>{L('加载更多', 'Load more')}</Button></div>}
+    {list.moreError !== undefined && <div className="oc-panel-body"><ErrorBox error={list.moreError} onRetry={() => void list.loadMore()} /></div>}
+    {list.hasMore && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={list.loadingMore} onClick={() => void list.loadMore()}>{list.loadingMore ? L('正在读取…', 'Loading…') : L('加载更多', 'Load more')}</Button></div>}
   </>;
 }
 
 function Rewards() {
   const first = useLoad(signal => api.referralRewards(null, signal));
+  const list = useCursorPages(first.data, (cursor, signal) => api.referralRewards(cursor, signal));
   const ago = useAgo();
   if (first.error && !first.data) return <ErrorBox error={first.error} onRetry={first.reload} />;
   if (!first.data) return <SkeletonRows />;
-  if (!first.data.items.length) return <Empty icon={HandCoins} title={L('还没有返利', 'No rewards yet')} desc={L('好友消费成功后，返利会一笔一笔记在这里。', 'Each reward is listed here after a friend\'s purchase succeeds.')} />;
-  return <ol className="ob-timeline">{first.data.items.slice(0, 12).map(x => <li key={x.id} data-tone={REWARD[x.status].tone}>
-    <span><b>{x.friend} {L('消费', 'spent')} {usd(x.orderPoints)}</b><small>{x.orderNo} · {ago(x.createdAt)}</small></span>
-    <span className="ob-tl-amt"><b>{x.status === 'REVOKED' ? usd(0) : usd(x.points, { sign: true })}</b><Pill tone={REWARD[x.status].tone}>{REWARD[x.status].label}</Pill></span></li>)}</ol>;
+  if (!list.items.length) return <Empty icon={HandCoins} title={L('还没有返利', 'No rewards yet')} desc={L('好友消费成功后，返利会一笔一笔记在这里。', 'Each reward is listed here after a friend\'s purchase succeeds.')} />;
+  return <>
+    <ol className="ob-timeline">{list.items.map(x => <li key={x.id} data-tone={REWARD[x.status].tone}>
+      <span><b>{x.friend} {L('消费', 'spent')} {usd(x.orderPoints)}</b><small>{x.orderNo} · {ago(x.createdAt)}</small></span>
+      <span className="ob-tl-amt"><b>{x.status === 'REVOKED' ? usd(0) : usd(x.points, { sign: true })}</b><Pill tone={REWARD[x.status].tone}>{REWARD[x.status].label}</Pill></span></li>)}</ol>
+    {list.moreError !== undefined && <div style={{ marginTop: 10 }}><ErrorBox error={list.moreError} onRetry={() => void list.loadMore()} /></div>}
+    {list.hasMore && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={list.loadingMore} onClick={() => void list.loadMore()}>{list.loadingMore ? L('正在读取…', 'Loading…') : L('加载更多', 'Load more')}</Button></div>}
+  </>;
 }
 
 function Rules({ rule }: { rule?: { ratePercent: number; settleDays: number; rewardDays: number | null; capPerFriend: number | null } }) {
   return <Panel title={L('规则说明', 'Rules')}>
     <ol className="ob-steps">
       <li><Seal chars="一" size={44} /><b>{L('发出链接', 'Share your link')}</b><p>{L('把你的邀请链接或邀请码发给朋友。朋友打开链接后 30 天内注册，都会算作你邀请的。', 'Send your link or code to friends. Anyone who signs up within 30 days of opening it counts as yours.')}</p></li>
-      <li><Seal chars="二" size={44} tone="hollow" /><b>{L('好友消费', 'Friend\'s spending')}</b><p>{L('好友租号、续费、保号或买叠加包，每笔成功的订单都计入返利；好友用赠送金支付的部分不计。', 'Friends rent, renew, hold or buy SMS packs — every successful order counts, except the part they pay with bonus balance.')}</p></li>
+      <li><Seal chars="二" size={44} tone="hollow" /><b>{L('好友消费', 'Friend\'s spending')}</b><p>{L('好友租号、续费或保号，每笔成功的订单都计入返利；好友用赠送金支付的部分不计。', 'Friends rent, renew or hold numbers — every successful order counts, except the part they pay with bonus balance.')}</p></li>
       <li><Seal chars="三" size={44} tone="hollow" /><b>{L('返利到账', 'Reward credited')}</b><p>{rule ? L(`你得到实付金额 ${rule.ratePercent}% 的赠送金，${rule.settleDays ? `订单完成 ${rule.settleDays} 天后自动到账` : '订单完成后立即到账'}。`, `You get ${rule.ratePercent}% of what they paid as bonus balance, credited ${rule.settleDays ? `${rule.settleDays} days after the order completes` : 'as soon as the order completes'}.`) : L('你按比例得到赠送金，订单完成后自动到账。', 'You get a share as bonus balance, credited after the order completes.')}</p></li>
     </ol>
     <ul className="ob-fine">

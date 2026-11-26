@@ -446,3 +446,24 @@ html.ol-no-scrollbar::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .ol-app ::-webkit-scrollbar, .ol-portal ::-webkit-scrollbar { width: 6px; height: 6px; }
 .ol-app ::-webkit-scrollbar-thumb, .ol-portal ::-webkit-scrollbar-thumb { border-radius: 6px; background: color-mix(in srgb, var(--ol-ink) 28%, transparent); }
 .ol-app ::-webkit-scrollbar-track, .ol-portal ::-webkit-scrollbar-track { background: transparent; }
+
+/* ------------------------------------------------------------------ top-up amount picker */
+.ol-amt { display: grid; gap: 14px; }
+.ol-amt-grid { grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); }
+.ol-amt-grid .ol-choice { padding: 16px 18px; min-height: 64px; justify-content: center; }
+.ol-amt-grid .ol-choice strong { font: 800 22px/1.1 var(--ol-mono); }
+.ol-amt-custom { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.ol-amt-custom > label { font-weight: 800; font-size: 14px; }
+.ol-amt-box { display: inline-flex; align-items: center; gap: 6px; width: min(260px, 100%); padding: 0 12px; border: 1px solid var(--ol-line); background: var(--ol-surface); transition: border-color 0.15s; }
+.ol-amt-box:focus-within, .ol-amt-custom[data-active] .ol-amt-box { border-color: var(--ol-ink); }
+.ol-amt-custom[data-bad] .ol-amt-box { border-color: var(--ol-bad); }
+.ol-amt-box b { font: 700 16px/1 var(--ol-mono); color: var(--ol-muted); }
+.ol-amt-box input { flex: 1; min-width: 0; height: 42px; border: 0; outline: 0; background: transparent; color: var(--ol-text); font: 700 17px/1 var(--ol-mono); }
+.ol-amt-box input::placeholder { font-family: inherit; font-size: 14px; font-weight: 400; color: var(--ol-muted); }
+.ol-amt-custom small { color: var(--ol-bad); font-size: 13px; }
+.ol-amt-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px 24px; margin-top: 20px; padding-top: 16px; border-top: 1px dashed var(--ol-line); }
+.ol-amt-sum { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0; }
+.ol-amt-sum div { display: grid; gap: 4px; }
+.ol-amt-sum dt { color: var(--ol-muted); font-size: 12.5px; }
+.ol-amt-sum dd { margin: 0; font: 800 20px/1.1 var(--ol-mono); }
+.ol-amt-hint { color: var(--ol-muted); font-size: 14px; }

@@ -1,30 +1,30 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, BellRing, Cable, CalendarClock, CheckCircle2, Clock3, Coins, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
+  AlertTriangle, BellRing, Cable, CalendarClock, CheckCircle2, Clock3, Coins, CreditCard, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
   RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, Wallet, XCircle,
 } from 'lucide-react';
 import type { PcSession } from '@linepool/contracts';
 import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { logout, useSession } from '../session';
-import { Button, ErrorBox, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
+import { Button, ErrorBox, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
   AlertList, Bars, Chips, CodePill, Dot, Empty, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
-  exportCsv, greeting, todayLine, useAgo, useDaily, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
+  exportCsv, greeting, lastDays, todayLine, useAgo, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import '../buyer/buyer.css';
 import '../buyer/receipt.css';
 import { AgentPlansPage } from './AgentPlans';
 import { RevenuePage } from './Revenue';
 import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
+import { ShopPaymentPage } from './ShopPayment';
+import { NumberPurchasePage } from './NumberPurchase';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { L } from '../i18n';
-import { MessageLine } from '../buyer/parts';
+import { MessageLine, PURGED_TEXT, senderText } from '../buyer/parts';
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
-/** PC back office where agents buy numbers; numbers bought there arrive here on the next sync. Override with VITE_OWNLINE_PC_URL. */
-const PC_URL: string = (import.meta.env.VITE_OWNLINE_PC_URL as string | undefined)?.trim() || 'https://pinclode.net/';
 type Connection = NonNullable<PcSession['connection']>;
 
 const NAV: NavGroup[] = [
@@ -32,7 +32,7 @@ const NAV: NavGroup[] = [
     { path: '/agent', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('今天的号码、短信和待处理问题', 'Today\'s numbers, messages and issues') },
     { path: '/agent/revenue', label: L('收益统计', 'Revenue'), icon: Wallet, desc: L('现金收入、订单构成和需要在 PinClode 续费的号码', 'Cash revenue, order mix and numbers to renew on PinClode') },
     { path: '/agent/inventory', label: L('号码库存', 'Inventory'), icon: Smartphone, desc: L('号码服务连接中的号码', 'Numbers on your number service connection') },
-    { path: '/agent/stock', label: L('获取号码', 'Get numbers'), icon: PackagePlus, desc: L('通过号码服务购买号码，自动同步进库存', 'Get numbers through the number service; they sync into your inventory') },
+    { path: '/agent/stock', label: L('获取号码', 'Get numbers'), icon: PackagePlus, desc: L('一键向号码服务买号写卡，交付后自动进库存', 'Buy numbers from the number service in one step; they join your inventory when delivered') },
   ] },
   { label: L('工具', 'Tools'), items: [
     { path: '/agent/messages', label: L('短信取码', 'Messages'), icon: MessageSquare, desc: L('查看号码收到的短信和验证码', 'Messages and codes your numbers receive') },
@@ -44,6 +44,7 @@ const NAV: NavGroup[] = [
     { path: '/agent/settings', label: L('店铺与设置', 'Shop & settings'), icon: Store, desc: L('开设店铺并管理资料和品牌', 'Open your shop and manage its profile and branding') },
     { path: '/agent/buyers', label: L('我的买家', 'My buyers'), icon: Users, desc: L('搜索买家并调整余额', 'Search buyers and adjust balances') },
     { path: '/agent/domains', label: L('店铺域名', 'Shop domains'), icon: Globe2, desc: L('验证和管理店铺域名', 'Verify and manage shop domains') },
+    { path: '/agent/payment', label: L('收款开通', 'Payments'), icon: CreditCard, desc: L('申请自己的 USDT 收款，买家充值直接到你的地址', 'Apply for your own USDT merchant; buyer top-ups go straight to you') },
   ] },
 ];
 
@@ -69,6 +70,9 @@ const PROBLEM_TEXT: Record<string, { tone: 'info' | 'warn' | 'bad'; text: string
     href: '/agent/inventory?status=UNAVAILABLE', link: L('查看这些号码', 'View these numbers') },
   PC_REGION_NOT_CONFIGURED: { tone: 'bad', text: L('站点还没有配置号码所在地区，号码暂时无法同步，请联系平台管理员。', 'The site has no region configured for these numbers, so they cannot sync. Contact the platform administrator.') },
   ACCESS_REFRESH_REQUIRED: { tone: 'warn', text: L('授权正在自动刷新，稍后会恢复。', 'Authorization is refreshing automatically.') },
+  REFRESH_RETRYING: { tone: 'warn', text: L('授权续期暂时没有成功（网络或号码服务繁忙），系统会自动重试，不需要重新授权。', 'Renewing the authorization did not go through yet (network or a busy number service); it retries automatically — no need to re-authorize.') },
+  REFRESH_RESULT_UNKNOWN: { tone: 'warn', text: L('授权续期被中断，系统正在自动重试。', 'An authorization renewal was interrupted; it is retrying automatically.') },
+  PC_RATE_LIMITED: { tone: 'info', text: L('号码服务暂时限制了请求频率，同步会稍后自动继续。', 'The number service is rate-limiting requests for now; sync resumes automatically.') },
   PROVIDER_ACCESS_REJECTED: { tone: 'bad', text: L('号码服务拒绝了访问，请重新授权。', 'The number service rejected access; please re-authorize.') },
   REFRESH_REJECTED: { tone: 'bad', text: L('授权已失效，请重新授权号码服务。', 'Authorization expired; please re-authorize the number service.') },
   PC_SNAPSHOT_FAILED: { tone: 'warn', text: L('号码同步暂时失败，系统会自动重试。', 'Number sync failed for now; it will retry automatically.') },
@@ -105,8 +109,8 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
 
   const alerts: AlertItem[] = [];
   if (pc.data && health.tone !== 'ok') alerts.push({ key: 'conn', tone: health.tone, icon: health.tone === 'bad' ? XCircle : PauseCircle, title: health.label, desc: health.tone === 'bad' ? L('号码和短信暂时无法同步，请重新授权号码服务', 'Numbers and messages can\'t sync — please re-authorize the number service') : L('同步没有按时完成，号码和短信可能不是最新', 'Sync is late; numbers and messages may be out of date'), href: '/agent/connection' });
-  const pushStatus = push.data ? pushState(push.data.item) : null;
-  if (pushStatus && pushStatus !== 'OK' && pushStatus !== 'NO_CONNECTION') alerts.push({ key: 'push', tone: pushStatus === 'REJECTED' ? 'bad' : 'warn', icon: BellRing, title: PUSH_LABEL[pushStatus].label, desc: L('配置短信推送后，买家几秒内就能收到验证码；不配置只能靠定时拉取，会慢不少', 'With SMS push, buyers get codes within seconds; without it messages arrive by slower polling'), href: '/agent/push' });
+  const pushStatus = push.data ? pushState(push.data) : null;
+  if (pushStatus && pushStatus !== 'OK' && pushStatus !== 'NO_CONNECTION' && pushStatus !== 'SITE_OFF') alerts.push({ key: 'push', tone: 'warn', icon: BellRing, title: PUSH_LABEL[pushStatus].label, desc: L('在 PinClode 授权本站接收新短信后，买家几秒内就能收到验证码；不授权只能靠定时拉取，会慢不少', 'Once you let this site receive new SMS in PinClode, buyers get codes within seconds; otherwise messages arrive by slower polling'), href: '/agent/push' });
   const pending = list.filter(n => n.status === 'PENDING').length;
   if (pending) alerts.push({ key: 'pending', tone: 'warn', icon: TimerReset, title: L('号码待处理', 'Numbers pending'), desc: L('过了保留期，等待管理员满冷却期后重新上架', 'Past grace; waiting for an admin to relist after the cooldown'), count: pending, unit: L('个号码', 'numbers'), href: '/agent/inventory?status=PENDING' });
   const ending = list.filter(soon).length;
@@ -129,9 +133,10 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
       : shop.data === null ? <Panel title={L('先开设店铺', 'Open your shop first')}><Notice>{L('开店后即可为本店套餐定价。', 'Open your shop before setting its plan prices.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></Panel>
         : <AgentPlansPage />;
   const pages: Record<string, ReactNode> = {
-    '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <BuyOnPc {...ctx} />,
+    '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <NumberPurchasePage onDelivered={numbers.reload} />,
     '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
-    '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />, '/agent/domains': <DomainsPage shop={shop} />,
+    '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />,
+    '/agent/domains': <DomainsPage shop={shop} />, '/agent/payment': <ShopPaymentPage />,
   };
   return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
     user={{ name, sub: connection ? L(`服务账号 · ${connection.externalAccountId}`, `Service account · ${connection.externalAccountId}`) : L('服务账号', 'Service account') }} onLogout={() => void logout()}
@@ -157,8 +162,8 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
   const checklist = pc.data && push.data && shop.data !== undefined && numbers.data ? [
     { key: 'connection', done: Boolean(pc.data.connection) && health.tone !== 'bad', href: '/agent/connection',
       title: L('授权号码服务', 'Authorize the number service'), desc: L('用 PinClode 账号授权，号码会自动同步过来。', 'Authorize with your PinClode account so your numbers sync here.') },
-    { key: 'push', done: pushState(push.data.item) === 'OK', href: '/agent/push',
-      title: L('配置短信推送', 'Set up SMS push'), desc: L('几分钟搞定，买家几秒内就能收到验证码。', 'Takes a few minutes; buyers then get codes within seconds.') },
+    ...(pushState(push.data) === 'SITE_OFF' ? [] : [{ key: 'push', done: pushState(push.data) === 'OK', href: '/agent/push',
+      title: L('开启短信推送', 'Turn on SMS push'), desc: L('在 PinClode 授权一次，买家几秒内就能收到验证码。', 'One authorization in PinClode; buyers then get codes within seconds.') }]),
     { key: 'shop', done: hasShop, href: '/agent/settings',
       title: L('开店', 'Open your shop'), desc: L('填写店铺地址和名称。', 'Choose a shop address and name.') },
     { key: 'plans', done: Boolean(plans.data?.some(plan => plan.active && plan.points)), href: '/agent/plans',
@@ -172,8 +177,12 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
   const total = list?.length ?? 0;
   const sold = count('LEASED') + count('HELD') + count('LOCKED');
   const msgs = messages.data;
-  const week = useDaily(msgs, m => m.receivedAt, 7);
-  const trend = useDaily(msgs, m => m.receivedAt, range);
+  // Counted on the server: the message list only holds the latest page, which made the trend look like "all today".
+  const daily = useLoad(signal => api.pcMessagesDaily(30, signal), [], 60000);
+  const perDay = useMemo(() => new Map((daily.data ?? []).map(row => [row.day, row.count])), [daily.data]);
+  const series = (days: number) => lastDays(days).map((d, i, all) => ({ ...d, value: perDay.get(d.key) ?? 0, highlight: i === all.length - 1 }));
+  const week = series(7);
+  const trend = series(range);
   const trendTotal = trend.reduce((s, r) => s + r.value, 0);
   const codes = msgs?.filter(m => m.verificationCode).length ?? 0;
   const distribution: StackRow[] = (Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({ key: s, label: STATUS[s].label, value: count(s), tone: STATUS[s].tone })).filter(r => r.value);
@@ -194,7 +203,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
       <Kpi label={L('号码总数', 'Total numbers')} icon={Smartphone} value={list ? total : undefined} href="/agent/inventory" side={list && total ? <Ring value={sold / total * 100} tone="seal" label={L(`已售占比 ${Math.round(sold / total * 100)}%`, `${Math.round(sold / total * 100)}% sold`)} /> : undefined} foot={list && <span>{L('已售占比 · 含保留期与锁定', 'Sold share · incl. grace and held')}</span>} />
       <Kpi label={L('在售号码', 'Available')} icon={CheckCircle2} tone="ok" value={list ? count('AVAILABLE') : undefined} href="/agent/inventory?status=AVAILABLE" foot={list && (count('LOCKED') ? <Pill tone="info">{count('LOCKED')} {L('个正被买家锁定', 'held by buyers')}</Pill> : <span>{L('官方站可选号码', 'Listed on the official site')}</span>)} />
       <Kpi label={L('已售号码', 'Sold')} icon={ShieldCheck} tone="seal" value={list ? count('LEASED') : undefined} href="/agent/inventory?status=LEASED" foot={list && (list.filter(soon).length ? <Pill tone="warn">{list.filter(soon).length} {L('个 3 天内到期', 'expiring within 3 days')}</Pill> : <span>{L('号主正在使用', 'In use by owners')}</span>)} />
-      <Kpi label={L('近 7 天短信', 'SMS, last 7 days')} icon={MessageSquare} tone="info" value={msgs ? week.reduce((s, r) => s + r.value, 0) : undefined} href="/agent/messages" side={<Sparkline values={week.map(r => r.value)} />} foot={msgs && <span>{L('其中', 'incl.')} {codes} {L('条带验证码', 'with codes')}</span>} />
+      <Kpi label={L('近 7 天短信', 'SMS, last 7 days')} icon={MessageSquare} tone="info" value={daily.data ? week.reduce((s, r) => s + r.value, 0) : undefined} href="/agent/messages" side={<Sparkline values={week.map(r => r.value)} />} foot={msgs && <span>{L(`最近 ${msgs.length} 条里 ${codes} 条带验证码`, `${codes} of the latest ${msgs.length} have codes`)}</span>} />
     </div>
     <div className="oc-grid">
       <Panel span={7} title={L('待处理', 'Pending')} desc={L('按影响程度排序，点击直接定位', 'By impact — click to jump')}>{!list ? <SkeletonRows /> :
@@ -205,7 +214,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
     </div>
     <div className="oc-grid">
       <Panel span={8} title={L('短信趋势', 'Message trend')} desc={L('按收到时间统计最近的短信', 'Recent messages by time received')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
-        {!msgs ? <SkeletonRows rows={5} /> : <>
+        {daily.error && !daily.data ? <ErrorBox error={daily.error} onRetry={daily.reload} /> : !daily.data ? <SkeletonRows rows={5} /> : <>
           <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{L('条短信', 'messages')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div><div><b>{health.label}</b><span>{L('连接', 'Connection')}</span></div></div>
           {trendTotal ? <Bars key={range} rows={trend} unit={L(' 条', ' SMS')} /> : <Empty icon={MessageSquare} title={L('这段时间没有短信', 'No messages in this period')} desc={L('号码收到短信后，趋势会显示在这里。', 'The trend appears once your numbers receive messages.')} />}</>}
       </Panel>
@@ -304,10 +313,28 @@ function Inventory({ pc, numbers, shop }: Ctx) {
     } catch (error) { setListingError(error); }
     finally { numbers.reload(); setListingBusy(false); }
   };
+  // One click for the whole inventory: the server lists every sellable number, so nothing needs selecting.
+  const unlistedAvailable = list.filter(number => number.status === 'AVAILABLE' && !number.listed).length;
+  const [confirmAll, setConfirmAll] = useState(false);
+  const listAll = async () => {
+    if (listingBusy) return;
+    setConfirmAll(false); setListingBusy(true); setListingError(null); setListingNotice(null);
+    try {
+      const result = await api.listAllAgentNumbers();
+      setListingNotice(result.updated ? L(`已上架 ${result.updated} 个号码。`, `${result.updated} numbers listed.`) : L('没有可以上架的号码。', 'No numbers could be listed.'));
+      setSelectedIds(new Set()); setSelectionLimitHit(false);
+    } catch (error) { setListingError(error); }
+    finally { numbers.reload(); setListingBusy(false); }
+  };
   return <>
+    {confirmAll && <Modal title={L('上架全部可售号码', 'List all sellable numbers')} onClose={() => setConfirmAll(false)}
+      footer={<><Button variant="ghost" onClick={() => setConfirmAll(false)}>{L('取消', 'Cancel')}</Button><Button disabled={listingBusy} onClick={() => void listAll()}>{L('确认全部上架', 'List all')}</Button></>}>
+      <p>{L(`会把库存里所有能卖、还没上架的号码一次上架（目前约 ${unlistedAvailable} 个）。已售、过期、离线或冷却中的号码不受影响。之后可以随时勾选下架。`, `Every sellable number not yet listed (about ${unlistedAvailable} now) will be listed at once. Sold, expired, offline or cooling-down numbers are not affected. You can unlist any of them later.`)}</p>
+    </Modal>}
     <PageHead eyebrow={L('资源', 'Resources')} title={L('号码库存', 'Inventory')} lead={L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection. Only available numbers can be listed; resource and listing status are separate, and sold numbers show the owner\'s expiry.')}
       actions={<><Button variant="ghost" disabled={syncing} title={L('马上从号码服务拉取号码列表，适合刚在 PC 上买完号时使用', 'Pull the number list from the number service now — handy right after buying numbers on PC')} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('从号码服务同步', 'Sync from number service')}</Button>
         <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [[L('号码', 'Number'), L('区号', 'Area code'), L('资源状态', 'Resource status'), L('上架状态', 'Listing'), L('已售到期', 'Owner expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted'), n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+        <Button variant="ghost" disabled={listingBusy || !unlistedAvailable} title={L('不用勾选，一次上架全部可售号码', 'List every sellable number at once, no selection needed')} onClick={() => setConfirmAll(true)}><Store size={15} aria-hidden="true" />{L(`一键上架全部（${unlistedAvailable}）`, `List all (${unlistedAvailable})`)}</Button>
         <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
     <div className="oc-split">
       <section className="oc-panel">
@@ -331,14 +358,13 @@ function Inventory({ pc, numbers, shop }: Ctx) {
           paged.visible.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th><input type="checkbox" aria-label={L('全选当前页', 'Select current page')} checked={paged.visible.length > 0 && paged.visible.every(number => selectedIds.has(number.id))} onClick={event => event.stopPropagation()} onChange={event => togglePage(event.target.checked)} /></th><th>{L('号码', 'Number')}</th><th>{L('资源状态', 'Resource status')}</th><th>{L('上架状态', 'Listing')}</th><th>{L('已售到期', 'Owner expiry')}</th><th /></tr></thead>
             <tbody>{paged.visible.map(n => {
               const pcNumber = pcNumbers.get(digits(n.number));
-              const resourceExpiry = n.pcExpiresAt;
-              const leaseOutlivesNumber = !!n.leaseExpiresAt && !!resourceExpiry && new Date(n.leaseExpiresAt).getTime() > new Date(resourceExpiry).getTime();
+              const renewBy = pcRenewDue(n);
               return <tr key={n.id} data-clickable tabIndex={0} aria-selected={selected === n.id} onClick={() => select(n.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(n.id); } }}>
                 <td onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><input type="checkbox" aria-label={L(`选择号码 ${formatPhone(n.number)}`, `Select number ${formatPhone(n.number)}`)} checked={selectedIds.has(n.id)} onChange={event => toggleNumber(n.id, event.target.checked)} /></td>
                 <td><span className="oc-num">{formatPhone(n.number)}</span><span className="oc-cell-sub">{L('区号', 'Area code')} {n.area ?? '—'}</span></td>
                 <td><Dot tone={STATUS[n.status].tone}>{statusLabel(n)}</Dot></td>
                 <td><Pill tone={n.listed ? 'ok' : 'mute'}>{n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted')}</Pill></td>
-                <td>{n.leaseExpiresAt ? <><ExpiryTag at={n.leaseExpiresAt} />{leaseOutlivesNumber && <div style={{ marginTop: 4 }}><Pill tone="bad">{L('租约晚于号码有效期', 'Lease exceeds number validity')}</Pill></div>}</> : <span className="ol-muted">—</span>}</td>
+                <td>{n.leaseExpiresAt ? <><ExpiryTag at={n.leaseExpiresAt} />{renewBy && <div style={{ marginTop: 4 }} title={L(`号主租到 ${formatTime(n.leaseExpiresAt)}，号码在 PinClode 付费到 ${formatTime(renewBy.at)}`, `Owner rents until ${formatTime(n.leaseExpiresAt)}; PinClode is paid until ${formatTime(renewBy.at)}`)}><Pill tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{renewBy.days <= 0 ? L('PinClode 已到期，请尽快续费', 'PinClode expired — renew now') : L(`${renewBy.days} 天内去 PinClode 续费`, `Renew on PinClode within ${renewBy.days} d`)}</Pill></div>}</> : <span className="ol-muted">—</span>}</td>
                 <td style={{ textAlign: 'right' }}><a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/agent/messages?numberId=${pcNumber?.id ?? n.id}`} onClick={event => event.stopPropagation()}>{L('看码', 'Messages')}</a></td>
               </tr>;
             })}</tbody></table></div>
@@ -357,7 +383,19 @@ function ExpiryTag({ at }: { at: string }) {
   return <span title={formatTime(at)}>{days <= 0 ? <Pill tone="warn">{L('已到期', 'Expired')}</Pill> : days <= 3 ? <Pill tone="bad">{L('剩', '')} {days} {L('天', 'd left')}</Pill> : <span className="oc-mono" style={{ fontSize: 13 }}>{formatTime(at).slice(0, 10)} {L('· 剩', '·')} {days} {L('天', 'd left')}</span>}</span>;
 }
 
+/**
+ * A sold number whose owner's lease runs past the PinClode paid-until date. Under PC-aligned terms this is expected
+ * whenever a buyer adds a regular plan or renews; the shop renews on PinClode before that date.
+ */
+function pcRenewDue(n: AgentNumber): { at: string; days: number } | null {
+  if (n.status !== 'LEASED' || !n.leaseExpiresAt || !n.pcExpiresAt) return null;
+  const lease = new Date(n.leaseExpiresAt).getTime(), pc = new Date(n.pcExpiresAt).getTime();
+  if (lease <= Date.now() || lease <= pc) return null;
+  return { at: n.pcExpiresAt, days: Math.ceil((pc - Date.now()) / DAY) };
+}
+
 function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId?: string; pcExpires: string | null }) {
+  const renewBy = pcRenewDue(n);
   const id = pcNumberId ?? n.id;
   const recent = useLoad(signal => api.pcMessages(id, signal), [id], 20000);
   const ago = useAgo();
@@ -369,51 +407,34 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
       {n.status === 'LEASED' && <Notice tone="info">{L('号码已售出，号主租期内收到的短信只投给号主。你仍可以在这里看到自己连接上的短信。', 'This number is sold; messages during the owner\'s term go only to them. You can still see your connection\'s messages here.')}</Notice>}
       {n.status === 'UNAVAILABLE' && n.unavailableReason && <Notice tone="bad">{UNAVAILABLE[n.unavailableReason].hint}</Notice>}
       {n.status === 'PENDING' && <Notice tone="warn">{L('号码过了保留期，正在等待管理员满冷却期后重新上架，期间不会再卖。', 'Past its grace period; waiting for an admin to relist after the cooldown. Not sold meanwhile.')}</Notice>}
-      {n.leaseExpiresAt && pcExpires && new Date(n.leaseExpiresAt).getTime() > new Date(pcExpires).getTime() && <Notice tone="warn">{L('租约到期晚于号码有效期，号码可能先于租约到期。', 'Lease expiry is later than the number service validity. The number may expire first.')}</Notice>}
+      {renewBy && <Notice tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{L(`号主租到 ${formatTime(n.leaseExpiresAt!).slice(0, 10)}，号码在 PinClode 只付费到 ${formatTime(renewBy.at).slice(0, 10)}。请在这之前到 PinClode 续费，否则号主会提前收不到短信。`, `The owner rents until ${formatTime(n.leaseExpiresAt!).slice(0, 10)}, but PinClode is only paid until ${formatTime(renewBy.at).slice(0, 10)}. Renew on PinClode before then, or the owner stops receiving SMS early.`)} <a href="/agent/revenue">{L('查看待续费清单', 'See renewal list')}</a></Notice>}
       <dl className="oc-facts" style={{ marginTop: 14 }}>
         <dt>{L('状态', 'Status')}</dt><dd>{statusLabel(n)}</dd>
         <dt>{L('号主到期', 'Owner expiry')}</dt><dd>{n.leaseExpiresAt ? formatTime(n.leaseExpiresAt) : '—'}</dd>
-        <dt>{L('号码有效期', 'Number validity')}</dt><dd>{pcExpires ? formatTime(pcExpires) : L('服务未提供', 'Not provided by the service')}</dd>
+        <dt>{L('PinClode 付费到', 'PinClode paid until')}</dt><dd>{pcExpires ? formatTime(pcExpires) : L('服务未提供', 'Not provided by the service')}</dd>
       </dl>
       <div className="ol-row" style={{ marginTop: 16 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href={`/agent/messages?numberId=${id}`}><MessageSquare size={14} aria-hidden="true" />{L('去取码', 'View messages')}</a></div>
       <p className="oc-section-label">{L('最近短信', 'Recent messages')}</p>
       {!recent.data ? <SkeletonRows rows={3} /> : recent.data.length ? <div className="oc-rows">{recent.data.slice(0, 4).map(m => <div key={m.id} className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-        <span style={{ minWidth: 0, flex: 1 }}><span className="ol-muted" style={{ fontSize: 12 }}>{m.sender} · {ago(m.receivedAt)}</span><span style={{ display: 'block', fontSize: 13, overflowWrap: 'anywhere' }}>{m.body.slice(0, 60)}{m.body.length > 60 ? '…' : ''}</span></span>
+        <span style={{ minWidth: 0, flex: 1 }}><span className="ol-muted" style={{ fontSize: 12 }} title={m.sender}>{senderText(m.sender, m.body)} · {ago(m.receivedAt)}</span><span style={{ display: 'block', fontSize: 13, overflowWrap: 'anywhere' }}>{m.body ? <>{m.body.slice(0, 60)}{m.body.length > 60 ? '…' : ''}</> : PURGED_TEXT()}</span></span>
         {m.verificationCode && <CodePill code={m.verificationCode} />}</div>)}</div> : <p className="ol-muted" style={{ fontSize: 13 }}>{L('还没有短信', 'No messages yet')}</p>}
     </div>
   </>;
 }
 
-// ---------------------------------------------------------------- 去 PC 买号
-/** Opens the PC back office in a new tab. */
+// ---------------------------------------------------------------- 获取号码
+/** Goes to 获取号码, where numbers are bought from the number service without leaving the workbench. */
 function PcBuyLink({ className, children }: { className?: string; children: ReactNode }) {
-  return <a className={className} href={PC_URL} target="_blank" rel="noopener noreferrer">{children}</a>;
+  return <a className={className} href="/agent/stock">{children}</a>;
 }
 
 function BuySteps({ pc }: { pc: Ctx['pc'] }) {
   const synced = pc.data?.connection?.lastSyncedAt;
   return <ol className="ob-steps" style={{ gridTemplateColumns: '1fr' }}>
-    <li><Seal chars="买" size={40} /><b>{L('在号码服务购买号码', 'Get numbers from the number service')}</b><p>{L('号码配置和托管由号码服务处理；费用直接从号码服务账户扣除，本站不代收。', 'The number service handles provisioning and hosting and charges its account directly; this site does not collect that payment.')}</p></li>
-    <li><Seal chars="同" size={40} tone="hollow" /><b>{L('自动同步', 'Automatic sync')}</b><p>{L('本站定时同步你的服务连接，新号码会出现在号码库存。', 'Your service connection syncs regularly; new numbers appear in inventory.')}{synced ? L(`最近一次同步：${formatTime(synced)}。`, `Last sync: ${formatTime(synced)}.`) : ''}</p></li>
+    <li><Seal chars="买" size={40} /><b>{L('在「获取号码」一键下单', 'Order under Get numbers')}</b><p>{L('号码服务负责写卡和托管，费用直接从你的号码服务账户扣，本站不代收。', 'The number service writes the cards and hosts them, charging your number service account directly; this site collects nothing.')}</p></li>
+    <li><Seal chars="同" size={40} tone="hollow" /><b>{L('自动同步', 'Automatic sync')}</b><p>{L('号码交付后自动同步进号码库存；在号码服务里另外买的号码也会定时同步进来。', 'Delivered numbers sync into your inventory automatically; numbers bought on the number service directly also sync regularly.')}{synced ? L(`最近一次同步：${formatTime(synced)}。`, `Last sync: ${formatTime(synced)}.`) : ''}</p></li>
     <li><Seal chars="售" size={40} tone="hollow" /><b>{L('上架售卖', 'Listed for sale')}</b><p>{L('在线且有效期足够的号码自动进入在售，买家下单后你可以随时看码。', 'Online numbers with enough validity are listed automatically; after a buyer orders you can still view messages.')}</p></li>
   </ol>;
-}
-
-function BuyOnPc({ pc, numbers }: Ctx) {
-  useTitle(L('获取号码', 'Get numbers'));
-  const list = numbers.data;
-  const order: OwnlineNumberStatus[] = ['AVAILABLE', 'LOCKED', 'LEASED', 'HELD', 'PENDING', 'UNAVAILABLE'];
-  const fresh = list ? [...list].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status)).slice(0, 6) : undefined;
-  return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('获取号码', 'Get numbers')} lead={L('通过已授权的号码服务购买号码。号码会在下一次同步时自动加入库存，无需在本站下单。', 'Get numbers through your authorized number service. They join your inventory on the next sync; no order is placed here.')}
-      actions={<PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('打开号码服务', 'Open number service')}</PcBuyLink>} />
-    <div className="oc-grid">
-      <Panel span={7} title={L('补货流程', 'Restocking')}><BuySteps pc={pc} /></Panel>
-      <Panel span={5} title={L('库存速览', 'Inventory at a glance')} desc={list ? L(`共 ${list.length} 个，在售 ${list.filter(n => n.status === 'AVAILABLE').length} 个`, `${list.length} total, ${list.filter(n => n.status === 'AVAILABLE').length} available`) : undefined} action={<a href="/agent/inventory">{L('号码库存', 'Inventory')}</a>}>{!fresh ? <SkeletonRows /> : fresh.length ? <div className="oc-rows">
-        {fresh.map(n => <div key={n.id} className="ol-row" style={{ justifyContent: 'space-between' }}><b className="oc-num">{formatPhone(n.number)}</b><Pill tone={STATUS[n.status].tone}>{statusLabel(n)}</Pill></div>)}</div>
-        : <Empty icon={Smartphone} title={L('还没有号码', 'No numbers yet')} desc={L('通过号码服务获取号码后，等一次同步就会出现在这里。', 'After getting numbers through the number service, they appear here after one sync.')} />}</Panel>
-    </div>
-  </>;
 }
 
 // ---------------------------------------------------------------- 短信取码

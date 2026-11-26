@@ -31,6 +31,25 @@ export class OwnlinePcWebhookReceiver {
   }
 }
 
+/** PinClode's application-level receive webhook: one URL and secret for the whole app; data.subject selects the user. */
+@Controller('ownline/webhooks/pingcode-app')
+export class OwnlinePcAppWebhookReceiver {
+  constructor(private readonly webhooks: OwnlinePcWebhooks) {}
+
+  @Post()
+  @HttpCode(200)
+  @SignedWebhook()
+  @Throttle({ default: { limit: 1200, ttl: 60000 } })
+  async receive(@Req() request: RawRequest) {
+    const raw = request.rawBody ?? (Buffer.isBuffer(request.body) ? request.body : undefined);
+    if (!raw) throw new ApiFailure(415, 'WEBHOOK_RAW_BODY_REQUIRED', 'Webhook requires its raw request body');
+    return { data: await this.webhooks.receiveApp(raw, {
+      eventId: request.get('x-pingcode-event-id'), timestamp: request.get('x-pingcode-timestamp'),
+      signature: request.get('x-pingcode-signature'), test: request.get('x-pingcode-test'),
+    }) };
+  }
+}
+
 /** An agent sets up the receive webhook for their own PinClode account (callback URL first, then the secret). */
 @Controller('ownline/agent/pc-webhook')
 @UseGuards(SessionGuard)

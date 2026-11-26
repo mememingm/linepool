@@ -14,22 +14,21 @@ import { InvitePage } from './Invite';
 import { NumbersPage, NumberDetailPage } from './Numbers';
 import { ForwardingPage } from './Forwarding';
 import { ApiAccessPage } from './ApiAccess';
-import { MockPaymentPage } from '../payment/MockPaymentPage';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
-import { digits, formatSender, readNotify, time, type InboxMessage } from './parts';
+import { digits, formatSender, readNotify, senderText, time, useRetainedMessages, type InboxMessage } from './parts';
 import { L } from '../i18n';
-import { useSiteBrand } from '../site';
+import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
 
 const NAV: NavGroup[] = [
   { label: L('我的', 'Mine'), items: [
     { path: '/app', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('最新验证码、号码状态和提醒', 'Latest codes, number status and reminders') },
     { path: '/app/inbox', label: L('收件箱', 'Inbox'), icon: Inbox, desc: L('所有号码收到的短信', 'Messages across all your numbers') },
-    { path: '/app/numbers', label: L('我的号码', 'My numbers'), icon: Smartphone, desc: L('租期、额度、续费和叠加包', 'Term, quota, renewals and SMS packs') },
+    { path: '/app/numbers', label: L('我的号码', 'My numbers'), icon: Smartphone, desc: L('租期、额度和续费', 'Term, quota and renewals') },
     { path: '/app/forwarding', label: L('验证码转发', 'Code forwarding'), icon: Radio, desc: L('把租期内的已投递短信转发到已验证目标', 'Forward delivered messages from paid terms to verified destinations') },
   ] },
   { label: L('账户', 'Account'), items: [
-    { path: '/app/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
+    { path: '/app/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费等订单', 'Rentals, renewals and other orders') },
     { path: '/app/points', label: L('余额', 'Balance'), icon: Coins, desc: L('充值与收支明细', 'Top-ups and history') },
     { path: '/app/account', label: L('账号设置', 'Settings'), icon: Settings, desc: L('资料、通知与安全', 'Profile, notifications and security') },
     { path: '/app/api', label: L('API 接入', 'API access'), icon: Code2, desc: L('管理只读密钥，查询在租号码', 'Manage your read-only key and list active rentals') },
@@ -50,7 +49,7 @@ export default function BuyerShell({ path }: { path: string }) {
   }, [session, isShop]);
   if (session.status === 'loading' || session.status === 'anonymous') return <ConsoleLoading label={L('正在打开你的号码', 'Opening your numbers')} />;
   if (session.status === 'error') return <div className="ol-app"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
-  return <BuyerConsole path={path} user={session.user} refresh={refresh} />;
+  return <BuyerConsole key={session.user.id} path={path} user={session.user} refresh={refresh} />;
 }
 
 export type BuyerCtx = {
@@ -67,16 +66,8 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   const { isShop } = useSiteBrand();
   const leases = useLoad(signal => api.leases(signal), [], 30000);
   const list = leases.data ?? [];
-  const ids = list.map(l => l.id).join(',');
-  // First page of every number's messages, merged newest first. null = numbers not loaded yet.
-  const inbox = useLoad<InboxMessage[] | null>(async signal => {
-    const loaded = leases.data;
-    if (!loaded) return null;
-    const pages = await Promise.all(loaded.map(lease => api.messages(lease.id, null, signal)
-      .then(page => page.items.map(m => ({ ...m, leaseId: lease.id, number: lease.number })))
-      .catch(error => { if (signal.aborted) throw error; return [] as InboxMessage[]; })));
-    return pages.flat().sort((a, b) => time(b.receivedAt) - time(a.receivedAt));
-  }, [ids, leases.data ? 1 : 0], 12000);
+  const inboxLoad = useLoad<InboxMessage[] | null>(signal => api.inbox(signal), [], 12000);
+  const inbox = { ...inboxLoad, data: useRetainedMessages(inboxLoad.data) };
   const orders = useLoad(signal => api.orders(null, signal), [], 60000);
   const points = useLoad(signal => api.points(null, signal), [], 60000);
   const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); refresh(); };
@@ -94,18 +85,24 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
     setToast(top);
     leases.reload();
     if (readNotify() && 'Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
-      try { new Notification(top.code ? L(`验证码 ${top.code}`, `Code ${top.code}`) : L('收到新短信', 'New SMS'), { body: L(`${top.sender} → 尾号 ${digits(top.number).slice(-4)}`, `${top.sender} → ending ${digits(top.number).slice(-4)}`), tag: top.id }); } catch { /* some browsers only allow service-worker notifications */ }
+      try { new Notification(top.code ? L(`验证码 ${top.code}`, `Code ${top.code}`) : L('收到新短信', 'New SMS'), { body: L(`${senderText(top.sender, top.body)} → 尾号 ${digits(top.number).slice(-4)}`, `${senderText(top.sender, top.body)} → ending ${digits(top.number).slice(-4)}`), tag: top.id }); } catch { /* some browsers only allow service-worker notifications */ }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inbox.data]);
-  useEffect(() => { if (!toast) return; const t = window.setTimeout(() => setToast(null), 12000); return () => window.clearTimeout(t); }, [toast]);
+  useEffect(() => {
+    if (!toast) return;
+    const remaining = toast.contentExpiresAt ? time(toast.contentExpiresAt) - Date.now() : Infinity;
+    const timer = window.setTimeout(() => setToast(null), Math.max(0, Math.min(12000, remaining)));
+    return () => window.clearTimeout(timer);
+  }, [toast]);
 
+  const packsOn = usePacks();
   const alerts: AlertItem[] = [];
   for (const lease of list) {
     const href = `/app/numbers/${lease.id}`, tail = L(`尾号 ${digits(lease.number).slice(-4)}`, `Ending ${digits(lease.number).slice(-4)}`);
     const q = lease.quota;
-    if (lease.status !== 'RELEASED' && (q.state === 'EXHAUSTED' || q.remaining === 0)) alerts.push({ key: `q0-${lease.id}`, tone: 'bad', icon: BatteryLow, title: L(`${tail} 短信额度用完了`, `${tail}: SMS quota used up`), desc: L('号码暂时收不到新短信，买叠加包后立即恢复', 'This number can\'t receive new SMS until you buy an SMS pack'), href });
-    else if (lease.status !== 'RELEASED' && q.total && q.remaining !== null && q.remaining / q.total < 0.2) alerts.push({ key: `q-${lease.id}`, tone: 'info', icon: BatteryLow, title: L(`${tail} 额度不多了`, `${tail}: quota running low`), desc: L(`还剩 ${q.remaining} 条，可以提前买叠加包`, `${q.remaining} SMS left — consider an SMS pack`), href });
+    if (lease.status !== 'RELEASED' && (q.state === 'EXHAUSTED' || q.remaining === 0)) alerts.push({ key: `q0-${lease.id}`, tone: 'bad', icon: BatteryLow, title: L(`${tail} 短信额度用完了`, `${tail}: SMS quota used up`), desc: packsOn ? L('号码暂时收不到新短信，买叠加包后立即恢复', 'This number can\'t receive new SMS until you buy an SMS pack') : L('号码暂时收不到新短信', 'This number can\'t receive new SMS for now'), href });
+    else if (lease.status !== 'RELEASED' && q.total && q.remaining !== null && q.remaining / q.total < 0.2) alerts.push({ key: `q-${lease.id}`, tone: 'info', icon: BatteryLow, title: L(`${tail} 额度不多了`, `${tail}: quota running low`), desc: packsOn ? L(`还剩 ${q.remaining} 条，可以提前买叠加包`, `${q.remaining} SMS left — consider an SMS pack`) : L(`还剩 ${q.remaining} 条`, `${q.remaining} SMS left`), href });
     if (lease.status === 'HELD') alerts.push({ key: `h-${lease.id}`, tone: 'warn', icon: Clock3, title: L(`${tail} 已到期，正在保留`, `${tail}: expired, in grace period`), desc: L(`${formatTime(lease.holdUntil)} 前续费可以保住这个号码`, `Renew before ${formatTime(lease.holdUntil)} to keep this number`), href });
     else if (lease.status === 'ACTIVE' && daysLeft(lease.expiresAt) <= 3) alerts.push({ key: `s-${lease.id}`, tone: 'warn', icon: CalendarClock, title: L(`${tail} 快到期了`, `${tail}: expiring soon`), desc: L(`${formatTime(lease.expiresAt)} 到期，到期后进入保留期`, `Expires ${formatTime(lease.expiresAt)}, then enters the grace period`), count: Math.max(0, daysLeft(lease.expiresAt)), unit: L('天', 'days'), href });
   }
@@ -129,13 +126,9 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   let current = '/app', page: ReactNode;
   if (segments.length === 1) page = <Overview {...ctx} />;
   else if (segments[1] === 'inbox') { current = '/app/inbox'; page = <InboxPage {...ctx} />; }
-  else if (segments[1] === 'numbers' && segments[2]) { current = '/app/numbers'; page = <NumberDetailPage key={segments[2]} leaseId={segments[2]} balance={user.pointsBalance} onChanged={reloadAll} />; }
+  else if (segments[1] === 'numbers' && segments[2]) { current = '/app/numbers'; page = <NumberDetailPage key={segments[2]} leaseId={segments[2]} balance={user.pointsBalance} onChanged={reloadAll} onRead={leases.reload} />; }
   else if (segments[1] === 'numbers') { current = '/app/numbers'; page = <NumbersPage {...ctx} />; }
   else if (segments[1] === 'orders') { current = '/app/orders'; page = <OrdersPage {...ctx} />; }
-  else if (segments[1] === 'points' && segments[2] === 'mock' && !isShop) {
-    current = '/app/points';
-    page = <MockPaymentPage orderId={new URLSearchParams(window.location.search).get('orderId')} getOverview={api.rechargeOverview} getOrder={api.rechargeOrder} mockPay={api.mockRechargePay} />;
-  }
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }
   else if (segments[1] === 'invite') { current = '/app/invite'; page = <InvitePage {...ctx} />; }
   else if (segments[1] === 'forwarding') { current = '/app/forwarding'; page = <ForwardingPage />; }

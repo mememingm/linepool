@@ -37,6 +37,9 @@ server {
     location = /_ownline_session {
         internal;
         proxy_pass http://127.0.0.1:3030/api/auth/me;
+        # Unknown host/shop: auth_request only accepts 2xx/401/403, so turn 404 into 403 instead of 500.
+        proxy_intercept_errors on;
+        error_page 404 = @ownline_auth_deny;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
         proxy_set_header Cookie $http_cookie;
@@ -45,6 +48,9 @@ server {
     location = /_ownline_admin {
         internal;
         proxy_pass http://127.0.0.1:3030/api/admin/session;
+        # Unknown host/shop: auth_request only accepts 2xx/401/403, so turn 404 into 403 instead of 500.
+        proxy_intercept_errors on;
+        error_page 404 = @ownline_auth_deny;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
         proxy_set_header Cookie $http_cookie;
@@ -62,6 +68,7 @@ server {
         try_files /index.html =404;
         add_header Cache-Control "no-store" always;
     }
+    location @ownline_auth_deny { return 403; }
     location @ownline_login {
         add_header Cache-Control "no-store" always;
         return 302 /login?redirect=$request_uri;
@@ -75,6 +82,20 @@ server {
 
     location = /index.html {
         add_header Cache-Control "no-cache";
+    }
+
+    # Android app downloads and the in-app update manifest (deploy/ownline-app-release.sh writes them).
+    location = /download/android/latest.json {
+        alias /srv/ownline/downloads/android/latest.json;
+        default_type application/json;
+        add_header Cache-Control "no-store" always;
+        include snippets/ownline-security-headers.conf;
+    }
+    location ^~ /download/ {
+        alias /srv/ownline/downloads/;
+        types { application/vnd.android.package-archive apk; }
+        add_header Cache-Control "no-cache";
+        include snippets/ownline-security-headers.conf;
     }
 
     # Public routes (home, /buy, /checkout, white-label shops /s/:slug, /login) use the SPA.

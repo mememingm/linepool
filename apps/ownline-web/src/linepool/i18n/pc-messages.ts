@@ -56,6 +56,7 @@ export const pcMessages: Readonly<Record<string, string>> = {
   '你的连接与验证码，': 'Your connections and codes,', '代理通过 PinClode 登录，查看自有连接的号码和验证码。': 'Agents sign in with PinClode to view numbers and codes belonging to their own connection.',
   '代理使用下方 PinClode 入口登录自己的连接。': 'Agents use PinClode below to sign in to their own connection.',
   '本站普通用户使用账号或邮箱与密码登录。代理使用 PinClode 登录。': 'Local users sign in with their account or email and password. Agents use PinClode.',
+  '使用注册的账号或邮箱与密码登录。': 'Sign in with your account or email and password.',
   '使用 PinClode 登录代理中心': 'Sign in to the agent center with PinClode', '仅适用本站普通账号。PinClode 代理请通过 PinClode 重新授权。': 'For local accounts on this site. PinClode agents should reauthorize with PinClode.',
   '代理连接': 'Agent connection', '已同步至代理连接': 'Imported into agent connection',
   '读取传输：{transport}': 'Read transport: {transport}',

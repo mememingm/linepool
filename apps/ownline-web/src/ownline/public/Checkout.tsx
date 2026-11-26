@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OwnlineHold, OwnlinePlan } from '@linepool/contracts/ownline';
-import { api, errorText, OwnlineApiError, takenAlternatives } from '../api';
+import { api, errorText, idempotencyKey, OwnlineApiError, takenAlternatives } from '../api';
 import { loginHref, useSession } from '../session';
 import { Button, Card, Countdown, ErrorBox, Loading, Notice, formatPhone, go, useLoad, useTitle } from '../ui';
 import { Pill } from '../console/kit';
@@ -12,6 +12,8 @@ import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
+import { QuickTopUp } from '../payment/QuickTopUp';
+import { track } from '../analytics';
 
 type HoldState = { status: 'idle' } | { status: 'locking' } | { status: 'held'; hold: OwnlineHold } | { status: 'expired' }
   | { status: 'taken'; alternatives: { id: string; number: string }[] } | { status: 'error'; error: unknown };
@@ -33,9 +35,11 @@ export default function Checkout() {
   const [hold, setHold] = useState<HoldState>({ status: 'idle' });
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState<unknown>(null);
+  const [topUp, setTopUp] = useState(false);
   const paid = useRef(false);
   const holdId = hold.status === 'held' ? hold.hold.id : null;
   const buyer = session.status === 'user' && session.user.authKind === 'LOCAL' && session.user.role !== 'ADMIN';
+  const closeTopUp = useCallback(() => setTopUp(false), []);
 
   const lock = useCallback(async () => {
     setHold({ status: 'locking' }); setPayError(null);
@@ -58,9 +62,19 @@ export default function Checkout() {
 
   const plans: OwnlinePlan[] = hold.status === 'held' ? hold.hold.plans : offer.data?.plans ?? [];
   const selected = plans.find(plan => plan.days === planDays) ?? plans[0];
+  // One key per held number and chosen plan: a retry after a lost response replays the same order instead of charging twice.
+  const rentKey = useMemo(() => idempotencyKey(), [hold.status === 'held' ? hold.hold.id : null, selected?.days, selected?.quoteVersion]);
   const monthlyPoints = plans.find(plan => plan.days === 30)?.points ?? null;
   const aligned = Boolean(plans[0]?.firstDays);
   useEffect(() => { if (selected && selected.days !== planDays) setPlanDays(selected.days); }, [selected, planDays]);
+  const viewed = useRef<string | null>(null);
+  useEffect(() => {
+    if (!numberId || offer.loading || session.status === 'loading' || viewed.current === numberId) return;
+    viewed.current = numberId;
+    const price = selected?.points ?? null;
+    const balanceEnough = session.status === 'user' && price !== null ? session.user.pointsBalance >= price : null;
+    track('checkout_view', { price, balance_enough: balanceEnough });
+  }, [numberId, offer.loading, selected?.points, session]);
   const setPlan = (days: number) => {
     setPlanDays(days);
     const next = new URLSearchParams(window.location.search); next.set('plan', String(days));
@@ -72,7 +86,7 @@ export default function Checkout() {
     if (hold.status !== 'held' || !selected) return;
     setPaying(true); setPayError(null);
     try {
-      const order = await api.rent({ holdId: hold.hold.id, planDays: selected.days, quoteVersion: selected.quoteVersion });
+      const order = await api.rent({ holdId: hold.hold.id, planDays: selected.days, quoteVersion: selected.quoteVersion }, rentKey);
       paid.current = true;
       go(`/buy/result?order=${order.id}`);
     } catch (error) {
@@ -81,26 +95,26 @@ export default function Checkout() {
         if (error.code === 'NUMBER_TAKEN') setHold({ status: 'taken', alternatives: takenAlternatives(error) });
         if (error.code === 'HOLD_EXPIRED' || error.code === 'HOLD_NOT_FOUND') setHold({ status: 'expired' });
         if (error.code === 'PRICE_CHANGED') void lock();
-        if (error.code === 'INSUFFICIENT_POINTS') refresh();
+        if (error.code === 'INSUFFICIENT_POINTS') { refresh(); if (!isShop) setTopUp(true); }
       }
     } finally { setPaying(false); }
   };
 
-  const area = offer.data?.number.area;
+  const shortfall = session.status === 'user' && selected ? Math.max(0, selected.points - session.user.pointsBalance) : 0;
   const lockSpan = useInitialSpan(hold.status === 'held' ? hold.hold.expiresAt : null);
   return <PublicLayout active="buy"><main className="ol-main ol-narrow">
-    <Steps current={hold.status === 'held' ? 4 : 3} />
-    <div className="ol-page-head"><div><h1>{L('确认订单', 'Confirm order')}</h1><p>{L('选择时长，确认后用余额支付。', 'Choose a duration, then pay from your balance.')}</p></div>{area && <a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/buy/us/${area}`}>{L('← 换个号码', '← Pick another number')}</a>}</div>
+    <Steps current={hold.status === 'held' ? 2 : 1} />
+    <div className="ol-page-head"><div><h1>{L('确认订单', 'Confirm order')}</h1><p>{L('选择时长，确认后用余额支付。', 'Choose a duration, then pay from your balance.')}</p></div><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('← 换个号码', '← Pick another number')}</a></div>
     {offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title={L('这个号码已经被买走或下架了', 'This number has been taken or removed')}>
       <p className="ol-muted">{L('号码列表每次打开都会刷新，回去挑一个还能选的号码吧。', 'The list refreshes every time you open it — go back and pick one that\'s still available.')}</p>
-      <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy/us">{L('重新选号', 'Pick again')}</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">{L('返回首页', 'Back to home')}</a></div>
+      <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('重新选号', 'Pick again')}</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">{L('返回首页', 'Back to home')}</a></div>
     </Card> : offer.error ? <ErrorBox error={offer.error} onRetry={offer.reload} /> : offer.loading && !offer.data ? <Loading /> : offer.data && <div className="ol-stack">
       {hold.status === 'taken' ? <Card title={L('这个号码刚刚被别人买走了', 'Someone just took this number')}>
-        <p className="ol-muted">{L('换一个同区号的号码试试：', 'Try another number in the same area code:')}</p>
+        <p className="ol-muted">{L('换一个号码试试：', 'Try another number:')}</p>
         <div className="ol-choice-grid" style={{ marginTop: 12 }}>{hold.alternatives.map(item =>
           <a key={item.id} className="ol-choice" href={`/buy/checkout?number=${item.id}&plan=${planDays}`}><span className="ol-number">{formatPhone(item.number)}</span></a>)}</div>
-        {!hold.alternatives.length && <p className="ol-muted">{L('这个区号暂时没有其他号码了。', 'No other numbers in this area code right now.')}</p>}
-        <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-ghost ol-btn-sm" href={`/buy/us/${area}`}>{L('回到号码列表', 'Back to the list')}</a></div>
+        {!hold.alternatives.length && <p className="ol-muted">{L('暂时没有其他号码了。', 'No other numbers right now.')}</p>}
+        <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-ghost ol-btn-sm" href="/buy">{L('回到号码列表', 'Back to the list')}</a></div>
       </Card> : <>
         <NumberSummary number={offer.data.number.number} />
         <Card title={L('选择时长', 'Choose a duration')}>
@@ -128,7 +142,10 @@ export default function Checkout() {
           </> : !buyer ? <Notice tone="warn">{L('请使用本站买家账号购买。代理和管理员账号不能下单。', 'Please use a buyer account. Agent and admin accounts can\'t place orders.')}</Notice> : <>
             {hold.status === 'locking' && <Loading label={L('正在为你锁定号码', 'Holding the number for you')} />}
             {hold.status === 'error' && <ErrorBox error={hold.error} onRetry={() => void lock()} />}
-            {hold.status === 'expired' && <Notice tone="warn">{L('锁定已超时，号码已释放。', 'Your hold expired and the number was released.')}<Button size="sm" variant="ghost" onClick={() => void lock()} style={{ marginLeft: 8 }}>{L('重新锁定', 'Hold again')}</Button></Notice>}
+            {hold.status === 'expired' && <>
+              <Notice tone="warn">{L('锁定已超时，号码已释放。', 'Your hold expired and the number was released.')}<Button size="sm" variant="ghost" onClick={() => void lock()} style={{ marginLeft: 8 }}>{L('重新锁定', 'Hold again')}</Button></Notice>
+              {!isShop && <Button size="sm" variant="ghost" onClick={() => setTopUp(true)}>{L('充值或查看充值状态', 'Top up or check payment')}</Button>}
+            </>}
             {hold.status === 'held' && <>
               <div className="ol-lock-panel" role="status">
                 <Seal chars={L("已保留", "HELD")} size={52} stamp />
@@ -139,19 +156,20 @@ export default function Checkout() {
                 <dt>{L('号码', 'Number')}</dt><dd className="ol-mono">{formatPhone(hold.hold.number)}</dd>
                 <dt>{L('时长', 'Duration')}</dt><dd>{selected?.days} {L('天', 'days')}{selected?.addDays ? L(`（剩余 ${selected.firstDays} + 加购 ${selected.addDays}）`, ` (${selected.firstDays} left + ${selected.addDays} added)`) : ''}</dd>
                 <dt>{L('锁号 10 分钟', '10-minute hold')}</dt><dd>{L('免费', 'Free')}</dd>
-                <dt>{L('发短信 / 打电话', 'Send SMS / calls')}</dt><dd style={{ color: 'var(--ol-bad)' }}>{L('不提供', 'Not offered')}</dd>
                 <dt>{L('当前余额', 'Balance')}</dt><dd className="ol-mono">{usd(session.user.pointsBalance)}</dd>
                 {selected && session.user.pointsBalance >= selected.points && <><dt>{L('付款后余额', 'Balance after')}</dt><dd className="ol-mono">{usd(session.user.pointsBalance - selected.points)}</dd></>}
               </dl>
               <div className="ol-total"><span>{L('应付', 'Total')}</span><b>{selected ? usd(selected.points) : '—'}<small className="ol-total-unit">USD</small></b></div>
-              {payError ? <div style={{ marginTop: 12 }}>{payError instanceof OwnlineApiError && payError.code === 'INSUFFICIENT_POINTS'
-                ? <Notice tone="bad">{L('余额不足：还差', 'Not enough balance: short by')} {usd(Math.max(0, (selected?.points ?? 0) - session.user.pointsBalance))}{L('。', '. ')}{isShop ? L('余额不足。余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'Not enough balance. The shop owner tops up your balance — contact the owner; payment is handled off-site.') : <a href="/app/points">{L('去充值', 'Top up')}</a>}</Notice>
-                : <Notice tone="bad">{errorText(payError)}</Notice>}</div> : null}
-              <div className="ol-row" style={{ marginTop: 16 }}><Button size="lg" disabled={paying || !selected} onClick={pay}>{paying ? L('正在支付…', 'Paying…') : L(`支付 ${selected ? usd(selected.points) : ''}`, `Pay ${selected ? usd(selected.points) : ''}`)}</Button></div>
+              {shortfall > 0 ? <div style={{ marginTop: 12 }}><Notice tone="bad">{L('余额不足：还差', 'Not enough balance: short by')} {usd(shortfall)}{L('。', '. ')}{isShop && L('余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'The shop owner tops up your balance — contact the owner; payment is handled off-site.')}</Notice></div>
+                : payError && !(payError instanceof OwnlineApiError && payError.code === 'INSUFFICIENT_POINTS') ? <div style={{ marginTop: 12 }}><Notice tone="bad">{errorText(payError)}</Notice></div> : null}
+              <div className="ol-row" style={{ marginTop: 16 }}>{shortfall > 0 && !isShop
+                ? <Button size="lg" disabled={!selected} onClick={() => setTopUp(true)}>{L(`去充值（还差 ${usd(shortfall)}）`, `Top up (${usd(shortfall)} short)`)}</Button>
+                : <Button size="lg" disabled={paying || !selected || shortfall > 0} onClick={pay}>{paying ? L('正在支付…', 'Paying…') : L(`支付 ${selected ? usd(selected.points) : ''}`, `Pay ${selected ? usd(selected.points) : ''}`)}</Button>}</div>
             </>}
           </>}
         </Card>
       </>}
     </div>}
+    {topUp && buyer && !isShop && <QuickTopUp shortfall={hold.status === 'held' ? shortfall : 0} onClose={closeTopUp} onCredited={refresh} />}
   </main></PublicLayout>;
 }

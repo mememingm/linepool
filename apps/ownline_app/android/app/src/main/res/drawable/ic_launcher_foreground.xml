@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Logo A symbol (OwnLine_A_symbol.svg, 2026-11-23): ink on the brand paper background. The 256-unit artwork is
+     scaled so the symbol (158 units) spans 34 of the 108dp adaptive canvas, centred; lib/ui/splash.dart sizes its
+     in-app copy (_logo) to match this, so the launch icon and the splash line up. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="26.46" android:translateY="26.46" android:scaleX="0.2152" android:scaleY="0.2152">
+        <path android:fillColor="#FF171717"
+            android:pathData="M49,49 H94 V151 Q94,161 105,161 H207 V205 H96 Q49,205 49,158 Z" />
+        <path android:fillColor="#FF171717"
+            android:pathData="M112,49 H159 Q207,49 207,97 V142 H163 V101 Q163,93 155,93 H112 Z" />
+    </group>
+</vector>

@@ -1,3 +1,4 @@
+import { Environment } from '../environment.js';
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
@@ -23,10 +24,18 @@ const assetKindPipe = new SchemaPipe(ownlineShopAssetKindSchema);
 /** Host discovery, public shop images and the reverse-proxy certificate pre-check. No session. */
 @Controller('ownline')
 export class OwnlineSiteController {
-  constructor(private readonly shops: OwnlineShops, private readonly domains: OwnlineShopDomains) {}
+  constructor(private readonly shops: OwnlineShops, private readonly domains: OwnlineShopDomains, private readonly environment: Environment,
+    private readonly scopes: OwnlineScopes) {}
 
   @Get('site')
-  async site(@Req() request: Request) { return { data: await this.shops.site(ownlineScopeOf(request)) }; }
+  async site(@Req() request: Request) {
+    const site = await this.shops.site(ownlineScopeOf(request));
+    // SMS packs need a provider quota top-up; only the local mock sandbox has one (same rule as the module wiring).
+    const config = this.environment.values;
+    const packs = config.PC_MODE === 'mock' && config.LOCAL_SANDBOX && config.NODE_ENV !== 'production';
+    if (site.kind === 'OFFICIAL') return { data: { ...site, packs, shopBaseDomain: this.scopes.shopBaseDomains[0] ?? null } };
+    return { data: site.kind === 'SHOP' ? { ...site, packs } : site };
+  }
 
   @Get('shop-assets/:id')
   async asset(@Param('id', uuid) id: string, @Res() response: Response) {
@@ -88,6 +97,12 @@ export class OwnlineAgentSelfServeController {
   @Patch('numbers/listing')
   async listing(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineListingInputSchema)) input: OwnlineListingInput) {
     return { data: await this.listings.set(request.user, input) };
+  }
+
+  /** List every sellable number in one request (no selection). */
+  @Post('numbers/list-all')
+  async listAll(@Req() request: SessionRequest) {
+    return { data: await this.listings.listAll(request.user) };
   }
 
   @Get('buyers')

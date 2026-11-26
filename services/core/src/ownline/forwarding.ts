@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type {
@@ -10,10 +10,13 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import {
-  ForwardSendError, OwnlineForwardSenders, formatForwardMessage, validateForwardDestination,
+  ForwardSendError, OwnlineForwardSenders, validateForwardDestination,
   type ForwardDestination, type ForwardMessage,
 } from './forward-senders.js';
 import { isLeaseFamily } from '../lease-family.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { track } from './commerce-analytics.js';
+import { formatForwardMessage, formatPhone, forwardEmailHtml, forwardEmailSubject } from './forward-format.js';
 
 const BACKOFF_MINUTES = [1, 5, 15, 60, 240] as const;
 const MAX_ATTEMPTS = 5;
@@ -108,11 +111,30 @@ export class OwnlineForwarding {
   private readonly secretKey: Buffer;
   private readonly senders: OwnlineForwardSenders;
 
-  constructor(private readonly db: Database, private readonly environment: Environment) {
+  constructor(private readonly db: Database, private readonly environment: Environment,
+    @Optional() private readonly analytics?: OwnlineAnalytics) {
     this.mode = environment.values.OWNLINE_FORWARD_MODE;
     this.enabled = environment.values.OWNLINE_FORWARD_ENABLED;
     this.secretKey = keyFromEnvironment(environment);
     this.senders = new OwnlineForwardSenders(environment);
+  }
+
+  /**
+   * Per-recipient limit on verification emails (60 s apart, 5 per hour), so the site can't be used to flood an inbox
+   * that isn't the buyer's. In API memory: one API process; a restart only resets the window.
+   */
+  private readonly emailChallengeSends = new Map<string, number[]>();
+  private reserveEmailChallenge(address: string) {
+    if (this.mode !== 'real') return;
+    const now = Date.now(), key = address.trim().toLowerCase();
+    const recent = (this.emailChallengeSends.get(key) ?? []).filter(at => at > now - 3_600_000);
+    const last = recent.at(-1);
+    if (last && now - last < 60_000) throw failure('FORWARD_EMAIL_TOO_SOON', 429, 'Wait a minute before sending another code to this address');
+    if (recent.length >= 5) throw failure('FORWARD_EMAIL_LIMIT', 429, 'Too many codes sent to this address; try again later');
+    this.emailChallengeSends.set(key, [...recent, now]);
+    if (this.emailChallengeSends.size > 5_000) {
+      for (const [k, times] of this.emailChallengeSends) if (times.every(at => at <= now - 3_600_000)) this.emailChallengeSends.delete(k);
+    }
   }
 
   private requireSite() {
@@ -155,7 +177,10 @@ export class OwnlineForwarding {
   }
 
   private async shopNameFor(client: Pick<PoolClient, 'query'>, shopId: string) {
-    const { rows: [row] } = await client.query<{ shop_name: string | null }>(`SELECT COALESCE(NULLIF(profile.name,''),agent.name,'Shop') AS shop_name
+    // Agent-chosen shop names never become an email sender name (anyone could call a shop "Apple ID"); only the
+    // official shop's own name is used, everything else sends as OwnLine.
+    const { rows: [row] } = await client.query<{ shop_name: string | null }>(`SELECT CASE WHEN shop.kind='OFFICIAL'
+        THEN COALESCE(NULLIF(profile.name,''),agent.name) END AS shop_name
       FROM shops shop LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
       JOIN agents agent ON agent.id=shop.agent_id WHERE shop.id=$1 AND shop.site_id=current_setting('app.site_id')`, [shopId]);
     return row?.shop_name?.trim() || 'Shop';
@@ -169,14 +194,18 @@ export class OwnlineForwarding {
         WHERE user_id=$1 AND shop_id=$2 AND status<>'DISABLED' ORDER BY created_at DESC,id`, [userId, shopId]);
       return rows.map(asTarget);
     });
-    return { items, mode: this.mode };
+    return { items, mode: this.mode, channels: this.senders.availableChannels(this.mode) };
   }
 
   async create(userId: string, shopId: string, input: OwnlineForwardTargetInput): Promise<OwnlineForwardCreate> {
     this.requireEnabled();
+    if (!this.senders.availableChannels(this.mode).includes(input.channel)) {
+      throw failure('FORWARD_CHANNEL_UNAVAILABLE', 503, 'This forwarding channel is not available yet');
+    }
     let destination: ForwardDestination;
     try { destination = validateForwardDestination(input.channel, input.destination, this.environment.values.NODE_ENV); }
     catch { throw failure('FORWARD_DESTINATION_REJECTED', 400, 'Forwarding destination is not allowed'); }
+    if (input.channel === 'EMAIL') this.reserveEmailChallenge(destination.storedDestination);
 
     const webhookSecret = input.channel === 'WEBHOOK' ? randomBytes(32).toString('hex') : null;
     const encryptedEndpoint = destination.encryptedEndpoint;
@@ -213,6 +242,7 @@ export class OwnlineForwarding {
       try { await this.senders.sendEmailChallenge(destination.storedDestination, target.shopName, emailCode); }
       catch { throw failure('FORWARD_DELIVERY_FAILED', 503, 'Verification email could not be sent'); }
     }
+    await track(this.analytics, 'forward_setup', userId, { channel: target.target.channel.toLowerCase() }, { key: target.target.id });
     return {
       target: target.target,
       secret: webhookSecret,
@@ -282,10 +312,12 @@ export class OwnlineForwarding {
     if (outcome.outcome === 'EXPIRED') throw failure('FORWARD_VERIFY_EXPIRED', 409, 'Verification code expired or attempts were exhausted');
     if (outcome.outcome === 'WRONG') throw failure('FORWARD_VERIFY_INVALID', 400, 'Verification code is incorrect');
     if (outcome.outcome === 'INVALID') throw failure('FORWARD_NOT_VERIFIED', 409, 'This target does not accept an email verification code');
-    return this.db.transaction(async client => {
+    const verified = await this.db.transaction(async client => {
       await this.buyer(client, userId, shopId);
       return this.targetView(client, userId, shopId, id);
     });
+    await track(this.analytics, 'forward_setup', userId, { channel: verified.channel.toLowerCase() }, { key: verified.id });
+    return verified;
   }
 
   async test(userId: string, shopId: string, id: string): Promise<OwnlineForwardTest> {
@@ -295,9 +327,17 @@ export class OwnlineForwarding {
       const target = await this.ownedTarget(client, userId, shopId, id, true);
       if (target.status === 'DISABLED') throw new ApiFailure(404, 'NOT_FOUND', 'Forwarding target not found');
       if (target.channel === 'TELEGRAM' && !target.verified_at) {
-        throw failure('FORWARD_NOT_VERIFIED', 409, 'Bind the Telegram target before testing it');
+        if (target.status !== 'PENDING_VERIFY') throw failure('FORWARD_NOT_VERIFIED', 409, 'Bind the Telegram target before testing it');
+        // An unbound Telegram target gets a fresh one-time bind link (the old one stops working).
+        const token = randomBytes(32).toString('base64url');
+        const expiresAt = new Date(Date.now() + TELEGRAM_CHALLENGE_MS);
+        await client.query(`INSERT INTO ownline_forward_verifications(target_id,kind,token_hash,expires_at,attempts,consumed_at,created_at)
+          VALUES($1,'TELEGRAM',$2,$3,0,NULL,now()) ON CONFLICT(target_id) DO UPDATE SET kind='TELEGRAM',token_hash=EXCLUDED.token_hash,
+            expires_at=EXCLUDED.expires_at,attempts=0,consumed_at=NULL,created_at=now()`, [id, hashToken(token), expiresAt]);
+        return { target: asTarget(target), method: 'TELEGRAM_LINK' as const, token, expiresAt };
       }
       if (target.channel === 'EMAIL' && target.status === 'PENDING_VERIFY') {
+        this.reserveEmailChallenge(target.destination);
         const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
         const expiresAt = new Date(Date.now() + EMAIL_CHALLENGE_MS);
         await client.query(`INSERT INTO ownline_forward_verifications(target_id,kind,token_hash,expires_at,attempts,consumed_at,created_at)
@@ -310,6 +350,14 @@ export class OwnlineForwarding {
         encrypted: target.webhook_secret_encrypted, shopName: await this.shopNameFor(client, shopId) };
     });
 
+    if (initial.method === 'TELEGRAM_LINK') {
+      return {
+        target: initial.target,
+        verification: { expiresAt: initial.expiresAt.toISOString(), mockCode: this.mode === 'mock' ? initial.token : null,
+          telegramUrl: this.senders.telegramStartUrl(initial.token) },
+      };
+    }
+
     if (initial.method === 'EMAIL_CHALLENGE') {
       if (this.mode === 'real') {
         try { await this.senders.sendEmailChallenge(initial.email, initial.shopName, initial.code); }
@@ -321,7 +369,7 @@ export class OwnlineForwarding {
       };
     }
 
-    const message = 'Forwarding connection test';
+    const message = '转发测试：能看到这条消息，说明转发已经接通。\nForwarding test: if you can read this, forwarding works.';
     try {
       if (this.mode === 'mock') {
         await this.db.transaction(client => this.senders.mock.send(client, null, id, initial.channel, {
@@ -329,7 +377,7 @@ export class OwnlineForwarding {
         }, 'TEST'));
       } else {
         const secret = initial.encrypted ? decryptSecret(this.secretKey, initial.encrypted) : null;
-        await this.senders.sendMessage(initial.channel, initial.destination, secret, initial.shopName, message);
+        await this.senders.sendMessage(initial.channel, initial.destination, secret, initial.shopName, message, `转发测试 / Forwarding test · ${initial.shopName}`);
       }
     } catch (error) {
       if (error instanceof ForwardSendError && error.code === 'destination_rejected') {
@@ -345,6 +393,7 @@ export class OwnlineForwarding {
       [id, userId, shopId]);
       return this.targetView(client, userId, shopId, id);
     });
+    await track(this.analytics, 'forward_setup', userId, { channel: target.channel.toLowerCase() }, { key: target.id });
     return { target, verification: null };
   }
 
@@ -361,10 +410,12 @@ export class OwnlineForwarding {
     });
     if (outcome === 'EXPIRED') throw failure('FORWARD_VERIFY_EXPIRED', 409, 'Telegram binding token expired');
     if (outcome !== 'VERIFIED') throw failure('FORWARD_VERIFY_INVALID', 400, 'Telegram binding token is invalid');
-    return this.db.transaction(async client => {
+    const verified = await this.db.transaction(async client => {
       await this.buyer(client, userId, shopId);
       return this.targetView(client, userId, shopId, id);
     });
+    await track(this.analytics, 'forward_setup', userId, { channel: verified.channel.toLowerCase() }, { key: verified.id });
+    return verified;
   }
 
   private async acceptTelegramToken(client: Pick<PoolClient, 'query'>, target: TargetPrivateRow, token: string, chatId: string) {
@@ -407,9 +458,12 @@ export class OwnlineForwarding {
   async enqueueDue(limit = 50): Promise<ClaimedJob[]> {
     this.requireSite();
     return this.db.transaction(async client => {
+      // Keep active event targets available until their queued paid receipts have been processed.
       await client.query(`UPDATE ownline_forward_targets target SET status='DISABLED'
         WHERE target.scope='LEASE' AND target.status<>'DISABLED' AND NOT EXISTS (
-          SELECT 1 FROM ownline_leases lease WHERE lease.id=target.lease_id AND lease.status<>'RELEASED' AND lease.hold_until>now())`);
+          SELECT 1 FROM ownline_leases lease WHERE lease.id=target.lease_id AND lease.status<>'RELEASED' AND lease.hold_until>now())
+          AND NOT (target.content_mode='EVENT' AND target.status='ACTIVE' AND EXISTS (
+            SELECT 1 FROM ownline_forward_jobs pending WHERE pending.target_id=target.id AND pending.status IN ('PENDING','RETRYING')))`);
       await client.query(`UPDATE ownline_forward_jobs job SET status='SKIPPED',locked_until=NULL,last_error='target_unavailable'
         FROM ownline_forward_targets target WHERE target.id=job.target_id AND target.status<>'ACTIVE'
           AND job.status IN ('PENDING','RETRYING')`);
@@ -433,7 +487,7 @@ export class OwnlineForwarding {
       const { rows: [job] } = await client.query<JobRow>(`SELECT id,target_id,message_id,status,attempts,aggregate_count,is_aggregate,last_error,created_at,sent_at
         FROM ownline_forward_jobs WHERE id=$1 AND target_id=$2 FOR UPDATE`, [jobId, targetId]);
       if (!target || !job || !['PENDING','RETRYING'].includes(job.status)) return;
-      if (target.scope === 'LEASE') {
+      if (target.scope === 'LEASE' && target.content_mode !== 'EVENT') {
         const { rowCount } = await client.query(`SELECT 1 FROM ownline_leases WHERE id=$1 AND user_id=$2 AND shop_id=$3
           AND status<>'RELEASED' AND hold_until>now()`, [target.lease_id, target.user_id, target.shop_id]);
         if (!rowCount) {
@@ -486,26 +540,28 @@ export class OwnlineForwarding {
       const secret = () => target.webhook_secret_encrypted ? decryptSecret(this.secretKey, target.webhook_secret_encrypted) : null;
       try {
         if (target.content_mode === 'EVENT') {
-          const { rows: [receipt] } = await client.query<{ lease_id: string; occurred_at: Date; sender: string; body: string }>(`SELECT d.lease_id,d.occurred_at,
-              m.sender,m.body
+          const { rows: [receipt] } = await client.query<{ lease_id: string; occurred_at: string; sender: string; body: string }>(`SELECT d.lease_id,
+              to_char(d.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS occurred_at,m.sender,m.body
             FROM ownline_message_deliveries d JOIN ownline_leases l ON l.id=d.lease_id AND l.number_id=d.number_id
             JOIN ownline_messages m ON m.id=d.message_id
             WHERE d.message_id=$1 AND d.outcome='DELIVERED' AND l.user_id=$2 AND l.shop_id=$3
-              AND l.status='ACTIVE' AND l.expires_at>now() AND ($4::uuid IS NULL OR l.id=$4)`,
+              AND ($4::uuid IS NULL OR l.id=$4) AND EXISTS (
+                SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=d.lease_id AND p.number_id=d.number_id
+                  AND p.user_id=l.user_id AND p.starts_at<=d.occurred_at AND d.occurred_at<p.ends_at)`,
           [job.message_id, target.user_id, target.shop_id, target.lease_id]);
           if (!receipt || job.is_aggregate) {
             await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='event_unavailable' WHERE id=$1`, [job.id]);
             return;
           }
           const event: OwnlineReceiptNotification = { type: 'sms.received', messageId: job.message_id,
-            leaseId: receipt.lease_id, receivedAt: receipt.occurred_at.toISOString(),
+            leaseId: receipt.lease_id, receivedAt: receipt.occurred_at.replace(/(\.\d{3}\d*?)0+Z$/, '$1Z'),
             sender: receipt.sender, body: receipt.body, code: matchOwnlineCode(receipt.body)?.code ?? null };
           if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, 'WEBHOOK', event);
           else await this.senders.sendWebhook(target.destination, secret(), event);
         } else {
           const { rows: [message] } = await client.query<{ phone_number: string; sender: string; body: string;
             shop_name: string | null }>(`SELECT number.phone_number,message.sender,message.body,
-              COALESCE(NULLIF(profile.name,''),agent.name,'Shop') AS shop_name
+              CASE WHEN shop.kind='OFFICIAL' THEN COALESCE(NULLIF(profile.name,''),agent.name) END AS shop_name
             FROM ownline_forward_jobs job JOIN ownline_messages message ON message.id=job.message_id
             JOIN phone_numbers number ON number.id=message.number_id
             JOIN ownline_forward_targets target ON target.id=job.target_id
@@ -516,12 +572,16 @@ export class OwnlineForwarding {
             await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='message_missing' WHERE id=$1`, [job.id]);
             return;
           }
-          const content = aggregate ? `还有 ${aggregateCount} 条新短信` : formatForwardMessage({ phone: message.phone_number,
-            sender: message.sender, body: message.body, code: matchOwnlineCode(message.body)?.code ?? null, contentMode: target.content_mode } satisfies ForwardMessage);
+          const forward = { phone: message.phone_number, sender: message.sender, body: message.body,
+            code: matchOwnlineCode(message.body)?.code ?? null, contentMode: target.content_mode } satisfies ForwardMessage;
+          const content = aggregate ? `${formatPhone(message.phone_number)} 还有 ${aggregateCount} 条新短信，请登录网站查看。` : formatForwardMessage(forward);
+          const subject = aggregate ? `还有 ${aggregateCount} 条新短信 · ${formatPhone(message.phone_number)}` : forwardEmailSubject(forward);
+          const shopName = message.shop_name?.trim() || 'OwnLine';
+          const html = aggregate ? undefined : forwardEmailHtml(forward, shopName, this.environment.values.OWNLINE_PUBLIC_BASE_URL?.replace(/\/$/, '') ?? null);
           if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, target.channel, {
             destination: target.destination, message: content, aggregateCount,
           });
-          else await this.senders.sendMessage(target.channel, target.destination, secret(), message.shop_name?.trim() || 'Shop', content);
+          else await this.senders.sendMessage(target.channel, target.destination, secret(), shopName, content, subject, html);
         }
         await client.query(`UPDATE ownline_forward_jobs SET status='SENT',attempts=attempts+1,aggregate_count=$2,
           sent_at=now(),last_error=NULL,locked_until=NULL WHERE id=$1`, [job.id, aggregateCount]);
@@ -546,11 +606,13 @@ export class OwnlineForwarding {
 
   async pollTelegramBindings() {
     if (!isLeaseFamily(this.environment.siteId) || !this.enabled || this.mode !== 'real') return;
+    if (!this.senders.availableChannels(this.mode).includes('TELEGRAM')) return;
     await this.db.query(`INSERT INTO ownline_forward_worker_state(key,value) VALUES('telegram_offset','0') ON CONFLICT(key) DO NOTHING`);
     const { rows: [state] } = await this.db.query<{ value: string }>(`SELECT value FROM ownline_forward_worker_state WHERE key='telegram_offset'`);
     const offset = Number(state?.value ?? 0);
     const updates = await this.senders.telegramUpdates(offset);
     if (!updates.length) return;
+    const bound: string[] = [];
     await this.db.transaction(async client => {
       const { rows: [lock] } = await client.query<{ locked: boolean }>(`SELECT pg_try_advisory_xact_lock(hashtextextended('ownline-forward-telegram',0)) AS locked`);
       if (!lock?.locked) return;
@@ -570,18 +632,25 @@ export class OwnlineForwarding {
             WHERE verification.token_hash=$1 AND verification.kind='TELEGRAM' AND verification.consumed_at IS NULL
               AND verification.expires_at>now() AND verification.attempts<5 AND target.status='PENDING_VERIFY'
             FOR UPDATE OF verification,target`, [hashToken(token)]);
-          if (candidate?.channel === 'TELEGRAM') await this.acceptTelegramToken(client, candidate, token, String(chatId));
+          if (candidate?.channel === 'TELEGRAM' && await this.acceptTelegramToken(client, candidate, token, String(chatId)) === 'VERIFIED') {
+            bound.push(String(chatId));
+          }
         }
         nextOffset = Math.max(nextOffset, update.update_id + 1);
       }
-      await client.query(`UPDATE ownline_forward_worker_state SET value=$2,updated_at=now() WHERE key='telegram_offset'`, [nextOffset]);
+      await client.query(`UPDATE ownline_forward_worker_state SET value=$1,updated_at=now() WHERE key='telegram_offset'`, [String(nextOffset)]);
     });
+    // Best effort, after commit: tell the chat it is bound so the buyer is not left guessing.
+    for (const chatId of bound) {
+      await this.senders.sendMessage('TELEGRAM', chatId, null, '',
+        '绑定成功，之后收到的验证码会转发到这里。\nBound. Codes you receive will be forwarded here.').catch(() => undefined);
+    }
   }
 
 }
 
 /** Called only after the delivery fact says DELIVERED; the caller owns its rollback savepoint. */
-export async function enqueueOwnlineForwardJobs(client: Pick<PoolClient, 'query'>, messageId: string, occurredAt: Date) {
+export async function enqueueOwnlineForwardJobs(client: Pick<PoolClient, 'query'>, messageId: string) {
   await client.query(`INSERT INTO ownline_forward_jobs(target_id,message_id)
     SELECT target.id,$1 FROM ownline_message_deliveries delivery
     JOIN ownline_lease_periods period ON period.lease_id=delivery.lease_id AND period.number_id=delivery.number_id
@@ -591,7 +660,7 @@ export async function enqueueOwnlineForwardJobs(client: Pick<PoolClient, 'query'
     JOIN ownline_forward_targets target ON target.user_id=period.user_id AND target.shop_id=lease.shop_id
       AND target.status='ACTIVE' AND target.created_at<=delivery.occurred_at
       AND (target.scope='ALL' OR target.lease_id=period.lease_id)
-    WHERE delivery.message_id=$1 AND delivery.outcome='DELIVERED' AND delivery.occurred_at=$2
+    WHERE delivery.message_id=$1 AND delivery.outcome='DELIVERED'
       AND (target.scope='ALL' OR (lease.status<>'RELEASED' AND lease.hold_until>now()))
-    ON CONFLICT(message_id,target_id) DO NOTHING`, [messageId, occurredAt]);
+    ON CONFLICT(message_id,target_id) DO NOTHING`, [messageId]);
 }

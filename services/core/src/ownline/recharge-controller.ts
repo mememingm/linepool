@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import type { PayssionNotificationRequest } from '../payment/notification-body.js';
 import {
   ownlineAdminRechargeQuerySchema,
@@ -54,6 +54,14 @@ export class OwnlineRechargeController {
     return { data: await this.recharges.refresh(request.user.id, ownlineScopeOf(request), scope, id) };
   }
 
+  @Post('orders/:id/cancel')
+  @HttpCode(200)
+  async cancel(@Req() request: SessionRequest, @Param('id', orderIdPipe) id: string) {
+    const scope = userScopeOf(request);
+    if (!scope) throw new ApiFailure(500, 'INTERNAL_ERROR', 'OwnLine buyer scope was not resolved');
+    return { data: await this.recharges.cancel(request.user.id, ownlineScopeOf(request), scope, id) };
+  }
+
   @Get('records')
   async records(@Req() request: SessionRequest,
     @Query(new SchemaPipe(ownlineRechargeQuerySchema)) input: OwnlineRechargeQuery) {
@@ -82,6 +90,18 @@ export class OwnlineRechargeNotifyController {
     const rawBody = request.rawBody ?? (Buffer.isBuffer(request.body) ? request.body : undefined);
     if (!rawBody) throw new ApiFailure(415, 'WEBHOOK_RAW_BODY_REQUIRED', 'Payment notification requires its raw request body');
     return { data: await this.recharges.notify(rawBody, ownlineScopeOf(request)) };
+  }
+
+  /** Epusdt GMPay callback: answer 200 + plain "ok" only after the verified result is committed; errors make it retry. */
+  @Post('epusdt/notify')
+  @SignedWebhook()
+  @HttpCode(200)
+  @Header('Content-Type', 'text/plain; charset=utf-8')
+  async epusdtNotify(@Req() request: PayssionNotificationRequest) {
+    const rawBody = request.rawBody ?? (Buffer.isBuffer(request.body) ? request.body : undefined);
+    if (!rawBody) throw new ApiFailure(415, 'WEBHOOK_RAW_BODY_REQUIRED', 'Payment notification requires its raw request body');
+    await this.recharges.notify(rawBody, ownlineScopeOf(request));
+    return 'ok';
   }
 }
 

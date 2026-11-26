@@ -161,3 +161,7 @@
   .lp-auth-board::after { display: none; }
   .lp-pass-tabs::before, .lp-pass-submit::before, .lp-line-field input { transition: none; }
 }
+.lp-line-code { display: flex; align-items: center; gap: 12px; }
+.lp-line-code input { flex: 1; min-width: 0; letter-spacing: .2em; }
+.lp-line-code button { flex: none; white-space: nowrap; }
+.lp-line-code button:disabled { color: var(--ink-4); text-decoration: none; cursor: default; }

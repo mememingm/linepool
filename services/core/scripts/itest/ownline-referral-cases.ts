@@ -86,9 +86,18 @@ async function funding(db: Database, orderId: string) {
   return row;
 }
 
+/** The same configuration with a different referral settlement delay. */
+function withSettleDays(base: Environment, days: number): Environment {
+  return Object.assign(Object.create(Object.getPrototypeOf(base) as object) as Environment, base,
+    { values: { ...base.values, OWNLINE_REFERRAL_SETTLE_DAYS: days } });
+}
+
 /** 067 USD wallet: bonus-first spending, funding split and 6% referral rewards. */
-export async function runOwnlineReferralTests(db: Database, environment: Environment): Promise<void> {
+export async function runOwnlineReferralTests(db: Database, live: Environment): Promise<void> {
   const shop = await officialShop(db);
+  // Production pays referrals at once (OWNLINE_REFERRAL_SETTLE_DAYS=0, 2026-11-18). OWR1-OWR4 pin a 7-day delay so the
+  // pending / settle / revoke path keeps its coverage; OWR5 checks the immediate payout the site actually runs.
+  const environment = withSettleDays(live, 7);
   const referrals = new OwnlineReferrals(db, environment);
 
   await test('OWR1 orders spend bonus before cash and record the split', async () => {
@@ -183,4 +192,16 @@ export async function runOwnlineReferralTests(db: Database, environment: Environ
       delta: -60, businessId: `ownline-ref-deduct:${userId}`, description: 'fixture deduction', payload: { delta: -60 } }));
     assert.deepEqual(await wallet(db, userId), { available: 40, bonus: 40 });
   });
+  await test('OWR5 with no settlement delay the inviter is paid as soon as the friend order completes', async () => {
+    const immediate = withSettleDays(live, 0);
+    const inviter = await buyer(db, 0, 'Inviter five');
+    const invitee = await buyer(db, 1000, 'Instant friend');
+    const { code } = await new OwnlineReferrals(db, immediate).overview(inviter);
+    assert.equal(await new OwnlineReferrals(db, immediate).bind(invitee, code), true);
+    const order = await rent(db, immediate, shop, invitee);
+    const { rows: [reward] } = await db.query<{ status: string; points: number }>('SELECT status,points FROM ownline_referral_rewards WHERE order_id=$1', [order.id]);
+    assert.deepEqual({ status: reward?.status, points: reward?.points }, { status: 'GRANTED', points: 4 });
+    assert.deepEqual(await wallet(db, inviter), { available: 4, bonus: 4 });
+  });
+
 }

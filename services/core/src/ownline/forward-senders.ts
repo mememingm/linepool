@@ -132,6 +132,15 @@ async function postJson(urlText: string, payload: unknown, allowLocalHttp = fals
       response.on('error', () => reject(new ForwardSendError('destination_unavailable')));
     });
     request.setTimeout(5000, () => request.destroy(new ForwardSendError('destination_timeout')));
+    // setTimeout above only fires on an idle socket; a receiver trickling one byte every few seconds would hold the
+    // single forwarding worker forever and stall every buyer's forwards. Hard total deadline:
+    const deadline = setTimeout(() => {
+      const timeout = new ForwardSendError('destination_timeout');
+      request.destroy(timeout);
+      reject(timeout);
+    }, 10_000);
+    deadline.unref();
+    request.on('close', () => clearTimeout(deadline));
     request.on('error', error => reject(error instanceof ForwardSendError ? error : new ForwardSendError('destination_unavailable')));
     request.end(body);
   });
@@ -145,14 +154,7 @@ function webhookPayload(message: string) {
   return { message, sentAt: new Date().toISOString() };
 }
 
-export function formatForwardMessage(message: ForwardMessage) {
-  if (message.contentMode === 'CODE_ONLY' && !message.code) return '收到新短信，请登录查看';
-  const number = `尾号 ${message.phone.slice(-4)}`;
-  const code = message.code ? `验证码 ${message.code}` : '';
-  const parts = [number, `发送方 ${message.sender}`, code];
-  if (message.contentMode === 'FULL') parts.push(`短信 ${message.body}`);
-  return parts.filter(Boolean).join('\n');
-}
+const EMAIL_FOOTER = '\n\n——\n这封邮件由验证码转发自动发送。不想再收到，可以在网站「转发」页面暂停或删除这个邮箱。';
 
 export class MockForwardSender {
   async send(client: Pick<PoolClient, 'query'>, jobId: string | null, targetId: string,
@@ -181,13 +183,28 @@ export class OwnlineForwardSenders {
     }
   }
 
+  /** Channels that can actually send right now. Mock mode records every channel locally. */
+  availableChannels(mode: 'mock' | 'real'): OwnlineForwardChannel[] {
+    if (mode === 'mock') return ['EMAIL', 'TELEGRAM', 'WEBHOOK', 'FEISHU', 'WECOM'];
+    return [
+      ...(this.transporter ? ['EMAIL' as const] : []),
+      ...(this.config.OWNLINE_TELEGRAM_BOT_TOKEN && this.config.OWNLINE_TELEGRAM_BOT_USERNAME ? ['TELEGRAM' as const] : []),
+      'WEBHOOK', 'FEISHU', 'WECOM',
+    ];
+  }
+
   async sendEmailChallenge(recipient: string, shopName: string, code: string) {
     if (!this.transporter) throw new ForwardSendError('email_unavailable');
     try {
       const result = await this.transporter.sendMail({
         from: { name: shopName, address: this.config.SMTP_FROM }, to: recipient,
-        subject: 'Your email forwarding verification code',
-        text: `Your verification code is ${code}. It expires in 10 minutes.`,
+        subject: `邮箱验证码 ${code} / Email verification code`,
+        text: [
+          `你正在把这个邮箱设为 ${shopName} 的验证码转发地址。`, '',
+          `验证码：${code}`, '10 分钟内有效。如果不是你本人操作，请忽略这封邮件。', '',
+          `You are adding this address for code forwarding on ${shopName}.`,
+          `Verification code: ${code} (expires in 10 minutes). If this wasn't you, ignore this email.`,
+        ].join('\n'),
       });
       if (!result.accepted?.length) throw new ForwardSendError('email_not_accepted');
     } catch (error) {
@@ -197,13 +214,13 @@ export class OwnlineForwardSenders {
   }
 
   async sendMessage(channel: OwnlineForwardChannel, destination: string, secret: string | null,
-    shopName: string, message: string) {
+    shopName: string, message: string, subject?: string, html?: string, footer = true) {
     if (channel === 'EMAIL') {
       if (!this.transporter) throw new ForwardSendError('email_unavailable');
       try {
         const result = await this.transporter.sendMail({
           from: { name: shopName, address: this.config.SMTP_FROM }, to: destination,
-          subject: 'New verification message', text: message,
+          subject: subject ?? `新短信 · ${shopName}`, text: footer ? message + EMAIL_FOOTER : message, ...(html ? { html } : {}),
         });
         if (!result.accepted?.length) throw new ForwardSendError('email_not_accepted');
         return result.messageId ?? null;
@@ -235,14 +252,21 @@ export class OwnlineForwardSenders {
       : { msgtype: 'text', text: { content: message } };
     const result = await postJson(endpoint, payload);
     requireSuccess(result);
+    // Both bots report failures (revoked key, rate limit, bad payload) with HTTP 200 and an error code in the body.
+    let parsed: { code?: number; StatusCode?: number; errcode?: number };
+    try { parsed = JSON.parse(result.body) as typeof parsed; } catch { throw new ForwardSendError(`${channel.toLowerCase()}_invalid_response`); }
+    const code = channel === 'FEISHU' ? parsed.code ?? parsed.StatusCode ?? 0 : parsed.errcode ?? -1;
+    if (code !== 0) throw new ForwardSendError(`${channel.toLowerCase()}_error_${code}`);
     return null;
   }
 
   async sendWebhook(endpoint: string, secret: string | null, payload: OwnlineReceiptNotification | { message: string; sentAt: string }) {
     if (!secret) throw new ForwardSendError('webhook_secret_missing');
-    const signature = createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex');
+    // Signs `${timestamp}.${body}` (same scheme PinClode uses with us) so a captured delivery can't be replayed later.
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const signature = createHmac('sha256', secret).update(`${timestamp}.${JSON.stringify(payload)}`).digest('hex');
     const result = await postJson(endpoint, payload, this.config.NODE_ENV !== 'production', {
-      'X-Timestamp': Math.floor(Date.now() / 1000).toString(), 'X-Signature': `sha256=${signature}`,
+      'X-Timestamp': timestamp, 'X-Signature': `sha256=${signature}`,
     });
     requireSuccess(result);
     return null;

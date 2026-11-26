@@ -53,7 +53,11 @@ export const loginInputSchema = z.strictObject({
 export const registerInputSchema = loginInputSchema.extend({
   email: emailSchema,
   displayName: z.string().trim().min(1).max(80),
+  /** 6-digit code from POST /auth/register/email-code; required only where the site enables email verification (OwnLine). */
+  emailCode: z.string().regex(/^\d{6}$/).optional(),
 });
+export const registerEmailCodeInputSchema = z.strictObject({ email: emailSchema });
+export type RegisterEmailCodeInput = z.infer<typeof registerEmailCodeInputSchema>;
 export const forgotPasswordInputSchema = z.strictObject({ email: emailSchema });
 export const resetPasswordInputSchema = z.strictObject({
   token: z.string().regex(/^[a-f0-9]{64}$/), newPassword: passwordSchema,

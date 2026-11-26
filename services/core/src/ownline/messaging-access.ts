@@ -33,12 +33,12 @@ export function ownlineCursor(cursor: string | undefined, scope: string): Ownlin
 }
 
 export function ownlinePage<T extends { id: string }>(rows: T[], limit: number, scope: string,
-  time: (row: T) => Date): { items: T[]; nextCursor: string | null } {
+  time: (row: T) => string): { items: T[]; nextCursor: string | null } {
   const hasMore = rows.length > limit, items = rows.slice(0, limit), last = items.at(-1);
   return {
     items,
     nextCursor: hasMore && last
-      ? Buffer.from(JSON.stringify({ v: 1, scope, time: time(last).toISOString(), id: last.id })).toString('base64url')
+      ? Buffer.from(JSON.stringify({ v: 1, scope, time: time(last), id: last.id })).toString('base64url')
       : null,
   };
 }

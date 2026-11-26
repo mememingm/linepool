@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import type { OwnlineOrder, OwnlinePack, OwnlineQuota } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
@@ -9,11 +9,13 @@ import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
 import { ApiFailure } from '../http.js';
 import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
 import { releaseFunding, reserveWithBonus } from './funding.js';
-import { recordReferralReward } from './referral.js';
+import { lockReferralParticipants, recordReferralReward } from './referral.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import { safeErrorDetails } from '../error-summary.js';
 import { requireLocalBuyer } from './messaging-access.js';
 import { readOwnlineOrder } from './ordering.js';
+import { OwnlineAnalytics } from './analytics.js';
+import { paymentOf, track } from './commerce-analytics.js';
 import { OwnlinePcProvider } from './pc-provider.js';
 
 const packSizes = [100, 300, 500] as const;
@@ -110,7 +112,8 @@ function failureReason(value: string | null | undefined): string {
 @Injectable()
 export class OwnlineSmsPacks {
   constructor(private readonly db: Database, private readonly environment: Environment,
-    private readonly provider: OwnlinePcProvider, private readonly quota: OwnlineQuotaService) {}
+    private readonly provider: OwnlinePcProvider, private readonly quota: OwnlineQuotaService,
+    @Optional() private readonly analytics?: OwnlineAnalytics) {}
 
   private requireSite() {
     const siteId = this.environment.siteId;
@@ -128,7 +131,7 @@ export class OwnlineSmsPacks {
   async purchase(userId: string, leaseId: string, input: { size: number }, rawKey: string | undefined): Promise<OwnlineOrder> {
     const siteId = this.requireSite();
     const size = requireOwnlinePackSize(input.size), key = requirePackKey(rawKey);
-    return this.db.transaction(async client => {
+    const order = await this.db.transaction(async client => {
       await requireLocalBuyer(client, userId);
       const account = await lockPointAccount(client, userId);
       const payload = { operation: 'SMS_PACK', leaseId, size };
@@ -174,6 +177,25 @@ export class OwnlineSmsPacks {
         VALUES($1,$2,$3,$4,$5,'PENDING')`, [orderId, lease.id, lease.number_id, userId, size]);
       return readOwnlineOrder(client, siteId, orderId, userId);
     });
+    await this.trackPackBuy(userId, size, order);
+    return order;
+  }
+
+  private async trackPackBuy(userId: string, size: OwnlinePackSize, order: OwnlineOrder) {
+    if (!this.analytics) return;
+    try {
+      const { rows: [fundingRow] } = await this.db.query<{ cash_points: number; bonus_points: number }>(
+        'SELECT cash_points,bonus_points FROM ownline_order_funding WHERE order_id=$1', [order.id]);
+      const cash = Math.max(0, fundingRow?.cash_points ?? 0);
+      const props: Record<string, unknown> = { size, price: order.points };
+      if (fundingRow) {
+        props.payment = paymentOf(cash, Math.max(0, fundingRow.bonus_points));
+        props.cash_spend = cash;
+      }
+      await track(this.analytics, 'pack_buy', userId, props, { key: order.id });
+    } catch (error) {
+      console.error('OwnLine pack analytics failed', { type: error instanceof Error ? error.name : 'unknown' });
+    }
   }
 
   /** Worker retry: PENDING packs stay pending on provider PENDING/throw and settle exactly once on terminal state. */
@@ -199,10 +221,12 @@ export class OwnlineSmsPacks {
 
   private async processOne(packId: string): Promise<'APPLIED' | 'FAILED' | 'PENDING' | 'SKIPPED'> {
     return this.db.transaction(async client => {
-      // Buying locks the wallet before its order/lease; lock in that same order to avoid a purchase/worker deadlock.
+      // A purchase locks referral users, then the wallet, then its order/lease; take the same order here.
       const { rows: [identity] } = await client.query<{ user_id: string }>(
         "SELECT user_id FROM ownline_sms_packs WHERE id=$1 AND status='PENDING'", [packId]);
       if (!identity) return 'SKIPPED';
+      // Same user-row order as a purchase: buyer and, when bound, inviter ascending, then the wallet.
+      const inviter = await lockReferralParticipants(client, identity.user_id);
       const account = await lockPointAccount(client, identity.user_id, true);
       const { rows: [pack] } = await client.query<PackRow>(`SELECT p.id,p.order_id,p.lease_id,p.number_id,p.user_id,
           p.size,p.status,p.provider_ref,o.point_reservation_id,o.user_id AS order_user_id,o.target_number_id,
@@ -253,7 +277,7 @@ export class OwnlineSmsPacks {
           updated_at=now() WHERE id=$1 AND status='PENDING'`, [pack.id, result.providerRef]);
       await settleOrderPoints(client, account, pack.point_reservation_id, 'CAPTURED');
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [pack.order_id]);
-      await recordReferralReward(client, this.environment, pack.order_id);
+      await recordReferralReward(client, this.environment, pack.order_id, inviter);
       await this.quota.refresh(client, pack.connection_id, pack.number_id);
       return 'APPLIED';
     });

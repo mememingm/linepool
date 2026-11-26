@@ -3,13 +3,17 @@ import { userSchema, type User } from '@linepool/contracts';
 import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema } from '@linepool/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
+  ownlineAnalyticsReportSchema, type OwnlineAnalyticsQuery,
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
   type OwnlineAgentPointsInput, type OwnlineListingInput, type OwnlineTermPricingInput,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
-  type OwnlineRechargeCreateInput, type OwnlineRechargeMockPayInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery,
+  type OwnlineRechargeCreateInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery, type OwnlinePointsQuery,
+  type OwnlinePurchaseQuoteInput, type OwnlinePurchaseOrderInput,
 } from '@linepool/contracts/ownline';
+import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
+import { visitorHeaders } from './analytics';
 import { L } from './i18n';
 
 /** API failure carrying the server's stable error code (and optional details such as NUMBER_TAKEN alternatives). */
@@ -17,16 +21,34 @@ export class OwnlineApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string, readonly details?: unknown) { super(message); }
 }
 
+/**
+ * True when a write may have reached the server without its answer reaching us (no connection, or a 5xx from the
+ * proxy): the caller keeps its idempotency key so a retry replays instead of creating a second record.
+ */
+export function answerLost(error: unknown): boolean {
+  if (!(error instanceof OwnlineApiError)) return !(error instanceof DOMException && error.name === 'AbortError');
+  return error.status === 0 || error.status >= 500;
+}
+
 const errorSchema = z.object({ error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }) });
 
-type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT'; body?: unknown; idempotent?: boolean | string; signal?: AbortSignal };
+type SmsRead = 'inbox' | 'number';
+type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT'; body?: unknown; idempotent?: boolean | string; signal?: AbortSignal; smsRead?: SmsRead };
+// All lease IDs share the number-message limit. Pagination and manual refresh respect the same cooldown.
+const smsCooldown = new Map<SmsRead, { until: number; error: OwnlineApiError }>();
 
 export function idempotencyKey() {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 async function request<T extends z.ZodTypeAny>(path: string, schema: T, options: Options = {}): Promise<z.infer<T>> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+  const { smsRead } = options;
+  if (smsRead) {
+    options.signal?.throwIfAborted();
+    const cooldown = smsCooldown.get(smsRead);
+    if (cooldown && Date.now() < cooldown.until) throw cooldown.error;
+  }
+  const headers: Record<string, string> = { Accept: 'application/json', ...visitorHeaders() };
   if (options.body !== undefined) headers['Content-Type'] = options.body instanceof Blob ? options.body.type : 'application/json';
   if (options.idempotent) headers['Idempotency-Key'] = typeof options.idempotent === 'string' ? options.idempotent : idempotencyKey();
   let response: Response;
@@ -44,8 +66,19 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
   try { json = text ? JSON.parse(text) : null; } catch { /* handled below */ }
   if (!response.ok) {
     const parsed = errorSchema.safeParse(json);
-    if (parsed.success) throw new OwnlineApiError(response.status, parsed.data.error.code, parsed.data.error.message, parsed.data.error.details);
-    throw new OwnlineApiError(response.status, response.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED', L('服务暂不可用', 'Service unavailable'));
+    const error = parsed.success
+      ? new OwnlineApiError(response.status, parsed.data.error.code, parsed.data.error.message, parsed.data.error.details)
+      : new OwnlineApiError(response.status, response.status === 429 ? 'RATE_LIMITED' : response.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED', L('服务暂不可用', 'Service unavailable'));
+    if (smsRead && error.status === 429) {
+      const retryAfter = response.headers.get('Retry-After');
+      const now = Date.now();
+      const until = retryAfter && /^\d+$/.test(retryAfter)
+        ? now + Number(retryAfter) * 1000
+        : retryAfter ? Date.parse(retryAfter) : NaN;
+      const deadline = Number.isFinite(until) ? until : now + 60_000;
+      if (deadline > (smsCooldown.get(smsRead)?.until ?? 0)) smsCooldown.set(smsRead, { until: deadline, error });
+    }
+    throw error;
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new OwnlineApiError(response.status, 'RESPONSE_INVALID', L('服务返回了无法识别的数据', 'The service returned unexpected data'));
@@ -58,12 +91,60 @@ const q = (params: Record<string, string | number | undefined | null>) => {
 };
 const data = <T extends z.ZodTypeAny>(schema: T) => z.object({ data: schema });
 
+/** Agent-shop payment (own Epusdt merchant per shop; see services/core/src/ownline/shop-payments.ts). */
+export const shopPaymentSchema = z.object({
+  status: z.enum(['NONE', 'PENDING', 'ACTIVE', 'REJECTED', 'DISABLED']),
+  appliedAt: z.string().nullable(), contact: z.string().nullable(), note: z.string().nullable(),
+  reviewedAt: z.string().nullable(), reviewReason: z.string().nullable(),
+});
+export type ShopPayment = z.infer<typeof shopPaymentSchema>;
+const adminShopPaymentSchema = shopPaymentSchema.extend({
+  shopId: z.string(), shopName: z.string(), agentName: z.string(), primaryHost: z.string().nullable(), shopHost: z.string().nullable(),
+});
+const hostingContributionSchema = z.object({
+  hostingUsdPerCardMonth: z.number(),
+  total: z.object({ synced: z.number(), listed: z.number(), sold: z.number(), estimatedHostingUsdPerMonth: z.number() }),
+  accounts: z.array(z.object({
+    accountId: z.string(), externalAccountId: z.string(), shopKind: z.string().nullable(), shopName: z.string().nullable(),
+    synced: z.number(), listed: z.number(), leased: z.number(), held: z.number(), sold: z.number(), estimatedHostingUsdPerMonth: z.number(),
+  })),
+});
+
 /** The alternatives a NUMBER_TAKEN failure carries, or an empty list. */
 export function takenAlternatives(error: unknown) {
   if (!(error instanceof OwnlineApiError) || error.code !== 'NUMBER_TAKEN') return [];
   const parsed = ownlineNumberTakenDetailsSchema.safeParse(error.details);
   return parsed.success ? parsed.data.alternatives : [];
 }
+
+// ---------------------------------------------------------------- launch campaigns (services/core/src/ownline/campaigns.ts)
+export const campaignStatusSchema = z.object({
+  trial: z.object({ enabled: z.boolean(), days: z.object({ min: z.number(), max: z.number() }).nullable(), leftToday: z.number(), leftTotal: z.number(),
+    claimed: z.boolean(), eligible: z.boolean() }),
+  giftCodes: z.object({ enabled: z.boolean() }),
+  invite: z.object({ enabled: z.boolean(), inviterPoints: z.number(), inviteePoints: z.number() }),
+  firstTopup: z.object({ enabled: z.boolean(), minPoints: z.number(), bonusPoints: z.number(), used: z.boolean() }),
+});
+export type CampaignStatus = z.infer<typeof campaignStatusSchema>;
+export type CampaignKey = 'trial_number' | 'gift_codes' | 'invite_bonus' | 'first_topup';
+const adminCampaignSchema = z.object({
+  key: z.enum(['trial_number', 'gift_codes', 'invite_bonus', 'first_topup']), enabled: z.boolean(), active: z.boolean(),
+  startsAt: z.string().nullable(), endsAt: z.string().nullable(), config: z.record(z.string(), z.number()), updatedAt: z.string(),
+  usage: z.object({ count: z.number(), points: z.number(), today: z.number().optional() }),
+});
+export type AdminCampaign = z.infer<typeof adminCampaignSchema>;
+const giftBatchSchema = z.object({ id: z.string(), name: z.string(), points: z.number(), enabled: z.boolean(), expiresAt: z.string().nullable(),
+  createdAt: z.string(), codes: z.number(), capacity: z.number(), used: z.number(), sharedCode: z.string().nullable() });
+export type GiftBatch = z.infer<typeof giftBatchSchema>;
+const trialClaimSchema = z.object({ id: z.string(), email: z.string(), name: z.string().nullable(), number: z.string(), days: z.number(),
+  points: z.number(), claimedAt: z.string(), device: z.string().nullable(), network: z.string().nullable() });
+export type TrialClaim = z.infer<typeof trialClaimSchema>;
+
+const feedbackItemSchema = z.object({ id: z.string(), body: z.string(), contact: z.string().nullable(), source: z.string(), appVersion: z.string().nullable(),
+  device: z.string().nullable(), lang: z.string().nullable(), status: z.enum(['NEW', 'READ', 'DONE']), createdAt: z.string(), email: z.string(), displayName: z.string().nullable() });
+export type FeedbackItem = z.infer<typeof feedbackItemSchema>;
+export type FeedbackStatus = FeedbackItem['status'];
+const feedbackListSchema = z.object({ counts: z.object({ new: z.number(), total: z.number() }), items: z.array(feedbackItemSchema), nextCursor: z.string().nullable() });
 
 // ---------------------------------------------------------------- referral (front-end contract; see docs/handoff/OWNLINE-REFERRAL-SPEC.md)
 const referralFriendSchema = z.object({
@@ -95,30 +176,58 @@ export const api = {
   site: (signal?: AbortSignal) => request('/ownline/site', R.site, { signal }).then(r => r.data),
   summary: (signal?: AbortSignal) => request('/ownline/catalog/summary', R.catalogSummary, { signal }).then(r => r.data),
   areas: (signal?: AbortSignal) => request(`/ownline/catalog/areas${q({ country: 'us' })}`, R.areas, { signal }).then(r => r.data),
-  numbers: (area: string, cursor?: string | null, signal?: AbortSignal) =>
-    request(`/ownline/catalog/numbers${q({ country: 'us', area, cursor, limit: 24 })}`, R.numbers, { signal }).then(r => r.data),
+  tierStock: (area: string | null, signal?: AbortSignal) => request(`/ownline/catalog/tiers${q({ area: area ?? undefined })}`, R.tierStock, { signal }).then(r => r.data),
+  pick: (input: { minDays: number; maxDays: number; area?: string }) => request('/ownline/catalog/pick', R.pick, { method: 'POST', body: input }).then(r => r.data),
+  numbers: (input: { area: string | null; digits: string; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/ownline/catalog/numbers${q({ country: 'us', area: input.area ?? undefined, digits: input.digits || undefined, cursor: input.cursor, limit: 30 })}`, R.numbers, { signal }).then(r => r.data),
   numberOffer: (id: string, signal?: AbortSignal) => request(`/ownline/catalog/numbers/${encodeURIComponent(id)}`, R.numberOffer, { signal }).then(r => r.data),
 
   // holds and orders
   hold: (input: OwnlineHoldInput) => request('/ownline/holds', R.hold, { method: 'POST', body: input }).then(r => r.data),
   currentHold: (signal?: AbortSignal) => request('/ownline/holds/current', R.currentHold, { signal }).then(r => r.data),
   releaseHold: (id: string) => request(`/ownline/holds/${encodeURIComponent(id)}`, R.holdRelease, { method: 'DELETE' }).then(r => r.data),
-  rent: (input: OwnlineRentInput) => request('/ownline/orders', R.order, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
+  /** Money-moving calls take a caller-held key so a retry after a lost response replays instead of charging again. */
+  campaigns: (signal?: AbortSignal) => request('/ownline/campaigns', data(campaignStatusSchema), { signal }).then(r => r.data),
+  claimTrial: () => request('/ownline/campaigns/trial', R.order, { method: 'POST', body: {} }).then(r => r.data),
+  redeemGift: (code: string) => request('/ownline/campaigns/redeem', data(z.object({ points: z.number() })), { method: 'POST', body: { code } }).then(r => r.data),
+  adminFeedback: (status: FeedbackStatus | 'ALL', cursor: string | null, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ status });
+    if (cursor) params.set('cursor', cursor);
+    return request(`/ownline/admin/feedback?${params}`, data(feedbackListSchema), { signal }).then(r => r.data);
+  },
+  setFeedbackStatus: (id: string, status: FeedbackStatus, expectedStatus: FeedbackStatus) =>
+    request(`/ownline/admin/feedback/${id}`, data(feedbackItemSchema.pick({ id: true, status: true })), { method: 'PATCH', body: { status, expectedStatus } }).then(r => r.data),
+  adminCampaigns: (signal?: AbortSignal) => request('/ownline/admin/campaigns', data(z.array(adminCampaignSchema)), { signal }).then(r => r.data),
+  updateCampaign: (key: CampaignKey, patch: { enabled?: boolean; startsAt?: string | null; endsAt?: string | null; config?: Record<string, number> }) =>
+    request(`/ownline/admin/campaigns/${key}`, data(adminCampaignSchema), { method: 'PATCH', body: patch }).then(r => r.data),
+  adminTrialClaims: (signal?: AbortSignal) => request('/ownline/admin/campaigns/trial-claims', data(z.array(trialClaimSchema)), { signal }).then(r => r.data),
+  adminGiftBatches: (signal?: AbortSignal) => request('/ownline/admin/campaigns/gift-batches', data(z.array(giftBatchSchema)), { signal }).then(r => r.data),
+  createGiftBatch: (input: { name: string; points: number; count?: number; sharedCode?: string; maxUses?: number; expiresAt?: string | null }) =>
+    request('/ownline/admin/campaigns/gift-batches', data(z.object({ id: z.string() })), { method: 'POST', body: input }).then(r => r.data),
+  giftBatchCodes: (id: string) => request(`/ownline/admin/campaigns/gift-batches/${encodeURIComponent(id)}/codes`,
+    data(z.array(z.object({ code: z.string(), maxUses: z.number(), used: z.number() }))), {}).then(r => r.data),
+  setGiftBatch: (id: string, enabled: boolean) => request(`/ownline/admin/campaigns/gift-batches/${encodeURIComponent(id)}`,
+    data(z.object({ id: z.string(), enabled: z.boolean() })), { method: 'PATCH', body: { enabled } }).then(r => r.data),
+  rent: (input: OwnlineRentInput, key: string) => request('/ownline/orders', R.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
   order: (id: string, signal?: AbortSignal) => request(`/ownline/orders/${encodeURIComponent(id)}`, R.order, { signal }).then(r => r.data),
   orders: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/orders${q({ cursor })}`, R.orders, { signal }).then(r => r.data),
 
   // leases
   leases: (signal?: AbortSignal) => request('/ownline/leases', R.leases, { signal }).then(r => r.data.items),
+  refreshQuota: (id: string) => request(`/ownline/leases/${encodeURIComponent(id)}/quota/refresh`,
+    z.object({ data: z.object({ quota: ownlineQuotaSchema, result: z.enum(['UPDATED', 'NO_DATA', 'TOO_SOON']) }) }), { method: 'POST', body: {} }).then(r => r.data),
   lease: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}`, R.leaseDetail, { signal }).then(r => r.data),
+  inbox: (signal?: AbortSignal) => request('/ownline/inbox', R.inbox, { signal, smsRead: 'inbox' }).then(r => r.data),
+  inboxDaily: (tz: string, signal?: AbortSignal) => request(`/ownline/inbox/daily${q({ tz })}`, R.inboxDaily, { signal }).then(r => r.data),
   messages: (id: string, cursor?: string | null, signal?: AbortSignal) =>
-    request(`/ownline/leases/${encodeURIComponent(id)}/messages${q({ cursor })}`, R.messages, { signal }).then(r => r.data),
+    request(`/ownline/leases/${encodeURIComponent(id)}/messages${q({ cursor })}`, R.messages, { signal, smsRead: 'number' }).then(r => r.data),
   markRead: (id: string, ids?: string[]) => request(`/ownline/leases/${encodeURIComponent(id)}/messages/read`, R.markRead, { method: 'POST', body: ids ? { ids } : {} }).then(r => r.data),
   holdOptions: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}/hold-options`, R.holdOptions, { signal }).then(r => r.data),
   extendHold: (id: string, input: OwnlineHoldExtendInput, key: string) => request(`/ownline/leases/${encodeURIComponent(id)}/hold-extensions`, R.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
   renewalOptions: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}/renewal-options`, R.renewalOptions, { signal }).then(r => r.data),
-  renew: (id: string, input: OwnlineRenewInput) => request(`/ownline/leases/${encodeURIComponent(id)}/renewals`, R.order, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
+  renew: (id: string, input: OwnlineRenewInput, key: string) => request(`/ownline/leases/${encodeURIComponent(id)}/renewals`, R.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
   packs: (signal?: AbortSignal) => request('/ownline/sms-packs', R.packs, { signal }).then(r => r.data.packs),
-  buyPack: (id: string, input: OwnlinePackInput) => request(`/ownline/leases/${encodeURIComponent(id)}/sms-packs`, R.order, { method: 'POST', body: input, idempotent: true }).then(r => r.data),
+  buyPack: (id: string, input: OwnlinePackInput, key: string) => request(`/ownline/leases/${encodeURIComponent(id)}/sms-packs`, R.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
   buyerKey: (signal?: AbortSignal) => request('/ownline/developer/key', data(ownlineBuyerKeyStateSchema), { signal }).then(r => r.data),
   createBuyerKey: () => request('/ownline/developer/key', data(ownlineBuyerKeyCreatedSchema), { method: 'POST' }).then(r => r.data),
   revokeBuyerKey: () => request('/ownline/developer/key', data(ownlineBuyerKeyRevokedSchema), { method: 'DELETE' }).then(r => r.data),
@@ -128,20 +237,23 @@ export const api = {
   deleteForwardTarget: (id: string) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}`, data(z.object({ disabled: z.boolean() })), { method: 'DELETE' }).then(r => r.data),
   verifyForwardTarget: (id: string, input: OwnlineForwardVerifyInput) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}/verify`, R.forwardTarget, { method: 'POST', body: input }).then(r => r.data),
   testForwardTarget: (id: string) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}/test`, R.forwardTest, { method: 'POST', body: {} }).then(r => r.data),
-  mockBindForwardTarget: (id: string, input: { token: string; chatId: string }) => request(`/ownline/forwarding/targets/${encodeURIComponent(id)}/mock-bind`, R.forwardTarget, { method: 'POST', body: input }).then(r => r.data),
   forwardJobs: (signal?: AbortSignal) => request('/ownline/forwarding/jobs', R.forwardJobs, { signal }).then(r => r.data.items),
-  points: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/points${q({ cursor })}`, R.points, { signal }).then(r => r.data),
+  points: (cursor?: string | null, signal?: AbortSignal, filters?: Pick<OwnlinePointsQuery, 'kind' | 'tz'>) =>
+    request(`/ownline/points${q({ cursor, ...filters })}`, R.points, { signal }).then(r => r.data),
   // recharge
   rechargeOverview: (signal?: AbortSignal) => request('/ownline/recharge', R.rechargeOverview, { signal }).then(r => r.data),
   createRecharge: (input: OwnlineRechargeCreateInput) => request('/ownline/recharge/orders', R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
   rechargeOrder: (id: string, signal?: AbortSignal) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}`, R.rechargeOrder, { signal }).then(r => r.data),
+  /** Give up an unpaid top-up; refused with RECHARGE_ALREADY_PAID once the gateway has seen the transfer. */
+  cancelRechargeOrder: (id: string) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/cancel`, R.rechargeOrder, { method: 'POST', body: {} }).then(r => r.data),
   refreshRechargeOrder: (id: string) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/refresh`, R.rechargeOrder, { method: 'POST', body: {} }).then(r => r.data),
-  mockRechargePay: (id: string, input: OwnlineRechargeMockPayInput) => request(`/ownline/recharge/orders/${encodeURIComponent(id)}/mock-pay`, R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
   rechargeRecords: (query: OwnlineRechargeQuery, signal?: AbortSignal) => request(`/ownline/recharge/records${q({ ...query })}`, R.rechargeRecords, { signal }),
 
 
   // agent
   pcSession: (signal?: AbortSignal) => request('/pc/session', data(pcSessionSchema), { signal }).then(r => r.data),
+  /** Imported messages per day in the browser's time zone, for the console trend chart. */
+  pcMessagesDaily: (days: number, signal?: AbortSignal) => request(`/pc/messages/daily${q({ days, tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`, z.object({ data: z.array(z.object({ day: z.string(), count: z.number() })) }), { signal }).then(r => r.data),
   pcMessages: (numberId?: string, signal?: AbortSignal) => request(`/pc/messages${q({ numberId, pageSize: 50 })}`, z.object({ data: z.array(pcMessageSchema) }).passthrough(), { signal }).then(r => r.data),
   pcWait: (numberId: string | null, waiting: boolean) => request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting } }).then(r => r.data),
   pcAuthStart: (purpose: 'AGENT_LOGIN' | 'REAUTHORIZE') => request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
@@ -152,8 +264,21 @@ export const api = {
   agentSavePcWebhookSecret: (secret: string) => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { method: 'PUT', body: { secret } }).then(r => r.data),
   agentRemovePcWebhook: () => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { method: 'DELETE' }).then(r => r.data),
   agentSyncNumbers: () => request('/ownline/agent/numbers/sync', data(z.object({ queued: z.boolean() })), { method: 'POST', body: {} }).then(r => r.data),
+  // one-click number purchase on the agent's own PinClode account (PinClode charges and delivers; we only sync)
+  purchasePlans: (signal?: AbortSignal) => request('/ownline/agent/number-purchases/plans', R.purchasePlans, { signal }).then(r => r.data.plans),
+  purchaseQuote: (input: OwnlinePurchaseQuoteInput) => request('/ownline/agent/number-purchases/quotes', R.purchaseQuote, { method: 'POST', body: input }).then(r => r.data),
+  /** `key` is held by the caller: a retry after a lost answer must reuse it so PinClode replays instead of buying twice. */
+  purchaseOrder: (input: OwnlinePurchaseOrderInput, key: string) => request('/ownline/agent/number-purchases/orders', R.purchaseOrder, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
+  purchaseOrders: (cursor?: string | null, signal?: AbortSignal) => request(`/ownline/agent/number-purchases/orders${q({ cursor })}`, R.purchaseOrders, { signal }).then(r => r.data),
+  purchaseOrderDetail: (id: string, signal?: AbortSignal) => request(`/ownline/agent/number-purchases/orders/${encodeURIComponent(id)}`, R.purchaseOrder, { signal }).then(r => r.data),
   agentShop: (signal?: AbortSignal) => request('/ownline/agent/shop', R.agentShop, { signal }).then(r => r.data),
   agentRevenue: (days: number, signal?: AbortSignal) => request(`/ownline/agent/revenue?days=${days}`, R.agentRevenue, { signal }).then(r => r.data),
+  agentPayment: (signal?: AbortSignal) => request('/ownline/agent/payment', data(shopPaymentSchema), { signal }).then(r => r.data),
+  applyAgentPayment: (input: { contact: string; note: string }) => request('/ownline/agent/payment/apply', data(shopPaymentSchema), { method: 'POST', body: input }).then(r => r.data),
+  adminShopPayments: (signal?: AbortSignal) => request('/ownline/admin/shop-payments', data(z.array(adminShopPaymentSchema)), { signal }).then(r => r.data),
+  reviewShopPayment: (shopId: string, input: { decision: 'DONE' | 'REJECTED'; reason: string }) =>
+    request(`/ownline/admin/shop-payments/${encodeURIComponent(shopId)}/review`, data(shopPaymentSchema), { method: 'POST', body: input }).then(r => r.data),
+  adminHostingContribution: (signal?: AbortSignal) => request('/ownline/admin/hosting-contribution', data(hostingContributionSchema), { signal }).then(r => r.data),
   agentTermPricing: (signal?: AbortSignal) => request('/ownline/agent/term-pricing', R.agentTermPricing, { signal }).then(r => r.data.pricing),
   saveAgentTermPricing: (input: OwnlineTermPricingInput) => request('/ownline/agent/term-pricing', R.agentTermPricing, { method: 'PUT', body: input }).then(r => r.data.pricing),
   agentPlans: (signal?: AbortSignal) => request('/ownline/agent/plans', R.agentPlans, { signal }).then(r => r.data.items),
@@ -164,6 +289,7 @@ export const api = {
   openAgentShop: (input: OwnlineAgentOpenShopInput) => request('/ownline/agent/shop', R.agentShop, { method: 'POST', body: input }).then(r => r.data),
   uploadShopAsset: (kind: 'LOGO' | 'FAVICON', file: File) => request(`/ownline/agent/shop/assets/${kind}`, R.agentShop, { method: 'POST', body: file }).then(r => r.data),
   removeShopAsset: (kind: 'LOGO' | 'FAVICON') => request(`/ownline/agent/shop/assets/${kind}`, R.agentShop, { method: 'DELETE' }).then(r => r.data),
+  listAllAgentNumbers: () => request('/ownline/agent/numbers/list-all', data(z.object({ updated: z.number().int().nonnegative(), listed: z.boolean() })), { method: 'POST', body: {} }).then(r => r.data),
   setAgentListing: (input: OwnlineListingInput) => request('/ownline/agent/numbers/listing', data(z.object({ updated: z.number().int().nonnegative(), listed: z.boolean() })), { method: 'PATCH', body: input }).then(r => r.data),
   agentBuyers: (search: string, signal?: AbortSignal) => request(`/ownline/agent/buyers${q({ search })}`, R.agentBuyers, { signal }).then(r => r.data),
   adjustAgentBuyerPoints: (id: string, input: OwnlineAgentPointsInput, key: string) => request(`/ownline/agent/buyers/${encodeURIComponent(id)}/points`, R.agentPoints, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
@@ -177,6 +303,8 @@ export const api = {
   shop: (slug: string, signal?: AbortSignal) => request(`/ownline/shops/${encodeURIComponent(slug)}`, R.shopShowcase, { signal }).then(r => r.data),
 
   // admin
+  adminAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics${q(query)}`, data(ownlineAnalyticsReportSchema), { signal }).then(r => r.data),
   adminOverview: (signal?: AbortSignal) => request('/ownline/admin/overview', R.adminOverview, { signal }).then(r => r.data),
   adminNumbers: (params: { status?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
@@ -184,8 +312,8 @@ export const api = {
   adminOrders: (params: { search?: string; kind?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
   adminRecharges: (query: OwnlineAdminRechargeQuery, signal?: AbortSignal) => request(`/ownline/admin/recharges${q({ ...query })}`, R.adminRecharges, { signal }),
   adminUsers: (params: { search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
-  grantPoints: (id: string, points: number, reason: string) =>
-    request(`/ownline/admin/users/${encodeURIComponent(id)}/points-grant`, R.pointsGrant, { method: 'POST', body: { points, reason }, idempotent: true }).then(r => r.data),
+  grantPoints: (id: string, points: number, reason: string, key: string) =>
+    request(`/ownline/admin/users/${encodeURIComponent(id)}/points-grant`, R.pointsGrant, { method: 'POST', body: { points, reason }, idempotent: key }).then(r => r.data),
   adminShops: (signal?: AbortSignal) => request('/ownline/admin/shops', R.adminShops, { signal }).then(r => r.data),
   openShop: (input: OwnlineOpenShopInput) => request('/ownline/admin/shops', R.adminShop, { method: 'POST', body: input }).then(r => r.data),
   suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
@@ -213,17 +341,32 @@ export const api = {
 export function errorText(error: unknown): string {
   if (!(error instanceof OwnlineApiError)) return L('操作没有完成，请稍后重试', 'That didn\'t go through, please try again');
   const messages: Record<string, string> = {
-    NETWORK: L('网络连接失败，请稍后重试', 'Network error, please try again'), SERVICE_UNAVAILABLE: L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later'), UNAUTHENTICATED: L('请先登录', 'Please sign in first'),
-    NUMBER_TAKEN: L('这个号码刚刚被别人买走了', 'Someone just took this number'), NUMBER_NOT_FOUND: L('这个号码已经下架或不存在', 'This number is no longer available'), PLAN_UNAVAILABLE: L('这个号码暂时不能购买该套餐', 'This plan isn\'t available for this number right now'),
+    NETWORK: L('网络连接失败，请稍后重试', 'Network error, please try again'), SERVICE_UNAVAILABLE: L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later'), UNAUTHENTICATED: L('请先登录', 'Please sign in first'), RATE_LIMITED: L('尝试太频繁，请稍后再试', 'Too many attempts, please try again later'),
+    NUMBER_TAKEN: L('这个号码刚刚被别人买走了', 'Someone just took this number'), HOLD_LIMIT: L('当前网络下锁号的人太多了，请几分钟后再试', 'Too many numbers are being held from this network; try again in a few minutes'), TIER_SOLD_OUT: L('这一档刚好卖完了，换一档或换个区号试试', 'This tier just sold out — try another tier or area'),NUMBER_NOT_FOUND: L('这个号码已经下架或不存在', 'This number is no longer available'), PLAN_UNAVAILABLE: L('这个号码暂时不能购买该套餐', 'This plan isn\'t available for this number right now'),
     PRICE_CHANGED: L('价格已更新，请确认新价格后再支付', 'The price has changed, please confirm the new price'), HOLD_EXPIRED: L('锁定已超时，号码已释放', 'Your hold expired and the number was released'), HOLD_NOT_FOUND: L('锁定已失效，请重新选择', 'Your hold is no longer valid, please pick again'),
     INSUFFICIENT_POINTS: L('余额不足', 'Not enough balance'), LEASE_NOT_RENEWABLE: L('这个号码已过保留期，不能再续费', 'This number is past its grace period and can\'t be renewed'), LEASE_NOT_FOUND: L('找不到这个号码', 'Number not found'),
     FORWARD_TARGET_LIMIT: L('最多添加 5 个转发目标', 'You can add up to 5 forwarding targets'), FORWARD_NOT_VERIFIED: L('请先验证这个转发目标', 'Verify this forwarding target first'), FORWARD_DESTINATION_REJECTED: L('这个地址不受支持，请检查后重试', 'This destination is not supported; check it and try again'), FORWARD_VERIFY_EXPIRED: L('验证已过期，请重新发送', 'Verification expired; send it again'), HOLD_LIMIT_EXCEEDED: L('超过可保留的最长天数', 'This would exceed the maximum retention period'),
     LEASE_NOT_HOLDABLE: L('这个号码已不能继续保号', 'This number can no longer be held'),
     FORWARD_TARGET_SCOPE_INVALID: L('这个号码目前不能用于转发', 'This number cannot be used for forwarding right now'), FORWARD_VERIFY_INVALID: L('验证码不正确，请重试', 'The verification code is incorrect; try again'),
-    FORWARD_DISABLED: L('验证码转发当前未开放', 'Code forwarding is currently unavailable'), FORWARD_DELIVERY_FAILED: L('投递没有完成，请检查目标地址后重试', 'Delivery did not complete; check the destination and try again'),
+    FORWARD_DISABLED: L('验证码转发当前未开放', 'Code forwarding is currently unavailable'), FORWARD_EMAIL_TOO_SOON: L('刚给这个邮箱发过验证码，请 1 分钟后再试', 'A code was just sent to this address; try again in a minute'), FORWARD_EMAIL_LIMIT: L('这个邮箱收到的验证码太多了，请 1 小时后再试', 'Too many codes for this address; try again in an hour'), FORWARD_CHANNEL_UNAVAILABLE: L('这个转发渠道暂未开放，请换一个渠道', 'This channel is not available yet; choose another'), FORWARD_DELIVERY_FAILED: L('投递没有完成，请检查目标地址后重试', 'Delivery did not complete; check the destination and try again'),
     PACK_UNAVAILABLE: L('叠加包暂时不可购买', 'SMS packs aren\'t available right now'), AGENT_CONNECTION_REQUIRED: L('请先完成号码服务授权', 'Please authorize the number service first'), SHOP_NOT_FOUND: L('页面不存在', 'Page not found'),
     RELIST_TOO_EARLY: L('冷却期还没到，暂时不能重新上架', 'The cooldown hasn\'t ended yet, can\'t relist'), NUMBER_NOT_PENDING: L('这个号码不在待处理状态', 'This number isn\'t pending'), SHOP_SLUG_TAKEN: L('这个店铺地址已被使用', 'This shop address is taken'),
     SHOP_ALREADY_OPEN: L('这个代理已经有店铺了', 'This agent already has a shop'), SHOP_NOT_OPEN: L('还没有开店，请先在“店铺与设置”里开店', 'Open your shop first in Shop & settings'), OFFICIAL_SHOP_EXISTS: L('已有一家官方店铺在营业，请先停用它再任命新的官方店铺', 'An official shop is already open; suspend it before appointing a new one'), OFFICIAL_SHOP_NOT_CONFIGURED: L('暂未开售', 'Not on sale yet'), SELF_SERVICE_ACCOUNT_REQUIRED: L('请使用本站账号购买', 'Please use a buyer account for this site'),
+    QUOTA_UNAVAILABLE: L('暂时查不到额度，请稍后再试', 'Quota is unavailable right now, try again later'),
+    CAMPAIGN_CLOSED: L('活动已结束或暂未开放', "This offer has ended or is not open now"),
+    TRIAL_NOT_ELIGIBLE: L('体验号只给还没开过号码的新账号', "The trial number is for new accounts that have not had a number yet"),
+    TRIAL_SOLD_OUT: L('体验号已经领完了', "All trial numbers have been claimed"),
+    TRIAL_TODAY_SOLD_OUT: L('今天的体验号已领完，明天再来', "Today's trial numbers are gone; come back tomorrow"),
+    TRIAL_DEVICE_USED: L('这台手机已经领过体验号了', "This phone has already claimed a trial number"),
+    TRIAL_NETWORK_LIMIT: L('这个网络今天领取次数太多了，明天再试', "Too many claims from this network today; try tomorrow"),
+    GIFT_CODE_INVALID: L('兑换码不存在，请检查后重试', "This code does not exist; check it and try again"),
+    GIFT_CODE_EXPIRED: L('兑换码已过期', "This code has expired"),
+    GIFT_CODE_USED: L('兑换码已被用完', "This code has been used up"),
+    GIFT_CODE_ALREADY_REDEEMED: L('这一批兑换码你已经用过了', "You have already used a code from this batch"),
+    GIFT_CODE_DEVICE_USED: L('这台手机已经用过这一批兑换码了', "This phone has already used a code from this batch"),
+    GIFT_CODE_LOCKED: L('输错太多次，请 1 小时后再试', "Too many wrong codes; try again in an hour"),
+    GIFT_CODE_TAKEN: L('这个兑换码已被使用，换一个', "This code is already taken; choose another"),
+    RECHARGE_ALREADY_PAID: L('这笔已经付过款，不能取消；到账后余额会自动增加', 'This top-up has already been paid and cannot be cancelled; your balance updates once it is credited.'),
     VALIDATION_ERROR: L('填写的内容不完整或格式不对', 'Some fields are missing or invalid'), IDEMPOTENCY_CONFLICT: L('请求重复，请刷新后再试', 'Duplicate request, please refresh and try again'), REASON_REQUIRED: L('请填写原因', 'Please enter a reason'),
     PLAN_DURATION_DISABLED: L('平台暂未开放这个天数，请刷新套餐', 'This duration is not enabled by the platform; refresh the plans'), SHOP_SUSPENDED: L('店铺已停用，请联系平台管理员', 'This shop is suspended; contact the administrator'),
     DOMAIN_UNAVAILABLE: L('这个域名已被使用或不允许绑定，请换一个域名', 'This domain is unavailable; choose another domain'), DOMAIN_LIMIT: L('最多可以同时使用五个域名，请先停用不再使用的域名', 'You can use up to five domains; disable an unused domain first'),

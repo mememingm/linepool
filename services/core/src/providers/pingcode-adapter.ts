@@ -7,6 +7,8 @@ const numberStatus = z.enum(['READY', 'ACTIVE', 'UNAVAILABLE', 'EXPIRED', 'DISAB
 const phone = z.string().regex(/^\+?[0-9]{2,32}$/);
 export const pingCodeNumberSchema = z.object({
   id: externalId, phoneNumber: phone.optional(), iccid: z.string().optional(), status: numberStatus, expiresAt: time.nullish(),
+  /** PinClode's cached carrier usage (2026-11 API). Parsed leniently by pingCodeSmsQuota so a shape change never breaks number sync. */
+  usage: z.unknown().optional(),
 });
 export const pingCodeSmsSchema = z.object({
   id: z.string().regex(/^(IN-[0-9a-f-]{36}|OUT-[0-9]+)$/i), direction: z.enum(['INBOUND', 'OUTBOUND']),
@@ -112,4 +114,26 @@ export function decodePingCodeWebhook(rawBody: Buffer, headers: Record<string, s
     message: { externalMessageId: event.data.messageId, externalNumberId: String(event.data.numberId),
       phoneNumber: normalizePhone(event.data.phoneNumber), sender: event.data.from, body: event.data.content,
       receivedAt: event.occurredAt, upstreamCreatedAt: null } satisfies ProviderInbound };
+}
+
+const usageSchema = z.object({
+  totalUsages: z.array(z.object({ category: z.string(), type: z.string().optional(), used: z.number().optional(),
+    remaining: z.number().optional(), total: z.number().optional(), unit: z.string().optional() }).passthrough()),
+  queriedAt: time, cacheState: z.string().optional(),
+}).passthrough();
+export type PingCodeSmsQuota = { total: number | null; remaining: number | null; state: 'OK' | 'EXHAUSTED' | 'UNKNOWN'; queriedAt: Date };
+
+/**
+ * SMS quota from a number's `usage` cache: the MESSAGE rows summed. Returns null when PinClode has no cached
+ * result or no MESSAGE row (callers then keep the last known snapshot rather than inventing a balance).
+ */
+export function pingCodeSmsQuota(usage: unknown): PingCodeSmsQuota | null {
+  const parsed = usageSchema.safeParse(usage);
+  if (!parsed.success) return null;
+  const rows = parsed.data.totalUsages.filter(row => row.category.toUpperCase() === 'MESSAGE');
+  if (!rows.length) return null;
+  const sum = (key: 'total' | 'remaining') => rows.every(row => typeof row[key] === 'number' && Number.isFinite(row[key]))
+    ? Math.max(0, Math.round(rows.reduce((acc, row) => acc + (row[key] as number), 0))) : null;
+  const total = sum('total'), remaining = sum('remaining');
+  return { total, remaining, state: remaining === null ? 'UNKNOWN' : remaining > 0 ? 'OK' : 'EXHAUSTED', queriedAt: new Date(parsed.data.queriedAt) };
 }

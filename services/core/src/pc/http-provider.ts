@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { PcCapability } from '@linepool/contracts';
 import { Environment } from '../environment.js';
 import { isLeaseFamily } from '../lease-family.js';
-import { mapPingCodeInbound, normalizePhone, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
+import { mapPingCodeInbound, normalizePhone, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsQuota, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
 import type { AuthState, MockSnapshotProgress, MockTokens, PcResource } from './model.js';
 import type { PcSmsResult } from './protocol.js';
 import { siteCapabilities } from './site.js';
@@ -14,8 +14,10 @@ const tokensSchema = z.object({ accessToken: z.string().min(1), refreshToken: z.
 const identitySchema = tokensSchema.extend({ subject: z.string().min(1).max(200), username: z.string().min(1).max(500), applicationCode: z.string() });
 const numbersPageSchema = z.object({ data: z.array(pingCodeNumberSchema), page: pingCodePageSchema });
 export class PcHttpFailure extends Error {
-  constructor(readonly outcome: 'REJECTED' | 'UNKNOWN', readonly reason: string, readonly status?: number) { super(reason); }
+  /** [retryAfterSeconds]: PinClode's Retry-After on a 429, when it sent one. */
+  constructor(readonly outcome: 'REJECTED' | 'UNKNOWN', readonly reason: string, readonly status?: number, readonly retryAfterSeconds?: number) { super(reason); }
 }
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 export class PcHttpSnapshotFailure extends PcHttpFailure {
   constructor(readonly snapshot: MockSnapshotProgress, failure: PcHttpFailure) { super(failure.outcome, failure.reason, failure.status); }
 }
@@ -71,6 +73,11 @@ export class PcHttpProvider {
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
       catch { throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_INVALID', response.status); }
       if (!(options.accepted ?? [200]).includes(response.status)) {
+        if (response.status === 429) {
+          // Rate limited: never an access problem. Callers back off for Retry-After instead of failing the connection.
+          const retry = Number(response.headers.get('retry-after'));
+          throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, Number.isFinite(retry) && retry > 0 ? Math.min(retry, 300) : undefined);
+        }
         const error = z.object({ error: z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{0,119}$/) }) }).safeParse(body);
         throw new PcHttpFailure(response.status >= 400 && response.status < 500 ? 'REJECTED' : 'UNKNOWN',
           error.success ? error.data.error.code : 'PC_REQUEST_FAILED', response.status);
@@ -98,6 +105,14 @@ export class PcHttpProvider {
     return { fixture: { subject: identity.subject, external_account_id: identity.subject, display_name: identity.username,
       owner_kind: state.purpose === 'SELF_SERVICE' ? 'SELF_SERVICE' as const : 'AGENT' as const, capabilities: this.capabilities }, tokens: this.tokens(identity) };
   }
+  /**
+   * 一键买号托管 (`/api/app/v1/number-purchases/...`) with a connection's application token. The body is returned
+   * as-is for the caller to validate; a non-accepted status throws PcHttpFailure with PinClode's error code.
+   */
+  async numberPurchase(accessToken: string, path: string, options: { body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[] } = {}) {
+    if (!/^\/(?:plans|quotes|orders(?:\/[A-Za-z0-9_-]{1,64})?)$/.test(path)) throw new PcHttpFailure('REJECTED', 'PC_PURCHASE_PATH_INVALID');
+    return this.request(`/api/app/v1/number-purchases${path}`, { token: accessToken, ...options });
+  }
   async refresh(refreshToken: string) {
     return this.tokens(this.parse(tokensSchema, await this.request('/api/public/v1/application-sso/refresh', {
       body: { ...this.credentials(), refreshToken } })));
@@ -108,8 +123,20 @@ export class PcHttpProvider {
     try {
       do {
         await extendClaim();
-        const page: z.output<typeof numbersPageSchema> = this.parse(numbersPageSchema,
-          await this.request('/api/app/v1/numbers', { token: accessToken, query: { limit: '100', ...(cursor ? { cursor } : {}) } }));
+        // A snapshot must see every page, and a large account needs many in a row: on a rate limit wait as PinClode
+        // asks and retry the same page, instead of throwing away the pages already read.
+        let raw: unknown;
+        for (let attempt = 0; ; attempt++) {
+          try {
+            raw = await this.request('/api/app/v1/numbers', { token: accessToken, query: { limit: '100', ...(cursor ? { cursor } : {}) } });
+            break;
+          } catch (failure) {
+            if (!(failure instanceof PcHttpFailure) || failure.status !== 429 || attempt >= 5) throw failure;
+            await sleep(Math.min(Math.max(failure.retryAfterSeconds ?? 5, 2), 30) * 1000);
+            await extendClaim();
+          }
+        }
+        const page: z.output<typeof numbersPageSchema> = this.parse(numbersPageSchema, raw);
         for (const number of page.data) {
           // Lease-family sites sell only ACTIVE numbers (READY = not yet activated, cannot receive SMS); other sites keep READY.
           const available = number.status === 'ACTIVE' || (number.status === 'READY' && !isLeaseFamily(this.environment.siteId));
@@ -117,7 +144,7 @@ export class PcHttpProvider {
           resources.push({ external_number_id: String(number.id), phone_number: number.phoneNumber ? normalizePhone(number.phoneNumber) : null,
             region_id: this.environment.values.PC_NUMBER_REGION!, external_project_id: null, platform_id: null,
             capabilities: this.capabilities, source_available: available,
-            resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null });
+            resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null, sms_quota: pingCodeSmsQuota(number.usage) });
         }
         const next: string | null = page.page.hasMore ? page.page.nextCursor! : null;
         progress.pages.push({ cursor, nextCursor: next, fetchedCount: page.data.length, status: 'SUCCEEDED' });
@@ -133,6 +160,13 @@ export class PcHttpProvider {
       progress.pages.push({ cursor, nextCursor: null, fetchedCount: 0, status: 'FAILED' });
       throw new PcHttpSnapshotFailure(progress, failure instanceof PcHttpFailure ? failure : new PcHttpFailure('UNKNOWN', 'PC_SNAPSHOT_FAILED'));
     }
+  }
+  /** One number's SMS quota from PinClode's cached `usage` (null when PinClode has no reading yet). */
+  async numberSmsQuota(accessToken: string, externalNumberId: string) {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    const number = this.parse(pingCodeNumberSchema, await this.request(`/api/app/v1/numbers/${externalNumberId}`, { token: accessToken }));
+    if (String(number.id) !== externalNumberId) throw new PcHttpFailure('UNKNOWN', 'PC_NUMBER_IDENTITY_INVALID');
+    return pingCodeSmsQuota(number.usage);
   }
   async messages(accessToken: string, input: { cursor?: string; createdAfter?: string }) {
     const result = this.parse(z.object({ data: z.array(pingCodeSmsSchema), page: pingCodePageSchema }),

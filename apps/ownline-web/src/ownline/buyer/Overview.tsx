@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, Coins, Inbox, KeyRound, MailOpen, MessageSquare, ShoppingBag, Smartphone, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import { useLoad, useTitle } from '../ui';
+import { ErrorBox, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import {
   AlertList, Bars, CodePill, Chips, Empty, Kpi, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline,
-  greeting, todayLine, useAgo, useDaily, usePaged, type ChipItem,
+  greeting, lastDays, todayLine, useAgo, usePaged, type ChipItem,
 } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
-import { CodeHero, LeaseCard, MessageItem, NotifyCard, clockOf, last4, pointsDescription, serviceName, time, type InboxMessage } from './parts';
+import { CodeHero, LeaseCard, MessageItem, NotifyCard, clockOf, last4, pointsDescription, senderText, time, type InboxMessage } from './parts';
 import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
+import { CampaignStrip } from './Campaigns';
+import { track } from '../analytics';
 
 
 /** Top senders — which apps/services this buyer uses their numbers for. */
@@ -19,9 +21,11 @@ function useSenders(messages: InboxMessage[] | null | undefined, limit = 6) {
   return useMemo(() => {
     const map = new Map<string, { count: number; codes: number; last: string }>();
     for (const m of messages ?? []) {
-      const row = map.get(m.sender) ?? { count: 0, codes: 0, last: m.receivedAt };
+      // Group by service, not short code: one brand often texts from several numbers.
+      const who = senderText(m.sender, m.body);
+      const row = map.get(who) ?? { count: 0, codes: 0, last: m.receivedAt };
       row.count++; if (m.code) row.codes++; if (time(m.receivedAt) > time(row.last)) row.last = m.receivedAt;
-      map.set(m.sender, row);
+      map.set(who, row);
     }
     return [...map.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, limit);
   }, [messages, limit]);
@@ -41,9 +45,11 @@ export function Senders({ messages, empty = L('收到短信后，这里会列出
 }
 
 // ---------------------------------------------------------------- 总览
-export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
+export function Overview({ user, leases, inbox, points, alerts, reloadAll }: BuyerCtx) {
   useTitle(L('我的工作台', 'My console'));
   const [range, setRange] = useState<7 | 14 | 30>(14);
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const daily = useLoad(signal => api.inboxDaily(tz, signal), [tz], 60000);
   const { isShop, name } = useSiteBrand();
   const pointKind = {
     GRANT: isShop ? L('店主充值', 'Topped up by the shop owner') : L('官方发放', 'Issued officially'),
@@ -55,10 +61,15 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
   const latestCode = msgs === null || msgs === undefined ? undefined : msgs.find(m => m.code) ?? null;
   const active = list?.filter(l => l.status === 'ACTIVE') ?? [];
   const unread = list?.reduce((s, l) => s + l.unread, 0) ?? 0;
-  const week = useDaily(msgs ?? undefined, m => m.receivedAt, 7);
-  const trend = useDaily(msgs ?? undefined, m => m.receivedAt, range);
-  const codesWeek = (msgs ?? []).filter(m => m.code && Date.now() - time(m.receivedAt) < 7 * 86400000).length;
-  const trendTotal = trend.reduce((s, r) => s + r.value, 0);
+  const counts = useMemo(() => new Map(daily.data?.map(row => [row.day, row])), [daily.data]);
+  const days = lastDays(30).map((day, index) => ({
+    ...day, value: counts.get(day.key)?.messages ?? 0, codes: counts.get(day.key)?.codes ?? 0, highlight: index === 29,
+  }));
+  const week = days.slice(-7);
+  const trend = days.slice(-range);
+  const codesWeek = week.reduce((sum, row) => sum + row.codes, 0);
+  const trendTotal = trend.reduce((sum, row) => sum + row.value, 0);
+  const codesTotal = trend.reduce((sum, row) => sum + row.codes, 0);
   const quotaLeft = active.reduce((s, l) => s + (l.quota.remaining ?? 0), 0);
   const quotaTotal = active.reduce((s, l) => s + (l.quota.total ?? 0), 0);
   const balances = useMemo(() => [...(points.data?.items ?? [])].reverse().map(p => p.balanceAfter), [points.data]);
@@ -74,7 +85,8 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
 
   return <>
     <PageHead eyebrow={<>{todayLine()}{user.publicNo ? ` · U${user.publicNo}` : ''}</>} title={<>{greeting()}，<em>{user.displayName}</em></>} lead={lead}
-      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />{L('收件箱', 'Inbox')}{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy"><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a></>} />
+      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />{L('收件箱', 'Inbox')}{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a></>} />
+    <CampaignStrip onChanged={reloadAll} />
 
     {list && !list.length ? <Welcome balance={user.pointsBalance} /> : <>
       <div className="oc-kpis">
@@ -82,8 +94,8 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
           side={list && list.length ? <Ring value={active.length / list.length * 100} tone="seal" label={L(`在用 ${active.length} / ${list.length}`, `Active ${active.length} / ${list.length}`)} /> : undefined}
           foot={list && <span>{list.length - active.length ? L(`另有 ${list.length - active.length} 个已到期或回收`, `${list.length - active.length} more expired or released`) : L('全部号码都在租期内', 'All numbers are within their term')}</span>} />
         <Kpi label={L('未读短信', 'Unread')} icon={MailOpen} tone={unread ? 'info' : undefined} value={list ? unread : undefined} href="/app/inbox" foot={list && <span>{unread ? L('打开收件箱查看', 'Open the inbox') : L('全部已读', 'All read')}</span>} />
-        <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={msgs ? codesWeek : undefined} href="/app/inbox?only=code"
-          side={msgs ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={msgs && <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span>} />
+        <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={daily.data ? codesWeek : undefined} href="/app/inbox?only=code"
+          side={daily.data ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={daily.data && <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span>} />
         <Kpi label={L('余额', 'Balance')} icon={Coins} money value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
           foot={<span>{quotaTotal ? L(`在用号码剩余额度 ${quotaLeft}/${quotaTotal} 条`, `Quota left on active numbers: ${quotaLeft}/${quotaTotal}`) : isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元余额，长期有效', 'US dollar balance, never expires')}</span>} />
       </div>
@@ -95,7 +107,7 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
             <p>{L('更早的验证码', 'Earlier codes')}</p>
             {msgs.filter(m => m.code).slice(1, 5).map(m => <div key={m.id} className="ob-recent-row">
               <span className="ob-line-time"><b>{clockOf(m.receivedAt)}</b><small>{ago(m.receivedAt)}</small></span>
-              <span><b>{serviceName(m.body) ?? m.sender}</b><small>{serviceName(m.body) ? L(`来自 ${m.sender} · `, `from ${m.sender} · `) : ''}{L('尾号', 'Ending')} {last4(m.number)}</small></span>
+              <span><b title={m.sender}>{senderText(m.sender, m.body)}</b><small>{L('尾号', 'Ending')} {last4(m.number)}</small></span>
               <CodePill code={m.code!} /></div>)}
           </div>}
         </Panel>
@@ -104,7 +116,7 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
       </div>
 
       <div className="oc-grid">
-        <Panel span={12} title={L('我的号码', 'My numbers')} desc={list ? L(`${shown.length} 个号码 · 点开查看短信、续费或买叠加包`, `${shown.length} numbers · open one to see messages, renew or buy an SMS pack`) : undefined} action={<a href="/app/numbers">{L('管理号码', 'Manage')}</a>}>
+        <Panel span={12} title={L('我的号码', 'My numbers')} desc={list ? L(`${shown.length} 个号码 · 点开查看短信或续费`, `${shown.length} numbers · open one to see messages or renew`) : undefined} action={<a href="/app/numbers">{L('管理号码', 'Manage')}</a>}>
           {!list ? <SkeletonRows /> : shown.length ? <div className="ob-leases">{shown.map((l, i) => <LeaseCard key={l.id} lease={l} index={i} latest={latestByLease.get(l.id)} />)}
             <a href="/buy" className="ob-lease ob-lease-add"><Sparkles size={22} aria-hidden="true" /><b>{L('再挑一个号码', 'Get another number')}</b><span>{L('不同业务用不同号码，互不干扰', 'Use separate numbers for separate things')}</span></a></div>
             : <Empty icon={Smartphone} title={L('号码都已回收', 'All numbers have been released')} desc={L('历史短信仍然可以在“我的号码”里查看。', 'Past messages are still available in "My numbers".')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('挑新号码', 'Get a number')}</a>} />}
@@ -113,9 +125,9 @@ export function Overview({ user, leases, inbox, points, alerts }: BuyerCtx) {
 
       <div className="oc-grid">
         <Panel span={8} title={L('收码趋势', 'Message trend')} desc={L('按收到时间统计', 'By time received')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
-          {!msgs ? <SkeletonRows rows={5} /> : <>
+          {!daily.data && daily.error ? <ErrorBox error={daily.error} onRetry={daily.reload} /> : !daily.data ? <SkeletonRows rows={5} /> : <>
             <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{L('条短信', 'messages')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
-              <div><b>{msgs.filter(m => m.code && Date.now() - time(m.receivedAt) < range * 86400000).length}</b><span>{L('个验证码', 'codes')}</span></div></div>
+              <div><b>{codesTotal}</b><span>{L('个验证码', 'codes')}</span></div></div>
             {trendTotal ? <Bars key={range} rows={trend} unit={L(' 条', ' SMS')} /> : <Empty icon={MessageSquare} title={L('这段时间没有短信', 'No messages in this period')} desc={L('号码收到短信后，趋势会显示在这里。', 'The trend appears once your numbers receive messages.')} />}</>}
         </Panel>
         <Panel span={4} title={L('常用于', 'Used for')} desc={L('最常给你发短信的应用', 'Apps that text you most')}><Senders messages={msgs} /></Panel>
@@ -149,7 +161,7 @@ function Welcome({ balance }: { balance: number }) {
   return <div className="oc-grid">
     <Panel span={8} title={L('三步拥有专属号码', 'Your own number in three steps')} desc={L('号码在租期内只属于你，不会再卖给别人', 'During the term the number is yours and won\'t be sold to anyone else')}>
       <ol className="ob-steps">{steps.map((s, i) => <li key={s.n} style={{ animationDelay: `${i * 90}ms` }}><Seal chars={s.n} size={44} tone={i ? 'hollow' : 'red'} /><b>{s.t}</b><p>{s.d}</p></li>)}</ol>
-      <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy"><ShoppingBag size={16} aria-hidden="true" />{L('现在去挑号码', 'Pick a number now')}</a>
+      <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={16} aria-hidden="true" />{L('现在去挑号码', 'Pick a number now')}</a>
         <span>{L('当前余额', 'Balance')} <b className="oc-num">{usd(balance)}</b></span></div>
     </Panel>
     <Panel span={4} title={L('套餐价格', 'Plan prices')} desc={isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元计价，从余额扣款', 'Priced in US dollars, paid from your balance')}>{!summary.data ? <SkeletonRows /> : <div className="ob-plans">
@@ -168,6 +180,7 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
   const [lease, setLease] = useState(initial.get('lease') ?? 'all');
   const [only, setOnly] = useState<Only>(initial.get('only') === 'code' ? 'code' : initial.get('only') === 'unread' ? 'unread' : 'all');
   const [term, setTerm] = useState('');
+  const [phone, setPhone] = useState(initial.get('number') ?? '');
   const list = leases.data ?? [];
   const msgs = inbox.data;
   // Messages unread when this page opened keep their highlight for the visit, even after they are marked read.
@@ -182,9 +195,13 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [msgs]);
   const t = term.trim().toLowerCase();
+  const tDigits = t.replace(/\D/g, '');
+  // Number lookup ignores formatting and a leading US country code: "(201) 208-3048", "2012083048" and "+12012083048" all match.
+  const p = phone.replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
   const rows = (msgs ?? []).filter(m => (lease === 'all' || m.leaseId === lease) && (only !== 'code' || m.code) && (only !== 'unread' || unreadAtOpen.current?.has(m.id))
-    && (!t || m.sender.toLowerCase().includes(t) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
-  const paged = usePaged(rows, 20, `${lease}|${only}|${t}`);
+    && (!p || m.number.replace(/\D/g, '').includes(p))
+    && (!t || m.sender.toLowerCase().includes(t) || (tDigits.length >= 3 && m.sender.replace(/\D/g, '').includes(tDigits)) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
+  const paged = usePaged(rows, 20, `${lease}|${only}|${t}|${p}`);
   const chips: ChipItem<string>[] = [{ value: 'all', label: L('全部号码', 'All numbers'), count: msgs?.length }, ...list.map(l => ({ value: l.id, label: L(`尾号 ${last4(l.number)}`, `Ending ${last4(l.number)}`), count: (msgs ?? []).filter(m => m.leaseId === l.id).length, tone: l.status === 'ACTIVE' ? 'ok' as const : 'mute' as const }))];
   const scoped = lease === 'all' ? msgs : msgs?.filter(m => m.leaseId === lease);
   const latestCode = !scoped ? undefined : scoped.find(m => m.code) ?? null;
@@ -196,9 +213,11 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
         <div className="oc-toolbar"><Chips label={L('按号码筛选', 'Filter by number')} items={chips} value={lease} onChange={setLease} /></div>
         <div className="oc-toolbar">
           <Segmented label={L('类型', 'Type')} value={only} onChange={setOnly} options={[{ value: 'all', label: L('全部', 'All') }, { value: 'code', label: L('只看验证码', 'Codes only') }, { value: 'unread', label: L('本次新到', 'New this visit') }]} />
-          <span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索发件方、内容或验证码', 'Search sender, text or code')} />
+          <span className="oc-grow" />{lease === 'all' && <SearchField value={phone} onChange={setPhone} inputMode="tel" placeholder={L('输入手机号码查询', 'Look up by phone number')} />}
+          <SearchField value={term} onChange={setTerm} placeholder={L('搜索发件方、内容或验证码', 'Search sender, text or code')} />
         </div>
-        {!msgs ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !rows.length
+        {!msgs && inbox.error ? <div className="oc-panel-body"><ErrorBox error={inbox.error} onRetry={inbox.reload} /></div>
+          : !msgs ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !rows.length
           ? <Empty icon={Inbox} title={msgs.length ? L('没有符合条件的短信', 'No matching messages') : L('收件箱是空的', 'Your inbox is empty')} desc={msgs.length ? L('换个筛选条件试试。', 'Try a different filter.') : L('在 App 里填入你的号码请求验证码，短信会出现在这里。', 'Enter your number in an app to request a code — messages will appear here.')} />
           : <div className="oc-feed">{paged.visible.map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={unreadAtOpen.current?.has(m.id)} showNumber={lease === 'all'} />)}</div>}
         <Pager page={paged.page} pages={paged.pages} total={paged.total} unit={L('条短信', 'messages')} onPage={paged.setPage} />

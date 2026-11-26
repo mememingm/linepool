@@ -5,12 +5,15 @@ import { z } from 'zod';
 import {
   ownlineAreasQuerySchema, ownlineHoldInputSchema, ownlineNumbersQuerySchema, ownlinePageQuerySchema, ownlineRentInputSchema,
   ownlineRenewInputSchema, type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput,
+  ownlineTierStockQuerySchema, ownlinePickInputSchema, type OwnlinePickInput,
+  ownlinePointsQuerySchema, type OwnlinePointsQuery,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
-import { SchemaPipe } from '../http.js';
+import { ApiFailure, SchemaPipe } from '../http.js';
 import { OwnlineCatalog } from './catalog.js';
 import { OwnlineHolds } from './holds.js';
 import { OwnlineLeases } from './leases.js';
+import { OwnlineQuotaRefresh } from './quota-refresh.js';
 import { OwnlineOrdering } from './ordering.js';
 import { idempotencyKey } from './commerce-common.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';
@@ -31,8 +34,20 @@ export class OwnlineCatalogController {
     return { data: await this.catalog.areas(await this.shop(request)) };
   }
 
+  @Get('tiers')
+  async tiers(@Req() request: Request, @Query(new SchemaPipe(ownlineTierStockQuerySchema)) input: { area?: string }) {
+    return { data: await this.catalog.tierStock(await this.shop(request), input.area) };
+  }
+
+  @Post('pick')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async pick(@Req() request: Request, @Body(new SchemaPipe(ownlinePickInputSchema)) input: OwnlinePickInput) {
+    return { data: await this.catalog.pick(await this.shop(request), input) };
+  }
+
   @Get('numbers')
-  async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area: string; cursor?: string; limit: number }) {
+  async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area?: string; digits?: string; cursor?: string; limit: number }) {
+    // Self-pick (2026-11-21): buyers who want a specific area or memorable digits browse the list; tiers stay the default.
     return { data: await this.catalog.numbers(await this.shop(request), input) };
   }
 
@@ -47,10 +62,29 @@ export class OwnlineCatalogController {
 export class OwnlineHoldsController {
   constructor(private readonly holds: OwnlineHolds, private readonly scopes: OwnlineScopes) {}
 
+  /**
+   * Holds cost nothing, so a script with many free accounts could keep every number locked. Per client IP, at most
+   * MAX_HOLDERS_PER_IP accounts may hold a number at the same time (API memory; one API process). 2026-11-20.
+   */
+  private static readonly MAX_HOLDERS_PER_IP = 5;
+  private readonly holdersByIp = new Map<string, Map<string, number>>();
+
   @Post()
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   async create(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineHoldInputSchema)) input: OwnlineHoldInput) {
-    return { data: await this.holds.create(request.user.id, await this.scopes.sellingShopId(ownlineScopeOf(request)), input.numberId) };
+    const ip = request.ip ?? '-', now = Date.now();
+    const holders = this.holdersByIp.get(ip) ?? new Map<string, number>();
+    for (const [user, until] of holders) if (until <= now) holders.delete(user);
+    if (!holders.has(request.user.id) && holders.size >= OwnlineHoldsController.MAX_HOLDERS_PER_IP) {
+      throw new ApiFailure(429, 'HOLD_LIMIT', 'Too many numbers are being held from this network; try again in a few minutes');
+    }
+    const hold = await this.holds.create(request.user.id, await this.scopes.sellingShopId(ownlineScopeOf(request)), input.numberId);
+    holders.set(request.user.id, new Date(hold.expiresAt).getTime());
+    this.holdersByIp.set(ip, holders);
+    if (this.holdersByIp.size > 10_000) {
+      for (const [key, map] of this.holdersByIp) if ([...map.values()].every(until => until <= now)) this.holdersByIp.delete(key);
+    }
+    return { data: hold };
   }
 
   @Get('current')
@@ -90,7 +124,15 @@ export class OwnlineOrdersController {
 @Controller('ownline/leases')
 @UseGuards(SessionGuard)
 export class OwnlineLeasesController {
-  constructor(private readonly leases: OwnlineLeases, private readonly ordering: OwnlineOrdering) {}
+  constructor(private readonly leases: OwnlineLeases, private readonly ordering: OwnlineOrdering,
+    private readonly quota: OwnlineQuotaRefresh) {}
+
+  /** Buyer "check quota" button: asks PinClode for this number's latest cached SMS quota. */
+  @Post(':id/quota/refresh')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async refreshQuota(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string) {
+    return { data: await this.quota.refresh(request.user.id, id) };
+  }
 
   @Get()
   async list(@Req() request: SessionRequest) {
@@ -121,7 +163,7 @@ export class OwnlinePointsController {
   constructor(private readonly ordering: OwnlineOrdering) {}
 
   @Get()
-  async history(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlinePageQuerySchema)) input: { cursor?: string; limit: number }) {
+  async history(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlinePointsQuerySchema)) input: OwnlinePointsQuery) {
     return { data: await this.ordering.points(request.user.id, input) };
   }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarClock, Check, Copy, MessageSquare, PackagePlus, RefreshCw, RotateCcw, ShoppingBag, Smartphone } from 'lucide-react';
 import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey, OwnlineApiError } from '../api';
@@ -7,11 +7,12 @@ import { Seal } from '../ink';
 import { Chips, Empty, PageHead, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, useAgo, type ChipItem } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
 import { Senders } from './Overview';
-import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, type InboxMessage, type LeaseKey } from './parts';
+import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, useRetainedMessages, type InboxMessage, type LeaseKey } from './parts';
 import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L } from '../i18n';
-import { useSiteBrand } from '../site';
+import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
+import { track } from '../analytics';
 
 const DAY = 86400000;
 
@@ -32,13 +33,13 @@ export function NumbersPage({ leases, inbox }: BuyerCtx) {
 
   return <>
     <PageHead eyebrow={L('号码', 'Numbers')} title={L('我的号码', 'My numbers')} lead={L('租期内号码只属于你。到期后进入保留期，保留期内续费还能继续用同一个号码。', 'During the term the number is yours. After expiry it enters a grace period, and renewing then keeps the same number.')}
-      actions={<a className="ol-btn ol-btn-primary ol-btn-md" href="/buy"><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a>} />
+      actions={<a className="ol-btn ol-btn-primary ol-btn-md" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a>} />
     <div className="oc-split">
       <Panel pad={false}>
         <div className="oc-toolbar"><Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={filter} onChange={setFilter} /><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索号码', 'Search numbers')} /></div>
         <div className="oc-panel-body">
           {leases.error && !list ? <ErrorBox error={leases.error} onRetry={leases.reload} /> : !list ? <SkeletonRows rows={5} />
-            : !list.length ? <Empty icon={Smartphone} title={L('你还没有号码', 'You don\'t have a number yet')} desc={L('挑一个号码，在任何 App 里用它接收验证码。', 'Pick a number and use it to receive codes in any app.')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('去挑号码', 'Pick a number')}</a>} />
+            : !list.length ? <Empty icon={Smartphone} title={L('你还没有号码', 'You don\'t have a number yet')} desc={L('挑一个号码，在任何 App 里用它接收验证码。', 'Pick a number and use it to receive codes in any app.')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}>{L('去挑号码', 'Pick a number')}</a>} />
             : !rows.length ? <Empty icon={Smartphone} title={L('没有符合条件的号码', 'No matching numbers')} />
             : <div className="ob-leases">{rows.map((l, i) => <LeaseCard key={l.id} lease={l} index={i} latest={latest.get(l.id)} />)}</div>}
         </div>
@@ -65,49 +66,78 @@ export function NumbersPage({ leases, inbox }: BuyerCtx) {
 }
 
 // ---------------------------------------------------------------- 号码详情
-export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: string; balance: number; onChanged: () => void }) {
+export function NumberDetailPage({ leaseId, balance, onChanged, onRead }: { leaseId: string; balance: number; onChanged: () => void; onRead: () => void }) {
   const detail = useLoad(signal => api.lease(leaseId, signal), [leaseId], 30000);
   const [messages, setMessages] = useState<OwnlineMessage[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
+  const [cursor, setCursor] = useState<string | null>();
   const [older, setOlder] = useState(false);
+  const [olderError, setOlderError] = useState<unknown>();
+  const reading = useRef(new Set<string>());
   const first = useLoad(signal => api.messages(leaseId, null, signal), [leaseId], 10000);
   const [modal, setModal] = useState<'renew' | 'pack' | 'hold' | null>(null);
   const [toast, setToast] = useState('');
   const [only, setOnly] = useState<'all' | 'code'>('all');
   const [term, setTerm] = useState('');
+  const retained = useRetainedMessages(messages);
+  const matches = useMemo(() => {
+    const t = term.trim().toLowerCase();
+    return (retained ?? []).filter(m => (only === 'all' || m.code)
+      && (!t || m.sender.toLowerCase().includes(t) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
+  }, [retained, only, term]);
   const ago = useAgo();
   const { done, copy } = useCopy();
+  const packsOn = usePacks();
   useTitle(detail.data ? formatPhone(detail.data.lease.number) : L('号码详情', 'Number details'));
   useEffect(() => {
-    if (!first.data) return;
+    const page = first.data;
+    if (!page) return;
     setMessages(current => {
-      const fresh = first.data!.items;
-      const kept = current.filter(item => !fresh.some(row => row.id === item.id) && fresh.length && time(item.receivedAt) < time(fresh[fresh.length - 1]!.receivedAt));
-      return [...fresh, ...kept];
+      if (!page.items.length) return [];
+      const fresh = new Set(page.items.map(item => item.id));
+      const read = new Map(current.filter(item => item.readAt).map(item => [item.id, item.readAt]));
+      return [
+        ...page.items.map(item => item.readAt || !read.has(item.id) ? item : { ...item, readAt: read.get(item.id)! }),
+        ...current.filter(item => !fresh.has(item.id)),
+      ];
     });
-    setCursor(current => current ?? first.data!.nextCursor);
+    setCursor(current => current === undefined ? page.nextCursor ?? undefined : current);
   }, [first.data]);
   useEffect(() => {
-    const unread = (first.data?.items ?? []).filter(item => !item.readAt).map(item => item.id);
-    if (unread.length) void api.markRead(leaseId, unread).catch(() => undefined);
-  }, [first.data, leaseId]);
+    if (!detail.data) return;
+    const pending = reading.current;
+    const ids = matches.filter(item => !item.readAt && !pending.has(item.id)).slice(0, 200).map(item => item.id);
+    if (!ids.length) return;
+    ids.forEach(id => pending.add(id));
+    void api.markRead(leaseId, ids).then(() => {
+      const read = new Set(ids);
+      const readAt = new Date().toISOString();
+      setMessages(current => current.map(item => !item.readAt && read.has(item.id) ? { ...item, readAt } : item));
+      onRead();
+    }).catch(() => undefined).finally(() => ids.forEach(id => pending.delete(id)));
+  }, [detail.data, matches, leaseId, onRead]);
   const loadOlder = async () => {
-    if (!cursor) return;
+    if (!cursor || older) return;
     setOlder(true);
+    setOlderError(undefined);
     try {
       const next = await api.messages(leaseId, cursor);
-      setMessages(current => [...current, ...next.items.filter(item => !current.some(row => row.id === item.id))]);
+      setMessages(current => {
+        const known = new Set(current.map(item => item.id));
+        return [...current, ...next.items.filter(item => !known.has(item.id))];
+      });
       setCursor(next.nextCursor);
+    } catch (error) {
+      setOlderError(error);
     } finally { setOlder(false); }
   };
   if (detail.error && !detail.data) return <><ErrorBox error={detail.error} onRetry={detail.reload} /><p style={{ marginTop: 12 }}><a href="/app/numbers">{L('回到我的号码', 'Back to my numbers')}</a></p></>;
   if (!detail.data) return <><PageHead eyebrow={L('号码详情', 'Number details')} title={<span className="oc-skel" style={{ width: 280, height: 40 }} />} /><SkeletonRows rows={6} /></>;
   const { lease, periods, packs } = detail.data;
   const done2 = (text: string) => { setModal(null); setToast(text); detail.reload(); first.reload(); onChanged(); window.setTimeout(() => setToast(''), 5000); };
-  const tagged: InboxMessage[] = messages.map(m => ({ ...m, leaseId: lease.id, number: lease.number }));
+  const tag = (m: OwnlineMessage): InboxMessage => ({ ...m, leaseId: lease.id, number: lease.number });
+  const tagged = (retained ?? []).map(tag);
   const latestCode = first.data ? tagged.find(m => m.code) ?? null : undefined;
-  const t = term.trim().toLowerCase();
-  const rows = tagged.filter(m => (only === 'all' || m.code) && (!t || m.sender.toLowerCase().includes(t) || m.body.toLowerCase().includes(t) || (m.code ?? '').includes(t)));
+  const rows = matches.map(tag);
   const clock = leaseClock(lease);
   const quota = quotaShare(lease);
   const exhausted = quota?.tone === 'bad';
@@ -118,7 +148,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
       title={<span className="ob-title-num">{formatPhone(lease.number)}</span>}
       lead={<span className="ob-lead-row"><LeasePill lease={lease} /><span>{L('区号', 'Area code')} {lease.area}</span><span>{clock.text}</span>{totalDays ? <span>{L('累计租用', 'Total rented')} {totalDays} {L('天', 'days')}</span> : null}</span>}
       actions={<>
-        <button type="button" className="ol-btn ol-btn-ghost ol-btn-md" onClick={() => copy(lease.number)}>{done === lease.number ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{done === lease.number ? L('已复制号码', 'Number copied') : L('复制号码', 'Copy number')}</button>
+        <button type="button" className="ol-btn ol-btn-ghost ol-btn-md" onClick={() => { copy(lease.number); track('code_copy', { kind: 'number' }); }}>{done === lease.number ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{done === lease.number ? L('已复制号码', 'Number copied') : L('复制号码', 'Copy number')}</button>
         {lease.renewable && <Button onClick={() => setModal('renew')}><RotateCcw size={15} aria-hidden="true" />{lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费', 'Renew')}</Button>}
         {lease.status !== 'RELEASED' && <Button variant="ghost" onClick={() => setModal('hold')}><CalendarClock size={15} aria-hidden="true" />{L('保号', 'Hold number')}</Button>}
       </>} />
@@ -127,7 +157,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
       {lease.status === 'ACTIVE' && <Notice tone="info">{L('租期内正常收码，号码保号到', 'SMS reception is active during your term; the number is held until')} {formatTime(lease.holdUntil)}{L('。', '.')}</Notice>}
       {lease.status === 'HELD' && <Notice tone="warn"><b>{L('已停止收码，号码保留到', 'SMS reception has stopped; the number is retained until')} {formatTime(lease.holdUntil)}</b><span>{L('。保号期间不能收短信，收到的短信不会显示或转发。续租可恢复收码；保号可延长保留时间。', '. Messages received during retention aren’t shown or forwarded. Renew to resume reception, or extend retention with a hold plan.')}</span></Notice>}
       {lease.status === 'RELEASED' && <Notice tone="info">{L('号码已过保留期并被回收，下面只保留你租用期间的短信。', 'The number passed its retention period and was released. Only messages from your paid term are kept below.')}</Notice>}
-      {exhausted && lease.status !== 'RELEASED' && <Notice tone="bad">{L('额度已用完，号码收不到新短信，只会收到运营商的提示。', 'Quota used up — the number won\'t receive new messages except carrier notices.')} <Button size="sm" variant="ghost" onClick={() => setModal('pack')}>{L('买叠加包', 'Buy SMS pack')}</Button></Notice>}
+      {exhausted && lease.status !== 'RELEASED' && <Notice tone="bad">{L('额度已用完，号码收不到新短信，只会收到运营商的提示。', 'Quota used up — the number won\'t receive new messages except carrier notices.')}{packsOn && <> <Button size="sm" variant="ghost" onClick={() => setModal('pack')}>{L('买叠加包', 'Buy SMS pack')}</Button></>}</Notice>}
       {lease.status !== 'RELEASED' && <Notice tone="info">{L(`已转发到 ${detail.data.forwardingTargetCount} 个目标`, `Forwarded to ${detail.data.forwardingTargetCount} destinations`)} · <a href="/app/forwarding">{L('管理转发', 'Manage forwarding')}</a></Notice>}
     </div>
     <div className="oc-split">
@@ -144,6 +174,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
             : first.loading && !first.data ? <div className="oc-panel-body"><SkeletonRows rows={5} /></div>
             : !rows.length ? <Empty icon={MessageSquare} title={messages.length ? L('没有符合条件的短信', 'No matching messages') : L('还没有收到短信', 'No messages yet')} desc={messages.length ? L('换个筛选条件试试。', 'Try a different filter.') : L('新短信一般 1 分钟内出现，页面每 10 秒自动刷新。', 'New messages usually arrive within a minute; this page refreshes every 10 seconds.')} />
             : <div className="oc-feed">{rows.map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={!m.readAt} showNumber={false} />)}</div>}
+          {olderError != null && <div className="oc-panel-body"><ErrorBox error={olderError} /></div>}
           {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={older} onClick={() => void loadOlder()}>{older ? L('正在读取…', 'Loading…') : L('更早的短信', 'Older messages')}</Button></div>}
         </Panel>
       </div>
@@ -159,8 +190,9 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
             <dl className="oc-facts"><dt>{L('剩余', 'Left')}</dt><dd className="oc-num">{quota ? L(`${quota.remaining} 条`, `${quota.remaining} SMS`) : '—'}</dd><dt>{L('总额', 'Total')}</dt><dd className="oc-num">{quota ? L(`${quota.total} 条`, `${quota.total} SMS`) : '—'}</dd>
               <dt>{L('更新', 'Updated')}</dt><dd>{lease.quota.updatedAt ? ago(lease.quota.updatedAt) : '—'}</dd></dl>
           </div>
-          <p className="ob-small">{L('额度由运营商计数，叠加包到账后自动累加。', 'The carrier counts the quota; SMS packs add to it once applied.')}</p>
-          {lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('pack')}><PackagePlus size={14} aria-hidden="true" />{L('买叠加包', 'Buy SMS pack')}</Button>}
+          <p className="ob-small">{packsOn ? L('额度由运营商计数，叠加包到账后自动累加。', 'The carrier counts the quota; SMS packs add to it once applied.') : L('额度由运营商计数，定期同步。', 'The carrier counts the quota; it syncs periodically.')}</p>
+          {lease.status !== 'RELEASED' && <QuotaCheck leaseId={lease.id} onDone={() => { detail.reload(); onChanged(); }} />}
+          {packsOn && lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('pack')}><PackagePlus size={14} aria-hidden="true" />{L('买叠加包', 'Buy SMS pack')}</Button>}
         </Panel>
         <Panel title={L('租期记录', 'Term history')} desc={L(`${periods.length} 段 · 共 ${totalDays} 天`, `${periods.length} periods · ${totalDays} days total`)}>{periods.length ? <ol className="ob-timeline">{periods.map(p => <li key={p.orderNo} data-tone="seal">
           <span><b>{p.days} {L('天', 'days')}</b><small className="oc-mono">{p.orderNo}</small></span>
@@ -173,7 +205,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged }: { leaseId: str
     </div>
     {modal === 'renew' && <RenewModal lease={lease} balance={balance} onClose={() => setModal(null)} onDone={at => done2(L(`续费成功，新的到期时间 ${formatTime(at)}`, `Renewed — new expiry ${formatTime(at)}`))} />}
     {modal === 'hold' && <HoldModal lease={lease} onClose={() => setModal(null)} onDone={at => done2(L(`保号成功，号码保留到 ${formatTime(at)}`, `Retention extended until ${formatTime(at)}`))} />}
-    {modal === 'pack' && <PackModal leaseId={lease.id} balance={balance} onClose={() => setModal(null)} onDone={() => done2(L('叠加包已提交，到账后额度会自动增加', 'SMS pack submitted — quota increases once it\'s applied'))} />}
+    {packsOn && modal === 'pack' && <PackModal leaseId={lease.id} balance={balance} onClose={() => setModal(null)} onDone={() => done2(L('叠加包已提交，到账后额度会自动增加', 'SMS pack submitted — quota increases once it\'s applied'))} />}
   </>;
 }
 
@@ -202,10 +234,12 @@ function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; 
   const list = options.data?.options ?? [];
   const chosen = list.find(option => option.days === days) ?? list[list.length - 1];
   const monthlyPoints = list.find(option => option.days === 30)?.points ?? null;
+  // One key per chosen plan and quote: a retry replays the same renewal, a different choice is a new request.
+  const renewKey = useMemo(() => idempotencyKey(), [chosen?.days, chosen?.quoteVersion]);
   const submit = async () => {
     if (!chosen) return;
     setBusy(true); setError(null);
-    try { const order = await api.renew(lease.id, { planDays: chosen.days, quoteVersion: chosen.quoteVersion }); onDone(order.expiresAt ?? chosen.newExpiresAt); }
+    try { const order = await api.renew(lease.id, { planDays: chosen.days, quoteVersion: chosen.quoteVersion }, renewKey); onDone(order.expiresAt ?? chosen.newExpiresAt); }
     catch (failure) { setError(failure); if (failure instanceof OwnlineApiError && failure.code === 'PRICE_CHANGED') options.reload(); }
     finally { setBusy(false); }
   };
@@ -222,7 +256,7 @@ function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; 
       })}</div>
       <p className="ol-muted" style={{ fontSize: 13 }}>{L(<>续费从{lease.status === 'ACTIVE' ? '当前到期时间' : L('现在', 'Now')}开始计算。当前余额 {usd(balance)}。</>, <>The renewal starts from {lease.status === 'ACTIVE' ? 'the current expiry' : 'now'}. Balance: {usd(balance)}.</>)}</p>
     </>}
-    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('余额不足。余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'Not enough balance. The shop owner tops up your balance — contact the owner; payment is handled off-site.') : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice> : null}
+    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('余额不足。可以', 'Not enough balance. ')}<a href="/app/points">{L('去余额页充值', 'Top up on the Balance page')}</a>{L('（店铺开通收款后），或联系店主。', ' (once the shop accepts payments), or contact the shop owner.')}</> : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice> : null}
   </Modal>;
 }
 function HoldModal({ lease, onClose, onDone }: { lease: OwnlineLease; onClose: () => void; onDone: (holdUntil: string) => void }) {
@@ -254,8 +288,29 @@ function HoldModal({ lease, onClose, onDone }: { lease: OwnlineLease; onClose: (
       </button>)}</div>
       <p className="ol-muted">{L(`最多可保留 ${options.data.maxDays} 天；当前保留到 ${formatTime(lease.holdUntil)}。`, `Maximum retention is ${options.data.maxDays} days; current date is ${formatTime(lease.holdUntil)}.`)}</p>
     </>}
-    {Boolean(error) && <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('余额不足。余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'Not enough balance. The shop owner tops up your balance — contact the owner; payment is handled off-site.') : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice>}
+    {Boolean(error) && <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('余额不足。可以', 'Not enough balance. ')}<a href="/app/points">{L('去余额页充值', 'Top up on the Balance page')}</a>{L('（店铺开通收款后），或联系店主。', ' (once the shop accepts payments), or contact the shop owner.')}</> : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice>}
   </Modal>;
+}
+
+/** Buyer-initiated quota check; the server asks PinClode at most once per number every 30 seconds. */
+function QuotaCheck({ leaseId, onDone }: { leaseId: string; onDone: () => void }) {
+  const [state, setState] = useState<{ busy: boolean; note?: string; error?: unknown }>({ busy: false });
+  const check = async () => {
+    setState({ busy: true });
+    try {
+      const { result } = await api.refreshQuota(leaseId);
+      setState({ busy: false, note: result === 'UPDATED' ? L('已更新为最新额度', 'Quota updated')
+        : result === 'TOO_SOON' ? L('刚查过，30 秒后可再查', 'Just checked — try again in 30 s')
+          : L('运营商还没有返回这个号码的额度，稍后再试', 'No quota reported for this number yet — try later') });
+      onDone();
+    } catch (error) { setState({ busy: false, error }); }
+  };
+  return <>
+    <Button size="sm" variant="ghost" className="ob-full" disabled={state.busy} onClick={() => void check()}>
+      <RefreshCw size={14} aria-hidden="true" />{state.busy ? L('正在查询…', 'Checking…') : L('查询额度', 'Check quota')}</Button>
+    {state.note && <p className="ob-small" role="status">{state.note}</p>}
+    {Boolean(state.error) && <p className="ob-small" role="alert" style={{ color: 'var(--ol-bad)' }}>{errorText(state.error)}</p>}
+  </>;
 }
 
 function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; balance: number; onClose: () => void; onDone: () => void }) {
@@ -266,10 +321,11 @@ function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; bal
   const [error, setError] = useState<unknown>(null);
   const list = packs.data ?? [];
   const chosen = list.find(pack => pack.size === size) ?? list.find(pack => pack.points !== null);
+  const packKey = useMemo(() => idempotencyKey(), [chosen?.size, chosen?.points]);
   const submit = async () => {
     if (!chosen || chosen.points === null) return;
     setBusy(true); setError(null);
-    try { await api.buyPack(leaseId, { size: chosen.size }); onDone(); } catch (failure) { setError(failure); } finally { setBusy(false); }
+    try { await api.buyPack(leaseId, { size: chosen.size }, packKey); onDone(); } catch (failure) { setError(failure); } finally { setBusy(false); }
   };
   return <Modal title={L('买叠加包', 'Buy SMS pack')} desc={L('给这个号码增加短信额度', 'Add SMS quota to this number')} seal="包" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !chosen || chosen.points === null} onClick={submit}>{busy ? L('正在支付…', 'Paying…') : chosen?.points ? L(`支付 ${usd(chosen.points)}`, `Pay ${usd(chosen.points)}`) : L('即将开放', 'Coming soon')}</Button></>}>
     {packs.error ? <ErrorBox error={packs.error} onRetry={packs.reload} /> : !packs.data ? <Loading /> : <>
@@ -277,6 +333,6 @@ function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; bal
         <strong>{pack.size} {L('条', 'SMS')}</strong><small className="ol-mono">{pack.points === null ? L('即将开放', 'Coming soon') : usd(pack.points)}</small></button>)}</div>
       <p className="ol-muted" style={{ fontSize: 13 }}>{L('叠加包只用于这个号码，到账后额度累加，到期不退。当前余额', 'SMS packs apply to this number only, add to its quota, and aren\'t refunded at expiry. Balance:')} {usd(balance)}{L('。', '.')}</p>
     </>}
-    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? L('余额不足。余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'Not enough balance. The shop owner tops up your balance — contact the owner; payment is handled off-site.') : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice> : null}
+    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('余额不足。可以', 'Not enough balance. ')}<a href="/app/points">{L('去余额页充值', 'Top up on the Balance page')}</a>{L('（店铺开通收款后），或联系店主。', ' (once the shop accepts payments), or contact the shop owner.')}</> : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice> : null}
   </Modal>;
 }

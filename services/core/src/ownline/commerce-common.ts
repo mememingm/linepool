@@ -51,8 +51,11 @@ export function ownlineArea(code: string, count: number, metadata?: Record<strin
  * also needs a known PC expiry at least min_list_days away. `$1` is the shop id; with
  * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored. The site comes from the database marker app.site_id.
  */
-export function availableNumbersSql(ignoreOwnerLock = false) {
+/** `belowListing`: also numbers under the shop's listing minimum (the free trial gives out the last 1-2 days too). */
+export function availableNumbersSql(ignoreOwnerLock = false, belowListing = false) {
   const ownLock = ignoreOwnerLock ? 'AND held.user_id<>$2::uuid' : '';
+  const listingMinimum = belowListing ? '' : `AND NOT EXISTS (SELECT 1 FROM ownline_shop_term_pricing tp WHERE tp.shop_id=s.id
+        AND (n.resource_expires_at IS NULL OR n.resource_expires_at<now()+tp.min_list_days*interval '24 hours'))`;
   return `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,a.provider,n.created_at,n.display_metadata
     FROM phone_numbers n
     JOIN upstream_accounts a ON a.id=n.upstream_account_id
@@ -66,9 +69,11 @@ export function availableNumbersSql(ignoreOwnerLock = false) {
       AND EXISTS (SELECT 1 FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=s.id AND p.active
           AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()))
-      AND NOT EXISTS (SELECT 1 FROM ownline_shop_term_pricing tp WHERE tp.shop_id=s.id
-        AND (n.resource_expires_at IS NULL OR n.resource_expires_at<now()+tp.min_list_days*interval '24 hours'))
+      ${listingMinimum}
       AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+      -- PinClode reports a pre-offline line as ACTIVE (and keeps its paid-until date), so an exhausted carrier SMS
+      -- quota is the reliable sign that the line can no longer receive codes: never sell or give such a number away.
+      AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id AND q.state='EXHAUSTED')
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
 }
@@ -83,12 +88,12 @@ export async function availableNumber(client: SqlClient, shopId: string | null, 
  }
  
 export async function alternativeNumbers(client: SqlClient, shopId: string | null, area: string, limit = 5) {
-   if (!shopId) return [];
-   const { rows } = await client.query<{ id: string; phone_number: string }>(
-     `SELECT id,phone_number FROM (${availableNumbersSql()}) available
-      WHERE substring(phone_number FROM 3 FOR 3)=$2 ORDER BY phone_number,id LIMIT $3`, [shopId, area, limit]);
-   return rows.map(row => ({ id: row.id, number: row.phone_number }));
- }
+  if (!shopId) return [];
+  const { rows } = await client.query<{ id: string; phone_number: string }>(
+    `SELECT id,phone_number FROM (${availableNumbersSql()}) available
+      ORDER BY substring(phone_number FROM 3 FOR 3)=$2 DESC,phone_number,id LIMIT $3`, [shopId, area, limit]);
+  return rows.map(row => ({ id: row.id, number: row.phone_number }));
+}
 
 /**
  * A new rental only needs a PC resource that has not expired yet; PC owns renewal of the upstream period, so the
@@ -123,6 +128,15 @@ export function encodeCursor(value: Record<string, string>) {
   return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
 }
 
+/** Cursor timestamps must be a full ISO instant that parses; a bare date prefix let tampered values reach a SQL cast (500). */
+export function isCursorTime(value: string | undefined): value is string {
+  return typeof value === 'string' && value.length <= 40
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value))
+    // JS rolls 02-30 over to 03-02 but PostgreSQL rejects it, so the calendar date must survive a round trip (UTC values).
+    && (!value.endsWith('Z') || new Date(value).toISOString().slice(0, 10) === value.slice(0, 10));
+}
+export const isCursorUuid = (value: string | undefined) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+
 export function decodeCursor(value: string | undefined): Record<string, string> | null {
   if (value === undefined) return null;
   try {
@@ -142,9 +156,13 @@ export function idempotencyKey(value: unknown) {
   return value;
 }
 
+export async function lockOwnlineNumber(client: SqlClient, numberId: string) {
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline:number:${numberId}`]);
+}
+
 export async function lockCommerceResources(client: SqlClient, userId: string, numberId: string) {
-  const keys = [`ownline:number:${numberId}`, `ownline:user:${userId}`].sort();
-  for (const key of keys) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [key]);
+  await lockOwnlineNumber(client, numberId);
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline:user:${userId}`]);
 }
 
 export function formatArea(code: string, count: number, state: string | null, city: string | null): OwnlineArea {

@@ -9,13 +9,16 @@ import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { PcConnections } from '../pc/connections.js';
 import { userScopeOf } from '../shop-scope.js';
+import { RegistrationEmail } from '../registration-email.js';
+import { Throttle } from '@nestjs/throttler';
 const profileInput = ownlineAccountProfileInputSchema;
 
 /** OwnLine's shared profile route preserves the nickname payload and also supports email/password updates. */
 @Controller('account')
 @UseGuards(SessionGuard)
 export class OwnlineAccountController {
-  constructor(private readonly db: Database, private readonly environment: Environment, private readonly authentication: Authentication) {}
+  constructor(private readonly db: Database, private readonly environment: Environment, private readonly authentication: Authentication,
+    private readonly registrationEmail: RegistrationEmail) {}
 
   @Get()
   async account(@Req() request: SessionRequest) {
@@ -27,8 +30,14 @@ export class OwnlineAccountController {
   }
 
   @Patch('profile')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
   async profile(@Req() request: SessionRequest, @Body(new SchemaPipe(profileInput)) input: z.infer<typeof profileInput>) {
     const profile = 'field' in input ? input : { field: 'displayName' as const, displayName: input.displayName };
+    // Registration proves the email with a code; a plain email change would skip that and let anyone claim an address.
+    // OwnLine has no email-change screen, so the API refuses it while verification is on.
+    if (profile.field === 'email' && this.registrationEmail.required) {
+      throw new ApiFailure(409, 'EMAIL_CHANGE_UNAVAILABLE', 'Email changes need verification and are not available yet');
+    }
     return { data: await this.authentication.updateProfile(request.user.id, request.sessionToken, profile, userScopeOf(request)) };
   }
 
@@ -43,7 +52,23 @@ export class OwnlineAccountController {
 @Controller('pc')
 @UseGuards(SessionGuard)
 export class OwnlinePcController {
-  constructor(private readonly connections: PcConnections) {}
+  constructor(private readonly connections: PcConnections, private readonly db: Database, private readonly environment: Environment) {}
+  /** Last read-log time per operator + number filter; the console polls, so one entry per 10 minutes is enough. */
+  private readonly smsViewLogged = new Map<string, number>();
+  /** The operator console shows buyers' SMS text and codes, so each view is recorded in admin_audit (071 retention scope). */
+  private async logSmsView(userId: string, numberId: string | undefined, page: number) {
+    const key = `${userId}:${numberId ?? 'all'}`;
+    const now = Date.now();
+    if ((this.smsViewLogged.get(key) ?? 0) > now - 10 * 60_000) return;
+    this.smsViewLogged.set(key, now);
+    if (this.smsViewLogged.size > 5_000) {
+      for (const [k, at] of this.smsViewLogged) if (at <= now - 10 * 60_000) this.smsViewLogged.delete(k);
+    }
+    await this.db.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+      VALUES($1,'OWNLINE_SMS_VIEW',$2,'Operator viewed SMS list',NULL,$3::jsonb)`,
+    [userId, numberId ?? 'all-numbers', JSON.stringify({ numberId: numberId ?? null, page })])
+      .catch(error => console.error('OwnLine SMS view log failed', { type: error instanceof Error ? error.name : 'unknown' }));
+  }
   @Get('session')
   async session(@Req() request: SessionRequest) { return { data: await this.connections.session(request.user) }; }
   @Patch('connection')
@@ -51,8 +76,18 @@ export class OwnlinePcController {
     return { data: await this.connections.capabilities(request.user, input.enabledCapabilities) };
   }
   @Get('messages')
-  messages(@Req() request: SessionRequest, @Query(new SchemaPipe(pcMessagesQuerySchema)) input: z.infer<typeof pcMessagesQuerySchema>) {
-    return this.connections.messages(request.user, input);
+  async messages(@Req() request: SessionRequest, @Query(new SchemaPipe(pcMessagesQuerySchema)) input: z.infer<typeof pcMessagesQuerySchema>) {
+    const result = await this.connections.messages(request.user, input);
+    await this.logSmsView(request.user.id, input.numberId, input.page);
+    return result;
+  }
+  /** Per-day counts for the console trend chart (the message list is paged, so it cannot be counted client-side). */
+  @Get('messages/daily')
+  async daily(@Req() request: SessionRequest, @Query(new SchemaPipe(z.object({ days: z.coerce.number().int().min(1).max(90).default(30),
+    tz: z.string().max(64).optional() }))) input: { days: number; tz?: string }) {
+    // Use the browser's zone only if PostgreSQL knows it (its tzdata can lag Node's); otherwise the configured zone.
+    const known = input.tz ? (await this.db.query('SELECT 1 FROM pg_timezone_names WHERE name=$1', [input.tz])).rowCount : 0;
+    return { data: await this.connections.dailyCounts(request.user, input.days, known ? input.tz! : this.environment.values.OWNLINE_TIME_ZONE) };
   }
   @Post('messages/read')
   async read(@Req() request: SessionRequest, @Body(new SchemaPipe(pcReadInputSchema)) input: z.infer<typeof pcReadInputSchema>) {
