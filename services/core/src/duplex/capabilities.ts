@@ -16,12 +16,20 @@ export function prorate(per30d: number, days: number) {
   return per30d <= 0 ? 0 : Math.ceil(per30d * days / 30);
 }
 
-/** The tiers a shop offers, in order. A shop without rows offers receive-only (the OwnLine behaviour). */
+/** Placeholder tiers (DUPLEX-SEND-PLAN section 4) for a shop the administrator has not configured yet. */
+export const DEFAULT_CAPABILITY_OFFERS: readonly DuplexCapabilityOffer[] = [
+  { code: 'RECEIVE', surchargePer30d: 0, purchasable: true },
+  { code: 'SEND', surchargePer30d: 200, purchasable: true },
+  { code: 'MMS', surchargePer30d: 400, purchasable: false },
+  { code: 'VOICE', surchargePer30d: 700, purchasable: false },
+];
+
+/** The tiers a shop offers, in order. Shops created after migration 077 have no rows and use the defaults. */
 export async function capabilityOffers(client: Client, shopId: string | null): Promise<DuplexCapabilityOffer[]> {
-  if (!shopId) return [{ code: 'RECEIVE', surchargePer30d: 0, purchasable: true }];
+  if (!shopId) return [...DEFAULT_CAPABILITY_OFFERS];
   const { rows } = await client.query<{ code: DuplexCapabilityCode; surcharge_per_30d: number; purchasable: boolean }>(
     'SELECT code,surcharge_per_30d,purchasable FROM duplex_capability_tiers WHERE shop_id=$1 ORDER BY sort,code', [shopId]);
-  if (!rows.length) return [{ code: 'RECEIVE', surchargePer30d: 0, purchasable: true }];
+  if (!rows.length) return [...DEFAULT_CAPABILITY_OFFERS];
   return rows.map(row => ({ code: row.code, surchargePer30d: row.surcharge_per_30d, purchasable: row.purchasable }));
 }
 
