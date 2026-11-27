@@ -243,3 +243,37 @@ li[data-fresh] .ol-roll-code b::before { animation: ol-swipe 0.5s 0.45s cubic-be
 :root.dark .ol-uses .ol-code-cell:hover img[data-mono] { filter: none; }
 .ol-uses-note { margin: 10px 0 0 !important; font: 500 12.5px/1.45 var(--ol-font); color: var(--ol-muted); max-width: 640px; }
 @media (max-width: 640px) { .ol-uses { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Two products on the first screen (2026-11-27): one-time codes and long-term numbers, each a door with price and go. */
+.ol-doors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 6px; }
+.ol-door { position: relative; display: grid; align-content: start; gap: 8px; padding: 18px 18px 16px; border: 3px solid var(--ol-ink);
+  background: var(--ol-surface); color: var(--ol-text); text-decoration: none; transition: transform .12s ease, box-shadow .12s ease; }
+.ol-door:hover { transform: translate(-3px, -3px); box-shadow: 6px 6px 0 var(--ol-ink); }
+.ol-door:focus-visible { outline: 3px solid var(--ol-mark); outline-offset: 3px; }
+.ol-door.is-otp { background: var(--ol-mark); color: var(--ol-on-mark); }
+.ol-door-tag { justify-self: start; width: max-content; padding: 3px 8px; font: 700 13px/1.2 var(--ol-mono); text-transform: uppercase;
+  background: var(--ol-ink); color: var(--ol-on-ink); }
+.ol-door-price { font: 700 14px/1 var(--ol-font); display: flex; align-items: baseline; gap: 2px; }
+.ol-door-price b { font: 400 clamp(40px, 4.6vw, 60px)/0.95 var(--ol-display); margin-right: 4px; }
+.ol-door-points { font: 600 13.5px/1.45 var(--ol-font); opacity: .82; }
+.ol-door-logos { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.ol-door-logos i { font: 700 12px/1 var(--ol-mono); font-style: normal; padding-left: 2px; }
+.ol-door-stock { font: 600 13px/1.4 var(--ol-mono); opacity: .75; }
+.ol-door-go { margin-top: 6px; font: 900 18px/1.2 var(--ol-head); }
+.ol-home-copy .ol-uses-note { margin-top: 14px; }
+
+/* One-time platform wall: every platform is one click from buying. */
+.ol-otp-wall { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr)); border-top: 3px solid var(--ol-ink); border-left: 3px solid var(--ol-ink); }
+.ol-otp-wall-cell { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-right: 3px solid var(--ol-ink); border-bottom: 3px solid var(--ol-ink);
+  background: var(--ol-surface); color: var(--ol-text); text-decoration: none; min-width: 0; transition: background .1s; }
+.ol-otp-wall-cell > span:last-child { display: grid; min-width: 0; }
+.ol-otp-wall-cell b { font: 800 15px/1.2 var(--ol-head); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ol-otp-wall-cell small { font: 400 13px/1.3 var(--ol-mono); color: var(--ol-muted); }
+.ol-otp-wall-cell:hover { background: var(--ol-mark); color: var(--ol-on-mark); }
+.ol-otp-wall-cell:hover small { color: inherit; }
+.ol-otp-wall-cell[aria-disabled='true'] { opacity: .45; pointer-events: none; }
+
+.ol-close .ol-close-alt { color: var(--ol-on-ink); border-color: var(--ol-on-ink); background: transparent; }
+.ol-close-go { justify-items: stretch; }
+@media (max-width: 1000px) { .ol-doors { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { .ol-otp-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ol-otp-wall-cell { padding: 10px; gap: 8px; } }

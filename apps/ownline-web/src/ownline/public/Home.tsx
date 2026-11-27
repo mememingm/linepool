@@ -11,38 +11,16 @@ import { track } from '../analytics';
 import './home.css';
 import { usd } from '../money';
 import { Line, TierBills } from './TierBills';
-import openaiLogo from './logos/openai.svg';
-import whatsappLogo from './logos/whatsapp.svg';
-import telegramLogo from './logos/telegram.svg';
-import googleLogo from './logos/google.svg';
-import discordLogo from './logos/discord.svg';
-import instagramLogo from './logos/instagram.svg';
-import xLogo from './logos/x.svg';
-import tiktokLogo from './logos/tiktok.svg';
-import microsoftLogo from './logos/microsoft.svg';
-import appleLogo from './logos/apple.svg';
-
+import { PlatformLogo } from './PlatformLogo';
 const FAQ: [string, string][] = [
+  [L('一次性接码和长期专属号有什么区别？', 'One-time code or a long-term number?'), L('一次性接码：按平台买一次验证码，不用注册，15 分钟内收到才扣钱，适合注册完就不再用的账号。长期专属号：整个号码归你，租期内所有短信都能收，适合要反复登录、找回的账号。', 'One-time code: buy one code for one platform, no sign-up, charged only if it arrives within 15 minutes — for accounts you set up once. Long-term number: the whole number is yours and receives every SMS during the term — for accounts you log in to or recover again.')],
+  [L('一次性接码没收到怎么办？', 'What if a one-time code never arrives?'), L('15 分钟内没收到验证码，钱全额退回余额，可以直接换一个号码再买。', 'If no code arrives within 15 minutes the full amount returns to your balance, and you can buy again on another number.')],
   [L('能发短信吗？', 'Can I send SMS?'), L('不能。专属号只接收短信。', 'No. OwnLine numbers only receive SMS.')],
   [L('能看到以前的短信吗？', 'Can I see older messages?'), L('只能看到你租用期间收到的短信，之前和之后的都看不到。', 'You only see messages received during your rental — nothing from before or after.')],
   [L('到期了怎么办？', 'What happens when it expires?'), L('到期后有 7 天保留期，期间可以续费同一个号码；过了保留期号码会被回收。', 'You get a 7-day grace period to renew the same number; after that the number is reclaimed.')],
   [L('保留期内续费要注意什么？', 'Anything to know about renewing during the grace period?'), L('号码到期后会暂停收码。保留期内续费成功后，需要等待几个小时才能恢复；暂停期间发来的短信收不到。想不中断，请在到期前续费。', 'Receiving pauses once the number expires. After you renew in the grace period it takes a few hours to resume, and messages sent during the pause are lost. Renew before it expires to avoid any gap.')],
   [L('号码会断线吗？', 'Can the number go offline?'), L('号码由运营商按月续期，极少数情况下续期会延迟，可能有几个小时收不到短信。', 'The carrier renews numbers monthly. In rare cases the renewal is delayed and SMS may not arrive for a few hours.')],
   [L('怎么付款？', 'How do I pay?'), L('先充值美元余额（USDT 按 1:1 计算），下单时直接从余额扣除；余额长期有效。', 'Top up a US dollar balance (USDT counts 1:1); orders are paid from it. Your balance never expires.')],
-];
-
-/** Concrete things people receive codes for. `mono` logos are single-colour dark marks, inverted in dark mode. */
-const USES = [
-  { name: 'OpenAI', logo: openaiLogo, mono: true, what: L('ChatGPT 注册验证', 'ChatGPT sign-up') },
-  { name: 'WhatsApp', logo: whatsappLogo, what: L('激活与登录', 'Activation & login') },
-  { name: 'Telegram', logo: telegramLogo, what: L('注册与登录', 'Sign-up & login') },
-  { name: 'Google', logo: googleLogo, what: L('账号验证', 'Account verification') },
-  { name: 'Discord', logo: discordLogo, what: L('绑定手机', 'Phone verification') },
-  { name: 'Instagram', logo: instagramLogo, mono: true, what: L('注册与找回', 'Sign-up & recovery') },
-  { name: 'X', logo: xLogo, mono: true, what: L('Twitter 验证', 'Twitter verification') },
-  { name: 'TikTok', logo: tiktokLogo, mono: true, what: L('注册验证', 'Sign-up') },
-  { name: 'Microsoft', logo: microsoftLogo, what: L('两步验证', '2-step verification') },
-  { name: 'Apple', logo: appleLogo, mono: true, what: L('Apple ID 验证', 'Apple ID verification') },
 ];
 
 export default function Home() {
@@ -64,37 +42,54 @@ export default function Home() {
   const tiers = s?.tiers ?? null;
   const monthly = plans.find(plan => plan.days === 30)?.points ?? null;
   const buyHref = area ? `/buy/us/${area.code}` : '/buy';
+  const otp = useLoad(signal => api.otpPlatforms(signal).catch(() => null));
+  const otpItems = otp.data?.items ?? [];
+  const otpFrom = otpItems.length ? Math.min(...otpItems.map(item => item.points)) : null;
 
   return <PublicLayout active="home">
     <main className="ol-home">
       <section className="ol-home-hero">
         <div className="ol-home-copy">
-          <p className="ol-bracket">{L('[ 美国专属手机号 / 只收不发 / 整号独享 ]', '[ Private US number / receive-only / yours alone ]')}</p>
-          <h1>{L(<>一个美国号码，<br />专门收你的<span className="ol-swipe">验证码</span>。</>, <>A US number that<br />only receives your <span className="ol-swipe">codes</span>.</>)}</h1>
-          <div className="ol-leader"><span>{tiers ? L('首期', 'First period') : L('每 30 天', 'Every 30 days')}</span><i /><b>{fromPoints === undefined ? '—' : usd(fromPoints)}</b><span>{L('起', 'from')}</span></div>
-          <div className="ol-leader is-small"><span>{L('今天在售', 'On sale today')}</span><i /><span>{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`${available} 个号码`, `${available} numbers`)}</span></div>
-
-          <div className="ol-codes-label">{L('常用来收这些验证码', 'Commonly used for codes from')}<span>{L('注册、登录、找回账号、两步验证', 'Sign-up, login, account recovery, 2-step verification')}</span></div>
-          <div className="ol-codes ol-uses" role="list">
-            {USES.map(use => <a key={use.name} role="listitem" className="ol-code-cell" href="/buy"><img src={use.logo} alt="" width={28} height={28} loading="lazy" data-mono={use.mono || undefined} /><b>{use.name}</b><span>{use.what}</span></a>)}
+          <p className="ol-bracket">{L('[ 美国手机号接码平台 / 一次性 · 长期 ]', '[ US phone numbers for verification codes / one-time · long-term ]')}</p>
+          <h1>{L(<>美国手机号，<br />收<span className="ol-swipe">验证码</span>。</>, <>US numbers for<br />your <span className="ol-swipe">codes</span>.</>)}</h1>
+          <div className="ol-doors">
+            <a className="ol-door is-otp" href="/otp">
+              <span className="ol-door-tag">{L('一次性接码', 'One-time code')}</span>
+              <span className="ol-door-price"><b>{otpFrom === null ? '—' : usd(otpFrom)}</b>{L(' 起 / 条', ' up / code')}</span>
+              <span className="ol-door-points">{L('不用注册 · 选平台就买 · 15 分钟没收到全退', 'No sign-up · pick a platform · full refund if no code in 15 min')}</span>
+              <span className="ol-door-logos" aria-hidden="true">{otpItems.slice(0, 6).map(item => <PlatformLogo key={item.id} id={item.id} name={item.name} size={26} />)}{otpItems.length > 6 && <i>+{otpItems.length - 6}</i>}</span>
+              <span className="ol-door-go">{L('马上接码 →', 'Get a code →')}</span>
+            </a>
+            <a className="ol-door is-lease" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'hero' })}>
+              <span className="ol-door-tag">{L('长期专属号', 'Long-term number')}</span>
+              <span className="ol-door-price"><b>{fromPoints === undefined ? '—' : usd(fromPoints)}</b>{tiers ? L(' 起 / 首期', ' up / first period') : L(' 起 / 30 天', ' up / 30 days')}</span>
+              <span className="ol-door-points">{L('整号独享 · 租期内所有短信都收 · 可续费', 'Yours alone · every SMS in the term · renewable')}</span>
+              <span className="ol-door-stock">{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`今天在售 ${available} 个号码`, `${available} numbers on sale today`)}</span>
+              <span className="ol-door-go">{L('挑一个号码 →', 'Pick a number →')}</span>
+            </a>
           </div>
-          <p className="ol-uses-note">{L('真实美国手机号，号码在租期内只归你一个人。各平台是否接受以其规则为准。', 'Real US mobile numbers, yours alone for the whole term. Whether a platform accepts a number is up to that platform.')}</p>
-          <div className="ol-row" style={{ marginTop: 22, gap: 18 }}>
-            <LinkButton href="/buy" size="lg" onClick={() => track('cta_click', { button: 'pick_number', position: 'hero' })}>{L('挑一个号码 →', 'Pick a number →')}</LinkButton>
-            {areaList.length > 0 && <a className="ol-btn ol-btn-quiet ol-btn-sm" href="#tail">{L('想要指定城市？按地图挑', 'Want a specific city? Use the map')}</a>}
-          </div>
+          <p className="ol-uses-note">{L('真实美国手机号，只收不发。各平台是否接受以其规则为准。', 'Real US mobile numbers, receive-only. Whether a platform accepts a number is up to that platform.')}</p>
         </div>
         <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 示例号码`, `${areaName(area) || area.code} · sample number`) : L('示例号码', 'Sample number')} ready={!areas.loading || !!areas.data} />
       </section>
 
+      {otpItems.length > 0 && <section className="ol-sec" id="otp">
+        <SecHead no="01" title={L('一次性接码：点平台就能买。', 'One-time codes: pick a platform and buy.')} note={L('不用注册，付完款直接拿到号码和取码链接；15 分钟内收到验证码才扣钱。', 'No sign-up. Pay and you get a number and a pickup link; you are charged only if the code arrives within 15 minutes.')} />
+        <div className="ol-sec-body ol-otp-wall">{otpItems.map(item => <a key={item.id} className="ol-otp-wall-cell" href={`/otp?platform=${encodeURIComponent(item.id)}`}
+          aria-disabled={item.available === 0 || undefined}>
+          <PlatformLogo id={item.id} name={item.name} size={34} />
+          <span><b>{item.name}</b><small>{item.available === 0 ? L('暂时没号', 'Sold out') : usd(item.points)}</small></span>
+        </a>)}</div>
+      </section>}
+
       {areaList.length > 0 && <section className="ol-sec ol-sec-map" id="tail" ref={setMapSec}>
-        <SecHead no="01" title={L('今天，这些城市有号。', 'Cities with numbers today.')} />
+        <SecHead no="02" title={L('长期专属号：今天这些城市有号。', 'Cities with numbers today.')} />
         <SignalMap areas={areaList} selected={area?.code} onPick={code => { setPicked(code); track('area_select', { area: code }); }} hero={mapSec} target={readoutTarget}
           action={area && <LinkButton href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'map' })}>{L(`要 ${area.code} 区号的号码 →`, `Get a ${area.code} number →`)}</LinkButton>} />
       </section>}
 
       <section className="ol-sec" id="plans">
-        <SecHead no="02" title={L('你付的钱，买到了什么。', 'What your money buys.')} note={L('号码自带短信额度，用完可加购短信包。目前仅支持美国号码。', 'Each number includes an SMS quota; add an SMS pack when it runs out. US numbers only for now.')} />
+        <SecHead no="03" title={L('长期专属号，你付的钱买到了什么。', 'What your money buys.')} note={L('号码自带短信额度，用完可加购短信包。目前仅支持美国号码。', 'Each number includes an SMS quota; add an SMS pack when it runs out. US numbers only for now.')} />
         <div className="ol-sec-body">
           {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(_, index) => <a className={`ol-btn ${index === 0 ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
             {plan.days === longest && plans.length > 1 && <Seal chars={L('最划算', 'BEST VALUE')} size={44} className="ol-bill-stamp" />}
@@ -113,7 +108,7 @@ export default function Home() {
       </section>
 
       <section className="ol-sec" id="help" data-split>
-        <SecHead no="03" title={L('验证码没到？按这个顺序查。', 'Code not arriving? Check in this order.')} />
+        <SecHead no="04" title={L('验证码没到？按这个顺序查。', 'Code not arriving? Check in this order.')} />
         <ol className="ol-sec-body ol-help">
           {[[L('号码还在租期内吗？', 'Is the number still in its term?'), L('在“我的号码”里看到期时间，到期后会暂停收短信。', 'Check the expiry in "My numbers"; receiving pauses once it expires.')],
             [L('刚续费的话，等几个小时。', 'Just renewed? Give it a few hours.'), L('保留期内续费后要几个小时才恢复，暂停期间的短信收不到。到期前续费就不会中断。', 'Renewing in the grace period takes a few hours to resume, and messages during the pause are lost. Renew before expiry to avoid a gap.')],
@@ -124,15 +119,15 @@ export default function Home() {
       </section>
 
       <section className="ol-sec" id="faq" data-split>
-        <SecHead no="04" title={L('常见问题', 'Questions people ask')} />
+        <SecHead no="05" title={L('常见问题', 'Questions people ask')} />
         <div className="ol-sec-body ol-faq">{FAQ.map(([q, a], index) => <details key={q} open={index === 0}><summary><span className="ol-faq-no">{String(index + 1).padStart(2, '0')}</span><span>{q}</span></summary><p>{a}</p></details>)}</div>
       </section>
 
       <section className="ol-close">
-        <h2>{L(<>挑一个号码，<br />今天就开始收码。</>, <>Pick a number.<br />Start receiving today.</>)}</h2>
+        <h2>{L(<>要一个验证码，<br />还是要一个号码？</>, <>Need one code,<br />or a number of your own?</>)}</h2>
         <div className="ol-close-go">
-          {fromPoints !== undefined && <p><span>{tiers ? L('首期', 'First period') : L('每 30 天', 'Every 30 days')}</span><b>{usd(fromPoints)}</b><span>{L('起', 'from')}</span></p>}
-          <LinkButton href={buyHref} size="lg" onClick={() => track('cta_click', { button: 'pick_number', position: 'closing' })}>{L('开始选号 →', 'Pick a number →')}</LinkButton>
+          <LinkButton href="/otp" size="lg">{L(otpFrom === null ? '一次性接码 →' : `一次性接码 ${usd(otpFrom)} 起 →`, otpFrom === null ? 'One-time code →' : `One-time code from ${usd(otpFrom)} →`)}</LinkButton>
+          <a className="ol-btn ol-btn-ghost ol-btn-lg ol-close-alt" href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'closing' })}>{L('长期专属号 →', 'Long-term number →')}</a>
         </div>
       </section>
     </main>

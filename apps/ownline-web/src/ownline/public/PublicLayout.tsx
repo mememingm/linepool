@@ -15,9 +15,9 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
   const brand = useSiteBrand();
   const items: { key: NavKey; href: string; label: string }[] = [
     { key: 'home', href: '/', label: L('首页', 'Home') },
-    { key: 'buy', href: '/buy', label: L('选号', 'Pick a number') },
+    ...(!brand.isShop ? [{ key: 'otp' as const, href: '/otp', label: L('一次性接码', 'One-time codes') }] : []),
+    { key: 'buy', href: '/buy', label: brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'Long-term numbers') },
     ...(!brand.isShop ? [
-      { key: 'otp' as const, href: '/otp', label: L('一次性接码', 'One-time codes') },
       { key: 'plans' as const, href: '/#plans', label: L('价格明细', 'Pricing') },
       { key: 'help' as const, href: '/#help', label: L('收不到怎么办', 'Codes not arriving?') },
     ] : []),
