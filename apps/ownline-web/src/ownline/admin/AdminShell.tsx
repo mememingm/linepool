@@ -76,7 +76,7 @@ export default function AdminShell({ path }: { path: string }) {
   if (IS_DUPLEX && session.status === 'anonymous') return <DuplexLogin />;
   if (session.status === 'loading' || session.status === 'anonymous') return <ConsoleLoading />;
   if (session.status === 'error') return <div className="ol-app"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
-  if (session.user.role !== 'ADMIN') return <div className="ol-app"><main className="ol-main ol-narrow"><Card title={L('无访问权限', 'No access')}><p className="ol-muted">{L('当前账号不能访问管理后台。', 'This account can\'t access the admin console.')}</p><p style={{ marginTop: 12 }}><a href="/">{L('返回首页', 'Back to home')}</a></p></Card></main></div>;
+  if (session.user.role !== 'ADMIN') return <div className="ol-app"><main className="ol-main ol-narrow"><Card title={L('无访问权限', 'No access')}><p className="ol-muted">{L('当前账号不能访问管理后台。', 'This account can\'t access the admin console.')}</p>{IS_DUPLEX ? <><p className="ol-muted" style={{ marginTop: 8 }}>{L(`当前登录：${session.user.displayName}。请退出后用管理员的 PinClode 账号重新登录（若 PinClode 仍记着这个账号，先在 PinClode 退出或用无痕窗口）。`, `Signed in as ${session.user.displayName}. Sign out and sign in with an administrator PinClode account.`)}</p><p style={{ marginTop: 12 }}><Button onClick={() => void logout()}>{L('退出，换账号登录', 'Sign out and switch account')}</Button></p></> : <p style={{ marginTop: 12 }}><a href="/">{L('返回首页', 'Back to home')}</a></p>}</Card></main></div>;
   return <AdminConsole path={path} name={session.user.displayName} />;
 }
 
