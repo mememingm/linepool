@@ -2781,3 +2781,4 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 - 未完成：网页取码链接页与购买入口、批发 API 购买权限、后台页面、App；079 远程执行与部署待授权。
 - 追加（同日）：网页 `/otp`、`/app/otp`、`/c/<token>` 已做；web typecheck/build 通过，夹具浏览器截图 `output/reports/ownline-otp-20261127/otp-*.png`。仍未提交、未部署、079 未执行。
 - 上线（同日 14:50，用户授权）：提交 `f614f4e`；腾讯 `ownline_sandbox` 备份后执行 079（checksum fe0e51a6…）；发布 `releases/20261127-f614f4e`，health 与 OTP 接口冒烟通过。待用户真实买单验收。
+- 上线（同日 15:25，用户「提交并上线」）：提交 `366fb25`，080 已执行（checksum f64ee77c…），发布 `releases/20261127-366fb25`；免登录、20 平台、链接 1 小时上线；待用户真实免登录付款验收；下一步首页改版（需方向）。

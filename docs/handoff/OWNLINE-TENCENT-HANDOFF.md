@@ -277,3 +277,9 @@ curl -fsS https://www.mime.monster/api/health
 - 线上 `/srv/ownline/releases/20261127-f614f4e`：复制 `20261127-772312d` 后替换三份构建产物，依赖未变，nginx 未改（`location /` 已回落 index.html，`/otp`、`/c/<token>` 可用）。
 - 核对：health ok/ok/real；`/api/ownline/otp/platforms` 200；未登录 `/api/ownline/otp/orders` 与 `/api/ownline/admin/otp/platforms` 401；重启后无 warning。
 - 回退：`sudo ln -sfn /srv/ownline/releases/20261127-772312d /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
+
+## 一次性接码免登录 + 20 平台上线（2026-11-27 15:25，用户「提交并上线」）
+
+- 迁移 080：备份 `/srv/ownline/backups/pre-080-20261127-152159.dump`；单事务 `SET LOCAL ROLE ownline_owner; SET LOCAL app.site_id='ownline'`，checksum `f64ee77c5ea558340cd3f9c8f0bc5c315e3a8f5b5b0eb951db329471e6757945`。
+- 线上 `/srv/ownline/releases/20261127-366fb25`（复制 `20261127-f614f4e` 后换三份构建产物）。health ok/ok/real；20 平台；`/otp` 200；无 Origin 的 `POST /api/ownline/otp/checkout` 返回 ORIGIN_REJECTED；重启后无 warning。
+- 回退：`sudo ln -sfn /srv/ownline/releases/20261127-f614f4e /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`（080 可留）。
