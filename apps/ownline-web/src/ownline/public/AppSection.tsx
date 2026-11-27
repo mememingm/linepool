@@ -36,15 +36,14 @@ export function AppSection({ no }: { no: string }) {
   }, []);
   const isIOS = typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
   const features = [
-    { icon: Bell, title: L('验证码到了直接弹通知', 'Codes pop up as notifications'), text: L('App 在后台也能收到，不用一直开着网页刷新。', 'Even in the background — no need to keep a web page open.') },
-    { icon: Copy, title: L('一键复制', 'One-tap copy'), text: L('通知里就能复制验证码，切回去直接粘贴。', 'Copy the code straight from the notification.') },
-    { icon: Wallet, title: L('号码、余额都在手上', 'Numbers and balance at hand'), text: L('开卡、续费、充值、邀请好友，和网页同一个账号。', 'Get numbers, renew, top up and invite — same account as the web.') },
+    { icon: Bell, title: L('验证码到了直接弹通知', 'Codes pop up as notifications'), text: L('退到后台也能收到。', 'Even in the background.') },
+    { icon: Copy, title: L('一键复制', 'One-tap copy'), text: L('在通知里复制，切回去粘贴。', 'Copy from the notification, paste where you need it.') },
+    { icon: Wallet, title: L('号码、余额都在手上', 'Numbers and balance at hand'), text: L('和网页同一个账号。', 'Same account as the web.') },
   ];
-  return <section className="ol-sec ol-app" id="app">
+  return <section className="ol-sec ol-appdl" id="app">
     <div className="ol-sec-head">
       <span className="ol-sec-no" aria-hidden="true">{no}</span>
-      <div className="ol-sec-title"><h2>{L('手机上收码，用 App 更快。', 'Faster on your phone: get the app.')}</h2>
-        <p className="ol-sec-note">{L('长期专属号用 App 收码最方便；一次性接码目前在网页上买。', 'The app suits long-term numbers best; one-time codes are bought on the web for now.')}</p></div>
+      <div className="ol-sec-title"><h2>{L('手机上收码，用 App 更快。', 'Faster on your phone: get the app.')}</h2></div>
     </div>
     <div className="ol-sec-body ol-app-body">
       <ul className="ol-app-features">{features.map(item => <li key={item.title}><item.icon size={22} aria-hidden="true" /><div><b>{item.title}</b><p>{item.text}</p></div></li>)}</ul>
@@ -54,8 +53,7 @@ export function AppSection({ no }: { no: string }) {
           {isIOS
             ? <p className="ol-app-ios">{L('iPhone 版还没上架，请先用网页。', 'No iPhone app yet — please use the website.')}</p>
             : <a className="ol-btn ol-btn-primary ol-btn-lg" href={APK_URL}><Download size={18} aria-hidden="true" />{L('下载 Android App', 'Download Android app')}</a>}
-          <p className="ol-app-meta">{latest ? L(`Android 版 v${latest.versionName}`, `Android v${latest.versionName}`) : L('Android 版', 'Android')}{L(' · 约 20MB · Android 7.0 及以上', ' · about 20 MB · Android 7.0+')}</p>
-          <p className="ol-app-meta">{L('安装时手机提示"未知来源"，选允许即可；App 会自己提示更新。', 'If your phone warns about an unknown source, allow it; the app tells you about updates itself.')}</p>
+          <p className="ol-app-meta">{latest ? `v${latest.versionName} · ` : ''}{L('约 20MB · Android 7.0+ · 提示"未知来源"时选允许', 'about 20 MB · Android 7.0+ · allow "unknown source" if asked')}</p>
         </div>
       </div>
     </div>

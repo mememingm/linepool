@@ -305,7 +305,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
           : returnOrder ? <>
             <div className="ol-row" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <div><Pill tone={RECHARGE_STATUS[returnOrder.status].tone}>{RECHARGE_STATUS[returnOrder.status].label}</Pill><p className="ol-muted" style={{ marginTop: 8 }}>{L('订单号', 'Order no.')}: <span className="ol-mono">{returnOrder.orderNumber}</span></p></div>
-              <div className="ol-num" style={{ fontSize: 20 }}>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {L('到账', 'credited')} {usd(returnOrder.points)}</div>
+              <div className="ol-num" style={{ fontSize: 18 }}>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {L('到账', 'credited')} {usd(returnOrder.points)}</div>
             </div>
             {returnHasCredit ? <Notice tone="good">{L('余额已到账。', 'Your balance has been topped up.')}</Notice>
               : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，余额仍在处理中。稍后刷新状态；如仍未到账，请联系支持。', 'Payment is confirmed and your balance is still processing. Refresh later; contact support if it remains missing.')}</Notice>

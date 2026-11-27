@@ -14,18 +14,18 @@ export function Line({ k, v, no = false }: { k: string; v: string; no?: boolean 
  * `action` renders each receipt's button (a link on the home page, the random pick on /buy).
  */
 export function TierBills({ tiers, monthly, action }: { tiers: Tier[]; monthly: number | null; action: (tier: Tier, index: number) => ReactNode }) {
-  return <div className="ol-bills" data-count={tiers.length}>{tiers.map((tier, index) => <div key={tier.maxDays} className="ol-bill" style={{ '--i': index } as CSSProperties}>
-    {index === 0 && tiers.length > 1 && <Seal chars={L('最便宜', 'CHEAPEST')} size={44} className="ol-bill-stamp" />}
-    <p className="ol-bill-top"><span>OWNLINE</span><span>{L('收据', 'RECEIPT')} #{String(tier.maxDays).padStart(3, '0')}</span></p>
-    <h3>{tier.minDays}–{tier.maxDays} DAYS</h3>
-    <Line k={L('美国手机号 ×1', 'US number ×1')} v={L('整号独享', 'Yours alone')} />
-    <Line k={L('首期', 'First period')} v={L(`${tier.minDays}–${tier.maxDays} 天`, `${tier.minDays}–${tier.maxDays} days`)} />
-    <Line k={L('续费', 'Renewal')} v={monthly ? L(`每 30 天 ${usd(monthly)}`, `${usd(monthly)} / 30 days`) : L('可以', 'Yes')} />
-    <Line k={L('短信额度', 'SMS quota')} v={L('已含', 'Included')} />
-    <Line k={L('锁号 10 分钟', '10-minute hold')} v={L('免费', 'Free')} />
-    <Line k={L('发短信 / 打电话', 'Send SMS / calls')} v={L('不提供', 'Not offered')} no />
-    {tier.available !== undefined && <Line k={L('这一档还剩', 'Left in this tier')} v={tier.available ? L(`${tier.available} 个号码`, `${tier.available} numbers`) : L('已售完', 'Sold out')} no={!tier.available} />}
-    <div className="ol-total"><span>{L('首期合计', 'First period')}</span><b>{usd(tier.points)}</b></div>
-    {action(tier, index)}
-  </div>)}</div>;
+  // What every tier has in common is said once, above the receipts; each receipt only shows what differs.
+  const shared = [L('整号独享', 'Yours alone'), L('短信额度已含', 'SMS quota included'), L('锁号 10 分钟', '10-minute hold'),
+    monthly ? L(`续费每 30 天 ${usd(monthly)}`, `Renew ${usd(monthly)} / 30 days`) : L('可续费', 'Renewable'), L('只收不发', 'Receive-only')];
+  return <>
+    <ul className="ol-bills-shared" aria-label={L('每一档都包含', 'Every tier includes')}>{shared.map(item => <li key={item}>{item}</li>)}</ul>
+    <div className="ol-bills" data-count={tiers.length}>{tiers.map((tier, index) => <div key={tier.maxDays} className="ol-bill" style={{ '--i': index } as CSSProperties}>
+      {index === 0 && tiers.length > 1 && <Seal chars={L('最便宜', 'CHEAPEST')} size={44} className="ol-bill-stamp" />}
+      <p className="ol-bill-top"><span>OWNLINE</span><span>{L('收据', 'RECEIPT')} #{String(tier.maxDays).padStart(3, '0')}</span></p>
+      <h3>{tier.minDays}–{tier.maxDays} DAYS</h3>
+      {tier.available !== undefined && <Line k={L('这一档还剩', 'Left in this tier')} v={tier.available ? L(`${tier.available} 个号码`, `${tier.available} numbers`) : L('已售完', 'Sold out')} no={!tier.available} />}
+      <div className="ol-total"><span>{L('首期合计', 'First period')}</span><b>{usd(tier.points)}</b></div>
+      {action(tier, index)}
+    </div>)}</div>
+  </>;
 }

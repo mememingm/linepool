@@ -12,7 +12,7 @@
 .ol-pay-amount span { font-weight: 700; }
 .ol-pay-address code { font-size: 14px; overflow-wrap: anywhere; word-break: break-all; background: var(--ol-surface-2); padding: 4px 8px; border-radius: 6px; min-width: 0; }
 .ol-pay-rules { margin: 0; padding: 12px 12px 12px 30px; border: 1px solid var(--ol-line); border-radius: 8px; display: grid; gap: 6px; font-size: 13px; line-height: 1.55; }
-.ol-pay-rules li:first-child { color: var(--ol-bad); font-weight: 600; }
+.ol-pay-rules li:first-child { color: var(--ol-bad); font-weight: 700; }
 .ol-pay-status { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .ol-pay-status .ol-loading { padding: 0; }
 @media (max-width: 560px) {

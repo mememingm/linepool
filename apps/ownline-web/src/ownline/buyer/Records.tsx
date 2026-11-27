@@ -150,7 +150,7 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
         : !rows.length ? <Empty icon={Coins} title={filter === 'all' ? L('还没有余额记录', 'No balance activity yet') : L('这个类型还没有记录', 'No records of this type yet')} />
         : <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('类型', 'Type')}</th><th>{L('说明', 'Description')}</th><th>{L('变动', 'Change')}</th><th>{L('余额', 'Balance')}</th></tr></thead>
           <tbody>{rows.map(p => <tr key={p.id}><td>{formatTime(p.createdAt)}</td><td><Pill tone={pointKind[p.kind].tone}>{pointKind[p.kind].label}</Pill></td>
-            <td><span className="oc-cell-main" style={{ fontWeight: 400 }}>{pointsDescription(p.description)}</span>{p.orderNo && <span className="oc-cell-sub oc-mono">{p.orderNo}</span>}</td>
+            <td><span className="oc-cell-main" style={{ fontWeight: 500 }}>{pointsDescription(p.description)}</span>{p.orderNo && <span className="oc-cell-sub oc-mono">{p.orderNo}</span>}</td>
             <td className="oc-num" style={{ color: p.points >= 0 ? 'var(--ol-good)' : 'var(--ol-seal)' }}>{usd(p.points, { sign: true })}</td>
             <td className="oc-num">{usd(p.balanceAfter)}</td></tr>)}</tbody></table></div>}
       {list.moreError !== undefined && <div className="oc-panel-body"><ErrorBox error={list.moreError} onRetry={() => void list.loadMore()} /></div>}

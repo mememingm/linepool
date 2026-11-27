@@ -17,6 +17,7 @@ const FAQ: [string, string][] = [
   [L('一次性接码和长期专属号有什么区别？', 'One-time code or a long-term number?'), L('一次性接码：按平台买一次验证码，不用注册，15 分钟内收到才扣钱，适合注册完就不再用的账号。长期专属号：整个号码归你，租期内所有短信都能收，适合要反复登录、找回的账号。', 'One-time code: buy one code for one platform, no sign-up, charged only if it arrives within 15 minutes — for accounts you set up once. Long-term number: the whole number is yours and receives every SMS during the term — for accounts you log in to or recover again.')],
   [L('一次性接码没收到怎么办？', 'What if a one-time code never arrives?'), L('15 分钟内没收到验证码，钱全额退回余额，可以直接换一个号码再买。', 'If no code arrives within 15 minutes the full amount returns to your balance, and you can buy again on another number.')],
   [L('能发短信吗？', 'Can I send SMS?'), L('不能。专属号只接收短信。', 'No. OwnLine numbers only receive SMS.')],
+  [L('所有平台都能用吗？', 'Does every platform accept these numbers?'), L('号码是真实美国手机号，但收不收由各平台自己的规则决定，我们没法保证。', 'They are real US mobile numbers, but whether a platform accepts one is up to that platform; we cannot guarantee it.')],
   [L('能看到以前的短信吗？', 'Can I see older messages?'), L('只能看到你租用期间收到的短信，之前和之后的都看不到。', 'You only see messages received during your rental — nothing from before or after.')],
   [L('到期了怎么办？', 'What happens when it expires?'), L('到期后有 7 天保留期，期间可以续费同一个号码；过了保留期号码会被回收。', 'You get a 7-day grace period to renew the same number; after that the number is reclaimed.')],
   [L('保留期内续费要注意什么？', 'Anything to know about renewing during the grace period?'), L('号码到期后会暂停收码。保留期内续费成功后，需要等待几个小时才能恢复；暂停期间发来的短信收不到。想不中断，请在到期前续费。', 'Receiving pauses once the number expires. After you renew in the grace period it takes a few hours to resume, and messages sent during the pause are lost. Renew before it expires to avoid any gap.')],
@@ -70,13 +71,12 @@ export default function Home() {
             </a>
           </div>
           <a className="ol-app-hint" href="#app">{L('📱 有 Android App：验证码到了直接弹通知 →', '📱 Android app: codes arrive as notifications →')}</a>
-          <p className="ol-uses-note">{L('真实美国手机号，只收不发。各平台是否接受以其规则为准。', 'Real US mobile numbers, receive-only. Whether a platform accepts a number is up to that platform.')}</p>
         </div>
         <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 示例号码`, `${areaName(area) || area.code} · sample number`) : L('示例号码', 'Sample number')} ready={!areas.loading || !!areas.data} />
       </section>
 
       {otpItems.length > 0 && <section className="ol-sec" id="otp">
-        <SecHead no="01" title={L('一次性接码：点平台就能买。', 'One-time codes: pick a platform and buy.')} note={L('不用注册，付完款直接拿到号码和取码链接；15 分钟内收到验证码才扣钱。', 'No sign-up. Pay and you get a number and a pickup link; you are charged only if the code arrives within 15 minutes.')} />
+        <SecHead no="01" title={L('一次性接码：点平台就能买。', 'One-time codes: pick a platform and buy.')} />
         <div className="ol-sec-body ol-otp-wall">{otpItems.map(item => <a key={item.id} className="ol-otp-wall-cell" href={`/otp?platform=${encodeURIComponent(item.id)}`}
           aria-disabled={item.available === 0 || undefined}>
           <PlatformLogo id={item.id} name={item.name} size={34} />
@@ -93,7 +93,7 @@ export default function Home() {
       </section>}
 
       <section className="ol-sec" id="plans">
-        <SecHead no="04" title={L('长期专属号，你付的钱买到了什么。', 'What your money buys.')} note={L('号码自带短信额度，用完可加购短信包。目前仅支持美国号码。', 'Each number includes an SMS quota; add an SMS pack when it runs out. US numbers only for now.')} />
+        <SecHead no="04" title={L('长期专属号，你付的钱买到了什么。', 'What your money buys.')} />
         <div className="ol-sec-body">
           {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(_, index) => <a className={`ol-btn ${index === 0 ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
             {plan.days === longest && plans.length > 1 && <Seal chars={L('最划算', 'BEST VALUE')} size={44} className="ol-bill-stamp" />}

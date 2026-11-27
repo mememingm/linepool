@@ -39,7 +39,7 @@ function AreaStep() {
     || name(item).toLowerCase().includes(filter.toLowerCase()) || item.state.toLowerCase().includes(filter.toLowerCase()));
   return <PublicLayout active="buy"><main className="ol-main">
     <Steps current={0} />
-    <div className="ol-page-head"><div><h1>{L('按区号选号码', 'Pick by area code')}</h1><p>{L('美国号码按区号划分，区号通常对应一个城市或地区。不在意的话直接挑号码就行。', 'US numbers are grouped by area code, usually one city or region. If you don’t mind which, just pick any number.')}</p></div>
+    <div className="ol-page-head"><div><h1>{L('按区号选号码', 'Pick by area code')}</h1><p>{L('区号大致对应城市。', 'An area code roughly maps to a city.')}</p></div>
       <div className="ol-row"><input className="ol-input" style={{ maxWidth: 240 }} placeholder={L('搜索区号或城市', 'Search area code or city')} value={filter} onChange={event => setFilter(event.target.value.trim())} aria-label={L('搜索区号或城市', 'Search area code or city')} />
         <a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('← 看全部号码', '← All numbers')}</a></div></div>
     {areas.error ? <ErrorBox error={areas.error} onRetry={areas.reload} /> : areas.loading && !areas.data ? <Loading /> :
@@ -80,7 +80,7 @@ function TierStep({ area: initialArea }: { area: string | null }) {
   return <PublicLayout active="buy"><main className="ol-main">
     <Steps current={0} />
     <div className="ol-page-head"><div><h1>{L('选一个时长档位', 'Choose a tier')}</h1>
-      <p>{L('按号码剩余的天数分三档，越短越便宜。选好档位后系统随机分配一个号码，下单前能看到完整号码；到期后可以按 30 天续费。', 'Numbers are grouped by how many days they have left; shorter is cheaper. Pick a tier and we assign a random number — you see it in full before paying, and can renew every 30 days after.')}</p></div>
+      <p>{L('首期 = 号码剩余天数，越短越便宜。付款前能看到完整号码。', 'First period = days the number has left; shorter is cheaper. You see the full number before paying.')}</p></div>
       <label className="ol-row" style={{ gap: 10, alignItems: 'center' }}><span className="ol-muted">{L('指定区号', 'Area code')}</span>
         <select className="ol-select" style={{ minWidth: 220 }} value={area} onChange={event => choose(event.target.value)} aria-label={L('指定区号（可选）', 'Area code (optional)')}>
           <option value="">{L('不限区号，随机', 'Any area, random')}</option>
@@ -97,11 +97,9 @@ function TierStep({ area: initialArea }: { area: string | null }) {
         {area && tiers.every(tier => !tier.available) && <p className="ol-muted" style={{ marginBottom: 12 }}>{L(`区号 ${area} 暂时没有号码了，`, `No numbers left in area ${area}. `)}<button type="button" className="ol-btn ol-btn-quiet ol-btn-sm" onClick={() => choose('')}>{L('换成不限区号', 'Use any area')}</button></p>}
         <TierBills tiers={tiers} monthly={stock.data.monthly} action={(tier, index) => <Button variant={index === 0 ? 'primary' : 'ghost'} disabled={!tier.available || busy !== null} onClick={() => void pick(tier)}>
           {busy === tier.maxDays ? L('正在分配…', 'Assigning…') : tier.available ? L('随机分配一个号码 →', 'Assign me a number →') : L('这一档已售完', 'Sold out')}</Button>} />
-        <p className="ol-muted" style={{ marginTop: 14 }}>{L('分配后号码会为你保留 10 分钟。不想要这个号码，返回这里再分配一次即可。', 'The assigned number is held for you for 10 minutes. Not keen on it? Come back and assign again.')}</p>
       </>}
-    <div className="ol-row" style={{ marginTop: 28, gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-      <span className="ol-muted">{L('想要指定城市，或者带吉利数字的靓号？', 'Want a particular city or memorable digits?')}</span>
-      <a className="ol-btn ol-btn-ghost ol-btn-sm" href={`/buy/pick${area ? `?area=${area}` : ''}`}>{L('自己挑号码 →', 'Pick the number yourself →')}</a>
+    <div className="ol-row" style={{ marginTop: 28 }}>
+      <a className="ol-btn ol-btn-ghost ol-btn-sm" href={`/buy/pick${area ? `?area=${area}` : ''}`}>{L('自己挑号码 · 指定城市或靓号 →', 'Pick it yourself · city or memorable digits →')}</a>
     </div>
   </main></PublicLayout>;
 }
@@ -141,7 +139,7 @@ function PickStep() {
   return <PublicLayout active="buy"><main className="ol-main">
     <Steps current={0} />
     <div className="ol-page-head"><div><h1>{L('自己挑号码', 'Pick the number yourself')}</h1>
-      <p>{L('选区号、输入想要的数字（比如 520、888），挑中哪个就买哪个。价格按号码剩余天数计算，和档位一样。', 'Choose an area code and type the digits you want (e.g. 888). Price follows the days the number has left, same as the tiers.')}</p></div>
+      <p>{L('价格和档位一样，按剩余天数算。', 'Priced by days left, same as the tiers.')}</p></div>
       <div className="ol-row" style={{ gap: 10, alignItems: 'center' }}>
         <select className="ol-select" style={{ minWidth: 220 }} value={area} onChange={event => { const code = event.target.value; setArea(code); if (code) track('area_select', { area: code }); }} aria-label={L('区号', 'Area code')}>
           <option value="">{L('不限区号', 'Any area')}</option>

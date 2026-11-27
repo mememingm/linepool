@@ -12,6 +12,8 @@ import { usd } from '../money';
 import './otp.css';
 
 const PENDING_KEY = 'ownline-otp-checkout';
+/** Stock is only worth showing when it is running out. */
+const LOW_STOCK = 20;
 const isGuest = (email: string) => email.endsWith('@guest.ownline.invalid');
 
 /**
@@ -78,8 +80,9 @@ export default function OtpLanding() {
     <header className="ol-otp-head">
       <div>
         <h1>{L('一次性接码', 'One-time codes')}</h1>
-        <p>{L('不用注册。选平台、付款，拿到号码和取码链接；15 分钟内收到验证码才算数，没收到全额退回。', 'No sign-up. Pick a platform and pay to get a number and a pickup link. You only pay for a code that arrives within 15 minutes — otherwise it is refunded in full.')}</p>
+        <p>{L('不用注册 · 15 分钟没收到全额退回', 'No sign-up · full refund if no code in 15 minutes')}</p>
       </div>
+      {(!user || isGuest(user.email)) && <a className="ol-otp-login" href={`/login?redirect=${encodeURIComponent('/otp')}`}>{L('有账号？登录用余额买', 'Have an account? Sign in to pay from balance')}</a>}
       <label className="ol-otp-search"><Search size={16} aria-hidden="true" />
         <input value={query} onChange={event => setQuery(event.target.value)} placeholder={L('搜索平台', 'Search platforms')} aria-label={L('搜索平台', 'Search platforms')} /></label>
     </header>
@@ -90,22 +93,19 @@ export default function OtpLanding() {
           <PlatformLogo id={item.id} name={item.name} />
           <span className="ol-otp-card-name">{item.name}</span>
           <span className="ol-otp-card-price">{usd(item.points)}</span>
-          <span className="ol-otp-card-stock">{item.available === 0 ? L('暂时没号', 'Sold out') : item.available >= 999 ? L('号码充足', 'In stock') : L(`剩 ${item.available}`, `${item.available} left`)}</span>
+          {item.available < LOW_STOCK && <span className="ol-otp-card-stock">{item.available === 0 ? L('暂时没号', 'Sold out') : L(`剩 ${item.available}`, `${item.available} left`)}</span>}
         </button>)}
         {!shown.length && <p className="ol-muted">{L('没有找到这个平台。', 'No platform matches.')}</p>}
       </div>}
 
-    <div className={`ol-otp-bar${platform ? ' is-open' : ''}`} role="region" aria-label={L('付款', 'Payment')}>
-      {platform ? <>
-        <PlatformLogo id={platform.id} name={platform.name} size={36} />
-        <div className="ol-otp-bar-text"><b>{platform.name}</b><small>{fromBalance
-          ? L(`用余额支付 · 余额 ${usd(balance)}`, `Pay from balance · ${usd(balance)} available`)
-          : L('USDT 付款 · 付款后自动发链接', 'Pay with USDT · the link opens after payment')}</small></div>
-        <Button size="lg" disabled={busy || platform.available === 0} onClick={() => void pay(platform)}>
-          {busy ? L('请稍候…', 'Please wait…') : L(`支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)}`)}</Button>
-      </> : <span className="ol-muted">{L('先选一个平台', 'Choose a platform first')}</span>}
-      {!user || isGuest(user.email) ? <a className="ol-otp-login" href={`/login?redirect=${encodeURIComponent('/otp')}`}>{L('有账号？登录后用余额买', 'Have an account? Sign in to use your balance')}</a> : null}
-    </div>
+    {platform && <div className="ol-otp-bar" role="region" aria-label={L('付款', 'Payment')}>
+      <PlatformLogo id={platform.id} name={platform.name} size={36} />
+      <div className="ol-otp-bar-text"><b>{platform.name}</b><small>{fromBalance
+        ? L(`余额支付 · 余额 ${usd(balance)}`, `From balance · ${usd(balance)}`)
+        : L('USDT 付款', 'Pay with USDT')}</small></div>
+      <Button size="lg" disabled={busy || platform.available === 0} onClick={() => void pay(platform)}>
+        {busy ? L('请稍候…', 'Please wait…') : L(`支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)}`)}</Button>
+    </div>}
     {error !== null && <div style={{ marginTop: 12 }}><Notice tone="bad">{errorText(error)}</Notice></div>}
 
     {checkout && !checkout.order && <Modal title={failed ? L('没能下单', 'Could not place the order') : L('USDT 付款', 'Pay with USDT')} wide

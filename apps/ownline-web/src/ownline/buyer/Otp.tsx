@@ -44,7 +44,7 @@ export function OtpPage({ balance, onChanged }: { balance: number; onChanged: ()
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginBottom: 14 }}>
         <KeyRound size={18} aria-hidden="true" />
         <div><b>{L('一次性接码', 'One-time code')}</b>
-          <div className="ol-muted" style={{ fontSize: 13, marginTop: 4 }}>{L('选平台付款，拿到号码和取码链接。15 分钟内收到验证码才扣钱，没收到全额退回。', 'Pick a platform and pay to get a number and a pickup link. You are charged only if the code arrives within 15 minutes; otherwise it is all refunded.')}</div></div>
+          <div className="ol-muted" style={{ fontSize: 13, marginTop: 4 }}>{L('15 分钟没收到全额退回', 'Full refund if no code in 15 minutes')}</div></div>
       </div>
       {platforms.error ? <Notice tone="bad">{errorText(platforms.error)}</Notice>
         : !platforms.data ? <p className="ol-muted">{L('正在读取…', 'Loading…')}</p>
@@ -53,7 +53,7 @@ export function OtpPage({ balance, onChanged }: { balance: number; onChanged: ()
           disabled={item.available === 0} aria-pressed={chosen === item.id} onClick={() => { setChosen(item.id); setError(null); }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}><PlatformLogo id={item.id} name={item.name} size={30} /><strong>{item.name}</strong></span>
           <span className="ol-mono">{usd(item.points)}</span>
-          <small>{item.available === 0 ? L('暂时没有号码', 'No numbers right now') : item.available >= 999 ? L('号码充足', 'Plenty of numbers') : L(`剩 ${item.available} 个号码`, `${item.available} numbers left`)}</small>
+          {item.available < 20 && <small>{item.available === 0 ? L('暂时没有号码', 'No numbers right now') : L(`剩 ${item.available} 个号码`, `${item.available} numbers left`)}</small>}
         </button>)}</div>}
       {error !== null && <Notice tone="bad">{errorText(error)}</Notice>}
       <div className="ol-row" style={{ marginTop: 14, alignItems: 'center' }}>
