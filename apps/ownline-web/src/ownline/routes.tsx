@@ -38,3 +38,14 @@ export function ownlineRoute(path: string): ReactNode | null {
   else if (/^\/admin(\/|$)/.test(clean)) element = <AdminShell path={clean} />;
   return element ? <><Suspense fallback={fallback()}>{element}</Suspense><ScrollInk /></> : null;
 }
+
+/** Duplex build: only /admin exists. The PinClode login returns to /agent, so every other path lands on /admin. */
+export function duplexRoute(path: string): ReactNode {
+  const clean = path.length > 1 ? path.replace(/\/+$/, '') : path;
+  if (!/^\/admin(\/|$)/.test(clean)) {
+    const error = new URLSearchParams(window.location.search).get('authError');
+    window.history.replaceState(null, '', error ? `/admin?authError=${encodeURIComponent(error)}` : '/admin');
+    return <Suspense fallback={fallback()}><AdminShell path="/admin" /></Suspense>;
+  }
+  return <Suspense fallback={fallback()}><AdminShell path={clean} /></Suspense>;
+}

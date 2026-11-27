@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Body, Controller, Get, Headers, Injectable, Param, Post, Put, Req, UseGuards,
+import { Body, Controller, Get, Headers, Injectable, Param, Post, Req, UseGuards,
   type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
@@ -8,7 +8,6 @@ import {
   type DuplexThreadItem, type DuplexThreads,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
-import { AdminGuard } from '../administration.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { safeErrorDetails } from '../error-summary.js';
@@ -146,11 +145,6 @@ export class DuplexOutboundService {
     return { peer, canReply: US_PHONE.test(peer), canSend: await this.canSend(this.db, lease), items };
   }
 
-  async setSendEnabled(adminId: string, enabled: boolean) {
-    this.requireSite();
-    await this.db.query('UPDATE duplex_site_settings SET send_enabled=$1,updated_by=$2,updated_at=now() WHERE id=1', [enabled, adminId]);
-    return { sendEnabled: await this.sendEnabled() };
-  }
 }
 
 /** Worker side: submit pending rows and poll accepted ones. */
@@ -287,20 +281,5 @@ export class DuplexMessagesController {
   async send(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string,
     @Body(new SchemaPipe(duplexSendInputSchema)) input: DuplexSendInput, @Headers('idempotency-key') key: string) {
     return { data: await this.outbound.send(request.user.id, id, input, idempotencyKey(key)) };
-  }
-}
-
-@Controller('duplex/admin')
-@UseGuards(SessionGuard, AdminGuard)
-export class DuplexAdminSendController {
-  constructor(private readonly outbound: DuplexOutboundService) {}
-
-  @Get('settings')
-  async settings() { return { data: { sendEnabled: await this.outbound.sendEnabled() } }; }
-
-  @Put('settings')
-  async update(@Req() request: SessionRequest,
-    @Body(new SchemaPipe(z.strictObject({ sendEnabled: z.boolean() }))) input: { sendEnabled: boolean }) {
-    return { data: await this.outbound.setSendEnabled(request.user.id, input.sendEnabled) };
   }
 }

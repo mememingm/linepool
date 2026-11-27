@@ -13,6 +13,10 @@ import {
   type OwnlinePurchaseQuoteInput, type OwnlinePurchaseOrderInput,
 } from '@linepool/contracts/ownline';
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
+import {
+  duplexAdminSettingsSchema, duplexAdminSendStatsSchema, duplexAdminOutboundPageSchema, duplexAdminTierShopSchema,
+  type DuplexAdminSettingsInput, type DuplexAdminSendGroup, type DuplexAdminTiersInput,
+} from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
 import { L } from './i18n';
 
@@ -305,6 +309,13 @@ export const api = {
   // admin
   adminAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics${q(query)}`, data(ownlineAnalyticsReportSchema), { signal }).then(r => r.data),
+  // Duplex administrator (DUPLEX build only; the OwnLine API answers 404).
+  duplexSettings: (signal?: AbortSignal) => request('/duplex/admin/settings', data(duplexAdminSettingsSchema), { signal }).then(r => r.data),
+  setDuplexSettings: (input: DuplexAdminSettingsInput) => request('/duplex/admin/settings', data(duplexAdminSettingsSchema), { method: 'PUT', body: input }).then(r => r.data),
+  duplexStats: (signal?: AbortSignal) => request('/duplex/admin/stats', data(duplexAdminSendStatsSchema), { signal }).then(r => r.data),
+  duplexOutbound: (params: { group?: DuplexAdminSendGroup; search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/duplex/admin/outbound${q(params)}`, data(duplexAdminOutboundPageSchema), { signal }).then(r => r.data),
+  duplexTiers: (signal?: AbortSignal) => request('/duplex/admin/tiers', data(z.object({ items: z.array(duplexAdminTierShopSchema) })), { signal }).then(r => r.data),
+  setDuplexTiers: (shopId: string, input: DuplexAdminTiersInput) => request(`/duplex/admin/tiers/${encodeURIComponent(shopId)}`, data(z.object({ items: z.array(duplexAdminTierShopSchema) })), { method: 'PUT', body: input }).then(r => r.data),
   adminOverview: (signal?: AbortSignal) => request('/ownline/admin/overview', R.adminOverview, { signal }).then(r => r.data),
   adminNumbers: (params: { status?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),

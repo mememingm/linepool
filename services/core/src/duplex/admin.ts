@@ -1,0 +1,196 @@
+import { Body, Controller, Get, Injectable, Param, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { z } from 'zod';
+import {
+  duplexAdminOutboundQuerySchema, duplexAdminSettingsInputSchema, duplexAdminTiersInputSchema,
+  type DuplexAdminOutbound, type DuplexAdminOutboundPage, type DuplexAdminOutboundQuery, type DuplexAdminSendGroup,
+  type DuplexAdminSendStats, type DuplexAdminSettings, type DuplexAdminSettingsInput, type DuplexAdminTierShop,
+  type DuplexAdminTiersInput, type DuplexCapabilityCode, type DuplexOutboundStatus,
+} from '@linepool/contracts/ownline';
+import { SessionGuard, type SessionRequest } from '../authentication.js';
+import { AdminGuard } from '../administration.js';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { ApiFailure, SchemaPipe } from '../http.js';
+import { decodeCursor, encodeCursor, isCursorTime, isCursorUuid } from '../ownline/commerce-common.js';
+import { CAPABILITY_ORDER, capabilityOffers } from './capabilities.js';
+
+/** Duplex administrator views: the send switch, today's sending, the send log and per-shop tier prices. */
+
+const GROUP_STATUSES: Record<DuplexAdminSendGroup, DuplexOutboundStatus[]> = {
+  IN_FLIGHT: ['PENDING', 'SUBMITTING', 'QUEUED', 'SENDING'],
+  SENT: ['SENT'],
+  DELIVERED: ['DELIVERED'],
+  FAILED: ['FAILED', 'UNDELIVERABLE'],
+  UNCERTAIN: ['UNCERTAIN'],
+};
+function groupOf(status: DuplexOutboundStatus): DuplexAdminSendGroup {
+  return (Object.keys(GROUP_STATUSES) as DuplexAdminSendGroup[]).find(group => GROUP_STATUSES[group].includes(status))!;
+}
+const PAGE = 50;
+
+@Injectable()
+export class DuplexAdminService {
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
+
+  private requireSite() {
+    if (this.environment.siteId !== 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+  }
+
+  async settings(): Promise<DuplexAdminSettings> {
+    this.requireSite();
+    const { rows: [row] } = await this.db.query<{ send_enabled: boolean; updated_at: Date; name: string | null }>(
+      `SELECT s.send_enabled,s.updated_at,u.display_name AS name FROM duplex_site_settings s
+        LEFT JOIN users u ON u.id=s.updated_by WHERE s.id=1`);
+    if (!row) throw new ApiFailure(500, 'SETTINGS_MISSING', 'Site settings are missing');
+    return { sendEnabled: row.send_enabled, updatedAt: row.updated_at.toISOString(), updatedBy: row.name };
+  }
+
+  async setSettings(adminId: string, input: DuplexAdminSettingsInput) {
+    this.requireSite();
+    await this.db.transaction(async client => {
+      const { rows: [before] } = await client.query<{ send_enabled: boolean }>(
+        'SELECT send_enabled FROM duplex_site_settings WHERE id=1 FOR UPDATE');
+      if (!before) throw new ApiFailure(500, 'SETTINGS_MISSING', 'Site settings are missing');
+      if (before.send_enabled === input.sendEnabled) return;
+      await client.query('UPDATE duplex_site_settings SET send_enabled=$1,updated_by=$2,updated_at=now() WHERE id=1',
+        [input.sendEnabled, adminId]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'DUPLEX_SEND_SWITCH','duplex_site_settings/1',$2,$3::jsonb,$4::jsonb)`, [adminId, input.reason,
+        JSON.stringify({ sendEnabled: before.send_enabled }), JSON.stringify({ sendEnabled: input.sendEnabled })]);
+    });
+    return this.settings();
+  }
+
+  async stats(): Promise<DuplexAdminSendStats> {
+    this.requireSite();
+    const zone = this.environment.values.OWNLINE_TIME_ZONE;
+    const [today, daily, extra, settings] = await Promise.all([
+      this.db.query<{ status: DuplexOutboundStatus; count: number }>(`SELECT status,count(*)::int AS count FROM duplex_outbound_messages
+        WHERE (created_at AT TIME ZONE $1)::date=(now() AT TIME ZONE $1)::date GROUP BY status`, [zone]),
+      this.db.query<{ day: string; total: number; failed: number }>(`SELECT to_char(d.day,'YYYY-MM-DD') AS day,
+          count(o.id)::int AS total,count(o.id) FILTER (WHERE o.status IN ('FAILED','UNDELIVERABLE','UNCERTAIN'))::int AS failed
+        FROM generate_series((now() AT TIME ZONE $1)::date-13,(now() AT TIME ZONE $1)::date,interval '1 day') AS d(day)
+        LEFT JOIN duplex_outbound_messages o ON (o.created_at AT TIME ZONE $1)::date=d.day::date
+        GROUP BY d.day ORDER BY d.day`, [zone]),
+      this.db.query<{ problems: number; stuck: number }>(`SELECT
+          count(*) FILTER (WHERE status IN ('FAILED','UNDELIVERABLE','UNCERTAIN') AND updated_at>now()-interval '24 hours')::int AS problems,
+          count(*) FILTER (WHERE (status IN ('SUBMITTING','QUEUED','SENDING') AND created_at<now()-interval '10 minutes')
+            OR (status='PENDING' AND error_code='PC_CONNECTION_UNAVAILABLE'))::int AS stuck
+        FROM duplex_outbound_messages WHERE created_at>now()-interval '2 days'`),
+      this.db.query<{ send_enabled: boolean }>('SELECT send_enabled FROM duplex_site_settings WHERE id=1'),
+    ]);
+    const count = (group: DuplexAdminSendGroup) => today.rows.filter(row => GROUP_STATUSES[group].includes(row.status))
+      .reduce((sum, row) => sum + row.count, 0);
+    return {
+      sendEnabled: settings.rows[0]?.send_enabled === true,
+      today: { total: today.rows.reduce((sum, row) => sum + row.count, 0), inFlight: count('IN_FLIGHT'),
+        delivered: count('DELIVERED'), sent: count('SENT'), failed: count('FAILED'), uncertain: count('UNCERTAIN') },
+      daily: daily.rows,
+      problems24h: extra.rows[0]?.problems ?? 0,
+      stuck: extra.rows[0]?.stuck ?? 0,
+    };
+  }
+
+  async outbound(query: DuplexAdminOutboundQuery): Promise<DuplexAdminOutboundPage> {
+    this.requireSite();
+    const search = query.search?.trim() || null;
+    const digits = search?.replace(/\D/g, '') || null;
+    const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+    if (query.cursor && (!cursor || !isCursorTime(cursor.t) || !isCursorUuid(cursor.id))) {
+      throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
+    }
+    const statuses = query.group ? GROUP_STATUSES[query.group] : null;
+    const { rows } = await this.db.query<{ id: string; created_at: Date; updated_at: Date; status: DuplexOutboundStatus;
+      error_code: string | null; attempts: number; provider_message_id: string | null; sender_number: string; recipient: string;
+      content: string; user_id: string; public_no: string | number; display_name: string; email: string; cursor_time: string }>(
+      `SELECT o.id,o.created_at,o.updated_at,o.status,o.error_code,o.attempts,o.provider_message_id,o.sender_number,o.recipient,
+          o.content,u.id AS user_id,u.public_no,u.display_name,u.email,
+          to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
+        FROM duplex_outbound_messages o JOIN users u ON u.id=o.user_id
+        WHERE ($1::text[] IS NULL OR o.status=ANY($1::text[]))
+          AND ($2::text IS NULL OR strpos(lower(u.email),lower($2))>0 OR strpos(lower(u.display_name),lower($2))>0
+            OR strpos(lower(o.content),lower($2))>0 OR o.provider_message_id=$2
+            OR ($3::text IS NOT NULL AND (strpos(o.sender_number,$3)>0 OR strpos(o.recipient,$3)>0 OR u.public_no::text=$3)))
+          AND ($4::timestamptz IS NULL OR o.created_at<$4 OR (o.created_at=$4 AND o.id>$5::uuid))
+        ORDER BY o.created_at DESC,o.id ASC LIMIT $6`,
+      [statuses, search, digits && digits.length >= 2 ? digits : null, cursor?.t ?? null, cursor?.id ?? null, PAGE + 1]);
+    const page = rows.slice(0, PAGE);
+    const last = page[page.length - 1];
+    return {
+      items: page.map((row): DuplexAdminOutbound => ({
+        id: row.id, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(), status: row.status,
+        group: groupOf(row.status), errorCode: row.error_code, attempts: row.attempts, providerMessageId: row.provider_message_id,
+        from: row.sender_number, to: row.recipient, content: row.content,
+        buyer: { id: row.user_id, publicNo: `U${row.public_no}`, displayName: row.display_name, email: row.email },
+      })),
+      nextCursor: rows.length > PAGE && last ? encodeCursor({ t: last.cursor_time, id: last.id }) : null,
+    };
+  }
+
+  async tiers(): Promise<{ items: DuplexAdminTierShop[] }> {
+    this.requireSite();
+    const { rows } = await this.db.query<{ id: string; kind: 'OFFICIAL' | 'AGENT'; name: string; configured: boolean }>(
+      `SELECT s.id,s.kind,CASE WHEN s.kind='OFFICIAL' THEN '官方店铺' ELSE COALESCE(NULLIF(p.name,''),g.name,'店铺') END AS name,
+          EXISTS(SELECT 1 FROM duplex_capability_tiers t WHERE t.shop_id=s.id) AS configured
+        FROM shops s JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
+        WHERE s.site_id='duplex' AND s.status='ACTIVE' ORDER BY (s.kind='OFFICIAL') DESC,s.created_at`);
+    return { items: await Promise.all(rows.map(async row => ({ shopId: row.id, name: row.name, kind: row.kind,
+      configured: row.configured, tiers: await capabilityOffers(this.db, row.id) }))) };
+  }
+
+  async setTiers(adminId: string, shopId: string, input: DuplexAdminTiersInput) {
+    this.requireSite();
+    await this.db.transaction(async client => {
+      const { rows: [shop] } = await client.query('SELECT id FROM shops WHERE id=$1 AND site_id=$2 AND status=$3 FOR UPDATE',
+        [shopId, 'duplex', 'ACTIVE']);
+      if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
+      const before = await capabilityOffers(client, shopId);
+      const ordered = [...input.tiers].sort((a, b) => CAPABILITY_ORDER.indexOf(a.code as DuplexCapabilityCode)
+        - CAPABILITY_ORDER.indexOf(b.code as DuplexCapabilityCode));
+      for (const [index, tier] of ordered.entries()) {
+        await client.query(`INSERT INTO duplex_capability_tiers(shop_id,code,surcharge_per_30d,purchasable,sort,updated_at)
+            VALUES($1,$2,$3,$4,$5,now())
+          ON CONFLICT (shop_id,code) DO UPDATE SET surcharge_per_30d=EXCLUDED.surcharge_per_30d,purchasable=EXCLUDED.purchasable,
+            sort=EXCLUDED.sort,updated_at=now()`, [shopId, tier.code, tier.surchargePer30d, tier.purchasable, index]);
+      }
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'DUPLEX_TIER_PRICES',$2,$3,$4::jsonb,$5::jsonb)`,
+      [adminId, shopId, input.reason, JSON.stringify({ tiers: before }), JSON.stringify({ tiers: ordered })]);
+    });
+    return this.tiers();
+  }
+}
+
+const uuid = z.string().uuid();
+
+@Controller('duplex/admin')
+@UseGuards(SessionGuard, AdminGuard)
+export class DuplexAdminController {
+  constructor(private readonly admin: DuplexAdminService) {}
+
+  @Get('settings')
+  async settings() { return { data: await this.admin.settings() }; }
+
+  @Put('settings')
+  async update(@Req() request: SessionRequest,
+    @Body(new SchemaPipe(duplexAdminSettingsInputSchema)) input: DuplexAdminSettingsInput) {
+    return { data: await this.admin.setSettings(request.user.id, input) };
+  }
+
+  @Get('stats')
+  async stats() { return { data: await this.admin.stats() }; }
+
+  @Get('outbound')
+  async outbound(@Query(new SchemaPipe(duplexAdminOutboundQuerySchema)) query: DuplexAdminOutboundQuery) {
+    return { data: await this.admin.outbound(query) };
+  }
+
+  @Get('tiers')
+  async tiers() { return { data: await this.admin.tiers() }; }
+
+  @Put('tiers/:shopId')
+  async setTiers(@Req() request: SessionRequest, @Param('shopId', new SchemaPipe(uuid)) shopId: string,
+    @Body(new SchemaPipe(duplexAdminTiersInputSchema)) input: DuplexAdminTiersInput) {
+    return { data: await this.admin.setTiers(request.user.id, shopId, input) };
+  }
+}

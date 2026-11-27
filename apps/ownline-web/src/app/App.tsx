@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 const AuthPage = lazy(() => import('../linepool/auth/AuthPage'));
 const WelcomePasswordRecovery = lazy(() => import('../linepool/welcome/WelcomePasswordRecovery'));
-import { ownlineRoute } from '../ownline/routes';
+import { duplexRoute, ownlineRoute } from '../ownline/routes';
+import { IS_DUPLEX } from '../ownline/brand';
 import { handleSiteLink, normalizeAddress } from './router';
 import { SiteGate, SiteNotFound, useSite } from '../ownline/site';
 import { track } from '../ownline/analytics';
@@ -33,6 +34,8 @@ function SiteRoutes() {
   const path = address.split('?')[0]!;
   if (site.kind === 'SHOP' && /^\/(agent|admin|s)(\/|$)/.test(path)) return <SiteNotFound />;
   if (site.kind === 'SHOP' && path === '/') return <ShopHome />;
+  // Duplex build: the web is the administrator console only (buyers use the app).
+  if (IS_DUPLEX) return duplexRoute(path);
   // OwnLine pages: home, buy flow, buyer, agent, admin and the white-label shop preview.
   const ownline = ownlineRoute(path);
   if (ownline) return ownline;

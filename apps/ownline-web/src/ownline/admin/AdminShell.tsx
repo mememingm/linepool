@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, CreditCard, Server, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
-  ChartNoAxesColumn, MessageSquareText,
+  ChartNoAxesColumn, MessageSquareText, Power, Layers,
   RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, UserPlus, Users as UsersIcon, XCircle,
 } from 'lucide-react';
 import type { OwnlineAdminNumber, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
@@ -20,6 +20,8 @@ import { Campaigns } from './AdminCampaigns';
 import { AdminAnalytics } from './AdminAnalytics';
 import { AdminFeedback } from './AdminFeedback';
 import { L } from '../i18n';
+import { IS_DUPLEX } from '../brand';
+import { DuplexLogin, DuplexSendKpis, DuplexSendTrend, SendLog, SendSettings, TierPrices, duplexAlerts, type DuplexStats } from './DuplexAdmin';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 
 const NAV: NavGroup[] = [
@@ -43,7 +45,19 @@ const NAV: NavGroup[] = [
     { path: '/admin/deliveries', label: L('投递记录', 'Deliveries'), icon: Send, desc: L('短信是否投给了当时的号主', 'Whether each SMS reached the owner at the time') },
   ] },
 ];
-const PAGES = NAV.flatMap(g => g.items);
+/** Duplex: no payments, agent payments, campaigns, hosting or web analytics; an SMS group instead. */
+const DUPLEX_HIDDEN = new Set(['/admin/analytics', '/admin/campaigns', '/admin/hosting', '/admin/shop-payments']);
+const DUPLEX_NAV: NavGroup[] = [
+  ...NAV.map(group => ({ ...group, items: group.items.filter(item => !DUPLEX_HIDDEN.has(item.path)) })).slice(0, 1),
+  { label: L('短信', 'SMS'), items: [
+    { path: '/admin/sms', label: L('发信记录', 'Send log'), icon: Send, desc: L('每一条发出的短信和结果', 'Every SMS sent and its outcome') },
+    { path: '/admin/send-settings', label: L('发信开关', 'Sending switch'), icon: Power, desc: L('全站开启或关闭发短信', 'Turn sending on or off site-wide') },
+    { path: '/admin/tiers', label: L('档位价格', 'Tier prices'), icon: Layers, desc: L('收短信、收发、彩信、语音四档加价', 'Surcharges for the four capability tiers') },
+  ] },
+  ...NAV.slice(1).map(group => ({ ...group, items: group.items.filter(item => !DUPLEX_HIDDEN.has(item.path)) })),
+];
+const ACTIVE_NAV = IS_DUPLEX ? DUPLEX_NAV : NAV;
+const PAGES = ACTIVE_NAV.flatMap(g => g.items);
 export function isOwnlineAdminPath(path: string) { return PAGES.some(page => page.path === path); }
 
 const STATUS: Record<OwnlineNumberStatus, { label: string; tone: Tone }> = {
@@ -58,7 +72,8 @@ type AdminOrder = Awaited<ReturnType<typeof api.adminOrders>>['items'][number];
 
 export default function AdminShell({ path }: { path: string }) {
   const { session, refresh } = useSession();
-  useEffect(() => { if (session.status === 'anonymous') go(loginHref(), true); }, [session]);
+  useEffect(() => { if (session.status === 'anonymous' && !IS_DUPLEX) go(loginHref(), true); }, [session]);
+  if (IS_DUPLEX && session.status === 'anonymous') return <DuplexLogin />;
   if (session.status === 'loading' || session.status === 'anonymous') return <ConsoleLoading />;
   if (session.status === 'error') return <div className="ol-app"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
   if (session.user.role !== 'ADMIN') return <div className="ol-app"><main className="ol-main ol-narrow"><Card title={L('无访问权限', 'No access')}><p className="ol-muted">{L('当前账号不能访问管理后台。', 'This account can\'t access the admin console.')}</p><p style={{ marginTop: 12 }}><a href="/">{L('返回首页', 'Back to home')}</a></p></Card></main></div>;
@@ -67,9 +82,10 @@ export default function AdminShell({ path }: { path: string }) {
 
 function AdminConsole({ path, name }: { path: string; name: string }) {
   const overview = useLoad(signal => api.adminOverview(signal), [], 30000);
+  const sending = useLoad(signal => IS_DUPLEX ? api.duplexStats(signal) : Promise.resolve(undefined), [], 30000);
   const [tick, setTick] = useState(0);
   const o = overview.data;
-  const alerts: AlertItem[] = [];
+  const alerts: AlertItem[] = IS_DUPLEX ? duplexAlerts(sending.data) : [];
   if (o?.deliveryFailed) alerts.push({ key: 'delivery', tone: 'bad', icon: ShieldAlert, title: L('短信投递失败', 'SMS delivery failed'), desc: L('号主可能没收到短信，需要检查后重试', 'Owners may have missed messages — check and retry'), count: o.deliveryFailed, unit: L('条', 'SMS'), href: '/admin/deliveries?outcome=FAILED' });
   if (o?.numbers.PENDING) alerts.push({ key: 'pending', tone: 'warn', icon: TimerReset, title: L('号码待处理', 'Numbers pending'), desc: L('过了保留期，满冷却期后可以手动重新上架', 'Past grace; can be relisted manually after the cooldown'), count: o.numbers.PENDING, unit: L('个号码', 'numbers'), href: '/admin/numbers?status=PENDING' });
   if (o?.expiringSoon) alerts.push({ key: 'soon', tone: 'warn', icon: CalendarClock, title: L('号码 3 天内到期', 'Numbers expiring within 3 days'), desc: L('到期后进入默认 7 天保留期，号主可以续费', 'Then the owner enters the default 7-day retention period and can renew'), count: o.expiringSoon, unit: L('个号码', 'numbers'), href: '/admin/numbers?status=LEASED' });
@@ -83,23 +99,26 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
       { key: 'u', label: L(`在用户中搜索 "${t}"`, `Search users for "${t}"`), sub: L('邮箱、昵称或 U 编号', 'Email, name or U-ID'), href: `/admin/users?search=${encodeURIComponent(t)}`, icon: UsersIcon },
     ];
   };
-  const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/admin' ? { ...item, badge: alerts.filter(a => a.tone !== 'info').length || undefined } : item) }));
+  const groups = ACTIVE_NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/admin' ? { ...item, badge: alerts.filter(a => a.tone !== 'info').length || undefined } : item) }));
   const pages: Record<string, ReactNode> = {
-    '/admin': <Overview overview={overview} alerts={alerts} name={name} />, '/admin/users': <Users />, '/admin/numbers': <Numbers counts={o?.numbers} />, '/admin/orders': <Orders />,
+    '/admin': <Overview overview={overview} alerts={alerts} name={name} sending={IS_DUPLEX ? sending.data : undefined} />, '/admin/users': <Users />, '/admin/numbers': <Numbers counts={o?.numbers} />, '/admin/orders': <Orders />,
     '/admin/shops': <Shops />, '/admin/connections': <Connections />, '/admin/deliveries': <Deliveries />, '/admin/plan-durations': <PlanDurations />,
     '/admin/shop-payments': <ShopPayments />, '/admin/campaigns': <Campaigns />, '/admin/hosting': <HostingContribution />,
     '/admin/analytics': <AdminAnalytics />, '/admin/feedback': <AdminFeedback />,
+    ...(IS_DUPLEX ? { '/admin/sms': <SendLog />, '/admin/send-settings': <SendSettings />, '/admin/tiers': <TierPrices /> } : {}),
   };
+  for (const hidden of IS_DUPLEX ? DUPLEX_HIDDEN : []) delete pages[hidden];
   return <ConsoleShell area={L('管理后台', 'Admin')} brandHref="/admin" groups={groups} current={pages[path] ? path : '/admin'} alerts={alerts} search={search}
-    onRefresh={() => { overview.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}
+    onRefresh={() => { overview.reload(); sending.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}
     status={<div className="oc-status"><strong><i className="oc-status-dot" data-tone={alerts.some(a => a.tone === 'bad') ? 'bad' : alerts.length ? 'warn' : 'ok'} aria-hidden="true" />{alerts.some(a => a.tone === 'bad') ? L('有紧急事项', 'Urgent items') : alerts.length ? L(`${alerts.length} 项待办`, `${alerts.length} to-dos`) : L('运行正常', 'All systems normal')}</strong>
+      {IS_DUPLEX && <span>{L('今日发信 ·', 'SMS today ·')} {sending.data ? sending.data.today.total : '—'}</span>}
       <span>{L('今日订单 ·', 'Orders today ·')} {o ? o.today.rentals + o.today.renewals + o.today.packs : '—'}</span><span>{L('今日消费 ·', 'Spent today ·')} {usd(o?.today.points)}</span></div>}>
     <div key={tick} style={{ display: 'contents' }}>{pages[path] ?? <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/admin">{L('回到总览', 'Back to overview')}</a>} />}</div>
   </ConsoleShell>;
 }
 
 // ---------------------------------------------------------------- 总览
-function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.adminOverview>>>>; alerts: AlertItem[]; name: string }) {
+function Overview({ overview, alerts, name, sending }: { overview: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.adminOverview>>>>; alerts: AlertItem[]; name: string; sending?: DuplexStats }) {
   useTitle(L('总览', 'Overview'));
   const recent = useLoad(signal => api.adminOrders({}, signal), [], 60000);
   const [range, setRange] = useState<7 | 14 | 30>(14);
@@ -119,9 +138,10 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
   const urgent = alerts.filter(a => a.tone === 'bad').length;
   return <>
     <PageHead eyebrow={todayLine()} title={<>{greeting()}，<em>{name}</em></>}
-      lead={!o ? L('正在汇总今天的经营情况…', 'Summarizing today\'s business…') : urgent ? L(<>有 <b>{urgent}</b> 项紧急事项需要处理。</>, <><b>{urgent}</b> urgent items need attention.</>) : alerts.length ? L('没有紧急事项，下面有几项待办。', 'Nothing urgent, a few to-dos below.') : L('一切正常，今天还没有需要处理的事。', 'All good — nothing to handle today.')}
+      lead={!o ? L('正在汇总今天的情况…', 'Summarizing today\'s business…') : urgent ? L(<>有 <b>{urgent}</b> 项紧急事项需要处理。</>, <><b>{urgent}</b> urgent items need attention.</>) : alerts.length ? L('没有紧急事项，下面有几项待办。', 'Nothing urgent, a few to-dos below.') : L('一切正常，今天还没有需要处理的事。', 'All good — nothing to handle today.')}
       actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/admin/orders"><ReceiptText size={15} aria-hidden="true" />{L('全部订单', 'All orders')}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/admin/users"><Coins size={15} aria-hidden="true" />{L('发放赠送金', 'Grant bonus')}</a></>} />
     {overview.error && !o ? <ErrorBox error={overview.error} onRetry={overview.reload} /> : <>
+      {IS_DUPLEX && <DuplexSendKpis stats={sending} />}
       <div className="oc-kpis">
         <Kpi label={L('今日租号', 'Rentals today')} icon={Smartphone} tone="seal" value={o?.today.rentals} href="/admin/orders?kind=RENT" side={<Sparkline values={spark.map(r => r.value)} />} foot={<span>{L(`近 7 天完成 ${spark.reduce((s, r) => s + r.value, 0)} 单`, `${spark.reduce((s, r) => s + r.value, 0)} completed, last 7 days`)}</span>} />
         <Kpi label={L('今日续费', 'Renewals today')} icon={Repeat} tone="info" value={o?.today.renewals} href="/admin/orders?kind=RENEW" foot={<span>{L('保留期内续费同一号码', 'Same number renewed in grace')}</span>} />
@@ -136,6 +156,7 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
             {totalNumbers > 0 && <Ring value={leased / totalNumbers * 100} tone="seal" label={L(`租出占比 ${Math.round(leased / totalNumbers * 100)}%`, `${Math.round(leased / totalNumbers * 100)}% leased`)} />}</div>
           <StackBar rows={distribution} /><Legend rows={distribution} /></>}</Panel>
       </div>
+      {IS_DUPLEX && <div className="oc-grid"><DuplexSendTrend stats={sending} /></div>}
       <div className="oc-grid">
         <Panel span={8} title={L('订单趋势', 'Order trend')} desc={L('按最近的已完成订单统计，本机时区', 'Recent completed orders, local time zone')}
           action={<div className="ol-row"><Segmented label={L('指标', 'Metric')} value={metric} onChange={setMetric} options={[{ value: 'orders', label: L('订单', 'Orders') }, { value: 'points', label: L('金额', 'Amount') }]} />
@@ -327,7 +348,7 @@ function LeaseOrders({ onRecharges }: { onRecharges: () => void }) {
     <PageHead eyebrow={L('经营', 'Business')} title={L('订单', 'Orders')} lead={L('买家用余额支付的租号、续费、保号和叠加包订单。', 'Rentals, renewals, holds and SMS packs paid from buyer balances.')}
       actions={<div className="ol-row" style={{ gap: 8 }}>
         <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-orders.csv', [[L('订单号', 'Order no.'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('金额 (USD)', 'Amount (USD)'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, (o.points / 100).toFixed(2), ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
-        <Button variant="ghost" onClick={onRecharges}><Coins size={15} aria-hidden="true" />{L('充值记录', 'Recharge records')}</Button>
+        {!IS_DUPLEX && <Button variant="ghost" onClick={onRecharges}><Coins size={15} aria-hidden="true" />{L('充值记录', 'Recharge records')}</Button>}
       </div>} />
     <section className="oc-panel">
       <div className="oc-toolbar">
@@ -351,7 +372,7 @@ function Shops() {
   const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
   const items = shops.data?.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号；开通「代理收款」后买家可自己用 USDT 充值，钱直接到代理的地址，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from their balance; once Agent payments is open they top up with USDT straight to an address the agent owns, and the platform never handles agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号；开通「代理收款」后买家可自己用 USDT 充值，钱直接到代理的地址，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from their balance; once Agent payments is open they top up with USDT straight to an address the agent owns, and the platform never handles agent sales funds.')} actions={IS_DUPLEX ? undefined : <Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
     {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={<Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
       <div className="oc-cards">{items.map((shop, i) => <article key={shop.id} className="oc-shopcard" data-off={shop.status !== 'ACTIVE' || undefined} style={{ animationDelay: `${i * 50}ms`, ['--shop' as string]: shop.kind === 'OFFICIAL' ? 'var(--ol-seal)' : 'var(--ol-ink)' }}>
         <div className="ol-row" style={{ justifyContent: 'space-between' }}><Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'mute'}>{shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : L('代理店铺', 'Agent shop')}</Pill>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Open')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</div>
@@ -361,7 +382,7 @@ function Shops() {
           <div style={{ textAlign: 'right' }}><span className="ol-muted" style={{ fontSize: 12 }}>{L('可售号码', 'Available numbers')}</span><div className="oc-num" style={{ fontSize: 30 }}>{shop.available}</div></div></div>
         <div className="ol-row" style={{ justifyContent: 'space-between', paddingTop: 10, borderTop: '1px dashed var(--ol-line)' }}>
           {shop.slug ? <a className="oc-mono" style={{ fontSize: 13 }} href={`/s/${shop.slug}`} target="_blank" rel="noreferrer">/s/{shop.slug}</a> : <span className="ol-muted" style={{ fontSize: 13 }}>{L('在官方站销售', 'Sold on the official site')}</span>}
-          <div className="ol-row">{shop.status === 'ACTIVE' && shop.kind === 'AGENT' && <Button size="sm" variant="ghost" onClick={() => setOfficial({ id: shop.id, name: shop.name ?? L('代理店铺', 'Agent shop') })}>{L('设为官方店', 'Make official')}</Button>}{shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}{shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>}</div>
+          <div className="ol-row">{!IS_DUPLEX && <>{shop.status === 'ACTIVE' && shop.kind === 'AGENT' && <Button size="sm" variant="ghost" onClick={() => setOfficial({ id: shop.id, name: shop.name ?? L('代理店铺', 'Agent shop') })}>{L('设为官方店', 'Make official')}</Button>}{shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}{shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>}</>}</div>
         </div>
       </article>)}</div>}
     {opening && shops.data && <OpenShopModal agents={shops.data.agents} onClose={() => setOpening(false)} onDone={() => { setOpening(false); shops.reload(); }} />}
