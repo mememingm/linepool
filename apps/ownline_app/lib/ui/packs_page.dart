@@ -11,6 +11,7 @@ import '../core/app_state.dart';
 import '../core/areas.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
+import '../core/track.dart';
 import 'ambient.dart';
 import 'reveal_stage.dart';
 import 'paint/city_art.dart';
@@ -273,6 +274,26 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
     }
   }
 
+  /// One swipe from the buyer. A low balance opens the top-up prompt before [pay] runs, so the gesture is reported
+  /// here rather than after the balance check.
+  void _swipe() {
+    if (!_current || !_restored || _phase != _Phase.idle) return;
+    final t = _tier;
+    if (t == null) return;
+    final confirmedPrice = _price;
+    final replay = _unresolved;
+    final enough = confirmedPrice <= _balance;
+    Track.event('pack_swipe', {'tier': '${t.minDays}-${t.maxDays}', 'price': confirmedPrice, 'enough': enough,
+      'area': _area != null, 'replay': replay});
+    if (!replay && !enough) {
+      Track.event('topup_prompt', {'from': 'pack'});
+      setState(() => _round++);
+      _askTopUp(confirmedPrice);
+      return;
+    }
+    unawaited(_pay());
+  }
+
   Future<void> _pay() async {
     if (!_current || !_restored || _phase != _Phase.idle) return;
     if (_attemptKey == null) {
@@ -376,8 +397,12 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
       if (!_current) return;
       HapticFeedback.heavyImpact();
       final cur = _attempt;
-      if (cur != null && cur.sent && (ordered || _outcomeUnknown(e))) {
-        _halt(L('暂时无法确认这一单的结果。再滑一次只会查询这一单，不会重复扣款。', 'Couldn\'t confirm this order yet. Swiping again only checks it — no second charge.'));
+      // A throttled replay never reached the order lookup, so it cannot settle the original attempt.
+      final replayRateLimited = replay && e is ApiError && e.status == 429;
+      if (cur != null && cur.sent && (ordered || replayRateLimited || _outcomeUnknown(e))) {
+        _halt(replayRateLimited
+            ? L('操作太频繁，请稍后再滑动确认上一单。', 'Too many attempts. Wait a moment, then swipe to check the last order.')
+            : L('暂时无法确认这一单的结果。再滑一次只会查询这一单，不会重复扣款。', 'Couldn\'t confirm this order yet. Swiping again only checks it — no second charge.'));
         widget.state.refreshUser();
         return;
       }
@@ -387,6 +412,8 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
         unawaited(api.releaseHold(cur.holdId).catchError((_) {}));
       }
       final short = e is ApiError && e.code == 'INSUFFICIENT_POINTS';
+      Track.event('pack_fail', {'tier': '${t.minDays}-${t.maxDays}', 'reason': e is ApiError ? e.code : 'ERROR'});
+      if (short) Track.event('topup_prompt', {'from': 'pack'});
       _halt(short ? null : errorText(e));
       if (short) {
         _askTopUp(confirmedPrice);
@@ -431,6 +458,8 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
     final id = _leaseId;
     _face = id == null ? AppState.defaultSkinFor(_number!) : packFaceFor(id, _number!);
     _faceNew = id != null && widget.state.recordPackFace(id, _face);
+    final t = _tier;
+    Track.event('pack_open', {'tier': t == null ? null : '${t.minDays}-${t.maxDays}', 'face': _face.name, 'new': _faceNew, 'lucky': _rare});
     final box = _packKey.currentContext?.findRenderObject() as RenderBox?;
     _packRect = box == null || !box.hasSize ? null : box.localToGlobal(Offset.zero) & box.size;
     setState(() => _phase = _Phase.open);
@@ -466,12 +495,12 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   decoration: BoxDecoration(color: _area == a?.code ? C.ink : C.hair, borderRadius: BorderRadius.circular(99)),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Text(a == null ? L('任意', 'Any') : a.code, style: ts(15, c: _area == a?.code ? Colors.white : C.ink)),
+                    Text(a == null ? L('任意', 'Any') : a.code, style: ts(15, c: _area == a?.code ? C.onInk : C.ink)),
                     if (a != null) ...[
                       const SizedBox(width: 6),
                       Text(
                         '${areaInfo(a.code).kind != CityKind.generic ? '${areaInfo(a.code).city} · ' : a.city.isNotEmpty ? '${a.city} · ' : ''}${a.available}',
-                        style: ts(13, w: FontWeight.w500, c: _area == a.code ? C.onInkMuted : C.muted),
+                        style: ts(13, w: FontWeight.w500, c: _area == a.code ? C.onInkSecondary : C.muted),
                       ),
                     ],
                   ]),
@@ -555,7 +584,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                           const SizedBox(height: 10),
                           Press(onTap: _restored ? _load : _restoreAttempt, child: Text(L('重试', 'Retry'), style: ts(15))),
                         ])
-                      : const CircularProgressIndicator(strokeWidth: 2.4, color: C.ink),
+                      : CircularProgressIndicator(strokeWidth: 2.4, color: C.ink),
                 ),
               )
             else ...[
@@ -570,12 +599,7 @@ class _PacksPageState extends State<PacksPage> with TickerProviderStateMixin {
                   _ => L('号码到了 · 沿虚线撕开', 'Your number is here · tear along the line'),
                 },
                 locked: _phase != _Phase.idle || (!_unresolved && (_tier!.available == 0 || _loading)),
-                onDone: !_unresolved && _price > _balance
-                    ? () {
-                        setState(() => _round++);
-                        _askTopUp(_price);
-                      }
-                    : _pay,
+                onDone: _swipe,
               ),
               const SizedBox(height: 10),
               // How long it lasts, what keeping it costs, how many are left — one line, no icon.
@@ -810,7 +834,7 @@ class _SwipeToPayState extends State<_SwipeToPay> {
                   child: Opacity(
                     key: ValueKey(widget.label),
                     opacity: widget.locked ? 1 : (1 - _x / max * 1.5).clamp(0.0, 1.0),
-                    child: widget.locked ? Text(widget.label, style: ts(14, w: FontWeight.w800, c: Colors.white)) : _Shimmer(text: widget.label),
+                    child: widget.locked ? Text(widget.label, style: ts(14, w: FontWeight.w800, c: C.onInk)) : _Shimmer(text: widget.label),
                   ),
                 ),
               ),
@@ -836,8 +860,8 @@ class _SwipeToPayState extends State<_SwipeToPay> {
                 child: Container(
                   width: 52,
                   height: 52,
-                  decoration: BoxDecoration(color: widget.locked ? Colors.white : C.ink, shape: BoxShape.circle),
-                  child: Icon(widget.locked ? Icons.check_rounded : Icons.arrow_forward_rounded, color: widget.locked ? C.ink : Colors.white),
+                  decoration: BoxDecoration(color: widget.locked ? C.onInk : C.ink, shape: BoxShape.circle),
+                  child: Icon(widget.locked ? Icons.check_rounded : Icons.arrow_forward_rounded, color: widget.locked ? C.ink : C.onInk),
                 ),
               ),
             ),
@@ -866,7 +890,7 @@ class _ShimmerState extends State<_Shimmer> with SingleTickerProviderStateMixin 
         animation: _c,
         builder: (_, _) => ShaderMask(
           blendMode: BlendMode.srcIn,
-          shaderCallback: (r) => LinearGradient(colors: const [C.ink, Color(0xFFBBBBBB), C.ink], stops: const [.4, .5, .6], transform: _Slide(_c.value)).createShader(r),
+          shaderCallback: (r) => LinearGradient(colors: [C.ink, Color(0xFFBBBBBB), C.ink], stops: const [.4, .5, .6], transform: _Slide(_c.value)).createShader(r),
           child: Text(widget.text, style: ts(14, w: FontWeight.w800)),
         ),
       );

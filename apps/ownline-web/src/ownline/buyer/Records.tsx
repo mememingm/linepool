@@ -89,6 +89,8 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
   // Agent shops can top up once the shop has its own merchant (the server says so through `enabled`).
   const shopRecharge = useLoad(signal => site.kind === 'SHOP' && user.role === 'USER' && user.authKind === 'LOCAL' ? api.rechargeOverview(signal) : Promise.resolve(null), [site.kind]);
   const canTopUp = isOfficialStore || Boolean(shopRecharge.data?.enabled);
+  // The area is mounted whenever the buyer may have an order to check, even after new top-ups are disabled.
+  const canSeeRecharge = isOfficialStore || Boolean(shopRecharge.data);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   // Filters run on the server so every page contains only the requested kind; the first page also carries
   // the account-wide summary, which stays whole-wallet when a kind is selected.
@@ -121,8 +123,9 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
       actions={<>{canTopUp && <a className="ol-btn ol-btn-primary ol-btn-md" href="#recharge" onClick={event => { event.preventDefault(); document.getElementById('recharge')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><Wallet size={15} aria-hidden="true" />{L('充值', 'Top up')}</a>}
         <a className={`ol-btn ${canTopUp ? 'ol-btn-ghost' : 'ol-btn-primary'} ol-btn-md`} href="/buy">{L('去挑号码', 'Pick a number')}</a></>} />
     {isOfficialStore && <CampaignStrip onChanged={() => { first.reload(); reloadAll(); }} />}
-    {canTopUp && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel isOfficialStore={canTopUp} getOverview={api.rechargeOverview} createOrder={api.createRecharge}
-      getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder} onBalanceRefresh={() => { first.reload(); reloadAll(); }} /></div>}
+    {canSeeRecharge && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel visible={canSeeRecharge} showUnavailable={isOfficialStore} userId={user.id}
+      getOverview={api.rechargeOverview} createOrder={api.createRecharge} getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder}
+      onBalanceRefresh={() => { first.reload(); reloadAll(); }} /></div>}
     <div className="oc-kpis">
       <Kpi label={L('当前余额', 'Balance')} icon={Coins} tone="seal" money value={balance} side={filter === 'all' && curve.length > 1 ? <Sparkline values={curve} /> : undefined} foot={<span>{bonus > 0 ? L(`其中赠送金 ${usd(bonus)}，消费时先扣`, `Includes ${usd(bonus)} bonus, spent first`) : filter === 'all' ? L('余额走势', 'Balance trend') : L('当前筛选的记录', 'Filtered activity')}</span>} />
       <Kpi label={summary ? L('累计获得', 'Total received') : L('已加载获得', 'Received in loaded rows')} icon={TrendingUp} tone="ok" money value={loaded ? income : undefined} foot={loaded && <span>{summary ? L('充值、官方赠送与邀请返利；退回不计入', 'Top-ups, official grants and referral rewards; refunds excluded') : L('仅统计已加载记录，加载更多后会更新', 'Loaded rows only; updates as you load more')}</span>} />

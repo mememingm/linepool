@@ -151,9 +151,11 @@ class _InboxPageState extends State<InboxPage> {
     if (code == null || code.isEmpty) return;
     final scope = s.session;
     // The island animates the arrival, then offers the same code as a tap-to-copy pill.
-    Island.code(a.msg.who, code, demo: a.demo, contentExpiresAt: a.msg.contentExpiresAt, onTap: () {
-      if (!mounted || s.session != scope || !copyCode(a.msg)) return;
-      if (identical(_showing, a)) _settle(copied: true);
+    Island.code(a.msg.who, code, demo: a.demo, contentExpiresAt: a.msg.contentExpiresAt, onTap: () async {
+      if (!mounted || s.session != scope) return;
+      if (!await copyCode(a.msg)) return;
+      if (!mounted || !identical(_showing, a)) return;
+      _settle(copied: true);
     });
     HapticFeedback.heavyImpact();
     Future.delayed(const Duration(milliseconds: 120), HapticFeedback.lightImpact);
@@ -188,12 +190,16 @@ class _InboxPageState extends State<InboxPage> {
 
   /// A tap on a side card brings it to the front (cards have no touch effects since 2026-11-24).
   /// While a fresh code is showing on the front card, a tap copies it.
-  void _tapCard(int i) {
+  Future<void> _tapCard(int i) async {
     if (i != _cur) {
       _pc.animateToPage(i, duration: M.mid, curve: M.ease);
-    } else if (_showing != null) {
-      _settle(copied: copyCode(_showing!.msg));
+      return;
     }
+    final a = _showing;
+    if (a == null) return;
+    final copied = await copyCode(a.msg);
+    if (!mounted || !identical(_showing, a)) return;
+    _settle(copied: copied);
   }
 
   /// Long press on the front card opens the number's own page (2026-11-25; it used to copy). Copying stays on the
@@ -203,9 +209,17 @@ class _InboxPageState extends State<InboxPage> {
     openNumber(context, s, leases[i], (l) => s.focusLease.value = l.id);
   }
 
-  void _copyNumber(Lease l) {
-    Clipboard.setData(ClipboardData(text: l.number));
-    s.waitForCode(l);
+  /// Every demo entry (long-press the 等验证码 row, the code block, or the 1/28 pill) does the same thing: a sample code
+  /// in 5 s with the waiting service started first, so switching away shows the system notification. (2026-11-26: after
+  /// one demo the row turned into the code block for 10 minutes and the second long-press had nowhere to land.)
+  void _demo(Lease l) {
+    HapticFeedback.mediumImpact();
+    s.demoArrival(l, later: true);
+    Island.show(IslandSize.mid, Center(child: Text(L('5 秒后来一条演示验证码', 'A sample code in 5 s'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1600));
+  }
+
+  Future<void> _copyNumber(Lease l) async {
+    if (!await s.copyNumber(l)) return;
     HapticFeedback.mediumImpact();
     Island.copied(formatNational(l.national));
   }
@@ -250,7 +264,7 @@ class _InboxPageState extends State<InboxPage> {
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                         decoration: BoxDecoration(color: C.amber.withValues(alpha: .08), borderRadius: BorderRadius.circular(14)),
                         child: Row(children: [
-                          const Icon(Icons.cloud_off_rounded, size: 16, color: C.amber),
+                          Icon(Icons.cloud_off_rounded, size: 16, color: C.amber),
                           const SizedBox(width: 8),
                           Expanded(child: Text(L('连不上服务器 · 下拉重试', 'Offline · pull to retry'), style: ts(13, w: FontWeight.w500, c: C.amber))),
                         ]),
@@ -270,10 +284,15 @@ class _InboxPageState extends State<InboxPage> {
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+              // Switching cards: the old block is gone before the new one fades in, and both hang from the top, so two
+              // blocks of different heights never show through each other (2026-11-26, the 叠影 on swipe).
               child: Arrive(order: 1, child: AnimatedSwitcher(
                 duration: M.mid,
-                switchInCurve: M.ease,
-                transitionBuilder: (c, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, .06), end: Offset.zero).animate(a), child: c)),
+                reverseDuration: const Duration(milliseconds: 140),
+                switchInCurve: const Interval(.3, 1, curve: Curves.easeOut),
+                switchOutCurve: Curves.easeIn,
+                layoutBuilder: (cur, prev) => Stack(alignment: Alignment.topCenter, children: [...prev, ?cur]),
+                transitionBuilder: (c, a) => FadeTransition(opacity: a, child: c),
                 child: Column(
                   key: ValueKey(lease.id),
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -286,11 +305,7 @@ class _InboxPageState extends State<InboxPage> {
                       highlight: latest != null && latest.id == _highlight,
                       error: msgs.isEmpty ? s.error : null,
                       onCopyNumber: () => _copyNumber(lease),
-                      onDemo: () {
-                        // Long-press 等验证码: a sample code in 5 s; switch away to see the system notification.
-                        s.demoArrival(lease, later: true);
-                        Island.show(IslandSize.mid, Center(child: Text(L('5 秒后来一条演示验证码', 'A sample code in 5 s'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1600));
-                      },
+                      onDemo: () => _demo(lease),
                       onRenew: () => showRenewSheet(context, s, lease),
                     ),
                     // With a single service the strip would only repeat the code above.
@@ -316,13 +331,31 @@ class _InboxPageState extends State<InboxPage> {
     );
   }
 
-  Widget _header(Lease lease) => Padding(
+  /// The island opens on this same line; while it is open the counter steps out of its way (2026-11-26: the code
+  /// capsule sat on top of 「2 / 28」).
+  Widget _header(Lease lease) => ValueListenableBuilder<IslandContent>(
+        valueListenable: Island.notifier,
+        builder: (_, v, child) {
+          final away = v.size != IslandSize.hidden;
+          return IgnorePointer(
+            ignoring: away,
+            child: AnimatedOpacity(
+              duration: Duration(milliseconds: away ? 140 : 320),
+              opacity: away ? 0 : 1,
+              child: AnimatedSlide(duration: M.mid, curve: M.ease, offset: away ? const Offset(0, -.25) : Offset.zero, child: child),
+            ),
+          );
+        },
+        child: _headerRow(lease),
+      );
+
+  Widget _headerRow(Lease lease) => Padding(
         padding: const EdgeInsets.fromLTRB(22, 4, 20, 2),
         child: Row(children: [
           Press(
             onTap: () => showNumberPicker(context, s, lease.id, _jump),
             child: GestureDetector(
-              onLongPress: () => s.demoArrival(lease),
+              onLongPress: () => _demo(lease),
               child: Container(
                 height: 36,
                 padding: const EdgeInsets.only(left: 14, right: 8),
@@ -330,11 +363,13 @@ class _InboxPageState extends State<InboxPage> {
                 child: Row(children: [
                   AnimatedSwitcher(
                     duration: M.fast,
-                    transitionBuilder: (c, a) => FadeTransition(opacity: a, child: SlideTransition(position: Tween(begin: const Offset(0, .4), end: Offset.zero).animate(a), child: c)),
+                    reverseDuration: const Duration(milliseconds: 100),
+                    switchInCurve: const Interval(.35, 1, curve: Curves.easeOut),
+                    transitionBuilder: (c, a) => FadeTransition(opacity: a, child: c),
                     child: Text('${_cur + 1} / ${leases.length}', key: ValueKey(_cur), style: ts(13, c: C.muted)),
                   ),
                   const SizedBox(width: 2),
-                  const Icon(Icons.unfold_more_rounded, size: 16, color: C.muted),
+                  Icon(Icons.unfold_more_rounded, size: 16, color: C.muted),
                 ]),
               ),
             ),
@@ -348,6 +383,8 @@ class _InboxPageState extends State<InboxPage> {
         height: cardW / cardRatio + 44,
         child: PageView.builder(
           controller: _pc,
+          // The card's drop shadow reaches past the strip; clipping it left a hard line under the card (2026-11-26).
+          clipBehavior: Clip.none,
           physics: const BouncingScrollPhysics(),
           itemCount: leases.length,
           onPageChanged: (i) {
@@ -478,7 +515,7 @@ class _InboxPageState extends State<InboxPage> {
           Center(
             child: Press(
               onTap: widget.onBuy,
-              child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡', 'Get a number'), style: ts(15, c: Colors.white))),
+              child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡', 'Get a number'), style: ts(15, c: C.onInk))),
             ),
           ),
           TrialOffer(state: widget.state),
@@ -512,7 +549,7 @@ class _LatestCodeState extends State<_LatestCode> {
   bool _copied = false;
   bool _numCopied = false;
 
-  static const _panel = BoxDecoration(
+  static BoxDecoration get _panel => BoxDecoration(
     color: C.sheet,
     borderRadius: BorderRadius.all(Radius.circular(24)),
     boxShadow: [BoxShadow(color: Color(0x12000000), blurRadius: 20, offset: Offset(0, 10), spreadRadius: -6)],
@@ -533,10 +570,12 @@ class _LatestCodeState extends State<_LatestCode> {
     final code = m?.code;
     if (m == null || code == null || DateTime.now().difference(m.receivedAt.toLocal()).inMinutes >= 10) return _idle(m);
     final who = m.who;
-    return Press(
+    return GestureDetector(
+      onLongPress: widget.lease.active ? widget.onDemo : null,
+      child: Press(
       scale: .98,
-      onTap: () {
-        if (!copyCode(m)) return;
+      onTap: () async {
+        if (!await copyCode(m) || !mounted) return;
         _flash((v) => _copied = v);
       },
       child: AnimatedContainer(
@@ -570,7 +609,7 @@ class _LatestCodeState extends State<_LatestCode> {
           ]),
         ]),
       ),
-    );
+    ));
   }
 
   /// The one action of the block: a small ink pill (it turns green for a moment once done).
@@ -580,9 +619,9 @@ class _LatestCodeState extends State<_LatestCode> {
         padding: const EdgeInsets.symmetric(horizontal: 14),
         decoration: BoxDecoration(color: done ? C.green : C.ink, borderRadius: BorderRadius.circular(99)),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 16, color: Colors.white),
+          Icon(icon, size: 16, color: C.onInk),
           const SizedBox(width: 6),
-          Text(label, style: ts(13, c: Colors.white)),
+          Text(label, style: ts(13, c: C.onInk)),
         ]),
       );
 
@@ -630,11 +669,11 @@ class _LatestCodeState extends State<_LatestCode> {
         ),
         if (last != null && code != null) ...[
           const SizedBox(height: 12),
-          const Divider(height: 1, thickness: 1, color: C.hair),
+          Divider(height: 1, thickness: 1, color: C.hair),
           Press(
             scale: .98,
-            onTap: () {
-              if (!copyCode(last)) return;
+            onTap: () async {
+              if (!await copyCode(last) || !mounted) return;
               _flash((v) => _copied = v);
             },
             child: Padding(

@@ -11,22 +11,23 @@ import { isAdminReturnPath as isOwnlineAdminPath, isBuyerReturnPath } from '../.
 import { navigate } from '../../app/router';
 import { PreferenceControls, useWelcomePreferences } from './WelcomeShared';
 
-/** Trusted site administrators enter management; other PinClode identities enter their own connection viewer. */
-export function loginDestination(user: User) {
+/** Trusted site administrators enter management; other PinClode identities enter their own connection viewer; shop hosts stay on buyer pages. */
+export function loginDestination(user: User, shopSite = false) {
   const role = user.role;
-  if (user.authKind === 'PINCLODE' && role !== 'ADMIN') return '/agent';
+  if (!shopSite && user.authKind === 'PINCLODE' && role !== 'ADMIN') return '/agent';
   const redirect = new URLSearchParams(window.location.search).get('redirect');
   if (redirect) {
     try {
       const url = new URL(redirect, window.location.origin);
       const localRoute = url.pathname + url.search;
-      const allowed = role === 'ADMIN'
+      // A shop host has no agent/admin console, so only the same-origin buyer return paths are usable there.
+      const allowed = shopSite ? isBuyerReturnPath(url.pathname) : role === 'ADMIN'
         ? isOwnlineAdminPath(url.pathname)
         : isBuyerReturnPath(url.pathname);
       if (url.origin === window.location.origin && !url.hash && allowed) return localRoute;
     } catch { /* Invalid return addresses fall back to the role's home page. */ }
   }
-  return role === 'ADMIN' ? '/admin' : shellHref('dashboard');
+  return shopSite ? '/app' : role === 'ADMIN' ? '/admin' : shellHref('dashboard');
 }
 
 export function WelcomeAccess({ loading, error, needsLogin, authenticate, retry, initialRegister = false }: {

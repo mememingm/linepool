@@ -10,12 +10,20 @@ import 'island.dart';
 import 'number_card.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
-bool copyCode(Msg msg) {
+/// Copies [msg]'s code. The copy is reported only when the phone accepted the clipboard write, so the funnel
+/// matches the user's action; [Msg.isDemo] keeps sample arrivals out of the real counts.
+Future<bool> copyCode(Msg msg) async {
   final code = msg.code;
   if (code == null || code.isEmpty) return false;
-  Clipboard.setData(ClipboardData(text: code));
+  try {
+    await Clipboard.setData(ClipboardData(text: code));
+  } catch (_) {
+    return false;
+  }
   HapticFeedback.mediumImpact();
+  Track.event('code_copy', {'kind': 'code', 'demo': msg.isDemo});
   Island.copied(code, contentExpiresAt: msg.contentExpiresAt);
   return true;
 }
@@ -69,6 +77,12 @@ class _MessagesSheet extends StatefulWidget {
 }
 
 class _MessagesSheetState extends State<_MessagesSheet> {
+  @override
+  void initState() {
+    super.initState();
+    Track.screen('messages');
+  }
+
   bool _codesOnly = true;
   String? _open;
   bool _loadingMore = false;
@@ -175,7 +189,7 @@ class _MessagesSheetState extends State<_MessagesSheet> {
                   alignment: Alignment.center,
                   decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
                   child: _loadingMore
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
+                      ? SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
                       : Text(L('加载更早的短信', 'Load earlier messages'), style: ts(14, w: FontWeight.w800)),
                 ),
               ),
@@ -246,8 +260,8 @@ class _MsgTileState extends State<MsgTile> {
           if (code != null) ...[
             const SizedBox(width: 10),
             Press(
-              onTap: () {
-                if (!copyCode(m)) return;
+              onTap: () async {
+                if (!await copyCode(m) || !mounted) return;
                 setState(() => _done = true);
                 Future.delayed(const Duration(milliseconds: 1400), () {
                   if (mounted) setState(() => _done = false);
@@ -262,7 +276,7 @@ class _MsgTileState extends State<MsgTile> {
                 child: AnimatedSwitcher(
                   duration: M.fast,
                   child: _done
-                      ? Text(L('已复制', 'Copied'), key: const ValueKey(1), style: ts(13, c: Colors.white))
+                      ? Text(L('已复制', 'Copied'), key: const ValueKey(1), style: ts(13, c: C.onInk))
                       : Text(code, key: const ValueKey(0), style: ts(17, f: F.mono, ls: .5)),
                 ),
               ),
@@ -295,7 +309,7 @@ class Segmented extends StatelessWidget {
               top: 0,
               bottom: 0,
               width: w,
-              child: Container(decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(9), boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 4, offset: Offset(0, 2))])),
+              child: Container(decoration: BoxDecoration(color: Look.dark ? const Color(0xFF3A3835) : Colors.white, borderRadius: BorderRadius.circular(9), boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 4, offset: Offset(0, 2))])),
             ),
             Row(children: [
               for (var i = 0; i < labels.length; i++)
@@ -366,7 +380,7 @@ Future<void> showNumberPicker(BuildContext context, AppState s, String currentId
                       ),
                     ]),
                   ),
-                  if (on) const Icon(Icons.check_rounded, size: 20),
+                  if (on) Icon(Icons.check_rounded, size: 20, color: C.ink),
                 ]),
               ),
             );

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MessageSquareText } from 'lucide-react';
 import { api, errorText, OwnlineApiError, type FeedbackItem, type FeedbackStatus } from '../api';
 import { ErrorBox, Notice, formatTime, useLoad, useTitle } from '../ui';
@@ -37,6 +37,12 @@ function FeedbackPage({ filter, cursor, onFilter, onPrevious, onNext }: {
   const [busy, setBusy] = useState(false);
   const pending = busy || list.loading;
   const nextCursor = list.error ? null : list.data?.nextCursor;
+  const recovered = useRef(false);
+  useEffect(() => {
+    if (recovered.current || !cursor || !list.data || list.data.items.length || list.loading || list.error) return;
+    recovered.current = true;
+    onPrevious?.();
+  }, [cursor, list.data, list.error, list.loading, onPrevious]);
   const mark = async (item: FeedbackItem, status: FeedbackStatus) => {
     if (pending) return;
     setBusy(true);

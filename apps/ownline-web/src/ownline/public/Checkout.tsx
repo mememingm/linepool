@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { OwnlineHold, OwnlinePlan } from '@linepool/contracts/ownline';
-import { api, errorText, idempotencyKey, OwnlineApiError, takenAlternatives } from '../api';
+import type { OwnlineHold, OwnlineNumberOffer, OwnlinePlan } from '@linepool/contracts/ownline';
+import { api, errorText, expectedUserHeaders, idempotencyKey, OwnlineApiError, takenAlternatives } from '../api';
 import { loginHref, useSession } from '../session';
 import { Button, Card, Countdown, ErrorBox, Loading, Notice, formatPhone, go, useLoad, useTitle } from '../ui';
 import { Pill } from '../console/kit';
@@ -18,19 +18,32 @@ import { track } from '../analytics';
 type HoldState = { status: 'idle' } | { status: 'locking' } | { status: 'held'; hold: OwnlineHold } | { status: 'expired' }
   | { status: 'taken'; alternatives: { id: string; number: string }[] } | { status: 'error'; error: unknown };
 
+/** A held number is still this buyer's even though the public offer excludes every active lock. */
+function offerFromHold(hold: OwnlineHold): OwnlineNumberOffer {
+  return {
+    number: { id: hold.numberId, number: hold.number, area: hold.area, planDays: hold.plans.map(plan => plan.days) },
+    plans: hold.plans,
+    quota: hold.quota,
+  };
+}
+
 function releaseOnExit(id: string) {
   // Best effort while the page unloads; the server releases it after ten minutes anyway (P6).
-  try { void fetch(`/api/ownline/holds/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true, credentials: 'same-origin' }); } catch { /* ignore */ }
+  try { void fetch(`/api/ownline/holds/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true, credentials: 'same-origin', headers: expectedUserHeaders() }); } catch { /* ignore */ }
 }
 
 /** /buy/checkout?number=<id>&plan=<days> — plan choice, lock countdown after login, and payment with points. */
 export default function Checkout() {
-  const { isShop } = useSiteBrand();
   useTitle(L('确认订单', 'Confirm order'));
+  const numberId = new URLSearchParams(window.location.search).get('number') ?? '';
+  // W01: every number gets fresh checkout state, so a taken result for the previous number cannot stick.
+  return <CheckoutForNumber key={numberId} numberId={numberId} />;
+}
+
+function CheckoutForNumber({ numberId }: { numberId: string }) {
+  const { isShop } = useSiteBrand();
   const params = new URLSearchParams(window.location.search);
-  const numberId = params.get('number') ?? '';
   const { session, refresh } = useSession();
-  const offer = useLoad(signal => api.numberOffer(numberId, signal), [numberId]);
   const [planDays, setPlanDays] = useState<number>(Number(params.get('plan')) || 30);
   const [hold, setHold] = useState<HoldState>({ status: 'idle' });
   const [paying, setPaying] = useState(false);
@@ -39,6 +52,17 @@ export default function Checkout() {
   const paid = useRef(false);
   const holdId = hold.status === 'held' ? hold.hold.id : null;
   const buyer = session.status === 'user' && session.user.authKind === 'LOCAL' && session.user.role !== 'ADMIN';
+  // W02: a signed-in buyer's own unexpired lock is enough to show this number; the public offer excludes it.
+  const offer = useLoad(async signal => {
+    const [current, listed] = await Promise.allSettled([
+      buyer ? api.currentHold(signal) : Promise.resolve(null),
+      api.numberOffer(numberId, signal),
+    ] as const);
+    const held = current.status === 'fulfilled' ? current.value : null;
+    if (held?.numberId === numberId) return { offer: offerFromHold(held), hold: held };
+    if (listed.status === 'fulfilled') return { offer: listed.value, hold: null };
+    throw listed.reason;
+  }, [numberId, buyer]);
   const closeTopUp = useCallback(() => setTopUp(false), []);
 
   const lock = useCallback(async () => {
@@ -50,8 +74,12 @@ export default function Checkout() {
     }
   }, [numberId]);
 
-  // P6: the number is locked when a signed-in buyer reaches this page.
-  useEffect(() => { if (buyer && offer.data && hold.status === 'idle') void lock(); }, [buyer, offer.data, hold.status, lock]);
+  // P6: the number is locked when a signed-in buyer reaches this page; an existing matching lock is reused.
+  useEffect(() => {
+    if (!buyer || !offer.data || hold.status !== 'idle') return;
+    if (offer.data.hold) { setHold({ status: 'held', hold: offer.data.hold }); return; }
+    void lock();
+  }, [buyer, offer.data, hold.status, lock]);
   // Release the lock when the buyer leaves without paying.
   useEffect(() => {
     if (!holdId) return;
@@ -60,7 +88,8 @@ export default function Checkout() {
     return () => { window.removeEventListener('pagehide', onHide); if (!paid.current) void api.releaseHold(holdId).catch(() => undefined); };
   }, [holdId]);
 
-  const plans: OwnlinePlan[] = hold.status === 'held' ? hold.hold.plans : offer.data?.plans ?? [];
+  const offerView = offer.data?.offer;
+  const plans: OwnlinePlan[] = hold.status === 'held' ? hold.hold.plans : offerView?.plans ?? [];
   const selected = plans.find(plan => plan.days === planDays) ?? plans[0];
   // One key per held number and chosen plan: a retry after a lost response replays the same order instead of charging twice.
   const rentKey = useMemo(() => idempotencyKey(), [hold.status === 'held' ? hold.hold.id : null, selected?.days, selected?.quoteVersion]);
@@ -105,10 +134,10 @@ export default function Checkout() {
   return <PublicLayout active="buy"><main className="ol-main ol-narrow">
     <Steps current={hold.status === 'held' ? 2 : 1} />
     <div className="ol-page-head"><div><h1>{L('确认订单', 'Confirm order')}</h1><p>{L('选择时长，确认后用余额支付。', 'Choose a duration, then pay from your balance.')}</p></div><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('← 换个号码', '← Pick another number')}</a></div>
-    {offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title={L('这个号码已经被买走或下架了', 'This number has been taken or removed')}>
+    {offer.error && !offer.loading && session.status !== 'loading' && offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title={L('这个号码已经被买走或下架了', 'This number has been taken or removed')}>
       <p className="ol-muted">{L('号码列表每次打开都会刷新，回去挑一个还能选的号码吧。', 'The list refreshes every time you open it — go back and pick one that\'s still available.')}</p>
       <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('重新选号', 'Pick again')}</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">{L('返回首页', 'Back to home')}</a></div>
-    </Card> : offer.error ? <ErrorBox error={offer.error} onRetry={offer.reload} /> : offer.loading && !offer.data ? <Loading /> : offer.data && <div className="ol-stack">
+    </Card> : offer.error && !offer.loading && session.status !== 'loading' ? <ErrorBox error={offer.error} onRetry={offer.reload} /> : !offerView ? <Loading /> : <div className="ol-stack">
       {hold.status === 'taken' ? <Card title={L('这个号码刚刚被别人买走了', 'Someone just took this number')}>
         <p className="ol-muted">{L('换一个号码试试：', 'Try another number:')}</p>
         <div className="ol-choice-grid" style={{ marginTop: 12 }}>{hold.alternatives.map(item =>
@@ -116,7 +145,7 @@ export default function Checkout() {
         {!hold.alternatives.length && <p className="ol-muted">{L('暂时没有其他号码了。', 'No other numbers right now.')}</p>}
         <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-ghost ol-btn-sm" href="/buy">{L('回到号码列表', 'Back to the list')}</a></div>
       </Card> : <>
-        <NumberSummary number={offer.data.number.number} />
+        <NumberSummary number={offerView.number.number} />
         <Card title={L('选择时长', 'Choose a duration')}>
           {aligned && <p className="ol-muted" style={{ marginBottom: 12 }}>{L(`这个号码本期还剩 ${plans[0]!.firstDays} 天，可以只买剩下的天数，也可以顺便加购。到期后按月续费。`, `This number has ${plans[0]!.firstDays} days left in its current period. Buy just those days or add more now; renew monthly afterwards.`)}</p>}
           <div className="ol-choice-grid">{plans.map(plan => {
@@ -133,7 +162,7 @@ export default function Checkout() {
             </button>;
           })}</div>
           {!plans.length && <Notice tone="warn">{L('这个号码剩余有效期不足，暂时不能购买。', 'This number doesn\'t have enough validity left to buy right now.')}</Notice>}
-          <div style={{ marginTop: 14 }}><QuotaLine quota={offer.data.quota} /></div>
+          <div style={{ marginTop: 14 }}><QuotaLine quota={offerView.quota} /></div>
         </Card>
         <Card title={L('支付', 'Payment')}>
           {session.status === 'loading' ? <Loading /> : session.status !== 'user' ? <>
@@ -170,6 +199,6 @@ export default function Checkout() {
         </Card>
       </>}
     </div>}
-    {topUp && buyer && !isShop && <QuickTopUp shortfall={hold.status === 'held' ? shortfall : 0} onClose={closeTopUp} onCredited={refresh} />}
+    {topUp && session.status === 'user' && buyer && !isShop && <QuickTopUp userId={session.user.id} shortfall={hold.status === 'held' ? shortfall : 0} onClose={closeTopUp} onCredited={refresh} />}
   </main></PublicLayout>;
 }

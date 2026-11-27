@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, Clock, Coins, Gift, RefreshCw, ShoppingBag, Ticket, UserPlus, Users } from 'lucide-react';
 import type { OwnlineAnalyticsReportData } from '@linepool/contracts/ownline';
-import { api, errorText } from '../api';
+import { api, errorText, OwnlineApiError } from '../api';
 import { Button, useLoad, useTitle } from '../ui';
 import { Empty, Kpi, PageHead, Panel, Pill, Segmented, SkeletonRows, Track } from '../console/kit';
 import { L } from '../i18n';
@@ -41,8 +41,18 @@ export function AdminAnalytics() {
   const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [interval, setBucket] = useState<Interval>('day');
   const [source, setSource] = useState('');
-  const report = useLoad(signal => api.adminAnalytics({ from, to, interval, source: source || undefined }, signal), [from, to, interval, source]);
-  const data = report.data;
+  const reportKey = JSON.stringify({ from, to, interval, source: source || undefined });
+  const report = useLoad(async signal => {
+    const query = { from, to, interval, source: source || undefined };
+    return { key: JSON.stringify(query), data: await api.adminAnalytics(query, signal) };
+  }, [from, to, interval, source]);
+  const data = report.data?.key === reportKey ? report.data.data : undefined;
+  const error = report.loading ? undefined : report.error;
+  const [channelOptions, setChannelOptions] = useState<string[]>([]);
+  useEffect(() => {
+    if (data && !source) setChannelOptions(data.availableSources);
+  }, [data, source]);
+  const channels = source ? channelOptions : (data?.availableSources ?? channelOptions);
   const signups = data?.sources.reduce((sum, row) => sum + row.signups, 0) ?? 0;
   const firstOrders = data?.sources.reduce((sum, row) => sum + row.firstOrders, 0) ?? 0;
   const recharged = data?.sources.reduce((sum, row) => sum + row.rechargeAmount, 0) ?? 0;
@@ -64,14 +74,13 @@ export function AdminAnalytics() {
         <label className="ol-field" style={{ minWidth: 220, margin: 0 }}><span>{L('渠道', 'Channel')}</span>
           <select className="ol-select" value={source} onChange={event => setSource(event.target.value)}>
             <option value="">{L('全部渠道', 'All channels')}</option>
-            {(data?.availableSources ?? []).map(item => <option key={item} value={item}>{item}</option>)}
+            {(channels).map(item => <option key={item} value={item}>{item}</option>)}
           </select></label>
       </div>
     </Panel>
 
-    {report.error && !data ? <div style={{ marginTop: 16 }}><Panel><div role="alert" className="ol-error"><p>{errorText(report.error)}</p><Button size="sm" variant="ghost" onClick={report.reload}>{L('重试', 'Retry')}</Button></div></Panel></div>
-      : !data ? <div style={{ marginTop: 16 }}><Panel><SkeletonRows rows={6} /></Panel></div>
-        : <>
+    {error ? <div style={{ marginTop: 16 }}><Panel><div role="alert" className="ol-error"><p>{error instanceof OwnlineApiError && error.code === 'VALIDATION_ERROR' ? L('请选择不超过 90 天、且开始日期不晚于结束日期的范围。', 'Choose a range of up to 90 days with the start date on or before the end date.') : errorText(error)}</p><Button size="sm" variant="ghost" onClick={report.reload}>{L('重试', 'Retry')}</Button></div></Panel></div> : null}
+    {data ? <>
           <div className="oc-kpis" style={{ marginTop: 16 }}>
             <Kpi label={L('到访人数', 'Visitors')} value={peopleOf(data.funnel, 'visit')} icon={Users} tone="info" />
             <Kpi label={L('注册人数', 'Signups')} value={signups} icon={UserPlus} />
@@ -102,7 +111,8 @@ export function AdminAnalytics() {
               <th style={{ textAlign: 'right' }}>{L('到访→租号', 'Visit→rental')}</th>
             </tr></thead><tbody>{data.periods.map(period => {
               const visit = peopleOf(period.funnel, 'visit');
-              const rentals = peopleOf(period.funnel, 'rent_success');
+              // Only visitors of this period who also rented inside it, never all renters (that ratio could exceed 1).
+              const rentals = period.visitorsWhoRented ?? peopleOf(period.funnel, 'rent_success');
               return <tr key={period.start}>
                 <td className="oc-mono">{period.start}</td>
                 {FUNNEL_STEPS.map(step => <td key={step} className="oc-mono" style={{ textAlign: 'right' }}>{peopleOf(period.funnel, step)}</td>)}
@@ -178,8 +188,7 @@ export function AdminAnalytics() {
                 </tr>)}</tbody></table></div>}
           </Panel>
 
-          {report.error && <div style={{ marginTop: 16 }}><Panel><div role="alert" className="ol-error"><p>{errorText(report.error)}</p><Button size="sm" variant="ghost" onClick={report.reload}>{L('重试', 'Retry')}</Button></div></Panel></div>}
-        </>}
+        </> : error ? null : <div style={{ marginTop: 16 }}><Panel><SkeletonRows rows={6} /></Panel></div>}
   </>;
 }
 

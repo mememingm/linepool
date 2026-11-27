@@ -14,6 +14,7 @@ import 'widgets.dart';
 import 'zoom_route.dart';
 import '../core/i18n.dart';
 import '../core/native.dart';
+import '../core/track.dart';
 
 Future<void> openInvite(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
@@ -63,6 +64,7 @@ class _InvitePageState extends State<InvitePage> {
   @override
   void initState() {
     super.initState();
+    Track.screen('invite');
     _load();
   }
 
@@ -111,10 +113,12 @@ class _InvitePageState extends State<InvitePage> {
   void _share(String text) {
     Clipboard.setData(ClipboardData(text: text));
     HapticFeedback.selectionClick();
+    Track.event('invite_share', {'via': 'share'});
     Native.share(text);
   }
 
   void _copy(String text, String toast) {
+    Track.event('invite_share', {'via': 'copy'});
     Clipboard.setData(ClipboardData(text: text));
     HapticFeedback.mediumImpact();
     setState(() => _copied = true);
@@ -143,7 +147,7 @@ class _InvitePageState extends State<InvitePage> {
               Row(children: [
                 Press(
                   onTap: () => Navigator.pop(context),
-                  child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
+                  child: Container(width: 44, height: 44, decoration: BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
                 ),
                 const SizedBox(width: 14),
                 Text(L('邀请好友', 'Invite friends'), style: ts(24, w: FontWeight.w800, ls: -.4)),
@@ -155,7 +159,7 @@ class _InvitePageState extends State<InvitePage> {
                   child: Center(child: Press(onTap: _load, child: Text(L('$_err · 点这里重试', '$_err · tap to retry'), style: ts(14, w: FontWeight.w600, c: C.red)))),
                 )
               else if (r == null)
-                const Padding(padding: EdgeInsets.only(top: 80), child: Center(child: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))))
+                Padding(padding: EdgeInsets.only(top: 80), child: Center(child: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))))
               else ...[
                 _hero(r),
                 const SizedBox(height: 12),
@@ -250,9 +254,9 @@ class _InvitePageState extends State<InvitePage> {
           height: 52,
           decoration: BoxDecoration(color: primary ? C.ink : C.surface, borderRadius: BorderRadius.circular(99)),
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 18, color: primary ? Colors.white : C.ink),
+            Icon(icon, size: 18, color: primary ? C.onInk : C.ink),
             const SizedBox(width: 6),
-            Text(label, style: ts(14.5, w: FontWeight.w800, c: primary ? Colors.white : C.ink)),
+            Text(label, style: ts(14.5, w: FontWeight.w800, c: primary ? C.onInk : C.ink)),
           ]),
         ),
       );
@@ -290,7 +294,7 @@ class _InvitePageState extends State<InvitePage> {
           padding: const EdgeInsets.symmetric(vertical: 28),
           child: Center(
             child: _listBusy
-                ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
+                ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
                 : Text(friends ? L('还没有好友。把链接发到群里试试', 'No friends yet. Try sharing the link in a group') : L('好友下单后，返利会出现在这里', 'Rewards show up here after friends buy'), style: ts(13.5, w: FontWeight.w500, c: C.muted)),
           ),
         ),
@@ -340,7 +344,7 @@ class _InvitePageState extends State<InvitePage> {
     Widget step(String n, String title, String body) => Padding(
           padding: const EdgeInsets.only(bottom: 14),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Container(width: 26, height: 26, alignment: Alignment.center, decoration: const BoxDecoration(color: C.ink, shape: BoxShape.circle), child: Text(n, style: ts(12.5, w: FontWeight.w800, c: Colors.white))),
+            Container(width: 26, height: 26, alignment: Alignment.center, decoration: BoxDecoration(color: C.ink, shape: BoxShape.circle), child: Text(n, style: ts(12.5, w: FontWeight.w800, c: C.onInk))),
             const SizedBox(width: 12),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

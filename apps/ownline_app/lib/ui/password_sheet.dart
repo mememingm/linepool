@@ -90,10 +90,10 @@ class _PasswordSheetState extends State<_PasswordSheet> {
         hintText: hint,
         hintStyle: ts(15, w: FontWeight.w500, c: C.muted),
         filled: true,
-        fillColor: const Color(0x0D000000),
+        fillColor: C.field,
         contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.ink, width: 1.6)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: C.ink, width: 1.6)),
       );
 
   Widget _field(TextEditingController c, String hint, {TextInputAction action = TextInputAction.next, bool eye = false}) => TextField(
@@ -149,8 +149,8 @@ class _PasswordSheetState extends State<_PasswordSheet> {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
                 child: _busy
-                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-                    : Text(_resetRequested ? L('好的', 'OK') : L('确认修改', 'Change password'), style: ts(16, w: FontWeight.w800, c: Colors.white)),
+                    ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
+                    : Text(_resetRequested ? L('好的', 'OK') : L('确认修改', 'Change password'), style: ts(16, w: FontWeight.w800, c: C.onInk)),
               ),
             ),
             Center(
@@ -171,7 +171,7 @@ class _PasswordSheetState extends State<_PasswordSheet> {
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(color: const Color(0x0D000000), borderRadius: BorderRadius.circular(16)),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Icon(Icons.mark_email_read_rounded, size: 20, color: C.ink),
+          Icon(Icons.mark_email_read_rounded, size: 20, color: C.ink),
           const SizedBox(width: 10),
           Expanded(child: Text(t, style: ts(14, w: FontWeight.w600, h: 1.5))),
         ]),

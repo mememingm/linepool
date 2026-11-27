@@ -117,7 +117,7 @@ export const ownlineErrorCodes = [
   'FORWARD_TARGET_SCOPE_INVALID', 'FORWARD_VERIFY_INVALID', 'FORWARD_DISABLED', 'FORWARD_DELIVERY_FAILED',
   'AGENT_REQUIRED', 'AGENT_CONNECTION_REQUIRED', 'STOCK_ORDER_NOT_FOUND',
   'SHOP_NOT_FOUND', 'SHOP_SLUG_TAKEN', 'SHOP_ALREADY_OPEN', 'OFFICIAL_SHOP_EXISTS',
-  'NUMBER_NOT_PENDING', 'RELIST_TOO_EARLY', 'DELIVERY_NOT_RETRYABLE', 'REASON_REQUIRED',
+  'NUMBER_NOT_PENDING', 'RELIST_TOO_EARLY', 'DELIVERY_NOT_RETRYABLE', 'REASON_REQUIRED', 'SESSION_CHANGED',
 ] as const;
 export const ownlineErrorCodeSchema = z.enum(ownlineErrorCodes);
 export type OwnlineErrorCode = z.infer<typeof ownlineErrorCodeSchema>;
@@ -709,7 +709,10 @@ export const ownlineAnalyticsReportSchema = z.object({
   from: analyticsDay, to: analyticsDay, interval: z.enum(['day', 'week']),
   availableSources: z.array(z.string()),
   funnel: analyticsFunnel, trialFunnel: analyticsFunnel,
-  periods: z.array(z.object({ start: analyticsDay, funnel: analyticsFunnel, trialFunnel: analyticsFunnel })),
+  periods: z.array(z.object({ start: analyticsDay,
+    /** Web only: visitors in this period who completed a rental in the same period. */
+    visitorsWhoRented: analyticsCount.optional(),
+    funnel: analyticsFunnel, trialFunnel: analyticsFunnel })),
   sources: z.array(z.object({ source: z.string(), medium: z.string().nullable(), campaign: z.string().nullable(),
     invite: z.string().nullable(), shopHost: z.string().nullable(),
     visitors: analyticsCount, signups: analyticsCount, firstOrders: analyticsCount, rechargeAmount: analyticsCount })),
@@ -721,3 +724,81 @@ export const ownlineAnalyticsReportSchema = z.object({
   failures: z.array(z.object({ event: z.enum(['number_hold', 'rent_fail']), reason: z.string(), count: analyticsCount })),
 });
 export type OwnlineAnalyticsReportData = z.infer<typeof ownlineAnalyticsReportSchema>;
+
+/**
+ * OwnLine Android app events (076, channel 'app'). The app batches events and posts them to `/ownline/events/app`;
+ * the server fills the account from the session. Props carry codes and numbers only — never a phone number, code,
+ * message text or email (strings are short tokens). Adding an event here needs no migration.
+ */
+export const ownlineAppEventNames = [
+  // lifecycle
+  'app_install', 'app_open', 'app_background', 'screen_view', 'app_error',
+  // sign-in
+  'auth_submit', 'auth_fail',
+  // getting a number
+  'pack_swipe', 'pack_open', 'pack_fail', 'pick_hold', 'topup_prompt',
+  // using a number
+  'wait_start', 'code_arrive', 'code_copy', 'number_copy',
+  // notifications
+  'notify_shown', 'notify_missed',
+  // card faces and preferences
+  'face_set', 'theme_set', 'lang_set',
+  // growth and support
+  'invite_share', 'feedback_send', 'update_prompt', 'update_start', 'update_fail',
+] as const;
+export type OwnlineAppEventName = typeof ownlineAppEventNames[number];
+export const ownlineAppScreens = ['login', 'inbox', 'numbers', 'packs', 'me', 'pick', 'topup', 'wallet', 'orders',
+  'invite', 'gallery', 'skin', 'renew', 'messages', 'trial', 'gift', 'feedback', 'update'] as const;
+const appPropKey = z.string().regex(/^[a-z][a-z0-9_]{0,23}$/);
+const appPropValue = z.union([z.string().max(40).regex(/^[A-Za-z0-9_.:+\-]*$/), z.number().finite(), z.boolean(), z.null()]);
+export const ownlineAppAnalyticsEventSchema = z.strictObject({
+  event: z.enum(ownlineAppEventNames),
+  session_id: uuid,
+  /** Milliseconds between the event and the upload (the server dates it; phone clocks are not trusted). */
+  ago_ms: z.number().int().min(0).max(3 * 86400000),
+  props: z.record(appPropKey, appPropValue).refine(props => Object.keys(props).length <= 12, 'Too many props').default({}),
+});
+export type OwnlineAppAnalyticsEvent = z.infer<typeof ownlineAppAnalyticsEventSchema>;
+export const ownlineAppAnalyticsBatchSchema = z.strictObject({
+  install_id: uuid,
+  app_version: z.string().regex(/^\d{1,3}\.\d{1,3}\.\d{1,3}(\+\d{1,6})?$/),
+  platform: z.enum(['android', 'ios']),
+  /** Phone maker, lowercase (realme, xiaomi…), for per-brand notification delivery. */
+  device: z.string().regex(/^[a-z0-9_-]{1,20}$/).nullish(),
+  lang: z.enum(['zh', 'en']).nullish(),
+  events: z.array(ownlineAppAnalyticsEventSchema).min(1).max(50),
+});
+export type OwnlineAppAnalyticsBatch = z.infer<typeof ownlineAppAnalyticsBatchSchema>;
+
+const appFunnel = z.array(z.object({
+  step: z.enum(['install', 'signed_in', 'shop_view', 'got_number', 'wait_start', 'first_code', 'code_copy']),
+  people: analyticsCount, conversion: z.number().min(0).max(1).nullable(),
+}));
+const deliveryCounts = z.object({ shown: analyticsCount, missed: analyticsCount, rate: z.number().min(0).max(1).nullable() });
+export const ownlineAppAnalyticsReportSchema = z.object({
+  from: analyticsDay, to: analyticsDay, interval: z.enum(['day', 'week']),
+  overview: z.object({
+    installs: analyticsCount, activeInstalls: analyticsCount, activeUsers: analyticsCount, sessions: analyticsCount,
+    medianSessionSeconds: analyticsSeconds.nullable(), signups: analyticsCount,
+  }),
+  periods: z.array(z.object({ start: analyticsDay, installs: analyticsCount, activeInstalls: analyticsCount,
+    activeUsers: analyticsCount, sessions: analyticsCount })),
+  /** Installs first seen in the range, followed to the end of the range. */
+  funnel: appFunnel,
+  /** Of those installs, how many opened the app again on day 1 / day 7 (UTC), among those old enough to have one. */
+  retention: z.object({ d1: analyticsCount, d1Eligible: analyticsCount, d7: analyticsCount, d7Eligible: analyticsCount }),
+  screens: z.array(z.object({ screen: z.string(), views: analyticsCount, installs: analyticsCount })),
+  packs: z.array(z.object({ tier: z.string(), swipes: analyticsCount, opens: analyticsCount, fails: analyticsCount })),
+  faces: z.array(z.object({ face: z.string(), opened: analyticsCount, firstTime: analyticsCount, chosen: analyticsCount })),
+  notifications: deliveryCounts.extend({
+    p50DelaySeconds: analyticsSeconds.nullable(), p90DelaySeconds: analyticsSeconds.nullable(),
+    batteryExempt: deliveryCounts, notExempt: deliveryCounts, notifyOffInstalls: analyticsCount,
+    byMaker: z.array(deliveryCounts.extend({ maker: z.string() })),
+  }),
+  versions: z.array(z.object({ version: z.string(), installs: analyticsCount })),
+  makers: z.array(z.object({ maker: z.string(), installs: analyticsCount })),
+  preferences: z.object({ dark: analyticsCount, light: analyticsCount, zh: analyticsCount, en: analyticsCount }),
+  failures: z.array(z.object({ event: z.string(), reason: z.string(), count: analyticsCount })),
+  errors: z.array(z.object({ kind: z.string(), count: analyticsCount, installs: analyticsCount })),
+});
+export type OwnlineAppAnalyticsReportData = z.infer<typeof ownlineAppAnalyticsReportSchema>;

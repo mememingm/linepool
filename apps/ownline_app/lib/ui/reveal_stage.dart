@@ -16,12 +16,12 @@ import '../core/i18n.dart';
 ///
 /// The buyer tears the strip along the dashed line, as before. What a press-and-hold reference taught us is used inside
 /// that same gesture, not instead of it:
-/// - the grade climbs while you tear, it isn't announced at the end: light leaks from the slit, white first; about 40%
-///   of the way it turns purple (稀有), about 75% gold (传说), each step one beat (colour, a pulse, a haptic, the word
-///   above the pack swaps). A 普通 pack stays white all the way.
+/// - tearing is the same for every grade (2026-11-26): white light from the slit, the same shake. Letting go early
+///   springs the strip back. Only once the strip is off does the light climb — white, then purple (稀有), then gold
+///   (传说), one beat each (colour, a pulse, a haptic) — for a fixed 1.35 s, then the card comes out. A buyer who stops
+///   halfway has learned nothing. No grade words or stars are shown anywhere.
 /// - the pack reacts more the higher it goes: it shakes harder and its foil lights up; the room dims as the strip comes
 ///   off, so the slit's light carries the scene.
-/// - letting go early springs the strip back and the grade falls back with it.
 /// - nothing cuts away: the card rises out of this pack's mouth standing up, turns to lie flat in the middle, confetti
 ///   comes out of the same mouth, and the empty pack sinks.
 /// - then the face's own world takes the room: 云雷's storm with a bolt as the card lands, 日蚀's corona spilling out from
@@ -58,11 +58,10 @@ const _blue = [Color(0xFF7FA8FF), Color(0xFFCFE0FF)];
 const _purple = [Color(0xFFA06BFF), Color(0xFFE7B8FF)];
 const _gold = [Color(0xFFFFC24A), Color(0xFFFFE3A0)];
 const _gradeColors = [_blue, _purple, _gold];
-const _gradeWord = ['普通', '稀有', '传说'];
-const _gradeWordEn = ['Common', 'Rare', 'Legendary'];
 
-/// How far along the tear the grade climbs.
-const _steps = [.4, .75];
+/// After the tear: when the light turns purple, then gold (if the pack goes that far), and when the card comes out.
+const _chargeSteps = [Duration(milliseconds: 420), Duration(milliseconds: 900)];
+const _chargeLength = Duration(milliseconds: 1350);
 
 /// The opening, in seconds from the moment the strip comes off.
 const _openSecs = 3.0;
@@ -84,6 +83,10 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
   double _tear = 0, _springFrom = 0;
   int _level = 0;
   bool _opened = false;
+
+  /// The strip is off but the card isn't out yet: the light from the mouth climbs to the grade (fixed length for
+  /// every grade, so the timing gives nothing away).
+  bool _charging = false;
   Rect? _local;
 
   String get _areaCode => widget.national.length >= 3 ? widget.national.substring(0, 3) : widget.national;
@@ -103,25 +106,43 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
     });
   }
 
+  /// Tearing looks and feels the same for every grade (2026-11-26: when the colour climbed during the tear, a buyer
+  /// could see a 普通 halfway and stop). The grade only shows once the strip is off — see [_charge].
   void _setTear(double v, {required bool dragging}) {
-    if (_opened) return;
+    if (_opened || _charging) return;
     if (dragging && (v * 10).floor() > (_tear * 10).floor()) HapticFeedback.selectionClick();
-    final level = math.min(_grade, _steps.where((s) => v >= s).length);
-    if (level > _level) {
-      HapticFeedback.mediumImpact();
-      _pop.forward(from: 0);
-    }
+    setState(() => _tear = v);
+    if (dragging && v >= .985) _charge();
+  }
+
+  /// The strip comes off; the slit's light climbs white → purple → gold as far as this pack goes, one beat per step,
+  /// then the card comes out. Same length for every grade.
+  void _charge() {
+    if (_charging || _opened) return;
     setState(() {
-      _tear = v;
-      _level = level;
+      _tear = 1;
+      _charging = true;
     });
-    if (dragging && v >= .985) _open();
+    HapticFeedback.heavyImpact();
+    for (var i = 0; i < _chargeSteps.length; i++) {
+      final level = i + 1;
+      _haptics.add(Timer(_chargeSteps[i], () {
+        if (!mounted || level > _grade) return;
+        HapticFeedback.mediumImpact();
+        _pop.forward(from: 0);
+        setState(() => _level = level);
+      }));
+    }
+    _haptics.add(Timer(_chargeLength, () {
+      if (mounted) _open();
+    }));
   }
 
   void _open() {
     if (_opened) return;
     _tear = 1;
     _opened = true;
+    _level = _grade;
     HapticFeedback.heavyImpact();
     // Land the face's big moment with the card: 日蚀's diamond ring, 云雷's bolt.
     if (widget.skin == Skin.eclipse) alignFaceClock(10, 6.95, _landAt);
@@ -172,7 +193,7 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
           final lit = !_opened ? math.max(widget.hint ? intro : 0.0, _tear * .8) : .8 + .15 * _seg(o, 0, .6) + (widget.skin == Skin.eclipse || widget.hint ? .05 * _seg(o, .6, 1.2) : 0);
           final dark = widget.hint ? math.max(lit, intro) : lit;
           return AnnotatedRegion<SystemUiOverlayStyle>(
-            value: dark > .4 ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+            value: dark > .4 || Look.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
             child: Stack(children: [
               Positioned.fill(child: IgnorePointer(child: CustomPaint(painter: _RoomPainter(dark: dark, eclipse: widget.skin == Skin.eclipse, lamp: _opened && !RoomArt.has(widget.skin) ? world : 0, centre: centre, card: Size(w, h))))),
               if (_opened && RoomArt.has(widget.skin) && world > 0)
@@ -183,13 +204,6 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
                 child: IgnorePointer(
                   child: CustomPaint(painter: _FxPainter(tear: _tear, level: _level, grade: _grade, opened: _opened, o: o, secs: _secs, pop: _pop.value, pack: pack, tempest: widget.skin == Skin.tempest, flakes: widget.skin == Skin.eclipse)),
                 ),
-              ),
-              // The grade word above the pack, swapping in one step as it climbs.
-              Positioned(
-                left: 0,
-                right: 0,
-                top: pack.top - 52,
-                child: IgnorePointer(child: Opacity(opacity: _seg(_tear, .05, .2) * (1 - _seg(o, 0, .3)), child: Center(child: _ClimbWord(level: _level, pop: _pop.value)))),
               ),
               if (widget.hint && !_opened)
                 Positioned(
@@ -207,8 +221,6 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
                     child: Transform.translate(
                       offset: Offset(0, (1 - _seg(o, 1.5, 1.95)) * -16),
                       child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        _GradeWord(_grade),
-                        const SizedBox(height: 8),
                         Text(widget.rare ? L('靓号', 'A lucky number') : L('你的新号码', 'Your new number'), style: ts(24, c: Colors.white)),
                         const SizedBox(height: 6),
                         Text(L('${info.kind == CityKind.generic ? '美国' : info.city} · 区号 $_areaCode${widget.days == null ? '' : ' · ${widget.days} 天'}', '${info.kind == CityKind.generic ? 'United States' : info.city} · area code $_areaCode${widget.days == null ? '' : ' · ${widget.days} days'}'), style: ts(13, w: FontWeight.w500, c: C.onInkMuted)),
@@ -284,9 +296,9 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
     );
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onHorizontalDragStart: _opened ? null : (_) => _spring.stop(),
-      onHorizontalDragUpdate: _opened ? null : (d) => _setTear((_tear + d.delta.dx / (pw * .9)).clamp(0.0, 1.0), dragging: true),
-      onHorizontalDragEnd: _opened
+      onHorizontalDragStart: _opened || _charging ? null : (_) => _spring.stop(),
+      onHorizontalDragUpdate: _opened || _charging ? null : (d) => _setTear((_tear + d.delta.dx / (pw * .9)).clamp(0.0, 1.0), dragging: true),
+      onHorizontalDragEnd: _opened || _charging
           ? null
           : (_) {
               // Let go early: the strip springs back and the grade falls back with it.
@@ -376,7 +388,7 @@ class _RevealStageState extends State<RevealStage> with TickerProviderStateMixin
           height: 56,
           alignment: Alignment.center,
           decoration: BoxDecoration(color: primary ? Colors.white : const Color(0x26FFFFFF), borderRadius: BorderRadius.circular(99)),
-          child: Text(t, style: ts(15, c: primary ? C.ink : Colors.white)),
+          child: Text(t, style: ts(15, c: primary ? C.black : Colors.white)),
         ),
       );
 }
@@ -531,43 +543,6 @@ class _FxPainter extends CustomPainter {
   bool shouldRepaint(_FxPainter o) => true;
 }
 
-/// Above the pack while tearing: the grade reached so far; it pops each time it climbs.
-class _ClimbWord extends StatelessWidget {
-  const _ClimbWord({required this.level, required this.pop});
-  final int level;
-  final double pop;
-
-  @override
-  Widget build(BuildContext context) {
-    final col = _gradeColors[level];
-    final bounce = 1 + .35 * math.sin(pop * math.pi) * (1 - pop);
-    return Transform.scale(
-      scale: bounce,
-      child: Text(
-        L(_gradeWord[level], _gradeWordEn[level].toUpperCase()),
-        style: ts(const [20.0, 22.0, 26.0][level], w: FontWeight.w800, c: col[1], ls: Lang.en ? 2 : 6).copyWith(shadows: [Shadow(color: col[0], blurRadius: 18)]),
-      ),
-    );
-  }
-}
-
-/// Above the reveal copy: the grade in a word, 普通 / 稀有 / 传说, in its colour (gold's in a gold gradient).
-class _GradeWord extends StatelessWidget {
-  const _GradeWord(this.grade);
-  final int grade;
-
-  @override
-  Widget build(BuildContext context) {
-    final word = L(_gradeWord[grade], _gradeWordEn[grade].toUpperCase());
-    final text = Text(grade == 2 ? '✦ $word ✦' : word, style: ts(const [13.0, 15.0, 20.0][grade], w: FontWeight.w800, c: grade == 0 ? _blue[1] : Colors.white, ls: grade == 2 ? 6 : 4));
-    return switch (grade) {
-      0 => Opacity(opacity: .8, child: text),
-      1 => ShaderMask(shaderCallback: (r) => const LinearGradient(colors: [Color(0xFFC9A6FF), Color(0xFFF0B8FF)]).createShader(r), child: text),
-      _ => ShaderMask(shaderCallback: (r) => const LinearGradient(colors: [Color(0xFFFFE7A8), Color(0xFFFFB648), Color(0xFFFFE7A8)]).createShader(r), child: text),
-    };
-  }
-}
-
 /// Under the reveal copy: which face this number got, with its tier in stars, in the grade's colour.
 class _FaceTag extends StatelessWidget {
   const _FaceTag({required this.skin, required this.isNew});
@@ -576,11 +551,10 @@ class _FaceTag extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tier = faceTier(skin);
-    final animated = isAnimatedFace(skin);
-    final gold = tier == 3;
+    // Only the face's name: no grade words or stars anywhere in the app (2026-11-26). The grade is in the light.
+    final gold = revealGrade(skin) == 2;
     final tint = _gradeColors[revealGrade(skin)][0];
-    final label = animated ? L('动态卡面 · ${skinNames[skin]}', 'Animated face · ${skinNames[skin]}') : L('静态卡面 · ${skinNames[skin]}', 'Static face · ${skinNames[skin]}');
+    final label = skinNames[skin] ?? '';
     return Row(mainAxisSize: MainAxisSize.min, children: [
       Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -590,10 +564,6 @@ class _FaceTag extends StatelessWidget {
           borderRadius: BorderRadius.circular(99),
         ),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          if (tier > 0) ...[
-            Text('★' * tier, style: ts(12, c: gold ? _gold[0] : Colors.white)),
-            const SizedBox(width: 6),
-          ],
           Text(label, style: ts(12.5, w: FontWeight.w700, c: Colors.white)),
         ]),
       ),

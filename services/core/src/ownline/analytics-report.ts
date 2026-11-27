@@ -6,7 +6,7 @@ import {
 import { Database } from '../database.js';
 
 type FunnelCounts<Step extends string> = Partial<Record<Step | `${Step}_from_previous`, number>>;
-type FunnelRow<Step extends string> = FunnelCounts<Step> & { bucket: string | null };
+type FunnelRow<Step extends string> = FunnelCounts<Step> & { bucket: string | null; visitors_who_rented?: number | null };
 type SourceRow = {
   source_key: string; medium: string | null; campaign: string | null; invite: string | null; shop_host: string | null;
   visitors: number; signups: number; first_orders: number; recharge_amount: number | string;
@@ -40,14 +40,14 @@ window_events AS (
   FROM ownline_analytics_events e CROSS JOIN params p
   WHERE e.created_at >= (p.from_day::timestamp AT TIME ZONE 'UTC')
     AND e.created_at < ((p.to_day + 1)::timestamp AT TIME ZONE 'UTC')
-    AND COALESCE(e.user_id::text, e.visitor_id::text) IS NOT NULL
+    AND COALESCE(e.user_id::text, e.visitor_id::text) IS NOT NULL AND e.channel = 'web'
 ),
 first_touch AS (
   SELECT DISTINCT ON (person) person, first_source
   FROM (
     SELECT COALESCE(e.user_id::text, e.visitor_id::text) AS person, e.first_source, e.created_at, e.id
     FROM ownline_analytics_events e CROSS JOIN params p
-    WHERE e.first_source IS NOT NULL AND COALESCE(e.user_id::text, e.visitor_id::text) IS NOT NULL
+    WHERE e.first_source IS NOT NULL AND e.channel = 'web' AND COALESCE(e.user_id::text, e.visitor_id::text) IS NOT NULL
       AND e.created_at >= (p.from_day::timestamp AT TIME ZONE 'UTC') - interval '180 days'
       AND e.created_at < ((p.to_day + 1)::timestamp AT TIME ZONE 'UTC')
   ) t ORDER BY person, created_at, id
@@ -103,7 +103,8 @@ SELECT bucket,
   count(*) FILTER (WHERE first_sms)::int AS first_sms,
   count(*) FILTER (WHERE rent_success AND first_sms)::int AS first_sms_from_previous,
   count(*) FILTER (WHERE renew)::int AS renew,
-  count(*) FILTER (WHERE first_sms AND renew)::int AS renew_from_previous
+  count(*) FILTER (WHERE first_sms AND renew)::int AS renew_from_previous,
+  count(*) FILTER (WHERE visit AND rent_success)::int AS visitors_who_rented
 FROM people GROUP BY bucket ORDER BY bucket NULLS LAST`;
 
 /** Trial outcomes belong to the claim's bucket, with follow-up events through the end of the report range. */
@@ -140,7 +141,7 @@ SELECT source_key, medium, campaign, invite, shop_host,
   count(DISTINCT person) FILTER (WHERE event = 'page_view')::int AS visitors,
   count(DISTINCT person) FILTER (WHERE event = 'signup')::int AS signups,
   count(DISTINCT person) FILTER (WHERE event = 'rent_success' AND props->>'is_first' = 'true')::int AS first_orders,
-  COALESCE(sum(CASE WHEN event = 'recharge_paid' AND props->>'amount' ~ '^\d+$'
+  COALESCE(sum(CASE WHEN event = 'recharge_paid' AND props->>'amount' ~ '^[0-9]+$'
     THEN (props->>'amount')::bigint ELSE 0 END), 0)::bigint AS recharge_amount
 FROM scoped GROUP BY source_key, medium, campaign, invite, shop_host
 ORDER BY visitors DESC, source_key, medium NULLS FIRST`;
@@ -178,17 +179,17 @@ invited AS (
 SELECT
   (SELECT count(DISTINCT person)::int FROM scoped WHERE event = 'invite_share') AS shares,
   (SELECT count(*)::int FROM invited) AS signups,
-  COALESCE((SELECT sum(CASE WHEN s.props->>'price' ~ '^\d+$' THEN (s.props->>'price')::bigint ELSE 0 END)
+  COALESCE((SELECT sum(CASE WHEN s.props->>'price' ~ '^[0-9]+$' THEN (s.props->>'price')::bigint ELSE 0 END)
     FROM scoped s JOIN invited i ON i.person = s.person AND s.created_at > i.signed_at
     WHERE s.event IN ('rent_success', 'renew', 'pack_buy')), 0)::bigint AS spend,
-  COALESCE((SELECT sum(CASE WHEN s.props->>'cash_spend' ~ '^\d+$' THEN (s.props->>'cash_spend')::bigint ELSE 0 END)
+  COALESCE((SELECT sum(CASE WHEN s.props->>'cash_spend' ~ '^[0-9]+$' THEN (s.props->>'cash_spend')::bigint ELSE 0 END)
     FROM scoped s JOIN invited i ON i.person = s.person AND s.created_at > i.signed_at
     WHERE s.event IN ('rent_success', 'renew', 'pack_buy')), 0)::bigint AS cash_spend`;
 
 const smsSql = `${sourceCte},
 durations AS (
   SELECT (props->>'seconds')::numeric AS seconds FROM scoped
-  WHERE event = 'first_sms' AND props->>'seconds' ~ '^\d+(\.\d+)?$'
+  WHERE event = 'first_sms' AND props->>'seconds' ~ '^[0-9]+([.][0-9]+)?$'
 )
 SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY seconds) AS p50,
   percentile_cont(0.9) WITHIN GROUP (ORDER BY seconds) AS p90,
@@ -261,6 +262,7 @@ export class OwnlineAnalyticsReport {
         const row = funnelByBucket.get(start);
         return {
           start,
+          visitorsWhoRented: int(row?.visitors_who_rented),
           funnel: steps(STEPS, row),
           trialFunnel: steps(TRIAL_STEPS, { ...trialByBucket.get(start), visit: row?.visit }),
         };

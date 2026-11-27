@@ -57,6 +57,7 @@ import { OwnlineAnalyticsContextInterceptor } from './analytics-context.js';
 import { OwnlineAuthAnalyticsInterceptor } from './auth-analytics.js';
 import { OwnlineAnalyticsController, OwnlineAdminAnalyticsController } from './analytics-controller.js';
 import { OwnlineAnalyticsReport } from './analytics-report.js';
+import { OwnlineAppAnalyticsReport } from './analytics-app-report.js';
 import { OwnlineAppDownloadController, OwnlineAppDownloads } from './app-download.js';
 
 /**
@@ -73,7 +74,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns, OwnlineFeedback,
-    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppDownloads,
+    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAppDownloads,
     ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,

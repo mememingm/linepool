@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../core/theme.dart';
+
 /// Two soft colour fields behind the page that follow the current card (or pack).
 class Ambient {
   static final notifier = ValueNotifier<List<Color>>(const [Color(0xFF7457FF), Color(0xFFFF4FB8)]);
@@ -46,11 +48,13 @@ class AmbientView extends StatelessWidget {
           curve: Curves.easeOutCubic,
           builder: (_, col, _) {
             final k = col ?? c;
+            // On the dark page the same colour reads twice as loud: soften it.
+            final f = Look.dark ? .55 : 1.0;
             final inner = (w / 2 - spread) / rw;
             return DecoratedBox(
               decoration: BoxDecoration(
                 gradient: RadialGradient(
-                  colors: [k.withValues(alpha: .55), k.withValues(alpha: .55), k.withValues(alpha: .27), k.withValues(alpha: 0)],
+                  colors: [k.withValues(alpha: .55 * f), k.withValues(alpha: .55 * f), k.withValues(alpha: .27 * f), k.withValues(alpha: 0)],
                   stops: [0, inner.clamp(0.0, .6), (w / 2) / rw, 1],
                 ),
               ),

@@ -13,11 +13,12 @@ export default function App() {
 
 function SiteRoutes() {
   const site = useSite();
-  const [address, setAddress] = useState(() => window.location.pathname + window.location.search);
+  // Keep the fragment in the address so a new reset token is a real route change (W16).
+  const [address, setAddress] = useState(() => window.location.pathname + window.location.search + window.location.hash);
   useEffect(() => {
     const sync = () => {
       normalizeAddress();
-      setAddress(window.location.pathname + window.location.search);
+      setAddress(window.location.pathname + window.location.search + window.location.hash);
     };
     window.addEventListener('popstate', sync);
     window.addEventListener('hashchange', sync);
@@ -29,14 +30,15 @@ function SiteRoutes() {
     };
   }, []);
   // One page_view per buyer route change; the tracker folds identifiers into templates and drops non-buyer pages.
-  useEffect(() => { track('page_view', {}); }, [address, site.kind]);
-  const path = address.split('?')[0]!;
+  const page = address.split('#')[0]!;
+  const path = page.split('?')[0]!;
+  useEffect(() => { track('page_view', {}); }, [page, site.kind]);
   if (site.kind === 'SHOP' && /^\/(agent|admin|s)(\/|$)/.test(path)) return <SiteNotFound />;
   if (site.kind === 'SHOP' && path === '/') return <ShopHome />;
   // OwnLine pages: home, buy flow, buyer, agent, admin and the white-label shop preview.
   const ownline = ownlineRoute(path);
   if (ownline) return ownline;
   if (path === '/login' || path === '/register') return <Suspense fallback={null}><AuthPage key={path} register={path === '/register'} /></Suspense>;
-  if (path === '/forgot-password' || path === '/reset-password') return <Suspense fallback={null}><WelcomePasswordRecovery key={path} reset={path === '/reset-password'} /></Suspense>;
+  if (path === '/forgot-password' || path === '/reset-password') return <Suspense fallback={null}><WelcomePasswordRecovery key={address} reset={path === '/reset-password'} /></Suspense>;
   return <main className="lp-site-not-found"><h1>页面不存在</h1><p>这个页面已移除或地址不正确。</p><a href="/">返回首页</a></main>;
 }

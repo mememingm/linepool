@@ -31,6 +31,22 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(null)
                 }
+                // Once: the system's "let this app run in the background" dialog (see the manifest note).
+                "askBackground" -> {
+                    val pm = getSystemService(android.os.PowerManager::class.java)
+                    if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                        try {
+                            @android.annotation.SuppressLint("BatteryLife")
+                            val ask = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName"))
+                            startActivity(ask)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    } else {
+                        result.success(false)
+                    }
+                }
                 "waitStart" -> {
                     try {
                         Waiting.start(
@@ -50,13 +66,20 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "code" -> {
-                    Waiting.code(
+                    result.success(Waiting.code(
                         applicationContext,
                         title = call.argument<String>("title") ?: "",
                         body = call.argument<String>("body") ?: "",
+                        sub = call.argument<String>("sub"),
                         code = call.argument<String>("code"),
                         copyLabel = call.argument<String>("copyLabel"),
-                    )
+                        account = call.argument<String>("account"),
+                        demo = call.argument<Boolean>("demo") == true,
+                    ))
+                }
+                "drainNativeEvents" -> result.success(Waiting.pendingCopies(applicationContext))
+                "ackNativeEvents" -> {
+                    Waiting.ackCopies(applicationContext, call.argument<List<String>>("ids") ?: emptyList())
                     result.success(null)
                 }
                 "share" -> {
@@ -66,6 +89,15 @@ class MainActivity : FlutterActivity() {
                 }
                 "installInvite" -> result.success(readInstallInvite())
                 "device" -> result.success("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")
+                // For analytics: can a code notification show, and is the app exempt from battery freezing.
+                "health" -> {
+                    val pm = getSystemService(android.os.PowerManager::class.java)
+                    result.success(mapOf(
+                        "notify" to (Build.VERSION.SDK_INT < 24 || getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() != false),
+                        "battery" to (pm?.isIgnoringBatteryOptimizations(packageName) == true),
+                        "maker" to Build.MANUFACTURER.lowercase(),
+                    ))
+                }
                 else -> result.notImplemented()
             }
         }

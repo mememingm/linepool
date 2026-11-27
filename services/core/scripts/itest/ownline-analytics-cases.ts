@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ownlineAnalyticsReportSchema } from '@linepool/contracts/ownline';
+import { ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema } from '@linepool/contracts/ownline';
 import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
 import { OwnlineAnalyticsRetention } from '../../src/ownline/analytics-retention.js';
 import type { Database } from '../../src/database.js';
@@ -459,6 +459,129 @@ export async function runOwnlineAnalyticsTests(db: Database, environment: Enviro
           WHERE table_schema='itest_lp_074_check' AND table_name='ownline_analytics_events'`);
         assert.equal(rowCount, 0, '074 must not create ownline_analytics_events when app.site_id is linepool');
         await client.query('DROP SCHEMA itest_lp_074_check CASCADE');
+      });
+    });
+
+    const install = randomUUID();
+    const appHeaders = { 'X-Install-Id': install, 'X-App-Version': '0.7.6+22', 'X-App-Platform': 'android', 'X-App-Device': 'realme', 'X-App-Lang': 'zh' };
+    const appBatch = (...events: Array<Record<string, unknown>>) => ({
+      install_id: install, app_version: '0.7.6+22', platform: 'android', device: 'realme', lang: 'zh',
+      events: events.map(event => ({ session_id: randomUUID(), ago_ms: 0, props: {}, ...event })),
+    });
+
+    await test('OWA10 an app batch is stored on channel app, dated by the server, and rejects free text', async () => {
+      const response = await call(server, '/ownline/events/app', {
+        method: 'POST', origin,
+        body: appBatch({ event: 'app_install', props: { invite: false, upgrade: false } }, { event: 'app_open', ago_ms: 60_000, props: { cold: true, notify: true, battery: false, dark: false } },
+          { event: 'screen_view', props: { screen: 'packs' } }),
+      });
+      assert.equal(response.status, 200, response.text);
+      assert.equal(data<{ accepted: number }>(response).accepted, 3);
+      const { rows: stored } = await db.query<{ event: string; source_kind: string; channel: string; user_id: string | null;
+        app_version: string; platform: string; device: string; created_at: Date }>(`SELECT event,source_kind,channel,user_id,app_version,
+        platform,device,created_at FROM ownline_analytics_events WHERE install_id=$1 ORDER BY id`, [install]);
+      assert.deepEqual(stored.map(row => row.event), ['app_install', 'app_open', 'screen_view']);
+      for (const row of stored) {
+        assert.equal(row.source_kind, 'APP');
+        assert.equal(row.channel, 'app');
+        assert.equal(row.user_id, null, 'a signed-out app batch has no account');
+        assert.equal(row.app_version, '0.7.6+22');
+        assert.equal(row.platform, 'android');
+        assert.equal(row.device, 'realme');
+      }
+      const drift = Date.now() - 60_000 - stored[1]!.created_at.getTime();
+      assert.ok(Math.abs(drift) < 30_000, 'ago_ms dates the event on the server clock');
+
+      for (const [label, body] of [
+        ['free-text prop', appBatch({ event: 'code_copy', props: { body: 'Your code is 123456' } })],
+        ['unknown event', appBatch({ event: 'rent_success' })],
+        ['bad install id', { ...appBatch({ event: 'app_open' }), install_id: 'nope' }],
+        ['future ago', appBatch({ event: 'app_open', ago_ms: 4 * DAY })],
+      ] as const) {
+        const rejected = await call(server, '/ownline/events/app', { method: 'POST', origin, body });
+        assert.equal(rejected.status, 400, `${label} must be rejected: ${rejected.text}`);
+      }
+      const signedIn = await call(server, '/ownline/events/app', {
+        method: 'POST', origin, cookie: buyerCookie, body: { ...appBatch({ event: 'app_open' }), install_id: randomUUID() },
+      });
+      assert.equal(signedIn.status, 200, signedIn.text);
+      assert.equal(await count(db, `FROM ownline_analytics_events WHERE channel='app' AND event='app_open' AND user_id IS NOT NULL`), 1,
+        'a signed-in batch takes the account from the session');
+    });
+
+    await test('OWA11 app sign-up links the install and app rentals are recorded on channel app, not on the web report', async () => {
+      const email = `itest-analytics-app-${randomUUID()}@example.invalid`;
+      const register = await call(server, '/auth/register', {
+        method: 'POST', origin, headers: appHeaders,
+        body: { email, password: `Itest-Analytics-${randomUUID()}-Pass1!`, displayName: 'Analytics app' },
+      });
+      assert.equal(register.status, 201, register.text);
+      const userId = data<{ id: string }>(register).id;
+      const cookie = sessionCookie(register, environment.cookieName);
+      const deadline = Date.now() + 3000;
+      while (await count(db, `FROM ownline_analytics_events WHERE event='signup' AND user_id=$1`, [userId]) === 0 && Date.now() < deadline) await delay(25);
+      const { rows: [signup] } = await db.query<{ channel: string; install_id: string; visitor_id: string | null }>(
+        `SELECT channel,install_id,visitor_id FROM ownline_analytics_events WHERE event='signup' AND user_id=$1`, [userId]);
+      assert.deepEqual(signup, { channel: 'app', install_id: install, visitor_id: null });
+      assert.equal(await count(db, `FROM ownline_analytics_events WHERE install_id=$1 AND source_kind='APP' AND user_id IS NULL`, [install]), 0,
+        'earlier signed-out events of this install are linked to the account');
+
+      await fund(db, userId, 100_000);
+      const [numberId] = await catalogNumberIds(db, server);
+      assert.ok(numberId, 'a clean catalog number is available');
+      const offer = await call(server, `/ownline/catalog/numbers/${numberId}`);
+      const plan = data<{ plans: Array<{ days: number; quoteVersion: number }> }>(offer).plans.find(item => item.days === 30)!;
+      const hold = await call(server, '/ownline/holds', { method: 'POST', cookie, origin, headers: appHeaders, body: { numberId } });
+      assert.equal(hold.status, 201, hold.text);
+      const order = await call(server, '/ownline/orders', {
+        method: 'POST', cookie, origin, headers: appHeaders, idempotencyKey: randomUUID(),
+        body: { holdId: data<{ id: string }>(hold).id, planDays: plan.days, quoteVersion: plan.quoteVersion },
+      });
+      assert.ok([200, 201].includes(order.status), order.text);
+      const { rows: rentals } = await db.query<{ channel: string; install_id: string; app_version: string }>(`SELECT channel,install_id,app_version
+        FROM ownline_analytics_events WHERE event='rent_success' AND user_id=$1`, [userId]);
+      assert.deepEqual(rentals, [{ channel: 'app', install_id: install, app_version: '0.7.6+22' }]);
+
+      await call(server, '/ownline/events/app', {
+        method: 'POST', origin, cookie,
+        body: appBatch({ event: 'number_copy', props: { kind: 'number' } },
+          { event: 'notify_shown', props: { delay_s: 4, demo: false, waiting: true, outcome: 'posted', battery: true } },
+          { event: 'notify_missed', props: { delay_s: 300, waiting: true, outcome: 'not_posted', battery: false } },
+          { event: 'pack_open', props: { tier: '3-10', face: 'tide', new: true, lucky: false } },
+          { event: 'app_error', props: { kind: 'StateError', where: 'flutter' } }),
+      });
+
+      const today = new Date().toISOString().slice(0, 10);
+      const app = await call(server, `/ownline/admin/analytics/app?from=${today}&to=${today}`, { cookie: adminCookie });
+      assert.equal(app.status, 200, app.text);
+      const report = ownlineAppAnalyticsReportSchema.parse(data(app));
+      assert.ok(report.overview.installs >= 1);
+      const step = (name: string) => report.funnel.find(item => item.step === name)!.people;
+      assert.ok(step('install') >= 1 && step('signed_in') >= 1 && step('got_number') >= 1 && step('wait_start') >= 1);
+      assert.equal(report.notifications.shown, 1);
+      assert.equal(report.notifications.missed, 1);
+      assert.equal(report.notifications.batteryExempt.rate, 1);
+      assert.equal(report.notifications.notExempt.rate, 0);
+      assert.equal(report.faces.find(face => face.face === 'tide')?.firstTime, 1);
+      assert.equal(report.errors[0]?.kind, 'StateError');
+      assert.equal((await call(server, `/ownline/admin/analytics/app?from=${today}&to=${today}`, { cookie: buyerCookie })).status, 403);
+
+      const web = await call(server, `/ownline/admin/analytics?from=${today}&to=${today}`, { cookie: adminCookie });
+      assert.equal(web.status, 200, web.text);
+      ownlineAnalyticsReportSchema.parse(data(web));
+      const { rows: [mixed] } = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ownline_analytics_events
+        WHERE channel='web' AND user_id=$1`, [userId]);
+      assert.equal(mixed!.n, 0, 'app business events never land on the web channel');
+    });
+
+    await test('OWA12 076 is a no-op on LinePool', async () => {
+      const sql = readFileSync(new URL('../../../../db/migrations/076_ownline_app_analytics.sql', import.meta.url), 'utf8');
+      await db.transaction(async client => {
+        await client.query('CREATE SCHEMA itest_lp_076_check');
+        await client.query('SET LOCAL search_path TO itest_lp_076_check');
+        await client.query("SET LOCAL app.site_id = 'linepool'");
+        await client.query(sql);
+        await client.query('DROP SCHEMA itest_lp_076_check CASCADE');
       });
     });
   } finally {

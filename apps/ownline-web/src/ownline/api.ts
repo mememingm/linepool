@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { userSchema, type User } from '@linepool/contracts';
+import { paginatedResponseSchema, userSchema, type User } from '@linepool/contracts';
 import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema } from '@linepool/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
-  ownlineAnalyticsReportSchema, type OwnlineAnalyticsQuery,
+  ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema, type OwnlineAnalyticsQuery,
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
@@ -33,7 +33,23 @@ export function answerLost(error: unknown): boolean {
 const errorSchema = z.object({ error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }) });
 
 type SmsRead = 'inbox' | 'number';
-type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT'; body?: unknown; idempotent?: boolean | string; signal?: AbortSignal; smsRead?: SmsRead };
+type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE' | 'PUT'; body?: unknown; idempotent?: boolean | string; signal?: AbortSignal; smsRead?: SmsRead; anyUser?: boolean };
+
+/**
+ * P1-04: the account this tab is showing. Every signed-in request carries it, and the server answers 409
+ * SESSION_CHANGED when the browser cookie now belongs to someone else (signed in as another account in another tab),
+ * so a stale tab never shows, marks read or writes another account's data. The tab then reloads as the current account.
+ */
+let expectedUserId: string | null = null;
+let sessionChangeHandled = false;
+export function setExpectedUser(id: string | null) { expectedUserId = id; }
+export function expectedUserHeaders(): Record<string, string> { return expectedUserId ? { 'X-Ownline-Expect-User': expectedUserId } : {}; }
+function onSessionChanged() {
+  expectedUserId = null;
+  if (sessionChangeHandled) return;
+  sessionChangeHandled = true;
+  window.location.reload();
+}
 // All lease IDs share the number-message limit. Pagination and manual refresh respect the same cooldown.
 const smsCooldown = new Map<SmsRead, { until: number; error: OwnlineApiError }>();
 
@@ -48,7 +64,7 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
     const cooldown = smsCooldown.get(smsRead);
     if (cooldown && Date.now() < cooldown.until) throw cooldown.error;
   }
-  const headers: Record<string, string> = { Accept: 'application/json', ...visitorHeaders() };
+  const headers: Record<string, string> = { Accept: 'application/json', ...visitorHeaders(), ...(options.anyUser ? {} : expectedUserHeaders()) };
   if (options.body !== undefined) headers['Content-Type'] = options.body instanceof Blob ? options.body.type : 'application/json';
   if (options.idempotent) headers['Idempotency-Key'] = typeof options.idempotent === 'string' ? options.idempotent : idempotencyKey();
   let response: Response;
@@ -69,6 +85,7 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
     const error = parsed.success
       ? new OwnlineApiError(response.status, parsed.data.error.code, parsed.data.error.message, parsed.data.error.details)
       : new OwnlineApiError(response.status, response.status === 429 ? 'RATE_LIMITED' : response.status >= 500 ? 'SERVICE_UNAVAILABLE' : 'REQUEST_FAILED', L('服务暂不可用', 'Service unavailable'));
+    if (error.status === 409 && error.code === 'SESSION_CHANGED') onSessionChanged();
     if (smsRead && error.status === 429) {
       const retryAfter = response.headers.get('Retry-After');
       const now = Date.now();
@@ -167,7 +184,7 @@ const referralPage = <T extends z.ZodTypeAny>(item: T) => z.object({ data: z.obj
 
 export const api = {
   // shared auth / account (same routes as every site)
-  me: (signal?: AbortSignal) => request('/auth/me', data(userSchema), { signal }).then(r => r.data as User),
+  me: (signal?: AbortSignal) => request('/auth/me', data(userSchema), { signal, anyUser: true }).then(r => r.data as User),
   logout: () => request('/auth/logout', data(z.object({ loggedOut: z.boolean() })), { method: 'POST' }),
   adminSession: (signal?: AbortSignal) => request('/admin/session', data(z.unknown()), { signal }),
   updateProfile: (displayName: string) => request('/account/profile', data(z.unknown()), { method: 'PATCH', body: { displayName } }),
@@ -254,8 +271,13 @@ export const api = {
   pcSession: (signal?: AbortSignal) => request('/pc/session', data(pcSessionSchema), { signal }).then(r => r.data),
   /** Imported messages per day in the browser's time zone, for the console trend chart. */
   pcMessagesDaily: (days: number, signal?: AbortSignal) => request(`/pc/messages/daily${q({ days, tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`, z.object({ data: z.array(z.object({ day: z.string(), count: z.number() })) }), { signal }).then(r => r.data),
-  pcMessages: (numberId?: string, signal?: AbortSignal) => request(`/pc/messages${q({ numberId, pageSize: 50 })}`, z.object({ data: z.array(pcMessageSchema) }).passthrough(), { signal }).then(r => r.data),
-  pcWait: (numberId: string | null, waiting: boolean) => request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting } }).then(r => r.data),
+  /** One server page of messages; `totalItems`/`totalPages` describe every message on the connection. */
+  pcMessages: (input: { numberId?: string; page?: number } = {}, signal?: AbortSignal) =>
+    request(`/pc/messages${q({ numberId: input.numberId, page: input.page ?? 1, pageSize: 50 })}`, paginatedResponseSchema(pcMessageSchema), { signal, smsRead: 'number' })
+      .then(r => ({ items: r.data, page: r.pagination.page, pageSize: r.pagination.pageSize, totalItems: r.pagination.totalItems, totalPages: r.pagination.totalPages })),
+  /** `expectedWaitingUntil` scopes a stop to the wait the caller saw, so a stale cleanup cannot end a newer wait. */
+  pcWait: (numberId: string | null, waiting: boolean, expectedWaitingUntil?: string | null) =>
+    request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting, expectedWaitingUntil } }).then(r => r.data),
   pcAuthStart: (purpose: 'AGENT_LOGIN' | 'REAUTHORIZE') => request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
   agentNumbers: (signal?: AbortSignal) => request('/ownline/agent/numbers', R.agentNumbers, { signal }).then(r => r.data.items),
   agentPcWebhook: (signal?: AbortSignal) => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { signal }).then(r => r.data),
@@ -305,6 +327,8 @@ export const api = {
   // admin
   adminAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics${q(query)}`, data(ownlineAnalyticsReportSchema), { signal }).then(r => r.data),
+  adminAppAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/app${q(query)}`, data(ownlineAppAnalyticsReportSchema), { signal }).then(r => r.data),
   adminOverview: (signal?: AbortSignal) => request('/ownline/admin/overview', R.adminOverview, { signal }).then(r => r.data),
   adminNumbers: (params: { status?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),

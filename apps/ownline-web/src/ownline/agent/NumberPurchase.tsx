@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, PackagePlus, RefreshCw, ShoppingCart } from 'lucide-react';
-import type { OwnlinePurchaseOrder, OwnlinePurchasePlan, OwnlinePurchaseQuote } from '@linepool/contracts/ownline';
-import { OwnlineApiError, answerLost, api, errorText, idempotencyKey } from '../api';
+import { ownlinePurchaseQuoteSchema, type OwnlinePurchaseOrder, type OwnlinePurchasePlan, type OwnlinePurchaseQuote } from '@linepool/contracts/ownline';
+import { OwnlineApiError, api, errorText, idempotencyKey } from '../api';
 import { Button, ErrorBox, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel, Pill, SkeletonRows, type Tone } from '../console/kit';
 import { L } from '../i18n';
@@ -42,53 +42,133 @@ const REASONS: Record<string, string> = {
   PURCHASE_RESULT_UNKNOWN: L('号码服务没有及时回应，不确定是否已下单。再点一次只会查询这一单，不会重复购买。', 'The number service did not answer in time. Clicking again only checks this order — it will not buy twice.'),
   RATE_LIMITED: L('操作太频繁，请稍等片刻。', 'Too many requests; wait a moment.'),
 };
-const reasonText = (error: unknown) => error instanceof OwnlineApiError && REASONS[error.code] ? REASONS[error.code] : errorText(error);
+const reasonText = (error: unknown) => error instanceof OwnlineApiError && REASONS[error.code] ? REASONS[error.code]
+  : error instanceof Error ? error.message : errorText(error);
 const blockText = (code: string) => REASONS[code] ?? code;
+
+/** PinClode refused this quote outright; no order can exist for it. Everything else (lost answer, 429, renewal, re-auth) leaves the result unknown. */
+const DEFINITE_REJECTION: Record<string, true> = {
+  QUOTE_EXPIRED: true, PRICE_CHANGED: true, CAPACITY_CHANGED: true, PLAN_UNAVAILABLE: true,
+  INSUFFICIENT_BALANCE: true, APPLICATION_PURCHASE_NOT_ALLOWED: true,
+};
+const QUOTE_INVALID: Record<string, true> = { QUOTE_EXPIRED: true, PRICE_CHANGED: true, CAPACITY_CHANGED: true };
+function definiteRejection(error: unknown): error is OwnlineApiError {
+  return error instanceof OwnlineApiError && DEFINITE_REJECTION[error.code] === true;
+}
+
+/** The quote and key of a confirmation whose answer never arrived, kept per agent account until the order result is definite. */
+type PendingPurchase = { key: string; quote: OwnlinePurchaseQuote };
+const pendingStorageKey = (accountId: string) => `ownline.agent.number-purchase.pending.v1:${accountId}`;
+function readPending(accountId: string): PendingPurchase | null {
+  const raw = localStorage.getItem(pendingStorageKey(accountId));
+  if (raw === null) return null;
+  try {
+    const saved: unknown = JSON.parse(raw);
+    if (!saved || typeof saved !== 'object' || !('key' in saved) || !('quote' in saved)) throw new Error('invalid pending purchase');
+    if (typeof saved.key !== 'string' || !saved.key || saved.key.length > 120) throw new Error('invalid pending purchase');
+    return { key: saved.key, quote: ownlinePurchaseQuoteSchema.parse(saved.quote) };
+  } catch {
+    // An unreadable record cannot replay the original key; drop it instead of blocking the page forever.
+    try { localStorage.removeItem(pendingStorageKey(accountId)); } catch { /* storage may be unavailable */ }
+    return null;
+  }
+}
+/** Writes before the request: a lost answer or a closed tab then still has the original key. Throws when storage is unavailable. */
+function savePending(accountId: string, pending: PendingPurchase) {
+  localStorage.setItem(pendingStorageKey(accountId), JSON.stringify(pending));
+}
+/** Remove only this attempt, never a newer one another tab may have recorded. */
+function clearPending(accountId: string, key: string) {
+  try {
+    const raw = localStorage.getItem(pendingStorageKey(accountId));
+    if (raw === null) return;
+    const saved: unknown = JSON.parse(raw);
+    if (saved && typeof saved === 'object' && 'key' in saved && saved.key === key) localStorage.removeItem(pendingStorageKey(accountId));
+  } catch { /* an unreadable record is cleared on the next read */ }
+}
 
 /**
  * 获取号码: buy numbers through the number service without leaving the workbench. PinClode quotes, charges the
  * agent's own PinClode balance and writes the cards; delivered numbers sync into the inventory. Renewal stays the
  * account owner's choice on PinClode.
  */
-export function NumberPurchasePage({ onDelivered }: { onDelivered: () => void }) {
+export function NumberPurchasePage({ accountId, onDelivered }: { accountId: string; onDelivered: () => void }) {
   useTitle(L('获取号码', 'Get numbers'));
   const plans = useLoad(signal => api.purchasePlans(signal), []);
-  const [planId, setPlanId] = useState<string | null>(null);
-  const [quantity, setQuantity] = useState(1);
-  const [quote, setQuote] = useState<OwnlinePurchaseQuote | null>(null);
+  // A confirmation whose answer never arrived owns this page until its result is definite; it survives reloads.
+  const [pending, setPending] = useState<PendingPurchase | null>(() => readPending(accountId));
+  const [planId, setPlanId] = useState<string | null>(() => pending?.quote.planId ?? null);
+  const [quantity, setQuantity] = useState(() => pending?.quote.quantity ?? 1);
+  const [quote, setQuote] = useState<OwnlinePurchaseQuote | null>(() => pending?.quote ?? null);
   const [busy, setBusy] = useState<'quote' | 'order' | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [placed, setPlaced] = useState<string | null>(null);
   const [listTick, setListTick] = useState(0);
   // One key per quote, kept across retries after a lost answer so PinClode replays the same order.
-  const attempt = useRef<{ quoteId: string; key: string } | null>(null);
-  const [unknown, setUnknown] = useState(false);
+  const attempt = useRef<{ quoteId: string; key: string } | null>(pending ? { quoteId: pending.quote.quoteId, key: pending.key } : null);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+  const selection = useRef({ planId, quantity });
+  selection.current = { planId, quantity };
+  const quoteSeq = useRef(0);
 
   useEffect(() => { if (!planId && plans.data?.length) setPlanId(plans.data[0]!.planId); }, [plans.data, planId]);
   const plan = plans.data?.find(p => p.planId === planId) ?? null;
 
   const getQuote = async () => {
-    if (!plan) return;
-    setBusy('quote'); setError(null); setQuote(null); setUnknown(false);
-    try { setQuote(await api.purchaseQuote({ planId: plan.planId, quantity })); }
-    catch (e) { setError(e); }
-    finally { setBusy(null); }
+    if (!plan || pendingRef.current) return;
+    const requested = { planId: plan.planId, quantity };
+    const seq = ++quoteSeq.current;
+    setBusy('quote'); setError(null); setQuote(null);
+    try {
+      const result = await api.purchaseQuote(requested);
+      if (seq !== quoteSeq.current || pendingRef.current) return;
+      const current = selection.current;
+      if (current.planId !== requested.planId || current.quantity !== requested.quantity) return;
+      if (result.planId !== requested.planId || result.quantity !== requested.quantity) {
+        setError(new Error(L('报价与当前选择不一致，请重新获取报价。', 'The quote does not match your current choice; get a new quote.')));
+        return;
+      }
+      setQuote(result);
+    } catch (e) {
+      if (seq === quoteSeq.current && !pendingRef.current) setError(e);
+    } finally { if (seq === quoteSeq.current) setBusy(null); }
   };
 
   const placeOrder = async () => {
-    if (!quote) return;
-    if (attempt.current?.quoteId !== quote.quoteId) attempt.current = { quoteId: quote.quoteId, key: idempotencyKey() };
+    if (!quote || busy || quote.planId !== planId || quote.quantity !== quantity) {
+      if (quote && (quote.planId !== planId || quote.quantity !== quantity)) {
+        setQuote(null);
+        setError(new Error(L('当前选择与报价不一致，请重新获取报价。', 'Your choice and quote differ; get a new quote.')));
+      }
+      return;
+    }
+    const record: PendingPurchase = pending && pending.quote.quoteId === quote.quoteId ? pending
+      : { key: attempt.current?.quoteId === quote.quoteId ? attempt.current.key : idempotencyKey(), quote };
+    // Persist before sending: a lost answer or a closed tab must still find the original quote and key.
+    try { savePending(accountId, record); }
+    catch {
+      // A key already held for this same attempt can still be replayed even if storage just became unavailable.
+      if (pending?.key !== record.key) {
+        setError(new Error(L('浏览器无法保存这一笔确认信息，请在允许本地存储后重试。', 'This browser could not save the pending confirmation. Allow local storage and try again.')));
+        return;
+      }
+    }
+    attempt.current = { quoteId: quote.quoteId, key: record.key };
+    setPending(record);
     setBusy('order'); setError(null);
     try {
-      const order = await api.purchaseOrder({ quoteId: quote.quoteId }, attempt.current.key);
-      attempt.current = null; setUnknown(false);
-      setQuote(null); setPlaced(order.orderId); setListTick(t => t + 1);
+      const order = await api.purchaseOrder({ quoteId: quote.quoteId }, record.key);
+      clearPending(accountId, record.key);
+      attempt.current = null; setPending(null); setQuote(null);
+      setPlaced(order.orderId); setListTick(t => t + 1);
     } catch (e) {
-      const lost = answerLost(e) || (e instanceof OwnlineApiError && e.code === 'PURCHASE_RESULT_UNKNOWN');
-      if (!lost) attempt.current = null;
-      setUnknown(lost);
+      if (definiteRejection(e)) {
+        clearPending(accountId, record.key);
+        attempt.current = null; setPending(null);
+        if (QUOTE_INVALID[e.code]) setQuote(null);
+      }
       setError(e);
-      if (e instanceof OwnlineApiError && ['QUOTE_EXPIRED', 'PRICE_CHANGED', 'CAPACITY_CHANGED'].includes(e.code)) setQuote(null);
     } finally { setBusy(null); }
   };
 
@@ -103,19 +183,21 @@ export function NumberPurchasePage({ onDelivered }: { onDelivered: () => void })
             : !plans.data.length ? <Empty icon={PackagePlus} title={L('暂时没有可买的套餐', 'No plans available right now')} />
               : <>
                 <div className="ol-purchase-plans" role="radiogroup" aria-label={L('套餐', 'Plan')}>
-                  {plans.data.map(p => <PlanOption key={p.planId} plan={p} selected={p.planId === planId} onSelect={() => { setPlanId(p.planId); setQuote(null); setError(null); }} />)}
+                  {plans.data.map(p => <PlanOption key={p.planId} plan={p} selected={p.planId === planId} disabled={busy !== null || pending !== null}
+                    onSelect={() => { if (busy || pending) return; setPlanId(p.planId); setQuote(null); setError(null); }} />)}
                 </div>
                 <div className="ol-row" style={{ gap: 12, marginTop: 16, alignItems: 'center', flexWrap: 'wrap' }}>
                   <label className="ol-muted" htmlFor="ol-purchase-qty">{L('数量', 'Quantity')}</label>
-                  <input id="ol-purchase-qty" className="ol-input" type="number" min={1} max={100} value={quantity} style={{ width: 96 }}
-                    onChange={e => { setQuantity(Math.max(1, Math.min(100, Math.floor(Number(e.target.value) || 1)))); setQuote(null); }} />
-                  <Button variant={quote ? 'ghost' : 'primary'} onClick={() => void getQuote()} disabled={!plan || busy !== null}>
-                    {busy === 'quote' ? L('正在报价…', 'Quoting…') : quote ? L('重新报价', 'Re-quote') : L('获取报价', 'Get quote')}
+                  <input id="ol-purchase-qty" className="ol-input" type="number" min={1} max={100} value={quantity} style={{ width: 96 }} disabled={busy !== null || pending !== null}
+                    onChange={e => { if (busy || pending) return; setQuantity(Math.max(1, Math.min(100, Math.floor(Number(e.target.value) || 1)))); setQuote(null); }} />
+                  <Button variant={quote ? 'ghost' : 'primary'} onClick={() => void getQuote()} disabled={!plan || busy !== null || pending !== null}>
+                    {busy === 'quote' ? L('正在报价…', 'Quoting…') : pending ? L('原单待确认', 'Pending confirmation') : quote ? L('重新报价', 'Re-quote') : L('获取报价', 'Get quote')}
                   </Button>
                 </div>
-                {quote && <QuoteBox quote={quote} busy={busy === 'order'} unknown={unknown} onConfirm={() => void placeOrder()} />}
-                {error != null && <div style={{ marginTop: 12 }}><Notice tone={unknown ? 'warn' : 'bad'}>{reasonText(error)}</Notice></div>}
               </>}
+        {pending && <div style={{ marginTop: 16 }}><Notice tone="warn">{L('上一笔购买的结果还未确认，已保留原报价和确认键。结果明确前不能改套餐、数量或重新报价；「查询这一单」只会核对原单，不会再次扣费。', 'The last purchase is still unconfirmed; its quote and key are kept. Until the result is definite you can\'t change the plan, quantity or re-quote. "Check this order" only checks the original order.')}</Notice></div>}
+        {quote && <QuoteBox quote={quote} busy={busy === 'order'} unknown={pending !== null} onConfirm={() => void placeOrder()} />}
+        {error != null && <div style={{ marginTop: 12 }}><Notice tone={pending ? 'warn' : 'bad'}>{reasonText(error)}</Notice></div>}
       </Panel>
       <Panel span={5} title={L('最近订单', 'Recent orders')} action={<Button size="sm" variant="quiet" onClick={() => setListTick(t => t + 1)}><RefreshCw size={14} aria-hidden="true" /></Button>}>
         <OrderList tick={listTick} onOpen={setPlaced} />
@@ -125,8 +207,8 @@ export function NumberPurchasePage({ onDelivered }: { onDelivered: () => void })
   </>;
 }
 
-function PlanOption({ plan, selected, onSelect }: { plan: OwnlinePurchasePlan; selected: boolean; onSelect: () => void }) {
-  return <button type="button" role="radio" aria-checked={selected} className={`ol-purchase-plan${selected ? ' is-selected' : ''}`} onClick={onSelect}>
+function PlanOption({ plan, selected, disabled, onSelect }: { plan: OwnlinePurchasePlan; selected: boolean; disabled: boolean; onSelect: () => void }) {
+  return <button type="button" role="radio" aria-checked={selected} disabled={disabled} className={`ol-purchase-plan${selected ? ' is-selected' : ''}`} onClick={onSelect}>
     <b>{plan.planName}</b>
     <span className="ol-muted">{L(`激活费 ${money(plan.activationUnitMicro)} · 首月托管 ${money(plan.firstMonthHostingUnitMicro)}，每个号码`, `Activation ${money(plan.activationUnitMicro)} · first month ${money(plan.firstMonthHostingUnitMicro)}, per number`)}</span>
   </button>;

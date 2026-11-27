@@ -12,6 +12,7 @@ import 'topup_page.dart';
 import 'widgets.dart';
 import 'zoom_route.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 /// Opens self-pick; completes with the new lease id when a number was bought.
 Future<String?> openPick(BuildContext context, AppState s) {
@@ -46,6 +47,7 @@ class _PickPageState extends State<PickPage> {
   @override
   void initState() {
     super.initState();
+    Track.screen('pick');
     widget.state.api.areas().then((a) {
       if (mounted) setState(() => _areas = a.where((x) => x.available > 0).toList());
     }).catchError((Object _) {/* the area chip just offers 任意 */});
@@ -172,8 +174,8 @@ class _PickPageState extends State<PickPage> {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                     decoration: BoxDecoration(color: _area == a?.code ? C.ink : C.surface, borderRadius: BorderRadius.circular(14)),
                     child: Text.rich(TextSpan(children: [
-                      TextSpan(text: a == null ? L('任意', 'Any') : a.code, style: ts(15, w: FontWeight.w800, c: _area == a?.code ? Colors.white : C.ink)),
-                      if (a != null) TextSpan(text: '  ${_city(a.code, a.city)}${a.available}${L(' 个', '')}', style: ts(12, w: FontWeight.w500, c: _area == a.code ? C.onInkMuted : C.muted)),
+                      TextSpan(text: a == null ? L('任意', 'Any') : a.code, style: ts(15, w: FontWeight.w800, c: _area == a?.code ? C.onInk : C.ink)),
+                      if (a != null) TextSpan(text: '  ${_city(a.code, a.city)}${a.available}${L(' 个', '')}', style: ts(12, w: FontWeight.w500, c: _area == a.code ? C.onInkSecondary : C.muted)),
                     ])),
                   ),
                 ),
@@ -224,7 +226,7 @@ class _PickPageState extends State<PickPage> {
         Row(children: [
           Press(
             onTap: () => Navigator.pop(context),
-            child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
+            child: Container(width: 44, height: 44, decoration: BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
           ),
           const SizedBox(width: 14),
           Text(L('自选号码', 'Pick a number'), style: ts(24, w: FontWeight.w800, ls: -.4)),
@@ -238,9 +240,9 @@ class _PickPageState extends State<PickPage> {
               padding: const EdgeInsets.symmetric(horizontal: 14),
               decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(16)),
               child: Row(children: [
-                Text(_area == null ? L('区号 · 任意', 'Area · any') : L('区号 · $_area', 'Area · $_area'), style: ts(14, w: FontWeight.w800, c: Colors.white)),
+                Text(_area == null ? L('区号 · 任意', 'Area · any') : L('区号 · $_area', 'Area · $_area'), style: ts(14, w: FontWeight.w800, c: C.onInk)),
                 const SizedBox(width: 2),
-                const Icon(Icons.expand_more_rounded, size: 18, color: Colors.white),
+                Icon(Icons.expand_more_rounded, size: 18, color: C.onInk),
               ]),
             ),
           ),
@@ -255,7 +257,7 @@ class _PickPageState extends State<PickPage> {
               decoration: InputDecoration(
                 hintText: L('想要的数字，如 888', 'Digits you want, e.g. 888'),
                 hintStyle: ts(14, w: FontWeight.w500, c: C.muted),
-                prefixIcon: const Icon(Icons.search_rounded, color: C.muted),
+                prefixIcon: Icon(Icons.search_rounded, color: C.muted),
                 suffixIcon: _digits.text.isEmpty
                     ? null
                     : IconButton(
@@ -263,12 +265,12 @@ class _PickPageState extends State<PickPage> {
                           _digits.clear();
                           _search();
                         },
-                        icon: const Icon(Icons.close_rounded, size: 18, color: C.muted)),
+                        icon: Icon(Icons.close_rounded, size: 18, color: C.muted)),
                 filled: true,
                 fillColor: C.surface,
                 contentPadding: const EdgeInsets.symmetric(vertical: 15),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.ink, width: 1.6)),
+                focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: C.ink, width: 1.6)),
               ),
             ),
           ),
@@ -282,7 +284,7 @@ class _PickPageState extends State<PickPage> {
 
   Widget _foot() {
     if (_err != null) return Press(onTap: () => _search(), child: Text(L('$_err · 点这里重试', '$_err · tap to retry'), style: ts(13.5, w: FontWeight.w600, c: C.red)));
-    if (_loading) return const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink));
+    if (_loading) return SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink));
     if (_items.isEmpty) {
       return Column(children: [
         Text(_query.isNotEmpty ? L('没有包含 $_query 的号码', 'No number contains $_query') : (_area != null ? L('这个区号暂时没有可选号码', 'No numbers in this area code right now') : L('暂时没有可选号码', 'No numbers available right now')), style: ts(15, w: FontWeight.w700)),
@@ -316,7 +318,7 @@ class _PickPageState extends State<PickPage> {
               Text(n.firstDays != null ? L('剩 ${n.firstDays} 天', '${n.firstDays} days left') : n.planDays.map((d) => L('$d 天', '$d days')).join(' / '), style: ts(12.5, w: FontWeight.w600, c: C.muted)),
             ]),
             const SizedBox(width: 4),
-            const Icon(Icons.chevron_right_rounded, color: C.muted),
+            Icon(Icons.chevron_right_rounded, color: C.muted),
           ]),
         ),
       ),
@@ -609,7 +611,7 @@ class _BuySheetState extends State<_BuySheet> {
         Text(h?.expiresAt == null ? city : L('$city · 已为你保留到 ${_hm(h!.expiresAt!.toLocal())}', '$city · held for you until ${_hm(h.expiresAt!.toLocal())}'), style: ts(13, w: FontWeight.w500, c: C.muted)),
         const SizedBox(height: 18),
         if (h == null && _err == null)
-          const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Center(child: CircularProgressIndicator(strokeWidth: 2.4, color: C.ink)))
+          Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Center(child: CircularProgressIndicator(strokeWidth: 2.4, color: C.ink)))
         else if (h != null) ...[
           for (var i = 0; i < h.plans.length; i++) ...[
             Press(
@@ -623,8 +625,8 @@ class _BuySheetState extends State<_BuySheet> {
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: Row(children: [
-                  Expanded(child: Text(_planLabel(h.plans[i]), style: ts(15, w: FontWeight.w700, c: i == _sel ? Colors.white : C.ink))),
-                  Text(usd(h.plans[i].points), style: ts(16, w: FontWeight.w800, c: i == _sel ? Colors.white : C.ink)),
+                  Expanded(child: Text(_planLabel(h.plans[i]), style: ts(15, w: FontWeight.w700, c: i == _sel ? C.onInk : C.ink))),
+                  Text(usd(h.plans[i].points), style: ts(16, w: FontWeight.w800, c: i == _sel ? C.onInk : C.ink)),
                 ]),
               ),
             ),
@@ -644,8 +646,8 @@ class _BuySheetState extends State<_BuySheet> {
               alignment: Alignment.center,
               decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
               child: _busy
-                  ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-                  : Text(_unknown ? L('查询这一单的结果', 'Check this order') : (short ? L('余额不足 · 去充值', 'Low balance · top up') : L('支付 ${usd(p.points)}', 'Pay ${usd(p.points)}')), style: ts(15.5, w: FontWeight.w800, c: Colors.white)),
+                  ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
+                  : Text(_unknown ? L('查询这一单的结果', 'Check this order') : (short ? L('余额不足 · 去充值', 'Low balance · top up') : L('支付 ${usd(p.points)}', 'Pay ${usd(p.points)}')), style: ts(15.5, w: FontWeight.w800, c: C.onInk)),
             ),
           ),
           const SizedBox(height: 10),

@@ -89,12 +89,16 @@ export default function AuthPage({ register }: { register: boolean }) {
   const [codeBusy, setCodeBusy] = useState(false);
   const [codeNotice, setCodeNotice] = useState('');
   const [resendIn, setResendIn] = useState(0);
+  const [codeConfigFailed, setCodeConfigFailed] = useState(false);
+  const [codeConfigAttempt, setCodeConfigAttempt] = useState(0);
   useEffect(() => {
     if (!register) return;
     const controller = new AbortController();
-    api.registerEmailRequired({ signal: controller.signal }).then(result => setCodeRequired(result.data.required)).catch(() => undefined);
+    setCodeConfigFailed(false);
+    api.registerEmailRequired({ signal: controller.signal }).then(result => setCodeRequired(result.data.required))
+      .catch(() => { if (!controller.signal.aborted) setCodeConfigFailed(true); });
     return () => controller.abort();
-  }, [register]);
+  }, [register, codeConfigAttempt]);
   useEffect(() => {
     if (resendIn <= 0) return;
     const timer = window.setTimeout(() => setResendIn(value => value - 1), 1000);
@@ -122,7 +126,7 @@ export default function AuthPage({ register }: { register: boolean }) {
       const result = await api.me({ signal });
       if (!signal?.aborted) {
         setCurrentUser(result.data);
-        if (!switchingAccount) navigate(brand.isShop ? '/app' : loginDestination(result.data), true);
+        if (!switchingAccount) navigate(loginDestination(result.data, brand.isShop), true);
       }
     } catch (cause) {
       if (signal?.aborted) return;
@@ -148,9 +152,12 @@ export default function AuthPage({ register }: { register: boolean }) {
       setPassword(''); setConfirmation('');
       queryClient.clear();
       await primeWorkspace(result.data);
-      navigate(brand.isShop ? '/app' : loginDestination(result.data), true);
-    } catch (cause) { trackAuthFail(authFailReason(cause)); setFailure(apiMessage(cause)); }
-    finally { setBusy(false); }
+      navigate(loginDestination(result.data, brand.isShop), true);
+    } catch (cause) {
+      // The config request may have failed even though the server still requires a code: reveal the form and let the buyer retry.
+      if (cause instanceof LinepoolApiError && cause.code === 'EMAIL_CODE_REQUIRED') setCodeRequired(true);
+      trackAuthFail(authFailReason(cause)); setFailure(apiMessage(cause));
+    } finally { setBusy(false); }
   }
   const switchTo = (next: 'login' | 'register') => navigate(AUTH_PATHS[next] + window.location.search);
   const trackCaps = (event: KeyboardEvent<HTMLInputElement>) => setCapsLock(event.getModifierState('CapsLock'));
@@ -164,7 +171,7 @@ export default function AuthPage({ register }: { register: boolean }) {
   const score = strength(password);
   const scoreLabel = ['太短', '一般', '良好', '强', '很强'][score]!;
   const error = failure || connection;
-  const cancelDestination = currentUser ? loginDestination(currentUser) : '/';
+  const cancelDestination = currentUser ? loginDestination(currentUser, brand.isShop) : '/';
   const cancelLabel = currentUser?.role === 'ADMIN' ? '返回管理后台' : currentUser?.authKind === 'PINCLODE' ? '取消切换，返回代理中心' : currentUser ? '返回工作台' : '返回首页';
 
   return <div className="lp-home lp-auth" lang={p.locale}>
@@ -224,6 +231,7 @@ export default function AuthPage({ register }: { register: boolean }) {
                 {register && password && <span className="lp-strength" data-score={score} aria-label={`${t('密码强度')}：${t(scoreLabel)}`}>{[0, 1, 2, 3].map(index => <i key={index} data-on={index < score || undefined} />)}<small>{t(scoreLabel)}</small></span>}
               </div>
               {register && <label className="lp-line-field"><span className="lp-line-field-row">{t('确认密码')}{confirmation && confirmation === password && <Check size={15} className="lp-line-ok" aria-label={t('密码一致')} />}</span><input name="confirmPassword" type="password" autoComplete="new-password" required maxLength={72} placeholder={t('再次输入密码')} value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
+              {register && codeConfigFailed && !codeRequired && <p className="lp-line-hint" role="status">{p.locale === 'en-US' ? 'Could not load the email-code settings.' : '邮箱验证码配置读取失败。'}{' '}<button type="button" className="lp-auth-link" onClick={() => setCodeConfigAttempt(value => value + 1)}>{t('重试')}</button></p>}
               {error && <p id="lp-auth-error" className="lp-auth-error" role="alert">{t(error)}</p>}
               {connection
                 ? <button type="button" className="lp-pass-submit" onClick={() => void checkSession()}><span>{t('重新连接')}</span><RefreshCw size={17} /></button>

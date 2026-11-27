@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,6 +11,8 @@ import 'digest.dart';
 import 'models.dart';
 import 'i18n.dart';
 import 'native.dart';
+import 'theme.dart';
+import 'track.dart';
 
 // The older faces stay in the enum only so their drawing code compiles; since 2026-11-24 nothing offers or assigns them.
 enum Skin { aurora, holo, noir, city, paper, glass, gold, print, stars, passport, sky, titanium, street, cloud, guofeng, crimson, twin, hill, silver, tide, gilt, trail, eclipse, shark, gate, airmail, frost, sunlit, tempest }
@@ -75,10 +79,14 @@ Map<Skin, String> get skinNames => {
 
 /// A new SMS that carries a code, raised while the app is open.
 class Arrival {
-  Arrival(this.lease, this.msg, {this.demo = false});
+  Arrival(this.lease, this.msg, {this.demo = false, this.background = false});
   final Lease lease;
   final Msg msg;
   final bool demo;
+
+  /// True when the app found the message while it was in the background. The notification decision is taken from
+  /// this snapshot, not from the app's state when the asynchronous post finishes (the user may have returned).
+  final bool background;
 }
 
 /// App-wide state: session, numbers, their messages and per-number card skins.
@@ -124,6 +132,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _waitEnd;
   String? _waitingLeaseId;
   bool _background = false;
+
+  // Analytics (core/track.dart): the last real wait for a code, and the last stretch in the background, so a code
+  // that arrived while the system had frozen the app can be told apart from one whose notification showed. Both
+  // records are scoped: a wait only counts for its own number and window, and a miss only inside a background stretch.
+  ({String leaseId, DateTime start})? _lastWait;
+  ({DateTime start, DateTime end})? _lastBackground;
+  DateTime? _backgroundSince;
+  final Set<String> _notified = {};
+  bool _drainingNative = false;
   bool get _waiting => _waitEnd?.isActive ?? false;
   ({Future<void> future, bool full})? _sync;
   final Set<String> _pendingMessages = {};
@@ -132,7 +149,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> start() async {
     WidgetsBinding.instance.addObserver(this);
-    _arrivals.stream.listen(_notifyInBackground);
+    _arrivals.stream.listen(_deliverArrival);
     final scope = session;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -158,7 +175,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       // Open instantly with what this phone saw last time; the network refresh follows.
       final cached = _prefs!.getString('cache:user');
       if (cached != null && hasSession) {
-        user = User.fromJson(jsonDecode(cached) as Map<String, dynamic>);
+        _setUser(jsonDecode(cached) as Map<String, dynamic>);
         _restoreCache();
       } else if (hasSession) {
         // Signed in before this cache existed: give the server a moment before showing the welcome screen.
@@ -174,6 +191,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (!_isCurrent(scope)) return;
     booting = false;
     notifyListeners();
+    unawaited(Track.opened(cold: true, signedIn: user != null, dark: Look.dark));
+    unawaited(_drainNative());
     unawaited(_revalidate(scope));
   }
 
@@ -253,8 +272,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  String? get _accountId => user?.raw['id']?.toString();
+
   void _setUser(Map<String, dynamic> raw) {
     user = User.fromJson(raw);
+    Track.setAccount(_accountId);
     _prefs?.setString('cache:user', jsonEncode(raw));
   }
 
@@ -331,6 +353,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final cookies = api.clearSession(revoke: revoke);
     final scope = session;
     user = null;
+    Track.setAccount(null);
     leases = [];
     _messageExpiry?.cancel();
     messages.clear();
@@ -344,6 +367,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _markRetryAt.clear();
     _pendingMessages.clear();
     _sync = null;
+    _lastWait = null;
+    _lastBackground = null;
+    _notified.clear();
     offline = false;
     error = null;
     _poll?.cancel();
@@ -360,17 +386,17 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> login(String email, String password) async {
-    await _authenticate(() => api.login(email, password));
+    await _authenticate(() => api.login(email, password), mode: 'login');
   }
 
   Future<void> register({required String email, required String password, required String displayName, String? emailCode, String? invite}) async {
     await _authenticate(() async {
       if (invite != null) await api.setInvite(invite);
       return api.register(email: email, password: password, displayName: displayName, emailCode: emailCode);
-    });
+    }, mode: 'register');
   }
 
-  Future<void> _authenticate(Future<Map<String, dynamic>> Function() submit) async {
+  Future<void> _authenticate(Future<Map<String, dynamic>> Function() submit, {required String mode}) async {
     if (user != null || _authenticating) throw const SessionChanged();
     _authenticating = true;
     final clear = Future.wait<void>([api.clearSession(revoke: true), _clearCache()]);
@@ -378,7 +404,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await Future.wait([clear, _sessionCleanup]);
       if (!_isCurrent(scope)) throw const SessionChanged();
-      final raw = await submit();
+      final Map<String, dynamic> raw;
+      try {
+        raw = await submit();
+      } on ApiError catch (e) {
+        Track.event('auth_fail', {'mode': mode, 'reason': e.code});
+        rethrow;
+      }
+      Track.event('auth_submit', {'mode': mode, 'success': true});
       if (!_isCurrent(scope)) throw const SessionChanged();
       _setUser(raw);
       offline = false;
@@ -534,10 +567,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final quiet = <Msg>[];
     for (final m in items.reversed) {
       if (!_seen.add(m.id) || m.code == null) continue;
+      _trackCode(l, m);
       // A full refresh only presents its newest code, but any new code for the waiting number ends its wait.
       if (_waitingLeaseId == l.id) _stopWaiting();
       if (announce) {
-        _arrivals.add(Arrival(l, m));
+        _arrivals.add(Arrival(l, m, background: _background));
       } else {
         quiet.add(m);
       }
@@ -584,13 +618,25 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      final since = _backgroundSince;
+      if (_background && since != null) {
+        _lastBackground = (start: since, end: DateTime.now());
+        unawaited(Track.opened(cold: false, signedIn: user != null, dark: Look.dark));
+      }
+      _backgroundSince = null;
       _background = false;
+      // Copies made from a notification while the process was gone wait on the phone until now.
+      unawaited(_drainNative());
       _expireMessageContent(rebuild: true);
       // The balance too: a top-up made on the website meanwhile must not be refused here as "not enough".
       refreshUser();
       refresh();
       _startPolling();
     } else if (state == AppLifecycleState.paused) {
+      if (!_background) {
+        _backgroundSince = DateTime.now();
+        Track.backgrounded();
+      }
       _background = true;
       // While waiting for a code the poller keeps going (the foreground service keeps the process alive).
       if (!_waiting) _poll?.cancel();
@@ -599,9 +645,15 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The user copied [l]'s number to sign up somewhere: listen for its code for [waitWindow], in the background too.
   /// The service has to start now, while the app is on screen (Android refuses to start it from the background).
-  void waitForCode(Lease l) {
+  /// [demo] starts the same service for a sample code but is not a real wait: it never scopes codes or misses.
+  void waitForCode(Lease l, {bool demo = false}) {
     if (user == null) return;
     Native.askNotify();
+    final prefs = _prefs;
+    if (prefs != null && prefs.getBool('askedBackground') != true) {
+      prefs.setBool('askedBackground', true);
+      Native.askBackground();
+    }
     Native.waitStart(
       '+1 ${formatNational(l.national)}',
       title: L('等验证码中', 'Waiting for a code'),
@@ -610,6 +662,21 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _waitEnd?.cancel();
     _waitingLeaseId = l.id;
     _waitEnd = Timer(waitWindow, _stopWaiting);
+    if (!demo) _lastWait = (leaseId: l.id, start: DateTime.now());
+    Track.event('wait_start', {'notify': Track.notifyOn, 'battery': Track.batteryExempt, 'demo': demo});
+  }
+
+  /// Copies [l]'s number, then waits for its code. Only a clipboard write the phone accepted is the user's action:
+  /// it is what starts the wait and the only case that records `number_copy`.
+  Future<bool> copyNumber(Lease l) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: l.number));
+    } catch (_) {
+      return false;
+    }
+    Track.event('number_copy', {'kind': 'number'});
+    waitForCode(l);
+    return true;
   }
 
   void _stopWaiting() {
@@ -620,16 +687,117 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (_background) _poll?.cancel();
   }
 
-  void _notifyInBackground(Arrival a) {
-    if (!_background) return;
+  /// A code found while the app was in the background: ask Android to post it and record what Android actually did.
+  /// Called from the background snapshot on [Arrival]; a refused post is reported with its outcome and, during a real
+  /// wait, counts as the miss it is. Each message is attempted once.
+  Future<void> _deliverArrival(Arrival a) async {
+    if (!a.background) return;
     final code = a.msg.code;
     if (code == null) return;
-    Native.code(
-      title: L('${a.msg.who.label} 验证码 $code', '${a.msg.who.label} code $code'),
-      body: L('发至 ${formatNational(a.lease.national)}${a.demo ? ' · 演示' : ''}', 'To ${formatNational(a.lease.national)}${a.demo ? ' · demo' : ''}'),
+    if (!_notified.add(a.msg.id)) return;
+    final waiting = !a.demo && _inWait(a.lease, a.msg);
+    // Laid out like the phone's own code notifications (2026-11-26): who sent it on top, the code alone underneath,
+    // and which of your numbers it went to as small print in the header ("发至 202…" read as part of the message).
+    final tail = a.lease.national.length >= 4 ? a.lease.national.substring(a.lease.national.length - 4) : a.lease.national;
+    final post = await Native.code(
+      title: a.msg.who.label,
+      body: code,
+      sub: L('尾号 $tail${a.demo ? ' · 演示' : ''}', 'ending $tail${a.demo ? ' · demo' : ''}'),
       copyLabel: L('复制', 'Copy'),
       code: code,
+      demo: a.demo,
+      account: _accountId,
     );
+    Track.event('notify_shown', {
+      'posted': post.posted,
+      'outcome': post.outcome,
+      'delay_s': _late(a.msg.receivedAt),
+      'demo': a.demo,
+      'waiting': waiting,
+      'battery': Track.batteryExempt,
+    });
+    if (!post.posted && waiting) {
+      Track.event('notify_missed', {
+        'delay_s': _late(a.msg.receivedAt),
+        'waiting': true,
+        'scoped': true,
+        'outcome': post.outcome,
+        'battery': Track.batteryExempt,
+      });
+    }
+  }
+
+  /// Seconds between a message's arrival on the server and now (never negative; phone clocks drift).
+  static int _late(DateTime receivedAt) => math.max(0, DateTime.now().difference(receivedAt).inSeconds);
+
+  /// Whether [m] belongs to the last real wait: its own number and a time inside that wait's window. The small
+  /// slack before the start covers phone/server clock drift; nothing outside it counts as that wait.
+  bool _inWait(Lease l, Msg m) {
+    final wait = _lastWait;
+    if (wait == null || wait.leaseId != l.id) return false;
+    final at = m.receivedAt;
+    return !at.isBefore(wait.start.subtract(const Duration(seconds: 30))) && at.difference(wait.start) <= waitWindow;
+  }
+
+  /// A real code this phone sees for the first time: one funnel arrival per code, and the code that arrived during
+  /// the last background stretch for the waiting number without a notification (the app was frozen, found on return).
+  void _trackCode(Lease l, Msg m) {
+    final at = m.receivedAt;
+    final wait = _lastWait;
+    final inWait = _inWait(l, m);
+    // A first full load also returns the newest page of old codes. Only a code that just arrived is a funnel arrival;
+    // anything older was already received before this app could observe it.
+    if (!at.isBefore(DateTime.now().subtract(waitWindow))) {
+      Track.event('code_arrive', {
+        'fg': !_background,
+        if (inWait && wait != null) 'waited_s': math.max(0, at.difference(wait.start).inSeconds),
+        if (inWait) 'seen_after_s': _late(at),
+      });
+    }
+    final gone = _lastBackground;
+    if (!inWait || _background || gone == null || _notified.contains(m.id)) return;
+    if (at.isBefore(gone.start) || !at.isBefore(gone.end)) return;
+    Track.event('notify_missed', {
+      'delay_s': _late(at),
+      'waiting': true,
+      'scoped': true,
+      'outcome': 'not_posted',
+      'battery': Track.batteryExempt,
+    });
+  }
+
+  /// Hands over copies made by Android while no Flutter engine was alive. Each stays tied to the account whose
+  /// notification it came from, so it can only upload with that account's session; a row is dropped from the phone
+  /// only after [Track.eventAt] wrote it to the analytics queue.
+  Future<void> _drainNative() async {
+    if (_drainingNative) return;
+    _drainingNative = true;
+    try {
+      final acked = <String>[];
+      for (final e in await Native.nativeEvents()) {
+        final id = e['id'];
+        if (id is! String) continue;
+        final name = e['name'];
+        final account = e['account'];
+        final at = e['at'];
+        if (name is! String || account is! String || account.isEmpty || at is! int) {
+          acked.add(id); // malformed: it can never become an event
+          continue;
+        }
+        final props = e['props'] is Map ? (e['props'] as Map).cast<String, Object?>() : const <String, Object?>{};
+        try {
+          await Track.eventAt(name, props, DateTime.fromMillisecondsSinceEpoch(at), accountId: account);
+          acked.add(id);
+        } catch (_) {
+          // Leave it for the next drain.
+        }
+      }
+      if (acked.isNotEmpty) await Native.ackEvents(acked);
+    } catch (_) {
+      // Analytics only; no screen depends on it.
+    } finally {
+      _drainingNative = false;
+    }
   }
 
   Skin skinOf(Lease l) {
@@ -646,6 +814,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void setSkin(Lease l, Skin s) {
+    if (_skins[l.id] != s) Track.event('face_set', {'face': s.name});
     _skins[l.id] = s;
     _prefs?.setString('skin:${l.id}', s.name);
     notifyListeners();
@@ -725,14 +894,14 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void demoArrival(Lease l, {bool later = false}) {
     if (later) {
       // Like a real code: the waiting service keeps the app alive in the background, so the notification can show.
-      waitForCode(l);
+      waitForCode(l, demo: true);
       Timer(const Duration(seconds: 5), () => demoArrival(l));
       return;
     }
     const samples = [('Discord', 'Your Discord security code is 384920', '384920'), ('Google', 'G-662190 is your Google verification code', '662190'), ('Tinder', 'Your Tinder code is 1314', '1314')];
     final s = samples[DateTime.now().second % samples.length];
     final m = Msg(id: 'demo-${DateTime.now().microsecondsSinceEpoch}', sender: '22395', body: s.$2, code: s.$3, receivedAt: DateTime.now(), readAt: null);
-    _arrivals.add(Arrival(l, m, demo: true));
+    _arrivals.add(Arrival(l, m, demo: true, background: _background));
   }
 
   void insertLocal(Lease l, Msg m) {

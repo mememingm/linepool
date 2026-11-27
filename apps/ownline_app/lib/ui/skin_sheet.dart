@@ -6,11 +6,11 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
-import 'gallery_page.dart' show tierLabel;
 import 'number_card.dart';
 import 'paint/skins.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 /// Faces in picker order (2026-11-24).
 const pickerSkins = currentSkins;
@@ -36,6 +36,12 @@ class _SkinSheet extends StatefulWidget {
 }
 
 class _SkinSheetState extends State<_SkinSheet> {
+  @override
+  void initState() {
+    super.initState();
+    Track.screen('skin');
+  }
+
   /// During the launch period every face; afterwards only the ones this account has opened.
   late final _faces = pickerSkins.where(widget.s.canUseFace).toList();
   late final int _start = math.max(0, _faces.indexOf(widget.s.skinOf(widget.lease)));
@@ -112,8 +118,6 @@ class _SkinSheetState extends State<_SkinSheet> {
             child: Column(key: ValueKey(skin), crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
                 Text(skinNames[skin]!, style: ts(20, w: FontWeight.w800)),
-                const SizedBox(width: 8),
-                Text(tierLabel(skin), style: ts(12.5, w: FontWeight.w700, c: faceTier(skin) == 3 ? const Color(0xFFB8913C) : C.muted)),
                 if (facesFreeForNow && isAnimatedFace(skin) && !s.unlockedFaces.contains(skin)) ...[
                   const SizedBox(width: 8),
                   Container(
@@ -155,7 +159,7 @@ class _SkinSheetState extends State<_SkinSheet> {
               height: 56,
               alignment: Alignment.center,
               decoration: BoxDecoration(color: using ? C.hair : C.ink, borderRadius: BorderRadius.circular(99)),
-              child: Text(using ? L('正在使用', 'In use') : L('用这个卡面', 'Use this face'), style: ts(15.5, w: FontWeight.w800, c: using ? C.muted : Colors.white)),
+              child: Text(using ? L('正在使用', 'In use') : L('用这个卡面', 'Use this face'), style: ts(15.5, w: FontWeight.w800, c: using ? C.muted : C.onInk)),
             ),
           ),
         ),

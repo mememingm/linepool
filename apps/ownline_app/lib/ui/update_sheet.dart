@@ -10,6 +10,7 @@ import '../core/api.dart';
 import '../core/theme.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 /// What the server says the newest app is: `https://www.mime.monster/download/android/latest.json`.
 /// Publishing an update = upload the APK next to it, then rewrite this file (see deploy/ownline-app-release.sh).
@@ -195,6 +196,13 @@ class _UpdateSheet extends StatefulWidget {
 }
 
 class _UpdateSheetState extends State<_UpdateSheet> {
+  @override
+  void initState() {
+    super.initState();
+    Track.screen('update');
+    Track.event('update_prompt', {'to': widget.rel.name, 'force': widget.force});
+  }
+
   StreamSubscription<OtaEvent>? _sub;
   double? _progress; // null = not started
   bool _installing = false;
@@ -219,6 +227,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
       if (previous != null) await previous.cancel();
       if (!mounted) return;
       final rel = widget.rel;
+      Track.event('update_start', {'to': rel.name});
       final safeName = rel.name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
       _sub = OtaUpdate()
           .execute(rel.url.toString(), destinationFilename: 'OwnLine-$safeName.apk', sha256checksum: rel.sha256)
@@ -238,6 +247,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
   }
 
   void _onEvent(OtaEvent e) {
+    if (e.status.name.endsWith('ERROR') || e.status == OtaStatus.CANCELED) Track.event('update_fail', {'reason': e.status.name});
     if (!mounted) return;
     switch (e.status) {
       case OtaStatus.DOWNLOADING:
@@ -278,7 +288,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
     final busy = _progress != null && !_installing;
     return Container(
       padding: EdgeInsets.fromLTRB(22, 22, 22, 18 + MediaQuery.paddingOf(context).bottom),
-      decoration: const BoxDecoration(color: C.sheet, borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+      decoration: BoxDecoration(color: C.sheet, borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(L('有新版本 ${r.name}', 'New version ${r.name}'), style: ts(20, w: FontWeight.w800)),
         const SizedBox(height: 4),
@@ -311,7 +321,7 @@ class _UpdateSheetState extends State<_UpdateSheet> {
             height: 52,
             alignment: Alignment.center,
             decoration: BoxDecoration(color: busy ? C.muted : C.ink, borderRadius: BorderRadius.circular(99)),
-            child: Text(_installing ? L('重新打开安装', 'Open the installer again') : (busy ? L('正在下载…', 'Downloading…') : L('立即更新', 'Update now')), style: ts(15, w: FontWeight.w800, c: Colors.white)),
+            child: Text(_installing ? L('重新打开安装', 'Open the installer again') : (busy ? L('正在下载…', 'Downloading…') : L('立即更新', 'Update now')), style: ts(15, w: FontWeight.w800, c: C.onInk)),
           ),
         ),
         const SizedBox(height: 6),

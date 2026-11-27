@@ -10,8 +10,10 @@ import 'other_pages.dart';
 import 'packs_page.dart';
 import 'splash.dart';
 import 'tab_dock.dart';
+import 'paint/tab_icons.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 /// Four tabs kept alive in a stack; switching slides/fades between them.
 /// The tab bar is always there, except while a pack is being opened (that flow ends with its own buttons).
@@ -29,8 +31,9 @@ class _ShellState extends State<Shell> {
   @override
   void initState() {
     super.initState();
+    Track.screen(_screens[_tab]);
     // A new session: forget the last account's offers, then fetch this one's (the Me page's gift-code row follows).
-    Campaigns.notifier.value = null;
+    Campaigns.reset();
     Campaigns.notifier.addListener(_offersChanged);
     Campaigns.load(widget.state, force: true);
   }
@@ -45,12 +48,14 @@ class _ShellState extends State<Shell> {
     super.dispose();
   }
   static List<String> get _names => [L('收件箱', 'Inbox'), L('号码', 'Numbers'), L('开卡', 'Get'), L('我的', 'Me')];
-  static const _icons = [Icons.inbox_rounded, Icons.credit_card_rounded, Icons.style_rounded, Icons.person_rounded];
+  static const _icons = TabGlyph.values;
+  static const _screens = ['inbox', 'numbers', 'packs', 'me'];
 
   void _go(int i) {
     if (i == _tab) return;
     HapticFeedback.selectionClick();
     setState(() => _tab = i);
+    Track.screen(_screens[i]);
   }
 
   void _setImmersive(bool v) {
@@ -86,7 +91,7 @@ class _ShellState extends State<Shell> {
       MePage(state: s),
     ];
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark.copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent),
+      value: (Look.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent),
       child: PopScope(
       // System back: from any tab go home first; never abandon a pack mid-opening.
       canPop: _tab == 0,

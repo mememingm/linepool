@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show PlatformDispatcher;
 import 'package:flutter/services.dart';
 
 import 'core/api.dart';
@@ -6,6 +7,7 @@ import 'core/app_state.dart';
 import 'core/i18n.dart';
 import 'core/perf.dart';
 import 'core/theme.dart';
+import 'core/track.dart';
 import 'ui/ambient.dart';
 import 'ui/island.dart';
 import 'ui/login_page.dart';
@@ -26,8 +28,20 @@ Future<void> main() async {
   Perf.start();
   await Updater.init(); // version shown in 我的 and compared with the server's newest
   await Lang.load();
+  await Look.load();
   await SplashPace.load();
   await Faces.load(); // card-face shaders and grain
+  await Track.init(); // analytics install id (before the first request, which carries it)
+  // Unhandled errors: only the error's type goes to analytics, never its message.
+  final previous = FlutterError.onError;
+  FlutterError.onError = (details) {
+    Track.event('app_error', {'kind': details.exception.runtimeType.toString(), 'where': 'flutter'});
+    previous?.call(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    Track.event('app_error', {'kind': error.runtimeType.toString(), 'where': 'async'});
+    return false;
+  };
   runApp(const OwnLineApp());
 }
 
@@ -37,7 +51,7 @@ class OwnLineApp extends StatefulWidget {
   State<OwnLineApp> createState() => _OwnLineAppState();
 }
 
-class _OwnLineAppState extends State<OwnLineApp> {
+class _OwnLineAppState extends State<OwnLineApp> with WidgetsBindingObserver {
   final state = AppState(Api());
   bool _splash = true;
   Object? _signedInSession;
@@ -47,6 +61,11 @@ class _OwnLineAppState extends State<OwnLineApp> {
     super.initState();
     state.addListener(_sessionChanged);
     Lang.notifier.addListener(_relabel);
+    // The root itself must rebuild too (its MaterialApp holds the theme, which sets icon colours); and the choice
+    // can change without the look changing (自动 ↔ 浅 on a light phone), so listen to both.
+    Look.notifier.addListener(_restyle);
+    Look.mode.addListener(_restyle);
+    WidgetsBinding.instance.addObserver(this);
     state.start();
   }
 
@@ -73,8 +92,21 @@ class _OwnLineAppState extends State<OwnLineApp> {
     if (mounted) (context as Element).visitChildren(mark);
   }
 
+  void _restyle() {
+    if (!mounted) return;
+    setState(() {});
+    _relabel();
+  }
+
+  /// Following the phone: its dark mode switched on or off.
+  @override
+  void didChangePlatformBrightness() => Look.resolve();
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    Look.notifier.removeListener(_restyle);
+    Look.mode.removeListener(_restyle);
     Lang.notifier.removeListener(_relabel);
     state.removeListener(_sessionChanged);
     state.dispose();
@@ -90,8 +122,9 @@ class _OwnLineAppState extends State<OwnLineApp> {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
+        brightness: Look.dark ? Brightness.dark : Brightness.light,
         scaffoldBackgroundColor: C.bg,
-        colorScheme: ColorScheme.fromSeed(seedColor: C.blue, surface: C.bg),
+        colorScheme: ColorScheme.fromSeed(seedColor: C.blue, surface: C.bg, brightness: Look.dark ? Brightness.dark : Brightness.light),
         fontFamily: F.ui,
         splashFactory: NoSplash.splashFactory,
         highlightColor: Colors.transparent,

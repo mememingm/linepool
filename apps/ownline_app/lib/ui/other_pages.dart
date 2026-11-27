@@ -51,7 +51,7 @@ class _MePageState extends State<MePage> {
         // The money: how much, top up, and where it went.
         Container(
           padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
-          decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(26)),
+          decoration: BoxDecoration(color: C.heroCard, borderRadius: BorderRadius.circular(26)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(L('余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: C.onInkMuted)),
             const SizedBox(height: 2),
@@ -84,6 +84,7 @@ class _MePageState extends State<MePage> {
           ListRow(icon: Icons.mail_rounded, title: L('邮箱', 'Email'), onTap: null, trailing: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 210), child: Text(u?.email ?? '', maxLines: 1, overflow: TextOverflow.ellipsis, style: ts(13, w: FontWeight.w500, c: C.muted)))),
           // Language: the switch itself sits in the row, one tap, no sheet.
           ListRow(icon: Icons.translate_rounded, title: L('语言', 'Language'), onTap: null, trailing: const LangSwitch()),
+          ListRow(icon: Icons.dark_mode_rounded, title: L('深色模式', 'Dark mode'), onTap: null, trailing: const LookSwitch()),
           ListRow(icon: Icons.key_rounded, title: L('修改密码', 'Change password'), onTap: () => showPasswordSheet(context, state)),
           ListRow(icon: Icons.rate_review_rounded, title: L('意见反馈', 'Feedback'), onTap: () => showFeedbackSheet(context, state, appVersion)),
           if (contact.isNotEmpty) ListRow(icon: Icons.support_agent_rounded, title: L('联系客服', 'Contact support'), onTap: () => showSupportSheet(context, contact)),
@@ -111,9 +112,9 @@ class _MePageState extends State<MePage> {
             borderRadius: BorderRadius.circular(99),
           ),
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 18, color: primary ? C.ink : Colors.white),
+            Icon(icon, size: 18, color: primary ? C.black : Colors.white),
             const SizedBox(width: 6),
-            Text(label, style: ts(14, w: FontWeight.w800, c: primary ? C.ink : Colors.white)),
+            Text(label, style: ts(14, w: FontWeight.w800, c: primary ? C.black : Colors.white)),
           ]),
         ),
       );

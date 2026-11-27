@@ -407,8 +407,11 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-BUG-F2-F3 | 官方买家按本店租约可见且不能越权改积分；离线正确重试、恢复不自动上架 | 历史 OWS7/OWPC1 与 77/77 保留；28780 的事务连接复用、离线快照实际唤醒、积分 SQL 归属和只读入口修复已通过原类型/构建及隔离组件验证。32932 本轮已加载现有 API/Worker 产物，未运行资金、跨店或离线恢复业务场景；F1 未纳入修复。RUN-20261117-ownline-28780-db-fixes；RUN-20261117-ownline-32932-start-runtime |
 | OWN-LAN | 同事可从局域网官网进入 PC 登录流程 | HTTPS 首页在本机 Chrome 以 TLS 1.3 打开，目录 200，缺少 OAuth 状态的回调跳转至同一 HTTPS 主机的代理页。真实授权登录待 PC 应用发布后验收。RUN-20261118-ownline-7788-lan-https |
 | OWN-APP-REVIEW | OwnLine App 审阅 P1–P10、L1–L6 | 源码修复完成。Flutter 静态分析与 Android `assembleDebug` 通过，真机业务场景待验收。RUN-20261125-ownline-12016-app-review |
+| OWN-APP-REVIEW-FOLLOWUP | App 开卡 429 保留原单，支付页隐藏已付款指引，金额校验和深色可读 | P1-02、A12、A10、A11 已实现。Flutter 分析退出 0，仅既有两条 info。A01 已撤回，用户报告真机演示通知 3/3。本轮四项待真机回归。RUN-20261126-ownline-app-review-followup |
+| OWN-REVIEW-BATCH2 | Web 续费/代理买号幂等保护、W01–W19、L01–L03 及 App 埋点 A02–A09 | P1-01、P1-03、W01–W19、L01–L03、A02–A09 已改源码。`typecheck:all`、`api:build`、`ownline:web:typecheck`/`build`、`flutter analyze`（仅两条既有 info）和 Android `compileDebugKotlin --offline` 全通过。P1-04、L04 未在本批。待集成测试与浏览器/真机回归。RUN-20261126-ownline-review-batch2 |
 | OWN-WEB-SMS-RATE | 多号码买家的轮询不再按号码增发请求，短信权限、旧页与新短信提醒可用 | 本地浏览器用 24 个号码核对全局批量请求、单号轮询、翻页和 429 恢复。只读 SQL 比对 3 个账号、27 个租约，批量与逐号首页各 295 条，结果无差异。RUN-20261125-ownline-12016-web-sms-rate-limit |
 | OWN-WEB-ANALYTICS | 官网事件采集、管理后台数据页及 Worker 清理 | 生产 074 已应用。匿名官网访问上报 HTTP 200，实际入库一条 `page_view`，生产报表代码读到 1 位访问者。管理员 UI 与每日清理周期未实测。RUN-20261125-ownline-12016-analytics-074 |
+| OWN-APP-ANALYTICS | OwnLine App 埋点：App 事件上报、App 业务事件归因、后台「App 数据」页 | 已上线：腾讯库 076 已执行，线上 `20261126-app-analytics-b`，App 0.7.6+22 已发布；`test:integration` 101/101；Realme 真机事件入库。漏斗/通知到达率待真实用户数据。RUN-20261126-ownline-app-analytics、RUN-20261126-ownline-app-analytics-release |
 | OWN-API-REVIEW | 审阅 OwnLine 网页和 App 共用 API,追踪受影响的客户端行为 | 4 项 P1、19 项 P2、3 项 P3 已全部改代码。后端 `tsc`、契约、网页 `typecheck`/`build:web`、Flutter `analyze` 通过;网页夹具验证趋势统计、历史已读、正文到期隐藏和反馈翻页。资金、并发、072 批次等数据库场景待跑集成测试。RUN-20261125-ownline-12016-api-review、RUN-20261125-ownline-12016-api-review-fixes |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
@@ -459,6 +462,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine APK 发布传输 | 本机代理和终端进度已验证 | 腾讯云 SSH 通过 `127.0.0.1:7897`，发布脚本启用 SCP 进度。线上清单为 `0.7.2 (18)`，整包上传速率待下次发版实测。 | RUN-20261125-ownline-12016-01 |
 | OwnLine 网页 Logo | A 版已上线并通过实页验证 | 首页浅色和深色页眉、登录页和标签页图标已核对。 | RUN-20261125-ownline-464-logo-release |
 | OwnLine App 审阅修复 | 本地源码、静态分析及 debug 构建通过 | 全部 16 项已回填报告。下一步按报告做真机回归，未安装或发布。 | RUN-20261125-ownline-12016-app-review |
+| OwnLine 双端复审 · App 首批 | 4 项源码修复，静态分析通过 | 已发布的 0.7.6+22 早于本轮修复。弱网重放、深色档位和充值边界待真机回归。Web、共享后端仍按独立范围处理。 | RUN-20261126-ownline-app-review-followup |
+| OwnLine 双端复审 · Web/后端/App埋点 | 源码与静态编译全通过（待回归） | 已修 P1-01、P1-03、W01–W19、L01–L03、A02–A09；P1-04 与 L04 留待后续。未跑集成测试（本地库未启）、未打包发布、未提交。 | RUN-20261126-ownline-review-batch2 |
 | OwnLine 网页短信限流 | 源码、本地构建与浏览器回归通过 | 24 个号码时每分钟自动短信读取约从 126 次降到 11 次。待授权同步发布 API 和网页，无迁移。 | RUN-20261125-ownline-12016-web-sms-rate-limit |
 | OwnLine 网页埋点 | 已上线，生产上报与报表服务通过 | 腾讯云 `ownline_sandbox` 应用 074，沿用 `20261125-1420-feedback`。管理员登录后的实页验收待补。 | RUN-20261125-ownline-12016-analytics-074 |
 | OwnLine 网页与 App 共享 API 审阅 | 26 项已修复,本地静态与网页回归通过 | P1 支付补账、停用店在途充值、试用并发、漏斗报表均已改。无新增迁移,但反馈状态更新与短信读接口改变了契约,后台/网页/App 与 API 需同批发布。集成测试与真机场景待做。 | RUN-20261125-ownline-12016-api-review-fixes |
@@ -2565,6 +2570,23 @@ ALTER TABLE upstream_accounts
 - 下一步:起本地测试库后跑 `npm run test:integration`(ITEST_SITE=ownline)覆盖资金、并发和投递;真机回归 App 收码、保号期晚到短信与离线缓存。
 
 
+#### RUN-20261126-ownline-app-review-followup
+
+- 按用户复核后列出的 App 首批范围，修复复审报告 P1-02、A12、A10、A11，改动落在 Flutter 开卡、区号、续费和充值页面及主题色。
+- 开卡重放遇 429 保留原锁号、报价和键。已付款冲突立即收起转账指引，继续查询订单。充值拒绝不在档位中的非整数美元金额，保留发布的分币测试档。续费选中背景和充值、选区号次级文字适配深色模式。
+- `D:/flutter/bin/flutter.bat analyze --no-pub --no-fatal-infos` 退出 0，仅 `lib/core/models.dart:108` 的两条既有 `prefer_initializing_formals` 信息。ADB 无已连接设备，未验收本轮 UI 或业务流程。
+- [TXT 复审报告](../../output/reports/ownline-web-app-code-review-20261126.txt) 已回填四项修复，撤回 A01，并更正 W17 行号。缺少短信保留期不判过期，用户报告真机连续三次弹出演示通知。
+- 本轮无提交、构建、发布、迁移或线上业务调用。下一步真机回归开卡重放、深色选中状态、已付款冲突和自定义金额。Web 和共享后端另轮处理。
+
+#### RUN-20261126-ownline-review-batch2
+
+- 范围（用户要求补修复审清单剩余项）：P1-01、P1-03、W01–W19、L01–L03、A02–A09。P1-04、L04 不在用户本次列举清单内，保持未修并在报告标明。
+- Web 与共享后端：`Numbers.tsx`（续费按站点/账号/租约持久化报价与幂等键、新旧短信页断开用最新游标补齐）；`NumberPurchase.tsx`（代理买号未决持久化、429/网络异常保留原单、报价一致性校验）；`Checkout.tsx`/`Showcase.tsx`/`Buy.tsx`/`AuthPage.tsx`/`WelcomeLogin.tsx`（W01–W04、W15）；`App.tsx`/`router.ts`（W16 片段重置同步）；`recharge-session.ts`/`RechargePanel.tsx`/`QuickTopUp.tsx`/`CryptoPayment.tsx`/`Records.tsx`（W05–W09）；`Overview.tsx`/`BuyerShell.tsx`（W10、L01–L02）；`AgentShell.tsx`/`api.ts`/`pc/connections.ts`（W13–W14）；`AdminFeedback.tsx`（L03）；`analytics-report.ts`/`AdminAnalytics.tsx`/`AdminAppAnalytics.tsx`（W17–W19）。
+- App 埋点与原生：`track.dart`/`app_state.dart`/`api.dart`/`native.dart`/`Waiting.kt`/`MainActivity.kt`/`packs_page.dart`/`messages_sheet.dart`/`analytics-app-report.ts`/`delivery.ts`（A02–A09）。
+- 验证：`npm run typecheck:all`（contracts、linepool-web、once-web、core API，上游 117 文件 unchanged）、`npm run api:build`、`npm run ownline:web:typecheck`、`npm run ownline:web:build` 全部退出 0；`D:\flutter\bin\flutter.bat analyze --no-pub --no-fatal-infos` 退出 0（仅 `lib/core/models.dart:108` 两条既有 info）；`apps/ownline_app/android/gradlew.bat :app:compileDebugKotlin --offline` BUILD SUCCESSFUL。
+- 未做：未启动本地库跑 `npm run test:integration`（`services/core/.env` 不存在、15433 未启），未构建 APK，未做浏览器/真机回归，未提交、推送或发布。
+- 已同步：[TXT 复审报告](../../output/reports/ownline-web-app-code-review-20261126.txt) 第七节、第 8/9 节进度表、`OWNLINE-CURRENT.md`、`CURRENT.md`。
+
 ## 11. 给后续 agent 的启动提示词
 
 > 此节为 11-07～11-09 的历史快照，现状以 `CURRENT.md` 为准。
@@ -2698,3 +2720,43 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 - 验证：`flutter analyze` 0；`api:typecheck`、`api:build`、`build:web` 通过。未运行集成测试（本机 15433 未就绪）；未做真机交易。
 - 提交：`2acd9c235d`。发布：`/srv/ownline/releases/2acd9c235d`，API/Worker 重启，health `ok/ok/real`，home/site 200，单一 Worker；旧版 `b83b56b` 保留。APK `0.6.2+8` 由并发会话发布。
 - 阻塞/下一步：迁移 072 需对具体数据库另行授权后应用；应用前勿让旧 Worker 继续写。真机复验开卡断网恢复、USDT 已付待入账、网页已读后 App 刷新。
+
+#### RUN-20261126-ownline-app-analytics
+
+- 日期、执行者、模式：2026-11-26，Claude（OwnLine 会话，自己执行）。
+- 用户任务与本轮授权：用户要为 OwnLine App 做埋点，要看「装 App → 第一个验证码」各步流失、卡包和卡面使用、后台通知真实到达率及其他用户统计。授权范围：写代码和新迁移文件；`npm run test:integration` 按全局例外只连本机 `_itest`。**未获**对腾讯库或本机 sandbox 执行 076 的授权，也未获提交或发布授权。
+- 开始状态：`D:\ownline`、`feature/ownline` @ d05cf78，工作区已有 App 0.7.5 未提交改动（本轮在其上叠加）。074 网页埋点已在生产（RUN-20261125-ownline-12016-analytics-074）。
+- 本轮结果：完成（代码 + 迁移文件 + 集成测试）。未上线。
+- 实际改动：
+  - 新增 `services/core/db/migrations/076_ownline_app_analytics.sql`：`ownline_analytics_events` 加 `channel`(web/app)、`install_id`、`app_version`、`platform`；替换 074 的事件约束，WEB/SERVER 白名单不变，新增 `APP`（事件名只校验格式）；加两个索引。编号检查：主工作区 055、duplex 070、ownline-app2 073、本 worktree 075 → 076。
+  - `packages/contracts/src/ownline.ts`：`ownlineAppEventNames`、`ownlineAppScreens`、`ownlineAppAnalyticsBatchSchema`（props 只允许短 token/数字/布尔，最多 12 个）、`ownlineAppAnalyticsReportSchema`。
+  - `services/core/src/ownline/analytics.ts`：请求上下文分 web/app（`X-Install-Id` 等头）；`ingestApp`、`linkInstall`；`record` 对 app 上下文写 channel app；origin 归因带上 app 字段（首条短信继承租号的 App 归因）。
+  - `auth-analytics.ts`：App 注册/登录时挂接该安装之前的匿名事件并记 signup/login。
+  - `analytics-controller.ts`：`POST /ownline/events/app`、`GET /ownline/admin/analytics/app`；`module.ts` 注册 `OwnlineAppAnalyticsReport`。
+  - 新增 `analytics-app-report.ts`（报表 SQL）。`analytics-report.ts`：网页报表只读 `channel='web'`。
+  - 网页：新增 `apps/ownline-web/src/ownline/admin/AdminAppAnalytics.tsx`，`AdminShell.tsx` 导航「App 数据」，`api.ts` 新接口。
+  - App：新增 `lib/core/track.dart`；`api.dart`（统一请求头、`sendAppEvents`）；`native.dart` + `MainActivity.kt` `health`；`main.dart`（初始化、异常类型）；`app_state.dart`（打开/后台、登录、等码、验证码到达、通知送达/漏掉、换卡面）；`packs_page.dart`（滑动/开出/失败/余额不足）；12 个页面 `Track.screen`；更新、邀请、反馈、深浅色、语言。
+  - 集成测试：`scripts/itest/ownline-analytics-cases.ts` 新增 OWA10–OWA12。
+- 旧成果处置：074 表和网页埋点保留并复用；网页报表口径不变（只是显式排除 App 行）。
+- 检查与证据：`npm run api:typecheck` 退出 0；`apps/ownline-web` `tsc --noEmit` 退出 0；`npm run build:web --workspace @ownline/ui-react` 成功；`flutter analyze` 仅 `models.dart` 两条旧 info；`npm run test:integration`（`ITEST_SITE=ownline`）第一次 100/101（OWA11：App 报表 SQL 的 `ORDER BY` 用了输出列别名表达式，PG 42703），修复后第二次 **101/101 通过**，临时库 `ownline_itest_5a9b79ab99cc8942_itest` 已由测试删除。为跑测试启动了本机 PG（`pg_ctl … -o "-p 15433" start`，日志 `postgres-ownline-20261126.log`），跑完已 `stop -m fast`（开始前它没在运行）。
+- 数据库与外部操作：仅上述临时 `_itest` 库。076 **未**在腾讯库、本机 `ownline_sandbox` 或任何非 `_itest` 库执行。无提交、无推送、无发布、无真机安装。
+- 验收项：OWN-APP-ANALYTICS 代码与集成测试通过；真机事件入库和生产报表未验证。
+- 决定与偏差：复用 074 表加 `channel` 而不是另建表，这样服务端业务事件（租号、首条短信）能和 App 事件按安装串成一条漏斗；App 事件名不进数据库约束，以免每加一个埋点都要迁移（腾讯环境尽量少迁移）。「通知漏掉」口径＝后台等码期间到达、没弹通知、回前台才看到的验证码；只统计等码中的，演示码不计。
+- 未完成/阻塞：076 上线需用户对腾讯库单独授权。上线必须同批：先 076 → 再 API/后台网页 → 再 App 0.7.6+22；API 先于 076 上线会让网页「数据」页查询 `channel` 列失败。
+- 下一步：用户授权后执行 076 并发版；装 Realme 真机走一轮（装→登录→开卡→复制号码→后台等码），在「App 数据」看漏斗、通知到达率、卡面数据。
+- 已同步：第 9 节进度表 OWN-APP-ANALYTICS；`docs/handoff/OWNLINE-CURRENT.md` 顶部。
+
+#### RUN-20261126-ownline-app-analytics-release
+
+- 日期、执行者、模式：2026-11-26 11:50–12:15，Claude（OwnLine 会话，自己执行）。
+- 用户任务与本轮授权：用户「授权执行076，按顺序发版」：在腾讯库 `ownline_sandbox` 执行 076，再发 API/后台网页，再发 App 0.7.6+22。未授权提交。
+- 开始状态：线上 `20261125-1745-review`，最新迁移 075；工作区含 RUN-20261126-ownline-app-analytics 的未提交改动和 App 0.7.5 追加优化。
+- 本轮结果：完成。
+- 实际改动：发布前真机发现老用户升级会被算成新安装 → `track.dart` 首次上报 `app_install` 带 `upgrade`（本机已有 `device_id`/`splash_seen`/`cache:user`）；`analytics-app-report.ts` 新安装与漏斗队列排除 upgrade；集成测试夹具带 `upgrade:false`。`pubspec.yaml` 0.7.6+22。新增更新说明 `D:/工作文档/ownline/app更新说明/0.7.6.txt`。
+- 检查与证据：备份 62.8MB、`pg_restore -l` 1317 项、含事件表；076 rc=0、checksum 登记、4 列与新约束存在、原 4 行 channel=web。两次发布后 health `ok/ok/real`；冒烟 `events/app` 200 / 自由文本 400 / 报表 401；新进程日志无 warning（12:01:01 两条 `API request failed` 来自重启中的旧进程）。修复后再跑 `test:integration` 101/101（临时 `_itest` 库已删，本机 PG 15433 用后已停）。`flutter analyze` 仅两条旧 info。APK sha256 `e77d2d00…a505`，下载校验一致。Realme 26d94412 真机安装后生产库收到 app_install/app_open/screen_view/app_background。
+- 数据库与外部操作：腾讯 `ownline_sandbox` 执行 076；删除 1 行冒烟事件（install 为随机 UUID、device=smoketest）；把真机那条 app_install 补 `upgrade:true`。未执行 072。
+- 验收项：OWN-APP-ANALYTICS 上线；真实用户漏斗、通知到达率待数据积累。
+- 决定与偏差：0.7.6 一并发布了此前未验收的「App 0.7.5 追加优化」（用户授权按 0.7.6+22 发版，该批改动在同一工作区）。
+- 未完成/阻塞：未提交。
+- 下一步：一两天后看后台「App 数据」；真机开卡、后台等码各走一遍，核对漏斗与通知送达/漏掉。
+- 已同步：第 9 节 OWN-APP-ANALYTICS、`OWNLINE-CURRENT.md`、`OWNLINE-TENCENT-HANDOFF.md`。

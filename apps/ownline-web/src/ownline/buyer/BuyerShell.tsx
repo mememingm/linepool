@@ -70,7 +70,8 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   const inbox = { ...inboxLoad, data: useRetainedMessages(inboxLoad.data) };
   const orders = useLoad(signal => api.orders(null, signal), [], 60000);
   const points = useLoad(signal => api.points(null, signal), [], 60000);
-  const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); refresh(); };
+  const [dataTick, setDataTick] = useState(0);
+  const reloadAll = () => { leases.reload(); inbox.reload(); orders.reload(); points.reload(); setDataTick(value => value + 1); refresh(); };
 
   // New-code toast (and optional browser notification) for messages that arrive while the console is open.
   const seen = useRef<Set<string> | null>(null);
@@ -124,9 +125,9 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   const ctx: BuyerCtx = { user, refreshUser: refresh, leases, inbox, orders, points, alerts, reloadAll };
   const segments = path.split('/').filter(Boolean);
   let current = '/app', page: ReactNode;
-  if (segments.length === 1) page = <Overview {...ctx} />;
+  if (segments.length === 1) page = <Overview {...ctx} dataTick={dataTick} />;
   else if (segments[1] === 'inbox') { current = '/app/inbox'; page = <InboxPage {...ctx} />; }
-  else if (segments[1] === 'numbers' && segments[2]) { current = '/app/numbers'; page = <NumberDetailPage key={segments[2]} leaseId={segments[2]} balance={user.pointsBalance} onChanged={reloadAll} onRead={leases.reload} />; }
+  else if (segments[1] === 'numbers' && segments[2]) { current = '/app/numbers'; page = <NumberDetailPage key={segments[2]} leaseId={segments[2]} userId={user.id} balance={user.pointsBalance} onChanged={reloadAll} onRead={leases.reload} />; }
   else if (segments[1] === 'numbers') { current = '/app/numbers'; page = <NumbersPage {...ctx} />; }
   else if (segments[1] === 'orders') { current = '/app/orders'; page = <OrdersPage {...ctx} />; }
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }

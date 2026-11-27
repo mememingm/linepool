@@ -13,10 +13,12 @@ import 'reveal_stage.dart';
 import 'widgets.dart';
 import 'zoom_route.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 /// Every face at once, drawn with one of the user's own numbers so the data-driven ones show real stars and stickers.
 Future<void> openGallery(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
+  Track.screen('gallery');
   return Navigator.of(context).push(ZoomRoute<void>(builder: (_) => GalleryPage(state: s)));
 }
 
@@ -42,7 +44,7 @@ class GalleryPage extends StatelessWidget {
             Row(children: [
               Press(
                 onTap: () => Navigator.pop(context),
-                child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
+                child: Container(width: 44, height: 44, decoration: BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
               ),
               const SizedBox(width: 14),
               Text(L('卡面图鉴', 'Card gallery'), style: ts(24, w: FontWeight.w800, ls: -.4)),
@@ -74,8 +76,6 @@ class GalleryPage extends StatelessWidget {
               Row(children: [
                 Text(unlocked.contains(skin) ? skinNames[skin]! : L('未解锁', 'Locked'), style: ts(17, w: FontWeight.w800, c: unlocked.contains(skin) ? C.ink : C.muted)),
                 const SizedBox(width: 10),
-                Text(tierLabel(skin), style: ts(12.5, w: FontWeight.w700, c: faceTier(skin) == 3 ? const Color(0xFFB8913C) : C.muted)),
-                const SizedBox(width: 10),
                 Expanded(child: Text(unlocked.contains(skin) ? skinStory[skin] ?? '' : L('开卡包时可能开到', 'May turn up in a pack'), style: ts(13, w: FontWeight.w500, c: C.muted), maxLines: 2)),
               ]),
             ],
@@ -85,15 +85,6 @@ class GalleryPage extends StatelessWidget {
       ]),
     );
   }
-}
-
-/// 普通 ★ / 稀有 ★★ / 传说 ★★★, the face's tier and the pack grade it opens with (also used by the picker).
-String tierLabel(Skin s) {
-  final t = faceTier(s);
-  if (t == 0) return '';
-  final word = [L('普通', 'Common'), L('稀有', 'Rare'), L('传说', 'Legendary')][t - 1];
-  final kind = isAnimatedFace(s) ? '' : L(' · 静态', ' · static');
-  return '$word ${'★' * t}$kind';
 }
 
 /// A face this account hasn't opened: a blank card back with a lock; nothing to tap.
@@ -108,9 +99,10 @@ class _Locked extends StatelessWidget {
         height: width / cardRatio,
         decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(24), border: Border.all(color: C.line)),
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-          const Icon(Icons.lock_rounded, size: 30, color: C.muted),
+          Icon(Icons.lock_rounded, size: 30, color: C.muted),
           const SizedBox(height: 10),
-          Text(tier == 0 ? '?' : '★' * tier, style: ts(16, w: FontWeight.w800, c: C.muted)),
+          // No stars: grades are never written in the app (2026-11-26).
+          Text('?', style: ts(16, w: FontWeight.w800, c: C.muted)),
         ]),
       );
 }

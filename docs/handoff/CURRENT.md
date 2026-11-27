@@ -1,16 +1,16 @@
 # 今日现场（新会话第一份读物）
 
-> **更新:** OwnLine 网页与 App 共享 API 的 26 项审阅问题已全部改代码(4 项 P1:支付补账、停用店在途充值、试用并发、漏斗 HTTP 500)。契约构建、API `tsc`、网页 `typecheck`/`build:web`、Flutter `analyze` 通过,网页夹具验证趋势统计、历史已读、正文到期隐藏和反馈翻页。**未跑集成测试、未提交、未发布**;反馈状态更新与短信读接口改了契约,后台/网页/App 必须与 API 同批上线。详见 [审阅报告](../../output/reports/ownline-api-code-review-20261125.md) 和 RUN-20261125-ownline-12016-api-review-fixes。网页埋点 074 已在腾讯云生效,见 RUN-20261125-ownline-12016-analytics-074。
+> **更新：** OwnLine 双端复审第二批已修 P1-01、P1-03、W01–W19、L01–L03、A02–A09（接续首批 P1-02、A10–A12，A01 已撤回）。`typecheck:all`、`api:build`、`ownline:web:typecheck`/`build`、`flutter analyze`（仅两条既有 info）及 Android `compileDebugKotlin --offline` 全通过；P1-04、L04 仍未处理。无提交、迁移或发布，待集成测试与实机/浏览器回归。见 RUN-20261126-ownline-review-batch2 和 [TXT 报告](../../output/reports/ownline-web-app-code-review-20261126.txt)。
 > **用途：** 新会话 5 分钟内知道“现在在哪、下一步做什么、什么不能碰”，然后直接开工。
 > **维护规则：** 本文件只保存**当前快照**，每次结束会话时**覆盖改写**，不追加历史。历史、证据和授权记录写进总执行文档 `lp-once-v41-master-plan.md` 的 10.3 节。本文与总文档冲突时，以总文档最新的 RUN 记录为准，并顺手修正本文。
 
 > **PingCode 接入资料** 源码在 `D:/PingCode-github`（`main`，`10f36e1`），公开应用 API 文档已导出到 `output/reports/pinclode-application-api.md`。见总文档 RUN-20261119-ownline-32436-01、RUN-20261119-ownline-32436-02。
 
-> **OwnLine 官网运行于腾讯云。** 当前发布目录为 `20261125-1420-feedback`，公网入口 `https://www.mime.monster/`。服务器与服务状态见 [OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md)。
+> **OwnLine 官网运行于腾讯云。** 发布交接记录的当前目录为 `20261126-app-analytics-b`，公网入口 `https://www.mime.monster/`。服务器与服务状态见 [OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md)。
 
 > OwnLine 网页 A 版 Logo 已上线。公网浏览器验证首页浅色和深色页眉、登录页及标签页图标。见 RUN-20261125-ownline-464-logo-release。
 
-> OwnLine APK 发布传输已于 2026-11-25 调整。线上更新清单为 `0.7.2 (18)`。本机 SSH 到腾讯云走 `127.0.0.1:7897`，发布脚本在交互终端显示 SCP 进度。已验证代理登录及只读下载，下次实际发版时观察整包上传速度。见 RUN-20261125-ownline-12016-01。
+> **OwnLine APK 发布传输**沿用本机 SSH 代理 `127.0.0.1:7897` 和交互终端 SCP 进度。发布交接记录线上清单为 `0.7.6 (22)`，该包早于本轮四项 App 修复。见 RUN-20261126-ownline-app-analytics-release。
 
 ---
 

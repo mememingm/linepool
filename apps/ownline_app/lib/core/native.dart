@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 
 /// The Android side of the app (MainActivity.kt / Waiting.kt): the background wait for a code, the code notification,
@@ -7,6 +9,10 @@ class Native {
 
   /// Android 13+: ask once for permission to show notifications (the system remembers a refusal).
   static Future<void> askNotify() => _call('askNotify');
+
+  /// Once per install: ask to be exempt from battery optimisation. Without it ColorOS freezes the app about 5 s after it
+  /// leaves the screen, foreground service or not, and a code waits until the app is opened again (2026-11-26).
+  static Future<void> askBackground() => _call('askBackground');
 
   /// Keep the app alive in the background while it waits for a code to [number]; shows a quiet ongoing notification.
   static Future<void> waitStart(
@@ -21,17 +27,50 @@ class Native {
   static Future<void> waitStop() => _call('waitStop');
 
   /// A heads-up notification for a code that arrived while the app was in the background, with a copy action.
-  static Future<void> code({
+  /// Returns what Android actually did: [posted] is true only when the notification was accepted, and [outcome]
+  /// is `posted`, `permission_denied`, `app_disabled`, `channel_disabled`, `post_failed` or `unavailable`.
+  /// [account] is the account the notification belongs to, so a native copy can be recorded against it.
+  static Future<({bool posted, String outcome})> code({
     required String title,
     required String body,
     required String copyLabel,
+    String? sub,
     String? code,
-  }) => _call('code', {
-    'title': title,
-    'body': body,
-    'copyLabel': copyLabel,
-    'code': code,
-  });
+    bool demo = false,
+    String? account,
+  }) async {
+    try {
+      final m = await _ch.invokeMethod<Map<Object?, Object?>>('code', {
+        'title': title,
+        'body': body,
+        'sub': sub,
+        'copyLabel': copyLabel,
+        'code': code,
+        'demo': demo,
+        'account': account,
+      });
+      return (posted: m?['posted'] == true, outcome: (m?['outcome'] as String?) ?? 'unavailable');
+    } catch (_) {
+      return (posted: false, outcome: 'unavailable');
+    }
+  }
+
+  /// Copies of codes made from the code notification, where no Flutter engine was alive: `[{id, name, at, account,
+  /// props}]`, oldest first. Rows stay on the phone until [ackEvents] after they reach the analytics queue. Only the
+  /// action and time are stored, never the code or the message. Never throws.
+  static Future<List<Map<String, Object?>>> nativeEvents() async {
+    try {
+      final raw = await _ch.invokeMethod<String>('drainNativeEvents');
+      if (raw == null || raw.isEmpty) return const [];
+      final rows = jsonDecode(raw);
+      return rows is List ? [for (final r in rows) if (r is Map) r.cast<String, Object?>()] : const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Drops native rows whose event is now in the analytics queue.
+  static Future<void> ackEvents(List<String> ids) => _call('ackNativeEvents', {'ids': ids});
 
   /// The phone's own "share to…" sheet.
   static Future<void> share(String text) => _call('share', {'text': text});
@@ -51,6 +90,16 @@ class Native {
   static Future<String?> device() async {
     try {
       return await _ch.invokeMethod<String>('device');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// For analytics: {notify: bool, battery: bool, maker: String} — notifications allowed, battery exemption granted,
+  /// phone maker. Null when the Android side is unavailable.
+  static Future<Map<String, Object?>?> health() async {
+    try {
+      return (await _ch.invokeMethod<Map<Object?, Object?>>('health'))?.cast<String, Object?>();
     } catch (_) {
       return null;
     }

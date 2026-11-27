@@ -13,6 +13,7 @@ import 'number_card.dart';
 import 'paint/logo.dart';
 import 'splash.dart';
 import 'widgets.dart';
+import '../core/track.dart';
 
 /// First screen for someone not signed in: the splash's stage stays (tunnel, holographic card), then one line,
 /// create an account, or sign in.
@@ -30,6 +31,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    Track.screen('login');
     // The splash card comes to rest on this card; the splash's paper fades onto the same paper (2026-11-24).
     Handoff.target = () => Handoff.rectOf(_cardKey);
   }
@@ -61,7 +63,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
     final pad = MediaQuery.paddingOf(context);
     final cardW = splashCardWidth(size);
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.dark.copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent),
+      value: (Look.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent),
       child: Scaffold(
         backgroundColor: C.bg,
         body: Stack(children: [
@@ -97,7 +99,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
                   height: 58,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
-                  child: Text(L('创建账号', 'Create account'), style: ts(15, c: Colors.white)),
+                  child: Text(L('创建账号', 'Create account'), style: ts(15, c: C.onInk)),
                 ),
               )),
               const SizedBox(height: 6),
@@ -263,11 +265,11 @@ class _AuthSheetState extends State<AuthSheet> {
         hintText: hint,
         hintStyle: ts(15, w: FontWeight.w500, c: C.muted, f: F.ui, ls: 0), // not the code field's wide mono spacing
         filled: true,
-        fillColor: const Color(0x0D000000),
+        fillColor: C.field,
         suffixIcon: suffix,
         contentPadding: EdgeInsets.symmetric(horizontal: 18, vertical: tight ? 14 : 17),
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.ink, width: 1.6)),
+        focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: C.ink, width: 1.6)),
       );
 
   @override
@@ -339,7 +341,7 @@ class _AuthSheetState extends State<AuthSheet> {
                           alignment: Alignment.center,
                           decoration: BoxDecoration(color: _wait > 0 || !_emailOk ? const Color(0x14000000) : C.ink, borderRadius: BorderRadius.circular(16)),
                           child: Text(_wait > 0 ? L('${_wait}s 后重发', 'Resend in ${_wait}s') : (_sent ? L('重新获取', 'Resend') : L('获取验证码', 'Get code')),
-                              style: ts(14, w: FontWeight.w800, c: _wait > 0 || !_emailOk ? C.muted : Colors.white)),
+                              style: ts(14, w: FontWeight.w800, c: _wait > 0 || !_emailOk ? C.muted : C.onInk)),
                         ),
                       ),
                     ]),
@@ -348,7 +350,7 @@ class _AuthSheetState extends State<AuthSheet> {
                       Padding(
                         padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
                         child: Row(children: [
-                          const Icon(Icons.mark_email_unread_rounded, size: 15, color: C.muted),
+                          Icon(Icons.mark_email_unread_rounded, size: 15, color: C.muted),
                           const SizedBox(width: 6),
                           Expanded(child: Text(_info!, style: ts(12.5, w: FontWeight.w600, c: C.muted))),
                         ]),
@@ -404,12 +406,12 @@ class _AuthSheetState extends State<AuthSheet> {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
                 child: _busy
-                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
+                    ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
                     : Text(switch (_mode) {
                         AuthMode.login => L('登录', 'Sign in'),
                         AuthMode.register => L('注册并进入', 'Create account'),
                         AuthMode.forgot => L('发送重置链接', 'Send reset link'),
-                      }, style: ts(16, w: FontWeight.w800, c: Colors.white)),
+                      }, style: ts(16, w: FontWeight.w800, c: C.onInk)),
               ),
             ),
           // Switching mode is not needed mid-typing; hiding it while the keyboard is up gives the fields their room.
@@ -438,7 +440,7 @@ class _AuthSheetState extends State<AuthSheet> {
   Widget _notice(IconData icon, String text, {bool bad = false}) => Container(
         width: double.infinity,
         padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(color: bad ? const Color(0x14E5484D) : const Color(0x0D000000), borderRadius: BorderRadius.circular(14)),
+        decoration: BoxDecoration(color: bad ? const Color(0x14E5484D) : C.field, borderRadius: BorderRadius.circular(14)),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Icon(icon, size: 18, color: bad ? C.red : C.ink),
           const SizedBox(width: 10),

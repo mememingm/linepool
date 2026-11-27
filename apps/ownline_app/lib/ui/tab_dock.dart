@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/theme.dart';
+import 'paint/tab_icons.dart';
 
 /// The floating tab bar (2026-11-24, after the user's pick of FlClash's dock; written from scratch here).
 ///
@@ -18,7 +19,7 @@ import '../core/theme.dart';
 class TabDock extends StatefulWidget {
   const TabDock({super.key, required this.index, required this.icons, required this.labels, required this.onSelect});
   final int index;
-  final List<IconData> icons;
+  final List<TabGlyph> icons;
   final List<String> labels;
   final ValueChanged<int> onSelect;
   @override
@@ -139,8 +140,8 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
           final lensW = _itemW * (1 + stretch) * (1 + .22 * p);
           final lensH = _itemH * (1 - stretch * .18) * (1 + .32 * p);
           // Resting: solid ink, tabs on it white. Lifted: pale glass, tabs under it in ink.
-          final lensColor = Color.lerp(C.ink, const Color(0x1F000000), p)!;
-          final onLens = Color.lerp(Colors.white, C.ink, p)!;
+          final lensColor = Color.lerp(C.ink, Look.dark ? const Color(0x24FFFFFF) : const Color(0x1F000000), p)!;
+          final onLens = Color.lerp(C.onInk, C.ink, p)!;
           final cx = _pad + _itemW * (_pos.value + .5);
           final lens = Rect.fromCenter(center: Offset(cx, _pad + _itemH / 2), width: lensW, height: lensH);
           return Transform.scale(
@@ -206,7 +207,7 @@ class _TabDockState extends State<TabDock> with TickerProviderStateMixin {
                   duration: M.mid,
                   curve: M.spring,
                   builder: (_, v, child) => Transform.scale(scale: v, child: child),
-                  child: Icon(widget.icons[i], size: 21, color: c),
+                  child: TabIcon(widget.icons[i], size: 22, color: c),
                 ),
                 const SizedBox(height: 2),
                 Text(widget.labels[i], style: ts(11, c: c)),

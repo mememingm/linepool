@@ -139,12 +139,13 @@ export class OwnlineDelivery {
       LEFT JOIN shops s ON s.id=l.shop_id
       WHERE p.number_id=$1 AND p.starts_at<=$2::timestamptz AND $2::timestamptz<p.ends_at
       ORDER BY p.starts_at DESC LIMIT 1`, [input.numberId, occurredAt]);
+    const code = matchOwnlineCode(input.body)?.code ?? null;
     const { rows: [inserted] } = await client.query<{ id: string }>(`INSERT INTO ownline_messages
       (provider,external_message_id,number_id,sender,body,code,received_at)
       VALUES($1,$2,$3,$4,$5,$6,$7)
       ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
     [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
-      matchOwnlineCode(input.body)?.code ?? null, occurredAt]);
+      code, occurredAt]);
     const messageId = inserted?.id ?? (await client.query<{ id: string }>(
       'SELECT id FROM ownline_messages WHERE provider=$1 AND external_message_id=$2',
       [input.provider, input.externalMessageId])).rows[0]?.id;
@@ -158,6 +159,7 @@ export class OwnlineDelivery {
     const afterCommit = period?.official && period.first_delivery
       ? () => track(this.analytics, 'first_sms', period.user_id, {
         seconds: Math.max(0, Math.round((occurredAtMs - period.started_at.getTime()) / 1000)), trial: period.trial,
+        has_code: code !== null,
       }, { key: period.lease_id, origin: { event: ['rent_success', 'trial_claim'], key: period.initial_order_id } })
       : undefined;
     return {

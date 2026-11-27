@@ -49,7 +49,11 @@ export const pcConnectionInputSchema = z.strictObject({ enabledCapabilities: z.a
     { message: 'Capabilities must be unique', path: ['enabledCapabilities'] });
 export const pcMessagesQuerySchema = paginationQuerySchema.extend({ numberId: uuidSchema.optional() });
 export const pcReadInputSchema = z.strictObject({ ids: z.array(z.string().min(1).max(200)).min(1).max(100) });
-export const pcWaitInputSchema = z.strictObject({ numberId: uuidSchema.nullable(), waiting: z.boolean() });
+export const pcWaitInputSchema = z.strictObject({
+  numberId: uuidSchema.nullable(), waiting: z.boolean(),
+  /** When stopping: only end the wait whose deadline the caller saw, not a newer wait for the same session. */
+  expectedWaitingUntil: timestampSchema.nullable().optional(),
+});
 export const pcWaitSchema = z.object({ waitingUntil: timestampSchema.nullable() });
 export type PcMessageCheckpointResetInput = z.infer<typeof pcMessageCheckpointResetInputSchema>;
 export type PcCapability = z.infer<typeof pcCapabilitySchema>;

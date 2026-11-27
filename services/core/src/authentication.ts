@@ -224,6 +224,12 @@ export class Authentication {
     // OwnLine: a session only counts on hosts of the scope its account belongs to (cookies are host-only too).
     const scope = userScopeOf(request);
     if (scope && (row.shop_id ?? null) !== scope.shopId) return null;
+    // OwnLine web (P1-04): a tab names the account it is showing; if this browser has since signed in as someone else,
+    // refuse instead of serving the other account's data to the stale tab. Requests without the header are unchanged.
+    const expected = request.headers?.['x-ownline-expect-user'];
+    if (typeof expected === 'string' && expected !== '' && expected !== row.id) {
+      throw new ApiFailure(409, 'SESSION_CHANGED', 'The signed-in account changed in another tab');
+    }
     return { user: toUser(row), token, expiresAt: row.session_expires_at };
   }
   async logout(request: SessionRequest, response: Response) {

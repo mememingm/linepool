@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, RefreshCw } from 'lucide-react';
 import { formatRechargeAmount } from '@linepool/contracts';
 import { AmountPicker } from './AmountPicker';
 import type { OwnlineRechargeOrder } from '@linepool/contracts/ownline';
@@ -8,41 +8,82 @@ import { Button, ErrorBox, Loading, Modal, Notice, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { usd } from '../money';
 import { CryptoPayment, hasOwnPaymentPage } from './CryptoPayment';
-import { forgetRecharge, readLastRechargeId, rememberRecharge } from './recharge-session';
+import { freshestRechargeOrder } from './status';
+import {
+  clearRechargeAttempt, forgetLegacyRechargeId, forgetRecharge, readLegacyRechargeId, readRechargeAttempt, readRechargeOrder,
+  rememberRecharge, saveRechargeAttempt, type RechargeAttempt,
+} from './recharge-session';
 
 const FINAL_FAILED: Partial<Record<OwnlineRechargeOrder['status'], true>> = {
   FAILED: true, EXPIRED: true, CANCELLED: true, REFUNDING: true, REFUNDED: true,
 };
 
+/** A lost answer, or a rate limit whose handler may already have started, keeps the same idempotency key. */
+function keepsAttempt(error: unknown) {
+  return answerLost(error) || (error instanceof OwnlineApiError && error.status === 429);
+}
+
 /** Checkout top-up and status tracking continue independently of the number hold. */
-export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: number; onClose: () => void; onCredited: () => void }) {
+export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
+  userId: string; shortfall: number; onClose: () => void; onCredited: () => void;
+}) {
   const overview = useLoad(signal => api.rechargeOverview(signal));
   const rules = overview.data?.enabled && overview.data.rules?.enabled ? overview.data.rules : null;
   const ownPage = overview.data?.ownPaymentPage === true;
   const [selected, setSelected] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<unknown>();
-  const [savedId] = useState(readLastRechargeId);
-  const saved = useLoad(async signal => {
-    if (!savedId) return null;
-    try { return await api.rechargeOrder(savedId, signal); }
-    catch (failure) {
+  const [saved] = useState(() => {
+    const current = readRechargeOrder(userId);
+    if (current) return { id: current.orderId, legacy: false };
+    const legacy = readLegacyRechargeId();
+    return legacy ? { id: legacy, legacy: true } : null;
+  });
+  const [attempt, setAttempt] = useState<RechargeAttempt | null>(() => {
+    const pending = readRechargeAttempt(userId);
+    const current = readRechargeOrder(userId);
+    return pending && (!current || pending.savedAt > current.savedAt) ? pending : null;
+  });
+  const activeSavedId = attempt ? null : saved?.id ?? null;
+  const loadedSaved = useLoad(async signal => {
+    if (!activeSavedId || !saved) return null;
+    try {
+      const existing = await api.rechargeOrder(activeSavedId, signal);
+      // The server scoped this read to the signed-in buyer; only now may the legacy slot be adopted.
+      if (saved.legacy) {
+        rememberRecharge(userId, existing.id, 0);
+        forgetLegacyRechargeId(activeSavedId);
+      }
+      return existing;
+    } catch (failure) {
       if (!(failure instanceof OwnlineApiError) || failure.code !== 'RECHARGE_ORDER_NOT_FOUND') throw failure;
-      forgetRecharge(savedId);
+      if (saved.legacy) forgetLegacyRechargeId(activeSavedId);
+      else forgetRecharge(userId, activeSavedId);
       return null;
     }
-  });
+  }, [activeSavedId, userId]);
   const [changedOrder, setOrder] = useState<OwnlineRechargeOrder | null>();
-  const order = changedOrder === undefined ? saved.data : changedOrder;
-  const attempt = useRef<{ amountMinor: number; idempotencyKey: string } | null>(null);
+  const order = changedOrder === undefined ? (attempt ? null : loadedSaved.data) : changedOrder;
+  const [querying, setQuerying] = useState(false);
+  const [queryError, setQueryError] = useState<unknown>();
+  const queryingRef = useRef(false);
+  const queryGeneration = useRef(0);
+  const mounted = useRef(true);
   const creditedId = order?.creditedAt ? order.id : null;
   const creditedRef = useRef(onCredited);
   creditedRef.current = onCredited;
+
+  useEffect(() => () => { mounted.current = false; queryGeneration.current += 1; }, []);
   useEffect(() => {
     if (!creditedId) return;
-    forgetRecharge(creditedId);
+    forgetRecharge(userId, creditedId);
     creditedRef.current();
-  }, [creditedId]);
+  }, [creditedId, userId]);
+  // A saved order at or after an attempt's timestamp means that request was already answered.
+  useEffect(() => {
+    if (attempt) return;
+    if (readRechargeAttempt(userId)) clearRechargeAttempt(userId);
+  }, [attempt, userId]);
 
   // Preselect the smallest preset that covers the shortfall; otherwise the shortfall rounded up to whole dollars.
   const [preset, setPreset] = useState<number | null>(null);
@@ -53,16 +94,97 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
     setPreset(initial); setSelected(initial);
   }, [rules, preset, shortfall]);
 
-  const restart = () => {
-    if (order) forgetRecharge(order.id);
+  const adoptCreated = (created: OwnlineRechargeOrder, tab: Window | null) => {
+    queryGeneration.current += 1;
+    rememberRecharge(userId, created.id);
+    clearRechargeAttempt(userId);
+    setAttempt(null);
+    setOrder(created);
+    if (created.creditedAt || hasOwnPaymentPage(created) || !created.redirectUrl) { tab?.close(); return; }
+    const url = created.redirectUrl.startsWith('/') ? `${created.redirectUrl}${created.redirectUrl.includes('?') ? '&' : '?'}popup=1` : created.redirectUrl;
+    if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, '_blank');
+  };
+
+  const pay = async () => {
+    if (!rules || selected === null || creating || attempt) return;
+    if (!globalThis.crypto?.randomUUID) {
+      setError(new Error(L('此浏览器无法安全创建充值请求，请更新浏览器后重试。', 'This browser cannot create a secure payment request. Update it and try again.')));
+      return;
+    }
+    // Open the tab inside the click so the browser doesn't block it; fill in the address once the order exists.
+    const tab = ownPage ? null : window.open('', '_blank');
+    const idempotencyKey = crypto.randomUUID();
+    const pending = saveRechargeAttempt(userId, { amountMinor: selected, idempotencyKey });
+    queryGeneration.current += 1;
+    setAttempt(pending);
     setOrder(null);
-    attempt.current = null;
+    setCreating(true); setError(undefined); setQueryError(undefined);
+    let answered = false;
+    try {
+      const created = await api.createRecharge({ amountMinor: selected, idempotencyKey });
+      answered = true;
+      adoptCreated(created, tab);
+    } catch (failure) {
+      tab?.close();
+      // A lost or rate-limited answer keeps the key so a retry replays the order the server may already have opened.
+      if (answered || !keepsAttempt(failure)) { clearRechargeAttempt(userId); setAttempt(null); }
+      setError(failure);
+    } finally { setCreating(false); }
+  };
+
+  const retryAttempt = async () => {
+    if (!attempt || creating) return;
+    const tab = ownPage ? null : window.open('', '_blank');
+    setCreating(true); setError(undefined); setQueryError(undefined);
+    try {
+      const created = await api.createRecharge({ amountMinor: attempt.amountMinor, idempotencyKey: attempt.idempotencyKey });
+      adoptCreated(created, tab);
+    } catch (failure) {
+      tab?.close();
+      if (!keepsAttempt(failure)) { clearRechargeAttempt(userId); setAttempt(null); }
+      setError(failure);
+    } finally { setCreating(false); }
+  };
+
+  const discardAttempt = () => {
+    if (creating) return;
+    queryGeneration.current += 1;
+    clearRechargeAttempt(userId);
+    setAttempt(null);
+    setError(undefined);
+  };
+
+  const restart = () => {
+    queryGeneration.current += 1;
+    if (order) forgetRecharge(userId, order.id);
+    clearRechargeAttempt(userId);
+    setAttempt(null);
+    setOrder(null);
+    setQueryError(undefined);
   };
 
   const failed = Boolean(order && FINAL_FAILED[order.status]);
   const paid = order?.status === 'PAID' || order?.status === 'PAID_UNCREDITED' || order?.status === 'SUCCEEDED'
-    || order?.providerState === 'paid_awaiting_callback';
-  const externalOrderId = order && !creditedId && !failed && !hasOwnPaymentPage(order) ? order.id : null;
+    || Boolean(order?.paidAt) || order?.providerState === 'paid_awaiting_callback';
+  const externalOrderId = order && !creditedId && (!failed || paid) && !hasOwnPaymentPage(order) ? order.id : null;
+
+  const queryOrder = async (orderId: string) => {
+    if (queryingRef.current) return;
+    queryingRef.current = true;
+    const generation = queryGeneration.current;
+    setQuerying(true); setQueryError(undefined);
+    try {
+      await api.refreshRechargeOrder(orderId);
+      const latest = await api.rechargeOrder(orderId);
+      if (!mounted.current || generation !== queryGeneration.current) return;
+      setOrder(current => current && current.id === latest.id ? freshestRechargeOrder(current, latest) : latest);
+    } catch (failure) {
+      if (mounted.current && generation === queryGeneration.current) setQueryError(failure);
+    } finally {
+      queryingRef.current = false;
+      if (mounted.current) setQuerying(false);
+    }
+  };
 
   // Reopening checkout restores the same order and its polling.
   useEffect(() => {
@@ -75,7 +197,7 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
         await api.refreshRechargeOrder(externalOrderId).catch(() => undefined);
         const latest = await api.rechargeOrder(externalOrderId);
         if (!active) return;
-        setOrder(latest);
+        setOrder(current => current && current.id === latest.id ? freshestRechargeOrder(current, latest) : latest);
         if (latest.creditedAt) return;
       } catch { /* keep polling */ }
       if (active) timer = window.setTimeout(() => void check(), 3000);
@@ -84,31 +206,23 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
     return () => { active = false; window.clearTimeout(timer); };
   }, [externalOrderId]);
 
-  const pay = async () => {
-    if (!rules || selected === null || creating) return;
-    // Open the tab inside the click so the browser doesn't block it; fill in the address once the order exists.
-    const tab = ownPage ? null : window.open('', '_blank');
-    let idempotencyKey = attempt.current?.amountMinor === selected ? attempt.current.idempotencyKey : null;
-    if (!idempotencyKey) { idempotencyKey = crypto.randomUUID(); attempt.current = { amountMinor: selected, idempotencyKey }; }
-    setCreating(true); setError(undefined);
-    let answered = false;
-    try {
-      const created = await api.createRecharge({ amountMinor: selected, idempotencyKey });
-      answered = true;
-      rememberRecharge(created.id);
-      setOrder(created);
-      if (created.creditedAt || hasOwnPaymentPage(created) || !created.redirectUrl) { tab?.close(); return; }
-      const url = created.redirectUrl.startsWith('/') ? `${created.redirectUrl}${created.redirectUrl.includes('?') ? '&' : '?'}popup=1` : created.redirectUrl;
-      if (tab) { tab.opener = null; tab.location.href = url; } else window.open(url, '_blank');
-    } catch (failure) {
-      tab?.close();
-      // Same rule as the balance page: only a lost response keeps the key for a replay.
-      if (answered || !answerLost(failure)) attempt.current = null;
-      setError(failure);
-    } finally { setCreating(false); }
-  };
-
   const title = L('充值余额', 'Top up balance');
+  const queryButton = (orderId: string, label: string) => <Button variant="ghost" disabled={querying} onClick={() => void queryOrder(orderId)}>
+    {querying ? L('正在查询…', 'Checking…') : <><RefreshCw size={14} aria-hidden="true" />{label}</>}
+  </Button>;
+
+  if (attempt) return <Modal title={title} onClose={creating ? () => {} : onClose}
+    footer={<>
+      <Button variant="ghost" disabled={creating} onClick={discardAttempt}>{L('放弃这次请求', 'Discard this request')}</Button>
+      <Button disabled={creating} onClick={() => void retryAttempt()}>
+        {creating ? L('正在查询…', 'Checking…') : L('查询上次请求', 'Check previous request')}
+      </Button>
+    </>}>
+    <Notice tone="warn">{L(`上次创建 ${usd(attempt.amountMinor)} 的充值请求没有收到结果。重试同一请求是安全的；放弃可能留下一笔未完成的订单。`,
+      `The last ${usd(attempt.amountMinor)} top-up request did not return a result. Retrying the same request is safe; discarding it may leave an unfinished order behind.`)}</Notice>
+    {Boolean(error) && <ErrorBox error={error} />}
+  </Modal>;
+
   if (order?.creditedAt) return <Modal title={title} seal={L('到账', 'OK')} onClose={onClose}
     footer={<Button onClick={onClose}>{L('返回结账', 'Back to checkout')}</Button>}>
     <Notice tone="good">{L(`充值成功，已到账 ${usd(order.points)}。`, `Top-up complete: ${usd(order.points)} added.`)}</Notice>
@@ -116,19 +230,28 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
 
   if (order && hasOwnPaymentPage(order)) return <Modal title={L('USDT 付款', 'Pay with USDT')} wide
     desc={L(`这笔充值到账 ${usd(order.points)}。`, `This top-up adds ${usd(order.points)}.`)} onClose={onClose}>
-    <CryptoPayment order={order} onCredited={setOrder} onRestart={restart} />
+    <CryptoPayment order={order} onCredited={latest => setOrder(current => current && current.id === latest.id ? freshestRechargeOrder(current, latest) : latest)} onRestart={restart} />
   </Modal>;
 
-  if (changedOrder === undefined && saved.data === undefined) return <Modal title={title} onClose={onClose}>
-    {saved.error ? <ErrorBox error={saved.error} onRetry={saved.reload} /> : <Loading />}
+  if (changedOrder === undefined && loadedSaved.data === undefined) return <Modal title={title} onClose={onClose}>
+    {loadedSaved.error ? <ErrorBox error={loadedSaved.error} onRetry={loadedSaved.reload} /> : <Loading />}
   </Modal>;
 
   if (order) return <Modal title={title} onClose={onClose}>
-    {failed ? <><Notice tone="bad">{L('这笔充值没有完成。', 'This top-up did not complete.')}</Notice><Button variant="ghost" onClick={restart}>{L('重新选择金额', 'Choose again')}</Button></>
-      : paid ? <Loading label={L('已收到付款，正在入账…', 'Payment received — crediting your balance…')} />
-        : order.redirectUrl ? <><Loading label={L('请完成付款，到账后这里会自动更新…', 'Finish paying — this updates automatically once it lands…')} />
-          <p className="ol-muted"><a href={order.redirectUrl} target="_blank" rel="noreferrer">{L('打开付款页', 'Open payment page')}</a></p></>
-          : <Loading label={L('正在核对充值订单…', 'Checking your recharge…')} />}
+    {paid ? <Loading label={L('已收到付款，正在入账…', 'Payment received — crediting your balance…')} />
+      : failed ? <>
+        <Notice tone="bad">{L('这笔充值没有完成。', 'This top-up did not complete.')}</Notice>
+        <p className="ol-muted">{L('晚到的付款仍可能确认并入账，可以随时查询最新状态。', 'A late payment can still be confirmed and credited; check the latest status any time.')}</p>
+        {Boolean(queryError) && <ErrorBox error={queryError} />}
+        <div className="ol-row" style={{ flexWrap: 'wrap' }}>{queryButton(order.id, L('查询状态', 'Check status'))}<Button variant="ghost" onClick={restart}>{L('重新选择金额', 'Choose again')}</Button></div>
+      </>
+        : !order.redirectUrl ? <>
+          <Notice tone="warn">{L('订单已创建，但支付指引还没有生成。可以查询状态；如果一直没有生成，请返回结账或联系支持。', 'This top-up was created, but its payment instructions are not available yet. Check the status; if they still do not appear, go back to checkout or contact support.')}</Notice>
+          {Boolean(queryError) && <ErrorBox error={queryError} />}
+          <div className="ol-row" style={{ flexWrap: 'wrap' }}>{queryButton(order.id, L('查询状态', 'Check status'))}<Button variant="ghost" onClick={onClose}>{L('返回结账', 'Back to checkout')}</Button></div>
+        </>
+          : <><Loading label={L('请完成付款，到账后这里会自动更新…', 'Finish paying — this updates automatically once it lands…')} />
+            <p className="ol-muted"><a href={order.redirectUrl} target="_blank" rel="noreferrer">{L('打开付款页', 'Open payment page')}</a></p></>}
     <p className="ol-muted" style={{ marginTop: 10 }}>{L('订单号', 'Order no.')}: <span className="ol-mono">{order.orderNumber}</span></p>
   </Modal>;
 
@@ -143,7 +266,7 @@ export function QuickTopUp({ shortfall, onClose, onCredited }: { shortfall: numb
       : !overview.data ? <Loading />
         : !rules ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
           : preset === null ? <Loading /> : <AmountPicker key={preset} rules={rules} value={selected} shortfall={shortfall} disabled={creating}
-            onChange={amount => { setSelected(amount); attempt.current = null; }} />}
+            onChange={amount => setSelected(amount)} />}
     {Boolean(error) && <ErrorBox error={error} onRetry={() => void pay()} />}
   </Modal>;
 }

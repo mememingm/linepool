@@ -10,6 +10,7 @@ import 'topup_page.dart';
 import 'widgets.dart';
 import 'zoom_route.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 Future<void> openWallet(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
@@ -34,6 +35,7 @@ class _WalletPageState extends State<WalletPage> {
   @override
   void initState() {
     super.initState();
+    Track.screen('wallet');
     _more();
     _sc.addListener(() {
       if (_sc.position.pixels > _sc.position.maxScrollExtent - 300) _more();
@@ -95,7 +97,7 @@ class _WalletPageState extends State<WalletPage> {
                   child: _err != null
                       ? Press(onTap: _more, child: Text(L('$_err · 点这里重试', '$_err · tap to retry'), style: ts(13.5, w: FontWeight.w600, c: C.red)))
                       : _loading
-                          ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
+                          ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.ink))
                           : Text(_items.isEmpty ? L('还没有账单', 'Nothing here yet') : L('没有更早的记录了', 'No earlier records'), style: ts(13, w: FontWeight.w500, c: C.muted)),
                 ),
               );
@@ -114,7 +116,7 @@ class _WalletPageState extends State<WalletPage> {
         Row(children: [
           Press(
             onTap: () => Navigator.pop(context),
-            child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
+            child: Container(width: 44, height: 44, decoration: BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
           ),
           const SizedBox(width: 14),
           Text(L('账单', 'History'), style: ts(24, w: FontWeight.w800, ls: -.4)),
@@ -122,7 +124,7 @@ class _WalletPageState extends State<WalletPage> {
         const SizedBox(height: 20),
         Container(
           padding: const EdgeInsets.fromLTRB(20, 18, 16, 18),
-          decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(24)),
+          decoration: BoxDecoration(color: C.heroCard, borderRadius: BorderRadius.circular(24)),
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -137,7 +139,7 @@ class _WalletPageState extends State<WalletPage> {
                 height: 42,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(99)),
-                child: Row(children: [const Icon(Icons.add_rounded, size: 18), const SizedBox(width: 4), Text(L('充值', 'Top up'), style: ts(14, w: FontWeight.w800))]),
+                child: Row(children: [const Icon(Icons.add_rounded, size: 18, color: C.black), const SizedBox(width: 4), Text(L('充值', 'Top up'), style: ts(14, w: FontWeight.w800, c: C.black))]),
               ),
             ),
           ]),

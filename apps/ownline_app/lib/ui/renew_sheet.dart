@@ -13,6 +13,7 @@ import 'island.dart';
 import 'topup_page.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 /// Renew a number: pick a length, see the new expiry, pay from the balance.
 Future<void> showRenewSheet(BuildContext context, AppState s, Lease l) => showModalBottomSheet<void>(
@@ -56,6 +57,7 @@ class _RenewSheetState extends State<_RenewSheet> {
   @override
   void initState() {
     super.initState();
+    Track.screen('renew');
     _session = widget.s.session;
     final account = widget.s.user?.raw['id'];
     _storageKey = account is String && account.isNotEmpty
@@ -208,7 +210,7 @@ class _RenewSheetState extends State<_RenewSheet> {
           Text(L('+1 ${formatNational(widget.lease.national)} · 现在 ${widget.lease.active ? '${widget.lease.daysLeft} 天后到期' : '已到期'}', '+1 ${formatNational(widget.lease.national)} · ${widget.lease.active ? 'expires in ${widget.lease.daysLeft} days' : 'expired'}'), style: ts(14, w: FontWeight.w500, c: C.muted)),
           const SizedBox(height: 18),
           if (_loading)
-            const Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(strokeWidth: 2.4, color: C.ink)))
+            Padding(padding: EdgeInsets.all(30), child: Center(child: CircularProgressIndicator(strokeWidth: 2.4, color: C.ink)))
           else if (!_loadFailed && opts != null && !_unknown && (!_renewable || opts.isEmpty))
             Text(L('这个号码现在不能续费。', 'This number can\'t be renewed right now.'), style: ts(15, w: FontWeight.w600))
           else if (!_loadFailed && opts != null)
@@ -223,7 +225,7 @@ class _RenewSheetState extends State<_RenewSheet> {
                   duration: M.fast,
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: i == _sel ? Colors.white : const Color(0x08000000),
+                    color: i == _sel ? (Look.dark ? C.surface : Colors.white) : const Color(0x08000000),
                     borderRadius: BorderRadius.circular(18),
                     border: Border.all(color: i == _sel ? C.ink : Colors.transparent, width: 2),
                   ),
@@ -257,8 +259,8 @@ class _RenewSheetState extends State<_RenewSheet> {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
                 child: _busy
-                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-                    : Text(_unknown ? L('确认这笔续费', 'Check this renewal') : short ? L('余额不足，去充值', 'Low balance — top up') : L('支付 ${usd(o.points)} 续费', 'Pay ${usd(o.points)} to renew'), style: ts(16, w: FontWeight.w800, c: Colors.white)),
+                    ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
+                    : Text(_unknown ? L('确认这笔续费', 'Check this renewal') : short ? L('余额不足，去充值', 'Low balance — top up') : L('支付 ${usd(o.points)} 续费', 'Pay ${usd(o.points)} to renew'), style: ts(16, w: FontWeight.w800, c: C.onInk)),
               ),
             ),
           ],

@@ -7,18 +7,30 @@ import '../core/i18n.dart';
 import '../core/theme.dart';
 import 'island.dart';
 import 'widgets.dart';
+import '../core/track.dart';
 
 /// Launch campaigns (server: services/core/src/ownline/campaigns.ts). Every part shows only while the admin console has
 /// that offer switched on, so turning one off needs no new app version.
 class Campaigns {
   static final notifier = ValueNotifier<Map<String, dynamic>?>(null);
   static DateTime? _at;
+  static int _generation = 0;
+
+  /// A new session (L04): forget the last account's offers and its throttle time, and ignore its in-flight load.
+  static void reset() {
+    _generation++;
+    _at = null;
+    notifier.value = null;
+  }
 
   /// Fetches the offers (at most once a minute unless [force]); failures just leave the offers hidden.
   static Future<void> load(AppState s, {bool force = false}) async {
     if (!force && _at != null && DateTime.now().difference(_at!) < const Duration(minutes: 1)) return;
+    final generation = _generation;
     try {
-      notifier.value = await s.api.campaigns();
+      final offers = await s.api.campaigns();
+      if (generation != _generation) return;
+      notifier.value = offers;
       _at = DateTime.now();
     } catch (_) {}
   }
@@ -99,7 +111,7 @@ class _TrialOfferState extends State<TrialOffer> {
             decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                const Icon(Icons.redeem_rounded, size: 20, color: C.ink),
+                Icon(Icons.redeem_rounded, size: 20, color: C.ink),
                 const SizedBox(width: 8),
                 Expanded(child: Text(L('新人免费领一个体验号', 'A free trial number for new accounts'), style: ts(15.5, w: FontWeight.w800))),
               ]),
@@ -120,9 +132,9 @@ class _TrialOfferState extends State<TrialOffer> {
                   alignment: Alignment.center,
                   decoration: BoxDecoration(color: left > 0 ? C.ink : C.line, borderRadius: BorderRadius.circular(99)),
                   child: _busy
-                      ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: Colors.white))
+                      ? SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.onInk))
                       : Text(left > 0 ? L('免费领取', 'Claim for free') : L('今天已领完，明天再来', 'Gone for today, come back tomorrow'),
-                          style: ts(15, w: FontWeight.w800, c: left > 0 ? Colors.white : C.muted)),
+                          style: ts(15, w: FontWeight.w800, c: left > 0 ? C.onInk : C.muted)),
                 ),
               ),
             ]),
@@ -178,6 +190,12 @@ class _RedeemSheet extends StatefulWidget {
 }
 
 class _RedeemSheetState extends State<_RedeemSheet> {
+  @override
+  void initState() {
+    super.initState();
+    Track.screen('gift');
+  }
+
   final _code = TextEditingController();
   bool _busy = false;
   String? _err;
@@ -242,7 +260,7 @@ class _RedeemSheetState extends State<_RedeemSheet> {
               fillColor: C.surface,
               contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.ink, width: 1.6)),
+              focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: C.ink, width: 1.6)),
             ),
           ),
           if (_err != null) Padding(padding: const EdgeInsets.only(top: 10, left: 4), child: Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red))),
@@ -254,8 +272,8 @@ class _RedeemSheetState extends State<_RedeemSheet> {
               alignment: Alignment.center,
               decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
               child: _busy
-                  ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-                  : Text(L('兑换', 'Redeem'), style: ts(15.5, w: FontWeight.w800, c: Colors.white)),
+                  ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
+                  : Text(L('兑换', 'Redeem'), style: ts(15.5, w: FontWeight.w800, c: C.onInk)),
             ),
           ),
         ]),

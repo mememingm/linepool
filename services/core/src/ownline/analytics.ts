@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import type { OwnlineWebAnalyticsEvent } from '@linepool/contracts/ownline';
+import type { OwnlineAppAnalyticsBatch, OwnlineWebAnalyticsEvent } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { Authentication } from '../authentication.js';
@@ -25,12 +25,25 @@ export type OwnlineAnalyticsOptions = {
 };
 
 type WebContext = {
-  visitorId: string; sessionId?: string; page?: string; referrerHost?: string | null;
+  channel: 'web'; visitorId: string; sessionId?: string; page?: string; referrerHost?: string | null;
   firstSource?: Record<string, string> | null; device?: string | null; lang?: string | null;
 };
-type Attribution = WebContext & { official: boolean };
+/** A request from the OwnLine app (076): identified by its random install id, never by a browser visitor. */
+type AppContext = {
+  channel: 'app'; installId: string; appVersion: string | null; platform: string | null; device: string | null;
+  lang: string | null;
+};
+type RequestContext = WebContext | AppContext;
 
 const uuid = z.string().uuid();
+const appVersion = z.string().regex(/^\d{1,3}\.\d{1,3}\.\d{1,3}(\+\d{1,6})?$/);
+const appPlatform = z.enum(['android', 'ios']);
+const appDevice = z.string().regex(/^[a-z0-9_-]{1,20}$/);
+const appLang = z.enum(['zh', 'en']);
+function parsedOr<T>(schema: z.ZodType<T>, value: unknown): T | null {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
 const firstSourceSchema = z.record(z.string(), z.string().max(200)).nullable().optional();
 
 function safeFirstSource(value: unknown) {
@@ -42,13 +55,14 @@ function safeFirstSource(value: unknown) {
  * First-party OwnLine analytics (074). Buyer web events arrive through the controller; business events are recorded
  * after the business commit. Nothing here may fail a business operation: every write catches and logs.
  *
- * Attribution is official-web only. A request handler has an AsyncLocalStorage context created by
+ * Attribution is official-host only: the official buyer web (X-Visitor-Id, channel 'web') or the OwnLine app
+ * (X-Install-Id, channel 'app', 076). A request handler has an AsyncLocalStorage context created by
  * `OwnlineAnalyticsContextInterceptor`; anything else (worker jobs, payment callbacks) must either present a visitor id
  * persisted from an official-web event, or name the committed transition that made it eligible.
  */
 @Injectable()
 export class OwnlineAnalytics {
-  private readonly context = new AsyncLocalStorage<WebContext>();
+  private readonly context = new AsyncLocalStorage<RequestContext>();
 
   constructor(private readonly db: Database, private readonly environment: Environment,
     private readonly authentication: Authentication, private readonly scopes: OwnlineScopes) {}
@@ -59,14 +73,28 @@ export class OwnlineAnalytics {
     return context ? this.context.run(context, work) : work();
   }
 
-  private webContext(request: OwnlineScopedRequest): WebContext | null {
+  private webContext(request: OwnlineScopedRequest): RequestContext | null {
     if (this.environment.siteId !== 'ownline' || request.ownlineScope?.kind !== 'OFFICIAL') return null;
-    const parsed = uuid.safeParse(request.get('X-Visitor-Id'));
-    return parsed.success ? { visitorId: parsed.data } : null;
+    const visitor = uuid.safeParse(request.get('X-Visitor-Id'));
+    if (visitor.success) return { channel: 'web', visitorId: visitor.data };
+    const install = uuid.safeParse(request.get('X-Install-Id'));
+    if (!install.success) return null;
+    return {
+      channel: 'app', installId: install.data, appVersion: parsedOr(appVersion, request.get('X-App-Version')),
+      platform: parsedOr(appPlatform, request.get('X-App-Platform')), device: parsedOr(appDevice, request.get('X-App-Device')),
+      lang: parsedOr(appLang, request.get('X-App-Lang')),
+    };
   }
 
   currentVisitorId(): string | undefined {
-    return this.context.getStore()?.visitorId;
+    const store = this.context.getStore();
+    return store?.channel === 'web' ? store.visitorId : undefined;
+  }
+
+  /** The app install of the current request, when it came from the OwnLine app. */
+  currentInstallId(): string | undefined {
+    const store = this.context.getStore();
+    return store?.channel === 'app' ? store.installId : undefined;
   }
 
   /**
@@ -117,6 +145,40 @@ export class OwnlineAnalytics {
   }
 
   /**
+   * App batch (076). Like the web batch, the account comes from the session only. Each event is dated by the server
+   * from its `ago_ms`, so a wrong phone clock cannot move it. Returns the number of events stored.
+   */
+  async ingestApp(request: OwnlineScopedRequest, batch: OwnlineAppAnalyticsBatch) {
+    const session = await this.authentication.getSession(request).catch(() => null);
+    const now = Date.now();
+    const rows = batch.events.map(event => ({
+      event: event.event, session_id: event.session_id, props: event.props,
+      created_at: new Date(now - event.ago_ms).toISOString(),
+    }));
+    const result = await this.db.query(`INSERT INTO ownline_analytics_events
+      (event,source_kind,channel,install_id,app_version,platform,device,lang,session_id,user_id,props,created_at)
+      SELECT x.event,'APP','app',$2::uuid,$3,$4,$5,$6,x.session_id,$7::uuid,x.props,x.created_at
+      FROM jsonb_to_recordset($1::jsonb) AS x(event text,session_id uuid,props jsonb,created_at timestamptz)`,
+    [JSON.stringify(rows), batch.install_id, batch.app_version, batch.platform, batch.device ?? null, batch.lang ?? null,
+      session?.user.id ?? null]);
+    return result.rowCount ?? 0;
+  }
+
+  /** Links this install's earlier signed-out app events to the account, at most 500 rows in the last 30 days. */
+  async linkInstall(userId: string, installId: string) {
+    if (!uuid.safeParse(installId).success) return 0;
+    try {
+      const result = await this.db.query(`UPDATE ownline_analytics_events SET user_id=$1
+        WHERE id IN (SELECT id FROM ownline_analytics_events WHERE install_id=$2 AND user_id IS NULL
+          AND created_at > now() - interval '30 days' ORDER BY created_at DESC LIMIT 500)`, [userId, installId]);
+      return result.rowCount ?? 0;
+    } catch (error) {
+      console.error('OwnLine analytics link failed', { type: error instanceof Error ? error.name : 'unknown' });
+      return 0;
+    }
+  }
+
+  /**
    * Records a server-side business event after its own commit. Never throws: a lost analytics row must not fail or roll
    * back a rental, payment, or message.
    */
@@ -125,6 +187,15 @@ export class OwnlineAnalytics {
     try {
       const attribution = await this.attribution(userId, options);
       if (!attribution) return;
+      if (attribution.channel === 'app') {
+        await this.db.query(`INSERT INTO ownline_analytics_events
+          (event,source_kind,channel,install_id,app_version,platform,device,lang,user_id,props,event_key)
+          VALUES ($1,'SERVER','app',$2,$3,$4,$5,$6,$7,$8::jsonb,$9)
+          ON CONFLICT (event,event_key) WHERE event_key IS NOT NULL DO NOTHING`,
+        [event, attribution.installId, attribution.appVersion, attribution.platform, attribution.device, attribution.lang,
+          userId, JSON.stringify(props), options.key ?? null]);
+        return;
+      }
       await this.db.query(`INSERT INTO ownline_analytics_events
         (event,source_kind,visitor_id,session_id,user_id,page,referrer_host,first_source,device,lang,props,event_key)
         VALUES ($1,'SERVER',$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10::jsonb,$11)
@@ -137,15 +208,17 @@ export class OwnlineAnalytics {
     }
   }
 
-  private async attribution(userId: string, options: OwnlineAnalyticsOptions): Promise<Attribution | null> {
-    const visitorId = this.context.getStore()?.visitorId
+  private async attribution(userId: string, options: OwnlineAnalyticsOptions): Promise<RequestContext | null> {
+    const store = this.context.getStore();
+    if (store?.channel === 'app') return store;
+    const visitorId = store?.visitorId
       ?? (options.visitorId && uuid.safeParse(options.visitorId).success ? options.visitorId : undefined);
     if (visitorId) {
       const { rows: [row] } = await this.db.query<Record<string, unknown>>(`SELECT session_id,page,referrer_host,
         first_source,device,lang FROM ownline_analytics_events
         WHERE visitor_id=$1 AND source_kind='WEB' ORDER BY created_at DESC LIMIT 1`, [visitorId]);
       return {
-        official: true, visitorId, sessionId: row?.session_id ? String(row.session_id) : undefined,
+        channel: 'web', visitorId, sessionId: row?.session_id ? String(row.session_id) : undefined,
         page: row?.page ? String(row.page) : undefined, referrerHost: row?.referrer_host ? String(row.referrer_host) : null,
         firstSource: safeFirstSource(row?.first_source), device: row?.device ? String(row.device) : null,
         lang: row?.lang ? String(row.lang) : null,
@@ -154,13 +227,20 @@ export class OwnlineAnalytics {
     const origin = options.origin;
     if (origin) {
       const events = Array.isArray(origin.event) ? origin.event : [origin.event];
-      const { rows: [row] } = await this.db.query<Record<string, unknown>>(`SELECT visitor_id,session_id,page,
-        referrer_host,first_source,device,lang FROM ownline_analytics_events
+      const { rows: [row] } = await this.db.query<Record<string, unknown>>(`SELECT channel,install_id,app_version,platform,
+        visitor_id,session_id,page,referrer_host,first_source,device,lang FROM ownline_analytics_events
         WHERE event=ANY($1::text[]) AND event_key=$2 AND user_id=$3 ORDER BY created_at DESC LIMIT 1`,
       [events, origin.key, userId]);
+      const text = (value: unknown) => value ? String(value) : null;
+      if (row?.channel === 'app' && row.install_id) {
+        return {
+          channel: 'app', installId: String(row.install_id), appVersion: text(row.app_version), platform: text(row.platform),
+          device: text(row.device), lang: text(row.lang),
+        };
+      }
       if (row?.visitor_id) {
         return {
-          official: true, visitorId: String(row.visitor_id), sessionId: row.session_id ? String(row.session_id) : undefined,
+          channel: 'web', visitorId: String(row.visitor_id), sessionId: row.session_id ? String(row.session_id) : undefined,
           page: row.page ? String(row.page) : undefined, referrerHost: row.referrer_host ? String(row.referrer_host) : null,
           firstSource: safeFirstSource(row.first_source), device: row.device ? String(row.device) : null,
           lang: row.lang ? String(row.lang) : null,

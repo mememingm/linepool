@@ -89,7 +89,10 @@ function TierStep({ area: initialArea }: { area: string | null }) {
         </select></label></div>
     {Boolean(error) && <div style={{ marginBottom: 16 }}><ErrorBox error={error} /></div>}
     {stock.error ? <ErrorBox error={stock.error} onRetry={stock.reload} /> : !stock.data ? <Loading label={L('正在读取档位', 'Loading tiers')} />
-      : !tiers.length ? <Empty title={L('暂未开售', 'Not on sale yet')}><span>{L('号码补货后会显示在这里。', 'Numbers will appear here once restocked.')}</span></Empty>
+      : !tiers.length ? <Empty title={L('这里没有时长档位', 'No duration tiers here')}>
+        <span>{L('这家店可能按固定套餐出售。到自选列表可以查看所有可选号码。', 'This shop may sell fixed packages. Browse every available number in the self-pick list.')}</span>
+        <a className="ol-btn ol-btn-primary ol-btn-sm" style={{ marginTop: 12 }} href={`/buy/pick${area ? `?area=${area}` : ''}`}>{L('去自选列表 →', 'Browse the number list →')}</a>
+      </Empty>
       : <>
         {area && tiers.every(tier => !tier.available) && <p className="ol-muted" style={{ marginBottom: 12 }}>{L(`区号 ${area} 暂时没有号码了，`, `No numbers left in area ${area}. `)}<button type="button" className="ol-btn ol-btn-quiet ol-btn-sm" onClick={() => choose('')}>{L('换成不限区号', 'Use any area')}</button></p>}
         <TierBills tiers={tiers} monthly={stock.data.monthly} action={(tier, index) => <Button variant={index === 0 ? 'primary' : 'ghost'} disabled={!tier.available || busy !== null} onClick={() => void pick(tier)}>

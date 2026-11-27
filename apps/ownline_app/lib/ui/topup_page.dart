@@ -15,6 +15,7 @@ import 'campaigns.dart';
 import 'widgets.dart';
 import 'zoom_route.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 Future<void> openTopUp(BuildContext context, AppState s) {
   HapticFeedback.selectionClick();
@@ -38,6 +39,7 @@ class _TopUpPageState extends State<TopUpPage> {
   bool _busy = false;
   bool _checking = false;
   RechargeOrder? _order;
+  bool _paymentSeen = false;
   Timer? _poll, _clock;
 
   /// A top-up waiting for payment from an earlier visit (offered before creating a new one).
@@ -50,6 +52,7 @@ class _TopUpPageState extends State<TopUpPage> {
   @override
   void initState() {
     super.initState();
+    Track.screen('topup');
     _load();
   }
 
@@ -77,10 +80,12 @@ class _TopUpPageState extends State<TopUpPage> {
     }
   }
 
-  void _show(RechargeOrder? o) {
+  void _show(RechargeOrder? o, {bool paymentSeen = false}) {
     _poll?.cancel();
     _clock?.cancel();
     setState(() {
+      // Keep the server's already-paid confirmation across stale or failed refreshes of this order.
+      _paymentSeen = o != null && (paymentSeen || (_order?.id == o.id && _paymentSeen));
       _order = o;
       _resume = null;
     });
@@ -92,7 +97,7 @@ class _TopUpPageState extends State<TopUpPage> {
     }
     // The payment window can close before the server settles the order.
     _poll = Timer.periodic(const Duration(seconds: 5), (_) => _check(silent: true));
-    if (o.expiresAt == null || o.received || o.timedOut) return;
+    if (o.expiresAt == null || _paymentSeen || o.received || o.timedOut) return;
     _clock = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (o.timedOut) timer.cancel();
       setState(() {});
@@ -119,6 +124,11 @@ class _TopUpPageState extends State<TopUpPage> {
     if (ov == null || a == null || _busy) return;
     if (a < ov.min || a > ov.max) {
       setState(() => _err = L('金额要在 ${ov.amount(ov.min)} 到 ${ov.amount(ov.max)} 之间', 'Amount must be between ${ov.amount(ov.min)} and ${ov.amount(ov.max)}'));
+      return;
+    }
+    // OwnLine accepts whole USD amounts and may also advertise a fractional test preset.
+    if (a % 100 != 0 && !ov.presets.contains(a)) {
+      setState(() => _err = L('请输入整数金额，或选择上方的充值档位。', 'Enter a whole dollar amount or pick one of the presets above.'));
       return;
     }
     FocusScope.of(context).unfocus();
@@ -163,7 +173,7 @@ class _TopUpPageState extends State<TopUpPage> {
     );
     if (ok != true || !mounted || _busy) return;
     final current = _order ?? _resume;
-    if (current == null || current.id != o.id || current.done || current.failed) return;
+    if (current == null || current.id != o.id || current.done || current.failed || current.received || _paymentSeen) return;
     setState(() => _busy = true);
     try {
       final n = await widget.state.api.cancelRecharge(o.id);
@@ -176,9 +186,9 @@ class _TopUpPageState extends State<TopUpPage> {
       _show(null);
       Island.show(IslandSize.mid, Center(child: Text(L('订单已取消', 'Order cancelled'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1600));
     } catch (e) {
-      if (!mounted || (_order ?? _resume)?.id != o.id) return;
+      if (!mounted || (_order ?? _resume)?.id != o.id || _order?.done == true) return;
       if (e is ApiError && e.code == 'RECHARGE_ALREADY_PAID') {
-        if (_order == null) _show(o);
+        _show(_order ?? current, paymentSeen: true);
         await _check(silent: true);
       } else {
         setState(() => _err = errorText(e));
@@ -222,6 +232,7 @@ class _TopUpPageState extends State<TopUpPage> {
   @override
   Widget build(BuildContext context) {
     final top = MediaQuery.paddingOf(context).top;
+    final order = _order;
     return Scaffold(
       backgroundColor: C.bg,
       body: Stack(children: [
@@ -232,14 +243,17 @@ class _TopUpPageState extends State<TopUpPage> {
             Row(children: [
               Press(
                 onTap: () => Navigator.pop(context),
-                child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
+                child: Container(width: 44, height: 44, decoration: BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
               ),
               const SizedBox(width: 14),
               Text(L('充值', 'Top up'), style: ts(24, w: FontWeight.w800, ls: -.4)),
             ]),
             const SizedBox(height: 20),
             if (_order == null) FirstTopupHint(state: widget.state),
-            AnimatedSwitcher(duration: M.mid, switchInCurve: M.ease, child: _order == null ? _choose() : _pay(_order!)),
+            if (_paymentSeen && order != null)
+              _pay(order)
+            else
+              AnimatedSwitcher(duration: M.mid, switchInCurve: M.ease, child: order == null ? _choose() : _pay(order)),
           ],
         ),
         const TopScrim(),
@@ -253,7 +267,7 @@ class _TopUpPageState extends State<TopUpPage> {
       return Padding(
         key: const ValueKey('load'),
         padding: const EdgeInsets.only(top: 60),
-        child: Center(child: _err == null ? const CircularProgressIndicator(strokeWidth: 2.4, color: C.ink) : Text(_err!, style: ts(14, c: C.red))),
+        child: Center(child: _err == null ? CircularProgressIndicator(strokeWidth: 2.4, color: C.ink) : Text(_err!, style: ts(14, c: C.red))),
       );
     }
     if (!ov.enabled) {
@@ -295,7 +309,7 @@ class _TopUpPageState extends State<TopUpPage> {
       ],
       Container(
         padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
-        decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(24)),
+        decoration: BoxDecoration(color: C.heroCard, borderRadius: BorderRadius.circular(24)),
         child: Row(children: [
           Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(L('当前余额', 'Balance'), style: ts(13, w: FontWeight.w500, c: C.onInkMuted)),
@@ -336,8 +350,8 @@ class _TopUpPageState extends State<TopUpPage> {
                   borderRadius: BorderRadius.circular(18),
                 ),
                 child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Text(ov.amount(p).replaceAll(RegExp(r'\.0+$'), ''), style: ts(22, w: FontWeight.w800, c: _amount == p && _custom.text.isEmpty ? Colors.white : C.ink)),
-                  Text('USDT', style: ts(11, w: FontWeight.w700, c: _amount == p && _custom.text.isEmpty ? C.onInkMuted : C.muted)),
+                  Text(ov.amount(p).replaceAll(RegExp(r'\.0+$'), ''), style: ts(22, w: FontWeight.w800, c: _amount == p && _custom.text.isEmpty ? C.onInk : C.ink)),
+                  Text('USDT', style: ts(11, w: FontWeight.w700, c: _amount == p && _custom.text.isEmpty ? C.onInkSecondary : C.muted)),
                 ]),
               ),
             ),
@@ -354,14 +368,14 @@ class _TopUpPageState extends State<TopUpPage> {
         style: ts(16, w: FontWeight.w700),
         onChanged: (_) => setState(() {}),
         decoration: InputDecoration(
-          hintText: L('其他金额（${ov.amount(ov.min)} – ${ov.amount(ov.max)}）', 'Other amount (${ov.amount(ov.min)} – ${ov.amount(ov.max)})'),
+          hintText: L('输入整数金额', 'Enter a whole dollar amount'),
           hintStyle: ts(14.5, w: FontWeight.w500, c: C.muted),
           suffixText: 'USDT',
           filled: true,
           fillColor: C.surface,
           contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
-          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: C.ink, width: 1.6)),
+          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: C.ink, width: 1.6)),
         ),
       ),
       if (_err != null) Padding(padding: const EdgeInsets.only(top: 12, left: 4), child: Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red))),
@@ -373,8 +387,8 @@ class _TopUpPageState extends State<TopUpPage> {
           alignment: Alignment.center,
           decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
           child: _busy
-              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-              : Text(_chosen == null ? L('选择金额', 'Choose an amount') : L('充值 ${ov.amount(_chosen!)} USDT', 'Top up ${ov.amount(_chosen!)} USDT'), style: ts(16, w: FontWeight.w800, c: Colors.white)),
+              ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
+              : Text(_chosen == null ? L('选择金额', 'Choose an amount') : L('充值 ${ov.amount(_chosen!)} USDT', 'Top up ${ov.amount(_chosen!)} USDT'), style: ts(16, w: FontWeight.w800, c: C.onInk)),
         ),
       ),
     ]);
@@ -424,28 +438,35 @@ class _TopUpPageState extends State<TopUpPage> {
         InkButton(L('重新充值', 'Start again'), onTap: () => _show(null)),
       ]);
     }
-    if (o.received || o.timedOut) {
+    final received = _paymentSeen || o.received;
+    if (received || o.timedOut) {
       // Paid and waiting to be credited, or past the payment window: the address is no longer shown, so nobody pays twice.
-      return Column(key: ValueKey(o.received ? 'received' : 'late'), crossAxisAlignment: CrossAxisAlignment.start, children: [
+      return Column(key: ValueKey(received ? 'received' : 'late'), crossAxisAlignment: CrossAxisAlignment.start, children: [
         Container(
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
-              if (o.received) ...[const LiveDot(), const SizedBox(width: 10)],
-              Expanded(child: Text(o.received ? L('已收到转账，正在入账', 'Transfer received, crediting') : L('付款时间已过', 'Payment time is up'), style: ts(17, w: FontWeight.w800))),
+              if (received) ...[const LiveDot(), const SizedBox(width: 10)],
+              Expanded(child: Text(o.received
+                  ? L('已收到转账，正在入账', 'Transfer received, crediting')
+                  : received
+                      ? L('已检测到转账，正在核对', 'Transfer detected, checking status')
+                      : L('付款时间已过', 'Payment time is up'), style: ts(17, w: FontWeight.w800))),
             ]),
             const SizedBox(height: 8),
             Text(
                 o.received
                     ? L('不用再转账，确认后自动入账。', 'No need to send again; it is credited once confirmed.')
-                    : L('还没转账的话，请不要再转到这个地址，重新充值即可。如果已经转了，系统确认后会自动入账；长时间没到账请联系客服，订单号 ${o.orderNumber}。', 'If you haven\'t sent anything, don\'t send to this address — start a new top-up. If you did, it will be credited once confirmed; if it takes long, contact support with order ${o.orderNumber}.'),
+                    : received
+                        ? L('请勿再次转账，可以在这里查看到账状态。', 'Do not send again. You can check the payment status here.')
+                        : L('还没转账的话，请不要再转到这个地址，重新充值即可。如果已经转了，系统确认后会自动入账；长时间没到账请联系客服，订单号 ${o.orderNumber}。', 'If you haven\'t sent anything, don\'t send to this address — start a new top-up. If you did, it will be credited once confirmed; if it takes long, contact support with order ${o.orderNumber}.'),
                 style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.6)),
           ]),
         ),
         const SizedBox(height: 16),
         InkButton(L('立即检查', 'Check now'), onTap: _check),
-        if (o.timedOut) ...[
+        if (!received) ...[
           const SizedBox(height: 6),
           Press(
             onTap: () {
@@ -493,13 +514,13 @@ class _TopUpPageState extends State<TopUpPage> {
               child: Text('${o.token ?? 'USDT'} · ${o.network ?? ''}', style: ts(12, w: FontWeight.w800, c: Colors.white)),
             ),
             const Spacer(),
-            if (mm != null) ...[const Icon(Icons.timer_outlined, size: 16, color: C.muted), const SizedBox(width: 4), Text(mm, style: ts(13, f: F.mono, c: C.muted))],
+            if (mm != null) ...[Icon(Icons.timer_outlined, size: 16, color: C.muted), const SizedBox(width: 4), Text(mm, style: ts(13, f: F.mono, c: C.muted))],
           ]),
           const SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(18)),
-            child: QrImageView(data: o.address!, size: 196, padding: EdgeInsets.zero, eyeStyle: const QrEyeStyle(eyeShape: QrEyeShape.circle, color: C.ink), dataModuleStyle: const QrDataModuleStyle(dataModuleShape: QrDataModuleShape.circle, color: C.ink)),
+            child: QrImageView(data: o.address!, size: 196, padding: EdgeInsets.zero, eyeStyle: QrEyeStyle(eyeShape: QrEyeShape.circle, color: C.black), dataModuleStyle: QrDataModuleStyle(dataModuleShape: QrDataModuleShape.circle, color: C.black)),
           ),
           const SizedBox(height: 18),
           Text(L('转入金额', 'Amount'), style: ts(13, w: FontWeight.w500, c: C.muted)),
@@ -511,7 +532,7 @@ class _TopUpPageState extends State<TopUpPage> {
               const SizedBox(width: 6),
               Text(o.token ?? 'USDT', style: ts(14, w: FontWeight.w800, c: C.muted)),
               const SizedBox(width: 8),
-              const Icon(Icons.content_copy_rounded, size: 18, color: C.muted),
+              Icon(Icons.content_copy_rounded, size: 18, color: C.muted),
             ]),
           ),
         ]),
@@ -532,7 +553,7 @@ class _TopUpPageState extends State<TopUpPage> {
               ]),
             ),
             const SizedBox(width: 10),
-            const Icon(Icons.content_copy_rounded, size: 20),
+            Icon(Icons.content_copy_rounded, size: 20, color: C.ink),
           ]),
         ),
       ),

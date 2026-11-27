@@ -1,11 +1,15 @@
 import { Body, Controller, Get, HttpCode, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ownlineAnalyticsQuerySchema, ownlineWebAnalyticsBatchSchema, type OwnlineWebAnalyticsEvent } from '@linepool/contracts/ownline';
+import {
+  ownlineAnalyticsQuerySchema, ownlineAppAnalyticsBatchSchema, ownlineWebAnalyticsBatchSchema,
+  type OwnlineAppAnalyticsBatch, type OwnlineWebAnalyticsEvent,
+} from '@linepool/contracts/ownline';
 import { SessionGuard } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { OwnlineAnalyticsReport } from './analytics-report.js';
+import { OwnlineAppAnalyticsReport } from './analytics-app-report.js';
 import { ownlineScopeOf, type OwnlineScopedRequest } from './scope.js';
 
 /**
@@ -27,16 +31,34 @@ export class OwnlineAnalyticsController {
     }
     return { data: { accepted: await this.analytics.ingest(request, body.events) } };
   }
+
+  /** OwnLine app batch (076). Same rules: official host only, account from the session, failures ignored by the app. */
+  @Post('app')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  async ingestApp(@Req() request: OwnlineScopedRequest,
+    @Body(new SchemaPipe(ownlineAppAnalyticsBatchSchema)) body: OwnlineAppAnalyticsBatch) {
+    if (ownlineScopeOf(request).kind !== 'OFFICIAL') {
+      throw new ApiFailure(403, 'ANALYTICS_OFFICIAL_ONLY', 'Events are accepted on the official site only');
+    }
+    return { data: { accepted: await this.analytics.ingestApp(request, body) } };
+  }
 }
 
 /** Admin reporting over the raw 074 events (official site only; AdminGuard). */
 @Controller('ownline/admin/analytics')
 @UseGuards(SessionGuard, AdminGuard)
 export class OwnlineAdminAnalyticsController {
-  constructor(private readonly report: OwnlineAnalyticsReport) {}
+  constructor(private readonly report: OwnlineAnalyticsReport, private readonly appReport: OwnlineAppAnalyticsReport) {}
 
   @Get()
   async get(@Query(new SchemaPipe(ownlineAnalyticsQuerySchema)) query: unknown) {
     return { data: await this.report.get(query) };
+  }
+
+  /** App usage report over channel 'app' rows (076). Same range rules as the web report. */
+  @Get('app')
+  async getApp(@Query(new SchemaPipe(ownlineAnalyticsQuerySchema)) query: unknown) {
+    return { data: await this.appReport.get(query) };
   }
 }

@@ -147,11 +147,14 @@ export class PcConnections {
         AND external_message_id=ANY($3::text[]) AND connection_read_at IS NULL`, [connection.id, user.agentId, ids, connection.provider]);
     return { changed: result.rowCount ?? 0 };
   }
-  async wait(user: User, sessionToken: string, input: { numberId: string | null; waiting: boolean }) {
+  async wait(user: User, sessionToken: string, input: { numberId: string | null; waiting: boolean; expectedWaitingUntil?: string | null }) {
     this.requireModule();
     const connection = (await this.own(user))!;
     if (!input.waiting) {
-      await this.db.query('DELETE FROM pc_wait_demands WHERE connection_id=$1 AND session_hash=$2', [connection.id, digest(sessionToken)]);
+      // A newer wait may have replaced the one this stop was scheduled for; the deadline is its version.
+      await this.db.query(`DELETE FROM pc_wait_demands WHERE connection_id=$1 AND session_hash=$2
+        AND ($3::timestamptz IS NULL OR date_trunc('milliseconds',waiting_until)=date_trunc('milliseconds',$3::timestamptz))`,
+      [connection.id, digest(sessionToken), input.expectedWaitingUntil ?? null]);
       return { waitingUntil: null };
     }
     if (!this.environment.isModuleEnabled(this.environment.product) || !connection.enabled_capabilities.includes(this.environment.product)) {
@@ -168,7 +171,7 @@ export class PcConnections {
         if (!number.rowCount) throw new ApiFailure(404, 'PC_NUMBER_UNAVAILABLE', 'Number is missing, unavailable, or its finite provider resource has expired');
       }
       const { rows: [saved] } = await client.query<{ waiting_until: Date }>(`INSERT INTO pc_wait_demands(connection_id,session_hash,number_id,waiting_until)
-        VALUES($1,$2,$3,now()+$4*interval '1 second') ON CONFLICT(connection_id,session_hash) DO UPDATE
+        VALUES($1,$2,$3,date_trunc('milliseconds',now()+$4*interval '1 second')) ON CONFLICT(connection_id,session_hash) DO UPDATE
           SET number_id=EXCLUDED.number_id,waiting_until=EXCLUDED.waiting_until RETURNING waiting_until`,
       [connection.id, digest(sessionToken), input.numberId, this.environment.values.PC_WAIT_SECONDS]);
       await client.query('UPDATE upstream_accounts SET next_poll_at=LEAST(COALESCE(next_poll_at,now()),now()) WHERE id=$1', [connection.id]);

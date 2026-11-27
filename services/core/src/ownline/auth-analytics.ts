@@ -18,16 +18,29 @@ export class OwnlineAuthAnalyticsInterceptor implements NestInterceptor {
 
     const request = context.switchToHttp().getRequest<OwnlineScopedRequest>();
     const visitorId = request.get('X-Visitor-Id');
-    if (request.ownlineScope?.kind !== 'OFFICIAL' || !visitorId) return next.handle();
+    const installId = visitorId ? undefined : request.get('X-Install-Id');
+    if (request.ownlineScope?.kind !== 'OFFICIAL' || (!visitorId && !installId)) return next.handle();
     return next.handle().pipe(tap((result: { data: User }) => {
       const user = result.data;
       if (user.role !== 'USER' || user.authKind !== 'LOCAL' || user.agentId) return;
       const invite: unknown = signup ? request.cookies?.[INVITE_COOKIE] : undefined;
       const invited = typeof invite === 'string' && /^[a-z0-9]{4,16}$/i.test(invite.trim());
-      void this.recordAuth(user.id, visitorId, signup, invited).catch(error => {
+      const recorded = visitorId ? this.recordAuth(user.id, visitorId, signup, invited)
+        : this.recordAppAuth(user.id, installId!, signup, invited);
+      void recorded.catch(error => {
         console.error('OwnLine auth analytics failed', { type: error instanceof Error ? error.name : 'unknown' });
       });
     }));
+  }
+
+  /** App sign-in: the request context already names the install (076), so record() attributes it to the app. */
+  private async recordAppAuth(userId: string, installId: string, signup: boolean, invited: boolean) {
+    await this.analytics.linkInstall(userId, installId);
+    if (signup) {
+      await this.analytics.record('signup', userId, { invited }, { key: userId });
+    } else {
+      await this.analytics.record('login', userId, { method: 'password' });
+    }
   }
 
   private async recordAuth(userId: string, visitorId: string, signup: boolean, invited: boolean) {

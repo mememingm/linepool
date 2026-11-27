@@ -3,7 +3,7 @@ import {
   AlertTriangle, BellRing, Cable, CalendarClock, CheckCircle2, Clock3, Coins, CreditCard, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
   RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, Wallet, XCircle,
 } from 'lucide-react';
-import type { PcSession } from '@linepool/contracts';
+import type { PcMessage, PcSession } from '@linepool/contracts';
 import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { logout, useSession } from '../session';
@@ -93,14 +93,14 @@ export default function AgentShell({ path }: { path: string }) {
   if (session.status === 'loading') return <ConsoleLoading />;
   if (session.status === 'error') return <div className="ol-app"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
   if (session.status === 'anonymous' || session.user.authKind !== 'PINCLODE' || session.user.role === 'ADMIN') return <AgentLogin signedIn={session.status === 'user'} admin={session.status === 'user' && session.user.role === 'ADMIN'} />;
-  return <AgentConsole path={path} name={session.user.displayName} />;
+  return <AgentConsole path={path} name={session.user.displayName} accountId={session.user.id} />;
 }
 
-function AgentConsole({ path, name }: { path: string; name: string }) {
+function AgentConsole({ path, name, accountId }: { path: string; name: string; accountId: string }) {
   const pc = useLoad(signal => api.pcSession(signal), [], 30000);
   const numbers = useLoad(signal => api.agentNumbers(signal), [], 30000);
   const shop = useLoad(signal => api.agentShop(signal), []);
-  const messages = useLoad(signal => api.pcMessages(undefined, signal), [], 20000);
+  const messages = useLoad(signal => api.pcMessages({}, signal), [], 20000);
   const push = useLoad(signal => api.agentPcWebhook(signal), [], 60000);
   const connection = pc.data?.connection;
   const health = connectionHealth(connection);
@@ -133,7 +133,7 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
       : shop.data === null ? <Panel title={L('先开设店铺', 'Open your shop first')}><Notice>{L('开店后即可为本店套餐定价。', 'Open your shop before setting its plan prices.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></Panel>
         : <AgentPlansPage />;
   const pages: Record<string, ReactNode> = {
-    '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <NumberPurchasePage onDelivered={numbers.reload} />,
+    '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <NumberPurchasePage key={accountId} accountId={accountId} onDelivered={numbers.reload} />,
     '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
     '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />,
     '/agent/domains': <DomainsPage shop={shop} />, '/agent/payment': <ShopPaymentPage />,
@@ -176,7 +176,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
   const count = (s: OwnlineNumberStatus) => list?.filter(n => n.status === s).length ?? 0;
   const total = list?.length ?? 0;
   const sold = count('LEASED') + count('HELD') + count('LOCKED');
-  const msgs = messages.data;
+  const msgs = messages.data?.items;
   // Counted on the server: the message list only holds the latest page, which made the trend look like "all today".
   const daily = useLoad(signal => api.pcMessagesDaily(30, signal), [], 60000);
   const perDay = useMemo(() => new Map((daily.data ?? []).map(row => [row.day, row.count])), [daily.data]);
@@ -231,7 +231,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
   </>;
 }
 
-function MessageRow({ m, ago, fresh }: { m: Awaited<ReturnType<typeof api.pcMessages>>[number]; ago: (v: string) => string; fresh?: boolean }) {
+function MessageRow({ m, ago, fresh }: { m: PcMessage; ago: (v: string) => string; fresh?: boolean }) {
   return <MessageLine sender={m.sender} body={m.body} code={m.verificationCode ?? null} receivedAt={m.receivedAt} ago={ago} fresh={fresh}
     numberLabel={L(`尾号 ${m.phoneNumber.replace(/\D/g, '').slice(-4)}`, `Ending ${m.phoneNumber.replace(/\D/g, '').slice(-4)}`)} />;
 }
@@ -397,7 +397,8 @@ function pcRenewDue(n: AgentNumber): { at: string; days: number } | null {
 function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId?: string; pcExpires: string | null }) {
   const renewBy = pcRenewDue(n);
   const id = pcNumberId ?? n.id;
-  const recent = useLoad(signal => api.pcMessages(id, signal), [id], 20000);
+  const recent = useLoad(signal => api.pcMessages({ numberId: id }, signal), [id], 20000);
+  const recentMessages = recent.data?.items ?? [];
   const ago = useAgo();
   const s = STATUS[n.status];
   return <>
@@ -415,7 +416,7 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
       </dl>
       <div className="ol-row" style={{ marginTop: 16 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href={`/agent/messages?numberId=${id}`}><MessageSquare size={14} aria-hidden="true" />{L('去取码', 'View messages')}</a></div>
       <p className="oc-section-label">{L('最近短信', 'Recent messages')}</p>
-      {!recent.data ? <SkeletonRows rows={3} /> : recent.data.length ? <div className="oc-rows">{recent.data.slice(0, 4).map(m => <div key={m.id} className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+      {!recent.data ? <SkeletonRows rows={3} /> : recentMessages.length ? <div className="oc-rows">{recentMessages.slice(0, 4).map(m => <div key={m.id} className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
         <span style={{ minWidth: 0, flex: 1 }}><span className="ol-muted" style={{ fontSize: 12 }} title={m.sender}>{senderText(m.sender, m.body)} · {ago(m.receivedAt)}</span><span style={{ display: 'block', fontSize: 13, overflowWrap: 'anywhere' }}>{m.body ? <>{m.body.slice(0, 60)}{m.body.length > 60 ? '…' : ''}</> : PURGED_TEXT()}</span></span>
         {m.verificationCode && <CodePill code={m.verificationCode} />}</div>)}</div> : <p className="ol-muted" style={{ fontSize: 13 }}>{L('还没有短信', 'No messages yet')}</p>}
     </div>
@@ -442,6 +443,7 @@ function Messages({ pcSession }: { pcSession: PcSession | undefined }) {
   useTitle(L('短信取码', 'Messages'));
   const numberParam = useQueryParam('numberId');
   const [numberId, setNumberId] = useState(numberParam);
+  const [page, setPage] = useState(1);
   const [term, setTerm] = useState('');
   const [codesOnly, setCodesOnly] = useState(false);
   const [waitingUntil, setWaitingUntil] = useState<string | null>(null);
@@ -449,27 +451,42 @@ function Messages({ pcSession }: { pcSession: PcSession | undefined }) {
   const [, setTick] = useState(0);
   useEffect(() => setNumberId(numberParam), [numberParam]);
   const waiting = !!waitingUntil && new Date(waitingUntil).getTime() > Date.now();
-  const messages = useLoad(signal => api.pcMessages(numberId || undefined, signal), [numberId], waiting ? 5000 : 12000);
+  const messages = useLoad(signal => api.pcMessages({ numberId: numberId || undefined, page }, signal), [numberId, page], waiting ? 5000 : 12000);
+  const items = messages.data?.items ?? [];
+  const totalItems = messages.data?.totalItems ?? 0;
+  const pages = Math.max(1, messages.data?.totalPages ?? 1);
+  const current = Math.min(page, pages);
   const seen = useRef<Set<string> | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const ago = useAgo();
-  useEffect(() => { seen.current = null; setWaitingUntil(null); }, [numberId]);
+  // Wait transitions run one at a time, and a stop carries the deadline it belonged to.
+  const waitChain = useRef<Promise<unknown>>(Promise.resolve());
+  const changeWait = (nextWaiting: boolean, expectedWaitingUntil: string | null) => {
+    const next = waitChain.current.catch(() => undefined).then(() => api.pcWait(numberId || null, nextWaiting, expectedWaitingUntil));
+    waitChain.current = next.catch(() => undefined);
+    return next;
+  };
+  useEffect(() => { seen.current = null; setFresh(new Set()); setWaitingUntil(null); setPage(1); }, [numberId]);
+  useEffect(() => { seen.current = null; setFresh(new Set()); }, [page]);
   useEffect(() => {
     if (!messages.data) return;
-    const ids = new Set(messages.data.map(m => m.id));
+    const ids = new Set(messages.data.items.map(m => m.id));
     if (seen.current) setFresh(new Set([...ids].filter(id => !seen.current!.has(id))));
     seen.current = ids;
   }, [messages.data]);
+  useEffect(() => { if (messages.data && page > pages) setPage(pages); }, [messages.data, page, pages]);
   useEffect(() => { if (!waitingUntil) return; const t = window.setInterval(() => setTick(v => v + 1), 1000); return () => window.clearInterval(t); }, [waitingUntil]);
-  useEffect(() => () => { if (waitingUntil) void api.pcWait(numberId || null, false).catch(() => undefined); }, [waitingUntil, numberId]);
+  useEffect(() => {
+    if (!waitingUntil) return;
+    return () => { void changeWait(false, waitingUntil).catch(() => undefined); };
+  }, [waitingUntil, numberId]);
   const toggleWait = async () => {
     setWaitError(null);
-    try { const r = await api.pcWait(numberId || null, !waiting); setWaitingUntil(r.waitingUntil); }
+    try { const r = await changeWait(!waiting, waiting ? waitingUntil : null); setWaitingUntil(r.waitingUntil); }
     catch (error) { setWaitError(error); }
   };
   const t = term.trim().toLowerCase();
-  const list = (messages.data ?? []).filter(m => (!codesOnly || m.verificationCode) && (!t || m.body.toLowerCase().includes(t) || m.sender.toLowerCase().includes(t) || digits(m.phoneNumber).includes(digits(t) || '§')));
-  const paged = usePaged(list, 20, `${numberId}|${t}|${codesOnly}`);
+  const list = items.filter(m => (!codesOnly || m.verificationCode) && (!t || m.body.toLowerCase().includes(t) || m.sender.toLowerCase().includes(t) || digits(m.phoneNumber).includes(digits(t) || '§')));
   const left = waitingUntil ? Math.max(0, new Date(waitingUntil).getTime() - Date.now()) : 0;
   const numbersList = pcSession?.numbers ?? [];
   return <>
@@ -483,12 +500,13 @@ function Messages({ pcSession }: { pcSession: PcSession | undefined }) {
         <button type="button" className="oc-chip" aria-pressed={codesOnly} onClick={() => setCodesOnly(v => !v)}><KeyRound size={13} aria-hidden="true" />{L('只看验证码', 'Codes only')}</button>
         <span className="oc-grow" />
         {waiting && <Pill tone="info"><Radio size={12} aria-hidden="true" />{L('正在等待新短信', 'Waiting for new messages')}</Pill>}
-        <SearchField value={term} onChange={setTerm} placeholder={L('搜索内容、发送方或号码', 'Search text, sender or number')} />
+        <span className="ol-muted" style={{ fontSize: 12 }}>{L(`搜索仅限第 ${current} / ${pages} 页`, `Search covers page ${current} of ${pages} only`)}</span>
+        <SearchField value={term} onChange={setTerm} placeholder={L('搜索本页内容、发送方或号码', 'Search this page: text, sender or number')} />
       </div>
       {messages.error ? <div className="oc-panel-body"><ErrorBox error={messages.error} onRetry={messages.reload} /></div> : !messages.data ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
-        : paged.visible.length ? <div className="oc-feed">{paged.visible.map(m => <MessageRow key={m.id} m={m} ago={ago} fresh={fresh.has(m.id)} />)}</div>
-          : <Empty icon={MessageSquare} title={messages.data.length ? L('没有匹配的短信', 'No matching messages') : L('还没有短信', 'No messages yet')} desc={messages.data.length ? L('换个关键词或取消"只看验证码"。', 'Try another keyword or turn off "Codes only".') : L('号码收到短信后会出现在这里，可以点上方"等待新验证码"。', 'Messages appear here once received — or tap "Wait for a code" above.')} />}
-      <Pager page={paged.page} pages={paged.pages} total={paged.total} unit={L('条短信', 'messages')} onPage={paged.setPage} />
+        : list.length ? <div className="oc-feed">{list.map(m => <MessageRow key={m.id} m={m} ago={ago} fresh={fresh.has(m.id)} />)}</div>
+          : <Empty icon={MessageSquare} title={totalItems ? L('本页没有匹配的短信', 'No matching messages on this page') : L('还没有短信', 'No messages yet')} desc={totalItems ? L('换个关键词、取消"只看验证码"，或翻到其他页。', 'Try another keyword, turn off "Codes only", or open another page.') : L('号码收到短信后会出现在这里，可以点上方"等待新验证码"。', 'Messages appear here once received — or tap "Wait for a code" above.')} />}
+      <Pager page={current} pages={pages} total={totalItems} unit={L('条短信', 'messages')} onPage={setPage} />
     </section>
   </>;
 }

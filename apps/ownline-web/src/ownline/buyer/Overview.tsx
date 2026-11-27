@@ -45,11 +45,11 @@ export function Senders({ messages, empty = L('收到短信后，这里会列出
 }
 
 // ---------------------------------------------------------------- 总览
-export function Overview({ user, leases, inbox, points, alerts, reloadAll }: BuyerCtx) {
+export function Overview({ user, leases, inbox, points, alerts, reloadAll, dataTick }: BuyerCtx & { dataTick?: number }) {
   useTitle(L('我的工作台', 'My console'));
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const daily = useLoad(signal => api.inboxDaily(tz, signal), [tz], 60000);
+  const daily = useLoad(signal => api.inboxDaily(tz, signal), [tz, dataTick], 60000);
   const { isShop, name } = useSiteBrand();
   const pointKind = {
     GRANT: isShop ? L('店主充值', 'Topped up by the shop owner') : L('官方发放', 'Issued officially'),
@@ -94,8 +94,8 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll }: Buy
           side={list && list.length ? <Ring value={active.length / list.length * 100} tone="seal" label={L(`在用 ${active.length} / ${list.length}`, `Active ${active.length} / ${list.length}`)} /> : undefined}
           foot={list && <span>{list.length - active.length ? L(`另有 ${list.length - active.length} 个已到期或回收`, `${list.length - active.length} more expired or released`) : L('全部号码都在租期内', 'All numbers are within their term')}</span>} />
         <Kpi label={L('未读短信', 'Unread')} icon={MailOpen} tone={unread ? 'info' : undefined} value={list ? unread : undefined} href="/app/inbox" foot={list && <span>{unread ? L('打开收件箱查看', 'Open the inbox') : L('全部已读', 'All read')}</span>} />
-        <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={daily.data ? codesWeek : undefined} href="/app/inbox?only=code"
-          side={daily.data ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={daily.data && <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span>} />
+        <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={daily.data && !daily.error ? codesWeek : undefined} href="/app/inbox?only=code"
+          side={daily.data && !daily.error ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={daily.error ? <span>{L('统计加载失败', 'Failed to load stats')}</span> : daily.data ? <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span> : undefined} />
         <Kpi label={L('余额', 'Balance')} icon={Coins} money value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
           foot={<span>{quotaTotal ? L(`在用号码剩余额度 ${quotaLeft}/${quotaTotal} 条`, `Quota left on active numbers: ${quotaLeft}/${quotaTotal}`) : isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元余额，长期有效', 'US dollar balance, never expires')}</span>} />
       </div>
@@ -125,7 +125,7 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll }: Buy
 
       <div className="oc-grid">
         <Panel span={8} title={L('收码趋势', 'Message trend')} desc={L('按收到时间统计', 'By time received')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
-          {!daily.data && daily.error ? <ErrorBox error={daily.error} onRetry={daily.reload} /> : !daily.data ? <SkeletonRows rows={5} /> : <>
+          {Boolean(daily.error) ? <ErrorBox error={daily.error} onRetry={daily.reload} /> : !daily.data ? <SkeletonRows rows={5} /> : <>
             <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{L('条短信', 'messages')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
               <div><b>{codesTotal}</b><span>{L('个验证码', 'codes')}</span></div></div>
             {trendTotal ? <Bars key={range} rows={trend} unit={L(' 条', ' SMS')} /> : <Empty icon={MessageSquare} title={L('这段时间没有短信', 'No messages in this period')} desc={L('号码收到短信后，趋势会显示在这里。', 'The trend appears once your numbers receive messages.')} />}</>}
@@ -176,11 +176,21 @@ type Only = 'all' | 'code' | 'unread';
 export function InboxPage({ leases, inbox }: BuyerCtx) {
   useTitle(L('收件箱', 'Inbox'));
   const ago = useAgo();
-  const initial = new URLSearchParams(window.location.search);
+  const query = window.location.search;
+  const initial = new URLSearchParams(query);
   const [lease, setLease] = useState(initial.get('lease') ?? 'all');
   const [only, setOnly] = useState<Only>(initial.get('only') === 'code' ? 'code' : initial.get('only') === 'unread' ? 'unread' : 'all');
   const [term, setTerm] = useState('');
   const [phone, setPhone] = useState(initial.get('number') ?? '');
+  const lastQuery = useRef(query);
+  useEffect(() => {
+    if (lastQuery.current === query) return;
+    lastQuery.current = query;
+    const params = new URLSearchParams(query);
+    setLease(params.get('lease') ?? 'all');
+    setOnly(params.get('only') === 'code' ? 'code' : params.get('only') === 'unread' ? 'unread' : 'all');
+    setPhone(params.get('number') ?? '');
+  }, [query]);
   const list = leases.data ?? [];
   const msgs = inbox.data;
   // Messages unread when this page opened keep their highlight for the visit, even after they are marked read.
@@ -188,8 +198,13 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
   if (msgs && !unreadAtOpen.current) unreadAtOpen.current = new Set(msgs.filter(m => !m.readAt).map(m => m.id));
   useEffect(() => {
     if (!msgs) return;
+    const visit = unreadAtOpen.current ??= new Set<string>();
     const byLease = new Map<string, string[]>();
-    for (const m of msgs) if (!m.readAt) byLease.set(m.leaseId, [...(byLease.get(m.leaseId) ?? []), m.id]);
+    for (const m of msgs) if (!m.readAt) {
+      // Count every arrival of this visit before marking it read, so "New this visit" keeps later codes.
+      visit.add(m.id);
+      byLease.set(m.leaseId, [...(byLease.get(m.leaseId) ?? []), m.id]);
+    }
     if (!byLease.size) return;
     void Promise.all([...byLease].map(([id, ids]) => api.markRead(id, ids).catch(() => undefined))).then(() => leases.reload());
     // eslint-disable-next-line react-hooks/exhaustive-deps

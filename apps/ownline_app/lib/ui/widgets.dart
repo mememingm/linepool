@@ -9,6 +9,7 @@ import '../core/i18n.dart';
 import '../core/sender.dart';
 import '../core/theme.dart';
 import 'paint/brand_icons.dart';
+import '../core/track.dart';
 
 /// Shrinks a little under the finger and springs back: the basic "this is touchable" feel.
 class Press extends StatefulWidget {
@@ -264,6 +265,7 @@ class LangSwitch extends StatelessWidget {
             ? null
             : () {
                 HapticFeedback.selectionClick();
+                Track.event('lang_set', {'lang': english ? 'en' : 'zh'});
                 Lang.set(english);
               },
         child: AnimatedContainer(
@@ -272,7 +274,7 @@ class LangSwitch extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12),
           alignment: Alignment.center,
           decoration: BoxDecoration(color: sel ? on : Colors.transparent, borderRadius: BorderRadius.circular(99)),
-          child: Text(t, style: ts(13, w: FontWeight.w800, c: sel ? (dark ? const Color(0xFF09090B) : Colors.white) : off)),
+          child: Text(t, style: ts(13, w: FontWeight.w800, c: sel ? (dark ? const Color(0xFF09090B) : C.onInk) : off)),
         ),
       );
     }
@@ -283,6 +285,47 @@ class LangSwitch extends StatelessWidget {
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(color: dark ? const Color(0x1FFFFFFF) : C.hair, borderRadius: BorderRadius.circular(99)),
         child: Row(mainAxisSize: MainAxisSize.min, children: [seg('中', false), seg('EN', true)]),
+      ),
+    );
+  }
+}
+
+/// 深色模式 on/off (2026-11-26: the user preferred a plain switch to 自动 | 浅 | 深). Untouched, the app follows the
+/// phone; the first flip fixes the choice.
+class LookSwitch extends StatelessWidget {
+  const LookSwitch({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final on = Look.dark;
+    return Semantics(
+      label: L('深色模式', 'Dark mode'),
+      toggled: on,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          Track.event('theme_set', {'dark': !on});
+          Look.set(!on);
+        },
+        child: AnimatedContainer(
+          duration: M.fast,
+          curve: M.ease,
+          width: 50,
+          height: 30,
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(color: on ? C.ink : C.line, borderRadius: BorderRadius.circular(99)),
+          child: AnimatedAlign(
+            duration: M.fast,
+            curve: M.spring,
+            alignment: on ? Alignment.centerRight : Alignment.centerLeft,
+            child: Container(
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(color: on ? C.onInk : Colors.white, shape: BoxShape.circle, boxShadow: const [BoxShadow(color: Color(0x22000000), blurRadius: 3, offset: Offset(0, 1))]),
+              child: Icon(on ? Icons.dark_mode_rounded : Icons.light_mode_rounded, size: 14, color: on ? C.ink : C.muted),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -301,7 +344,7 @@ class Group extends StatelessWidget {
         decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
         child: Column(children: [
           for (var i = 0; i < children.length; i++) ...[
-            if (i > 0) const Padding(padding: EdgeInsets.only(left: 58), child: Divider(height: 1, thickness: 1, color: C.hair)),
+            if (i > 0) Padding(padding: EdgeInsets.only(left: 58), child: Divider(height: 1, thickness: 1, color: C.hair)),
             children[i],
           ],
         ]),
@@ -356,7 +399,7 @@ class Pill extends StatelessWidget {
           padding: EdgeInsets.only(left: 12, right: trailingIcon == null ? 12 : 8),
           decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(99)),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (icon != null) ...[Icon(icon, size: 16), const SizedBox(width: 6)],
+            if (icon != null) ...[Icon(icon, size: 16, color: C.ink), const SizedBox(width: 6)],
             Text(label, style: ts(13)),
             if (trailingIcon != null) ...[const SizedBox(width: 2), Icon(trailingIcon, size: 16, color: C.muted)],
           ]),
@@ -381,8 +424,8 @@ class InkButton extends StatelessWidget {
             alignment: Alignment.center,
             decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              if (icon != null) ...[Icon(icon, size: 18, color: Colors.white), const SizedBox(width: 8)],
-              Text(label, style: ts(15, c: Colors.white)),
+              if (icon != null) ...[Icon(icon, size: 18, color: C.onInk), const SizedBox(width: 8)],
+              Text(label, style: ts(15, c: C.onInk)),
             ]),
           ),
         ),

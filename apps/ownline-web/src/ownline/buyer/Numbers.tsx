@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarClock, Check, Copy, MessageSquare, PackagePlus, RefreshCw, RotateCcw, ShoppingBag, Smartphone } from 'lucide-react';
-import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
+import { ownlineRenewalOptionsSchema, type OwnlineLease, type OwnlineMessage, type OwnlineRenewalOptions } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
@@ -65,11 +65,23 @@ export function NumbersPage({ leases, inbox }: BuyerCtx) {
   </>;
 }
 
+type MessageHistory = { items: OwnlineMessage[]; cursor: string | null; gap: OwnlineMessage[] | null };
+
+function mergeMessages(head: OwnlineMessage[], tail: OwnlineMessage[]) {
+  const fresh = new Set(head.map(item => item.id));
+  const read = new Map(tail.filter(item => item.readAt).map(item => [item.id, item.readAt]));
+  return [
+    ...head.map(item => item.readAt || !read.has(item.id) ? item : { ...item, readAt: read.get(item.id)! }),
+    ...tail.filter(item => !fresh.has(item.id)),
+  ];
+}
+
 // ---------------------------------------------------------------- 号码详情
-export function NumberDetailPage({ leaseId, balance, onChanged, onRead }: { leaseId: string; balance: number; onChanged: () => void; onRead: () => void }) {
+export function NumberDetailPage({ leaseId, userId, balance, onChanged, onRead }: { leaseId: string; userId: string; balance: number; onChanged: () => void; onRead: () => void }) {
   const detail = useLoad(signal => api.lease(leaseId, signal), [leaseId], 30000);
-  const [messages, setMessages] = useState<OwnlineMessage[]>([]);
-  const [cursor, setCursor] = useState<string | null>();
+  const [history, setHistory] = useState<MessageHistory>({ items: [], cursor: null, gap: null });
+  const { items: messages, cursor, gap } = history;
+  const olderRequest = useRef<AbortController | null>(null);
   const [older, setOlder] = useState(false);
   const [olderError, setOlderError] = useState<unknown>();
   const reading = useRef(new Set<string>());
@@ -88,19 +100,18 @@ export function NumberDetailPage({ leaseId, balance, onChanged, onRead }: { leas
   const { done, copy } = useCopy();
   const packsOn = usePacks();
   useTitle(detail.data ? formatPhone(detail.data.lease.number) : L('号码详情', 'Number details'));
+  const renewalStorageKey = `ownline:renewal:${userId}:${leaseId}`;
+  const pendingRenewal = readRenewalIfAvailable(renewalStorageKey);
   useEffect(() => {
     const page = first.data;
     if (!page) return;
-    setMessages(current => {
-      if (!page.items.length) return [];
-      const fresh = new Set(page.items.map(item => item.id));
-      const read = new Map(current.filter(item => item.readAt).map(item => [item.id, item.readAt]));
-      return [
-        ...page.items.map(item => item.readAt || !read.has(item.id) ? item : { ...item, readAt: read.get(item.id)! }),
-        ...current.filter(item => !fresh.has(item.id)),
-      ];
+    setHistory(current => {
+      if (!page.items.length || !current.items.length) return { items: page.items, cursor: page.nextCursor, gap: null };
+      const cached = new Set(current.items.map(item => item.id));
+      if (page.items.some(item => cached.has(item.id))) return { ...current, items: mergeMessages(page.items, current.items) };
+      // A burst can move every cached row off the newest page. Use the new cursor to reconnect before showing older rows.
+      return { items: page.items, cursor: page.nextCursor, gap: page.nextCursor ? current.items : null };
     });
-    setCursor(current => current === undefined ? page.nextCursor ?? undefined : current);
   }, [first.data]);
   useEffect(() => {
     if (!detail.data) return;
@@ -111,25 +122,52 @@ export function NumberDetailPage({ leaseId, balance, onChanged, onRead }: { leas
     void api.markRead(leaseId, ids).then(() => {
       const read = new Set(ids);
       const readAt = new Date().toISOString();
-      setMessages(current => current.map(item => !item.readAt && read.has(item.id) ? { ...item, readAt } : item));
+      setHistory(current => ({
+        ...current,
+        items: current.items.map(item => !item.readAt && read.has(item.id) ? { ...item, readAt } : item),
+        gap: current.gap?.map(item => !item.readAt && read.has(item.id) ? { ...item, readAt } : item) ?? null,
+      }));
       onRead();
     }).catch(() => undefined).finally(() => ids.forEach(id => pending.delete(id)));
   }, [detail.data, matches, leaseId, onRead]);
-  const loadOlder = async () => {
-    if (!cursor || older) return;
+  useEffect(() => () => olderRequest.current?.abort(), []);
+  const loadOlder = useCallback(async () => {
+    if (!cursor || olderRequest.current) return;
+    const request = new AbortController();
+    olderRequest.current = request;
     setOlder(true);
     setOlderError(undefined);
     try {
-      const next = await api.messages(leaseId, cursor);
-      setMessages(current => {
-        const known = new Set(current.map(item => item.id));
-        return [...current, ...next.items.filter(item => !known.has(item.id))];
+      const next = await api.messages(leaseId, cursor, request.signal);
+      if (request.signal.aborted) return;
+      setHistory(current => {
+        if (current.cursor !== cursor) return current;
+        if (current.gap) {
+          const cached = new Map(current.gap.map((item, index) => [item.id, index]));
+          const overlap = next.items.findIndex(item => cached.has(item.id));
+          if (overlap >= 0) {
+            const tail = current.gap.slice(cached.get(next.items[overlap]!.id)!);
+            const items = mergeMessages(mergeMessages(current.items, next.items.slice(0, overlap)), tail);
+            // The next cursor remains usable even if the retained tail extends beyond this page.
+            return { items, cursor: next.nextCursor, gap: null };
+          }
+          if (!next.nextCursor) {
+            // No more pages: the cached rows are older than this page, so keep them after the server rows.
+            return { items: mergeMessages(mergeMessages(current.items, next.items), current.gap), cursor: null, gap: null };
+          }
+        }
+        return { items: mergeMessages(current.items, next.items), cursor: next.nextCursor, gap: current.gap };
       });
-      setCursor(next.nextCursor);
     } catch (error) {
-      setOlderError(error);
-    } finally { setOlder(false); }
-  };
+      if (!request.signal.aborted) setOlderError(error);
+    } finally {
+      if (olderRequest.current === request) olderRequest.current = null;
+      if (!request.signal.aborted) setOlder(false);
+    }
+  }, [cursor, leaseId]);
+  useEffect(() => {
+    if (gap && cursor && !older && !olderError) void loadOlder();
+  }, [gap, cursor, older, olderError, loadOlder]);
   if (detail.error && !detail.data) return <><ErrorBox error={detail.error} onRetry={detail.reload} /><p style={{ marginTop: 12 }}><a href="/app/numbers">{L('回到我的号码', 'Back to my numbers')}</a></p></>;
   if (!detail.data) return <><PageHead eyebrow={L('号码详情', 'Number details')} title={<span className="oc-skel" style={{ width: 280, height: 40 }} />} /><SkeletonRows rows={6} /></>;
   const { lease, periods, packs } = detail.data;
@@ -149,7 +187,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged, onRead }: { leas
       lead={<span className="ob-lead-row"><LeasePill lease={lease} /><span>{L('区号', 'Area code')} {lease.area}</span><span>{clock.text}</span>{totalDays ? <span>{L('累计租用', 'Total rented')} {totalDays} {L('天', 'days')}</span> : null}</span>}
       actions={<>
         <button type="button" className="ol-btn ol-btn-ghost ol-btn-md" onClick={() => { copy(lease.number); track('code_copy', { kind: 'number' }); }}>{done === lease.number ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{done === lease.number ? L('已复制号码', 'Number copied') : L('复制号码', 'Copy number')}</button>
-        {lease.renewable && <Button onClick={() => setModal('renew')}><RotateCcw size={15} aria-hidden="true" />{lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费', 'Renew')}</Button>}
+        {(lease.renewable || pendingRenewal) && <Button onClick={() => setModal('renew')}><RotateCcw size={15} aria-hidden="true" />{pendingRenewal ? L('确认上一笔续费', 'Check last renewal') : lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费', 'Renew')}</Button>}
         {lease.status !== 'RELEASED' && <Button variant="ghost" onClick={() => setModal('hold')}><CalendarClock size={15} aria-hidden="true" />{L('保号', 'Hold number')}</Button>}
       </>} />
     <div className="ob-notices">
@@ -174,14 +212,14 @@ export function NumberDetailPage({ leaseId, balance, onChanged, onRead }: { leas
             : first.loading && !first.data ? <div className="oc-panel-body"><SkeletonRows rows={5} /></div>
             : !rows.length ? <Empty icon={MessageSquare} title={messages.length ? L('没有符合条件的短信', 'No matching messages') : L('还没有收到短信', 'No messages yet')} desc={messages.length ? L('换个筛选条件试试。', 'Try a different filter.') : L('新短信一般 1 分钟内出现，页面每 10 秒自动刷新。', 'New messages usually arrive within a minute; this page refreshes every 10 seconds.')} />
             : <div className="oc-feed">{rows.map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={!m.readAt} showNumber={false} />)}</div>}
-          {olderError != null && <div className="oc-panel-body"><ErrorBox error={olderError} /></div>}
-          {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={older} onClick={() => void loadOlder()}>{older ? L('正在读取…', 'Loading…') : L('更早的短信', 'Older messages')}</Button></div>}
+          {olderError != null && <div className="oc-panel-body"><ErrorBox error={olderError} onRetry={() => void loadOlder()} /></div>}
+          {cursor && <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={older} onClick={() => void loadOlder()}>{older ? L('正在读取…', 'Loading…') : gap ? L('补齐最近短信', 'Load missing messages') : L('更早的短信', 'Older messages')}</Button></div>}
         </Panel>
       </div>
       <div className="oc-sticky ob-side">
         <Panel title={L('租期', 'Term')} desc={lease.status === 'ACTIVE' ? L(`${formatTime(lease.expiresAt)} 到期`, `Expires ${formatTime(lease.expiresAt)}`) : lease.status === 'HELD' ? L(`保留到 ${formatTime(lease.holdUntil)}`, `Held until ${formatTime(lease.holdUntil)}`) : L('已回收', 'Released')}>
           <Lifecycle lease={lease} />
-          {lease.renewable && <Button size="sm" className="ob-full" onClick={() => setModal('renew')}><RotateCcw size={14} aria-hidden="true" />{lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费延长', 'Renew')}</Button>}
+          {(lease.renewable || pendingRenewal) && <Button size="sm" className="ob-full" onClick={() => setModal('renew')}><RotateCcw size={14} aria-hidden="true" />{pendingRenewal ? L('确认上一笔续费', 'Check last renewal') : lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费延长', 'Renew')}</Button>}
           {lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('hold')}><CalendarClock size={14} aria-hidden="true" />{L('保号', 'Hold number')}</Button>}
         </Panel>
         <Panel title={L('短信额度', 'SMS quota')} desc={quota ? (quota.tone === 'bad' ? L('已用完', 'Used up') : quota.tone === 'warn' ? L('不多了，建议补充', 'Running low — top up soon') : L('充足', 'Plenty left')) : L('暂时查不到', 'Unavailable')}>
@@ -203,7 +241,7 @@ export function NumberDetailPage({ leaseId, balance, onChanged, onRead }: { leas
         <Panel title={L('发件方', 'Senders')} desc={L('谁在给这个号码发短信', 'Who\'s texting this number')}><Senders messages={first.data ? tagged : undefined} /></Panel>
       </div>
     </div>
-    {modal === 'renew' && <RenewModal lease={lease} balance={balance} onClose={() => setModal(null)} onDone={at => done2(L(`续费成功，新的到期时间 ${formatTime(at)}`, `Renewed — new expiry ${formatTime(at)}`))} />}
+    {modal === 'renew' && <RenewModal lease={lease} storageKey={renewalStorageKey} balance={balance} onClose={() => setModal(null)} onDone={at => done2(L(`续费成功，新的到期时间 ${formatTime(at)}`, `Renewed — new expiry ${formatTime(at)}`))} />}
     {modal === 'hold' && <HoldModal lease={lease} onClose={() => setModal(null)} onDone={at => done2(L(`保号成功，号码保留到 ${formatTime(at)}`, `Retention extended until ${formatTime(at)}`))} />}
     {packsOn && modal === 'pack' && <PackModal leaseId={lease.id} balance={balance} onClose={() => setModal(null)} onDone={() => done2(L('叠加包已提交，到账后额度会自动增加', 'SMS pack submitted — quota increases once it\'s applied'))} />}
   </>;
@@ -225,29 +263,87 @@ function Lifecycle({ lease }: { lease: OwnlineLease }) {
   </div>;
 }
 
-function RenewModal({ lease, balance, onClose, onDone }: { lease: OwnlineLease; balance: number; onClose: () => void; onDone: (expiresAt: string) => void }) {
+type RenewalAttempt = { key: string; option: OwnlineRenewalOptions['options'][number] };
+
+function readRenewal(storageKey: string): RenewalAttempt | null {
+  const raw = localStorage.getItem(storageKey);
+  if (raw === null) return null;
+  try {
+    const { key, option } = JSON.parse(raw);
+    if (typeof key !== 'string' || !key) throw new Error('invalid renewal attempt');
+    return { key, option: ownlineRenewalOptionsSchema.shape.options.element.parse(option) };
+  } catch {
+    // Only this page writes the record; anything unreadable cannot be replayed safely.
+    localStorage.removeItem(storageKey);
+    return null;
+  }
+}
+
+function readRenewalIfAvailable(storageKey: string) {
+  try { return readRenewal(storageKey); } catch { return null; }
+}
+
+function RenewModal({ lease, storageKey, balance, onClose, onDone }: { lease: OwnlineLease; storageKey: string; balance: number; onClose: () => void; onDone: (expiresAt: string) => void }) {
   const { isShop } = useSiteBrand();
   const options = useLoad(signal => api.renewalOptions(lease.id, signal), [lease.id]);
   const [days, setDays] = useState<number | null>(null);
+  const [pending, setPending] = useState(() => readRenewalIfAvailable(storageKey));
   const [busy, setBusy] = useState(false);
+  const submitting = useRef(false);
+  const live = useRef(false);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const [error, setError] = useState<unknown>(null);
   const list = options.data?.options ?? [];
   const chosen = list.find(option => option.days === days) ?? list[list.length - 1];
   const monthlyPoints = list.find(option => option.days === 30)?.points ?? null;
-  // One key per chosen plan and quote: a retry replays the same renewal, a different choice is a new request.
-  const renewKey = useMemo(() => idempotencyKey(), [chosen?.days, chosen?.quoteVersion]);
   const submit = async () => {
-    if (!chosen) return;
+    if (submitting.current || (!pending && (!chosen || !options.data?.renewable))) return;
+    submitting.current = true;
     setBusy(true); setError(null);
-    try { const order = await api.renew(lease.id, { planDays: chosen.days, quoteVersion: chosen.quoteVersion }, renewKey); onDone(order.expiresAt ?? chosen.newExpiresAt); }
-    catch (failure) { setError(failure); if (failure instanceof OwnlineApiError && failure.code === 'PRICE_CHANGED') options.reload(); }
-    finally { setBusy(false); }
+    let attempt: RenewalAttempt | null = null;
+    try {
+      const reserve = () => {
+        const saved = readRenewal(storageKey);
+        if (saved?.key !== pending?.key) {
+          setPending(saved);
+          throw new Error(L('续费记录已更新，请确认后再继续。', 'The renewal record changed. Review it before continuing.'));
+        }
+        if (saved) return saved;
+        const created = { key: idempotencyKey(), option: chosen! };
+        localStorage.setItem(storageKey, JSON.stringify(created));
+        return created;
+      };
+      attempt = navigator.locks ? await navigator.locks.request(storageKey, reserve) : reserve();
+      if (!live.current) return;
+      setPending(attempt);
+      const { days, quoteVersion, newExpiresAt } = attempt.option;
+      const order = await api.renew(lease.id, { planDays: days, quoteVersion }, attempt.key);
+      if (order.status !== 'COMPLETED') throw new Error(L('暂未确认续费结果，请查询原单。', 'Renewal result is pending. Check this order again.'));
+      try {
+        if (readRenewalIfAvailable(storageKey)?.key === attempt.key) localStorage.removeItem(storageKey);
+      } catch { /* A retained record is harmless: it only replays the same renewal. */ }
+      if (live.current) onDone(order.expiresAt ?? newExpiresAt);
+    } catch (failure) {
+      const definitive = failure instanceof OwnlineApiError && ['PRICE_CHANGED', 'PLAN_UNAVAILABLE', 'INSUFFICIENT_POINTS', 'LEASE_NOT_FOUND', 'LEASE_NOT_RENEWABLE'].includes(failure.code);
+      if (attempt && definitive) {
+        try {
+          if (readRenewalIfAvailable(storageKey)?.key === attempt.key) localStorage.removeItem(storageKey);
+          if (live.current) setPending(null);
+        } catch { /* A retained attempt can still be replayed with its original key. */ }
+      }
+      if (live.current) {
+        setError(failure);
+        if (definitive) options.reload();
+      }
+    } finally { submitting.current = false; if (live.current) setBusy(false); }
   };
-  return <Modal title={L(`续费 ${formatPhone(lease.number)}`, `Renew ${formatPhone(lease.number)}`)} desc={L('续费后继续使用同一个号码', 'Keep using the same number after renewing')} seal="续" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !chosen || !options.data?.renewable} onClick={submit}>{busy ? L('正在支付…', 'Paying…') : L(`支付 ${chosen ? usd(chosen.points) : ''}`, `Pay ${chosen ? usd(chosen.points) : ''}`)}</Button></>}>
-    {options.error ? <ErrorBox error={options.error} onRetry={options.reload} /> : !options.data ? <Loading /> : !options.data.renewable ? <Notice tone="warn">{L('这个号码已过保留期，不能再续费。', 'This number is past its grace period and can\'t be renewed.')}</Notice> : <>
+  const close = () => { if (!submitting.current) onClose(); };
+  return <Modal title={L(`续费 ${formatPhone(lease.number)}`, `Renew ${formatPhone(lease.number)}`)} desc={L('续费后继续使用同一个号码', 'Keep using the same number after renewing')} seal="续" onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={close}>{L('关闭', 'Close')}</Button><Button disabled={busy || (!pending && (!chosen || !options.data?.renewable))} onClick={submit}>{busy ? L('正在确认…', 'Checking…') : pending ? L('确认上一笔续费', 'Check last renewal') : L(`支付 ${chosen ? usd(chosen.points) : ''}`, `Pay ${chosen ? usd(chosen.points) : ''}`)}</Button></>}>
+    {pending && <Notice tone="warn">{L(`上一笔 ${pending.option.days} 天续费（${usd(pending.option.points)}）待确认。再次提交沿用原单。`, `Your ${pending.option.days}-day renewal (${usd(pending.option.points)}) is pending confirmation. Checking uses the same order.`)}</Notice>}
+    {pending ? null : options.error ? <ErrorBox error={options.error} onRetry={options.reload} /> : !options.data ? <Loading /> : !options.data.renewable ? <Notice tone="warn">{L('这个号码已过保留期，不能再续费。', 'This number is past its grace period and can\'t be renewed.')}</Notice> : <>
       <div className="ol-choice-grid">{list.map(option => {
         const discount = savingsPercent(option, monthlyPoints);
-        return <button key={option.days} type="button" className="ol-choice" aria-pressed={chosen?.days === option.days} onClick={() => setDays(option.days)}>
+        return <button key={option.days} type="button" className="ol-choice" disabled={busy} aria-pressed={chosen?.days === option.days} onClick={() => setDays(option.days)}>
           <strong>{option.days} {L('天', 'days')}</strong><small className="ol-mono">{usd(option.points)}</small>
           <small>{L('折合 30 天', 'Per 30 days')} {usd(monthlyEquivalent(option.points, option.days))}</small>
           {option.days > 30 && discount !== null && discount > 0 && <Pill tone="ok">{L(`省 ${discount}%`, `Save ${discount}%`)}</Pill>}

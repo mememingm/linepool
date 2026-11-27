@@ -11,7 +11,7 @@ OwnLine 已从 Simular Box 切换到腾讯云，当前站点是 **[https://www.m
 | DNS | `www.mime.monster` 的 A 记录指向 `43.153.7.111` |
 | 公网入口 | Nginx 在 TCP `80` 和 `443` 提供服务。`80` 保留 ACME 验证路径，其余请求跳转 HTTPS。腾讯云实例防火墙已允许公网 IPv4 访问 `443` |
 | TLS | Let’s Encrypt 已签发 `www.mime.monster` 证书，由 `certbot.timer` 定期续签，部署钩子重载 Nginx |
-| 线上版本 | `20261125-logo-a`，发布目录 `/srv/ownline/releases/20261125-logo-a`，软链接 `/srv/ownline/current` 指向该目录 |
+| 线上版本 | `20261126-app-analytics-b`，发布目录 `/srv/ownline/releases/20261126-app-analytics-b`，软链接 `/srv/ownline/current` 指向该目录 |
 | 前端 | Nginx 提供 `/srv/ownline/current/apps/ownline-web/web-dist`，站点配置 `/etc/nginx/sites-available/ownline` |
 | API | `ownline-api.service`，监听 `127.0.0.1:3030`，由 Nginx 转发 `/api/` |
 | Worker | `ownline-worker.service`，运行用户 `ownline`，只保留一个实例 |
@@ -254,3 +254,11 @@ curl -fsS https://www.mime.monster/api/health
 - 17:45 线上版本 `/srv/ownline/releases/20261125-1745-review`：复制 `20261125-1420-feedback` 后替换 `services/core/dist`、`packages/contracts/dist`、`apps/ownline-web/web-dist`，来自提交 `07d58c1`（代码审阅修复：漏斗转化率、充值状态、试用锁顺序、补货、反馈分页等）。无新迁移，依赖未变。核对：本机 health `ok/ok/real`，首页 200，未登录 `/api/ownline/admin/feedback` 401，重启后无 warning。
 - 回退：`sudo ln -sfn /srv/ownline/releases/20261125-1420-feedback /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
 - 19:30 App `0.7.5+21` 已用 `deploy/ownline-app-release.sh` 发布（提交 `adaba6e`），说明 `D:/工作文档/ownline/app更新说明/0.7.5.txt`（6 行，线上 latest.json 与文件一致），APK 副本 `D:/工作文档/ownline/app安装包/OwnLine-0.7.5-release-20261125.apk`。内容：沿虚线撕开即蓄力的开包（预览 `D:/工作文档/ownline/卡面/2026-11-25/开包预览-撕开即蓄力.html`）、云雷/日蚀/斜阳/霜花的落定背景、新卡面斜阳与云雷、金门下架、普通/稀有/传说三档。
+
+## App 埋点 + 076 + App 0.7.6（2026-11-26 12:10，用户授权「执行076，按顺序发版」）
+
+- 迁移 076 以 `sudo -u postgres psql -d ownline_sandbox -v ON_ERROR_STOP=1 --single-transaction`，文件内 `SET LOCAL ROLE ownline_owner; SET LOCAL app.site_id = 'ownline';` 执行并写入 schema_migrations（checksum `e8c2463357d999e4c658314e1238469673065be0f8862c4abeb6cc0126db666e`）；备份 `/srv/ownline/backups/pre-076-20261126-115037.dump`。072 未执行。
+- 线上 `/srv/ownline/releases/20261126-app-analytics`：复制 `20261125-1745-review` 后替换 `services/core/dist`、`packages/contracts/dist`、`apps/ownline-web/web-dist`；随后 `20261126-app-analytics-b` 只换 `services/core/dist`（报表不把升级用户算新安装）。依赖未变，未改 runtime.env 与 nginx。工作区未提交。
+- 核对：API/Worker active，health `ok/ok/real`，首页 200，`/api/ownline/admin/analytics` 与 `/app` 未登录 401，`POST /api/ownline/events/app` 200，带自由文本 400；冒烟行已删除；真机 Realme 事件入库。
+- App 0.7.6 (22) 已发布，sha256 `e77d2d00260ec7640978365dcd3276c15bc4ec94017d8abe0f17f9068728a505`。
+- 回退：`sudo ln -sfn /srv/ownline/releases/20261125-1745-review /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`（076 不用回退，旧代码兼容新列）。

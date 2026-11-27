@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'models.dart';
 import 'i18n.dart';
+import 'track.dart';
 
 class ApiError implements Exception {
   ApiError(this.status, this.code, this.message, {this.details});
@@ -82,7 +83,16 @@ class Api {
     _dio.httpClientAdapter = IOHttpClientAdapter(createHttpClient: () => HttpClient()..idleTimeout = const Duration(seconds: 50));
     final device = await _deviceId();
     if (device != null) _dio.options.headers['X-Device-Id'] = device;
+    // Lets the server attribute rentals, first SMS and sign-ins to this app install (analytics, see core/track.dart).
+    _dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      options.headers.addAll(Track.headers);
+      handler.next(options);
+    }));
+    Track.attach(this);
   }
+
+  /// Analytics batch (core/track.dart). The caller ignores every failure.
+  Future<void> sendAppEvents(Map<String, Object?> body) => _req('POST', '/ownline/events/app', body: body);
 
   /// Android's per-app device ID (stable across reinstalls), else a random ID kept on the phone. Sent so the server can
   /// limit launch offers to one per phone; it stores only a salted hash.
@@ -106,8 +116,12 @@ class Api {
   }
 
   /// Whether a session cookie is stored, so start-up can skip the login screen without waiting for the network.
-  Future<bool> hasSession() => _withCookies(() async =>
-      (await _jar.loadForRequest(Uri.parse(base))).any((c) => c.name != 'ol_invite' && c.value.isNotEmpty));
+  Future<bool> hasSession() async {
+    final has = await _withCookies(() async =>
+        (await _jar.loadForRequest(Uri.parse(base))).any((c) => c.name != 'ol_invite' && c.value.isNotEmpty));
+    if (!has) Track.setAccount(null, verified: true);
+    return has;
+  }
 
   Future<dynamic> _req(String method, String path, {Object? body, String? idempotency}) async {
     final requests = _requests;
@@ -197,18 +211,35 @@ class Api {
   // ------------------------------------------------------------------ account
   Future<Map<String, dynamic>?> meRaw() async {
     try {
-      return await _req('GET', '/auth/me') as Map<String, dynamic>;
+      final raw = await _req('GET', '/auth/me') as Map<String, dynamic>;
+      _bindAccount(raw);
+      return raw;
     } on ApiError catch (e) {
-      if (e.status == 401) return null;
+      if (e.status == 401) {
+        Track.setAccount(null, verified: true);
+        return null;
+      }
       rethrow;
     }
   }
 
-  Future<Map<String, dynamic>> login(String email, String password) async =>
-      await _req('POST', '/auth/login', body: {'email': email, 'password': password}) as Map<String, dynamic>;
+  Future<Map<String, dynamic>> login(String email, String password) async {
+    final raw = await _req('POST', '/auth/login', body: {'email': email, 'password': password}) as Map<String, dynamic>;
+    _bindAccount(raw);
+    return raw;
+  }
+
+  /// Keeps analytics batches on the account whose cookie is stored. Events are never sent with a cookie from another
+  /// sign-in; a failed or expired session stops authenticated sends until the same account signs in again.
+  void _bindAccount(Map<String, dynamic> raw) {
+    final id = raw['id'];
+    Track.setAccount(id is String ? id : null, verified: true);
+  }
 
   /// Invalidate in-flight requests before clearing disk state. Server logout uses only the old cookie.
   Future<void> clearSession({bool revoke = false}) async {
+    // Stop authenticated analytics before the cookie disappears: a batch cannot race into the next sign-in.
+    Track.setAccount(null);
     cancelRequests();
     final cookie = await _withCookies(() async {
       try {
@@ -218,6 +249,8 @@ class Api {
         await _jar.deleteAll();
       }
     });
+    // The jar is empty now, so signed-out events can be sent without being attributed to a previous session.
+    Track.setAccount(null, verified: true);
     if (cookie.isNotEmpty) unawaited(_revoke(cookie));
   }
 
@@ -238,13 +271,16 @@ class Api {
     return (d['resendAfterSeconds'] as num?)?.toInt() ?? 60;
   }
 
-  Future<Map<String, dynamic>> register({required String email, required String password, required String displayName, String? emailCode}) async =>
-      await _req('POST', '/auth/register', body: {
-        'email': email,
-        'password': password,
-        'displayName': displayName,
-        'emailCode': ?emailCode,
-      }) as Map<String, dynamic>;
+  Future<Map<String, dynamic>> register({required String email, required String password, required String displayName, String? emailCode}) async {
+    final raw = await _req('POST', '/auth/register', body: {
+      'email': email,
+      'password': password,
+      'displayName': displayName,
+      'emailCode': ?emailCode,
+    }) as Map<String, dynamic>;
+    _bindAccount(raw);
+    return raw;
+  }
 
   /// Launch campaigns: which offers are on and whether this account can still use them (see campaigns.ts).
   Future<Map<String, dynamic>> campaigns() async => await _req('GET', '/ownline/campaigns') as Map<String, dynamic>;

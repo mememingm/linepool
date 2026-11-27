@@ -34,7 +34,10 @@ export function navigate(href: string, replace = false, animate = false) {
   const address = url.pathname + url.search + url.hash;
   const samePage = url.pathname + url.search === window.location.pathname + window.location.search;
   if (samePage && url.hash) {
+    const hashChanged = url.hash !== window.location.hash;
     if (address !== window.location.pathname + window.location.search + window.location.hash) window.history[replace ? 'replaceState' : 'pushState'](null, '', address);
+    // pushState does not emit hashchange; the app shell needs it to pick up a new reset token in the fragment.
+    if (hashChanged) window.dispatchEvent(new Event('hashchange'));
     scrollToHash(url.hash);
     return;
   }

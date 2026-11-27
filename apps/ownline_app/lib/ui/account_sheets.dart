@@ -9,6 +9,7 @@ import '../core/theme.dart';
 import 'island.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 Future<void> _sheet(BuildContext context, Widget child) => showModalBottomSheet<void>(
       context: context,
@@ -39,8 +40,8 @@ Widget _primary(String label, {required VoidCallback? onTap, bool busy = false})
         alignment: Alignment.center,
         decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
         child: busy
-            ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
-            : Text(label, style: ts(15.5, w: FontWeight.w800, c: Colors.white)),
+            ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
+            : Text(label, style: ts(15.5, w: FontWeight.w800, c: C.onInk)),
       ),
     );
 
@@ -139,6 +140,12 @@ class _FeedbackSheet extends StatefulWidget {
 }
 
 class _FeedbackSheetState extends State<_FeedbackSheet> {
+  @override
+  void initState() {
+    super.initState();
+    Track.screen('feedback');
+  }
+
   final _body = TextEditingController();
   final _contact = TextEditingController();
   static final _nonWhitespace = RegExp(r'\S');
@@ -181,6 +188,7 @@ class _FeedbackSheetState extends State<_FeedbackSheet> {
     if (!valid) return;
     try {
       await widget.s.api.sendFeedback(body: body, contact: contact, appVersion: widget.appVersion, device: await Native.device(), lang: Lang.en ? 'en' : 'zh');
+      Track.event('feedback_send', {'contact': contact.isNotEmpty});
       HapticFeedback.mediumImpact();
       if (!mounted) return;
       Navigator.pop(context);
@@ -293,7 +301,7 @@ class _SupportSheet extends StatelessWidget {
           height: target == null ? 56 : 48,
           alignment: Alignment.center,
           decoration: target == null ? BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)) : null,
-          child: Text(L('复制', 'Copy'), style: ts(15, w: FontWeight.w800, c: target == null ? Colors.white : C.blue)),
+          child: Text(L('复制', 'Copy'), style: ts(15, w: FontWeight.w800, c: target == null ? C.onInk : C.blue)),
         ),
       ),
     ]);

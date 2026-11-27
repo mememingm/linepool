@@ -1,4 +1,5 @@
 import type { RechargeStatus } from '@linepool/contracts';
+import type { OwnlineRechargeOrder } from '@linepool/contracts/ownline';
 import type { Tone } from '../console/kit';
 import { L } from '../i18n';
 
@@ -14,3 +15,25 @@ export const RECHARGE_STATUS: Record<RechargeStatus, { label: string; tone: Tone
   REFUNDING: { label: L('退款处理中', 'Refund in progress'), tone: 'warn' },
   REFUNDED: { label: L('已退款', 'Refunded'), tone: 'info' },
 };
+
+/**
+ * Never lets a slower response replace a more advanced snapshot of the same order. Credit is only ever adopted from
+ * the server (`creditedAt`); payment guidance without it stays a waiting state, and a transfer the gateway has seen
+ * cannot be downgraded back to "awaiting payment" by an older poll.
+ */
+export function freshestRechargeOrder(current: OwnlineRechargeOrder, incoming: OwnlineRechargeOrder) {
+  if (current.id !== incoming.id) return incoming;
+  if (incoming.creditedAt && !current.creditedAt) return incoming;
+  if (current.creditedAt && !incoming.creditedAt) return current;
+  const rank = (order: OwnlineRechargeOrder) => {
+    if (order.creditedAt) return 100;
+    if (order.status === 'REFUNDING' || order.status === 'REFUNDED') return 95;
+    if (order.status === 'SUCCEEDED') return 90;
+    if (order.status === 'PAID') return 85;
+    if (order.status === 'PAID_UNCREDITED') return 80;
+    if (order.providerState === 'paid_awaiting_callback') return 75;
+    if (order.status === 'FAILED' || order.status === 'EXPIRED' || order.status === 'CANCELLED') return 60;
+    return 10;
+  };
+  return rank(incoming) >= rank(current) ? incoming : current;
+}

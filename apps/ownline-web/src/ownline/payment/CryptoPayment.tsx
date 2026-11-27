@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import qrcode from 'qrcode-generator';
+import { RefreshCw } from 'lucide-react';
 import type { OwnlineRechargeOrder } from '@linepool/contracts/ownline';
 import { api } from '../api';
 import { Button, CopyButton, Countdown, ErrorBox, Loading, Notice } from '../ui';
 import { L } from '../i18n';
 import { usd } from '../money';
+import { freshestRechargeOrder } from './status';
 import './payment.css';
 
 type Payment = NonNullable<OwnlineRechargeOrder['payment']>;
@@ -44,63 +46,148 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
   onRestart: () => void;
 }) {
   const [order, setOrder] = useState<OwnlineRechargeOrder>(initial);
+  const orderRef = useRef<OwnlineRechargeOrder>(initial);
   const [expired, setExpired] = useState(() => Boolean(initial.payment.expiresAt && Date.parse(initial.payment.expiresAt) <= Date.now()));
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<unknown>(null);
+  const [querying, setQuerying] = useState(false);
+  const [queryError, setQueryError] = useState<unknown>(null);
+  const queryingRef = useRef(false);
+  const mounted = useRef(true);
   const callbacks = useRef(onCredited);
   callbacks.current = onCredited;
-  const payment = order.payment ?? initial.payment;
+  const creditedKey = useRef<string | null>(null);
+  const payment = order.payment ?? null;
   const credited = Boolean(order.creditedAt);
   const failed = FINAL_FAILED.has(order.status);
   // The gateway already saw the transfer (Epusdt reports it before the signed callback credits it): stop asking for it.
   const paid = order.status === 'PAID' || order.status === 'PAID_UNCREDITED' || order.status === 'SUCCEEDED'
-    || order.providerState === 'paid_awaiting_callback';
+    || Boolean(order.paidAt) || order.providerState === 'paid_awaiting_callback';
+
+  useEffect(() => () => { mounted.current = false; }, []);
+
+  /** Adopt a server snapshot without letting a slower poll overwrite a newer one. Credit always comes from the server. */
+  const applyLatest = useCallback((latest: OwnlineRechargeOrder) => {
+    const next = freshestRechargeOrder(orderRef.current, latest);
+    if (next !== orderRef.current) {
+      orderRef.current = next;
+      setOrder(next);
+    }
+    if (next.creditedAt) {
+      const key = `${next.id}:${next.creditedAt}`;
+      if (creditedKey.current !== key) {
+        creditedKey.current = key;
+        callbacks.current(next);
+      }
+    }
+    return next;
+  }, []);
+
+  // The balance page may fetch a newer snapshot while this cashier is open (return from the gateway, paid state).
+  useEffect(() => {
+    if (initial.id !== orderRef.current.id) {
+      orderRef.current = initial;
+      setOrder(initial);
+      setQueryError(null);
+      setExpired(Boolean(initial.payment.expiresAt && Date.parse(initial.payment.expiresAt) <= Date.now()));
+      return;
+    }
+    applyLatest(initial);
+  }, [initial, applyLatest]);
+
+  // A refreshed snapshot may extend the payment window; expiry is re-read from each adopted order.
+  useEffect(() => {
+    const until = payment?.expiresAt;
+    setExpired(Boolean(until && Date.parse(until) <= Date.now()));
+  }, [payment?.expiresAt]);
 
   // One check at a time, 4 s apart; keep checking a little after expiry so a last-second transfer still shows.
   useEffect(() => {
-    if (credited || failed) return;
+    // A seen payment keeps checking even when the order is still expired/cancelled; only a plain terminal state stops.
+    if (credited || (failed && !paid)) return;
     let active = true, timer: number | undefined;
     const check = async () => {
       try {
-        await api.refreshRechargeOrder(order.id).catch(() => undefined);
-        const latest = await api.rechargeOrder(order.id);
+        await api.refreshRechargeOrder(orderRef.current.id).catch(() => undefined);
+        const latest = await api.rechargeOrder(orderRef.current.id);
         if (!active) return;
-        setOrder(latest);
-        if (latest.creditedAt) { callbacks.current(latest); return; }
+        const next = applyLatest(latest);
+        if (next.creditedAt) return;
       } catch { /* keep checking */ }
       if (active) timer = window.setTimeout(() => void check(), 4000);
     };
     timer = window.setTimeout(() => void check(), 4000);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [order.id, credited, failed]);
+  }, [order.id, credited, failed, paid, applyLatest]);
+
+  /** A closed order may still be credited by a verified payment that arrives late, so keep a status path open. */
+  const queryStatus = async () => {
+    if (queryingRef.current) return;
+    queryingRef.current = true;
+    setQuerying(true); setQueryError(null);
+    try {
+      await api.refreshRechargeOrder(orderRef.current.id);
+      const latest = await api.rechargeOrder(orderRef.current.id);
+      if (mounted.current) applyLatest(latest);
+    } catch (error) {
+      if (mounted.current) setQueryError(error);
+    } finally {
+      queryingRef.current = false;
+      if (mounted.current) setQuerying(false);
+    }
+  };
 
   /** Give up this top-up. A transfer that still arrives is credited by the server, so say so before confirming. */
   async function cancel() {
     if (cancelling || !window.confirm(L('取消这笔充值？取消后请不要再向这个地址转账；万一已经转了，系统确认后仍会自动入账。',
       'Cancel this top-up? Do not send to this address afterwards; if you already sent funds, they are still credited once confirmed.'))) return;
     setCancelling(true); setCancelError(null);
-    try { setOrder(await api.cancelRechargeOrder(order.id)); }
-    catch (error) { setCancelError(error); }
+    try {
+      const latest = await api.cancelRechargeOrder(orderRef.current.id);
+      if (mounted.current) applyLatest(latest);
+    } catch (error) { setCancelError(error); }
     finally { setCancelling(false); }
   }
 
   if (credited) return <Notice tone="good">{L(`已到账 ${usd(order.points)}。`, `${usd(order.points)} has been added to your balance.`)}</Notice>;
-  if (failed || (expired && !paid)) return <div className="ol-pay">
-    <Notice tone="bad">{order.status === 'CANCELLED'
-      ? L('这笔充值已取消。万一已经转了账，系统确认后仍会自动入账。', 'This top-up was cancelled. If you already sent funds, they are still credited once confirmed.')
-      : failed
-      ? L('这笔付款没有完成。如果你已经转账，请联系客服并提供订单号。', 'This payment did not complete. If you already sent funds, contact support with the order number.')
-      : L('付款时间已到，请不要再向这个地址转账。需要充值请重新下单。', 'Time is up. Do not send to this address any more; place a new top-up instead.')}</Notice>
-    <p className="ol-muted">{L('订单号', 'Order no.')}: <span className="ol-mono">{order.orderNumber}</span></p>
-    <div className="ol-row"><Button onClick={onRestart}>{L('重新充值', 'Start a new top-up')}</Button></div>
-  </div>;
 
-  // Paid, waiting to be credited: no address or amount any more, so nobody sends a second transfer.
+  // A payment the gateway has already seen is not a failure, even while the order still says expired or cancelled.
   if (paid) return <div className="ol-pay">
     <Notice tone="good">{L('已收到你的转账，不用再转。确认完成后余额会自动增加，这个页面会自动更新。', 'Your transfer has arrived; do not send again. Your balance updates once it is confirmed, and this page refreshes by itself.')}</Notice>
     <div className="ol-pay-status">
       <Loading label={L('已收到付款，正在入账…', 'Payment received — crediting your balance…')} />
       <span className="ol-muted">{L('订单号', 'Order no.')} <span className="ol-mono">{order.orderNumber}</span></span>
+    </div>
+  </div>;
+
+  if (failed || expired) return <div className="ol-pay">
+    <Notice tone="bad">{order.status === 'CANCELLED'
+      ? L('这笔充值已取消。万一已经转了账，系统确认后仍会自动入账。', 'This top-up was cancelled. If you already sent funds, they are still credited once confirmed.')
+      : failed
+      ? L('这笔付款没有完成。如果你已经转账，请联系客服并提供订单号。', 'This payment did not complete. If you already sent funds, contact support with the order number.')
+      : L('付款时间已到，请不要再向这个地址转账。需要充值请重新下单。', 'Time is up. Do not send to this address any more; place a new top-up instead.')}</Notice>
+    <p className="ol-muted">{L('晚到的付款仍可能确认并入账，可以随时查询最新状态。', 'A late payment can still be confirmed and credited; check the latest status any time.')}</p>
+    <p className="ol-muted">{L('订单号', 'Order no.')}: <span className="ol-mono">{order.orderNumber}</span></p>
+    {Boolean(queryError) && <div style={{ marginTop: 10 }}><ErrorBox error={queryError} /></div>}
+    <div className="ol-row" style={{ flexWrap: 'wrap', marginTop: 12 }}>
+      <Button variant="ghost" disabled={querying} onClick={() => void queryStatus()}>
+        {querying ? L('正在查询…', 'Checking…') : <><RefreshCw size={14} aria-hidden="true" />{L('查询状态', 'Check status')}</>}
+      </Button>
+      <Button onClick={onRestart}>{L('重新充值', 'Start a new top-up')}</Button>
+    </div>
+  </div>;
+
+  // The gateway may still be preparing the instruction; never leave the buyer with an empty spinner or a QR from an old snapshot.
+  if (!payment) return <div className="ol-pay">
+    <Notice tone="warn">{L('订单已创建，但支付指引还没有生成。可以查询状态；如果一直没有生成，请返回或联系支持。', 'This top-up was created, but its payment instructions are not available yet. Check the status; if they still do not appear, go back or contact support.')}</Notice>
+    {order.redirectUrl && <p className="ol-muted"><a href={order.redirectUrl} target="_blank" rel="noreferrer">{L('打开付款页', 'Open payment page')}</a></p>}
+    <p className="ol-muted">{L('订单号', 'Order no.')}: <span className="ol-mono">{order.orderNumber}</span></p>
+    {Boolean(queryError) && <div style={{ marginTop: 10 }}><ErrorBox error={queryError} /></div>}
+    <div className="ol-row" style={{ flexWrap: 'wrap', marginTop: 12 }}>
+      <Button variant="ghost" disabled={querying} onClick={() => void queryStatus()}>
+        {querying ? L('正在查询…', 'Checking…') : <><RefreshCw size={14} aria-hidden="true" />{L('查询状态', 'Check status')}</>}
+      </Button>
+      <Button onClick={onRestart}>{L('重新选择金额', 'Choose again')}</Button>
     </div>
   </div>;
 

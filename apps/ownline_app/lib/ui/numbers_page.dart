@@ -24,6 +24,13 @@ import '../core/i18n.dart';
 
 bool _needsAttention(Lease l) => l.status == 'HELD' || (l.active && l.daysLeft <= 7);
 
+/// Copies the number and starts its wait; the confirmation follows only a successful clipboard write.
+Future<void> _copyNumber(AppState state, Lease l) async {
+  if (!await state.copyNumber(l)) return;
+  HapticFeedback.mediumImpact();
+  Island.copied(formatNational(l.national));
+}
+
 /// 号码: what needs attention first, then the rest. Each row opens the number's own page.
 class NumbersPage extends StatelessWidget {
   const NumbersPage({super.key, required this.state, required this.onOpenInbox, required this.onBuy});
@@ -75,7 +82,7 @@ class NumbersPage extends StatelessWidget {
         child: Padding(
         padding: EdgeInsets.fromLTRB(24, top + 12, 24, 140),
         child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.center, children: [
-          const Icon(Icons.credit_card_off_rounded, size: 44, color: C.muted),
+          Icon(Icons.credit_card_off_rounded, size: 44, color: C.muted),
           const SizedBox(height: 16),
           Text(L('还没有号码', 'No numbers yet'), style: ts(20, w: FontWeight.w800)),
           const SizedBox(height: 6),
@@ -83,7 +90,7 @@ class NumbersPage extends StatelessWidget {
           const SizedBox(height: 20),
           Press(
             onTap: onBuy,
-            child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡', 'Get a number'), style: ts(15, w: FontWeight.w800, c: Colors.white))),
+            child: Container(padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 15), decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)), child: Text(L('去开卡', 'Get a number'), style: ts(15, w: FontWeight.w800, c: C.onInk))),
           ),
           TrialOffer(state: state),
         ]),
@@ -141,7 +148,7 @@ class NumbersPage extends StatelessWidget {
         decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
         child: Column(children: [
           for (var i = 0; i < list.length; i++) ...[
-            if (i > 0) const Padding(padding: EdgeInsets.only(left: 14), child: Divider(height: 1, thickness: 1, color: C.hair)),
+            if (i > 0) Padding(padding: EdgeInsets.only(left: 14), child: Divider(height: 1, thickness: 1, color: C.hair)),
             _Row(state: state, l: list[i], index: offset + i, onOpen: () => openNumber(context, state, list[i], onOpenInbox)),
           ],
         ]),
@@ -210,13 +217,8 @@ class _Row extends StatelessWidget {
             const SizedBox(width: 4),
             // Copying the number is the first step of using it, so it sits on the row; the rest of the row opens it.
             Press(
-              onTap: () {
-                Clipboard.setData(ClipboardData(text: l.number));
-                state.waitForCode(l);
-                HapticFeedback.mediumImpact();
-                Island.copied(formatNational(l.national));
-              },
-              child: const SizedBox(width: 44, height: 44, child: Icon(Icons.content_copy_rounded, size: 18, color: C.muted)),
+              onTap: () => _copyNumber(state, l),
+              child: SizedBox(width: 44, height: 44, child: Icon(Icons.content_copy_rounded, size: 18, color: C.muted)),
             ),
           ]),
         ),
@@ -256,7 +258,7 @@ class NumberDetailPage extends StatelessWidget {
         listenable: state,
         builder: (context, _) {
           final found = state.leases.where((x) => x.id == leaseId);
-          if (found.isEmpty) return const Scaffold(backgroundColor: C.bg);
+          if (found.isEmpty) return Scaffold(backgroundColor: C.bg);
           return _detail(context, found.first);
         },
       );
@@ -286,7 +288,7 @@ class NumberDetailPage extends StatelessWidget {
             Row(children: [
               Press(
                 onTap: () => Navigator.pop(context),
-                child: Container(width: 44, height: 44, decoration: const BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
+                child: Container(width: 44, height: 44, decoration: BoxDecoration(color: C.surface, shape: BoxShape.circle), child: const Icon(Icons.arrow_back_rounded, size: 22)),
               ),
               const Spacer(),
               if (l.status == 'HELD')
@@ -297,12 +299,7 @@ class NumberDetailPage extends StatelessWidget {
             const SizedBox(height: 18),
             Center(
               child: GestureDetector(
-                onTap: () {
-                  Clipboard.setData(ClipboardData(text: l.number));
-                  state.waitForCode(l);
-                  HapticFeedback.mediumImpact();
-                  Island.copied(formatNational(l.national));
-                },
+                onTap: () => _copyNumber(state, l),
                 child: Hero(
                   tag: 'card-${l.id}',
                   flightShuttleBuilder: cardFlight,
@@ -339,12 +336,7 @@ class NumberDetailPage extends StatelessWidget {
             ),
             const SizedBox(height: 18),
             Row(children: [
-              _action(Icons.content_copy_rounded, L('复制号码', 'Copy number'), () {
-                Clipboard.setData(ClipboardData(text: l.number));
-                state.waitForCode(l);
-                HapticFeedback.mediumImpact();
-                Island.copied(formatNational(l.national));
-              }),
+              _action(Icons.content_copy_rounded, L('复制号码', 'Copy number'), () => _copyNumber(state, l)),
               const SizedBox(width: 10),
               // Opens here instead of jumping to the inbox: leaving the page meant system back then quit the app.
               _action(Icons.forum_rounded, msgs.isEmpty ? L('短信 · 0', 'SMS · 0') : L('短信 · ${msgs.length}', 'SMS · ${msgs.length}'), () {
@@ -369,7 +361,7 @@ class NumberDetailPage extends StatelessWidget {
                 decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
                 child: Column(children: [
                   for (var i = 0; i < services.length; i++) ...[
-                    if (i > 0) const Padding(padding: EdgeInsets.only(left: 64), child: Divider(height: 1, thickness: 1, color: C.hair)),
+                    if (i > 0) Padding(padding: EdgeInsets.only(left: 64), child: Divider(height: 1, thickness: 1, color: C.hair)),
                     Press(
                       scale: .98,
                       onTap: () {
@@ -391,7 +383,7 @@ class NumberDetailPage extends StatelessWidget {
                             ]),
                           ),
                           Text(L('${services[i].msgs.length} 次', '${services[i].msgs.length}×'), style: ts(13.5, w: FontWeight.w600, c: C.muted)),
-                          const Icon(Icons.chevron_right_rounded, size: 22, color: C.muted),
+                          Icon(Icons.chevron_right_rounded, size: 22, color: C.muted),
                         ]),
                       ),
                     ),
@@ -440,7 +432,7 @@ class NumberDetailPage extends StatelessWidget {
             height: 72,
             decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(20)),
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Icon(icon, size: 22),
+              Icon(icon, size: 22, color: C.ink),
               const SizedBox(height: 6),
               Text(label, style: ts(12.5, w: FontWeight.w700)),
             ]),
@@ -471,7 +463,7 @@ class NumberDetailPage extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 18),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(color: warn || l.status == 'HELD' ? C.ink : C.hair, borderRadius: BorderRadius.circular(99)),
-                child: Text(L('续费', 'Renew'), style: ts(14, w: FontWeight.w800, c: warn || l.status == 'HELD' ? Colors.white : C.ink)),
+                child: Text(L('续费', 'Renew'), style: ts(14, w: FontWeight.w800, c: warn || l.status == 'HELD' ? C.onInk : C.ink)),
               ),
             ),
         ]),
@@ -542,7 +534,7 @@ class NumberDetailPage extends StatelessWidget {
   Widget _nameButton(Lease l) => SizedBox(
         height: 44,
         child: Row(mainAxisSize: MainAxisSize.min, children: [
-          const Icon(Icons.edit_rounded, size: 16, color: C.muted),
+          Icon(Icons.edit_rounded, size: 16, color: C.muted),
           if (state.nickname(l) == null) ...[const SizedBox(width: 4), Text(L('起名', 'Name'), style: ts(13, w: FontWeight.w500, c: C.muted))],
           const SizedBox(width: 8),
         ]),

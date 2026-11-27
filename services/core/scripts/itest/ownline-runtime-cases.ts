@@ -31,6 +31,24 @@ export async function runOwnlineRuntimeTests(db: Database, environment: Environm
       assert.equal((await ownlineFetch(server.base, '/admin/session', server.cookies.buyer!, environment.values.WEB_ORIGIN)).status, 403);
       assert.equal((await ownlineFetch(server.base, '/admin/session', adminCookie, environment.values.WEB_ORIGIN)).status, 200);
     });
+    await test('OWHTTP5 a stale tab naming another account gets SESSION_CHANGED instead of the current account data', async () => {
+      const { rows: [buyer] } = await db.query<{ id: string }>("SELECT id FROM users WHERE email='buyer@ownline.local'");
+      const call = (expect?: string) => fetch(`${server.base}/ownline/leases`, { headers: {
+        Cookie: server.cookies.buyer!, Origin: environment.values.WEB_ORIGIN, Accept: 'application/json',
+        ...(expect === undefined ? {} : { 'X-Ownline-Expect-User': expect }) } });
+      assert.equal((await call()).status, 200);
+      assert.equal((await call(buyer!.id)).status, 200);
+      const stale = await call(randomUUID());
+      assert.equal(stale.status, 409);
+      assert.equal(((await stale.json()) as { error: { code: string } }).error.code, 'SESSION_CHANGED');
+      // Writes are refused the same way, before any business logic runs.
+      const write = await fetch(`${server.base}/account/profile`, { method: 'PATCH', headers: {
+        Cookie: server.cookies.buyer!, Origin: environment.values.WEB_ORIGIN, Accept: 'application/json', 'Content-Type': 'application/json',
+        'X-Ownline-Expect-User': randomUUID() }, body: JSON.stringify({ displayName: 'Stale tab must not rename' }) });
+      assert.equal(write.status, 409);
+      const { rows: [after] } = await db.query<{ display_name: string }>('SELECT display_name FROM users WHERE id=$1', [buyer!.id]);
+      assert.notEqual(after!.display_name, 'Stale tab must not rename');
+    });
     await test('OWHTTP2 all registered outbound SMS surfaces are absent on OwnLine', async () => {
       const lease = randomUUID();
       for (const path of [`once/leases/${lease}/outbound`, `once/leases/${lease}/chat/demo/send`,

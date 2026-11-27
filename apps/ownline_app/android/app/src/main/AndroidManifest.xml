@@ -5,6 +5,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <!-- Waiting for a code in the background: ColorOS and others freeze the app ~5 s after it leaves the screen even
+         with the foreground service running, unless it is exempt from battery optimisation (2026-11-26). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <!-- In-app update: the APK is saved in app-private storage, so the updater plugin's storage and
          system-install permissions are not needed. Android still asks the user to allow installing. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>

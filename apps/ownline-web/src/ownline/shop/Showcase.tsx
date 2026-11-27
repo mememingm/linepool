@@ -31,14 +31,14 @@ export default function Showcase({ slug }: { slug: string }) {
 function ShopPage({ shop: s, transactional = false }: { shop: OwnlineShopShowcase; transactional?: boolean }) {
   const content = <main className="ol-main ol-shop" data-theme-preset={s.theme} style={s.brandColor ? { '--shop': s.brandColor } as CSSProperties : undefined}>
     <section className="ol-shop-hero"><h1>{s.name}</h1>{s.intro && <p className="ol-muted" style={{ marginTop: 10, fontSize: 17, whiteSpace: 'pre-wrap' }}>{s.intro}</p>}
-      {transactional && <a className="ol-btn ol-btn-primary" href="/buy" style={{ marginTop: 24 }}>{L('选择专属号码', 'Pick your number')}</a>}
+      {transactional && <a className="ol-btn ol-btn-primary" href="/buy/pick" style={{ marginTop: 24 }}>{L('选择专属号码', 'Pick your number')}</a>}
     </section>
     <section style={{ marginTop: 28 }}>
       <div className="ol-page-head"><div><h2 style={{ fontSize: 20 }}>{L('可选号码', 'Available numbers')}</h2><p>{L('美国号码，整号独占、只收短信。共', 'Exclusive US numbers with receive-only SMS. Total')} {s.totalAvailable} {L('个可选。', 'available.')}</p></div></div>
       {s.areas.length ? <div className="ol-choice-grid">{s.areas.map((area, index) => {
         const contents = <><strong className="ol-mono" style={{ fontSize: 18 }}>{area.code}</strong><div>{area.city} · {area.state}</div><div className="ol-muted" style={{ fontSize: 13 }}>{area.available} {L('个可选', 'available')}</div></>;
         const style = { '--i': index } as CSSProperties;
-        return transactional ? <a key={area.code} className="ol-shop-area" href={`/buy/us/${area.code}`} style={style}>{contents}</a>
+        return transactional ? <a key={area.code} className="ol-shop-area" href={`/buy/pick?area=${area.code}`} style={style}>{contents}</a>
           : <div key={area.code} className="ol-shop-area" style={style}>{contents}</div>;
       })}</div> : <p className="ol-muted">{L('暂时没有可选号码。', 'No numbers available right now.')}</p>}
     </section>
