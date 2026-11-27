@@ -51,7 +51,8 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
     return () => window.removeEventListener('keydown', onKey);
   }, [menu]);
 
-  const account = session.status === 'user'
+  // A one-time-code guest (password-less, migration 080) is shown the sign-in buttons like any visitor.
+  const account = session.status === 'user' && !session.user.email.endsWith('@guest.ownline.invalid')
     ? brand.isShop
       ? <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app">{L('我的号码', 'My numbers')}</a>
       : <a className="ol-btn ol-btn-ghost ol-btn-sm" href={session.user.role === 'ADMIN' ? '/admin' : session.user.authKind === 'PINCLODE' ? '/agent' : '/app'}>{session.user.role === 'ADMIN' ? L('管理后台', 'Admin') : session.user.authKind === 'PINCLODE' ? L('代理工作台', 'Agent console') : L('我的号码', 'My numbers')}</a>

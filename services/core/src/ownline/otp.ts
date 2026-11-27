@@ -23,7 +23,7 @@ export const OTP_WINDOW_MINUTES = 15;
 /** After the window, wait this long for late-synced SMS before releasing the money (the delivery sweep runs every minute). */
 const SETTLE_GRACE_MINUTES = 3;
 /** The pickup link stays readable this long after the code arrived (or the window ended). */
-const LINK_TTL_HOURS = 24;
+const LINK_TTL_HOURS = 1;
 /** A number must have at least this many SMS left on its carrier quota; unknown quota is accepted. */
 const MIN_QUOTA = 3;
 
@@ -38,7 +38,7 @@ type OrderRow = { order_id: string; order_number: string; platform_id: string; p
  * least an hour, outside the whole-number pool (not listed, leased, locked or pending release), quota not exhausted,
  * and not already waiting for or sold to that platform.
  */
-export function otpPoolSql() {
+export function otpPoolSql(platformRef = '$1') {
   return `SELECT n.id,n.phone_number FROM phone_numbers n
     JOIN upstream_accounts a ON a.id=n.upstream_account_id
     JOIN shops s ON s.connection_id=a.id AND s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE'
@@ -54,7 +54,7 @@ export function otpPoolSql() {
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id
         AND (q.state='EXHAUSTED' OR (q.remaining IS NOT NULL AND q.remaining<${MIN_QUOTA})))
-      AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders o WHERE o.number_id=n.id AND o.platform_id=$1
+      AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders o WHERE o.number_id=n.id AND o.platform_id=${platformRef}
         AND o.status IN ('WAITING','SUCCESS'))`;
 }
 
@@ -131,15 +131,12 @@ export class OwnlineOtp {
 
   async platforms(): Promise<{ items: OwnlineOtpPlatform[]; windowMinutes: 15 }> {
     this.requireOwnline();
-    const { rows } = await this.db.query<PlatformRow>(
-      'SELECT * FROM ownline_otp_platforms WHERE enabled ORDER BY sort_order,id');
-    const items: OwnlineOtpPlatform[] = [];
-    for (const row of rows) {
-      // Capped count: buyers only need "enough"; counting thousands of rows per platform on every page view is wasteful.
-      const { rows: [count] } = await this.db.query<{ count: number }>(
-        `SELECT count(*)::int AS count FROM (${otpPoolSql()} LIMIT 999) pool`, [row.id]);
-      items.push({ id: row.id, name: row.name, points: row.points_price, quoteVersion: row.version, available: count?.count ?? 0 });
-    }
+    // One query; the per-platform count is capped: buyers only need "enough", not an exact stock figure.
+    const { rows } = await this.db.query<PlatformRow & { available: number }>(`SELECT p.*,
+        (SELECT count(*)::int FROM (${otpPoolSql('p.id')} LIMIT 999) pool) AS available
+      FROM ownline_otp_platforms p WHERE p.enabled ORDER BY p.sort_order,p.id`);
+    const items: OwnlineOtpPlatform[] = rows.map(row => ({ id: row.id, name: row.name, points: row.points_price,
+      quoteVersion: row.version, available: row.available }));
     return { items, windowMinutes: OTP_WINDOW_MINUTES };
   }
 
@@ -222,19 +219,19 @@ export class OwnlineOtp {
 
   detail(userId: string, orderId: string) { this.requireOwnline(); return readOrder(this.db, orderId, userId); }
 
-  /** Public pickup link: anyone with the token sees this one order; it closes 24 hours after the code (or the window). */
+  /** Public pickup link: anyone with the token sees this one order; it closes 1 hour after the code (or the window). */
   async link(token: string): Promise<OwnlineOtpLink> {
     this.requireOwnline();
-    const { rows: [row] } = await this.db.query<{ platform_name: string; number: string; status: OwnlineOtpStatus; starts_at: Date;
+    const { rows: [row] } = await this.db.query<{ platform_id: string; platform_name: string; number: string; status: OwnlineOtpStatus; starts_at: Date;
       expires_at: Date; code: string | null; sender: string | null; code_received_at: Date | null; now: Date }>(
-      `SELECT p.name AS platform_name,ord.number_snapshot AS number,o.status,o.starts_at,o.expires_at,o.code,o.sender,o.code_received_at,
+      `SELECT o.platform_id,p.name AS platform_name,ord.number_snapshot AS number,o.status,o.starts_at,o.expires_at,o.code,o.sender,o.code_received_at,
           clock_timestamp() AS now
         FROM ownline_otp_orders o JOIN orders ord ON ord.id=o.order_id JOIN ownline_otp_platforms p ON p.id=o.platform_id
         WHERE o.link_token=$1 AND COALESCE(o.code_received_at,o.expires_at)+$2::int*interval '1 hour'>clock_timestamp()`,
       [token, LINK_TTL_HOURS]);
     if (!row) throw new ApiFailure(404, 'OTP_LINK_NOT_FOUND', 'This link does not exist or has expired');
     return {
-      platformName: row.platform_name, number: row.number, status: row.status, startsAt: row.starts_at.toISOString(),
+      platformId: row.platform_id, platformName: row.platform_name, number: row.number, status: row.status, startsAt: row.starts_at.toISOString(),
       expiresAt: row.expires_at.toISOString(), now: row.now.toISOString(), code: row.code, sender: row.sender,
       codeReceivedAt: row.code_received_at?.toISOString() ?? null,
     };

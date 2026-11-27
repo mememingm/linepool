@@ -39,9 +39,9 @@ export const ownlineOtpOrdersQuerySchema = z.object({
   cursor: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
-/** What anyone holding the link sees. The code stays visible for 24 hours after it arrives, then the link closes. */
+/** What anyone holding the link sees. The code stays visible for 1 hour after it arrives, then the link closes. */
 export const ownlineOtpLinkSchema = z.object({
-  platformName: z.string(), number: z.string(), status: ownlineOtpStatusSchema,
+  platformId: ownlineOtpPlatformIdSchema, platformName: z.string(), number: z.string(), status: ownlineOtpStatusSchema,
   startsAt: timestamp, expiresAt: timestamp, now: timestamp,
   code: z.string().nullable(), sender: z.string().nullable(), codeReceivedAt: timestamp.nullable(),
 });

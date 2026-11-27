@@ -6,6 +6,7 @@ import { Button, CopyButton, LinkButton, Notice, formatPhone, formatTime, go, us
 import { Empty, Panel } from '../console/kit';
 import { L } from '../i18n';
 import { usd } from '../money';
+import { PlatformLogo } from '../public/PlatformLogo';
 
 /**
  * /app/otp — one-time codes. Pick a platform, pay, get a pickup link that shows the code within 15 minutes (or a full
@@ -50,7 +51,7 @@ export function OtpPage({ balance, onChanged }: { balance: number; onChanged: ()
         : !platforms.data.items.length ? <p className="ol-muted">{L('暂未开售', 'Not on sale yet')}</p>
         : <div className="ol-choice-grid">{platforms.data.items.map(item => <button key={item.id} type="button" className="ol-choice"
           disabled={item.available === 0} aria-pressed={chosen === item.id} onClick={() => { setChosen(item.id); setError(null); }}>
-          <strong>{item.name}</strong>
+          <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}><PlatformLogo id={item.id} name={item.name} size={30} /><strong>{item.name}</strong></span>
           <span className="ol-mono">{usd(item.points)}</span>
           <small>{item.available === 0 ? L('暂时没有号码', 'No numbers right now') : item.available >= 999 ? L('号码充足', 'Plenty of numbers') : L(`剩 ${item.available} 个号码`, `${item.available} numbers left`)}</small>
         </button>)}</div>}
@@ -80,7 +81,7 @@ function OrderRow({ order }: { order: OwnlineOtpOrder }) {
   return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between',
     padding: '10px 0', borderTop: '1px solid var(--ol-line, rgba(0,0,0,.1))' }}>
     <div>
-      <b>{order.platformName}</b> <span className="ol-mono">{formatPhone(order.number)}</span>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><PlatformLogo id={order.platformId} name={order.platformName} size={24} /><b>{order.platformName}</b></span> <span className="ol-mono">{formatPhone(order.number)}</span>
       <div className="ol-muted" style={{ fontSize: 13 }}>{formatTime(order.createdAt)} · {usd(order.points)} · {state}</div>
     </div>
     <div className="ol-row" style={{ alignItems: 'center' }}>

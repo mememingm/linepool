@@ -264,7 +264,12 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async createOrder(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeCreateInput) {
+  /**
+   * `exactAmount` (one-time code checkout, migration 080): the order's own price in cents, not a whole-dollar top-up.
+   * It still respects the configured maximum; the official site only.
+   */
+  async createOrder(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeCreateInput,
+    options: { exactAmount?: boolean } = {}) {
     const scopeShop = this.scopeShopId(siteScope, userScope);
     const context: PaymentContext = scopeShop === null ? { shopId: null, provider: this.provider } : (await this.shopContext(scopeShop, true))!;
     if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) {
@@ -300,10 +305,12 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const isTestAmount = policy.presetsMinor.includes(input.amountMinor) && input.amountMinor === this.environment.values.OWNLINE_RECHARGE_TEST_CENTS;
       const { OWNLINE_RECHARGE_MIN: min, OWNLINE_RECHARGE_MAX: max } = this.environment.values;
       const wholeMinimum = Math.min(min, max) * 100;
-      if (!isTestAmount && (input.amountMinor % 100 !== 0 || input.amountMinor < wholeMinimum || input.amountMinor > policy.maximumMinor)) {
+      if (options.exactAmount && context.shopId !== null) throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Exact-amount checkout is official only');
+      if (options.exactAmount ? input.amountMinor > policy.maximumMinor
+        : !isTestAmount && (input.amountMinor % 100 !== 0 || input.amountMinor < wholeMinimum || input.amountMinor > policy.maximumMinor)) {
         throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', `Enter a whole dollar amount between ${wholeMinimum / 100} and ${policy.maximumMinor / 100}`);
       }
-      const converted = calculateRechargePoints(input.amountMinor, policy);
+      const converted = calculateRechargePoints(input.amountMinor, options.exactAmount ? { ...policy, minimumMinor: 1 } : policy);
       if (converted.error) throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount cannot be converted to points');
       const id = randomUUID();
       // ≤ 32 chars (Epusdt order_id limit): OLR + 28 hex.

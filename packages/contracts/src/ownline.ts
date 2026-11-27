@@ -242,6 +242,7 @@ export const ownlineLeaseDetailSchema = z.object({ lease: ownlineLeaseSchema, pe
 export type OwnlineLeaseDetail = z.infer<typeof ownlineLeaseDetailSchema>;
 export { matchOwnlineCode } from './ownline-code.js';
 export * from './ownline-otp.js';
+import { ownlineOtpOrderSchema } from './ownline-otp.js';
 export { ownlineSenderLabel, ownlineSmsService } from './ownline-service.js';
 
 /** GET /api/ownline/leases/:id/messages?cursor= — only messages received inside this buyer's own paid periods (P2). */
@@ -379,6 +380,17 @@ export const ownlineRechargeOrderSchema = rechargeRecordSchema.extend({
   }).nullable().optional(),
 });
 export type OwnlineRechargeOrder = z.infer<typeof ownlineRechargeOrderSchema>;
+
+/**
+ * One-time code checkout without sign-in (migration 080): `ORDER` when the balance paid at once; otherwise `PAYMENT`
+ * with the recharge to pay. Poll `/ownline/otp/checkout/:intentId` until it turns into `ORDER` (or FAILED: the money
+ * stays in the wallet and `failureCode` says why).
+ */
+export const ownlineOtpCheckoutSchema = z.object({
+  kind: z.enum(['ORDER', 'PAYMENT']), intentId: uuid.nullable(), status: z.enum(['PENDING', 'ORDERED', 'FAILED']),
+  failureCode: z.string().nullable(), order: ownlineOtpOrderSchema.nullable(), recharge: ownlineRechargeOrderSchema.nullable(),
+});
+export type OwnlineOtpCheckout = z.infer<typeof ownlineOtpCheckoutSchema>;
 export const ownlineRechargeRecordSchema = rechargeRecordSchema.extend({
   createdAt: timestamp, paidAt: timestamp.nullable(), creditedAt: timestamp.nullable(),
 });
@@ -672,7 +684,7 @@ export const ownlineResponses = {
   leases: data(ownlineLeasesSchema), leaseDetail: data(ownlineLeaseDetailSchema), messages: data(ownlineMessagesPageSchema),
   inbox: data(z.array(ownlineInboxMessageSchema)), inboxDaily: data(ownlineInboxDailySchema),
   markRead: data(ownlineMarkReadResultSchema), renewalOptions: data(ownlineRenewalOptionsSchema), packs: data(ownlinePacksSchema),
-  rechargeOverview: data(ownlineRechargeOverviewSchema), rechargeOrder: data(ownlineRechargeOrderSchema),
+  rechargeOverview: data(ownlineRechargeOverviewSchema), rechargeOrder: data(ownlineRechargeOrderSchema), otpCheckout: data(ownlineOtpCheckoutSchema),
   rechargeRecords: ownlineRechargeRecordsSchema, adminRecharges: ownlineAdminRechargesSchema,
   points: data(ownlinePointsSchema), stockOrder: data(ownlineStockOrderSchema), stockOrders: data(ownlineStockOrdersSchema),
   agentNumbers: data(ownlineAgentNumbersSchema), agentShop: data(ownlineAgentShopSchema), shopShowcase: data(ownlineShopShowcaseSchema),

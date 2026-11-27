@@ -107,7 +107,8 @@ export async function runOwnlineOtpTests(db: Database, environment: Environment)
 
   await test('OTP1 platforms list the seeded Telegram, WhatsApp and Google with stock', async () => {
     const platforms = ownlineOtpPlatformsSchema.parse(await otp.platforms());
-    assert.deepEqual(platforms.items.map(item => item.id), ['telegram', 'whatsapp', 'google']);
+    for (const id of ['telegram', 'whatsapp', 'google', 'openai', 'twitter']) assert.ok(platforms.items.some(item => item.id === id), id);
+    assert.ok(platforms.items.length >= 20);
     assert.ok(platforms.items.every(item => item.available >= 4));
     assert.deepEqual(otpPlatformsFor([{ id: 'telegram', keywords: ['telegram'], senders: [] },
       { id: 'google', keywords: ['google'], senders: ['22000'] }], '+2 2000', 'Your code is 1234'), ['google']);
@@ -213,4 +214,67 @@ export async function runOwnlineOtpTests(db: Database, environment: Environment)
     assert.equal(await availableNumber(db, base.shopId, numberId), null);
     await db.query('UPDATE ownline_number_listings SET listed=false WHERE number_id=$1', [numberId]);
   });
+}
+
+/** Checkout without sign-in (migration 080) over real HTTP with the mock payment gateway. */
+export async function runOwnlineOtpCheckoutTests(db: Database, environment: Environment) {
+  const { openOwnlineTestServer } = await import('./ownline-test-server.js');
+  const base = await official(db);
+  for (let index = 0; index < 3; index += 1) await unlistedNumber(db, base);
+  const previous = await db.query<{ rules: unknown; version: number }>(`SELECT rules,version FROM recharge_settings WHERE storefront_id='ownline'`);
+  const admin = (await db.query<{ id: string }>("SELECT id FROM users WHERE email='admin@ownline.local'")).rows[0]!;
+  await db.query(`INSERT INTO recharge_settings(storefront_id,rules,version,updated_by) VALUES('ownline',$1::jsonb,1,$2)
+    ON CONFLICT(storefront_id) DO UPDATE SET rules=excluded.rules,version=recharge_settings.version+1,updated_at=now()`,
+  [JSON.stringify({ enabled: true, dailyMinor: null, currency: 'USD', fractionDigits: 2, minimumMinor: 100, maximumMinor: 100000,
+    presetsMinor: [500, 1000], exchangeAmountMinor: 100, exchangePoints: 100 }), admin.id]);
+  const server = await openOwnlineTestServer(db, environment, {});
+  const origin = environment.values.WEB_ORIGIN;
+  const call = async (path: string, init: { method?: string; cookie?: string; body?: unknown; key?: string } = {}) => {
+    const headers: Record<string, string> = { Accept: 'application/json', Origin: origin };
+    if (init.cookie) headers.Cookie = init.cookie;
+    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+    if (init.key) headers['Idempotency-Key'] = init.key;
+    const response = await fetch(`${server.base}${path}`, { method: init.method ?? 'GET', headers,
+      body: init.body === undefined ? undefined : JSON.stringify(init.body) });
+    return { response, body: await response.json() as { data?: Record<string, any>; error?: { code: string } } };
+  };
+  try {
+    await test('OTP9 a visitor pays for one order without signing in and gets the link once the money lands', async () => {
+      const platforms = (await call('/ownline/otp/platforms')).body.data!.items as { id: string; points: number; quoteVersion: number }[];
+      const google = platforms.find(item => item.id === 'google')!;
+      const key = `otp-guest-${randomUUID()}`;
+      const start = await call('/ownline/otp/checkout', { method: 'POST', body: { platformId: 'google', quoteVersion: google.quoteVersion }, key });
+      assert.equal(start.response.status, 201, JSON.stringify(start.body));
+      const cookie = start.response.headers.getSetCookie().map(item => item.split(';')[0]!).filter(item => item.startsWith(`${environment.cookieName}=`) && item.length > environment.cookieName.length + 1).at(-1);
+      assert.ok(cookie, 'a guest session cookie is set');
+      const checkout = start.body.data!;
+      assert.equal(checkout.kind, 'PAYMENT');
+      assert.equal(checkout.recharge.amountMinor, google.points, 'the payment is exactly this order\'s price');
+      const replay = await call('/ownline/otp/checkout', { method: 'POST', cookie, body: { platformId: 'google', quoteVersion: google.quoteVersion }, key });
+      assert.equal(replay.body.data!.intentId, checkout.intentId);
+      assert.equal((await call(`/ownline/otp/checkout/${checkout.intentId}`, { cookie })).body.data!.status, 'PENDING');
+      const paid = await call(`/ownline/recharge/orders/${checkout.recharge.id}/mock-pay`, { method: 'POST', cookie, body: { state: 'completed' } });
+      assert.ok(paid.response.ok, JSON.stringify(paid.body));
+      const done = (await call(`/ownline/otp/checkout/${checkout.intentId}`, { cookie })).body.data!;
+      assert.equal(done.kind, 'ORDER');
+      assert.match(done.order.linkPath, /^\/c\//);
+      const { rows: [wallet] } = await db.query<{ available_points: number; frozen_points: number; email: string }>(
+        `SELECT a.available_points,a.frozen_points,u.email FROM point_accounts a JOIN users u ON u.id=a.user_id
+          JOIN ownline_otp_guests g ON g.user_id=u.id WHERE a.user_id=(SELECT user_id FROM ownline_otp_intents WHERE id=$1)`, [checkout.intentId]);
+      assert.deepEqual({ available: wallet!.available_points, frozen: wallet!.frozen_points }, { available: 0, frozen: google.points });
+      // Guests cannot sign in with any password.
+      const login = await call('/auth/login', { method: 'POST', body: { email: wallet!.email, password: '!guest-no-password' } });
+      assert.equal(login.response.ok, false);
+      // A refunded guest buys again from the balance without paying.
+      await db.query(`UPDATE ownline_otp_orders SET starts_at=now()-interval '20 minutes',expires_at=now()-interval '5 minutes' WHERE order_id=$1`, [done.order.id]);
+      await new OwnlineOtp(db, environment).settleDue();
+      const again = await call('/ownline/otp/checkout', { method: 'POST', cookie, body: { platformId: 'google', quoteVersion: google.quoteVersion }, key: `otp-guest-${randomUUID()}` });
+      assert.equal(again.body.data!.kind, 'ORDER', JSON.stringify(again.body));
+    });
+  } finally {
+    await server.close();
+    if (previous.rows[0]) await db.query(`UPDATE recharge_settings SET rules=$1::jsonb,version=$2 WHERE storefront_id='ownline'`,
+      [JSON.stringify(previous.rows[0].rules), previous.rows[0].version]);
+    else await db.query(`DELETE FROM recharge_settings WHERE storefront_id='ownline'`);
+  }
 }

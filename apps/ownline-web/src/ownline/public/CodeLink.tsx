@@ -3,7 +3,7 @@ import type { OwnlineOtpLink } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { Card, CopyButton, Countdown, Loading, Notice, formatPhone, formatTime, useTitle } from '../ui';
 import { PublicLayout } from './PublicLayout';
-import { Seal } from '../ink';
+import { PlatformLogo } from './PlatformLogo';
 import { L } from '../i18n';
 
 /**
@@ -44,8 +44,7 @@ export default function CodeLink({ token }: { token: string }) {
   return <PublicLayout><main className="ol-main ol-narrow">
     {!link && error ? <Notice tone="bad">{errorText(error)}</Notice> : !link ? <Loading /> : <Card>
       <div className="ol-result-head">
-        <Seal chars={link.code ? '码' : link.status === 'FAILED' ? '退' : '候'} size={link.code || link.status === 'FAILED' ? 76 : 54}
-          tone={link.code ? 'red' : link.status === 'FAILED' ? 'ink' : 'hollow'} stamp />
+        <PlatformLogo id={link.platformId} name={link.platformName} size={64} />
         <div>
           <p className="ol-muted" style={{ margin: 0 }}>{link.platformName} · {L('一次性接码', 'One-time code')}</p>
           <span className="ol-hero-number" style={{ marginTop: 6, fontSize: 'clamp(22px, 4vw, 32px)' }}>{formatPhone(link.number)}</span>
@@ -63,6 +62,7 @@ export default function CodeLink({ token }: { token: string }) {
       </div>
       : link.status === 'FAILED' ? <div style={{ marginTop: 22 }}>
         <Notice tone="bad">{L('15 分钟内没有收到验证码，费用已全额退回余额。', 'No code arrived within 15 minutes. The full amount went back to the balance.')}</Notice>
+        <a className="ol-btn ol-btn-primary" style={{ marginTop: 12 }} href={`/otp?platform=${encodeURIComponent(link.platformId)}`}>{L('用余额再买一个', 'Buy another with the balance')}</a>
       </div>
       : <div style={{ marginTop: 22 }}>
         {windowOver
@@ -77,7 +77,7 @@ export default function CodeLink({ token }: { token: string }) {
       </div>}
 
       <p className="ol-muted" style={{ fontSize: 13, marginTop: 18 }}>
-        {done ? L('这个链接 24 小时内可以再次打开。', 'This link can be opened again for 24 hours.')
+        {done ? L('这个链接 1 小时内可以再次打开。', 'This link can be opened again for 1 hour.')
           : L('页面会自动刷新，不用手动刷新。', 'This page refreshes by itself.')}
       </p>
     </Card>}

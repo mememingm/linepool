@@ -241,6 +241,8 @@ export const api = {
   otpOrders: (cursor: string | null, signal?: AbortSignal) => request(`/ownline/otp/orders${q({ cursor, limit: 30 })}`, OTP.orders, { signal }).then(r => r.data),
   otpOrder: (id: string, signal?: AbortSignal) => request(`/ownline/otp/orders/${encodeURIComponent(id)}`, OTP.order, { signal }).then(r => r.data),
   otpBuy: (input: { platformId: string; quoteVersion: number }, key: string) => request('/ownline/otp/orders', OTP.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
+  otpCheckout: (input: { platformId: string; quoteVersion: number }, key: string) => request('/ownline/otp/checkout', R.otpCheckout, { method: 'POST', body: input, idempotent: key, anyUser: true }).then(r => r.data),
+  otpCheckoutStatus: (id: string, signal?: AbortSignal) => request(`/ownline/otp/checkout/${encodeURIComponent(id)}`, R.otpCheckout, { signal, anyUser: true }).then(r => r.data),
   otpLink: (token: string, signal?: AbortSignal) => request(`/ownline/otp/links/${encodeURIComponent(token)}`, OTP.link, { signal, anyUser: true }).then(r => r.data),
   inboxDaily: (tz: string, signal?: AbortSignal) => request(`/ownline/inbox/daily${q({ tz })}`, R.inboxDaily, { signal }).then(r => r.data),
   messages: (id: string, cursor?: string | null, signal?: AbortSignal) =>
