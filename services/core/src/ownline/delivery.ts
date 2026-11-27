@@ -8,6 +8,7 @@ import { OwnlineAnalytics } from './analytics.js';
 import { track } from './commerce-analytics.js';
 import { lockOwnlineNumber } from './commerce-common.js';
 import { enqueueOwnlineForwardJobs } from './forwarding.js';
+import { matchOtpMessage } from './otp.js';
 export type OwnlineDeliveryInput = {
   provider: string;
   externalMessageId: string;
@@ -151,6 +152,8 @@ export class OwnlineDelivery {
       [input.provider, input.externalMessageId])).rows[0]?.id;
     if (!messageId) throw new Error('OwnLine message was not stored');
 
+    // A number without a paid lease may be waiting for a one-time code (079); the code goes to that order only.
+    if (!period) await matchOtpMessage(client, { numberId: input.numberId, messageId, sender: input.sender, body: input.body, code, occurredAt });
     const outcome: OwnlineDeliveryOutcome = period ? 'DELIVERED' : 'NO_LEASE';
     await client.query(`INSERT INTO ownline_message_deliveries
       (provider,external_message_id,number_id,outcome,lease_id,message_id,occurred_at)

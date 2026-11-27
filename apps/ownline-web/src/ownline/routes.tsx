@@ -9,13 +9,15 @@ const Checkout = lazy(() => import('./public/Checkout'));
 const Result = lazy(() => import('./public/Result'));
 const GetApp = lazy(() => import('./public/GetApp'));
 const DirectDownload = lazy(() => import('./public/DirectDownload'));
+const CodeLink = lazy(() => import('./public/CodeLink'));
+const OtpLanding = lazy(() => import('./public/OtpLanding'));
 const BuyerShell = lazy(() => import('./buyer/BuyerShell'));
 const AgentShell = lazy(() => import('./agent/AgentShell'));
 const AdminShell = lazy(() => import('./admin/AdminShell'));
 
 /** OwnLine-owned routes. Login, register and password recovery stay on the copied LinePool pages. */
 export function isOwnlinePath(path: string) {
-  return path === '/' || path === '/get' || /^\/d\/[^/]+$/i.test(path) || /^\/(buy|app|agent|admin)(\/|$)/.test(path);
+  return path === '/' || path === '/get' || path === '/otp' || /^\/c\/[A-Za-z0-9_-]{32,64}$/.test(path) || /^\/d\/[^/]+$/i.test(path) || /^\/(buy|app|agent|admin)(\/|$)/.test(path);
 }
 /** Where a signed-in buyer may be sent back to after login (P5). */
 export function isBuyerReturnPath(path: string) { return /^\/(buy|app)(\/|$)/.test(path); }
@@ -31,6 +33,8 @@ export function ownlineRoute(path: string): ReactNode | null {
   if (clean === '/buy/checkout') element = <Checkout />;
   else if (clean === '/buy/result') element = <Result />;
   else if (clean === '/get') element = <GetApp />;
+  else if (clean === '/otp') element = <OtpLanding />;
+  else if (/^\/c\/[A-Za-z0-9_-]{32,64}$/.test(clean)) element = <CodeLink token={clean.slice(3)} />;
   else if (/^\/d\/[^/]+$/i.test(clean)) element = <DirectDownload code={safeDecode(clean.slice(3))} />;
   else if (/^\/buy(\/areas|\/pick|\/us(\/[2-9]\d{2})?)?$/.test(clean)) element = <Buy path={clean} />;
   else if (/^\/app(\/|$)/.test(clean)) element = <BuyerShell path={clean} />;

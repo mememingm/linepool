@@ -118,6 +118,7 @@ export const ownlineErrorCodes = [
   'AGENT_REQUIRED', 'AGENT_CONNECTION_REQUIRED', 'STOCK_ORDER_NOT_FOUND',
   'SHOP_NOT_FOUND', 'SHOP_SLUG_TAKEN', 'SHOP_ALREADY_OPEN', 'OFFICIAL_SHOP_EXISTS',
   'NUMBER_NOT_PENDING', 'RELIST_TOO_EARLY', 'DELIVERY_NOT_RETRYABLE', 'REASON_REQUIRED', 'SESSION_CHANGED',
+  'OTP_PLATFORM_UNAVAILABLE', 'OTP_SOLD_OUT', 'OTP_ORDER_NOT_FOUND', 'OTP_LINK_NOT_FOUND',
 ] as const;
 export const ownlineErrorCodeSchema = z.enum(ownlineErrorCodes);
 export type OwnlineErrorCode = z.infer<typeof ownlineErrorCodeSchema>;
@@ -240,6 +241,7 @@ export const ownlinePackPurchaseSchema = z.object({ id: uuid, orderNo: ownlineOr
 export const ownlineLeaseDetailSchema = z.object({ lease: ownlineLeaseSchema, periods: z.array(ownlinePeriodSchema), packs: z.array(ownlinePackPurchaseSchema), forwardingTargetCount: z.number().int().nonnegative() });
 export type OwnlineLeaseDetail = z.infer<typeof ownlineLeaseDetailSchema>;
 export { matchOwnlineCode } from './ownline-code.js';
+export * from './ownline-otp.js';
 export { ownlineSenderLabel, ownlineSmsService } from './ownline-service.js';
 
 /** GET /api/ownline/leases/:id/messages?cursor= — only messages received inside this buyer's own paid periods (P2). */

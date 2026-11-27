@@ -75,6 +75,8 @@ export function availableNumbersSql(ignoreOwnerLock = false, belowListing = fals
       -- quota is the reliable sign that the line can no longer receive codes: never sell or give such a number away.
       AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id AND q.state='EXHAUSTED')
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
+      -- One-time codes (079): a number waiting for or sold to a platform never joins the whole-number pool.
+      AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
 }
 

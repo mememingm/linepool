@@ -47,7 +47,7 @@ const orderFields = `o.id,o.order_number,o.operation_kind,o.fulfillment_status,o
     (SELECT lease.expires_at FROM ownline_leases lease WHERE lease.initial_order_id=o.id)) AS lease_expires_at,
   (SELECT pack.size FROM ownline_sms_packs pack WHERE pack.order_id=o.id) AS pack_size,
   to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-  FROM orders o WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'`;
+  FROM orders o WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind<>'OTP'`;
 
 function orderView(row: OrderRow): OwnlineOrder {
   return {

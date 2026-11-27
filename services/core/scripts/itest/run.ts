@@ -21,6 +21,7 @@ import { runOwnlineHoldPlanTests } from './ownline-hold-plan-cases.js';
 import { runOwnlineReferralTests } from './ownline-referral-cases.js';
 import { runOwnlineTermTests } from './ownline-term-cases.js';
 import { runOwnlineAnalyticsTests } from './ownline-analytics-cases.js';
+import { runOwnlineOtpTests } from './ownline-otp-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
@@ -153,6 +154,7 @@ async function main() {
       await runOwnlineReferralTests(db, mock);
       await runOwnlineTermTests(db, mock);
       await runOwnlineAnalyticsTests(db, mock);
+      await runOwnlineOtpTests(db, mock);
     } else await runIntegrationTests(db, mock, shop);
   } finally {
     try {

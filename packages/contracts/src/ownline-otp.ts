@@ -1,0 +1,72 @@
+/**
+ * OwnLine one-time codes (migration 079). A buyer pays for one platform's code on a number; the order waits
+ * 15 minutes. The code arrives → the money is captured; no code → it is released. Every order has a public pickup
+ * link `/c/<token>` that shows only that order (retail buyers open it, wholesale buyers read it from a program).
+ */
+import { z } from 'zod';
+
+const timestamp = z.string().datetime({ offset: true });
+const uuid = z.string().uuid();
+
+export const ownlineOtpPlatformIdSchema = z.string().regex(/^[a-z][a-z0-9_]{1,31}$/);
+export const ownlineOtpStatusSchema = z.enum(['WAITING', 'SUCCESS', 'FAILED']);
+export type OwnlineOtpStatus = z.infer<typeof ownlineOtpStatusSchema>;
+
+/** Public list: price in US cents, `available` = numbers that can be sold for this platform right now (capped). */
+export const ownlineOtpPlatformSchema = z.object({
+  id: ownlineOtpPlatformIdSchema, name: z.string(), points: z.number().int().positive(),
+  quoteVersion: z.number().int().positive(), available: z.number().int().nonnegative(),
+});
+export const ownlineOtpPlatformsSchema = z.object({ items: z.array(ownlineOtpPlatformSchema), windowMinutes: z.literal(15) });
+export type OwnlineOtpPlatform = z.infer<typeof ownlineOtpPlatformSchema>;
+
+export const ownlineOtpOrderInputSchema = z.strictObject({
+  platformId: ownlineOtpPlatformIdSchema,
+  quoteVersion: z.number().int().positive(),
+});
+export type OwnlineOtpOrderInput = z.infer<typeof ownlineOtpOrderInputSchema>;
+
+/** The buyer's own view of an order; `linkPath` is relative (`/c/<token>`) so each site host serves its own link. */
+export const ownlineOtpOrderSchema = z.object({
+  id: uuid, orderNo: z.string(), platformId: ownlineOtpPlatformIdSchema, platformName: z.string(),
+  number: z.string(), points: z.number().int().positive(), status: ownlineOtpStatusSchema,
+  startsAt: timestamp, expiresAt: timestamp, code: z.string().nullable(), codeReceivedAt: timestamp.nullable(),
+  linkPath: z.string().regex(/^\/c\/[A-Za-z0-9_-]{32,64}$/), createdAt: timestamp,
+});
+export type OwnlineOtpOrder = z.infer<typeof ownlineOtpOrderSchema>;
+export const ownlineOtpOrdersSchema = z.object({ items: z.array(ownlineOtpOrderSchema), nextCursor: z.string().nullable() });
+export const ownlineOtpOrdersQuerySchema = z.object({
+  cursor: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+/** What anyone holding the link sees. The code stays visible for 24 hours after it arrives, then the link closes. */
+export const ownlineOtpLinkSchema = z.object({
+  platformName: z.string(), number: z.string(), status: ownlineOtpStatusSchema,
+  startsAt: timestamp, expiresAt: timestamp, now: timestamp,
+  code: z.string().nullable(), sender: z.string().nullable(), codeReceivedAt: timestamp.nullable(),
+});
+export type OwnlineOtpLink = z.infer<typeof ownlineOtpLinkSchema>;
+
+/** Administrator platform settings. Changing price or rule bumps `version`, so open quotes re-confirm the price. */
+export const ownlineAdminOtpPlatformSchema = z.object({
+  id: ownlineOtpPlatformIdSchema, name: z.string(), points: z.number().int().positive(), enabled: z.boolean(),
+  sortOrder: z.number().int(), version: z.number().int().positive(), keywords: z.array(z.string()), senders: z.array(z.string()),
+  waiting: z.number().int().nonnegative(), sold: z.number().int().nonnegative(), failed: z.number().int().nonnegative(),
+  updatedAt: timestamp,
+});
+export const ownlineAdminOtpPlatformsSchema = z.object({ items: z.array(ownlineAdminOtpPlatformSchema) });
+const ruleWord = z.string().trim().min(2).max(40);
+export const ownlineAdminOtpPlatformInputSchema = z.strictObject({
+  name: z.string().trim().min(1).max(40).optional(),
+  points: z.number().int().min(1).max(100000).optional(),
+  enabled: z.boolean().optional(),
+  keywords: z.array(ruleWord).max(20).optional(),
+  senders: z.array(ruleWord).max(20).optional(),
+}).refine(value => Object.keys(value).length > 0, 'Nothing to change');
+export type OwnlineAdminOtpPlatformInput = z.infer<typeof ownlineAdminOtpPlatformInputSchema>;
+
+const data = <T extends z.ZodTypeAny>(schema: T) => z.object({ data: schema });
+export const ownlineOtpResponses = {
+  platforms: data(ownlineOtpPlatformsSchema), order: data(ownlineOtpOrderSchema), orders: data(ownlineOtpOrdersSchema),
+  link: data(ownlineOtpLinkSchema), adminPlatforms: data(ownlineAdminOtpPlatformsSchema),
+} as const;

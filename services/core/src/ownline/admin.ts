@@ -194,7 +194,7 @@ export class OwnlineAdmin {
         (SELECT count(*)::int FROM ownline_stock_orders WHERE status IN ('SUBMITTED','PROCESSING')) AS stock_processing,
         (SELECT count(*)::int FROM ownline_delivery_attempts WHERE status='FAILED') AS delivery_failed`),
       this.db.query<OrderRow>(`${this.orderSelect()}
-        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'
+        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind<>'OTP'
         ORDER BY o.created_at DESC,o.id ASC LIMIT 6`),
     ]);
     const numbers: Record<OwnlineNumberStatus, number> = {
@@ -363,7 +363,7 @@ export class OwnlineAdmin {
     const scope = `ownline-admin-orders:${query.kind ?? ''}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
     const { rows } = await this.db.query<OrderRow>(`${this.orderSelect()}
-      WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'
+      WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind<>'OTP'
         AND ($1::text IS NULL OR strpos(lower(o.order_number),lower($1))>0
           OR strpos(lower(COALESCE(n.phone_number,o.number_snapshot)),lower($1))>0
           OR strpos(lower(u.display_name),lower($1))>0 OR strpos(lower(u.email),lower($1))>0

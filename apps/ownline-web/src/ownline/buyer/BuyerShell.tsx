@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, BatteryLow, CalendarClock, Clock3, Code2, Coins, Gift, Inbox, LayoutDashboard, MailOpen, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, X,
+  AlertTriangle, BatteryLow, KeyRound, CalendarClock, Clock3, Code2, Coins, Gift, Inbox, LayoutDashboard, MailOpen, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, X,
 } from 'lucide-react';
 import type { User } from '@linepool/contracts';
 import { api } from '../api';
@@ -14,6 +14,7 @@ import { InvitePage } from './Invite';
 import { NumbersPage, NumberDetailPage } from './Numbers';
 import { ForwardingPage } from './Forwarding';
 import { ApiAccessPage } from './ApiAccess';
+import { OtpPage } from './Otp';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
 import { digits, formatSender, readNotify, senderText, time, useRetainedMessages, type InboxMessage } from './parts';
 import { L } from '../i18n';
@@ -25,6 +26,7 @@ const NAV: NavGroup[] = [
     { path: '/app', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('最新验证码、号码状态和提醒', 'Latest codes, number status and reminders') },
     { path: '/app/inbox', label: L('收件箱', 'Inbox'), icon: Inbox, desc: L('所有号码收到的短信', 'Messages across all your numbers') },
     { path: '/app/numbers', label: L('我的号码', 'My numbers'), icon: Smartphone, desc: L('租期、额度和续费', 'Term, quota and renewals') },
+    { path: '/app/otp', label: L('一次性接码', 'One-time codes'), icon: KeyRound, desc: L('按平台买一次验证码，15 分钟没收到全退', 'Buy one code per platform; full refund if none arrives in 15 minutes') },
     { path: '/app/forwarding', label: L('验证码转发', 'Code forwarding'), icon: Radio, desc: L('把租期内的已投递短信转发到已验证目标', 'Forward delivered messages from paid terms to verified destinations') },
   ] },
   { label: L('账户', 'Account'), items: [
@@ -132,6 +134,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   else if (segments[1] === 'orders') { current = '/app/orders'; page = <OrdersPage {...ctx} />; }
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }
   else if (segments[1] === 'invite') { current = '/app/invite'; page = <InvitePage {...ctx} />; }
+  else if (segments[1] === 'otp') { current = '/app/otp'; page = <OtpPage balance={user.pointsBalance} onChanged={reloadAll} />; }
   else if (segments[1] === 'forwarding') { current = '/app/forwarding'; page = <ForwardingPage />; }
   else if (segments[1] === 'api') { current = '/app/api'; page = <ApiAccessPage />; }
   else if (segments[1] === 'account') { current = '/app/account'; page = <AccountPage {...ctx} />; }

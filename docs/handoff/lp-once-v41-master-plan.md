@@ -2770,3 +2770,13 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 - 部署：腾讯 `/srv/ownline/releases/20261127-772312d`，复制 `20261126-app-analytics-b` 后替换 core/contracts dist 与 web-dist，依赖未变，无迁移。health `ok/ok/real`，首页 200、入口 `index-DJMgKTYE.js` 与本地一致，未登录 leases 401，重启后 3 分钟无 warning。回退：`current` 指回 `20261126-app-analytics-b`。
 - 未完成：App 0.7.7（复审批 2 的 App 修复 + L04）未构建、未上真机、未发布；P1-04 未做真实双账号线上手测。
 - 下一步：用户点头后升 0.7.7+23，构建 release，装 Realme 26d94412 回归（开卡 429 重放、通知、埋点上传确认删除），再用 `deploy/ownline-app-release.sh` 发布。
+
+
+#### RUN-20261127-ownline-otp-backend（一次性接码后台）
+
+- 授权：用户确认流程图「可以」，开始写后台；不含提交、部署、迁移执行。
+- 代码：迁移 079（仅 ownline，文件未执行）、`services/core/src/ownline/otp.ts`、`otp-controller.ts`、`delivery.ts`/`commerce-common.ts`/`ordering.ts`/`admin.ts`/`scope.ts`/`module.ts` 接入，契约 `ownline-otp.ts` 与 4 个错误码，集成用例 `ownline-otp-cases.ts`。
+- 检查：typecheck:all、api:build、ownline:web:typecheck 通过；OwnLine itest 110/110、LP 44/44，`_itest` 库已删，本机 PG 15433 用后停止。日志 `output/reports/ownline-otp-20261127/`。
+- 决定：OTP 订单 receiving_mode=HOSTED、window_minutes=15（047 的 LP ONE_TIME 触发器会拒绝）；失败原因记在一次性订单状态，不改 orders.request_payload（guard_once_order 不允许）；推荐返利暂不计一次性订单。
+- 未完成：网页取码链接页与购买入口、批发 API 购买权限、后台页面、App；079 远程执行与部署待授权。
+- 追加（同日）：网页 `/otp`、`/app/otp`、`/c/<token>` 已做；web typecheck/build 通过，夹具浏览器截图 `output/reports/ownline-otp-20261127/otp-*.png`。仍未提交、未部署、079 未执行。

@@ -1,0 +1,336 @@
+import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { randomBytes, randomUUID } from 'node:crypto';
+import type { PoolClient } from 'pg';
+import type {
+  OwnlineAdminOtpPlatformInput, OwnlineOtpLink, OwnlineOtpOrder, OwnlineOtpOrderInput, OwnlineOtpPlatform, OwnlineOtpStatus,
+} from '@linepool/contracts/ownline';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { ApiFailure } from '../http.js';
+import { safeErrorDetails } from '../error-summary.js';
+import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
+import { reserveOrderNumber } from '../order-numbers.js';
+import { decodeCursor, encodeCursor, isCursorTime, isCursorUuid, lockOwnlineNumber, type SqlClient } from './commerce-common.js';
+import { releaseFunding, reserveWithBonus } from './funding.js';
+
+/**
+ * One-time codes (migration 079, user decisions 2026-11-27): one number is sold separately per platform. A purchase
+ * reserves the price and starts a 15-minute window on a number nobody else holds for that platform. A code from that
+ * platform inside the window (by PinClode's receive time) completes the order; no code releases the money and frees the
+ * number × platform for sale again. Numbers in the whole-number lease pool (listed, leased, locked) are never used.
+ */
+export const OTP_WINDOW_MINUTES = 15;
+/** After the window, wait this long for late-synced SMS before releasing the money (the delivery sweep runs every minute). */
+const SETTLE_GRACE_MINUTES = 3;
+/** The pickup link stays readable this long after the code arrived (or the window ended). */
+const LINK_TTL_HOURS = 24;
+/** A number must have at least this many SMS left on its carrier quota; unknown quota is accepted. */
+const MIN_QUOTA = 3;
+
+type PlatformRow = { id: string; name: string; points_price: number; enabled: boolean; sort_order: number; version: number;
+  keywords: string[]; senders: string[]; updated_at: Date };
+type OrderRow = { order_id: string; order_number: string; platform_id: string; platform_name: string; number: string;
+  total_points: number; status: OwnlineOtpStatus; starts_at: Date; expires_at: Date; code: string | null;
+  code_received_at: Date | null; link_token: string; created_at: Date; cursor_time: string };
+
+/**
+ * SQL relation of numbers that can be sold for platform `$1`: the official shop's connection, online, unexpired for at
+ * least an hour, outside the whole-number pool (not listed, leased, locked or pending release), quota not exhausted,
+ * and not already waiting for or sold to that platform.
+ */
+export function otpPoolSql() {
+  return `SELECT n.id,n.phone_number FROM phone_numbers n
+    JOIN upstream_accounts a ON a.id=n.upstream_account_id
+    JOIN shops s ON s.connection_id=a.id AND s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE'
+    WHERE n.region_id='us' AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
+      AND a.storefront_id='ownline' AND a.owner_kind='AGENT' AND NOT a.historical_only
+      AND a.provider IN ('pingcode','pingcode-mock') AND a.status='ACTIVE' AND a.auth_status='ACTIVE'
+      AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()+interval '1 hour')
+      AND NOT EXISTS (SELECT 1 FROM ownline_number_listings li WHERE li.number_id=n.id AND li.listed)
+      AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+      -- A paid period still running (even on a released lease) would deliver the SMS to that buyer instead.
+      AND NOT EXISTS (SELECT 1 FROM ownline_lease_periods period WHERE period.number_id=n.id AND period.ends_at>now())
+      AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp())
+      AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id
+        AND (q.state='EXHAUSTED' OR (q.remaining IS NOT NULL AND q.remaining<${MIN_QUOTA})))
+      AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders o WHERE o.number_id=n.id AND o.platform_id=$1
+        AND o.status IN ('WAITING','SUCCESS'))`;
+}
+
+const lower = (value: string) => value.toLowerCase();
+const senderKey = (value: string) => lower(value).replace(/[\s()+-]/g, '');
+
+/** Platforms whose rule matches the message: sender equal to a listed sender, or body containing a keyword. */
+export function otpPlatformsFor(platforms: Pick<PlatformRow, 'id' | 'keywords' | 'senders'>[], sender: string, body: string) {
+  const text = lower(body);
+  const from = senderKey(sender);
+  return platforms.filter(platform => platform.senders.some(item => senderKey(item) === from)
+    || platform.keywords.some(word => text.includes(lower(word)))).map(platform => platform.id);
+}
+
+const orderFields = `o.order_id,ord.order_number,o.platform_id,p.name AS platform_name,ord.number_snapshot AS number,
+  ord.total_points,o.status,o.starts_at,o.expires_at,o.code,o.code_received_at,o.link_token,o.created_at,
+  to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
+  FROM ownline_otp_orders o JOIN orders ord ON ord.id=o.order_id JOIN ownline_otp_platforms p ON p.id=o.platform_id`;
+
+function orderView(row: OrderRow): OwnlineOtpOrder {
+  return {
+    id: row.order_id, orderNo: row.order_number, platformId: row.platform_id, platformName: row.platform_name,
+    number: row.number, points: row.total_points, status: row.status, startsAt: row.starts_at.toISOString(),
+    expiresAt: row.expires_at.toISOString(), code: row.code, codeReceivedAt: row.code_received_at?.toISOString() ?? null,
+    linkPath: `/c/${row.link_token}`, createdAt: row.created_at.toISOString(),
+  };
+}
+
+async function readOrder(client: SqlClient, orderId: string, userId: string) {
+  const { rows: [row] } = await client.query<OrderRow>(`SELECT ${orderFields} WHERE o.order_id=$1 AND o.user_id=$2`, [orderId, userId]);
+  if (!row) throw new ApiFailure(404, 'OTP_ORDER_NOT_FOUND', 'Order not found');
+  return orderView(row);
+}
+
+/**
+ * Called by OwnlineDelivery for a stored message on a number without a paid lease, inside its transaction and under the
+ * number lock. Stores the code on the one waiting order whose platform the message belongs to; the worker captures the
+ * money. A code that fits no platform, or several, is recorded for review and given to nobody.
+ */
+export async function matchOtpMessage(client: PoolClient, input: {
+  numberId: string; messageId: string; sender: string; body: string; code: string | null; occurredAt: string | Date;
+}): Promise<string | null> {
+  if (!input.code) return null;
+  const { rows: waiting } = await client.query<{ order_id: string; platform_id: string }>(
+    `SELECT order_id,platform_id FROM ownline_otp_orders
+      WHERE number_id=$1 AND status='WAITING' AND code IS NULL AND starts_at<=$2::timestamptz AND $2::timestamptz<expires_at
+      ORDER BY starts_at FOR UPDATE`, [input.numberId, input.occurredAt]);
+  if (!waiting.length) return null;
+  const { rows: platforms } = await client.query<Pick<PlatformRow, 'id' | 'keywords' | 'senders'>>(
+    'SELECT id,keywords,senders FROM ownline_otp_platforms');
+  const matched = otpPlatformsFor(platforms, input.sender, input.body);
+  const order = matched.length === 1 ? waiting.find(item => item.platform_id === matched[0]) : undefined;
+  if (!order) {
+    if (matched.length !== 1) {
+      await client.query(`INSERT INTO ownline_otp_unmatched(message_id,number_id,reason,platforms,waiting_orders)
+        VALUES($1,$2,$3,$4,$5) ON CONFLICT(message_id) DO NOTHING`,
+      [input.messageId, input.numberId, matched.length ? 'AMBIGUOUS' : 'UNKNOWN', matched, waiting.map(item => item.order_id)]);
+    }
+    return null;
+  }
+  await client.query(`UPDATE ownline_otp_orders SET message_id=$2,code=$3,sender=$4,code_received_at=$5::timestamptz
+    WHERE order_id=$1 AND status='WAITING' AND code IS NULL`,
+  [order.order_id, input.messageId, input.code, input.sender, input.occurredAt]);
+  return order.order_id;
+}
+
+@Injectable()
+export class OwnlineOtp {
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
+
+  private requireOwnline() {
+    if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+  }
+
+  async platforms(): Promise<{ items: OwnlineOtpPlatform[]; windowMinutes: 15 }> {
+    this.requireOwnline();
+    const { rows } = await this.db.query<PlatformRow>(
+      'SELECT * FROM ownline_otp_platforms WHERE enabled ORDER BY sort_order,id');
+    const items: OwnlineOtpPlatform[] = [];
+    for (const row of rows) {
+      // Capped count: buyers only need "enough"; counting thousands of rows per platform on every page view is wasteful.
+      const { rows: [count] } = await this.db.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM (${otpPoolSql()} LIMIT 999) pool`, [row.id]);
+      items.push({ id: row.id, name: row.name, points: row.points_price, quoteVersion: row.version, available: count?.count ?? 0 });
+    }
+    return { items, windowMinutes: OTP_WINDOW_MINUTES };
+  }
+
+  async create(userId: string, input: OwnlineOtpOrderInput, key: string): Promise<OwnlineOtpOrder> {
+    this.requireOwnline();
+    return this.db.transaction(async client => {
+      const account = await lockPointAccount(client, userId);
+      const payload = { kind: 'OTP', platformId: input.platformId, quoteVersion: input.quoteVersion };
+      const { rows: [prior] } = await client.query<{ id: string; same: boolean; kind: string }>(
+        `SELECT id,operation_kind AS kind,request_payload=$3::jsonb AS same FROM orders
+          WHERE user_id=$1 AND idempotency_key=$2 FOR UPDATE`, [userId, key, JSON.stringify(payload)]);
+      if (prior) {
+        if (prior.kind !== 'OTP' || !prior.same) throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency-Key was already used with a different request');
+        return readOrder(client, prior.id, userId);
+      }
+      const { rows: [platform] } = await client.query<PlatformRow>(
+        'SELECT * FROM ownline_otp_platforms WHERE id=$1 AND enabled FOR SHARE', [input.platformId]);
+      if (!platform) throw new ApiFailure(409, 'OTP_PLATFORM_UNAVAILABLE', 'This platform is not on sale');
+      if (platform.version !== input.quoteVersion) throw new ApiFailure(409, 'PRICE_CHANGED', 'Price changed; request a current quote');
+      if (account.available_points < platform.points_price) throw new ApiFailure(409, 'INSUFFICIENT_POINTS', 'Not enough balance for this purchase');
+      const number = await this.pickNumber(client, platform.id);
+      const orderId = randomUUID();
+      const orderNo = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
+      await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
+          duration_days,window_minutes,idempotency_key,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,
+          target_number_id,number_snapshot,quote_version,request_payload,fulfillment_status,source_channel,receiving_mode,product_snapshot)
+        VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,NULL,$6,$7,'OWNLINE','OTP','POINTS','ownline',NULL,$8,$9,$10,$11::jsonb,
+          'PROCESSING','DIRECT','HOSTED',$12::jsonb)`,
+      [orderId, orderNo, userId, `${platform.name} 一次性接码`, platform.points_price, OTP_WINDOW_MINUTES, key,
+        number.id, number.phone_number, platform.version, JSON.stringify(payload),
+        JSON.stringify({ number: number.phone_number, platformId: platform.id, platformName: platform.name, quoteVersion: platform.version })]);
+      await this.reserve(client, account, orderId, platform.points_price, `${platform.name} code ${number.phone_number}`);
+      const token = randomBytes(24).toString('base64url');
+      await client.query(`WITH instant AS (SELECT clock_timestamp() AS at)
+        INSERT INTO ownline_otp_orders(order_id,user_id,number_id,platform_id,link_token,starts_at,expires_at)
+        SELECT $1,$2,$3,$4,$5,instant.at,instant.at+$6::int*interval '1 minute' FROM instant`,
+      [orderId, userId, number.id, platform.id, token, OTP_WINDOW_MINUTES]);
+      return readOrder(client, orderId, userId);
+    });
+  }
+
+  /** Random pool member, re-checked under the number lock so a concurrent sale or rental of the same number loses. */
+  private async pickNumber(client: PoolClient, platformId: string) {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const { rows: [candidate] } = await client.query<{ id: string; phone_number: string }>(
+        `SELECT * FROM (${otpPoolSql()}) pool ORDER BY random() LIMIT 1`, [platformId]);
+      if (!candidate) break;
+      await lockOwnlineNumber(client, candidate.id);
+      const { rows: [still] } = await client.query<{ id: string; phone_number: string }>(
+        `SELECT * FROM (${otpPoolSql()}) pool WHERE id=$2`, [platformId, candidate.id]);
+      if (still) return still;
+    }
+    throw new ApiFailure(409, 'OTP_SOLD_OUT', 'No number is available for this platform right now');
+  }
+
+  private async reserve(client: PoolClient, account: PointAccount, orderId: string, points: number, description: string) {
+    try {
+      const reservation = await reserveWithBonus(client, account, { orderId, points, description });
+      await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
+    } catch (error) {
+      const body = error instanceof ApiFailure ? error.getResponse() as { error?: { code?: string } } : undefined;
+      if (body?.error?.code === 'POINT_BALANCE_LIMIT') throw new ApiFailure(409, 'INSUFFICIENT_POINTS', 'Not enough balance for this purchase');
+      throw error;
+    }
+  }
+
+  async list(userId: string, input: { cursor?: string; limit: number }) {
+    this.requireOwnline();
+    const cursor = decodeCursor(input.cursor);
+    if (cursor && (!isCursorTime(cursor.createdAt) || !isCursorUuid(cursor.id))) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
+    const { rows } = await this.db.query<OrderRow>(`SELECT ${orderFields}
+      WHERE o.user_id=$1 AND ($2::timestamptz IS NULL OR (o.created_at,o.order_id)<($2::timestamptz,$3::uuid))
+      ORDER BY o.created_at DESC,o.order_id DESC LIMIT $4`,
+    [userId, cursor?.createdAt ?? null, cursor?.id ?? null, input.limit + 1]);
+    const hasMore = rows.length > input.limit;
+    const page = hasMore ? rows.slice(0, input.limit) : rows;
+    const last = page.at(-1);
+    return { items: page.map(orderView), nextCursor: hasMore && last ? encodeCursor({ createdAt: last.cursor_time, id: last.order_id }) : null };
+  }
+
+  detail(userId: string, orderId: string) { this.requireOwnline(); return readOrder(this.db, orderId, userId); }
+
+  /** Public pickup link: anyone with the token sees this one order; it closes 24 hours after the code (or the window). */
+  async link(token: string): Promise<OwnlineOtpLink> {
+    this.requireOwnline();
+    const { rows: [row] } = await this.db.query<{ platform_name: string; number: string; status: OwnlineOtpStatus; starts_at: Date;
+      expires_at: Date; code: string | null; sender: string | null; code_received_at: Date | null; now: Date }>(
+      `SELECT p.name AS platform_name,ord.number_snapshot AS number,o.status,o.starts_at,o.expires_at,o.code,o.sender,o.code_received_at,
+          clock_timestamp() AS now
+        FROM ownline_otp_orders o JOIN orders ord ON ord.id=o.order_id JOIN ownline_otp_platforms p ON p.id=o.platform_id
+        WHERE o.link_token=$1 AND COALESCE(o.code_received_at,o.expires_at)+$2::int*interval '1 hour'>clock_timestamp()`,
+      [token, LINK_TTL_HOURS]);
+    if (!row) throw new ApiFailure(404, 'OTP_LINK_NOT_FOUND', 'This link does not exist or has expired');
+    return {
+      platformName: row.platform_name, number: row.number, status: row.status, startsAt: row.starts_at.toISOString(),
+      expiresAt: row.expires_at.toISOString(), now: row.now.toISOString(), code: row.code, sender: row.sender,
+      codeReceivedAt: row.code_received_at?.toISOString() ?? null,
+    };
+  }
+
+  /**
+   * Settles due orders: a stored code captures the money (SUCCESS); a window that ended SETTLE_GRACE_MINUTES ago
+   * without one releases it (FAILED) and frees the number × platform. Lock order: user wallet, then the order row
+   * (delivery takes the number lock then the order row and never a wallet), so the two cannot deadlock.
+   */
+  async settleDue(limit = 50): Promise<{ captured: number; released: number }> {
+    const { rows } = await this.db.query<{ order_id: string; user_id: string }>(
+      `SELECT order_id,user_id FROM ownline_otp_orders WHERE status='WAITING'
+        AND (code IS NOT NULL OR expires_at<now()-$1::int*interval '1 minute') ORDER BY expires_at LIMIT $2`,
+      [SETTLE_GRACE_MINUTES, limit]);
+    let captured = 0, released = 0;
+    for (const due of rows) {
+      try {
+        const outcome = await this.db.transaction(client => this.settle(client, due.order_id, due.user_id));
+        if (outcome === 'SUCCESS') captured += 1;
+        if (outcome === 'FAILED') released += 1;
+      } catch (error) {
+        console.error('OwnLine one-time settlement failed', { orderId: due.order_id, ...safeErrorDetails(error) });
+      }
+    }
+    return { captured, released };
+  }
+
+  async settle(client: PoolClient, orderId: string, userId: string): Promise<OwnlineOtpStatus | null> {
+    const account = await lockPointAccount(client, userId, true);
+    const { rows: [order] } = await client.query<{ status: OwnlineOtpStatus; code: string | null; overdue: boolean; reservation: string }>(
+      `SELECT o.status,o.code,o.expires_at<now()-$2::int*interval '1 minute' AS overdue,ord.point_reservation_id AS reservation
+        FROM ownline_otp_orders o JOIN orders ord ON ord.id=o.order_id WHERE o.order_id=$1 FOR UPDATE OF o`,
+    [orderId, SETTLE_GRACE_MINUTES]);
+    if (!order || order.status !== 'WAITING') return null;
+    if (order.code) {
+      await settleOrderPoints(client, account, order.reservation, 'CAPTURED');
+      await client.query("UPDATE ownline_otp_orders SET status='SUCCESS',settled_at=now() WHERE order_id=$1", [orderId]);
+      await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
+      return 'SUCCESS';
+    }
+    if (!order.overdue) return null;
+    await settleOrderPoints(client, account, order.reservation, 'RELEASED');
+    await releaseFunding(client, account, orderId);
+    await client.query("UPDATE ownline_otp_orders SET status='FAILED',settled_at=now() WHERE order_id=$1", [orderId]);
+    // Orders are immutable apart from their status; the reason (no code in the window) is the FAILED one-time row.
+    await client.query("UPDATE orders SET fulfillment_status='FAILED' WHERE id=$1", [orderId]);
+    return 'FAILED';
+  }
+
+  async adminPlatforms() {
+    this.requireOwnline();
+    const { rows } = await this.db.query<PlatformRow & { waiting: number; sold: number; failed: number }>(
+      `SELECT p.*,
+        (SELECT count(*)::int FROM ownline_otp_orders o WHERE o.platform_id=p.id AND o.status='WAITING') AS waiting,
+        (SELECT count(*)::int FROM ownline_otp_orders o WHERE o.platform_id=p.id AND o.status='SUCCESS') AS sold,
+        (SELECT count(*)::int FROM ownline_otp_orders o WHERE o.platform_id=p.id AND o.status='FAILED') AS failed
+        FROM ownline_otp_platforms p ORDER BY p.sort_order,p.id`);
+    return { items: rows.map(row => ({ id: row.id, name: row.name, points: row.points_price, enabled: row.enabled,
+      sortOrder: row.sort_order, version: row.version, keywords: row.keywords, senders: row.senders,
+      waiting: row.waiting, sold: row.sold, failed: row.failed, updatedAt: row.updated_at.toISOString() })) };
+  }
+
+  /** Name, price and rule changes bump the version: a buyer holding the old quote gets PRICE_CHANGED. */
+  async updatePlatform(actorId: string, id: string, input: OwnlineAdminOtpPlatformInput) {
+    this.requireOwnline();
+    const keywords = input.keywords?.map(lower), senders = input.senders;
+    if (keywords && senders && keywords.length + senders.length === 0) throw new ApiFailure(400, 'VALIDATION_ERROR', 'A platform needs at least one keyword or sender');
+    const { rowCount } = await this.db.query(`UPDATE ownline_otp_platforms SET
+        name=COALESCE($2,name),points_price=COALESCE($3,points_price),enabled=COALESCE($4,enabled),
+        keywords=COALESCE($5,keywords),senders=COALESCE($6,senders),
+        version=version+CASE WHEN $2::text IS NULL AND $3::int IS NULL AND $5::text[] IS NULL AND $6::text[] IS NULL THEN 0 ELSE 1 END,
+        updated_by=$7,updated_at=now()
+      WHERE id=$1 AND cardinality(COALESCE($5,keywords))+cardinality(COALESCE($6,senders))>0`,
+    [id, input.name ?? null, input.points ?? null, input.enabled ?? null, keywords ?? null, senders ?? null, actorId]);
+    if (!rowCount) throw new ApiFailure(404, 'OTP_PLATFORM_UNAVAILABLE', 'Platform not found or its rule would be empty');
+    return this.adminPlatforms();
+  }
+}
+
+/** Worker loop: settles one-time orders every 20 seconds. */
+@Injectable()
+export class OwnlineOtpSweep implements OnApplicationBootstrap, OnModuleDestroy {
+  private timer?: NodeJS.Timeout;
+  private running?: Promise<unknown>;
+  constructor(private readonly environment: Environment, private readonly otp: OwnlineOtp) {}
+  onApplicationBootstrap() {
+    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    this.timer = setInterval(() => this.tick(), 20000);
+    this.timer.unref();
+    this.tick();
+  }
+  private tick() {
+    if (this.running) return;
+    this.running = this.otp.settleDue().catch(error => console.error('OwnLine one-time sweep failed', safeErrorDetails(error)))
+      .finally(() => { this.running = undefined; });
+  }
+  async onModuleDestroy() { clearInterval(this.timer); await this.running; }
+}

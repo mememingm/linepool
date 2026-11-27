@@ -6,17 +6,18 @@ import { settleHash } from '../../app/router';
 import { L } from '../i18n';
 import { track } from '../analytics';
 
-type NavKey = 'home' | 'buy' | 'plans' | 'help' | 'faq';
+type NavKey = 'home' | 'buy' | 'otp' | 'plans' | 'help' | 'faq';
 /** Home sections that light up a nav item while they are on screen; the tail search belongs to "pick a number". */
 const SPY: [string, NavKey][] = [['plans', 'plans'], ['tail', 'buy'], ['help', 'help'], ['faq', 'faq']];
 
-export function PublicLayout({ children, active }: { children: ReactNode; active?: 'home' | 'buy' }) {
+export function PublicLayout({ children, active }: { children: ReactNode; active?: 'home' | 'buy' | 'otp' }) {
   const { session } = useSession();
   const brand = useSiteBrand();
   const items: { key: NavKey; href: string; label: string }[] = [
     { key: 'home', href: '/', label: L('首页', 'Home') },
     { key: 'buy', href: '/buy', label: L('选号', 'Pick a number') },
     ...(!brand.isShop ? [
+      { key: 'otp' as const, href: '/otp', label: L('一次性接码', 'One-time codes') },
       { key: 'plans' as const, href: '/#plans', label: L('价格明细', 'Pricing') },
       { key: 'help' as const, href: '/#help', label: L('收不到怎么办', 'Codes not arriving?') },
     ] : []),
@@ -114,7 +115,7 @@ function useScrolled() {
 }
 
 /** Which nav item to mark: on the home page, the section crossing the upper third of the screen; elsewhere, the route. */
-function useSpy(active: 'home' | 'buy' | undefined, keys: NavKey[]) {
+function useSpy(active: 'home' | 'buy' | 'otp' | undefined, keys: NavKey[]) {
   const [spied, setSpied] = useState<NavKey | null>(active ?? null);
   const signature = keys.join();
   useEffect(() => {

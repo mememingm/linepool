@@ -12,6 +12,7 @@ import {
   type OwnlineRechargeCreateInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery, type OwnlinePointsQuery,
   type OwnlinePurchaseQuoteInput, type OwnlinePurchaseOrderInput,
 } from '@linepool/contracts/ownline';
+import { ownlineOtpResponses as OTP } from '@linepool/contracts/ownline';
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
 import { L } from './i18n';
@@ -235,6 +236,12 @@ export const api = {
     z.object({ data: z.object({ quota: ownlineQuotaSchema, result: z.enum(['UPDATED', 'NO_DATA', 'TOO_SOON']) }) }), { method: 'POST', body: {} }).then(r => r.data),
   lease: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}`, R.leaseDetail, { signal }).then(r => r.data),
   inbox: (signal?: AbortSignal) => request('/ownline/inbox', R.inbox, { signal, smsRead: 'inbox' }).then(r => r.data),
+  // one-time codes (migration 079)
+  otpPlatforms: (signal?: AbortSignal) => request('/ownline/otp/platforms', OTP.platforms, { signal, anyUser: true }).then(r => r.data),
+  otpOrders: (cursor: string | null, signal?: AbortSignal) => request(`/ownline/otp/orders${q({ cursor, limit: 30 })}`, OTP.orders, { signal }).then(r => r.data),
+  otpOrder: (id: string, signal?: AbortSignal) => request(`/ownline/otp/orders/${encodeURIComponent(id)}`, OTP.order, { signal }).then(r => r.data),
+  otpBuy: (input: { platformId: string; quoteVersion: number }, key: string) => request('/ownline/otp/orders', OTP.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
+  otpLink: (token: string, signal?: AbortSignal) => request(`/ownline/otp/links/${encodeURIComponent(token)}`, OTP.link, { signal, anyUser: true }).then(r => r.data),
   inboxDaily: (tz: string, signal?: AbortSignal) => request(`/ownline/inbox/daily${q({ tz })}`, R.inboxDaily, { signal }).then(r => r.data),
   messages: (id: string, cursor?: string | null, signal?: AbortSignal) =>
     request(`/ownline/leases/${encodeURIComponent(id)}/messages${q({ cursor })}`, R.messages, { signal, smsRead: 'number' }).then(r => r.data),
@@ -368,7 +375,7 @@ export function errorText(error: unknown): string {
     NETWORK: L('网络连接失败，请稍后重试', 'Network error, please try again'), SERVICE_UNAVAILABLE: L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later'), UNAUTHENTICATED: L('请先登录', 'Please sign in first'), RATE_LIMITED: L('尝试太频繁，请稍后再试', 'Too many attempts, please try again later'),
     NUMBER_TAKEN: L('这个号码刚刚被别人买走了', 'Someone just took this number'), HOLD_LIMIT: L('当前网络下锁号的人太多了，请几分钟后再试', 'Too many numbers are being held from this network; try again in a few minutes'), TIER_SOLD_OUT: L('这一档刚好卖完了，换一档或换个区号试试', 'This tier just sold out — try another tier or area'),NUMBER_NOT_FOUND: L('这个号码已经下架或不存在', 'This number is no longer available'), PLAN_UNAVAILABLE: L('这个号码暂时不能购买该套餐', 'This plan isn\'t available for this number right now'),
     PRICE_CHANGED: L('价格已更新，请确认新价格后再支付', 'The price has changed, please confirm the new price'), HOLD_EXPIRED: L('锁定已超时，号码已释放', 'Your hold expired and the number was released'), HOLD_NOT_FOUND: L('锁定已失效，请重新选择', 'Your hold is no longer valid, please pick again'),
-    INSUFFICIENT_POINTS: L('余额不足', 'Not enough balance'), LEASE_NOT_RENEWABLE: L('这个号码已过保留期，不能再续费', 'This number is past its grace period and can\'t be renewed'), LEASE_NOT_FOUND: L('找不到这个号码', 'Number not found'),
+    INSUFFICIENT_POINTS: L('余额不足', 'Not enough balance'), OTP_SOLD_OUT: L('这个平台暂时没有可用号码，请稍后再试', 'No number is free for this platform right now, try again soon'), OTP_PLATFORM_UNAVAILABLE: L('这个平台暂停销售了', 'This platform is paused'), OTP_LINK_NOT_FOUND: L('链接不存在或已过期', 'This link does not exist or has expired'), OTP_ORDER_NOT_FOUND: L('找不到这笔订单', 'Order not found'), LEASE_NOT_RENEWABLE: L('这个号码已过保留期，不能再续费', 'This number is past its grace period and can\'t be renewed'), LEASE_NOT_FOUND: L('找不到这个号码', 'Number not found'),
     FORWARD_TARGET_LIMIT: L('最多添加 5 个转发目标', 'You can add up to 5 forwarding targets'), FORWARD_NOT_VERIFIED: L('请先验证这个转发目标', 'Verify this forwarding target first'), FORWARD_DESTINATION_REJECTED: L('这个地址不受支持，请检查后重试', 'This destination is not supported; check it and try again'), FORWARD_VERIFY_EXPIRED: L('验证已过期，请重新发送', 'Verification expired; send it again'), HOLD_LIMIT_EXCEEDED: L('超过可保留的最长天数', 'This would exceed the maximum retention period'),
     LEASE_NOT_HOLDABLE: L('这个号码已不能继续保号', 'This number can no longer be held'),
     FORWARD_TARGET_SCOPE_INVALID: L('这个号码目前不能用于转发', 'This number cannot be used for forwarding right now'), FORWARD_VERIFY_INVALID: L('验证码不正确，请重试', 'The verification code is incorrect; try again'),
