@@ -283,3 +283,8 @@ curl -fsS https://www.mime.monster/api/health
 - 迁移 080：备份 `/srv/ownline/backups/pre-080-20261127-152159.dump`；单事务 `SET LOCAL ROLE ownline_owner; SET LOCAL app.site_id='ownline'`，checksum `f64ee77c5ea558340cd3f9c8f0bc5c315e3a8f5b5b0eb951db329471e6757945`。
 - 线上 `/srv/ownline/releases/20261127-366fb25`（复制 `20261127-f614f4e` 后换三份构建产物）。health ok/ok/real；20 平台；`/otp` 200；无 Origin 的 `POST /api/ownline/otp/checkout` 返回 ORIGIN_REJECTED；重启后无 warning。
 - 回退：`sudo ln -sfn /srv/ownline/releases/20261127-f614f4e /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`（080 可留）。
+
+## 官网 App 板块 + App 0.7.7（2026-11-27 16:05，用户「上线吧，0.7.7 也发布一下」）
+
+- 网页：提交 `ced58b4`，`/srv/ownline/releases/20261127-ced58b4`（复制 `20261127-e3fe074` 只换 web-dist）。回退指回 `20261127-e3fe074`。
+- App 0.7.7 (23)：`deploy/ownline-app-release.sh`，sha256 `1d21e4eadfdfd3bc6961cd4ca38d307259f72177ecf8c61c6d2fe8d00d6dd511`；`OwnLine-latest.apk` 指向 0.7.7，0.7.6 文件保留。
