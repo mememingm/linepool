@@ -12,6 +12,7 @@ import './home.css';
 import { usd } from '../money';
 import { Line, TierBills } from './TierBills';
 import { PlatformLogo } from './PlatformLogo';
+import { AppSection } from './AppSection';
 const FAQ: [string, string][] = [
   [L('一次性接码和长期专属号有什么区别？', 'One-time code or a long-term number?'), L('一次性接码：按平台买一次验证码，不用注册，15 分钟内收到才扣钱，适合注册完就不再用的账号。长期专属号：整个号码归你，租期内所有短信都能收，适合要反复登录、找回的账号。', 'One-time code: buy one code for one platform, no sign-up, charged only if it arrives within 15 minutes — for accounts you set up once. Long-term number: the whole number is yours and receives every SMS during the term — for accounts you log in to or recover again.')],
   [L('一次性接码没收到怎么办？', 'What if a one-time code never arrives?'), L('15 分钟内没收到验证码，钱全额退回余额，可以直接换一个号码再买。', 'If no code arrives within 15 minutes the full amount returns to your balance, and you can buy again on another number.')],
@@ -68,6 +69,7 @@ export default function Home() {
               <span className="ol-door-go">{L('挑一个号码 →', 'Pick a number →')}</span>
             </a>
           </div>
+          <a className="ol-app-hint" href="#app">{L('📱 有 Android App：验证码到了直接弹通知 →', '📱 Android app: codes arrive as notifications →')}</a>
           <p className="ol-uses-note">{L('真实美国手机号，只收不发。各平台是否接受以其规则为准。', 'Real US mobile numbers, receive-only. Whether a platform accepts a number is up to that platform.')}</p>
         </div>
         <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 示例号码`, `${areaName(area) || area.code} · sample number`) : L('示例号码', 'Sample number')} ready={!areas.loading || !!areas.data} />
@@ -82,14 +84,16 @@ export default function Home() {
         </a>)}</div>
       </section>}
 
+      <AppSection no="02" />
+
       {areaList.length > 0 && <section className="ol-sec ol-sec-map" id="tail" ref={setMapSec}>
-        <SecHead no="02" title={L('长期专属号：今天这些城市有号。', 'Cities with numbers today.')} />
+        <SecHead no="03" title={L('长期专属号：今天这些城市有号。', 'Cities with numbers today.')} />
         <SignalMap areas={areaList} selected={area?.code} onPick={code => { setPicked(code); track('area_select', { area: code }); }} hero={mapSec} target={readoutTarget}
           action={area && <LinkButton href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'map' })}>{L(`要 ${area.code} 区号的号码 →`, `Get a ${area.code} number →`)}</LinkButton>} />
       </section>}
 
       <section className="ol-sec" id="plans">
-        <SecHead no="03" title={L('长期专属号，你付的钱买到了什么。', 'What your money buys.')} note={L('号码自带短信额度，用完可加购短信包。目前仅支持美国号码。', 'Each number includes an SMS quota; add an SMS pack when it runs out. US numbers only for now.')} />
+        <SecHead no="04" title={L('长期专属号，你付的钱买到了什么。', 'What your money buys.')} note={L('号码自带短信额度，用完可加购短信包。目前仅支持美国号码。', 'Each number includes an SMS quota; add an SMS pack when it runs out. US numbers only for now.')} />
         <div className="ol-sec-body">
           {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(_, index) => <a className={`ol-btn ${index === 0 ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
             {plan.days === longest && plans.length > 1 && <Seal chars={L('最划算', 'BEST VALUE')} size={44} className="ol-bill-stamp" />}
@@ -108,7 +112,7 @@ export default function Home() {
       </section>
 
       <section className="ol-sec" id="help" data-split>
-        <SecHead no="04" title={L('验证码没到？按这个顺序查。', 'Code not arriving? Check in this order.')} />
+        <SecHead no="05" title={L('验证码没到？按这个顺序查。', 'Code not arriving? Check in this order.')} />
         <ol className="ol-sec-body ol-help">
           {[[L('号码还在租期内吗？', 'Is the number still in its term?'), L('在“我的号码”里看到期时间，到期后会暂停收短信。', 'Check the expiry in "My numbers"; receiving pauses once it expires.')],
             [L('刚续费的话，等几个小时。', 'Just renewed? Give it a few hours.'), L('保留期内续费后要几个小时才恢复，暂停期间的短信收不到。到期前续费就不会中断。', 'Renewing in the grace period takes a few hours to resume, and messages during the pause are lost. Renew before expiry to avoid a gap.')],
@@ -119,7 +123,7 @@ export default function Home() {
       </section>
 
       <section className="ol-sec" id="faq" data-split>
-        <SecHead no="05" title={L('常见问题', 'Questions people ask')} />
+        <SecHead no="06" title={L('常见问题', 'Questions people ask')} />
         <div className="ol-sec-body ol-faq">{FAQ.map(([q, a], index) => <details key={q} open={index === 0}><summary><span className="ol-faq-no">{String(index + 1).padStart(2, '0')}</span><span>{q}</span></summary><p>{a}</p></details>)}</div>
       </section>
 

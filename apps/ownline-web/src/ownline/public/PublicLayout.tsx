@@ -6,9 +6,9 @@ import { settleHash } from '../../app/router';
 import { L } from '../i18n';
 import { track } from '../analytics';
 
-type NavKey = 'home' | 'buy' | 'otp' | 'plans' | 'help' | 'faq';
+type NavKey = 'home' | 'buy' | 'otp' | 'app' | 'plans' | 'help' | 'faq';
 /** Home sections that light up a nav item while they are on screen; the tail search belongs to "pick a number". */
-const SPY: [string, NavKey][] = [['plans', 'plans'], ['tail', 'buy'], ['help', 'help'], ['faq', 'faq']];
+const SPY: [string, NavKey][] = [['app', 'app'], ['plans', 'plans'], ['tail', 'buy'], ['help', 'help'], ['faq', 'faq']];
 
 export function PublicLayout({ children, active }: { children: ReactNode; active?: 'home' | 'buy' | 'otp' }) {
   const { session } = useSession();
@@ -18,6 +18,7 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
     ...(!brand.isShop ? [{ key: 'otp' as const, href: '/otp', label: L('一次性接码', 'One-time codes') }] : []),
     { key: 'buy', href: '/buy', label: brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'Long-term numbers') },
     ...(!brand.isShop ? [
+      { key: 'app' as const, href: '/#app', label: L('下载 App', 'Get the app') },
       { key: 'plans' as const, href: '/#plans', label: L('价格明细', 'Pricing') },
       { key: 'help' as const, href: '/#help', label: L('收不到怎么办', 'Codes not arriving?') },
     ] : []),
@@ -93,7 +94,7 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
           {brand.isShop && brand.shop?.footer && <p>{brand.shop.footer}</p>}
         </div>
         <nav className="ol-foot-cols" aria-label={L('页脚导航', 'Footer')}>
-          <div><h4>{L('产品', 'Product')}</h4><a href="/buy">{L('选号', 'Pick a number')}</a><a href="/#plans">{L('价格', 'Pricing')}</a><a href="/#help">{L('收不到怎么办', 'Codes not arriving?')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a></div>
+          <div><h4>{L('产品', 'Product')}</h4>{!brand.isShop && <a href="/otp">{L('一次性接码', 'One-time codes')}</a>}<a href="/buy">{brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'Long-term numbers')}</a>{!brand.isShop && <a href="/get">{L('下载 App', 'Get the app')}</a>}<a href="/#plans">{L('价格', 'Pricing')}</a><a href="/#help">{L('收不到怎么办', 'Codes not arriving?')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a></div>
           <div><h4>{L('账户', 'Account')}</h4><a href="/login">{L('登录', 'Sign in')}</a><a href="/register">{L('注册', 'Sign up')}</a><a href="/app">{L('我的号码', 'My numbers')}</a></div>
           {!brand.isShop && <div><h4>{L('合作', 'Partners')}</h4><a href="/agent">{L('代理入口', 'Agent console')}</a></div>}
         </nav>

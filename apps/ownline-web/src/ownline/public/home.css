@@ -277,3 +277,21 @@ li[data-fresh] .ol-roll-code b::before { animation: ol-swipe 0.5s 0.45s cubic-be
 .ol-close-go { justify-items: stretch; }
 @media (max-width: 1000px) { .ol-doors { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 560px) { .ol-otp-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ol-otp-wall-cell { padding: 10px; gap: 8px; } }
+
+/* App band (2026-11-27): features on the left, QR + direct APK download on the right. */
+.ol-app-hint { display: inline-block; margin-top: 14px; font: 700 14px/1.4 var(--ol-font); color: var(--ol-text); text-decoration: underline; text-underline-offset: 3px; }
+.ol-app-body { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 28px; align-items: start; }
+.ol-app-features { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px; }
+.ol-app-features li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: start; }
+.ol-app-features li > svg { padding: 8px; width: 40px; height: 40px; background: var(--ol-mark); color: var(--ol-on-mark); border: 2px solid var(--ol-ink); }
+.ol-app-features b { font: 800 18px/1.3 var(--ol-head); }
+.ol-app-features p { margin: 4px 0 0; color: var(--ol-muted); }
+.ol-app-get { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 20px; align-items: center; padding: 20px; border: 3px solid var(--ol-ink); background: var(--ol-surface); box-shadow: 6px 6px 0 var(--ol-ink); }
+.ol-app-qr { display: grid; justify-items: center; gap: 8px; font: 600 12px/1.2 var(--ol-font); color: var(--ol-muted); }
+.ol-app-qr svg { border: 2px solid var(--ol-ink); }
+.ol-app-dl { display: grid; gap: 8px; }
+.ol-app-dl .ol-btn { justify-self: start; display: inline-flex; gap: 8px; align-items: center; }
+.ol-app-meta { margin: 0; font: 500 13px/1.45 var(--ol-font); color: var(--ol-muted); }
+.ol-app-ios { margin: 0; font-weight: 700; }
+@media (max-width: 860px) { .ol-app-body { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 560px) { .ol-app-get { grid-template-columns: minmax(0, 1fr); } .ol-app-qr { display: none; } .ol-app-dl .ol-btn { justify-self: stretch; justify-content: center; } }
