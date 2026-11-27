@@ -270,3 +270,10 @@ curl -fsS https://www.mime.monster/api/health
 - 核对：API/Worker active；health `ok/ok/real`；首页 200，入口 `assets/index-DJMgKTYE.js`；未登录 `/api/ownline/leases` 401；重启后无 warning。
 - App 仍为 0.7.6+22；0.7.7 待用户另行授权。
 - 回退：`sudo ln -sfn /srv/ownline/releases/20261126-app-analytics-b /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
+
+## 一次性接码上线（2026-11-27 14:50，用户授权「直接上线测试」）
+
+- 迁移 079：备份 `/srv/ownline/backups/pre-079-20261127-144552.dump`；回滚事务核对 orders_product_shape 与 062 一致；`sudo -u postgres psql --single-transaction`，`SET LOCAL ROLE ownline_owner; SET LOCAL app.site_id='ownline'`，登记 checksum `fe0e51a65e15d038919929156f1ee830eb4e6777d20769d2ce99c1d37bb19e28`。
+- 线上 `/srv/ownline/releases/20261127-f614f4e`：复制 `20261127-772312d` 后替换三份构建产物，依赖未变，nginx 未改（`location /` 已回落 index.html，`/otp`、`/c/<token>` 可用）。
+- 核对：health ok/ok/real；`/api/ownline/otp/platforms` 200；未登录 `/api/ownline/otp/orders` 与 `/api/ownline/admin/otp/platforms` 401；重启后无 warning。
+- 回退：`sudo ln -sfn /srv/ownline/releases/20261127-772312d /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
