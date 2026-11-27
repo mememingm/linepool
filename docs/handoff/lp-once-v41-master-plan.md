@@ -2760,3 +2760,13 @@ Task上游反馈：本轮已向 [OMP #16122](https://github.com/can1357/oh-my-pi
 - 未完成/阻塞：未提交。
 - 下一步：一两天后看后台「App 数据」；真机开卡、后台等码各走一遍，核对漏斗与通知送达/漏掉。
 - 已同步：第 9 节 OWN-APP-ANALYTICS、`OWNLINE-CURRENT.md`、`OWNLINE-TENCENT-HANDOFF.md`。
+
+
+#### RUN-20261127-ownline-p104-release（P1-04/L04 修复 + 复审两批提交与上线）
+
+- 授权：用户 2026-11-27「1.2 可以，3 等会吧」——提交并部署 Web/API；App 0.7.7 暂不构建发布。
+- 代码：P1-04 Web 请求带 `X-Ownline-Expect-User`，共享 `authentication.ts getSession` 在 Cookie 对应账号不一致时回 409 `SESSION_CHANGED`（无该头不变，LP/ONCE/App 不受影响），前端收到后整页重载；契约加错误码；新增集成用例 OWHTTP5。L04 App `Campaigns.reset()`。提交 `772312d`（含复审两批、App 埋点、076 文件；未含未跟踪的 `apps/ownline-mobile/`）。
+- 检查与证据：`typecheck:all`、`api:build`、`ownline:web:typecheck/build`、`flutter analyze`（2 条旧 info）通过；`test:integration` OwnLine 102/102（首轮 OWA1 偶发失败，两次重跑全过，判为既有随机号段不稳定）、LP 44/44，`_itest` 库均删，本机 PG 15433 用后已停；浏览器夹具：切号后 1 次 409、0 次越权响应、重载显示新账号。证据 `output/reports/ownline-p104-20261127/`。
+- 部署：腾讯 `/srv/ownline/releases/20261127-772312d`，复制 `20261126-app-analytics-b` 后替换 core/contracts dist 与 web-dist，依赖未变，无迁移。health `ok/ok/real`，首页 200、入口 `index-DJMgKTYE.js` 与本地一致，未登录 leases 401，重启后 3 分钟无 warning。回退：`current` 指回 `20261126-app-analytics-b`。
+- 未完成：App 0.7.7（复审批 2 的 App 修复 + L04）未构建、未上真机、未发布；P1-04 未做真实双账号线上手测。
+- 下一步：用户点头后升 0.7.7+23，构建 release，装 Realme 26d94412 回归（开卡 429 重放、通知、埋点上传确认删除），再用 `deploy/ownline-app-release.sh` 发布。

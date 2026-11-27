@@ -262,3 +262,11 @@ curl -fsS https://www.mime.monster/api/health
 - 核对：API/Worker active，health `ok/ok/real`，首页 200，`/api/ownline/admin/analytics` 与 `/app` 未登录 401，`POST /api/ownline/events/app` 200，带自由文本 400；冒烟行已删除；真机 Realme 事件入库。
 - App 0.7.6 (22) 已发布，sha256 `e77d2d00260ec7640978365dcd3276c15bc4ec94017d8abe0f17f9068728a505`。
 - 回退：`sudo ln -sfn /srv/ownline/releases/20261125-1745-review /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`（076 不用回退，旧代码兼容新列）。
+
+
+## 复审两批 + P1-04 上线（2026-11-27 11:10，用户授权「1.2 可以」）
+
+- 线上 `/srv/ownline/releases/20261127-772312d`：复制 `20261126-app-analytics-b` 后替换 `services/core/dist`、`packages/contracts/dist`、`apps/ownline-web/web-dist`，来自提交 `772312d`。依赖未变，无迁移（072 仍未执行）。
+- 核对：API/Worker active；health `ok/ok/real`；首页 200，入口 `assets/index-DJMgKTYE.js`；未登录 `/api/ownline/leases` 401；重启后无 warning。
+- App 仍为 0.7.6+22；0.7.7 待用户另行授权。
+- 回退：`sudo ln -sfn /srv/ownline/releases/20261126-app-analytics-b /srv/ownline/current.new && sudo mv -Tf /srv/ownline/current.new /srv/ownline/current && sudo systemctl restart ownline-api ownline-worker`。
