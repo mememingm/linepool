@@ -105,10 +105,14 @@ export async function runOwnlineOtpTests(db: Database, environment: Environment)
     return platform;
   };
 
-  await test('OTP1 platforms list the seeded Telegram, WhatsApp and Google with stock', async () => {
+  await test('OTP1 platforms list the seeded consumer services with stock', async () => {
     const platforms = ownlineOtpPlatformsSchema.parse(await otp.platforms());
-    for (const id of ['telegram', 'whatsapp', 'google', 'openai', 'twitter']) assert.ok(platforms.items.some(item => item.id === id), id);
-    assert.ok(platforms.items.length >= 20);
+    for (const id of ['telegram', 'whatsapp', 'google', 'openai', 'twitter', 'aol', 'temu', 'walmart', 'shopify', 'doordash', 'lyft', 'airbnb']) {
+      assert.ok(platforms.items.some(item => item.id === id), id);
+    }
+    for (const id of ['shop_pay', 'paypal', 'cash_app', 'wells_fargo', 'onepay', 'venmo', 'chime', 'citi']) {
+      assert.ok(!platforms.items.some(item => item.id === id), id);
+    }
     assert.ok(platforms.items.every(item => item.available >= 4));
     assert.deepEqual(otpPlatformsFor([{ id: 'telegram', keywords: ['telegram'], senders: [] },
       { id: 'google', keywords: ['google'], senders: ['22000'] }], '+2 2000', 'Your code is 1234'), ['google']);
@@ -213,6 +217,35 @@ export async function runOwnlineOtpTests(db: Database, environment: Environment)
       SELECT $1,$2,true,created_by FROM shops WHERE id=$2`, [numberId, base.shopId]);
     assert.equal(await availableNumber(db, base.shopId, numberId), null);
     await db.query('UPDATE ownline_number_listings SET listed=false WHERE number_id=$1', [numberId]);
+  });
+
+  await test('OTP10 routes new platform templates and preserves leading zeros in pickup codes', async () => {
+    const user = await buyer(db, 500);
+    const cases = [
+      ['shopify', '[Shopify] Shopify 验证码：001297'],
+      ['wechat', '[WeChat] WeChat verification code (001297)'],
+      ['facebook', 'FB-01297 is your Facebook confirmation code.'],
+      ['whatsapp', 'Do not share this code with anyone. Your WhatsApp code: 001-297'],
+    ] as const;
+    for (const [id, body] of cases) {
+      const platform = await quote(id);
+      const order = await otp.create(user, { platformId: id, quoteVersion: platform.quoteVersion }, `otp-${randomUUID()}`);
+      const numberId = await orderNumberId(db, order.id);
+      await sms(db, environment, base, numberId, '12345', body);
+      const link = (await otp.link(token(order.linkPath))).code;
+      assert.equal(link, id === 'facebook' ? '01297' : '001297', id);
+    }
+
+    const walmart = await quote('walmart');
+    const order = await otp.create(user, { platformId: walmart.id, quoteVersion: walmart.quoteVersion }, `otp-${randomUUID()}`);
+    const numberId = await orderNumberId(db, order.id);
+    await sms(db, environment, base, numberId, '12345', 'Citi ID Code: 998877 for a transaction at [Walmart].');
+    assert.equal((await otp.link(token(order.linkPath))).code, null);
+    const { rows: [saved] } = await db.query<{ code: string }>(
+      "SELECT code FROM ownline_messages WHERE number_id=$1 AND body LIKE 'Citi ID Code:%'", [numberId]);
+    assert.equal(saved?.code, '998877');
+    await sms(db, environment, base, numberId, '12345', '[Walmart] 001297 is your Walmart verification code.');
+    assert.equal((await otp.link(token(order.linkPath))).code, '001297');
   });
 }
 

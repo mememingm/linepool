@@ -1,3 +1,4 @@
+import microsoftMark from './logos/microsoft.svg';
 import { PLATFORM_MARKS } from './platform-marks';
 
 /** Relative luminance of a #RRGGBB colour, to pick a readable glyph colour on the brand tile. */
@@ -10,13 +11,12 @@ function light(hex: string) {
 /** A platform's mark on a rounded tile in its brand colour; unknown platforms get their initial on ink. */
 export function PlatformLogo({ id, name, size = 40 }: { id: string; name: string; size?: number }) {
   const mark = PLATFORM_MARKS[id];
-  const hex = mark?.hex ?? '1C1C1E';
-  const glyph = light(hex) ? '#111111' : '#FFFFFF';
-  const letter = mark?.letter ?? (mark?.path ? undefined : name.slice(0, 1).toUpperCase());
+  const hex = id === 'microsoft' ? 'FFFFFF' : mark?.hex ?? '1C1C1E';
+  const glyph = mark?.glyphHex ? `#${mark.glyphHex}` : light(hex) ? '#111111' : '#FFFFFF';
   return <span aria-hidden="true" style={{ width: size, height: size, borderRadius: size * 0.26, background: `#${hex}`, flex: 'none',
     display: 'inline-grid', placeItems: 'center', boxShadow: 'inset 0 0 0 1px rgba(255,255,255,.12)' }}>
-    {letter !== undefined
-      ? <span style={{ color: glyph, font: `800 ${Math.round(size * (letter.length > 1 ? 0.36 : 0.48))}px/1 var(--ol-head, system-ui)` }}>{letter}</span>
-      : <svg viewBox="0 0 24 24" width={size * 0.56} height={size * 0.56} fill={glyph}><path d={mark!.path} /></svg>}
+    {id === 'microsoft' ? <img src={microsoftMark} alt="" width={size * 0.5} height={size * 0.5} /> : mark
+      ? <svg viewBox={mark.viewBox ?? '0 0 24 24'} width={size * 0.66} height={size * 0.58} fill={glyph}><path d={mark.path} /></svg>
+      : <span style={{ color: glyph, font: `800 ${Math.round(size * 0.48)}px/1 var(--ol-head, system-ui)` }}>{name.slice(0, 1).toUpperCase()}</span>}
   </span>;
 }

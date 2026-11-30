@@ -1,6 +1,7 @@
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { ownlineSmsService } from '@linepool/contracts/ownline';
 import type {
   OwnlineAdminOtpPlatformInput, OwnlineOtpLink, OwnlineOtpOrder, OwnlineOtpOrderInput, OwnlineOtpPlatform, OwnlineOtpStatus,
 } from '@linepool/contracts/ownline';
@@ -26,6 +27,13 @@ const SETTLE_GRACE_MINUTES = 3;
 const LINK_TTL_HOURS = 1;
 /** A number must have at least this many SMS left on its carrier quota; unknown quota is accepted. */
 const MIN_QUOTA = 3;
+
+// These services can be recognized in the inbox. A brand mentioned elsewhere in the SMS does not make it a saleable code.
+const INBOX_ONLY_SERVICES: Record<string, true> = {
+  Affirm: true, 'Bank of America': true, Binance: true, 'Cash App': true, Chase: true, Chime: true, Citi: true,
+  Coinbase: true, GO2bank: true, OnePay: true, PayPal: true, Shop: true, Stripe: true, 'U.S. Bank': true,
+  Varo: true, Venmo: true, 'Wells Fargo': true, Zelle: true,
+};
 
 type PlatformRow = { id: string; name: string; points_price: number; enabled: boolean; sort_order: number; version: number;
   keywords: string[]; senders: string[]; updated_at: Date };
@@ -103,6 +111,8 @@ export async function matchOtpMessage(client: PoolClient, input: {
       WHERE number_id=$1 AND status='WAITING' AND code IS NULL AND starts_at<=$2::timestamptz AND $2::timestamptz<expires_at
       ORDER BY starts_at FOR UPDATE`, [input.numberId, input.occurredAt]);
   if (!waiting.length) return null;
+  const service = ownlineSmsService(input.body);
+  if (service && Object.hasOwn(INBOX_ONLY_SERVICES, service)) return null;
   const { rows: platforms } = await client.query<Pick<PlatformRow, 'id' | 'keywords' | 'senders'>>(
     'SELECT id,keywords,senders FROM ownline_otp_platforms');
   const matched = otpPlatformsFor(platforms, input.sender, input.body);

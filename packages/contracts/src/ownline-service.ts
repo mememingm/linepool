@@ -4,6 +4,7 @@
 /** Known brands with their display name. Order matters: more specific names first. */
 const KNOWN: Array<[name: string, pattern: RegExp]> = [
   ['OpenAI', /\b(chatgpt|openai)\b/i],
+  ['Citi', /\bciti\s+id\s+code\b/i],
   ['Google Gemini', /\bgemini\b/i],
   ['Google', /\bgoogle\b|^\s*G-\d{4,8}\b/i],
   ['WhatsApp', /\bwhats\s?app\b/i],
@@ -24,6 +25,8 @@ const KNOWN: Array<[name: string, pattern: RegExp]> = [
   ['Shop', /\bis your shop (?:verification )?code\b/i],
   ['Shopify', /\bshopify\b/i],
   ['PayPal', /\bpaypal\b/i],
+  ['Temu', /\btemu\b/i],
+  ['Walmart', /\bwalmart\b/i],
   ['Venmo', /\bvenmo\b/i],
   ['Cash App', /\bcash\s?app\b/i],
   ['Zelle', /\bzelle\b/i],
