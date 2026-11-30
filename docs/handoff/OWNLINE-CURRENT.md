@@ -1,5 +1,7 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
+> **MALAI 验证码与一次性接码目录（2026-11-30 已上线）** `2ba9302` 已部署至 `20261130-2ba9302`，包含 `36bce0a` 的网页打磨。共享规则补微信括号码、Facebook `FB-`、WhatsApp 等模板；银行和支付类只在收件箱识别。腾讯 `ownline_sandbox` 已备份并执行 081，公开目录 27 个平台；新增 AOL、Temu、Walmart、Shopify、DoorDash、Lyft、Airbnb，每单 $0.10。API、Worker 健康，Chrome 公网验证桌面网格、手机搜索和付款栏。截图 `output/playwright/ownline-malai-otp/live-*.png`。完整回滚指回 `20261127-ced58b4` 并停用新增目录记录，保留订单及迁移台账。见 RUN-20261130-ownline-malai-otp-release 和 [回滚步骤](OWNLINE-TENCENT-HANDOFF.md#malai-识码与-27-平台上线2026-11-30)。
+
 > **App 0.7.7 (23) 已发布（2026-11-27 16:03，用户「0.7.7 也发布一下」）：** 含复审两批 App 修复（P1-02、A02–A12）与 L04；sha256 `1d21e4ea…d511`，线上下载校验一致；说明 `D:/工作文档/ownline/app更新说明/0.7.7.txt`，副本 `D:/工作文档/ownline/app安装包/OwnLine-0.7.7-release-20261127.apk`。Realme 26d94412 覆盖安装成功：启动、收件箱/号码/开卡/我的四页正常，无崩溃；生产库收到 0.7.7 的 app_open/screen_view/app_background（新埋点上传确认可用）。**未测**：后台等码通知（测试中手机被切到其他应用，已停止操作并删除误截的两张截图）。发布脚本最后的本地 curl 因 TLS 断线失败，服务器端发布已完成并手工核对。官网下载区读 latest.json 自动显示 v0.7.7。卡面限时免费开关仍为 true（用户自己记着）。
 
 > **官网 App 信息（2026-11-27 晚，用户「官网上把 app 相关信息贴上去」；未提交、未部署，提交被权限拦截待用户确认）：** 新 `public/AppSection.tsx`：首页 02「手机上收码，用 App 更快」，三条功能、读线上 `/download/android/latest.json` 显示版本、直链 `OwnLine-latest.apk`、电脑端二维码指向 `/get`、iPhone 提示；首屏加「有 Android App」链接；导航加「下载 App」（`/#app`），页脚加一次性接码/长期专属号/下载 App；其余段落顺延 03–06。web typecheck/build 通过，截图 `output/reports/ownline-otp-20261127/app-*.png`。线上安装包仍是 0.7.6（22）；0.7.7 未构建。用户说库存账号、卡面限时免费等上线前事项他都记得（`facesFreeForNow`/`eclipseForEveryone` 仍为 true，未动）。

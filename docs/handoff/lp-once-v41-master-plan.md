@@ -458,7 +458,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine Box 前端 | 已发布本机的结账快捷充值改动 | 局域网入口加载 `index-DMzfKS0E.js`，结账包 `Checkout-BJsIvFCi.js` 含快捷充值弹窗。 | RUN-20261119-ownline-29012-box-quick-top-up |
 | PingCode 源码副本 | 已克隆 | `D:/PingCode-github`，`main` 与 `origin/main` 一致，工作区干净，HEAD `10f36e1`。 | RUN-20261119-ownline-32436-01 |
 | PingCode 公开应用 API 文档 | 已导出 Markdown | `output/reports/pinclode-application-api.md`，核对 7 个业务接口、速查表 12 个接口和 20 处代码示例。 | RUN-20261119-ownline-32436-02 |
-| OwnLine 腾讯云部署 | `www.mime.monster` 已运行 `20261125-logo-a` | 网页 Logo 从 `20261124-1945` 发布。API、Worker 运行，公网健康接口返回 `ok/ok/real`。[接手说明](OWNLINE-TENCENT-HANDOFF.md) | RUN-20261125-ownline-464-logo-release |
+| OwnLine 腾讯云部署 | `www.mime.monster` 当前指向 `20261130-2ba9302` | 同批上线 `36bce0a` 网页打磨与 MALAI 识码、品牌 Logo。API、Worker 与 Chrome 公网检查通过。[回滚操作](OWNLINE-TENCENT-HANDOFF.md#malai-识码与-27-平台上线2026-11-30) | RUN-20261130-ownline-malai-otp-release |
 | OwnLine APK 发布传输 | 本机代理和终端进度已验证 | 腾讯云 SSH 通过 `127.0.0.1:7897`，发布脚本启用 SCP 进度。线上清单为 `0.7.2 (18)`，整包上传速率待下次发版实测。 | RUN-20261125-ownline-12016-01 |
 | OwnLine 网页 Logo | A 版已上线并通过实页验证 | 首页浅色和深色页眉、登录页和标签页图标已核对。 | RUN-20261125-ownline-464-logo-release |
 | OwnLine App 审阅修复 | 本地源码、静态分析及 debug 构建通过 | 全部 16 项已回填报告。下一步按报告做真机回归，未安装或发布。 | RUN-20261125-ownline-12016-app-review |
@@ -467,6 +467,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 网页短信限流 | 源码、本地构建与浏览器回归通过 | 24 个号码时每分钟自动短信读取约从 126 次降到 11 次。待授权同步发布 API 和网页，无迁移。 | RUN-20261125-ownline-12016-web-sms-rate-limit |
 | OwnLine 网页埋点 | 已上线，生产上报与报表服务通过 | 腾讯云 `ownline_sandbox` 应用 074，沿用 `20261125-1420-feedback`。管理员登录后的实页验收待补。 | RUN-20261125-ownline-12016-analytics-074 |
 | OwnLine 网页与 App 共享 API 审阅 | 26 项已修复,本地静态与网页回归通过 | P1 支付补账、停用店在途充值、试用并发、漏斗报表均已改。无新增迁移,但反馈状态更新与短信读接口改变了契约,后台/网页/App 与 API 需同批发布。集成测试与真机场景待做。 | RUN-20261125-ownline-12016-api-review-fixes |
+| OwnLine MALAI 识码与一次性接码目录 | 已上线，公开目录 27 个平台 | 081 已执行，7 个新增平台均为 $0.10；19 项定向集成检查、26 项提取检查及公网实页通过。旧版和备份已保留。 | RUN-20261130-ownline-malai-otp-release |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2586,6 +2587,21 @@ ALTER TABLE upstream_accounts
 - 验证：`npm run typecheck:all`（contracts、linepool-web、once-web、core API，上游 117 文件 unchanged）、`npm run api:build`、`npm run ownline:web:typecheck`、`npm run ownline:web:build` 全部退出 0；`D:\flutter\bin\flutter.bat analyze --no-pub --no-fatal-infos` 退出 0（仅 `lib/core/models.dart:108` 两条既有 info）；`apps/ownline_app/android/gradlew.bat :app:compileDebugKotlin --offline` BUILD SUCCESSFUL。
 - 未做：未启动本地库跑 `npm run test:integration`（`services/core/.env` 不存在、15433 未启），未构建 APK，未做浏览器/真机回归，未提交、推送或发布。
 - 已同步：[TXT 复审报告](../../output/reports/ownline-web-app-code-review-20261126.txt) 第七节、第 8/9 节进度表、`OWNLINE-CURRENT.md`、`CURRENT.md`。
+
+#### RUN-20261130-ownline-malai-otp
+
+- 用户要求使用 MALAI 短信分析扩展验证码提取、一次性接码目录和 Logo，并确认延续普通平台销售范围。分析回放 167,951 条本站回执，其中 162,315 条有正文，提取规则新增 11,187 次命中；统计输出只保留脱敏模板和聚合计数，首次分析解析异常带出一条普通短信片段，修复传输后未再带出正文。
+- 共享代码加入 17 套平台模板，保留旧通用格式、原文高亮位置、前导零和多码拒绝语义。金融模板用于收件箱，避免短信提及在售品牌时误交给该品牌订单。081 仅 OwnLine 增加 AOL、Temu、Walmart、Shopify、DoorDash、Lyft、Airbnb，每单 $0.10。Shop Pay 按支付类处理。更新新平台和既有字母占位的品牌 Logo。
+- 验证：契约、API、Web 构建通过，Web 上游 117 文件校验通过。26 项提取与高亮位置检查通过。官方集成 runner 定向执行 OTP 和转发用例，19/19 通过，临时 `_itest` 库与 PostgreSQL 已清理。Chrome 夹具验证 27 平台桌面网格与 390px 深色搜索、选中和付款条，截图 `output/playwright/ownline-malai-otp/`。浏览器只出现未登录会话探测的预期 401。
+- 只读核对腾讯云：`current` 指向 `20261127-ced58b4`，公开接口返回 20 平台。`36bce0a` 已在本地分支，仓库留有更晚一轮网页审阅截图，暂无该轮新增 Web 源码提交。本轮无提交或发布，081 只在一次性库执行。获具体目标授权后同步发布 API、Worker、Web 并执行 081，复核线上公开目录。
+
+#### RUN-20261130-ownline-malai-otp-release
+
+- 用户明确授权提交、一起发布 Web 打磨、执行生产 OwnLine 081，并要求保留回滚能力。提交 `2ba9302` 基于 `36bce0a`。已部署腾讯云 `/srv/ownline/releases/20261130-2ba9302`，上一版 `20261127-ced58b4` 已保留。
+- 生产数据库 `ownline_sandbox` 备份 `/srv/ownline/backups/pre-081-20261130-141424.dump`，105,182,726 字节，校验 1,348 个条目并读取完整数据流。仅执行 081，事务验证新增 7 个启用平台及价格后登记，checksum `1e0f187da9a90dd4adb2720999286949896939505f963ebde0683d9992b2119b`。
+- 验收：新目录 687 个文件哈希比对通过；API 和 Worker 进程确认加载新目录。公网 `health` 的状态和数据库均正常，首页和 `/otp` HTTP 200，未登录订单及管理接口 401，公开目录 27 个。Chrome 公网验证桌面 Logo 网格和 390px 搜索、选择、付款栏，截图 `output/playwright/ownline-malai-otp/live-*.png`。MALAI 的未解决资源问题均早于发布，Worker 本轮同步时间已推进。未触发真实支付或真实收码演示。
+- 回滚按 [部署交接](OWNLINE-TENCENT-HANDOFF.md#malai-识码与-27-平台上线2026-11-30) 停用 081 新增的 7 项，切回 `20261127-ced58b4` 并重启 API、Worker；保留已有订单及 081 台账。已核对原目录和回滚 SQL 执行计划，未在生产实际回滚。
+
 
 ## 11. 给后续 agent 的启动提示词
 

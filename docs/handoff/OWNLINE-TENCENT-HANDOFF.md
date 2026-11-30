@@ -11,7 +11,7 @@ OwnLine 已从 Simular Box 切换到腾讯云，当前站点是 **[https://www.m
 | DNS | `www.mime.monster` 的 A 记录指向 `43.153.7.111` |
 | 公网入口 | Nginx 在 TCP `80` 和 `443` 提供服务。`80` 保留 ACME 验证路径，其余请求跳转 HTTPS。腾讯云实例防火墙已允许公网 IPv4 访问 `443` |
 | TLS | Let’s Encrypt 已签发 `www.mime.monster` 证书，由 `certbot.timer` 定期续签，部署钩子重载 Nginx |
-| 线上版本 | `20261126-app-analytics-b`，发布目录 `/srv/ownline/releases/20261126-app-analytics-b`，软链接 `/srv/ownline/current` 指向该目录 |
+| 线上版本 | `20261130-2ba9302`，`/srv/ownline/current` 指向相应发布目录，公开一次性接码目录有 27 个平台 |
 | 前端 | Nginx 提供 `/srv/ownline/current/apps/ownline-web/web-dist`，站点配置 `/etc/nginx/sites-available/ownline` |
 | API | `ownline-api.service`，监听 `127.0.0.1:3030`，由 Nginx 转发 `/api/` |
 | Worker | `ownline-worker.service`，运行用户 `ownline`，只保留一个实例 |
@@ -288,3 +288,44 @@ curl -fsS https://www.mime.monster/api/health
 
 - 网页：提交 `ced58b4`，`/srv/ownline/releases/20261127-ced58b4`（复制 `20261127-e3fe074` 只换 web-dist）。回退指回 `20261127-e3fe074`。
 - App 0.7.7 (23)：`deploy/ownline-app-release.sh`，sha256 `1d21e4eadfdfd3bc6961cd4ca38d307259f72177ecf8c61c6d2fe8d00d6dd511`；`OwnLine-latest.apk` 指向 0.7.7，0.7.6 文件保留。
+
+## MALAI 识码与 27 平台上线（2026-11-30）
+
+- 线上版本 `/srv/ownline/releases/20261130-2ba9302`，包含 `36bce0a` 的网页打磨、MALAI 短信识码、27 平台目录和品牌 Logo。保留前一版 `/srv/ownline/releases/20261127-ced58b4`。新版本替换 contracts/core 和 Web 构建产物，传输后核对 687 个文件的 SHA-256。旧网页静态资源仍可由当前目录提供给切换前已打开的页面。
+- 生产 `ownline_sandbox` 于北京时间 14:16 执行 `081_ownline_otp_consumer_platforms.sql`。事务使用 `ownline_owner` 与标准迁移锁，登记 checksum `1e0f187da9a90dd4adb2720999286949896939505f963ebde0683d9992b2119b`。执行前备份 `/srv/ownline/backups/pre-081-20261130-141424.dump`，105,182,726 字节，权限 600，`pg_restore` 核对 1,348 个归档条目并完整读取。072 仍未执行。
+- API 和 Worker 已加载该发布目录，health `ok/ok/real`，`/` 和 `/otp` 200，未登录订单和管理目录请求返回 401。MALAI Worker 切换后继续同步，未解决的资源问题均早于本次上线。公开目录 27 项，新增 7 项每单 $0.10。Chrome 公网验证桌面目录和手机搜索、选中、付款栏；证据 `output/playwright/ownline-malai-otp/live-*.png`。无真实付款或收码演示。
+
+### 回滚到发布前的 20 平台版本
+
+需要回滚时，从本机运行下方命令。停用新增的 7 个平台并递增报价版本，原有订单和迁移记录保留。切换发布目录后重启 API、Worker，再看公开目录和 `/otp`。备份仅供灾难恢复，按此步骤回滚无需恢复整库。
+
+```bash
+ssh ubuntu@43.153.7.111 'sudo -n bash -s' <<'ROLLBACK'
+set -euo pipefail
+current=/srv/ownline/current
+new=/srv/ownline/releases/20261130-2ba9302
+previous=/srv/ownline/releases/20261127-ced58b4
+test "$(readlink -f "$current")" = "$new"
+test -s "$previous/apps/ownline-web/web-dist/index.html"
+test -s "$previous/services/core/dist/core/src/main.js"
+ln -s "$previous" "$current.rollback-081"
+trap 'rm -f -- "$current.rollback-081"' EXIT
+sudo -n -u postgres psql -X -v ON_ERROR_STOP=1 --single-transaction -d ownline_sandbox -f - <<'SQL'
+SET LOCAL ROLE ownline_owner;
+SET LOCAL app.site_id = 'ownline';
+SET LOCAL lock_timeout = '5s';
+UPDATE ownline_otp_platforms
+SET enabled=false, version=version+1, updated_at=now()
+WHERE enabled AND id IN ('aol','temu','walmart','shopify','doordash','lyft','airbnb');
+SQL
+mv -Tf "$current.rollback-081" "$current"
+trap - EXIT
+systemctl restart ownline-api ownline-worker
+systemctl is-active ownline-api ownline-worker
+ROLLBACK
+curl -fsS --retry 5 --retry-delay 1 https://www.mime.monster/api/health
+curl -fsS https://www.mime.monster/api/ownline/otp/platforms | jq '.data.items | length'
+```
+
+回滚后目录应为 20 个平台。再次启用这 7 项时，在新版本运行后重新上架，沿用已登记的 081。
+
