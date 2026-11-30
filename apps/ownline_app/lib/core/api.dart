@@ -310,13 +310,6 @@ class Api {
         'lang': ?lang,
       });
 
-  /// How buyers reach support: the official shop's contact line from its profile ('' when none was entered).
-  Future<String> supportContact() async {
-    final d = await _req('GET', '/ownline/site');
-    final shop = d is Map ? d['shop'] : null;
-    return shop is Map ? (shop['contact'] as String? ?? '').trim() : '';
-  }
-
   // ------------------------------------------------------------------ numbers and messages
   Future<List<Map<String, dynamic>>> leasesRaw() async {
     final d = await _req('GET', '/ownline/leases') as Map<String, dynamic>;

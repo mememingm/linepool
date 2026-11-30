@@ -12,6 +12,7 @@ import { LeasePill, NotifyCard, pointsDescription, useCursorPages } from './part
 import { L } from '../i18n';
 import { usePacks, useSite } from '../site';
 import { usd } from '../money';
+import { SupportLink } from '../SupportLink';
 
 export const orderKind = { RENT: L('租号', 'Rental'), RENEW: L('续费', 'Renewal'), SMS_PACK: L('叠加包', 'SMS pack'), HOLD_EXTEND: L('保号', 'Number hold') } as const;
 const ORDER_STATUS: Record<OwnlineOrder['status'], { label: string; tone: Tone }> = { COMPLETED: { label: L('已完成', 'Completed'), tone: 'ok' }, PENDING: { label: L('处理中', 'Processing'), tone: 'info' }, FAILED: { label: L('失败', 'Failed'), tone: 'bad' } };
@@ -209,6 +210,7 @@ export function AccountPage({ user, refreshUser, leases, orders }: BuyerCtx) {
             <dt><UserRound size={14} aria-hidden="true" />{L('号码会被别人用吗？', 'Will anyone else use my number?')}</dt><dd>{L('租期和保留期内只属于你，回收后才会重新出售。', 'It\'s yours during the term and grace period; it\'s only resold after release.')}</dd>
             <dt><LifeBuoy size={14} aria-hidden="true" />{L('余额不够怎么办？', 'Not enough balance?')}</dt><dd>{isShop ? L('店铺开通收款后可以在本页用 USDT 充值；否则请联系店主为你发放余额。', 'Once the shop accepts payments you can top up with USDT on this page; otherwise ask the shop owner to add balance.') : L('在「余额」页充值，USDT 按 1:1 计入美元余额，余额长期有效。', 'Top up on the Balance page. USDT is credited 1:1 in US dollars and never expires.')}</dd>
           </dl>
+          <SupportLink className="ol-btn ol-btn-ghost ol-btn-sm" />
         </Panel>
       </div>
     </div>

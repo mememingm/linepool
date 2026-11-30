@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../core/app_state.dart';
 import '../core/theme.dart';
@@ -22,28 +23,14 @@ String get appVersion => Updater.versionName;
 
 /// 我的, top to bottom in the order people need it: the money (and the two things done with it),
 /// the invite, then records, then account and help. Sign-out sits apart so it is never hit on the way to something.
-class MePage extends StatefulWidget {
+class MePage extends StatelessWidget {
   const MePage({super.key, required this.state});
   final AppState state;
-  @override
-  State<MePage> createState() => _MePageState();
-}
-
-class _MePageState extends State<MePage> {
-  AppState get state => widget.state;
-
-  @override
-  void initState() {
-    super.initState();
-    state.loadSupport();
-  }
-
   @override
   Widget build(BuildContext context) {
     final top = MediaQuery.paddingOf(context).top;
     final u = state.user;
     final cents = u?.pointsBalance ?? 0;
-    final contact = state.supportContact ?? '';
     return ListView(
       physics: const BouncingScrollPhysics(),
       padding: EdgeInsets.fromLTRB(20, top + 12, 20, 140),
@@ -87,7 +74,7 @@ class _MePageState extends State<MePage> {
           ListRow(icon: Icons.dark_mode_rounded, title: L('深色模式', 'Dark mode'), onTap: null, trailing: const LookSwitch()),
           ListRow(icon: Icons.key_rounded, title: L('修改密码', 'Change password'), onTap: () => showPasswordSheet(context, state)),
           ListRow(icon: Icons.rate_review_rounded, title: L('意见反馈', 'Feedback'), onTap: () => showFeedbackSheet(context, state, appVersion)),
-          if (contact.isNotEmpty) ListRow(icon: Icons.support_agent_rounded, title: L('联系客服', 'Contact support'), onTap: () => showSupportSheet(context, contact)),
+          ListRow(icon: Icons.support_agent_rounded, title: L('Telegram 客服', 'Telegram support'), onTap: () => _openSupport(context), external: true),
           ListRow(icon: Icons.public_rounded, title: L('网页版', 'Website'), onTap: () => _web('/'), external: true),
           ListRow(icon: Icons.system_update_rounded, title: L('检查更新', 'Check for updates'), onTap: () => Updater.checkByHand(context), detail: 'v$appVersion'),
         ]),
@@ -120,6 +107,24 @@ class _MePageState extends State<MePage> {
       );
 
   void _web(String path) => launchUrl(Uri.parse('${Api.base}$path'), mode: LaunchMode.externalApplication);
+
+  Future<void> _openSupport(BuildContext context) async {
+    final support = Uri.https('t.me', '/ownlinekefubot');
+    try {
+      if (await launchUrl(support, mode: LaunchMode.externalApplication)) return;
+    } on PlatformException {
+      // Some devices report the absence of a URL handler as a platform error.
+    }
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(L('无法打开 Telegram', 'Could not open Telegram')),
+        content: SelectableText(support.toString()),
+        actions: [TextButton(onPressed: () => Navigator.pop(dialogContext), child: Text(L('关闭', 'Close')))],
+      ),
+    );
+  }
 
   Future<void> _confirmLogout(BuildContext context) async {
     final ok = await showDialog<bool>(

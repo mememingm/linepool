@@ -5,6 +5,7 @@ import { Card, CopyButton, Countdown, Loading, Notice, formatPhone, formatTime, 
 import { PublicLayout } from './PublicLayout';
 import { PlatformLogo } from './PlatformLogo';
 import { L } from '../i18n';
+import { SupportLink } from '../SupportLink';
 
 /**
  * /c/<token> — the one-time code pickup link. No sign-in: whoever holds the link sees this one order. While it waits
@@ -81,5 +82,6 @@ export default function CodeLink({ token }: { token: string }) {
           : L('页面会自动刷新，不用手动刷新。', 'This page refreshes by itself.')}
       </p>
     </Card>}
+    <SupportLink className="ol-btn ol-btn-quiet ol-btn-sm" />
   </main></PublicLayout>;
 }

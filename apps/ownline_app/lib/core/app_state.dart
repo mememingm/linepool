@@ -425,16 +425,6 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// The official shop's support contact ('' = none entered; null = not loaded yet). Loaded once by 我的.
-  String? supportContact;
-  Future<void> loadSupport() async {
-    if (supportContact != null) return;
-    try {
-      supportContact = await api.supportContact();
-      notifyListeners();
-    } catch (_) {/* the row stays hidden; tried again next time 我的 opens */}
-  }
-
   /// Balance and profile, after buying, renewing or topping up.
   Future<void> refreshUser() async {
     if (user == null) return;

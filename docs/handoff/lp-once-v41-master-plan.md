@@ -458,7 +458,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine Box 前端 | 已发布本机的结账快捷充值改动 | 局域网入口加载 `index-DMzfKS0E.js`，结账包 `Checkout-BJsIvFCi.js` 含快捷充值弹窗。 | RUN-20261119-ownline-29012-box-quick-top-up |
 | PingCode 源码副本 | 已克隆 | `D:/PingCode-github`，`main` 与 `origin/main` 一致，工作区干净，HEAD `10f36e1`。 | RUN-20261119-ownline-32436-01 |
 | PingCode 公开应用 API 文档 | 已导出 Markdown | `output/reports/pinclode-application-api.md`，核对 7 个业务接口、速查表 12 个接口和 20 处代码示例。 | RUN-20261119-ownline-32436-02 |
-| OwnLine 腾讯云部署 | `www.mime.monster` 当前指向 `20261130-2ba9302` | 同批上线 `36bce0a` 网页打磨与 MALAI 识码、品牌 Logo。API、Worker 与 Chrome 公网检查通过。[回滚操作](OWNLINE-TENCENT-HANDOFF.md#malai-识码与-27-平台上线2026-11-30) | RUN-20261130-ownline-malai-otp-release |
+| OwnLine 腾讯云部署 | `www.mime.monster` 当前指向 `20261130-web-support` | 本次只发布 Web，保留 27 平台目录和上一版静态资源。API、Worker 与 Chrome 公网检查通过。[回滚操作](OWNLINE-TENCENT-HANDOFF.md#telegram-客服与公司官网链接上线2026-11-30) | RUN-20261130-ownline-support-web-release |
 | OwnLine APK 发布传输 | 本机代理和终端进度已验证 | 腾讯云 SSH 通过 `127.0.0.1:7897`，发布脚本启用 SCP 进度。线上清单为 `0.7.2 (18)`，整包上传速率待下次发版实测。 | RUN-20261125-ownline-12016-01 |
 | OwnLine 网页 Logo | A 版已上线并通过实页验证 | 首页浅色和深色页眉、登录页和标签页图标已核对。 | RUN-20261125-ownline-464-logo-release |
 | OwnLine App 审阅修复 | 本地源码、静态分析及 debug 构建通过 | 全部 16 项已回填报告。下一步按报告做真机回归，未安装或发布。 | RUN-20261125-ownline-12016-app-review |
@@ -468,6 +468,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 网页埋点 | 已上线，生产上报与报表服务通过 | 腾讯云 `ownline_sandbox` 应用 074，沿用 `20261125-1420-feedback`。管理员登录后的实页验收待补。 | RUN-20261125-ownline-12016-analytics-074 |
 | OwnLine 网页与 App 共享 API 审阅 | 26 项已修复,本地静态与网页回归通过 | P1 支付补账、停用店在途充值、试用并发、漏斗报表均已改。无新增迁移,但反馈状态更新与短信读接口改变了契约,后台/网页/App 与 API 需同批发布。集成测试与真机场景待做。 | RUN-20261125-ownline-12016-api-review-fixes |
 | OwnLine MALAI 识码与一次性接码目录 | 已上线，公开目录 27 个平台 | 081 已执行，7 个新增平台均为 $0.10；19 项定向集成检查、26 项提取检查及公网实页通过。旧版和备份已保留。 | RUN-20261130-ownline-malai-otp-release |
+| OwnLine Telegram 客服入口与公司官网 | Web 已上线，App 暂不发 | Chromium 公网点击两个外链通过。Android 源码已接入，线上 APK 保持 0.7.7 (23)。 | RUN-20261130-ownline-support-web-release |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2602,6 +2603,22 @@ ALTER TABLE upstream_accounts
 - 验收：新目录 687 个文件哈希比对通过；API 和 Worker 进程确认加载新目录。公网 `health` 的状态和数据库均正常，首页和 `/otp` HTTP 200，未登录订单及管理接口 401，公开目录 27 个。Chrome 公网验证桌面 Logo 网格和 390px 搜索、选择、付款栏，截图 `output/playwright/ownline-malai-otp/live-*.png`。MALAI 的未解决资源问题均早于发布，Worker 本轮同步时间已推进。未触发真实支付或真实收码演示。
 - 回滚按 [部署交接](OWNLINE-TENCENT-HANDOFF.md#malai-识码与-27-平台上线2026-11-30) 停用 081 新增的 7 项，切回 `20261127-ced58b4` 并重启 API、Worker；保留已有订单及 081 台账。已核对原目录和回滚 SQL 执行计划，未在生产实际回滚。
 
+
+#### RUN-20261130-ownline-support-entry
+
+- 用户要求接入 Web 和 Android 客服入口并在官网页脚加入公司官网。OwnLine 官方站页脚、买家设置、取码及充值异常页链接 `https://t.me/ownlinekefubot`，页脚「合作」链接 `https://westripa.com/`。Android「我的」直接打开客服链接，打不开时可复制地址。代理店继续使用自己的联系方式。
+- 验证：`npm run ownline:web:build`、OwnLine Web `tsc --noEmit` 通过；Chromium 使用本地夹具核对四处客服入口、代理店隔离，在 390px 下实际点击两个外链。Dart 分析仅有 `models.dart` 中既有两条 info，`flutter build bundle --no-pub` 通过。Android Gradle debug 构建超时，模拟器 ADB shell 无响应，实际跳转未验证。
+- 本轮未提交或发布。下一步是 Android 实机验证，以及获授权后发布官网和 APK。
+
+#### RUN-20261130-ownline-support-web-release
+
+- 用户授权发布客服入口和公司官网的 Web 改动，要求 App 暂不发。构建基于现有发布 `2ba9302` 加本次 Web 源码改动。`npm run ownline:web:build` 通过，117 个上游文件核对不变。叠加 28 个改动文件，服务器比对全部 199 个新 Web 文件的 SHA-256。
+- 线上 `current` 原子切换至 `/srv/ownline/releases/20261130-web-support`。公网首页和 `/otp` 返回 200，加载新入口。390px Chromium 实际点击首页页脚两个外链，分别打开 `https://t.me/ownlinekefubot` 和 `https://westripa.com/`。公网 API 健康、目录 27 个平台、旧静态入口仍返回 200。API/Worker PID、Android 清单和下载链接与切换前一致。
+- 无提交、服务重启、迁移或 APK 发布。Web 回滚指回 `/srv/ownline/releases/20261130-2ba9302`。下次 App 发布前验收实机 Telegram 跳转。
+
+#### RUN-20261130-ownline-support-source-sync
+
+- 用户授权提交工作区的 OwnLine 代码并推送 `feature/ownline`。本次提交收录 Web 客服入口、公司官网、Flutter 客服入口及对应发布记录。Web 构建、浏览器和 Flutter 编译证据沿用上述两条记录。旧 Expo 工程、本机构建缓存和连接凭据留在本地。App 仍待实机验收，按先前决定暂不发布。
 
 ## 11. 给后续 agent 的启动提示词
 

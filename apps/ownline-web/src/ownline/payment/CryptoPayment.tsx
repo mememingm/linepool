@@ -7,6 +7,7 @@ import { Button, CopyButton, Countdown, ErrorBox, Loading, Notice } from '../ui'
 import { L } from '../i18n';
 import { usd } from '../money';
 import { freshestRechargeOrder } from './status';
+import { SupportLink } from '../SupportLink';
 import './payment.css';
 
 type Payment = NonNullable<OwnlineRechargeOrder['payment']>;
@@ -174,6 +175,7 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
         {querying ? L('正在查询…', 'Checking…') : <><RefreshCw size={14} aria-hidden="true" />{L('查询状态', 'Check status')}</>}
       </Button>
       <Button onClick={onRestart}>{L('重新充值', 'Start a new top-up')}</Button>
+      <SupportLink className="ol-btn ol-btn-quiet ol-btn-sm" />
     </div>
   </div>;
 
@@ -188,6 +190,7 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
         {querying ? L('正在查询…', 'Checking…') : <><RefreshCw size={14} aria-hidden="true" />{L('查询状态', 'Check status')}</>}
       </Button>
       <Button onClick={onRestart}>{L('重新选择金额', 'Choose again')}</Button>
+      <SupportLink className="ol-btn ol-btn-quiet ol-btn-sm" />
     </div>
   </div>;
 

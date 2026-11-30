@@ -329,3 +329,19 @@ curl -fsS https://www.mime.monster/api/ownline/otp/platforms | jq '.data.items |
 
 回滚后目录应为 20 个平台。再次启用这 7 项时，在新版本运行后重新上架，沿用已登记的 081。
 
+## Telegram 客服与公司官网链接上线（2026-11-30）
+
+- 用户授权仅发布 Web。`/srv/ownline/releases/20261130-web-support` 基于 `20261130-2ba9302`，仅叠加 Web 产物，保留上一版静态资源。构建通过，传输后全部 199 个 Web 文件通过 SHA-256 校验。
+- 公网 `/`、`/otp` 加载 `assets/index-CUWfpFqo.js`，上一版入口仍返回 HTTP 200。390px Chromium 在公网首页点击并确认 Telegram 客服和公司官网的实际目的地。健康接口正常，目录仍为 27 个平台，API/Worker PID 与切换前一致。APK 清单校验和与下载链接一致，版本仍为 0.7.7 (23)。
+- 回滚时确认 `current` 指向本次发布，把它原子切回 `20261130-2ba9302`。API、Worker 不需重启。该回滚只撤销网页链接改动。
+
+```bash
+ssh ubuntu@43.153.7.111 'sudo -n bash -s' <<'ROLLBACK'
+set -euo pipefail
+current=/srv/ownline/current
+test "$(readlink -f "$current")" = /srv/ownline/releases/20261130-web-support
+ln -s /srv/ownline/releases/20261130-2ba9302 "$current.web-support.rollback"
+mv -Tf "$current.web-support.rollback" "$current"
+ROLLBACK
+```
+
