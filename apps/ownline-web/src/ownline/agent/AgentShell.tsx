@@ -23,7 +23,7 @@ import { ShopPaymentPage } from './ShopPayment';
 import { NumberPurchasePage } from './NumberPurchase';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { L } from '../i18n';
-import { MessageLine, PURGED_TEXT, senderText } from '../buyer/parts';
+import { MessageLine, emptyBodyText, senderText } from '../buyer/parts';
 type AgentNumber = Awaited<ReturnType<typeof api.agentNumbers>>[number];
 type Connection = NonNullable<PcSession['connection']>;
 
@@ -425,7 +425,7 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
       <div className="ol-row" style={{ marginTop: 16 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href={`/agent/messages?numberId=${id}`}><MessageSquare size={14} aria-hidden="true" />{L('去取码', 'View messages')}</a></div>
       <p className="oc-section-label">{L('最近短信', 'Recent messages')}</p>
       {!recent.data ? <SkeletonRows rows={3} /> : recentMessages.length ? <div className="oc-rows">{recentMessages.slice(0, 4).map(m => <div key={m.id} className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
-        <span style={{ minWidth: 0, flex: 1 }}><span className="ol-muted" style={{ fontSize: 12 }} title={m.sender}>{senderText(m.sender, m.body)} · {ago(m.receivedAt)}</span><span style={{ display: 'block', fontSize: 13, overflowWrap: 'anywhere' }}>{m.body ? <>{m.body.slice(0, 60)}{m.body.length > 60 ? '…' : ''}</> : PURGED_TEXT()}</span></span>
+        <span style={{ minWidth: 0, flex: 1 }}><span className="ol-muted" style={{ fontSize: 12 }} title={m.sender}>{senderText(m.sender, m.body)} · {ago(m.receivedAt)}</span><span style={{ display: 'block', fontSize: 13, overflowWrap: 'anywhere' }}>{m.body ? <>{m.body.slice(0, 60)}{m.body.length > 60 ? '…' : ''}</> : emptyBodyText(m.receivedAt)}</span></span>
         {m.verificationCode && <CodePill code={m.verificationCode} />}</div>)}</div> : <p className="ol-muted" style={{ fontSize: 13 }}>{L('还没有短信', 'No messages yet')}</p>}
     </div>
   </>;

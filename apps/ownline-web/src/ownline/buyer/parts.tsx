@@ -190,8 +190,16 @@ export function BodyWithCode({ body, code }: { body: string; code: string | null
 /** One message as a log line: time · service · sender · number tail, body with the code marked, copy on the right. */
 /** Shown when retention (default 30 days) has cleared an SMS's text; the record itself remains. */
 export const PURGED_TEXT = () => L('内容已超过保留期，已清除', 'Content cleared after the retention period');
-export function MessageLine({ sender, body, code, receivedAt, unread, numberLabel, numberHref, numberSub, labeled, ago, fresh }: {
-  sender: string; body: string; code: string | null; receivedAt: string; unread?: boolean; numberLabel?: string | null; numberHref?: string;
+/** Shown for a message that arrived with no text, usually an MMS picture; this site only shows text SMS. */
+export const NO_TEXT = () => L('这条没有文字内容，可能是彩信或图片，本站只显示文字短信', 'No text in this message — likely an MMS or picture. Only text SMS are shown here.');
+const RETENTION_MS = 30 * 86400000;
+/** What to show for an empty body: cleared by retention, or it never had text. */
+export function emptyBodyText(receivedAt: string, contentExpiresAt?: string | null) {
+  const purged = contentExpiresAt ? Date.now() >= new Date(contentExpiresAt).getTime() : Date.now() - new Date(receivedAt).getTime() >= RETENTION_MS;
+  return purged ? PURGED_TEXT() : NO_TEXT();
+}
+export function MessageLine({ sender, body, code, receivedAt, contentExpiresAt, unread, numberLabel, numberHref, numberSub, labeled, ago, fresh }: {
+  sender: string; body: string; code: string | null; receivedAt: string; contentExpiresAt?: string | null; unread?: boolean; numberLabel?: string | null; numberHref?: string;
   /** Extra line after the number tag, e.g. who holds the number. */ numberSub?: string | null;
   /** Spell out 发件人 / 收件号码 for consoles that read many numbers at once. */ labeled?: boolean;
   ago: (value: string) => string; fresh?: boolean;
@@ -209,7 +217,7 @@ export function MessageLine({ sender, body, code, receivedAt, unread, numberLabe
         {numberSub && <small className="ob-line-raw">{numberSub}</small>}
         {unread && <span className="ob-line-unread">{L('未读', 'Unread')}</span>}
       </div>
-      <p className="ob-line-body" title={body}>{body ? <BodyWithCode body={body} code={code} /> : <span className="ol-muted">{PURGED_TEXT()}</span>}</p>
+      <p className="ob-line-body" title={body}>{body ? <BodyWithCode body={body} code={code} /> : <span className="ol-muted">{emptyBodyText(receivedAt, contentExpiresAt)}</span>}</p>
     </div>
     {code ? <CodePill code={code} /> : <span />}
   </div>;
@@ -217,7 +225,7 @@ export function MessageLine({ sender, body, code, receivedAt, unread, numberLabe
 
 /** One message row in a feed. */
 export function MessageItem({ m, ago, fresh, showNumber = true }: { m: InboxMessage; ago: (value: string) => string; fresh?: boolean; showNumber?: boolean }) {
-  return <MessageLine sender={m.sender} body={m.body} code={m.code} receivedAt={m.receivedAt} unread={!m.readAt} ago={ago} fresh={fresh}
+  return <MessageLine sender={m.sender} body={m.body} code={m.code} receivedAt={m.receivedAt} contentExpiresAt={m.contentExpiresAt} unread={!m.readAt} ago={ago} fresh={fresh}
     numberLabel={showNumber ? L(`尾号 ${last4(m.number)}`, `Ending ${last4(m.number)}`) : null} numberHref={`/app/numbers/${m.leaseId}`} />;
 }
 
