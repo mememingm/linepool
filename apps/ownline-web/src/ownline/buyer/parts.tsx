@@ -190,16 +190,23 @@ export function BodyWithCode({ body, code }: { body: string; code: string | null
 /** One message as a log line: time · service · sender · number tail, body with the code marked, copy on the right. */
 /** Shown when retention (default 30 days) has cleared an SMS's text; the record itself remains. */
 export const PURGED_TEXT = () => L('内容已超过保留期，已清除', 'Content cleared after the retention period');
-export function MessageLine({ sender, body, code, receivedAt, unread, numberLabel, numberHref, ago, fresh }: {
-  sender: string; body: string; code: string | null; receivedAt: string; unread?: boolean; numberLabel?: string | null; numberHref?: string; ago: (value: string) => string; fresh?: boolean;
+export function MessageLine({ sender, body, code, receivedAt, unread, numberLabel, numberHref, numberSub, labeled, ago, fresh }: {
+  sender: string; body: string; code: string | null; receivedAt: string; unread?: boolean; numberLabel?: string | null; numberHref?: string;
+  /** Extra line after the number tag, e.g. who holds the number. */ numberSub?: string | null;
+  /** Spell out 发件人 / 收件号码 for consoles that read many numbers at once. */ labeled?: boolean;
+  ago: (value: string) => string; fresh?: boolean;
 }) {
   const label = senderText(sender, body);
   return <div className={`oc-msg ob-line${fresh ? ' is-new' : ''}`}>
     <span className="ob-line-time" title={formatTime(receivedAt)}><b>{clockOf(receivedAt)}</b><small>{ago(receivedAt)}</small></span>
     <div className="ob-line-main">
       <div className="ob-line-head">
+        {labeled && <small className="ob-line-tag">{L('发件人', 'From')}</small>}
         <b className="ob-line-svc" title={sender}>{label}</b>
+        {labeled && label !== sender && <small className="ob-line-raw oc-mono">{sender}</small>}
+        {labeled && numberLabel && <small className="ob-line-tag">{L('收件号码', 'To')}</small>}
         {numberLabel && (numberHref ? <a className="ob-line-num" href={numberHref}>{numberLabel}</a> : <span className="ob-line-num">{numberLabel}</span>)}
+        {numberSub && <small className="ob-line-raw">{numberSub}</small>}
         {unread && <span className="ob-line-unread">{L('未读', 'Unread')}</span>}
       </div>
       <p className="ob-line-body" title={body}>{body ? <BodyWithCode body={body} code={code} /> : <span className="ol-muted">{PURGED_TEXT()}</span>}</p>
