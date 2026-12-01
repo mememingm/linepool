@@ -134,7 +134,7 @@ function AgentConsole({ path, name, accountId }: { path: string; name: string; a
         : <AgentPlansPage />;
   const pages: Record<string, ReactNode> = {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <NumberPurchasePage key={accountId} accountId={accountId} onDelivered={numbers.reload} />,
-    '/agent/messages': <Messages pcSession={pc.data} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
+    '/agent/messages': <Messages pcSession={pc.data} owners={ownerMapOf(list)} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
     '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />,
     '/agent/domains': <DomainsPage shop={shop} />, '/agent/payment': <ShopPaymentPage />,
   };
@@ -224,16 +224,22 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
     </div>
     <div className="oc-grid">
       <Panel span={7} title={L('最新短信', 'Latest messages')} desc={L('自己连接下所有号码', 'All numbers on your connection')} action={<a href="/agent/messages">{L('全部短信', 'All messages')}</a>} pad={false}>
-        {!msgs ? <div className="oc-panel-body"><SkeletonRows /></div> : msgs.length ? <div className="oc-feed">{msgs.slice(0, 5).map(m => <MessageRow key={m.id} m={m} ago={ago} />)}</div>
+        {!msgs ? <div className="oc-panel-body"><SkeletonRows /></div> : msgs.length ? <div className="oc-feed">{msgs.slice(0, 5).map(m => <MessageRow key={m.id} m={m} ago={ago} owners={ownerMapOf(numbers.data)} />)}</div>
           : <Empty icon={MessageSquare} title={L('还没有短信', 'No messages yet')} />}</Panel>
       <Panel span={5} title={L('怎么补货', 'How to restock')} desc={L('通过号码服务购买号码，本站负责同步和售卖', 'Get numbers through the number service; this site syncs and sells them')}><BuySteps pc={pc} /></Panel>
     </div>
   </>;
 }
 
-function MessageRow({ m, ago, fresh }: { m: PcMessage; ago: (v: string) => string; fresh?: boolean }) {
-  return <MessageLine sender={m.sender} body={m.body} code={m.verificationCode ?? null} receivedAt={m.receivedAt} ago={ago} fresh={fresh}
-    numberLabel={L(`尾号 ${m.phoneNumber.replace(/\D/g, '').slice(-4)}`, `Ending ${m.phoneNumber.replace(/\D/g, '').slice(-4)}`)} />;
+/** Number digits -> who holds it now, so a message row can say whose number received it. */
+type OwnerMap = Map<string, string | null>;
+const ownerMapOf = (numbers: AgentNumber[] | undefined): OwnerMap => new Map((numbers ?? []).map(n => [digits(n.number), n.ownerPublicNo ?? null]));
+function MessageRow({ m, ago, fresh, owners }: { m: PcMessage; ago: (v: string) => string; fresh?: boolean; owners?: OwnerMap }) {
+  const key = digits(m.phoneNumber);
+  const owner = owners?.get(key);
+  return <MessageLine sender={m.sender} body={m.body} code={m.verificationCode ?? null} receivedAt={m.receivedAt} ago={ago} fresh={fresh} labeled
+    numberLabel={formatPhone(m.phoneNumber)} numberHref={owners ? `/agent/inventory?numberId=${m.numberId}` : undefined}
+    numberSub={!owners || !owners.has(key) ? null : owner ? L(`号主 ${owner}`, `Owner ${owner}`) : L('未出租', 'Not rented')} />;
 }
 
 // ---------------------------------------------------------------- 号码库存
@@ -441,7 +447,7 @@ function BuySteps({ pc }: { pc: Ctx['pc'] }) {
 }
 
 // ---------------------------------------------------------------- 短信取码
-function Messages({ pcSession }: { pcSession: PcSession | undefined }) {
+function Messages({ pcSession, owners }: { pcSession: PcSession | undefined; owners: OwnerMap }) {
   useTitle(L('短信取码', 'Messages'));
   const numberParam = useQueryParam('numberId');
   const [numberId, setNumberId] = useState(numberParam);
@@ -506,7 +512,7 @@ function Messages({ pcSession }: { pcSession: PcSession | undefined }) {
         <SearchField value={term} onChange={setTerm} placeholder={L('搜索本页内容、发送方或号码', 'Search this page: text, sender or number')} />
       </div>
       {messages.error ? <div className="oc-panel-body"><ErrorBox error={messages.error} onRetry={messages.reload} /></div> : !messages.data ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
-        : list.length ? <div className="oc-feed">{list.map(m => <MessageRow key={m.id} m={m} ago={ago} fresh={fresh.has(m.id)} />)}</div>
+        : list.length ? <div className="oc-feed">{list.map(m => <MessageRow key={m.id} m={m} ago={ago} fresh={fresh.has(m.id)} owners={owners} />)}</div>
           : <Empty icon={MessageSquare} title={totalItems ? L('本页没有匹配的短信', 'No matching messages on this page') : L('还没有短信', 'No messages yet')} desc={totalItems ? L('换个关键词、取消"只看验证码"，或翻到其他页。', 'Try another keyword, turn off "Codes only", or open another page.') : L('号码收到短信后会出现在这里，可以点上方"等待新验证码"。', 'Messages appear here once received — or tap "Wait for a code" above.')} />}
       <Pager page={current} pages={pages} total={totalItems} unit={L('条短信', 'messages')} onPage={setPage} />
     </section>
