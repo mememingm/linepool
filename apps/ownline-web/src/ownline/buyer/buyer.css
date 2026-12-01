@@ -270,3 +270,17 @@ a.ob-status:hover { background: var(--side-hover); border-color: var(--side-line
 /* balance rules as one row when the spending chart is hidden */
 .ob-rules[data-row] { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
 @media (max-width: 860px) { .ob-rules[data-row] { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
+/* /app/support */
+.ob-support-card { display: flex; gap: 22px; align-items: center; }
+.ob-support-qr { width: 156px; height: 156px; flex: none; display: block; background: #fff; padding: 6px; border-radius: 6px; }
+.ob-support-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; min-width: 0; }
+.ob-support-actions .ob-small { margin: 0; }
+.ob-support-tips { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.ob-support-tips li { display: flex; align-items: center; gap: 8px; color: var(--ol-muted); }
+.ob-support-tips svg { color: var(--ol-seal); flex: none; }
+.ob-support-uid { display: inline-flex; align-items: center; gap: 6px; font-family: var(--ol-mono); font-weight: 700; color: var(--ol-ink); background: color-mix(in srgb, var(--ol-ink) 8%, transparent); border: 0; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+@media (max-width: 560px) { .ob-support-card { flex-direction: column; align-items: flex-start; } }
+.ob-feedback { display: grid; gap: 14px; max-width: 720px; }
+.ob-feedback-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ob-feedback-sent { display: grid; justify-items: start; gap: 10px; padding: 8px 0; }
+.ob-feedback-sent > span { display: flex; align-items: center; gap: 8px; }

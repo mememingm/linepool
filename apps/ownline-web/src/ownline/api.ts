@@ -208,6 +208,8 @@ export const api = {
   campaigns: (signal?: AbortSignal) => request('/ownline/campaigns', data(campaignStatusSchema), { signal }).then(r => r.data),
   claimTrial: () => request('/ownline/campaigns/trial', R.order, { method: 'POST', body: {} }).then(r => r.data),
   redeemGift: (code: string) => request('/ownline/campaigns/redeem', data(z.object({ points: z.number() })), { method: 'POST', body: { code } }).then(r => r.data),
+  sendFeedback: (input: { body: string; contact?: string; source: 'WEB'; lang?: string }) =>
+    request('/ownline/feedback', data(z.object({ id: z.string(), createdAt: z.string() })), { method: 'POST', body: input }).then(r => r.data),
   adminFeedback: (status: FeedbackStatus | 'ALL', cursor: string | null, signal?: AbortSignal) => {
     const params = new URLSearchParams({ status });
     if (cursor) params.set('cursor', cursor);

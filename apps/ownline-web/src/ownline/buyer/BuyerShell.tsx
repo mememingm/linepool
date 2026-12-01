@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, BatteryLow, KeyRound, CalendarClock, Clock3, Code2, Coins, Gift, Inbox, LayoutDashboard, MailOpen, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, X,
+  AlertTriangle, BatteryLow, KeyRound, CalendarClock, Clock3, Code2, Coins, Gift, Headset, Inbox, LayoutDashboard, MailOpen, MessageSquareText, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, X,
 } from 'lucide-react';
 import type { User } from '@linepool/contracts';
 import { api } from '../api';
@@ -15,6 +15,8 @@ import { NumbersPage, NumberDetailPage } from './Numbers';
 import { ForwardingPage } from './Forwarding';
 import { ApiAccessPage } from './ApiAccess';
 import { OtpPage } from './Otp';
+import { SupportPage } from './Support';
+import { FeedbackPage } from './Feedback';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
 import { digits, formatSender, readNotify, senderText, time, useRetainedMessages, type InboxMessage } from './parts';
 import { L } from '../i18n';
@@ -37,6 +39,10 @@ const NAV: NavGroup[] = [
   ] },
   { label: L('推广', 'Referral'), items: [
     { path: '/app/invite', label: L('邀请好友', 'Invite friends'), icon: Gift, desc: L('好友消费，你拿 6% 返利', 'Earn 6% when friends spend') },
+  ] },
+  { label: L('帮助', 'Help'), items: [
+    { path: '/app/support', label: L('客服', 'Support'), icon: Headset, desc: L('Telegram、企业微信售后群', 'Telegram and WeCom support groups') },
+    { path: '/app/feedback', label: L('意见反馈', 'Feedback'), icon: MessageSquareText, desc: L('问题、建议都可以告诉我们', 'Tell us about a problem or an idea') },
   ] },
   { label: L('选号', 'Shop'), items: [{ path: '/buy', label: L('挑新号码', 'Get a number'), icon: ShoppingBag, desc: L('去选一个新的专属号码', 'Pick a new private number') }] },
 ];
@@ -153,13 +159,15 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   else if (segments[1] === 'otp') { current = '/app/otp'; page = <OtpPage balance={user.pointsBalance} onChanged={reloadAll} />; }
   else if (segments[1] === 'forwarding') { current = '/app/forwarding'; page = <ForwardingPage />; }
   else if (segments[1] === 'api') { current = '/app/api'; page = <ApiAccessPage />; }
+  else if (segments[1] === 'support' && !isShop) { current = '/app/support'; page = <SupportPage user={user} />; }
+  else if (segments[1] === 'feedback' && !isShop) { current = '/app/feedback'; page = <FeedbackPage />; }
   else if (segments[1] === 'account') { current = '/app/account'; page = <AccountPage {...ctx} />; }
   else page = <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app">{L('回到总览', 'Back to overview')}</a>} />;
 
   const active = list.filter(l => l.status === 'ACTIVE');
   const next = [...active].sort((a, b) => time(a.expiresAt) - time(b.expiresAt))[0];
   const tone = visibleAlerts.some(a => a.tone === 'bad') ? 'bad' : visibleAlerts.some(a => a.tone === 'warn') ? 'warn' : 'ok';
-  const groups = NAV.map(group => ({ ...group, items: group.items.map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: visibleAlerts.filter(alert => alert.tone === 'bad' || alert.tone === 'warn').length || undefined } : item) }));
+  const groups = NAV.filter(group => !isShop || !group.items.some(item => item.path === '/app/support')).map(group => ({ ...group, items: group.items.map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: visibleAlerts.filter(alert => alert.tone === 'bad' || alert.tone === 'warn').length || undefined } : item) }));
 
   return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" groups={groups} current={current} alerts={visibleAlerts} onRefresh={reloadAll} search={search}
     user={{ name: user.displayName, sub: isShop ? user.publicNo ? L(`U${user.publicNo} · 本店买家账号`, `U${user.publicNo} · Shop buyer account`) : L('本店买家账号', 'Shop buyer account') : user.publicNo ? L(`U${user.publicNo} · 本站账号`, `U${user.publicNo} · Local account`) : L('本站账号', 'Local account') }} onLogout={() => void logout()}
