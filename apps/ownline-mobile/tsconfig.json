@@ -1,0 +1,21 @@
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "paths": {
+      "@linepool/contracts": [
+        "../../packages/contracts/dist/index.d.ts"
+      ],
+      "@linepool/contracts/*": [
+        "../../packages/contracts/dist/*.d.ts"
+      ],
+      "zod": [
+        "./node_modules/zod"
+      ]
+    }
+  },
+  "include": [
+    "**/*.ts",
+    "**/*.tsx"
+  ]
+}
