@@ -28,6 +28,7 @@ export function TierBills({ tiers, monthly, action }: { tiers: Tier[]; monthly: 
       <Line k={L('续费', 'Renewal')} v={monthly ? L(`${usd(monthly)} / 30 天`, `${usd(monthly)} / 30 days`) : L('可续费', 'Available')} />
       <Line k={L('发短信 / 打电话', 'Send SMS / calls')} v={L('不提供', 'Not offered')} no />
       {tier.available !== undefined && <Line k={L('这一档还剩', 'Left in this tier')} v={tier.available ? L(`${tier.available} 个号码`, `${tier.available} numbers`) : L('已售完', 'Sold out')} no={!tier.available} />}
+      <span className="ol-bill-gap" aria-hidden />
       <div className="ol-total"><span>{L('首期合计', 'First period')}</span><b>{usd(tier.points)}</b></div>
       {action(tier, index)}
     </div>)}</div>

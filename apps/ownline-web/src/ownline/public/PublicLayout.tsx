@@ -113,7 +113,8 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
 function useScrolled() {
   const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
-    const check = () => setScrolled(window.scrollY > 12);
+    // hysteresis so a page resting near the threshold doesn't flip the bar every frame
+    const check = () => setScrolled((was) => (was ? window.scrollY > 4 : window.scrollY > 24));
     check();
     window.addEventListener('scroll', check, { passive: true });
     return () => window.removeEventListener('scroll', check);

@@ -140,9 +140,9 @@ li[data-fresh] .ol-roll-code b::before { animation: ol-swipe 0.5s 0.45s cubic-be
 /* receipts */
 .ol-bills-shared { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 0 clamp(18px, 2.4vw, 28px); padding: 0; list-style: none; font: 700 14px/1.4 var(--ol-font); }
 .ol-bills-shared li::before { content: '✓ '; color: var(--ol-seal); }
-.ol-bills { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: clamp(20px, 2.6vw, 34px); align-items: start; }
+.ol-bills { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: clamp(20px, 2.6vw, 34px); align-items: stretch; }
 .ol-bills[data-count='1'] { grid-template-columns: minmax(0, 430px); justify-content: center; }
-.ol-bill { position: relative; background: var(--ol-surface); padding: 20px 24px 32px; filter: drop-shadow(0 4px 0 #0000001f);
+.ol-bill { position: relative; display: flex; flex-direction: column; background: var(--ol-surface); padding: 20px 24px 32px; filter: drop-shadow(0 4px 0 #0000001f);
   -webkit-mask: linear-gradient(#000 0 0) top / 100% calc(100% - 10px) no-repeat, var(--ol-zig); mask: linear-gradient(#000 0 0) top / 100% calc(100% - 10px) no-repeat, var(--ol-zig); }
 :root.dark .ol-bill { filter: none; }
 @keyframes ol-print-in { from { clip-path: inset(0 0 100% 0); transform: translateY(-14px); } to { clip-path: inset(0 0 0 0); } }
@@ -152,7 +152,10 @@ li[data-fresh] .ol-roll-code b::before { animation: ol-swipe 0.5s 0.45s cubic-be
 .ol-bill .ol-li { padding-block: 3px; }
 .ol-bill-per { text-align: right; color: var(--ol-muted); font: 500 12px/1.4 var(--ol-mono); }
 .ol-bill .ol-btn { width: 100%; margin-top: 20px; }
-.ol-bill-stamp { position: static; display: grid; width: max-content !important; margin: 10px auto 6px; padding-inline: 0.7em; transform: rotate(-3deg); mix-blend-mode: multiply; }
+/* every receipt keeps the same rhythm: the stamp floats, the spacer pushes totals and buttons to one baseline */
+.ol-bill-gap { flex: 1 0 12px; }
+.ol-bill .ol-total { margin-top: 0; }
+.ol-bill-stamp { position: absolute; z-index: 1; top: 38px; right: 14px; display: grid; width: max-content !important; margin: 0; padding-inline: 0.7em; transform: rotate(-8deg); mix-blend-mode: multiply; pointer-events: none; }
 :root.dark .ol-bill-stamp { mix-blend-mode: normal; }
 
 /* tail search */
