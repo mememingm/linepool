@@ -81,9 +81,10 @@ mark.ol-hl { font: inherit; }
 /* ------------------------------------------------------------------ top bar */
 .ol-top { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 22px; padding: 16px clamp(16px, 4vw, 40px); background: var(--ol-bg); border-bottom: 3px solid var(--ol-ink);
   view-transition-name: ol-top; transition: padding 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.25s; }
-.ol-top[data-scrolled] { padding-block: 9px; box-shadow: 0 10px 24px -20px #0008; }
-.ol-top .ol-brand-word small { transition: opacity 0.2s, max-height 0.25s; max-height: 14px; overflow: hidden; }
-.ol-top[data-scrolled] .ol-brand-word small { opacity: 0; max-height: 0; margin-top: 0; }
+/* scrolled state must not change the bar's height: on pages only a little taller than the window, a shrinking sticky bar shortens the page, un-scrolls it and loops */
+.ol-top[data-scrolled] { box-shadow: 0 10px 24px -20px #0008; }
+.ol-top .ol-brand-word small { transition: opacity 0.2s; max-height: 14px; overflow: hidden; }
+.ol-top[data-scrolled] .ol-brand-word small { opacity: 0; }
 /* nav: one highlighter block slides to the hovered item and rests on the current one */
 .ol-nav { position: relative; display: flex; gap: 2px; margin-left: 10px; isolation: isolate; }
 .ol-nav a { position: relative; padding: 8px 12px; text-decoration: none; color: var(--ol-text); font: 700 14px/1 var(--ol-font); white-space: nowrap; transition: color 0.2s; }
@@ -378,7 +379,6 @@ a.ol-shop-area:hover { box-shadow: 6px 6px 0 var(--shop-soft); transform: transl
   .ol-top { padding: 10px 16px; gap: 10px; }
   .ol-nav, .ol-top-account { display: none; }
   .ol-menu-btn { display: grid; }
-  .ol-top[data-scrolled] { padding-block: 8px; }
   .ol-main { padding: 22px 16px 56px; }
   .ol-steps li { flex-direction: column; gap: 2px; padding-right: 4px; }
 }
