@@ -4,6 +4,7 @@ import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcCo
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
   ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema, type OwnlineAnalyticsQuery,
+  ownlineAnalyticsPeopleSchema, ownlineAnalyticsTimelineSchema, type OwnlineAnalyticsPeopleQuery,
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
@@ -102,6 +103,7 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
   if (!parsed.success) throw new OwnlineApiError(response.status, 'RESPONSE_INVALID', L('服务返回了无法识别的数据', 'The service returned unexpected data'));
   return parsed.data;
 }
+type AnalyticsQuery = Omit<OwnlineAnalyticsQuery, 'internal'> & { internal?: OwnlineAnalyticsQuery['internal'] };
 const q = (params: Record<string, string | number | undefined | null>) => {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null && value !== '') search.set(key, String(value));
@@ -343,9 +345,13 @@ export const api = {
   shop: (slug: string, signal?: AbortSignal) => request(`/ownline/shops/${encodeURIComponent(slug)}`, R.shopShowcase, { signal }).then(r => r.data),
 
   // admin
-  adminAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
+  adminAnalytics: (query: AnalyticsQuery, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics${q(query)}`, data(ownlineAnalyticsReportSchema), { signal }).then(r => r.data),
-  adminAppAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
+  adminAnalyticsPeople: (query: OwnlineAnalyticsPeopleQuery, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/people${q(query)}`, data(ownlineAnalyticsPeopleSchema), { signal }).then(r => r.data),
+  adminAnalyticsTimeline: (query: { person: string; from: string; to: string }, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/people/timeline${q(query)}`, data(ownlineAnalyticsTimelineSchema), { signal }).then(r => r.data),
+  adminAppAnalytics: (query: AnalyticsQuery, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/app${q(query)}`, data(ownlineAppAnalyticsReportSchema), { signal }).then(r => r.data),
   adminOverview: (signal?: AbortSignal) => request('/ownline/admin/overview', R.adminOverview, { signal }).then(r => r.data),
   adminNumbers: (params: { status?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>

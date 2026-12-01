@@ -707,6 +707,8 @@ const analyticsDay = z.iso.date().refine(day => !day.startsWith('0000'));
 export const ownlineAnalyticsQuerySchema = z.strictObject({
   from: analyticsDay.optional(), to: analyticsDay.optional(),
   interval: z.enum(['day', 'week']).default('day'), source: z.string().trim().min(1).max(255).optional(),
+  /** Web report: drop admin, demo and configured test accounts (and the browsers they signed in on). Default exclude. */
+  internal: z.enum(['exclude', 'include']).default('exclude'),
 }).transform(query => {
   const to = query.to ?? new Date().toISOString().slice(0, 10);
   const from = query.from ?? new Date(Math.max(Date.parse('0001-01-01'), Date.parse(to) - 6 * 86400000)).toISOString().slice(0, 10);
@@ -738,8 +740,45 @@ export const ownlineAnalyticsReportSchema = z.object({
   firstSms: z.object({ p50Seconds: analyticsSeconds.nullable(), p90Seconds: analyticsSeconds.nullable(),
     underMinute: analyticsCount, oneToTenMinutes: analyticsCount, overTenMinutes: analyticsCount }),
   failures: z.array(z.object({ event: z.enum(['number_hold', 'rent_fail']), reason: z.string(), count: analyticsCount })),
+  /** Web only: visitors whose only event in the range was one page view (bounces, link previews, crawlers). */
+  singleView: analyticsCount.optional(),
+  /** Web only: internal people left out of every number on the page (0 when internal=include). */
+  internalExcluded: analyticsCount.optional(),
 });
 export type OwnlineAnalyticsReportData = z.infer<typeof ownlineAnalyticsReportSchema>;
+
+const analyticsFunnelStep = z.enum(['visit', 'pick', 'number_view', 'number_hold', 'auth', 'recharge_paid', 'rent_success', 'first_sms', 'renew']);
+/** Drill-down behind one core-funnel step: who reached it, or who reached it and went no further. */
+export const ownlineAnalyticsPeopleQuerySchema = z.strictObject({
+  from: analyticsDay.optional(), to: analyticsDay.optional(), source: z.string().trim().min(1).max(255).optional(),
+  internal: z.enum(['exclude', 'include']).default('exclude'),
+  step: analyticsFunnelStep, mode: z.enum(['stopped', 'reached']).default('stopped'),
+}).transform(query => {
+  const to = query.to ?? new Date().toISOString().slice(0, 10);
+  const from = query.from ?? new Date(Date.parse(to) - 6 * 86400000).toISOString().slice(0, 10);
+  return { ...query, from, to };
+}).refine(({ from, to }) => from <= to && Date.parse(to) - Date.parse(from) < 90 * 86400000,
+  { message: 'Select up to 90 consecutive calendar days', path: ['from'] });
+export type OwnlineAnalyticsPeopleQuery = z.input<typeof ownlineAnalyticsPeopleQuerySchema>;
+export const ownlineAnalyticsPeopleSchema = z.object({
+  total: analyticsCount,
+  people: z.array(z.object({
+    person: z.string(), kind: z.enum(['account', 'browser']), email: z.string().nullable(), internal: z.boolean(),
+    source: z.string(), device: z.string().nullable(), country: z.string().nullable(), referrer: z.string().nullable(),
+    firstSeen: z.string(), lastSeen: z.string(), events: analyticsCount, pages: analyticsCount,
+    furthest: analyticsFunnelStep, landing: z.string().nullable(), exitPage: z.string().nullable(),
+  })),
+});
+export type OwnlineAnalyticsPeople = z.infer<typeof ownlineAnalyticsPeopleSchema>;
+export const ownlineAnalyticsTimelineQuerySchema = z.strictObject({
+  person: z.string().trim().min(1).max(64), from: analyticsDay, to: analyticsDay,
+});
+export const ownlineAnalyticsTimelineSchema = z.object({
+  events: z.array(z.object({ at: z.string(), event: z.string(), page: z.string().nullable(), kind: z.string().nullable(),
+    referrer: z.string().nullable(), device: z.string().nullable(), props: z.record(z.string(), z.unknown()) })),
+  truncated: z.boolean(),
+});
+export type OwnlineAnalyticsTimeline = z.infer<typeof ownlineAnalyticsTimelineSchema>;
 
 /**
  * OwnLine Android app events (076, channel 'app'). The app batches events and posts them to `/ownline/events/app`;

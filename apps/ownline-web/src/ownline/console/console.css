@@ -380,3 +380,20 @@ a.oc-alert:hover { border-color: var(--ol-ink); transform: translateX(3px); back
 .oc-conn-stats div { display: grid; gap: 4px; padding: 16px 16px 4px 0; }
 .oc-conn-stats b { font-family: var(--ol-num); font-size: 28px; line-height: 1; }
 .oc-conn-stats span { font-size: 12px; color: var(--ol-muted); }
+
+/* /admin/analytics drill-down (2026-12-01) */
+.oa-step { width: 100%; padding: 4px 8px; border: 1px solid transparent; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.oa-step:hover, .oa-step:focus-visible { border-color: var(--ol-line); background: color-mix(in srgb, var(--ol-surface) 70%, transparent); }
+.oa-step[data-on] { border-color: var(--ol-ink); background: var(--ol-surface); }
+.oa-people tr.oa-person:hover td, .oa-people tr.oa-person[data-open] td { background: color-mix(in srgb, var(--ol-surface) 70%, transparent); }
+.oa-trail-row > td { padding: 0 16px 14px 36px !important; background: color-mix(in srgb, var(--ol-surface) 70%, transparent); }
+.oa-trail { list-style: none; margin: 0; padding: 4px 0 0 14px; border-left: 2px solid var(--ol-line); display: grid; gap: 2px; }
+.oa-trail li { position: relative; display: grid; grid-template-columns: 128px 104px minmax(90px, 220px) minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 3px 0; font-size: 12.5px; }
+.oa-trail li::before { content: ''; position: absolute; left: -19px; top: 9px; width: 8px; height: 8px; background: var(--ol-muted); }
+.oa-trail li[data-tone="server"]::before { background: var(--ol-ink); }
+.oa-trail li[data-tone="bad"]::before { background: #d9534f; }
+.oa-trail li[data-tone="bad"] b { color: #d9534f; }
+.oa-trail li[data-gap] { margin-top: 10px; }
+.oa-trail time, .oa-trail small { color: var(--ol-muted); }
+.oa-trail small { overflow-wrap: anywhere; }
+@media (max-width: 720px) { .oa-trail li { grid-template-columns: 1fr; gap: 0; } }

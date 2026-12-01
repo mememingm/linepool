@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import {
-  ownlineAnalyticsQuerySchema, ownlineAppAnalyticsBatchSchema, ownlineWebAnalyticsBatchSchema,
+  ownlineAnalyticsQuerySchema, ownlineAnalyticsPeopleQuerySchema, ownlineAnalyticsTimelineQuerySchema, ownlineAppAnalyticsBatchSchema, ownlineWebAnalyticsBatchSchema,
   type OwnlineAppAnalyticsBatch, type OwnlineWebAnalyticsEvent,
 } from '@linepool/contracts/ownline';
 import { SessionGuard } from '../authentication.js';
@@ -54,6 +54,18 @@ export class OwnlineAdminAnalyticsController {
   @Get()
   async get(@Query(new SchemaPipe(ownlineAnalyticsQuerySchema)) query: unknown) {
     return { data: await this.report.get(query) };
+  }
+
+  /** Drill-down: the people behind one core-funnel step (2026-12-01).  */
+  @Get('people')
+  async people(@Query(new SchemaPipe(ownlineAnalyticsPeopleQuerySchema)) query: unknown) {
+    return { data: await this.report.people(query) };
+  }
+
+  /** One person's events in the range, for the drill-down's expanded row. */
+  @Get('people/timeline')
+  async timeline(@Query(new SchemaPipe(ownlineAnalyticsTimelineQuerySchema)) query: unknown) {
+    return { data: await this.report.timeline(query) };
   }
 
   /** App usage report over channel 'app' rows (076). Same range rules as the web report. */

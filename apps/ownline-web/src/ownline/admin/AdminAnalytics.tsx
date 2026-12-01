@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Clock, Coins, Gift, RefreshCw, ShoppingBag, Ticket, UserPlus, Users } from 'lucide-react';
-import type { OwnlineAnalyticsReportData } from '@linepool/contracts/ownline';
+import { AlertTriangle, ChevronDown, ChevronRight, Clock, Coins, Gift, RefreshCw, ShoppingBag, Ticket, UserPlus, Users, X } from 'lucide-react';
+import type { OwnlineAnalyticsPeople, OwnlineAnalyticsReportData } from '@linepool/contracts/ownline';
 import { api, errorText, OwnlineApiError } from '../api';
-import { Button, useLoad, useTitle } from '../ui';
+import { Button, formatTime, useLoad, useTitle } from '../ui';
 import { Empty, Kpi, PageHead, Panel, Pill, Segmented, SkeletonRows, Track } from '../console/kit';
 import { L } from '../i18n';
 import { usd } from '../money';
@@ -41,11 +41,14 @@ export function AdminAnalytics() {
   const [to, setTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [interval, setBucket] = useState<Interval>('day');
   const [source, setSource] = useState('');
-  const reportKey = JSON.stringify({ from, to, interval, source: source || undefined });
+  const [includeInternal, setIncludeInternal] = useState(false);
+  const [drill, setDrill] = useState<FunnelStep | null>(null);
+  const internal = includeInternal ? 'include' as const : 'exclude' as const;
+  const reportKey = JSON.stringify({ from, to, interval, source: source || undefined, internal });
   const report = useLoad(async signal => {
-    const query = { from, to, interval, source: source || undefined };
+    const query = { from, to, interval, source: source || undefined, internal };
     return { key: JSON.stringify(query), data: await api.adminAnalytics(query, signal) };
-  }, [from, to, interval, source]);
+  }, [from, to, interval, source, internal]);
   const data = report.data?.key === reportKey ? report.data.data : undefined;
   const error = report.loading ? undefined : report.error;
   const [channelOptions, setChannelOptions] = useState<string[]>([]);
@@ -76,6 +79,9 @@ export function AdminAnalytics() {
             <option value="">{L('全部渠道', 'All channels')}</option>
             {(channels).map(item => <option key={item} value={item}>{item}</option>)}
           </select></label>
+        <label className="ol-row" style={{ gap: 8, fontSize: 13, alignSelf: 'end', paddingBottom: 10, cursor: 'pointer' }}>
+          <input type="checkbox" checked={includeInternal} onChange={event => setIncludeInternal(event.target.checked)} />
+          {L('包含内部和测试账号', 'Include internal and test accounts')}</label>
       </div>
     </Panel>
 
@@ -92,8 +98,12 @@ export function AdminAnalytics() {
           </div>
 
           <div className="oc-grid">
-            <Panel span={7} title={L('核心漏斗', 'Core funnel')} desc={L('去重人数；已登录按账号计，未登录按浏览器计。转化率相对上一步。', 'Distinct people — account when signed in, browser otherwise. Conversion is against the previous step.')}>
-              <FunnelTable steps={data.funnel.filter(item => FUNNEL_STEPS.includes(item.step))} />
+            <Panel span={7} title={L('核心漏斗', 'Core funnel')} desc={L('去重人数：登录过的浏览器算到它的账号上，同一个人登录前后只算一次。转化率相对上一步。点任意一步看具体是谁。', 'Distinct people: a browser that signed in counts as its account, so one person is counted once. Conversion is against the previous step. Click a step to see who.')}>
+              <FunnelTable steps={data.funnel.filter(item => FUNNEL_STEPS.includes(item.step))} selected={drill} onPick={step => setDrill(current => current === step ? null : step as FunnelStep)} />
+              <div className="ol-muted" style={{ fontSize: 12, marginTop: 12, display: 'grid', gap: 4 }}>
+                {data.singleView !== undefined && peopleOf(data.funnel, 'visit') ? <span>{L(`到访的 ${peopleOf(data.funnel, 'visit')} 人里，${data.singleView} 人只打开了一个页面就再没有任何动作（秒退、链接预览或爬虫），有效到访约 ${peopleOf(data.funnel, 'visit') - data.singleView} 人。`, `${data.singleView} of ${peopleOf(data.funnel, 'visit')} visitors opened one page and did nothing else (bounces, link previews, crawlers); about ${peopleOf(data.funnel, 'visit') - data.singleView} engaged.`)}</span> : null}
+                {data.internalExcluded ? <span>{L(`已排除 ${data.internalExcluded} 个内部 / 测试账号（管理员、演示号和配置的测试邮箱）。`, `${data.internalExcluded} internal or test accounts left out (admins, demo and configured test emails).`)}</span> : null}
+              </div>
             </Panel>
             <Panel span={5} title={L('体验号短路', 'Trial short path')} desc={L('领取体验号到后来付费；体验号下单不计入普通租号。', 'From trial claim to a later paid rental. Trial rentals never count as regular rentals.')}>
               <FunnelTable steps={data.trialFunnel.filter(item => TRIAL_STEPS.includes(item.step))} />
@@ -103,6 +113,8 @@ export function AdminAnalytics() {
               </div>
             </Panel>
           </div>
+
+          {drill ? <PeoplePanel key={`${drill}|${reportKey}`} step={drill} from={from} to={to} source={source || undefined} internal={internal} onClose={() => setDrill(null)} /> : null}
 
           <Panel title={interval === 'day' ? L('逐日漏斗', 'Daily funnel') : L('逐周漏斗', 'Weekly funnel')}
             desc={L('每一行是该日 / 周内发生的事件，不向前带入；转化率仍相对同期上一步。', 'Each row counts events inside that day/week; conversion is still against the previous step in the same row.')} pad={false}>
@@ -192,12 +204,114 @@ export function AdminAnalytics() {
   </>;
 }
 
-function FunnelTable({ steps }: { steps: Report['funnel'] }) {
+function FunnelTable({ steps, selected, onPick }: { steps: Report['funnel']; selected?: Step | null; onPick?: (step: Step) => void }) {
   const top = Math.max(...steps.map(item => item.people), 1);
-  return <div style={{ display: 'grid', gap: 12 }}>{steps.map(item => <div key={item.step} style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 150px) minmax(0, 1fr) 56px 64px', gap: 12, alignItems: 'center' }}>
+  return <div style={{ display: 'grid', gap: onPick ? 4 : 12 }}>{steps.map(item => {
+    const row = { display: 'grid', gridTemplateColumns: 'minmax(0, 150px) minmax(0, 1fr) 56px 64px', gap: 12, alignItems: 'center' } as const;
+    const inner = <>
     <span style={{ fontSize: 13.5 }}>{stepLabel(item.step)}</span>
     <Track value={item.people / top * 100} tone={item.step === 'rent_success' || item.step === 'later_paid' ? 'seal' : 'info'} />
     <b className="oc-mono" style={{ textAlign: 'right' }}>{item.people}</b>
     <span className="ol-muted oc-mono" style={{ textAlign: 'right', fontSize: 12 }}>{percent(item.conversion)}</span>
-  </div>)}</div>;
+    </>;
+    return onPick && item.people ? <button key={item.step} type="button" className="oa-step" data-on={selected === item.step || undefined}
+      title={L('看看这一步的人', 'See the people at this step')} onClick={() => onPick(item.step)} style={row}>{inner}</button>
+      : <div key={item.step} style={{ ...row, padding: onPick ? '4px 8px' : undefined }}>{inner}</div>;
+  })}</div>;
+}
+
+type FunnelStep = Exclude<Step, 'trial_claim' | 'later_paid'>;
+type Person = OwnlineAnalyticsPeople['people'][number];
+
+const shortId = (id: string) => id.slice(0, 8);
+const ago = (iso: string) => {
+  const minutes = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (minutes < 60) return L(`${Math.max(minutes, 0)} 分钟前`, `${Math.max(minutes, 0)} min ago`);
+  if (minutes < 1440) return L(`${Math.round(minutes / 60)} 小时前`, `${Math.round(minutes / 60)} h ago`);
+  return L(`${Math.round(minutes / 1440)} 天前`, `${Math.round(minutes / 1440)} d ago`);
+};
+const span = (a: string, b: string) => {
+  const s = Math.round((Date.parse(b) - Date.parse(a)) / 1000);
+  return s < 60 ? L(`${s} 秒`, `${s}s`) : s < 3600 ? L(`${Math.round(s / 60)} 分钟`, `${Math.round(s / 60)} min`) : s < 86400 ? L(`${(s / 3600).toFixed(1)} 小时`, `${(s / 3600).toFixed(1)} h`) : L(`${Math.round(s / 86400)} 天`, `${Math.round(s / 86400)} d`);
+};
+
+/** Drill-down behind one core-funnel step: who stopped there (or reached it), each row expanding to the raw event trail. */
+function PeoplePanel({ step, from, to, source, internal, onClose }: { step: FunnelStep; from: string; to: string; source?: string; internal: 'exclude' | 'include'; onClose: () => void }) {
+  const last = step === 'renew';
+  const [mode, setMode] = useState<'stopped' | 'reached'>(last ? 'reached' : 'stopped');
+  const [open, setOpen] = useState<string | null>(null);
+  const list = useLoad(signal => api.adminAnalyticsPeople({ step, mode, from, to, source, internal }, signal), [step, mode, from, to, source, internal]);
+  const next = FUNNEL_STEPS[FUNNEL_STEPS.indexOf(step) + 1];
+  return <Panel title={mode === 'stopped' && next ? L(`停在「${stepLabel(step)}」的人`, `Stopped at "${stepLabel(step)}"`) : L(`到达「${stepLabel(step)}」的人`, `Reached "${stepLabel(step)}"`)}
+    desc={mode === 'stopped' && next ? L(`最远只走到「${stepLabel(step)}」，之后的步骤一个都没做（这就是在这里流失的人）。按最近活动排序，点一行看完整操作记录。`, `"${stepLabel(step)}" is the furthest they got; no later step at all. Latest activity first; click a row for the full trail.`)
+      : L('按最近活动排序，点一行看完整操作记录。', 'Latest activity first; click a row for the full trail.')}
+    action={<div className="ol-row" style={{ gap: 8 }}>
+      {!last ? <Segmented label={L('停在这一步或到达这一步', 'Stopped or reached')} value={mode} onChange={value => { setMode(value); setOpen(null); }}
+        options={[{ value: 'stopped', label: L('停在这一步', 'Stopped here') }, { value: 'reached', label: L('到达这一步', 'Reached') }]} /> : null}
+      <Button size="sm" variant="ghost" onClick={onClose} aria-label={L('关闭', 'Close')}><X size={14} aria-hidden="true" /></Button>
+    </div>} pad={false}>
+    {list.error ? <div role="alert" className="ol-error" style={{ padding: 16 }}><p>{errorText(list.error)}</p><Button size="sm" variant="ghost" onClick={list.reload}>{L('重试', 'Retry')}</Button></div>
+      : !list.data ? <div style={{ padding: 16 }}><SkeletonRows rows={4} /></div>
+      : !list.data.people.length ? <Empty icon={Users} title={L('这一步没有人', 'Nobody here')} />
+      : <div className="oc-table-wrap"><table className="ol-table oa-people"><thead><tr>
+          <th>{L('访客', 'Visitor')}</th><th>{L('来源', 'Source')}</th><th>{L('设备', 'Device')}</th>
+          <th>{L('落地页 → 最后一页', 'Landing → last page')}</th><th style={{ textAlign: 'right' }}>{L('页面 / 事件', 'Pages / events')}</th>
+          <th>{L('停留', 'Stay')}</th><th>{L('走到', 'Furthest')}</th><th>{L('最近', 'Last seen')}</th>
+        </tr></thead><tbody>{list.data.people.map(person => <PersonRows key={person.person} person={person} from={from} to={to}
+          open={open === person.person} onToggle={() => setOpen(current => current === person.person ? null : person.person)} />)}</tbody></table>
+        {list.data.total > list.data.people.length ? <div className="ol-muted" style={{ fontSize: 12, padding: '10px 16px' }}>{L(`共 ${list.data.total} 人，显示最近的 ${list.data.people.length} 人。`, `${list.data.total} people; showing the latest ${list.data.people.length}.`)}</div> : null}
+      </div>}
+  </Panel>;
+}
+
+function PersonRows({ person, from, to, open, onToggle }: { person: Person; from: string; to: string; open: boolean; onToggle: () => void }) {
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return <>
+    <tr className="oa-person" data-open={open || undefined} onClick={onToggle} style={{ cursor: 'pointer' }}>
+      <td><span className="oc-cell-main" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Chevron size={13} aria-hidden="true" style={{ flex: 'none' }} />
+        <span style={{ overflowWrap: 'anywhere' }}>{person.email ?? L(`访客 ${shortId(person.person)}`, `Browser ${shortId(person.person)}`)}</span>
+        {person.internal ? <Pill tone="warn">{L('内部', 'Internal')}</Pill> : null}</span>
+        <span className="oc-cell-sub">{person.kind === 'account' ? L('已注册账号', 'Account') : L('未登录', 'Not signed in')}{person.country ? ` · ${person.country}` : ''}</span></td>
+      <td><span className="oc-cell-main oc-mono">{person.source}</span>{person.referrer ? <span className="oc-cell-sub">{person.referrer}</span> : null}</td>
+      <td className="oc-mono">{person.device ?? '—'}</td>
+      <td className="oc-mono" style={{ fontSize: 12 }}>{person.landing ?? '—'}{person.exitPage && person.exitPage !== person.landing ? ` → ${person.exitPage}` : ''}</td>
+      <td className="oc-mono" style={{ textAlign: 'right' }}>{person.pages} / {person.events}</td>
+      <td className="oc-mono">{person.events > 1 ? span(person.firstSeen, person.lastSeen) : '—'}</td>
+      <td><Pill tone={person.furthest === 'rent_success' || person.furthest === 'first_sms' || person.furthest === 'renew' ? 'ok' : 'mute'}>{stepLabel(person.furthest)}</Pill></td>
+      <td title={formatTime(person.lastSeen)}>{ago(person.lastSeen)}</td>
+    </tr>
+    {open ? <tr className="oa-trail-row"><td colSpan={8}><Trail person={person.person} from={from} to={to} /></td></tr> : null}
+  </>;
+}
+
+const EVENT_LABEL: Record<string, [string, string]> = {
+  page_view: ['浏览', 'Viewed'], cta_click: ['点击', 'Clicked'], area_select: ['选区号', 'Picked area'], number_view: ['查看号码', 'Viewed number'],
+  number_hold: ['预留号码', 'Held number'], checkout_view: ['进入结账', 'Checkout'], signup: ['注册', 'Signed up'], login: ['登录', 'Signed in'],
+  auth_fail: ['登录失败', 'Sign-in failed'], recharge_create: ['发起充值', 'Top-up started'], recharge_paid: ['充值到账', 'Top-up paid'],
+  recharge_cancel: ['充值取消', 'Top-up cancelled'], rent_success: ['租号成功', 'Rented'], rent_fail: ['租号失败', 'Rental failed'],
+  first_sms: ['收到第一条短信', 'First SMS'], renew: ['续费', 'Renewed'], code_copy: ['复制', 'Copied'], invite_share: ['分享邀请', 'Shared invite'],
+  trial_claim: ['领取体验号', 'Claimed trial'], gift_redeem: ['兑换码', 'Redeemed gift'], pack_buy: ['买叠加包', 'Bought pack'],
+};
+const money = new Set(['price', 'amount', 'cash_spend']);
+const propsText = (props: Record<string, unknown>) => Object.entries(props)
+  .filter(([key, value]) => value !== null && value !== '' && key !== 'batch_id')
+  .map(([key, value]) => `${key}=${money.has(key) && typeof value === 'number' ? usd(value) : String(value)}`).join('  ');
+
+function Trail({ person, from, to }: { person: string; from: string; to: string }) {
+  const trail = useLoad(signal => api.adminAnalyticsTimeline({ person, from, to }, signal), [person, from, to]);
+  if (trail.error) return <div className="ol-error" style={{ padding: 8 }}><p>{errorText(trail.error)}</p></div>;
+  if (!trail.data) return <SkeletonRows rows={3} />;
+  let previous: string | null = null;
+  return <ol className="oa-trail">{trail.data.events.map((event, index) => {
+    const gap = previous ? Date.parse(event.at) - Date.parse(previous) : 0;
+    previous = event.at;
+    const label = EVENT_LABEL[event.event];
+    const bad = event.event.endsWith('_fail') || event.event === 'recharge_cancel' || event.props.success === false;
+    return <li key={index} data-gap={gap > 30 * 60000 || undefined} data-tone={bad ? 'bad' : event.kind === 'SERVER' ? 'server' : undefined}>
+      <time className="oc-mono">{formatTime(event.at)}</time>
+      <b>{label ? L(label[0], label[1]) : event.event}</b>
+      <span className="oc-mono">{event.page ?? ''}</span>
+      <small className="oc-mono">{propsText(event.props)}{event.referrer ? `  ${L('来自', 'from')} ${event.referrer}` : ''}</small>
+    </li>;
+  })}{trail.data.truncated ? <li><small>{L('只显示前 400 条。', 'First 400 events only.')}</small></li> : null}</ol>;
 }
