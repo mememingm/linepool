@@ -12,6 +12,9 @@ const RESEND_MS = 60_000;
 const MAX_SENDS_PER_HOUR = 5;
 const MAX_ATTEMPTS = 5;
 
+/** `register`: a new account's code (refused for a taken email). `signin`: email-code sign-in, new or existing account. */
+export type EmailCodePurpose = 'register' | 'signin';
+
 type Pending = { hash: Buffer; expiresAt: number; attempts: number; sentAt: number[] };
 
 const digest = (code: string) => createHash('sha256').update(code).digest();
@@ -43,8 +46,8 @@ export class RegistrationEmail {
   /** Whether registration must carry a verified email code on this site. */
   get required() { return Boolean(this.transporter); }
 
-  private key(email: string, scope?: UserShopScope) {
-    return `${scope?.shopId ?? 'official'}|${email.trim().toLowerCase()}`;
+  private key(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register') {
+    return `${purpose}|${scope?.shopId ?? 'official'}|${email.trim().toLowerCase()}`;
   }
 
   private sweep(now: number) {
@@ -68,12 +71,13 @@ export class RegistrationEmail {
     return row?.name?.trim() || this.environment.siteName;
   }
 
-  async send(email: string, scope?: UserShopScope) {
+  async send(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register') {
     if (!this.transporter) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
-    if (await this.emailTaken(email, scope)) throw new ApiFailure(409, 'EMAIL_EXISTS', 'Email is already registered');
+    if (email.trim().toLowerCase().endsWith('@guest.ownline.invalid')) throw new ApiFailure(400, 'EMAIL_INVALID', 'Use a real email address');
+    if (purpose === 'register' && await this.emailTaken(email, scope)) throw new ApiFailure(409, 'EMAIL_EXISTS', 'Email is already registered');
     const now = Date.now();
     this.sweep(now);
-    const key = this.key(email, scope);
+    const key = this.key(email, scope, purpose);
     const previous = this.pending.get(key);
     const recent = (previous?.sentAt ?? []).filter(at => at > now - 3_600_000);
     const last = recent.at(-1);
@@ -92,9 +96,10 @@ export class RegistrationEmail {
     try {
       const result = await this.transporter.sendMail({
         from: { name, address: this.environment.values.SMTP_FROM }, to: email,
-        subject: `${code} 是你的 ${name} 注册验证码`,
-        text: [`你正在注册 ${name}。`, '', `验证码：${code}`, '10 分钟内有效。如果不是你本人操作，请忽略这封邮件。'].join('\n'),
-        html: registrationHtml(name, code),
+        subject: purpose === 'signin' ? `${code} 是你的 ${name} 登录验证码` : `${code} 是你的 ${name} 注册验证码`,
+        text: [purpose === 'signin' ? `你正在用邮箱登录 ${name}（新邮箱会自动开通账户）。` : `你正在注册 ${name}。`, '', `验证码：${code}`,
+          '10 分钟内有效。如果不是你本人操作，请忽略这封邮件。'].join('\n'),
+        html: registrationHtml(name, code, purpose),
       });
       if (!result.accepted?.length) throw new Error('not accepted');
     } catch (error) {
@@ -109,10 +114,14 @@ export class RegistrationEmail {
   }
 
   /** Throws unless `code` is the live code for this email; does not consume it (see `consume`). */
-  check(email: string, code: string | undefined, scope?: UserShopScope) {
-    if (!this.required) return;
+  check(email: string, code: string | undefined, scope?: UserShopScope, purpose: EmailCodePurpose = 'register') {
+    // Sign-in has no unverified fallback: without SMTP the endpoint does not exist (see AuthController).
+    if (!this.required) {
+      if (purpose === 'signin') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+      return;
+    }
     if (!code) throw new ApiFailure(400, 'EMAIL_CODE_REQUIRED', 'Enter the code sent to your email');
-    const entry = this.pending.get(this.key(email, scope));
+    const entry = this.pending.get(this.key(email, scope, purpose));
     if (!entry || entry.expiresAt < Date.now() || entry.attempts >= MAX_ATTEMPTS) {
       throw new ApiFailure(400, 'EMAIL_CODE_EXPIRED', 'The code has expired; request a new one');
     }
@@ -122,22 +131,23 @@ export class RegistrationEmail {
     }
   }
 
-  consume(email: string, scope?: UserShopScope) {
-    const entry = this.pending.get(this.key(email, scope));
+  consume(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register') {
+    const entry = this.pending.get(this.key(email, scope, purpose));
     if (entry) entry.expiresAt = 0;
   }
 }
 
-function registrationHtml(name: string, code: string) {
+function registrationHtml(name: string, code: string, purpose: EmailCodePurpose = 'register') {
+  const signin = purpose === 'signin';
   const esc = (text: string) => text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#f0efeb">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f0efeb"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#fff;border:1px solid #e2e1dc">
-<tr><td style="padding:22px 24px 4px;font-size:13px;color:#6b6b6b">${esc(name)} · 注册验证</td></tr>
+<tr><td style="padding:22px 24px 4px;font-size:13px;color:#6b6b6b">${esc(name)} · ${signin ? '登录验证' : '注册验证'}</td></tr>
 <tr><td style="padding:4px 24px 22px;font-family:-apple-system,'PingFang SC','Microsoft YaHei',Arial,sans-serif">
-<div style="font-size:16px;font-weight:700;color:#111">你的注册验证码</div>
+<div style="font-size:16px;font-weight:700;color:#111">${signin ? '你的登录验证码' : '你的注册验证码'}</div>
 <div style="margin:6px 0 14px;font:700 34px/1.2 Consolas,'Courier New',monospace;letter-spacing:6px;color:#111">${esc(code)}</div>
-<p style="margin:0;font-size:14px;line-height:1.6;color:#444">把验证码填回注册页面即可完成注册，10 分钟内有效。</p></td></tr>
+<p style="margin:0;font-size:14px;line-height:1.6;color:#444">${signin ? '把验证码填回页面即可登录，新邮箱会自动开通账户。' : '把验证码填回注册页面即可完成注册。'}10 分钟内有效。</p></td></tr>
 <tr><td style="padding:14px 24px;border-top:1px solid #eee;font-size:12px;line-height:1.6;color:#8a8a8a">如果不是你本人操作，请忽略这封邮件，不会创建任何账户。</td></tr>
 </table></td></tr></table></body></html>`;
 }

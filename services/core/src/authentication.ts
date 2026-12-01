@@ -20,6 +20,12 @@ export type UserRow = {
 export type SessionRequest = Request & { user: User; sessionToken: string; sessionExpiresAt: Date };
 const dummyHash = hashSync('invalid-account-placeholder', 12);
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
+const legacyOtpGuest = `u.email LIKE '%@guest.ownline.invalid' AND u.shop_id IS NULL AND u.auth_kind='LOCAL'
+  AND u.role='USER' AND u.account_status='ACTIVE' AND EXISTS (SELECT 1 FROM ownline_otp_guests g WHERE g.user_id=u.id)`;
+function sessionTokenOf(request: Request, cookieName: string): string | null {
+  const token: unknown = request.cookies?.[cookieName];
+  return typeof token === 'string' && /^[a-f0-9]{64}$/.test(token) ? token : null;
+}
 const userEmailConstraints = ['users_email_key', 'users_email_official', 'users_email_per_shop'];
 function isEmailUniqueViolation(error: unknown) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === '23505'
@@ -142,6 +148,68 @@ export class Authentication {
     });
     return this.issueSession(toUser(row), response, row.password_hash);
   }
+  /** Old cookies are accepted only by the OTP recovery flow, never by SessionGuard. */
+  async getLegacyOtpGuest(request: Request): Promise<string | null> {
+    if (this.environment.siteId !== 'ownline' || userScopeOf(request)?.shopId !== null) return null;
+    const token = sessionTokenOf(request, this.environment.cookieName);
+    if (!token) return null;
+    const { rows: [guest] } = await this.db.query<{ id: string }>(
+      `SELECT u.id FROM sessions s JOIN users u ON u.id=s.user_id
+       WHERE s.token_hash=$1 AND s.expires_at>now() AND ${legacyOtpGuest}`, [digest(token)],
+    );
+    return guest?.id ?? null;
+  }
+  /** Attach a verified, unused email to the original user, preserving the wallet and all order references. */
+  async claimLegacyOtpGuest(request: Request, email: string, response: Response): Promise<User> {
+    const oldToken = sessionTokenOf(request, this.environment.cookieName);
+    if (!oldToken || this.environment.siteId !== 'ownline' || userScopeOf(request)?.shopId !== null) {
+      throw new ApiFailure(401, 'LEGACY_GUEST_EXPIRED', 'Open the original checkout in the browser that placed the order');
+    }
+    const token = randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + this.environment.sessionMaxAge);
+    const displayName = email.split('@')[0]!.slice(0, 80);
+    try {
+      const user = await this.db.transaction(async client => {
+        const { rows: [guest] } = await client.query<UserRow>(
+          `UPDATE users u SET email=$2,display_name=$3
+           WHERE ${legacyOtpGuest} AND u.id=(SELECT user_id FROM sessions WHERE token_hash=$1 AND expires_at>now())
+           RETURNING u.*, (SELECT available_points FROM point_accounts WHERE user_id=u.id) AS points_balance`,
+          [digest(oldToken), email, displayName],
+        );
+        if (!guest) throw new ApiFailure(401, 'LEGACY_GUEST_EXPIRED', 'Open the original checkout in the browser that placed the order');
+        await client.query('DELETE FROM sessions WHERE user_id=$1', [guest.id]);
+        await client.query('INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,$3)', [digest(token), guest.id, expiresAt]);
+        return toUser(guest);
+      });
+      this.setSessionCookie(token, expiresAt, response);
+      return user;
+    } catch (failure) {
+      if (isEmailUniqueViolation(failure)) throw new ApiFailure(409, 'GUEST_EMAIL_IN_USE', 'Use an email address that does not already have an account');
+      throw failure;
+    }
+  }
+  /**
+   * Email-code sign-in (OwnLine /otp, 2026-12-01; the caller has already checked the code). An existing self-service buyer
+   * in this scope gets a session; a new email gets a real account with a random password (set one later with
+   * forgot-password). Admins and agent accounts keep their password or provider login.
+   */
+  async emailSignIn(email: string, response: Response, scope?: UserShopScope): Promise<{ user: User; created: boolean }> {
+    const { rows: [row] } = await this.db.query<UserRow>(
+      `SELECT u.*,a.available_points AS points_balance,(SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id
+       FROM users u JOIN point_accounts a ON a.user_id=u.id WHERE u.email=$1${scope ? ' AND u.shop_id IS NOT DISTINCT FROM $2::uuid' : ''}`,
+      scope ? [email, scope.shopId] : [email],
+    );
+    if (row) {
+      if (row.auth_kind !== 'LOCAL' || row.role !== 'USER' || row.agent_id) {
+        throw new ApiFailure(403, 'PASSWORD_LOGIN_REQUIRED', 'Sign in to this account with its password');
+      }
+      if (row.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Account is disabled');
+      return { user: await this.issueSession(toUser(row), response, row.password_hash), created: false };
+    }
+    const displayName = email.split('@')[0]!.slice(0, 80) || 'OwnLine';
+    const user = await this.register({ email, password: randomBytes(32).toString('hex'), displayName }, response, scope);
+    return { user, created: true };
+  }
   /**
    * Scoped registration works both while users.email is still globally unique and after it becomes unique per shop:
    * any unique violation inside a savepoint means the email is taken in this scope (or, before the switch, anywhere).
@@ -206,20 +274,21 @@ export class Authentication {
     }
   }
   async getSession(request: Request) {
-    const cookies: Record<string, unknown> = request.cookies ?? {};
-    const token = cookies[this.environment.cookieName];
-    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return null;
+    const token = sessionTokenOf(request, this.environment.cookieName);
+    if (!token) return null;
     const { rows: [row] } = await this.db.query<UserRow & { session_expires_at: Date }>(
       `SELECT u.*,a.available_points AS points_balance,s.expires_at AS session_expires_at,
         (SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id
        FROM users u JOIN point_accounts a ON a.user_id=u.id JOIN sessions s ON s.user_id=u.id
        WHERE s.token_hash=$1 AND s.expires_at>now() AND u.account_status='ACTIVE'
+       AND ($2 <> 'ownline' OR u.email NOT LIKE '%@guest.ownline.invalid')
        AND (u.role='ADMIN' OR NOT EXISTS(SELECT 1 FROM agents a WHERE a.user_id=u.id AND a.status<>'ACTIVE'))
        AND (u.auth_kind='LOCAL' OR EXISTS(SELECT 1 FROM pc_agent_identities identity
          JOIN agents agent ON agent.id=identity.agent_id AND agent.user_id=u.id AND agent.status='ACTIVE'
          WHERE identity.user_id=u.id AND identity.site_id=$2 AND identity.application_id=$3 AND identity.issuer=$4))`,
       [digest(token), this.environment.siteId, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER],
     );
+    // Legacy password-less guests (migration 080, retired 2026-12-01) no longer count as signed in anywhere.
     if (!row) return null;
     // OwnLine: a session only counts on hosts of the scope its account belongs to (cookies are host-only too).
     const scope = userScopeOf(request);

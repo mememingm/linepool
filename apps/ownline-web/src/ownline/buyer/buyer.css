@@ -255,3 +255,18 @@ a.ob-status:hover { background: var(--side-hover); border-color: var(--side-line
 .ob-invite-code .ob-code > span { width: clamp(30px, 2.6vw, 46px); height: clamp(42px, 3.6vw, 60px); font-size: clamp(20px, 2vw, 32px); border-radius: 0; }
 .ob-invite-code .ob-code em { flex: none; margin-left: 6px; padding: 8px 13px; }
 @media (max-width: 1180px) { .ob-invite-code .ob-code { flex-wrap: wrap; } }
+
+/* campaign strip (overview + balance): icon tile, title, one line of copy, action */
+.ob-campaigns { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); margin-bottom: 16px; }
+.ob-campaigns > * { height: 100%; }
+.ob-camp { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 14px; row-gap: 4px; align-items: start; }
+.ob-camp-icon { grid-row: 1 / span 4; display: grid; place-items: center; width: 40px; height: 40px; background: var(--ol-mark); color: var(--ol-on-mark); }
+.ob-camp > b { font-size: 16px; line-height: 1.35; }
+.ob-camp > p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--ol-muted); }
+.ob-camp-act { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.ob-camp-form { display: flex; align-items: stretch; margin-top: 10px; }
+.ob-camp-form .ol-input { flex: 1; min-width: 0; }
+.ob-camp-form .ol-btn { flex: none; min-width: 84px; height: auto; }
+/* balance rules as one row when the spending chart is hidden */
+.ob-rules[data-row] { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+@media (max-width: 860px) { .ob-rules[data-row] { grid-template-columns: minmax(0, 1fr); gap: 14px; } }

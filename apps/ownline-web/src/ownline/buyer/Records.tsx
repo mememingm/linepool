@@ -114,6 +114,7 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
     return lastDays(30).map(day => ({ ...day, value: byDay.get(day.key) ?? 0 }));
   }, [summary, items]);
   const chart = daily.slice(-range);
+  const anySpend = !loaded || daily.some(r => r.value > 0);
   const rows = items;
   const bonus = first.data?.bonus ?? 0;
   const visibleKinds: OwnlinePoints['items'][number]['kind'][] = ['RECHARGE', 'GRANT', 'REFERRAL', 'SPEND', 'REFUND', 'OTHER'];
@@ -123,21 +124,24 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
     <PageHead eyebrow={L('账户', 'Account')} title={L('余额', 'Balance')} lead={L('余额以美元计，用于租号、续费和保号，长期有效。保号不增加收码时间，费用不退。', 'Your balance is in US dollars and never expires. It pays for rentals, renewals and number holds. Holds do not add receiving time and are non-refundable.')}
       actions={<>{canTopUp && <a className="ol-btn ol-btn-primary ol-btn-md" href="#recharge" onClick={event => { event.preventDefault(); document.getElementById('recharge')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><Wallet size={15} aria-hidden="true" />{L('充值', 'Top up')}</a>}
         <a className={`ol-btn ${canTopUp ? 'ol-btn-ghost' : 'ol-btn-primary'} ol-btn-md`} href="/buy">{L('去挑号码', 'Pick a number')}</a></>} />
-    {isOfficialStore && <CampaignStrip onChanged={() => { first.reload(); reloadAll(); }} />}
-    {canSeeRecharge && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel visible={canSeeRecharge} showUnavailable={isOfficialStore} userId={user.id}
-      getOverview={api.rechargeOverview} createOrder={api.createRecharge} getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder}
-      onBalanceRefresh={() => { first.reload(); reloadAll(); }} /></div>}
-    <div className="oc-kpis">
+    <div className="oc-kpis" data-count="3">
       <Kpi label={L('当前余额', 'Balance')} icon={Coins} tone="seal" money value={balance} side={filter === 'all' && curve.length > 1 ? <Sparkline values={curve} /> : undefined} foot={<span>{bonus > 0 ? L(`其中赠送金 ${usd(bonus)}，消费时先扣`, `Includes ${usd(bonus)} bonus, spent first`) : filter === 'all' ? L('余额走势', 'Balance trend') : L('当前筛选的记录', 'Filtered activity')}</span>} />
       <Kpi label={summary ? L('累计获得', 'Total received') : L('已加载获得', 'Received in loaded rows')} icon={TrendingUp} tone="ok" money value={loaded ? income : undefined} foot={loaded && <span>{summary ? L('充值、官方赠送与邀请返利；退回不计入', 'Top-ups, official grants and referral rewards; refunds excluded') : L('仅统计已加载记录，加载更多后会更新', 'Loaded rows only; updates as you load more')}</span>} />
       <Kpi label={summary ? L('累计消费', 'Total spent') : L('已加载消费', 'Spent in loaded rows')} icon={TrendingDown} money value={loaded ? spend : undefined} foot={loaded && <span>{summary ? L('已完成的租号、续费和保号', 'Completed rentals, renewals and number holds') : L('仅统计已加载记录，加载更多后会更新', 'Loaded rows only; updates as you load more')}</span>} />
     </div>
+    {isOfficialStore && <CampaignStrip onChanged={() => { first.reload(); reloadAll(); }} />}
+    {canSeeRecharge && <div id="recharge" style={{ scrollMarginTop: 80 }}><RechargePanel visible={canSeeRecharge} showUnavailable={isOfficialStore} userId={user.id}
+      getOverview={api.rechargeOverview} createOrder={api.createRecharge} getOrder={api.rechargeOrder} refreshOrder={api.refreshRechargeOrder}
+      onBalanceRefresh={() => { first.reload(); reloadAll(); }} /></div>}
     <div className="oc-grid">
+      {/* An empty chart only takes room; until there is spending, the rules run as one row. */}
+      {anySpend && <>
       <Panel span={8} title={L('消费节奏', 'Spending')} desc={summary ? (filter === 'all' ? L('全部记录的每天消费金额', 'Daily spending across all records') : L('全部消费记录，不受明细筛选影响', 'All spending, independent of the filter below')) : L('仅已加载记录的消费金额', 'Spending in loaded rows only')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
         {!loaded ? <SkeletonRows rows={5} /> : chart.some(r => r.value) ? <Bars key={range} rows={chart} format={usd} /> : <Empty icon={Coins} title={L('这段时间没有消费', 'No spending in this period')} />}
       </Panel>
-      <Panel span={4} title={L('余额怎么用', 'How your balance works')} desc={L('余额使用规则', 'Balance rules')}>
-        <ol className="ob-rules">
+      </>}
+      <Panel span={anySpend ? 4 : 12} title={L('余额怎么用', 'How your balance works')} desc={L('余额使用规则', 'Balance rules')}>
+        <ol className="ob-rules" data-row={anySpend ? undefined : true}>
           <li><Seal chars="存" size={30} /><span><b>{L('长期有效', 'Never expires')}</b>{L('充值的余额一直保留，用不完也不会过期。邀请返利计入赠送金，消费时先扣赠送金；余额和返利都不能提现。', 'Top-ups stay in your balance and never expire. Referral rewards are bonus funds, spent before the rest; neither can be withdrawn.')}</span></li>
           <li><Seal chars="用" size={30} tone="hollow" /><span><b>{L('即时扣除', 'Deducted instantly')}</b>{L('下单时按套餐价格扣除，号码立刻归你。', 'The plan price is deducted when you order and the number is yours immediately.')}</span></li>
           <li><Seal chars="退" size={30} tone="ink" /><span><b>{L('失败退回', 'Refunded on failure')}</b>{L('订单没有完成时，金额自动原路退回余额。', 'If an order doesn\'t complete, the money goes back to your balance automatically.')}</span></li>

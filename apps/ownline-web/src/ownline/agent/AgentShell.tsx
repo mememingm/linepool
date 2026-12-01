@@ -12,7 +12,7 @@ import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
   AlertList, Bars, Chips, CodePill, Dot, Empty, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
-  exportCsv, greeting, lastDays, todayLine, useAgo, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
+  exportCsv, greetingTitle, lastDays, todayLine, useAgo, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import '../buyer/buyer.css';
 import '../buyer/receipt.css';
@@ -195,7 +195,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
   const ago = useAgo();
   return <>
     <PageHead eyebrow={<>{todayLine()} · {shop.data ? shop.data.profile.name : shop.data === null ? L('尚未开店', 'No shop yet') : L('代理', 'Agent')}</>}
-      title={<>{greeting()}，<em>{name}</em></>}
+      title={greetingTitle(name)}
       lead={!list ? L('正在汇总你的号码和短信…', 'Summarizing your numbers and messages…') : urgent ? L(<>有 <b>{urgent}</b> 项问题会影响收码，建议先处理。</>, <><b>{urgent}</b> issues are affecting your messages — handle them first.</>) : alerts.length ? L('没有紧急问题，下面有几项可以留意。', 'Nothing urgent, a few things worth a look below.') : L('一切正常，号码和短信都在按时同步。', 'All good — numbers and messages are syncing on time.')}
       actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/agent/messages"><MessageSquare size={15} aria-hidden="true" />{L('取码', 'Messages')}</a><PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
     {checklist && <SetupChecklist items={checklist} />}

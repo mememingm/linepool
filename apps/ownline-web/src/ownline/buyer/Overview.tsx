@@ -5,11 +5,11 @@ import { ErrorBox, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import {
   AlertList, Bars, CodePill, Chips, Empty, Kpi, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline,
-  greeting, lastDays, todayLine, useAgo, usePaged, type ChipItem,
+  greetingTitle, lastDays, todayLine, useAgo, usePaged, type ChipItem,
 } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
 import { CodeHero, LeaseCard, MessageItem, NotifyCard, clockOf, last4, pointsDescription, senderText, time, type InboxMessage } from './parts';
-import { L } from '../i18n';
+import { L, plural } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
 import { CampaignStrip } from './Campaigns';
@@ -80,11 +80,11 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll, dataT
   const lead = !list ? L('正在读取你的号码和短信…', 'Loading your numbers and messages…')
     : !list.length ? L(`欢迎来到${name}。挑一个号码，它在租期内只属于你。`, `Welcome to ${name}. Pick a number — it\'s yours alone for the whole term.`)
     : urgent ? L(<>有 <b>{urgent}</b> 件事会影响收码，建议先处理。</>, <><b>{urgent}</b> issues are affecting your messages — handle them first.</>)
-    : unread ? L(`${active.length} 个号码在线，${unread} 条短信还没看。`, `${active.length} numbers online, ${unread} unread messages.`)
-    : L(`${active.length} 个号码在线，一切正常。`, `${active.length} numbers online, all good.`);
+    : unread ? L(`${active.length} 个号码在线，${unread} 条短信还没看。`, `${plural(active.length, 'number')} online, ${plural(unread, 'unread message')}.`)
+    : L(`${active.length} 个号码在线，一切正常。`, `${plural(active.length, 'number')} online, all good.`);
 
   return <>
-    <PageHead eyebrow={<>{todayLine()}{user.publicNo ? ` · U${user.publicNo}` : ''}</>} title={<>{greeting()}，<em>{user.displayName}</em></>} lead={lead}
+    <PageHead eyebrow={<>{todayLine()}{user.publicNo ? ` · U${user.publicNo}` : ''}</>} title={greetingTitle(user.displayName)} lead={lead}
       actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />{L('收件箱', 'Inbox')}{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a></>} />
     <CampaignStrip onChanged={reloadAll} />
 
@@ -116,7 +116,7 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll, dataT
       </div>
 
       <div className="oc-grid">
-        <Panel span={12} title={L('我的号码', 'My numbers')} desc={list ? L(`${shown.length} 个号码 · 点开查看短信或续费`, `${shown.length} numbers · open one to see messages or renew`) : undefined} action={<a href="/app/numbers">{L('管理号码', 'Manage')}</a>}>
+        <Panel span={12} title={L('我的号码', 'My numbers')} desc={list ? L(`${shown.length} 个号码 · 点开查看短信或续费`, `${plural(shown.length, 'number')} · open one to see messages or renew`) : undefined} action={<a href="/app/numbers">{L('管理号码', 'Manage')}</a>}>
           {!list ? <SkeletonRows /> : shown.length ? <div className="ob-leases">{shown.map((l, i) => <LeaseCard key={l.id} lease={l} index={i} latest={latestByLease.get(l.id)} />)}
             <a href="/buy" className="ob-lease ob-lease-add"><Sparkles size={22} aria-hidden="true" /><b>{L('再挑一个号码', 'Get another number')}</b><span>{L('不同业务用不同号码，互不干扰', 'Use separate numbers for separate things')}</span></a></div>
             : <Empty icon={Smartphone} title={L('号码都已回收', 'All numbers have been released')} desc={L('历史短信仍然可以在“我的号码”里查看。', 'Past messages are still available in "My numbers".')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('挑新号码', 'Get a number')}</a>} />}
@@ -241,7 +241,7 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
         <Panel title={L('最新验证码', 'Latest code')} desc={lease === 'all' ? L('全部号码', 'All numbers') : L(`尾号 ${last4(list.find(l => l.id === lease)?.number ?? '')}`, `Ending ${last4(list.find(l => l.id === lease)?.number ?? '')}`)}><CodeHero message={latestCode} ago={ago} showNumber={lease === 'all'} /></Panel>
         <Panel title={L('发件方', 'Senders')} desc={L('谁在给这些号码发短信', 'Who\'s texting these numbers')}><Senders messages={scoped} /></Panel>
         <NotifyCard />
-        <p className="ob-side-note"><BellRing size={13} aria-hidden="true" />{L('每页只读取每个号码最近的短信；更早的记录在', 'Each page loads only recent messages per number; find older ones in')} <a href="/app/numbers">{L('号码详情', 'number details')}</a> {L('里翻看。', '.')}</p>
+        <p className="ob-side-note"><BellRing size={13} aria-hidden="true" /><span>{L('每页只读取每个号码最近的短信；更早的记录在', 'Each page loads only recent messages per number; find older ones in')} <a href="/app/numbers">{L('号码详情', 'number details')}</a>{L('里翻看。', '.')}</span></p>
       </div>
     </div>
   </>;

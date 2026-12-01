@@ -9,7 +9,7 @@ import type { BuyerCtx } from './BuyerShell';
 import { Senders } from './Overview';
 import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, useRetainedMessages, type InboxMessage, type LeaseKey } from './parts';
 import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
-import { L } from '../i18n';
+import { L, plural } from '../i18n';
 import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
 import { track } from '../analytics';
@@ -232,7 +232,7 @@ export function NumberDetailPage({ leaseId, userId, balance, onChanged, onRead }
           {lease.status !== 'RELEASED' && <QuotaCheck leaseId={lease.id} onDone={() => { detail.reload(); onChanged(); }} />}
           {packsOn && lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('pack')}><PackagePlus size={14} aria-hidden="true" />{L('买叠加包', 'Buy SMS pack')}</Button>}
         </Panel>
-        <Panel title={L('租期记录', 'Term history')} desc={L(`${periods.length} 段 · 共 ${totalDays} 天`, `${periods.length} periods · ${totalDays} days total`)}>{periods.length ? <ol className="ob-timeline">{periods.map(p => <li key={p.orderNo} data-tone="seal">
+        <Panel title={L('租期记录', 'Term history')} desc={L(`${periods.length} 段 · 共 ${totalDays} 天`, `${plural(periods.length, 'period')} · ${plural(totalDays, 'day')} total`)}>{periods.length ? <ol className="ob-timeline">{periods.map(p => <li key={p.orderNo} data-tone="seal">
           <span><b>{p.days} {L('天', 'days')}</b><small className="oc-mono">{p.orderNo}</small></span>
           <span className="ob-tl-amt"><small>{formatTime(p.startsAt).slice(0, 10)}</small><small>→ {formatTime(p.endsAt).slice(0, 10)}</small></span></li>)}</ol> : <p className="ob-small">{L('暂无记录', 'No records')}</p>}</Panel>
         {packs.length > 0 && <Panel title={L('叠加包', 'SMS packs')} desc={L(`${packs.length} 次`, `${packs.length} times`)}><ol className="ob-timeline">{packs.map(p => <li key={p.id} data-tone={p.status === 'APPLIED' ? 'ok' : p.status === 'FAILED' ? 'bad' : 'info'}>

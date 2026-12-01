@@ -14,8 +14,9 @@ import { Line, TierBills } from './TierBills';
 import { PlatformLogo } from './PlatformLogo';
 import { AppSection } from './AppSection';
 const FAQ: [string, string][] = [
-  [L('一次性接码和长期专属号有什么区别？', 'One-time code or a long-term number?'), L('一次性接码：按平台买一次验证码，不用注册，15 分钟内收到才扣钱，适合注册完就不再用的账号。长期专属号：整个号码归你，租期内所有短信都能收，适合要反复登录、找回的账号。', 'One-time code: buy one code for one platform, no sign-up, charged only if it arrives within 15 minutes — for accounts you set up once. Long-term number: the whole number is yours and receives every SMS during the term — for accounts you log in to or recover again.')],
+  [L('一次性接码和长期专属号有什么区别？', 'One-time code or a long-term number?'), L('一次性接码：用邮箱验证码登录后，按平台买一次验证码，15 分钟内收到才扣钱，适合只用一次的账号。长期专属号：整个号码归你，租期内所有短信都能收，适合要反复登录、找回的账号。', 'One-time code: sign in with an email code and buy one code for a platform. You’re charged only if it arrives within 15 minutes. A long-term number is yours and receives every SMS during the rental, for accounts you need to log in to or recover again.')],
   [L('一次性接码没收到怎么办？', 'What if a one-time code never arrives?'), L('15 分钟内没收到验证码，钱全额退回余额，可以直接换一个号码再买。', 'If no code arrives within 15 minutes the full amount returns to your balance, and you can buy again on another number.')],
+  [L('以前的访客订单和余额怎么找回？', 'How do I recover guest orders and balance?'), L('用原来的浏览器打开一次性接码页，按提示验证一个尚未注册的邮箱。若原会话已失效且已付款，请保留付款记录，联系页脚的 Telegram 客服。', 'Open the one-time codes page in the original browser and verify an email address that has no account yet. If the session has expired and you paid, keep your payment record and use the Telegram support link in the footer.')],
   [L('能发短信吗？', 'Can I send SMS?'), L('不能。专属号只接收短信。', 'No. OwnLine numbers only receive SMS.')],
   [L('所有平台都能用吗？', 'Does every platform accept these numbers?'), L('号码是真实美国手机号，但收不收由各平台自己的规则决定，我们没法保证。', 'They are real US mobile numbers, but whether a platform accepts one is up to that platform; we cannot guarantee it.')],
   [L('能看到以前的短信吗？', 'Can I see older messages?'), L('只能看到你租用期间收到的短信，之前和之后的都看不到。', 'You only see messages received during your rental — nothing from before or after.')],
@@ -58,7 +59,7 @@ export default function Home() {
             <a className="ol-door is-otp" href="/otp">
               <span className="ol-door-tag">{L('一次性接码', 'One-time code')}</span>
               <span className="ol-door-price"><b>{otpFrom === null ? '—' : usd(otpFrom)}</b>{L(' 起 / 条', ' up / code')}</span>
-              <span className="ol-door-points">{L('不用注册 · 选平台就买 · 15 分钟没收到全退', 'No sign-up · pick a platform · full refund if no code in 15 min')}</span>
+              <span className="ol-door-points">{L('邮箱验证即可下单 · 15 分钟没收到全退', 'Verify your email to order · full refund if no code in 15 min')}</span>
               <span className="ol-door-logos" aria-hidden="true">{otpItems.slice(0, 6).map(item => <PlatformLogo key={item.id} id={item.id} name={item.name} size={26} />)}{otpItems.length > 6 && <i>+{otpItems.length - 6}</i>}</span>
               <span className="ol-door-go">{L('马上接码 →', 'Get a code →')}</span>
             </a>
@@ -76,7 +77,7 @@ export default function Home() {
       </section>
 
       {otpItems.length > 0 && <section className="ol-sec" id="otp">
-        <SecHead no="01" title={L('一次性接码：点平台就能买。', 'One-time codes: pick a platform and buy.')} />
+        <SecHead no="01" title={L('一次性接码：选择平台', 'One-time codes: choose a platform')} />
         <div className="ol-sec-body ol-otp-wall">{otpItems.map(item => <a key={item.id} className="ol-otp-wall-cell" href={`/otp?platform=${encodeURIComponent(item.id)}`}
           aria-disabled={item.available === 0 || undefined}>
           <PlatformLogo id={item.id} name={item.name} size={34} />
@@ -96,9 +97,9 @@ export default function Home() {
         <SecHead no="04" title={L('长期专属号，你付的钱买到了什么。', 'What your money buys.')} />
         <div className="ol-sec-body">
           {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(_, index) => <a className={`ol-btn ${index === 0 ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
-            {plan.days === longest && plans.length > 1 && <Seal chars={L('最划算', 'BEST VALUE')} size={44} className="ol-bill-stamp" />}
             <p className="ol-bill-top"><span>OWNLINE</span><span>{L('收据', 'RECEIPT')} #{String(plan.days).padStart(3, '0')}</span></p>
-            <h3>{plan.days} DAYS</h3>
+            <h3>{L(`${plan.days} 天`, `${plan.days} DAYS`)}</h3>
+            {plan.days === longest && plans.length > 1 && <Seal chars={L('最划算', 'BEST VALUE')} size={52} className="ol-bill-stamp" />}
             <Line k={L('美国手机号 ×1', 'US number ×1')} v={L('整号独享', 'Yours alone')} />
             <Line k={L('租期', 'Term')} v={L(`${plan.days} 天`, `${plan.days} days`)} />
             <Line k={L('短信额度', 'SMS quota')} v={L('已含', 'Included')} />

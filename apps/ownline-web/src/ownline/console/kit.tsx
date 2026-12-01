@@ -204,7 +204,11 @@ export function useDaily<T>(items: T[] | undefined, at: (item: T) => string, day
 
 export function greeting() {
   const h = new Date().getHours();
-  return h < 5 ? L('夜深了', 'Up late') : h < 11 ? L('早上好', 'Good morning') : h < 13 ? L('中午好', 'Good afternoon') : h < 18 ? L('下午好', 'Good afternoon') : L('晚上好', 'Good evening');
+  return h < 5 ? L('夜深了', 'Up late') : h < 11 ? L('早上好', 'Good morning') : h < 13 ? L('中午好', h < 12 ? 'Good morning' : 'Good afternoon') : h < 18 ? L('下午好', 'Good afternoon') : L('晚上好', 'Good evening');
+}
+/** Greeting + name with the punctuation of the current language (full-width comma only in Chinese). */
+export function greetingTitle(name: ReactNode) {
+  return <>{greeting()}{L('，', ', ')}<em>{name}</em></>;
 }
 export function todayLine() {
   const d = new Date();

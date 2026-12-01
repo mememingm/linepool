@@ -11,7 +11,7 @@ OwnLine 已从 Simular Box 切换到腾讯云，当前站点是 **[https://www.m
 | DNS | `www.mime.monster` 的 A 记录指向 `43.153.7.111` |
 | 公网入口 | Nginx 在 TCP `80` 和 `443` 提供服务。`80` 保留 ACME 验证路径，其余请求跳转 HTTPS。腾讯云实例防火墙已允许公网 IPv4 访问 `443` |
 | TLS | Let’s Encrypt 已签发 `www.mime.monster` 证书，由 `certbot.timer` 定期续签，部署钩子重载 Nginx |
-| 线上版本 | `20261130-2ba9302`，`/srv/ownline/current` 指向相应发布目录，公开一次性接码目录有 27 个平台 |
+| 线上版本 | `20261201-otp-email-signin`，`/srv/ownline/current` 指向相应发布目录，公开一次性接码目录有 27 个平台 |
 | 前端 | Nginx 提供 `/srv/ownline/current/apps/ownline-web/web-dist`，站点配置 `/etc/nginx/sites-available/ownline` |
 | API | `ownline-api.service`，监听 `127.0.0.1:3030`，由 Nginx 转发 `/api/` |
 | Worker | `ownline-worker.service`，运行用户 `ownline`，只保留一个实例 |
@@ -287,6 +287,7 @@ curl -fsS https://www.mime.monster/api/health
 ## 官网 App 板块 + App 0.7.7（2026-11-27 16:05，用户「上线吧，0.7.7 也发布一下」）
 
 - 网页：提交 `ced58b4`，`/srv/ownline/releases/20261127-ced58b4`（复制 `20261127-e3fe074` 只换 web-dist）。回退指回 `20261127-e3fe074`。
+- 网页打磨：提交 `36bce0a`，`/srv/ownline/releases/20261127-36bce0a`（复制 `20261127-ced58b4` 只换 web-dist，入口 `assets/index-C06UgdV_.js`）。回退指回 `20261127-ced58b4`。
 - App 0.7.7 (23)：`deploy/ownline-app-release.sh`，sha256 `1d21e4eadfdfd3bc6961cd4ca38d307259f72177ecf8c61c6d2fe8d00d6dd511`；`OwnLine-latest.apk` 指向 0.7.7，0.7.6 文件保留。
 
 ## MALAI 识码与 27 平台上线（2026-11-30）
@@ -344,4 +345,11 @@ ln -s /srv/ownline/releases/20261130-2ba9302 "$current.web-support.rollback"
 mv -Tf "$current.web-support.rollback" "$current"
 ROLLBACK
 ```
+
+## 一次性接码邮箱验证上线（2026-12-01）
+
+- 用户授权直接上线。新目录 `/srv/ownline/releases/20261201-otp-email-signin` 基于 `20261130-web-support`，替换 contracts、core 和网页构建产物。上传归档 SHA-256 校验通过。未执行数据库迁移，未直接改写旧访客钱包或付款记录。
+- 截至切换，旧访客余额和冻结额均为 0，历史充值 2 笔已过期、1 笔仍待付款。待付款记录保留，最后一次查询时原访客会话已不在库中。若收到迟到的付款，由客服根据原付款记录核对归属。仍持有效旧会话的访客可在 `/otp` 验证尚未注册的邮箱，保留原用户 ID、订单和钱包，并换发正式会话。
+- `api:build`、OwnLine Web build 和 `tsc --noEmit` 通过。公网发布入口 `assets/index-BFV-fGY_.js`，前版入口仍返回 200。Chromium 390px 验证首页新文案及点击 Google 付款后出现邮箱验证弹窗。公开目录 27 项，匿名结账 401，无有效验证码的登录请求 400，API 健康 `ok/ok/real`，Worker 运行中。用户已做业务测试，本次发布核验未触发真实邮件或付款。
+- 回滚时确认 `current` 仍指向本次发布，再原子切回 `/srv/ownline/releases/20261130-web-support` 并重启 `ownline-api` 与 `ownline-worker`。已绑定的邮箱和原钱包数据随数据库保留。
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { randomInt, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import { ownlineOtpLinkSchema, ownlineOtpOrderSchema, ownlineOtpPlatformsSchema } from '@linepool/contracts/ownline';
 import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
@@ -9,6 +9,7 @@ import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
 import { OwnlineDelivery, deliverSafely } from '../../src/ownline/delivery.js';
 import { OwnlineOtp, otpPlatformsFor, otpPoolSql } from '../../src/ownline/otp.js';
 import { availableNumber } from '../../src/ownline/commerce-common.js';
+import { RegistrationEmail } from '../../src/registration-email.js';
 
 /** One-time codes (migration 079) on the disposable OwnLine database; deliveries use the real delivery path. */
 
@@ -249,7 +250,7 @@ export async function runOwnlineOtpTests(db: Database, environment: Environment)
   });
 }
 
-/** Checkout without sign-in (migration 080) over real HTTP with the mock payment gateway. */
+/** /otp checkout over real HTTP with the mock payment gateway: email-code sign-in first (guests retired 2026-12-01). */
 export async function runOwnlineOtpCheckoutTests(db: Database, environment: Environment) {
   const { openOwnlineTestServer } = await import('./ownline-test-server.js');
   const base = await official(db);
@@ -271,40 +272,119 @@ export async function runOwnlineOtpCheckoutTests(db: Database, environment: Envi
       body: init.body === undefined ? undefined : JSON.stringify(init.body) });
     return { response, body: await response.json() as { data?: Record<string, any>; error?: { code: string } } };
   };
+  // Verification email is captured in memory instead of SMTP, so the suite reads the code it was sent.
+  const mail: { to: string; text: string }[] = [];
+  const registrationEmail = server.app.get(RegistrationEmail);
+  const original = (registrationEmail as unknown as { transporter?: unknown }).transporter;
+  (registrationEmail as unknown as { transporter: unknown }).transporter = {
+    sendMail: async (message: { to: string; text: string }) => { mail.push(message); return { accepted: [message.to] }; },
+  };
+  const cookieOf = (response: Response) => response.headers.getSetCookie().map(item => item.split(';')[0]!)
+    .filter(item => item.startsWith(`${environment.cookieName}=`) && item.length > environment.cookieName.length + 1).at(-1);
+  const codeFor = (email: string) => /验证码：(\d{6})/.exec(mail.filter(item => item.to === email).at(-1)?.text ?? '')?.[1];
+  const signIn = async (email: string, tryWrongCode = false) => {
+    const sent = await call('/auth/email-signin/code', { method: 'POST', body: { email } });
+    assert.equal(sent.response.status, 201, JSON.stringify(sent.body));
+    const code = codeFor(email);
+    assert.ok(code, 'a 6-digit code was mailed');
+    if (tryWrongCode) {
+      const wrong = await call('/auth/email-signin', { method: 'POST', body: { email, emailCode: code === '000000' ? '111111' : '000000' } });
+      assert.equal(wrong.body.error?.code, 'EMAIL_CODE_INVALID');
+      assert.equal(cookieOf(wrong.response), undefined);
+    }
+    const done = await call('/auth/email-signin', { method: 'POST', body: { email, emailCode: code } });
+    assert.equal(done.response.status, 201, JSON.stringify(done.body));
+    const cookie = cookieOf(done.response);
+    assert.ok(cookie, 'a session cookie is set');
+    return { cookie, user: done.body.data! };
+  };
   try {
-    await test('OTP9 a visitor pays for one order without signing in and gets the link once the money lands', async () => {
+    await test('OTP11 guest sessions only recover the original account after email verification', async () => {
+      const platforms = (await call('/ownline/otp/platforms')).body.data!.items as { id: string; quoteVersion: number }[];
+      const google = platforms.find(item => item.id === 'google')!;
+      const anonymous = await call('/ownline/otp/checkout', { method: 'POST', body: { platformId: 'google', quoteVersion: google.quoteVersion }, key: `otp-anon-${randomUUID()}` });
+      assert.equal(anonymous.response.status, 401);
+      assert.equal(anonymous.response.headers.getSetCookie().length, 0, 'no guest account or cookie is created');
+      const guestId = randomUUID();
+      const token = randomBytes(32).toString('hex');
+      await db.transaction(async client => {
+        await client.query(`INSERT INTO users(id,email,password_hash,display_name,shop_id) VALUES($1,$2,'!guest-no-password','免登录用户',NULL)`,
+          [guestId, `guest-${guestId}@guest.ownline.invalid`]);
+        await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [guestId]);
+        await client.query(`INSERT INTO ownline_otp_guests(user_id,ip_hash) VALUES($1,repeat('0',64))`, [guestId]);
+        await creditPoints(client, await lockPointAccount(client, guestId), {
+          points: 35, type: 'SEED_CREDIT', businessId: `itest-otp-guest:${guestId}`, description: 'Legacy guest balance',
+        });
+        await client.query(`INSERT INTO sessions(token_hash,user_id,expires_at) VALUES($1,$2,now()+interval '1 hour')`,
+          [createHash('sha256').update(token).digest('hex'), guestId]);
+      });
+      const guestCookie = `${environment.cookieName}=${token}`;
+      assert.equal((await call('/auth/me', { cookie: guestCookie })).response.status, 401);
+      assert.equal((await call('/ownline/campaigns/trial', { method: 'POST', cookie: guestCookie })).response.status, 401, 'a guest cannot claim the free trial');
+      assert.equal((await call('/ownline/otp/checkout/legacy')).body.data, null);
+      assert.deepEqual((await call('/ownline/otp/checkout/legacy', { cookie: guestCookie })).body.data, { intentId: null });
+      const email = `otp-claim-${guestId}@example.com`;
+      const sent = await call('/auth/email-signin/code', { method: 'POST', body: { email } });
+      assert.equal(sent.response.status, 201);
+      const claim = await call('/auth/email-signin', { method: 'POST', cookie: guestCookie,
+        body: { email, emailCode: codeFor(email), claimGuest: true } });
+      assert.equal(claim.response.status, 201, JSON.stringify(claim.body));
+      const recovered = cookieOf(claim.response);
+      assert.ok(recovered && recovered !== guestCookie);
+      assert.equal(claim.body.data!.id, guestId);
+      assert.equal(claim.body.data!.pointsBalance, 35);
+      assert.equal((await call('/auth/me', { cookie: guestCookie })).response.status, 401);
+      assert.equal((await call('/auth/me', { cookie: recovered })).body.data!.email, email);
+    });
+
+    await test('OTP12 email-code sign-in opens a real account, pays for one order and keeps the refund', async () => {
+      const fresh = `otp-${randomUUID()}@example.com`;
+      const { cookie, user } = await signIn(fresh, true);
+      assert.equal(user.email, fresh);
+      const { rows: [row] } = await db.query<{ guest: boolean }>(
+        'SELECT EXISTS(SELECT 1 FROM ownline_otp_guests WHERE user_id=$1) AS guest', [user.id]);
+      assert.equal(row!.guest, false);
+      const login = await call('/auth/login', { method: 'POST', body: { email: fresh, password: 'not-the-random-one' } });
+      assert.equal(login.response.ok, false, 'the generated password is never known');
+
       const platforms = (await call('/ownline/otp/platforms')).body.data!.items as { id: string; points: number; quoteVersion: number }[];
       const google = platforms.find(item => item.id === 'google')!;
-      const key = `otp-guest-${randomUUID()}`;
-      const start = await call('/ownline/otp/checkout', { method: 'POST', body: { platformId: 'google', quoteVersion: google.quoteVersion }, key });
+      const key = `otp-email-${randomUUID()}`;
+      const start = await call('/ownline/otp/checkout', { method: 'POST', cookie, body: { platformId: 'google', quoteVersion: google.quoteVersion }, key });
       assert.equal(start.response.status, 201, JSON.stringify(start.body));
-      const cookie = start.response.headers.getSetCookie().map(item => item.split(';')[0]!).filter(item => item.startsWith(`${environment.cookieName}=`) && item.length > environment.cookieName.length + 1).at(-1);
-      assert.ok(cookie, 'a guest session cookie is set');
       const checkout = start.body.data!;
       assert.equal(checkout.kind, 'PAYMENT');
       assert.equal(checkout.recharge.amountMinor, google.points, 'the payment is exactly this order\'s price');
       const replay = await call('/ownline/otp/checkout', { method: 'POST', cookie, body: { platformId: 'google', quoteVersion: google.quoteVersion }, key });
       assert.equal(replay.body.data!.intentId, checkout.intentId);
-      assert.equal((await call(`/ownline/otp/checkout/${checkout.intentId}`, { cookie })).body.data!.status, 'PENDING');
       const paid = await call(`/ownline/recharge/orders/${checkout.recharge.id}/mock-pay`, { method: 'POST', cookie, body: { state: 'completed' } });
       assert.ok(paid.response.ok, JSON.stringify(paid.body));
       const done = (await call(`/ownline/otp/checkout/${checkout.intentId}`, { cookie })).body.data!;
       assert.equal(done.kind, 'ORDER');
       assert.match(done.order.linkPath, /^\/c\//);
-      const { rows: [wallet] } = await db.query<{ available_points: number; frozen_points: number; email: string }>(
-        `SELECT a.available_points,a.frozen_points,u.email FROM point_accounts a JOIN users u ON u.id=a.user_id
-          JOIN ownline_otp_guests g ON g.user_id=u.id WHERE a.user_id=(SELECT user_id FROM ownline_otp_intents WHERE id=$1)`, [checkout.intentId]);
-      assert.deepEqual({ available: wallet!.available_points, frozen: wallet!.frozen_points }, { available: 0, frozen: google.points });
-      // Guests cannot sign in with any password.
-      const login = await call('/auth/login', { method: 'POST', body: { email: wallet!.email, password: '!guest-no-password' } });
-      assert.equal(login.response.ok, false);
-      // A refunded guest buys again from the balance without paying.
+
+      // Refund on timeout, then sign in again on a "new device": same account, balance still there, buys from it.
       await db.query(`UPDATE ownline_otp_orders SET starts_at=now()-interval '20 minutes',expires_at=now()-interval '5 minutes' WHERE order_id=$1`, [done.order.id]);
       await new OwnlineOtp(db, environment).settleDue();
-      const again = await call('/ownline/otp/checkout', { method: 'POST', cookie, body: { platformId: 'google', quoteVersion: google.quoteVersion }, key: `otp-guest-${randomUUID()}` });
-      assert.equal(again.body.data!.kind, 'ORDER', JSON.stringify(again.body));
+      const registration = server.app.get(RegistrationEmail) as unknown as { pending: Map<string, { sentAt: number[] }> };
+      for (const entry of registration.pending.values()) entry.sentAt = [];
+      const again = await signIn(fresh);
+      assert.equal(again.user.id, user.id, 'the same email signs back into the same account');
+      assert.equal(again.user.pointsBalance, google.points, 'the refund is in the account');
+      const second = await call('/ownline/otp/checkout', { method: 'POST', cookie: again.cookie, body: { platformId: 'google', quoteVersion: google.quoteVersion }, key: `otp-email-${randomUUID()}` });
+      assert.equal(second.body.data!.kind, 'ORDER', JSON.stringify(second.body));
+    });
+
+    await test('OTP13 email-code sign-in refuses admin accounts and guest addresses', async () => {
+      const adminMail = await call('/auth/email-signin/code', { method: 'POST', body: { email: 'admin@ownline.local' } });
+      assert.equal(adminMail.response.status, 201);
+      const adminTry = await call('/auth/email-signin', { method: 'POST', body: { email: 'admin@ownline.local', emailCode: codeFor('admin@ownline.local')! } });
+      assert.equal(adminTry.body.error?.code, 'PASSWORD_LOGIN_REQUIRED');
+      const guest = await call('/auth/email-signin/code', { method: 'POST', body: { email: `guest-${randomUUID()}@guest.ownline.invalid` } });
+      assert.equal(guest.body.error?.code, 'EMAIL_INVALID');
     });
   } finally {
+    (registrationEmail as unknown as { transporter: unknown }).transporter = original;
     await server.close();
     if (previous.rows[0]) await db.query(`UPDATE recharge_settings SET rules=$1::jsonb,version=$2 WHERE storefront_id='ownline'`,
       [JSON.stringify(previous.rows[0].rules), previous.rows[0].version]);

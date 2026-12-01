@@ -50,6 +50,7 @@ function CheckoutForNumber({ numberId }: { numberId: string }) {
   const [payError, setPayError] = useState<unknown>(null);
   const [topUp, setTopUp] = useState(false);
   const paid = useRef(false);
+  const [repickFailed, setRepickFailed] = useState(false);
   const holdId = hold.status === 'held' ? hold.hold.id : null;
   const buyer = session.status === 'user' && session.user.authKind === 'LOCAL' && session.user.role !== 'ADMIN';
   // W02: a signed-in buyer's own unexpired lock is enough to show this number; the public offer excludes it.
@@ -129,12 +130,27 @@ function CheckoutForNumber({ numberId }: { numberId: string }) {
     } finally { setPaying(false); }
   };
 
+  // A randomly assigned number can be gone before checkout loads; draw another from the same tier (twice at most) instead of a dead end.
+  const repick = /^(\d+)-(\d+)$/.exec(params.get('pick') ?? '');
+  const repickTries = Number(params.get('try')) || 0;
+  const notFound = offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND';
+  const repicking = notFound && Boolean(repick) && repickTries < 2 && !repickFailed;
+  useEffect(() => {
+    if (!repicking || !repick) return;
+    const area = params.get('area');
+    api.pick({ minDays: Number(repick[1]), maxDays: Number(repick[2]), ...(area ? { area } : {}) }).then(({ numberId: next }) => {
+      if (next === numberId) { setRepickFailed(true); return; }
+      go(`/buy/checkout?number=${next}&pick=${repick[0]}${area ? `&area=${encodeURIComponent(area)}` : ''}&try=${repickTries + 1}`);
+    }, () => setRepickFailed(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [repicking]);
+
   const shortfall = session.status === 'user' && selected ? Math.max(0, selected.points - session.user.pointsBalance) : 0;
   const lockSpan = useInitialSpan(hold.status === 'held' ? hold.hold.expiresAt : null);
   return <PublicLayout active="buy"><main className="ol-main ol-narrow">
     <Steps current={hold.status === 'held' ? 2 : 1} />
     <div className="ol-page-head"><div><h1>{L('确认订单', 'Confirm order')}</h1><p>{L('选择时长，确认后用余额支付。', 'Choose a duration, then pay from your balance.')}</p></div><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('← 换个号码', '← Pick another number')}</a></div>
-    {offer.error && !offer.loading && session.status !== 'loading' && offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title={L('这个号码已经被买走或下架了', 'This number has been taken or removed')}>
+    {repicking ? <Loading /> : offer.error && !offer.loading && session.status !== 'loading' && offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title={L('这个号码已经被买走或下架了', 'This number has been taken or removed')}>
       <p className="ol-muted">{L('号码列表每次打开都会刷新，回去挑一个还能选的号码吧。', 'The list refreshes every time you open it — go back and pick one that\'s still available.')}</p>
       <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('重新选号', 'Pick again')}</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">{L('返回首页', 'Back to home')}</a></div>
     </Card> : offer.error && !offer.loading && session.status !== 'loading' ? <ErrorBox error={offer.error} onRetry={offer.reload} /> : !offerView ? <Loading /> : <div className="ol-stack">

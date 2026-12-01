@@ -1,4 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
+import { Check, Hourglass, KeyRound, PauseCircle, Recycle, PiggyBank, Zap, Undo2, ShoppingCart, RefreshCw, Tag, type LucideIcon } from 'lucide-react';
+import { isEn } from './i18n';
+
+/**
+ * Seals carry Chinese characters by design. In English they would show as untranslated (and often clipped) glyphs,
+ * so single-character marks become an icon or a digit there; longer marks are passed in already translated via L().
+ */
+const EN_MARKS: Record<string, LucideIcon | string> = {
+  候: Hourglass, 安: Check, 租: KeyRound, 留: PauseCircle, 收: Recycle, 存: PiggyBank, 用: Zap, 退: Undo2,
+  买: ShoppingCart, 同: RefreshCw, 售: Tag, 一: '1', 二: '2', 三: '3', 官: 'OL', 店: 'SHOP', 归你: 'YOURS', 未成: 'FAILED', 返利: 'REWARD', 发放: 'GRANT', 专属: 'OWN',
+};
+const CJK = /[\u3400-\u9fff]/;
 
 /**
  * Receipt decorations for OwnLine (回执). Pure CSS; everything here is aria-hidden decoration and the meaning stays in the surrounding text.
@@ -7,7 +19,14 @@ import { useEffect, useRef, useState } from 'react';
 
 /** Rubber stamp. `size` is the visual height in px; `tone` red (default) / ink / hollow / mark. */
 export function Seal({ chars = '专属', size = 44, tone = 'red', stamp = false, className = '' }: { chars?: string; size?: number; tone?: 'red' | 'ink' | 'hollow' | 'mark'; stamp?: boolean; className?: string }) {
+  const mark = isEn && CJK.test(chars) ? EN_MARKS[chars] : undefined;
+  if (mark && typeof mark === 'string') chars = mark;
   // Small marks (list bullets, step markers) are straight square tags; only large or animated ones are rotated rubber stamps.
+  if (mark && typeof mark !== 'string') {
+    const Icon = mark;
+    const box = stamp || size >= 60 ? size : Math.round(size * 0.8);
+    return <span className={`ol-tag ${className}`} data-tone={tone} style={{ width: box, minWidth: box, height: box }} aria-hidden="true"><Icon size={Math.round(box * 0.5)} strokeWidth={2.4} /></span>;
+  }
   if (!stamp && size < 60) {
     const box = Math.round(size * 0.8);
     return <span className={`ol-tag ${className}`} data-tone={tone} style={{ width: chars.length > 1 ? undefined : box, minWidth: box, height: box, fontSize: Math.max(11, Math.round(box * (chars.length > 2 ? 0.34 : 0.46))) }} aria-hidden="true">{chars}</span>;

@@ -26,10 +26,10 @@
   --ol-radius: 0px;
   --ol-font: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
   --ol-head: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
-  --ol-display: 'Anton', 'Impact', 'Arial Narrow', sans-serif;
+  --ol-display: 'Anton', 'Impact', 'Arial Narrow', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
   /* legacy name kept so existing inline styles pick up the heavy heading face */
   --ol-brush-font: var(--ol-head);
-  --ol-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, ui-monospace, monospace;
+  --ol-mono: 'JetBrains Mono', 'Cascadia Mono', Consolas, ui-monospace, 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', monospace;
   --ol-num: var(--ol-mono);
   --ol-grain: none; --ol-fibers: none;
   --ol-zig: conic-gradient(from -45deg at bottom, #0000, #000 1deg 89deg, #0000 90deg) bottom / 16px 9px repeat-x;
@@ -175,7 +175,7 @@ mark.ol-hl { font: inherit; }
 .ol-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 0; font: inherit; font-weight: 700; cursor: pointer; text-decoration: none; white-space: nowrap;
   transition: transform 0.12s, box-shadow 0.12s, background 0.12s, color 0.12s; }
 .ol-btn:active:not(:disabled) { transform: none !important; }
-.ol-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ol-btn:disabled { opacity: 1; cursor: not-allowed; background: var(--ol-surface-2) !important; color: var(--ol-muted) !important; border-color: color-mix(in srgb, var(--ol-ink) 22%, transparent) !important; box-shadow: none !important; }
 .ol-btn-sm { padding: 7px 12px; font-size: 13px; }
 .ol-btn-md { padding: 11px 18px; font-size: 14px; }
 .ol-btn-lg { padding: 17px 26px; font-size: 16px; }

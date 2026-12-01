@@ -33,7 +33,7 @@ export async function openOwnlineTestServer(db: Database, environment: Environme
     assert.equal(result.rowCount, 1, `Seed fixture ${email} must exist`);
     cookies[key] = `${environment.cookieName}=${token}`;
   }
-  return { base: `http://127.0.0.1:${address.port}/api`, cookies, close: () => app.close() };
+  return { base: `http://127.0.0.1:${address.port}/api`, cookies, app, close: () => app.close() };
 }
 
 /** POST/PATCH helper that also proves the same-origin guard accepts the browser form. */

@@ -413,6 +413,7 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-WEB-ANALYTICS | 官网事件采集、管理后台数据页及 Worker 清理 | 生产 074 已应用。匿名官网访问上报 HTTP 200，实际入库一条 `page_view`，生产报表代码读到 1 位访问者。管理员 UI 与每日清理周期未实测。RUN-20261125-ownline-12016-analytics-074 |
 | OWN-APP-ANALYTICS | OwnLine App 埋点：App 事件上报、App 业务事件归因、后台「App 数据」页 | 已上线：腾讯库 076 已执行，线上 `20261126-app-analytics-b`，App 0.7.6+22 已发布；`test:integration` 101/101；Realme 真机事件入库。漏斗/通知到达率待真实用户数据。RUN-20261126-ownline-app-analytics、RUN-20261126-ownline-app-analytics-release |
 | OWN-API-REVIEW | 审阅 OwnLine 网页和 App 共用 API,追踪受影响的客户端行为 | 4 项 P1、19 项 P2、3 项 P3 已全部改代码。后端 `tsc`、契约、网页 `typecheck`/`build:web`、Flutter `analyze` 通过;网页夹具验证趋势统计、历史已读、正文到期隐藏和反馈翻页。资金、并发、072 批次等数据库场景待跑集成测试。RUN-20261125-ownline-12016-api-review、RUN-20261125-ownline-12016-api-review-fixes |
+| OWN-OTP-LOAD | 用真实 MALAI 库存验证 500 笔一次性接码下单及超时退款 | 落库 500、自动退款 500、冻结归零、库存恢复至 9,058。主动短信和充值均为 0，9 条自然来信无成交。5 笔/秒短时两轮通过，10 笔/秒出现 13 个 HTTP 500、11 个客户端超时。RUN-20261201-ownline-otp-production-load |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -469,6 +470,9 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 网页与 App 共享 API 审阅 | 26 项已修复,本地静态与网页回归通过 | P1 支付补账、停用店在途充值、试用并发、漏斗报表均已改。无新增迁移,但反馈状态更新与短信读接口改变了契约,后台/网页/App 与 API 需同批发布。集成测试与真机场景待做。 | RUN-20261125-ownline-12016-api-review-fixes |
 | OwnLine MALAI 识码与一次性接码目录 | 已上线，公开目录 27 个平台 | 081 已执行，7 个新增平台均为 $0.10；19 项定向集成检查、26 项提取检查及公网实页通过。旧版和备份已保留。 | RUN-20261130-ownline-malai-otp-release |
 | OwnLine Telegram 客服入口与公司官网 | Web 已上线，App 暂不发 | Chromium 公网点击两个外链通过。Android 源码已接入，线上 APK 保持 0.7.7 (23)。 | RUN-20261130-ownline-support-web-release |
+| OwnLine Hark 状态监控 | 官网机和客服 VPS 已部署 | 两台本机 SSH 均识别监控公钥，运行状态脚本通过。待 Hark 沙箱分别试连。 | RUN-20261201-ownline-hark-monitor |
+| OwnLine 一次性接码邮箱验证 | 官网 Web 与 API 已上线 | 可用原访客会话找回订单和钱包；切换时旧访客余额和冻结均为 0，1 笔未到账付款保留。 | RUN-20261201-ownline-otp-email-signin |
+| OwnLine 生产一次性接码压测 | 500 笔全部下单、退款、对账完成 | 真实 MALAI Airbnb 库存。5 笔/秒无请求错误，10 笔/秒暴露订单号计数器行锁等待。测试账号已停用，现金入账为 0。 | RUN-20261201-ownline-otp-production-load |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2619,6 +2623,25 @@ ALTER TABLE upstream_accounts
 #### RUN-20261130-ownline-support-source-sync
 
 - 用户授权提交工作区的 OwnLine 代码并推送 `feature/ownline`。本次提交收录 Web 客服入口、公司官网、Flutter 客服入口及对应发布记录。Web 构建、浏览器和 Flutter 编译证据沿用上述两条记录。旧 Expo 工程、本机构建缓存和连接凭据留在本地。App 仍待实机验收，按先前决定暂不发布。
+
+#### RUN-20261201-ownline-hark-monitor
+
+- 用户授权在美国 VPS `163.123.236.253` 与官网腾讯云 `43.153.7.111` 部署 Hark 只读监控。两台账户均为 `harkmon`，通过现有 TCP 22 连接。客服 VPS 提供 `ownline-support` 和 Docker 容器状态，官网机提供 Nginx、`ownline-api`、`ownline-worker` 和 `postgresql@18-main` 状态。
+- 两台均通过 `visudo -c`、本机 SSH 公钥识别和以 `harkmon` 运行状态脚本的检查。公钥只允许运行状态脚本，禁止终端和转发，账号密码锁定。实测额外 sudo 命令和脚本参数均被拒绝，目标服务均为 `active`。
+- 下一步由 Hark 使用监控私钥试连两台主机。撤销授权时，从对应主机的 `/home/harkmon/.ssh/authorized_keys` 移除 Hark 公钥。
+
+#### RUN-20261201-ownline-otp-email-signin
+
+- 用户授权修改首页、处理旧访客余额和会话并直接部署，注明已做业务测试。腾讯云 `/srv/ownline/current` 已指向 `20261201-otp-email-signin`。构建、归档 SHA-256、公网首页、390px 邮箱弹窗、匿名接口状态、27 项目录、API 健康和单 Worker 通过。没有执行数据库迁移或重复业务测试，源码工作区未提交。
+- 旧访客可用有效旧会话验证未注册邮箱，原账号 ID 保留，旧会话撤销并换发会话。切换时核对 2 个旧访客，余额和冻结均为 0。1 笔未到账付款保留，提交发布前复查时其原访客会话已不在库中；若之后付款到账，由客服凭原付款记录核对。发布和回滚见 [腾讯云交接](OWNLINE-TENCENT-HANDOFF.md#一次性接码邮箱验证上线2026-12-01)。
+
+#### RUN-20261201-ownline-otp-production-load
+
+- 用户授权对官网和真实 MALAI 库存压 500 笔下单及超时退款，明确要求不主动发短信或验证码。目标为腾讯云 `ownline_sandbox`，经公网余额下单入口请求 Airbnb（每单 $0.10）。本轮准备 25 个独立买家账号及 5,250 分站内赠送金，沿用生产部署配置和限流。
+- 首三档分别以 2、5、10 笔/秒发出 50、150、298 个请求，HTTP 成功 50、150、274。10 笔/秒档出现 13 个 HTTP 500、11 个客户端超时，触发 24 笔在途停止条件。按幂等键找到 1 笔超时后实际落库，首批总计 475 笔。首批退款排空后以 5 笔/秒补单 25/25，5 笔/秒两轮成功响应 p95 分别为 0.90 秒和 2.65 秒。
+- PostgreSQL 日志显示下单档 9 次语句超时，1 次在 `INSERT INTO orders` 等 `phone_numbers` 行，8 次在 `order_number_counters` 行。后续复测优先验证号码锁与订单号锁的持有时间及阻塞者。测试期间官网目录有一次探测超时，停压后 Nginx、API、Worker、PostgreSQL 均 active，API health `ok/ok/real`。
+- 验收：500 笔均由生产 Worker 超时自动退款，共退回 5,000 分。首批最慢一笔在等码窗口结束后 289.3 秒退款，含 180 秒宽限。无等待订单、重复分配、冻结余额或账务差异。可售库存 9,058 → 8,583 → 9,058，补单后再次恢复到 9,058。主动短信和真实充值均为 0，8 笔订单对应号码在等码窗口内有 9 条自然来信，均未匹配成交。
+- 25 个专用账号已停用，撤销 25 个会话，回收 5,250 分赠送金。保留 500 笔订单及对应账务历史。证据见 `output/reports/ownline-otp-load-20261201.md` 及同目录 `otpbench-20261201-*`。无代码发布、迁移或提交。
 
 ## 11. 给后续 agent 的启动提示词
 

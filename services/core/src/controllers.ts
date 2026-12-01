@@ -8,11 +8,12 @@ import {
   createRenewalInputSchema, paginationQuerySchema, usageQuerySchema,
   numbersQuerySchema, pointsQuerySchema, preferencesInputSchema, registerInputSchema, uuidSchema,
   registerEmailCodeInputSchema, type RegisterEmailCodeInput,
+  emailSignInCodeInputSchema, emailSignInInputSchema, type EmailSignInInput,
   type CreateOrderInput, type InboxQuery, type ListQuery, type LoginInput, type NumbersQuery,
   type AccountProfileInput, type PointsQuery, type RegisterInput, type CreateRenewalInput, type PaginationQuery, type UsageQuery,
 } from '@linepool/contracts';
 import { Authentication, SessionGuard, type SessionRequest } from './authentication.js';
-import { SchemaPipe } from './http.js';
+import { ApiFailure, SchemaPipe } from './http.js';
 import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { Ordering } from './ordering.js';
@@ -47,6 +48,25 @@ export class AuthController {
     this.registrationEmail.check(input.email, input.emailCode, scope);
     const user = await this.auth.register(input, response, scope);
     this.registrationEmail.consume(input.email, scope);
+    return { data: user };
+  }
+  /** OwnLine email-code sign-in (new or existing buyer). Only where verification email is configured. */
+  @Post('email-signin/code')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  async emailSignInCode(@Req() request: SessionRequest, @Body(new SchemaPipe(emailSignInCodeInputSchema)) input: RegisterEmailCodeInput) {
+    if (!this.registrationEmail.required) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    return { data: await this.registrationEmail.send(input.email, userScopeOf(request), 'signin') };
+  }
+  @Post('email-signin')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async emailSignIn(@Req() request: SessionRequest, @Body(new SchemaPipe(emailSignInInputSchema)) input: EmailSignInInput, @Res({ passthrough: true }) response: Response) {
+    if (!this.registrationEmail.required) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    const scope = userScopeOf(request);
+    this.registrationEmail.check(input.email, input.emailCode, scope, 'signin');
+    this.registrationEmail.consume(input.email, scope, 'signin');
+    const user = input.claimGuest
+      ? await this.auth.claimLegacyOtpGuest(request, input.email, response)
+      : (await this.auth.emailSignIn(input.email, response, scope)).user;
     return { data: user };
   }
   @Get('me')

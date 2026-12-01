@@ -106,6 +106,7 @@
 /* ---------------------------------------------------------------- grid + panels */
 .oc-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
 .oc-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+@media (min-width: 640px) { .oc-kpis[data-count='3'] { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .oc-panel { position: relative; min-width: 0; background: var(--ol-surface); background-image: var(--ol-grain); border: 1px solid var(--ol-border); border-radius: 0; box-shadow: var(--ol-shadow); animation: ol-rise 0.55s both; }
 .oc-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 20px 0; }
 .oc-panel-head h2 { display: flex; align-items: center; gap: 10px; font-size: 18px; }
@@ -190,9 +191,9 @@ a.oc-kpi:hover::after { transform: rotate(160deg); }
 .oc-chip:hover { border-color: var(--ol-ink); }
 .oc-chip[aria-pressed='true'] { background: var(--ol-ink); border-color: var(--ol-ink); color: var(--ol-on-ink); }
 .oc-chip[aria-pressed='true'] b { background: color-mix(in srgb, var(--ol-on-ink) 20%, transparent); }
-.oc-search { display: inline-flex; align-items: center; gap: 8px; min-width: 200px; padding: 7px 10px; border-radius: 0; border: 1px solid var(--ol-line); background: color-mix(in srgb, var(--ol-surface) 70%, transparent); color: var(--ol-muted); transition: border-color 0.2s; }
+.oc-search { display: inline-flex; align-items: center; gap: 8px; min-width: 260px; padding: 7px 10px; border-radius: 0; border: 1px solid var(--ol-line); background: color-mix(in srgb, var(--ol-surface) 70%, transparent); color: var(--ol-muted); transition: border-color 0.2s; }
 .oc-search:focus-within { border-color: var(--ol-seal); }
-.oc-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ol-text); font: inherit; font-size: 13px; }
+.oc-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ol-text); font: inherit; font-size: 13px; text-overflow: ellipsis; }
 .oc-select { padding: 7px 10px; border-radius: 0; border: 1px solid var(--ol-line); background: var(--ol-surface); color: var(--ol-text); font: inherit; font-size: 13px; }
 .oc-seg { display: inline-flex; padding: 3px; border-radius: 0; background: color-mix(in srgb, var(--ol-ink) 7%, transparent); }
 .oc-seg button { padding: 4px 11px; border: 0; border-radius: 0; background: transparent; color: var(--ol-muted); font: inherit; font-size: 12px; cursor: pointer; }

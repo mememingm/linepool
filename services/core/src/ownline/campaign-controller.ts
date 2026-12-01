@@ -88,7 +88,7 @@ export class OwnlineSignalInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const request = context.switchToHttp().getRequest<Request>();
     const path = (request.originalUrl ?? request.url ?? '').split('?')[0]!.replace(/\/+$/, '');
-    if (request.method !== 'POST' || (path !== '/api/auth/register' && path !== '/api/auth/login')) return next.handle();
+    if (request.method !== 'POST' || (path !== '/api/auth/register' && path !== '/api/auth/login' && path !== '/api/auth/email-signin')) return next.handle();
     return next.handle().pipe(mergeMap(async (result: unknown) => {
       const userId = (result as { data?: { id?: unknown } } | null)?.data?.id;
       if (typeof userId === 'string') {

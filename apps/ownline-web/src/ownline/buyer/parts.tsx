@@ -57,6 +57,8 @@ export function pointsDescription(description: string) {
   if (hold) return L(`保号 ${hold[1]} 天 · 尾号 ${hold[2]}`, `Hold ${hold[1]} days · ending ${hold[2]}`);
   // Ledger rows written before the USD wallet (2026-11-18) still say 积分; official grants carry the reason as-is.
   if (description === '官方发放' || description === '官方发放积分') return L('官方发放', 'Issued officially');
+  // Campaign names are stored in Chinese; the trial is the one buyers see in their ledger.
+  if (description === '新人体验号') return L('新人体验号', 'Free trial number');
   return description;
 }
 

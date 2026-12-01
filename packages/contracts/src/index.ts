@@ -58,6 +58,10 @@ export const registerInputSchema = loginInputSchema.extend({
 });
 export const registerEmailCodeInputSchema = z.strictObject({ email: emailSchema });
 export type RegisterEmailCodeInput = z.infer<typeof registerEmailCodeInputSchema>;
+/** OwnLine email-code sign-in (replaces password-less guests, 2026-12-01): an existing buyer signs in, a new email gets an account. */
+export const emailSignInCodeInputSchema = z.strictObject({ email: emailSchema });
+export const emailSignInInputSchema = z.strictObject({ email: emailSchema, emailCode: z.string().regex(/^\d{6}$/), claimGuest: z.literal(true).optional() });
+export type EmailSignInInput = z.infer<typeof emailSignInInputSchema>;
 export const forgotPasswordInputSchema = z.strictObject({ email: emailSchema });
 export const resetPasswordInputSchema = z.strictObject({
   token: z.string().regex(/^[a-f0-9]{64}$/), newPassword: passwordSchema,

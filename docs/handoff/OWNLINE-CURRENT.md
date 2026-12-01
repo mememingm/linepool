@@ -1,8 +1,14 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
+> **生产一次性接码压测完成。** 500 笔 MALAI Airbnb 订单全部自动退款，0 主动短信、0 充值、9 条自然来信且无匹配成交。25 个专用账号已停用，会话撤销、赠送金回收。5 笔/秒两轮零错误，10 笔/秒因数据库行锁等待未通过。见 [生产压测记录](lp-once-v41-master-plan.md#run-20261201-ownline-otp-production-load)。
+
+> **一次性接码邮箱验证已上线。** 当前 `20261201-otp-email-signin`，首页中英文文案与 `/otp` 同步。旧访客仍可用有效原浏览器会话验证未注册邮箱，沿用原账号和钱包；旧会话失效且已付款时走 Telegram 客服。已核对公网首页、390px 邮箱弹窗、27 平台和 API/Worker。回滚至 `20261130-web-support` 并重启 API/Worker 即可。详见 RUN-20261201-ownline-otp-email-signin。
+
 > **客服入口与公司官网（Web 已上线）** 腾讯云 `20261130-web-support` 发布官网页脚、买家设置、取码和充值异常页的 `@ownlinekefubot` 入口，以及页脚「合作」栏的 `westripa.com` 链接。Chromium 公网验证两个外链。Android 源码保留，按用户要求暂不发 APK，线上仍为 0.7.7 (23)。回滚 Web 指回 `20261130-2ba9302`，见 RUN-20261130-ownline-support-web-release。
 
 > **MALAI 验证码与一次性接码目录（2026-11-30 已上线）** `2ba9302` 已部署至 `20261130-2ba9302`，包含 `36bce0a` 的网页打磨。共享规则补微信括号码、Facebook `FB-`、WhatsApp 等模板；银行和支付类只在收件箱识别。腾讯 `ownline_sandbox` 已备份并执行 081，公开目录 27 个平台；新增 AOL、Temu、Walmart、Shopify、DoorDash、Lyft、Airbnb，每单 $0.10。API、Worker 健康，Chrome 公网验证桌面网格、手机搜索和付款栏。截图 `output/playwright/ownline-malai-otp/live-*.png`。完整回滚指回 `20261127-ced58b4` 并停用新增目录记录，保留订单及迁移台账。见 RUN-20261130-ownline-malai-otp-release 和 [回滚步骤](OWNLINE-TENCENT-HANDOFF.md#malai-识码与-27-平台上线2026-11-30)。
+
+> **网页打磨（2026-11-27 晚，用户：按 `D:/工作文档/duplex/app经验/OwnLine-app设计经验.txt` 打磨 web；「上线」）：** 提交 `36bce0a`，已部署 `/srv/ownline/releases/20261127-36bce0a`（复制 `20261127-ced58b4` 只换 web-dist，回退指回它）。内容：App 区块类名 `ol-app` 撞了站点根容器（min-height 100vh）→ 改 `ol-appdl`；/otp、/buy、首页说明文字压成一行 tips；档位收据共同条款只写一次；/otp 付款条选了平台才出现、手机单行、库存只在 <20 时显示；常驻循环动画改播 2 次；字号 36→10、字重 6→3。签到后的 /app 页面未做浏览器验收。截图 `output/reports/ownline-web-polish-20261127/`。
 
 > **App 0.7.7 (23) 已发布（2026-11-27 16:03，用户「0.7.7 也发布一下」）：** 含复审两批 App 修复（P1-02、A02–A12）与 L04；sha256 `1d21e4ea…d511`，线上下载校验一致；说明 `D:/工作文档/ownline/app更新说明/0.7.7.txt`，副本 `D:/工作文档/ownline/app安装包/OwnLine-0.7.7-release-20261127.apk`。Realme 26d94412 覆盖安装成功：启动、收件箱/号码/开卡/我的四页正常，无崩溃；生产库收到 0.7.7 的 app_open/screen_view/app_background（新埋点上传确认可用）。**未测**：后台等码通知（测试中手机被切到其他应用，已停止操作并删除误截的两张截图）。发布脚本最后的本地 curl 因 TLS 断线失败，服务器端发布已完成并手工核对。官网下载区读 latest.json 自动显示 v0.7.7。卡面限时免费开关仍为 true（用户自己记着）。
 

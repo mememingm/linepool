@@ -71,7 +71,8 @@ function TierStep({ area: initialArea }: { area: string | null }) {
     try {
       const { numberId } = await api.pick({ minDays: tier.minDays, maxDays: tier.maxDays, ...(area ? { area } : {}) });
       track('number_view', { days_tier: daysTier(tier.maxDays), price: tier.points });
-      go(`/buy/checkout?number=${numberId}`);
+      // pick= lets checkout draw another number by itself if this one is gone by the time it loads.
+      go(`/buy/checkout?number=${numberId}&pick=${tier.minDays}-${tier.maxDays}${area ? `&area=${encodeURIComponent(area)}` : ''}`);
     } catch (failure) { setError(failure); stock.reload(); }
     finally { setBusy(null); }
   };

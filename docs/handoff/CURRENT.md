@@ -1,5 +1,11 @@
 # 今日现场（新会话第一份读物）
 
+> **OwnLine 生产压测已完成。** MALAI Airbnb 500 笔真实订单全部自动退款，主动短信与充值均为 0，库存回到 9,058。5 笔/秒两轮无请求错误，10 笔/秒出现 13 个 HTTP 500 和 11 个客户端超时。主要超时集中在当天订单号计数器。见 [生产压测记录](lp-once-v41-master-plan.md#run-20261201-ownline-otp-production-load)。
+
+> **OwnLine 邮箱验证码结账已上线。** 腾讯云 `20261201-otp-email-signin` 发布首页和 `/otp`，旧访客用原浏览器和未注册邮箱保留原订单、钱包；旧会话失效且已付款时走 Telegram 客服核对。切换时旧访客余额与冻结均为 0，1 笔未到账付款保留。见 [发布与回滚](OWNLINE-TENCENT-HANDOFF.md#一次性接码邮箱验证上线2026-12-01)。
+
+> **Hark 只读监控已部署。** 美国 VPS `163.123.236.253` 查询 `ownline-support` 和 Docker，官网腾讯云 `43.153.7.111` 查询 Nginx、API、Worker 和 PostgreSQL。两台均用 `harkmon`，已在主机上验证公钥和状态输出，待 Hark 沙箱发起 SSH 试连。见 [双机监控记录](lp-once-v41-master-plan.md#run-20261201-ownline-hark-monitor)。
+
 > **OwnLine 最新进度：** `2ba9302` 已上线，包含 MALAI 识码规则、`36bce0a` 网页打磨和新版平台 Logo。生产库已执行 081，公开目录 27 个平台；API、Worker、Chrome 公网桌面与手机页验证通过。完整回滚恢复 `20261127-ced58b4` 并停用 081 新增的 7 个平台。见 RUN-20261130-ownline-malai-otp-release 和 [回滚步骤](OWNLINE-TENCENT-HANDOFF.md#malai-识码与-27-平台上线2026-11-30)。
 
 > **OwnLine Web 客服入口已上线** 官网页脚、买家设置、一次性取码和充值异常页链接 `@ownlinekefubot`；页脚「合作」栏新增 `westripa.com`。Chromium 公网实测两个外链。Android 源码已接入，按用户要求暂不发布，线上仍为 0.7.7 (23)。见 RUN-20261130-ownline-support-web-release。
@@ -8,7 +14,7 @@
 
 > **PingCode 接入资料** 源码在 `D:/PingCode-github`（`main`，`10f36e1`），公开应用 API 文档已导出到 `output/reports/pinclode-application-api.md`。见总文档 RUN-20261119-ownline-32436-01、RUN-20261119-ownline-32436-02。
 
-> **OwnLine 官网运行于腾讯云。** 当前目录 `20261130-web-support`，公网入口 `https://www.mime.monster/`。仅 Web 发布可回滚至 `20261130-2ba9302`。[OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md#telegram-客服与公司官网链接上线2026-11-30)
+> **OwnLine 官网运行于腾讯云。** 当前目录 `20261201-otp-email-signin`，公网入口 `https://www.mime.monster/`。[OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md#一次性接码邮箱验证上线2026-12-01)
 
 > OwnLine 网页 A 版 Logo 已上线。公网浏览器验证首页浅色和深色页眉、登录页及标签页图标。见 RUN-20261125-ownline-464-logo-release。
 

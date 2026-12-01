@@ -7,7 +7,7 @@ import { Seal } from './ink';
 import { BrandSymbol } from './BrandMark';
 import { useSiteBrand } from './site';
 import { track } from './analytics';
-import { L, LANG, setLang } from './i18n';
+import { L, LANG, isEn, setLang } from './i18n';
 import './ownline.css';
 
 /** +12135550123 → +1 (213) 555-0123. Numbers are shown in full on public pages (P5). */
@@ -136,7 +136,7 @@ export function LangToggle({ className = 'ol-icon-btn' }: { className?: string }
 
 export function Brand({ href = '/' }: { href?: string }) {
   const { isShop, name, title } = useSiteBrand();
-  return <a href={href} className="ol-brand" aria-label={title}><BrandSymbol /><span className="ol-brand-word"><b>{isShop ? name : <>Own<i>Line</i></>}</b>{!isShop && <small>{BRAND.nameZh}</small>}</span></a>;
+  return <a href={href} className="ol-brand" aria-label={title}><BrandSymbol /><span className="ol-brand-word"><b>{isShop ? name : <>Own<i>Line</i></>}</b>{!isShop && !isEn && <small>{BRAND.nameZh}</small>}</span></a>;
 }
 
 /** Copies text and briefly shows "已复制". `kind` marks buyer code/number copies for analytics. */

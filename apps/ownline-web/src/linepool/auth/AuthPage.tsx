@@ -112,7 +112,7 @@ export default function AuthPage({ register }: { register: boolean }) {
     try {
       const result = await api.sendRegisterEmailCode(target);
       setCodeSentTo(target.toLowerCase()); setResendIn(result.data.resendAfterSeconds);
-      setCodeNotice(`验证码已发送到 ${target}，10 分钟内有效。没收到请看看垃圾箱。`);
+      setCodeNotice(t('验证码已发送到 {email}，10 分钟内有效。没收到请看看垃圾箱。', { email: target }));
     } catch (cause) { trackAuthFail(authFailReason(cause)); setFailure(apiMessage(cause)); }
     finally { setCodeBusy(false); }
   }
@@ -228,7 +228,7 @@ export default function AuthPage({ register }: { register: boolean }) {
                 <span className="lp-line-field-row"><label htmlFor="lp-auth-password">{t('密码')}</label>{!register && <button type="button" className="lp-auth-link" onClick={() => navigate(`/forgot-password${email && email !== 'admin' ? `?email=${encodeURIComponent(email)}` : ''}`)}>{t('忘记密码？')}</button>}</span>
                 <span className="lp-line-password"><input id="lp-auth-password" name="password" type={showPassword ? 'text' : 'password'} autoComplete={register ? 'new-password' : 'current-password'} required minLength={8} maxLength={72} placeholder={register ? t('至少 8 个字符') : t('输入密码')} value={password} onChange={event => setPassword(event.target.value)} onKeyUp={trackCaps} onKeyDown={trackCaps} onBlur={() => setCapsLock(false)} /><button type="button" onClick={() => setShowPassword(value => !value)} aria-label={t(showPassword ? '隐藏密码' : '显示密码')} title={t(showPassword ? '隐藏密码' : '显示密码')}>{showPassword ? <EyeOff size={17} /> : <Eye size={17} />}</button></span>
                 {capsLock && <small className="lp-line-hint" role="status">{t('大写锁定已开启')}</small>}
-                {register && password && <span className="lp-strength" data-score={score} aria-label={`${t('密码强度')}：${t(scoreLabel)}`}>{[0, 1, 2, 3].map(index => <i key={index} data-on={index < score || undefined} />)}<small>{t(scoreLabel)}</small></span>}
+                {register && password && <span className="lp-strength" data-score={score} aria-label={`${t('密码强度')}${p.locale === 'en-US' ? ': ' : '：'}${t(scoreLabel)}`}>{[0, 1, 2, 3].map(index => <i key={index} data-on={index < score || undefined} />)}<small>{t(scoreLabel)}</small></span>}
               </div>
               {register && <label className="lp-line-field"><span className="lp-line-field-row">{t('确认密码')}{confirmation && confirmation === password && <Check size={15} className="lp-line-ok" aria-label={t('密码一致')} />}</span><input name="confirmPassword" type="password" autoComplete="new-password" required maxLength={72} placeholder={t('再次输入密码')} value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
               {register && codeConfigFailed && !codeRequired && <p className="lp-line-hint" role="status">{p.locale === 'en-US' ? 'Could not load the email-code settings.' : '邮箱验证码配置读取失败。'}{' '}<button type="button" className="lp-auth-link" onClick={() => setCodeConfigAttempt(value => value + 1)}>{t('重试')}</button></p>}
@@ -244,7 +244,7 @@ export default function AuthPage({ register }: { register: boolean }) {
           {/* PinClode sign-in is only offered on the agent entry (/agent -> /login?redirect=/agent), not to ordinary buyers. */}
         </div>
         <div className="lp-pass-stub">
-          <p>{register ? t('注册后自动进入工作台，新账户积分余额为 0。') : brand.isShop ? p.locale === 'en-US' ? 'Shop buyers sign in with their registered email and password.' : '本店买家账号使用注册邮箱与密码登录。' : t('使用注册的账号或邮箱与密码登录。')}</p>
+          <p>{register ? t(brand.isShop ? '注册后自动进入工作台。' : '注册后自动进入控制台。活动期间，新账户可在总览免费领一个体验号。') : brand.isShop ? p.locale === 'en-US' ? 'Shop buyers sign in with their registered email and password.' : '本店买家账号使用注册邮箱与密码登录。' : t('使用注册的账号或邮箱与密码登录。')}</p>
           <span className="lp-barcode" aria-hidden />
           <span className="lp-pass-stub-code" aria-hidden>ADMIT ONE · RECEIVE ONLY</span>
         </div>

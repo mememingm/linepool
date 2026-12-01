@@ -1,13 +1,12 @@
-import { Body, Controller, Get, Headers, Injectable, Optional, Param, Post, Req, Res, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Body, Controller, Get, Headers, Injectable, Optional, Param, Post, Req, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { createHash, randomUUID } from 'node:crypto';
-import type { Request, Response } from 'express';
+import type { Request } from 'express';
 import { z } from 'zod';
 import {
   ownlineOtpOrderInputSchema, type OwnlineOtpCheckout, type OwnlineOtpOrderInput, type OwnlineRechargeOrder,
 } from '@linepool/contracts/ownline';
 import type { User } from '@linepool/contracts';
-import { Authentication, toUser, type UserRow } from '../authentication.js';
+import { Authentication } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
@@ -18,17 +17,11 @@ import { OwnlineOtp } from './otp.js';
 import { OwnlineRecharge } from './recharge.js';
 import { ownlineScopeOf } from './scope.js';
 
-/** Guest accounts one network may open per day (password-less; a cap only against scripted floods). */
-const GUESTS_PER_IP_PER_DAY = 20;
-const GUEST_EMAIL_DOMAIN = 'guest.ownline.invalid';
-
 type IntentRow = { id: string; user_id: string; recharge_id: string; platform_id: string; points: number; quote_version: number;
   status: 'PENDING' | 'ORDERED' | 'FAILED'; order_id: string | null; failure_code: string | null; recharge_status: string };
 
-export const isGuestEmail = (email: string) => email.endsWith(`@${GUEST_EMAIL_DOMAIN}`);
-
 /**
- * One-time codes without sign-in (migration 080). Checkout uses the visitor's session or opens a guest one. With
+ * One-time code checkout (migration 080). The buyer is signed in (on /otp by email code). With
  * enough balance it buys at once; otherwise it opens a recharge for exactly the price (whatever payment provider the
  * recharge flow uses) and records an intent. When the recharge is credited the intent places the order; a sold-out
  * platform or a raised price leaves the money in the wallet for the buyer to choose again.
@@ -107,32 +100,14 @@ export class OwnlineOtpCheckoutController {
   constructor(private readonly db: Database, private readonly auth: Authentication, private readonly otp: OwnlineOtp,
     private readonly intents: OwnlineOtpIntents, @Optional() private readonly recharge?: OwnlineRecharge) {}
 
-  /** The signed-in user, or a new guest account whose session cookie is set on this response. */
-  private async buyer(request: Request, response: Response): Promise<User> {
+  /** The signed-in buyer. Guests were retired 2026-12-01: /otp signs the visitor in by email code first. */
+  private async buyer(request: Request): Promise<User> {
     const session = await this.auth.getSession(request);
-    if (session) {
-      if (session.user.authKind !== 'LOCAL' || session.user.role !== 'USER') {
-        throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'Please use a buyer account for this site');
-      }
-      return session.user;
+    if (!session) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
+    if (session.user.authKind !== 'LOCAL' || session.user.role !== 'USER') {
+      throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'Please use a buyer account for this site');
     }
-    const ipHash = createHash('sha256').update(request.ip ?? '-').digest('hex');
-    const row = await this.db.transaction(async client => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline-guest:${ipHash}`]);
-      const { rows: [count] } = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM ownline_otp_guests
-        WHERE ip_hash=$1 AND created_at>now()-interval '1 day'`, [ipHash]);
-      if ((count?.count ?? 0) >= GUESTS_PER_IP_PER_DAY) throw new ApiFailure(429, 'RATE_LIMITED', 'Too many guest checkouts from this network today');
-      const id = randomUUID();
-      // A password hash that no password can match: guests cannot sign in, they only keep this browser's session.
-      await client.query(`INSERT INTO users(id,email,password_hash,display_name,shop_id) VALUES($1,$2,'!guest-no-password',$3,NULL)`,
-        [id, `guest-${id}@${GUEST_EMAIL_DOMAIN}`, '免登录用户']);
-      await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [id]);
-      await client.query('INSERT INTO ownline_otp_guests(user_id,ip_hash) VALUES($1,$2)', [id, ipHash]);
-      const { rows: [user] } = await client.query<UserRow>(`SELECT u.*,a.available_points AS points_balance,NULL::uuid AS agent_id
-        FROM users u JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`, [id]);
-      return user!;
-    });
-    return this.auth.issueSession(toUser(row), response);
+    return session.user;
   }
 
   private async view(userId: string, intent: IntentRow, request: Request, recharge?: OwnlineRechargeOrder): Promise<OwnlineOtpCheckout> {
@@ -145,11 +120,11 @@ export class OwnlineOtpCheckoutController {
 
   @Post()
   @Throttle({ default: { limit: 20, ttl: 60000 } })
-  async start(@Req() request: Request, @Res({ passthrough: true }) response: Response,
+  async start(@Req() request: Request,
     @Body(new SchemaPipe(ownlineOtpOrderInputSchema)) input: OwnlineOtpOrderInput, @Headers('idempotency-key') rawKey: string) {
     const key = idempotencyKey(rawKey);
     if (!this.recharge) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
-    const user = await this.buyer(request, response);
+    const user = await this.buyer(request);
     const { rows: [prior] } = await this.db.query<IntentRow>(`SELECT i.*,r.status AS recharge_status FROM ownline_otp_intents i
       JOIN recharge_orders r ON r.id=i.recharge_id WHERE i.user_id=$1 AND i.idempotency_key=$2`, [user.id, key]);
     if (prior) return { data: await this.view(user.id, prior, request) };
@@ -159,7 +134,7 @@ export class OwnlineOtpCheckoutController {
         FROM point_accounts a LEFT JOIN ownline_otp_platforms p ON p.id=$2 AND p.enabled WHERE a.user_id=$1`,
       [user.id, input.platformId, key]);
     if (!state?.price || !state.version) throw new ApiFailure(409, 'OTP_PLATFORM_UNAVAILABLE', 'This platform is not on sale');
-    // Enough balance (signed-in buyer, or a guest's refund): buy right away, as the console does.
+    // Enough balance: buy right away, as the console does.
     if (state.ordered || state.balance >= state.price) {
       const order = await this.otp.create(user.id, input, key);
       return { data: { kind: 'ORDER', intentId: null, status: 'ORDERED', failureCode: null, order, recharge: null } satisfies OwnlineOtpCheckout };
@@ -175,19 +150,31 @@ export class OwnlineOtpCheckoutController {
     return { data: await this.view(user.id, intent!, request, recharge) };
   }
 
+  @Get('legacy')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async legacy(@Req() request: Request) {
+    const userId = await this.auth.getLegacyOtpGuest(request);
+    if (!userId) return { data: null };
+    const { rows: [intent] } = await this.db.query<{ id: string }>(
+      `SELECT id FROM ownline_otp_intents WHERE user_id=$1 AND status IN ('PENDING','ORDERED')
+       ORDER BY (status='PENDING') DESC, created_at DESC LIMIT 1`, [userId],
+    );
+    return { data: { intentId: intent?.id ?? null } };
+  }
+
   /** Polled by the payment page: re-checks the payment and places the order as soon as the money lands. */
   @Get(':id')
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   async status(@Req() request: Request, @Param('id', new SchemaPipe(z.string().uuid())) id: string) {
-    const session = await this.auth.getSession(request);
-    if (!session) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
-    let intent = await this.intents.read(session.user.id, id);
+    const userId = (await this.auth.getSession(request))?.user.id ?? await this.auth.getLegacyOtpGuest(request);
+    if (!userId) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
+    let intent = await this.intents.read(userId, id);
     if (intent.status === 'PENDING' && this.recharge && intent.recharge_status !== 'SUCCEEDED') {
-      try { await this.recharge.refresh(session.user.id, ownlineScopeOf(request), userScopeOf(request)!, intent.recharge_id); }
+      try { await this.recharge.refresh(userId, ownlineScopeOf(request), userScopeOf(request)!, intent.recharge_id); }
       catch { /* the gateway may be slow; the next poll or the payment callback catches up */ }
-      intent = await this.intents.read(session.user.id, id);
+      intent = await this.intents.read(userId, id);
     }
     intent = await this.intents.fulfil(intent);
-    return { data: await this.view(session.user.id, intent, request) };
+    return { data: await this.view(userId, intent, request) };
   }
 }
