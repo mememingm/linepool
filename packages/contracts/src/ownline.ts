@@ -424,7 +424,9 @@ export type OwnlineNumberStatus = z.infer<typeof ownlineNumberStatusSchema>;
 export const ownlineUnavailableReasonSchema = z.enum(['OFFLINE', 'EXPIRED', 'EXPIRY_UNKNOWN', 'MISSING']);
 export type OwnlineUnavailableReason = z.infer<typeof ownlineUnavailableReasonSchema>;
 export const ownlineAgentNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema.nullable(), status: ownlineNumberStatusSchema, leaseExpiresAt: timestamp.nullable(),
-  unavailableReason: ownlineUnavailableReasonSchema.nullable(), pcExpiresAt: timestamp.nullable(), listed: z.boolean() });
+  unavailableReason: ownlineUnavailableReasonSchema.nullable(), pcExpiresAt: timestamp.nullable(), listed: z.boolean(),
+  /** The current owner's public user number (U100053) while the number is leased or held; never their email or name. */
+  ownerPublicNo: z.string().nullable() });
 export const ownlineAgentNumbersSchema = z.object({ items: z.array(ownlineAgentNumberSchema),
   syncProblem: z.string().nullable().optional(), lastSyncedAt: timestamp.nullable().optional() });
 /** GET /api/ownline/agent/shop ; PATCH /api/ownline/agent/shop */

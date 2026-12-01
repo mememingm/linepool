@@ -116,6 +116,9 @@ export async function runOwnlineE2eTests(db: Database, environment: Environment)
       assert.ok(numbers.items.length >= 1);
       const agentNumbers = ownlineResponses.agentNumbers.parse(await (await ownlineFetch(server.base, '/ownline/agent/numbers', agent, origin)).json()).data;
       assert.ok(agentNumbers.items.some(item => item.status === 'LEASED' && item.leaseExpiresAt));
+      // the agent sees who holds a sold number by public user number only
+      assert.ok(agentNumbers.items.some(item => item.status === 'LEASED' && /^U\d+$/.test(item.ownerPublicNo ?? '')));
+      assert.ok(agentNumbers.items.filter(item => item.status === 'AVAILABLE').every(item => item.ownerPublicNo === null));
       const ownShop = ownlineResponses.agentShop.parse(await (await ownlineFetch(server.base, '/ownline/agent/shop', agent, origin)).json()).data;
       assert.ok(ownShop?.slug);
       const shop = ownlineResponses.shopShowcase.parse(await (await fetch(`${server.base}/ownline/shops/${ownShop.slug}`)).json()).data;

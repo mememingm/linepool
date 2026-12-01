@@ -268,7 +268,7 @@ function Inventory({ pc, numbers, shop }: Ctx) {
   const list = numbers.data ?? [];
   const areas = [...new Set(list.map(n => n.area).filter(Boolean) as string[])].sort();
   const d = digits(term);
-  const rows = list.filter(n => (!filter || (filter === 'SOON' ? soon(n) : n.status === filter)) && (!area || n.area === area) && (!d || digits(n.number).includes(d)))
+  const rows = list.filter(n => (!filter || (filter === 'SOON' ? soon(n) : n.status === filter)) && (!area || n.area === area) && (!d || digits(n.number).includes(d) || (n.ownerPublicNo ?? '').includes(d)))
     .sort((a, b) => sort === 'expiry' ? (a.leaseExpiresAt ? new Date(a.leaseExpiresAt).getTime() : Infinity) - (b.leaseExpiresAt ? new Date(b.leaseExpiresAt).getTime() : Infinity) : a.number.localeCompare(b.number));
   const paged = usePaged(rows, 15, `${filter}|${area}|${d}|${sort}`);
   const chips = [{ value: '' as InvFilter, label: L('全部', 'All'), count: list.length },
@@ -333,7 +333,7 @@ function Inventory({ pc, numbers, shop }: Ctx) {
     </Modal>}
     <PageHead eyebrow={L('资源', 'Resources')} title={L('号码库存', 'Inventory')} lead={L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection. Only available numbers can be listed; resource and listing status are separate, and sold numbers show the owner\'s expiry.')}
       actions={<><Button variant="ghost" disabled={syncing} title={L('马上从号码服务拉取号码列表，适合刚在 PC 上买完号时使用', 'Pull the number list from the number service now — handy right after buying numbers on PC')} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('从号码服务同步', 'Sync from number service')}</Button>
-        <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [[L('号码', 'Number'), L('区号', 'Area code'), L('资源状态', 'Resource status'), L('上架状态', 'Listing'), L('已售到期', 'Owner expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted'), n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+        <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv('ownline-numbers.csv', [[L('号码', 'Number'), L('区号', 'Area code'), L('资源状态', 'Resource status'), L('上架状态', 'Listing'), L('号主', 'Owner'), L('已售到期', 'Owner expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted'), n.ownerPublicNo ?? '', n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
         <Button variant="ghost" disabled={listingBusy || !unlistedAvailable} title={L('不用勾选，一次上架全部可售号码', 'List every sellable number at once, no selection needed')} onClick={() => setConfirmAll(true)}><Store size={15} aria-hidden="true" />{L(`一键上架全部（${unlistedAvailable}）`, `List all (${unlistedAvailable})`)}</Button>
         <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
     <div className="oc-split">
@@ -364,7 +364,7 @@ function Inventory({ pc, numbers, shop }: Ctx) {
                 <td><span className="oc-num">{formatPhone(n.number)}</span><span className="oc-cell-sub">{L('区号', 'Area code')} {n.area ?? '—'}</span></td>
                 <td><Dot tone={STATUS[n.status].tone}>{statusLabel(n)}</Dot></td>
                 <td><Pill tone={n.listed ? 'ok' : 'mute'}>{n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted')}</Pill></td>
-                <td>{n.leaseExpiresAt ? <><ExpiryTag at={n.leaseExpiresAt} />{renewBy && <div style={{ marginTop: 4 }} title={L(`号主租到 ${formatTime(n.leaseExpiresAt)}，号码在 PinClode 付费到 ${formatTime(renewBy.at)}`, `Owner rents until ${formatTime(n.leaseExpiresAt)}; PinClode is paid until ${formatTime(renewBy.at)}`)}><Pill tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{renewBy.days <= 0 ? L('PinClode 已到期，请尽快续费', 'PinClode expired — renew now') : L(`${renewBy.days} 天内去 PinClode 续费`, `Renew on PinClode within ${renewBy.days} d`)}</Pill></div>}</> : <span className="ol-muted">—</span>}</td>
+                <td>{n.leaseExpiresAt ? <>{n.ownerPublicNo && <span className="oc-cell-sub" style={{ marginTop: 0, marginBottom: 4 }}>{n.ownerPublicNo}</span>}<ExpiryTag at={n.leaseExpiresAt} />{renewBy && <div style={{ marginTop: 4 }} title={L(`号主租到 ${formatTime(n.leaseExpiresAt)}，号码在 PinClode 付费到 ${formatTime(renewBy.at)}`, `Owner rents until ${formatTime(n.leaseExpiresAt)}; PinClode is paid until ${formatTime(renewBy.at)}`)}><Pill tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{renewBy.days <= 0 ? L('PinClode 已到期，请尽快续费', 'PinClode expired — renew now') : L(`${renewBy.days} 天内去 PinClode 续费`, `Renew on PinClode within ${renewBy.days} d`)}</Pill></div>}</> : <span className="ol-muted">—</span>}</td>
                 <td style={{ textAlign: 'right' }}><a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/agent/messages?numberId=${pcNumber?.id ?? n.id}`} onClick={event => event.stopPropagation()}>{L('看码', 'Messages')}</a></td>
               </tr>;
             })}</tbody></table></div>
@@ -411,6 +411,7 @@ function NumberDetail({ n, pcNumberId, pcExpires }: { n: AgentNumber; pcNumberId
       {renewBy && <Notice tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{L(`号主租到 ${formatTime(n.leaseExpiresAt!).slice(0, 10)}，号码在 PinClode 只付费到 ${formatTime(renewBy.at).slice(0, 10)}。请在这之前到 PinClode 续费，否则号主会提前收不到短信。`, `The owner rents until ${formatTime(n.leaseExpiresAt!).slice(0, 10)}, but PinClode is only paid until ${formatTime(renewBy.at).slice(0, 10)}. Renew on PinClode before then, or the owner stops receiving SMS early.`)} <a href="/agent/revenue">{L('查看待续费清单', 'See renewal list')}</a></Notice>}
       <dl className="oc-facts" style={{ marginTop: 14 }}>
         <dt>{L('状态', 'Status')}</dt><dd>{statusLabel(n)}</dd>
+        <dt>{L('号主', 'Owner')}</dt><dd>{n.ownerPublicNo ?? '—'}</dd>
         <dt>{L('号主到期', 'Owner expiry')}</dt><dd>{n.leaseExpiresAt ? formatTime(n.leaseExpiresAt) : '—'}</dd>
         <dt>{L('PinClode 付费到', 'PinClode paid until')}</dt><dd>{pcExpires ? formatTime(pcExpires) : L('服务未提供', 'Not provided by the service')}</dd>
       </dl>
