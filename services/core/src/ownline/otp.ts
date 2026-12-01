@@ -292,6 +292,43 @@ export class OwnlineOtp {
     return 'FAILED';
   }
 
+  /** Every code order, newest first; search matches the number's digits, the order number, a U number or an email. */
+  async adminOrders(input: { status?: OwnlineOtpStatus; platform?: string; search?: string; cursor?: string; limit: number }) {
+    this.requireOwnline();
+    const cursor = decodeCursor(input.cursor);
+    if (cursor && (!isCursorTime(cursor.createdAt) || !isCursorUuid(cursor.id))) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
+    const term = input.search?.trim().toLowerCase() || null;
+    const digits = term?.replace(/\D/g, '') || null;
+    const publicNo = term && /^u?\d{3,}$/.test(term) ? Number(term.replace(/^u/, '')) : null;
+    const { rows } = await this.db.query<OrderRow & { sender: string | null; buyer_public_no: string | null; buyer_email: string | null; buyer_name: string | null }>(
+      `SELECT ${orderFields.replace(' FROM ownline_otp_orders o', ',o.sender,u.public_no::text AS buyer_public_no,u.email AS buyer_email,u.display_name AS buyer_name FROM ownline_otp_orders o')}
+        LEFT JOIN users u ON u.id=o.user_id
+      WHERE ($1::text IS NULL OR o.status=$1) AND ($2::text IS NULL OR o.platform_id=$2)
+        AND ($3::text IS NULL OR lower(ord.order_number)=$3 OR strpos(lower(u.email),$3)>0
+          OR ($4::text IS NOT NULL AND length($4)>=4 AND strpos(regexp_replace(ord.number_snapshot,'[^0-9]','','g'),$4)>0)
+          OR ($5::bigint IS NOT NULL AND u.public_no=$5))
+        AND ($6::timestamptz IS NULL OR (o.created_at,o.order_id)<($6::timestamptz,$7::uuid))
+      ORDER BY o.created_at DESC,o.order_id DESC LIMIT $8`,
+    [input.status ?? null, input.platform ?? null, term, digits, publicNo, cursor?.createdAt ?? null, cursor?.id ?? null, input.limit + 1]);
+    const hasMore = rows.length > input.limit;
+    const page = hasMore ? rows.slice(0, input.limit) : rows;
+    const last = page.at(-1);
+    const { rows: [today] } = await this.db.query<{ waiting: number; success: number; failed: number; buyers: number }>(
+      `SELECT count(*) FILTER (WHERE status='WAITING')::int AS waiting,count(*) FILTER (WHERE status='SUCCESS')::int AS success,
+          count(*) FILTER (WHERE status='FAILED')::int AS failed,count(DISTINCT user_id)::int AS buyers
+        FROM ownline_otp_orders WHERE created_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'`);
+    return {
+      items: page.map(row => ({
+        id: row.order_id, orderNo: row.order_number, platformId: row.platform_id, platformName: row.platform_name, number: row.number,
+        points: row.total_points, status: row.status, code: row.code, sender: row.sender,
+        codeReceivedAt: row.code_received_at?.toISOString() ?? null, expiresAt: row.expires_at.toISOString(), createdAt: row.created_at.toISOString(),
+        buyer: row.buyer_public_no === null ? null : { publicNo: `U${row.buyer_public_no}`, email: row.buyer_email ?? '', displayName: row.buyer_name ?? '' },
+      })),
+      nextCursor: hasMore && last ? encodeCursor({ createdAt: last.cursor_time, id: last.order_id }) : null,
+      today: today ?? { waiting: 0, success: 0, failed: 0, buyers: 0 },
+    };
+  }
+
   async adminPlatforms() {
     this.requireOwnline();
     const { rows } = await this.db.query<PlatformRow & { waiting: number; sold: number; failed: number }>(

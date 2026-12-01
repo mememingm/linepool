@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, CreditCard, Server, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
-  ChartNoAxesColumn, MessageSquareText, TabletSmartphone,
+  ChartNoAxesColumn, KeyRound, MessageSquareText, TabletSmartphone,
   RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, UserPlus, Users as UsersIcon, XCircle,
 } from 'lucide-react';
 import type { OwnlineAdminNumber, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
@@ -29,6 +29,7 @@ const NAV: NavGroup[] = [
     { path: '/admin/analytics', label: L('数据', 'Analytics'), icon: ChartNoAxesColumn, desc: L('官方网页转化、渠道和活动成效', 'Official web conversions, channels and campaigns') },
     { path: '/admin/app-analytics', label: L('App 数据', 'App analytics'), icon: TabletSmartphone, desc: L('App 新用户漏斗、卡包卡面、通知到达率和留存', 'App new-user funnel, packs and faces, notification delivery, retention') },
     { path: '/admin/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
+    { path: '/admin/otp', label: L('验证码', 'Codes'), icon: KeyRound, desc: L('一次性接码：谁在收、收到了什么验证码', 'One-time codes: who is receiving and what arrived') },
     { path: '/admin/users', label: L('用户', 'Users'), icon: UsersIcon, desc: L('注册用户和余额', 'Registered users and balances') },
     { path: '/admin/campaigns', label: L('活动', 'Campaigns'), icon: Gift, desc: L('体验号、兑换码、邀请奖励和首充赠送', 'Trial numbers, gift codes, invite and first top-up bonus') },
     { path: '/admin/feedback', label: L('反馈', 'Feedback'), icon: MessageSquareText, desc: L('用户在 App 里发来的意见反馈', 'Feedback users send from the app') },
@@ -90,7 +91,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
     '/admin': <Overview overview={overview} alerts={alerts} name={name} />, '/admin/users': <Users />, '/admin/numbers': <Numbers counts={o?.numbers} />, '/admin/orders': <Orders />,
     '/admin/shops': <Shops />, '/admin/connections': <Connections />, '/admin/deliveries': <Deliveries />, '/admin/plan-durations': <PlanDurations />,
     '/admin/shop-payments': <ShopPayments />, '/admin/campaigns': <Campaigns />, '/admin/hosting': <HostingContribution />,
-    '/admin/analytics': <AdminAnalytics />, '/admin/app-analytics': <AdminAppAnalytics />, '/admin/feedback': <AdminFeedback />,
+    '/admin/analytics': <AdminAnalytics />, '/admin/app-analytics': <AdminAppAnalytics />, '/admin/feedback': <AdminFeedback />, '/admin/otp': <OtpRecords />,
   };
   return <ConsoleShell area={L('管理后台', 'Admin')} brandHref="/admin" groups={groups} current={pages[path] ? path : '/admin'} alerts={alerts} search={search}
     onRefresh={() => { overview.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}
@@ -338,6 +339,58 @@ function LeaseOrders({ onRecharges }: { onRecharges: () => void }) {
         <SearchField value={term} onChange={setTerm} placeholder={L('搜索订单号或号码', 'Search order no. or number')} />
       </div>
       {orders.error ? <div className="oc-panel-body"><ErrorBox error={orders.error} onRetry={orders.reload} /></div> : !orders.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={ReceiptText} title={L('没有订单', 'No orders')} desc={search || kind ? L('换个条件试试。', 'Try different filters.') : undefined} /> : <OrderTable rows={items} />}
+      <More list={orders} />
+    </section>
+  </>;
+}
+
+// ---------------------------------------------------------------- 验证码
+const OTP_STATUS = { WAITING: { label: L('等待中', 'Waiting'), tone: 'info' as Tone }, SUCCESS: { label: L('已收到', 'Received'), tone: 'ok' as Tone }, FAILED: { label: L('未收到', 'Not received'), tone: 'bad' as Tone } };
+type OtpStatusKey = keyof typeof OTP_STATUS;
+
+function OtpRecords() {
+  useTitle(L('验证码', 'Codes'));
+  const searchParam = useQueryParam('search');
+  const [status, setStatus] = useState<OtpStatusKey | ''>('');
+  const [platform, setPlatform] = useState('');
+  const [term, setTerm] = useState(searchParam);
+  const [search, setSearch] = useState(searchParam);
+  useEffect(() => { const t = window.setTimeout(() => setSearch(term.trim()), 300); return () => window.clearTimeout(t); }, [term]);
+  const platforms = useLoad(signal => api.otpPlatforms(signal), []);
+  const orders = useCursorList((cursor, signal) => api.adminOtpOrders({ status: status || undefined, platform: platform || undefined, search: search || undefined, cursor }, signal), [status, platform, search]);
+  const summary = useLoad(signal => api.adminOtpOrders({ limit: 1 }, signal), [], 30000);
+  const ago = useAgo();
+  const items = orders.items ?? [];
+  const today = summary.data?.today;
+  return <>
+    <PageHead eyebrow={L('经营', 'Business')} title={L('验证码', 'Codes')} lead={L('每一笔一次性接码订单：哪个号、哪个平台、谁在收，以及收到的验证码。只有管理员能看到。', 'Every one-time code order: which number, which platform, who is receiving and the code that arrived. Administrators only.')}
+      actions={<Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-otp.csv', [[L('时间', 'Time'), L('订单号', 'Order no.'), L('平台', 'Platform'), L('号码', 'Number'), L('买家', 'Buyer'), L('邮箱', 'Email'), L('验证码', 'Code'), L('发件人', 'Sender'), L('状态', 'Status'), L('金额 (USD)', 'Amount (USD)')],
+        ...items.map(o => [o.createdAt, o.orderNo, o.platformName, o.number, o.buyer?.publicNo ?? '', o.buyer?.email ?? '', o.code ?? '', o.sender ?? '', OTP_STATUS[o.status].label, (o.points / 100).toFixed(2)])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>} />
+    <div className="oc-kpis">
+      <Kpi label={L('今日已收到', 'Received today')} icon={BadgeCheck} tone="ok" value={today?.success} />
+      <Kpi label={L('正在等待', 'Waiting now')} icon={TimerReset} tone="info" value={today?.waiting} />
+      <Kpi label={L('今日未收到', 'Not received today')} icon={XCircle} tone="bad" value={today?.failed} />
+      <Kpi label={L('今日买家', 'Buyers today')} icon={UsersIcon} tone="seal" value={today?.buyers} />
+    </div>
+    <section className="oc-panel">
+      <div className="oc-toolbar">
+        <Chips label={L('按状态筛选', 'Filter by status')} value={status} onChange={setStatus} items={[{ value: '', label: L('全部', 'All') }, ...(Object.keys(OTP_STATUS) as OtpStatusKey[]).map(k => ({ value: k as OtpStatusKey | '', label: OTP_STATUS[k].label, tone: OTP_STATUS[k].tone }))]} />
+        <span className="oc-grow" />
+        <select className="oc-select" aria-label={L('平台', 'Platform')} value={platform} onChange={event => setPlatform(event.target.value)}><option value="">{L('全部平台', 'All platforms')}</option>{(platforms.data?.items ?? []).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+        <SearchField value={term} onChange={setTerm} placeholder={L('号码、订单号、U 号或邮箱', 'Number, order no., U-ID or email')} />
+      </div>
+      {orders.error ? <div className="oc-panel-body"><ErrorBox error={orders.error} onRetry={orders.reload} /></div> : !orders.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={KeyRound} title={L('没有接码记录', 'No code orders')} desc={search || status || platform ? L('换个条件试试。', 'Try different filters.') : undefined} /> :
+        <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('平台', 'Platform')}</th><th>{L('号码', 'Number')}</th><th>{L('买家', 'Buyer')}</th><th>{L('验证码', 'Code')}</th><th>{L('发件人', 'Sender')}</th><th>{L('状态', 'Status')}</th><th style={{ textAlign: 'right' }}>{L('金额', 'Amount')}</th></tr></thead>
+          <tbody>{items.map(o => <tr key={o.id}>
+            <td title={formatTime(o.createdAt)}>{ago(o.createdAt)}<span className="oc-cell-sub">{o.orderNo}</span></td>
+            <td>{o.platformName}</td>
+            <td className="oc-num">{formatPhone(o.number)}</td>
+            <td>{o.buyer ? <><a href={`/admin/users?search=${encodeURIComponent(o.buyer.publicNo)}`}>{o.buyer.publicNo}</a><span className="oc-cell-sub">{o.buyer.email}</span></> : <span className="ol-muted">—</span>}</td>
+            <td>{o.code ? <span className="ol-row" style={{ gap: 6 }}><b className="oc-mono">{o.code}</b><CopyButton text={o.code} kind="code" /></span> : <span className="ol-muted">—</span>}{o.codeReceivedAt && <span className="oc-cell-sub" title={formatTime(o.codeReceivedAt)}>{ago(o.codeReceivedAt)}</span>}</td>
+            <td className="oc-mono" style={{ fontSize: 12, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }} title={o.sender ?? undefined}>{o.sender ?? '—'}</td>
+            <td><Dot tone={OTP_STATUS[o.status].tone}>{OTP_STATUS[o.status].label}</Dot></td>
+            <td style={{ textAlign: 'right' }}>{usd(o.points)}</td>
+          </tr>)}</tbody></table></div>}
       <More list={orders} />
     </section>
   </>;

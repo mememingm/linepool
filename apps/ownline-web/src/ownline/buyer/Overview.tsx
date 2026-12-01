@@ -45,7 +45,7 @@ export function Senders({ messages, empty = L('收到短信后，这里会列出
 }
 
 // ---------------------------------------------------------------- 总览
-export function Overview({ user, leases, inbox, points, alerts, reloadAll, dataTick }: BuyerCtx & { dataTick?: number }) {
+export function Overview({ user, leases, inbox, points, alerts, dismissAlert, reloadAll, dataTick }: BuyerCtx & { dataTick?: number }) {
   useTitle(L('我的工作台', 'My console'));
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -74,7 +74,7 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll, dataT
   const quotaTotal = active.reduce((s, l) => s + (l.quota.total ?? 0), 0);
   const balances = useMemo(() => [...(points.data?.items ?? [])].reverse().map(p => p.balanceAfter), [points.data]);
   const latestByLease = useMemo(() => { const map = new Map<string, InboxMessage>(); for (const m of msgs ?? []) if (!map.has(m.leaseId)) map.set(m.leaseId, m); return map; }, [msgs]);
-  const urgent = alerts.filter(a => a.tone === 'bad').length;
+  const urgent = alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length;
   const shown = (list ?? []).filter(l => l.status !== 'RELEASED');
 
   const lead = !list ? L('正在读取你的号码和短信…', 'Loading your numbers and messages…')
@@ -112,7 +112,7 @@ export function Overview({ user, leases, inbox, points, alerts, reloadAll, dataT
           </div>}
         </Panel>
         <Panel span={5} title={L('需要留意', 'Needs attention')} desc={L('到期、额度和未读，按紧急程度排序', 'Expiry, quota and unread, most urgent first')}>{!list ? <SkeletonRows /> :
-          <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>{L('一切安好', 'All good')}</b><span>{L('号码在租期内、额度充足，新的提醒会出现在这里。', 'Your numbers are active with quota to spare. New reminders will appear here.')}</span></>} />}</Panel>
+          <AlertList items={alerts} onDismiss={dismissAlert} empty={<><Seal chars="安" size={52} /><b>{L('一切安好', 'All good')}</b><span>{L('号码在租期内、额度充足，新的提醒会出现在这里。', 'Your numbers are active with quota to spare. New reminders will appear here.')}</span></>} />}</Panel>
       </div>
 
       <div className="oc-grid">

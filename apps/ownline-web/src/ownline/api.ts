@@ -359,6 +359,7 @@ export const api = {
   suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
   makeShopOfficial: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/official`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
   adminDeliveries: (params: { outcome?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
+  adminOtpOrders: (params: { status?: string; platform?: string; search?: string; cursor?: string | null; limit?: number }, signal?: AbortSignal) => request(`/ownline/admin/otp/orders${q(params)}`, OTP.adminOrders, { signal }).then(r => r.data),
   retryDelivery: (provider: string, id: string) => request(`/ownline/admin/deliveries/${encodeURIComponent(provider)}/${encodeURIComponent(id)}/retry`, data(z.unknown()), { method: 'POST', body: {} }),
   adminPlanDurations: (signal?: AbortSignal) => request('/ownline/admin/plan-durations', R.planDurations, { signal }).then(r => r.data.items),
   setAdminPlanDuration: (days: number, enabled: boolean) => request(`/ownline/admin/plan-durations/${days}`, R.planDurations, { method: 'PATCH', body: { enabled } }).then(r => r.data.items),

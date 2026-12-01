@@ -308,7 +308,8 @@ function Inventory({ pc, numbers, shop }: Ctx) {
     setListingBusy(true); setListingError(null); setListingNotice(null);
     try {
       const result = await api.setAgentListing({ numberIds: targets.map(number => number.id), listed });
-      setListingNotice(L(`${result.updated} 个号码已${result.listed ? '上架' : '下架'}。`, `${result.updated} numbers ${result.listed ? 'listed' : 'unlisted'}.`));
+      const skipped = result.listed ? targets.length - result.updated : 0;
+      setListingNotice(L(`${result.updated} 个号码已${result.listed ? '上架' : '下架'}。${skipped > 0 ? `跳过 ${skipped} 个已售或卖过的号码。` : ''}`, `${result.updated} numbers ${result.listed ? 'listed' : 'unlisted'}.${skipped > 0 ? ` Skipped ${skipped} sold or previously sold.` : ''}`));
       setSelectedIds(new Set()); setSelectionLimitHit(false);
     } catch (error) { setListingError(error); }
     finally { numbers.reload(); setListingBusy(false); }
@@ -329,7 +330,7 @@ function Inventory({ pc, numbers, shop }: Ctx) {
   return <>
     {confirmAll && <Modal title={L('上架全部可售号码', 'List all sellable numbers')} onClose={() => setConfirmAll(false)}
       footer={<><Button variant="ghost" onClick={() => setConfirmAll(false)}>{L('取消', 'Cancel')}</Button><Button disabled={listingBusy} onClick={() => void listAll()}>{L('确认全部上架', 'List all')}</Button></>}>
-      <p>{L(`会把库存里所有能卖、还没上架的号码一次上架（目前约 ${unlistedAvailable} 个）。已售、过期、离线或冷却中的号码不受影响。之后可以随时勾选下架。`, `Every sellable number not yet listed (about ${unlistedAvailable} now) will be listed at once. Sold, expired, offline or cooling-down numbers are not affected. You can unlist any of them later.`)}</p>
+      <p>{L(`会把库存里所有能卖、还没上架的号码一次上架（目前约 ${unlistedAvailable} 个）。已售、卖过、过期、离线或冷却中的号码不会上架。之后可以随时勾选下架。`, `Every sellable number not yet listed (about ${unlistedAvailable} now) will be listed at once. Sold, previously sold, expired, offline or cooling-down numbers are skipped. You can unlist any of them later.`)}</p>
     </Modal>}
     <PageHead eyebrow={L('资源', 'Resources')} title={L('号码库存', 'Inventory')} lead={L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection. Only available numbers can be listed; resource and listing status are separate, and sold numbers show the owner\'s expiry.')}
       actions={<><Button variant="ghost" disabled={syncing} title={L('马上从号码服务拉取号码列表，适合刚在 PC 上买完号时使用', 'Pull the number list from the number service now — handy right after buying numbers on PC')} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('从号码服务同步', 'Sync from number service')}</Button>

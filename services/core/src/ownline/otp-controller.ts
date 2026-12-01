@@ -2,7 +2,7 @@ import { Body, Controller, Get, Headers, Param, Patch, Post, Query, Req, UseGuar
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import {
-  ownlineAdminOtpPlatformInputSchema, ownlineOtpOrderInputSchema, ownlineOtpOrdersQuerySchema, ownlineOtpPlatformIdSchema,
+  ownlineAdminOtpOrdersQuerySchema, ownlineAdminOtpPlatformInputSchema, ownlineOtpOrderInputSchema, ownlineOtpOrdersQuerySchema, ownlineOtpPlatformIdSchema,
   type OwnlineAdminOtpPlatformInput, type OwnlineOtpOrderInput,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
@@ -57,6 +57,11 @@ export class OwnlineAdminOtpController {
 
   @Get('platforms')
   async platforms() { return { data: await this.otp.adminPlatforms() }; }
+
+  @Get('orders')
+  async orders(@Query(new SchemaPipe(ownlineAdminOtpOrdersQuerySchema)) query: z.infer<typeof ownlineAdminOtpOrdersQuerySchema>) {
+    return { data: await this.otp.adminOrders(query) };
+  }
 
   @Patch('platforms/:id')
   async update(@Req() request: SessionRequest, @Param('id', new SchemaPipe(ownlineOtpPlatformIdSchema)) id: string,

@@ -65,8 +65,27 @@ export const ownlineAdminOtpPlatformInputSchema = z.strictObject({
 }).refine(value => Object.keys(value).length > 0, 'Nothing to change');
 export type OwnlineAdminOtpPlatformInput = z.infer<typeof ownlineAdminOtpPlatformInputSchema>;
 
+/** Administrator view of every one-time code order: who bought it, on which number, and the code that arrived. */
+export const ownlineAdminOtpOrdersQuerySchema = z.object({
+  status: ownlineOtpStatusSchema.optional(), platform: ownlineOtpPlatformIdSchema.optional(),
+  search: z.string().trim().max(80).optional(),
+  cursor: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+export const ownlineAdminOtpOrderSchema = z.object({
+  id: uuid, orderNo: z.string(), platformId: ownlineOtpPlatformIdSchema, platformName: z.string(), number: z.string(),
+  points: z.number().int().nonnegative(), status: ownlineOtpStatusSchema, code: z.string().nullable(), sender: z.string().nullable(),
+  codeReceivedAt: timestamp.nullable(), expiresAt: timestamp, createdAt: timestamp,
+  buyer: z.object({ publicNo: z.string(), email: z.string(), displayName: z.string() }).nullable(),
+});
+export type OwnlineAdminOtpOrder = z.infer<typeof ownlineAdminOtpOrderSchema>;
+export const ownlineAdminOtpOrdersSchema = z.object({
+  items: z.array(ownlineAdminOtpOrderSchema), nextCursor: z.string().nullable(),
+  /** Since 00:00 Beijing time, across all platforms, ignoring the filters. */
+  today: z.object({ waiting: z.number().int().nonnegative(), success: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), buyers: z.number().int().nonnegative() }),
+});
+
 const data = <T extends z.ZodTypeAny>(schema: T) => z.object({ data: schema });
 export const ownlineOtpResponses = {
   platforms: data(ownlineOtpPlatformsSchema), order: data(ownlineOtpOrderSchema), orders: data(ownlineOtpOrdersSchema),
-  link: data(ownlineOtpLinkSchema), adminPlatforms: data(ownlineAdminOtpPlatformsSchema),
+  link: data(ownlineOtpLinkSchema), adminPlatforms: data(ownlineAdminOtpPlatformsSchema), adminOrders: data(ownlineAdminOtpOrdersSchema),
 } as const;

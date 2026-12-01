@@ -61,8 +61,16 @@ export type BuyerCtx = {
   orders: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.orders>>>>;
   points: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.points>>>>;
   alerts: AlertItem[];
+  dismissAlert: (item: AlertItem) => void;
   reloadAll: () => void;
 };
+
+/** Reminders the buyer closed, keyed by alert key with the wording they closed; a change in wording brings it back. */
+const alertSig = (a: AlertItem) => `${a.title}|${a.desc}|${a.count ?? ''}`;
+const dismissKey = (userId: string) => `ownline.dismissedAlerts.${userId}`;
+function readDismissed(userId: string): Record<string, string> {
+  try { const v = JSON.parse(localStorage.getItem(dismissKey(userId)) ?? '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; }
+}
 
 function BuyerConsole({ path, user, refresh }: { path: string; user: User; refresh: () => void }) {
   const { isShop } = useSiteBrand();
@@ -100,12 +108,14 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   }, [toast]);
 
   const packsOn = usePacks();
+  const [dismissed, setDismissed] = useState<Record<string, string>>(() => readDismissed(user.id));
   const alerts: AlertItem[] = [];
   for (const lease of list) {
     const href = `/app/numbers/${lease.id}`, tail = L(`尾号 ${digits(lease.number).slice(-4)}`, `Ending ${digits(lease.number).slice(-4)}`);
     const q = lease.quota;
-    if (lease.status !== 'RELEASED' && (q.state === 'EXHAUSTED' || q.remaining === 0)) alerts.push({ key: `q0-${lease.id}`, tone: 'bad', icon: BatteryLow, title: L(`${tail} 短信额度用完了`, `${tail}: SMS quota used up`), desc: packsOn ? L('号码暂时收不到新短信，买叠加包后立即恢复', 'This number can\'t receive new SMS until you buy an SMS pack') : L('号码暂时收不到新短信', 'This number can\'t receive new SMS for now'), href });
-    else if (lease.status !== 'RELEASED' && q.total && q.remaining !== null && q.remaining / q.total < 0.2) alerts.push({ key: `q-${lease.id}`, tone: 'info', icon: BatteryLow, title: L(`${tail} 额度不多了`, `${tail}: quota running low`), desc: packsOn ? L(`还剩 ${q.remaining} 条，可以提前买叠加包`, `${q.remaining} SMS left — consider an SMS pack`) : L(`还剩 ${q.remaining} 条`, `${q.remaining} SMS left`), href });
+    // An expired number in its grace period can't receive anyway; only the renew reminder matters there.
+    if (lease.status === 'ACTIVE' && (q.state === 'EXHAUSTED' || q.remaining === 0)) alerts.push({ key: `q0-${lease.id}`, tone: 'bad', icon: BatteryLow, title: L(`${tail} 短信额度用完了`, `${tail}: SMS quota used up`), desc: packsOn ? L('号码暂时收不到新短信，买叠加包后立即恢复', 'This number can\'t receive new SMS until you buy an SMS pack') : L('号码暂时收不到新短信', 'This number can\'t receive new SMS for now'), href });
+    else if (lease.status === 'ACTIVE' && q.total && q.remaining !== null && q.remaining / q.total < 0.2) alerts.push({ key: `q-${lease.id}`, tone: 'info', icon: BatteryLow, title: L(`${tail} 额度不多了`, `${tail}: quota running low`), desc: packsOn ? L(`还剩 ${q.remaining} 条，可以提前买叠加包`, `${q.remaining} SMS left — consider an SMS pack`) : L(`还剩 ${q.remaining} 条`, `${q.remaining} SMS left`), href });
     if (lease.status === 'HELD') alerts.push({ key: `h-${lease.id}`, tone: 'warn', icon: Clock3, title: L(`${tail} 已到期，正在保留`, `${tail}: expired, in grace period`), desc: L(`${formatTime(lease.holdUntil)} 前续费可以保住这个号码`, `Renew before ${formatTime(lease.holdUntil)} to keep this number`), href });
     else if (lease.status === 'ACTIVE' && daysLeft(lease.expiresAt) <= 3) alerts.push({ key: `s-${lease.id}`, tone: 'warn', icon: CalendarClock, title: L(`${tail} 快到期了`, `${tail}: expiring soon`), desc: L(`${formatTime(lease.expiresAt)} 到期，到期后进入保留期`, `Expires ${formatTime(lease.expiresAt)}, then enters the grace period`), count: Math.max(0, daysLeft(lease.expiresAt)), unit: L('天', 'days'), href });
   }
@@ -113,6 +123,12 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   if (unread) alerts.push({ key: 'unread', tone: 'info', icon: MailOpen, title: L('有未读短信', 'Unread messages'), desc: L('打开收件箱查看全部号码的新短信', 'Open the inbox to see new messages'), count: unread, unit: L('条', 'SMS'), href: '/app/inbox' });
   if ((orders.data?.items ?? []).some(o => o.status === 'FAILED' && Date.now() - time(o.createdAt) < 7 * 86400000)) alerts.push({ key: 'failed', tone: 'bad', icon: AlertTriangle, title: L('有订单没有完成', 'Some orders didn\'t complete'), desc: L('近 7 天有订单失败，金额已退回余额', 'Some orders failed in the last 7 days; the money went back to your balance'), href: '/app/orders?kind=FAILED' });
   alerts.sort((a, b) => ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(a.tone) - ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(b.tone));
+  const visibleAlerts = alerts.filter(a => dismissed[a.key] !== alertSig(a));
+  const dismissAlert = (item: AlertItem) => setDismissed(prev => {
+    const next = Object.fromEntries([...Object.entries(prev).filter(([k]) => k !== item.key).slice(-49), [item.key, alertSig(item)]]);
+    try { localStorage.setItem(dismissKey(user.id), JSON.stringify(next)); } catch { /* private mode: hide for this visit only */ }
+    return next;
+  });
 
   const search = (term: string): PaletteHit[] => {
     const hits: PaletteHit[] = [];
@@ -124,7 +140,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
     return hits;
   };
 
-  const ctx: BuyerCtx = { user, refreshUser: refresh, leases, inbox, orders, points, alerts, reloadAll };
+  const ctx: BuyerCtx = { user, refreshUser: refresh, leases, inbox, orders, points, alerts: visibleAlerts, dismissAlert, reloadAll };
   const segments = path.split('/').filter(Boolean);
   let current = '/app', page: ReactNode;
   if (segments.length === 1) page = <Overview {...ctx} dataTick={dataTick} />;
@@ -142,10 +158,10 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
 
   const active = list.filter(l => l.status === 'ACTIVE');
   const next = [...active].sort((a, b) => time(a.expiresAt) - time(b.expiresAt))[0];
-  const tone = alerts.some(a => a.tone === 'bad') ? 'bad' : alerts.some(a => a.tone === 'warn') ? 'warn' : 'ok';
-  const groups = NAV.map(group => ({ ...group, items: group.items.map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: alerts.filter(alert => alert.tone === 'bad' || alert.tone === 'warn').length || undefined } : item) }));
+  const tone = visibleAlerts.some(a => a.tone === 'bad') ? 'bad' : visibleAlerts.some(a => a.tone === 'warn') ? 'warn' : 'ok';
+  const groups = NAV.map(group => ({ ...group, items: group.items.map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: visibleAlerts.filter(alert => alert.tone === 'bad' || alert.tone === 'warn').length || undefined } : item) }));
 
-  return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" groups={groups} current={current} alerts={alerts} onRefresh={reloadAll} search={search}
+  return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" groups={groups} current={current} alerts={visibleAlerts} onRefresh={reloadAll} search={search}
     user={{ name: user.displayName, sub: isShop ? user.publicNo ? L(`U${user.publicNo} · 本店买家账号`, `U${user.publicNo} · Shop buyer account`) : L('本店买家账号', 'Shop buyer account') : user.publicNo ? L(`U${user.publicNo} · 本站账号`, `U${user.publicNo} · Local account`) : L('本站账号', 'Local account') }} onLogout={() => void logout()}
     status={<a href="/app/points" className="oc-status ob-status">
       <strong><i className="oc-status-dot" data-tone={tone} aria-hidden="true" />{L('余额', 'Balance')} <b className="ob-status-pts">{usd(user.pointsBalance)}</b></strong>

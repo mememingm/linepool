@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
-import { Check, ChevronLeft, ChevronRight, Copy, Search, type LucideIcon } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Copy, Search, X, type LucideIcon } from 'lucide-react';
 import { CountUp } from '../fx/effects';
 import { L } from '../i18n';
 import { usd } from '../money';
@@ -159,7 +159,7 @@ export function CodePill({ code }: { code: string }) {
 }
 
 export type AlertItem = { key: string; tone: Tone; title: string; desc: string; count?: number; unit?: string; href?: string; icon: LucideIcon };
-export function AlertList({ items, empty }: { items: AlertItem[]; empty: ReactNode }) {
+export function AlertList({ items, empty, onDismiss }: { items: AlertItem[]; empty: ReactNode; onDismiss?: (item: AlertItem) => void }) {
   if (!items.length) return <div className="oc-allclear">{empty}</div>;
   return <div className="oc-alerts">{items.map(item => {
     const Icon = item.icon;
@@ -167,7 +167,10 @@ export function AlertList({ items, empty }: { items: AlertItem[]; empty: ReactNo
       <span className="oc-alert-text"><b>{item.title}</b><small>{item.desc}</small></span>
       {item.count !== undefined && <span className="oc-alert-count">{item.count}<small>{item.unit}</small></span>}
       {item.href && <ChevronRight size={16} className="oc-chev" aria-hidden="true" />}</>;
-    return item.href ? <a key={item.key} className="oc-alert" href={item.href}>{inner}</a> : <div key={item.key} className="oc-alert">{inner}</div>;
+    const row = item.href ? <a key={item.key} className="oc-alert" href={item.href}>{inner}</a> : <div key={item.key} className="oc-alert">{inner}</div>;
+    if (!onDismiss) return row;
+    return <div key={item.key} className="oc-alert-wrap">{row}
+      <button type="button" className="oc-alert-x" onClick={() => onDismiss(item)} title={L('知道了，先不提醒', 'Got it, hide this')} aria-label={L(`关闭提醒：${item.title}`, `Dismiss: ${item.title}`)}><X size={14} aria-hidden="true" /></button></div>;
   })}</div>;
 }
 

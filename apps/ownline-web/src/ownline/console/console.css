@@ -224,6 +224,10 @@ a.oc-kpi:hover::after { transform: rotate(160deg); }
 .oc-alerts { display: grid; gap: 8px; }
 .oc-alert { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 0; border: 1px solid var(--ol-line); background: color-mix(in srgb, var(--ol-surface) 60%, transparent); color: var(--ol-text); text-decoration: none; transition: border-color 0.2s, transform 0.2s, background 0.2s; }
 a.oc-alert:hover { border-color: var(--ol-ink); transform: translateX(3px); background: var(--ol-surface); }
+.oc-alert-wrap { position: relative; }
+.oc-alert-wrap > .oc-alert { padding-right: 40px; }
+.oc-alert-x { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 26px; height: 26px; border: 0; background: transparent; color: var(--ol-muted); cursor: pointer; }
+.oc-alert-x:hover, .oc-alert-x:focus-visible { color: var(--ol-text); background: var(--ol-surface); }
 .oc-alert-icon { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 0; color: var(--t); background: color-mix(in srgb, var(--t) 12%, transparent); }
 .oc-alert-text b { display: block; font-size: 14px; }
 .oc-alert-text small { display: block; margin-top: 2px; font-size: 12px; color: var(--ol-muted); }

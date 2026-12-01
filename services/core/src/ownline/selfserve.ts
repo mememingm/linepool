@@ -74,6 +74,14 @@ export class OwnlineShopPlans {
   }
 }
 
+/**
+ * A number an agent may (re)list: nobody holds it now, it is not waiting out a release cooldown, and every past lease
+ * on it went through an administrator relist. A number that was sold once never goes back on sale by an agent click.
+ */
+const neverResoldSql = (n: string) => `NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=${n}.id
+    AND (l.status IN ('ACTIVE','HELD') OR NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.lease_id=l.id AND r.relisted_at IS NOT NULL)))
+  AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=${n}.id AND r.relisted_at IS NULL)`;
+
 /** Agents decide which of their own numbers their shop sells. */
 @Injectable()
 export class OwnlineListings {
@@ -86,11 +94,13 @@ export class OwnlineListings {
       const { rows: owned } = await client.query<{ id: string }>(
         'SELECT id FROM phone_numbers WHERE id=ANY($1::uuid[]) AND upstream_account_id=$2', [ids, shop.connectionId]);
       if (owned.length !== ids.length) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Some numbers do not belong to your shop');
-      await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
-          SELECT id,$2,$3,$4 FROM unnest($1::uuid[]) AS id
+      // Listing skips sold, held, cooling-down and previously sold numbers even when a stale page still selected them;
+      // unlisting always applies. `updated` counts the rows actually changed so the agent sees what was skipped.
+      const { rowCount } = await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+          SELECT n.id,$2,$3,$4 FROM phone_numbers n WHERE n.id=ANY($1::uuid[]) AND (NOT $3::boolean OR (${neverResoldSql('n')}))
         ON CONFLICT(number_id) DO UPDATE SET listed=EXCLUDED.listed,updated_by=EXCLUDED.updated_by,updated_at=now()
           WHERE ownline_number_listings.shop_id=EXCLUDED.shop_id`, [ids, shop.shopId, input.listed, user.id]);
-      return { updated: ids.length, listed: input.listed };
+      return { updated: rowCount ?? 0, listed: input.listed };
     });
   }
 
@@ -112,8 +122,7 @@ export class OwnlineListings {
           AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
           AND ($4::int IS NULL AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
             OR n.resource_expires_at>=now()+$4::int*interval '24 hours')
-          AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
-          AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
+          AND ${neverResoldSql('n')}
         ON CONFLICT (number_id) DO UPDATE SET listed=true,updated_by=EXCLUDED.updated_by,updated_at=now()
           WHERE ownline_number_listings.shop_id=EXCLUDED.shop_id`,
       [shop.shopId, shop.connectionId, user.id, pricing?.min_list_days ?? null]);
