@@ -44,7 +44,7 @@
     "db:seed": "npm run db:seed --prefix services/core",
     "ownline:web:dev": "npm run contracts:build && npm run dev --workspace @ownline/ui-react",
     "ownline:web:typecheck": "npm run contracts:build && npm run typecheck --workspace @ownline/ui-react",
-    "ownline:web:build": "npm run contracts:build && npm run build:web --workspace @ownline/ui-react",
+    "ownline:web:build": "npm run contracts:build && npm run build:web --workspace @ownline/ui-react && node apps/ownline-web/scripts/seo-prerender.mjs",
     "ownline:api:dev": "npm run contracts:build && npm run dev:ownline --workspace @linepool/react-backend",
     "ownline:api:start": "npm run start:ownline --workspace @linepool/react-backend",
     "ownline:worker:dev": "npm run contracts:build && npm run dev:ownline:worker --workspace @linepool/react-backend",
