@@ -122,11 +122,12 @@ export class OwnlineAnalytics {
       };
     }));
     if (!rows.length) return 0;
+    const origin = requestOrigin(request);
     const result = await this.db.query(`INSERT INTO ownline_analytics_events
-      (event,source_kind,visitor_id,session_id,user_id,page,referrer_host,first_source,device,lang,props)
-      SELECT event,'WEB',visitor_id,session_id,user_id,page,referrer_host,first_source,device,lang,props
+      (event,source_kind,visitor_id,session_id,user_id,page,referrer_host,first_source,device,lang,props,ip,country)
+      SELECT event,'WEB',visitor_id,session_id,user_id,page,referrer_host,first_source,device,lang,props,$2::inet,$3
       FROM jsonb_to_recordset($1::jsonb) AS x(event text,visitor_id uuid,session_id uuid,user_id uuid,page text,
-        referrer_host text,first_source jsonb,device text,lang text,props jsonb)`, [JSON.stringify(rows)]);
+        referrer_host text,first_source jsonb,device text,lang text,props jsonb)`, [JSON.stringify(rows), origin.ip, origin.country]);
     return result.rowCount ?? 0;
   }
 
@@ -155,12 +156,13 @@ export class OwnlineAnalytics {
       event: event.event, session_id: event.session_id, props: event.props,
       created_at: new Date(now - event.ago_ms).toISOString(),
     }));
+    const origin = requestOrigin(request);
     const result = await this.db.query(`INSERT INTO ownline_analytics_events
-      (event,source_kind,channel,install_id,app_version,platform,device,lang,session_id,user_id,props,created_at)
-      SELECT x.event,'APP','app',$2::uuid,$3,$4,$5,$6,x.session_id,$7::uuid,x.props,x.created_at
+      (event,source_kind,channel,install_id,app_version,platform,device,lang,session_id,user_id,props,created_at,ip,country)
+      SELECT x.event,'APP','app',$2::uuid,$3,$4,$5,$6,x.session_id,$7::uuid,x.props,x.created_at,$8::inet,$9
       FROM jsonb_to_recordset($1::jsonb) AS x(event text,session_id uuid,props jsonb,created_at timestamptz)`,
     [JSON.stringify(rows), batch.install_id, batch.app_version, batch.platform, batch.device ?? null, batch.lang ?? null,
-      session?.user.id ?? null]);
+      session?.user.id ?? null, origin.ip, origin.country]);
     return result.rowCount ?? 0;
   }
 
@@ -249,4 +251,17 @@ export class OwnlineAnalytics {
     }
     return null;
   }
+}
+
+/**
+ * 2026-12-03: where a browser/app batch came from. `request.ip` is the visitor address because nginx restores it from
+ * Cloudflare (set_real_ip_from) and Express trusts only the local proxy (TRUSTED_PROXY_IPS). Country is Cloudflare's
+ * CF-IPCountry header; XX (unknown) and T1 (Tor) are dropped. Admin-only data, never shown to buyers.
+ */
+function requestOrigin(request: OwnlineScopedRequest): { ip: string | null; country: string | null } {
+  const raw = typeof request.ip === 'string' ? request.ip.replace(/^::ffff:/, '') : '';
+  const ip = z.union([z.ipv4(), z.ipv6()]).safeParse(raw).success ? raw : null;
+  const header = String(request.get('CF-IPCountry') ?? '').trim().toUpperCase();
+  const country = /^[A-Z]{2}$/.test(header) && header !== 'XX' && header !== 'T1' ? header : null;
+  return { ip, country };
 }

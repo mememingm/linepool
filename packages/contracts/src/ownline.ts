@@ -760,6 +760,11 @@ export const ownlineAnalyticsPeopleQuerySchema = z.strictObject({
 }).refine(({ from, to }) => from <= to && Date.parse(to) - Date.parse(from) < 90 * 86400000,
   { message: 'Select up to 90 consecutive calendar days', path: ['from'] });
 export type OwnlineAnalyticsPeopleQuery = z.input<typeof ownlineAnalyticsPeopleQuerySchema>;
+/** 2026-12-03: admin-only place and network of a visitor IP (DB-IP Lite); `hosting` = cloud/VPN/crawler network. */
+export const ownlineIpGeoSchema = z.object({
+  country: z.string().nullable(), region: z.string().nullable(), city: z.string().nullable(),
+  asn: z.number().int().nullable(), org: z.string().nullable(), hosting: z.boolean(),
+});
 export const ownlineAnalyticsPeopleSchema = z.object({
   total: analyticsCount,
   people: z.array(z.object({
@@ -767,6 +772,7 @@ export const ownlineAnalyticsPeopleSchema = z.object({
     source: z.string(), device: z.string().nullable(), country: z.string().nullable(), referrer: z.string().nullable(),
     firstSeen: z.string(), lastSeen: z.string(), events: analyticsCount, pages: analyticsCount,
     furthest: analyticsFunnelStep, landing: z.string().nullable(), exitPage: z.string().nullable(),
+    ip: z.string().nullable().optional(), ipCount: analyticsCount.optional(), geo: ownlineIpGeoSchema.nullable().optional(),
   })),
 });
 export type OwnlineAnalyticsPeople = z.infer<typeof ownlineAnalyticsPeopleSchema>;
@@ -775,7 +781,8 @@ export const ownlineAnalyticsTimelineQuerySchema = z.strictObject({
 });
 export const ownlineAnalyticsTimelineSchema = z.object({
   events: z.array(z.object({ at: z.string(), event: z.string(), page: z.string().nullable(), kind: z.string().nullable(),
-    referrer: z.string().nullable(), device: z.string().nullable(), props: z.record(z.string(), z.unknown()) })),
+    referrer: z.string().nullable(), device: z.string().nullable(), props: z.record(z.string(), z.unknown()),
+    ip: z.string().nullable().optional(), country: z.string().nullable().optional(), geo: ownlineIpGeoSchema.nullable().optional() })),
   truncated: z.boolean(),
 });
 export type OwnlineAnalyticsTimeline = z.infer<typeof ownlineAnalyticsTimelineSchema>;
