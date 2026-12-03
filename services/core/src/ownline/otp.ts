@@ -11,7 +11,7 @@ import { ApiFailure } from '../http.js';
 import { safeErrorDetails } from '../error-summary.js';
 import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
 import { reserveOrderNumber } from '../order-numbers.js';
-import { decodeCursor, encodeCursor, isCursorTime, isCursorUuid, lockOwnlineNumber, type SqlClient } from './commerce-common.js';
+import { decodeCursor, encodeCursor, herosmsReservedSql, isCursorTime, isCursorUuid, lockOwnlineNumber, type SqlClient } from './commerce-common.js';
 import { releaseFunding, reserveWithBonus } from './funding.js';
 
 /**
@@ -44,7 +44,7 @@ type OrderRow = { order_id: string; order_number: string; platform_id: string; p
 /**
  * SQL relation of numbers that can be sold for platform `$1`: the official shop's connection, online, unexpired for at
  * least an hour, outside the whole-number pool (not listed, leased, locked or pending release), quota not exhausted,
- * and not already waiting for or sold to that platform.
+ * not reserved for HeroSMS (083), and not already waiting for or sold to that platform.
  */
 export function otpPoolSql(platformRef = '$1') {
   return `SELECT n.id,n.phone_number FROM phone_numbers n
@@ -62,6 +62,8 @@ export function otpPoolSql(platformRef = '$1') {
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id
         AND (q.state='EXHAUSTED' OR (q.remaining IS NOT NULL AND q.remaining<${MIN_QUOTA})))
+      -- HeroSMS exclusivity (083): never sell a HeroSMS pool number (or one within 60 days of leaving it) as a code.
+      AND NOT ${herosmsReservedSql('n.id')}
       AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders o WHERE o.number_id=n.id AND o.platform_id=${platformRef}
         AND o.status IN ('WAITING','SUCCESS'))`;
 }

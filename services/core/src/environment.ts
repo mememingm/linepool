@@ -246,6 +246,22 @@ const schema = z.object({
   // Optional CNAME target shown to agents when they point a domain at the site.
   OWNLINE_DNS_TARGET: z.string().trim().max(253).optional(),
   OWNLINE_DOMAIN_REDIRECT_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  // HeroSMS partner Protocol API (ownline/herosms.ts, migration 083). Off unless HEROSMS_ENABLED=true.
+  HEROSMS_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  /** Key HeroSMS sends in every request to POST /api/partners/herosms (dashboard Settings → Protocol). */
+  HEROSMS_INBOUND_KEY: z.string().trim().min(8).max(512).optional(),
+  /** Key we send in PUSH_SMS to HeroSMS. */
+  HEROSMS_OUTBOUND_KEY: z.string().trim().min(8).max(512).optional(),
+  HEROSMS_API_BASE: z.string().trim().url().refine(value => {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
+  }, 'HEROSMS_API_BASE must be an HTTP(S) origin or prefix without credentials, query or fragment').default('https://api.partnersservices.net'),
+  /** countMap country key; HeroSMS's US entry is id 187 ("USA"). Confirm the exact string with HeroSMS support. */
+  HEROSMS_COUNTRY: z.string().trim().min(1).max(64).default('usa'),
+  /** HeroSMS service codes offered for every pool number (getServicesList codes). */
+  HEROSMS_SERVICES: z.string().default('dr,tg,wa,go,lf,ds,tw,ig').transform(value => [...new Set(value.split(',').map(item => item.trim()).filter(Boolean))])
+    .pipe(z.array(z.string().regex(/^[a-z0-9_]{1,32}$/)).min(1).max(100)),
+  HEROSMS_USER_AGENT: z.string().trim().min(1).max(200).default('OwnLine-HeroSMS/1.0'),
   OWNLINE_MOCK_STOCK_SCENARIO: z.enum(['SUCCESS', 'FAILURE', 'SLOW']).default('SUCCESS'),
   OWNLINE_MOCK_QUOTA_SCENARIO: z.enum(['normal', 'exhausted', 'unknown']).default('normal'),
   PC_MOCK_REFRESH_MODE: z.enum(['SUCCESS', 'REJECTED', 'UNKNOWN']).default('SUCCESS'),
@@ -333,6 +349,14 @@ export class Environment {
       if (!this.values.OWNLINE_FORWARD_SECRET_KEY) throw new Error('Real forwarding requires OWNLINE_FORWARD_SECRET_KEY');
       if (Boolean(this.values.OWNLINE_TELEGRAM_BOT_TOKEN) !== Boolean(this.values.OWNLINE_TELEGRAM_BOT_USERNAME)) {
         throw new Error('OWNLINE_TELEGRAM_BOT_TOKEN and OWNLINE_TELEGRAM_BOT_USERNAME must be configured together');
+      }
+    }
+    if (this.siteId === 'ownline' && this.values.HEROSMS_ENABLED) {
+      if (!this.values.HEROSMS_INBOUND_KEY || !this.values.HEROSMS_OUTBOUND_KEY) {
+        throw new Error('HEROSMS_ENABLED requires HEROSMS_INBOUND_KEY and HEROSMS_OUTBOUND_KEY');
+      }
+      if (this.values.NODE_ENV === 'production' && !this.values.HEROSMS_API_BASE.startsWith('https://')) {
+        throw new Error('Production HEROSMS_API_BASE must use HTTPS');
       }
     }
     if (this.values.LOCAL_SANDBOX) {

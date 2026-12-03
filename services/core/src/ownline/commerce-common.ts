@@ -45,6 +45,19 @@ export function ownlineArea(code: string, count: number, metadata?: Record<strin
   return { code, state, city, available: count };
 }
 
+/** HeroSMS exclusivity (migration 083): days a number stays out of OwnLine sales after it leaves the HeroSMS pool. */
+export const HEROSMS_EXCLUSIVITY_DAYS = 60;
+
+/**
+ * SQL condition: number `numberRef` belongs to HeroSMS (in the pool, in an activation, or within 60 days of leaving the
+ * pool). Every OwnLine allocation path (whole-number sales, holds, listings, trials, one-time codes) must exclude it;
+ * triggers on the allocation tables refuse it as a backstop.
+ */
+export function herosmsReservedSql(numberRef: string) {
+  return `EXISTS (SELECT 1 FROM ownline_herosms_numbers hero WHERE hero.number_id=${numberRef}
+    AND (hero.enabled OR hero.active_activation_id IS NOT NULL OR hero.disabled_at>now()-interval '${HEROSMS_EXCLUSIVITY_DAYS} days'))`;
+}
+
 /**
  * SQL relation for numbers a shop currently sells: the shop's own connection, listed by the agent, online, covered by
  * at least one enabled plan through the PC resource expiry, free, and available. A PC-aligned shop (migration 069)
@@ -77,6 +90,8 @@ export function availableNumbersSql(ignoreOwnerLock = false, belowListing = fals
       AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
       -- One-time codes (079): a number waiting for or sold to a platform never joins the whole-number pool.
       AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
+      -- HeroSMS exclusivity (083): pool numbers and the 60 days after they leave the pool are never sold here.
+      AND NOT ${herosmsReservedSql('n.id')}
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
 }
 

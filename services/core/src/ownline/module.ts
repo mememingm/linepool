@@ -62,6 +62,8 @@ import { OwnlineAppDownloadController, OwnlineAppDownloads } from './app-downloa
 import { OwnlineOtp, OwnlineOtpSweep } from './otp.js';
 import { OwnlineOtpCheckoutController, OwnlineOtpIntentSweep, OwnlineOtpIntents } from './otp-checkout.js';
 import { OwnlineAdminOtpController, OwnlineOtpOrdersController, OwnlineOtpPublicController } from './otp-controller.js';
+import { OwnlineHeroSms, OwnlineHeroSmsPushWorker } from './herosms.js';
+import { OwnlineAdminHeroSmsController, OwnlineHeroSmsProtocolController } from './herosms-controller.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -77,8 +79,8 @@ export function ownlineProviders(environment: Environment): Provider[] {
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns, OwnlineFeedback,
-    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAppDownloads, OwnlineOtp, OwnlineOtpIntents,
-    ...(environment.isWorker ? [OwnlineOtpSweep, OwnlineOtpIntentSweep, OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention] : []),
+    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAppDownloads, OwnlineOtp, OwnlineOtpIntents, OwnlineHeroSms,
+    ...(environment.isWorker ? [OwnlineHeroSmsPushWorker, OwnlineOtpSweep, OwnlineOtpIntentSweep, OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
@@ -121,6 +123,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineAdminHostingContributionController, OwnlineAgentShopPaymentController, OwnlineAdminShopPaymentController, OwnlineNumberPurchaseController,
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
     OwnlineAppDownloadController, OwnlineOtpPublicController, OwnlineOtpOrdersController, OwnlineOtpCheckoutController, OwnlineAdminOtpController,
+    OwnlineHeroSmsProtocolController, OwnlineAdminHeroSmsController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

@@ -1,5 +1,5 @@
 import type { OwnlinePlan } from '@linepool/contracts/ownline';
-import { availableNumbersSql, plansForNumber, planView, type SqlClient } from './commerce-common.js';
+import { availableNumbersSql, herosmsReservedSql, plansForNumber, planView, type SqlClient } from './commerce-common.js';
 
 /**
  * PC-aligned rental terms (migration 069). A shop with a term-pricing row sells the remaining days of the number's
@@ -120,6 +120,7 @@ export async function refillPool(client: SqlClient, pricing: TermPricing, sellab
         AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
         AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id AND q.state='EXHAUSTED')
         AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
+        AND NOT ${herosmsReservedSql('n.id')}
       ORDER BY md5(n.id::text||current_date::text) LIMIT $3
       FOR KEY SHARE OF n SKIP LOCKED)
     INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)

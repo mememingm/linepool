@@ -9,6 +9,7 @@ import { track } from './commerce-analytics.js';
 import { lockOwnlineNumber } from './commerce-common.js';
 import { enqueueOwnlineForwardJobs } from './forwarding.js';
 import { matchOtpMessage } from './otp.js';
+import { enqueueHeroSmsPush } from './herosms.js';
 export type OwnlineDeliveryInput = {
   provider: string;
   externalMessageId: string;
@@ -151,6 +152,9 @@ export class OwnlineDelivery {
       'SELECT id FROM ownline_messages WHERE provider=$1 AND external_message_id=$2',
       [input.provider, input.externalMessageId])).rows[0]?.id;
     if (!messageId) throw new Error('OwnLine message was not stored');
+    // HeroSMS (083): a new SMS on a number in an active HeroSMS activation goes to the durable PUSH_SMS outbox in this
+    // transaction (one indexed INSERT ... SELECT); the worker sends it, so the webhook never waits on HeroSMS.
+    if (inserted) await enqueueHeroSmsPush(client, { messageId, numberId: input.numberId, sender: input.sender, body: input.body, occurredAt });
 
     // A number without a paid lease may be waiting for a one-time code (079); the code goes to that order only.
     if (!period) await matchOtpMessage(client, { numberId: input.numberId, messageId, sender: input.sender, body: input.body, code, occurredAt });
