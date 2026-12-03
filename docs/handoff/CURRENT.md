@@ -1,10 +1,16 @@
 # 今日现场（新会话第一份读物）
 
+> **OwnLine PinClode 短信分域已上线。** 生产 `20261203-pinclode-sms` 的 Worker 已实际连接 `api.pinclode.net`，两条活跃连接完成轮询和号码快照，公网首页、健康及目录返回 200。旧版和配置备份已保留。见 [发布和回滚记录](lp-once-v41-master-plan.md#run-20261203-ownline-pinclode-sms-release)。
+
+> **OwnLine Search Console 已配置。** `sitemap.xml` 读取成功，发现 4 页。已清理 4 条误提交记录。首页已收录，`/otp/`、`/buy/`、`/get/` 的索引请求均获 Google 确认。公开搜索的品牌词和域名样本暂未出现官网。见 [索引记录](lp-once-v41-master-plan.md#run-20261202-ownline-search-console)。
+
+> **Westripa Telegram 社群已建。** `Westripa Community` 为邀请制群，群简介含 `westripa.com`；`@WestripaCommunityBot` 已作为普通成员加入。Telegram Web 已核对群资料和两位成员。见 [建群记录](lp-once-v41-master-plan.md#run-20261201-westripa-telegram-community)。
+
 > **OwnLine 生产压测已完成。** MALAI Airbnb 500 笔真实订单全部自动退款，主动短信与充值均为 0，库存回到 9,058。5 笔/秒两轮无请求错误，10 笔/秒出现 13 个 HTTP 500 和 11 个客户端超时。主要超时集中在当天订单号计数器。见 [生产压测记录](lp-once-v41-master-plan.md#run-20261201-ownline-otp-production-load)。
 
 > **OwnLine 邮箱验证码结账已上线。** 腾讯云 `20261201-otp-email-signin` 发布首页和 `/otp`，旧访客用原浏览器和未注册邮箱保留原订单、钱包；旧会话失效且已付款时走 Telegram 客服核对。切换时旧访客余额与冻结均为 0，1 笔未到账付款保留。见 [发布与回滚](OWNLINE-TENCENT-HANDOFF.md#一次性接码邮箱验证上线2026-12-01)。
 
-> **Hark 只读监控已部署。** 美国 VPS `163.123.236.253` 查询 `ownline-support` 和 Docker，官网腾讯云 `43.153.7.111` 查询 Nginx、API、Worker 和 PostgreSQL。两台均用 `harkmon`，已在主机上验证公钥和状态输出，待 Hark 沙箱发起 SSH 试连。见 [双机监控记录](lp-once-v41-master-plan.md#run-20261201-ownline-hark-monitor)。
+> **Hark 微信长期监控已部署。** 美国 VPS `163.123.236.253` 接受 Hark 公钥登录 `harkmon`，固定返回微信登录状态、容器状态和近期脱敏日志。主机验收显示微信已登录、在线，原 root 临时授权已过期。待 Hark 沙箱用原私钥试连。官网腾讯云的状态监控沿用原入口。见 [微信监控交接](lp-once-v41-master-plan.md#run-20261202-ownline-hark-wechat)。
 
 > **OwnLine 最新进度：** `2ba9302` 已上线，包含 MALAI 识码规则、`36bce0a` 网页打磨和新版平台 Logo。生产库已执行 081，公开目录 27 个平台；API、Worker、Chrome 公网桌面与手机页验证通过。完整回滚恢复 `20261127-ced58b4` 并停用 081 新增的 7 个平台。见 RUN-20261130-ownline-malai-otp-release 和 [回滚步骤](OWNLINE-TENCENT-HANDOFF.md#malai-识码与-27-平台上线2026-11-30)。
 
@@ -14,11 +20,11 @@
 
 > **PingCode 接入资料** 源码在 `D:/PingCode-github`（`main`，`10f36e1`），公开应用 API 文档已导出到 `output/reports/pinclode-application-api.md`。见总文档 RUN-20261119-ownline-32436-01、RUN-20261119-ownline-32436-02。
 
-> **OwnLine 官网运行于腾讯云。** 当前目录 `20261201-otp-email-signin`，公网入口 `https://www.mime.monster/`。[OwnLine 腾讯云部署交接](OWNLINE-TENCENT-HANDOFF.md#一次性接码邮箱验证上线2026-12-01)
+> **OwnLine 官网和发件已切到 `getownline.com`。** 旧 DNS 已由用户暂停，腾讯云旧 OwnLine 站点、Origin 和独立证书续签已停用。Android 0.7.8 已验证下载。PinClode 管理端仍需发布新回调和收信 Webhook。见 [域名迁移交接](OWNLINE-TENCENT-HANDOFF.md#getownlinecom-上线与旧域退役)。
 
 > OwnLine 网页 A 版 Logo 已上线。公网浏览器验证首页浅色和深色页眉、登录页及标签页图标。见 RUN-20261125-ownline-464-logo-release。
 
-> **OwnLine APK 发布传输**沿用本机 SSH 代理 `127.0.0.1:7897` 和交互终端 SCP 进度。已发布的版本为 `0.7.7 (23)`，见 [OwnLine 现场](OWNLINE-CURRENT.md)。
+> **OwnLine Android 0.7.8 (24) 已发布。** 旧域 DNS 已暂停，旧 App 需从 `https://getownline.com/get` 下载覆盖安装；新版使用新域。见 [OwnLine 现场](OWNLINE-CURRENT.md)。
 
 ---
 

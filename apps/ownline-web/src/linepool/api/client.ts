@@ -361,9 +361,9 @@ export function createLinepoolApi(configuration: ApiClientConfiguration = {}) {
     registerEmailRequired(options?: ApiRequestOptions) {
       return request('/auth/register/email-code', dataResponseSchema(z.object({ required: z.boolean() })), options);
     },
-    sendRegisterEmailCode(email: string) {
+    sendRegisterEmailCode(email: string, turnstileToken?: string) {
       return request('/auth/register/email-code', dataResponseSchema(z.object({ sent: z.literal(true), expiresAt: z.string(), resendAfterSeconds: z.number() })),
-        { method: 'POST', body: registerEmailCodeInputSchema.parse({ email }) });
+        { method: 'POST', body: registerEmailCodeInputSchema.parse({ email, ...(turnstileToken ? { turnstileToken } : {}) }) });
     },
     forgotPassword(input: ForgotPasswordInput) {
       return request('/auth/forgot-password', dataResponseSchema(z.object({ accepted: z.literal(true) })), { method: 'POST', body: forgotPasswordInputSchema.parse(input) });

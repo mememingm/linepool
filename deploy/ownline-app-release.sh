@@ -21,7 +21,7 @@ MIN=${2:-0}
 HOST=${OWNLINE_HOST:-ubuntu@43.153.7.111}
 APK=apps/ownline_app/build/app/outputs/flutter-apk/app-release.apk
 DIR=/srv/ownline/downloads/android
-BASE=https://www.mime.monster/download/android
+BASE=https://getownline.com/download/android
 
 BT=$(ls -d "$HOME"/AppData/Local/Android/Sdk/build-tools/* | sort -V | tail -1)
 BADGE=$("$BT/aapt2" dump badging "$APK" | head -1)

@@ -1,8 +1,14 @@
 # OwnLine 今日现场（OwnLine 会话的第一份读物）
 
+> **OwnLine 已迁至新服务器 `8.218.73.2`（2026-12-02，用户授权迁移）：** 新机为 Ubuntu 24.04.2 LTS（2 核 / 3.4 GiB / 49 GB），已装 PostgreSQL 18.7、Node v24.21.0、Nginx 1.24、Certbot 2.9，同步了 `20261202-turnstile-sms`、Android APK 下载目录、`/etc/ownline/runtime.env`、Let's Encrypt 证书与 systemd 服务。旧机 `43.153.7.111` 的 `ownline-api`/`ownline-worker`/`ownline-backup.timer` 已停止并禁用（留有迁移前备份 `/srv/ownline/backups/pre-migration-20261202.dump`）。新机单事务恢复 `ownline_sandbox`（17 用户、12,026 号码、43 订单、37 租约、71 条迁移完全一致）并设置 `app.site_id='ownline'`。公网 `8.218.73.2:443` 实测 `/api/health` ok/ok/real、`/api/ownline/site` 带 `turnstileSiteKey`、无 token 登录 400 `TURNSTILE_REQUIRED`、`/ /login /otp /get /download/android/latest.json` 全部 200。**待用户操作**：在 Cloudflare DNS 将 `getownline.com`（`@`）和 `www` 的 A 记录由 `43.153.7.111` 改为 `8.218.73.2`。
+
+> **Turnstile 人机验证 + 代理只看已售号码 + 短信短号排版与 X 识码已上线（2026-12-02，用户授权部署；未提交）：** 合并了 `feat/analytics-drill`（含 `/app/support`、`/app/feedback`、数据钻取与购号修复），新版本 `/srv/ownline/releases/20261202-turnstile-sms`（基于 `20261202-home-refocus` 复制后替换 contracts/core/web-dist，无数据库迁移）。`/etc/ownline/runtime.env` 已写入 `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY`（备份 `/etc/ownline/runtime.env.bak-20261202-turnstile`），Nginx CSP 无需改动。线上验证：`health` ok/ok/real，`/api/ownline/site` 返回 `turnstileSiteKey`，无 token 调用 `POST /api/auth/login` 返回 400 `TURNSTILE_REQUIRED`，`/login` 200，`ownline-api` 与单一 `ownline-worker` 均为 active。回滚：还原 `runtime.env.bak-20261202-turnstile`、`current` 指回 `20261202-home-refocus` 并重启两个服务。见 [2026-12-02 上线记录](OWNLINE-TENCENT-HANDOFF.md#turnstile-人机验证与短信体验优化2026-12-02)。
+
+> **官网已切到 `https://getownline.com/`。** 用户已暂停旧域 DNS，腾讯云也已停用旧 OwnLine 站点。Resend 发件、Epusdt 新回调和 Android 0.7.8 (24) 已切换。旧 App 从 `https://getownline.com/get` 下载覆盖安装。腾讯云 PinClode 路由已迁移，待管理端发布新回调和收信 Webhook。见 [域名上线与旧域退役](OWNLINE-TENCENT-HANDOFF.md#getownlinecom-上线与旧域退役)。
+
 > **生产一次性接码压测完成。** 500 笔 MALAI Airbnb 订单全部自动退款，0 主动短信、0 充值、9 条自然来信且无匹配成交。25 个专用账号已停用，会话撤销、赠送金回收。5 笔/秒两轮零错误，10 笔/秒因数据库行锁等待未通过。见 [生产压测记录](lp-once-v41-master-plan.md#run-20261201-ownline-otp-production-load)。
 
-> **一次性接码邮箱验证已上线。** 当前 `20261201-otp-email-signin`，首页中英文文案与 `/otp` 同步。旧访客仍可用有效原浏览器会话验证未注册邮箱，沿用原账号和钱包；旧会话失效且已付款时走 Telegram 客服。已核对公网首页、390px 邮箱弹窗、27 平台和 API/Worker。回滚至 `20261130-web-support` 并重启 API/Worker 即可。详见 RUN-20261201-ownline-otp-email-signin。
+> **一次性接码邮箱验证已上线。** 随 `20261201-otp-email-signin` 发布，首页中英文文案与 `/otp` 同步。旧访客仍可用有效原浏览器会话验证未注册邮箱，沿用原账号和钱包；旧会话失效且已付款时走 Telegram 客服。发布时核对了公网首页、390px 邮箱弹窗、27 平台和 API/Worker。详见 RUN-20261201-ownline-otp-email-signin。
 
 > **客服入口与公司官网（Web 已上线）** 腾讯云 `20261130-web-support` 发布官网页脚、买家设置、取码和充值异常页的 `@ownlinekefubot` 入口，以及页脚「合作」栏的 `westripa.com` 链接。Chromium 公网验证两个外链。Android 源码保留，按用户要求暂不发 APK，线上仍为 0.7.7 (23)。回滚 Web 指回 `20261130-2ba9302`，见 RUN-20261130-ownline-support-web-release。
 
@@ -234,7 +240,7 @@
 
 ## 6. 当前运行现场
 
-- **当前以腾讯云 `43.153.7.111` 为准。** 公网 `https://www.mime.monster/`，发布目录 `/srv/ownline/current`，API `127.0.0.1:3030`，PostgreSQL `127.0.0.1:5432/ownline_sandbox`，Nginx 负责静态页面与 HTTPS。API 和唯一 Worker 由 systemd 管理。以下 Box 与原机条目供历史参考。
+- **当前以腾讯云 `43.153.7.111` 为准。** 公网 `https://getownline.com/`，发布目录 `/srv/ownline/current`，API `127.0.0.1:3030`，PostgreSQL `127.0.0.1:5432/ownline_sandbox`，Nginx 提供静态页面与 HTTPS。API 和唯一 Worker 由 systemd 管理。以下 Box 与原机条目供历史参考。
 - 历史 Box 局域网入口为 `https://192.168.0.101/`，由本机 `ownline-box-lan-relay` 转发。当前站点和 PinClode 登录回调以腾讯云域名为准。
 
 - 18:03 已按用户要求启动 OwnLine Worker。`proc://ownline-worker-30532` 的 Node PID 为 32892，当时仅一个 OwnLine Worker，已连接 15433。18:01 核对时 3030、3043 均无监听。

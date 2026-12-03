@@ -454,12 +454,13 @@ function Messages({ pcSession, owners }: { pcSession: PcSession | undefined; own
   const [page, setPage] = useState(1);
   const [term, setTerm] = useState('');
   const [codesOnly, setCodesOnly] = useState(false);
+  const [soldOnly, setSoldOnly] = useState(false);
   const [waitingUntil, setWaitingUntil] = useState<string | null>(null);
   const [waitError, setWaitError] = useState<unknown>(null);
   const [, setTick] = useState(0);
   useEffect(() => setNumberId(numberParam), [numberParam]);
   const waiting = !!waitingUntil && new Date(waitingUntil).getTime() > Date.now();
-  const messages = useLoad(signal => api.pcMessages({ numberId: numberId || undefined, page }, signal), [numberId, page], waiting ? 5000 : 12000);
+  const messages = useLoad(signal => api.pcMessages({ numberId: numberId || undefined, soldOnly, page }, signal), [numberId, soldOnly, page], waiting ? 5000 : 12000);
   const items = messages.data?.items ?? [];
   const totalItems = messages.data?.totalItems ?? 0;
   const pages = Math.max(1, messages.data?.totalPages ?? 1);
@@ -475,6 +476,7 @@ function Messages({ pcSession, owners }: { pcSession: PcSession | undefined; own
     return next;
   };
   useEffect(() => { seen.current = null; setFresh(new Set()); setWaitingUntil(null); setPage(1); }, [numberId]);
+  useEffect(() => { seen.current = null; setFresh(new Set()); setPage(1); }, [soldOnly]);
   useEffect(() => { seen.current = null; setFresh(new Set()); }, [page]);
   useEffect(() => {
     if (!messages.data) return;
@@ -497,6 +499,18 @@ function Messages({ pcSession, owners }: { pcSession: PcSession | undefined; own
   const list = items.filter(m => (!codesOnly || m.verificationCode) && (!t || m.body.toLowerCase().includes(t) || m.sender.toLowerCase().includes(t) || digits(m.phoneNumber).includes(digits(t) || '§')));
   const left = waitingUntil ? Math.max(0, new Date(waitingUntil).getTime() - Date.now()) : 0;
   const numbersList = pcSession?.numbers ?? [];
+  const visibleNumbers = soldOnly && owners.size > 0 ? numbersList.filter(n => Boolean(owners.get(digits(n.phoneNumber)))) : numbersList;
+  const toggleSoldOnly = () => {
+    const next = !soldOnly;
+    setSoldOnly(next);
+    if (next && numberId && owners.size > 0) {
+      const selected = numbersList.find(n => n.id === numberId);
+      if (selected && !owners.get(digits(selected.phoneNumber))) {
+        setNumberId('');
+        window.history.replaceState(null, '', '/agent/messages');
+      }
+    }
+  };
   return <>
     <PageHead eyebrow={L('工具', 'Tools')} title={L('短信取码', 'Messages')} lead={L('自己连接下的号码收到的短信。等待新验证码时页面会加快刷新；本站只收不发。', 'Messages received by numbers on your connection. Refresh speeds up while waiting for a code. Receive-only.')}
       actions={<Button variant={waiting ? 'ghost' : 'primary'} onClick={() => void toggleWait()}><Radio size={15} aria-hidden="true" />{waiting ? L(`停止等待 · ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`, `Stop waiting · ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`) : L('等待新验证码', 'Wait for a code')}</Button>} />
@@ -504,8 +518,9 @@ function Messages({ pcSession, owners }: { pcSession: PcSession | undefined; own
     <section className="oc-panel">
       <div className="oc-toolbar">
         <select className="oc-select" aria-label={L('号码', 'Number')} value={numberId} onChange={event => { setNumberId(event.target.value); window.history.replaceState(null, '', event.target.value ? `/agent/messages?numberId=${event.target.value}` : '/agent/messages'); }}>
-          <option value="">{L(`全部号码（${numbersList.length}）`, `All numbers (${numbersList.length})`)}</option>{numbersList.map(n => <option key={n.id} value={n.id}>{formatPhone(n.phoneNumber)}</option>)}</select>
+          <option value="">{soldOnly ? L(`全部已售号码（${visibleNumbers.length}）`, `All sold numbers (${visibleNumbers.length})`) : L(`全部号码（${numbersList.length}）`, `All numbers (${numbersList.length})`)}</option>{visibleNumbers.map(n => <option key={n.id} value={n.id}>{formatPhone(n.phoneNumber)}</option>)}</select>
         <button type="button" className="oc-chip" aria-pressed={codesOnly} onClick={() => setCodesOnly(v => !v)}><KeyRound size={13} aria-hidden="true" />{L('只看验证码', 'Codes only')}</button>
+        <button type="button" className="oc-chip" aria-pressed={soldOnly} onClick={toggleSoldOnly}><Users size={13} aria-hidden="true" />{L('只看已售号码', 'Sold numbers only')}</button>
         <span className="oc-grow" />
         {waiting && <Pill tone="info"><Radio size={12} aria-hidden="true" />{L('正在等待新短信', 'Waiting for new messages')}</Pill>}
         <span className="ol-muted" style={{ fontSize: 12 }}>{L(`搜索仅限第 ${current} / ${pages} 页`, `Search covers page ${current} of ${pages} only`)}</span>
@@ -513,7 +528,7 @@ function Messages({ pcSession, owners }: { pcSession: PcSession | undefined; own
       </div>
       {messages.error ? <div className="oc-panel-body"><ErrorBox error={messages.error} onRetry={messages.reload} /></div> : !messages.data ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
         : list.length ? <div className="oc-feed">{list.map(m => <MessageRow key={m.id} m={m} ago={ago} fresh={fresh.has(m.id)} owners={owners} />)}</div>
-          : <Empty icon={MessageSquare} title={totalItems ? L('本页没有匹配的短信', 'No matching messages on this page') : L('还没有短信', 'No messages yet')} desc={totalItems ? L('换个关键词、取消"只看验证码"，或翻到其他页。', 'Try another keyword, turn off "Codes only", or open another page.') : L('号码收到短信后会出现在这里，可以点上方"等待新验证码"。', 'Messages appear here once received — or tap "Wait for a code" above.')} />}
+          : <Empty icon={MessageSquare} title={totalItems ? L('本页没有匹配的短信', 'No matching messages on this page') : soldOnly ? L('已售号码还没有短信', 'No messages on sold numbers') : L('还没有短信', 'No messages yet')} desc={totalItems ? L('换个关键词、取消"只看验证码"，或翻到其他页。', 'Try another keyword, turn off "Codes only", or open another page.') : soldOnly ? L('当前已售出的号码还没有收到短信，或可以取消"只看已售号码"查看全部短信。', 'Sold numbers have not received messages yet — or turn off "Sold numbers only" to see all messages.') : L('号码收到短信后会出现在这里，可以点上方"等待新验证码"。', 'Messages appear here once received — or tap "Wait for a code" above.')} />}
       <Pager page={current} pages={pages} total={totalItems} unit={L('条短信', 'messages')} onPage={setPage} />
     </section>
   </>;

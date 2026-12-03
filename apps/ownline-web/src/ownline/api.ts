@@ -246,8 +246,8 @@ export const api = {
   otpOrder: (id: string, signal?: AbortSignal) => request(`/ownline/otp/orders/${encodeURIComponent(id)}`, OTP.order, { signal }).then(r => r.data),
   otpBuy: (input: { platformId: string; quoteVersion: number }, key: string) => request('/ownline/otp/orders', OTP.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),
   // email-code sign-in on /otp (new email = new account)
-  emailSignInCode: (email: string) => request('/auth/email-signin/code', data(z.object({ sent: z.literal(true), expiresAt: z.string(), resendAfterSeconds: z.number() })),
-    { method: 'POST', body: { email }, anyUser: true }).then(r => r.data),
+  emailSignInCode: (email: string, turnstileToken?: string) => request('/auth/email-signin/code', data(z.object({ sent: z.literal(true), expiresAt: z.string(), resendAfterSeconds: z.number() })),
+    { method: 'POST', body: { email, ...(turnstileToken ? { turnstileToken } : {}) }, anyUser: true }).then(r => r.data),
   emailSignIn: (email: string, emailCode: string, claimGuest: boolean) => request('/auth/email-signin', data(userSchema),
     { method: 'POST', body: { email, emailCode, ...(claimGuest ? { claimGuest: true } : {}) }, anyUser: true }).then(r => r.data),
   otpCheckout: (input: { platformId: string; quoteVersion: number }, key: string) => request('/ownline/otp/checkout', R.otpCheckout, { method: 'POST', body: input, idempotent: key, anyUser: true }).then(r => r.data),
@@ -292,8 +292,8 @@ export const api = {
   /** Imported messages per day in the browser's time zone, for the console trend chart. */
   pcMessagesDaily: (days: number, signal?: AbortSignal) => request(`/pc/messages/daily${q({ days, tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`, z.object({ data: z.array(z.object({ day: z.string(), count: z.number() })) }), { signal }).then(r => r.data),
   /** One server page of messages; `totalItems`/`totalPages` describe every message on the connection. */
-  pcMessages: (input: { numberId?: string; page?: number } = {}, signal?: AbortSignal) =>
-    request(`/pc/messages${q({ numberId: input.numberId, page: input.page ?? 1, pageSize: 50 })}`, paginatedResponseSchema(pcMessageSchema), { signal, smsRead: 'number' })
+  pcMessages: (input: { numberId?: string; soldOnly?: boolean; page?: number } = {}, signal?: AbortSignal) =>
+    request(`/pc/messages${q({ numberId: input.numberId, soldOnly: input.soldOnly ? 'true' : undefined, page: input.page ?? 1, pageSize: 50 })}`, paginatedResponseSchema(pcMessageSchema), { signal, smsRead: 'number' })
       .then(r => ({ items: r.data, page: r.pagination.page, pageSize: r.pagination.pageSize, totalItems: r.pagination.totalItems, totalPages: r.pagination.totalPages })),
   /** `expectedWaitingUntil` scopes a stop to the wait the caller saw, so a stale cleanup cannot end a newer wait. */
   pcWait: (numberId: string | null, waiting: boolean, expectedWaitingUntil?: string | null) =>
@@ -422,6 +422,7 @@ export function errorText(error: unknown): string {
     DOMAIN_NOT_FOUND: L('域名不存在，请刷新列表', 'Domain not found; refresh the list'), DOMAIN_STATE: L('域名状态已变化，请刷新后操作', 'The domain status changed; refresh before continuing'), DOMAIN_NOT_VERIFIED: L('尚未查到匹配的 TXT 记录，请核对名称和值并等待 DNS 生效后重试', 'The matching TXT record was not found; check its name and value, allow DNS to update, then retry'),
     UNSUPPORTED_IMAGE: L('请选择 PNG、JPEG、WebP 或 ICO 图片', 'Choose a PNG, JPEG, WebP or ICO image'), IMAGE_TOO_LARGE: L('图片不能超过 512 KB', 'The image must be no larger than 512 KB'), BUYER_NOT_FOUND: L('找不到本店买家，请刷新列表', 'Buyer not found in this shop; refresh the list'),
     AGENT_REQUIRED: L('请先使用代理账号登录', 'Sign in with your agent account first'), SHOP_PROFILE_REQUIRED: L('请先保存店铺资料，再上传品牌图片', 'Save your shop profile before uploading brand images'),
+    TURNSTILE_REQUIRED: L('请先完成人机验证', 'Please complete the human verification first'), TURNSTILE_FAILED: L('人机验证未通过或已过期，请重试', 'Human verification failed or expired; please try again'), TURNSTILE_UNAVAILABLE: L('人机验证服务暂时不可用，请稍后重试', 'Verification service is temporarily unavailable; please retry'),
   };
   return messages[error.code] ?? (error.status >= 500 ? L('服务暂不可用，请稍后重试', 'Service unavailable, please try again later') : L(`操作没有完成（${error.code}）`, `Something went wrong (${error.code})`));
 }

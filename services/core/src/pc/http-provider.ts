@@ -28,9 +28,9 @@ export class PcHttpProvider {
   get capabilities(): PcCapability[] {
     return siteCapabilities(this.environment.siteId, this.environment.values.PC_NUMBER_CAPABILITIES);
   }
-  private endpoint(path: string, query?: Record<string, string>) {
-    if (this.environment.values.PC_MODE !== 'real' || !this.environment.values.PC_BASE_URL) throw new PcHttpFailure('REJECTED', 'PC_REAL_UNAVAILABLE');
-    const url = new URL(`${this.environment.values.PC_BASE_URL.replace(/\/+$/, '')}${path}`);
+  private endpoint(path: string, query?: Record<string, string>, baseUrl = this.environment.values.PC_BASE_URL) {
+    if (this.environment.values.PC_MODE !== 'real' || !baseUrl) throw new PcHttpFailure('REJECTED', 'PC_REAL_UNAVAILABLE');
+    const url = new URL(`${baseUrl.replace(/\/+$/, '')}${path}`);
     for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
     return url;
   }
@@ -44,8 +44,10 @@ export class PcHttpProvider {
     if (!result.success) throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_INVALID');
     return result.data;
   }
-  private async request(path: string, options: { token?: string; body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[] } = {}) {
-    const url = this.endpoint(path, options.query);
+  private async request(path: string, options: {
+    token?: string; body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[]; baseUrl?: string;
+  } = {}) {
+    const url = this.endpoint(path, options.query, options.baseUrl);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
@@ -169,7 +171,10 @@ export class PcHttpProvider {
   }
   async messages(accessToken: string, input: { cursor?: string; createdAfter?: string }) {
     const result = this.parse(z.object({ data: z.array(pingCodeSmsSchema), page: pingCodePageSchema }),
-      await this.request('/api/app/v1/sms', { token: accessToken, query: { limit: '100', direction: 'INBOUND', ...input } }));
+      await this.request('/api/app/v1/sms', {
+        token: accessToken, query: { limit: '100', direction: 'INBOUND', ...input },
+        baseUrl: this.environment.siteId === 'ownline' ? this.environment.values.OWNLINE_PC_SMS_BASE_URL : undefined,
+      }));
     return { messages: result.data.filter(sms => sms.direction === 'INBOUND').map(sms => mapPingCodeInbound(sms)), page: result.page };
   }
   private sms(value: unknown): PcSmsResult {

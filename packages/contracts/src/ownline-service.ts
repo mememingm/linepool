@@ -13,7 +13,7 @@ const KNOWN: Array<[name: string, pattern: RegExp]> = [
   ['Facebook', /\bfacebook\b/i],
   ['Messenger', /\bmessenger\b/i],
   ['TikTok', /\btik\s?tok\b/i],
-  ['X (Twitter)', /\btwitter\b/i],
+  ['X (Twitter)', /\btwitter\b|\bX\s+App\b/i],
   ['Discord', /\bdiscord\b/i],
   ['Snapchat', /\bsnapchat\b/i],
   ['WeChat', /\bwechat\b|微信/i],
@@ -87,13 +87,14 @@ export function ownlineSmsService(body: string): string | null {
  * How to show who sent an SMS: the service name when the text names one, otherwise the sender itself, with short
  * codes labelled so a bare "28440" doesn't look like a phone number.
  */
-export function ownlineSenderLabel(sender: string, body: string): { label: string; service: string | null; detail: string } {
+export function ownlineSenderLabel(sender: string, body: string): { label: string; service: string | null; detail: string; isShortCode: boolean } {
   const service = ownlineSmsService(body);
   const digits = sender.replace(/\D/g, '');
   const isNumber = digits.length > 0 && /^[\d\s+()-]+$/.test(sender);
+  const isShortCode = isNumber && digits.length <= 6;
   const us = digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits.length === 10 ? digits : null;
   const detail = !isNumber ? sender.trim()
-    : digits.length <= 6 ? `短号码 ${digits}`
+    : isShortCode ? `发件短号 ${digits}`
       : us ? `+1 (${us.slice(0, 3)}) ${us.slice(3, 6)}-${us.slice(6)}` : `+${digits}`;
-  return { label: service ?? detail, service, detail };
+  return { label: service ?? detail, service, detail, isShortCode };
 }

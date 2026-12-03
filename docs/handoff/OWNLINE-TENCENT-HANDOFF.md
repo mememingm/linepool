@@ -1,6 +1,6 @@
 # OwnLine 腾讯云部署交接
 
-OwnLine 已从 Simular Box 切换到腾讯云，当前站点是 **[https://www.mime.monster/](https://www.mime.monster/)**。后续发布和运维以腾讯云为目标。切换时 Simular 账号列表已无 `main`，腾讯云随后启动唯一的 OwnLine Worker。原局域网入口 `https://192.168.0.101/` 和 Box CLI 发布流程属于历史部署。
+OwnLine 官网运行在腾讯云，正式入口是 **[https://getownline.com/](https://getownline.com/)**。`www.getownline.com` 跳到裸域。旧域名的兼容入口和退役条件见下方。原局域网入口 `https://192.168.0.101/` 和 Box CLI 发布流程属于历史部署。
 
 ## 服务器和服务
 
@@ -8,18 +8,18 @@ OwnLine 已从 Simular Box 切换到腾讯云，当前站点是 **[https://www.m
 | --- | --- |
 | 腾讯云实例 | 硅谷轻量应用服务器 `43.153.7.111`，Ubuntu 26.04 LTS x86_64，2 核、2 GB 内存 |
 | SSH | `ssh ubuntu@43.153.7.111`，使用已绑定的 SSH 密钥 |
-| DNS | `www.mime.monster` 的 A 记录指向 `43.153.7.111` |
+| DNS | Cloudflare 代理 `getownline.com`、`www.getownline.com`，两条 A 记录均指向 `43.153.7.111` |
 | 公网入口 | Nginx 在 TCP `80` 和 `443` 提供服务。`80` 保留 ACME 验证路径，其余请求跳转 HTTPS。腾讯云实例防火墙已允许公网 IPv4 访问 `443` |
-| TLS | Let’s Encrypt 已签发 `www.mime.monster` 证书，由 `certbot.timer` 定期续签，部署钩子重载 Nginx |
-| 线上版本 | `20261201-otp-email-signin`，`/srv/ownline/current` 指向相应发布目录，公开一次性接码目录有 27 个平台 |
-| 前端 | Nginx 提供 `/srv/ownline/current/apps/ownline-web/web-dist`，站点配置 `/etc/nginx/sites-available/ownline` |
+| TLS | Let’s Encrypt 证书覆盖 `getownline.com` 和 `www.getownline.com`，由 `certbot.timer` 定期续签，部署钩子重载 Nginx |
+| 线上版本 | `20261201-getownline-web`，API 沿用 `20261201-buyfix-a91ce54` |
+| 前端 | Nginx 提供 `/srv/ownline/current/apps/ownline-web/web-dist`，正式站点配置 `/etc/nginx/sites-available/ownline-getownline` |
 | API | `ownline-api.service`，监听 `127.0.0.1:3030`，由 Nginx 转发 `/api/` |
 | Worker | `ownline-worker.service`，运行用户 `ownline`，只保留一个实例 |
 | 运行时 | Node.js `24.21.0`，路径 `/opt/ownline/node/bin/node`。API 也以 `ownline` 用户运行 |
 | 数据库 | PostgreSQL 18，服务 `postgresql@18-main.service`，应用连接 `127.0.0.1:5432/ownline_sandbox`，应用角色 `ownline_app`，属主 `ownline_owner` |
 | 私有配置 | `/etc/ownline/runtime.env`，由 API 和 Worker 读取。数据库口令、PinClode 应用密钥和 Webhook 加密密钥留在该文件中 |
 
-运行模式为 `NODE_ENV=production`、`SITE_ID=ownline`、`LOCAL_SANDBOX=false`、`PC_MODE=real`、`PC_WORKER_SCOPE=agents`。`WEB_ORIGIN`、`SELF_SERVICE_ORIGINS` 和 `OWNLINE_PUBLIC_BASE_URL` 均使用 `https://www.mime.monster`。生产模式下模拟充值入口关闭，真实支付仍待配置。API 和 PostgreSQL 仅监听回环，腾讯云防火墙无需放行 `3030` 或 `5432`。
+运行模式为 `NODE_ENV=production`、`SITE_ID=ownline`、`LOCAL_SANDBOX=false`、`PC_MODE=real`、`PC_WORKER_SCOPE=agents`。`WEB_ORIGIN`、`SELF_SERVICE_ORIGINS`、`OWNLINE_PUBLIC_BASE_URL`、Epusdt 新订单通知和返回地址使用 `https://getownline.com`。API 和 PostgreSQL 仅监听回环。
 
 ## 数据来源和切换验收
 
@@ -27,16 +27,17 @@ OwnLine 已从 Simular Box 切换到腾讯云，当前站点是 **[https://www.m
 
 切换时确认 Nginx、API、Worker、PostgreSQL 均为 `active`，浏览器可加载公网首页，`/api/health`、`/api/ownline/site`、`/api/ownline/catalog/summary` 均返回 `200`。直接打开缺少授权参数的登录回调会返回 `303`，跳到新域名的 `/agent?authError=PC_STATE_INVALID`。这个结果确认回调路由可达，完整登录要等用户登记新域名后实测。
 
-## PinClode 待用户操作
+## PinClode 回调迁移
 
 | PinClode OwnLine 应用字段 | 值 |
 | --- | --- |
-| 应用首页 URL | `https://www.mime.monster/` |
-| 登录回调 URL | `https://www.mime.monster/api/pc/auth/callback` |
+| 应用首页 URL | `https://getownline.com/` |
+| 登录回调 URL | `https://getownline.com/api/pc/auth/callback` |
+| 应用级收信 Webhook | `https://getownline.com/api/ownline/webhooks/pingcode-app` |
 
-用户自行登记上述地址。切换时账号 `1`、`18`、`36` 的旧刷新令牌均被拒绝，状态为 `REAUTH_REQUIRED / REFRESH_REJECTED`。优先让官方店账号 `18` 从公网新站点「通过 PC 登录」重新授权，随后查看 Worker 的同步时间和收件记录。账号 `1`、`36` 如需继续同步，也分别重新授权。
+腾讯云 `PC_AUTH_CALLBACK_URL` 已切到新域，`/agent` 在本域打开。待管理员在 PinClode「应用服务 → 应用管理」发布首页和登录回调，再在「收信 Webhook」保存新接收地址并沿用原签名密钥。公网缺状态回调返回 303，签名测试事件返回 200。真实登录、PinClode 出站测试和正常推送待平台侧验收。
 
-数据库中有一条自定义 Webhook 地址，优先于系统生成的新域名地址。启用推送时，从 OwnLine 的「短信推送」页面取对应账号的完整回调地址，并同步更新 OwnLine 保存值和 PinClode 的推送配置。
+生产库只读核对时没有已启用且手工指向旧域的账号级 Webhook 地址。
 
 ## 接手后的常用操作
 
@@ -47,7 +48,7 @@ ssh ubuntu@43.153.7.111
 readlink -f /srv/ownline/current
 systemctl is-active nginx ownline-api.service ownline-worker.service postgresql@18-main.service certbot.timer
 sudo journalctl -u ownline-api.service -u ownline-worker.service -n 80 --no-pager
-curl -fsS https://www.mime.monster/api/health
+curl -fsS https://getownline.com/api/health
 ```
 
 已授权发布时，从本地仓库根构建 `npm run api:build` 和 `npm run build:web --workspace @ownline/ui-react`，把 API、共享契约和前端静态产物上传到腾讯云的新版本目录。依赖按发布版本的锁文件安装，切换 `/srv/ownline/current` 前保留上一版。切换后重启 `ownline-api.service` 和 `ownline-worker.service`，核对 API 健康、前端资源和 Worker 启动日志。涉及版本回退或维护时，确保同一 PinClode 应用始终只有一个 Worker。数据库迁移或导入以另行授权的具体目标为准。
@@ -353,3 +354,44 @@ ROLLBACK
 - `api:build`、OwnLine Web build 和 `tsc --noEmit` 通过。公网发布入口 `assets/index-BFV-fGY_.js`，前版入口仍返回 200。Chromium 390px 验证首页新文案及点击 Google 付款后出现邮箱验证弹窗。公开目录 27 项，匿名结账 401，无有效验证码的登录请求 400，API 健康 `ok/ok/real`，Worker 运行中。用户已做业务测试，本次发布核验未触发真实邮件或付款。
 - 回滚时确认 `current` 仍指向本次发布，再原子切回 `/srv/ownline/releases/20261130-web-support` 并重启 `ownline-api` 与 `ownline-worker`。已绑定的邮箱和原钱包数据随数据库保留。
 
+## getownline.com 域名切换准备
+
+- 用户要求把 OwnLine 官网切到 `getownline.com`。Cloudflare 已是权威 DNS。查询时裸域无 A 记录，`www` 不存在。控制台要求登录，当前会话没有 DNS 管理权限。
+- 腾讯云已启用 `/etc/nginx/sites-available/ownline-getownline` 的 HTTP 配置。两个域名的 `/.well-known/acme-challenge/` 读取 `/var/www/ownline-acme`，其余路径在准备阶段返回 404。`nginx -t` 通过，双域名在源站读取临时挑战文件成功，公网 TCP 80 可达。原官网 API 健康正常，Nginx、API、Worker 均 active。
+- DNS 接续时在 Cloudflare 添加 `@` 和 `www` 两条 A 记录，均指向 `43.153.7.111`，选择 **DNS only**。权威解析生效后，沿用 Certbot webroot 为两个名字签一张证书，再启用裸域 HTTPS 和 `www` 跳转。
+- 旧域名仍承载 Android API、更新下载、访客会话、PinClode 登录与收信回调、Epusdt 通知和代理店。PinClode 的登录状态 Cookie 绑定发起登录的域名，换主域时应保留旧域完整授权路径，直到新的回调在 PinClode 登记。验收新域首页、`/otp`、官方站点范围、目录及旧入口后再启用官网跳转。
+- 准备配置可通过停用 `/etc/nginx/sites-enabled/ownline-getownline` 并运行 `nginx -t` 后重载撤销。记录见 `RUN-20261201-ownline-22244-domain-prep`。
+
+## getownline.com 上线与旧域退役
+
+- 用户在 Cloudflare 加入裸域和 `www` 的 A 记录并开启代理。两条记录都通过 HTTP-01，Certbot 签发双域证书，有效期至 2027-03-01。`www` 和 HTTP 均 301 到新域 HTTPS，保留路径和查询参数。新站只信任 Cloudflare 官方网段传入的访客 IP，已在源站日志验证。新域为官方站点，首页、`/otp`、`/get`、27 项一次性接码目录、API 健康及未经登录的访问守卫通过；Chromium 实际打开首页和 `www` 下的 `/otp`。
+- Epusdt 新通知与返回路径、重置密码默认地址、OwnLine 公共链接使用新域。DNS 停用前，新旧 Epusdt POST 路由均可达，空请求返回 415。生产检查曾有 1 笔待处理充值，未创建真实订单或直接写业务库。
+- 用户导入了四条 Resend 邮件记录，Cloudflare 两台权威 DNS 均已提供记录，Resend 显示全部 `verified`。生产 `SMTP_FROM='noreply@getownline.com'`，SMTP 连接和认证通过，未发送实测邮件。备份 `/etc/ownline/getownline-smtp-aLRJZ6xx/`。PinClode 运行时回调和 `/agent` 已改为新域，备份 `/etc/ownline/getownline-pc-MQFiZ0kL/`，管理端发布待核实。
+- 生产无启用的代理店或生效的代理自定义域。已清空 `OWNLINE_SHOP_BASE_DOMAINS`，官方站点接口返回 `shopBaseDomain: null`。启用新代理默认地址前先接入 `*.getownline.com` 和可续期证书。配置备份 `/etc/ownline/getownline-shop-base-CvOBov3Z/`。
+- Android 0.7.8 (24) 已发行，和 0.7.7 的发布签名一致，编译产物指向新域，公网清单及下载 SHA-256 一致。已停用旧 DNS 的情况下，旧 App 从 `https://getownline.com/get` 下载覆盖安装，需要时用原账号重新登录。新版尚未做真机覆盖试装。
+- 官网下载二维码已发布到 `20261201-getownline-web`。生产构建、117 个上游文件完整性、归档 SHA-256 与 Chromium 下载区域通过。需要撤销这一项时，可将 `current` 切回 `20261201-buyfix-a91ce54`，无需重启服务。
+- 用户暂停阿里云旧域 DNS 后，腾讯云已停用 OwnLine 的旧 `www`、裸域和通配站点，归档旧 `www.mime.monster` 的 Certbot 续签配置，并移除旧 Host 和 Origin。源站 API 的旧 Host 返回 404，公网新官网、`www` 跳转、代理入口、27 项目录、APK 清单和服务健康均通过。下线备份 `/etc/ownline/retired-mime-Wk0etWAd/`，包含三条站点软链接、旧续签配置、运行配置和新站配置。Duplex 独立站点仍使用旧泛域证书，保留其配置和证书。代理店部署脚本现在从新官网的 HTTPS 块生成配置，已检查 Bash 语法与仅提取一个站点块。
+- 域名切换前备份在 `/etc/ownline/getownline-cutover-20261201-172730-S4X198/`，包含 `runtime.env` 和两个站点文件。需要回滚时还原相应文件，`nginx -t` 通过后重载，若修改环境文件则重启 API 和 Worker。记录 `RUN-20261201-ownline-22244-domain-cutover`。
+
+## Turnstile 人机验证与短信体验优化（2026-12-02）
+
+- 用户授权部署。先将 `feat/analytics-drill`（`247dff8`，含 `/app/support`、`/app/feedback`、数据分析钻取与购号修复）无冲突合入当前工作区，统一构建 `contracts`、`core` 与 `ownline-web`（`verify:upstream` 117 文件无变更）。
+- 线上新版本 `/srv/ownline/releases/20261202-turnstile-sms`（基于 `20261202-home-refocus` 复制后替换三份构建产物，无数据库迁移）。
+- 内容：① 代理「短信取码」新增「只看已售号码」前后端分页筛选（`GET /api/pc/messages?soldOnly=true`）；② Cloudflare Turnstile 人机验证（覆盖登录、注册、注册发码、`/otp` 发码、忘记密码；自动豁免 Android App 与未托管的外部代理域名）；③ 识别 `X App`（`X (Twitter)`）与中文前置验证码，未识别短号码排版弱化为灰色 `发件短号 xxxxx`。
+- `/etc/ownline/runtime.env` 写入 `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY`，备份 `/etc/ownline/runtime.env.bak-20261202-turnstile`。Nginx 安全头 CSP 未限制 `script-src`/`frame-src`，无需修改。
+- 验收：`nginx`、`ownline-api`、单一 `ownline-worker` 均为 `active`；`/api/health` 返回 `ok/ok/real`；`/api/ownline/site` 返回 `turnstileSiteKey`；无 token 调 `POST /api/auth/login` 返回 400 `TURNSTILE_REQUIRED`；`/login` 返回 200。
+- 回滚：用 `/etc/ownline/runtime.env.bak-20261202-turnstile` 覆盖 `runtime.env`，将 `/srv/ownline/current` 原子切回 `/srv/ownline/releases/20261202-home-refocus` 并重启 `ownline-api.service` 与 `ownline-worker.service`。
+
+## 服务器迁移至 `8.218.73.2`（2026-12-02）
+
+- 用户授权将 OwnLine 从腾讯云硅谷（`43.153.7.111`）整体迁至 `8.218.73.2`（Ubuntu 24.04.2 LTS，2 核 / 3.4 GiB / 49 GB，`ssh root@8.218.73.2` 已配置本机公钥免密登录）。
+- 新机已安装 PostgreSQL 18.7、Nginx 1.24、Certbot 2.9，并同步 `/opt/ownline/node`（v24.21.0）、`/srv/ownline/releases/20261202-turnstile-sms`（`current` 指向它）、`/srv/ownline/downloads`、`/etc/ownline/runtime.env` & `shop-payments.json`、Nginx 配置与 `getownline.com` Let's Encrypt 证书、systemd 服务与 `/usr/local/bin/ownline-backup`。
+- 为避免双 Worker 冲突，先在 `43.153.7.111` 停止并禁用 `ownline-api.service`、`ownline-worker.service`、`ownline-backup.timer`，再导出最新库快照（留存于旧机 `/srv/ownline/backups/pre-migration-20261202.dump` 与新机 `/srv/ownline/backups/migrated-from-sv-20261202.dump`）并在新机单事务恢复，同时配置 `ALTER DATABASE ownline_sandbox SET app.site_id = 'ownline'`。行计数核对完全一致（`users=17`、`phone_numbers=12026`、`orders=43`、`ownline_leases=37`、`schema_migrations=71`）。
+- 验收：`postgresql@18-main`、`nginx`、`ownline-api`、单一 `ownline-worker`、`ownline-backup.timer`、`certbot.timer` 均为 `active`；通过 `--resolve getownline.com:443:8.218.73.2` 实测 `/api/health` 返回 `ok/ok/real`、`/api/ownline/site` 返回 `turnstileSiteKey`、无 token 登录返回 400 `TURNSTILE_REQUIRED`、`/ /login /otp /get /download/android/latest.json` 全部 200。临时迁移 SSH 密钥已从双机清除。
+- **切换 DNS**：用户在 Cloudflare 将 `@`（`getownline.com`）和 `www` 的 A 记录改为 `8.218.73.2` 即可无缝切换公网流量（HTTPS 证书已就绪）。
+- 回滚：若需切回旧机，先停新机 `ownline-api`/`ownline-worker`，将 Cloudflare A 记录改回 `43.153.7.111` 并在旧机重新启用 `ownline-api` 与 `ownline-worker`。
+
+## PinClode 短信分域发布（2026-12-03）
+
+- `8.218.73.2` 的 `/srv/ownline/current` 指向 `20261203-pinclode-sms`。仅替换已核对哈希的环境和 PinClode 连接器模块，`runtime.env` 新增 `OWNLINE_PC_SMS_BASE_URL=https://api.pinclode.net`。短信拉取走新域，登录、令牌续期、号码和买号继续走 `https://pinclode.net/pingcode`。
+- 生产 Worker 的 TLS 连接已观察到新域。两条活跃连接完成号码快照和短信轮询，公网首页、健康和目录 HTTP 200。上线证据及回滚步骤见 [发布记录](lp-once-v41-master-plan.md#run-20261203-ownline-pinclode-sms-release)。

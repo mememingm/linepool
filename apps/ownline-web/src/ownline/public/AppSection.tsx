@@ -4,7 +4,7 @@ import { Bell, Copy, Download, Wallet } from 'lucide-react';
 import { L } from '../i18n';
 
 const APK_URL = '/download/android/OwnLine-latest.apk';
-const GET_URL = 'https://www.mime.monster/get';
+const GET_URL = 'https://getownline.com/get';
 
 type Latest = { versionName: string; versionCode: number; notes?: string };
 

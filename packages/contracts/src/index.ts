@@ -46,9 +46,11 @@ export const apiErrorSchema = z.object({ error: z.object({
   code: z.string(), message: z.string(), details: z.unknown().optional(),
 }) });
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
+const turnstileTokenSchema = z.string().trim().min(1).max(2048).optional();
 export const loginInputSchema = z.strictObject({
   email: z.string().trim().toLowerCase().pipe(z.union([emailSchema, z.literal('admin')])),
   password: passwordSchema,
+  turnstileToken: turnstileTokenSchema,
 });
 export const registerInputSchema = loginInputSchema.extend({
   email: emailSchema,
@@ -56,13 +58,13 @@ export const registerInputSchema = loginInputSchema.extend({
   /** 6-digit code from POST /auth/register/email-code; required only where the site enables email verification (OwnLine). */
   emailCode: z.string().regex(/^\d{6}$/).optional(),
 });
-export const registerEmailCodeInputSchema = z.strictObject({ email: emailSchema });
+export const registerEmailCodeInputSchema = z.strictObject({ email: emailSchema, turnstileToken: turnstileTokenSchema });
 export type RegisterEmailCodeInput = z.infer<typeof registerEmailCodeInputSchema>;
 /** OwnLine email-code sign-in (replaces password-less guests, 2026-12-01): an existing buyer signs in, a new email gets an account. */
-export const emailSignInCodeInputSchema = z.strictObject({ email: emailSchema });
+export const emailSignInCodeInputSchema = z.strictObject({ email: emailSchema, turnstileToken: turnstileTokenSchema });
 export const emailSignInInputSchema = z.strictObject({ email: emailSchema, emailCode: z.string().regex(/^\d{6}$/), claimGuest: z.literal(true).optional() });
 export type EmailSignInInput = z.infer<typeof emailSignInInputSchema>;
-export const forgotPasswordInputSchema = z.strictObject({ email: emailSchema });
+export const forgotPasswordInputSchema = z.strictObject({ email: emailSchema, turnstileToken: turnstileTokenSchema });
 export const resetPasswordInputSchema = z.strictObject({
   token: z.string().regex(/^[a-f0-9]{64}$/), newPassword: passwordSchema,
 });

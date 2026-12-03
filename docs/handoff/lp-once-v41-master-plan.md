@@ -414,6 +414,12 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-APP-ANALYTICS | OwnLine App 埋点：App 事件上报、App 业务事件归因、后台「App 数据」页 | 已上线：腾讯库 076 已执行，线上 `20261126-app-analytics-b`，App 0.7.6+22 已发布；`test:integration` 101/101；Realme 真机事件入库。漏斗/通知到达率待真实用户数据。RUN-20261126-ownline-app-analytics、RUN-20261126-ownline-app-analytics-release |
 | OWN-API-REVIEW | 审阅 OwnLine 网页和 App 共用 API,追踪受影响的客户端行为 | 4 项 P1、19 项 P2、3 项 P3 已全部改代码。后端 `tsc`、契约、网页 `typecheck`/`build:web`、Flutter `analyze` 通过;网页夹具验证趋势统计、历史已读、正文到期隐藏和反馈翻页。资金、并发、072 批次等数据库场景待跑集成测试。RUN-20261125-ownline-12016-api-review、RUN-20261125-ownline-12016-api-review-fixes |
 | OWN-OTP-LOAD | 用真实 MALAI 库存验证 500 笔一次性接码下单及超时退款 | 落库 500、自动退款 500、冻结归零、库存恢复至 9,058。主动短信和充值均为 0，9 条自然来信无成交。5 笔/秒短时两轮通过，10 笔/秒出现 13 个 HTTP 500、11 个客户端超时。RUN-20261201-ownline-otp-production-load |
+| OWN-DOMAIN | `getownline.com` 官网 HTTPS、`www` 跳转和旧域退役 | 官网、发件及 APK 已验证。旧 DNS 已暂停，OwnLine 旧虚拟站、Origin 和独立续签已停用。PinClode 外部发布和真实验收待确认。RUN-20261201-ownline-22244-domain-cutover |
+| WESTRIPA-TG | 为 `westripa.com` 建 Telegram 群并加入新 bot | `Westripa Community` 已建立，群简介含官网，群资料可见邀请链接。`@WestripaCommunityBot` 已加入，成员列表显示两位。RUN-20261201-westripa-telegram-community |
+| OWN-SEARCH-CONSOLE | Google 读取正式 sitemap，核对 4 个公开页面的索引 | `sitemap.xml` 显示 `Success`，发现 4 页。首页 `URL is on Google`，其余 3 页收到 `Indexing requested`。RUN-20261202-ownline-search-console |
+| OWN-HARK-WECHAT | Hark 可长期只读查询美国 VPS 的微信登录状态和近期日志事件 | SSH 服务接受 Hark 公钥，账号下的固定命令返回已认证、连接在线和日志事件。相同公钥的 root 登录已被拒绝。待 Hark 从沙箱使用原私钥试连。RUN-20261202-ownline-hark-wechat |
+| OWN-PINCLODE-API-ORIGIN | 新域名兼容 OwnLine 的 PinClode 登录、号码、短信和买号调用 | 短信拉取及详情通过。应用登录入口 404，SSO、号码及买号路由带有效凭证返回空 403，暂不能整体切换。RUN-20261202-ownline-pinclode-api-origin |
+| OWN-PINCLODE-SMS-ORIGIN | OwnLine 短信拉取使用新域名，登录、号码及买号继续使用原域名 | 已上线。生产 Worker 实际连接新域，两条活跃连接完成轮询及号码快照，均无问题。公网首页、健康和目录返回 200。RUN-20261203-ownline-pinclode-sms-release |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -459,8 +465,10 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine Box 前端 | 已发布本机的结账快捷充值改动 | 局域网入口加载 `index-DMzfKS0E.js`，结账包 `Checkout-BJsIvFCi.js` 含快捷充值弹窗。 | RUN-20261119-ownline-29012-box-quick-top-up |
 | PingCode 源码副本 | 已克隆 | `D:/PingCode-github`，`main` 与 `origin/main` 一致，工作区干净，HEAD `10f36e1`。 | RUN-20261119-ownline-32436-01 |
 | PingCode 公开应用 API 文档 | 已导出 Markdown | `output/reports/pinclode-application-api.md`，核对 7 个业务接口、速查表 12 个接口和 20 处代码示例。 | RUN-20261119-ownline-32436-02 |
-| OwnLine 腾讯云部署 | `www.mime.monster` 当前指向 `20261130-web-support` | 本次只发布 Web，保留 27 平台目录和上一版静态资源。API、Worker 与 Chrome 公网检查通过。[回滚操作](OWNLINE-TENCENT-HANDOFF.md#telegram-客服与公司官网链接上线2026-11-30) | RUN-20261130-ownline-support-web-release |
-| OwnLine APK 发布传输 | 本机代理和终端进度已验证 | 腾讯云 SSH 通过 `127.0.0.1:7897`，发布脚本启用 SCP 进度。线上清单为 `0.7.2 (18)`，整包上传速率待下次发版实测。 | RUN-20261125-ownline-12016-01 |
+| OwnLine PinClode 新 API 域名 | 已从生产机对照验收，待上游修复或确认支持范围 | `api.pinclode.net` 可拉取短信，但登录、SSO、号码及一键买号未通过。生产 `PC_BASE_URL` 仍为 `https://pinclode.net/pingcode`。 | RUN-20261202-ownline-pinclode-api-origin |
+| OwnLine PinClode 短信分域 | 已发布 `20261203-pinclode-sms` | 生产启用 `OWNLINE_PC_SMS_BASE_URL=https://api.pinclode.net`。Worker 实际使用新域，旧域号码快照两条连接均成功。上一版和配置备份已保留。 | RUN-20261203-ownline-pinclode-sms-release |
+| OwnLine 腾讯云部署 | 官网 `getownline.com`，Web `20261201-getownline-web` | HTTPS、API、Resend 和 APK 已验证。旧 OwnLine 域已下线。PinClode 待管理端发布，Duplex 的独立配置仍保留。 | RUN-20261201-ownline-22244-domain-cutover |
+| OwnLine APK 发布传输 | Android 0.7.8 (24) 已发布 | 正式签名与 0.7.7 一致，公网新域下载和 SHA-256 通过。旧 DNS 已暂停，旧客户端需从新官网覆盖安装。 | RUN-20261201-ownline-22244-domain-cutover |
 | OwnLine 网页 Logo | A 版已上线并通过实页验证 | 首页浅色和深色页眉、登录页和标签页图标已核对。 | RUN-20261125-ownline-464-logo-release |
 | OwnLine App 审阅修复 | 本地源码、静态分析及 debug 构建通过 | 全部 16 项已回填报告。下一步按报告做真机回归，未安装或发布。 | RUN-20261125-ownline-12016-app-review |
 | OwnLine 双端复审 · App 首批 | 4 项源码修复，静态分析通过 | 已发布的 0.7.6+22 早于本轮修复。弱网重放、深色档位和充值边界待真机回归。Web、共享后端仍按独立范围处理。 | RUN-20261126-ownline-app-review-followup |
@@ -470,9 +478,11 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 网页与 App 共享 API 审阅 | 26 项已修复,本地静态与网页回归通过 | P1 支付补账、停用店在途充值、试用并发、漏斗报表均已改。无新增迁移,但反馈状态更新与短信读接口改变了契约,后台/网页/App 与 API 需同批发布。集成测试与真机场景待做。 | RUN-20261125-ownline-12016-api-review-fixes |
 | OwnLine MALAI 识码与一次性接码目录 | 已上线，公开目录 27 个平台 | 081 已执行，7 个新增平台均为 $0.10；19 项定向集成检查、26 项提取检查及公网实页通过。旧版和备份已保留。 | RUN-20261130-ownline-malai-otp-release |
 | OwnLine Telegram 客服入口与公司官网 | Web 已上线，App 暂不发 | Chromium 公网点击两个外链通过。Android 源码已接入，线上 APK 保持 0.7.7 (23)。 | RUN-20261130-ownline-support-web-release |
-| OwnLine Hark 状态监控 | 官网机和客服 VPS 已部署 | 两台本机 SSH 均识别监控公钥，运行状态脚本通过。待 Hark 沙箱分别试连。 | RUN-20261201-ownline-hark-monitor |
+| OwnLine Hark 状态监控 | 官网机与美国 VPS 已部署只读入口，美国 VPS 已加长期微信监控 | 美国 VPS 接受 Hark 公钥，脚本可读取微信登录状态和脱敏日志事件。官网机的原状态入口已部署。两台均待 Hark 沙箱试连。 | RUN-20261201-ownline-hark-monitor、RUN-20261202-ownline-hark-wechat |
 | OwnLine 一次性接码邮箱验证 | 官网 Web 与 API 已上线 | 可用原访客会话找回订单和钱包；切换时旧访客余额和冻结均为 0，1 笔未到账付款保留。 | RUN-20261201-ownline-otp-email-signin |
 | OwnLine 生产一次性接码压测 | 500 笔全部下单、退款、对账完成 | 真实 MALAI Airbnb 库存。5 笔/秒无请求错误，10 笔/秒暴露订单号计数器行锁等待。测试账号已停用，现金入账为 0。 | RUN-20261201-ownline-otp-production-load |
+| Westripa Telegram 社群 | 群和机器人已创建 | 邀请制群 `Westripa Community` 已填英文简介和官网。`@WestripaCommunityBot` 为普通成员，目前仅注册并入群。 | RUN-20261201-westripa-telegram-community |
+| OwnLine Google 搜索收录 | Search Console 已配置，3 页等待索引 | 4 条误提交 sitemap 记录已清理。正式 sitemap 正常，首页已收录。公开品牌词和域名结果暂未出现官网。 | RUN-20261202-ownline-search-console |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2642,6 +2652,69 @@ ALTER TABLE upstream_accounts
 - PostgreSQL 日志显示下单档 9 次语句超时，1 次在 `INSERT INTO orders` 等 `phone_numbers` 行，8 次在 `order_number_counters` 行。后续复测优先验证号码锁与订单号锁的持有时间及阻塞者。测试期间官网目录有一次探测超时，停压后 Nginx、API、Worker、PostgreSQL 均 active，API health `ok/ok/real`。
 - 验收：500 笔均由生产 Worker 超时自动退款，共退回 5,000 分。首批最慢一笔在等码窗口结束后 289.3 秒退款，含 180 秒宽限。无等待订单、重复分配、冻结余额或账务差异。可售库存 9,058 → 8,583 → 9,058，补单后再次恢复到 9,058。主动短信和真实充值均为 0，8 笔订单对应号码在等码窗口内有 9 条自然来信，均未匹配成交。
 - 25 个专用账号已停用，撤销 25 个会话，回收 5,250 分赠送金。保留 500 笔订单及对应账务历史。证据见 `output/reports/ownline-otp-load-20261201.md` 及同目录 `otpbench-20261201-*`。无代码发布、迁移或提交。
+
+#### RUN-20261201-ownline-22244-domain-prep
+
+- 用户购买 Cloudflare 域名 `getownline.com`，授权切换 OwnLine 官网。当前腾讯云站点 `https://www.mime.monster/`，发布目录 `20261201-buyfix-a91ce54`。
+- 已在腾讯云 Nginx 启用双域名 HTTP-01 验证路由。首次验证抢在新 worker 加载前返回 404，配置自动撤回；重新加载并等待路由生效后，两域名均完整读取挑战文件，`nginx -t` 通过，公网 HTTP 可达，旧站 health `ok/ok/real`。Nginx、API、Worker 均 active。
+- Cloudflare 权威 DNS 返回裸域无 A 记录、`www` 不存在。控制台显示登录页，本次无可用 DNS 管理会话。尚未写入 DNS、签发证书或启用新站 HTTPS，现有业务入口继续使用旧域。
+- 下一步取得 Cloudflare 会话或 `@`、`www` 指向腾讯云的 A 记录，签证书后接入正式站点并完成公网验收。旧域保留既有 App、代理店、访客会话和回调。实际配置及接续见 [腾讯云交接](OWNLINE-TENCENT-HANDOFF.md#getownlinecom-域名切换准备)。
+
+#### RUN-20261201-ownline-22244-domain-cutover
+
+- 用户添加 Cloudflare A 记录后，验收双域 HTTP-01 并签发 Let’s Encrypt 证书。腾讯云 Nginx 已部署裸域 HTTPS、`www` 跳裸域和 Cloudflare 访客 IP 信任配置。设 `WEB_ORIGIN`、`OWNLINE_PUBLIC_BASE_URL`、Epusdt 新订单通知和返回地址到 `getownline.com`，保留旧官方 host 与 Origin 供既有业务过渡。
+- Chromium 验收新首页和 `www` 跳转后的一次性接码页。HTTP 验收 27 项平台目录、APP/管理未登录守卫、旧代理授权回调、双域 Android 清单、双域无请求体的支付回调。Nginx、API、唯一 Worker、Certbot timer 正常。无迁移或直接业务写库。
+- 用户随后要求退役 `mime.monster`。Resend 已注册新发件域，待 Cloudflare Sending 记录验证。PinClode 管理端需同步修改首页、登录和应用级收信回调。没有启用代理店或有效自定义域；提供后续代理店默认地址需新泛域 DNS 和证书。旧客户端升级阶段保留旧 API 与旧更新地址。当前接续和回滚见 [腾讯云交接](OWNLINE-TENCENT-HANDOFF.md#getownlinecom-上线与旧域退役)。
+- 网页下载二维码已使用新域，生产 Web build、完整性 117 文件、归档 SHA-256 与公网 Chromium 通过。发布目录 `20261201-getownline-web`。旧域记录可见已有应用级 PinClode 收信和 Android 更新流量，按实际依赖继续迁移。
+- 用户在阿里云暂停了旧域 DNS，并在 Cloudflare 导入 4 条 Resend 记录。发件域已 verified，生产发件地址已改为 `noreply@getownline.com`，SMTP 认证通过，未发送试邮件。代理店旧默认后缀已清空，官方站点仍正常。切换重启时短暂出现 502，重试恢复，API 和唯一 Worker 均 active。
+- 腾讯云已改用新 PinClode 登录回调，公网 `/agent` 正常且缺状态回调 303 回新域。携带生产配置签名的测试事件经新域返回 `200 accepted/test`，没有写库或触发取码。外部 PinClode 管理端发布、真实登录和正常推送仍待确认。
+- Flutter 正式 arm64 构建和指定 Dart 静态分析通过，线上 Android 0.7.8 (24)，和 0.7.7 使用同证书，APK 中 API 地址是新域，公网下载完整 SHA-256 `4adda47e…0922` 与清单一致。旧 App 要从新官网覆盖安装。未真机覆盖试装。
+- 阿里云旧 DNS 暂停后，已移出 OwnLine 三条旧虚拟站软链接和独立 Certbot 续签配置，删除 API 旧 Host 和 Origin 及新清单的旧域替换。备份 `/etc/ownline/retired-mime-Wk0etWAd/`。旧 Host API 返回 404，新域公开检查通过。Duplex 单独使用旧泛域证书，保留其配置和证书。代理店脚本改用新官网 TLS 块，Bash 语法和实际模板提取通过。PinClode 应用设置只有管理员可见，仍需保存和验收，最后检查新域只观察到本地签名测试。
+
+#### RUN-20261201-westripa-telegram-community
+
+- 用户在 Chrome 的 Telegram Web 扫码登录后，创建邀请制群 `Westripa Community`，保存英文简介和 `https://westripa.com/`。Telegram 群资料显示邀请链接，已通过会话交付。
+- BotFather 确认注册 `Westripa Community Bot`（`@WestripaCommunityBot`）。群内系统消息和成员列表确认 bot 已加入为普通成员，成员数为 2。注册凭据留在 BotFather 会话内。
+- 群和 bot 的注册已完成。bot 业务处理与官网入群入口可按后续需求另行实施。
+
+#### RUN-20261202-ownline-search-console
+
+- 在已登录的 Search Console 属性 `getownline.com` 移除 4 条误提交的 sitemap 记录，含 `/get/`、`/buy/`、`/otp/` 及将三条地址合为一条的提交。报告核对只剩 `https://getownline.com/sitemap.xml`，显示 `Success`、发现 4 页。
+- 线上 `robots.txt` 指向正式 sitemap。以 Googlebot User-Agent 请求 4 个公开页面均返回 HTTP 200，各自的 canonical 与 sitemap 一致。
+- URL Inspection 显示首页 `URL is on Google`。`/otp/`、`/buy/`、`/get/` 均显示 `Discovered - currently not indexed`。分别提交后，Google 回执显示 `Indexing requested` 并确认进入优先抓取队列。
+- 公开 Google 搜索抽查 `getownline.com`、`site:getownline.com` 和 `OwnLine 专属号`，本轮结果未出现官网。后续在 URL Inspection 查看页面收录，在 Performance 查看实际有展现的搜索词。按用户提供的状态，`feat/seo-prerender` 待合入发布分支以保留线上预渲染配置。
+
+#### RUN-20261202-ownline-hark-wechat
+
+- 用户要求给 Hark 长期查看美国 VPS `163.123.236.253` 的微信登录状态和日志。将用户提供的 Ed25519 公钥授权给 `harkmon`，无到期时间，固定运行 `/usr/local/bin/harkmon-wechat`。原临时 root 授权已过期，SSH 实测拒绝该公钥登录 root。
+- 入口返回 `wx-bot-astrbot` 容器状态，以及 `agent-wechat-native` 和微信实际认证、连接状态。近期日志只输出时间、级别、组件或服务动作。授权禁用终端和转发，额外参数和其他 sudo 命令实测被拒绝。
+- 验收：SSH 服务接受公钥指纹 `SHA256:qgglK8CDTY8jZrWlPhiaHnU8qW7IcBtsDD0o7si6ioQ`。以 `harkmon` 执行脚本，容器为 `running`、重启计数为 0，微信为 `authenticated=yes connection=online`，两组日志有输出。下一步由 Hark 在沙箱使用原私钥连接 `harkmon@163.123.236.253`。撤销时移除 `/home/harkmon/.ssh/authorized_keys` 中标注 `hark-wechat-monitor` 的条目。
+
+#### RUN-20261202-ownline-pinclode-api-origin
+
+- 用户要求调用 `https://api.pinclode.net` 验证与 OwnLine 现有接口的兼容性。从现行生产机 `8.218.73.2` 用两条现有应用连接做只读探测，加载已部署的 PinClode 解析器。配置中的 `PC_BASE_URL` 和 `PC_ISSUER` 均为 `https://pinclode.net/pingcode`。
+- 新域名的短信收信、游标续页、单条详情均为 200，使用生产 Worker 解析器验证最近 24 小时新旧各 15 条，消息 ID 集合一致。发信列表返回空页 200，查不存在的发信任务返回 404 `SMS_NOT_FOUND`，提交空发信请求返回 400 `MISSING_IDEMPOTENCY_KEY`。
+- 新域名 `/app-login` 返回 404。开通状态带真实应用凭证返回空 403，旧域对应请求 200、`active=true`。兑换和续期用无效样本请求新域均为空 403，旧域分别是 400 `APPLICATION_LOGIN_CODE_INVALID` 和 401 `APPLICATION_REFRESH_TOKEN_INVALID`。号码列表、按 ID 或号码查询以及购号套餐、报价、订单列表、提交和详情均遇到空 403，追加 `/pingcode` 未改善所核对的读取路由。旧域同凭证读取 18 个号码、2 个购号套餐，订单页 200。
+- 未切换生产配置，未兑换有效授权码、轮换生产令牌、发送短信或下单。接续请 PinClode 确认新域开放的路由范围或修复空 403，之后重跑受影响接口，再决定业务调用与登录入口如何配置。
+
+#### RUN-20261203-ownline-pinclode-sms-origin
+
+- 用户确认只改 OwnLine。新增可选的 HTTPS 配置 `OWNLINE_PC_SMS_BASE_URL`，只在 OwnLine 的 PinClode 短信轮询使用。OwnLine 部署模板配置为 `https://api.pinclode.net`，登录、兑换、续期、号码及号码用量和买号继续使用 `PC_BASE_URL=https://pinclode.net/pingcode`。现有 `PC_ISSUER`、Webhooks、令牌和轮询游标继续使用原值。
+- `npm run api:build` 通过，包含共享契约与后端 TypeScript 编译。新域的既有接口实测见 RUN-20261202-ownline-pinclode-api-origin。本轮未修改生产配置，未发布或重启服务。
+- 发布时在 OwnLine Worker 的运行配置设置 `OWNLINE_PC_SMS_BASE_URL=https://api.pinclode.net`，确认短信拉取正常、号码同步继续成功。需要恢复原短信入口时，移除该配置并重启 OwnLine Worker。
+
+#### RUN-20261203-ownline-pinclode-sms-verify
+
+- 用户要求逐条实测 OwnLine 分域调用。从生产机用本地新构建的环境类和连接器在独立进程发出 26 个 HTTP 请求，使用两条现有应用连接。生产 Worker 和配置未修改。
+- 收信新域 `api.pinclode.net` 返回 200，近 24 小时新旧各 12 条，逐条核对实际消息 ID 一致。29 天样本共 35 条，新域用游标按 2 条加 33 条续页无重复。旧域生成的游标也能在新域续页，实际消息 ID 匹配。单条短信详情补充读取返回 200、ID 一致。
+- 旧域 `pinclode.net/pingcode` 的登录页 200，应用开通状态 200、`active=true`，号码快照 18 条，号码详情、按号码查询和短信余量返回 200。获授权账号有 2 个购号套餐，订单列表返回空页 200。另一条连接读取购号套餐返回预期的 403 `APPLICATION_PURCHASE_NOT_ALLOWED`。
+- 无效授权码、无效续期令牌、缺字段报价、缺幂等键提交、无效订单 ID 均由旧域返回预期错误。未执行真实登录兑换、令牌轮换或买号。部署后再观察线上 Worker 的拉取和号码同步。
+
+#### RUN-20261203-ownline-pinclode-sms-release
+
+- 用户授权仅部署 OwnLine。生产主机 `8.218.73.2` 基于 `20261202-seo` 建立 `20261203-pinclode-sms`，只替换 `environment.js` 和 `pc/http-provider.js`，两文件 SHA-256 与构建产物一致。仅向 `/etc/ownline/runtime.env` 添加 `OWNLINE_PC_SMS_BASE_URL=https://api.pinclode.net`。`PC_BASE_URL` 和 `PC_ISSUER` 均为 `https://pinclode.net/pingcode`。
+- 02:51:07 UTC 切换 `/srv/ownline/current`，重启 OwnLine API 和单一 Worker。切换后从 Worker PID 对应的 TLS 连接观察到 `api.pinclode.net`，两条活跃连接均完成号码快照和短信轮询，均无 `problem`；无轮询、响应解析或游标重置告警。公网首页、`/api/health` 和 `/api/ownline/catalog/summary` 返回 200，健康状态 `ok/ok/real`。本轮无数据库迁移。
+- 回滚：先核对现行配置。将 `/srv/ownline/current` 原子指回 `20261202-seo`，若配置仍只比旧版多一项，可恢复 `/etc/ownline/runtime.env.bak-20261203-pinclode-sms`，否则只移除该短信地址变量以保留后续配置。随后重启 OwnLine API 和 Worker 并核对健康状态。
 
 ## 11. 给后续 agent 的启动提示词
 

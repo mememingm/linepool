@@ -10,7 +10,8 @@ import { useClock } from '../home/Flaps';
 import '../home/home.css';
 import '../auth/auth.css';
 import { BrandWord } from '../../ownline/BrandMark';
-import { useSiteBrand } from '../../ownline/site';
+import { useSiteBrand, useTurnstileSiteKey } from '../../ownline/site';
+import { TurnstileWidget } from '../../ownline/Turnstile';
 import { useTitle } from '../../ownline/ui';
 
 const api = createLinepoolApi();
@@ -36,6 +37,10 @@ export default function WelcomePasswordRecovery({ reset }: { reset: boolean }) {
   const [sent, setSent] = useState(false);
   const [changed, setChanged] = useState(false);
   const [retryAfter, setRetryAfter] = useState(0);
+  const turnstileSiteKey = useTurnstileSiteKey();
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const resetTurnstile = () => { setTurnstileToken(null); setTurnstileReset(n => n + 1); };
   const title = reset ? '重置密码' : '找回密码';
   useTitle(t(title));
 
@@ -50,6 +55,7 @@ export default function WelcomePasswordRecovery({ reset }: { reset: boolean }) {
     setFailure('');
     if (reset && password !== confirmation) { setFailure('两次输入的新密码不一致'); return; }
     if (reset && new TextEncoder().encode(password).length > 72) { setFailure('密码不能超过 72 个 UTF-8 字节'); return; }
+    if (!reset && turnstileSiteKey && !turnstileToken) { setFailure('请先完成人机验证'); return; }
     setBusy(true);
     try {
       if (reset) {
@@ -58,13 +64,13 @@ export default function WelcomePasswordRecovery({ reset }: { reset: boolean }) {
         setChanged(true); setPassword(''); setConfirmation('');
         window.history.replaceState(null, '', '/reset-password');
       } else {
-        await api.forgotPassword({ email });
+        await api.forgotPassword({ email, ...(turnstileToken ? { turnstileToken } : {}) });
         setSent(true); setRetryAfter(60);
       }
     } catch (cause) {
       if (cause instanceof LinepoolApiError && cause.code === 'INVALID_RESET_TOKEN') setInvalidToken(true);
       setFailure(apiMessage(cause));
-    } finally { setBusy(false); }
+    } finally { setBusy(false); if (!reset && turnstileSiteKey) resetTurnstile(); }
   }
 
   const spotlight = (event: PointerEvent<HTMLElement>) => {
@@ -117,6 +123,7 @@ export default function WelcomePasswordRecovery({ reset }: { reset: boolean }) {
                 </div>
                 <label className="lp-line-field"><span className="lp-line-field-row">{t('确认新密码')}{confirmation && confirmation === password && <Check size={15} className="lp-line-ok" aria-label={t('密码一致')} />}</span><input name="confirmPassword" type="password" autoComplete="new-password" required minLength={8} maxLength={72} placeholder={t('再次输入密码')} value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>
               </> : <label className="lp-line-field"><span>{t('注册邮箱')}</span><input name="email" type="email" autoComplete="email" required maxLength={254} placeholder={t('输入你的邮箱地址')} value={email} onChange={event => { setEmail(event.target.value); setSent(false); }} /></label>}
+              {!reset && <TurnstileWidget siteKey={turnstileSiteKey} onToken={setTurnstileToken} resetKey={turnstileReset} theme={p.theme === 'dark' ? 'dark' : 'light'} language={p.locale === 'en-US' ? 'en' : 'zh-cn'} />}
               {failure && !invalidToken && <p className="lp-auth-error" role="alert">{t(failure)}</p>}
               <button type="submit" className="lp-pass-submit" disabled={!reset && retryAfter > 0}><span>{t(busy ? '正在提交…' : reset ? '确认重置密码' : sent || retryAfter > 0 ? '重新发送' : '发送重置链接')}{!reset && retryAfter > 0 ? ` (${retryAfter}s)` : ''}</span><ArrowRight size={18} /></button>
             </fieldset>

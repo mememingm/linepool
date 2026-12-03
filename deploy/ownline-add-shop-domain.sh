@@ -10,7 +10,7 @@
 set -euo pipefail
 
 HOST="${1:-}"
-MAIN=/etc/nginx/sites-available/ownline
+MAIN=/etc/nginx/sites-available/ownline-getownline
 WEBROOT=/var/www/ownline-acme
 NAME="ownline-shop-${HOST}"
 SITE="/etc/nginx/sites-available/${NAME}"
@@ -19,7 +19,11 @@ SITE="/etc/nginx/sites-available/${NAME}"
 [[ "$HOST" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || { echo "invalid hostname: $HOST" >&2; exit 1; }
 [[ -f "$MAIN" ]] || { echo "missing $MAIN" >&2; exit 1; }
 OFFICIAL=$(awk '/listen 443/{f=1} f&&/server_name/{gsub(/;/,"",$2); print $2; exit}' "$MAIN")
-[[ -n "$OFFICIAL" && "$OFFICIAL" != "$HOST" ]] || { echo "cannot use the official host" >&2; exit 1; }
+[[ -n "$OFFICIAL" ]] || { echo "cannot read the official host" >&2; exit 1; }
+if awk -v host="$HOST" '$1 == "server_name" { for (i=2; i<=NF; i++) { sub(/;$/, "", $i); if ($i == host) found=1 } } END { exit !found }' "$MAIN"; then
+  echo "cannot use an official host" >&2
+  exit 1
+fi
 
 # DNS must already point here, otherwise the ACME challenge cannot succeed.
 SELF=$(curl -fsS4 --max-time 5 https://api.ipify.org || true)
@@ -47,8 +51,8 @@ certbot certonly --webroot -w "$WEBROOT" -d "$HOST" --non-interactive --agree-to
 # Clone the official 443 block; only the host name and certificate paths differ.
 {
   echo
-  # The official file holds two top-level blocks: port 80 first, port 443 second (to end of file).
-  awk '/^server \{/{n++} n==2' "$MAIN" \
+  # Use the official TLS block, stopping before the www redirect block.
+  awk '/^server \{/{n++} n==2; n>2{exit}' "$MAIN" \
     | sed -e "s#server_name ${OFFICIAL};#server_name ${HOST};#" \
           -e "s#/etc/letsencrypt/live/${OFFICIAL}/#/etc/letsencrypt/live/${HOST}/#g"
 } >> "$SITE"

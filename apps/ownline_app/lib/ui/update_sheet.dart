@@ -12,7 +12,7 @@ import 'widgets.dart';
 import '../core/i18n.dart';
 import '../core/track.dart';
 
-/// What the server says the newest app is: `https://www.mime.monster/download/android/latest.json`.
+/// The release manifest lives at `/download/android/latest.json` on the configured API host.
 /// Publishing an update = upload the APK next to it, then rewrite this file (see deploy/ownline-app-release.sh).
 class AppRelease {
   AppRelease._(this.code, this.name, this.url, this.notes, this.minCode, this.sha256);

@@ -7,6 +7,8 @@ const chineseLabel = '(?:验证代码|验证码|驗證碼|注册码|註冊碼|�
 const phrases = [
   new RegExp(String.raw`${englishLabel}(?:\s+is)?\s*[:：]?\s*${digits}`, 'dgi'),
   new RegExp(String.raw`${chineseLabel}\s*(?:为|為|是)?\s*[:：]?\s*${digits}`, 'dg'),
+  // e.g. "704947 是您的验证码 X App。" / "123456 是你的登录验证码"
+  new RegExp(String.raw`(?<![\w/+.#-])${digits}\s*(?:是|为|為)\s*(?:您的|你的|您|你)?\s*[\w .&-]{0,20}?\s*${chineseLabel}`, 'dg'),
   new RegExp(String.raw`(?<![\w/+.#-])(?:G-)?${digits}\s+is\s+your\s+(?:[a-z][\w.-]*\s+)?${englishLabel}`, 'dgi'),
   // 2026-11-20, from live traffic: "152 001 is your Instagram code", "043-310 is your code", "Telegram code: 12345",
   // "Your 6-digit code is: 123456". A bare "code" only counts in these fixed shapes, never in free text.

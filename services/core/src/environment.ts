@@ -126,6 +126,10 @@ const schema = z.object({
   SMTP_USER: z.string().default(''),
   SMTP_PASSWORD: z.string().default(''),
   SMTP_FROM: z.union([z.literal(''), z.string().email()]).default(''),
+  // Cloudflare Turnstile (optional; both keys must be set to enforce human verification on web auth forms).
+  TURNSTILE_SITE_KEY: z.string().trim().max(256).default(''),
+  TURNSTILE_SECRET_KEY: z.string().trim().max(256).default(''),
+  TURNSTILE_ALLOWED_HOSTS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
   PINGCODE_WEBHOOK_SECRET: z.string().default('').refine(value => value === ''
     || (Buffer.byteLength(value, 'utf8') >= 32 && Buffer.byteLength(value, 'utf8') <= 512),
@@ -169,6 +173,10 @@ const schema = z.object({
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
   }, 'PC_BASE_URL must be an HTTP(S) deployment prefix without credentials, query or fragment').optional(),
+  OWNLINE_PC_SMS_BASE_URL: z.string().url().pipe(z.string().refine(value => {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash;
+  }, 'OWNLINE_PC_SMS_BASE_URL must be an HTTPS deployment prefix without credentials, query or fragment')).optional(),
   PC_CLIENT_SECRET: z.string().min(1).max(4096).optional(),
   PC_APPLICATION_ID: z.string().trim().min(1).max(200).optional(),
   PC_ISSUER: z.string().trim().min(1).max(500).optional(),

@@ -24,13 +24,13 @@ Flutter SDK at `D:/flutter` (3.50.1 stable). Gradle downloads go through the pro
 export PATH="/d/flutter/bin:$PATH"
 flutter pub get
 flutter analyze
-flutter build apk --debug                       # API defaults to https://www.mime.monster
-flutter build apk --release --dart-define=API_BASE=https://www.mime.monster
+flutter build apk --debug                       # API defaults to https://getownline.com
+flutter build apk --release --target-platform android-arm64
 ```
 
 Release builds require the OwnLine signing configuration in `android/key.properties`. Keep the keystore and its configuration outside version control. A debug-signed APK cannot update over a release-signed APK.
 
-To publish the APK, bump the version in `pubspec.yaml`, build the release APK, then run `bash deploy/ownline-app-release.sh <notes-file>` from the repository root. Each build has its own download URL. The fixed first-install URL is `https://www.mime.monster/download/android/OwnLine-latest.apk`.
+To publish the APK, bump the version in `pubspec.yaml`, build the release APK, then run `bash deploy/ownline-app-release.sh <notes-file>` from the repository root. Each build has its own download URL. The fixed first-install URL is `https://getownline.com/download/android/OwnLine-latest.apk`.
 
 ## Buyer features
 

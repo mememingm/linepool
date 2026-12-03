@@ -229,14 +229,15 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
           if (messages.length < 100) break;
         }
       }
-      // A connection whose PinClode receive webhook has delivered (event or test) is pushed; polling is only a backup.
-      // Application-level pushes count only while recent, so a revoked authorization falls back to normal polling.
+      // Polling is only a backup while PinClode pushes are actually arriving for this connection. One old push (or a
+      // test) must not slow polling: PinClode cancels pushes once a subscription goes inactive (SUBSCRIPTION_INACTIVE),
+      // so only a real push in the last 10 minutes counts; otherwise keep the normal message cadence.
       let pullSeconds = connection.provider === 'pingcode' ? this.messageSeconds : this.environment.values.PC_POLL_IDLE_SECONDS;
       if (ownLineReal) {
         const { rows: [hook] } = await this.db.query<{ pushed: boolean }>(`SELECT (EXISTS(SELECT 1 FROM ownline_pc_webhooks
-          WHERE connection_id=$1 AND enabled AND (last_event_at IS NOT NULL OR last_test_at IS NOT NULL))
+          WHERE connection_id=$1 AND enabled AND last_event_at>now()-interval '10 minutes')
           OR EXISTS(SELECT 1 FROM ownline_pc_webhook_events WHERE connection_id=$1 AND NOT test
-            AND received_at>now()-interval '1 day')) AS pushed`, [connection.id]);
+            AND received_at>now()-interval '10 minutes')) AS pushed`, [connection.id]);
         // Backup pull for pushed connections: at most once a minute, even when number snapshots are rarer.
         if (hook?.pushed) pullSeconds = Math.max(pullSeconds, Math.min(60, this.environment.values.PC_POLL_IDLE_SECONDS));
       }

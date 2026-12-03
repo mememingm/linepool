@@ -204,14 +204,19 @@ export function MessageLine({ sender, body, code, receivedAt, contentExpiresAt, 
   /** Spell out 发件人 / 收件号码 for consoles that read many numbers at once. */ labeled?: boolean;
   ago: (value: string) => string; fresh?: boolean;
 }) {
-  const label = senderText(sender, body);
+  const info = ownlineSenderLabel(sender, body);
+  const senderDigits = digits(sender);
   return <div className={`oc-msg ob-line${fresh ? ' is-new' : ''}`}>
     <span className="ob-line-time" title={formatTime(receivedAt)}><b>{clockOf(receivedAt)}</b><small>{ago(receivedAt)}</small></span>
     <div className="ob-line-main">
       <div className="ob-line-head">
         {labeled && <small className="ob-line-tag">{L('发件人', 'From')}</small>}
-        <b className="ob-line-svc" title={sender}>{label}</b>
-        {labeled && label !== sender && <small className="ob-line-raw oc-mono">{sender}</small>}
+        {info.service
+          ? <b className="ob-line-svc" title={sender}>{info.service}</b>
+          : info.isShortCode
+            ? <span className="ob-line-sender-muted" title={sender}>{L(`发件短号 ${senderDigits}`, `Short code ${senderDigits}`)}</span>
+            : <span className="ob-line-sender" title={sender}>{info.detail}</span>}
+        {labeled && info.service && <small className="ob-line-raw oc-mono">{sender}</small>}
         {labeled && numberLabel && <small className="ob-line-tag">{L('收件号码', 'To')}</small>}
         {numberLabel && (numberHref ? <a className="ob-line-num" href={numberHref}>{numberLabel}</a> : <span className="ob-line-num">{numberLabel}</span>)}
         {numberSub && <small className="ob-line-raw">{numberSub}</small>}

@@ -42,7 +42,7 @@ String uuid4() {
 /// endpoint is an open item in 架构/网页与App共用后端.md). Mutations carry the site Origin the server's origin
 /// guard requires. Base is set at build time: --dart-define=API_BASE=https://...
 class Api {
-  static const base = String.fromEnvironment('API_BASE', defaultValue: 'https://www.mime.monster');
+  static const base = String.fromEnvironment('API_BASE', defaultValue: 'https://getownline.com');
   late final Dio _dio;
   late final PersistCookieJar _jar;
   late final CookieManager _cookies;

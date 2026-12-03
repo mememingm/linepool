@@ -99,15 +99,18 @@ export class PcConnections {
     if (!saved) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
     return connectionView(saved, this.environment.isModuleEnabled(this.environment.product));
   }
-  async messages(user: User, input: { numberId?: string; page: number; pageSize: number }) {
+  async messages(user: User, input: { numberId?: string; soldOnly?: 'true' | 'false'; page: number; pageSize: number }) {
     const connection = (await this.own(user))!;
     if (input.numberId) {
       const number = await this.db.query('SELECT id FROM phone_numbers WHERE id=$1 AND upstream_account_id=$2', [input.numberId, connection.id]);
       if (!number.rowCount) throw new ApiFailure(404, 'PC_NUMBER_NOT_FOUND', 'Number is unavailable');
     }
-    const { rows: [count] } = await this.db.query<{ total: number }>(`SELECT count(*)::int AS total FROM provider_message_receipts
-      WHERE provider=$4 AND connection_id=$1 AND owner_agent_id=$2 AND processing_status='CONNECTION_IMPORTED'
-        AND ($3::uuid IS NULL OR number_id=$3)`, [connection.id, user.agentId, input.numberId ?? null, connection.provider]);
+    const soldFilter = this.environment.siteId === 'ownline' && input.soldOnly === 'true'
+      ? ` AND EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=r.number_id AND l.status IN ('ACTIVE','HELD'))`
+      : '';
+    const { rows: [count] } = await this.db.query<{ total: number }>(`SELECT count(*)::int AS total FROM provider_message_receipts r
+      WHERE r.provider=$4 AND r.connection_id=$1 AND r.owner_agent_id=$2 AND r.processing_status='CONNECTION_IMPORTED'
+        AND ($3::uuid IS NULL OR r.number_id=$3)${soldFilter}`, [connection.id, user.agentId, input.numberId ?? null, connection.provider]);
     const { rows } = await this.db.query<{ external_message_id: string; number_id: string; normalized_payload: {
       phoneNumber: string; sender: string; content: string; code: string | null; occurredAt: string }; connection_read_at: Date | null;
       delivery_outcome: PcMessage['deliveryOutcome']; attempt_status: PcMessage['deliveryOutcome'] }>(
@@ -118,7 +121,7 @@ export class PcConnections {
             AND at.external_message_id=r.external_message_id AND at.connection_id=r.connection_id LIMIT 1) attempt_status
        FROM provider_message_receipts r
        WHERE r.provider=$6 AND r.connection_id=$1 AND r.owner_agent_id=$2 AND r.processing_status='CONNECTION_IMPORTED'
-         AND ($3::uuid IS NULL OR r.number_id=$3) ORDER BY (r.normalized_payload->>'occurredAt') DESC,r.external_message_id DESC LIMIT $4 OFFSET $5`,
+         AND ($3::uuid IS NULL OR r.number_id=$3)${soldFilter} ORDER BY (r.normalized_payload->>'occurredAt') DESC,r.external_message_id DESC LIMIT $4 OFFSET $5`,
     [connection.id, user.agentId, input.numberId ?? null, input.pageSize, (input.page - 1) * input.pageSize, connection.provider]);
     const totalItems = count?.total ?? 0;
     return { data: rows.map((row): PcMessage => ({ id: row.external_message_id, numberId: row.number_id,

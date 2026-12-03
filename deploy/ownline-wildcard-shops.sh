@@ -12,7 +12,7 @@
 set -euo pipefail
 
 BASE="${1:-}"
-MAIN=/etc/nginx/sites-available/ownline
+MAIN=/etc/nginx/sites-available/ownline-getownline
 NAME="ownline-shops-${BASE}"
 SITE="/etc/nginx/sites-available/${NAME}"
 TLS="/etc/ownline/tls/wildcard.${BASE}"
@@ -61,8 +61,8 @@ backup="${SITE}.bak-$(date +%Y%m%d-%H%M%S)"
   echo "    location / { return 301 https://\$host\$request_uri; }"
   echo "}"
   echo
-  # Clone the official 443 block (second top-level block, to end of file); only names and certificate paths differ.
-  awk '/^server \{/{n++} n==2' "$MAIN" \
+  # Clone the official TLS block, stopping before the www redirect block.
+  awk '/^server \{/{n++} n==2; n>2{exit}' "$MAIN" \
     | sed -e "s#server_name ${OFFICIAL};#server_name *.${BASE};#" \
           -e "s#ssl_certificate ${OFFICIAL_CERT};#ssl_certificate ${TLS}/fullchain.pem;#" \
           -e "s#ssl_certificate_key ${OFFICIAL_KEY};#ssl_certificate_key ${TLS}/privkey.pem;#"

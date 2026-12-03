@@ -458,8 +458,8 @@ export const ownlineShopAssetKindSchema = z.enum(['LOGO', 'FAVICON']);
 export const ownlineSiteSchema = z.discriminatedUnion('kind', [
   /** `packs`: SMS packs can be bought (local mock only — real PinClode has no quota top-up API yet). */
   /** `shopBaseDomain`: agent shops get the default address `{slug}.{shopBaseDomain}`; null when that is off. */
-  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional(), shopBaseDomain: z.string().nullable().optional() }),
-  z.object({ kind: z.literal('SHOP'), shop: ownlineShopBrandSchema, packs: z.boolean().optional() }),
+  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional(), shopBaseDomain: z.string().nullable().optional(), turnstileSiteKey: z.string().nullable().optional() }),
+  z.object({ kind: z.literal('SHOP'), shop: ownlineShopBrandSchema, packs: z.boolean().optional(), turnstileSiteKey: z.string().nullable().optional() }),
   z.object({ kind: z.literal('REDIRECT'), location: z.string() }),
   z.object({ kind: z.literal('UNKNOWN') }),
 ]);

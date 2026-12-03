@@ -13,6 +13,8 @@ const shopColors = { teal: '#2f6b5e', ink: '#1f2937', amber: '#a8661a', rose: '#
 export function useSite() { return useContext(SiteContext); }
 /** SMS packs are offered only where the server can top up quota (local mock); real PinClode has no top-up API. */
 export function usePacks() { const site = useContext(SiteContext); return 'packs' in site && site.packs === true; }
+/** Cloudflare Turnstile public site key for the current host, or null when disabled on this host. */
+export function useTurnstileSiteKey() { const site = useContext(SiteContext); return 'turnstileSiteKey' in site ? (site.turnstileSiteKey ?? null) : null; }
 export function useSiteBrand() {
   const site = useSite();
   const shop = site.kind === 'SHOP' ? site.shop : null;

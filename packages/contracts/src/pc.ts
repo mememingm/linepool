@@ -47,7 +47,10 @@ export const pcMessageCheckpointResetInputSchema = z.strictObject({ reason: z.st
 export const pcConnectionInputSchema = z.strictObject({ enabledCapabilities: z.array(pcCapabilitySchema).max(3) })
   .refine(value => new Set(value.enabledCapabilities).size === value.enabledCapabilities.length,
     { message: 'Capabilities must be unique', path: ['enabledCapabilities'] });
-export const pcMessagesQuerySchema = paginationQuerySchema.extend({ numberId: uuidSchema.optional() });
+export const pcMessagesQuerySchema = paginationQuerySchema.extend({
+  numberId: uuidSchema.optional(),
+  soldOnly: z.enum(['true', 'false']).optional(),
+});
 export const pcReadInputSchema = z.strictObject({ ids: z.array(z.string().min(1).max(200)).min(1).max(100) });
 export const pcWaitInputSchema = z.strictObject({
   numberId: uuidSchema.nullable(), waiting: z.boolean(),

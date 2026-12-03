@@ -8,6 +8,8 @@ import { CryptoPayment, hasOwnPaymentPage } from '../payment/CryptoPayment';
 import { PublicLayout } from './PublicLayout';
 import { SupportLink } from '../SupportLink';
 import { PlatformLogo } from './PlatformLogo';
+import { useTurnstileSiteKey } from '../site';
+import { TurnstileWidget } from '../Turnstile';
 import { L } from '../i18n';
 import { usd } from '../money';
 import './otp.css';
@@ -174,6 +176,10 @@ function EmailSignIn({ claimGuest, onClose, onSignedIn }: { claimGuest: boolean;
   const [wait, setWait] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const turnstileSiteKey = useTurnstileSiteKey();
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const resetTurnstile = () => { setTurnstileToken(null); setTurnstileReset(n => n + 1); };
   useEffect(() => {
     if (wait <= 0) return;
     const timer = window.setTimeout(() => setWait(value => value - 1), 1000);
@@ -182,9 +188,10 @@ function EmailSignIn({ claimGuest, onClose, onSignedIn }: { claimGuest: boolean;
   const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
   const send = async () => {
     if (busy || !validEmail || wait > 0) return;
+    if (turnstileSiteKey && !turnstileToken) { setError(new OwnlineApiError(400, 'TURNSTILE_REQUIRED', 'Human verification required')); return; }
     setBusy(true); setError(null);
     try {
-      const result = await api.emailSignInCode(email.trim());
+      const result = await api.emailSignInCode(email.trim(), turnstileToken ?? undefined);
       setSentTo(email.trim().toLowerCase()); setWait(result.resendAfterSeconds);
       setCode('');
     } catch (failure) {
@@ -193,7 +200,7 @@ function EmailSignIn({ claimGuest, onClose, onSignedIn }: { claimGuest: boolean;
       const retry = failure instanceof OwnlineApiError && (failure.details as { retryAfterSeconds?: number } | undefined)?.retryAfterSeconds;
       if (retry) setWait(retry);
       setError(failure);
-    } finally { setBusy(false); }
+    } finally { setBusy(false); if (turnstileSiteKey) resetTurnstile(); }
   };
   const confirm = async () => {
     if (busy || !sentTo || code.length !== 6) return;
@@ -217,6 +224,7 @@ function EmailSignIn({ claimGuest, onClose, onSignedIn }: { claimGuest: boolean;
         <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus value={code} disabled={busy}
           onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder={L('6 位数字', '6 digits')} />
       </Field>}
+      {(!sentTo || wait === 0) && <TurnstileWidget siteKey={turnstileSiteKey} onToken={setTurnstileToken} resetKey={turnstileReset} language={L('zh-cn', 'en')} />}
       {error !== null && <Notice tone="bad">{passwordOnly
         ? <>{L('这个邮箱需要用密码登录。', 'This account signs in with its password.')} <a href={`/login?redirect=${encodeURIComponent('/otp')}`}>{L('去登录', 'Sign in')}</a></>
         : emailInUse ? L('这个邮箱已注册，请用另一个邮箱保存访客订单和余额。', 'This email already has an account. Use another email to keep the guest orders and balance.')

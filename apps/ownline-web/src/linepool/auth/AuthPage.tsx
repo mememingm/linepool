@@ -14,7 +14,8 @@ import { Flaps, reducedMotion, useClock } from '../home/Flaps';
 import '../home/home.css';
 import './auth.css';
 import { BrandWord } from '../../ownline/BrandMark';
-import { useSiteBrand } from '../../ownline/site';
+import { useSiteBrand, useTurnstileSiteKey } from '../../ownline/site';
+import { TurnstileWidget } from '../../ownline/Turnstile';
 import { useTitle } from '../../ownline/ui';
 import { authFailReason, trackAuthFail } from '../../ownline/analytics';
 
@@ -91,6 +92,10 @@ export default function AuthPage({ register }: { register: boolean }) {
   const [resendIn, setResendIn] = useState(0);
   const [codeConfigFailed, setCodeConfigFailed] = useState(false);
   const [codeConfigAttempt, setCodeConfigAttempt] = useState(0);
+  const turnstileSiteKey = useTurnstileSiteKey();
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const resetTurnstile = () => { setTurnstileToken(null); setTurnstileReset(n => n + 1); };
   useEffect(() => {
     if (!register) return;
     const controller = new AbortController();
@@ -108,13 +113,14 @@ export default function AuthPage({ register }: { register: boolean }) {
     if (codeBusy || resendIn > 0) return;
     const target = email.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(target)) { setFailure('请先填写正确的邮箱地址'); trackAuthFail('INVALID_EMAIL'); return; }
+    if (turnstileSiteKey && !turnstileToken) { setFailure('请先完成人机验证'); return; }
     setFailure(''); setCodeNotice(''); setCodeBusy(true);
     try {
-      const result = await api.sendRegisterEmailCode(target);
+      const result = await api.sendRegisterEmailCode(target, turnstileToken ?? undefined);
       setCodeSentTo(target.toLowerCase()); setResendIn(result.data.resendAfterSeconds);
       setCodeNotice(t('验证码已发送到 {email}，10 分钟内有效。没收到请看看垃圾箱。', { email: target }));
     } catch (cause) { trackAuthFail(authFailReason(cause)); setFailure(apiMessage(cause)); }
-    finally { setCodeBusy(false); }
+    finally { setCodeBusy(false); if (turnstileSiteKey) resetTurnstile(); }
   }
   const agentEntry = agentLogin && !switchingAccount;
   const [showLocal, setShowLocal] = useState(false);
@@ -145,9 +151,11 @@ export default function AuthPage({ register }: { register: boolean }) {
     setFailure('');
     if (register && password !== confirmation) { setFailure('两次输入的密码不一致'); trackAuthFail('PASSWORD_MISMATCH'); return; }
     if (register && codeRequired && !/^\d{6}$/.test(emailCode)) { setFailure(codeSentTo ? '请填写邮件里的 6 位验证码' : '请先点击「获取验证码」，验证你的邮箱'); trackAuthFail('EMAIL_CODE_REQUIRED'); return; }
+    if (turnstileSiteKey && !turnstileToken) { setFailure('请先完成人机验证'); return; }
     setBusy(true);
     try {
-      const input: LoginInput | RegisterInput = register ? { email, password, displayName, ...(codeRequired ? { emailCode } : {}) } : { email, password };
+      const captcha = turnstileToken ? { turnstileToken } : {};
+      const input: LoginInput | RegisterInput = register ? { email, password, displayName, ...(codeRequired ? { emailCode } : {}), ...captcha } : { email, password, ...captcha };
       const result = 'displayName' in input ? await api.register(input) : await api.login(input);
       setPassword(''); setConfirmation('');
       queryClient.clear();
@@ -156,6 +164,7 @@ export default function AuthPage({ register }: { register: boolean }) {
     } catch (cause) {
       // The config request may have failed even though the server still requires a code: reveal the form and let the buyer retry.
       if (cause instanceof LinepoolApiError && cause.code === 'EMAIL_CODE_REQUIRED') setCodeRequired(true);
+      if (turnstileSiteKey) resetTurnstile();
       trackAuthFail(authFailReason(cause)); setFailure(apiMessage(cause));
     } finally { setBusy(false); }
   }
@@ -232,6 +241,7 @@ export default function AuthPage({ register }: { register: boolean }) {
               </div>
               {register && <label className="lp-line-field"><span className="lp-line-field-row">{t('确认密码')}{confirmation && confirmation === password && <Check size={15} className="lp-line-ok" aria-label={t('密码一致')} />}</span><input name="confirmPassword" type="password" autoComplete="new-password" required maxLength={72} placeholder={t('再次输入密码')} value={confirmation} onChange={event => setConfirmation(event.target.value)} /></label>}
               {register && codeConfigFailed && !codeRequired && <p className="lp-line-hint" role="status">{p.locale === 'en-US' ? 'Could not load the email-code settings.' : '邮箱验证码配置读取失败。'}{' '}<button type="button" className="lp-auth-link" onClick={() => setCodeConfigAttempt(value => value + 1)}>{t('重试')}</button></p>}
+              <TurnstileWidget siteKey={turnstileSiteKey} onToken={setTurnstileToken} resetKey={turnstileReset} theme={p.theme === 'dark' ? 'dark' : 'light'} language={p.locale === 'en-US' ? 'en' : 'zh-cn'} />
               {error && <p id="lp-auth-error" className="lp-auth-error" role="alert">{t(error)}</p>}
               {connection
                 ? <button type="button" className="lp-pass-submit" onClick={() => void checkSession()}><span>{t('重新连接')}</span><RefreshCw size={17} /></button>
