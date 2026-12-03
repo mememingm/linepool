@@ -22,6 +22,7 @@ import { runOwnlineReferralTests } from './ownline-referral-cases.js';
 import { runOwnlineTermTests } from './ownline-term-cases.js';
 import { runOwnlineAnalyticsTests } from './ownline-analytics-cases.js';
 import { runOwnlineOtpCheckoutTests, runOwnlineOtpTests } from './ownline-otp-cases.js';
+import { runOwnlineHeroSmsTests } from './ownline-herosms-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
@@ -156,6 +157,7 @@ async function main() {
       await runOwnlineAnalyticsTests(db, mock);
       await runOwnlineOtpTests(db, mock);
       await runOwnlineOtpCheckoutTests(db, mock);
+      await runOwnlineHeroSmsTests(db, mock);
     } else await runIntegrationTests(db, mock, shop);
   } finally {
     try {

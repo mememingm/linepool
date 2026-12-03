@@ -1,5 +1,5 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { raw, type Request, type RequestHandler } from 'express';
+import { json, raw, type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
 import { OwnlineScopes, normalizeHost } from './scope.js';
 import { payssionNotificationBody } from '../payment/notification-body.js';
 
@@ -10,6 +10,16 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
   // PinClode signs timestamp + "." + the exact body bytes; keep them raw for HMAC verification.
   app.use('/api/ownline/webhooks/pingcode', raw({ type: () => true, limit: '64kb' }));
   app.use('/api/ownline/webhooks/pingcode-app', raw({ type: () => true, limit: '64kb' }));
+  // HeroSMS Protocol API: JSON whatever the Content-Type, gzip/deflate bodies inflated (body-parser's default), and a
+  // malformed body answered in HeroSMS's own error format instead of the API error envelope.
+  // Wrapped in a named handler: Nest skips its own global JSON parser when it finds a layer called `jsonParser`.
+  const herosmsJson = json({ type: () => true, limit: '64kb', inflate: true });
+  const herosmsJsonBody: RequestHandler = (request, response, next) => herosmsJson(request, response, next);
+  app.use('/api/partners/herosms', herosmsJsonBody);
+  const herosmsBodyError: ErrorRequestHandler = (_error, _request, response, _next) => {
+    response.status(400).type('application/json').end(JSON.stringify({ status: 'ERROR', error: 'INVALID_JSON' }));
+  };
+  app.use('/api/partners/herosms', herosmsBodyError);
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
     '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,

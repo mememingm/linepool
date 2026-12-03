@@ -11,6 +11,7 @@ import { ApiFailure } from '../http.js';
 import { adjustPoints, lockPointAccount } from '../points-wallet.js';
 import { OwnlineScopes, normalizeHost } from './scope.js';
 import { OwnlineShops } from './shops.js';
+import { herosmsReservedSql } from './commerce-common.js';
 
 const iso = (value: Date | null) => value?.toISOString() ?? null;
 
@@ -77,10 +78,12 @@ export class OwnlineShopPlans {
 /**
  * A number an agent may (re)list: nobody holds it now, it is not waiting out a release cooldown, and every past lease
  * on it went through an administrator relist. A number that was sold once never goes back on sale by an agent click.
+ * HeroSMS pool numbers (083) and the 60 days after they leave the pool are skipped too.
  */
 const neverResoldSql = (n: string) => `NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=${n}.id
     AND (l.status IN ('ACTIVE','HELD') OR NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.lease_id=l.id AND r.relisted_at IS NOT NULL)))
-  AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=${n}.id AND r.relisted_at IS NULL)`;
+  AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=${n}.id AND r.relisted_at IS NULL)
+  AND NOT ${herosmsReservedSql(`${n}.id`)}`;
 
 /** Agents decide which of their own numbers their shop sells. */
 @Injectable()
