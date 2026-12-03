@@ -222,6 +222,28 @@ function FunnelTable({ steps, selected, onPick }: { steps: Report['funnel']; sel
 
 type FunnelStep = Exclude<Step, 'trial_claim' | 'later_paid'>;
 type Person = OwnlineAnalyticsPeople['people'][number];
+type IpGeo = NonNullable<Person['geo']>;
+
+/** "US · California · Los Angeles" from the IP lookup, falling back to the Cloudflare country code. */
+const placeText = (geo: IpGeo | null | undefined, country?: string | null) => {
+  const parts = [geo?.country ?? country ?? null, geo?.region ?? null, geo?.city && geo.city !== geo.region ? geo.city : null].filter(Boolean);
+  return parts.join(' · ');
+};
+const networkText = (geo: IpGeo | null | undefined) => geo?.org ? `${geo.org}${geo.asn ? ` (AS${geo.asn})` : ''}` : '';
+
+function IpLine({ ip, geo, country, count }: { ip?: string | null; geo?: IpGeo | null; country?: string | null; count?: number }) {
+  if (!ip && !country) return null;
+  const place = placeText(geo, country);
+  const network = networkText(geo);
+  return <span className="oc-cell-sub oc-mono" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, fontSize: 11 }}
+    title={[ip, place, network].filter(Boolean).join('\n')}>
+    {ip ? <span>{ip}</span> : null}
+    {place ? <span>{place}</span> : null}
+    {network ? <span style={{ opacity: 0.75 }}>{network}</span> : null}
+    {geo?.hosting ? <Pill tone="warn">{L('机房/代理', 'Datacenter/proxy')}</Pill> : null}
+    {count && count > 1 ? <span style={{ opacity: 0.75 }}>{L(`共 ${count} 个 IP`, `${count} IPs`)}</span> : null}
+  </span>;
+}
 
 const shortId = (id: string) => id.slice(0, 8);
 const ago = (iso: string) => {
@@ -271,7 +293,8 @@ function PersonRows({ person, from, to, open, onToggle }: { person: Person; from
       <td><span className="oc-cell-main" style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Chevron size={13} aria-hidden="true" style={{ flex: 'none' }} />
         <span style={{ overflowWrap: 'anywhere' }}>{person.email ?? L(`访客 ${shortId(person.person)}`, `Browser ${shortId(person.person)}`)}</span>
         {person.internal ? <Pill tone="warn">{L('内部', 'Internal')}</Pill> : null}</span>
-        <span className="oc-cell-sub">{person.kind === 'account' ? L('已注册账号', 'Account') : L('未登录', 'Not signed in')}{person.country ? ` · ${person.country}` : ''}</span></td>
+        <span className="oc-cell-sub">{person.kind === 'account' ? L('已注册账号', 'Account') : L('未登录', 'Not signed in')}{!person.ip && person.country ? ` · ${person.country}` : ''}</span>
+        <IpLine ip={person.ip} geo={person.geo} country={person.country} count={person.ipCount} /></td>
       <td><span className="oc-cell-main oc-mono">{person.source}</span>{person.referrer ? <span className="oc-cell-sub">{person.referrer}</span> : null}</td>
       <td className="oc-mono">{person.device ?? '—'}</td>
       <td className="oc-mono" style={{ fontSize: 12 }}>{person.landing ?? '—'}{person.exitPage && person.exitPage !== person.landing ? ` → ${person.exitPage}` : ''}</td>
@@ -302,16 +325,19 @@ function Trail({ person, from, to }: { person: string; from: string; to: string 
   if (trail.error) return <div className="ol-error" style={{ padding: 8 }}><p>{errorText(trail.error)}</p></div>;
   if (!trail.data) return <SkeletonRows rows={3} />;
   let previous: string | null = null;
+  let lastIp: string | null = null;
   return <ol className="oa-trail">{trail.data.events.map((event, index) => {
     const gap = previous ? Date.parse(event.at) - Date.parse(previous) : 0;
     previous = event.at;
     const label = EVENT_LABEL[event.event];
+    const ipChanged = Boolean(event.ip && event.ip !== lastIp);
+    if (event.ip) lastIp = event.ip;
     const bad = event.event.endsWith('_fail') || event.event === 'recharge_cancel' || event.props.success === false;
     return <li key={index} data-gap={gap > 30 * 60000 || undefined} data-tone={bad ? 'bad' : event.kind === 'SERVER' ? 'server' : undefined}>
       <time className="oc-mono">{formatTime(event.at)}</time>
       <b>{label ? L(label[0], label[1]) : event.event}</b>
       <span className="oc-mono">{event.page ?? ''}</span>
-      <small className="oc-mono">{propsText(event.props)}{event.referrer ? `  ${L('来自', 'from')} ${event.referrer}` : ''}</small>
+      <small className="oc-mono">{propsText(event.props)}{event.referrer ? `  ${L('来自', 'from')} ${event.referrer}` : ''}{ipChanged ? `  IP ${event.ip}${placeText(event.geo, event.country) ? ` ${placeText(event.geo, event.country)}` : ''}${event.geo?.org ? ` ${event.geo.org}` : ''}${event.geo?.hosting ? ` [${L('机房/代理', 'datacenter/proxy')}]` : ''}` : ''}</small>
     </li>;
   })}{trail.data.truncated ? <li><small>{L('只显示前 400 条。', 'First 400 events only.')}</small></li> : null}</ol>;
 }

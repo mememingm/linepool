@@ -5,6 +5,7 @@ import {
   type OwnlineAnalyticsQuery, type OwnlineAnalyticsReportData, type OwnlineAnalyticsPeople, type OwnlineAnalyticsTimeline,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
+import { lookupIp } from './ip-geo.js';
 
 type FunnelCounts<Step extends string> = Partial<Record<Step | `${Step}_from_previous`, number>>;
 type FunnelRow<Step extends string> = FunnelCounts<Step> & { bucket: string | null; visitors_who_rented?: number | null; single_view?: number | null };
@@ -19,10 +20,10 @@ type FailureRow = { event: 'number_hold' | 'rent_fail'; reason: string; count: n
 type PeopleRow = Record<typeof STEPS[number], boolean> & {
   person: string; email: string | null; internal: boolean; source_key: string | null; device: string | null; country: string | null;
   referrer: string | null; first_seen: Date; last_seen: Date; events: number; pages: number; landing: string | null;
-  exit_page: string | null; total: number;
+  exit_page: string | null; total: number; ip: string | null; ips: number;
 };
 type TimelineRow = { created_at: Date; event: string; page: string | null; source_kind: string | null; referrer_host: string | null;
-  device: string | null; props: Record<string, unknown> | null };
+  device: string | null; props: Record<string, unknown> | null; ip: string | null; country: string | null };
 
 const STEPS = ['visit', 'pick', 'number_view', 'number_hold', 'auth', 'recharge_paid', 'rent_success', 'first_sms', 'renew'] as const;
 const TRIAL_STEPS = ['visit', 'trial_claim', 'first_sms', 'later_paid'] as const;
@@ -61,7 +62,7 @@ web_events AS (
 ),
 window_all AS (
   SELECT e.id, e.event, e.user_id, e.visitor_id, e.page, e.props, e.event_key, e.created_at, e.person, e.is_internal,
-    e.device, e.country, e.referrer_host, e.source_kind,
+    e.device, e.country, e.referrer_host, e.source_kind, host(e.ip) AS ip,
     CASE WHEN p.unit = 'week' THEN date_trunc('week', e.created_at AT TIME ZONE 'UTC')::date::text
          ELSE (e.created_at AT TIME ZONE 'UTC')::date::text END AS bucket
   FROM web_events e CROSS JOIN params p
@@ -253,6 +254,8 @@ flags AS (
     (array_agg(device ORDER BY created_at, id) FILTER (WHERE device IS NOT NULL))[1] AS device,
     (array_agg(country ORDER BY created_at, id) FILTER (WHERE country IS NOT NULL))[1] AS country,
     (array_agg(referrer_host ORDER BY created_at, id) FILTER (WHERE referrer_host IS NOT NULL))[1] AS referrer,
+    (array_agg(ip ORDER BY created_at DESC, id DESC) FILTER (WHERE ip IS NOT NULL))[1] AS ip,
+    count(DISTINCT ip)::int AS ips,
     min(source_key) AS source_key, bool_or(COALESCE(is_internal, false)) AS internal
   FROM scoped GROUP BY person
 ),
@@ -266,7 +269,7 @@ FROM picked p LEFT JOIN users u ON u.id::text = p.person
 ORDER BY p.last_seen DESC LIMIT 200`;
 
 const timelineSql = `${sourceCte}
-SELECT created_at, event, page, source_kind, referrer_host, device, props FROM window_all
+SELECT created_at, event, page, source_kind, referrer_host, device, props, ip, country FROM window_all
 WHERE person = $7::text ORDER BY created_at, id LIMIT 401`;
 
 const failureSql = `${sourceCte}
@@ -374,6 +377,7 @@ export class OwnlineAnalyticsReport {
         firstSeen: new Date(row.first_seen).toISOString(), lastSeen: new Date(row.last_seen).toISOString(),
         events: int(row.events), pages: int(row.pages), furthest: [...STEPS].reverse().find(step => row[step]) ?? 'visit',
         landing: row.landing, exitPage: row.exit_page,
+        ip: row.ip, ipCount: int(row.ips), geo: lookupIp(row.ip),
       })),
     });
   }
@@ -388,6 +392,7 @@ export class OwnlineAnalyticsReport {
       events: rows.slice(0, 400).map(row => ({
         at: new Date(row.created_at).toISOString(), event: row.event, page: row.page, kind: row.source_kind,
         referrer: row.referrer_host, device: row.device, props: row.props ?? {},
+        ip: row.ip, country: row.country, geo: lookupIp(row.ip),
       })),
     });
   }
