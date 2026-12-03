@@ -7,6 +7,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeContentPages } from './seo-content.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = process.argv[2] ?? join(here, '..', 'web-dist');
@@ -25,7 +26,7 @@ const faq = [
   ['怎么付款？', '先充值美元余额（USDT 按 1:1 计算），下单时直接从余额扣除；余额长期有效。'],
 ];
 
-const nav = `<nav><a href="/">首页</a> · <a href="/otp/">一次性接码</a> · <a href="/buy/">长期美国专属号</a> · <a href="/get/">下载 Android App</a></nav>`;
+const nav = `<nav><a href="/">首页</a> · <a href="/otp/">一次性接码</a> · <a href="/buy/">长期美国专属号</a> · <a href="/sms/">支持的平台</a> · <a href="/guide/not-receiving-sms-code/">收不到验证码怎么办</a> · <a href="/get/">下载 Android App</a></nav>`;
 
 const pages = {
   '/': {
@@ -36,6 +37,7 @@ const pages = {
 <h2>一次性接码</h2><p>邮箱验证即可下单，按平台买一次验证码，15 分钟没收到全额退回。<a href="/otp/">马上接码 →</a></p>
 <h2>长期美国专属号</h2><p>整号独享，租期内所有短信都收，可续费，可按区号挑选号码。<a href="/buy/">挑一个号码 →</a></p>
 <p>有 Android App：验证码到了直接弹通知。<a href="/get/">下载 App →</a></p>
+<h2>按平台接码</h2><p><a href="/sms/chatgpt/">ChatGPT</a> · <a href="/sms/telegram/">Telegram</a> · <a href="/sms/whatsapp/">WhatsApp</a> · <a href="/sms/google/">Google</a> · <a href="/sms/tiktok/">TikTok</a> · <a href="/sms/discord/">Discord</a> · <a href="/sms/twitter/">X（推特）</a> · <a href="/sms/instagram/">Instagram</a> · <a href="/sms/">全部平台和价格 →</a></p>
 <h2>常见问题</h2>${faq.map(([q, a]) => `<h3>${esc(q)}</h3><p>${esc(a)}</p>`).join('')}`,
     faq: true,
   },
@@ -118,12 +120,17 @@ Disallow: /buy/result
 Sitemap: ${ORIGIN}/sitemap.xml
 `);
 
+const contentPaths = await writeContentPages(dist, ORIGIN);
+const sitemapUrls = [
+  ...Object.keys(pages).map(p => [p === '/' ? '/' : p + '/', p === '/' ? '1.0' : '0.8']),
+  ...contentPaths.map(p => [p, '0.7']),
+];
 writeFileSync(join(dist, 'sitemap.xml'), `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${Object.keys(pages).map(p => `  <url><loc>${ORIGIN}${p === '/' ? '/' : p + '/'}</loc><lastmod>${today}</lastmod><changefreq>weekly</changefreq><priority>${p === '/' ? '1.0' : '0.8'}</priority></url>`).join('\n')}
+${sitemapUrls.map(([p, pr]) => `  <url><loc>${ORIGIN}${p}</loc><lastmod>${today}</lastmod><changefreq>weekly</changefreq><priority>${pr}</priority></url>`).join('\n')}
 </urlset>
 `);
 
 const favicon = join(here, '..', 'src', 'ownline', 'brand', 'favicon.svg');
 if (existsSync(favicon)) writeFileSync(join(dist, 'favicon.svg'), readFileSync(favicon));
-console.log('seo-prerender: wrote', Object.keys(pages).length, 'pages + robots.txt + sitemap.xml to', dist);
+console.log('seo-prerender: wrote', Object.keys(pages).length, 'shell pages +', contentPaths.length, 'content pages + robots.txt + sitemap.xml to', dist);
