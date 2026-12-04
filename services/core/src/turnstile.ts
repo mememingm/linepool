@@ -49,7 +49,7 @@ export class TurnstileVerifier {
     return this.allowedHosts().some(allowed => host === allowed || host.endsWith(`.${allowed}`));
   }
 
-  private isNativeAppRequest(request: Request): boolean {
+  isNativeAppRequest(request: Request): boolean {
     return Boolean(request.headers['x-app-platform'] || request.headers['x-device-id']);
   }
 
@@ -59,10 +59,13 @@ export class TurnstileVerifier {
     return this.isHostCovered(requestHost(request)) ? this.siteKey : null;
   }
 
-  async verify(request: Request, token: string | undefined): Promise<void> {
+  async verify(request: Request, token: string | undefined, options?: { allowNativeAppBypass?: boolean }): Promise<void> {
     if (!this.isConfigured) return;
-    if (!this.isHostCovered(requestHost(request))) return;
-    if (this.isNativeAppRequest(request)) return;
+    const strict = options?.allowNativeAppBypass === false;
+    if (!strict) {
+      if (!this.isHostCovered(requestHost(request))) return;
+      if (this.isNativeAppRequest(request)) return;
+    }
     const trimmed = token?.trim();
     if (!trimmed) {
       throw new ApiFailure(400, 'TURNSTILE_REQUIRED', 'Please complete the human verification');

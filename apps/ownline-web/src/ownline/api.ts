@@ -208,7 +208,8 @@ export const api = {
   releaseHold: (id: string) => request(`/ownline/holds/${encodeURIComponent(id)}`, R.holdRelease, { method: 'DELETE' }).then(r => r.data),
   /** Money-moving calls take a caller-held key so a retry after a lost response replays instead of charging again. */
   campaigns: (signal?: AbortSignal) => request('/ownline/campaigns', data(campaignStatusSchema), { signal }).then(r => r.data),
-  claimTrial: () => request('/ownline/campaigns/trial', R.order, { method: 'POST', body: {} }).then(r => r.data),
+  claimTrial: (turnstileToken?: string) => request('/ownline/campaigns/trial', R.order,
+    { method: 'POST', body: turnstileToken ? { turnstileToken } : {} }).then(r => r.data),
   redeemGift: (code: string) => request('/ownline/campaigns/redeem', data(z.object({ points: z.number() })), { method: 'POST', body: { code } }).then(r => r.data),
   sendFeedback: (input: { body: string; contact?: string; source: 'WEB'; lang?: string }) =>
     request('/ownline/feedback', data(z.object({ id: z.string(), createdAt: z.string() })), { method: 'POST', body: input }).then(r => r.data),
@@ -408,6 +409,9 @@ export function errorText(error: unknown): string {
     TRIAL_TODAY_SOLD_OUT: L('今天的体验号已领完，明天再来', "Today's trial numbers are gone; come back tomorrow"),
     TRIAL_DEVICE_USED: L('这台手机已经领过体验号了', "This phone has already claimed a trial number"),
     TRIAL_NETWORK_LIMIT: L('这个网络今天领取次数太多了，明天再试', "Too many claims from this network today; try tomorrow"),
+    TRIAL_NETWORK_BLOCKED: L('请关闭 VPN、代理或数据中心网络后再领取体验号', 'Turn off VPN, proxy or data-center networks before claiming a trial number'),
+    TRIAL_EMAIL_NOT_ELIGIBLE: L('当前邮箱不支持领取体验号（不支持临时邮箱或别名邮箱）', 'This email address is not eligible for a trial number (temporary or alias addresses are not accepted)'),
+    EMAIL_DISPOSABLE_BLOCKED: L('不支持临时邮箱，请使用常用邮箱', 'Temporary email addresses are not supported; please use a regular email'),
     GIFT_CODE_INVALID: L('兑换码不存在，请检查后重试', "This code does not exist; check it and try again"),
     GIFT_CODE_EXPIRED: L('兑换码已过期', "This code has expired"),
     GIFT_CODE_USED: L('兑换码已被用完', "This code has been used up"),

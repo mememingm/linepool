@@ -1,11 +1,12 @@
 import { useState } from 'react';
 import { Gift, Smartphone, Ticket } from 'lucide-react';
-import { api, errorText, type CampaignStatus } from '../api';
+import { OwnlineApiError, api, errorText, type CampaignStatus } from '../api';
 import { Button, Notice, formatPhone, go, useLoad } from '../ui';
 import { Panel } from '../console/kit';
 import { L } from '../i18n';
 import { usd } from '../money';
-import { useSiteBrand } from '../site';
+import { useSiteBrand, useTurnstileSiteKey } from '../site';
+import { TurnstileWidget } from '../Turnstile';
 import { track } from '../analytics';
 
 /**
@@ -35,21 +36,37 @@ export function CampaignStrip({ onChanged }: { onChanged: () => void }) {
 }
 
 function TrialCard({ trial, onDone }: { trial: CampaignStatus['trial']; onDone: () => void }) {
+  const turnstileSiteKey = useTurnstileSiteKey();
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const resetTurnstile = () => { setTurnstileToken(null); setTurnstileReset(n => n + 1); };
   const [state, setState] = useState<{ busy: boolean; error?: unknown; number?: string }>({ busy: false });
   const claim = async () => {
+    if (turnstileSiteKey && !turnstileToken) {
+      setState({ busy: false, error: new OwnlineApiError(400, 'TURNSTILE_REQUIRED', 'Human verification required') });
+      return;
+    }
     track('cta_click', { button: 'claim_trial', position: 'buyer_home' });
     setState({ busy: true });
     try {
-      const order = await api.claimTrial();
+      const order = await api.claimTrial(turnstileToken ?? undefined);
       setState({ busy: false, number: order.number });
       onDone();
-    } catch (error) { setState({ busy: false, error }); }
+    } catch (error) {
+      setState({ busy: false, error });
+      if (turnstileSiteKey) resetTurnstile();
+    }
   };
   const out = trial.leftToday <= 0;
   return <Panel>
     <div className="ob-camp"><span className="ob-camp-icon"><Smartphone size={18} aria-hidden="true" /></span>
       <b>{L('免费领一个体验号', 'Claim a free trial number')}</b>
       {trial.days && <p>{L(`剩 ${trial.days.min}–${trial.days.max} 天的美国号码，收验证码试试。今天还剩 ${trial.leftToday} 个。`, `A US number with ${trial.days.min}–${trial.days.max} days left to try receiving codes. ${trial.leftToday} left today.`)}</p>}
+      {!out && !state.number && <TurnstileWidget siteKey={turnstileSiteKey} resetKey={turnstileReset} language={L('zh-cn', 'en')}
+        onToken={token => {
+          setTurnstileToken(token);
+          if (token) setState(prev => prev.error instanceof OwnlineApiError && prev.error.code === 'TURNSTILE_REQUIRED' ? { ...prev, error: undefined } : prev);
+        }} />}
       <div className="ob-camp-act">
         {state.number ? <>
           <Notice tone="good">{L(`已领取 ${formatPhone(state.number)}`, `Claimed ${formatPhone(state.number)}`)}</Notice>

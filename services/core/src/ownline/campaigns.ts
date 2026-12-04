@@ -1,5 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomInt, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { Request } from 'express';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -85,7 +86,7 @@ export async function loadCampaign<K extends CampaignKey>(client: SqlClient, key
 // ---------------------------------------------------------------- abuse signals
 
 /** Where a request came from, as salted hashes: the network (/24 for IPv4, /64 for IPv6) and the app's device ID. */
-export type Signals = { ip: string | null; device: string | null };
+export type Signals = { ip: string | null; device: string | null; hosting?: boolean };
 
 export function signalsOf(request: Request, salt: string): Signals {
   const raw = (request.ip ?? '').replace(/^::ffff:/, '');
@@ -191,6 +192,48 @@ export async function grantFirstTopup(client: WalletClient, rechargeOrderId: str
 // ---------------------------------------------------------------- service
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+// ---------------------------------------------------------------- trial anti-abuse (2026-12-03)
+let disposableCache: { at: number; set: Set<string> } | null = null;
+function disposableDomains(): Set<string> {
+  if (disposableCache && Date.now() - disposableCache.at < 600_000) return disposableCache.set;
+  let set = new Set<string>([
+    'guerrillamailblock.com', 'guerrillamail.com', 'euploading.com', 'mailinator.com',
+    'tempmail.com', 'temp-mail.org', '10minutemail.com', 'yopmail.com', 'trashmail.com',
+  ]);
+  try {
+    const path = process.env.OWNLINE_DISPOSABLE_DOMAINS_FILE || '/var/lib/ownline/disposable-domains.txt';
+    for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+      const domain = line.trim().toLowerCase();
+      if (domain && !domain.startsWith('#')) set.add(domain);
+    }
+  } catch { /* no list: built-in set still applies */ }
+  disposableCache = { at: Date.now(), set };
+  return set;
+}
+const GMAIL = new Set(['gmail.com', 'googlemail.com']);
+/** Returns a reason when this account's email may not claim a trial: alias, disposable domain or a Gmail dot-variant of a claimant. */
+async function trialEmailProblem(client: SqlClient, userId: string): Promise<string | null> {
+  const { rows: [user] } = await client.query<{ email: string }>('SELECT lower(email) AS email FROM users WHERE id=$1', [userId]);
+  const email = user?.email ?? '';
+  const at = email.lastIndexOf('@');
+  if (at < 1) return 'This account has no usable email';
+  const local = email.slice(0, at), domain = email.slice(at + 1);
+  if (local.includes('+')) return 'Email aliases (with +) cannot claim a trial number';
+  const disposable = disposableDomains();
+  const parts = domain.split('.');
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (disposable.has(parts.slice(i).join('.'))) return 'Temporary email addresses cannot claim a trial number';
+  }
+  if (GMAIL.has(domain)) {
+    const { rows: [dup] } = await client.query(`SELECT 1 FROM ownline_trial_claims t JOIN users u ON u.id=t.user_id
+      WHERE t.user_id<>$1 AND lower(split_part(u.email,'@',2)) IN ('gmail.com','googlemail.com')
+        AND replace(split_part(split_part(lower(u.email),'@',1),'+',1),'.','')=$2 LIMIT 1`, [userId, local.replace(/\./g, '')]);
+    if (dup) return 'This email has already claimed a trial number';
+  }
+  return null;
+}
+
 const shanghaiToday = `(date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai')`;
 
 @Injectable()
@@ -266,6 +309,9 @@ export class OwnlineCampaigns {
       if (prior.rows[0]) return readOwnlineOrder(client, prior.rows[0].order_id, userId);
       // Paid purchases lock this buyer before creating a lease. Check eligibility after acquiring the same row lock.
       if (!(await officialBuyer(client, userId, true))) throw new ApiFailure(403, 'TRIAL_NOT_ELIGIBLE', 'Only official buyer accounts can claim a trial number');
+      if (signals.hosting) throw new ApiFailure(403, 'TRIAL_NETWORK_BLOCKED', 'Free trial numbers cannot be claimed from a VPN, proxy or data-center network');
+      const emailProblem = await trialEmailProblem(client, userId);
+      if (emailProblem) throw new ApiFailure(403, 'TRIAL_EMAIL_NOT_ELIGIBLE', emailProblem);
       const { rows: [history] } = await client.query<{ leased: boolean }>('SELECT EXISTS (SELECT 1 FROM ownline_leases WHERE user_id=$1) AS leased', [userId]);
       if (history?.leased) throw new ApiFailure(409, 'TRIAL_NOT_ELIGIBLE', 'The trial number is for accounts that have not had a number yet');
       const { config } = campaign;
@@ -286,7 +332,7 @@ export class OwnlineCampaigns {
       const { rows: candidates } = await client.query<{ id: string }>(`SELECT available.id FROM (${pool}) available
         WHERE available.resource_expires_at IS NOT NULL
           AND floor(extract(epoch FROM available.resource_expires_at-now())/86400) BETWEEN $2 AND $3
-        ORDER BY available.resource_expires_at DESC LIMIT 6`, [shopId, config.minDays, config.maxDays]);
+        ORDER BY available.resource_expires_at ASC LIMIT 6`, [shopId, config.minDays, config.maxDays]);
       const account = await lockPointAccount(client, userId);
       for (const candidate of candidates) {
         await lockCommerceResources(client, userId, candidate.id);

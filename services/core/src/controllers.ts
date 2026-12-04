@@ -36,7 +36,7 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async registerEmailCode(@Req() request: SessionRequest, @Body(new SchemaPipe(registerEmailCodeInputSchema)) input: RegisterEmailCodeInput) {
     await this.turnstile.verify(request, input.turnstileToken);
-    return { data: await this.registrationEmail.send(input.email, userScopeOf(request)) };
+    return { data: await this.registrationEmail.send(input.email, userScopeOf(request), 'register', request.ip) };
   }
   @Post('login')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
@@ -59,8 +59,8 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async emailSignInCode(@Req() request: SessionRequest, @Body(new SchemaPipe(emailSignInCodeInputSchema)) input: RegisterEmailCodeInput) {
     if (!this.registrationEmail.required) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
-    await this.turnstile.verify(request, input.turnstileToken);
-    return { data: await this.registrationEmail.send(input.email, userScopeOf(request), 'signin') };
+    await this.turnstile.verify(request, input.turnstileToken, { allowNativeAppBypass: false });
+    return { data: await this.registrationEmail.send(input.email, userScopeOf(request), 'signin', request.ip) };
   }
   @Post('email-signin')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
