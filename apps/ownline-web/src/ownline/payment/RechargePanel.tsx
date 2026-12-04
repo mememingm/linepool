@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Coins, CreditCard, RefreshCw, WalletCards } from 'lucide-react';
 import { calculateRechargePoints, formatRechargeAmount, type CreateRechargeOrderInput } from '@linepool/contracts';
-import type { OwnlineRechargeOrder, OwnlineRechargeOverview } from '@linepool/contracts/ownline';
+import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder, type OwnlineRechargeOverview } from '@linepool/contracts/ownline';
 import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, Panel, Pill, Segmented } from '../console/kit';
@@ -16,8 +16,14 @@ import {
 } from './recharge-session';
 
 
-/** Stripe's smallest USD charge. */
+/** Stripe's smallest USD charge (applies to the charged total, surcharge included). */
 const STRIPE_MIN_MINOR = 50;
+
+/** "4.4% + $0.30" for the card surcharge note. */
+function feeRateText(rate: OwnlineCardFeeRate) {
+  const percent = `${(rate.percentBps / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
+  return rate.fixedMinor > 0 ? `${percent} + ${usd(rate.fixedMinor)}` : percent;
+}
 
 export type RechargePanelProps = {
   /** Whether this buyer has a recharge area at all. New-order availability stays in the overview. */
@@ -51,6 +57,10 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
   const [method, setMethod] = useState<'USDT' | 'STRIPE'>('USDT');
   const stripeAvailable = overview.data?.stripeAvailable === true;
   const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method : 'USDT';
+  /** Card surcharge rate from the overview; the server computes the same charge authoritatively. */
+  const cardRate = stripeAvailable ? overview.data?.stripeFee ?? null : null;
+  const cardQuote = (amountMinor: number | null) => payWith === 'STRIPE' && cardRate && amountMinor !== null && amountMinor > 0
+    ? ownlineCardCharge(amountMinor, cardRate) : null;
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<unknown>();
   const [attempt, setAttempt] = useState<RechargeAttempt | null>(() => {
@@ -185,7 +195,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     if (!overview.data?.enabled || !rules?.enabled || selectedMinor === null || creating || attempt) return;
     const conversion = calculateRechargePoints(selectedMinor, rules);
     if (conversion.points === null) return;
-    if (payWith === 'STRIPE' && selectedMinor < STRIPE_MIN_MINOR) return;
+    if (payWith === 'STRIPE' && (cardQuote(selectedMinor)?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR) return;
     const pending = startAttempt(selectedMinor, payWith);
     if (!pending) return;
     setCreating(true);
@@ -262,7 +272,8 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
 
   const amountUnavailable = !rules || !overview.data?.enabled || !rules.enabled || rules.maximumMinor < rules.minimumMinor;
   const conversion = selectedMinor !== null && overview.data?.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
-  const belowCardMinimum = payWith === 'STRIPE' && selectedMinor !== null && selectedMinor < STRIPE_MIN_MINOR;
+  const quote = cardQuote(selectedMinor);
+  const belowCardMinimum = payWith === 'STRIPE' && selectedMinor !== null && (quote?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR;
   const canSubmit = Boolean(overview.data?.enabled) && Boolean(rules?.enabled) && selectedMinor !== null
     && conversion?.points !== null && !creating && !attempt && !belowCardMinimum;
   const balancePoints = overview.data?.pointsBalance ?? 0;
@@ -329,7 +340,9 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
           : returnOrder ? <>
             <div className="ol-row" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <div><Pill tone={RECHARGE_STATUS[returnOrder.status].tone}>{RECHARGE_STATUS[returnOrder.status].label}</Pill><p className="ol-muted" style={{ marginTop: 8 }}>{L('订单号', 'Order no.')}: <span className="ol-mono">{returnOrder.orderNumber}</span></p></div>
-              <div className="ol-num" style={{ fontSize: 18 }}>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {L('到账', 'credited')} {usd(returnOrder.points)}</div>
+              <div className="ol-num" style={{ fontSize: 18 }}>{returnOrder.cardFee
+                ? <>{L('实付', 'Paid')} {usd(returnOrder.cardFee.chargedMinor)} · {L('到账', 'credited')} {usd(returnOrder.points)}</>
+                : <>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {L('到账', 'credited')} {usd(returnOrder.points)}</>}</div>
             </div>
             {returnHasCredit ? <Notice tone="good">{L('余额已到账。', 'Your balance has been topped up.')}</Notice>
               : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，余额仍在处理中。稍后刷新状态；如仍未到账，请联系支持。', 'Payment is confirmed and your balance is still processing. Refresh later; contact support if it remains missing.')}</Notice>
@@ -348,7 +361,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
     <Panel title={L('充值', 'Top up')} desc={stripeAvailable
-      ? L('USDT 或银行卡付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT or by card; credited 1:1 to your US dollar balance, which never expires.')
+      ? L('USDT 或银行卡付款，按所选金额计入美元余额，余额长期有效。银行卡另付通道费。', 'Pay in USDT or by card; the amount you pick is credited to your US dollar balance, which never expires. Card payments add a processing fee.')
       : L('USDT 付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT; credited 1:1 to your US dollar balance, which never expires.')}
       action={overview.data ? <span className="ol-amt-hint"><WalletCards size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6 }} />{L('当前余额', 'Balance')} <b className="ol-num">{usd(balancePoints)}</b></span> : undefined}>
       {overview.error && !overview.data ? <ErrorBox error={overview.error} onRetry={overview.reload} />
@@ -361,16 +374,26 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                   options={[{ value: 'USDT', label: 'USDT' }, { value: 'STRIPE', label: L('银行卡 (Stripe)', 'Card (Stripe)') }]} />
               </div>}
               <AmountPicker rules={rules!} value={selectedMinor} disabled={creating} onChange={amount => { if (amount === null) setSelectedMinor(null); else chooseAmount(amount); }} />
-              {belowCardMinimum && <Notice tone="warn">{L(`银行卡付款最低 ${usd(STRIPE_MIN_MINOR)}。`, `Card payments start at ${usd(STRIPE_MIN_MINOR)}.`)}</Notice>}
-              {payWith === 'STRIPE' && <p className="ol-muted" style={{ marginTop: 8 }}>{L('将跳转到 Stripe 安全收银台用银行卡付款，付款后自动返回本页。', 'You will pay by card on Stripe\'s secure checkout and return here afterwards.')}</p>}
+              {belowCardMinimum && <Notice tone="warn">{L(`银行卡实付金额最低 ${usd(STRIPE_MIN_MINOR)}。`, `Card payments must charge at least ${usd(STRIPE_MIN_MINOR)}.`)}</Notice>}
+              {payWith === 'STRIPE' && <p className="ol-muted" style={{ marginTop: 8 }}>{cardRate
+                ? L(`银行卡付款需另付通道费（${feeRateText(cardRate)}，用于支付银行卡网络与 Stripe 的手续费），到账金额不变；USDT 付款无通道费。将跳转到 Stripe 安全收银台付款，付款后自动返回本页。`,
+                  `Card payments add a processing fee (${feeRateText(cardRate)}, covering card network and Stripe fees); the credited amount is unchanged. USDT has no fee. You will pay on Stripe's secure checkout and return here afterwards.`)
+                : L('将跳转到 Stripe 安全收银台用银行卡付款，付款后自动返回本页。', 'You will pay by card on Stripe\'s secure checkout and return here afterwards.')}</p>}
               {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</Notice>}
               <div className="ol-amt-foot">
                 {conversion?.points != null && selectedMinor !== null
-                  ? <dl className="ol-amt-sum">
-                    <div><dt>{L('需付款', 'You pay')}</dt><dd>{formatRechargeAmount(selectedMinor, rules!, LOCALE)}</dd></div>
-                    <div><dt>{L('到账', 'Credited')}</dt><dd>{usd(conversion.points)}</dd></div>
-                    <div><dt>{L('充值后余额', 'Balance after')}</dt><dd>{usd(balancePoints + conversion.points)}</dd></div>
-                  </dl>
+                  ? quote
+                    ? <dl className="ol-amt-sum" aria-label={L(`到账 ${usd(conversion.points)} · 通道费 ${usd(quote.feeMinor)} · 实付 ${usd(quote.chargedMinor)}`, `Credited ${usd(conversion.points)} · Card fee ${usd(quote.feeMinor)} · You pay ${usd(quote.chargedMinor)}`)}>
+                      <div><dt>{L('到账', 'Credited')}</dt><dd>{usd(conversion.points)}</dd></div>
+                      <div><dt>{L('通道费', 'Card fee')}</dt><dd>{usd(quote.feeMinor)}</dd></div>
+                      <div><dt>{L('实付', 'You pay')}</dt><dd>{usd(quote.chargedMinor)}</dd></div>
+                      <div><dt>{L('充值后余额', 'Balance after')}</dt><dd>{usd(balancePoints + conversion.points)}</dd></div>
+                    </dl>
+                    : <dl className="ol-amt-sum">
+                      <div><dt>{L('需付款', 'You pay')}</dt><dd>{formatRechargeAmount(selectedMinor, rules!, LOCALE)}</dd></div>
+                      <div><dt>{L('到账', 'Credited')}</dt><dd>{usd(conversion.points)}</dd></div>
+                      <div><dt>{L('充值后余额', 'Balance after')}</dt><dd>{usd(balancePoints + conversion.points)}</dd></div>
+                    </dl>
                   : <span className="ol-amt-hint">{L('选一个金额，或在上面输入其他金额。', 'Pick an amount, or type another one above.')}</span>}
                 <Button disabled={!canSubmit} onClick={() => void submit()}>{creating ? L('正在创建订单…', 'Creating order…') : <>{L('继续支付', 'Continue to payment')} <ArrowRight size={15} aria-hidden="true" /></>}</Button>
               </div>

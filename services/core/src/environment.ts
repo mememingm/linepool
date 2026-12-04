@@ -180,6 +180,14 @@ const schema = z.object({
   OWNLINE_STRIPE_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   STRIPE_SECRET_KEY: z.string().trim().optional(),
   STRIPE_WEBHOOK_SECRET: z.string().trim().optional(),
+  /**
+   * Card surcharge passed to the buyer (2026-12-04): charged = ceil((credit + fixed) / (1 - percent)), so the merchant
+   * nets the credited amount. Default 4.4% (2.9% + 1.5% international card, the worst case since the card's country is
+   * unknown before payment; USD charges into a USD account add no conversion fee) + 30 cents. At most two decimals.
+   */
+  OWNLINE_STRIPE_FEE_PERCENT: z.coerce.number().min(0).max(20).default(4.4)
+    .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, 'OWNLINE_STRIPE_FEE_PERCENT allows at most two decimals'),
+  OWNLINE_STRIPE_FEE_FIXED_CENTS: z.coerce.number().int().min(0).max(500).default(30),
   PC_BASE_URL: z.string().url().refine(value => {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;

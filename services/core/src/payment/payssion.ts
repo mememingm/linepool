@@ -15,6 +15,11 @@ export type CreatePaymentInput = {
   payerEmail: string;
   /** Local recharge order UUID, for gateways that return the buyer to an order page (Stripe). */
   localOrderId?: string;
+  /**
+   * Part of `amountMinor` that is a card processing surcharge (Stripe only): shown as its own Checkout line so the
+   * buyer sees it before paying. `amountMinor` stays the total to charge.
+   */
+  surchargeMinor?: number;
 };
 
 /** `snapshot` carries provider-specific order facts (e.g. Epusdt actual amount/address) persisted for reconciliation. */

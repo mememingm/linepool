@@ -48,7 +48,8 @@ export function AdminRechargeRecords({ loadRecords }: AdminRechargeRecordsProps)
               <th>{L('充值单 / 用户', 'Recharge / buyer')}</th><th>{L('金额 / 到账', 'Amount / credited')}</th><th>{L('状态', 'Status')}</th><th>{L('支付信息', 'Payment')}</th><th>{L('创建 / 到账', 'Created / credited')}</th>
             </tr></thead><tbody>{result.data.map(row => <tr key={row.id}>
               <td><span className="oc-cell-main oc-mono">{row.orderNumber}</span><span className="oc-cell-sub">{row.ownerName} · {row.email}</span></td>
-              <td><span className="oc-cell-main">{formatRechargeAmount(row.amountMinor, row, LOCALE)}</span><span className="oc-cell-sub">{usd(row.points)}</span></td>
+              <td><span className="oc-cell-main">{formatRechargeAmount(row.amountMinor, row, LOCALE)}</span><span className="oc-cell-sub">{usd(row.points)}</span>
+                {row.cardFee && <span className="oc-cell-sub">{L('到账', 'Credit')} {usd(row.cardFee.creditMinor)} · {L('通道费', 'Fee')} {usd(row.cardFee.feeMinor)} · {L('实付', 'Charged')} {usd(row.cardFee.chargedMinor)}</span>}</td>
               <td><Pill tone={RECHARGE_STATUS[row.status].tone}>{RECHARGE_STATUS[row.status].label}</Pill>{row.providerState && <span className="oc-cell-sub oc-mono">{row.providerState}</span>}</td>
               <td><span className="oc-cell-main">{paymentMethodLabel(row.paymentMethod)}</span><span className="oc-cell-sub oc-mono">{row.providerTransactionId ?? '—'}</span></td>
               <td><span className="oc-cell-main">{new Date(row.createdAt).toLocaleString(LOCALE)}</span><span className="oc-cell-sub">{row.creditedAt ? new Date(row.creditedAt).toLocaleString(LOCALE) : L('尚未到账', 'Not credited')}</span></td>

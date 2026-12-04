@@ -9,7 +9,10 @@ import type {
   OwnlineRechargeOrder,
   OwnlineRechargeQuery,
   OwnlineRechargeRecord,
+  OwnlineCardFee,
+  OwnlineCardFeeRate,
 } from '@linepool/contracts/ownline';
+import { ownlineCardCharge } from '@linepool/contracts/ownline';
 import { MockPayssionProvider, type MockPayssionState, type PayssionProvider, type PayssionTransaction, type VerifiedPayssionNotification } from '../payment/payssion.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
 import {
@@ -59,8 +62,8 @@ type RechargeRow = {
 type RechargeRecordRow = Omit<OwnlineRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt'> & {
   createdAt: Date; paidAt: Date | null; creditedAt: Date | null;
 };
-type AdminRechargeRecordRow = Omit<OwnlineAdminRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt'> & {
-  createdAt: Date; paidAt: Date | null; creditedAt: Date | null;
+type AdminRechargeRecordRow = Omit<OwnlineAdminRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt' | 'cardFee'> & {
+  createdAt: Date; paidAt: Date | null; creditedAt: Date | null; cardFeeMeta: unknown;
 };
 type RechargeMeta = {
   providerMode?: PaymentMode;
@@ -76,6 +79,11 @@ type RechargeMeta = {
   gateway?: unknown;
   /** Agent shop whose own merchant collected this order; absent/null = the official site's gateway. */
   shopId?: string | null;
+  /**
+   * Card orders (2026-12-04): the buyer pays credit + card surcharge. `amount_minor`/`points` stay the credit; Stripe
+   * must report `chargedMinor`. Written once at create, with the rate used.
+   */
+  cardFee?: OwnlineCardFee & OwnlineCardFeeRate;
 };
 type RechargeSettingsRow = { rules: unknown; version: number };
 type RechargeOwnerRow = { user_id: string };
@@ -98,6 +106,22 @@ function mergePayload(payload: unknown, patch: Record<string, unknown>): Record<
   const source = objectValue(payload);
   const previous = objectValue(source[RECHARGE_META_KEY]);
   return { ...source, [RECHARGE_META_KEY]: { ...previous, ...patch } };
+}
+/** The stored card surcharge, or null when absent or inconsistent (credit + fee must equal the charged total). */
+function cardFeeOf(meta: RechargeMeta | unknown): OwnlineCardFee | null {
+  const fee = objectValue(objectValue(meta).cardFee);
+  const { creditMinor, feeMinor, chargedMinor } = fee;
+  const whole = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  if (!whole(creditMinor) || !whole(feeMinor) || !whole(chargedMinor) || creditMinor + feeMinor !== chargedMinor) return null;
+  return { creditMinor, feeMinor, chargedMinor };
+}
+/**
+ * The amount the payment provider must report for this order: the charged total (credit + surcharge) for a card order
+ * with a stored surcharge whose credit is this order's amount, otherwise the order amount itself.
+ */
+function providerAmountMinor(row: Pick<RechargeRow, 'amount_minor' | 'payment_method' | 'source_payload'>): number {
+  const fee = row.payment_method === 'STRIPE' ? cardFeeOf(rechargeMeta(row.source_payload)) : null;
+  return fee && fee.creditMinor === row.amount_minor ? fee.chargedMinor : row.amount_minor;
 }
 const TRON_ADDRESS = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
 const DECIMAL_AMOUNT = /^\d{1,12}(?:\.\d{1,8})?$/;
@@ -132,6 +156,7 @@ function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
     providerState: signedCompletion ? 'completed' : meta.providerState ?? null,
     redirectUrl: meta.redirectUrl ?? null,
     payment: paymentInstruction(meta),
+    cardFee: row.payment_method === 'STRIPE' ? cardFeeOf(meta) : null,
     createdAt: row.created_at.toISOString(),
     paidAt: row.paid_at?.toISOString() ?? null,
     creditedAt: row.credited_at?.toISOString() ?? null,
@@ -269,6 +294,12 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return config.PAYMENT_MODE === 'real' && config.OWNLINE_STRIPE_ENABLED && this.stripe() !== null;
   }
 
+  /** Card surcharge rate from OWNLINE_STRIPE_FEE_PERCENT / OWNLINE_STRIPE_FEE_FIXED_CENTS. */
+  private cardFeeRate(): OwnlineCardFeeRate {
+    const config = this.environment.values;
+    return { percentBps: Math.round(config.OWNLINE_STRIPE_FEE_PERCENT * 100), fixedMinor: config.OWNLINE_STRIPE_FEE_FIXED_CENTS };
+  }
+
   async overview(userId: string, siteScope: OwnlineScope, userScope: UserShopScope): Promise<OwnlineRechargeOverview> {
     const shopId = this.scopeShopId(siteScope, userScope);
     const context = shopId === null ? { shopId, provider: this.provider } : await this.shopContext(shopId, false);
@@ -277,13 +308,15 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const settings = await this.recharge.settings('ownline');
     const rules = this.usableRules(settings.rules) ? this.amountPolicy(settings.rules) : null;
     const payment = this.paymentAvailability(context.provider);
+    const stripeAvailable = shopId === null && Boolean(rules?.enabled) && this.stripeOpen();
     return {
       enabled: Boolean(rules?.enabled && payment.available),
       pointsBalance: buyer.available_points ?? 0,
       rules,
       paymentMode: payment.mode,
       ownPaymentPage: payment.mode === 'real' && context.provider instanceof EpusdtProvider,
-      stripeAvailable: shopId === null && Boolean(rules?.enabled) && this.stripeOpen(),
+      stripeAvailable,
+      ...(stripeAvailable ? { stripeFee: this.cardFeeRate() } : {}),
     };
   }
 
@@ -303,8 +336,11 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) {
       throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount is invalid');
     }
-    if (useStripe && input.amountMinor < STRIPE_MIN_AMOUNT_MINOR) {
-      throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Card payments start at $0.50');
+    // Card: the buyer pays the surcharge on top; Stripe's $0.50 minimum applies to what is charged.
+    const rate = useStripe ? this.cardFeeRate() : null;
+    const card = rate ? { ...ownlineCardCharge(input.amountMinor, rate), ...rate } : null;
+    if (card && card.chargedMinor < STRIPE_MIN_AMOUNT_MINOR) {
+      throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Card payments must charge at least $0.50');
     }
     const reservation = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
@@ -355,6 +391,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         providerName: context.provider instanceof StripeProvider ? 'stripe' : context.provider instanceof EpusdtProvider ? 'epusdt' : 'payssion', providerMode: payment.mode, pmId: payment.pmId,
         shopId: context.shopId,
         redirectUrl: null, createState: 'STARTED', providerState: null,
+        ...(card ? { cardFee: card } : {}),
         ...(payment.mode === 'mock' ? { mockState: 'pending' } : {}),
       } });
       const { rows: [row] } = await client.query<RechargeRow>(`INSERT INTO recharge_orders
@@ -498,11 +535,13 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         r.created_at AS "createdAt",r.paid_at AS "paidAt",r.credited_at AS "creditedAt",
         r.user_id AS "userId",u.display_name AS "ownerName",u.email,
         COALESCE(ex.exceptions,'[]'::jsonb) AS exceptions,
+        CASE WHEN r.payment_method='STRIPE' THEN r.source_payload->'${RECHARGE_META_KEY}' END AS "cardFeeMeta",
         (COALESCE(ex.has_open_exception,false) OR r.status='PAID_UNCREDITED') AS "manualReview"
         ${listFrom} WHERE ${where} ORDER BY r.created_at DESC,r.id DESC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       [...values, input.pageSize, (input.page - 1) * input.pageSize]);
-      const data: OwnlineAdminRechargeRecord[] = rows.map(row => ({ ...row, createdAt: row.createdAt.toISOString(),
-        paidAt: row.paidAt?.toISOString() ?? null, creditedAt: row.creditedAt?.toISOString() ?? null }));
+      const data: OwnlineAdminRechargeRecord[] = rows.map(({ cardFeeMeta, ...row }) => ({ ...row, createdAt: row.createdAt.toISOString(),
+        paidAt: row.paidAt?.toISOString() ?? null, creditedAt: row.creditedAt?.toISOString() ?? null,
+        cardFee: cardFeeMeta ? cardFeeOf(cardFeeMeta) : null }));
       return { data, pagination: pagination(input, count!.total) };
     });
   }
@@ -599,19 +638,19 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
   }
 
   private async stripeOrderForPaymentIntent(stripe: StripeProvider, paymentIntentId: string) {
-    const { rows: [row] } = await this.db.query<{ order_number: string; provider_transaction_id: string | null; amount_minor: number }>(
-      `SELECT order_number,provider_transaction_id,amount_minor::float8 AS amount_minor FROM recharge_orders
+    const { rows: [row] } = await this.db.query<{ order_number: string; provider_transaction_id: string | null; amount_minor: number; payment_method: string; source_payload: unknown }>(
+      `SELECT order_number,provider_transaction_id,amount_minor::float8 AS amount_minor,payment_method,source_payload FROM recharge_orders
         WHERE sales_storefront_id='ownline' AND payment_method='STRIPE'
           AND source_payload#>>'{${RECHARGE_META_KEY},gateway,paymentIntentId}'=$1 LIMIT 1`, [paymentIntentId]);
-    if (row?.provider_transaction_id) return { orderNumber: row.order_number, sessionId: row.provider_transaction_id, amountMinor: row.amount_minor };
+    if (row?.provider_transaction_id) return { orderNumber: row.order_number, sessionId: row.provider_transaction_id, amountMinor: providerAmountMinor(row) };
     // Not recorded yet (e.g. the completed event was missed): ask Stripe which Checkout Session made this payment.
     const session = await stripe.sessionForPaymentIntent(paymentIntentId);
     const orderNumber = session ? stripeSessionOrderNumber(session) : null;
     if (!session || !orderNumber) return null;
-    const { rows: [order] } = await this.db.query<{ amount_minor: number }>(
-      `SELECT amount_minor::float8 AS amount_minor FROM recharge_orders
+    const { rows: [order] } = await this.db.query<{ amount_minor: number; payment_method: string; source_payload: unknown }>(
+      `SELECT amount_minor::float8 AS amount_minor,payment_method,source_payload FROM recharge_orders
         WHERE order_number=$1 AND sales_storefront_id='ownline' AND payment_method='STRIPE'`, [orderNumber]);
-    return order ? { orderNumber, sessionId: session.id, amountMinor: order.amount_minor } : null;
+    return order ? { orderNumber, sessionId: session.id, amountMinor: providerAmountMinor(order) } : null;
   }
 
   private async applyStripeEvidence(orderNumber: string, sessionId: string, transaction: PayssionTransaction,
@@ -794,9 +833,11 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const availability = this.paymentAvailability(provider);
     let created: { transactionId: string; redirectUrl: string; snapshot?: unknown };
     try {
+      const cardFee = order.payment_method === 'STRIPE' ? cardFeeOf(rechargeMeta(order.source_payload)) : null;
       created = await provider.create({
         orderId: order.order_number,
-        amountMinor: order.amount_minor,
+        amountMinor: providerAmountMinor(order),
+        ...(cardFee && cardFee.feeMinor > 0 && providerAmountMinor(order) === cardFee.chargedMinor ? { surchargeMinor: cardFee.feeMinor } : {}),
         currency: 'USD',
         description: 'OwnLine points recharge',
         payerEmail,
@@ -850,7 +891,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const provider = await this.orderProvider(order.source_payload);
       if (!transactionId) throw new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available');
       this.restoreMock(order);
-      const transaction = await provider.details({ transactionId, orderId: order.order_number, amountMinor: order.amount_minor });
+      const transaction = await provider.details({ transactionId, orderId: order.order_number, amountMinor: providerAmountMinor(order) });
       return { transactionId, provider, transaction };
     } catch (error) { return { error }; }
   }
@@ -898,7 +939,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       && transaction.pmId === this.paymentAvailability(provider).pmId
       && (order.provider_transaction_id === null || order.provider_transaction_id === transaction.transactionId)
       && transaction.orderId === order.order_number
-      && transaction.amountMinor === order.amount_minor && transaction.currency === 'USD'
+      // Card orders: Stripe's amount_total must equal the stored charged total (credit + surcharge).
+      && transaction.amountMinor === providerAmountMinor(order) && transaction.currency === 'USD'
       && order.currency === 'USD' && order.fraction_digits === 2;
   }
 
@@ -914,7 +956,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const code = 'PAYMENT_EVIDENCE_MISMATCH';
       await this.persistMeta(client, order, { providerState: state, ...notificationPatch }, { lastError: code });
       await this.openException(client, order, code, { transactionId: transaction.transactionId, orderId: transaction.orderId,
-        pmId: transaction.pmId, amountMinor: transaction.amountMinor, currency: transaction.currency, state: transaction.state });
+        pmId: transaction.pmId, amountMinor: transaction.amountMinor, expectedAmountMinor: providerAmountMinor(order),
+        currency: transaction.currency, state: transaction.state });
       return { status: order.status };
     }
 

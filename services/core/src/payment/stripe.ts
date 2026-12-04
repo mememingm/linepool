@@ -33,6 +33,8 @@ export type StripeConfig = {
   /** Path (on siteOrigin) the buyer returns to; `?recharge=<order id>` is appended. */
   returnPath?: string;
   productName?: string;
+  /** Checkout line for the card surcharge; disclosed separately from the top-up. */
+  surchargeName?: string;
   timeoutMs?: number;
 };
 
@@ -229,6 +231,8 @@ export class StripeProvider implements PayssionProvider {
       || input.amountMinor < STRIPE_MIN_AMOUNT_MINOR || !input.localOrderId || !/^[0-9a-f-]{36}$/i.test(input.localOrderId)) {
       throw invalidRequest();
     }
+    const surcharge = input.surchargeMinor ?? 0;
+    if (!Number.isSafeInteger(surcharge) || surcharge < 0 || surcharge >= input.amountMinor) throw invalidRequest();
     const returnUrl = this.returnUrl(input.localOrderId);
     const email = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(input.payerEmail) ? input.payerEmail : undefined;
     const fields = formBody({
@@ -243,10 +247,19 @@ export class StripeProvider implements PayssionProvider {
       customer_email: email,
       'line_items[0][quantity]': 1,
       'line_items[0][price_data][currency]': 'usd',
-      'line_items[0][price_data][unit_amount]': input.amountMinor,
+      'line_items[0][price_data][unit_amount]': input.amountMinor - surcharge,
       'line_items[0][price_data][product_data][name]': this.config.productName ?? 'OwnLine balance top-up',
+      // Card surcharge on its own line, so the buyer sees what it is before paying (card-network surcharge disclosure).
+      ...(surcharge > 0 ? {
+        'line_items[1][quantity]': 1,
+        'line_items[1][price_data][currency]': 'usd',
+        'line_items[1][price_data][unit_amount]': surcharge,
+        'line_items[1][price_data][product_data][name]': this.config.surchargeName ?? '银行卡通道费 / Card processing fee',
+        'line_items[1][price_data][product_data][description]': 'Covers the card network and Stripe processing fee / 覆盖银行卡网络与 Stripe 手续费',
+      } : {}),
       'metadata[ownline_order_number]': input.orderId,
       'metadata[ownline_order_id]': input.localOrderId,
+      ...(surcharge > 0 ? { 'metadata[ownline_credit_minor]': input.amountMinor - surcharge, 'metadata[ownline_fee_minor]': surcharge } : {}),
       'payment_intent_data[description]': `OwnLine top-up ${input.orderId}`,
       'payment_intent_data[metadata][ownline_order_number]': input.orderId,
       'payment_intent_data[metadata][ownline_order_id]': input.localOrderId,

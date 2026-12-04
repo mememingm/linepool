@@ -366,6 +366,30 @@ export type OwnlineRechargeQuery = z.infer<typeof ownlineRechargeQuerySchema>;
 export const ownlineAdminRechargeQuerySchema = rechargeQuerySchema;
 export type OwnlineAdminRechargeQuery = z.infer<typeof ownlineAdminRechargeQuerySchema>;
 
+/**
+ * Card surcharge (2026-12-04): the buyer pays the card processing fee on top, so the credit stays the amount chosen and
+ * the merchant still nets it after Stripe's fee. charged = ceil((credit + fixed) / (1 - percent)), in cents.
+ * `percentBps` is the percent in basis points (4.4% = 440).
+ */
+export const ownlineCardFeeRateSchema = z.object({
+  percentBps: z.number().int().min(0).max(5000), fixedMinor: z.number().int().min(0).max(10000),
+});
+export type OwnlineCardFeeRate = z.infer<typeof ownlineCardFeeRateSchema>;
+export const ownlineCardFeeSchema = z.object({
+  creditMinor: z.number().int().nonnegative(), feeMinor: z.number().int().nonnegative(), chargedMinor: z.number().int().nonnegative(),
+});
+export type OwnlineCardFee = z.infer<typeof ownlineCardFeeSchema>;
+/** What a card top-up of `creditMinor` charges: shared by the API (authoritative) and the recharge page (preview). */
+export function ownlineCardCharge(creditMinor: number, rate: OwnlineCardFeeRate): OwnlineCardFee {
+  if (!Number.isSafeInteger(creditMinor) || creditMinor < 0) throw new RangeError('creditMinor must be a non-negative integer');
+  const { percentBps, fixedMinor } = ownlineCardFeeRateSchema.parse(rate);
+  // Integer ceiling of (credit + fixed) * 10000 / (10000 - bps): exact for every safe input, no float rounding.
+  const numerator = (creditMinor + fixedMinor) * 10000, denominator = 10000 - percentBps;
+  const floor = Math.floor(numerator / denominator);
+  const chargedMinor = floor * denominator >= numerator ? floor : floor + 1;
+  return { creditMinor, feeMinor: chargedMinor - creditMinor, chargedMinor };
+}
+
 export const ownlineRechargeOverviewSchema = z.object({
   enabled: z.boolean(), pointsBalance: z.number().int().nonnegative(), rules: rechargeRulesSchema.nullable(),
   paymentMode: z.enum(['mock', 'real']),
@@ -373,6 +397,8 @@ export const ownlineRechargeOverviewSchema = z.object({
   ownPaymentPage: z.boolean().optional(),
   /** Card payment through Stripe Checkout can be chosen (`paymentMethod: 'STRIPE'`). */
   stripeAvailable: z.boolean().optional(),
+  /** Card surcharge rate, present with `stripeAvailable`: preview with ownlineCardCharge(credit, stripeFee). */
+  stripeFee: ownlineCardFeeRateSchema.optional(),
 });
 export type OwnlineRechargeOverview = z.infer<typeof ownlineRechargeOverviewSchema>;
 export const ownlineRechargeOrderSchema = rechargeRecordSchema.extend({
@@ -384,6 +410,8 @@ export const ownlineRechargeOrderSchema = rechargeRecordSchema.extend({
     /** Exact amount to send (the gateway matches orders by it), decimal string such as "0.1023". */
     amount: z.string(), expiresAt: timestamp.nullable(),
   }).nullable().optional(),
+  /** Card orders: `amountMinor` is the credit; the buyer was charged `cardFee.chargedMinor` (credit + fee). */
+  cardFee: ownlineCardFeeSchema.nullable().optional(),
 });
 export type OwnlineRechargeOrder = z.infer<typeof ownlineRechargeOrderSchema>;
 
@@ -406,6 +434,8 @@ export const ownlineAdminRechargeRecordSchema = adminRechargeRecordSchema.extend
   providerState: z.string().nullable(), lastError: z.string().nullable(),
   exceptions: z.array(z.object({ kind: z.string(), details: z.unknown(), createdAt: timestamp })),
   manualReview: z.boolean(),
+  /** Card orders: credit / card processing fee / amount charged; null for USDT and older orders. */
+  cardFee: ownlineCardFeeSchema.nullable().optional(),
 });
 export type OwnlineAdminRechargeRecord = z.infer<typeof ownlineAdminRechargeRecordSchema>;
 export const ownlineRechargeRecordsSchema = z.object({ data: z.array(ownlineRechargeRecordSchema), pagination: paginationSchema });
