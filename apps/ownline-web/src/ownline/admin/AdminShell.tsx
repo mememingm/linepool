@@ -29,7 +29,7 @@ const NAV: NavGroup[] = [
     { path: '/admin/analytics', label: L('数据', 'Analytics'), icon: ChartNoAxesColumn, desc: L('官方网页转化、渠道和活动成效', 'Official web conversions, channels and campaigns') },
     { path: '/admin/app-analytics', label: L('App 数据', 'App analytics'), icon: TabletSmartphone, desc: L('App 新用户漏斗、卡包卡面、通知到达率和留存', 'App new-user funnel, packs and faces, notification delivery, retention') },
     { path: '/admin/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
-    { path: '/admin/otp', label: L('验证码', 'Codes'), icon: KeyRound, desc: L('一次性接码：谁在收、收到了什么验证码', 'One-time codes: who is receiving and what arrived') },
+    { path: '/admin/otp', label: L('验证码', 'Codes'), icon: KeyRound, desc: L('接码订单和所有收到的短信', 'Code orders and every SMS received') },
     { path: '/admin/users', label: L('用户', 'Users'), icon: UsersIcon, desc: L('注册用户和余额', 'Registered users and balances') },
     { path: '/admin/campaigns', label: L('活动', 'Campaigns'), icon: Gift, desc: L('体验号、兑换码、邀请奖励和首充赠送', 'Trial numbers, gift codes, invite and first top-up bonus') },
     { path: '/admin/feedback', label: L('反馈', 'Feedback'), icon: MessageSquareText, desc: L('用户在 App 里发来的意见反馈', 'Feedback users send from the app') },
@@ -348,7 +348,63 @@ function LeaseOrders({ onRecharges }: { onRecharges: () => void }) {
 const OTP_STATUS = { WAITING: { label: L('等待中', 'Waiting'), tone: 'info' as Tone }, SUCCESS: { label: L('已收到', 'Received'), tone: 'ok' as Tone }, FAILED: { label: L('未收到', 'Not received'), tone: 'bad' as Tone } };
 type OtpStatusKey = keyof typeof OTP_STATUS;
 
+type OtpView = 'orders' | 'sms';
+function OtpViewSwitch({ view, onChange }: { view: OtpView; onChange: (view: OtpView) => void }) {
+  return <Chips label={L('视图', 'View')} value={view} onChange={onChange} items={[{ value: 'sms' as OtpView, label: L('全部短信', 'All SMS') }, { value: 'orders' as OtpView, label: L('一次性接码订单', 'One-time orders') }]} />;
+}
 function OtpRecords() {
+  const [view, setView] = useState<OtpView>(useQueryParam('view') === 'orders' ? 'orders' : 'sms');
+  return view === 'orders' ? <OtpOrders view={view} onView={setView} /> : <OtpMessages view={view} onView={setView} />;
+}
+
+const SMS_USAGE = { LEASE: { label: L('租号', 'Rental'), tone: 'ok' as Tone }, HEROSMS: { label: 'HeroSMS', tone: 'info' as Tone }, NONE: { label: L('无人租用', 'Unrented'), tone: 'mute' as Tone } };
+type SmsUsageKey = keyof typeof SMS_USAGE;
+function OtpMessages({ view, onView }: { view: OtpView; onView: (view: OtpView) => void }) {
+  useTitle(L('验证码', 'Codes'));
+  const searchParam = useQueryParam('search');
+  const [usage, setUsage] = useState<SmsUsageKey | ''>('');
+  const [onlyCodes, setOnlyCodes] = useState<'' | '1'>('');
+  const [term, setTerm] = useState(searchParam);
+  const [search, setSearch] = useState(searchParam);
+  useEffect(() => { const t = window.setTimeout(() => setSearch(term.trim()), 300); return () => window.clearTimeout(t); }, [term]);
+  const list = useCursorList((cursor, signal) => api.adminOtpMessages({ usage: usage || undefined, code: onlyCodes || undefined, search: search || undefined, cursor }, signal), [usage, onlyCodes, search]);
+  const summary = useLoad(signal => api.adminOtpMessages({ limit: 1 }, signal), [], 30000);
+  const ago = useAgo();
+  const items = list.items ?? [];
+  const today = summary.data?.today;
+  return <>
+    <PageHead eyebrow={L('经营', 'Business')} title={L('验证码', 'Codes')} lead={L('所有号码收到的短信和验证码：租号买家收到的、HeroSMS 接码的、以及没人租的号码收到的。只有管理员能看到。', 'Every SMS and code our numbers received: rental buyers, HeroSMS activations and unrented numbers. Administrators only.')}
+      actions={<><OtpViewSwitch view={view} onChange={onView} /><Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-sms.csv', [[L('时间', 'Time'), L('号码', 'Number'), L('用途', 'Use'), L('买家', 'Buyer'), L('邮箱', 'Email'), L('验证码', 'Code'), L('发件人', 'Sender'), L('内容', 'Text')],
+        ...items.map(m => [m.receivedAt, m.number, SMS_USAGE[m.usage].label, m.buyer?.publicNo ?? '', m.buyer?.email ?? '', m.code ?? '', m.sender ?? '', m.body ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button></>} />
+    <div className="oc-kpis">
+      <Kpi label={L('今日短信', 'SMS today')} icon={MessageSquareText} tone="info" value={today?.total} />
+      <Kpi label={L('今日验证码', 'Codes today')} icon={KeyRound} tone="ok" value={today?.codes} />
+      <Kpi label={L('今日租号短信', 'Rental SMS today')} icon={UsersIcon} tone="seal" value={today?.lease} />
+      <Kpi label={L('今日 HeroSMS', 'HeroSMS today')} icon={Send} tone="info" value={today?.herosms} />
+    </div>
+    <section className="oc-panel">
+      <div className="oc-toolbar">
+        <Chips label={L('按用途筛选', 'Filter by use')} value={usage} onChange={setUsage} items={[{ value: '', label: L('全部', 'All') }, ...(Object.keys(SMS_USAGE) as SmsUsageKey[]).map(k => ({ value: k as SmsUsageKey | '', label: SMS_USAGE[k].label, tone: SMS_USAGE[k].tone }))]} />
+        <Chips label={L('验证码', 'Codes')} value={onlyCodes} onChange={setOnlyCodes} items={[{ value: '' as '' | '1', label: L('全部短信', 'All SMS') }, { value: '1' as '' | '1', label: L('只看验证码', 'Codes only') }]} />
+        <span className="oc-grow" />
+        <SearchField value={term} onChange={setTerm} placeholder={L('号码、验证码、发件人、U 号或邮箱', 'Number, code, sender, U-ID or email')} />
+      </div>
+      {list.error ? <div className="oc-panel-body"><ErrorBox error={list.error} onRetry={list.reload} /></div> : !list.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={MessageSquareText} title={L('没有短信', 'No SMS')} desc={search || usage || onlyCodes ? L('换个条件试试。', 'Try different filters.') : undefined} /> :
+        <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('号码', 'Number')}</th><th>{L('用途', 'Use')}</th><th>{L('验证码', 'Code')}</th><th>{L('发件人', 'Sender')}</th><th>{L('内容', 'Text')}</th></tr></thead>
+          <tbody>{items.map(m => <tr key={m.id}>
+            <td title={formatTime(m.receivedAt)}>{ago(m.receivedAt)}</td>
+            <td className="oc-num">{formatPhone(m.number)}</td>
+            <td><Dot tone={SMS_USAGE[m.usage].tone}>{SMS_USAGE[m.usage].label}</Dot>{m.buyer ? <span className="oc-cell-sub"><a href={`/admin/users?search=${encodeURIComponent(m.buyer.publicNo)}`}>{m.buyer.publicNo}</a> {m.buyer.email}</span> : m.herosms ? <span className="oc-cell-sub">#{m.herosms.activationId} {m.herosms.service}</span> : null}</td>
+            <td>{m.code ? <span className="ol-row" style={{ gap: 6 }}><b className="oc-mono">{m.code}</b><CopyButton text={m.code} kind="code" /></span> : <span className="ol-muted">—</span>}</td>
+            <td className="oc-mono" style={{ fontSize: 12, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis' }} title={m.sender ?? undefined}>{m.sender ?? '—'}</td>
+            <td style={{ fontSize: 13, maxWidth: 360, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.body ?? <span className="ol-muted">—</span>}</td>
+          </tr>)}</tbody></table></div>}
+      <More list={list} />
+    </section>
+  </>;
+}
+
+function OtpOrders({ view, onView }: { view: OtpView; onView: (view: OtpView) => void }) {
   useTitle(L('验证码', 'Codes'));
   const searchParam = useQueryParam('search');
   const [status, setStatus] = useState<OtpStatusKey | ''>('');
@@ -364,8 +420,8 @@ function OtpRecords() {
   const today = summary.data?.today;
   return <>
     <PageHead eyebrow={L('经营', 'Business')} title={L('验证码', 'Codes')} lead={L('每一笔一次性接码订单：哪个号、哪个平台、谁在收，以及收到的验证码。只有管理员能看到。', 'Every one-time code order: which number, which platform, who is receiving and the code that arrived. Administrators only.')}
-      actions={<Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-otp.csv', [[L('时间', 'Time'), L('订单号', 'Order no.'), L('平台', 'Platform'), L('号码', 'Number'), L('买家', 'Buyer'), L('邮箱', 'Email'), L('验证码', 'Code'), L('发件人', 'Sender'), L('状态', 'Status'), L('金额 (USD)', 'Amount (USD)')],
-        ...items.map(o => [o.createdAt, o.orderNo, o.platformName, o.number, o.buyer?.publicNo ?? '', o.buyer?.email ?? '', o.code ?? '', o.sender ?? '', OTP_STATUS[o.status].label, (o.points / 100).toFixed(2)])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>} />
+      actions={<><OtpViewSwitch view={view} onChange={onView} /><Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-otp.csv', [[L('时间', 'Time'), L('订单号', 'Order no.'), L('平台', 'Platform'), L('号码', 'Number'), L('买家', 'Buyer'), L('邮箱', 'Email'), L('验证码', 'Code'), L('发件人', 'Sender'), L('状态', 'Status'), L('金额 (USD)', 'Amount (USD)')],
+        ...items.map(o => [o.createdAt, o.orderNo, o.platformName, o.number, o.buyer?.publicNo ?? '', o.buyer?.email ?? '', o.code ?? '', o.sender ?? '', OTP_STATUS[o.status].label, (o.points / 100).toFixed(2)])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button></>} />
     <div className="oc-kpis">
       <Kpi label={L('今日已收到', 'Received today')} icon={BadgeCheck} tone="ok" value={today?.success} />
       <Kpi label={L('正在等待', 'Waiting now')} icon={TimerReset} tone="info" value={today?.waiting} />

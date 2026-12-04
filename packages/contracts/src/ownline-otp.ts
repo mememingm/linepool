@@ -84,8 +84,22 @@ export const ownlineAdminOtpOrdersSchema = z.object({
   today: z.object({ waiting: z.number().int().nonnegative(), success: z.number().int().nonnegative(), failed: z.number().int().nonnegative(), buyers: z.number().int().nonnegative() }),
 });
 
+/** Admin: every inbound SMS and what it was for (2026-12-04). */
+export const ownlineAdminSmsSchema = z.object({
+  id: z.string(), receivedAt: z.string(), number: z.string(), sender: z.string().nullable(), body: z.string().nullable(), code: z.string().nullable(),
+  usage: z.enum(['LEASE', 'HEROSMS', 'NONE']),
+  buyer: z.object({ publicNo: z.string(), email: z.string() }).nullable(),
+  herosms: z.object({ activationId: z.string(), service: z.string() }).nullable(),
+});
+export type OwnlineAdminSms = z.infer<typeof ownlineAdminSmsSchema>;
+export const ownlineAdminSmsPageSchema = z.object({
+  items: z.array(ownlineAdminSmsSchema), nextCursor: z.string().nullable(),
+  today: z.object({ total: z.number().int().nonnegative(), codes: z.number().int().nonnegative(), lease: z.number().int().nonnegative(), herosms: z.number().int().nonnegative() }),
+});
+
 const data = <T extends z.ZodTypeAny>(schema: T) => z.object({ data: schema });
 export const ownlineOtpResponses = {
   platforms: data(ownlineOtpPlatformsSchema), order: data(ownlineOtpOrderSchema), orders: data(ownlineOtpOrdersSchema),
   link: data(ownlineOtpLinkSchema), adminPlatforms: data(ownlineAdminOtpPlatformsSchema), adminOrders: data(ownlineAdminOtpOrdersSchema),
+  adminMessages: data(ownlineAdminSmsPageSchema),
 } as const;
