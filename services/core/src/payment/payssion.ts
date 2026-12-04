@@ -13,6 +13,8 @@ export type CreatePaymentInput = {
   currency: string;
   description: string;
   payerEmail: string;
+  /** Local recharge order UUID, for gateways that return the buyer to an order page (Stripe). */
+  localOrderId?: string;
 };
 
 /** `snapshot` carries provider-specific order facts (e.g. Epusdt actual amount/address) persisted for reconciliation. */

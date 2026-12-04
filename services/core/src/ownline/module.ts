@@ -1,5 +1,6 @@
 import { OwnlineQuotaRefresh } from './quota-refresh.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
+import { StripeProvider } from '../payment/stripe.js';
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import type { Environment } from '../environment.js';
@@ -35,7 +36,7 @@ import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, Ownli
 import { Recharge } from '../recharge.js';
 import { Workspace } from '../workspace.js';
 import { createPayssionProvider } from '../payment/payssion.js';
-import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER } from './recharge.js';
+import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER, type OwnlineStripeGateway } from './recharge.js';
 import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
 import { OwnlineForwarding } from './forwarding.js';
 import { OwnlineForwardWorker } from './forward-worker.js';
@@ -97,6 +98,21 @@ export function ownlineProviders(environment: Environment): Provider[] {
           baseUrl: config.PAYSSION_BASE_URL ?? '', pmId: config.PAYSSION_PM_ID ?? '',
           redirectHosts: config.PAYSSION_REDIRECT_HOSTS ?? [], returnUrl: config.PAYMENT_RETURN_URL ?? '',
         });
+      },
+    }, {
+      provide: OWNLINE_STRIPE_PROVIDER,
+      useFactory: (): OwnlineStripeGateway => {
+        const config = environment.values;
+        if (config.PAYMENT_MODE !== 'real' || !config.STRIPE_SECRET_KEY || !config.STRIPE_WEBHOOK_SECRET) return { provider: null };
+        try {
+          return { provider: new StripeProvider({
+            secretKey: config.STRIPE_SECRET_KEY, webhookSecret: config.STRIPE_WEBHOOK_SECRET,
+            siteOrigin: config.OWNLINE_PUBLIC_BASE_URL ?? config.WEB_ORIGIN,
+          }) };
+        } catch {
+          console.error('OwnLine Stripe configuration is invalid; card payments stay off');
+          return { provider: null };
+        }
       },
     }] : []),
     // Resolves the request host to a shop scope before every other guard (OriginGuard reads the result).

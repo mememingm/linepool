@@ -351,7 +351,11 @@ export type OwnlinePoints = z.infer<typeof ownlinePointsSchema>;
 // ---------------------------------------------------------------- recharge (official OwnLine buyers and admin)
 /** POST /api/ownline/recharge/orders */
 export const ownlineRechargeOrderIdSchema = uuid;
-export const ownlineRechargeCreateInputSchema = createRechargeOrderInputSchema.pick({ amountMinor: true, idempotencyKey: true });
+/** `paymentMethod`: omitted or USDT = the main gateway (Epusdt); STRIPE = hosted card Checkout (official site only). */
+export const ownlineRechargePaymentMethodSchema = z.enum(['USDT', 'STRIPE']);
+export type OwnlineRechargePaymentMethod = z.infer<typeof ownlineRechargePaymentMethodSchema>;
+export const ownlineRechargeCreateInputSchema = createRechargeOrderInputSchema.pick({ amountMinor: true, idempotencyKey: true })
+  .extend({ paymentMethod: ownlineRechargePaymentMethodSchema.optional() });
 export type OwnlineRechargeCreateInput = z.infer<typeof ownlineRechargeCreateInputSchema>;
 /** POST /api/ownline/recharge/orders/:id/mock-pay */
 export const ownlineRechargeMockPayInputSchema = z.strictObject({ state: z.enum(['completed', 'failed']) });
@@ -367,6 +371,8 @@ export const ownlineRechargeOverviewSchema = z.object({
   paymentMode: z.enum(['mock', 'real']),
   /** True when orders carry `payment` and are paid on OwnLine's own page (no gateway redirect or new tab). */
   ownPaymentPage: z.boolean().optional(),
+  /** Card payment through Stripe Checkout can be chosen (`paymentMethod: 'STRIPE'`). */
+  stripeAvailable: z.boolean().optional(),
 });
 export type OwnlineRechargeOverview = z.infer<typeof ownlineRechargeOverviewSchema>;
 export const ownlineRechargeOrderSchema = rechargeRecordSchema.extend({

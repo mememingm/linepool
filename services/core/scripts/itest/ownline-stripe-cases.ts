@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { Database } from '../../src/database.js';
+import { Environment, validateDeployment, type DeploymentValidationValues } from '../../src/environment.js';
+import { signStripePayload, verifyStripeSignature, StripeProvider } from '../../src/payment/stripe.js';
+import { openOwnlineTestServer, ownlineHostFetch } from './ownline-test-server.js';
+
+/**
+ * Stripe card top-ups (payment/stripe.ts + OwnlineRecharge.stripeWebhook). Stripe's API is stubbed on
+ * globalThis.fetch for api.stripe.com only; webhooks are signed locally with a throwaway secret.
+ */
+const SECRET_KEY = 'sk_test_itestOnlyNotARealKey000000';
+const WEBHOOK_SECRET = 'whsec_itestOnlyNotARealSecret000000';
+const RULES = { enabled: true, dailyMinor: null, currency: 'USD', fractionDigits: 2, minimumMinor: 100, maximumMinor: 100000,
+  presetsMinor: [1000, 3000], exchangeAmountMinor: 100, exchangePoints: 100 };
+
+type Session = {
+  id: string; object: 'checkout.session'; status: 'open' | 'complete' | 'expired'; payment_status: 'paid' | 'unpaid';
+  amount_total: number; currency: string; client_reference_id: string; metadata: Record<string, string>;
+  payment_intent: string | null; url: string; expires_at: number; mode: 'payment'; livemode: false;
+};
+
+function stripeEnvironment(base: Environment, enabled: boolean) {
+  const previous = process.env;
+  try {
+    process.env = {
+      NODE_ENV: 'development', SITE_ID: 'ownline', DATABASE_URL: base.values.DATABASE_URL, PC_MODE: 'mock',
+      LOCAL_SANDBOX: 'true', PROCESS_ROLE: 'api', ADMIN_POINTS_GRANT_ENABLED: 'true',
+      PC_BASE_URL: 'http://127.0.0.1:1', PC_CLIENT_SECRET: 'itest-local-unused', PC_APPLICATION_ID: 'mock-ownline',
+      PC_ISSUER: 'mock-pinclode', PC_AUTH_CALLBACK_URL: 'http://127.0.0.1:5198/api/pc/auth/callback', PC_NUMBER_REGION: 'us',
+      PAYMENT_MODE: 'real', PAYMENT_PROVIDER: 'epusdt',
+      EPUSDT_BASE_URL: 'https://epusdt.itest.invalid', EPUSDT_PID: 'itest', EPUSDT_SECRET_KEY: 'itest-secret',
+      EPUSDT_NOTIFY_URL: 'https://shop.itest.invalid/api/ownline/recharge/epusdt/notify',
+      OWNLINE_PUBLIC_BASE_URL: 'https://shop.itest.invalid',
+      OWNLINE_STRIPE_ENABLED: enabled ? 'true' : 'false', STRIPE_SECRET_KEY: SECRET_KEY, STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
+    };
+    return new Environment();
+  } finally {
+    process.env = previous;
+  }
+}
+
+/** In-memory Stripe: Checkout Sessions created, read, expired and listed by PaymentIntent. */
+function stubStripe() {
+  const sessions = new Map<string, Session>();
+  const calls: { method: string; path: string; idempotencyKey: string | null; body: URLSearchParams | null }[] = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+    if (url.hostname !== 'api.stripe.com') return original(input, init);
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get('authorization'), `Bearer ${SECRET_KEY}`);
+    assert.equal(headers.get('stripe-version'), '2026-11-18.endive');
+    const body = init?.body instanceof URLSearchParams ? init.body : null;
+    calls.push({ method: init?.method ?? 'GET', path: url.pathname, idempotencyKey: headers.get('idempotency-key'), body });
+    const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
+    if (init?.method === 'POST' && url.pathname === '/v1/checkout/sessions') {
+      const id = `cs_test_${randomUUID().replaceAll('-', '')}`;
+      const session: Session = {
+        id, object: 'checkout.session', status: 'open', payment_status: 'unpaid',
+        amount_total: Number(body!.get('line_items[0][price_data][unit_amount]')), currency: body!.get('line_items[0][price_data][currency]')!,
+        client_reference_id: body!.get('client_reference_id')!,
+        metadata: { ownline_order_number: body!.get('metadata[ownline_order_number]')!, ownline_order_id: body!.get('metadata[ownline_order_id]')! },
+        payment_intent: null, url: `https://checkout.stripe.com/c/pay/${id}`, expires_at: Number(body!.get('expires_at')),
+        mode: 'payment', livemode: false,
+      };
+      sessions.set(id, session);
+      return json(session);
+    }
+    const expire = /^\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname);
+    if (expire && init?.method === 'POST') {
+      const session = sessions.get(expire[1]!);
+      if (!session) return json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404);
+      if (session.status !== 'open') return json({ error: { type: 'invalid_request_error', code: 'checkout_session_not_open' } }, 400);
+      session.status = 'expired';
+      return json(session);
+    }
+    const one = /^\/v1\/checkout\/sessions\/([^/]+)$/.exec(url.pathname);
+    if (one) {
+      const session = sessions.get(one[1]!);
+      return session ? json(session) : json({ error: { type: 'invalid_request_error', code: 'resource_missing' } }, 404);
+    }
+    if (url.pathname === '/v1/checkout/sessions') {
+      const pi = url.searchParams.get('payment_intent');
+      return json({ object: 'list', data: [...sessions.values()].filter(session => session.payment_intent === pi).slice(0, 1) });
+    }
+    return json({ error: { type: 'invalid_request_error' } }, 404);
+  }) as typeof fetch;
+  const pay = (sessionId: string) => {
+    const session = sessions.get(sessionId)!;
+    session.status = 'complete'; session.payment_status = 'paid';
+    session.payment_intent = `pi_${randomUUID().replaceAll('-', '')}`;
+    return session;
+  };
+  return { sessions, calls, pay, restore: () => { globalThis.fetch = original; } };
+}
+
+function event(type: string, object: unknown) {
+  return JSON.stringify({ id: `evt_${randomUUID().replaceAll('-', '')}`, object: 'event', type, livemode: false,
+    created: Math.floor(Date.now() / 1000), api_version: '2026-11-18.endive', data: { object } });
+}
+
+async function postWebhook(base: string, rawBody: string, signature?: string) {
+  const headers: Record<string, string> = { 'content-type': 'application/json; charset=utf-8', accept: 'application/json' };
+  headers['stripe-signature'] = signature ?? signStripePayload(rawBody, WEBHOOK_SECRET, Math.floor(Date.now() / 1000));
+  const response = await ownlineHostFetch(`${base}/ownline/recharge/stripe/webhook`, { method: 'POST', headers, body: rawBody });
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) as Record<string, unknown> : null };
+}
+
+async function api(base: string, path: string, cookie: string, origin: string, body?: unknown) {
+  const headers: Record<string, string> = { accept: 'application/json', cookie, origin };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const response = await ownlineHostFetch(`${base}${path}`, { method: body === undefined ? 'GET' : 'POST', headers,
+    body: body === undefined ? undefined : JSON.stringify(body) });
+  const text = await response.text();
+  return { status: response.status, body: (text ? JSON.parse(text) : null) as { data?: Record<string, unknown>; error?: { code?: string } } | null };
+}
+
+async function createBuyer(db: Database) {
+  const id = randomUUID();
+  const email = `ownline-stripe-${id}@example.invalid`;
+  await db.transaction(async client => {
+    await client.query(`INSERT INTO users(id,email,password_hash,display_name,role,account_status,auth_kind)
+      VALUES($1,$2,'itest-no-login','Stripe buyer','USER','ACTIVE','LOCAL')`, [id, email]);
+    await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [id]);
+  });
+  return { id, email };
+}
+
+export async function runOwnlineStripeTests(db: Database, base: Environment): Promise<void> {
+  await test('OS1 Stripe-Signature: valid, tampered, stale, wrong secret and rotated v1 entries', () => {
+    const body = event('checkout.session.completed', { object: 'checkout.session' });
+    const now = Date.now();
+    const t = Math.floor(now / 1000);
+    assert.equal(verifyStripeSignature(body, signStripePayload(body, WEBHOOK_SECRET, t), WEBHOOK_SECRET, { now }).type, 'checkout.session.completed');
+    assert.throws(() => verifyStripeSignature(`${body} `, signStripePayload(body, WEBHOOK_SECRET, t), WEBHOOK_SECRET, { now }));
+    assert.throws(() => verifyStripeSignature(body, signStripePayload(body, WEBHOOK_SECRET, t - 301), WEBHOOK_SECRET, { now }));
+    assert.throws(() => verifyStripeSignature(body, signStripePayload(body, 'whsec_other', t), WEBHOOK_SECRET, { now }));
+    assert.throws(() => verifyStripeSignature(body, undefined, WEBHOOK_SECRET, { now }));
+    assert.throws(() => verifyStripeSignature(body, `t=${t}`, WEBHOOK_SECRET, { now }));
+    const rotated = `${signStripePayload(body, 'whsec_old', t)},${signStripePayload(body, WEBHOOK_SECRET, t).split(',')[1]}`;
+    assert.equal(verifyStripeSignature(body, rotated, WEBHOOK_SECRET, { now }).type, 'checkout.session.completed');
+    assert.throws(() => new StripeProvider({ secretKey: 'pk_test_x', webhookSecret: WEBHOOK_SECRET, siteOrigin: 'https://a.test' }));
+  });
+
+  await test('OS2 production requires live Stripe keys only when OWNLINE_STRIPE_ENABLED=true', () => {
+    const values = { NODE_ENV: 'production', SITE_ID: 'ownline', PC_MODE: 'real', LOCAL_SANDBOX: false, PROCESS_ROLE: 'api',
+      PC_WORKER_SCOPE: 'agents', PC_WORKER_CONNECTION_IDS: [], PAYMENT_MODE: 'real', PAYMENT_PROVIDER: 'epusdt' } as unknown as DeploymentValidationValues;
+    const epusdt = { EPUSDT_PID: 'p', EPUSDT_SECRET_KEY: 's', EPUSDT_BASE_URL: 'https://e.test', EPUSDT_NOTIFY_URL: 'https://e.test/n' };
+    assert.deepEqual(validateDeployment(values, { ...epusdt }), []);
+    const on = validateDeployment(values, { ...epusdt, OWNLINE_STRIPE_ENABLED: 'true', STRIPE_SECRET_KEY: SECRET_KEY });
+    assert.ok(on.some(message => message.includes('STRIPE_SECRET_KEY')) && on.some(message => message.includes('STRIPE_WEBHOOK_SECRET')));
+  });
+
+  const stub = stubStripe();
+  const settings = await db.query<{ rules: unknown }>(`SELECT rules FROM recharge_settings WHERE storefront_id='ownline'`);
+  const buyer = await createBuyer(db);
+  const environment = stripeEnvironment(base, true);
+  let server: Awaited<ReturnType<typeof openOwnlineTestServer>> | undefined;
+  let closed: Awaited<ReturnType<typeof openOwnlineTestServer>> | undefined;
+  try {
+    const { rows: [admin] } = await db.query<{ id: string }>(`SELECT id FROM users WHERE email='admin@ownline.local'`);
+    await db.query(`INSERT INTO recharge_settings(storefront_id,rules,version,updated_by) VALUES('ownline',$1::jsonb,1,$2)
+      ON CONFLICT(storefront_id) DO UPDATE SET rules=excluded.rules,version=recharge_settings.version+1,
+        updated_by=excluded.updated_by,updated_at=now()`, [JSON.stringify(RULES), admin!.id]);
+    server = await openOwnlineTestServer(db, environment, { buyer: buyer.email, admin: 'admin@ownline.local' });
+    const origin = environment.values.WEB_ORIGIN;
+    const cookie = server.cookies.buyer!;
+    const balance = async () => (await db.query<{ p: number }>('SELECT available_points AS p FROM point_accounts WHERE user_id=$1', [buyer.id])).rows[0]!.p;
+    const ledger = async (orderId: string) => (await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM point_ledger WHERE recharge_order_id=$1 AND type='RECHARGE'`, [orderId])).rows[0]!.n;
+    const order = async (orderId: string) => (await db.query<{ status: string; payment_method: string; provider_transaction_id: string | null; points: number; last_error: string | null; state: string | null }>(
+      `SELECT status,payment_method,provider_transaction_id,points,last_error,source_payload#>>'{ownlineRecharge,providerState}' AS state
+        FROM recharge_orders WHERE id=$1`, [orderId])).rows[0]!;
+    const create = async (amountMinor: number) => {
+      const result = await api(server!.base, '/ownline/recharge/orders', cookie, origin, { amountMinor, idempotencyKey: randomUUID(), paymentMethod: 'STRIPE' });
+      assert.equal(result.status, 201, JSON.stringify(result.body));
+      return result.body!.data!;
+    };
+
+    await test('OS3 overview offers Stripe; a STRIPE order opens one hosted Checkout Session', async () => {
+      const overview = await api(server!.base, '/ownline/recharge', cookie, origin);
+      assert.equal(overview.status, 200, JSON.stringify(overview.body));
+      assert.equal(overview.body!.data!.stripeAvailable, true);
+      const created = await create(1000);
+      assert.match(String(created.redirectUrl), /^https:\/\/checkout\.stripe\.com\//);
+      assert.equal(created.paymentMethod, 'STRIPE');
+      assert.equal(created.payment, null);
+      const row = await order(String(created.id));
+      assert.equal(row.status, 'PENDING');
+      assert.match(row.provider_transaction_id ?? '', /^cs_test_/);
+      const call = stub.calls.find(item => item.path === '/v1/checkout/sessions' && item.method === 'POST')!;
+      assert.equal(call.idempotencyKey, `ownline-recharge-${created.orderNumber}`);
+      assert.equal(call.body!.get('mode'), 'payment');
+      assert.equal(call.body!.get('success_url'), `https://shop.itest.invalid/app/points?recharge=${created.id}#recharge`);
+      const tooSmall = await api(server!.base, '/ownline/recharge/orders', cookie, origin, { amountMinor: 10, idempotencyKey: randomUUID(), paymentMethod: 'STRIPE' });
+      assert.equal(tooSmall.status, 400);
+    });
+
+    await test('OS4 webhook: bad signature rejected; completed credits exactly once across duplicate and concurrent deliveries', async () => {
+      const before = await balance();
+      const created = await create(1000);
+      const session = stub.pay(String((await order(String(created.id))).provider_transaction_id));
+      const body = event('checkout.session.completed', session);
+      const forged = await postWebhook(server!.base, body, signStripePayload(body, 'whsec_attacker', Math.floor(Date.now() / 1000)));
+      assert.equal(forged.status, 400);
+      assert.equal((await order(String(created.id))).status, 'PENDING');
+      const results = await Promise.all([postWebhook(server!.base, body), postWebhook(server!.base, body),
+        postWebhook(server!.base, event('checkout.session.completed', session))]);
+      assert.ok(results.every(result => result.status === 200), JSON.stringify(results));
+      const row = await order(String(created.id));
+      assert.equal(row.status, 'SUCCEEDED');
+      assert.equal(await ledger(String(created.id)), 1);
+      // The first top-up also earns the FIRST_TOPUP bonus (grantFirstTopup), exactly once.
+      const { rows: [grant] } = await db.query<{ points: number; n: number }>(`SELECT COALESCE(sum(points),0)::int AS points,count(*)::int AS n
+        FROM ownline_campaign_grants WHERE kind='FIRST_TOPUP' AND source_id=$1`, [created.id]);
+      assert.ok(grant!.n <= 1);
+      assert.equal(await balance(), before + row.points + grant!.points);
+      const view = await api(server!.base, `/ownline/recharge/orders/${created.id}`, cookie, origin);
+      assert.equal(view.body!.data!.providerState, 'completed');
+      // A later refresh must not touch a settled Stripe order.
+      const calls = stub.calls.length;
+      await api(server!.base, `/ownline/recharge/orders/${created.id}/refresh`, cookie, origin, {});
+      assert.equal(stub.calls.length, calls);
+    });
+
+    await test('OS5 refund and dispute flag the credited order for review without debiting the wallet', async () => {
+      const created = await create(3000);
+      const session = stub.pay(String((await order(String(created.id))).provider_transaction_id));
+      assert.equal((await postWebhook(server!.base, event('checkout.session.completed', session))).status, 200);
+      const credited = await balance();
+      const refund = await postWebhook(server!.base, event('charge.refunded', { id: 'ch_itest1', object: 'charge',
+        payment_intent: session.payment_intent, amount: 3000, amount_refunded: 3000, refunded: true }));
+      assert.equal(refund.status, 200, JSON.stringify(refund.body));
+      assert.equal(refund.body!.handled, true);
+      let row = await order(String(created.id));
+      assert.equal(row.status, 'SUCCEEDED');
+      assert.equal(row.state, 'refunded');
+      assert.equal(row.last_error, 'PAYMENT_STATE_AFTER_SUCCESS');
+      assert.equal(await balance(), credited);
+      const dispute = await postWebhook(server!.base, event('charge.dispute.created', { id: 'dp_itest1', object: 'dispute',
+        charge: 'ch_itest1', payment_intent: session.payment_intent, amount: 3000, reason: 'fraudulent' }));
+      assert.equal(dispute.status, 200);
+      row = await order(String(created.id));
+      assert.equal(row.state, 'chargeback');
+      const exceptions = await db.query<{ kind: string }>(`SELECT kind FROM point_exceptions WHERE recharge_order_id=$1 AND status='OPEN'`, [created.id]);
+      assert.ok(exceptions.rows.some(item => item.kind === 'PAYMENT_STATE_AFTER_SUCCESS'));
+      const admin = await api(server!.base, `/ownline/admin/recharges?search=${created.orderNumber}`, server!.cookies.admin!, origin);
+      assert.equal(admin.status, 200);
+      const record = (admin.body as unknown as { data: { paymentMethod: string; manualReview: boolean }[] }).data[0]!;
+      assert.equal(record.paymentMethod, 'STRIPE');
+      assert.equal(record.manualReview, true);
+    });
+
+    await test('OS6 unknown events and foreign sessions answer 200 and change nothing', async () => {
+      const unknown = await postWebhook(server!.base, event('customer.created', { id: 'cus_1', object: 'customer' }));
+      assert.equal(unknown.status, 200);
+      assert.equal(unknown.body!.handled, false);
+      const foreign = await postWebhook(server!.base, event('checkout.session.completed', { id: 'cs_test_foreign', object: 'checkout.session',
+        mode: 'subscription', status: 'complete', payment_status: 'paid', client_reference_id: null, metadata: {} }));
+      assert.equal(foreign.status, 200);
+      assert.equal(foreign.body!.handled, false);
+    });
+
+    await test('OS7 refresh credits a paid session without a webhook; cancel expires an open session', async () => {
+      const paid = await create(1000);
+      stub.pay(String((await order(String(paid.id))).provider_transaction_id));
+      const refreshed = await api(server!.base, `/ownline/recharge/orders/${paid.id}/refresh`, cookie, origin, {});
+      assert.equal(refreshed.status, 201, JSON.stringify(refreshed.body));
+      assert.equal((await order(String(paid.id))).status, 'SUCCEEDED');
+      assert.equal(await ledger(String(paid.id)), 1);
+      const open = await create(1000);
+      const cancelled = await api(server!.base, `/ownline/recharge/orders/${open.id}/cancel`, cookie, origin, {});
+      assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+      const row = await order(String(open.id));
+      assert.equal(row.status, 'CANCELLED');
+      assert.equal(stub.sessions.get(row.provider_transaction_id!)!.status, 'expired');
+    });
+
+    await server.close();
+    server = undefined;
+    closed = await openOwnlineTestServer(db, stripeEnvironment(base, false), { buyer: buyer.email });
+    await test('OS8 with OWNLINE_STRIPE_ENABLED=false the channel is hidden and STRIPE orders are refused', async () => {
+      const overview = await api(closed!.base, '/ownline/recharge', closed!.cookies.buyer!, origin);
+      assert.equal(overview.body!.data!.stripeAvailable, false);
+      const refused = await api(closed!.base, '/ownline/recharge/orders', closed!.cookies.buyer!, origin,
+        { amountMinor: 1000, idempotencyKey: randomUUID(), paymentMethod: 'STRIPE' });
+      assert.equal(refused.status, 409);
+      assert.equal(refused.body!.error!.code, 'PAYMENT_METHOD_UNAVAILABLE');
+    });
+  } finally {
+    await server?.close();
+    await closed?.close();
+    stub.restore();
+    if (settings.rows[0]) {
+      await db.query(`UPDATE recharge_settings SET rules=$1::jsonb WHERE storefront_id='ownline'`, [JSON.stringify(settings.rows[0].rules)]);
+    } else await db.query(`DELETE FROM recharge_settings WHERE storefront_id='ownline'`);
+  }
+}

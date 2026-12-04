@@ -10,3 +10,12 @@ export const payssionNotificationBody = raw({
     (request as PayssionNotificationRequest).rawBody = body;
   },
 });
+
+/** Stripe events (a full Checkout Session or Charge) are larger than gateway callbacks. */
+export const stripeWebhookBody = raw({
+  type: () => true,
+  limit: '512kb',
+  verify(request, _response, body) {
+    (request as PayssionNotificationRequest).rawBody = body;
+  },
+});

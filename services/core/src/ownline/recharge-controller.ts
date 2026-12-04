@@ -103,6 +103,17 @@ export class OwnlineRechargeNotifyController {
     await this.recharges.notify(rawBody, ownlineScopeOf(request));
     return 'ok';
   }
+
+  /** Stripe webhook: raw body (see http-configuration), Stripe-Signature verified before any read or write. */
+  @Post('stripe/webhook')
+  @SignedWebhook()
+  @HttpCode(200)
+  async stripeWebhook(@Req() request: PayssionNotificationRequest) {
+    const rawBody = request.rawBody ?? (Buffer.isBuffer(request.body) ? request.body : undefined);
+    if (!rawBody) throw new ApiFailure(415, 'WEBHOOK_RAW_BODY_REQUIRED', 'Payment notification requires its raw request body');
+    const signature = request.headers['stripe-signature'];
+    return this.recharges.stripeWebhook(rawBody, typeof signature === 'string' ? signature : undefined, ownlineScopeOf(request));
+  }
 }
 
 @Controller('ownline/admin/recharges')

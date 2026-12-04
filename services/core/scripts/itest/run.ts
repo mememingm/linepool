@@ -23,6 +23,7 @@ import { runOwnlineTermTests } from './ownline-term-cases.js';
 import { runOwnlineAnalyticsTests } from './ownline-analytics-cases.js';
 import { runOwnlineOtpCheckoutTests, runOwnlineOtpTests } from './ownline-otp-cases.js';
 import { runOwnlineHeroSmsTests } from './ownline-herosms-cases.js';
+import { runOwnlineStripeTests } from './ownline-stripe-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
@@ -138,7 +139,10 @@ async function main() {
     const mock = environment(target, 'mock');
     const shop = environment(target, 'real');
     db = new Database(mock);
-    if (site === 'ownline') {
+    // ITEST_ONLY=stripe runs just the Stripe suite (quick check of the card channel).
+    if (site === 'ownline' && process.env.ITEST_ONLY === 'stripe') {
+      await runOwnlineStripeTests(db, mock);
+    } else if (site === 'ownline') {
       await runOwnlineIntegrationTests(db, mock, testConfig);
       await runOwnlineStockTests(db, mock);
       await runOwnlineShopTests(db, mock);
@@ -158,6 +162,7 @@ async function main() {
       await runOwnlineOtpTests(db, mock);
       await runOwnlineOtpCheckoutTests(db, mock);
       await runOwnlineHeroSmsTests(db, mock);
+      await runOwnlineStripeTests(db, mock);
     } else await runIntegrationTests(db, mock, shop);
   } finally {
     try {

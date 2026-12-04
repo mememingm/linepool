@@ -6,6 +6,8 @@
 export type RechargeAttempt = {
   amountMinor: number;
   idempotencyKey: string;
+  /** Card (Stripe) attempts replay with the same method; absent = USDT. */
+  paymentMethod?: 'STRIPE';
   /** When the request was sent. A saved order at or after this time means the attempt was already answered. */
   savedAt: number;
 };
@@ -75,11 +77,13 @@ export function readRechargeAttempt(userId: string): RechargeAttempt | null {
     if (value) removeRaw(key);
     return null;
   }
-  return { amountMinor: value.amountMinor, idempotencyKey: value.idempotencyKey, savedAt: value.savedAt };
+  return { amountMinor: value.amountMinor, idempotencyKey: value.idempotencyKey, savedAt: value.savedAt,
+    ...(value.paymentMethod === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}) };
 }
 
-export function saveRechargeAttempt(userId: string, attempt: Pick<RechargeAttempt, 'amountMinor' | 'idempotencyKey'>): RechargeAttempt {
-  const saved = { amountMinor: attempt.amountMinor, idempotencyKey: attempt.idempotencyKey, savedAt: Date.now() };
+export function saveRechargeAttempt(userId: string, attempt: Pick<RechargeAttempt, 'amountMinor' | 'idempotencyKey' | 'paymentMethod'>): RechargeAttempt {
+  const saved: RechargeAttempt = { amountMinor: attempt.amountMinor, idempotencyKey: attempt.idempotencyKey, savedAt: Date.now(),
+    ...(attempt.paymentMethod === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}) };
   writeRaw(attemptKey(userId), JSON.stringify({ version: 1, userId, ...saved }));
   return saved;
 }

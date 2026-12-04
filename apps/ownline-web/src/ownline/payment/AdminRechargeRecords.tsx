@@ -15,6 +15,13 @@ export type AdminRechargeRecordsProps = {
   }>;
 };
 
+/** Stored codes → what the operator recognises; unknown codes are shown as stored. */
+function paymentMethodLabel(code: string | null) {
+  if (code === 'EPUSDT') return 'USDT (Epusdt)';
+  if (code === 'STRIPE') return L('银行卡 (Stripe)', 'Card (Stripe)');
+  return code ?? '—';
+}
+
 export function AdminRechargeRecords({ loadRecords }: AdminRechargeRecordsProps) {
   useTitle(L('充值记录', 'Recharge records'));
   const [page, setPage] = useState(1);
@@ -43,7 +50,7 @@ export function AdminRechargeRecords({ loadRecords }: AdminRechargeRecordsProps)
               <td><span className="oc-cell-main oc-mono">{row.orderNumber}</span><span className="oc-cell-sub">{row.ownerName} · {row.email}</span></td>
               <td><span className="oc-cell-main">{formatRechargeAmount(row.amountMinor, row, LOCALE)}</span><span className="oc-cell-sub">{usd(row.points)}</span></td>
               <td><Pill tone={RECHARGE_STATUS[row.status].tone}>{RECHARGE_STATUS[row.status].label}</Pill>{row.providerState && <span className="oc-cell-sub oc-mono">{row.providerState}</span>}</td>
-              <td><span className="oc-cell-main">{row.paymentMethod ?? '—'}</span><span className="oc-cell-sub oc-mono">{row.providerTransactionId ?? '—'}</span></td>
+              <td><span className="oc-cell-main">{paymentMethodLabel(row.paymentMethod)}</span><span className="oc-cell-sub oc-mono">{row.providerTransactionId ?? '—'}</span></td>
               <td><span className="oc-cell-main">{new Date(row.createdAt).toLocaleString(LOCALE)}</span><span className="oc-cell-sub">{row.creditedAt ? new Date(row.creditedAt).toLocaleString(LOCALE) : L('尚未到账', 'Not credited')}</span></td>
             </tr>)}</tbody></table></div>}
       {Boolean(records.error) && result && <div style={{ marginTop: 12 }}><ErrorBox error={records.error} onRetry={records.reload} /></div>}

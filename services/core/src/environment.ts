@@ -88,6 +88,10 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
       if (!isHttpsUrl(value)) errors.push(`${name} must be an HTTPS URL`);
     }
   }
+  if (String(rawEnv.OWNLINE_STRIPE_ENABLED ?? '').trim() === 'true' && values.PROCESS_ROLE !== 'worker') {
+    if (!/^(sk|rk)_live_/.test(rawEnv.STRIPE_SECRET_KEY?.trim() ?? '')) errors.push('STRIPE_SECRET_KEY must be a live secret or restricted key');
+    if (!/^whsec_/.test(rawEnv.STRIPE_WEBHOOK_SECRET?.trim() ?? '')) errors.push('STRIPE_WEBHOOK_SECRET must be set');
+  }
   if (values.PROCESS_ROLE === 'worker') {
     if (!String(rawEnv.PC_WORKER_SCOPE ?? '').trim()) errors.push('PC_WORKER_SCOPE must be set explicitly');
     if (values.PC_WORKER_SCOPE === 'list' && values.PC_WORKER_CONNECTION_IDS.length === 0) {
@@ -169,6 +173,13 @@ const schema = z.object({
   PAYSSION_REDIRECT_HOSTS: z.string().transform(value => value.split(',').map(host => host.trim()).filter(Boolean)).optional(),
   PAYMENT_RETURN_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
   PAYMENT_NOTIFY_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  /**
+   * Stripe card top-ups beside USDT (payment/stripe.ts). New Stripe orders only when OWNLINE_STRIPE_ENABLED=true,
+   * PAYMENT_MODE=real and both keys are set; with the keys set but the flag off, existing Stripe orders still settle.
+   */
+  OWNLINE_STRIPE_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  STRIPE_SECRET_KEY: z.string().trim().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().trim().optional(),
   PC_BASE_URL: z.string().url().refine(value => {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;

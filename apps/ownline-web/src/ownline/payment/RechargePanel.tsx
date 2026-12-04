@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Coins, RefreshCw, WalletCards } from 'lucide-react';
+import { ArrowRight, Coins, CreditCard, RefreshCw, WalletCards } from 'lucide-react';
 import { calculateRechargePoints, formatRechargeAmount, type CreateRechargeOrderInput } from '@linepool/contracts';
 import type { OwnlineRechargeOrder, OwnlineRechargeOverview } from '@linepool/contracts/ownline';
 import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
-import { Empty, Panel, Pill } from '../console/kit';
+import { Empty, Panel, Pill, Segmented } from '../console/kit';
 import { freshestRechargeOrder, RECHARGE_STATUS } from './status';
 import { AmountPicker } from './AmountPicker';
 import { usd } from '../money';
@@ -16,6 +16,9 @@ import {
 } from './recharge-session';
 
 
+/** Stripe's smallest USD charge. */
+const STRIPE_MIN_MINOR = 50;
+
 export type RechargePanelProps = {
   /** Whether this buyer has a recharge area at all. New-order availability stays in the overview. */
   visible: boolean;
@@ -23,7 +26,7 @@ export type RechargePanelProps = {
   showUnavailable: boolean;
   userId: string;
   getOverview: (signal: AbortSignal) => Promise<OwnlineRechargeOverview>;
-  createOrder: (input: Pick<CreateRechargeOrderInput, 'amountMinor' | 'idempotencyKey'>) => Promise<OwnlineRechargeOrder>;
+  createOrder: (input: Pick<CreateRechargeOrderInput, 'amountMinor' | 'idempotencyKey'> & { paymentMethod?: 'USDT' | 'STRIPE' }) => Promise<OwnlineRechargeOrder>;
   getOrder: (orderId: string) => Promise<OwnlineRechargeOrder>;
   refreshOrder: (orderId: string) => Promise<unknown>;
   /** Reload both the buyer's current balance and points history after a return check. */
@@ -44,6 +47,10 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
   const overview = useLoad(getOverview);
   const rules = overview.data?.rules ?? null;
   const [selectedMinor, setSelectedMinor] = useState<number | null>(null);
+  /** USDT stays the default; card (Stripe) only when the overview offers it. */
+  const [method, setMethod] = useState<'USDT' | 'STRIPE'>('USDT');
+  const stripeAvailable = overview.data?.stripeAvailable === true;
+  const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method : 'USDT';
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<unknown>();
   const [attempt, setAttempt] = useState<RechargeAttempt | null>(() => {
@@ -150,13 +157,13 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     setCreateError(undefined);
   };
 
-  const startAttempt = (amountMinor: number) => {
+  const startAttempt = (amountMinor: number, paymentMethod: 'USDT' | 'STRIPE') => {
     if (!globalThis.crypto?.randomUUID) {
       setCreateError(new Error(L('此浏览器无法安全创建充值请求，请更新浏览器后重试。', 'This browser cannot create a secure payment request. Update it and try again.')));
       return null;
     }
     const idempotencyKey = crypto.randomUUID();
-    const pending = saveRechargeAttempt(userId, { amountMinor, idempotencyKey });
+    const pending = saveRechargeAttempt(userId, { amountMinor, idempotencyKey, ...(paymentMethod === 'STRIPE' ? { paymentMethod } : {}) });
     setAttempt(pending);
     setCreateError(undefined);
     return pending;
@@ -178,12 +185,14 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     if (!overview.data?.enabled || !rules?.enabled || selectedMinor === null || creating || attempt) return;
     const conversion = calculateRechargePoints(selectedMinor, rules);
     if (conversion.points === null) return;
-    const pending = startAttempt(selectedMinor);
+    if (payWith === 'STRIPE' && selectedMinor < STRIPE_MIN_MINOR) return;
+    const pending = startAttempt(selectedMinor, payWith);
     if (!pending) return;
     setCreating(true);
     let answered = false;
     try {
-      const order = await createOrder({ amountMinor: selectedMinor, idempotencyKey: pending.idempotencyKey });
+      const order = await createOrder({ amountMinor: selectedMinor, idempotencyKey: pending.idempotencyKey,
+        ...(pending.paymentMethod === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}) });
       answered = true;
       adoptCreated(order);
     } catch (error) {
@@ -200,7 +209,8 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     setCreating(true);
     setCreateError(undefined);
     try {
-      const order = await createOrder({ amountMinor: attempt.amountMinor, idempotencyKey: attempt.idempotencyKey });
+      const order = await createOrder({ amountMinor: attempt.amountMinor, idempotencyKey: attempt.idempotencyKey,
+        ...(attempt.paymentMethod === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}) });
       adoptCreated(order);
     } catch (error) {
       if (!keepsAttempt(error)) { clearRechargeAttempt(userId); setAttempt(null); }
@@ -252,8 +262,9 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
 
   const amountUnavailable = !rules || !overview.data?.enabled || !rules.enabled || rules.maximumMinor < rules.minimumMinor;
   const conversion = selectedMinor !== null && overview.data?.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
+  const belowCardMinimum = payWith === 'STRIPE' && selectedMinor !== null && selectedMinor < STRIPE_MIN_MINOR;
   const canSubmit = Boolean(overview.data?.enabled) && Boolean(rules?.enabled) && selectedMinor !== null
-    && conversion?.points !== null && !creating && !attempt;
+    && conversion?.points !== null && !creating && !attempt && !belowCardMinimum;
   const balancePoints = overview.data?.pointsBalance ?? 0;
   const returnHasCredit = !!returnOrder?.creditedAt;
   const finishOwnPayment = (order: OwnlineRechargeOrder) => {
@@ -276,6 +287,19 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     ? returnOrder : null;
   const paymentOrder = paying && returnOrder && returnOrder.id === paying.id ? freshestRechargeOrder(paying, returnOrder) : paying;
   const ownPayment = paymentOrder && hasOwnPaymentPage(paymentOrder) ? paymentOrder : resumable;
+
+  // Back from Stripe Checkout: the webhook may land a few seconds after the redirect, so re-check a few times.
+  const pollable = returnOrder && returnOrder.paymentMethod === 'STRIPE' && !returnOrder.creditedAt && !returnLoading
+    && ['PENDING', 'CHECKING', 'PAID_UNCREDITED', 'PAID', 'SUCCEEDED'].includes(returnOrder.status) ? returnOrder.id : null;
+  const polls = useRef(0);
+  useEffect(() => { polls.current = 0; }, [returnOrderId]);
+  useEffect(() => {
+    if (!pollable || polls.current >= 8) return;
+    const timer = window.setTimeout(() => { polls.current += 1; void onManualRefresh(); }, 4000);
+    return () => window.clearTimeout(timer);
+    // onManualRefresh reads the latest state through refs/setters; re-run only when the order snapshot changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pollable, returnOrder]);
 
   // An agent shop with recharge disabled only keeps this area for an order that can still be checked.
   if (!showUnavailable && !attempt && !returnOrderId && !overview.data?.enabled) return null;
@@ -312,19 +336,33 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                 : returnOrder.status === 'PAID' || returnOrder.status === 'SUCCEEDED' ? <Notice tone="info">{L('付款已确认，正在同步余额。稍后可以再次刷新。', 'Payment is confirmed and your balance is syncing. Refresh again in a moment.')}</Notice>
                   : returnOrder.paidAt || returnOrder.providerState === 'paid_awaiting_callback' ? <Notice tone="warn">{L('付款已收到，正在等待入账。稍后刷新状态。', 'Payment received and waiting to be credited. Refresh again in a moment.')}</Notice>
                     : returnOrder.status === 'FAILED' || returnOrder.status === 'EXPIRED' || returnOrder.status === 'CANCELLED' ? <Notice tone="bad">{L('这笔充值没有完成。', 'This recharge did not complete.')}</Notice>
+                    : returnOrder.paymentMethod === 'STRIPE' && returnOrder.redirectUrl && returnOrder.status === 'PENDING' && returnVerified
+                      ? <div className="ol-row" style={{ flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
+                        <Notice tone="info">{L('银行卡付款尚未完成。如果已经付款，几秒后会自动刷新；还没付可以继续付款（30 分钟内有效）。', 'Card payment is not complete yet. If you just paid, this refreshes automatically in a few seconds; otherwise continue paying (valid for 30 minutes).')}</Notice>
+                        <Button size="sm" onClick={() => window.location.assign(returnOrder.redirectUrl!)}><CreditCard size={14} aria-hidden="true" />{L('继续付款', 'Continue to payment')}</Button>
+                      </div>
                     : <Notice tone="info">{L('付款状态尚未确认，可以稍后刷新。', 'Payment is not confirmed yet. You can refresh again later.')}</Notice>}
             <p className="ol-muted" style={{ marginTop: 10 }}>{L('创建时间', 'Created')}: {formatTime(returnOrder.createdAt)}{returnOrder.paidAt ? ` · ${L('付款时间', 'Paid')}: ${formatTime(returnOrder.paidAt)}` : ''}</p>
             {balanceError && <ErrorBox error={balanceError} />}
           </> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
-    <Panel title={L('充值', 'Top up')} desc={L('USDT 付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT; credited 1:1 to your US dollar balance, which never expires.')}
+    <Panel title={L('充值', 'Top up')} desc={stripeAvailable
+      ? L('USDT 或银行卡付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT or by card; credited 1:1 to your US dollar balance, which never expires.')
+      : L('USDT 付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT; credited 1:1 to your US dollar balance, which never expires.')}
       action={overview.data ? <span className="ol-amt-hint"><WalletCards size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6 }} />{L('当前余额', 'Balance')} <b className="ol-num">{usd(balancePoints)}</b></span> : undefined}>
       {overview.error && !overview.data ? <ErrorBox error={overview.error} onRetry={overview.reload} />
         : !overview.data ? <div role="status" className="oc-panel-body">{L('正在读取充值规则…', 'Loading recharge options…')}</div>
           : amountUnavailable ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
             : <>
+              {stripeAvailable && <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
+                <span className="ol-amt-hint">{L('付款方式', 'Pay with')}</span>
+                <Segmented label={L('付款方式', 'Payment method')} value={payWith} onChange={value => { if (!creating) { setMethod(value); setCreateError(undefined); } }}
+                  options={[{ value: 'USDT', label: 'USDT' }, { value: 'STRIPE', label: L('银行卡 (Stripe)', 'Card (Stripe)') }]} />
+              </div>}
               <AmountPicker rules={rules!} value={selectedMinor} disabled={creating} onChange={amount => { if (amount === null) setSelectedMinor(null); else chooseAmount(amount); }} />
+              {belowCardMinimum && <Notice tone="warn">{L(`银行卡付款最低 ${usd(STRIPE_MIN_MINOR)}。`, `Card payments start at ${usd(STRIPE_MIN_MINOR)}.`)}</Notice>}
+              {payWith === 'STRIPE' && <p className="ol-muted" style={{ marginTop: 8 }}>{L('将跳转到 Stripe 安全收银台用银行卡付款，付款后自动返回本页。', 'You will pay by card on Stripe\'s secure checkout and return here afterwards.')}</p>}
               {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</Notice>}
               <div className="ol-amt-foot">
                 {conversion?.points != null && selectedMinor !== null
