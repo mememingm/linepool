@@ -96,18 +96,20 @@ export class OwnlineHoldPlans {
       if (!duration) throw new ApiFailure(409, 'PLAN_DURATION_NOT_FOUND', 'Configure this hold duration first');
       const { rows: [current] } = await client.query<{ id: string; points_price: number; active: boolean; version: number }>(
         'SELECT id,points_price,active,version FROM ownline_shop_hold_plans WHERE shop_id=$1 AND days=$2 FOR UPDATE', [shopId, days]);
+      let version = current?.version ?? 1;
       if (!current) {
         await client.query(`INSERT INTO ownline_shop_hold_plans(id,shop_id,days,points_price,active)
           VALUES($1,$2,$3,$4,$5)`, [randomUUID(), shopId, days, input.points, input.active]);
       } else if (current.points_price !== input.points || current.active !== input.active) {
+        version++;
         await client.query(`UPDATE ownline_shop_hold_plans SET points_price=$2,active=$3,
-            version=version+CASE WHEN points_price<>$2 THEN 1 ELSE 0 END,updated_at=now() WHERE id=$1`,
-        [current.id, input.points, input.active]);
+            version=$4,updated_at=now() WHERE id=$1`,
+        [current.id, input.points, input.active, version]);
       }
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
         VALUES($1,'OWNLINE_OFFICIAL_HOLD_PLAN',$2,'Administrator set official shop hold plan',$3::jsonb,$4::jsonb)`,
-      [actorId, shopId, JSON.stringify(current ? { days, points: current.points_price, active: current.active } : null),
-        JSON.stringify({ days, points: input.points, active: input.active })]);
+      [actorId, shopId, JSON.stringify(current ? { days, points: current.points_price, active: current.active, version: current.version } : null),
+        JSON.stringify({ days, points: input.points, active: input.active, version })]);
     });
     return this.officialPlans(shopId);
   }

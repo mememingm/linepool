@@ -331,6 +331,66 @@ export class OwnlineOtp {
     };
   }
 
+  /** Admin: every inbound SMS with what it was for (lease buyer, HeroSMS activation, or nobody). 2026-12-04, Quek. */
+  async adminMessages(input: { usage?: string; code?: string; search?: string; cursor?: string; limit?: number | string }) {
+    this.requireOwnline();
+    const cursor = decodeCursor(input.cursor);
+    if (cursor && (!isCursorTime(cursor.createdAt) || !isCursorUuid(cursor.id))) {
+      throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
+    }
+    const usage = input.usage === 'LEASE' || input.usage === 'HEROSMS' || input.usage === 'NONE' ? input.usage : null;
+    const withCode = input.code === '1';
+    const term = typeof input.search === 'string' && input.search.trim() ? input.search.trim().toLowerCase().slice(0, 80) : null;
+    const digits = term?.replace(/\D/g, '') || null;
+    const publicNo = term && /^u?\d{3,}$/.test(term) ? Number(term.replace(/^u/, '')) : null;
+    const limit = Math.min(Math.max(Number(input.limit) || 50, 1), 100);
+    const { rows } = await this.db.query<{
+      id: string; received_at: Date; number: string; sender: string | null; body: string | null; code: string | null;
+      usage: 'LEASE' | 'HEROSMS' | 'NONE'; buyer_public_no: string | null; buyer_email: string | null;
+      hs_service: string | null; hs_activation: string | null; cursor_time: string;
+    }>(`SELECT * FROM (SELECT m.id,m.received_at,n.phone_number AS number,m.sender,m.body,m.code,
+        CASE WHEN hs.id IS NOT NULL OR hn.number_id IS NOT NULL THEN 'HEROSMS' WHEN d.lease_id IS NOT NULL THEN 'LEASE' ELSE 'NONE' END AS usage,
+        u.public_no::text AS buyer_public_no,u.email AS buyer_email,act.service AS hs_service,act.id::text AS hs_activation,
+        to_char(m.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
+      FROM ownline_messages m
+      JOIN phone_numbers n ON n.id=m.number_id
+      LEFT JOIN ownline_message_deliveries d ON d.provider=m.provider AND d.external_message_id=m.external_message_id
+      LEFT JOIN ownline_leases l ON l.id=d.lease_id
+      LEFT JOIN users u ON u.id=l.user_id
+      LEFT JOIN LATERAL (SELECT o.id,o.activation_id FROM ownline_herosms_sms_outbox o WHERE o.message_id=m.id ORDER BY o.id LIMIT 1) hs ON true
+      LEFT JOIN ownline_herosms_activations act ON act.id=hs.activation_id
+      LEFT JOIN ownline_herosms_numbers hn ON hn.number_id=m.number_id AND hn.added_at<=m.received_at
+        AND (hn.disabled_at IS NULL OR hn.disabled_at>m.received_at)
+      WHERE ($3::timestamptz IS NULL OR (m.received_at,m.id)<($3::timestamptz,$4::uuid))
+        AND (NOT $6::boolean OR m.code IS NOT NULL)
+        AND ($2::text IS NULL OR strpos(lower(m.sender),$2)>0 OR lower(m.code)=$2 OR strpos(lower(u.email),$2)>0
+          OR ($7::text IS NOT NULL AND length($7)>=4 AND strpos(regexp_replace(n.phone_number,'[^0-9]','','g'),$7)>0)
+          OR ($8::bigint IS NOT NULL AND u.public_no=$8))
+      ) x WHERE ($1::text IS NULL OR x.usage=$1)
+      ORDER BY x.received_at DESC,x.id DESC LIMIT $5`,
+    [usage, term, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1, withCode, digits, publicNo]);
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const last = page.at(-1);
+    const { rows: [today] } = await this.db.query<{ total: number; codes: number; lease: number; herosms: number }>(
+      `SELECT count(*)::int AS total,count(m.code)::int AS codes,
+        count(*) FILTER (WHERE d.lease_id IS NOT NULL)::int AS lease,
+        count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ownline_herosms_sms_outbox o WHERE o.message_id=m.id))::int AS herosms
+      FROM ownline_messages m
+      LEFT JOIN ownline_message_deliveries d ON d.provider=m.provider AND d.external_message_id=m.external_message_id
+      WHERE m.received_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'`);
+    return {
+      items: page.map(row => ({
+        id: row.id, receivedAt: row.received_at.toISOString(), number: row.number, sender: row.sender ?? null,
+        body: row.body ?? null, code: row.code ?? null, usage: row.usage,
+        buyer: row.buyer_public_no === null ? null : { publicNo: `U${row.buyer_public_no}`, email: row.buyer_email ?? '' },
+        herosms: row.hs_activation === null ? null : { activationId: row.hs_activation, service: row.hs_service ?? '' },
+      })),
+      nextCursor: hasMore && last ? encodeCursor({ createdAt: last.cursor_time, id: last.id }) : null,
+      today: today ?? { total: 0, codes: 0, lease: 0, herosms: 0 },
+    };
+  }
+
   async adminPlatforms() {
     this.requireOwnline();
     const { rows } = await this.db.query<PlatformRow & { waiting: number; sold: number; failed: number }>(
@@ -344,19 +404,25 @@ export class OwnlineOtp {
       waiting: row.waiting, sold: row.sold, failed: row.failed, updatedAt: row.updated_at.toISOString() })) };
   }
 
-  /** Name, price and rule changes bump the version: a buyer holding the old quote gets PRICE_CHANGED. */
+  /** Changing a platform invalidates earlier quotes, including after a disable and re-enable. */
   async updatePlatform(actorId: string, id: string, input: OwnlineAdminOtpPlatformInput) {
     this.requireOwnline();
     const keywords = input.keywords?.map(lower), senders = input.senders;
     if (keywords && senders && keywords.length + senders.length === 0) throw new ApiFailure(400, 'VALIDATION_ERROR', 'A platform needs at least one keyword or sender');
-    const { rowCount } = await this.db.query(`UPDATE ownline_otp_platforms SET
-        name=COALESCE($2,name),points_price=COALESCE($3,points_price),enabled=COALESCE($4,enabled),
-        keywords=COALESCE($5,keywords),senders=COALESCE($6,senders),
-        version=version+CASE WHEN $2::text IS NULL AND $3::int IS NULL AND $5::text[] IS NULL AND $6::text[] IS NULL THEN 0 ELSE 1 END,
-        updated_by=$7,updated_at=now()
-      WHERE id=$1 AND cardinality(COALESCE($5,keywords))+cardinality(COALESCE($6,senders))>0`,
-    [id, input.name ?? null, input.points ?? null, input.enabled ?? null, keywords ?? null, senders ?? null, actorId]);
-    if (!rowCount) throw new ApiFailure(404, 'OTP_PLATFORM_UNAVAILABLE', 'Platform not found or its rule would be empty');
+    await this.db.transaction(async client => {
+      const { rows: [before] } = await client.query<PlatformRow>('SELECT * FROM ownline_otp_platforms WHERE id=$1 FOR UPDATE', [id]);
+      if (!before) throw new ApiFailure(404, 'OTP_PLATFORM_UNAVAILABLE', 'Platform not found');
+      const { rows: [after] } = await client.query<PlatformRow>(`UPDATE ownline_otp_platforms SET
+          name=COALESCE($2,name),points_price=COALESCE($3,points_price),enabled=COALESCE($4,enabled),
+          keywords=COALESCE($5,keywords),senders=COALESCE($6,senders),
+          version=version+1,updated_by=$7,updated_at=now()
+        WHERE id=$1 AND cardinality(COALESCE($5,keywords))+cardinality(COALESCE($6,senders))>0
+        RETURNING *`, [id, input.name ?? null, input.points ?? null, input.enabled ?? null, keywords ?? null, senders ?? null, actorId]);
+      if (!after) throw new ApiFailure(404, 'OTP_PLATFORM_UNAVAILABLE', 'Platform rule would be empty');
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_OTP_PLATFORM',$2,'Administrator updated OTP platform',$3::jsonb,$4::jsonb)`,
+      [actorId, id, JSON.stringify(before), JSON.stringify(after)]);
+    });
     return this.adminPlatforms();
   }
 }

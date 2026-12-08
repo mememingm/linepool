@@ -363,7 +363,10 @@ export type OwnlineRechargeMockPayInput = z.infer<typeof ownlineRechargeMockPayI
 /** GET /api/ownline/recharge/records */
 export const ownlineRechargeQuerySchema = rechargeQuerySchema;
 export type OwnlineRechargeQuery = z.infer<typeof ownlineRechargeQuerySchema>;
-export const ownlineAdminRechargeQuerySchema = rechargeQuerySchema;
+export const ownlineAdminRechargeQuerySchema = rechargeQuerySchema.extend({
+  paymentMethod: ownlineRechargePaymentMethodSchema.optional(),
+  manualReview: z.enum(['true', 'false']).transform(value => value === 'true').optional(),
+});
 export type OwnlineAdminRechargeQuery = z.infer<typeof ownlineAdminRechargeQuerySchema>;
 
 /**
@@ -430,6 +433,7 @@ export const ownlineRechargeRecordSchema = rechargeRecordSchema.extend({
 });
 export type OwnlineRechargeRecord = z.infer<typeof ownlineRechargeRecordSchema>;
 export const ownlineAdminRechargeRecordSchema = adminRechargeRecordSchema.extend({
+  publicNo: z.string().optional(),
   createdAt: timestamp, paidAt: timestamp.nullable(), creditedAt: timestamp.nullable(),
   providerState: z.string().nullable(), lastError: z.string().nullable(),
   exceptions: z.array(z.object({ kind: z.string(), details: z.unknown(), createdAt: timestamp })),
@@ -618,6 +622,23 @@ export type OwnlineOpenShopInput = z.infer<typeof ownlineOpenShopInputSchema>;
 export const ownlinePlanDurationSchema = z.object({ days: ownlinePlanDaysSchema, enabled: z.boolean() });
 export const ownlinePlanDurationsSchema = z.object({ items: z.array(ownlinePlanDurationSchema) });
 export const ownlinePlanDurationInputSchema = z.strictObject({ enabled: z.boolean() });
+
+/** GET /api/ownline/admin/official-pricing and both pricing updates. */
+export const ownlineAdminOfficialPricingSchema = z.object({
+  shopId: uuid,
+  plans: z.array(ownlineAgentPlanSchema),
+  termPricing: ownlineTermPricingInputSchema.extend({ version: z.number().int().positive() }).nullable(),
+  holdPlans: z.array(ownlineAgentPlanSchema),
+  durations: z.array(ownlinePlanDurationSchema),
+});
+export type OwnlineAdminOfficialPricing = z.infer<typeof ownlineAdminOfficialPricingSchema>;
+export const ownlineAdminOfficialPlanInputSchema = ownlineAgentPlanInputSchema.extend({ shopId: uuid.optional() });
+export const ownlineAdminOfficialTermPricingInputSchema = ownlineTermPricingInputSchema.extend({ shopId: uuid.optional() })
+  .refine(({ minListDays, tiers }) => tiers.at(-1)?.maxDays === 30 && tiers[0]!.maxDays >= minListDays &&
+    tiers.every((tier, index) => index === 0 || tier.maxDays > tiers[index - 1]!.maxDays), {
+    path: ['tiers'], message: 'Tiers must increase from the minimum listing duration through 30 days',
+  });
+
 export const ownlineDeliveryOutcomeSchema = z.enum(['DELIVERED', 'NO_LEASE', 'RETRYING', 'FAILED']);
 export const ownlineAdminDeliverySchema = z.object({
   provider: z.string(), externalMessageId: z.string(), number: ownlinePhoneSchema, outcome: ownlineDeliveryOutcomeSchema,
@@ -733,6 +754,7 @@ export const ownlineResponses = {
   site: data(ownlineSiteSchema), agentPlans: data(ownlineAgentPlansSchema), agentTermPricing: data(ownlineTermPricingSchema), agentRevenue: data(ownlineAgentRevenueSchema), agentBuyers: data(ownlineAgentBuyersSchema),
   agentPoints: data(ownlineAgentPointsResultSchema), agentDomains: data(ownlineAgentDomainsSchema), agentDomain: data(ownlineAgentDomainSchema),
   planDurations: data(ownlinePlanDurationsSchema),
+  adminOfficialPricing: data(ownlineAdminOfficialPricingSchema),
   holdOptions: data(ownlineHoldOptionsSchema), forwardTargets: data(ownlineForwardTargetsSchema),
   forwardTarget: data(ownlineForwardTargetSchema), forwardCreate: data(ownlineForwardCreateSchema), forwardJobs: data(ownlineForwardJobsSchema),
   forwardTest: data(ownlineForwardTestSchema),

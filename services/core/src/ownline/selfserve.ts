@@ -3,6 +3,7 @@ import { resolveTxt } from 'node:dns/promises';
 import { Injectable, Logger } from '@nestjs/common';
 import type {
   OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPlan, OwnlineAgentPlanInput, OwnlineAgentPointsInput, OwnlineListingInput,
+  OwnlineAdminOfficialPricing, OwnlineTermPricingInput,
 } from '@linepool/contracts/ownline';
 import type { User } from '@linepool/contracts';
 import { Database } from '../database.js';
@@ -11,7 +12,9 @@ import { ApiFailure } from '../http.js';
 import { adjustPoints, lockPointAccount } from '../points-wallet.js';
 import { OwnlineScopes, normalizeHost } from './scope.js';
 import { OwnlineShops } from './shops.js';
-import { herosmsReservedSql } from './commerce-common.js';
+import { herosmsReservedSql, type SqlClient } from './commerce-common.js';
+import type { OwnlineHoldPlans } from './hold-plans.js';
+import { loadTermPricing, saveOfficialTermPricing } from './term-pricing.js';
 
 const iso = (value: Date | null) => value?.toISOString() ?? null;
 
@@ -21,37 +24,73 @@ export class OwnlineShopPlans {
   constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
 
   async agentPlans(user: User): Promise<{ items: OwnlineAgentPlan[] }> {
-    const shop = await this.shops.requireAgentShop(user);
+    const { shopId } = await this.shops.requireAgentShop(user);
+    return { items: await this.plansForShop(shopId) };
+  }
+
+  private async plansForShop(shopId: string): Promise<OwnlineAgentPlan[]> {
     const { rows } = await this.db.query<{ days: number; enabled: boolean; points_price: number | null; active: boolean | null; version: number | null }>(
       `SELECT d.days,d.enabled,p.points_price,p.active,p.version FROM ownline_plan_durations d
         LEFT JOIN ownline_shop_plans p ON p.days=d.days AND p.shop_id=$1
-        WHERE d.enabled OR p.id IS NOT NULL ORDER BY d.sort_order,d.days`, [shop.shopId]);
-    return { items: rows.map(row => ({ days: row.days, enabledByPlatform: row.enabled, points: row.points_price,
-      active: row.active ?? false, version: row.version })) };
+        WHERE d.enabled OR p.id IS NOT NULL ORDER BY d.sort_order,d.days`, [shopId]);
+    return rows.map(row => ({ days: row.days, enabledByPlatform: row.enabled, points: row.points_price,
+      active: row.active ?? false, version: row.version }));
   }
 
   async savePlan(user: User, days: number, input: OwnlineAgentPlanInput) {
     await this.db.transaction(async client => {
       const shop = await this.shops.requireActiveAgentShop(user, client, true);
-      const { rows: [duration] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM ownline_plan_durations WHERE days=$1', [days]);
-      if (!duration?.enabled) throw new ApiFailure(409, 'PLAN_DURATION_DISABLED', 'This duration is not open for sale');
-      const { rows: [current] } = await client.query<{ id: string; points_price: number; active: boolean; version: number }>(
-        'SELECT id,points_price,active,version FROM ownline_shop_plans WHERE shop_id=$1 AND days=$2 FOR UPDATE', [shop.shopId, days]);
-      if (!current) {
-        await client.query(`INSERT INTO ownline_shop_plans(id,shop_id,days,points_price,active) VALUES($1,$2,$3,$4,$5)`,
-          [randomUUID(), shop.shopId, days, input.points, input.active]);
-      } else if (current.points_price !== input.points || current.active !== input.active) {
-        // A price change bumps the quote version so open checkouts must re-quote (PRICE_CHANGED).
-        await client.query(`UPDATE ownline_shop_plans SET points_price=$2,active=$3,
-            version=version+CASE WHEN points_price<>$2 THEN 1 ELSE 0 END,updated_at=now() WHERE id=$1`,
-        [current.id, input.points, input.active]);
-      }
-      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
-        VALUES($1,'OWNLINE_SHOP_PLAN',$2,'Agent set shop plan',$3::jsonb,$4::jsonb)`, [user.id, shop.shopId,
-        JSON.stringify(current ? { days, points: current.points_price, active: current.active } : null),
-        JSON.stringify({ days, points: input.points, active: input.active })]);
+      await this.writePlan(client, user.id, shop.shopId, days, input, false);
     });
     return this.agentPlans(user);
+  }
+
+  async officialPricing(holdPlans: OwnlineHoldPlans, expectedShopId?: string): Promise<OwnlineAdminOfficialPricing> {
+    const shopId = await this.shops.requireOfficialShop(expectedShopId);
+    const [plans, pricing, holds, durations] = await Promise.all([
+      this.plansForShop(shopId), loadTermPricing(this.db, shopId), holdPlans.adminPlans(shopId), this.durations(),
+    ]);
+    const termPricing = pricing && { minListDays: pricing.minListDays, poolSize: pricing.poolSize,
+      version: pricing.version, tiers: pricing.tiers };
+    return { shopId, plans, termPricing, holdPlans: holds.items, durations: durations.items };
+  }
+
+  async setOfficialPlan(actorId: string, expectedShopId: string | undefined, days: number, input: OwnlineAgentPlanInput) {
+    return this.db.transaction(async client => {
+      const shopId = await this.shops.requireOfficialShop(expectedShopId, client);
+      await this.writePlan(client, actorId, shopId, days, input, true);
+      return shopId;
+    });
+  }
+
+  async setOfficialTermPricing(actorId: string, expectedShopId: string | undefined, input: OwnlineTermPricingInput) {
+    return this.db.transaction(async client => {
+      const shopId = await this.shops.requireOfficialShop(expectedShopId, client);
+      await saveOfficialTermPricing(client, actorId, shopId, input);
+      return shopId;
+    });
+  }
+
+  private async writePlan(client: SqlClient, actorId: string, shopId: string, days: number, input: OwnlineAgentPlanInput, official: boolean) {
+    const { rows: [duration] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM ownline_plan_durations WHERE days=$1', [days]);
+    if (!duration?.enabled) throw new ApiFailure(409, 'PLAN_DURATION_DISABLED', 'This duration is not open for sale');
+    const { rows: [current] } = await client.query<{ id: string; points_price: number; active: boolean; version: number }>(
+      'SELECT id,points_price,active,version FROM ownline_shop_plans WHERE shop_id=$1 AND days=$2 FOR UPDATE', [shopId, days]);
+    let version = current?.version ?? 1;
+    if (!current) {
+      await client.query(`INSERT INTO ownline_shop_plans(id,shop_id,days,points_price,active) VALUES($1,$2,$3,$4,$5)`,
+        [randomUUID(), shopId, days, input.points, input.active]);
+    } else if (current.points_price !== input.points || current.active !== input.active) {
+      if (official || current.points_price !== input.points) version++;
+      await client.query(`UPDATE ownline_shop_plans SET points_price=$2,active=$3,version=$4,updated_at=now() WHERE id=$1`,
+        [current.id, input.points, input.active, version]);
+    }
+    const before = current && { days, points: current.points_price, active: current.active, ...(official && { version: current.version }) };
+    const after = { days, points: input.points, active: input.active, ...(official && { version }) };
+    await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+      VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb)`, [actorId, official ? 'OWNLINE_OFFICIAL_SHOP_PLAN' : 'OWNLINE_SHOP_PLAN', shopId,
+      official ? 'Administrator set official shop plan' : 'Agent set shop plan',
+      JSON.stringify(before ?? null), JSON.stringify(after)]);
   }
 
   async durations() {

@@ -5,6 +5,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import {
+  ownlineAdminOfficialPlanInputSchema, ownlineAdminOfficialTermPricingInputSchema,
   ownlineAgentBuyersQuerySchema, ownlineAgentOpenShopInputSchema, ownlineAgentPlanInputSchema, ownlineAgentPointsInputSchema,
   ownlineDomainInputSchema, ownlineListingInputSchema, ownlinePlanDaysSchema, ownlinePlanDurationInputSchema, ownlineReasonInputSchema,
   ownlineShopAssetKindSchema,
@@ -16,9 +17,18 @@ import { ApiFailure, SchemaPipe } from '../http.js';
 import { idempotencyKey } from './commerce-common.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';
 import { OwnlineAgentBuyers, OwnlineListings, OwnlineShopDomains, OwnlineShopPlans } from './selfserve.js';
+import { OwnlineHoldPlans } from './hold-plans.js';
 import { OwnlineShops } from './shops.js';
 
 const uuid = new SchemaPipe(z.uuid());
+const optionalShopId = new SchemaPipe(z.uuid().optional());
+
+function officialPricingShopId(queryShopId?: string, bodyShopId?: string) {
+  if (queryShopId && bodyShopId && queryShopId !== bodyShopId) {
+    throw new ApiFailure(409, 'OFFICIAL_SHOP_REQUIRED', 'The supplied shop ids must match');
+  }
+  return queryShopId ?? bodyShopId;
+}
 const daysPipe = new SchemaPipe(z.coerce.number().pipe(ownlinePlanDaysSchema));
 const assetKindPipe = new SchemaPipe(ownlineShopAssetKindSchema);
 
@@ -148,7 +158,28 @@ export class OwnlineAgentSelfServeController {
 @Controller('ownline/admin')
 @UseGuards(SessionGuard, AdminGuard)
 export class OwnlineAdminSelfServeController {
-  constructor(private readonly shops: OwnlineShops, private readonly plans: OwnlineShopPlans) {}
+  constructor(private readonly shops: OwnlineShops, private readonly plans: OwnlineShopPlans,
+    private readonly holdPlans: OwnlineHoldPlans) {}
+
+  @Get('official-pricing')
+  async officialPricing(@Query('shopId', optionalShopId) shopId?: string) {
+    return { data: await this.plans.officialPricing(this.holdPlans, shopId) };
+  }
+
+  @Put('official-pricing/plans/:days')
+  async officialPlan(@Req() request: SessionRequest, @Param('days', daysPipe) days: number,
+    @Query('shopId', optionalShopId) queryShopId: string | undefined,
+    @Body(new SchemaPipe(ownlineAdminOfficialPlanInputSchema)) input: z.infer<typeof ownlineAdminOfficialPlanInputSchema>) {
+    const shopId = await this.plans.setOfficialPlan(request.user.id, officialPricingShopId(queryShopId, input.shopId), days, input);
+    return { data: await this.plans.officialPricing(this.holdPlans, shopId) };
+  }
+
+  @Put('official-pricing/term-pricing')
+  async officialTermPricing(@Req() request: SessionRequest, @Query('shopId', optionalShopId) queryShopId: string | undefined,
+    @Body(new SchemaPipe(ownlineAdminOfficialTermPricingInputSchema)) input: z.infer<typeof ownlineAdminOfficialTermPricingInputSchema>) {
+    const shopId = await this.plans.setOfficialTermPricing(request.user.id, officialPricingShopId(queryShopId, input.shopId), input);
+    return { data: await this.plans.officialPricing(this.holdPlans, shopId) };
+  }
 
   @Post('shops/:id/official')
   async official(@Req() request: SessionRequest, @Param('id', uuid) id: string,

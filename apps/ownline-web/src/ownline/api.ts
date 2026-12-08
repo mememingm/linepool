@@ -14,6 +14,7 @@ import {
   type OwnlinePurchaseQuoteInput, type OwnlinePurchaseOrderInput,
 } from '@linepool/contracts/ownline';
 import { ownlineOtpResponses as OTP } from '@linepool/contracts/ownline';
+import type { OwnlineAdminOtpPlatformInput } from '@linepool/contracts/ownline';
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
 import { L } from './i18n';
@@ -104,7 +105,7 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
   return parsed.data;
 }
 type AnalyticsQuery = Omit<OwnlineAnalyticsQuery, 'internal'> & { internal?: OwnlineAnalyticsQuery['internal'] };
-const q = (params: Record<string, string | number | undefined | null>) => {
+const q = (params: Record<string, string | number | boolean | undefined | null>) => {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null && value !== '') search.set(key, String(value));
   return search.size ? `?${search}` : '';
@@ -367,15 +368,22 @@ export const api = {
   openShop: (input: OwnlineOpenShopInput) => request('/ownline/admin/shops', R.adminShop, { method: 'POST', body: input }).then(r => r.data),
   suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
   makeShopOfficial: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/official`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
+  adminOfficialPricing: (signal?: AbortSignal) => request('/ownline/admin/official-pricing', R.adminOfficialPricing, { signal }).then(r => r.data),
+  saveAdminOfficialPlan: (shopId: string, days: number, input: OwnlineAgentPlanInput) =>
+    request(`/ownline/admin/official-pricing/plans/${days}`, R.adminOfficialPricing, { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
+  saveAdminOfficialTermPricing: (shopId: string, input: OwnlineTermPricingInput) =>
+    request('/ownline/admin/official-pricing/term-pricing', R.adminOfficialPricing, { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
   adminDeliveries: (params: { outcome?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
   adminOtpOrders: (params: { status?: string; platform?: string; search?: string; cursor?: string | null; limit?: number }, signal?: AbortSignal) => request(`/ownline/admin/otp/orders${q(params)}`, OTP.adminOrders, { signal }).then(r => r.data),
   adminOtpMessages: (params: { usage?: string; code?: string; search?: string; cursor?: string | null; limit?: number }, signal?: AbortSignal) => request(`/ownline/admin/otp/messages${q(params)}`, OTP.adminMessages, { signal }).then(r => r.data),
+  adminOtpPlatforms: (signal?: AbortSignal) => request('/ownline/admin/otp/platforms', OTP.adminPlatforms, { signal }).then(r => r.data),
+  updateAdminOtpPlatform: (id: string, input: OwnlineAdminOtpPlatformInput) =>
+    request(`/ownline/admin/otp/platforms/${encodeURIComponent(id)}`, OTP.adminPlatforms, { method: 'PATCH', body: input }).then(r => r.data),
   retryDelivery: (provider: string, id: string) => request(`/ownline/admin/deliveries/${encodeURIComponent(provider)}/${encodeURIComponent(id)}/retry`, data(z.unknown()), { method: 'POST', body: {} }),
   adminPlanDurations: (signal?: AbortSignal) => request('/ownline/admin/plan-durations', R.planDurations, { signal }).then(r => r.data.items),
   setAdminPlanDuration: (days: number, enabled: boolean) => request(`/ownline/admin/plan-durations/${days}`, R.planDurations, { method: 'PATCH', body: { enabled } }).then(r => r.data.items),
   adminHoldDurations: (signal?: AbortSignal) => request('/ownline/admin/hold-durations', R.planDurations, { signal }).then(r => r.data.items),
   setAdminHoldDuration: (days: number, enabled: boolean) => request(`/ownline/admin/hold-durations/${days}`, R.planDurations, { method: 'PATCH', body: { enabled } }).then(r => r.data.items),
-  adminShopHoldPlans: (id: string, signal?: AbortSignal) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/hold-plans`, R.agentPlans, { signal }).then(r => r.data.items),
   updateAdminShopHoldPlan: (id: string, days: number, input: OwnlineAgentPlanInput) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/hold-plans/${days}`, R.agentPlans, { method: 'PUT', body: input }).then(r => r.data.items),
   // referral (buyer)
   referral: (signal?: AbortSignal) => request('/ownline/referral', data(referralSchema), { signal }).then(r => r.data),

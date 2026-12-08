@@ -63,6 +63,11 @@ export class OwnlineAdminOtpController {
     return { data: await this.otp.adminOrders(query) };
   }
 
+  @Get('messages')
+  async messages(@Query() query: Record<string, string | undefined>) {
+    return { data: await this.otp.adminMessages(query ?? {}) };
+  }
+
   @Patch('platforms/:id')
   async update(@Req() request: SessionRequest, @Param('id', new SchemaPipe(ownlineOtpPlatformIdSchema)) id: string,
     @Body(new SchemaPipe(ownlineAdminOtpPlatformInputSchema)) input: OwnlineAdminOtpPlatformInput) {

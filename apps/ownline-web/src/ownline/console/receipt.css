@@ -1,12 +1,9 @@
-/* ================================================================ 回执 (receipt) workbench layer
-   Back-office pages use soft 1px rules instead of the storefront's heavy black lines. */
+/* Shared receipt console styles. */
 :root { --oc-rule: #deded8; --oc-rule-strong: #c4c4bd; --oc-side: #ecece6; --side-fg: #0b0b0b; --side-dim: #4a4a4e; --side-faint: #8a8a8e; --side-line: #0b0b0b1c; --side-hover: #0b0b0b0d; }
 :root.dark { --oc-rule: #2c2c2c; --oc-rule-strong: #3d3d3d; --oc-side: #151515; --side-fg: #eeeeea; --side-dim: #b4b4b8; --side-faint: #7a7a7e; --side-line: #eeeeea1f; --side-hover: #eeeeea12; }
-/* Loaded after console.css. Calm by design: no motion effects beyond hover states.
-   Light paper sidebar, white panels, one highlighter yellow. */
+/* Receipt navigation used by the buyer workspace. */
 .oc-side { background: var(--oc-side); background-image: none; box-shadow: inset -1px 0 0 var(--oc-rule); color: var(--side-fg); }
 :root.dark .oc-side { background: var(--oc-side); }
-.oc-side::before, .oc-side::after { content: none; }
 .oc-side-brand { border-bottom: 2px dashed var(--side-line); }
 .oc-side .ol-brand-symbol { background: var(--side-fg); }
 .oc-side-area { border-radius: 0; background: transparent; border: 1.5px solid var(--side-line); font-family: var(--ol-mono); font-size: 11.5px; letter-spacing: 0.02em; }
@@ -15,15 +12,12 @@
 .oc-nav p::before { transform: none; width: 6px; height: 6px; background: #ffe500; opacity: 1; }
 .oc-nav a { border-radius: 0; font-weight: 600; }
 .oc-nav a:hover { background: var(--side-hover); color: var(--side-fg); }
-.oc-nav a::before { content: none; }
 .oc-nav a[aria-current='page'], .oc-nav a[aria-current='page']:hover { background: #ffe500; color: #0b0b0b; font-weight: 800; }
-.oc-nav a[aria-current='page']::before { content: none; }
 .oc-nav a[aria-current='page'] svg { color: #0b0b0b; }
 .oc-nav a:focus-visible { outline: 3px solid #ffe500; outline-offset: -3px; }
 .oc-nav a[aria-current='page'] .oc-nav-badge { background: #0b0b0b; color: #ffe500; }
 .oc-nav-badge { border-radius: 0; }
 .oc-status { border-radius: 0; border: 1.5px dashed var(--side-line); background: transparent; }
-.oc-status::before { content: none; }
 .oc-status-dot { border-radius: 0; }
 .oc-avatar { border-radius: 0; background: #ffe500; color: #0b0b0b; font-family: var(--ol-display); font-weight: 400; font-size: 18px; box-shadow: none; }
 .oc-who { border-radius: 0; }
@@ -83,13 +77,10 @@ a.oc-alert:hover { transform: translate(-2px, -2px); box-shadow: 5px 5px 0 var(-
 .oc-stack, .oc-track, .oc-track i, .oc-legend i { border-radius: 0; }
 .oc-ring-fg { stroke-linecap: butt; }
 .oc-empty-icon { border-radius: 0; border: 1px dashed var(--oc-rule-strong); }
-.oc-conn-seal::before { border-radius: 0; animation: none; border-right-color: var(--t); border-style: dashed; transform: rotate(-4deg); }
-.oc-conn-seal b { font-weight: 900; }
 .oc-preview { border: 1px solid var(--oc-rule); box-shadow: 8px 8px 0 var(--ol-mark); }
 .oc-preview-areas span { border-radius: 0; font-family: var(--ol-display); font-weight: 400; font-size: 20px; }
 .oc-swatch, .oc-swatch i { border-radius: 0; }
 .oc-loading { font-family: var(--ol-mono); letter-spacing: 0.06em; text-transform: uppercase; font-size: 12px; }
-@keyframes oc-breath { 50% { transform: rotate(-3deg) scale(1.04); opacity: 0.7; } }
 
 /* controls inside the workbench: lighter frames, ink only on focus */
 .oc-shell .ol-input, .oc-shell .ol-select, .oc-shell .ol-textarea, .oc-shell .ol-input-group { border: 1px solid var(--oc-rule-strong); }
@@ -117,3 +108,139 @@ a.oc-alert:hover { transform: translate(-2px, -2px); box-shadow: 5px 5px 0 var(-
 .oc-nav p::before { background: var(--side-fg); }
 .oc-side-area::before { background: var(--side-fg); }
 .oc-nav a:focus-visible { outline-color: var(--side-fg); }
+
+/* Admin and agent consoles use the same workbench tokens, including body-mounted dialogs. */
+:is(.oc-workbench, body:has(.oc-workbench) > .ol-portal) {
+  --ol-paper: #f8fafc;
+  --ol-bg: #f8fafc;
+  --ol-surface: #ffffff;
+  --ol-surface-2: #f1f5f9;
+  --ol-line: #e2e8f0;
+  --ol-border: #e2e8f0;
+  --ol-text: #0f172a;
+  --ol-ink: #0f172a;
+  --ol-ink-2: #334155;
+  --ol-muted: #64748b;
+  --ol-good: #15803d;
+  --ol-good-soft: #f0fdf4;
+  --ol-warn: #b45309;
+  --ol-warn-soft: #fffbeb;
+  --ol-bad: #dc2626;
+  --ol-bad-soft: #fef2f2;
+  --ol-info: #1d4ed8;
+  --ol-info-soft: #eff6ff;
+  --ol-seal: #0f766e;
+  --ol-seal-text: #ffffff;
+  --ol-seal-soft: #f0fdfa;
+  --ol-mark: #e6f6f3;
+  --ol-on-mark: #115e59;
+  --ol-mark-soft: var(--ol-seal-soft);
+  --ol-on-ink: #ffffff;
+  --ol-display: var(--ol-font);
+  --ol-grain: none;
+  --ol-fibers: none;
+  --ol-radius: 8px;
+  --oc-rule: var(--ol-line);
+  --oc-rule-strong: #cbd5e1;
+  --oc-primary: #0f766e;
+  --oc-primary-hover: #115e59;
+  --oc-elevation: 0 12px 32px rgb(15 23 42 / 0.15);
+  font-variant-numeric: tabular-nums;
+}
+:root.dark :is(.oc-workbench, body:has(.oc-workbench) > .ol-portal) {
+  --ol-paper: #0f172a;
+  --ol-bg: #0f172a;
+  --ol-surface: #182234;
+  --ol-surface-2: #202c3e;
+  --ol-line: #334155;
+  --ol-border: #334155;
+  --ol-text: #f1f5f9;
+  --ol-ink: #e2e8f0;
+  --ol-ink-2: #cbd5e1;
+  --ol-muted: #94a3b8;
+  --ol-good: #86efac;
+  --ol-good-soft: #16362c;
+  --ol-warn: #fcd34d;
+  --ol-warn-soft: #392b1b;
+  --ol-bad: #fca5a5;
+  --ol-bad-soft: #442932;
+  --ol-info: #93c5fd;
+  --ol-info-soft: #1e3352;
+  --ol-seal: #5eead4;
+  --ol-seal-text: #134e4a;
+  --ol-seal-soft: #173b3f;
+  --ol-mark: #173b3f;
+  --ol-on-mark: #99f6e4;
+  --ol-on-ink: #0f172a;
+  --oc-rule-strong: #475569;
+  --oc-elevation: 0 12px 32px rgb(0 0 0 / 0.35);
+}
+.oc-shell.oc-workbench .oc-side {
+  --ol-seal: inherit;
+  --side-fg: var(--ol-text);
+  --side-dim: var(--ol-ink-2);
+  --side-faint: var(--ol-muted);
+  --side-line: var(--ol-line);
+  --side-hover: var(--ol-surface-2);
+  background: var(--ol-surface);
+}
+.oc-workbench .oc-side-brand { border-bottom: 1px solid var(--oc-rule); }
+.oc-workbench .oc-side-area { padding: 0; border: 0; font-family: var(--ol-font); }
+.oc-workbench .oc-side-area::before, .oc-workbench .oc-nav p::before, .oc-workbench .oc-nav p::after, .oc-workbench .oc-eyebrow::before { content: none; }
+.oc-workbench .oc-nav p { margin: 15px 10px 4px; font-family: var(--ol-font); letter-spacing: 0.03em; }
+.oc-workbench .oc-nav a { gap: 10px; padding: 8px 10px; border-radius: 6px; letter-spacing: 0; }
+.oc-workbench .oc-nav a[aria-current='page'], .oc-workbench .oc-nav a[aria-current='page']:hover { background: var(--ol-mark); color: var(--ol-on-mark); font-weight: 700; }
+.oc-workbench .oc-nav a[aria-current='page'] svg { color: inherit; }
+.oc-workbench .oc-nav a:hover svg, .oc-workbench .oc-who:hover .oc-avatar { transform: none; }
+.oc-workbench .oc-nav a:focus-visible { outline-color: var(--ol-seal); }
+.oc-workbench .oc-nav a .oc-nav-badge { background: var(--ol-bad-soft); color: var(--ol-bad); border-radius: 4px; }
+.oc-workbench .oc-status { border: 1px solid var(--oc-rule); border-radius: var(--ol-radius); background: var(--ol-bg); }
+.oc-workbench .oc-status-dot { border-radius: 50%; background: var(--t); box-shadow: none; animation: none; }
+.oc-workbench .oc-avatar { background: var(--ol-mark); color: var(--ol-on-mark); border-radius: 6px; font-weight: 700; }
+.oc-workbench .oc-top { background: var(--ol-surface); }
+body:has(.oc-workbench) .ol-scrollink-tag { display: none; }
+.oc-workbench .oc-top[data-scrolled] { border-bottom-color: var(--oc-rule); }
+.oc-workbench .oc-head { margin-bottom: 16px; }
+.oc-workbench .oc-head h1 { font-size: clamp(25px, 2.6vw, 34px); font-weight: 750; }
+.oc-workbench .oc-head h1 em { padding: 0; background: none; color: var(--ol-seal); }
+.oc-workbench .oc-eyebrow { font: 650 12px var(--ol-font); color: var(--ol-muted); text-transform: none; }
+.oc-workbench :is(.oc-panel, .oc-kpi, .oc-shopcard, .oc-preview) { border-radius: var(--ol-radius); animation: none; box-shadow: none; }
+.oc-workbench .oc-panel-head h2 { font-weight: 750; }
+.oc-workbench .oc-panel-head a { color: var(--ol-seal); text-decoration-thickness: 1px; }
+.oc-workbench a.oc-kpi:hover, .oc-workbench a.oc-alert:hover { transform: none; box-shadow: none; border-color: var(--ol-seal); }
+.oc-workbench :is(.oc-kpi-icon, .oc-alert-icon, .oc-empty-icon, .oc-msg-avatar, .oc-icon-badge) { border-radius: 6px; }
+.oc-icon-badge { display: inline-grid; place-items: center; flex: none; color: var(--t, var(--ol-seal)); background: color-mix(in srgb, currentColor 9%, var(--ol-surface)); border: 1px solid var(--ol-line); }
+.oc-workbench .oc-kpi-mid strong { font: 750 clamp(25px, 2.4vw, 37px)/1.12 var(--ol-font); font-variant-numeric: tabular-nums; }
+.oc-workbench :is(.oc-big b, .oc-alert-count, .oc-conn-stats b, .oc-chart-stats b) { font-weight: 700; }
+.oc-workbench .oc-content { animation: none; }
+.oc-workbench .oc-toolbar { border-bottom-style: solid; }
+.oc-workbench :is(.oc-chip, .oc-search, .oc-select, .oc-seg, .oc-seg button, .oc-search-btn, .oc-icon) { border-radius: 6px; }
+.oc-workbench :is(.oc-chip, .oc-select, .oc-search) { min-height: 34px; }
+.oc-workbench :is(.oc-chip, .oc-seg button)[aria-pressed='true'] { background: var(--ol-mark); color: var(--ol-on-mark); border-color: var(--ol-seal); }
+.oc-workbench .oc-search:focus-within, .oc-workbench .oc-search-btn:hover { border-color: var(--ol-seal); box-shadow: none; }
+.oc-workbench :is(.oc-pop, .oc-palette) { border: 1px solid var(--oc-rule); border-radius: var(--ol-radius); box-shadow: var(--oc-elevation); }
+.oc-workbench .oc-msg.is-new { background: var(--ol-seal-soft); }
+.oc-workbench :is(.oc-bar b, .oc-ring-fg) { animation: none; }
+.oc-workbench .oc-bar b { background: var(--oc-rule-strong); }
+.oc-workbench .oc-bar[data-hl] b { background: var(--ol-seal); box-shadow: none; }
+.oc-workbench .oc-bar[data-tone] b { background: var(--t); }
+.oc-workbench .oc-conn { align-items: start; gap: 14px; }
+.oc-workbench .oc-table-wrap .ol-table th { background: var(--ol-bg); }
+.oc-workbench .oc-table-wrap .ol-table :is(th, td) { padding-block: 11px; border-bottom: 1px solid var(--oc-rule); }
+.oc-workbench .ol-table tr[aria-selected='true'] { background: var(--ol-mark); box-shadow: inset 3px 0 var(--ol-seal); }
+.oc-workbench :is(.oc-head, .oc-panel) :is(a, button, input):focus-visible { outline-color: var(--ol-seal); }
+:is(.oc-workbench, body:has(.oc-workbench) > .ol-portal) :is(.ol-btn, .ol-input, .ol-select, .ol-textarea, .ol-input-group) { border-radius: 6px; font-variant-numeric: tabular-nums; }
+:is(.oc-workbench, body:has(.oc-workbench) > .ol-portal) .ol-btn-primary { background: var(--oc-primary); color: #ffffff; border-color: var(--oc-primary); }
+:is(.oc-workbench, body:has(.oc-workbench) > .ol-portal) .ol-btn-primary:hover:not(:disabled) { background: var(--oc-primary-hover); color: #ffffff; border-color: var(--oc-primary-hover); }
+:is(.oc-workbench, body:has(.oc-workbench) > .ol-portal) .ol-btn:hover:not(:disabled) { transform: none; box-shadow: none; }
+:is(.oc-workbench, body:has(.oc-workbench) > .ol-portal) .ol-btn-ghost:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--oc-rule-strong); }
+body:has(.oc-workbench) > .ol-portal .ol-modal { border: 1px solid var(--oc-rule); border-radius: var(--ol-radius); box-shadow: var(--oc-elevation); animation: none; }
+body:has(.oc-workbench) > .ol-portal .ol-modal header { background: var(--ol-surface); color: var(--ol-text); border-bottom: 1px solid var(--ol-line); }
+body:has(.oc-workbench) > .ol-portal .ol-modal header h2 { color: var(--ol-text); }
+body:has(.oc-workbench) > .ol-portal .ol-modal header p { color: var(--ol-muted); }
+body:has(.oc-workbench) > .ol-portal .ol-modal-close { color: var(--ol-text); border-color: var(--ol-line); }
+body:has(.oc-workbench) > .ol-portal .ol-modal .ol-seal,
+body:has(.oc-workbench) > .ol-portal .ol-modal .ol-tag { display: none; }
+@media (max-width: 860px) {
+  .oc-workbench .oc-top .oc-search-btn { min-width: 0; }
+}

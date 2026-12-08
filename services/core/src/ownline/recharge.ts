@@ -500,15 +500,16 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const clauses = ["r.sales_storefront_id='ownline'"];
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
     if (input.status) add('r.status=?', input.status);
+    if (input.paymentMethod === 'STRIPE') clauses.push("r.payment_method='STRIPE'");
+    if (input.paymentMethod === 'USDT') clauses.push("r.payment_method IN ('EPUSDT','USDT')");
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
       values.push(search);
       const p = `$${values.length}`;
       clauses.push(`(r.order_number ILIKE ${p} OR u.email ILIKE ${p} OR u.display_name ILIKE ${p}`
         + ` OR r.provider_transaction_id ILIKE ${p} OR r.last_error ILIKE ${p}`
-        + ` OR r.source_payload#>>'{${RECHARGE_META_KEY},providerState}' ILIKE ${p})`);
+        + ` OR r.source_payload#>>'{${RECHARGE_META_KEY},providerState}' ILIKE ${p} OR ('U'||u.public_no::text) ILIKE ${p})`);
     }
-    const where = clauses.join(' AND ');
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const from = 'FROM recharge_orders r JOIN users u ON u.id=r.user_id';
@@ -518,13 +519,18 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const unsignedStates = "('pending','expired','paid_awaiting_callback')";
       // A settled order no longer needs review for delayed credit or an unknown create outcome. The original
       // exception rows retain their history, since changing their status requires a resolving actor.
+      const openException = `e.recharge_order_id=r.id AND e.status='OPEN'
+            AND (r.status<>'SUCCEEDED' OR e.kind NOT IN ('PAID_UNCREDITED','PAYMENT_CREATE_OUTCOME_UNKNOWN'))
+            AND (${signedCompletion} AND e.kind='PAYMENT_STATE_AFTER_SUCCESS'
+              AND e.details->>'notificationState' IS NULL AND e.details->>'state' IN ${unsignedStates}) IS NOT TRUE`;
+      if (input.manualReview !== undefined) {
+        add(`(r.status='PAID_UNCREDITED' OR EXISTS (SELECT 1 FROM point_exceptions e WHERE ${openException}))=?`, input.manualReview);
+      }
+      const where = clauses.join(' AND ');
       const listFrom = `${from}
         LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('kind',e.kind,'details',e.details,'createdAt',e.created_at)
           ORDER BY e.created_at) AS exceptions,count(*)>0 AS has_open_exception
-          FROM point_exceptions e WHERE e.recharge_order_id=r.id AND e.status='OPEN'
-            AND (r.status<>'SUCCEEDED' OR e.kind NOT IN ('PAID_UNCREDITED','PAYMENT_CREATE_OUTCOME_UNKNOWN'))
-            AND (${signedCompletion} AND e.kind='PAYMENT_STATE_AFTER_SUCCESS'
-              AND e.details->>'notificationState' IS NULL AND e.details->>'state' IN ${unsignedStates}) IS NOT TRUE) ex ON true`;
+          FROM point_exceptions e WHERE ${openException}) ex ON true`;
       const { rows: [count] } = await client.query<{ total: number }>(`SELECT count(*)::int AS total ${from} WHERE ${where}`, values);
       const { rows } = await client.query<AdminRechargeRecordRow>(`SELECT r.id,r.order_number AS "orderNumber",r.currency,
         r.fraction_digits AS "fractionDigits",r.amount_minor::float8 AS "amountMinor",r.points,r.status,
@@ -533,7 +539,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         CASE WHEN ${signedCompletion} AND r.last_error='PAYMENT_STATE_AFTER_SUCCESS' AND ${providerState} IN ${unsignedStates}
           THEN NULL ELSE r.last_error END AS "lastError",
         r.created_at AS "createdAt",r.paid_at AS "paidAt",r.credited_at AS "creditedAt",
-        r.user_id AS "userId",u.display_name AS "ownerName",u.email,
+        r.user_id AS "userId",u.display_name AS "ownerName",u.email,('U'||u.public_no::text) AS "publicNo",
         COALESCE(ex.exceptions,'[]'::jsonb) AS exceptions,
         CASE WHEN r.payment_method='STRIPE' THEN r.source_payload->'${RECHARGE_META_KEY}' END AS "cardFeeMeta",
         (COALESCE(ex.has_open_exception,false) OR r.status='PAID_UNCREDITED') AS "manualReview"

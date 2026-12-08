@@ -260,6 +260,16 @@ export class OwnlineShops {
     return shop;
   }
 
+  async requireOfficialShop(expectedId?: string, client?: SqlClient) {
+    const runner = client ?? this.db;
+    const { rows: [shop] } = await runner.query<{ id: string }>(
+      `SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE'
+        AND ($1::uuid IS NULL OR id=$1) ${client ? 'FOR UPDATE' : ''}`, [expectedId ?? null]);
+    if (shop) return shop.id;
+    if (expectedId) throw new ApiFailure(409, 'OFFICIAL_SHOP_REQUIRED', 'Select the active OwnLine official shop');
+    throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'No active OwnLine official shop');
+  }
+
   private async profileRow(shopId: string, client?: SqlClient) {
     const runner: SqlClient = client ?? this.db;
     const { rows: [row] } = await runner.query<ShopProfileRow>(`${profileSelect} WHERE sh.id=$1`, [shopId]);

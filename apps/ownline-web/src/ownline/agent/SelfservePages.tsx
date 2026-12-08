@@ -56,6 +56,13 @@ function StorefrontLink({ shop }: { shop: Shop }) {
   </div>;
 }
 
+export function WhiteLabelPage({ shop, children }: { shop: ShopState; children: ReactNode }) {
+  if (shop.data?.kind === 'OFFICIAL') return <Panel><Empty icon={Store} title={L('此入口适用于白标代理店', 'This page is for white-label shops')}
+    action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent">{L('回到总览', 'Back to overview')}</a>} /></Panel>;
+  if (shop.data === undefined) return shop.error ? <ErrorBox error={shop.error} onRetry={shop.reload} /> : <Panel><SkeletonRows rows={5} /></Panel>;
+  return <>{children}</>;
+}
+
 function ShopGate({ shop, children }: { shop: ShopState; children: ReactNode }) {
   if (shop.error) return <ErrorBox error={shop.error} onRetry={shop.reload} />;
   if (shop.loading && !shop.data) return <Panel><SkeletonRows rows={5} /></Panel>;

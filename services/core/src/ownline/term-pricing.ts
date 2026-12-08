@@ -1,4 +1,4 @@
-import type { OwnlinePlan } from '@linepool/contracts/ownline';
+import type { OwnlinePlan, OwnlineTermPricingInput } from '@linepool/contracts/ownline';
 import { availableNumbersSql, herosmsReservedSql, plansForNumber, planView, type SqlClient } from './commerce-common.js';
 
 /**
@@ -14,13 +14,34 @@ const MAX_TERM_DAYS = 365;
 
 export async function loadTermPricing(client: SqlClient, shopId: string | null): Promise<TermPricing | null> {
   if (!shopId) return null;
-  const { rows: [row] } = await client.query<{ min_list_days: number; pool_size: number | null; version: number }>(
-    'SELECT min_list_days,pool_size,version FROM ownline_shop_term_pricing WHERE shop_id=$1', [shopId]);
+  const { rows: [row] } = await client.query<{ min_list_days: number; pool_size: number | null; version: number; tiers: TermPricing['tiers'] }>(
+    `SELECT p.min_list_days,p.pool_size,p.version,COALESCE((
+        SELECT json_agg(json_build_object('maxDays',t.max_days,'points',t.points_price) ORDER BY t.max_days)
+          FROM ownline_shop_term_tiers t WHERE t.shop_id=p.shop_id
+      ),'[]'::json) AS tiers FROM ownline_shop_term_pricing p WHERE p.shop_id=$1`, [shopId]);
   if (!row) return null;
-  const { rows: tiers } = await client.query<{ max_days: number; points_price: number }>(
-    'SELECT max_days,points_price FROM ownline_shop_term_tiers WHERE shop_id=$1 ORDER BY max_days', [shopId]);
-  return { shopId, minListDays: row.min_list_days, poolSize: row.pool_size, version: row.version,
-    tiers: tiers.map(tier => ({ maxDays: tier.max_days, points: tier.points_price })) };
+  return { shopId, minListDays: row.min_list_days, poolSize: row.pool_size, version: row.version, tiers: row.tiers };
+}
+
+/** The caller holds the official shop row lock, shared with agent pricing writes. */
+export async function saveOfficialTermPricing(client: SqlClient, actorId: string, shopId: string, input: OwnlineTermPricingInput) {
+  const { minListDays, poolSize, tiers } = input;
+  const before = await loadTermPricing(client, shopId);
+  const { rows: [saved] } = await client.query<{ version: number }>(`
+    INSERT INTO ownline_shop_term_pricing(shop_id,min_list_days,pool_size,version)
+      VALUES($1,$2,$3,(SELECT COALESCE(MAX(version),0)+1 FROM ownline_shop_plans WHERE shop_id=$1))
+    ON CONFLICT(shop_id) DO UPDATE SET min_list_days=EXCLUDED.min_list_days,pool_size=EXCLUDED.pool_size,
+      version=ownline_shop_term_pricing.version+1,updated_at=now()
+    RETURNING version`, [shopId, minListDays, poolSize]);
+  await client.query('DELETE FROM ownline_shop_term_tiers WHERE shop_id=$1', [shopId]);
+  await client.query(`INSERT INTO ownline_shop_term_tiers(shop_id,max_days,points_price)
+    SELECT $1,t.max_days,t.points FROM unnest($2::int[],$3::int[]) AS t(max_days,points)`,
+  [shopId, tiers.map(tier => tier.maxDays), tiers.map(tier => tier.points)]);
+  const after = { shopId, minListDays, poolSize, version: saved!.version, tiers };
+  await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+    VALUES($1,'OWNLINE_OFFICIAL_TERM_PRICING',$2,'Administrator set official shop term pricing',$3::jsonb,$4::jsonb)`,
+  [actorId, shopId, JSON.stringify(before), JSON.stringify(after)]);
+  if (poolSize !== null) await refillPool(client, after, 0);
 }
 
 /** Whole days left in the PC period; null when PC did not report an expiry (such numbers are not sold here). */

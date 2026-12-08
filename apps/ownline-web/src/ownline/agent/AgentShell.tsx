@@ -8,17 +8,16 @@ import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { logout, useSession } from '../session';
 import { Button, ErrorBox, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
-import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
-  AlertList, Bars, Chips, CodePill, Dot, Empty, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
+  AlertList, Bars, Chips, CodePill, Dot, Empty, IconBadge, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
   exportCsv, greetingTitle, lastDays, todayLine, useAgo, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import '../buyer/buyer.css';
 import '../buyer/receipt.css';
 import { AgentPlansPage } from './AgentPlans';
 import { RevenuePage } from './Revenue';
-import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
+import { BuyersPage, DomainsPage, SettingsPage, WhiteLabelPage } from './SelfservePages';
 import { ShopPaymentPage } from './ShopPayment';
 import { NumberPurchasePage } from './NumberPurchase';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
@@ -47,6 +46,7 @@ const NAV: NavGroup[] = [
     { path: '/agent/payment', label: L('收款开通', 'Payments'), icon: CreditCard, desc: L('申请自己的 USDT 收款，买家充值直接到你的地址', 'Apply for your own USDT merchant; buyer top-ups go straight to you') },
   ] },
 ];
+const WHITE_LABEL_PATHS: Partial<Record<string, true>> = { '/agent/settings': true, '/agent/buyers': true, '/agent/domains': true, '/agent/payment': true };
 
 export const STATUS: Record<OwnlineNumberStatus, { label: string; tone: Tone }> = {
   AVAILABLE: { label: L('在售', 'Available'), tone: 'ok' }, LOCKED: { label: L('锁定中', 'Held'), tone: 'info' }, LEASED: { label: L('已售', 'Sold'), tone: 'seal' },
@@ -79,19 +79,19 @@ const PROBLEM_TEXT: Record<string, { tone: 'info' | 'warn' | 'bad'; text: string
   INBOX_RETRY_PENDING: { tone: 'warn', text: L('有短信正在重新投递，稍后会自动完成。', 'Some messages are being re-delivered automatically.') },
 };
 
-function connectionHealth(connection: Connection | null | undefined): { tone: Tone; label: string; seal: string } {
-  if (!connection) return { tone: 'bad', label: L('尚未连接', 'Not connected'), seal: '断' };
-  if (connection.pollingPausedAt) return { tone: 'warn', label: L('同步已暂停', 'Sync paused'), seal: '停' };
-  if (connection.status !== 'ACTIVE') return { tone: 'bad', label: L('需要重新授权', 'Re-authorization needed'), seal: '断' };
-  if (connection.lastSyncedAt && Date.now() - new Date(connection.lastSyncedAt).getTime() > 10 * 60000) return { tone: 'warn', label: L('同步延迟', 'Sync delayed'), seal: '缓' };
-  return { tone: 'ok', label: L('连接正常', 'Connected'), seal: '通' };
+function connectionHealth(connection: Connection | null | undefined) {
+  if (!connection) return { tone: 'bad', label: L('尚未连接', 'Not connected'), icon: XCircle } as const;
+  if (connection.pollingPausedAt) return { tone: 'warn', label: L('同步已暂停', 'Sync paused'), icon: PauseCircle } as const;
+  if (connection.status !== 'ACTIVE') return { tone: 'bad', label: L('需要重新授权', 'Re-authorization needed'), icon: XCircle } as const;
+  if (connection.lastSyncedAt && Date.now() - new Date(connection.lastSyncedAt).getTime() > 10 * 60000) return { tone: 'warn', label: L('同步延迟', 'Sync delayed'), icon: Clock3 } as const;
+  return { tone: 'ok', label: L('连接正常', 'Connected'), icon: CheckCircle2 } as const;
 }
 
 /** OwnLine agent console. Agents sign in with PinClode and see only their own connection. */
 export default function AgentShell({ path }: { path: string }) {
   const { session, refresh } = useSession();
-  if (session.status === 'loading') return <ConsoleLoading />;
-  if (session.status === 'error') return <div className="ol-app"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
+  if (session.status === 'loading') return <ConsoleLoading workbench />;
+  if (session.status === 'error') return <div className="ol-app oc-workbench"><main className="ol-main"><ErrorBox error={session.error} onRetry={refresh} /></main></div>;
   if (session.status === 'anonymous' || session.user.authKind !== 'PINCLODE' || session.user.role === 'ADMIN') return <AgentLogin signedIn={session.status === 'user'} admin={session.status === 'user' && session.user.role === 'ADMIN'} />;
   return <AgentConsole path={path} name={session.user.displayName} accountId={session.user.id} />;
 }
@@ -100,6 +100,8 @@ function AgentConsole({ path, name, accountId }: { path: string; name: string; a
   const pc = useLoad(signal => api.pcSession(signal), [], 30000);
   const numbers = useLoad(signal => api.agentNumbers(signal), [], 30000);
   const shop = useLoad(signal => api.agentShop(signal), []);
+  const isOfficial = shop.data?.kind === 'OFFICIAL';
+  const showWhiteLabel = shop.data === null || shop.data?.kind === 'AGENT';
   const messages = useLoad(signal => api.pcMessages({}, signal), [], 20000);
   const push = useLoad(signal => api.agentPcWebhook(signal), [], 60000);
   const connection = pc.data?.connection;
@@ -118,7 +120,7 @@ function AgentConsole({ path, name, accountId }: { path: string; name: string; a
   const held = list.filter(n => n.status === 'HELD').length;
   if (held) alerts.push({ key: 'held', tone: 'info', icon: Clock3, title: L('号码在保留期', 'Numbers in grace period'), desc: L('号主仍可续费，期间不会再卖', 'The owner can still renew; not resold meanwhile'), count: held, unit: L('个号码', 'numbers'), href: '/agent/inventory?status=HELD' });
   if (shop.data === null) alerts.push({ key: 'shop', tone: 'mute', icon: Store, title: L('还没有店铺', 'No shop yet'), desc: L('在“店铺与设置”里开店后，就能定价、上架号码', 'Open your shop in Shop & settings to price plans and list numbers'), href: '/agent/settings' });
-  else if (shop.data?.status === 'SUSPENDED') alerts.push({ key: 'shop', tone: 'bad', icon: Store, title: L('店铺已停用', 'Shop suspended'), desc: L('店铺页面对外显示"页面不存在"', 'The shop page shows "Page not found" to visitors'), href: '/agent/settings' });
+  else if (shop.data?.status === 'SUSPENDED') alerts.push({ key: 'shop', tone: 'bad', icon: Store, title: L('店铺已停用', 'Shop suspended'), desc: L('店铺页面对外显示"页面不存在"', 'The shop page shows "Page not found" to visitors'), href: isOfficial ? undefined : '/agent/settings' });
   alerts.sort((a, b) => ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(a.tone) - ['bad', 'warn', 'info', 'mute', 'ok', 'seal'].indexOf(b.tone));
 
   const search = (term: string): PaletteHit[] => {
@@ -126,23 +128,27 @@ function AgentConsole({ path, name, accountId }: { path: string; name: string; a
     if (d.length < 2) return [];
     return list.filter(n => digits(n.number).includes(d)).slice(0, 6).map(n => ({ key: n.id, label: formatPhone(n.number), sub: `${statusLabel(n)}${n.leaseExpiresAt ? L(` · 到期 ${formatTime(n.leaseExpiresAt)}`, ` · expires ${formatTime(n.leaseExpiresAt)}`) : ''}`, href: `/agent/inventory?numberId=${n.id}`, icon: Smartphone }));
   };
-  const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/agent' ? { ...item, badge: alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length || undefined } : item) }));
+  const groups = NAV.map(group => ({
+    ...group,
+    items: group.items.filter(item => showWhiteLabel || !WHITE_LABEL_PATHS[item.path]).map(item =>
+      item.path === '/agent' ? { ...item, badge: alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length || undefined } : item),
+  }));
   const ctx = { pc, numbers, shop, messages, push, name, alerts, health };
   const plansPage = shop.error ? <ErrorBox error={shop.error} onRetry={shop.reload} />
     : shop.data === undefined ? <Panel><SkeletonRows rows={3} /></Panel>
       : shop.data === null ? <Panel title={L('先开设店铺', 'Open your shop first')}><Notice>{L('开店后即可为本店套餐定价。', 'Open your shop before setting its plan prices.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></Panel>
-        : <AgentPlansPage />;
+        : <>{isOfficial && <div style={{ marginBottom: 16 }}><Notice>{L('官方店价格亦可直接在管理后台的「官方店定价」统一调整。', 'Administrators can also manage these prices under Official shop pricing.')}</Notice></div>}<AgentPlansPage /></>;
   const pages: Record<string, ReactNode> = {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <NumberPurchasePage key={accountId} accountId={accountId} onDelivered={numbers.reload} />,
     '/agent/messages': <Messages pcSession={pc.data} owners={ownerMapOf(list)} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} numbers={list} />, '/agent/plans': plansPage,
     '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />,
     '/agent/domains': <DomainsPage shop={shop} />, '/agent/payment': <ShopPaymentPage />,
   };
-  return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
+  return <ConsoleShell workbench area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
     user={{ name, sub: connection ? L(`服务账号 · ${connection.externalAccountId}`, `Service account · ${connection.externalAccountId}`) : L('服务账号', 'Service account') }} onLogout={() => void logout()}
     status={<div className="oc-status"><strong><i className="oc-status-dot" data-tone={health.tone} aria-hidden="true" />{health.label}</strong>
       <span>{L('最近同步 ·', 'Last sync ·')} {connection?.lastSyncedAt ? formatTime(connection.lastSyncedAt).slice(5) : '—'}</span><span>{pc.data ? L(`${pc.data.numbers.length} 个号码来自号码服务`, `${pc.data.numbers.length} numbers from the number service`) : L('正在读取连接…', 'Loading connection…')}</span></div>}>
-    {pages[path] ?? <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent">{L('回到总览', 'Back to overview')}</a>} />}
+    {WHITE_LABEL_PATHS[path] ? <WhiteLabelPage shop={shop}>{pages[path]}</WhiteLabelPage> : pages[path] ?? <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent">{L('回到总览', 'Back to overview')}</a>} />}
   </ConsoleShell>;
 }
 
@@ -157,7 +163,8 @@ type Ctx = {
 function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: Ctx) {
   useTitle(L('代理总览', 'Agent overview'));
   const hasShop = Boolean(shop.data);
-  const plans = useLoad(signal => hasShop ? api.agentPlans(signal) : Promise.resolve(null), [hasShop]);
+  const showChecklist = shop.data === null || shop.data?.kind === 'AGENT';
+  const plans = useLoad(signal => showChecklist && hasShop ? api.agentPlans(signal) : Promise.resolve(null), [showChecklist, hasShop]);
   // Shown until every step is done; each row links to the page that completes it.
   const checklist = pc.data && push.data && shop.data !== undefined && numbers.data ? [
     { key: 'connection', done: Boolean(pc.data.connection) && health.tone !== 'bad', href: '/agent/connection',
@@ -198,7 +205,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
       title={greetingTitle(name)}
       lead={!list ? L('正在汇总你的号码和短信…', 'Summarizing your numbers and messages…') : urgent ? L(<>有 <b>{urgent}</b> 项问题会影响收码，建议先处理。</>, <><b>{urgent}</b> issues are affecting your messages — handle them first.</>) : alerts.length ? L('没有紧急问题，下面有几项可以留意。', 'Nothing urgent, a few things worth a look below.') : L('一切正常，号码和短信都在按时同步。', 'All good — numbers and messages are syncing on time.')}
       actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/agent/messages"><MessageSquare size={15} aria-hidden="true" />{L('取码', 'Messages')}</a><PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
-    {checklist && <SetupChecklist items={checklist} />}
+    {showChecklist && checklist && <SetupChecklist items={checklist} />}
     <div className="oc-kpis">
       <Kpi label={L('号码总数', 'Total numbers')} icon={Smartphone} value={list ? total : undefined} href="/agent/inventory" side={list && total ? <Ring value={sold / total * 100} tone="seal" label={L(`已售占比 ${Math.round(sold / total * 100)}%`, `${Math.round(sold / total * 100)}% sold`)} /> : undefined} foot={list && <span>{L('已售占比 · 含保留期与锁定', 'Sold share · incl. grace and held')}</span>} />
       <Kpi label={L('在售号码', 'Available')} icon={CheckCircle2} tone="ok" value={list ? count('AVAILABLE') : undefined} href="/agent/inventory?status=AVAILABLE" foot={list && (count('LOCKED') ? <Pill tone="info">{count('LOCKED')} {L('个正被买家锁定', 'held by buyers')}</Pill> : <span>{L('官方站可选号码', 'Listed on the official site')}</span>)} />
@@ -207,7 +214,7 @@ function Overview({ pc, numbers, shop, messages, push, name, alerts, health }: C
     </div>
     <div className="oc-grid">
       <Panel span={7} title={L('待处理', 'Pending')} desc={L('按影响程度排序，点击直接定位', 'By impact — click to jump')}>{!list ? <SkeletonRows /> :
-        <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>{L('没有需要处理的问题', 'Nothing to handle')}</b><span>{L('号码和连接都正常。新的问题会第一时间出现在这里。', 'Numbers and connection are fine. New issues will show up here right away.')}</span></>} />}</Panel>
+        <AlertList items={alerts} empty={<><IconBadge icon={ShieldCheck} tone="ok" /><b>{L('没有需要处理的问题', 'Nothing to handle')}</b><span>{L('号码和连接都正常。新的问题会第一时间出现在这里。', 'Numbers and connection are fine. New issues will show up here right away.')}</span></>} />}</Panel>
       <Panel span={5} title={L('号码状态', 'Number status')} desc={L(`共 ${total} 个号码`, `${total} numbers`)} action={<a href="/agent/inventory">{L('查看', 'View')}</a>}>{!list ? <SkeletonRows /> : <>
         <div className="oc-big"><b>{total ? Math.round(count('AVAILABLE') / total * 100) : 0}%</b><span>{L('在售比例', 'Available share')}</span></div>
         <StackBar rows={distribution} /><Legend rows={distribution} /></>}</Panel>
@@ -440,9 +447,9 @@ function PcBuyLink({ className, children }: { className?: string; children: Reac
 function BuySteps({ pc }: { pc: Ctx['pc'] }) {
   const synced = pc.data?.connection?.lastSyncedAt;
   return <ol className="ob-steps" style={{ gridTemplateColumns: '1fr' }}>
-    <li><Seal chars="买" size={40} /><b>{L('在「获取号码」一键下单', 'Order under Get numbers')}</b><p>{L('号码服务负责写卡和托管，费用直接从你的号码服务账户扣，本站不代收。', 'The number service writes the cards and hosts them, charging your number service account directly; this site collects nothing.')}</p></li>
-    <li><Seal chars="同" size={40} tone="hollow" /><b>{L('自动同步', 'Automatic sync')}</b><p>{L('号码交付后自动同步进号码库存；在号码服务里另外买的号码也会定时同步进来。', 'Delivered numbers sync into your inventory automatically; numbers bought on the number service directly also sync regularly.')}{synced ? L(`最近一次同步：${formatTime(synced)}。`, `Last sync: ${formatTime(synced)}.`) : ''}</p></li>
-    <li><Seal chars="售" size={40} tone="hollow" /><b>{L('上架售卖', 'Listed for sale')}</b><p>{L('在线且有效期足够的号码自动进入在售，买家下单后你可以随时看码。', 'Online numbers with enough validity are listed automatically; after a buyer orders you can still view messages.')}</p></li>
+    <li><IconBadge icon={PackagePlus} /><b>{L('在「获取号码」一键下单', 'Order under Get numbers')}</b><p>{L('号码服务负责写卡和托管，费用直接从你的号码服务账户扣，本站不代收。', 'The number service writes the cards and hosts them, charging your number service account directly; this site collects nothing.')}</p></li>
+    <li><IconBadge icon={RefreshCw} /><b>{L('自动同步', 'Automatic sync')}</b><p>{L('号码交付后自动同步进号码库存；在号码服务里另外买的号码也会定时同步进来。', 'Delivered numbers sync into your inventory automatically; numbers bought on the number service directly also sync regularly.')}{synced ? L(`最近一次同步：${formatTime(synced)}。`, `Last sync: ${formatTime(synced)}.`) : ''}</p></li>
+    <li><IconBadge icon={Store} /><b>{L('上架售卖', 'Listed for sale')}</b><p>{L('在线且有效期足够的号码自动进入在售，买家下单后你可以随时看码。', 'Online numbers with enough validity are listed automatically; after a buyer orders you can still view messages.')}</p></li>
   </ol>;
 }
 
@@ -549,7 +556,7 @@ function ConnectionPage({ pc }: { pc: Ctx['pc'] }) {
     {pc.error ? <ErrorBox error={pc.error} onRetry={pc.reload} /> : !pc.data ? <Panel><SkeletonRows rows={5} /></Panel> : !connection ? <Panel><Empty icon={Cable} title={L('还没有连接', 'Not connected yet')} desc={L('授权号码服务后，号码和短信会自动同步到这里。', 'Authorize the number service to sync your numbers and messages here.')} action={<Button onClick={() => void reauthorize()}>{L('授权号码服务', 'Authorize number service')}</Button>} /></Panel> : <>
       <div className="oc-grid">
         <Panel span={7}><div className="oc-conn" data-tone={health.tone}>
-          <div className="oc-conn-seal"><b>{health.seal}</b></div>
+          <IconBadge icon={health.icon} tone={health.tone} size={48} />
           <div><h2>{health.label}</h2><p>{health.tone === 'ok' ? L('号码和短信正在按时同步。', 'Numbers and messages are syncing on time.') : health.tone === 'warn' ? L('同步没有按时完成，数据可能不是最新。', 'Sync is late; data may be out of date.') : L('授权已失效，请重新授权号码服务。', 'Authorization expired — please re-authorize the number service.')}</p>
             <div className="ol-row" style={{ marginTop: 12 }}><Pill tone="mute">{L('账号', 'Account')} {connection.externalAccountId}</Pill><Pill tone={connection.enabledCapabilities.includes('NUMBER_LEASE') ? 'ok' : 'warn'}>{connection.enabledCapabilities.includes('NUMBER_LEASE') ? L('整号收码已开启', 'Whole-number receiving on') : L('整号收码未开启', 'Whole-number receiving off')}</Pill></div>
             {connection.problem && <div style={{ marginTop: 12 }}><Notice tone={PROBLEM_TEXT[connection.problem]?.tone ?? 'warn'}>{PROBLEM_TEXT[connection.problem]?.text ?? L('同步时遇到问题，系统会自动重试。', 'Sync hit a problem; it will retry automatically.')}
@@ -589,12 +596,12 @@ function AgentLogin({ signedIn, admin }: { signedIn: boolean; admin: boolean }) 
     setError(null);
     try { window.location.assign((await api.pcAuthStart('AGENT_LOGIN')).authorizeUrl); } catch (failure) { setError(failure); }
   };
-  return <div className="ol-app"><main className="ol-main ol-narrow" style={{ paddingTop: 'clamp(40px, 10vh, 110px)' }}>
+  return <div className="ol-app oc-workbench"><main className="ol-main ol-narrow" style={{ paddingTop: 'clamp(40px, 10vh, 110px)' }}>
     <div className="ol-card" style={{ padding: 'clamp(24px, 5vw, 44px)' }}>
       <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
         <div><span className="oc-eyebrow">{L('OwnLine · 代理', 'OwnLine · Agents')}</span>
           <h1 style={{ fontSize: 'clamp(30px, 5vw, 44px)', marginTop: 8 }}>{L('代理工作台', 'Agent console')}</h1></div>
-        <Seal chars={L('代理', 'Agent')} size={64} stamp />
+        <IconBadge icon={Cable} size={48} />
       </div>
       <p className="ol-muted" style={{ marginTop: 14 }}>{L('代理使用号码服务账号登录，只能查看自己授权连接下的号码和短信。', 'Agents sign in with a number service account and only see numbers and messages from their own connection.')}{admin ? L('当前登录的是管理员账号，管理员请使用管理后台。', 'You\'re signed in as an admin — please use the admin console.') : signedIn ? L('当前登录的不是代理账号。', 'The current account isn\'t an agent account.') : ''}</p>
       <ol style={{ margin: '22px 0 0', paddingLeft: 20, display: 'grid', gap: 6, color: 'var(--ol-ink-2)' }}><li>{L('前往号码服务登录', 'Sign in to the number service')}</li><li>{L('确认授权', 'Approve access')}</li><li>{L('自动回到代理工作台', 'Return to the agent console automatically')}</li></ol>

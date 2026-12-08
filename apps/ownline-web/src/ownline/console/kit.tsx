@@ -5,9 +5,13 @@ import { L } from '../i18n';
 import { usd } from '../money';
 import { track } from '../analytics';
 
-/** Shared console building blocks for the agent and admin workbenches (ink style). */
+/** Shared building blocks for OwnLine consoles. */
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'info' | 'mute' | 'seal';
+
+export function IconBadge({ icon: Icon, tone, size = 40 }: { icon: LucideIcon; tone?: Tone; size?: number }) {
+  return <span className="oc-icon-badge" data-tone={tone} style={{ width: size, height: size }}><Icon size={Math.round(size * 0.5)} aria-hidden="true" /></span>;
+}
 
 export function PageHead({ eyebrow, title, lead, actions }: { eyebrow?: ReactNode; title: ReactNode; lead?: ReactNode; actions?: ReactNode }) {
   return <header className="oc-head">
@@ -33,7 +37,7 @@ export function Kpi({ label, value, suffix, icon: Icon, tone, foot, side, href, 
   return href ? <a className="oc-kpi" data-tone={tone} href={href}>{body}</a> : <div className="oc-kpi" data-tone={tone}>{body}</div>;
 }
 
-/** Brush-stroke sparkline. */
+/** Trend sparkline. */
 export function Sparkline({ values, width = 96, height = 34 }: { values: number[]; width?: number; height?: number }) {
   if (values.length < 2) return null;
   const max = Math.max(1, ...values);
@@ -47,7 +51,7 @@ export function Sparkline({ values, width = 96, height = 34 }: { values: number[
   </svg>;
 }
 
-/** Ensō progress ring (0–100). */
+/** Progress ring (0–100). */
 export function Ring({ value, tone = 'ok', size = 64, label }: { value: number; tone?: Tone; size?: number; label?: string }) {
   const v = Math.max(0, Math.min(100, value));
   return <svg className="oc-ring" data-tone={tone} viewBox="0 0 64 64" width={size} height={size} role="img" aria-label={label ?? `${Math.round(v)}%`}>
@@ -58,7 +62,7 @@ export function Ring({ value, tone = 'ok', size = 64, label }: { value: number; 
 }
 
 export type BarRow = { key: string; label: string; value: number; tip?: string; highlight?: boolean; tone?: Tone };
-/** Vertical ink bars with labels; the highlighted bar is vermilion. */
+/** Vertical bars with values and labels. */
 export function Bars({ rows, unit = '', height = 170, format }: { rows: BarRow[]; unit?: string; height?: number; format?: (value: number) => string }) {
   const show = (value: number) => format ? format(value) : `${value}${unit}`;
   const max = Math.max(1, ...rows.map(r => r.value));
