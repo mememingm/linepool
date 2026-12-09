@@ -5,11 +5,56 @@ import 'package:flutter/services.dart';
 
 import '../core/native.dart';
 import 'dx_api.dart';
+import 'sip_qr_parser.dart';
 import 'store.dart';
 
 enum DxSipRegPhase { idle, connecting, registered, failed }
 
 enum DxCallPhase { none, incoming, dialing, ringing, active, ended }
+
+/// Snapshot of a user-imported external SIP account stored in native [PhoneAccountStore].
+class DxExternalSipAccount {
+  const DxExternalSipAccount({
+    required this.accountKey,
+    required this.username,
+    required this.authUsername,
+    required this.phoneNumber,
+    required this.domain,
+    required this.realm,
+    required this.registrarUri,
+    required this.transport,
+    required this.srtp,
+    required this.label,
+    required this.group,
+    required this.enabled,
+    required this.registration,
+    this.reason,
+  });
+
+  factory DxExternalSipAccount.fromNative(Map<Object?, Object?> m) => DxExternalSipAccount(
+        accountKey: (m['account_key'] ?? '').toString(),
+        username: (m['username'] ?? '').toString(),
+        authUsername: (m['auth_username'] ?? '').toString(),
+        phoneNumber: (m['phone_number'] ?? '').toString(),
+        domain: (m['domain'] ?? '').toString(),
+        realm: (m['realm'] ?? '').toString(),
+        registrarUri: (m['registrar_uri'] ?? '').toString(),
+        transport: (m['transport'] ?? 'udp').toString(),
+        srtp: (m['srtp'] ?? 'disabled').toString(),
+        label: (m['label'] ?? '').toString(),
+        group: (m['group'] ?? '').toString(),
+        enabled: m['enabled'] != false,
+        registration: (m['registration'] ?? 'unregistered').toString(),
+        reason: m['reason'] as String?,
+      );
+
+  final String accountKey, username, authUsername, phoneNumber, domain, realm, registrarUri, transport, srtp, label, group, registration;
+  final bool enabled;
+  final String? reason;
+
+  String get displayNumber => phoneNumber.isNotEmpty ? phoneNumber : username;
+  String get displayTitle => label.isNotEmpty ? label : displayNumber;
+}
 
 /// Lease-scoped account provisioning and UI state for the native PJSIP service.
 class DxVoiceEngine extends ChangeNotifier {
@@ -60,6 +105,70 @@ class DxVoiceEngine extends ChangeNotifier {
   }
 
   String? regError(String leaseId) => _errors[leaseId] ?? _accounts[leaseId]?['reason'] as String?;
+
+  List<DxExternalSipAccount> get externalAccounts {
+    final list = <DxExternalSipAccount>[];
+    for (final entry in _accounts.entries) {
+      if (entry.key.startsWith('ext:') || entry.value['external'] == true) {
+        list.add(DxExternalSipAccount.fromNative(entry.value));
+      }
+    }
+    list.sort((a, b) => a.displayTitle.compareTo(b.displayTitle));
+    return list;
+  }
+
+  void _applyNativeAccounts(List<Object?>? rows) {
+    if (rows == null) return;
+    _accounts.clear();
+    for (final row in rows.whereType<Map<Object?, Object?>>()) {
+      if (row['account_key'] case final String key) _accounts[key] = row;
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshAccounts() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final rows = await _phone.invokeListMethod<Object?>('getAccounts');
+      _applyNativeAccounts(rows);
+    } catch (_) {}
+  }
+
+  Future<int> importExternalAccounts(List<DxExternalSipDraft> drafts) async {
+    if (defaultTargetPlatform != TargetPlatform.android || drafts.isEmpty) return 0;
+    final rows = await _phone.invokeListMethod<Object?>('upsertAccounts', {
+      'accounts': [for (final d in drafts) d.toNativeMap()],
+    });
+    for (final d in drafts) {
+      _errors.remove(d.accountKey);
+      _paused.remove(d.accountKey);
+    }
+    _applyNativeAccounts(rows);
+    return drafts.length;
+  }
+
+  Future<void> setExternalEnabled(String accountKey, bool enabled) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    final rows = await _phone.invokeListMethod<Object?>('setAccountEnabled', {
+      'account_key': accountKey,
+      'enabled': enabled,
+    });
+    if (enabled) {
+      _paused.remove(accountKey);
+      _errors.remove(accountKey);
+    } else {
+      _paused.add(accountKey);
+    }
+    _applyNativeAccounts(rows);
+  }
+
+  Future<void> removeExternalAccount(String accountKey) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    final rows = await _phone.invokeListMethod<Object?>('removeAccount', {'account_key': accountKey});
+    _paused.remove(accountKey);
+    _errors.remove(accountKey);
+    _applyNativeAccounts(rows);
+  }
 
   DxLine? _activeLease(DxStore store, String leaseId) {
     final current = store.lineForLease(leaseId);
@@ -182,11 +291,11 @@ class DxVoiceEngine extends ChangeNotifier {
       final scope = store.api.session;
       if (_clearedSession == scope) return Future.value();
       _clearedSession = scope;
-      if (callPhase != DxCallPhase.none) hangup();
-      _accounts.clear();
-      _attemptedAt.clear();
-      _errors.clear();
-      _paused.clear();
+      if (callPhase != DxCallPhase.none && !(callLeaseId?.startsWith('ext:') ?? false)) hangup();
+      _accounts.removeWhere((id, _) => !id.startsWith('ext:'));
+      _attemptedAt.removeWhere((id, _) => !id.startsWith('ext:'));
+      _errors.removeWhere((id, _) => !id.startsWith('ext:'));
+      _paused.removeWhere((id) => !id.startsWith('ext:'));
       return _syncAccounts(store);
     }
     _clearedSession = null;
@@ -218,11 +327,10 @@ class DxVoiceEngine extends ChangeNotifier {
           if (row is Map && row['has_credential'] == true) row['account_key'],
       };
       final ids = lines.map((line) => line.id).toSet();
-      _attemptedAt.removeWhere((id, _) => !ids.contains(id));
-      _errors.removeWhere((id, _) => !ids.contains(id));
-      _paused.removeWhere((id) => !ids.contains(id));
-      _accounts.removeWhere((id, _) => !ids.contains(id));
-      notifyListeners();
+      _attemptedAt.removeWhere((id, _) => !id.startsWith('ext:') && !ids.contains(id));
+      _errors.removeWhere((id, _) => !id.startsWith('ext:') && !ids.contains(id));
+      _paused.removeWhere((id) => !id.startsWith('ext:') && !ids.contains(id));
+      _applyNativeAccounts(known);
       final now = DateTime.now();
       for (final line in lines) {
         if (scope != store.api.session) break;
@@ -289,6 +397,60 @@ class DxVoiceEngine extends ChangeNotifier {
       return fail(zh ? '无法发起通话，请稍后重试' : 'Could not start the call');
     } finally {
       if (scope != store.api.session && _dialRequest == request) hangup();
+    }
+  }
+
+  Future<String?> dialExternal(DxStore store, DxExternalSipAccount account, String rawTarget) async {
+    final zh = store.zh;
+    if (callPhase != DxCallPhase.none && callPhase != DxCallPhase.ended) {
+      return zh ? '当前已有正在进行的通话' : 'Another call is already active';
+    }
+    final cleaned = rawTarget.trim().replaceAll(RegExp(r'[\s()-]'), '');
+    if (cleaned.isEmpty || (!cleaned.startsWith('sip:') && !RegExp(r'^\+?[0-9*#]{2,24}$').hasMatch(cleaned))) {
+      return zh ? '请输入有效的号码或分机号' : 'Enter a valid number or extension';
+    }
+    if (!account.enabled) {
+      return zh ? '该外部 SIP 线路已暂停，请先开启上线' : 'This external SIP line is paused; enable it first';
+    }
+
+    final request = dxUuid4();
+    _endTimer?.cancel();
+    _dialRequest = request;
+    _callId = null;
+    callLeaseId = account.accountKey;
+    ownNumber = account.displayNumber;
+    peerNumber = cleaned;
+    endReason = null;
+    callPhase = DxCallPhase.dialing;
+    notifyListeners();
+
+    bool current() => _dialRequest == request;
+    String? fail(String message) {
+      if (!current()) return null;
+      _finish(message);
+      return message;
+    }
+
+    try {
+      final mic = await Native.askMic();
+      if (!current()) return null;
+      if (!mic) return fail(zh ? '请允许麦克风权限后拨打电话' : 'Microphone permission is required');
+      if (regPhase(account.accountKey) != DxSipRegPhase.registered) {
+        await setExternalEnabled(account.accountKey, true);
+        if (!current()) return null;
+        if (!await _waitRegistered(account.accountKey, current)) {
+          return fail(regError(account.accountKey) ?? (zh ? '外部 SIP 线路尚未注册上线' : 'External SIP line is not registered'));
+        }
+      }
+      if (!current()) return null;
+      await _phone.invokeMethod<void>('dial', {
+        'request_id': request,
+        'account_key': account.accountKey,
+        'number': cleaned,
+      });
+      return null;
+    } catch (_) {
+      return fail(zh ? '无法发起通话，请确认网关可达与注册状态' : 'Could not start the call; check gateway & registration');
     }
   }
 

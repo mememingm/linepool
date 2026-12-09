@@ -66,6 +66,7 @@ android {
             sourceSets.maybeCreate(buildType).apply {
                 manifest.srcFile("src/noonping/AndroidManifest.xml")
                 assets.srcDir("src/noonping/assets")
+                java.srcDir("src/noonping/kotlin")
             }
         }
     } else {
@@ -108,4 +109,7 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    if (duplexApp) {
+        implementation("com.google.zxing:core:3.5.3")
+    }
 }

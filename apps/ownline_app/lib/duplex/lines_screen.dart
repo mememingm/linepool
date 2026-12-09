@@ -4,13 +4,16 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'call_screen.dart';
 import 'dx_api.dart';
+import 'external_sip_screen.dart';
 import 'i18n.dart';
 import 'motion.dart';
 import 'renew_line_screen.dart';
 import 'sheets.dart';
 import 'store.dart';
 import 'tokens.dart';
+import 'voice_engine.dart';
 import 'voice_screen.dart';
 
 /// Tab 1: `号码 (Lines)` — Full 10-digit US line asset cards, single-turn quota refresh, dual actions.
@@ -26,6 +29,12 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
   String? _copiedLineId;
   Timer? _copiedTimer;
   final _refreshingIds = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(DxVoiceEngine.instance.refreshAccounts());
+  }
 
   @override
   void dispose() { _copiedTimer?.cancel(); super.dispose(); }
@@ -78,11 +87,12 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.store.linesVersion,
+      listenable: Listenable.merge([widget.store.linesVersion, DxVoiceEngine.instance]),
       builder: (context, _) {
         final s = widget.store, c = DxColors.of(s.skyPalette.isLightUi), l = s.l;
         final pad = EdgeInsets.fromLTRB(16, 6, 16, DxSpace.dockScrollBottom(MediaQuery.viewPaddingOf(context).bottom));
         final focalIdx = _resolveFocalIdx(s);
+        final extAccounts = DxVoiceEngine.instance.externalAccounts;
 
         return SafeArea(
           bottom: false,
@@ -96,9 +106,23 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(color: c.frost, borderRadius: BorderRadius.circular(DxRadius.pill)),
-                    child: Text('${s.lines.length}', style: DxType.meta(c.inkSoft, semi: true, mono: true)),
+                    child: Text('${s.lines.length + extAccounts.length}', style: DxType.meta(c.inkSoft, semi: true, mono: true)),
                   ),
                   const Spacer(),
+                  DxPress(
+                    scale: 0.96,
+                    onTap: () { HapticFeedback.selectionClick(); showDxExternalSipScreen(context, s); },
+                    child: Container(
+                      height: 36, padding: const EdgeInsets.symmetric(horizontal: 11), alignment: Alignment.center,
+                      decoration: BoxDecoration(color: c.frost, borderRadius: BorderRadius.circular(DxRadius.pill)),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.qr_code_scanner_rounded, size: 15.5, color: c.ink),
+                        const SizedBox(width: 4),
+                        Text(s.zh ? '扫码 SIP' : 'Scan SIP', style: DxType.meta(c.ink, semi: true)),
+                      ]),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   DxPress(
                     scale: 0.96, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
                     child: Container(
@@ -116,18 +140,21 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
               child: DxDuplexRefresh(
                 color: c.ink,
                 onRefresh: () async {
-                  await s.refreshAll();
+                  await Future.wait([s.refreshAll(), DxVoiceEngine.instance.refreshAccounts()]);
                   if (mounted) DxToast.show(s.lastError ?? (s.zh ? '号码状态已同步' : 'Lines synced'));
                 },
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent, onLongPress: widget.onOpenSkyDial,
-                  child: s.lines.isEmpty
-                      ? ListView(physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()), padding: pad, children: [_emptyCard(context, s, c, l)])
-                      : ListView.separated(
-                          physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
-                          padding: pad, addAutomaticKeepAlives: false, itemCount: s.lines.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 12),
-                          itemBuilder: (_, i) => _LineAssetCard(
+                  child: ListView(
+                    physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+                    padding: pad,
+                    children: [
+                      if (s.lines.isEmpty)
+                        _emptyCard(context, s, c, l)
+                      else
+                        for (int i = 0; i < s.lines.length; i++) ...[
+                          if (i > 0) const SizedBox(height: 12),
+                          _LineAssetCard(
                             key: ValueKey(s.lines[i].id), line: s.lines[i],
                             isCurrent: i == s.activeLineIdx, isFocalRenew: i == focalIdx,
                             copied: _copiedLineId == s.lines[i].id, refreshing: _refreshingIds.contains(s.lines[i].id),
@@ -136,7 +163,32 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
                             onOpenVoice: () => _openVoice(s.lines[i]),
                             onRenew: () => _openRenew(s.lines[i]),
                           ),
-                        ),
+                        ],
+                      if (extAccounts.isNotEmpty) ...[
+                        const SizedBox(height: 18),
+                        Row(children: [
+                          Text(s.zh ? '外部 SIP 线路' : 'External SIP Lines', style: DxType.meta(c.inkSoft, semi: true)),
+                          const Spacer(),
+                          DxPress(
+                            onTap: () => showDxExternalSipScreen(context, s),
+                            child: Text(s.zh ? '+ 扫码添加' : '+ Scan / Manage', style: DxType.meta(c.accent, semi: true)),
+                          ),
+                        ]),
+                        const SizedBox(height: 10),
+                        for (final acc in extAccounts) ...[
+                          DxExternalSipCard(
+                            store: s,
+                            account: acc,
+                            colors: c,
+                            onDial: () => showDxExternalDialpad(context, s, acc),
+                            onToggle: () => unawaited(DxVoiceEngine.instance.setExternalEnabled(acc.accountKey, !acc.enabled)),
+                            onRemove: () => unawaited(DxVoiceEngine.instance.removeExternalAccount(acc.accountKey)),
+                          ),
+                          const SizedBox(height: 10),
+                        ],
+                      ],
+                    ],
+                  ),
                 ),
               ),
             ),

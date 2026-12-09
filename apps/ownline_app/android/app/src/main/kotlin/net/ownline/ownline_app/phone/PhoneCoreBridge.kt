@@ -32,6 +32,7 @@ internal class PhoneCoreBridge(
             fun required(key: String): String = call.argument<String>(key)?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("Missing $key")
             val value: Any? = when (call.method) {
+                "getAccounts" -> applyAccounts(ctx, PhoneAccountStore.loadAll(ctx))
                 "syncLeases" -> {
                     val raw = call.argument<Map<String, Number>>("expiries").orEmpty()
                     applyAccounts(ctx, PhoneAccountStore.retainLeases(ctx, raw.mapValues { it.value.toLong() }))
@@ -41,6 +42,11 @@ internal class PhoneCoreBridge(
                     val account = call.arguments as Map<*, *>
                     val stored = PhoneAccountStore.upsert(ctx, listOf(account))
                     applyAccounts(ctx, stored, key.takeIf { call.argument<Boolean>("force_reconnect") == true })
+                }
+                "upsertAccounts" -> {
+                    val rawList = (call.argument<List<*>>("accounts") ?: emptyList<Any>()).filterIsInstance<Map<*, *>>()
+                    val stored = PhoneAccountStore.upsert(ctx, rawList)
+                    applyAccounts(ctx, stored)
                 }
                 "setAccountEnabled" -> applyAccounts(ctx, PhoneAccountStore.setEnabled(ctx, required("account_key"),
                     call.argument<Boolean>("enabled") == true))

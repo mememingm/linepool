@@ -9,7 +9,7 @@
 - **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`；库 `duplex_sandbox` **已迁移至 `087`**（迁前备份 `/srv/duplex/backups/pre-087-20261209.dump`）
 - **5 档能力**：`RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（仅 `VOICE` 可打 SIP 电话，降档自动吊销旧 SIP）；当前 5 档全 `$0` 可购，`/admin/tiers` 可调价
 - **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38 号池）；AI 副驾 `deepseek-flash`（已加长度/tokens 上限与手机号脱敏）
-- **Android App 与自动 CI**：线上 OTA 为 **`0.7.23 (39)`**（正式证书 `CN=NoonPing`，`minVersionCode=0`，老测试机重装一次）；已建公开 CI 仓库 `https://github.com/mememingm/noonping-android`（仅含脱敏 Flutter 客户端，6 项加密 Secrets + 服务器受限账号 `apk-publisher` 强制命令发布，首次构建 `#48242364587` 全绿）
+- **Android App 与自动 CI**：线上 OTA 升级至 **`0.7.24 (40)`**（正式证书 `CN=NoonPing`，新增扫码导入外部 SIP 线路：原生 Camera2+ZXing 扫码/相册选图、Linphone XML 单/多号合码与 JSON 解析、独立 `ext:` 账号接入 PJSIP 拨号）；由公开 CI 仓库 `https://github.com/mememingm/noonping-android` 全自动构建并经 `apk-publisher` 推送 OTA
 
 ## 2. 本机代码态（`feature/duplex`，本地干净 0 积压，未 push 主仓库）
 - **最新提交**：`1760aca`（审阅修复）+ `5f323bc`（5 档与正式签名）+ 本轮 NoonPing CI 同步脚本与发布说明模板；一键同步发版：`powershell -ExecutionPolicy Bypass -File apps/ownline_app/scripts/sync-noonping-ci.ps1`

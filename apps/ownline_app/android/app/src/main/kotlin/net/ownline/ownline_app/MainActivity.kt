@@ -39,11 +39,13 @@ class MainActivity : FlutterActivity() {
     private var pendingPickImage: MethodChannel.Result? = null
     private var pendingSpeechInput: MethodChannel.Result? = null
     private var pendingMicPermission: MethodChannel.Result? = null
+    private var pendingScanQr: MethodChannel.Result? = null
     private var activeRingtone: Ringtone? = null
     private var toneGen: ToneGenerator? = null
     private val reqPickImage = 4201
     private val reqSpeechInput = 4202
     private val reqRecordAudio = 4203
+    private val reqScanQr = 4205
     // A stable per-phone ID for the launch campaigns' one-per-device limit (survives reinstalling; the server stores
     // only a salted hash of it). See lib/core/api.dart.
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -141,6 +143,23 @@ class MainActivity : FlutterActivity() {
                         pendingMicPermission?.success(false)
                         pendingMicPermission = result
                         requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), reqRecordAudio)
+                    }
+                }
+                "scanQr" -> {
+                    if (!noonPing) {
+                        result.success(null)
+                    } else {
+                        pendingScanQr?.success(null)
+                        pendingScanQr = result
+                        try {
+                            val intent = Intent().setClassName(this, "net.ownline.ownline_app.phone.QrScannerActivity")
+                            intent.putExtra("zh", call.argument<Boolean>("zh") != false)
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, reqScanQr)
+                        } catch (_: Exception) {
+                            pendingScanQr = null
+                            result.success(null)
+                        }
                     }
                 }
                 "ringStart" -> {
@@ -245,6 +264,16 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqScanQr) {
+            val cb = pendingScanQr ?: return
+            pendingScanQr = null
+            if (resultCode != Activity.RESULT_OK) {
+                cb.success(null)
+                return
+            }
+            cb.success(data?.getStringExtra("qr_text")?.trim()?.takeIf { it.isNotEmpty() })
+            return
+        }
         if (requestCode == reqSpeechInput) {
             val cb = pendingSpeechInput ?: return
             pendingSpeechInput = null
@@ -378,6 +407,8 @@ class MainActivity : FlutterActivity() {
         phoneBridge = null
         pendingBluetooth?.success(false)
         pendingBluetooth = null
+        pendingScanQr?.success(null)
+        pendingScanQr = null
         if (noonPing && PhoneRuntime.activeActivity?.get() === this) PhoneRuntime.activeActivity = null
         try { activeRingtone?.stop() } catch (_: Exception) {}
         try { toneGen?.release() } catch (_: Exception) {}

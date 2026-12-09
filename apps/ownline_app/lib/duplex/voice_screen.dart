@@ -6,6 +6,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import 'call_screen.dart';
 import 'dx_api.dart';
+import 'external_sip_screen.dart';
 import 'motion.dart';
 import 'renew_line_screen.dart';
 import 'store.dart';
@@ -198,6 +199,14 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
                       Text(zh ? '语音与 SIP' : 'Voice & SIP', style: DxType.title(c.ink)),
                       Text(widget.line.full, style: DxType.meta(c.inkMuted, mono: true)),
                     ]),
+                  ),
+                  DxPress(
+                    scale: 0.90,
+                    onTap: () { HapticFeedback.selectionClick(); showDxExternalSipScreen(context, widget.store); },
+                    child: SizedBox(
+                      width: 40, height: 44,
+                      child: Center(child: Icon(Icons.qr_code_scanner_rounded, size: 20, color: c.ink)),
+                    ),
                   ),
                   DxPress(
                     scale: 0.90,

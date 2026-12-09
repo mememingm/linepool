@@ -85,6 +85,16 @@ class Native {
     }
   }
 
+  /// Launches the native Camera2 + ZXing QR scanner (NoonPing only); returns decoded text or null on cancel.
+  static Future<String?> scanQr({bool zh = true}) async {
+    try {
+      final res = await _ch.invokeMethod<String>('scanQr', {'zh': zh});
+      return (res == null || res.trim().isEmpty) ? null : res.trim();
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Starts/stops the system ringtone for incoming in-app SIP calls.
   static Future<void> ringStart() => _call('ringStart');
   static Future<void> ringStop() => _call('ringStop');

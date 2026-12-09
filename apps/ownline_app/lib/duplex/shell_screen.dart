@@ -49,6 +49,7 @@ class _DxShellScreenState extends State<DxShellScreen> {
     _voiceRetry = Timer.periodic(const Duration(minutes: 1), (_) => _syncVoiceRegistration());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(DxUpdater.checkOnLaunch());
+      unawaited(DxVoiceEngine.instance.refreshAccounts());
       unawaited(DxVoiceEngine.instance.autoRegisterIfActive(widget.store));
     });
   }

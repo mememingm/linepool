@@ -38,7 +38,9 @@ data class StoredSipAccount(
     val displayNumber: String
         get() = phoneNumber.ifBlank { username }
 
-    val leaseActive: Boolean get() = leaseExpiresMs > System.currentTimeMillis()
+    val isExternal: Boolean get() = accountKey.startsWith("ext:")
+
+    val leaseActive: Boolean get() = isExternal || leaseExpiresMs > System.currentTimeMillis()
 
     val hasCredential: Boolean
         get() = ha1.isNotBlank() || password.isNotBlank()
@@ -79,6 +81,7 @@ data class StoredSipAccount(
         "enabled" to enabled,
         "is_default" to isDefault,
         "has_credential" to hasCredential,
+        "external" to isExternal,
         "multiplex" to multiplex,
         "registration" to registrationState,
         "reason" to reason,
@@ -152,7 +155,8 @@ internal object PhoneAccountStore {
     fun retainLeases(context: Context, expiries: Map<String, Long>): List<StoredSipAccount> = synchronized(lock) {
         val current = loadLocked(context)
         val updated = normalizeDefaults(current.mapNotNull { account ->
-            expiries[account.accountKey]?.let { account.copy(leaseExpiresMs = it) }
+            if (account.isExternal) account
+            else expiries[account.accountKey]?.let { account.copy(leaseExpiresMs = it) }
         })
         if (updated != current) saveLocked(context, updated)
         updated

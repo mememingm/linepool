@@ -19,10 +19,16 @@ Future<void> startDxVoiceCall(BuildContext context, DxStore store, DxLine line, 
   }
 }
 
-/// Opens the Manus-style full-screen in-app dialpad.
+/// Opens the Manus-style full-screen in-app dialpad for a NoonPing rented line.
 Future<void> showDxDialpad(BuildContext context, DxStore store, DxLine line, {String initialNumber = ''}) =>
     Navigator.of(context).push<void>(
       DxSlideRoute<void>(builder: (_) => DxDialpadPage(store: store, line: line, initialNumber: initialNumber)),
+    );
+
+/// Opens the Manus-style full-screen in-app dialpad for a scanned external SIP account.
+Future<void> showDxExternalDialpad(BuildContext context, DxStore store, DxExternalSipAccount account, {String initialNumber = ''}) =>
+    Navigator.of(context).push<void>(
+      DxSlideRoute<void>(builder: (_) => DxDialpadPage(store: store, externalAccount: account, initialNumber: initialNumber)),
     );
 
 // ============================================================================
@@ -30,9 +36,11 @@ Future<void> showDxDialpad(BuildContext context, DxStore store, DxLine line, {St
 // ============================================================================
 
 class DxDialpadPage extends StatefulWidget {
-  const DxDialpadPage({super.key, required this.store, required this.line, this.initialNumber = ''});
+  const DxDialpadPage({super.key, required this.store, this.line, this.externalAccount, this.initialNumber = ''})
+      : assert(line != null || externalAccount != null);
   final DxStore store;
-  final DxLine line;
+  final DxLine? line;
+  final DxExternalSipAccount? externalAccount;
   final String initialNumber;
 
   @override
@@ -50,11 +58,17 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
     [('*', ''), ('0', '+'), ('#', '')],
   ];
 
+  String get _accountKey => widget.line?.id ?? widget.externalAccount!.accountKey;
+
   @override
   void initState() {
     super.initState();
     _digits = widget.initialNumber.replaceAll(RegExp(r'[^0-9+*#]'), '');
-    unawaited(DxVoiceEngine.instance.connect(widget.store, widget.line, silent: true));
+    if (widget.line != null) {
+      unawaited(DxVoiceEngine.instance.connect(widget.store, widget.line!, silent: true));
+    } else if (widget.externalAccount != null) {
+      unawaited(DxVoiceEngine.instance.refreshAccounts());
+    }
   }
 
   void _tapKey(String key) {
@@ -88,7 +102,17 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
     if (_dialing || _digits.trim().isEmpty) return;
     setState(() => _dialing = true);
     try {
-      await startDxVoiceCall(context, widget.store, widget.line, _digits);
+      if (widget.line != null) {
+        await startDxVoiceCall(context, widget.store, widget.line!, _digits);
+      } else if (widget.externalAccount != null) {
+        final live = DxVoiceEngine.instance.externalAccounts
+                .where((a) => a.accountKey == widget.externalAccount!.accountKey)
+                .firstOrNull ??
+            widget.externalAccount!;
+        HapticFeedback.mediumImpact();
+        final err = await DxVoiceEngine.instance.dialExternal(widget.store, live, _digits);
+        if (err != null && err.isNotEmpty) DxToast.show(err, hold: const Duration(seconds: 3));
+      }
     } finally {
       if (mounted) setState(() => _dialing = false);
     }
@@ -107,14 +131,15 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
     final c = DxColors.of(s.skyPalette.isLightUi);
     final zh = s.zh;
     final bot = MediaQuery.viewPaddingOf(context).bottom;
-    final recent = widget.line.threads.where((t) => t.canReply && !t.stopped).take(4).toList();
+    final recent = widget.line?.threads.where((t) => t.canReply && !t.stopped).take(4).toList() ?? const <DxThread>[];
+    final extAcc = widget.externalAccount;
 
     return ListenableBuilder(
       listenable: DxVoiceEngine.instance,
       builder: (context, _) {
         final eng = DxVoiceEngine.instance;
-        final isOnline = eng.regPhase(widget.line.id) == DxSipRegPhase.registered;
-        final isConn = eng.regPhase(widget.line.id) == DxSipRegPhase.connecting;
+        final isOnline = eng.regPhase(_accountKey) == DxSipRegPhase.registered;
+        final isConn = eng.regPhase(_accountKey) == DxSipRegPhase.connecting;
         final statusCol = isOnline ? c.green : (isConn ? c.amber : c.inkMuted);
         final statusText = isOnline
             ? (zh ? '已在线' : 'Ready')
@@ -128,7 +153,11 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
             scale: 0.94,
             onTap: () {
               HapticFeedback.selectionClick();
-              unawaited(eng.connect(s, widget.line));
+              if (widget.line != null) {
+                unawaited(eng.connect(s, widget.line!));
+              } else if (extAcc != null) {
+                unawaited(eng.setExternalEnabled(extAcc.accountKey, true));
+              }
             },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -145,15 +174,17 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
               child: Center(
                 child: Text(
-                  zh ? '主叫号码 ${widget.line.full}' : 'Calling from ${widget.line.full}',
+                  widget.line != null
+                      ? (zh ? '主叫号码 ${widget.line!.full}' : 'Calling from ${widget.line!.full}')
+                      : (zh ? '外部 SIP · ${extAcc!.displayTitle} (${extAcc.transport.toUpperCase()})' : 'External SIP · ${extAcc!.displayTitle}'),
                   style: DxType.meta(c.inkMuted, mono: true),
                 ),
               ),
             ),
-            if (eng.regPhase(widget.line.id) == DxSipRegPhase.failed && eng.regError(widget.line.id) != null)
+            if (eng.regPhase(_accountKey) == DxSipRegPhase.failed && eng.regError(_accountKey) != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-                child: dxErrorBanner(c, eng.regError(widget.line.id)!),
+                child: dxErrorBanner(c, eng.regError(_accountKey)!),
               ),
             if (recent.isNotEmpty)
               SizedBox(
@@ -192,7 +223,12 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
                   height: 54,
                   child: Center(
                     child: _digits.isEmpty
-                        ? Text(zh ? '输入美国号码（轻点粘贴）' : 'Enter US number (tap to paste)', style: DxType.body(c.inkFaint))
+                        ? Text(
+                            widget.line != null
+                                ? (zh ? '输入美国号码（轻点粘贴）' : 'Enter US number (tap to paste)')
+                                : (zh ? '输入号码或分机（轻点粘贴）' : 'Enter number or extension (tap to paste)'),
+                            style: DxType.body(c.inkFaint),
+                          )
                         : FittedBox(
                             fit: BoxFit.scaleDown,
                             child: Text(_formatDisplay(_digits), style: DxType.hero(c.ink).copyWith(fontSize: 32)),
