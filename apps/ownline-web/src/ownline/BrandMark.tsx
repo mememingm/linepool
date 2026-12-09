@@ -14,6 +14,6 @@ export function BrandSymbol({ size = 40, small = false }: { size?: number; small
 export function BrandWord({ outer = 'b' }: { outer?: 'b' | 'span' }) {
   const Outer = outer;
   const { isShop, name } = useSiteBrand();
-  if (IS_DUPLEX) return <><Outer>Du</Outer><em style={{ color: 'var(--ol-seal)', fontStyle: 'normal' }}>plex</em></>;
+  if (IS_DUPLEX) return <><Outer>Noon</Outer><em style={{ color: 'var(--ol-seal)', fontStyle: 'normal' }}>Ping</em></>;
   return <><BrandSymbol size={20} small /><Outer>{isShop ? name : 'Own'}</Outer>{!isShop && <em style={{ color: 'var(--ol-seal)', fontStyle: 'normal' }}>Line</em>}</>;
 }

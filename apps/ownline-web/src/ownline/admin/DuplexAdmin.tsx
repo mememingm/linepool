@@ -1,3 +1,4 @@
+import { useOutboundPages } from '../console/outbound-pages';
 import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCheck, Clock3, Layers, LogIn, MessageSquareX, Power, Search, Send, ShieldAlert } from 'lucide-react';
 import type { AlertItem, BarRow, Tone } from '../console/kit';
@@ -26,7 +27,8 @@ const ERROR_TEXT: Record<string, string> = {
   NOT_SENDABLE: L('提交前号码到期、档位变了或发信已关闭，没有发出', 'Lease ended, tier changed or sending was switched off before submission; nothing was sent'),
   PC_CONNECTION_UNAVAILABLE: L('PinClode 连接暂不可用，恢复后自动提交', 'PinClode connection unavailable; it is submitted once the connection recovers'),
   PC_STATUS_TIMEOUT: L('24 小时内没拿到最终状态', 'No final status within 24 hours'),
-  SUBMIT_OUTCOME_UNKNOWN: L('连续 3 次提交结果不明，请到 PinClode 核对', 'Three submissions with unknown outcome; check in PinClode'),
+  SUBMIT_OUTCOME_UNKNOWN: L('已尝试提交，结果未确认。请到 PinClode 核对', 'Submission was attempted. Confirm the outcome in PinClode'),
+  RECIPIENT_OPTED_OUT: L('对端发送 STOP，已在提交前阻止发信', 'The recipient opted out with STOP before submission'),
   SUBMIT_CLAIM_EXPIRED: L('上次提交中断，已用同一编号重试', 'Previous submission was interrupted; retried with the same key'),
   PC_SEND_RESPONSE_UNKNOWN: L('PinClode 没有给出明确结果，会用同一编号重试', 'PinClode gave no clear result; retried with the same key'),
 };
@@ -46,11 +48,12 @@ export function DuplexLogin() {
     try { window.location.assign((await api.pcAuthStart('AGENT_LOGIN')).authorizeUrl); } catch (error) { setState({ busy: false, error }); }
   };
   return <div className="ol-app"><main className="ol-main ol-narrow" style={{ paddingTop: '14vh' }}>
-    <Panel title={L('Duplex 管理后台', 'Duplex Admin')} desc={L('使用已授权为管理员的 PinClode 账号登录', 'Sign in with a PinClode account that has administrator access')}>
+    <Panel title={L('NoonPing 管理后台', 'NoonPing Admin')} desc={L('使用已授权为管理员的 PinClode 账号登录', 'Sign in with a PinClode account that has administrator access')}>
       <div className="ol-stack">
         {authError && <Notice tone="bad">{L(`登录没有完成（${authError}），请重试。`, `Sign-in did not complete (${authError}). Please try again.`)}</Notice>}
         <Button disabled={state.busy} onClick={() => void start()}><LogIn size={15} aria-hidden="true" />{state.busy ? L('正在跳转…', 'Redirecting…') : L('用 PinClode 登录', 'Sign in with PinClode')}</Button>
         {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+        <p className="ol-muted" style={{ fontSize: 13, marginTop: 4 }}><a href="/get">{L('下载 NoonPing Android App', 'Download NoonPing Android App')}</a></p>
       </div>
     </Panel>
   </main></div>;
@@ -92,21 +95,13 @@ export function SendLog() {
   const [group, setGroup] = useState<DuplexAdminSendGroup | ''>((groupParam as DuplexAdminSendGroup) || '');
   const [term, setTerm] = useState('');
   const [search, setSearch] = useState('');
-  useEffect(() => { if (groupParam) setGroup(groupParam as DuplexAdminSendGroup); }, [groupParam]);
+  useEffect(() => { setGroup(groupParam as DuplexAdminSendGroup | ''); }, [groupParam]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(term.trim()), 300); return () => window.clearTimeout(t); }, [term]);
-  const first = useLoad(signal => api.duplexOutbound({ group: group || undefined, search: search || undefined }, signal), [group, search], 15000);
-  const [extra, setExtra] = useState<DuplexAdminOutbound[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const scope = JSON.stringify([group, search]);
+  const { items, cursor, busy, error, reload, more } = useOutboundPages(scope,
+    (cursor, signal) => api.duplexOutbound({ group: group || undefined, search: search || undefined, cursor }, signal));
   const [open, setOpen] = useState<DuplexAdminOutbound | null>(null);
-  useEffect(() => { setExtra([]); setCursor(first.data?.nextCursor ?? null); }, [first.data]);
-  const more = async () => {
-    if (!cursor) return;
-    setBusy(true);
-    try { const next = await api.duplexOutbound({ group: group || undefined, search: search || undefined, cursor }); setExtra(e => [...e, ...next.items]); setCursor(next.nextCursor); }
-    finally { setBusy(false); }
-  };
-  const items = first.data ? [...first.data.items, ...extra] : undefined;
+  useEffect(() => { setOpen(null); }, [scope]);
   const ago = useAgo();
   const chips = [{ value: '' as DuplexAdminSendGroup | '', label: L('全部', 'All') },
     ...(Object.keys(GROUP) as DuplexAdminSendGroup[]).map(g => ({ value: g as DuplexAdminSendGroup | '', label: GROUP[g].label, tone: GROUP[g].tone }))];
@@ -115,7 +110,7 @@ export function SendLog() {
     <section className="oc-panel">
       <div className="oc-toolbar"><Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={group} onChange={setGroup} /><span className="oc-grow" />
         <SearchField value={term} onChange={setTerm} placeholder={L('号码、邮箱、U 编号或内容', 'Number, email, U-ID or text')} /></div>
-      {first.error ? <div className="oc-panel-body"><ErrorBox error={first.error} onRetry={first.reload} /></div> : !items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
+      {error ? <div className="oc-panel-body"><ErrorBox error={error} onRetry={reload} /></div> : !items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
         : !items.length ? <Empty icon={search ? Search : Send} title={search || group ? L('没有符合条件的短信', 'No matching SMS') : L('还没有人发过短信', 'No SMS sent yet')} desc={search || group ? L('换个条件试试。', 'Try different filters.') : undefined} /> :
         <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('买家', 'Buyer')}</th><th>{L('从', 'From')}</th><th>{L('发给', 'To')}</th><th>{L('内容', 'Text')}</th><th>{L('状态', 'Status')}</th></tr></thead>
           <tbody>{items.map(row => <tr key={row.id} onClick={() => setOpen(row)} style={{ cursor: 'pointer' }}>

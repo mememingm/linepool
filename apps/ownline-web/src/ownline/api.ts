@@ -1,10 +1,13 @@
 import { z } from 'zod';
 import { userSchema, type User } from '@linepool/contracts';
-import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema } from '@linepool/contracts';
+import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema, paginationSchema } from '@linepool/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
   ownlineAnalyticsReportSchema, type OwnlineAnalyticsQuery,
+  ownlineAppAnalyticsReportSchema, ownlineAppAnalyticsPeopleSchema, ownlineAnalyticsTimelineSchema,
+  ownlineAdminInsightsUsersSchema, ownlineAdminUserDetailSchema,
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
+  type AnalyticsTz, type OwnlineAgentNumbersQuery, type OwnlineAppAnalyticsPeopleQuery, type OwnlineAdminInsightsUsersQuery,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
   type OwnlineAgentPointsInput, type OwnlineListingInput, type OwnlineTermPricingInput,
@@ -15,6 +18,7 @@ import {
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
 import {
   duplexAdminSettingsSchema, duplexAdminSendStatsSchema, duplexAdminOutboundPageSchema, duplexAdminTierShopSchema,
+  duplexAgentOutboundPageSchema, duplexAgentSendStatsSchema,
   type DuplexAdminSettingsInput, type DuplexAdminSendGroup, type DuplexAdminTiersInput,
 } from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
@@ -255,13 +259,29 @@ export const api = {
 
 
   // agent
-  pcSession: (signal?: AbortSignal) => request('/pc/session', data(pcSessionSchema), { signal }).then(r => r.data),
+  pcSession: (signal?: AbortSignal, options?: { includeNumbers?: boolean }) =>
+    request(`/pc/session${q({ includeNumbers: options?.includeNumbers === false ? 'false' : undefined })}`, data(pcSessionSchema), { signal }).then(r => r.data),
   /** Imported messages per day in the browser's time zone, for the console trend chart. */
   pcMessagesDaily: (days: number, signal?: AbortSignal) => request(`/pc/messages/daily${q({ days, tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`, z.object({ data: z.array(z.object({ day: z.string(), count: z.number() })) }), { signal }).then(r => r.data),
   pcMessages: (numberId?: string, signal?: AbortSignal) => request(`/pc/messages${q({ numberId, pageSize: 50 })}`, z.object({ data: z.array(pcMessageSchema) }).passthrough(), { signal }).then(r => r.data),
+  pcMessagesPage: (params: { numberId?: string; soldOnly?: boolean; search?: string; codesOnly?: boolean; page?: number; pageSize?: number }, signal?: AbortSignal) =>
+    request(`/pc/messages${q({
+      numberId: params.numberId || undefined,
+      soldOnly: params.soldOnly ? 'true' : undefined,
+      search: params.search?.trim() || undefined,
+      codesOnly: params.codesOnly ? 'true' : undefined,
+      page: params.page ?? 1,
+      pageSize: params.pageSize ?? 25,
+    })}`, z.object({ data: z.array(pcMessageSchema), pagination: paginationSchema }), { signal }),
   pcWait: (numberId: string | null, waiting: boolean) => request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting } }).then(r => r.data),
   pcAuthStart: (purpose: 'AGENT_LOGIN' | 'REAUTHORIZE') => request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
   agentNumbers: (signal?: AbortSignal) => request('/ownline/agent/numbers', R.agentNumbers, { signal }).then(r => r.data.items),
+  agentNumbersPage: (params: OwnlineAgentNumbersQuery, signal?: AbortSignal) =>
+    request(`/ownline/agent/numbers${q(params as Record<string, string | number | undefined | null>)}`, R.agentNumbers, { signal }).then(r => r.data),
+  agentNumbersSummary: (signal?: AbortSignal) => request('/ownline/agent/numbers/summary', R.agentNumbersSummary, { signal }).then(r => r.data),
+  duplexAgentStats: (signal?: AbortSignal) => request('/duplex/agent/stats', data(duplexAgentSendStatsSchema), { signal }).then(r => r.data),
+  duplexAgentOutbound: (params: { numberId?: string; group?: DuplexAdminSendGroup; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/duplex/agent/outbound${q(params)}`, data(duplexAgentOutboundPageSchema), { signal }).then(r => r.data),
   agentPcWebhook: (signal?: AbortSignal) => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { signal }).then(r => r.data),
   agentIssuePcWebhookRoute: () => request('/ownline/agent/pc-webhook/route', R.agentPcWebhook, { method: 'POST', body: {} }).then(r => r.data),
   agentSavePcWebhookCallback: (callbackUrl: string | null) => request('/ownline/agent/pc-webhook/callback', R.agentPcWebhook, { method: 'PUT', body: { callbackUrl } }).then(r => r.data),
@@ -309,6 +329,16 @@ export const api = {
   // admin
   adminAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics${q(query)}`, data(ownlineAnalyticsReportSchema), { signal }).then(r => r.data),
+  adminAppAnalytics: (query: OwnlineAnalyticsQuery, signal?: AbortSignal) =>
+    request(`/ownline/admin/app-analytics${q(query)}`, data(ownlineAppAnalyticsReportSchema), { signal }).then(r => r.data),
+  adminAppAnalyticsPeople: (query: OwnlineAppAnalyticsPeopleQuery, signal?: AbortSignal) =>
+    request(`/ownline/admin/app-analytics/people${q(query)}`, data(ownlineAppAnalyticsPeopleSchema), { signal }).then(r => r.data),
+  adminAppAnalyticsTimeline: (query: { installId: string; from: string; to: string; tz?: AnalyticsTz }, signal?: AbortSignal) =>
+    request(`/ownline/admin/app-analytics/people/timeline${q(query)}`, data(ownlineAnalyticsTimelineSchema), { signal }).then(r => r.data),
+  adminInsightsUsers: (query: OwnlineAdminInsightsUsersQuery, signal?: AbortSignal) =>
+    request(`/ownline/admin/insights/users${q(query as Record<string, string | number | undefined | null>)}`, data(ownlineAdminInsightsUsersSchema), { signal }).then(r => r.data),
+  adminUserDetail: (id: string, tz: AnalyticsTz = 'Asia/Shanghai', signal?: AbortSignal) =>
+    request(`/ownline/admin/insights/users/${encodeURIComponent(id)}${q({ tz })}`, data(ownlineAdminUserDetailSchema), { signal }).then(r => r.data),
   // Duplex administrator (DUPLEX build only; the OwnLine API answers 404).
   duplexSettings: (signal?: AbortSignal) => request('/duplex/admin/settings', data(duplexAdminSettingsSchema), { signal }).then(r => r.data),
   setDuplexSettings: (input: DuplexAdminSettingsInput) => request('/duplex/admin/settings', data(duplexAdminSettingsSchema), { method: 'PUT', body: input }).then(r => r.data),

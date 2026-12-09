@@ -1,13 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Download, Smartphone } from 'lucide-react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { ArrowLeft, Check, Copy, Download, ShieldCheck, Smartphone } from 'lucide-react';
 import { PublicLayout } from './PublicLayout';
-import { BrandSymbol } from '../BrandMark';
+import { BrandSymbol, BrandWord } from '../BrandMark';
+import { IS_DUPLEX } from '../brand';
 import { Button, Card, CopyButton, LinkButton, useTitle } from '../ui';
 import { captureInvite, pendingInvite } from '../invite';
-import { L } from '../i18n';
+import { L, LANG, setLang } from '../i18n';
+import { navigate } from '../../app/router';
+import './noonping-public.css';
 
 const INVITE_RE = /^[A-Z0-9]{4,16}$/;
 const APK_URL = '/download/android/OwnLine-latest.apk';
+const NOONPING_APK_URL = '/download/android/NoonPing-latest.apk';
+const SUPPORT_EMAIL = 'support@noonping.com';
+
+type AppManifest = { version?: string; size?: number; notes?: string };
 
 function readInviteCode() {
   const fromUrl = new URLSearchParams(window.location.search).get('invite')?.trim().toUpperCase();
@@ -15,8 +22,245 @@ function readInviteCode() {
   return pendingInvite();
 }
 
+function onSpaNav(event: MouseEvent<HTMLAnchorElement>, href: string) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  navigate(href, false, true);
+}
+
+function NoonPingGetApp() {
+  useTitle(L('下载 Android 客户端', 'Download Android App'));
+  useEffect(() => { captureInvite(); }, []);
+
+  const code = useMemo(() => readInviteCode(), []);
+  const isIOS = typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const [downloading, setDownloading] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [manifest, setManifest] = useState<AppManifest | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('/download/android/latest.json', { cache: 'no-store', signal: controller.signal })
+      .then(res => (res.ok ? res.json() : null))
+      .then((data: AppManifest | null) => { if (data) setManifest(data); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  const handleDownload = () => {
+    setDownloading(true);
+    window.location.assign(NOONPING_APK_URL);
+    window.setTimeout(() => setDownloading(false), 2000);
+  };
+
+  const handleCopyInvite = async () => {
+    if (!code) return;
+    try {
+      if (navigator.clipboard) await navigator.clipboard.writeText(code);
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 1800);
+    } catch {
+      setCopiedInvite(false);
+    }
+  };
+
+  const meta = [
+    manifest?.version ? `v${manifest.version}` : null,
+    manifest?.size ? `${(manifest.size / (1024 * 1024)).toFixed(1)} MB` : null,
+  ].filter(Boolean).join(' · ');
+
+  return (
+    <div className="np-page">
+      <div className="np-sky-clouds" aria-hidden="true" />
+
+      <header className="np-header" data-scrolled="true">
+        <div className="np-container">
+          <div className="np-header-inner">
+            <a href="/" className="np-brand" onClick={e => onSpaNav(e, '/')}>
+              <span className="np-brand-mark" aria-hidden="true">
+                <BrandSymbol size={20} small />
+              </span>
+              <span><BrandWord /></span>
+            </a>
+
+            <div className="np-header-actions">
+              <a href="/" className="np-btn np-btn-ghost np-btn-sm" onClick={e => onSpaNav(e, '/')}>
+                <ArrowLeft size={14} aria-hidden="true" />
+                {L('返回官网首页', 'Back to Home')}
+              </a>
+
+              <button
+                type="button"
+                className="np-lang-btn"
+                onClick={() => setLang(LANG === 'zh' ? 'en' : 'zh')}
+                aria-label={LANG === 'zh' ? 'Switch to English' : '切换到中文'}
+              >
+                {LANG === 'zh' ? 'EN' : '中文'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="np-get-main">
+        <div className="np-container-narrow">
+          <section className="np-glass np-get-card">
+            <div className="np-eyebrow" style={{ marginBottom: 0 }}>
+              <ShieldCheck size={14} aria-hidden="true" />
+              <span>{L('官方 Android 安装包 · 全程 TLS 加密传输', 'Official Android APK · TLS Encryption in Transit')}</span>
+            </div>
+
+            <div style={{ display: 'grid', gap: 10, maxWidth: 540 }}>
+              <h1 className="np-section-title">
+                {L('下载 NoonPing Android 客户端', 'Download NoonPing for Android')}
+              </h1>
+              <p className="np-section-desc" style={{ marginTop: 0 }}>
+                {L(
+                  '专属美国实体号码，一次性预付选号、实时接收验证码与双向收发美语短信一站完成。',
+                  'Pick a dedicated US physical number on a one-time prepaid term, receive verification codes, and exchange two-way SMS in one app.'
+                )}
+              </p>
+            </div>
+
+            {code && (
+              <div className="np-invite-box">
+                <div className="np-invite-row">
+                  <div>
+                    <div style={{ fontSize: 12, color: '#bfdbfe' }}>
+                      {L('已识别好友邀请码', 'Invite code detected')}
+                    </div>
+                    <div className="np-invite-code np-mono">{code}</div>
+                  </div>
+                  <button type="button" className="np-otp-copy" onClick={handleCopyInvite}>
+                    {copiedInvite ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                    {copiedInvite ? L('已复制', 'Copied') : L('复制邀请码', 'Copy code')}
+                  </button>
+                </div>
+                <div style={{ fontSize: 12.5, color: '#cbd5e1' }}>
+                  {L(
+                    '请先复制上方邀请码，安装并打开 NoonPing App 注册登录时粘贴绑定即可。',
+                    'Copy the invite code above, then paste it when registering after installing NoonPing.'
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="np-get-actions">
+              {isIOS ? (
+                <div className="np-ios-banner" style={{ textAlign: 'left' }}>
+                  <Smartphone size={18} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
+                  <div>
+                    <strong>{L('iPhone 版本暂未开放', 'iOS is not available yet')}</strong>
+                    <div>
+                      {L(
+                        '当前仅支持 Android 设备安装使用。你可以先返回官网查看透明定价与功能介绍，或在 Android 设备打开本页下载。',
+                        'Android only for now. You can browse our transparent plans on the homepage or open this link on an Android device to download.'
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className="np-btn np-btn-primary np-btn-lg"
+                  onClick={handleDownload}
+                  disabled={downloading}
+                >
+                  <Download size={18} aria-hidden="true" />
+                  {downloading ? L('正在开始下载…', 'Starting download…') : L('下载 Android App (APK)', 'Download Android App (APK)')}
+                </button>
+              )}
+
+              {meta && <div className="np-apk-pill np-mono" style={{ justifySelf: 'center' }}>{meta}</div>}
+              {manifest?.notes && (
+                <p style={{ fontSize: 13, color: '#94a3b8', margin: 0 }}>{manifest.notes}</p>
+              )}
+            </div>
+          </section>
+
+          <section className="np-steps-grid" aria-label={L('Android 安装指引', 'Android installation steps')}>
+            <article className="np-glass np-step-card">
+              <span className="np-step-num np-mono">1</span>
+              <h3>{L('下载官方 APK 安装包', 'Download the Official APK')}</h3>
+              <p>
+                {L(
+                  '点击上方按钮下载最新版 NoonPing-latest.apk 至手机本地（建议使用 Chrome 或系统自带浏览器）。',
+                  'Tap the download button above to save NoonPing-latest.apk to your Android device.'
+                )}
+              </p>
+            </article>
+
+            <article className="np-glass np-step-card">
+              <span className="np-step-num np-mono">2</span>
+              <h3>{L('允许安装未知来源应用', 'Allow Browser App Installs')}</h3>
+              <p>
+                {L(
+                  '打开已下载的 APK 文件，如系统提示安全授权，点击「设置」并开启「允许来自此来源的应用」即可继续安装。',
+                  'Open the downloaded APK. If Android prompts you, tap Settings and allow installs from your browser to finish installing.'
+                )}
+              </p>
+            </article>
+
+            <article className="np-glass np-step-card">
+              <span className="np-step-num np-mono">3</span>
+              <h3>{L('登录选号 · 即刻收发', 'Sign In, Pick a Number & Go')}</h3>
+              <p>
+                {L(
+                  '打开 NoonPing 完成邮箱登录，挑选 55+ 美国城市区号并按需选择预付时长，开通即刻实时收发短信。',
+                  'Sign in with your email, choose from 55+ US area codes and your preferred prepaid duration, and start messaging immediately.'
+                )}
+              </p>
+            </article>
+          </section>
+        </div>
+      </main>
+
+      <footer className="np-footer">
+        <div className="np-container">
+          <div className="np-footer-top">
+            <div className="np-footer-brand">
+              <a href="/" className="np-brand" onClick={e => onSpaNav(e, '/')}>
+                <span className="np-brand-mark" aria-hidden="true">
+                  <BrandSymbol size={18} small />
+                </span>
+                <span><BrandWord /></span>
+              </a>
+              <p>
+                {L(
+                  '一次性预付时长美国专属实体号码租用与双向短信收发服务（无未经授权的自动扣款续费）。',
+                  'One-time prepaid dedicated US physical number rental and two-way SMS service with no unauthorized auto-renewing charges.'
+                )}
+              </p>
+            </div>
+
+            <nav className="np-footer-links" aria-label={L('页脚链接', 'Footer links')}>
+              <a href="/" onClick={e => onSpaNav(e, '/')}>{L('官网首页', 'Home')}</a>
+              <a href="/terms" onClick={e => onSpaNav(e, '/terms')}>{L('服务条款', 'Terms of Service')}</a>
+              <a href="/privacy" onClick={e => onSpaNav(e, '/privacy')}>{L('隐私政策', 'Privacy Policy')}</a>
+              <a href="/refund" onClick={e => onSpaNav(e, '/refund')}>{L('退款政策', 'Refund Policy')}</a>
+            </nav>
+          </div>
+
+          <div className="np-footer-bottom">
+            <span>© {new Date().getFullYear()} NoonPing. {L('保留所有权利。', 'All rights reserved.')}</span>
+            <span>
+              {L('客服邮箱：', 'Support: ')}
+              <a className="np-footer-mail" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+            </span>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}
+
 /** Public Android download landing page: /get?invite=CODE */
 export default function GetApp() {
+  if (IS_DUPLEX) return <NoonPingGetApp />;
+  return <OwnLineGetApp />;
+}
+
+function OwnLineGetApp() {
   useTitle(L('下载 App', 'Download App'));
   useEffect(() => { captureInvite(); }, []);
 
