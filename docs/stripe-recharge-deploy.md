@@ -1,6 +1,7 @@
-# Stripe card recharge — deploy plan (NOT deployed)
+# Stripe card recharge — deployed (2026-12-04)
 
 Branch `feat/stripe-recharge`, worktree `D:\ownline-stripe` (from D:\ownline-home HEAD f6f26d5 + its uncommitted tree):
+Production: `/srv/ownline/releases/20261204-stripe-otp` (deployed 2026-12-04); rollback `/srv/ownline/releases/20261204-stripe`.
 - cda8c35 snapshot of D:\ownline-home uncommitted working tree (trial-guard/turnstile)
 - 3816720 port of D:\ownline-patches\20261204-otp-admin\frontend.diff (so web builds match live)
 - 2f2f74a feat(recharge): Stripe card top-ups beside USDT
@@ -72,3 +73,31 @@ Site is behind Cloudflare (origin firewall allows CF IPs only) — Stripe's call
 - Refund/dispute: order stays SUCCEEDED, no wallet debit, providerState refunded/chargeback + open exception PAYMENT_STATE_AFTER_SUCCESS (admin 充值记录 shows it under 异常).
 - Buyer cancel expires the Checkout Session first.
 - The Stripe account also has an unrelated subscription Checkout; its events are ignored (200).
+
+## One-time OTP card orders (2026-12-04, not deployed)
+- `/otp` can pay the exact platform price by card; the Stripe Session is still `mode=payment` with one line for that order.
+  The API allows Stripe on `exactAmount` and marks the recharge order `purpose=OTP`; no DB migration.
+- Customer-facing line is the placeholder constant `OWNLINE_STRIPE_SERVICE_NAME` in
+  `services/core/src/ownline/recharge.ts` (`购买服务`). Replace that value when the final wording is decided.
+  The PaymentIntent description is `OwnLine order OLR...`; the return URL is `/otp?recharge=<order id>#recharge`.
+- Card charge = platform price + surcharge (same gross-up as top-ups). Because Stripe rejects charges below $0.50, the
+  UI disables card when the charged total would be below $0.50 and the API returns `RECHARGE_AMOUNT_INVALID`.
+  This is Stripe's floor, not an OwnLine business rule; adjust platform prices if a card test is needed.
+- One-time card orders do not receive the first-top-up bonus. The wallet is still the internal settlement:
+  the card payment credits the exact price, the OTP order reserves it, and a placed order leaves no new balance.
+- Refunds are NOT implemented in this step. If the platform sells out, the price changes, or no code arrives, the paid
+  amount stays in the wallet and the buyer is told to contact support. The hook is marked in
+  `OwnlineOtpIntents.fulfil`; complete the Stripe refund path before enabling this channel for customers.
+- Verification for this step: contracts build, API typecheck/build, web `tsc --noEmit`/`vite build`, and a fake-fetch
+  Stripe form check (line name, split amount, `/otp` success URL, PaymentIntent description).
+
+## Card minimum + anti-fraud hardening + SES/OTP merge (2026-12-04, deployed as `20261204-stripe-hardened`)
+- Cheap items are never card-charged one by one. Card payments need at least `OWNLINE_STRIPE_MIN_CREDIT_USD` of credit
+  (default 10, before the surcharge); below that the API returns 400 `CARD_MINIMUM`. Overview exposes `stripeMinMinor`.
+- /otp: a platform under the minimum shows "先用银行卡充值 $10 起，再回来用余额购买" with a 去充值 button to /app/points#recharge.
+  Today every OTP platform is $0.10-$0.80, so in practice OTP card buyers top up first and pay from balance. `/otp` also resumes from `?recharge=<uuid>` if a direct card order is ever used.
+- Recharge page (`/app/points`) & long-term checkout modal (`QuickTopUp.tsx` on `/buy/checkout`): both offer `USDT` / `银行卡 (Stripe)` switching, surcharge disclosure, `$10` minimum guard, and cancelling open orders (which expires the Stripe Checkout Session).
+- Every Stripe Checkout (top-ups included) shows the line `OwnLine one-time service order` (constant
+  `OWNLINE_STRIPE_SERVICE_NAME`) and PaymentIntent description `OwnLine order <order number>`.
+- Anti-fraud & edge guards: `POST /api/ownline/recharge/orders` throttled to 12/min + max 3 open (`PENDING`/`CHECKING`) Stripe orders per user in 35 min (`429 RECHARGE_PENDING_LIMIT`); `StripeProvider` enforces `livemode === this.livemode`; webhook controller has `@SkipThrottle()`; `charge.dispute.created` automatically disables the buyer (`users.account_status='DISABLED'`) and clears active sessions.
+- Merged `tencent-ses.ts`, `registration-email.ts`, `password-recovery.ts`, `ownline/forward-senders.ts`, `environment.ts` (`TENCENT_SES_*`) and `20261204-otp-admin` (`GET /api/ownline/admin/otp/messages`) into `D:\ownline-stripe` so full builds keep Tencent SES and admin SMS list intact.

@@ -395,3 +395,59 @@ ROLLBACK
 
 - `8.218.73.2` 的 `/srv/ownline/current` 指向 `20261203-pinclode-sms`。仅替换已核对哈希的环境和 PinClode 连接器模块，`runtime.env` 新增 `OWNLINE_PC_SMS_BASE_URL=https://api.pinclode.net`。短信拉取走新域，登录、令牌续期、号码和买号继续走 `https://pinclode.net/pingcode`。
 - 生产 Worker 的 TLS 连接已观察到新域。两条活跃连接完成号码快照和短信轮询，公网首页、健康和目录 HTTP 200。上线证据及回滚步骤见 [发布记录](lp-once-v41-master-plan.md#run-20261203-ownline-pinclode-sms-release)。
+
+## 源站关闭直连与体验号/邮箱防刷加固（2026-12-04）
+
+- 用户授权部署代码加固并关闭 `8.218.73.2` 的 `80/443` 源站直连（仅放行 Cloudflare 回源网段）。
+- 应用发布：`8.218.73.2` 新目录 `/srv/ownline/releases/20261204-trial-turnstile` 克隆自 `20261203-home-trust`（保留 `node_modules` 含 `mmdb-lib` 与上一版静态哈希资源），替换 `contracts/dist`、`services/core/dist` 并叠加 `ownline-web/web-dist`（归档 SHA-256 `93dc301add965befd9a21536e4d5e50ec83747d0938c183721a067648543da75`）。`GET /api/ownline/campaigns` 对原生 App 请求隐藏 `trial`；`POST /api/ownline/campaigns/trial` 与 `POST /api/auth/email-signin/code` 启用严格 Turnstile（禁请求头豁免）；注册及登录发码拦截一次性临时邮箱（`400 EMAIL_DISPOSABLE_BLOCKED`）并设每 `/24` 网段 10 次/时、全站 120 次/时发信守卫。
+- 源站防火墙：新增 `/etc/ownline/origin-firewall.nft` 与 `/etc/systemd/system/ownline-origin-firewall.service`（已 `enable --now`），`nftables` 仅允许回环 `lo`、已建立连接及 Cloudflare 官方 IPv4/IPv6 网段访问 TCP `80/443`，其余外网直连在内核层丢包；SSH `22` 及出站连接不受影响。
+- 验收：经 Cloudflare 访问 `/`（`assets/index-S3X9-jNt.js`，旧入口 `assets/index-DM1hnsUD.js` 仍 200）、`/otp/`、`/get/`、`/api/health`（`ok/ok/real`）、27 平台全部 200；绕过代理直连 `8.218.73.2:80/443` 连接超时（`exit 28`），内核丢包计数递增；伪造原生请求头调 `/api/auth/email-signin/code` 返回 `400 TURNSTILE_REQUIRED`；`guerrillamailblock.com` 与 `euploading.com` 调注册发码返回 `400 EMAIL_DISPOSABLE_BLOCKED`。
+- 回滚：
+  - 回滚应用：`ln -sfn /srv/ownline/releases/20261203-home-trust /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current && systemctl restart ownline-api ownline-worker`
+  - 关闭源站直连拦截：`systemctl disable --now ownline-origin-firewall.service`
+  - 详细证据见 [总文档记录](lp-once-v41-master-plan.md#run-20261204-ownline-origin-and-trial-hardening)。
+
+## Stripe 银行卡充值预上线（2026-12-04）
+
+- 生产机 `8.218.73.2` 基于 `20261204-tencent-ses-only` 克隆并叠加 `D:\ownline-stripe` 构建产物（归档 SHA-256 `67940b7294cc23386f622920b6e8881d7c58a46c6473394c57a96088333e800d`），切换 `/srv/ownline/current` 至 `/srv/ownline/releases/20261204-stripe` 并重启 `ownline-api` 与单一 `ownline-worker`，完整保留 `tencent-ses.js`、后台短信视图及防刷改动。
+- `/etc/ownline/runtime.env` 已写入 `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET` 与 `OWNLINE_STRIPE_ENABLED='true'`（备份 `/etc/ownline/runtime.env.bak-20261204-stripe`）；公网无签名调 `POST https://getownline.com/api/ownline/recharge/stripe/webhook` 返回 `400 PAYMENT_SIGNATURE_INVALID`，源站调 `api.stripe.com` 返回 `200`，`/`（`assets/index-z8_INwzd.js`）与 `/api/health` 返回 200。
+- 回滚：`ln -sfn /srv/ownline/releases/20261204-tencent-ses-only /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current && systemctl restart ownline-api ownline-worker`。详见 [总文档记录](lp-once-v41-master-plan.md#run-20261204-ownline-stripe-deploy)。
+
+## 腾讯云 SES 全量发信上线与停用 Resend（2026-12-04）
+
+- 模板 `240793`（`OwnLine邮箱验证码`）审核通过后，用户提供 CAM 子用户 `email` 凭据并要求停用 Resend、全部使用腾讯云 SES。
+- 线上版本 `/srv/ownline/releases/20261204-tencent-ses-only`（从 `20261204-otp-admin` 硬链接克隆，先 `unlink` 再替换 `registration-email.js`、`password-recovery.js`、`ownline/forward-senders.js` 并新增 `tencent-ses.js`，原 `20261204-otp-admin` 字节未变）。
+- `/etc/ownline/runtime.env` 已移除全部 6 项 Resend `SMTP_*` 变量，写入 `TENCENT_SES_REGION='ap-hongkong'`、`TENCENT_SES_FROM='noreply@otp.getownline.com'`、`TENCENT_SES_TEMPLATE_ID='240793'`、`TENCENT_SES_RESET_TEMPLATE_ID='240808'`、`TENCENT_SES_FORWARD_TEMPLATE_ID='240809'` 及子用户密钥，备份 `/etc/ownline/runtime.env.bak-20261204-tencent-ses`。
+- 模板状态：`240793`（注册/登录验证码及转发绑定验证）已过审生效；`240808`（`OwnLine密码重置`）与 `240809`（`OwnLine短信转发通知`）已通过 API 提交审核，过审后自动生效无需重启。
+- 注意：源码写入 `D:/ownline`（`tencent-ses.ts`、`registration-email.ts`、`password-recovery.ts`、`ownline/forward-senders.ts`、`environment.ts`）；若后续从 `D:/ownline-home` 整包构建 `services/core/dist` 发布，需先同步这 5 个文件。
+- 回滚：
+  ```bash
+  cp -pf /etc/ownline/runtime.env.bak-20261204-tencent-ses /etc/ownline/runtime.env
+  ln -sfn /srv/ownline/releases/20261204-otp-admin /srv/ownline/current.new
+  mv -Tf /srv/ownline/current.new /srv/ownline/current
+  systemctl restart ownline-api ownline-worker
+  ```
+  详细证据见 [总文档记录](lp-once-v41-master-plan.md#run-20261204-ownline-tencent-ses-release)。
+
+## Stripe 风控加固与腾讯云 SES 合并上线（2026-12-04）
+
+- 用户完成真实刷卡入账验收（订单 `OLRBA37D8F7EB124B14A741CB70BAD8`，实付 `\$1.36`、到账 `\$1.00`）后，授权合并修复 `20261204-stripe-otp` 覆盖引发的邮件发码回退，并一次性上线 Stripe 风控加固。
+- 在 `D:\ownline-stripe` 完整合入 `tencent-ses.ts`、`registration-email.ts`、`password-recovery.ts`、`ownline/forward-senders.ts`、`environment.ts`（`TENCENT_SES_*`）及 `ownline/otp.ts` + `ownline/otp-controller.ts`（`GET /api/ownline/admin/otp/messages`），并新增：
+  - `OWNLINE_STRIPE_MIN_CREDIT_USD=10`（`\$10` 银行卡起充门槛）与中性商品名 `'OwnLine one-time service order'`；
+  - `POST /api/ownline/recharge/orders` 限流（12 次/分钟）与同账号 35 分钟内未付 Stripe 订单上限 3 笔（`429 RECHARGE_PENDING_LIMIT`）；
+  - `StripeProvider` 强制校验 `livemode === this.livemode`；Webhook 控制器加 `@SkipThrottle()`；
+  - `charge.dispute.created` 自动将买家 `users.account_status` 置为 `'DISABLED'` 并清理 `sessions` 与 `password_reset_tokens`；
+  - `/buy/checkout` 快捷充值弹窗 `QuickTopUp.tsx` 支持切换 `银行卡 (Stripe)` 与「取消重选」（同步过期 Stripe Session），`/otp` 支持 `?recharge=<uuid>` 回跳恢复。
+- 发布至 `8.218.73.2` `/srv/ownline/releases/20261204-stripe-hardened`（归档 SHA-256 `85707fce089b379be3e751d21b121fe914b85c9c281ad55733f34a45bb68c044`），`ownline-api`、`ownline-worker`（单实例）、`ownline-origin-firewall`、`nginx` 均为 `active`；公网 `/api/health` 正常，`GET /api/auth/register/email-code` 恢复返回 `{"data":{"required":true}}`，`GET /api/ownline/admin/otp/messages` 返回 `401`。
+- 回滚：
+  ```bash
+  ln -sfn /srv/ownline/releases/20261204-stripe /srv/ownline/current.new
+  mv -Tf /srv/ownline/current.new /srv/ownline/current
+  systemctl restart ownline-api ownline-worker
+  ```
+  详见 [总文档记录](lp-once-v41-master-plan.md#run-20261204-ownline-stripe-hardening-and-ses-merge)。
+
+## Android App `0.7.9 (25)` 接入 Stripe 充值并发布（2026-12-04）
+
+- App 端 `topup_page.dart` / `models.dart` / `api.dart` 已接入 `USDT / 银行卡 (Stripe)` 切换、通道费试算展示、`\$10` 起充校验、拉起外部浏览器付款及切回 App 自动即时查单；`deploy/ownline-app-release.sh` 默认主机更新为 `root@8.218.73.2`。
+- 构建 `arm64-v8a` 正式签名包（`CN=OwnLine`，SHA-256 `f0e834882ebf176b5df6f49051adbb88698501e2845be23289a4dd7dfb3defa4`）并原子发布至 `/srv/ownline/downloads/android/OwnLine-0.7.9-25.apk`，`OwnLine-latest.apk` 与 `latest.json`（`versionCode=25`、`minVersionCode=25` 强制更新）均已更新并公网核验通过。详见 [总文档记录](lp-once-v41-master-plan.md#run-20261204-ownline-app-079-stripe-release)。

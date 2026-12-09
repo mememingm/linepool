@@ -420,6 +420,10 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-HARK-WECHAT | Hark 可长期只读查询美国 VPS 的微信登录状态和近期日志事件 | SSH 服务接受 Hark 公钥，账号下的固定命令返回已认证、连接在线和日志事件。相同公钥的 root 登录已被拒绝。待 Hark 从沙箱使用原私钥试连。RUN-20261202-ownline-hark-wechat |
 | OWN-PINCLODE-API-ORIGIN | 新域名兼容 OwnLine 的 PinClode 登录、号码、短信和买号调用 | 短信拉取及详情通过。应用登录入口 404，SSO、号码及买号路由带有效凭证返回空 403，暂不能整体切换。RUN-20261202-ownline-pinclode-api-origin |
 | OWN-PINCLODE-SMS-ORIGIN | OwnLine 短信拉取使用新域名，登录、号码及买号继续使用原域名 | 已上线。生产 Worker 实际连接新域，两条活跃连接完成轮询及号码快照，均无问题。公网首页、健康和目录返回 200。RUN-20261203-ownline-pinclode-sms-release |
+| OWN-REGISTRATION-EMAIL | OwnLine 生产向注册邮箱发验证码 | 已接入腾讯云香港 SES API（`ses.ap-hongkong.tencentcloudapi.com`、发件地址 `noreply@otp.getownline.com`、模板 `240793` `TemplateStatus=0`）并发布 `20261204-tencent-ses`。源站 `ownline` 身份直连腾讯云鉴权通过，公网 `GET /api/auth/register/email-code` 返回 `required: true`；注册页过 Turnstile 后的真实收信待用户自测。RUN-20261204-ownline-tencent-ses-setup、RUN-20261204-ownline-tencent-ses-release |
+| OWN-PROBE-CONTAINMENT | 停用本次事件关联账号、撤销凭据并拦截来源 IP | 生产 12 个目标账号全部停用，关联会话、买家 API 密钥和密码重置令牌均为 0。源站 Nginx 回环核验目标 403、对照 200。Cloudflare 站点规则显示「阻止」「活动」，公网健康经 Cloudflare 返回 200。RUN-20261204-ownline-probe-containment |
+| OWN-ORIGIN-TRIAL-HARDENING | 关闭源站 80/443 直连、体验号仅保留网页并强制过 Turnstile、拦截一次性邮箱与刷发信 | 已上线。`8.218.73.2` 启用 `ownline-origin-firewall.service`（`nftables` 仅放行回环与 Cloudflare 官方 IPv4/IPv6 段），外网直连 80/443 超时丢包（内核计数已拦截 34 包），经 Cloudflare 访问 `/`、`/otp/`、`/get/`、`/api/health`、27 平台均返回 200。`GET /api/ownline/campaigns` 对原生 App 请求隐藏 `trial`；`POST /api/ownline/campaigns/trial` 与 `POST /api/auth/email-signin/code` 启用严格 Turnstile（禁请求头豁免）；注册及登录发码拦截一次性临时邮箱并设每网段 10 次/时、全站 120 次/时上限。RUN-20261204-ownline-origin-and-trial-hardening |
+| OWN-STRIPE-RECHARGE | 官方站余额充值新增 Stripe 银行卡渠道（与 USDT 并存） | 已完成真金实测（订单 `OLRBA37D8F7EB124B14A741CB70BAD8` 实付 `\$1.36`、Webhook 验签入账净额 `\$1.00`）并发布统一加固版 `/srv/ownline/releases/20261204-stripe-hardened`：修复 `20261204-stripe-otp` 覆盖导致的腾讯云 SES 与 OTP 后台短信接口回退（公网 `GET /api/auth/register/email-code` 恢复 `required: true`），上线 `\$10` 起充限制与中性商品名，补齐建单限流（12 次/分钟 + 同账号 35 分钟内最多 3 笔未付卡单）、`livemode` 严格校验、`charge.dispute.created` 自动禁用买家账号并撤销会话、Webhook `@SkipThrottle()`，并为 `/buy/checkout` 快捷充值弹窗补齐银行卡选项及 `/otp?recharge=` 回跳恢复。RUN-20261204-ownline-stripe-deploy、RUN-20261204-ownline-stripe-hardening-and-ses-merge |
 
 2026-11-10 本轮仅配置本机 Magpie 的 DeepSeek 专用组，运行中网关已列出 `group/deepseek`；不涉及 A01–A21 业务验收，表内状态不变。记录见 RUN-20261110-llinepool-24056-01。
 
@@ -468,7 +472,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine PinClode 新 API 域名 | 已从生产机对照验收，待上游修复或确认支持范围 | `api.pinclode.net` 可拉取短信，但登录、SSO、号码及一键买号未通过。生产 `PC_BASE_URL` 仍为 `https://pinclode.net/pingcode`。 | RUN-20261202-ownline-pinclode-api-origin |
 | OwnLine PinClode 短信分域 | 已发布 `20261203-pinclode-sms` | 生产启用 `OWNLINE_PC_SMS_BASE_URL=https://api.pinclode.net`。Worker 实际使用新域，旧域号码快照两条连接均成功。上一版和配置备份已保留。 | RUN-20261203-ownline-pinclode-sms-release |
 | OwnLine 腾讯云部署 | 官网 `getownline.com`，Web `20261201-getownline-web` | HTTPS、API、Resend 和 APK 已验证。旧 OwnLine 域已下线。PinClode 待管理端发布，Duplex 的独立配置仍保留。 | RUN-20261201-ownline-22244-domain-cutover |
-| OwnLine APK 发布传输 | Android 0.7.8 (24) 已发布 | 正式签名与 0.7.7 一致，公网新域下载和 SHA-256 通过。旧 DNS 已暂停，旧客户端需从新官网覆盖安装。 | RUN-20261201-ownline-22244-domain-cutover |
+| OwnLine 注册验证码发件 | 生产已全量切至腾讯云香港 SES（Resend 已停用） | `20261204-tencent-ses-only` 已上线，生产 `runtime.env` 已移除全部 Resend `SMTP_*` 配置；注册与 `/otp` 登录验证码走模板 `240793`（已过审），密码重置与短信邮件转发已接入并创建模板 `240808`、`240809`（审核中，过审自动生效）。 | RUN-20261204-ownline-tencent-ses-release |
+| OwnLine APK 发布传输 | Android 0.7.9 (25) 已发布 | 正式签名与 0.7.7/0.7.8 一致（`CN=OwnLine`），接入 App 端 Stripe 银行卡充值与切回前台即时查单，公网下载和 SHA-256（`f0e83488…efa4`）校验通过。 | RUN-20261204-ownline-app-079-stripe-release |
 | OwnLine 网页 Logo | A 版已上线并通过实页验证 | 首页浅色和深色页眉、登录页和标签页图标已核对。 | RUN-20261125-ownline-464-logo-release |
 | OwnLine App 审阅修复 | 本地源码、静态分析及 debug 构建通过 | 全部 16 项已回填报告。下一步按报告做真机回归，未安装或发布。 | RUN-20261125-ownline-12016-app-review |
 | OwnLine 双端复审 · App 首批 | 4 项源码修复，静态分析通过 | 已发布的 0.7.6+22 早于本轮修复。弱网重放、深色档位和充值边界待真机回归。Web、共享后端仍按独立范围处理。 | RUN-20261126-ownline-app-review-followup |
@@ -483,6 +488,9 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 生产一次性接码压测 | 500 笔全部下单、退款、对账完成 | 真实 MALAI Airbnb 库存。5 笔/秒无请求错误，10 笔/秒暴露订单号计数器行锁等待。测试账号已停用，现金入账为 0。 | RUN-20261201-ownline-otp-production-load |
 | Westripa Telegram 社群 | 群和机器人已创建 | 邀请制群 `Westripa Community` 已填英文简介和官网。`@WestripaCommunityBot` 为普通成员，目前仅注册并入群。 | RUN-20261201-westripa-telegram-community |
 | OwnLine Google 搜索收录 | Search Console 已配置，3 页等待索引 | 4 条误提交 sitemap 记录已清理。正式 sitemap 正常，首页已收录。公开品牌词和域名结果暂未出现官网。 | RUN-20261202-ownline-search-console |
+| OwnLine 异常注册处置 | 已执行并核验 | `U100057`、`U100059`–`U100069` 停用，撤销 49 个会话、3 把买家 API 密钥、1 个密码重置令牌。官网源站和 Cloudflare 均封禁 `18.179.28.160`。 | RUN-20261204-ownline-probe-containment |
+| OwnLine 源站禁直连与体验号/发码防刷加固 | 已上线并实测通过 | `8.218.73.2` 部署 `20261204-trial-turnstile` 并开启 `ownline-origin-firewall.service`。源站直连 80/443 丢包，伪造原生头调发码回 `TURNSTILE_REQUIRED`，临时邮箱回 `EMAIL_DISPOSABLE_BLOCKED`，App 自动隐藏体验号卡片。代码未提交。 | RUN-20261204-ownline-origin-and-trial-hardening |
+| OwnLine Stripe 银行卡充值 | 已通过真金实测并上线风控加固版 | 用户真金实测订单 `OLRBA37D8F7EB124B14A741CB70BAD8`（实付 `\$1.36`、Webhook 4 秒入账 `\$1.00`）验证通过；随后在 `D:\ownline-stripe` 合入腾讯云 SES 全套模块与 OTP 后台短信列表接口，补齐 `\$10` 银行卡起充门槛、建单限流与最多 3 笔未付卡单上限、`livemode` 校验、拒付自动停用账号清会话、Webhook 限流豁免与 `/buy/checkout` 快捷刷卡充值，发布 `20261204-stripe-hardened` 并实测恢复 `required: true`。代码未提交。 | RUN-20261204-ownline-stripe-deploy、RUN-20261204-ownline-stripe-hardening-and-ses-merge |
 
 
 OwnLine（仅 `D:/ownline` / `feature/ownline`）：用户 2026-11-12 授权 ownline-46724 负责 O4–O9，并用 ovnfs 多 agent 并行；前端独立 agent 的文件与服务不动。O4 已验收：ownline_sandbox、owner/app、51 条迁移至 056、42 个 mock 号码、API 3030 和单 Worker 启动；health 正常；LP 44/44、OwnLine 6/6、LP 条件迁移前后实际 schema 定义不变，typecheck/build 全通过。O5–O8 在四个隔离 checkout 实施，尚未标验收。报告 `output/reports/ownline-o4-database-20261112.md`，见 RUN-20261112-ownline-46724-O4。
@@ -2715,6 +2723,262 @@ ALTER TABLE upstream_accounts
 - 用户授权仅部署 OwnLine。生产主机 `8.218.73.2` 基于 `20261202-seo` 建立 `20261203-pinclode-sms`，只替换 `environment.js` 和 `pc/http-provider.js`，两文件 SHA-256 与构建产物一致。仅向 `/etc/ownline/runtime.env` 添加 `OWNLINE_PC_SMS_BASE_URL=https://api.pinclode.net`。`PC_BASE_URL` 和 `PC_ISSUER` 均为 `https://pinclode.net/pingcode`。
 - 02:51:07 UTC 切换 `/srv/ownline/current`，重启 OwnLine API 和单一 Worker。切换后从 Worker PID 对应的 TLS 连接观察到 `api.pinclode.net`，两条活跃连接均完成号码快照和短信轮询，均无 `problem`；无轮询、响应解析或游标重置告警。公网首页、`/api/health` 和 `/api/ownline/catalog/summary` 返回 200，健康状态 `ok/ok/real`。本轮无数据库迁移。
 - 回滚：先核对现行配置。将 `/srv/ownline/current` 原子指回 `20261202-seo`，若配置仍只比旧版多一项，可恢复 `/etc/ownline/runtime.env.bak-20261203-pinclode-sms`，否则只移除该短信地址变量以保留后续配置。随后重启 OwnLine API 和 Worker 并核对健康状态。
+
+#### RUN-20261203-ownline-registration-email
+
+- 用户让助手操作当前 Chrome 配置邮箱服务，随后明确用途为注册时向用户发送验证码。沿用生产 Resend 发件，撤回本轮临时启用的 Cloudflare Email Routing。没有创建目标地址或转发规则。
+- 在 Cloudflare 控制台停用 `getownline.com` 的收件路由。`kip` 和 `mariah` 两台权威 DNS 确认主域无 MX、Cloudflare 收件 SPF 不存在、`cf2024-1._domainkey` 不存在。Resend 的 `send` MX 和 SPF 及 `resend._domainkey` 仍可解析。
+- 生产 `GET /api/auth/register/email-code` 返回 `required: true`。生产机使用现行配置对 `smtp.resend.com:465` 执行 Nodemailer `verify()`，连接和认证通过，发件地址为 `noreply@getownline.com`。没有发送实测验证码。无需为注册发件配置收件地址或重启服务。
+
+#### RUN-20261204-ownline-probe-containment
+
+- 用户授权封禁生产关联账号、撤销会话与密钥，并封禁已确认的来源 IP。12 月 3 日 16:10–20:05（北京时间），官网 Nginx 记录该 IP 发出 10,556 次请求。11 个新号的创建时间与该 IP 成功响应吻合。较早注册的 `U100057` 也与该 IP 的充值单、买家密钥和 10 条反馈相对应。`U100058` 注册由另一来源发起，本轮排除。
+- 生产 `ownline_sandbox` 单事务锁定并停用 `U100057`、`U100059`–`U100069`，撤销 49 个会话、3 把买家 API 密钥和 1 个密码重置令牌。独立只读查询确认 12 个目标均为 `DISABLED`，三类凭据均为 0，`U100058` 保持 `ACTIVE`。
+- 官网源站主 HTTPS 站点加载 `/etc/nginx/snippets/ownline-incident-20261204.conf`，按 Cloudflare 可信来源解析后的客户端 IP 精确拦截 `18.179.28.160`。`nginx -t` 与重载成功，隔离回环实例加载同一规则验证目标 403、对照 200，公网首页、健康和目录均正常。站点配置备份为 `/etc/nginx/sites-available/ownline-getownline.pre-incident-20261204T032406667137Z`。如需解除封禁，从当前站点配置移除该规则的 `include`，运行 `nginx -t` 后重载。
+- 用户追加授权 Cloudflare 封禁。`getownline.com` 的安全规则新增 `OwnLine incident 2026-12-04 - block 18.179.28.160`，表达式 `(ip.src eq 18.179.28.160)`，动作「阻止」。控制台规则列表显示「活动」。公网 `/api/health` 经 Cloudflare 返回 HTTP 200，站点和数据库状态均为 `ok`。如需解除边缘封禁，在该站点的安全规则列表禁用此规则。
+
+#### RUN-20261204-ownline-tencent-ses-setup
+
+- 用户报告 Resend 额度已用完，要求通过当前浏览器配置腾讯云邮件服务，随后表示剩余工作自行处理。腾讯云香港区显示 1000 封免费测试额度，超出按量计费。
+- 用户确认后创建不可删除的发信域名 `otp.getownline.com`，Cloudflare 添加该子域的 MX、SPF、DMARC 和 2048 位 DKIM；腾讯云控制台显示域名验证通过。创建发信地址 `noreply@otp.getownline.com`，别名 `OwnLine`。
+- 创建纯文本模板 `OwnLine邮箱验证码`（ID `240793`），包含 `{{code}}` 变量和 10 分钟有效期，控制台显示审核中；预计一个工作日内审核。发信地址上的“设置SMTP密码”按钮显示禁用。腾讯云公告称 2026-03-02 后新增开通的个人认证用户不支持 SMTP，账号认证类型与按钮禁用原因未核实。
+- 尚未更改应用代码、部署、生产发件配置或添加密钥，也未发送验证码。现有注册与邮箱登录验证码通过 `services/core/src/registration-email.ts` 的 SMTP 发送；密码找回及邮件转发使用其他 SMTP 调用。用户报告的 Resend 配额用尽会影响生产实际发信，旧的 SMTP 认证成功不表示仍有额度。
+- 下一步：用户查看模板审核；若 SMTP 不可用，使用腾讯云中国站 SES `SendEmail` API 和已审核模板接入注册及邮箱登录验证码，安全配置有权限的凭据后部署，并从注册页面测试实际收到的验证码。密码找回和其他邮件共用原 SMTP 配置，需独立评估处理。没有本轮代码检查或数据库操作。
+
+#### RUN-20261204-ownline-origin-and-trial-hardening
+
+- 用户授权：修改本地前后端代码（体验号仅保留网页端并强制 Turnstile、Android App 端隐藏体验号、拦截一次性临时邮箱与发信限流），并在生产机 `8.218.73.2` 部署及关闭 `80/443` 源站直连（仅放行 Cloudflare 回源网段）；不含 Git 提交或数据库迁移。
+- 代码改动（同步写入 `D:/ownline` 与线上发布基线 `D:/ownline-home`）：
+  1. `services/core/src/turnstile.ts`：`verify()` 新增 `{ allowNativeAppBypass?: boolean }`，当设为 `false` 时禁止通过 `X-App-Platform` / `X-Device-Id` 请求头跳过校验；公开 `isNativeAppRequest()`。
+  2. `services/core/src/ownline/campaign-controller.ts` & `campaigns.ts`：`GET /api/ownline/campaigns` 对原生 App 请求返回 `trial.enabled=false`、`trial.eligible=false`（已发行的 Android `0.7.8` 自动隐藏卡片，无需重打 APK）；`POST /api/ownline/campaigns/trial` 强制 `turnstile.verify(..., { allowNativeAppBypass: false })`，并完整保留线上既有 `20261203-trial-guard`（机房/代理 IP 拦截、临时/别名/Gmail 点号变体拦截、到期升序选号）。
+  3. `services/core/src/controllers.ts` & `registration-email.ts`：`/otp` 专属的 `POST /api/auth/email-signin/code` 同步禁用原生请求头豁免；注册与邮箱登录发码前加载 `/var/lib/ownline/disposable-domains.txt` + 内置常见临时邮箱词表拦截（`400 EMAIL_DISPOSABLE_BLOCKED`），并新增生产每 `/24`（IPv6 `/64`）网段每小时 10 次、全站每小时 120 次发信守卫（发送失败自动归还配额）。
+  4. `apps/ownline-web/src/ownline/buyer/Campaigns.tsx`、`api.ts`、`linepool/i18n/api-errors.ts`：网页端体验号卡片接入 `<TurnstileWidget />` 并在失败后自动重置单次令牌，补齐 `TRIAL_NETWORK_BLOCKED`、`TRIAL_EMAIL_NOT_ELIGIBLE`、`EMAIL_DISPOSABLE_BLOCKED` 双语文案。
+- 构建与校验：`D:/ownline` 与 `D:/ownline-home` 均通过 `typecheck:all`、`api:build`、`ownline:web:typecheck`、`ownline:web:build`（含 `seo-prerender.mjs`）、`verify:upstream`（117/117）及 `verify:catalog-upstream`（13/13）。发布归档 SHA-256 为 `93dc301add965befd9a21536e4d5e50ec83747d0938c183721a067648543da75`。
+- 生产部署与防火墙（`8.218.73.2`）：
+  - 基于 `/srv/ownline/releases/20261203-home-trust` 克隆创建 `/srv/ownline/releases/20261204-trial-turnstile`（保留 `node_modules` 含 `mmdb-lib` 及上一版哈希静态资源），原子切换 `/srv/ownline/current` 并重启 `ownline-api.service` 与单一 `ownline-worker.service`（均 `active`，日志无报错）。
+  - 写入 `/etc/ownline/origin-firewall.nft` 与 `/etc/systemd/system/ownline-origin-firewall.service` 并启用，仅对 TCP `80/443` 放行回环 `lo`、已建立连接及 Cloudflare 官方 15 条 IPv4 + 7 条 IPv6 网段，其余直连丢包；SSH `22` 及出站流量不受影响。
+- 实测证据：
+  - 公网经 Cloudflare：`GET https://getownline.com/` 加载新入口 `assets/index-S3X9-jNt.js`（旧入口 `assets/index-DM1hnsUD.js` 仍 `200`），`/otp/`、`/get/`、`/api/health`（`ok/ok/real`）、`/api/ownline/site`（含 `turnstileSiteKey`）、`/api/ownline/otp/platforms`（27 项）全部 `200`。
+  - 源站直连拦截：本机绕过代理由外网直连 `8.218.73.2:443` 与 `8.218.73.2:80` 均连接超时（`curl` 退出码 `28`），源站回环 `127.0.0.1:443` 健康检查 `200`，`nft list table inet ownline_origin` 显示直连丢包计数 `packets 34 bytes 1992 drop`。
+  - 反绕过与临时邮箱：携带伪造 `X-Device-Id` + `X-App-Platform: android` 调用 `POST /api/auth/email-signin/code` 返回 `400 TURNSTILE_REQUIRED`；使用 `probe@guerrillamailblock.com` 与 `probe@euploading.com` 调用 `POST /api/auth/register/email-code` 均返回 `400 EMAIL_DISPOSABLE_BLOCKED`；未登录调 `POST /api/ownline/campaigns/trial` 返回 `401 UNAUTHENTICATED`。未创建任何真实账号或订单。
+- 回滚：
+  - 应用回滚：`ln -sfn /srv/ownline/releases/20261203-home-trust /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current && systemctl restart ownline-api ownline-worker`。
+  - 防火墙回滚：`systemctl disable --now ownline-origin-firewall.service`。
+- 阻塞与下一步：无阻塞；待用户后续完成腾讯云 SES 发信切换（`RUN-20261204-ownline-tencent-ses-setup`）及按需授权提交 Git。
+
+#### RUN-20261204-ownline-stripe-deploy
+
+- 用户授权：先将 `D:\ownline-stripe`（`feat/stripe-recharge`，`2f2f74a` / `473e045`）部署至生产机 `8.218.73.2` 供真实小额自测，测通后再补强防测活风控。
+- 构建与兼容性核对：`D:\ownline-stripe` 通过 `verify:upstream`（117/117）、`verify:catalog-upstream`（13/13）、`api:typecheck`、`api:build`、`ownline:web:typecheck`、`ownline:web:build`（含 `seo-prerender.mjs`）。核对生产当前目录 `/srv/ownline/releases/20261204-tencent-ses-only` 相对 `20261204-trial-turnstile` 仅变更 `forward-senders.js`、`otp-controller.js`、`otp.js`、`password-recovery.js`、`registration-email.js` 与新增 `tencent-ses.js`，与 Stripe 涉及的 8 个后端模块无重叠；增量归档 SHA-256 为 `67940b7294cc23386f622920b6e8881d7c58a96c6473394c57a96088333e800d`（上传后 `sha256sum -c` 通过，实值为 `67940b7294cc23386f622920b6e8881d7c58a46c6473394c57a96088333e800d`）。
+- 部署与运行验收：克隆 `20261204-tencent-ses-only` 为 `/srv/ownline/releases/20261204-stripe` 并解压增量包（保留 `tencent-ses.js`、`node_modules` 及既有静态资源），原子切换 `/srv/ownline/current`。随后按用户授权从指定本地密钥文件提取 `STRIPE_SECRET_KEY`（`rk_live_`）与 `STRIPE_WEBHOOK_SECRET`（`whsec_`）写入 `/etc/ownline/runtime.env`（原配置备份为 `/etc/ownline/runtime.env.bak-20261204-stripe`，全程未输出明文）并设置 `OWNLINE_STRIPE_ENABLED='true'`，重启 `ownline-api.service`（PID `106054`），与单一 `ownline-worker.service` 均为 `active`。公网 `/`（加载 `assets/index-z8_INwzd.js`）与 `/api/health`（`ok/ok/real`）返回 200；公网无签名调用 `POST https://getownline.com/api/ownline/recharge/stripe/webhook` 返回 `400 PAYMENT_SIGNATURE_INVALID`；源站带生产密钥只读请求 `api.stripe.com/v1/checkout/sessions?limit=1` 返回 HTTP `200`。
+- 回滚：用 `/etc/ownline/runtime.env.bak-20261204-stripe` 还原配置，并执行 `ln -sfn /srv/ownline/releases/20261204-tencent-ses-only /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current && systemctl restart ownline-api ownline-worker`（若仅临时隐藏银行卡入口，将 `OWNLINE_STRIPE_ENABLED` 改为 `false` 重启 `ownline-api` 即可）。
+- 下一步：用户在 Stripe 控制台验证 Webhook 测试事件并完成真实小额付款及退款自测；随后补齐建单限频/未付单上限、Stripe 最低起充额调整、`livemode` 校验、Webhook 限流豁免与拒付自动封号。
+
+#### RUN-20261204-ownline-tencent-ses-release
+
+- 用户授权：模板 `240793`（`OwnLine邮箱验证码`）审核通过后，要求继续完成邮件发送配置、提供 CAM 子用户 `email` 凭据，并明确要求彻底停用 Resend、全部改走腾讯云。未授权 Git 提交，无数据库写入或迁移。
+- 代码改动（工作区 `D:/ownline`）：
+  1. 新增 `services/core/src/tencent-ses.ts`：零新增外部依赖，基于 `node:crypto` + `node:https` 实现腾讯云 SES `2020-10-02` `SendEmail`（`TC3-HMAC-SHA256`、`TriggerType=1`、发件人别名清洗、转发摘要长度与链接清洗、8s 套接字超时 + 10s 总时限、脱敏错误码归一化）。
+  2. 修改 `services/core/src/registration-email.ts`、`services/core/src/password-recovery.ts`、`services/core/src/ownline/forward-senders.ts`、`services/core/src/environment.ts` 与 `deploy/ownline.env.example`：OwnLine 三条发信路径（注册/登录验证码 `TENCENT_SES_TEMPLATE_ID`、密码重置 `TENCENT_SES_RESET_TEMPLATE_ID`、买家转发绑定与新短信通知 `TENCENT_SES_FORWARD_TEMPLATE_ID`）全部支持腾讯云 SES；未设 `TENCENT_SES_*` 时保留原 SMTP 供 LP/ONCE 与本地 `_itest` 使用。
+- 检查与模板准备：
+  - 本地 `npm run api:typecheck`、`npm run api:build`、`verify:upstream`（117/117）退出 0；`signTc3Request` 对照腾讯云官方测试向量（`72e494ea…5168`）完全一致。
+  - 香港区 `GetEmailTemplate`（`240793`）返回 `TemplateStatus=0`（已过审）；通过 `CreateEmailTemplate` 新建纯文本模板 `OwnLine密码重置`（ID `240808`，含固定域名 `https://getownline.com/reset-password#token={{token}}`）与 `OwnLine短信转发通知`（ID `240809`，变量 `{{detail}}`），当前均为 `TemplateStatus=1`（审核中）。生产库只读核对 `ownline_forward_targets` 当前无 `ACTIVE` 邮件转发目标（仅 1 条历史 `PAUSED`）。
+- 生产部署（`8.218.73.2`）：
+  - 基于 `/srv/ownline/releases/20261204-otp-admin` 硬链接克隆 `/srv/ownline/releases/20261204-tencent-ses-only`，先 `unlink` 再写入并校验 8 个编译文件 SHA-256（`tencent-ses.js` `21fe1a2f…e417`、`registration-email.js` `58f0ec8c…bcdb`、`password-recovery.js` `3f016f17…c840`、`ownline/forward-senders.js` `a49a9ed8…298d` 及 `.map`），原 `20261204-otp-admin` 未改动。
+  - 备份 `/etc/ownline/runtime.env.bak-20261204-tencent-ses`（`root:ownline`、`0640`），从 `/etc/ownline/runtime.env` 移除全部 6 项 Resend `SMTP_*` 变量，写入 `TENCENT_SES_REGION='ap-hongkong'`、`TENCENT_SES_FROM='noreply@otp.getownline.com'`、`TENCENT_SES_TEMPLATE_ID='240793'`、`TENCENT_SES_RESET_TEMPLATE_ID='240808'`、`TENCENT_SES_FORWARD_TEMPLATE_ID='240809'` 及子用户凭据（未回显密钥）。
+  - 原子切换 `/srv/ownline/current` 并重启 `ownline-api.service` 与单一 `ownline-worker.service`（进程数均为 1，启动后 `journalctl -p warning` 为空，源站校验 `smtpHost: ''`）。公网 `GET https://getownline.com/api/health` 返回 `ok/ok/real`，`GET https://getownline.com/api/auth/register/email-code` 返回 `{"data":{"required":true}}`，`/` 与 `/register` 返回 200。
+- 回滚：`cp -pf /etc/ownline/runtime.env.bak-20261204-tencent-ses /etc/ownline/runtime.env && ln -sfn /srv/ownline/releases/20261204-otp-admin /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current && systemctl restart ownline-api ownline-worker`。
+- 注意事项与下一步：注册与 `/otp` 验证码已立即可用（待用户在注册页过 Turnstile 实测收信）；模板 `240808`（密码重置）与 `240809`（短信转发）在腾讯云控制台过审后将自动生效，无需再改配置或重启服务。后续若从 `D:/ownline-home` 整包重编译 `services/core/dist` 发布，需先将 `D:/ownline` 的 `tencent-ses.ts`、`registration-email.ts`、`password-recovery.ts`、`ownline/forward-senders.ts`、`environment.ts` 同步过去以免覆盖。
+
+#### RUN-20261204-ownline-stripe-hardening-and-ses-merge
+
+- 背景与用户授权：另一会话从 `D:\ownline-stripe`（`a33ff2e`）构建发布 `20261204-stripe-otp` 并由用户完成真实刷卡入账实测（生产库只读核验订单 `OLRBA37D8F7EB124B14A741CB70BAD8` / `0279c212-0dd3-4432-bba3-127b6e32d650`：实付 `136` 分含通道费 `36` 分，`pi_3UitCFIisWCWM3qx027lGFAw` 经签名 Webhook 入账 `point_ledger` 序号 `1220` 净额 `+100` 分，无异常记录），但该次整包覆盖移除了 `tencent-ses.js` 及 `20261204-otp-admin` 后端接口，导致线上 `GET /api/auth/register/email-code` 回退为 `required: false`。用户审阅完成度与风险清单后授权「改 都交给你了」，统一合并修复并补强上线（未授权 Git 提交，无数据库写入或迁移）。
+- 代码改动（工作区 `D:\ownline-stripe`，现已成为包含 Stripe、通道费、腾讯云 SES、OTP 后台短信列表及源站/体验号防刷加固的完整超集）：
+  1. 合入邮件与 OTP 后台：`services/core/src/tencent-ses.ts`、`registration-email.ts`、`password-recovery.ts`、`ownline/forward-senders.ts`、`environment.ts`（`TENCENT_SES_*` 校验）以及 `ownline/otp.ts` + `ownline/otp-controller.ts`（`GET /api/ownline/admin/otp/messages`）。
+  2. Stripe 风控加固与边界修复：
+     - `services/core/src/environment.ts` + `ownline/recharge.ts`：`OWNLINE_STRIPE_MIN_CREDIT_USD` 默认 `10`（低于 `\$10` 拒单 `400 CARD_MINIMUM`）；同账号 35 分钟内未完成的 `PENDING`/`CHECKING` Stripe 订单上限 3 笔（超限回 `429 RECHARGE_PENDING_LIMIT`，幂等重放不受影响）；`charge.dispute.created`（`chargeback`）除记异常单外，在同一事务内按 `point_accounts -> users -> recharge_orders` 锁序将买家 `users.account_status` 置为 `'DISABLED'` 并清理 `sessions` 与 `password_reset_tokens`。
+     - `services/core/src/payment/stripe.ts`：Checkout 商品名统一为中性 `'OwnLine one-time service order'`；在 `session()` 与 `verifyWebhook()` 中强制校验 `livemode === this.livemode`，拦截测试/生产混入事件。
+     - `services/core/src/ownline/recharge-controller.ts`：`POST /ownline/recharge/orders` 加 `@Throttle({ limit: 12, ttl: 60000 })`，`refresh`/`cancel` 加 `@Throttle({ limit: 30, ttl: 60000 })`，`OwnlineRechargeNotifyController` 加 `@SkipThrottle()` 避免共用 Stripe 账号突发回调触发 `429`。
+     - `services/core/src/ownline/otp-checkout.ts` + `apps/ownline-web/src/ownline/public/OtpLanding.tsx`：`OwnlineOtpIntents.read` 同时兼容 `intent.id` 与 `recharge_id`，`/otp` 支持从 URL `?recharge=<uuid>` 恢复轮询。
+     - `apps/ownline-web/src/ownline/payment/QuickTopUp.tsx` + `linepool/i18n/api-errors.ts`：长租选号结账页 `/buy/checkout` 快捷充值弹窗补齐 `USDT / 银行卡 (Stripe)` 切换、通道费试算展示、`\$10` 起充自动抬升及未付单「取消重选」（同步调用 `cancelRechargeOrder` 过期 Stripe Session 释放并发槽位），并补充 `RECHARGE_PENDING_LIMIT` / `CARD_MINIMUM` / `PAYMENT_METHOD_UNAVAILABLE` 中英文提示。
+     - `services/core/scripts/itest/ownline-stripe-cases.ts`：`OS5` 改为独立买家验证拒付自动禁用账号与清会话，`OS6` 增加 `livemode` 不一致拦截断言。
+- 构建与线上验收：
+  - `D:\ownline-stripe` 执行 `contracts:build`、`api:typecheck`、`api:build`、`verify:upstream`（117/117）、`verify:catalog-upstream`（13/13）、`ownline:web:typecheck`、`ownline:web:build`（生成 `index-ggunf1O3.js` 与 14 个预渲染页面）全部退出 0。
+  - 归档 `20261204-stripe-hardened.tgz`（SHA-256 `85707fce089b379be3e751d21b121fe914b85c9c281ad55733f34a45bb68c044`）上传至 `8.218.73.2`，克隆生成 `/srv/ownline/releases/20261204-stripe-hardened`，原子切换 `/srv/ownline/current` 并重启 `ownline-api.service`（PID `115714`）与单一 `ownline-worker.service`（PID `115718`），连同 `ownline-origin-firewall.service`、`nginx` 四项均 `active`。
+  - 公网与回环实测：`GET https://getownline.com/api/health` 返回 `{"data":{"status":"ok","database":"ok","mode":"real"}}`；`GET https://getownline.com/api/auth/register/email-code` 恢复返回 `{"data":{"required":true}}`；`POST /api/auth/email-signin/code` 返回 `400 TURNSTILE_REQUIRED`；`GET https://getownline.com/api/ownline/admin/otp/messages` 返回 `401 UNAUTHENTICATED`（路由已恢复）；无签名 `POST /api/ownline/recharge/stripe/webhook` 返回 `400 PAYMENT_SIGNATURE_INVALID`。
+- 回滚：`ln -sfn /srv/ownline/releases/20261204-stripe /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current && systemctl restart ownline-api ownline-worker`。
+- 阻塞与下一步：无代码阻塞。建议用户在 Stripe Dashboard → Radar 确认已开启高风险拦截与 3D Secure（`Request 3DS if supported`），并在 Cloudflare WAF 为 `/api/ownline/recharge/stripe/webhook` 添加跳过 Bot Fight / 质询规则；后续整包发布请以 `D:\ownline-stripe` 为基线（或待用户授权后提交合并回主开发分支）。
+
+#### RUN-20261204-ownline-app-079-stripe-release
+
+- 用户授权：确认「推送吧」，为 Android App 充值页接入 Stripe 银行卡渠道并推送 `0.7.9 (25)` 应用内 OTA 更新（未授权 Git 提交）。
+- 代码改动（同步写入 `D:\ownline` 与 `D:\ownline-stripe`）：
+  1. `apps/ownline_app/lib/core/models.dart`：新增 `CardCharge` 模型，在 `RechargeOverview` 解析 `stripeAvailable` / `stripeFee` / `stripeMinMinor` 并实现与 `@linepool/contracts` 完全一致的整数进位通道费计算 `cardQuote()`；`RechargeOrder` 解析 `paymentMethod` 与 `cardFee`。
+  2. `apps/ownline_app/lib/core/api.dart`：`createRecharge` 支持传 `paymentMethod: 'STRIPE'`，补充 `CARD_MINIMUM`、`RECHARGE_PENDING_LIMIT`、`PAYMENT_METHOD_UNAVAILABLE`、`EMAIL_DISPOSABLE_BLOCKED` 双语错误提示。
+  3. `apps/ownline_app/lib/ui/topup_page.dart`：新增 `USDT / 银行卡 (Stripe)` 双卡片切换、通道费与实付拆分展示、`\$10` 起充校验、拉起外部浏览器打开 Stripe Checkout，并通过 `WidgetsBindingObserver` 监听 `AppLifecycleState.resumed` 在用户付完切回 App 时立即自动刷单入账。
+  4. `apps/ownline_app/pubspec.yaml`：版本升至 `0.7.9+25`；`deploy/ownline-app-release.sh` 默认 `OWNLINE_HOST` 更新为 `root@8.218.73.2`。
+- 构建与线上发布验收：
+  - `flutter analyze` 新增代码 0 错误 0 警告（仅 `models.dart:108` 既有 2 条 info）；`flutter build apk --release --target-platform android-arm64` 生成 `app-release.apk`（`arm64-v8a`，`CN=OwnLine` V2 签名校验通过，SHA-256 `f0e834882ebf176b5df6f49051adbb88698501e2845be23289a4dd7dfb3defa4`）。
+  - 执行 `deploy/ownline-app-release.sh` 原子上传至 `8.218.73.2:/srv/ownline/downloads/android/OwnLine-0.7.9-25.apk`，切换 `OwnLine-latest.apk` 软链接并更新 `latest.json`（`versionCode=25`、`versionName=0.7.9`，随后按用户要求将 `minVersionCode` 设为 `25` 开启强制更新）。公网 `GET https://getownline.com/download/android/latest.json` 与 APK 下载响应头核验均为 `200`。
+- 回滚：将 `/srv/ownline/downloads/android/OwnLine-latest.apk` 指回 `OwnLine-0.7.8-24.apk` 并将 `latest.json` 恢复为 `versionCode=24`（注意已安装 `25` 的手机无需降级）。
+- 下一步：已安装 `0.7.8 (24)` 的用户打开 App 即可收到 `0.7.9` 更新提示；新用户从官网 `/get` 下载即为 `0.7.9`。用户已完成 Radar 规则与 Cloudflare WAF 跳过规则配置。
+
+#### RUN-20261204-ownline-seo-noscript-release
+
+- 用户授权：用户反馈打开/刷新 `getownline.com/app/points` 等页面时偶发出现无样式首页 SEO 纯文字；确认采用「分离 `app-shell.html` + 公开页正文移入 `<noscript>`」方案，并明确授权「上线」（未授权 Git 提交）。
+- 代码改动（位于 `D:\ownline-stripe`）：
+  1. `apps/ownline-web/scripts/seo-prerender.mjs`：处理 `index.html` 前先输出纯净 SPA 壳 `web-dist/app-shell.html`（空 `#root`，无首页 SEO 标题与正文）；`/`、`/otp/`、`/buy/`、`/get/` 保留 `<head>` 全部 `title`、`description`、`canonical`、`og:*`、`JSON-LD`，将静态正文从 `#root` 移至 `<noscript>`，并保持重跑幂等。
+  2. `deploy/ownline-nginx.conf.example`：`/admin`、`/app` 改为 `try_files /app-shell.html /index.html =404`，`location /` 改为 `try_files $uri $uri/ /app-shell.html /index.html`，新增 `location = /app-shell.html` 配 `Cache-Control "no-cache"`。
+- 线上发布与验收：
+  - 生产机 `8.218.73.2` 当时线上为 `/srv/ownline/releases/20261204-recharge-ui`（`index-BsEXmHBx.js`），完整克隆至 `/srv/ownline/releases/20261204-seo-noscript`，以 `/opt/ownline/node/bin/node` 在该发布目录直接运行新版 `seo-prerender.mjs` 生成 `app-shell.html` 与新版 `<noscript>` 壳页（完整保留 `index-BsEXmHBx.js` / `index-0eOdvU81.css`），原子切换 `/srv/ownline/current`（未重启 `ownline-api`/`ownline-worker`）。
+  - 备份 `/etc/nginx/sites-available/ownline-getownline` 为 `ownline-getownline.bak-20261204-seo-noscript`，应用同等 `app-shell.html` 回退与 `no-cache` 配置，`nginx -t` 通过并 `systemctl reload nginx`。
+  - 公网实测：`GET https://getownline.com/`、`/otp/`、`/buy/`、`/get/` 均 `200`（含 `ownline-seo`、空 `#root`、`<noscript>`、`index-BsEXmHBx.js`）；`GET /login` 返回 `200`（纯净 `app-shell.html`，无首页 SEO 标记）；`GET /sms/`、`/sms/chatgpt/` 均 `200`；未登录 `GET /app/points` 返回 `302` 跳转 `/login?redirect=/app/points`；`GET /api/health` 返回 `ok/ok/real`；`ownline-api`、`ownline-worker`、`nginx` 均为 `active`。
+- 回滚：`ln -sfn /srv/ownline/releases/20261204-recharge-ui /srv/ownline/current`（Nginx 配置因保留 `/index.html` 末尾兜底可兼容回滚，亦可恢复 `ownline-getownline.bak-20261204-seo-noscript` 后 `nginx -t && systemctl reload nginx`）。
+- 阻塞与下一步：无阻塞。后续若从 `D:\ownline-stripe` 整包发版，需确保合入 `20261204-recharge-ui` 对应改动后再构建。
+
+#### RUN-20261204-ownline-recharge-layout-polish
+
+- 用户授权：用户反馈 `/app/points` 余额充值页顶部大字「余额」与留白不佳，审核交互式预览稿后确认「可以，只修改支付页面的排版」（未授权提交或线上部署）。
+- 代码改动（位于 `D:\ownline-stripe`，纯 UI 排版与样式调整，不改接口/业务逻辑）：
+  1. `apps/ownline-web/src/ownline/buyer/Records.tsx` & `buyer.css`：`PointsPage` 去除巨型 `<PageHead title="余额" />` 与大块空洞，改为顶部轻量面包屑（`账户 / 钱包与充值`）+「充值说明」折叠卡与「去挑号码」按钮；余额整合为紧凑的 `.ob-bal` 资产摘要栏（小数降阶、赠送金标签、累计获得/消费、内联兑换码展开入口），并向 `RechargePanel` 透传 `currentBalance`。
+  2. `apps/ownline-web/src/ownline/buyer/Campaigns.tsx`：`RedeemInline` 支持受控 `open` / `onClose` 内联展开，直接嵌入资产摘要栏底部。
+  3. `apps/ownline-web/src/ownline/payment/RechargePanel.tsx` & `payment.css`：充值区重构为 7:5 双卡布局（左侧 `01 付款方式` + `02 充值金额`，右侧 `03 确认明细` 回执卡）；方式卡新增 USDT/银行卡矢量图标与「零手续费 / 即时到账」微标签；选中态改用细描边+淡底，「+送 \$2」改为翡翠绿徽标避免黄压黄；银行卡低于最低起充时提供一键「切换 USDT」；右侧新增「充值后预计余额」并将支付主按钮收紧为 50px，完整支持深/浅色与移动端响应。
+- 验证与证据：
+  - `npm exec --workspace @ownline/ui-react -- tsc --noEmit`（0 错误）；
+  - `npm exec --workspace @ownline/ui-react -- vite build --mode web`（4123 modules，5.11s，产出 `web-dist/assets/BuyerShell-Dfgaw0KA.js` 与 `index-0eOdvU81.css`）；
+  - `node apps/ownline-web/scripts/seo-prerender.mjs` 通过（生成 `app-shell.html` + 4 shell pages + 10 content pages）。
+  - 说明：`npm run verify:upstream` 因 `D:\ownline-stripe` 既有 `src/vendor/magic/**` CRLF 行尾差异失败，本次未修改任何 `src/vendor/**` 文件。
+- 线上发布与验收（同日，用户授权「上线」）：
+  - 打包 `apps/ownline-web/web-dist`（SHA-256 `669ca68a833d36cf3f279ae6a6a42e75811f7f4c26a686669e3e68c13eafa16f`，8,776,853 bytes）上传至 `8.218.73.2` 并远程校验 SHA-256 一致；
+  - 克隆 `/srv/ownline/releases/20261204-seo-noscript` → `/srv/ownline/releases/20261204-recharge-layout`，覆盖提取 `web-dist`（保留旧版哈希资源 `index-BsEXmHBx.js` 与 `BuyerShell-pKbchsg4.js` 及 `app-shell.html` / `<noscript>`），设 `chmod -R a+rX`，原子切换 `/srv/ownline/current`（仅静态前端变更，未重启 `ownline-api` / `ownline-worker`）；
+  - 线上验收：`ownline-api`、`ownline-worker`、`nginx` 均为 `active`；公网 `GET https://getownline.com/`、`/login`（均命中 `index-CpXUdP5Q.js`）、`/otp/`、`/buy/`、`/assets/index-CpXUdP5Q.js`、`/assets/BuyerShell-Dfgaw0KA.js`、`/assets/CryptoPayment-BJHOehJp.css`、`/assets/index-BsEXmHBx.js`、`/api/health`（`ok/ok/real`）均 `200`，`/app/points` 未登录返回 `302`。
+- 回滚：`ln -sfn /srv/ownline/releases/20261204-seo-noscript /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current`。
+- 阻塞与下一步：无阻塞。待用户线上刷新 `/app/points` 查验效果，后续按需授权提交 Git。
+
+#### RUN-20261205-ownline-recharge-result-and-feedback-polish
+
+- 用户授权：用户指出 Web 端「充值结果」卡片（`/app/points`）与「意见反馈」页（`/app/feedback`）不合理，授权「改 都交给你 然后再留一手随时回滚」（未授权提交或线上部署）。
+- 代码改动（位于 `D:\ownline-stripe`，纯前端交互与排版修复，不改后端接口与数据库）：
+  1. `apps/ownline-web/src/ownline/payment/RechargePanel.tsx` & `payment.css`：
+     - 终态订单自动清理：`creditedAt`、`REFUNDED` 及终态未付款订单（`CANCELLED` / `EXPIRED` / `FAILED`）核对后立即 `forgetRecharge` 并清除 URL `?recharge=` 参数；若为 `localStorage` 残留的旧终态未付款订单（非 `?recharge=` 跳转回流），静默清理不再滞留顶部；
+     - 终态/查无订单时隐藏「刷新状态」，改为「关闭」按钮，动态切换对应副标题，不再对已取消订单提示「返回后可重新核对付款状态」；
+     - 修正金额文案与状态矛盾：已到账显示「实付 / 已到账」，已付款待入账显示「实付 / 待到账」，未付款待确认显示「应付 / 预计到账」，已取消/已过期/失败显示灰阶「原应付 / 原计划到账」；
+     - `CANCELLED` / `EXPIRED` 改为中性柔和提示条（明确「未发生扣款」），卡片内徽章/按钮/提示条统一圆角与间距以契合钱包页风格。
+  2. `apps/ownline-web/src/ownline/buyer/Feedback.tsx` & `buyer.css` & `console/receipt.css`：
+     - 修复宽屏下外层卡片拉满但表单被 `max-width: 720px` 锁在左半边的空洞问题：改为 `oc-grid` 8:4 两栏布局（左 8 栏表单铺满卡片，右 4 栏放「赠送金奖励说明」与「急事走售后群」直达卡片，窄屏自动堆叠）；
+     - 将表单说明中的「客服页的售后群」改为可点击 `/app/support` 链接，并在奖励说明与联系方式提示中明确「赠送金直接发放到当前账号，不留联系方式也能领奖」；
+     - 修复工作台深色模式下禁用态按钮几乎隐身的问题（`console/receipt.css` `.oc-shell .ol-btn:disabled` 由叠加 `opacity: 0.35` 调整为 `opacity: 0.72` + 1px 描边）。
+- 验证与证据：
+  - `npx tsc --noEmit`（`D:\ownline-stripe\apps\ownline-web`，0 错误）；
+  - `npx vite build --mode web`（4122 modules，6.72s，产出 `web-dist/assets/BuyerShell-BdORDDHk.js`、`CryptoPayment-y1xRh24K.css`、`Shell-zbsRBInn.css`、`index-DknUk3RJ.js`）；
+  - `node apps/ownline-web/scripts/seo-prerender.mjs` 通过（`app-shell.html` + 4 shell pages + 10 content pages + `robots.txt` + `sitemap.xml`）。
+  - 说明：`verify:upstream` 因 `D:\ownline-stripe` 既有 `src/vendor/magic/**` CRLF 行尾差异失败，本轮未触碰任何 `src/vendor/**` 文件。
+- 本地回滚快照：已于修改前将 5 个受影响文件的原字节完整备份至 `C:\Users\27792\.gemini\antigravity\brain\5662ef12-67ea-4a55-84dd-b91d569487da\scratch\rollback-20261205-web-ui\`，执行其中的 `restore.ps1` 即可一键无损恢复到改前状态（不影响 `D:\ownline-stripe` 中其他未提交改动）。
+- 线上发布与验收（同日，用户授权「上线」）：
+  - 打包 `apps/ownline-web/web-dist`（SHA-256 `2aea52dfe8b9cfdf9af40cd8e7a6b3ec98a15957643b53e44e4f1205a2825c75`，8,778,472 bytes）上传至 `8.218.73.2` 并远程校验 SHA-256 一致；
+  - 克隆 `/srv/ownline/releases/20261205-mask-otp` → `/srv/ownline/releases/20261205-recharge-feedback-polish`，覆盖提取 `apps/ownline-web/web-dist`（保留旧版哈希资源 `index-CL58xd6S.js` 及 `app-shell.html` / `<noscript>`），设 `chmod -R a+rX`，原子切换 `/srv/ownline/current`（纯静态前端变更，未重启 `ownline-api` / `ownline-worker`）；
+  - 线上验收：`ownline-api`、`ownline-worker`、`nginx` 均为 `active`；`/api/health` 返回 `ok/ok/real`；公网 `GET https://getownline.com/`、`/login`（命中 `index-DknUk3RJ.js`）、`/otp/`、`/buy/`、`/assets/index-DknUk3RJ.js`、`/assets/BuyerShell-BdORDDHk.js`、`/assets/CryptoPayment-y1xRh24K.css`、`/assets/Shell-zbsRBInn.css`、旧资源 `/assets/index-CL58xd6S.js` 与 `/api/health` 均 `200`，`/app/points` 与 `/app/feedback` 未登录返回 `302`。
+- 线上回滚：`ln -sfn /srv/ownline/releases/20261205-mask-otp /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current`。
+- 阻塞与下一步：无阻塞；未提交 Git。待用户线上刷新 `/app/points` 与 `/app/feedback` 复核效果。
+
+#### RUN-20261205-ownline-home-trust-legal-and-sitegate-fallback
+
+- 用户授权：用户审核官网优化建议后授权「可以」实施 4 项改动（未授权提交或线上部署）。
+- 代码改动（位于 `D:\ownline-stripe`，纯前端与 SEO 预渲染变更，不改后端接口与数据库）：
+  1. `apps/ownline-web/src/ownline/site.tsx`：`SiteGate` 对已知官方主域（`getownline.com` / `www.getownline.com`）在 `/api/ownline/site` 偶发失败或遇 CF 质询 4xx 时自动降级回退为 `{ kind: 'OFFICIAL', shop: null }`，避免整站白屏报 `Unable to open this page (REQUEST_FAILED)`；代理子域仍保持严格校验。
+  2. `apps/ownline-web/src/ownline/public/Home.tsx` & `home.css`：
+     - 替换「长期运营不跑路」为可感知信任锚点（`15 分钟未收到自动全退`、`余额长期有效`、`支持银行卡 / USDT`、`规则透明，失败自动退回`），并补齐 FAQ 银行卡付款说明；
+     - 在首屏下新增极简 3 步使用流程条（`01 邮箱登录并充值` → `02 选平台或挑美国区号` → `03 网页 / App 实时收码`，明确网页直接可用、安卓 App 可选）；
+     - 在「01 为什么我们的号码更干净」下新增 4 行「OwnLine 美国实体卡 vs 常见虚拟号 / VoIP」对比表（不放卡池/设备照片以规避支付通道风控联想）。
+  3. `apps/ownline-web/src/ownline/public/Legal.tsx`（新建）、`routes.tsx`、`PublicLayout.tsx`、`ownline.css`：
+     - 新增中英双语 `/terms`（服务条款、充值计费、退款与拒付规则、合规使用与禁欺诈声明）与 `/privacy`（隐私政策、短信隔离与保留期、Stripe 不存卡说明）页面（独立懒加载 chunk）；
+     - 官网页脚新增「条款与合规」栏目（服务条款 / 隐私政策 / 退款规则 / 合规使用声明），底部补合规声明条。
+  4. `apps/ownline-web/scripts/seo-prerender.mjs`：同步去除 `<noscript>` 与 `<meta>` 中的旧文案，补齐起步价与银行卡说明，并新增 `/terms/`、`/privacy/` 预渲染壳与 `sitemap.xml` 条目（方便 Stripe / 搜索引擎无 JS 抓取）。
+- 验证与证据：
+  - `npx tsc --noEmit`（0 错误）；
+  - `npx vite build --mode web`（4123 modules，5.74s，产出 `Legal-4UrVMjAl.js`、`index-Dr7_Z5jO.js`、`index-DG35NK8z.css`）；
+  - `node apps/ownline-web/scripts/seo-prerender.mjs` 通过（`app-shell.html` + 6 shell pages + 10 content pages + `robots.txt` + `sitemap.xml`）；
+  - 全量检索确认源码与预渲染脚本已无残留「不跑路」文案。
+- 本地回滚快照：已于修改前将 7 个原文件完整备份至 `C:\Users\27792\.gemini\antigravity\brain\5662ef12-67ea-4a55-84dd-b91d569487da\scratch\rollback-20261205-home-trust-legal\`，运行其中 `restore.ps1` 即可无损还原（并删除新建的 `Legal.tsx`）。
+- 线上发布与验收（同日，用户授权「发布吧」）：
+  - 打包 `apps/ownline-web/web-dist`（SHA-256 `72ffc3c504e5f593443b0dd053965a658c55fda5f279d792f8b41efcf6f5f909`，8,786,994 bytes）上传至 `8.218.73.2` 并远程校验 SHA-256 一致；
+  - 克隆 `/srv/ownline/releases/20261205-recharge-feedback-polish` → `/srv/ownline/releases/20261205-home-trust-legal`，覆盖提取 `apps/ownline-web/web-dist`（保留旧版哈希资源 `index-DknUk3RJ.js`），设 `chmod -R a+rX`，原子切换 `/srv/ownline/current`（纯静态前端变更，未重启 `ownline-api` / `ownline-worker`）；
+  - 线上验收：`ownline-api`、`ownline-worker`、`nginx` 均为 `active`；`/api/health` 返回 `ok/ok/real`；公网 `GET https://getownline.com/`（命中 `index-Dr7_Z5jO.js` 且无旧「不跑路」文案）、`/login`、`/otp/`、`/buy/`、`/terms/`（含 `Terms of Service` 标题与 `<noscript>` 正文）、`/privacy/`、`/sitemap.xml`、`/assets/index-Dr7_Z5jO.js`、`/assets/index-DG35NK8z.css`、`/assets/Legal-4UrVMjAl.js`、`/assets/BuyerShell-BSeEquR4.js`、旧资源 `/assets/index-DknUk3RJ.js` 与 `/api/health` 均 `200`，`/app/points` 未登录返回 `302`。
+- 线上回滚：`ln -sfn /srv/ownline/releases/20261205-recharge-feedback-polish /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current`。
+- 阻塞与下一步：无阻塞；未提交 Git。待用户线上刷新 `/`、`/terms`、`/privacy` 查验效果。
+
+#### RUN-20261205-ownline-audit-p0-p1-fixes
+
+- 用户授权：用户提供 `OwnLine网页端修改清单-20261205.txt` 复核并授权「那改一下吧」（实施全部 P0 + 高性价比 P1，未授权提交或线上部署）。
+- 代码改动（位于 `D:\ownline-stripe`，含 2 处后端逻辑 Bug 修复与 20 处前端页面修复，无数据库迁移、无契约破坏）：
+  1. **后端 P0 修复**：
+     - `services/core/src/ownline/catalog.ts`：`summary()` 计算 `minPoints` 改为按实际有库存的时长档位取最低价，消除「首页标 \$2.99 起但该档已售罄」的矛盾；
+     - `services/core/src/ownline/ordering.ts`：修复 `/app/points` 累计消费与近 30 天消费趋势 SQL（原 SQL 排除了 `ORDER_RESERVE` 却漏算 `delta=0`、`frozen_delta<0` 的 `ORDER_CAPTURE`），现按 `ORDER_CAPTURE` 的 `-frozen_delta` + 直接扣款并扣减 `ORDER_REFUND` 计算，与 `/app/orders` 消费金额一致。
+  2. **前端 P0 修复**：
+     - `TierBills.tsx` & `Buy.tsx` & `Home.tsx`：`CHEAPEST` 印章与实心主按钮自动跟随「有货里最便宜的档位」，首页同步读取 `tierStock` 保证起步价与 `/buy/` 完全一致；`/buy/` 优化首期文案（明确前后租户短信隔离），补齐 7 天免费保留期、手动续费说明以及卡片下方付款方式/失败退回/续费固定信息栏；
+     - `SignalMap.tsx`：修复英文单复数（`1 number`）并在地图读数区补齐全部在售区号可点击切换胶囊；
+     - `OtpLanding.tsx`：加载态改为 12 格骨架屏，副标题明确美国真实号/只收不发/15 分钟未到全退，`Sign in with password` 简化为 `Sign in`；
+     - 英文夹中文修复：`buyer/parts.tsx` `pointsDescription` 补齐 `余额充值`/`兑换码`/`首充赠送`/`邀请返利` 英文映射；`buyer/Invite.tsx` 分享文案改用 `L(BRAND.nameZh, BRAND.name)`（英文用 `OwnLine`）；`ui.tsx` 语言切换按钮统一文案。
+  3. **前端高性价比 P1 修复**：
+     - 首页：首屏加 `Receive-only`，统一 `From \$X` 价格写法与 15 分钟全退句式，去掉 `#010/#020` 内部编号；
+     - `/get/`（`GetApp.tsx` + `PublicLayout.tsx`）：修复「在网页上注册」错链 `/` → `/register`，补二维码、版本号、允许未知来源与 iOS 网页使用提示，修复导航高亮；
+     - 登录/注册（`AuthPage.tsx` + `auth-messages.ts`）：示例看板号全改为 `+1` 美国号，`points` → `balance`，`ACCOUNT` → `Email or username`，注册按钮下补 `/terms` & `/privacy` 同意行；
+     - 工作台（`Numbers.tsx`、`Otp.tsx`、`Records.tsx`、`Overview.tsx`、`Feedback.tsx`、`Forwarding.tsx`、`parts.tsx`、`Invite.tsx`）：号码详情合并通知条并去掉重复顶部续费/保号按钮、补保号一句话解释；`/app/otp` 补 `PageHead` 与空态引导；`/app/points` & 总览 `Issued officially` → `Gift from OwnLine`；`/app/orders` 补客服退款链接；`/app/inbox` 按号筛选空态精细化、`NotifyCard` 补标题且被浏览器拦截时隐藏无效开关；`/app/feedback` 去重紧急客服提示并统一 `when adopted` 口径；`/app/account` 已释放号码改 `Expired` 并补 FAQ 银行卡说明；`/app/invite` 补问号并区分 30 天归因期与 365 天返利期；`/app/forwarding` 去重 `paid terms`、隐藏无解释 `Real` 标签并明确支持 Webhook。
+- 验证与证据：
+  - `npm run api:typecheck` & `npm run api:build`（0 错误）；
+  - `npx tsc --noEmit`（`apps/ownline-web`，0 错误）；
+  - `npx vite build --mode web`（4123 modules，5.33s，产出 `index-DWTQ1C2N.js`、`index-DjpZst0j.css`、`BuyerShell-pCAvMbvh.js`、`Buy-64FDgucK.js`、`OtpLanding-DW-XL-pc.js`、`GetApp-Bd4SBhwe.js`、`AuthPage-CG-aG6eC.js`）；
+  - `node apps/ownline-web/scripts/seo-prerender.mjs` 通过。
+- 本地回滚快照：改前已将全部 22 个受影响文件完整备份至 `C:\Users\27792\.gemini\antigravity\brain\5662ef12-67ea-4a55-84dd-b91d569487da\scratch\rollback-20261205-audit-p0-p1\`，运行其中 `restore.ps1` 即可无损恢复。
+- 阻塞与下一步：无阻塞；未提交、未部署。注意本轮包含 `services/core` 后端改动（`catalog.ts`、`ordering.ts`），上线时需同步发布 `services/core/dist` 与 `apps/ownline-web/web-dist` 并重启 `ownline-api`（`ownline-worker` 无变更）。另提醒用户企业微信售后群二维码将于 12-08 过期。
+
+#### RUN-20261206-ownline-live-status-page
+
+- 用户授权：用户提出新增「实时收信状态与每日收信量」公开页面以提升信任背书与转化，并确认「数据统计能不能用 malai 这个账户数据 导航栏和首屏首页下方加一下吧」（未授权提交或线上部署）。
+- 生产只读核对（`8.218.73.2` `ownline_sandbox`）：`malai` 对应 `upstream_accounts.id = a712a455-b0ba-4d31-a4c9-20a522546745`（`provider='pingcode'`、`external_account_id='18'`、`status='ACTIVE'`，通过 `agents.user_id → users.display_name='malai'` 关联），池内约 16,172 个美国实体号、累计收信 204,357 条、近 24h 4,000+ 条、近 7 日 50,243 条；其 `shops` 记录为 `SUSPENDED` 而当前 `ACTIVE OFFICIAL` 店为 `ownline_sales`，因此统计连接必须按账号配置解析而不能仅依赖活跃官方店。
+- 代码改动（位于 `D:\ownline-stripe`，无数据库迁移）：
+  1. **契约与后端**：
+     - `packages/contracts/src/ownline.ts`：新增 `ownlinePublicStatusSchema`、`OwnlinePublicStatus` 与 `ownlineResponses.publicStatus`。
+     - `services/core/src/environment.ts`：新增配置 `OWNLINE_STATUS_ACCOUNT`（默认 `'malai'`）。
+     - 新增 `services/core/src/ownline/status.ts`：`OwnlineStatusService` 按 `OWNLINE_STATUS_ACCOUNT` 解析 `upstream_accounts`（支持 UUID 或 `lower(users.display_name)`，查不到再降级活跃官方店），并行执行 5 条只读 SQL 统计号池数、近 1 小时/今日/24h/7d/30d/累计收信量、近 24 小时逐时分布、近 14 天每日收信量（按 `OWNLINE_TIME_ZONE`）及最近 400 条脱敏来信；内存 15 秒缓存 + 单飞合并；严格脱敏（仅输出 3 位美国区号与相对到达时间，绝不暴露号码、验证码、短信正文，并通过 `PUBLIC_SERVICE_SLUGS` 白名单过滤银行/金融/加密品牌名）；`OwnlineStatusController` 暴露 `GET /api/ownline/status`（仅官方店可见，代理店 404，限流 60 次/分）。
+     - `services/core/src/ownline/module.ts`：注册 `OwnlineStatusService` 与 `OwnlineStatusController`。
+  2. **前端与 SEO**：
+     - `apps/ownline-web/src/ownline/api.ts`：新增 `api.status(signal)`。
+     - 新增 `apps/ownline-web/src/ownline/public/Status.tsx` 与 `ownline.css`（`.ol-status-*`）：独立 `/status` 公开实时状态页（15 秒自动刷新），展示通道在线灯、KPI 总览（近 24h / 近 1h / 今日 / 近 7 天 / 近 30 天 / 累计 / 美国实体号池数 / 最近来信）、18 条实时脱敏来信流、近 24 小时逐时脉冲柱状图、近期活跃非金融平台标签（点击直达 `/otp?platform=...`）、近 14 天每日收信量柱状图及底部转化 CTA（`/otp`、`/buy`），文案坚持只收不发（receive-only）。
+     - `apps/ownline-web/src/ownline/routes.tsx`：将 `/status` 接入 `isOwnlinePath` 并懒加载 `StatusPage`。
+     - `apps/ownline-web/src/ownline/public/PublicLayout.tsx`：导航栏新增「实时状态 / Live status」（官方店可见、代理店隐藏），页脚「产品」栏新增 `/status` 入口，同步更新 `active` 与 `useSpy` 联合类型。
+     - `apps/ownline-web/src/ownline/public/Home.tsx` & `home.css`：首屏 Hero 下方新增 `.ol-pulse` 实时通道状态条（展示在线状态、近 24h 收信、近 1h 收信、美国实体卡池数、最近来信，30 秒自动刷新，点击直达 `/status`，接口异常或 0 数据时静默隐藏）。
+     - `apps/ownline-web/scripts/seo-prerender.mjs`：`<noscript>` 导航补 `/status` 链接，新增 `/status/` 预渲染壳与 `sitemap.xml` 收录项。
+- 验证与证据：
+  - `npm run contracts:build` & `npm run contracts:typecheck`（0 错误）；
+  - `npm run api:typecheck` & `npm run api:build`（0 错误）；
+  - `npx tsc --noEmit`（`apps/ownline-web`，0 错误）；
+  - `npx vite build --mode web`（4124 modules，15.51s，产出 `index-C12TzHwA.js`、`BuyerShell-DT-5Rvss.js` 等）；
+  - `node apps/ownline-web/scripts/seo-prerender.mjs` 通过，确认生成 `web-dist/status/index.html` 与 `sitemap.xml` 内 `https://getownline.com/status/`。
+- 本地回滚快照：改前已将全部 10 个原有受影响文件备份至 `C:\Users\27792\.gemini\antigravity\brain\5662ef12-67ea-4a55-84dd-b91d569487da\scratch\rollback-20261206-live-status\`，运行 `restore.ps1` 可一键恢复旧文件并删除新建的 `status.ts` 与 `Status.tsx`。
+- 线上发布（2026-12-06 23:30，用户授权「上线吧」，未提交 Git）：
+  - 打包 `packages/contracts/dist`、`services/core/dist` 与 `apps/ownline-web/web-dist`（9.96 MB，SHA-256 `6065ce95479471c242b33beee8fb16dbd1bfb5acce89dd321a08eb25bfb149c9`，远端校验一致），本批同时上线了上一轮 P0+P1 审阅修复与本轮 `/status` 实时收信状态页（无数据库迁移）；
+  - 生产机 `8.218.73.2` 克隆 `/srv/ownline/releases/20261205-home-trust-legal` → `/srv/ownline/releases/20261206-live-status`，清理并替换 `packages/contracts/dist` 与 `services/core/dist`，叠加替换 `apps/ownline-web/web-dist`（保留旧版哈希资源 `index-Dr7_Z5jO.js`），原子切换 `/srv/ownline/current` 并重启 `ownline-api`（PID `151566`）与单一 `ownline-worker`（PID `151584`）；
+  - 线上验收：`ownline-api`、`ownline-worker`、`nginx` 均为 `active` 且重启后日志 0 报错/警告；公网 `/`（命中 `index-C12TzHwA.js`）、`/status/`、`/otp/`、`/buy/`、`/get/`、`/terms/`、`/privacy/`、`/sitemap.xml`（含 `/status/`）、`/api/health`（`ok/ok/real`）、`/api/ownline/status`、`/api/ownline/catalog/summary`（`minPoints=799`）及新旧静态资源均 `200`，`/app/points` 未登录 `302`；实测 `/api/ownline/status` 返回 `online: true`、近 1 小时 `673` 条、近 24 小时 `10,500` 条、近 7 天 `56,481` 条、累计 `210,857` 条、24 根小时柱/14 根日柱/18 条脱敏来信及 8 个非金融活跃平台（Yahoo/Amazon/Instagram/OpenAI/Facebook/WhatsApp/WeChat/Google），隐私正则校验 0 号码泄露、0 银行品牌泄露。
+- 线上秒级回滚：`ln -sfn /srv/ownline/releases/20261205-home-trust-legal /srv/ownline/current.new && mv -Tf /srv/ownline/current.new /srv/ownline/current && systemctl restart ownline-api ownline-worker`。
+- 阻塞与下一步：无阻塞；未提交 Git。提醒：企业微信售后群二维码将于 12-08 过期。
+
+#### RUN-20261207-ownline-otp-pricing-update
+
+- 用户授权：用户确认按「中高欧美散客价」27 平台价目表直接更新线上 `8.218.73.2` `ownline_sandbox`（指令「改」）。
+- 实际变更（无迁移、无代码改动、无需重启服务）：
+  - 改前已导出 27 行快照并生成一键还原 SQL：`C:\Users\27792\.gemini\antigravity\brain\5662ef12-67ea-4a55-84dd-b91d569487da\scratch\rollback-20261206-otp-prices\restore.sql`（含原 `before-snapshot.txt`）；
+  - 在 `ownline_sandbox` 单事务更新 `ownline_otp_platforms`（`UPDATE 25`，`shopify`/`doordash` 维持 `40` 未动），同步 `version = version + 1` 与 `updated_at = now()`：
+    - `\$1.50`：WhatsApp、WeChat
+    - `\$1.00`：Telegram、Tinder
+    - `\$0.75`：Google、Apple
+    - `\$0.65`：Airbnb；`\$0.60`：OpenAI、LINE、Signal
+    - `\$0.50`：LinkedIn、Uber、Lyft
+    - `\$0.45`：Facebook、Instagram、TikTok、X/Twitter、Snapchat；`\$0.40`：Shopify、DoorDash
+    - `\$0.35`：Amazon、Walmart、Temu；`\$0.30`：Discord；`\$0.25`：Microsoft、Yahoo、AOL
+- 验收证据：公网 `GET https://getownline.com/api/ownline/otp/platforms` 返回 `27` 个平台，`MIN=\$0.25`、`MAX=\$1.50`，全部单价与 `quoteVersion` 递增一致生效。
+- 回滚方式：对 `8.218.73.2` `ownline_sandbox` 执行 `restore.sql` 即可单事务还原旧价并递增 `version`。
+- 备注：`apps/ownline-web/scripts/seo-prerender.mjs` 静态 SEO 描述中仍留有旧文案 `\$0.10 起`，下次前端发版时可顺带同步为 `\$0.25 起`。
 
 ## 11. 给后续 agent 的启动提示词
 

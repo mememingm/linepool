@@ -1,6 +1,28 @@
 # 今日现场（新会话第一份读物）
 
-> **OwnLine PinClode 短信分域已上线。** 生产 `20261203-pinclode-sms` 的 Worker 已实际连接 `api.pinclode.net`，两条活跃连接完成轮询和号码快照，公网首页、健康及目录返回 200。旧版和配置备份已保留。见 [发布和回滚记录](lp-once-v41-master-plan.md#run-20261203-ownline-pinclode-sms-release)。
+> **OwnLine 线上 27 个一次性接码平台已完成调价（2026-12-07，用户授权）。** 生产 `8.218.73.2` `ownline_sandbox` 单事务更新 `ownline_otp_platforms`（`UPDATE 25`，递增 `version`），按中高欧美散客价调整为 `\$0.25 – \$1.50`（WhatsApp/WeChat `\$1.50`、Telegram/Tinder `\$1.00`、Google/Apple `\$0.75`、OpenAI `\$0.60`、Microsoft/Yahoo/AOL `\$0.25`），公网 `/api/ownline/otp/platforms` 实测生效。一键还原 SQL 见 `rollback-20261206-otp-prices\restore.sql`。见 [执行记录](lp-once-v41-master-plan.md#run-20261207-ownline-otp-pricing-update)。
+
+> **OwnLine 实时收信状态页 `/status` + 首屏实时状态条及 P0+P1 审阅修复已上线（2026-12-06，未提交）。** 生产 `8.218.73.2` 发布 `/srv/ownline/releases/20261206-live-status`（基于 `20261205-home-trust-legal` 克隆替换 `contracts/dist`、`core/dist` 并叠加 `web-dist`，SHA-256 `6065ce95…49c9`，重启 `ownline-api` 与单一 `ownline-worker`）：公网 `/`（`index-C12TzHwA.js`）、`/status/`、`/sitemap.xml`、`/api/health`（`ok/ok/real`）及 `/api/ownline/status`（`malai` 真实数据：`online: true`、近 1h `673`、近 24h `10,500`、累计 `210,857`，0 号码/银行泄露）均 200。线上秒级回滚指回 `20261205-home-trust-legal` 并重启两服务；本地回滚见 `rollback-20261206-live-status\restore.ps1`。见 [执行记录](lp-once-v41-master-plan.md#run-20261206-ownline-live-status-page)。
+
+> **OwnLine 审阅清单 P0 + 高性价比 P1 修复已完成（未提交、未部署，含后端改动）。** 位于 `D:\ownline-stripe`：① 后端修复 `catalog.ts` `minPoints` 计入售罄档位及 `ordering.ts` 余额页总消费漏算 `ORDER_CAPTURE` 导致恒为 `\$0.00` 的 Bug；② 前台修复 `CHEAPEST`/主按钮贴在售罄档、地图区号单复数与区号胶囊、`/buy/` 购买条款栏、`/otp/` 骨架屏、`/get/` 注册错链与二维码、登录页 `+1` 美国示例号与条款行；③ 后台修复英文界面夹杂中文（余额流水/邀请分享文案）及号码/接码/订单/收件箱/反馈/设置/转发 10 余处交互与文案问题。`api:typecheck`/`api:build`、`tsc`/`vite build`/`seo-prerender` 全通过；本地一键回滚见 `rollback-20261205-audit-p0-p1\restore.ps1`。见 [执行记录](lp-once-v41-master-plan.md#run-20261205-ownline-audit-p0-p1-fixes)。
+
+> **OwnLine 官网首页信任优化、`SiteGate` 主域降级与 `/terms`、`/privacy` 合规页已上线（未提交）。** 生产 `8.218.73.2` 发布 `/srv/ownline/releases/20261205-home-trust-legal`（基于 `20261205-recharge-feedback-polish` 叠加 `web-dist`，SHA-256 `72ffc3c5…f909`，未重启 API/Worker）：① `SiteGate` 官方主域降级放行不再白屏报 `REQUEST_FAILED`；② 首页替换「长期运营不跑路」、补银行卡 FAQ、新增极简 3 步流程条与「美国实体卡 vs 虚拟号 VoIP」对比表；③ 新建中英双语 `/terms`（含退款与合规禁欺诈声明）与 `/privacy` 并挂入页脚与 `sitemap.xml`。公网 `/`（`index-Dr7_Z5jO.js`）、`/terms/`、`/privacy/`、`Legal-4UrVMjAl.js`、旧资源及 `/api/health` 均 200。线上回滚指回 `20261205-recharge-feedback-polish`，本地回滚见 `rollback-20261205-home-trust-legal\restore.ps1`。见 [执行记录](lp-once-v41-master-plan.md#run-20261205-ownline-home-trust-legal-and-sitegate-fallback)。
+
+> **OwnLine Web「充值结果」卡片与「意见反馈」页修复已上线（未提交）。** 生产 `8.218.73.2` 发布 `/srv/ownline/releases/20261205-recharge-feedback-polish`（基于 `20261205-mask-otp` 叠加 `web-dist`，SHA-256 `2aea52df…5c75`，未重启 API/Worker）：① `RechargePanel` 终态订单自动清理本地记录与 `?recharge=`、旧残留静默清除、终态改显示「关闭」并区分「应付 / 原应付 / 实付」文案；② `Feedback` 改为 8:4 两栏消除右侧空洞、补赠送金说明与 `/app/support` 直链，并修复深色模式禁用态按钮几乎隐身问题。公网 `/`、`/login`（`index-DknUk3RJ.js`）、`BuyerShell-BdORDDHk.js`、旧资源及 `/api/health` 均 200。线上回滚指回 `20261205-mask-otp`，本地回滚见 `rollback-20261205-web-ui\restore.ps1`。见 [执行记录](lp-once-v41-master-plan.md#run-20261205-ownline-recharge-result-and-feedback-polish)。
+
+> **OwnLine 网页钱包与充值页（`/app/points`）排版美化已上线（未提交）。** 生产 `8.218.73.2` 发布 `/srv/ownline/releases/20261204-recharge-layout`（基于 `20261204-seo-noscript` 叠加新版 `web-dist`，归档 SHA-256 `669ca68a…a16f`，未重启 API/Worker）：去掉顶部大字「余额」与大面积空洞，改为轻量面包屑 + 紧凑资产摘要栏 + 7:5 双卡充值工作区（含图标、翡翠绿赠金徽标、充值后预计余额、50px 主按钮与深浅色适配），未改动业务逻辑；公网 `/`、`/login`（`index-CpXUdP5Q.js`）、`BuyerShell-Dfgaw0KA.js` 与 `/api/health` 均已验证 200。见 [执行记录](lp-once-v41-master-plan.md#run-20261204-ownline-recharge-layout-polish)。
+
+> **OwnLine SEO 预渲染去闪屏与 `app-shell.html` 分离已上线。** 生产 `8.218.73.2` 发布 `/srv/ownline/releases/20261204-seo-noscript`（基于 `20261204-recharge-ui`，保留 `index-BsEXmHBx.js`）并更新 Nginx `ownline-getownline`：`/app`、`/admin` 及 SPA 回退走干净的 `app-shell.html`，`/`、`/otp/`、`/buy/`、`/get/` 保留全套 `<head>` SEO 与 JSON-LD 并将静态正文移入 `<noscript>`，彻底消除刷新闪屏。见 [发布记录](lp-once-v41-master-plan.md#run-20261204-ownline-seo-noscript-release)。
+
+> **OwnLine Stripe 风控加固与腾讯云 SES / OTP 后台合并修复已上线。** 用户已完成真实刷卡入账验证（`OLRBA37D8F7EB124B14A741CB70BAD8` 实付 `\$1.36`、入账 `\$1.00`）。生产 `8.218.73.2` 发布统一加固版 `/srv/ownline/releases/20261204-stripe-hardened`：恢复被上一版覆盖的腾讯云 SES（`GET /api/auth/register/email-code` 恢复 `required: true`）与 OTP 后台短信列表接口，上线 `\$10` 银行卡起充门槛与中性商品名，补齐建单限流（12 次/分钟 + 同账号 35 分钟内最多 3 笔未付卡单）、`livemode` 校验、拒付自动停用账号清会话、Webhook `@SkipThrottle()`，并为 `/buy/checkout` 快捷充值弹窗补齐银行卡选项。当前最完整代码在 `D:\ownline-stripe`。见 [加固与合并记录](lp-once-v41-master-plan.md#run-20261204-ownline-stripe-hardening-and-ses-merge)。
+
+> **OwnLine 源站禁直连与体验号/发码防刷加固已上线。** 生产 `8.218.73.2` 发布 `20261204-trial-turnstile` 并启用 `ownline-origin-firewall.service`（`nftables` 仅放行回环与 Cloudflare 官方 IPv4/IPv6 段访问 TCP `80/443`，外网直连丢包）。App 端自动隐藏体验号卡片；领体验号与 `/otp` 邮箱发码启用严格 Turnstile（禁请求头绕过）；注册及登录发码拦截一次性临时邮箱并设每网段/全站发信上限。公网经 Cloudflare 访问正常。见 [加固记录](lp-once-v41-master-plan.md#run-20261204-ownline-origin-and-trial-hardening)。
+
+> **OwnLine 已封禁异常注册来源和关联账号。** 生产 `U100057`、`U100059`–`U100069` 已停用，49 个会话、3 把买家 API 密钥和 1 个密码重置令牌已撤销。Cloudflare 与官网源站 Nginx 均拦截 `18.179.28.160`。公网健康接口经 Cloudflare 返回 200。见 [处置记录](lp-once-v41-master-plan.md#run-20261204-ownline-probe-containment)。
+
+> **OwnLine 全站邮件已切至腾讯云香港 SES 并停用 Resend。** 生产 `8.218.73.2` 已发布 `20261204-tencent-ses-only`，移除全部 Resend `SMTP_*` 配置；注册发码、`/otp` 邮箱登录与转发绑定验证走已过审模板 `240793`（立即可用），密码重置（`240808`）与短信邮件转发（`240809`）已通过 API 提交审核并预配上线，过审自动生效。见 [发布记录](lp-once-v41-master-plan.md#run-20261204-ownline-tencent-ses-release)。
+
+> **OwnLine PinClode 短信分域已上线。** 生产 Worker 已实际连接 `api.pinclode.net`，两条活跃连接完成轮询和号码快照，公网首页、健康及目录返回 200。旧版和配置备份已保留。见 [发布和回滚记录](lp-once-v41-master-plan.md#run-20261203-ownline-pinclode-sms-release)。
 
 > **OwnLine Search Console 已配置。** `sitemap.xml` 读取成功，发现 4 页。已清理 4 条误提交记录。首页已收录，`/otp/`、`/buy/`、`/get/` 的索引请求均获 Google 确认。公开搜索的品牌词和域名样本暂未出现官网。见 [索引记录](lp-once-v41-master-plan.md#run-20261202-ownline-search-console)。
 
@@ -24,7 +46,7 @@
 
 > OwnLine 网页 A 版 Logo 已上线。公网浏览器验证首页浅色和深色页眉、登录页及标签页图标。见 RUN-20261125-ownline-464-logo-release。
 
-> **OwnLine Android 0.7.8 (24) 已发布。** 旧域 DNS 已暂停，旧 App 需从 `https://getownline.com/get` 下载覆盖安装；新版使用新域。见 [OwnLine 现场](OWNLINE-CURRENT.md)。
+> **OwnLine Android 0.7.9 (25) 强制更新已发布。** App 充值页已接入 `USDT / 银行卡 (Stripe)` 切换、通道费拆分展示、`\$10` 起充校验与切回前台即时查单（SHA-256 `f0e83488…efa4`）；`minVersionCode=25`，`0.7.8` 及以下版本打开必须升级后才可使用，新装直链 `https://getownline.com/get`。见 [发布记录](lp-once-v41-master-plan.md#run-20261204-ownline-app-079-stripe-release)。
 
 ---
 

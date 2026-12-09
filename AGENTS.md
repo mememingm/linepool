@@ -1,29 +1,28 @@
 # Repository boundaries
 
-**新会话先读 `docs/handoff/CURRENT.md`（今日现场：进度、下一步、禁区），再按其中指引开工；结束会话时覆盖改写它。**
+## Memory & Handoff Rules (Token-Minimal 4-Layer Harness)
 
-This is a multi-application workspace. Read `docs/handoff/lp-once-v41-master-plan.md` as the current v4.2 execution authority (the filename is retained), including its progress table and latest execution records; execute only the user-authorized scope. The old S1–S8 plan is historical. LinePool UI rules are in `apps/linepool-web/AGENTS.md`.
+- **按需启动读取**：仅当本次任务需要延续项目开发、排障或发版时，读取 `docs/STATE.md`（≤ 60 行且 ≤ 3.5 KB）并用 `git status --short` + `git log -n 5 --oneline` 核对当前代码态；闲聊、纯问答或独立文案任务不读。
+- **严禁主动扫描历史**：禁止主动读取 `docs/daily/`、`docs/archive/`、`docs/handoff/`（旧长交接文档已退役）以及人类冷归档知识库 `C:\Users\27792\Documents\ping`，除非用户在当次对话中明确点名特定文件或日期。
+- **短命大任务单**：跨多会话任务单在 `D:\工作文档\指挥官任务单\` 或 `docs/tasks/<slug>.md`，仅执行对应任务时按需读，完成后归档。
+- **轻量收尾与防并发覆盖**：完成关键代码/发版后，① **先重读最新版 `docs/STATE.md` 再合并刷新**（一条一行短句、加新删旧，严守 ≤ 60 行且 ≤ 3.5 KB）；② 向 `docs/daily/YYYY-MM-DD.md` 追加 3–5 行摘要。纯排查或并发子窗口**只写 `docs/daily/`，不覆盖 `STATE.md`**。
+- **长期跨项目规则**：通过 `magpie-memory` 按语义按需检索，不在文档里重复抄写。
 
-- `apps/linepool-web/`: LinePool React frontend; port 5178.
-- `apps/once-web/`: ONCE React frontend; port 5174; keep the legacy API on port 3000 until an authorized cutover.
-- `apps/ownline-web/`: OwnLine（专属号）React 前端，端口 5198；API 端口 3030（尚未实现）。OwnLine 工作在 worktree `D:\ownline`、分支 `feature/ownline`，现场文件是 `docs/handoff/OWNLINE-CURRENT.md`。
-- `services/core/`: shared NestJS source, originally the LinePool backend; target separate LP/ONCE instances and logical databases, with API and worker in separate processes per site. LP currently uses port 3010; record the ONCE instance port when implemented.
-- `packages/contracts/`: shared TypeScript and Zod contracts.
-- `services/once-api-legacy/`: copied ONCE backend; independent installation and lockfile, outside the root workspaces.
-- Root `package.json` and `package-lock.json`: workspace installation and coordinating scripts. Run installation, build and typecheck from the repository root.
-- Before ending an execution session, update the master plan's acceptance/progress tables and append an actual result record under section 10.3, including evidence, blockers and the next action. A chat-only report is not a completed handoff.
+## Workspace Map (`ownline-stripe`)
 
-## Global rules
+本目录为 **OwnLine 线上完整生产基线**（`D:\Projects\worktrees\ownline\ownline-stripe`，分支 `feat/stripe-recharge`）；仅执行用户授权范围。
 
-- Do not run tests, including `npm test`, `test:points`, `test:integrations`, or test scripts. Build, typecheck, `verify:upstream` and `verify:catalog-upstream` are allowed; follow the stage's explicitly required installation and generation commands.
-  例外（2026-11-10 用户授权）：允许运行 `npm run test:integration`。它只能连接名称以 `_itest` 结尾、位于 127.0.0.1 的一次性数据库，运行结束即删除；不得连接 sandbox 或任何远程库；其余测试脚本仍然禁止。
-- Do not commit, push, create branches or change Git configuration without explicit user authorization.
-- Preserve the bytes of LinePool `src/vendor/**`, `public/**`, `upstream-lock.json` and `catalog-upstream-lock.json`. Do not regenerate upstream locks. S1 may move these directories intact.
-- Do not connect real PingCode/PC, SIP or payment providers, or add real keys. Use Mock implementations. Keep local `.env*` and credentials ignored; never force-add them or print secrets.
-- Do not delete content from `D:/once`, `oneoff-sms/`, `webhook-lab/`, `ccam/`, `output/`, `tmp/` or `deploy/`. `D:/once` is a read-only copy source. `oneoff-sms/` is an unrelated experiment; do not modify it.
-- Preserve ONCE's existing visual style and LinePool's upstream visual components. LinePool business changes belong only in `apps/linepool-web/src/linepool/**`, using composition and existing upstream props. Preserve licenses and static resources.
-- Do not refactor unrelated code, upgrade dependency versions, change formatting configuration or rename unrelated files.
-- Never edit existing database migrations. Allocate new numbers after checking the current maximum across the main workspace and relevant worktrees; do not fill the historical gap at 027. Creating databases, executing migrations or imports, seeding and write-producing demonstrations require explicit authorization for the concrete local target; never run migrations on a remote database or reuse old S3 approval for a new target.
-- 以后任何迁移如果 `CREATE OR REPLACE` 了 `guard_pc_connection`、`guard_resource_binding`、`guard_provider_scope`、`guard_once_order`，或者改了 `shops` 的站点约束、`orders_product_shape`，必须保留 `ownline` 分支，或者紧接着追加一条 OwnLine 条件迁移把分支补回来。
-- Stop and report if work requires files outside the authorized stage, conflicts with the current decisions, needs deletion of tracked files, or a build/typecheck fix would change business logic. Respect explicit exceptions authorized in the conversation.
-- The target is shared code with independently deployed LP/ONCE sites, databases, users and funds. Self-service customers use site points; agents sign in through PinClode with a trusted subject, use their own connection and may view its verification codes. The platform does not handle agent sales proceeds; wholesale purchasing, stock distribution, settlement and agent-customer site accounts are disabled/deferred, with historical tables preserved. Follow R0–R5 in the master plan; do not infer real-provider or database-operation authorization from the architecture update.
+- `apps/ownline-web/`：OwnLine React 前端（`https://getownline.com/`，本地 5198，API 3030）。
+- `apps/ownline_app/`：OwnLine Flutter Android 客户端（`net.ownline.app`）。
+- `services/core/` & `packages/contracts/`：共享 NestJS 后端与 Zod 契约；每站独立 API + **单一** Worker。
+- `apps/linepool-web/`、`apps/once-web/`、`services/once-api-legacy/`：冻结/暂缓站点，非本 worktree 主线勿擅动（LinePool UI 规则见 `apps/linepool-web/AGENTS.md`）。
+- 根目录 `package.json`：安装、build 与 typecheck 均在仓库根目录执行。
+
+## Global Rules
+
+- **测试禁令**：禁止运行 `npm test`、`flutter test`、`test:points`、`test:integrations` 等测试脚本（允许 build、typecheck、`verify:upstream`、`verify:catalog-upstream`）。唯一例外：`npm run test:integration`（仅可连 `127.0.0.1` 一次性 `*_itest` 库，用完即删，禁止连 sandbox 或远程库）。
+- **Git 与工作区红线**：绝对禁止 `git checkout`、`git restore`、`git reset`、`git stash`、`git clean`；未经明确授权严禁 commit、push、建分支、改 Git 配置或删除已跟踪文件。
+- **合规与视觉红线**：任何用户可见界面/官网/协议严禁出现「端到端加密 / E2EE」「OTP 零泄露」「AI 无限次」；Stripe 商品名保持中性。OwnLine Web 后台保留既有回执视觉，不做冷石板换肤。
+- **凭证与隔离目录**：默认使用 Mock，未授权不得直连真实 PinClode/SIP/支付或写入真密钥；保持 `.env*` 忽略且绝不打印密钥。严禁触碰 `src/vendor/**`、`public/**`、`*upstream-lock.json`，严禁删改 `D:/once`、`oneoff-sms/`、`webhook-lab/`、`ccam/`、`output/`、`tmp/`、`deploy/`。
+- **数据库迁移**：严禁修改已有迁移；新建前必须扫描全盘工作区取当前最大编号 +1，不填 `027` 空号。建库/执行迁移/写库操作须逐次获具体目标授权，严禁无授权操作远程库。若 `CREATE OR REPLACE` 共享守卫函数（`guard_pc_connection`、`guard_resource_binding`、`guard_provider_scope`、`guard_once_order`）或改 `shops`/`orders_product_shape`，必须保留 `ownline` 与 `duplex` 分支。
+- **范围与止损**：不重构无关代码、不升级依赖、不改格式化配置；若任务越界、冲突、需删跟踪文件或修复类型会改业务逻辑，立刻停止并回报。
