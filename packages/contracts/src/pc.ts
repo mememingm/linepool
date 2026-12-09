@@ -29,16 +29,28 @@ export const pcPlanInputSchema = z.strictObject({
   capability: pcCapabilitySchema, enabled: z.boolean(),
 });
 export const pcPlanSchema = pcPlanInputSchema.extend({ id: uuidSchema });
+export const pcNumberSummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  withoutExpiry: z.number().int().nonnegative(),
+  missing: z.number().int().nonnegative(),
+});
+export const pcSessionQuerySchema = z.object({
+  includeNumbers: z.enum(['true', 'false']).optional(),
+});
 export const pcMessageSchema = z.object({
   id: z.string(), numberId: uuidSchema, phoneNumber: z.string(), sender: z.string(), body: z.string(),
   verificationCode: z.string().nullable(), receivedAt: timestampSchema, isRead: z.boolean(),
   /** Where the shop delivery pipeline sent this message, or null when no shop processed it. */
   deliveryOutcome: z.union([shopDeliveryOutcomeSchema, z.enum(['RETRYING', 'FAILED'])]).nullable(),
+  /** Lease-family only: current owner's public user number (U100053) while leased or held; null when unrented. */
+  ownerPublicNo: z.string().nullable().optional(),
 });
 export const pcSessionSchema = z.object({
   connection: pcConnectionSchema.nullable(), numbers: z.array(pcNumberSchema), plans: z.array(pcPlanSchema),
   /** True when this agent's connection backs the site's ACTIVE official shop (its numbers are sold on the storefront). */
   officialShop: z.boolean().optional(),
+  /** Aggregate counts for the connection's numbers; always present so callers can skip loading full `numbers`. */
+  numberSummary: pcNumberSummarySchema.optional(),
 });
 export const pcAuthStartInputSchema = z.strictObject({ purpose: z.enum(['AGENT_LOGIN', 'REAUTHORIZE', 'SELF_SERVICE']) });
 export const pcAuthStartSchema = z.object({ authorizeUrl: z.string().url() });
@@ -47,7 +59,12 @@ export const pcMessageCheckpointResetInputSchema = z.strictObject({ reason: z.st
 export const pcConnectionInputSchema = z.strictObject({ enabledCapabilities: z.array(pcCapabilitySchema).max(3) })
   .refine(value => new Set(value.enabledCapabilities).size === value.enabledCapabilities.length,
     { message: 'Capabilities must be unique', path: ['enabledCapabilities'] });
-export const pcMessagesQuerySchema = paginationQuerySchema.extend({ numberId: uuidSchema.optional() });
+export const pcMessagesQuerySchema = paginationQuerySchema.extend({
+  numberId: uuidSchema.optional(),
+  soldOnly: z.enum(['true', 'false']).optional(),
+  search: z.string().trim().max(100).optional(),
+  codesOnly: z.enum(['true', 'false']).optional(),
+});
 export const pcReadInputSchema = z.strictObject({ ids: z.array(z.string().min(1).max(200)).min(1).max(100) });
 export const pcWaitInputSchema = z.strictObject({ numberId: uuidSchema.nullable(), waiting: z.boolean() });
 export const pcWaitSchema = z.object({ waitingUntil: timestampSchema.nullable() });

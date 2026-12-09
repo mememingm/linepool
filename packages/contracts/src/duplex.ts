@@ -30,14 +30,55 @@ export const duplexCapabilityChoiceShape = {
 export const duplexOutboundStatusSchema = z.enum(['PENDING', 'SUBMITTING', 'QUEUED', 'SENDING', 'SENT', 'DELIVERED',
   'UNDELIVERABLE', 'FAILED', 'UNCERTAIN']);
 export type DuplexOutboundStatus = z.infer<typeof duplexOutboundStatusSchema>;
-/** POST /api/duplex/leases/:leaseId/messages */
+export const duplexMessageKindSchema = z.enum(['SMS', 'MMS']);
+export type DuplexMessageKind = z.infer<typeof duplexMessageKindSchema>;
+export const duplexMmsMediaTypeSchema = z.enum(['image_text', 'audio', 'video']);
+export type DuplexMmsMediaType = z.infer<typeof duplexMmsMediaTypeSchema>;
+export const duplexMmsAttachmentSchema = z.object({
+  mediaId: z.string(),
+  fileName: z.string(),
+  contentType: z.string(),
+  bytes: z.number().int().nonnegative(),
+  url: z.string().optional(),
+});
+export type DuplexMmsAttachment = z.infer<typeof duplexMmsAttachmentSchema>;
+/** POST /api/duplex/leases/:leaseId/messages (supports SMS and MMS) */
 export const duplexSendInputSchema = z.strictObject({
   to: usPhone,
-  content: z.string().trim().min(1).max(1600),
+  content: z.string().trim().max(4000).default(''),
+  messageKind: duplexMessageKindSchema.optional(),
+  subject: z.string().trim().max(255).optional(),
+  mediaType: duplexMmsMediaTypeSchema.optional(),
+  mediaUrls: z.array(z.string().url().refine(v => /^https?:\/\//i.test(v), 'HTTP(S) URL required')).max(5).optional(),
+}).superRefine((val, ctx) => {
+  const isMms = val.messageKind === 'MMS' || (val.mediaUrls && val.mediaUrls.length > 0);
+  if (!isMms) {
+    if (val.content.length < 1 || val.content.length > 1600) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['content'], message: 'SMS content must be 1–1600 characters' });
+    }
+  } else if (val.content.length === 0 && (!val.mediaUrls || val.mediaUrls.length === 0)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['content'], message: 'MMS requires content or at least one mediaUrl' });
+  }
 });
 export type DuplexSendInput = z.infer<typeof duplexSendInputSchema>;
+/** POST /api/duplex/leases/:leaseId/mms-media */
+export const duplexMmsUploadInputSchema = z.strictObject({
+  fileName: z.string().trim().min(1).max(180),
+  contentType: z.enum(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'audio/mpeg', 'video/mp4']),
+  dataBase64: z.string().min(4).max(7_200_000),
+});
+export type DuplexMmsUploadInput = z.infer<typeof duplexMmsUploadInputSchema>;
+export const duplexMmsUploadSchema = z.object({
+  id: uuid, token: z.string(), url: z.string().url(), fileName: z.string(), contentType: z.string(), bytes: z.number().int().positive(),
+});
+export type DuplexMmsUpload = z.infer<typeof duplexMmsUploadSchema>;
 export const duplexOutboundSchema = z.object({
   id: uuid, leaseId: uuid, to: usPhone, content: z.string(), status: duplexOutboundStatusSchema,
+  messageKind: duplexMessageKindSchema.optional(),
+  subject: z.string().nullable().optional(),
+  mediaType: duplexMmsMediaTypeSchema.nullable().optional(),
+  mediaUrls: z.array(z.string()).optional(),
+  attachments: z.array(duplexMmsAttachmentSchema).optional(),
   errorCode: z.string().nullable(), createdAt: timestamp, updatedAt: timestamp,
 });
 export type DuplexOutbound = z.infer<typeof duplexOutboundSchema>;
@@ -49,10 +90,23 @@ export const duplexThreadSummarySchema = z.object({
   unread: z.number().int().nonnegative(),
   /** Only real phone numbers can be replied to; short codes and alphanumeric senders cannot. */
   canReply: z.boolean(),
+  /** Outbound status when lastDirection is OUT (null for inbound). */
+  lastStatus: duplexOutboundStatusSchema.nullable().optional(),
+  /** Outbound error code when lastDirection is OUT and failed/uncertain. */
+  lastErrorCode: z.string().nullable().optional(),
+  /** True when the recipient's latest opt-out/opt-in keyword is a STOP keyword. */
+  stopped: z.boolean().optional(),
 });
 export type DuplexThreadSummary = z.infer<typeof duplexThreadSummarySchema>;
 export const duplexThreadItemSchema = z.object({
   id: uuid, direction: z.enum(['IN', 'OUT']), text: z.string(), at: timestamp,
+  messageKind: duplexMessageKindSchema.optional(),
+  subject: z.string().nullable().optional(),
+  mediaType: duplexMmsMediaTypeSchema.nullable().optional(),
+  mediaUrls: z.array(z.string()).optional(),
+  attachments: z.array(duplexMmsAttachmentSchema).optional(),
+  /** Inbound only: ISO timestamp when the buyer read this message (null = unread). */
+  readAt: timestamp.nullable().optional(),
   /** Outbound only. */
   status: duplexOutboundStatusSchema.nullable(),
   errorCode: z.string().nullable(),
@@ -60,7 +114,7 @@ export const duplexThreadItemSchema = z.object({
 export type DuplexThreadItem = z.infer<typeof duplexThreadItemSchema>;
 /** GET /api/duplex/leases/:leaseId/threads/:peer — oldest first, at most the latest 200 items. */
 export const duplexThreadSchema = z.object({
-  peer: z.string(), canReply: z.boolean(), canSend: z.boolean(), items: z.array(duplexThreadItemSchema),
+  peer: z.string(), canReply: z.boolean(), canSend: z.boolean(), stopped: z.boolean().optional(), items: z.array(duplexThreadItemSchema),
 });
 export type DuplexThread = z.infer<typeof duplexThreadSchema>;
 export const duplexThreadsSchema = z.object({
@@ -132,3 +186,56 @@ export const duplexAdminTiersInputSchema = z.strictObject({
   reason: z.string().trim().min(3).max(200),
 });
 export type DuplexAdminTiersInput = z.infer<typeof duplexAdminTiersInputSchema>;
+
+// ---------------------------------------------------------------- agent troubleshooting (PinClode agent session)
+/** GET /api/duplex/agent/outbound?numberId=&group=&search=&cursor= — scoped strictly to the agent's own connection. */
+export const duplexAgentOutboundQuerySchema = z.strictObject({
+  numberId: uuid.optional(),
+  group: duplexAdminSendGroupSchema.optional(),
+  search: z.string().trim().max(80).optional(),
+  cursor: z.string().max(400).optional(),
+});
+export type DuplexAgentOutboundQuery = z.infer<typeof duplexAgentOutboundQuerySchema>;
+export const duplexAgentOutboundSchema = z.object({
+  id: uuid, numberId: uuid, createdAt: timestamp, updatedAt: timestamp,
+  status: duplexOutboundStatusSchema, group: duplexAdminSendGroupSchema,
+  errorCode: z.string().nullable(), attempts: z.number().int(), providerMessageId: z.string().nullable(),
+  from: z.string(), to: z.string(), content: z.string(),
+  buyer: z.object({ id: uuid, publicNo: z.string(), displayName: z.string() }),
+});
+export type DuplexAgentOutbound = z.infer<typeof duplexAgentOutboundSchema>;
+export const duplexAgentOutboundPageSchema = z.object({
+  items: z.array(duplexAgentOutboundSchema),
+  nextCursor: z.string().nullable(),
+});
+export type DuplexAgentOutboundPage = z.infer<typeof duplexAgentOutboundPageSchema>;
+
+/** GET /api/duplex/agent/stats — today's outbound counters scoped to the agent's own connection. */
+export const duplexAgentSendStatsSchema = z.object({
+  sendEnabled: z.boolean(),
+  today: z.object({
+    total: z.number().int(), inFlight: z.number().int(), delivered: z.number().int(),
+    sent: z.number().int(), failed: z.number().int(), uncertain: z.number().int(),
+  }),
+  problems24h: z.number().int(),
+  stuck: z.number().int(),
+});
+export type DuplexAgentSendStats = z.infer<typeof duplexAgentSendStatsSchema>;
+
+// ---------------------------------------------------------------- analytics (NoonPing bidirectional activation funnel)
+export const duplexFunnelStepSchema = z.enum([
+  'app_active',
+  'signed_in',
+  'got_number',
+  'outbound_sms',
+  'inbound_reply',
+]);
+export type DuplexFunnelStep = z.infer<typeof duplexFunnelStepSchema>;
+export const duplexFunnelItemSchema = z.object({
+  step: duplexFunnelStepSchema,
+  people: z.number().int().nonnegative(),
+  conversion: z.number().min(0).max(1).nullable(),
+});
+export type DuplexFunnelItem = z.infer<typeof duplexFunnelItemSchema>;
+
+export * from './duplex-copilot.js';
