@@ -152,6 +152,9 @@ class PhoneCallService : Service() {
                                 }
                                 incoming(context, callId, peer, ownNumber, transferSource, transferReason)
                             }
+                            "dialing", "ringing" -> {
+                                active(context, callId, peer, ownNumber)
+                            }
                             "active" -> {
                                 IncomingRingController.stopRinging(context)
                                 PhoneRuntime.telecomConnection?.markActive()
@@ -301,6 +304,8 @@ class PhoneCallService : Service() {
             null, ACTION_START_CORE -> {
                 val hasEnabled = hasEnabledAccounts()
                 if (!hasEnabled) {
+                    // Must enter foreground before stopSelf() on Android 8+ whenever launched via startForegroundService().
+                    showReady()
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -315,8 +320,8 @@ class PhoneCallService : Service() {
                 return if (hasEnabledAccounts()) START_STICKY else START_NOT_STICKY
             }
             ACTION_INCOMING -> {
-                val callId = intent.getStringExtra(EXTRA_CALL_ID) ?: return START_STICKY
-                if (PhoneRuntime.core?.isIncoming(callId) != true) {
+                val callId = intent.getStringExtra(EXTRA_CALL_ID)
+                if (callId == null || PhoneRuntime.core?.isIncoming(callId) != true) {
                     showCurrentNotification()
                     return START_STICKY
                 }
@@ -335,8 +340,8 @@ class PhoneCallService : Service() {
                 return START_STICKY
             }
             ACTION_ACTIVE -> {
-                val callId = intent.getStringExtra(EXTRA_CALL_ID) ?: return START_STICKY
-                if (PhoneRuntime.core?.hasCall(callId) != true) {
+                val callId = intent.getStringExtra(EXTRA_CALL_ID)
+                if (callId == null || PhoneRuntime.core?.hasCall(callId) != true) {
                     showCurrentNotification()
                     return START_STICKY
                 }
@@ -368,6 +373,7 @@ class PhoneCallService : Service() {
                 return if (hasEnabledAccounts()) START_STICKY else START_NOT_STICKY
             }
             else -> {
+                showReady()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -509,16 +515,23 @@ class PhoneCallService : Service() {
         wakeLock = null
         wifiLock?.let { if (it.isHeld) it.release() }
         wifiLock = null
-        audioManager?.let { audio ->
-            unregisterAudioCallbacks(audio)
-            AudioRouteHelper.clearRoute(applicationContext)
+        val activeAudio = audioManager
+        if (activeAudio != null) {
+            unregisterAudioCallbacks(activeAudio)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                focusRequest?.let { audio.abandonAudioFocusRequest(it) }
+                focusRequest?.let { activeAudio.abandonAudioFocusRequest(it) }
             } else {
                 @Suppress("DEPRECATION")
-                audio.abandonAudioFocus(focusListener)
+                activeAudio.abandonAudioFocus(focusListener)
             }
-            audio.mode = AudioManager.MODE_NORMAL
+        }
+        // Always clear speaker/BT route & restore MODE_NORMAL even if speaker was toggled before startCallAudio().
+        runCatching { AudioRouteHelper.clearRoute(applicationContext) }
+        runCatching {
+            val sysAudio = activeAudio ?: applicationContext.getSystemService(AudioManager::class.java)
+            if (sysAudio != null && sysAudio.mode != AudioManager.MODE_NORMAL) {
+                sysAudio.mode = AudioManager.MODE_NORMAL
+            }
         }
         PhoneRuntime.core?.resetCallAudioState()
         PhoneRuntime.core?.emitAudioRoutes(AudioRouteHelper.listAvailableRoutes(applicationContext))

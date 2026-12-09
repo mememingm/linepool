@@ -70,6 +70,10 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
           `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pool.shop_id]);
         await refillPool(client, pricing, sellable?.count ?? 0);
       }
+      if (this.environment.siteId === 'duplex') {
+        await client.query(`DELETE FROM duplex_mms_media
+          WHERE id IN (SELECT id FROM duplex_mms_media WHERE expires_at<=now() LIMIT 200)`);
+      }
     });
     await this.duplexVoice?.sweepExpiredLeaseClients();
   }

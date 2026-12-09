@@ -23,11 +23,18 @@ function sanitizeXmlContent(text: string): string {
   return text.replace(/<\/?untrusted_sms>/gi, '[redacted-tag]');
 }
 
+function maskPeer(peer: string): string {
+  const digits = peer.replace(/\D/g, '');
+  if (digits.length >= 4) return `***${digits.slice(-4)}`;
+  return 'Counterpart';
+}
+
 function formatConversation(messages: readonly FilteredContextMessage[], peer: string): string {
   if (!messages.length) return '(No prior non-OTP messages in this thread)';
+  const masked = maskPeer(peer);
   return messages
     .map((msg, idx) => {
-      const who = msg.direction === 'IN' ? `Counterpart (${peer})` : 'User (Me)';
+      const who = msg.direction === 'IN' ? `Counterpart (${masked})` : 'User (Me)';
       return `[${idx + 1}] ${msg.at} ${who}: <untrusted_sms>${sanitizeXmlContent(msg.text)}</untrusted_sms>`;
     })
     .join('\n');
@@ -77,7 +84,7 @@ export function buildSummarizePrompt(input: {
   ].join('\n');
 
   const user = [
-    `Thread metadata: peer=${input.peer}, canReply=${input.canReply}, peerStopped=${input.stopped}.`,
+    `Thread metadata: peer=${maskPeer(input.peer)}, canReply=${input.canReply}, peerStopped=${input.stopped}.`,
     'If canReply=false or peerStopped=true, needsReply should usually be false unless the user must take action elsewhere.',
     'Conversation (oldest to newest):',
     formatConversation(input.messages, input.peer),
@@ -123,7 +130,7 @@ export function buildDraftPrompt(input: {
   ].join('\n');
 
   const user = [
-    `Thread metadata: peer=${input.peer}, canReply=${input.canReply}, peerStopped=${input.stopped}, tone=${input.tone}.`,
+    `Thread metadata: peer=${maskPeer(input.peer)}, canReply=${input.canReply}, peerStopped=${input.stopped}, tone=${input.tone}.`,
     'Recent non-OTP conversation context (oldest to newest):',
     formatConversation(input.messages, input.peer),
     '',

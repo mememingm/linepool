@@ -345,6 +345,7 @@ export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
         body: JSON.stringify({
           model,
           temperature: 0.1,
+          max_tokens: 600,
           response_format: { type: 'json_object' },
           messages,
         }),

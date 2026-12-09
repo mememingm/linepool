@@ -142,7 +142,7 @@ class _DxNewMessageScreenState extends State<DxNewMessageScreen> {
     final draft = await showDxFastSheet<String>(
       context: context,
       barrierColor: c.scrim,
-      builder: (_) => _DxComposeAiSheet(store: widget.store, peerHint: _toCtrl.text.trim(), colors: c),
+      builder: (_) => _DxComposeAiSheet(store: widget.store, peerHint: _toCtrl.text.trim(), leaseId: _leaseId, colors: c),
     );
     if (!mounted || draft == null || draft.trim().isEmpty) return;
     _bodyCtrl.text = draft.trim();
@@ -408,9 +408,10 @@ class _DxNewMessageScreenState extends State<DxNewMessageScreen> {
 }
 
 class _DxComposeAiSheet extends StatefulWidget {
-  const _DxComposeAiSheet({required this.store, required this.peerHint, required this.colors});
+  const _DxComposeAiSheet({required this.store, required this.peerHint, required this.leaseId, required this.colors});
   final DxStore store;
   final String peerHint;
+  final String? leaseId;
   final DxColors colors;
   @override State<_DxComposeAiSheet> createState() => _DxComposeAiSheetState();
 }
@@ -431,7 +432,7 @@ class _DxComposeAiSheetState extends State<_DxComposeAiSheet> {
     HapticFeedback.selectionClick();
     setState(() { _busy = true; _error = null; });
     try {
-      final res = await widget.store.draftForPeer(widget.peerHint, intentZh: intent, tone: _tone);
+      final res = await widget.store.draftForPeer(widget.peerHint, leaseId: widget.leaseId, intentZh: intent, tone: _tone);
       if (!mounted) return;
       HapticFeedback.lightImpact();
       setState(() => _draft = res);

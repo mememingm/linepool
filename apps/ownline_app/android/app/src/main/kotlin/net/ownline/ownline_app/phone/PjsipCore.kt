@@ -114,6 +114,7 @@ class PjsipCore(private val emitEvent: (Map<String, Any?>) -> Unit) {
     }
 
     fun syncAccounts(accounts: List<StoredSipAccount>, registerNow: Boolean, forceKey: String? = null) {
+        val previousOrder = storedOrder
         storedOrder = accounts.filter { it.leaseActive }
         val anySelfSigned = storedOrder.any { it.enabled && it.allowSelfSignedTls }
         val anyNullAudio = storedOrder.any { it.enabled && it.nullAudio }
@@ -144,8 +145,20 @@ class PjsipCore(private val emitEvent: (Map<String, Any?>) -> Unit) {
         }
         for (sipKey in keysToRemove) {
             val existing = managedAccounts.remove(sipKey) ?: continue
-            val call = synchronized(callLock) { activeCall?.takeIf { it.accountKey == existing.stored.accountKey } }
-            if (call != null) hangup(call.callUid)
+            val groupKeys = buildSet {
+                add(existing.stored.accountKey)
+                previousOrder.filter { it.sipTransportKey() == sipKey }.forEach { add(it.accountKey) }
+                enabledBySipKey[sipKey]?.forEach { add(it.accountKey) }
+            }
+            val call = synchronized(callLock) {
+                activeCall?.takeIf { it.accountKey in groupKeys && !it.disconnected }
+                    ?.also { it.localHangupRequested = true }
+            }
+            if (call != null) {
+                ensurePjThread("main")
+                runCatching { call.hangup(CallOpParam(true)) }
+                forceClearCall(call, reason = "Account removed", deleteNow = true)
+            }
             destroyAccount(existing.account)
         }
 
@@ -561,7 +574,7 @@ class PjsipCore(private val emitEvent: (Map<String, Any?>) -> Unit) {
         }
     }
 
-    private fun forceClearCall(call: PjsipCall, code: Int? = null, reason: String? = null) {
+    private fun forceClearCall(call: PjsipCall, code: Int? = null, reason: String? = null, deleteNow: Boolean = false) {
         var localHangup = false
         var reasonsSnapshot: List<String> = emptyList()
         var hadRinging = false
@@ -593,9 +606,14 @@ class PjsipCore(private val emitEvent: (Map<String, Any?>) -> Unit) {
         if (code != null) payload["code"] = code
         if (!reason.isNullOrBlank()) payload["reason"] = reason
         emit(payload)
-        main.post {
+        if (deleteNow) {
             ensurePjThread("main")
             runCatching { call.delete() }
+        } else {
+            main.post {
+                ensurePjThread("main")
+                runCatching { call.delete() }
+            }
         }
     }
 

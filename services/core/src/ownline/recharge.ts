@@ -699,6 +699,9 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         await client.query("UPDATE users SET account_status='DISABLED' WHERE id=$1 AND role='USER'", [initial.user_id]);
         await client.query('DELETE FROM sessions WHERE user_id=$1', [initial.user_id]);
         await client.query('DELETE FROM password_reset_tokens WHERE user_id=$1', [initial.user_id]);
+        if (siteId === 'duplex') {
+          await client.query('UPDATE ownline_leases SET sip_revoked_at=NULL,sip_revoke_retry_at=now() WHERE user_id=$1', [initial.user_id]);
+        }
       }
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,

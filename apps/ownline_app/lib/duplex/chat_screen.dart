@@ -838,15 +838,30 @@ class _MessageBubble extends StatelessWidget {
           else if (isFailed)
             Padding(
               padding: const EdgeInsets.only(top: 6, right: 2),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
-                decoration: _box(c.glassStrong, DxRadius.pill, c.red.withValues(alpha: 0.42)),
-                child: Row(mainAxisSize: MainAxisSize.min, children: [
-                  Icon(Icons.error_outline_rounded, size: 13, color: c.red),
-                  const SizedBox(width: 5),
-                  Flexible(child: Text('${l.sendFailed} · ${msg.errorText ?? l.failedDesc}', maxLines: 2, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkSoft, semi: true))),
-                ]),
-              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                DxPress(
+                  onTap: onRetry,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                    decoration: _box(c.focalBg, DxRadius.pill),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.refresh_rounded, size: 12.5, color: c.focalInk),
+                      const SizedBox(width: 4),
+                      Text(l.retry, style: DxType.meta(c.focalInk, semi: true)),
+                    ]),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Flexible(child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                  decoration: _box(c.glassStrong, DxRadius.pill, c.red.withValues(alpha: 0.42)),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(Icons.error_outline_rounded, size: 13, color: c.red),
+                    const SizedBox(width: 5),
+                    Flexible(child: Text('${l.sendFailed} · ${msg.errorText ?? l.failedDesc}', maxLines: 2, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkSoft, semi: true))),
+                  ]),
+                )),
+              ]),
             )
           else if (showStatus && msg.isOut && (msg.status == DxMsgStatus.sent || isDelivered))
             _statusPill(c, isDelivered ? c.green.withValues(alpha: 0.42) : c.rim, [

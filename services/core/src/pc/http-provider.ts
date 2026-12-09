@@ -81,7 +81,7 @@ export class PcHttpProvider {
           throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, Number.isFinite(retry) && retry > 0 ? Math.min(retry, 300) : undefined);
         }
         const error = z.object({ error: z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{0,119}$/) }) }).safeParse(body);
-        throw new PcHttpFailure(response.status >= 400 && response.status < 500 ? 'REJECTED' : 'UNKNOWN',
+        throw new PcHttpFailure(response.status >= 400 && response.status < 500 && response.status !== 408 ? 'REJECTED' : 'UNKNOWN',
           error.success ? error.data.error.code : 'PC_REQUEST_FAILED', response.status);
       }
       return body;
@@ -250,9 +250,14 @@ export class PcHttpProvider {
   }
   /** PinClode Application API: download inbound MMS media bytes using webhook `downloadPath`. */
   async downloadMmsMedia(accessToken: string, downloadPath: string): Promise<{ bytes: Buffer; contentType: string }> {
-    if (!downloadPath.startsWith('/')) throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
+    if (!downloadPath.startsWith('/') || downloadPath.startsWith('//') || downloadPath.includes('\\') || downloadPath.includes('..')) {
+      throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
+    }
     const origin = new URL(this.smsBaseUrl() ?? this.environment.values.PC_BASE_URL ?? '').origin;
     const url = new URL(downloadPath, origin);
+    if (url.origin !== origin || !/^\/api\/[A-Za-z0-9/_\-.%]+$/.test(url.pathname)) {
+      throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
     try {

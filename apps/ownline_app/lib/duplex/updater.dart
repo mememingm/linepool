@@ -27,10 +27,11 @@ class DxAppRelease {
     final uri = Uri.tryParse(url), baseUri = Uri.tryParse(expectedBaseUrl);
     if (uri == null || baseUri == null || uri.scheme != 'https' || uri.host != baseUri.host) return null;
     final sum = j['sha256'];
+    if (sum is! String || !DxUpdater._reSha256.hasMatch(sum)) return null;
     return DxAppRelease._(
       code: code, name: name, url: uri, notes: (j['notes'] as String?) ?? '',
       minCode: (j['minVersionCode'] as int?) ?? 0,
-      sha256: sum is String && DxUpdater._reSha256.hasMatch(sum) ? sum : null,
+      sha256: sum,
     );
   }
 }

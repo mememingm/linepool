@@ -541,7 +541,7 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
     HapticFeedback.selectionClick();
     setState(() => _polishingDirect = true);
     try {
-      final res = await widget.store.draftForPeer('+10000000000', intentZh: text, tone: 'NATURAL');
+      final res = await widget.store.draftForPeer('+10000000000', leaseId: _leaseId, intentZh: text, tone: 'NATURAL');
       if (!mounted) return;
       _directCtrl.text = res.draftEn;
       HapticFeedback.lightImpact();
@@ -1248,7 +1248,7 @@ class _DxStandaloneAiPageState extends State<_DxStandaloneAiPage> {
     HapticFeedback.selectionClick();
     setState(() { _busy = true; _error = null; });
     try {
-      final res = await widget.store.draftForPeer(_toCtrl.text.trim(), intentZh: intent, tone: _tone);
+      final res = await widget.store.draftForPeer(_toCtrl.text.trim(), leaseId: _leaseId, intentZh: intent, tone: _tone);
       if (!mounted) return;
       HapticFeedback.lightImpact();
       setState(() {
@@ -1314,7 +1314,7 @@ class _DxStandaloneAiPageState extends State<_DxStandaloneAiPage> {
 
   @override
   Widget build(BuildContext context) {
-    final c = widget.colors, zh = widget.store.zh, canSend = widget.store.activeLineOrNull?.canSend ?? false;
+    final c = widget.colors, zh = widget.store.zh, canSend = (_leaseId == null ? widget.store.activeLineOrNull : widget.store.lineForLease(_leaseId))?.canSend ?? false;
     return DxManusPage(
       c: c,
       title: zh ? 'AI 随手起草英文' : 'AI Quick Draft',

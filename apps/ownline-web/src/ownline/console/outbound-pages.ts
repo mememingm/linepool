@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useLoad } from '../ui';
 
 type Page<T> = { items: T[]; nextCursor: string | null };
@@ -11,6 +11,10 @@ export function useOutboundPages<T extends { id: string; createdAt: string }>(
   const [request, setRequest] = useState({ scope, pages: 1 });
   const pages = request.scope === scope ? request.pages : 1;
   const tail = useRef<{ scope: string; pages: number; row: T } | null>(null);
+  useEffect(() => {
+    tail.current = null;
+    setRequest(prev => (prev.scope === scope && prev.pages === 1 ? prev : { scope, pages: 1 }));
+  }, [scope]);
   const result = useLoad(async signal => {
     const rows = new Map<string, T>();
     let cursor: string | null = null;

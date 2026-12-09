@@ -106,6 +106,8 @@ export function filterThreadForCopilot(
   options: { messageIds?: readonly string[]; maxMessages?: number } = {},
 ): ThreadFilterResult {
   const maxMessages = options.maxMessages ?? 15;
+  const maxMessageChars = 1000;
+  const maxTotalChars = 6000;
   const idFilter = options.messageIds ? new Set(options.messageIds) : null;
 
   // Consider explicit selection or the latest 40 items so OTP stripping covers recent bursts.
@@ -118,17 +120,27 @@ export function filterThreadForCopilot(
   const safe: FilteredContextMessage[] = [];
 
   for (const item of candidates) {
-    const text = item.text.trim();
-    if (!text) continue;
+    const rawText = item.text.trim();
+    if (!rawText) continue;
     inspectedCount += 1;
-    if (isOtpSms(text)) {
+    if (isOtpSms(rawText)) {
       filteredOtpCount += 1;
       continue;
     }
+    const text = rawText.length > maxMessageChars ? `${rawText.slice(0, maxMessageChars)}…` : rawText;
     safe.push({ id: item.id, direction: item.direction, text, at: item.at });
   }
 
-  const trimmed = safe.slice(-maxMessages);
+  const latest = safe.slice(-maxMessages);
+  const trimmed: FilteredContextMessage[] = [];
+  let charBudget = maxTotalChars;
+  for (let i = latest.length - 1; i >= 0; i -= 1) {
+    const msg = latest[i]!;
+    if (charBudget <= 0) break;
+    const clipped = msg.text.length > charBudget ? `${msg.text.slice(0, charBudget)}…` : msg.text;
+    trimmed.unshift({ ...msg, text: clipped });
+    charBudget -= clipped.length;
+  }
   const promptInjectionDetected = trimmed.some(msg => msg.direction === 'IN' && hasPromptInjection(msg.text));
 
   return {
