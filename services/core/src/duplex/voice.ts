@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import type { PoolClient } from 'pg';
 import { lockOwnlineNumber, type SqlClient } from '../ownline/commerce-common.js';
+import { includesCapability } from './capabilities.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { safeErrorDetails } from '../error-summary.js';
@@ -118,6 +119,8 @@ type LeaseVoiceContext = {
   phoneNumber: string;
   capabilityTier: string;
   active: boolean;
+  authKind: string;
+  accountStatus: string;
   accessToken: string | null;
 };
 
@@ -159,12 +162,14 @@ export class DuplexVoiceService {
     const sql: SqlClient = client ?? this.db;
     const { rows: [row] } = await sql.query<{
       id: string; user_id: string; number_id: string; phone_number: string;
-      capability_tier: string; active: boolean; access_token: string | null;
+      capability_tier: string; active: boolean; auth_kind: string; account_status: string; access_token: string | null;
     }>(`SELECT l.id, l.user_id, l.number_id, n.phone_number, l.capability_tier,
           (l.status='ACTIVE' AND l.expires_at>clock_timestamp()) AS active,
+          u.auth_kind, u.account_status,
           CASE WHEN a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()+interval '30 seconds'
             THEN a.access_token ELSE NULL END AS access_token
         FROM ownline_leases l
+        JOIN users u ON u.id=l.user_id
         JOIN phone_numbers n ON n.id=l.number_id
         JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='duplex' AND a.provider='pingcode'
         WHERE l.id=$1 AND l.user_id=$2${client ? ' FOR UPDATE OF l' : ''}`,
@@ -177,6 +182,8 @@ export class DuplexVoiceService {
       phoneNumber: row.phone_number,
       capabilityTier: row.capability_tier,
       active: row.active,
+      authKind: row.auth_kind,
+      accountStatus: row.account_status,
       accessToken: row.access_token,
     };
   }
@@ -198,6 +205,26 @@ export class DuplexVoiceService {
   async status(userId: string, leaseId: string) {
     this.requireSite();
     const ctx = await this.leaseContext(userId, leaseId);
+    // Never query live carrier voice status for an expired/released lease or non-VOICE tier (prevents tenant leakage & unauthorized voice use).
+    if (!ctx.active || ctx.accountStatus !== 'ACTIVE' || !includesCapability(ctx.capabilityTier, 'VOICE')) {
+      return {
+        leaseId: ctx.leaseId,
+        active: false,
+        phoneNumber: ctx.phoneNumber,
+        voiceNumberId: 0,
+        status: 'inactive',
+        carrier: null,
+        grantState: 'inactive',
+        gatewayStatus: 'offline',
+        busy: false,
+        canDial: false,
+        voiceEnabled: false,
+        allowOutbound: false,
+        allowExternalClients: false,
+        numberSuspended: false,
+        client: null,
+      };
+    }
     const token = this.requireToken(ctx);
     const clientId = leaseVoiceClientId(ctx.leaseId);
     try {
@@ -253,7 +280,12 @@ export class DuplexVoiceService {
     return this.db.transaction(async client => {
       await lockOwnlineNumber(client, numberId);
       const ctx = await this.leaseContext(userId, leaseId, client);
+      if (ctx.authKind !== 'LOCAL') throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
+      if (ctx.accountStatus !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
       if (!ctx.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+      if (!includesCapability(ctx.capabilityTier, 'VOICE')) {
+        throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include voice calling');
+      }
       const token = this.requireToken(ctx);
       const clientId = leaseVoiceClientId(ctx.leaseId);
       const tail = ctx.phoneNumber.slice(-4);
@@ -319,7 +351,12 @@ export class DuplexVoiceService {
     return this.db.transaction(async client => {
       await lockOwnlineNumber(client, numberId);
       const ctx = await this.leaseContext(userId, leaseId, client);
+      if (ctx.authKind !== 'LOCAL') throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
+      if (action === 'resume' && ctx.accountStatus !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
       if (action === 'resume' && !ctx.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+      if (action === 'resume' && !includesCapability(ctx.capabilityTier, 'VOICE')) {
+        throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include voice calling');
+      }
       const token = this.requireToken(ctx);
       const clientId = leaseVoiceClientId(ctx.leaseId);
       try {
@@ -404,26 +441,37 @@ export class DuplexVoiceService {
   async sweepExpiredLeaseClients() {
     if (this.environment.siteId !== 'duplex') return;
     const { rows } = await this.db.query<{ id: string; number_id: string }>(`SELECT l.id,l.number_id
-      FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+      FROM ownline_leases l
+      JOIN users u ON u.id=l.user_id
+      JOIN phone_numbers n ON n.id=l.number_id
       JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='duplex' AND a.provider='pingcode'
-      WHERE l.status IN ('HELD','RELEASED') AND l.expires_at<=now()
-        AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at)
+      WHERE (
+          (l.status IN ('HELD','RELEASED') AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at))
+          OR (u.account_status<>'ACTIVE' AND l.sip_revoked_at IS NULL)
+          OR (l.capability_tier<>'VOICE' AND l.sip_revoked_at IS NULL
+              AND EXISTS(SELECT 1 FROM duplex_order_capabilities c WHERE c.lease_id=l.id AND c.code='VOICE'))
+        )
         AND l.sip_revoke_retry_at<=now()
-      ORDER BY (l.status='HELD') DESC,l.sip_revoke_retry_at,l.expires_at,l.id LIMIT 20`);
+      ORDER BY (u.account_status<>'ACTIVE') DESC,(l.status='HELD') DESC,l.sip_revoke_retry_at,l.expires_at,l.id LIMIT 20`);
     for (const lease of rows) {
       try {
         await this.db.transaction(async client => {
           await lockOwnlineNumber(client, lease.number_id);
-          const due = await client.query(`SELECT 1 FROM ownline_leases WHERE id=$1 AND status IN ('HELD','RELEASED')
-            AND expires_at<=now() AND (sip_revoked_at IS NULL OR sip_revoked_at<expires_at)
-            AND sip_revoke_retry_at<=now() FOR UPDATE`, [lease.id]);
+          const due = await client.query(`SELECT 1 FROM ownline_leases l JOIN users u ON u.id=l.user_id
+            WHERE l.id=$1 AND (
+              (l.status IN ('HELD','RELEASED') AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at))
+              OR (u.account_status<>'ACTIVE' AND l.sip_revoked_at IS NULL)
+              OR (l.capability_tier<>'VOICE' AND l.sip_revoked_at IS NULL
+                  AND EXISTS(SELECT 1 FROM duplex_order_capabilities c WHERE c.lease_id=l.id AND c.code='VOICE'))
+            )
+            AND l.sip_revoke_retry_at<=now() FOR UPDATE OF l`, [lease.id]);
           if (!due.rowCount) return;
           await this.revokeNumberClients(client, lease.number_id, [lease.id]);
           await client.query('UPDATE ownline_leases SET sip_revoked_at=clock_timestamp() WHERE id=$1', [lease.id]);
         });
       } catch (error) {
         await this.db.query(`UPDATE ownline_leases SET sip_revoke_retry_at=now()+interval '5 minutes'
-          WHERE id=$1 AND status IN ('HELD','RELEASED') AND (sip_revoked_at IS NULL OR sip_revoked_at<expires_at)`, [lease.id]);
+          WHERE id=$1`, [lease.id]);
         console.warn('Duplex SIP revocation will retry', { leaseId: lease.id, ...safeErrorDetails(error) });
       }
     }

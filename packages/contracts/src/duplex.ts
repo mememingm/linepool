@@ -8,9 +8,9 @@ const timestamp = z.string().datetime({ offset: true });
 const uuid = z.string().uuid();
 const usPhone = z.string().regex(/^\+1[2-9]\d{2}[2-9]\d{6}$/);
 
-// ---------------------------------------------------------------- capability tiers (migration 077)
-/** Cumulative: SEND includes RECEIVE, MMS includes SEND, VOICE includes MMS. */
-export const duplexCapabilityCodeSchema = z.enum(['RECEIVE', 'SEND', 'MMS', 'VOICE']);
+// ---------------------------------------------------------------- capability tiers (migration 077, 087)
+/** Cumulative: SEND includes RECEIVE, MMS includes SEND, MMS_VOICE includes MMS (+ audio MMS), VOICE includes MMS_VOICE (+ SIP calling). */
+export const duplexCapabilityCodeSchema = z.enum(['RECEIVE', 'SEND', 'MMS', 'MMS_VOICE', 'VOICE']);
 export type DuplexCapabilityCode = z.infer<typeof duplexCapabilityCodeSchema>;
 /** A tier the shop offers. `surchargePer30d` is added to the plan price, prorated by the days sold (wallet cents). */
 export const duplexCapabilityOfferSchema = z.object({
@@ -177,11 +177,11 @@ export const duplexAdminTierShopSchema = z.object({
   tiers: z.array(duplexCapabilityOfferSchema),
 });
 export type DuplexAdminTierShop = z.infer<typeof duplexAdminTierShopSchema>;
-/** PUT /api/duplex/admin/tiers/:shopId — all four tiers at once. RECEIVE is always $0 and purchasable. */
+/** PUT /api/duplex/admin/tiers/:shopId — all five tiers at once. RECEIVE is always $0 and purchasable. */
 export const duplexAdminTiersInputSchema = z.strictObject({
   tiers: z.array(z.strictObject({ code: duplexCapabilityCodeSchema, surchargePer30d: z.number().int().min(0).max(100000),
-    purchasable: z.boolean() })).length(4)
-    .refine(list => new Set(list.map(t => t.code)).size === 4, 'Each tier exactly once')
+    purchasable: z.boolean() })).length(5)
+    .refine(list => new Set(list.map(t => t.code)).size === 5, 'Each tier exactly once')
     .refine(list => list.every(t => t.code !== 'RECEIVE' || (t.surchargePer30d === 0 && t.purchasable)), 'RECEIVE is free and always on'),
   reason: z.string().trim().min(3).max(200),
 });

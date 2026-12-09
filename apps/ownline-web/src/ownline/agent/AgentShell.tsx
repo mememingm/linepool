@@ -79,8 +79,9 @@ export const STATUS: Record<OwnlineNumberStatus, { label: string; tone: Tone }> 
 const TIER_LABEL: Record<DuplexCapabilityCode, { label: string; tone: Tone }> = {
   RECEIVE: { label: L('只收码', 'Receive'), tone: 'mute' },
   SEND: { label: L('双向收发', 'Two-way'), tone: 'seal' },
-  MMS: { label: '+ MMS', tone: 'info' },
-  VOICE: { label: '+ Voice', tone: 'ok' },
+  MMS: { label: L('彩信图文', 'MMS'), tone: 'info' },
+  MMS_VOICE: { label: L('彩信+语音', 'MMS + Voice msg'), tone: 'info' },
+  VOICE: { label: L('全能含通话', 'Full + Call'), tone: 'ok' },
 };
 
 const UNAVAILABLE: Record<NonNullable<AgentNumber['unavailableReason']>, { label: string; hint: string }> = {

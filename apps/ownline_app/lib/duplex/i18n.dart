@@ -154,7 +154,27 @@ class DxL {
   String get tRecvCapabilityDesc => zh ? '验证码与收信' : 'OTP & incoming SMS';
   String get tBothShort => zh ? '双向收发' : 'Two-Way SMS';
   String get tBothCapabilityDesc => zh ? '收码 + 美国双向发短信' : 'OTP + US 2-way SMS';
-  String get futureTiersNote => zh ? '彩信与语音通话档即将开放' : 'MMS & Voice tiers coming soon';
+  String get tMmsShort => zh ? '彩信图文' : 'MMS';
+  String get tMmsCapabilityDesc => zh ? '收发短信 + 彩信图文' : '2-way SMS + MMS photos';
+  String get tMmsVoiceShort => zh ? '彩信语音' : 'MMS Voice';
+  String get tMmsVoiceCapabilityDesc => zh ? '收发短信 + 彩信图文 + 彩信语音' : 'SMS + MMS photos & voice notes';
+  String get tVoiceShort => zh ? '全能通话' : 'Voice Call';
+  String get tVoiceCapabilityDesc => zh ? '彩信图文 + 彩信语音 + 拨打接听电话' : 'MMS + voice notes + SIP calling';
+  String tierShort(String code) => switch (code.toUpperCase()) {
+    'VOICE' => tVoiceShort,
+    'MMS_VOICE' => tMmsVoiceShort,
+    'MMS' => tMmsShort,
+    'SEND' => tBothShort,
+    _ => tRecvShort,
+  };
+  String tierDesc(String code) => switch (code.toUpperCase()) {
+    'VOICE' => tVoiceCapabilityDesc,
+    'MMS_VOICE' => tMmsVoiceCapabilityDesc,
+    'MMS' => tMmsCapabilityDesc,
+    'SEND' => tBothCapabilityDesc,
+    _ => tRecvCapabilityDesc,
+  };
+  String get futureTiersNote => zh ? '更多高阶档位可在续租时随时切换升级' : 'More tiers can be upgraded on renewal';
   String get annualDealTag => zh ? '年付特惠' : 'Annual Value';
   String get currentBalanceLabel => zh ? '当前账户余额' : 'Account Balance';
   String renewValidityAdd(int days) => zh ? '续租后有效期增加 +$days 天' : 'Adds +${days}d validity';

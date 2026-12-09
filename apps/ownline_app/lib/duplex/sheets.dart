@@ -23,7 +23,10 @@ String dxUsd(int cents) => '\$${(cents / 100.0).toStringAsFixed(2)}';
 
 const List<DxCapabilityOfferDto> kDxDefaultCaps = [
   DxCapabilityOfferDto(code: 'RECEIVE', surchargePer30d: 0, purchasable: true),
-  DxCapabilityOfferDto(code: 'SEND', surchargePer30d: 200, purchasable: true),
+  DxCapabilityOfferDto(code: 'SEND', surchargePer30d: 0, purchasable: true),
+  DxCapabilityOfferDto(code: 'MMS', surchargePer30d: 0, purchasable: true),
+  DxCapabilityOfferDto(code: 'MMS_VOICE', surchargePer30d: 0, purchasable: true),
+  DxCapabilityOfferDto(code: 'VOICE', surchargePer30d: 0, purchasable: true),
 ];
 
 BoxDecoration dxBox(Color? bg, {double r = 16, Color? border, double bw = 1, List<BoxShadow>? shadow, bool circle = false}) => BoxDecoration(
@@ -173,23 +176,27 @@ Widget dxCapabilityGrid({
 }) {
   final caps = allCaps.where((x) => x.purchasable).toList();
   if (caps.isEmpty) return const SizedBox.shrink();
+  final recCode = caps.any((x) => x.code.toUpperCase() == 'VOICE')
+      ? 'VOICE'
+      : (caps.any((x) => x.code.toUpperCase() == 'MMS') ? 'MMS' : 'SEND');
   return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
     _pairGrid([
       for (final cap in caps)
         (() {
-          final sel = selectedCap?.code == cap.code, isSend = cap.code.toUpperCase() == 'SEND';
+          final code = cap.code.toUpperCase();
+          final sel = selectedCap?.code == cap.code;
           final isCur = currentCode != null && currentCode == cap.code;
           final sur = cap.surchargeForDays(selectedPlan?.days ?? 30), total = (selectedPlan?.points ?? 0) + sur;
           return _selectCard(
             c, sel: sel, minH: 112, pad: const EdgeInsets.all(14), onTap: () => onSelect(cap),
             header: [
-              Text(isSend ? l.tBothShort : l.tRecvShort, style: DxType.sub(c.ink, semi: true)),
+              Text(l.tierShort(code), style: DxType.sub(c.ink, semi: true)),
               if (isCur) _tag(l.currentTag, c.inkSoft, c.field)
-              else if (showRecommended && isSend) _tag(l.zh ? '推荐' : 'Best', c.accent, c.accent.withValues(alpha: 0.14)),
+              else if (showRecommended && code == recCode) _tag(l.zh ? '推荐' : 'Best', c.accent, c.accent.withValues(alpha: 0.14)),
             ],
             body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               const SizedBox(height: 6),
-              Text(isSend ? l.tBothCapabilityDesc : l.tRecvCapabilityDesc, maxLines: 2, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkMuted)),
+              Text(l.tierDesc(code), maxLines: 2, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkMuted)),
               const SizedBox(height: 10),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
                 Text(dxUsd(total), style: DxType.title(c.ink, mono: true)),
@@ -427,7 +434,7 @@ Future<void> showDxLineSwitcherMorph(BuildContext context, DxStore store, DxColo
                         child: Text(store.lines[i].full, maxLines: 1, style: DxType.sub(i == store.activeLineIdx ? c.ink : c.inkSoft, semi: i == store.activeLineIdx).copyWith(fontFamily: 'JetBrainsMono')),
                       )),
                       const SizedBox(width: 8),
-                      Text(store.lines[i].isRecvOnly ? l.tierRecv : l.tierBoth, style: DxType.meta(c.inkMuted)),
+                      Text(l.tierShort(dxCodeFromTier(store.lines[i].tier)), style: DxType.meta(c.inkMuted)),
                     ]),
                   ),
                 ),
@@ -867,7 +874,7 @@ class _DxBuyLineWizardState extends State<_DxBuyLineWizard> {
     final hold = _hold, plan = _selectedPlan, cap = _selectedCap;
     if (hold == null || plan == null || cap == null) return const SizedBox.shrink();
     final l = store.l, act = _payStage == 3, costUsd = _totalCents / 100.0, enough = store.balanceTotal + 0.001 >= costUsd;
-    final tierName = cap.code.toUpperCase() == 'SEND' ? l.tBothShort : l.tRecvShort;
+    final tierName = l.tierShort(cap.code);
 
     return SingleChildScrollView(
       physics: const BouncingScrollPhysics(),
@@ -975,7 +982,7 @@ class _DxOrdersPageState extends State<_DxOrdersPage> {
               child: _tab == 0
                   ? buildList(rows.length, Icons.receipt_long_outlined, store.zh ? '暂无订单记录' : 'No orders yet', (_, i) {
                       final o = rows[i];
-                      final kind = switch (o.kind) { 'RENEW' => store.zh ? '续租' : 'Renew', 'SMS_PACK' => store.zh ? '短信包' : 'SMS Pack', 'HOLD_EXTEND' => store.zh ? '保号' : 'Hold', _ => o.tier == DxTier.recvOnly ? l.tierRecv : l.tierBoth };
+                      final kind = switch (o.kind) { 'RENEW' => store.zh ? '续租' : 'Renew', 'SMS_PACK' => store.zh ? '短信包' : 'SMS Pack', 'HOLD_EXTEND' => store.zh ? '保号' : 'Hold', _ => l.tierShort(dxCodeFromTier(o.tier)) };
                       return _ledgerRow(c, o.number, '${o.id} · $kind · ${store.zh ? o.timeZh : o.timeEn}', '\$${o.amountUsd.toStringAsFixed(2)}', titleMono: true);
                     })
                   : buildList(txs.length, Icons.account_balance_wallet_outlined, store.zh ? '暂无余额变动记录' : 'No wallet transactions yet', (_, i) {

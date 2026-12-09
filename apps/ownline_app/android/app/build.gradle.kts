@@ -6,16 +6,22 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Release signing key: android/key.properties (git-ignored; backup in D:/工作文档/ownline/签名/).
-// Every update must be signed with this same key, or phones refuse to install it over the old version.
+// Release signing keys (git-ignored; backup in D:/工作文档/ownline/签名/):
+// - OwnLine:  android/key.properties
+// - NoonPing: android/noonping-key.properties
+// Every update must be signed with the same key, or phones refuse to install it over the old version.
 val keystoreProperties = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.reader(Charsets.UTF_8).use { load(it) }
 }
+val noonpingKeystoreProperties = Properties().apply {
+    val f = rootProject.file("noonping-key.properties")
+    if (f.exists()) f.reader(Charsets.UTF_8).use { load(it) }
+}
 
 // NoonPing App build (DUPLEX_APP=1): installs side-by-side with OwnLine as "NoonPing"
-// (com.noonping.app), debug-signed so OwnLine's release key is never touched.
-// Build: DUPLEX_APP=1 flutter build apk --release --target-platform android-arm64 -t lib/main_duplex.dart
+// (com.noonping.app), signed with its own dedicated release keystore so OwnLine's key is never touched.
+// Build: DUPLEX_APP=1 flutter build apk --release --target-platform android-arm64 --dart-define=API_BASE=https://noonping.com -t lib/main_duplex.dart
 val duplexApp = System.getenv("DUPLEX_APP") == "1"
 
 android {
@@ -73,13 +79,19 @@ android {
             storeFile = (keystoreProperties["storeFile"] as String?)?.let { file(it) }
             storePassword = keystoreProperties["storePassword"] as String?
         }
+        create("noonpingRelease") {
+            keyAlias = noonpingKeystoreProperties["keyAlias"] as String?
+            keyPassword = noonpingKeystoreProperties["keyPassword"] as String?
+            storeFile = (noonpingKeystoreProperties["storeFile"] as String?)?.let { file(it) }
+            storePassword = noonpingKeystoreProperties["storePassword"] as String?
+        }
     }
 
     buildTypes {
         release {
             if (duplexApp) proguardFiles("proguard-pjsip.pro")
-            // Without key.properties the build fails instead of silently falling back to the debug key.
-            signingConfig = signingConfigs.getByName(if (duplexApp) "debug" else "release")
+            // Without the matching key properties file, the build fails instead of silently falling back to debug.
+            signingConfig = signingConfigs.getByName(if (duplexApp) "noonpingRelease" else "release")
         }
     }
 }

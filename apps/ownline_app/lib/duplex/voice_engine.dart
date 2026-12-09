@@ -64,6 +64,7 @@ class DxVoiceEngine extends ChangeNotifier {
   DxLine? _activeLease(DxStore store, String leaseId) {
     final current = store.lineForLease(leaseId);
     if (store.user == null || current == null || current.status != 'ACTIVE' ||
+        current.tier != DxTier.voice ||
         current.expiresAt?.isAfter(DateTime.now()) != true || dxNormalizeUsPhone(current.e164) == null) {
       return null;
     }
@@ -147,7 +148,15 @@ class DxVoiceEngine extends ChangeNotifier {
     if (defaultTargetPlatform != TargetPlatform.android) return false;
     if (existingCreds == null && !forceReconnect) {
       await _provisioning[line.id];
-      if (_accounts[line.id]?['enabled'] == true && !_errors.containsKey(line.id)) return true;
+      final phase = regPhase(line.id);
+      if (_accounts[line.id]?['enabled'] == true &&
+          !_errors.containsKey(line.id) &&
+          (phase == DxSipRegPhase.registered || phase == DxSipRegPhase.connecting)) {
+        return true;
+      }
+      if (phase == DxSipRegPhase.failed) {
+        forceReconnect = true;
+      }
     }
     if (silent && _paused.contains(line.id)) return false;
     try {
@@ -238,6 +247,9 @@ class DxVoiceEngine extends ChangeNotifier {
     final target = dxNormalizeUsPhone(rawTarget);
     if (target == null) return zh ? '请输入有效的美国号码' : 'Enter a valid US number';
     if (target == line.e164) return zh ? '不能拨打自己的号码' : 'Cannot call your own number';
+    if (line.tier != DxTier.voice) {
+      return zh ? '当前线路档位不含语音通话，请在「续租 / 变更档位」升级至「全能通话」档' : 'Voice calling requires the Voice Call tier; upgrade in Renew / Plan';
+    }
     if (_activeLease(store, line.id) == null) return zh ? '原线路已到期或移除' : 'The original line is unavailable';
 
     final request = dxUuid4(), scope = store.api.session;

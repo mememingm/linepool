@@ -47,6 +47,25 @@ const POLLED: DuplexOutboundStatus[] = ['QUEUED', 'SENDING', 'SENT'];
 const MAX_ATTEMPTS = 3;
 /** Poll schedule after acceptance: 2 s, 5 s, 15 s, then every 60 s, for at most 24 h. */
 const POLL_SECONDS = [2, 5, 15, 60];
+const MAX_ACTIVE_MMS_UPLOADS_PER_USER = 50;
+const SAFE_MMS_MIME = new Set([
+  'image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp',
+  'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav',
+  'video/mp4', 'video/quicktime', 'video/3gpp',
+]);
+
+function safeMediaContentType(raw: string | null | undefined): string {
+  const base = (raw ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  return SAFE_MMS_MIME.has(base) ? base : 'application/octet-stream';
+}
+
+function applySafeMediaHeaders(response: Response, contentType: string, cacheControl: string) {
+  response.setHeader('Content-Type', safeMediaContentType(contentType));
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  response.setHeader('Content-Disposition', 'attachment');
+  response.setHeader('Cache-Control', cacheControl);
+}
 
 function normalizeMediaUrls(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
@@ -163,11 +182,37 @@ export class DuplexOutboundService {
       }
       const lease = await this.lease(client, userId, leaseId, true);
       if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
-      if (!includesCapability(lease.capability_tier, 'SEND')) {
-        throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include sending');
+      const requiredCap = kind === 'MMS' ? (mediaType === 'audio' ? 'MMS_VOICE' : 'MMS') : 'SEND';
+      if (!includesCapability(lease.capability_tier, requiredCap)) {
+        throw new ApiFailure(403, 'CAPABILITY_REQUIRED', requiredCap === 'MMS_VOICE'
+          ? 'This number\'s plan does not include MMS voice messages'
+          : requiredCap === 'MMS'
+            ? 'This number\'s plan does not include MMS'
+            : 'This number\'s plan does not include sending');
       }
       if (!await this.sendEnabled(client)) throw new ApiFailure(503, 'SEND_DISABLED', 'Sending is temporarily unavailable');
       if (input.to === lease.phone_number) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Cannot send to the same number');
+      if (kind === 'MMS' && mediaUrls.length > 0) {
+        const expectedOrigin = new URL((this.environment.values.OWNLINE_PUBLIC_BASE_URL ?? this.environment.values.WEB_ORIGIN).replace(/\/+$/, '')).origin;
+        const tokens: string[] = [];
+        for (const rawUrl of mediaUrls) {
+          let parsed: URL;
+          try { parsed = new URL(rawUrl); } catch { throw new ApiFailure(400, 'MMS_MEDIA_URL_INVALID', 'Invalid MMS media URL'); }
+          const match = /^\/api\/duplex\/public\/mms-media\/([A-Za-z0-9_-]{24,128})$/.exec(parsed.pathname);
+          if (parsed.origin !== expectedOrigin || !match) {
+            throw new ApiFailure(400, 'MMS_MEDIA_URL_INVALID', 'MMS media URL must belong to an uploaded attachment');
+          }
+          tokens.push(match[1]!);
+        }
+        const uniqueTokens = [...new Set(tokens)];
+        const { rows: owned } = await client.query<{ token: string }>(
+          `SELECT token FROM duplex_mms_media WHERE user_id=$1 AND lease_id=$2 AND token=ANY($3::text[]) AND expires_at>now()`,
+          [userId, lease.id, uniqueTokens],
+        );
+        if (owned.length !== uniqueTokens.length) {
+          throw new ApiFailure(400, 'MMS_MEDIA_URL_INVALID', 'MMS attachment not found or expired');
+        }
+      }
       if (await this.isOptedOut(client, userId, lease.id, input.to)) {
         throw new ApiFailure(409, 'RECIPIENT_OPTED_OUT', 'Recipient opted out with STOP');
       }
@@ -194,10 +239,27 @@ export class DuplexOutboundService {
   /** Stores an outbound MMS attachment briefly and returns a public URL that PinClode can fetch asynchronously. */
   async uploadMmsMedia(userId: string, leaseId: string, input: DuplexMmsUploadInput): Promise<DuplexMmsUpload> {
     this.requireSite();
+    const { rows: [user] } = await this.db.query<{ auth_kind: string; account_status: string }>(
+      'SELECT auth_kind,account_status FROM users WHERE id=$1', [userId]);
+    if (!user || user.auth_kind !== 'LOCAL') throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
+    if (user.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
     const lease = await this.lease(this.db, userId, leaseId);
     if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
-    if (!includesCapability(lease.capability_tier, 'SEND')) {
-      throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include sending');
+    const safeType = safeMediaContentType(input.contentType);
+    if (safeType === 'application/octet-stream') {
+      throw new ApiFailure(400, 'MMS_MEDIA_TYPE_UNSUPPORTED', 'Unsupported MMS media content type');
+    }
+    const requiredCap = safeType.startsWith('audio/') ? 'MMS_VOICE' : 'MMS';
+    if (!includesCapability(lease.capability_tier, requiredCap)) {
+      throw new ApiFailure(403, 'CAPABILITY_REQUIRED', requiredCap === 'MMS_VOICE'
+        ? 'This number\'s plan does not include MMS voice messages'
+        : 'This number\'s plan does not include MMS');
+    }
+    if (!await this.sendEnabled(this.db)) throw new ApiFailure(503, 'SEND_DISABLED', 'Sending is temporarily unavailable');
+    const { rows: [quota] } = await this.db.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM duplex_mms_media WHERE user_id=$1 AND expires_at>now()', [userId]);
+    if ((quota?.count ?? 0) >= MAX_ACTIVE_MMS_UPLOADS_PER_USER) {
+      throw new ApiFailure(429, 'MMS_MEDIA_QUOTA_EXCEEDED', 'Too many pending MMS attachments; try again later');
     }
     const stripped = input.dataBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
     const bytes = Buffer.from(stripped, 'base64');
@@ -209,7 +271,7 @@ export class DuplexOutboundService {
     const { rows: [row] } = await this.db.query<{ id: string }>(
       `INSERT INTO duplex_mms_media(user_id,lease_id,token,file_name,content_type,byte_size,data)
         VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
-      [userId, lease.id, token, safeName, input.contentType, bytes.byteLength, bytes],
+      [userId, lease.id, token, safeName, safeType, bytes.byteLength, bytes],
     );
     const origin = (this.environment.values.OWNLINE_PUBLIC_BASE_URL ?? this.environment.values.WEB_ORIGIN).replace(/\/+$/, '');
     return {
@@ -217,7 +279,7 @@ export class DuplexOutboundService {
       token,
       url: `${origin}/api/duplex/public/mms-media/${token}`,
       fileName: safeName,
-      contentType: input.contentType,
+      contentType: safeType,
       bytes: bytes.byteLength,
     };
   }
@@ -238,7 +300,9 @@ export class DuplexOutboundService {
   async downloadInboundMmsMedia(userId: string, leaseId: string, messageId: string, mediaId: string): Promise<{ bytes: Buffer; contentType: string; fileName: string }> {
     this.requireSite();
     const { rows: [row] } = await this.db.query<{ attachments: RawAttachment[] | null; access_token: string | null }>(
-      `SELECT m.attachments, a.access_token
+      `SELECT m.attachments,
+          CASE WHEN a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()+interval '30 seconds'
+            THEN a.access_token ELSE NULL END AS access_token
         FROM ownline_leases l
         JOIN phone_numbers n ON n.id=l.number_id
         JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='duplex'
@@ -249,14 +313,23 @@ export class DuplexOutboundService {
     );
     if (!row) throw new ApiFailure(404, 'MMS_MEDIA_NOT_FOUND', 'Attachment not found');
     const att = (Array.isArray(row.attachments) ? row.attachments : []).find(a => a && a.mediaId === mediaId);
-    if (!att || typeof att.downloadPath !== 'string' || !att.downloadPath.startsWith('/')) {
+    if (!att || typeof att.downloadPath !== 'string' || !att.downloadPath.startsWith('/') || att.downloadPath.startsWith('//') || att.downloadPath.includes('\\') || att.downloadPath.includes('..')) {
       throw new ApiFailure(404, 'MMS_MEDIA_NOT_FOUND', 'Attachment not found');
     }
     if (!row.access_token || !this.pc) throw new ApiFailure(503, 'PC_CONNECTION_UNAVAILABLE', 'Carrier connection temporarily unavailable');
-    const downloaded = await this.pc.downloadMmsMedia(row.access_token, att.downloadPath);
+    let downloaded: { bytes: Buffer; contentType: string };
+    try {
+      downloaded = await this.pc.downloadMmsMedia(row.access_token, att.downloadPath);
+    } catch (error) {
+      if (error instanceof PcHttpFailure) {
+        if (error.status === 404) throw new ApiFailure(404, 'MMS_MEDIA_NOT_FOUND', 'Attachment no longer available');
+        throw new ApiFailure(502, 'PC_MMS_DOWNLOAD_FAILED', 'Carrier attachment download failed');
+      }
+      throw new ApiFailure(503, 'PC_CONNECTION_UNAVAILABLE', 'Carrier connection temporarily unavailable');
+    }
     return {
       bytes: downloaded.bytes,
-      contentType: att.contentType || downloaded.contentType,
+      contentType: safeMediaContentType(att.contentType || downloaded.contentType),
       fileName: att.fileName || 'attachment',
     };
   }
@@ -420,8 +493,11 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
       SELECT o.id, o.attempts,
         CASE WHEN NOT (l.status='ACTIVE' AND l.expires_at>now() AND u.auth_kind='LOCAL'
           AND u.account_status='ACTIVE' AND n.upstream_account_id=o.connection_id AND COALESCE(s.send_enabled,false)
-          AND l.capability_tier IN ('SEND','MMS','VOICE')
-          AND (o.message_kind<>'MMS' OR l.capability_tier IN ('MMS','VOICE'))) THEN 'NOT_SENDABLE'
+          AND l.capability_tier IN ('SEND','MMS','MMS_VOICE','VOICE')
+          AND (o.message_kind<>'MMS'
+            OR (CASE WHEN o.media_type='audio'
+                  THEN l.capability_tier IN ('MMS_VOICE','VOICE')
+                  ELSE l.capability_tier IN ('MMS','MMS_VOICE','VOICE') END))) THEN 'NOT_SENDABLE'
           WHEN opt.keyword IN ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT') THEN 'RECIPIENT_OPTED_OUT'
         END AS blocked,
         CASE WHEN a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()+interval '30 seconds'
@@ -482,7 +558,7 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
       }
     } catch (error) {
       const rejected = error instanceof PcHttpFailure && error.outcome === 'REJECTED' && error.status !== undefined
-        && error.status >= 400 && error.status < 500 && error.status !== 429;
+        && error.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 408 && error.status !== 429;
       const reason = error instanceof PcHttpFailure ? error.reason : 'PC_SEND_RESPONSE_UNKNOWN';
       if (!rejected) console.error('Duplex send outcome unknown', { outboundId: claimed.id, ...safeErrorDetails(error) });
       // Rejected: PinClode refused it, nothing was sent. Unknown: retry later with the same Idempotency-Key.
@@ -566,8 +642,7 @@ export class DuplexMessagesController {
     @Res() response: Response,
   ) {
     const file = await this.outbound.downloadInboundMmsMedia(request.user.id, id, messageId, mediaId);
-    response.setHeader('Content-Type', file.contentType);
-    response.setHeader('Cache-Control', 'private, max-age=3600');
+    applySafeMediaHeaders(response, file.contentType, 'private, max-age=3600');
     response.send(file.bytes);
   }
 }
@@ -580,8 +655,7 @@ export class DuplexPublicMmsMediaController {
   @Get(':token')
   async fetch(@Param('token', new SchemaPipe(mediaTokenSchema)) token: string, @Res() response: Response) {
     const file = await this.outbound.publicMmsMedia(token);
-    response.setHeader('Content-Type', file.contentType);
-    response.setHeader('Cache-Control', 'public, max-age=86400');
+    applySafeMediaHeaders(response, file.contentType, 'public, max-age=86400');
     response.send(file.bytes);
   }
 }

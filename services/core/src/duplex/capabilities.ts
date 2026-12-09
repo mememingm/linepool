@@ -4,7 +4,7 @@ import { ApiFailure } from '../http.js';
 import type { SqlClient as Client } from '../ownline/commerce-common.js';
 
 /** Tier order; each tier includes everything before it. */
-export const CAPABILITY_ORDER: readonly DuplexCapabilityCode[] = ['RECEIVE', 'SEND', 'MMS', 'VOICE'];
+export const CAPABILITY_ORDER: readonly DuplexCapabilityCode[] = ['RECEIVE', 'SEND', 'MMS', 'MMS_VOICE', 'VOICE'];
 
 export function includesCapability(tier: string | null | undefined, wanted: DuplexCapabilityCode) {
   const have = CAPABILITY_ORDER.indexOf((tier ?? 'RECEIVE') as DuplexCapabilityCode);
@@ -16,12 +16,13 @@ export function prorate(per30d: number, days: number) {
   return per30d <= 0 ? 0 : Math.ceil(per30d * days / 30);
 }
 
-/** Placeholder tiers (DUPLEX-SEND-PLAN section 4) for a shop the administrator has not configured yet. */
+/** Default tiers (5 cumulative tiers, initially $0 and purchasable; editable per shop in /admin/tiers). */
 export const DEFAULT_CAPABILITY_OFFERS: readonly DuplexCapabilityOffer[] = [
   { code: 'RECEIVE', surchargePer30d: 0, purchasable: true },
-  { code: 'SEND', surchargePer30d: 200, purchasable: true },
-  { code: 'MMS', surchargePer30d: 400, purchasable: false },
-  { code: 'VOICE', surchargePer30d: 700, purchasable: false },
+  { code: 'SEND', surchargePer30d: 0, purchasable: true },
+  { code: 'MMS', surchargePer30d: 0, purchasable: true },
+  { code: 'MMS_VOICE', surchargePer30d: 0, purchasable: true },
+  { code: 'VOICE', surchargePer30d: 0, purchasable: true },
 ];
 
 /** The tiers a shop offers, in order. Shops created after migration 077 have no rows and use the defaults. */
@@ -62,7 +63,12 @@ export async function applyCapability(client: Client, siteId: string, orderId: s
   if (siteId !== 'duplex') return;
   await client.query(`INSERT INTO duplex_order_capabilities(order_id,lease_id,code,days,surcharge) VALUES($1,$2,$3,$4,$5)`,
     [orderId, leaseId, choice.code, days, choice.surcharge]);
-  await client.query('UPDATE ownline_leases SET capability_tier=$2,updated_at=now() WHERE id=$1', [leaseId, choice.code]);
+  await client.query(`UPDATE ownline_leases
+    SET capability_tier=$2,
+        sip_revoked_at=CASE WHEN capability_tier='VOICE' AND $2<>'VOICE' THEN NULL ELSE sip_revoked_at END,
+        sip_revoke_retry_at=CASE WHEN capability_tier='VOICE' AND $2<>'VOICE' THEN now() ELSE sip_revoke_retry_at END,
+        updated_at=now()
+    WHERE id=$1`, [leaseId, choice.code]);
 }
 
 /** The lease's current tier (Duplex database only). */

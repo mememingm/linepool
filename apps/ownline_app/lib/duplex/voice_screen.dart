@@ -7,6 +7,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'call_screen.dart';
 import 'dx_api.dart';
 import 'motion.dart';
+import 'renew_line_screen.dart';
 import 'store.dart';
 import 'tokens.dart';
 import 'voice_engine.dart';
@@ -219,8 +220,9 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
                         physics: const BouncingScrollPhysics(),
                         padding: EdgeInsets.fromLTRB(16, 4, 16, bot + 24),
                         children: [
+                          if (widget.line.tier != DxTier.voice) _buildUpgradeTierCard(c, zh),
                           if (_error != null) _buildErrorCard(c, zh, _error!),
-                          if (_status != null) ...[
+                          if (widget.line.tier == DxTier.voice && _status != null) ...[
                             _buildStatusCard(c, zh, _status!),
                             const SizedBox(height: 14),
                             _buildInAppCallCard(c, zh, _status!),
@@ -239,6 +241,41 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
       ),
     );
   }
+
+  Widget _buildUpgradeTierCard(DxColors c, bool zh) => Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(18),
+        decoration: _box(c.card, 16, c.rim),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.phone_in_talk_rounded, size: 19, color: c.accent),
+            const SizedBox(width: 8),
+            Expanded(child: Text(zh ? '升级至「全能通话」档即可拨打与接听电话' : 'Upgrade to Voice Call tier for calling & SIP', style: DxType.sub(c.ink, semi: true))),
+          ]),
+          const SizedBox(height: 8),
+          Text(
+            zh
+                ? '当前号码档位为「${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}」，不包含语音通话与 SIP 终端接入。续租时切换到「全能通话」档即可开通。'
+                : 'This line is on "${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}". Switch to the Voice Call tier on renewal to enable calling and SIP.',
+            style: DxType.meta(c.inkMuted),
+          ),
+          const SizedBox(height: 14),
+          DxPress(
+            onTap: () {
+              HapticFeedback.selectionClick();
+              Navigator.of(context).push(DxZoomRoute<void>(
+                backdropColor: widget.store.skyPalette.top,
+                builder: (_) => DxRenewLineScreen(store: widget.store, line: widget.line),
+              ));
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              decoration: _box(c.focalBg, 10),
+              child: Text(zh ? '去续租 / 升级档位' : 'Renew / Upgrade Tier', style: DxType.meta(c.focalInk, semi: true)),
+            ),
+          ),
+        ]),
+      );
 
   Widget _buildErrorCard(DxColors c, bool zh, String err) => Container(
         margin: const EdgeInsets.only(bottom: 14),

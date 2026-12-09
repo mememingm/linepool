@@ -35,7 +35,11 @@ const ERROR_TEXT: Record<string, string> = {
 export const errorLabel = (code: string | null) => code ? ERROR_TEXT[code] ?? code : null;
 
 const TIER: Record<DuplexCapabilityCode, string> = {
-  RECEIVE: L('收短信', 'Receive'), SEND: L('收发短信', 'Send & receive'), MMS: L('+ 彩信', '+ MMS'), VOICE: L('+ 语音', '+ Voice'),
+  RECEIVE: L('只收短信', 'Receive'),
+  SEND: L('收发短信', 'Send & receive'),
+  MMS: L('+ 彩信图文', '+ MMS'),
+  MMS_VOICE: L('+ 彩信语音', '+ MMS Voice'),
+  VOICE: L('+ 语音通话', '+ Voice Call'),
 };
 
 // ---------------------------------------------------------------- login (admins sign in with PinClode)
@@ -92,10 +96,12 @@ export function DuplexSendTrend({ stats }: { stats: DuplexStats | undefined }) {
 export function SendLog() {
   useTitle(L('发信记录', 'Send log'));
   const groupParam = useQueryParam('group');
+  const searchParam = useQueryParam('search');
   const [group, setGroup] = useState<DuplexAdminSendGroup | ''>((groupParam as DuplexAdminSendGroup) || '');
-  const [term, setTerm] = useState('');
-  const [search, setSearch] = useState('');
+  const [term, setTerm] = useState(searchParam);
+  const [search, setSearch] = useState(searchParam.trim());
   useEffect(() => { setGroup(groupParam as DuplexAdminSendGroup | ''); }, [groupParam]);
+  useEffect(() => { setTerm(searchParam); setSearch(searchParam.trim()); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(term.trim()), 300); return () => window.clearTimeout(t); }, [term]);
   const scope = JSON.stringify([group, search]);
   const { items, cursor, busy, error, reload, more } = useOutboundPages(scope,
@@ -179,7 +185,7 @@ export function TierPrices() {
   const [edit, setEdit] = useState<DuplexAdminTierShop | null>(null);
   const items = tiers.data?.items ?? [];
   return <>
-    <PageHead eyebrow={L('短信', 'SMS')} title={L('档位价格', 'Tier prices')} lead={L('每家店铺的四个档位。加价按每 30 天计，买多少天就按天折算，加在套餐价上。彩信和语音在 PinClode 开放接口前只展示、不能买。', 'Four tiers per shop. The surcharge is per 30 days, prorated by the days bought and added to the plan price. MMS and voice are shown but not purchasable until PinClode opens the APIs.')} />
+    <PageHead eyebrow={L('短信', 'SMS')} title={L('档位价格', 'Tier prices')} lead={L('每家店铺的五个递进档位（只收短信 → 收发短信 → 彩信图文 → 彩信语音 → 全能含打电话）。加价按每 30 天计，按购买天数折算加在套餐价上。', 'Five cumulative tiers per shop (Receive → 2-Way SMS → MMS → MMS Voice → Voice Call). Surcharge is per 30 days, prorated by days bought.')} />
     {tiers.error ? <ErrorBox error={tiers.error} onRetry={tiers.reload} /> : !tiers.data ? <Panel><SkeletonRows rows={4} /></Panel> : !items.length ? <Panel><Empty icon={Layers} title={L('还没有店铺', 'No shops yet')} /></Panel> :
       items.map(shop => <Panel key={shop.shopId} title={shop.name} desc={shop.configured ? L('已单独设置', 'Custom prices') : L('使用默认价格', 'Using default prices')}
         action={<Button size="sm" variant="ghost" onClick={() => setEdit(shop)}>{L('修改', 'Edit')}</Button>} pad={false}>
@@ -216,7 +222,6 @@ function TierModal({ shop, onClose, onDone }: { shop: DuplexAdminTierShop; onClo
           <label className="ol-row" style={{ gap: 6, paddingBottom: 10 }}><input type="checkbox" checked={r.purchasable}
             onChange={event => setRows(list => list.map((x, j) => j === i ? { ...x, purchasable: event.target.checked } : x))} />{L('可以买', 'Purchasable')}</label></>}
       </div>)}
-      {rows.some(r => (r.code === 'MMS' || r.code === 'VOICE') && r.purchasable) && <Notice tone="warn">{L('PinClode 还没开放彩信/语音接口，打开购买后买家付了钱也用不了。', 'PinClode has no MMS/voice API yet; buyers would pay for something that does not work.')}</Notice>}
       <Field label={L('原因（只记入审计）', 'Reason (audit log only)')}><input className="ol-input" value={reason} onChange={event => setReason(event.target.value)} placeholder={L('至少 3 个字', 'At least 3 characters')} /></Field>
       {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
     </div>

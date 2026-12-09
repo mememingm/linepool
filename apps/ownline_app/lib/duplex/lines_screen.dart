@@ -210,7 +210,7 @@ class _LineAssetCard extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(color: line.isRecvOnly ? c.glassLight : c.accent.withValues(alpha: 0.16), borderRadius: BorderRadius.circular(DxRadius.pill)),
-            child: Text(line.isRecvOnly ? l.tRecvShort : l.tBothShort, style: DxType.meta(line.isRecvOnly ? c.inkSoft : c.accent, semi: true)),
+            child: Text(l.tierShort(dxCodeFromTier(line.tier)), style: DxType.meta(line.isRecvOnly ? c.inkSoft : c.accent, semi: true)),
           ),
         ]),
         const SizedBox(height: 14),

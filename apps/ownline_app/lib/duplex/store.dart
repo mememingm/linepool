@@ -15,16 +15,24 @@ import 'i18n.dart';
 import 'motion.dart';
 import 'sky.dart';
 
-enum DxTier { recvOnly, smsBoth, mms, voice }
+enum DxTier { recvOnly, smsBoth, mms, mmsVoice, voice }
 enum DxMsgStatus { glidingPending, sending, sent, delivered, uncertain, failed }
 enum DxMsgKind { text, mmsPhoto, voiceNote }
 
 DxTier dxTierFromCode(String? code) => switch (code?.toUpperCase()) {
-  'VOICE' => DxTier.voice, 'MMS' => DxTier.mms, 'SEND' => DxTier.smsBoth, _ => DxTier.recvOnly,
+  'VOICE' => DxTier.voice,
+  'MMS_VOICE' => DxTier.mmsVoice,
+  'MMS' => DxTier.mms,
+  'SEND' => DxTier.smsBoth,
+  _ => DxTier.recvOnly,
 };
 
 String dxCodeFromTier(DxTier tier) => switch (tier) {
-  DxTier.voice => 'VOICE', DxTier.mms => 'MMS', DxTier.smsBoth => 'SEND', DxTier.recvOnly => 'RECEIVE',
+  DxTier.voice => 'VOICE',
+  DxTier.mmsVoice => 'MMS_VOICE',
+  DxTier.mms => 'MMS',
+  DxTier.smsBoth => 'SEND',
+  DxTier.recvOnly => 'RECEIVE',
 };
 
 class DxMessage {
@@ -118,6 +126,9 @@ class DxLine {
   final DateTime? expiresAt;
   bool get isRecvOnly => tier == DxTier.recvOnly;
   bool get canSend => !isRecvOnly && (canSendNow ?? (status == 'ACTIVE'));
+  bool get canMms => (tier == DxTier.mms || tier == DxTier.mmsVoice || tier == DxTier.voice) && canSend;
+  bool get canMmsVoice => (tier == DxTier.mmsVoice || tier == DxTier.voice) && canSend;
+  bool get canVoiceCall => tier == DxTier.voice && status == 'ACTIVE' && (expiresAt?.isAfter(DateTime.now()) ?? true);
   bool get isExpiring => daysLeft <= 5;
 }
 
@@ -836,20 +847,20 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   // Messaging (Optimistic UI + 2.5s Coyote Time Undo + Audited Idempotency)
   // ==========================================================================
 
-  DxLine _requireSendingLine(String leaseId, {bool mms = false}) {
+  DxLine _requireSendingLine(String leaseId, {bool mms = false, bool mmsVoice = false}) {
     final line = lineForLease(leaseId);
     if (line == null || line.status != 'ACTIVE' || line.expiresAt?.isAfter(DateTime.now()) == false) {
       throw DxApiError(409, 'LEASE_NOT_ACTIVE', zh ? '原线路已到期或移除' : 'The original line has expired or been removed');
     }
-    if (!line.canSend || (mms && line.tier != DxTier.mms && line.tier != DxTier.voice)) {
-      throw DxApiError(403, 'CAPABILITY_REQUIRED', zh ? '原线路暂不支持此发送方式' : 'Sending is unavailable on the original line');
+    if (!line.canSend || (mms && !line.canMms) || (mmsVoice && !line.canMmsVoice)) {
+      throw DxApiError(403, 'CAPABILITY_REQUIRED', zh ? '原线路档位暂不支持此发送方式' : 'Sending is unavailable on the original line');
     }
     return line;
   }
 
-  DxLine? _sendingLine(DxThread thread, void Function(String)? onError, {bool mms = false}) {
+  DxLine? _sendingLine(DxThread thread, void Function(String)? onError, {bool mms = false, bool mmsVoice = false}) {
     try {
-      final line = _requireSendingLine(thread.leaseId, mms: mms);
+      final line = _requireSendingLine(thread.leaseId, mms: mms, mmsVoice: mmsVoice);
       if (thread.stopped) throw DxApiError(409, 'RECIPIENT_OPTED_OUT', 'Recipient opted out with STOP');
       if (!thread.canReply) throw DxApiError(400, 'VALIDATION_ERROR', 'Recipient cannot receive messages');
       return line;
@@ -1228,7 +1239,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     void Function(String err)? onError,
     DxMessage? retry,
   }) async {
-    final line = _sendingLine(th, onError, mms: true);
+    final line = _sendingLine(th, onError, mms: true, mmsVoice: mediaType == 'audio');
     if (line == null) return null;
     final cleanText = content.trim();
     if (cleanText.isEmpty && mediaUrls.isEmpty) {

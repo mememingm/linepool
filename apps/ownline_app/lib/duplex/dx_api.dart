@@ -761,7 +761,7 @@ class DxApi {
   Future<void> forgotPassword(String email) => _req('POST', '/auth/forgot-password', body: {'email': email.trim()}, suppressAuthExpired: true);
 
   Future<void> clearSession({bool revoke = false}) async {
-    cancelRequests(); _invalidateCookieCache();
+    cancelRequests(); _invalidateCookieCache(); _mediaMemCache.clear();
     final jar = _jar, dio = _dio;
     if (jar == null) return;
     final cookie = await _withCookies(() async {
@@ -830,6 +830,11 @@ class DxApi {
       );
 
   final Map<String, Uint8List> _mediaMemCache = {};
+  static final Dio _publicMediaDio = Dio(BaseOptions(
+    connectTimeout: const Duration(seconds: 8),
+    receiveTimeout: const Duration(seconds: 20),
+    validateStatus: (_) => true,
+  ));
 
   void cacheMediaBytes(String urlOrPath, Uint8List bytes) {
     final key = urlOrPath.trim();
@@ -838,7 +843,7 @@ class DxApi {
     _mediaMemCache[key] = bytes;
   }
 
-  /// Downloads MMS media bytes (handles both public https URLs and authenticated `/api/...` proxy paths).
+  /// Downloads MMS media bytes (attaches session cookie ONLY for same-origin `/api/...` paths; never caches non-200/JSON).
   Future<Uint8List?> fetchMediaBytes(String urlOrPath) async {
     final key = urlOrPath.trim();
     if (key.isEmpty) return null;
@@ -846,13 +851,55 @@ class DxApi {
     final dio = _dio;
     if (dio == null) return null;
     try {
-      final target = key.startsWith('http://') || key.startsWith('https://')
+      final baseUri = Uri.tryParse(_baseUrl.replaceAll(_dxReTrailingSlash, ''));
+      final isAbsolute = key.startsWith('http://') || key.startsWith('https://');
+      final target = isAbsolute
           ? key
           : '${_baseUrl.replaceAll(_dxReTrailingSlash, '')}${key.startsWith('/') ? key : '/$key'}';
-      final resp = await dio.get<List<int>>(
-        target,
-        options: Options(responseType: ResponseType.bytes, receiveTimeout: const Duration(seconds: 20)),
-      );
+      final targetUri = Uri.tryParse(target);
+      if (targetUri == null || !targetUri.hasScheme || targetUri.host.isEmpty) return null;
+      final isSameOrigin = baseUri != null && baseUri.hasScheme && targetUri.origin == baseUri.origin;
+      // Only allow same-origin requests or HTTPS media URLs (never plaintext remote HTTP).
+      if (!isSameOrigin && targetUri.scheme != 'https') return null;
+
+      final Response<List<int>> resp;
+      if (isSameOrigin) {
+        final headers = <String, dynamic>{'Accept': '*/*'};
+        final cookies = _cookies;
+        if (cookies != null) {
+          final reqOrigin = targetUri.origin;
+          String cookieHeader;
+          if (_cachedCookieHeader != null && _cachedCookieOrigin == reqOrigin) {
+            cookieHeader = _cachedCookieHeader!;
+          } else {
+            final opts = RequestOptions(path: targetUri.toString());
+            cookieHeader = await _withCookies(() async {
+              final loaded = await cookies.loadCookies(opts);
+              _cachedCookieHeader = loaded;
+              _cachedCookieOrigin = reqOrigin;
+              return loaded;
+            });
+          }
+          if (cookieHeader.isNotEmpty) headers[HttpHeaders.cookieHeader] = cookieHeader;
+        }
+        resp = await dio.get<List<int>>(
+          target,
+          options: Options(
+            responseType: ResponseType.bytes,
+            receiveTimeout: const Duration(seconds: 20),
+            headers: headers,
+          ),
+        );
+      } else {
+        // Use a dedicated headerless client for cross-origin HTTPS media so cookies/device IDs are never leaked.
+        resp = await _publicMediaDio.get<List<int>>(
+          target,
+          options: Options(responseType: ResponseType.bytes, headers: const {'Accept': '*/*'}),
+        );
+      }
+      if (resp.statusCode != 200) return null;
+      final ct = (resp.headers.value(Headers.contentTypeHeader) ?? '').toLowerCase();
+      if (ct.contains('application/json') || ct.contains('text/html') || ct.contains('text/plain')) return null;
       final raw = resp.data;
       if (raw == null || raw.isEmpty) return null;
       final bytes = Uint8List.fromList(raw);
@@ -1004,7 +1051,7 @@ const Map<String, (String, String)> _dxErrorMap = {
   'HOLD_EXPIRED': ('号码锁定已过期，请重新确认', 'Number hold expired, please retry'),
   'PRICE_CHANGED': ('价格或时长刚更新，已刷新最新报价，请再确认一次', 'Price updated — review the new quote and confirm'),
   'PLAN_UNAVAILABLE': ('该时长暂不可购，请换一档', 'This plan duration is unavailable'),
-  'CAPABILITY_REQUIRED': ('当前线路为纯收码档，不支持主动发短信', 'Current plan is Receive-Only; upgrade to send SMS'),
+  'CAPABILITY_REQUIRED': ('当前线路档位不支持该功能，可在「续租 / 变更档位」中升级', 'Current plan tier does not include this feature; upgrade in Renew / Plan'),
   'CAPABILITY_UNAVAILABLE': ('该功能档位暂未开放购买', 'This capability tier is not yet available'),
   'LEASE_NOT_ACTIVE': ('该号码已过有效期，请先续费', 'This line has expired; please renew first'),
   'LEASE_NOT_FOUND': ('未找到该号码租约', 'Line not found'),
