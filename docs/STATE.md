@@ -5,19 +5,20 @@
 
 ## 1. 线上运行态
 - **品牌 / 域名**：**NoonPing**（原 Duplex 已更名）· `https://noonping.com/` → `8.218.73.2`（与 OwnLine 同机全隔离，独立用户 `duplex`、`/srv/duplex/`、`SITE_ID=duplex`）
-- **当前线上版本**：`/srv/duplex/releases/20261209-pjsip-r2`（在 `20261208-voice` 基础上全量上线 **第二轮审阅 P1/P2 修复 + 后端/Web 同步**；回滚目标 `20261208-voice`）
-- **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`；库 `duplex_sandbox` **已执行迁移至 `086`**（迁前备份 `/srv/duplex/backups/pre-086-20261209-113511.dump`）
-- **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，`PC_BASE_URL` 指向 `pinclode.net`，`admin` 账号 1 为 ADMIN，`qiangcong` 账号 38 为官方店铺号池，已设最低合法价 `\$0.01`/能力档加价 `0` 且仅上架 5 个彩信号码）；AI 副驾 DeepSeek `deepseek-flash` 已上线
-- **Android App**：`com.noonping.app` 线上 OTA 当前为 **`0.7.22 (38)`**（内置通话全面升级为原生 PJSIP + Android Telecom 底座，arm64 APK 瘦身至 13.23 MiB，支持多号码同时在线/锁屏来电/蓝牙耳机/切网重连 + 保留外部 SIP 扫码配网 + 第二轮审阅 P1/P2 全修复，`NoonPing-0.7.22-38.apk` 已推 `/srv/duplex/downloads/android/`）
+- **当前线上版本**：`/srv/duplex/releases/20261209-tier5-fixes`（第三轮全盘安全/稳定性修复 + **5 档能力套餐与 `VOICE` 通话硬锁**；回滚目标 `20261209-pjsip-r2`）
+- **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`；库 `duplex_sandbox` **已执行迁移至 `087`**（迁前备份 `/srv/duplex/backups/pre-087-20261209.dump`）
+- **5 档能力套餐**：`RECEIVE`（只收码）→ `SEND`（双向短信）→ `MMS`（彩信图文）→ **`MMS_VOICE`**（彩信+语音消息）→ **`VOICE`**（全能含 SIP 打电话；非 `VOICE` 不可注册/拨打且降档自动吊销旧 SIP）；当前全 5 档默认 `$0` 可购，可在 `/admin/tiers` 随时调价
+- **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，`PC_BASE_URL` 指向 `pinclode.net`，`admin` 账号 1 为 ADMIN，`qiangcong` 账号 38 为官方店铺号池）；AI 副驾 DeepSeek `deepseek-flash` 已上线（已加 1000/6000 字上限、600 tokens 上限与手机号脱敏）
+- **Android App**：`com.noonping.app` 线上 OTA 当前为 **`0.7.23 (39)`**（**首次切换至 NoonPing 独立正式证书 `CN=NoonPing` 签名**，arm64 13.2 MB，`minVersionCode=0`，非强更；老测试机需卸载重装一次，证书备份于 `D:\工作文档\ownline\签名\`）
 
-## 2. 当前项目状态（均在本工作区，未提交）
-- **🚀 已全量上线**：`W0`/`W2`/`W3`/`W5`/`W6`/`W7`/`W8` + **MMS 彩信全链路（迁移 `085`）** + **语音与 SIP（原生 PJSIP + Android Telecom 底座 & 外部 SIP 扫码）** + **第二轮审阅 P1/P2 全修复（迁移 `086`、`20261209-pjsip-r2`、Android `0.7.22 (38)` OTA）**
-- **待真机联调**：Android `0.7.22 (38)` 真机验证 PJSIP 注册、多号码呼出/锁屏来电及切网重连
+## 2. 本机代码态（`feature/duplex`，本地干净 0 积压，未 push）
+- **最新代码提交**：`1760aca`（第三轮全盘审阅 P0/P1 安全/媒体/AI/Kotlin 修复）+ `5f323bc`（迁移 `087` 五档能力、VOICE 通话硬锁与降档 SIP 吊销、独立正式签名 `0.7.23+39`）
+- **前置归档基线**：此前积压 158 项已分 5 批本地 commit 归档（`5cac563`..`ce44284`），`/android/build/` 与 `noonping-key.properties` 已进 `.gitignore`
 - **🧊 待定稿**：`W4` AI `Agent Pass` 商业化（由用户自行推进）
 
 ## 3. 下一步 P0
-1. 用户自行推进 `W4` AI 商业化定稿与开发
-2. 获用户授权后统一整理并提交 `feature/duplex` 工作区改动
+1. 测试机卸载旧 debug 版 `0.7.22` 后安装正式签名 `0.7.23 (39)` 验证 5 档下单/升级与 `VOICE` 档通话；在 `/admin/tiers` 设定最终加价；现有 2 条测试租约处于 `SEND` 档，如需测通话可 `$0` 续租切至 `VOICE`
+2. 按需 push 本地提交；用户自行推进 `W4` AI 商业化定稿与开发
 
 ## 4. 活跃任务单指针
 - 蓝图：`D:\工作文档\指挥官任务单\00-总体执行蓝图-v2.1.md`（`W0`/`W2`/`W3`/`W5`/`W6`/`W7`/`W8` 已全部上线）

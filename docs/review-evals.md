@@ -21,6 +21,9 @@
 | `NP-010` | 出站资格漏检 & MMS 重试错通道 | `services/core/src/duplex/outbound.ts`, `apps/ownline_app/lib/duplex/store.dart` | `STOP` 仅入队检查未在 Worker 执行前复检；失败 MMS 重试误调 SMS 接口 | `REVIEW.md` #4 + `bug-patterns-checklist.md` #3 |
 | `NP-011` | 分页本地筛选 & 轮询清游标 | `apps/ownline-web/src/ownline/admin/AdminRecharges.tsx`, `AgentShell.tsx`, `DuplexAdmin.tsx` | 仅在当前 30 条分页内本地筛选漏掉后续页拒付/退款；15s 自动刷新清空“加载更多”且旧请求覆盖新筛选 | `REVIEW.md` #8 + `bug-patterns-checklist.md` #4 |
 | `NP-012` | 漏斗统计虚增 | `services/core/src/ownline/analytics-app-report.ts`, `AdminAppAnalytics.tsx` | 漏斗 SQL 未排除失败发送、未强制回复晚于发送、未绑定同一租约与联系人 | `bug-patterns-checklist.md` #4 |
+| `NP-013` | 媒体代理 SSRF / XSS 与跨源泄凭据 | `services/core/src/pc/http-provider.ts`, `duplex/outbound.ts`, `apps/ownline_app/lib/duplex/dx_api.dart` | 媒体下载未校验同源路径导致 Bearer Token 泄露；返回媒体缺少 `nosniff`/CSP/`attachment`；客户端缓存 401/JSON 响应或跨源带 Cookie | `security-review-prompt.md` #1, #5 |
+| `NP-014` | 档位越权与降档/封号未吊销 SIP | `services/core/src/duplex/voice.ts`, `capabilities.ts`, `ownline/recharge.ts` | 非 `VOICE` 档位仍可获取 SIP 凭据；退租/封号或从 `VOICE` 降档后未重置 `sip_revoked_at` 导致旧终端持续呼出 | `security-review-prompt.md` #1, #2 |
+| `NP-015` | Android 正式签名缺失与 OTA 缺哈希 | `apps/ownline_app/android/app/build.gradle.kts`, `lib/duplex/updater.dart` | Release APK 误用 debug 证书签名；OTA 更新器未强制要求 64 位 SHA-256 导致校验被跳过 | `pre-review-gate.ps1` + `security-review-prompt.md` #3 |
 
 ## B. 干净提交基线（Noise / False-Positive Control）
 
@@ -28,7 +31,8 @@
 
 | Commit SHA | 改动简述 | 期望结论 | 最近一次重放结果 |
 | :--- | :--- | :--- | :--- |
-| *(待你下次合并干净提交后填入)* | — | `NO ISSUES FOUND` | — |
+| `1760aca` | NoonPing 全盘审阅第三轮 P0/P1 安全/媒体/AI/Kotlin 修复 | `NO ISSUES FOUND` | 2026-12-09 门禁+全量编译+线上冒烟全过 |
+| `5f323bc` | NoonPing 5 档能力套餐、`VOICE` 通话硬锁与独立正式签名 `0.7.23+39` | `NO ISSUES FOUND` | 2026-12-09 迁移 087+正式验签+线上 OTA 全过 |
 
 ## C. 噪音追踪（每周 1 分钟自查）
 
