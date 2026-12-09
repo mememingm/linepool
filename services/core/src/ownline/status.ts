@@ -90,22 +90,23 @@ export class OwnlineStatusService {
   }
 
   private async resolveAccount(): Promise<{ id: string; lastSyncedAt: Date | null; status: string } | null> {
-    const key = this.environment.values.OWNLINE_STATUS_ACCOUNT;
-    const { rows: [named] } = await this.db.query<{ id: string; last_synced_at: Date | null; status: string }>(
-      `SELECT ua.id, ua.last_synced_at, ua.status
-       FROM upstream_accounts ua
-       LEFT JOIN agents a ON a.id = ua.agent_id
-       LEFT JOIN users u ON u.id = a.user_id
-       WHERE ua.id::text = $1 OR lower(COALESCE(u.display_name, '')) = lower($1)
-       ORDER BY (ua.status = 'ACTIVE') DESC, ua.last_synced_at DESC NULLS LAST
-       LIMIT 1`,
-      [key],
-    );
-    if (named) return { id: named.id, lastSyncedAt: named.last_synced_at, status: named.status };
+    const key = this.environment.values.OWNLINE_STATUS_ACCOUNT?.trim();
+    if (key && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)) {
+      const { rows: [byId] } = await this.db.query<{ id: string; last_synced_at: Date | null; status: string }>(
+        `SELECT ua.id, ua.last_synced_at, ua.status
+         FROM upstream_accounts ua
+         WHERE ua.id = $1::uuid AND ua.storefront_id = 'ownline' AND NOT ua.historical_only
+         LIMIT 1`,
+        [key],
+      );
+      if (byId) return { id: byId.id, lastSyncedAt: byId.last_synced_at, status: byId.status };
+    }
     const { rows: [official] } = await this.db.query<{ id: string; last_synced_at: Date | null; status: string }>(
       `SELECT ua.id, ua.last_synced_at, ua.status
        FROM shops s JOIN upstream_accounts ua ON ua.id = s.connection_id
        WHERE s.site_id = 'ownline' AND s.kind = 'OFFICIAL' AND s.status = 'ACTIVE'
+         AND ua.storefront_id = 'ownline' AND NOT ua.historical_only
+       ORDER BY (ua.status = 'ACTIVE') DESC, ua.last_synced_at DESC NULLS LAST
        LIMIT 1`,
     );
     return official ? { id: official.id, lastSyncedAt: official.last_synced_at, status: official.status } : null;

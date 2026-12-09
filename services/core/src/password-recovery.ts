@@ -21,7 +21,8 @@ export class PasswordRecovery {
   async request(input: ForgotPasswordInput, scope?: UserShopScope) {
     const config = this.environment.values;
     const sesConfig = this.environment.siteId === 'ownline' ? resolveTencentSesConfig(config) : null;
-    const sesSender = sesConfig?.resetTemplateId ? new TencentSesSender(sesConfig) : null;
+    // SES reset template links to the official host, so only use it for official-scope requests; agent shops fall back to SMTP with scope.origin.
+    const sesSender = (!scope?.shopId && sesConfig?.resetTemplateId) ? new TencentSesSender(sesConfig) : null;
     if (!sesSender && (!config.SMTP_HOST || !config.SMTP_FROM)) {
       throw new ApiFailure(503, 'PASSWORD_RECOVERY_UNAVAILABLE', 'Password recovery email is not configured');
     }

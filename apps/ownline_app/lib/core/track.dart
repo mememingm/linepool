@@ -318,8 +318,7 @@ class Track {
   /// by its event ids, never by its old length: new events may have been queued while the upload was in flight.
   static Future<void> flush() async {
     final api = _api, id = installId, v = version;
-    final canSendAnon = _account == null;
-    final canSend = (_verified && _account == _verifiedAccount) || canSendAnon;
+    final canSend = _verified && _account == _verifiedAccount;
     if (_sending || api == null || id == null || v == null || _queue.isEmpty || !canSend) {
       try {
         await _save();
@@ -339,7 +338,7 @@ class Track {
       }
       while (_queue.isNotEmpty) {
         final account = _account;
-        if (account != null && (!_verified || account != _verifiedAccount)) break;
+        if (!_verified || account != _verifiedAccount) break;
         final batch = <_Event>[];
         for (final e in _queue) {
           // Authenticated events wait for the matching cookie; an event captured signed out is never sent under a

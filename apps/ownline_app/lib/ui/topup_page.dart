@@ -232,7 +232,7 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
         return;
       }
       HapticFeedback.mediumImpact();
-      Track.event('topup_cancel', {'method': o.isStripe ? 'stripe' : 'usdt', 'amount': o.amount});
+      Track.event('topup_cancel', {'method': o.isStripe ? 'stripe' : 'usdt', 'amount': o.points});
       _show(null);
       Island.show(IslandSize.mid, Center(child: Text(L('订单已取消', 'Order cancelled'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1600));
     } catch (e) {

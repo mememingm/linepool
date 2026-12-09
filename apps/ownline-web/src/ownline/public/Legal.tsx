@@ -61,7 +61,7 @@ const PRIVACY: Section[] = [
     items: [
       L('账户信息：注册或验证登录所使用的邮箱地址、用户自定义昵称与账号创建时间。', 'Account data: the email address used to sign in or register, your display name and account timestamps.'),
       L('交易与服务记录：余额充值记录、租号/续费/一次性接码订单记录及所选套餐信息。银行卡号与安全码由 Stripe 直接收集与处理，OwnLine 仅保存脱敏后的交易状态与订单号。', 'Transaction records: top-up records, rental/renewal/one-time order history and plan metadata. Payment card numbers and CVCs are collected directly by Stripe; OwnLine only stores non-sensitive order status.'),
-      L('安全与诊断信息：为防止恶意注册、接口刷量与故障排查，我们会记录必要的 IP 限流计数、安全校验状态及不含短信正文/验证码的匿名访问统计。', 'Security and diagnostics: rate-limit counters, bot-protection checks and anonymized product telemetry that excludes SMS text, codes and phone numbers.'),
+      L('安全与诊断信息：为防止恶意注册、接口刷量、风控核验与产品故障排查，我们会记录与账号或设备关联的访问日志（含 IP、国家/地区、设备与版本信息）及不含短信正文/验证码的使用诊断统计。', 'Security and diagnostics: to prevent abuse, enforce rate limits and diagnose issues, we record account- and device-linked access telemetry (including IP address, country, device/version metadata) and usage diagnostics that exclude SMS text and verification codes.'),
     ],
   },
   {
@@ -69,7 +69,7 @@ const PRIVACY: Section[] = [
     title: L('2. 短信隐私与数据隔离', '2. SMS privacy & retention'),
     items: [
       L('每位用户仅能查看自己有效租期或一次性接码订单内收到的短信，无法查看号码此前或此后其他用户的任何历史短信。', 'You can only view SMS delivered during your own active lease or one-time order; prior and subsequent users are strictly isolated.'),
-      L('短信内容仅用于向你实时投递与展示（以及你主动开启的邮件/Webhook 转发），并按系统保留周期定期清理。', 'SMS content is used solely to deliver and display your messages (including optional forwarding you configure) and is purged automatically according to our retention schedule.'),
+      L('短信内容主要用于向你实时投递与展示（以及你主动开启的邮件/Webhook 转发）；为保障链路监控、常见服务识别统计（不含金融与验证码正文）及你发起售后排查，系统会进行受限的自动化分类并在留存审计日志的前提下允许授权运维排查，到期后按留存周期清理。', 'SMS content is used primarily to deliver and display your messages (including optional forwarding you configure). To monitor line health, generate masked non-financial service-availability stats and assist with support requests, limited automated classification and audited operator troubleshooting access may apply; records are purged according to our retention schedule.'),
     ],
   },
   {

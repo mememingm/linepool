@@ -133,8 +133,9 @@ export function Pager({ page, pages, total, unit, onPage }: { page: number; page
 
 export function exportCsv(filename: string, rows: (string | number | null | undefined)[][]) {
   const text = '﻿' + rows.map(row => row.map(cell => {
-    const s = cell === null || cell === undefined ? '' : String(cell);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    const raw = cell === null || cell === undefined ? '' : String(cell);
+    const s = /^[\t\r=+\-@]/.test(raw) ? `'${raw}` : raw;
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }).join(',')).join('\n');
   const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
   const a = document.createElement('a'); a.href = url; a.download = filename; a.click();

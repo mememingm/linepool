@@ -11,7 +11,7 @@ import { Button, Card, CopyButton, ErrorBox, Field, Modal, Notice, formatPhone, 
 import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
-  AlertList, Bars, Chips, Dot, Empty, Kpi, Legend, PageHead, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
+  AlertList, Bars, Chips, Dot, Empty, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
   exportCsv, greetingTitle, todayLine, useAgo, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import { AdminRechargeRecords } from '../payment/AdminRechargeRecords';
@@ -210,7 +210,12 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
           <div>
             <b style={win.disputeCount > 0 ? { color: 'var(--ol-bad)' } : undefined}>{usd(win.disputePoints)}</b>
             <span>{L('通道拒付 / 网关退款异常', 'Disputes & gateway refunds')}</span>
-            <span className="oc-mono" style={{ marginTop: 2 }}>{L(`${win.disputeCount} 笔异常`, `${win.disputeCount} exceptions`)}{disabledDisputeUsers > 0 ? L(` · 30 天禁用 ${disabledDisputeUsers} 人`, ` · ${disabledDisputeUsers} disabled (30d)`) : ''}</span>
+            <span className="oc-mono" style={{ marginTop: 2 }}>
+              <a href="/admin/orders?view=recharges&manualReview=1" style={{ color: 'inherit', textDecoration: 'underline' }}>
+                {L(`${win.disputeCount} 笔异常`, `${win.disputeCount} exceptions`)}
+              </a>
+              {disabledDisputeUsers > 0 ? L(` · 30 天禁用 ${disabledDisputeUsers} 人`, ` · ${disabledDisputeUsers} disabled (30d)`) : ''}
+            </span>
           </div>
         </div>}
       </Panel>
@@ -283,19 +288,20 @@ function Users() {
   const [segment, setSegment] = useState<UserSegment>('all');
   const [sort, setSort] = useState<UserSort>('last_active');
   const [includeInternal, setIncludeInternal] = useState(false);
-  const [limit, setLimit] = useState(50);
-  useEffect(() => { const t = window.setTimeout(() => { setSearch(term.trim()); setLimit(50); }, 300); return () => window.clearTimeout(t); }, [term]);
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
+  useEffect(() => { const t = window.setTimeout(() => { setSearch(term.trim()); setPage(1); }, 300); return () => window.clearTimeout(t); }, [term]);
   const internal = includeInternal ? 'include' as const : 'exclude' as const;
   const users = useLoad(signal => api.adminInsightsUsers({
-    search: search || undefined, segment, sort, internal, tz: 'Asia/Shanghai', limit, offset: 0,
-  }, signal), [search, segment, sort, internal, limit]);
+    search: search || undefined, segment, sort, internal, tz: 'Asia/Shanghai', limit: pageSize, offset: (page - 1) * pageSize,
+  }, signal), [search, segment, sort, internal, page]);
   const [grant, setGrant] = useState<{ id: string; label: string; balance: number } | null>(null);
   const [inspectUserId, setInspectUserId] = useState<string | null>(null);
   const ago = useAgo();
   const s = users.data?.summary;
   const items = users.data?.items ?? [];
   const total = users.data?.total ?? 0;
-  const hasMore = items.length < total;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const segChips: Array<{ value: UserSegment; label: string; tone?: Tone }> = [
     { value: 'all', label: L('全部', 'All') },
     { value: 'active_lease', label: L('在租中', 'Active lease'), tone: 'seal' },
@@ -322,13 +328,13 @@ function Users() {
     </div>
     <section className="oc-panel">
       <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
-        <Chips label={L('用户分层', 'Segment')} value={segment} onChange={v => { setSegment(v); setLimit(50); }} items={segChips} />
+        <Chips label={L('用户分层', 'Segment')} value={segment} onChange={v => { setSegment(v); setPage(1); }} items={segChips} />
         <span className="oc-grow" />
         <label className="ol-row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
-          <input type="checkbox" checked={includeInternal} onChange={e => setIncludeInternal(e.target.checked)} />
+          <input type="checkbox" checked={includeInternal} onChange={e => { setIncludeInternal(e.target.checked); setPage(1); }} />
           {L('含内部号', 'Internal')}
         </label>
-        <select className="ol-select" style={{ width: 'auto', minWidth: 128 }} value={sort} onChange={e => setSort(e.target.value as UserSort)} aria-label={L('排序', 'Sort')}>
+        <select className="ol-select" style={{ width: 'auto', minWidth: 128 }} value={sort} onChange={e => { setSort(e.target.value as UserSort); setPage(1); }} aria-label={L('排序', 'Sort')}>
           <option value="last_active">{L('按最近活跃', 'Last active')}</option>
           <option value="spend">{L('按消费最高', 'Highest spend')}</option>
           <option value="leases">{L('按在租最多', 'Most leases')}</option>
@@ -398,7 +404,7 @@ function Users() {
               </td>
             </tr>;
           })}</tbody></table></div>}
-      {hasMore ? <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={users.loading} onClick={() => setLimit(v => Math.min(100, v + 50))}>{L(`加载更多（已显示 ${items.length}/${total}）`, `Load more (${items.length}/${total})`)}</Button></div> : null}
+      <Pager page={page} pages={totalPages} total={total} unit={L('位用户', 'users')} onPage={setPage} />
     </section>
     {inspectUserId ? <AdminUserDetailDrawer userId={inspectUserId} tz="Asia/Shanghai" onClose={() => setInspectUserId(null)} onGrant={target => setGrant(target)} /> : null}
     {grant && <GrantModal target={grant} onClose={() => setGrant(null)} onDone={() => { setGrant(null); users.reload(); }} />}
@@ -486,12 +492,17 @@ function RelistModal({ item, onClose, onDone }: { item: OwnlineAdminNumber; onCl
 
 // ---------------------------------------------------------------- 订单
 function Orders() {
-  const [showRecharges, setShowRecharges] = useState(false);
+  const viewParam = useQueryParam('view');
+  const manualReviewParam = useQueryParam('manualReview') === '1' || useQueryParam('manualReview') === 'true';
+  const [showRecharges, setShowRecharges] = useState(viewParam === 'recharges' || manualReviewParam);
+  useEffect(() => {
+    if (viewParam === 'recharges' || manualReviewParam) setShowRecharges(true);
+  }, [viewParam, manualReviewParam]);
   return showRecharges ? <>
     <div className="oc-toolbar" style={{ marginTop: 0 }}>
       <Button variant="ghost" onClick={() => setShowRecharges(false)}><ReceiptText size={15} aria-hidden="true" />{L('返回租号订单', 'Back to lease orders')}</Button>
     </div>
-    <AdminRechargeRecords loadRecords={api.adminRecharges} />
+    <AdminRechargeRecords loadRecords={api.adminRecharges} initialManualReview={manualReviewParam} />
   </> : <LeaseOrders onRecharges={() => setShowRecharges(true)} />;
 }
 

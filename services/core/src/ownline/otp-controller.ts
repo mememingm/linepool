@@ -7,6 +7,7 @@ import {
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
+import { Database } from '../database.js';
 import { SchemaPipe } from '../http.js';
 import { idempotencyKey } from './commerce-common.js';
 import { OwnlineOtp } from './otp.js';
@@ -53,7 +54,22 @@ export class OwnlineOtpOrdersController {
 @Controller('ownline/admin/otp')
 @UseGuards(SessionGuard, AdminGuard)
 export class OwnlineAdminOtpController {
-  constructor(private readonly otp: OwnlineOtp) {}
+  private readonly smsViewLogged = new Map<string, number>();
+  constructor(private readonly otp: OwnlineOtp, private readonly db: Database) {}
+
+  private async logSmsView(userId: string, query: Record<string, string | undefined>) {
+    const key = `${userId}:${query.usage ?? 'all'}:${query.search ?? ''}`;
+    const now = Date.now();
+    if ((this.smsViewLogged.get(key) ?? 0) > now - 10 * 60_000) return;
+    this.smsViewLogged.set(key, now);
+    if (this.smsViewLogged.size > 5_000) {
+      for (const [k, at] of this.smsViewLogged) if (at <= now - 10 * 60_000) this.smsViewLogged.delete(k);
+    }
+    await this.db.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+      VALUES($1,'OWNLINE_SMS_VIEW',$2,'Admin viewed OTP/SMS list',NULL,$3::jsonb)`,
+    [userId, 'admin-otp-messages', JSON.stringify({ usage: query.usage ?? null, code: query.code ?? null, hasSearch: Boolean(query.search?.trim()) })])
+      .catch(error => console.error('OwnLine admin SMS view log failed', { type: error instanceof Error ? error.name : 'unknown' }));
+  }
 
   @Get('platforms')
   async platforms() { return { data: await this.otp.adminPlatforms() }; }
@@ -64,8 +80,10 @@ export class OwnlineAdminOtpController {
   }
 
   @Get('messages')
-  async messages(@Query() query: Record<string, string | undefined>) {
-    return { data: await this.otp.adminMessages(query ?? {}) };
+  async messages(@Req() request: SessionRequest, @Query() query: Record<string, string | undefined>) {
+    const result = await this.otp.adminMessages(query ?? {});
+    await this.logSmsView(request.user.id, query ?? {});
+    return { data: result };
   }
 
   @Patch('platforms/:id')

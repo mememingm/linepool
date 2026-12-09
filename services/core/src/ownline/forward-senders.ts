@@ -177,7 +177,8 @@ export class OwnlineForwardSenders {
     const sesConfig = environment.siteId === 'ownline' ? resolveTencentSesConfig(this.config) : null;
     if (sesConfig) {
       this.tencentSes = new TencentSesSender(sesConfig);
-    } else if (this.config.SMTP_HOST && this.config.SMTP_FROM) {
+    }
+    if (this.config.SMTP_HOST && this.config.SMTP_FROM) {
       this.transporter = nodemailer.createTransport({
         host: this.config.SMTP_HOST,
         port: this.config.SMTP_PORT,

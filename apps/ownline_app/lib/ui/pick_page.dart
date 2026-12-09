@@ -238,11 +238,11 @@ class _PickPageState extends State<PickPage> {
             onTap: _areaSheet,
             child: Container(
               height: 52,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
               decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(16)),
               child: Row(children: [
-                Text(_area == null ? L('区号 · 任意', 'Area · any') : L('区号 · $_area', 'Area · $_area'), style: ts(14, w: FontWeight.w800, c: C.onInk)),
-                const SizedBox(width: 2),
+                Text(_area == null ? L('选择区号 · 任意', 'Area code · Any') : L('区号 · $_area', 'Area code · $_area'), style: ts(14, w: FontWeight.w800, c: C.onInk)),
+                const SizedBox(width: 4),
                 Icon(Icons.expand_more_rounded, size: 18, color: C.onInk),
               ]),
             ),
@@ -252,11 +252,11 @@ class _PickPageState extends State<PickPage> {
             child: TextField(
               controller: _digits,
               keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(7)],
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(3)],
               onChanged: _typed,
               style: ts(17, f: F.mono, ls: 2),
               decoration: InputDecoration(
-                hintText: L('想要的数字，如 888', 'Digits you want, e.g. 888'),
+                hintText: L('搜 3 位区号，如 213', '3-digit area code, e.g. 213'),
                 hintStyle: ts(14, w: FontWeight.w500, c: C.muted),
                 prefixIcon: Icon(Icons.search_rounded, color: C.muted),
                 suffixIcon: _digits.text.isEmpty
@@ -279,7 +279,7 @@ class _PickPageState extends State<PickPage> {
         const SizedBox(height: 10),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Text(L('数字出现在号码任意位置都算。价格按号码剩余天数算，和开卡一样。', 'The digits can be anywhere in the number. Price follows the days the number has left, same as packs.'), style: ts(12.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
+          child: Text(L('为保护号池隐私，付款前仅显示前 3 位区号，付款后立即显示完整号码。价格按号码剩余天数计算。', 'For number-pool privacy, only the 3-digit area code is shown before checkout; the full number reveals right after payment.'), style: ts(12.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
         ),
       ]);
 
@@ -340,7 +340,7 @@ class NumberDigits extends StatelessWidget {
       if (i == 3 || i == 6) spans.add(const TextSpan(text: ' '));
       final hit = at >= 0 && i >= at && i < at + digits.length;
       spans.add(TextSpan(
-        text: national[i],
+        text: national[i] == '*' ? '•' : national[i],
         style: hit ? ts(size, f: F.disp, w: FontWeight.w600, c: C.blue) : ts(size, f: F.disp, w: FontWeight.w500, c: at >= 0 ? C.muted : C.ink),
       ));
     }

@@ -749,7 +749,7 @@ export class OwnlineAnalyticsInsights {
             FROM orders o CROSS JOIN params p
             WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline' AND o.fulfillment_status = 'COMPLETED'
               AND (p.internal = 'include' OR o.user_id NOT IN (SELECT id FROM internal_users))
-            GROUP BY o.user_id, p.tz, p.days
+            GROUP BY o.user_id, p.tz${withWindow ? ', p.days' : ''}
             ${withWindow ? "HAVING min(o.created_at) >= now() - (p.days * interval '1 day')" : ''}
           )`
         : `subjects AS (
@@ -758,7 +758,7 @@ export class OwnlineAnalyticsInsights {
             WHERE e.channel = 'app' AND e.event = 'app_install' AND e.source_kind = 'APP'
               AND e.install_id IS NOT NULL AND COALESCE(e.props->>'upgrade', 'false') <> 'true'
               AND (p.internal = 'include' OR e.install_id NOT IN (SELECT install_id FROM internal_installs))
-            GROUP BY e.install_id, p.tz, p.days
+            GROUP BY e.install_id, p.tz${withWindow ? ', p.days' : ''}
             ${withWindow ? "HAVING min(e.created_at) >= now() - (p.days * interval '1 day')" : ''}
           )`;
 

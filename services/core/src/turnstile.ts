@@ -15,9 +15,9 @@ function normalizeHost(raw: string | undefined): string {
 }
 
 function requestHost(request: Request): string {
-  const forwarded = typeof request.headers['x-forwarded-host'] === 'string' ? request.headers['x-forwarded-host'] : undefined;
+  // Never trust raw X-Forwarded-Host (spoofable if nginx doesn't overwrite it); prefer Express hostname / Host header.
   const host = typeof request.headers.host === 'string' ? request.headers.host : undefined;
-  return normalizeHost(forwarded || host || request.hostname);
+  return normalizeHost(request.hostname || host);
 }
 
 /**
@@ -86,8 +86,10 @@ export class TurnstileVerifier {
       throw new ApiFailure(503, 'TURNSTILE_UNAVAILABLE', 'Verification service is temporarily unavailable, please retry');
     }
     const payload = await response.json().catch(() => null) as { success?: boolean; 'error-codes'?: string[]; hostname?: string } | null;
-    if (!response.ok || !payload?.success) {
-      console.warn('Turnstile verification rejected', { status: response.status, codes: payload?.['error-codes'] ?? [], hostname: payload?.hostname ?? null });
+    const verifiedHost = normalizeHost(payload?.hostname);
+    const hostOk = !verifiedHost || this.isHostCovered(verifiedHost);
+    if (!response.ok || !payload?.success || !hostOk) {
+      console.warn('Turnstile verification rejected', { status: response.status, codes: payload?.['error-codes'] ?? [], hostname: payload?.hostname ?? null, hostOk });
       throw new ApiFailure(400, 'TURNSTILE_FAILED', 'Human verification failed, please try again');
     }
   }

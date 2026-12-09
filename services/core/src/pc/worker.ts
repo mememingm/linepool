@@ -369,7 +369,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     try {
       if (!binding) {
         const quarantined = await this.inbox.quarantineUnmappedInbound(connection.id, message);
-        if (quarantined.status !== 'QUARANTINED') throw new Error('PC_MESSAGE_NOT_DURABLY_ROUTED');
+        if (!['IMPORTED', 'IGNORED', 'QUARANTINED'].includes(quarantined.status)) throw new Error('PC_MESSAGE_NOT_DURABLY_ROUTED');
         return true;
       }
       const ingested = await this.inbox.ingestTrusted({ connectionId: connection.id, upstreamAccountId: connection.id,
