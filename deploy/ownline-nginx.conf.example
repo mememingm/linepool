@@ -59,13 +59,13 @@ server {
     location ~ ^/admin(?:/|$) {
         auth_request /_ownline_admin;
         error_page 401 = @ownline_login;
-        try_files /index.html =404;
+        try_files /app-shell.html /index.html =404;
         add_header Cache-Control "no-store" always;
     }
     location ~ ^/app(?:/|$) {
         auth_request /_ownline_session;
         error_page 401 = @ownline_login;
-        try_files /index.html =404;
+        try_files /app-shell.html /index.html =404;
         add_header Cache-Control "no-store" always;
     }
     location @ownline_auth_deny { return 403; }
@@ -81,6 +81,9 @@ server {
     }
 
     location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+    location = /app-shell.html {
         add_header Cache-Control "no-cache";
     }
 
@@ -99,8 +102,10 @@ server {
     }
 
     # Public routes (home, /buy, /checkout, white-label shops /s/:slug, /login) use the SPA.
+    # Directory routes (/, /otp/, /buy/, /get/, /sms/*, /guide/*) serve their own index.html;
+    # other SPA routes fall back to the clean app-shell.html (falling back to /index.html on older releases).
     location / {
-        try_files $uri $uri/ /index.html;
+        try_files $uri $uri/ /app-shell.html /index.html;
         add_header Cache-Control "no-cache";
     }
 }

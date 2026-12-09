@@ -22,8 +22,7 @@ Future<void> openTopUp(BuildContext context, AppState s) {
   return Navigator.of(context).push(ZoomRoute<void>(builder: (_) => TopUpPage(state: s)));
 }
 
-/// USDT top-up: choose an amount → the server creates an order with an exact amount and an address → transfer →
-/// the page checks every few seconds until the money is credited.
+/// Top-up: USDT (in-app address & QR) or Stripe card (external secure checkout + instant check on app resume).
 class TopUpPage extends StatefulWidget {
   const TopUpPage({super.key, required this.state});
   final AppState state;
@@ -31,10 +30,11 @@ class TopUpPage extends StatefulWidget {
   State<TopUpPage> createState() => _TopUpPageState();
 }
 
-class _TopUpPageState extends State<TopUpPage> {
+class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
   RechargeOverview? _ov;
   String? _err;
   int? _amount;
+  bool _stripe = false;
   final _custom = TextEditingController();
   bool _busy = false;
   bool _checking = false;
@@ -45,23 +45,34 @@ class _TopUpPageState extends State<TopUpPage> {
   /// A top-up waiting for payment from an earlier visit (offered before creating a new one).
   RechargeOrder? _resume;
 
-  /// The key of a create request whose answer was lost: retrying the same amount reuses it, so the server returns
-  /// the order it may already have opened instead of a second one.
-  ({int amount, String key})? _try;
+  /// The key of a create request whose answer was lost: retrying the same amount & method reuses it.
+  ({int amount, bool stripe, String key})? _try;
+
+  bool get _useStripe => _stripe && (_ov?.stripeAvailable == true);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Track.screen('topup');
     _load();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     _clock?.cancel();
     _custom.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Returning from Chrome / external browser after Stripe Checkout: verify right away without waiting 5s.
+    if (state == AppLifecycleState.resumed && _order != null && !_order!.done && !_order!.failed) {
+      unawaited(_check(silent: true, fromResume: true));
+    }
   }
 
   Future<void> _load() async {
@@ -78,6 +89,25 @@ class _TopUpPageState extends State<TopUpPage> {
     } catch (e) {
       if (mounted && _ov == null) setState(() => _err = errorText(e));
     }
+  }
+
+  void _switchMethod(bool stripe) {
+    if (_busy || _stripe == stripe) return;
+    HapticFeedback.selectionClick();
+    Track.event('topup_method_select', {'method': stripe ? 'stripe' : 'usdt'});
+    final ov = _ov;
+    setState(() {
+      _stripe = stripe;
+      _err = null;
+      if (stripe && ov != null) {
+        final cur = _chosen;
+        if (cur == null || cur < ov.stripeMinMinor) {
+          _custom.clear();
+          final validPreset = ov.presets.where((p) => p >= ov.stripeMinMinor);
+          _amount = validPreset.isNotEmpty ? validPreset.first : ov.stripeMinMinor;
+        }
+      }
+    });
   }
 
   void _show(RechargeOrder? o, {bool paymentSeen = false}) {
@@ -121,9 +151,16 @@ class _TopUpPageState extends State<TopUpPage> {
 
   Future<void> _create() async {
     final ov = _ov, a = _chosen;
+    final useStripe = _useStripe;
     if (ov == null || a == null || _busy) return;
-    if (a < ov.min || a > ov.max) {
-      setState(() => _err = L('金额要在 ${ov.amount(ov.min)} 到 ${ov.amount(ov.max)} 之间', 'Amount must be between ${ov.amount(ov.min)} and ${ov.amount(ov.max)}'));
+    final minMinor = useStripe ? math.max(ov.min, ov.stripeMinMinor) : ov.min;
+    if (a < minMinor || a > ov.max) {
+      if (a < minMinor) {
+        Track.event('topup_min_blocked', {'method': useStripe ? 'stripe' : 'usdt', 'amount': a, 'min': minMinor});
+      }
+      setState(() => _err = useStripe && a < ov.stripeMinMinor
+          ? L('银行卡最低充值 ${usd(ov.stripeMinMinor)}', 'Card top-ups start at ${usd(ov.stripeMinMinor)}')
+          : L('金额要在 ${ov.amount(minMinor)} 到 ${ov.amount(ov.max)} 之间', 'Amount must be between ${ov.amount(minMinor)} and ${ov.amount(ov.max)}'));
       return;
     }
     // OwnLine accepts whole USD amounts and may also advertise a fractional test preset.
@@ -136,22 +173,29 @@ class _TopUpPageState extends State<TopUpPage> {
       _busy = true;
       _err = null;
     });
-    final key = _try?.amount == a ? _try!.key : uuid4();
-    _try = (amount: a, key: key);
+    final key = (_try?.amount == a && _try?.stripe == useStripe) ? _try!.key : uuid4();
+    _try = (amount: a, stripe: useStripe, key: key);
+    Track.event('topup_submit', {'method': useStripe ? 'stripe' : 'usdt', 'amount': a, 'preset': _custom.text.trim().isEmpty});
     try {
-      final o = await widget.state.api.createRecharge(a, key);
+      final o = await widget.state.api.createRecharge(a, key, stripe: useStripe);
       _try = null;
       if (!o.done) HapticFeedback.mediumImpact();
       if (!mounted) return;
       _show(o);
       if (o.address == null && o.redirectUrl != null) {
+        Track.event('topup_external_open', {'method': o.isStripe ? 'stripe' : 'usdt', 'amount': a});
         await launchUrl(Uri.parse(o.redirectUrl!), mode: LaunchMode.externalApplication);
       }
     } catch (e) {
+      Track.event('topup_fail', {'method': useStripe ? 'stripe' : 'usdt', 'reason': e is ApiError ? e.code : 'ERROR'});
       // A refusal means no order was opened; a lost answer keeps the key for the retry.
       final lost = e is! ApiError || e.status == 0 || e.status >= 500;
       if (!lost) _try = null;
-      if (mounted) setState(() => _err = lost ? L('${errorText(e)}。再点一次会接着刚才那笔，不会重复下单', '${errorText(e)}. Tap again to continue the same order — no duplicate') : errorText(e));
+      if (mounted) {
+        setState(() => _err = lost
+            ? L('${errorText(e)}。再点一次会接着刚才那笔，不会重复下单', '${errorText(e)}. Tap again to continue the same order — no duplicate')
+            : errorText(e));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -164,7 +208,12 @@ class _TopUpPageState extends State<TopUpPage> {
       builder: (c) => AlertDialog(
         backgroundColor: C.sheet,
         title: Text(L('取消这笔充值？', 'Cancel this top-up?'), style: ts(18, w: FontWeight.w800)),
-        content: Text(L('取消后请不要再往这个地址转账。万一已经转了，系统确认后仍会自动入账。', 'After cancelling, don\'t send to this address. If you already did, it will still be credited once confirmed.'), style: ts(14, w: FontWeight.w500, h: 1.6)),
+        content: Text(
+          o.isStripe
+              ? L('取消后这笔银行卡付款链接会立即关闭；如果刚刚已经付完，系统确认后仍会自动入账。', 'Cancelling closes this card payment link right away. If you just paid, it will still be credited once confirmed.')
+              : L('取消后请不要再往这个地址转账。万一已经转了，系统确认后仍会自动入账。', 'After cancelling, don\'t send to this address. If you already did, it will still be credited once confirmed.'),
+          style: ts(14, w: FontWeight.w500, h: 1.6),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: Text(L('再想想', 'Keep it'), style: ts(14, w: FontWeight.w700, c: C.muted))),
           TextButton(onPressed: () => Navigator.pop(c, true), child: Text(L('取消订单', 'Cancel order'), style: ts(14, w: FontWeight.w800, c: C.red))),
@@ -183,6 +232,7 @@ class _TopUpPageState extends State<TopUpPage> {
         return;
       }
       HapticFeedback.mediumImpact();
+      Track.event('topup_cancel', {'method': o.isStripe ? 'stripe' : 'usdt', 'amount': o.amount});
       _show(null);
       Island.show(IslandSize.mid, Center(child: Text(L('订单已取消', 'Order cancelled'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1600));
     } catch (e) {
@@ -205,16 +255,25 @@ class _TopUpPageState extends State<TopUpPage> {
         ),
       );
 
-  Future<void> _check({bool silent = false}) async {
+  Future<void> _check({bool silent = false, bool fromResume = false}) async {
     final o = _order;
     if (_checking || o == null || o.done || o.failed) return;
     _checking = true;
     try {
       final n = await widget.state.api.refreshRecharge(o.id);
       if (!mounted || !identical(_order, o)) return;
+      if (fromResume) {
+        Track.event('topup_resume_check', {
+          'method': o.isStripe ? 'stripe' : 'usdt',
+          'status': n.done ? 'paid' : n.failed ? 'failed' : 'pending',
+        });
+      }
       _show(n);
       if (!n.done && !n.failed && !silent) {
-        Island.show(IslandSize.mid, Center(child: Text(L('还没到账，区块确认通常要 1–3 分钟', 'Not arrived yet — confirmation usually takes 1–3 minutes'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1800));
+        final msg = o.isStripe
+            ? L('还没收到付款确认，如刚付完请稍等几秒再试', 'Payment not confirmed yet — if you just paid, wait a few seconds')
+            : L('还没到账，区块确认通常要 1–3 分钟', 'Not arrived yet — confirmation usually takes 1–3 minutes');
+        Island.show(IslandSize.mid, Center(child: Text(msg, style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1800));
       }
     } catch (e) {
       if (!silent && mounted) setState(() => _err = errorText(e));
@@ -261,6 +320,40 @@ class _TopUpPageState extends State<TopUpPage> {
     );
   }
 
+  String _resumeSummary(RechargeOrder open) {
+    if (open.isStripe) {
+      final paid = open.cardFee != null ? usd(open.cardFee!.chargedMinor) : usd(open.points);
+      return '${L('银行卡', 'Card')} $paid（${L('到账', 'credited')} ${usd(open.points)}） · ${L('订单号', 'Order')} ${open.orderNumber}';
+    }
+    return '${open.amount != null ? '${open.amount} ${open.token ?? 'USDT'}' : usd(open.points)} · ${L('订单号', 'Order')} ${open.orderNumber}';
+  }
+
+  Widget _methodPill({required bool active, required IconData icon, required String title, required String sub, required VoidCallback onTap}) {
+    return Expanded(
+      child: Press(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: M.fast,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: active ? C.ink : C.surface,
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Row(children: [
+            Icon(icon, size: 20, color: active ? C.onInk : C.ink),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: ts(14.5, w: FontWeight.w800, c: active ? C.onInk : C.ink), maxLines: 1, overflow: TextOverflow.ellipsis),
+                Text(sub, style: ts(11, w: FontWeight.w600, c: active ? C.onInkSecondary : C.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
   Widget _choose() {
     final ov = _ov;
     if (ov == null) {
@@ -279,8 +372,24 @@ class _TopUpPageState extends State<TopUpPage> {
       );
     }
     final open = _resume;
+    final useStripe = _useStripe;
     final digits = ov.digits;
     final amountPattern = digits == 0 ? RegExp(r'^\d*$') : RegExp('^\\d*(?:\\.\\d{0,$digits})?\$');
+    final chosen = _chosen;
+    final quote = useStripe && chosen != null ? ov.cardQuote(chosen) : null;
+    final belowCardMin = useStripe && chosen != null && chosen < ov.stripeMinMinor;
+    final feeLabel = ov.stripeFeeLabel;
+
+    final String buttonText;
+    if (chosen == null) {
+      buttonText = L('选择金额', 'Choose an amount');
+    } else if (useStripe) {
+      final totalText = quote != null ? usd(quote.chargedMinor) : usd(chosen);
+      buttonText = L('银行卡支付 $totalText', 'Pay $totalText by card');
+    } else {
+      buttonText = L('充值 ${ov.amount(chosen)} USDT', 'Top up ${ov.amount(chosen)} USDT');
+    }
+
     return Column(key: const ValueKey('choose'), crossAxisAlignment: CrossAxisAlignment.start, children: [
       if (open != null) ...[
         Press(
@@ -296,7 +405,7 @@ class _TopUpPageState extends State<TopUpPage> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(L('有一笔充值还没付款', 'A top-up is waiting for payment'), style: ts(15, w: FontWeight.w800)),
                   const SizedBox(height: 2),
-                  Text('${open.amount != null ? '${open.amount} ${open.token ?? 'USDT'}' : usd(open.points)} · ${L('订单号', 'Order')} ${open.orderNumber}', style: ts(12.5, w: FontWeight.w500, c: C.muted)),
+                  Text(_resumeSummary(open), style: ts(12.5, w: FontWeight.w500, c: C.muted)),
                 ]),
               ),
               Text(L('继续付款', 'Continue'), style: ts(14, w: FontWeight.w800, c: C.blue)),
@@ -319,11 +428,33 @@ class _TopUpPageState extends State<TopUpPage> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(color: const Color(0x26FFFFFF), borderRadius: BorderRadius.circular(99)),
-            child: Text('1 USDT = \$1', style: ts(12, w: FontWeight.w700, c: Colors.white)),
+            child: Text(useStripe ? L('到账 1:1 美元', '1:1 USD credit') : '1 USDT = \$1', style: ts(12, w: FontWeight.w700, c: Colors.white)),
           ),
         ]),
       ),
-      const SizedBox(height: 26),
+      if (ov.stripeAvailable) ...[
+        const SizedBox(height: 22),
+        Padding(padding: const EdgeInsets.only(left: 4), child: Text(L('付款方式', 'Payment method'), style: ts(15, w: FontWeight.w800))),
+        const SizedBox(height: 10),
+        Row(children: [
+          _methodPill(
+            active: !useStripe,
+            icon: Icons.currency_exchange_rounded,
+            title: 'USDT',
+            sub: L('无通道费', 'No fee'),
+            onTap: () => _switchMethod(false),
+          ),
+          const SizedBox(width: 10),
+          _methodPill(
+            active: useStripe,
+            icon: Icons.credit_card_rounded,
+            title: L('银行卡', 'Card'),
+            sub: 'Stripe',
+            onTap: () => _switchMethod(true),
+          ),
+        ]),
+      ],
+      const SizedBox(height: 22),
       Padding(padding: const EdgeInsets.only(left: 4), child: Text(L('选择金额', 'Choose an amount'), style: ts(15, w: FontWeight.w800))),
       const SizedBox(height: 12),
       GridView.count(
@@ -336,25 +467,39 @@ class _TopUpPageState extends State<TopUpPage> {
         childAspectRatio: 1.7,
         children: [
           for (final p in ov.presets)
-            Press(
-              onTap: () {
-                HapticFeedback.selectionClick();
-                _custom.clear();
-                setState(() => _amount = p);
-              },
-              child: AnimatedContainer(
-                duration: M.fast,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: _amount == p && _custom.text.isEmpty ? C.ink : C.surface,
-                  borderRadius: BorderRadius.circular(18),
+            Builder(builder: (_) {
+              final disabled = useStripe && p < ov.stripeMinMinor;
+              final selected = !disabled && _amount == p && _custom.text.isEmpty;
+              return Opacity(
+                opacity: disabled ? 0.42 : 1,
+                child: Press(
+                  onTap: () {
+                    if (disabled) return;
+                    HapticFeedback.selectionClick();
+                    _custom.clear();
+                    setState(() {
+                      _amount = p;
+                      _err = null;
+                    });
+                  },
+                  child: AnimatedContainer(
+                    duration: M.fast,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: selected ? C.ink : C.surface,
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Text(
+                        useStripe ? '\$${ov.amount(p).replaceAll(RegExp(r'\.0+$'), '')}' : ov.amount(p).replaceAll(RegExp(r'\.0+$'), ''),
+                        style: ts(22, w: FontWeight.w800, c: selected ? C.onInk : C.ink),
+                      ),
+                      Text(useStripe ? L('到账', 'Credit') : 'USDT', style: ts(11, w: FontWeight.w700, c: selected ? C.onInkSecondary : C.muted)),
+                    ]),
+                  ),
                 ),
-                child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  Text(ov.amount(p).replaceAll(RegExp(r'\.0+$'), ''), style: ts(22, w: FontWeight.w800, c: _amount == p && _custom.text.isEmpty ? C.onInk : C.ink)),
-                  Text('USDT', style: ts(11, w: FontWeight.w700, c: _amount == p && _custom.text.isEmpty ? C.onInkSecondary : C.muted)),
-                ]),
-              ),
-            ),
+              );
+            }),
         ],
       ),
       const SizedBox(height: 12),
@@ -366,11 +511,13 @@ class _TopUpPageState extends State<TopUpPage> {
               amountPattern.hasMatch(newValue.text) ? newValue : oldValue),
         ],
         style: ts(16, w: FontWeight.w700),
-        onChanged: (_) => setState(() {}),
+        onChanged: (_) => setState(() => _err = null),
         decoration: InputDecoration(
-          hintText: L('输入整数金额', 'Enter a whole dollar amount'),
+          hintText: useStripe
+              ? L('输入整数美元（${usd(ov.stripeMinMinor)} 起充）', 'Enter whole USD (min ${usd(ov.stripeMinMinor)})')
+              : L('输入整数金额', 'Enter a whole dollar amount'),
           hintStyle: ts(14.5, w: FontWeight.w500, c: C.muted),
-          suffixText: 'USDT',
+          suffixText: useStripe ? 'USD' : 'USDT',
           filled: true,
           fillColor: C.surface,
           contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
@@ -378,17 +525,52 @@ class _TopUpPageState extends State<TopUpPage> {
           focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: C.ink, width: 1.6)),
         ),
       ),
+      if (useStripe) ...[
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(15),
+          decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(18)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (quote != null && !belowCardMin) ...[
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text(L('到账余额', 'Credited'), style: ts(13, w: FontWeight.w600, c: C.muted)),
+                Text(usd(quote.creditMinor), style: ts(14, w: FontWeight.w800)),
+              ]),
+              const SizedBox(height: 6),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text(L('银行卡通道费${feeLabel != null ? '（$feeLabel）' : ''}', 'Card fee${feeLabel != null ? ' ($feeLabel)' : ''}'), style: ts(13, w: FontWeight.w600, c: C.muted)),
+                Text(usd(quote.feeMinor), style: ts(14, w: FontWeight.w700, c: C.muted)),
+              ]),
+              Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Divider(height: 1, color: C.line)),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text(L('实际支付', 'You pay'), style: ts(14, w: FontWeight.w800)),
+                Text(usd(quote.chargedMinor), style: ts(16, w: FontWeight.w800)),
+              ]),
+              const SizedBox(height: 8),
+            ],
+            Text(
+              belowCardMin
+                  ? L('银行卡最低充值 ${usd(ov.stripeMinMinor)}，请选择或输入不低于 ${usd(ov.stripeMinMinor)} 的金额。', 'Card top-ups start at ${usd(ov.stripeMinMinor)}.')
+                  : L('将在手机浏览器打开 Stripe 安全收银台付款，付完切回 App 自动到账；USDT 付款无通道费。', 'Opens Stripe secure checkout in your browser; switch back to the app after paying to see your updated balance.'),
+              style: ts(12.5, w: FontWeight.w500, c: belowCardMin ? C.amber : C.muted, h: 1.5),
+            ),
+          ]),
+        ),
+      ],
       if (_err != null) Padding(padding: const EdgeInsets.only(top: 12, left: 4), child: Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red))),
       const SizedBox(height: 22),
-      Press(
-        onTap: _create,
-        child: Container(
-          height: 58,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
-          child: _busy
-              ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
-              : Text(_chosen == null ? L('选择金额', 'Choose an amount') : L('充值 ${ov.amount(_chosen!)} USDT', 'Top up ${ov.amount(_chosen!)} USDT'), style: ts(16, w: FontWeight.w800, c: C.onInk)),
+      Opacity(
+        opacity: (chosen == null || belowCardMin) ? 0.5 : 1,
+        child: Press(
+          onTap: (chosen == null || belowCardMin) ? () {} : _create,
+          child: Container(
+            height: 58,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
+            child: _busy
+                ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
+                : Text(buttonText, style: ts(16, w: FontWeight.w800, c: C.onInk)),
+          ),
         ),
       ),
     ]);
@@ -428,9 +610,9 @@ class _TopUpPageState extends State<TopUpPage> {
           decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
           child: Text(
               o.status == 'EXPIRED'
-                  ? L('这笔订单已过期。如果你已经转了账，请联系客服并提供订单号 ${o.orderNumber}。', 'This order expired. If you already sent funds, contact support with order ${o.orderNumber}.')
+                  ? L('这笔订单已过期。如果你已经付了款，请联系客服并提供订单号 ${o.orderNumber}。', 'This order expired. If you already paid, contact support with order ${o.orderNumber}.')
                   : o.status == 'CANCELLED'
-                      ? L('这笔充值已取消。万一已经转了账，系统确认后仍会自动入账。订单号 ${o.orderNumber}。', 'This top-up was cancelled. If you already sent funds, they will still be credited once confirmed. Order ${o.orderNumber}.')
+                      ? L('这笔充值已取消。万一刚刚已经付了款，系统确认后仍会自动入账。订单号 ${o.orderNumber}。', 'This top-up was cancelled. If you already paid, it will still be credited once confirmed. Order ${o.orderNumber}.')
                       : L('这笔充值没有成功（${o.status}）。订单号 ${o.orderNumber}。', 'This top-up did not go through (${o.status}). Order ${o.orderNumber}.'),
               style: ts(15, w: FontWeight.w600, h: 1.6)),
         ),
@@ -449,18 +631,18 @@ class _TopUpPageState extends State<TopUpPage> {
             Row(children: [
               if (received) ...[const LiveDot(), const SizedBox(width: 10)],
               Expanded(child: Text(o.received
-                  ? L('已收到转账，正在入账', 'Transfer received, crediting')
+                  ? L('已收到付款，正在入账', 'Payment received, crediting')
                   : received
-                      ? L('已检测到转账，正在核对', 'Transfer detected, checking status')
+                      ? L('已检测到付款，正在核对', 'Payment detected, checking status')
                       : L('付款时间已过', 'Payment time is up'), style: ts(17, w: FontWeight.w800))),
             ]),
             const SizedBox(height: 8),
             Text(
                 o.received
-                    ? L('不用再转账，确认后自动入账。', 'No need to send again; it is credited once confirmed.')
+                    ? L('请勿重复付款，确认后自动入账。', 'No need to pay again; it is credited once confirmed.')
                     : received
-                        ? L('请勿再次转账，可以在这里查看到账状态。', 'Do not send again. You can check the payment status here.')
-                        : L('还没转账的话，请不要再转到这个地址，重新充值即可。如果已经转了，系统确认后会自动入账；长时间没到账请联系客服，订单号 ${o.orderNumber}。', 'If you haven\'t sent anything, don\'t send to this address — start a new top-up. If you did, it will be credited once confirmed; if it takes long, contact support with order ${o.orderNumber}.'),
+                        ? L('请勿再次付款，可以在这里查看到账状态。', 'Do not pay again. You can check the payment status here.')
+                        : L('如果还没付款，重新创建一笔即可。如果已经付了，系统确认后会自动入账；长时间没到账请联系客服，订单号 ${o.orderNumber}。', 'If you haven\'t paid, start a new top-up. If you did, it will be credited once confirmed; if it takes long, contact support with order ${o.orderNumber}.'),
                 style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.6)),
           ]),
         ),
@@ -481,23 +663,59 @@ class _TopUpPageState extends State<TopUpPage> {
       ]);
     }
     if (o.address == null || o.amount == null) {
-      return Container(
+      return Column(
         key: const ValueKey('redirect'),
-        padding: const EdgeInsets.all(20),
-        decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(22)),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(L('已在浏览器打开付款页', 'Payment page opened in the browser'), style: ts(17, w: FontWeight.w800)),
-          const SizedBox(height: 6),
-          Text(L('付完回到这里，到账后会自动显示。', 'Come back after paying; it shows here once it arrives.'), style: ts(14, w: FontWeight.w500, c: C.muted)),
-          if (o.redirectUrl != null) ...[
-            const SizedBox(height: 14),
-            Press(
-              onTap: () => launchUrl(Uri.parse(o.redirectUrl!), mode: LaunchMode.externalApplication),
-              child: Text(L('再次打开付款页', 'Open the payment page again'), style: ts(14, w: FontWeight.w800, c: C.blue)),
-            ),
-          ],
-          Align(alignment: Alignment.centerLeft, child: _cancelLink(o)),
-        ]),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(24)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                const LiveDot(),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    o.isStripe ? L('请在浏览器完成银行卡付款', 'Complete card payment in browser') : L('已在浏览器打开付款页', 'Payment page opened in browser'),
+                    style: ts(17, w: FontWeight.w800),
+                  ),
+                ),
+              ]),
+              const SizedBox(height: 8),
+              Text(
+                L('在 Stripe 收银台付款后切回 App，余额会自动刷新。', 'Finish paying on Stripe Checkout, then return here — your balance updates automatically.'),
+                style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.55),
+              ),
+              if (o.cardFee != null) ...[
+                Padding(padding: const EdgeInsets.symmetric(vertical: 14), child: Divider(height: 1, color: C.line)),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                  Text(L('实际支付', 'You pay'), style: ts(13.5, w: FontWeight.w600, c: C.muted)),
+                  Text(usd(o.cardFee!.chargedMinor), style: ts(16, w: FontWeight.w800)),
+                ]),
+                const SizedBox(height: 6),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                  Text(L('到账余额（通道费 ${usd(o.cardFee!.feeMinor)}）', 'Credited (${usd(o.cardFee!.feeMinor)} card fee)'), style: ts(13, w: FontWeight.w500, c: C.muted)),
+                  Text(usd(o.points), style: ts(14.5, w: FontWeight.w700)),
+                ]),
+              ],
+              if (o.redirectUrl != null) ...[
+                const SizedBox(height: 16),
+                Press(
+                  onTap: () => launchUrl(Uri.parse(o.redirectUrl!), mode: LaunchMode.externalApplication),
+                  child: Row(children: [
+                    const Icon(Icons.open_in_new_rounded, size: 17, color: C.blue),
+                    const SizedBox(width: 6),
+                    Text(L('再次打开 Stripe 付款页', 'Open Stripe checkout again'), style: ts(14, w: FontWeight.w800, c: C.blue)),
+                  ]),
+                ),
+              ],
+            ]),
+          ),
+          const SizedBox(height: 16),
+          InkButton(L('我已付款，立即检查', 'I\'ve paid — check now'), onTap: _check),
+          _cancelLink(o),
+          Center(child: Text(L('订单号 ${o.orderNumber}', 'Order ${o.orderNumber}'), style: ts(12, w: FontWeight.w500, c: C.muted))),
+        ],
       );
     }
     final left = o.expiresAt?.difference(DateTime.now());

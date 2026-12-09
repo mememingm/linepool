@@ -417,11 +417,15 @@ class Api {
     );
   }
 
-  // ------------------------------------------------------------------ USDT top-up
+  // ------------------------------------------------------------------ USDT & Stripe top-up
   Future<RechargeOverview> rechargeOverview() async => RechargeOverview.fromJson(await _req('GET', '/ownline/recharge') as Map<String, dynamic>);
 
-  Future<RechargeOrder> createRecharge(int amountMinor, String key) async =>
-      RechargeOrder.fromJson(await _req('POST', '/ownline/recharge/orders', body: {'amountMinor': amountMinor, 'idempotencyKey': key}) as Map<String, dynamic>);
+  Future<RechargeOrder> createRecharge(int amountMinor, String key, {bool stripe = false}) async =>
+      RechargeOrder.fromJson(await _req('POST', '/ownline/recharge/orders', body: {
+        'amountMinor': amountMinor,
+        'idempotencyKey': key,
+        if (stripe) 'paymentMethod': 'STRIPE',
+      }) as Map<String, dynamic>);
 
   Future<RechargeOrder> rechargeOrder(String id) async =>
       RechargeOrder.fromJson(await _req('GET', '/ownline/recharge/orders/${Uri.encodeComponent(id)}') as Map<String, dynamic>);
@@ -472,6 +476,10 @@ String errorText(Object e) {
     'IDEMPOTENCY_CONFLICT': L('这笔请求已经处理过，请关闭后刷新查看', 'This request was already processed; close and refresh to check'),
     'RECHARGE_DISABLED': L('充值暂未开放', 'Top-ups are not open yet'),
     'RECHARGE_AMOUNT_INVALID': L('充值金额不在允许范围内', 'That amount is outside the allowed range'),
+    'CARD_MINIMUM': L('银行卡充值未达到最低起充金额，请调高金额', 'Card top-ups start at the minimum amount; choose a larger amount'),
+    'RECHARGE_PENDING_LIMIT': L('未完成的银行卡订单太多了，请先继续付款或取消上一笔', 'Too many unfinished card orders — finish or cancel an open one first'),
+    'PAYMENT_METHOD_UNAVAILABLE': L('当前支付方式暂不可用，请换一种试试', 'This payment method isn\'t available right now, try another'),
+    'EMAIL_DISPOSABLE_BLOCKED': L('不支持临时邮箱，请换用常用邮箱', 'Temporary email addresses aren\'t supported; use a regular email'),
     'PAYMENT_PROVIDER_UNAVAILABLE': L('支付通道暂时不可用，请稍后再试', 'Payments are unavailable right now, please try again later'),
     // Launch campaigns (services/core/src/ownline/campaigns.ts).
     'FEEDBACK_TOO_MANY': L('今天发的反馈有点多了，明天再来吧', 'That is a lot of feedback for one day; please try again tomorrow'),

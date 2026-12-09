@@ -294,14 +294,39 @@ class RenewOption {
       RenewOption((j['days'] as num).toInt(), (j['points'] as num).toInt(), (j['quoteVersion'] as num).toInt(), DateTime.parse(j['newExpiresAt'] as String));
 }
 
+class CardCharge {
+  const CardCharge(this.creditMinor, this.feeMinor, this.chargedMinor);
+  final int creditMinor, feeMinor, chargedMinor;
+  factory CardCharge.fromJson(Map<String, dynamic> j) => CardCharge(
+        (j['creditMinor'] as num?)?.toInt() ?? 0,
+        (j['feeMinor'] as num?)?.toInt() ?? 0,
+        (j['chargedMinor'] as num?)?.toInt() ?? 0,
+      );
+}
+
 class RechargeOverview {
-  RechargeOverview(this.enabled, this.balance, this.currency, this.digits, this.min, this.max, this.presets, this.mock);
-  final bool enabled, mock;
-  final int balance, digits, min, max;
+  RechargeOverview(
+    this.enabled,
+    this.balance,
+    this.currency,
+    this.digits,
+    this.min,
+    this.max,
+    this.presets,
+    this.mock, {
+    this.stripeAvailable = false,
+    this.stripePercentBps,
+    this.stripeFixedMinor,
+    this.stripeMinMinor = 1000,
+  });
+  final bool enabled, mock, stripeAvailable;
+  final int balance, digits, min, max, stripeMinMinor;
+  final int? stripePercentBps, stripeFixedMinor;
   final String currency;
   final List<int> presets;
   factory RechargeOverview.fromJson(Map<String, dynamic> j) {
     final r = j['rules'] as Map<String, dynamic>?;
+    final sf = j['stripeFee'] as Map<String, dynamic>?;
     return RechargeOverview(
       j['enabled'] == true && r != null && r['enabled'] != false,
       (j['pointsBalance'] as num?)?.toInt() ?? 0,
@@ -311,7 +336,29 @@ class RechargeOverview {
       (r?['maximumMinor'] as num?)?.toInt() ?? 100000,
       [for (final x in (r?['presetsMinor'] as List?) ?? const []) (x as num).toInt()],
       j['paymentMode'] == 'mock',
+      stripeAvailable: j['stripeAvailable'] == true,
+      stripePercentBps: (sf?['percentBps'] as num?)?.toInt(),
+      stripeFixedMinor: (sf?['fixedMinor'] as num?)?.toInt(),
+      stripeMinMinor: math.max((j['stripeMinMinor'] as num?)?.toInt() ?? 1000, 50),
     );
+  }
+
+  /// Exact integer gross-up matching ownlineCardCharge in @linepool/contracts/ownline.
+  CardCharge? cardQuote(int creditMinor) {
+    final bps = stripePercentBps, fixed = stripeFixedMinor;
+    if (!stripeAvailable || bps == null || fixed == null || creditMinor <= 0 || bps >= 10000) return null;
+    final numerator = (creditMinor + fixed) * 10000;
+    final denominator = 10000 - bps;
+    final floor = numerator ~/ denominator;
+    final charged = floor * denominator >= numerator ? floor : floor + 1;
+    return CardCharge(creditMinor, charged - creditMinor, charged);
+  }
+
+  String? get stripeFeeLabel {
+    final bps = stripePercentBps, fixed = stripeFixedMinor;
+    if (bps == null || fixed == null) return null;
+    final pct = (bps / 100).toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+    return fixed > 0 ? '$pct% + ${usd(fixed)}' : '$pct%';
   }
 
   /// Amount in the recharge currency, e.g. "10.00".
@@ -320,11 +367,13 @@ class RechargeOverview {
 
 class RechargeOrder {
   RechargeOrder(this.id, this.orderNumber, this.status, this.points, this.redirectUrl, this.network, this.token, this.address, this.amount, this.expiresAt,
-      [this.providerState]);
+      [this.providerState, this.paymentMethod, this.cardFee]);
   final String id, orderNumber, status;
   final int points;
-  final String? redirectUrl, network, token, address, amount, providerState;
+  final String? redirectUrl, network, token, address, amount, providerState, paymentMethod;
+  final CardCharge? cardFee;
   final DateTime? expiresAt;
+  bool get isStripe => paymentMethod == 'STRIPE';
   bool get done => status == 'SUCCEEDED' || status == 'PAID';
   bool get failed => status == 'FAILED' || status == 'EXPIRED' || status == 'CANCELLED';
 
@@ -335,9 +384,22 @@ class RechargeOrder {
   bool get timedOut => !done && !failed && !received && expiresAt != null && !expiresAt!.isAfter(DateTime.now());
   factory RechargeOrder.fromJson(Map<String, dynamic> j) {
     final p = j['payment'] as Map<String, dynamic>?;
-    return RechargeOrder(j['id'] as String, j['orderNumber'] as String? ?? '', j['status'] as String, (j['points'] as num?)?.toInt() ?? 0, j['redirectUrl'] as String?,
-        p?['network'] as String?, p?['token'] as String?, p?['address'] as String?, p?['amount'] as String?,
-        p?['expiresAt'] == null ? null : DateTime.parse(p!['expiresAt'] as String), j['providerState'] as String?);
+    final cf = j['cardFee'];
+    return RechargeOrder(
+      j['id'] as String,
+      j['orderNumber'] as String? ?? '',
+      j['status'] as String,
+      (j['points'] as num?)?.toInt() ?? 0,
+      j['redirectUrl'] as String?,
+      p?['network'] as String?,
+      p?['token'] as String?,
+      p?['address'] as String?,
+      p?['amount'] as String?,
+      p?['expiresAt'] == null ? null : DateTime.parse(p!['expiresAt'] as String),
+      j['providerState'] as String?,
+      j['paymentMethod'] as String?,
+      cf is Map<String, dynamic> ? CardCharge.fromJson(cf) : null,
+    );
   }
 }
 

@@ -14,7 +14,7 @@ import '../core/track.dart';
 
 /// Copies [msg]'s code. The copy is reported only when the phone accepted the clipboard write, so the funnel
 /// matches the user's action; [Msg.isDemo] keeps sample arrivals out of the real counts.
-Future<bool> copyCode(Msg msg) async {
+Future<bool> copyCode(Msg msg, {String? leaseId, String via = 'list'}) async {
   final code = msg.code;
   if (code == null || code.isEmpty) return false;
   try {
@@ -23,7 +23,12 @@ Future<bool> copyCode(Msg msg) async {
     return false;
   }
   HapticFeedback.mediumImpact();
-  Track.event('code_copy', {'kind': 'code', 'demo': msg.isDemo});
+  Track.event('code_copy', {
+    'kind': 'code',
+    'via': via,
+    'lease_id': ?leaseId,
+    'demo': msg.isDemo,
+  });
   Island.copied(code, contentExpiresAt: msg.contentExpiresAt);
   return true;
 }
@@ -166,6 +171,7 @@ class _MessagesSheetState extends State<_MessagesSheet> {
             return MsgTile(
               key: ValueKey(m.id),
               msg: m,
+              leaseId: widget.lease.id,
               expanded: _open == m.id,
               showWho: true,
               onTap: () {
@@ -202,11 +208,12 @@ class _MessagesSheetState extends State<_MessagesSheet> {
 
 /// One message line. Collapsed: sender, one line of text, code. Tap expands to the full text.
 class MsgTile extends StatefulWidget {
-  const MsgTile({super.key, required this.msg, required this.expanded, required this.onTap, this.showWho = true});
+  const MsgTile({super.key, required this.msg, required this.expanded, required this.onTap, this.showWho = true, this.leaseId});
   final Msg msg;
   final bool expanded;
   final VoidCallback onTap;
   final bool showWho;
+  final String? leaseId;
   @override
   State<MsgTile> createState() => _MsgTileState();
 }
@@ -261,7 +268,7 @@ class _MsgTileState extends State<MsgTile> {
             const SizedBox(width: 10),
             Press(
               onTap: () async {
-                if (!await copyCode(m) || !mounted) return;
+                if (!await copyCode(m, leaseId: widget.leaseId, via: 'list') || !mounted) return;
                 setState(() => _done = true);
                 Future.delayed(const Duration(milliseconds: 1400), () {
                   if (mounted) setState(() => _done = false);

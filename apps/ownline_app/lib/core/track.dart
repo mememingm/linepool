@@ -21,6 +21,7 @@ class Track {
   static const _installKey = 'track:install';
   static const _queueKey = 'track:queue';
   static const _firstKey = 'track:first';
+  static const _hbKey = 'track:hb';
   static const _maxQueue = 300;
   static const _maxAge = Duration(days: 3);
 
@@ -28,9 +29,12 @@ class Track {
   static String? installId;
   static String? version;
   static String? maker;
+  static String? model;
+  static int? osSdk;
   static String _session = uuid4();
   static final List<_Event> _queue = [];
   static Timer? _timer;
+  static Timer? _heartbeat;
   static bool _sending = false;
   static SharedPreferences? _prefs;
   static String? _account;
@@ -71,6 +75,7 @@ class Track {
       } catch (_) {}
       await _health();
       await _restore(prefs);
+      _recoverKilledSession(prefs);
       final stored = prefs.getString(_installKey);
       final pending = _readFirst(prefs);
       if (stored == null) {
@@ -144,6 +149,39 @@ class Track {
     batteryExempt = h['battery'] as bool?;
     final m = (h['maker'] as String?)?.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]'), '');
     if (m != null && m.isNotEmpty) maker = m.length > 20 ? m.substring(0, 20) : m;
+    final mdl = (h['model'] as String?)?.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_.-]'), '');
+    if (mdl != null && mdl.isNotEmpty) model = mdl.length > 24 ? mdl.substring(0, 24) : mdl;
+    final sdk = h['sdk'];
+    if (sdk is int && sdk > 0) osSdk = sdk;
+  }
+
+  /// If a previous foreground session was force-killed before `app_background` ran, estimate its length from heartbeat.
+  static void _recoverKilledSession(SharedPreferences prefs) {
+    final raw = prefs.getString(_hbKey);
+    if (raw == null) return;
+    unawaited(prefs.remove(_hbKey));
+    try {
+      final j = jsonDecode(raw) as Map<String, dynamic>;
+      final start = j['s'] as int?, last = j['l'] as int?, sid = j['i'] as String?;
+      final acc = j['a'] as String?;
+      if (start == null || last == null || sid == null || last <= start) return;
+      final secs = ((last - start) / 1000).round().clamp(1, 14400);
+      final at = DateTime.fromMillisecondsSinceEpoch(last);
+      if (DateTime.now().difference(at) <= _maxAge) {
+        _queue.add(_Event('app_background', sid, at, _clean({'seconds': secs, 'estimated': true}), account: acc));
+      }
+    } catch (_) {}
+  }
+
+  static void _writeHeartbeat() {
+    final prefs = _prefs, opened = _openedAt;
+    if (prefs == null || opened == null) return;
+    unawaited(prefs.setString(_hbKey, jsonEncode({
+      'i': _session,
+      's': opened.millisecondsSinceEpoch,
+      'l': DateTime.now().millisecondsSinceEpoch,
+      'a': _account,
+    })));
   }
 
   /// Binds new events to [account] (the user shown by the current UI). [verified] means the server just named this
@@ -173,23 +211,52 @@ class Track {
   }
 
   /// App came to the screen. [cold] = a fresh process. Starts a new session.
-  static Future<void> opened({required bool cold, required bool signedIn, required bool dark}) async {
+  static Future<void> opened({
+    required bool cold,
+    required bool signedIn,
+    required bool dark,
+    int? leaseCount,
+    int? unreadCount,
+  }) async {
     if (!cold) {
       _session = uuid4();
       await _health();
     }
     _openedAt = DateTime.now();
-    event('app_open', {'cold': cold, 'signed_in': signedIn, 'notify': notifyOn, 'battery': batteryExempt, 'dark': dark});
+    _writeHeartbeat();
+    _heartbeat?.cancel();
+    _heartbeat = Timer.periodic(const Duration(seconds: 60), (_) => _writeHeartbeat());
+    event('app_open', {
+      'cold': cold,
+      'signed_in': signedIn,
+      'notify': notifyOn,
+      'battery': batteryExempt,
+      'dark': dark,
+      'os_sdk': ?osSdk,
+      'model': ?model,
+      'lease_cnt': ?leaseCount,
+      'unread_cnt': ?unreadCount,
+    });
   }
 
   static DateTime? _openedAt;
 
   /// App left the screen: closes the session and sends what is queued right away (the system may freeze us soon).
   static void backgrounded() {
+    _heartbeat?.cancel();
+    _heartbeat = null;
+    unawaited(_prefs?.remove(_hbKey));
     final at = _openedAt;
     if (at != null) event('app_background', {'seconds': DateTime.now().difference(at).inSeconds});
     _openedAt = null;
     unawaited(flush());
+  }
+
+  /// Best-effort bounded flush right before logout clears the session cookie, so the last events aren't stranded.
+  static Future<void> flushBeforeLogout() async {
+    try {
+      await flush().timeout(const Duration(milliseconds: 1500));
+    } catch (_) {}
   }
 
   /// One of the screens in `ownlineAppScreens` (packages/contracts). Every entry counts, including opening the same
@@ -251,7 +318,9 @@ class Track {
   /// by its event ids, never by its old length: new events may have been queued while the upload was in flight.
   static Future<void> flush() async {
     final api = _api, id = installId, v = version;
-    if (_sending || api == null || id == null || v == null || _queue.isEmpty || !_verified || _account != _verifiedAccount) {
+    final canSendAnon = _account == null;
+    final canSend = (_verified && _account == _verifiedAccount) || canSendAnon;
+    if (_sending || api == null || id == null || v == null || _queue.isEmpty || !canSend) {
       try {
         await _save();
       } catch (_) {}
@@ -269,8 +338,8 @@ class Track {
         if (_firstEventId != null && expired.contains(_firstEventId)) await _ackFirst();
       }
       while (_queue.isNotEmpty) {
-        if (!_verified || _account != _verifiedAccount) break;
         final account = _account;
+        if (account != null && (!_verified || account != _verifiedAccount)) break;
         final batch = <_Event>[];
         for (final e in _queue) {
           // Authenticated events wait for the matching cookie; an event captured signed out is never sent under a

@@ -153,7 +153,7 @@ class _InboxPageState extends State<InboxPage> {
     // The island animates the arrival, then offers the same code as a tap-to-copy pill.
     Island.code(a.msg.who, code, demo: a.demo, contentExpiresAt: a.msg.contentExpiresAt, onTap: () async {
       if (!mounted || s.session != scope) return;
-      if (!await copyCode(a.msg)) return;
+      if (!await copyCode(a.msg, leaseId: a.lease.id, via: 'island')) return;
       if (!mounted || !identical(_showing, a)) return;
       _settle(copied: true);
     });
@@ -197,7 +197,7 @@ class _InboxPageState extends State<InboxPage> {
     }
     final a = _showing;
     if (a == null) return;
-    final copied = await copyCode(a.msg);
+    final copied = await copyCode(a.msg, leaseId: a.lease.id, via: 'card');
     if (!mounted || !identical(_showing, a)) return;
     _settle(copied: copied);
   }
@@ -219,7 +219,7 @@ class _InboxPageState extends State<InboxPage> {
   }
 
   Future<void> _copyNumber(Lease l) async {
-    if (!await s.copyNumber(l)) return;
+    if (!await s.copyNumber(l, from: 'inbox')) return;
     HapticFeedback.mediumImpact();
     Island.copied(formatNational(l.national));
   }
@@ -575,7 +575,7 @@ class _LatestCodeState extends State<_LatestCode> {
       child: Press(
       scale: .98,
       onTap: () async {
-        if (!await copyCode(m) || !mounted) return;
+        if (!await copyCode(m, leaseId: widget.lease.id, via: 'card') || !mounted) return;
         _flash((v) => _copied = v);
       },
       child: AnimatedContainer(
@@ -673,7 +673,7 @@ class _LatestCodeState extends State<_LatestCode> {
           Press(
             scale: .98,
             onTap: () async {
-              if (!await copyCode(last) || !mounted) return;
+              if (!await copyCode(last, leaseId: widget.lease.id, via: 'card') || !mounted) return;
               _flash((v) => _copied = v);
             },
             child: Padding(

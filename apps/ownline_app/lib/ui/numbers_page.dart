@@ -21,12 +21,13 @@ import 'morph.dart';
 import 'zoom_route.dart';
 import 'widgets.dart';
 import '../core/i18n.dart';
+import '../core/track.dart';
 
 bool _needsAttention(Lease l) => l.status == 'HELD' || (l.active && l.daysLeft <= 7);
 
 /// Copies the number and starts its wait; the confirmation follows only a successful clipboard write.
-Future<void> _copyNumber(AppState state, Lease l) async {
-  if (!await state.copyNumber(l)) return;
+Future<void> _copyNumber(AppState state, Lease l, {String from = 'numbers'}) async {
+  if (!await state.copyNumber(l, from: from)) return;
   HapticFeedback.mediumImpact();
   Island.copied(formatNational(l.national));
 }
@@ -235,6 +236,7 @@ Widget cardFlight(BuildContext _, Animation<double> _, HeroFlightDirection dir, 
 double detailCardWidth(BuildContext context) => math.min(MediaQuery.sizeOf(context).width - 56, 400.0);
 
 Future<void> openNumber(BuildContext context, AppState s, Lease l, ValueChanged<Lease> onOpenInbox) async {
+  Track.event('number_detail_open', {'lease_id': l.id});
   HapticFeedback.selectionClick();
   // The row started drawing this card when the finger landed; give it a moment to finish so the zoom never draws it.
   try {
@@ -299,7 +301,7 @@ class NumberDetailPage extends StatelessWidget {
             const SizedBox(height: 18),
             Center(
               child: GestureDetector(
-                onTap: () => _copyNumber(state, l),
+                onTap: () => _copyNumber(state, l, from: 'detail'),
                 child: Hero(
                   tag: 'card-${l.id}',
                   flightShuttleBuilder: cardFlight,
@@ -336,7 +338,7 @@ class NumberDetailPage extends StatelessWidget {
             ),
             const SizedBox(height: 18),
             Row(children: [
-              _action(Icons.content_copy_rounded, L('复制号码', 'Copy number'), () => _copyNumber(state, l)),
+              _action(Icons.content_copy_rounded, L('复制号码', 'Copy number'), () => _copyNumber(state, l, from: 'detail')),
               const SizedBox(width: 10),
               // Opens here instead of jumping to the inbox: leaving the page meant system back then quit the app.
               _action(Icons.forum_rounded, msgs.isEmpty ? L('短信 · 0', 'SMS · 0') : L('短信 · ${msgs.length}', 'SMS · ${msgs.length}'), () {
@@ -603,6 +605,7 @@ class _QuotaCardState extends State<_QuotaCard> {
     String note;
     try {
       final r = await widget.state.api.refreshQuota(widget.lease.id);
+      Track.event('quota_refresh', {'lease_id': widget.lease.id, 'status': r.toLowerCase()});
       note = switch (r) {
         'UPDATED' => L('已更新为最新额度', 'Quota updated'),
         'TOO_SOON' => L('刚查过，30 秒后可以再查', 'Just checked — try again in 30 s'),

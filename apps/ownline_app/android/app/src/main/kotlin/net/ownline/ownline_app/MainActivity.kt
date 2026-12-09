@@ -96,6 +96,8 @@ class MainActivity : FlutterActivity() {
                         "notify" to (Build.VERSION.SDK_INT < 24 || getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() != false),
                         "battery" to (pm?.isIgnoringBatteryOptimizations(packageName) == true),
                         "maker" to Build.MANUFACTURER.lowercase(),
+                        "model" to Build.MODEL.lowercase(),
+                        "sdk" to Build.VERSION.SDK_INT,
                     ))
                 }
                 else -> result.notImplemented()

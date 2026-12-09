@@ -12,7 +12,13 @@ class Native {
 
   /// Once per install: ask to be exempt from battery optimisation. Without it ColorOS freezes the app about 5 s after it
   /// leaves the screen, foreground service or not, and a code waits until the app is opened again (2026-11-26).
-  static Future<void> askBackground() => _call('askBackground');
+  static Future<bool> askBackground() async {
+    try {
+      return (await _ch.invokeMethod<bool>('askBackground')) == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Keep the app alive in the background while it waits for a code to [number]; shows a quiet ongoing notification.
   static Future<void> waitStart(

@@ -120,6 +120,7 @@ class _RenewSheetState extends State<_RenewSheet> {
     if (!_current || o == null || storageKey == null || _busy || _loading || _loadFailed) return;
     final s = widget.s;
     if (!_unknown && o.points > _balance) {
+      Track.event('topup_prompt', {'from': 'renew'});
       Navigator.pop(context);
       openTopUp(context, s);
       return;
@@ -145,6 +146,7 @@ class _RenewSheetState extends State<_RenewSheet> {
       final order = await s.api.renew(widget.lease.id, o, attempt.key);
       if (_session != s.session) return;
       if (order.status == 'FAILED') throw ApiError(409, 'RENEWAL_FAILED', order.failureReason ?? L('续费没有成功，钱已退回余额', 'The renewal didn\'t go through; the money is back in your balance'));
+      Track.event('renew_submit', {'lease_id': widget.lease.id, 'days': o.days, 'price': o.points});
       await _forgetPending(storageKey, attempt.key);
       if (_session != s.session) return;
       HapticFeedback.heavyImpact();
@@ -154,6 +156,7 @@ class _RenewSheetState extends State<_RenewSheet> {
       s.refresh();
       if (mounted && ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context);
     } catch (e) {
+      Track.event('renew_fail', {'lease_id': widget.lease.id, 'days': o.days, 'reason': e is ApiError ? e.code : 'ERROR'});
       if (_session != s.session) return;
       // A gateway or rate limit can reject the replay before the server gets to look up the original order.
       final rejected = e is ApiError && (const {

@@ -18,7 +18,7 @@ set -euo pipefail
 
 NOTES=${1:?notes file}
 MIN=${2:-0}
-HOST=${OWNLINE_HOST:-ubuntu@43.153.7.111}
+HOST=${OWNLINE_HOST:-root@8.218.73.2}
 APK=apps/ownline_app/build/app/outputs/flutter-apk/app-release.apk
 DIR=/srv/ownline/downloads/android
 BASE=https://getownline.com/download/android

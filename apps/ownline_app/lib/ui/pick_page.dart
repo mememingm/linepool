@@ -167,6 +167,7 @@ class _PickPageState extends State<PickPage> {
                 Press(
                   onTap: () {
                     Navigator.pop(ctx);
+                    Track.event('pick_area_filter', {'area': a?.code ?? 'any'});
                     setState(() => _area = a?.code);
                     _search();
                   },
@@ -478,6 +479,7 @@ class _BuySheetState extends State<_BuySheet> {
     final keepDays = _plan?.days;
     try {
       final h = await api.hold(numberId);
+      Track.event('pick_hold', {'area': h.area, 'success': true});
       if (!_hasSession) return;
       if (!_isOpen) {
         _hold = null;
@@ -492,6 +494,7 @@ class _BuySheetState extends State<_BuySheet> {
         _err = note;
       });
     } catch (e) {
+      Track.event('pick_hold', {'area': widget.n.area, 'success': false, 'reason': e is ApiError ? e.code : 'ERROR'});
       if (!_isOpen || !_hasSession) return;
       setState(() {
         _gone = e is ApiError && (e.code == 'NUMBER_TAKEN' || e.code == 'NUMBER_NOT_FOUND');
@@ -510,6 +513,7 @@ class _BuySheetState extends State<_BuySheet> {
     final h = _hold, p = _plan;
     if (h == null || p == null || !_hasSession || !_route.canStartPurchase) return;
     if (!_unknown && p.points > _balance) {
+      Track.event('topup_prompt', {'from': 'pick'});
       Navigator.pop(context);
       openTopUp(context, widget.s);
       return;

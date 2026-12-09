@@ -191,7 +191,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     if (!_isCurrent(scope)) return;
     booting = false;
     notifyListeners();
-    unawaited(Track.opened(cold: true, signedIn: user != null, dark: Look.dark));
+    unawaited(Track.opened(
+      cold: true,
+      signedIn: user != null,
+      dark: Look.dark,
+      leaseCount: visibleLeases.length,
+      unreadCount: visibleLeases.fold<int>(0, (sum, l) => sum + l.unread),
+    ));
     unawaited(_drainNative());
     unawaited(_revalidate(scope));
   }
@@ -441,7 +447,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> logout() => _dropSession(revoke: true);
+  Future<void> logout() async {
+    await Track.flushBeforeLogout();
+    await _dropSession(revoke: true);
+  }
 
   Future<void> refresh() => _syncLeases(full: true);
 
@@ -611,7 +620,13 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       final since = _backgroundSince;
       if (_background && since != null) {
         _lastBackground = (start: since, end: DateTime.now());
-        unawaited(Track.opened(cold: false, signedIn: user != null, dark: Look.dark));
+        unawaited(Track.opened(
+          cold: false,
+          signedIn: user != null,
+          dark: Look.dark,
+          leaseCount: visibleLeases.length,
+          unreadCount: visibleLeases.fold<int>(0, (sum, l) => sum + l.unread),
+        ));
       }
       _backgroundSince = null;
       _background = false;
@@ -642,7 +657,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final prefs = _prefs;
     if (prefs != null && prefs.getBool('askedBackground') != true) {
       prefs.setBool('askedBackground', true);
-      Native.askBackground();
+      unawaited(Native.askBackground().then((asked) {
+        Track.event('permission_prompt', {'kind': 'battery', 'asked': asked});
+      }));
     }
     Native.waitStart(
       '+1 ${formatNational(l.national)}',
@@ -653,18 +670,18 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     _waitingLeaseId = l.id;
     _waitEnd = Timer(waitWindow, _stopWaiting);
     if (!demo) _lastWait = (leaseId: l.id, start: DateTime.now());
-    Track.event('wait_start', {'notify': Track.notifyOn, 'battery': Track.batteryExempt, 'demo': demo});
+    Track.event('wait_start', {'lease_id': l.id, 'notify': Track.notifyOn, 'battery': Track.batteryExempt, 'demo': demo});
   }
 
   /// Copies [l]'s number, then waits for its code. Only a clipboard write the phone accepted is the user's action:
   /// it is what starts the wait and the only case that records `number_copy`.
-  Future<bool> copyNumber(Lease l) async {
+  Future<bool> copyNumber(Lease l, {String from = 'unknown'}) async {
     try {
       await Clipboard.setData(ClipboardData(text: l.number));
     } catch (_) {
       return false;
     }
-    Track.event('number_copy', {'kind': 'number'});
+    Track.event('number_copy', {'kind': 'number', 'lease_id': l.id, 'from': from});
     waitForCode(l);
     return true;
   }
@@ -738,8 +755,11 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     // A first full load also returns the newest page of old codes. Only a code that just arrived is a funnel arrival;
     // anything older was already received before this app could observe it.
     if (!at.isBefore(DateTime.now().subtract(waitWindow))) {
+      final svc = m.who.label.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]+'), '_').replaceAll(RegExp(r'^_|_$'), '');
       Track.event('code_arrive', {
+        'lease_id': l.id,
         'fg': !_background,
+        if (svc.isNotEmpty) 'service': svc.length > 24 ? svc.substring(0, 24) : svc,
         if (inWait && wait != null) 'waited_s': math.max(0, at.difference(wait.start).inSeconds),
         if (inWait) 'seen_after_s': _late(at),
       });
