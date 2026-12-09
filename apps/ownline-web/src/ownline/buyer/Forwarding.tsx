@@ -91,14 +91,14 @@ export function ForwardingPage() {
   };
 
   return <>
-    <PageHead eyebrow={L('我的', 'Mine')} title={L('验证码转发', 'Code forwarding')} lead={L('把租期内已投递的短信转发到你验证过的目标。保号期间和租期外的短信不会转发。', 'Forward delivered messages from your paid terms to verified destinations. Messages outside your paid term, including retention time, are not forwarded.')}
+    <PageHead eyebrow={L('我的', 'Mine')} title={L('验证码转发', 'Code forwarding')} lead={L('把有效租期内收到的短信自动转发到邮箱、Telegram、Webhook、飞书或企业微信。到期后的保留期（保号期间）不转发短信。', 'Automatically forward SMS received during active rentals to Email, Telegram, Webhook, Feishu or WeCom. Messages during post-expiry grace/hold periods are not forwarded.')}
       actions={<Button disabled={!targets.data || targetCount >= 5} onClick={() => setAdding(true)}>{L('添加目标', 'Add destination')} <span className="ol-mono">{targetCount}/5</span></Button>} />
     {targets.data?.mode === 'mock' && <Notice tone="warn">{L('当前为模拟模式（仅本地开发），转发不会真正发出。', 'Mock mode (local development only): nothing is actually sent.')}</Notice>}
     {operationError && <Notice tone="bad">{errorText(operationError)}</Notice>}
     <div className="oc-grid">
-      <Panel span={7} title={L('转发目标', 'Destinations')} desc={L('每个账号最多 5 个目标。验证码模式默认只发送号码尾号、发件方和识别出的验证码。', 'Up to 5 destinations per account. Code-only mode sends the number ending, sender and recognized code by default.')}
-        action={<div className="ol-row">{targets.data && <Pill tone={targets.data.mode === 'mock' ? 'warn' : 'info'}>{targets.data.mode === 'mock' ? L('模拟', 'Mock') : L('真实', 'Real')}</Pill>}<Button size="sm" variant="ghost" onClick={refreshTargets}>{L('刷新', 'Refresh')}</Button></div>}>
-        {targets.error ? <ErrorBox error={targets.error} onRetry={targets.reload} /> : !targets.data ? <SkeletonRows rows={4} /> : !targets.data.items.length ? <Empty icon={Radio} title={L('还没有转发目标', 'No forwarding destinations yet')} desc={L('添加并验证一个目标后，租期内的已投递短信会转发到这里。', 'Add and verify a destination to forward delivered messages from your paid terms.')} action={<Button size="sm" disabled={targetCount >= 5} onClick={() => setAdding(true)}>{L('添加第一个目标', 'Add the first destination')}</Button>} /> : <div className="ol-stack">
+      <Panel span={7} title={L('转发目标', 'Destinations')} desc={L('最多配置 5 个目标（支持邮箱、Telegram、HTTPS Webhook 与群机器人）；添加后可切换仅验证码、短信全文或 JSON 事件。', 'Up to 5 destinations (Email, Telegram, HTTPS Webhook & chat bots). After adding one, choose Code only, Full message or JSON event.')}
+        action={<div className="ol-row"><Button size="sm" variant="ghost" onClick={refreshTargets}>{L('刷新', 'Refresh')}</Button></div>}>
+        {targets.error ? <ErrorBox error={targets.error} onRetry={targets.reload} /> : !targets.data ? <SkeletonRows rows={4} /> : !targets.data.items.length ? <Empty icon={Radio} title={L('还没有转发目标', 'No forwarding destinations yet')} desc={L('添加并验证邮箱、Telegram 或 Webhook 后，新验证码会自动推送过去。', 'Add and verify an Email, Telegram chat or Webhook endpoint to receive codes automatically.')} action={<Button size="sm" disabled={targetCount >= 5} onClick={() => setAdding(true)}>{L('添加第一个目标', 'Add the first destination')}</Button>} /> : <div className="ol-stack">
           {targets.data.items.map(target => <ForwardTargetCard key={target.id} target={target} leases={leaseById} mode={targets.data!.mode} busy={busyId === target.id}
             challenge={challengeById[target.id] ?? null} onUpdate={input => void update(target.id, input)} onDelete={() => void remove(target.id)} onTest={() => void test(target.id)} onVerify={code => void verify(target.id, code)} />)}
         </div>}

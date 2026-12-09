@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Coins, CreditCard, RefreshCw, WalletCards } from 'lucide-react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowRight, Check, Coins, CreditCard, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { calculateRechargePoints, formatRechargeAmount, type CreateRechargeOrderInput } from '@linepool/contracts';
 import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder, type OwnlineRechargeOverview } from '@linepool/contracts/ownline';
 import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
-import { Empty, Panel, Pill, Segmented } from '../console/kit';
+import { Empty, Panel, Pill } from '../console/kit';
 import { freshestRechargeOrder, RECHARGE_STATUS } from './status';
-import { AmountPicker } from './AmountPicker';
 import { usd } from '../money';
 import { answerLost, OwnlineApiError } from '../api';
 import { CryptoPayment, hasOwnPaymentPage } from './CryptoPayment';
@@ -18,6 +17,8 @@ import {
 
 /** Stripe's smallest USD charge (applies to the charged total, surcharge included). */
 const STRIPE_MIN_MINOR = 50;
+/** Smallest card credit when the API does not say (OWNLINE_STRIPE_MIN_CREDIT_USD default $10). */
+const CARD_MIN_CREDIT_MINOR = 1000;
 
 /** "4.4% + $0.30" for the card surcharge note. */
 function feeRateText(rate: OwnlineCardFeeRate) {
@@ -37,7 +38,44 @@ export type RechargePanelProps = {
   refreshOrder: (orderId: string) => Promise<unknown>;
   /** Reload both the buyer's current balance and points history after a return check. */
   onBalanceRefresh: () => void | Promise<void>;
+  /** Open first top-up bonus (launch campaign), shown on the qualifying amount and in the summary; the server grants it. */
+  firstTopup?: { minPoints: number; bonusPoints: number } | null;
+  /** Current buyer balance (in cents/points) so the confirmation receipt can preview the post-top-up balance. */
+  currentBalance?: number;
 };
+
+/** Preferred starting amount on the recharge card; falls back to the first preset the rules offer. */
+const DEFAULT_AMOUNT_MINOR = 3000;
+
+/** "$30" for whole-dollar chips, "$12.50" otherwise. */
+function chipLabel(amountMinor: number) {
+  return amountMinor % 100 === 0 ? `$${(amountMinor / 100).toLocaleString('en-US')}` : usd(amountMinor);
+}
+
+/** Crisp Tether / USDT emblem for the USDT method tile. */
+function UsdtMark() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 2L3 7v10l9 5 9-5V7l-9-5zm4.6 7.4h-3.3v1.6c2.2.1 3.8.6 3.8 1.2s-1.6 1.1-3.8 1.2v3.6h-2.6v-3.6c-2.2-.1-3.8-.6-3.8-1.2s1.6-1.1 3.8-1.2V9.4H7.4V7.6h9.2v1.8z" />
+  </svg>;
+}
+
+/** One payment-method tile (radio semantics). */
+function MethodTile({ selected, disabled, onSelect, icon, iconKind, title, badge, badgeTone, sub }: {
+  selected: boolean; disabled?: boolean; onSelect: () => void; icon: ReactNode; iconKind: 'usdt' | 'card';
+  title: string; badge?: string; badgeTone?: 'good' | 'mute'; sub: string;
+}) {
+  return <button type="button" role="radio" aria-checked={selected} className="ol-topup-method" disabled={disabled} onClick={onSelect}>
+    <div className="ol-topup-method-head">
+      <div className="ol-topup-method-id">
+        <span className="ol-topup-icon" data-kind={iconKind} aria-hidden="true">{icon}</span>
+        <strong>{title}</strong>
+        {badge && <span className="ol-topup-badge" data-tone={badgeTone ?? 'mute'}>{badge}</span>}
+      </div>
+      {selected && <span className="ol-topup-check" aria-hidden="true"><Check size={12} strokeWidth={3.2} /></span>}
+    </div>
+    <small>{sub.split(' · ').map((part, index) => <Fragment key={part}>{index > 0 && ' · '}<span>{part}</span></Fragment>)}</small>
+  </button>;
+}
 
 export function RechargePanel(props: RechargePanelProps) {
   if (!props.visible) return null;
@@ -49,16 +87,37 @@ function keepsAttempt(error: unknown) {
   return answerLost(error) || (error instanceof OwnlineApiError && error.status === 429);
 }
 
-function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrder, getOrder, refreshOrder, onBalanceRefresh }: RechargePanelProps) {
+function isTerminalUnpaid(order: OwnlineRechargeOrder) {
+  return !order.creditedAt && !order.paidAt && order.providerState !== 'paid_awaiting_callback'
+    && (order.status === 'FAILED' || order.status === 'EXPIRED' || order.status === 'CANCELLED');
+}
+
+function shouldForgetRechargeOrder(order: OwnlineRechargeOrder) {
+  return Boolean(order.creditedAt) || order.status === 'REFUNDED' || isTerminalUnpaid(order);
+}
+
+function clearRechargeQueryParam() {
+  if (typeof window === 'undefined') return;
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has('recharge')) return;
+  url.searchParams.delete('recharge');
+  window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+}
+
+function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrder, getOrder, refreshOrder, onBalanceRefresh, firstTopup = null, currentBalance }: RechargePanelProps) {
   const overview = useLoad(getOverview);
   const rules = overview.data?.rules ?? null;
   const [selectedMinor, setSelectedMinor] = useState<number | null>(null);
-  /** USDT stays the default; card (Stripe) only when the overview offers it. */
-  const [method, setMethod] = useState<'USDT' | 'STRIPE'>('USDT');
+  /** Null until the buyer picks: card (Stripe) is the default whenever the overview offers it, otherwise USDT. */
+  const [method, setMethod] = useState<'USDT' | 'STRIPE' | null>(null);
   const stripeAvailable = overview.data?.stripeAvailable === true;
-  const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method : 'USDT';
+  const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method ?? 'STRIPE' : 'USDT';
+  /** "其他" chip: a typed whole-dollar amount instead of a preset. */
+  const [customMode, setCustomMode] = useState(false);
+  const [customText, setCustomText] = useState('');
   /** Card surcharge rate from the overview; the server computes the same charge authoritatively. */
   const cardRate = stripeAvailable ? overview.data?.stripeFee ?? null : null;
+  const cardMinMinor = Math.max(overview.data?.stripeMinMinor ?? CARD_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
   const cardQuote = (amountMinor: number | null) => payWith === 'STRIPE' && cardRate && amountMinor !== null && amountMinor > 0
     ? ownlineCardCharge(amountMinor, cardRate) : null;
   const [creating, setCreating] = useState(false);
@@ -70,13 +129,14 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
   });
   const [restore] = useState(() => {
     const queryId = new URLSearchParams(window.location.search).get('recharge');
-    if (queryId) return { id: queryId, legacy: false };
+    if (queryId) return { id: queryId, legacy: false, fromQuery: true };
     const current = readRechargeOrder(userId);
-    if (current) return { id: current.orderId, legacy: false };
+    if (current) return { id: current.orderId, legacy: false, fromQuery: false };
     const legacy = readLegacyRechargeId();
-    return legacy ? { id: legacy, legacy: true } : null;
+    return legacy ? { id: legacy, legacy: true, fromQuery: false } : null;
   });
   const legacyRef = useRef(restore?.legacy ?? false);
+  const fromQueryRef = useRef(restore?.fromQuery ?? false);
   const [returnOrderId, setReturnOrderId] = useState<string | null>(restore?.id ?? null);
   const [returnOrder, setReturnOrder] = useState<OwnlineRechargeOrder | null>(null);
   /** Order being paid on OwnLine's own payment page, and the last one credited there. */
@@ -136,9 +196,19 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
         await returnOps.current.refreshOrder(orderId);
         const latest = await returnOps.current.getOrder(orderId);
         if (!active) return;
-        setReturnOrder(latest);
-        setReturnVerified(true);
-        if (latest.creditedAt) forgetRecharge(userId, latest.id);
+        if (shouldForgetRechargeOrder(latest)) {
+          forgetRecharge(userId, latest.id);
+          clearRechargeQueryParam();
+        }
+        // A cancelled/expired/failed order left over in localStorage from a prior visit should quietly clear instead of haunting the wallet page.
+        if (!fromQueryRef.current && isTerminalUnpaid(latest)) {
+          setReturnOrderId(null);
+          setReturnOrder(null);
+          setReturnVerified(false);
+        } else {
+          setReturnOrder(latest);
+          setReturnVerified(true);
+        }
         try { await returnOps.current.onBalanceRefresh(); }
         catch (error) { if (active) setBalanceError(error); }
         finally { if (active) returnOps.current.reloadOverview(); }
@@ -162,10 +232,35 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     setCreateError(undefined);
   };
 
-  const chooseAmount = (amountMinor: number) => {
+  // Start on $30 (or the first preset) until the buyer picks something else; also after a finished top-up.
+  useEffect(() => {
+    if (!rules || selectedMinor !== null || customMode) return;
+    setSelectedMinor(rules.presetsMinor.includes(DEFAULT_AMOUNT_MINOR) ? DEFAULT_AMOUNT_MINOR : rules.presetsMinor[0] ?? null);
+  }, [rules, selectedMinor, customMode]);
+  const customMin = rules ? Math.ceil(rules.minimumMinor / 100) : 1, customMax = rules ? Math.floor(rules.maximumMinor / 100) : 0;
+  const customTyped = customText ? Number(customText) : null;
+  const customOutOfRange = customMode && customTyped !== null && (customTyped < customMin || customTyped > customMax);
+  const pickPreset = (amountMinor: number) => {
+    setCustomMode(false); setCustomText('');
     setSelectedMinor(amountMinor);
     setCreateError(undefined);
   };
+  const pickCustom = () => {
+    setCustomMode(true);
+    const dollars = customText ? Number(customText) : null;
+    setSelectedMinor(dollars !== null && dollars >= customMin && dollars <= customMax ? dollars * 100 : null);
+    setCreateError(undefined);
+  };
+  const typeCustom = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').replace(/^0+/, '').slice(0, String(customMax).length);
+    setCustomText(digits);
+    const dollars = digits ? Number(digits) : null;
+    setSelectedMinor(dollars !== null && dollars >= customMin && dollars <= customMax ? dollars * 100 : null);
+    setCreateError(undefined);
+  };
+  const pickMethod = (value: 'USDT' | 'STRIPE') => { if (!creating) { setMethod(value); setCreateError(undefined); } };
+  /** USDT due for a credit, in the rules' own currency digits ("30.00"). */
+  const usdtAmount = (amountMinor: number) => rules ? (amountMinor / 10 ** rules.fractionDigits).toFixed(rules.fractionDigits) : String(amountMinor);
 
   const startAttempt = (amountMinor: number, paymentMethod: 'USDT' | 'STRIPE') => {
     if (!globalThis.crypto?.randomUUID) {
@@ -181,6 +276,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
 
   const adoptCreated = (order: OwnlineRechargeOrder) => {
     legacyRef.current = false;
+    fromQueryRef.current = true;
     rememberRecharge(userId, order.id);
     clearRechargeAttempt(userId);
     setAttempt(null);
@@ -195,7 +291,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     if (!overview.data?.enabled || !rules?.enabled || selectedMinor === null || creating || attempt) return;
     const conversion = calculateRechargePoints(selectedMinor, rules);
     if (conversion.points === null) return;
-    if (payWith === 'STRIPE' && (cardQuote(selectedMinor)?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR) return;
+    if (payWith === 'STRIPE' && (selectedMinor < cardMinMinor || (cardQuote(selectedMinor)?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR)) return;
     const pending = startAttempt(selectedMinor, payWith);
     if (!pending) return;
     setCreating(true);
@@ -250,7 +346,10 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
       const latest = await getOrder(orderId);
       setReturnOrder(current => current && current.id === latest.id ? freshestRechargeOrder(current, latest) : latest);
       setReturnVerified(true);
-      if (latest.creditedAt) forgetRecharge(userId, latest.id);
+      if (shouldForgetRechargeOrder(latest)) {
+        forgetRecharge(userId, latest.id);
+        clearRechargeQueryParam();
+      }
       try { await onBalanceRefresh(); }
       catch (error) { setBalanceError(error); }
       finally { overview.reload(); }
@@ -273,18 +372,56 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
   const amountUnavailable = !rules || !overview.data?.enabled || !rules.enabled || rules.maximumMinor < rules.minimumMinor;
   const conversion = selectedMinor !== null && overview.data?.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
   const quote = cardQuote(selectedMinor);
-  const belowCardMinimum = payWith === 'STRIPE' && selectedMinor !== null && (quote?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR;
+  const belowCardMinimum = payWith === 'STRIPE' && selectedMinor !== null
+    && (selectedMinor < cardMinMinor || (quote?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR);
   const canSubmit = Boolean(overview.data?.enabled) && Boolean(rules?.enabled) && selectedMinor !== null
     && conversion?.points !== null && !creating && !attempt && !belowCardMinimum;
-  const balancePoints = overview.data?.pointsBalance ?? 0;
+  const bonusEligible = Boolean(firstTopup && firstTopup.bonusPoints > 0 && conversion?.points != null && conversion.points >= firstTopup.minPoints);
+  /** The first-top-up tag sits on the smallest preset that qualifies for it. */
+  const bonusTagMinor = firstTopup && firstTopup.bonusPoints > 0 && rules
+    ? rules.presetsMinor.find(amount => { const points = calculateRechargePoints(amount, rules).points; return points !== null && points >= firstTopup.minPoints; }) ?? null
+    : null;
   const returnHasCredit = !!returnOrder?.creditedAt;
+  const returnUnpaidClosed = Boolean(returnOrder && isTerminalUnpaid(returnOrder));
+  const returnPaid = Boolean(returnOrder && (returnHasCredit || returnOrder.paidAt || returnOrder.status === 'PAID'
+    || returnOrder.status === 'PAID_UNCREDITED' || returnOrder.status === 'SUCCEEDED'
+    || returnOrder.providerState === 'paid_awaiting_callback'));
+  const returnRefunded = returnOrder?.status === 'REFUNDED' || returnOrder?.status === 'REFUNDING';
+  const returnTerminal = Boolean(returnHasCredit || returnUnpaidClosed || returnOrder?.status === 'REFUNDED');
+  const dismissReturn = () => {
+    if (returnOrderId) forgetRecharge(userId, returnOrderId);
+    if (returnOrder) forgetRecharge(userId, returnOrder.id);
+    clearRechargeQueryParam();
+    setReturnOrderId(null);
+    setReturnOrder(null);
+    setReturnError(undefined);
+    setBalanceError(undefined);
+    setReturnVerified(false);
+  };
+  const renderReturnAmount = (order: OwnlineRechargeOrder) => {
+    const payAmt = order.cardFee ? usd(order.cardFee.chargedMinor) : formatRechargeAmount(order.amountMinor, order, LOCALE);
+    const creditAmt = usd(order.points);
+    if (returnHasCredit) return <>{L('实付', 'Paid')} {payAmt} · {L('已到账', 'Credited')} {creditAmt}</>;
+    if (returnPaid) return <>{L('实付', 'Paid')} {payAmt} · {L('待到账', 'Pending credit')} {creditAmt}</>;
+    if (returnUnpaidClosed) return <>{L('原应付', 'Was')} {payAmt} · {L('原计划到账', 'planned credit')} {creditAmt}</>;
+    if (returnRefunded) return <>{L('原实付', 'Paid')} {payAmt} · {L('订单金额', 'Credit')} {creditAmt}</>;
+    return <>{L('应付', 'Due')} {payAmt} · {L('预计到账', 'Est. credit')} {creditAmt}</>;
+  };
+  const returnDesc = returnUnpaidClosed
+    ? L('这笔充值未完成，不会扣款；如需充值可在下方重新发起。', 'This top-up did not complete and you were not charged. You can start a new one below.')
+    : returnHasCredit
+      ? L('款项已入账，余额和明细已同步更新。', 'Funds have been added and your balance and history are up to date.')
+      : returnOrder?.status === 'REFUNDED'
+        ? L('这笔充值已退款，余额和明细会同步更新。', 'This top-up has been refunded.')
+        : L('返回后可重新核对付款状态，余额和明细会同步刷新。', 'Check the payment status after returning; your balance and history will refresh.');
+  const canDismissOnly = returnTerminal || (!returnLoading && !returnError && !returnOrder);
   const finishOwnPayment = (order: OwnlineRechargeOrder) => {
     forgetRecharge(userId, order.id);
     setPaying(null); setCredited(order);
     setReturnOrderId(order.id);
     setReturnOrder(current => current?.id === order.id ? freshestRechargeOrder(current, order) : order);
     setReturnVerified(true);
-    setAttempt(null); setSelectedMinor(null);
+    setAttempt(null); setSelectedMinor(null); setCustomMode(false); setCustomText('');
     void Promise.resolve(onBalanceRefresh()).catch(setBalanceError).finally(overview.reload);
   };
   const restartOwnPayment = () => {
@@ -315,7 +452,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
   // An agent shop with recharge disabled only keeps this area for an order that can still be checked.
   if (!showUnavailable && !attempt && !returnOrderId && !overview.data?.enabled) return null;
 
-  if (attempt) return <Panel title={L('充值结果待确认', 'Recharge result pending')}
+  if (attempt) return <Panel className="ol-topup-panel" title={L('充值结果待确认', 'Recharge result pending')}
     desc={L('上次创建订单的请求没有收到结果。重试同一请求是安全的；放弃可能留下一笔未完成的订单。', 'The last create request did not return a result. Retrying the same request is safe; discarding it may leave an unfinished order behind.')}>
     <Notice tone="warn">{L(`上次创建 ${usd(attempt.amountMinor)} 的充值请求没有收到结果。`, `The last ${usd(attempt.amountMinor)} top-up request did not return a result.`)}</Notice>
     {Boolean(createError) && <div style={{ marginTop: 12 }}><ErrorBox error={createError} /></div>}
@@ -325,7 +462,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     </div>
   </Panel>;
 
-  if (ownPayment) return <Panel title={L('USDT 付款', 'Pay with USDT')}
+  if (ownPayment) return <Panel className="ol-topup-panel" title={L('USDT 付款', 'Pay with USDT')}
     desc={L(`充值 ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}，到账 ${usd(ownPayment.points)}。请用钱包按下面的信息转账。`, `Top up ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}; ${usd(ownPayment.points)} will be credited. Send the transfer below from your wallet.`)}
     action={<Button size="sm" variant="ghost" onClick={restartOwnPayment}>{L('换个金额', 'Change amount')}</Button>}>
     <CryptoPayment key={ownPayment.id} order={ownPayment} onCredited={finishOwnPayment} onRestart={restartOwnPayment} />
@@ -333,72 +470,162 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
 
   return <>
     {credited && <Notice tone="good">{L(`充值成功，已到账 ${usd(credited.points)}。`, `Top-up complete: ${usd(credited.points)} added.`)}</Notice>}
-    {returnOrderId && !credited && <Panel title={L('充值结果', 'Recharge result')} desc={L('返回后可重新核对付款状态，余额和明细会同步刷新。', 'Check the payment status after returning; your balance and history will refresh.')}
-      action={<Button size="sm" variant="ghost" disabled={returnLoading} onClick={() => void onManualRefresh()}><RefreshCw size={14} aria-hidden="true" />{L('刷新状态', 'Refresh status')}</Button>}>
-      {returnLoading && !returnOrder ? <p role="status">{L('正在核对充值订单…', 'Checking your recharge…')}</p>
+    {returnOrderId && !credited && <Panel className="ol-topup-panel ol-result-panel" title={L('充值结果', 'Recharge result')} desc={returnDesc}
+      action={<div className="ol-result-acts">
+        {!canDismissOnly && <button type="button" className="ob-ghost-pill" disabled={returnLoading} onClick={() => void onManualRefresh()}>
+          <RefreshCw size={14} aria-hidden="true" /><span>{L('刷新状态', 'Refresh status')}</span>
+        </button>}
+        {(canDismissOnly || Boolean(returnError)) && <button type="button" className="ob-ghost-pill" onClick={dismissReturn}>
+          <X size={14} aria-hidden="true" /><span>{L('关闭', 'Dismiss')}</span>
+        </button>}
+      </div>}>
+      {returnLoading && !returnOrder ? <p role="status" className="ol-muted">{L('正在核对充值订单…', 'Checking your recharge…')}</p>
         : returnError && !returnOrder ? <ErrorBox error={returnError} onRetry={() => void onManualRefresh()} />
-          : returnOrder ? <>
-            <div className="ol-row" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-              <div><Pill tone={RECHARGE_STATUS[returnOrder.status].tone}>{RECHARGE_STATUS[returnOrder.status].label}</Pill><p className="ol-muted" style={{ marginTop: 8 }}>{L('订单号', 'Order no.')}: <span className="ol-mono">{returnOrder.orderNumber}</span></p></div>
-              <div className="ol-num" style={{ fontSize: 18 }}>{returnOrder.cardFee
-                ? <>{L('实付', 'Paid')} {usd(returnOrder.cardFee.chargedMinor)} · {L('到账', 'credited')} {usd(returnOrder.points)}</>
-                : <>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {L('到账', 'credited')} {usd(returnOrder.points)}</>}</div>
+          : returnOrder ? <div className="ol-result">
+            <div className="ol-result-top">
+              <div className="ol-result-id">
+                <Pill tone={RECHARGE_STATUS[returnOrder.status].tone}>{RECHARGE_STATUS[returnOrder.status].label}</Pill>
+                <span className="ol-muted">{L('订单号', 'Order no.')}: <span className="ol-mono">{returnOrder.orderNumber}</span></span>
+              </div>
+              <div className={`ol-num ol-result-amt${returnUnpaidClosed ? ' is-muted' : ''}`}>{renderReturnAmount(returnOrder)}</div>
             </div>
             {returnHasCredit ? <Notice tone="good">{L('余额已到账。', 'Your balance has been topped up.')}</Notice>
               : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，余额仍在处理中。稍后刷新状态；如仍未到账，请联系支持。', 'Payment is confirmed and your balance is still processing. Refresh later; contact support if it remains missing.')}</Notice>
                 : returnOrder.status === 'PAID' || returnOrder.status === 'SUCCEEDED' ? <Notice tone="info">{L('付款已确认，正在同步余额。稍后可以再次刷新。', 'Payment is confirmed and your balance is syncing. Refresh again in a moment.')}</Notice>
                   : returnOrder.paidAt || returnOrder.providerState === 'paid_awaiting_callback' ? <Notice tone="warn">{L('付款已收到，正在等待入账。稍后刷新状态。', 'Payment received and waiting to be credited. Refresh again in a moment.')}</Notice>
-                    : returnOrder.status === 'FAILED' || returnOrder.status === 'EXPIRED' || returnOrder.status === 'CANCELLED' ? <Notice tone="bad">{L('这笔充值没有完成。', 'This recharge did not complete.')}</Notice>
+                    : returnOrder.status === 'CANCELLED' ? <div className="ol-result-note" role="status">{L('这笔充值已取消，未发生扣款。', 'This top-up was cancelled and you were not charged.')}</div>
+                      : returnOrder.status === 'EXPIRED' ? <div className="ol-result-note" role="status">{L('这笔充值已超时过期，未发生扣款。', 'This top-up expired and you were not charged.')}</div>
+                        : returnOrder.status === 'FAILED' ? <Notice tone="bad">{L('这笔充值支付失败，未发生扣款。', 'This payment failed and you were not charged.')}</Notice>
+                          : returnOrder.status === 'REFUNDING' ? <Notice tone="warn">{L('这笔充值正在退款处理中。', 'A refund is in progress for this top-up.')}</Notice>
+                            : returnOrder.status === 'REFUNDED' ? <Notice tone="info">{L('这笔充值已退款。', 'This top-up has been refunded.')}</Notice>
                     : returnOrder.paymentMethod === 'STRIPE' && returnOrder.redirectUrl && returnOrder.status === 'PENDING' && returnVerified
                       ? <div className="ol-row" style={{ flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
                         <Notice tone="info">{L('银行卡付款尚未完成。如果已经付款，几秒后会自动刷新；还没付可以继续付款（30 分钟内有效）。', 'Card payment is not complete yet. If you just paid, this refreshes automatically in a few seconds; otherwise continue paying (valid for 30 minutes).')}</Notice>
                         <Button size="sm" onClick={() => window.location.assign(returnOrder.redirectUrl!)}><CreditCard size={14} aria-hidden="true" />{L('继续付款', 'Continue to payment')}</Button>
                       </div>
                     : <Notice tone="info">{L('付款状态尚未确认，可以稍后刷新。', 'Payment is not confirmed yet. You can refresh again later.')}</Notice>}
-            <p className="ol-muted" style={{ marginTop: 10 }}>{L('创建时间', 'Created')}: {formatTime(returnOrder.createdAt)}{returnOrder.paidAt ? ` · ${L('付款时间', 'Paid')}: ${formatTime(returnOrder.paidAt)}` : ''}</p>
-            {balanceError && <ErrorBox error={balanceError} />}
-          </> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
+            <p className="ol-muted ol-result-meta">{L('创建时间', 'Created')}: {formatTime(returnOrder.createdAt)}{returnOrder.paidAt ? ` · ${L('付款时间', 'Paid')}: ${formatTime(returnOrder.paidAt)}` : ''}</p>
+            {Boolean(balanceError) && <ErrorBox error={balanceError} />}
+          </div> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
-    <Panel title={L('充值', 'Top up')} desc={stripeAvailable
-      ? L('USDT 或银行卡付款，按所选金额计入美元余额，余额长期有效。银行卡另付通道费。', 'Pay in USDT or by card; the amount you pick is credited to your US dollar balance, which never expires. Card payments add a processing fee.')
-      : L('USDT 付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT; credited 1:1 to your US dollar balance, which never expires.')}
-      action={overview.data ? <span className="ol-amt-hint"><WalletCards size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6 }} />{L('当前余额', 'Balance')} <b className="ol-num">{usd(balancePoints)}</b></span> : undefined}>
-      {overview.error && !overview.data ? <ErrorBox error={overview.error} onRetry={overview.reload} />
-        : !overview.data ? <div role="status" className="oc-panel-body">{L('正在读取充值规则…', 'Loading recharge options…')}</div>
-          : amountUnavailable ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
-            : <>
-              {stripeAvailable && <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
-                <span className="ol-amt-hint">{L('付款方式', 'Pay with')}</span>
-                <Segmented label={L('付款方式', 'Payment method')} value={payWith} onChange={value => { if (!creating) { setMethod(value); setCreateError(undefined); } }}
-                  options={[{ value: 'USDT', label: 'USDT' }, { value: 'STRIPE', label: L('银行卡 (Stripe)', 'Card (Stripe)') }]} />
-              </div>}
-              <AmountPicker rules={rules!} value={selectedMinor} disabled={creating} onChange={amount => { if (amount === null) setSelectedMinor(null); else chooseAmount(amount); }} />
-              {belowCardMinimum && <Notice tone="warn">{L(`银行卡实付金额最低 ${usd(STRIPE_MIN_MINOR)}。`, `Card payments must charge at least ${usd(STRIPE_MIN_MINOR)}.`)}</Notice>}
-              {payWith === 'STRIPE' && <p className="ol-muted" style={{ marginTop: 8 }}>{cardRate
-                ? L(`银行卡付款需另付通道费（${feeRateText(cardRate)}，用于支付银行卡网络与 Stripe 的手续费），到账金额不变；USDT 付款无通道费。将跳转到 Stripe 安全收银台付款，付款后自动返回本页。`,
-                  `Card payments add a processing fee (${feeRateText(cardRate)}, covering card network and Stripe fees); the credited amount is unchanged. USDT has no fee. You will pay on Stripe's secure checkout and return here afterwards.`)
-                : L('将跳转到 Stripe 安全收银台用银行卡付款，付款后自动返回本页。', 'You will pay by card on Stripe\'s secure checkout and return here afterwards.')}</p>}
-              {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</Notice>}
-              <div className="ol-amt-foot">
-                {conversion?.points != null && selectedMinor !== null
-                  ? quote
-                    ? <dl className="ol-amt-sum" aria-label={L(`到账 ${usd(conversion.points)} · 通道费 ${usd(quote.feeMinor)} · 实付 ${usd(quote.chargedMinor)}`, `Credited ${usd(conversion.points)} · Card fee ${usd(quote.feeMinor)} · You pay ${usd(quote.chargedMinor)}`)}>
-                      <div><dt>{L('到账', 'Credited')}</dt><dd>{usd(conversion.points)}</dd></div>
-                      <div><dt>{L('通道费', 'Card fee')}</dt><dd>{usd(quote.feeMinor)}</dd></div>
-                      <div><dt>{L('实付', 'You pay')}</dt><dd>{usd(quote.chargedMinor)}</dd></div>
-                      <div><dt>{L('充值后余额', 'Balance after')}</dt><dd>{usd(balancePoints + conversion.points)}</dd></div>
-                    </dl>
-                    : <dl className="ol-amt-sum">
-                      <div><dt>{L('需付款', 'You pay')}</dt><dd>{formatRechargeAmount(selectedMinor, rules!, LOCALE)}</dd></div>
-                      <div><dt>{L('到账', 'Credited')}</dt><dd>{usd(conversion.points)}</dd></div>
-                      <div><dt>{L('充值后余额', 'Balance after')}</dt><dd>{usd(balancePoints + conversion.points)}</dd></div>
-                    </dl>
-                  : <span className="ol-amt-hint">{L('选一个金额，或在上面输入其他金额。', 'Pick an amount, or type another one above.')}</span>}
-                <Button disabled={!canSubmit} onClick={() => void submit()}>{creating ? L('正在创建订单…', 'Creating order…') : <>{L('继续支付', 'Continue to payment')} <ArrowRight size={15} aria-hidden="true" /></>}</Button>
+    <section className="ol-topup" aria-label={L('余额充值', 'Top up balance')}>
+      {overview.error && !overview.data ? <div className="ol-topup-card"><ErrorBox error={overview.error} onRetry={overview.reload} /></div>
+        : !overview.data ? <div role="status" className="ol-topup-card ol-topup-loading">{L('正在读取充值规则…', 'Loading recharge options…')}</div>
+          : amountUnavailable ? <div className="ol-topup-card"><Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice></div>
+            : <div className="ol-topup-grid">
+              <div className="ol-topup-card ol-topup-config">
+                <div className="ol-topup-step">
+                  <div className="ol-topup-step-head">
+                    <h3><span aria-hidden="true">01</span>{L('付款方式', 'Pay with')}</h3>
+                    <span className="ol-topup-cap">{L('按 1:1 计入美元余额', 'Credited 1:1 in USD')}</span>
+                  </div>
+                  <div className="ol-topup-methods" data-single={!stripeAvailable || undefined} role="radiogroup" aria-label={L('付款方式', 'Payment method')}>
+                    <MethodTile selected={payWith === 'USDT'} disabled={creating} onSelect={() => pickMethod('USDT')}
+                      icon={<UsdtMark />} iconKind="usdt" title="USDT" badge={L('零手续费', 'No fee')} badgeTone="good"
+                      sub={L('TRC20 链上转账 · 1–3 分钟自动到账', 'TRC20 on-chain · arrives in 1–3 min')} />
+                    {stripeAvailable && <MethodTile selected={payWith === 'STRIPE'} disabled={creating} onSelect={() => pickMethod('STRIPE')}
+                      icon={<CreditCard size={16} aria-hidden="true" />} iconKind="card" title={L('银行卡', 'Card')} badge={L('即时到账', 'Instant')}
+                      sub={L(`Visa / Mastercard · 含通道费 · ${chipLabel(cardMinMinor)} 起充`, `Visa / Mastercard · incl. fee · ${chipLabel(cardMinMinor)}+`)} />}
+                  </div>
+                </div>
+
+                <div className="ol-topup-sep" aria-hidden="true" />
+
+                <div className="ol-topup-step">
+                  <div className="ol-topup-step-head">
+                    <h3><span aria-hidden="true">02</span>{L('充值金额', 'Amount')}</h3>
+                    {firstTopup && firstTopup.bonusPoints > 0 && <span className="ol-topup-promo">
+                      <Sparkles size={12} aria-hidden="true" />
+                      {L(`首充满 ${chipLabel(firstTopup.minPoints)} 即送 ${usd(firstTopup.bonusPoints)}`, `First top-up ${chipLabel(firstTopup.minPoints)}+ gets ${usd(firstTopup.bonusPoints)}`)}
+                    </span>}
+                  </div>
+                  <div className="ol-topup-chips" role="group" aria-label={L('充值金额', 'Top-up amount')}>
+                    {rules!.presetsMinor.map(amount => <button key={amount} type="button" className="ol-topup-chip" aria-pressed={!customMode && selectedMinor === amount}
+                      disabled={creating} onClick={() => pickPreset(amount)}>
+                      {bonusTagMinor === amount && firstTopup && <small className="ol-topup-tag">{L(`+送 ${chipLabel(firstTopup.bonusPoints)}`, `+${chipLabel(firstTopup.bonusPoints)}`)}</small>}
+                      <span>{chipLabel(amount)}</span>
+                    </button>)}
+                    <button type="button" className="ol-topup-chip ol-topup-chip-other" aria-pressed={customMode} aria-controls="ol-topup-custom" disabled={creating} onClick={pickCustom}>
+                      <span>{L('自定义', 'Custom')}</span>
+                    </button>
+                  </div>
+                  {customMode && <div className="ol-topup-custom" data-bad={customOutOfRange || undefined}>
+                    <span className="ol-amt-box"><b aria-hidden="true">$</b>
+                      <input id="ol-topup-custom" inputMode="numeric" pattern="[0-9]*" autoComplete="off" autoFocus disabled={creating} value={customText}
+                        placeholder={L(`输入整数美元金额（${customMin}–${customMax.toLocaleString()}）`, `Whole dollars (${customMin}–${customMax.toLocaleString()})`)}
+                        aria-label={L('其他金额', 'Other amount')} aria-invalid={customOutOfRange || undefined} aria-describedby={customOutOfRange ? 'ol-topup-custom-err' : undefined}
+                        onChange={event => typeCustom(event.target.value)} />
+                      <em aria-hidden="true">USD</em>
+                    </span>
+                    {customOutOfRange && <small id="ol-topup-custom-err" role="alert">{L(`请输入 ${customMin} 到 ${customMax.toLocaleString()} 之间的整数`, `Enter a whole amount between ${customMin} and ${customMax.toLocaleString()}`)}</small>}
+                  </div>}
+                  {belowCardMinimum && <div className="ol-topup-hint" role="status">
+                    <span>{L(`银行卡最低充值 ${chipLabel(cardMinMinor)}，小额充值请改用零手续费的 USDT`, `Card top-ups start at ${chipLabel(cardMinMinor)}; use fee-free USDT for smaller amounts`)}</span>
+                    <button type="button" disabled={creating} onClick={() => pickMethod('USDT')}>{L('切换 USDT', 'Use USDT')}</button>
+                  </div>}
+                  {selectedMinor !== null && conversion?.points === null && <p className="ol-topup-hint" role="status">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</p>}
+                </div>
               </div>
-              {createError && <div style={{ marginTop: 12 }}><ErrorBox error={createError} onRetry={() => void submit()} /></div>}
-            </>}
-    </Panel>
+
+              <div className="ol-topup-card ol-topup-receipt">
+                <div className="ol-topup-step-head">
+                  <h3><span aria-hidden="true">03</span>{L('确认明细', 'Summary')}</h3>
+                  <span className="ol-topup-pill">{payWith === 'STRIPE' ? L('Stripe · 银行卡', 'Stripe · Card') : 'USDT · TRC20'}</span>
+                </div>
+
+                <dl className="ol-topup-sum" aria-live="polite">
+                  <div>
+                    <dt>{L('充值到账', 'Credited')}</dt>
+                    <dd>{conversion?.points != null ? usd(conversion.points) : '—'}</dd>
+                  </div>
+                  {bonusEligible && firstTopup && <div className="ol-topup-bonus-row">
+                    <dt>{L('首充赠送', 'First top-up bonus')} <span className="ol-topup-badge" data-tone="good">{L('活动', 'Promo')}</span></dt>
+                    <dd className="is-good">+ {usd(firstTopup.bonusPoints)}</dd>
+                  </div>}
+                  {payWith === 'USDT' ? <div>
+                    <dt>{L('通道费', 'Fee')}</dt>
+                    <dd className={conversion?.points != null ? 'is-good' : undefined}>{conversion?.points != null ? L('免费 ($0.00)', 'Free ($0.00)') : '—'}</dd>
+                  </div> : quote ? <div title={cardRate ? feeRateText(cardRate) : undefined}>
+                    <dt>{L('通道费', 'Card fee')}{cardRate && <small className="ol-topup-rate">({feeRateText(cardRate)})</small>}</dt>
+                    <dd>{usd(quote.feeMinor)}</dd>
+                  </div> : null}
+                </dl>
+
+                <div className="ol-topup-perf">
+                  <div className="ol-topup-total">
+                    <span>{L('实付总额', 'You pay')}</span>
+                    <strong>{selectedMinor === null || conversion?.points == null ? '—'
+                      : payWith === 'USDT' ? <>{usdtAmount(selectedMinor)} <small>USDT</small></>
+                        : quote ? <>{usd(quote.chargedMinor)} <small>USD</small></> : L('在收银台显示', 'Shown at checkout')}</strong>
+                  </div>
+                  {currentBalance !== undefined && <div className="ol-topup-after">
+                    <span>{L('充值后预计余额', 'Balance after top-up')}</span>
+                    <b>{usd(currentBalance + (conversion?.points ?? 0) + (bonusEligible && firstTopup ? firstTopup.bonusPoints : 0))}</b>
+                  </div>}
+                </div>
+
+                {payWith === 'STRIPE' && <p className="ol-topup-fine">{L('通道费由发卡行与支付网络收取，付款前在此透明列明，实付金额与收银台一致。', 'The card fee is charged by the card networks and shown here before you pay.')}</p>}
+
+                <div className="ol-topup-actions">
+                  <button type="button" className="ol-topup-pay" disabled={!canSubmit} onClick={() => void submit()}>
+                    <span>{creating ? L('正在创建订单…', 'Creating order…')
+                      : selectedMinor === null ? L('选择金额', 'Pick an amount')
+                        : belowCardMinimum ? L(`银行卡最低充值 ${chipLabel(cardMinMinor)}`, `Card minimum ${chipLabel(cardMinMinor)}`)
+                          : payWith === 'USDT' ? L(`用 USDT 支付 ${usdtAmount(selectedMinor)}`, `Pay ${usdtAmount(selectedMinor)} USDT`)
+                            : quote ? L(`支付 ${usd(quote.chargedMinor)}`, `Pay ${usd(quote.chargedMinor)}`) : L('去银行卡支付', 'Pay by card')}</span>
+                    {canSubmit && !creating && <ArrowRight size={16} aria-hidden="true" />}
+                  </button>
+                  <p className="ol-topup-trust">
+                    <ShieldCheck size={14} aria-hidden="true" />
+                    <span>{payWith === 'STRIPE'
+                      ? L('由 Stripe 安全处理 · 平台不保存银行卡号', 'Processed securely by Stripe · card details are not stored')
+                      : L('链上付款通常 1–3 分钟到账，页面会自动刷新', 'On-chain payments usually arrive within 1–3 minutes; this page updates by itself')}</span>
+                  </p>
+                  {Boolean(createError) && <div className="ol-topup-err"><ErrorBox error={createError} onRetry={() => void submit()} /></div>}
+                </div>
+              </div>
+            </div>}
+    </section>
   </>;
 }

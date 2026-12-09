@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import type { OwnlineOtpCheckout, OwnlineOtpPlatform } from '@linepool/contracts/ownline';
+import { ownlineCardCharge } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey, OwnlineApiError, setExpectedUser } from '../api';
 import { Button, Field, Loading, Modal, Notice, go, useLoad, useTitle } from '../ui';
+import { Segmented } from '../console/kit';
 import { useSession } from '../session';
 import { CryptoPayment, hasOwnPaymentPage } from '../payment/CryptoPayment';
 import { PublicLayout } from './PublicLayout';
@@ -15,8 +17,10 @@ import { usd } from '../money';
 import './otp.css';
 
 const PENDING_KEY = 'ownline-otp-checkout';
-/** Stock is only worth showing when it is running out. */
-const LOW_STOCK = 20;
+/** Stripe rejects card charges below this amount; the API enforces the same floor. */
+const STRIPE_MIN_MINOR = 50;
+/** Smallest card credit when the API does not say (OWNLINE_STRIPE_MIN_CREDIT_USD default $10). */
+const CARD_MIN_CREDIT_MINOR = 1000;
 
 /**
  * /otp — one-time codes. Pick a platform and pay; the pickup link opens once the money lands. A visitor who is not
@@ -34,24 +38,35 @@ export default function OtpLanding() {
   const [error, setError] = useState<unknown>(null);
   const [resumeError, setResumeError] = useState<unknown>(null);
   const [checkout, setCheckout] = useState<OwnlineOtpCheckout | null>(null);
-  const [attempt, setAttempt] = useState<{ platform: string; version: number; key: string } | null>(null);
+  const [attempt, setAttempt] = useState<{ platform: string; version: number; key: string; method: 'USDT' | 'STRIPE' } | null>(null);
   const [signIn, setSignIn] = useState<{ platform?: OwnlineOtpPlatform; claimGuest: boolean } | null>(null);
+  const [method, setMethod] = useState<'USDT' | 'STRIPE'>('USDT');
 
   const user = session.status === 'user' ? session.user : null;
   const oldCheckout = user ? null : legacy.data;
   const balance = user?.pointsBalance ?? 0;
+  const overview = useLoad(signal => user ? api.rechargeOverview(signal) : Promise.resolve(null), [user?.id]);
+  const stripeAvailable = Boolean(user && overview.data?.stripeAvailable);
+  const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method : 'USDT';
+  const stripeFee = stripeAvailable ? overview.data?.stripeFee ?? null : null;
+  const cardMinMinor = Math.max(overview.data?.stripeMinMinor ?? CARD_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
   const items = platforms.data?.items ?? [];
   const shown = useMemo(() => {
     const term = query.trim().toLowerCase();
     return term ? items.filter(item => item.name.toLowerCase().includes(term) || item.id.includes(term)) : items;
   }, [items, query]);
   const platform = items.find(item => item.id === chosen) ?? null;
-  const fromBalance = Boolean(platform && user && balance >= platform.points);
+  const fromBalance = Boolean(platform && user && payWith === 'USDT' && balance >= platform.points);
+  const cardQuote = platform && payWith === 'STRIPE' && stripeFee ? ownlineCardCharge(platform.points, stripeFee) : null;
+  // Cheap codes are never card-charged one by one: the buyer tops up by card first, then pays from balance.
+  const cardBelowMinimum = payWith === 'STRIPE' && platform !== null
+    && (platform.points < cardMinMinor || (cardQuote?.chargedMinor ?? platform.points) < STRIPE_MIN_MINOR);
 
-  // Resume a payment that was open when the page was closed or reloaded.
+  // Resume a payment that was open when the page was closed or reloaded (including ?recharge=<id> return from Stripe).
   useEffect(() => {
     if (legacy.loading || legacy.error || legacy.data) return;
-    const saved = sessionStorage.getItem(PENDING_KEY);
+    const urlRecharge = new URLSearchParams(window.location.search).get('recharge');
+    const saved = sessionStorage.getItem(PENDING_KEY) ?? (urlRecharge && /^[0-9a-f-]{36}$/i.test(urlRecharge) ? urlRecharge : null);
     if (!saved) return;
     const controller = new AbortController();
     api.otpCheckoutStatus(saved, controller.signal).then(result => {
@@ -82,14 +97,18 @@ export default function OtpLanding() {
   };
   const payAs = async (target: OwnlineOtpPlatform) => {
     if (busy) return;
-    const key = attempt && attempt.platform === target.id && attempt.version === target.quoteVersion ? attempt.key : idempotencyKey();
-    setAttempt({ platform: target.id, version: target.quoteVersion, key });
+    const key = attempt && attempt.platform === target.id && attempt.version === target.quoteVersion && attempt.method === payWith
+      ? attempt.key : idempotencyKey();
+    setAttempt({ platform: target.id, version: target.quoteVersion, key, method: payWith });
     setBusy(true); setError(null);
     try {
-      const next = await api.otpCheckout({ platformId: target.id, quoteVersion: target.quoteVersion }, key);
+      const next = await api.otpCheckout({ platformId: target.id, quoteVersion: target.quoteVersion,
+        ...(payWith === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}) }, key);
       setAttempt(null);
       refresh();
       setCheckout(next);
+      if (next.intentId) sessionStorage.setItem(PENDING_KEY, next.intentId);
+      if (next.recharge?.paymentMethod === 'STRIPE' && next.recharge.redirectUrl) window.location.assign(next.recharge.redirectUrl);
     } catch (failure) {
       setError(failure);
       platforms.reload();
@@ -101,9 +120,9 @@ export default function OtpLanding() {
     <header className="ol-otp-head">
       <div>
         <h1>{L('一次性接码', 'One-time codes')}</h1>
-        <p>{L('邮箱验证即可下单 · 15 分钟没收到全额退回', 'Just verify your email · full refund if no code in 15 minutes')}</p>
+        <p>{L('真实美国手机号 · 只收不发 · 选平台从余额付款，15 分钟没收到自动全额退回。', 'Real US numbers · receive-only · pick a platform, pay from balance. No code in 15 minutes? Automatic full refund.')}</p>
       </div>
-      {!user && !legacy.loading && !oldCheckout && !legacy.error && <a className="ol-otp-login" href={`/login?redirect=${encodeURIComponent('/otp')}`}>{L('用密码登录', 'Sign in with password')}</a>}
+      {!user && !legacy.loading && !oldCheckout && !legacy.error && <a className="ol-otp-login" href={`/login?redirect=${encodeURIComponent('/otp')}`}>{L('登录', 'Sign in')}</a>}
       <label className="ol-otp-search"><Search size={16} aria-hidden="true" />
         <input value={query} onChange={event => setQuery(event.target.value)} placeholder={L('搜索平台', 'Search platforms')} aria-label={L('搜索平台', 'Search platforms')} /></label>
     </header>
@@ -120,36 +139,60 @@ export default function OtpLanding() {
         : <>{L('暂时无法读取原结账。', 'The original checkout could not be loaded.')} <Button size="sm" variant="ghost" onClick={legacy.reload}>{L('重试', 'Retry')}</Button></>}
     </Notice>}
 
-    {platforms.error ? <Notice tone="bad">{errorText(platforms.error)}</Notice> : !platforms.data ? <Loading />
+    {platforms.error ? <Notice tone="bad">{errorText(platforms.error)}</Notice> : !platforms.data ? <div className="ol-otp-grid ol-otp-skel" role="status" aria-label={L('正在加载平台列表', 'Loading platforms')}>
+        {Array.from({ length: 12 }).map((_, i) => <div key={i} className="ol-otp-card is-skel" aria-hidden="true"><span className="ol-otp-skel-dot" /><span className="ol-otp-skel-line" /><span className="ol-otp-skel-price" /></div>)}
+      </div>
       : <div className="ol-otp-grid">{shown.map(item => <button key={item.id} type="button" className="ol-otp-card"
           aria-pressed={chosen === item.id} disabled={item.available === 0} onClick={() => { setChosen(item.id); setError(null); }}>
           <PlatformLogo id={item.id} name={item.name} />
           <span className="ol-otp-card-name">{item.name}</span>
           <span className="ol-otp-card-price">{usd(item.points)}</span>
-          {item.available < LOW_STOCK && <span className="ol-otp-card-stock">{item.available === 0 ? L('暂时没号', 'Sold out') : L(`剩 ${item.available}`, `${item.available} left`)}</span>}
+          {item.available === 0 && <span className="ol-otp-card-stock">{L('暂时没号', 'Sold out')}</span>}
         </button>)}
         {!shown.length && <p className="ol-muted">{L('没有找到这个平台。', 'No platform matches.')}</p>}
       </div>}
 
+    {platform && stripeAvailable && <div className="ol-row" style={{ marginTop: 18 }}>
+      <span className="ol-amt-hint">{L('付款方式', 'Pay with')}</span>
+      <Segmented label={L('付款方式', 'Payment method')} value={payWith}
+        onChange={value => { setMethod(value); setError(null); }}
+        options={[{ value: 'USDT', label: 'USDT' }, { value: 'STRIPE', label: L('银行卡 (Stripe)', 'Card (Stripe)') }]} />
+      {payWith === 'STRIPE' && cardQuote && <span className="ol-muted">{L(`通道费 ${usd(cardQuote.feeMinor)} · 实付 ${usd(cardQuote.chargedMinor)}`,
+        `Card fee ${usd(cardQuote.feeMinor)} · pay ${usd(cardQuote.chargedMinor)}`)}</span>}
+    </div>}
+    {platform && payWith === 'STRIPE' && cardBelowMinimum && <Notice tone="warn"><div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+      <span>{L(`低于 ${usd(cardMinMinor)} 的不能直接刷卡。先用银行卡充值 ${usd(cardMinMinor)} 起，再回来用余额购买。`,
+        `Items under ${usd(cardMinMinor)} can't be paid by card directly. Top up ${usd(cardMinMinor)} or more by card, then pay from your balance.`)}</span>
+      <Button size="sm" onClick={() => go('/app/points#recharge')}>{L('去充值', 'Top up')}</Button></div></Notice>}
     {platform && <div className="ol-otp-bar" role="region" aria-label={L('付款', 'Payment')}>
       <PlatformLogo id={platform.id} name={platform.name} size={36} />
       <div className="ol-otp-bar-text"><b>{platform.name}</b><small>{fromBalance
         ? L(`从余额扣款 · 余额 ${usd(balance)}，支付后 ${usd(balance - platform.points)}`, `Paid from balance · ${usd(balance)} now, ${usd(balance - platform.points)} after`)
-        : L('USDT 付款', 'Pay with USDT')}</small></div>
-      <Button size="lg" disabled={busy || platform.available === 0 || (!user && (session.status === 'loading' || legacy.loading || legacy.error != null))} onClick={() => void pay(platform)}>
-        {busy ? L('请稍候…', 'Please wait…') : fromBalance ? L(`用余额支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} from balance`) : L(`支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)}`)}</Button>
+        : payWith === 'STRIPE'
+          ? L(`银行卡付款 · 实付 ${usd(cardQuote?.chargedMinor ?? platform.points)}`, `Pay by card · ${usd(cardQuote?.chargedMinor ?? platform.points)}`)
+          : <>{L('单次直付仅支持 USDT；如需银行卡支付，请先', 'Single-order checkout uses USDT; for card payment,')}{' '}<a href="/app/points#recharge">{L('充值余额', 'top up balance')}</a></>}</small></div>
+      <Button size="lg" disabled={busy || platform.available === 0 || cardBelowMinimum || (!user && (session.status === 'loading' || legacy.loading || legacy.error != null))} onClick={() => void pay(platform)}>
+        {busy ? L('请稍候…', 'Please wait…') : payWith === 'STRIPE'
+          ? L(`银行卡支付 ${usd(cardQuote?.chargedMinor ?? platform.points)}`, `Pay ${usd(cardQuote?.chargedMinor ?? platform.points)} by card`)
+          : fromBalance ? L(`用余额支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} from balance`) : L(`USDT 支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} with USDT`)}</Button>
     </div>}
     {error !== null && <div style={{ marginTop: 12 }}><Notice tone="bad">{errorText(error)}</Notice></div>}
 
-    {checkout && !checkout.order && <Modal title={failed ? L('没能下单', 'Could not place the order') : L('USDT 付款', 'Pay with USDT')} wide
+    {checkout && !checkout.order && <Modal title={failed ? L('没能下单', 'Could not place the order')
+      : checkout.recharge?.paymentMethod === 'STRIPE' ? L('银行卡付款', 'Card payment') : L('USDT 付款', 'Pay with USDT')} wide
       desc={failed ? undefined : L('付款到账后会自动下单并打开取码链接。', 'Once the payment lands the order is placed and the pickup link opens.')}
       onClose={() => { sessionStorage.removeItem(PENDING_KEY); setCheckout(null); }}>
       {failed ? <Notice tone="warn">{checkout.failureCode === 'PAYMENT_NOT_COMPLETED'
         ? L('这笔付款没有完成。', 'This payment did not complete.')
-        : L('付款已到账，但这个平台刚好没号或改了价。钱在你的余额里，换个平台或稍后再买，会直接用余额支付。', 'The payment landed, but this platform just sold out or changed price. The money is in your balance; pick again and it pays from the balance.')}</Notice>
+        : checkout.recharge?.paymentMethod === 'STRIPE'
+          ? L('付款已到账，但下单失败。退款需要人工处理，请联系客服。', 'The payment landed but the order failed. Refunds are handled manually; please contact support.')
+          : L('付款已到账，但这个平台刚好没号或改了价。钱在你的余额里，换个平台或稍后再买，会直接用余额支付。', 'The payment landed, but this platform just sold out or changed price. The money is in your balance; pick again and it pays from the balance.')}</Notice>
         : checkout.recharge && hasOwnPaymentPage(checkout.recharge)
-          ? <CryptoPayment order={checkout.recharge} onCredited={() => { if (checkout.intentId) api.otpCheckoutStatus(checkout.intentId).then(setCheckout, () => undefined); }}
-              onRestart={() => { sessionStorage.removeItem(PENDING_KEY); setCheckout(null); }} />
+          ? <>
+              <CryptoPayment order={checkout.recharge} onCredited={() => { if (checkout.intentId) api.otpCheckoutStatus(checkout.intentId).then(setCheckout, () => undefined); }}
+                onRestart={() => { sessionStorage.removeItem(PENDING_KEY); setCheckout(null); }} />
+              <p className="ol-muted" style={{ marginTop: 12, fontSize: 13 }}>{L('没有 USDT？可前往', 'No USDT? Go to')}{' '}<a href="/app/points#recharge">{L('账户充值', 'Balance top-up')}</a>{' '}{L('使用银行卡（Visa / Mastercard）充值余额，到账后回到本页直接用余额扣款。', 'to pay by card (Visa / Mastercard), then return here to pay from balance.')}</p>
+            </>
           : checkout.recharge?.redirectUrl
             ? <><Loading label={L('请在付款页完成付款，到账后这里会自动跳转…', 'Finish paying on the payment page — this page moves on by itself…')} />
               <p><a href={checkout.recharge.redirectUrl} target="_blank" rel="noreferrer">{L('打开付款页', 'Open payment page')}</a></p></>

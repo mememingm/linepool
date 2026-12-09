@@ -27,11 +27,11 @@ export function Panel({ title, desc, action, children, span, className = '', pad
   </section>;
 }
 
-/** `money`: the value is US cents and shows as $0.00. */
-export function Kpi({ label, value, suffix, icon: Icon, tone, foot, side, href, decimals = 0, money = false }: { label: string; value: number | undefined; suffix?: string; icon: LucideIcon; tone?: Tone; foot?: ReactNode; side?: ReactNode; href?: string; decimals?: number; money?: boolean }) {
+/** `money`: the value is US cents and shows as $0.00. `undefined` = loading skeleton, `null` = loaded empty ('—'). */
+export function Kpi({ label, value, suffix, icon: Icon, tone, foot, side, href, decimals = 0, money = false }: { label: string; value: number | string | null | undefined; suffix?: string; icon: LucideIcon; tone?: Tone; foot?: ReactNode; side?: ReactNode; href?: string; decimals?: number; money?: boolean }) {
   const body = <>
     <div className="oc-kpi-top"><span className="oc-kpi-icon" data-tone={tone}><Icon size={17} aria-hidden="true" /></span><span className="oc-kpi-label">{label}</span></div>
-    <div className="oc-kpi-mid"><strong>{value === undefined ? <span className="oc-skel" style={{ width: 70, height: 34 }} /> : money ? usd(value) : decimals ? value.toFixed(decimals) : <CountUp value={value} duration={1100} />}{value !== undefined && suffix && <small>{suffix}</small>}</strong>{side}</div>
+    <div className="oc-kpi-mid"><strong>{value === undefined ? <span className="oc-skel" style={{ width: 70, height: 34 }} /> : value === null ? '—' : typeof value === 'string' ? value : money ? usd(value) : decimals ? value.toFixed(decimals) : <CountUp value={value} duration={1100} />}{typeof value === 'number' && suffix && <small>{suffix}</small>}</strong>{side}</div>
     {foot && <div className="oc-kpi-foot">{foot}</div>}
   </>;
   return href ? <a className="oc-kpi" data-tone={tone} href={href}>{body}</a> : <div className="oc-kpi" data-tone={tone}>{body}</div>;

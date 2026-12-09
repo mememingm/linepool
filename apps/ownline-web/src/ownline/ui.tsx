@@ -10,10 +10,13 @@ import { track } from './analytics';
 import { L, LANG, isEn, setLang } from './i18n';
 import './ownline.css';
 
-/** +12135550123 → +1 (213) 555-0123. Numbers are shown in full on public pages (P5). */
+/** +12135550123 → +1 (213) 555-0123; masked +1213******* → +1 (213) •••-••••. */
 export function formatPhone(value: string) {
   const match = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(value);
-  return match ? `+1 (${match[1]}) ${match[2]}-${match[3]}` : value;
+  if (match) return `+1 (${match[1]}) ${match[2]}-${match[3]}`;
+  const masked = /^\+1(\d{3})\*{7}$/.exec(value);
+  if (masked) return `+1 (${masked[1]}) •••-••••`;
+  return value;
 }
 export function areaOf(value: string) { return /^\+1(\d{3})/.exec(value)?.[1] ?? ''; }
 export function formatTime(value: string | null | undefined) {
@@ -131,7 +134,7 @@ export function ThemeToggle() {
 export function LangToggle({ className = 'ol-icon-btn' }: { className?: string }) {
   const next = LANG === 'zh' ? 'en' : 'zh';
   return <button type="button" className={`${className} ol-lang-btn`} onClick={() => setLang(next)} lang={next === 'en' ? 'en' : 'zh-CN'}
-    aria-label={LANG === 'zh' ? 'Switch to English' : '切换到中文'} title={LANG === 'zh' ? 'English' : '中文'}>{LANG === 'zh' ? 'EN' : '中'}</button>;
+    aria-label={LANG === 'zh' ? 'Switch to English' : 'Switch to Chinese / 切换到中文'} title={LANG === 'zh' ? '中文 / EN' : '中文 / EN'}>{LANG === 'zh' ? 'EN' : '中文'}</button>;
 }
 
 export function Brand({ href = '/' }: { href?: string }) {

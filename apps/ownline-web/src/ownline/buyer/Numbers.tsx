@@ -185,18 +185,14 @@ export function NumberDetailPage({ leaseId, userId, balance, onChanged, onRead }
     <PageHead eyebrow={<a href="/app/numbers" className="ob-back"><ArrowLeft size={13} aria-hidden="true" />{L('我的号码', 'My numbers')}</a>}
       title={<span className="ob-title-num">{formatPhone(lease.number)}</span>}
       lead={<span className="ob-lead-row"><LeasePill lease={lease} /><span>{L('区号', 'Area code')} {lease.area}</span><span>{clock.text}</span>{totalDays ? <span>{L('累计租用', 'Total rented')} {totalDays} {L('天', 'days')}</span> : null}</span>}
-      actions={<>
-        <button type="button" className="ol-btn ol-btn-ghost ol-btn-md" onClick={() => { copy(lease.number); track('code_copy', { kind: 'number' }); }}>{done === lease.number ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{done === lease.number ? L('已复制号码', 'Number copied') : L('复制号码', 'Copy number')}</button>
-        {(lease.renewable || pendingRenewal) && <Button onClick={() => setModal('renew')}><RotateCcw size={15} aria-hidden="true" />{pendingRenewal ? L('确认上一笔续费', 'Check last renewal') : lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费', 'Renew')}</Button>}
-        {lease.status !== 'RELEASED' && <Button variant="ghost" onClick={() => setModal('hold')}><CalendarClock size={15} aria-hidden="true" />{L('保号', 'Hold number')}</Button>}
-      </>} />
+      actions={<button type="button" className="ol-btn ol-btn-ghost ol-btn-md" onClick={() => { copy(lease.number); track('code_copy', { kind: 'number' }); }}>{done === lease.number ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{done === lease.number ? L('已复制号码', 'Number copied') : L('复制号码', 'Copy number')}</button>} />
     <div className="ob-notices">
       {toast && <Notice tone="good">{toast}</Notice>}
-      {lease.status === 'ACTIVE' && <Notice tone="info">{L('租期内正常收码，号码保号到', 'SMS reception is active during your term; the number is held until')} {formatTime(lease.holdUntil)}{L('。', '.')}</Notice>}
+      {lease.status === 'ACTIVE' && <Notice tone="info">{L('租期内正常收码，到期后保留到', 'Receiving SMS during your term; grace period ends')} {formatTime(lease.holdUntil)} · {L(`已转发到 ${detail.data.forwardingTargetCount} 个目标`, `Forwarded to ${detail.data.forwardingTargetCount} destinations`)}（<a href="/app/forwarding">{L('管理转发', 'Manage forwarding')}</a>）</Notice>}
       {lease.status === 'HELD' && <Notice tone="warn"><b>{L('已停止收码，号码保留到', 'SMS reception has stopped; the number is retained until')} {formatTime(lease.holdUntil)}</b><span>{L('。保号期间不能收短信，收到的短信不会显示或转发。续租可恢复收码；保号可延长保留时间。', '. Messages received during retention aren’t shown or forwarded. Renew to resume reception, or extend retention with a hold plan.')}</span></Notice>}
       {lease.status === 'RELEASED' && <Notice tone="info">{L('号码已过保留期并被回收，下面只保留你租用期间的短信。', 'The number passed its retention period and was released. Only messages from your paid term are kept below.')}</Notice>}
       {exhausted && lease.status !== 'RELEASED' && <Notice tone="bad">{L('额度已用完，号码收不到新短信，只会收到运营商的提示。', 'Quota used up — the number won\'t receive new messages except carrier notices.')}{packsOn && <> <Button size="sm" variant="ghost" onClick={() => setModal('pack')}>{L('买叠加包', 'Buy SMS pack')}</Button></>}</Notice>}
-      {lease.status !== 'RELEASED' && <Notice tone="info">{L(`已转发到 ${detail.data.forwardingTargetCount} 个目标`, `Forwarded to ${detail.data.forwardingTargetCount} destinations`)} · <a href="/app/forwarding">{L('管理转发', 'Manage forwarding')}</a></Notice>}
+      {lease.status === 'HELD' && <Notice tone="info">{L(`已转发到 ${detail.data.forwardingTargetCount} 个目标`, `Forwarded to ${detail.data.forwardingTargetCount} destinations`)} · <a href="/app/forwarding">{L('管理转发', 'Manage forwarding')}</a></Notice>}
     </div>
     <div className="oc-split">
       <div className="ob-main-col">
@@ -220,7 +216,10 @@ export function NumberDetailPage({ leaseId, userId, balance, onChanged, onRead }
         <Panel title={L('租期', 'Term')} desc={lease.status === 'ACTIVE' ? L(`${formatTime(lease.expiresAt)} 到期`, `Expires ${formatTime(lease.expiresAt)}`) : lease.status === 'HELD' ? L(`保留到 ${formatTime(lease.holdUntil)}`, `Held until ${formatTime(lease.holdUntil)}`) : L('已回收', 'Released')}>
           <Lifecycle lease={lease} />
           {(lease.renewable || pendingRenewal) && <Button size="sm" className="ob-full" onClick={() => setModal('renew')}><RotateCcw size={14} aria-hidden="true" />{pendingRenewal ? L('确认上一笔续费', 'Check last renewal') : lease.status === 'HELD' ? L('续租收码', 'Renew to receive SMS') : L('续费延长', 'Renew')}</Button>}
-          {lease.status !== 'RELEASED' && <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('hold')}><CalendarClock size={14} aria-hidden="true" />{L('保号', 'Hold number')}</Button>}
+          {lease.status !== 'RELEASED' && <>
+            <Button size="sm" variant="ghost" className="ob-full" onClick={() => setModal('hold')}><CalendarClock size={14} aria-hidden="true" />{L('保号（延长保留期）', 'Hold number (extend grace)')}</Button>
+            <p className="ob-small">{L('保号只延长号码归属保留时间，不增加收码天数；想继续收码请点「续费」。', 'Hold keeps the number reserved for you without adding SMS time; click Renew to keep receiving codes.')}</p>
+          </>}
         </Panel>
         <Panel title={L('短信额度', 'SMS quota')} desc={quota ? (quota.tone === 'bad' ? L('已用完', 'Used up') : quota.tone === 'warn' ? L('不多了，建议补充', 'Running low — top up soon') : L('充足', 'Plenty left')) : L('暂时查不到', 'Unavailable')}>
           <div className="ob-quota">

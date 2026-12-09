@@ -3,7 +3,7 @@ import { KeyRound } from 'lucide-react';
 import type { OwnlineOtpOrder } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey } from '../api';
 import { Button, CopyButton, LinkButton, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
-import { Empty, Panel } from '../console/kit';
+import { Empty, PageHead, Panel } from '../console/kit';
 import { L } from '../i18n';
 import { usd } from '../money';
 import { PlatformLogo } from '../public/PlatformLogo';
@@ -39,13 +39,11 @@ export function OtpPage({ balance, onChanged }: { balance: number; onChanged: ()
     } finally { setBusy(false); }
   };
 
-  return <div style={{ display: 'grid', gap: 18 }}>
-    <Panel>
-      <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start', marginBottom: 14 }}>
-        <KeyRound size={18} aria-hidden="true" />
-        <div><b>{L('一次性接码', 'One-time code')}</b>
-          <div className="ol-muted" style={{ fontSize: 13, marginTop: 4 }}>{L('15 分钟没收到全额退回', 'Full refund if no code in 15 minutes')}</div></div>
-      </div>
+  return <>
+    <PageHead eyebrow={L('我的', 'Mine')} title={L('一次性接码', 'One-time codes')}
+      lead={L('按平台买一次美国号码验证码，从余额扣款；15 分钟没收到自动全额退回。', 'Buy a one-time US verification code by platform from your balance. No code in 15 minutes? Automatic full refund.')} />
+    <div style={{ display: 'grid', gap: 18 }}>
+    <Panel title={L('选择平台', 'Choose a platform')}>
       {platforms.error ? <Notice tone="bad">{errorText(platforms.error)}</Notice>
         : !platforms.data ? <p className="ol-muted">{L('正在读取…', 'Loading…')}</p>
         : !platforms.data.items.length ? <p className="ol-muted">{L('暂未开售', 'Not on sale yet')}</p>
@@ -53,7 +51,7 @@ export function OtpPage({ balance, onChanged }: { balance: number; onChanged: ()
           disabled={item.available === 0} aria-pressed={chosen === item.id} onClick={() => { setChosen(item.id); setError(null); }}>
           <span style={{ display: 'flex', alignItems: 'center', gap: 10 }}><PlatformLogo id={item.id} name={item.name} size={30} /><strong>{item.name}</strong></span>
           <span className="ol-mono">{usd(item.points)}</span>
-          {item.available < 20 && <small>{item.available === 0 ? L('暂时没有号码', 'No numbers right now') : L(`剩 ${item.available} 个号码`, `${item.available} numbers left`)}</small>}
+          {item.available === 0 && <small>{L('暂时没有号码', 'No numbers right now')}</small>}
         </button>)}</div>}
       {error !== null && <Notice tone="bad">{errorText(error)}</Notice>}
       <div className="ol-row" style={{ marginTop: 14, alignItems: 'center' }}>
@@ -64,14 +62,13 @@ export function OtpPage({ balance, onChanged }: { balance: number; onChanged: ()
       </div>
     </Panel>
 
-    <Panel>
-      <b>{L('我的一次性订单', 'My one-time orders')}</b>
+    <Panel title={L('我的一次性订单', 'My one-time orders')}>
       {orders.error ? <Notice tone="bad">{errorText(orders.error)}</Notice>
         : !orders.data ? <p className="ol-muted">{L('正在读取…', 'Loading…')}</p>
-        : !orders.data.items.length ? <Empty icon={KeyRound} title={L('还没有订单', 'No orders yet')} />
-        : <div style={{ display: 'grid', gap: 10, marginTop: 12 }}>{orders.data.items.map(order => <OrderRow key={order.id} order={order} />)}</div>}
+        : !orders.data.items.length ? <Empty icon={KeyRound} title={L('还没有订单', 'No orders yet')} desc={L('在上面选一个平台并付款，即可拿到第一条验证码。', 'Pick a platform above to get your first code.')} />
+        : <div style={{ display: 'grid', gap: 10 }}>{orders.data.items.map(order => <OrderRow key={order.id} order={order} />)}</div>}
     </Panel>
-  </div>;
+  </div></>;
 }
 
 function OrderRow({ order }: { order: OwnlineOtpOrder }) {

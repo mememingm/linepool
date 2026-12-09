@@ -91,6 +91,9 @@
 .lp-pass-submit:hover::before, .lp-pass-submit:focus-visible::before { transform: scaleX(1); }
 .lp-pass-submit svg { transition: transform .35s; }
 .lp-pass-submit:hover svg { transform: translateX(4px); }
+.lp-pass-submit:disabled { opacity: .48; cursor: not-allowed; }
+.lp-pass-submit:disabled::before { transform: scaleX(0); }
+.lp-pass-submit:disabled svg { transform: none; }
 .lp-auth fieldset:disabled .lp-pass-submit { cursor: wait; }
 .lp-auth-error { margin: 0; padding: 10px 12px; border-left: 3px solid var(--signal); background: color-mix(in srgb, var(--signal) 10%, var(--card)); color: var(--ink-0); font-size: 13.5px; line-height: 1.6; animation: lp-shake .4s; }
 @keyframes lp-shake { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }

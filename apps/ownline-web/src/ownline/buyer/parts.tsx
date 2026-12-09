@@ -56,9 +56,15 @@ export function pointsDescription(description: string) {
   const hold = /^Number hold extension (\d+) days for ending (\S+)$/.exec(description);
   if (hold) return L(`保号 ${hold[1]} 天 · 尾号 ${hold[2]}`, `Hold ${hold[1]} days · ending ${hold[2]}`);
   // Ledger rows written before the USD wallet (2026-11-18) still say 积分; official grants carry the reason as-is.
-  if (description === '官方发放' || description === '官方发放积分') return L('官方发放', 'Issued officially');
+  if (description === '官方发放' || description === '官方发放积分') return L('官方发放', 'Gift from OwnLine');
+  if (description === '余额充值' || description === '充值') return L('余额充值', 'Balance top-up');
+  if (description === '兑换码' || description.startsWith('兑换码')) return L(description, description.replace(/^兑换码/, 'Gift code'));
+  if (description === '首充赠送' || description.startsWith('首充赠送')) return L(description, description.replace(/^首充赠送/, 'First top-up bonus'));
+  if (description === '邀请返利' || description.startsWith('邀请返利')) return L(description, description.replace(/^邀请返利/, 'Referral reward'));
   // Campaign names are stored in Chinese; the trial is the one buyers see in their ledger.
   if (description === '新人体验号') return L('新人体验号', 'Free trial number');
+  // Feedback rewards are written as 反馈奖励 #<first 8 of the feedback id> (gift balance, 2026-12-04).
+  if (/^反馈奖励 #[0-9a-f]{8}$/.test(description)) return L('反馈奖励', 'Feedback reward');
   return description;
 }
 
@@ -254,7 +260,7 @@ export function LeaseCard({ lease, index = 0, latest }: { lease: OwnlineLease; i
     </div>
     <div className="ob-lease-foot">
       {latest ? <span>{L('最近 ·', 'Latest ·')} <b>{senderText(latest.sender, latest.body)}</b>{latest.code ? <> · <code>{latest.code}</code></> : null}</span> : <span>{L('还没有收到短信', 'No messages yet')}</span>}
-      <span>{key === 'held' || lease.status === 'ACTIVE' ? L(`保号到 ${formatTime(lease.holdUntil).slice(5)}`, `Held until ${formatTime(lease.holdUntil).slice(5)}`) : L(`${formatTime(lease.expiresAt).slice(0, 10)} 到期`, `Expired ${formatTime(lease.expiresAt).slice(0, 10)}`)}</span>
+      <span title={key === 'held' || lease.status === 'ACTIVE' ? L('到期后保留期截止时间，期间续费可保住原号码', 'Grace period deadline after expiry; renew before this to keep the number') : undefined}>{key === 'held' || lease.status === 'ACTIVE' ? L(`保留到 ${formatTime(lease.holdUntil).slice(5)}`, `Grace until ${formatTime(lease.holdUntil).slice(5)}`) : L(`${formatTime(lease.expiresAt).slice(0, 10)} 已到期`, `Expired ${formatTime(lease.expiresAt).slice(0, 10)}`)}</span>
     </div>
   </a>;
 }
@@ -279,11 +285,12 @@ export function NotifyCard() {
     writeNotify(true); setOn(true); setDenied(false);
   };
   return <section className="oc-panel ob-notify">
+    <header className="oc-panel-head"><div><h2>{L('桌面通知', 'Desktop alerts')}</h2></div></header>
     <div className="oc-panel-body">
       <div className="ob-notify-row">
         <span className="ob-notify-icon" data-on={on || undefined}><BellRing size={18} aria-hidden="true" /></span>
-        <div><b>{L('新验证码桌面提醒', 'Desktop alerts for new codes')}</b><small>{!supported ? L('当前浏览器不支持桌面提醒', 'This browser doesn\'t support desktop notifications') : denied ? L('浏览器已拒绝通知，请在地址栏左侧的网站设置里允许', 'Notifications are blocked — allow them in the site settings next to the address bar') : on ? L('已开启 · 切到别的标签页也能收到提醒', 'On · you\'ll be alerted even in other tabs') : L('工作台开着时，新验证码会弹出系统通知', 'While the console is open, new codes pop up as system notifications')}</small></div>
-        <button type="button" className="ob-switch" role="switch" aria-checked={on} disabled={!supported} onClick={() => void toggle()} aria-label={L('新验证码桌面提醒', 'Desktop alerts for new codes')}><i /></button>
+        <div><b>{L('新验证码桌面提醒', 'New code alerts')}</b><small>{!supported ? L('当前浏览器不支持桌面提醒', 'This browser doesn\'t support desktop notifications') : denied ? L('浏览器已拦截通知，请在地址栏左侧的网站设置里重新允许后刷新页面', 'Blocked by your browser — enable notifications in site settings next to the address bar, then refresh') : on ? L('已开启 · 切到别的标签页也能收到提醒', 'On · you\'ll be alerted even in other tabs') : L('工作台开着时，新验证码会弹出系统通知', 'While the console is open, new codes pop up as system notifications')}</small></div>
+        {!denied && <button type="button" className="ob-switch" role="switch" aria-checked={on} disabled={!supported} onClick={() => void toggle()} aria-label={L('新验证码桌面提醒', 'Desktop alerts for new codes')}><i /></button>}
       </div>
     </div>
   </section>;

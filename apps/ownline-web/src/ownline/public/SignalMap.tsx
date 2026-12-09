@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { reducedMotion } from '../fx/effects';
-import { L } from '../i18n';
+import { L, plural } from '../i18n';
 import { areaCity, areaGeo } from './areaGeo';
 
 /**
@@ -357,7 +357,12 @@ export function SignalMap({ areas, selected, onPick, hero, target, action, extra
       <span className="ol-map-k">{L('当前区号', 'Area code')}</span>
       <b className="ol-map-code">{sel?.code ?? '—'}</b>
       <span className="ol-map-city">{sel ? `${areaCity(sel.code, sel.city)}${selGeo ? `, ${selGeo.state}` : ''}` : ''}</span>
-      <span className="ol-map-n">{sel ? L(`${sel.available} 个号码在售`, `${sel.available} numbers on sale`) : ''}</span>
+      <span className="ol-map-n">{sel ? L(`${sel.available} 个号码在售`, `${plural(sel.available, 'number')} on sale`) : ''}</span>
+      {areas.length > 1 && <div className="ol-map-pills" role="group" aria-label={L('全部在售区号', 'All area codes on sale')}>
+        {areas.map(item => <button key={item.code} type="button" className="ol-map-pill" aria-pressed={item.code === selected} onClick={() => onPick(item.code)}>
+          <b>{item.code}</b><span>{item.available}</span>
+        </button>)}
+      </div>}
       {action && <div className="ol-map-go">{action}</div>}
       {extra}
     </div>

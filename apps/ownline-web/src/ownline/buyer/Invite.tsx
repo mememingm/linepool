@@ -41,8 +41,8 @@ export function InvitePage(_: BuyerCtx) {
       {(r.rule.settleDays > 0 || r.stats.pending > 0) && <Kpi label={L('待到账', 'Pending')} icon={Gift} tone="info" money value={r.stats.pending} foot={<span>{r.rule.settleDays ? L(`消费 ${r.rule.settleDays} 天后到账`, `Credited ${r.rule.settleDays} days after purchase`) : L('消费成功后到账', 'Credited after purchase')}</span>} />}
     </div>
     <div className="oc-grid">
-      <Panel span={7} title={L('我的邀请码', 'My invite code')} desc={L('发给朋友，对方注册时自动绑定，不需要手动填写', 'Share it — friends are linked automatically when they sign up')}>{r.code ? <ShareCard code={r.code} rate={r.rule.ratePercent} name={brand.isShop ? brand.name : BRAND.nameZh} title={brand.isShop ? brand.title : BRAND.title} /> : <Empty icon={Gift} title={L('邀请码生成中', 'Generating your code')} desc={L('稍后刷新页面即可看到。', 'Refresh in a moment to see it.')} />}</Panel>
-      <Panel span={5} title={L('能拿多少', 'How much can I earn')} desc={L('拖动看看好友消费后你的返利', 'Drag to see what you\'d earn')}><Calculator rule={r.rule} /></Panel>
+      <Panel span={7} title={L('我的邀请码', 'My invite code')} desc={L('发给朋友，对方注册时自动绑定，不需要手动填写', 'Share it — friends are linked automatically when they sign up')}>{r.code ? <ShareCard code={r.code} name={brand.isShop ? brand.name : L(BRAND.nameZh, BRAND.name)} title={brand.isShop ? brand.title : BRAND.title} /> : <Empty icon={Gift} title={L('邀请码生成中', 'Generating your code')} desc={L('稍后刷新页面即可看到。', 'Refresh in a moment to see it.')} />}</Panel>
+      <Panel span={5} title={L('能拿多少？', 'How much can I earn?')} desc={L('拖动看看好友消费后你的返利', 'Drag to see what you\'d earn')}><Calculator rule={r.rule} /></Panel>
     </div>
     <div className="oc-grid">
       <Panel span={7} title={L('我邀请的好友', 'My friends')} desc={L('名字已做脱敏处理', 'Names are masked')} pad={false}><Friends /></Panel>
@@ -52,7 +52,7 @@ export function InvitePage(_: BuyerCtx) {
   </>;
 }
 
-function ShareCard({ code, rate, name, title }: { code: string; rate: number; name: string; title: string }) {
+function ShareCard({ code, name, title }: { code: string; name: string; title: string }) {
   const { done, copy } = useCopy();
   const copyInvite = (value: string) => { copy(value); track('invite_share', {}); };
   const link = inviteLink(code);
@@ -71,7 +71,7 @@ function ShareCard({ code, rate, name, title }: { code: string; rate: number; na
     <div className="ob-invite-text"><p>{text}</p>
       <div className="ol-row"><Button size="sm" variant="ghost" onClick={() => copyInvite(text)}>{done === text ? <><Check size={14} aria-hidden="true" />{L('已复制文案', 'Copied')}</> : <><Copy size={14} aria-hidden="true" />{L('复制分享文案', 'Copy message')}</>}</Button>
         {canShare && <Button size="sm" onClick={() => { track('invite_share', {}); void navigator.share({ title, text, url: link }).catch(() => undefined); }}><Share2 size={14} aria-hidden="true" />{L('分享给朋友', 'Share')}</Button>}</div></div>
-    <p className="ob-small">{L('好友每次消费成功，你得到消费额', 'Each time a friend\'s purchase succeeds, you get')} {rate}{L('% 的返利。自己邀请自己、退款订单都不计返利。', '% of it back. Self-invites and refunded orders don\'t count.')}</p>
+    <p className="ob-small">{L('自己邀请自己、退款订单都不计返利。', 'Self-invites and refunded orders do not earn rewards.')}</p>
   </div>;
 }
 
@@ -127,14 +127,14 @@ function Rewards() {
 function Rules({ rule }: { rule?: { ratePercent: number; settleDays: number; rewardDays: number | null; capPerFriend: number | null } }) {
   return <Panel title={L('规则说明', 'Rules')}>
     <ol className="ob-steps">
-      <li><Seal chars="一" size={44} /><b>{L('发出链接', 'Share your link')}</b><p>{L('把你的邀请链接或邀请码发给朋友。朋友打开链接后 30 天内注册，都会算作你邀请的。', 'Send your link or code to friends. Anyone who signs up within 30 days of opening it counts as yours.')}</p></li>
+      <li><Seal chars="一" size={44} /><b>{L('发出链接', 'Share your link')}</b><p>{L('把你的邀请链接发给朋友。对方点击链接后 30 天内完成注册（链接归因期），都会自动绑定为你邀请的好友。', 'Send your invite link to friends. Anyone who signs up within 30 days of clicking it (attribution window) is linked to you automatically.')}</p></li>
       <li><Seal chars="二" size={44} tone="hollow" /><b>{L('好友消费', 'Friend\'s spending')}</b><p>{L('好友租号、续费或保号，每笔成功的订单都计入返利；好友用赠送金支付的部分不计。', 'Friends rent, renew or hold numbers — every successful order counts, except the part they pay with bonus balance.')}</p></li>
       <li><Seal chars="三" size={44} tone="hollow" /><b>{L('返利到账', 'Reward credited')}</b><p>{rule ? L(`你得到实付金额 ${rule.ratePercent}% 的赠送金，${rule.settleDays ? `订单完成 ${rule.settleDays} 天后自动到账` : '订单完成后立即到账'}。`, `You get ${rule.ratePercent}% of what they paid as bonus balance, credited ${rule.settleDays ? `${rule.settleDays} days after the order completes` : 'as soon as the order completes'}.`) : L('你按比例得到赠送金，订单完成后自动到账。', 'You get a share as bonus balance, credited after the order completes.')}</p></li>
     </ol>
     <ul className="ob-fine">
       <li>{L('不能邀请自己；只返一级，好友再邀请的人不算你的；已经下过单的老账号不能再绑定。', 'You can\'t invite yourself. One level only — people your friends invite don\'t count for you. Accounts that have already ordered can\'t be linked.')}</li>
       <li>{L('订单失败或退回时，对应的返利会撤销；已到账的返利计入赠送金，下单时先扣赠送金。', 'If an order fails or is refunded, its reward is revoked. Credited rewards are bonus balance and are spent first.')}</li>
-      {rule?.rewardDays ? <li>{L('每位好友注册后', 'Spending within')} {rule.rewardDays} {L('天内的消费计入返利。', 'days of each friend\'s sign-up counts.')}</li> : null}
+      {rule?.rewardDays ? <li>{L('返利周期：每位好友成功注册后的', 'Earning window: purchases made within')} {rule.rewardDays} {L('天内，其所有合格消费都计入你的返利。', 'days after your friend signs up earn rewards.')}</li> : null}
       {rule?.capPerFriend ? <li>{L('每位好友最多为你带来', 'Each friend can earn you up to')} {usd(rule.capPerFriend)}{L(' 返利。', '.')}</li> : null}
       <li>{L('返利只能在本站消费，不能提现；规则如有调整以页面说明为准。', 'Rewards can only be spent here and can\'t be withdrawn. If the rules change, this page is authoritative.')}</li>
     </ul>

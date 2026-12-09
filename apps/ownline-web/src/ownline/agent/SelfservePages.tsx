@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, ExternalLink, Globe2, ImagePlus, Store, Trash2, Users } from 'lucide-react';
-import type { OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPointsInput, OwnlineAgentOpenShopInput, OwnlineNumberStatus, OwnlineShopBrand, OwnlineShopProfileInput } from '@linepool/contracts/ownline';
+import type { OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPointsInput, OwnlineAgentOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput } from '@linepool/contracts/ownline';
 import { api, idempotencyKey, OwnlineApiError } from '../api';
 import { Button, CopyButton, ErrorBox, Modal, Notice, useLoad, useTitle } from '../ui';
 import { useSite } from '../site';
@@ -10,7 +10,7 @@ import { centsFromInput, dollarsForInput, usd } from '../money';
 
 type Shop = { slug: string; status: 'ACTIVE' | 'SUSPENDED'; kind: 'OFFICIAL' | 'AGENT'; profile: OwnlineShopProfileInput; brand: OwnlineShopBrand; primaryHost: string | null; shopHost: string | null };
 type ShopState = { data?: Shop | null; error?: unknown; loading: boolean; reload: () => void };
-type AgentNumberSummary = { status: OwnlineNumberStatus; area: string | null };
+type AreaSummary = { area: string; total: number; available: number };
 type Domain = OwnlineAgentDomain;
 type Profile = OwnlineAgentOpenShopInput['profile'];
 type PointsOperation = { buyer: OwnlineAgentBuyer; input: OwnlineAgentPointsInput; key: string };
@@ -71,7 +71,7 @@ function ShopGate({ shop, children }: { shop: ShopState; children: ReactNode }) 
   return <>{children}</>;
 }
 
-export function SettingsPage({ shop, numbers }: { shop: ShopState; numbers: AgentNumberSummary[] }) {
+export function SettingsPage({ shop, areas: areaSummary = [] }: { shop: ShopState; areas?: AreaSummary[] }) {
   useTitle(L('店铺与设置', 'Shop & settings'));
   const [form, setForm] = useState<OwnlineShopProfileInput | null>(null);
   const [slug, setSlug] = useState('');
@@ -88,10 +88,12 @@ export function SettingsPage({ shop, numbers }: { shop: ShopState; numbers: Agen
   }, [shop.data]);
 
   const areas = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const number of numbers) if (number.status === 'AVAILABLE' && number.area) map.set(number.area, (map.get(number.area) ?? 0) + 1);
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0])).slice(0, 8);
-  }, [numbers]);
+    return areaSummary
+      .filter(row => row.available > 0 && row.area && row.area !== '—')
+      .sort((a, b) => a.area.localeCompare(b.area))
+      .slice(0, 8)
+      .map(row => [row.area, row.available] as const);
+  }, [areaSummary]);
   const dirty = !!form && !!shop.data && JSON.stringify(form) !== JSON.stringify({ ...shop.data.profile, brandColor: shop.data.profile.brandColor ?? null });
   const slugValid = /^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$/.test(slug);
 

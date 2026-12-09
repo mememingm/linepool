@@ -7,11 +7,11 @@ import { L } from '../i18n';
 import { track } from '../analytics';
 import { SupportLink } from '../SupportLink';
 
-type NavKey = 'home' | 'buy' | 'otp' | 'app' | 'plans' | 'help' | 'faq';
+type NavKey = 'home' | 'buy' | 'otp' | 'status' | 'app' | 'plans' | 'help' | 'faq';
 /** Home sections that light up a nav item while they are on screen; the tail search belongs to "pick a number". */
 const SPY: [string, NavKey][] = [['app', 'app'], ['plans', 'plans'], ['tail', 'buy'], ['help', 'help'], ['faq', 'faq']];
 
-export function PublicLayout({ children, active }: { children: ReactNode; active?: 'home' | 'buy' | 'otp' }) {
+export function PublicLayout({ children, active }: { children: ReactNode; active?: 'home' | 'buy' | 'otp' | 'status' | 'app' }) {
   const { session } = useSession();
   const brand = useSiteBrand();
   const items: { key: NavKey; href: string; label: string }[] = [
@@ -19,6 +19,7 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
     ...(!brand.isShop ? [{ key: 'otp' as const, href: '/otp', label: L('一次性接码', 'One-time codes') }] : []),
     { key: 'buy', href: '/buy', label: brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'Long-term numbers') },
     ...(!brand.isShop ? [
+      { key: 'status' as const, href: '/status', label: L('实时状态', 'Live status') },
       { key: 'app' as const, href: '/#app', label: L('下载 App', 'Get the app') },
       { key: 'plans' as const, href: '/#plans', label: L('价格明细', 'Pricing') },
       { key: 'help' as const, href: '/#help', label: L('收不到怎么办', 'Codes not arriving?') },
@@ -95,8 +96,15 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
           {brand.isShop && brand.shop?.footer && <p>{brand.shop.footer}</p>}
         </div>
         <nav className="ol-foot-cols" aria-label={L('页脚导航', 'Footer')}>
-          <div><h4>{L('产品', 'Product')}</h4>{!brand.isShop && <a href="/otp">{L('一次性接码', 'One-time codes')}</a>}<a href="/buy">{brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'Long-term numbers')}</a>{!brand.isShop && <a href="/get">{L('下载 App', 'Get the app')}</a>}<a href="/#plans">{L('价格', 'Pricing')}</a><a href="/#help">{L('收不到怎么办', 'Codes not arriving?')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a><SupportLink /></div>
+          <div><h4>{L('产品', 'Product')}</h4>{!brand.isShop && <a href="/otp">{L('一次性接码', 'One-time codes')}</a>}<a href="/buy">{brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'Long-term numbers')}</a>{!brand.isShop && <a href="/status">{L('实时状态', 'Live status')}</a>}{!brand.isShop && <a href="/get">{L('下载 App', 'Get the app')}</a>}<a href="/#plans">{L('价格', 'Pricing')}</a><a href="/#help">{L('收不到怎么办', 'Codes not arriving?')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a><SupportLink /></div>
           <div><h4>{L('账户', 'Account')}</h4><a href="/login">{L('登录', 'Sign in')}</a><a href="/register">{L('注册', 'Sign up')}</a><a href="/app">{L('我的号码', 'My numbers')}</a></div>
+          {!brand.isShop && <div>
+            <h4>{L('条款与合规', 'Legal')}</h4>
+            <a href="/terms">{L('服务条款', 'Terms of Service')}</a>
+            <a href="/privacy">{L('隐私政策', 'Privacy Policy')}</a>
+            <a href="/terms#refunds">{L('退款规则', 'Refund Policy')}</a>
+            <a href="/terms#compliance">{L('合规使用声明', 'Acceptable Use')}</a>
+          </div>}
           {!brand.isShop && <div>
             <h4>{L('合作', 'Partners')}</h4>
             <a href="/agent">{L('代理入口', 'Agent console')}</a>
@@ -105,7 +113,7 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
         </nav>
       </div>
       <div className="ol-foot-base"><span>© {new Date().getFullYear()} {brand.isShop ? brand.name : 'OwnLine'}</span>
-        <span>{brand.isShop ? L('余额由店主充值，本店不在线收款', 'Balance is topped up by the owner; no online payments') : L('只收不发 · 美元计价', 'Receive-only · Priced in USD')}</span></div>
+        <span>{brand.isShop ? L('余额由店主充值，本店不在线收款', 'Balance is topped up by the owner; no online payments') : L('只收不发 · 美元计价 · 仅限合法业务验证，严禁欺诈与滥用', 'Receive-only · Priced in USD · Lawful verification only, no fraud or abuse')}</span></div>
     </footer>
   </div>;
 }
@@ -123,7 +131,7 @@ function useScrolled() {
 }
 
 /** Which nav item to mark: on the home page, the section crossing the upper third of the screen; elsewhere, the route. */
-function useSpy(active: 'home' | 'buy' | 'otp' | undefined, keys: NavKey[]) {
+function useSpy(active: 'home' | 'buy' | 'otp' | 'status' | 'app' | undefined, keys: NavKey[]) {
   const [spied, setSpied] = useState<NavKey | null>(active ?? null);
   const signature = keys.join();
   useEffect(() => {

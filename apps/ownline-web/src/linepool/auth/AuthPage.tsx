@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import type { LoginInput, RegisterInput, User } from '../api/contracts';
 import { createLinepoolApi, LinepoolApiError } from '../api/client';
@@ -22,11 +22,11 @@ import { authFailReason, trackAuthFail } from '../../ownline/analytics';
 const api = createLinepoolApi();
 export const AUTH_PATHS = { login: '/login', register: '/register' } as const;
 
-// Illustrative board traffic only; the board header labels it as a sample.
+// Illustrative US board traffic only; the board header labels it as a sample.
 const senders = [
-  { from: 'TELEGRAM', to: '+1 415 ··· 0142' }, { from: 'WHATSAPP', to: '+44 7700 ··· 21' },
-  { from: 'GOOGLE', to: '+65 8123 ··· 07' }, { from: 'TELEGRAM', to: '+49 151 ··· 88' },
-  { from: 'WHATSAPP', to: '+31 6 ··· 4410' }, { from: 'GOOGLE', to: '+1 604 ··· 7731' },
+  { from: 'TELEGRAM', to: '+1 (415) •••-0142' }, { from: 'OPENAI', to: '+1 (212) •••-0198' },
+  { from: 'GOOGLE', to: '+1 (310) •••-0164' }, { from: 'WHATSAPP', to: '+1 (716) •••-0129' },
+  { from: 'X', to: '+1 (646) •••-0183' }, { from: 'DISCORD', to: '+1 (908) •••-0155' },
 ] as const;
 type Arrival = { id: number; time: string; from: string; to: string; code: string };
 const sampleCode = () => String(Math.floor(100000 + Math.random() * 900000));
@@ -92,6 +92,9 @@ export default function AuthPage({ register }: { register: boolean }) {
   const [resendIn, setResendIn] = useState(0);
   const [codeConfigFailed, setCodeConfigFailed] = useState(false);
   const [codeConfigAttempt, setCodeConfigAttempt] = useState(0);
+  const emailCodeRef = useRef<HTMLInputElement>(null);
+  const sendCodeRef = useRef<HTMLButtonElement>(null);
+  const codeMissing = register && codeRequired && !/^\d{6}$/.test(emailCode);
   const turnstileSiteKey = useTurnstileSiteKey();
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [turnstileReset, setTurnstileReset] = useState(0);
@@ -150,7 +153,14 @@ export default function AuthPage({ register }: { register: boolean }) {
     if (busy) return;
     setFailure('');
     if (register && password !== confirmation) { setFailure('两次输入的密码不一致'); trackAuthFail('PASSWORD_MISMATCH'); return; }
-    if (register && codeRequired && !/^\d{6}$/.test(emailCode)) { setFailure(codeSentTo ? '请填写邮件里的 6 位验证码' : '请先点击「获取验证码」，验证你的邮箱'); trackAuthFail('EMAIL_CODE_REQUIRED'); return; }
+    if (register && codeRequired && !/^\d{6}$/.test(emailCode)) {
+      setFailure(codeSentTo ? '请填写邮件里的 6 位验证码' : '请先点击「获取验证码」，验证你的邮箱');
+      const target = codeSentTo ? emailCodeRef.current : sendCodeRef.current;
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target?.focus();
+      trackAuthFail('EMAIL_CODE_REQUIRED');
+      return;
+    }
     if (turnstileSiteKey && !turnstileToken) { setFailure('请先完成人机验证'); return; }
     setBusy(true);
     try {
@@ -194,7 +204,7 @@ export default function AuthPage({ register }: { register: boolean }) {
         <h2>{t(register ? '一个账户，' : agentLogin ? '连接与验证码，' : '每一条验证码，')}<br /><em>{t(register ? '从这里出发。' : agentLogin ? '在这里查看。' : '准时到站。')}</em></h2>
       </div>
       <ArrivalsBoard t={t} />
-      <p className="lp-auth-board-foot"><span>{t('号码')} · {t('短信')} · {t('积分')}</span><span>{t('仅接收短信')}</span></p>
+      <p className="lp-auth-board-foot"><span>{t('号码')} · {t('短信')} · {t('余额')}</span><span>{t('仅接收短信')}</span></p>
     </aside>
 
     <main className="lp-auth-main">
@@ -215,7 +225,7 @@ export default function AuthPage({ register }: { register: boolean }) {
         </div>
         <div className="lp-pass-body">
           <h1 id="lp-auth-title">{checking ? t('正在加载账户') : register ? p.locale === 'en-US' ? `Create your ${brand.name} account` : `创建你的${brand.name}账户` : switchingAccount ? t('切换本站账号') : agentEntry ? t('代理登录') : t('欢迎回来')}</h1>
-          <p className="lp-pass-sub">{switchingAccount ? t('登录后进入该账号的工作台或管理后台，PC 连接授权会保留。') : register ? t('从一个账户开始，选择适合你的号码。') : t(agentEntry ? '代理账号由 PinClode 管理。点击下方按钮前往 PinClode 授权，完成后自动回到代理中心。' : '登录后继续查看你的号码、短信与积分。')}</p>
+          <p className="lp-pass-sub">{switchingAccount ? t('登录后进入该账号的工作台或管理后台，PC 连接授权会保留。') : register ? t('从一个账户开始，选择适合你的号码。') : t(agentEntry ? '代理账号由 PinClode 管理。点击下方按钮前往 PinClode 授权，完成后自动回到代理中心。' : '登录后继续查看你的号码、短信与余额。')}</p>
 
           {agentEntry && <div className="lp-auth-agent">
             <ol className="lp-auth-agent-steps">{['前往 PinClode 登录', '确认授权', '回到代理中心'].map((step, index) => <li key={step}><span aria-hidden="true">0{index + 1}</span>{t(step)}</li>)}</ol>
@@ -226,12 +236,13 @@ export default function AuthPage({ register }: { register: boolean }) {
           {showForm && <form className={agentEntry ? 'lp-auth-agent-local' : undefined} onSubmit={event => { event.preventDefault(); void submit(); }} aria-busy={busy}>
             <fieldset disabled={busy || checking}>
               {register && <label className="lp-line-field"><span>{t('昵称')}</span><input name="displayName" autoComplete="nickname" required maxLength={80} placeholder={t('怎么称呼你')} value={displayName} onChange={event => setDisplayName(event.target.value)} /></label>}
-              <label className="lp-line-field"><span>{t(register ? '邮箱' : '账号')}</span><input name="email" type={register ? 'email' : 'text'} autoComplete="username" inputMode={register ? 'email' : 'text'} required maxLength={254} placeholder={t(register ? '输入你的邮箱地址' : '输入账号或邮箱')} value={email} onChange={event => { setEmail(event.target.value); if (codeSentTo && event.target.value.trim().toLowerCase() !== codeSentTo) { setCodeNotice(''); setEmailCode(''); } }} aria-describedby={error ? 'lp-auth-error' : undefined} /></label>
+              <label className="lp-line-field"><span>{t(register ? '邮箱' : '邮箱或用户名')}</span><input name="email" type={register ? 'email' : 'text'} autoComplete="username" inputMode={register ? 'email' : 'text'} required maxLength={254} placeholder={t(register ? '输入你的邮箱地址' : '输入邮箱或用户名')} value={email} onChange={event => { setEmail(event.target.value); if (codeSentTo && event.target.value.trim().toLowerCase() !== codeSentTo) { setCodeNotice(''); setEmailCode(''); } }} aria-describedby={error ? 'lp-auth-error' : undefined} /></label>
               {register && codeRequired && <div className="lp-line-field">
                 <label htmlFor="lp-auth-email-code">{t('邮箱验证码')}</label>
-                <span className="lp-line-code"><input id="lp-auth-email-code" name="emailCode" inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder={t('6 位数字')} value={emailCode} onChange={event => setEmailCode(event.target.value.replace(/\D/g, '').slice(0, 6))} />
-                  <button type="button" className="lp-auth-link" disabled={codeBusy || resendIn > 0} onClick={() => void sendCode()}>{codeBusy ? t('正在发送…') : resendIn > 0 ? `${resendIn}s` : codeSentTo ? t('重新获取') : t('获取验证码')}</button></span>
-                {codeNotice && <small className="lp-line-hint" role="status">{codeNotice}</small>}
+                <span className="lp-line-code"><input ref={emailCodeRef} id="lp-auth-email-code" name="emailCode" inputMode="numeric" autoComplete="one-time-code" required maxLength={6} placeholder={t('6 位数字')} value={emailCode} onChange={event => setEmailCode(event.target.value.replace(/\D/g, '').slice(0, 6))} />
+                  <button ref={sendCodeRef} type="button" className="lp-auth-link" disabled={codeBusy || resendIn > 0} onClick={() => void sendCode()}>{codeBusy ? t('正在发送…') : resendIn > 0 ? `${resendIn}s` : codeSentTo ? t('重新获取') : t('获取验证码')}</button></span>
+                {codeNotice ? <small className="lp-line-hint" role="status">{codeNotice}</small>
+                  : !codeSentTo ? <small className="lp-line-hint">{t('请先点击右侧「获取验证码」，将 6 位数字填入此处。')}</small> : null}
               </div>}
               <div className="lp-line-field">
                 <span className="lp-line-field-row"><label htmlFor="lp-auth-password">{t('密码')}</label>{!register && <button type="button" className="lp-auth-link" onClick={() => navigate(`/forgot-password${email && email !== 'admin' ? `?email=${encodeURIComponent(email)}` : ''}`)}>{t('忘记密码？')}</button>}</span>
@@ -243,9 +254,15 @@ export default function AuthPage({ register }: { register: boolean }) {
               {register && codeConfigFailed && !codeRequired && <p className="lp-line-hint" role="status">{p.locale === 'en-US' ? 'Could not load the email-code settings.' : '邮箱验证码配置读取失败。'}{' '}<button type="button" className="lp-auth-link" onClick={() => setCodeConfigAttempt(value => value + 1)}>{t('重试')}</button></p>}
               <TurnstileWidget siteKey={turnstileSiteKey} onToken={setTurnstileToken} resetKey={turnstileReset} theme={p.theme === 'dark' ? 'dark' : 'light'} language={p.locale === 'en-US' ? 'en' : 'zh-cn'} />
               {error && <p id="lp-auth-error" className="lp-auth-error" role="alert">{t(error)}</p>}
+              {codeMissing && !error && <small className="lp-line-hint">{t(codeSentTo ? '填写 6 位邮箱验证码后即可创建账户' : '请先获取并填写邮箱验证码')}</small>}
               {connection
                 ? <button type="button" className="lp-pass-submit" onClick={() => void checkSession()}><span>{t('重新连接')}</span><RefreshCw size={17} /></button>
-                : <button type="submit" className="lp-pass-submit"><span>{busy ? t('正在提交…') : register ? t('创建账户') : t('登录')}</span><ArrowRight size={18} /></button>}
+                : <button type="submit" className="lp-pass-submit" disabled={codeMissing}><span>{busy ? t('正在提交…') : register ? t('创建账户') : t('登录')}</span><ArrowRight size={18} /></button>}
+              {register && !brand.isShop && <p className="lp-line-hint" style={{ marginTop: 10, textAlign: 'center' }}>
+                {p.locale === 'en-US'
+                  ? <>By creating an account, you agree to our <a href="/terms" className="lp-auth-link">Terms of Service</a> and <a href="/privacy" className="lp-auth-link">Privacy Policy</a>.</>
+                  : <>创建账户即表示同意 <a href="/terms" className="lp-auth-link">服务条款与合规声明</a> 及 <a href="/privacy" className="lp-auth-link">隐私政策</a>。</>}
+              </p>}
             </fieldset>
           </form>}
           {agentEntry && !showForm && error && <p id="lp-auth-error" className="lp-auth-error" role="alert">{t(error)}</p>}

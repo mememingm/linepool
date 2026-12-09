@@ -82,7 +82,9 @@ export function normalizePage(pathname = window.location.pathname, search = wind
     let page: string | null = null;
     if (/^\/buy\/us\/[2-9]\d{2}$/.test(route)) page = '/buy/us/:area';
     else if (/^\/app\/numbers\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(route)) page = '/app/numbers/:leaseId';
-    else if (/^(?:\/|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account))?|\/(?:login|register))$/.test(route)) page = route;
+    else if (/^\/c\/[A-Za-z0-9_-]{8,128}$/.test(route)) page = '/c/:token';
+    else if (/^\/sms\/[a-z0-9_-]{1,40}$/i.test(route)) page = `/sms/${route.slice(5).toLowerCase()}`;
+    else if (/^(?:\/|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/otp|\/get|\/sms|\/status|\/terms|\/privacy|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account|otp|support|feedback))?|\/(?:login|register|forgot-password|reset-password))$/.test(route)) page = route;
     if (!page) return null;
     const params = new URLSearchParams(search);
     const clean = new URLSearchParams();
@@ -126,8 +128,11 @@ function firstSource(): FirstSource {
   }
   const invite = params.get('invite') ? inviteTag(params.get('invite')!) : null;
   if (invite) result.invite = invite;
-  const shop = referrerHost();
-  if (shop) result.shop_host = shop;
+  const ref = referrerHost();
+  if (ref) {
+    result.shop_host = ref;
+    result.ref_host = ref;
+  }
   source = result;
   write(localStorage, SOURCE_KEY, JSON.stringify(result));
   return result;

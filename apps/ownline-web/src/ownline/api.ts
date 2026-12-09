@@ -3,8 +3,12 @@ import { paginatedResponseSchema, userSchema, type User } from '@linepool/contra
 import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema } from '@linepool/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
-  ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema, type OwnlineAnalyticsQuery,
+  ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema, type OwnlineAnalyticsQuery, type AnalyticsTz,
   ownlineAnalyticsPeopleSchema, ownlineAnalyticsTimelineSchema, type OwnlineAnalyticsPeopleQuery,
+  ownlineAppAnalyticsPeopleSchema, type OwnlineAppAnalyticsPeopleQuery,
+  ownlineAdminInsightsUsersSchema, type OwnlineAdminInsightsUsersQuery, ownlineAdminUserDetailSchema,
+  ownlineAnalyticsInsightsSchema, type OwnlineAnalyticsInsightsQuery,
+  ownlineCohortPeopleSchema, type OwnlineCohortPeopleQuery,
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
@@ -104,7 +108,7 @@ async function request<T extends z.ZodTypeAny>(path: string, schema: T, options:
   if (!parsed.success) throw new OwnlineApiError(response.status, 'RESPONSE_INVALID', L('服务返回了无法识别的数据', 'The service returned unexpected data'));
   return parsed.data;
 }
-type AnalyticsQuery = Omit<OwnlineAnalyticsQuery, 'internal'> & { internal?: OwnlineAnalyticsQuery['internal'] };
+type AnalyticsQuery = Omit<OwnlineAnalyticsQuery, 'internal' | 'tz'> & { internal?: OwnlineAnalyticsQuery['internal']; tz?: AnalyticsTz };
 const q = (params: Record<string, string | number | boolean | undefined | null>) => {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) if (value !== undefined && value !== null && value !== '') search.set(key, String(value));
@@ -161,11 +165,18 @@ const trialClaimSchema = z.object({ id: z.string(), email: z.string(), name: z.s
   points: z.number(), claimedAt: z.string(), device: z.string().nullable(), network: z.string().nullable() });
 export type TrialClaim = z.infer<typeof trialClaimSchema>;
 
+const feedbackRewardSchema = z.object({ points: z.number(), rewardedAt: z.string(), rewardedBy: z.string().nullable() });
 const feedbackItemSchema = z.object({ id: z.string(), body: z.string(), contact: z.string().nullable(), source: z.string(), appVersion: z.string().nullable(),
-  device: z.string().nullable(), lang: z.string().nullable(), status: z.enum(['NEW', 'READ', 'DONE']), createdAt: z.string(), email: z.string(), displayName: z.string().nullable() });
+  device: z.string().nullable(), lang: z.string().nullable(), status: z.enum(['NEW', 'READ', 'DONE']), createdAt: z.string(), email: z.string(), displayName: z.string().nullable(),
+  // Feedback rewards (2026-12-04); optional so the page still reads an older API.
+  userId: z.string().nullable().optional(), reward: feedbackRewardSchema.nullable().optional() });
+export type FeedbackReward = z.infer<typeof feedbackRewardSchema>;
 export type FeedbackItem = z.infer<typeof feedbackItemSchema>;
 export type FeedbackStatus = FeedbackItem['status'];
-const feedbackListSchema = z.object({ counts: z.object({ new: z.number(), total: z.number() }), items: z.array(feedbackItemSchema), nextCursor: z.string().nullable() });
+const feedbackListSchema = z.object({ counts: z.object({ new: z.number(), total: z.number() }), items: z.array(feedbackItemSchema), nextCursor: z.string().nullable(),
+  rewards: z.object({ enabled: z.boolean(), points: z.array(z.number()), monthlyCapPoints: z.number() }).optional() });
+const feedbackRewardResultSchema = z.object({ feedbackId: z.string(), userId: z.string(), points: z.number(), balance: z.number(),
+  monthUsedPoints: z.number(), monthRemainingPoints: z.number(), reward: feedbackRewardSchema.nullable() });
 
 // ---------------------------------------------------------------- referral (front-end contract; see docs/handoff/OWNLINE-REFERRAL-SPEC.md)
 const referralFriendSchema = z.object({
@@ -195,11 +206,12 @@ export const api = {
 
   // public catalog
   site: (signal?: AbortSignal) => request('/ownline/site', R.site, { signal }).then(r => r.data),
+  status: (signal?: AbortSignal) => request('/ownline/status', R.publicStatus, { signal }).then(r => r.data),
   summary: (signal?: AbortSignal) => request('/ownline/catalog/summary', R.catalogSummary, { signal }).then(r => r.data),
   areas: (signal?: AbortSignal) => request(`/ownline/catalog/areas${q({ country: 'us' })}`, R.areas, { signal }).then(r => r.data),
   tierStock: (area: string | null, signal?: AbortSignal) => request(`/ownline/catalog/tiers${q({ area: area ?? undefined })}`, R.tierStock, { signal }).then(r => r.data),
   pick: (input: { minDays: number; maxDays: number; area?: string }) => request('/ownline/catalog/pick', R.pick, { method: 'POST', body: input }).then(r => r.data),
-  numbers: (input: { area: string | null; digits: string; cursor?: string | null }, signal?: AbortSignal) =>
+  numbers: (input: { area: string | null; digits?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/catalog/numbers${q({ country: 'us', area: input.area ?? undefined, digits: input.digits || undefined, cursor: input.cursor, limit: 30 })}`, R.numbers, { signal }).then(r => r.data),
   numberOffer: (id: string, signal?: AbortSignal) => request(`/ownline/catalog/numbers/${encodeURIComponent(id)}`, R.numberOffer, { signal }).then(r => r.data),
 
@@ -221,6 +233,9 @@ export const api = {
   },
   setFeedbackStatus: (id: string, status: FeedbackStatus, expectedStatus: FeedbackStatus) =>
     request(`/ownline/admin/feedback/${id}`, data(feedbackItemSchema.pick({ id: true, status: true })), { method: 'PATCH', body: { status, expectedStatus } }).then(r => r.data),
+  /** Gift balance (赠送金) for useful feedback: once per feedback, capped per user per month on the server. */
+  rewardFeedback: (id: string, points: number) =>
+    request(`/ownline/admin/feedback/${id}/reward`, data(feedbackRewardResultSchema), { method: 'POST', body: { points } }).then(r => r.data),
   adminCampaigns: (signal?: AbortSignal) => request('/ownline/admin/campaigns', data(z.array(adminCampaignSchema)), { signal }).then(r => r.data),
   updateCampaign: (key: CampaignKey, patch: { enabled?: boolean; startsAt?: string | null; endsAt?: string | null; config?: Record<string, number> }) =>
     request(`/ownline/admin/campaigns/${key}`, data(adminCampaignSchema), { method: 'PATCH', body: patch }).then(r => r.data),
@@ -252,7 +267,7 @@ export const api = {
     { method: 'POST', body: { email, ...(turnstileToken ? { turnstileToken } : {}) }, anyUser: true }).then(r => r.data),
   emailSignIn: (email: string, emailCode: string, claimGuest: boolean) => request('/auth/email-signin', data(userSchema),
     { method: 'POST', body: { email, emailCode, ...(claimGuest ? { claimGuest: true } : {}) }, anyUser: true }).then(r => r.data),
-  otpCheckout: (input: { platformId: string; quoteVersion: number }, key: string) => request('/ownline/otp/checkout', R.otpCheckout, { method: 'POST', body: input, idempotent: key, anyUser: true }).then(r => r.data),
+  otpCheckout: (input: { platformId: string; quoteVersion: number; paymentMethod?: 'STRIPE' }, key: string) => request('/ownline/otp/checkout', R.otpCheckout, { method: 'POST', body: input, idempotent: key, anyUser: true }).then(r => r.data),
   otpLegacyCheckout: (signal: AbortSignal) => request('/ownline/otp/checkout/legacy', data(z.object({ intentId: z.string().uuid().nullable() }).nullable()),
     { signal, anyUser: true }).then(r => r.data),
   otpCheckoutStatus: (id: string, signal?: AbortSignal) => request(`/ownline/otp/checkout/${encodeURIComponent(id)}`, R.otpCheckout, { signal, anyUser: true }).then(r => r.data),
@@ -290,18 +305,38 @@ export const api = {
 
 
   // agent
-  pcSession: (signal?: AbortSignal) => request('/pc/session', data(pcSessionSchema), { signal }).then(r => r.data),
+  pcSession: (signal?: AbortSignal, options?: { includeNumbers?: boolean }) =>
+    request(`/pc/session${q({ includeNumbers: options?.includeNumbers === undefined ? undefined : String(options.includeNumbers) })}`, data(pcSessionSchema), { signal }).then(r => r.data),
   /** Imported messages per day in the browser's time zone, for the console trend chart. */
   pcMessagesDaily: (days: number, signal?: AbortSignal) => request(`/pc/messages/daily${q({ days, tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`, z.object({ data: z.array(z.object({ day: z.string(), count: z.number() })) }), { signal }).then(r => r.data),
-  /** One server page of messages; `totalItems`/`totalPages` describe every message on the connection. */
-  pcMessages: (input: { numberId?: string; soldOnly?: boolean; page?: number } = {}, signal?: AbortSignal) =>
-    request(`/pc/messages${q({ numberId: input.numberId, soldOnly: input.soldOnly ? 'true' : undefined, page: input.page ?? 1, pageSize: 50 })}`, paginatedResponseSchema(pcMessageSchema), { signal, smsRead: 'number' })
+  /** One server page of messages; `totalItems`/`totalPages` describe every matching message on the connection. */
+  pcMessages: (input: { numberId?: string; soldOnly?: boolean; search?: string; codesOnly?: boolean; page?: number; pageSize?: number } = {}, signal?: AbortSignal) =>
+    request(`/pc/messages${q({
+      numberId: input.numberId,
+      soldOnly: input.soldOnly ? 'true' : undefined,
+      search: input.search?.trim() || undefined,
+      codesOnly: input.codesOnly ? 'true' : undefined,
+      page: input.page ?? 1,
+      pageSize: input.pageSize ?? 50,
+    })}`, paginatedResponseSchema(pcMessageSchema), { signal, smsRead: 'number' })
       .then(r => ({ items: r.data, page: r.pagination.page, pageSize: r.pagination.pageSize, totalItems: r.pagination.totalItems, totalPages: r.pagination.totalPages })),
   /** `expectedWaitingUntil` scopes a stop to the wait the caller saw, so a stale cleanup cannot end a newer wait. */
   pcWait: (numberId: string | null, waiting: boolean, expectedWaitingUntil?: string | null) =>
     request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting, expectedWaitingUntil } }).then(r => r.data),
   pcAuthStart: (purpose: 'AGENT_LOGIN' | 'REAUTHORIZE') => request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
-  agentNumbers: (signal?: AbortSignal) => request('/ownline/agent/numbers', R.agentNumbers, { signal }).then(r => r.data.items),
+  agentNumbers: (params: {
+    page?: number; pageSize?: number; status?: string; area?: string; listed?: boolean; soldOnly?: boolean;
+    search?: string; sort?: 'number' | 'expiry' | 'pc_expiry'; numberId?: string;
+  } = {}, signal?: AbortSignal) =>
+    request(`/ownline/agent/numbers${q({
+      page: params.page, pageSize: params.pageSize, status: params.status, area: params.area,
+      listed: params.listed === undefined ? undefined : String(params.listed),
+      soldOnly: params.soldOnly ? 'true' : undefined,
+      search: params.search?.trim() || undefined,
+      sort: params.sort, numberId: params.numberId,
+    })}`, R.agentNumbers, { signal }).then(r => r.data),
+  agentNumbersSummary: (signal?: AbortSignal) =>
+    request('/ownline/agent/numbers/summary', R.agentNumbersSummary, { signal }).then(r => r.data),
   agentPcWebhook: (signal?: AbortSignal) => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { signal }).then(r => r.data),
   agentIssuePcWebhookRoute: () => request('/ownline/agent/pc-webhook/route', R.agentPcWebhook, { method: 'POST', body: {} }).then(r => r.data),
   agentSavePcWebhookCallback: (callbackUrl: string | null) => request('/ownline/agent/pc-webhook/callback', R.agentPcWebhook, { method: 'PUT', body: { callbackUrl } }).then(r => r.data),
@@ -351,11 +386,32 @@ export const api = {
     request(`/ownline/admin/analytics${q(query)}`, data(ownlineAnalyticsReportSchema), { signal }).then(r => r.data),
   adminAnalyticsPeople: (query: OwnlineAnalyticsPeopleQuery, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/people${q(query)}`, data(ownlineAnalyticsPeopleSchema), { signal }).then(r => r.data),
-  adminAnalyticsTimeline: (query: { person: string; from: string; to: string }, signal?: AbortSignal) =>
+  adminAnalyticsTimeline: (query: { person: string; from: string; to: string; tz?: AnalyticsTz }, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/people/timeline${q(query)}`, data(ownlineAnalyticsTimelineSchema), { signal }).then(r => r.data),
   adminAppAnalytics: (query: AnalyticsQuery, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/app${q(query)}`, data(ownlineAppAnalyticsReportSchema), { signal }).then(r => r.data),
-  adminOverview: (signal?: AbortSignal) => request('/ownline/admin/overview', R.adminOverview, { signal }).then(r => r.data),
+  adminAppAnalyticsPeople: (query: OwnlineAppAnalyticsPeopleQuery, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/app/people${q(query)}`, data(ownlineAppAnalyticsPeopleSchema), { signal }).then(r => r.data),
+  adminAppAnalyticsTimeline: (query: { installId: string; from: string; to: string; tz?: AnalyticsTz }, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/app/people/timeline${q(query)}`, data(ownlineAnalyticsTimelineSchema), { signal }).then(r => r.data),
+  adminInsightsUsers: (query: {
+    search?: string; segment?: string; sort?: string; internal?: 'exclude' | 'include'; tz?: AnalyticsTz; limit?: number; offset?: number;
+  }, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/users${q(query)}`, data(ownlineAdminInsightsUsersSchema), { signal }).then(r => r.data),
+  adminUserDetail: (id: string, tz: AnalyticsTz = 'Asia/Shanghai', signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/users/${encodeURIComponent(id)}${q({ tz })}`, data(ownlineAdminUserDetailSchema), { signal }).then(r => r.data),
+  adminAnalyticsInsights: (query: {
+    days?: 30 | 60 | 90; cohortBy?: 'signup' | 'first_order' | 'app_install'; metric?: 'visit' | 'business'; internal?: 'exclude' | 'include'; tz?: AnalyticsTz;
+  }, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/insights${q(query)}`, data(ownlineAnalyticsInsightsSchema), { signal }).then(r => r.data),
+  adminCohortPeople: (query: {
+    cohortBy?: 'signup' | 'first_order' | 'app_install'; metric?: 'visit' | 'business'; cohortStart: string; dayOffset: 1 | 3 | 7 | 14 | 30; state?: 'retained' | 'churned'; internal?: 'exclude' | 'include'; tz?: AnalyticsTz;
+  }, signal?: AbortSignal) =>
+    request(`/ownline/admin/analytics/insights/cohort-people${q(query)}`, data(ownlineCohortPeopleSchema), { signal }).then(r => r.data),
+  adminOverview: (signal?: AbortSignal, params?: { days?: number; tz?: string }) =>
+    request(`/ownline/admin/overview${q({ days: params?.days, tz: params?.tz ?? 'Asia/Shanghai' })}`, R.adminOverview, { signal }).then(r => r.data),
+  adminOverviewSeries: (params: { days?: number; tz?: string } = {}, signal?: AbortSignal) =>
+    request(`/ownline/admin/overview/series${q({ days: params.days, tz: params.tz ?? 'Asia/Shanghai' })}`, R.adminOverviewSeries, { signal }).then(r => r.data),
   adminNumbers: (params: { status?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
   relist: (id: string, reason: string) => request(`/ownline/admin/numbers/${encodeURIComponent(id)}/relist`, R.adminNumber, { method: 'POST', body: { reason } }).then(r => r.data),
@@ -384,6 +440,7 @@ export const api = {
   setAdminPlanDuration: (days: number, enabled: boolean) => request(`/ownline/admin/plan-durations/${days}`, R.planDurations, { method: 'PATCH', body: { enabled } }).then(r => r.data.items),
   adminHoldDurations: (signal?: AbortSignal) => request('/ownline/admin/hold-durations', R.planDurations, { signal }).then(r => r.data.items),
   setAdminHoldDuration: (days: number, enabled: boolean) => request(`/ownline/admin/hold-durations/${days}`, R.planDurations, { method: 'PATCH', body: { enabled } }).then(r => r.data.items),
+  adminShopHoldPlans: (id: string, signal?: AbortSignal) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/hold-plans`, R.agentPlans, { signal }).then(r => r.data.items),
   updateAdminShopHoldPlan: (id: string, days: number, input: OwnlineAgentPlanInput) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/hold-plans/${days}`, R.agentPlans, { method: 'PUT', body: input }).then(r => r.data.items),
   // referral (buyer)
   referral: (signal?: AbortSignal) => request('/ownline/referral', data(referralSchema), { signal }).then(r => r.data),

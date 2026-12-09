@@ -52,7 +52,7 @@ export function Overview({ user, leases, inbox, points, alerts, dismissAlert, re
   const daily = useLoad(signal => api.inboxDaily(tz, signal), [tz, dataTick], 60000);
   const { isShop, name } = useSiteBrand();
   const pointKind = {
-    GRANT: isShop ? L('店主充值', 'Topped up by the shop owner') : L('官方发放', 'Issued officially'),
+    GRANT: isShop ? L('店主充值', 'Topped up by the shop owner') : L('官方赠送', 'Gift from OwnLine'),
     REFERRAL: L('邀请返利', 'Referral reward'), RECHARGE: L('余额充值', 'Top-up'), SPEND: L('消费', 'Spent'), REFUND: L('退回', 'Refunded'), OTHER: L('其他', 'Other'),
   };
   const ago = useAgo();
@@ -101,7 +101,7 @@ export function Overview({ user, leases, inbox, points, alerts, dismissAlert, re
       </div>
 
       <div className="oc-grid">
-        <Panel span={7} title={L('验证码', 'Codes')} desc={L('所有号码里最新的一条，点数字即可复制', 'The newest code across all numbers — tap it to copy')} action={<a href="/app/inbox?only=code">{L('全部验证码', 'All codes')}</a>}>
+        <Panel span={7} title={L('验证码', 'Codes')} desc={L('所有号码里最新的一条，点数字即可复制', 'The newest code across all numbers — click to copy')} action={<a href="/app/inbox?only=code">{L('全部验证码', 'All codes')}</a>}>
           <CodeHero message={latestCode} ago={ago} />
           {msgs && msgs.filter(m => m.code).length > 1 && <div className="ob-recent">
             <p>{L('更早的验证码', 'Earlier codes')}</p>
@@ -233,7 +233,7 @@ export function InboxPage({ leases, inbox }: BuyerCtx) {
         </div>
         {!msgs && inbox.error ? <div className="oc-panel-body"><ErrorBox error={inbox.error} onRetry={inbox.reload} /></div>
           : !msgs ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !rows.length
-          ? <Empty icon={Inbox} title={msgs.length ? L('没有符合条件的短信', 'No matching messages') : L('收件箱是空的', 'Your inbox is empty')} desc={msgs.length ? L('换个筛选条件试试。', 'Try a different filter.') : L('在 App 里填入你的号码请求验证码，短信会出现在这里。', 'Enter your number in an app to request a code — messages will appear here.')} />
+          ? <Empty icon={Inbox} title={msgs.length ? (lease !== 'all' && only === 'all' && !t && !p ? L('这个号码还没有短信', 'No messages from this number yet') : L('没有符合条件的短信', 'No matching messages')) : L('收件箱是空的', 'Your inbox is empty')} desc={msgs.length ? (lease !== 'all' && only === 'all' && !t && !p ? L('在这个号码收到验证码后会显示在这里。', 'Messages sent to this number will appear here.') : L('换个筛选条件试试。', 'Try a different filter.')) : L('在 App 里填入你的号码请求验证码，短信会出现在这里。', 'Enter your number in an app to request a code — messages will appear here.')} />
           : <div className="oc-feed">{paged.visible.map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={unreadAtOpen.current?.has(m.id)} showNumber={lease === 'all'} />)}</div>}
         <Pager page={paged.page} pages={paged.pages} total={paged.total} unit={L('条短信', 'messages')} onPage={paged.setPage} />
       </Panel>

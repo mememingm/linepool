@@ -280,7 +280,161 @@ a.ob-status:hover { background: var(--side-hover); border-color: var(--side-line
 .ob-support-tips svg { color: var(--ol-seal); flex: none; }
 .ob-support-uid { display: inline-flex; align-items: center; gap: 6px; font-family: var(--ol-mono); font-weight: 700; color: var(--ol-ink); background: color-mix(in srgb, var(--ol-ink) 8%, transparent); border: 0; border-radius: 4px; padding: 2px 8px; cursor: pointer; }
 @media (max-width: 560px) { .ob-support-card { flex-direction: column; align-items: flex-start; } }
-.ob-feedback { display: grid; gap: 14px; max-width: 720px; }
+.ob-feedback { display: grid; gap: 14px; }
 .ob-feedback-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ob-feedback-foot .ob-small { margin-top: 0; }
 .ob-feedback-sent { display: grid; justify-items: start; gap: 10px; padding: 8px 0; }
 .ob-feedback-sent > span { display: flex; align-items: center; gap: 8px; }
+.ob-feedback-guide { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; font-size: 13px; line-height: 1.6; color: var(--ol-muted); }
+.ob-feedback-guide li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 9px; align-items: start; }
+.ob-feedback-guide svg { color: var(--ol-seal); margin-top: 3px; flex: none; }
+.ob-feedback-help { display: grid; justify-items: start; gap: 12px; }
+.ob-feedback-help p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ol-muted); }
+
+/* Balance & top-up page (2026-12-04 fintech layout pass): compact asset strip, quiet breadcrumb utility bar,
+   hairline cards, disciplined accent yellow reserved for primary CTA and subtle selection borders. */
+.ob-points {
+  --ob-p-surface: var(--ol-surface);
+  --ob-p-well: #f2f2ee;
+  --ob-p-hover: #ebebe5;
+  --ob-p-border: rgba(11, 11, 13, 0.10);
+  --ob-p-border-strong: rgba(11, 11, 13, 0.20);
+  --ob-p-divider: rgba(11, 11, 13, 0.08);
+  --ob-p-glow: rgba(255, 229, 0, 0.16);
+  display: grid;
+  gap: 20px;
+  max-width: 1120px;
+  margin: 0 auto;
+}
+:root.dark .ob-points {
+  --ob-p-surface: #141417;
+  --ob-p-well: #101013;
+  --ob-p-hover: #1e1e23;
+  --ob-p-border: rgba(255, 255, 255, 0.085);
+  --ob-p-border-strong: rgba(255, 255, 255, 0.16);
+  --ob-p-divider: rgba(255, 255, 255, 0.07);
+  --ob-p-glow: rgba(255, 229, 0, 0.055);
+}
+
+.ob-points-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.ob-points-crumb { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ol-muted); }
+.ob-points-crumb strong { color: var(--ol-text); font-weight: 600; }
+.ob-points-sep { opacity: 0.45; }
+.ob-points-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+.ob-ghost-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 9px;
+  border: 1px solid var(--ob-p-border); background: transparent; color: var(--ol-ink-2);
+  font: 500 13px/1.2 var(--ol-font); text-decoration: none; cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.ob-ghost-pill:hover:not(:disabled) { border-color: var(--ob-p-border-strong); background: var(--ob-p-hover); color: var(--ol-text); }
+.ob-ghost-pill:disabled { opacity: 0.45; cursor: not-allowed; }
+.ob-ghost-pill:focus-visible { outline: 2px solid var(--ol-text); outline-offset: 2px; }
+
+.ob-textlink { display: inline-flex; align-items: center; gap: 6px; padding: 4px 0; border: 0; background: none; color: var(--ol-muted); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; transition: color 0.15s; }
+.ob-textlink:hover:not(:disabled) { color: var(--ol-text); }
+.ob-textlink:disabled { opacity: 0.5; cursor: not-allowed; }
+.ob-textlink-strong { color: var(--ol-text); font-weight: 600; padding: 0 4px; }
+
+.ob-points-rules {
+  display: grid; gap: 6px; padding: 14px 18px; border-radius: 14px;
+  background: var(--ob-p-surface); border: 1px solid var(--ob-p-border);
+  animation: ol-rise 0.22s both;
+}
+.ob-points-rules-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 2px; }
+.ob-points-rules-head strong { font-size: 13px; font-weight: 600; color: var(--ol-text); }
+.ob-points-rules p { margin: 0; font-size: 12.5px; line-height: 1.65; color: var(--ol-muted); }
+
+/* Compact Sculpted Wallet Summary Strip */
+.ob-bal {
+  position: relative; overflow: hidden; padding: 20px 24px; border-radius: 16px;
+  background: var(--ob-p-surface); border: 1px solid var(--ob-p-border);
+}
+.ob-bal::before {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(520px 180px at 0% 0%, var(--ob-p-glow), transparent 68%);
+}
+.ob-bal-grid { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 18px 24px; }
+.ob-bal-main { display: grid; gap: 10px; min-width: 0; }
+.ob-bal-kicker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ob-bal-label { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 500; letter-spacing: 0.02em; color: var(--ol-muted); }
+.ob-bal-label i { width: 6px; height: 6px; border-radius: 50%; background: var(--ol-good); }
+.ob-bal-tag { padding: 2px 8px; border-radius: 999px; background: var(--ob-p-well); border: 1px solid var(--ob-p-border); font-size: 11px; color: var(--ol-muted); }
+
+.ob-bal-value-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
+.ob-bal-amt { display: inline-flex; align-items: baseline; font-family: var(--ol-mono); font-variant-numeric: tabular-nums; line-height: 1; letter-spacing: -0.02em; color: var(--ol-text); }
+.ob-bal-cur { font-size: 22px; font-weight: 500; color: var(--ol-muted); margin-right: 3px; }
+.ob-bal-int { font-size: clamp(34px, 3.6vw, 42px); font-weight: 700; }
+.ob-bal-dec { font-size: clamp(22px, 2.2vw, 26px); font-weight: 600; color: var(--ol-muted); }
+
+.ob-bal-bonus {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 8px;
+  background: var(--ob-p-well); border: 1px solid var(--ob-p-border); font-size: 12px; color: var(--ol-muted);
+}
+.ob-bal-bonus i { width: 6px; height: 6px; border-radius: 50%; background: var(--ol-mark); flex: none; }
+.ob-bal-bonus b { font-family: var(--ol-mono); font-weight: 600; color: var(--ol-text); font-variant-numeric: tabular-nums; }
+.ob-bal-dot { opacity: 0.45; }
+
+.ob-bal-aside { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; padding-left: 24px; border-left: 1px solid var(--ob-p-divider); }
+.ob-bal-metrics { display: flex; align-items: center; gap: 22px; }
+.ob-bal-metric { display: grid; gap: 3px; }
+.ob-bal-metric span { font-size: 11px; font-weight: 500; color: var(--ol-muted); }
+.ob-bal-metric b { font-family: var(--ol-mono); font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ol-text); }
+.ob-bal-metric b.is-muted { color: var(--ol-ink-2); }
+.ob-bal-vdiv { width: 1px; height: 28px; background: var(--ob-p-divider); }
+
+.ob-points-col { display: grid; gap: 16px; width: 100%; }
+
+/* Inline Gift Code Redemption inside wallet strip */
+.ob-redeem { position: relative; z-index: 1; display: grid; gap: 10px; }
+.ob-redeem[data-controlled] { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--ob-p-divider); animation: ol-rise 0.2s both; }
+.ob-redeem-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 20px; }
+.ob-redeem-form { display: flex; align-items: center; gap: 10px; width: 100%; }
+.ob-redeem-input {
+  flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px;
+  border-radius: 10px; background: var(--ob-p-well); border: 1.5px solid var(--ob-p-border-strong); color: var(--ol-muted);
+  transition: border-color 0.15s;
+}
+.ob-redeem-input:focus-within { border-color: var(--ol-mark); }
+.ob-redeem-input input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ol-text); font: 600 13px/1 var(--ol-mono); }
+.ob-redeem-input input::placeholder { font-family: var(--ol-font); font-weight: 400; color: var(--ol-muted); opacity: 0.7; }
+.ob-redeem-submit {
+  flex: none; height: 40px; padding: 0 16px; border: 0; border-radius: 10px;
+  background: var(--ol-text); color: var(--ol-bg); font: 600 13px/1 var(--ol-font); cursor: pointer;
+  transition: opacity 0.15s;
+}
+.ob-redeem-submit:disabled { opacity: 0.35; cursor: not-allowed; }
+.ob-redeem-cancel {
+  flex: none; height: 40px; padding: 0 10px; border: 0; border-radius: 10px;
+  background: transparent; color: var(--ol-muted); font: 500 13px/1 var(--ol-font); cursor: pointer;
+}
+.ob-redeem-cancel:hover { color: var(--ol-text); }
+.ob-redeem-hint { margin: 0; font-size: 12px; color: var(--ol-muted); }
+
+/* History & spending cards match the refined balance page cards */
+.ob-points .oc-panel.ob-flat {
+  background: var(--ob-p-surface); background-image: none; border: 1px solid var(--ob-p-border);
+  border-radius: 16px; box-shadow: none; overflow: hidden; animation: none;
+}
+.ob-points .oc-panel.ob-flat > .oc-panel-head { padding: 18px 22px 0; }
+.ob-points .oc-panel.ob-flat > .oc-panel-head h2 { font-size: 15px; font-weight: 600; letter-spacing: 0; }
+.ob-points .oc-panel.ob-flat > .oc-panel-head h2::before { display: none; }
+.ob-points .oc-panel.ob-flat > .oc-panel-body { padding: 16px 22px 20px; }
+.ob-points .oc-panel.ob-flat .oc-toolbar { padding: 12px 22px; border-bottom-style: solid; border-bottom-color: var(--ob-p-divider); }
+.ob-points .oc-panel.ob-flat .ol-table th { border-bottom: 1px solid var(--ob-p-divider); font-weight: 600; }
+.ob-points .oc-panel.ob-flat .ol-table td { border-bottom-color: var(--ob-p-divider); }
+
+@media (max-width: 820px) {
+  .ob-bal-aside { width: 100%; padding-left: 0; padding-top: 16px; border-left: 0; border-top: 1px solid var(--ob-p-divider); justify-content: space-between; }
+}
+@media (max-width: 560px) {
+  .ob-bal { padding: 18px 16px; border-radius: 14px; }
+  .ob-bal-int { font-size: 32px; }
+  .ob-bal-dec { font-size: 20px; }
+  .ob-redeem-form { flex-wrap: wrap; }
+  .ob-redeem-input { flex: 1 1 100%; }
+  .ob-points .oc-panel.ob-flat > .oc-panel-head { padding: 16px 16px 0; }
+  .ob-points .oc-panel.ob-flat > .oc-panel-body { padding: 14px 16px 16px; }
+  .ob-points .oc-panel.ob-flat .oc-toolbar { padding: 12px 16px; }
+}

@@ -68,6 +68,13 @@ export function SiteNotFound() {
   </main></div>;
 }
 
+const OFFICIAL_HOSTS = new Set(['getownline.com', 'www.getownline.com']);
+const OFFICIAL_FALLBACK: ActiveSite = { kind: 'OFFICIAL', shop: null };
+
+function isKnownOfficialHost() {
+  return typeof window !== 'undefined' && OFFICIAL_HOSTS.has(window.location.hostname.toLowerCase());
+}
+
 /** Resolve the host before mounting any branded page or account request. */
 export function SiteGate({ children }: { children: ReactNode }) {
   const [attempt, setAttempt] = useState(0);
@@ -75,7 +82,15 @@ export function SiteGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     const controller = new AbortController();
     setState({});
-    api.site(controller.signal).then(site => { if (!controller.signal.aborted) setState({ site }); }, error => { if (!controller.signal.aborted) setState({ error }); });
+    api.site(controller.signal).then(
+      site => { if (!controller.signal.aborted) setState({ site }); },
+      error => {
+        if (controller.signal.aborted) return;
+        // On the known official domain, fall back to the official shell rather than blocking the entire landing page.
+        if (isKnownOfficialHost()) { setState({ site: OFFICIAL_FALLBACK }); return; }
+        setState({ error });
+      },
+    );
     return () => controller.abort();
   }, [attempt]);
   useEffect(() => {

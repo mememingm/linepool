@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, RefreshCw } from 'lucide-react';
 import { formatRechargeAmount } from '@linepool/contracts';
+import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder } from '@linepool/contracts/ownline';
 import { AmountPicker } from './AmountPicker';
-import type { OwnlineRechargeOrder } from '@linepool/contracts/ownline';
 import { answerLost, api, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, useLoad } from '../ui';
+import { Segmented } from '../console/kit';
 import { LOCALE, L } from '../i18n';
 import { usd } from '../money';
 import { CryptoPayment, hasOwnPaymentPage } from './CryptoPayment';
@@ -13,6 +14,14 @@ import {
   clearRechargeAttempt, forgetLegacyRechargeId, forgetRecharge, readLegacyRechargeId, readRechargeAttempt, readRechargeOrder,
   rememberRecharge, saveRechargeAttempt, type RechargeAttempt,
 } from './recharge-session';
+
+const STRIPE_MIN_MINOR = 50;
+const CARD_MIN_CREDIT_MINOR = 1000;
+
+function feeRateText(rate: OwnlineCardFeeRate) {
+  const percent = `${(rate.percentBps / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
+  return rate.fixedMinor > 0 ? `${percent} + ${usd(rate.fixedMinor)}` : percent;
+}
 
 const FINAL_FAILED: Partial<Record<OwnlineRechargeOrder['status'], true>> = {
   FAILED: true, EXPIRED: true, CANCELLED: true, REFUNDING: true, REFUNDED: true,
@@ -29,9 +38,19 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
 }) {
   const overview = useLoad(signal => api.rechargeOverview(signal));
   const rules = overview.data?.enabled && overview.data.rules?.enabled ? overview.data.rules : null;
-  const ownPage = overview.data?.ownPaymentPage === true;
+  const stripeAvailable = overview.data?.stripeAvailable === true;
+  const [method, setMethod] = useState<'USDT' | 'STRIPE'>('USDT');
+  const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method : 'USDT';
+  const ownPage = payWith === 'USDT' && overview.data?.ownPaymentPage === true;
+  const cardRate = stripeAvailable ? overview.data?.stripeFee ?? null : null;
+  const cardMinMinor = Math.max(overview.data?.stripeMinMinor ?? CARD_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
   const [selected, setSelected] = useState<number | null>(null);
+  const quote = payWith === 'STRIPE' && cardRate && selected !== null && selected > 0
+    ? ownlineCardCharge(selected, cardRate) : null;
+  const belowCardMinimum = payWith === 'STRIPE' && selected !== null
+    && (selected < cardMinMinor || (quote?.chargedMinor ?? selected) < STRIPE_MIN_MINOR);
   const [creating, setCreating] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<unknown>();
   const [saved] = useState(() => {
     const current = readRechargeOrder(userId);
@@ -94,6 +113,18 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
     setPreset(initial); setSelected(initial);
   }, [rules, preset, shortfall]);
 
+  const switchMethod = (next: 'USDT' | 'STRIPE') => {
+    if (creating) return;
+    setMethod(next);
+    setError(undefined);
+    if (next === 'STRIPE' && rules && (selected === null || selected < cardMinMinor)) {
+      const target = Math.max(shortfall, cardMinMinor);
+      const bumped = rules.presetsMinor.find(amount => amount >= target)
+        ?? Math.min(rules.maximumMinor, Math.max(cardMinMinor, Math.ceil(target / 100) * 100));
+      setSelected(bumped);
+    }
+  };
+
   const adoptCreated = (created: OwnlineRechargeOrder, tab: Window | null) => {
     queryGeneration.current += 1;
     rememberRecharge(userId, created.id);
@@ -106,7 +137,7 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
   };
 
   const pay = async () => {
-    if (!rules || selected === null || creating || attempt) return;
+    if (!rules || selected === null || creating || attempt || belowCardMinimum) return;
     if (!globalThis.crypto?.randomUUID) {
       setError(new Error(L('此浏览器无法安全创建充值请求，请更新浏览器后重试。', 'This browser cannot create a secure payment request. Update it and try again.')));
       return;
@@ -114,14 +145,15 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
     // Open the tab inside the click so the browser doesn't block it; fill in the address once the order exists.
     const tab = ownPage ? null : window.open('', '_blank');
     const idempotencyKey = crypto.randomUUID();
-    const pending = saveRechargeAttempt(userId, { amountMinor: selected, idempotencyKey });
+    const paymentMethod = payWith === 'STRIPE' ? 'STRIPE' as const : undefined;
+    const pending = saveRechargeAttempt(userId, { amountMinor: selected, idempotencyKey, paymentMethod });
     queryGeneration.current += 1;
     setAttempt(pending);
     setOrder(null);
     setCreating(true); setError(undefined); setQueryError(undefined);
     let answered = false;
     try {
-      const created = await api.createRecharge({ amountMinor: selected, idempotencyKey });
+      const created = await api.createRecharge({ amountMinor: selected, idempotencyKey, ...(paymentMethod ? { paymentMethod } : {}) });
       answered = true;
       adoptCreated(created, tab);
     } catch (failure) {
@@ -134,10 +166,15 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
 
   const retryAttempt = async () => {
     if (!attempt || creating) return;
-    const tab = ownPage ? null : window.open('', '_blank');
+    const retryOwnPage = attempt.paymentMethod !== 'STRIPE' && overview.data?.ownPaymentPage === true;
+    const tab = retryOwnPage ? null : window.open('', '_blank');
     setCreating(true); setError(undefined); setQueryError(undefined);
     try {
-      const created = await api.createRecharge({ amountMinor: attempt.amountMinor, idempotencyKey: attempt.idempotencyKey });
+      const created = await api.createRecharge({
+        amountMinor: attempt.amountMinor,
+        idempotencyKey: attempt.idempotencyKey,
+        ...(attempt.paymentMethod === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}),
+      });
       adoptCreated(created, tab);
     } catch (failure) {
       tab?.close();
@@ -161,6 +198,25 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
     setAttempt(null);
     setOrder(null);
     setQueryError(undefined);
+  };
+
+  const cancelAndRestart = async () => {
+    if (!order || cancelling) return;
+    setCancelling(true); setQueryError(undefined);
+    try {
+      if (order.status === 'PENDING' || order.status === 'CHECKING') {
+        await api.cancelRechargeOrder(order.id);
+      }
+      restart();
+    } catch (failure) {
+      if (failure instanceof OwnlineApiError && failure.code === 'RECHARGE_ALREADY_PAID') {
+        await queryOrder(order.id);
+        return;
+      }
+      setQueryError(failure);
+    } finally {
+      if (mounted.current) setCancelling(false);
+    }
   };
 
   const failed = Boolean(order && FINAL_FAILED[order.status]);
@@ -207,7 +263,7 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
   }, [externalOrderId]);
 
   const title = L('充值余额', 'Top up balance');
-  const queryButton = (orderId: string, label: string) => <Button variant="ghost" disabled={querying} onClick={() => void queryOrder(orderId)}>
+  const queryButton = (orderId: string, label: string) => <Button variant="ghost" disabled={querying || cancelling} onClick={() => void queryOrder(orderId)}>
     {querying ? L('正在查询…', 'Checking…') : <><RefreshCw size={14} aria-hidden="true" />{label}</>}
   </Button>;
 
@@ -250,23 +306,54 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
           {Boolean(queryError) && <ErrorBox error={queryError} />}
           <div className="ol-row" style={{ flexWrap: 'wrap' }}>{queryButton(order.id, L('查询状态', 'Check status'))}<Button variant="ghost" onClick={onClose}>{L('返回结账', 'Back to checkout')}</Button></div>
         </>
-          : <><Loading label={L('请完成付款，到账后这里会自动更新…', 'Finish paying — this updates automatically once it lands…')} />
-            <p className="ol-muted"><a href={order.redirectUrl} target="_blank" rel="noreferrer">{L('打开付款页', 'Open payment page')}</a></p></>}
+          : <>
+            <Loading label={L('请在新标签页完成付款，到账后这里会自动更新…', 'Finish paying in the new tab — this updates automatically once it lands…')} />
+            {order.cardFee && <p className="ol-muted" style={{ marginTop: 6 }}>
+              {L(`实付 ${usd(order.cardFee.chargedMinor)}（含通道费 ${usd(order.cardFee.feeMinor)}） · 到账 ${usd(order.points)}`,
+                `You pay ${usd(order.cardFee.chargedMinor)} (includes ${usd(order.cardFee.feeMinor)} card fee) · Credited ${usd(order.points)}`)}
+            </p>}
+            {Boolean(queryError) && <ErrorBox error={queryError} />}
+            <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, marginTop: 10 }}>
+              <a className="ol-btn ol-btn-primary" href={order.redirectUrl} target="_blank" rel="noreferrer">{L('打开付款页', 'Open payment page')}</a>
+              {queryButton(order.id, L('刷新状态', 'Refresh status'))}
+              <Button variant="ghost" disabled={cancelling || querying} onClick={() => void cancelAndRestart()}>
+                {cancelling ? L('正在取消…', 'Cancelling…') : L('取消重选', 'Cancel & choose again')}
+              </Button>
+            </div>
+          </>}
     <p className="ol-muted" style={{ marginTop: 10 }}>{L('订单号', 'Order no.')}: <span className="ol-mono">{order.orderNumber}</span></p>
   </Modal>;
 
+  const payAmountLabel = quote ? usd(quote.chargedMinor)
+    : selected !== null && rules ? formatRechargeAmount(selected, rules, LOCALE) : '';
+
   return <Modal title={title} desc={ownPage
     ? L('选好金额后，在这里用 USDT 付款。', 'Pick an amount and pay in USDT here.')
-    : L('付款页会在新标签页打开。', 'Payment opens in a new tab.')} onClose={creating ? () => {} : onClose}
-    footer={<Button disabled={!rules || selected === null || creating} onClick={() => void pay()}>
-      {creating ? L('正在创建订单…', 'Creating order…') : <>{L('去付款', 'Pay')} {selected !== null && rules ? formatRechargeAmount(selected, rules, LOCALE) : ''} <ArrowRight size={15} aria-hidden="true" /></>}
+    : L('付款页会在新标签页打开，当前选号锁定保持不变。', 'Payment opens in a new tab while your held number stays locked here.')} onClose={creating ? () => {} : onClose}
+    footer={<Button disabled={!rules || selected === null || creating || belowCardMinimum} onClick={() => void pay()}>
+      {creating ? L('正在创建订单…', 'Creating order…') : <>{L('去付款', 'Pay')} {payAmountLabel} <ArrowRight size={15} aria-hidden="true" /></>}
     </Button>}>
     {shortfall > 0 && <p className="ol-muted">{L(`支付这笔订单还差 ${usd(shortfall)}。`, `You're ${usd(shortfall)} short for this order.`)}</p>}
     {overview.error && !overview.data ? <ErrorBox error={overview.error} onRetry={overview.reload} />
       : !overview.data ? <Loading />
         : !rules ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
-          : preset === null ? <Loading /> : <AmountPicker key={preset} rules={rules} value={selected} shortfall={shortfall} disabled={creating}
-            onChange={amount => setSelected(amount)} />}
+          : preset === null ? <Loading /> : <>
+            {stripeAvailable && <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
+              <span className="ol-amt-hint">{L('付款方式', 'Pay with')}</span>
+              <Segmented label={L('付款方式', 'Payment method')} value={payWith} onChange={switchMethod}
+                options={[{ value: 'USDT', label: 'USDT' }, { value: 'STRIPE', label: L('银行卡 (Stripe)', 'Card (Stripe)') }]} />
+            </div>}
+            <AmountPicker key={`${preset}-${payWith}`} rules={rules} value={selected} shortfall={shortfall} disabled={creating}
+              onChange={amount => setSelected(amount)} />
+            {belowCardMinimum && <Notice tone="warn">{L(`银行卡最低充值 ${usd(cardMinMinor)}。`, `Card top-ups start at ${usd(cardMinMinor)}.`)}</Notice>}
+            {payWith === 'STRIPE' && <p className="ol-muted" style={{ marginTop: 8 }}>
+              {cardRate
+                ? L(`银行卡需另付通道费（${feeRateText(cardRate)}），到账金额不变，剩余余额长期有效。`,
+                  `Card payments add a processing fee (${feeRateText(cardRate)}); the credited amount is unchanged and unused balance never expires.`)
+                : L('将在新标签页打开 Stripe 安全收银台付款。', 'Stripe secure checkout opens in a new tab.')}
+              {quote ? ` ${L(`到账 ${usd(quote.creditMinor)} · 通道费 ${usd(quote.feeMinor)} · 实付 ${usd(quote.chargedMinor)}`, `Credited ${usd(quote.creditMinor)} · Fee ${usd(quote.feeMinor)} · You pay ${usd(quote.chargedMinor)}`)}` : ''}
+            </p>}
+          </>}
     {Boolean(error) && <ErrorBox error={error} onRetry={() => void pay()} />}
   </Modal>;
 }

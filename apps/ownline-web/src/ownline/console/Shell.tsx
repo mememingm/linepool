@@ -11,10 +11,13 @@ export type NavItem = { path: string; label: string; icon: LucideIcon; badge?: n
 export type NavGroup = { label: string; items: NavItem[] };
 export type PaletteHit = { key: string; label: string; sub?: string; href: string; icon: LucideIcon };
 
-/** Shared console navigation, search and alerts. */
-export function ConsoleShell({ area, brandHref, groups, current, alerts, status, user, onLogout, onRefresh, search, workbench, children }: {
+/**
+ * Workbench frame shared by the agent and admin consoles: ink sidebar with grouped navigation and a status block,
+ * a top bar with breadcrumb, Ctrl+K command palette, alert bell and refresh.
+ */
+export function ConsoleShell({ area, brandHref, groups, current, alerts, status, user, onLogout, onRefresh, search, children }: {
   area: string; brandHref: string; groups: NavGroup[]; current: string; alerts: AlertItem[]; status?: ReactNode;
-  user: { name: string; sub: string }; onLogout: () => void; onRefresh?: () => void; search?: (term: string) => PaletteHit[]; workbench?: boolean; children: ReactNode;
+  user: { name: string; sub: string }; onLogout: () => void; onRefresh?: () => void; search?: (term: string) => PaletteHit[]; children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -38,7 +41,7 @@ export function ConsoleShell({ area, brandHref, groups, current, alerts, status,
   }, []);
   const refresh = () => { if (!onRefresh) return; setSpin(true); onRefresh(); window.setTimeout(() => setSpin(false), 800); };
 
-  return <div className={`ol-app oc-shell${workbench ? ' oc-workbench' : ''}`}>
+  return <div className="ol-app oc-shell">
     <a className="oc-skip" href="#oc-content">{L('跳到正文', 'Skip to content')}</a>
     <aside className={`oc-side${open ? ' is-open' : ''}`} aria-label={L(`${area}导航`, `${area} navigation`)}>
       <div className="oc-side-brand"><Brand href={brandHref} /><span className="oc-side-area">{area}</span></div>
@@ -121,6 +124,6 @@ function Palette({ groups, search, onClose }: { groups: NavGroup[]; search?: (te
 }
 
 /** Full-screen loading state shown while the session is resolved. */
-export function ConsoleLoading({ label = L('正在进入工作台', 'Opening your console'), workbench = false }: { label?: string; workbench?: boolean }) {
-  return <div className={`ol-app oc-shell${workbench ? ' oc-workbench' : ''}`} style={{ display: 'block' }}><div className="oc-loading" role="status" aria-live="polite"><BrandSymbol size={64} /><span>{label}</span></div></div>;
+export function ConsoleLoading({ label = L('正在进入工作台', 'Opening your console') }: { label?: string }) {
+  return <div className="ol-app oc-shell" style={{ display: 'block' }}><div className="oc-loading" role="status" aria-live="polite"><BrandSymbol size={64} /><span>{label}</span></div></div>;
 }
