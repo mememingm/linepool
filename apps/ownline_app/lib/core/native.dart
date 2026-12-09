@@ -95,6 +95,56 @@ class Native {
     }
   }
 
+  static void Function(String id)? _onVoicePlayDone;
+  static bool _handlerBound = false;
+
+  static void setVoicePlayDoneListener(void Function(String id)? cb) {
+    _onVoicePlayDone = cb;
+    if (!_handlerBound) {
+      _handlerBound = true;
+      _ch.setMethodCallHandler((call) async {
+        if (call.method == 'voicePlayDone') {
+          final args = call.arguments;
+          final id = args is Map ? (args['id']?.toString() ?? '') : '';
+          if (id.isNotEmpty) _onVoicePlayDone?.call(id);
+        }
+      });
+    }
+  }
+
+  /// Starts native AAC MPEG-4 voice recording (NoonPing MMS_VOICE, max 60s). Requires `RECORD_AUDIO`.
+  static Future<bool> startVoiceRecord() async {
+    try {
+      return (await _ch.invokeMethod<bool>('voiceRecStart')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Stops voice recording and returns `{fileName, contentType, base64, bytes, durationSec}` or null.
+  static Future<Map<String, dynamic>?> stopVoiceRecord() async {
+    try {
+      final res = await _ch.invokeMethod<Map<Object?, Object?>>('voiceRecStop');
+      if (res == null) return null;
+      return res.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> cancelVoiceRecord() => _call('voiceRecCancel');
+
+  /// Plays base64-encoded audio bytes natively via Android MediaPlayer.
+  static Future<bool> playVoiceBase64({required String id, required String base64, String ext = 'm4a'}) async {
+    try {
+      return (await _ch.invokeMethod<bool>('voicePlay', {'id': id, 'base64': base64, 'ext': ext})) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopVoicePlay() => _call('voiceStop');
+
   /// Starts/stops the system ringtone for incoming in-app SIP calls.
   static Future<void> ringStart() => _call('ringStart');
   static Future<void> ringStop() => _call('ringStop');

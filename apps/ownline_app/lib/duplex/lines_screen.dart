@@ -182,7 +182,7 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
                             colors: c,
                             onDial: () => showDxExternalDialpad(context, s, acc),
                             onToggle: () => unawaited(DxVoiceEngine.instance.setExternalEnabled(acc.accountKey, !acc.enabled)),
-                            onRemove: () => unawaited(DxVoiceEngine.instance.removeExternalAccount(acc.accountKey)),
+                            onRemove: () => unawaited(confirmRemoveExternalSip(context, s, acc)),
                           ),
                           const SizedBox(height: 10),
                         ],

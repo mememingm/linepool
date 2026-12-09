@@ -148,8 +148,8 @@ function TermsContent() {
     <>
       <div className="np-legal-callout">
         {L(
-          'NoonPing 提供一次性预付时长的美国专属实体号码租用与短信收发服务，不含任何未经授权的自动扣款续费。请在使用前仔细阅读本服务条款，尤其注意反垃圾短信与美国 CTIA 合规要求。',
-          'NoonPing provides one-time prepaid dedicated US physical number rental and SMS messaging with no unauthorized auto-renewing charges. Please read these Terms carefully before using our service, especially our anti-spam and US CTIA compliance rules.'
+          'NoonPing 提供一次性预付时长的美国专属实体号码租用服务（按档位支持收码、双向短信、彩信图文/语音与原生 SIP 语音通话），不含任何未经授权的自动扣款续费。请在使用前仔细阅读本服务条款，尤其注意反垃圾信息与美国 CTIA 合规要求。',
+          'NoonPing provides one-time prepaid dedicated US physical number rentals (supporting inbound SMS, two-way SMS, MMS photo/voice, and native SIP voice calling by tier) with no unauthorized auto-renewing charges. Please read these Terms carefully before using our service, especially our anti-spam and US CTIA compliance rules.'
         )}
       </div>
 
@@ -157,8 +157,8 @@ function TermsContent() {
         <h2>{L('1. 服务范围与即时交付', '1. Scope of Service & Instant Delivery')}</h2>
         <p>
           {L(
-            'NoonPing 为合法个人及跨境商旅用户提供美国专属实体手机号码租用服务，包含「只收码档」（接收验证码及入站通知短信）与「双向收发档」（完整入站收码 + 美国本土双向短信回复）。每笔订单均按你主动选择的 30 / 90 / 180 / 365 天租期一次性预付计费；支付确认后系统即刻为你分配专属号码，并在 NoonPing Android 客户端内实时收发短信。',
-            'NoonPing offers dedicated US physical mobile number rentals for lawful personal and cross-border business communication, including "Receive Only" (inbound verification codes and notifications) and "Two-Way SMS" (full inbound + US two-way replies). Orders are billed as one-time prepaid terms (30, 90, 180, or 365 days). Upon payment confirmation, your chosen number is provisioned immediately for real-time SMS in the NoonPing Android app.'
+            'NoonPing 为合法个人及跨境商旅用户提供美国专属实体手机号码租用服务，按功能分为五档累积能力：「只收码档」（入站验证码与通知短信）、「双向收发档」（美国本土双向短信）、「彩信图文档」（图片与图文 MMS）、「彩信语音档」（含语音消息 MMS）以及「全能通话档」（含 App 原生 PJSIP 拨打/接听电话与 SIP 终端配网）。每笔订单均按你主动选择的租期一次性预付计费；支付确认后系统即刻为你分配专属号码，并在 NoonPing Android 客户端内实时启用对应档位能力。',
+            'NoonPing offers dedicated US physical mobile number rentals for lawful personal and cross-border business communication across five cumulative capability tiers: Receive Only (inbound verification SMS), Two-Way SMS, MMS Photo, MMS Voice (audio MMS), and Full Voice Call (in-app native SIP calling and SIP provisioning). Orders are billed as one-time prepaid terms; upon payment confirmation, your chosen number is provisioned immediately in the NoonPing Android app.'
           )}
         </p>
       </section>
@@ -302,8 +302,8 @@ function PrivacyContent() {
           </li>
           <li>
             {L(
-              '租期通信记录：你在有效租期内的短信收发记录、时间戳与运营商回执状态（已发出 / 已送达 / 失败原因），以及保障服务稳定运行所需的最小化设备与网络故障日志。',
-              'Active lease messaging records: Inbound/outbound SMS logs during your active lease, timestamps, carrier delivery receipts (Sent / Delivered / failure code), and minimal diagnostic logs for service reliability.'
+              '租期通信记录：你在有效租期内的短信与彩信（图文/语音附件）收发记录、租期内的语音通话记录、时间戳与运营商回执状态（已发出 / 已送达 / 失败原因），以及保障服务稳定运行所需的最小化设备与网络故障日志；扫码导入的第三方外部 SIP 凭据仅加密保存在你本机设备中，不上传至 NoonPing 服务器。',
+              'Active lease communications: Inbound/outbound SMS and MMS (image/audio attachment) logs, lease-scoped call logs, timestamps, carrier delivery receipts (Sent / Delivered / failure code), and minimal diagnostic logs. Third-party external SIP credentials imported via QR scan are encrypted locally on your device and are not uploaded to NoonPing servers.'
             )}
           </li>
         </ul>
@@ -326,8 +326,8 @@ function PrivacyContent() {
           </li>
           <li>
             {L(
-              '满保留期自动清理销毁：短信正文在达到系统规定的保留周期后将由后台任务自动清理销毁，仅按法定财务与反欺诈合规要求保留脱敏账单与必要审计元数据。',
-              'Automatic retention cleanup: SMS message bodies are automatically purged once the retention window expires, leaving only required billing records and minimal compliance audit metadata.'
+              '满保留期自动清理与到期吊销：短信正文与临时彩信媒体在达到保留周期后由后台任务自动清理销毁；号码到期、释放或从全能通话档降档后，系统会自动吊销对应 SIP 终端凭据，仅按法定财务与反欺诈合规要求保留脱敏账单与必要审计元数据。',
+              'Automatic retention cleanup & SIP revocation: SMS bodies and temporary MMS media are purged automatically upon retention expiry; SIP client credentials are revoked automatically upon lease expiry, release, or tier downgrade, leaving only required billing records and minimal compliance audit metadata.'
             )}
           </li>
         </ul>

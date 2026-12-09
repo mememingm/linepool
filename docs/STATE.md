@@ -5,11 +5,11 @@
 
 ## 1. 线上运行态
 - **品牌 / 域名**：**NoonPing**（原 Duplex 已更名）· `https://noonping.com/` → `8.218.73.2`（与 OwnLine 同机全隔离，独立用户 `duplex`、`/srv/duplex/`、`SITE_ID=duplex`）
-- **当前线上版本**：`/srv/duplex/releases/20261209-tier5-fix1`（热修 `capabilities.ts` PG `42P08` 下单/续租报错 + 5 档能力与 `VOICE` 通话硬锁；回滚目标 `20261209-pjsip-r2`）
+- **当前线上版本**：`/srv/duplex/releases/20261209-tier5-polish`（官网首页/条款已对齐 5 档并上线 `robots.txt`/`sitemap.xml` + 热修 `42P08`；回滚目标 `20261209-tier5-fix1`）
 - **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`；库 `duplex_sandbox` **已迁移至 `087`**（迁前备份 `/srv/duplex/backups/pre-087-20261209.dump`）
 - **5 档能力**：`RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（仅 `VOICE` 可打 SIP 电话，降档自动吊销旧 SIP）；当前 5 档全 `$0` 可购，`/admin/tiers` 可调价
 - **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38 号池）；AI 副驾 `deepseek-flash`（已加长度/tokens 上限与手机号脱敏）
-- **Android App 与自动 CI**：线上 OTA 升级至 **`0.7.24 (40)`**（正式证书 `CN=NoonPing`，新增扫码导入外部 SIP 线路：原生 Camera2+ZXing 扫码/相册选图、Linphone XML 单/多号合码与 JSON 解析、独立 `ext:` 账号接入 PJSIP 拨号）；由公开 CI 仓库 `https://github.com/mememingm/noonping-android` 全自动构建并经 `apk-publisher` 推送 OTA
+- **Android App 与自动 CI**：线上 OTA 升级至 **`0.7.25 (41)`**（正式证书 `CN=NoonPing`，新增彩信语音真录播/重试、聊天页一键直呼、外部 SIP 扫码导入 + 删除确认 + 本机通话记录）；由公开 CI 仓库 `https://github.com/mememingm/noonping-android` 全自动构建并经 `apk-publisher` 推送 OTA
 
 ## 2. 本机代码态（`feature/duplex`，本地干净 0 积压，未 push 主仓库）
 - **最新提交**：`1760aca`（审阅修复）+ `5f323bc`（5 档与正式签名）+ 本轮 NoonPing CI 同步脚本与发布说明模板；一键同步发版：`powershell -ExecutionPolicy Bypass -File apps/ownline_app/scripts/sync-noonping-ci.ps1`

@@ -722,14 +722,19 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
         final attUrl = item.attachments.where((a) => a.url != null && a.url!.isNotEmpty).map((a) => a.url!).firstOrNull;
         final mediaUrl = attUrl ?? (item.mediaUrls.isNotEmpty ? item.mediaUrls.first : null);
         final mediaLabel = item.attachments.isNotEmpty ? item.attachments.first.fileName : (item.mediaType ?? (isMms ? 'MMS' : null));
+        final isAudioMms = isMms && (
+          item.mediaType == 'audio' ||
+          item.attachments.any((a) => a.contentType.toLowerCase().startsWith('audio/')) ||
+          (mediaUrl != null && RegExp(r'\.(m4a|mp3|ogg|wav|amr)(\?|$)', caseSensitive: false).hasMatch(mediaUrl))
+        );
         final displayText = item.text.isNotEmpty
             ? item.text
             : (isMms ? '' : (zh ? '（历史正文已过保留期）' : '(Expired message)'));
         mapped.add(DxMessage(
           id: item.id, isOut: isOut, text: displayText,
-          kind: isMms ? DxMsgKind.mmsPhoto : DxMsgKind.text,
+          kind: isAudioMms ? DxMsgKind.voiceNote : (isMms ? DxMsgKind.mmsPhoto : DxMsgKind.text),
           mediaUrl: mediaUrl, mediaLabel: mediaLabel, mmsSubject: item.subject,
-          mediaType: item.mediaType, mediaUrls: item.mediaUrls,
+          mediaType: item.mediaType ?? (isAudioMms ? 'audio' : null), mediaUrls: item.mediaUrls,
           time: _formatShortTime(item.at, zh: zh), at: item.at, status: status,
           isUncertain: status == DxMsgStatus.uncertain, errorText: _errFromCode(item.errorCode), readAt: item.readAt,
         ));
@@ -949,11 +954,11 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
       msg = original;
     }
     if (!msg.isOut || msg.status != DxMsgStatus.failed) return;
-    if (msg.kind == DxMsgKind.mmsPhoto) {
+    if (msg.kind == DxMsgKind.mmsPhoto || msg.kind == DxMsgKind.voiceNote) {
       await sendMmsMessage(thread, content: msg.text, subject: msg.mmsSubject,
-        mediaType: msg.mediaType ?? 'image_text',
+        mediaType: msg.mediaType ?? (msg.kind == DxMsgKind.voiceNote ? 'audio' : 'image_text'),
         mediaUrls: msg.mediaUrls.isNotEmpty ? msg.mediaUrls : [?msg.mediaUrl],
-        mediaLabel: msg.mediaLabel, onError: onError, retry: msg);
+        mediaLabel: msg.mediaLabel, voiceDuration: msg.voiceDuration, onError: onError, retry: msg);
       return;
     }
     final line = _sendingLine(thread, onError);
@@ -1236,10 +1241,12 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     String mediaType = 'image_text',
     List<String> mediaUrls = const [],
     String? mediaLabel,
+    String? voiceDuration,
     void Function(String err)? onError,
     DxMessage? retry,
   }) async {
-    final line = _sendingLine(th, onError, mms: true, mmsVoice: mediaType == 'audio');
+    final isAudio = mediaType == 'audio';
+    final line = _sendingLine(th, onError, mms: true, mmsVoice: isAudio);
     if (line == null) return null;
     final cleanText = content.trim();
     if (cleanText.isEmpty && mediaUrls.isEmpty) {
@@ -1252,10 +1259,11 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
       id: 'local_${DateTime.now().microsecondsSinceEpoch}',
       isOut: true,
       text: cleanText,
-      kind: DxMsgKind.mmsPhoto,
+      kind: isAudio ? DxMsgKind.voiceNote : DxMsgKind.mmsPhoto,
       mediaUrl: mediaUrls.firstOrNull,
       mediaUrls: List.unmodifiable(mediaUrls),
-      mediaLabel: mediaLabel ?? 'MMS',
+      mediaLabel: mediaLabel ?? (isAudio ? 'voice.m4a' : 'MMS'),
+      voiceDuration: voiceDuration,
       mmsSubject: subject,
       mediaType: mediaType,
       time: zh ? '刚刚' : 'Now',
@@ -1263,7 +1271,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     );
     msg..status = DxMsgStatus.sending..idempotencyKey = idem..errorText = null..isUncertain = false;
     if (retry == null) th.messages.add(msg);
-    th..lastDirection = 'OUT'..lastStatus = 'PENDING'..lastAt = msg.at..lastPreview = cleanText.isEmpty ? '[MMS]' : cleanText;
+    th..lastDirection = 'OUT'..lastStatus = 'PENDING'..lastAt = msg.at..lastPreview = cleanText.isEmpty ? (isAudio ? (zh ? '[语音消息]' : '[Voice]') : '[MMS]') : cleanText;
     _emit(thread: true, inbox: true);
     try {
       final out = await api.sendMms(

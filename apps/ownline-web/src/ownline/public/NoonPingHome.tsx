@@ -569,7 +569,7 @@ export default function NoonPingHome() {
                   </li>
                   <li data-muted="true">
                     <X size={16} aria-hidden="true" />
-                    <span>{L('不含主动外发回复短信能力（可随时升级至双向收发档）', 'Outbound SMS replies not included (upgradeable to Two-Way SMS)')}</span>
+                    <span>{L('不含主动外发回复短信能力（可随时按需升级至双向短信、彩信或全能通话档）', 'Outbound replies not included (upgrade anytime to Two-Way SMS, MMS, MMS Voice, or Voice Call)')}</span>
                   </li>
                 </ul>
 
@@ -640,7 +640,10 @@ export default function NoonPingHome() {
                 )}
               </span>
               <span className="np-coming-soon">
-                {L('彩信（MMS）与语音通话档即将开放', 'MMS & Voice call tiers coming soon')}
+                {L(
+                  '已开放 5 档能力：只收码 · 双向短信 · 彩信图文（MMS）· 彩信语音 · 全能通话（含 App 原生 SIP 接打电话与二维码配网）',
+                  '5 tiers now live: Receive Only · Two-Way SMS · MMS Photo · MMS Voice · Full Voice Call (with native in-app SIP & QR provisioning)'
+                )}
               </span>
             </div>
           </div>

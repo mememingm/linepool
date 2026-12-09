@@ -1,1 +1,2 @@
 -keep class org.pjsip.pjsua2.** { *; }
+-keep class net.ownline.ownline_app.phone.VoiceNoteHelper { *; }

@@ -1,7 +1,7 @@
 name: ownline_app
 description: "OwnLine Android app (Flutter). Same backend as apps/ownline-web."
 publish_to: 'none'
-version: 0.7.24+40
+version: 0.7.25+41
 
 environment:
   sdk: ^3.14.0

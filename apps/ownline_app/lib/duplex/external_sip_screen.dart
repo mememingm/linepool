@@ -12,6 +12,43 @@ import 'store.dart';
 import 'tokens.dart';
 import 'voice_engine.dart';
 
+/// Confirmation dialog before removing a saved external SIP account.
+Future<bool> confirmRemoveExternalSip(BuildContext context, DxStore store, DxExternalSipAccount acc) async {
+  final zh = store.zh;
+  final c = DxColors.of(store.skyPalette.isLightUi);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: c.card,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      title: Text(zh ? '删除外部 SIP 线路？' : 'Remove External SIP Line?', style: DxType.title(c.ink)),
+      content: Text(
+        zh
+            ? '确定移除「${acc.displayTitle}」（${acc.domain}）？删除后将立即注销注册并清除本机保存的加密凭据，如需再次使用需重新扫码导入。'
+            : 'Remove "${acc.displayTitle}" (${acc.domain})? It will unregister immediately and delete locally stored credentials.',
+        style: DxType.body(c.inkMuted),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: Text(zh ? '取消' : 'Cancel', style: DxType.meta(c.inkMuted, semi: true)),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(zh ? '确认删除' : 'Remove', style: DxType.meta(c.red, semi: true)),
+        ),
+      ],
+    ),
+  );
+  if (ok == true) {
+    HapticFeedback.mediumImpact();
+    await DxVoiceEngine.instance.removeExternalAccount(acc.accountKey);
+    DxToast.show(zh ? '已移除 ${acc.displayTitle}' : 'Removed ${acc.displayTitle}');
+    return true;
+  }
+  return false;
+}
+
 /// Opens the External SIP QR Scan / Provisioning Import & Management screen.
 Future<void> showDxExternalSipScreen(BuildContext context, DxStore store, {bool autoLaunchScanner = false}) =>
     Navigator.of(context).push<void>(
@@ -212,11 +249,18 @@ class _DxExternalSipScreenState extends State<DxExternalSipScreen> {
   }
 
   Future<void> _removeAccount(DxExternalSipAccount acc) async {
-    HapticFeedback.mediumImpact();
-    await DxVoiceEngine.instance.removeExternalAccount(acc.accountKey);
-    if (mounted) {
-      DxToast.show(widget.store.zh ? '已移除 ${acc.displayTitle}' : 'Removed ${acc.displayTitle}');
-    }
+    await confirmRemoveExternalSip(context, widget.store, acc);
+  }
+
+  String _fmtCallTime(DateTime dt) {
+    final loc = dt.toLocal();
+    return '${loc.month.toString().padLeft(2, '0')}-${loc.day.toString().padLeft(2, '0')} ${loc.hour.toString().padLeft(2, '0')}:${loc.minute.toString().padLeft(2, '0')}';
+  }
+
+  String _fmtCallDur(int sec, bool zh) {
+    if (sec <= 0) return zh ? '未接通' : '0s';
+    final m = sec ~/ 60, s = sec % 60;
+    return m > 0 ? '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}' : '${s}s';
   }
 
   @override
@@ -446,6 +490,64 @@ class _DxExternalSipScreenState extends State<DxExternalSipScreen> {
                   ),
                   const SizedBox(height: 10),
                 ],
+              if (eng.externalCallLog.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Row(children: [
+                  Text(zh ? '外部 SIP 最近通话记录' : 'Recent External SIP Calls', style: DxType.sub(c.ink, semi: true)),
+                  const Spacer(),
+                  DxPress(
+                    onTap: () => unawaited(eng.clearExternalCallLog()),
+                    child: Text(zh ? '清空' : 'Clear', style: DxType.meta(c.inkMuted, semi: true)),
+                  ),
+                ]),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: dxBox(c.card, r: 16),
+                  child: Column(children: [
+                    for (int i = 0; i < eng.externalCallLog.take(15).length; i++) ...[
+                      if (i > 0) Divider(height: 1, color: c.divider),
+                      Builder(builder: (_) {
+                        final rec = eng.externalCallLog[i];
+                        final acc = extAccounts.where((a) => a.accountKey == rec.accountKey).firstOrNull;
+                        final isIn = rec.direction == 'in';
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 10),
+                          child: Row(children: [
+                            Icon(
+                              isIn ? Icons.call_received_rounded : Icons.call_made_rounded,
+                              size: 16,
+                              color: rec.answered ? c.green : c.amber,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                Text(rec.peer, style: DxType.meta(c.ink, semi: true, mono: true)),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${rec.ownNumber.isNotEmpty ? '${rec.ownNumber} · ' : ''}${_fmtCallTime(rec.startedAt)} · ${_fmtCallDur(rec.durationSec, zh)}',
+                                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: DxType.meta(c.inkMuted).copyWith(fontSize: 11),
+                                ),
+                              ]),
+                            ),
+                            if (acc != null && acc.enabled)
+                              DxPress(
+                                scale: 0.92,
+                                onTap: () => showDxExternalDialpad(context, s, acc, initialNumber: rec.peer),
+                                child: Container(
+                                  width: 34, height: 34, alignment: Alignment.center,
+                                  decoration: dxBox(c.field, circle: true),
+                                  child: Icon(Icons.call_rounded, size: 16, color: c.green),
+                                ),
+                              ),
+                          ]),
+                        );
+                      }),
+                    ],
+                  ]),
+                ),
+              ],
             ],
           );
         },

@@ -162,6 +162,52 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                 }
+                "voiceRecStart" -> {
+                    if (!noonPing || checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        result.success(false)
+                    } else {
+                        result.success(invokeVoiceNoteHelper("startRecording", arrayOf(android.content.Context::class.java), arrayOf(applicationContext)) == true)
+                    }
+                }
+                "voiceRecStop" -> {
+                    if (!noonPing) {
+                        result.success(null)
+                    } else {
+                        result.success(invokeVoiceNoteHelper("stopRecording", emptyArray(), emptyArray()))
+                    }
+                }
+                "voiceRecCancel" -> {
+                    if (noonPing) invokeVoiceNoteHelper("cancelRecording", emptyArray(), emptyArray())
+                    result.success(null)
+                }
+                "voicePlay" -> {
+                    val id = call.argument<String>("id") ?: ""
+                    val b64 = call.argument<String>("base64") ?: ""
+                    val ext = call.argument<String>("ext") ?: "m4a"
+                    if (!noonPing || id.isEmpty() || b64.isEmpty()) {
+                        result.success(false)
+                    } else {
+                        val onDone: () -> Unit = {
+                            runOnUiThread {
+                                try {
+                                    flutterEngine.dartExecutor.binaryMessenger.let { m ->
+                                        MethodChannel(m, "ownline/native").invokeMethod("voicePlayDone", mapOf("id" to id))
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                        }
+                        val ok = invokeVoiceNoteHelper(
+                            "playBase64",
+                            arrayOf(android.content.Context::class.java, String::class.java, String::class.java, String::class.java, Function0::class.java),
+                            arrayOf(applicationContext, id, b64, ext, onDone),
+                        ) == true
+                        result.success(ok)
+                    }
+                }
+                "voiceStop" -> {
+                    if (noonPing) invokeVoiceNoteHelper("stopPlayback", emptyArray(), emptyArray())
+                    result.success(null)
+                }
                 "ringStart" -> {
                     try {
                         activeRingtone?.stop()
@@ -402,7 +448,18 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun invokeVoiceNoteHelper(method: String, paramTypes: Array<Class<*>>, args: Array<Any>): Any? {
+        return try {
+            val cls = Class.forName("net.ownline.ownline_app.phone.VoiceNoteHelper")
+            val instance = cls.getField("INSTANCE").get(null)
+            cls.getMethod(method, *paramTypes).invoke(instance, *args)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     override fun onDestroy() {
+        if (noonPing) invokeVoiceNoteHelper("releaseAll", emptyArray(), emptyArray())
         phoneBridge?.detach()
         phoneBridge = null
         pendingBluetooth?.success(false)

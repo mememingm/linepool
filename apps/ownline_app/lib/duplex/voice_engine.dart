@@ -1,12 +1,55 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/native.dart';
 import 'dx_api.dart';
 import 'sip_qr_parser.dart';
 import 'store.dart';
+
+/// Device-local recent call entry for imported external SIP lines (`ext:`).
+class DxExternalCallRecord {
+  const DxExternalCallRecord({
+    required this.id,
+    required this.accountKey,
+    required this.ownNumber,
+    required this.peer,
+    required this.direction,
+    required this.answered,
+    required this.durationSec,
+    required this.startedAt,
+  });
+
+  factory DxExternalCallRecord.fromJson(Map<String, dynamic> j) => DxExternalCallRecord(
+        id: (j['id'] ?? '').toString(),
+        accountKey: (j['accountKey'] ?? '').toString(),
+        ownNumber: (j['ownNumber'] ?? '').toString(),
+        peer: (j['peer'] ?? '').toString(),
+        direction: (j['direction'] ?? 'out').toString(),
+        answered: j['answered'] == true,
+        durationSec: (j['durationSec'] as num?)?.toInt() ?? 0,
+        startedAt: DateTime.tryParse((j['startedAt'] ?? '').toString()) ?? DateTime.now(),
+      );
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'accountKey': accountKey,
+        'ownNumber': ownNumber,
+        'peer': peer,
+        'direction': direction,
+        'answered': answered,
+        'durationSec': durationSec,
+        'startedAt': startedAt.toIso8601String(),
+      };
+
+  final String id, accountKey, ownNumber, peer, direction;
+  final bool answered;
+  final int durationSec;
+  final DateTime startedAt;
+}
 
 enum DxSipRegPhase { idle, connecting, registered, failed }
 
@@ -62,13 +105,19 @@ class DxVoiceEngine extends ChangeNotifier {
     if (defaultTargetPlatform == TargetPlatform.android) {
       _events.receiveBroadcastStream().listen(_onEvent, onError: (Object _) {});
     }
+    unawaited(_loadExternalCallLog());
   }
 
   static final instance = DxVoiceEngine._();
   static const _phone = MethodChannel('noonping/phone');
   static const _events = EventChannel('noonping/phone/events');
+  static const _kExtCallLogKey = 'noonping_ext_call_log_v1';
 
   final _accounts = <String, Map<Object?, Object?>>{};
+  final _externalCalls = <DxExternalCallRecord>[];
+  List<DxExternalCallRecord> get externalCallLog => List.unmodifiable(_externalCalls);
+  String _callDirection = 'out';
+  DateTime? _callStartedAt;
   final _provisioning = <String, Future<void>>{};
   final _errors = <String, String>{};
   final _attemptedAt = <String, DateTime>{};
@@ -168,6 +217,56 @@ class DxVoiceEngine extends ChangeNotifier {
     _paused.remove(accountKey);
     _errors.remove(accountKey);
     _applyNativeAccounts(rows);
+  }
+
+  Future<void> _loadExternalCallLog() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kExtCallLogKey);
+      if (raw == null || raw.isEmpty) return;
+      final list = jsonDecode(raw);
+      if (list is! List) return;
+      _externalCalls
+        ..clear()
+        ..addAll(list.whereType<Map>().map((m) => DxExternalCallRecord.fromJson(Map<String, dynamic>.from(m))).take(50));
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _saveExternalCallLog() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kExtCallLogKey, jsonEncode([for (final r in _externalCalls.take(50)) r.toJson()]));
+    } catch (_) {}
+  }
+
+  Future<void> clearExternalCallLog() async {
+    _externalCalls.clear();
+    notifyListeners();
+    await _saveExternalCallLog();
+  }
+
+  void _recordExternalCallIfApplicable() {
+    final key = callLeaseId;
+    if (key == null || !key.startsWith('ext:')) return;
+    final peer = peerNumber.trim();
+    if (peer.isEmpty) return;
+    final dur = _answeredAt == null ? 0 : DateTime.now().difference(_answeredAt!).inSeconds.clamp(0, 86400);
+    _externalCalls.insert(
+      0,
+      DxExternalCallRecord(
+        id: dxUuid4(),
+        accountKey: key,
+        ownNumber: ownNumber ?? '',
+        peer: peer,
+        direction: _callDirection,
+        answered: _answeredAt != null,
+        durationSec: dur,
+        startedAt: _callStartedAt ?? DateTime.now(),
+      ),
+    );
+    if (_externalCalls.length > 50) _externalCalls.removeRange(50, _externalCalls.length);
+    unawaited(_saveExternalCallLog());
   }
 
   DxLine? _activeLease(DxStore store, String leaseId) {
@@ -420,6 +519,8 @@ class DxVoiceEngine extends ChangeNotifier {
     callLeaseId = account.accountKey;
     ownNumber = account.displayNumber;
     peerNumber = cleaned;
+    _callDirection = 'out';
+    _callStartedAt = DateTime.now();
     endReason = null;
     callPhase = DxCallPhase.dialing;
     notifyListeners();
@@ -568,6 +669,10 @@ class DxVoiceEngine extends ChangeNotifier {
     if (!incoming && callPhase == DxCallPhase.ended && _dialRequest == null) return;
     _endTimer?.cancel();
     if (incoming) _dialRequest = null;
+    if (_callId != id) {
+      _callDirection = incoming ? 'in' : 'out';
+      _callStartedAt = DateTime.tryParse(call['started_at'] as String? ?? '') ?? DateTime.now();
+    }
     _callId = id;
     endReason = null;
     callLeaseId = call['account_key'] as String?;
@@ -598,12 +703,14 @@ class DxVoiceEngine extends ChangeNotifier {
   };
 
   void _finish(String? reason) {
+    _recordExternalCallIfApplicable();
     _callId = _dialRequest = null;
     _clock?.cancel();
     _clock = null;
     answering = muted = held = false;
     audioRoute = 'earpiece';
     _answeredAt = null;
+    _callStartedAt = null;
     if (callPhase == DxCallPhase.none || callPhase == DxCallPhase.ended) return;
     callPhase = DxCallPhase.ended;
     endReason = reason;
