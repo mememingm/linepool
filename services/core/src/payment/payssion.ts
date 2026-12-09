@@ -20,6 +20,14 @@ export type CreatePaymentInput = {
    * buyer sees it before paying. `amountMinor` stays the total to charge.
    */
   surchargeMinor?: number;
+  /** Customer-facing Checkout line name (Stripe only); overrides the provider default for this order. */
+  productName?: string;
+  /** Optional line description shown under `productName` (Stripe only). */
+  productDescription?: string;
+  /** PaymentIntent description (Stripe only); overrides the default `OwnLine order <order>`. */
+  paymentDescription?: string;
+  /** Site path the buyer returns to (Stripe only), e.g. `/otp`; the order id is appended by the provider. */
+  returnPath?: string;
 };
 
 /** `snapshot` carries provider-specific order facts (e.g. Epusdt actual amount/address) persisted for reconciliation. */

@@ -22,8 +22,10 @@ type PeopleRow = Record<typeof STEPS[number], boolean> & {
   referrer: string | null; first_seen: Date; last_seen: Date; events: number; pages: number; landing: string | null;
   exit_page: string | null; total: number; ip: string | null; ips: number;
 };
-type TimelineRow = { created_at: Date; event: string; page: string | null; source_kind: string | null; referrer_host: string | null;
-  device: string | null; props: Record<string, unknown> | null; ip: string | null; country: string | null };
+type TimelineRow = {
+  created_at: Date; event: string; page: string | null; source_kind: string | null; referrer_host: string | null;
+  device: string | null; props: Record<string, unknown> | null; ip: string | null; country: string | null;
+};
 
 const STEPS = ['visit', 'pick', 'number_view', 'number_hold', 'auth', 'recharge_paid', 'rent_success', 'first_sms', 'renew'] as const;
 const TRIAL_STEPS = ['visit', 'trial_claim', 'first_sms', 'later_paid'] as const;
@@ -33,17 +35,14 @@ const int = (value: unknown) => {
 };
 
 /**
- * Shared window over raw 074 events. `person` is the account when the event belongs to one, otherwise the browser visitor,
- * so a logged-in account never merges with another account that used the same browser. `attributed` gives each person the
- * earliest recorded first touch inside the 180-day retention window (historical first touch, even when it predates the
- * selected range); `scoped` applies the optional channel filter on that first touch.
+ * Shared window over raw 074 events. `person` is the account when the event belongs to one, otherwise the browser visitor.
+ * Params: $1=from(date), $2=to(date), $3=unit('day'|'week'), $4=source, $5=internal, $6=internal_emails[], $7=tz.
  */
 const sourceCte = String.raw`WITH params AS (
   SELECT $1::date AS from_day, $2::date AS to_day, $3::text AS unit, NULLIF($4::text, '') AS source,
-    COALESCE($5::text, 'exclude') AS internal, COALESCE($6::text[], '{}') AS internal_emails
+    COALESCE($5::text, 'exclude') AS internal, COALESCE($6::text[], '{}') AS internal_emails,
+    COALESCE($7::text, 'Asia/Shanghai') AS tz
 ),
--- 2026-12-01: a browser that signed in belongs to the first account it signed in to, so its anonymous events before
--- (and after a sign-out) count for that account instead of as a second person.
 ident AS (
   SELECT DISTINCT ON (visitor_id) visitor_id, user_id FROM ownline_analytics_events
   WHERE visitor_id IS NOT NULL AND user_id IS NOT NULL AND channel = 'web'
@@ -63,23 +62,23 @@ web_events AS (
 window_all AS (
   SELECT e.id, e.event, e.user_id, e.visitor_id, e.page, e.props, e.event_key, e.created_at, e.person, e.is_internal,
     e.device, e.country, e.referrer_host, e.source_kind, host(e.ip) AS ip,
-    CASE WHEN p.unit = 'week' THEN date_trunc('week', e.created_at AT TIME ZONE 'UTC')::date::text
-         ELSE (e.created_at AT TIME ZONE 'UTC')::date::text END AS bucket
+    CASE WHEN p.unit = 'week' THEN date_trunc('week', e.created_at AT TIME ZONE p.tz)::date::text
+         ELSE (e.created_at AT TIME ZONE p.tz)::date::text END AS bucket
   FROM web_events e CROSS JOIN params p
-  WHERE e.created_at >= (p.from_day::timestamp AT TIME ZONE 'UTC')
-    AND e.created_at < ((p.to_day + 1)::timestamp AT TIME ZONE 'UTC')
+  WHERE e.created_at >= (p.from_day::timestamp AT TIME ZONE p.tz)
+    AND e.created_at < ((p.to_day + 1)::timestamp AT TIME ZONE p.tz)
 ),
 window_events AS (
   SELECT w.* FROM window_all w CROSS JOIN params p WHERE p.internal = 'include' OR NOT COALESCE(w.is_internal, false)
 ),
 first_touch AS (
-  SELECT DISTINCT ON (person) person, first_source
+  SELECT DISTINCT ON (person) person, first_source, referrer_host
   FROM (
-    SELECT e.person, e.first_source, e.created_at, e.id
+    SELECT e.person, e.first_source, e.referrer_host, e.created_at, e.id
     FROM web_events e CROSS JOIN params p
-    WHERE e.first_source IS NOT NULL
-      AND e.created_at >= (p.from_day::timestamp AT TIME ZONE 'UTC') - interval '180 days'
-      AND e.created_at < ((p.to_day + 1)::timestamp AT TIME ZONE 'UTC')
+    WHERE (e.first_source IS NOT NULL OR e.referrer_host IS NOT NULL)
+      AND e.created_at >= (p.from_day::timestamp AT TIME ZONE p.tz) - interval '180 days'
+      AND e.created_at < ((p.to_day + 1)::timestamp AT TIME ZONE p.tz)
   ) t ORDER BY person, created_at, id
 ),
 attributed AS (
@@ -89,17 +88,21 @@ attributed AS (
     NULLIF(ft.first_source->>'utm_campaign', '') AS campaign,
     NULLIF(ft.first_source->>'invite', '') AS invite,
     NULLIF(ft.first_source->>'shop_host', '') AS shop_host,
-    CASE WHEN ft.first_source IS NULL THEN 'unknown'
+    COALESCE(NULLIF(ft.first_source->>'ref_host', ''), NULLIF(ft.referrer_host, '')) AS ref_host,
+    CASE WHEN ft.first_source IS NULL AND ft.referrer_host IS NULL THEN 'unknown'
       WHEN NULLIF(ft.first_source->>'utm_source', '') IS NOT NULL THEN 'utm:' || lower(ft.first_source->>'utm_source')
       WHEN NULLIF(ft.first_source->>'invite', '') IS NOT NULL THEN 'invite:' || upper(ft.first_source->>'invite')
       WHEN NULLIF(ft.first_source->>'shop_host', '') IS NOT NULL THEN 'shop:' || lower(ft.first_source->>'shop_host')
+      WHEN COALESCE(NULLIF(ft.first_source->>'ref_host', ''), NULLIF(ft.referrer_host, '')) IS NOT NULL
+        THEN 'ref:' || lower(COALESCE(NULLIF(ft.first_source->>'ref_host', ''), NULLIF(ft.referrer_host, '')))
       ELSE 'direct' END AS source_key
   FROM window_events w LEFT JOIN first_touch ft ON ft.person = w.person
 ),
 scoped AS (
   SELECT a.* FROM attributed a CROSS JOIN params p
   WHERE p.source IS NULL OR a.source_key = p.source
-    OR lower(a.utm_source) = lower(p.source) OR upper(a.invite) = upper(p.source) OR lower(a.shop_host) = lower(p.source)
+    OR lower(a.utm_source) = lower(p.source) OR upper(a.invite) = upper(p.source)
+    OR lower(a.shop_host) = lower(p.source) OR lower(a.ref_host) = lower(p.source)
 )`;
 
 const funnelSql = `${sourceCte},
@@ -112,7 +115,7 @@ people AS (
     bool_or(event IN ('signup', 'login')) AS auth,
     bool_or(event = 'recharge_paid') AS recharge_paid,
     bool_or(event = 'rent_success') AS rent_success,
-    bool_or(event = 'first_sms') AS first_sms,
+    bool_or(event = 'first_sms' AND COALESCE(props->>'trial', 'false') <> 'true') AS first_sms,
     bool_or(event = 'renew') AS renew,
     count(*) AS events
   FROM scoped GROUP BY GROUPING SETS ((bucket, person), (person))
@@ -139,7 +142,6 @@ SELECT bucket,
   count(*) FILTER (WHERE visit AND events = 1)::int AS single_view
 FROM people GROUP BY bucket ORDER BY bucket NULLS LAST`;
 
-/** Trial outcomes belong to the claim's bucket, with follow-up events through the end of the report range. */
 const trialSql = `${sourceCte},
 claims AS (
   SELECT DISTINCT ON (person) person, user_id, bucket, event_key, created_at AS claimed_at
@@ -234,7 +236,7 @@ const internalSql = `${sourceCte}
 SELECT count(DISTINCT person)::int AS n FROM window_all CROSS JOIN params p
 WHERE p.internal = 'exclude' AND is_internal AND event = 'page_view'`;
 
-/** Who reached a core-funnel step ($7); in 'stopped' mode ($8) only those with none of the later steps ($9). Flags mirror funnelSql. */
+/** Who reached a core-funnel step ($8); in 'stopped' mode ($9) only those with none of the later steps ($10). */
 const peopleSql = `${sourceCte},
 flags AS (
   SELECT person,
@@ -245,7 +247,7 @@ flags AS (
     bool_or(event IN ('signup', 'login')) AS auth,
     bool_or(event = 'recharge_paid') AS recharge_paid,
     bool_or(event = 'rent_success') AS rent_success,
-    bool_or(event = 'first_sms') AS first_sms,
+    bool_or(event = 'first_sms' AND COALESCE(props->>'trial', 'false') <> 'true') AS first_sms,
     bool_or(event = 'renew') AS renew,
     count(*)::int AS events, count(*) FILTER (WHERE event = 'page_view')::int AS pages,
     min(created_at) AS first_seen, max(created_at) AS last_seen,
@@ -261,8 +263,8 @@ flags AS (
 ),
 picked AS (
   SELECT f.* FROM flags f
-  WHERE (to_jsonb(f)->>($7::text))::boolean
-    AND ($8::text = 'reached' OR NOT EXISTS (SELECT 1 FROM unnest($9::text[]) AS later(step) WHERE (to_jsonb(f)->>later.step)::boolean))
+  WHERE (to_jsonb(f)->>($8::text))::boolean
+    AND ($9::text = 'reached' OR NOT EXISTS (SELECT 1 FROM unnest($10::text[]) AS later(step) WHERE (to_jsonb(f)->>later.step)::boolean))
 )
 SELECT p.*, u.email, count(*) OVER ()::int AS total
 FROM picked p LEFT JOIN users u ON u.id::text = p.person
@@ -270,7 +272,7 @@ ORDER BY p.last_seen DESC LIMIT 200`;
 
 const timelineSql = `${sourceCte}
 SELECT created_at, event, page, source_kind, referrer_host, device, props, ip, country FROM window_all
-WHERE person = $7::text ORDER BY created_at, id LIMIT 401`;
+WHERE person = $8::text ORDER BY created_at DESC, id DESC LIMIT 401`;
 
 const failureSql = `${sourceCte}
 SELECT event, COALESCE(NULLIF(props->>'reason', ''), 'unknown') AS reason, count(*)::int AS count
@@ -288,7 +290,6 @@ function steps<Step extends string>(order: readonly Step[], counts?: FunnelCount
   });
 }
 
-/** Every UTC day (or Monday-started week) touched by the inclusive range, including empty buckets. */
 function buckets(from: string, to: string, interval: 'day' | 'week') {
   const end = Date.parse(`${to}T00:00:00Z`);
   let cursor = Date.parse(`${from}T00:00:00Z`);
@@ -299,17 +300,13 @@ function buckets(from: string, to: string, interval: 'day' | 'week') {
   return list;
 }
 
-/**
- * Admin reporting over the 074 detail table. First phase reads raw events (low volume, 180-day retention) instead of
- * maintaining summary tables. All amounts are integer USD cents; dates are inclusive UTC calendar dates.
- */
 @Injectable()
 export class OwnlineAnalyticsReport {
   constructor(private readonly db: Database) {}
 
   async get(rawQuery: OwnlineAnalyticsQuery | unknown): Promise<OwnlineAnalyticsReportData> {
     const query = ownlineAnalyticsQuerySchema.parse(rawQuery);
-    const values = [query.from, query.to, query.interval, query.source ?? null, query.internal, internalEmails()];
+    const values = [query.from, query.to, query.interval, query.source ?? null, query.internal, internalEmails(), query.tz];
     const [funnel, trial, sources, gifts, invitations, sms, failures, internal] = await Promise.all([
       this.db.query<FunnelRow<typeof STEPS[number]>>(funnelSql, values),
       this.db.query<FunnelRow<typeof TRIAL_STEPS[number]>>(trialSql, values),
@@ -368,7 +365,7 @@ export class OwnlineAnalyticsReport {
     const query = ownlineAnalyticsPeopleQuerySchema.parse(rawQuery);
     const later = STEPS.slice(STEPS.indexOf(query.step) + 1);
     const { rows } = await this.db.query<PeopleRow>(peopleSql,
-      [query.from, query.to, 'day', query.source ?? null, query.internal, internalEmails(), query.step, query.mode, later]);
+      [query.from, query.to, 'day', query.source ?? null, query.internal, internalEmails(), query.tz, query.step, query.mode, later]);
     return ownlineAnalyticsPeopleSchema.parse({
       total: int(rows[0]?.total),
       people: rows.map(row => ({
@@ -382,11 +379,11 @@ export class OwnlineAnalyticsReport {
     });
   }
 
-  /** One person's raw events inside the range (internal people included, so a drill-down from include mode works). */
+  /** One person's raw events inside the range (newest first; internal people included). */
   async timeline(rawQuery: unknown): Promise<OwnlineAnalyticsTimeline> {
     const query = ownlineAnalyticsTimelineQuerySchema.parse(rawQuery);
     const { rows } = await this.db.query<TimelineRow>(timelineSql,
-      [query.from, query.to, 'day', null, 'include', internalEmails(), query.person]);
+      [query.from, query.to, 'day', null, 'include', internalEmails(), query.tz, query.person]);
     return ownlineAnalyticsTimelineSchema.parse({
       truncated: rows.length > 400,
       events: rows.slice(0, 400).map(row => ({
@@ -398,7 +395,6 @@ export class OwnlineAnalyticsReport {
   }
 }
 
-/** Extra test accounts to leave out of the report, by email (OWNLINE_ANALYTICS_INTERNAL_EMAILS, comma separated). */
 function internalEmails() {
   return (process.env.OWNLINE_ANALYTICS_INTERNAL_EMAILS ?? '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
 }

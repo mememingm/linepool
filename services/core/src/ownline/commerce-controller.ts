@@ -46,12 +46,14 @@ export class OwnlineCatalogController {
   }
 
   @Get('numbers')
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
   async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area?: string; digits?: string; cursor?: string; limit: number }) {
-    // Self-pick (2026-11-21): buyers who want a specific area or memorable digits browse the list; tiers stay the default.
+    // Self-pick (2026-11-21): masked pre-purchase list (only area code shown); tiers stay the default.
     return { data: await this.catalog.numbers(await this.shop(request), input) };
   }
 
   @Get('numbers/:id')
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
   async offer(@Req() request: Request, @Param('id', new SchemaPipe(uuid)) id: string) {
     return { data: await this.catalog.numberOffer(await this.shop(request), id) };
   }

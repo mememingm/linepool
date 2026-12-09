@@ -510,15 +510,24 @@ export class OwnlineOrdering {
         // The buyer's browser zone is used only when PostgreSQL knows it (see the PC messages trend).
         const known = (await client.query('SELECT 1 FROM pg_timezone_names WHERE name=$1', [input.tz])).rowCount;
         const zone = known ? input.tz : this.environment.values.OWNLINE_TIME_ZONE;
-        // A reservation is not a purchase until captured: failed packs release it. Refunds are neither income nor spend.
+        // A reservation is not a purchase until captured (ORDER_CAPTURE moves frozen_delta out with delta=0); failed packs release it. Refunds reduce net spend.
         const { rows: [totals] } = await client.query<{ received: number; spent: number }>(`SELECT
             COALESCE(sum(delta) FILTER (WHERE delta>0 AND type NOT IN ('ORDER_RELEASE','ORDER_REFUND')),0)::int AS received,
-            COALESCE(sum(-delta) FILTER (WHERE delta<0 AND type<>'ORDER_RESERVE'),0)::int AS spent
+            GREATEST(0, COALESCE(sum(CASE
+              WHEN type='ORDER_CAPTURE' THEN -frozen_delta
+              WHEN delta<0 AND type<>'ORDER_RESERVE' THEN -delta
+              WHEN type='ORDER_REFUND' THEN -delta
+              ELSE 0 END), 0))::int AS spent
           FROM point_ledger WHERE account_id=$1`, [account.id]);
         const { rows: daily } = await client.query<{ day: string; points: number }>(`WITH days AS (
             SELECT generate_series((now() AT TIME ZONE $1)::date-29,(now() AT TIME ZONE $1)::date,interval '1 day')::date AS day)
-          SELECT to_char(days.day,'YYYY-MM-DD') AS day,COALESCE(sum(-ledger.delta),0)::int AS points
-          FROM days LEFT JOIN point_ledger ledger ON ledger.account_id=$2 AND ledger.delta<0 AND ledger.type<>'ORDER_RESERVE'
+          SELECT to_char(days.day,'YYYY-MM-DD') AS day,
+            GREATEST(0, COALESCE(sum(CASE
+              WHEN ledger.type='ORDER_CAPTURE' THEN -ledger.frozen_delta
+              WHEN ledger.delta<0 AND ledger.type<>'ORDER_RESERVE' THEN -ledger.delta
+              ELSE 0 END), 0))::int AS points
+          FROM days LEFT JOIN point_ledger ledger ON ledger.account_id=$2
+            AND (ledger.type='ORDER_CAPTURE' OR (ledger.delta<0 AND ledger.type<>'ORDER_RESERVE'))
             AND (ledger.created_at AT TIME ZONE $1)::date=days.day
           GROUP BY days.day ORDER BY days.day`, [zone, account.id]);
         summary = { received: totals?.received ?? 0, spent: totals?.spent ?? 0, dailySpent: daily };

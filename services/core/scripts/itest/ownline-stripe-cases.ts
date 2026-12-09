@@ -174,7 +174,11 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
         updated_by=excluded.updated_by,updated_at=now()`, [JSON.stringify(RULES), admin!.id]);
     server = await openOwnlineTestServer(db, environment, { buyer: buyer.email, admin: 'admin@ownline.local' });
     const origin = environment.values.WEB_ORIGIN;
+    const disputeBuyer = await createBuyer(db);
+    await server.close();
+    server = await openOwnlineTestServer(db, environment, { buyer: buyer.email, dispute: disputeBuyer.email, admin: 'admin@ownline.local' });
     const cookie = server.cookies.buyer!;
+    const disputeCookie = server.cookies.dispute!;
     const balance = async () => (await db.query<{ p: number }>('SELECT available_points AS p FROM point_accounts WHERE user_id=$1', [buyer.id])).rows[0]!.p;
     const ledger = async (orderId: string) => (await db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM point_ledger WHERE recharge_order_id=$1 AND type='RECHARGE'`, [orderId])).rows[0]!.n;
@@ -192,6 +196,7 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
       assert.equal(overview.status, 200, JSON.stringify(overview.body));
       assert.equal(overview.body!.data!.stripeAvailable, true);
       assert.deepEqual(overview.body!.data!.stripeFee, { percentBps: 440, fixedMinor: 30 });
+      assert.equal(overview.body!.data!.stripeMinMinor, 1000);
       const created = await create(1000);
       // $10 credit + card surcharge: ceil((1000 + 30) / 0.956) = 1078 charged, the order and its points stay $10.
       assert.equal(created.amountMinor, 1000);
@@ -209,6 +214,9 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
       assert.equal(call.body!.get('success_url'), `https://shop.itest.invalid/app/points?recharge=${created.id}#recharge`);
       assert.equal(call.body!.get('line_items[0][price_data][unit_amount]'), '1000');
       assert.equal(call.body!.get('line_items[1][price_data][unit_amount]'), '78');
+      // Checkout reads as a one-time service order, never credit / balance / top-up wording.
+      assert.equal(call.body!.get('line_items[0][price_data][product_data][name]'), 'OwnLine one-time service order');
+      assert.equal(call.body!.get('payment_intent_data[description]'), `OwnLine order ${created.orderNumber}`);
       assert.equal(call.body!.get('line_items[1][price_data][product_data][name]'), '银行卡通道费 / Card processing fee');
       assert.equal(call.body!.get('line_items[2][quantity]'), null);
       assert.equal(stub.sessions.get(row.provider_transaction_id!)!.amount_total, 1078);
@@ -217,6 +225,10 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
       assert.deepEqual(stored!.fee, { creditMinor: 1000, feeMinor: 78, chargedMinor: 1078, percentBps: 440, fixedMinor: 30 });
       const tooSmall = await api(server!.base, '/ownline/recharge/orders', cookie, origin, { amountMinor: 10, idempotencyKey: randomUUID(), paymentMethod: 'STRIPE' });
       assert.equal(tooSmall.status, 400);
+      // Below the $10 card minimum (OWNLINE_STRIPE_MIN_CREDIT_USD): top up first, pay cheap items from balance.
+      const underMinimum = await api(server!.base, '/ownline/recharge/orders', cookie, origin, { amountMinor: 900, idempotencyKey: randomUUID(), paymentMethod: 'STRIPE' });
+      assert.equal(underMinimum.status, 400);
+      assert.match(JSON.stringify(underMinimum.body), /CARD_MINIMUM/);
     });
 
     await test('OS4 webhook: bad signature rejected; completed credits exactly once across duplicate and concurrent deliveries', async () => {
@@ -247,11 +259,15 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
       assert.equal(stub.calls.length, calls);
     });
 
-    await test('OS5 refund and dispute flag the credited order for review without debiting the wallet', async () => {
-      const created = await create(3000);
+    await test('OS5 refund and dispute flag the credited order for review, and dispute disables the buyer account', async () => {
+      const createdResult = await api(server!.base, '/ownline/recharge/orders', disputeCookie, origin,
+        { amountMinor: 3000, idempotencyKey: randomUUID(), paymentMethod: 'STRIPE' });
+      assert.equal(createdResult.status, 201, JSON.stringify(createdResult.body));
+      const created = createdResult.body!.data!;
       const session = stub.pay(String((await order(String(created.id))).provider_transaction_id));
       assert.equal((await postWebhook(server!.base, event('checkout.session.completed', session))).status, 200);
-      const credited = await balance();
+      const disputeBalance = async () => (await db.query<{ p: number }>('SELECT available_points AS p FROM point_accounts WHERE user_id=$1', [disputeBuyer.id])).rows[0]!.p;
+      const credited = await disputeBalance();
       const refund = await postWebhook(server!.base, event('charge.refunded', { id: 'ch_itest1', object: 'charge',
         payment_intent: session.payment_intent, amount: 3170, amount_refunded: 3170, refunded: true }));
       assert.equal(refund.status, 200, JSON.stringify(refund.body));
@@ -260,12 +276,16 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
       assert.equal(row.status, 'SUCCEEDED');
       assert.equal(row.state, 'refunded');
       assert.equal(row.last_error, 'PAYMENT_STATE_AFTER_SUCCESS');
-      assert.equal(await balance(), credited);
+      assert.equal(await disputeBalance(), credited);
       const dispute = await postWebhook(server!.base, event('charge.dispute.created', { id: 'dp_itest1', object: 'dispute',
         charge: 'ch_itest1', payment_intent: session.payment_intent, amount: 3000, reason: 'fraudulent' }));
       assert.equal(dispute.status, 200);
       row = await order(String(created.id));
       assert.equal(row.state, 'chargeback');
+      const { rows: [userAfter] } = await db.query<{ account_status: string }>('SELECT account_status FROM users WHERE id=$1', [disputeBuyer.id]);
+      assert.equal(userAfter!.account_status, 'DISABLED');
+      const { rows: [sessionsAfter] } = await db.query<{ n: number }>('SELECT count(*)::int AS n FROM sessions WHERE user_id=$1', [disputeBuyer.id]);
+      assert.equal(sessionsAfter!.n, 0);
       const exceptions = await db.query<{ kind: string }>(`SELECT kind FROM point_exceptions WHERE recharge_order_id=$1 AND status='OPEN'`, [created.id]);
       assert.ok(exceptions.rows.some(item => item.kind === 'PAYMENT_STATE_AFTER_SUCCESS'));
       const admin = await api(server!.base, `/ownline/admin/recharges?search=${created.orderNumber}`, server!.cookies.admin!, origin);
@@ -277,7 +297,7 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
       assert.equal(record.manualReview, true);
     });
 
-    await test('OS6 unknown events and foreign sessions answer 200 and change nothing', async () => {
+    await test('OS6 unknown events, foreign sessions and wrong-livemode events are safely rejected or ignored', async () => {
       const unknown = await postWebhook(server!.base, event('customer.created', { id: 'cus_1', object: 'customer' }));
       assert.equal(unknown.status, 200);
       assert.equal(unknown.body!.handled, false);
@@ -285,6 +305,10 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
         mode: 'subscription', status: 'complete', payment_status: 'paid', client_reference_id: null, metadata: {} }));
       assert.equal(foreign.status, 200);
       assert.equal(foreign.body!.handled, false);
+      const wrongModeBody = JSON.stringify({ id: 'evt_live_mismatch', object: 'event', type: 'checkout.session.completed',
+        livemode: true, created: Math.floor(Date.now() / 1000), data: { object: { object: 'checkout.session' } } });
+      const wrongMode = await postWebhook(server!.base, wrongModeBody);
+      assert.equal(wrongMode.status, 400);
     });
 
     await test('OS7 refresh credits a paid session without a webhook; cancel expires an open session', async () => {

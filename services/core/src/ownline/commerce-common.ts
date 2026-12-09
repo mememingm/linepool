@@ -84,6 +84,8 @@ export function availableNumbersSql(ignoreOwnerLock = false, belowListing = fals
           AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()))
       ${listingMinimum}
       AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+      -- A paid period still running (e.g. on an early-released lease) would collide with the lease-period exclusion constraint.
+      AND NOT EXISTS (SELECT 1 FROM ownline_lease_periods period WHERE period.number_id=n.id AND period.ends_at>clock_timestamp())
       -- PinClode reports a pre-offline line as ACTIVE (and keeps its paid-until date), so an exhausted carrier SMS
       -- quota is the reliable sign that the line can no longer receive codes: never sell or give such a number away.
       AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id AND q.state='EXHAUSTED')
@@ -104,12 +106,18 @@ export async function availableNumber(client: SqlClient, shopId: string | null, 
   return row ?? null;
 }
 
+/** Masks the 7 local digits of an unpurchased US number (+19082207424 → +1908*******) until payment completes. */
+export function maskOwnlinePhone(phone: string): string {
+  const match = /^\+1([2-9]\d{2})[2-9]\d{6}$/.exec(phone);
+  return match ? `+1${match[1]}*******` : '+1**********';
+}
+
 export async function alternativeNumbers(client: SqlClient, shopId: string | null, area: string, limit = 5) {
   if (!shopId) return [];
   const { rows } = await client.query<{ id: string; phone_number: string }>(
     `SELECT id,phone_number FROM (${availableNumbersSql()}) available
-      ORDER BY substring(phone_number FROM 3 FOR 3)=$2 DESC,phone_number,id LIMIT $3`, [shopId, area, limit]);
-  return rows.map(row => ({ id: row.id, number: row.phone_number }));
+      ORDER BY substring(phone_number FROM 3 FOR 3)=$2 DESC,substring(phone_number FROM 3 FOR 3),id LIMIT $3`, [shopId, area, limit]);
+  return rows.map(row => ({ id: row.id, number: maskOwnlinePhone(row.phone_number) }));
 }
 
 /**

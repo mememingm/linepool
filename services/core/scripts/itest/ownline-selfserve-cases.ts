@@ -5,6 +5,7 @@ import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { openOwnlineTestServer, ownlineHostFetch } from './ownline-test-server.js';
 import { ownlineAgentBuyersSchema } from '@linepool/contracts/ownline';
+import { maskOwnlinePhone } from '../../src/ownline/commerce-common.js';
 import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
 
 type ApiBody = { data?: unknown; error?: { code?: string; message?: string } };
@@ -248,7 +249,7 @@ export async function runOwnlineSelfserveTests(db: Database, environment: Enviro
       const catalog = await send(server, environment, `/ownline/catalog/numbers?area=213&limit=100`, { host: alpha.host });
       assertStatus(catalog, 200);
       const page = apiData<{ items: Array<{ id: string; number: string; planDays: number[] }> }>(catalog);
-      assert.ok(page.items.some(item => item.id === alpha.numberId && item.number === alpha.number && item.planDays.includes(30)));
+      assert.ok(page.items.some(item => item.id === alpha.numberId && item.number === maskOwnlinePhone(alpha.number) && item.planDays.includes(30)));
 
       const offerResponse = await send(server, environment, `/ownline/catalog/numbers/${alpha.numberId}`, { host: alpha.host });
       assertStatus(offerResponse, 200);
@@ -267,8 +268,9 @@ export async function runOwnlineSelfserveTests(db: Database, environment: Enviro
         body: { holdId: hold.id, planDays: 30, quoteVersion: plan.quoteVersion },
       });
       assertStatus(orderResponse, 201);
-      const order = apiData<{ id: string; leaseId: string | null; status: string; planDays: number; points: number }>(orderResponse);
+      const order = apiData<{ id: string; number: string; leaseId: string | null; status: string; planDays: number; points: number }>(orderResponse);
       assert.equal(order.status, 'COMPLETED');
+      assert.equal(order.number, alpha.number);
       assert.equal(order.planDays, 30);
       assert.equal(order.points, 300);
       assert.ok(order.leaseId);

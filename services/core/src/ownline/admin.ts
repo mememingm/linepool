@@ -4,9 +4,10 @@ import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import {
   ownlineAdminDeliveriesQuerySchema, ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema,
-  ownlineAdminOverviewSchema, ownlineAdminUsersQuerySchema, ownlineAdminNumberSchema,
+  ownlineAdminOverviewQuerySchema, ownlineAdminOverviewSchema, ownlineAdminOverviewSeriesSchema,
+  ownlineAdminUsersQuerySchema, ownlineAdminNumberSchema,
   ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
-  type OwnlineAdminNumber, type OwnlineAdminOverview, type OwnlineNumberStatus,
+  type OwnlineAdminNumber, type OwnlineAdminOverview, type OwnlineAdminOverviewSeries, type OwnlineNumberStatus,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -49,6 +50,33 @@ type DeliveryRow = PageRow & {
   retryable: boolean;
 };
 type GrantResult = { balance: number; points: number };
+type OverviewDailyRow = {
+  day: string;
+  orders: number;
+  rentals: number;
+  renewals: number;
+  otp: number;
+  hold_extends: number;
+  packs: number;
+  cash_spent: string | number;
+  cash_spent_orders: number;
+  bonus_spent: string | number;
+  recharge_count: number;
+  cash_recharged: string | number;
+  usdt_points: string | number;
+  stripe_points: string | number;
+  stripe_fee_minor: string | number;
+  bonus_granted: string | number;
+  order_refunded_count: number;
+  order_refunded_points: string | number;
+  dispute_count: number;
+  dispute_points: string | number;
+};
+
+const toInt = (value: string | number | null | undefined): number => {
+  const n = Number(value ?? 0);
+  return Number.isFinite(n) ? Math.trunc(n) : 0;
+};
 
 type NumberViewRow = {
   id: string; phone_number: string; area: string | null; status: OwnlineNumberStatus; shop: string | null;
@@ -176,38 +204,307 @@ export class OwnlineAdmin {
     if (this.environment.siteId !== 'ownline') fail(404, 'NOT_FOUND', 'Not found');
   }
 
-  async overview(): Promise<OwnlineAdminOverview> {
+  private async resolveTimeZone(rawTz?: string): Promise<string> {
+    const tz = rawTz?.trim();
+    if (!tz) return 'Asia/Shanghai';
+    const { rowCount } = await this.db.query('SELECT 1 FROM pg_timezone_names WHERE name=$1', [tz]);
+    if (!rowCount) fail(400, 'VALIDATION_ERROR', 'Unknown time zone');
+    return tz;
+  }
+
+  private async computeSeries(client: Pick<PoolClient, 'query'>, tz: string, days: number): Promise<OwnlineAdminOverviewSeries> {
+    const baseCte = `WITH params AS (
+        SELECT $1::text AS tz, $2::int AS days,
+          ((now() AT TIME ZONE $1)::date - ($2::int - 1)) AS start_day,
+          (now() AT TIME ZONE $1)::date AS end_day
+      ),
+      bounds AS (
+        SELECT tz, days, start_day, end_day,
+          (start_day::timestamp AT TIME ZONE tz) AS start_ts,
+          ((end_day + 1)::timestamp AT TIME ZONE tz) AS end_ts
+        FROM params
+      ),
+      span AS (
+        SELECT generate_series(b.start_day, b.end_day, interval '1 day')::date AS day FROM bounds b
+      ),
+      completed_orders AS (
+        SELECT (o.created_at AT TIME ZONE b.tz)::date AS day,
+          count(*)::int AS orders,
+          count(*) FILTER (WHERE o.operation_kind = 'RENT')::int AS rentals,
+          count(*) FILTER (WHERE o.operation_kind = 'RENEW')::int AS renewals,
+          count(*) FILTER (WHERE o.operation_kind = 'OTP')::int AS otp,
+          count(*) FILTER (WHERE o.operation_kind = 'HOLD_EXTEND')::int AS hold_extends,
+          count(*) FILTER (WHERE o.operation_kind = 'SMS_PACK')::int AS packs,
+          COALESCE(sum(
+            CASE WHEN COALESCE(o.request_payload->>'kind', '') = 'TRIAL' THEN 0
+              ELSE COALESCE(f.cash_points, o.total_points) END
+          ), 0)::bigint AS cash_spent,
+          count(*) FILTER (
+            WHERE COALESCE(o.request_payload->>'kind', '') <> 'TRIAL'
+              AND COALESCE(f.cash_points, o.total_points) > 0
+          )::int AS cash_spent_orders,
+          COALESCE(sum(
+            CASE WHEN COALESCE(o.request_payload->>'kind', '') = 'TRIAL' THEN 0
+              ELSE COALESCE(f.bonus_points, 0) END
+          ), 0)::bigint AS bonus_spent
+        FROM orders o CROSS JOIN bounds b
+        LEFT JOIN ownline_order_funding f ON f.order_id = o.id AND f.released_at IS NULL
+        WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline'
+          AND o.fulfillment_status = 'COMPLETED'
+          AND o.created_at >= b.start_ts AND o.created_at < b.end_ts
+        GROUP BY 1
+      ),
+      recharge_daily AS (
+        SELECT (COALESCE(r.credited_at, r.paid_at, r.created_at) AT TIME ZONE b.tz)::date AS day,
+          count(*)::int AS recharge_count,
+          COALESCE(sum(r.points), 0)::bigint AS cash_recharged,
+          COALESCE(sum(r.points) FILTER (
+            WHERE r.payment_method IN ('EPUSDT', 'USDT')
+              OR (r.payment_method IS DISTINCT FROM 'STRIPE'
+                AND COALESCE(r.source_payload->'ownlineRecharge'->>'providerName', '') = 'epusdt')
+          ), 0)::bigint AS usdt_points,
+          COALESCE(sum(r.points) FILTER (WHERE r.payment_method = 'STRIPE'), 0)::bigint AS stripe_points,
+          COALESCE(sum(
+            CASE WHEN r.payment_method = 'STRIPE'
+              AND (r.source_payload->'ownlineRecharge'->'cardFee'->>'feeMinor') ~ '^[0-9]+$'
+            THEN (r.source_payload->'ownlineRecharge'->'cardFee'->>'feeMinor')::bigint
+            ELSE 0 END
+          ), 0)::bigint AS stripe_fee_minor
+        FROM recharge_orders r CROSS JOIN bounds b
+        WHERE r.sales_storefront_id = 'ownline' AND r.status = 'SUCCEEDED'
+          AND COALESCE(r.credited_at, r.paid_at, r.created_at) >= b.start_ts
+          AND COALESCE(r.credited_at, r.paid_at, r.created_at) < b.end_ts
+        GROUP BY 1
+      ),
+      bonus_grants_raw AS (
+        SELECT (g.created_at AT TIME ZONE b.tz)::date AS day, g.points::bigint AS points
+        FROM ownline_campaign_grants g CROSS JOIN bounds b
+        WHERE g.created_at >= b.start_ts AND g.created_at < b.end_ts
+        UNION ALL
+        SELECT (r.redeemed_at AT TIME ZONE b.tz)::date AS day, r.points::bigint AS points
+        FROM ownline_gift_redemptions r CROSS JOIN bounds b
+        WHERE r.redeemed_at >= b.start_ts AND r.redeemed_at < b.end_ts
+        UNION ALL
+        SELECT (COALESCE(rw.granted_at, rw.created_at) AT TIME ZONE b.tz)::date AS day, rw.points::bigint AS points
+        FROM ownline_referral_rewards rw CROSS JOIN bounds b
+        WHERE rw.status = 'GRANTED'
+          AND COALESCE(rw.granted_at, rw.created_at) >= b.start_ts
+          AND COALESCE(rw.granted_at, rw.created_at) < b.end_ts
+        UNION ALL
+        SELECT (l.created_at AT TIME ZONE b.tz)::date AS day, l.delta::bigint AS points
+        FROM point_ledger l
+        JOIN users u ON u.id = l.user_id AND u.auth_kind = 'LOCAL' AND u.shop_id IS NULL
+        CROSS JOIN bounds b
+        WHERE l.type = 'COMPENSATION' AND l.delta > 0
+          AND l.created_at >= b.start_ts AND l.created_at < b.end_ts
+      ),
+      bonus_grants_daily AS (
+        SELECT day, COALESCE(sum(points), 0)::bigint AS bonus_granted
+        FROM bonus_grants_raw GROUP BY 1
+      ),
+      refunded_daily AS (
+        SELECT (COALESCE(f.released_at, pr.settled_at, o.created_at) AT TIME ZONE b.tz)::date AS day,
+          count(*)::int AS order_refunded_count,
+          COALESCE(sum(COALESCE(f.total_points, pr.points, o.total_points)), 0)::bigint AS order_refunded_points
+        FROM orders o CROSS JOIN bounds b
+        LEFT JOIN ownline_order_funding f ON f.order_id = o.id
+        LEFT JOIN point_reservations pr ON pr.id = o.point_reservation_id
+        WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline'
+          AND (f.released_at IS NOT NULL OR pr.status = 'RELEASED')
+          AND COALESCE(f.released_at, pr.settled_at, o.created_at) >= b.start_ts
+          AND COALESCE(f.released_at, pr.settled_at, o.created_at) < b.end_ts
+        GROUP BY 1
+      ),
+      dispute_rows AS (
+        SELECT e.id, e.user_id, e.created_at,
+          COALESCE(r.amount_minor,
+            CASE WHEN (e.details->>'amountMinor') ~ '^[0-9]+$' THEN (e.details->>'amountMinor')::bigint ELSE 0 END
+          )::bigint AS amount_minor,
+          (e.kind = 'PAYMENT_CHARGEBACK'
+            OR (e.kind = 'PAYMENT_STATE_AFTER_SUCCESS' AND (
+              lower(COALESCE(e.details->>'state', '')) = 'chargeback'
+              OR lower(COALESCE(r.source_payload#>>'{ownlineRecharge,providerState}', '')) = 'chargeback'
+            ))) AS is_chargeback
+        FROM point_exceptions e
+        JOIN recharge_orders r ON r.id = e.recharge_order_id AND r.sales_storefront_id = 'ownline'
+        CROSS JOIN bounds b
+        WHERE (
+            e.kind IN ('PAYMENT_CHARGEBACK', 'PAYMENT_REFUNDED')
+            OR (e.kind = 'PAYMENT_STATE_AFTER_SUCCESS'
+              AND lower(COALESCE(e.details->>'state', '')) IN ('chargeback', 'refunded'))
+          )
+          AND e.created_at >= b.start_ts AND e.created_at < b.end_ts
+      ),
+      disputes_daily AS (
+        SELECT (d.created_at AT TIME ZONE b.tz)::date AS day,
+          count(*)::int AS dispute_count,
+          COALESCE(sum(d.amount_minor), 0)::bigint AS dispute_points
+        FROM dispute_rows d CROSS JOIN bounds b
+        GROUP BY 1
+      )`;
+
+    const { rows: dailyRows } = await client.query<OverviewDailyRow>(`${baseCte}
+      SELECT to_char(s.day, 'YYYY-MM-DD') AS day,
+        COALESCE(co.orders, 0)::int AS orders,
+        COALESCE(co.rentals, 0)::int AS rentals,
+        COALESCE(co.renewals, 0)::int AS renewals,
+        COALESCE(co.otp, 0)::int AS otp,
+        COALESCE(co.hold_extends, 0)::int AS hold_extends,
+        COALESCE(co.packs, 0)::int AS packs,
+        COALESCE(co.cash_spent, 0)::bigint AS cash_spent,
+        COALESCE(co.cash_spent_orders, 0)::int AS cash_spent_orders,
+        COALESCE(co.bonus_spent, 0)::bigint AS bonus_spent,
+        COALESCE(rd.recharge_count, 0)::int AS recharge_count,
+        COALESCE(rd.cash_recharged, 0)::bigint AS cash_recharged,
+        COALESCE(rd.usdt_points, 0)::bigint AS usdt_points,
+        COALESCE(rd.stripe_points, 0)::bigint AS stripe_points,
+        COALESCE(rd.stripe_fee_minor, 0)::bigint AS stripe_fee_minor,
+        COALESCE(bg.bonus_granted, 0)::bigint AS bonus_granted,
+        COALESCE(rf.order_refunded_count, 0)::int AS order_refunded_count,
+        COALESCE(rf.order_refunded_points, 0)::bigint AS order_refunded_points,
+        COALESCE(dd.dispute_count, 0)::int AS dispute_count,
+        COALESCE(dd.dispute_points, 0)::bigint AS dispute_points
+      FROM span s
+      LEFT JOIN completed_orders co ON co.day = s.day
+      LEFT JOIN recharge_daily rd ON rd.day = s.day
+      LEFT JOIN bonus_grants_daily bg ON bg.day = s.day
+      LEFT JOIN refunded_daily rf ON rf.day = s.day
+      LEFT JOIN disputes_daily dd ON dd.day = s.day
+      ORDER BY s.day ASC`, [tz, days]);
+    const { rows: [disabledRow] } = await client.query<{ disabled_users: number }>(`${baseCte}
+      SELECT count(DISTINCT d.user_id)::int AS disabled_users
+      FROM dispute_rows d
+      JOIN users u ON u.id = d.user_id AND u.account_status = 'DISABLED'
+      WHERE d.is_chargeback`, [tz, days]);
+
+    const finance = {
+      cashRecharged: { totalPoints: 0, usdtPoints: 0, stripePoints: 0, stripeFeeMinor: 0, count: 0 },
+      cashSpent: { points: 0, orders: 0 },
+      bonus: { grantedPoints: 0, spentPoints: 0 },
+      orderRefunded: { points: 0, count: 0 },
+      disputes: { points: 0, count: 0, disabledUsers: disabledRow?.disabled_users ?? 0 },
+    };
+    const kinds = { RENT: 0, RENEW: 0, OTP: 0, HOLD_EXTEND: 0, SMS_PACK: 0 };
+
+    const daily = dailyRows.map(row => {
+      const cashRecharged = toInt(row.cash_recharged);
+      const usdtPoints = toInt(row.usdt_points);
+      const stripePoints = toInt(row.stripe_points);
+      const stripeFeeMinor = toInt(row.stripe_fee_minor);
+      const cashSpent = toInt(row.cash_spent);
+      const bonusGranted = toInt(row.bonus_granted);
+      const bonusSpent = toInt(row.bonus_spent);
+      const orderRefundedPoints = toInt(row.order_refunded_points);
+      const disputePoints = toInt(row.dispute_points);
+
+      finance.cashRecharged.totalPoints += cashRecharged;
+      finance.cashRecharged.usdtPoints += usdtPoints;
+      finance.cashRecharged.stripePoints += stripePoints;
+      finance.cashRecharged.stripeFeeMinor += stripeFeeMinor;
+      finance.cashRecharged.count += row.recharge_count;
+      finance.cashSpent.points += cashSpent;
+      finance.cashSpent.orders += row.cash_spent_orders;
+      finance.bonus.grantedPoints += bonusGranted;
+      finance.bonus.spentPoints += bonusSpent;
+      finance.orderRefunded.points += orderRefundedPoints;
+      finance.orderRefunded.count += row.order_refunded_count;
+      finance.disputes.points += disputePoints;
+      finance.disputes.count += row.dispute_count;
+
+      kinds.RENT += row.rentals;
+      kinds.RENEW += row.renewals;
+      kinds.OTP += row.otp;
+      kinds.HOLD_EXTEND += row.hold_extends;
+      kinds.SMS_PACK += row.packs;
+
+      return {
+        day: row.day,
+        orders: row.orders,
+        rentals: row.rentals,
+        renewals: row.renewals,
+        otp: row.otp,
+        holdExtends: row.hold_extends,
+        packs: row.packs,
+        cashRecharged,
+        usdtPoints,
+        stripePoints,
+        stripeFeeMinor,
+        cashSpent,
+        bonusGranted,
+        bonusSpent,
+        orderRefundedPoints,
+        orderRefundedCount: row.order_refunded_count,
+        disputePoints,
+        disputeCount: row.dispute_count,
+      };
+    });
+
+    return ownlineAdminOverviewSeriesSchema.parse({ days, tz, daily, finance, kinds });
+  }
+
+  async overviewSeries(rawQuery: unknown = {}): Promise<OwnlineAdminOverviewSeries> {
     this.requireOwnline();
-    const [numberCounts, today, extra, recent] = await Promise.all([
-      this.db.query<{ status: OwnlineNumberStatus; count: number }>(`${ownlineNumberRows}
-        SELECT status,count(*)::int AS count FROM ownline_admin_numbers GROUP BY status`),
-      this.db.query<{ rentals: number; renewals: number; packs: number; points: number }>(`SELECT
-        count(*) FILTER (WHERE operation_kind='RENT')::int AS rentals,
-        count(*) FILTER (WHERE operation_kind='RENEW')::int AS renewals,
-        count(*) FILTER (WHERE operation_kind='SMS_PACK')::int AS packs,
-        COALESCE(sum(total_points),0)::int AS points
+    const query = ownlineAdminOverviewQuerySchema.parse(rawQuery ?? {});
+    const tz = await this.resolveTimeZone(query.tz);
+    return this.db.transaction(async client => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      return this.computeSeries(client, tz, query.days);
+    });
+  }
+
+  async overview(rawQuery: unknown = {}): Promise<OwnlineAdminOverview> {
+    this.requireOwnline();
+    const query = ownlineAdminOverviewQuerySchema.parse(rawQuery ?? {});
+    const tz = await this.resolveTimeZone(query.tz);
+    return this.db.transaction(async client => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const numberCounts = await client.query<{ status: OwnlineNumberStatus; count: number }>(`${ownlineNumberRows}
+        SELECT status,count(*)::int AS count FROM ownline_admin_numbers GROUP BY status`);
+      const processingPacks = await client.query<{ count: number }>(`SELECT count(*)::int AS count
         FROM orders WHERE product_type='OWNLINE' AND sales_storefront_id='ownline'
-          AND created_at>=date_trunc('day',now())`),
-      this.db.query<{ expiring_soon: number; stock_processing: number; delivery_failed: number }>(`SELECT
+          AND operation_kind='SMS_PACK' AND fulfillment_status='PROCESSING'
+          AND (created_at AT TIME ZONE $1)::date=(now() AT TIME ZONE $1)::date`, [tz]);
+      const extra = await client.query<{ expiring_soon: number; stock_processing: number; delivery_failed: number }>(`SELECT
         (SELECT count(*)::int FROM ownline_leases WHERE status IN ('ACTIVE','HELD')
           AND expires_at>now() AND expires_at<=now()+interval '3 days') AS expiring_soon,
         (SELECT count(*)::int FROM ownline_stock_orders WHERE status IN ('SUBMITTED','PROCESSING')) AS stock_processing,
-        (SELECT count(*)::int FROM ownline_delivery_attempts WHERE status='FAILED') AS delivery_failed`),
-      this.db.query<OrderRow>(`${this.orderSelect()}
+        (SELECT count(*)::int FROM ownline_delivery_attempts WHERE status='FAILED') AS delivery_failed`);
+      const recent = await client.query<OrderRow>(`${this.orderSelect()}
         WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind<>'OTP'
-        ORDER BY o.created_at DESC,o.id ASC LIMIT 6`),
-    ]);
-    const numbers: Record<OwnlineNumberStatus, number> = {
-      AVAILABLE: 0, LOCKED: 0, LEASED: 0, HELD: 0, PENDING: 0, UNAVAILABLE: 0,
-    };
-    for (const row of numberCounts.rows) numbers[row.status] = row.count;
-    const stats = extra.rows[0];
-    const result = {
-      today: today.rows[0] ?? { rentals: 0, renewals: 0, packs: 0, points: 0 },
-      numbers, expiringSoon: stats?.expiring_soon ?? 0, stockProcessing: stats?.stock_processing ?? 0,
-      deliveryFailed: stats?.delivery_failed ?? 0, recentOrders: recent.rows.map(row => mapOrder(row)),
-    };
-    return ownlineAdminOverviewSchema.parse(result);
+        ORDER BY o.created_at DESC,o.id ASC LIMIT 6`);
+      const series = await this.computeSeries(client, tz, query.days);
+      const numbers: Record<OwnlineNumberStatus, number> = {
+        AVAILABLE: 0, LOCKED: 0, LEASED: 0, HELD: 0, PENDING: 0, UNAVAILABLE: 0,
+      };
+      for (const row of numberCounts.rows) numbers[row.status] = row.count;
+      const stats = extra.rows[0];
+      const todayRow = series.daily.at(-1);
+      const pendingPacks = processingPacks.rows[0]?.count ?? 0;
+      const result = {
+        today: {
+          rentals: todayRow?.rentals ?? 0,
+          renewals: todayRow?.renewals ?? 0,
+          packs: (todayRow?.packs ?? 0) + pendingPacks,
+          points: todayRow?.cashSpent ?? 0,
+          otp: todayRow?.otp ?? 0,
+          holdExtends: todayRow?.holdExtends ?? 0,
+          cashSpent: todayRow?.cashSpent ?? 0,
+          bonusSpent: todayRow?.bonusSpent ?? 0,
+          cashRecharged: todayRow?.cashRecharged ?? 0,
+        },
+        numbers,
+        expiringSoon: stats?.expiring_soon ?? 0,
+        stockProcessing: stats?.stock_processing ?? 0,
+        deliveryFailed: stats?.delivery_failed ?? 0,
+        recentOrders: recent.rows.map(row => mapOrder(row)),
+        tz: series.tz,
+        days: series.days,
+        daily: series.daily,
+        finance: series.finance,
+        kinds: series.kinds,
+      };
+      return ownlineAdminOverviewSchema.parse(result);
+    });
   }
 
   async users(rawQuery: unknown) {

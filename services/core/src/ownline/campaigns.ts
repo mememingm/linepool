@@ -245,8 +245,21 @@ export class OwnlineCampaigns {
 
   async noteSignals(userId: string, signals: Signals) { await recordSignals(this.db, userId, signals); }
 
+  /** Count of sellable numbers in `shopId` that match the trial remaining-day window. */
+  private async trialStock(shopId: string | null, minDays: number, maxDays: number): Promise<number> {
+    if (!shopId) return 0;
+    const pricing = await loadTermPricing(this.db, shopId);
+    if (!pricing?.tiers[0]?.points) return 0;
+    const pool = availableNumbersSql(false, true);
+    const { rows: [row] } = await this.db.query<{ count: number }>(`SELECT count(*)::int AS count FROM (${pool}) available
+      WHERE available.resource_expires_at IS NOT NULL
+        AND floor(extract(epoch FROM available.resource_expires_at-now())/86400) BETWEEN $2 AND $3`,
+    [shopId, minDays, maxDays]);
+    return row?.count ?? 0;
+  }
+
   /** What a buyer sees: which campaigns are on, what they give, and whether this account can still use them. */
-  async status(userId: string | null) {
+  async status(userId: string | null, shopId?: string | null) {
     const [trial, gift, invite, topup] = await Promise.all([loadCampaign(this.db, 'trial_number'), loadCampaign(this.db, 'gift_codes'),
       loadCampaign(this.db, 'invite_bonus'), loadCampaign(this.db, 'first_topup')]);
     const out = {
@@ -260,10 +273,15 @@ export class OwnlineCampaigns {
     if (trial?.active) {
       const { rows: [count] } = await this.db.query<{ today: number; total: number }>(`SELECT
         count(*) FILTER (WHERE claimed_at>=${shanghaiToday})::int AS today,count(*)::int AS total FROM ownline_trial_claims`);
+      const quotaLeftTotal = Math.max(0, trial.config.totalLimit - (count?.total ?? 0));
+      const quotaLeftToday = Math.min(quotaLeftTotal, Math.max(0, trial.config.dailyLimit - (count?.today ?? 0)));
+      const stock = quotaLeftToday > 0 && shopId !== undefined
+        ? await this.trialStock(shopId, trial.config.minDays, trial.config.maxDays)
+        : quotaLeftTotal;
       out.trial.enabled = true;
       out.trial.days = { min: trial.config.minDays, max: trial.config.maxDays };
-      out.trial.leftTotal = Math.max(0, trial.config.totalLimit - (count?.total ?? 0));
-      out.trial.leftToday = Math.min(out.trial.leftTotal, Math.max(0, trial.config.dailyLimit - (count?.today ?? 0)));
+      out.trial.leftTotal = Math.min(quotaLeftTotal, stock);
+      out.trial.leftToday = Math.min(quotaLeftToday, stock);
     }
     if (userId) {
       const { rows: [me] } = await this.db.query<{ claimed: boolean; leased: boolean; topped: boolean; ok: boolean }>(`SELECT
@@ -309,7 +327,8 @@ export class OwnlineCampaigns {
       if (prior.rows[0]) return readOwnlineOrder(client, prior.rows[0].order_id, userId);
       // Paid purchases lock this buyer before creating a lease. Check eligibility after acquiring the same row lock.
       if (!(await officialBuyer(client, userId, true))) throw new ApiFailure(403, 'TRIAL_NOT_ELIGIBLE', 'Only official buyer accounts can claim a trial number');
-      if (signals.hosting) throw new ApiFailure(403, 'TRIAL_NETWORK_BLOCKED', 'Free trial numbers cannot be claimed from a VPN, proxy or data-center network');
+      // Do not hard-block hosting/VPN IPs: most overseas/CN users access via proxy, and Turnstile + verified email +
+      // disposable/alias checks + per-IP/day + device + daily/total caps already bound trial abuse.
       const emailProblem = await trialEmailProblem(client, userId);
       if (emailProblem) throw new ApiFailure(403, 'TRIAL_EMAIL_NOT_ELIGIBLE', emailProblem);
       const { rows: [history] } = await client.query<{ leased: boolean }>('SELECT EXISTS (SELECT 1 FROM ownline_leases WHERE user_id=$1) AS leased', [userId]);

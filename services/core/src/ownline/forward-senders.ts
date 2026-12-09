@@ -7,6 +7,7 @@ import nodemailer, { type Transporter } from 'nodemailer';
 import type { PoolClient } from 'pg';
 import type { OwnlineForwardChannel, OwnlineReceiptNotification } from '@linepool/contracts/ownline';
 import { Environment } from '../environment.js';
+import { resolveTencentSesConfig, sanitizeForwardDetail, TencentSesSender } from '../tencent-ses.js';
 
 export type ForwardMessage = {
   phone: string;
@@ -169,10 +170,14 @@ export class OwnlineForwardSenders {
   readonly mock = new MockForwardSender();
   private readonly config: Environment['values'];
   private readonly transporter?: Transporter;
+  private readonly tencentSes?: TencentSesSender;
 
   constructor(environment: Environment) {
     this.config = environment.values;
-    if (this.config.SMTP_HOST && this.config.SMTP_FROM) {
+    const sesConfig = environment.siteId === 'ownline' ? resolveTencentSesConfig(this.config) : null;
+    if (sesConfig) {
+      this.tencentSes = new TencentSesSender(sesConfig);
+    } else if (this.config.SMTP_HOST && this.config.SMTP_FROM) {
       this.transporter = nodemailer.createTransport({
         host: this.config.SMTP_HOST,
         port: this.config.SMTP_PORT,
@@ -187,13 +192,26 @@ export class OwnlineForwardSenders {
   availableChannels(mode: 'mock' | 'real'): OwnlineForwardChannel[] {
     if (mode === 'mock') return ['EMAIL', 'TELEGRAM', 'WEBHOOK', 'FEISHU', 'WECOM'];
     return [
-      ...(this.transporter ? ['EMAIL' as const] : []),
+      ...((this.tencentSes?.forwardTemplateId || this.transporter) ? ['EMAIL' as const] : []),
       ...(this.config.OWNLINE_TELEGRAM_BOT_TOKEN && this.config.OWNLINE_TELEGRAM_BOT_USERNAME ? ['TELEGRAM' as const] : []),
       'WEBHOOK', 'FEISHU', 'WECOM',
     ];
   }
 
   async sendEmailChallenge(recipient: string, shopName: string, code: string) {
+    if (this.tencentSes) {
+      try {
+        await this.tencentSes.sendVerificationCode({
+          to: recipient,
+          siteName: shopName,
+          subject: `${code} 是你的 ${shopName} 转发邮箱验证码`,
+          code,
+        });
+        return;
+      } catch {
+        throw new ForwardSendError('email_delivery_failed');
+      }
+    }
     if (!this.transporter) throw new ForwardSendError('email_unavailable');
     try {
       const result = await this.transporter.sendMail({
@@ -216,6 +234,20 @@ export class OwnlineForwardSenders {
   async sendMessage(channel: OwnlineForwardChannel, destination: string, secret: string | null,
     shopName: string, message: string, subject?: string, html?: string, footer = true) {
     if (channel === 'EMAIL') {
+      if (this.tencentSes?.forwardTemplateId) {
+        try {
+          const sent = await this.tencentSes.sendTemplate({
+            to: destination,
+            siteName: shopName,
+            subject: (subject ?? `新短信 · ${shopName}`).slice(0, 150),
+            templateId: this.tencentSes.forwardTemplateId,
+            templateData: { detail: sanitizeForwardDetail(message) },
+          });
+          return sent.messageId;
+        } catch {
+          throw new ForwardSendError('email_delivery_failed');
+        }
+      }
       if (!this.transporter) throw new ForwardSendError('email_unavailable');
       try {
         const result = await this.transporter.sendMail({

@@ -1,10 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import type { OwnlineArea, OwnlineCatalogSummary, OwnlineNumberOffer, OwnlineNumbersPage, OwnlinePickInput, OwnlineTierStock } from '@linepool/contracts/ownline';
-import { ownlinePhoneSchema } from '@linepool/contracts/ownline';
+import { ownlineAreaCodeSchema } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { ApiFailure } from '../http.js';
 import {
-  availableNumbersSql, decodeCursor, encodeCursor, formatArea, quotaForNumber,
+  availableNumbersSql, decodeCursor, encodeCursor, formatArea, maskOwnlinePhone, quotaForNumber,
   type OwnlineNumberRow,
 } from './commerce-common.js';
 import { firstPeriodPrice, loadTermPricing, offerPlans, remainingDays, tierRanges } from './term-pricing.js';
@@ -32,10 +32,20 @@ export class OwnlineCatalog {
     const plans = planRows.rows.map(row => ({ days: row.days, points: row.points_price }));
     const pricing = await loadTermPricing(this.db, shopId);
     if (pricing) {
-      // PC-aligned shop: plans are the renewal prices; the entry price is the cheapest tier.
+      // PC-aligned shop: plans are the renewal prices; the entry price is the cheapest tier that currently has stock.
       const tiers = tierRanges(pricing);
-      return { countries: [{ id: 'us', name: 'United States', available }], plans, tiers,
-        minPoints: available && tiers.length ? Math.min(...tiers.map(tier => tier.points)) : null };
+      let minPoints: number | null = null;
+      if (available && tiers.length) {
+        const { rows: dayRows } = await this.db.query<{ days: number; available: number }>(`SELECT
+            floor(extract(epoch FROM available.resource_expires_at-now())/86400)::int AS days,count(*)::int AS available
+          FROM (${availableNumbersSql()}) available
+          WHERE available.resource_expires_at IS NOT NULL
+          GROUP BY 1`, [shopId]);
+        const inStock = tiers.filter(tier => dayRows.some(row => row.available > 0 && row.days >= tier.minDays && row.days <= tier.maxDays));
+        minPoints = (inStock.length ? inStock : tiers).reduce((best, tier) => Math.min(best, tier.points), Infinity);
+        if (!Number.isFinite(minPoints)) minPoints = null;
+      }
+      return { countries: [{ id: 'us', name: 'United States', available }], plans, tiers, minPoints };
     }
     return {
       countries: [{ id: 'us', name: 'United States', available }],
@@ -93,11 +103,13 @@ export class OwnlineCatalog {
 
   async numbers(shopId: string | null, input: { area?: string; digits?: string; cursor?: string; limit: number }): Promise<OwnlineNumbersPage> {
     const cursor = decodeCursor(input.cursor);
-    if (cursor && (typeof cursor.number !== 'string' || !ownlinePhoneSchema.safeParse(cursor.number).success
+    if (cursor && (typeof cursor.area !== 'string' || !ownlineAreaCodeSchema.safeParse(cursor.area).success
       || typeof cursor.id !== 'string' || !/^[0-9a-f-]{36}$/i.test(cursor.id))) {
       throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
     }
     if (!shopId) return { items: [], nextCursor: null };
+    // Never expose, sort by, or search hidden local digits before payment: `digits` only matches the public area code
+    // so callers cannot reconstruct masked digits via substring-oracle queries, and cursors carry only (area, id).
     const { rows } = await this.db.query<OwnlineNumberRow & { plan_days: number[] }>(`SELECT available.*,eligible.days AS plan_days
       FROM (${availableNumbersSql()}) available
       CROSS JOIN LATERAL (
@@ -107,9 +119,9 @@ export class OwnlineCatalog {
           AND (available.resource_expires_at IS NULL OR available.resource_expires_at>now())
       ) eligible
       WHERE cardinality(eligible.days)>0 AND ($2::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$2)
-        AND ($3::text IS NULL OR (available.phone_number,available.id)>($3::text,$4::uuid))
-        AND ($6::text IS NULL OR strpos(substring(available.phone_number FROM 3),$6)>0)
-      ORDER BY available.phone_number,available.id LIMIT $5`, [shopId, input.area ?? null, cursor?.number ?? null, cursor?.id ?? null, input.limit + 1,
+        AND ($3::text IS NULL OR (substring(available.phone_number FROM 3 FOR 3),available.id)>($3::text,$4::uuid))
+        AND ($6::text IS NULL OR strpos(substring(available.phone_number FROM 3 FOR 3),$6)>0)
+      ORDER BY substring(available.phone_number FROM 3 FOR 3),available.id LIMIT $5`, [shopId, input.area ?? null, cursor?.area ?? null, cursor?.id ?? null, input.limit + 1,
       input.digits ?? null]);
     const hasMore = rows.length > input.limit;
     const pageRows = hasMore ? rows.slice(0, input.limit) : rows;
@@ -118,7 +130,7 @@ export class OwnlineCatalog {
       `SELECT p.id,p.shop_id,p.days,p.points_price,p.version FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=$1 AND p.days=30 AND p.active`, [shopId])).rows[0] : undefined;
     const items = pageRows.map(row => {
-      const base = { id: row.id, number: row.phone_number, area: row.phone_number.slice(2, 5), planDays: row.plan_days };
+      const base = { id: row.id, number: maskOwnlinePhone(row.phone_number), area: row.phone_number.slice(2, 5), planDays: row.plan_days };
       if (!pricing) return base;
       const first = remainingDays(row.resource_expires_at);
       const quote = first === null ? null : firstPeriodPrice(pricing, first, monthly);
@@ -126,7 +138,7 @@ export class OwnlineCatalog {
         firstDays: quote ? first : null, fromPoints: quote?.points ?? null };
     });
     const last = pageRows.at(-1);
-    return { items, nextCursor: hasMore && last ? encodeCursor({ number: last.phone_number, id: last.id }) : null };
+    return { items, nextCursor: hasMore && last ? encodeCursor({ area: last.phone_number.slice(2, 5), id: last.id }) : null };
   }
 
   async numberOffer(shopId: string | null, numberId: string): Promise<OwnlineNumberOffer> {
@@ -141,7 +153,7 @@ export class OwnlineCatalog {
     if (!plans.length) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
     const first = plans[0]?.firstDays ?? null;
     return {
-      number: { id: row.id, number: row.phone_number, area: row.phone_number.slice(2, 5), planDays: plans.map(plan => plan.days),
+      number: { id: row.id, number: maskOwnlinePhone(row.phone_number), area: row.phone_number.slice(2, 5), planDays: plans.map(plan => plan.days),
         ...(first === null ? {} : { firstDays: first, fromPoints: plans[0]!.points }) },
       plans,
       quota,

@@ -59,12 +59,14 @@ import { OwnlineAuthAnalyticsInterceptor } from './auth-analytics.js';
 import { OwnlineAnalyticsController, OwnlineAdminAnalyticsController } from './analytics-controller.js';
 import { OwnlineAnalyticsReport } from './analytics-report.js';
 import { OwnlineAppAnalyticsReport } from './analytics-app-report.js';
+import { OwnlineAnalyticsInsights } from './analytics-insights.js';
 import { OwnlineAppDownloadController, OwnlineAppDownloads } from './app-download.js';
 import { OwnlineOtp, OwnlineOtpSweep } from './otp.js';
 import { OwnlineOtpCheckoutController, OwnlineOtpIntentSweep, OwnlineOtpIntents } from './otp-checkout.js';
 import { OwnlineAdminOtpController, OwnlineOtpOrdersController, OwnlineOtpPublicController } from './otp-controller.js';
 import { OwnlineHeroSms, OwnlineHeroSmsPushWorker } from './herosms.js';
 import { OwnlineAdminHeroSmsController, OwnlineHeroSmsProtocolController } from './herosms-controller.js';
+import { OwnlineStatusController, OwnlineStatusService } from './status.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -80,7 +82,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns, OwnlineFeedback,
-    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAppDownloads, OwnlineOtp, OwnlineOtpIntents, OwnlineHeroSms,
+    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAnalyticsInsights, OwnlineAppDownloads, OwnlineOtp, OwnlineOtpIntents, OwnlineHeroSms, OwnlineStatusService,
     ...(environment.isWorker ? [OwnlineHeroSmsPushWorker, OwnlineOtpSweep, OwnlineOtpIntentSweep, OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
@@ -139,7 +141,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineAdminHostingContributionController, OwnlineAgentShopPaymentController, OwnlineAdminShopPaymentController, OwnlineNumberPurchaseController,
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
     OwnlineAppDownloadController, OwnlineOtpPublicController, OwnlineOtpOrdersController, OwnlineOtpCheckoutController, OwnlineAdminOtpController,
-    OwnlineHeroSmsProtocolController, OwnlineAdminHeroSmsController,
+    OwnlineHeroSmsProtocolController, OwnlineAdminHeroSmsController, OwnlineStatusController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

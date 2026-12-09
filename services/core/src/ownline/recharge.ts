@@ -35,6 +35,11 @@ export const OWNLINE_PAYSSION_PROVIDER = Symbol('OWNLINE_PAYSSION_PROVIDER');
 /** Stripe card channel beside the main (USDT) gateway; `provider` is null when STRIPE_* keys are not configured. */
 export const OWNLINE_STRIPE_PROVIDER = Symbol('OWNLINE_STRIPE_PROVIDER');
 export type OwnlineStripeGateway = { provider: StripeProvider | null };
+/**
+ * Customer-facing Checkout line for every Stripe order (top-ups and one-time OTP orders alike): the card buys a
+ * one-time service order, never "credit", "balance" or "top-up" wording (Quek 2026-12-04).
+ */
+export const OWNLINE_STRIPE_SERVICE_NAME = 'OwnLine one-time service order';
 /** Payment methods whose SUCCEEDED state came from verified evidence (signed callback or authenticated API read). */
 const VERIFIED_METHODS = ['EPUSDT', 'STRIPE'];
 const ORDER_FIELDS = `r.id,r.user_id,r.order_number,r.currency,r.fraction_digits,r.amount_minor::float8 AS amount_minor,
@@ -79,6 +84,8 @@ type RechargeMeta = {
   gateway?: unknown;
   /** Agent shop whose own merchant collected this order; absent/null = the official site's gateway. */
   shopId?: string | null;
+  /** OTP = one-time card order for a specific code purchase; no first-top-up bonus and service-specific copy. */
+  purpose?: 'TOPUP' | 'OTP';
   /**
    * Card orders (2026-12-04): the buyer pays credit + card surcharge. `amount_minor`/`points` stay the credit; Stripe
    * must report `chargedMinor`. Written once at create, with the rate used.
@@ -300,6 +307,11 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return { percentBps: Math.round(config.OWNLINE_STRIPE_FEE_PERCENT * 100), fixedMinor: config.OWNLINE_STRIPE_FEE_FIXED_CENTS };
   }
 
+  /** Smallest card credit in cents (OWNLINE_STRIPE_MIN_CREDIT_USD); anything cheaper is paid from balance. */
+  private cardMinimumMinor() {
+    return this.environment.values.OWNLINE_STRIPE_MIN_CREDIT_USD * 100;
+  }
+
   async overview(userId: string, siteScope: OwnlineScope, userScope: UserShopScope): Promise<OwnlineRechargeOverview> {
     const shopId = this.scopeShopId(siteScope, userScope);
     const context = shopId === null ? { shopId, provider: this.provider } : await this.shopContext(shopId, false);
@@ -316,7 +328,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       paymentMode: payment.mode,
       ownPaymentPage: payment.mode === 'real' && context.provider instanceof EpusdtProvider,
       stripeAvailable,
-      ...(stripeAvailable ? { stripeFee: this.cardFeeRate() } : {}),
+      ...(stripeAvailable ? { stripeFee: this.cardFeeRate(), stripeMinMinor: this.cardMinimumMinor() } : {}),
     };
   }
 
@@ -325,10 +337,10 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
    * It still respects the configured maximum; the official site only.
    */
   async createOrder(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeCreateInput,
-    options: { exactAmount?: boolean } = {}) {
+    options: { exactAmount?: boolean; purpose?: 'TOPUP' | 'OTP' } = {}) {
     const scopeShop = this.scopeShopId(siteScope, userScope);
     const useStripe = input.paymentMethod === 'STRIPE';
-    if (useStripe && (scopeShop !== null || options.exactAmount || !this.stripeOpen())) {
+    if (useStripe && (scopeShop !== null || !this.stripeOpen())) {
       throw new ApiFailure(409, 'PAYMENT_METHOD_UNAVAILABLE', 'Card payment is not available');
     }
     const context: PaymentContext = useStripe ? { shopId: null, provider: this.stripe()! }
@@ -339,6 +351,10 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     // Card: the buyer pays the surcharge on top; Stripe's $0.50 minimum applies to what is charged.
     const rate = useStripe ? this.cardFeeRate() : null;
     const card = rate ? { ...ownlineCardCharge(input.amountMinor, rate), ...rate } : null;
+    // Cheap items are never card-charged one by one: top up at least the minimum by card, then pay from balance.
+    if (useStripe && input.amountMinor < this.cardMinimumMinor()) {
+      throw new ApiFailure(400, 'CARD_MINIMUM', `Card payments start at $${this.environment.values.OWNLINE_STRIPE_MIN_CREDIT_USD}; top up first and pay from balance`);
+    }
     if (card && card.chargedMinor < STRIPE_MIN_AMOUNT_MINOR) {
       throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Card payments must charge at least $0.50');
     }
@@ -360,6 +376,17 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       }
       if (buyer.account_status !== 'ACTIVE' || account.status !== 'ACTIVE') {
         throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Point account is restricted');
+      }
+      if (useStripe) {
+        const { rows: [open] } = await client.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM recharge_orders
+           WHERE user_id=$1 AND sales_storefront_id='ownline' AND payment_method='STRIPE'
+             AND status IN ('PENDING','CHECKING') AND created_at > now() - interval '35 minutes'`,
+          [userId],
+        );
+        if ((open?.n ?? 0) >= 3) {
+          throw new ApiFailure(429, 'RECHARGE_PENDING_LIMIT', 'Too many unpaid card orders; complete or cancel an existing payment first');
+        }
       }
 
       const { rows: [settings] } = await client.query<RechargeSettingsRow>(
@@ -391,6 +418,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         providerName: context.provider instanceof StripeProvider ? 'stripe' : context.provider instanceof EpusdtProvider ? 'epusdt' : 'payssion', providerMode: payment.mode, pmId: payment.pmId,
         shopId: context.shopId,
         redirectUrl: null, createState: 'STARTED', providerState: null,
+        ...(options.purpose === 'OTP' ? { purpose: 'OTP' as const } : {}),
         ...(card ? { cardFee: card } : {}),
         ...(payment.mode === 'mock' ? { mockState: 'pending' } : {}),
       } });
@@ -408,7 +436,10 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
 
     if (reservation.created) {
       if (context.shopId === null) {
-        await this.analytics.record('recharge_create', userId, { amount: reservation.row.amount_minor }, { key: reservation.row.id });
+        const provider = (reservation.row.payment_method ?? 'unknown').toLowerCase();
+        await this.analytics.record('recharge_create', userId, {
+          amount: reservation.row.amount_minor, provider,
+        }, { key: reservation.row.id });
       }
       await this.startProviderCheckout(userId, reservation.row, reservation.email, context.provider);
     }
@@ -667,6 +698,12 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     if (!initial) return { received: true, handled: false, reason: 'order_not_found' };
     const outcome = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, initial.user_id, true);
+      if (transaction.state === 'chargeback') {
+        await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [initial.user_id]);
+        await client.query("UPDATE users SET account_status='DISABLED' WHERE id=$1 AND role='USER'", [initial.user_id]);
+        await client.query('DELETE FROM sessions WHERE user_id=$1', [initial.user_id]);
+        await client.query('DELETE FROM password_reset_tokens WHERE user_id=$1', [initial.user_id]);
+      }
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id='ownline' FOR UPDATE`,
         [initial.id, initial.user_id]);
@@ -839,13 +876,20 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const availability = this.paymentAvailability(provider);
     let created: { transactionId: string; redirectUrl: string; snapshot?: unknown };
     try {
-      const cardFee = order.payment_method === 'STRIPE' ? cardFeeOf(rechargeMeta(order.source_payload)) : null;
+      const meta = rechargeMeta(order.source_payload);
+      const cardFee = order.payment_method === 'STRIPE' ? cardFeeOf(meta) : null;
+      const isStripe = provider instanceof StripeProvider;
       created = await provider.create({
         orderId: order.order_number,
         amountMinor: providerAmountMinor(order),
         ...(cardFee && cardFee.feeMinor > 0 && providerAmountMinor(order) === cardFee.chargedMinor ? { surchargeMinor: cardFee.feeMinor } : {}),
         currency: 'USD',
         description: 'OwnLine points recharge',
+        ...(isStripe ? {
+          productName: OWNLINE_STRIPE_SERVICE_NAME,
+          paymentDescription: `OwnLine order ${order.order_number}`,
+          ...(meta.purpose === 'OTP' ? { returnPath: '/otp' } : {}),
+        } : {}),
         payerEmail,
         localOrderId: order.id,
       });
@@ -1044,7 +1088,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       paidAt: order.paid_at?.toISOString(),
     });
     if (credited.status !== 'SUCCEEDED' || credited.idempotent) return { status: credited.status };
-    await grantFirstTopup(client, order.id);
+    // One-time card orders already buy a specific order; a first-top-up bonus would leave spendable balance behind.
+    if (rechargeMeta(order.source_payload).purpose !== 'OTP') await grantFirstTopup(client, order.id);
     return { status: credited.status, transition: 'paid' };
   }
 
@@ -1056,8 +1101,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     }
     // Read after commit. The wallet serializes ledger entries per buyer, even for simultaneous callbacks.
     try {
-      const { rows: [payment] } = await this.db.query<{ amount: number; is_first: boolean; bonus: number }>(`
-        SELECT r.amount_minor::float8 AS amount, NOT EXISTS (
+      const { rows: [payment] } = await this.db.query<{ amount: number; is_first: boolean; bonus: number; provider: string }>(`
+        SELECT r.amount_minor::float8 AS amount, lower(r.payment_method) AS provider, NOT EXISTS (
           SELECT 1 FROM point_ledger earlier WHERE earlier.user_id=r.user_id
             AND earlier.type='RECHARGE' AND earlier.sequence<credit.sequence
         ) AS is_first, COALESCE(g.points,0) AS bonus

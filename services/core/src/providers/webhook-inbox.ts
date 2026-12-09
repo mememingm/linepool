@@ -13,6 +13,9 @@ import { LinePoolReceiving } from '../linepool-receiving.js';
 import { ShopDelivery, deliverSafely } from '../pc/shop-delivery.js';
 import { OwnlineDelivery, deliverSafely as deliverOwnlineSafely } from '../ownline/delivery.js';
 
+/** Hardware MQTT node clocks reported as PinClode occurredAt can lead our clock slightly; aligns with the 300s replay window. */
+export const MAX_PROVIDER_CLOCK_SKEW_MS = 5 * 60_000;
+
 const id = z.string().trim().min(1).max(200);
 const phone = z.string().regex(/^\+[1-9][0-9]{1,14}$/);
 const inbound = z.object({ eventId: id, messageId: id, numberId: id, phoneNumber: phone,
@@ -31,7 +34,7 @@ type InboundPayload = { kind: 'INBOUND'; provider: string; upstreamAccountId: st
   occurredAt: string; connectionId?: string; ownerAgentId?: string; contentPurgedAt?: string; contentDigest?: string | null };
 type UnmappedInboundPayload = Omit<InboundPayload, 'phoneNumber' | 'connectionId' | 'ownerAgentId'> & {
   phoneNumber: string | null; sourceConnectionId: string; upstreamCreatedAt: string | null;
-  quarantineReason: 'PC_MESSAGE_RESOURCE_UNCONFIRMED' };
+  quarantineReason: 'PC_MESSAGE_RESOURCE_UNCONFIRMED' | 'PC_MESSAGE_TIME_SKEW_EXCEEDED' };
 type OutboundPayload = { kind: 'OUTBOUND'; provider: string; upstreamAccountId: string; externalNumberId: string;
   phoneNumber: string; providerMessageId: string; recipient: string; status: z.infer<typeof outbound>['status']; errorCode: string | null; occurredAt: string };
 type EventRow = { id: string; event_id: string; provider: string; event_kind: 'INBOUND' | 'OUTBOUND';
@@ -124,8 +127,9 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
       occurredAt };
   }
 
-  private time(occurredAt: string) {
-    if (!Number.isFinite(Date.parse(occurredAt)) || Date.parse(occurredAt) > Date.now()) {
+  private time(occurredAt: string, maxClockSkewMs = 0) {
+    const parsed = Date.parse(occurredAt);
+    if (!Number.isFinite(parsed) || parsed > Date.now() + maxClockSkewMs) {
       throw new ApiFailure(400, 'WEBHOOK_TIME_INVALID', 'Message occurrence time cannot be in the future');
     }
   }
@@ -184,7 +188,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     const source = z.object({ externalMessageId: z.string().regex(/^IN-[0-9a-f-]{36}$/i),
       externalNumberId: z.string().regex(/^[0-9]+$/), phoneNumber: z.string().nullable(), sender: z.string(), body: z.string(),
       receivedAt: z.iso.datetime({ offset: true }), upstreamCreatedAt: z.iso.datetime({ offset: true }).nullable() }).parse(message);
-    this.time(source.receivedAt);
+    this.time(source.receivedAt, MAX_PROVIDER_CLOCK_SKEW_MS);
     const saved = await this.db.transaction(async client => {
       const trusted = await client.query(`SELECT a.id FROM upstream_accounts a JOIN storefronts f ON f.id=a.storefront_id
         WHERE a.id=$1 AND a.provider='pingcode' AND a.provider=$2 AND a.storefront_id=$3 AND f.product=$4
@@ -205,8 +209,40 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
       if (recorded.conflict) return recorded;
       const { rows: [event] } = await client.query<EventRow>('SELECT * FROM provider_event_receipts WHERE id=$1 FOR UPDATE', [recorded.id]);
       if (!event) throw new Error('EVENT_NOT_SAVED');
-      if (event.status !== 'QUARANTINED') await this.transition(client, event, 'QUARANTINED', normalized.quarantineReason);
-      return { ...recorded, status: 'QUARANTINED' };
+      if (!['IMPORTED', 'IGNORED', 'QUARANTINED'].includes(event.status)) await this.transition(client, event, 'QUARANTINED', normalized.quarantineReason);
+      return { ...recorded, status: event.status === 'IMPORTED' || event.status === 'IGNORED' ? event.status : 'QUARANTINED' };
+    });
+    return this.result(saved, source.externalMessageId);
+  }
+
+  /** Isolates a real provider message whose occurredAt exceeds MAX_PROVIDER_CLOCK_SKEW_MS without stalling the poll cursor. */
+  async quarantineTimeSkewInbound(connectionId: string, message: ProviderInbound) {
+    const source = z.object({ externalMessageId: z.string().regex(/^IN-[0-9a-f-]{36}$/i),
+      externalNumberId: id, phoneNumber: z.string().nullable(), sender: z.string(), body: z.string(),
+      receivedAt: z.string().min(1).max(100), upstreamCreatedAt: z.iso.datetime({ offset: true }).nullable() }).parse(message);
+    const saved = await this.db.transaction(async client => {
+      const trusted = await client.query(`SELECT a.id FROM upstream_accounts a JOIN storefronts f ON f.id=a.storefront_id
+        WHERE a.id=$1 AND a.provider='pingcode' AND a.provider=$2 AND a.storefront_id=$3 AND f.product=$4
+          AND a.application_id=$5 AND a.issuer=$6 AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only FOR SHARE OF a`,
+      [connectionId, this.environment.pcProvider, this.environment.siteId, this.environment.product,
+        this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER]);
+      if (!trusted.rowCount) throw new ApiFailure(409, 'PROVIDER_ROUTE_UNCONFIRMED', 'The original real source connection is unavailable');
+      const parsed = Date.parse(source.receivedAt);
+      const occurredAt = Number.isFinite(parsed) ? new Date(parsed).toISOString() : source.receivedAt;
+      const normalized: UnmappedInboundPayload = { kind: 'INBOUND', provider: 'pingcode', upstreamAccountId: connectionId,
+        sourceConnectionId: connectionId, externalProjectId: null, externalMessageId: `${connectionId}:${source.externalMessageId}`,
+        externalNumberId: source.externalNumberId, phoneNumber: source.phoneNumber, sender: source.sender, title: '', content: source.body,
+        code: source.body.match(/(?<![0-9])[0-9]{4,8}(?![0-9])/)?.[0] ?? null, occurredAt,
+        upstreamCreatedAt: source.upstreamCreatedAt, quarantineReason: 'PC_MESSAGE_TIME_SKEW_EXCEEDED' };
+      const eventId = `pull-${createHash('sha256').update(`${connectionId}:${source.externalMessageId}`).digest('hex')}`;
+      const recorded = await this.record(client, eventId, normalized, message);
+      if (recorded.conflict) return recorded;
+      const { rows: [event] } = await client.query<EventRow>('SELECT * FROM provider_event_receipts WHERE id=$1 FOR UPDATE', [recorded.id]);
+      if (!event) throw new Error('EVENT_NOT_SAVED');
+      if (!['IMPORTED', 'IGNORED', 'QUARANTINED'].includes(event.status)) {
+        await this.transition(client, event, 'QUARANTINED', normalized.quarantineReason);
+      }
+      return { ...recorded, status: event.status === 'IMPORTED' || event.status === 'IGNORED' ? event.status : 'QUARANTINED' };
     });
     return this.result(saved, source.externalMessageId);
   }
@@ -243,7 +279,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
       const item = inbound.parse({ eventId: observedEventId, messageId,
         numberId: message.externalNumberId, phoneNumber: resource.phone_number, sender: message.sender,
         content: message.body, occurredAt: message.receivedAt, rawPayload: message });
-      this.time(item.occurredAt);
+      this.time(item.occurredAt, MAX_PROVIDER_CLOCK_SKEW_MS);
       const occurredAt = this.environment.siteId === 'ownline' && resource.owner_kind === 'AGENT'
         ? await this.ownlineOccurrence(client, resource.id, resource.provider, messageId, item.occurredAt) : undefined;
       const normalized = this.normalize(resource.id, resource.external_project_id, item, resource.provider, occurredAt);
@@ -419,10 +455,15 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         const source = await client.query<Connection>(`SELECT a.id,a.provider,a.owner_kind,a.agent_id FROM upstream_accounts a JOIN storefronts f ON f.id=a.storefront_id
           WHERE a.id=$1 AND a.provider=$2 AND a.storefront_id=$3 AND f.product=$4 AND NOT a.historical_only`,
         [item.upstreamAccountId, item.provider, this.environment.siteId, this.environment.product]);
-        if (!source.rows[0] || !Number.isFinite(Date.parse(item.occurredAt)) || Date.parse(item.occurredAt) > Date.now()) {
+        if (!source.rows[0]) {
           return this.transition(client, event, 'QUARANTINED', 'SOURCE_OR_OCCURRENCE_CONFLICT', retry);
         }
         if ('quarantineReason' in item) return this.transition(client, event, 'QUARANTINED', item.quarantineReason, retry);
+        const maxClockSkewMs = item.kind === 'INBOUND' && (item.provider === 'pingcode' || source.rows[0].owner_kind === 'AGENT')
+          ? MAX_PROVIDER_CLOCK_SKEW_MS : 0;
+        if (!Number.isFinite(Date.parse(item.occurredAt)) || Date.parse(item.occurredAt) > Date.now() + maxClockSkewMs) {
+          return this.transition(client, event, 'QUARANTINED', 'SOURCE_OR_OCCURRENCE_CONFLICT', retry);
+        }
         return item.kind === 'INBOUND' ? this.routeInbound(client, event, item, source.rows[0], retry) : this.routeOutbound(client, event, item, retry);
       });
       await afterCommit?.();

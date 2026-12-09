@@ -13,8 +13,10 @@ export class OwnlineAuthAnalyticsInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     if (context.getClass() !== AuthController) return next.handle();
     const handler = context.getHandler();
-    const signup = handler === AuthController.prototype.register;
-    if (!signup && handler !== AuthController.prototype.login) return next.handle();
+    const isRegister = handler === AuthController.prototype.register;
+    const isLogin = handler === AuthController.prototype.login;
+    const isEmailSignIn = handler === AuthController.prototype.emailSignIn;
+    if (!isRegister && !isLogin && !isEmailSignIn) return next.handle();
 
     const request = context.switchToHttp().getRequest<OwnlineScopedRequest>();
     const visitorId = request.get('X-Visitor-Id');
@@ -23,10 +25,12 @@ export class OwnlineAuthAnalyticsInterceptor implements NestInterceptor {
     return next.handle().pipe(tap((result: { data: User }) => {
       const user = result.data;
       if (user.role !== 'USER' || user.authKind !== 'LOCAL' || user.agentId) return;
+      const signup = isRegister || (isEmailSignIn && Date.now() - Date.parse(user.createdAt) < 60_000);
+      const method = isEmailSignIn ? 'email_code' : 'password';
       const invite: unknown = signup ? request.cookies?.[INVITE_COOKIE] : undefined;
       const invited = typeof invite === 'string' && /^[a-z0-9]{4,16}$/i.test(invite.trim());
-      const recorded = visitorId ? this.recordAuth(user.id, visitorId, signup, invited)
-        : this.recordAppAuth(user.id, installId!, signup, invited);
+      const recorded = visitorId ? this.recordAuth(user.id, visitorId, signup, invited, method)
+        : this.recordAppAuth(user.id, installId!, signup, invited, method);
       void recorded.catch(error => {
         console.error('OwnLine auth analytics failed', { type: error instanceof Error ? error.name : 'unknown' });
       });
@@ -34,21 +38,21 @@ export class OwnlineAuthAnalyticsInterceptor implements NestInterceptor {
   }
 
   /** App sign-in: the request context already names the install (076), so record() attributes it to the app. */
-  private async recordAppAuth(userId: string, installId: string, signup: boolean, invited: boolean) {
+  private async recordAppAuth(userId: string, installId: string, signup: boolean, invited: boolean, method: string) {
     await this.analytics.linkInstall(userId, installId);
     if (signup) {
-      await this.analytics.record('signup', userId, { invited }, { key: userId });
+      await this.analytics.record('signup', userId, { invited, method }, { key: userId });
     } else {
-      await this.analytics.record('login', userId, { method: 'password' });
+      await this.analytics.record('login', userId, { method });
     }
   }
 
-  private async recordAuth(userId: string, visitorId: string, signup: boolean, invited: boolean) {
+  private async recordAuth(userId: string, visitorId: string, signup: boolean, invited: boolean, method: string) {
     await this.analytics.linkVisitor(userId, visitorId);
     if (signup) {
-      await this.analytics.record('signup', userId, { invited }, { visitorId, key: userId });
+      await this.analytics.record('signup', userId, { invited, method }, { visitorId, key: userId });
     } else {
-      await this.analytics.record('login', userId, { method: 'password' }, { visitorId });
+      await this.analytics.record('login', userId, { method }, { visitorId });
     }
   }
 }

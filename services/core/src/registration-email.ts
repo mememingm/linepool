@@ -6,6 +6,7 @@ import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { ApiFailure } from './http.js';
 import { safeErrorDetails } from './error-summary.js';
+import { resolveTencentSesConfig, TencentSesSender } from './tencent-ses.js';
 import type { UserShopScope } from './shop-scope.js';
 
 const CODE_TTL_MS = 10 * 60_000;
@@ -81,22 +82,28 @@ export class RegistrationEmail {
   private readonly networkSentAt = new Map<string, number[]>();
   private globalSentAt: number[] = [];
   private readonly transporter?: Transporter;
+  private readonly tencentSes?: TencentSesSender;
 
   constructor(private readonly db: Database, private readonly environment: Environment) {
     const config = environment.values;
-    if (environment.siteId === 'ownline' && config.SMTP_HOST && config.SMTP_FROM) {
-      this.transporter = nodemailer.createTransport({
-        host: config.SMTP_HOST, port: config.SMTP_PORT, secure: config.SMTP_SECURE,
-        requireTLS: config.NODE_ENV === 'production' && !config.SMTP_SECURE,
-        auth: config.SMTP_USER ? { user: config.SMTP_USER, pass: config.SMTP_PASSWORD } : undefined,
-        connectionTimeout: 6000, greetingTimeout: 6000, socketTimeout: 10000,
-        disableFileAccess: true, disableUrlAccess: true,
-      });
+    if (environment.siteId === 'ownline') {
+      const sesConfig = resolveTencentSesConfig(config);
+      if (sesConfig) {
+        this.tencentSes = new TencentSesSender(sesConfig);
+      } else if (config.SMTP_HOST && config.SMTP_FROM) {
+        this.transporter = nodemailer.createTransport({
+          host: config.SMTP_HOST, port: config.SMTP_PORT, secure: config.SMTP_SECURE,
+          requireTLS: config.NODE_ENV === 'production' && !config.SMTP_SECURE,
+          auth: config.SMTP_USER ? { user: config.SMTP_USER, pass: config.SMTP_PASSWORD } : undefined,
+          connectionTimeout: 6000, greetingTimeout: 6000, socketTimeout: 10000,
+          disableFileAccess: true, disableUrlAccess: true,
+        });
+      }
     }
   }
 
   /** Whether registration must carry a verified email code on this site. */
-  get required() { return Boolean(this.transporter); }
+  get required() { return Boolean(this.tencentSes || this.transporter); }
 
   private key(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register') {
     return `${purpose}|${scope?.shopId ?? 'official'}|${email.trim().toLowerCase()}`;
@@ -131,7 +138,7 @@ export class RegistrationEmail {
   }
 
   async send(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register', clientIp?: string) {
-    if (!this.transporter) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    if (!this.tencentSes && !this.transporter) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     if (email.trim().toLowerCase().endsWith('@guest.ownline.invalid')) throw new ApiFailure(400, 'EMAIL_INVALID', 'Use a real email address');
     if (isDisposableEmail(email)) throw new ApiFailure(400, 'EMAIL_DISPOSABLE_BLOCKED', 'Temporary email addresses are not supported; please use a regular email');
     if (purpose === 'register' && await this.emailTaken(email, scope)) throw new ApiFailure(409, 'EMAIL_EXISTS', 'Email is already registered');
@@ -165,17 +172,27 @@ export class RegistrationEmail {
       this.globalSentAt = [...globalRecent, now];
     }
     const name = await this.siteName(scope).catch(() => this.environment.siteName);
+    const subject = purpose === 'signin' ? `${code} 是你的 ${name} 登录验证码` : `${code} 是你的 ${name} 注册验证码`;
     try {
-      const result = await this.transporter.sendMail({
-        from: { name, address: this.environment.values.SMTP_FROM }, to: email,
-        subject: purpose === 'signin' ? `${code} 是你的 ${name} 登录验证码` : `${code} 是你的 ${name} 注册验证码`,
-        text: [purpose === 'signin' ? `你正在用邮箱登录 ${name}（新邮箱会自动开通账户）。` : `你正在注册 ${name}。`, '', `验证码：${code}`,
-          '10 分钟内有效。如果不是你本人操作，请忽略这封邮件。'].join('\n'),
-        html: registrationHtml(name, code, purpose),
-      });
-      if (!result.accepted?.length) throw new Error('not accepted');
+      if (this.tencentSes) {
+        await this.tencentSes.sendVerificationCode({ to: email, siteName: name, subject, code });
+      } else {
+        const result = await this.transporter!.sendMail({
+          from: { name, address: this.environment.values.SMTP_FROM }, to: email,
+          subject,
+          text: [purpose === 'signin' ? `你正在用邮箱登录 ${name}（新邮箱会自动开通账户）。` : `你正在注册 ${name}。`, '', `验证码：${code}`,
+            '10 分钟内有效。如果不是你本人操作，请忽略这封邮件。'].join('\n'),
+          html: registrationHtml(name, code, purpose),
+        });
+        if (!result.accepted?.length) throw new Error('not accepted');
+      }
     } catch (error) {
-      this.logger.error({ message: 'Registration code email failed; check SMTP configuration.', ...safeErrorDetails(error) });
+      this.logger.error({
+        message: this.tencentSes
+          ? 'Registration code email failed; check Tencent SES configuration.'
+          : 'Registration code email failed; check SMTP configuration.',
+        ...safeErrorDetails(error),
+      });
       if (this.pending.get(key) === reserved) {
         if (previous) this.pending.set(key, previous); else this.pending.delete(key);
       }
@@ -185,6 +202,12 @@ export class RegistrationEmail {
           if (cur.length) this.networkSentAt.set(net, cur); else this.networkSentAt.delete(net);
         }
         this.globalSentAt = this.globalSentAt.filter(at => at !== now && at > Date.now() - 3_600_000);
+      }
+      const sesCode = this.tencentSes && error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+        ? error.code : '';
+      if (sesCode === 'FAILEDOPERATION_UNSUPPORTMAILTYPE' || sesCode === 'FAILEDOPERATION_INCORRECTEMAIL'
+        || sesCode === 'INVALIDPARAMETERVALUE_INVALIDEMAILADDRESS') {
+        throw new ApiFailure(400, 'EMAIL_INVALID', 'This email address is invalid or unsupported; check for typos or use a regular email');
       }
       throw new ApiFailure(503, 'EMAIL_DELIVERY_FAILED', 'Verification email could not be sent');
     }

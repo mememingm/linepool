@@ -108,10 +108,43 @@ export async function matchOtpMessage(client: PoolClient, input: {
   numberId: string; messageId: string; sender: string; body: string; code: string | null; occurredAt: string | Date;
 }): Promise<string | null> {
   if (!input.code) return null;
-  const { rows: waiting } = await client.query<{ order_id: string; platform_id: string }>(
-    `SELECT order_id,platform_id FROM ownline_otp_orders
-      WHERE number_id=$1 AND status='WAITING' AND code IS NULL AND starts_at<=$2::timestamptz AND $2::timestamptz<expires_at
-      ORDER BY starts_at FOR UPDATE`, [input.numberId, input.occurredAt]);
+  const occurredAtMs = typeof input.occurredAt === 'string' ? Date.parse(input.occurredAt) : input.occurredAt.getTime();
+  if (!Number.isFinite(occurredAtMs)) throw new Error('OwnLine OTP occurrence time is invalid');
+  const wholeSecond = ((occurredAtMs % 1000) + 1000) % 1000 === 0;
+  const { rows: waiting } = await client.query<{
+    order_id: string; platform_id: string; same_second_aligned: boolean; effective_received_at: string;
+  }>(
+    `SELECT o.order_id,o.platform_id,(o.starts_at>$2::timestamptz) AS same_second_aligned,
+        to_char(GREATEST($2::timestamptz,o.starts_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_received_at
+      FROM ownline_otp_orders o
+      WHERE o.number_id=$1 AND o.status='WAITING' AND o.code IS NULL
+        AND (
+          (o.starts_at<=$2::timestamptz AND $2::timestamptz<o.expires_at)
+          OR (
+            $3::boolean
+            AND $2::timestamptz=date_trunc('second',$2::timestamptz)
+            AND o.starts_at>$2::timestamptz
+            AND date_trunc('second',o.starts_at)=$2::timestamptz
+            AND o.starts_at<o.expires_at
+            AND NOT EXISTS(
+              SELECT 1 FROM ownline_lease_periods lp
+              WHERE lp.number_id=o.number_id AND lp.ends_at>=$2::timestamptz AND lp.starts_at<=o.starts_at
+            )
+            AND NOT EXISTS(
+              SELECT 1 FROM ownline_number_releases rel
+              WHERE rel.number_id=o.number_id
+                AND ((rel.released_at>=$2::timestamptz AND rel.released_at<=o.starts_at)
+                  OR rel.relisted_at IS NULL
+                  OR (rel.relisted_at>=$2::timestamptz AND rel.relisted_at<=o.starts_at))
+            )
+            AND NOT EXISTS(
+              SELECT 1 FROM ownline_otp_orders prev
+              WHERE prev.number_id=o.number_id AND prev.platform_id=o.platform_id AND prev.order_id<>o.order_id
+                AND prev.expires_at>=$2::timestamptz AND prev.starts_at<=o.starts_at
+            )
+          )
+        )
+      ORDER BY o.starts_at FOR UPDATE`, [input.numberId, input.occurredAt, wholeSecond]);
   if (!waiting.length) return null;
   const service = ownlineSmsService(input.body);
   if (service && Object.hasOwn(INBOX_ONLY_SERVICES, service)) return null;
@@ -127,9 +160,10 @@ export async function matchOtpMessage(client: PoolClient, input: {
     }
     return null;
   }
+  const codeReceivedAt = order.same_second_aligned ? order.effective_received_at : input.occurredAt;
   await client.query(`UPDATE ownline_otp_orders SET message_id=$2,code=$3,sender=$4,code_received_at=$5::timestamptz
     WHERE order_id=$1 AND status='WAITING' AND code IS NULL`,
-  [order.order_id, input.messageId, input.code, input.sender, input.occurredAt]);
+  [order.order_id, input.messageId, input.code, input.sender, codeReceivedAt]);
   return order.order_id;
 }
 

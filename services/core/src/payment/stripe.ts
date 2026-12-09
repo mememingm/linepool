@@ -215,12 +215,15 @@ export class StripeProvider implements PayssionProvider {
   }
 
   private session(json: Record<string, unknown>): StripeCheckoutSession {
-    if (json.object !== 'checkout.session' || typeof json.id !== 'string' || !SESSION_ID.test(json.id)) throw providerResponseFailure();
+    if (json.object !== 'checkout.session' || typeof json.id !== 'string' || !SESSION_ID.test(json.id)
+      || typeof json.livemode !== 'boolean' || json.livemode !== this.livemode) throw providerResponseFailure();
     return json as unknown as StripeCheckoutSession;
   }
 
-  returnUrl(localOrderId: string) {
-    const url = new URL(this.config.returnPath ?? '/app/points', this.origin);
+  returnUrl(localOrderId: string, path?: string) {
+    const url = new URL(path ?? this.config.returnPath ?? '/app/points', this.origin);
+    // A per-order path may come from an order purpose, never from the buyer; still keep it on the official origin.
+    if (url.origin !== this.origin) throw invalidRequest();
     url.searchParams.set('recharge', localOrderId);
     url.hash = 'recharge';
     return url.toString();
@@ -233,7 +236,7 @@ export class StripeProvider implements PayssionProvider {
     }
     const surcharge = input.surchargeMinor ?? 0;
     if (!Number.isSafeInteger(surcharge) || surcharge < 0 || surcharge >= input.amountMinor) throw invalidRequest();
-    const returnUrl = this.returnUrl(input.localOrderId);
+    const returnUrl = this.returnUrl(input.localOrderId, input.returnPath);
     const email = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(input.payerEmail) ? input.payerEmail : undefined;
     const fields = formBody({
       mode: 'payment',
@@ -241,14 +244,16 @@ export class StripeProvider implements PayssionProvider {
       success_url: returnUrl,
       cancel_url: returnUrl,
       expires_at: Math.floor(Date.now() / 1000) + SESSION_LIFETIME_SECONDS,
-      'payment_method_types[0]': 'card',
+      // API 2026-11-18 rejects payment_method_types on Checkout Sessions; card-only is allowed_payment_method_types.
+      'allowed_payment_method_types[0]': 'card',
       locale: 'auto',
       submit_type: 'pay',
       customer_email: email,
       'line_items[0][quantity]': 1,
       'line_items[0][price_data][currency]': 'usd',
       'line_items[0][price_data][unit_amount]': input.amountMinor - surcharge,
-      'line_items[0][price_data][product_data][name]': this.config.productName ?? 'OwnLine balance top-up',
+      'line_items[0][price_data][product_data][name]': input.productName ?? this.config.productName ?? 'OwnLine one-time service order',
+      ...(input.productDescription ? { 'line_items[0][price_data][product_data][description]': input.productDescription } : {}),
       // Card surcharge on its own line, so the buyer sees what it is before paying (card-network surcharge disclosure).
       ...(surcharge > 0 ? {
         'line_items[1][quantity]': 1,
@@ -260,7 +265,7 @@ export class StripeProvider implements PayssionProvider {
       'metadata[ownline_order_number]': input.orderId,
       'metadata[ownline_order_id]': input.localOrderId,
       ...(surcharge > 0 ? { 'metadata[ownline_credit_minor]': input.amountMinor - surcharge, 'metadata[ownline_fee_minor]': surcharge } : {}),
-      'payment_intent_data[description]': `OwnLine top-up ${input.orderId}`,
+      'payment_intent_data[description]': input.paymentDescription ?? `OwnLine order ${input.orderId}`,
       'payment_intent_data[metadata][ownline_order_number]': input.orderId,
       'payment_intent_data[metadata][ownline_order_id]': input.localOrderId,
     });
@@ -309,7 +314,9 @@ export class StripeProvider implements PayssionProvider {
   }
 
   verifyWebhook(rawBody: string | Uint8Array, signatureHeader: string | undefined | null): StripeEvent {
-    return verifyStripeSignature(rawBody, signatureHeader, this.config.webhookSecret);
+    const event = verifyStripeSignature(rawBody, signatureHeader, this.config.webhookSecret);
+    if (typeof event.livemode !== 'boolean' || event.livemode !== this.livemode) throw invalidNotification();
+    return event;
   }
 
   /** Stripe webhooks are account-wide events, not per-order callbacks; OwnlineRecharge.stripeWebhook handles them. */

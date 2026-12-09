@@ -139,6 +139,7 @@ export async function refillPool(client: SqlClient, pricing: TermPricing, sellab
         AND n.resource_expires_at>=now()+$2::int*interval '24 hours'
         AND EXISTS (SELECT 1 FROM provider_resource_bindings b WHERE b.provider=a.provider AND b.number_id=n.id AND b.external_project_id IS NULL)
         AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+        AND NOT EXISTS (SELECT 1 FROM ownline_lease_periods period WHERE period.number_id=n.id AND period.ends_at>clock_timestamp())
         AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id AND q.state='EXHAUSTED')
         AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
         AND NOT ${herosmsReservedSql('n.id')}

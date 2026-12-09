@@ -31,7 +31,8 @@ export class OwnlineCampaignController {
   @Get()
   async status(@Req() request: SessionRequest) {
     await this.campaigns.noteSignals(request.user.id, this.campaigns.signals(request));
-    const data = await this.campaigns.status(request.user.id);
+    const shopId = await this.scopes.sellingShopId(ownlineScopeOf(request));
+    const data = await this.campaigns.status(request.user.id, shopId);
     if (this.turnstile.isNativeAppRequest(request)) {
       data.trial = { ...data.trial, enabled: false, eligible: false };
     }

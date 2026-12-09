@@ -2,7 +2,7 @@ import { Body, Controller, Get, Headers, Param, Post, Query, Req, UseGuards } fr
 import { z } from 'zod';
 import {
   ownlineAdminDeliveriesQuerySchema, ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema,
-  ownlineAdminUsersQuerySchema, ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
+  ownlineAdminOverviewQuerySchema, ownlineAdminUsersQuerySchema, ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
@@ -29,7 +29,14 @@ export class OwnlineAdminController {
   constructor(private readonly admin: OwnlineAdmin) {}
 
   @Get('overview')
-  async overview() { return { data: await this.admin.overview() }; }
+  async overview(@Query(new SchemaPipe(ownlineAdminOverviewQuerySchema)) query?: z.infer<typeof ownlineAdminOverviewQuerySchema>) {
+    return { data: await this.admin.overview(query) };
+  }
+
+  @Get('overview/series')
+  async overviewSeries(@Query(new SchemaPipe(ownlineAdminOverviewQuerySchema)) query?: z.infer<typeof ownlineAdminOverviewQuerySchema>) {
+    return { data: await this.admin.overviewSeries(query) };
+  }
 
   @Get('users')
   async users(@Query(new SchemaPipe(ownlineAdminUsersQuerySchema)) query: z.infer<typeof ownlineAdminUsersQuerySchema>) {

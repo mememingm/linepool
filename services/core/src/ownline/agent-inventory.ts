@@ -1,12 +1,67 @@
 import { Injectable } from '@nestjs/common';
-import type { OwnlineNumberStatus, OwnlineUnavailableReason } from '@linepool/contracts/ownline';
+import type { PoolClient } from 'pg';
+import {
+  ownlineAgentNumbersQuerySchema,
+  type OwnlineAgentNumbersResponse,
+  type OwnlineAgentNumbersSummary,
+  type OwnlineAgentNumbersSummaryResponse,
+  type OwnlineNumberStatus,
+  type OwnlineUnavailableReason,
+} from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 
 type AgentIdentity = { id: string; authKind: 'LOCAL' | 'PINCLODE'; agentId: string | null };
-type NumberRow = { id: string; phone_number: string; status: OwnlineNumberStatus; lease_expires_at: Date | null;
-  resource_status: string | null; source_missing: boolean; resource_expires_at: Date | null; listed: boolean; owner_public_no: string | null };
+type ConnectionInfo = { id: string; problem: string | null; last_synced_at: Date | null };
+type NumberRow = {
+  id: string; phone_number: string; area: string | null; status: OwnlineNumberStatus;
+  lease_expires_at: Date | null; resource_status: string | null; source_missing: boolean;
+  resource_expires_at: Date | null; listed: boolean; owner_public_no: string | null;
+};
+type SummaryRow = {
+  total: number; available: number; locked: number; leased: number; held: number; pending: number; unavailable: number;
+  listed_count: number; unlisted_available_count: number; expiring_soon: number; pc_expiring_soon: number;
+};
+
+const agentNumbersCte = `WITH agent_numbers AS (
+  SELECT n.id, n.phone_number,
+    CASE WHEN n.phone_number ~ '^\\+1[2-9]\\d{2}' THEN substring(n.phone_number FROM 3 FOR 3) ELSE NULL END AS area,
+    n.resource_status, n.source_missing, n.resource_expires_at, n.created_at,
+    CASE WHEN lease.status='ACTIVE' THEN 'LEASED'
+      WHEN lease.status='HELD' THEN 'HELD'
+      WHEN release.id IS NOT NULL THEN 'PENDING'
+      WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
+      WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) THEN 'AVAILABLE'
+      ELSE 'UNAVAILABLE' END AS status,
+    CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at,
+    CASE WHEN lease.status IN ('ACTIVE','HELD') THEN owner.public_no::text ELSE NULL END AS owner_public_no,
+    EXISTS(SELECT 1 FROM ownline_number_listings listing JOIN shops sh ON sh.id=listing.shop_id AND sh.status='ACTIVE'
+      WHERE listing.number_id=n.id AND listing.listed) AS listed
+  FROM phone_numbers n
+  LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
+  LEFT JOIN users owner ON owner.id=lease.user_id
+  LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
+  LEFT JOIN ownline_number_locks lock ON lock.number_id=n.id AND lock.expires_at>now()
+  WHERE n.upstream_account_id=$1
+)`;
+
+const soonPredicate = `status='LEASED' AND lease_expires_at IS NOT NULL AND lease_expires_at>now() AND lease_expires_at<=now()+interval '3 days'`;
+const pcExpiringPredicate = `resource_expires_at IS NOT NULL AND resource_expires_at<=now()+interval '3 days' AND (status='LEASED' OR (status='AVAILABLE' AND listed))`;
+
+function mapNumber(row: NumberRow) {
+  return {
+    id: row.id,
+    number: row.phone_number,
+    area: row.area,
+    status: row.status,
+    leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
+    unavailableReason: row.status === 'UNAVAILABLE' ? unavailableReason(row) : null,
+    pcExpiresAt: row.resource_expires_at?.toISOString() ?? null,
+    listed: row.listed,
+    ownerPublicNo: row.owner_public_no === null ? null : `U${row.owner_public_no}`,
+  };
+}
 
 /**
  * Read-only inventory for a trusted agent connection. Purchase/quota stay behind the mock-only provider, so this
@@ -16,51 +71,147 @@ type NumberRow = { id: string; phone_number: string; status: OwnlineNumberStatus
 export class OwnlineAgentInventory {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
-  async numbers(user: AgentIdentity): Promise<{ items: {
-    id: string; number: string; area: string | null; status: OwnlineNumberStatus; leaseExpiresAt: string | null;
-    unavailableReason: OwnlineUnavailableReason | null; pcExpiresAt: string | null; listed: boolean; ownerPublicNo: string | null;
-  }[]; syncProblem: string | null; lastSyncedAt: string | null }> {
+  private async lockConnection(client: Pick<PoolClient, 'query'>, user: AgentIdentity): Promise<ConnectionInfo> {
+    if (user.authKind !== 'PINCLODE' || !user.agentId) {
+      throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
+    }
+    const { rows: [connection] } = await client.query<ConnectionInfo>(`SELECT a.id,a.problem,a.last_synced_at FROM upstream_accounts a
+      JOIN agents g ON g.id=a.agent_id AND g.user_id=$1 AND g.status='ACTIVE'
+      JOIN users u ON u.id=g.user_id AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
+      JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
+        AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
+      WHERE a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
+        AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1
+      FOR SHARE OF a,g,u,i`, [user.id, user.agentId, this.environment.pcProvider]);
+    if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
+    return connection;
+  }
+
+  private async loadSummary(client: Pick<PoolClient, 'query'>, connectionId: string): Promise<OwnlineAgentNumbersSummary> {
+    const [{ rows: [agg] }, { rows: areaRows }] = await Promise.all([
+      client.query<SummaryRow>(`${agentNumbersCte}
+        SELECT count(*)::int AS total,
+          count(*) FILTER (WHERE status='AVAILABLE')::int AS available,
+          count(*) FILTER (WHERE status='LOCKED')::int AS locked,
+          count(*) FILTER (WHERE status='LEASED')::int AS leased,
+          count(*) FILTER (WHERE status='HELD')::int AS held,
+          count(*) FILTER (WHERE status='PENDING')::int AS pending,
+          count(*) FILTER (WHERE status='UNAVAILABLE')::int AS unavailable,
+          count(*) FILTER (WHERE listed)::int AS listed_count,
+          count(*) FILTER (WHERE status='AVAILABLE' AND NOT listed)::int AS unlisted_available_count,
+          count(*) FILTER (WHERE ${soonPredicate})::int AS expiring_soon,
+          count(*) FILTER (WHERE ${pcExpiringPredicate})::int AS pc_expiring_soon
+        FROM agent_numbers`, [connectionId]),
+      client.query<{ area: string; total: number; available: number }>(`${agentNumbersCte}
+        SELECT COALESCE(area, '—') AS area,
+          count(*)::int AS total,
+          count(*) FILTER (WHERE status='AVAILABLE')::int AS available
+        FROM agent_numbers
+        GROUP BY 1
+        ORDER BY count(*) DESC, 1 ASC
+        LIMIT 12`, [connectionId]),
+    ]);
+    return {
+      total: agg?.total ?? 0,
+      counts: {
+        AVAILABLE: agg?.available ?? 0,
+        LOCKED: agg?.locked ?? 0,
+        LEASED: agg?.leased ?? 0,
+        HELD: agg?.held ?? 0,
+        PENDING: agg?.pending ?? 0,
+        UNAVAILABLE: agg?.unavailable ?? 0,
+      },
+      listedCount: agg?.listed_count ?? 0,
+      unlistedAvailableCount: agg?.unlisted_available_count ?? 0,
+      expiringSoon: agg?.expiring_soon ?? 0,
+      pcExpiringSoon: agg?.pc_expiring_soon ?? 0,
+      areas: areaRows,
+    };
+  }
+
+  async summary(user: AgentIdentity): Promise<OwnlineAgentNumbersSummaryResponse> {
     if (user.authKind !== 'PINCLODE' || !user.agentId) {
       throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
     }
     return this.db.transaction(async client => {
-      const { rows: [connection] } = await client.query<{ id: string; problem: string | null; last_synced_at: Date | null }>(`SELECT a.id,a.problem,a.last_synced_at FROM upstream_accounts a
-        JOIN agents g ON g.id=a.agent_id AND g.user_id=$1 AND g.status='ACTIVE'
-        JOIN users u ON u.id=g.user_id AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
-        JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
-          AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
-        WHERE a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
-          AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1
-        FOR SHARE OF a,g,u,i`, [user.id, user.agentId, this.environment.pcProvider]);
-      if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
-      const { rows } = await client.query<NumberRow>(`SELECT n.id,n.phone_number,n.resource_status,n.source_missing,n.resource_expires_at,
-          CASE WHEN lease.status='ACTIVE' THEN 'LEASED'
-            WHEN lease.status='HELD' THEN 'HELD'
-            WHEN release.id IS NOT NULL THEN 'PENDING'
-            WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
-            WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) THEN 'AVAILABLE'
-            ELSE 'UNAVAILABLE' END AS status,
-          CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at,
-          CASE WHEN lease.status IN ('ACTIVE','HELD') THEN owner.public_no::text ELSE NULL END AS owner_public_no,
-          EXISTS(SELECT 1 FROM ownline_number_listings listing JOIN shops sh ON sh.id=listing.shop_id AND sh.status='ACTIVE'
-            WHERE listing.number_id=n.id AND listing.listed) AS listed
-        FROM phone_numbers n
-        LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
-        LEFT JOIN users owner ON owner.id=lease.user_id
-        LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
-        LEFT JOIN ownline_number_locks lock ON lock.number_id=n.id AND lock.expires_at>now()
-        WHERE n.upstream_account_id=$1 ORDER BY n.created_at DESC,n.id DESC`, [connection.id]);
-      return { items: rows.map(row => ({
-        id: row.id,
-        number: row.phone_number,
-        area: /^\+1([2-9]\d{2})/.exec(row.phone_number)?.[1] ?? null,
-        status: row.status,
-        leaseExpiresAt: row.lease_expires_at?.toISOString() ?? null,
-        unavailableReason: row.status === 'UNAVAILABLE' ? unavailableReason(row) : null,
-        pcExpiresAt: row.resource_expires_at?.toISOString() ?? null,
-        listed: row.listed,
-        ownerPublicNo: row.owner_public_no === null ? null : `U${row.owner_public_no}`,
-      })), syncProblem: connection.problem, lastSyncedAt: connection.last_synced_at?.toISOString() ?? null };
+      const connection = await this.lockConnection(client, user);
+      const summary = await this.loadSummary(client, connection.id);
+      return {
+        summary,
+        syncProblem: connection.problem,
+        lastSyncedAt: connection.last_synced_at?.toISOString() ?? null,
+      };
+    });
+  }
+
+  async numbers(user: AgentIdentity, rawQuery: unknown = {}): Promise<OwnlineAgentNumbersResponse> {
+    if (user.authKind !== 'PINCLODE' || !user.agentId) {
+      throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
+    }
+    const query = ownlineAgentNumbersQuerySchema.parse(rawQuery ?? {});
+    const rawSearch = query.search?.trim() || null;
+    const searchDigits = rawSearch ? (rawSearch.replace(/\D/g, '') || null) : null;
+    const orderBy = query.sort === 'expiry'
+      ? 'lease_expires_at ASC NULLS LAST, phone_number ASC, id ASC'
+      : query.sort === 'pc_expiry'
+        ? 'resource_expires_at ASC NULLS LAST, phone_number ASC, id ASC'
+        : 'phone_number ASC, id ASC';
+
+    return this.db.transaction(async client => {
+      const connection = await this.lockConnection(client, user);
+      const values: unknown[] = [connection.id];
+      const clauses: string[] = [];
+      const add = (clause: string, value: unknown) => {
+        values.push(value);
+        clauses.push(clause.replaceAll('?', `$${values.length}`));
+      };
+      if (query.status === 'SOON') clauses.push(`(${soonPredicate})`);
+      else if (query.status) add('status=?', query.status);
+      if (query.area) add('area=?', query.area);
+      if (query.listed === 'true') clauses.push('listed');
+      else if (query.listed === 'false') clauses.push('NOT listed');
+      if (query.soldOnly === 'true') clauses.push(`status IN ('LEASED','HELD')`);
+      if (rawSearch !== null) {
+        if (searchDigits !== null) {
+          add(`(strpos(regexp_replace(phone_number,'[^0-9]','','g'),?)>0 OR (owner_public_no IS NOT NULL AND strpos(owner_public_no,?)>0))`, searchDigits);
+        } else {
+          clauses.push('false');
+        }
+      }
+      const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+      const limitParam = `$${values.length + 1}`;
+      const offsetParam = `$${values.length + 2}`;
+
+      const [summary, countRes, pageRes, selectedRes] = await Promise.all([
+        this.loadSummary(client, connection.id),
+        client.query<{ total: number }>(`${agentNumbersCte} SELECT count(*)::int AS total FROM agent_numbers ${whereSql}`, values),
+        client.query<NumberRow>(`${agentNumbersCte}
+          SELECT id,phone_number,area,resource_status,source_missing,resource_expires_at,status,lease_expires_at,owner_public_no,listed
+          FROM agent_numbers ${whereSql}
+          ORDER BY ${orderBy}
+          LIMIT ${limitParam} OFFSET ${offsetParam}`,
+        [...values, query.pageSize, (query.page - 1) * query.pageSize]),
+        query.numberId
+          ? client.query<NumberRow>(`${agentNumbersCte}
+              SELECT id,phone_number,area,resource_status,source_missing,resource_expires_at,status,lease_expires_at,owner_public_no,listed
+              FROM agent_numbers WHERE id=$2 LIMIT 1`, [connection.id, query.numberId])
+          : Promise.resolve({ rows: [] as NumberRow[] }),
+      ]);
+      const totalItems = countRes.rows[0]?.total ?? 0;
+      const selected = selectedRes.rows[0];
+      return {
+        items: pageRes.rows.map(mapNumber),
+        pagination: {
+          page: query.page,
+          pageSize: query.pageSize,
+          totalItems,
+          totalPages: Math.ceil(totalItems / query.pageSize),
+        },
+        summary,
+        ...(query.numberId ? { selectedNumber: selected ? mapNumber(selected) : null } : {}),
+        syncProblem: connection.problem,
+        lastSyncedAt: connection.last_synced_at?.toISOString() ?? null,
+      };
     });
   }
 

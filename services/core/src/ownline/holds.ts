@@ -5,7 +5,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import {
-  alternativeNumbers, availableNumber, lockCommerceResources, quotaForNumber,
+  alternativeNumbers, availableNumber, lockCommerceResources, maskOwnlinePhone, quotaForNumber,
 } from './commerce-common.js';
 import { offerPlans } from './term-pricing.js';
 import { OwnlineAnalytics } from './analytics.js';
@@ -30,7 +30,7 @@ export class OwnlineHolds {
     return {
       id: row.id,
       numberId: row.number_id,
-      number: row.phone_number,
+      number: maskOwnlinePhone(row.phone_number),
       area: row.phone_number.slice(2, 5),
       expiresAt: row.expires_at.toISOString(),
       plans,

@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
-import { pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema, pcReadInputSchema, pcWaitInputSchema,
+import { pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema, pcReadInputSchema, pcSessionQuerySchema, pcWaitInputSchema,
   preferencesInputSchema, uuidSchema, type PcPlanInput } from '@linepool/contracts';
 import { ownlineAccountProfileInputSchema } from '@linepool/contracts/ownline';
 import { Authentication, SessionGuard, toUser, type SessionRequest, type UserRow } from '../authentication.js';
@@ -70,7 +70,9 @@ export class OwnlinePcController {
       .catch(error => console.error('OwnLine SMS view log failed', { type: error instanceof Error ? error.name : 'unknown' }));
   }
   @Get('session')
-  async session(@Req() request: SessionRequest) { return { data: await this.connections.session(request.user) }; }
+  async session(@Req() request: SessionRequest, @Query(new SchemaPipe(pcSessionQuerySchema)) query?: z.infer<typeof pcSessionQuerySchema>) {
+    return { data: await this.connections.session(request.user, query) };
+  }
   @Patch('connection')
   async capabilities(@Req() request: SessionRequest, @Body(new SchemaPipe(pcConnectionInputSchema)) input: z.infer<typeof pcConnectionInputSchema>) {
     return { data: await this.connections.capabilities(request.user, input.enabledCapabilities) };

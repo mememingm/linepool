@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { rechargeRulesSchema } from '@linepool/contracts';
 import { validateTestDatabase, validateTestSchema } from './test-database.js';
+import { resolveTencentSesConfig } from './tencent-ses.js';
 
 export type SiteId = 'linepool' | 'once' | 'ownline';
 export type SiteProduct = 'SMS_CODE' | 'NUMBER_LEASE';
@@ -130,6 +131,16 @@ const schema = z.object({
   SMTP_USER: z.string().default(''),
   SMTP_PASSWORD: z.string().default(''),
   SMTP_FROM: z.union([z.literal(''), z.string().email()]).default(''),
+  // Tencent Cloud SES API (OwnLine verification codes; takes precedence over SMTP in RegistrationEmail when set).
+  TENCENT_SES_SECRET_ID: z.string().trim().max(256).default(''),
+  TENCENT_SES_SECRET_KEY: z.string().trim().max(256).default(''),
+  TENCENT_SES_TOKEN: z.string().trim().max(2048).default(''),
+  TENCENT_SES_REGION: z.string().trim().max(40).default('ap-hongkong'),
+  TENCENT_SES_ENDPOINT: z.string().trim().max(253).default(''),
+  TENCENT_SES_FROM: z.union([z.literal(''), z.string().trim().email()]).default(''),
+  TENCENT_SES_TEMPLATE_ID: z.string().trim().max(20).default(''),
+  TENCENT_SES_RESET_TEMPLATE_ID: z.string().trim().max(20).default(''),
+  TENCENT_SES_FORWARD_TEMPLATE_ID: z.string().trim().max(20).default(''),
   // Cloudflare Turnstile (optional; both keys must be set to enforce human verification on web auth forms).
   TURNSTILE_SITE_KEY: z.string().trim().max(256).default(''),
   TURNSTILE_SECRET_KEY: z.string().trim().max(256).default(''),
@@ -188,6 +199,11 @@ const schema = z.object({
   OWNLINE_STRIPE_FEE_PERCENT: z.coerce.number().min(0).max(20).default(4.4)
     .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, 'OWNLINE_STRIPE_FEE_PERCENT allows at most two decimals'),
   OWNLINE_STRIPE_FEE_FIXED_CENTS: z.coerce.number().int().min(0).max(500).default(30),
+  /**
+   * Smallest card payment, in whole US dollars of credit (before the surcharge). Cheap items are not card-charged one by
+   * one (the fixed fee would nearly double them): the buyer tops up at least this much by card, then pays from balance.
+   */
+  OWNLINE_STRIPE_MIN_CREDIT_USD: z.coerce.number().int().min(1).max(1000).default(10),
   PC_BASE_URL: z.string().url().refine(value => {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
@@ -242,6 +258,8 @@ const schema = z.object({
   // Operator-facing time zone: alert timestamps and the default for console day boundaries.
   OWNLINE_TIME_ZONE: z.string().trim().refine(zone => { try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return true; } catch { return false; } },
     'OWNLINE_TIME_ZONE must be an IANA time zone').default('Asia/Shanghai'),
+  // Upstream account (display_name or upstream_accounts.id) backing the public /api/ownline/status telemetry page.
+  OWNLINE_STATUS_ACCOUNT: z.string().trim().min(1).max(120).default('malai'),
   // Operator alerts when the official shop's PinClode connection stops syncing (worker connection watch).
   OWNLINE_OPS_ALERT_EMAIL: z.string().trim().email().optional(),
   OWNLINE_OPS_ALERT_TELEGRAM_CHAT: z.string().trim().regex(/^-?\d{1,20}$/).optional(),
@@ -361,6 +379,9 @@ export class Environment {
     }
     if (Boolean(this.values.SMTP_USER) !== Boolean(this.values.SMTP_PASSWORD)) {
       throw new Error('SMTP_USER and SMTP_PASSWORD must be configured together');
+    }
+    if (this.siteId === 'ownline') {
+      resolveTencentSesConfig(this.values, process.env);
     }
     if (this.siteId === 'ownline' && this.values.OWNLINE_FORWARD_ENABLED && this.values.OWNLINE_FORWARD_MODE === 'real') {
       // Only the encryption key is mandatory. Each channel turns on by itself once its own settings are present:

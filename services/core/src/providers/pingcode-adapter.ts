@@ -6,7 +6,10 @@ const externalId = z.number().int().positive().safe();
 const numberStatus = z.enum(['READY', 'ACTIVE', 'UNAVAILABLE', 'EXPIRED', 'DISABLED']);
 const phone = z.string().regex(/^\+?[0-9]{2,32}$/);
 export const pingCodeNumberSchema = z.object({
-  id: externalId, phoneNumber: phone.optional(), iccid: z.string().optional(), status: numberStatus, expiresAt: time.nullish(),
+  // PinClode adds statuses over time (REPLACED seen 2026-11-27). Anything unknown is simply not usable, so one such
+  // number must not fail the whole snapshot.
+  id: externalId, phoneNumber: phone.optional(), iccid: z.string().optional(),
+  status: numberStatus.or(z.string().min(1).max(40).transform(() => 'UNAVAILABLE' as const)), expiresAt: time.nullish(),
   /** PinClode's cached carrier usage (2026-11 API). Parsed leniently by pingCodeSmsQuota so a shape change never breaks number sync. */
   usage: z.unknown().optional(),
 });

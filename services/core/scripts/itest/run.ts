@@ -24,6 +24,8 @@ import { runOwnlineAnalyticsTests } from './ownline-analytics-cases.js';
 import { runOwnlineOtpCheckoutTests, runOwnlineOtpTests } from './ownline-otp-cases.js';
 import { runOwnlineHeroSmsTests } from './ownline-herosms-cases.js';
 import { runOwnlineStripeTests } from './ownline-stripe-cases.js';
+import { runOwnlinePcW0Tests } from './ownline-pc-w0-cases.js';
+import { runOwnlineW1aReportTests } from './ownline-w1a-report-cases.js';
 import { runOwnlineW1bAdminPricingTests } from './ownline-w1b-admin-pricing-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
@@ -164,6 +166,8 @@ async function main() {
       await runOwnlineOtpCheckoutTests(db, mock);
       await runOwnlineHeroSmsTests(db, mock);
       await runOwnlineStripeTests(db, mock);
+      await runOwnlinePcW0Tests(db, mock);
+      await runOwnlineW1aReportTests(db, mock);
       await runOwnlineW1bAdminPricingTests(db, mock);
     } else await runIntegrationTests(db, mock, shop);
   } finally {

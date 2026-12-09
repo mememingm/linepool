@@ -20,8 +20,10 @@ import { z } from 'zod';
 
 const timestamp = z.string().datetime({ offset: true });
 const uuid = z.string().uuid();
-/** E.164 US number, shown in full on public pages (P5). */
+/** E.164 US number for paid leases/orders and admin/agent consoles. */
 export const ownlinePhoneSchema = z.string().regex(/^\+1[2-9]\d{2}[2-9]\d{6}$/);
+/** Pre-purchase masked US number (+1908*******): reveals only area code until payment completes. */
+export const ownlineMaskedPhoneSchema = z.string().regex(/^\+1[2-9]\d{2}\*{7}$/);
 export const ownlineAreaCodeSchema = z.string().regex(/^[2-9]\d{2}$/);
 
 export const ownlineAnalyticsAuthReasons = ['INVALID_EMAIL', 'PASSWORD_MISMATCH', 'EMAIL_CODE_REQUIRED',
@@ -34,7 +36,7 @@ const campaignTag = z.string().min(1).max(64).regex(/^[\p{L}\d ._-]+$/u)
 const analyticsInvite = z.string().regex(/^[A-Z0-9]{4,16}$/).refine(value => !/^\d{7,}$/.test(value));
 export const ownlineAnalyticsFirstSourceSchema = z.object({
   utm_source: campaignTag.optional(), utm_medium: campaignTag.optional(), utm_campaign: campaignTag.optional(),
-  invite: analyticsInvite.optional(), shop_host: analyticsHost.optional(),
+  invite: analyticsInvite.optional(), shop_host: analyticsHost.optional(), ref_host: analyticsHost.optional(),
 });
 const analyticsPage = z.string().min(1).max(200).transform((input, ctx) => {
   const [path, query = ''] = input.split('#', 1)[0]!.split('?', 2);
@@ -42,7 +44,9 @@ const analyticsPage = z.string().min(1).max(200).transform((input, ctx) => {
   let safe = route;
   if (/^\/buy\/us\/(?:[2-9]\d\d|:area)$/.test(route)) safe = '/buy/us/:area';
   else if (/^\/app\/numbers\/(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|:leaseId)$/i.test(route)) safe = '/app/numbers/:leaseId';
-  else if (!/^(?:\/|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account))?|\/(?:login|register))$/.test(route)) {
+  else if (/^\/c\/(?:[A-Za-z0-9_-]{8,128}|:token)$/.test(route)) safe = '/c/:token';
+  else if (/^\/sms\/(?:[a-z0-9_-]{1,40}|:platform)$/i.test(route)) safe = `/sms/${route.slice(5).toLowerCase()}`;
+  else if (!/^(?:\/|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/otp|\/get|\/sms|\/status|\/terms|\/privacy|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account|otp|support|feedback))?|\/(?:login|register|forgot-password|reset-password))$/.test(route)) {
     ctx.addIssue({ code: 'custom', message: 'Unknown buyer page' });
     return z.NEVER;
   }
@@ -65,8 +69,8 @@ const analyticsPrice = z.number().int().nonnegative().max(2_147_483_647);
 export const ownlineWebAnalyticsEventSchema = z.discriminatedUnion('event', [
   analyticsCommon.extend({ event: z.literal('page_view'), props: z.object({}) }),
   analyticsCommon.extend({ event: z.literal('cta_click'), props: z.object({
-    button: z.enum(['pick_number','claim_trial','login','register']),
-    position: z.enum(['hero','map','pricing','closing','navigation','buyer_home','buyer_navigation']),
+    button: z.enum(['pick_number','claim_trial','login','register','otp','download_app','otp_platform']),
+    position: z.enum(['hero','map','pricing','closing','navigation','buyer_home','buyer_navigation','otp_wall','app_section','get_page']),
   }) }),
   analyticsCommon.extend({ event: z.literal('area_select'), props: z.object({ area: ownlineAreaCodeSchema }) }),
   analyticsCommon.extend({ event: z.literal('number_view'), props: z.object({
@@ -122,8 +126,8 @@ export const ownlineErrorCodes = [
 ] as const;
 export const ownlineErrorCodeSchema = z.enum(ownlineErrorCodes);
 export type OwnlineErrorCode = z.infer<typeof ownlineErrorCodeSchema>;
-/** `NUMBER_TAKEN` carries up to five same-area alternatives (P6). */
-export const ownlineNumberTakenDetailsSchema = z.object({ alternatives: z.array(z.object({ id: uuid, number: ownlinePhoneSchema })).max(5) });
+/** `NUMBER_TAKEN` carries up to five same-area alternatives (masked until purchase). */
+export const ownlineNumberTakenDetailsSchema = z.object({ alternatives: z.array(z.object({ id: uuid, number: ownlineMaskedPhoneSchema })).max(5) });
 export const ownlineErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }) });
 
 // ---------------------------------------------------------------- shared views
@@ -180,7 +184,7 @@ export const ownlinePickSchema = z.object({ numberId: z.string().uuid() });
 export const ownlineNumbersQuerySchema = ownlinePageQuerySchema.extend({ country: ownlineCountrySchema.default('us'), area: ownlineAreaCodeSchema.optional(),
   /** Digits that must appear somewhere in the 10-digit local number (lucky-number search). */
   digits: z.string().regex(/^\d{1,7}$/).optional() });
-export const ownlinePublicNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema, planDays: z.array(ownlinePlanDaysSchema).min(1),
+export const ownlinePublicNumberSchema = z.object({ id: uuid, number: ownlineMaskedPhoneSchema, area: ownlineAreaCodeSchema, planDays: z.array(ownlinePlanDaysSchema).min(1),
   /** PC-aligned shops: remaining days sold as the first period and its price. */
   firstDays: z.number().int().positive().nullable().optional(), fromPoints: z.number().int().positive().nullable().optional() }).strict();
 export type OwnlinePublicNumber = z.infer<typeof ownlinePublicNumberSchema>;
@@ -195,7 +199,7 @@ export type OwnlineNumberOffer = z.infer<typeof ownlineNumberOfferSchema>;
 export const ownlineHoldInputSchema = z.strictObject({ numberId: uuid });
 export type OwnlineHoldInput = z.infer<typeof ownlineHoldInputSchema>;
 export const ownlineHoldSchema = z.object({
-  id: uuid, numberId: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema,
+  id: uuid, numberId: uuid, number: ownlineMaskedPhoneSchema, area: ownlineAreaCodeSchema,
   expiresAt: timestamp, plans: z.array(ownlinePlanSchema), quota: ownlineQuotaSchema,
 });
 export type OwnlineHold = z.infer<typeof ownlineHoldSchema>;
@@ -402,6 +406,8 @@ export const ownlineRechargeOverviewSchema = z.object({
   stripeAvailable: z.boolean().optional(),
   /** Card surcharge rate, present with `stripeAvailable`: preview with ownlineCardCharge(credit, stripeFee). */
   stripeFee: ownlineCardFeeRateSchema.optional(),
+  /** Smallest card credit in cents (before surcharge), present with `stripeAvailable`; cheaper items pay from balance. */
+  stripeMinMinor: z.number().int().positive().optional(),
 });
 export type OwnlineRechargeOverview = z.infer<typeof ownlineRechargeOverviewSchema>;
 export const ownlineRechargeOrderSchema = rechargeRecordSchema.extend({
@@ -467,8 +473,48 @@ export const ownlineAgentNumberSchema = z.object({ id: uuid, number: ownlinePhon
   unavailableReason: ownlineUnavailableReasonSchema.nullable(), pcExpiresAt: timestamp.nullable(), listed: z.boolean(),
   /** The current owner's public user number (U100053) while the number is leased or held; never their email or name. */
   ownerPublicNo: z.string().nullable() });
-export const ownlineAgentNumbersSchema = z.object({ items: z.array(ownlineAgentNumberSchema),
-  syncProblem: z.string().nullable().optional(), lastSyncedAt: timestamp.nullable().optional() });
+export const ownlineAgentNumberAreaSummarySchema = z.object({
+  area: z.string(),
+  total: z.number().int().nonnegative(),
+  available: z.number().int().nonnegative(),
+});
+export const ownlineAgentNumbersSummarySchema = z.object({
+  total: z.number().int().nonnegative(),
+  counts: z.record(ownlineNumberStatusSchema, z.number().int().nonnegative()),
+  listedCount: z.number().int().nonnegative(),
+  unlistedAvailableCount: z.number().int().nonnegative(),
+  expiringSoon: z.number().int().nonnegative(),
+  pcExpiringSoon: z.number().int().nonnegative(),
+  areas: z.array(ownlineAgentNumberAreaSummarySchema),
+});
+export type OwnlineAgentNumbersSummary = z.infer<typeof ownlineAgentNumbersSummarySchema>;
+export const ownlineAgentNumbersQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+  status: z.union([ownlineNumberStatusSchema, z.literal('SOON')]).optional(),
+  area: ownlineAreaCodeSchema.optional(),
+  listed: z.enum(['true', 'false']).optional(),
+  soldOnly: z.enum(['true', 'false']).optional(),
+  search: z.string().trim().max(40).optional(),
+  sort: z.enum(['number', 'expiry', 'pc_expiry']).default('number'),
+  numberId: uuid.optional(),
+});
+export type OwnlineAgentNumbersQuery = z.input<typeof ownlineAgentNumbersQuerySchema>;
+export const ownlineAgentNumbersSchema = z.object({
+  items: z.array(ownlineAgentNumberSchema),
+  pagination: paginationSchema.optional(),
+  summary: ownlineAgentNumbersSummarySchema.optional(),
+  selectedNumber: ownlineAgentNumberSchema.nullable().optional(),
+  syncProblem: z.string().nullable().optional(),
+  lastSyncedAt: timestamp.nullable().optional(),
+});
+export type OwnlineAgentNumbersResponse = z.infer<typeof ownlineAgentNumbersSchema>;
+export const ownlineAgentNumbersSummaryResponseSchema = z.object({
+  summary: ownlineAgentNumbersSummarySchema,
+  syncProblem: z.string().nullable().optional(),
+  lastSyncedAt: timestamp.nullable().optional(),
+});
+export type OwnlineAgentNumbersSummaryResponse = z.infer<typeof ownlineAgentNumbersSummaryResponseSchema>;
 /** GET /api/ownline/agent/shop ; PATCH /api/ownline/agent/shop */
 export const ownlineShopThemeSchema = z.enum(['teal', 'ink', 'amber', 'rose', 'violet', 'slate']);
 export const ownlineShopProfileInputSchema = z.strictObject({
@@ -577,12 +623,96 @@ export const ownlineShopShowcaseSchema = ownlineShopBrandSchema.extend({
 export type OwnlineShopShowcase = z.infer<typeof ownlineShopShowcaseSchema>;
 
 // ---------------------------------------------------------------- admin (admin session)
-/** GET /api/ownline/admin/overview */
+/** GET /api/ownline/admin/overview ; GET /api/ownline/admin/overview/series */
+export const ownlineAdminOverviewQuerySchema = z.object({
+  days: z.coerce.number().int().min(1).max(90).default(30),
+  tz: z.string().trim().min(1).max(64).optional(),
+});
+export type OwnlineAdminOverviewQuery = z.input<typeof ownlineAdminOverviewQuerySchema>;
+export const ownlineAdminOverviewDailySchema = z.object({
+  day: z.iso.date(),
+  orders: z.number().int().nonnegative(),
+  rentals: z.number().int().nonnegative(),
+  renewals: z.number().int().nonnegative(),
+  otp: z.number().int().nonnegative(),
+  holdExtends: z.number().int().nonnegative(),
+  packs: z.number().int().nonnegative(),
+  cashRecharged: z.number().int().nonnegative(),
+  usdtPoints: z.number().int().nonnegative(),
+  stripePoints: z.number().int().nonnegative(),
+  stripeFeeMinor: z.number().int().nonnegative(),
+  cashSpent: z.number().int().nonnegative(),
+  bonusGranted: z.number().int().nonnegative(),
+  bonusSpent: z.number().int().nonnegative(),
+  orderRefundedPoints: z.number().int().nonnegative(),
+  orderRefundedCount: z.number().int().nonnegative(),
+  disputePoints: z.number().int().nonnegative(),
+  disputeCount: z.number().int().nonnegative(),
+});
+export type OwnlineAdminOverviewDaily = z.infer<typeof ownlineAdminOverviewDailySchema>;
+export const ownlineAdminFinanceSummarySchema = z.object({
+  cashRecharged: z.object({
+    totalPoints: z.number().int().nonnegative(),
+    usdtPoints: z.number().int().nonnegative(),
+    stripePoints: z.number().int().nonnegative(),
+    stripeFeeMinor: z.number().int().nonnegative(),
+    count: z.number().int().nonnegative(),
+  }),
+  cashSpent: z.object({
+    points: z.number().int().nonnegative(),
+    orders: z.number().int().nonnegative(),
+  }),
+  bonus: z.object({
+    grantedPoints: z.number().int().nonnegative(),
+    spentPoints: z.number().int().nonnegative(),
+  }),
+  orderRefunded: z.object({
+    points: z.number().int().nonnegative(),
+    count: z.number().int().nonnegative(),
+  }),
+  disputes: z.object({
+    points: z.number().int().nonnegative(),
+    count: z.number().int().nonnegative(),
+    disabledUsers: z.number().int().nonnegative(),
+  }),
+});
+export type OwnlineAdminFinanceSummary = z.infer<typeof ownlineAdminFinanceSummarySchema>;
+export const ownlineAdminOrderKindMixSchema = z.object({
+  RENT: z.number().int().nonnegative(),
+  RENEW: z.number().int().nonnegative(),
+  OTP: z.number().int().nonnegative(),
+  HOLD_EXTEND: z.number().int().nonnegative(),
+  SMS_PACK: z.number().int().nonnegative(),
+});
+export type OwnlineAdminOrderKindMix = z.infer<typeof ownlineAdminOrderKindMixSchema>;
+export const ownlineAdminOverviewSeriesSchema = z.object({
+  days: z.number().int().min(1).max(90),
+  tz: z.string(),
+  daily: z.array(ownlineAdminOverviewDailySchema),
+  finance: ownlineAdminFinanceSummarySchema,
+  kinds: ownlineAdminOrderKindMixSchema,
+});
+export type OwnlineAdminOverviewSeries = z.infer<typeof ownlineAdminOverviewSeriesSchema>;
 export const ownlineAdminOverviewSchema = z.object({
-  today: z.object({ rentals: z.number().int(), renewals: z.number().int(), packs: z.number().int(), points: z.number().int() }),
+  today: z.object({
+    rentals: z.number().int(),
+    renewals: z.number().int(),
+    packs: z.number().int(),
+    points: z.number().int(),
+    otp: z.number().int().nonnegative().optional(),
+    holdExtends: z.number().int().nonnegative().optional(),
+    cashSpent: z.number().int().nonnegative().optional(),
+    bonusSpent: z.number().int().nonnegative().optional(),
+    cashRecharged: z.number().int().nonnegative().optional(),
+  }),
   numbers: z.record(ownlineNumberStatusSchema, z.number().int()),
   expiringSoon: z.number().int(), stockProcessing: z.number().int(), deliveryFailed: z.number().int(),
   recentOrders: z.array(ownlineOrderSchema.extend({ buyer: z.string() })),
+  tz: z.string().optional(),
+  days: z.number().int().min(1).max(90).optional(),
+  daily: z.array(ownlineAdminOverviewDailySchema).optional(),
+  finance: ownlineAdminFinanceSummarySchema.optional(),
+  kinds: ownlineAdminOrderKindMixSchema.optional(),
 });
 export type OwnlineAdminOverview = z.infer<typeof ownlineAdminOverviewSchema>;
 export const ownlineAdminNumbersQuerySchema = ownlinePageQuerySchema.extend({ status: ownlineNumberStatusSchema.optional(), search: z.string().trim().max(40).optional() });
@@ -731,6 +861,34 @@ export type OwnlinePurchaseOrder = z.infer<typeof ownlinePurchaseOrderSchema>;
 export const ownlinePurchaseOrdersSchema = z.object({ items: z.array(ownlinePurchaseOrderSchema), nextCursor: z.string().nullable() });
 export type OwnlinePurchaseOrders = z.infer<typeof ownlinePurchaseOrdersSchema>;
 
+export const ownlinePublicStatusSchema = z.object({
+  online: z.boolean(),
+  updatedAt: z.string(),
+  lastSyncedAt: z.string().nullable(),
+  latestMessageAt: z.string().nullable(),
+  timeZone: z.string(),
+  activeNumbers: z.number().int().nonnegative(),
+  totals: z.object({
+    lastHour: z.number().int().nonnegative(),
+    today: z.number().int().nonnegative(),
+    last24h: z.number().int().nonnegative(),
+    last7d: z.number().int().nonnegative(),
+    last30d: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  }),
+  hourly: z.array(z.object({ hour: z.string(), count: z.number().int().nonnegative() })),
+  daily: z.array(z.object({ day: z.string(), count: z.number().int().nonnegative() })),
+  topServices: z.array(z.object({ name: z.string(), slug: z.string().nullable(), count: z.number().int().positive() })),
+  recent: z.array(z.object({
+    id: z.string(),
+    service: z.string().nullable(),
+    area: z.string(),
+    hasCode: z.boolean(),
+    receivedAt: z.string(),
+  })),
+});
+export type OwnlinePublicStatus = z.infer<typeof ownlinePublicStatusSchema>;
+
 // ---------------------------------------------------------------- response envelopes
 export const ownlineResponses = {
   purchasePlans: data(ownlinePurchasePlansSchema), purchaseQuote: data(ownlinePurchaseQuoteSchema),
@@ -738,6 +896,7 @@ export const ownlineResponses = {
   pcWebhooks: data(ownlinePcWebhooksSchema), agentPcWebhook: data(ownlineAgentPcWebhookSchema),
   account: data(accountSchema), accountProfile: data(accountSchema),
   catalogSummary: data(ownlineCatalogSummarySchema), areas: data(ownlineAreasSchema), numbers: data(ownlineNumbersPageSchema), tierStock: data(ownlineTierStockSchema), pick: data(ownlinePickSchema),
+  publicStatus: data(ownlinePublicStatusSchema),
   numberOffer: data(ownlineNumberOfferSchema), hold: data(ownlineHoldSchema), currentHold: data(ownlineHoldSchema.nullable()),
   holdRelease: data(ownlineHoldReleaseSchema), order: data(ownlineOrderSchema), orders: data(ownlineOrdersPageSchema),
   leases: data(ownlineLeasesSchema), leaseDetail: data(ownlineLeaseDetailSchema), messages: data(ownlineMessagesPageSchema),
@@ -746,8 +905,8 @@ export const ownlineResponses = {
   rechargeOverview: data(ownlineRechargeOverviewSchema), rechargeOrder: data(ownlineRechargeOrderSchema), otpCheckout: data(ownlineOtpCheckoutSchema),
   rechargeRecords: ownlineRechargeRecordsSchema, adminRecharges: ownlineAdminRechargesSchema,
   points: data(ownlinePointsSchema), stockOrder: data(ownlineStockOrderSchema), stockOrders: data(ownlineStockOrdersSchema),
-  agentNumbers: data(ownlineAgentNumbersSchema), agentShop: data(ownlineAgentShopSchema), shopShowcase: data(ownlineShopShowcaseSchema),
-  adminOverview: data(ownlineAdminOverviewSchema), adminNumbers: data(ownlineAdminNumbersPageSchema), adminNumber: data(ownlineAdminNumberSchema),
+  agentNumbers: data(ownlineAgentNumbersSchema), agentNumbersSummary: data(ownlineAgentNumbersSummaryResponseSchema), agentShop: data(ownlineAgentShopSchema), shopShowcase: data(ownlineShopShowcaseSchema),
+  adminOverview: data(ownlineAdminOverviewSchema), adminOverviewSeries: data(ownlineAdminOverviewSeriesSchema), adminNumbers: data(ownlineAdminNumbersPageSchema), adminNumber: data(ownlineAdminNumberSchema),
   adminOrders: data(ownlineAdminOrdersPageSchema), adminStockOrders: data(ownlineAdminStockOrdersSchema), adminUsers: data(ownlineAdminUsersPageSchema),
   pointsGrant: data(ownlinePointsGrantResultSchema), adminShops: data(ownlineAdminShopsSchema), adminShop: data(ownlineAdminShopSchema),
   adminDeliveries: data(ownlineAdminDeliveriesPageSchema),
@@ -760,15 +919,22 @@ export const ownlineResponses = {
   forwardTest: data(ownlineForwardTestSchema),
 } as const;
 
-// Official buyer web analytics. Dates are inclusive UTC calendar dates, weeks begin on Monday.
+// Official buyer web analytics. Dates are inclusive calendar dates in the chosen timezone (default Asia/Shanghai).
 const analyticsDay = z.iso.date().refine(day => !day.startsWith('0000'));
+export const analyticsTzSchema = z.enum(['Asia/Shanghai', 'UTC']).default('Asia/Shanghai');
+export type AnalyticsTz = z.output<typeof analyticsTzSchema>;
+function todayInTz(tz: AnalyticsTz): string {
+  const shift = tz === 'Asia/Shanghai' ? 8 * 3600000 : 0;
+  return new Date(Date.now() + shift).toISOString().slice(0, 10);
+}
 export const ownlineAnalyticsQuerySchema = z.strictObject({
   from: analyticsDay.optional(), to: analyticsDay.optional(),
   interval: z.enum(['day', 'week']).default('day'), source: z.string().trim().min(1).max(255).optional(),
-  /** Web report: drop admin, demo and configured test accounts (and the browsers they signed in on). Default exclude. */
+  /** Drop admin, demo, configured test emails (and dev/emulator installs for app). Default exclude. */
   internal: z.enum(['exclude', 'include']).default('exclude'),
+  tz: analyticsTzSchema,
 }).transform(query => {
-  const to = query.to ?? new Date().toISOString().slice(0, 10);
+  const to = query.to ?? todayInTz(query.tz);
   const from = query.from ?? new Date(Math.max(Date.parse('0001-01-01'), Date.parse(to) - 6 * 86400000)).toISOString().slice(0, 10);
   return { ...query, from, to };
 }).refine(({ from, to }) => from <= to && Date.parse(to) - Date.parse(from) < 90 * 86400000,
@@ -810,9 +976,10 @@ const analyticsFunnelStep = z.enum(['visit', 'pick', 'number_view', 'number_hold
 export const ownlineAnalyticsPeopleQuerySchema = z.strictObject({
   from: analyticsDay.optional(), to: analyticsDay.optional(), source: z.string().trim().min(1).max(255).optional(),
   internal: z.enum(['exclude', 'include']).default('exclude'),
+  tz: analyticsTzSchema,
   step: analyticsFunnelStep, mode: z.enum(['stopped', 'reached']).default('stopped'),
 }).transform(query => {
-  const to = query.to ?? new Date().toISOString().slice(0, 10);
+  const to = query.to ?? todayInTz(query.tz);
   const from = query.from ?? new Date(Date.parse(to) - 6 * 86400000).toISOString().slice(0, 10);
   return { ...query, from, to };
 }).refine(({ from, to }) => from <= to && Date.parse(to) - Date.parse(from) < 90 * 86400000,
@@ -835,7 +1002,7 @@ export const ownlineAnalyticsPeopleSchema = z.object({
 });
 export type OwnlineAnalyticsPeople = z.infer<typeof ownlineAnalyticsPeopleSchema>;
 export const ownlineAnalyticsTimelineQuerySchema = z.strictObject({
-  person: z.string().trim().min(1).max(64), from: analyticsDay, to: analyticsDay,
+  person: z.string().trim().min(1).max(64), from: analyticsDay, to: analyticsDay, tz: analyticsTzSchema,
 });
 export const ownlineAnalyticsTimelineSchema = z.object({
   events: z.array(z.object({ at: z.string(), event: z.string(), page: z.string().nullable(), kind: z.string().nullable(),
@@ -855,12 +1022,15 @@ export const ownlineAppEventNames = [
   'app_install', 'app_open', 'app_background', 'screen_view', 'app_error',
   // sign-in
   'auth_submit', 'auth_fail',
-  // getting a number
-  'pack_swipe', 'pack_open', 'pack_fail', 'pick_hold', 'topup_prompt',
+  // getting a number & top-up
+  'pack_swipe', 'pack_open', 'pack_fail', 'pick_hold', 'pick_area_filter', 'topup_prompt',
+  'topup_method_select', 'topup_min_blocked', 'topup_submit', 'topup_external_open', 'topup_resume_check', 'topup_fail', 'topup_cancel',
+  // renewing & quota
+  'renew_submit', 'renew_fail', 'quota_refresh',
   // using a number
-  'wait_start', 'code_arrive', 'code_copy', 'number_copy',
-  // notifications
-  'notify_shown', 'notify_missed',
+  'wait_start', 'code_arrive', 'code_copy', 'number_copy', 'number_detail_open',
+  // notifications & permissions
+  'notify_shown', 'notify_missed', 'permission_prompt',
   // card faces and preferences
   'face_set', 'theme_set', 'lang_set',
   // growth and support
@@ -890,8 +1060,10 @@ export const ownlineAppAnalyticsBatchSchema = z.strictObject({
 });
 export type OwnlineAppAnalyticsBatch = z.infer<typeof ownlineAppAnalyticsBatchSchema>;
 
+export const ownlineAppFunnelStepSchema = z.enum(['install', 'signed_in', 'shop_view', 'got_number', 'wait_start', 'first_code', 'code_copy']);
+export type OwnlineAppFunnelStep = z.infer<typeof ownlineAppFunnelStepSchema>;
 const appFunnel = z.array(z.object({
-  step: z.enum(['install', 'signed_in', 'shop_view', 'got_number', 'wait_start', 'first_code', 'code_copy']),
+  step: ownlineAppFunnelStepSchema,
   people: analyticsCount, conversion: z.number().min(0).max(1).nullable(),
 }));
 const deliveryCounts = z.object({ shown: analyticsCount, missed: analyticsCount, rate: z.number().min(0).max(1).nullable() });
@@ -905,7 +1077,7 @@ export const ownlineAppAnalyticsReportSchema = z.object({
     activeUsers: analyticsCount, sessions: analyticsCount })),
   /** Installs first seen in the range, followed to the end of the range. */
   funnel: appFunnel,
-  /** Of those installs, how many opened the app again on day 1 / day 7 (UTC), among those old enough to have one. */
+  /** Of those installs, how many opened the app again on day 1 / day 7, among those old enough to have one. */
   retention: z.object({ d1: analyticsCount, d1Eligible: analyticsCount, d7: analyticsCount, d7Eligible: analyticsCount }),
   screens: z.array(z.object({ screen: z.string(), views: analyticsCount, installs: analyticsCount })),
   packs: z.array(z.object({ tier: z.string(), swipes: analyticsCount, opens: analyticsCount, fails: analyticsCount })),
@@ -920,5 +1092,170 @@ export const ownlineAppAnalyticsReportSchema = z.object({
   preferences: z.object({ dark: analyticsCount, light: analyticsCount, zh: analyticsCount, en: analyticsCount }),
   failures: z.array(z.object({ event: z.string(), reason: z.string(), count: analyticsCount })),
   errors: z.array(z.object({ kind: z.string(), count: analyticsCount, installs: analyticsCount })),
+  internalExcluded: analyticsCount.optional(),
 });
 export type OwnlineAppAnalyticsReportData = z.infer<typeof ownlineAppAnalyticsReportSchema>;
+
+export const ownlineAppAnalyticsPeopleQuerySchema = z.strictObject({
+  from: analyticsDay.optional(), to: analyticsDay.optional(),
+  internal: z.enum(['exclude', 'include']).default('exclude'),
+  tz: analyticsTzSchema,
+  step: ownlineAppFunnelStepSchema, mode: z.enum(['stopped', 'reached']).default('stopped'),
+}).transform(query => {
+  const to = query.to ?? todayInTz(query.tz);
+  const from = query.from ?? new Date(Date.parse(to) - 6 * 86400000).toISOString().slice(0, 10);
+  return { ...query, from, to };
+}).refine(({ from, to }) => from <= to && Date.parse(to) - Date.parse(from) < 90 * 86400000,
+  { message: 'Select up to 90 consecutive calendar days', path: ['from'] });
+export type OwnlineAppAnalyticsPeopleQuery = z.input<typeof ownlineAppAnalyticsPeopleQuerySchema>;
+export const ownlineAppAnalyticsPeopleSchema = z.object({
+  total: analyticsCount,
+  people: z.array(z.object({
+    installId: z.string(), userId: z.string().nullable(), publicNo: z.string().nullable(), email: z.string().nullable(),
+    internal: z.boolean(), version: z.string().nullable(), maker: z.string().nullable(), lang: z.string().nullable(),
+    notifyOn: z.boolean().nullable(), batteryExempt: z.boolean().nullable(),
+    firstSeen: z.string(), lastSeen: z.string(), sessions: analyticsCount, events: analyticsCount,
+    furthest: ownlineAppFunnelStepSchema, screens: z.array(z.string()),
+    ip: z.string().nullable().optional(), country: z.string().nullable().optional(), geo: ownlineIpGeoSchema.nullable().optional(),
+  })),
+});
+export type OwnlineAppAnalyticsPeople = z.infer<typeof ownlineAppAnalyticsPeopleSchema>;
+export const ownlineAppAnalyticsTimelineQuerySchema = z.strictObject({
+  installId: uuid, from: analyticsDay, to: analyticsDay, tz: analyticsTzSchema,
+});
+
+// Admin User 360° Insights, Cohort Retention, Number Utilization & OTP Performance
+export const ownlineAdminInsightsUsersQuerySchema = z.strictObject({
+  search: z.string().trim().max(120).optional(),
+  segment: z.enum(['all', 'active_lease', 'zero_sms_lease', 'trial_unpaid', 'has_balance', 'active_7d', 'has_app', 'expiring_soon']).default('all'),
+  sort: z.enum(['last_active', 'spend', 'joined', 'leases', 'sms']).default('last_active'),
+  internal: z.enum(['exclude', 'include']).default('exclude'),
+  tz: analyticsTzSchema,
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).max(10000).default(0),
+});
+export type OwnlineAdminInsightsUsersQuery = z.input<typeof ownlineAdminInsightsUsersQuerySchema>;
+
+export const ownlineAdminInsightsUserItemSchema = z.object({
+  id: z.string(), publicNo: z.string(), email: z.string(), displayName: z.string(), status: z.string(),
+  shopId: z.string().nullable(), shopName: z.string(), internal: z.boolean(), createdAt: z.string(),
+  balance: z.number().int(), bonusBalance: z.number().int(), cashRecharged: z.number().int(), totalSpend: z.number().int(),
+  activeLeases: analyticsCount, totalLeases: analyticsCount, usedLeases: analyticsCount,
+  smsTotal: analyticsCount, codeTotal: analyticsCount, renewals: analyticsCount, otpOrders: analyticsCount,
+  trialClaimed: z.boolean(), channels: z.enum(['web', 'app', 'both', 'none']),
+  appVersion: z.string().nullable(), appMaker: z.string().nullable(), notifyOn: z.boolean().nullable(),
+  activeDays7d: analyticsCount, activeDays30d: analyticsCount,
+  lastActiveAt: z.string().nullable(), lastActiveChannel: z.enum(['web', 'app']).nullable(),
+  source: z.string().nullable(),
+});
+export type OwnlineAdminInsightsUserItem = z.infer<typeof ownlineAdminInsightsUserItemSchema>;
+
+export const ownlineAdminInsightsUsersSchema = z.object({
+  summary: z.object({
+    totalUsers: analyticsCount, active7dUsers: analyticsCount, usersWithActiveLease: analyticsCount,
+    paidUsers: analyticsCount, appUsers: analyticsCount, totalBalance: z.number().int(),
+    totalCashRecharged: z.number().int(), totalSpend: z.number().int(),
+  }),
+  total: analyticsCount,
+  items: z.array(ownlineAdminInsightsUserItemSchema),
+});
+export type OwnlineAdminInsightsUsers = z.infer<typeof ownlineAdminInsightsUsersSchema>;
+
+export const ownlineAdminUserDetailSchema = z.object({
+  user: ownlineAdminInsightsUserItemSchema.extend({
+    batteryExempt: z.boolean().nullable(),
+    lastIp: z.string().nullable(), lastCountry: z.string().nullable(), lastGeo: ownlineIpGeoSchema.nullable(),
+  }),
+  dailyActivity: z.array(z.object({
+    day: analyticsDay, web: z.boolean(), app: z.boolean(), sms: analyticsCount, orders: analyticsCount,
+  })),
+  leases: z.array(z.object({
+    id: z.string(), number: z.string(), area: z.string().nullable(), status: z.string(), isTrial: z.boolean(),
+    startedAt: z.string(), expiresAt: z.string(), holdUntil: z.string(), renewals: analyticsCount,
+    smsCount: analyticsCount, codeCount: analyticsCount, sms7d: analyticsCount, lastSmsAt: z.string().nullable(),
+    quotaUsed: analyticsCount.nullable(), quotaTotal: analyticsCount.nullable(),
+    appNumberCopies: analyticsCount, appCodeCopies: analyticsCount,
+    topServices: z.array(z.object({ service: z.string(), count: analyticsCount })),
+    health: z.enum(['active', 'low', 'zero_sms', 'quota_low', 'ended']),
+  })),
+  otpSummary: z.object({
+    total: analyticsCount, received: analyticsCount, failed: analyticsCount, waiting: analyticsCount, spent: z.number().int(),
+  }),
+  rechargeSummary: z.object({
+    totalCount: analyticsCount, paidCount: analyticsCount, paidAmount: z.number().int(),
+    stripeCount: analyticsCount, stripePaid: analyticsCount, epusdtCount: analyticsCount, epusdtPaid: analyticsCount,
+  }),
+  timeline: z.array(z.object({
+    at: z.string(), channel: z.enum(['web', 'app']), kind: z.string().nullable(), event: z.string(),
+    page: z.string().nullable(), device: z.string().nullable(), props: z.record(z.string(), z.unknown()),
+    ip: z.string().nullable(), country: z.string().nullable(), geo: ownlineIpGeoSchema.nullable(),
+  })),
+});
+export type OwnlineAdminUserDetail = z.infer<typeof ownlineAdminUserDetailSchema>;
+
+export const ownlineAnalyticsInsightsQuerySchema = z.strictObject({
+  days: z.coerce.number().int().refine(v => v === 30 || v === 60 || v === 90, 'days must be 30, 60 or 90').default(30),
+  cohortBy: z.enum(['signup', 'first_order', 'app_install']).default('signup'),
+  metric: z.enum(['visit', 'business']).default('visit'),
+  internal: z.enum(['exclude', 'include']).default('exclude'),
+  tz: analyticsTzSchema,
+});
+export type OwnlineAnalyticsInsightsQuery = z.input<typeof ownlineAnalyticsInsightsQuerySchema>;
+
+export const ownlineAnalyticsInsightsSchema = z.object({
+  cohorts: z.array(z.object({
+    start: analyticsDay, size: analyticsCount,
+    d1: analyticsCount, d1Eligible: analyticsCount,
+    d3: analyticsCount, d3Eligible: analyticsCount,
+    d7: analyticsCount, d7Eligible: analyticsCount,
+    d14: analyticsCount, d14Eligible: analyticsCount,
+    d30: analyticsCount, d30Eligible: analyticsCount,
+  })),
+  renewals: z.object({
+    expiredLeases: analyticsCount, renewedLeases: analyticsCount, heldOnlyLeases: analyticsCount, churnedLeases: analyticsCount,
+    rate: z.number().min(0).max(1).nullable(),
+    withSmsExpired: analyticsCount, withSmsRenewed: analyticsCount,
+    zeroSmsExpired: analyticsCount, zeroSmsRenewed: analyticsCount,
+    byTier: z.array(z.object({ tier: z.string(), expired: analyticsCount, renewed: analyticsCount, rate: z.number().min(0).max(1).nullable() })),
+  }),
+  numberUtilization: z.object({
+    totalLeased: analyticsCount, withSms: analyticsCount, active7d: analyticsCount, zeroSmsOver24h: analyticsCount,
+    avgSmsPerActive: z.number().nonnegative(),
+    quotaBuckets: z.array(z.object({ bucket: z.string(), count: analyticsCount })),
+    idleLeases: z.array(z.object({
+      leaseId: z.string(), number: z.string(), userId: z.string(), userPublicNo: z.string(), userEmail: z.string(),
+      startedAt: z.string(), expiresAt: z.string(), hoursSinceStart: analyticsCount, isTrial: z.boolean(),
+    })),
+  }),
+  otp: z.object({
+    totalOrders: analyticsCount, received: analyticsCount, failed: analyticsCount, waiting: analyticsCount,
+    successRate: z.number().min(0).max(1).nullable(),
+    p50Seconds: analyticsSeconds.nullable(), p90Seconds: analyticsSeconds.nullable(),
+    repeatBuyers: analyticsCount, totalBuyers: analyticsCount,
+    byPlatform: z.array(z.object({
+      platformId: z.string(), platformName: z.string(), total: analyticsCount, received: analyticsCount, failed: analyticsCount,
+      successRate: z.number().min(0).max(1).nullable(), p50Seconds: analyticsSeconds.nullable(),
+    })),
+  }),
+});
+export type OwnlineAnalyticsInsights = z.infer<typeof ownlineAnalyticsInsightsSchema>;
+
+export const ownlineCohortPeopleQuerySchema = z.strictObject({
+  cohortBy: z.enum(['signup', 'first_order', 'app_install']).default('signup'),
+  metric: z.enum(['visit', 'business']).default('visit'),
+  cohortStart: analyticsDay,
+  dayOffset: z.coerce.number().int().refine(v => [1, 3, 7, 14, 30].includes(v), 'Invalid dayOffset'),
+  state: z.enum(['retained', 'churned']).default('retained'),
+  internal: z.enum(['exclude', 'include']).default('exclude'),
+  tz: analyticsTzSchema,
+});
+export type OwnlineCohortPeopleQuery = z.input<typeof ownlineCohortPeopleQuerySchema>;
+export const ownlineCohortPeopleSchema = z.object({
+  total: analyticsCount,
+  people: z.array(z.object({
+    id: z.string(), kind: z.enum(['user', 'install']), publicNo: z.string().nullable(), email: z.string().nullable(),
+    joinedAt: z.string(), lastActiveAt: z.string().nullable(), activeLeases: analyticsCount, smsTotal: analyticsCount,
+    totalSpend: z.number().int(),
+  })),
+});
+export type OwnlineCohortPeople = z.infer<typeof ownlineCohortPeopleSchema>;

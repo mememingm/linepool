@@ -23,6 +23,8 @@ export type OwnlineOtpPlatform = z.infer<typeof ownlineOtpPlatformSchema>;
 export const ownlineOtpOrderInputSchema = z.strictObject({
   platformId: ownlineOtpPlatformIdSchema,
   quoteVersion: z.number().int().positive(),
+  /** Omitted = the main gateway; STRIPE = one-time card Checkout for this order. */
+  paymentMethod: z.enum(['USDT', 'STRIPE']).optional(),
 });
 export type OwnlineOtpOrderInput = z.infer<typeof ownlineOtpOrderInputSchema>;
 

@@ -114,7 +114,10 @@ export class OwnlineAnalytics {
     };
     const rows = await Promise.all(events.map(async event => {
       const firstSource = event.first_source ? { ...event.first_source } : null;
-      if (firstSource?.shop_host && !await verifiedHost(firstSource.shop_host)) delete firstSource.shop_host;
+      if (firstSource?.shop_host && !await verifiedHost(firstSource.shop_host)) {
+        if (!firstSource.ref_host) firstSource.ref_host = firstSource.shop_host;
+        delete firstSource.shop_host;
+      }
       return {
         event: event.event, page: event.page, user_id: session?.user.id ?? null, visitor_id: event.visitor_id,
         session_id: event.session_id, referrer_host: event.referrer_host ?? null, first_source: firstSource,

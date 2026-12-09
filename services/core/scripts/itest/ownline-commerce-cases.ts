@@ -249,9 +249,14 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
 
     const first = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '213', limit: 1 }));
     assert.equal(first.items.length, 1);
+    assert.match(first.items[0]!.number, /^\+1213\*{7}$/);
     const firstCursor = required(first.nextCursor, 'a second 213 page is expected');
+    assert.ok(!Buffer.from(firstCursor, 'base64url').toString('utf8').includes(fixtures.numbers.lock.number.slice(5)));
     const second = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '213', limit: 1, cursor: firstCursor }));
     assert.notEqual(second.items[0]?.id, first.items[0]?.id);
+    // Searching hidden local digits must never match or reveal masked numbers.
+    const hiddenProbe = ownlineNumbersPageSchema.parse(await catalog.numbers(fixtures.shopId, { area: '213', digits: fixtures.numbers.lock.number.slice(-4), limit: 20 }));
+    assert.equal(hiddenProbe.items.length, 0);
   });
 
   await test('OWC2 new rentals accept enabled plans on unexpired PC resources and reject expired numbers', async () => {

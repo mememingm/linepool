@@ -32,7 +32,7 @@ export class OwnlineOtpIntents {
 
   async read(userId: string, intentId: string) {
     const { rows: [row] } = await this.db.query<IntentRow>(`SELECT i.*,r.status AS recharge_status FROM ownline_otp_intents i
-      JOIN recharge_orders r ON r.id=i.recharge_id WHERE i.id=$1 AND i.user_id=$2`, [intentId, userId]);
+      JOIN recharge_orders r ON r.id=i.recharge_id WHERE (i.id=$1 OR i.recharge_id=$1) AND i.user_id=$2`, [intentId, userId]);
     if (!row) throw new ApiFailure(404, 'OTP_ORDER_NOT_FOUND', 'Checkout not found');
     return row;
   }
@@ -59,7 +59,12 @@ export class OwnlineOtpIntents {
       return { ...intent, status: 'ORDERED', order_id: order.id };
     } catch (error) {
       if (!(error instanceof ApiFailure) || error.getStatus() !== 409) throw error;
-      const code = (error.getResponse() as { error?: { code?: string } }).error?.code ?? 'OTP_UNAVAILABLE';
+      const response = error.getResponse();
+      const body = typeof response === 'object' && response !== null && 'error' in response ? response.error : null;
+      const code = typeof body === 'object' && body !== null && 'code' in body && typeof body.code === 'string'
+        ? body.code : 'OTP_UNAVAILABLE';
+      // Refund placeholder: card payments for a failed one-time order are not refunded yet; the paid amount stays in
+      // the wallet. This is the branch where the Stripe refund will run once the refund flow is implemented.
       await this.db.query(`UPDATE ownline_otp_intents SET status='FAILED',failure_code=$2,updated_at=now() WHERE id=$1 AND status='PENDING'`,
         [intent.id, code]);
       return { ...intent, status: 'FAILED', failure_code: code };
@@ -134,14 +139,27 @@ export class OwnlineOtpCheckoutController {
         FROM point_accounts a LEFT JOIN ownline_otp_platforms p ON p.id=$2 AND p.enabled WHERE a.user_id=$1`,
       [user.id, input.platformId, key]);
     if (!state?.price || !state.version) throw new ApiFailure(409, 'OTP_PLATFORM_UNAVAILABLE', 'This platform is not on sale');
-    // Enough balance: buy right away, as the console does.
-    if (state.ordered || state.balance >= state.price) {
+    const useStripe = input.paymentMethod === 'STRIPE';
+    // Enough balance: buy right away, as the console does. A card order always pays for this specific order,
+    // even when the wallet could cover it.
+    if (state.ordered || (!useStripe && state.balance >= state.price)) {
       const order = await this.otp.create(user.id, input, key);
       return { data: { kind: 'ORDER', intentId: null, status: 'ORDERED', failureCode: null, order, recharge: null } satisfies OwnlineOtpCheckout };
     }
     if (state.version !== input.quoteVersion) throw new ApiFailure(409, 'PRICE_CHANGED', 'Price changed; request a current quote');
+    // Reuse an unexpired pending USDT payment for the same platform and price instead of creating duplicate unpaid orders.
+    if (!useStripe) {
+      const { rows: [reusable] } = await this.db.query<IntentRow>(`SELECT i.*,r.status AS recharge_status
+        FROM ownline_otp_intents i JOIN recharge_orders r ON r.id=i.recharge_id
+        WHERE i.user_id=$1 AND i.platform_id=$2 AND i.points=$3 AND i.status='PENDING'
+          AND r.status='PENDING' AND r.payment_method<>'STRIPE'
+          AND (r.expires_at IS NULL OR r.expires_at>now()+interval '2 minutes')
+        ORDER BY i.created_at DESC LIMIT 1`, [user.id, input.platformId, state.price]);
+      if (reusable) return { data: await this.view(user.id, reusable, request) };
+    }
     const recharge = await this.recharge.createOrder(user.id, ownlineScopeOf(request), userScopeOf(request)!,
-      { amountMinor: state.price, idempotencyKey: `otp:${key}` }, { exactAmount: true });
+      { amountMinor: state.price, idempotencyKey: `otp:${key}`, ...(useStripe ? { paymentMethod: 'STRIPE' as const } : {}) },
+      { exactAmount: true, purpose: 'OTP' });
     const { rows: [intent] } = await this.db.query<IntentRow>(`INSERT INTO ownline_otp_intents
         (user_id,idempotency_key,recharge_id,platform_id,points,quote_version) VALUES($1,$2,$3,$4,$5,$6)
       ON CONFLICT(user_id,idempotency_key) DO UPDATE SET updated_at=ownline_otp_intents.updated_at

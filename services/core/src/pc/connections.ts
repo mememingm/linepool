@@ -70,24 +70,45 @@ export class PcConnections {
       throw new ApiFailure(409, 'PC_CAPABILITY_UNAVAILABLE', 'This capability is unavailable for the site or provider account');
     }
   }
-  async session(user: User) {
+  async session(user: User, options?: { includeNumbers?: 'true' | 'false' }) {
     const connection = await this.own(user, true);
-    if (!connection) return { connection: null, numbers: [], plans: [] };
+    if (!connection) {
+      return { connection: null, numbers: [], plans: [], numberSummary: { total: 0, withoutExpiry: 0, missing: 0 } };
+    }
+    const includeNumbers = options?.includeNumbers !== 'false';
     // shops exists from migration 049 and is LinePool-only; ONCE never queries it.
     const officialShop = this.environment.siteId === 'linepool' && Boolean((await this.db.query(
       `SELECT 1 FROM shops WHERE connection_id=$1 AND site_id='linepool' AND kind='OFFICIAL' AND status='ACTIVE'`, [connection.id])).rowCount);
-    const [numbers, plans] = await Promise.all([
-      this.db.query<{ id: string; phone_number: string; region_id: string; resource_expires_at: Date | null;
-        source_missing: boolean; pc_capabilities: PcCapability[]; platforms: Array<{ id: string; name: string }> }>(
-        `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,n.source_missing,n.pc_capabilities,
-          COALESCE((SELECT json_agg(json_build_object('id',p.id,'name',p.name) ORDER BY p.name)
-            FROM number_platforms np JOIN platforms p ON p.id=np.platform_id WHERE np.number_id=n.id),'[]'::json) platforms
-          FROM phone_numbers n WHERE n.upstream_account_id=$1 ORDER BY n.phone_number,n.id`, [connection.id]),
+    const [summary, numbers, plans] = await Promise.all([
+      this.db.query<{ total: number; without_expiry: number; missing: number }>(
+        `SELECT count(*)::int AS total,
+           count(*) FILTER (WHERE resource_expires_at IS NULL)::int AS without_expiry,
+           count(*) FILTER (WHERE source_missing)::int AS missing
+         FROM phone_numbers WHERE upstream_account_id=$1`, [connection.id]),
+      includeNumbers
+        ? this.db.query<{ id: string; phone_number: string; region_id: string; resource_expires_at: Date | null;
+            source_missing: boolean; pc_capabilities: PcCapability[]; platforms: Array<{ id: string; name: string }> }>(
+            `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,n.source_missing,n.pc_capabilities,
+              COALESCE((SELECT json_agg(json_build_object('id',p.id,'name',p.name) ORDER BY p.name)
+                FROM number_platforms np JOIN platforms p ON p.id=np.platform_id WHERE np.number_id=n.id),'[]'::json) platforms
+              FROM phone_numbers n WHERE n.upstream_account_id=$1 ORDER BY n.phone_number,n.id`, [connection.id])
+        : Promise.resolve({ rows: [] }),
       this.db.query<PlanRow>('SELECT * FROM pc_plans WHERE connection_id=$1 AND archived_at IS NULL ORDER BY created_at,id', [connection.id]),
     ]);
-    return { connection: connectionView(connection, this.environment.isModuleEnabled(this.environment.product)), numbers: numbers.rows.map((row): PcNumber => ({ id: row.id,
-      phoneNumber: row.phone_number, regionId: row.region_id, resourceExpiresAt: row.resource_expires_at?.toISOString() ?? null,
-      sourceMissing: row.source_missing, platforms: row.platforms, capabilities: this.environment.isModuleEnabled(this.environment.product) ? row.pc_capabilities : [] })), plans: plans.rows.map(planView), officialShop };
+    const stats = summary.rows[0];
+    return {
+      connection: connectionView(connection, this.environment.isModuleEnabled(this.environment.product)),
+      numbers: numbers.rows.map((row): PcNumber => ({ id: row.id,
+        phoneNumber: row.phone_number, regionId: row.region_id, resourceExpiresAt: row.resource_expires_at?.toISOString() ?? null,
+        sourceMissing: row.source_missing, platforms: row.platforms, capabilities: this.environment.isModuleEnabled(this.environment.product) ? row.pc_capabilities : [] })),
+      plans: plans.rows.map(planView),
+      officialShop,
+      numberSummary: {
+        total: stats?.total ?? 0,
+        withoutExpiry: stats?.without_expiry ?? 0,
+        missing: stats?.missing ?? 0,
+      },
+    };
   }
   async capabilities(user: User, enabled: PcCapability[]) {
     this.requireModule();
@@ -99,36 +120,68 @@ export class PcConnections {
     if (!saved) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
     return connectionView(saved, this.environment.isModuleEnabled(this.environment.product));
   }
-  async messages(user: User, input: { numberId?: string; soldOnly?: 'true' | 'false'; page: number; pageSize: number }) {
+  async messages(user: User, input: {
+    numberId?: string; soldOnly?: 'true' | 'false'; search?: string; codesOnly?: 'true' | 'false'; page: number; pageSize: number;
+  }) {
     const connection = (await this.own(user))!;
     if (input.numberId) {
       const number = await this.db.query('SELECT id FROM phone_numbers WHERE id=$1 AND upstream_account_id=$2', [input.numberId, connection.id]);
       if (!number.rowCount) throw new ApiFailure(404, 'PC_NUMBER_NOT_FOUND', 'Number is unavailable');
     }
-    const soldFilter = this.environment.siteId === 'ownline' && input.soldOnly === 'true'
+    const isOwnline = this.environment.siteId === 'ownline';
+    const search = input.search?.trim() || null;
+    const searchDigits = search ? (search.replace(/\D/g, '') || null) : null;
+    const soldFilter = isOwnline && input.soldOnly === 'true'
       ? ` AND EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=r.number_id AND l.status IN ('ACTIVE','HELD'))`
       : '';
-    const { rows: [count] } = await this.db.query<{ total: number }>(`SELECT count(*)::int AS total FROM provider_message_receipts r
-      WHERE r.provider=$4 AND r.connection_id=$1 AND r.owner_agent_id=$2 AND r.processing_status='CONNECTION_IMPORTED'
-        AND ($3::uuid IS NULL OR r.number_id=$3)${soldFilter}`, [connection.id, user.agentId, input.numberId ?? null, connection.provider]);
-    const { rows } = await this.db.query<{ external_message_id: string; number_id: string; normalized_payload: {
-      phoneNumber: string; sender: string; content: string; code: string | null; occurredAt: string }; connection_read_at: Date | null;
-      delivery_outcome: PcMessage['deliveryOutcome']; attempt_status: PcMessage['deliveryOutcome'] }>(
-      `SELECT r.external_message_id,r.number_id,r.normalized_payload,r.connection_read_at,
-         (SELECT d.outcome FROM shop_message_deliveries d WHERE d.provider=r.provider
-            AND d.external_message_id=r.external_message_id AND d.connection_id=r.connection_id LIMIT 1) delivery_outcome,
-         (SELECT at.status FROM shop_delivery_attempts at WHERE at.provider=r.provider
-            AND at.external_message_id=r.external_message_id AND at.connection_id=r.connection_id LIMIT 1) attempt_status
-       FROM provider_message_receipts r
-       WHERE r.provider=$6 AND r.connection_id=$1 AND r.owner_agent_id=$2 AND r.processing_status='CONNECTION_IMPORTED'
-         AND ($3::uuid IS NULL OR r.number_id=$3)${soldFilter} ORDER BY (r.normalized_payload->>'occurredAt') DESC,r.external_message_id DESC LIMIT $4 OFFSET $5`,
-    [connection.id, user.agentId, input.numberId ?? null, input.pageSize, (input.page - 1) * input.pageSize, connection.provider]);
+    const codesFilter = input.codesOnly === 'true'
+      ? (isOwnline
+        ? ` AND CASE WHEN EXISTS (SELECT 1 FROM ownline_messages om WHERE om.provider=r.provider AND om.external_message_id=r.external_message_id)
+            THEN EXISTS (SELECT 1 FROM ownline_messages om WHERE om.provider=r.provider AND om.external_message_id=r.external_message_id AND om.code IS NOT NULL)
+            ELSE NULLIF(r.normalized_payload->>'code','') IS NOT NULL END`
+        : ` AND NULLIF(r.normalized_payload->>'code','') IS NOT NULL`)
+      : '';
+    const whereSql = `r.provider=$4 AND r.connection_id=$1 AND r.owner_agent_id=$2 AND r.processing_status='CONNECTION_IMPORTED'
+      AND ($3::uuid IS NULL OR r.number_id=$3)
+      AND ($5::text IS NULL
+        OR strpos(lower(COALESCE(r.normalized_payload->>'content','')),lower($5))>0
+        OR strpos(lower(COALESCE(r.normalized_payload->>'sender','')),lower($5))>0
+        OR strpos(lower(COALESCE(r.normalized_payload->>'phoneNumber','')),lower($5))>0
+        OR ($6::text IS NOT NULL AND length($6)>=2
+          AND strpos(regexp_replace(COALESCE(r.normalized_payload->>'phoneNumber',''),'[^0-9]','','g'),$6)>0))${soldFilter}${codesFilter}`;
+    const ownerColumn = isOwnline
+      ? `, (SELECT owner.public_no::text FROM ownline_leases l JOIN users owner ON owner.id=l.user_id
+          WHERE l.number_id=p.number_id AND l.status IN ('ACTIVE','HELD') LIMIT 1) AS owner_public_no`
+      : '';
+    const filterValues = [connection.id, user.agentId, input.numberId ?? null, connection.provider, search, searchDigits];
+    const [{ rows: [count] }, { rows }] = await Promise.all([
+      this.db.query<{ total: number }>(`SELECT count(*)::int AS total FROM provider_message_receipts r WHERE ${whereSql}`, filterValues),
+      this.db.query<{ external_message_id: string; number_id: string; normalized_payload: {
+        phoneNumber: string; sender: string; content: string; code: string | null; occurredAt: string }; connection_read_at: Date | null;
+        delivery_outcome: PcMessage['deliveryOutcome']; attempt_status: PcMessage['deliveryOutcome']; owner_public_no?: string | null }>(
+        `WITH paged AS (
+           SELECT r.provider,r.external_message_id,r.number_id,r.connection_id,r.normalized_payload,r.connection_read_at
+           FROM provider_message_receipts r
+           WHERE ${whereSql}
+           ORDER BY (r.normalized_payload->>'occurredAt') DESC,r.external_message_id DESC
+           LIMIT $7 OFFSET $8
+         )
+         SELECT p.external_message_id,p.number_id,p.normalized_payload,p.connection_read_at,
+           (SELECT d.outcome FROM shop_message_deliveries d WHERE d.provider=p.provider
+              AND d.external_message_id=p.external_message_id AND d.connection_id=p.connection_id LIMIT 1) delivery_outcome,
+           (SELECT at.status FROM shop_delivery_attempts at WHERE at.provider=p.provider
+              AND at.external_message_id=p.external_message_id AND at.connection_id=p.connection_id LIMIT 1) attempt_status${ownerColumn}
+         FROM paged p
+         ORDER BY (p.normalized_payload->>'occurredAt') DESC,p.external_message_id DESC`,
+        [...filterValues, input.pageSize, (input.page - 1) * input.pageSize]),
+    ]);
     const totalItems = count?.total ?? 0;
     return { data: rows.map((row): PcMessage => ({ id: row.external_message_id, numberId: row.number_id,
       phoneNumber: row.normalized_payload.phoneNumber, sender: row.normalized_payload.sender, body: row.normalized_payload.content,
-      verificationCode: this.environment.siteId === 'ownline' ? matchOwnlineCode(row.normalized_payload.content)?.code ?? null : row.normalized_payload.code,
+      verificationCode: isOwnline ? matchOwnlineCode(row.normalized_payload.content)?.code ?? null : row.normalized_payload.code,
       receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null,
-      deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null })),
+      deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null,
+      ...(isOwnline ? { ownerPublicNo: row.owner_public_no === null || row.owner_public_no === undefined ? null : `U${row.owner_public_no}` } : {}) })),
       pagination: { page: input.page, pageSize: input.pageSize, totalItems, totalPages: Math.ceil(totalItems / input.pageSize) } };
   }
   /** Imported messages per calendar day in `timeZone` for the last `days` days (oldest first, zero days included). */
