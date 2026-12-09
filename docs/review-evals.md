@@ -12,6 +12,8 @@
 | `OL-004` | 跨站点数据库守卫破坏 | `services/core/db/migrations/*.sql` | 新建迁移修改共享守卫函数时遗漏 `duplex` 或 `ownline` 分支，或修改了历史迁移/误用 `027` 编号 | `REVIEW.md` #6 + `pre-review-gate.ps1` |
 | `OL-005` | 分页本地筛选漏单 | `apps/ownline-web/src/ownline/admin/AdminRecharges.tsx` | 对服务端 30 条分页结果在前端本地二次筛选，导致后续页的拒付/退款被隐藏且总数失真 | `REVIEW.md` #7 + `bug-patterns-checklist.md` #4 |
 | `OL-006` | 上游 401 清空登录 & 合规词泄露 | `services/core/src/pc/**`, `apps/ownline_app/lib/core/api.dart`, `apps/ownline-web/src/ownline/**` | 上游 `401` 透传导致客户端清空有效会话；或用户可见文案出现禁用合规词（E2EE / 端到端加密 / OTP 零泄露 / AI 无限次） | `REVIEW.md` #4, #5 + `pre-review-gate.ps1` |
+| `OL-007` | SQL 表别名缺失 & 跨店归属越界 | `services/core/src/ownline/analytics-insights.ts`, `status.ts`, `password-recovery.ts` | CTE 外层引用未声明别名导致接口 500；公开页按可变 `display_name` 匹配店铺或代理店密码重置错走官店 SES | `bug-patterns-checklist.md` #3 + `security-review-prompt.md` #1 |
+| `OL-008` | Turnstile 伪造 Host & CSV 注入 | `services/core/src/turnstile.ts`, `apps/ownline-web/src/ownline/console/kit.tsx` | 信任未校验的 `X-Forwarded-Host` 且不核验 `payload.hostname`；导出 CSV 未中和 `=+-@` 公式前缀 | `security-review-prompt.md` #1, #5 |
 
 > **追加新案例模板**：出现真实线上 Bug 或回滚时，按 `OL-007` 继续追加，并注明“哪一层防线本该拦住它 + 新增了什么永久防线”。
 
@@ -21,7 +23,7 @@
 
 | Commit SHA | 改动简述 | 期望结论 | 最近一次重放结果 |
 | :--- | :--- | :--- | :--- |
-| *(待下次合并干净提交后填入)* | — | `NO ISSUES FOUND` | — |
+| `f494ac7` | OwnLine 全盘审阅 14 文件 P0/P1 修复（已上线 `20261209-audit-fixes`） | `NO ISSUES FOUND` | 2026-12-09 门禁+全量编译+线上冒烟全过 |
 
 ## C. 每周 1 分钟护栏自查
 - **误报率护栏**：如果 AI 报的 `Important` 被你判定为误报/无意义超过 25%，立刻收紧 `REVIEW.md`。
