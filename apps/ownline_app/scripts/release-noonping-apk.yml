@@ -1,0 +1,327 @@
+name: Build & Publish NoonPing Android APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - 'lib/**'
+      - 'android/**'
+      - 'assets/**'
+      - 'shaders/**'
+      - 'RELEASE_NOTES.md'
+      - '.github/workflows/release-noonping-apk.yml'
+  workflow_dispatch:
+    inputs:
+      publish_ota:
+        description: 'Auto-publish to noonping.com OTA when versionCode > live (uncheck for build-only dry run)'
+        type: boolean
+        default: true
+      min_version_code:
+        description: 'Minimum required versionCode (0 = optional update, >0 = force update below this code)'
+        type: string
+        default: '0'
+      release_notes:
+        description: 'Optional release notes override (leave blank to use RELEASE_NOTES.md)'
+        type: string
+        default: ''
+
+concurrency:
+  group: noonping-android-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    name: Build Signed ARM64 APK & Auto-OTA
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DUPLEX_APP: '1'
+      OTA_BASE_URL: 'https://noonping.com/download/android'
+      EXPECTED_PACKAGE: 'com.noonping.app'
+      EXPECTED_CERT_SHA256: '67ba5947376a36bc054c7358f61c4e8530901d212f7f50fa38f2caceec1b1661'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Flutter 3.50.1
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          architecture: x64
+          cache: true
+
+      - name: Install Dart/Flutter dependencies
+        run: flutter pub get
+
+      - name: Static analysis (flutter analyze)
+        run: flutter analyze --no-fatal-infos
+
+      - name: Decode NoonPing release signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.NOONPING_KEYSTORE_B64 }}
+          KEY_PROPS_B64: ${{ secrets.NOONPING_KEY_PROPERTIES_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEY_PROPS_B64" ]; then
+            echo "::error::Missing NOONPING_KEYSTORE_B64 or NOONPING_KEY_PROPERTIES_B64 secret."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > android/app/noonping-release.jks
+          printf '%s' "$KEY_PROPS_B64" | tr -d '\r\n ' | base64 --decode > android/noonping-key.properties
+          test -s android/app/noonping-release.jks
+          test -s android/noonping-key.properties
+
+      - name: Build release-signed ARM64 NoonPing APK
+        run: |
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --dart-define=API_BASE=https://noonping.com \
+            -t lib/main_duplex.dart
+
+      - name: Verify APK package ID, CN=NoonPing signature, and ARM64-only ABI
+        id: verify
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          BADGE=$("$BT/aapt2" dump badging "$APK" | head -n 1)
+          PKG=$(sed -n "s/.*package: name='\([^']*\)'.*/\1/p" <<<"$BADGE")
+          CODE=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<<"$BADGE")
+          NAME=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$BADGE")
+
+          echo "Built APK: pkg=$PKG versionName=$NAME versionCode=$CODE"
+          test "$PKG" = "$EXPECTED_PACKAGE"
+          test -n "$CODE"
+          test -n "$NAME"
+
+          CERT_INFO=$("$BT/apksigner" verify --verbose --print-certs "$APK")
+          echo "$CERT_INFO" | grep -q "CN=NoonPing"
+          echo "$CERT_INFO" | tr '[:upper:]' '[:lower:]' | grep -q "$EXPECTED_CERT_SHA256"
+
+          python3 - "$APK" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              abis = {
+                  n.split('/')[1]
+                  for n in zf.namelist()
+                  if n.startswith('lib/') and n.split('/')[-1] in ('libapp.so', 'libflutter.so')
+              }
+          if abis != {'arm64-v8a'}:
+              sys.exit(f'Expected arm64-v8a only, found: {sorted(abis)}')
+          print('Verified ABIs:', sorted(abis))
+          PY
+
+          SHA=$(sha256sum "$APK" | awk '{print $1}')
+          SIZE_BYTES=$(stat -c%s "$APK")
+          FILE="NoonPing-${NAME}-${CODE}.apk"
+          cp "$APK" "$FILE"
+
+          {
+            echo "apk_file=$FILE"
+            echo "version_name=$NAME"
+            echo "version_code=$CODE"
+            echo "sha256=$SHA"
+            echo "size_bytes=$SIZE_BYTES"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed APK artifact (14-day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoonPing-${{ steps.verify.outputs.version_name }}-${{ steps.verify.outputs.version_code }}
+          path: ${{ steps.verify.outputs.apk_file }}
+          retention-days: 14
+
+      - name: Decide whether to publish OTA
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PUBLISH_OTA: ${{ inputs.publish_ota }}
+          APK_CODE: ${{ steps.verify.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          LIVE_CODE=0
+          if LIVE_JSON=$(curl -fsS --max-time 15 "${OTA_BASE_URL}/latest.json?t=$(date +%s)" 2>/dev/null); then
+            LIVE_CODE=$(python3 -c 'import json,sys; print(int(json.loads(sys.stdin.read()).get("versionCode", 0)))' <<<"$LIVE_JSON")
+          fi
+          echo "Live OTA versionCode=$LIVE_CODE, Built versionCode=$APK_CODE"
+
+          SHOULD_PUBLISH="false"
+          REASON="versionCode ($APK_CODE) <= live ($LIVE_CODE); artifact built only"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH_OTA" = "false" ]; then
+            SHOULD_PUBLISH="false"
+            REASON="manual dry-run (publish_ota=false)"
+          elif [ "$APK_CODE" -gt "$LIVE_CODE" ]; then
+            SHOULD_PUBLISH="true"
+            REASON="versionCode ($APK_CODE) > live ($LIVE_CODE)"
+          fi
+
+          {
+            echo "live_code=$LIVE_CODE"
+            echo "should_publish=$SHOULD_PUBLISH"
+            echo "reason=$REASON"
+          } >> "$GITHUB_OUTPUT"
+          echo "OTA decision: should_publish=$SHOULD_PUBLISH ($REASON)"
+
+      - name: Publish OTA via restricted apk-publisher SSH endpoint
+        if: steps.decide.outputs.should_publish == 'true'
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          APK_FILE: ${{ steps.verify.outputs.apk_file }}
+          VERSION_NAME: ${{ steps.verify.outputs.version_name }}
+          VERSION_CODE: ${{ steps.verify.outputs.version_code }}
+          APK_SHA256: ${{ steps.verify.outputs.sha256 }}
+          INPUT_MIN_CODE: ${{ inputs.min_version_code }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          STAGE=$(mktemp -d)
+          trap 'rm -rf -- "$STAGE"' EXIT
+
+          cp "$APK_FILE" "$STAGE/release.apk"
+
+          python3 - "$STAGE/latest.json" <<'PY'
+          import json, os, pathlib, subprocess, sys
+
+          code = int(os.environ['VERSION_CODE'])
+          name = os.environ['VERSION_NAME']
+          sha = os.environ['APK_SHA256']
+          base = os.environ['OTA_BASE_URL']
+          min_raw = (os.environ.get('INPUT_MIN_CODE') or '0').strip()
+          if not min_raw.isdigit():
+              sys.exit(f'min_version_code must be non-negative integer, got: {min_raw}')
+          min_code = int(min_raw)
+          if not (0 <= min_code <= code):
+              sys.exit(f'min_version_code ({min_code}) must be between 0 and {code}')
+
+          notes = (os.environ.get('INPUT_NOTES') or '').strip()
+          if not notes:
+              notes_path = pathlib.Path('RELEASE_NOTES.md')
+              if notes_path.exists():
+                  notes = notes_path.read_text(encoding='utf-8').strip()
+          if not notes:
+              notes = subprocess.check_output(['git', 'log', '-1', '--pretty=%s'], text=True).strip()
+
+          manifest = {
+              'versionCode': code,
+              'versionName': name,
+              'url': f'{base}/NoonPing-{name}-{code}.apk',
+              'sha256': sha,
+              'minVersionCode': min_code,
+              'notes': notes,
+          }
+          pathlib.Path(sys.argv[1]).write_text(
+              json.dumps(manifest, ensure_ascii=True, indent=2) + '\n',
+              encoding='utf-8',
+          )
+          PY
+
+          umask 077
+          mkdir -p "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/apk_deploy_key"
+          chmod 600 "$HOME/.ssh/apk_deploy_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/apk_known_hosts"
+          chmod 644 "$HOME/.ssh/apk_known_hosts"
+
+          tar -cf - -C "$STAGE" release.apk latest.json | \
+            ssh -i "$HOME/.ssh/apk_deploy_key" \
+                -o UserKnownHostsFile="$HOME/.ssh/apk_known_hosts" \
+                -o StrictHostKeyChecking=yes \
+                -o IdentitiesOnly=yes \
+                -o BatchMode=yes \
+                "${DEPLOY_USER}@${DEPLOY_HOST}"
+
+          echo "=== Verifying live OTA manifest ==="
+          LIVE_VERIFY=$(curl -fsS --max-time 15 "${OTA_BASE_URL}/latest.json?t=$(date +%s)")
+          echo "$LIVE_VERIFY"
+          python3 - "$LIVE_VERIFY" "$VERSION_CODE" "$APK_SHA256" <<'PY'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          if int(data.get('versionCode', -1)) != int(sys.argv[2]):
+              sys.exit('Live versionCode did not update!')
+          if data.get('sha256') != sys.argv[3]:
+              sys.exit('Live sha256 did not match!')
+          print('Live OTA verification PASSED!')
+          PY
+
+      - name: Create GitHub Release (download mirror)
+        if: steps.decide.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_FILE: ${{ steps.verify.outputs.apk_file }}
+          VERSION_NAME: ${{ steps.verify.outputs.version_name }}
+          VERSION_CODE: ${{ steps.verify.outputs.version_code }}
+          APK_SHA256: ${{ steps.verify.outputs.sha256 }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION_NAME}+${VERSION_CODE}"
+          NOTES_FILE=$(mktemp)
+          trap 'rm -f "$NOTES_FILE"' EXIT
+          if [ -n "$INPUT_NOTES" ]; then
+            printf '%s\n' "$INPUT_NOTES" > "$NOTES_FILE"
+          elif [ -s RELEASE_NOTES.md ]; then
+            cat RELEASE_NOTES.md > "$NOTES_FILE"
+          else
+            git log -1 --pretty=%B > "$NOTES_FILE"
+          fi
+          printf '\n\n---\n- **Package**: `com.noonping.app`\n- **ABI**: `arm64-v8a`\n- **SHA-256**: `%s`\n- **OTA Direct Link**: %s/NoonPing-latest.apk\n' "$APK_SHA256" "$OTA_BASE_URL" >> "$NOTES_FILE"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_FILE" --clobber
+          else
+            gh release create "$TAG" "$APK_FILE" \
+              --title "NoonPing v${VERSION_NAME} (${VERSION_CODE})" \
+              --notes-file "$NOTES_FILE"
+          fi
+
+      - name: Write job summary
+        if: always()
+        env:
+          APK_FILE: ${{ steps.verify.outputs.apk_file }}
+          VERSION_NAME: ${{ steps.verify.outputs.version_name }}
+          VERSION_CODE: ${{ steps.verify.outputs.version_code }}
+          APK_SHA256: ${{ steps.verify.outputs.sha256 }}
+          SIZE_BYTES: ${{ steps.verify.outputs.size_bytes }}
+          LIVE_CODE: ${{ steps.decide.outputs.live_code }}
+          SHOULD_PUBLISH: ${{ steps.decide.outputs.should_publish }}
+          REASON: ${{ steps.decide.outputs.reason }}
+        run: |
+          {
+            echo "## NoonPing Android Build Summary"
+            echo ""
+            echo "| Item | Value |"
+            echo "| :--- | :--- |"
+            echo "| Version | \`${VERSION_NAME} (${VERSION_CODE})\` |"
+            echo "| Artifact | \`${APK_FILE}\` (${SIZE_BYTES:-0} bytes) |"
+            echo "| SHA-256 | \`${APK_SHA256}\` |"
+            echo "| Previous Live OTA | \`${LIVE_CODE:-unknown}\` |"
+            echo "| Published to OTA | **${SHOULD_PUBLISH:-false}** (${REASON:-n/a}) |"
+            echo "| Fixed Download Link | ${OTA_BASE_URL}/NoonPing-latest.apk |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up signing & SSH credentials
+        if: always()
+        run: |
+          rm -f android/app/noonping-release.jks android/noonping-key.properties "$HOME/.ssh/apk_deploy_key" "$HOME/.ssh/apk_known_hosts"
