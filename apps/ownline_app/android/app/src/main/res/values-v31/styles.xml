@@ -9,4 +9,10 @@
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">@color/brand_paper</item>
     </style>
+    <!-- NoonPing Android 12+ system splash: 2A mark on warm ceramic. -->
+    <style name="NoonPingLaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
+        <item name="android:windowBackground">@color/noonping_bg</item>
+        <item name="android:windowSplashScreenBackground">@color/noonping_bg</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_noonping_foreground</item>
+    </style>
 </resources>

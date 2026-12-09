@@ -36,6 +36,9 @@ object Waiting {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
+    private fun statIcon(ctx: Context): Int =
+        if (ctx.packageName == "com.noonping.app") R.drawable.ic_stat_noonping else R.drawable.ic_stat_ownline
+
     fun waitingNotification(ctx: Context, number: String?, title: String?, channelName: String?): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -46,7 +49,7 @@ object Waiting {
             ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         return builder(ctx, CH_WAIT)
-            .setSmallIcon(R.drawable.ic_stat_ownline)
+            .setSmallIcon(statIcon(ctx))
             .setContentTitle(title ?: ctx.zh("等验证码中", "Waiting for a code"))
             .apply { if (number != null) setContentText(number) }
             .setContentIntent(open(ctx))
@@ -75,7 +78,7 @@ object Waiting {
         }
         val id = nextCodeId++
         val b = builder(ctx, CH_CODE)
-            .setSmallIcon(R.drawable.ic_stat_ownline)
+            .setSmallIcon(statIcon(ctx))
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(open(ctx))

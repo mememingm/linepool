@@ -1,20 +1,57 @@
 package net.ownline.ownline_app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.util.Base64
+import android.view.KeyEvent
+import android.view.WindowManager
+import net.ownline.ownline_app.phone.PhoneCallService
+import net.ownline.ownline_app.phone.PhoneCoreBridge
+import net.ownline.ownline_app.phone.PhoneRuntime
+import net.ownline.ownline_app.phone.audio.IncomingRingController
+import java.lang.ref.WeakReference
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.ByteArrayOutputStream
+import java.util.Locale
 
 class MainActivity : FlutterActivity() {
+    private val noonPing get() = packageName == "com.noonping.app"
+    private var phoneBridge: PhoneCoreBridge? = null
+    private var pendingBluetooth: MethodChannel.Result? = null
+    private val reqBluetooth = 4204
+
+    private var pendingPickImage: MethodChannel.Result? = null
+    private var pendingSpeechInput: MethodChannel.Result? = null
+    private var pendingMicPermission: MethodChannel.Result? = null
+    private var activeRingtone: Ringtone? = null
+    private var toneGen: ToneGenerator? = null
+    private val reqPickImage = 4201
+    private val reqSpeechInput = 4202
+    private val reqRecordAudio = 4203
     // A stable per-phone ID for the launch campaigns' one-per-device limit (survives reinstalling; the server stores
     // only a salted hash of it). See lib/core/api.dart.
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        if (noonPing) {
+            PhoneRuntime.context = applicationContext
+            phoneBridge = PhoneCoreBridge(flutterEngine, ::requestCallBluetooth)
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ownline/device").setMethodCallHandler { call, result ->
             if (call.method == "id") {
                 result.success(Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID))
@@ -66,6 +103,95 @@ class MainActivity : FlutterActivity() {
                 }
                 "installInvite" -> result.success(readInstallInvite())
                 "device" -> result.success("${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}")
+                "pickImage" -> {
+                    pendingPickImage?.success(null)
+                    pendingPickImage = result
+                    try {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "image/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(Intent.createChooser(intent, null), reqPickImage)
+                    } catch (e: Exception) {
+                        pendingPickImage = null
+                        result.success(null)
+                    }
+                }
+                "speechInput" -> {
+                    pendingSpeechInput?.success(null)
+                    pendingSpeechInput = result
+                    try {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, call.argument<String>("locale") ?: Locale.getDefault().toLanguageTag())
+                            call.argument<String>("prompt")?.let { putExtra(RecognizerIntent.EXTRA_PROMPT, it) }
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, reqSpeechInput)
+                    } catch (e: Exception) {
+                        pendingSpeechInput = null
+                        result.success("__NO_RECOGNIZER__")
+                    }
+                }
+                "askMic" -> {
+                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        result.success(true)
+                    } else {
+                        pendingMicPermission?.success(false)
+                        pendingMicPermission = result
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), reqRecordAudio)
+                    }
+                }
+                "ringStart" -> {
+                    try {
+                        activeRingtone?.stop()
+                        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                        val r = RingtoneManager.getRingtone(applicationContext, uri)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            r.isLooping = true
+                        }
+                        r.audioAttributes = AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                        r.play()
+                        activeRingtone = r
+                    } catch (_: Exception) {}
+                    result.success(null)
+                }
+                "ringStop" -> {
+                    try {
+                        activeRingtone?.stop()
+                        activeRingtone = null
+                    } catch (_: Exception) {}
+                    result.success(null)
+                }
+                "dtmfTone" -> {
+                    val ch = call.argument<String>("digit") ?: ""
+                    val tone = when (ch) {
+                        "0" -> ToneGenerator.TONE_DTMF_0
+                        "1" -> ToneGenerator.TONE_DTMF_1
+                        "2" -> ToneGenerator.TONE_DTMF_2
+                        "3" -> ToneGenerator.TONE_DTMF_3
+                        "4" -> ToneGenerator.TONE_DTMF_4
+                        "5" -> ToneGenerator.TONE_DTMF_5
+                        "6" -> ToneGenerator.TONE_DTMF_6
+                        "7" -> ToneGenerator.TONE_DTMF_7
+                        "8" -> ToneGenerator.TONE_DTMF_8
+                        "9" -> ToneGenerator.TONE_DTMF_9
+                        "*" -> ToneGenerator.TONE_DTMF_S
+                        "#" -> ToneGenerator.TONE_DTMF_P
+                        else -> -1
+                    }
+                    if (tone >= 0) {
+                        try {
+                            if (toneGen == null) toneGen = ToneGenerator(AudioManager.STREAM_DTMF, 72)
+                            toneGen?.startTone(tone, 110)
+                        } catch (_: Exception) {}
+                    }
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -116,8 +242,153 @@ class MainActivity : FlutterActivity() {
         return null
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqSpeechInput) {
+            val cb = pendingSpeechInput ?: return
+            pendingSpeechInput = null
+            if (resultCode != Activity.RESULT_OK) {
+                cb.success(null)
+                return
+            }
+            val matches = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            cb.success(matches?.firstOrNull()?.trim())
+            return
+        }
+        if (requestCode != reqPickImage) return
+        val cb = pendingPickImage ?: return
+        pendingPickImage = null
+        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            cb.success(null)
+            return
+        }
+        try {
+            var fileName = "photo.jpg"
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) fileName = c.getString(idx) ?: fileName
+                }
+            }
+            val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (raw == null || raw.isEmpty()) { cb.success(null); return }
+            // Downscale large photos to <= 1280px JPEG so carrier MMS delivery stays fast and reliable.
+            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+            val finalBytes: ByteArray
+            val contentType: String
+            if (bmp != null) {
+                val maxSide = 1280
+                val scale = minOf(1.0f, maxSide.toFloat() / maxOf(bmp.width, bmp.height).toFloat())
+                val scaled = if (scale < 1.0f) {
+                    Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * scale).toInt()), maxOf(1, (bmp.height * scale).toInt()), true)
+                } else bmp
+                val baos = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                finalBytes = baos.toByteArray()
+                contentType = "image/jpeg"
+                if (scaled !== bmp) scaled.recycle()
+                bmp.recycle()
+                if (!fileName.endsWith(".jpg", true) && !fileName.endsWith(".jpeg", true)) {
+                    fileName = fileName.substringBeforeLast('.') + ".jpg"
+                }
+            } else {
+                finalBytes = raw
+                contentType = contentResolver.getType(uri) ?: "image/jpeg"
+            }
+            if (finalBytes.size > 5 * 1024 * 1024) { cb.success(null); return }
+            cb.success(mapOf(
+                "fileName" to fileName,
+                "contentType" to contentType,
+                "base64" to Base64.encodeToString(finalBytes, Base64.NO_WRAP),
+                "bytes" to finalBytes.size,
+            ))
+        } catch (e: Exception) {
+            cb.success(null)
+        }
+    }
+
+    private fun requestCallBluetooth(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        ) {
+            result.success(true)
+        } else if (pendingBluetooth == null) {
+            pendingBluetooth = result
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), reqBluetooth)
+        } else {
+            result.success(false)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!noonPing) return
+        PhoneRuntime.activeActivity = WeakReference(this)
+        syncLockScreenMode()
+        PhoneRuntime.core?.ensureRegistered()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (!noonPing) return
+        setIntent(intent)
+        syncLockScreenMode(intent.getBooleanExtra(PhoneCallService.EXTRA_FROM_INCOMING_CALL, false))
+    }
+
+    internal fun syncLockScreenMode(incoming: Boolean = false) {
+        runOnUiThread {
+            val show = PhoneRuntime.hasLiveCall() || (incoming && PhoneRuntime.lastCall == null)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(show)
+                setTurnScreenOn(show)
+            } else {
+                @Suppress("DEPRECATION")
+                val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                if (show) window.addFlags(flags) else window.clearFlags(flags)
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (noonPing && event.action == KeyEvent.ACTION_DOWN &&
+            event.keyCode in listOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_MUTE) &&
+            IncomingRingController.handleVolumeKeyDown(applicationContext)
+        ) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == reqBluetooth) {
+            pendingBluetooth?.success(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+            pendingBluetooth = null
+        }
+        if (requestCode == reqRecordAudio) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            pendingMicPermission?.success(granted)
+            pendingMicPermission = null
+        }
+    }
+
+    override fun onDestroy() {
+        phoneBridge?.detach()
+        phoneBridge = null
+        pendingBluetooth?.success(false)
+        pendingBluetooth = null
+        if (noonPing && PhoneRuntime.activeActivity?.get() === this) PhoneRuntime.activeActivity = null
+        try { activeRingtone?.stop() } catch (_: Exception) {}
+        try { toneGen?.release() } catch (_: Exception) {}
+        activeRingtone = null
+        toneGen = null
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (noonPing) syncLockScreenMode(intent?.getBooleanExtra(PhoneCallService.EXTRA_FROM_INCOMING_CALL, false) == true)
         // Android 12+ fades its launch icon out before the app shows. The app's first frame draws the same logo
         // in the same place (ui/splash.dart), so remove the system screen at once instead: no fade, no flicker.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

@@ -13,6 +13,11 @@ val keystoreProperties = Properties().apply {
     if (f.exists()) f.reader(Charsets.UTF_8).use { load(it) }
 }
 
+// NoonPing App build (DUPLEX_APP=1): installs side-by-side with OwnLine as "NoonPing"
+// (com.noonping.app), debug-signed so OwnLine's release key is never touched.
+// Build: DUPLEX_APP=1 flutter build apk --release --target-platform android-arm64 -t lib/main_duplex.dart
+val duplexApp = System.getenv("DUPLEX_APP") == "1"
+
 android {
     namespace = "net.ownline.ownline_app"
     compileSdk = flutter.compileSdkVersion
@@ -27,7 +32,16 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "net.ownline.app"
+        applicationId = if (duplexApp) "com.noonping.app" else "net.ownline.app"
+        if (duplexApp) {
+            ndk {
+                abiFilters.clear()
+                abiFilters.add("arm64-v8a")
+            }
+        }
+        manifestPlaceholders["appLabel"] = if (duplexApp) "NoonPing" else "OwnLine"
+        manifestPlaceholders["appIcon"] = if (duplexApp) "@mipmap/ic_launcher_noonping" else "@mipmap/ic_launcher"
+        manifestPlaceholders["launchTheme"] = if (duplexApp) "@style/NoonPingLaunchTheme" else "@style/LaunchTheme"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -38,6 +52,18 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+    }
+
+    if (duplexApp) {
+        packaging { jniLibs { useLegacyPackaging = true } }
+        for (buildType in listOf("debug", "profile", "release")) {
+            sourceSets.maybeCreate(buildType).apply {
+                manifest.srcFile("src/noonping/AndroidManifest.xml")
+                assets.srcDir("src/noonping/assets")
+            }
+        }
+    } else {
+        sourceSets.getByName("main").jniLibs.setSrcDirs(emptyList<String>())
     }
 
     signingConfigs {
@@ -51,8 +77,9 @@ android {
 
     buildTypes {
         release {
+            if (duplexApp) proguardFiles("proguard-pjsip.pro")
             // Without key.properties the build fails instead of silently falling back to the debug key.
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.getByName(if (duplexApp) "debug" else "release")
         }
     }
 }

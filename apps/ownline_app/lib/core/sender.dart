@@ -6,6 +6,7 @@ import 'dart:ui' show Color;
 
 const _known = <(String, String, bool)>[
   ('OpenAI', r'\b(chatgpt|openai)\b', true),
+  ('Citi', r'\bciti\s+id\s+code\b', true),
   ('Google Gemini', r'\bgemini\b', true),
   ('Google', r'\bgoogle\b|^\s*G-\d{4,8}\b', true),
   ('WhatsApp', r'\bwhats\s?app\b', true),
@@ -14,7 +15,7 @@ const _known = <(String, String, bool)>[
   ('Facebook', r'\bfacebook\b', true),
   ('Messenger', r'\bmessenger\b', true),
   ('TikTok', r'\btik\s?tok\b', true),
-  ('X (Twitter)', r'\btwitter\b', true),
+  ('X (Twitter)', r'\btwitter\b|\bX\s+App\b', true),
   ('Discord', r'\bdiscord\b', true),
   ('Snapchat', r'\bsnapchat\b', true),
   ('WeChat', r'\bwechat\b|微信', true),
@@ -26,6 +27,8 @@ const _known = <(String, String, bool)>[
   ('Shop', r'\bis your shop (?:verification )?code\b', true),
   ('Shopify', r'\bshopify\b', true),
   ('PayPal', r'\bpaypal\b', true),
+  ('Temu', r'\btemu\b', true),
+  ('Walmart', r'\bwalmart\b', true),
   ('Venmo', r'\bvenmo\b', true),
   ('Cash App', r'\bcash\s?app\b', true),
   ('Zelle', r'\bzelle\b', true),
@@ -134,6 +137,8 @@ const _zh = '(?:验证代码|验证码|驗證碼|注册码|註冊碼|动态码|�
 final _codePhrases = [
   RegExp(_en + r'(?:\s+is)?\s*[:：]?\s*' + _digits, caseSensitive: false),
   RegExp(_zh + r'\s*(?:为|為|是)?\s*[:：]?\s*' + _digits),
+  // e.g. "704947 是您的验证码 X App。" / "123456 是你的登录验证码"
+  RegExp(r'(?<![\w/+.#-])' + _digits + r'\s*(?:是|为|為)\s*(?:您的|你的|您|你)?\s*[\w .&-]{0,20}?\s*' + _zh),
   RegExp(r'(?<![\w/+.#-])(?:G-)?' + _digits + r'\s+is\s+your\s+(?:[a-z][\w.-]*\s+)?' + _en, caseSensitive: false),
   RegExp(r'(?<![\w/+.#-])' + _digits + r"\s+is\s+your\s+(?:[\w.&'-]+\s+){0,3}(?:code|passcode|pin)\b", caseSensitive: false),
   RegExp(r'\b(?:\d-digit\s+)?(?:code|passcode)\s+is\s*[:：]\s*' + _digits, caseSensitive: false),
@@ -143,10 +148,74 @@ final _codePhrases = [
   RegExp(r'\bconfirm your new device\s*:\s*' + _digits, caseSensitive: false),
 ];
 
+// Use the detected service before applying templates like "Code:" that carry no brand next to the code.
+final _servicePhrases = <String, List<RegExp>>{
+  'OpenAI': [
+    RegExp(r'(?:\b(?:openai|chatgpt)\s+verification\s+code(?:\s+is)?\s*[:：]?\s*|(?:验证代码|验证码|驗證碼)\s*(?:为|為|是)?\s*[:：]?\s*)([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Instagram': [
+    RegExp(r'(?<![\w/+.#-])([0-9]{3}[ -]?[0-9]{3})\s+is\s+your\s+instagram\s+code\b', caseSensitive: false, unicode: true),
+  ],
+  'OnePay': [
+    RegExp(r'\byour\s+onepay\s+verification\s+code(?:\s+is)?\s*[:：]?\s*([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Yahoo': [
+    RegExp(r'\byour\s+6[ -]digit\s+code\s+is\s*[:：]?\s*([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Telegram': [
+    RegExp(r'\btelegram\s+code\s*[:：]\s*([0-9]{5})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Amazon': [
+    RegExp(r'(?<![\w/+.#-])([0-9]{6})\s+is\s+your\s+(?:amazon\s+otp|sign[ -]in\s+code)\b', caseSensitive: false, unicode: true),
+  ],
+  'Venmo': [
+    RegExp(r'(?<![\w/+.#-])([0-9]{4})\s+is\s+your\s+venmo\s+phone\s+verification\s+code\b', caseSensitive: false, unicode: true),
+    RegExp(r'(?<![\w/+.#-])([0-9]{6})\s+is\s+your\s+code\s+for\s+login\b', caseSensitive: false, unicode: true),
+  ],
+  'Wells Fargo': [
+    RegExp(r'\benter\b[^\d\r\n]{0,32}\bcode[ \t]*[:：]?[ \t]*([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Apple': [
+    RegExp(r'(?:\b(?:apple\s+account\s+code|your\s+verification\s+code)\s+is\s*[:：]?\s*|(?:验证代码|验证码|驗證碼)\s*(?:为|為|是)?\s*[:：]?\s*)([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'WeChat': [
+    RegExp(r'\bwechat\s+verification\s+code\s*\(\s*([0-9]{6})\s*\)', caseSensitive: false, unicode: true),
+    RegExp(r'\(\s*([0-9]{6})\s*\)\s+code\b', caseSensitive: false, unicode: true),
+    RegExp(r'(?:验证代码|验证码|驗證碼)\s*(?:为|為|是)?\s*[:：]?\s*([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'WhatsApp': [
+    RegExp(r'(?:\bwhats\s?app\s+(?:verification\s+)?code\b|\bc[oó]digo\s+de\s+whats\s?app\s+es\b|(?:验证代码|验证码|驗證碼)(?:\s*(?:为|為|是))?)\s*[:：]?\s*([0-9]{3}-[0-9]{3})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'PayPal': [
+    RegExp(r'(?<![\w/+.#-])([0-9]{6})\s+is\s+your\s+(?:(?:password\s+)?recovery|login|security|verification)\s+code\b', caseSensitive: false, unicode: true),
+    RegExp(r'\byour\s+security\s+code(?:\s+is)?\s*[:：]?\s*([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Cash App': [
+    RegExp(r'(?<![\w/+.#-])([0-9]{3}-[0-9]{3})\s+is\s+your\s+code\b', caseSensitive: false, unicode: true),
+    RegExp(r'\bcode\s*[:：]\s*([0-9]{3}-[0-9]{3})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Google': [
+    RegExp(r'^\s*G-([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)(?=\s+is\s+your\s+google\s+verification\s+code\b)', caseSensitive: false, unicode: true),
+  ],
+  'Facebook': [
+    RegExp(r'(?<![\w/+.#-])(?:FB-)?([0-9]{5,6})\s+is\s+your\s+(?:facebook(?:\s+[\w-]+){0,2}\s+code|password\s+reset\s+code\s+for\s+facebook)\b', caseSensitive: false, unicode: true),
+    RegExp(r'\byour\s+code\s+is\s*[:：]?\s*(?:FB-)?([0-9]{5,6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Citi': [
+    RegExp(r'\bciti\s+(?:id|verification|security|access|one[ -]time)\s+code(?:\s+is)?\s*[:：]?\s*([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+  'Chime': [
+    RegExp(r'\bcode(?:[ \t]+[a-z]+){0,5}[ \t]+requested[ \t]+is[ \t]*[:：]?[ \t]*([0-9]{6})(?![\w/-]|[.,]\d|[ -]\d)', caseSensitive: false, unicode: true),
+  ],
+};
+
 /// The verification code in [body], or null when none (or two different ones) are found.
 String? matchCode(String body) {
   String? found;
-  for (final p in _codePhrases) {
+  final service = smsService(body);
+  final specific = service != null ? _servicePhrases[service] : null;
+  final phrases = specific != null ? [..._codePhrases, ...specific] : _codePhrases;
+  for (final p in phrases) {
     for (final m in p.allMatches(body)) {
       final code = m.group(1)!.replaceAll(RegExp(r'[ -]'), '');
       if (found != null && found != code) return null;

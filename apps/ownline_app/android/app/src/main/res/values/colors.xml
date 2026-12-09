@@ -3,4 +3,6 @@
     <color name="brand_paper">#ECEAE6</color>
     <!-- Launcher icon tile: white (2026-11-24: on the home screen the paper tone read as a grey, dirty tile). -->
     <color name="icon_bg">#FFFFFF</color>
+    <!-- NoonPing 2A warm matte ceramic background. -->
+    <color name="noonping_bg">#F3EFE7</color>
 </resources>

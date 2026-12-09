@@ -56,6 +56,42 @@ class Native {
     }
   }
 
+  /// Opens the Android system photo picker without storage permission and returns `{fileName, contentType, base64, bytes}`.
+  static Future<Map<String, dynamic>?> pickImage() async {
+    try {
+      final res = await _ch.invokeMethod<Map<Object?, Object?>>('pickImage');
+      if (res == null) return null;
+      return res.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Launches Android system speech-to-text recognition; returns text, `'__NO_RECOGNIZER__'`, or null on cancel.
+  static Future<String?> speechInput({String? prompt, String? locale}) async {
+    try {
+      return await _ch.invokeMethod<String>('speechInput', {'prompt': prompt, 'locale': locale});
+    } catch (_) {
+      return '__NO_RECOGNIZER__';
+    }
+  }
+
+  /// Requests Android runtime `RECORD_AUDIO` permission for built-in VoIP calling.
+  static Future<bool> askMic() async {
+    try {
+      return (await _ch.invokeMethod<bool>('askMic')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Starts/stops the system ringtone for incoming in-app SIP calls.
+  static Future<void> ringStart() => _call('ringStart');
+  static Future<void> ringStop() => _call('ringStop');
+
+  /// Plays a crisp native DTMF tone for dialpad presses (`0`-`9`, `*`, `#`).
+  static Future<void> dtmfTone(String digit) => _call('dtmfTone', {'digit': digit});
+
   static Future<void> _call(String method, [Map<String, Object?>? args]) async {
     try {
       await _ch.invokeMethod<Object?>(method, args);

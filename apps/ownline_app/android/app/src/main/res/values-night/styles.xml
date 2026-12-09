@@ -7,4 +7,7 @@
     <style name="NormalTheme" parent="@android:style/Theme.Light.NoTitleBar">
         <item name="android:windowBackground">@color/brand_paper</item>
     </style>
+    <style name="NoonPingLaunchTheme" parent="@android:style/Theme.Light.NoTitleBar">
+        <item name="android:windowBackground">@color/noonping_bg</item>
+    </style>
 </resources>
