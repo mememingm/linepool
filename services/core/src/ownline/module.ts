@@ -1,5 +1,6 @@
 import { OwnlineQuotaRefresh } from './quota-refresh.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
+import { StripeProvider } from '../payment/stripe.js';
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import type { Environment } from '../environment.js';
@@ -36,7 +37,7 @@ import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, Ownli
 import { Recharge } from '../recharge.js';
 import { Workspace } from '../workspace.js';
 import { createPayssionProvider } from '../payment/payssion.js';
-import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER } from './recharge.js';
+import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER, type OwnlineStripeGateway } from './recharge.js';
 import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
 import { OwnlineForwarding } from './forwarding.js';
 import { OwnlineForwardWorker } from './forward-worker.js';
@@ -58,9 +59,16 @@ import { OwnlineAnalyticsContextInterceptor } from './analytics-context.js';
 import { OwnlineAuthAnalyticsInterceptor } from './auth-analytics.js';
 import { OwnlineAnalyticsController, OwnlineAdminAnalyticsController } from './analytics-controller.js';
 import { OwnlineAnalyticsReport } from './analytics-report.js';
+import { OwnlineAppAnalyticsReport } from './analytics-app-report.js';
+import { OwnlineAnalyticsInsights } from './analytics-insights.js';
 import { OwnlineAppDownloadController, OwnlineAppDownloads } from './app-download.js';
-import { DuplexMessagesController, DuplexOutboundService, DuplexSendWorker } from '../duplex/outbound.js';
+import { DuplexMessagesController, DuplexOutboundService, DuplexPublicMmsMediaController, DuplexSendWorker } from '../duplex/outbound.js';
+import { DuplexVoiceController, DuplexVoiceService } from '../duplex/voice.js';
 import { DuplexAdminController, DuplexAdminService } from '../duplex/admin.js';
+import { DuplexAgentConsoleController, DuplexAgentConsoleService } from '../duplex/agent-console.js';
+import { DuplexCopilotController } from '../duplex/copilot/controller.js';
+import { createCopilotProvider, DUPLEX_COPILOT_PROVIDER } from '../duplex/copilot/provider.js';
+import { DuplexCopilotService } from '../duplex/copilot/service.js';
 
 /**
  * OwnLine business module set for the ownline/duplex lease family; RuntimeModule registers it only for this family.
@@ -76,7 +84,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns, OwnlineFeedback,
-    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppDownloads,
+    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAnalyticsInsights, OwnlineAppDownloads,
     ...(environment.isWorker ? [OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
@@ -95,6 +103,25 @@ export function ownlineProviders(environment: Environment): Provider[] {
           redirectHosts: config.PAYSSION_REDIRECT_HOSTS ?? [], returnUrl: config.PAYMENT_RETURN_URL ?? '',
         });
       },
+    }, {
+      provide: OWNLINE_STRIPE_PROVIDER,
+      useFactory: (): OwnlineStripeGateway => {
+        const config = environment.values;
+        if (config.PAYMENT_MODE !== 'real' || !config.STRIPE_SECRET_KEY || !config.STRIPE_WEBHOOK_SECRET) return { provider: null };
+        try {
+          return {
+            provider: new StripeProvider({
+              secretKey: config.STRIPE_SECRET_KEY,
+              webhookSecret: config.STRIPE_WEBHOOK_SECRET,
+              siteOrigin: config.OWNLINE_PUBLIC_BASE_URL ?? config.WEB_ORIGIN,
+              allowHttpLoopback: config.NODE_ENV !== 'production',
+            }),
+          };
+        } catch {
+          console.error('Lease-family Stripe configuration is invalid; card payments stay off');
+          return { provider: null };
+        }
+      },
     }] : []),
     // Resolves the request host to a shop scope before every other guard (OriginGuard reads the result).
     ...(environment.isApi ? [{ provide: APP_GUARD, useClass: OwnlineHostGuard },
@@ -102,7 +129,25 @@ export function ownlineProviders(environment: Environment): Provider[] {
       { provide: APP_INTERCEPTOR, useClass: OwnlineAuthAnalyticsInterceptor },
       { provide: APP_INTERCEPTOR, useClass: OwnlineReferralRegisterInterceptor },
       { provide: APP_INTERCEPTOR, useClass: OwnlineSignalInterceptor }] : [])];
-  if (environment.siteId === 'duplex') commerce.push(DuplexOutboundService, DuplexAdminService, ...(environment.isWorker ? [DuplexSendWorker] : []));
+  if (environment.siteId === 'duplex') {
+    commerce.push(DuplexOutboundService, DuplexVoiceService, DuplexAdminService, DuplexAgentConsoleService, ...(environment.isWorker ? [DuplexSendWorker] : []));
+    if (environment.isApi) {
+      commerce.push(
+        {
+          provide: DUPLEX_COPILOT_PROVIDER,
+          useFactory: () => createCopilotProvider({
+            mode: environment.values.COPILOT_MODE,
+            baseUrl: environment.values.COPILOT_BASE_URL,
+            apiKey: environment.values.COPILOT_API_KEY,
+            modelFast: environment.values.COPILOT_MODEL_FAST,
+            modelSmart: environment.values.COPILOT_MODEL_SMART,
+            timeoutMs: environment.values.COPILOT_TIMEOUT_MS,
+          }),
+        },
+        DuplexCopilotService,
+      );
+    }
+  }
   if (!mockSandbox(environment)) return commerce;
   return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
     OwnlineQuotaService, OwnlineSmsPacks, OwnlineQuotaSweep, OwnlinePackSweep];
@@ -122,6 +167,6 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
     OwnlineAppDownloadController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
-  if (environment.siteId === 'duplex') controllers.push(DuplexMessagesController, DuplexAdminController);
+  if (environment.siteId === 'duplex') controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexCopilotController);
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

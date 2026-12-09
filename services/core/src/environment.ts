@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { rechargeRulesSchema } from '@linepool/contracts';
 import { validateTestDatabase, validateTestSchema } from './test-database.js';
 import { isLeaseFamily } from './lease-family.js';
+import { resolveTencentSesConfig } from './tencent-ses.js';
 
 export type SiteId = 'linepool' | 'once' | 'ownline' | 'duplex';
 export type SiteProduct = 'SMS_CODE' | 'NUMBER_LEASE';
@@ -90,6 +91,10 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
       if (!isHttpsUrl(value)) errors.push(`${name} must be an HTTPS URL`);
     }
   }
+  if (String(rawEnv.OWNLINE_STRIPE_ENABLED ?? '').trim() === 'true' && values.PROCESS_ROLE !== 'worker') {
+    if (!/^(sk|rk)_live_/.test(rawEnv.STRIPE_SECRET_KEY?.trim() ?? '')) errors.push('STRIPE_SECRET_KEY must be a live secret or restricted key');
+    if (!/^whsec_/.test(rawEnv.STRIPE_WEBHOOK_SECRET?.trim() ?? '')) errors.push('STRIPE_WEBHOOK_SECRET must be set');
+  }
   if (values.PROCESS_ROLE === 'worker') {
     if (!String(rawEnv.PC_WORKER_SCOPE ?? '').trim()) errors.push('PC_WORKER_SCOPE must be set explicitly');
     if (values.PC_WORKER_SCOPE === 'list' && values.PC_WORKER_CONNECTION_IDS.length === 0) {
@@ -128,6 +133,20 @@ const schema = z.object({
   SMTP_USER: z.string().default(''),
   SMTP_PASSWORD: z.string().default(''),
   SMTP_FROM: z.union([z.literal(''), z.string().email()]).default(''),
+  // Tencent Cloud SES API (lease-family verification codes; takes precedence over SMTP when configured).
+  TENCENT_SES_SECRET_ID: z.string().trim().max(256).default(''),
+  TENCENT_SES_SECRET_KEY: z.string().trim().max(256).default(''),
+  TENCENT_SES_TOKEN: z.string().trim().max(2048).default(''),
+  TENCENT_SES_REGION: z.string().trim().max(40).default('ap-hongkong'),
+  TENCENT_SES_ENDPOINT: z.string().trim().max(253).default(''),
+  TENCENT_SES_FROM: z.union([z.literal(''), z.string().trim().email()]).default(''),
+  TENCENT_SES_TEMPLATE_ID: z.string().trim().max(20).default(''),
+  TENCENT_SES_RESET_TEMPLATE_ID: z.string().trim().max(20).default(''),
+  TENCENT_SES_FORWARD_TEMPLATE_ID: z.string().trim().max(20).default(''),
+  // Cloudflare Turnstile (optional; both keys must be set to enforce human verification on web auth forms).
+  TURNSTILE_SITE_KEY: z.string().trim().max(256).default(''),
+  TURNSTILE_SECRET_KEY: z.string().trim().max(256).default(''),
+  TURNSTILE_ALLOWED_HOSTS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
   PINGCODE_WEBHOOK_SECRET: z.string().default('').refine(value => value === ''
     || (Buffer.byteLength(value, 'utf8') >= 32 && Buffer.byteLength(value, 'utf8') <= 512),
@@ -168,10 +187,25 @@ const schema = z.object({
   PAYSSION_REDIRECT_HOSTS: z.string().transform(value => value.split(',').map(host => host.trim()).filter(Boolean)).optional(),
   PAYMENT_RETURN_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
   PAYMENT_NOTIFY_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  /**
+   * Stripe card top-ups beside USDT (payment/stripe.ts). New Stripe orders only when OWNLINE_STRIPE_ENABLED=true,
+   * PAYMENT_MODE=real and both keys are set; with the keys set but the flag off, existing Stripe orders still settle.
+   */
+  OWNLINE_STRIPE_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
+  STRIPE_SECRET_KEY: z.string().trim().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().trim().optional(),
+  OWNLINE_STRIPE_FEE_PERCENT: z.coerce.number().min(0).max(20).default(4.4)
+    .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, 'OWNLINE_STRIPE_FEE_PERCENT allows at most two decimals'),
+  OWNLINE_STRIPE_FEE_FIXED_CENTS: z.coerce.number().int().min(0).max(500).default(30),
+  OWNLINE_STRIPE_MIN_CREDIT_USD: z.coerce.number().int().min(1).max(1000).default(10),
   PC_BASE_URL: z.string().url().refine(value => {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
   }, 'PC_BASE_URL must be an HTTP(S) deployment prefix without credentials, query or fragment').optional(),
+  OWNLINE_PC_SMS_BASE_URL: z.string().url().pipe(z.string().refine(value => {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash;
+  }, 'OWNLINE_PC_SMS_BASE_URL must be an HTTPS deployment prefix without credentials, query or fragment')).optional(),
   PC_CLIENT_SECRET: z.string().min(1).max(4096).optional(),
   PC_APPLICATION_ID: z.string().trim().min(1).max(200).optional(),
   PC_ISSUER: z.string().trim().min(1).max(500).optional(),
@@ -247,6 +281,13 @@ const schema = z.object({
   PC_MOCK_SNAPSHOT_PAGE_SIZE: z.coerce.number().int().min(1).max(1000).default(100),
   PC_MOCK_SNAPSHOT_FAIL_ACCOUNT: z.string().trim().max(200).default(''),
   PC_MOCK_SNAPSHOT_FAIL_PAGE: z.coerce.number().int().min(2).default(2),
+  // Duplex SMS Copilot (only loaded when SITE_ID=duplex; defaults to zero-network mock mode).
+  COPILOT_MODE: z.enum(['mock', 'real']).default('mock'),
+  COPILOT_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  COPILOT_API_KEY: z.string().trim().max(4096).optional(),
+  COPILOT_MODEL_FAST: z.string().trim().min(1).max(120).default('gpt-4o-mini'),
+  COPILOT_MODEL_SMART: z.string().trim().min(1).max(120).default('gpt-4o-mini'),
+  COPILOT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(10000),
   // Optional display/validation configuration only; it never enables a payment provider.
   RECHARGE_RULES: z.string().optional().transform((value, context) => {
     if (!value?.trim()) return null;
@@ -326,6 +367,9 @@ export class Environment {
     }
     if (Boolean(this.values.SMTP_USER) !== Boolean(this.values.SMTP_PASSWORD)) {
       throw new Error('SMTP_USER and SMTP_PASSWORD must be configured together');
+    }
+    if (isLeaseFamily(this.siteId)) {
+      resolveTencentSesConfig(this.values, process.env);
     }
     if ((this.siteId === 'ownline' || this.siteId === 'duplex') && this.values.OWNLINE_FORWARD_ENABLED && this.values.OWNLINE_FORWARD_MODE === 'real') {
       // Only the encryption key is mandatory. Each channel turns on by itself once its own settings are present:

@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Header, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import type { PayssionNotificationRequest } from '../payment/notification-body.js';
 import {
   ownlineAdminRechargeQuerySchema,
@@ -33,6 +34,7 @@ export class OwnlineRechargeController {
   }
 
   @Post('orders')
+  @Throttle({ default: { limit: 12, ttl: 60000 } })
   async createOrder(@Req() request: SessionRequest,
     @Body(new SchemaPipe(ownlineRechargeCreateInputSchema)) input: OwnlineRechargeCreateInput) {
     const scope = userScopeOf(request);
@@ -48,6 +50,7 @@ export class OwnlineRechargeController {
   }
 
   @Post('orders/:id/refresh')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   async refresh(@Req() request: SessionRequest, @Param('id', orderIdPipe) id: string) {
     const scope = userScopeOf(request);
     if (!scope) throw new ApiFailure(500, 'INTERNAL_ERROR', 'OwnLine buyer scope was not resolved');
@@ -55,6 +58,7 @@ export class OwnlineRechargeController {
   }
 
   @Post('orders/:id/cancel')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
   @HttpCode(200)
   async cancel(@Req() request: SessionRequest, @Param('id', orderIdPipe) id: string) {
     const scope = userScopeOf(request);
@@ -81,6 +85,7 @@ export class OwnlineRechargeController {
 
 /** Provider callbacks are verified against the raw body; this controller intentionally has no session guard. */
 @Controller('ownline/recharge')
+@SkipThrottle()
 export class OwnlineRechargeNotifyController {
   constructor(private readonly recharges: OwnlineRecharge) {}
 
@@ -102,6 +107,17 @@ export class OwnlineRechargeNotifyController {
     if (!rawBody) throw new ApiFailure(415, 'WEBHOOK_RAW_BODY_REQUIRED', 'Payment notification requires its raw request body');
     await this.recharges.notify(rawBody, ownlineScopeOf(request));
     return 'ok';
+  }
+
+  /** Stripe webhook: raw body (see http-configuration), Stripe-Signature verified before any read or write. */
+  @Post('stripe/webhook')
+  @SignedWebhook()
+  @HttpCode(200)
+  async stripeWebhook(@Req() request: PayssionNotificationRequest) {
+    const rawBody = request.rawBody ?? (Buffer.isBuffer(request.body) ? request.body : undefined);
+    if (!rawBody) throw new ApiFailure(415, 'WEBHOOK_RAW_BODY_REQUIRED', 'Payment notification requires its raw request body');
+    const signature = request.headers['stripe-signature'];
+    return this.recharges.stripeWebhook(rawBody, typeof signature === 'string' ? signature : undefined, ownlineScopeOf(request));
   }
 }
 

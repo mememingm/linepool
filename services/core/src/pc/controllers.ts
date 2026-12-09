@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, Res, Use
 import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { pcAuthStartInputSchema, pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema,
+import { pcAuthStartInputSchema, pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema, pcSessionQuerySchema,
   pcReadInputSchema, pcWaitInputSchema, pcMessageCheckpointResetInputSchema, agentSalesQuerySchema, agentDeliveriesQuerySchema, uuidSchema,
   type PcAuthStartInput, type PcPlanInput, type AgentDeliveriesQuery } from '@linepool/contracts';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
@@ -78,7 +78,9 @@ export class PcController {
     return { data: await this.shopProducts.save(request.user, input, id) };
   }
   @Get('session')
-  async session(@Req() request: SessionRequest) { return { data: await this.connections.session(request.user) }; }
+  async session(@Req() request: SessionRequest, @Query(new SchemaPipe(pcSessionQuerySchema)) query?: z.infer<typeof pcSessionQuerySchema>) {
+    return { data: await this.connections.session(request.user, query) };
+  }
   @Patch('connection')
   async capabilities(@Req() request: SessionRequest,
     @Body(new SchemaPipe(pcConnectionInputSchema)) input: z.infer<typeof pcConnectionInputSchema>) {

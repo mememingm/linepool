@@ -361,6 +361,11 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       if (deferUnboundMock) return false;
       throw new Error('PC_MESSAGE_RESOURCE_UNCONFIRMED');
     }
+    const apiErrorCode = (failure: unknown) => {
+      const payload = failure instanceof ApiFailure ? failure.getResponse() : null;
+      return typeof payload === 'object' && payload !== null && 'error' in payload
+        && typeof payload.error === 'object' && payload.error !== null && 'code' in payload.error ? payload.error.code : null;
+    };
     try {
       if (!binding) {
         const quarantined = await this.inbox.quarantineUnmappedInbound(connection.id, message);
@@ -372,9 +377,17 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         ...(binding.external_project_id ? { externalProjectId: binding.external_project_id } : {}) }, message);
       if (!['IMPORTED', 'UNMATCHED', 'IGNORED', 'FAILED', 'QUARANTINED'].includes(ingested.status)) throw new Error('PC_MESSAGE_NOT_DURABLY_ROUTED');
     } catch (failure) {
-      const payload = failure instanceof ApiFailure ? failure.getResponse() : null;
-      const code = typeof payload === 'object' && payload !== null && 'error' in payload
-        && typeof payload.error === 'object' && payload.error !== null && 'code' in payload.error ? payload.error.code : null;
+      const code = apiErrorCode(failure);
+      if (connection.provider === 'pingcode' && code === 'WEBHOOK_TIME_INVALID') {
+        try {
+          const quarantined = await this.inbox.quarantineTimeSkewInbound(connection.id, message);
+          if (!['IMPORTED', 'IGNORED', 'QUARANTINED'].includes(quarantined.status)) throw new Error('PC_MESSAGE_NOT_DURABLY_ROUTED');
+        } catch (quarantineFailure) {
+          const qCode = apiErrorCode(quarantineFailure);
+          if (qCode !== 'PROVIDER_EVENT_CONFLICT' && qCode !== 'PROVIDER_MESSAGE_CONFLICT') throw quarantineFailure;
+        }
+        return true;
+      }
       if (code !== 'PROVIDER_EVENT_CONFLICT' && code !== 'PROVIDER_MESSAGE_CONFLICT') throw failure;
     }
     return true;

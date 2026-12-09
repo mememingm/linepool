@@ -23,6 +23,10 @@ import { runOwnlineHoldPlanTests } from './ownline-hold-plan-cases.js';
 import { runOwnlineReferralTests } from './ownline-referral-cases.js';
 import { runOwnlineTermTests } from './ownline-term-cases.js';
 import { runOwnlineAnalyticsTests } from './ownline-analytics-cases.js';
+import { runDuplexCopilotTests } from './duplex-copilot-cases.js';
+import { runDuplexPcW0Tests } from './duplex-pc-w0-cases.js';
+import { runDuplexW2InfraTests } from './duplex-w2-infra-cases.js';
+import { runDuplexW3ConsoleTests } from './duplex-w3-console-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
@@ -150,22 +154,35 @@ async function main() {
     const shop = environment(target, 'real');
     db = new Database(mock);
     if (isLeaseFamily(site)) {
-      await runOwnlineIntegrationTests(db, mock, testConfig);
-      await runOwnlineStockTests(db, mock);
-      await runOwnlineShopTests(db, mock);
-      await runOwnlineAdminTests(db, mock);
-      await runOwnlineCommerceTests(db, mock);
-      await runOwnlineMessagingTests(db, mock);
-      await runOwnlineRuntimeTests(db, mock);
-      await runOwnlineE2eTests(db, mock);
-      await runOwnlineSelfserveTests(db, mock);
-      await runOwnlineSelfserveEmailIsolationTests(db, mock);
-      await runOwnlinePaymentTests(db, mock);
-      await runOwnlineForwardTests(db, mock);
-      await runOwnlineHoldPlanTests(db, mock);
-      await runOwnlineReferralTests(db, mock);
-      await runOwnlineTermTests(db, mock);
-      await runOwnlineAnalyticsTests(db, mock);
+      if (process.env.ITEST_SUITE === 'copilot') {
+        await runOwnlineMessagingTests(db, mock);
+        await runDuplexCopilotTests(db, mock);
+      } else if (process.env.ITEST_SUITE === 'w2') {
+        await runDuplexW2InfraTests(db, mock);
+      } else if (process.env.ITEST_SUITE === 'w3') {
+        await runDuplexW3ConsoleTests(db, mock);
+      } else {
+        await runOwnlineIntegrationTests(db, mock, testConfig);
+        await runOwnlineStockTests(db, mock);
+        await runOwnlineShopTests(db, mock);
+        await runOwnlineAdminTests(db, mock);
+        await runOwnlineCommerceTests(db, mock);
+        await runOwnlineMessagingTests(db, mock);
+        await runDuplexCopilotTests(db, mock);
+        await runDuplexPcW0Tests(db, mock);
+        await runDuplexW2InfraTests(db, mock);
+        await runDuplexW3ConsoleTests(db, mock);
+        await runOwnlineRuntimeTests(db, mock);
+        await runOwnlineE2eTests(db, mock);
+        await runOwnlineSelfserveTests(db, mock);
+        await runOwnlineSelfserveEmailIsolationTests(db, mock);
+        await runOwnlinePaymentTests(db, mock);
+        await runOwnlineForwardTests(db, mock);
+        await runOwnlineHoldPlanTests(db, mock);
+        await runOwnlineReferralTests(db, mock);
+        await runOwnlineTermTests(db, mock);
+        await runOwnlineAnalyticsTests(db, mock);
+      }
     } else await runIntegrationTests(db, mock, shop);
   } finally {
     try {

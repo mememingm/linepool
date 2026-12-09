@@ -8,6 +8,7 @@ import { Environment } from './environment.js';
 import { isLeaseFamily } from './lease-family.js';
 import { ApiFailure } from './http.js';
 import { safeErrorDetails } from './error-summary.js';
+import { resolveTencentSesConfig, TencentSesSender } from './tencent-ses.js';
 import type { UserShopScope } from './shop-scope.js';
 
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -17,10 +18,12 @@ export class PasswordRecovery {
   private readonly logger = new Logger(PasswordRecovery.name);
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
-  /** OwnLine passes the buyer scope: lookup is limited to that shop and the link points at the requesting host. */
+  /** OwnLine/Duplex passes the buyer scope: lookup is limited to that shop and the link points at the requesting host. */
   async request(input: ForgotPasswordInput, scope?: UserShopScope) {
     const config = this.environment.values;
-    if (!config.SMTP_HOST || !config.SMTP_FROM) {
+    const sesConfig = isLeaseFamily(this.environment.siteId) ? resolveTencentSesConfig(config) : null;
+    const sesSender = sesConfig?.resetTemplateId ? new TencentSesSender(sesConfig) : null;
+    if (!sesSender && (!config.SMTP_HOST || !config.SMTP_FROM)) {
       throw new ApiFailure(503, 'PASSWORD_RECOVERY_UNAVAILABLE', 'Password recovery email is not configured');
     }
     const token = randomBytes(32).toString('hex');
@@ -40,7 +43,7 @@ export class PasswordRecovery {
       return result.rowCount ? user.email : null;
     });
     if (recipient) {
-      const transport = nodemailer.createTransport({
+      const transport = sesSender ? null : nodemailer.createTransport({
         host: config.SMTP_HOST, port: config.SMTP_PORT, secure: config.SMTP_SECURE,
         requireTLS: config.NODE_ENV === 'production' && !config.SMTP_SECURE,
         auth: config.SMTP_USER ? { user: config.SMTP_USER, pass: config.SMTP_PASSWORD } : undefined,
@@ -61,17 +64,32 @@ export class PasswordRecovery {
                 WHERE s.site_id=$1 AND s.kind='OFFICIAL' AND s.status='ACTIVE' ORDER BY s.created_at,s.id LIMIT 1`,
               [this.environment.siteId])).rows[0]?.name ?? '店铺'
             : this.environment.siteName;
-        const result = await transport.sendMail({
-          from: { name: siteName, address: config.SMTP_FROM }, to: recipient,
-          subject: `重置你的 ${siteName} 密码 / Reset your ${siteName} password`,
-          text: `请打开以下链接设置新密码，链接 30 分钟内有效且仅可使用一次：\n\n${link}\n\nOpen the link to reset your password. It expires in 30 minutes and can be used once.\n如果不是你本人操作，请忽略此邮件。 / If you did not request this, ignore this email.`,
-        });
-        if (!result.accepted.length) throw Object.assign(new Error('Email was not accepted'), { code: 'SMTP_NOT_ACCEPTED' });
+        if (sesSender) {
+          await sesSender.sendTemplate({
+            to: recipient,
+            siteName,
+            subject: `重置你的 ${siteName} 密码`,
+            templateId: sesSender.resetTemplateId!,
+            templateData: { token },
+          });
+        } else {
+          const result = await transport!.sendMail({
+            from: { name: siteName, address: config.SMTP_FROM }, to: recipient,
+            subject: `重置你的 ${siteName} 密码 / Reset your ${siteName} password`,
+            text: `请打开以下链接设置新密码，链接 30 分钟内有效且仅可使用一次：\n\n${link}\n\nOpen the link to reset your password. It expires in 30 minutes and can be used once.\n如果不是你本人操作，请忽略此邮件。 / If you did not request this, ignore this email.`,
+          });
+          if (!result.accepted.length) throw Object.assign(new Error('Email was not accepted'), { code: 'SMTP_NOT_ACCEPTED' });
+        }
       } catch (error) {
         // Do not log recipients, credentials, raw SMTP responses or reset links.
-        this.logger.error({ message: 'Password recovery email delivery failed; check SMTP configuration.', ...safeErrorDetails(error) });
+        this.logger.error({
+          message: sesSender
+            ? 'Password recovery email delivery failed; check Tencent SES configuration.'
+            : 'Password recovery email delivery failed; check SMTP configuration.',
+          ...safeErrorDetails(error),
+        });
         await this.db.query('DELETE FROM password_reset_tokens WHERE token_hash=$1', [tokenHash]);
-      } finally { transport.close(); }
+      } finally { transport?.close(); }
     }
     // Unknown, disabled and recently requested accounts receive the same response.
     return { accepted: true as const };

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import {
@@ -13,7 +13,8 @@ import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { isLeaseFamily } from '../lease-family.js';
 import { compensatePoints, lockPointAccount } from '../points-wallet.js';
-import { shopHasPlanSql } from './commerce-common.js';
+import { DuplexVoiceService } from '../duplex/voice.js';
+import { lockOwnlineNumber, shopHasPlanSql } from './commerce-common.js';
 import { forwardEnqueueFailed } from './delivery.js';
 import { addBonus } from './funding.js';
 
@@ -171,7 +172,10 @@ async function writeAudit(client: Pick<PoolClient, 'query'>, actorId: string, ac
 
 @Injectable()
 export class OwnlineAdmin {
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(
+    private readonly db: Database, private readonly environment: Environment,
+    @Optional() private readonly duplexVoice?: DuplexVoiceService,
+  ) {}
 
   private requireOwnline() {
     if (!isLeaseFamily(this.environment.siteId)) fail(404, 'NOT_FOUND', 'Not found');
@@ -310,6 +314,7 @@ export class OwnlineAdmin {
     const input = ownlineReasonInputSchema.parse(rawInput);
     return this.db.transaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`${this.environment.siteId}:number:${numberId}`]);
+      if (this.environment.siteId === 'duplex') await lockOwnlineNumber(client, numberId);
       const { rowCount: numberExists } = await client.query(`SELECT number.id FROM phone_numbers number
         JOIN upstream_accounts account ON account.id=number.upstream_account_id
         WHERE number.id=$1 AND account.storefront_id=$2 FOR UPDATE OF number`, [numberId, this.environment.siteId]);
@@ -325,6 +330,10 @@ export class OwnlineAdmin {
       if (liveLease) fail(409, 'NUMBER_NOT_PENDING', 'Number still has an active lease or hold');
       if (release.relist_available_at.getTime() > Date.now()) {
         fail(409, 'RELIST_TOO_EARLY', 'The resale cooldown has not ended');
+      }
+      if (this.environment.siteId === 'duplex') {
+        if (!this.duplexVoice) fail(503, 'SIP_REVOCATION_PENDING', 'Carrier SIP revocation could not be verified');
+        await this.duplexVoice.verifyRelist(client, numberId);
       }
       const { rows: [updated] } = await client.query<{ released_at: Date; relisted_at: Date }>(`UPDATE ownline_number_releases
         SET relisted_at=clock_timestamp(),relisted_by=$2,relist_reason=$3

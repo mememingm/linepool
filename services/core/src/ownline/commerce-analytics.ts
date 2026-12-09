@@ -1,3 +1,4 @@
+import { HttpException } from '@nestjs/common';
 import { ApiFailure } from '../http.js';
 import type { OwnlineAnalytics, OwnlineAnalyticsOptions, OwnlineServerEvent } from './analytics.js';
 
@@ -8,14 +9,23 @@ import type { OwnlineAnalytics, OwnlineAnalyticsOptions, OwnlineServerEvent } fr
 
 const safeCode = /^[A-Z][A-Z0-9_]{1,63}$/;
 
-/** The ApiFailure code only, never the message or provider payload. */
+/** The ApiFailure code (or safe PG/HTTP/error class code), never the raw message or provider payload. */
 export function businessFailureCode(error: unknown): string {
-  if (!(error instanceof ApiFailure)) return 'ERROR';
-  const body = error.getResponse();
-  if (!body || typeof body !== 'object' || !('error' in body)) return 'ERROR';
-  const failure = body.error;
-  const code = failure && typeof failure === 'object' && 'code' in failure ? failure.code : undefined;
-  return typeof code === 'string' && safeCode.test(code) ? code : 'ERROR';
+  if (error instanceof ApiFailure) {
+    const body = error.getResponse();
+    if (body && typeof body === 'object' && 'error' in body) {
+      const failure = body.error;
+      const code = failure && typeof failure === 'object' && 'code' in failure ? failure.code : undefined;
+      if (typeof code === 'string' && safeCode.test(code)) return code;
+    }
+    return `HTTP_${error.getStatus()}`;
+  }
+  if (error instanceof HttpException) return `HTTP_${error.getStatus()}`;
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') {
+    const pg = `PG_${error.code.toUpperCase().replace(/[^A-Z0-9_]/g, '')}`;
+    if (safeCode.test(pg)) return pg;
+  }
+  return 'ERROR';
 }
 
 /** A stored business reason (for example an SMS pack failure_reason) trimmed to its stable code. */

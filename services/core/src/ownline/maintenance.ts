@@ -1,7 +1,8 @@
-import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { isLeaseFamily } from '../lease-family.js';
+import { DuplexVoiceService } from '../duplex/voice.js';
 import { availableNumbersSql } from './commerce-common.js';
 import { loadTermPricing, refillPool } from './term-pricing.js';
 
@@ -15,18 +16,26 @@ const TICK_MS = 60_000;
 @Injectable()
 export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
+  private running?: Promise<void>;
 
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(
+    private readonly db: Database,
+    private readonly environment: Environment,
+    @Optional() private readonly duplexVoice?: DuplexVoiceService,
+  ) {}
 
   onModuleInit() {
     if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)) return;
-    this.timer = setInterval(() => void this.tick().catch(error => console.error('OwnLine lifecycle tick failed', {
-      type: error instanceof Error ? error.name : 'unknown',
-    })), TICK_MS);
+    this.timer = setInterval(() => {
+      if (this.running) return;
+      this.running = this.tick().catch(error => console.error('OwnLine lifecycle tick failed', {
+        type: error instanceof Error ? error.name : 'unknown',
+      })).finally(() => { this.running = undefined; });
+    }, TICK_MS);
     this.timer.unref();
   }
 
-  onModuleDestroy() { clearInterval(this.timer); }
+  async onModuleDestroy() { clearInterval(this.timer); await this.running; }
 
   async tick(): Promise<void> {
     if (!isLeaseFamily(this.environment.siteId)) return;
@@ -62,5 +71,6 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
         await refillPool(client, pricing, sellable?.count ?? 0);
       }
     });
+    await this.duplexVoice?.sweepExpiredLeaseClients();
   }
 }

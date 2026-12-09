@@ -9,6 +9,11 @@ import { OwnlineAnalytics } from './analytics.js';
 import { track } from './commerce-analytics.js';
 import { lockOwnlineNumber } from './commerce-common.js';
 import { enqueueOwnlineForwardJobs } from './forwarding.js';
+export type OwnlineMmsMetadata = {
+  subject: string;
+  mediaType: 'image_text' | 'audio' | 'video';
+  attachments: Array<{ mediaId: string; fileName: string; contentType: string; bytes: number; downloadPath?: string }>;
+};
 export type OwnlineDeliveryInput = {
   provider: string;
   externalMessageId: string;
@@ -17,6 +22,7 @@ export type OwnlineDeliveryInput = {
   occurredAt: string | Date;
   sender: string;
   body: string;
+  mms?: OwnlineMmsMetadata | null;
 };
 export type OwnlineDeliveryOutcome = 'DELIVERED' | 'NO_LEASE';
 export type OwnlineDeliveryResult = {
@@ -55,7 +61,7 @@ async function recordAttempt(client: PoolClient, input: Pick<OwnlineDeliveryInpu
  * Retry state lives in ownline_delivery_attempts; the receipt and its delivery fact stay independent.
  */
 export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDelivery, 'deliver'>,
-  input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
+  input: OwnlineDeliveryInput, { requireDelivery = false } = {}): Promise<OwnlineDeliveryResult | null> {
   await client.query('SAVEPOINT ownline_delivery');
   try {
     const result = await delivery.deliver(client, input);
@@ -82,6 +88,7 @@ export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDe
   } catch (error) {
     await client.query('ROLLBACK TO SAVEPOINT ownline_delivery');
     await client.query('RELEASE SAVEPOINT ownline_delivery');
+    if (requireDelivery) throw error;
     const summary = errorSummary(error);
     await client.query('SAVEPOINT ownline_delivery_attempt');
     try {
@@ -128,34 +135,69 @@ export class OwnlineDelivery {
     // Serialize the paid-period lookup with opening or extending this number's lease.
     await lockOwnlineNumber(client, input.numberId);
 
+    const wholeSecond = ((occurredAtMs % 1000) + 1000) % 1000 === 0;
     const { rows: [period] } = await client.query<{
       lease_id: string; user_id: string; initial_order_id: string; started_at: Date;
       trial: boolean; official: boolean; first_delivery: boolean;
+      same_second_aligned: boolean; delivery_occurred_at: string;
     }>(`SELECT p.lease_id,l.user_id,l.initial_order_id,l.started_at,
         COALESCE(o.request_payload->>'kind','')='TRIAL' AS trial,COALESCE(s.kind='OFFICIAL',true) AS official,
-        NOT EXISTS(SELECT 1 FROM ownline_message_deliveries d WHERE d.lease_id=p.lease_id AND d.outcome='DELIVERED') AS first_delivery
+        NOT EXISTS(SELECT 1 FROM ownline_message_deliveries d WHERE d.lease_id=p.lease_id AND d.outcome='DELIVERED') AS first_delivery,
+        (p.starts_at>$2::timestamptz) AS same_second_aligned,
+        to_char(GREATEST($2::timestamptz,p.starts_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS delivery_occurred_at
       FROM ownline_lease_periods p
       JOIN ownline_leases l ON l.id=p.lease_id
       JOIN orders o ON o.id=l.initial_order_id
       LEFT JOIN shops s ON s.id=l.shop_id
-      WHERE p.number_id=$1 AND p.starts_at<=$2::timestamptz AND $2::timestamptz<p.ends_at
-      ORDER BY p.starts_at DESC LIMIT 1`, [input.numberId, occurredAt]);
-    const { rows: [inserted] } = await client.query<{ id: string }>(`INSERT INTO ownline_messages
-      (provider,external_message_id,number_id,sender,body,code,received_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7)
-      ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
-    [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
-      matchOwnlineCode(input.body)?.code ?? null, occurredAt]);
+      WHERE p.number_id=$1
+        AND (
+          (p.starts_at<=$2::timestamptz AND $2::timestamptz<p.ends_at)
+          OR (
+            $3::boolean
+            AND $2::timestamptz=date_trunc('second',$2::timestamptz)
+            AND p.starts_at>$2::timestamptz
+            AND date_trunc('second',p.starts_at)=$2::timestamptz
+            AND p.starts_at<p.ends_at
+            -- Guard against same-second zero-cooldown handoff: never attach a .000Z SMS to a new buyer if any prior
+            -- lease period or release record was still open at or after that whole second.
+            AND NOT EXISTS(
+              SELECT 1 FROM ownline_lease_periods prev
+              WHERE prev.number_id=p.number_id AND prev.lease_id<>p.lease_id AND prev.ends_at>=$2::timestamptz
+            )
+            AND NOT EXISTS(
+              SELECT 1 FROM ownline_number_releases rel
+              WHERE rel.number_id=p.number_id
+                AND (rel.released_at>=$2::timestamptz OR rel.relisted_at IS NULL OR rel.relisted_at>=$2::timestamptz)
+            )
+          )
+        )
+      ORDER BY (p.starts_at<=$2::timestamptz) DESC, p.starts_at DESC LIMIT 1`, [input.numberId, occurredAt, wholeSecond]);
+    const isDuplexMms = this.environment.siteId === 'duplex' && Boolean(input.mms);
+    const { rows: [inserted] } = isDuplexMms
+      ? await client.query<{ id: string }>(`INSERT INTO ownline_messages
+          (provider,external_message_id,number_id,sender,body,code,received_at,message_kind,mms_subject,media_type,attachments)
+          VALUES($1,$2,$3,$4,$5,$6,$7,'MMS',$8,$9,$10::jsonb)
+          ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
+        [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
+          matchOwnlineCode(input.body)?.code ?? null, occurredAt,
+          input.mms!.subject || null, input.mms!.mediaType, JSON.stringify(input.mms!.attachments)])
+      : await client.query<{ id: string }>(`INSERT INTO ownline_messages
+          (provider,external_message_id,number_id,sender,body,code,received_at)
+          VALUES($1,$2,$3,$4,$5,$6,$7)
+          ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
+        [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
+          matchOwnlineCode(input.body)?.code ?? null, occurredAt]);
     const messageId = inserted?.id ?? (await client.query<{ id: string }>(
       'SELECT id FROM ownline_messages WHERE provider=$1 AND external_message_id=$2',
       [input.provider, input.externalMessageId])).rows[0]?.id;
     if (!messageId) throw new Error('OwnLine message was not stored');
 
     const outcome: OwnlineDeliveryOutcome = period ? 'DELIVERED' : 'NO_LEASE';
+    const deliveryOccurredAt = period?.same_second_aligned ? period.delivery_occurred_at : occurredAt;
     await client.query(`INSERT INTO ownline_message_deliveries
       (provider,external_message_id,number_id,outcome,lease_id,message_id,occurred_at)
       VALUES($1,$2,$3,$4,$5,$6,$7)`,
-    [input.provider, input.externalMessageId, input.numberId, outcome, period?.lease_id ?? null, messageId, occurredAt]);
+    [input.provider, input.externalMessageId, input.numberId, outcome, period?.lease_id ?? null, messageId, deliveryOccurredAt]);
     const afterCommit = period?.official && period.first_delivery
       ? () => track(this.analytics, 'first_sms', period.user_id, {
         seconds: Math.max(0, Math.round((occurredAtMs - period.started_at.getTime()) / 1000)), trial: period.trial,

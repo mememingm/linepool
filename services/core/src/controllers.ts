@@ -20,12 +20,14 @@ import { Workspace } from './workspace.js';
 import { NumberServices } from './number-services.js';
 import { PasswordRecovery } from './password-recovery.js';
 import { RegistrationEmail } from './registration-email.js';
+import { TurnstileVerifier } from './turnstile.js';
 import { PcConnections } from './pc/connections.js';
 import { userScopeOf } from './shop-scope.js';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: Authentication, private readonly registrationEmail: RegistrationEmail) {}
+  constructor(private readonly auth: Authentication, private readonly registrationEmail: RegistrationEmail,
+    private readonly turnstile: TurnstileVerifier) {}
   @Get('register/email-code')
   registerEmailRequirement() {
     return { data: { required: this.registrationEmail.required } };
@@ -33,16 +35,19 @@ export class AuthController {
   @Post('register/email-code')
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async registerEmailCode(@Req() request: SessionRequest, @Body(new SchemaPipe(registerEmailCodeInputSchema)) input: RegisterEmailCodeInput) {
-    return { data: await this.registrationEmail.send(input.email, userScopeOf(request)) };
+    await this.turnstile.verify(request, input.turnstileToken);
+    return { data: await this.registrationEmail.send(input.email, userScopeOf(request), 'register', request.ip) };
   }
   @Post('login')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async login(@Req() request: SessionRequest, @Body(new SchemaPipe(loginInputSchema)) input: LoginInput, @Res({ passthrough: true }) response: Response) {
+    await this.turnstile.verify(request, input.turnstileToken);
     return { data: await this.auth.login(input, response, userScopeOf(request), request.ip ?? '-') };
   }
   @Post('register')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   async register(@Req() request: SessionRequest, @Body(new SchemaPipe(registerInputSchema)) input: RegisterInput, @Res({ passthrough: true }) response: Response) {
+    await this.turnstile.verify(request, input.turnstileToken);
     const scope = userScopeOf(request);
     this.registrationEmail.check(input.email, input.emailCode, scope);
     const user = await this.auth.register(input, response, scope);
@@ -65,10 +70,11 @@ export class AuthController {
 }
 @Controller('auth')
 export class PasswordRecoveryController {
-  constructor(private readonly recovery: PasswordRecovery) {}
+  constructor(private readonly recovery: PasswordRecovery, private readonly turnstile: TurnstileVerifier) {}
   @Post('forgot-password')
   @Throttle({ default: { limit: 3, ttl: 60000 } })
   async forgotPassword(@Req() request: SessionRequest, @Body(new SchemaPipe(forgotPasswordInputSchema)) input: ForgotPasswordInput) {
+    await this.turnstile.verify(request, input.turnstileToken);
     return { data: await this.recovery.request(input, userScopeOf(request)) };
   }
   @Post('reset-password')

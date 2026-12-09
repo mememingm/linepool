@@ -1,11 +1,13 @@
-import { randomUUID } from 'node:crypto';
-import { Body, Controller, Get, Headers, Injectable, Param, Post, Req, UseGuards,
+import { randomBytes, randomUUID } from 'node:crypto';
+import { Body, Controller, Get, Headers, Injectable, Optional, Param, Post, Req, Res, UseGuards,
   type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import {
-  duplexSendInputSchema, type DuplexOutbound, type DuplexOutboundStatus, type DuplexSendInput, type DuplexThread,
-  type DuplexThreadItem, type DuplexThreads,
+  duplexMmsUploadInputSchema, duplexSendInputSchema, type DuplexMessageKind, type DuplexMmsAttachment,
+  type DuplexMmsMediaType, type DuplexMmsUpload, type DuplexMmsUploadInput, type DuplexOutbound,
+  type DuplexOutboundStatus, type DuplexSendInput, type DuplexThread, type DuplexThreadItem, type DuplexThreads,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
@@ -14,6 +16,7 @@ import { safeErrorDetails } from '../error-summary.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { PcHttpFailure, PcHttpProvider } from '../pc/http-provider.js';
 import { idempotencyKey, type SqlClient } from '../ownline/commerce-common.js';
+import { OwnlineAnalytics } from '../ownline/analytics.js';
 import { includesCapability } from './capabilities.js';
 
 /**
@@ -23,21 +26,67 @@ import { includesCapability } from './capabilities.js';
  * Conversations are grouped by the other party: inbound SMS by sender, outbound by recipient.
  */
 
+type RawAttachment = {
+  mediaId: string; fileName: string; contentType: string; bytes: number; downloadPath?: string; url?: string;
+};
+
 type OutboundRow = {
   id: string; lease_id: string; user_id: string; number_id: string; connection_id: string; sender_number: string;
   recipient: string; content: string; idempotency_key: string; status: DuplexOutboundStatus; provider_message_id: string | null;
+  message_kind?: DuplexMessageKind; mms_subject?: string | null; media_type?: DuplexMmsMediaType | null;
+  media_urls?: string[] | null; attachments?: RawAttachment[] | null;
   attempts: number; claim_token: string | null; checks: number; error_code: string | null; created_at: Date; updated_at: Date;
 };
 
 const US_PHONE = /^\+1[2-9]\d{2}[2-9]\d{6}$/;
+/** CTIA standard US SMS opt-out / opt-in keywords (case-insensitive, trimmed). */
+const STOP_KEYWORD = /^(STOP|STOPALL|UNSUBSCRIBE|CANCEL|END|QUIT)$/i;
+const START_KEYWORD = /^(START|UNSTOP|YES)$/i;
+const OPT_KEYWORD_SQL = `UPPER(BTRIM(m.body)) IN ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT','START','UNSTOP','YES')`;
 const POLLED: DuplexOutboundStatus[] = ['QUEUED', 'SENDING', 'SENT'];
 const MAX_ATTEMPTS = 3;
 /** Poll schedule after acceptance: 2 s, 5 s, 15 s, then every 60 s, for at most 24 h. */
 const POLL_SECONDS = [2, 5, 15, 60];
 
+function normalizeMediaUrls(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+}
+
+function normalizeAttachments(value: unknown, inboundProxy?: { leaseId: string; messageId: string }): DuplexMmsAttachment[] {
+  if (!Array.isArray(value)) return [];
+  const out: DuplexMmsAttachment[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Partial<RawAttachment>;
+    if (typeof raw.mediaId !== 'string' || !raw.mediaId) continue;
+    out.push({
+      mediaId: raw.mediaId,
+      fileName: typeof raw.fileName === 'string' ? raw.fileName : 'attachment',
+      contentType: typeof raw.contentType === 'string' ? raw.contentType : 'application/octet-stream',
+      bytes: typeof raw.bytes === 'number' && Number.isFinite(raw.bytes) ? Math.max(0, Math.round(raw.bytes)) : 0,
+      ...(inboundProxy && typeof raw.downloadPath === 'string' && raw.downloadPath.startsWith('/')
+        ? { url: `/api/duplex/leases/${inboundProxy.leaseId}/messages/${inboundProxy.messageId}/media/${encodeURIComponent(raw.mediaId)}` }
+        : (typeof raw.url === 'string' ? { url: raw.url } : {})),
+    });
+  }
+  return out;
+}
+
 function outboundView(row: OutboundRow): DuplexOutbound {
-  return { id: row.id, leaseId: row.lease_id, to: row.recipient, content: row.content, status: row.status,
-    errorCode: row.error_code, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString() };
+  const kind: DuplexMessageKind = row.message_kind === 'MMS' ? 'MMS' : 'SMS';
+  const mediaUrls = normalizeMediaUrls(row.media_urls);
+  const attachments = normalizeAttachments(row.attachments);
+  return {
+    id: row.id, leaseId: row.lease_id, to: row.recipient, content: row.content, status: row.status,
+    ...(kind === 'MMS' ? {
+      messageKind: kind,
+      subject: row.mms_subject ?? null,
+      mediaType: row.media_type ?? 'image_text',
+      mediaUrls,
+      attachments,
+    } : {}),
+    errorCode: row.error_code, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(),
+  };
 }
 
 /** Same visibility rule as the OwnLine inbox: delivered to this lease, inside one of this buyer's own paid periods. */
@@ -48,7 +97,12 @@ const visibleInbound = `EXISTS(SELECT 1 FROM ownline_message_deliveries d
 
 @Injectable()
 export class DuplexOutboundService {
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(
+    private readonly db: Database,
+    private readonly environment: Environment,
+    @Optional() private readonly analytics?: OwnlineAnalytics,
+    @Optional() private readonly pc?: PcHttpProvider,
+  ) {}
 
   private requireSite() {
     if (this.environment.siteId !== 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
@@ -75,19 +129,37 @@ export class DuplexOutboundService {
     return lease.active && includesCapability(lease.capability_tier, 'SEND') && await this.sendEnabled(client);
   }
 
+  /** True when the recipient's latest opt-out/opt-in keyword on this lease is a STOP keyword. */
+  private async isOptedOut(client: SqlClient, userId: string, leaseId: string, peer: string) {
+    const { rows: [latest] } = await client.query<{ body: string }>(`
+      SELECT m.body FROM ownline_leases l JOIN ownline_messages m ON m.number_id=l.number_id
+      WHERE l.id=$1 AND l.user_id=$2 AND m.sender=$3 AND ${visibleInbound} AND ${OPT_KEYWORD_SQL}
+      ORDER BY m.received_at DESC,m.id DESC LIMIT 1`, [leaseId, userId, peer]);
+    if (!latest) return false;
+    const text = latest.body.trim();
+    return STOP_KEYWORD.test(text) && !START_KEYWORD.test(text);
+  }
+
   async send(userId: string, leaseId: string, input: DuplexSendInput, key: string): Promise<DuplexOutbound> {
     this.requireSite();
-    return this.db.transaction(async client => {
+    const mediaUrls = input.mediaUrls ?? [];
+    const kind: DuplexMessageKind = input.messageKind === 'MMS' || mediaUrls.length > 0 ? 'MMS' : 'SMS';
+    const subject = kind === 'MMS' && input.subject ? input.subject.trim() : null;
+    const mediaType: DuplexMmsMediaType | null = kind === 'MMS' ? (input.mediaType ?? 'image_text') : null;
+    const mediaUrlsJson = JSON.stringify(mediaUrls);
+    const committed = await this.db.transaction(async client => {
       const { rows: [user] } = await client.query<{ auth_kind: string; account_status: string }>(
         'SELECT auth_kind,account_status FROM users WHERE id=$1 FOR UPDATE', [userId]);
       if (!user || user.auth_kind !== 'LOCAL') throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
       if (user.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
       const { rows: [existing] } = await client.query<OutboundRow & { same: boolean }>(
-        `SELECT *,(lease_id=$3 AND recipient=$4 AND content=$5) AS same FROM duplex_outbound_messages
-          WHERE user_id=$1 AND idempotency_key=$2`, [userId, key, leaseId, input.to, input.content]);
+        `SELECT *,(lease_id=$3 AND recipient=$4 AND content=$5 AND message_kind=$6 AND media_urls=$7::jsonb
+          AND mms_subject IS NOT DISTINCT FROM $8::text AND media_type IS NOT DISTINCT FROM $9::text) AS same
+          FROM duplex_outbound_messages WHERE user_id=$1 AND idempotency_key=$2`,
+        [userId, key, leaseId, input.to, input.content, kind, mediaUrlsJson, subject, mediaType]);
       if (existing) {
-        if (!existing.same) throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency-Key was used for a different SMS');
-        return outboundView(existing);
+        if (!existing.same) throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency-Key was used for a different message');
+        return { view: outboundView(existing), created: false };
       }
       const lease = await this.lease(client, userId, leaseId, true);
       if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
@@ -96,53 +168,197 @@ export class DuplexOutboundService {
       }
       if (!await this.sendEnabled(client)) throw new ApiFailure(503, 'SEND_DISABLED', 'Sending is temporarily unavailable');
       if (input.to === lease.phone_number) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Cannot send to the same number');
+      if (await this.isOptedOut(client, userId, lease.id, input.to)) {
+        throw new ApiFailure(409, 'RECIPIENT_OPTED_OUT', 'Recipient opted out with STOP');
+      }
       const { rows: [row] } = await client.query<OutboundRow>(`INSERT INTO duplex_outbound_messages(lease_id,user_id,number_id,
-          connection_id,sender_number,recipient,content,idempotency_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
-      [lease.id, userId, lease.number_id, lease.connection_id, lease.phone_number, input.to, input.content, key]);
-      return outboundView(row!);
+          connection_id,sender_number,recipient,content,idempotency_key,message_kind,mms_subject,media_type,media_urls)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING *`,
+      [lease.id, userId, lease.number_id, lease.connection_id, lease.phone_number, input.to, input.content, key,
+        kind, subject, mediaType, mediaUrlsJson]);
+      return { view: outboundView(row!), created: true };
     });
+    if (committed.created) {
+      try {
+        await this.analytics?.record('outbound_sms', userId, { lease_id: leaseId, kind }, {
+          key: committed.view.id,
+          origin: { event: ['rent_success', 'trial_claim'], key: leaseId },
+        });
+      } catch {
+        // Never allow analytics failures to affect outbound messaging.
+      }
+    }
+    return committed.view;
+  }
+
+  /** Stores an outbound MMS attachment briefly and returns a public URL that PinClode can fetch asynchronously. */
+  async uploadMmsMedia(userId: string, leaseId: string, input: DuplexMmsUploadInput): Promise<DuplexMmsUpload> {
+    this.requireSite();
+    const lease = await this.lease(this.db, userId, leaseId);
+    if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+    if (!includesCapability(lease.capability_tier, 'SEND')) {
+      throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include sending');
+    }
+    const stripped = input.dataBase64.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    const bytes = Buffer.from(stripped, 'base64');
+    if (bytes.byteLength < 1 || bytes.byteLength > 5 * 1024 * 1024) {
+      throw new ApiFailure(400, 'MMS_MEDIA_SIZE_INVALID', 'MMS attachment must be between 1 byte and 5 MB');
+    }
+    const token = randomBytes(24).toString('base64url');
+    const safeName = input.fileName.replace(/[^\w.\-\u4e00-\u9fff ]/g, '_').slice(0, 180) || 'photo.jpg';
+    const { rows: [row] } = await this.db.query<{ id: string }>(
+      `INSERT INTO duplex_mms_media(user_id,lease_id,token,file_name,content_type,byte_size,data)
+        VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id`,
+      [userId, lease.id, token, safeName, input.contentType, bytes.byteLength, bytes],
+    );
+    const origin = (this.environment.values.OWNLINE_PUBLIC_BASE_URL ?? this.environment.values.WEB_ORIGIN).replace(/\/+$/, '');
+    return {
+      id: row!.id,
+      token,
+      url: `${origin}/api/duplex/public/mms-media/${token}`,
+      fileName: safeName,
+      contentType: input.contentType,
+      bytes: bytes.byteLength,
+    };
+  }
+
+  /** Public read-only fetch for outbound MMS media (PinClode pulls mediaUrls asynchronously). */
+  async publicMmsMedia(token: string): Promise<{ bytes: Buffer; contentType: string; fileName: string }> {
+    this.requireSite();
+    if (!/^[A-Za-z0-9_-]{24,128}$/.test(token)) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    const { rows: [row] } = await this.db.query<{ data: Buffer; content_type: string; file_name: string }>(
+      `SELECT data,content_type,file_name FROM duplex_mms_media WHERE token=$1 AND expires_at>now()`,
+      [token],
+    );
+    if (!row) throw new ApiFailure(404, 'NOT_FOUND', 'Media not found or expired');
+    return { bytes: row.data, contentType: row.content_type, fileName: row.file_name };
+  }
+
+  /** Authenticated proxy download for inbound MMS media received via PinClode webhook. */
+  async downloadInboundMmsMedia(userId: string, leaseId: string, messageId: string, mediaId: string): Promise<{ bytes: Buffer; contentType: string; fileName: string }> {
+    this.requireSite();
+    const { rows: [row] } = await this.db.query<{ attachments: RawAttachment[] | null; access_token: string | null }>(
+      `SELECT m.attachments, a.access_token
+        FROM ownline_leases l
+        JOIN phone_numbers n ON n.id=l.number_id
+        JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='duplex'
+        JOIN ownline_messages m ON m.number_id=l.number_id
+        WHERE l.id=$1 AND l.user_id=$2 AND m.id=$3 AND ${visibleInbound}
+        LIMIT 1`,
+      [leaseId, userId, messageId],
+    );
+    if (!row) throw new ApiFailure(404, 'MMS_MEDIA_NOT_FOUND', 'Attachment not found');
+    const att = (Array.isArray(row.attachments) ? row.attachments : []).find(a => a && a.mediaId === mediaId);
+    if (!att || typeof att.downloadPath !== 'string' || !att.downloadPath.startsWith('/')) {
+      throw new ApiFailure(404, 'MMS_MEDIA_NOT_FOUND', 'Attachment not found');
+    }
+    if (!row.access_token || !this.pc) throw new ApiFailure(503, 'PC_CONNECTION_UNAVAILABLE', 'Carrier connection temporarily unavailable');
+    const downloaded = await this.pc.downloadMmsMedia(row.access_token, att.downloadPath);
+    return {
+      bytes: downloaded.bytes,
+      contentType: att.contentType || downloaded.contentType,
+      fileName: att.fileName || 'attachment',
+    };
   }
 
   async threads(userId: string, leaseId: string): Promise<DuplexThreads> {
     this.requireSite();
     const lease = await this.lease(this.db, userId, leaseId);
-    const { rows } = await this.db.query<{ peer: string; last_at: Date; last_direction: 'IN' | 'OUT'; last_text: string; unread: number }>(`
+    const retentionDays = this.environment.values.OWNLINE_SMS_RETENTION_DAYS;
+    const { rows } = await this.db.query<{
+      peer: string; last_at: Date; last_direction: 'IN' | 'OUT'; last_text: string; unread: number;
+      last_status: DuplexOutboundStatus | null; last_error_code: string | null; stopped: boolean;
+    }>(`
       WITH l AS (SELECT * FROM ownline_leases WHERE id=$1 AND user_id=$2),
       items AS (
-        SELECT m.sender AS peer,m.received_at AS at,'IN' AS direction,m.body AS text,
-          (r.message_id IS NULL)::int AS unread
+        SELECT m.sender AS peer,m.received_at AS at,'IN' AS direction,
+          CASE WHEN m.received_at + ($3::int * interval '24 hours') > now()
+            THEN CASE WHEN m.body = '' AND m.message_kind = 'MMS' THEN '[MMS]' ELSE m.body END
+            ELSE '' END AS text,
+          (r.message_id IS NULL)::int AS unread,NULL::text AS status,NULL::text AS error_code,
+          CASE WHEN ${OPT_KEYWORD_SQL} THEN UPPER(BTRIM(m.body)) ELSE NULL END AS opt_kw
         FROM l JOIN ownline_messages m ON m.number_id=l.number_id
         LEFT JOIN ownline_message_reads r ON r.message_id=m.id AND r.user_id=l.user_id
         WHERE ${visibleInbound}
         UNION ALL
-        SELECT o.recipient,o.created_at,'OUT',o.content,0 FROM duplex_outbound_messages o JOIN l ON o.lease_id=l.id
+        SELECT o.recipient,o.created_at,'OUT',
+          CASE WHEN o.content = '' AND o.message_kind = 'MMS' THEN '[MMS]' ELSE o.content END,
+          0,o.status,o.error_code,NULL::text
+        FROM duplex_outbound_messages o JOIN l ON o.lease_id=l.id
       )
       SELECT peer,max(at) AS last_at,sum(unread)::int AS unread,
-        (array_agg(direction ORDER BY at DESC))[1] AS last_direction,(array_agg(text ORDER BY at DESC))[1] AS last_text
-      FROM items GROUP BY peer ORDER BY max(at) DESC LIMIT 200`, [leaseId, userId]);
+        (array_agg(direction ORDER BY at DESC))[1] AS last_direction,
+        (array_agg(text ORDER BY at DESC))[1] AS last_text,
+        (array_agg(status ORDER BY at DESC))[1] AS last_status,
+        (array_agg(error_code ORDER BY at DESC))[1] AS last_error_code,
+        COALESCE((array_agg(opt_kw ORDER BY at DESC) FILTER (WHERE opt_kw IS NOT NULL))[1]
+          IN ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT'), false) AS stopped
+      FROM items GROUP BY peer ORDER BY max(at) DESC LIMIT 200`, [leaseId, userId, retentionDays]);
     return {
       canSend: await this.canSend(this.db, lease),
-      threads: rows.map(row => ({ peer: row.peer, lastAt: row.last_at.toISOString(), lastDirection: row.last_direction,
-        lastText: row.last_text, unread: row.unread, canReply: US_PHONE.test(row.peer) })),
+      threads: rows.map(row => ({
+        peer: row.peer,
+        lastAt: row.last_at.toISOString(),
+        lastDirection: row.last_direction,
+        lastText: row.last_text,
+        unread: row.unread,
+        canReply: US_PHONE.test(row.peer),
+        lastStatus: row.last_status,
+        lastErrorCode: row.last_error_code,
+        stopped: row.stopped,
+      })),
     };
   }
 
   async thread(userId: string, leaseId: string, peer: string): Promise<DuplexThread> {
     this.requireSite();
     const lease = await this.lease(this.db, userId, leaseId);
-    const { rows } = await this.db.query<{ id: string; direction: 'IN' | 'OUT'; text: string; at: Date;
-      status: DuplexOutboundStatus | null; error_code: string | null }>(`
-      WITH l AS (SELECT * FROM ownline_leases WHERE id=$1 AND user_id=$2)
-      SELECT * FROM (
-        SELECT m.id,'IN' AS direction,m.body AS text,m.received_at AS at,NULL::text AS status,NULL::text AS error_code
-        FROM l JOIN ownline_messages m ON m.number_id=l.number_id WHERE m.sender=$3 AND ${visibleInbound}
-        UNION ALL
-        SELECT o.id,'OUT',o.content,o.created_at,o.status,o.error_code FROM duplex_outbound_messages o JOIN l ON o.lease_id=l.id
-        WHERE o.recipient=$3
-      ) items ORDER BY at DESC,id LIMIT 200`, [leaseId, userId, peer]);
-    const items: DuplexThreadItem[] = rows.reverse().map(row => ({ id: row.id, direction: row.direction, text: row.text,
-      at: row.at.toISOString(), status: row.status, errorCode: row.error_code }));
-    return { peer, canReply: US_PHONE.test(peer), canSend: await this.canSend(this.db, lease), items };
+    const retentionDays = this.environment.values.OWNLINE_SMS_RETENTION_DAYS;
+    const [{ rows }, stopped, canSend] = await Promise.all([
+      this.db.query<{
+        id: string; direction: 'IN' | 'OUT'; text: string; at: Date; read_at: Date | null;
+        status: DuplexOutboundStatus | null; error_code: string | null;
+        message_kind: DuplexMessageKind | null; mms_subject: string | null; media_type: DuplexMmsMediaType | null;
+        media_urls: string[] | null; attachments: RawAttachment[] | null;
+      }>(`
+        WITH l AS (SELECT * FROM ownline_leases WHERE id=$1 AND user_id=$2)
+        SELECT * FROM (
+          SELECT m.id,'IN' AS direction,
+            CASE WHEN m.received_at + ($4::int * interval '24 hours') > now() THEN m.body ELSE '' END AS text,
+            m.received_at AS at,r.read_at,NULL::text AS status,NULL::text AS error_code,
+            m.message_kind,m.mms_subject,m.media_type,'[]'::jsonb AS media_urls,m.attachments
+          FROM l JOIN ownline_messages m ON m.number_id=l.number_id
+          LEFT JOIN ownline_message_reads r ON r.message_id=m.id AND r.user_id=l.user_id
+          WHERE m.sender=$3 AND ${visibleInbound}
+          UNION ALL
+          SELECT o.id,'OUT',o.content,o.created_at,NULL::timestamptz,o.status,o.error_code,
+            o.message_kind,o.mms_subject,o.media_type,o.media_urls,o.attachments
+          FROM duplex_outbound_messages o JOIN l ON o.lease_id=l.id
+          WHERE o.recipient=$3
+        ) items ORDER BY at DESC,id LIMIT 200`, [leaseId, userId, peer, retentionDays]),
+      this.isOptedOut(this.db, userId, leaseId, peer),
+      this.canSend(this.db, lease),
+    ]);
+    const items: DuplexThreadItem[] = rows.reverse().map(row => {
+      const kind: DuplexMessageKind = row.message_kind === 'MMS' ? 'MMS' : 'SMS';
+      return {
+        id: row.id,
+        direction: row.direction,
+        text: row.text,
+        at: row.at.toISOString(),
+        ...(kind === 'MMS' ? {
+          messageKind: kind,
+          subject: row.mms_subject ?? null,
+          mediaType: row.media_type ?? 'image_text',
+          mediaUrls: normalizeMediaUrls(row.media_urls),
+          attachments: normalizeAttachments(row.attachments, row.direction === 'IN' ? { leaseId, messageId: row.id } : undefined),
+        } : {}),
+        readAt: row.read_at?.toISOString() ?? null,
+        status: row.status,
+        errorCode: row.error_code,
+      };
+    });
+    return { peer, canReply: US_PHONE.test(peer), canSend, stopped, items };
   }
 
 }
@@ -198,32 +414,72 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
   }
 
   private async submit(row: OutboundRow) {
-    const token = await this.token(row.connection_id);
-    if (!token) {
-      // Nothing was sent: wait for the connection to recover (re-authorisation or token refresh).
-      await this.db.query(`UPDATE duplex_outbound_messages SET error_code='PC_CONNECTION_UNAVAILABLE',
-        next_check_at=now()+interval '15 seconds',updated_at=now() WHERE id=$1 AND status='PENDING'`, [row.id]);
-      return;
-    }
     const claim = randomUUID();
-    const { rows: [claimed] } = await this.db.query<OutboundRow>(`UPDATE duplex_outbound_messages o SET status='SUBMITTING',
-        attempts=attempts+1,claim_token=$2,claim_deadline=now()+interval '60 seconds',updated_at=now()
-      FROM ownline_leases l, duplex_site_settings s
-      WHERE o.id=$1 AND o.status='PENDING' AND o.attempts<$3 AND l.id=o.lease_id AND l.status='ACTIVE' AND l.expires_at>now()
-        AND l.capability_tier IN ('SEND','MMS','VOICE') AND s.id=1 AND s.send_enabled
-      RETURNING o.*`, [row.id, claim, MAX_ATTEMPTS]);
-    if (!claimed) {
-      // Lease ended, tier changed or sending was switched off after the buyer pressed send: never submitted.
-      await this.db.query(`UPDATE duplex_outbound_messages SET status=CASE WHEN attempts>=$2 THEN 'UNCERTAIN' ELSE 'FAILED' END,
-        error_code=CASE WHEN attempts>=$2 THEN 'SUBMIT_OUTCOME_UNKNOWN' ELSE 'NOT_SENDABLE' END,updated_at=now()
-        WHERE id=$1 AND status='PENDING'`, [row.id, MAX_ATTEMPTS]);
-      return;
-    }
+    // Evaluate eligibility even when the carrier is offline. Claim and STOP check share one snapshot.
+    const { rows: [claimed] } = await this.db.query<OutboundRow & { token: string }>(`WITH eligible AS (
+      SELECT o.id, o.attempts,
+        CASE WHEN NOT (l.status='ACTIVE' AND l.expires_at>now() AND u.auth_kind='LOCAL'
+          AND u.account_status='ACTIVE' AND n.upstream_account_id=o.connection_id AND COALESCE(s.send_enabled,false)
+          AND l.capability_tier IN ('SEND','MMS','VOICE')
+          AND (o.message_kind<>'MMS' OR l.capability_tier IN ('MMS','VOICE'))) THEN 'NOT_SENDABLE'
+          WHEN opt.keyword IN ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT') THEN 'RECIPIENT_OPTED_OUT'
+        END AS blocked,
+        CASE WHEN a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()+interval '30 seconds'
+          AND a.refresh_claim_id IS NULL THEN NULLIF(a.access_token,'') END AS token
+      FROM duplex_outbound_messages o
+      JOIN ownline_leases l ON l.id=o.lease_id
+      JOIN users u ON u.id=o.user_id
+      JOIN phone_numbers n ON n.id=o.number_id
+      LEFT JOIN duplex_site_settings s ON s.id=1
+      LEFT JOIN upstream_accounts a ON a.id=o.connection_id AND a.storefront_id='duplex' AND a.provider='pingcode'
+      LEFT JOIN LATERAL (
+        SELECT UPPER(BTRIM(m.body)) AS keyword FROM ownline_messages m
+        WHERE m.number_id=l.number_id AND m.sender=o.recipient AND ${visibleInbound} AND ${OPT_KEYWORD_SQL}
+        ORDER BY m.received_at DESC,m.id DESC LIMIT 1
+      ) opt ON true
+      WHERE o.id=$1 AND o.status='PENDING'
+    ), decision AS (
+      SELECT *,
+        CASE WHEN blocked IS NOT NULL OR attempts >= $3
+            THEN CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'FAILED' END
+          WHEN token IS NULL THEN 'PENDING' ELSE 'SUBMITTING' END AS next_status
+      FROM eligible
+    )
+    UPDATE duplex_outbound_messages o SET status=d.next_status,
+      attempts=o.attempts+(d.next_status='SUBMITTING')::int,
+      error_code=CASE d.next_status WHEN 'UNCERTAIN' THEN 'SUBMIT_OUTCOME_UNKNOWN'
+        WHEN 'FAILED' THEN d.blocked WHEN 'PENDING' THEN 'PC_CONNECTION_UNAVAILABLE' END,
+      claim_token=CASE WHEN d.next_status='SUBMITTING' THEN $2::uuid END,
+      claim_deadline=CASE WHEN d.next_status='SUBMITTING' THEN now()+interval '60 seconds' END,
+      next_check_at=CASE WHEN d.next_status='PENDING' THEN now()+interval '15 seconds' ELSE o.next_check_at END,
+      updated_at=now()
+    FROM decision d WHERE o.id=d.id AND o.status='PENDING' AND o.attempts=d.attempts
+    RETURNING o.*, d.token`, [row.id, claim, MAX_ATTEMPTS]);
+    if (!claimed || claimed.status !== 'SUBMITTING') return;
+    const token = claimed.token;
     try {
-      const result = await this.pc.send(token, { phoneNumber: claimed.sender_number, to: claimed.recipient, content: claimed.content }, claimed.id);
-      await this.db.query(`UPDATE duplex_outbound_messages SET status=$3,provider_message_id=$4,error_code=$5,
-          claim_token=NULL,claim_deadline=NULL,checks=0,next_check_at=now()+interval '2 seconds',updated_at=now()
-        WHERE id=$1 AND claim_token=$2`, [claimed.id, claim, result.status, result.providerMessageId, result.errorCode]);
+      if (claimed.message_kind === 'MMS') {
+        const mediaUrls = normalizeMediaUrls(claimed.media_urls);
+        const result = await this.pc.sendMms(token, {
+          phoneNumber: claimed.sender_number,
+          to: claimed.recipient,
+          ...(claimed.mms_subject ? { subject: claimed.mms_subject } : {}),
+          ...(claimed.content ? { content: claimed.content } : {}),
+          mediaType: claimed.media_type ?? 'image_text',
+          ...(mediaUrls.length ? { mediaUrls } : {}),
+        }, claimed.id);
+        await this.db.query(`UPDATE duplex_outbound_messages SET status=$3,provider_message_id=$4,error_code=$5,
+            sent_confirmed_at=COALESCE(sent_confirmed_at,CASE WHEN $3 IN ('SENT','DELIVERED') THEN clock_timestamp() END),
+            attachments=$6::jsonb,claim_token=NULL,claim_deadline=NULL,checks=0,next_check_at=now()+interval '2 seconds',updated_at=now()
+          WHERE id=$1 AND claim_token=$2`,
+          [claimed.id, claim, result.status, result.providerMessageId, result.errorCode, JSON.stringify(result.attachments)]);
+      } else {
+        const result = await this.pc.send(token, { phoneNumber: claimed.sender_number, to: claimed.recipient, content: claimed.content }, claimed.id);
+        await this.db.query(`UPDATE duplex_outbound_messages SET status=$3,provider_message_id=$4,error_code=$5,
+            sent_confirmed_at=COALESCE(sent_confirmed_at,CASE WHEN $3 IN ('SENT','DELIVERED') THEN clock_timestamp() END),
+            claim_token=NULL,claim_deadline=NULL,checks=0,next_check_at=now()+interval '2 seconds',updated_at=now()
+          WHERE id=$1 AND claim_token=$2`, [claimed.id, claim, result.status, result.providerMessageId, result.errorCode]);
+      }
     } catch (error) {
       const rejected = error instanceof PcHttpFailure && error.outcome === 'REJECTED' && error.status !== undefined
         && error.status >= 400 && error.status < 500 && error.status !== 429;
@@ -231,8 +487,8 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
       if (!rejected) console.error('Duplex send outcome unknown', { outboundId: claimed.id, ...safeErrorDetails(error) });
       // Rejected: PinClode refused it, nothing was sent. Unknown: retry later with the same Idempotency-Key.
       await this.db.query(`UPDATE duplex_outbound_messages SET
-          status=CASE WHEN $3 THEN 'FAILED' WHEN attempts>=$5 THEN 'UNCERTAIN' ELSE 'PENDING' END,
-          error_code=$4,claim_token=NULL,claim_deadline=NULL,next_check_at=now()+interval '15 seconds',updated_at=now()
+          status=CASE WHEN $3 AND attempts=1 THEN 'FAILED' WHEN $3 OR attempts>=$5 THEN 'UNCERTAIN' ELSE 'PENDING' END,
+          error_code=CASE WHEN $3 AND attempts>1 THEN 'SUBMIT_OUTCOME_UNKNOWN' ELSE $4 END,claim_token=NULL,claim_deadline=NULL,next_check_at=now()+interval '15 seconds',updated_at=now()
         WHERE id=$1 AND claim_token=$2`, [claimed.id, claim, rejected, reason, MAX_ATTEMPTS]);
     }
   }
@@ -245,10 +501,19 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
       return;
     }
     try {
-      const result = await this.pc.lookup(token, row.provider_message_id!);
-      await this.db.query(`UPDATE duplex_outbound_messages SET status=$2,error_code=$3,checks=checks+1,
-          next_check_at=now()+$4::int*interval '1 second',updated_at=now() WHERE id=$1 AND provider_message_id=$5`,
-      [row.id, result.status, result.errorCode, delay, row.provider_message_id]);
+      if (row.message_kind === 'MMS') {
+        const result = await this.pc.lookupMms(token, row.provider_message_id!);
+        await this.db.query(`UPDATE duplex_outbound_messages SET status=$2,error_code=$3,
+            sent_confirmed_at=COALESCE(sent_confirmed_at,CASE WHEN $2 IN ('SENT','DELIVERED') THEN clock_timestamp() END),attachments=$6::jsonb,checks=checks+1,
+            next_check_at=now()+$4::int*interval '1 second',updated_at=now() WHERE id=$1 AND provider_message_id=$5`,
+          [row.id, result.status, result.errorCode, delay, row.provider_message_id, JSON.stringify(result.attachments)]);
+      } else {
+        const result = await this.pc.lookup(token, row.provider_message_id!);
+        await this.db.query(`UPDATE duplex_outbound_messages SET status=$2,error_code=$3,
+            sent_confirmed_at=COALESCE(sent_confirmed_at,CASE WHEN $2 IN ('SENT','DELIVERED') THEN clock_timestamp() END),checks=checks+1,
+            next_check_at=now()+$4::int*interval '1 second',updated_at=now() WHERE id=$1 AND provider_message_id=$5`,
+          [row.id, result.status, result.errorCode, delay, row.provider_message_id]);
+      }
     } catch (error) {
       console.error('Duplex status lookup failed', { outboundId: row.id, ...safeErrorDetails(error) });
       await this.db.query(`UPDATE duplex_outbound_messages SET checks=checks+1,next_check_at=now()+$2::int*interval '1 second',
@@ -259,6 +524,8 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
 
 const uuid = z.string().uuid();
 const peerSchema = z.string().min(1).max(40);
+const mediaIdSchema = z.string().min(1).max(120);
+const mediaTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{24,128}$/);
 
 @Controller('duplex/leases')
 @UseGuards(SessionGuard)
@@ -281,5 +548,40 @@ export class DuplexMessagesController {
   async send(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string,
     @Body(new SchemaPipe(duplexSendInputSchema)) input: DuplexSendInput, @Headers('idempotency-key') key: string) {
     return { data: await this.outbound.send(request.user.id, id, input, idempotencyKey(key)) };
+  }
+
+  @Post(':id/mms-media')
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
+  async uploadMmsMedia(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string,
+    @Body(new SchemaPipe(duplexMmsUploadInputSchema)) input: DuplexMmsUploadInput) {
+    return { data: await this.outbound.uploadMmsMedia(request.user.id, id, input) };
+  }
+
+  @Get(':id/messages/:messageId/media/:mediaId')
+  async downloadInboundMedia(
+    @Req() request: SessionRequest,
+    @Param('id', new SchemaPipe(uuid)) id: string,
+    @Param('messageId', new SchemaPipe(uuid)) messageId: string,
+    @Param('mediaId', new SchemaPipe(mediaIdSchema)) mediaId: string,
+    @Res() response: Response,
+  ) {
+    const file = await this.outbound.downloadInboundMmsMedia(request.user.id, id, messageId, mediaId);
+    response.setHeader('Content-Type', file.contentType);
+    response.setHeader('Cache-Control', 'private, max-age=3600');
+    response.send(file.bytes);
+  }
+}
+
+/** Public read-only endpoint for outbound MMS media so PinClode can asynchronously pull `mediaUrls`. */
+@Controller('duplex/public/mms-media')
+export class DuplexPublicMmsMediaController {
+  constructor(private readonly outbound: DuplexOutboundService) {}
+
+  @Get(':token')
+  async fetch(@Param('token', new SchemaPipe(mediaTokenSchema)) token: string, @Res() response: Response) {
+    const file = await this.outbound.publicMmsMedia(token);
+    response.setHeader('Content-Type', file.contentType);
+    response.setHeader('Cache-Control', 'public, max-age=86400');
+    response.send(file.bytes);
   }
 }

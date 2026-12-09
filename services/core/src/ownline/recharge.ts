@@ -1,17 +1,24 @@
 import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { calculateRechargePoints, rechargeRulesSchema, type PaginatedResponse, type RechargeRules } from '@linepool/contracts';
 import type {
   OwnlineAdminRechargeQuery,
   OwnlineAdminRechargeRecord,
+  OwnlineCardFee,
+  OwnlineCardFeeRate,
   OwnlineRechargeCreateInput,
-  OwnlineRechargeOverview,
   OwnlineRechargeOrder,
+  OwnlineRechargeOverview,
   OwnlineRechargeQuery,
   OwnlineRechargeRecord,
 } from '@linepool/contracts/ownline';
+import { ownlineCardCharge } from '@linepool/contracts/ownline';
 import { MockPayssionProvider, type MockPayssionState, type PayssionProvider, type PayssionTransaction, type VerifiedPayssionNotification } from '../payment/payssion.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
+import {
+  STRIPE_MIN_AMOUNT_MINOR, StripeProvider, stripePaymentIntentId, stripeSessionOrderNumber, stripeSessionTransaction,
+  type StripeCheckoutSession,
+} from '../payment/stripe.js';
 import { Recharge } from '../recharge.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -27,6 +34,15 @@ import { OwnlineShopPayments } from './shop-payments.js';
 
 // Keep the existing OwnLine provider DI token stable for family wiring.
 export const OWNLINE_PAYSSION_PROVIDER = Symbol('OWNLINE_PAYSSION_PROVIDER');
+/** Stripe card channel beside the main (USDT) gateway; `provider` is null when STRIPE_* keys are not configured. */
+export const OWNLINE_STRIPE_PROVIDER = Symbol('OWNLINE_STRIPE_PROVIDER');
+export type OwnlineStripeGateway = { provider: StripeProvider | null };
+
+export const OWNLINE_STRIPE_SERVICE_NAME = 'OwnLine one-time service order';
+export const DUPLEX_STRIPE_SERVICE_NAME = 'NoonPing one-time service order';
+
+/** Payment methods whose SUCCEEDED state came from verified evidence (signed callback or authenticated API read). */
+const VERIFIED_METHODS = ['EPUSDT', 'STRIPE'];
 const ORDER_FIELDS = `r.id,r.user_id,r.order_number,r.currency,r.fraction_digits,r.amount_minor::float8 AS amount_minor,
   r.points,r.status,r.payment_method,r.provider_transaction_id,r.created_at,r.paid_at,r.credited_at,r.source_payload,r.last_error`;
 // Keep the persisted OwnLine metadata key stable so existing recharge payloads remain readable.
@@ -53,8 +69,8 @@ type RechargeRow = {
 type RechargeRecordRow = Omit<OwnlineRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt'> & {
   createdAt: Date; paidAt: Date | null; creditedAt: Date | null;
 };
-type AdminRechargeRecordRow = Omit<OwnlineAdminRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt'> & {
-  createdAt: Date; paidAt: Date | null; creditedAt: Date | null;
+type AdminRechargeRecordRow = Omit<OwnlineAdminRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt' | 'cardFee'> & {
+  createdAt: Date; paidAt: Date | null; creditedAt: Date | null; cardFeeMeta: unknown;
 };
 type RechargeMeta = {
   providerMode?: PaymentMode;
@@ -66,10 +82,10 @@ type RechargeMeta = {
   providerState?: string | null;
   mockState?: MockPayssionState;
   lastNotificationState?: string | null;
-  /** Gateway order snapshot (Epusdt: trade id, actual USDT amount, receive address, expiry). */
   gateway?: unknown;
-  /** Agent shop whose own merchant collected this order; absent/null = the official site's gateway. */
   shopId?: string | null;
+  purpose?: 'TOPUP' | 'OTP';
+  cardFee?: OwnlineCardFee & OwnlineCardFeeRate;
 };
 type RechargeSettingsRow = { rules: unknown; version: number };
 type RechargeOwnerRow = { user_id: string };
@@ -79,6 +95,7 @@ type MockPayState = 'completed' | 'failed';
 type PaymentContext = { shopId: string | null; provider: PayssionProvider };
 type RechargeTransition = 'paid' | 'cancelled' | 'timeout';
 type ObservationOutcome = { status: string; transition?: RechargeTransition };
+type StripeWebhookResult = { received: true; handled: boolean; reason?: string; status?: string; orderId?: string };
 type GatewayObservation = { transactionId: string; provider: PayssionProvider; transaction: PayssionTransaction } | { error: unknown };
 
 function objectValue(value: unknown): Record<string, unknown> {
@@ -92,12 +109,25 @@ function mergePayload(payload: unknown, patch: Record<string, unknown>): Record<
   const previous = objectValue(source[RECHARGE_META_KEY]);
   return { ...source, [RECHARGE_META_KEY]: { ...previous, ...patch } };
 }
+/** The stored card surcharge, or null when absent or inconsistent (credit + fee must equal the charged total). */
+function cardFeeOf(meta: RechargeMeta | unknown): OwnlineCardFee | null {
+  const fee = objectValue(objectValue(meta).cardFee);
+  const { creditMinor, feeMinor, chargedMinor } = fee;
+  const whole = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  if (!whole(creditMinor) || !whole(feeMinor) || !whole(chargedMinor) || creditMinor + feeMinor !== chargedMinor) return null;
+  return { creditMinor, feeMinor, chargedMinor };
+}
+/**
+ * The amount the payment provider must report for this order: the charged total (credit + surcharge) for a card order
+ * with a stored surcharge whose credit is this order's amount, otherwise the order amount itself.
+ */
+function providerAmountMinor(row: Pick<RechargeRow, 'amount_minor' | 'payment_method' | 'source_payload'>): number {
+  const fee = row.payment_method === 'STRIPE' ? cardFeeOf(rechargeMeta(row.source_payload)) : null;
+  return fee && fee.creditMinor === row.amount_minor ? fee.chargedMinor : row.amount_minor;
+}
 const TRON_ADDRESS = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
 const DECIMAL_AMOUNT = /^\d{1,12}(?:\.\d{1,8})?$/;
-/**
- * What the buyer must send, from the Epusdt create snapshot, so OwnLine shows its own payment page instead of
- * the gateway cashier. Null when the snapshot is missing or does not look like a TRC20 transfer we can display.
- */
+
 function paymentInstruction(meta: RechargeMeta): OwnlineRechargeOrder['payment'] {
   const gateway = objectValue(meta.gateway);
   const address = typeof gateway.receiveAddress === 'string' ? gateway.receiveAddress : '';
@@ -108,9 +138,10 @@ function paymentInstruction(meta: RechargeMeta): OwnlineRechargeOrder['payment']
   if (network !== 'tron' || token !== 'usdt' || !TRON_ADDRESS.test(address) || !DECIMAL_AMOUNT.test(amount) || Number(amount) <= 0) return null;
   return { network, token, address, amount, expiresAt };
 }
+
 function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
   const meta = rechargeMeta(row.source_payload);
-  const signedCompletion = row.status === 'SUCCEEDED' && row.payment_method === 'EPUSDT'
+  const signedCompletion = row.status === 'SUCCEEDED' && VERIFIED_METHODS.includes(row.payment_method ?? '')
     && (meta.lastNotificationState === 'completed' || meta.lastNotificationState?.startsWith('completed:'));
   return {
     id: row.id,
@@ -125,11 +156,13 @@ function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
     providerState: signedCompletion ? 'completed' : meta.providerState ?? null,
     redirectUrl: meta.redirectUrl ?? null,
     payment: paymentInstruction(meta),
+    cardFee: row.payment_method === 'STRIPE' ? cardFeeOf(meta) : null,
     createdAt: row.created_at.toISOString(),
     paidAt: row.paid_at?.toISOString() ?? null,
     creditedAt: row.credited_at?.toISOString() ?? null,
   };
 }
+
 function providerErrorCode(error: unknown): string {
   if (error instanceof ApiFailure) {
     const response = objectValue(error.getResponse());
@@ -167,6 +200,7 @@ function mockState(value: unknown): MockPayssionState {
   const supported: MockPayssionState[] = ['pending', 'completed', 'failed', 'awaiting_confirm', 'paid_partial', 'paid_more', 'refunded', 'chargeback'];
   return typeof value === 'string' && supported.includes(value as MockPayssionState) ? value as MockPayssionState : 'pending';
 }
+
 function decodeNotificationOrderId(rawBody: string | Uint8Array, orderPrefix: string): string {
   let source: string;
   if (typeof rawBody === 'string') {
@@ -221,9 +255,9 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
   async expireStale(): Promise<void> {
     const { rows } = await this.db.query<{ id: string; user_id: string }>(
       `SELECT r.id,r.user_id FROM recharge_orders r
-        WHERE r.sales_storefront_id=current_setting('app.site_id') AND r.status IN ('PENDING','CHECKING')
-          AND r.created_at < now() - $1::interval
-        ORDER BY r.created_at LIMIT $2`, [STALE_CHECK_AFTER, STALE_BATCH]);
+        WHERE r.sales_storefront_id=$1 AND r.status IN ('PENDING','CHECKING')
+          AND r.created_at < now() - $2::interval
+        ORDER BY r.created_at LIMIT $3`, [this.environment.siteId, STALE_CHECK_AFTER, STALE_BATCH]);
     for (const row of rows) {
       try { await this.observeByRefresh(row.user_id, row.id); }
       catch { /* gateway or lookup trouble: the local cut-off below still applies */ }
@@ -248,11 +282,43 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     @Inject(OWNLINE_PAYSSION_PROVIDER) private readonly provider: PayssionProvider,
     private readonly shopPayments: OwnlineShopPayments,
     private readonly analytics: OwnlineAnalytics,
+    @Optional() @Inject(OWNLINE_STRIPE_PROVIDER) private readonly stripeGateway?: OwnlineStripeGateway,
   ) {}
+
   private orderIdentity() {
     const siteId = this.environment.siteId;
     if (!isLeaseFamily(siteId)) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     return { siteId, orderPrefix: LEASE_FAMILY_DEFAULTS[siteId].orderPrefix };
+  }
+
+  private stripeProductName(): string {
+    return this.environment.siteId === 'duplex' ? DUPLEX_STRIPE_SERVICE_NAME : OWNLINE_STRIPE_SERVICE_NAME;
+  }
+
+  private stripePaymentDescription(orderNumber: string): string {
+    return this.environment.siteId === 'duplex' ? `NoonPing order ${orderNumber}` : `OwnLine order ${orderNumber}`;
+  }
+
+  /** Configured Stripe client (keys present), whether or not new Stripe orders are enabled. */
+  private stripe(): StripeProvider | null {
+    return this.stripeGateway?.provider ?? null;
+  }
+
+  /** New Stripe orders: official site, real payments, flag on, keys present. */
+  private stripeOpen(): boolean {
+    const config = this.environment.values;
+    return config.PAYMENT_MODE === 'real' && config.OWNLINE_STRIPE_ENABLED && this.stripe() !== null;
+  }
+
+  /** Card surcharge rate from OWNLINE_STRIPE_FEE_PERCENT / OWNLINE_STRIPE_FEE_FIXED_CENTS. */
+  private cardFeeRate(): OwnlineCardFeeRate {
+    const config = this.environment.values;
+    return { percentBps: Math.round(config.OWNLINE_STRIPE_FEE_PERCENT * 100), fixedMinor: config.OWNLINE_STRIPE_FEE_FIXED_CENTS };
+  }
+
+  /** Smallest card credit in cents (OWNLINE_STRIPE_MIN_CREDIT_USD); anything cheaper is paid from balance. */
+  private cardMinimumMinor() {
+    return this.environment.values.OWNLINE_STRIPE_MIN_CREDIT_USD * 100;
   }
 
   async overview(userId: string, siteScope: OwnlineScope, userScope: UserShopScope): Promise<OwnlineRechargeOverview> {
@@ -263,32 +329,50 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const settings = await this.recharge.settings(this.environment.siteId);
     const rules = this.usableRules(settings.rules) ? this.amountPolicy(settings.rules) : null;
     const payment = this.paymentAvailability(context.provider);
+    const stripeAvailable = shopId === null && Boolean(rules?.enabled) && this.stripeOpen();
     return {
       enabled: Boolean(rules?.enabled && payment.available),
       pointsBalance: buyer.available_points ?? 0,
       rules,
       paymentMode: payment.mode,
       ownPaymentPage: payment.mode === 'real' && context.provider instanceof EpusdtProvider,
+      stripeAvailable,
+      ...(stripeAvailable ? { stripeFee: this.cardFeeRate(), stripeMinMinor: this.cardMinimumMinor() } : {}),
     };
   }
 
-  async createOrder(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeCreateInput) {
+  async createOrder(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeCreateInput,
+    options: { exactAmount?: boolean; purpose?: 'TOPUP' | 'OTP' } = {}) {
     const scopeShop = this.scopeShopId(siteScope, userScope);
-    const context: PaymentContext = scopeShop === null ? { shopId: null, provider: this.provider } : (await this.shopContext(scopeShop, true))!;
+    const useStripe = input.paymentMethod === 'STRIPE';
+    if (useStripe && (scopeShop !== null || !this.stripeOpen())) {
+      throw new ApiFailure(409, 'PAYMENT_METHOD_UNAVAILABLE', 'Card payment is not available');
+    }
+    const context: PaymentContext = useStripe ? { shopId: null, provider: this.stripe()! }
+      : scopeShop === null ? { shopId: null, provider: this.provider } : (await this.shopContext(scopeShop, true))!;
     if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) {
       throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount is invalid');
     }
+    const rate = useStripe ? this.cardFeeRate() : null;
+    const card = rate ? { ...ownlineCardCharge(input.amountMinor, rate), ...rate } : null;
+    if (useStripe && input.amountMinor < this.cardMinimumMinor()) {
+      throw new ApiFailure(400, 'CARD_MINIMUM', `Card payments start at $${this.environment.values.OWNLINE_STRIPE_MIN_CREDIT_USD}; top up first and pay from balance`);
+    }
+    if (card && card.chargedMinor < STRIPE_MIN_AMOUNT_MINOR) {
+      throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Card payments must charge at least $0.50');
+    }
+    const siteId = this.environment.siteId;
     const reservation = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
       const buyer = await this.lockedBuyer(client, userId, context.shopId);
       if (buyer.role !== 'USER' || buyer.auth_kind !== 'LOCAL' || buyer.shop_id !== context.shopId || account.user_id !== userId) {
-        throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'OwnLine recharge is available to official local users only');
+        throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Recharge is available to official local users only');
       }
-      const requestPayload = JSON.stringify({ amountMinor: input.amountMinor });
+      const requestPayload = JSON.stringify(useStripe ? { amountMinor: input.amountMinor, paymentMethod: 'STRIPE' } : { amountMinor: input.amountMinor });
       const { rows: [existing] } = await client.query<RechargeRow & { same_request: boolean }>(
         `SELECT ${ORDER_FIELDS},request_payload=$3::jsonb AND sales_storefront_id=$4 AS same_request
          FROM recharge_orders r WHERE r.user_id=$1 AND r.idempotency_key=$2 FOR UPDATE`,
-        [userId, input.idempotencyKey, requestPayload, this.environment.siteId]);
+        [userId, input.idempotencyKey, requestPayload, siteId]);
       if (existing) {
         if (!existing.same_request) throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key was used for a different recharge request');
         return { row: existing, email: '', created: false } satisfies CreateReservation;
@@ -296,22 +380,35 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       if (buyer.account_status !== 'ACTIVE' || account.status !== 'ACTIVE') {
         throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Point account is restricted');
       }
+      if (useStripe) {
+        const { rows: [open] } = await client.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM recharge_orders
+           WHERE user_id=$1 AND sales_storefront_id=$2 AND payment_method='STRIPE'
+             AND status IN ('PENDING','CHECKING') AND created_at > now() - interval '35 minutes'`,
+          [userId, siteId],
+        );
+        if ((open?.n ?? 0) >= 3) {
+          throw new ApiFailure(429, 'RECHARGE_PENDING_LIMIT', 'Too many unpaid card orders; complete or cancel an existing payment first');
+        }
+      }
 
       const { rows: [settings] } = await client.query<RechargeSettingsRow>(
-        `SELECT rules,version FROM recharge_settings WHERE storefront_id=$1 FOR SHARE`, [this.environment.siteId]);
+        `SELECT rules,version FROM recharge_settings WHERE storefront_id=$1 FOR SHARE`, [siteId]);
       const rules = settings?.rules === null || settings?.rules === undefined ? null : rechargeRulesSchema.parse(settings.rules);
-      if (!rules) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'OwnLine recharge is not configured');
-      if (!rules.enabled) throw new ApiFailure(409, 'RECHARGE_DISABLED', 'OwnLine recharge is disabled');
-      if (!this.usableRules(rules)) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'OwnLine recharge requires a USD exchange rate and amount presets');
-      if (!this.paymentAvailability(context.provider).available) throw new ApiFailure(409, 'PAYMENT_NOT_CONFIGURED', 'OwnLine payment is not available');
+      if (!rules) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'Recharge is not configured');
+      if (!rules.enabled) throw new ApiFailure(409, 'RECHARGE_DISABLED', 'Recharge is disabled');
+      if (!this.usableRules(rules)) throw new ApiFailure(409, 'RECHARGE_NOT_CONFIGURED', 'Recharge requires a USD exchange rate and amount presets');
+      if (!this.paymentAvailability(context.provider).available) throw new ApiFailure(409, 'PAYMENT_NOT_CONFIGURED', 'Payment is not available');
       const policy = this.amountPolicy(rules);
       const isTestAmount = policy.presetsMinor.includes(input.amountMinor) && input.amountMinor === this.environment.values.OWNLINE_RECHARGE_TEST_CENTS;
       const { OWNLINE_RECHARGE_MIN: min, OWNLINE_RECHARGE_MAX: max } = this.environment.values;
       const wholeMinimum = Math.min(min, max) * 100;
-      if (!isTestAmount && (input.amountMinor % 100 !== 0 || input.amountMinor < wholeMinimum || input.amountMinor > policy.maximumMinor)) {
+      if (options.exactAmount && context.shopId !== null) throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Exact-amount checkout is official only');
+      if (options.exactAmount ? input.amountMinor > policy.maximumMinor
+        : !isTestAmount && (input.amountMinor % 100 !== 0 || input.amountMinor < wholeMinimum || input.amountMinor > policy.maximumMinor)) {
         throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', `Enter a whole dollar amount between ${wholeMinimum / 100} and ${policy.maximumMinor / 100}`);
       }
-      const converted = calculateRechargePoints(input.amountMinor, policy);
+      const converted = calculateRechargePoints(input.amountMinor, options.exactAmount ? { ...policy, minimumMinor: 1 } : policy);
       if (converted.error) throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount cannot be converted to points');
       const id = randomUUID();
       // ≤ 32 chars (Epusdt order_id limit): OLR/DXR + 28 hex.
@@ -321,25 +418,32 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         exchangeAmountMinor: rules.exchangeAmountMinor, exchangePoints: rules.exchangePoints,
         currency: 'USD', fractionDigits: 2 });
       const sourcePayload = JSON.stringify({ [RECHARGE_META_KEY]: {
-        providerName: context.provider instanceof EpusdtProvider ? 'epusdt' : 'payssion', providerMode: payment.mode, pmId: payment.pmId,
+        providerName: context.provider instanceof StripeProvider ? 'stripe' : context.provider instanceof EpusdtProvider ? 'epusdt' : 'payssion',
+        providerMode: payment.mode, pmId: payment.pmId,
         shopId: context.shopId,
         redirectUrl: null, createState: 'STARTED', providerState: null,
+        ...(options.purpose === 'OTP' ? { purpose: 'OTP' as const } : {}),
+        ...(card ? { cardFee: card } : {}),
         ...(payment.mode === 'mock' ? { mockState: 'pending' } : {}),
       } });
       const { rows: [row] } = await client.query<RechargeRow>(`INSERT INTO recharge_orders
         (id,order_number,user_id,currency,fraction_digits,amount_minor,points,status,payment_method,idempotency_key,
          request_payload,conversion_snapshot,sales_storefront_id,source_payload)
-        VALUES($1,$2,$3,'USD',2,$4,$5,'CHECKING',$6,$7,$8::jsonb,$9::jsonb,$11,$10::jsonb)
+        VALUES($1,$2,$3,'USD',2,$4,$5,'CHECKING',$6,$7,$8::jsonb,$9::jsonb,$10,$11::jsonb)
         RETURNING ${ORDER_FIELDS.replaceAll('r.', '')}`,
-      [id, orderNumber, userId, input.amountMinor, converted.points, payment.mode === 'mock' ? 'MOCK' : context.provider instanceof EpusdtProvider ? 'EPUSDT' : 'PAYSSION',
-        input.idempotencyKey, requestPayload, conversion, sourcePayload]);
+      [id, orderNumber, userId, input.amountMinor, converted.points, payment.mode === 'mock' ? 'MOCK'
+        : context.provider instanceof StripeProvider ? 'STRIPE' : context.provider instanceof EpusdtProvider ? 'EPUSDT' : 'PAYSSION',
+      input.idempotencyKey, requestPayload, conversion, siteId, sourcePayload]);
       const { rows: [user] } = await client.query<{ email: string }>('SELECT email FROM users WHERE id=$1', [userId]);
       return { row: row!, email: user!.email, created: true } satisfies CreateReservation;
     });
 
     if (reservation.created) {
       if (context.shopId === null) {
-        await this.analytics.record('recharge_create', userId, { amount: reservation.row.amount_minor }, { key: reservation.row.id });
+        const provider = (reservation.row.payment_method ?? 'unknown').toLowerCase();
+        await this.analytics.record('recharge_create', userId, {
+          amount: reservation.row.amount_minor, provider,
+        }, { key: reservation.row.id });
       }
       await this.startProviderCheckout(userId, reservation.row, reservation.email, context.provider);
     }
@@ -365,19 +469,18 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return row;
   }
 
-  /**
-   * The buyer gives up an unpaid top-up (2026-11-23). Only an order still waiting for money can be cancelled; once the
-   * gateway has seen a transfer it cannot. Cancelling never loses money: if a transfer for it arrives anyway, the
-   * verified callback reopens and credits it (see applyObservation). Already closed orders are returned unchanged.
-   */
   async cancel(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string): Promise<OwnlineRechargeOrder> {
     await this.buyer(userId, this.scopeShopId(siteScope, userScope));
     const snapshot = await this.readOrder(userId, orderId);
+    if (snapshot.payment_method === 'STRIPE' && isAwaitingPayment(snapshot) && !hasSeenPayment(snapshot) && snapshot.provider_transaction_id) {
+      try { await this.stripe()?.expire(snapshot.provider_transaction_id); } catch { /* read below */ }
+    }
     const observed = isAwaitingPayment(snapshot) && !hasSeenPayment(snapshot) ? await this.queryGateway(snapshot) : null;
     const outcome = await this.db.transaction<{ paid: boolean; transition?: RechargeTransition }>(async client => {
       const account = await lockPointAccount(client, userId, true);
       const { rows: [order] } = await client.query<RechargeRow>(
-        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=current_setting('app.site_id') FOR UPDATE`, [orderId, userId]);
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
+        [orderId, userId, this.environment.siteId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
       if (hasSeenPayment(order)) return { paid: true };
       if (!isAwaitingPayment(order)) return { paid: false };
@@ -402,8 +505,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
 
   async records(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeQuery): Promise<PaginatedResponse<OwnlineRechargeRecord>> {
     await this.buyer(userId, this.scopeShopId(siteScope, userScope));
-    const values: unknown[] = [userId];
-    const clauses = ["r.sales_storefront_id=current_setting('app.site_id')", 'r.user_id=$1'];
+    const values: unknown[] = [this.environment.siteId, userId];
+    const clauses = ['r.sales_storefront_id=$1', 'r.user_id=$2'];
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
     if (input.status) add('r.status=?', input.status);
     if (input.search) add('r.order_number ILIKE ?', `%${input.search.replace(/[\\%_]/g, '\\$&')}%`);
@@ -422,11 +525,14 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       return { data, pagination: pagination(input, count!.total) };
     });
   }
+
   async adminRecords(input: OwnlineAdminRechargeQuery): Promise<PaginatedResponse<OwnlineAdminRechargeRecord>> {
     const values: unknown[] = [this.environment.siteId];
     const clauses = ['r.sales_storefront_id=$1'];
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
     if (input.status) add('r.status=?', input.status);
+    if (input.channel === 'STRIPE') clauses.push("upper(r.payment_method)='STRIPE'");
+    if (input.channel === 'USDT') clauses.push("upper(r.payment_method) LIKE '%USDT%'");
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
       values.push(search);
@@ -435,16 +541,19 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         + ` OR r.provider_transaction_id ILIKE ${p} OR r.last_error ILIKE ${p}`
         + ` OR r.source_payload#>>'{${RECHARGE_META_KEY},providerState}' ILIKE ${p})`);
     }
-    const where = clauses.join(' AND ');
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const from = 'FROM recharge_orders r JOIN users u ON u.id=r.user_id';
       const providerState = `r.source_payload#>>'{${RECHARGE_META_KEY},providerState}'`;
-      const signedCompletion = `(r.status='SUCCEEDED' AND r.payment_method='EPUSDT'
+      const signedCompletion = `(r.status='SUCCEEDED' AND r.payment_method IN ('EPUSDT','STRIPE')
         AND split_part(r.source_payload#>>'{${RECHARGE_META_KEY},lastNotificationState}', ':', 1)='completed')`;
       const unsignedStates = "('pending','expired','paid_awaiting_callback')";
-      // A settled order no longer needs review for delayed credit or an unknown create outcome. The original
-      // exception rows retain their history, since changing their status requires a resolving actor.
+      const lastError = `CASE WHEN ${signedCompletion} AND r.last_error='PAYMENT_STATE_AFTER_SUCCESS'
+        AND ${providerState} IN ${unsignedStates} THEN NULL ELSE r.last_error END`;
+      if (input.onlyReview === 'true') {
+        clauses.push(`(ex.has_open_exception OR r.status IN ('PAID_UNCREDITED','REFUNDED') OR (${lastError}) IS NOT NULL)`);
+      }
+      const where = clauses.join(' AND ');
       const listFrom = `${from}
         LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('kind',e.kind,'details',e.details,'createdAt',e.created_at)
           ORDER BY e.created_at) AS exceptions,count(*)>0 AS has_open_exception
@@ -452,21 +561,22 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
             AND (r.status<>'SUCCEEDED' OR e.kind NOT IN ('PAID_UNCREDITED','PAYMENT_CREATE_OUTCOME_UNKNOWN'))
             AND (${signedCompletion} AND e.kind='PAYMENT_STATE_AFTER_SUCCESS'
               AND e.details->>'notificationState' IS NULL AND e.details->>'state' IN ${unsignedStates}) IS NOT TRUE) ex ON true`;
-      const { rows: [count] } = await client.query<{ total: number }>(`SELECT count(*)::int AS total ${from} WHERE ${where}`, values);
+      const { rows: [count] } = await client.query<{ total: number }>(`SELECT count(*)::int AS total ${input.onlyReview === 'true' ? listFrom : from} WHERE ${where}`, values);
       const { rows } = await client.query<AdminRechargeRecordRow>(`SELECT r.id,r.order_number AS "orderNumber",r.currency,
         r.fraction_digits AS "fractionDigits",r.amount_minor::float8 AS "amountMinor",r.points,r.status,
         r.payment_method AS "paymentMethod",r.provider_transaction_id AS "providerTransactionId",
         CASE WHEN ${signedCompletion} THEN 'completed' ELSE ${providerState} END AS "providerState",
-        CASE WHEN ${signedCompletion} AND r.last_error='PAYMENT_STATE_AFTER_SUCCESS' AND ${providerState} IN ${unsignedStates}
-          THEN NULL ELSE r.last_error END AS "lastError",
+        ${lastError} AS "lastError",
         r.created_at AS "createdAt",r.paid_at AS "paidAt",r.credited_at AS "creditedAt",
         r.user_id AS "userId",u.display_name AS "ownerName",u.email,
         COALESCE(ex.exceptions,'[]'::jsonb) AS exceptions,
+        CASE WHEN r.payment_method='STRIPE' THEN r.source_payload->'${RECHARGE_META_KEY}' END AS "cardFeeMeta",
         (COALESCE(ex.has_open_exception,false) OR r.status='PAID_UNCREDITED') AS "manualReview"
         ${listFrom} WHERE ${where} ORDER BY r.created_at DESC,r.id DESC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       [...values, input.pageSize, (input.page - 1) * input.pageSize]);
-      const data: OwnlineAdminRechargeRecord[] = rows.map(row => ({ ...row, createdAt: row.createdAt.toISOString(),
-        paidAt: row.paidAt?.toISOString() ?? null, creditedAt: row.creditedAt?.toISOString() ?? null }));
+      const data: OwnlineAdminRechargeRecord[] = rows.map(({ cardFeeMeta, ...row }) => ({ ...row, createdAt: row.createdAt.toISOString(),
+        paidAt: row.paidAt?.toISOString() ?? null, creditedAt: row.creditedAt?.toISOString() ?? null,
+        cardFee: cardFeeMeta ? cardFeeOf(cardFeeMeta) : null }));
       return { data, pagination: pagination(input, count!.total) };
     });
   }
@@ -476,17 +586,17 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     }
     const orderNumber = decodeNotificationOrderId(rawBody, this.orderIdentity().orderPrefix);
+    const siteId = this.environment.siteId;
     const { rows: [initial] } = await this.db.query<RechargeOwnerRow & { id: string; source_payload: unknown }>(
-      `SELECT id,user_id,source_payload FROM recharge_orders WHERE order_number=$1 AND sales_storefront_id=current_setting('app.site_id')`, [orderNumber]);
+      `SELECT id,user_id,source_payload FROM recharge_orders WHERE order_number=$1 AND sales_storefront_id=$2`, [orderNumber, siteId]);
     if (!initial) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
-    // Agent-shop orders are signed with that shop's own merchant secret; all callbacks arrive on the official host.
     const provider = await this.orderProvider(initial.source_payload);
 
     const outcome = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, initial.user_id, true);
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
-        [initial.id, initial.user_id, this.environment.siteId]);
+        [initial.id, initial.user_id, siteId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
       const transactionId = await this.restoreOrFindTransaction(order);
       if (!transactionId) throw new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available for verification');
@@ -503,27 +613,128 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       }
       return this.applyObservation(client, order, verified.transaction, verified.notificationState, transactionId, provider);
     });
-    // New Epusdt payment evidence comes from the signed callback. A verification failure must return non-2xx
-    // so the gateway retries instead of hearing "ok".
     if (!outcome) throw new ApiFailure(503, 'PAYMENT_NOTIFY_RETRY', 'Payment notification could not be verified yet; please retry');
     if (outcome.transition) await this.recordTransition(initial.user_id, initial.id, outcome.transition);
     return { accepted: true, status: outcome.status, orderId: initial.id };
+  }
+
+  /**
+   * Stripe webhook (POST /api/ownline/recharge/stripe/webhook). Events are account-wide, so anything that is not one
+   * of our Checkout orders answers 200 and is ignored. Only a verified signature reaches the database.
+   * On `charge.dispute.created`, the regular USER account is locked and disabled and all active sessions/reset tokens cleared.
+   */
+  async stripeWebhook(rawBody: string | Uint8Array, signature: string | undefined, siteScope: OwnlineScope): Promise<StripeWebhookResult> {
+    if (siteScope.kind !== 'OFFICIAL' || !this.scopes.officialHosts.has(normalizeHost(siteScope.host))) {
+      throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    }
+    const stripe = this.stripe();
+    if (!stripe) throw new ApiFailure(503, 'PAYMENT_NOT_CONFIGURED', 'Card payment is not configured');
+    const event = stripe.verifyWebhook(rawBody, signature);
+    const object = event.data.object;
+    const ignored = (reason: string): StripeWebhookResult => ({ received: true, handled: false, reason });
+
+    if (event.type.startsWith('checkout.session.')) {
+      const session = object as unknown as StripeCheckoutSession;
+      if (session.object !== 'checkout.session' || session.mode !== 'payment') return ignored('not_a_payment_session');
+      const orderNumber = stripeSessionOrderNumber(session);
+      if (!orderNumber) return ignored('not_an_ownline_order');
+      let transaction = stripeSessionTransaction(session, orderNumber);
+      if (event.type === 'checkout.session.async_payment_failed') transaction = { ...transaction, state: 'failed' };
+      else if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.expired'].includes(event.type)) {
+        return ignored('event_not_handled');
+      }
+      const paymentIntentId = stripePaymentIntentId(session.payment_intent);
+      return this.applyStripeEvidence(orderNumber, session.id, transaction, `${transaction.state}:${paymentIntentId ?? event.id}`,
+        paymentIntentId ? { paymentIntentId } : {});
+    }
+
+    if (event.type === 'charge.refunded' || event.type === 'charge.dispute.created') {
+      const paymentIntentId = stripePaymentIntentId(object.payment_intent);
+      if (!paymentIntentId) return ignored('no_payment_intent');
+      const target = await this.stripeOrderForPaymentIntent(stripe, paymentIntentId);
+      if (!target) return ignored('not_an_ownline_order');
+      const number = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) ? value : 0;
+      const text = (value: unknown) => typeof value === 'string' ? value.replace(/[^A-Za-z0-9_]/g, '').slice(0, 80) : '';
+      const refund = event.type === 'charge.refunded';
+      const state = refund ? 'refunded' : 'chargeback';
+      const detail = refund
+        ? `refunded:${text(object.id)}:${number(object.amount_refunded)}/${number(object.amount)}`
+        : `chargeback:${text(object.id)}:${number(object.amount)}:${text(object.reason)}`;
+      return this.applyStripeEvidence(target.orderNumber, target.sessionId, {
+        transactionId: target.sessionId, orderId: target.orderNumber, pmId: stripe.pmId,
+        amountMinor: target.amountMinor, currency: 'USD', state,
+      }, detail, { paymentIntentId });
+    }
+    return ignored('event_not_handled');
+  }
+
+  private async stripeOrderForPaymentIntent(stripe: StripeProvider, paymentIntentId: string) {
+    const siteId = this.environment.siteId;
+    const { rows: [row] } = await this.db.query<{ order_number: string; provider_transaction_id: string | null; amount_minor: number; payment_method: string; source_payload: unknown }>(
+      `SELECT order_number,provider_transaction_id,amount_minor::float8 AS amount_minor,payment_method,source_payload FROM recharge_orders
+        WHERE sales_storefront_id=$2 AND payment_method='STRIPE'
+          AND source_payload#>>'{${RECHARGE_META_KEY},gateway,paymentIntentId}'=$1 LIMIT 1`, [paymentIntentId, siteId]);
+    if (row?.provider_transaction_id) return { orderNumber: row.order_number, sessionId: row.provider_transaction_id, amountMinor: providerAmountMinor(row) };
+    const session = await stripe.sessionForPaymentIntent(paymentIntentId);
+    const orderNumber = session ? stripeSessionOrderNumber(session) : null;
+    if (!session || !orderNumber) return null;
+    const { rows: [order] } = await this.db.query<{ amount_minor: number; payment_method: string; source_payload: unknown }>(
+      `SELECT amount_minor::float8 AS amount_minor,payment_method,source_payload FROM recharge_orders
+        WHERE order_number=$1 AND sales_storefront_id=$2 AND payment_method='STRIPE'`, [orderNumber, siteId]);
+    return order ? { orderNumber, sessionId: session.id, amountMinor: providerAmountMinor(order) } : null;
+  }
+
+  private async applyStripeEvidence(orderNumber: string, sessionId: string, transaction: PayssionTransaction,
+    notificationState: string, gatewayPatch: Record<string, unknown>): Promise<StripeWebhookResult> {
+    const stripe = this.stripe()!;
+    const siteId = this.environment.siteId;
+    const { rows: [initial] } = await this.db.query<{ id: string; user_id: string }>(
+      `SELECT id,user_id FROM recharge_orders WHERE order_number=$1 AND sales_storefront_id=$2 AND payment_method='STRIPE'`,
+      [orderNumber, siteId]);
+    if (!initial) return { received: true, handled: false, reason: 'order_not_found' };
+    const outcome = await this.db.transaction(async client => {
+      const account = await lockPointAccount(client, initial.user_id, true);
+      if (transaction.state === 'chargeback') {
+        await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [initial.user_id]);
+        await client.query("UPDATE users SET account_status='DISABLED' WHERE id=$1 AND role='USER'", [initial.user_id]);
+        await client.query('DELETE FROM sessions WHERE user_id=$1', [initial.user_id]);
+        await client.query('DELETE FROM password_reset_tokens WHERE user_id=$1', [initial.user_id]);
+      }
+      const { rows: [order] } = await client.query<RechargeRow>(
+        `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
+        [initial.id, initial.user_id, siteId]);
+      if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+      if (order.provider_transaction_id && order.provider_transaction_id !== sessionId) {
+        const code = 'PAYMENT_TRANSACTION_MISMATCH';
+        await this.persistMeta(client, order, {}, { lastError: code });
+        await this.openException(client, order, code, { providerTransactionId: sessionId, notificationState });
+        return { status: order.status } satisfies ObservationOutcome;
+      }
+      const meta = rechargeMeta(order.source_payload);
+      const updated = Object.keys(gatewayPatch).length
+        ? await this.persistMeta(client, order, { gateway: { ...objectValue(meta.gateway), ...gatewayPatch } })
+        : order;
+      return this.applyObservation(client, updated, transaction, notificationState, sessionId, stripe);
+    });
+    if (outcome.transition) await this.recordTransition(initial.user_id, initial.id, outcome.transition);
+    return { received: true, handled: true, status: outcome.status, orderId: initial.id };
   }
 
   async mockPay(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, orderId: string, state: MockPayState) {
     this.assertOfficial(siteScope, userScope);
     this.requireMockPay();
     await this.buyer(userId, null);
+    const siteId = this.environment.siteId;
     const { rows: [owner] } = await this.db.query<RechargeOwnerRow>(
       `SELECT user_id FROM recharge_orders WHERE id=$1 AND user_id=$2 AND sales_storefront_id=$3`,
-      [orderId, userId, this.environment.siteId]);
+      [orderId, userId, siteId]);
     if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
     const mockProvider = this.mockProvider();
     const setup = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
-        [orderId, userId, this.environment.siteId]);
+        [orderId, userId, siteId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
       this.restoreMock(order);
       const providerState: MockPayssionState = state;
@@ -545,7 +756,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
 
   private assertOfficial(siteScope: OwnlineScope, userScope: UserShopScope) {
     if (siteScope.kind !== 'OFFICIAL' || !this.scopes.officialHosts.has(normalizeHost(siteScope.host)) || userScope.shopId !== null) {
-      throw new ApiFailure(409, 'OWNLINE_RECHARGE_UNAVAILABLE', 'Recharge is available on the official OwnLine site only');
+      throw new ApiFailure(409, 'OWNLINE_RECHARGE_UNAVAILABLE', 'Recharge is available on the official site only');
     }
   }
 
@@ -569,12 +780,16 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return null;
   }
 
-  /** The gateway that created an order: its agent shop's merchant, or the official one. */
+  /** The gateway that created an order: Stripe, its agent shop's merchant, or the official one. */
   private async orderProvider(sourcePayload: unknown): Promise<PayssionProvider> {
+    if (rechargeMeta(sourcePayload).providerName === 'stripe') {
+      const stripe = this.stripe();
+      if (!stripe) throw new ApiFailure(503, 'PAYMENT_PROVIDER_UNAVAILABLE', 'Card payment configuration is unavailable');
+      return stripe;
+    }
     const shopId = rechargeMeta(sourcePayload).shopId;
     if (shopId === null || shopId === undefined) return this.provider;
     const provider = await this.shopPayments.provider(shopId, 'existing-order');
-    // A non-2xx keeps the gateway retrying until the shop's config is back.
     if (!provider) throw new ApiFailure(503, 'PAYMENT_PROVIDER_UNAVAILABLE', 'The shop payment configuration is unavailable');
     return provider;
   }
@@ -584,7 +799,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`, [userId]);
     if (!row) throw new ApiFailure(401, 'AUTH_REQUIRED', 'Authentication required');
     if (row.role !== 'USER' || row.auth_kind !== 'LOCAL' || row.shop_id !== shopId) {
-      throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'OwnLine recharge is available to official local users only');
+      throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Recharge is available to official local users only');
     }
     return row;
   }
@@ -594,7 +809,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`, [userId]);
     if (!row) throw new ApiFailure(401, 'AUTH_REQUIRED', 'Authentication required');
     if (row.role !== 'USER' || row.auth_kind !== 'LOCAL' || row.shop_id !== shopId) {
-      throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'OwnLine recharge is available to official local users only');
+      throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Recharge is available to official local users only');
     }
     return row;
   }
@@ -603,25 +818,17 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return { enabled: false, pointsBalance: 0, rules: null, paymentMode: this.environment.values.PAYMENT_MODE };
   }
 
-  /** The OwnLine wallet counts US cents (2026-11-18), so only a 1:1 cent exchange is usable. */
   private usableRules(rules: RechargeRules | null): rules is RechargeRules {
     return rules !== null && rules.currency === 'USD' && rules.fractionDigits === 2
       && rules.exchangeAmountMinor !== null && rules.exchangePoints !== null
       && rules.exchangeAmountMinor === rules.exchangePoints && rules.presetsMinor.length > 0;
   }
 
-
-  /**
-   * OwnLine top-ups are whole US dollars: quick-pick presets plus any whole amount in [min, max], all from config
-   * (OWNLINE_RECHARGE_*). The stored rules still decide on/off and the 1:1 cent exchange.
-   */
   private amountPolicy(rules: RechargeRules): RechargeRules {
     const { OWNLINE_RECHARGE_PRESETS: presets, OWNLINE_RECHARGE_MIN: min, OWNLINE_RECHARGE_MAX: max } = this.environment.values;
     const minimumMinor = Math.min(min, max) * 100, maximumMinor = Math.max(min, max) * 100;
     const presetsMinor = [...new Set(presets.map(dollars => dollars * 100))]
       .filter(amount => amount >= minimumMinor && amount <= maximumMinor).sort((a, b) => a - b);
-    // The test amount is one extra preset (the published minimum drops to it so the rules stay consistent);
-    // custom amounts are still checked against the whole-dollar [min, max] in createOrder.
     const test = this.environment.values.OWNLINE_RECHARGE_TEST_CENTS;
     if (test && presetsMinor.length < 12) return { ...rules, minimumMinor: test, maximumMinor, presetsMinor: [test, ...presetsMinor] };
     return { ...rules, minimumMinor, maximumMinor, presetsMinor };
@@ -630,6 +837,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
   private paymentAvailability(provider: PayssionProvider = this.provider): { available: boolean; mode: PaymentMode; pmId: string | null } {
     const config = this.environment.values;
     const mode = config.PAYMENT_MODE;
+    if (provider instanceof StripeProvider) return { available: this.stripeOpen(), mode, pmId: provider.pmId };
     const isMock = provider instanceof MockPayssionProvider;
     if (mode === 'mock') {
       const available = isMock && this.environment.values.NODE_ENV !== 'production';
@@ -654,15 +862,28 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
 
   private async startProviderCheckout(userId: string, order: RechargeRow, payerEmail: string, provider: PayssionProvider) {
     const availability = this.paymentAvailability(provider);
+    const siteId = this.environment.siteId;
     let created: { transactionId: string; redirectUrl: string; snapshot?: unknown };
     try {
-      created = await provider.create({
+      const meta = rechargeMeta(order.source_payload);
+      const cardFee = order.payment_method === 'STRIPE' ? cardFeeOf(meta) : null;
+      const baseInput = {
         orderId: order.order_number,
-        amountMinor: order.amount_minor,
-        currency: 'USD',
-        description: 'OwnLine points recharge',
+        amountMinor: providerAmountMinor(order),
+        currency: 'USD' as const,
+        description: siteId === 'duplex' ? 'NoonPing points recharge' : 'OwnLine points recharge',
         payerEmail,
-      });
+      };
+      created = provider instanceof StripeProvider
+        ? await provider.create({
+            ...baseInput,
+            ...(cardFee && cardFee.feeMinor > 0 && providerAmountMinor(order) === cardFee.chargedMinor ? { surchargeMinor: cardFee.feeMinor } : {}),
+            productName: this.stripeProductName(),
+            paymentDescription: this.stripePaymentDescription(order.order_number),
+            ...(meta.purpose === 'OTP' ? { returnPath: '/otp' } : {}),
+            localOrderId: order.id,
+          })
+        : await provider.create(baseInput);
     } catch (error) {
       const code = providerErrorCode(error);
       const definitive = code === 'PAYMENT_PROVIDER_REJECTED';
@@ -670,7 +891,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         await lockPointAccount(client, userId, true);
         const { rows: [current] } = await client.query<RechargeRow>(
           `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
-          [order.id, userId, this.environment.siteId]);
+          [order.id, userId, siteId]);
         if (!current || current.status === 'SUCCEEDED') return;
         await this.persistMeta(client, current, { createState: definitive ? 'FAILED' : 'UNKNOWN' }, {
           status: definitive && current.status === 'CHECKING' ? 'FAILED' : undefined, lastError: code,
@@ -684,7 +905,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       await lockPointAccount(client, userId, true);
       const { rows: [current] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
-        [order.id, userId, this.environment.siteId]);
+        [order.id, userId, siteId]);
       if (!current || current.status === 'SUCCEEDED') return;
       if (current.provider_transaction_id && current.provider_transaction_id !== created.transactionId) {
         await this.persistMeta(client, current, { createState: 'UNKNOWN' }, { lastError: 'PAYMENT_TRANSACTION_MISMATCH' });
@@ -713,21 +934,21 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const provider = await this.orderProvider(order.source_payload);
       if (!transactionId) throw new ApiFailure(409, 'PAYMENT_TRANSACTION_UNAVAILABLE', 'Payment transaction is not available');
       this.restoreMock(order);
-      const transaction = await provider.details({ transactionId, orderId: order.order_number, amountMinor: order.amount_minor });
+      const transaction = await provider.details({ transactionId, orderId: order.order_number, amountMinor: providerAmountMinor(order) });
       return { transactionId, provider, transaction };
     } catch (error) { return { error }; }
   }
 
   private async observeByRefresh(userId: string, orderId: string) {
     const snapshot = await this.readOrder(userId, orderId);
-    if (snapshot.status === 'SUCCEEDED' && snapshot.payment_method === 'EPUSDT') return;
-    // Do gateway I/O before locking the wallet. A previously verified payment needs only local settlement.
+    if (snapshot.status === 'SUCCEEDED' && VERIFIED_METHODS.includes(snapshot.payment_method ?? '')) return;
     const observed = hasVerifiedUncreditedPayment(snapshot) ? null : await this.queryGateway(snapshot);
+    const siteId = this.environment.siteId;
     const outcome = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
-        [orderId, userId, this.environment.siteId]);
+        [orderId, userId, siteId]);
       if (!order || account.user_id !== order.user_id) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
       if (hasVerifiedUncreditedPayment(order)) {
         return this.creditConfirmedPayment(client, order, order.provider_transaction_id);
@@ -761,7 +982,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       && transaction.pmId === this.paymentAvailability(provider).pmId
       && (order.provider_transaction_id === null || order.provider_transaction_id === transaction.transactionId)
       && transaction.orderId === order.order_number
-      && transaction.amountMinor === order.amount_minor && transaction.currency === 'USD'
+      && transaction.amountMinor === providerAmountMinor(order) && transaction.currency === 'USD'
       && order.currency === 'USD' && order.fraction_digits === 2;
   }
 
@@ -769,7 +990,6 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     notificationState: string | null, expectedTransactionId: string, provider: PayssionProvider): Promise<ObservationOutcome> {
     const unsignedEpusdt = notificationState === null && provider instanceof EpusdtProvider;
     const state = unsignedEpusdt && transaction.state === 'completed' ? 'paid_awaiting_callback' : transaction.state;
-    // Retain confirmed payment or a previously observed transfer when an unsigned query races with it.
     if (unsignedEpusdt && (order.paid_at !== null || (rechargeMeta(order.source_payload).providerState === 'paid_awaiting_callback'
       && state !== 'paid_awaiting_callback'))) return { status: order.status };
     const notificationPatch = notificationState === null ? {} : { lastNotificationState: notificationState };
@@ -777,7 +997,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const code = 'PAYMENT_EVIDENCE_MISMATCH';
       await this.persistMeta(client, order, { providerState: state, ...notificationPatch }, { lastError: code });
       await this.openException(client, order, code, { transactionId: transaction.transactionId, orderId: transaction.orderId,
-        pmId: transaction.pmId, amountMinor: transaction.amountMinor, currency: transaction.currency, state: transaction.state });
+        pmId: transaction.pmId, amountMinor: transaction.amountMinor, expectedAmountMinor: providerAmountMinor(order),
+        currency: transaction.currency, state: transaction.state });
       return { status: order.status };
     }
 
@@ -790,16 +1011,17 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
 
     if (order.status === 'SUCCEEDED') {
       if (state !== 'completed') {
-        const code = 'PAYMENT_STATE_AFTER_SUCCESS';
+        const code = isManualProviderState(state) ? `PAYMENT_${state.toUpperCase()}` : 'PAYMENT_STATE_AFTER_SUCCESS';
         await this.persistMeta(client, updated, {}, { lastError: code });
-        await this.openException(client, order, code, { transactionId: transaction.transactionId, state: transaction.state, notificationState });
+        await this.openException(client, order, code, {
+          transactionId: transaction.transactionId, state: transaction.state, notificationState,
+          amountMinor: transaction.amountMinor, currency: transaction.currency,
+        });
       }
       return { status: 'SUCCEEDED' };
     }
 
     if (state === 'completed') {
-      // The buyer cancelled, then paid anyway (or the transfer was already on its way): the money is real, so reopen
-      // the order and credit it like an expired one. The shared credit path accepts EXPIRED but not CANCELLED.
       if (order.status === 'CANCELLED') {
         updated = await this.persistMeta(client, updated, { paidAfterCancel: true }, { status: 'EXPIRED' });
       }
@@ -827,7 +1049,6 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       return { status: nextStatus ?? order.status };
     }
 
-    // Epusdt: the unsigned status query saw a payment; only the signed callback may credit it.
     if (state === 'pending' || state === 'paid_awaiting_callback') {
       const nextStatus = order.status === 'CHECKING' ? 'PENDING' : undefined;
       await this.persistMeta(client, updated, {}, { status: nextStatus, clearError: true });
@@ -858,7 +1079,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       paidAt: order.paid_at?.toISOString(),
     });
     if (credited.status !== 'SUCCEEDED' || credited.idempotent) return { status: credited.status };
-    await grantFirstTopup(client, order.id);
+    if (rechargeMeta(order.source_payload).purpose !== 'OTP') await grantFirstTopup(client, order.id);
     return { status: credited.status, transition: 'paid' };
   }
 
@@ -868,17 +1089,16 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       await this.analytics.record('recharge_cancel', userId, { reason: transition }, options);
       return;
     }
-    // Read after commit. The wallet serializes ledger entries per buyer, even for simultaneous callbacks.
     try {
-      const { rows: [payment] } = await this.db.query<{ amount: number; is_first: boolean; bonus: number }>(`
-        SELECT r.amount_minor::float8 AS amount, NOT EXISTS (
+      const { rows: [payment] } = await this.db.query<{ amount: number; is_first: boolean; bonus: number; provider: string }>(`
+        SELECT r.amount_minor::float8 AS amount, lower(r.payment_method) AS provider, NOT EXISTS (
           SELECT 1 FROM point_ledger earlier WHERE earlier.user_id=r.user_id
             AND earlier.type='RECHARGE' AND earlier.sequence<credit.sequence
         ) AS is_first, COALESCE(g.points,0) AS bonus
         FROM recharge_orders r JOIN point_ledger credit ON credit.id=r.points_ledger_id
         LEFT JOIN ownline_campaign_grants g ON g.kind='FIRST_TOPUP' AND g.subject_id=r.user_id
           AND g.source_id=r.id AND g.ledger_id IS NOT NULL
-        WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=current_setting('app.site_id') AND r.status='SUCCEEDED'`, [orderId, userId]);
+        WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 AND r.status='SUCCEEDED'`, [orderId, userId, this.environment.siteId]);
       if (payment) await this.analytics.record('recharge_paid', userId, payment, options);
     } catch (error) {
       console.error('OwnLine recharge analytics failed', { type: error instanceof Error ? error.name : 'unknown' });
@@ -892,7 +1112,6 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       status: order.status === 'PENDING' ? 'CHECKING' : undefined, lastError: code,
     });
   }
-
 
   private async persistMeta(client: WalletClient, row: RechargeRow, patch: Record<string, unknown>, options: {
     providerTransactionId?: string;

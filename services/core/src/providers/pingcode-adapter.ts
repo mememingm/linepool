@@ -10,8 +10,33 @@ export const pingCodeNumberSchema = z.object({
   // number must not fail the whole snapshot.
   id: externalId, phoneNumber: phone.optional(), iccid: z.string().optional(),
   status: numberStatus.or(z.string().min(1).max(40).transform(() => 'UNAVAILABLE' as const)), expiresAt: time.nullish(),
+  /** PinClode 2026-12 API: whether the number supports MMS send/receive. */
+  mmsSupported: z.boolean().optional(),
   /** PinClode's cached carrier usage (2026-11 API). Parsed leniently by pingCodeSmsQuota so a shape change never breaks number sync. */
   usage: z.unknown().optional(),
+});
+export const pingCodeMmsMediaTypeSchema = z.enum(['image_text', 'audio', 'video']);
+export const pingCodeMmsAttachmentSchema = z.object({
+  mediaId: z.string().min(1),
+  fileName: z.string(),
+  contentType: z.string(),
+  bytes: z.number().int().nonnegative(),
+  downloadPath: z.string().min(1).optional(),
+});
+export const pingCodeMmsOutboundSchema = z.object({
+  id: z.string().regex(/^OUT-[0-9]+$/i),
+  direction: z.literal('OUTBOUND'),
+  numberId: externalId,
+  phoneNumber: phone.optional(),
+  counterparty: z.string(),
+  content: z.string().default(''),
+  subject: z.string().nullish(),
+  mediaType: pingCodeMmsMediaTypeSchema.default('image_text'),
+  status: z.enum(['QUEUED', 'SENDING', 'SENT', 'DELIVERED', 'UNDELIVERABLE', 'FAILED', 'UNCERTAIN']),
+  occurredAt: time,
+  createdAt: time,
+  errorCode: z.string().nullish(),
+  attachments: z.array(pingCodeMmsAttachmentSchema).default([]),
 });
 export const pingCodeSmsSchema = z.object({
   id: z.string().regex(/^(IN-[0-9a-f-]{36}|OUT-[0-9]+)$/i), direction: z.enum(['INBOUND', 'OUTBOUND']),
@@ -24,9 +49,17 @@ export const pingCodeSmsSchema = z.object({
 export const pingCodePageSchema = z.object({ limit: z.number().int().min(1).max(100), hasMore: z.boolean(), nextCursor: z.string().min(1).nullish() })
   .refine(page => !page.hasMore || Boolean(page.nextCursor), 'Missing nextCursor');
 const receiveEventSchema = z.object({
-  eventId: z.string().min(1), event: z.literal('sms.received'), occurredAt: time, test: z.boolean().optional(),
-  data: z.object({ messageId: z.string().regex(/^IN-[0-9a-f-]{36}$/i), numberId: externalId, phoneNumber: phone,
-    from: z.string(), content: z.string() }),
+  eventId: z.string().min(1), event: z.enum(['sms.received', 'mms.received']), occurredAt: time, test: z.boolean().optional(),
+  data: z.object({
+    messageId: z.string().regex(/^IN-(?:[0-9a-f-]{36}|TEST)$/i),
+    numberId: z.number().int().nonnegative().safe(),
+    phoneNumber: phone.nullish(),
+    from: z.string(),
+    content: z.string(),
+    mmsSubject: z.string().optional(),
+    mediaType: pingCodeMmsMediaTypeSchema.optional(),
+    attachments: z.array(pingCodeMmsAttachmentSchema).optional(),
+  }),
 });
 export type ProviderNumber = {
   externalNumberId: string; phoneNumber: string | null; iccid: string | null;
@@ -113,10 +146,13 @@ export function decodePingCodeWebhook(rawBody: Buffer, headers: Record<string, s
   if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), 'hex'))) throw new ProviderError('WEBHOOK_SIGNATURE_INVALID', 401);
   const event = receiveEventSchema.parse(JSON.parse(rawBody.toString('utf8')));
   if (event.eventId !== headers['x-pingcode-event-id']) throw new ProviderError('WEBHOOK_EVENT_ID_MISMATCH', 400);
-  return { eventId: event.eventId, test: event.test === true,
+  return { eventId: event.eventId, event: event.event, test: event.test === true,
     message: { externalMessageId: event.data.messageId, externalNumberId: String(event.data.numberId),
-      phoneNumber: normalizePhone(event.data.phoneNumber), sender: event.data.from, body: event.data.content,
-      receivedAt: event.occurredAt, upstreamCreatedAt: null } satisfies ProviderInbound };
+      phoneNumber: event.data.phoneNumber ? normalizePhone(event.data.phoneNumber) : null, sender: event.data.from,
+      body: event.data.content, receivedAt: event.occurredAt, upstreamCreatedAt: null } satisfies ProviderInbound,
+    mms: event.event === 'mms.received'
+      ? { subject: event.data.mmsSubject ?? '', mediaType: event.data.mediaType ?? 'image_text', attachments: event.data.attachments ?? [] }
+      : null };
 }
 
 const usageSchema = z.object({

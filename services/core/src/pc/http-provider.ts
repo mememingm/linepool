@@ -4,9 +4,9 @@ import { z } from 'zod';
 import type { PcCapability } from '@linepool/contracts';
 import { Environment } from '../environment.js';
 import { isLeaseFamily } from '../lease-family.js';
-import { mapPingCodeInbound, normalizePhone, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsQuota, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
+import { mapPingCodeInbound, normalizePhone, pingCodeMmsOutboundSchema, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsQuota, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
 import type { AuthState, MockSnapshotProgress, MockTokens, PcResource } from './model.js';
-import type { PcSmsResult } from './protocol.js';
+import type { PcMmsMediaType, PcMmsResult, PcSmsResult } from './protocol.js';
 import { siteCapabilities } from './site.js';
 
 const time = z.iso.datetime({ offset: true });
@@ -29,9 +29,9 @@ export class PcHttpProvider {
   get capabilities(): PcCapability[] {
     return siteCapabilities(this.environment.siteId, this.environment.values.PC_NUMBER_CAPABILITIES);
   }
-  private endpoint(path: string, query?: Record<string, string>) {
-    if (this.environment.values.PC_MODE !== 'real' || !this.environment.values.PC_BASE_URL) throw new PcHttpFailure('REJECTED', 'PC_REAL_UNAVAILABLE');
-    const url = new URL(`${this.environment.values.PC_BASE_URL.replace(/\/+$/, '')}${path}`);
+  private endpoint(path: string, query?: Record<string, string>, baseUrl = this.environment.values.PC_BASE_URL) {
+    if (this.environment.values.PC_MODE !== 'real' || !baseUrl) throw new PcHttpFailure('REJECTED', 'PC_REAL_UNAVAILABLE');
+    const url = new URL(`${baseUrl.replace(/\/+$/, '')}${path}`);
     for (const [key, value] of Object.entries(query ?? {})) url.searchParams.set(key, value);
     return url;
   }
@@ -45,8 +45,10 @@ export class PcHttpProvider {
     if (!result.success) throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_INVALID');
     return result.data;
   }
-  private async request(path: string, options: { token?: string; body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[] } = {}) {
-    const url = this.endpoint(path, options.query);
+  private async request(path: string, options: {
+    token?: string; body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[]; baseUrl?: string;
+  } = {}) {
+    const url = this.endpoint(path, options.query, options.baseUrl);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
@@ -168,9 +170,15 @@ export class PcHttpProvider {
     if (String(number.id) !== externalNumberId) throw new PcHttpFailure('UNKNOWN', 'PC_NUMBER_IDENTITY_INVALID');
     return pingCodeSmsQuota(number.usage);
   }
+  private smsBaseUrl() {
+    return isLeaseFamily(this.environment.siteId) ? this.environment.values.OWNLINE_PC_SMS_BASE_URL : undefined;
+  }
   async messages(accessToken: string, input: { cursor?: string; createdAfter?: string }) {
     const result = this.parse(z.object({ data: z.array(pingCodeSmsSchema), page: pingCodePageSchema }),
-      await this.request('/api/app/v1/sms', { token: accessToken, query: { limit: '100', direction: 'INBOUND', ...input } }));
+      await this.request('/api/app/v1/sms', {
+        token: accessToken, query: { limit: '100', direction: 'INBOUND', ...input },
+        baseUrl: this.smsBaseUrl(),
+      }));
     return { messages: result.data.filter(sms => sms.direction === 'INBOUND').map(sms => mapPingCodeInbound(sms)), page: result.page };
   }
   private sms(value: unknown): PcSmsResult {
@@ -181,15 +189,131 @@ export class PcHttpProvider {
   }
   async send(accessToken: string, request: { phoneNumber: string; to: string; content: string }, idempotencyKey: string): Promise<PcSmsResult> {
     if (!idempotencyKey || idempotencyKey.length > 120 || /[\r\n]/.test(idempotencyKey)) throw new PcHttpFailure('REJECTED', 'PC_IDEMPOTENCY_KEY_INVALID');
-    const result = this.sms(await this.request('/api/app/v1/sms/send', { token: accessToken, body: request, idempotencyKey, accepted: [202] }));
+    const result = this.sms(await this.request('/api/app/v1/sms/send', {
+      token: accessToken, body: request, idempotencyKey, accepted: [200, 202], baseUrl: this.smsBaseUrl(),
+    }));
     if (result.senderNumber !== normalizePhone(request.phoneNumber)
       || result.recipient !== normalizePhone(request.to) || result.content !== request.content) throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
     return result;
   }
   async lookup(accessToken: string, providerMessageId: string): Promise<PcSmsResult> {
     if (!/^OUT-[0-9]+$/.test(providerMessageId)) throw new PcHttpFailure('REJECTED', 'PC_OUTBOUND_ID_INVALID');
-    const result = this.sms(await this.request(`/api/app/v1/sms/outbound/${encodeURIComponent(providerMessageId)}`, { token: accessToken }));
+    const result = this.sms(await this.request(`/api/app/v1/sms/outbound/${encodeURIComponent(providerMessageId)}`, {
+      token: accessToken, baseUrl: this.smsBaseUrl(),
+    }));
     if (result.providerMessageId !== providerMessageId) throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
     return result;
+  }
+  private mms(value: unknown): PcMmsResult {
+    const mms = this.parse(pingCodeMmsOutboundSchema, value);
+    if (!/^OUT-[0-9]+$/.test(mms.id) || !mms.phoneNumber) throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
+    return {
+      providerMessageId: mms.id,
+      status: mms.status,
+      occurredAt: new Date(mms.occurredAt),
+      errorCode: mms.errorCode ?? null,
+      externalNumberId: String(mms.numberId),
+      senderNumber: normalizePhone(mms.phoneNumber),
+      recipient: normalizePhone(mms.counterparty),
+      content: mms.content,
+      subject: mms.subject ?? null,
+      mediaType: mms.mediaType,
+      attachments: mms.attachments,
+    };
+  }
+  /** PinClode Application API: send MMS via public mediaUrls (`POST /api/app/v1/mms/send`). */
+  async sendMms(
+    accessToken: string,
+    request: { phoneNumber: string; to: string; subject?: string; content?: string; mediaType?: PcMmsMediaType; mediaUrls?: string[] },
+    idempotencyKey: string,
+  ): Promise<PcMmsResult> {
+    if (!idempotencyKey || idempotencyKey.length > 120 || /[\r\n]/.test(idempotencyKey)) throw new PcHttpFailure('REJECTED', 'PC_IDEMPOTENCY_KEY_INVALID');
+    if (!request.content?.trim() && (!request.mediaUrls || request.mediaUrls.length === 0)) {
+      throw new PcHttpFailure('REJECTED', 'PC_MMS_EMPTY');
+    }
+    const result = this.mms(await this.request('/api/app/v1/mms/send', {
+      token: accessToken, body: request, idempotencyKey, accepted: [200, 202], baseUrl: this.smsBaseUrl(),
+    }));
+    if (result.senderNumber !== normalizePhone(request.phoneNumber) || result.recipient !== normalizePhone(request.to)) {
+      throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
+    }
+    return result;
+  }
+  /** PinClode Application API: poll MMS outbound status & attachments (`GET /api/app/v1/mms/outbound/:id`). */
+  async lookupMms(accessToken: string, providerMessageId: string): Promise<PcMmsResult> {
+    if (!/^OUT-[0-9]+$/.test(providerMessageId)) throw new PcHttpFailure('REJECTED', 'PC_OUTBOUND_ID_INVALID');
+    const result = this.mms(await this.request(`/api/app/v1/mms/outbound/${encodeURIComponent(providerMessageId)}`, {
+      token: accessToken, baseUrl: this.smsBaseUrl(),
+    }));
+    if (result.providerMessageId !== providerMessageId) throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
+    return result;
+  }
+  /** PinClode Application API: download inbound MMS media bytes using webhook `downloadPath`. */
+  async downloadMmsMedia(accessToken: string, downloadPath: string): Promise<{ bytes: Buffer; contentType: string }> {
+    if (!downloadPath.startsWith('/')) throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
+    const origin = new URL(this.smsBaseUrl() ?? this.environment.values.PC_BASE_URL ?? '').origin;
+    const url = new URL(downloadPath, origin);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw new PcHttpFailure(response.status >= 400 && response.status < 500 ? 'REJECTED' : 'UNKNOWN', 'PC_MMS_DOWNLOAD_FAILED', response.status);
+      }
+      const buf = Buffer.from(await response.arrayBuffer());
+      if (buf.byteLength > 10 * 1024 * 1024) throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_TOO_LARGE', response.status);
+      return { bytes: buf, contentType: response.headers.get('content-type') ?? 'application/octet-stream' };
+    } catch (failure) {
+      if (failure instanceof PcHttpFailure) throw failure;
+      throw new PcHttpFailure('UNKNOWN', 'PC_TRANSPORT_UNKNOWN');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // ---------------------------------------------------------------- Voice & SIP Application API (/api/app/v1/voice)
+  async voiceNumberByPhone(accessToken: string, phoneNumber: string) {
+    return this.request('/api/app/v1/voice/numbers/by-phone', {
+      token: accessToken,
+      query: { phoneNumber: normalizePhone(phoneNumber) },
+    });
+  }
+  async voiceClients(accessToken: string, externalNumberId: string) {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    return this.request(`/api/app/v1/voice/numbers/${externalNumberId}/clients`, { token: accessToken });
+  }
+  async voiceBindClient(
+    accessToken: string,
+    externalNumberId: string,
+    body: { clientId: string; label?: string; sipUsername?: string; inbound?: boolean; outbound?: boolean; rotateCredentials?: boolean },
+  ) {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(body.clientId)) throw new PcHttpFailure('REJECTED', 'PC_VOICE_CLIENT_ID_INVALID');
+    return this.request(`/api/app/v1/voice/numbers/${externalNumberId}/clients`, { token: accessToken, body });
+  }
+  async voiceClientAction(accessToken: string, externalNumberId: string, clientId: string, action: 'suspend' | 'resume' | 'revoke') {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(clientId)) throw new PcHttpFailure('REJECTED', 'PC_VOICE_CLIENT_ID_INVALID');
+    return this.request(`/api/app/v1/voice/numbers/${externalNumberId}/clients/${encodeURIComponent(clientId)}/${action}`, {
+      token: accessToken,
+      body: {},
+    });
+  }
+  async voiceQueryCalls(
+    accessToken: string,
+    externalNumberId: string,
+    body: { from?: string; to?: string; limit?: number; cursor?: string },
+  ) {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    return this.request(`/api/app/v1/voice/numbers/${externalNumberId}/calls/query`, { token: accessToken, body });
+  }
+  async voiceCallQuality(accessToken: string, callId: string) {
+    if (!/^[a-zA-Z0-9._-]{1,120}$/.test(callId)) throw new PcHttpFailure('REJECTED', 'PC_VOICE_CALL_ID_INVALID');
+    return this.request(`/api/app/v1/voice/calls/${encodeURIComponent(callId)}/quality`, { token: accessToken });
   }
 }
