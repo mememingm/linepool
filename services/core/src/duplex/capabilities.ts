@@ -63,12 +63,13 @@ export async function applyCapability(client: Client, siteId: string, orderId: s
   if (siteId !== 'duplex') return;
   await client.query(`INSERT INTO duplex_order_capabilities(order_id,lease_id,code,days,surcharge) VALUES($1,$2,$3,$4,$5)`,
     [orderId, leaseId, choice.code, days, choice.surcharge]);
+  const downgradeFromVoice = choice.code !== 'VOICE';
   await client.query(`UPDATE ownline_leases
     SET capability_tier=$2,
-        sip_revoked_at=CASE WHEN capability_tier='VOICE' AND $2<>'VOICE' THEN NULL ELSE sip_revoked_at END,
-        sip_revoke_retry_at=CASE WHEN capability_tier='VOICE' AND $2<>'VOICE' THEN now() ELSE sip_revoke_retry_at END,
+        sip_revoked_at=CASE WHEN $3::boolean AND capability_tier='VOICE' THEN NULL ELSE sip_revoked_at END,
+        sip_revoke_retry_at=CASE WHEN $3::boolean AND capability_tier='VOICE' THEN now() ELSE sip_revoke_retry_at END,
         updated_at=now()
-    WHERE id=$1`, [leaseId, choice.code]);
+    WHERE id=$1`, [leaseId, choice.code, downgradeFromVoice]);
 }
 
 /** The lease's current tier (Duplex database only). */

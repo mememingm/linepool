@@ -24,6 +24,7 @@
 | `NP-013` | 媒体代理 SSRF / XSS 与跨源泄凭据 | `services/core/src/pc/http-provider.ts`, `duplex/outbound.ts`, `apps/ownline_app/lib/duplex/dx_api.dart` | 媒体下载未校验同源路径导致 Bearer Token 泄露；返回媒体缺少 `nosniff`/CSP/`attachment`；客户端缓存 401/JSON 响应或跨源带 Cookie | `security-review-prompt.md` #1, #5 |
 | `NP-014` | 档位越权与降档/封号未吊销 SIP | `services/core/src/duplex/voice.ts`, `capabilities.ts`, `ownline/recharge.ts` | 非 `VOICE` 档位仍可获取 SIP 凭据；退租/封号或从 `VOICE` 降档后未重置 `sip_revoked_at` 导致旧终端持续呼出 | `security-review-prompt.md` #1, #2 |
 | `NP-015` | Android 正式签名缺失与 OTA 缺哈希 | `apps/ownline_app/android/app/build.gradle.kts`, `lib/duplex/updater.dart` | Release APK 误用 debug 证书签名；OTA 更新器未强制要求 64 位 SHA-256 导致校验被跳过 | `pre-review-gate.ps1` + `security-review-prompt.md` #3 |
+| `NP-016` | SQL 参数跨类型复用 42P08 | `services/core/src/duplex/capabilities.ts` | 同一 `$2` 同时赋给 `varchar(10)` 列并与 untyped `'VOICE'` 比较，触发 PostgreSQL `42P08` 导致所有选号下单与续租报 `INTERNAL_ERROR` | `bug-patterns-checklist.md` #3 + `REVIEW.md`（复用参数须显式 `::text`/`::boolean` 或拆参） |
 
 ## B. 干净提交基线（Noise / False-Positive Control）
 

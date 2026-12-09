@@ -5,7 +5,7 @@
 
 ## 1. 线上运行态
 - **品牌 / 域名**：**NoonPing**（原 Duplex 已更名）· `https://noonping.com/` → `8.218.73.2`（与 OwnLine 同机全隔离，独立用户 `duplex`、`/srv/duplex/`、`SITE_ID=duplex`）
-- **当前线上版本**：`/srv/duplex/releases/20261209-tier5-fixes`（第三轮安全/稳定性修复 + **5 档能力与 `VOICE` 通话硬锁**；回滚目标 `20261209-pjsip-r2`）
+- **当前线上版本**：`/srv/duplex/releases/20261209-tier5-fix1`（热修 `capabilities.ts` PG `42P08` 下单/续租报错 + 5 档能力与 `VOICE` 通话硬锁；回滚目标 `20261209-pjsip-r2`）
 - **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`；库 `duplex_sandbox` **已迁移至 `087`**（迁前备份 `/srv/duplex/backups/pre-087-20261209.dump`）
 - **5 档能力**：`RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（仅 `VOICE` 可打 SIP 电话，降档自动吊销旧 SIP）；当前 5 档全 `$0` 可购，`/admin/tiers` 可调价
 - **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38 号池）；AI 副驾 `deepseek-flash`（已加长度/tokens 上限与手机号脱敏）
