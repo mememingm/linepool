@@ -3,6 +3,17 @@ import { uuidSchema, timestampSchema, paginationQuerySchema, regionIdSchema, ser
 import { shopDeliveryOutcomeSchema } from './admin.js';
 
 export const pcCapabilitySchema = z.enum(['SMS_CODE', 'NUMBER_LEASE', 'SEND_SMS']);
+export const pcConnectionIssueSchema = z.object({
+  numberId: uuidSchema,
+  phoneNumber: z.string(),
+  kind: z.string(),
+  firstSeenAt: timestampSchema,
+  lastSeenAt: timestampSchema,
+  details: z.unknown().nullable(),
+  leaseStatus: z.string().nullable(),
+});
+export type PcConnectionIssue = z.infer<typeof pcConnectionIssueSchema>;
+
 export const pcConnectionSchema = z.object({
   id: uuidSchema, ownerKind: z.enum(['SELF_SERVICE', 'AGENT']), agentId: uuidSchema.nullable(),
   externalAccountId: z.string(), siteId: z.enum(['linepool', 'once', 'ownline']),
@@ -16,6 +27,9 @@ export const pcConnectionSchema = z.object({
   pollingPauseReason: z.string().nullable().optional(),
   /** Admin list only: the agent's display name, so the operator never has to read a UUID. */
   agentName: z.string().nullable().optional(),
+  /** Admin list only: unresolved upstream drift / conflict issues on this connection. */
+  openIssueCount: z.number().int().nonnegative().optional(),
+  openIssues: z.array(pcConnectionIssueSchema).optional(),
 });
 export const pcNumberSchema = z.object({
   id: uuidSchema, phoneNumber: z.string(), regionId: z.string(),

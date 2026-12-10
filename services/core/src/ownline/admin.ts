@@ -1,19 +1,23 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import {
-  ownlineAdminDeliveriesQuerySchema, ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema,
+  ownlineAdminAuditQuerySchema, ownlineAdminDeliveriesQuerySchema, ownlineAdminNumberHoldInputSchema,
+  ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema,
   ownlineAdminOverviewQuerySchema, ownlineAdminOverviewSchema, ownlineAdminOverviewSeriesSchema,
-  ownlineAdminUsersQuerySchema, ownlineAdminNumberSchema,
+  ownlineAdminRehomeNumberInputSchema, ownlineAdminSwapNumberInputSchema, ownlineAdminTerminateRefundInputSchema,
+  ownlineAdminUserStatusInputSchema, ownlineAdminUsersQuerySchema, ownlineAdminNumberSchema,
   ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
-  type OwnlineAdminNumber, type OwnlineAdminOverview, type OwnlineAdminOverviewSeries, type OwnlineNumberStatus,
+  type OwnlineAdminAuditPage, type OwnlineAdminNumber, type OwnlineAdminOverview, type OwnlineAdminOverviewSeries,
+  type OwnlineNumberStatus, type OwnlineUpstreamHealth,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
-import { compensatePoints, lockPointAccount } from '../points-wallet.js';
-import { shopHasPlanSql } from './commerce-common.js';
+import { reserveOrderNumber } from '../order-numbers.js';
+import { adjustPoints, compensatePoints, lockPointAccount, refundOrderPoints } from '../points-wallet.js';
+import { herosmsReservedSql, lockOwnlineNumber, shopHasPlanSql } from './commerce-common.js';
 import { forwardEnqueueFailed } from './delivery.js';
 import { addBonus } from './funding.js';
 
@@ -38,6 +42,9 @@ type NumberPageRow = PageRow & {
   phone_number: string; area: string | null; status: OwnlineNumberStatus; shop: string | null;
   owner_public_no: string | number | null; owner_display_name: string | null;
   lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
+  source_missing: boolean; resource_status: string; manual_hold: boolean; hold_reason: string | null;
+  resource_expires_at: Date | null; upstream_health: OwnlineUpstreamHealth; open_issue_count: number;
+  lease_id: string | null; shop_id: string | null; connection_id: string; listed: boolean;
 };
 type OrderRow = PageRow & {
   id: string; order_number: string; kind: 'RENT' | 'RENEW' | 'SMS_PACK' | 'HOLD_EXTEND'; fulfillment_status: string;
@@ -82,10 +89,25 @@ type NumberViewRow = {
   id: string; phone_number: string; area: string | null; status: OwnlineNumberStatus; shop: string | null;
   owner_public_no: string | number | null; owner_display_name: string | null;
   lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
+  source_missing: boolean; resource_status: string; manual_hold: boolean; hold_reason: string | null;
+  resource_expires_at: Date | null; upstream_health: OwnlineUpstreamHealth; open_issue_count: number;
+  lease_id: string | null; shop_id: string | null; connection_id: string; listed: boolean;
 };
 
 const ownlineNumberRows = `WITH ownline_admin_numbers AS (
   SELECT n.id,n.phone_number,substring(n.phone_number FROM 3 FOR 3) AS area,
+    n.source_missing,n.resource_status,n.manual_hold,n.hold_reason,n.resource_expires_at,
+    n.upstream_account_id AS connection_id,shop.id AS shop_id,
+    CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN lease.id END AS lease_id,
+    COALESCE(listing.listed,false) AS listed,
+    (SELECT count(*)::int FROM pc_connection_issues pci WHERE pci.number_id=n.id AND pci.resolved_at IS NULL) AS open_issue_count,
+    CASE
+      WHEN EXISTS (SELECT 1 FROM pc_connection_issues pci WHERE pci.number_id=n.id AND pci.resolved_at IS NULL AND pci.kind='ACCOUNT_CONFLICT') THEN 'CONFLICT'
+      WHEN n.source_missing THEN 'MISSING'
+      WHEN n.resource_status NOT IN ('ONLINE','LOCAL') THEN 'OFFLINE'
+      WHEN n.resource_expires_at IS NOT NULL AND n.resource_expires_at<=now() THEN 'EXPIRED'
+      ELSE 'HEALTHY'
+    END AS upstream_health,
     CASE
       WHEN lease.id IS NOT NULL AND lease.expires_at>now() THEN 'LEASED'
       WHEN lease.id IS NOT NULL AND lease.hold_until>now() THEN 'HELD'
@@ -99,7 +121,7 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
         AND n.pc_capabilities @> ARRAY['NUMBER_LEASE']::text[]
         AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
         AND ${shopHasPlanSql('shop.id')}
-        AND EXISTS (SELECT 1 FROM ownline_number_listings listing WHERE listing.number_id=n.id AND listing.shop_id=shop.id AND listing.listed)
+        AND COALESCE(listing.listed,false)
         THEN 'AVAILABLE'
       ELSE 'UNAVAILABLE'
     END AS status,
@@ -114,6 +136,7 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
   FROM phone_numbers n
   JOIN upstream_accounts account ON account.id=n.upstream_account_id AND account.storefront_id='ownline' AND account.owner_kind='AGENT'
   LEFT JOIN shops shop ON shop.connection_id=account.id AND shop.site_id='ownline' AND shop.status='ACTIVE'
+  LEFT JOIN ownline_number_listings listing ON listing.number_id=n.id AND listing.shop_id=shop.id
   LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
   LEFT JOIN agents agent ON agent.id=shop.agent_id
   LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
@@ -121,6 +144,10 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
   LEFT JOIN ownline_number_locks number_lock ON number_lock.number_id=n.id AND number_lock.expires_at>now()
   LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
 )`;
+
+const adminNumberSelectCols = `id,phone_number,area,status,shop,owner_public_no,owner_display_name,
+  lease_expires_at,released_at,relist_available_at,source_missing,resource_status,manual_hold,hold_reason,
+  resource_expires_at,upstream_health,open_issue_count,lease_id,shop_id,connection_id,listed,cursor_time`;
 
 function fail(status: number, code: string, message: string): never {
   throw new ApiFailure(status, code, message);
@@ -160,6 +187,17 @@ function numberView(row: NumberViewRow): OwnlineAdminNumber {
     owner: row.owner_public_no === null || row.owner_display_name === null ? null
       : { publicNo: publicNo(row.owner_public_no), displayName: row.owner_display_name },
     leaseExpiresAt: iso(row.lease_expires_at), releasedAt: iso(row.released_at), relistAvailableAt: iso(row.relist_available_at),
+    sourceMissing: row.source_missing,
+    resourceStatus: row.resource_status,
+    manualHold: row.manual_hold,
+    holdReason: row.hold_reason,
+    pcExpiresAt: iso(row.resource_expires_at),
+    upstreamHealth: row.upstream_health,
+    openIssueCount: row.open_issue_count,
+    leaseId: row.lease_id,
+    shopId: row.shop_id,
+    connectionId: row.connection_id,
+    listed: row.listed,
   });
 }
 function mapOrder(row: OrderRow) {
@@ -470,7 +508,7 @@ export class OwnlineAdmin {
         (SELECT count(*)::int FROM ownline_stock_orders WHERE status IN ('SUBMITTED','PROCESSING')) AS stock_processing,
         (SELECT count(*)::int FROM ownline_delivery_attempts WHERE status='FAILED') AS delivery_failed`);
       const recent = await client.query<OrderRow>(`${this.orderSelect()}
-        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind<>'OTP'
+        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind IN ('RENT','RENEW','SMS_PACK','HOLD_EXTEND')
         ORDER BY o.created_at DESC,o.id ASC LIMIT 6`);
       const series = await this.computeSeries(client, tz, query.days);
       const numbers: Record<OwnlineNumberStatus, number> = {
@@ -566,13 +604,28 @@ export class OwnlineAdmin {
       const account = await lockPointAccount(client, targetUserId);
       const beforeBalance = account.available_points;
       const businessId = `${adminGrantScope}:${actorId}:${key}`;
-      const ledger = await compensatePoints(client, account, {
-        points: input.points, actorId, reason: '官方发放', businessId, allowPinclodeAdmin: true,
-      });
-      // Official grants are bonus (spend-only, spent first, marketing cost), not cash (2026-11-18).
-      if (account.available_points > beforeBalance) await addBonus(client, account, account.available_points - beforeBalance);
-      const result = { balance: ledger.balance_after, points: input.points };
-      await writeAudit(client, actorId, 'OWNLINE_POINTS_GRANT', targetUserId, input.reason,
+      let balanceAfter: number;
+      if (input.points > 0) {
+        const ledger = await compensatePoints(client, account, {
+          points: input.points, actorId, reason: '官方发放', businessId, allowPinclodeAdmin: true,
+        });
+        // Official grants are bonus (spend-only, spent first, marketing cost), not cash (2026-11-18).
+        if (account.available_points > beforeBalance) await addBonus(client, account, account.available_points - beforeBalance);
+        balanceAfter = ledger.balance_after;
+      } else {
+        if (account.available_points + input.points < 0) {
+          fail(409, 'INSUFFICIENT_POINTS', 'User balance is lower than the requested clawback amount');
+        }
+        const ledger = await adjustPoints(client, account, {
+          delta: input.points,
+          businessId,
+          description: `官方扣减：${input.reason}`,
+          payload: { actorId, targetUserId, points: input.points, reason: input.reason },
+        });
+        balanceAfter = ledger.balance_after;
+      }
+      const result = { balance: balanceAfter, points: input.points };
+      await writeAudit(client, actorId, input.points > 0 ? 'OWNLINE_POINTS_GRANT' : 'OWNLINE_POINTS_CLAWBACK', targetUserId, input.reason,
         { balance: beforeBalance }, result);
       await client.query('UPDATE ownline_idempotency SET response=$4::jsonb WHERE user_id=$1 AND scope=$2 AND key=$3',
         [actorId, adminGrantScope, key, JSON.stringify(result)]);
@@ -580,22 +633,56 @@ export class OwnlineAdmin {
     });
   }
 
+  async setUserStatus(actorId: string, targetUserId: string, rawInput: unknown) {
+    this.requireOwnline();
+    actorId = uuidSchema.parse(actorId);
+    targetUserId = uuidSchema.parse(targetUserId);
+    const input = ownlineAdminUserStatusInputSchema.parse(rawInput);
+    if (actorId === targetUserId) fail(409, 'CANNOT_MODIFY_SELF', 'You cannot change your own account status');
+    return this.db.transaction(async client => {
+      await requireActiveAdmin(client, actorId);
+      const { rows: [target] } = await client.query<{
+        id: string; email: string; role: string; auth_kind: string; account_status: string;
+      }>('SELECT id,email,role,auth_kind,account_status FROM users WHERE id=$1 FOR UPDATE', [targetUserId]);
+      if (!target) fail(404, 'NOT_FOUND', 'User not found');
+      if (target.role !== 'USER' || target.auth_kind !== 'LOCAL') {
+        fail(409, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'Only local buyer accounts can be enabled or disabled');
+      }
+      if (target.account_status === input.status) {
+        return { id: target.id, status: input.status, sessionsRevoked: 0 };
+      }
+      await client.query('UPDATE users SET account_status=$2 WHERE id=$1', [target.id, input.status]);
+      let sessionsRevoked = 0;
+      if (input.status === 'DISABLED') {
+        const res = await client.query('DELETE FROM sessions WHERE user_id=$1', [target.id]);
+        sessionsRevoked = res.rowCount ?? 0;
+        await client.query('DELETE FROM password_reset_tokens WHERE user_id=$1', [target.id]);
+      }
+      await writeAudit(client, actorId, 'OWNLINE_USER_STATUS', target.id, input.reason,
+        { status: target.account_status, email: target.email },
+        { status: input.status, sessionsRevoked });
+      return { id: target.id, status: input.status, sessionsRevoked };
+    });
+  }
+
   async numbers(rawQuery: unknown) {
     this.requireOwnline();
     const query = ownlineAdminNumbersQuerySchema.parse(rawQuery);
     const search = safeSearch(query.search);
-    const scope = `ownline-admin-numbers:${query.status ?? ''}:${search ?? ''}`;
+    const scope = `ownline-admin-numbers:${query.status ?? ''}:${query.upstreamHealth ?? ''}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
     const { rows } = await this.db.query<NumberPageRow>(`${ownlineNumberRows}
-      SELECT number.id,number.phone_number,number.area,number.status,number.shop,number.owner_public_no,number.owner_display_name,
-        number.lease_expires_at,number.released_at,number.relist_available_at,number.cursor_time
+      SELECT ${adminNumberSelectCols}
       FROM ownline_admin_numbers number
       WHERE ($1::text IS NULL OR strpos(number.phone_number,$1)>0
         OR strpos(number.id::text,lower($1))>0 OR strpos(COALESCE(number.area,''),$1)>0)
         AND ($2::text IS NULL OR number.status=$2)
-        AND ($3::timestamptz IS NULL OR number.created_at<$3 OR (number.created_at=$3 AND number.id>$4::uuid))
-      ORDER BY number.created_at DESC,number.id ASC LIMIT $5`,
-    [search, query.status ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
+        AND ($3::text IS NULL
+          OR ($3='ISSUE' AND number.upstream_health<>'HEALTHY')
+          OR ($3<>'ISSUE' AND number.upstream_health=$3))
+        AND ($4::timestamptz IS NULL OR number.created_at<$4 OR (number.created_at=$4 AND number.id>$5::uuid))
+      ORDER BY number.created_at DESC,number.id ASC LIMIT $6`,
+    [search, query.status ?? null, query.upstreamHealth ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
     return pageOf(rows, query.limit, scope, numberView);
   }
 
@@ -605,11 +692,15 @@ export class OwnlineAdmin {
     numberId = uuidSchema.parse(numberId);
     const input = ownlineReasonInputSchema.parse(rawInput);
     return this.db.transaction(async client => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended('ownline:number:'||$1,0))", [numberId]);
-      const { rowCount: numberExists } = await client.query(`SELECT number.id FROM phone_numbers number
-        JOIN upstream_accounts account ON account.id=number.upstream_account_id
-        WHERE number.id=$1 AND account.storefront_id='ownline' FOR UPDATE OF number`, [numberId]);
-      if (numberExists !== 1) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
+      await lockOwnlineNumber(client, numberId);
+      const { rows: [numRow] } = await client.query<{ id: string; source_missing: boolean; resource_status: string }>(
+        `SELECT number.id,number.source_missing,number.resource_status FROM phone_numbers number
+          JOIN upstream_accounts account ON account.id=number.upstream_account_id
+          WHERE number.id=$1 AND account.storefront_id='ownline' FOR UPDATE OF number`, [numberId]);
+      if (!numRow) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
+      if (numRow.source_missing || !['ONLINE', 'LOCAL'].includes(numRow.resource_status)) {
+        fail(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'Cannot relist a number that is offline or missing upstream');
+      }
       await requireActiveAdmin(client, actorId);
       const { rows: [release] } = await client.query<{ id: string; released_at: Date; relist_available_at: Date }>(
         `SELECT release.id,release.released_at,release.relist_available_at
@@ -631,12 +722,409 @@ export class OwnlineAdmin {
         { releaseId: release.id, releasedAt: iso(updated.released_at), relistAvailableAt: iso(release.relist_available_at) },
         { relistedAt: iso(updated.relisted_at), relistedBy: actorId });
       const { rows: [number] } = await client.query<NumberViewRow>(`${ownlineNumberRows}
-        SELECT id,phone_number,area,status,shop,owner_public_no,owner_display_name,lease_expires_at,released_at,
-          relist_available_at,cursor_time
-        FROM ownline_admin_numbers WHERE id=$1`, [numberId]);
+        SELECT ${adminNumberSelectCols} FROM ownline_admin_numbers WHERE id=$1`, [numberId]);
       if (!number) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
       return numberView({ ...number, released_at: updated.released_at, relist_available_at: null });
     });
+  }
+
+  async setNumberHold(actorId: string, numberId: string, rawInput: unknown): Promise<OwnlineAdminNumber> {
+    this.requireOwnline();
+    actorId = uuidSchema.parse(actorId);
+    numberId = uuidSchema.parse(numberId);
+    const input = ownlineAdminNumberHoldInputSchema.parse(rawInput);
+    return this.db.transaction(async client => {
+      await lockOwnlineNumber(client, numberId);
+      await requireActiveAdmin(client, actorId);
+      const { rows: [before] } = await client.query<{ id: string; phone_number: string; manual_hold: boolean; hold_reason: string | null }>(
+        `SELECT n.id,n.phone_number,n.manual_hold,n.hold_reason FROM phone_numbers n
+          JOIN upstream_accounts a ON a.id=n.upstream_account_id
+          WHERE n.id=$1 AND a.storefront_id='ownline' FOR UPDATE OF n`, [numberId]);
+      if (!before) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
+      await client.query(`UPDATE phone_numbers SET manual_hold=$2,hold_reason=$3,hold_updated_at=now() WHERE id=$1`,
+        [numberId, input.hold, input.hold ? input.reason : null]);
+      if (input.hold) {
+        await client.query(`UPDATE ownline_number_listings SET listed=false,updated_by=$2,updated_at=now() WHERE number_id=$1 AND listed`,
+          [numberId, actorId]);
+      }
+      await writeAudit(client, actorId, input.hold ? 'OWNLINE_NUMBER_HOLD' : 'OWNLINE_NUMBER_UNHOLD', numberId, input.reason,
+        { phoneNumber: before.phone_number, manualHold: before.manual_hold, holdReason: before.hold_reason },
+        { manualHold: input.hold, holdReason: input.hold ? input.reason : null });
+      const { rows: [number] } = await client.query<NumberViewRow>(`${ownlineNumberRows}
+        SELECT ${adminNumberSelectCols} FROM ownline_admin_numbers WHERE id=$1`, [numberId]);
+      if (!number) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
+      return numberView(number);
+    });
+  }
+
+  async terminateAndRefund(actorId: string, numberId: string, rawInput: unknown) {
+    this.requireOwnline();
+    actorId = uuidSchema.parse(actorId);
+    numberId = uuidSchema.parse(numberId);
+    const input = ownlineAdminTerminateRefundInputSchema.parse(rawInput);
+    return this.db.transaction(async client => {
+      await lockOwnlineNumber(client, numberId);
+      await requireActiveAdmin(client, actorId);
+      const { rows: [lease] } = await client.query<{
+        id: string; user_id: string; number_id: string; shop_id: string; status: string;
+        started_at: Date; expires_at: Date; hold_until: Date; phone_number: string;
+      }>(`SELECT l.id,l.user_id,l.number_id,l.shop_id,l.status,l.started_at,l.expires_at,l.hold_until,n.phone_number
+        FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+        WHERE l.number_id=$1 AND l.status IN ('ACTIVE','HELD') FOR UPDATE OF l`, [numberId]);
+      if (!lease) fail(404, 'LEASE_NOT_FOUND', 'No active or held lease found on this number');
+
+      const account = await lockPointAccount(client, lease.user_id, true);
+      const beforeBalance = account.available_points;
+      let refundedPoints = 0;
+
+      if (input.refundMode !== 'NONE') {
+        const { rows: [latestPeriod] } = await client.query<{
+          order_id: string; starts_at: Date; ends_at: Date; total_points: number;
+          point_reservation_id: string | null; request_payload: Record<string, unknown> | null;
+        }>(`SELECT p.order_id,p.starts_at,p.ends_at,o.total_points,o.point_reservation_id,o.request_payload
+          FROM ownline_lease_periods p JOIN orders o ON o.id=p.order_id
+          WHERE p.lease_id=$1 ORDER BY p.ends_at DESC LIMIT 1`, [lease.id]);
+        const isTrial = latestPeriod?.request_payload && (latestPeriod.request_payload as { kind?: unknown }).kind === 'TRIAL';
+        if (latestPeriod && !isTrial && latestPeriod.total_points > 0) {
+          if (input.refundMode === 'FULL') {
+            refundedPoints = latestPeriod.total_points;
+          } else {
+            const nowMs = Date.now();
+            const remainingMs = Math.max(0, lease.expires_at.getTime() - nowMs);
+            const periodMs = Math.max(1, latestPeriod.ends_at.getTime() - latestPeriod.starts_at.getTime());
+            refundedPoints = Math.min(latestPeriod.total_points, Math.max(0, Math.round((latestPeriod.total_points * remainingMs) / periodMs)));
+          }
+          if (refundedPoints > 0) {
+            const businessId = `admin_terminate_refund:${lease.id}`;
+            let refundedViaOrder = false;
+            if (latestPeriod.point_reservation_id) {
+              const { rows: [res] } = await client.query<{ id: string; status: string; points: number; refunded_points: number }>(
+                'SELECT id,status,points,refunded_points FROM point_reservations WHERE id=$1 FOR UPDATE',
+                [latestPeriod.point_reservation_id]);
+              if (res && res.status === 'CAPTURED' && res.refunded_points + refundedPoints <= res.points) {
+                await refundOrderPoints(client, account, {
+                  reservationId: res.id,
+                  points: refundedPoints,
+                  businessId,
+                  description: `管理员强退退费 ${lease.phone_number}`,
+                  actorId,
+                });
+                refundedViaOrder = true;
+              }
+            }
+            if (!refundedViaOrder) {
+              await compensatePoints(client, account, {
+                points: refundedPoints,
+                actorId,
+                reason: `管理员强退退费 (${lease.phone_number}): ${input.reason}`.slice(0, 500),
+                businessId,
+                allowPinclodeAdmin: true,
+              });
+            }
+          }
+        }
+      }
+
+      await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=clock_timestamp(),updated_at=now() WHERE id=$1`, [lease.id]);
+      await client.query(`INSERT INTO ownline_number_releases(number_id,lease_id,released_at,relist_available_at)
+        VALUES($1,$2,clock_timestamp(),clock_timestamp()+$3::int*interval '24 hours')
+        ON CONFLICT DO NOTHING`, [numberId, lease.id, this.environment.values.OWNLINE_RESALE_COOLDOWN_DAYS]);
+      await client.query(`UPDATE ownline_number_listings SET listed=false,updated_by=$2,updated_at=now() WHERE number_id=$1 AND listed`,
+        [numberId, actorId]);
+
+      await writeAudit(client, actorId, 'OWNLINE_LEASE_TERMINATE_REFUND', numberId, input.reason,
+        { leaseId: lease.id, userId: lease.user_id, phoneNumber: lease.phone_number, status: lease.status, expiresAt: iso(lease.expires_at), balance: beforeBalance },
+        { status: 'RELEASED', refundMode: input.refundMode, refundedPoints, balance: account.available_points });
+
+      return {
+        leaseId: lease.id,
+        numberId,
+        status: 'RELEASED' as const,
+        refundMode: input.refundMode,
+        refundedPoints,
+        balance: account.available_points,
+      };
+    });
+  }
+
+  async swapNumber(actorId: string, numberId: string, rawInput: unknown) {
+    this.requireOwnline();
+    actorId = uuidSchema.parse(actorId);
+    numberId = uuidSchema.parse(numberId);
+    const input = ownlineAdminSwapNumberInputSchema.parse(rawInput);
+    if (input.targetNumberId === numberId) fail(400, 'VALIDATION_ERROR', 'Target number must be different from source number');
+    return this.db.transaction(async client => {
+      for (const id of [numberId, input.targetNumberId].sort()) {
+        await lockOwnlineNumber(client, id);
+      }
+      await requireActiveAdmin(client, actorId);
+      const { rows: [lease] } = await client.query<{
+        id: string; user_id: string; number_id: string; shop_id: string; status: string;
+        started_at: Date; expires_at: Date; hold_until: Date; phone_number: string;
+      }>(`SELECT l.id,l.user_id,l.number_id,l.shop_id,l.status,l.started_at,l.expires_at,l.hold_until,n.phone_number
+        FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+        WHERE l.number_id=$1 AND l.status IN ('ACTIVE','HELD') FOR UPDATE OF l`, [numberId]);
+      if (!lease) fail(404, 'LEASE_NOT_FOUND', 'No active or held lease found on source number');
+
+      const { rows: [target] } = await client.query<{
+        id: string; phone_number: string; region_id: string; shop_id: string;
+      }>(`SELECT n.id,n.phone_number,n.region_id,s.id AS shop_id
+        FROM phone_numbers n
+        JOIN upstream_accounts a ON a.id=n.upstream_account_id
+        JOIN shops s ON s.connection_id=a.id AND s.id=$2 AND s.site_id='ownline' AND s.status='ACTIVE'
+        WHERE n.id=$1
+          AND n.resource_status IN ('ONLINE','LOCAL') AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
+          AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
+          AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
+          AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
+          AND NOT EXISTS (SELECT 1 FROM ownline_lease_periods p WHERE p.number_id=n.id AND p.ends_at>clock_timestamp())
+          AND NOT EXISTS (SELECT 1 FROM ownline_number_locks lk WHERE lk.number_id=n.id AND lk.expires_at>clock_timestamp())
+          AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
+          AND NOT ${herosmsReservedSql('n.id')}
+        FOR UPDATE OF n`, [input.targetNumberId, lease.shop_id]);
+      if (!target) fail(409, 'TARGET_NUMBER_UNAVAILABLE', 'Replacement number is not healthy and available in the same shop');
+
+      // End old lease and put old number in cooldown/unlisted.
+      await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=clock_timestamp(),updated_at=now() WHERE id=$1`, [lease.id]);
+      await client.query(`INSERT INTO ownline_number_releases(number_id,lease_id,released_at,relist_available_at)
+        VALUES($1,$2,clock_timestamp(),clock_timestamp()+$3::int*interval '24 hours')
+        ON CONFLICT DO NOTHING`, [numberId, lease.id, this.environment.values.OWNLINE_RESALE_COOLDOWN_DAYS]);
+      await client.query(`UPDATE ownline_number_listings SET listed=false,updated_by=$2,updated_at=now() WHERE number_id=$1 AND listed`,
+        [numberId, actorId]);
+
+      const { rows: [clock] } = await client.query<{ now: Date }>('SELECT clock_timestamp() AS now');
+      const now = clock!.now;
+      const remainingMs = Math.max(0, lease.expires_at.getTime() - now.getTime());
+      const durationDays = Math.max(1, Math.min(365, Math.ceil(remainingMs / 86_400_000) || 1));
+      const swapOrderId = randomUUID();
+      const swapOrderNo = await reserveOrderNumber(client, 'ownline', now, 'OL');
+
+      try {
+        await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,
+            unit_points,total_points,duration_days,idempotency_key,product_snapshot,source_channel,fulfillment_status,completed_at,
+            product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,lease_id,target_number_id,
+            number_snapshot,quote_version,amount_minor,currency,request_payload,receiving_mode,window_minutes)
+          VALUES($1,$2,$3,$4,NULL,NULL,'Admin replacement swap',1,0,0,$5,$6,'{}'::jsonb,'DIRECT','COMPLETED',now(),
+            'OWNLINE','ADMIN_SWAP','COMPENSATION','ownline',NULL,NULL,$7,$8,NULL,0,'USD',$9::jsonb,'HOSTED',NULL)`,
+        [swapOrderId, swapOrderNo, lease.user_id, target.region_id, durationDays, `admin-swap:${lease.id}:${swapOrderId}`,
+          target.id, target.phone_number,
+          JSON.stringify({ kind: 'ADMIN_SWAP', actorId, fromLeaseId: lease.id, fromNumberId: numberId, reason: input.reason })]);
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
+        if (code === '23514') {
+          fail(503, 'MIGRATION_REQUIRED', 'Database migration 090 is required for $0 replacement swaps');
+        }
+        throw error;
+      }
+
+      const newLeaseId = randomUUID();
+      const newStatus = lease.expires_at > now ? 'ACTIVE' : 'HELD';
+      await client.query(`INSERT INTO ownline_leases(id,user_id,number_id,shop_id,initial_order_id,status,started_at,expires_at,hold_until)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [newLeaseId, lease.user_id, target.id, lease.shop_id, swapOrderId, newStatus, lease.started_at, lease.expires_at, lease.hold_until]);
+
+      if (lease.expires_at > now) {
+        try {
+          await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,order_id,days,starts_at,ends_at)
+            VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          [newLeaseId, target.id, lease.user_id, swapOrderId, durationDays, now, lease.expires_at]);
+        } catch (error) {
+          const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
+          if (code === '23514') {
+            fail(503, 'MIGRATION_REQUIRED', 'Database migration 090 is required for remaining-time replacement lease periods');
+          }
+          throw error;
+        }
+      }
+
+      // Migrate LEASE-scoped forwarding targets to the replacement lease and disable old lease targets.
+      const { rows: oldTargets } = await client.query<{
+        id: string; channel: string; destination: string; webhook_secret_encrypted: Buffer | null;
+        content_mode: string; status: string; verified_at: Date | null;
+      }>(`SELECT id,channel,destination,webhook_secret_encrypted,content_mode,status,verified_at
+        FROM ownline_forward_targets WHERE lease_id=$1 AND scope='LEASE' AND status IN ('ACTIVE','PAUSED') FOR UPDATE`, [lease.id]);
+      let migratedForwardTargets = 0;
+      for (const ft of oldTargets) {
+        await client.query(`INSERT INTO ownline_forward_targets
+          (user_id,shop_id,channel,destination,webhook_secret_encrypted,scope,lease_id,content_mode,status,verified_at)
+          VALUES($1,$2,$3,$4,$5,'LEASE',$6,$7,$8,$9)`,
+        [lease.user_id, lease.shop_id, ft.channel, ft.destination, ft.webhook_secret_encrypted,
+          newLeaseId, ft.content_mode, ft.status, ft.verified_at]);
+        await client.query(`UPDATE ownline_forward_targets SET status='DISABLED',updated_at=now() WHERE id=$1`, [ft.id]);
+        migratedForwardTargets += 1;
+      }
+
+      await writeAudit(client, actorId, 'OWNLINE_LEASE_SWAP', numberId, input.reason,
+        { oldLeaseId: lease.id, oldNumberId: numberId, oldNumber: lease.phone_number, userId: lease.user_id },
+        { newLeaseId, newNumberId: target.id, newNumber: target.phone_number, swapOrderId, expiresAt: iso(lease.expires_at), holdUntil: iso(lease.hold_until), migratedForwardTargets });
+
+      return {
+        oldLeaseId: lease.id,
+        newLeaseId,
+        oldNumberId: numberId,
+        newNumberId: target.id,
+        newNumber: target.phone_number,
+        expiresAt: iso(lease.expires_at)!,
+        holdUntil: iso(lease.hold_until)!,
+        migratedForwardTargets,
+      };
+    });
+  }
+
+  async rehomeNumber(actorId: string, numberId: string, rawInput: unknown): Promise<OwnlineAdminNumber> {
+    this.requireOwnline();
+    actorId = uuidSchema.parse(actorId);
+    numberId = uuidSchema.parse(numberId);
+    const input = ownlineAdminRehomeNumberInputSchema.parse(rawInput);
+    return this.db.transaction(async client => {
+      await lockOwnlineNumber(client, numberId);
+      await requireActiveAdmin(client, actorId);
+      const { rows: [current] } = await client.query<{
+        id: string; phone_number: string; upstream_account_id: string; provider: string;
+      }>(`SELECT n.id,n.phone_number,n.upstream_account_id,a.provider
+        FROM phone_numbers n JOIN upstream_accounts a ON a.id=n.upstream_account_id
+        WHERE n.id=$1 AND a.storefront_id='ownline' FOR UPDATE OF n`, [numberId]);
+      if (!current) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
+      if (current.upstream_account_id === input.targetConnectionId) {
+        fail(409, 'ALREADY_ON_CONNECTION', 'Number already belongs to the selected connection');
+      }
+
+      const { rows: [targetConn] } = await client.query<{ id: string; provider: string; shop_id: string | null }>(
+        `SELECT a.id,a.provider,
+          (SELECT s.id FROM shops s WHERE s.connection_id=a.id AND s.site_id='ownline' AND s.status='ACTIVE' LIMIT 1) AS shop_id
+        FROM upstream_accounts a
+        WHERE a.id=$1 AND a.storefront_id='ownline' AND a.owner_kind='AGENT'
+          AND NOT a.historical_only AND a.status='ACTIVE' FOR SHARE OF a`, [input.targetConnectionId]);
+      if (!targetConn) fail(404, 'PC_CONNECTION_NOT_FOUND', 'Target PinClode connection not found or inactive');
+      if (targetConn.provider !== current.provider) {
+        fail(409, 'PROVIDER_MISMATCH', 'Target connection must use the same provider');
+      }
+
+      const { rowCount: activeLease } = await client.query(
+        `SELECT 1 FROM ownline_leases WHERE number_id=$1 AND status IN ('ACTIVE','HELD') LIMIT 1`, [numberId]);
+      if (activeLease) fail(409, 'ACTIVE_LEASE_EXISTS', 'Terminate or swap the active lease before re-homing this number');
+      const { rowCount: activeLock } = await client.query(
+        `SELECT 1 FROM ownline_number_locks WHERE number_id=$1 AND expires_at>clock_timestamp() LIMIT 1`, [numberId]);
+      if (activeLock) fail(409, 'NUMBER_LOCKED', 'Number currently has a checkout lock');
+      const { rowCount: waitingOtp } = await client.query(
+        `SELECT 1 FROM ownline_otp_orders WHERE number_id=$1 AND status='WAITING' LIMIT 1`, [numberId]);
+      if (waitingOtp) fail(409, 'OTP_WAITING', 'Number currently has a waiting OTP order');
+      const { rowCount: activeHero } = await client.query(
+        `SELECT 1 FROM ownline_herosms_numbers WHERE number_id=$1 AND active_activation_id IS NOT NULL LIMIT 1`, [numberId]);
+      if (activeHero) fail(409, 'HEROSMS_ACTIVE', 'Interrupt the active HeroSMS activation before re-homing this number');
+
+      await client.query("SET LOCAL ownline.admin_number_rehome='on'");
+      try {
+        await client.query('DELETE FROM ownline_number_listings WHERE number_id=$1', [numberId]);
+        await client.query(`UPDATE phone_numbers SET upstream_account_id=$2,source_missing=false WHERE id=$1`,
+          [numberId, targetConn.id]);
+        if (targetConn.shop_id) {
+          await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
+            VALUES($1,$2,false,$3)`, [numberId, targetConn.shop_id, actorId]);
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (message.includes('immutable') || message.includes('cannot be deleted')) {
+          fail(503, 'MIGRATION_REQUIRED', 'Database migration 090 is required to re-home numbers across accounts');
+        }
+        throw error;
+      }
+
+      // Resolve open drift/conflict issues for this number and queue a manual snapshot on target connection.
+      await client.query(`UPDATE pc_connection_issues SET resolved_at=now()
+        WHERE number_id=$1 AND resolved_at IS NULL AND kind IN ('SOURCE_MISSING','ACCOUNT_CONFLICT')`, [numberId]);
+      const { rowCount: pendingTask } = await client.query(
+        `SELECT 1 FROM provider_sync_tasks WHERE provider=$1 AND scope_kind='ACCOUNT'
+          AND upstream_account_id=$2 AND external_project_id IS NULL AND status IN ('PENDING','RUNNING')`,
+        [targetConn.provider, targetConn.id]);
+      if (!pendingTask) {
+        await client.query(`INSERT INTO provider_sync_tasks(provider,scope_kind,upstream_account_id,external_project_id,mode,status)
+          VALUES($1,'ACCOUNT',$2,NULL,'MANUAL','PENDING')`, [targetConn.provider, targetConn.id]);
+      }
+      await client.query('UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1', [targetConn.id]);
+
+      await writeAudit(client, actorId, 'OWNLINE_NUMBER_REHOME', numberId, input.reason,
+        { phoneNumber: current.phone_number, connectionId: current.upstream_account_id },
+        { connectionId: targetConn.id, targetShopId: targetConn.shop_id });
+
+      const { rows: [number] } = await client.query<NumberViewRow>(`${ownlineNumberRows}
+        SELECT ${adminNumberSelectCols} FROM ownline_admin_numbers WHERE id=$1`, [numberId]);
+      if (!number) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
+      return numberView(number);
+    });
+  }
+
+  async audit(rawQuery: unknown): Promise<OwnlineAdminAuditPage> {
+    this.requireOwnline();
+    const query = ownlineAdminAuditQuerySchema.parse(rawQuery);
+    const targetTypeExpr = `CASE
+      WHEN a.action LIKE '%HEROSMS%' THEN 'HEROSMS'
+      WHEN a.action LIKE '%OTP%' OR a.action LIKE '%SMS_VIEW%' THEN 'OTP'
+      WHEN a.action LIKE '%RECHARGE%' THEN 'RECHARGE'
+      WHEN a.action LIKE '%USER%' OR a.action LIKE '%POINTS%' OR a.action LIKE '%FEEDBACK%' THEN 'USER'
+      WHEN a.action LIKE '%LEASE%' THEN 'LEASE'
+      WHEN a.action LIKE '%NUMBER%' THEN 'NUMBER'
+      WHEN a.action LIKE '%SHOP%' OR a.action LIKE '%PLAN%' OR a.action LIKE '%PRICING%' OR a.action LIKE '%HOLD_PLAN%' THEN 'SHOP'
+      WHEN a.action LIKE 'PC_%' THEN 'PC_CONNECTION'
+      WHEN a.action LIKE '%DELIVERY%' THEN 'DELIVERY'
+      WHEN a.action LIKE '%CAMPAIGN%' OR a.action LIKE '%GIFT%' THEN 'CAMPAIGN'
+      ELSE 'OTHER'
+    END`;
+    const values: unknown[] = [];
+    const clauses: string[] = [];
+    const add = (sql: string, value: unknown) => {
+      values.push(value);
+      clauses.push(sql.replaceAll('?', `$${values.length}`));
+    };
+    if (query.action) add('a.action=?', query.action);
+    if (query.actorId) add('a.actor_id=?::uuid', query.actorId);
+    if (query.targetType) add(`(${targetTypeExpr})=?`, query.targetType.toUpperCase());
+    if (query.search) {
+      const term = `%${query.search.replace(/[\\%_]/g, '\\$&')}%`;
+      add(`(a.action ILIKE ? OR a.target_id ILIKE ? OR a.reason ILIKE ? OR u.email ILIKE ? OR u.display_name ILIKE ?)`, term);
+    }
+    const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const offset = (query.page - 1) * query.pageSize;
+
+    const [countRes, rowsRes, actionsRes] = await Promise.all([
+      this.db.query<{ total: number }>(
+        `SELECT count(*)::int AS total FROM admin_audit a JOIN users u ON u.id=a.actor_id ${whereSql}`, values),
+      this.db.query<{
+        id: string; actor_id: string; actor_name: string; actor_email: string; action: string;
+        target_id: string; target_type: string; reason: string; before_data: unknown; after_data: unknown; created_at: Date;
+      }>(`SELECT a.id,a.actor_id,COALESCE(NULLIF(u.display_name,''),u.email) AS actor_name,u.email AS actor_email,
+          a.action,a.target_id,(${targetTypeExpr}) AS target_type,a.reason,a.before_data,a.after_data,a.created_at
+        FROM admin_audit a JOIN users u ON u.id=a.actor_id
+        ${whereSql}
+        ORDER BY a.created_at DESC,a.id DESC
+        LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+      [...values, query.pageSize, offset]),
+      this.db.query<{ action: string }>('SELECT DISTINCT action FROM admin_audit ORDER BY action LIMIT 100'),
+    ]);
+    const totalItems = countRes.rows[0]?.total ?? 0;
+    return {
+      items: rowsRes.rows.map(row => ({
+        id: row.id,
+        actorId: row.actor_id,
+        actorName: row.actor_name,
+        actorEmail: row.actor_email,
+        action: row.action,
+        targetId: row.target_id,
+        targetType: row.target_type,
+        reason: row.reason,
+        beforeData: row.before_data ?? null,
+        afterData: row.after_data ?? null,
+        createdAt: row.created_at.toISOString(),
+      })),
+      pagination: {
+        page: query.page,
+        pageSize: query.pageSize,
+        totalItems,
+        totalPages: Math.ceil(totalItems / query.pageSize),
+      },
+      actions: actionsRes.rows.map(r => r.action),
+    };
   }
 
   private orderSelect() {
@@ -660,7 +1148,7 @@ export class OwnlineAdmin {
     const scope = `ownline-admin-orders:${query.kind ?? ''}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
     const { rows } = await this.db.query<OrderRow>(`${this.orderSelect()}
-      WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind<>'OTP'
+      WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind IN ('RENT','RENEW','SMS_PACK','HOLD_EXTEND')
         AND ($1::text IS NULL OR strpos(lower(o.order_number),lower($1))>0
           OR strpos(lower(COALESCE(n.phone_number,o.number_snapshot)),lower($1))>0
           OR strpos(lower(u.display_name),lower($1))>0 OR strpos(lower(u.email),lower($1))>0

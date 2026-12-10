@@ -122,6 +122,36 @@ type PoolRow = { number_id: string; phone_number: string; enabled: boolean; adde
   active_activation_id: string | null; active_service: string | null; active_started_at: Date | null;
   sold: number; activations: number; blocked_services: string[]; cancel_counts: Record<string, number> | null; issuable: boolean };
 
+export const herosmsServiceModeSchema = z.enum(['ACTIVE', 'PAUSED', 'INTERRUPTED']);
+export type HeroSmsServiceMode = z.infer<typeof herosmsServiceModeSchema>;
+export type HeroSmsServiceState = {
+  mode: HeroSmsServiceMode;
+  reason: string | null;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  effectiveEnabled: boolean;
+};
+
+export const herosmsServiceStateInputSchema = z.strictObject({
+  mode: herosmsServiceModeSchema,
+  reason: z.string().trim().max(500).optional(),
+  abortActive: z.boolean().optional().default(false),
+}).superRefine((value, ctx) => {
+  if (value.mode === 'INTERRUPTED' && (!value.reason || value.reason.trim().length < 2)) {
+    ctx.addIssue({ code: 'custom', path: ['reason'], message: 'A reason (at least 2 characters) is required when interrupting HeroSMS' });
+  }
+});
+export type HerosmsServiceStateInput = z.infer<typeof herosmsServiceStateInputSchema>;
+
+export const herosmsOptionalReasonSchema = z.strictObject({
+  reason: z.string().trim().max(500).optional(),
+});
+export type HerosmsOptionalReasonInput = z.infer<typeof herosmsOptionalReasonSchema>;
+
+function isPgErrorCode(error: unknown, ...codes: string[]): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && codes.includes(String((error as { code?: unknown }).code));
+}
+
 export const herosmsAddInputSchema = z.object({
   numberIds: z.array(z.uuid()).max(500).optional(),
   numbers: z.array(z.string().trim().regex(/^\+?[0-9\s()-]{8,24}$/)).max(500).optional(),
@@ -139,15 +169,64 @@ export class OwnlineHeroSms {
   get enabled() { return this.environment.siteId === 'ownline' && this.environment.values.HEROSMS_ENABLED; }
   private get config() { return this.environment.values; }
 
+  /** Reads persisted runtime service state; gracefully defaults to ACTIVE if migration 090 has not run yet. */
+  async getServiceState(client: SqlClient = this.db): Promise<HeroSmsServiceState> {
+    try {
+      const { rows: [row] } = await client.query<{
+        mode: HeroSmsServiceMode; reason: string | null; updated_at: Date | null; updated_by: string | null;
+      }>(`SELECT s.mode,s.reason,s.updated_at,COALESCE(NULLIF(u.display_name,''),u.email,s.updated_by::text) AS updated_by
+        FROM ownline_herosms_service_state s LEFT JOIN users u ON u.id=s.updated_by WHERE s.id=1`);
+      const mode: HeroSmsServiceMode = row?.mode ?? 'ACTIVE';
+      return {
+        mode,
+        reason: row?.reason ?? null,
+        updatedAt: row?.updated_at?.toISOString() ?? null,
+        updatedBy: row?.updated_by ?? null,
+        effectiveEnabled: this.enabled && mode === 'ACTIVE',
+      };
+    } catch (error) {
+      if (isPgErrorCode(error, '42P01', '42703')) {
+        return { mode: 'ACTIVE', reason: null, updatedAt: null, updatedBy: null, effectiveEnabled: this.enabled };
+      }
+      throw error;
+    }
+  }
+
+  private async cancelPendingOutbox(client: PoolClient, activationIds: string[] | null, reason: string): Promise<number> {
+    const note = `CANCELLED: ${reason}`.slice(0, 300);
+    await client.query('SAVEPOINT herosms_cancel_outbox');
+    try {
+      const result = activationIds === null
+        ? await client.query(`UPDATE ownline_herosms_sms_outbox SET status='CANCELLED',locked_until=NULL,last_error=$1 WHERE status='PENDING'`, [note])
+        : await client.query(`UPDATE ownline_herosms_sms_outbox SET status='CANCELLED',locked_until=NULL,last_error=$1
+            WHERE status='PENDING' AND activation_id=ANY($2::bigint[])`, [note, activationIds]);
+      await client.query('RELEASE SAVEPOINT herosms_cancel_outbox');
+      return result.rowCount ?? 0;
+    } catch (error) {
+      await client.query('ROLLBACK TO SAVEPOINT herosms_cancel_outbox');
+      if (!isPgErrorCode(error, '23514')) throw error;
+      // Pre-090 fallback: status CHECK constraint only permits PENDING/DELIVERED; park next_attempt_at permanently.
+      const result = activationIds === null
+        ? await client.query(`UPDATE ownline_herosms_sms_outbox SET next_attempt_at='9999-12-31T00:00:00Z'::timestamptz,
+            locked_until=NULL,last_error=$1 WHERE status='PENDING'`, [note])
+        : await client.query(`UPDATE ownline_herosms_sms_outbox SET next_attempt_at='9999-12-31T00:00:00Z'::timestamptz,
+            locked_until=NULL,last_error=$1 WHERE status='PENDING' AND activation_id=ANY($2::bigint[])`, [note, activationIds]);
+      return result.rowCount ?? 0;
+    }
+  }
+
   /** Entry point for every HeroSMS request. Never throws: answers in HeroSMS's own status format. */
   async handle(body: unknown): Promise<HeroSmsReply> {
     if (!this.enabled) return failure('DISABLED', 404);
     const request = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
     if (!sameSecret(request.key, this.config.HEROSMS_INBOUND_KEY)) return failure('BAD_KEY', 403);
     try {
+      const state = await this.getServiceState();
+      if (state.mode === 'INTERRUPTED') return failure('SERVICE_INTERRUPTED', 503);
       switch (request.action) {
-        case 'GET_COUNT': return await this.getCount();
+        case 'GET_COUNT': return await this.getCount(state.mode);
         case 'GET_NUMBER': {
+          if (state.mode === 'PAUSED') return noNumbers();
           const input = getNumberSchema.safeParse(request);
           return input.success ? await this.getNumber(input.data) : failure('BAD_REQUEST', 400);
         }
@@ -163,9 +242,15 @@ export class OwnlineHeroSms {
     }
   }
 
-  /** countMap for the configured country under operator "any": every configured service, 0 when none. */
-  async getCount(): Promise<HeroSmsReply> {
+  /** countMap for the configured country under operator "any": every configured service, 0 when paused/interrupted/empty. */
+  async getCount(mode?: HeroSmsServiceMode): Promise<HeroSmsReply> {
     const services = this.config.HEROSMS_SERVICES;
+    const activeMode = mode ?? (await this.getServiceState()).mode;
+    if (activeMode !== 'ACTIVE') {
+      const counts: Record<string, { SMS: number }> = {};
+      for (const service of services) counts[service] = { SMS: 0 };
+      return ok({ countMap: { [this.config.HEROSMS_COUNTRY]: { any: counts } } });
+    }
     const { rows } = await this.db.query<{ service: string; count: number }>(
       `SELECT s.service,(SELECT count(*)::int ${herosmsIssuableSql('s.service')}) AS count
         FROM unnest($1::text[]) AS s(service)`, [services]);
@@ -244,6 +329,8 @@ export class OwnlineHeroSms {
   /** Sends due PUSH_SMS rows once each; anything but a SUCCESS answer is retried 10 seconds later. */
   async pushDue(limit = PUSH_BATCH): Promise<{ delivered: number; failed: number }> {
     if (!this.enabled) return { delivered: 0, failed: 0 };
+    const state = await this.getServiceState();
+    if (state.mode === 'INTERRUPTED') return { delivered: 0, failed: 0 };
     const { rows } = await this.db.query<{ id: string; phone: string; phone_from: string; body: string }>(
       `UPDATE ownline_herosms_sms_outbox o SET locked_until=now()+interval '30 seconds',attempts=o.attempts+1
         WHERE o.id IN (SELECT id FROM ownline_herosms_sms_outbox WHERE status='PENDING' AND next_attempt_at<=now()
@@ -281,6 +368,7 @@ export class OwnlineHeroSms {
   // ---- Administration (official console) ----
 
   async status() {
+    const serviceState = await this.getServiceState();
     const { rows: [counts] } = await this.db.query<{ pool: number; enabled: number; active: number; pending: number; delivered_24h: number; sold_30d: number }>(
       `SELECT (SELECT count(*)::int FROM ownline_herosms_numbers) AS pool,
         (SELECT count(*)::int FROM ownline_herosms_numbers WHERE enabled) AS enabled,
@@ -288,13 +376,85 @@ export class OwnlineHeroSms {
         (SELECT count(*)::int FROM ownline_herosms_sms_outbox WHERE status='PENDING') AS pending,
         (SELECT count(*)::int FROM ownline_herosms_sms_outbox WHERE status='DELIVERED' AND delivered_at>now()-interval '24 hours') AS delivered_24h,
         (SELECT count(*)::int FROM ownline_herosms_activations WHERE finish_status IN (3,14) AND finished_at>now()-interval '30 days') AS sold_30d`);
-    const count = await this.getCount();
+    const count = await this.getCount(serviceState.mode);
     return {
       enabled: this.enabled, country: this.config.HEROSMS_COUNTRY, services: this.config.HEROSMS_SERVICES,
       endpointPath: '/api/partners/herosms', apiBase: this.config.HEROSMS_API_BASE,
       inboundKeyConfigured: Boolean(this.config.HEROSMS_INBOUND_KEY), outboundKeyConfigured: Boolean(this.config.HEROSMS_OUTBOUND_KEY),
       exclusivityDays: HEROSMS_EXCLUSIVITY_DAYS, counts: counts ?? null, countMap: count.body.countMap,
+      serviceState,
     };
+  }
+
+  async setServiceState(actorId: string, input: HerosmsServiceStateInput) {
+    if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    const reason = input.reason?.trim() || `HeroSMS service state changed to ${input.mode}`;
+    return this.db.transaction(async client => {
+      const before = await this.getServiceState(client);
+      try {
+        await client.query(`INSERT INTO ownline_herosms_service_state(id,mode,reason,updated_by,updated_at)
+          VALUES(1,$1,$2,$3,now())
+          ON CONFLICT (id) DO UPDATE SET mode=EXCLUDED.mode,reason=EXCLUDED.reason,updated_by=EXCLUDED.updated_by,updated_at=now()`,
+        [input.mode, input.reason?.trim() || null, actorId]);
+      } catch (error) {
+        if (isPgErrorCode(error, '42P01', '42703')) {
+          throw new ApiFailure(503, 'MIGRATION_REQUIRED', 'Database migration 090 is required for HeroSMS service state control');
+        }
+        throw error;
+      }
+      let abortedActivations = 0;
+      let cancelledOutbox = 0;
+      if (input.mode === 'INTERRUPTED' && input.abortActive) {
+        const { rows: aborted } = await client.query<{ id: string; number_id: string }>(
+          `UPDATE ownline_herosms_activations SET status='FINISHED',finish_status=4,finished_at=now()
+            WHERE status='ACTIVE' RETURNING id::text,number_id`);
+        abortedActivations = aborted.length;
+        if (aborted.length > 0) {
+          await client.query(`UPDATE ownline_herosms_numbers SET active_activation_id=NULL,updated_at=now()
+            WHERE active_activation_id=ANY($1::bigint[])`, [aborted.map(row => row.id)]);
+        }
+        cancelledOutbox = await this.cancelPendingOutbox(client, null, reason);
+      }
+      const serviceState = await this.getServiceState(client);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_HEROSMS_SERVICE_STATE','herosms-service',$2,$3::jsonb,$4::jsonb)`,
+      [actorId, reason, JSON.stringify(before), JSON.stringify({ serviceState, abortActive: input.abortActive, abortedActivations, cancelledOutbox })]);
+      return { serviceState, abortedActivations, cancelledOutbox };
+    });
+  }
+
+  async interruptActivation(actorId: string, activationId: number, rawReason?: string) {
+    if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    const reason = rawReason?.trim() || `Admin interrupted HeroSMS activation #${activationId}`;
+    return this.db.transaction(async client => {
+      const { rows: [activation] } = await client.query<{ id: string; number_id: string; service: string; status: string }>(
+        'SELECT id::text,number_id,service,status FROM ownline_herosms_activations WHERE id=$1 FOR UPDATE', [activationId]);
+      if (!activation) throw new ApiFailure(404, 'HEROSMS_ACTIVATION_NOT_FOUND', 'HeroSMS activation not found');
+      if (activation.status !== 'ACTIVE') throw new ApiFailure(409, 'HEROSMS_ACTIVATION_NOT_ACTIVE', 'HeroSMS activation is already finished');
+      await client.query(`UPDATE ownline_herosms_activations SET status='FINISHED',finish_status=4,finished_at=now() WHERE id=$1`, [activation.id]);
+      await client.query(`UPDATE ownline_herosms_numbers SET active_activation_id=NULL,updated_at=now()
+        WHERE number_id=$1 AND active_activation_id=$2`, [activation.number_id, activation.id]);
+      const cancelledOutbox = await this.cancelPendingOutbox(client, [activation.id], reason);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_HEROSMS_ACTIVATION_INTERRUPT',$2,$3,$4::jsonb,$5::jsonb)`,
+      [actorId, activation.id, reason, JSON.stringify({ status: activation.status, numberId: activation.number_id, service: activation.service }),
+        JSON.stringify({ status: 'FINISHED', finishStatus: 4, cancelledOutbox })]);
+      return { activationId: Number(activation.id), numberId: activation.number_id, status: 'FINISHED' as const, cancelledOutbox };
+    });
+  }
+
+  async disableAll(actorId: string, rawReason?: string) {
+    if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    const reason = rawReason?.trim() || 'Admin batch disabled all HeroSMS pool numbers';
+    return this.db.transaction(async client => {
+      const { rows } = await client.query<{ number_id: string }>(
+        `UPDATE ownline_herosms_numbers SET enabled=false,disabled_at=now(),disabled_by=$1,updated_at=now()
+          WHERE enabled RETURNING number_id`, [actorId]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_HEROSMS_DISABLE_ALL','herosms-pool',$2,$3::jsonb,$4::jsonb)`,
+      [actorId, reason, JSON.stringify({ enabledCount: rows.length }), JSON.stringify({ disabledCount: rows.length })]);
+      return { disabledCount: rows.length };
+    });
   }
 
   async listPool() {

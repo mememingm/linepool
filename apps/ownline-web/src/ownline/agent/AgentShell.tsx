@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, BellRing, Cable, CalendarClock, CheckCircle2, Clock3, Coins, CreditCard, Download, Globe2, KeyRound, LayoutDashboard, MessageSquare, PackagePlus, PauseCircle, Radio,
-  RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, Wallet, XCircle,
+  ReceiptText, RefreshCw, ShieldCheck, Smartphone, Store, TimerReset, Users, Wallet, XCircle,
 } from 'lucide-react';
 import type { PcMessage, PcSession } from '@linepool/contracts';
 import type { OwnlineNumberStatus } from '@linepool/contracts/ownline';
@@ -16,6 +16,7 @@ import {
 } from '../console/kit';
 import '../buyer/buyer.css';
 import '../buyer/receipt.css';
+import { AgentOrdersPage } from './AgentOrders';
 import { AgentPlansPage } from './AgentPlans';
 import { RevenuePage } from './Revenue';
 import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
@@ -32,6 +33,7 @@ const NAV: NavGroup[] = [
   { label: L('经营', 'Business'), items: [
     { path: '/agent', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('今天的号码、短信和待处理问题', 'Today\'s numbers, messages and issues') },
     { path: '/agent/revenue', label: L('收益统计', 'Revenue'), icon: Wallet, desc: L('现金收入、订单构成和需要在 PinClode 续费的号码', 'Cash revenue, order mix and numbers to renew on PinClode') },
+    { path: '/agent/orders', label: L('订单与租约', 'Orders & leases'), icon: ReceiptText, desc: L('本店订单记录与当前在租/保留期号码', 'Shop orders and active or grace-period leases') },
     { path: '/agent/inventory', label: L('号码库存', 'Inventory'), icon: Smartphone, desc: L('号码服务连接中的号码', 'Numbers on your number service connection') },
     { path: '/agent/stock', label: L('获取号码', 'Get numbers'), icon: PackagePlus, desc: L('一键向号码服务买号写卡，交付后自动进库存', 'Buy numbers from the number service in one step; they join your inventory when delivered') },
   ] },
@@ -109,12 +111,12 @@ function AgentConsole({ path, name, accountId }: { path: string; name: string; a
   const pc = useLoad(signal => api.pcSession(signal, { includeNumbers: false }), [], 30000);
   const invSummary = useLoad(signal => api.agentNumbersSummary(signal), [], 30000);
   const shop = useLoad(signal => api.agentShop(signal), []);
-  const messages = useLoad(signal => api.pcMessages({ pageSize: 20 }, signal), [], 20000);
   const push = useLoad(signal => api.agentPcWebhook(signal), [], 60000);
+  const [tick, setTick] = useState(0);
   const connection = pc.data?.connection;
   const health = connectionHealth(connection);
   const summary = invSummary.data?.summary;
-  const reload = () => { pc.reload(); invSummary.reload(); shop.reload(); messages.reload(); push.reload(); };
+  const reload = () => { pc.reload(); invSummary.reload(); shop.reload(); push.reload(); setTick(v => v + 1); };
 
   const alerts: AlertItem[] = [];
   if (pc.data && health.tone !== 'ok') alerts.push({ key: 'conn', tone: health.tone, icon: health.tone === 'bad' ? XCircle : PauseCircle, title: health.label, desc: health.tone === 'bad' ? L('号码和短信暂时无法同步，请重新授权号码服务', 'Numbers and messages can\'t sync — please re-authorize the number service') : L('同步没有按时完成，号码和短信可能不是最新', 'Sync is late; numbers and messages may be out of date'), href: '/agent/connection' });
@@ -154,7 +156,7 @@ function AgentConsole({ path, name, accountId }: { path: string; name: string; a
     return hits;
   };
   const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/agent' ? { ...item, badge: alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length || undefined } : item) }));
-  const ctx = { pc, invSummary, shop, messages, push, name, alerts, health };
+  const ctx = { pc, invSummary, shop, push, name, alerts, health };
   const plansPage = shop.error ? <ErrorBox error={shop.error} onRetry={shop.reload} />
     : shop.data === undefined ? <Panel><SkeletonRows rows={3} /></Panel>
       : shop.data === null ? <Panel title={L('先开设店铺', 'Open your shop first')}><Notice>{L('开店后即可为本店套餐定价。', 'Open your shop before setting its plan prices.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></Panel>
@@ -162,30 +164,31 @@ function AgentConsole({ path, name, accountId }: { path: string; name: string; a
   const pages: Record<string, ReactNode> = {
     '/agent': <Overview {...ctx} />, '/agent/inventory': <Inventory {...ctx} />, '/agent/stock': <NumberPurchasePage key={accountId} accountId={accountId} onDelivered={invSummary.reload} />,
     '/agent/messages': <Messages pcSession={pc.data} summary={summary} />, '/agent/connection': <ConnectionPage pc={pc} />, '/agent/push': <PushSetupPage />, '/agent/settings': <SettingsPage shop={shop} areas={summary?.areas ?? []} />, '/agent/plans': plansPage,
-    '/agent/revenue': <RevenuePage />, '/agent/buyers': <BuyersPage shop={shop} />,
+    '/agent/revenue': <RevenuePage />, '/agent/orders': <AgentOrdersPage />, '/agent/buyers': <BuyersPage shop={shop} />,
     '/agent/domains': <DomainsPage shop={shop} />, '/agent/payment': <ShopPaymentPage />,
   };
   const pcTotal = pc.data?.numberSummary?.total ?? pc.data?.numbers.length ?? 0;
-  return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : '/agent'} alerts={alerts} onRefresh={reload} search={search}
+  return <ConsoleShell area={L('代理工作台', 'Agent console')} brandHref="/agent" groups={groups} current={pages[path] ? path : ''} alerts={alerts} onRefresh={reload} search={search}
     user={{ name, sub: connection ? L(`服务账号 · ${connection.externalAccountId}`, `Service account · ${connection.externalAccountId}`) : L('服务账号', 'Service account') }} onLogout={() => void logout()}
     status={<div className="oc-status"><strong><i className="oc-status-dot" data-tone={health.tone} aria-hidden="true" />{health.label}</strong>
       <span>{L('最近同步 ·', 'Last sync ·')} {connection?.lastSyncedAt ? formatTime(connection.lastSyncedAt).slice(5) : '—'}</span><span>{pc.data ? L(`${pcTotal} 个号码来自号码服务`, `${pcTotal} numbers from the number service`) : L('正在读取连接…', 'Loading connection…')}</span></div>}>
-    {pages[path] ?? <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent">{L('回到总览', 'Back to overview')}</a>} />}
+    <div key={tick} style={{ display: 'contents' }}>{pages[path] ?? <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent">{L('回到总览', 'Back to overview')}</a>} />}</div>
   </ConsoleShell>;
 }
 
 type Ctx = {
   pc: ReturnType<typeof useLoad<PcSession>>; invSummary: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.agentNumbersSummary>>>>;
-  shop: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.agentShop>>>>; messages: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.pcMessages>>>>;
+  shop: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.agentShop>>>>;
   push: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.agentPcWebhook>>>>;
   name: string; alerts: AlertItem[]; health: ReturnType<typeof connectionHealth>;
 };
 
 // ---------------------------------------------------------------- 总览
-function Overview({ pc, invSummary, shop, messages, push, name, alerts, health }: Ctx) {
+function Overview({ pc, invSummary, shop, push, name, alerts, health }: Ctx) {
   useTitle(L('代理总览', 'Agent overview'));
   const hasShop = Boolean(shop.data);
   const plans = useLoad(signal => hasShop ? api.agentPlans(signal) : Promise.resolve(null), [hasShop]);
+  const messages = useLoad(signal => api.pcMessages({ pageSize: 20 }, signal), []);
   const summary = invSummary.data?.summary;
   // Shown until every step is done; each row links to the page that completes it.
   const checklist = pc.data && push.data && shop.data !== undefined && summary ? [
@@ -264,8 +267,16 @@ function MessageRow({ m, ago, fresh }: { m: PcMessage; ago: (v: string) => strin
 }
 
 // ---------------------------------------------------------------- 号码库存
-type InvFilter = OwnlineNumberStatus | 'SOON' | '';
+type InvFilter = OwnlineNumberStatus | 'SOON' | 'ISSUE' | '';
 type InvSort = 'number' | 'expiry' | 'pc_expiry';
+function agentUpstreamBadge(n: AgentNumber) {
+  if (n.sourceMissing || n.upstreamHealth === 'MISSING') return <Pill tone="bad">{L('上游已丢失', 'Missing upstream')}</Pill>;
+  if (n.upstreamHealth === 'CONFLICT') return <Pill tone="bad">{L('账号冲突', 'Account conflict')}</Pill>;
+  if (n.upstreamHealth === 'OFFLINE' || (n.resourceStatus && n.resourceStatus !== 'ONLINE' && n.resourceStatus !== 'LOCAL')) return <Pill tone="bad">{L('上游离线', 'Offline upstream')}</Pill>;
+  if (n.upstreamHealth === 'EXPIRED') return <Pill tone="warn">{L('上游过期', 'Expired upstream')}</Pill>;
+  if (n.manualHold) return <Pill tone="warn">{L('平台锁定', 'Admin hold')}</Pill>;
+  return null;
+}
 function Inventory({ invSummary, shop }: Ctx) {
   useTitle(L('号码库存', 'Inventory'));
   const statusParam = useQueryParam('status');
@@ -287,17 +298,21 @@ function Inventory({ invSummary, shop }: Ctx) {
   const [listingNotice, setListingNotice] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  useEffect(() => { if (statusParam) setFilter(statusParam as InvFilter); }, [statusParam]);
-  useEffect(() => { if (numberParam) setSelected(numberParam); }, [numberParam]);
-  useEffect(() => { if (searchParam) setTerm(searchParam); }, [searchParam]);
-  useEffect(() => { if (sortParam === 'expiry' || sortParam === 'pc_expiry' || sortParam === 'number') setSort(sortParam); }, [sortParam]);
+  useEffect(() => { setFilter((statusParam as InvFilter) || ''); }, [statusParam]);
+  useEffect(() => { setSelected(numberParam); }, [numberParam]);
+  useEffect(() => { setTerm(searchParam || ''); }, [searchParam]);
+  useEffect(() => { setSort(sortParam === 'expiry' || sortParam === 'pc_expiry' ? sortParam : 'number'); }, [sortParam]);
   useEffect(() => { setPage(1); }, [filter, area, debouncedSearch, sort]);
+
+  const syncTimersRef = useRef<number[]>([]);
+  useEffect(() => () => { syncTimersRef.current.forEach(t => window.clearTimeout(t)); syncTimersRef.current = []; }, []);
 
   const invPage = useLoad(
     signal => api.agentNumbers({
       page,
       pageSize: 50,
-      status: filter || undefined,
+      status: filter && filter !== 'ISSUE' ? filter : undefined,
+      upstreamHealth: filter === 'ISSUE' ? 'ISSUE' : undefined,
       area: area || undefined,
       search: debouncedSearch || undefined,
       sort,
@@ -311,12 +326,14 @@ function Inventory({ invSummary, shop }: Ctx) {
   // The number list is refreshed from PC every few minutes; this asks the Worker to do it now and re-reads twice.
   const syncNow = async () => {
     setSyncing(true); setListingError(null); setListingNotice(null);
+    syncTimersRef.current.forEach(t => window.clearTimeout(t));
+    syncTimersRef.current = [];
     try {
       await api.agentSyncNumbers();
       setListingNotice(L('已请求同步，新号码会在几秒内出现。', 'Sync requested — new numbers will appear within a few seconds.'));
-      window.setTimeout(reloadInventory, 5000); window.setTimeout(reloadInventory, 15000);
+      syncTimersRef.current.push(window.setTimeout(reloadInventory, 5000), window.setTimeout(reloadInventory, 15000));
     } catch (error) { setListingError(error); }
-    finally { window.setTimeout(() => setSyncing(false), 5000); }
+    finally { syncTimersRef.current.push(window.setTimeout(() => setSyncing(false), 5000)); }
   };
 
   const items = invPage.data?.items ?? [];
@@ -326,7 +343,7 @@ function Inventory({ invSummary, shop }: Ctx) {
   const current = Math.min(page, pages);
   useEffect(() => { if (invPage.data?.pagination && page > pages) setPage(pages); }, [invPage.data, page, pages]);
 
-  const areas = summary?.areas ?? [];
+  const areas = (summary?.areas ?? []).filter(a => /^[2-9]\d{2}$/.test(a.area));
   const totalAll = summary?.total ?? pagination.totalItems;
   const chips = [
     { value: '' as InvFilter, label: L('全部', 'All'), count: totalAll },
@@ -334,6 +351,7 @@ function Inventory({ invSummary, shop }: Ctx) {
       .map(s => ({ value: s as InvFilter, label: STATUS[s].label, tone: STATUS[s].tone, count: summary?.counts[s] ?? 0 }))
       .filter(c => c.count > 0 || filter === c.value),
     { value: 'SOON' as InvFilter, label: L('3 天内到期', 'Expiring in 3 days'), tone: 'bad' as Tone, count: summary?.expiringSoon ?? 0 },
+    { value: 'ISSUE' as InvFilter, label: L('上游异常', 'Upstream issues'), tone: 'bad' as Tone },
   ];
   const detail = items.find(n => n.id === selected)
     ?? (invPage.data?.selectedNumber?.id === selected ? invPage.data.selectedNumber : undefined)
@@ -397,7 +415,7 @@ function Inventory({ invSummary, shop }: Ctx) {
     <PageHead eyebrow={L('资源', 'Resources')} title={L('号码库存', 'Inventory')} lead={L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection. Only available numbers can be listed; resource and listing status are separate, and sold numbers show the owner\'s expiry.')}
       actions={<><Button variant="ghost" disabled={syncing} title={L('马上从号码服务拉取号码列表，适合刚在 PC 上买完号时使用', 'Pull the number list from the number service now — handy right after buying numbers on PC')} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('从号码服务同步', 'Sync from number service')}</Button>
         <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv(`ownline-numbers-p${current}.csv`, [[L('号码', 'Number'), L('区号', 'Area code'), L('资源状态', 'Resource status'), L('上架状态', 'Listing'), L('号主', 'Owner'), L('已售到期', 'Owner expiry')], ...items.map(n => [n.number, n.area, statusLabel(n), n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted'), n.ownerPublicNo ?? '', n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出本页', 'Export page')}</Button>
-        <Button variant="ghost" disabled={listingBusy || !unlistedAvailable} title={L('不用勾选，一次上架全部可售号码', 'List every sellable number at once, no selection needed')} onClick={() => setConfirmAll(true)}><Store size={15} aria-hidden="true" />{L(`一键上架全部（${unlistedAvailable}）`, `List all (${unlistedAvailable})`)}</Button>
+        <Button variant="ghost" disabled={shop.data?.status !== 'ACTIVE' || listingBusy || !unlistedAvailable} title={L('不用勾选，一次上架全部可售号码', 'List every sellable number at once, no selection needed')} onClick={() => setConfirmAll(true)}><Store size={15} aria-hidden="true" />{L(`一键上架全部（${unlistedAvailable}）`, `List all (${unlistedAvailable})`)}</Button>
         <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink></>} />
     <div className="oc-split">
       <section className="oc-panel">
@@ -424,7 +442,7 @@ function Inventory({ invSummary, shop }: Ctx) {
               return <tr key={n.id} data-clickable tabIndex={0} aria-selected={selected === n.id} onClick={() => select(n)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(n); } }}>
                 <td onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><input type="checkbox" aria-label={L(`选择号码 ${formatPhone(n.number)}`, `Select number ${formatPhone(n.number)}`)} checked={selectedMap.has(n.id)} onChange={event => toggleNumber(n, event.target.checked)} /></td>
                 <td><span className="oc-num">{formatPhone(n.number)}</span><span className="oc-cell-sub">{L('区号', 'Area code')} {n.area ?? '—'}</span></td>
-                <td><Dot tone={STATUS[n.status].tone}>{statusLabel(n)}</Dot></td>
+                <td><div className="ol-row" style={{ gap: 6, flexWrap: 'wrap' }}><Dot tone={STATUS[n.status].tone}>{statusLabel(n)}</Dot>{agentUpstreamBadge(n)}</div></td>
                 <td><Pill tone={n.listed ? 'ok' : 'mute'}>{n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted')}</Pill></td>
                 <td>{n.leaseExpiresAt ? <>{n.ownerPublicNo && <span className="oc-cell-sub" style={{ marginTop: 0, marginBottom: 4 }}>{n.ownerPublicNo}</span>}<ExpiryTag at={n.leaseExpiresAt} />{renewBy && <div style={{ marginTop: 4 }} title={L(`号主租到 ${formatTime(n.leaseExpiresAt)}，号码在 PinClode 付费到 ${formatTime(renewBy.at)}`, `Owner rents until ${formatTime(n.leaseExpiresAt)}; PinClode is paid until ${formatTime(renewBy.at)}`)}><Pill tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{renewBy.days <= 0 ? L('PinClode 已到期，请尽快续费', 'PinClode expired — renew now') : L(`${renewBy.days} 天内去 PinClode 续费`, `Renew on PinClode within ${renewBy.days} d`)}</Pill></div>}</> : <span className="ol-muted">—</span>}</td>
                 <td style={{ textAlign: 'right' }}><a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/agent/messages?numberId=${n.id}`} onClick={event => event.stopPropagation()}>{L('看码', 'Messages')}</a></td>
@@ -465,8 +483,10 @@ function NumberDetail({ n, pcExpires }: { n: AgentNumber; pcExpires: string | nu
   const s = STATUS[n.status];
   return <>
     <header className="oc-detail-head"><span className="oc-eyebrow">{L('区号', 'Area code')} {n.area ?? '—'} {L('· 号码详情', '· Number details')}</span><span className="oc-num">{formatPhone(n.number)}</span>
-      <div className="ol-row" style={{ marginTop: 10 }}><Dot tone={s.tone}>{s.label}</Dot>{n.leaseExpiresAt && <ExpiryTag at={n.leaseExpiresAt} />}</div></header>
+      <div className="ol-row" style={{ marginTop: 10, flexWrap: 'wrap', gap: 6 }}><Dot tone={s.tone}>{s.label}</Dot>{agentUpstreamBadge(n)}{n.leaseExpiresAt && <ExpiryTag at={n.leaseExpiresAt} />}</div></header>
     <div className="oc-panel-body">
+      {(n.sourceMissing || (n.upstreamHealth && n.upstreamHealth !== 'HEALTHY')) && <Notice tone="bad">{L('上游号码服务报告此号码异常（已丢失、离线、过期或存在跨账号冲突）。续费与重新上架已被拦截，请尽快在 PinClode 核查或联系平台管理员处理。', 'Upstream service reports a drift issue (missing, offline, expired, or account conflict). Renewals and relisting are blocked — inspect on PinClode or contact platform admin.')}</Notice>}
+      {n.manualHold && <Notice tone="warn">{L('平台管理员已对该号码启用紧急锁定，暂不可售。', 'Platform admin placed a manual hold on this number.')}</Notice>}
       {n.status === 'LEASED' && <Notice tone="info">{L('号码已售出，号主租期内收到的短信只投给号主。你仍可以在这里看到自己连接上的短信。', 'This number is sold; messages during the owner\'s term go only to them. You can still see your connection\'s messages here.')}</Notice>}
       {n.status === 'UNAVAILABLE' && n.unavailableReason && <Notice tone="bad">{UNAVAILABLE[n.unavailableReason].hint}</Notice>}
       {n.status === 'PENDING' && <Notice tone="warn">{L('号码过了保留期，正在等待管理员满冷却期后重新上架，期间不会再卖。', 'Past its grace period; waiting for an admin to relist after the cooldown. Not sold meanwhile.')}</Notice>}
@@ -497,7 +517,7 @@ function BuySteps({ pc }: { pc: Ctx['pc'] }) {
   return <ol className="ob-steps" style={{ gridTemplateColumns: '1fr' }}>
     <li><Seal chars="买" size={40} /><b>{L('在「获取号码」一键下单', 'Order under Get numbers')}</b><p>{L('号码服务负责写卡和托管，费用直接从你的号码服务账户扣，本站不代收。', 'The number service writes the cards and hosts them, charging your number service account directly; this site collects nothing.')}</p></li>
     <li><Seal chars="同" size={40} tone="hollow" /><b>{L('自动同步', 'Automatic sync')}</b><p>{L('号码交付后自动同步进号码库存；在号码服务里另外买的号码也会定时同步进来。', 'Delivered numbers sync into your inventory automatically; numbers bought on the number service directly also sync regularly.')}{synced ? L(`最近一次同步：${formatTime(synced)}。`, `Last sync: ${formatTime(synced)}.`) : ''}</p></li>
-    <li><Seal chars="售" size={40} tone="hollow" /><b>{L('上架售卖', 'Listed for sale')}</b><p>{L('在线且有效期足够的号码自动进入在售，买家下单后你可以随时看码。', 'Online numbers with enough validity are listed automatically; after a buyer orders you can still view messages.')}</p></li>
+    <li><Seal chars="售" size={40} tone="hollow" /><b>{L('上架售卖', 'Listed for sale')}</b><p>{L('在线且有效期足够的号码同步进库存后，可在「号码库存」手动上架售卖（开启自动补池时由系统自动补上架）；买家下单后你可以随时看码。', 'Once online numbers with enough validity sync into inventory, list them from Inventory (or let auto-refill manage stock); after a buyer orders you can still view messages.')}</p></li>
   </ol>;
 }
 
@@ -524,7 +544,7 @@ function Messages({ pcSession, summary }: { pcSession: PcSession | undefined; su
   const pickerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => { setNumberId(numberParam); }, [numberParam]);
-  useEffect(() => { if (searchParam) setTerm(searchParam); }, [searchParam]);
+  useEffect(() => { setTerm(searchParam || ''); }, [searchParam]);
 
   // Resolve deep-linked numberId to a formatted phone label without loading all numbers.
   useEffect(() => {
@@ -584,12 +604,27 @@ function Messages({ pcSession, summary }: { pcSession: PcSession | undefined; su
   const ago = useAgo();
   // Wait transitions run one at a time, and a stop carries the deadline it belonged to.
   const waitChain = useRef<Promise<unknown>>(Promise.resolve());
-  const changeWait = (nextWaiting: boolean, expectedWaitingUntil: string | null) => {
-    const next = waitChain.current.catch(() => undefined).then(() => api.pcWait(numberId || null, nextWaiting, expectedWaitingUntil));
+  const activeWaitRef = useRef<{ until: string; numberId: string } | null>(null);
+  const changeWait = (targetNumberId: string, nextWaiting: boolean, expectedWaitingUntil: string | null) => {
+    const next = waitChain.current.catch(() => undefined).then(() => api.pcWait(targetNumberId || null, nextWaiting, expectedWaitingUntil));
     waitChain.current = next.catch(() => undefined);
     return next;
   };
-  useEffect(() => { seen.current = null; setFresh(new Set()); setWaitingUntil(null); setPage(1); }, [numberId]);
+  useEffect(() => {
+    if (activeWaitRef.current && activeWaitRef.current.numberId !== numberId) {
+      const prev = activeWaitRef.current;
+      activeWaitRef.current = null;
+      void changeWait(prev.numberId, false, prev.until).catch(() => undefined);
+    }
+    seen.current = null; setFresh(new Set()); setWaitingUntil(null); setPage(1);
+  }, [numberId]);
+  useEffect(() => () => {
+    const prev = activeWaitRef.current;
+    if (prev) {
+      activeWaitRef.current = null;
+      void changeWait(prev.numberId, false, prev.until).catch(() => undefined);
+    }
+  }, []);
   useEffect(() => { seen.current = null; setFresh(new Set()); setPage(1); }, [soldOnly, codesOnly, debouncedSearch]);
   useEffect(() => { seen.current = null; setFresh(new Set()); }, [page]);
   useEffect(() => {
@@ -600,14 +635,19 @@ function Messages({ pcSession, summary }: { pcSession: PcSession | undefined; su
   }, [messages.data]);
   useEffect(() => { if (messages.data && page > pages) setPage(pages); }, [messages.data, page, pages]);
   useEffect(() => { if (!waitingUntil) return; const t = window.setInterval(() => setTick(v => v + 1), 1000); return () => window.clearInterval(t); }, [waitingUntil]);
-  useEffect(() => {
-    if (!waitingUntil) return;
-    return () => { void changeWait(false, waitingUntil).catch(() => undefined); };
-  }, [waitingUntil, numberId]);
   const toggleWait = async () => {
     setWaitError(null);
-    try { const r = await changeWait(!waiting, waiting ? waitingUntil : null); setWaitingUntil(r.waitingUntil); }
-    catch (error) { setWaitError(error); }
+    const stop = waiting;
+    const expected = stop ? waitingUntil : null;
+    if (stop) activeWaitRef.current = null;
+    try {
+      const r = await changeWait(numberId, !stop, expected);
+      activeWaitRef.current = r.waitingUntil ? { until: r.waitingUntil, numberId } : null;
+      setWaitingUntil(r.waitingUntil);
+    } catch (error) {
+      if (stop && expected) activeWaitRef.current = { until: expected, numberId };
+      setWaitError(error);
+    }
   };
   const left = waitingUntil ? Math.max(0, new Date(waitingUntil).getTime() - Date.now()) : 0;
   const totalNumbers = summary?.total ?? pcSession?.numberSummary?.total ?? pcSession?.numbers.length ?? 0;
@@ -692,22 +732,51 @@ function Messages({ pcSession, summary }: { pcSession: PcSession | undefined; su
 function ConnectionPage({ pc }: { pc: Ctx['pc'] }) {
   useTitle(L('服务连接', 'Service connection'));
   const [error, setError] = useState<unknown>(null);
+  const [capBusy, setCapBusy] = useState(false);
+  const [capNotice, setCapNotice] = useState<string | null>(null);
   const ago = useAgo();
   const reauthorize = async () => { try { window.location.assign((await api.pcAuthStart('REAUTHORIZE')).authorizeUrl); } catch (failure) { setError(failure); } };
   const connection = pc.data?.connection;
   const health = connectionHealth(connection);
   const syncedTotal = pc.data?.numberSummary?.total ?? pc.data?.numbers.length ?? 0;
   const withoutExpiry = pc.data?.numberSummary?.withoutExpiry ?? pc.data?.numbers.filter(n => !n.resourceExpiresAt).length ?? 0;
+  const leaseGranted = Boolean(connection?.capabilities.includes('NUMBER_LEASE'));
+  const leaseEnabled = Boolean(connection?.enabledCapabilities.includes('NUMBER_LEASE'));
+  const toggleLeaseCapability = async () => {
+    if (!connection || capBusy) return;
+    setCapBusy(true); setError(null); setCapNotice(null);
+    const next = leaseEnabled
+      ? connection.enabledCapabilities.filter(c => c !== 'NUMBER_LEASE')
+      : [...new Set([...connection.enabledCapabilities, 'NUMBER_LEASE' as const])];
+    try {
+      await api.pcUpdateConnection(next);
+      setCapNotice(leaseEnabled ? L('已关闭整号收码能力。', 'Whole-number receiving disabled.') : L('已开启整号收码能力。', 'Whole-number receiving enabled.'));
+      pc.reload();
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setCapBusy(false);
+    }
+  };
   return <>
     <PageHead eyebrow={L('工具', 'Tools')} title={L('服务连接', 'Service connection')} lead={L('本站使用你对号码服务的授权读取号码和短信。连接只接收信息，不会使用你的号码发送短信。', 'This site uses your number service authorization to read numbers and messages. It only receives data and never sends messages from your numbers.')}
       actions={<Button variant="ghost" onClick={() => void reauthorize()}><KeyRound size={15} aria-hidden="true" />{L('重新授权', 'Re-authorize')}</Button>} />
     {error ? <div style={{ marginBottom: 14 }}><Notice tone="bad">{errorText(error)}</Notice></div> : null}
+    {capNotice ? <div style={{ marginBottom: 14 }}><Notice tone="good">{capNotice}</Notice></div> : null}
     {pc.error ? <ErrorBox error={pc.error} onRetry={pc.reload} /> : !pc.data ? <Panel><SkeletonRows rows={5} /></Panel> : !connection ? <Panel><Empty icon={Cable} title={L('还没有连接', 'Not connected yet')} desc={L('授权号码服务后，号码和短信会自动同步到这里。', 'Authorize the number service to sync your numbers and messages here.')} action={<Button onClick={() => void reauthorize()}>{L('授权号码服务', 'Authorize number service')}</Button>} /></Panel> : <>
       <div className="oc-grid">
         <Panel span={7}><div className="oc-conn" data-tone={health.tone}>
           <div className="oc-conn-seal"><b>{health.seal}</b></div>
           <div><h2>{health.label}</h2><p>{health.tone === 'ok' ? L('号码和短信正在按时同步。', 'Numbers and messages are syncing on time.') : health.tone === 'warn' ? L('同步没有按时完成，数据可能不是最新。', 'Sync is late; data may be out of date.') : L('授权已失效，请重新授权号码服务。', 'Authorization expired — please re-authorize the number service.')}</p>
-            <div className="ol-row" style={{ marginTop: 12 }}><Pill tone="mute">{L('账号', 'Account')} {connection.externalAccountId}</Pill><Pill tone={connection.enabledCapabilities.includes('NUMBER_LEASE') ? 'ok' : 'warn'}>{connection.enabledCapabilities.includes('NUMBER_LEASE') ? L('整号收码已开启', 'Whole-number receiving on') : L('整号收码未开启', 'Whole-number receiving off')}</Pill></div>
+            <div className="ol-row" style={{ marginTop: 12, flexWrap: 'wrap', gap: 8 }}>
+              <Pill tone="mute">{L('账号', 'Account')} {connection.externalAccountId}</Pill>
+              <Pill tone={leaseEnabled ? 'ok' : 'warn'}>{leaseEnabled ? L('整号收码已开启', 'Whole-number receiving on') : L('整号收码未开启', 'Whole-number receiving off')}</Pill>
+              <Button size="sm" variant={leaseEnabled ? 'ghost' : 'primary'} disabled={capBusy || (!leaseEnabled && !leaseGranted)}
+                title={!leaseEnabled && !leaseGranted ? L('当前授权未包含整号收码权限，请先重新授权', 'Current authorization does not include NUMBER_LEASE; re-authorize first') : undefined}
+                onClick={() => void toggleLeaseCapability()}>
+                {capBusy ? L('保存中…', 'Saving…') : leaseEnabled ? L('关闭整号收码', 'Disable receiving') : L('开启整号收码', 'Enable receiving')}
+              </Button>
+            </div>
             {connection.problem && <div style={{ marginTop: 12 }}><Notice tone={PROBLEM_TEXT[connection.problem]?.tone ?? 'warn'}>{PROBLEM_TEXT[connection.problem]?.text ?? L('同步时遇到问题，系统会自动重试。', 'Sync hit a problem; it will retry automatically.')}
               {PROBLEM_TEXT[connection.problem]?.href && <> <a href={PROBLEM_TEXT[connection.problem]!.href}>{PROBLEM_TEXT[connection.problem]!.link}</a></>}
               <small className="oc-mono ol-muted" style={{ marginLeft: 8 }}>{connection.problem}</small></Notice></div>}</div>
@@ -715,7 +784,7 @@ function ConnectionPage({ pc }: { pc: Ctx['pc'] }) {
             <div><b>{syncedTotal}</b><span>{L('同步到的号码', 'Synced numbers')}</span></div>
             <div><b>{ago(connection.lastSyncedAt)}</b><span>{L('上次同步', 'Last sync')}</span></div>
             <div><b>{connection.refreshExpiresAt ? Math.max(0, Math.ceil((new Date(connection.refreshExpiresAt).getTime() - Date.now()) / DAY)) : '—'}<small style={{ fontSize: 14, marginLeft: 4, color: 'var(--ol-muted)' }}>{L('天', 'd left')}</small></b><span>{L('授权剩余', 'Authorization left')}</span></div>
-            <div><b>{withoutExpiry}</b><span>{L('长期有效号码', 'No-expiry numbers')}</span></div>
+            <div><b>{withoutExpiry}</b><span>{L('缺少有效期', 'Missing expiry')}</span></div>
           </div>
         </div></Panel>
         <Panel span={5} title={L('同步时间线', 'Sync timeline')}><dl className="oc-facts">

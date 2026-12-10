@@ -3,11 +3,13 @@ import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import type { PayssionNotificationRequest } from '../payment/notification-body.js';
 import {
   ownlineAdminRechargeQuerySchema,
+  ownlineAdminRechargeResolveInputSchema,
   ownlineRechargeCreateInputSchema,
   ownlineRechargeMockPayInputSchema,
   ownlineRechargeOrderIdSchema,
   ownlineRechargeQuerySchema,
   type OwnlineAdminRechargeQuery,
+  type OwnlineAdminRechargeResolveInput,
   type OwnlineRechargeCreateInput,
   type OwnlineRechargeMockPayInput,
   type OwnlineRechargeQuery,
@@ -129,5 +131,19 @@ export class OwnlineAdminRechargeController {
   @Get()
   async records(@Query(new SchemaPipe(ownlineAdminRechargeQuerySchema)) input: OwnlineAdminRechargeQuery) {
     return this.recharges.adminRecords(input);
+  }
+
+  @Post(':id/resolve')
+  @HttpCode(200)
+  async resolve(@Req() request: SessionRequest, @Param('id', orderIdPipe) id: string,
+    @Body(new SchemaPipe(ownlineAdminRechargeResolveInputSchema)) input: OwnlineAdminRechargeResolveInput) {
+    return { data: await this.recharges.adminResolve(request.user.id, id, input.note) };
+  }
+
+  @Post(':id/refresh')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async refresh(@Req() request: SessionRequest, @Param('id', orderIdPipe) id: string) {
+    return { data: await this.recharges.adminRefresh(request.user.id, id) };
   }
 }

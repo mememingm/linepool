@@ -157,6 +157,7 @@ function mapUserItem(row: Row) {
     email: String(row.email),
     displayName: String(row.display_name),
     status: String(row.account_status),
+    accountStatus: String(row.account_status),
     shopId: row.shop_id ? String(row.shop_id) : null,
     shopName: String(row.shop_name),
     internal: Boolean(row.is_internal),
@@ -211,7 +212,8 @@ export class OwnlineAnalyticsInsights {
             : query.segment === 'active_7d' ? 'active_days_7d > 0'
               : query.segment === 'has_app' ? "channels IN ('app', 'both')"
                 : query.segment === 'expiring_soon' ? 'expiring_soon'
-                  : 'true';
+                  : query.segment === 'disabled' ? "account_status = 'DISABLED'"
+                    : 'true';
 
     const summarySql = `${usersBaseCte}
       SELECT count(*)::int AS total_users,

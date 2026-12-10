@@ -241,11 +241,39 @@ function QuoteBox({ quote, busy, unknown, onConfirm }: { quote: OwnlinePurchaseQ
 
 function OrderList({ tick, onOpen }: { tick: number; onOpen: (id: string) => void }) {
   const orders = useLoad(signal => api.purchaseOrders(null, signal), [tick], 15000);
+  const [extra, setExtra] = useState<OwnlinePurchaseOrder[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const [moreError, setMoreError] = useState<unknown>(null);
+  useEffect(() => {
+    setExtra([]);
+    setCursor(orders.data?.nextCursor ?? null);
+    setMoreError(null);
+  }, [orders.data]);
+  const loadMore = async () => {
+    if (!cursor || moreBusy) return;
+    setMoreBusy(true);
+    setMoreError(null);
+    try {
+      const next = await api.purchaseOrders(cursor);
+      setExtra(prev => {
+        const seen = new Set(prev.map(o => o.orderId));
+        return [...prev, ...next.items.filter(o => !seen.has(o.orderId))];
+      });
+      setCursor(next.nextCursor);
+    } catch (failure) {
+      setMoreError(failure);
+    } finally {
+      setMoreBusy(false);
+    }
+  };
   if (orders.error) return <ErrorBox error={orders.error} onRetry={orders.reload} />;
   if (!orders.data) return <SkeletonRows rows={4} />;
-  if (!orders.data.items.length) return <Empty icon={ShoppingCart} title={L('还没有订单', 'No orders yet')} desc={L('在这里下的买号订单会列在这里。', 'Orders you place here are listed here.')} />;
+  const firstIds = new Set(orders.data.items.map(o => o.orderId));
+  const allItems = [...orders.data.items, ...extra.filter(o => !firstIds.has(o.orderId))];
+  if (!allItems.length) return <Empty icon={ShoppingCart} title={L('还没有订单', 'No orders yet')} desc={L('在这里下的买号订单会列在这里。', 'Orders you place here are listed here.')} />;
   return <div className="oc-rows">
-    {orders.data.items.map(o => {
+    {allItems.map(o => {
       const s = statusOf(ORDER_STATUS, o.status);
       return <button type="button" key={o.orderId} className="ol-row ol-purchase-row" onClick={() => onOpen(o.orderId)}>
         <span><b className="oc-mono">{o.orderId}</b><small className="ol-muted">{formatTime(o.createdAt)}</small></span>
@@ -253,6 +281,10 @@ function OrderList({ tick, onOpen }: { tick: number; onOpen: (id: string) => voi
         <Pill tone={s.tone}>{s.label}</Pill>
       </button>;
     })}
+    {moreError ? <ErrorBox error={moreError} onRetry={() => void loadMore()} /> : null}
+    {cursor ? <div style={{ display: 'flex', justifyContent: 'center', marginTop: 6 }}>
+      <Button size="sm" variant="ghost" disabled={moreBusy} onClick={() => void loadMore()}>{moreBusy ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button>
+    </div> : null}
   </div>;
 }
 

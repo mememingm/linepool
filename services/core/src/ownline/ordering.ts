@@ -47,7 +47,7 @@ const orderFields = `o.id,o.order_number,o.operation_kind,o.fulfillment_status,o
     (SELECT lease.expires_at FROM ownline_leases lease WHERE lease.initial_order_id=o.id)) AS lease_expires_at,
   (SELECT pack.size FROM ownline_sms_packs pack WHERE pack.order_id=o.id) AS pack_size,
   to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-  FROM orders o WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind<>'OTP'`;
+  FROM orders o WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind IN ('RENT','RENEW','SMS_PACK','HOLD_EXTEND')`;
 
 function orderView(row: OrderRow): OwnlineOrder {
   return {
@@ -315,14 +315,20 @@ export class OwnlineOrdering {
           FROM ownline_leases lease JOIN phone_numbers n ON n.id=lease.number_id WHERE lease.id=$1 AND lease.user_id=$2`, [leaseId, userId]);
       if (!existing) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
       await lockCommerceResources(client, userId, existing.number_id);
-      const { rows: [lease] } = await client.query<{ id: string; number_id: string; phone_number: string; expires_at: Date; hold_until: Date; status: string }>(
-        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status
+      const { rows: [lease] } = await client.query<{
+        id: string; number_id: string; phone_number: string; expires_at: Date; hold_until: Date; status: string;
+        source_missing: boolean; resource_status: string;
+      }>(
+        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,n.source_missing,n.resource_status
           FROM ownline_leases lease JOIN phone_numbers n ON n.id=lease.number_id
           WHERE lease.id=$1 AND lease.user_id=$2 FOR UPDATE OF lease`, [leaseId, userId]);
       if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
       if (lease.number_id !== existing.number_id) throw new ApiFailure(409, 'LEASE_NOT_RENEWABLE', 'Lease no longer holds this number');
       if (lease.status === 'RELEASED' || lease.hold_until <= new Date()) {
         throw new ApiFailure(409, 'LEASE_NOT_RENEWABLE', 'The hold period has ended');
+      }
+      if (lease.source_missing || !['ONLINE', 'LOCAL'].includes(lease.resource_status)) {
+        throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or missing upstream and cannot be renewed');
       }
       // Renewals keep the shop that sold the lease and use its current price.
       const plan = await this.quote(client, existing.shop_id, input.planDays, input.quoteVersion);
@@ -420,8 +426,8 @@ export class OwnlineOrdering {
       if (!existing) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
       await lockCommerceResources(client, userId, existing.number_id);
       const { rows: [lease] } = await client.query<{ id: string; number_id: string; phone_number: string; expires_at: Date;
-        hold_until: Date; status: string; shop_id: string }>(
-        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,lease.shop_id
+        hold_until: Date; status: string; shop_id: string; source_missing: boolean; resource_status: string }>(
+        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,lease.shop_id,n.source_missing,n.resource_status
           FROM ownline_leases lease JOIN phone_numbers n ON n.id=lease.number_id
           WHERE lease.id=$1 AND lease.user_id=$2 FOR UPDATE OF lease`, [leaseId, userId]);
       if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
@@ -430,6 +436,9 @@ export class OwnlineOrdering {
       }
       if (!['ACTIVE', 'HELD'].includes(lease.status) || lease.hold_until <= new Date()) {
         throw new ApiFailure(409, 'LEASE_NOT_HOLDABLE', 'The active or hold period has ended');
+      }
+      if (lease.source_missing || !['ONLINE', 'LOCAL'].includes(lease.resource_status)) {
+        throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or missing upstream and cannot extend hold');
       }
       const plan = await this.holdQuote(client, lease.shop_id, input.planDays, input.quoteVersion);
       const { rows: [extension] } = await client.query<{ within_limit: boolean }>(

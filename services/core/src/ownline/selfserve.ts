@@ -2,8 +2,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { resolveTxt } from 'node:dns/promises';
 import { Injectable, Logger } from '@nestjs/common';
 import type {
-  OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPlan, OwnlineAgentPlanInput, OwnlineAgentPointsInput, OwnlineListingInput,
-  OwnlineAdminOfficialPricing, OwnlineTermPricingInput,
+  OwnlineAgentBuyer, OwnlineAgentBuyerLedgerEntry, OwnlineAgentBuyerLedgerQuery, OwnlineAgentBuyersQuery,
+  OwnlineAgentDomain, OwnlineAgentOrdersQuery, OwnlineAgentOrdersResponse,
+  OwnlineAgentPlan, OwnlineAgentPlanInput, OwnlineAgentPointsInput, OwnlineListingInput,
+  OwnlineAdminOfficialPricing, OwnlineTermPricingInput, OwnlineUpstreamHealth,
 } from '@linepool/contracts/ownline';
 import type { User } from '@linepool/contracts';
 import { Database } from '../database.js';
@@ -179,20 +181,226 @@ export class OwnlineAgentBuyers {
   constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
 
   /** Shop buyers; the official shop also sees every official-site account (shop_id IS NULL), read-only. */
-  async list(user: User, search?: string): Promise<{ items: OwnlineAgentBuyer[] }> {
+  async list(user: User, rawQuery: Partial<OwnlineAgentBuyersQuery> | string = {}): Promise<{
+    items: OwnlineAgentBuyer[];
+    pagination: { page: number; pageSize: number; totalItems: number; totalPages: number };
+  }> {
+    const query: OwnlineAgentBuyersQuery = typeof rawQuery === 'string'
+      ? { search: rawQuery, page: 1, pageSize: 50 }
+      : { search: rawQuery.search, page: rawQuery.page ?? 1, pageSize: rawQuery.pageSize ?? 50 };
     const shop = await this.shops.requireAgentShop(user);
-    const term = search?.trim().toLowerCase() || null;
-    const { rows } = await this.db.query<{ id: string; email: string; display_name: string; balance: number; created_at: Date; can_adjust_points: boolean }>(
-      `SELECT u.id,u.email,u.display_name,COALESCE(a.available_points,0) AS balance,u.created_at,
-          (u.shop_id=$1 AND $3::boolean) IS TRUE AS can_adjust_points
-        FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id
-        WHERE (u.shop_id=$1 OR (u.shop_id IS NULL AND ($4::boolean OR EXISTS(
-          SELECT 1 FROM ownline_leases lease WHERE lease.shop_id=$1 AND lease.user_id=u.id))))
-          AND u.auth_kind='LOCAL' AND u.role='USER'
-          AND ($2::text IS NULL OR strpos(lower(u.email),$2)>0 OR strpos(lower(u.display_name),$2)>0)
-        ORDER BY u.created_at DESC,u.id LIMIT 100`, [shop.shopId, term, shop.status === 'ACTIVE', shop.kind === 'OFFICIAL']);
-    return { items: rows.map(row => ({ id: row.id, email: row.email, displayName: row.display_name, balance: row.balance,
-      createdAt: row.created_at.toISOString(), canAdjustPoints: row.can_adjust_points })) };
+    const term = query.search?.trim().toLowerCase() || null;
+    const publicNo = term && /^u?\d+$/.test(term) ? term.replace(/^u/, '') : null;
+    const offset = (query.page - 1) * query.pageSize;
+    const whereSql = `(u.shop_id=$1 OR (u.shop_id IS NULL AND ($4::boolean OR EXISTS(
+        SELECT 1 FROM ownline_leases lease WHERE lease.shop_id=$1 AND lease.user_id=u.id))))
+      AND u.auth_kind='LOCAL' AND u.role='USER'
+      AND ($2::text IS NULL OR strpos(lower(u.email),$2)>0 OR strpos(lower(u.display_name),$2)>0
+        OR ($5::text IS NOT NULL AND strpos(u.public_no::text,$5)>0))`;
+    const [countRes, rowsRes] = await Promise.all([
+      this.db.query<{ total: number }>(
+        `SELECT count(*)::int AS total FROM users u WHERE ${whereSql}`,
+        [shop.shopId, term, shop.status === 'ACTIVE', shop.kind === 'OFFICIAL', publicNo]),
+      this.db.query<{
+        id: string; public_no: string | number; email: string; display_name: string; balance: number;
+        created_at: Date; can_adjust_points: boolean; active_leases: number;
+      }>(
+        `SELECT u.id,u.public_no,u.email,u.display_name,COALESCE(a.available_points,0) AS balance,u.created_at,
+            (u.shop_id=$1 AND $3::boolean) IS TRUE AS can_adjust_points,
+            (SELECT count(*)::int FROM ownline_leases l WHERE l.shop_id=$1 AND l.user_id=u.id
+              AND l.status IN ('ACTIVE','HELD') AND l.hold_until>now()) AS active_leases
+          FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id
+          WHERE ${whereSql}
+          ORDER BY u.created_at DESC,u.id LIMIT $6 OFFSET $7`,
+        [shop.shopId, term, shop.status === 'ACTIVE', shop.kind === 'OFFICIAL', publicNo, query.pageSize, offset]),
+    ]);
+    const totalItems = countRes.rows[0]?.total ?? 0;
+    return {
+      items: rowsRes.rows.map(row => ({
+        id: row.id,
+        publicNo: `U${row.public_no}`,
+        email: row.email,
+        displayName: row.display_name,
+        balance: row.balance,
+        createdAt: row.created_at.toISOString(),
+        canAdjustPoints: row.can_adjust_points,
+        activeLeases: row.active_leases,
+      })),
+      pagination: {
+        page: query.page,
+        pageSize: query.pageSize,
+        totalItems,
+        totalPages: Math.ceil(totalItems / query.pageSize),
+      },
+    };
+  }
+
+  /** Paginated ledger history for a buyer visible to this agent's shop. */
+  async ledger(user: User, buyerId: string, query: OwnlineAgentBuyerLedgerQuery): Promise<{
+    items: OwnlineAgentBuyerLedgerEntry[];
+    pagination: { page: number; pageSize: number; totalItems: number; totalPages: number };
+  }> {
+    const shop = await this.shops.requireAgentShop(user);
+    const { rows: [buyer] } = await this.db.query<{ id: string; shop_id: string | null }>(
+      `SELECT u.id,u.shop_id FROM users u
+        WHERE u.id=$1 AND u.auth_kind='LOCAL' AND u.role='USER'
+          AND (u.shop_id=$2 OR (u.shop_id IS NULL AND ($3::boolean OR EXISTS(
+            SELECT 1 FROM ownline_leases l WHERE l.shop_id=$2 AND l.user_id=u.id))))`,
+      [buyerId, shop.shopId, shop.kind === 'OFFICIAL']);
+    if (!buyer) throw new ApiFailure(404, 'BUYER_NOT_FOUND', 'Buyer not found in your shop');
+    const offset = (query.page - 1) * query.pageSize;
+    // Shop-scoped buyers expose their full shop wallet ledger; official-scope buyers on an agent shop expose only adjustments/orders for this shop.
+    const scopeClause = buyer.shop_id === shop.shopId || shop.kind === 'OFFICIAL'
+      ? 'true'
+      : `(g.id IS NOT NULL OR EXISTS(SELECT 1 FROM ownline_leases l WHERE l.shop_id=$2 AND l.user_id=$1 AND l.initial_order_id::text=lgr.reference_id))`;
+    const [countRes, rowsRes] = await Promise.all([
+      this.db.query<{ total: number }>(
+        `SELECT count(*)::int AS total FROM point_ledger lgr
+          LEFT JOIN ownline_agent_point_grants g ON g.ledger_id=lgr.id AND g.shop_id=$2
+          WHERE lgr.user_id=$1 AND ${scopeClause}`, [buyerId, shop.shopId]),
+      this.db.query<{
+        id: string; type: string; delta: number; balance_after: number; description: string;
+        grant_reason: string | null; payload_reason: string | null; created_at: Date;
+      }>(
+        `SELECT lgr.id,lgr.type,lgr.delta,lgr.balance_after,lgr.description,
+            g.reason AS grant_reason,lgr.request_payload->>'reason' AS payload_reason,lgr.created_at
+          FROM point_ledger lgr
+          LEFT JOIN ownline_agent_point_grants g ON g.ledger_id=lgr.id AND g.shop_id=$2
+          WHERE lgr.user_id=$1 AND ${scopeClause}
+          ORDER BY lgr.created_at DESC,lgr.sequence DESC
+          LIMIT $3 OFFSET $4`, [buyerId, shop.shopId, query.pageSize, offset]),
+    ]);
+    const totalItems = countRes.rows[0]?.total ?? 0;
+    return {
+      items: rowsRes.rows.map(row => ({
+        id: row.id,
+        type: row.type,
+        delta: row.delta,
+        balanceAfter: row.balance_after,
+        description: row.description,
+        reason: row.grant_reason ?? row.payload_reason ?? null,
+        createdAt: row.created_at.toISOString(),
+      })),
+      pagination: {
+        page: query.page,
+        pageSize: query.pageSize,
+        totalItems,
+        totalPages: Math.ceil(totalItems / query.pageSize),
+      },
+    };
+  }
+
+  /** Read-only list of the agent's shop orders + active/held leases (using buyer publicNo, never leaking PII). */
+  async orders(user: User, query: OwnlineAgentOrdersQuery): Promise<OwnlineAgentOrdersResponse> {
+    const shop = await this.shops.requireAgentShop(user);
+    const search = query.search?.trim().toLowerCase() || null;
+    const digits = search?.replace(/\D/g, '') || null;
+    const publicNo = search && /^u?\d+$/.test(search) ? search.replace(/^u/, '') : null;
+    const offset = (query.page - 1) * query.pageSize;
+
+    const values: unknown[] = [shop.shopId, shop.connectionId];
+    const clauses = [
+      `o.product_type='OWNLINE'`,
+      `o.sales_storefront_id='ownline'`,
+      `o.operation_kind IN ('RENT','RENEW','HOLD_EXTEND','SMS_PACK')`,
+      `(op.shop_id=$1 OR hp.shop_id=$1 OR l.shop_id=$1 OR n.upstream_account_id=$2)`,
+    ];
+    const add = (sql: string, value: unknown) => {
+      values.push(value);
+      clauses.push(sql.replaceAll('?', `$${values.length}`));
+    };
+    if (query.kind) add('o.operation_kind=?', query.kind);
+    if (search) {
+      values.push(search, digits, publicNo);
+      const pTerm = `$${values.length - 2}`;
+      const pDigits = `$${values.length - 1}`;
+      const pPub = `$${values.length}`;
+      clauses.push(`(strpos(lower(o.order_number),${pTerm})>0
+        OR (${pDigits}::text IS NOT NULL AND length(${pDigits})>=3 AND strpos(regexp_replace(COALESCE(n.phone_number,o.number_snapshot,''),'[^0-9]','','g'),${pDigits})>0)
+        OR (${pPub}::text IS NOT NULL AND strpos(u.public_no::text,${pPub})>0))`);
+    }
+    const whereSql = `WHERE ${clauses.join(' AND ')}`;
+    const fromSql = `FROM orders o
+      JOIN users u ON u.id=o.user_id
+      LEFT JOIN phone_numbers n ON n.id=o.target_number_id
+      LEFT JOIN ownline_order_plans op ON op.order_id=o.id
+      LEFT JOIN ownline_order_hold_plans hp ON hp.order_id=o.id
+      LEFT JOIN ownline_lease_periods period ON period.order_id=o.id
+      LEFT JOIN ownline_sms_packs pack ON pack.order_id=o.id
+      LEFT JOIN ownline_leases l ON l.id=COALESCE(period.lease_id,hp.lease_id,pack.lease_id)`;
+
+    const [countRes, orderRes, leaseRes] = await Promise.all([
+      this.db.query<{ total: number }>(`SELECT count(*)::int AS total ${fromSql} ${whereSql}`, values),
+      this.db.query<{
+        id: string; order_number: string; kind: 'RENT' | 'RENEW' | 'HOLD_EXTEND' | 'SMS_PACK'; fulfillment_status: string;
+        number: string; lease_id: string | null; plan_days: number | null; pack_size: 100 | 300 | 500 | null;
+        points: number; buyer_public_no: string | number; created_at: Date; expires_at: Date | null;
+      }>(`SELECT o.id,o.order_number,o.operation_kind AS kind,o.fulfillment_status,
+          COALESCE(n.phone_number,o.number_snapshot) AS number,
+          COALESCE(period.lease_id,pack.lease_id,hp.lease_id) AS lease_id,
+          CASE WHEN o.operation_kind IN ('RENT','RENEW','HOLD_EXTEND') THEN o.duration_days END AS plan_days,
+          pack.size AS pack_size,o.total_points AS points,u.public_no AS buyer_public_no,
+          o.created_at,COALESCE(period.ends_at,hp.hold_until) AS expires_at
+        ${fromSql} ${whereSql}
+        ORDER BY o.created_at DESC,o.id DESC
+        LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+      [...values, query.pageSize, offset]),
+      this.db.query<{
+        lease_id: string; number_id: string; phone_number: string; status: 'ACTIVE' | 'HELD';
+        buyer_public_no: string | number; started_at: Date; expires_at: Date; hold_until: Date;
+        source_missing: boolean; upstream_health: OwnlineUpstreamHealth;
+      }>(`SELECT l.id AS lease_id,l.number_id,n.phone_number,
+          CASE WHEN l.expires_at>now() THEN 'ACTIVE' ELSE 'HELD' END AS status,
+          u.public_no AS buyer_public_no,l.started_at,l.expires_at,l.hold_until,n.source_missing,
+          CASE
+            WHEN EXISTS (SELECT 1 FROM pc_connection_issues pci WHERE pci.number_id=n.id AND pci.resolved_at IS NULL AND pci.kind='ACCOUNT_CONFLICT') THEN 'CONFLICT'
+            WHEN n.source_missing THEN 'MISSING'
+            WHEN n.resource_status NOT IN ('ONLINE','LOCAL') THEN 'OFFLINE'
+            WHEN n.resource_expires_at IS NOT NULL AND n.resource_expires_at<=now() THEN 'EXPIRED'
+            ELSE 'HEALTHY'
+          END AS upstream_health
+        FROM ownline_leases l
+        JOIN phone_numbers n ON n.id=l.number_id
+        JOIN users u ON u.id=l.user_id
+        WHERE l.shop_id=$1 AND l.status IN ('ACTIVE','HELD') AND l.hold_until>now()
+        ORDER BY l.expires_at ASC,l.id ASC LIMIT 200`, [shop.shopId]),
+    ]);
+    const totalItems = countRes.rows[0]?.total ?? 0;
+    return {
+      items: orderRes.rows.map(row => ({
+        id: row.id,
+        orderNo: row.order_number,
+        kind: row.kind,
+        status: row.fulfillment_status === 'COMPLETED' ? 'COMPLETED'
+          : row.fulfillment_status === 'FAILED' || row.fulfillment_status === 'CANCELLED' ? 'FAILED' : 'PENDING',
+        number: row.number,
+        leaseId: row.lease_id,
+        planDays: row.plan_days,
+        packSize: row.pack_size,
+        points: row.points,
+        buyerPublicNo: `U${row.buyer_public_no}`,
+        createdAt: row.created_at.toISOString(),
+        expiresAt: row.expires_at?.toISOString() ?? null,
+      })),
+      pagination: {
+        page: query.page,
+        pageSize: query.pageSize,
+        totalItems,
+        totalPages: Math.ceil(totalItems / query.pageSize),
+      },
+      activeLeases: leaseRes.rows.map(row => ({
+        leaseId: row.lease_id,
+        numberId: row.number_id,
+        number: row.phone_number,
+        status: row.status,
+        buyerPublicNo: `U${row.buyer_public_no}`,
+        startedAt: row.started_at.toISOString(),
+        expiresAt: row.expires_at.toISOString(),
+        holdUntil: row.hold_until.toISOString(),
+        sourceMissing: row.source_missing,
+        upstreamHealth: row.upstream_health,
+      })),
+    };
   }
 
   async adjust(user: User, buyerId: string, input: OwnlineAgentPointsInput, key: string) {
@@ -259,6 +467,7 @@ export class OwnlineShopDomains {
     try {
       await this.db.transaction(async client => {
         const shop = await this.shops.requireActiveAgentShop(user, client, true);
+        if (shop.kind !== 'AGENT') throw new ApiFailure(409, 'AGENT_SHOP_REQUIRED', 'Custom domains are only available for agent shops');
         const { rowCount: open } = await client.query(
           `SELECT 1 FROM ownline_shop_domains WHERE shop_id=$1 AND status<>'DISABLED'`, [shop.shopId]);
         if ((open ?? 0) >= 5) throw new ApiFailure(409, 'DOMAIN_LIMIT', 'A shop can have at most five domains in use');
@@ -277,6 +486,7 @@ export class OwnlineShopDomains {
 
   private async lockedDomain(user: User, id: string, client: Parameters<Parameters<Database['transaction']>[0]>[0]) {
     const shop = await this.shops.requireActiveAgentShop(user, client, true);
+    if (shop.kind !== 'AGENT') throw new ApiFailure(409, 'AGENT_SHOP_REQUIRED', 'Custom domains are only available for agent shops');
     const { rows: [row] } = await client.query<DomainRow>(`SELECT id,hostname,status,is_primary,verification_token_hash,redirect_until,created_at
       FROM ownline_shop_domains WHERE id=$1 AND shop_id=$2 FOR UPDATE`, [id, shop.shopId]);
     if (!row) throw new ApiFailure(404, 'DOMAIN_NOT_FOUND', 'Domain not found');

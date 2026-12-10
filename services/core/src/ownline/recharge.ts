@@ -531,8 +531,9 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const clauses = ["r.sales_storefront_id='ownline'"];
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
     if (input.status) add('r.status=?', input.status);
-    if (input.paymentMethod === 'STRIPE') clauses.push("r.payment_method='STRIPE'");
-    if (input.paymentMethod === 'USDT') clauses.push("r.payment_method IN ('EPUSDT','USDT')");
+    const method = input.paymentMethod ?? input.channel;
+    if (method === 'STRIPE') clauses.push("r.payment_method='STRIPE'");
+    if (method === 'USDT') clauses.push("r.payment_method IN ('EPUSDT','USDT')");
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
       values.push(search);
@@ -581,6 +582,44 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         cardFee: cardFeeMeta ? cardFeeOf(cardFeeMeta) : null }));
       return { data, pagination: pagination(input, count!.total) };
     });
+  }
+
+  /** Admin: resolve all open point_exceptions on a recharge order (clears manualReview for resolved exceptions). */
+  async adminResolve(actorId: string, orderId: string, note: string) {
+    return this.db.transaction(async client => {
+      const { rows: [order] } = await client.query<{ id: string; order_number: string; user_id: string; status: string }>(
+        `SELECT id,order_number,user_id,status FROM recharge_orders WHERE id=$1 AND sales_storefront_id='ownline' FOR UPDATE`, [orderId]);
+      if (!order) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+      const { rows: resolved } = await client.query<{ id: string; kind: string }>(
+        `UPDATE point_exceptions SET status='RESOLVED',reason=$2,resolved_by=$3,resolved_at=now(),updated_at=now()
+          WHERE recharge_order_id=$1 AND status='OPEN' RETURNING id,kind`,
+        [orderId, note, actorId]);
+      if (resolved.length === 0) {
+        throw new ApiFailure(409, 'NO_OPEN_MANUAL_REVIEW', 'This recharge order has no open manual review exceptions to resolve');
+      }
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_RECHARGE_REVIEW_RESOLVE',$2,$3,$4::jsonb,$5::jsonb)`,
+      [actorId, orderId, note,
+        JSON.stringify({ orderNumber: order.order_number, status: order.status, openKinds: resolved.map(r => r.kind) }),
+        JSON.stringify({ resolvedCount: resolved.length, resolvedIds: resolved.map(r => r.id) })]);
+      return { orderId, resolvedCount: resolved.length, note };
+    });
+  }
+
+  /** Admin: re-query authoritative payment gateway status for a recharge order. */
+  async adminRefresh(actorId: string, orderId: string) {
+    const { rows: [order] } = await this.db.query<{ id: string; user_id: string; order_number: string; status: string }>(
+      `SELECT id,user_id,order_number,status FROM recharge_orders WHERE id=$1 AND sales_storefront_id='ownline'`, [orderId]);
+    if (!order) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+    const beforeStatus = order.status;
+    await this.observeByRefresh(order.user_id, order.id);
+    const { rows: [after] } = await this.db.query<{ status: string; last_error: string | null }>(
+      `SELECT status,last_error FROM recharge_orders WHERE id=$1`, [order.id]);
+    await this.db.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+      VALUES($1,'OWNLINE_RECHARGE_REFRESH',$2,'Admin re-queried gateway status',$3::jsonb,$4::jsonb)`,
+    [actorId, order.id, JSON.stringify({ orderNumber: order.order_number, status: beforeStatus }),
+      JSON.stringify({ status: after?.status ?? beforeStatus, lastError: after?.last_error ?? null })]);
+    return { orderId: order.id, status: after?.status ?? beforeStatus, lastError: after?.last_error ?? null };
   }
 
   async notify(rawBody: string | Uint8Array, siteScope: OwnlineScope): Promise<{ accepted: true; status: string; orderId: string }> {

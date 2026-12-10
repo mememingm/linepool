@@ -128,6 +128,15 @@ export class OwnlineFeedback {
       if (!feedback) throw new ApiFailure(404, 'NOT_FOUND', 'Feedback not found');
       if (!feedback.user_id) throw new ApiFailure(409, 'FEEDBACK_ANONYMOUS', 'Anonymous feedback cannot be rewarded');
       const userId = feedback.user_id;
+      const { rows: [targetUser] } = await client.query<{ id: string; shop_id: string | null; auth_kind: string; account_status: string }>(
+        'SELECT id,shop_id,auth_kind,account_status FROM users WHERE id=$1 FOR UPDATE', [userId]);
+      if (!targetUser) throw new ApiFailure(404, 'NOT_FOUND', 'User not found');
+      if (targetUser.shop_id !== null) {
+        throw new ApiFailure(409, 'OFFICIAL_USER_REQUIRED', 'Feedback rewards are only available for official site users');
+      }
+      if (targetUser.auth_kind !== 'LOCAL' || targetUser.account_status !== 'ACTIVE') {
+        throw new ApiFailure(409, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'Feedback rewards can only be granted to active local users');
+      }
       const prior = await this.rewardOf(client, userId, businessId);
       if (prior) throw new ApiFailure(409, 'FEEDBACK_ALREADY_REWARDED', 'This feedback has already been rewarded', { reward: rewardView(prior) });
       const account = await lockPointAccount(client, userId);

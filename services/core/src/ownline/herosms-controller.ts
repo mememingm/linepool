@@ -6,7 +6,16 @@ import { z } from 'zod';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { SchemaPipe, SignedWebhook } from '../http.js';
-import { OwnlineHeroSms, herosmsAddInputSchema, type HerosmsAddInput, type HeroSmsReply } from './herosms.js';
+import {
+  OwnlineHeroSms,
+  herosmsAddInputSchema,
+  herosmsOptionalReasonSchema,
+  herosmsServiceStateInputSchema,
+  type HerosmsAddInput,
+  type HerosmsOptionalReasonInput,
+  type HerosmsServiceStateInput,
+  type HeroSmsReply,
+} from './herosms.js';
 
 /** JSON reply in HeroSMS's format; gzip when the caller accepts it (HeroSMS uses gzip for requests and responses). */
 export function sendHeroSmsReply(request: Request, response: Response, reply: HeroSmsReply) {
@@ -47,6 +56,8 @@ const eligibleQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(100),
 });
 
+const activationIdSchema = z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+
 /** Official console: the HeroSMS pool (list, eligible numbers, add, disable, enable) and the integration status. */
 @Controller('ownline/admin/herosms')
 @UseGuards(SessionGuard, AdminGuard)
@@ -55,6 +66,23 @@ export class OwnlineAdminHeroSmsController {
 
   @Get()
   async status() { return { data: await this.herosms.status() }; }
+
+  @Post('service-state')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async setServiceState(@Req() request: SessionRequest,
+    @Body(new SchemaPipe(herosmsServiceStateInputSchema)) input: HerosmsServiceStateInput) {
+    return { data: await this.herosms.setServiceState(request.user.id, input) };
+  }
+
+  @Post('activations/:id/interrupt')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async interruptActivation(@Req() request: SessionRequest,
+    @Param('id', new SchemaPipe(activationIdSchema)) id: number,
+    @Body(new SchemaPipe(herosmsOptionalReasonSchema)) input: HerosmsOptionalReasonInput) {
+    return { data: await this.herosms.interruptActivation(request.user.id, id, input.reason) };
+  }
 
   @Get('numbers')
   async numbers() { return { data: await this.herosms.listPool() }; }
@@ -68,6 +96,14 @@ export class OwnlineAdminHeroSmsController {
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async add(@Req() request: SessionRequest, @Body(new SchemaPipe(herosmsAddInputSchema)) input: HerosmsAddInput) {
     return { data: await this.herosms.add(request.user.id, input) };
+  }
+
+  @Post('numbers/disable-all')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async disableAll(@Req() request: SessionRequest,
+    @Body(new SchemaPipe(herosmsOptionalReasonSchema)) input: HerosmsOptionalReasonInput) {
+    return { data: await this.herosms.disableAll(request.user.id, input.reason) };
   }
 
   @Post('numbers/:id/disable')

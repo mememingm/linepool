@@ -51,6 +51,7 @@ type ShopStatus = 'ACTIVE' | 'SUSPENDED';
 type AdminShopRow = {
   id: string; slug: string | null; kind: 'OFFICIAL' | 'AGENT'; status: ShopStatus;
   agent: string; name: string | null; available: number; created_at: Date;
+  primary_host: string | null; connection_id: string;
 };
 type ShopProfileRow = {
   id: string; status: ShopStatus; kind: 'OFFICIAL' | 'AGENT'; slug: string | null; name: string | null; intro: string | null;
@@ -100,16 +101,21 @@ export class OwnlineShops {
   }
 
   private mapAdminShop(row: AdminShopRow) {
+    const shopHost = row.kind === 'OFFICIAL'
+      ? (this.environment.values.WEB_ORIGIN ? normalizeHost(new URL(this.environment.values.WEB_ORIGIN).host) : null)
+      : this.scopes.shopHost(row.slug, row.primary_host);
     return {
       id: row.id, slug: row.slug, kind: row.kind, status: row.status, agent: row.agent,
       name: row.name, available: row.available, createdAt: row.created_at.toISOString(),
+      shopHost, primaryHost: row.primary_host, connectionId: row.connection_id,
     };
   }
 
   private async adminShopById(id: string, client?: PoolClient) {
     const sql = `${availableShopNumbers}
       SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
-        COALESCE(counts.available,0)::int AS available, sh.created_at
+        COALESCE(counts.available,0)::int AS available, sh.created_at, sh.connection_id,
+        (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
       FROM shops sh JOIN agents g ON g.id=sh.agent_id
       LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
       LEFT JOIN (SELECT shop_id,count(*)::int AS available FROM available_numbers GROUP BY shop_id) counts ON counts.shop_id=sh.id
@@ -127,7 +133,8 @@ export class OwnlineShops {
     const [shops, agents] = await Promise.all([
       this.db.query<AdminShopRow>(`${availableShopNumbers}
         SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
-          COALESCE(counts.available,0)::int AS available, sh.created_at
+          COALESCE(counts.available,0)::int AS available, sh.created_at, sh.connection_id,
+          (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
         FROM shops sh JOIN agents g ON g.id=sh.agent_id
         LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
         LEFT JOIN (SELECT shop_id,count(*)::int AS available FROM available_numbers GROUP BY shop_id) counts ON counts.shop_id=sh.id
@@ -226,6 +233,43 @@ export class OwnlineShops {
         VALUES($1,'OWNLINE_SHOP_SUSPEND',$2,$3,$4::jsonb,$5::jsonb)`, [actorId, shopId, reason,
         JSON.stringify({ id: before.id, kind: before.kind, status: before.status, agentId: before.agent_id, connectionId: before.connection_id }),
         JSON.stringify({ id: after!.id, status: after!.status, suspendedAt: after!.suspended_at.toISOString() })]);
+      return this.adminShopById(shopId, client);
+    });
+    this.scopes.invalidate();
+    return result;
+  }
+
+  async unsuspendShop(actorId: string, shopId: string, rawReason?: string) {
+    const reason = rawReason?.trim() || 'Admin re-enabled suspended shop';
+    const result = await this.db.transaction(async client => {
+      const { rows: [before] } = await client.query<{ id: string; status: ShopStatus; kind: string; agent_id: string; connection_id: string }>(
+        `SELECT id,status,kind,agent_id,connection_id FROM shops WHERE id=$1 AND site_id='ownline' FOR UPDATE`, [shopId]);
+      if (!before) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
+      if (before.status !== 'SUSPENDED') throw new ApiFailure(409, 'SHOP_NOT_SUSPENDED', 'Shop is already active');
+      const { rowCount: agentActive } = await client.query(
+        `SELECT 1 FROM shops WHERE site_id='ownline' AND agent_id=$1 AND status='ACTIVE' AND id<>$2 FOR UPDATE`,
+        [before.agent_id, shopId]);
+      if (agentActive) throw new ApiFailure(409, 'SHOP_ALREADY_OPEN', 'This agent already has another active shop');
+      if (before.kind === 'OFFICIAL') {
+        const { rowCount: officialActive } = await client.query(
+          `SELECT 1 FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' AND id<>$1 FOR UPDATE`, [shopId]);
+        if (officialActive) throw new ApiFailure(409, 'OFFICIAL_SHOP_EXISTS', 'Another official shop is currently active');
+      }
+      await client.query("SET LOCAL ownline.admin_shop_unsuspend='on'");
+      try {
+        await client.query(`UPDATE shops SET status='ACTIVE',suspended_at=NULL WHERE id=$1 AND site_id='ownline'`, [shopId]);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (message.includes('suspended shop cannot reopen')) {
+          throw new ApiFailure(503, 'MIGRATION_REQUIRED', 'Database migration 090 is required to unsuspend shops');
+        }
+        throw error;
+      }
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_SHOP_UNSUSPEND',$2,$3,$4::jsonb,$5::jsonb)`,
+      [actorId, shopId, reason,
+        JSON.stringify({ id: before.id, kind: before.kind, status: before.status, agentId: before.agent_id, connectionId: before.connection_id }),
+        JSON.stringify({ id: before.id, status: 'ACTIVE' })]);
       return this.adminShopById(shopId, client);
     });
     this.scopes.invalidate();

@@ -328,6 +328,38 @@ export class OwnlineOtp {
     return 'FAILED';
   }
 
+  /** Admin: force-cancel a stuck WAITING OTP order (with no received code), refunding its reserved points. */
+  async adminCancelOrder(actorId: string, orderId: string, reason: string) {
+    this.requireOwnline();
+    return this.db.transaction(async client => {
+      const { rows: [lookup] } = await client.query<{ user_id: string }>(
+        'SELECT user_id FROM ownline_otp_orders WHERE order_id=$1', [orderId]);
+      if (!lookup) throw new ApiFailure(404, 'OTP_ORDER_NOT_FOUND', 'OTP order not found');
+      const account = await lockPointAccount(client, lookup.user_id, true);
+      const { rows: [order] } = await client.query<{
+        order_id: string; user_id: string; number_id: string; platform_id: string; status: OwnlineOtpStatus;
+        code: string | null; reservation: string; total_points: number;
+      }>(`SELECT o.order_id,o.user_id,o.number_id,o.platform_id,o.status,o.code,
+          ord.point_reservation_id AS reservation,ord.total_points
+        FROM ownline_otp_orders o JOIN orders ord ON ord.id=o.order_id
+        WHERE o.order_id=$1 FOR UPDATE OF o`, [orderId]);
+      if (!order) throw new ApiFailure(404, 'OTP_ORDER_NOT_FOUND', 'OTP order not found');
+      if (order.status !== 'WAITING' || order.code !== null) {
+        throw new ApiFailure(409, 'OTP_ORDER_NOT_CANCELLABLE', 'Only waiting OTP orders without a received code can be force-cancelled');
+      }
+      await settleOrderPoints(client, account, order.reservation, 'RELEASED');
+      await releaseFunding(client, account, orderId);
+      await client.query("UPDATE ownline_otp_orders SET status='FAILED',settled_at=now() WHERE order_id=$1", [orderId]);
+      await client.query("UPDATE orders SET fulfillment_status='FAILED' WHERE id=$1", [orderId]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_OTP_ORDER_CANCEL',$2,$3,$4::jsonb,$5::jsonb)`,
+      [actorId, orderId, reason,
+        JSON.stringify({ status: order.status, numberId: order.number_id, platformId: order.platform_id, points: order.total_points }),
+        JSON.stringify({ status: 'FAILED', refundedPoints: order.total_points, balance: account.available_points })]);
+      return { orderId, status: 'FAILED' as const, refundedPoints: order.total_points, balance: account.available_points };
+    });
+  }
+
   /** Every code order, newest first; search matches the number's digits, the order number, a U number or an email. */
   async adminOrders(input: { status?: OwnlineOtpStatus; platform?: string; search?: string; cursor?: string; limit: number }) {
     this.requireOwnline();

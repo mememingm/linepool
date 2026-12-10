@@ -144,12 +144,15 @@ export class OwnlineSmsPacks {
         return readOwnlineOrder(client, prior.id, userId);
       }
 
-      const { rows: [lease] } = await client.query<LeaseRow>(`SELECT l.id,l.user_id,l.number_id,l.status,l.hold_until>clock_timestamp() AS current,
-          n.phone_number,n.region_id FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+      const { rows: [lease] } = await client.query<LeaseRow & { source_missing: boolean; resource_status: string }>(`SELECT l.id,l.user_id,l.number_id,l.status,l.hold_until>clock_timestamp() AS current,
+          n.phone_number,n.region_id,n.source_missing,n.resource_status FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
         WHERE l.id=$1 FOR UPDATE OF l`, [leaseId]);
       if (!lease || lease.user_id !== userId) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
       if (!lease.current || (lease.status !== 'ACTIVE' && lease.status !== 'HELD')) {
         throw new ApiFailure(409, 'PACK_UNAVAILABLE', 'This number is no longer under your lease');
+      }
+      if (lease.source_missing || !['ONLINE', 'LOCAL'].includes(lease.resource_status)) {
+        throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or missing upstream');
       }
       const { rows: [price] } = await client.query<{ points: number }>(
         'SELECT points FROM ownline_pack_prices WHERE size=$1 AND active', [size]);

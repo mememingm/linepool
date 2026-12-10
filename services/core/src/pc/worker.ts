@@ -320,18 +320,45 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         FROM phone_numbers n LEFT JOIN provider_resource_bindings b ON b.number_id=n.id AND b.provider=$2
         WHERE n.upstream_account_id=$1`, [connection.id, connection.provider]);
       const seen: string[] = [];
+      const conflictedNumbers: string[] = [];
       for (const source of resources) {
-        const numberId = await this.persistResource(client, connection, source);
-        if (numberId !== null) seen.push(numberId);
-        // OwnLine shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
-        const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
-        if (numberId !== null && smsQuota && this.environment.siteId === 'ownline') {
-          await saveSmsQuota(client, numberId, smsQuota);
+        await client.query('SAVEPOINT pc_persist_resource');
+        try {
+          const numberId = await this.persistResource(client, connection, source);
+          if (numberId !== null) seen.push(numberId);
+          // OwnLine shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
+          const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
+          if (numberId !== null && smsQuota && this.environment.siteId === 'ownline') {
+            await saveSmsQuota(client, numberId, smsQuota);
+          }
+          await client.query('RELEASE SAVEPOINT pc_persist_resource');
+        } catch (error) {
+          await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource');
+          const message = error instanceof Error ? error.message : '';
+          if (message === 'PC_RESOURCE_ACCOUNT_CONFLICT' || message === 'PC_PHONE_ACCOUNT_CONFLICT') {
+            const conflictId = await this.recordAccountConflict(client, connection, source, message);
+            if (conflictId) conflictedNumbers.push(conflictId);
+            console.warn('PC snapshot skipped cross-account conflicting number', JSON.stringify({
+              connection: connection.id, reason: message, externalNumberId: source.external_number_id,
+              phoneNumber: source.phone_number, existingNumberId: conflictId,
+            }));
+            continue;
+          }
+          throw error;
         }
       }
+      // Resolve stale ACCOUNT_CONFLICT issues on this connection that were no longer observed in this snapshot.
+      await client.query(`UPDATE pc_connection_issues SET resolved_at=now()
+        WHERE connection_id=$1 AND kind='ACCOUNT_CONFLICT' AND resolved_at IS NULL AND NOT(number_id=ANY($2::uuid[]))`,
+      [connection.id, conflictedNumbers]);
       // Disappearance is applied only after the entire successful snapshot has committed its resources.
-      await client.query(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'
-        WHERE upstream_account_id=$1 AND NOT(id=ANY($2::uuid[]))`, [connection.id, seen]);
+      const { rows: disappeared } = await client.query<{ id: string }>(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'
+        WHERE upstream_account_id=$1 AND NOT(id=ANY($2::uuid[])) RETURNING id`, [connection.id, seen]);
+      if (disappeared.length > 0 && this.environment.siteId === 'ownline') {
+        // Vanished numbers must be delisted so they never silently resume public sale if PC returns them later.
+        await client.query(`UPDATE ownline_number_listings SET listed=false,updated_at=now()
+          WHERE number_id=ANY($1::uuid[]) AND listed`, [disappeared.map(row => row.id)]);
+      }
       await client.query(`UPDATE number_platforms SET is_available=false,synced_at=now()
         WHERE number_id IN (SELECT id FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing)`, [connection.id]);
       await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind)
@@ -343,6 +370,38 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3`, [connection.id, connection.poll_claim_id, connection.poll_version]);
       return true;
     });
+  }
+  private async recordAccountConflict(client: PoolClient, connection: ConnectionRow, source: PcResource, reason: string): Promise<string | null> {
+    const { rows: [byBinding] } = await client.query<{ number_id: string; upstream_account_id: string; phone_number: string }>(
+      `SELECT b.number_id,n.upstream_account_id,n.phone_number FROM provider_resource_bindings b
+        JOIN phone_numbers n ON n.id=b.number_id WHERE b.provider=$1 AND b.external_number_id=$2`,
+      [connection.provider, source.external_number_id]);
+    const existing = byBinding ?? (source.phone_number
+      ? (await client.query<{ number_id: string; upstream_account_id: string; phone_number: string }>(
+        'SELECT id AS number_id,upstream_account_id,phone_number FROM phone_numbers WHERE phone_number=$1', [source.phone_number])).rows[0]
+      : undefined);
+    if (!existing) return null;
+    const details = JSON.stringify({
+      reason,
+      existingConnectionId: existing.upstream_account_id,
+      externalNumberId: source.external_number_id,
+      phoneNumber: source.phone_number ?? existing.phone_number,
+    });
+    await client.query('SAVEPOINT pc_record_account_conflict');
+    try {
+      await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind,details)
+        VALUES($1,$2,'ACCOUNT_CONFLICT',$3::jsonb)
+        ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL,details=EXCLUDED.details`,
+      [connection.id, existing.number_id, details]);
+      await client.query('RELEASE SAVEPOINT pc_record_account_conflict');
+      return existing.number_id;
+    } catch (error) {
+      await client.query('ROLLBACK TO SAVEPOINT pc_record_account_conflict');
+      const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
+      // Gracefully degrade if migration 090 (ACCOUNT_CONFLICT kind / details column) has not run yet.
+      if (code === '23514' || code === '42703') return existing.number_id;
+      throw error;
+    }
   }
   private async extendClaim(connection: ConnectionRow) {
     const changed = await this.db.query(`UPDATE upstream_accounts SET poll_claim_deadline=now()+interval '60 seconds'

@@ -77,13 +77,15 @@ const ago = (iso: string | null) => {
 const percent = (a: number, b: number) => (b ? `${Math.round(a / b * 100)}%` : '—');
 
 /** Slide-over 360° drawer for a single user: 30-day retention calendar, per-number lease utilization, and unified timeline. */
-export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, onGrant }: {
+export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', refreshKey = 0, onClose, onGrant, onToggleStatus }: {
   userId: string;
   tz?: AnalyticsTz;
+  refreshKey?: number;
   onClose: () => void;
-  onGrant?: (target: { id: string; label: string; balance: number }) => void;
+  onGrant?: (target: { id: string; label: string; balance: number; bonusBalance?: number }) => void;
+  onToggleStatus?: (target: { id: string; label: string; status: string }) => void;
 }) {
-  const detail = useLoad(signal => api.adminUserDetail(userId, tz, signal), [userId, tz]);
+  const detail = useLoad(signal => api.adminUserDetail(userId, tz, signal), [userId, tz, refreshKey]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -93,14 +95,16 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
 
   const d = detail.data;
   const u = d?.user;
+  const isDisabled = u?.accountStatus === 'DISABLED' || u?.status === 'DISABLED';
   const foldedTimeline = d ? foldDuplicateEvents(d.timeline) : [];
 
   return <div className="oa-drawer-mask" onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <aside className="oa-drawer" role="dialog" aria-modal="true" aria-label={L('用户 360° 洞察', 'User 360° insights')}>
       <div className="oa-drawer-head">
         <div>
-          <div className="ol-row" style={{ gap: 8, alignItems: 'center' }}>
+          <div className="ol-row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0, fontSize: 20 }}>{u ? `${u.displayName} (${u.publicNo})` : L('加载用户洞察…', 'Loading user…')}</h2>
+            {isDisabled ? <Pill tone="bad">{L('已禁用', 'Disabled')}</Pill> : null}
             {u?.internal ? <Pill tone="warn">{L('内部/测试', 'Internal')}</Pill> : null}
             {u?.channels === 'both' ? <Pill tone="ok">{L('Web + App 双端', 'Web + App')}</Pill>
               : u?.channels === 'app' ? <Pill tone="info">App</Pill>
@@ -116,7 +120,8 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
           </div> : null}
         </div>
         <div className="ol-row" style={{ gap: 8, flex: 'none' }}>
-          {u && onGrant && u.shopId === null ? <Button size="sm" variant="ghost" onClick={() => onGrant({ id: u.id, label: `${u.publicNo} ${u.displayName}`, balance: u.balance })}><Coins size={13} aria-hidden="true" />{L('发赠送金', 'Grant bonus')}</Button> : null}
+          {u && onGrant && u.shopId === null ? <Button size="sm" variant="ghost" disabled={isDisabled} title={isDisabled ? L('账号已禁用，不能操作赠送金', 'Account is disabled') : undefined} onClick={() => onGrant({ id: u.id, label: `${u.publicNo} ${u.displayName}`, balance: u.balance, bonusBalance: u.bonusBalance })}><Coins size={13} aria-hidden="true" />{L('赠送金 / 调账', 'Bonus / adjust')}</Button> : null}
+          {u && onToggleStatus ? <Button size="sm" variant={isDisabled ? 'primary' : 'danger'} onClick={() => onToggleStatus({ id: u.id, label: `${u.publicNo} ${u.displayName}`, status: isDisabled ? 'DISABLED' : 'ACTIVE' })}>{isDisabled ? L('解封账号', 'Enable account') : L('禁用账号', 'Disable account')}</Button> : null}
           <Button size="sm" variant="ghost" onClick={onClose} aria-label={L('关闭', 'Close')}><X size={15} aria-hidden="true" /></Button>
         </div>
       </div>
@@ -144,12 +149,12 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
                   const tip = `${day.day}: ${tags.length ? tags.join(' · ') : L('无活动', 'Inactive')}`;
                   return <div key={day.day} className="oa-cal-day" data-lv={lv} title={tip}>
                     <span>{day.day.slice(5)}</span>
-                    <span className="oa-cal-sub">{day.orders > 0 ? `¥${day.orders}` : day.sms > 0 ? `${day.sms}m` : day.app && day.web ? 'W+A' : day.app ? 'A' : day.web ? 'W' : '·'}</span>
+                    <span className="oa-cal-sub">{day.orders > 0 ? L(`${day.orders}单`, `${day.orders} ord`) : day.sms > 0 ? `${day.sms}m` : day.app && day.web ? 'W+A' : day.app ? 'A' : day.web ? 'W' : '·'}</span>
                   </div>;
                 })}
               </div>
               <div className="ol-muted" style={{ fontSize: 11.5, marginTop: 10, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-                <span>W = Web 访问</span><span>A = App 打开</span><span>Nm = 收到 N 条短信</span><span>¥N = 消费下单</span>
+                <span>{L('W = Web 访问', 'W = Web visit')}</span><span>{L('A = App 打开', 'A = App open')}</span><span>{L('Nm = 收到 N 条短信', 'Nm = N SMS received')}</span><span>{L('N单 = 消费下单', 'N ord = Orders')}</span>
               </div>
             </Panel>
 

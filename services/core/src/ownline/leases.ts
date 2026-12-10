@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import type { OwnlineHoldOptions, OwnlineLease, OwnlineLeaseDetail, OwnlineRenewalOptions } from '@linepool/contracts/ownline';
+import type { OwnlineHoldOptions, OwnlineLease, OwnlineLeaseDetail, OwnlineRenewalOptions, OwnlineUpstreamHealth } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
@@ -9,12 +9,13 @@ import { plansForNumber, quotaForNumber, shopHasPlanSql, type SqlClient } from '
 type LeaseRow = {
   id: string; user_id: string; number_id: string; phone_number: string; provider: string; status: OwnlineLease['status'];
   started_at: Date; expires_at: Date; hold_until: Date; unread: number; message_count: number; plan_available: boolean;
+  source_missing: boolean; resource_status: string; resource_expires_at: Date | null;
 };
 
 const leaseFields = () => `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
   CASE WHEN l.status='RELEASED' OR l.hold_until<=now() THEN 'RELEASED'
     WHEN l.status='HELD' OR l.expires_at<=now() THEN 'HELD' ELSE 'ACTIVE' END AS status,
-  l.started_at,l.expires_at,l.hold_until,
+  l.started_at,l.expires_at,l.hold_until,n.source_missing,n.resource_status,n.resource_expires_at,
   ${shopHasPlanSql('l.shop_id')} AS plan_available,
   (SELECT count(*)::int FROM ownline_messages m WHERE m.number_id=l.number_id
     AND EXISTS(SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND m.received_at>=p.starts_at AND m.received_at<p.ends_at)
@@ -23,12 +24,20 @@ const leaseFields = () => `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
     AND EXISTS(SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND m.received_at>=p.starts_at AND m.received_at<p.ends_at)) AS message_count
   FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id JOIN upstream_accounts a ON a.id=n.upstream_account_id`;
 
+function upstreamHealthOf(row: Pick<LeaseRow, 'source_missing' | 'resource_status' | 'resource_expires_at'>): OwnlineUpstreamHealth {
+  if (row.source_missing) return 'MISSING';
+  if (!['ONLINE', 'LOCAL'].includes(row.resource_status)) return 'OFFLINE';
+  if (row.resource_expires_at && row.resource_expires_at.getTime() <= Date.now()) return 'EXPIRED';
+  return 'HEALTHY';
+}
+
 @Injectable()
 export class OwnlineLeases {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   private async view(client: SqlClient, row: LeaseRow): Promise<OwnlineLease> {
     const quota = await quotaForNumber(client, row.number_id, row.provider);
+    const upstreamOk = !row.source_missing && ['ONLINE', 'LOCAL'].includes(row.resource_status);
     return {
       id: row.id,
       number: row.phone_number,
@@ -37,10 +46,12 @@ export class OwnlineLeases {
       startedAt: row.started_at.toISOString(),
       expiresAt: row.expires_at.toISOString(),
       holdUntil: row.hold_until.toISOString(),
-      renewable: row.status !== 'RELEASED' && row.plan_available && row.hold_until > new Date(),
+      renewable: row.status !== 'RELEASED' && row.plan_available && row.hold_until > new Date() && upstreamOk,
       quota,
       unread: row.unread,
       messageCount: row.message_count,
+      upstreamHealth: upstreamHealthOf(row),
+      sourceMissing: row.source_missing,
     };
   }
 
@@ -84,10 +95,13 @@ export class OwnlineLeases {
   /** Hold extensions add to hold_until and never create or lengthen a paid lease period. */
   async holdOptions(userId: string, leaseId: string): Promise<OwnlineHoldOptions> {
     const maxDays = this.environment.values.OWNLINE_HOLD_MAX_DAYS;
-    const { rows: [lease] } = await this.db.query<{ id: string; status: string; hold_until: Date }>(
-      'SELECT id,status,hold_until FROM ownline_leases WHERE id=$1 AND user_id=$2', [leaseId, userId]);
+    const { rows: [lease] } = await this.db.query<{
+      id: string; status: string; hold_until: Date; source_missing: boolean; resource_status: string;
+    }>(`SELECT l.id,l.status,l.hold_until,n.source_missing,n.resource_status
+      FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id WHERE l.id=$1 AND l.user_id=$2`, [leaseId, userId]);
     if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
-    if (!['ACTIVE', 'HELD'].includes(lease.status) || lease.hold_until <= new Date()) {
+    if (!['ACTIVE', 'HELD'].includes(lease.status) || lease.hold_until <= new Date()
+      || lease.source_missing || !['ONLINE', 'LOCAL'].includes(lease.resource_status)) {
       return { available: false, options: [], maxDays };
     }
     const { rows } = await this.db.query<{ days: number; points_price: number; version: number; new_hold_until: Date }>(
@@ -104,10 +118,16 @@ export class OwnlineLeases {
 
   /** Renewals continue to skip PC resource expiry coverage; the new rent quote filters by term coverage. */
   async renewalOptions(userId: string, leaseId: string): Promise<OwnlineRenewalOptions> {
-    const { rows: [lease] } = await this.db.query<{ id: string; number_id: string; expires_at: Date; hold_until: Date; status: string; shop_id: string }>(
-      'SELECT id,number_id,expires_at,hold_until,status,shop_id FROM ownline_leases WHERE id=$1 AND user_id=$2', [leaseId, userId]);
+    const { rows: [lease] } = await this.db.query<{
+      id: string; number_id: string; expires_at: Date; hold_until: Date; status: string; shop_id: string;
+      source_missing: boolean; resource_status: string;
+    }>(`SELECT l.id,l.number_id,l.expires_at,l.hold_until,l.status,l.shop_id,n.source_missing,n.resource_status
+      FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id WHERE l.id=$1 AND l.user_id=$2`, [leaseId, userId]);
     if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
-    if (lease.status === 'RELEASED' || lease.hold_until <= new Date()) return { renewable: false, options: [] };
+    if (lease.status === 'RELEASED' || lease.hold_until <= new Date()
+      || lease.source_missing || !['ONLINE', 'LOCAL'].includes(lease.resource_status)) {
+      return { renewable: false, options: [] };
+    }
     const { rows: [bounds] } = await this.db.query<{ starts_at: Date }>(
       'SELECT GREATEST(now(),$1::timestamptz) AS starts_at', [lease.expires_at]);
     const plans = await plansForNumber(this.db, lease.shop_id, lease.number_id, bounds!.starts_at);

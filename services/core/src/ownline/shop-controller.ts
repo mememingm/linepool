@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { ownlineOpenShopInputSchema, ownlineReasonInputSchema, ownlineShopProfileInputSchema, ownlineShopSlugSchema,
+import { ownlineOpenShopInputSchema, ownlineOptionalReasonInputSchema, ownlineReasonInputSchema, ownlineShopProfileInputSchema, ownlineShopSlugSchema,
   type OwnlineOpenShopInput, type OwnlineShopProfileInput } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
@@ -28,6 +28,12 @@ export class OwnlineAdminShopController {
   async suspend(@Req() request: SessionRequest, @Param('id', shopIdPipe) id: string,
     @Body(new SchemaPipe(ownlineReasonInputSchema)) input: { reason: string }) {
     return { data: await this.shops.suspendShop(request.user.id, id, input.reason) };
+  }
+
+  @Post(':id/unsuspend')
+  async unsuspend(@Req() request: SessionRequest, @Param('id', shopIdPipe) id: string,
+    @Body(new SchemaPipe(ownlineOptionalReasonInputSchema)) input: { reason?: string }) {
+    return { data: await this.shops.unsuspendShop(request.user.id, id, input.reason) };
   }
 }
 

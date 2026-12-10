@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
-import { CreditCard, RefreshCw, Search } from 'lucide-react';
+import { CheckCircle2, CreditCard, RefreshCw, Search } from 'lucide-react';
 import { formatRechargeAmount } from '@linepool/contracts';
 import type { OwnlineAdminRechargeQuery, OwnlineAdminRechargeRecord } from '@linepool/contracts/ownline';
-import { api } from '../api';
+import { api, errorText } from '../api';
 import { Chips, Empty, PageHead, Pager, Pill, SkeletonRows, useQueryParam, type ChipItem } from '../console/kit';
 import { L, LOCALE } from '../i18n';
 import { usd } from '../money';
 import { RECHARGE_STATUS } from '../payment/status';
-import { Button, CopyButton, ErrorBox, Modal, formatTime, go, useLoad, useTitle } from '../ui';
+import { Button, CopyButton, ErrorBox, Field, Modal, Notice, formatTime, go, useLoad, useTitle } from '../ui';
 
 type RechargeFilter = '' | 'review' | 'SUCCEEDED' | 'PENDING' | 'STRIPE' | 'USDT';
 const FILTERS: ChipItem<RechargeFilter>[] = [
@@ -43,7 +43,7 @@ export function AdminRecharges() {
   const reviewParam = useQueryParam('manualReview');
   const filterParam = useQueryParam('filter');
   const initialSearch = useQueryParam('search');
-  const filter = reviewParam === 'true' ? 'review' : FILTERS.find(item => item.value === filterParam)?.value ?? '';
+  const filter = reviewParam === 'true' || reviewParam === '1' ? 'review' : FILTERS.find(item => item.value === filterParam)?.value ?? '';
   return <>
     <PageHead title={title} />
     <RechargeResults key={initialSearch} filter={filter} initialSearch={initialSearch} />
@@ -55,6 +55,10 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
   const [search, setSearch] = useState(initialSearch.trim());
   const [selection, setSelection] = useState({ filter, search, page: 1 });
   const [selected, setSelected] = useState<OwnlineAdminRechargeRecord | null>(null);
+  const [resolving, setResolving] = useState<OwnlineAdminRechargeRecord | null>(null);
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
   const page = selection.filter === filter && selection.search === search ? selection.page : 1;
   const queryKey = JSON.stringify([filter, search, page]);
   const placeholder = L('搜索订单号、邮箱或 U 编号', 'Search order no., email or U-ID');
@@ -92,6 +96,18 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
   }, [queryKey]);
   const result = records.data?.queryKey === queryKey ? records.data.result : undefined;
 
+  const requery = async (row: OwnlineAdminRechargeRecord) => {
+    if (refreshingId) return;
+    setRefreshingId(row.id); setActionError(null); setNotice(null);
+    try {
+      const res = await api.refreshAdminRecharge(row.id);
+      setNotice(L(`已向网关重新核对 ${row.orderNumber}，当前状态：${res.status}${res.lastError ? `（${res.lastError}）` : ''}。`,
+        `Re-queried gateway for ${row.orderNumber}: status ${res.status}${res.lastError ? ` (${res.lastError})` : ''}.`));
+      records.reload();
+    } catch (failure) { setActionError(failure); }
+    finally { setRefreshingId(null); }
+  };
+
   return <section className="oc-panel">
     <div className="oc-toolbar">
       <Chips label={L('筛选充值', 'Filter recharges')} items={FILTERS} value={filter} onChange={changeFilter} />
@@ -102,6 +118,8 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
       </label>
       <Button size="sm" variant="ghost" disabled={records.loading} onClick={records.reload}><RefreshCw size={14} aria-hidden="true" />{L('刷新', 'Refresh')}</Button>
     </div>
+    {notice && <div className="oc-panel-body"><Notice tone="good">{notice}</Notice></div>}
+    {Boolean(actionError) && <div className="oc-panel-body"><Notice tone="bad">{errorText(actionError)}</Notice></div>}
     {Boolean(records.error) && <div className="oc-panel-body"><ErrorBox error={records.error} onRetry={records.reload} /></div>}
     {!result ? (!records.error && <div className="oc-panel-body"><SkeletonRows rows={6} /></div>) : result.data.length ?
       <div className="oc-table-wrap">
@@ -115,6 +133,7 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
             <th>{L('实收总额', 'Total received')}</th>
             <th>{L('网关状态 / 异常', 'Gateway status / exceptions')}</th>
             <th>{L('创建 / 到账时间', 'Created / credited')}</th>
+            <th style={{ textAlign: 'right' }}>{L('操作', 'Actions')}</th>
           </tr></thead>
           <tbody>{result.data.map(row => <tr key={row.id} data-clickable="" onClick={() => setSelected(row)}>
             <td><Button size="sm" variant="quiet" className="oc-mono" aria-haspopup="dialog" onClick={event => { event.stopPropagation(); setSelected(row); }}>{row.orderNumber}</Button></td>
@@ -125,11 +144,26 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
             <td className="oc-mono">{receivedTotal(row)}</td>
             <td><RechargeStatus row={row} /></td>
             <td className="oc-mono"><span className="oc-cell-main">{formatTime(row.createdAt)}</span><span className="oc-cell-sub">{formatTime(row.creditedAt)}</span></td>
+            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
+              <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                {(row.status === 'PENDING' || row.status === 'PAID_UNCREDITED' || row.manualReview) && <Button size="sm" variant="ghost" disabled={refreshingId !== null} onClick={() => void requery(row)}>
+                  <RefreshCw size={13} aria-hidden="true" />{refreshingId === row.id ? L('核对中…', 'Checking…') : L('查单', 'Re-query')}
+                </Button>}
+                {row.manualReview && <Button size="sm" variant="primary" onClick={() => setResolving(row)}>
+                  <CheckCircle2 size={13} aria-hidden="true" />{L('人工复核结案', 'Resolve')}
+                </Button>}
+              </div>
+            </td>
           </tr>)}</tbody>
         </table>
       </div> : <Empty icon={CreditCard} title={L('没有符合条件的充值记录', 'No recharge records match')} desc={filter || search ? L('请调整筛选条件。', 'Try changing the filters.') : undefined} />}
     {result && <Pager page={result.pagination.page} pages={result.pagination.totalPages} total={result.pagination.totalItems} unit={L('笔充值', 'recharges')} onPage={next => setSelection({ filter, search, page: next })} />}
-    {selected && <RechargeDetail row={selected} onClose={() => setSelected(null)} />}
+    {selected && <RechargeDetail row={selected} onClose={() => setSelected(null)} onResolve={row => { setSelected(null); setResolving(row); }} onRequery={row => { setSelected(null); void requery(row); }} />}
+    {resolving && <ResolveRechargeModal row={resolving} onClose={() => setResolving(null)} onDone={res => {
+      setResolving(null);
+      setNotice(L(`充值单 ${resolving.orderNumber} 人工复核已结案（处理 ${res.resolvedCount} 条异常记录）。`, `Resolved manual review for ${resolving.orderNumber} (${res.resolvedCount} exception(s) cleared).`));
+      records.reload();
+    }} />}
   </section>;
 }
 
@@ -147,9 +181,18 @@ function RechargeStatus({ row }: { row: OwnlineAdminRechargeRecord }) {
   </>;
 }
 
-function RechargeDetail({ row, onClose }: { row: OwnlineAdminRechargeRecord; onClose: () => void }) {
+function RechargeDetail({ row, onClose, onResolve, onRequery }: {
+  row: OwnlineAdminRechargeRecord; onClose: () => void;
+  onResolve: (row: OwnlineAdminRechargeRecord) => void;
+  onRequery: (row: OwnlineAdminRechargeRecord) => void;
+}) {
   const close = L('关闭', 'Close');
-  return <Modal wide title={row.orderNumber} desc={L('充值详情', 'Recharge details')} onClose={onClose} footer={<Button variant="ghost" autoFocus onClick={onClose}>{close}</Button>}>
+  return <Modal wide title={row.orderNumber} desc={L('充值详情', 'Recharge details')} onClose={onClose}
+    footer={<>
+      {(row.status === 'PENDING' || row.status === 'PAID_UNCREDITED' || row.manualReview) && <Button variant="ghost" onClick={() => onRequery(row)}><RefreshCw size={14} aria-hidden="true" />{L('向网关重新查单', 'Re-query gateway')}</Button>}
+      {row.manualReview && <Button variant="primary" onClick={() => onResolve(row)}><CheckCircle2 size={14} aria-hidden="true" />{L('人工复核结案', 'Resolve manual review')}</Button>}
+      <Button variant="ghost" autoFocus onClick={onClose}>{close}</Button>
+    </>}>
     <dl className="ol-kv">
       <dt>{L('买家', 'Buyer')}</dt><dd>{[row.publicNo, row.ownerName, row.email].filter(Boolean).join(' · ')}</dd>
       <dt>{L('通道', 'Channel')}</dt><dd>{paymentChannel(row.paymentMethod)}</dd>
@@ -171,5 +214,35 @@ function RechargeDetail({ row, onClose }: { row: OwnlineAdminRechargeRecord; onC
       <time className="oc-mono" dateTime={exception.createdAt}>{formatTime(exception.createdAt)}</time>
       <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(exception.details, null, 2) ?? '—'}</pre>
     </li>)}</ul> : <p className="ol-muted">{row.manualReview ? L('等待人工复核。', 'Awaiting manual review.') : L('暂无异常记录。', 'No recorded exceptions.')}</p>}
+  </Modal>;
+}
+
+function ResolveRechargeModal({ row, onClose, onDone }: {
+  row: OwnlineAdminRechargeRecord;
+  onClose: () => void;
+  onDone: (res: Awaited<ReturnType<typeof api.resolveAdminRecharge>>) => void;
+}) {
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const submit = async () => {
+    if (busy || note.trim().length < 2) return;
+    setBusy(true); setError(null);
+    try {
+      const res = await api.resolveAdminRecharge(row.id, note.trim());
+      onDone(res);
+    } catch (failure) { setError(failure); setBusy(false); }
+  };
+  return <Modal title={L('人工复核结案', 'Resolve manual review')} desc={`${row.orderNumber} · ${row.email}`} seal="核"
+    onClose={() => { if (!busy) onClose(); }}
+    footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>{L('取消', 'Cancel')}</Button>
+      <Button disabled={busy || note.trim().length < 2} onClick={() => void submit()}>{busy ? L('提交中…', 'Resolving…') : L('确认结案', 'Confirm resolve')}</Button></>}>
+    <div className="ol-stack">
+      <Notice tone="warn">{L('结案将清除该充值单的「待人工复核」标记并记录审计说明，不会直接修改支付订单状态或余额。如需调整余额或解封用户，请前往「用户」页操作。', 'Clears the manualReview flag and writes an audit note without altering payment status or balance. Adjust user balance or status on the Users page if needed.')}</Notice>
+      <Field label={L('复核结论 / 结案说明 *（至少 2 个字，记入审计）', 'Resolution note * (min 2 chars, audited)')}>
+        <textarea className="ol-textarea" rows={3} maxLength={500} value={note} placeholder={L('例如：已在 Stripe 后台确认拒付处理完成 / 误报已核销', 'e.g. Verified in Stripe dashboard and closed dispute')} onChange={e => setNote(e.target.value)} />
+      </Field>
+      {error ? <Notice tone="bad">{errorText(error)}</Notice> : null}
+    </div>
   </Modal>;
 }

@@ -197,6 +197,8 @@ function OtpOrders({ initialSearch }: { initialSearch: string }) {
   const [status, setStatus] = useState<OtpStatusFilter>('');
   const [platform, setPlatform] = useState('');
   const [selected, setSelected] = useState<OwnlineAdminOtpOrder | null>(null);
+  const [cancelling, setCancelling] = useState<OwnlineAdminOtpOrder | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const { term, setTerm, search } = useOtpSearch(initialSearch);
   const platforms = useLoad(api.adminOtpPlatforms);
   const orders = useOtpCursorList(JSON.stringify([status, platform, search]), (cursor, signal) => api.adminOtpOrders({ status, platform, search, cursor }, signal));
@@ -208,6 +210,7 @@ function OtpOrders({ initialSearch }: { initialSearch: string }) {
     ...items.map(order => [order.createdAt, order.orderNo, order.platformName, order.number, order.buyer?.publicNo, order.buyer?.email, order.code, order.sender, OTP_STATUS[order.status].label, dollarsForInput(order.points)])]);
 
   return <>
+    {notice && <div style={{ marginBottom: 14 }}><Notice tone="good">{notice}</Notice></div>}
     <div className="oc-kpis">
       <Kpi label={L('今日已收到', 'Received today')} icon={BadgeCheck} tone="ok" value={today?.success} />
       <Kpi label={L('今日订单待接码', 'Today’s orders awaiting codes')} icon={TimerReset} tone="info" value={today?.waiting} />
@@ -228,7 +231,7 @@ function OtpOrders({ initialSearch }: { initialSearch: string }) {
       {Boolean(platforms.error) && <div className="oc-panel-body"><ErrorBox error={platforms.error} onRetry={platforms.reload} /></div>}
       {orders.error ? <div className="oc-panel-body"><ErrorBox error={orders.error} onRetry={orders.reload} /></div> : !orders.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={KeyRound} title={L('没有接码记录', 'No code orders')} desc={search || status || platform ? L('换个条件试试。', 'Try different filters.') : undefined} /> :
         <div className="oc-table-wrap"><table className="ol-table">
-          <thead><tr><th>{L('时间', 'Time')}</th><th>{L('平台', 'Platform')}</th><th>{L('号码', 'Number')}</th><th>{L('买家', 'Buyer')}</th><th>{L('验证码', 'Code')}</th><th>{L('发件人', 'Sender')}</th><th>{L('状态', 'Status')}</th><th style={{ textAlign: 'right' }}>{L('金额', 'Amount')}</th></tr></thead>
+          <thead><tr><th>{L('时间', 'Time')}</th><th>{L('平台', 'Platform')}</th><th>{L('号码', 'Number')}</th><th>{L('买家', 'Buyer')}</th><th>{L('验证码', 'Code')}</th><th>{L('发件人', 'Sender')}</th><th>{L('状态', 'Status')}</th><th style={{ textAlign: 'right' }}>{L('金额', 'Amount')}</th><th /></tr></thead>
           <tbody>{items.map(order => <tr key={order.id}>
             <td title={formatTime(order.createdAt)}>{ago(order.createdAt)}<span className="oc-cell-sub"><Button size="sm" variant="quiet" className="oc-mono" aria-haspopup="dialog" onClick={() => setSelected(order)}>{order.orderNo}</Button></span></td>
             <td>{order.platformName}</td>
@@ -238,17 +241,27 @@ function OtpOrders({ initialSearch }: { initialSearch: string }) {
             <td className="oc-mono" style={{ fontSize: 12, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }} title={order.sender ?? undefined}>{order.sender ?? '—'}</td>
             <td><Dot tone={OTP_STATUS[order.status].tone}>{OTP_STATUS[order.status].label}</Dot></td>
             <td className="oc-mono" style={{ textAlign: 'right' }}>{usd(order.points)}</td>
+            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+              {order.status === 'WAITING' && <Button size="sm" variant="danger" onClick={() => setCancelling(order)}>{L('强退/取消', 'Force cancel')}</Button>}
+            </td>
           </tr>)}</tbody>
         </table></div>}
       <More list={orders} />
     </section>
-    {selected && <OtpOrderDetail order={selected} onClose={() => setSelected(null)} />}
+    {selected && <OtpOrderDetail order={selected} onClose={() => setSelected(null)} onCancel={order => { setSelected(null); setCancelling(order); }} />}
+    {cancelling && <CancelOtpOrderModal order={cancelling} onClose={() => setCancelling(null)} onDone={res => {
+      setCancelling(null);
+      setNotice(L(`已强退接码订单 ${cancelling.orderNo}，退回 ${usd(res.refundedPoints)}。`, `Cancelled OTP order ${cancelling.orderNo}; refunded ${usd(res.refundedPoints)}.`));
+      orders.reload();
+      summary.reload();
+    }} />}
   </>;
 }
 
-function OtpOrderDetail({ order, onClose }: { order: OwnlineAdminOtpOrder; onClose: () => void }) {
+function OtpOrderDetail({ order, onClose, onCancel }: { order: OwnlineAdminOtpOrder; onClose: () => void; onCancel: (order: OwnlineAdminOtpOrder) => void }) {
   const status = OTP_STATUS[order.status];
-  return <Modal title={order.orderNo} desc={L('一次性接码订单', 'One-time code order')} onClose={onClose} footer={<Button variant="ghost" autoFocus onClick={onClose}>{L('关闭', 'Close')}</Button>}>
+  return <Modal title={order.orderNo} desc={L('一次性接码订单', 'One-time code order')} onClose={onClose}
+    footer={<>{order.status === 'WAITING' && <Button variant="danger" onClick={() => onCancel(order)}>{L('强退/取消并退费', 'Force cancel & refund')}</Button>}<Button variant="ghost" autoFocus onClick={onClose}>{L('关闭', 'Close')}</Button></>}>
     <dl className="ol-kv">
       <dt>{L('平台', 'Platform')}</dt><dd>{order.platformName}</dd>
       <dt>{L('号码', 'Number')}</dt><dd className="oc-mono">{formatPhone(order.number)}</dd>
@@ -261,6 +274,36 @@ function OtpOrderDetail({ order, onClose }: { order: OwnlineAdminOtpOrder; onClo
       <dt>{L('验证码接收时间', 'Code received')}</dt><dd className="oc-mono">{formatTime(order.codeReceivedAt)}</dd>
       <dt>{L('等码截止时间', 'Code deadline')}</dt><dd className="oc-mono">{formatTime(order.expiresAt)}</dd>
     </dl>
+  </Modal>;
+}
+
+function CancelOtpOrderModal({ order, onClose, onDone }: {
+  order: OwnlineAdminOtpOrder;
+  onClose: () => void;
+  onDone: (res: Awaited<ReturnType<typeof api.cancelAdminOtpOrder>>) => void;
+}) {
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const submit = async () => {
+    if (busy || reason.trim().length < 3) return;
+    setBusy(true); setError(null);
+    try {
+      const res = await api.cancelAdminOtpOrder(order.id, reason.trim());
+      onDone(res);
+    } catch (failure) { setError(failure); setBusy(false); }
+  };
+  return <Modal title={L(`强退接码订单 ${order.orderNo}`, `Force-cancel OTP order ${order.orderNo}`)} desc={`${order.platformName} · ${formatPhone(order.number)}`} seal="退"
+    onClose={() => { if (!busy) onClose(); }}
+    footer={<><Button variant="ghost" disabled={busy} onClick={onClose}>{L('取消', 'Cancel')}</Button>
+      <Button variant="danger" disabled={busy || reason.trim().length < 3} onClick={() => void submit()}>{busy ? L('处理中…', 'Cancelling…') : L('确认强退并退费', 'Confirm cancel & refund')}</Button></>}>
+    <div className="ol-stack">
+      <Notice tone="warn">{L(`将把此 WAITING 接码订单强制结束为 FAILED，并把 ${usd(order.points)} 原路退回买家余额，同时释放号码等待占用。`, `Force-terminates this WAITING order as FAILED, refunds ${usd(order.points)} to the buyer, and releases the number lock.`)}</Notice>
+      <Field label={L('原因（至少 3 个字，记入审计）', 'Reason (min 3 chars, audited)')}>
+        <textarea className="ol-textarea" rows={2} maxLength={500} value={reason} placeholder={L('例如：上游收不到码 / 买家反馈异常', 'e.g. upstream SMS timeout / buyer support request')} onChange={e => setReason(e.target.value)} />
+      </Field>
+      {error ? <Notice tone="bad">{errorText(error)}</Notice> : null}
+    </div>
   </Modal>;
 }
 

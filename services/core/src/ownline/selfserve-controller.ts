@@ -6,10 +6,12 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import {
   ownlineAdminOfficialPlanInputSchema, ownlineAdminOfficialTermPricingInputSchema,
-  ownlineAgentBuyersQuerySchema, ownlineAgentOpenShopInputSchema, ownlineAgentPlanInputSchema, ownlineAgentPointsInputSchema,
+  ownlineAgentBuyerLedgerQuerySchema, ownlineAgentBuyersQuerySchema, ownlineAgentOpenShopInputSchema,
+  ownlineAgentOrdersQuerySchema, ownlineAgentPlanInputSchema, ownlineAgentPointsInputSchema,
   ownlineDomainInputSchema, ownlineListingInputSchema, ownlinePlanDaysSchema, ownlinePlanDurationInputSchema, ownlineReasonInputSchema,
   ownlineShopAssetKindSchema,
-  type OwnlineAgentOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentPointsInput, type OwnlineListingInput,
+  type OwnlineAgentBuyerLedgerQuery, type OwnlineAgentBuyersQuery, type OwnlineAgentOpenShopInput,
+  type OwnlineAgentOrdersQuery, type OwnlineAgentPlanInput, type OwnlineAgentPointsInput, type OwnlineListingInput,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
@@ -118,8 +120,19 @@ export class OwnlineAgentSelfServeController {
   }
 
   @Get('buyers')
-  async buyerList(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlineAgentBuyersQuerySchema)) query: { search?: string }) {
-    return { data: await this.buyers.list(request.user, query.search) };
+  async buyerList(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlineAgentBuyersQuerySchema)) query: OwnlineAgentBuyersQuery) {
+    return { data: await this.buyers.list(request.user, query) };
+  }
+
+  @Get('buyers/:id/ledger')
+  async buyerLedger(@Req() request: SessionRequest, @Param('id', uuid) id: string,
+    @Query(new SchemaPipe(ownlineAgentBuyerLedgerQuerySchema)) query: OwnlineAgentBuyerLedgerQuery) {
+    return { data: await this.buyers.ledger(request.user, id, query) };
+  }
+
+  @Get('orders')
+  async orderList(@Req() request: SessionRequest, @Query(new SchemaPipe(ownlineAgentOrdersQuerySchema)) query: OwnlineAgentOrdersQuery) {
+    return { data: await this.buyers.orders(request.user, query) };
   }
 
   @Post('buyers/:id/points')

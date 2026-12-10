@@ -7,16 +7,19 @@ import {
   type OwnlineAgentNumbersSummaryResponse,
   type OwnlineNumberStatus,
   type OwnlineUnavailableReason,
+  type OwnlineUpstreamHealth,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
+import { herosmsReservedSql } from './commerce-common.js';
 
 type AgentIdentity = { id: string; authKind: 'LOCAL' | 'PINCLODE'; agentId: string | null };
 type ConnectionInfo = { id: string; problem: string | null; last_synced_at: Date | null };
 type NumberRow = {
   id: string; phone_number: string; area: string | null; status: OwnlineNumberStatus;
   lease_expires_at: Date | null; resource_status: string | null; source_missing: boolean;
+  manual_hold: boolean; upstream_health: OwnlineUpstreamHealth;
   resource_expires_at: Date | null; listed: boolean; owner_public_no: string | null;
 };
 type SummaryRow = {
@@ -27,12 +30,23 @@ type SummaryRow = {
 const agentNumbersCte = `WITH agent_numbers AS (
   SELECT n.id, n.phone_number,
     CASE WHEN n.phone_number ~ '^\\+1[2-9]\\d{2}' THEN substring(n.phone_number FROM 3 FOR 3) ELSE NULL END AS area,
-    n.resource_status, n.source_missing, n.resource_expires_at, n.created_at,
+    n.resource_status, n.source_missing, n.manual_hold, n.resource_expires_at, n.created_at,
+    CASE
+      WHEN EXISTS (SELECT 1 FROM pc_connection_issues pci WHERE pci.number_id=n.id AND pci.resolved_at IS NULL AND pci.kind='ACCOUNT_CONFLICT') THEN 'CONFLICT'
+      WHEN n.source_missing THEN 'MISSING'
+      WHEN n.resource_status NOT IN ('ONLINE','LOCAL') THEN 'OFFLINE'
+      WHEN n.resource_expires_at IS NOT NULL AND n.resource_expires_at<=now() THEN 'EXPIRED'
+      ELSE 'HEALTHY'
+    END AS upstream_health,
     CASE WHEN lease.status='ACTIVE' THEN 'LEASED'
       WHEN lease.status='HELD' THEN 'HELD'
       WHEN release.id IS NOT NULL THEN 'PENDING'
       WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
-      WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) THEN 'AVAILABLE'
+      WHEN n.resource_status IN ('ONLINE','LOCAL') AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
+        AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
+        AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
+        AND NOT ${herosmsReservedSql('n.id')}
+        THEN 'AVAILABLE'
       ELSE 'UNAVAILABLE' END AS status,
     CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at,
     CASE WHEN lease.status IN ('ACTIVE','HELD') THEN owner.public_no::text ELSE NULL END AS owner_public_no,
@@ -60,6 +74,10 @@ function mapNumber(row: NumberRow) {
     pcExpiresAt: row.resource_expires_at?.toISOString() ?? null,
     listed: row.listed,
     ownerPublicNo: row.owner_public_no === null ? null : `U${row.owner_public_no}`,
+    sourceMissing: row.source_missing,
+    resourceStatus: row.resource_status,
+    manualHold: row.manual_hold,
+    upstreamHealth: row.upstream_health,
   };
 }
 
@@ -88,29 +106,28 @@ export class OwnlineAgentInventory {
   }
 
   private async loadSummary(client: Pick<PoolClient, 'query'>, connectionId: string): Promise<OwnlineAgentNumbersSummary> {
-    const [{ rows: [agg] }, { rows: areaRows }] = await Promise.all([
-      client.query<SummaryRow>(`${agentNumbersCte}
-        SELECT count(*)::int AS total,
-          count(*) FILTER (WHERE status='AVAILABLE')::int AS available,
-          count(*) FILTER (WHERE status='LOCKED')::int AS locked,
-          count(*) FILTER (WHERE status='LEASED')::int AS leased,
-          count(*) FILTER (WHERE status='HELD')::int AS held,
-          count(*) FILTER (WHERE status='PENDING')::int AS pending,
-          count(*) FILTER (WHERE status='UNAVAILABLE')::int AS unavailable,
-          count(*) FILTER (WHERE listed)::int AS listed_count,
-          count(*) FILTER (WHERE status='AVAILABLE' AND NOT listed)::int AS unlisted_available_count,
-          count(*) FILTER (WHERE ${soonPredicate})::int AS expiring_soon,
-          count(*) FILTER (WHERE ${pcExpiringPredicate})::int AS pc_expiring_soon
-        FROM agent_numbers`, [connectionId]),
-      client.query<{ area: string; total: number; available: number }>(`${agentNumbersCte}
-        SELECT COALESCE(area, '—') AS area,
-          count(*)::int AS total,
-          count(*) FILTER (WHERE status='AVAILABLE')::int AS available
-        FROM agent_numbers
-        GROUP BY 1
-        ORDER BY count(*) DESC, 1 ASC
-        LIMIT 12`, [connectionId]),
-    ]);
+    const { rows: [agg] } = await client.query<SummaryRow>(`${agentNumbersCte}
+      SELECT count(*)::int AS total,
+        count(*) FILTER (WHERE status='AVAILABLE')::int AS available,
+        count(*) FILTER (WHERE status='LOCKED')::int AS locked,
+        count(*) FILTER (WHERE status='LEASED')::int AS leased,
+        count(*) FILTER (WHERE status='HELD')::int AS held,
+        count(*) FILTER (WHERE status='PENDING')::int AS pending,
+        count(*) FILTER (WHERE status='UNAVAILABLE')::int AS unavailable,
+        count(*) FILTER (WHERE listed)::int AS listed_count,
+        count(*) FILTER (WHERE status='AVAILABLE' AND NOT listed)::int AS unlisted_available_count,
+        count(*) FILTER (WHERE ${soonPredicate})::int AS expiring_soon,
+        count(*) FILTER (WHERE ${pcExpiringPredicate})::int AS pc_expiring_soon
+      FROM agent_numbers`, [connectionId]);
+    const { rows: areaRows } = await client.query<{ area: string; total: number; available: number }>(`${agentNumbersCte}
+      SELECT area,
+        count(*)::int AS total,
+        count(*) FILTER (WHERE status='AVAILABLE')::int AS available
+      FROM agent_numbers
+      WHERE area IS NOT NULL
+      GROUP BY 1
+      ORDER BY count(*) DESC, 1 ASC
+      LIMIT 12`, [connectionId]);
     return {
       total: agg?.total ?? 0,
       counts: {
@@ -167,6 +184,8 @@ export class OwnlineAgentInventory {
       };
       if (query.status === 'SOON') clauses.push(`(${soonPredicate})`);
       else if (query.status) add('status=?', query.status);
+      if (query.upstreamHealth === 'ISSUE') clauses.push(`upstream_health<>'HEALTHY'`);
+      else if (query.upstreamHealth === 'HEALTHY') clauses.push(`upstream_health='HEALTHY'`);
       if (query.area) add('area=?', query.area);
       if (query.listed === 'true') clauses.push('listed');
       else if (query.listed === 'false') clauses.push('NOT listed');
@@ -182,21 +201,20 @@ export class OwnlineAgentInventory {
       const limitParam = `$${values.length + 1}`;
       const offsetParam = `$${values.length + 2}`;
 
-      const [summary, countRes, pageRes, selectedRes] = await Promise.all([
-        this.loadSummary(client, connection.id),
-        client.query<{ total: number }>(`${agentNumbersCte} SELECT count(*)::int AS total FROM agent_numbers ${whereSql}`, values),
-        client.query<NumberRow>(`${agentNumbersCte}
-          SELECT id,phone_number,area,resource_status,source_missing,resource_expires_at,status,lease_expires_at,owner_public_no,listed
-          FROM agent_numbers ${whereSql}
-          ORDER BY ${orderBy}
-          LIMIT ${limitParam} OFFSET ${offsetParam}`,
-        [...values, query.pageSize, (query.page - 1) * query.pageSize]),
-        query.numberId
-          ? client.query<NumberRow>(`${agentNumbersCte}
-              SELECT id,phone_number,area,resource_status,source_missing,resource_expires_at,status,lease_expires_at,owner_public_no,listed
-              FROM agent_numbers WHERE id=$2 LIMIT 1`, [connection.id, query.numberId])
-          : Promise.resolve({ rows: [] as NumberRow[] }),
-      ]);
+      const summary = await this.loadSummary(client, connection.id);
+      const countRes = await client.query<{ total: number }>(
+        `${agentNumbersCte} SELECT count(*)::int AS total FROM agent_numbers ${whereSql}`, values);
+      const pageRes = await client.query<NumberRow>(`${agentNumbersCte}
+        SELECT id,phone_number,area,resource_status,source_missing,manual_hold,upstream_health,resource_expires_at,status,lease_expires_at,owner_public_no,listed
+        FROM agent_numbers ${whereSql}
+        ORDER BY ${orderBy}
+        LIMIT ${limitParam} OFFSET ${offsetParam}`,
+      [...values, query.pageSize, (query.page - 1) * query.pageSize]);
+      const selectedRes = query.numberId
+        ? await client.query<NumberRow>(`${agentNumbersCte}
+            SELECT id,phone_number,area,resource_status,source_missing,manual_hold,upstream_health,resource_expires_at,status,lease_expires_at,owner_public_no,listed
+            FROM agent_numbers WHERE id=$2 LIMIT 1`, [connection.id, query.numberId])
+        : { rows: [] as NumberRow[] };
       const totalItems = countRes.rows[0]?.total ?? 0;
       const selected = selectedRes.rows[0];
       return {
@@ -246,6 +264,7 @@ export class OwnlineAgentInventory {
 /** Mirrors the AVAILABLE predicate above (an unknown PC expiry is sellable); order: missing, offline, expired. */
 function unavailableReason(row: NumberRow): OwnlineUnavailableReason {
   if (row.source_missing) return 'MISSING';
-  if (row.resource_status !== 'ONLINE') return 'OFFLINE';
-  return 'EXPIRED';
+  if (row.resource_status !== 'ONLINE' && row.resource_status !== 'LOCAL') return 'OFFLINE';
+  if (row.resource_expires_at && row.resource_expires_at.getTime() <= Date.now()) return 'EXPIRED';
+  return 'OFFLINE';
 }

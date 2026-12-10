@@ -39,6 +39,7 @@ export async function completeSnapshotTasks(client: PoolClient, connection: Conn
        WHERE i.connection_id=$1 AND i.resolved_at IS NULL AND ($3::text IS NULL OR b.external_project_id=$3)`,
     [connection.id, connection.provider, task.external_project_id]);
     for (const issue of issues) {
+      if (issue.kind === 'ACCOUNT_CONFLICT') continue;
       if (!issue.external_number_id) continue;
       const conflictType = issue.kind === 'SOURCE_MISSING' ? 'RESOURCE_MISSING' : issue.kind === 'RESOURCE_EXPIRED' ? 'RESOURCE_EXPIRED' : 'RESOURCE_UNAVAILABLE';
       const target = task.scope_kind === 'PROJECT'

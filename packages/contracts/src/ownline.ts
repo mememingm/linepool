@@ -227,6 +227,8 @@ export const ownlineOrdersPageSchema = page(ownlineOrderSchema);
 export type OwnlineOrdersPage = z.infer<typeof ownlineOrdersPageSchema>;
 
 // ---------------------------------------------------------------- leases (session)
+export const ownlineUpstreamHealthSchema = z.enum(['HEALTHY', 'MISSING', 'OFFLINE', 'EXPIRED', 'CONFLICT']);
+export type OwnlineUpstreamHealth = z.infer<typeof ownlineUpstreamHealthSchema>;
 /** ACTIVE: in a paid period. HELD: expired, renewable for OWNLINE_HOLD_DAYS (P7). RELEASED: past the hold; history only (P8). */
 export const ownlineLeaseStatusSchema = z.enum(['ACTIVE', 'HELD', 'RELEASED']);
 export const ownlineLeaseSchema = z.object({
@@ -235,6 +237,8 @@ export const ownlineLeaseSchema = z.object({
   quota: ownlineQuotaSchema, unread: z.number().int().nonnegative(),
   /** Messages received in this lease's periods, read or not: grows on every arrival (a change signal that reading elsewhere cannot hide). */
   messageCount: z.number().int().nonnegative().default(0),
+  upstreamHealth: ownlineUpstreamHealthSchema.optional(),
+  sourceMissing: z.boolean().optional(),
 });
 export type OwnlineLease = z.infer<typeof ownlineLeaseSchema>;
 /** GET /api/ownline/leases */
@@ -369,9 +373,14 @@ export const ownlineRechargeQuerySchema = rechargeQuerySchema;
 export type OwnlineRechargeQuery = z.infer<typeof ownlineRechargeQuerySchema>;
 export const ownlineAdminRechargeQuerySchema = rechargeQuerySchema.extend({
   paymentMethod: ownlineRechargePaymentMethodSchema.optional(),
+  channel: ownlineRechargePaymentMethodSchema.optional(),
   manualReview: z.enum(['true', 'false']).transform(value => value === 'true').optional(),
 });
 export type OwnlineAdminRechargeQuery = z.infer<typeof ownlineAdminRechargeQuerySchema>;
+export const ownlineAdminRechargeResolveInputSchema = z.strictObject({
+  note: z.string().trim().min(2).max(500),
+});
+export type OwnlineAdminRechargeResolveInput = z.infer<typeof ownlineAdminRechargeResolveInputSchema>;
 
 /**
  * Card surcharge (2026-12-04): the buyer pays the card processing fee on top, so the credit stays the amount chosen and
@@ -472,7 +481,12 @@ export type OwnlineUnavailableReason = z.infer<typeof ownlineUnavailableReasonSc
 export const ownlineAgentNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema.nullable(), status: ownlineNumberStatusSchema, leaseExpiresAt: timestamp.nullable(),
   unavailableReason: ownlineUnavailableReasonSchema.nullable(), pcExpiresAt: timestamp.nullable(), listed: z.boolean(),
   /** The current owner's public user number (U100053) while the number is leased or held; never their email or name. */
-  ownerPublicNo: z.string().nullable() });
+  ownerPublicNo: z.string().nullable(),
+  sourceMissing: z.boolean().optional(),
+  resourceStatus: z.string().nullable().optional(),
+  manualHold: z.boolean().optional(),
+  upstreamHealth: ownlineUpstreamHealthSchema.optional(),
+});
 export const ownlineAgentNumberAreaSummarySchema = z.object({
   area: z.string(),
   total: z.number().int().nonnegative(),
@@ -492,6 +506,7 @@ export const ownlineAgentNumbersQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(50),
   status: z.union([ownlineNumberStatusSchema, z.literal('SOON')]).optional(),
+  upstreamHealth: z.enum(['ISSUE', 'HEALTHY']).optional(),
   area: ownlineAreaCodeSchema.optional(),
   listed: z.enum(['true', 'false']).optional(),
   soldOnly: z.enum(['true', 'false']).optional(),
@@ -593,11 +608,72 @@ export const ownlineListingInputSchema = z.strictObject({ numberIds: z.array(uui
 export type OwnlineListingInput = z.infer<typeof ownlineListingInputSchema>;
 
 /** GET /api/ownline/agent/buyers?search= ; POST /api/ownline/agent/buyers/:id/points (Idempotency-Key). */
-export const ownlineAgentBuyerSchema = z.object({ id: uuid, email: z.string(), displayName: z.string(), balance: z.number().int(), createdAt: timestamp,
-  canAdjustPoints: z.boolean() });
+export const ownlineAgentBuyerSchema = z.object({ id: uuid, publicNo: z.string().optional(), email: z.string(), displayName: z.string(), balance: z.number().int(), createdAt: timestamp,
+  canAdjustPoints: z.boolean(), activeLeases: z.number().int().nonnegative().optional() });
 export type OwnlineAgentBuyer = z.infer<typeof ownlineAgentBuyerSchema>;
-export const ownlineAgentBuyersSchema = z.object({ items: z.array(ownlineAgentBuyerSchema) });
-export const ownlineAgentBuyersQuerySchema = z.strictObject({ search: z.string().trim().max(120).optional() });
+export const ownlineAgentBuyersSchema = z.object({ items: z.array(ownlineAgentBuyerSchema), pagination: paginationSchema.optional() });
+export const ownlineAgentBuyersQuerySchema = z.object({
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type OwnlineAgentBuyersQuery = z.infer<typeof ownlineAgentBuyersQuerySchema>;
+export const ownlineAgentBuyerLedgerQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type OwnlineAgentBuyerLedgerQuery = z.infer<typeof ownlineAgentBuyerLedgerQuerySchema>;
+export const ownlineAgentBuyerLedgerEntrySchema = z.object({
+  id: uuid,
+  type: z.string(),
+  delta: z.number().int(),
+  balanceAfter: z.number().int(),
+  description: z.string(),
+  reason: z.string().nullable(),
+  createdAt: timestamp,
+});
+export type OwnlineAgentBuyerLedgerEntry = z.infer<typeof ownlineAgentBuyerLedgerEntrySchema>;
+export const ownlineAgentOrdersQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+  kind: ownlineOrderKindSchema.optional(),
+  search: z.string().trim().max(80).optional(),
+});
+export type OwnlineAgentOrdersQuery = z.infer<typeof ownlineAgentOrdersQuerySchema>;
+export const ownlineAgentOrderItemSchema = z.object({
+  id: uuid,
+  orderNo: ownlineOrderNoSchema,
+  kind: ownlineOrderKindSchema,
+  status: ownlineOrderStatusSchema,
+  number: ownlinePhoneSchema,
+  leaseId: uuid.nullable(),
+  planDays: ownlinePlanDaysSchema.nullable(),
+  packSize: ownlinePackSizeSchema.nullable(),
+  points: z.number().int().nonnegative(),
+  buyerPublicNo: z.string(),
+  createdAt: timestamp,
+  expiresAt: timestamp.nullable(),
+});
+export type OwnlineAgentOrderItem = z.infer<typeof ownlineAgentOrderItemSchema>;
+export const ownlineAgentActiveLeaseItemSchema = z.object({
+  leaseId: uuid,
+  numberId: uuid,
+  number: ownlinePhoneSchema,
+  status: z.enum(['ACTIVE', 'HELD']),
+  buyerPublicNo: z.string(),
+  startedAt: timestamp,
+  expiresAt: timestamp,
+  holdUntil: timestamp,
+  sourceMissing: z.boolean(),
+  upstreamHealth: ownlineUpstreamHealthSchema,
+});
+export type OwnlineAgentActiveLeaseItem = z.infer<typeof ownlineAgentActiveLeaseItemSchema>;
+export const ownlineAgentOrdersResponseSchema = z.object({
+  items: z.array(ownlineAgentOrderItemSchema),
+  pagination: paginationSchema,
+  activeLeases: z.array(ownlineAgentActiveLeaseItemSchema),
+});
+export type OwnlineAgentOrdersResponse = z.infer<typeof ownlineAgentOrdersResponseSchema>;
 export const ownlineAgentPointsInputSchema = z.strictObject({ delta: z.number().int().min(-100000).max(100000).refine(value => value !== 0), reason: z.string().trim().min(2).max(200) });
 export type OwnlineAgentPointsInput = z.infer<typeof ownlineAgentPointsInputSchema>;
 export const ownlineAgentPointsResultSchema = z.object({ balance: z.number().int(), delta: z.number().int() });
@@ -715,16 +791,86 @@ export const ownlineAdminOverviewSchema = z.object({
   kinds: ownlineAdminOrderKindMixSchema.optional(),
 });
 export type OwnlineAdminOverview = z.infer<typeof ownlineAdminOverviewSchema>;
-export const ownlineAdminNumbersQuerySchema = ownlinePageQuerySchema.extend({ status: ownlineNumberStatusSchema.optional(), search: z.string().trim().max(40).optional() });
+export const ownlineAdminNumbersQuerySchema = ownlinePageQuerySchema.extend({
+  status: ownlineNumberStatusSchema.optional(),
+  upstreamHealth: z.enum(['ISSUE', 'HEALTHY', 'MISSING', 'OFFLINE', 'EXPIRED', 'CONFLICT']).optional(),
+  search: z.string().trim().max(40).optional(),
+});
 export const ownlineAdminNumberSchema = z.object({
   id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema.nullable(), status: ownlineNumberStatusSchema,
   shop: z.string().nullable(), owner: z.object({ publicNo: z.string(), displayName: z.string() }).nullable(),
   leaseExpiresAt: timestamp.nullable(), releasedAt: timestamp.nullable(), relistAvailableAt: timestamp.nullable(),
+  sourceMissing: z.boolean().optional(),
+  resourceStatus: z.string().optional(),
+  manualHold: z.boolean().optional(),
+  holdReason: z.string().nullable().optional(),
+  pcExpiresAt: timestamp.nullable().optional(),
+  upstreamHealth: ownlineUpstreamHealthSchema.optional(),
+  openIssueCount: z.number().int().nonnegative().optional(),
+  leaseId: uuid.nullable().optional(),
+  shopId: uuid.nullable().optional(),
+  connectionId: uuid.optional(),
+  listed: z.boolean().optional(),
 });
 export type OwnlineAdminNumber = z.infer<typeof ownlineAdminNumberSchema>;
 export const ownlineAdminNumbersPageSchema = page(ownlineAdminNumberSchema);
 /** POST /api/ownline/admin/numbers/:id/relist — only PENDING, only after OWNLINE_RESALE_COOLDOWN_DAYS (P8). */
 export const ownlineReasonInputSchema = z.strictObject({ reason: z.string().trim().min(3).max(500) });
+export const ownlineOptionalReasonInputSchema = z.strictObject({ reason: z.string().trim().max(500).optional() });
+export const ownlineAdminUserStatusInputSchema = z.strictObject({
+  status: z.enum(['ACTIVE', 'DISABLED']),
+  reason: z.string().trim().min(3).max(500),
+});
+export type OwnlineAdminUserStatusInput = z.infer<typeof ownlineAdminUserStatusInputSchema>;
+export const ownlineAdminNumberHoldInputSchema = z.strictObject({
+  hold: z.boolean(),
+  reason: z.string().trim().min(3).max(500),
+});
+export type OwnlineAdminNumberHoldInput = z.infer<typeof ownlineAdminNumberHoldInputSchema>;
+export const ownlineAdminTerminateRefundInputSchema = z.strictObject({
+  reason: z.string().trim().min(3).max(500),
+  refundMode: z.enum(['PRO_RATA', 'FULL', 'NONE']),
+});
+export type OwnlineAdminTerminateRefundInput = z.infer<typeof ownlineAdminTerminateRefundInputSchema>;
+export const ownlineAdminSwapNumberInputSchema = z.strictObject({
+  targetNumberId: uuid,
+  reason: z.string().trim().min(3).max(500),
+});
+export type OwnlineAdminSwapNumberInput = z.infer<typeof ownlineAdminSwapNumberInputSchema>;
+export const ownlineAdminRehomeNumberInputSchema = z.strictObject({
+  targetConnectionId: uuid,
+  reason: z.string().trim().min(3).max(500),
+});
+export type OwnlineAdminRehomeNumberInput = z.infer<typeof ownlineAdminRehomeNumberInputSchema>;
+export const ownlineAdminAuditQuerySchema = z.object({
+  action: z.string().trim().max(120).optional(),
+  actorId: uuid.optional(),
+  targetType: z.string().trim().max(64).optional(),
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+});
+export type OwnlineAdminAuditQuery = z.infer<typeof ownlineAdminAuditQuerySchema>;
+export const ownlineAdminAuditItemSchema = z.object({
+  id: uuid,
+  actorId: uuid,
+  actorName: z.string(),
+  actorEmail: z.string(),
+  action: z.string(),
+  targetId: z.string(),
+  targetType: z.string(),
+  reason: z.string(),
+  beforeData: z.unknown().nullable(),
+  afterData: z.unknown().nullable(),
+  createdAt: timestamp,
+});
+export type OwnlineAdminAuditItem = z.infer<typeof ownlineAdminAuditItemSchema>;
+export const ownlineAdminAuditPageSchema = z.object({
+  items: z.array(ownlineAdminAuditItemSchema),
+  pagination: paginationSchema,
+  actions: z.array(z.string()),
+});
+export type OwnlineAdminAuditPage = z.infer<typeof ownlineAdminAuditPageSchema>;
 export const ownlineAdminOrdersQuerySchema = ownlinePageQuerySchema.extend({ search: z.string().trim().max(40).optional(), kind: ownlineOrderKindSchema.optional() });
 export const ownlineAdminOrdersPageSchema = page(ownlineOrderSchema.extend({ buyer: z.string() }));
 export const ownlineAdminStockOrdersSchema = z.object({ items: z.array(ownlineStockOrderSchema.extend({ agent: z.string() })) });
@@ -734,12 +880,18 @@ export const ownlineAdminUserSchema = z.object({
 });
 export const ownlineAdminUsersQuerySchema = ownlinePageQuerySchema.extend({ search: z.string().trim().max(120).optional() });
 export const ownlineAdminUsersPageSchema = page(ownlineAdminUserSchema);
-/** POST /api/ownline/admin/users/:id/points-grant (Idempotency-Key) — beta only, ADMIN_POINTS_GRANT_ENABLED. */
-export const ownlinePointsGrantInputSchema = z.strictObject({ points: z.number().int().min(1).max(100000), reason: z.string().trim().min(3).max(500) });
+/** POST /api/ownline/admin/users/:id/points-grant (Idempotency-Key) — positive bonus grant or negative clawback adjustment. */
+export const ownlinePointsGrantInputSchema = z.strictObject({
+  points: z.number().int().min(-100000).max(100000).refine(value => value !== 0, 'Points must be non-zero'),
+  reason: z.string().trim().min(3).max(500),
+});
 export const ownlinePointsGrantResultSchema = z.object({ balance: z.number().int(), points: z.number().int() });
 export const ownlineAdminShopSchema = z.object({
   id: uuid, slug: z.string().nullable(), kind: z.enum(['OFFICIAL', 'AGENT']), status: z.enum(['ACTIVE', 'SUSPENDED']),
   agent: z.string(), name: z.string().nullable(), available: z.number().int(), createdAt: timestamp,
+  shopHost: z.string().nullable().optional(),
+  primaryHost: z.string().nullable().optional(),
+  connectionId: uuid.optional(),
 });
 export const ownlineAdminShopsSchema = z.object({ items: z.array(ownlineAdminShopSchema), agents: z.array(z.object({ id: uuid, name: z.string(), hasShop: z.boolean() })) });
 /** POST /api/ownline/admin/shops ; POST /api/ownline/admin/shops/:id/suspend { reason } */
@@ -1127,7 +1279,7 @@ export const ownlineAppAnalyticsTimelineQuerySchema = z.strictObject({
 // Admin User 360° Insights, Cohort Retention, Number Utilization & OTP Performance
 export const ownlineAdminInsightsUsersQuerySchema = z.strictObject({
   search: z.string().trim().max(120).optional(),
-  segment: z.enum(['all', 'active_lease', 'zero_sms_lease', 'trial_unpaid', 'has_balance', 'active_7d', 'has_app', 'expiring_soon']).default('all'),
+  segment: z.enum(['all', 'active_lease', 'zero_sms_lease', 'trial_unpaid', 'has_balance', 'active_7d', 'has_app', 'expiring_soon', 'disabled']).default('all'),
   sort: z.enum(['last_active', 'spend', 'joined', 'leases', 'sms']).default('last_active'),
   internal: z.enum(['exclude', 'include']).default('exclude'),
   tz: analyticsTzSchema,
@@ -1138,6 +1290,7 @@ export type OwnlineAdminInsightsUsersQuery = z.input<typeof ownlineAdminInsights
 
 export const ownlineAdminInsightsUserItemSchema = z.object({
   id: z.string(), publicNo: z.string(), email: z.string(), displayName: z.string(), status: z.string(),
+  accountStatus: z.string().optional(),
   shopId: z.string().nullable(), shopName: z.string(), internal: z.boolean(), createdAt: z.string(),
   balance: z.number().int(), bonusBalance: z.number().int(), cashRecharged: z.number().int(), totalSpend: z.number().int(),
   activeLeases: analyticsCount, totalLeases: analyticsCount, usedLeases: analyticsCount,

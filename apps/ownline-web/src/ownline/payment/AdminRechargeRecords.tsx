@@ -29,14 +29,19 @@ export function AdminRechargeRecords({ loadRecords, initialManualReview = false 
   const [status, setStatus] = useState<RechargeStatus | ''>('');
   const [paymentMethod, setPaymentMethod] = useState<'STRIPE' | 'USDT' | ''>('');
   const [manualReview, setManualReview] = useState(initialManualReview);
+  const [term, setTerm] = useState('');
   const [search, setSearch] = useState('');
+  useEffect(() => {
+    const t = window.setTimeout(() => { setSearch(term.trim()); setPage(1); }, 300);
+    return () => window.clearTimeout(t);
+  }, [term]);
   useEffect(() => {
     setManualReview(initialManualReview);
     setPage(1);
   }, [initialManualReview]);
   const records = useLoad(
     signal => loadRecords({
-      page, pageSize: 20, status, search: search.trim(),
+      page, pageSize: 20, status, search,
       ...(manualReview ? { manualReview: true } : {}),
       ...(paymentMethod ? { paymentMethod } : {}),
     }, signal),
@@ -58,7 +63,7 @@ export function AdminRechargeRecords({ loadRecords, initialManualReview = false 
           <option value="STRIPE">{L('Stripe 银行卡', 'Card (Stripe)')}</option>
           <option value="USDT">USDT (Epusdt)</option>
         </select></label>
-        <label className="ol-field" style={{ minWidth: 220, margin: 0 }}><span>{L('查找订单或用户', 'Find order or user')}</span><input className="ol-input" value={search} maxLength={120} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder={L('订单号、邮箱或姓名', 'Order no., email, or name')} /></label>
+        <label className="ol-field" style={{ minWidth: 220, margin: 0 }}><span>{L('查找订单或用户', 'Find order or user')}</span><input className="ol-input" value={term} maxLength={120} onChange={event => setTerm(event.target.value)} placeholder={L('订单号、邮箱或姓名', 'Order no., email, or name')} /></label>
         <label className="ol-row" style={{ gap: 6, fontSize: 13, cursor: 'pointer', alignSelf: 'flex-end', paddingBottom: 8 }}>
           <input type="checkbox" checked={manualReview} onChange={event => { setManualReview(event.target.checked); setPage(1); }} />
           <span>{L('仅看待复核 / 拒付异常（全库服务端筛选）', 'Manual review / disputes only (server-side)')}</span>

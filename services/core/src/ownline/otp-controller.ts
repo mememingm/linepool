@@ -3,6 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import {
   ownlineAdminOtpOrdersQuerySchema, ownlineAdminOtpPlatformInputSchema, ownlineOtpOrderInputSchema, ownlineOtpOrdersQuerySchema, ownlineOtpPlatformIdSchema,
+  ownlineReasonInputSchema,
   type OwnlineAdminOtpPlatformInput, type OwnlineOtpOrderInput,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
@@ -90,5 +91,11 @@ export class OwnlineAdminOtpController {
   async update(@Req() request: SessionRequest, @Param('id', new SchemaPipe(ownlineOtpPlatformIdSchema)) id: string,
     @Body(new SchemaPipe(ownlineAdminOtpPlatformInputSchema)) input: OwnlineAdminOtpPlatformInput) {
     return { data: await this.otp.updatePlatform(request.user.id, id, input) };
+  }
+
+  @Post('orders/:id/cancel')
+  async cancelOrder(@Req() request: SessionRequest, @Param('id', new SchemaPipe(z.uuid())) id: string,
+    @Body(new SchemaPipe(ownlineReasonInputSchema)) input: { reason: string }) {
+    return { data: await this.otp.adminCancelOrder(request.user.id, id, input.reason) };
   }
 }

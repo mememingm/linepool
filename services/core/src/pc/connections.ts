@@ -335,14 +335,90 @@ export class PcConnections {
       LEFT JOIN agents g ON g.id=ua.agent_id LEFT JOIN users u ON u.id=g.user_id
       WHERE ua.storefront_id=$1 AND NOT ua.historical_only
       ORDER BY ua.owner_kind DESC,ua.created_at,ua.id`, [this.environment.siteId]);
-    return rows.map(row => ({ ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
-      pollingPauseReason: row.polling_pause_reason, agentName: row.agent_name }));
+    const ids = rows.map(row => row.id);
+    type IssueRow = {
+      connection_id: string; number_id: string; phone_number: string; kind: string;
+      first_seen_at: Date; last_seen_at: Date; details: unknown | null; lease_status: string | null;
+    };
+    let issueRows: IssueRow[] = [];
+    if (ids.length > 0) {
+      const leaseJoin = this.environment.siteId === 'ownline'
+        ? `LEFT JOIN ownline_leases l ON l.number_id=i.number_id AND l.status IN ('ACTIVE','HELD')`
+        : '';
+      const leaseCol = leaseJoin ? 'l.status AS lease_status' : 'NULL::text AS lease_status';
+      try {
+        const res = await this.db.query<IssueRow>(
+          `SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at,i.details,${leaseCol}
+            FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id ${leaseJoin}
+            WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
+            ORDER BY i.last_seen_at DESC,i.number_id`, [ids]);
+        issueRows = res.rows;
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
+        if (code === '42703') {
+          const res = await this.db.query<IssueRow>(
+            `SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at,NULL::jsonb AS details,${leaseCol}
+              FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id ${leaseJoin}
+              WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
+              ORDER BY i.last_seen_at DESC,i.number_id`, [ids]);
+          issueRows = res.rows;
+        } else {
+          throw error;
+        }
+      }
+    }
+    const issuesByConn = new Map<string, Array<{
+      numberId: string; phoneNumber: string; kind: string; firstSeenAt: string; lastSeenAt: string;
+      details: unknown | null; leaseStatus: string | null;
+    }>>();
+    for (const issue of issueRows) {
+      const list = issuesByConn.get(issue.connection_id) ?? [];
+      list.push({
+        numberId: issue.number_id,
+        phoneNumber: issue.phone_number,
+        kind: issue.kind,
+        firstSeenAt: issue.first_seen_at.toISOString(),
+        lastSeenAt: issue.last_seen_at.toISOString(),
+        details: issue.details ?? null,
+        leaseStatus: issue.lease_status,
+      });
+      issuesByConn.set(issue.connection_id, list);
+    }
+    return rows.map(row => {
+      const openIssues = issuesByConn.get(row.id) ?? [];
+      return {
+        ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
+        pollingPauseReason: row.polling_pause_reason,
+        agentName: row.agent_name,
+        openIssueCount: openIssues.length,
+        openIssues,
+      };
+    });
   }
   async requestPoll(id: string) {
     this.requireModule();
-    const result = await this.db.query(`UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only`, [id, this.environment.siteId, this.environment.pcProvider]);
-    if (!result.rowCount) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
-    return { requested: true };
+    return this.db.transaction(async client => {
+      const { rows: [conn] } = await client.query<{ id: string; provider: string }>(
+        `UPDATE upstream_accounts SET next_poll_at=now()
+          WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only RETURNING id,provider`,
+        [id, this.environment.siteId, this.environment.pcProvider]);
+      if (!conn) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
+      let snapshotQueued = false;
+      if (this.environment.product === 'NUMBER_LEASE') {
+        const { rowCount: pending } = await client.query(
+          `SELECT 1 FROM provider_sync_tasks WHERE provider=$1 AND scope_kind='ACCOUNT'
+            AND upstream_account_id=$2 AND external_project_id IS NULL AND status IN ('PENDING','RUNNING')`,
+          [conn.provider, conn.id]);
+        if (!pending) {
+          await client.query(
+            `INSERT INTO provider_sync_tasks(provider,scope_kind,upstream_account_id,external_project_id,mode,status)
+              VALUES($1,'ACCOUNT',$2,NULL,'MANUAL','PENDING')`,
+            [conn.provider, conn.id]);
+          snapshotQueued = true;
+        }
+      }
+      return { requested: true, snapshotQueued };
+    });
   }
   /** Clears only the resumable scan cursor; completedThrough stays so old messages are not re-evaluated. */
   async resetMessageCheckpoint(actorId: string, id: string, reason: string) {

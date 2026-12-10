@@ -125,13 +125,28 @@ function EditModal({ item, onClose, onDone }: { item: AdminCampaign; onClose: ()
 function GiftBatches() {
   const list = useLoad(signal => api.adminGiftBatches(signal), []);
   const [creating, setCreating] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const download = async (batch: GiftBatch) => {
-    const codes = await api.giftBatchCodes(batch.id);
-    exportCsv(`gift-codes-${batch.name}`, [[L('兑换码', 'Code'), L('可用次数', 'Uses'), L('已用', 'Used')], ...codes.map(c => [c.code, String(c.maxUses), String(c.used)])]);
+    if (busyId) return;
+    setBusyId(batch.id); setError(null);
+    try {
+      const codes = await api.giftBatchCodes(batch.id);
+      const safeName = batch.name.replace(/[^\w\u4e00-\u9fa5-]+/g, '-').replace(/^-|-$/g, '') || batch.id.slice(0, 8);
+      exportCsv(`gift-codes-${safeName}.csv`, [[L('兑换码', 'Code'), L('可用次数', 'Uses'), L('已用', 'Used')], ...codes.map(c => [c.code, String(c.maxUses), String(c.used)])]);
+    } catch (cause) { setError(cause); }
+    finally { setBusyId(null); }
   };
-  const toggle = async (batch: GiftBatch) => { await api.setGiftBatch(batch.id, !batch.enabled); list.reload(); };
+  const toggle = async (batch: GiftBatch) => {
+    if (busyId) return;
+    setBusyId(batch.id); setError(null);
+    try { await api.setGiftBatch(batch.id, !batch.enabled); list.reload(); }
+    catch (cause) { setError(cause); }
+    finally { setBusyId(null); }
+  };
   return <div style={{ marginTop: 16 }}><Panel pad={false} title={L('兑换码批次', 'Gift code batches')}
     action={<Button size="sm" onClick={() => setCreating(true)}><Plus size={13} aria-hidden="true" />{L('新建批次', 'New batch')}</Button>}>
+    {error ? <div className="oc-panel-body"><Notice tone="bad">{errorText(error)}</Notice></div> : null}
     {list.error ? <ErrorBox error={list.error} onRetry={list.reload} /> : !list.data ? <SkeletonRows rows={3} />
       : !list.data.length ? <Empty icon={Ticket} title={L('还没有兑换码', 'No gift codes yet')} desc={L('新建一批：一码一用（适合代理代收微信/支付宝后发码），或一个共用码限次数（适合发群）。', 'Create a batch: single-use codes (e.g. for agents who take local payment and hand out codes), or one shared code with a use limit (for a channel).')} />
       : <table className="ol-table"><thead><tr><th>{L('批次', 'Batch')}</th><th>{L('面额', 'Value')}</th><th>{L('类型', 'Type')}</th><th style={{ textAlign: 'right' }}>{L('已用 / 总数', 'Used / total')}</th><th>{L('有效期', 'Expires')}</th><th>{L('状态', 'Status')}</th><th /></tr></thead>
@@ -143,8 +158,8 @@ function GiftBatches() {
           <td>{batch.expiresAt ? formatTime(batch.expiresAt) : L('长期', 'None')}</td>
           <td><Pill tone={batch.enabled ? 'ok' : 'mute'}>{batch.enabled ? L('可兑换', 'Open') : L('已停用', 'Disabled')}</Pill></td>
           <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-            <Button size="sm" variant="ghost" onClick={() => void download(batch)}><Download size={13} aria-hidden="true" />{L('导出', 'Export')}</Button>
-            <Button size="sm" variant="quiet" onClick={() => void toggle(batch)}>{batch.enabled ? L('停用', 'Disable') : L('启用', 'Enable')}</Button>
+            <Button size="sm" variant="ghost" disabled={busyId !== null} onClick={() => void download(batch)}><Download size={13} aria-hidden="true" />{busyId === batch.id ? L('处理中…', 'Working…') : L('导出', 'Export')}</Button>
+            <Button size="sm" variant="quiet" disabled={busyId !== null} onClick={() => void toggle(batch)}>{batch.enabled ? L('停用', 'Disable') : L('启用', 'Enable')}</Button>
           </td></tr>)}</tbody></table>}
   </Panel>
   {creating && <CreateBatch onClose={() => setCreating(false)} onDone={() => { setCreating(false); list.reload(); }} />}</div>;
@@ -160,17 +175,24 @@ function CreateBatch({ onClose, onDone }: { onClose: () => void; onDone: () => v
   const [expires, setExpires] = useState('');
   const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
   const points = centsFromInput(value);
+  const parsedCount = Number.parseInt(count, 10);
+  const parsedUses = Number.parseInt(uses, 10);
+  const trimmedCode = code.trim().toUpperCase();
+  const modeValid = shared
+    ? trimmedCode.length >= 6 && trimmedCode.length <= 24 && Number.isInteger(parsedUses) && parsedUses >= 1
+    : Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 5000;
+  const canSubmit = !state.busy && Boolean(name.trim()) && Boolean(points && points > 0) && modeValid;
   const submit = async () => {
-    if (!points) return;
+    if (!canSubmit || !points) return;
     setState({ busy: true });
     try {
       await api.createGiftBatch({ name: name.trim(), points, expiresAt: expires ? new Date(expires).toISOString() : null,
-        ...(shared ? { sharedCode: code.trim().toUpperCase(), maxUses: Number.parseInt(uses, 10) } : { count: Number.parseInt(count, 10) }) });
+        ...(shared ? { sharedCode: trimmedCode, maxUses: parsedUses } : { count: parsedCount }) });
       onDone();
     } catch (error) { setState({ busy: false, error }); }
   };
   return <Modal title={L('新建兑换码批次', 'New gift code batch')} desc={L('每个账号、每台手机对同一批次只能兑换一次。', 'Each account and phone can redeem a batch once.')} onClose={onClose}
-    footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={state.busy || !name.trim() || !points} onClick={() => void submit()}>{L('生成', 'Create')}</Button></>}>
+    footer={<><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={!canSubmit} onClick={() => void submit()}>{state.busy ? L('生成中…', 'Creating…') : L('生成', 'Create')}</Button></>}>
     <Field label={L('批次名称（如：TG 群 11 月、代理张三）', 'Batch name (e.g. TG group Nov, agent Zhang)')}><input className="ol-input" value={name} maxLength={80} onChange={event => setName(event.target.value)} /></Field>
     <Field label={L('每个码面额（$）', 'Value per code ($)')} hint={L('$5 足够买一个 11–20 天的号码', '$5 buys an 11–20 day number')}><input className="ol-input" inputMode="decimal" value={value} onChange={event => setValue(event.target.value)} /></Field>
     <Field label={L('类型', 'Type')}><select className="ol-select" value={shared ? 'shared' : 'single'} onChange={event => setShared(event.target.value === 'shared')}>

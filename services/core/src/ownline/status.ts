@@ -127,7 +127,8 @@ export class OwnlineStatusService {
 
     const [poolRes, totalsRes, hourlyRes, dailyRes, sampleRes] = await Promise.all([
       this.db.query<{ cnt: number }>(
-        'SELECT count(*)::int AS cnt FROM phone_numbers WHERE upstream_account_id = $1',
+        `SELECT count(*)::int AS cnt FROM phone_numbers
+         WHERE upstream_account_id = $1 AND NOT source_missing AND resource_status IN ('ONLINE','LOCAL')`,
         [account.id],
       ),
       this.db.query<{

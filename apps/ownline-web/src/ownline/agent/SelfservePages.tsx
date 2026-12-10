@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, ExternalLink, Globe2, ImagePlus, Store, Trash2, Users } from 'lucide-react';
+import { ArrowDown, ArrowUp, ExternalLink, Globe2, History, ImagePlus, Store, Trash2, Users } from 'lucide-react';
 import type { OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPointsInput, OwnlineAgentOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput } from '@linepool/contracts/ownline';
 import { api, idempotencyKey, OwnlineApiError } from '../api';
-import { Button, CopyButton, ErrorBox, Modal, Notice, useLoad, useTitle } from '../ui';
+import { Button, CopyButton, ErrorBox, Modal, Notice, formatTime, useLoad, useTitle } from '../ui';
 import { useSite } from '../site';
-import { Empty, PageHead, Panel, Pill, SearchField, SkeletonRows } from '../console/kit';
-import { L } from '../i18n';
+import { Empty, PageHead, Pager, Panel, Pill, SearchField, SkeletonRows } from '../console/kit';
+import { L, LOCALE } from '../i18n';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 
 type Shop = { slug: string; status: 'ACTIVE' | 'SUSPENDED'; kind: 'OFFICIAL' | 'AGENT'; profile: OwnlineShopProfileInput; brand: OwnlineShopBrand; primaryHost: string | null; shopHost: string | null };
@@ -229,9 +229,16 @@ export function BuyersPage({ shop }: { shop: ShopState }) {
 }
 
 function BuyersContent() {
+  const [term, setTerm] = useState('');
   const [search, setSearch] = useState('');
-  const buyers = useLoad(signal => api.agentBuyers(search.trim(), signal), [search.trim()]);
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    const t = window.setTimeout(() => { setSearch(term.trim()); setPage(1); }, 300);
+    return () => window.clearTimeout(t);
+  }, [term]);
+  const buyers = useLoad(signal => api.agentBuyers({ search, page, pageSize: 50 }, signal), [search, page]);
   const [target, setTarget] = useState<OwnlineAgentBuyer | null>(null);
+  const [ledgerBuyer, setLedgerBuyer] = useState<OwnlineAgentBuyer | null>(null);
   const [phase, setPhase] = useState<'form' | 'confirm' | null>(null);
   const [delta, setDelta] = useState('');
   const [reason, setReason] = useState('');
@@ -272,17 +279,29 @@ function BuyersContent() {
   const visibleBuyers = buyers.data?.items ?? [];
   return <Panel title={L('店铺买家', 'Shop buyers')} desc={L('余额变动需要填写原因并再次确认。官方买家余额由官方管理。', 'Balance changes require a reason and a second confirmation. Official buyers are managed officially.')}>
     <div style={{ display: 'grid', gap: 14 }}>
-      <SearchField value={search} onChange={setSearch} placeholder={L('搜索姓名或邮箱', 'Search name or email')} />
+      <SearchField value={term} onChange={setTerm} placeholder={L('搜索姓名、邮箱或编号', 'Search name, email or ID')} />
       {Boolean(error) && !phase ? <ErrorBox error={error} /> : null}{notice && <Notice tone="good">{notice}</Notice>}
-      {buyers.error ? <ErrorBox error={buyers.error} onRetry={buyers.reload} /> : !buyers.data ? <SkeletonRows rows={5} /> : visibleBuyers.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('买家', 'Buyer')}</th><th>{L('邮箱', 'Email')}</th><th>{L('余额', 'Balance')}</th><th>{L('加入时间', 'Joined')}</th><th /></tr></thead><tbody>{visibleBuyers.map(buyer => <tr key={buyer.id}>
-        <td>{buyer.displayName}</td><td>{buyer.email}</td><td><strong>{usd(buyer.balance)}</strong></td><td>{new Date(buyer.createdAt).toLocaleDateString()}</td><td>{buyer.canAdjustPoints ? <Button size="sm" onClick={() => begin(buyer)}><ArrowUp size={14} aria-hidden="true" /><ArrowDown size={14} aria-hidden="true" />{L('调整余额', 'Adjust balance')}</Button> : <span className="ol-muted">{L('只读', 'Read only')}</span>}</td>
-      </tr>)}</tbody></table></div> : <Empty icon={Users} title={search.trim() ? L('没有匹配的买家', 'No buyers match your search') : L('还没有买家', 'No buyers yet')} />}
+      {buyers.error ? <ErrorBox error={buyers.error} onRetry={buyers.reload} /> : !buyers.data ? <SkeletonRows rows={5} /> : visibleBuyers.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('买家', 'Buyer')}</th><th>{L('邮箱', 'Email')}</th><th>{L('在租', 'Active leases')}</th><th>{L('余额', 'Balance')}</th><th>{L('加入时间', 'Joined')}</th><th /></tr></thead><tbody>{visibleBuyers.map(buyer => <tr key={buyer.id}>
+        <td><span className="oc-cell-main">{buyer.displayName}</span>{buyer.publicNo ? <span className="oc-cell-sub oc-mono">{buyer.publicNo}</span> : null}</td>
+        <td>{buyer.email}</td>
+        <td className="oc-mono">{buyer.activeLeases ?? 0}</td>
+        <td><strong>{usd(buyer.balance)}</strong></td>
+        <td>{new Date(buyer.createdAt).toLocaleDateString(LOCALE)}</td>
+        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+          <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+            <Button size="sm" variant="ghost" onClick={() => setLedgerBuyer(buyer)}><History size={13} aria-hidden="true" />{L('余额明细', 'History')}</Button>
+            {buyer.canAdjustPoints ? <Button size="sm" onClick={() => begin(buyer)}><ArrowUp size={14} aria-hidden="true" /><ArrowDown size={14} aria-hidden="true" />{L('调整余额', 'Adjust balance')}</Button> : <span className="ol-muted">{L('只读', 'Read only')}</span>}
+          </div>
+        </td>
+      </tr>)}</tbody></table></div> : <Empty icon={Users} title={search ? L('没有匹配的买家', 'No buyers match your search') : L('还没有买家', 'No buyers yet')} />}
+      {buyers.data?.pagination && <Pager page={buyers.data.pagination.page} pages={buyers.data.pagination.totalPages} total={buyers.data.pagination.totalItems} unit={L('位买家', 'buyers')} onPage={setPage} />}
     </div>
+    {ledgerBuyer && <BuyerLedgerModal buyer={ledgerBuyer} onClose={() => setLedgerBuyer(null)} />}
     {phase === 'form' && target && <Modal title={L('调整买家余额', 'Adjust buyer balance')} desc={`${target.displayName} · ${target.email}`} onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={close}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !validDelta || reason.trim().length < 2} onClick={review}>{L('查看并确认', 'Review change')}</Button></>}>
-      <div className="ol-stack"><Notice>{L('当前余额', 'Current balance')}: <strong>{target.balance.toLocaleString()}</strong></Notice>
+      <div className="ol-stack"><Notice>{L('当前余额', 'Current balance')}: <strong>{usd(target.balance)}</strong></Notice>
         <label className="ol-field"><span>{L('金额变动，美元（正数增加，负数扣减，最多 ±$1,000）', 'Change in USD (positive adds, negative subtracts, up to ±$1,000)')}</span><input className="ol-input" inputMode="decimal" value={delta} onChange={event => setDelta(event.target.value)} /></label>
         <label className="ol-field"><span>{L('原因', 'Reason')}</span><textarea className="ol-textarea" minLength={2} maxLength={200} value={reason} onChange={event => setReason(event.target.value)} /></label>
-        {validDelta && <Notice tone={afterBalance < 0 ? 'bad' : 'info'}>{L('确认后余额', 'Balance after confirmation')}: <strong>{afterBalance.toLocaleString()}</strong>{afterBalance < 0 && <span> · {L('余额不足，不能扣减到负数。', 'Insufficient balance; the balance cannot become negative.')}</span>}</Notice>}
+        {validDelta && <Notice tone={afterBalance < 0 ? 'bad' : 'info'}>{L('确认后余额', 'Balance after confirmation')}: <strong>{usd(afterBalance)}</strong>{afterBalance < 0 && <span> · {L('余额不足，不能扣减到负数。', 'Insufficient balance; the balance cannot become negative.')}</span>}</Notice>}
       </div>
     </Modal>}
     {phase === 'confirm' && target && operation && <Modal title={L('二次确认余额变动', 'Confirm balance change')} desc={`${target.displayName} · ${target.email}`} onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={editOperation}>{L('返回修改', 'Edit details')}</Button><Button disabled={busy || target.balance + operation.input.delta < 0} onClick={() => void execute()}>{busy ? L('处理中…', 'Working…') : error ? L('使用同一请求重试', 'Retry same request') : L('确认调整', 'Confirm adjustment')}</Button></>}>
@@ -293,9 +312,44 @@ function BuyersContent() {
   </Panel>;
 }
 
+function BuyerLedgerModal({ buyer, onClose }: { buyer: OwnlineAgentBuyer; onClose: () => void }) {
+  const [page, setPage] = useState(1);
+  const ledger = useLoad(signal => api.agentBuyerLedger(buyer.id, { page, pageSize: 20 }, signal), [buyer.id, page]);
+  const items = ledger.data?.items ?? [];
+  const pagination = ledger.data?.pagination;
+  return <Modal wide title={L(`余额变动明细 · ${buyer.displayName}`, `Balance history · ${buyer.displayName}`)} desc={`${buyer.publicNo ? `${buyer.publicNo} · ` : ''}${buyer.email} · ${L('当前余额', 'Current balance')} ${usd(buyer.balance)}`}
+    onClose={onClose} footer={<Button variant="ghost" onClick={onClose}>{L('关闭', 'Close')}</Button>}>
+    {ledger.error ? <ErrorBox error={ledger.error} onRetry={ledger.reload} />
+      : !ledger.data ? <SkeletonRows rows={5} />
+      : !items.length ? <Empty icon={History} title={L('暂无余额变动记录', 'No balance history yet')} />
+      : <>
+        <div className="oc-table-wrap"><table className="ol-table">
+          <thead><tr>
+            <th>{L('时间', 'Time')}</th>
+            <th>{L('类型', 'Type')}</th>
+            <th style={{ textAlign: 'right' }}>{L('变动', 'Delta')}</th>
+            <th style={{ textAlign: 'right' }}>{L('变动后余额', 'After')}</th>
+            <th>{L('说明 / 原因', 'Description / Reason')}</th>
+          </tr></thead>
+          <tbody>{items.map(entry => <tr key={entry.id}>
+            <td className="oc-mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>{formatTime(entry.createdAt)}</td>
+            <td><Pill tone={entry.delta >= 0 ? 'ok' : 'warn'}>{entry.type}</Pill></td>
+            <td className="oc-mono" style={{ textAlign: 'right', color: entry.delta >= 0 ? 'var(--ol-good)' : 'var(--ol-bad)' }}><b>{usd(entry.delta, { sign: true })}</b></td>
+            <td className="oc-mono" style={{ textAlign: 'right' }}>{usd(entry.balanceAfter)}</td>
+            <td style={{ fontSize: 12.5 }}>
+              <div>{entry.description}</div>
+              {entry.reason && <div className="ol-muted">{entry.reason}</div>}
+            </td>
+          </tr>)}</tbody>
+        </table></div>
+        {pagination && <Pager page={pagination.page} pages={pagination.totalPages} total={pagination.totalItems} unit={L('条记录', 'entries')} onPage={setPage} />}
+      </>}
+  </Modal>;
+}
+
 export function DomainsPage({ shop }: { shop: ShopState }) {
   useTitle(L('店铺域名', 'Shop domains'));
-  return <><PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺域名', 'Shop domains')} lead={L('可选。店铺开设后已有默认地址，可以直接给买家使用；想用自己的品牌域名时再在这里绑定，激活后默认地址会自动跳转到你的域名。', 'Optional. Your shop already has a default address buyers can use. Bind your own brand domain here if you want one; once it is active, the default address forwards to it.')} /><ShopGate shop={shop}><DomainsContent /></ShopGate></>;
+  return <><PageHead eyebrow={L('店铺', 'Shop')} title={L('店铺域名', 'Shop domains')} lead={L('可选。店铺开设后已有默认地址，可以直接给买家使用；想用自己的品牌域名时再在这里绑定，激活后默认地址会自动跳转到你的域名。', 'Optional. Your shop already has a default address buyers can use. Bind your own brand domain here if you want one; once it is active, the default address forwards to it.')} /><WhiteLabelPage shop={shop}><ShopGate shop={shop}><DomainsContent /></ShopGate></WhiteLabelPage></>;
 }
 
 function DomainsContent() {

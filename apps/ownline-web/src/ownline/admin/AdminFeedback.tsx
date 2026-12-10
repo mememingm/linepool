@@ -11,7 +11,7 @@ const STATUS: Record<FeedbackStatus, { label: string; tone: 'warn' | 'mute' | 'o
   READ: { label: L('已读', 'Read'), tone: 'mute' },
   DONE: { label: L('已处理', 'Done'), tone: 'ok' },
 };
-const FILTERS: (FeedbackStatus | 'ALL')[] = ['NEW', 'ALL', 'DONE'];
+const FILTERS: (FeedbackStatus | 'ALL')[] = ['NEW', 'READ', 'DONE', 'ALL'];
 type FeedbackFilter = (typeof FILTERS)[number];
 
 /** /admin/feedback — what users send from the app's 我的 → 意见反馈 (migration 075). */
