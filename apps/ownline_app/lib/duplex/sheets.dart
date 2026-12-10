@@ -90,35 +90,90 @@ Widget dxPillBtn(
   );
 }
 
-/// Manus-style segmented control (soft neutral track + elevated active tab pill).
-Widget dxSegmentedToggle(DxColors c, {required List<String> labels, required int active, required ValueChanged<int> onChanged, bool expand = false}) => Container(
-  padding: const EdgeInsets.all(3),
-  decoration: dxBox(c.field, r: 12),
-  child: Row(
-    mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
-    children: [
-      for (int i = 0; i < labels.length; i++)
-        (() {
-          final sel = i == active;
-          final w = GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () { HapticFeedback.selectionClick(); onChanged(i); },
-            child: AnimatedContainer(
-              duration: DxM.fast, curve: DxM.decel,
-              padding: EdgeInsets.symmetric(horizontal: expand ? 0 : 14, vertical: expand ? 8 : 6),
-              alignment: Alignment.center,
-              decoration: dxBox(
-                sel ? c.card : Colors.transparent, r: 9.5,
-                shadow: sel ? [BoxShadow(color: Colors.black.withValues(alpha: c.isLight ? 0.06 : 0.24), blurRadius: 6, offset: const Offset(0, 1))] : null,
+/// Manus-style segmented control (120Hz GPU-friendly sliding indicator pill, zero shadow-blur jank).
+Widget dxSegmentedToggle(DxColors c, {required List<String> labels, required int active, required ValueChanged<int> onChanged, bool expand = false}) {
+  final n = labels.length;
+  final clamped = n <= 0 ? 0 : active.clamp(0, n - 1);
+  if (!expand || n <= 1) {
+    return RepaintBoundary(
+      child: Container(
+        padding: const EdgeInsets.all(3),
+        decoration: dxBox(c.field, r: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (int i = 0; i < n; i++)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (i == clamped) return;
+                  HapticFeedback.selectionClick();
+                  onChanged(i);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  alignment: Alignment.center,
+                  decoration: dxBox(i == clamped ? c.card : Colors.transparent, r: 9.5),
+                  child: Text(labels[i], style: DxType.meta(i == clamped ? c.ink : c.inkMuted, semi: i == clamped)),
+                ),
               ),
-              child: Text(labels[i], style: DxType.meta(sel ? c.ink : c.inkMuted, semi: sel)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  final alignX = -1.0 + (2.0 * clamped) / (n - 1);
+  return RepaintBoundary(
+    child: Container(
+      height: 40,
+      padding: const EdgeInsets.all(3),
+      decoration: dxBox(c.field, r: 12),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          AnimatedAlign(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment(alignX, 0),
+            child: FractionallySizedBox(
+              widthFactor: 1.0 / n,
+              heightFactor: 1.0,
+              child: DecoratedBox(
+                decoration: dxBox(c.card, r: 9.5, border: c.rim, bw: 0.6),
+              ),
             ),
-          );
-          return expand ? Expanded(child: w) : w;
-        })(),
-    ],
-  ),
-);
+          ),
+          Row(
+            children: [
+              for (int i = 0; i < n; i++)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (i == clamped) return;
+                      HapticFeedback.selectionClick();
+                      onChanged(i);
+                    },
+                    child: Center(
+                      child: AnimatedDefaultTextStyle(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        style: DxType.meta(i == clamped ? c.ink : c.inkMuted, semi: i == clamped),
+                        child: Text(labels[i], maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+}
 
 Widget dxTopupChip(BuildContext context, DxStore store, DxColors c, {required VoidCallback onReturned, bool amber = true}) => DxPress(
   onTap: () async {

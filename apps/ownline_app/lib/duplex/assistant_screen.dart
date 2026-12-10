@@ -376,12 +376,26 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                   subtitle: zh ? '请先在「号码」页开通或切换线路' : 'Activate or select a line in the Numbers tab',
                   icon: Icons.sim_card_outlined,
                 )
-              else if (_feedTab == 0)
-                _buildHotLeadsFeed(s, c, zh, line, hotLeads, waiting.length)
-              else if (_feedTab == 1)
-                _buildWaitingFeed(s, c, zh, line, waiting, awaitingReply.length, tierByPeer)
               else
-                _buildAwaitingFeed(s, c, zh, line, awaitingReply, stale24h, eligibleFollowUp, excludedFollowUpCount),
+                RepaintBoundary(
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 160),
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    layoutBuilder: (cur, prev) => Stack(
+                      alignment: Alignment.topCenter,
+                      children: [...prev, ?cur],
+                    ),
+                    child: KeyedSubtree(
+                      key: ValueKey<int>(_feedTab),
+                      child: switch (_feedTab) {
+                        0 => _buildHotLeadsFeed(s, c, zh, line, hotLeads, waiting.length),
+                        1 => _buildWaitingFeed(s, c, zh, line, waiting, awaitingReply.length, tierByPeer),
+                        _ => _buildAwaitingFeed(s, c, zh, line, awaitingReply, stale24h, eligibleFollowUp, excludedFollowUpCount),
+                      },
+                    ),
+                  ),
+                ),
             ],
           ),
         );
