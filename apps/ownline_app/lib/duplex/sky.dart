@@ -82,7 +82,7 @@ Uint8List _bakeCloudTex513() {
 class DxSkyEngine extends ChangeNotifier {
   DxSkyEngine._() {
     _lifecycle = AppLifecycleListener(
-      onResume: () { _appResumed = true; _lastTick = Duration.zero; _syncTicker(); },
+      onResume: () { _appResumed = true; _lastTick = Duration.zero; _lastNotify = Duration.zero; _syncTicker(); },
       onInactive: _pause, onPause: _pause, onHide: _pause,
     );
   }
@@ -101,7 +101,7 @@ class DxSkyEngine extends ChangeNotifier {
   SkyAtmosphereUniforms _currentAtmo = SkyPalette.forHour(12.0).atmosphere;
   Offset _parallaxCurrent = Offset.zero, _parallaxTarget = Offset.zero, _breezeVelocity = Offset.zero;
   Ticker? _ticker;
-  Duration _lastTick = Duration.zero;
+  Duration _lastTick = Duration.zero, _lastNotify = Duration.zero;
   late final AppLifecycleListener _lifecycle;
 
   SkyPalette get palette => _targetPalette;
@@ -151,9 +151,10 @@ class DxSkyEngine extends ChangeNotifier {
     if (_isFrozen) {
       if (_ticker?.isActive ?? false) _ticker!.stop();
       _lastTick = Duration.zero;
+      _lastNotify = Duration.zero;
     } else {
       _ticker ??= Ticker(_onTick);
-      if (!_ticker!.isActive) { _lastTick = Duration.zero; _ticker!.start(); }
+      if (!_ticker!.isActive) { _lastTick = Duration.zero; _lastNotify = Duration.zero; _ticker!.start(); }
     }
   }
 
@@ -185,7 +186,7 @@ class DxSkyEngine extends ChangeNotifier {
   }
 
   void _onTick(Duration elapsed) {
-    if (_lastTick == Duration.zero) { _lastTick = elapsed; notifyListeners(); return; }
+    if (_lastTick == Duration.zero) { _lastTick = elapsed; _lastNotify = elapsed; notifyListeners(); return; }
     final dt = ((elapsed - _lastTick).inMicroseconds / 1000000.0).clamp(0.0, 0.05);
     _lastTick = elapsed;
     _phase = (_phase + dt * _speedMultiplier) % 100000.0;
@@ -195,6 +196,15 @@ class DxSkyEngine extends ChangeNotifier {
     _breezeVelocity = dyVel.abs() < 1e-3 ? Offset.zero : Offset(0.0, dyVel);
     final curY = _parallaxCurrent.dy + (_parallaxTarget.dy + _breezeVelocity.dy - _parallaxCurrent.dy) * (1.0 - math.exp(-dt * 7.5));
     _parallaxCurrent = (_breezeVelocity == Offset.zero && (curY - _parallaxTarget.dy).abs() < 1e-3) ? _parallaxTarget : Offset(0.0, curY);
+    final steady = _revealAlpha >= 0.999 &&
+        _currentAtmo == _targetPalette.atmosphere &&
+        _breezeVelocity == Offset.zero &&
+        (_parallaxCurrent - _parallaxTarget).distanceSquared < 1e-6 &&
+        _speedMultiplier <= 1.01;
+    if (steady && _lastNotify != Duration.zero && (elapsed - _lastNotify).inMilliseconds < 50) {
+      return;
+    }
+    _lastNotify = elapsed;
     notifyListeners();
   }
 

@@ -73,10 +73,15 @@ export class OwnlineHolds {
       await client.query('DELETE FROM ownline_number_locks WHERE expires_at<=now() AND (number_id=$1 OR user_id=$2)', [numberId, userId]);
       const { rows: [current] } = await client.query<HoldRow>(`${holdSelect}
         WHERE held.user_id=$1 AND held.expires_at>now() FOR UPDATE OF held`, [userId]);
+      const requirePricedView = async (row: HoldRow) => {
+        const view = await this.holdView(client, shopId, row);
+        if (!view.plans.length) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'No purchasable plan is available for this number');
+        return view;
+      };
       // A repeat for the same number keeps the original expiry (P6) instead of extending the lock.
       if (current?.number_id === numberId) {
         if (!await availableNumber(client, shopId, numberId, userId)) return this.taken(client, shopId, numberId);
-        return this.holdView(client, shopId, current);
+        return requirePricedView(current);
       }
       const number = await availableNumber(client, shopId, numberId, userId);
       if (!number) {
@@ -95,7 +100,7 @@ export class OwnlineHolds {
           (SELECT a.provider FROM phone_numbers n JOIN upstream_accounts a ON a.id=n.upstream_account_id WHERE n.id=$2) AS provider,
           expires_at`, [userId, numberId, this.environment.values.OWNLINE_LOCK_MINUTES]);
       if (!created) throw new Error('OwnLine hold insert did not return a row');
-      return this.holdView(client, shopId, created);
+      return requirePricedView(created);
     });
   }
 

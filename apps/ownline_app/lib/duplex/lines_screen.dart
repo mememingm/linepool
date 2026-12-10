@@ -26,6 +26,7 @@ class DxLinesScreen extends StatefulWidget {
 }
 
 class _DxLinesScreenState extends State<DxLinesScreen> {
+  late final Listenable _merged = Listenable.merge([widget.store.linesVersion, DxVoiceEngine.instance]);
   String? _copiedLineId;
   Timer? _copiedTimer;
   final _refreshingIds = <String>{};
@@ -68,12 +69,12 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
 
   void _openRenew(DxLine line) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line)));
+    dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line)));
   }
 
   void _openVoice(DxLine line) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxVoiceScreen(store: widget.store, line: line)));
+    dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxVoiceScreen(store: widget.store, line: line)));
   }
 
   int _resolveFocalIdx(DxStore s) {
@@ -87,7 +88,7 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.store.linesVersion, DxVoiceEngine.instance]),
+      listenable: _merged,
       builder: (context, _) {
         final s = widget.store, c = DxColors.of(s.skyPalette.isLightUi), l = s.l;
         final pad = EdgeInsets.fromLTRB(16, 6, 16, DxSpace.dockScrollBottom(MediaQuery.viewPaddingOf(context).bottom));
@@ -289,11 +290,11 @@ class _LineAssetCard extends StatelessWidget {
         ]),
         const SizedBox(height: 14),
         Row(children: [
-          _actionPill(line.isRecvOnly ? l.openCodesAction : l.openInboxAction, c.glassLight, c.inkSoft, null, onOpenInbox),
+          _actionPill(line.isRecvOnly ? (l.zh ? '收件箱' : 'Inbox') : (l.zh ? '发消息' : 'Messages'), c.glassLight, c.inkSoft, null, onOpenInbox),
           const SizedBox(width: 8),
           _actionPill(l.zh ? '语音 / SIP' : 'Voice / SIP', c.glassLight, c.ink, null, onOpenVoice),
           const SizedBox(width: 8),
-          _actionPill(l.renewOrPlan, isFocalRenew ? c.focalBg : c.verbBg, isFocalRenew ? c.focalInk : c.verbInk, null, onRenew),
+          _actionPill(l.zh ? '续租 / 升级' : 'Renew / Plan', isFocalRenew ? c.focalBg : c.verbBg, isFocalRenew ? c.focalInk : c.verbInk, null, onRenew),
         ]),
       ]),
     );
@@ -303,7 +304,7 @@ class _LineAssetCard extends StatelessWidget {
         child: DxPress(
           scale: 0.975, onTap: onTap,
           child: Container(
-            height: 40, padding: const EdgeInsets.symmetric(horizontal: 10), alignment: Alignment.center,
+            height: 40, padding: const EdgeInsets.symmetric(horizontal: 8), alignment: Alignment.center,
             decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12), border: border == null ? null : Border.all(color: border)),
             child: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1, style: DxType.meta(fg, semi: true))),
           ),

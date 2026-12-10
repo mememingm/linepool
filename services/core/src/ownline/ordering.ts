@@ -16,7 +16,7 @@ import {
 } from './commerce-common.js';
 import { bonusOf, reserveWithBonus } from './funding.js';
 import { lockReferralParticipants, recordReferralReward } from './referral.js';
-import { loadTermPricing, refillPool, termOptions, termPlan, type TermPricing } from './term-pricing.js';
+import { exceedsMaxTermDays, loadTermPricing, refillPool, termOptions, termPlan, type TermPricing } from './term-pricing.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { businessFailureCode, paymentOf, track } from './commerce-analytics.js';
 
@@ -217,7 +217,9 @@ export class OwnlineOrdering {
           { alternatives: raw ? await alternativeNumbers(client, shopId, raw.phone_number.slice(2, 5)) : [] });
       }
       const pricing = await loadTermPricing(client, shopId);
-      if (pricing) return this.rentTerm(client, { account, userId, key, payload, hold, number, pricing, input, inviter });
+      if (pricing && !exceedsMaxTermDays(number.resource_expires_at)) {
+        return this.rentTerm(client, { account, userId, key, payload, hold, number, pricing, input, inviter });
+      }
       const plan = await this.quote(client, shopId, input.planDays, input.quoteVersion);
       const capability = await chooseCapability(client, siteId, plan.shop_id, input, plan.days);
       await this.assertCoverage(client, number.id, plan.days);
@@ -243,6 +245,11 @@ export class OwnlineOrdering {
       await client.query('DELETE FROM ownline_number_locks WHERE id=$1 AND user_id=$2', [hold.id, userId]);
       await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
       await recordReferralReward(client, this.environment, orderId, inviter);
+      if (pricing) {
+        const { rows: [sellable] } = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
+        await refillPool(client, pricing, sellable?.count ?? 0);
+      }
       return readOwnlineOrder(client, siteId, orderId, userId);
     });
   }

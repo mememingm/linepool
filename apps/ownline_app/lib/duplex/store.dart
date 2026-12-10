@@ -75,7 +75,17 @@ class DxThread {
   bool get lastIsFailed => messages.isNotEmpty
       ? (messages.last.isOut && messages.last.status == DxMsgStatus.failed)
       : (lastDirection == 'OUT' && (lastStatus == 'FAILED' || lastStatus == 'UNDELIVERABLE'));
-  String get previewText => messages.isNotEmpty ? messages.last.text : (lastPreview ?? '');
+  String preview({bool zh = true}) {
+    if (messages.isNotEmpty) {
+      final last = messages.last;
+      final clean = last.text.trim();
+      if (clean.isNotEmpty) return clean;
+      if (last.kind == DxMsgKind.voiceNote) return zh ? '[语音]' : '[Voice]';
+      if (last.kind == DxMsgKind.mmsPhoto) return zh ? '[图片]' : '[Photo]';
+    }
+    return (lastPreview ?? '').trim();
+  }
+  String get previewText => preview(zh: true);
 }
 
 class DxCodeItem {
@@ -148,7 +158,8 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
 
   final DxApi api;
   static const _kSkyHour = 'duplex_custom_sky_hour', _kLockDusk = 'duplex_lock_dusk', _kSkyStyle = 'duplex_sky_style',
-      _kLangZh = 'duplex_lang_zh', _kAiSemiAuto = 'duplex_ai_semi_auto_opt_in', _kCacheUser = 'duplex_cache_user', _kCacheLeases = 'duplex_cache_leases',
+      _kLangZh = 'duplex_lang_zh', _kAiSemiAuto = 'duplex_ai_semi_auto_opt_in', _kCacheUser = 'duplex_cache_user',
+      _kCacheLeases = 'duplex_cache_leases', _kCacheAiSummaries = 'duplex_cache_ai_summaries_v1',
       _kCatalogCacheTtl = Duration(seconds: 30), _lZh = DxL(true), _lEn = DxL(false);
   static final _reNonDigit = RegExp(r'\D'), _reWhitespace = RegExp(r'\s+'), _reSixDigits = RegExp(r'^\d{6}$');
 
@@ -163,13 +174,20 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   String _fpUser = '', _fpPoints = '', _fpOrders = '', _fpLeases = '';
   final Map<String, String> _fpLineThreads = {}, _fpLineInbound = {}, _fpThreadDetail = {},
       _lastLeaseMsgSig = {}, _lastSyncedOpenThreadSummary = {}, _contactRemarks = {};
-  final Set<String> _lineInboundSynced = {}, _prefetchingThreadKeys = {},
+  final Set<String> _lineInboundSynced = {}, _lineThreadsSynced = {}, _prefetchingThreadKeys = {},
       _deliveredShimmerEligibleIds = {}, _deliveredShimmerPlayedIds = {}, _copiedOtpIds = {};
+  bool isLineThreadsSynced(String leaseId) => _lineThreadsSynced.contains(leaseId);
   final Map<String, Timer> _pendingSendTimers = {};
   final Map<String, (String, String)> _prevThreadTimes = {};
   final Map<String, DxMsgStatus> _knownOutboundStatus = {};
   final Map<String, DateTime> _sentTransitionAt = {};
   final Map<String, DxCopilotSummaryDto> _copilotSummaries = {};
+  final Map<String, ({String? latestInboundId, int lastAtMs, int savedAtMs})> _copilotSummaryMeta = {};
+  final Map<String, Future<DxCopilotSummaryDto>> _inflightSummaries = {};
+  final List<DxThread> _aiPrefetchQueue = [];
+  final Set<String> _aiPrefetchQueuedKeys = {};
+  final Map<String, DateTime> _aiPrefetchFailedAt = {};
+  int _aiPrefetchActiveCount = 0;
   final Map<String, DxCopilotSummaryDto> _copilotVisionByMsg = {};
   final Map<String, List<DxCopilotSuggestedReplyDto>> _visionQuickReplies = {};
   final Map<String, DxCopilotCallBriefDto> _copilotCallBriefs = {};
@@ -185,7 +203,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _lastAccountFetchAt, _cachedAreasAt;
   List<DxAreaStockDto>? _cachedAreas;
   Timer? _cacheWriteTimer, _clockTimer, _pollTimer;
-  String? _pendingCacheUserJson, _pendingCacheLeasesJson, _pendingSelectLeaseId, _pendingStripeOrderId, lastError, supportContact;
+  String? _pendingCacheUserJson, _pendingCacheLeasesJson, _pendingCacheAiSummariesJson, _pendingSelectLeaseId, _pendingStripeOrderId, lastError, supportContact;
   (String, String)? _activeOpenThread;
   Duration? _pollInterval;
   DxUserDto? user;
@@ -247,12 +265,13 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   void _clearFingerprints() {
     _fpUser = _fpPoints = _fpOrders = _fpLeases = '';
     _fpLineThreads.clear(); _fpLineInbound.clear(); _fpThreadDetail.clear();
-    _lastAccountFetchAt = null; _lastLeaseMsgSig.clear(); _lineInboundSynced.clear(); _lastSyncedOpenThreadSummary.clear();
+    _lastAccountFetchAt = null; _lastLeaseMsgSig.clear(); _lineInboundSynced.clear(); _lineThreadsSynced.clear(); _lastSyncedOpenThreadSummary.clear();
   }
 
-  void _scheduleCacheWrite({String? userJson, String? leasesJson}) {
+  void _scheduleCacheWrite({String? userJson, String? leasesJson, String? aiSummariesJson}) {
     if (userJson != null) _pendingCacheUserJson = userJson;
     if (leasesJson != null) _pendingCacheLeasesJson = leasesJson;
+    if (aiSummariesJson != null) _pendingCacheAiSummariesJson = aiSummariesJson;
     _cacheWriteTimer?.cancel();
     _cacheWriteTimer = Timer(const Duration(milliseconds: 1200), _flushCacheWrites);
   }
@@ -263,6 +282,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     if (_disposed || prefs == null) return;
     if (_pendingCacheUserJson case final u?) { _pendingCacheUserJson = null; prefs.setString(_kCacheUser, u); }
     if (_pendingCacheLeasesJson case final l?) { _pendingCacheLeasesJson = null; prefs.setString(_kCacheLeases, l); }
+    if (_pendingCacheAiSummariesJson case final a?) { _pendingCacheAiSummariesJson = null; prefs.setString(_kCacheAiSummaries, a); }
   }
 
   void _refreshRelativeTimestamps() {
@@ -330,6 +350,11 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
 
   void _clearAiSessionCaches() {
     _copilotSummaries.clear();
+    _copilotSummaryMeta.clear();
+    _inflightSummaries.clear();
+    _aiPrefetchQueue.clear();
+    _aiPrefetchQueuedKeys.clear();
+    _aiPrefetchFailedAt.clear();
     _copilotVisionByMsg.clear();
     _visionQuickReplies.clear();
     _copilotCallBriefs.clear();
@@ -376,12 +401,34 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
       if (_prefs?.getString(_kCacheLeases) case final rawLeases?) {
         _mergeLeases([for (final x in (jsonDecode(rawLeases) as List)) DxLeaseDto.fromJson(x as Map<String, dynamic>)]);
       }
+      if (_prefs?.getString(_kCacheAiSummaries) case final rawAi?) {
+        final decoded = jsonDecode(rawAi);
+        if (decoded is Map<String, dynamic>) {
+          for (final entry in decoded.entries) {
+            final v = entry.value;
+            if (v is! Map<String, dynamic>) continue;
+            final summaryJson = v['summary'];
+            if (summaryJson is! Map<String, dynamic>) continue;
+            _copilotSummaries[entry.key] = DxCopilotSummaryDto.fromJson(summaryJson);
+            _copilotSummaryMeta[entry.key] = (
+              latestInboundId: v['latestInboundId'] as String?,
+              lastAtMs: (v['lastAtMs'] as num?)?.toInt() ?? 0,
+              savedAtMs: (v['savedAtMs'] as num?)?.toInt() ?? 0,
+            );
+          }
+        }
+      }
     } catch (_) {}
   }
 
   Future<void> _clearLiveCache() async {
-    _cacheWriteTimer?.cancel(); _cacheWriteTimer = null; _pendingCacheUserJson = _pendingCacheLeasesJson = null;
-    try { await _prefs?.remove(_kCacheUser); await _prefs?.remove(_kCacheLeases); } catch (_) {}
+    _cacheWriteTimer?.cancel(); _cacheWriteTimer = null;
+    _pendingCacheUserJson = _pendingCacheLeasesJson = _pendingCacheAiSummariesJson = null;
+    try {
+      await _prefs?.remove(_kCacheUser);
+      await _prefs?.remove(_kCacheLeases);
+      await _prefs?.remove(_kCacheAiSummaries);
+    } catch (_) {}
   }
 
   Future<void> configureServerUrl(String url) async { await api.setServerUrl(url); _emit(shell: true); }
@@ -454,11 +501,16 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
 
     if (!quiet && !syncing) { syncing = wasSyncing = true; _emit(inbox: true, lines: true, legacy: false); }
     try {
+      final cachedActiveId = activeLineOrNull?.id;
       final results = await Future.wait<dynamic>([
         (needAccount && !skipMe) ? api.me() : Future<DxUserDto?>.value(user),
         api.leases(),
-        needAccount ? api.orders() : Future<(List<DxOrderDto>, String?)?>.value(null),
+        needAccount ? api.orders().then<(List<DxOrderDto>, String?)?>((o) => o, onError: (_) => null) : Future<(List<DxOrderDto>, String?)?>.value(null),
         needAccount ? api.points().then<DxPointsPageDto?>((p) => p, onError: (_) => null) : Future<DxPointsPageDto?>.value(null),
+        if (cachedActiveId != null)
+          api.threads(cachedActiveId).then<DxThreadsResponseDto?>((t) => t, onError: (_) => null)
+        else
+          Future<DxThreadsResponseDto?>.value(null),
       ]);
       if (_disposed || scope != api.session) return;
 
@@ -486,8 +538,15 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
         _scheduleCacheWrite(leasesJson: jsonEncode([for (final l in leaseDtos) l.raw]));
         linesDirty = inboxDirty = threadDirty = true;
       }
+      final prefetchedThreads = results[4] as DxThreadsResponseDto?;
       if (activeLineOrNull case final current?) {
-        final r = await _syncLineMessages(current, scope, leaseCountChanged: changedLeaseIds.contains(current.id), forceSync: !quiet);
+        final r = await _syncLineMessages(
+          current,
+          scope,
+          leaseCountChanged: changedLeaseIds.contains(current.id),
+          forceSync: !quiet,
+          prefetchedThreads: current.id == cachedActiveId ? prefetchedThreads : null,
+        );
         if (r.inboxChanged) inboxDirty = true;
         if (r.threadChanged) threadDirty = true;
       }
@@ -585,7 +644,9 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   void _syncThreadPreview(DxThread th) {
     if (th.messages.isEmpty) return;
     final last = th.messages.last;
-    th..lastPreview = last.text..lastDirection = last.isOut ? 'OUT' : 'IN';
+    th
+      ..lastPreview = th.preview(zh: zh)
+      ..lastDirection = last.isOut ? 'OUT' : 'IN';
   }
 
   void _trackOutbound(String id, DxMsgStatus mapped, DateTime now, {bool fromSend = false}) {
@@ -602,22 +663,23 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<({bool inboxChanged, bool threadChanged})> _syncLineMessages(
-    DxLine line, Object scope, {required bool leaseCountChanged, required bool forceSync}
+    DxLine line, Object scope, {required bool leaseCountChanged, required bool forceSync, DxThreadsResponseDto? prefetchedThreads}
   ) async {
     final fetchInbound = forceSync || leaseCountChanged || !_lineInboundSynced.contains(line.id);
     final results = await Future.wait<dynamic>([
-      api.threads(line.id),
+      prefetchedThreads != null ? Future<DxThreadsResponseDto>.value(prefetchedThreads) : api.threads(line.id),
       fetchInbound ? api.inboundMessages(line.id, limit: 60) : Future<(List<DxInboundMsgDto>, String?)?>.value(null),
     ]);
     if (_disposed || scope != api.session) return (inboxChanged: false, threadChanged: false);
 
     final threadsResp = results[0] as DxThreadsResponseDto;
     final inboundList = (results[1] as (List<DxInboundMsgDto>, String?)?)?.$1;
+    final firstThreadsSync = _lineThreadsSynced.add(line.id);
     if (inboundList != null) _lineInboundSynced.add(line.id);
 
     final threadsFp = _fp(threadsResp.canSend ? 1 : 0, threadsResp.threads, (s) =>
       '${s.peer}:${s.lastAt.millisecondsSinceEpoch}:${s.lastDirection}:${s.lastStatus}:${s.lastErrorCode}:${s.unread}:${s.stopped ? 1 : 0}:${s.canReply ? 1 : 0}:${s.lastText.length}');
-    final threadsChanged = _fpLineThreads[line.id] != threadsFp;
+    final threadsChanged = _fpLineThreads[line.id] != threadsFp || (line.threads.isEmpty && threadsResp.threads.isNotEmpty);
 
     var inboundChanged = false;
     if (inboundList != null) {
@@ -689,7 +751,8 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
     }
-    return (inboxChanged: threadsChanged || inboundChanged, threadChanged: threadChanged);
+    if (aiSemiAuto) _scheduleAiPrefetch(line);
+    return (inboxChanged: threadsChanged || inboundChanged || firstThreadsSync, threadChanged: threadChanged);
   }
 
   bool _threadHasActiveOutbound(DxThread th) {
@@ -766,6 +829,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
       }
       th.messages..clear()..addAll(mapped)..addAll(localDrafts);
       _syncThreadPreview(th);
+      _reconcileSummaryMetaAfterDetailLoad(th);
 
       final badgeCleared = th.unread;
       if (unreadIds.isNotEmpty || th.unread) {
@@ -944,8 +1008,13 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
       _fpLineThreads.remove(line.id);
       final k = '${line.id}:${th.peer}';
       _fpThreadDetail.remove(k); _lastSyncedOpenThreadSummary.remove(k);
+      if (_copilotSummaries[k] case final prev? when _isEmptyPlaceholderSummary(prev)) {
+        _copilotSummaries.remove(k);
+        _copilotSummaryMeta.remove(k);
+      }
       _emit(inbox: true, thread: true);
       onCommitted?.call();
+      _scheduleAiPrefetch(line);
       _adjustPollingCadence();
     } catch (e) {
       if (_disposed || scope != api.session) return;
@@ -1175,6 +1244,12 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     aiSemiAuto = enabled;
     _emit(thread: true, inbox: true);
     unawaited(_saveAiPreference(enabled));
+    if (enabled) {
+      _scheduleAiPrefetch(activeLineOrNull);
+    } else {
+      _aiPrefetchQueue.clear();
+      _aiPrefetchQueuedKeys.clear();
+    }
   }
 
   Future<void> _saveAiPreference(bool enabled) async {
@@ -1203,6 +1278,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     activeLineIdx = idx; topTab = navTab = 0;
     _emit(shell: true, inbox: true, lines: true);
     if (user != null) unawaited(refreshAll(quiet: true));
+    if (aiSemiAuto) _scheduleAiPrefetch(activeLineOrNull);
   }
 
   void trackCodeCopy() => DxTrack.instance.log('code_copy', const {'kind': 'otp'});
@@ -1228,10 +1304,122 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     _deliveredShimmerEligibleIds.clear(); _deliveredShimmerPlayedIds.clear(); _sentTransitionAt.clear();
   }
 
+  bool get aiAuto => aiSemiAuto;
   String _copilotKey(DxThread thread) => '${thread.leaseId}:${thread.peer}';
   DxCopilotSummaryDto? cachedCopilotSummary(DxThread thread) => _copilotSummaries[_copilotKey(thread)];
+  bool isCopilotSummarizing(DxThread thread) => _inflightSummaries.containsKey(_copilotKey(thread));
   DxCopilotSummaryDto? cachedVisionResult(String messageId) => _copilotVisionByMsg[messageId];
   DxCopilotCallBriefDto? cachedCallBrief(DxThread thread) => _copilotCallBriefs[_copilotKey(thread)];
+
+  String? _latestInboundMsgId(DxThread thread) {
+    if (!thread.loadedFull) return null;
+    for (int i = thread.messages.length - 1; i >= 0; i--) {
+      final m = thread.messages[i];
+      if (!m.isOut && !m.id.startsWith('summary_')) return m.id;
+    }
+    return null;
+  }
+
+  bool _isEmptyPlaceholderSummary(DxCopilotSummaryDto summary) =>
+      summary.model == 'l0-filter' && summary.category == 'SYSTEM_NOTICE' && summary.filteredOtpCount == 0;
+
+  bool _threadHasServerSyncedContent(DxThread thread) {
+    if (thread.messages.isNotEmpty) {
+      return thread.messages.any((m) =>
+          !m.id.startsWith('local_') &&
+          m.status != DxMsgStatus.glidingPending &&
+          m.status != DxMsgStatus.sending &&
+          m.status != DxMsgStatus.failed);
+    }
+    return thread.lastPreview?.trim().isNotEmpty == true;
+  }
+
+  /// Returns true when the thread has no cached summary or a newer inbound message arrived since caching.
+  bool isCopilotSummaryStale(DxThread thread) {
+    final key = _copilotKey(thread);
+    final cached = _copilotSummaries[key];
+    if (cached == null) return true;
+    if (_isEmptyPlaceholderSummary(cached) && _threadHasServerSyncedContent(thread)) return true;
+    final meta = _copilotSummaryMeta[key];
+    if (meta == null) return true;
+    final latestInId = _latestInboundMsgId(thread);
+    if (latestInId != null && meta.latestInboundId != null && meta.latestInboundId != latestInId) {
+      return true;
+    }
+    if (thread.lastDirection == 'IN' && thread.lastAt != null && meta.lastAtMs > 0) {
+      if (thread.lastAt!.millisecondsSinceEpoch > meta.lastAtMs) return true;
+    }
+    return false;
+  }
+
+  void _reconcileSummaryMetaAfterDetailLoad(DxThread th) {
+    final key = _copilotKey(th);
+    final meta = _copilotSummaryMeta[key];
+    final latestInId = _latestInboundMsgId(th);
+    if (meta != null && meta.latestInboundId == null && latestInId != null) {
+      _copilotSummaryMeta[key] = (
+        latestInboundId: latestInId,
+        lastAtMs: max(meta.lastAtMs, th.lastAt?.millisecondsSinceEpoch ?? 0),
+        savedAtMs: meta.savedAtMs,
+      );
+      _persistAiSummariesDebounced();
+    }
+  }
+
+  void _persistAiSummariesDebounced() {
+    if (_copilotSummaries.isEmpty) return;
+    final entries = _copilotSummaries.entries.toList()
+      ..sort((a, b) => (_copilotSummaryMeta[b.key]?.savedAtMs ?? 0).compareTo(_copilotSummaryMeta[a.key]?.savedAtMs ?? 0));
+    final payload = <String, dynamic>{};
+    for (final e in entries.take(25)) {
+      final meta = _copilotSummaryMeta[e.key];
+      payload[e.key] = {
+        'summary': e.value.toJson(),
+        'latestInboundId': meta?.latestInboundId,
+        'lastAtMs': meta?.lastAtMs ?? 0,
+        'savedAtMs': meta?.savedAtMs ?? 0,
+      };
+    }
+    _scheduleCacheWrite(aiSummariesJson: jsonEncode(payload));
+  }
+
+  void _scheduleAiPrefetch(DxLine? line) {
+    if (!aiSemiAuto || _disposed || user == null || line == null) return;
+    final now = DateTime.now();
+    final candidates = line.threads
+        .where((th) => th.canReply && !th.stopped && _threadHasServerSyncedContent(th))
+        .take(8)
+        .toList();
+    for (final th in candidates) {
+      final key = _copilotKey(th);
+      if (!isCopilotSummaryStale(th)) continue;
+      if (_inflightSummaries.containsKey(key) || _aiPrefetchQueuedKeys.contains(key)) continue;
+      final failedAt = _aiPrefetchFailedAt[key];
+      if (failedAt != null && now.difference(failedAt) < const Duration(seconds: 45)) continue;
+      _aiPrefetchQueuedKeys.add(key);
+      _aiPrefetchQueue.add(th);
+    }
+    _pumpAiPrefetch();
+  }
+
+  void _pumpAiPrefetch() {
+    while (aiSemiAuto && !_disposed && user != null && _aiPrefetchActiveCount < 2 && _aiPrefetchQueue.isNotEmpty) {
+      final th = _aiPrefetchQueue.removeAt(0);
+      final key = _copilotKey(th);
+      _aiPrefetchQueuedKeys.remove(key);
+      if (!isCopilotSummaryStale(th) || _inflightSummaries.containsKey(key)) continue;
+      _aiPrefetchActiveCount++;
+      unawaited(
+        summarizeThread(th, force: true, background: true).catchError((Object _) {
+          _aiPrefetchFailedAt[key] = DateTime.now();
+          return DxCopilotSummaryDto.fromJson(const {});
+        }).whenComplete(() {
+          _aiPrefetchActiveCount = max(0, _aiPrefetchActiveCount - 1);
+          if (!_disposed && aiSemiAuto) _pumpAiPrefetch();
+        }),
+      );
+    }
+  }
 
   List<DxCopilotSuggestedReplyDto> suggestedRepliesForThread(DxThread thread) {
     final key = _copilotKey(thread);
@@ -1336,18 +1524,44 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     return res;
   }
 
-  Future<DxCopilotSummaryDto> summarizeThread(DxThread thread, {bool force = false}) async {
+  Future<DxCopilotSummaryDto> summarizeThread(DxThread thread, {bool force = false, bool background = false}) async {
     if (lineForLease(thread.leaseId) == null) throw DxApiError(404, 'LEASE_NOT_FOUND', 'Line not found');
     final scope = api.session;
-    DxTrack.instance.log('screen_view', const {'screen': 'messages', 'panel': 'copilot_summary'});
     final key = _copilotKey(thread);
-    if (!force && _copilotSummaries.containsKey(key)) return _copilotSummaries[key]!;
-    final res = await api.summarizeThread(thread.leaseId, thread.peer);
-    if (_disposed || scope != api.session) throw const DxSessionChanged();
-    _visionQuickReplies.remove(key);
-    _copilotSummaries[key] = res;
-    _emit(thread: true);
-    return res;
+    if (!force && !isCopilotSummaryStale(thread) && _copilotSummaries.containsKey(key)) {
+      return _copilotSummaries[key]!;
+    }
+    if (_inflightSummaries[key] case final existing?) return existing;
+    if (!background) {
+      DxTrack.instance.log('screen_view', const {'screen': 'messages', 'panel': 'copilot_summary'});
+    }
+    final fut = () async {
+      final res = await api.summarizeThread(thread.leaseId, thread.peer);
+      if (_disposed || scope != api.session) throw const DxSessionChanged();
+      if (_isEmptyPlaceholderSummary(res) && !_threadHasServerSyncedContent(thread)) {
+        return res;
+      }
+      _visionQuickReplies.remove(key);
+      _copilotSummaries[key] = res;
+      _aiPrefetchFailedAt.remove(key);
+      _copilotSummaryMeta[key] = (
+        latestInboundId: _latestInboundMsgId(thread) ?? _copilotSummaryMeta[key]?.latestInboundId,
+        lastAtMs: thread.lastAt?.millisecondsSinceEpoch ?? DateTime.now().millisecondsSinceEpoch,
+        savedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      _persistAiSummariesDebounced();
+      _emit(thread: true, inbox: true);
+      return res;
+    }();
+    _inflightSummaries[key] = fut;
+    _emit(thread: true, legacy: false);
+    fut.whenComplete(() {
+      if (identical(_inflightSummaries[key], fut)) {
+        _inflightSummaries.remove(key);
+        if (!_disposed) _emit(thread: true, legacy: false);
+      }
+    });
+    return fut;
   }
 
   Future<DxMmsUploadDto> uploadMmsMedia({
@@ -1422,6 +1636,10 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
       final key = '${line.id}:${th.peer}';
       _fpThreadDetail.remove(key);
       _lastSyncedOpenThreadSummary.remove(key);
+      if (_copilotSummaries[key] case final prev? when _isEmptyPlaceholderSummary(prev)) {
+        _copilotSummaries.remove(key);
+        _copilotSummaryMeta.remove(key);
+      }
       msg
         ..id = out.id
         ..status = st

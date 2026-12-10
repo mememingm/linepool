@@ -586,11 +586,19 @@ class _DxBuyLineWizardState extends State<_DxBuyLineWizard> {
       DxTrack.instance.log('pick_hold', const {'success': true});
       final caps = hold.capabilities.isNotEmpty ? hold.capabilities : kDxDefaultCaps;
       final defCap = caps.where((c) => c.code == 'SEND' && c.purchasable).firstOrNull ?? caps.where((c) => c.purchasable).firstOrNull;
+      final ready = hold.plans.isNotEmpty && defCap != null;
+      if (!ready) unawaited(widget.store.releaseHold(hold.id));
       setState(() {
-        _hold = hold; _selectedPlan = hold.plans.isNotEmpty ? hold.plans.first : null;
-        _selectedCap = defCap; _pendingOrderKey = null; _loading = false;
+        _hold = ready ? hold : null;
+        _selectedPlan = ready ? hold.plans.first : null;
+        _selectedCap = ready ? defCap : null;
+        _pendingOrderKey = null;
+        _loading = false;
+        if (!ready) {
+          _error = widget.store.zh ? '该号码暂无可用套餐，请更换其他号码或稍后再试' : 'No plans available for this number right now';
+        }
       });
-      return hold.plans.isNotEmpty && defCap != null;
+      return ready;
     } catch (e) {
       DxTrack.instance.log('pick_hold', {'success': false, 'reason': dxTrackReason(e)});
       if (mounted) setState(() { _error = dxErrorText(e, zh: widget.store.zh); _loading = false; });

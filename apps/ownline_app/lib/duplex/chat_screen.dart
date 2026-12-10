@@ -48,10 +48,11 @@ class _DxChatScreenState extends State<DxChatScreen> {
   DxCopilotDraftDto? _inlineDraft;
   DxCopilotSuggestedReplyDto? _appliedChip;
   int _inlineReqSeq = 0;
-  bool _semiAutoBusy = false, _manualSummary = false;
-  bool _semiAutoDismissed = false;
+  bool _semiAutoBusy = false;
   int _semiAutoReplyIdx = 0;
-  String? _semiAutoAnalyzedInboundId;
+  String? _semiAutoError;
+  String? _aiAutoFilledText;
+  String? _aiDismissedKey;
   Uint8List? _stagedPhotoBytes;
   String? _stagedPhotoName, _stagedPhotoType, _stagedPhotoBase64;
   bool _sendingMms = false;
@@ -72,9 +73,6 @@ class _DxChatScreenState extends State<DxChatScreen> {
   int _stagedVoiceDurationSec = 0;
   String? _playingVoiceId;
   String? _loadingVoiceId;
-  bool _voiceDraftListening = false;
-  String _voiceDraftPreview = '';
-  final Set<String> _analyzingMediaIds = <String>{};
 
   @override
   void initState() {
@@ -85,10 +83,27 @@ class _DxChatScreenState extends State<DxChatScreen> {
     Native.setVoicePlayDoneListener((id) {
       if (mounted && _playingVoiceId == id) setState(() => _playingVoiceId = null);
     });
+    _prefillFromCacheSync();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollToBottom(false);
+      _syncAiAutoPrefill();
       _maybeAutoAnalyze();
     });
+  }
+
+  /// Synchronously populates cached AI reply before frame 0 so the slide-in transition has zero jump.
+  void _prefillFromCacheSync() {
+    final s = widget.store, th = widget.thread;
+    final line = s.lineForLease(th.leaseId);
+    final canSend = line?.canSend == true && th.canReply && !th.stopped;
+    final summary = s.cachedCopilotSummary(th);
+    final isRisk = summary?.category == 'RISK_SUSPECT';
+    final replies = s.suggestedRepliesForThread(th);
+    if (!s.aiSemiAuto || !canSend || isRisk || replies.isEmpty) return;
+    final draft = replies[_semiAutoReplyIdx % replies.length].draftEn;
+    _inputCtrl.text = draft;
+    _inputCtrl.selection = TextSelection.collapsed(offset: draft.length);
+    _aiAutoFilledText = draft;
   }
 
   String? _latestInboundId(DxThread th) {
@@ -96,6 +111,83 @@ class _DxChatScreenState extends State<DxChatScreen> {
       if (!th.messages[i].isOut) return th.messages[i].id;
     }
     return null;
+  }
+
+  String? _currentSummaryKey(DxThread th, DxCopilotSummaryDto? summary, List<DxCopilotSuggestedReplyDto> replies) {
+    if (summary == null || replies.isEmpty) return null;
+    final anchor = _latestInboundId(th) ?? th.lastAt?.millisecondsSinceEpoch.toString() ?? '0';
+    return '${th.leaseId}|${th.peer}|$anchor|${summary.summaryZh}|${replies.first.draftEn}';
+  }
+
+  /// Auto-prefills the unified bottom composer with the best AI reply in AI Auto mode (never auto-focuses keyboard).
+  void _syncAiAutoPrefill({bool forceReplace = false}) {
+    if (!mounted) return;
+    final s = widget.store, th = widget.thread;
+    final line = s.lineForLease(th.leaseId);
+    final canSend = line?.canSend == true && th.canReply && !th.stopped;
+    final summary = s.cachedCopilotSummary(th);
+    final isRisk = summary?.category == 'RISK_SUSPECT';
+    final replies = s.suggestedRepliesForThread(th);
+    final summaryKey = _currentSummaryKey(th, summary, replies);
+
+    if (isRisk && _aiAutoFilledText != null && _inputCtrl.text == _aiAutoFilledText) {
+      _inputCtrl.clear();
+      setState(() => _aiAutoFilledText = null);
+      return;
+    }
+    if (!s.aiSemiAuto ||
+        !canSend ||
+        isRisk ||
+        replies.isEmpty ||
+        _voiceMode ||
+        _stagedPhotoBytes != null ||
+        _stagedVoiceBytes != null ||
+        _inlineDraftBusy ||
+        _inlineDraft != null ||
+        _appliedChip != null) {
+      return;
+    }
+    if (!forceReplace && summaryKey != null && _aiDismissedKey == summaryKey) return;
+    final activeReply = replies[_semiAutoReplyIdx % replies.length];
+    final cur = _inputCtrl.text;
+    if (forceReplace || cur.isEmpty || cur == _aiAutoFilledText) {
+      if (cur != activeReply.draftEn) {
+        _inputCtrl.text = activeReply.draftEn;
+        _inputCtrl.selection = TextSelection.collapsed(offset: activeReply.draftEn.length);
+      }
+      if (_aiAutoFilledText != activeReply.draftEn) {
+        setState(() => _aiAutoFilledText = activeReply.draftEn);
+      }
+    }
+  }
+
+  void _cycleAiAutoReply(List<DxCopilotSuggestedReplyDto> replies) {
+    HapticFeedback.selectionClick();
+    if (replies.length > 1) {
+      setState(() {
+        _semiAutoReplyIdx = (_semiAutoReplyIdx + 1) % replies.length;
+        _aiDismissedKey = null;
+      });
+      _syncAiAutoPrefill(forceReplace: true);
+    } else {
+      _aiDismissedKey = null;
+      _maybeAutoAnalyze(force: true);
+    }
+  }
+
+  void _dismissAiAutoDraft(String? summaryKey) {
+    HapticFeedback.selectionClick();
+    _inputCtrl.clear();
+    setState(() {
+      _aiAutoFilledText = null;
+      _aiDismissedKey = summaryKey;
+    });
+  }
+
+  void _restoreAiAutoDraft() {
+    HapticFeedback.selectionClick();
+    setState(() => _aiDismissedKey = null);
+    _syncAiAutoPrefill(forceReplace: true);
   }
 
   void _onThreadUpdated() {
@@ -106,26 +198,27 @@ class _DxChatScreenState extends State<DxChatScreen> {
       if (_recordingVoice) unawaited(_cancelVoiceRecord());
       if (_voiceMode) setState(() => _voiceMode = false);
     }
+    _syncAiAutoPrefill();
     _maybeAutoAnalyze();
   }
+
+  bool _hasInbound(DxThread th) =>
+      _latestInboundId(th) != null || (!th.loadedFull && th.lastDirection == 'IN');
 
   Future<void> _maybeAutoAnalyze({bool force = false}) async {
     if (!mounted) return;
     final s = widget.store, th = widget.thread;
     if (!s.aiSemiAuto && !force) return;
     if (_semiAutoBusy) return;
-    final lastInId = _latestInboundId(th);
-    if (lastInId == null) return;
-    final cached = s.cachedCopilotSummary(th);
-    if (!force && _semiAutoAnalyzedInboundId == lastInId && cached != null) return;
-    _semiAutoAnalyzedInboundId = lastInId;
+    if (!_hasInbound(th)) return;
+    if (!force && !s.isCopilotSummaryStale(th)) {
+      _syncAiAutoPrefill();
+      return;
+    }
     if (mounted) {
       setState(() {
         _semiAutoBusy = true;
-        if (force) {
-          _semiAutoDismissed = false;
-          _manualSummary = !s.aiSemiAuto;
-        }
+        _semiAutoError = null;
       });
     }
     try {
@@ -133,11 +226,18 @@ class _DxChatScreenState extends State<DxChatScreen> {
       if (mounted) {
         setState(() {
           _semiAutoBusy = false;
+          _semiAutoError = null;
           _semiAutoReplyIdx = 0;
         });
+        _syncAiAutoPrefill(forceReplace: force);
       }
-    } catch (_) {
-      if (mounted) setState(() => _semiAutoBusy = false);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _semiAutoBusy = false;
+          _semiAutoError = dxErrorText(e, zh: s.zh);
+        });
+      }
     }
   }
 
@@ -183,10 +283,15 @@ class _DxChatScreenState extends State<DxChatScreen> {
     final msg = widget.store.sendMessage(
       widget.thread, text,
       onCommitted: () { if (mounted) HapticFeedback.selectionClick(); },
-      onError: (err) { if (mounted) DxToast.show(err); },
+      onError: (err) { if (mounted) DxToast.show(err, isError: true); },
     );
     if (msg == null) return;
 
+    final curSummaryKey = _currentSummaryKey(
+      widget.thread,
+      widget.store.cachedCopilotSummary(widget.thread),
+      widget.store.suggestedRepliesForThread(widget.thread),
+    );
     _pendingBubbleKeys[msg.id] = GlobalKey();
     _inlineReqSeq++;
     setState(() {
@@ -197,7 +302,8 @@ class _DxChatScreenState extends State<DxChatScreen> {
       _inlineOriginalText = null;
       _lastAppliedCopilotText = null;
       _inlineError = null;
-      _semiAutoDismissed = true;
+      _aiAutoFilledText = null;
+      if (curSummaryKey != null) _aiDismissedKey = curSummaryKey;
     });
     if (overrideText == null) _inputCtrl.clear();
 
@@ -212,7 +318,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
           final estW = (streamRect.width * 0.56).clamp(110.0, streamRect.width * 0.78);
           endRect = Rect.fromLTWH(streamRect.right - 16 - estW, streamRect.bottom - 68, estW, 46);
         }
-        final startRect = startComposerRect == null ? null : Rect.fromLTWH(startComposerRect.left + 74, startComposerRect.top + 4, (startComposerRect.width - 122).clamp(96.0, 260.0), 44);
+        final startRect = startComposerRect == null ? null : Rect.fromLTWH(startComposerRect.left + 16, startComposerRect.top + 8, (startComposerRect.width - 32).clamp(120.0, 280.0), 44);
         if (startRect == null || endRect == null) { setState(() => _inFlightMsgId = null); return; }
         OverlayEntry? entry;
         entry = DxSkywardFlight.launchForward(
@@ -234,7 +340,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
     DxSkyEngine.instance.nudgeBreeze(const Offset(0.0, 0.14));
 
     if (mounted && bubbleRect != null && composerRect != null) {
-      final targetRect = Rect.fromLTWH(composerRect.left + 74, composerRect.top + 4, (composerRect.width - 122).clamp(96.0, 260.0), 44);
+      final targetRect = Rect.fromLTWH(composerRect.left + 16, composerRect.top + 8, (composerRect.width - 32).clamp(120.0, 280.0), 44);
       OverlayEntry? entry;
       entry = DxSkywardFlight.launchReturn(
         context: context, startRect: bubbleRect, endRect: targetRect, text: msg.text, colors: colors,
@@ -257,86 +363,6 @@ class _DxChatScreenState extends State<DxChatScreen> {
     return zh ? '今天' : 'Today';
   }
 
-  Future<void> _startVoiceInput() async {
-    HapticFeedback.selectionClick();
-    final zh = widget.store.zh;
-    final spoken = await Native.speechInput(
-      prompt: zh ? '请说话，识别后自动填入输入框' : 'Speak to dictate your message',
-      locale: zh ? 'zh-CN' : 'en-US',
-    );
-    if (!mounted || spoken == null) return;
-    if (spoken == '__NO_RECOGNIZER__') {
-      _inputFocus.requestFocus();
-      DxToast.show(zh ? '当前设备未安装系统语音识别，请直接点键盘麦克风语音输入' : 'No system voice recognizer — use the keyboard mic');
-      return;
-    }
-    final clean = spoken.trim();
-    if (clean.isEmpty) return;
-    final cur = _inputCtrl.text.trim();
-    final next = cur.isEmpty ? clean : '$cur $clean';
-    _inputCtrl
-      ..text = next
-      ..selection = TextSelection.collapsed(offset: next.length);
-    _inputFocus.requestFocus();
-  }
-
-  /// Long-press Bird Orb: dictate Chinese -> automatically polish into US English SMS draft.
-  Future<void> _startVoiceToEnglishDraft() async {
-    if (_voiceDraftListening || _inlineDraftBusy) return;
-    final zh = widget.store.zh;
-    setState(() {
-      _attachOpen = false;
-      _voiceDraftListening = true;
-      _voiceDraftPreview = '';
-    });
-    String? spoken;
-    try {
-      spoken = await Native.speechInput(
-        prompt: zh ? '说中文意图，小鸟自动转为地道英文' : 'Speak naturally to draft an English SMS',
-        locale: zh ? 'zh-CN' : 'en-US',
-      );
-    } finally {
-      if (mounted) setState(() => _voiceDraftListening = false);
-    }
-    if (!mounted || spoken == null) return;
-    if (spoken == '__NO_RECOGNIZER__') {
-      _inputFocus.requestFocus();
-      DxToast.show(zh ? '点左侧语音图标可按住发语音 · 或输入中文点小鸟转英文' : 'Tap the left voice button to record, or type Chinese & tap Bird');
-      return;
-    }
-    final clean = spoken.trim();
-    if (clean.isEmpty) return;
-    setState(() => _voiceDraftPreview = clean);
-    _inputCtrl
-      ..text = clean
-      ..selection = TextSelection.collapsed(offset: clean.length);
-    await _runInlinePolish();
-    if (mounted) setState(() => _voiceDraftPreview = '');
-  }
-
-  /// Multimodal Gemini Flash-Lite analysis for an MMS image or voice attachment.
-  Future<void> _analyzeMediaMessage(DxMessage m) async {
-    if (_analyzingMediaIds.contains(m.id)) return;
-    HapticFeedback.selectionClick();
-    setState(() => _analyzingMediaIds.add(m.id));
-    try {
-      final res = await widget.store.analyzeMessageMedia(widget.thread, m, force: widget.store.cachedVisionResult(m.id) != null);
-      if (!mounted) return;
-      HapticFeedback.lightImpact();
-      if (res.suggestedReplies.isNotEmpty) {
-        setState(() {
-          _semiAutoDismissed = false;
-          _manualSummary = true;
-          _semiAutoReplyIdx = 0;
-        });
-      }
-    } catch (e) {
-      if (mounted) DxToast.show(dxErrorText(e, zh: widget.store.zh));
-    } finally {
-      if (mounted) setState(() => _analyzingMediaIds.remove(m.id));
-    }
-  }
-
   Future<void> _pickPhotoDirect() async {
     if (_sendingMms) return;
     HapticFeedback.selectionClick();
@@ -345,7 +371,11 @@ class _DxChatScreenState extends State<DxChatScreen> {
     if (!mounted || res == null) return;
     final b64 = res['base64'] as String?;
     if (b64 == null || b64.isEmpty) return;
+    if (_aiAutoFilledText != null && _inputCtrl.text == _aiAutoFilledText) {
+      _inputCtrl.clear();
+    }
     setState(() {
+      _aiAutoFilledText = null;
       _stagedVoiceBytes = null;
       _stagedVoiceName = null;
       _stagedVoiceType = null;
@@ -381,7 +411,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
       actionLabel: line != null ? (zh ? '去升级' : 'Upgrade') : null,
       onAction: line == null
           ? null
-          : () => Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line))),
+          : () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line))),
     );
   }
 
@@ -395,9 +425,13 @@ class _DxChatScreenState extends State<DxChatScreen> {
       }
       HapticFeedback.selectionClick();
       _inputFocus.unfocus();
+      if (_aiAutoFilledText != null && _inputCtrl.text == _aiAutoFilledText) {
+        _inputCtrl.clear();
+      }
       setState(() {
         _voiceMode = true;
         _attachOpen = false;
+        _aiAutoFilledText = null;
       });
     } else {
       HapticFeedback.selectionClick();
@@ -443,7 +477,11 @@ class _DxChatScreenState extends State<DxChatScreen> {
       setState(() => _playingVoiceId = null);
     }
     HapticFeedback.lightImpact();
+    if (_aiAutoFilledText != null && _inputCtrl.text == _aiAutoFilledText) {
+      _inputCtrl.clear();
+    }
     setState(() {
+      _aiAutoFilledText = null;
       _stagedPhotoBytes = null;
       _stagedPhotoName = null;
       _stagedPhotoType = null;
@@ -663,7 +701,11 @@ class _DxChatScreenState extends State<DxChatScreen> {
       unawaited(Native.stopVoicePlay());
       _playingVoiceId = null;
     }
+    if (_aiAutoFilledText != null && _inputCtrl.text == _aiAutoFilledText) {
+      _inputCtrl.clear();
+    }
     setState(() {
+      _aiAutoFilledText = null;
       _stagedVoiceBytes = null;
       _stagedVoiceName = null;
       _stagedVoiceType = null;
@@ -711,7 +753,6 @@ class _DxChatScreenState extends State<DxChatScreen> {
         _stagedVoiceType = null;
         _stagedVoiceBase64 = null;
         _stagedVoiceDurationSec = 0;
-        _semiAutoDismissed = true;
       });
       await widget.store.sendMmsMessage(
         widget.thread,
@@ -720,13 +761,13 @@ class _DxChatScreenState extends State<DxChatScreen> {
         mediaUrls: [uploaded.url],
         mediaLabel: uploaded.fileName,
         voiceDuration: durLabel,
-        onError: (err) { if (mounted) DxToast.show(err); },
+        onError: (err) { if (mounted) DxToast.show(err, isError: true); },
       );
       if (mounted) WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(true));
     } catch (e) {
       if (mounted) {
         setState(() => _sendingMms = false);
-        DxToast.show(dxErrorText(e, zh: zh));
+        DxToast.show(dxErrorText(e, zh: zh), isError: true);
       }
     }
   }
@@ -777,7 +818,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
         zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line',
         hold: const Duration(seconds: 4),
         actionLabel: zh ? '去升级' : 'Upgrade',
-        onAction: () => Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
+        onAction: () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
       );
       return;
     }
@@ -795,7 +836,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
         zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line',
         hold: const Duration(seconds: 4),
         actionLabel: zh ? '去升级' : 'Upgrade',
-        onAction: () => Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
+        onAction: () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
       );
       return;
     }
@@ -851,7 +892,6 @@ class _DxChatScreenState extends State<DxChatScreen> {
         _stagedPhotoName = null;
         _stagedPhotoType = null;
         _stagedPhotoBase64 = null;
-        _semiAutoDismissed = true;
       });
       await widget.store.sendMmsMessage(
         widget.thread,
@@ -859,13 +899,13 @@ class _DxChatScreenState extends State<DxChatScreen> {
         mediaType: 'image_text',
         mediaUrls: [uploaded.url],
         mediaLabel: uploaded.fileName,
-        onError: (err) { if (mounted) DxToast.show(err); },
+        onError: (err) { if (mounted) DxToast.show(err, isError: true); },
       );
       if (mounted) WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToBottom(true));
     } catch (e) {
       if (mounted) {
         setState(() => _sendingMms = false);
-        DxToast.show(dxErrorText(e, zh: zh));
+        DxToast.show(dxErrorText(e, zh: zh), isError: true);
       }
     }
   }
@@ -888,27 +928,30 @@ class _DxChatScreenState extends State<DxChatScreen> {
     final next = !s.aiSemiAuto;
     s.setAiSemiAuto(next);
     if (next) {
-      setState(() => _semiAutoDismissed = false);
-      _maybeAutoAnalyze(force: s.cachedCopilotSummary(widget.thread) == null);
-      DxToast.show(s.zh ? '已开启半自动 · 来信自动译文并备好回复' : 'Semi-auto on · auto-translate & ready reply');
+      setState(() {
+        _semiAutoError = null;
+        _aiDismissedKey = null;
+      });
+      _syncAiAutoPrefill(forceReplace: true);
+      _maybeAutoAnalyze(force: s.isCopilotSummaryStale(widget.thread));
+      DxToast.show(s.zh ? '已开启 AI 自动 · 来信自动研判并预填回复' : 'AI Auto on · instant audit & pre-filled reply');
     } else {
-      DxToast.show(s.zh ? '已切回手动模式' : 'Switched to manual mode');
+      _inlineReqSeq++;
+      if (_aiAutoFilledText != null && _inputCtrl.text == _aiAutoFilledText) {
+        _inputCtrl.clear();
+      }
+      setState(() {
+        _semiAutoError = null;
+        _aiAutoFilledText = null;
+        _inlineDraftBusy = false;
+        _inlineDraft = null;
+        _appliedChip = null;
+        _inlineOriginalText = null;
+        _lastAppliedCopilotText = null;
+        _inlineError = null;
+      });
+      DxToast.show(s.zh ? '已切至手动模式 · 界面纯净无 AI 干扰' : 'Manual mode · clean chat UI');
     }
-  }
-
-  void _applyQuickReply(DxCopilotSuggestedReplyDto chip) {
-    _inlineReqSeq++;
-    final prev = _inlineOriginalText ?? _inputCtrl.text;
-    _inputCtrl.text = chip.draftEn;
-    _inputCtrl.selection = TextSelection.collapsed(offset: chip.draftEn.length);
-    setState(() {
-      _inlineOriginalText = prev;
-      _lastAppliedCopilotText = chip.draftEn;
-      _appliedChip = chip;
-      _inlineDraft = null;
-      _inlineDraftBusy = false;
-      _inlineError = null;
-    });
   }
 
   Future<void> _runInlinePolish({String? overrideTone}) async {
@@ -1026,7 +1069,12 @@ class _DxChatScreenState extends State<DxChatScreen> {
                             Flexible(child: Text(th.name(s.zh), maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.title(c.ink))),
                             const SizedBox(width: 4), Icon(Icons.edit_outlined, size: 13, color: c.inkMuted),
                           ]),
-                          Text(th.displayPeer, maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkMuted, mono: true)),
+                          Text(
+                            th.name(s.zh) == th.displayPeer ? th.contextLabel(s.zh) : th.displayPeer,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: DxType.meta(c.inkMuted, mono: th.name(s.zh) != th.displayPeer),
+                          ),
                         ]),
                       )),
                       const SizedBox(width: 8),
@@ -1041,106 +1089,55 @@ class _DxChatScreenState extends State<DxChatScreen> {
                           height: 36,
                           padding: const EdgeInsets.symmetric(horizontal: 10),
                           decoration: _box(
-                            s.aiSemiAuto ? c.glassStrong : c.frost,
+                            s.aiSemiAuto ? c.accent.withValues(alpha: 0.20) : c.frost,
                             DxRadius.pill,
-                            s.aiSemiAuto ? c.accent.withValues(alpha: 0.55) : c.rim,
+                            s.aiSemiAuto ? c.accent.withValues(alpha: 0.65) : c.rim,
                           ),
                           child: Row(mainAxisSize: MainAxisSize.min, children: [
-                            DxBirdAvatar(size: 20, borderColor: s.aiSemiAuto ? c.accent : null, borderWidth: 0.9),
+                            DxBirdAvatar(size: 18, borderColor: s.aiSemiAuto ? c.accent : null, borderWidth: 0.9),
                             const SizedBox(width: 5),
                             Text(
-                              s.aiSemiAuto ? (s.zh ? '半自动' : 'Auto') : (s.zh ? '手动' : 'Manual'),
-                              style: DxType.meta(s.aiSemiAuto ? c.ink : c.inkMuted, semi: s.aiSemiAuto),
+                              s.aiSemiAuto ? (s.zh ? 'AI 自动' : 'AI Auto') : (s.zh ? '手动' : 'Manual'),
+                              style: DxType.meta(s.aiSemiAuto ? c.ink : c.inkMuted, semi: true),
                             ),
                           ]),
                         ),
                       ),
                     ]),
                   ),
+                  if (s.aiSemiAuto)
+                    DxAiTopAuditStrip(
+                      colors: c,
+                      zh: s.zh,
+                      hasInbound: _hasInbound(th),
+                      loading: _semiAutoBusy || s.isCopilotSummarizing(th),
+                      summary: s.cachedCopilotSummary(th),
+                      error: _semiAutoError,
+                      onRefresh: () => _maybeAutoAnalyze(force: true),
+                    ),
                   Expanded(
                     key: _streamKey,
                     child: DxFadeMask(
                       topFade: 0.05, bottomFade: 0.06,
                       child: ListView.builder(
-                        controller: _scrollCtrl, physics: const BouncingScrollPhysics(), padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+                        controller: _scrollCtrl, physics: const BouncingScrollPhysics(), padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
                         addAutomaticKeepAlives: false, addRepaintBoundaries: true, itemCount: th.messages.length + 1,
                         itemBuilder: (_, idx) {
                           if (idx == 0) return _streamHeader(s, c, th);
                           final m = th.messages[idx - 1], prev = idx > 1 ? th.messages[idx - 2] : null, isFlying = m.id == _inFlightMsgId;
-                          final lastInId = _latestInboundId(th);
-                          final cachedSummary = (s.aiSemiAuto || _manualSummary) ? s.cachedCopilotSummary(th) : null;
-                          final visionResult = s.cachedVisionResult(m.id);
-                          final isAnalyzableMedia = (m.kind == DxMsgKind.mmsPhoto || m.kind == DxMsgKind.voiceNote) &&
-                              !m.id.startsWith('local_') &&
-                              (m.mediaUrl != null && m.mediaUrl!.isNotEmpty || m.mediaId != null);
-                          final analyzingMedia = _analyzingMediaIds.contains(m.id);
-                          final showFoot = visionResult == null && !m.isOut && m.id == lastInId && cachedSummary != null && cachedSummary.summaryZh.isNotEmpty;
                           final bubbleKey = isFlying ? _flyingTargetKey : (m.status == DxMsgStatus.glidingPending ? _pendingBubbleKeys.putIfAbsent(m.id, GlobalKey.new) : null);
                           final bubble = Padding(
                             padding: EdgeInsets.only(top: (prev != null && prev.isOut != m.isOut) ? 14.0 : 8.0),
-                            child: Column(
-                              crossAxisAlignment: m.isOut ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                _MessageBubble(
-                                  key: ValueKey('msg-${m.id}'), store: s, msg: m, colors: c, l: l, zh: s.zh,
-                                  showStatus: idx == th.messages.length, bubbleKey: bubbleKey,
-                                  shouldPlayDeliveredShimmer: m.isOut && m.status == DxMsgStatus.delivered && s.shouldPlayDeliveredShimmer(m.id),
-                                  onDeliveredShimmerPlayed: () => s.consumeDeliveredShimmer(m.id),
-                                  onUndo: (rect) => _undoPending(m, rect), onLongPress: () => _copyMessage(m),
-                                  onRetry: () { HapticFeedback.mediumImpact(); s.retryMessage(m, thread: th, onError: DxToast.show); },
-                                  isPlayingVoice: _playingVoiceId == m.id,
-                                  isLoadingVoice: _loadingVoiceId == m.id,
-                                  onPlayVoice: () => _togglePlayVoice(id: m.id, url: m.mediaUrl, label: m.mediaLabel),
-                                ),
-                                if (isAnalyzableMedia)
-                                  Padding(
-                                    padding: const EdgeInsets.only(top: 6),
-                                    child: DxPress(
-                                      scale: 0.95,
-                                      onTap: analyzingMedia ? null : () => _analyzeMediaMessage(m),
-                                      child: DxAiAuraBorder(
-                                        active: analyzingMedia,
-                                        colors: c,
-                                        radius: DxRadius.pill,
-                                        strokeWidth: 1.4,
-                                        showGlow: false,
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
-                                          decoration: _box(c.glassStrong, DxRadius.pill, c.accent.withValues(alpha: 0.42)),
-                                          child: Row(mainAxisSize: MainAxisSize.min, children: [
-                                            DxBirdAvatar(size: 15, borderColor: c.accent.withValues(alpha: 0.6), borderWidth: 0.7),
-                                            const SizedBox(width: 5),
-                                            Text(
-                                              analyzingMedia
-                                                  ? (s.zh ? (m.kind == DxMsgKind.voiceNote ? '小鸟正在听写语音…' : '小鸟正在看图解读…') : 'Bird AI analyzing…')
-                                                  : (visionResult != null
-                                                      ? (s.zh ? '重新解读' : 'Re-analyze')
-                                                      : (m.kind == DxMsgKind.voiceNote
-                                                          ? (s.zh ? '小鸟听懂语音' : 'Transcribe & explain')
-                                                          : (s.zh ? '小鸟看图解意' : 'Analyze photo'))),
-                                              style: DxType.meta(c.accent, semi: true).copyWith(fontSize: 11.5),
-                                            ),
-                                          ]),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                if (visionResult != null)
-                                  DxBubbleTranslationFoot(
-                                    summary: visionResult,
-                                    colors: c,
-                                    zh: s.zh,
-                                    maxWidth: MediaQuery.sizeOf(context).width * 0.80,
-                                  )
-                                else if (showFoot)
-                                  DxBubbleTranslationFoot(
-                                    summary: cachedSummary,
-                                    colors: c,
-                                    zh: s.zh,
-                                    maxWidth: MediaQuery.sizeOf(context).width * 0.80,
-                                  ),
-                              ],
+                            child: _MessageBubble(
+                              key: ValueKey('msg-${m.id}'), store: s, msg: m, colors: c, l: l, zh: s.zh,
+                              showStatus: idx == th.messages.length, bubbleKey: bubbleKey,
+                              shouldPlayDeliveredShimmer: m.isOut && m.status == DxMsgStatus.delivered && s.shouldPlayDeliveredShimmer(m.id),
+                              onDeliveredShimmerPlayed: () => s.consumeDeliveredShimmer(m.id),
+                              onUndo: (rect) => _undoPending(m, rect), onLongPress: () => _copyMessage(m),
+                              onRetry: () { HapticFeedback.mediumImpact(); s.retryMessage(m, thread: th, onError: (e) => DxToast.show(e, isError: true)); },
+                              isPlayingVoice: _playingVoiceId == m.id,
+                              isLoadingVoice: _loadingVoiceId == m.id,
+                              onPlayVoice: () => _togglePlayVoice(id: m.id, url: m.mediaUrl, label: m.mediaLabel),
                             ),
                           );
                           return isFlying ? Opacity(opacity: 0.0, child: bubble) : bubble;
@@ -1224,13 +1221,6 @@ class _DxChatScreenState extends State<DxChatScreen> {
                 : const SizedBox.shrink(),
           ),
           if (canSend) ...[
-            if (_voiceDraftListening || (_voiceDraftPreview.isNotEmpty && _inlineDraftBusy))
-              DxVoiceDraftOrbBar(
-                colors: c,
-                zh: s.zh,
-                polishing: !_voiceDraftListening && _inlineDraftBusy,
-                spokenPreview: _voiceDraftPreview,
-              ),
             if (s.hasPendingPostCallFollowUp(th) && !_inlineDraftBusy && _inlineDraft == null)
               DxPostCallFollowUpCard(
                 brief: s.cachedCallBrief(th)!,
@@ -1272,14 +1262,23 @@ class _DxChatScreenState extends State<DxChatScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                        Text(
-                          _stagedVoiceDurationSec > 0
-                              ? '${_stagedVoiceName ?? (s.zh ? '彩信语音' : 'Voice MMS')} · ${_fmtVoiceSec(_stagedVoiceDurationSec)}'
-                              : (_stagedVoiceName ?? (s.zh ? '音频文件' : 'Audio file')),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: DxType.meta(c.ink, semi: true, mono: _stagedVoiceDurationSec > 0),
-                        ),
+                        Row(children: [
+                          Flexible(
+                            child: Text(
+                              _stagedVoiceName ?? (s.zh ? '彩信语音' : 'Voice MMS'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: DxType.meta(c.ink, semi: true),
+                            ),
+                          ),
+                          if (_stagedVoiceDurationSec > 0) ...[
+                            Text(' · ', style: DxType.meta(c.inkMuted)),
+                            Text(
+                              _fmtVoiceSec(_stagedVoiceDurationSec),
+                              style: DxType.meta(c.accent, semi: true, mono: true),
+                            ),
+                          ],
+                        ]),
                         const SizedBox(height: 2),
                         Text(
                           _sendingMms
@@ -1347,32 +1346,6 @@ class _DxChatScreenState extends State<DxChatScreen> {
                 onSelectTone: (t) => _runInlinePolish(overrideTone: t),
                 onUndo: _undoInlineCopilot,
                 onDismiss: _dismissInlineCopilot,
-              )
-            else if (!_attachOpen && (s.aiSemiAuto || _manualSummary) && !_semiAutoDismissed)
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _inputCtrl,
-                builder: (_, val, _) {
-                  if (val.text.trim().isNotEmpty) return const SizedBox.shrink();
-                  final replies = s.suggestedRepliesForThread(th);
-                  if (!_semiAutoBusy && replies.isEmpty) return const SizedBox.shrink();
-                  return DxSwipeReplyDeck(
-                    colors: c,
-                    zh: s.zh,
-                    loading: _semiAutoBusy,
-                    replies: replies,
-                    selectedIdx: _semiAutoReplyIdx,
-                    onCycle: (delta) => setState(() => _semiAutoReplyIdx = (_semiAutoReplyIdx + delta + replies.length) % replies.length),
-                    onFillToEdit: () {
-                      final picked = replies[_semiAutoReplyIdx % replies.length];
-                      _applyQuickReply(picked);
-                    },
-                    onSendNow: () {
-                      final picked = replies[_semiAutoReplyIdx % replies.length];
-                      _send(overrideText: picked.draftEn);
-                    },
-                    onDismiss: () => setState(() => _semiAutoDismissed = true),
-                  );
-                },
               ),
             ValueListenableBuilder<TextEditingValue>(
               valueListenable: _inputCtrl,
@@ -1391,40 +1364,56 @@ class _DxChatScreenState extends State<DxChatScreen> {
               },
             ),
             DxAiAuraBorder(
-              active: _inlineDraftBusy || _voiceDraftListening,
-              danger: _voiceDraftListening,
+              active: _inlineDraftBusy,
+              danger: false,
               colors: c,
-              radius: 26,
+              radius: 24,
               strokeWidth: 2.0,
-              child: Container(
-                key: _composerKey,
-                constraints: const BoxConstraints(minHeight: 52),
-                padding: const EdgeInsets.fromLTRB(7, 6, 7, 6),
-                decoration: _box(c.frostMid, 26, c.rim),
-                child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  DxPress(
-                    scale: 0.90,
-                    onTap: _toggleVoiceInputMode,
-                    child: Container(
-                      width: 38,
-                      height: 38,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        color: (_voiceMode && line?.canMmsVoice == true) ? c.accent.withValues(alpha: 0.22) : c.glassLight,
-                        shape: BoxShape.circle,
-                        border: (_voiceMode && line?.canMmsVoice == true) ? Border.all(color: c.accent.withValues(alpha: 0.6)) : null,
-                      ),
-                      child: Icon(
-                        (_voiceMode && line?.canMmsVoice == true) ? Icons.keyboard_alt_outlined : Icons.graphic_eq_rounded,
-                        size: 20,
-                        color: (_voiceMode && line?.canMmsVoice == true) ? c.accent : c.ink,
-                      ),
+              child: ValueListenableBuilder<TextEditingValue>(
+                valueListenable: _inputCtrl,
+                builder: (_, val, _) {
+                  final summary = s.cachedCopilotSummary(th);
+                  final isRisk = summary?.category == 'RISK_SUSPECT';
+                  final replies = s.suggestedRepliesForThread(th);
+                  final summaryKey = _currentSummaryKey(th, summary, replies);
+                  final activeReply = replies.isNotEmpty ? replies[_semiAutoReplyIdx % replies.length] : null;
+                  final inVoiceMode = _voiceMode && line?.canMmsVoice == true;
+                  final hasDraftText = val.text.trim().isNotEmpty;
+                  final canSubmit = hasDraftText || _stagedPhotoBytes != null || _stagedVoiceBytes != null;
+                  final isShowingAiAutoDraft = s.aiSemiAuto &&
+                      !isRisk &&
+                      !inVoiceMode &&
+                      _aiAutoFilledText != null &&
+                      val.text == _aiAutoFilledText &&
+                      activeReply != null;
+                  final canRestoreAiDraft = s.aiSemiAuto &&
+                      !isRisk &&
+                      !inVoiceMode &&
+                      !hasDraftText &&
+                      replies.isNotEmpty &&
+                      _stagedPhotoBytes == null &&
+                      _stagedVoiceBytes == null;
+
+                  return Container(
+                    key: _composerKey,
+                    decoration: BoxDecoration(
+                      color: c.frostMid,
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: isShowingAiAutoDraft ? c.accent.withValues(alpha: 0.42) : c.rim),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: c.isLight ? 0.06 : 0.22),
+                          blurRadius: 14,
+                          offset: const Offset(0, 4),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: (_voiceMode && line?.canMmsVoice == true)
-                        ? DxHoldToTalkButton(
+                    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                      // Row 1: full-width editable input (pre-filled with AI reply in AI Auto mode) or hold-to-talk bar
+                      if (inVoiceMode)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(10, 10, 10, 6),
+                          child: DxHoldToTalkButton(
                             colors: c,
                             zh: s.zh,
                             recording: _recordingVoice,
@@ -1433,67 +1422,52 @@ class _DxChatScreenState extends State<DxChatScreen> {
                             onHoldMove: _onVoiceHoldMove,
                             onHoldEnd: _onVoiceHoldEnd,
                             onHoldCancel: _onVoiceHoldCancel,
-                          )
-                        : Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            child: TextField(
-                              controller: _inputCtrl,
-                              focusNode: _inputFocus,
-                              style: DxType.body(c.ink),
-                              minLines: 1,
-                              maxLines: 5,
-                              textInputAction: TextInputAction.newline,
-                              decoration: InputDecoration(
-                                hintText: s.zh
-                                    ? '发消息，或输入中文点小鸟…'
-                                    : 'Message, or tap Bird to polish…',
-                                hintStyle: DxType.body(c.inkMuted),
-                                border: InputBorder.none,
-                                isDense: true,
-                                contentPadding: EdgeInsets.zero,
-                              ),
+                          ),
+                        )
+                      else ...[
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(16, 12, 16, isShowingAiAutoDraft ? 4 : 6),
+                          child: TextField(
+                            controller: _inputCtrl,
+                            focusNode: _inputFocus,
+                            style: DxType.body(c.ink),
+                            minLines: 1,
+                            maxLines: 5,
+                            textInputAction: TextInputAction.newline,
+                            decoration: InputDecoration(
+                              hintText: s.aiSemiAuto
+                                  ? (s.zh ? '发消息，或输入中文译英文…' : 'Message, or type to translate…')
+                                  : (s.zh ? '发消息…' : 'Message…'),
+                              hintStyle: DxType.body(c.inkMuted),
+                              border: InputBorder.none,
+                              isDense: true,
+                              contentPadding: EdgeInsets.zero,
                             ),
                           ),
-                  ),
-                  const SizedBox(width: 6),
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: _inputCtrl,
-                    builder: (_, val, _) {
-                      final hasDraftText = val.text.trim().isNotEmpty;
-                      final canSubmit = hasDraftText || _stagedPhotoBytes != null || _stagedVoiceBytes != null;
-                      return Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
-                        if (!(_voiceMode && line?.canMmsVoice == true))
-                          DxBirdOrb(
-                            colors: c,
-                            zh: s.zh,
-                            hasText: hasDraftText,
-                            busy: _inlineDraftBusy,
-                            listeningVoice: _voiceDraftListening,
-                            size: 38,
-                            onTap: () {
-                              if (hasDraftText) {
-                                _runInlinePolish();
-                              } else {
-                                HapticFeedback.selectionClick();
-                                setState(() => _semiAutoDismissed = false);
-                                _maybeAutoAnalyze(force: true);
-                                DxToast.show(s.zh ? '正在刷新小鸟建议 · 输入中文点我可转地道英文' : 'Refreshing Bird AI · Type Chinese to polish');
-                              }
-                            },
-                            onLongPressVoice: _startVoiceToEnglishDraft,
-                            onSelectRadialTone: (tone) => _runInlinePolish(overrideTone: tone),
-                          ),
-                        const SizedBox(width: 6),
-                        if (canSubmit)
-                          DxSkywardSendButton(
-                            hasText: true,
-                            segmentInfo: smsSegmentInfo(val.text),
-                            colors: c,
-                            controller: _sendBtnCtrl,
-                            onSend: _send,
-                            onEmptyTap: _startVoiceInput,
-                          )
-                        else
+                        ),
+                        AnimatedSize(
+                          duration: const Duration(milliseconds: 160),
+                          curve: DxM.smooth,
+                          alignment: Alignment.topLeft,
+                          child: (isShowingAiAutoDraft && activeReply.backTranslationZh.isNotEmpty)
+                              ? Padding(
+                                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                                  child: Text(
+                                    s.zh
+                                        ? 'AI 建议${activeReply.labelZh.isNotEmpty ? ' · ${activeReply.labelZh}' : ''}：${activeReply.backTranslationZh}'
+                                        : 'AI Draft: ${activeReply.backTranslationZh}',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                        ),
+                      ],
+                      // Row 2: single unified bottom toolbar
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(8, 2, 8, 8),
+                        child: Row(children: [
                           DxPress(
                             scale: 0.90,
                             onTap: () {
@@ -1501,8 +1475,8 @@ class _DxChatScreenState extends State<DxChatScreen> {
                               setState(() => _attachOpen = !_attachOpen);
                             },
                             child: Container(
-                              width: 38,
-                              height: 38,
+                              width: 36,
+                              height: 36,
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
                                 color: _attachOpen ? c.accent.withValues(alpha: 0.22) : c.glassLight,
@@ -1515,16 +1489,140 @@ class _DxChatScreenState extends State<DxChatScreen> {
                                 curve: DxM.smooth,
                                 child: Icon(
                                   Icons.add_rounded,
-                                  size: 21,
+                                  size: 20,
                                   color: _attachOpen ? c.accent : c.ink,
                                 ),
                               ),
                             ),
                           ),
-                      ]);
-                    },
-                  ),
-                ]),
+                          if (isShowingAiAutoDraft) ...[
+                            const SizedBox(width: 6),
+                            DxPress(
+                              scale: 0.94,
+                              onTap: () => _cycleAiAutoReply(replies),
+                              child: Container(
+                                height: 34,
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                alignment: Alignment.center,
+                                decoration: _box(c.accent.withValues(alpha: 0.16), DxRadius.pill, c.accent.withValues(alpha: 0.42)),
+                                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Icon(Icons.refresh_rounded, size: 13.5, color: c.accent),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    replies.length > 1
+                                        ? '${s.zh ? '换一条' : 'Next'} ${(_semiAutoReplyIdx % replies.length) + 1}/${replies.length}'
+                                        : (s.zh ? '换一条' : 'Next'),
+                                    style: DxType.meta(c.ink, semi: true),
+                                  ),
+                                ]),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            DxPress(
+                              scale: 0.90,
+                              onTap: () => _dismissAiAutoDraft(summaryKey),
+                              child: Container(
+                                width: 32,
+                                height: 32,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(color: c.glassLight, shape: BoxShape.circle, border: Border.all(color: c.rim)),
+                                child: Icon(Icons.close_rounded, size: 15.5, color: c.inkMuted),
+                              ),
+                            ),
+                          ] else if (hasDraftText && !inVoiceMode) ...[
+                            const SizedBox(width: 6),
+                            DxPress(
+                              scale: 0.94,
+                              onTap: _inlineDraftBusy ? null : _runInlinePolish,
+                              child: Container(
+                                height: 34,
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                alignment: Alignment.center,
+                                decoration: _box(c.accent.withValues(alpha: 0.18), DxRadius.pill, c.accent.withValues(alpha: 0.50)),
+                                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  DxBirdAvatar(size: 16, borderColor: c.accent.withValues(alpha: 0.65), borderWidth: 0.8),
+                                  const SizedBox(width: 4),
+                                  Text(s.zh ? '译英文' : 'EN', style: DxType.meta(c.ink, semi: true)),
+                                ]),
+                              ),
+                            ),
+                          ] else if (canRestoreAiDraft) ...[
+                            const SizedBox(width: 6),
+                            DxPress(
+                              scale: 0.94,
+                              onTap: _restoreAiAutoDraft,
+                              child: Container(
+                                height: 34,
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                alignment: Alignment.center,
+                                decoration: _box(c.glassLight, DxRadius.pill, c.rim),
+                                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  Icon(Icons.auto_awesome_rounded, size: 13, color: c.accent),
+                                  const SizedBox(width: 4),
+                                  Text(s.zh ? '填入建议' : 'Fill Reply', style: DxType.meta(c.inkSoft, semi: true)),
+                                ]),
+                              ),
+                            ),
+                          ],
+                          const Spacer(),
+                          DxPress(
+                            scale: 0.90,
+                            onTap: _toggleVoiceInputMode,
+                            child: Container(
+                              width: 36,
+                              height: 36,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: inVoiceMode ? c.accent.withValues(alpha: 0.22) : c.glassLight,
+                                shape: BoxShape.circle,
+                                border: inVoiceMode ? Border.all(color: c.accent.withValues(alpha: 0.6)) : null,
+                              ),
+                              child: Icon(
+                                inVoiceMode ? Icons.keyboard_alt_outlined : Icons.graphic_eq_rounded,
+                                size: 19,
+                                color: inVoiceMode ? c.accent : c.inkSoft,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          if (canSubmit)
+                            DxSkywardSendButton(
+                              hasText: true,
+                              alwaysSendIcon: true,
+                              segmentInfo: smsSegmentInfo(val.text),
+                              colors: c,
+                              controller: _sendBtnCtrl,
+                              onSend: _send,
+                            )
+                          else
+                            DxPress(
+                              scale: 0.90,
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                if (inVoiceMode) {
+                                  setState(() => _voiceMode = false);
+                                }
+                                _inputFocus.requestFocus();
+                              },
+                              child: SizedBox(
+                                width: 42,
+                                height: 42,
+                                child: Center(
+                                  child: Container(
+                                    width: 38,
+                                    height: 38,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(color: c.glassLight, shape: BoxShape.circle),
+                                    child: Icon(Icons.arrow_upward_rounded, size: 19, color: c.inkMuted),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ]),
+                      ),
+                    ]),
+                  );
+                },
               ),
             ),
           ] else

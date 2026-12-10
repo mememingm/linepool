@@ -69,6 +69,194 @@ class DxBirdAvatar extends StatelessWidget {
   }
 }
 
+/// Shared concise audit badge label + semantic color for both Chat AI Top Strip and Inbox thread rows.
+(String, Color) dxCopilotBadge(DxCopilotSummaryDto summary, DxColors c, bool zh) => switch (summary.category) {
+      'RISK_SUSPECT' => (zh ? '高风险' : 'Risk', c.red),
+      'MARKETING' => (zh ? '营销' : 'Promo', c.amber),
+      'OTP' => (zh ? '验证码' : 'OTP', c.green),
+      'SYSTEM_NOTICE' => (zh ? '通知' : 'Notice', c.inkSoft),
+      _ => summary.needsReply ? (zh ? '需回复' : 'Reply', c.accent) : (zh ? '安全' : 'Safe', c.green),
+    };
+
+/// Ultra-slim 1-line expandable AI audit strip pinned right below the chat top bar when AI Auto is ON.
+/// Collapsed (~36-38px): bird avatar + concise badge + 1-line Chinese judgment + chevron.
+/// Expanded: full summary (up to 4 lines) + checkHints + refresh button (+ risk warning if flagged).
+class DxAiTopAuditStrip extends StatefulWidget {
+  const DxAiTopAuditStrip({
+    super.key,
+    required this.colors,
+    required this.zh,
+    required this.hasInbound,
+    required this.loading,
+    required this.summary,
+    this.error,
+    required this.onRefresh,
+  });
+
+  final DxColors colors;
+  final bool zh, hasInbound, loading;
+  final DxCopilotSummaryDto? summary;
+  final String? error;
+  final VoidCallback onRefresh;
+
+  @override
+  State<DxAiTopAuditStrip> createState() => _DxAiTopAuditStripState();
+}
+
+class _DxAiTopAuditStripState extends State<DxAiTopAuditStrip> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.colors;
+    final zh = widget.zh;
+    final s = widget.summary;
+    final isRisk = s?.category == 'RISK_SUSPECT';
+    final badge = s != null ? dxCopilotBadge(s, c, zh) : (zh ? 'AI 研判' : 'AI Audit', c.accent);
+    final bg = isRisk ? c.redBg : c.glassStrong;
+    final rim = isRisk ? c.red.withValues(alpha: 0.55) : c.rimStrong;
+
+    final collapsedText = s != null
+        ? s.summaryZh
+        : (widget.loading
+            ? (zh ? '正在研判来信…' : 'Auditing latest message…')
+            : (widget.error != null
+                ? (zh ? '研判暂不可用 · 点右侧重试' : 'Audit unavailable · tap to retry')
+                : (widget.hasInbound
+                    ? (zh ? 'AI 研判已就绪 · 点击展开刷新' : 'AI Audit ready · tap to refresh')
+                    : (zh ? 'AI 自动已开启 · 收到来信后自动研判' : 'AI Auto on · audits new inbound'))));
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+      child: Container(
+        decoration: _box(bg, 14, rim),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() => _expanded = !_expanded);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              child: Row(children: [
+                DxBirdAvatar(
+                  size: 16,
+                  borderColor: (isRisk ? c.red : c.accent).withValues(alpha: 0.65),
+                  borderWidth: 0.8,
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 1.5),
+                  decoration: _box(badge.$2.withValues(alpha: 0.16), DxRadius.pill),
+                  child: Text(badge.$1, style: DxType.meta(badge.$2, semi: true).copyWith(fontSize: 10.5)),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    collapsedText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: DxType.meta(isRisk ? c.red : c.inkSoft, semi: isRisk),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                if (widget.loading)
+                  Container(
+                    width: 6.5,
+                    height: 6.5,
+                    margin: const EdgeInsets.only(right: 4),
+                    decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+                  ),
+                AnimatedRotation(
+                  turns: _expanded ? 0.5 : 0.0,
+                  duration: const Duration(milliseconds: 180),
+                  curve: DxM.smooth,
+                  child: Icon(Icons.keyboard_arrow_down_rounded, size: 17, color: isRisk ? c.red : c.inkMuted),
+                ),
+              ]),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 190),
+            curve: DxM.smooth,
+            alignment: Alignment.topCenter,
+            child: _expanded
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(11, 0, 11, 10),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                      Container(height: 1, color: c.divider),
+                      const SizedBox(height: 8),
+                      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Expanded(
+                          child: Text(
+                            s != null
+                                ? s.summaryZh
+                                : (widget.error ?? collapsedText),
+                            maxLines: 4,
+                            overflow: TextOverflow.ellipsis,
+                            style: DxType.sub(isRisk || (s == null && widget.error != null) ? c.red : c.ink),
+                          ),
+                        ),
+                        if (widget.hasInbound) ...[
+                          const SizedBox(width: 8),
+                          DxPress(
+                            scale: 0.92,
+                            onTap: widget.loading
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    widget.onRefresh();
+                                  },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: _box(c.glassLight, DxRadius.pill, c.rim),
+                              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                Icon(Icons.refresh_rounded, size: 13, color: c.inkSoft),
+                                const SizedBox(width: 3),
+                                Text(zh ? '刷新' : 'Refresh', style: DxType.meta(c.inkSoft, semi: true).copyWith(fontSize: 11)),
+                              ]),
+                            ),
+                          ),
+                        ],
+                      ]),
+                      if (s != null && s.checkHints.isNotEmpty) ...[
+                        const SizedBox(height: 7),
+                        Wrap(spacing: 5, runSpacing: 5, children: [
+                          for (final h in s.checkHints.take(4))
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: _box(_hintColor(h.kind, c).withValues(alpha: 0.14), 6),
+                              child: Text(
+                                '${_hintLabel(h.kind, zh)} · ${h.value}',
+                                style: DxType.meta(_hintColor(h.kind, c), semi: true).copyWith(fontSize: 11),
+                              ),
+                            ),
+                        ]),
+                      ],
+                      if (isRisk) ...[
+                        const SizedBox(height: 7),
+                        Row(children: [
+                          Icon(Icons.gpp_maybe_outlined, size: 13.5, color: c.red),
+                          const SizedBox(width: 5),
+                          Expanded(
+                            child: Text(
+                              zh ? '高风险来信，已关闭自动预填建议' : 'High-risk message — auto-draft disabled',
+                              style: DxType.meta(c.red, semi: true).copyWith(fontSize: 11.5),
+                            ),
+                          ),
+                        ]),
+                      ],
+                    ]),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
 /// Inline lightweight Chinese intent/translation footnote attached beneath the latest incoming bubble in semi-auto mode.
 class DxBubbleTranslationFoot extends StatelessWidget {
   const DxBubbleTranslationFoot({super.key, required this.summary, required this.colors, required this.zh, required this.maxWidth});

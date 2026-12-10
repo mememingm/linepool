@@ -15,11 +15,10 @@ import 'tokens.dart';
 // Bird AI Full-Screen Swipe-to-Approve Review Deck
 // ============================================================================
 
-/// Full-screen Tinder-style glass card stack for rapidly reviewing & approving
-/// AI-drafted replies across all pending threads:
-/// - Swipe Right: approve & send the current draft.
-/// - Swipe Left: cycle to another AI reply (or skip if none).
-/// - Swipe Down: skip for later.
+/// Full-screen card stack for rapidly reviewing & approving AI-drafted replies:
+/// - Swipe Left: view next thread.
+/// - Swipe Right: view previous thread.
+/// - Bottom buttons: Skip / Cycle reply / Approve & Send.
 class DxReviewDeckScreen extends StatefulWidget {
   const DxReviewDeckScreen({super.key, required this.store, required this.threads});
 
@@ -52,6 +51,9 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
   void _loadCurrent() {
     if (_cursor < _queue.length) {
       unawaited(_ensureSummary(_queue[_cursor]));
+      if (_cursor + 1 < _queue.length) {
+        unawaited(_ensureSummary(_queue[_cursor + 1]));
+      }
     }
   }
 
@@ -139,9 +141,38 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
     _advance(sent: false);
   }
 
+  void _browsePrev() {
+    HapticFeedback.selectionClick();
+    if (_cursor <= 0) {
+      DxToast.show(widget.store.zh ? '已是第一条' : 'Already at first thread');
+      return;
+    }
+    setState(() {
+      _cursor--;
+      _drag = Offset.zero;
+      _dragging = false;
+    });
+    _loadCurrent();
+  }
+
+  void _browseNext() {
+    HapticFeedback.selectionClick();
+    if (_cursor + 1 >= _queue.length) {
+      DxToast.show(widget.store.zh ? '已是最后一条' : 'Already at last thread');
+      return;
+    }
+    setState(() {
+      _cursor++;
+      _drag = Offset.zero;
+      _dragging = false;
+    });
+    _loadCurrent();
+  }
+
   void _openThreadChat(DxThread th) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push(
+    dxPushRoute<void>(
+      context,
       DxZoomRoute<void>(
         backdropColor: widget.store.skyPalette.top,
         builder: (_) => DxChatScreen(store: widget.store, thread: th),
@@ -183,6 +214,7 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
                 ),
               ),
               SafeArea(
+                bottom: false,
                 child: Padding(
                   padding: EdgeInsets.fromLTRB(16, 8, 16, bot + 14),
                   child: Column(children: [
@@ -212,7 +244,7 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
                           Text(
                             done
                                 ? (zh ? '本轮待回复已全部处理完毕' : 'All caught up')
-                                : (zh ? '右滑发出 · 左滑换句 · 底部可跳过' : 'Right: Send · Left: Next Draft · Tap Skip'),
+                                : (zh ? '左右滑动切换上下条 · 底部确认操作' : 'Swipe left/right to browse · Act below'),
                             style: DxType.meta(c.inkMuted),
                           ),
                         ]),
@@ -294,11 +326,12 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
     final replyIdx = replies.isEmpty ? 0 : ((_replyIdxByPeer[th.peer] ?? 0) % replies.length);
     final reply = replies.isEmpty ? null : replies[replyIdx];
     final isRisk = summary?.category == 'RISK_SUSPECT';
-    final canSendThis = s.lineForLease(th.leaseId)?.canSend == true && th.canReply && !th.stopped;
 
-    final rightRatio = (_drag.dx / 100).clamp(0.0, 1.0);
-    final leftRatio = (-_drag.dx / 100).clamp(0.0, 1.0);
-    final angle = (_drag.dx / 520).clamp(-0.12, 0.12);
+    final rightRatio = (_drag.dx / 92).clamp(0.0, 1.0);
+    final leftRatio = (-_drag.dx / 92).clamp(0.0, 1.0);
+    final angle = (_drag.dx / 620).clamp(-0.08, 0.08);
+    final hasPrev = _cursor > 0;
+    final hasNext = _cursor + 1 < _queue.length;
 
     return Stack(
       alignment: Alignment.center,
@@ -335,16 +368,12 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
               _dragging = false;
               _drag = Offset.zero;
             });
-            if (dx > 88 && reply != null && !isRisk && canSendThis) {
-              _approveAndSend(th, reply);
+            if (dx > 72) {
+              _browsePrev();
               return;
             }
-            if (dx < -88) {
-              if (replies.length > 1) {
-                _cycleReply(th, replies.length);
-              } else {
-                _skipCurrent();
-              }
+            if (dx < -72) {
+              _browseNext();
             }
           },
           onHorizontalDragCancel: () => setState(() {
@@ -360,7 +389,7 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
             transformAlignment: Alignment.center,
             margin: const EdgeInsets.symmetric(vertical: 10),
             child: DxAiAuraBorder(
-              active: loading || isRisk || (rightRatio > 0.35 && canSendThis),
+              active: loading || isRisk,
               danger: isRisk,
               colors: c,
               radius: 24,
@@ -373,9 +402,7 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
                   color: c.glassStrong,
                   borderRadius: BorderRadius.circular(24),
                   border: Border.all(
-                    color: (rightRatio > 0.35 && canSendThis)
-                        ? c.green
-                        : (isRisk ? c.red : c.rimStrong),
+                    color: isRisk ? c.red : c.rimStrong,
                   ),
                 ),
                 child: Stack(children: [
@@ -416,10 +443,15 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
                           border: Border.all(color: c.rim),
                         ),
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(zh ? '对方来信原文' : 'Latest Inbound', style: DxType.meta(c.inkMuted, semi: true).copyWith(fontSize: 11)),
+                          Text(
+                            th.lastDirection == 'OUT'
+                                ? (zh ? '最近发出内容' : 'Latest Outbound')
+                                : (zh ? '对方来信原文' : 'Latest Inbound'),
+                            style: DxType.meta(c.inkMuted, semi: true).copyWith(fontSize: 11),
+                          ),
                           const SizedBox(height: 5),
                           Text(
-                            th.previewText.isEmpty ? (zh ? '（附件/彩信）' : '(Attachment)') : th.previewText,
+                            th.preview(zh: zh).isEmpty ? (zh ? '[彩信 / 附件]' : '[MMS]') : th.preview(zh: zh),
                             maxLines: 4,
                             overflow: TextOverflow.ellipsis,
                             style: DxType.body(c.ink),
@@ -503,14 +535,14 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
                           Text(
                             isRisk
                                 ? (zh ? '已拦截高风险来信，建议跳过不要回复。' : 'High-risk message blocked from quick reply.')
-                                : (zh ? '该条消息无需回复，左滑或点底部跳过即可。' : 'No reply needed — swipe left or tap Skip.'),
+                                : (zh ? '该条消息无需回复，左右滑动切换或点底部跳过即可。' : 'No reply needed — swipe to browse or tap Skip.'),
                             style: DxType.sub(isRisk ? c.red : c.inkMuted),
                           ),
                       ],
                     ]),
                   ),
                   // Gesture status stamps
-                  if (rightRatio > 0.25 && reply != null && !isRisk && canSendThis)
+                  if (rightRatio > 0.25)
                     Positioned(
                       top: 8,
                       left: 8,
@@ -519,10 +551,14 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                           decoration: BoxDecoration(
-                            color: c.green,
+                            color: hasPrev ? c.accent : c.glassLight,
                             borderRadius: BorderRadius.circular(10),
+                            border: hasPrev ? null : Border.all(color: c.rimStrong),
                           ),
-                          child: Text(zh ? '松手发送 ✓' : 'SEND ✓', style: DxType.meta(Colors.white, semi: true)),
+                          child: Text(
+                            hasPrev ? (zh ? '← 上一条' : '← PREV') : (zh ? '已是第一条' : 'FIRST'),
+                            style: DxType.meta(hasPrev ? Colors.white : c.inkMuted, semi: true),
+                          ),
                         ),
                       ),
                     ),
@@ -535,12 +571,13 @@ class _DxReviewDeckScreenState extends State<DxReviewDeckScreen> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                           decoration: BoxDecoration(
-                            color: c.accent,
+                            color: hasNext ? c.accent : c.glassLight,
                             borderRadius: BorderRadius.circular(10),
+                            border: hasNext ? null : Border.all(color: c.rimStrong),
                           ),
                           child: Text(
-                            replies.length > 1 ? (zh ? '换一句 ↻' : 'NEXT DRAFT') : (zh ? '跳过 →' : 'SKIP'),
-                            style: DxType.meta(Colors.white, semi: true),
+                            hasNext ? (zh ? '下一条 →' : 'NEXT →') : (zh ? '已是最后一条' : 'LAST'),
+                            style: DxType.meta(hasNext ? Colors.white : c.inkMuted, semi: true),
                           ),
                         ),
                       ),

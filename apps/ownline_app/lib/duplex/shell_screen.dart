@@ -31,6 +31,7 @@ class _DxShellScreenState extends State<DxShellScreen> {
   bool _skyDialOpen = false;
   Timer? _voiceRetry;
   final _seenOtpIds = <String>{};
+  String? _syncedUserId;
   late final Widget _inboxTab, _assistantTab, _linesTab, _accountTab;
 
   @override
@@ -40,18 +41,27 @@ class _DxShellScreenState extends State<DxShellScreen> {
     _assistantTab = DxAssistantScreen(store: widget.store, onOpenSkyDial: _openSkyDial);
     _linesTab = DxLinesScreen(store: widget.store, onOpenSkyDial: _openSkyDial);
     _accountTab = DxHomePage(store: widget.store, onOpenSkyDial: _openSkyDial);
+    _syncedUserId = widget.store.user?.id;
     for (final ln in widget.store.lines) {
       if (ln.otp != null) _seenOtpIds.add(ln.otp!.id);
     }
     widget.store.inboxVersion.addListener(_onStoreChanged);
     widget.store.linesVersion.addListener(_syncVoiceRegistration);
-    widget.store.shellVersion.addListener(_syncVoiceRegistration);
+    widget.store.shellVersion.addListener(_onShellChanged);
     _voiceRetry = Timer.periodic(const Duration(minutes: 1), (_) => _syncVoiceRegistration());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(DxUpdater.checkOnLaunch());
       unawaited(DxVoiceEngine.instance.refreshAccounts());
       unawaited(DxVoiceEngine.instance.autoRegisterIfActive(widget.store));
     });
+  }
+
+  void _onShellChanged() {
+    final uid = widget.store.user?.id;
+    if (uid != _syncedUserId) {
+      _syncedUserId = uid;
+      _syncVoiceRegistration();
+    }
   }
 
   void _syncVoiceRegistration() {
@@ -84,7 +94,7 @@ class _DxShellScreenState extends State<DxShellScreen> {
   void dispose() {
     widget.store.inboxVersion.removeListener(_onStoreChanged);
     widget.store.linesVersion.removeListener(_syncVoiceRegistration);
-    widget.store.shellVersion.removeListener(_syncVoiceRegistration);
+    widget.store.shellVersion.removeListener(_onShellChanged);
     _voiceRetry?.cancel();
     widget.store.setSkyDialOpen(false);
     super.dispose();
@@ -211,8 +221,19 @@ class _DxTabStage extends StatefulWidget {
 }
 
 class _DxTabStageState extends State<_DxTabStage> with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 260))
+  static const _kZeroOffset = AlwaysStoppedAnimation<Offset>(Offset.zero);
+  static final _fadeInTween = Tween<double>(begin: 0.0, end: 1.0)
+      .chain(CurveTween(curve: const Interval(0.0, 0.85, curve: DxM.decel)));
+  static final _fadeOutTween = Tween<double>(begin: 1.0, end: 0.0)
+      .chain(CurveTween(curve: const Interval(0.0, 0.72, curve: Curves.easeOut)));
+
+  late final AnimationController _ctrl = AnimationController(vsync: this, duration: const Duration(milliseconds: 190))
     ..addStatusListener(_onStatus);
+  late final Animation<double> _fadeIn = _ctrl.drive(_fadeInTween);
+  late final Animation<double> _fadeOut = _ctrl.drive(_fadeOutTween);
+  late Animation<Offset> _slideIn = _kZeroOffset;
+  late Animation<Offset> _slideOut = _kZeroOffset;
+
   late int _current = widget.activeTab;
   int? _previous;
   int _dir = 1;
@@ -238,6 +259,8 @@ class _DxTabStageState extends State<_DxTabStage> with SingleTickerProviderState
       _previous = _current;
       _dir = widget.activeTab > _current ? 1 : -1;
       _current = widget.activeTab;
+      _slideIn = _ctrl.drive(Tween<Offset>(begin: Offset(_dir * 0.032, 0), end: Offset.zero).chain(CurveTween(curve: DxM.decel)));
+      _slideOut = _ctrl.drive(Tween<Offset>(begin: Offset.zero, end: Offset(-_dir * 0.032, 0)).chain(CurveTween(curve: DxM.decel)));
       _setSkyHold(true);
       _ctrl.forward(from: 0.0);
     }
@@ -254,43 +277,40 @@ class _DxTabStageState extends State<_DxTabStage> with SingleTickerProviderState
   @override
   Widget build(BuildContext context) {
     final prev = _previous;
-    return AnimatedBuilder(
-      animation: _ctrl,
-      builder: (_, _) {
-        final animating = prev != null && _ctrl.isAnimating;
-        final t = animating ? DxM.decel.transform(_ctrl.value) : 1.0;
-        return Stack(fit: StackFit.expand, children: [
-          for (int i = 0; i < widget.tabs.length; i++) _buildSlot(i, animating, prev, t),
-        ]);
-      },
-    );
+    final animating = prev != null && _ctrl.isAnimating;
+    return Stack(fit: StackFit.expand, children: [
+      for (int i = 0; i < widget.tabs.length; i++) _buildSlot(i, animating, prev),
+    ]);
   }
 
-  Widget _buildSlot(int i, bool animating, int? prev, double t) {
+  /// Constant widget skeleton across all states (hidden / entering / active / exiting):
+  /// 0 subtree unmount/remount, 100% scroll & state preservation, 0 Dart rebuilds per frame.
+  Widget _buildSlot(int i, bool animating, int? prev) {
     final isCur = i == _current;
     final isPrev = animating && i == prev;
     final visible = isCur || isPrev;
-    Widget content = TickerMode(enabled: isCur, child: RepaintBoundary(child: widget.tabs[i]));
-    if (!visible) return Offstage(offstage: true, child: content);
-    if (!animating) return content;
+    final Animation<double> opacity = !animating
+        ? (isCur ? kAlwaysCompleteAnimation : kAlwaysDismissedAnimation)
+        : (isCur ? _fadeIn : (isPrev ? _fadeOut : kAlwaysDismissedAnimation));
+    final Animation<Offset> slide = !animating
+        ? _kZeroOffset
+        : (isCur ? _slideIn : (isPrev ? _slideOut : _kZeroOffset));
 
-    if (isPrev) {
-      final outOp = (1.0 - (t / 0.68).clamp(0.0, 1.0));
-      final outDx = -_dir * 0.055 * t;
-      final outSc = 1.0 - 0.015 * t;
-      return IgnorePointer(
-        child: FractionalTranslation(
-          translation: Offset(outDx, 0),
-          child: Transform.scale(scale: outSc, child: Opacity(opacity: outOp, child: content)),
+    return Offstage(
+      offstage: !visible,
+      child: IgnorePointer(
+        ignoring: !isCur,
+        child: TickerMode(
+          enabled: isCur,
+          child: FadeTransition(
+            opacity: opacity,
+            child: SlideTransition(
+              position: slide,
+              child: RepaintBoundary(child: widget.tabs[i]),
+            ),
+          ),
         ),
-      );
-    }
-    final inOp = ((t - 0.06) / 0.82).clamp(0.0, 1.0);
-    final inDx = _dir * 0.075 * (1.0 - t);
-    final inSc = 0.985 + 0.015 * t;
-    return FractionalTranslation(
-      translation: Offset(inDx, 0),
-      child: Transform.scale(scale: inSc, child: Opacity(opacity: inOp, child: content)),
+      ),
     );
   }
 }
@@ -329,7 +349,7 @@ class _FloatingPillDock extends StatelessWidget {
         child: Stack(children: [
           AnimatedAlign(
             alignment: Alignment(-1.0 + activeTab * (2.0 / 3.0), 0.0),
-            duration: const Duration(milliseconds: 260), curve: DxM.decel,
+            duration: const Duration(milliseconds: 190), curve: DxM.decel,
             child: FractionallySizedBox(
               widthFactor: 1 / 4, heightFactor: 1.0,
               child: DecoratedBox(

@@ -465,12 +465,18 @@ class DxCopilotCheckHintDto {
   DxCopilotCheckHintDto.fromJson(Map<String, dynamic> j)
       : kind = _s(j['kind'], 'DATE_TIME'), value = _s(j['value']), noteZh = _s(j['noteZh']);
   final String kind, value, noteZh;
+  Map<String, dynamic> toJson() => {'kind': kind, 'value': value, 'noteZh': noteZh};
 }
 
 class DxCopilotSuggestedReplyDto {
   DxCopilotSuggestedReplyDto.fromJson(Map<String, dynamic> j)
       : labelZh = _s(j['labelZh']), draftEn = _s(j['draftEn']), backTranslationZh = _s(j['backTranslationZh']);
   final String labelZh, draftEn, backTranslationZh;
+  Map<String, dynamic> toJson() => {
+        'labelZh': labelZh,
+        'draftEn': draftEn,
+        'backTranslationZh': backTranslationZh,
+      };
 }
 
 class DxCopilotSummaryDto {
@@ -488,6 +494,17 @@ class DxCopilotSummaryDto {
   final bool needsReply;
   final List<DxCopilotCheckHintDto> checkHints;
   final List<DxCopilotSuggestedReplyDto> suggestedReplies;
+  Map<String, dynamic> toJson() => {
+        'filteredOtpCount': filteredOtpCount,
+        'category': category,
+        'summaryZh': summaryZh,
+        if (extractedText != null) 'extractedText': extractedText,
+        'needsReply': needsReply,
+        'checkHints': [for (final h in checkHints) h.toJson()],
+        'suggestedReplies': [for (final r in suggestedReplies) r.toJson()],
+        'model': model,
+        'latencyMs': latencyMs,
+      };
 }
 
 class DxCopilotCallBriefLineDto {

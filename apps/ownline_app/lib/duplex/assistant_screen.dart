@@ -27,7 +27,12 @@ class DxAssistantScreen extends StatefulWidget {
 }
 
 class _DxAssistantScreenState extends State<DxAssistantScreen> {
+  late final Listenable _merged = Listenable.merge([widget.store.inboxVersion, widget.store.activeThreadVersion, widget.store.linesVersion]);
   final _loadingThreads = <String>{};
+  int _feedTab = 0; // 0=待回复, 1=已发未回
+  String? _expandedPeer;
+  bool _showAllWaiting = false;
+  bool _showAllAwaiting = false;
 
   Future<void> _summarizeOne(DxThread th) async {
     if (_loadingThreads.contains(th.peer)) return;
@@ -44,7 +49,7 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
 
   void _openChat(DxThread th) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push(DxZoomRoute<void>(backdropColor: widget.store.skyPalette.top, builder: (_) => DxChatScreen(store: widget.store, thread: th)));
+    dxPushRoute<void>(context, DxZoomRoute<void>(backdropColor: widget.store.skyPalette.top, builder: (_) => DxChatScreen(store: widget.store, thread: th)));
   }
 
   void _sendQuickSuggested(DxThread th, String draftEn) {
@@ -62,7 +67,7 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
     }
   }
 
-  void _openBatchWizard(DxStore s, DxColors c) {
+  void _openBatchWizard(DxStore s, DxColors c, {Iterable<String> initialPeers = const [], String? initialTemplateKey}) {
     final line = s.activeLineOrNull;
     if (line == null || !line.canSend) {
       HapticFeedback.selectionClick();
@@ -70,17 +75,17 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
       return;
     }
     HapticFeedback.selectionClick();
-    Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => _DxBatchWizardPage(store: s, colors: c)));
-  }
-
-  void _openStandaloneAi(DxStore s, DxColors c) {
-    if (s.activeLineOrNull == null) {
-      HapticFeedback.selectionClick();
-      DxToast.show(s.zh ? '请先开通一条美国号码后使用 AI 助手' : 'Activate a US line first');
-      return;
-    }
-    HapticFeedback.selectionClick();
-    Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => _DxStandaloneAiPage(store: s, colors: c)));
+    dxPushRoute<void>(
+      context,
+      DxSlideRoute<void>(
+        builder: (_) => _DxBatchWizardPage(
+          store: s,
+          colors: c,
+          initialPeers: initialPeers,
+          initialTemplateKey: initialTemplateKey,
+        ),
+      ),
+    );
   }
 
   void _openReviewDeck(DxStore s, List<DxThread> threads) {
@@ -94,15 +99,16 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
       return;
     }
     HapticFeedback.mediumImpact();
-    Navigator.of(context).push(
-      DxSlideRoute<void>(builder: (_) => DxReviewDeckScreen(store: s, threads: sendable)),
+    dxPushRoute<void>(
+      context,
+      DxSlideRoute<void>(transparentContent: true, builder: (_) => DxReviewDeckScreen(store: s, threads: sendable)),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([widget.store.inboxVersion, widget.store.activeThreadVersion, widget.store.linesVersion]),
+      listenable: _merged,
       builder: (context, _) {
         final s = widget.store;
         final c = DxColors.of(s.skyPalette.isLightUi);
@@ -112,8 +118,9 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
 
         final threads = line?.threads ?? const <DxThread>[];
         final waiting = threads.where((t) => t.canReply && !t.stopped && (t.unread || t.lastDirection == 'IN')).toList();
-        final replyable = threads.where((t) => t.canReply && !t.stopped).toList();
-        final list = waiting.isNotEmpty ? waiting : replyable.take(5).toList();
+        final awaitingReply = threads.where((t) => t.canReply && !t.stopped && !t.unread && t.lastDirection == 'OUT').toList();
+        final now = DateTime.now();
+        final stale24h = awaitingReply.where((t) => t.lastAt != null && now.difference(t.lastAt!).inHours >= 24).toList();
         int outboundCount = 0;
         for (final t in threads) {
           outboundCount += t.messages.isNotEmpty
@@ -127,7 +134,7 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
             physics: const BouncingScrollPhysics(),
             padding: EdgeInsets.fromLTRB(16, 12, 16, DxSpace.dockScrollBottom(bot)),
             children: [
-              // 顶部小鸟概况卡（无嵌套边框）
+              // 顶部小鸟概况卡（触达漏斗仪表盘）
               Container(
                 padding: const EdgeInsets.all(18),
                 decoration: dxBox(c.glassStrong, r: 18),
@@ -157,14 +164,14 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                         HapticFeedback.selectionClick();
                         s.setAiSemiAuto(!s.aiSemiAuto);
                         DxToast.show(s.aiSemiAuto
-                            ? (zh ? '已开启对话半自动模式' : 'Semi-auto enabled')
-                            : (zh ? '已切回手动模式' : 'Manual mode enabled'));
+                            ? (zh ? '已开启 AI 自动模式' : 'AI Auto enabled')
+                            : (zh ? '已切至手动模式' : 'Manual mode enabled'));
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                         decoration: dxBox(s.aiSemiAuto ? c.focalBg : c.glassLight, r: DxRadius.pill),
                         child: Text(
-                          s.aiSemiAuto ? (zh ? '半自动开' : 'Auto On') : (zh ? '手动' : 'Manual'),
+                          s.aiSemiAuto ? (zh ? 'AI 自动' : 'AI Auto') : (zh ? '手动' : 'Manual'),
                           style: DxType.meta(s.aiSemiAuto ? c.focalInk : c.inkMuted, semi: true),
                         ),
                       ),
@@ -174,9 +181,21 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                   Container(height: 1, color: c.divider),
                   const SizedBox(height: 14),
                   Row(children: [
-                    _metric(c, zh ? '会话数' : 'Threads', '${threads.length}', c.ink),
+                    _metric(
+                      c,
+                      zh ? '待回复' : 'To Reply',
+                      '${waiting.length}',
+                      waiting.isNotEmpty ? c.amber : c.ink,
+                      onTap: () => setState(() => _feedTab = 0),
+                    ),
                     _vDiv(c),
-                    _metric(c, zh ? '待回复' : 'Waiting', '${waiting.length}', waiting.isNotEmpty ? c.amber : c.ink),
+                    _metric(
+                      c,
+                      zh ? '已发未回' : 'Awaiting',
+                      '${awaitingReply.length}',
+                      awaitingReply.isNotEmpty ? c.accent : c.ink,
+                      onTap: () => setState(() => _feedTab = 1),
+                    ),
                     _vDiv(c),
                     _metric(c, zh ? '已发出' : 'Sent', '$outboundCount', c.ink),
                     _vDiv(c),
@@ -187,7 +206,7 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
 
               const SizedBox(height: 12),
 
-              // Manus 风格独立工具入口（推入全屏表单，告别堆砌与键盘遮挡）
+              // Manus 风格独立工具入口
               Container(
                 decoration: dxBox(c.listSurface, r: 18),
                 child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -195,69 +214,52 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                     c,
                     icon: Icons.campaign_outlined,
                     title: zh ? '群发与批量触达' : 'Group Send & Outreach',
-                    subtitle: zh ? '支持粘贴新客户号码 · 统一文案或 AI 逐条起草 · 可附彩信' : 'Paste new numbers · Direct or AI drafts · MMS ready',
+                    subtitle: zh ? '支持单发或粘贴多个新客户号码 · 统一文案或 AI 起草 · 可附彩信' : 'Send to one or multiple numbers · Direct or AI drafts · MMS ready',
                     onTap: () => _openBatchWizard(s, c),
                   ),
-                  DxHairline(color: c.divider, left: 54, right: 16),
-                  _toolRow(
-                    c,
-                    icon: Icons.auto_awesome_outlined,
-                    title: zh ? 'AI 随手起草英文' : 'AI Quick Draft',
-                    subtitle: zh ? '无需已有对话，中文意图秒转地道美式短信，可复制或直发' : 'Draft natural US English anytime without prior chat',
-                    onTap: () => _openStandaloneAi(s, c),
-                  ),
-                  if (list.isNotEmpty) ...[
+                  if (waiting.isNotEmpty) ...[
                     DxHairline(color: c.divider, left: 54, right: 16),
                     _toolRow(
                       c,
                       icon: Icons.style_outlined,
-                      title: zh ? '连刷批阅待回复 (${list.length})' : 'Swipe Review Deck (${list.length})',
-                      subtitle: zh ? '全屏卡片堆 · 右滑批准发出 · 左滑换句 · 底部可跳过' : 'Card stack · Swipe right to send · left to cycle',
-                      onTap: () => _openReviewDeck(s, list),
+                      title: zh ? '连刷批阅待回复 (${waiting.length})' : 'Swipe Review Deck (${waiting.length})',
+                      subtitle: zh ? '全屏卡片堆 · 左右滑动切换 · 底部跳过 / 换句 / 发出' : 'Card stack · Swipe to browse · Skip, cycle or send below',
+                      onTap: () => _openReviewDeck(s, waiting),
                     ),
                   ],
                 ]),
               ),
 
-              const SizedBox(height: 18),
+              const SizedBox(height: 16),
 
-              // 待回复 / 近期对话列表
-              Padding(
-                padding: const EdgeInsets.only(left: 4, bottom: 10),
-                child: Row(children: [
-                  Text(
-                    waiting.isNotEmpty
-                        ? (zh ? '待回复对话 (${waiting.length})' : 'Waiting for Reply (${waiting.length})')
-                        : (zh ? '近期活跃对话' : 'Recent Threads'),
-                    style: DxType.meta(c.inkMuted, semi: true),
-                  ),
-                  const Spacer(),
-                  if (list.isNotEmpty)
-                    DxPress(
-                      scale: 0.94,
-                      onTap: () => _openReviewDeck(s, list),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: dxBox(c.accent.withValues(alpha: 0.16), r: DxRadius.pill),
-                        child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(Icons.swipe_rounded, size: 13, color: c.accent),
-                          const SizedBox(width: 4),
-                          Text(zh ? '连刷批阅' : 'Review Deck', style: DxType.meta(c.accent, semi: true).copyWith(fontSize: 11.5)),
-                        ]),
-                      ),
-                    ),
-                ]),
+              // 漏斗双标签：待回复（高优） vs 已发未回（批量聚合）
+              dxSegmentedToggle(
+                c,
+                expand: true,
+                labels: [
+                  zh ? '待回复 (${waiting.length})' : 'To Reply (${waiting.length})',
+                  zh ? '已发未回 (${awaitingReply.length})' : 'Awaiting (${awaitingReply.length})',
+                ],
+                active: _feedTab,
+                onChanged: (i) => setState(() {
+                  _feedTab = i;
+                  _expandedPeer = null;
+                }),
               ),
 
-              if (line == null || list.isEmpty)
+              const SizedBox(height: 12),
+
+              if (line == null)
                 dxEmptyBox(
                   c,
-                  zh ? '暂无需要处理的待回复对话' : 'No pending replies right now',
-                  subtitle: zh ? '可直接点上方「群发与批量触达」或「AI 随手起草」主动联系新客户' : 'Use Group Send or AI Quick Draft above to reach new contacts',
-                  icon: Icons.mark_chat_read_outlined,
+                  zh ? '暂无可用美国号码' : 'No active US line',
+                  subtitle: zh ? '请先在「号码」页开通或切换线路' : 'Activate or select a line in the Numbers tab',
+                  icon: Icons.sim_card_outlined,
                 )
+              else if (_feedTab == 0)
+                _buildWaitingFeed(s, c, zh, line, waiting, awaitingReply.length)
               else
-                for (final th in list.take(8)) _buildOverviewCard(s, c, zh, line, th),
+                _buildAwaitingFeed(s, c, zh, line, awaitingReply, stale24h),
             ],
           ),
         );
@@ -265,13 +267,357 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
     );
   }
 
-  Widget _metric(DxColors c, String label, String val, Color valColor) => Expanded(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(val, style: DxType.title(valColor, mono: true)),
-          const SizedBox(height: 2),
-          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkMuted).copyWith(fontSize: 11)),
-        ]),
+  Widget _buildWaitingFeed(DxStore s, DxColors c, bool zh, DxLine line, List<DxThread> waiting, int awaitingCount) {
+    if (waiting.isEmpty) {
+      if (awaitingCount > 0) {
+        return Container(
+          padding: const EdgeInsets.all(20),
+          decoration: dxBox(c.listSurface, r: 18),
+          child: Column(children: [
+            Icon(Icons.hourglass_top_rounded, size: 28, color: c.inkMuted),
+            const SizedBox(height: 10),
+            Text(
+              zh ? '已触达 $awaitingCount 位联系人，等待对方回信' : 'Reached $awaitingCount contacts, awaiting replies',
+              textAlign: TextAlign.center,
+              style: DxType.sub(c.ink, semi: true),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              zh ? '有人回复后会自动浮现到这里并附带 AI 建议' : 'New replies will appear here automatically with AI suggestions',
+              textAlign: TextAlign.center,
+              style: DxType.meta(c.inkMuted),
+            ),
+            const SizedBox(height: 14),
+            DxPress(
+              scale: 0.96,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _feedTab = 1);
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: dxBox(c.glassLight, r: DxRadius.pill, border: c.rim),
+                child: Text(
+                  zh ? '查看已发未回 ($awaitingCount)' : 'View Awaiting ($awaitingCount)',
+                  style: DxType.meta(c.inkSoft, semi: true),
+                ),
+              ),
+            ),
+          ]),
+        );
+      }
+      return dxEmptyBox(
+        c,
+        zh ? '暂无需要处理的待回复对话' : 'No pending replies right now',
+        subtitle: zh ? '可直接点上方「群发与批量触达」主动联系新客户' : 'Use Group Send above to reach new contacts',
+        icon: Icons.mark_chat_read_outlined,
       );
+    }
+
+    final visibleCount = _showAllWaiting ? waiting.length : (waiting.length > 8 ? 8 : waiting.length);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Container(
+        decoration: dxBox(c.listSurface, r: 18),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (int i = 0; i < visibleCount; i++) ...[
+            if (i > 0) DxHairline(color: c.divider, left: 16, right: 16),
+            _buildCompactWaitingRow(s, c, zh, line, waiting[i]),
+          ],
+        ]),
+      ),
+      if (waiting.length > 8) ...[
+        const SizedBox(height: 10),
+        DxPress(
+          scale: 0.98,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            setState(() => _showAllWaiting = !_showAllWaiting);
+          },
+          child: Container(
+            height: 40,
+            alignment: Alignment.center,
+            decoration: dxBox(c.listSurface, r: 12),
+            child: Text(
+              _showAllWaiting
+                  ? (zh ? '收起列表' : 'Show less')
+                  : (zh ? '展开全部 ${waiting.length} 条待回复' : 'Show all ${waiting.length} pending'),
+              style: DxType.meta(c.inkSoft, semi: true),
+            ),
+          ),
+        ),
+      ],
+    ]);
+  }
+
+  Widget _buildCompactWaitingRow(DxStore s, DxColors c, bool zh, DxLine line, DxThread th) {
+    final summary = s.cachedCopilotSummary(th);
+    final loading = _loadingThreads.contains(th.peer);
+    final suggested = (summary != null && summary.suggestedReplies.isNotEmpty) ? summary.suggestedReplies.first : null;
+    final expanded = _expandedPeer == th.peer;
+    final oneLine = (summary != null && summary.summaryZh.isNotEmpty)
+        ? summary.summaryZh
+        : (th.preview(zh: zh).isEmpty ? (zh ? '[彩信 / 附件]' : '[MMS]') : th.preview(zh: zh));
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      DxPress(
+        scale: 0.99,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          setState(() => _expandedPeer = expanded ? null : th.peer);
+          if (!expanded && summary == null && !loading) unawaited(_summarizeOne(th));
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 13),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Flexible(child: Text(th.name(zh), maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.sub(c.ink, semi: true))),
+                  if (th.unread) ...[
+                    const SizedBox(width: 6),
+                    Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle)),
+                  ],
+                  const Spacer(),
+                  Text(th.time(zh), style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5)),
+                ]),
+                const SizedBox(height: 4),
+                Row(children: [
+                  if (summary != null && summary.summaryZh.isNotEmpty) ...[
+                    const DxBirdAvatar(size: 14),
+                    const SizedBox(width: 5),
+                  ],
+                  Expanded(
+                    child: Text(
+                      oneLine,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: DxType.meta(summary?.category == 'RISK_SUSPECT' ? c.red : c.inkSoft),
+                    ),
+                  ),
+                ]),
+              ]),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              expanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+              size: 19,
+              color: c.inkMuted,
+            ),
+          ]),
+        ),
+      ),
+      if (expanded)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(15, 0, 15, 14),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+              decoration: dxBox(c.glassLight, r: 12),
+              child: Text(
+                th.preview(zh: zh).isEmpty ? (zh ? '[彩信 / 附件]' : '[MMS]') : th.preview(zh: zh),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: DxType.meta(c.inkSoft),
+              ),
+            ),
+            if (suggested != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                decoration: dxBox(c.glassLight, r: 12),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(zh ? '建议回复' : 'Suggested reply', style: DxType.meta(c.inkMuted, semi: true).copyWith(fontSize: 11)),
+                  const SizedBox(height: 3),
+                  Text(suggested.draftEn, style: DxType.meta(c.ink, semi: true)),
+                  if (suggested.backTranslationZh.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(suggested.backTranslationZh, style: DxType.meta(c.inkMuted).copyWith(fontSize: 11)),
+                  ],
+                ]),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Row(children: [
+              DxPress(
+                scale: 0.96,
+                onTap: () => _openChat(th),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: dxBox(c.glassLight, r: 10),
+                  child: Text(zh ? '进对话' : 'Open Chat', style: DxType.meta(c.inkSoft, semi: true)),
+                ),
+              ),
+              const Spacer(),
+              if (suggested != null && line.canSend)
+                DxPress(
+                  scale: 0.96,
+                  onTap: () => _sendQuickSuggested(th, suggested.draftEn),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                    decoration: dxBox(c.focalBg, r: 10),
+                    child: Text(zh ? '一键发送' : 'Send Now', style: DxType.meta(c.focalInk, semi: true)),
+                  ),
+                )
+              else
+                DxPress(
+                  scale: 0.96,
+                  onTap: loading ? null : () => _summarizeOne(th),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+                    decoration: dxBox(c.focalBg, r: 10),
+                    child: loading
+                        ? SizedBox(width: 13, height: 13, child: CircularProgressIndicator(strokeWidth: 1.8, color: c.focalInk))
+                        : Text(zh ? '让小鸟起草' : 'Draft Reply', style: DxType.meta(c.focalInk, semi: true)),
+                  ),
+                ),
+            ]),
+          ]),
+        ),
+    ]);
+  }
+
+  Widget _buildAwaitingFeed(
+    DxStore s,
+    DxColors c,
+    bool zh,
+    DxLine line,
+    List<DxThread> awaitingReply,
+    List<DxThread> stale24h,
+  ) {
+    if (awaitingReply.isEmpty) {
+      return dxEmptyBox(
+        c,
+        zh ? '暂无已发未回的对话' : 'No threads awaiting reply',
+        subtitle: zh ? '群发或主动联系客户后，暂未回复的名单会聚合在这里' : 'Sent outreach awaiting reply will be grouped here',
+        icon: Icons.send_outlined,
+      );
+    }
+
+    final visibleCount = _showAllAwaiting ? awaitingReply.length : (awaitingReply.length > 8 ? 8 : awaitingReply.length);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      // 批量聚合操作条：100 个未回复也能一键批量跟进
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: dxBox(c.listSurface, r: 16),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(
+                zh ? '共 ${awaitingReply.length} 位暂未回复' : '${awaitingReply.length} contacts awaiting reply',
+                style: DxType.sub(c.ink, semi: true),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                stale24h.isNotEmpty
+                    ? (zh ? '其中 ${stale24h.length} 位已超 24 小时 · 可一键发起批量跟进' : '${stale24h.length} over 24h · Follow up in one batch')
+                    : (zh ? '刚发出不久 · 需要二次触达时可点右侧批量跟进' : 'Recently sent · Use batch follow-up anytime'),
+                style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5),
+              ),
+            ]),
+          ),
+          if (line.canSend) ...[
+            const SizedBox(width: 10),
+            DxPress(
+              scale: 0.95,
+              onTap: () => _openBatchWizard(
+                s,
+                c,
+                initialPeers: awaitingReply.map((t) => t.peer),
+                initialTemplateKey: 'followup',
+              ),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+                decoration: dxBox(c.focalBg, r: DxRadius.pill),
+                child: Text(zh ? '批量跟进' : 'Follow Up', style: DxType.meta(c.focalInk, semi: true)),
+              ),
+            ),
+          ],
+        ]),
+      ),
+      const SizedBox(height: 10),
+      // 极紧凑单行列表
+      Container(
+        decoration: dxBox(c.listSurface, r: 18),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (int i = 0; i < visibleCount; i++) ...[
+            if (i > 0) DxHairline(color: c.divider, left: 16, right: 16),
+            (() {
+              final th = awaitingReply[i];
+              final preview = th.preview(zh: zh);
+              return DxPress(
+                scale: 0.99,
+                onTap: () => _openChat(th),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 11),
+                  child: Row(children: [
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(th.name(zh), maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.sub(c.ink, semi: true)),
+                        const SizedBox(height: 2),
+                        Text(
+                          preview.isEmpty ? (zh ? '已发出 · 等待回复' : 'Sent · Awaiting reply') : preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5),
+                        ),
+                      ]),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(th.time(zh), style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5)),
+                    const SizedBox(width: 2),
+                    Icon(Icons.chevron_right_rounded, size: 17, color: c.inkFaint),
+                  ]),
+                ),
+              );
+            })(),
+          ],
+        ]),
+      ),
+      if (awaitingReply.length > 8) ...[
+        const SizedBox(height: 10),
+        DxPress(
+          scale: 0.98,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            setState(() => _showAllAwaiting = !_showAllAwaiting);
+          },
+          child: Container(
+            height: 40,
+            alignment: Alignment.center,
+            decoration: dxBox(c.listSurface, r: 12),
+            child: Text(
+              _showAllAwaiting
+                  ? (zh ? '收起名单' : 'Show less')
+                  : (zh ? '展开全部 ${awaitingReply.length} 位已发未回' : 'Show all ${awaitingReply.length} awaiting'),
+              style: DxType.meta(c.inkSoft, semi: true),
+            ),
+          ),
+        ),
+      ],
+    ]);
+  }
+
+  Widget _metric(DxColors c, String label, String val, Color valColor, {VoidCallback? onTap}) {
+    final child = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text(val, style: DxType.title(valColor, mono: true)),
+      const SizedBox(height: 2),
+      Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkMuted).copyWith(fontSize: 11)),
+    ]);
+    return Expanded(
+      child: onTap == null
+          ? child
+          : DxPress(
+              scale: 0.96,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                onTap();
+              },
+              child: child,
+            ),
+    );
+  }
 
   Widget _vDiv(DxColors c) => Container(width: 1, height: 26, margin: const EdgeInsets.symmetric(horizontal: 10), color: c.divider);
 
@@ -299,102 +645,6 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
           ]),
         ),
       );
-
-  Widget _buildOverviewCard(DxStore s, DxColors c, bool zh, DxLine line, DxThread th) {
-    final summary = s.cachedCopilotSummary(th);
-    final loading = _loadingThreads.contains(th.peer);
-    final suggested = (summary != null && summary.suggestedReplies.isNotEmpty) ? summary.suggestedReplies.first : null;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(15),
-      decoration: dxBox(c.listSurface, r: 18),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Row(children: [
-                Flexible(child: Text(th.name(zh), maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.sub(c.ink, semi: true))),
-                if (th.unread) ...[
-                  const SizedBox(width: 6),
-                  Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle)),
-                ],
-              ]),
-              Text(th.displayPeer, style: DxType.meta(c.inkMuted, mono: true)),
-            ]),
-          ),
-          Text(th.time(zh), style: DxType.meta(c.inkMuted)),
-        ]),
-        const SizedBox(height: 8),
-        Text(
-          th.previewText.isEmpty ? (zh ? '（无文本预览）' : '(No preview)') : th.previewText,
-          maxLines: 2, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkSoft),
-        ),
-        if (summary != null && summary.summaryZh.isNotEmpty) ...[
-          const SizedBox(height: 8),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-            decoration: dxBox(c.glassLight, r: 12),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Padding(padding: EdgeInsets.only(top: 1), child: DxBirdAvatar(size: 16)),
-              const SizedBox(width: 7),
-              Expanded(child: Text(summary.summaryZh, style: DxType.meta(c.ink))),
-            ]),
-          ),
-        ],
-        if (suggested != null) ...[
-          const SizedBox(height: 8),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-            decoration: dxBox(c.glassLight, r: 12),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(zh ? '建议回复' : 'Suggested reply', style: DxType.meta(c.inkMuted, semi: true).copyWith(fontSize: 11)),
-              const SizedBox(height: 3),
-              Text(suggested.draftEn, style: DxType.meta(c.ink, semi: true)),
-              if (suggested.backTranslationZh.isNotEmpty) ...[
-                const SizedBox(height: 2),
-                Text(suggested.backTranslationZh, style: DxType.meta(c.inkMuted).copyWith(fontSize: 11)),
-              ],
-            ]),
-          ),
-        ],
-        const SizedBox(height: 12),
-        Row(children: [
-          DxPress(
-            scale: 0.96, onTap: () => _openChat(th),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-              decoration: dxBox(c.glassLight, r: 10),
-              child: Text(zh ? '进对话' : 'Open Chat', style: DxType.meta(c.inkSoft, semi: true)),
-            ),
-          ),
-          const Spacer(),
-          if (suggested != null && line.canSend)
-            DxPress(
-              scale: 0.96, onTap: () => _sendQuickSuggested(th, suggested.draftEn),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                decoration: dxBox(c.focalBg, r: 10),
-                child: Text(zh ? '一键发送' : 'Send Now', style: DxType.meta(c.focalInk, semi: true)),
-              ),
-            )
-          else
-            DxPress(
-              scale: 0.96, onTap: loading ? null : () => _summarizeOne(th),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-                decoration: dxBox(c.focalBg, r: 10),
-                child: loading
-                    ? SizedBox(width: 13, height: 13, child: CircularProgressIndicator(strokeWidth: 1.8, color: c.focalInk))
-                    : Text(zh ? '让小鸟起草' : 'Draft Reply', style: DxType.meta(c.focalInk, semi: true)),
-              ),
-            ),
-        ]),
-      ]),
-    );
-  }
 }
 
 // ============================================================================
@@ -420,9 +670,16 @@ class _BatchDraftItem {
 }
 
 class _DxBatchWizardPage extends StatefulWidget {
-  const _DxBatchWizardPage({required this.store, required this.colors});
+  const _DxBatchWizardPage({
+    required this.store,
+    required this.colors,
+    this.initialPeers = const [],
+    this.initialTemplateKey,
+  });
   final DxStore store;
   final DxColors colors;
+  final Iterable<String> initialPeers;
+  final String? initialTemplateKey;
   @override
   State<_DxBatchWizardPage> createState() => _DxBatchWizardPageState();
 }
@@ -471,7 +728,10 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   void initState() {
     super.initState();
     _leaseId = widget.store.activeLineOrNull?.id;
-    _intentCtrl.text = _templates.first.$4;
+    _selectedExistingPeers.addAll(widget.initialPeers);
+    final tpl = _templates.where((t) => t.$1 == widget.initialTemplateKey).firstOrNull ?? _templates.first;
+    _templateKey = tpl.$1;
+    _intentCtrl.text = tpl.$4;
   }
 
   @override
@@ -898,7 +1158,7 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
           dxManusCard(
             c,
             Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              for (int i = 0; i < replyable.length && i < 30; i++) ...[
+              for (int i = 0; i < replyable.length && i < 200; i++) ...[
                 if (i > 0) DxHairline(color: c.divider, left: 48, right: 16),
                 (() {
                   final th = replyable[i];
@@ -1241,224 +1501,6 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
       decoration: dxBox(col.withValues(alpha: 0.14), r: 7),
       child: Text(label, style: DxType.meta(col, semi: true).copyWith(fontSize: 11)),
-    );
-  }
-}
-
-// ============================================================================
-// Manus Full-Page Standalone AI Draft & Direct Send (Zero History Required!)
-// ============================================================================
-
-class _DxStandaloneAiPage extends StatefulWidget {
-  const _DxStandaloneAiPage({required this.store, required this.colors});
-  final DxStore store;
-  final DxColors colors;
-  @override
-  State<_DxStandaloneAiPage> createState() => _DxStandaloneAiPageState();
-}
-
-class _DxStandaloneAiPageState extends State<_DxStandaloneAiPage> {
-  final _intentCtrl = TextEditingController();
-  final _resultCtrl = TextEditingController();
-  late final String? _leaseId = widget.store.activeLineOrNull?.id;
-  final _toCtrl = TextEditingController();
-  String _tone = 'NATURAL';
-  bool _busy = false, _sending = false;
-  String? _error, _backZh;
-
-  Uint8List? _photoBytes;
-  String? _photoName, _photoType, _photoBase64;
-
-  static const _starters = [
-    ('打招呼', 'Intro', '你好，我是负责跟进的顾问，想确认下你这周什么时间方便沟通？'),
-    ('询问意向', 'Inquiry', '请问您对上次了解的方案还有兴趣吗？我可以发最新报价单给您。'),
-    ('确认预约', 'Confirm', '温馨提醒我们明天下午 3 点的预约，如果需要改期随时回复我。'),
-  ];
-
-  @override
-  void dispose() {
-    _intentCtrl.dispose();
-    _resultCtrl.dispose();
-    _toCtrl.dispose();
-    super.dispose();
-  }
-
-  Future<void> _generate() async {
-    final intent = _intentCtrl.text.trim();
-    if (intent.isEmpty || _busy) return;
-    FocusScope.of(context).unfocus();
-    HapticFeedback.selectionClick();
-    setState(() { _busy = true; _error = null; });
-    try {
-      final res = await widget.store.draftForPeer(_toCtrl.text.trim(), leaseId: _leaseId, intentZh: intent, tone: _tone);
-      if (!mounted) return;
-      HapticFeedback.lightImpact();
-      setState(() {
-        _resultCtrl.text = res.draftEn;
-        _backZh = res.backTranslationZh;
-      });
-    } catch (e) {
-      if (mounted) setState(() => _error = dxErrorText(e, zh: widget.store.zh));
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _pickPhoto() async {
-    HapticFeedback.selectionClick();
-    final res = await Native.pickImage();
-    if (!mounted || res == null) return;
-    final b64 = res['base64'] as String?;
-    if (b64 == null || b64.isEmpty) return;
-    setState(() {
-      _photoName = (res['fileName'] as String?) ?? 'photo.jpg';
-      _photoType = (res['contentType'] as String?) ?? 'image/jpeg';
-      _photoBase64 = b64;
-      _photoBytes = base64Decode(b64);
-    });
-  }
-
-  Future<void> _sendNow() async {
-    if (_sending) return;
-    final zh = widget.store.zh;
-    final text = _resultCtrl.text.trim();
-    if (text.isEmpty && _photoBase64 == null) {
-      DxToast.show(zh ? '请先生成或输入英文短信内容' : 'Generate or enter message text first');
-      return;
-    }
-    final th = widget.store.ensureThread(_toCtrl.text.trim(), leaseId: _leaseId, onError: (e) { if (mounted) setState(() => _error = e); });
-    if (th == null) return;
-    FocusScope.of(context).unfocus();
-    HapticFeedback.mediumImpact();
-    setState(() { _sending = true; _error = null; });
-    try {
-      if (_photoBase64 != null) {
-        final up = await widget.store.uploadMmsMedia(
-          leaseId: th.leaseId,
-          fileName: _photoName ?? 'photo.jpg',
-          contentType: _photoType ?? 'image/jpeg',
-          dataBase64: _photoBase64!,
-        );
-        if (_photoBytes != null) widget.store.api.cacheMediaBytes(up.url, _photoBytes!);
-        if (!mounted) return;
-        await widget.store.sendMmsMessage(th, content: text, mediaType: 'image_text', mediaUrls: [up.url], mediaLabel: _photoName ?? 'photo.jpg');
-      } else {
-        widget.store.sendMessage(th, text, onError: (e) { if (mounted) DxToast.show(e); });
-      }
-      if (!mounted) return;
-      Navigator.of(context).pushReplacement(
-        DxZoomRoute<void>(backdropColor: widget.store.skyPalette.top, builder: (_) => DxChatScreen(store: widget.store, thread: th)),
-      );
-    } catch (e) {
-      if (mounted) setState(() { _sending = false; _error = dxErrorText(e, zh: zh); });
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final c = widget.colors, zh = widget.store.zh, canSend = (_leaseId == null ? widget.store.activeLineOrNull : widget.store.lineForLease(_leaseId))?.canSend ?? false;
-    return DxManusPage(
-      c: c,
-      title: zh ? 'AI 随手起草英文' : 'AI Quick Draft',
-      canPop: !_sending,
-      body: ListView(
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-        children: [
-          dxSegmentedToggle(
-            c, expand: true,
-            labels: [zh ? '地道美式' : 'Natural', zh ? '礼貌得体' : 'Polite', zh ? '简短直接' : 'Brief'],
-            active: const ['NATURAL', 'POLITE', 'BRIEF'].indexOf(_tone),
-            onChanged: (i) => setState(() => _tone = const ['NATURAL', 'POLITE', 'BRIEF'][i]),
-          ),
-          const SizedBox(height: 14),
-          Wrap(spacing: 8, runSpacing: 8, children: [
-            for (final st in _starters)
-              DxPress(
-                scale: 0.96,
-                onTap: () { HapticFeedback.selectionClick(); _intentCtrl.text = st.$3; },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: dxBox(c.card, r: 9),
-                  child: Text(zh ? st.$1 : st.$2, style: DxType.meta(c.inkSoft, semi: true)),
-                ),
-              ),
-          ]),
-          const SizedBox(height: 12),
-          dxManusInput(
-            c,
-            controller: _intentCtrl,
-            minLines: 3, maxLines: 6, maxLength: 600,
-            hint: zh ? '输入你想对客户说的中文意思（无需已有聊天记录）…' : 'Write what you want to say in Chinese…',
-          ),
-          const SizedBox(height: 12),
-          dxPillBtn(c, onTap: _busy ? null : _generate, opacity: _busy ? 0.65 : 1.0, label: _busy ? (zh ? '正在生成英文草稿…' : 'Drafting…') : (zh ? '生成英文草稿' : 'Generate English Draft')),
-          if (_error != null) ...[const SizedBox(height: 12), dxErrorBanner(c, _error!)],
-          if (_resultCtrl.text.isNotEmpty || _backZh != null) ...[
-            const SizedBox(height: 20),
-            Row(children: [
-              Text(zh ? '英文草稿（可直接编辑）' : 'English Draft', style: DxType.meta(c.inkMuted, semi: true)),
-              const Spacer(),
-              DxPress(
-                onTap: () {
-                  HapticFeedback.mediumImpact();
-                  Clipboard.setData(ClipboardData(text: _resultCtrl.text.trim()));
-                  DxToast.show(zh ? '已复制英文草稿' : 'Copied English draft');
-                },
-                child: Text(zh ? '复制英文' : 'Copy', style: DxType.meta(c.accent, semi: true)),
-              ),
-            ]),
-            const SizedBox(height: 8),
-            dxManusInput(c, controller: _resultCtrl, minLines: 3, maxLines: 6, maxLength: 800, hint: ''),
-            if (_backZh != null && _backZh!.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Padding(padding: const EdgeInsets.symmetric(horizontal: 4), child: Text('${zh ? '中文回译：' : 'Meaning: '}$_backZh', style: DxType.meta(c.inkMuted))),
-            ],
-            if (canSend) ...[
-              const SizedBox(height: 20),
-              Text(zh ? '直接发给新客户（选填）' : 'Send directly to US number (optional)', style: DxType.meta(c.inkMuted, semi: true)),
-              const SizedBox(height: 8),
-              dxManusInput(
-                c,
-                controller: _toCtrl,
-                keyboardType: TextInputType.phone,
-                maxLength: 32,
-                hint: '+1 (415) 555-0100',
-                suffix: DxPress(
-                  scale: 0.90, onTap: _pickPhoto,
-                  child: Container(
-                    width: 34, height: 34, alignment: Alignment.center,
-                    decoration: dxBox(_photoBytes != null ? c.focalBg : c.field, r: 9),
-                    child: Icon(Icons.add_photo_alternate_outlined, size: 18, color: _photoBytes != null ? c.focalInk : c.inkSoft),
-                  ),
-                ),
-              ),
-              if (_photoBytes != null) ...[
-                const SizedBox(height: 8),
-                dxManusCard(
-                  c,
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    child: Row(children: [
-                      ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(_photoBytes!, width: 36, height: 36, fit: BoxFit.cover)),
-                      const SizedBox(width: 10),
-                      Expanded(child: Text(_photoName ?? 'photo.jpg', maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkSoft, semi: true))),
-                      DxPress(scale: 0.88, onTap: () => setState(() { _photoBytes = null; _photoBase64 = null; _photoName = null; }), child: Icon(Icons.close_rounded, size: 16, color: c.inkMuted)),
-                    ]),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 14),
-              dxPillBtn(
-                c,
-                onTap: _sending ? null : _sendNow,
-                opacity: _sending ? 0.65 : 1.0,
-                label: _sending ? (zh ? '正在发送…' : 'Sending…') : (zh ? '立即发送给该号码' : 'Send Now'),
-              ),
-            ],
-          ],
-        ],
-      ),
     );
   }
 }

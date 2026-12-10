@@ -227,7 +227,7 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
                     ? Center(child: CircularProgressIndicator(strokeWidth: 2, color: c.ink))
                     : ListView(
                         physics: const BouncingScrollPhysics(),
-                        padding: EdgeInsets.fromLTRB(16, 4, 16, bot + 24),
+                        padding: EdgeInsets.fromLTRB(16, 4, 16, bot + 44),
                         children: [
                           if (widget.line.tier != DxTier.voice) _buildUpgradeTierCard(c, zh),
                           if (_error != null) _buildErrorCard(c, zh, _error!),
@@ -272,10 +272,13 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
           DxPress(
             onTap: () {
               HapticFeedback.selectionClick();
-              Navigator.of(context).push(DxZoomRoute<void>(
-                backdropColor: widget.store.skyPalette.top,
-                builder: (_) => DxRenewLineScreen(store: widget.store, line: widget.line),
-              ));
+              dxPushRoute<void>(
+                context,
+                DxZoomRoute<void>(
+                  backdropColor: widget.store.skyPalette.top,
+                  builder: (_) => DxRenewLineScreen(store: widget.store, line: widget.line),
+                ),
+              );
             },
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),

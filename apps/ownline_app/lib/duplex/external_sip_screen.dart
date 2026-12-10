@@ -51,7 +51,8 @@ Future<bool> confirmRemoveExternalSip(BuildContext context, DxStore store, DxExt
 
 /// Opens the External SIP QR Scan / Provisioning Import & Management screen.
 Future<void> showDxExternalSipScreen(BuildContext context, DxStore store, {bool autoLaunchScanner = false}) =>
-    Navigator.of(context).push<void>(
+    dxPushRoute<void>(
+      context,
       DxSlideRoute<void>(builder: (_) => DxExternalSipScreen(store: store, autoLaunchScanner: autoLaunchScanner)),
     );
 

@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'chat_screen.dart';
 import 'codes_screen.dart';
+import 'copilot_ui.dart';
+import 'dx_api.dart';
 import 'i18n.dart';
 import 'motion.dart';
 import 'new_message_screen.dart';
@@ -75,12 +77,12 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
 
   void _openRenew(DxLine line) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line)));
+    dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line)));
   }
 
   void _openThread(DxThread th) {
     HapticFeedback.selectionClick();
-    Navigator.of(context).push(DxZoomRoute<void>(backdropColor: widget.store.skyPalette.top, builder: (_) => DxChatScreen(store: widget.store, thread: th)));
+    dxPushRoute<void>(context, DxZoomRoute<void>(backdropColor: widget.store.skyPalette.top, builder: (_) => DxChatScreen(store: widget.store, thread: th)));
   }
 
   void _onTapCompose(DxStore s, DxColors c, DxLine line) {
@@ -98,7 +100,7 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
     var origin = Offset(size.width - 36, MediaQuery.paddingOf(context).top + 28);
     final box = _composeBtnKey.currentContext?.findRenderObject();
     if (box is RenderBox && box.hasSize) origin = box.localToGlobal(box.size.center(Offset.zero));
-    Navigator.of(context).push(DxCreamFanRoute<void>(origin: origin, mistColor: s.skyPalette.sunColor, builder: (_) => DxNewMessageScreen(store: s, onThreadCreated: _openThread)));
+    dxPushRoute<void>(context, DxCreamFanRoute<void>(origin: origin, mistColor: s.skyPalette.sunColor, builder: (_) => DxNewMessageScreen(store: s, onThreadCreated: _openThread)));
   }
 
   void _quickRetry(DxStore s, DxThread th) {
@@ -290,6 +292,7 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
 
   Widget _threadCard(DxStore s, DxColors c, DxL l, DxThread th) => _InboxThreadCard(
         key: ValueKey(th.id), thread: th, zh: s.zh, failedLabel: l.sendFailed, retryLabel: l.retry, colors: c,
+        aiSummary: s.aiSemiAuto ? s.cachedCopilotSummary(th) : null,
         onTapDown: () => s.prefetchThreadDetail(th), onTap: () => _openThread(th), onQuickRetry: () => _quickRetry(s, th),
       );
 
@@ -314,7 +317,11 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
       return SliverList.builder(itemCount: header.length + line.codes.length, itemBuilder: (_, idx) => idx < header.length ? header[idx] : _codeTile(c, l, line, idx - header.length));
     }
     if (line.threads.isEmpty) {
-      return SliverList.list(children: [if (hasFreshOtp) ...[_buildFreshOtpCard(s, c, l, otp), const SizedBox(height: 12)], _emptyCard(c, l.inboxEmptyChats)]);
+      final waitingSync = !s.isLineThreadsSynced(line.id);
+      return SliverList.list(children: [
+        if (hasFreshOtp) ...[_buildFreshOtpCard(s, c, l, otp), const SizedBox(height: 12)],
+        waitingSync ? _syncingCard(c, s.zh) : _emptyCard(c, l.inboxEmptyChats),
+      ]);
     }
     final offset = hasFreshOtp ? 1 : 0;
     return SliverList.builder(
@@ -330,6 +337,17 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
   Widget _emptyCard(DxColors c, String msg) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 28), alignment: Alignment.center, decoration: _box(c.frost, DxRadius.md, c.rim),
         child: Text(msg, textAlign: TextAlign.center, style: DxType.body(c.inkMuted)),
+      );
+
+  Widget _syncingCard(DxColors c, bool zh) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 28),
+        alignment: Alignment.center,
+        decoration: _box(c.frost, DxRadius.md, c.rim),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 1.8, color: c.inkMuted)),
+          const SizedBox(width: 10),
+          Text(zh ? '正在同步消息…' : 'Syncing messages…', style: DxType.body(c.inkMuted)),
+        ]),
       );
 
   Widget _hookHeader(DxColors c, List<Widget> children) => Padding(
@@ -367,29 +385,52 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
         ),
       ]);
 
-  Widget _buildFocalThreadCard(DxStore s, DxColors c, DxThread th) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _hookHeader(c, [
-          if (th.unread) ...[Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle)), const SizedBox(width: 5)],
-          Text('${th.name(s.zh)} · ${th.time(s.zh)}', style: DxType.meta(c.ink, semi: true)),
-        ]),
-        DxPress(
-          scale: 0.985, onTapDown: () => s.prefetchThreadDetail(th), onTap: () => _openThread(th),
-          child: Container(
-            padding: const EdgeInsets.all(15), decoration: _box(c.frost, DxRadius.md, c.rim),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(th.previewText, maxLines: 3, overflow: TextOverflow.ellipsis, style: DxType.body(th.lastIsFailed ? c.red : c.ink)),
-              const SizedBox(height: 10),
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text(th.displayPeer, style: DxType.meta(c.inkMuted, mono: true)),
+  Widget _buildFocalThreadCard(DxStore s, DxColors c, DxThread th) {
+    final ai = s.aiSemiAuto ? s.cachedCopilotSummary(th) : null;
+    final badge = ai != null ? dxCopilotBadge(ai, c, s.zh) : null;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _hookHeader(c, [
+        if (th.unread) ...[Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle)), const SizedBox(width: 5)],
+        Text('${th.name(s.zh)} · ${th.time(s.zh)}', style: DxType.meta(c.ink, semi: true)),
+      ]),
+      DxPress(
+        scale: 0.985, onTapDown: () => s.prefetchThreadDetail(th), onTap: () => _openThread(th),
+        child: Container(
+          padding: const EdgeInsets.all(15), decoration: _box(c.frost, DxRadius.md, c.rim),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(th.preview(zh: s.zh), maxLines: 3, overflow: TextOverflow.ellipsis, style: DxType.body(th.lastIsFailed ? c.red : c.ink)),
+            if (ai != null && badge != null && ai.summaryZh.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Row(children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4), decoration: _box(c.glassLight, DxRadius.pill),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [Text(s.zh ? '回复' : 'Reply', style: DxType.meta(c.ink, semi: true)), const SizedBox(width: 2), Icon(Icons.chevron_right_rounded, size: 14, color: c.ink)]),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                  decoration: _box(badge.$2.withValues(alpha: 0.16), DxRadius.pill),
+                  child: Text(badge.$1, style: DxType.meta(badge.$2, semi: true).copyWith(fontSize: 10.5)),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    ai.summaryZh,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: DxType.meta(c.inkSoft),
+                  ),
                 ),
               ]),
+            ],
+            const SizedBox(height: 10),
+            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+              Text(th.displayPeer, style: DxType.meta(c.inkMuted, mono: true)),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4), decoration: _box(c.glassLight, DxRadius.pill),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [Text(s.zh ? '回复' : 'Reply', style: DxType.meta(c.ink, semi: true)), const SizedBox(width: 2), Icon(Icons.chevron_right_rounded, size: 14, color: c.ink)]),
+              ),
             ]),
-          ),
+          ]),
         ),
-      ]);
+      ),
+    ]);
+  }
 
   Widget _buildRecvOnlyBanner(DxColors c, DxL l, DxLine line) => Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11), decoration: _box(c.frost, DxRadius.md, c.rim),
@@ -406,18 +447,21 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
 class _InboxThreadCard extends StatelessWidget {
   const _InboxThreadCard({
     super.key, required this.thread, required this.zh, required this.failedLabel,
-    required this.retryLabel, required this.colors, this.onTapDown, required this.onTap, required this.onQuickRetry,
+    required this.retryLabel, required this.colors, this.aiSummary, this.onTapDown, required this.onTap, required this.onQuickRetry,
   });
   final DxThread thread;
   final bool zh;
   final String failedLabel, retryLabel;
   final DxColors colors;
+  final DxCopilotSummaryDto? aiSummary;
   final VoidCallback? onTapDown;
   final VoidCallback onTap, onQuickRetry;
 
   @override
   Widget build(BuildContext context) {
-    final c = colors, isFailed = thread.lastIsFailed, preview = thread.previewText;
+    final c = colors, isFailed = thread.lastIsFailed, preview = thread.preview(zh: zh);
+    final ai = aiSummary;
+    final badge = ai != null ? dxCopilotBadge(ai, c, zh) : null;
     return DxPress(
       scale: 0.985, onTapDown: onTapDown, onTap: onTap,
       child: Container(
@@ -434,6 +478,25 @@ class _InboxThreadCard extends StatelessWidget {
             ]),
             const SizedBox(height: 3),
             Text(isFailed ? '$failedLabel · $preview' : preview, maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(isFailed ? c.red : c.inkMuted)),
+            if (ai != null && badge != null && ai.summaryZh.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              Row(children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
+                  decoration: _box(badge.$2.withValues(alpha: 0.16), DxRadius.pill),
+                  child: Text(badge.$1, style: DxType.meta(badge.$2, semi: true).copyWith(fontSize: 10)),
+                ),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    ai.summaryZh,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: DxType.meta(c.inkSoft).copyWith(fontSize: 11.5),
+                  ),
+                ),
+              ]),
+            ],
           ])),
           const SizedBox(width: 10),
           if (isFailed)

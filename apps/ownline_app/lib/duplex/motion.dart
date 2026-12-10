@@ -86,7 +86,28 @@ Rect? _recentTapRect() {
 
 typedef _MorphSpec = ({Rect from, DxColors colors, Size size, bool openBelow});
 
+DateTime? _lastRoutePushAt;
+
+/// Guards against rapid double-taps pushing duplicate routes onto the Navigator stack.
+Future<T?> dxPushRoute<T>(BuildContext context, Route<T> route) {
+  final modal = ModalRoute.of(context);
+  if (modal != null && !modal.isCurrent) return Future<T?>.value(null);
+  final now = DateTime.now();
+  if (_lastRoutePushAt != null && now.difference(_lastRoutePushAt!) < const Duration(milliseconds: 180)) {
+    return Future<T?>.value(null);
+  }
+  _lastRoutePushAt = now;
+  return Navigator.of(context).push<T>(route);
+}
+
 Future<T?> _pushModal<T>(BuildContext context, PopupRoute<T> route) {
+  final modal = ModalRoute.of(context);
+  if (modal != null && !modal.isCurrent) return Future<T?>.value(null);
+  final now = DateTime.now();
+  if (_lastRoutePushAt != null && now.difference(_lastRoutePushAt!) < const Duration(milliseconds: 180)) {
+    return Future<T?>.value(null);
+  }
+  _lastRoutePushAt = now;
   DxSkyEngine.instance.beginModal();
   return Navigator.of(context).push<T>(route).whenComplete(DxSkyEngine.instance.endModal);
 }
@@ -196,6 +217,7 @@ class DxRootRoute<T> extends PageRoute<T> {
   DxRootRoute({required this.builder});
   final WidgetBuilder builder;
   bool _nextIsSlide = false;
+  bool _nextIsTransparent = false;
 
   @override Duration get transitionDuration => Duration.zero;
   @override Duration get reverseTransitionDuration => Duration.zero;
@@ -206,6 +228,7 @@ class DxRootRoute<T> extends PageRoute<T> {
   @override
   bool canTransitionTo(TransitionRoute<dynamic> nextRoute) {
     _nextIsSlide = nextRoute is DxSlideRoute;
+    _nextIsTransparent = (nextRoute is DxZoomRoute) || (nextRoute is DxSlideRoute && nextRoute.transparentContent);
     return nextRoute is PageRoute;
   }
   @override Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) => builder(context);
@@ -217,32 +240,60 @@ class DxRootRoute<T> extends PageRoute<T> {
         child: RepaintBoundary(child: child),
         builder: (_, cached) {
           final sec = secondaryAnimation.value;
-          if (_nextIsSlide) {
-            if (sec >= 0.995) return Offstage(offstage: true, child: TickerMode(enabled: false, child: cached!));
-            if (sec <= 0.001) return cached!;
-            final t = DxM.decel.transform(sec);
-            return FractionalTranslation(
-              translation: Offset(-0.22 * t, 0),
-              child: Stack(fit: StackFit.expand, children: [
-                cached!,
-                IgnorePointer(child: ColoredBox(color: Colors.black.withValues(alpha: 0.18 * t))),
-              ]),
-            );
+          final bool hidden;
+          final double rootOp, dx, sc, scrimAlpha;
+          if (_nextIsTransparent) {
+            final outT = (sec / 0.42).clamp(0.0, 1.0);
+            final outC = DxM.decel.transform(outT);
+            hidden = sec >= 0.45;
+            rootOp = (1.0 - Curves.easeOut.transform(outT)).clamp(0.0, 1.0);
+            dx = -0.045 * outC;
+            sc = 1.0 - 0.03 * outC;
+            scrimAlpha = 0.0;
+          } else {
+            hidden = sec >= 0.995;
+            final t = sec <= 0.001 ? 0.0 : DxM.decel.transform(sec);
+            rootOp = 1.0;
+            dx = _nextIsSlide ? -0.22 * t : 0.0;
+            sc = _nextIsSlide ? 1.0 : (1.0 - 0.045 * t);
+            scrimAlpha = _nextIsSlide ? 0.18 * t : 0.22 * t;
           }
-          if (sec >= 0.42) return Offstage(offstage: true, child: TickerMode(enabled: false, child: cached!));
-          if (sec <= 0.001) return cached!;
-          final outT = (sec / 0.42).clamp(0.0, 1.0);
-          final op = 1.0 - Curves.easeOut.transform(outT);
-          final sc = 1.0 - 0.04 * Curves.easeOutCubic.transform(outT);
-          return Transform.scale(scale: sc, child: Opacity(opacity: op, child: cached!));
+          return Offstage(
+            offstage: hidden,
+            child: IgnorePointer(
+              ignoring: sec > 0.001,
+              child: TickerMode(
+                enabled: !hidden,
+                child: Opacity(
+                  opacity: rootOp,
+                  child: FractionalTranslation(
+                    translation: Offset(dx, 0),
+                    child: Transform.scale(
+                      scale: sc,
+                      alignment: Alignment.center,
+                      child: Stack(fit: StackFit.expand, children: [
+                        cached!,
+                        IgnorePointer(
+                          child: ColoredBox(
+                            color: scrimAlpha > 0.001 ? Colors.black.withValues(alpha: scrimAlpha) : Colors.transparent,
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
         },
       );
 }
 
 /// Manus/iOS-grade opaque full-screen horizontal slide route with parallax & left-edge swipe back.
 class DxSlideRoute<T> extends PageRoute<T> {
-  DxSlideRoute({required this.builder});
+  DxSlideRoute({required this.builder, this.transparentContent = false});
   final WidgetBuilder builder;
+  final bool transparentContent;
 
   @override Duration get transitionDuration => const Duration(milliseconds: 290);
   @override Duration get reverseTransitionDuration => const Duration(milliseconds: 245);
@@ -263,27 +314,38 @@ class DxSlideRoute<T> extends PageRoute<T> {
         child: RepaintBoundary(child: _DxEdgeSwipeBack(route: this, child: child)),
         builder: (_, cached) {
           final a = animation.value, sec = secondaryAnimation.value;
-          if (sec >= 0.995) return Offstage(offstage: true, child: TickerMode(enabled: false, child: cached!));
-          if (a >= 0.999 && sec <= 0.001) return cached!;
-          final inCurve = isActive && navigator?.userGestureInProgress == true ? a : DxM.decel.transform(a);
-          final outCurve = DxM.decel.transform(sec);
+          final hidden = sec >= 0.995;
+          final inCurve = a >= 0.999 ? 1.0 : (isActive && navigator?.userGestureInProgress == true ? a : DxM.decel.transform(a));
+          final outCurve = sec <= 0.001 ? 0.0 : DxM.decel.transform(sec);
           final dx = (1.0 - inCurve) - 0.22 * outCurve;
-          Widget out = cached!;
-          if (a > 0.001 && a < 0.999) {
-            out = DecoratedBox(
-              decoration: BoxDecoration(
-                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.24 * inCurve), blurRadius: 24, offset: const Offset(-6, 0))],
+          final shadowActive = a > 0.001 && a < 0.999;
+          return Offstage(
+            offstage: hidden,
+            child: IgnorePointer(
+              ignoring: sec > 0.001,
+              child: TickerMode(
+                enabled: !hidden,
+                child: FractionalTranslation(
+                  translation: Offset(dx, 0),
+                  child: DecoratedBox(
+                    decoration: shadowActive
+                        ? BoxDecoration(
+                            boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.24 * inCurve), blurRadius: 24, offset: const Offset(-6, 0))],
+                          )
+                        : const BoxDecoration(),
+                    child: Stack(fit: StackFit.expand, children: [
+                      cached!,
+                      IgnorePointer(
+                        child: ColoredBox(
+                          color: outCurve > 0.001 ? Colors.black.withValues(alpha: 0.18 * outCurve) : Colors.transparent,
+                        ),
+                      ),
+                    ]),
+                  ),
+                ),
               ),
-              child: out,
-            );
-          }
-          if (sec > 0.001) {
-            out = Stack(fit: StackFit.expand, children: [
-              out,
-              IgnorePointer(child: ColoredBox(color: Colors.black.withValues(alpha: 0.18 * outCurve))),
-            ]);
-          }
-          return FractionalTranslation(translation: Offset(dx, 0), child: out);
+            ),
+          );
         },
       ),
     );
@@ -363,15 +425,14 @@ class _DxEdgeSwipeBackState extends State<_DxEdgeSwipeBack> {
   ]);
 }
 
-/// Non-overlapping staggered cross-dissolve full-screen route (0 steady-state RT).
+/// Ghost-free directional relay route for transparent-sky pages (constant widget tree, 0 remounts).
 class DxZoomRoute<T> extends PageRoute<T> {
-  DxZoomRoute({required this.builder, this.backdropColor = Colors.transparent}) : _from = _recentTapRect();
+  DxZoomRoute({required this.builder, this.backdropColor = Colors.transparent});
   final WidgetBuilder builder;
   final Color backdropColor;
-  final Rect? _from;
 
-  @override Duration get transitionDuration => const Duration(milliseconds: 220);
-  @override Duration get reverseTransitionDuration => const Duration(milliseconds: 185);
+  @override Duration get transitionDuration => const Duration(milliseconds: 240);
+  @override Duration get reverseTransitionDuration => const Duration(milliseconds: 200);
   @override bool get opaque => true;
   @override bool get barrierDismissible => false;
   @override Color? get barrierColor => null;
@@ -382,11 +443,6 @@ class DxZoomRoute<T> extends PageRoute<T> {
 
   @override
   Widget buildTransitions(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
-    var align = Alignment.center;
-    final from = _from, sz = MediaQuery.sizeOf(context);
-    if (from != null && sz.width > 0 && sz.height > 0) {
-      align = Alignment(((from.center.dx / sz.width) * 2.0 - 1.0).clamp(-0.55, 0.55), ((from.center.dy / sz.height) * 2.0 - 1.0).clamp(-0.55, 0.55));
-    }
     return DxSkyTransitionGate(
       animation: animation,
       child: AnimatedBuilder(
@@ -394,17 +450,40 @@ class DxZoomRoute<T> extends PageRoute<T> {
         child: RepaintBoundary(child: child),
         builder: (_, cached) {
           final a = animation.value, sec = secondaryAnimation.value;
-          if (sec >= 0.42) return Offstage(offstage: true, child: TickerMode(enabled: false, child: cached!));
-          if (a <= 0.36) return Offstage(offstage: true, child: cached!);
-          if (a >= 0.999 && sec <= 0.001) return cached!;
-          final inT = ((a - 0.36) / 0.64).clamp(0.0, 1.0), inC = Curves.easeOutCubic.transform(inT);
-          final outT = (sec / 0.42).clamp(0.0, 1.0), outC = Curves.easeOut.transform(outT);
-          final op = (inC * (1.0 - outC)).clamp(0.0, 1.0);
-          final sc = (0.96 + 0.04 * inC) * (1.0 - 0.04 * outC);
-          final dy = (1.0 - inC) * 0.035;
-          return FractionalTranslation(
-            translation: Offset(0, dy),
-            child: Transform.scale(scale: sc, alignment: align, child: Opacity(opacity: op, child: cached!)),
+          final hidden = sec >= 0.995;
+          final inT = ((a - 0.22) / 0.66).clamp(0.0, 1.0);
+          final inC = inT >= 0.999 ? 1.0 : DxM.decel.transform(inT);
+          final outC = sec <= 0.001 ? 0.0 : DxM.decel.transform(sec);
+          final op = inT >= 0.999 ? 1.0 : Curves.easeOut.transform(inT);
+          final sc = (0.985 + 0.015 * inC) * (1.0 - 0.04 * outC);
+          final dx = (1.0 - inC) * 0.06;
+          final scrimAlpha = outC > 0.001 ? 0.20 * outC : 0.0;
+          return Offstage(
+            offstage: hidden,
+            child: IgnorePointer(
+              ignoring: sec > 0.001,
+              child: TickerMode(
+                enabled: !hidden,
+                child: FractionalTranslation(
+                  translation: Offset(dx, 0),
+                  child: Transform.scale(
+                    scale: sc,
+                    alignment: Alignment.center,
+                    child: Opacity(
+                      opacity: op,
+                      child: Stack(fit: StackFit.expand, children: [
+                        cached!,
+                        IgnorePointer(
+                          child: ColoredBox(
+                            color: scrimAlpha > 0.001 ? Colors.black.withValues(alpha: scrimAlpha) : Colors.transparent,
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+            ),
           );
         },
       ),
@@ -564,18 +643,19 @@ class _DuplexBarsPainter extends CustomPainter {
 }
 
 class DxToastData {
-  const DxToastData({required this.message, this.actionLabel, this.onAction});
+  const DxToastData({required this.message, this.actionLabel, this.onAction, this.isError = false});
   final String message;
   final String? actionLabel;
   final VoidCallback? onAction;
+  final bool isError;
 }
 
 class DxToast {
   static final notifier = ValueNotifier<DxToastData?>(null);
   static Timer? _timer;
-  static void show(String message, {Duration hold = const Duration(milliseconds: 1650), String? actionLabel, VoidCallback? onAction}) {
+  static void show(String message, {Duration hold = const Duration(milliseconds: 1650), String? actionLabel, VoidCallback? onAction, bool isError = false}) {
     _timer?.cancel();
-    notifier.value = DxToastData(message: message, actionLabel: actionLabel, onAction: onAction);
+    notifier.value = DxToastData(message: message, actionLabel: actionLabel, onAction: onAction, isError: isError);
     _timer = Timer(hold, () => notifier.value = null);
   }
   static void dismiss() { _timer?.cancel(); notifier.value = null; }
@@ -627,15 +707,16 @@ class _DxToastViewState extends State<DxToastView> {
                 duration: const Duration(milliseconds: 160), opacity: open ? 1.0 : 0.0,
                 onEnd: () { if (DxToast.notifier.value == null && mounted && _mounted) setState(() => _mounted = false); },
                 child: Container(
-                  height: 42, padding: EdgeInsets.fromLTRB(16, 0, hasAction ? 6 : 16, 0),
+                  constraints: const BoxConstraints(minHeight: 42),
+                  padding: EdgeInsets.fromLTRB(16, 10, hasAction ? 6 : 16, 10),
                   decoration: BoxDecoration(
-                    color: c.focalBg, borderRadius: BorderRadius.circular(DxRadius.pill),
+                    color: c.focalBg, borderRadius: BorderRadius.circular(22),
                     boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.22), blurRadius: 18, offset: const Offset(0, 8))],
                   ),
                   child: Row(mainAxisSize: MainAxisSize.min, children: [
-                    Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: hasAction ? c.accent : c.green, shape: BoxShape.circle)),
+                    Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: data.isError ? c.red : (hasAction ? c.accent : c.green), shape: BoxShape.circle)),
                     const SizedBox(width: 8),
-                    Flexible(child: Text(data.message, maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.focalInk, semi: true))),
+                    Flexible(child: Text(data.message, maxLines: 2, overflow: TextOverflow.ellipsis, style: DxType.meta(c.focalInk, semi: true))),
                     if (data.actionLabel != null) ...[
                       const SizedBox(width: 10),
                       DxPress(

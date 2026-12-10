@@ -21,12 +21,19 @@ class DxHomePage extends StatefulWidget {
 }
 
 class _DxHomePageState extends State<DxHomePage> {
+  final _scrollCtrl = ScrollController();
   bool _skyExpanded = false;
 
   @override
   void initState() {
     super.initState();
     unawaited(widget.store.loadSupport());
+  }
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
   }
 
   void _copy(String value, DxL l) {
@@ -52,8 +59,9 @@ class _DxHomePageState extends State<DxHomePage> {
         return SafeArea(
           bottom: false,
           child: ListView(
+            controller: _scrollCtrl,
             physics: const BouncingScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(16, 12, 16, DxSpace.dockScrollBottom(bot)),
+            padding: EdgeInsets.fromLTRB(16, 12, 16, DxSpace.dockScrollBottom(bot) + 24),
             children: [
                   Container(
                     padding: const EdgeInsets.all(18),
@@ -192,7 +200,20 @@ class _DxHomePageState extends State<DxHomePage> {
       );
 
   Widget _skyHeaderRow(DxStore s, DxColors c, DxL l) => DxPress(
-        scale: 0.99, onTap: () { HapticFeedback.selectionClick(); setState(() => _skyExpanded = !_skyExpanded); },
+        scale: 0.99,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          final next = !_skyExpanded;
+          setState(() => _skyExpanded = next);
+          if (next) {
+            Future<void>.delayed(const Duration(milliseconds: 240), () {
+              if (!mounted || !_scrollCtrl.hasClients) return;
+              final pos = _scrollCtrl.position;
+              final target = (pos.pixels + 170).clamp(0.0, pos.maxScrollExtent);
+              _scrollCtrl.animateTo(target, duration: const Duration(milliseconds: 240), curve: DxM.decel);
+            });
+          }
+        },
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Row(children: [

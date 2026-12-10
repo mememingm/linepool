@@ -41,15 +41,28 @@ class DxCreamFanRoute<T> extends PageRoute<T> {
           child: RepaintBoundary(child: child),
           builder: (_, cached) {
             final a = animation.value, sec = secondaryAnimation.value;
-            if (sec >= 0.42) return Offstage(offstage: true, child: TickerMode(enabled: false, child: cached!));
-            if (a <= 0.36) return Offstage(offstage: true, child: cached!);
-            if (a >= 0.999 && sec <= 0.001) return cached!;
-            final inC = Curves.easeOutCubic.transform(((a - 0.36) / 0.64).clamp(0.0, 1.0));
-            final outC = Curves.easeOut.transform((sec / 0.42).clamp(0.0, 1.0));
-            final op = (inC * (1.0 - outC)).clamp(0.0, 1.0);
-            return FractionalTranslation(
-              translation: Offset(0, (1.0 - inC) * 0.05),
-              child: Transform.scale(scale: 1.0 - 0.04 * outC, child: Opacity(opacity: op, child: cached!)),
+            final hidden = sec >= 0.995;
+            final inC = a >= 0.999 ? 1.0 : DxM.decel.transform(a);
+            final outC = sec <= 0.001 ? 0.0 : DxM.decel.transform(sec);
+            final op = a >= 0.999 ? 1.0 : Curves.easeOut.transform((a / 0.55).clamp(0.0, 1.0));
+            final dy = (1.0 - inC) * 0.045;
+            final sc = 1.0 - 0.04 * outC;
+            return Offstage(
+              offstage: hidden,
+              child: IgnorePointer(
+                ignoring: sec > 0.001,
+                child: TickerMode(
+                  enabled: !hidden,
+                  child: FractionalTranslation(
+                    translation: Offset(0, dy),
+                    child: Transform.scale(
+                      scale: sc,
+                      alignment: Alignment.center,
+                      child: Opacity(opacity: op, child: cached!),
+                    ),
+                  ),
+                ),
+              ),
             );
           },
         ),

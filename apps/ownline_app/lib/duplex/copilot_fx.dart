@@ -378,7 +378,9 @@ class _DxBirdOrbState extends State<DxBirdOrb> with SingleTickerProviderStateMix
     final c = widget.colors;
     final zh = widget.zh;
     return IgnorePointer(
-      child: Stack(children: [
+      child: Material(
+        type: MaterialType.transparency,
+        child: Stack(children: [
         Positioned.fill(child: Container(color: c.scrim.withValues(alpha: 0.42))),
         Positioned(
           left: _wheelOrigin.dx - 26,
@@ -458,7 +460,8 @@ class _DxBirdOrbState extends State<DxBirdOrb> with SingleTickerProviderStateMix
             ),
           ),
         ),
-      ]),
+        ]),
+      ),
     );
   }
 
@@ -1131,7 +1134,9 @@ class _DxCallBriefSheetState extends State<_DxCallBriefSheet> {
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(zh ? '通话英文小抄' : 'Call Cheat-Sheet', style: DxType.title(c.ink)),
                   Text(
-                    '${widget.thread.name(zh)} · ${widget.thread.displayPeer}',
+                    widget.thread.name(zh) == widget.thread.displayPeer
+                        ? widget.thread.displayPeer
+                        : '${widget.thread.name(zh)} · ${widget.thread.displayPeer}',
                     style: DxType.meta(c.inkMuted, mono: true),
                   ),
                 ]),
