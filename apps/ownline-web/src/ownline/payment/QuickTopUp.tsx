@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, RefreshCw } from 'lucide-react';
 import { formatRechargeAmount } from '@linepool/contracts';
-import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder, type OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
+import { ownlineCardCharge, type OwnlineRechargeOrder, type OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
 import { AmountPicker } from './AmountPicker';
 import { answerLost, api, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, useLoad } from '../ui';
@@ -18,11 +18,6 @@ import {
 const STRIPE_MIN_MINOR = 50;
 const CARD_MIN_CREDIT_MINOR = 1000;
 const WECHAT_MIN_CREDIT_MINOR = 500;
-
-function feeRateText(rate: OwnlineCardFeeRate) {
-  const percent = `${(rate.percentBps / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
-  return rate.fixedMinor > 0 ? `${percent} + ${usd(rate.fixedMinor)}` : percent;
-}
 
 const FINAL_FAILED: Partial<Record<OwnlineRechargeOrder['status'], true>> = {
   FAILED: true, EXPIRED: true, CANCELLED: true, REFUNDING: true, REFUNDED: true,
@@ -319,10 +314,6 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
         </>
           : <>
             <Loading label={L('请在新标签页完成付款，到账后这里会自动更新…', 'Finish paying in the new tab — this updates automatically once it lands…')} />
-            {order.cardFee && <p className="ol-muted" style={{ marginTop: 6 }}>
-              {L(`实付 ${usd(order.cardFee.chargedMinor)}（含通道费 ${usd(order.cardFee.feeMinor)}） · 到账 ${usd(order.points)}`,
-                `You pay ${usd(order.cardFee.chargedMinor)} (includes ${usd(order.cardFee.feeMinor)} processing fee) · Credited ${usd(order.points)}`)}
-            </p>}
             {Boolean(queryError) && <ErrorBox error={queryError} />}
             <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, marginTop: 10 }}>
               <a className="ol-btn ol-btn-primary" href={order.redirectUrl} target="_blank" rel="noreferrer">{L('打开付款页', 'Open payment page')}</a>
@@ -335,8 +326,8 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
     <p className="ol-muted" style={{ marginTop: 10 }}>{L('订单号', 'Order no.')}: <span className="ol-mono">{order.orderNumber}</span></p>
   </Modal>;
 
-  const payAmountLabel = quote ? usd(quote.chargedMinor)
-    : selected !== null && rules ? formatRechargeAmount(selected, rules, LOCALE) : '';
+  const payAmountLabel = selected !== null && rules
+    ? (isStripeMethod ? usd(selected) : formatRechargeAmount(selected, rules, LOCALE)) : '';
 
   return <Modal title={title} desc={ownPage
     ? L('选好金额后，在这里用 USDT 付款。', 'Pick an amount and pay in USDT here.')
@@ -363,16 +354,6 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
             {belowMethodMinimum && <Notice tone="warn">{payWith === 'WECHAT_PAY'
               ? L(`微信支付最低充值 ${usd(wechatMinMinor)}。`, `WeChat Pay top-ups start at ${usd(wechatMinMinor)}.`)
               : L(`银行卡最低充值 ${usd(cardMinMinor)}。`, `Card top-ups start at ${usd(cardMinMinor)}.`)}</Notice>}
-            {isStripeMethod && <p className="ol-muted" style={{ marginTop: 8 }}>
-              {activeRate
-                ? (payWith === 'WECHAT_PAY'
-                  ? L(`微信支付需另付通道费（${feeRateText(activeRate)}），到账金额不变，剩余余额长期有效。`,
-                    `WeChat Pay adds a processing fee (${feeRateText(activeRate)}); the credited amount is unchanged and unused balance never expires.`)
-                  : L(`银行卡需另付通道费（${feeRateText(activeRate)}），到账金额不变，剩余余额长期有效。`,
-                    `Card payments add a processing fee (${feeRateText(activeRate)}); the credited amount is unchanged and unused balance never expires.`))
-                : L('将在新标签页打开 Stripe 安全收银台付款。', 'Stripe secure checkout opens in a new tab.')}
-              {quote ? ` ${L(`到账 ${usd(quote.creditMinor)} · 通道费 ${usd(quote.feeMinor)} · 实付 ${usd(quote.chargedMinor)}`, `Credited ${usd(quote.creditMinor)} · Fee ${usd(quote.feeMinor)} · You pay ${usd(quote.chargedMinor)}`)}` : ''}
-            </p>}
           </>}
     {Boolean(error) && <ErrorBox error={error} onRetry={() => void pay()} />}
   </Modal>;

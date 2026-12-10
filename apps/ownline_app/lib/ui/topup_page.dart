@@ -342,9 +342,8 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
 
   String _resumeSummary(RechargeOrder open) {
     if (open.isStripe) {
-      final paid = open.cardFee != null ? usd(open.cardFee!.chargedMinor) : usd(open.points);
       final label = open.isWechatPay ? L('微信支付', 'WeChat Pay') : L('银行卡', 'Card');
-      return '$label $paid（${L('到账', 'credited')} ${usd(open.points)}） · ${L('订单号', 'Order')} ${open.orderNumber}';
+      return '$label ${usd(open.points)} · ${L('订单号', 'Order')} ${open.orderNumber}';
     }
     return '${open.amount != null ? '${open.amount} ${open.token ?? 'USDT'}' : usd(open.points)} · ${L('订单号', 'Order')} ${open.orderNumber}';
   }
@@ -411,18 +410,15 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
     final quote = isStripeMethod && chosen != null ? ov.quoteFor(method, chosen) : null;
     final methodMinMinor = isWechat ? ov.wechatPayMinMinor : ov.stripeMinMinor;
     final belowMethodMin = isStripeMethod && chosen != null && (chosen < methodMinMinor || (quote?.chargedMinor ?? chosen) < 50);
-    final feeLabel = ov.feeLabelFor(method);
     final methodCount = 1 + (ov.stripeAvailable ? 1 : 0) + (ov.wechatPayAvailable ? 1 : 0);
 
     final String buttonText;
     if (chosen == null) {
       buttonText = L('选择金额', 'Choose an amount');
     } else if (isWechat) {
-      final totalText = quote != null ? usd(quote.chargedMinor) : usd(chosen);
-      buttonText = L('微信支付 $totalText', 'Pay $totalText with WeChat Pay');
+      buttonText = L('微信支付 ${usd(chosen)}', 'Pay ${usd(chosen)} with WeChat Pay');
     } else if (method == TopUpMethod.card) {
-      final totalText = quote != null ? usd(quote.chargedMinor) : usd(chosen);
-      buttonText = L('银行卡支付 $totalText', 'Pay $totalText by card');
+      buttonText = L('银行卡支付 ${usd(chosen)}', 'Pay ${usd(chosen)} by card');
     } else {
       buttonText = L('充值 ${ov.amount(chosen)} USDT', 'Top up ${ov.amount(chosen)} USDT');
     }
@@ -578,45 +574,17 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
           focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: C.ink, width: 1.6)),
         ),
       ),
-      if (isStripeMethod) ...[
+      if (isStripeMethod && belowMethodMin) ...[
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(15),
           decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(18)),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (quote != null && !belowMethodMin) ...[
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text(L('到账余额', 'Credited'), style: ts(13, w: FontWeight.w600, c: C.muted)),
-                Text(usd(quote.creditMinor), style: ts(14, w: FontWeight.w800)),
-              ]),
-              const SizedBox(height: 6),
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text(
-                  isWechat
-                      ? L('微信支付通道费${feeLabel != null ? '（$feeLabel）' : ''}', 'WeChat Pay fee${feeLabel != null ? ' ($feeLabel)' : ''}')
-                      : L('银行卡通道费${feeLabel != null ? '（$feeLabel）' : ''}', 'Card fee${feeLabel != null ? ' ($feeLabel)' : ''}'),
-                  style: ts(13, w: FontWeight.w600, c: C.muted),
-                ),
-                Text(usd(quote.feeMinor), style: ts(14, w: FontWeight.w700, c: C.muted)),
-              ]),
-              Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Divider(height: 1, color: C.line)),
-              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text(L('实际支付', 'You pay'), style: ts(14, w: FontWeight.w800)),
-                Text(usd(quote.chargedMinor), style: ts(16, w: FontWeight.w800)),
-              ]),
-              const SizedBox(height: 8),
-            ],
-            Text(
-              belowMethodMin
-                  ? (isWechat
-                      ? L('微信支付最低充值 ${usd(ov.wechatPayMinMinor)}，请选择或输入不低于 ${usd(ov.wechatPayMinMinor)} 的金额。', 'WeChat Pay top-ups start at ${usd(ov.wechatPayMinMinor)}.')
-                      : L('银行卡最低充值 ${usd(ov.stripeMinMinor)}，请选择或输入不低于 ${usd(ov.stripeMinMinor)} 的金额。', 'Card top-ups start at ${usd(ov.stripeMinMinor)}.'))
-                  : (isWechat
-                      ? L('将在手机浏览器打开 Stripe 微信支付页，扫码付完切回 App 自动到账；微信将按实时汇率折算人民币扣款。', 'Opens Stripe WeChat Pay in your browser; switch back to the app after paying. WeChat converts USD to CNY at checkout.')
-                      : L('将在手机浏览器打开 Stripe 安全收银台付款，付完切回 App 自动到账；USDT 付款无通道费。', 'Opens Stripe secure checkout in your browser; switch back to the app after paying to see your updated balance.')),
-              style: ts(12.5, w: FontWeight.w500, c: belowMethodMin ? C.amber : C.muted, h: 1.5),
-            ),
-          ]),
+          child: Text(
+            isWechat
+                ? L('微信支付最低充值 ${usd(ov.wechatPayMinMinor)}，请选择或输入不低于 ${usd(ov.wechatPayMinMinor)} 的金额。', 'WeChat Pay top-ups start at ${usd(ov.wechatPayMinMinor)}.')
+                : L('银行卡最低充值 ${usd(ov.stripeMinMinor)}，请选择或输入不低于 ${usd(ov.stripeMinMinor)} 的金额。', 'Card top-ups start at ${usd(ov.stripeMinMinor)}.'),
+            style: ts(12.5, w: FontWeight.w500, c: C.amber, h: 1.5),
+          ),
         ),
       ],
       if (_err != null) Padding(padding: const EdgeInsets.only(top: 12, left: 4), child: Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red))),
@@ -754,18 +722,11 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
                     : L('在 Stripe 收银台付款后切回 App，余额会自动刷新。', 'Finish paying on Stripe Checkout, then return here — your balance updates automatically.'),
                 style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.55),
               ),
-              if (o.cardFee != null) ...[
-                Padding(padding: const EdgeInsets.symmetric(vertical: 14), child: Divider(height: 1, color: C.line)),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  Text(L('实际支付', 'You pay'), style: ts(13.5, w: FontWeight.w600, c: C.muted)),
-                  Text(usd(o.cardFee!.chargedMinor), style: ts(16, w: FontWeight.w800)),
-                ]),
-                const SizedBox(height: 6),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  Text(L('到账余额（通道费 ${usd(o.cardFee!.feeMinor)}）', 'Credited (${usd(o.cardFee!.feeMinor)} processing fee)'), style: ts(13, w: FontWeight.w500, c: C.muted)),
-                  Text(usd(o.points), style: ts(14.5, w: FontWeight.w700)),
-                ]),
-              ],
+              Padding(padding: const EdgeInsets.symmetric(vertical: 14), child: Divider(height: 1, color: C.line)),
+              Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                Text(L('到账余额', 'Credited'), style: ts(13.5, w: FontWeight.w600, c: C.muted)),
+                Text(usd(o.points), style: ts(16, w: FontWeight.w800)),
+              ]),
               if (o.redirectUrl != null) ...[
                 const SizedBox(height: 16),
                 Press(

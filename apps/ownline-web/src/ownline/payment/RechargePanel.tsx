@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Check, Coins, CreditCard, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { calculateRechargePoints, formatRechargeAmount, type CreateRechargeOrderInput } from '@linepool/contracts';
-import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder, type OwnlineRechargeOverview, type OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
+import { ownlineCardCharge, type OwnlineRechargeOrder, type OwnlineRechargeOverview, type OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
 import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, Panel, Pill } from '../console/kit';
@@ -21,12 +21,6 @@ const STRIPE_MIN_MINOR = 50;
 const CARD_MIN_CREDIT_MINOR = 1000;
 /** Smallest WeChat Pay credit when the API does not say (OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD default $5). */
 const WECHAT_MIN_CREDIT_MINOR = 500;
-
-/** "4.4% + $0.30" for the card surcharge note. */
-function feeRateText(rate: OwnlineCardFeeRate) {
-  const percent = `${(rate.percentBps / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
-  return rate.fixedMinor > 0 ? `${percent} + ${usd(rate.fixedMinor)}` : percent;
-}
 
 export type RechargePanelProps = {
   /** Whether this buyer has a recharge area at all. New-order availability stays in the overview. */
@@ -548,10 +542,10 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                       sub={L('TRC20 链上转账 · 1–3 分钟自动到账', 'TRC20 on-chain · arrives in 1–3 min')} />
                     {stripeAvailable && <MethodTile selected={payWith === 'STRIPE'} disabled={creating} onSelect={() => pickMethod('STRIPE')}
                       icon={<CreditCard size={16} aria-hidden="true" />} iconKind="card" title={L('银行卡', 'Card')} badge={L('即时到账', 'Instant')}
-                      sub={L(`Visa / Mastercard · 含通道费 · ${chipLabel(cardMinMinor)} 起充`, `Visa / Mastercard · incl. fee · ${chipLabel(cardMinMinor)}+`)} />}
+                      sub={L(`Visa / Mastercard · ${chipLabel(cardMinMinor)} 起充`, `Visa / Mastercard · ${chipLabel(cardMinMinor)}+`)} />}
                     {wechatPayAvailable && <MethodTile selected={payWith === 'WECHAT_PAY'} disabled={creating} onSelect={() => pickMethod('WECHAT_PAY')}
                       icon={<WechatMark />} iconKind="wechat" title={L('微信支付', 'WeChat Pay')} badge={L('扫码即付', 'QR Pay')}
-                      sub={L(`WeChat Pay · 含通道费 · ${chipLabel(wechatMinMinor)} 起充`, `WeChat Pay · incl. fee · ${chipLabel(wechatMinMinor)}+`)} />}
+                      sub={L(`WeChat Pay · ${chipLabel(wechatMinMinor)} 起充`, `WeChat Pay · ${chipLabel(wechatMinMinor)}+`)} />}
                   </div>
                 </div>
 
@@ -617,31 +611,24 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                     <dt>{L('首充赠送', 'First top-up bonus')} <span className="ol-topup-badge" data-tone="good">{L('活动', 'Promo')}</span></dt>
                     <dd className="is-good">+ {usd(firstTopup.bonusPoints)}</dd>
                   </div>}
-                  {payWith === 'USDT' ? <div>
+                  {payWith === 'USDT' && <div>
                     <dt>{L('通道费', 'Fee')}</dt>
                     <dd className={conversion?.points != null ? 'is-good' : undefined}>{conversion?.points != null ? L('免费 ($0.00)', 'Free ($0.00)') : '—'}</dd>
-                  </div> : quote ? <div title={activeRate ? feeRateText(activeRate) : undefined}>
-                    <dt>{L('通道费', 'Processing fee')}{activeRate && <small className="ol-topup-rate">({feeRateText(activeRate)})</small>}</dt>
-                    <dd>{usd(quote.feeMinor)}</dd>
-                  </div> : null}
+                  </div>}
                 </dl>
 
                 <div className="ol-topup-perf">
                   <div className="ol-topup-total">
-                    <span>{L('实付总额', 'You pay')}</span>
+                    <span>{payWith === 'USDT' ? L('实付总额', 'You pay') : L('充值金额', 'Top-up amount')}</span>
                     <strong>{selectedMinor === null || conversion?.points == null ? '—'
                       : payWith === 'USDT' ? <>{usdtAmount(selectedMinor)} <small>USDT</small></>
-                        : quote ? <>{usd(quote.chargedMinor)} <small>USD</small></> : L('在收银台显示', 'Shown at checkout')}</strong>
+                        : <>{usd(selectedMinor)} <small>USD</small></>}</strong>
                   </div>
                   {currentBalance !== undefined && <div className="ol-topup-after">
                     <span>{L('充值后预计余额', 'Balance after top-up')}</span>
                     <b>{usd(currentBalance + (conversion?.points ?? 0) + (bonusEligible && firstTopup ? firstTopup.bonusPoints : 0))}</b>
                   </div>}
                 </div>
-
-                {isStripeMethod && <p className="ol-topup-fine">{payWith === 'WECHAT_PAY'
-                  ? L('通道费由微信支付与 Stripe 收取，付款前在此透明列明；扫码时微信将按实时汇率折算人民币扣款。', 'The processing fee is charged by WeChat Pay and Stripe and shown before you pay; WeChat converts USD to CNY at checkout.')
-                  : L('通道费由发卡行与支付网络收取，付款前在此透明列明，实付金额与收银台一致。', 'The card fee is charged by the card networks and shown here before you pay.')}</p>}
 
                 <div className="ol-topup-actions">
                   <button type="button" className="ol-topup-pay" disabled={!canSubmit} onClick={() => void submit()}>
@@ -652,8 +639,8 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                           : L(`银行卡最低充值 ${chipLabel(cardMinMinor)}`, `Card minimum ${chipLabel(cardMinMinor)}`))
                           : payWith === 'USDT' ? L(`用 USDT 支付 ${usdtAmount(selectedMinor)}`, `Pay ${usdtAmount(selectedMinor)} USDT`)
                             : payWith === 'WECHAT_PAY'
-                              ? (quote ? L(`微信支付 ${usd(quote.chargedMinor)}`, `Pay ${usd(quote.chargedMinor)} with WeChat Pay`) : L('去微信支付', 'Pay with WeChat Pay'))
-                              : quote ? L(`银行卡支付 ${usd(quote.chargedMinor)}`, `Pay ${usd(quote.chargedMinor)} by card`) : L('去银行卡支付', 'Pay by card')}</span>
+                              ? L(`微信支付 ${usd(selectedMinor)}`, `Pay ${usd(selectedMinor)} with WeChat Pay`)
+                              : L(`银行卡支付 ${usd(selectedMinor)}`, `Pay ${usd(selectedMinor)} by card`)}</span>
                     {canSubmit && !creating && <ArrowRight size={16} aria-hidden="true" />}
                   </button>
                   <p className="ol-topup-trust">

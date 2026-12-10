@@ -172,8 +172,6 @@ export default function OtpLanding() {
           ...(stripeAvailable ? [{ value: 'STRIPE' as const, label: L('银行卡 (Visa/Master)', 'Card (Visa/Master)') }] : []),
           ...(wechatPayAvailable ? [{ value: 'WECHAT_PAY' as const, label: L('微信支付', 'WeChat Pay') }] : []),
         ]} />
-      {isStripeMethod && stripeQuote && <span className="ol-muted">{L(`通道费 ${usd(stripeQuote.feeMinor)} · 实付 ${usd(stripeQuote.chargedMinor)}`,
-        `Fee ${usd(stripeQuote.feeMinor)} · pay ${usd(stripeQuote.chargedMinor)}`)}</span>}
     </div>}
     {platform && isStripeMethod && stripeBelowMinimum && <Notice tone="warn"><div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
       <span>{payWith === 'WECHAT_PAY'
@@ -187,15 +185,15 @@ export default function OtpLanding() {
       <div className="ol-otp-bar-text"><b>{platform.name}</b><small>{fromBalance
         ? L(`从余额扣款 · 余额 ${usd(balance)}，支付后 ${usd(balance - platform.points)}`, `Paid from balance · ${usd(balance)} now, ${usd(balance - platform.points)} after`)
         : payWith === 'WECHAT_PAY'
-          ? L(`微信支付 · 实付 ${usd(stripeQuote?.chargedMinor ?? platform.points)}`, `WeChat Pay · ${usd(stripeQuote?.chargedMinor ?? platform.points)}`)
+          ? L(`微信支付 · ${usd(platform.points)}`, `WeChat Pay · ${usd(platform.points)}`)
           : payWith === 'STRIPE'
-            ? L(`银行卡付款 · 实付 ${usd(stripeQuote?.chargedMinor ?? platform.points)}`, `Pay by card · ${usd(stripeQuote?.chargedMinor ?? platform.points)}`)
+            ? L(`银行卡付款 · ${usd(platform.points)}`, `Pay by card · ${usd(platform.points)}`)
             : <>{L('单次直付仅支持 USDT；如需微信或银行卡支付，请先', 'Single-order checkout uses USDT; for WeChat Pay or card,')}{' '}<a href="/app/points#recharge">{L('充值余额', 'top up balance')}</a></>}</small></div>
       <Button size="lg" disabled={busy || platform.available === 0 || stripeBelowMinimum || (!user && (session.status === 'loading' || legacy.loading || legacy.error != null))} onClick={() => void pay(platform)}>
         {busy ? L('请稍候…', 'Please wait…') : payWith === 'WECHAT_PAY'
-          ? L(`微信支付 ${usd(stripeQuote?.chargedMinor ?? platform.points)}`, `Pay ${usd(stripeQuote?.chargedMinor ?? platform.points)} with WeChat Pay`)
+          ? L(`微信支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} with WeChat Pay`)
           : payWith === 'STRIPE'
-            ? L(`银行卡支付 ${usd(stripeQuote?.chargedMinor ?? platform.points)}`, `Pay ${usd(stripeQuote?.chargedMinor ?? platform.points)} by card`)
+            ? L(`银行卡支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} by card`)
             : fromBalance ? L(`用余额支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} from balance`) : L(`USDT 支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} with USDT`)}</Button>
     </div>}
     {error !== null && <div style={{ marginTop: 12 }}><Notice tone="bad">{errorText(error)}</Notice></div>}

@@ -50,7 +50,7 @@ class MePage extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             Row(children: [
-              Expanded(child: _cardBtn(Icons.add_rounded, L('USDT 充值', 'Top up USDT'), primary: true, onTap: () => openTopUp(context, state))),
+              Expanded(child: _cardBtn(Icons.add_rounded, L('充值', 'Top up'), primary: true, onTap: () => openTopUp(context, state))),
               const SizedBox(width: 10),
               Expanded(child: _cardBtn(Icons.receipt_long_rounded, L('账单', 'History'), primary: false, onTap: () => openWallet(context, state))),
             ]),
