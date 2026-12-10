@@ -1,16 +1,24 @@
-import { Controller, Get, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
-import { ownlineAgentNumbersQuerySchema } from '@linepool/contracts/ownline';
+import {
+  ownlineAgentNumbersQuerySchema,
+  ownlineListingInputSchema,
+  type OwnlineListingInput,
+} from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { SchemaPipe } from '../http.js';
 import { OwnlineAgentInventory } from './agent-inventory.js';
+import { OwnlineListings } from './selfserve.js';
 
-/** Read-only inventory for trusted agents; available in both mock and real PC modes. */
+/** Inventory and listing controls for trusted agents; available on both OwnLine and NoonPing. */
 @Controller('ownline/agent')
 @UseGuards(SessionGuard)
 export class OwnlineAgentInventoryController {
-  constructor(private readonly inventory: OwnlineAgentInventory) {}
+  constructor(
+    private readonly inventory: OwnlineAgentInventory,
+    private readonly listings: OwnlineListings,
+  ) {}
 
   @Get('numbers')
   async numbers(@Req() request: SessionRequest,
@@ -28,5 +36,16 @@ export class OwnlineAgentInventoryController {
   @Throttle({ default: { limit: 6, ttl: 60000 } })
   async sync(@Req() request: SessionRequest) {
     return { data: await this.inventory.syncNow(request.user) };
+  }
+
+  @Patch('numbers/listing')
+  async listing(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineListingInputSchema)) input: OwnlineListingInput) {
+    return { data: await this.listings.set(request.user, input) };
+  }
+
+  /** List every sellable number in one request (no selection). */
+  @Post('numbers/list-all')
+  async listAll(@Req() request: SessionRequest) {
+    return { data: await this.listings.listAll(request.user) };
   }
 }

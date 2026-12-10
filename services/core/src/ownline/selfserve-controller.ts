@@ -6,16 +6,16 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import {
   ownlineAgentBuyersQuerySchema, ownlineAgentOpenShopInputSchema, ownlineAgentPlanInputSchema, ownlineAgentPointsInputSchema,
-  ownlineDomainInputSchema, ownlineListingInputSchema, ownlinePlanDaysSchema, ownlinePlanDurationInputSchema, ownlineReasonInputSchema,
+  ownlineDomainInputSchema, ownlinePlanDaysSchema, ownlinePlanDurationInputSchema, ownlineReasonInputSchema,
   ownlineShopAssetKindSchema,
-  type OwnlineAgentOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentPointsInput, type OwnlineListingInput,
+  type OwnlineAgentOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentPointsInput,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { idempotencyKey } from './commerce-common.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';
-import { OwnlineAgentBuyers, OwnlineListings, OwnlineShopDomains, OwnlineShopPlans } from './selfserve.js';
+import { OwnlineAgentBuyers, OwnlineShopDomains, OwnlineShopPlans } from './selfserve.js';
 import { OwnlineShops } from './shops.js';
 
 const uuid = new SchemaPipe(z.uuid());
@@ -64,7 +64,7 @@ export class OwnlineSiteController {
 @Controller('ownline/agent')
 @UseGuards(SessionGuard)
 export class OwnlineAgentSelfServeController {
-  constructor(private readonly shops: OwnlineShops, private readonly plans: OwnlineShopPlans, private readonly listings: OwnlineListings,
+  constructor(private readonly shops: OwnlineShops, private readonly plans: OwnlineShopPlans,
     private readonly buyers: OwnlineAgentBuyers, private readonly domains: OwnlineShopDomains) {}
 
   @Post('shop')
@@ -94,17 +94,6 @@ export class OwnlineAgentSelfServeController {
   async savePlan(@Req() request: SessionRequest, @Param('days', daysPipe) days: number,
     @Body(new SchemaPipe(ownlineAgentPlanInputSchema)) input: OwnlineAgentPlanInput) {
     return { data: await this.plans.savePlan(request.user, days, input) };
-  }
-
-  @Patch('numbers/listing')
-  async listing(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineListingInputSchema)) input: OwnlineListingInput) {
-    return { data: await this.listings.set(request.user, input) };
-  }
-
-  /** List every sellable number in one request (no selection). */
-  @Post('numbers/list-all')
-  async listAll(@Req() request: SessionRequest) {
-    return { data: await this.listings.listAll(request.user) };
   }
 
   @Get('buyers')
