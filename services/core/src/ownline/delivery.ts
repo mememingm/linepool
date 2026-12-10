@@ -9,6 +9,7 @@ import { OwnlineAnalytics } from './analytics.js';
 import { track } from './commerce-analytics.js';
 import { lockOwnlineNumber } from './commerce-common.js';
 import { enqueueOwnlineForwardJobs } from './forwarding.js';
+import { DuplexCopilotService } from '../duplex/copilot/service.js';
 export type OwnlineMmsMetadata = {
   subject: string;
   mediaType: 'image_text' | 'audio' | 'video';
@@ -116,7 +117,11 @@ export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDe
  */
 @Injectable()
 export class OwnlineDelivery {
-  constructor(private readonly environment: Environment, @Optional() private readonly analytics?: OwnlineAnalytics) {}
+  constructor(
+    private readonly environment: Environment,
+    @Optional() private readonly analytics?: OwnlineAnalytics,
+    @Optional() private readonly copilot?: DuplexCopilotService,
+  ) {}
   async deliver(client: PoolClient, input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
     if (!isLeaseFamily(this.environment.siteId)) return null;
     const occurredAt = input.occurredAt;
@@ -198,10 +203,26 @@ export class OwnlineDelivery {
       (provider,external_message_id,number_id,outcome,lease_id,message_id,occurred_at)
       VALUES($1,$2,$3,$4,$5,$6,$7)`,
     [input.provider, input.externalMessageId, input.numberId, outcome, period?.lease_id ?? null, messageId, deliveryOccurredAt]);
-    const afterCommit = period?.official && period.first_delivery
+    const trackFirstSms = period?.official && period.first_delivery
       ? () => track(this.analytics, 'first_sms', period.user_id, {
         seconds: Math.max(0, Math.round((occurredAtMs - period.started_at.getTime()) / 1000)), trial: period.trial,
       }, { key: period.lease_id, origin: { event: ['rent_success', 'trial_claim'], key: period.initial_order_id } })
+      : undefined;
+    const triggerPrewarm = this.environment.siteId === 'duplex' && period && this.copilot
+      ? () => {
+        this.copilot!.scheduleInboundPrewarm({
+          userId: period.user_id,
+          leaseId: period.lease_id,
+          peer: input.sender,
+          body: input.body,
+        });
+      }
+      : undefined;
+    const afterCommit = (trackFirstSms || triggerPrewarm)
+      ? async () => {
+        triggerPrewarm?.();
+        await trackFirstSms?.();
+      }
       : undefined;
     return {
       outcome, leaseId: period?.lease_id ?? null, messageId, afterCommit,

@@ -94,10 +94,11 @@ type PackRow = {
   status: 'PENDING' | 'APPLIED' | 'FAILED'; provider_ref: string | null;
   point_reservation_id: string | null; order_user_id: string; target_number_id: string | null;
   lease_status: 'ACTIVE' | 'HELD' | 'RELEASED'; lease_user_id: string; lease_number_id: string; lease_current: boolean;
-  connection_id: string; auth_kind: 'LOCAL' | 'PINCLODE'; account_status: 'ACTIVE' | 'DISABLED';
+  connection_id: string; source_missing: boolean; resource_status: string;
+  auth_kind: 'LOCAL' | 'PINCLODE'; account_status: 'ACTIVE' | 'DISABLED';
 };
 type LeaseRow = { id: string; user_id: string; number_id: string; status: string; current: boolean;
-  phone_number: string; region_id: string };
+  phone_number: string; region_id: string; source_missing: boolean; resource_status: string };
 
 function failureReason(value: string | null | undefined): string {
   const reason = (value ?? 'PROVIDER_FAILED').replace(/\d{4,}/g, '####').replace(/\s+/g, ' ').trim().slice(0, 300);
@@ -149,11 +150,14 @@ export class OwnlineSmsPacks {
       }
 
       const { rows: [lease] } = await client.query<LeaseRow>(`SELECT l.id,l.user_id,l.number_id,l.status,l.hold_until>clock_timestamp() AS current,
-          n.phone_number,n.region_id FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+          n.phone_number,n.region_id,n.source_missing,n.resource_status FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
         WHERE l.id=$1 FOR UPDATE OF l`, [leaseId]);
       if (!lease || lease.user_id !== userId) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
       if (!lease.current || (lease.status !== 'ACTIVE' && lease.status !== 'HELD')) {
         throw new ApiFailure(409, 'PACK_UNAVAILABLE', 'This number is no longer under your lease');
+      }
+      if (lease.source_missing || lease.resource_status !== 'ONLINE') {
+        throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or removed from the carrier');
       }
       const { rows: [price] } = await client.query<{ points: number }>(
         'SELECT points FROM ownline_pack_prices WHERE size=$1 AND active', [size]);
@@ -231,7 +235,7 @@ export class OwnlineSmsPacks {
       const { rows: [pack] } = await client.query<PackRow>(`SELECT p.id,p.order_id,p.lease_id,p.number_id,p.user_id,
           p.size,p.status,p.provider_ref,o.point_reservation_id,o.user_id AS order_user_id,o.target_number_id,
           l.status AS lease_status,l.user_id AS lease_user_id,l.number_id AS lease_number_id,l.hold_until>clock_timestamp() AS lease_current,
-          n.upstream_account_id AS connection_id,u.auth_kind,u.account_status
+          n.upstream_account_id AS connection_id,n.source_missing,n.resource_status,u.auth_kind,u.account_status
         FROM ownline_sms_packs p
         JOIN orders o ON o.id=p.order_id
         JOIN ownline_leases l ON l.id=p.lease_id
@@ -254,6 +258,10 @@ export class OwnlineSmsPacks {
       }
       if (!pack.lease_current || !['ACTIVE', 'HELD'].includes(pack.lease_status)) {
         await this.fail(client, pack, account, 'LEASE_NOT_ACTIVE');
+        return 'FAILED';
+      }
+      if (pack.source_missing || pack.resource_status !== 'ONLINE') {
+        await this.fail(client, pack, account, 'NUMBER_UPSTREAM_UNAVAILABLE');
         return 'FAILED';
       }
       if (pack.auth_kind !== 'LOCAL' || pack.account_status !== 'ACTIVE' || account.status !== 'ACTIVE') {

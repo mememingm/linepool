@@ -134,7 +134,7 @@ sent AS (
     COALESCE(o.sent_confirmed_at,o.updated_at) AS sent_at
   FROM rentals r JOIN duplex_outbound_messages o ON o.lease_id=r.lease_id AND o.user_id=r.user_id
   CROSS JOIN params p
-  WHERE o.message_kind='SMS' AND o.status IN ('SENT','DELIVERED') AND o.provider_message_id IS NOT NULL
+  WHERE o.message_kind IN ('SMS','MMS') AND o.status IN ('SENT','DELIVERED') AND o.provider_message_id IS NOT NULL
     AND COALESCE(o.sent_confirmed_at,o.updated_at)>=p.t0 AND COALESCE(o.sent_confirmed_at,o.updated_at)<p.t1
 ),
 replied AS (

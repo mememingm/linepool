@@ -1,8 +1,10 @@
 import { Body, Controller, Get, Headers, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import {
-  ownlineAdminDeliveriesQuerySchema, ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema,
-  ownlineAdminUsersQuerySchema, ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
+  ownlineAdminAuditQuerySchema, ownlineAdminDeliveriesQuerySchema, ownlineAdminNumberHoldInputSchema,
+  ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema, ownlineAdminOverviewQuerySchema,
+  ownlineAdminRehomeNumberInputSchema, ownlineAdminSwapNumberInputSchema, ownlineAdminTerminateRefundInputSchema,
+  ownlineAdminUserStatusInputSchema, ownlineAdminUsersQuerySchema, ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
@@ -29,11 +31,24 @@ export class OwnlineAdminController {
   constructor(private readonly admin: OwnlineAdmin) {}
 
   @Get('overview')
-  async overview() { return { data: await this.admin.overview() }; }
+  async overview(@Query(new SchemaPipe(ownlineAdminOverviewQuerySchema)) query: z.infer<typeof ownlineAdminOverviewQuerySchema> = { days: 30 }) {
+    return { data: await this.admin.overview(query) };
+  }
+
+  @Get('overview/series')
+  async overviewSeries(@Query(new SchemaPipe(ownlineAdminOverviewQuerySchema)) query: z.infer<typeof ownlineAdminOverviewQuerySchema> = { days: 30 }) {
+    return { data: await this.admin.overviewSeries(query) };
+  }
 
   @Get('users')
   async users(@Query(new SchemaPipe(ownlineAdminUsersQuerySchema)) query: z.infer<typeof ownlineAdminUsersQuerySchema>) {
     return { data: await this.admin.users(query) };
+  }
+
+  @Post('users/:id/status')
+  async setUserStatus(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(ownlineAdminUserStatusInputSchema)) input: z.infer<typeof ownlineAdminUserStatusInputSchema>) {
+    return { data: await this.admin.setUserStatus(request.user.id, id, input) };
   }
 
   @Post('users/:id/points-grant')
@@ -54,6 +69,35 @@ export class OwnlineAdminController {
   async relist(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
     @Body(new SchemaPipe(ownlineReasonInputSchema)) input: z.infer<typeof ownlineReasonInputSchema>) {
     return { data: await this.admin.relist(request.user.id, id, input) };
+  }
+
+  @Post('numbers/:id/hold')
+  async setNumberHold(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(ownlineAdminNumberHoldInputSchema)) input: z.infer<typeof ownlineAdminNumberHoldInputSchema>) {
+    return { data: await this.admin.setNumberHold(request.user.id, id, input) };
+  }
+
+  @Post('numbers/:id/terminate-refund')
+  async terminateRefund(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(ownlineAdminTerminateRefundInputSchema)) input: z.infer<typeof ownlineAdminTerminateRefundInputSchema>) {
+    return { data: await this.admin.terminateRefund(request.user.id, id, input) };
+  }
+
+  @Post('numbers/:id/swap')
+  async swapNumber(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(ownlineAdminSwapNumberInputSchema)) input: z.infer<typeof ownlineAdminSwapNumberInputSchema>) {
+    return { data: await this.admin.swapNumber(request.user.id, id, input) };
+  }
+
+  @Post('numbers/:id/rehome')
+  async rehomeNumber(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(ownlineAdminRehomeNumberInputSchema)) input: z.infer<typeof ownlineAdminRehomeNumberInputSchema>) {
+    return { data: await this.admin.rehomeNumber(request.user.id, id, input) };
+  }
+
+  @Get('audit')
+  async audit(@Query(new SchemaPipe(ownlineAdminAuditQuerySchema)) query: z.infer<typeof ownlineAdminAuditQuerySchema>) {
+    return { data: await this.admin.audit(query) };
   }
 
   @Get('orders')

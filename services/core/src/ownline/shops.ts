@@ -52,7 +52,7 @@ function availableShopNumbers(sitePosition = 4) {
 type ShopStatus = 'ACTIVE' | 'SUSPENDED';
 type AdminShopRow = {
   id: string; slug: string | null; kind: 'OFFICIAL' | 'AGENT'; status: ShopStatus;
-  agent: string; name: string | null; available: number; created_at: Date;
+  agent: string; name: string | null; available: number; created_at: Date; primary_host: string | null;
 };
 type ShopProfileRow = {
   id: string; status: ShopStatus; kind: 'OFFICIAL' | 'AGENT'; slug: string | null; name: string | null; intro: string | null;
@@ -102,16 +102,21 @@ export class OwnlineShops {
   }
 
   private mapAdminShop(row: AdminShopRow) {
+    const shopHost = row.kind === 'OFFICIAL'
+      ? normalizeHost(new URL(this.environment.values.WEB_ORIGIN!).host)
+      : this.scopes.shopHost(row.slug, row.primary_host);
     return {
       id: row.id, slug: row.slug, kind: row.kind, status: row.status, agent: row.agent,
       name: row.name, available: row.available, createdAt: row.created_at.toISOString(),
+      shopHost,
     };
   }
 
   private async adminShopById(id: string, client?: PoolClient) {
     const sql = `${availableShopNumbers()}
       SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
-        COALESCE(counts.available,0)::int AS available, sh.created_at
+        COALESCE(counts.available,0)::int AS available, sh.created_at,
+        (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
       FROM shops sh JOIN agents g ON g.id=sh.agent_id
       LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
       LEFT JOIN (SELECT shop_id,count(*)::int AS available FROM available_numbers GROUP BY shop_id) counts ON counts.shop_id=sh.id
@@ -129,7 +134,8 @@ export class OwnlineShops {
     const [shops, agents] = await Promise.all([
       this.db.query<AdminShopRow>(`${availableShopNumbers()}
         SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
-          COALESCE(counts.available,0)::int AS available, sh.created_at
+          COALESCE(counts.available,0)::int AS available, sh.created_at,
+          (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
         FROM shops sh JOIN agents g ON g.id=sh.agent_id
         LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
         LEFT JOIN (SELECT shop_id,count(*)::int AS available FROM available_numbers GROUP BY shop_id) counts ON counts.shop_id=sh.id
@@ -243,6 +249,19 @@ export class OwnlineShops {
     [user.agentId, user.id, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, this.environment.siteId]);
     if (!agent) throw new ApiFailure(403, 'AGENT_REQUIRED', 'A trusted PinClode agent login is required');
     return agent.id;
+  }
+
+  /** The site's active official shop; optionally asserts it matches `expectedShopId` and locks its row for pricing writes. */
+  async requireOfficialShop(expectedShopId?: string, client?: SqlClient): Promise<string> {
+    const runner: SqlClient = client ?? this.db;
+    const { rows: [shop] } = await runner.query<{ id: string }>(
+      `SELECT id FROM shops WHERE site_id=$1 AND kind='OFFICIAL' AND status='ACTIVE'
+        ORDER BY created_at,id LIMIT 1${client ? ' FOR UPDATE' : ''}`, [this.environment.siteId]);
+    if (!shop) throw new ApiFailure(409, 'OFFICIAL_SHOP_NOT_CONFIGURED', 'No active official shop is configured');
+    if (expectedShopId && shop.id !== expectedShopId) {
+      throw new ApiFailure(409, 'OFFICIAL_SHOP_REQUIRED', 'Pricing can only be edited on the active official shop');
+    }
+    return shop.id;
   }
 
   /** The signed-in agent's own shop (official or not). Never takes a shop id from the client. */

@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
+import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import {
   duplexCopilotCallBriefResponseSchema,
   duplexCopilotDraftResponseSchema,
@@ -24,6 +24,25 @@ import { DuplexOutboundService } from '../outbound.js';
 import { filterThreadForCopilot, hasPromptInjection, isMultiSegmentSms, isOtpSms, mergeCheckHints } from './filter.js';
 import { CopilotFailure, DUPLEX_COPILOT_PROVIDER, type CopilotProvider } from './provider.js';
 
+const SUMMARY_CACHE_L1_MAX = 500;
+const SUMMARY_CACHE_L1_TTL_MS = 10 * 60 * 1000;
+const PREWARM_MAX_CONCURRENCY = 2;
+const PREWARM_MAX_QUEUE = 50;
+const PREWARM_USER_WINDOW_MS = 60_000;
+const PREWARM_USER_LIMIT = 20;
+
+type SummaryCacheEntry = {
+  fingerprint: string;
+  response: DuplexCopilotSummarizeResponse;
+  expiresAt: number;
+};
+
+type InboundPrewarmTask = {
+  userId: string;
+  leaseId: string;
+  peer: string;
+};
+
 /**
  * Duplex SMS Bilingual Copilot orchestration service.
  *
@@ -34,8 +53,16 @@ import { CopilotFailure, DUPLEX_COPILOT_PROVIDER, type CopilotProvider } from '.
  * - Any model error or timeout maps to structured `ApiFailure` and never disrupts core SMS flows.
  */
 @Injectable()
-export class DuplexCopilotService {
+export class DuplexCopilotService implements OnModuleDestroy {
   private readonly visionInflightByUser = new Map<string, number>();
+  private readonly summaryCacheL1 = new Map<string, SummaryCacheEntry>();
+  private readonly inflightSummarize = new Map<string, Promise<DuplexCopilotSummarizeResponse>>();
+  private readonly prewarmQueue = new Map<string, InboundPrewarmTask>();
+  private readonly prewarmRunningKeys = new Set<string>();
+  private readonly prewarmDirty = new Map<string, InboundPrewarmTask>();
+  private readonly prewarmUserTimestamps = new Map<string, number[]>();
+  private prewarmActiveCount = 0;
+  private shuttingDown = false;
 
   constructor(
     private readonly db: Database,
@@ -43,6 +70,196 @@ export class DuplexCopilotService {
     private readonly outbound: DuplexOutboundService,
     @Inject(DUPLEX_COPILOT_PROVIDER) private readonly provider: CopilotProvider,
   ) {}
+
+  onModuleDestroy() {
+    this.shuttingDown = true;
+    this.prewarmQueue.clear();
+    this.prewarmDirty.clear();
+  }
+
+  private summaryCacheKey(leaseId: string, peer: string): string {
+    return `${leaseId}|${peer}`;
+  }
+
+  private summaryFingerprint(input: {
+    canReply: boolean;
+    stopped: boolean;
+    filteredOtpCount: number;
+    promptInjectionDetected: boolean;
+    messages: ReadonlyArray<{ id: string; direction: 'IN' | 'OUT'; text: string }>;
+  }): string {
+    const sig = [
+      'v2',
+      input.canReply ? '1' : '0',
+      input.stopped ? '1' : '0',
+      String(input.filteredOtpCount),
+      input.promptInjectionDetected ? '1' : '0',
+      input.messages.map(m => `${m.id}:${m.direction}:${m.text.length}`).join(','),
+    ].join('|');
+    return createHash('sha256').update(sig).digest('hex');
+  }
+
+  private getL1Summary(key: string, fingerprint: string): DuplexCopilotSummarizeResponse | null {
+    const entry = this.summaryCacheL1.get(key);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now() || entry.fingerprint !== fingerprint) {
+      this.summaryCacheL1.delete(key);
+      return null;
+    }
+    // Refresh LRU order.
+    this.summaryCacheL1.delete(key);
+    this.summaryCacheL1.set(key, entry);
+    return entry.response;
+  }
+
+  private setL1Summary(key: string, fingerprint: string, response: DuplexCopilotSummarizeResponse) {
+    this.summaryCacheL1.delete(key);
+    if (this.summaryCacheL1.size >= SUMMARY_CACHE_L1_MAX) {
+      const oldestKey = this.summaryCacheL1.keys().next().value;
+      if (oldestKey !== undefined) this.summaryCacheL1.delete(oldestKey);
+    }
+    this.summaryCacheL1.set(key, {
+      fingerprint,
+      response,
+      expiresAt: Date.now() + SUMMARY_CACHE_L1_TTL_MS,
+    });
+  }
+
+  private async readDbSummaryCache(
+    leaseId: string,
+    peer: string,
+    fingerprint: string,
+  ): Promise<DuplexCopilotSummarizeResponse | null> {
+    try {
+      const { rows: [row] } = await this.db.query<{ fingerprint: string; payload: unknown }>(
+        `SELECT fingerprint, payload
+          FROM duplex_copilot_summary_cache
+          WHERE lease_id = $1 AND peer = $2 AND expires_at > now()`,
+        [leaseId, peer],
+      );
+      if (!row || row.fingerprint !== fingerprint) return null;
+      const parsed = duplexCopilotSummarizeResponseSchema.safeParse(row.payload);
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeDbSummaryCache(
+    leaseId: string,
+    peer: string,
+    fingerprint: string,
+    response: DuplexCopilotSummarizeResponse,
+  ): Promise<void> {
+    try {
+      await this.db.query(
+        `INSERT INTO duplex_copilot_summary_cache (lease_id, peer, fingerprint, payload, created_at, expires_at)
+          VALUES ($1, $2, $3, $4::jsonb, now(), now() + interval '7 days')
+          ON CONFLICT (lease_id, peer) DO UPDATE SET
+            fingerprint = EXCLUDED.fingerprint,
+            payload = EXCLUDED.payload,
+            created_at = now(),
+            expires_at = EXCLUDED.expires_at`,
+        [leaseId, peer, fingerprint, JSON.stringify(response)],
+      );
+    } catch {
+      // Cache persistence must never break core copilot summarize flow.
+    }
+  }
+
+  /**
+   * Fire-and-forget background pre-warming triggered after an inbound SMS/MMS commits for a duplex lease.
+   * Deduplicated per (leaseId, peer), concurrency-capped, rate-guarded per user, and L0-filtered for OTPs.
+   */
+  scheduleInboundPrewarm(input: { userId: string; leaseId: string; peer: string; body: string }): void {
+    if (this.environment.siteId !== 'duplex' || this.shuttingDown) return;
+    const peer = input.peer.trim();
+    if (!input.userId || !input.leaseId || !peer || peer.length > 40) return;
+    // L0 fast-path: pure verification code SMS never needs background LLM pre-warming.
+    if (input.body && isOtpSms(input.body)) return;
+
+    // Per-user sliding window guard to prevent spam bursts from exhausting LLM quota.
+    const now = Date.now();
+    const recent = (this.prewarmUserTimestamps.get(input.userId) ?? [])
+      .filter(ts => now - ts < PREWARM_USER_WINDOW_MS);
+    if (recent.length >= PREWARM_USER_LIMIT) {
+      this.prewarmUserTimestamps.set(input.userId, recent);
+      return;
+    }
+    recent.push(now);
+    this.prewarmUserTimestamps.set(input.userId, recent);
+    if (this.prewarmUserTimestamps.size > 1000) {
+      for (const [uid, list] of this.prewarmUserTimestamps) {
+        if (!list.length || now - list[list.length - 1]! >= PREWARM_USER_WINDOW_MS) {
+          this.prewarmUserTimestamps.delete(uid);
+        }
+      }
+    }
+
+    const key = this.summaryCacheKey(input.leaseId, peer);
+    const task: InboundPrewarmTask = { userId: input.userId, leaseId: input.leaseId, peer };
+    if (this.prewarmRunningKeys.has(key)) {
+      this.prewarmDirty.set(key, task);
+      return;
+    }
+    if (!this.prewarmQueue.has(key) && this.prewarmQueue.size >= PREWARM_MAX_QUEUE) {
+      const oldestKey = this.prewarmQueue.keys().next().value;
+      if (oldestKey !== undefined) this.prewarmQueue.delete(oldestKey);
+    }
+    this.prewarmQueue.set(key, task);
+    this.drainPrewarmQueue();
+  }
+
+  private drainPrewarmQueue(): void {
+    while (!this.shuttingDown && this.prewarmActiveCount < PREWARM_MAX_CONCURRENCY && this.prewarmQueue.size > 0) {
+      const next = this.prewarmQueue.entries().next().value as [string, InboundPrewarmTask] | undefined;
+      if (!next) break;
+      const [key, task] = next;
+      this.prewarmQueue.delete(key);
+      this.prewarmRunningKeys.add(key);
+      this.prewarmActiveCount++;
+      void this.runPrewarmTask(key, task);
+    }
+  }
+
+  private async copilotEnabled(): Promise<boolean> {
+    try {
+      const { rows: [row] } = await this.db.query<{ copilot_enabled: boolean }>(
+        'SELECT copilot_enabled FROM duplex_site_settings WHERE id=1');
+      return row?.copilot_enabled !== false;
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === '42703' || code === '42P01') return true;
+      throw error;
+    }
+  }
+
+  private async requireCopilotEnabled() {
+    if (!await this.copilotEnabled()) {
+      throw new ApiFailure(503, 'COPILOT_DISABLED', 'AI Copilot is temporarily disabled');
+    }
+  }
+
+  private async runPrewarmTask(key: string, task: InboundPrewarmTask): Promise<void> {
+    try {
+      if (!await this.copilotEnabled()) return;
+      await this.summarize(task.userId, task.leaseId, task.peer, {});
+    } catch (error) {
+      console.warn('Duplex copilot inbound prewarm skipped/failed', {
+        leaseId: task.leaseId,
+        ...safeErrorDetails(error),
+      });
+    } finally {
+      this.prewarmActiveCount = Math.max(0, this.prewarmActiveCount - 1);
+      this.prewarmRunningKeys.delete(key);
+      const dirty = this.prewarmDirty.get(key);
+      if (dirty && !this.shuttingDown) {
+        this.prewarmDirty.delete(key);
+        this.prewarmQueue.set(key, dirty);
+      }
+      this.drainPrewarmQueue();
+    }
+  }
 
   private requireSite() {
     if (this.environment.siteId !== 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
@@ -84,6 +301,7 @@ export class DuplexCopilotService {
     input: DuplexCopilotSummarizeInput,
   ): Promise<DuplexCopilotSummarizeResponse> {
     this.requireSite();
+    await this.requireCopilotEnabled();
     const startedAt = Date.now();
     await this.verifyAccountAndLease(userId, leaseId);
     const thread = await this.outbound.thread(userId, leaseId, peer);
@@ -110,7 +328,60 @@ export class DuplexCopilotService {
       });
     }
 
-    try {
+    // L0 short-circuit: outbound-only thread (user sent messages, no inbound reply yet) -> 0ms honest status, never hallucinate "对方发来".
+    if (!filtered.messages.some(m => m.direction === 'IN')) {
+      const canFollowUp = thread.canReply && thread.stopped !== true;
+      return duplexCopilotSummarizeResponseSchema.parse({
+        filteredOtpCount: filtered.filteredOtpCount,
+        category: 'HUMAN',
+        summaryZh: '你已向对方发出消息，暂未收到对方回复。',
+        needsReply: false,
+        checkHints: [],
+        suggestedReplies: canFollowUp
+          ? [
+            {
+              labelZh: '礼貌跟进',
+              draftEn: 'Hi, just following up on my last message—let me know when you have a moment. Thanks!',
+              backTranslationZh: '你好，跟进一下我刚才发的消息，有空时告诉我一声，谢谢！',
+            },
+            {
+              labelZh: '确认收到',
+              draftEn: 'Hi! Just checking in to make sure my previous message came through.',
+              backTranslationZh: '你好！确认一下我之前发的消息你这边收到了吗。',
+            },
+          ]
+          : [],
+        model: 'l0-outbound-only',
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        usage: { inputTokens: 0, outputTokens: 0 },
+      });
+    }
+
+    const useCache = !input.messageIds || input.messageIds.length === 0;
+    const cacheKey = this.summaryCacheKey(leaseId, thread.peer);
+    const fingerprint = useCache
+      ? this.summaryFingerprint({
+        canReply: thread.canReply,
+        stopped: thread.stopped === true,
+        filteredOtpCount: filtered.filteredOtpCount,
+        promptInjectionDetected: filtered.promptInjectionDetected,
+        messages: filtered.messages,
+      })
+      : '';
+
+    if (useCache) {
+      const l1Hit = this.getL1Summary(cacheKey, fingerprint);
+      if (l1Hit) {
+        return { ...l1Hit, latencyMs: Math.max(0, Date.now() - startedAt) };
+      }
+      const dbHit = await this.readDbSummaryCache(leaseId, thread.peer, fingerprint);
+      if (dbHit) {
+        this.setL1Summary(cacheKey, fingerprint, dbHit);
+        return { ...dbHit, latencyMs: Math.max(0, Date.now() - startedAt) };
+      }
+    }
+
+    const computeSummary = async (): Promise<DuplexCopilotSummarizeResponse> => {
       const result = await this.provider.summarize({
         peer: thread.peer,
         canReply: thread.canReply,
@@ -142,7 +413,7 @@ export class DuplexCopilotService {
             .slice(0, 3)
         : [];
 
-      return duplexCopilotSummarizeResponseSchema.parse({
+      const response = duplexCopilotSummarizeResponseSchema.parse({
         filteredOtpCount: filtered.filteredOtpCount,
         category,
         summaryZh: result.output.summaryZh,
@@ -153,6 +424,30 @@ export class DuplexCopilotService {
         latencyMs: Math.max(0, Date.now() - startedAt),
         usage: result.usage,
       });
+      if (useCache) {
+        this.setL1Summary(cacheKey, fingerprint, response);
+        await this.writeDbSummaryCache(leaseId, thread.peer, fingerprint, response);
+      }
+      return response;
+    };
+
+    try {
+      if (!useCache) {
+        return await computeSummary();
+      }
+      const inflightKey = `${cacheKey}|${fingerprint}`;
+      const existing = this.inflightSummarize.get(inflightKey);
+      if (existing) {
+        const shared = await existing;
+        return { ...shared, latencyMs: Math.max(0, Date.now() - startedAt) };
+      }
+      const promise = computeSummary().finally(() => {
+        if (this.inflightSummarize.get(inflightKey) === promise) {
+          this.inflightSummarize.delete(inflightKey);
+        }
+      });
+      this.inflightSummarize.set(inflightKey, promise);
+      return await promise;
     } catch (error) {
       this.translateError(error);
     }
@@ -165,6 +460,7 @@ export class DuplexCopilotService {
     input: DuplexCopilotDraftInput,
   ): Promise<DuplexCopilotDraftResponse> {
     this.requireSite();
+    await this.requireCopilotEnabled();
     const startedAt = Date.now();
     const lease = await this.verifyAccountAndLease(userId, leaseId);
     const [thread, siteSendEnabled] = await Promise.all([
@@ -223,6 +519,7 @@ export class DuplexCopilotService {
     input: DuplexCopilotVisionInput,
   ): Promise<DuplexCopilotVisionResponse> {
     this.requireSite();
+    await this.requireCopilotEnabled();
     const startedAt = Date.now();
     await this.verifyAccountAndLease(userId, leaseId);
 
@@ -380,6 +677,7 @@ export class DuplexCopilotService {
     input: DuplexCopilotCallBriefInput,
   ): Promise<DuplexCopilotCallBriefResponse> {
     this.requireSite();
+    await this.requireCopilotEnabled();
     const startedAt = Date.now();
     await this.verifyAccountAndLease(userId, leaseId);
     const thread = await this.outbound.thread(userId, leaseId, peer);

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, BadgeCheck, CalendarClock, Cable, Coins, CreditCard, Server, Download, Gift, LayoutDashboard, ReceiptText, RefreshCw, Repeat,
+  AlertTriangle, ArrowLeftRight, BadgeCheck, Ban, CalendarClock, Cable, CheckCircle2, Coins, CreditCard, Download, FileText, Gift,
+  LayoutDashboard, Lock, MoveRight, Phone, ReceiptText, RefreshCw, Repeat, Server, Unlock,
   ChartNoAxesColumn, MessageSquareText, Power, Layers,
-  RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, UserPlus, Users as UsersIcon, XCircle,
+  RotateCcw, Send, ShieldAlert, Smartphone, Store, TimerReset, Trash2, UserPlus, Users as UsersIcon, XCircle,
 } from 'lucide-react';
 import type { OwnlineAdminNumber, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey } from '../api';
@@ -12,7 +13,7 @@ import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
   AlertList, Bars, Chips, Dot, Empty, Kpi, Legend, PageHead, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
-  exportCsv, greeting, todayLine, useAgo, useDaily, useQueryParam, type AlertItem, type StackRow, type Tone,
+  exportCsv, greeting, todayLine, useAgo, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import { AdminRechargeRecords } from '../payment/AdminRechargeRecords';
 import { HostingContribution, ShopPayments } from './AdminShopPayments';
@@ -22,9 +23,11 @@ import { AdminAppAnalytics } from './AdminAppAnalytics';
 import { AdminFeedback } from './AdminFeedback';
 import { AdminRecharges } from './AdminRecharges';
 import { AdminUserDetailDrawer } from './AdminUserDetail';
+import { AdminOfficialPricing } from './AdminOfficialPricing';
+import { AdminAudit } from './AdminAudit';
 import { L } from '../i18n';
 import { IS_DUPLEX } from '../brand';
-import { DuplexLogin, DuplexSendKpis, DuplexSendTrend, SendLog, SendSettings, TierPrices, duplexAlerts, type DuplexStats } from './DuplexAdmin';
+import { DuplexLogin, DuplexSendKpis, DuplexSendTrend, SendLog, SendSettings, TierPrices, VoiceNumberModal, duplexAlerts, type DuplexStats } from './DuplexAdmin';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 
 const NAV: NavGroup[] = [
@@ -44,8 +47,9 @@ const NAV: NavGroup[] = [
     { path: '/admin/plan-durations', label: L('套餐时长', 'Plan durations'), icon: CalendarClock, desc: L('开放或关闭租用和保号时长', 'Enable or disable rental and retention durations') },
   ] },
   { label: L('运维', 'Operations'), items: [
-    { path: '/admin/connections', label: L('服务连接', 'Service connections'), icon: Cable, desc: L('每个代理的服务连接同步状态', 'Sync status for each agent service connection') },
+    { path: '/admin/connections', label: L('服务连接', 'Service connections'), icon: Cable, desc: L('每个代理的服务连接同步状态与漂移告警', 'Sync status and drift alerts for each service connection') },
     { path: '/admin/deliveries', label: L('投递记录', 'Deliveries'), icon: Send, desc: L('短信是否投给了当时的号主', 'Whether each SMS reached the owner at the time') },
+    { path: '/admin/audit', label: L('审计日志', 'Audit log'), icon: FileText, desc: L('所有高危运维操作的不可篡改审计记录', 'Immutable read-only audit trail of admin actions') },
   ] },
 ];
 /** Duplex: self-owned provider model — no agent white-label payments, web analytics, or PinClode hosting report. */
@@ -55,26 +59,32 @@ const DUPLEX_NAV: NavGroup[] = [
     label: NAV[0]!.label,
     items: [
       ...NAV[0]!.items.filter(item => !DUPLEX_HIDDEN.has(item.path)),
-      { path: '/admin/recharges', label: L('充值对账', 'Recharges'), icon: CreditCard, desc: L('Stripe 银行卡与 USDT 充值、通道费及拒付预警', 'Stripe card & USDT top-ups, fees and dispute alerts') },
+      { path: '/admin/recharges', label: L('充值对账', 'Recharges'), icon: CreditCard, desc: L('Stripe 银行卡与 USDT 充值、通道费、拒付预警与人工复核', 'Stripe card & USDT top-ups, fees, dispute alerts and manual review') },
       { path: '/admin/app-analytics', label: L('App 漏斗', 'App funnel'), icon: ChartNoAxesColumn, desc: L('NoonPing 5 步双向激活漏斗、留存与设备异常', 'NoonPing 5-step two-way funnel, retention and errors') },
     ],
   },
-  { label: L('短信', 'SMS'), items: [
-    { path: '/admin/sms', label: L('发信记录', 'Send log'), icon: Send, desc: L('每一条发出的短信和结果', 'Every SMS sent and its outcome') },
-    { path: '/admin/send-settings', label: L('发信开关', 'Sending switch'), icon: Power, desc: L('全站开启或关闭发短信', 'Turn sending on or off site-wide') },
-    { path: '/admin/tiers', label: L('档位价格', 'Tier prices'), icon: Layers, desc: L('收短信、收发、彩信、语音四档加价', 'Surcharges for the four capability tiers') },
+  { label: L('短信与语音', 'SMS & Voice'), items: [
+    { path: '/admin/sms', label: L('发信记录', 'Send log'), icon: Send, desc: L('每一条发出的短信/彩信、附件元数据与重试/取消', 'Every outbound SMS/MMS, attachment metadata and retry/cancel') },
+    { path: '/admin/send-settings', label: L('发信 / 语音 / AI 开关', 'SMS / Voice / AI switches'), icon: Power, desc: L('全站出站发信、SIP 语音与 AI Copilot 总开关', 'Site-wide switches for outbound SMS, SIP Voice and AI Copilot') },
+    { path: '/admin/tiers', label: L('五档与定价', 'Tiers & pricing'), icon: Layers, desc: L('五档加价与官方店基础/分档/保号定价', 'Five-tier surcharges and official base, first-period & hold pricing') },
   ] },
   ...NAV.slice(1).map(group => ({ ...group, items: group.items.filter(item => !DUPLEX_HIDDEN.has(item.path)) })),
 ];
 const ACTIVE_NAV = IS_DUPLEX ? DUPLEX_NAV : NAV;
 const PAGES = ACTIVE_NAV.flatMap(g => g.items);
-export function isOwnlineAdminPath(path: string) { return PAGES.some(page => page.path === path); }
+export function isOwnlineAdminPath(path: string) { return PAGES.some(page => page.path === path) || path === '/admin/official-pricing'; }
 
 const STATUS: Record<OwnlineNumberStatus, { label: string; tone: Tone }> = {
   AVAILABLE: { label: L('可售', 'Available'), tone: 'ok' }, LOCKED: { label: L('锁定', 'Held'), tone: 'info' }, LEASED: { label: L('已租', 'Leased'), tone: 'seal' },
   HELD: { label: L('保留期', 'Grace period'), tone: 'warn' }, PENDING: { label: L('待处理', 'Pending'), tone: 'warn' }, UNAVAILABLE: { label: L('不可用', 'Unavailable'), tone: 'bad' },
 };
-const KIND = { RENT: { label: L('租号', 'Rental'), tone: 'seal' as Tone, icon: Smartphone }, RENEW: { label: L('续费', 'Renewal'), tone: 'info' as Tone, icon: Repeat }, SMS_PACK: { label: L('叠加包', 'SMS pack'), tone: 'ok' as Tone, icon: Gift }, HOLD_EXTEND: { label: L('保号', 'Number hold'), tone: 'warn' as Tone, icon: CalendarClock } };
+const KIND = {
+  RENT: { label: L('租号', 'Rental'), tone: 'seal' as Tone, icon: Smartphone },
+  RENEW: { label: L('续费', 'Renewal'), tone: 'info' as Tone, icon: Repeat },
+  SMS_PACK: { label: L('叠加包', 'SMS pack'), tone: 'ok' as Tone, icon: Gift },
+  HOLD_EXTEND: { label: L('保号', 'Number hold'), tone: 'warn' as Tone, icon: CalendarClock },
+  ADMIN_SWAP: { label: L('免费换号', 'Admin swap'), tone: 'info' as Tone, icon: ArrowLeftRight },
+};
 const ORDER_STATUS = { COMPLETED: { label: L('已完成', 'Completed'), tone: 'ok' as Tone }, PENDING: { label: L('处理中', 'Processing'), tone: 'info' as Tone }, FAILED: { label: L('失败', 'Failed'), tone: 'bad' as Tone } };
 const OUTCOME = { DELIVERED: { label: L('已投递', 'Delivered'), tone: 'ok' as Tone }, NO_LEASE: { label: L('当时无号主', 'No owner at the time'), tone: 'mute' as Tone }, RETRYING: { label: L('重试中', 'Retrying'), tone: 'info' as Tone }, FAILED: { label: L('投递失败', 'Failed'), tone: 'bad' as Tone } };
 const DAY = 86400000;
@@ -115,6 +125,8 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
     '/admin/shops': <Shops />, '/admin/connections': <Connections />, '/admin/deliveries': <Deliveries />, '/admin/plan-durations': <PlanDurations />,
     '/admin/shop-payments': <ShopPayments />, '/admin/campaigns': <Campaigns />, '/admin/hosting': <HostingContribution />,
     '/admin/analytics': <AdminAnalytics />, '/admin/feedback': <AdminFeedback />,
+    '/admin/official-pricing': <AdminOfficialPricing />,
+    '/admin/audit': <AdminAudit />,
     ...(IS_DUPLEX ? {
       '/admin/recharges': <AdminRecharges />,
       '/admin/app-analytics': <AdminAppAnalytics />,
@@ -125,10 +137,10 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
   };
   for (const hidden of IS_DUPLEX ? DUPLEX_HIDDEN : []) delete pages[hidden];
   return <ConsoleShell area={L('管理后台', 'Admin')} brandHref="/admin" groups={groups} current={pages[path] ? path : '/admin'} alerts={alerts} search={search}
-    onRefresh={() => { overview.reload(); sending.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}
+    onRefresh={() => { overview.reload(); sending.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout(IS_DUPLEX ? '/admin' : '/')}
     status={<div className="oc-status"><strong><i className="oc-status-dot" data-tone={alerts.some(a => a.tone === 'bad') ? 'bad' : alerts.length ? 'warn' : 'ok'} aria-hidden="true" />{alerts.some(a => a.tone === 'bad') ? L('有紧急事项', 'Urgent items') : alerts.length ? L(`${alerts.length} 项待办`, `${alerts.length} to-dos`) : L('运行正常', 'All systems normal')}</strong>
       {IS_DUPLEX && <span>{L('今日发信 ·', 'SMS today ·')} {sending.data ? sending.data.today.total : '—'}</span>}
-      <span>{L('今日订单 ·', 'Orders today ·')} {o ? o.today.rentals + o.today.renewals + o.today.packs : '—'}</span><span>{L('今日消费 ·', 'Spent today ·')} {usd(o?.today.points)}</span></div>}>
+      <span>{L('今日订单 ·', 'Orders today ·')} {o ? o.today.rentals + o.today.renewals + (o.today.holdExtends ?? 0) + (IS_DUPLEX ? 0 : o.today.packs) : '—'}</span><span>{L('今日消费 ·', 'Spent today ·')} {usd(o?.today.cashSpent ?? o?.today.points)}</span></div>}>
     <div key={tick} style={{ display: 'contents' }}>{pages[path] ?? <Empty icon={AlertTriangle} title={L('页面不存在', 'Page not found')} action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/admin">{L('回到总览', 'Back to overview')}</a>} />}</div>
   </ConsoleShell>;
 }
@@ -136,35 +148,107 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
 // ---------------------------------------------------------------- 总览
 function Overview({ overview, alerts, name, sending }: { overview: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.adminOverview>>>>; alerts: AlertItem[]; name: string; sending?: DuplexStats }) {
   useTitle(L('总览', 'Overview'));
-  const recent = useLoad(signal => api.adminOrders({}, signal), [], 60000);
   const [range, setRange] = useState<7 | 14 | 30>(14);
-  const [metric, setMetric] = useState<'orders' | 'points'>('orders');
+  const [metric, setMetric] = useState<'orders' | 'cashSpent' | 'cashRecharged'>('orders');
   const o = overview.data;
-  const orders = recent.data?.items;
-  const done = orders?.filter(x => x.status === 'COMPLETED');
-  const trend = useDaily(done, x => x.createdAt, range, x => metric === 'points' ? x.points : 1);
-  const spark = useDaily(done, x => x.createdAt, 7);
-  const sparkPts = useDaily(done, x => x.createdAt, 7, x => x.points);
+  const daily = o?.daily ?? [];
+  const rangeDaily = useMemo(() => daily.slice(-range), [daily, range]);
+  const weekDaily = useMemo(() => daily.slice(-7), [daily]);
+  const sparkOrders = weekDaily.map(d => d.orders);
+  const sparkCashSpent = weekDaily.map(d => d.cashSpent);
+  const weekOrdersTotal = sparkOrders.reduce((s, v) => s + v, 0);
+  const weekCashTotal = sparkCashSpent.reduce((s, v) => s + v, 0);
+  const trend = useMemo(() => rangeDaily.map((d, i, all) => ({
+    key: d.day,
+    label: d.day.slice(5).replace('-', '/'),
+    tip: d.day,
+    value: metric === 'cashSpent' ? d.cashSpent : metric === 'cashRecharged' ? d.cashRecharged : d.orders,
+    highlight: i === all.length - 1,
+  })), [rangeDaily, metric]);
   const trendTotal = trend.reduce((s, r) => s + r.value, 0);
-  const best = trend.reduce((top, r) => r.value > top.value ? r : top, trend[0]!);
+  const best = trend.reduce((top, r) => r.value > top.value ? r : top, trend[0] ?? { key: '', label: '', tip: '', value: 0 });
+  const win = useMemo(() => {
+    const acc = {
+      orders: 0, rentals: 0, renewals: 0, otp: 0, holdExtends: 0, packs: 0,
+      cashRecharged: 0, usdtPoints: 0, stripePoints: 0, stripeFeeMinor: 0,
+      cashSpent: 0, bonusGranted: 0, bonusSpent: 0,
+      orderRefundedPoints: 0, orderRefundedCount: 0,
+      disputePoints: 0, disputeCount: 0,
+    };
+    for (const d of rangeDaily) {
+      acc.orders += d.orders; acc.rentals += d.rentals; acc.renewals += d.renewals;
+      acc.otp += d.otp; acc.holdExtends += d.holdExtends; acc.packs += d.packs;
+      acc.cashRecharged += d.cashRecharged; acc.usdtPoints += d.usdtPoints;
+      acc.stripePoints += d.stripePoints; acc.stripeFeeMinor += d.stripeFeeMinor;
+      acc.cashSpent += d.cashSpent; acc.bonusGranted += d.bonusGranted; acc.bonusSpent += d.bonusSpent;
+      acc.orderRefundedPoints += d.orderRefundedPoints; acc.orderRefundedCount += d.orderRefundedCount;
+      acc.disputePoints += d.disputePoints; acc.disputeCount += d.disputeCount;
+    }
+    return acc;
+  }, [rangeDaily]);
   const totalNumbers = o ? Object.values(o.numbers).reduce((s, v) => s + (v ?? 0), 0) : 0;
   const distribution: StackRow[] = o ? (Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({ key: s, label: STATUS[s].label, value: o.numbers[s] ?? 0, tone: STATUS[s].tone })).filter(r => r.value) : [];
-  const kinds: StackRow[] = (Object.keys(KIND) as (keyof typeof KIND)[]).map(k => ({ key: k, label: KIND[k].label, value: done?.filter(x => x.kind === k).length ?? 0, tone: KIND[k].tone }));
+  const kinds: StackRow[] = [
+    { key: 'RENT', label: KIND.RENT.label, value: win.rentals, tone: KIND.RENT.tone },
+    { key: 'RENEW', label: KIND.RENEW.label, value: win.renewals, tone: KIND.RENEW.tone },
+    { key: 'HOLD_EXTEND', label: KIND.HOLD_EXTEND.label, value: win.holdExtends, tone: KIND.HOLD_EXTEND.tone },
+    ...(!IS_DUPLEX && win.packs > 0 ? [{ key: 'SMS_PACK', label: KIND.SMS_PACK.label, value: win.packs, tone: KIND.SMS_PACK.tone }] : []),
+  ];
   const leased = o ? (o.numbers.LEASED ?? 0) + (o.numbers.HELD ?? 0) + (o.numbers.LOCKED ?? 0) : 0;
   const urgent = alerts.filter(a => a.tone === 'bad').length;
+  const isMoneyMetric = metric !== 'orders';
+  const disabledDisputeUsers = o?.finance?.disputes.disabledUsers ?? 0;
+
   return <>
     <PageHead eyebrow={todayLine()} title={<>{greeting()}，<em>{name}</em></>}
       lead={!o ? L('正在汇总今天的情况…', 'Summarizing today\'s business…') : urgent ? L(<>有 <b>{urgent}</b> 项紧急事项需要处理。</>, <><b>{urgent}</b> urgent items need attention.</>) : alerts.length ? L('没有紧急事项，下面有几项待办。', 'Nothing urgent, a few to-dos below.') : L('一切正常，今天还没有需要处理的事。', 'All good — nothing to handle today.')}
-      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/admin/orders"><ReceiptText size={15} aria-hidden="true" />{L('全部订单', 'All orders')}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/admin/users"><Coins size={15} aria-hidden="true" />{L('发放赠送金', 'Grant bonus')}</a></>} />
+      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/admin/orders"><ReceiptText size={15} aria-hidden="true" />{L('全部订单', 'All orders')}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/admin/users"><Coins size={15} aria-hidden="true" />{L('用户与余额', 'Users & balance')}</a></>} />
     {overview.error && !o ? <ErrorBox error={overview.error} onRetry={overview.reload} /> : <>
       {IS_DUPLEX && <DuplexSendKpis stats={sending} />}
       <div className="oc-kpis">
-        <Kpi label={L('今日租号', 'Rentals today')} icon={Smartphone} tone="seal" value={o?.today.rentals} href="/admin/orders?kind=RENT" side={<Sparkline values={spark.map(r => r.value)} />} foot={<span>{L(`近 7 天完成 ${spark.reduce((s, r) => s + r.value, 0)} 单`, `${spark.reduce((s, r) => s + r.value, 0)} completed, last 7 days`)}</span>} />
-        <Kpi label={L('今日续费', 'Renewals today')} icon={Repeat} tone="info" value={o?.today.renewals} href="/admin/orders?kind=RENEW" foot={<span>{L('保留期内续费同一号码', 'Same number renewed in grace')}</span>} />
-        <Kpi label={L('今日叠加包', 'SMS packs today')} icon={Gift} tone="ok" value={o?.today.packs} href="/admin/orders?kind=SMS_PACK" foot={<span>{L('额度用完后加购', 'Bought after quota ran out')}</span>} />
-        <Kpi label={L('今日消费', 'Spent today')} icon={Coins} tone="warn" money value={o?.today.points} side={<Sparkline values={sparkPts.map(r => r.value)} />} foot={<span>{L('近 7 天', 'Last 7 days')} {usd(sparkPts.reduce((s, r) => s + r.value, 0))}</span>} />
+        <Kpi label={L('今日租号', 'Rentals today')} icon={Smartphone} tone="seal" value={o?.today.rentals} href="/admin/orders?kind=RENT" side={<Sparkline values={sparkOrders} />} foot={<span>{L(`近 7 天完成 ${weekOrdersTotal} 单`, `${weekOrdersTotal} completed, last 7 days`)}</span>} />
+        <Kpi label={L('今日续费', 'Renewals today')} icon={Repeat} tone="info" value={o?.today.renewals} href="/admin/orders?kind=RENEW" foot={<span>{L(`今日保号 ${o?.today.holdExtends ?? 0} 单`, `${o?.today.holdExtends ?? 0} holds today`)}</span>} />
+        <Kpi label={L('今日充值实收', 'Recharged today')} icon={CreditCard} tone="ok" money value={o ? (o.today.cashRecharged ?? 0) : undefined} href={IS_DUPLEX ? '/admin/recharges' : '/admin/orders'} foot={<span>{L(`近 ${range} 天实收 ${usd(win.cashRecharged)}`, `Last ${range}d ${usd(win.cashRecharged)}`)}</span>} />
+        <Kpi label={L('今日余额现金消费', 'Cash spent today')} icon={Coins} tone="warn" money value={o ? (o.today.cashSpent ?? o.today.points) : undefined} side={<Sparkline values={sparkCashSpent} />} foot={<span>{L('近 7 天现金', 'Last 7d cash')} {usd(weekCashTotal)}{(o?.today.bonusSpent ?? 0) > 0 ? L(` · 赠金抵扣 ${usd(o?.today.bonusSpent)}`, ` · bonus ${usd(o?.today.bonusSpent)}`) : ''}</span>} />
       </div>
-      <div className="oc-grid">
+      <Panel title={L(`财务五项对账（近 ${range} 天）`, `5-way finance reconciliation (last ${range} days)`)}
+        desc={L(`按服务端全量账本按日聚合（时区 ${o?.tz ?? 'Asia/Shanghai'}），充值通道费、赠送金、超时退回与拒付严格分列`, `Server-side daily ledger aggregation (${o?.tz ?? 'Asia/Shanghai'}): card fees, bonus, refunds and disputes separated`)}
+        action={<Segmented label={L('对账周期', 'Reconciliation range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
+        {!o ? <SkeletonRows rows={3} /> : <div className="oc-conn-stats" style={{ marginTop: 0, borderTop: 0 }}>
+          <div>
+            <b>{usd(win.cashRecharged)}</b>
+            <span>{L('充值实收（本金）', 'Cash recharged (principal)')}</span>
+            <span className="oc-mono" style={{ marginTop: 2 }}>USDT {usd(win.usdtPoints)} · Stripe {usd(win.stripePoints)}</span>
+            <span className="oc-mono">{L('Stripe 通道费', 'Stripe fee')} {usd(win.stripeFeeMinor)}</span>
+          </div>
+          <div>
+            <b>{usd(win.cashSpent)}</b>
+            <span>{L('余额现金消费', 'Balance cash spent')}</span>
+            <span className="oc-mono" style={{ marginTop: 2 }}>{L(`共 ${win.orders} 笔已完成订单`, `${win.orders} completed orders`)}</span>
+          </div>
+          <div>
+            <b>{usd(win.bonusGranted)} / {usd(win.bonusSpent)}</b>
+            <span>{L('赠送金（发放 / 抵扣）', 'Bonus (granted / spent)')}</span>
+            <span style={{ marginTop: 2 }}>{L('营销成本，不计入现金收入', 'Marketing cost, excluded from cash')}</span>
+          </div>
+          <div>
+            <b>{usd(win.orderRefundedPoints)}</b>
+            <span>{L('订单退回 / 预约释放', 'Order refunded / released')}</span>
+            <span className="oc-mono" style={{ marginTop: 2 }}>{L(`${win.orderRefundedCount} 笔原路释放`, `${win.orderRefundedCount} released`)}</span>
+          </div>
+          <div>
+            <b style={win.disputeCount > 0 ? { color: 'var(--ol-bad)' } : undefined}>{usd(win.disputePoints)}</b>
+            <span>{L('通道拒付 / 网关退款异常', 'Disputes & gateway refunds')}</span>
+            <span className="oc-mono" style={{ marginTop: 2 }}>
+              <a href={IS_DUPLEX ? '/admin/recharges?onlyReview=1' : '/admin/orders'} style={{ color: 'inherit', textDecoration: 'underline' }}>
+                {L(`${win.disputeCount} 笔异常`, `${win.disputeCount} exceptions`)}
+              </a>
+              {disabledDisputeUsers > 0 ? L(` · 禁用 ${disabledDisputeUsers} 人`, ` · ${disabledDisputeUsers} disabled`) : ''}
+            </span>
+          </div>
+        </div>}
+      </Panel>
+      <div className="oc-grid" style={{ marginTop: 16 }}>
         <Panel span={7} title={L('待处理', 'Pending')} desc={L('按影响程度排序，点击直接定位', 'By impact — click to jump')}>{!o ? <SkeletonRows /> :
           <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>{L('没有待办', 'No to-dos')}</b><span>{L('投递和号码都正常。新的事项会第一时间出现在这里。', 'Deliveries and numbers are fine. New items will appear here right away.')}</span></>} />}</Panel>
         <Panel span={5} title={L('号码状态', 'Number status')} desc={L(`共 ${totalNumbers} 个号码`, `${totalNumbers} numbers`)} action={<a href="/admin/numbers">{L('查看', 'View')}</a>}>{!o ? <SkeletonRows /> : <>
@@ -174,16 +258,20 @@ function Overview({ overview, alerts, name, sending }: { overview: ReturnType<ty
       </div>
       {IS_DUPLEX && <div className="oc-grid"><DuplexSendTrend stats={sending} /></div>}
       <div className="oc-grid">
-        <Panel span={8} title={L('订单趋势', 'Order trend')} desc={L('按最近的已完成订单统计，本机时区', 'Recent completed orders, local time zone')}
-          action={<div className="ol-row"><Segmented label={L('指标', 'Metric')} value={metric} onChange={setMetric} options={[{ value: 'orders', label: L('订单', 'Orders') }, { value: 'points', label: L('金额', 'Amount') }]} />
+        <Panel span={8} title={L('经营趋势', 'Business trend')} desc={L(`服务端全量按日聚合，时区 ${o?.tz ?? 'Asia/Shanghai'}`, `Server-side daily totals, ${o?.tz ?? 'Asia/Shanghai'}`)}
+          action={<div className="ol-row"><Segmented label={L('指标', 'Metric')} value={metric} onChange={setMetric} options={[
+            { value: 'orders', label: L('订单数', 'Orders') },
+            { value: 'cashSpent', label: L('余额现金消费', 'Cash spent') },
+            { value: 'cashRecharged', label: L('充值实收', 'Cash recharged') },
+          ]} />
             <Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} /></div>}>
-          {!orders ? <SkeletonRows rows={5} /> : <>
-            <div className="oc-chart-stats"><div><b>{metric === 'points' ? usd(trendTotal) : trendTotal}</b><span>{metric === 'points' ? L('金额', 'Amount') : L('订单数', 'Orders')}</span></div><div><b>{metric === 'points' ? usd(Math.round(trendTotal / range)) : (trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
-              <div><b>{best?.value ? best.tip : '—'}</b><span>{L('最多的一天', 'Busiest day')}{best?.value ? ` · ${metric === 'points' ? usd(best.value) : best.value}` : ''}</span></div></div>
-            {trendTotal ? <Bars key={`${range}${metric}`} rows={trend} unit={L(' 单', ' orders')} format={metric === 'points' ? usd : undefined} /> : <Empty icon={ReceiptText} title={L('这段时间还没有订单', 'No orders in this period')} />}</>}
+          {!o ? <SkeletonRows rows={5} /> : <>
+            <div className="oc-chart-stats"><div><b>{isMoneyMetric ? usd(trendTotal) : trendTotal}</b><span>{metric === 'cashRecharged' ? L('充值实收', 'Recharged') : metric === 'cashSpent' ? L('余额现金消费', 'Cash spent') : L('订单数', 'Orders')}</span></div><div><b>{isMoneyMetric ? usd(Math.round(trendTotal / range)) : (trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
+              <div><b>{best.value ? best.tip : '—'}</b><span>{L('最多的一天', 'Busiest day')}{best.value ? ` · ${isMoneyMetric ? usd(best.value) : best.value}` : ''}</span></div></div>
+            {trendTotal ? <Bars key={`${range}${metric}`} rows={trend} unit={L(' 单', ' orders')} format={isMoneyMetric ? usd : undefined} /> : <Empty icon={ReceiptText} title={L('这段时间还没有数据', 'No data in this period')} />}</>}
         </Panel>
-        <Panel span={4} title={L('订单构成', 'Order mix')} desc={L('最近订单里各类型的占比', 'Share of each type in recent orders')}>{!orders ? <SkeletonRows /> : <>
-          <div className="oc-big"><b>{done?.length ?? 0}</b><span>{L('笔已完成', 'completed')}</span></div><StackBar rows={kinds} /><Legend rows={kinds} /></>}</Panel>
+        <Panel span={4} title={L('订单构成', 'Order mix')} desc={L(`近 ${range} 天全部已完成订单类型占比`, `Share of all completed orders in last ${range} days`)}>{!o ? <SkeletonRows /> : <>
+          <div className="oc-big"><b>{win.orders}</b><span>{L('笔已完成', 'completed')}</span></div><StackBar rows={kinds} /><Legend rows={kinds} /></>}</Panel>
       </div>
       <Panel title={L('最近订单', 'Recent orders')} desc={L('买家用余额支付的订单', 'Orders buyers paid from their balance')} action={<a href="/admin/orders">{L('全部订单', 'All orders')}</a>} pad={false}>
         {!o ? <div className="oc-panel-body"><SkeletonRows /></div> : o.recentOrders.length ? <OrderTable rows={o.recentOrders} /> : <Empty icon={ReceiptText} title={L('还没有订单', 'No orders yet')} />}</Panel>
@@ -206,16 +294,22 @@ function useCursorList<T>(load: (cursor: string | null, signal?: AbortSignal) =>
   const [extra, setExtra] = useState<T[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setExtra([]); setCursor(first.data?.nextCursor ?? null); }, [first.data]);
+  const [moreError, setMoreError] = useState<unknown>(null);
+  useEffect(() => { setExtra([]); setCursor(first.data?.nextCursor ?? null); setMoreError(null); }, [first.data]);
   const more = async () => {
-    if (!cursor) return;
-    setBusy(true);
-    try { const next = await load(cursor); setExtra(e => [...e, ...next.items]); setCursor(next.nextCursor); } finally { setBusy(false); }
+    if (!cursor || busy) return;
+    setBusy(true); setMoreError(null);
+    try { const next = await load(cursor); setExtra(e => [...e, ...next.items]); setCursor(next.nextCursor); }
+    catch (err) { setMoreError(err); }
+    finally { setBusy(false); }
   };
-  return { ...first, items: first.data ? [...first.data.items, ...extra] : undefined, hasMore: !!cursor, more, busy };
+  return { ...first, items: first.data ? [...first.data.items, ...extra] : undefined, hasMore: !!cursor, more, busy, moreError };
 }
-function More({ list }: { list: { hasMore: boolean; busy: boolean; more: () => Promise<void> } }) {
-  return list.hasMore ? <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={list.busy} onClick={() => void list.more()}>{list.busy ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button></div> : null;
+function More({ list }: { list: { hasMore: boolean; busy: boolean; moreError?: unknown; more: () => Promise<void> } }) {
+  return <>
+    {list.moreError ? <div className="oc-panel-body"><Notice tone="bad">{errorText(list.moreError)}</Notice></div> : null}
+    {list.hasMore ? <div className="oc-pager" style={{ justifyContent: 'center' }}><Button size="sm" variant="ghost" disabled={list.busy} onClick={() => void list.more()}>{list.busy ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button></div> : null}
+  </>;
 }
 
 // ---------------------------------------------------------------- 用户
@@ -224,29 +318,35 @@ function Users() {
   return IS_DUPLEX ? <DuplexUsers key={search} /> : <OwnlineUsers key={search} />;
 }
 
+type DuplexUserSegment = 'all' | 'active_lease' | 'zero_sms_lease' | 'trial_unpaid' | 'has_balance' | 'active_7d' | 'has_app' | 'expiring_soon';
+type DuplexUserSort = 'last_active' | 'spend' | 'joined' | 'leases' | 'sms';
+
 function DuplexUsers() {
   useTitle(L('用户与 360° 洞察', 'Users & 360° insights'));
   const initial = useQueryParam('search');
   const [term, setTerm] = useState(initial);
   const [search, setSearch] = useState(initial);
-  const [segment, setSegment] = useState<'all' | 'active_lease' | 'has_balance' | 'active_7d' | 'has_app'>('all');
+  const [segment, setSegment] = useState<DuplexUserSegment>('all');
+  const [sort, setSort] = useState<DuplexUserSort>('last_active');
   const [includeInternal, setIncludeInternal] = useState(true);
   const [offset, setOffset] = useState(0);
   const [grant, setGrant] = useState<{ id: string; label: string; balance: number } | null>(null);
+  const [statusTarget, setStatusTarget] = useState<{ id: string; label: string; status: string } | null>(null);
   const [inspectId, setInspectId] = useState<string | null>(null);
+  const [drawerTick, setDrawerTick] = useState(0);
   useEffect(() => { const t = window.setTimeout(() => { setSearch(term.trim()); setOffset(0); }, 300); return () => window.clearTimeout(t); }, [term]);
   const limit = 50;
   const users = useLoad(
     signal => api.adminInsightsUsers({
       search: search || undefined,
       segment,
-      sort: 'last_active',
+      sort,
       internal: includeInternal ? 'include' : 'exclude',
       tz: 'Asia/Shanghai',
       limit,
       offset,
     }, signal),
-    [search, segment, includeInternal, offset],
+    [search, segment, sort, includeInternal, offset],
   );
   const ago = useAgo();
   const data = users.data;
@@ -272,7 +372,7 @@ function DuplexUsers() {
         foot={<span>{L(`失败 ${items.reduce((s, u) => s + (u.outboundFailed ?? 0), 0)} 条 · 入站 ${items.reduce((s, u) => s + u.smsTotal, 0)} 条`, `${items.reduce((s, u) => s + (u.outboundFailed ?? 0), 0)} failed · ${items.reduce((s, u) => s + u.smsTotal, 0)} inbound`)}</span>} />
     </div>
     <section className="oc-panel">
-      <div className="oc-toolbar">
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
         <Chips
           label={L('用户分群', 'Segment')}
           value={segment}
@@ -280,16 +380,26 @@ function DuplexUsers() {
           items={[
             { value: 'all', label: L('全部', 'All') },
             { value: 'active_lease', label: L('在租中', 'Active lease'), tone: 'seal' },
-            { value: 'has_app', label: 'App', tone: 'info' },
+            { value: 'zero_sms_lease', label: L('有号 0 短信', '0-SMS lease'), tone: 'warn' },
+            { value: 'trial_unpaid', label: L('体验号未付费', 'Trial unpaid'), tone: 'info' },
             { value: 'active_7d', label: L('近 7 天活跃', 'Active 7d'), tone: 'ok' },
+            { value: 'has_app', label: L('已装 App', 'Has App'), tone: 'info' },
             { value: 'has_balance', label: L('有余额', 'Has balance'), tone: 'warn' },
+            { value: 'expiring_soon', label: L('3 天内到期', 'Expiring ≤3d'), tone: 'bad' },
           ]}
         />
+        <span className="oc-grow" />
         <label className="ol-row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
           <input type="checkbox" checked={includeInternal} onChange={e => { setIncludeInternal(e.target.checked); setOffset(0); }} />
           {L('含内部/测试号', 'Incl. internal')}
         </label>
-        <span className="oc-grow" />
+        <select className="ol-select" style={{ width: 'auto', minWidth: 128 }} value={sort} onChange={e => { setSort(e.target.value as DuplexUserSort); setOffset(0); }} aria-label={L('排序', 'Sort')}>
+          <option value="last_active">{L('按最近活跃', 'Last active')}</option>
+          <option value="spend">{L('按消费最高', 'Highest spend')}</option>
+          <option value="leases">{L('按在租最多', 'Most leases')}</option>
+          <option value="sms">{L('按收短信最多', 'Most SMS')}</option>
+          <option value="joined">{L('按注册最新', 'Newest joined')}</option>
+        </select>
         <SearchField value={term} onChange={setTerm} placeholder={L('搜索邮箱、昵称或 U 编号', 'Search email, name or U-ID')} />
       </div>
       {users.error ? <div className="oc-panel-body"><ErrorBox error={users.error} onRetry={users.reload} /></div>
@@ -342,10 +452,13 @@ function DuplexUsers() {
                   <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                     <Button size="sm" variant="ghost" onClick={() => setInspectId(user.id)}>{L('360° 洞察', '360°')}</Button>
                     {user.shopId === null && (
-                      <Button size="sm" variant="quiet" onClick={() => setGrant({ id: user.id, label: `${user.publicNo} ${user.displayName}`, balance: user.balance })}>
-                        <Coins size={13} aria-hidden="true" />{L('发赠送金', 'Grant')}
+                      <Button size="sm" variant="quiet" disabled={user.status === 'DISABLED'} title={user.status === 'DISABLED' ? L('已禁用账号不能操作余额', 'Cannot adjust balance on disabled user') : undefined} onClick={() => setGrant({ id: user.id, label: `${user.publicNo} ${user.displayName}`, balance: user.balance })}>
+                        <Coins size={13} aria-hidden="true" />{L('余额调整', 'Balance')}
                       </Button>
                     )}
+                    <Button size="sm" variant={user.status === 'DISABLED' ? 'primary' : 'quiet'} onClick={() => setStatusTarget({ id: user.id, label: `${user.publicNo} ${user.displayName}`, status: user.status })}>
+                      {user.status === 'DISABLED' ? <><CheckCircle2 size={13} aria-hidden="true" />{L('解封', 'Enable')}</> : <><Ban size={13} aria-hidden="true" />{L('禁用', 'Disable')}</>}
+                    </Button>
                   </div>
                 </td>
               </tr>;
@@ -360,9 +473,46 @@ function DuplexUsers() {
         </div>
       )}
     </section>
-    {inspectId && <AdminUserDetailDrawer userId={inspectId} tz="Asia/Shanghai" onClose={() => setInspectId(null)} onGrant={target => setGrant(target)} />}
-    {grant && <GrantModal target={grant} onClose={() => setGrant(null)} onDone={() => { setGrant(null); users.reload(); }} />}
+    {inspectId && <AdminUserDetailDrawer userId={inspectId} tz="Asia/Shanghai" refreshKey={drawerTick} onClose={() => setInspectId(null)} onGrant={target => setGrant(target)} onToggleStatus={target => setStatusTarget(target)} onChanged={() => { users.reload(); setDrawerTick(v => v + 1); }} />}
+    {grant && <GrantModal target={grant} onClose={() => setGrant(null)} onDone={() => { setGrant(null); users.reload(); setDrawerTick(v => v + 1); }} />}
+    {statusTarget && <UserStatusModal target={statusTarget} onClose={() => setStatusTarget(null)} onDone={() => { setStatusTarget(null); users.reload(); setDrawerTick(v => v + 1); }} />}
   </>;
+}
+
+function UserStatusModal({ target, onClose, onDone }: { target: { id: string; label: string; status: string }; onClose: () => void; onDone: () => void }) {
+  const nextStatus = target.status === 'DISABLED' ? 'ACTIVE' : 'DISABLED';
+  const [reason, setReason] = useState('');
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  const submit = async () => {
+    setState({ busy: true });
+    try {
+      await api.setAdminUserStatus(target.id, { status: nextStatus, reason: reason.trim() });
+      onDone();
+    } catch (error) { setState({ busy: false, error }); }
+  };
+  return <Modal
+    title={nextStatus === 'DISABLED' ? L(`禁用账号 · ${target.label}`, `Disable account · ${target.label}`) : L(`解封账号 · ${target.label}`, `Re-enable account · ${target.label}`)}
+    desc={L('操作将记入审计日志', 'This action is recorded in the audit log')}
+    seal={nextStatus === 'DISABLED' ? '禁' : '启'}
+    onClose={() => { if (!state.busy) onClose(); }}
+    footer={<>
+      <Button variant="ghost" disabled={state.busy} onClick={onClose}>{L('取消', 'Cancel')}</Button>
+      <Button variant={nextStatus === 'DISABLED' ? 'danger' : 'primary'} disabled={state.busy || reason.trim().length < 3} onClick={() => void submit()}>
+        {state.busy ? L('提交中…', 'Working…') : nextStatus === 'DISABLED' ? L('确认禁用', 'Confirm disable') : L('确认解封', 'Confirm enable')}
+      </Button>
+    </>}>
+    <div className="ol-stack">
+      <Notice tone={nextStatus === 'DISABLED' ? 'bad' : 'info'}>
+        {nextStatus === 'DISABLED'
+          ? L('禁用后将立刻清除该用户所有登录会话，并触发其名下 VOICE 号码的 SIP 凭证吊销；禁用期间无法发放或调整余额。', 'Disabling immediately revokes all active sessions and triggers SIP credential revocation on VOICE leases. Balance adjustments are blocked while disabled.')
+          : L('解封后该用户可重新登录并恢复正常使用（适用于误封或拒付争议胜诉后恢复）。', 'Re-enabling allows the user to sign in and resume service (e.g. after resolving a dispute).')}
+      </Notice>
+      <Field label={L('原因（必填，至少 3 个字，记入审计）', 'Reason (required, min 3 chars, audited)')}>
+        <textarea className="ol-textarea" rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder={nextStatus === 'DISABLED' ? L('例如：拒付风控/滥用封禁', 'e.g. abuse / chargeback risk') : L('例如：Stripe 争议胜诉解封', 'e.g. Stripe dispute won')} />
+      </Field>
+      {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+    </div>
+  </Modal>;
 }
 
 function OwnlineUsers() {
@@ -405,59 +555,266 @@ function OwnlineUsers() {
 }
 
 function GrantModal({ target, onClose, onDone }: { target: { id: string; label: string; balance: number }; onClose: () => void; onDone: () => void }) {
+  const [mode, setMode] = useState<'grant' | 'clawback'>('grant');
   const [amount, setAmount] = useState('5.00');
-  const points = centsFromInput(amount) ?? 0;
+  const rawCents = centsFromInput(amount) ?? 0;
+  const points = mode === 'grant' ? rawCents : -rawCents;
+  const afterBalance = target.balance + points;
   const [reason, setReason] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
   const grantKey = useMemo(() => idempotencyKey(), [target.id, points, reason]);
+  const validAmount = rawCents >= 1 && rawCents <= 100000 && (mode === 'grant' || afterBalance >= 0);
   const submit = async () => { setState({ busy: true }); try { await api.grantPoints(target.id, points, reason.trim(), grantKey); onDone(); } catch (error) { setState({ busy: false, error }); } };
-  return <Modal title={L('发放赠送金', 'Grant bonus')} desc={target.label} seal="赠" onClose={onClose} footer={<><Button variant="ghost" onClick={confirm ? () => setConfirm(false) : onClose}>{confirm ? L('返回修改', 'Back') : L('取消', 'Cancel')}</Button>
-    {confirm ? <Button disabled={state.busy} onClick={() => void submit()}>{L('确认发放', 'Confirm grant')}</Button> : <Button disabled={points < 1 || points > 100000 || reason.trim().length < 3} onClick={() => setConfirm(true)}>{L('下一步', 'Next')}</Button>}</>}>
-    {confirm ? <div className="ol-stack"><div className="ol-row" style={{ justifyContent: 'center', gap: 18 }}><Seal chars="发放" size={64} stamp /><div><p className="ol-muted">{target.label}</p>
-      <p className="oc-num" style={{ fontSize: 28 }}>{usd(target.balance)} → {usd(target.balance + points)}</p></div></div>
-      <Notice tone="warn">{L(<>将给 {target.label} 发放 {usd(points)} 赠送金（只能消费，不能提现，消费时先扣）。买家看到的说明是“官方发放”，原因只记入审计。</>, <>Grant {usd(points)} bonus to {target.label} (spend-only, spent first, not withdrawable). The buyer sees "Issued officially"; the reason is only kept in the audit log.</>)}</Notice></div> : <>
+  return <Modal title={mode === 'grant' ? L('发放赠送金', 'Grant bonus') : L('回收 / 扣减余额 (Clawback)', 'Clawback / Debit balance')} desc={target.label} seal={mode === 'grant' ? '赠' : '扣'} onClose={onClose} footer={<><Button variant="ghost" onClick={confirm ? () => setConfirm(false) : onClose}>{confirm ? L('返回修改', 'Back') : L('取消', 'Cancel')}</Button>
+    {confirm ? <Button variant={mode === 'clawback' ? 'danger' : 'primary'} disabled={state.busy} onClick={() => void submit()}>{mode === 'grant' ? L('确认发放', 'Confirm grant') : L('确认扣减', 'Confirm clawback')}</Button>
+      : <Button disabled={!validAmount || reason.trim().length < 3} onClick={() => setConfirm(true)}>{L('下一步', 'Next')}</Button>}</>}>
+    {confirm ? <div className="ol-stack"><div className="ol-row" style={{ justifyContent: 'center', gap: 18 }}><Seal chars={mode === 'grant' ? '发放' : '扣减'} size={64} stamp /><div><p className="ol-muted">{target.label}</p>
+      <p className="oc-num" style={{ fontSize: 28 }}>{usd(target.balance)} → {usd(afterBalance)}</p></div></div>
+      <Notice tone={mode === 'clawback' ? 'bad' : 'warn'}>
+        {mode === 'grant'
+          ? L(<>将给 {target.label} 发放 {usd(rawCents)} 赠送金（只能消费，不能提现，消费时先扣）。买家看到的说明是“官方发放”，原因只记入审计。</>, <>Grant {usd(rawCents)} bonus to {target.label} (spend-only, spent first, not withdrawable). The buyer sees "Issued officially"; the reason is only kept in the audit log.</>)
+          : L(<>将从 {target.label} 的账户扣减 {usd(rawCents)}（记入不可变账本补偿流水，不修改历史记录）。原因必填并记入审计。</>, <>Debit {usd(rawCents)} from {target.label} via an immutable compensating ledger entry. Reason is audited.</>)}
+      </Notice></div> : <div className="ol-stack">
+      <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <span className="ol-muted" style={{ fontSize: 13 }}>{L('当前余额', 'Current balance')}: <b className="oc-num">{usd(target.balance)}</b></span>
+        <Segmented label={L('操作方向', 'Direction')} value={mode} onChange={v => setMode(v as 'grant' | 'clawback')} options={[
+          { value: 'grant', label: L('发放 (+)', 'Grant (+)') },
+          { value: 'clawback', label: L('扣减 (-)', 'Clawback (-)') },
+        ]} />
+      </div>
       <Field label={L('金额（美元，最多 $1,000）', 'Amount (USD, up to $1,000)')}><input className="ol-input" inputMode="decimal" value={amount} onChange={event => setAmount(event.target.value)} /></Field>
-      <div className="oc-area-pick">{[100, 500, 1000, 2000].map(v => <button key={v} type="button" className="oc-chip" aria-pressed={points === v} onClick={() => setAmount(dollarsForInput(v))}>{usd(v)}</button>)}</div>
-      <Field label={L('原因（只记入审计）', 'Reason (audit log only)')}><input className="ol-input" value={reason} onChange={event => setReason(event.target.value)} placeholder={L('例如：内测体验', 'e.g. beta trial')} /></Field></>}
+      <div className="oc-area-pick">{[100, 500, 1000, 2000].map(v => <button key={v} type="button" className="oc-chip" aria-pressed={rawCents === v} onClick={() => setAmount(dollarsForInput(v))}>{usd(v)}</button>)}</div>
+      {mode === 'clawback' && afterBalance < 0 && <Notice tone="bad">{L('扣减金额超过当前可用余额，不能扣成负数。', 'Clawback exceeds current balance.')}</Notice>}
+      <Field label={L('原因（必填，至少 3 个字，只记入审计）', 'Reason (required, min 3 chars, audit log only)')}><input className="ol-input" value={reason} onChange={event => setReason(event.target.value)} placeholder={mode === 'grant' ? L('例如：内测体验 / 故障补偿', 'e.g. beta trial / compensation') : L('例如：拒付扣回 / 误发冲正', 'e.g. dispute clawback / correction')} /></Field>
+    </div>}
     {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
   </Modal>;
 }
 
 // ---------------------------------------------------------------- 号码
+function adminUpstreamBadge(item: OwnlineAdminNumber): { tone: Tone; label: string } | null {
+  if (item.sourceMissing || item.upstreamHealth === 'MISSING') return { tone: 'bad', label: L('上游已丢失', 'Missing') };
+  if (item.upstreamHealth === 'CONFLICT') return { tone: 'bad', label: L('跨号冲突', 'Conflict') };
+  if (item.upstreamHealth === 'OFFLINE' || (item.resourceStatus && item.resourceStatus !== 'ONLINE' && item.resourceStatus !== 'LOCAL')) return { tone: 'bad', label: L('上游离线', 'Offline') };
+  if (item.upstreamHealth === 'EXPIRED') return { tone: 'warn', label: L('上游已过期', 'PC expired') };
+  return null;
+}
+
+type AdminNumberFilter = OwnlineNumberStatus | 'UPSTREAM_ISSUE' | '';
+
 function Numbers({ counts }: { counts?: Partial<Record<OwnlineNumberStatus, number>> }) {
   useTitle(L('号码', 'Numbers'));
   const statusParam = useQueryParam('status');
   const searchParam = useQueryParam('search');
-  const [status, setStatus] = useState<OwnlineNumberStatus | ''>((statusParam as OwnlineNumberStatus) || '');
+  const [status, setStatus] = useState<AdminNumberFilter>((statusParam as AdminNumberFilter) || '');
   const [term, setTerm] = useState(searchParam);
   const [search, setSearch] = useState(searchParam);
-  useEffect(() => { if (statusParam) setStatus(statusParam as OwnlineNumberStatus); }, [statusParam]);
+  useEffect(() => { setStatus((statusParam as AdminNumberFilter) || ''); }, [statusParam]);
+  useEffect(() => { setTerm(searchParam); setSearch(searchParam.replace(/[^\d+]/g, '')); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(term.replace(/[^\d+]/g, '')), 300); return () => window.clearTimeout(t); }, [term]);
-  const numbers = useCursorList((cursor, signal) => api.adminNumbers({ status: status || undefined, search, cursor }, signal), [status, search]);
+  const numbers = useCursorList((cursor, signal) => api.adminNumbers({
+    status: status && status !== 'UPSTREAM_ISSUE' ? status : undefined,
+    upstreamHealth: status === 'UPSTREAM_ISSUE' ? 'ISSUE' : undefined,
+    search,
+    cursor,
+  }, signal), [status, search]);
   const [relist, setRelist] = useState<OwnlineAdminNumber | null>(null);
+  const [holdTarget, setHoldTarget] = useState<OwnlineAdminNumber | null>(null);
+  const [terminateTarget, setTerminateTarget] = useState<OwnlineAdminNumber | null>(null);
+  const [swapTarget, setSwapTarget] = useState<OwnlineAdminNumber | null>(null);
+  const [rehomeTarget, setRehomeTarget] = useState<OwnlineAdminNumber | null>(null);
+  const [voiceTarget, setVoiceTarget] = useState<OwnlineAdminNumber | null>(null);
+  const [opNotice, setOpNotice] = useState<string | null>(null);
+
   const total = counts ? Object.values(counts).reduce((s, v) => s + (v ?? 0), 0) : undefined;
-  const chips = [{ value: '' as OwnlineNumberStatus | '', label: L('全部', 'All'), count: total },
-    ...(Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({ value: s as OwnlineNumberStatus | '', label: STATUS[s].label, tone: STATUS[s].tone, count: counts?.[s] ?? 0 }))];
+  const chips: Array<{ value: AdminNumberFilter; label: string; tone?: Tone; count?: number }> = [
+    { value: '', label: L('全部', 'All'), count: total },
+    ...(Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({ value: s as AdminNumberFilter, label: STATUS[s].label, tone: STATUS[s].tone, count: counts?.[s] ?? 0 })),
+    { value: 'UPSTREAM_ISSUE', label: L('上游异常', 'Upstream issue'), tone: 'bad' },
+  ];
   const items = numbers.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('号码', 'Numbers')} lead={L('所有店铺连接上的号码。过了保留期的号码进入待处理，不会自动再卖；满冷却期后可以手动重新上架，上一任号主的短信不会给新号主看。', 'Numbers across all shop connections. After the grace period they become pending and aren\'t resold automatically; after the cooldown they can be relisted manually, and the new owner never sees the previous owner\'s messages.')}
-      actions={<Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-admin-numbers.csv', [[L('号码', 'Numbers'), L('区号', 'Area code'), L('状态', 'Status'), L('店铺', 'Shops'), L('号主', 'Owner'), L('到期', 'Expires'), L('释放时间', 'Released'), L('可重新上架', 'Relist from')], ...items.map(n => [n.number, n.area, STATUS[n.status].label, n.shop, n.owner ? `${n.owner.publicNo} ${n.owner.displayName}` : '', n.leaseExpiresAt, n.releasedAt, n.relistAvailableAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('号码', 'Numbers')} lead={L('管理所有号码的上游健康状态、紧急锁定、故障强退退款、免费换号、跨账号迁移（Re-Home）、SIP 语音吊销与冷却期后重新上架。', 'Manage upstream health, emergency manual hold, incident terminate & refund, $0 replacement swap, cross-account re-home, SIP revocation and post-cooldown relisting.')}
+      actions={<Button variant="ghost" disabled={!items.length} onClick={() => exportCsv(IS_DUPLEX ? 'noonping-admin-numbers.csv' : 'ownline-admin-numbers.csv', [[L('号码', 'Numbers'), L('区号', 'Area code'), L('状态', 'Status'), L('上游健康', 'Upstream'), L('人工锁定', 'Manual hold'), L('店铺', 'Shops'), L('号主', 'Owner'), L('到期', 'Expires'), L('释放时间', 'Released'), L('可重新上架', 'Relist from')], ...items.map(n => [n.number, n.area, STATUS[n.status].label, n.upstreamHealth ?? '', n.manualHold ? 'Y' : 'N', n.shop, n.owner ? `${n.owner.publicNo} ${n.owner.displayName}` : '', n.leaseExpiresAt, n.releasedAt, n.relistAvailableAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>} />
+    {opNotice && <div style={{ marginBottom: 14 }}><Notice tone="good">{opNotice}</Notice></div>}
     <section className="oc-panel">
       <div className="oc-toolbar"><Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={status} onChange={setStatus} /><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索号码', 'Search numbers')} /></div>
       {numbers.error ? <div className="oc-panel-body"><ErrorBox error={numbers.error} onRetry={numbers.reload} /></div> : !numbers.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={Smartphone} title={L('没有号码', 'No numbers')} desc={L('换个状态或清空搜索。', 'Try another status or clear the search.')} /> :
-        <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('号码', 'Numbers')}</th><th>{L('状态', 'Status')}</th><th>{L('店铺', 'Shops')}</th><th>{L('号主', 'Owner')}</th><th>{L('到期', 'Expires')}</th><th>{L('冷却期', 'Cooldown')}</th><th /></tr></thead>
-          <tbody>{items.map(item => <tr key={item.id}>
-            <td><span className="oc-num">{formatPhone(item.number)}</span><span className="oc-cell-sub">{L('区号', 'Area code')} {item.area ?? '—'}</span></td>
-            <td><Dot tone={STATUS[item.status].tone}>{STATUS[item.status].label}</Dot></td>
-            <td>{item.shop ?? '—'}</td><td>{item.owner ? <><span className="oc-cell-main" style={{ fontWeight: 500 }}>{item.owner.displayName}</span><span className="oc-cell-sub oc-mono">{item.owner.publicNo}</span></> : <span className="ol-muted">—</span>}</td>
-            <td>{formatTime(item.leaseExpiresAt)}</td>
-            <td style={{ minWidth: 140 }}>{item.status === 'PENDING' ? <Cooldown released={item.releasedAt} until={item.relistAvailableAt} /> : <span className="ol-muted">—</span>}</td>
-            <td style={{ textAlign: 'right' }}>{item.status === 'PENDING' && <Button size="sm" variant="ghost" onClick={() => setRelist(item)}><RotateCcw size={13} aria-hidden="true" />{L('重新上架', 'Relist')}</Button>}</td></tr>)}</tbody></table></div>}
+        <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('号码', 'Numbers')}</th><th>{L('状态 / 上游 / SIP', 'Status / Upstream / SIP')}</th><th>{L('店铺', 'Shops')}</th><th>{L('号主', 'Owner')}</th><th>{L('到期', 'Expires')}</th><th>{L('冷却期', 'Cooldown')}</th><th /></tr></thead>
+          <tbody>{items.map(item => {
+            const up = adminUpstreamBadge(item);
+            const hasActiveLease = item.status === 'LEASED' || item.status === 'HELD';
+            const isIdle = !hasActiveLease && item.status !== 'LOCKED';
+            return <tr key={item.id}>
+              <td>
+                <span className="oc-num">{formatPhone(item.number)}</span>
+                <span className="oc-cell-sub">{L('区号', 'Area')} {item.area ?? '—'}{item.capabilityTier ? ` · ${item.capabilityTier}` : ''}</span>
+              </td>
+              <td>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                  <Dot tone={STATUS[item.status].tone}>{STATUS[item.status].label}</Dot>
+                  {up && <Pill tone={up.tone}>{up.label}</Pill>}
+                  {item.manualHold && <Pill tone="warn">{L('人工锁定', 'Held')}</Pill>}
+                  {IS_DUPLEX && item.sipRevokePending && <Pill tone="warn">{L('SIP 待吊销', 'SIP pending')}</Pill>}
+                  {IS_DUPLEX && !item.sipRevokePending && item.sipRevokedAt && <Pill tone="mute">{L('SIP 已吊销', 'SIP revoked')}</Pill>}
+                </div>
+                {item.holdReason && <span className="oc-cell-sub">{item.holdReason}</span>}
+              </td>
+              <td>{item.shop ?? '—'}</td>
+              <td>{item.owner ? <><span className="oc-cell-main" style={{ fontWeight: 500 }}>{item.owner.displayName}</span><span className="oc-cell-sub oc-mono">{item.owner.publicNo}</span></> : <span className="ol-muted">—</span>}</td>
+              <td>{formatTime(item.leaseExpiresAt)}</td>
+              <td style={{ minWidth: 130 }}>{item.status === 'PENDING' ? <Cooldown released={item.releasedAt} until={item.relistAvailableAt} /> : <span className="ol-muted">—</span>}</td>
+              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 4, flexWrap: 'wrap' }}>
+                  {item.status === 'PENDING' && <Button size="sm" variant="ghost" onClick={() => setRelist(item)}><RotateCcw size={13} aria-hidden="true" />{L('重新上架', 'Relist')}</Button>}
+                  <Button size="sm" variant="quiet" onClick={() => setHoldTarget(item)}>
+                    {item.manualHold ? <><Unlock size={12} aria-hidden="true" />{L('解锁', 'Unhold')}</> : <><Lock size={12} aria-hidden="true" />{L('锁定', 'Hold')}</>}
+                  </Button>
+                  {hasActiveLease && <>
+                    <Button size="sm" variant="quiet" onClick={() => setSwapTarget(item)}><ArrowLeftRight size={12} aria-hidden="true" />{L('免费换号', 'Swap')}</Button>
+                    <Button size="sm" variant="quiet" onClick={() => setTerminateTarget(item)}><Trash2 size={12} aria-hidden="true" />{L('强退退费', 'Terminate')}</Button>
+                  </>}
+                  {isIdle && <Button size="sm" variant="quiet" onClick={() => setRehomeTarget(item)}><MoveRight size={12} aria-hidden="true" />{L('迁移', 'Re-Home')}</Button>}
+                  {IS_DUPLEX && <Button size="sm" variant="quiet" onClick={() => setVoiceTarget(item)}><Phone size={12} aria-hidden="true" />SIP</Button>}
+                </div>
+              </td>
+            </tr>;
+          })}</tbody></table></div>}
       <More list={numbers} />
     </section>
-    {relist && <RelistModal item={relist} onClose={() => setRelist(null)} onDone={() => { setRelist(null); numbers.reload(); }} />}
+    {relist && <RelistModal item={relist} onClose={() => setRelist(null)} onDone={() => { setRelist(null); setOpNotice(L('号码已重新上架。', 'Number relisted.')); numbers.reload(); }} />}
+    {holdTarget && <NumberHoldModal item={holdTarget} onClose={() => setHoldTarget(null)} onDone={msg => { setHoldTarget(null); setOpNotice(msg); numbers.reload(); }} />}
+    {terminateTarget && <TerminateRefundModal item={terminateTarget} onClose={() => setTerminateTarget(null)} onDone={msg => { setTerminateTarget(null); setOpNotice(msg); numbers.reload(); }} />}
+    {swapTarget && <SwapNumberModal item={swapTarget} onClose={() => setSwapTarget(null)} onDone={msg => { setSwapTarget(null); setOpNotice(msg); numbers.reload(); }} />}
+    {rehomeTarget && <RehomeNumberModal item={rehomeTarget} onClose={() => setRehomeTarget(null)} onDone={msg => { setRehomeTarget(null); setOpNotice(msg); numbers.reload(); }} />}
+    {voiceTarget && <VoiceNumberModal numberId={voiceTarget.id} phoneNumber={voiceTarget.number} leaseId={voiceTarget.leaseId ?? undefined} onClose={() => setVoiceTarget(null)} onDone={() => numbers.reload()} />}
   </>;
+}
+
+function NumberHoldModal({ item, onClose, onDone }: { item: OwnlineAdminNumber; onClose: () => void; onDone: (msg: string) => void }) {
+  const nextHold = !item.manualHold;
+  const [reason, setReason] = useState('');
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  const submit = async () => {
+    setState({ busy: true });
+    try {
+      await api.setAdminNumberHold(item.id, { hold: nextHold, reason: reason.trim() });
+      onDone(nextHold ? L(`已对 ${formatPhone(item.number)} 启用人工锁定并自动下架。`, `Quarantined and unlisted ${formatPhone(item.number)}.`) : L(`已解除 ${formatPhone(item.number)} 的人工锁定。`, `Released manual hold on ${formatPhone(item.number)}.`));
+    } catch (error) { setState({ busy: false, error }); }
+  };
+  return <Modal title={nextHold ? L(`紧急锁定 / 下架 · ${formatPhone(item.number)}`, `Manual hold · ${formatPhone(item.number)}`) : L(`解除锁定 · ${formatPhone(item.number)}`, `Release hold · ${formatPhone(item.number)}`)}
+    desc={L('操作将记入审计日志', 'Audited action')} seal={nextHold ? '锁' : '解'} onClose={() => { if (!state.busy) onClose(); }}
+    footer={<><Button variant="ghost" disabled={state.busy} onClick={onClose}>{L('取消', 'Cancel')}</Button>
+      <Button variant={nextHold ? 'danger' : 'primary'} disabled={state.busy || reason.trim().length < 3} onClick={() => void submit()}>{state.busy ? L('提交中…', 'Working…') : nextHold ? L('确认锁定下架', 'Confirm hold') : L('确认解锁', 'Confirm unhold')}</Button></>}>
+    <div className="ol-stack">
+      <Notice tone={nextHold ? 'warn' : 'info'}>{nextHold ? L('锁定后该号码会立即设置 manual_hold=true 并自动下架（listed=false），阻止新买家下单。', 'Sets manual_hold=true and unlists the number immediately so no new buyer can rent it.') : L('解除 manual_hold 后号码将恢复可调度状态（需在供号台重新上架后才会公开发售）。', 'Clears manual_hold; the provider can re-list it when ready.')}</Notice>
+      <Field label={L('原因（必填，至少 3 个字，记入审计）', 'Reason (required, min 3 chars, audited)')}><textarea className="ol-textarea" rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder={L('例如：上游通道故障隔离 / 排查完成解锁', 'e.g. upstream fault quarantine / cleared')} /></Field>
+      {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+    </div>
+  </Modal>;
+}
+
+function TerminateRefundModal({ item, onClose, onDone }: { item: OwnlineAdminNumber; onClose: () => void; onDone: (msg: string) => void }) {
+  const [refundMode, setRefundMode] = useState<'PRO_RATA' | 'FULL' | 'NONE'>('PRO_RATA');
+  const [reason, setReason] = useState('');
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  const submit = async () => {
+    setState({ busy: true });
+    try {
+      const res = await api.terminateRefundNumber(item.id, { reason: reason.trim(), refundMode });
+      onDone(L(`已强退 ${formatPhone(item.number)}（退费 ${usd(res.refundPoints)}${res.sipRevoked ? ' · SIP 已吊销' : ''}）。`, `Terminated ${formatPhone(item.number)} (refunded ${usd(res.refundPoints)}${res.sipRevoked ? ' · SIP revoked' : ''}).`));
+    } catch (error) { setState({ busy: false, error }); }
+  };
+  return <Modal title={L(`强退并退费 · ${formatPhone(item.number)}`, `Terminate & refund · ${formatPhone(item.number)}`)}
+    desc={item.owner ? `${item.owner.publicNo} · ${item.owner.displayName}` : undefined} seal="退" onClose={() => { if (!state.busy) onClose(); }}
+    footer={<><Button variant="ghost" disabled={state.busy} onClick={onClose}>{L('取消', 'Cancel')}</Button>
+      <Button variant="danger" disabled={state.busy || reason.trim().length < 3} onClick={() => void submit()}>{state.busy ? L('处理中…', 'Working…') : L('确认强退', 'Confirm terminate')}</Button></>}>
+    <div className="ol-stack">
+      <Notice tone="bad">{L('将立即强制释放该租约、下架号码并触发 VOICE 档位的 SIP 吊销；按所选模式原路退回钱包（幂等且记入审计）。', 'Force-releases this lease, unlists the number, revokes SIP on VOICE leases, and issues an idempotent wallet refund per selected mode.')}</Notice>
+      <Field label={L('退费策略', 'Refund mode')}>
+        <select className="ol-select" value={refundMode} onChange={e => setRefundMode(e.target.value as 'PRO_RATA' | 'FULL' | 'NONE')}>
+          <option value="PRO_RATA">{L('按剩余租期比例退费 (PRO_RATA)', 'Pro-rata remaining period (PRO_RATA)')}</option>
+          <option value="FULL">{L('退还最近一期全额 (FULL)', 'Full latest period refund (FULL)')}</option>
+          <option value="NONE">{L('仅强退不退费 (NONE)', 'Terminate without refund (NONE)')}</option>
+        </select>
+      </Field>
+      <Field label={L('故障原因（必填，至少 3 个字，记入审计）', 'Reason (required, min 3 chars, audited)')}><textarea className="ol-textarea" rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder={L('例如：上游号码被回收离线，按剩余天数退费', 'e.g. upstream number removed, pro-rata refund')} /></Field>
+      {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+    </div>
+  </Modal>;
+}
+
+function SwapNumberModal({ item, onClose, onDone }: { item: OwnlineAdminNumber; onClose: () => void; onDone: (msg: string) => void }) {
+  const candidates = useLoad(signal => api.adminNumbers({ status: 'AVAILABLE', upstreamHealth: 'HEALTHY' }, signal), []);
+  const options = (candidates.data?.items ?? []).filter(n => n.id !== item.id && !n.manualHold && (!item.shopId || !n.shopId || n.shopId === item.shopId));
+  const [targetNumberId, setTargetNumberId] = useState('');
+  const [reason, setReason] = useState('');
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  useEffect(() => {
+    if (!targetNumberId && options.length > 0) setTargetNumberId(options[0]!.id);
+  }, [options, targetNumberId]);
+  const submit = async () => {
+    if (!targetNumberId) return;
+    setState({ busy: true });
+    try {
+      const res = await api.swapAdminNumber(item.id, { targetNumberId, reason: reason.trim() });
+      onDone(L(`已为买家免费换号：${formatPhone(item.number)} → ${formatPhone(res.newPhoneNumber)}。`, `Swapped lease: ${formatPhone(item.number)} → ${formatPhone(res.newPhoneNumber)}.`));
+    } catch (error) { setState({ busy: false, error }); }
+  };
+  return <Modal title={L(`免费换号 · ${formatPhone(item.number)}`, `Swap replacement · ${formatPhone(item.number)}`)}
+    desc={item.owner ? `${item.owner.publicNo} · ${item.owner.displayName}` : undefined} seal="换" onClose={() => { if (!state.busy) onClose(); }}
+    footer={<><Button variant="ghost" disabled={state.busy} onClick={onClose}>{L('取消', 'Cancel')}</Button>
+      <Button disabled={state.busy || !targetNumberId || reason.trim().length < 3} onClick={() => void submit()}>{state.busy ? L('换号中…', 'Swapping…') : L('确认 $0 换号', 'Confirm $0 swap')}</Button></>}>
+    <div className="ol-stack">
+      <Notice tone="info">{L('原子释放原号码（并吊销原 SIP），以 $0 补偿单将剩余租期、能力档位及验证码转发配置完整迁移至所选健康可售号码。', 'Atomically releases the old number (revoking old SIP) and moves remaining term, capability tier and forwarding targets to the replacement number at $0.')}</Notice>
+      {candidates.error ? <ErrorBox error={candidates.error} onRetry={candidates.reload} /> : !candidates.data ? <SkeletonRows rows={2} /> : !options.length
+        ? <Notice tone="warn">{L('当前没有可用的健康替换号码，请先检查库存或改用「强退并退费」。', 'No healthy available replacement numbers found — check inventory or use Terminate & Refund.')}</Notice>
+        : <Field label={L('选择目标健康号码', 'Target healthy number')}>
+            <select className="ol-select" value={targetNumberId} onChange={e => setTargetNumberId(e.target.value)}>
+              {options.map(n => <option key={n.id} value={n.id}>{formatPhone(n.number)} ({L('区号', 'Area')} {n.area ?? '—'}{n.shop ? ` · ${n.shop}` : ''})</option>)}
+            </select>
+          </Field>}
+      <Field label={L('换号原因（必填，至少 3 个字，记入审计）', 'Reason (required, min 3 chars, audited)')}><textarea className="ol-textarea" rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder={L('例如：原号码上游离线，免费置换新号', 'e.g. upstream offline, free replacement')} /></Field>
+      {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+    </div>
+  </Modal>;
+}
+
+function RehomeNumberModal({ item, onClose, onDone }: { item: OwnlineAdminNumber; onClose: () => void; onDone: (msg: string) => void }) {
+  const connections = useLoad(signal => api.adminConnections(signal), []);
+  const options = (connections.data ?? []).filter(c => c.id !== item.connectionId);
+  const [targetConnectionId, setTargetConnectionId] = useState('');
+  const [reason, setReason] = useState('');
+  const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
+  useEffect(() => {
+    if (!targetConnectionId && options.length > 0) setTargetConnectionId(options[0]!.id);
+  }, [options, targetConnectionId]);
+  const submit = async () => {
+    if (!targetConnectionId) return;
+    setState({ busy: true });
+    try {
+      const res = await api.rehomeAdminNumber(item.id, { targetConnectionId, reason: reason.trim() });
+      onDone(L(`已将 ${formatPhone(item.number)} 迁移至新连接（自动清理冲突告警 ${res.resolvedConflicts} 条）。`, `Re-homed ${formatPhone(item.number)} (${res.resolvedConflicts} conflict issue(s) resolved).`));
+    } catch (error) { setState({ busy: false, error }); }
+  };
+  return <Modal title={L(`跨账号迁移 (Re-Home) · ${formatPhone(item.number)}`, `Re-Home number · ${formatPhone(item.number)}`)}
+    desc={L('仅限无生效租约的空闲号码；用于修复 PinClode 跨账号过户冲突', 'Idle numbers only; resolves PinClode cross-account move conflicts')} seal="迁" onClose={() => { if (!state.busy) onClose(); }}
+    footer={<><Button variant="ghost" disabled={state.busy} onClick={onClose}>{L('取消', 'Cancel')}</Button>
+      <Button disabled={state.busy || !targetConnectionId || reason.trim().length < 3} onClick={() => void submit()}>{state.busy ? L('迁移中…', 'Moving…') : L('确认迁移', 'Confirm re-home')}</Button></>}>
+    <div className="ol-stack">
+      <Notice tone="warn">{L('用于号码在 PinClode 从账号 A 过户到账号 B 后的归属迁移。迁移后会自动解决对应的 ACCOUNT_CONFLICT 告警并允许新账号同步。', 'Re-binds the number to the destination PinClode connection after an upstream account transfer and resolves ACCOUNT_CONFLICT issues.')}</Notice>
+      {connections.error ? <ErrorBox error={connections.error} onRetry={connections.reload} /> : !connections.data ? <SkeletonRows rows={2} /> : !options.length
+        ? <Notice tone="warn">{L('没有其他可迁入的服务连接。', 'No other service connections available as target.')}</Notice>
+        : <Field label={L('目标服务连接', 'Target connection')}>
+            <select className="ol-select" value={targetConnectionId} onChange={e => setTargetConnectionId(e.target.value)}>
+              {options.map(c => <option key={c.id} value={c.id}>{c.agentName ?? L('自营', 'Own')} · {c.externalAccountId} ({c.status})</option>)}
+            </select>
+          </Field>}
+      <Field label={L('迁移原因（必填，至少 3 个字，记入审计）', 'Reason (required, min 3 chars, audited)')}><textarea className="ol-textarea" rows={2} value={reason} onChange={e => setReason(e.target.value)} placeholder={L('例如：PinClode 号码已过户到新账号', 'e.g. number moved to destination PinClode account')} /></Field>
+      {state.error ? <Notice tone="bad">{errorText(state.error)}</Notice> : null}
+    </div>
+  </Modal>;
 }
 
 function Cooldown({ released, until }: { released: string | null; until: string | null }) {
@@ -501,7 +858,8 @@ function LeaseOrders({ onRecharges }: { onRecharges: () => void }) {
   const [kind, setKind] = useState<keyof typeof KIND | ''>((kindParam as keyof typeof KIND) || '');
   const [term, setTerm] = useState(searchParam);
   const [search, setSearch] = useState(searchParam);
-  useEffect(() => { if (kindParam) setKind(kindParam as keyof typeof KIND); }, [kindParam]);
+  useEffect(() => { setKind((kindParam as keyof typeof KIND) || ''); }, [kindParam]);
+  useEffect(() => { setTerm(searchParam); setSearch(searchParam.trim()); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(term.trim()), 300); return () => window.clearTimeout(t); }, [term]);
   const orders = useCursorList((cursor, signal) => api.adminOrders({ search, kind: kind || undefined, cursor }, signal), [search, kind]);
   const items = (orders.items ?? []).filter(o => !kind || o.kind === kind);
@@ -509,7 +867,7 @@ function LeaseOrders({ onRecharges }: { onRecharges: () => void }) {
   return <>
     <PageHead eyebrow={L('经营', 'Business')} title={L('订单', 'Orders')} lead={L('买家用余额支付的租号、续费、保号和叠加包订单。', 'Rentals, renewals, holds and SMS packs paid from buyer balances.')}
       actions={<div className="ol-row" style={{ gap: 8 }}>
-        <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-orders.csv', [[L('订单号', 'Order no.'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('金额 (USD)', 'Amount (USD)'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, (o.points / 100).toFixed(2), ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+        <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv(IS_DUPLEX ? 'noonping-orders.csv' : 'ownline-orders.csv', [[L('订单号', 'Order no.'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('金额 (USD)', 'Amount (USD)'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, (o.points / 100).toFixed(2), ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
         {!IS_DUPLEX && <Button variant="ghost" onClick={onRecharges}><Coins size={15} aria-hidden="true" />{L('充值记录', 'Recharge records')}</Button>}
       </div>} />
     <section className="oc-panel">
@@ -534,21 +892,32 @@ function Shops() {
   const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
   const items = shops.data?.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号；开通「代理收款」后买家可自己用 USDT 充值，钱直接到代理的地址，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from their balance; once Agent payments is open they top up with USDT straight to an address the agent owns, and the platform never handles agent sales funds.')} actions={IS_DUPLEX ? undefined : <Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
-    {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={<Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')}
+      lead={IS_DUPLEX
+        ? L('NoonPing 采用自营官方店铺模式：统一在 NoonPing App 销售自营号池，可在此管理官方店保号价格或前往「五档与定价」配置基础套餐与能力档位加价。', 'NoonPing operates as a single self-owned official shop in the NoonPing App. Manage official hold prices here or go to Tiers & pricing for base plans and capability surcharges.')
+        : L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号；开通「代理收款」后买家可自己用 USDT 充值，钱直接到代理的地址，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from their balance; once Agent payments is open they top up with USDT straight to an address the agent owns, and the platform never handles agent sales funds.')}
+      actions={IS_DUPLEX ? undefined : <Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
+    {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={IS_DUPLEX ? undefined : <Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
       <div className="oc-cards">{items.map((shop, i) => <article key={shop.id} className="oc-shopcard" data-off={shop.status !== 'ACTIVE' || undefined} style={{ animationDelay: `${i * 50}ms`, ['--shop' as string]: shop.kind === 'OFFICIAL' ? 'var(--ol-seal)' : 'var(--ol-ink)' }}>
         <div className="ol-row" style={{ justifyContent: 'space-between' }}><Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'mute'}>{shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : L('代理店铺', 'Agent shop')}</Pill>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Open')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</div>
         <h3>{shop.name ?? L('官方店铺', 'Official shop')}</h3>
         <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-end' }}>
-          <div><span className="ol-muted" style={{ fontSize: 12 }}>{L('代理', 'Agent')}</span><div>{shop.agent}</div></div>
+          <div><span className="ol-muted" style={{ fontSize: 12 }}>{IS_DUPLEX ? L('供号账号', 'Provider') : L('代理', 'Agent')}</span><div>{shop.agent}</div></div>
           <div style={{ textAlign: 'right' }}><span className="ol-muted" style={{ fontSize: 12 }}>{L('可售号码', 'Available numbers')}</span><div className="oc-num" style={{ fontSize: 30 }}>{shop.available}</div></div></div>
         <div className="ol-row" style={{ justifyContent: 'space-between', paddingTop: 10, borderTop: '1px dashed var(--ol-line)' }}>
           {shop.slug
             ? IS_DUPLEX
               ? <span className="oc-mono ol-muted" style={{ fontSize: 13 }}>{shop.slug}</span>
               : <a className="oc-mono" style={{ fontSize: 13 }} href={`/s/${shop.slug}`} target="_blank" rel="noreferrer">/s/{shop.slug}</a>
-            : <span className="ol-muted" style={{ fontSize: 13 }}>{L('在官方站销售', 'Sold on the official site')}</span>}
-          <div className="ol-row">{!IS_DUPLEX && <>{shop.status === 'ACTIVE' && shop.kind === 'AGENT' && <Button size="sm" variant="ghost" onClick={() => setOfficial({ id: shop.id, name: shop.name ?? L('代理店铺', 'Agent shop') })}>{L('设为官方店', 'Make official')}</Button>}{shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}{shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>}</>}</div>
+            : <span className="ol-muted" style={{ fontSize: 13 }}>{IS_DUPLEX ? L('NoonPing 自营官方店', 'NoonPing official store') : L('在官方站销售', 'Sold on the official site')}</span>}
+          <div className="ol-row" style={{ gap: 6 }}>
+            {shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}
+            {IS_DUPLEX && shop.kind === 'OFFICIAL' && <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/admin/tiers">{L('五档与定价', 'Tiers & pricing')}</a>}
+            {!IS_DUPLEX && <>
+              {shop.status === 'ACTIVE' && shop.kind === 'AGENT' && <Button size="sm" variant="ghost" onClick={() => setOfficial({ id: shop.id, name: shop.name ?? L('代理店铺', 'Agent shop') })}>{L('设为官方店', 'Make official')}</Button>}
+              {shop.status === 'ACTIVE' && <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>}
+            </>}
+          </div>
         </div>
       </article>)}</div>}
     {opening && shops.data && <OpenShopModal agents={shops.data.agents} onClose={() => setOpening(false)} onDone={() => { setOpening(false); shops.reload(); }} />}
@@ -611,7 +980,13 @@ function DurationSection({ title, items, loading, error, reload, update, baseDay
     </Panel>
     {selected && <Modal title={selected.enabled ? L(`关闭 ${selected.days} 天时长`, `Disable ${selected.days}-day duration`) : L(`开放 ${selected.days} 天时长`, `Enable ${selected.days}-day duration`)} desc={L('请确认套餐时长变更', 'Confirm the duration change')} seal={selected.enabled ? '关' : '开'} onClose={() => { if (busyDay === null) setSelected(null); }}
       footer={<><Button variant="ghost" disabled={busyDay !== null} onClick={() => setSelected(null)}>{L('取消', 'Cancel')}</Button><Button variant={selected.enabled ? 'danger' : 'primary'} disabled={busyDay !== null} onClick={() => void confirm()}>{busyDay === selected.days ? L('正在保存…', 'Saving…') : selected.enabled ? L('确认关闭', 'Confirm disable') : L('确认开放', 'Confirm enable')}</Button></>}>
-      <Notice tone="warn">{selected.enabled ? L(<>关闭后，代理店将不能启用 {selected.days} 天套餐。</>, <>Disabling this duration prevents agent shops from enabling the {selected.days}-day plan.</>) : L(<>开放后，代理可以为 {selected.days} 天套餐设置价格并启用。</>, <>After opening it, agents can set a price and enable the {selected.days}-day plan.</>)}</Notice>
+      <Notice tone="warn">{selected.enabled
+        ? (IS_DUPLEX
+          ? L(<>关闭后，官方店将停止销售 {selected.days} 天套餐。</>, <>Disabling this duration stops selling the {selected.days}-day plan in the official store.</>)
+          : L(<>关闭后，代理店将不能启用 {selected.days} 天套餐。</>, <>Disabling this duration prevents agent shops from enabling the {selected.days}-day plan.</>))
+        : (IS_DUPLEX
+          ? L(<>开放后，可在「五档与定价」中为 {selected.days} 天套餐设置价格并启用。</>, <>After opening it, you can set a price and enable the {selected.days}-day plan under Tiers & pricing.</>)
+          : L(<>开放后，代理可以为 {selected.days} 天套餐设置价格并启用。</>, <>After opening it, agents can set a price and enable the {selected.days}-day plan.</>))}</Notice>
       {failure?.days === selected.days && <Notice tone="bad">{errorText(failure.error)}</Notice>}
     </Modal>}
   </>;
@@ -718,11 +1093,62 @@ function Connections() {
   const connections = useLoad(signal => api.adminConnections(signal), [], 30000);
   const ago = useAgo();
   const list = connections.data ?? [];
-  const health = (c: (typeof list)[number]): { tone: Tone; label: string } => c.pollingPausedAt ? { tone: 'warn', label: L('同步已暂停', 'Sync paused') } : c.status !== 'ACTIVE' ? { tone: 'bad', label: L('需要重新授权', 'Re-authorization needed') }
-    : c.lastSyncedAt && Date.now() - new Date(c.lastSyncedAt).getTime() > 10 * 60000 ? { tone: 'warn', label: L('同步延迟', 'Sync delayed') } : { tone: 'ok', label: L('正常', 'Normal') };
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const [modalAction, setModalAction] = useState<{ kind: 'pause' | 'reset'; conn: (typeof list)[number] } | null>(null);
+  const [reason, setReason] = useState('');
+  const [modalBusy, setModalBusy] = useState(false);
+  const [modalError, setModalError] = useState<unknown>(null);
+
+  const health = (c: (typeof list)[number]): { tone: Tone; label: string } => c.pollingPausedAt ? { tone: 'warn', label: L('同步已暂停', 'Sync paused') }
+    : c.status !== 'ACTIVE' ? { tone: 'bad', label: L('需要重新授权', 'Re-authorization needed') }
+      : c.problem ? { tone: 'warn', label: L('同步异常', 'Sync problem') }
+        : (c.openIssueCount ?? c.openIssues?.length ?? 0) > 0 ? { tone: 'warn', label: L('资源漂移', 'Resource drift') }
+          : c.lastSyncedAt && Date.now() - new Date(c.lastSyncedAt).getTime() > 10 * 60000 ? { tone: 'warn', label: L('同步延迟', 'Sync delayed') }
+            : { tone: 'ok', label: L('正常', 'Normal') };
+
+  const pollNow = async (c: (typeof list)[number]) => {
+    setBusyId(c.id); setActionError(null); setActionNotice(null);
+    try {
+      await api.pollAdminConnection(c.id);
+      setActionNotice(L(`已为 ${c.externalAccountId} 触发立即同步。`, `Immediate sync requested for ${c.externalAccountId}.`));
+      connections.reload();
+    } catch (err) { setActionError(err); }
+    finally { setBusyId(null); }
+  };
+
+  const resumeNow = async (c: (typeof list)[number]) => {
+    setBusyId(c.id); setActionError(null); setActionNotice(null);
+    try {
+      await api.resumeAdminConnection(c.id);
+      setActionNotice(L(`已恢复 ${c.externalAccountId} 的定时同步。`, `Resumed sync for ${c.externalAccountId}.`));
+      connections.reload();
+    } catch (err) { setActionError(err); }
+    finally { setBusyId(null); }
+  };
+
+  const submitModal = async () => {
+    if (!modalAction || modalBusy || reason.trim().length < 2) return;
+    setModalBusy(true); setModalError(null);
+    try {
+      if (modalAction.kind === 'pause') {
+        await api.pauseAdminConnection(modalAction.conn.id, reason.trim());
+        setActionNotice(L(`已暂停 ${modalAction.conn.externalAccountId} 的轮询同步。`, `Paused polling for ${modalAction.conn.externalAccountId}.`));
+      } else {
+        await api.resetAdminConnectionCheckpoint(modalAction.conn.id, reason.trim());
+        setActionNotice(L(`已重置 ${modalAction.conn.externalAccountId} 的短信扫描游标。`, `Reset message cursor for ${modalAction.conn.externalAccountId}.`));
+      }
+      setModalAction(null); setReason(''); connections.reload();
+    } catch (err) { setModalError(err); }
+    finally { setModalBusy(false); }
+  };
+
   const ok = list.filter(c => health(c).tone === 'ok').length;
   return <>
-    <PageHead eyebrow={L('运维', 'Operations')} title={L('服务连接', 'Service connections')} lead={L('每个代理的服务连接是否正常同步。连接异常时，对应号主暂时收不到新短信。', 'Whether each agent\'s service connection is syncing. If one fails, its owners temporarily stop receiving new messages.')} />
+    <PageHead eyebrow={L('运维', 'Operations')} title={L('服务连接', 'Service connections')} lead={L('每个代理的服务连接是否正常同步，支持立即同步、暂停/恢复轮询与重置短信扫描游标。连接异常时，对应号主暂时收不到新短信。', 'Whether each service connection is syncing; supports immediate sync, pause/resume polling and message cursor reset.')} />
+    {actionNotice && <div style={{ marginBottom: 14 }}><Notice tone="good">{actionNotice}</Notice></div>}
+    {Boolean(actionError) && <div style={{ marginBottom: 14 }}><Notice tone="bad">{errorText(actionError)}</Notice></div>}
     <div className="oc-kpis">
       <Kpi label={L('连接数', 'Connections')} icon={Cable} value={connections.data ? list.length : undefined} />
       <Kpi label={L('正常', 'Normal')} icon={BadgeCheck} tone="ok" value={connections.data ? ok : undefined} side={list.length ? <Ring value={ok / list.length * 100} tone={ok === list.length ? 'ok' : 'warn'} /> : undefined} />
@@ -730,9 +1156,67 @@ function Connections() {
       <Kpi label={L('需要授权', 'Needs authorization')} icon={XCircle} tone={list.some(c => health(c).tone === 'bad') ? 'bad' : undefined} value={connections.data ? list.filter(c => health(c).tone === 'bad').length : undefined} />
     </div>
     <Panel pad={false}>{connections.error ? <div className="oc-panel-body"><ErrorBox error={connections.error} onRetry={connections.reload} /></div> : !connections.data ? <div className="oc-panel-body"><SkeletonRows rows={5} /></div> : !list.length ? <Empty icon={Cable} title={L('还没有连接', 'No connections yet')} /> :
-      <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('代理', 'Agent')}</th><th>{L('账号', 'Account')}</th><th>{L('类型', 'Type')}</th><th>{L('状态', 'Status')}</th><th>{L('上次同步', 'Last sync')}</th><th>{L('授权有效至', 'Authorized until')}</th><th>{L('问题', 'Issue')}</th></tr></thead>
-        <tbody>{list.map(c => { const h = health(c); return <tr key={c.id}><td>{c.agentName ?? L('自营', 'Own')}</td><td className="oc-mono">{c.externalAccountId}</td><td>{c.ownerKind === 'AGENT' ? L('代理', 'Agent') : L('自营', 'Own')}</td>
-          <td><Dot tone={h.tone}>{h.label}</Dot></td><td title={formatTime(c.lastSyncedAt)}>{ago(c.lastSyncedAt)}</td><td>{formatTime(c.refreshExpiresAt)}</td><td className="oc-mono">{c.problem ?? '—'}</td></tr>; })}</tbody></table></div>}</Panel>
+      <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('供号方', 'Provider')}</th><th>{L('账号', 'Account')}</th><th>{L('类型', 'Type')}</th><th>{L('状态', 'Status')}</th><th>{L('上次同步', 'Last sync')}</th><th>{L('授权有效至', 'Authorized until')}</th><th>{L('问题 / 告警', 'Issues')}</th><th /></tr></thead>
+        <tbody>{list.map(c => {
+          const h = health(c);
+          const busy = busyId === c.id;
+          return <tr key={c.id}>
+            <td>{c.agentName ?? L('自营', 'Own')}</td>
+            <td className="oc-mono">{c.externalAccountId}</td>
+            <td>{c.ownerKind === 'AGENT' ? L('代理', 'Agent') : L('自营', 'Own')}</td>
+            <td>
+              <Dot tone={h.tone}>{h.label}</Dot>
+              {c.pollingPauseReason && <span className="oc-cell-sub">{c.pollingPauseReason}</span>}
+            </td>
+            <td title={formatTime(c.lastSyncedAt)}>{ago(c.lastSyncedAt)}</td>
+            <td>{formatTime(c.refreshExpiresAt)}</td>
+            <td className="oc-mono">
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                {c.problem ? <Pill tone="warn">{c.problem}</Pill> : null}
+                {(c.openIssueCount ?? c.openIssues?.length ?? 0) > 0 ? <Pill tone="bad">{L(`${c.openIssueCount ?? c.openIssues?.length} 条资源漂移`, `${c.openIssueCount ?? c.openIssues?.length} drift issue(s)`)}</Pill> : null}
+                {!c.problem && !(c.openIssueCount ?? c.openIssues?.length ?? 0) ? '—' : null}
+              </div>
+            </td>
+            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+              <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void pollNow(c)}><RefreshCw size={13} aria-hidden="true" />{L('立即同步', 'Sync')}</Button>
+                {c.ownerKind === 'AGENT' && (c.pollingPausedAt
+                  ? <Button size="sm" variant="primary" disabled={busy} onClick={() => void resumeNow(c)}>{L('恢复', 'Resume')}</Button>
+                  : <Button size="sm" variant="quiet" disabled={busy} onClick={() => { setReason(''); setModalError(null); setModalAction({ kind: 'pause', conn: c }); }}>{L('暂停', 'Pause')}</Button>)}
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => { setReason(''); setModalError(null); setModalAction({ kind: 'reset', conn: c }); }}>{L('重置游标', 'Reset cursor')}</Button>
+              </div>
+            </td>
+          </tr>;
+        })}</tbody></table></div>}</Panel>
+    {list.some(c => (c.openIssues?.length ?? 0) > 0) && (
+      <Panel title={L('未解决的上游资源漂移告警 (pc_connection_issues)', 'Open upstream drift issues (pc_connection_issues)')}
+        desc={L('包含 SOURCE_MISSING（号码消失）、ACCOUNT_CONFLICT（跨账号过户冲突）与 RESOURCE_EXPIRED / SOURCE_UNAVAILABLE。点击号码前往号码列表执行换号/强退或跨账号迁移。', 'Includes SOURCE_MISSING, ACCOUNT_CONFLICT, RESOURCE_EXPIRED and SOURCE_UNAVAILABLE. Click a number to swap, terminate or re-home.')} pad={false}>
+        <div className="oc-table-wrap"><table className="ol-table">
+          <thead><tr><th>{L('连接账号', 'Account')}</th><th>{L('号码', 'Number')}</th><th>{L('告警类型', 'Kind')}</th><th>{L('首次发现', 'First seen')}</th><th>{L('最近发现', 'Last seen')}</th><th /></tr></thead>
+          <tbody>{list.flatMap(c => (c.openIssues ?? []).map(issue => <tr key={`${c.id}:${issue.numberId}:${issue.kind}`}>
+            <td className="oc-mono">{c.agentName ?? L('自营', 'Own')} ({c.externalAccountId})</td>
+            <td className="oc-num">{formatPhone(issue.phoneNumber)}</td>
+            <td><Pill tone={issue.kind === 'ACCOUNT_CONFLICT' || issue.kind === 'SOURCE_MISSING' ? 'bad' : 'warn'}><span className="oc-mono">{issue.kind}</span></Pill></td>
+            <td title={formatTime(issue.firstSeenAt)}>{ago(issue.firstSeenAt)}</td>
+            <td title={formatTime(issue.lastSeenAt)}>{ago(issue.lastSeenAt)}</td>
+            <td style={{ textAlign: 'right' }}>
+              <a className="ol-btn ol-btn-ghost ol-btn-sm" href={`/admin/numbers?search=${encodeURIComponent(issue.phoneNumber.replace(/\D/g, ''))}`}>{L('去处理', 'Inspect')}</a>
+            </td>
+          </tr>))}</tbody>
+        </table></div>
+      </Panel>
+    )}
+    {modalAction && <Modal
+      title={modalAction.kind === 'pause' ? L(`暂停同步 · ${modalAction.conn.externalAccountId}`, `Pause sync · ${modalAction.conn.externalAccountId}`) : L(`重置短信游标 · ${modalAction.conn.externalAccountId}`, `Reset message cursor · ${modalAction.conn.externalAccountId}`)}
+      desc={modalAction.kind === 'pause' ? L('暂停后不再轮询新短信，Token 刷新仍会保持；可随时恢复。', 'Stops message polling while keeping OAuth refresh active; can be resumed anytime.') : L('清除短信分页扫描游标并触发重拉，已完成的截断时间保持不变。', 'Clears resumable scan cursor and triggers a fresh poll while preserving completed boundary.')}
+      onClose={() => { if (!modalBusy) setModalAction(null); }}
+      footer={<><Button variant="ghost" disabled={modalBusy} onClick={() => setModalAction(null)}>{L('取消', 'Cancel')}</Button>
+        <Button variant={modalAction.kind === 'pause' ? 'danger' : 'primary'} disabled={modalBusy || reason.trim().length < 2} onClick={() => void submitModal()}>
+          {modalBusy ? L('提交中…', 'Working…') : modalAction.kind === 'pause' ? L('确认暂停', 'Confirm pause') : L('确认重置', 'Confirm reset')}
+        </Button></>}>
+      <Field label={L('原因（记入审计，至少 2 个字）', 'Reason (audited, at least 2 chars)')}><input className="ol-input" value={reason} onChange={e => setReason(e.target.value)} placeholder={L('例如：排查上游同步卡顿', 'e.g. investigating sync stall')} /></Field>
+      {Boolean(modalError) && <div style={{ marginTop: 10 }}><Notice tone="bad">{errorText(modalError)}</Notice></div>}
+    </Modal>}
     <PcWebhooksPanel />
   </>;
 }
@@ -745,6 +1229,18 @@ function PcWebhooksPanel() {
   const ago = useAgo();
   const [editing, setEditing] = useState<PcWebhookItem | null>(null);
   const [removing, setRemoving] = useState<PcWebhookItem | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<unknown>(null);
+  const confirmRemove = async () => {
+    if (!removing || removeBusy) return;
+    setRemoveBusy(true); setRemoveError(null);
+    try {
+      await api.removeAdminPcWebhook(removing.connectionId);
+      setRemoving(null);
+      hooks.reload();
+    } catch (err) { setRemoveError(err); }
+    finally { setRemoveBusy(false); }
+  };
   const status = (h: PcWebhookItem): { tone: Tone; label: string } => !h.configured ? { tone: 'mute', label: L('未配置', 'Not set up') }
     : !h.secretSet ? { tone: 'warn', label: L('已生成地址，等待填写密钥', 'URL issued, waiting for the secret') }
     : h.lastRejectedAt && (!h.lastEventAt || h.lastRejectedAt > h.lastEventAt) && (!h.lastTestAt || h.lastRejectedAt > h.lastTestAt)
@@ -768,9 +1264,10 @@ function PcWebhooksPanel() {
             {h.configured && <Button size="sm" variant="quiet" onClick={() => setRemoving(h)}>{L('移除', 'Remove')}</Button>}</span></td></tr>; })}</tbody></table></div>}
     </div>}
     {editing && <PcWebhookSecretModal item={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); hooks.reload(); }} />}
-    {removing && <Modal title={L('移除短信推送', 'Remove SMS push')} desc={`${removing.agentName ?? ''} · ${removing.subject}`} onClose={() => setRemoving(null)}
-      footer={<><Button variant="ghost" onClick={() => setRemoving(null)}>{L('取消', 'Cancel')}</Button><Button variant="danger" onClick={() => void api.removeAdminPcWebhook(removing.connectionId).then(() => { setRemoving(null); hooks.reload(); })}>{L('移除', 'Remove')}</Button></>}>
+    {removing && <Modal title={L('移除短信推送', 'Remove SMS push')} desc={`${removing.agentName ?? ''} · ${removing.subject}`} onClose={() => { if (!removeBusy) { setRemoving(null); setRemoveError(null); } }}
+      footer={<><Button variant="ghost" disabled={removeBusy} onClick={() => { setRemoving(null); setRemoveError(null); }}>{L('取消', 'Cancel')}</Button><Button variant="danger" disabled={removeBusy} onClick={() => void confirmRemove()}>{removeBusy ? L('正在移除…', 'Removing…') : L('移除', 'Remove')}</Button></>}>
       <Notice tone="warn">{L('移除后这个账号只靠主动拉取收短信；之后再填密钥会生成新的回调地址，需要到 PinClode 重新填写。', 'After removal this account relies on polling only; adding a secret again issues a new callback URL that must be re-entered in PinClode.')}</Notice>
+      {removeError ? <div style={{ marginTop: 10 }}><Notice tone="bad">{errorText(removeError)}</Notice></div> : null}
     </Modal>}
   </Panel>;
 }
@@ -810,7 +1307,7 @@ function Deliveries() {
   useTitle(L('投递记录', 'Deliveries'));
   const outcomeParam = useQueryParam('outcome');
   const [outcome, setOutcome] = useState<keyof typeof OUTCOME | ''>((outcomeParam as keyof typeof OUTCOME) || '');
-  useEffect(() => { if (outcomeParam) setOutcome(outcomeParam as keyof typeof OUTCOME); }, [outcomeParam]);
+  useEffect(() => { setOutcome((outcomeParam as keyof typeof OUTCOME) || ''); }, [outcomeParam]);
   const deliveries = useCursorList((cursor, signal) => api.adminDeliveries({ outcome: outcome || undefined, cursor }, signal), [outcome]);
   const all = useLoad(signal => api.adminDeliveries({}, signal), []);
   const [error, setError] = useState<unknown>(null);

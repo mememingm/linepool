@@ -13,7 +13,7 @@ import { L } from '../i18n';
 import { usePacks, useSite } from '../site';
 import { usd } from '../money';
 
-export const orderKind = { RENT: L('租号', 'Rental'), RENEW: L('续费', 'Renewal'), SMS_PACK: L('叠加包', 'SMS pack'), HOLD_EXTEND: L('保号', 'Number hold') } as const;
+export const orderKind = { RENT: L('租号', 'Rental'), RENEW: L('续费', 'Renewal'), SMS_PACK: L('叠加包', 'SMS pack'), HOLD_EXTEND: L('保号', 'Number hold'), ADMIN_SWAP: L('免费换号', 'Admin swap') } as const;
 const ORDER_STATUS: Record<OwnlineOrder['status'], { label: string; tone: Tone }> = { COMPLETED: { label: L('已完成', 'Completed'), tone: 'ok' }, PENDING: { label: L('处理中', 'Processing'), tone: 'info' }, FAILED: { label: L('失败', 'Failed'), tone: 'bad' } };
 export function orderStatus(status: OwnlineOrder['status']) { return <Pill tone={ORDER_STATUS[status].tone}>{ORDER_STATUS[status].label}</Pill>; }
 function orderDetails(order: OwnlineOrder) {

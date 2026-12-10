@@ -324,6 +324,10 @@ export class OwnlineAnalyticsInsights {
       LEFT JOIN ord ON ord.day = d.day
       ORDER BY d.day`;
 
+    const duplexLeaseCols = isDuplex
+      ? `, l.capability_tier, l.sip_revoked_at,
+          (l.status IN ('HELD','RELEASED') AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at)) AS sip_revoke_pending`
+      : '';
     const leasesSql = `WITH renew_counts AS (
         SELECT p.lease_id, GREATEST(count(*) - 1, 0)::int AS renewals
         FROM ownline_lease_periods p
@@ -349,7 +353,8 @@ export class OwnlineAnalyticsInsights {
         WHERE user_id = $1::uuid AND channel = 'app' AND props ? 'lease_id'
         GROUP BY 1
       )
-      SELECT l.id, n.phone_number, substring(n.phone_number FROM 3 FOR 3) AS area, l.status,
+      SELECT l.id, l.number_id, n.phone_number, substring(n.phone_number FROM 3 FOR 3) AS area, l.status,
+        n.source_missing, n.resource_status,
         COALESCE(o.request_payload->>'kind', '') = 'TRIAL' AS is_trial,
         l.started_at, l.expires_at, l.hold_until,
         COALESCE(rc.renewals, 0)::int AS renewals,
@@ -360,7 +365,7 @@ export class OwnlineAnalyticsInsights {
         q.total AS quota_total,
         CASE WHEN q.total IS NOT NULL AND q.remaining IS NOT NULL THEN GREATEST(q.total - q.remaining, 0) ELSE NULL END AS quota_used,
         COALESCE(au.number_copies, 0)::int AS app_number_copies,
-        COALESCE(au.code_copies, 0)::int AS app_code_copies
+        COALESCE(au.code_copies, 0)::int AS app_code_copies${duplexLeaseCols}
       FROM ownline_leases l
       JOIN phone_numbers n ON n.id = l.number_id
       JOIN orders o ON o.id = l.initial_order_id
@@ -443,12 +448,19 @@ export class OwnlineAnalyticsInsights {
       const topServices = [...(serviceMap.get(id)?.entries() ?? [])]
         .sort((a, b) => b[1] - a[1]).slice(0, 5).map(([service, count]) => ({ service, count }));
       return {
-        id, number: String(row.phone_number), area: row.area ? String(row.area) : null, status,
+        id, numberId: String(row.number_id), number: String(row.phone_number), area: row.area ? String(row.area) : null, status,
         isTrial: Boolean(row.is_trial), startedAt, expiresAt, holdUntil: iso(row.hold_until)!,
         renewals: int(row.renewals), smsCount, codeCount: int(row.code_count), sms7d,
         lastSmsAt: iso(row.last_sms_at), quotaUsed, quotaTotal,
         appNumberCopies: int(row.app_number_copies), appCodeCopies: int(row.app_code_copies),
         topServices, health,
+        sourceMissing: Boolean(row.source_missing),
+        resourceStatus: row.resource_status ? String(row.resource_status) : 'ONLINE',
+        ...(isDuplex ? {
+          capabilityTier: (row.capability_tier ? String(row.capability_tier) : 'RECEIVE') as 'RECEIVE' | 'SEND' | 'MMS' | 'MMS_VOICE' | 'VOICE',
+          sipRevokedAt: iso(row.sip_revoked_at),
+          sipRevokePending: Boolean(row.sip_revoke_pending),
+        } : {}),
       };
     });
 

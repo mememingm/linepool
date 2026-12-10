@@ -159,11 +159,31 @@ function QuoteBox({ quote, busy, unknown, onConfirm }: { quote: OwnlinePurchaseQ
 
 function OrderList({ tick, onOpen }: { tick: number; onOpen: (id: string) => void }) {
   const orders = useLoad(signal => api.purchaseOrders(null, signal), [tick], 15000);
+  const [extra, setExtra] = useState<Awaited<ReturnType<typeof api.purchaseOrders>>['items']>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
+  const [moreError, setMoreError] = useState<unknown>(null);
+  useEffect(() => {
+    setExtra([]);
+    setCursor(orders.data?.nextCursor ?? null);
+    setMoreError(null);
+  }, [orders.data]);
+  const loadMore = async () => {
+    if (!cursor || moreBusy) return;
+    setMoreBusy(true); setMoreError(null);
+    try {
+      const next = await api.purchaseOrders(cursor);
+      setExtra(prev => [...prev, ...next.items]);
+      setCursor(next.nextCursor);
+    } catch (e) { setMoreError(e); }
+    finally { setMoreBusy(false); }
+  };
   if (orders.error) return <ErrorBox error={orders.error} onRetry={orders.reload} />;
   if (!orders.data) return <SkeletonRows rows={4} />;
-  if (!orders.data.items.length) return <Empty icon={ShoppingCart} title={L('还没有订单', 'No orders yet')} desc={L('在这里下的买号订单会列在这里。', 'Orders you place here are listed here.')} />;
+  const items = [...orders.data.items, ...extra];
+  if (!items.length) return <Empty icon={ShoppingCart} title={L('还没有订单', 'No orders yet')} desc={L('在这里下的买号订单会列在这里。', 'Orders you place here are listed here.')} />;
   return <div className="oc-rows">
-    {orders.data.items.map(o => {
+    {items.map(o => {
       const s = statusOf(ORDER_STATUS, o.status);
       return <button type="button" key={o.orderId} className="ol-row ol-purchase-row" onClick={() => onOpen(o.orderId)}>
         <span><b className="oc-mono">{o.orderId}</b><small className="ol-muted">{formatTime(o.createdAt)}</small></span>
@@ -171,6 +191,10 @@ function OrderList({ tick, onOpen }: { tick: number; onOpen: (id: string) => voi
         <Pill tone={s.tone}>{s.label}</Pill>
       </button>;
     })}
+    {moreError ? <Notice tone="bad">{errorText(moreError)}</Notice> : null}
+    {cursor && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 8 }}>
+      <Button size="sm" variant="ghost" disabled={moreBusy} onClick={() => void loadMore()}>{moreBusy ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button>
+    </div>}
   </div>;
 }
 

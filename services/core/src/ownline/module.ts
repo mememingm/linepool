@@ -130,27 +130,29 @@ export function ownlineProviders(environment: Environment): Provider[] {
       { provide: APP_INTERCEPTOR, useClass: OwnlineReferralRegisterInterceptor },
       { provide: APP_INTERCEPTOR, useClass: OwnlineSignalInterceptor }] : [])];
   if (environment.siteId === 'duplex') {
-    commerce.push(DuplexOutboundService, DuplexVoiceService, DuplexAdminService, DuplexAgentConsoleService, ...(environment.isWorker ? [DuplexSendWorker] : []));
-    if (environment.isApi) {
-      commerce.push(
-        {
-          provide: DUPLEX_COPILOT_PROVIDER,
-          useFactory: () => createCopilotProvider({
-            mode: environment.values.COPILOT_MODE,
-            baseUrl: environment.values.COPILOT_BASE_URL,
-            apiKey: environment.values.COPILOT_API_KEY,
-            modelFast: environment.values.COPILOT_MODEL_FAST,
-            modelSmart: environment.values.COPILOT_MODEL_SMART,
-            timeoutMs: environment.values.COPILOT_TIMEOUT_MS,
-            visionProtocol: environment.values.COPILOT_VISION_PROTOCOL,
-            visionBaseUrl: environment.values.COPILOT_VISION_BASE_URL,
-            visionApiKey: environment.values.COPILOT_VISION_API_KEY,
-            visionModel: environment.values.COPILOT_VISION_MODEL,
-          }),
-        },
-        DuplexCopilotService,
-      );
-    }
+    commerce.push(
+      DuplexOutboundService,
+      DuplexVoiceService,
+      DuplexAdminService,
+      DuplexAgentConsoleService,
+      {
+        provide: DUPLEX_COPILOT_PROVIDER,
+        useFactory: () => createCopilotProvider({
+          mode: environment.values.COPILOT_MODE,
+          baseUrl: environment.values.COPILOT_BASE_URL,
+          apiKey: environment.values.COPILOT_API_KEY,
+          modelFast: environment.values.COPILOT_MODEL_FAST,
+          modelSmart: environment.values.COPILOT_MODEL_SMART,
+          timeoutMs: environment.values.COPILOT_TIMEOUT_MS,
+          visionProtocol: environment.values.COPILOT_VISION_PROTOCOL,
+          visionBaseUrl: environment.values.COPILOT_VISION_BASE_URL,
+          visionApiKey: environment.values.COPILOT_VISION_API_KEY,
+          visionModel: environment.values.COPILOT_VISION_MODEL,
+        }),
+      },
+      DuplexCopilotService,
+      ...(environment.isWorker ? [DuplexSendWorker] : []),
+    );
   }
   if (!mockSandbox(environment)) return commerce;
   return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
@@ -168,11 +170,11 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineHoldController, OwnlineAdminHoldPlansController,
     OwnlinePcWebhookReceiver, OwnlinePcAppWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
     OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController,
-    OwnlineAdminHostingContributionController, OwnlineAdminShopPaymentController, OwnlineNumberPurchaseController,
+    OwnlineNumberPurchaseController,
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
     OwnlineAppDownloadController,
-    // White-label agent shop/domain/payment/buyer controllers are strictly disabled on NoonPing (self-operated only).
-    ...(!isDuplex ? [OwnlineAgentShopController, OwnlineAgentSelfServeController, OwnlineAgentHoldPlansController, OwnlineAgentRevenueController, OwnlineAgentShopPaymentController] : []),
+    // OwnLine-only white-label admin & agent controllers are strictly disabled on NoonPing (self-operated only).
+    ...(!isDuplex ? [OwnlineAdminHostingContributionController, OwnlineAdminShopPaymentController, OwnlineAgentShopController, OwnlineAgentSelfServeController, OwnlineAgentHoldPlansController, OwnlineAgentRevenueController, OwnlineAgentShopPaymentController] : []),
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   if (isDuplex) controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexCopilotController);
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;

@@ -270,10 +270,10 @@ function BuyersContent() {
       </tr>)}</tbody></table></div> : <Empty icon={Users} title={search.trim() ? L('没有匹配的买家', 'No buyers match your search') : L('还没有买家', 'No buyers yet')} />}
     </div>
     {phase === 'form' && target && <Modal title={L('调整买家余额', 'Adjust buyer balance')} desc={`${target.displayName} · ${target.email}`} onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={close}>{L('取消', 'Cancel')}</Button><Button disabled={busy || !validDelta || reason.trim().length < 2} onClick={review}>{L('查看并确认', 'Review change')}</Button></>}>
-      <div className="ol-stack"><Notice>{L('当前余额', 'Current balance')}: <strong>{target.balance.toLocaleString()}</strong></Notice>
+      <div className="ol-stack"><Notice>{L('当前余额', 'Current balance')}: <strong>{usd(target.balance)}</strong></Notice>
         <label className="ol-field"><span>{L('金额变动，美元（正数增加，负数扣减，最多 ±$1,000）', 'Change in USD (positive adds, negative subtracts, up to ±$1,000)')}</span><input className="ol-input" inputMode="decimal" value={delta} onChange={event => setDelta(event.target.value)} /></label>
         <label className="ol-field"><span>{L('原因', 'Reason')}</span><textarea className="ol-textarea" minLength={2} maxLength={200} value={reason} onChange={event => setReason(event.target.value)} /></label>
-        {validDelta && <Notice tone={afterBalance < 0 ? 'bad' : 'info'}>{L('确认后余额', 'Balance after confirmation')}: <strong>{afterBalance.toLocaleString()}</strong>{afterBalance < 0 && <span> · {L('余额不足，不能扣减到负数。', 'Insufficient balance; the balance cannot become negative.')}</span>}</Notice>}
+        {validDelta && <Notice tone={afterBalance < 0 ? 'bad' : 'info'}>{L('确认后余额', 'Balance after confirmation')}: <strong>{usd(afterBalance)}</strong>{afterBalance < 0 && <span> · {L('余额不足，不能扣减到负数。', 'Insufficient balance; the balance cannot become negative.')}</span>}</Notice>}
       </div>
     </Modal>}
     {phase === 'confirm' && target && operation && <Modal title={L('二次确认余额变动', 'Confirm balance change')} desc={`${target.displayName} · ${target.email}`} onClose={close} footer={<><Button variant="ghost" disabled={busy} onClick={editOperation}>{L('返回修改', 'Edit details')}</Button><Button disabled={busy || target.balance + operation.input.delta < 0} onClick={() => void execute()}>{busy ? L('处理中…', 'Working…') : error ? L('使用同一请求重试', 'Retry same request') : L('确认调整', 'Confirm adjustment')}</Button></>}>

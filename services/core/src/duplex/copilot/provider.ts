@@ -450,6 +450,16 @@ export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     timer.unref?.();
 
+    const isDeepSeek = (() => {
+      if (model.toLowerCase().includes('deepseek')) return true;
+      try {
+        const host = new URL(this.endpoint).hostname.toLowerCase();
+        return host === 'deepseek.com' || host.endsWith('.deepseek.com');
+      } catch {
+        return false;
+      }
+    })();
+
     let response: Response;
     try {
       response = await fetch(this.endpoint, {
@@ -463,6 +473,7 @@ export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
           model,
           temperature: 0.1,
           max_tokens: maxTokens,
+          ...(isDeepSeek ? { thinking: { type: 'disabled' } } : {}),
           response_format: { type: 'json_object' },
           messages,
         }),
@@ -742,7 +753,7 @@ export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
 
   async callBrief(request: CopilotCallBriefRequest): Promise<CopilotResult<DuplexCopilotModelCallBriefOutput>> {
     const messages = buildCallBriefPrompt(request);
-    const { rawContent, actualModel, usage } = await this.callChat(this.modelFast, messages, 950);
+    const { rawContent, actualModel, usage } = await this.callChat(this.modelFast, messages, 1200);
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(stripJsonFence(rawContent));

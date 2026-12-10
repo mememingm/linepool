@@ -9,8 +9,9 @@ const STALE_MINUTES = 15;
 const REMIND_MS = 6 * 60 * 60_000;
 
 type Watched = { id: string; external_account_id: string; auth_status: string; problem: string | null;
-  last_synced_at: Date | null; polling_paused_at: Date | null; shop_name: string };
-type State = 'OK' | 'AUTH' | 'STALE';
+  last_synced_at: Date | null; polling_paused_at: Date | null; shop_name: string;
+  missing_count: number; missing_leased_count: number; conflict_count: number };
+type State = 'OK' | 'AUTH' | 'STALE' | 'DRIFT';
 
 /**
  * Worker-only watch over the official shop's PinClode connection (2026-11-20). Syncing stops silently when PinClode
@@ -46,14 +47,23 @@ export class OwnlineConnectionWatch implements OnModuleInit, OnModuleDestroy {
 
   async tick() {
     const { rows } = await this.db.query<Watched>(`SELECT u.id,u.external_account_id,u.auth_status,u.problem,u.last_synced_at,u.polling_paused_at,
-        COALESCE(NULLIF(p.name,''),g.name) AS shop_name
-      FROM upstream_accounts u JOIN shops s ON s.agent_id=u.agent_id AND s.site_id=current_setting('app.site_id') AND s.kind='OFFICIAL' AND s.status='ACTIVE'
+        COALESCE(NULLIF(p.name,''),g.name) AS shop_name,
+        COALESCE((SELECT count(*)::int FROM pc_connection_issues i
+          WHERE i.connection_id=u.id AND i.kind='SOURCE_MISSING' AND i.resolved_at IS NULL),0) AS missing_count,
+        COALESCE((SELECT count(*)::int FROM pc_connection_issues i
+          JOIN ownline_leases l ON l.number_id=i.number_id AND l.status IN ('ACTIVE','HELD') AND l.hold_until>now()
+          WHERE i.connection_id=u.id AND i.kind='SOURCE_MISSING' AND i.resolved_at IS NULL),0) AS missing_leased_count,
+        COALESCE((SELECT count(*)::int FROM pc_connection_issues i
+          WHERE i.connection_id=u.id AND i.kind='ACCOUNT_CONFLICT' AND i.resolved_at IS NULL),0) AS conflict_count
+      FROM upstream_accounts u JOIN shops s ON s.connection_id=u.id AND s.site_id=current_setting('app.site_id') AND s.status='ACTIVE'
       JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
       WHERE u.provider='pingcode' AND u.status='ACTIVE' AND NOT u.historical_only`);
     for (const row of rows) {
+      const hasDrift = row.missing_count > 0 || row.conflict_count > 0;
       const state: State = row.polling_paused_at ? 'OK'
         : !['ACTIVE', 'REFRESHING'].includes(row.auth_status) ? 'AUTH'
-          : !row.last_synced_at || Date.now() - row.last_synced_at.getTime() > STALE_MINUTES * 60_000 ? 'STALE' : 'OK';
+          : !row.last_synced_at || Date.now() - row.last_synced_at.getTime() > STALE_MINUTES * 60_000 ? 'STALE'
+            : hasDrift ? 'DRIFT' : 'OK';
       const key = `connection_alert:${row.id}`;
       const { rows: [saved] } = await this.db.query<{ value: string }>('SELECT value FROM ownline_forward_worker_state WHERE key=$1', [key]);
       const [previous = 'OK', sentText = '0'] = (saved?.value ?? 'OK|0').split('|');
@@ -79,9 +89,17 @@ export class OwnlineConnectionWatch implements OnModuleInit, OnModuleDestroy {
         ? [`需要处理：${row.shop_name} 的 PinClode 授权已失效，短信停止同步`,
           [`${account} 的授权已失效（${row.problem ?? row.auth_status}），新短信不会再进入网站，买家也收不到验证码。`, '',
             `处理：打开 ${site}/agent ，点「通过 PinClode 登录」重新授权。授权后会自动补回期间的短信。`, '', `上次成功同步：${last}`].join('\n')]
-        : [`注意：${row.shop_name} 已超过 ${STALE_MINUTES} 分钟没有同步`,
-          [`${account} 超过 ${STALE_MINUTES} 分钟没有成功同步。可能是 PinClode 暂时不可用，或服务器 Worker 停了。`, '',
-            `上次成功同步：${last}`, `可以打开 ${site}/agent 查看连接状态。`].join('\n')];
+        : state === 'DRIFT'
+          ? [`上游号码异常：${row.shop_name} 检测到 ${row.missing_count} 个失联号码 / ${row.conflict_count} 个跨账号冲突`,
+            [`${account} 在最新同步中检测到上游号码漂移或冲突：`,
+              `- 上游失联号码 (SOURCE_MISSING)：${row.missing_count} 个（其中 ${row.missing_leased_count} 个在租/保号中！）`,
+              `- 跨账号迁移冲突 (ACCOUNT_CONFLICT)：${row.conflict_count} 个`,
+              '',
+              `处理：请立即打开 ${site}/admin/connections 与 ${site}/admin/numbers?upstreamHealth=ISSUE 核查，并对受影响买家执行换号或退款。`,
+              '', `上次成功同步：${last}`].join('\n')]
+          : [`注意：${row.shop_name} 已超过 ${STALE_MINUTES} 分钟没有同步`,
+            [`${account} 超过 ${STALE_MINUTES} 分钟没有成功同步。可能是 PinClode 暂时不可用，或服务器 Worker 停了。`, '',
+              `上次成功同步：${last}`, `可以打开 ${site}/agent 查看连接状态。`].join('\n')];
     const { email, chat } = this.targets;
     let delivered = false;
     if (email) await this.senders.sendMessage('EMAIL', email, null, row.shop_name, text, subject, undefined, false)

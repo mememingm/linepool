@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { Calendar, Coins, KeyRound, MessageSquareText, Send, Smartphone, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Ban, Calendar, CheckCircle2, Coins, KeyRound, MessageSquareText, Phone, Send, Smartphone, X } from 'lucide-react';
 import type { AnalyticsTz, OwnlineAdminUserDetail } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { IS_DUPLEX } from '../brand';
@@ -7,6 +7,7 @@ import { Button, formatPhone, formatTime, useLoad } from '../ui';
 import { Empty, Kpi, Panel, Pill, SkeletonRows, Track, type Tone } from '../console/kit';
 import { L } from '../i18n';
 import { usd } from '../money';
+import { VoiceNumberModal } from './DuplexAdmin';
 
 export const ANALYTICS_EVENT_LABEL: Record<string, [string, string]> = {
   page_view: ['浏览', 'Viewed'], cta_click: ['点击', 'Clicked'], area_select: ['选区号', 'Picked area'],
@@ -76,13 +77,17 @@ const ago = (iso: string | null) => {
 };
 
 /** Slide-over 360° drawer for a single user: balances, leased numbers, inbound/outbound SMS stats, and unified timeline. */
-export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, onGrant }: {
+export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', refreshKey = 0, onClose, onGrant, onToggleStatus, onChanged }: {
   userId: string;
   tz?: AnalyticsTz;
+  refreshKey?: number;
   onClose: () => void;
-  onGrant?: (target: { id: string; label: string; balance: number }) => void;
+  onGrant?: (target: { id: string; label: string; balance: number; disabled?: boolean }) => void;
+  onToggleStatus?: (target: { id: string; label: string; status: string }) => void;
+  onChanged?: () => void;
 }) {
-  const detail = useLoad(signal => api.adminUserDetail(userId, tz, signal), [userId, tz]);
+  const detail = useLoad(signal => api.adminUserDetail(userId, tz, signal), [userId, tz, refreshKey]);
+  const [voiceTarget, setVoiceTarget] = useState<{ numberId: string; phoneNumber: string; leaseId: string } | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -116,7 +121,12 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
           </div> : null}
         </div>
         <div className="ol-row" style={{ gap: 8, flex: 'none' }}>
-          {u && onGrant && u.shopId === null ? <Button size="sm" variant="ghost" onClick={() => onGrant({ id: u.id, label: `${u.publicNo} ${u.displayName}`, balance: u.balance })}><Coins size={13} aria-hidden="true" />{L('发赠送金', 'Grant bonus')}</Button> : null}
+          {u && onToggleStatus && (
+            <Button size="sm" variant={u.status === 'DISABLED' ? 'primary' : 'danger'} onClick={() => onToggleStatus({ id: u.id, label: `${u.publicNo} ${u.displayName}`, status: u.status })}>
+              {u.status === 'DISABLED' ? <><CheckCircle2 size={13} aria-hidden="true" />{L('解封账号', 'Enable')}</> : <><Ban size={13} aria-hidden="true" />{L('禁用账号', 'Disable')}</>}
+            </Button>
+          )}
+          {u && onGrant && u.shopId === null ? <Button size="sm" variant="ghost" disabled={u.status === 'DISABLED'} title={u.status === 'DISABLED' ? L('已禁用账号不能操作余额', 'Cannot adjust balance on disabled user') : undefined} onClick={() => onGrant({ id: u.id, label: `${u.publicNo} ${u.displayName}`, balance: u.balance, disabled: u.status === 'DISABLED' })}><Coins size={13} aria-hidden="true" />{L('余额调整', 'Adjust balance')}</Button> : null}
           <Button size="sm" variant="ghost" onClick={onClose} aria-label={L('关闭', 'Close')}><X size={15} aria-hidden="true" /></Button>
         </div>
       </div>
@@ -164,7 +174,7 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
                   const tip = `${day.day}: ${tags.length ? tags.join(' · ') : L('无活动', 'Inactive')}`;
                   return <div key={day.day} className="oa-cal-day" data-lv={lv} title={tip}>
                     <span>{day.day.slice(5)}</span>
-                    <span className="oa-cal-sub">{day.orders > 0 ? `$${day.orders}` : day.sms > 0 ? `${day.sms}m` : day.app && day.web ? 'W+A' : day.app ? 'A' : day.web ? 'W' : '·'}</span>
+                    <span className="oa-cal-sub">{day.orders > 0 ? L(`${day.orders} 单`, `${day.orders} ord`) : day.sms > 0 ? `${day.sms}m` : day.app && day.web ? 'W+A' : day.app ? 'A' : day.web ? 'W' : '·'}</span>
                   </div>;
                 })}
               </div>
@@ -174,14 +184,16 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
               desc={L('按在租优先排序，展示每个号码的收码量、额度消耗与健康度。', 'Active numbers first: SMS/codes received, quota burn and health.')} pad={false}>
               {!d.leases.length ? <Empty icon={Smartphone} title={L('还没有租过号码', 'No leased numbers yet')} />
                 : <div className="oc-table-wrap"><table className="ol-table"><thead><tr>
-                  <th>{L('号码', 'Number')}</th><th>{L('状态 / 健康度', 'Status / Health')}</th>
+                  <th>{L('号码', 'Number')}</th><th>{L('状态 / 档位 / SIP', 'Status / Tier / SIP')}</th>
                   <th style={{ textAlign: 'right' }}>{L('收信 / 验证码', 'SMS / Codes')}</th>
                   <th>{L('额度消耗', 'Quota')}</th><th>{L('服务分布', 'Services')}</th>
                   <th>{L('最后收码', 'Last SMS')}</th>
+                  {IS_DUPLEX && <th />}
                 </tr></thead><tbody>{d.leases.map(l => {
                   const st = LEASE_STATUS[l.status] ?? { label: l.status, tone: 'mute' as Tone };
                   const hl = LEASE_HEALTH[l.health];
                   const pct = l.quotaTotal && l.quotaUsed !== null ? Math.min(100, Math.round(l.quotaUsed / l.quotaTotal * 100)) : null;
+                  const upstreamBad = Boolean(l.sourceMissing || (l.resourceStatus && l.resourceStatus !== 'ONLINE' && l.resourceStatus !== 'LOCAL'));
                   return <tr key={l.id}>
                     <td>
                       <span className="oc-num">{formatPhone(l.number)}</span>
@@ -191,6 +203,11 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                         <Pill tone={st.tone}>{st.label}</Pill>
                         <Pill tone={hl.tone}>{hl.label}</Pill>
+                        {IS_DUPLEX && l.capabilityTier && <Pill tone={l.capabilityTier === 'VOICE' ? 'ok' : 'seal'}>{l.capabilityTier}</Pill>}
+                        {upstreamBad && <Pill tone="bad">{l.sourceMissing ? L('上游已移除', 'Missing') : L(`上游 ${l.resourceStatus}`, `${l.resourceStatus}`)}</Pill>}
+                        {IS_DUPLEX && l.sipRevokePending && <Pill tone="warn">{L('SIP 待吊销', 'SIP pending')}</Pill>}
+                        {IS_DUPLEX && !l.sipRevokePending && l.sipRevokedAt && <Pill tone="mute">{L('SIP 已吊销', 'SIP revoked')}</Pill>}
+                        {IS_DUPLEX && !l.sipRevokePending && !l.sipRevokedAt && l.capabilityTier === 'VOICE' && l.status === 'ACTIVE' && <Pill tone="ok">{L('SIP 可用', 'SIP active')}</Pill>}
                       </div>
                     </td>
                     <td className="oc-mono" style={{ textAlign: 'right' }}>
@@ -207,6 +224,13 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
                       {l.topServices.length ? l.topServices.map(s => `${s.service}×${s.count}`).join(' · ') : <span className="ol-muted">—</span>}
                     </td>
                     <td title={l.lastSmsAt ? formatTime(l.lastSmsAt) : undefined}>{ago(l.lastSmsAt)}</td>
+                    {IS_DUPLEX && <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {l.numberId && (l.capabilityTier === 'VOICE' || l.sipRevokePending || l.sipRevokedAt) && (
+                        <Button size="sm" variant="quiet" onClick={() => setVoiceTarget({ numberId: l.numberId!, phoneNumber: l.number, leaseId: l.id })}>
+                          <Phone size={12} aria-hidden="true" />SIP
+                        </Button>
+                      )}
+                    </td>}
                   </tr>;
                 })}</tbody></table></div>}
             </Panel>
@@ -237,5 +261,7 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', onClose, o
             </Panel>
           </>}
     </aside>
+    {voiceTarget && <VoiceNumberModal numberId={voiceTarget.numberId} phoneNumber={voiceTarget.phoneNumber} leaseId={voiceTarget.leaseId}
+      onClose={() => setVoiceTarget(null)} onDone={() => { detail.reload(); onChanged?.(); }} />}
   </div>;
 }

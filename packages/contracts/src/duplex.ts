@@ -28,7 +28,7 @@ export const duplexCapabilityChoiceShape = {
 
 // ---------------------------------------------------------------- sending (session, Idempotency-Key on POST)
 export const duplexOutboundStatusSchema = z.enum(['PENDING', 'SUBMITTING', 'QUEUED', 'SENDING', 'SENT', 'DELIVERED',
-  'UNDELIVERABLE', 'FAILED', 'UNCERTAIN']);
+  'UNDELIVERABLE', 'FAILED', 'UNCERTAIN', 'CANCELLED']);
 export type DuplexOutboundStatus = z.infer<typeof duplexOutboundStatusSchema>;
 export const duplexMessageKindSchema = z.enum(['SMS', 'MMS']);
 export type DuplexMessageKind = z.infer<typeof duplexMessageKindSchema>;
@@ -131,12 +131,22 @@ export type DuplexThreads = z.infer<typeof duplexThreadsSchema>;
 // ---------------------------------------------------------------- admin (session + ADMIN role)
 /** GET/PUT /api/duplex/admin/settings */
 export const duplexAdminSettingsSchema = z.object({
-  sendEnabled: z.boolean(), updatedAt: timestamp, updatedBy: z.string().nullable(),
+  sendEnabled: z.boolean(),
+  voiceEnabled: z.boolean(),
+  copilotEnabled: z.boolean(),
+  updatedAt: timestamp,
+  updatedBy: z.string().nullable(),
 });
 export type DuplexAdminSettings = z.infer<typeof duplexAdminSettingsSchema>;
 export const duplexAdminSettingsInputSchema = z.strictObject({
-  sendEnabled: z.boolean(), reason: z.string().trim().min(3).max(200),
-});
+  sendEnabled: z.boolean().optional(),
+  voiceEnabled: z.boolean().optional(),
+  copilotEnabled: z.boolean().optional(),
+  reason: z.string().trim().min(3).max(200),
+}).refine(
+  value => value.sendEnabled !== undefined || value.voiceEnabled !== undefined || value.copilotEnabled !== undefined,
+  { message: 'At least one switch must be provided' },
+);
 export type DuplexAdminSettingsInput = z.infer<typeof duplexAdminSettingsInputSchema>;
 
 /** Status groups shown to administrators. */
@@ -145,6 +155,8 @@ export type DuplexAdminSendGroup = z.infer<typeof duplexAdminSendGroupSchema>;
 /** GET /api/duplex/admin/stats — "today" uses the site time zone. */
 export const duplexAdminSendStatsSchema = z.object({
   sendEnabled: z.boolean(),
+  voiceEnabled: z.boolean().optional(),
+  copilotEnabled: z.boolean().optional(),
   today: z.object({ total: z.number().int(), inFlight: z.number().int(), delivered: z.number().int(), sent: z.number().int(),
     failed: z.number().int(), uncertain: z.number().int() }),
   /** Oldest first, one row per local day, the last 14 days including today. */
@@ -167,11 +179,80 @@ export const duplexAdminOutboundSchema = z.object({
   id: uuid, createdAt: timestamp, updatedAt: timestamp, status: duplexOutboundStatusSchema, group: duplexAdminSendGroupSchema,
   errorCode: z.string().nullable(), attempts: z.number().int(), providerMessageId: z.string().nullable(),
   from: z.string(), to: z.string(), content: z.string(),
+  messageKind: duplexMessageKindSchema.optional(),
+  mediaType: duplexMmsMediaTypeSchema.nullable().optional(),
+  mmsSubject: z.string().nullable().optional(),
+  attachments: z.array(duplexMmsAttachmentSchema).optional(),
+  mediaUrls: z.array(z.string()).optional(),
+  stopped: z.boolean().optional(),
   buyer: z.object({ id: uuid, publicNo: z.string(), displayName: z.string(), email: z.string() }),
 });
 export type DuplexAdminOutbound = z.infer<typeof duplexAdminOutboundSchema>;
 export const duplexAdminOutboundPageSchema = z.object({ items: z.array(duplexAdminOutboundSchema), nextCursor: z.string().nullable() });
 export type DuplexAdminOutboundPage = z.infer<typeof duplexAdminOutboundPageSchema>;
+
+/** POST /api/duplex/admin/sms/:id/retry ; POST /api/duplex/admin/sms/:id/cancel */
+export const duplexAdminSmsActionInputSchema = z.strictObject({
+  reason: z.string().trim().min(2).max(300).optional(),
+});
+export type DuplexAdminSmsActionInput = z.infer<typeof duplexAdminSmsActionInputSchema>;
+export const duplexAdminSmsActionResultSchema = z.object({
+  id: uuid,
+  status: duplexOutboundStatusSchema,
+  errorCode: z.string().nullable(),
+});
+export type DuplexAdminSmsActionResult = z.infer<typeof duplexAdminSmsActionResultSchema>;
+
+/** Admin SIP / Voice Ops: GET /api/duplex/admin/voice/numbers/:id ; POST .../force-revoke|suspend|resume */
+export const duplexAdminVoiceClientSchema = z.object({
+  clientId: z.string(),
+  label: z.string().optional(),
+  sipUsername: z.string(),
+  enabled: z.boolean(),
+  inbound: z.boolean(),
+  outbound: z.boolean(),
+  suspended: z.boolean(),
+  effectiveSuspended: z.boolean(),
+  activeCalls: z.number().int().nonnegative(),
+  createdAt: z.string().nullable().optional(),
+});
+export type DuplexAdminVoiceClient = z.infer<typeof duplexAdminVoiceClientSchema>;
+export const duplexAdminVoiceLeaseStateSchema = z.object({
+  leaseId: uuid,
+  userId: uuid,
+  userPublicNo: z.string(),
+  userEmail: z.string(),
+  userStatus: z.string(),
+  numberId: uuid,
+  phoneNumber: z.string(),
+  leaseStatus: z.enum(['ACTIVE', 'HELD', 'RELEASED']),
+  capabilityTier: duplexCapabilityCodeSchema,
+  expiresAt: timestamp,
+  holdUntil: timestamp,
+  sipRevokedAt: timestamp.nullable(),
+  sipRevokeRetryAt: timestamp.nullable(),
+  sipRevokeAttempts: z.number().int().nonnegative(),
+  sipRevokeOutcome: z.string().nullable(),
+  clientId: z.string(),
+  liveClient: duplexAdminVoiceClientSchema.nullable().optional(),
+});
+export type DuplexAdminVoiceLeaseState = z.infer<typeof duplexAdminVoiceLeaseStateSchema>;
+export const duplexAdminVoiceNumberStatusSchema = z.object({
+  numberId: uuid,
+  phoneNumber: z.string(),
+  sourceMissing: z.boolean(),
+  resourceStatus: z.string(),
+  voiceEnabled: z.boolean(),
+  leases: z.array(duplexAdminVoiceLeaseStateSchema),
+  liveClients: z.array(duplexAdminVoiceClientSchema),
+  carrierError: z.string().nullable(),
+});
+export type DuplexAdminVoiceNumberStatus = z.infer<typeof duplexAdminVoiceNumberStatusSchema>;
+export const duplexAdminVoiceActionInputSchema = z.strictObject({
+  reason: z.string().trim().min(3).max(300),
+  leaseId: uuid.optional(),
+});
+export type DuplexAdminVoiceActionInput = z.infer<typeof duplexAdminVoiceActionInputSchema>;
 
 /** GET /api/duplex/admin/tiers — every active shop with its tier prices. */
 export const duplexAdminTierShopSchema = z.object({
@@ -205,6 +286,11 @@ export const duplexAgentOutboundSchema = z.object({
   status: duplexOutboundStatusSchema, group: duplexAdminSendGroupSchema,
   errorCode: z.string().nullable(), attempts: z.number().int(), providerMessageId: z.string().nullable(),
   from: z.string(), to: z.string(), content: z.string(),
+  messageKind: duplexMessageKindSchema.optional(),
+  mediaType: duplexMmsMediaTypeSchema.nullable().optional(),
+  mmsSubject: z.string().nullable().optional(),
+  attachments: z.array(duplexMmsAttachmentSchema).optional(),
+  mediaUrls: z.array(z.string()).optional(),
   buyer: z.object({ id: uuid, publicNo: z.string(), displayName: z.string() }),
 });
 export type DuplexAgentOutbound = z.infer<typeof duplexAgentOutboundSchema>;

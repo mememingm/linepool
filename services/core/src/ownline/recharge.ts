@@ -531,8 +531,10 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const clauses = ['r.sales_storefront_id=$1'];
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
     if (input.status) add('r.status=?', input.status);
-    if (input.channel === 'STRIPE') clauses.push("upper(r.payment_method)='STRIPE'");
-    if (input.channel === 'USDT') clauses.push("upper(r.payment_method) LIKE '%USDT%'");
+    const channel = input.channel ?? input.paymentMethod;
+    if (channel === 'STRIPE') clauses.push("upper(r.payment_method)='STRIPE'");
+    if (channel === 'USDT') clauses.push("upper(r.payment_method) LIKE '%USDT%'");
+    const onlyReview = input.onlyReview === 'true' || input.manualReview === 'true';
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
       values.push(search);
@@ -550,7 +552,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const unsignedStates = "('pending','expired','paid_awaiting_callback')";
       const lastError = `CASE WHEN ${signedCompletion} AND r.last_error='PAYMENT_STATE_AFTER_SUCCESS'
         AND ${providerState} IN ${unsignedStates} THEN NULL ELSE r.last_error END`;
-      if (input.onlyReview === 'true') {
+      if (onlyReview) {
         clauses.push(`(ex.has_open_exception OR r.status IN ('PAID_UNCREDITED','REFUNDED') OR (${lastError}) IS NOT NULL)`);
       }
       const where = clauses.join(' AND ');
@@ -561,7 +563,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
             AND (r.status<>'SUCCEEDED' OR e.kind NOT IN ('PAID_UNCREDITED','PAYMENT_CREATE_OUTCOME_UNKNOWN'))
             AND (${signedCompletion} AND e.kind='PAYMENT_STATE_AFTER_SUCCESS'
               AND e.details->>'notificationState' IS NULL AND e.details->>'state' IN ${unsignedStates}) IS NOT TRUE) ex ON true`;
-      const { rows: [count] } = await client.query<{ total: number }>(`SELECT count(*)::int AS total ${input.onlyReview === 'true' ? listFrom : from} WHERE ${where}`, values);
+      const { rows: [count] } = await client.query<{ total: number }>(`SELECT count(*)::int AS total ${onlyReview ? listFrom : from} WHERE ${where}`, values);
       const { rows } = await client.query<AdminRechargeRecordRow>(`SELECT r.id,r.order_number AS "orderNumber",r.currency,
         r.fraction_digits AS "fractionDigits",r.amount_minor::float8 AS "amountMinor",r.points,r.status,
         r.payment_method AS "paymentMethod",r.provider_transaction_id AS "providerTransactionId",
@@ -578,6 +580,40 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         paidAt: row.paidAt?.toISOString() ?? null, creditedAt: row.creditedAt?.toISOString() ?? null,
         cardFee: cardFeeMeta ? cardFeeOf(cardFeeMeta) : null }));
       return { data, pagination: pagination(input, count!.total) };
+    });
+  }
+
+  /** Audited resolution of open `point_exceptions` manual review flags on a recharge order. */
+  async resolveManualReview(actorId: string, rechargeOrderId: string, note: string) {
+    return this.db.transaction(async client => {
+      const { rows: [order] } = await client.query<{ id: string; order_number: string; status: string; last_error: string | null }>(
+        `SELECT id,order_number,status,last_error FROM recharge_orders
+          WHERE id=$1 AND sales_storefront_id=$2 FOR UPDATE`,
+        [rechargeOrderId, this.environment.siteId]);
+      if (!order) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
+      const { rows: openExceptions } = await client.query<{ id: string; kind: string }>(
+        `SELECT id,kind FROM point_exceptions WHERE recharge_order_id=$1 AND status='OPEN' FOR UPDATE`,
+        [rechargeOrderId]);
+      if (openExceptions.length > 0) {
+        await client.query(
+          `UPDATE point_exceptions SET status='RESOLVED',reason=$2,resolved_by=$3,resolved_at=now(),updated_at=now()
+            WHERE recharge_order_id=$1 AND status='OPEN'`,
+          [rechargeOrderId, note, actorId]);
+      }
+      if (order.status === 'SUCCEEDED' && order.last_error) {
+        await client.query(`UPDATE recharge_orders SET last_error=NULL WHERE id=$1`, [rechargeOrderId]);
+      }
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'OWNLINE_RECHARGE_REVIEW_RESOLVE',$2,$3,$4::jsonb,$5::jsonb)`, [
+        actorId, rechargeOrderId, note,
+        JSON.stringify({ orderNumber: order.order_number, status: order.status, lastError: order.last_error, openExceptions }),
+        JSON.stringify({ resolvedCount: openExceptions.length }),
+      ]);
+      return {
+        orderId: rechargeOrderId,
+        resolvedCount: openExceptions.length,
+        manualReview: order.status === 'PAID_UNCREDITED',
+      };
     });
   }
 

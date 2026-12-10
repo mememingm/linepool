@@ -154,12 +154,21 @@ export class PcConnections {
       ? `, (SELECT owner.public_no::text FROM ownline_leases l JOIN users owner ON owner.id=l.user_id
           WHERE l.number_id=p.number_id AND l.status IN ('ACTIVE','HELD') LIMIT 1) AS owner_public_no`
       : '';
+    const isDuplex = this.environment.siteId === 'duplex';
+    const mmsColumns = isDuplex
+      ? `, om.message_kind, om.mms_subject, om.media_type, om.attachments`
+      : '';
+    const mmsJoin = isDuplex
+      ? ` LEFT JOIN ownline_messages om ON om.provider=p.provider AND om.external_message_id=p.external_message_id`
+      : '';
     const filterValues = [connection.id, user.agentId, input.numberId ?? null, connection.provider, search, searchDigits];
     const [{ rows: [count] }, { rows }] = await Promise.all([
       this.db.query<{ total: number }>(`SELECT count(*)::int AS total FROM provider_message_receipts r WHERE ${whereSql}`, filterValues),
       this.db.query<{ external_message_id: string; number_id: string; normalized_payload: {
         phoneNumber: string; sender: string; content: string; code: string | null; occurredAt: string }; connection_read_at: Date | null;
-        delivery_outcome: PcMessage['deliveryOutcome']; attempt_status: PcMessage['deliveryOutcome']; owner_public_no?: string | null }>(
+        delivery_outcome: PcMessage['deliveryOutcome']; attempt_status: PcMessage['deliveryOutcome']; owner_public_no?: string | null;
+        message_kind?: 'SMS' | 'MMS' | null; mms_subject?: string | null; media_type?: string | null;
+        attachments?: Array<{ mediaId: string; fileName: string; contentType: string; bytes: number }> | null }>(
         `WITH paged AS (
            SELECT r.provider,r.external_message_id,r.number_id,r.connection_id,r.normalized_payload,r.connection_read_at
            FROM provider_message_receipts r
@@ -171,18 +180,37 @@ export class PcConnections {
            (SELECT d.outcome FROM shop_message_deliveries d WHERE d.provider=p.provider
               AND d.external_message_id=p.external_message_id AND d.connection_id=p.connection_id LIMIT 1) delivery_outcome,
            (SELECT at.status FROM shop_delivery_attempts at WHERE at.provider=p.provider
-              AND at.external_message_id=p.external_message_id AND at.connection_id=p.connection_id LIMIT 1) attempt_status${ownerColumn}
-         FROM paged p
+              AND at.external_message_id=p.external_message_id AND at.connection_id=p.connection_id LIMIT 1) attempt_status${ownerColumn}${mmsColumns}
+         FROM paged p${mmsJoin}
          ORDER BY (p.normalized_payload->>'occurredAt') DESC,p.external_message_id DESC`,
         [...filterValues, input.pageSize, (input.page - 1) * input.pageSize]),
     ]);
     const totalItems = count?.total ?? 0;
-    return { data: rows.map((row): PcMessage => ({ id: row.external_message_id, numberId: row.number_id,
-      phoneNumber: row.normalized_payload.phoneNumber, sender: row.normalized_payload.sender, body: row.normalized_payload.content,
-      verificationCode: leaseFamily ? matchOwnlineCode(row.normalized_payload.content)?.code ?? null : row.normalized_payload.code,
-      receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null,
-      deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null,
-      ...(leaseFamily ? { ownerPublicNo: row.owner_public_no === null || row.owner_public_no === undefined ? null : `U${row.owner_public_no}` } : {}) })),
+    return { data: rows.map((row): PcMessage => {
+      const mmsKind = row.message_kind === 'MMS' ? 'MMS' : undefined;
+      const attachments = Array.isArray(row.attachments)
+        ? row.attachments
+          .filter(a => a && typeof a === 'object' && typeof a.mediaId === 'string')
+          .map(a => ({
+            mediaId: a.mediaId,
+            fileName: typeof a.fileName === 'string' ? a.fileName : 'attachment',
+            contentType: typeof a.contentType === 'string' ? a.contentType : 'application/octet-stream',
+            bytes: typeof a.bytes === 'number' && Number.isFinite(a.bytes) ? Math.max(0, Math.round(a.bytes)) : 0,
+          }))
+        : undefined;
+      return {
+        id: row.external_message_id, numberId: row.number_id,
+        phoneNumber: row.normalized_payload.phoneNumber, sender: row.normalized_payload.sender, body: row.normalized_payload.content,
+        verificationCode: leaseFamily ? matchOwnlineCode(row.normalized_payload.content)?.code ?? null : row.normalized_payload.code,
+        receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null,
+        deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null,
+        ...(leaseFamily ? { ownerPublicNo: row.owner_public_no === null || row.owner_public_no === undefined ? null : `U${row.owner_public_no}` } : {}),
+        ...(isDuplex ? {
+          messageKind: mmsKind ?? 'SMS',
+          ...(mmsKind === 'MMS' ? { mmsSubject: row.mms_subject ?? null, mediaType: row.media_type ?? null, attachments: attachments ?? [] } : {}),
+        } : {}),
+      };
+    }),
       pagination: { page: input.page, pageSize: input.pageSize, totalItems, totalPages: Math.ceil(totalItems / input.pageSize) } };
   }
   /** Imported messages per calendar day in `timeZone` for the last `days` days (oldest first, zero days included). */
@@ -204,11 +232,14 @@ export class PcConnections {
         AND external_message_id=ANY($3::text[]) AND connection_read_at IS NULL`, [connection.id, user.agentId, ids, connection.provider]);
     return { changed: result.rowCount ?? 0 };
   }
-  async wait(user: User, sessionToken: string, input: { numberId: string | null; waiting: boolean }) {
+  async wait(user: User, sessionToken: string, input: { numberId: string | null; waiting: boolean; expectedWaitingUntil?: string | null }) {
     this.requireModule();
     const connection = (await this.own(user))!;
     if (!input.waiting) {
-      await this.db.query('DELETE FROM pc_wait_demands WHERE connection_id=$1 AND session_hash=$2', [connection.id, digest(sessionToken)]);
+      // A newer wait may have replaced the one this stop was scheduled for; the deadline is its version.
+      await this.db.query(`DELETE FROM pc_wait_demands WHERE connection_id=$1 AND session_hash=$2
+        AND ($3::timestamptz IS NULL OR date_trunc('milliseconds',waiting_until)=date_trunc('milliseconds',$3::timestamptz))`,
+      [connection.id, digest(sessionToken), input.expectedWaitingUntil ?? null]);
       return { waitingUntil: null };
     }
     if (!this.environment.isModuleEnabled(this.environment.product) || !connection.enabled_capabilities.includes(this.environment.product)) {
@@ -225,7 +256,7 @@ export class PcConnections {
         if (!number.rowCount) throw new ApiFailure(404, 'PC_NUMBER_UNAVAILABLE', 'Number is missing, unavailable, or its finite provider resource has expired');
       }
       const { rows: [saved] } = await client.query<{ waiting_until: Date }>(`INSERT INTO pc_wait_demands(connection_id,session_hash,number_id,waiting_until)
-        VALUES($1,$2,$3,now()+$4*interval '1 second') ON CONFLICT(connection_id,session_hash) DO UPDATE
+        VALUES($1,$2,$3,date_trunc('milliseconds',now()+$4*interval '1 second')) ON CONFLICT(connection_id,session_hash) DO UPDATE
           SET number_id=EXCLUDED.number_id,waiting_until=EXCLUDED.waiting_until RETURNING waiting_until`,
       [connection.id, digest(sessionToken), input.numberId, this.environment.values.PC_WAIT_SECONDS]);
       await client.query('UPDATE upstream_accounts SET next_poll_at=LEAST(COALESCE(next_poll_at,now()),now()) WHERE id=$1', [connection.id]);
@@ -333,14 +364,81 @@ export class PcConnections {
       LEFT JOIN agents g ON g.id=ua.agent_id LEFT JOIN users u ON u.id=g.user_id
       WHERE ua.storefront_id=$1 AND NOT ua.historical_only
       ORDER BY ua.owner_kind DESC,ua.created_at,ua.id`, [this.environment.siteId]);
-    return rows.map(row => ({ ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
-      pollingPauseReason: row.polling_pause_reason, agentName: row.agent_name }));
+    type IssueRow = {
+      connection_id: string; number_id: string; phone_number: string;
+      kind: 'SOURCE_MISSING' | 'SOURCE_UNAVAILABLE' | 'RESOURCE_EXPIRED' | 'ACCOUNT_CONFLICT';
+      first_seen_at: Date; last_seen_at: Date; details?: unknown;
+    };
+    const issueMap = new Map<string, Array<{
+      connectionId: string; numberId: string; phoneNumber: string;
+      kind: IssueRow['kind']; firstSeenAt: string; lastSeenAt: string; details?: unknown;
+    }>>();
+    if (rows.length) {
+      const ids = rows.map(r => r.id);
+      let issueRows: IssueRow[] = [];
+      try {
+        const res = await this.db.query<IssueRow>(`SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at,i.details
+          FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id
+          WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
+          ORDER BY i.last_seen_at DESC,n.phone_number ASC`, [ids]);
+        issueRows = res.rows;
+      } catch (err) {
+        if ((err as { code?: string })?.code !== '42703') throw err;
+        const res = await this.db.query<IssueRow>(`SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at
+          FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id
+          WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
+          ORDER BY i.last_seen_at DESC,n.phone_number ASC`, [ids]);
+        issueRows = res.rows;
+      }
+      for (const issue of issueRows) {
+        const list = issueMap.get(issue.connection_id) ?? [];
+        list.push({
+          connectionId: issue.connection_id,
+          numberId: issue.number_id,
+          phoneNumber: issue.phone_number,
+          kind: issue.kind,
+          firstSeenAt: issue.first_seen_at.toISOString(),
+          lastSeenAt: issue.last_seen_at.toISOString(),
+          ...(issue.details !== undefined ? { details: issue.details } : {}),
+        });
+        issueMap.set(issue.connection_id, list);
+      }
+    }
+    return rows.map(row => {
+      const openIssues = issueMap.get(row.id) ?? [];
+      return {
+        ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
+        pollingPauseReason: row.polling_pause_reason,
+        agentName: row.agent_name,
+        openIssues,
+        openIssueCount: openIssues.length,
+      };
+    });
   }
   async requestPoll(id: string) {
     this.requireModule();
-    const result = await this.db.query(`UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only`, [id, this.environment.siteId, this.environment.pcProvider]);
-    if (!result.rowCount) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
-    return { requested: true };
+    return this.db.transaction(async client => {
+      const { rows: [conn] } = await client.query<{ id: string; provider: string }>(
+        `UPDATE upstream_accounts SET next_poll_at=now()
+          WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only
+          RETURNING id,provider`, [id, this.environment.siteId, this.environment.pcProvider]);
+      if (!conn) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
+      let queuedSnapshot = false;
+      if (this.environment.product === 'NUMBER_LEASE') {
+        const { rowCount: pending } = await client.query(
+          `SELECT 1 FROM provider_sync_tasks WHERE provider=$1 AND scope_kind='ACCOUNT'
+            AND upstream_account_id=$2 AND external_project_id IS NULL AND status IN ('PENDING','RUNNING')`,
+          [conn.provider, conn.id]);
+        if (!pending) {
+          await client.query(
+            `INSERT INTO provider_sync_tasks(provider,scope_kind,upstream_account_id,external_project_id,mode,status)
+              VALUES($1,'ACCOUNT',$2,NULL,'MANUAL','PENDING')`,
+            [conn.provider, conn.id]);
+          queuedSnapshot = true;
+        }
+      }
+      return { requested: true, queuedSnapshot };
+    });
   }
   /** Clears only the resumable scan cursor; completedThrough stays so old messages are not re-evaluated. */
   async resetMessageCheckpoint(actorId: string, id: string, reason: string) {

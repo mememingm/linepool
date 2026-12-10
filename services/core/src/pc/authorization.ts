@@ -21,6 +21,10 @@ export class PcAuthorization {
     if (this.environment.values.PC_MODE === 'mock') this.provider.requireSandbox();
   }
   private get stateCookie() { return `${this.environment.cookieName}_pc_state`; }
+  private get returnCookie() { return `${this.environment.cookieName}_pc_ret`; }
+  private safeReturnPath(raw: unknown): '/admin' | '/agent' {
+    return raw === '/admin' ? '/admin' : '/agent';
+  }
   private cookieOptions(response?: Response): CookieOptions {
     const https = response?.req?.secure === true;
     return { httpOnly: true, secure: this.environment.values.NODE_ENV === 'production' || https, sameSite: 'lax', path: '/api/pc' };
@@ -46,16 +50,18 @@ export class PcAuthorization {
     if (this.environment.values.PC_MODE === 'mock' && callback !== `${this.environment.values.WEB_ORIGIN}/api/pc/auth/callback`) {
       throw new ApiFailure(503, 'PC_CALLBACK_MISCONFIGURED', 'Mock callback must use this frontend origin at /api/pc/auth/callback');
     }
+    const storedPurpose = input.purpose === 'ADMIN_LOGIN' ? 'AGENT_LOGIN' : input.purpose;
+    const returnPath: '/admin' | '/agent' = input.purpose === 'ADMIN_LOGIN' || input.returnTo === '/admin' ? '/admin' : '/agent';
     const session = await this.authentication.getSession(request);
     let expected: ConnectionRow | undefined;
-    if (input.purpose === 'SELF_SERVICE') {
+    if (storedPurpose === 'SELF_SERVICE') {
       if (session?.user.role !== 'ADMIN') throw new ApiFailure(403, 'ADMIN_REQUIRED', 'Administrator access is required to authorize the self-service connection');
       const result = await this.db.query<ConnectionRow>(`SELECT * FROM upstream_accounts WHERE storefront_id=$1
         AND owner_kind='SELF_SERVICE' AND NOT historical_only AND provider=$3 AND external_account_id=$2`,
       [this.environment.siteId, this.environment.selfServiceExternalAccountId, this.environment.pcProvider]);
       expected = result.rows[0];
       if (!expected) throw new ApiFailure(503, 'PC_SELF_SERVICE_NOT_CONFIGURED', 'A separate self-service account for the selected provider must be provisioned before authorization');
-    } else if (input.purpose === 'REAUTHORIZE') {
+    } else if (storedPurpose === 'REAUTHORIZE') {
       if (!session || session.user.authKind !== 'PINCLODE' || !session.user.agentId) throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'PinClode agent login is required');
       const result = await this.db.query<ConnectionRow>(`SELECT * FROM upstream_accounts WHERE agent_id=$1 AND storefront_id=$2
         AND owner_kind='AGENT' AND NOT historical_only`, [session.user.agentId, this.environment.siteId]);
@@ -70,8 +76,8 @@ export class PcAuthorization {
     await this.db.transaction(async client => {
       if (this.environment.values.PC_MODE === 'mock') await this.provider.ensureFixtures(client);
       const values = [digest(state), digest(browser), this.environment.siteId,
-        this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, callback, input.purpose,
-        input.purpose === 'AGENT_LOGIN' ? null : session!.user.id, expected?.id ?? null, expected?.subject ?? null,
+        this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, callback, storedPurpose,
+        storedPurpose === 'AGENT_LOGIN' ? null : session!.user.id, expected?.id ?? null, expected?.subject ?? null,
         expected?.external_account_id ?? null, expiresAt];
       if (verifier) await client.query(`INSERT INTO pc_auth_states(state_hash,browser_hash,site_id,application_id,issuer,callback_url,purpose,
         requested_user_id,expected_connection_id,expected_subject,expected_external_account_id,expires_at,code_verifier)
@@ -80,7 +86,9 @@ export class PcAuthorization {
         requested_user_id,expected_connection_id,expected_subject,expected_external_account_id,expires_at)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, values);
     });
-    response.cookie(this.stateCookie, browser, { ...this.cookieOptions(response), expires: expiresAt });
+    const opts = { ...this.cookieOptions(response), expires: expiresAt };
+    response.cookie(this.stateCookie, browser, opts);
+    response.cookie(this.returnCookie, returnPath, opts);
     return { authorizeUrl: verifier ? this.http.authorizeUrl(state, verifier)
       : `${this.environment.values.WEB_ORIGIN}/api/pc/mock/authorize?state=${state}` };
   }
@@ -107,9 +115,10 @@ export class PcAuthorization {
     });
   }
   async callback(request: Request, response: Response, stateValue: string, code: string) {
+    const cookies: Record<string, unknown> = request.cookies ?? {};
+    const returnPath = this.safeReturnPath(cookies[this.returnCookie]);
     try {
       this.requireAuthorization();
-      const cookies: Record<string, unknown> = request.cookies ?? {};
       const browser = cookies[this.stateCookie];
       if (typeof browser !== 'string' || !/^[a-f0-9]{64}$/.test(stateValue)
         || (this.environment.values.PC_MODE === 'mock' ? !/^[a-f0-9]{64}$/.test(code) : !code || code.length > 4096 || /[\r\n]/.test(code))) {
@@ -204,14 +213,16 @@ export class PcAuthorization {
       if (result.error) throw new ApiFailure(401, result.error, 'PinClode authorization was not accepted');
       if (result.user) await this.authentication.issueSession(result.user, response);
       response.clearCookie(this.stateCookie, this.cookieOptions(response));
-      response.redirect(303, `${this.environment.values.WEB_ORIGIN}/agent`);
+      response.clearCookie(this.returnCookie, this.cookieOptions(response));
+      response.redirect(303, `${this.environment.values.WEB_ORIGIN}${returnPath}`);
     } catch (failure) {
       response.clearCookie(this.stateCookie, this.cookieOptions(response));
+      response.clearCookie(this.returnCookie, this.cookieOptions(response));
       const payload = failure instanceof ApiFailure ? failure.getResponse() : null;
       const errorCode = typeof payload === 'object' && payload !== null && 'error' in payload
         && typeof payload.error === 'object' && payload.error !== null && 'code' in payload.error && typeof payload.error.code === 'string'
         ? payload.error.code : failure instanceof PcHttpFailure ? failure.reason : 'PC_AUTH_FAILED';
-      response.redirect(303, `${this.environment.values.WEB_ORIGIN}/agent?authError=${encodeURIComponent(errorCode)}`);
+      response.redirect(303, `${this.environment.values.WEB_ORIGIN}${returnPath}?authError=${encodeURIComponent(errorCode)}`);
     }
   }
 }

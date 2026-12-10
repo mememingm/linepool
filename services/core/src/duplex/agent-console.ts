@@ -6,6 +6,9 @@ import {
   type DuplexAgentOutboundPage,
   type DuplexAgentOutboundQuery,
   type DuplexAgentSendStats,
+  type DuplexMessageKind,
+  type DuplexMmsAttachment,
+  type DuplexMmsMediaType,
   type DuplexOutboundStatus,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
@@ -20,12 +23,34 @@ const GROUP_STATUSES: Record<DuplexAdminSendGroup, DuplexOutboundStatus[]> = {
   IN_FLIGHT: ['PENDING', 'SUBMITTING', 'QUEUED', 'SENDING'],
   SENT: ['SENT'],
   DELIVERED: ['DELIVERED'],
-  FAILED: ['FAILED', 'UNDELIVERABLE'],
+  FAILED: ['FAILED', 'UNDELIVERABLE', 'CANCELLED'],
   UNCERTAIN: ['UNCERTAIN'],
 };
 
 function groupOf(status: DuplexOutboundStatus): DuplexAdminSendGroup {
-  return (Object.keys(GROUP_STATUSES) as DuplexAdminSendGroup[]).find(group => GROUP_STATUSES[group].includes(status))!;
+  return (Object.keys(GROUP_STATUSES) as DuplexAdminSendGroup[]).find(group => GROUP_STATUSES[group].includes(status)) ?? 'FAILED';
+}
+
+function normalizeAttachments(value: unknown): DuplexMmsAttachment[] {
+  if (!Array.isArray(value)) return [];
+  const out: DuplexMmsAttachment[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as { mediaId?: unknown; fileName?: unknown; contentType?: unknown; bytes?: unknown; url?: unknown };
+    if (typeof raw.mediaId !== 'string' || !raw.mediaId) continue;
+    out.push({
+      mediaId: raw.mediaId,
+      fileName: typeof raw.fileName === 'string' ? raw.fileName : 'attachment',
+      contentType: typeof raw.contentType === 'string' ? raw.contentType : 'application/octet-stream',
+      bytes: typeof raw.bytes === 'number' && Number.isFinite(raw.bytes) ? Math.max(0, Math.round(raw.bytes)) : 0,
+      ...(typeof raw.url === 'string' ? { url: raw.url } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeUrls(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
 }
 
 const PAGE = 50;
@@ -117,10 +142,13 @@ export class DuplexAgentConsoleService {
       id: string; number_id: string; created_at: Date; updated_at: Date; status: DuplexOutboundStatus;
       error_code: string | null; attempts: number; provider_message_id: string | null;
       sender_number: string; recipient: string; content: string;
+      message_kind: DuplexMessageKind | null; media_type: DuplexMmsMediaType | null;
+      mms_subject: string | null; attachments: unknown; media_urls: unknown;
       user_id: string; public_no: string | number; display_name: string; cursor_time: string;
     }>(
       `SELECT o.id, o.number_id, o.created_at, o.updated_at, o.status, o.error_code, o.attempts,
           o.provider_message_id, o.sender_number, o.recipient, o.content,
+          o.message_kind, o.media_type, o.mms_subject, o.attachments, o.media_urls,
           u.id AS user_id, u.public_no, u.display_name,
           to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
         FROM duplex_outbound_messages o
@@ -129,6 +157,7 @@ export class DuplexAgentConsoleService {
           AND ($2::uuid IS NULL OR o.number_id=$2)
           AND ($3::text[] IS NULL OR o.status=ANY($3::text[]))
           AND ($4::text IS NULL OR strpos(lower(o.content),lower($4))>0
+            OR strpos(lower(COALESCE(o.mms_subject,'')),lower($4))>0
             OR strpos(lower(u.display_name),lower($4))>0
             OR o.provider_message_id=$4
             OR ($5::text IS NOT NULL AND (strpos(o.sender_number,$5)>0 OR strpos(o.recipient,$5)>0 OR u.public_no::text=$5)))
@@ -154,6 +183,11 @@ export class DuplexAgentConsoleService {
         from: row.sender_number,
         to: row.recipient,
         content: row.content,
+        messageKind: row.message_kind === 'MMS' ? 'MMS' : 'SMS',
+        mediaType: row.media_type ?? null,
+        mmsSubject: row.mms_subject ?? null,
+        attachments: normalizeAttachments(row.attachments),
+        mediaUrls: normalizeUrls(row.media_urls),
         buyer: { id: row.user_id, publicNo: `U${row.public_no}`, displayName: row.display_name },
       })),
       nextCursor: rows.length > PAGE && last ? encodeCursor({ t: last.cursor_time, id: last.id }) : null,

@@ -134,18 +134,19 @@ export class DuplexOutboundService {
 
   private async lease(client: SqlClient, userId: string, leaseId: string, lock = false) {
     const { rows: [lease] } = await client.query<{ id: string; number_id: string; phone_number: string; connection_id: string;
-      capability_tier: string; active: boolean }>(
+      capability_tier: string; active: boolean; source_missing: boolean; resource_status: string }>(
       `SELECT l.id,l.number_id,n.phone_number,n.upstream_account_id AS connection_id,l.capability_tier,
-        (l.status='ACTIVE' AND l.expires_at>now()) AS active
+        (l.status='ACTIVE' AND l.expires_at>now()) AS active, n.source_missing, n.resource_status
         FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id WHERE l.id=$1 AND l.user_id=$2${lock ? ' FOR UPDATE OF l' : ''}`,
       [leaseId, userId]);
     if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
     return lease;
   }
 
-  /** Whether this lease may send right now (tier + active + site switch). */
-  private async canSend(client: SqlClient, lease: { capability_tier: string; active: boolean }) {
-    return lease.active && includesCapability(lease.capability_tier, 'SEND') && await this.sendEnabled(client);
+  /** Whether this lease may send right now (tier + active + upstream online + site switch). */
+  private async canSend(client: SqlClient, lease: { capability_tier: string; active: boolean; source_missing: boolean; resource_status: string }) {
+    return lease.active && !lease.source_missing && lease.resource_status === 'ONLINE'
+      && includesCapability(lease.capability_tier, 'SEND') && await this.sendEnabled(client);
   }
 
   /** True when the recipient's latest opt-out/opt-in keyword on this lease is a STOP keyword. */
@@ -182,6 +183,9 @@ export class DuplexOutboundService {
       }
       const lease = await this.lease(client, userId, leaseId, true);
       if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+      if (lease.source_missing || lease.resource_status !== 'ONLINE') {
+        throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
+      }
       const requiredCap = kind === 'MMS' ? (mediaType === 'audio' ? 'MMS_VOICE' : 'MMS') : 'SEND';
       if (!includesCapability(lease.capability_tier, requiredCap)) {
         throw new ApiFailure(403, 'CAPABILITY_REQUIRED', requiredCap === 'MMS_VOICE'
@@ -245,6 +249,9 @@ export class DuplexOutboundService {
     if (user.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
     const lease = await this.lease(this.db, userId, leaseId);
     if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+    if (lease.source_missing || lease.resource_status !== 'ONLINE') {
+      throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
+    }
     const safeType = safeMediaContentType(input.contentType);
     if (safeType === 'application/octet-stream') {
       throw new ApiFailure(400, 'MMS_MEDIA_TYPE_UNSUPPORTED', 'Unsupported MMS media content type');
@@ -503,7 +510,8 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
     // Evaluate eligibility even when the carrier is offline. Claim and STOP check share one snapshot.
     const { rows: [claimed] } = await this.db.query<OutboundRow & { token: string }>(`WITH eligible AS (
       SELECT o.id, o.attempts,
-        CASE WHEN NOT (l.status='ACTIVE' AND l.expires_at>now() AND u.auth_kind='LOCAL'
+        CASE WHEN n.source_missing OR n.resource_status<>'ONLINE' THEN 'NUMBER_UPSTREAM_UNAVAILABLE'
+          WHEN NOT (l.status='ACTIVE' AND l.expires_at>now() AND u.auth_kind='LOCAL'
           AND u.account_status='ACTIVE' AND n.upstream_account_id=o.connection_id AND COALESCE(s.send_enabled,false)
           AND l.capability_tier IN ('SEND','MMS','MMS_VOICE','VOICE')
           AND (o.message_kind<>'MMS'

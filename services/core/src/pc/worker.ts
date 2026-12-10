@@ -17,6 +17,18 @@ import { advanceMessageCheckpoint, parseMessageCheckpoint } from './message-chec
 import { LocalPlatformInventory } from './local-inventory.js';
 import { isLeaseFamily } from '../lease-family.js';
 
+class PcResourceAccountConflictError extends Error {
+  constructor(
+    readonly code: 'PC_RESOURCE_ACCOUNT_CONFLICT' | 'PC_PHONE_ACCOUNT_CONFLICT',
+    readonly numberId: string,
+    readonly existingConnectionId: string,
+    readonly externalNumberId: string,
+    readonly phoneNumber: string | null,
+  ) {
+    super(code);
+  }
+}
+
 /** Database claims fence independent workers; only this explicit worker lifecycle calls the ongoing provider. */
 @Injectable()
 export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
@@ -230,14 +242,15 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
           if (messages.length < 100) break;
         }
       }
-      // A connection whose PinClode receive webhook has delivered (event or test) is pushed; polling is only a backup.
-      // Application-level pushes count only while recent, so a revoked authorization falls back to normal polling.
+      // Polling is only a backup while PinClode pushes are actually arriving for this connection. One old push (or a
+      // test) must not slow polling: PinClode cancels pushes once a subscription goes inactive (SUBSCRIPTION_INACTIVE),
+      // so only a real push in the last 10 minutes counts; otherwise keep the normal message cadence.
       let pullSeconds = connection.provider === 'pingcode' ? this.messageSeconds : this.environment.values.PC_POLL_IDLE_SECONDS;
       if (ownLineReal) {
         const { rows: [hook] } = await this.db.query<{ pushed: boolean }>(`SELECT (EXISTS(SELECT 1 FROM ownline_pc_webhooks
-          WHERE connection_id=$1 AND enabled AND (last_event_at IS NOT NULL OR last_test_at IS NOT NULL))
+          WHERE connection_id=$1 AND enabled AND last_event_at>now()-interval '10 minutes')
           OR EXISTS(SELECT 1 FROM ownline_pc_webhook_events WHERE connection_id=$1 AND NOT test
-            AND received_at>now()-interval '1 day')) AS pushed`, [connection.id]);
+            AND received_at>now()-interval '10 minutes')) AS pushed`, [connection.id]);
         // Backup pull for pushed connections: at most once a minute, even when number snapshots are rarer.
         if (hook?.pushed) pullSeconds = Math.max(pullSeconds, Math.min(60, this.environment.values.PC_POLL_IDLE_SECONDS));
       }
@@ -320,18 +333,70 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         FROM phone_numbers n LEFT JOIN provider_resource_bindings b ON b.number_id=n.id AND b.provider=$2
         WHERE n.upstream_account_id=$1`, [connection.id, connection.provider]);
       const seen: string[] = [];
+      const conflictNumberIds: string[] = [];
       for (const source of resources) {
-        const numberId = await this.persistResource(client, connection, source);
-        if (numberId !== null) seen.push(numberId);
-        // OwnLine shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
-        const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
-        if (numberId !== null && smsQuota && isLeaseFamily(this.environment.siteId)) {
-          await saveSmsQuota(client, numberId, smsQuota);
+        await client.query('SAVEPOINT pc_persist_resource');
+        try {
+          const numberId = await this.persistResource(client, connection, source);
+          if (numberId !== null) seen.push(numberId);
+          // OwnLine/Duplex shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
+          const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
+          if (numberId !== null && smsQuota && isLeaseFamily(this.environment.siteId)) {
+            await saveSmsQuota(client, numberId, smsQuota);
+          }
+          await client.query('RELEASE SAVEPOINT pc_persist_resource');
+        } catch (failure) {
+          if (failure instanceof PcResourceAccountConflictError) {
+            await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource');
+            await client.query('RELEASE SAVEPOINT pc_persist_resource');
+            conflictNumberIds.push(failure.numberId);
+            console.warn('PC snapshot resource skipped due to cross-account conflict', JSON.stringify({
+              connectionId: connection.id,
+              code: failure.code,
+              numberId: failure.numberId,
+              existingConnectionId: failure.existingConnectionId,
+              externalNumberId: failure.externalNumberId,
+              phoneNumber: failure.phoneNumber,
+            }));
+            await client.query('SAVEPOINT pc_record_conflict');
+            try {
+              const details = JSON.stringify({
+                code: failure.code,
+                existingConnectionId: failure.existingConnectionId,
+                externalNumberId: failure.externalNumberId,
+                phoneNumber: failure.phoneNumber,
+              });
+              await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind,details)
+                VALUES($1,$2,'ACCOUNT_CONFLICT',$3::jsonb)
+                ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL,details=EXCLUDED.details`,
+              [connection.id, failure.numberId, details]);
+              await client.query('RELEASE SAVEPOINT pc_record_conflict');
+            } catch (issueErr) {
+              await client.query('ROLLBACK TO SAVEPOINT pc_record_conflict');
+              await client.query('RELEASE SAVEPOINT pc_record_conflict');
+              const pgCode = (issueErr as { code?: string })?.code;
+              if (pgCode !== '42703' && pgCode !== '23514' && pgCode !== '42P01') throw issueErr;
+            }
+            continue;
+          }
+          await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource');
+          await client.query('RELEASE SAVEPOINT pc_persist_resource');
+          throw failure;
         }
       }
+      // Resolve stale ACCOUNT_CONFLICT issues on this connection that are no longer colliding.
+      await client.query(`UPDATE pc_connection_issues SET resolved_at=now()
+        WHERE connection_id=$1 AND kind='ACCOUNT_CONFLICT' AND resolved_at IS NULL AND NOT(number_id=ANY($2::uuid[]))`,
+      [connection.id, conflictNumberIds]);
       // Disappearance is applied only after the entire successful snapshot has committed its resources.
       await client.query(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'
         WHERE upstream_account_id=$1 AND NOT(id=ANY($2::uuid[]))`, [connection.id, seen]);
+      if (isLeaseFamily(this.environment.siteId)) {
+        // Auto-delist vanished numbers so they never silently resume public sale without review if returned later.
+        await client.query(`UPDATE ownline_number_listings SET listed=false,updated_at=now()
+          WHERE listed AND number_id IN (SELECT id FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing)`,
+        [connection.id]);
+      }
       await client.query(`UPDATE number_platforms SET is_available=false,synced_at=now()
         WHERE number_id IN (SELECT id FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing)`, [connection.id]);
       await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind)
@@ -369,7 +434,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     try {
       if (!binding) {
         const quarantined = await this.inbox.quarantineUnmappedInbound(connection.id, message);
-        if (quarantined.status !== 'QUARANTINED') throw new Error('PC_MESSAGE_NOT_DURABLY_ROUTED');
+        if (!['IMPORTED', 'IGNORED', 'QUARANTINED'].includes(quarantined.status)) throw new Error('PC_MESSAGE_NOT_DURABLY_ROUTED');
         return true;
       }
       const ingested = await this.inbox.ingestTrusted({ connectionId: connection.id, upstreamAccountId: connection.id,
@@ -469,7 +534,9 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     [account.provider, source.external_number_id]);
     let numberId = bound?.number_id;
     if (bound && (bound.upstream_account_id !== account.id || (source.phone_number !== null && bound.phone_number !== source.phone_number)
-      || bound.region_id !== source.region_id || bound.external_project_id !== source.external_project_id)) throw new Error('PC_RESOURCE_ACCOUNT_CONFLICT');
+      || bound.region_id !== source.region_id || bound.external_project_id !== source.external_project_id)) {
+      throw new PcResourceAccountConflictError('PC_RESOURCE_ACCOUNT_CONFLICT', bound.number_id, bound.upstream_account_id, source.external_number_id, source.phone_number ?? bound.phone_number);
+    }
     const available = source.phone_number !== null && source.source_available && (source.resource_expires_at === null || source.resource_expires_at.getTime() > Date.now());
     if (!numberId) {
       // Inactive upstream records can omit a phone; retain existing bindings without inventing a new number.
@@ -481,7 +548,12 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE']);
       const existing = created ?? (await client.query<{ id: string; upstream_account_id: string; region_id: string }>(
         'SELECT id,upstream_account_id,region_id FROM phone_numbers WHERE phone_number=$1 FOR UPDATE', [source.phone_number])).rows[0];
-      if (!existing || existing.upstream_account_id !== account.id || existing.region_id !== source.region_id) throw new Error('PC_PHONE_ACCOUNT_CONFLICT');
+      if (!existing || existing.upstream_account_id !== account.id || existing.region_id !== source.region_id) {
+        if (existing) {
+          throw new PcResourceAccountConflictError('PC_PHONE_ACCOUNT_CONFLICT', existing.id, existing.upstream_account_id, source.external_number_id, source.phone_number);
+        }
+        throw new Error('PC_PHONE_ACCOUNT_CONFLICT');
+      }
       numberId = existing.id;
       await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
         VALUES($1,$2,$3,$4)`, [account.provider, source.external_number_id, numberId, source.external_project_id]);

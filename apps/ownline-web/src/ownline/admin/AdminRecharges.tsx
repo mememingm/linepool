@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, CreditCard, RefreshCw, ShieldAlert } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, CreditCard, RefreshCw, ShieldAlert } from 'lucide-react';
 import { formatRechargeAmount, type RechargeStatus } from '@linepool/contracts';
 import type { OwnlineAdminRechargeRecord } from '@linepool/contracts/ownline';
-import { api } from '../api';
-import { Button, ErrorBox, Notice, useLoad, useTitle } from '../ui';
-import { Chips, Empty, Kpi, PageHead, Pager, Panel, Pill, SearchField, SkeletonRows } from '../console/kit';
+import { api, errorText } from '../api';
+import { Button, ErrorBox, Field, Modal, Notice, useLoad, useTitle } from '../ui';
+import { Chips, Empty, Kpi, PageHead, Pager, Panel, Pill, SearchField, SkeletonRows, useQueryParam } from '../console/kit';
 import { RECHARGE_STATUS } from '../payment/status';
 import { L, LOCALE } from '../i18n';
 import { usd } from '../money';
@@ -33,14 +33,28 @@ function methodLabel(method: string | null | undefined) {
   return method || '—';
 }
 
-/** /admin/recharges — Stripe card & USDT top-up reconciliation, cardFee breakdown, chargeback & manual review alerts. */
+/** /admin/recharges — Stripe card & USDT top-up reconciliation, cardFee breakdown, chargeback alerts & manual review resolution. */
 export function AdminRecharges() {
   useTitle(L('充值对账', 'Recharges'));
+  const reviewParam = useQueryParam('onlyReview');
+  const manualReviewParam = useQueryParam('manualReview');
+  const initialReview = reviewParam === '1' || reviewParam === 'true' || manualReviewParam === '1' || manualReviewParam === 'true';
+
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<RechargeStatus | ''>('');
   const [channel, setChannel] = useState<ChannelFilter>('');
-  const [onlyReview, setOnlyReview] = useState(false);
+  const [onlyReview, setOnlyReview] = useState(initialReview);
   const [search, setSearch] = useState('');
+  const [resolving, setResolving] = useState<OwnlineAdminRechargeRecord | null>(null);
+  const [resolveNote, setResolveNote] = useState('');
+  const [resolveBusy, setResolveBusy] = useState(false);
+  const [resolveError, setResolveError] = useState<unknown>(null);
+  const [resolveNotice, setResolveNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setOnlyReview(initialReview);
+    setPage(1);
+  }, [initialReview]);
 
   const records = useLoad(
     signal => api.adminRecharges({ page, pageSize: 30, status, search: search.trim(), channel: channel || undefined, onlyReview: onlyReview ? 'true' : undefined }, signal),
@@ -59,20 +73,35 @@ export function AdminRecharges() {
   const creditedSum = useMemo(() => rows.filter(r => r.status === 'SUCCEEDED').reduce((sum, r) => sum + r.points, 0), [rows]);
   const feeSum = useMemo(() => rows.filter(r => r.status === 'SUCCEEDED').reduce((sum, r) => sum + (r.cardFee?.feeMinor ?? 0), 0), [rows]);
 
+  const submitResolve = async () => {
+    if (!resolving || resolveBusy || resolveNote.trim().length < 3) return;
+    setResolveBusy(true); setResolveError(null); setResolveNotice(null);
+    try {
+      const res = await api.resolveAdminRecharge(resolving.id, resolveNote.trim());
+      setResolveNotice(L(`充值单 ${resolving.orderNumber} 已结案（处理异常 ${res.resolvedCount} 条）。`, `Resolved manual review for ${resolving.orderNumber} (${res.resolvedCount} exception(s) cleared).`));
+      setResolving(null);
+      setResolveNote('');
+      records.reload();
+    } catch (err) { setResolveError(err); }
+    finally { setResolveBusy(false); }
+  };
+
   return <>
     <PageHead
       eyebrow={L('经营', 'Business')}
       title={L('充值与拒付对账', 'Recharges & disputes')}
-      lead={L('查看 Stripe 银行卡与 USDT 充值订单、入账本金、银行卡通道附加费、退款与拒付预警。本页为只读对账视图。', 'Review Stripe card and USDT top-ups, credited principal, card processing fees, refunds and chargeback alerts. Read-only reconciliation view.')}
+      lead={L('查看 Stripe 银行卡与 USDT 充值订单、入账本金、银行卡通道附加费、退款与拒付预警，并可对待复核异常订单执行人工复核结案。', 'Review Stripe card and USDT top-ups, credited principal, card fees, refunds and chargeback alerts, and resolve manual review items.')}
       actions={<Button size="sm" variant="ghost" disabled={records.loading} onClick={records.reload}><RefreshCw size={14} aria-hidden="true" />{L('刷新', 'Refresh')}</Button>}
     />
+
+    {resolveNotice && <div style={{ marginBottom: 14 }}><Notice tone="good">{resolveNotice}</Notice></div>}
 
     {chargebacks.length > 0 && (
       <div style={{ marginBottom: 14 }}>
         <Notice tone="bad">
           {L(
-            `当前页检测到 ${chargebacks.length} 笔 Stripe 拒付（PAYMENT_CHARGEBACK）订单：系统已自动禁用对应普通账号并清除其全部登录会话，请立即核查订单与争议证据。`,
-            `${chargebacks.length} Stripe chargeback (PAYMENT_CHARGEBACK) order(s) on this page: the regular user account was automatically disabled and sessions cleared. Review evidence immediately.`,
+            `当前页检测到 ${chargebacks.length} 笔 Stripe 拒付（PAYMENT_CHARGEBACK）订单：系统已自动禁用对应普通账号并清除其全部登录会话，请立即核查订单与争议证据；核实无误后可在「用户」页手动解封账号并在此处复核结案。`,
+            `${chargebacks.length} Stripe chargeback (PAYMENT_CHARGEBACK) order(s) on this page: the regular user account was automatically disabled and sessions cleared. Review evidence immediately; you can re-enable the user in Users and resolve the review here.`,
           )}
         </Notice>
       </div>
@@ -125,9 +154,11 @@ export function AdminRecharges() {
               <th>{L('入账本金 / 通道费 / 实付', 'Credit / Fee / Charged')}</th>
               <th>{L('状态与预警', 'Status & Alerts')}</th>
               <th>{L('创建 / 到账时间', 'Created / Credited')}</th>
+              <th />
             </tr></thead><tbody>{rows.map(row => {
               const cb = isChargeback(row);
               const rf = !cb && isRefundedException(row);
+              const canResolve = row.manualReview || row.exceptions.length > 0 || Boolean(row.lastError);
               return <tr key={row.id}>
                 <td>
                   <span className="oc-cell-main oc-mono">{row.orderNumber}</span>
@@ -162,6 +193,13 @@ export function AdminRecharges() {
                   <span className="oc-cell-main">{new Date(row.createdAt).toLocaleString(LOCALE)}</span>
                   <span className="oc-cell-sub">{row.creditedAt ? new Date(row.creditedAt).toLocaleString(LOCALE) : L('尚未到账', 'Not credited')}</span>
                 </td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                  {canResolve && (
+                    <Button size="sm" variant="ghost" onClick={() => { setResolving(row); setResolveNote(''); setResolveError(null); }}>
+                      <CheckCircle2 size={13} aria-hidden="true" />{L('人工复核结案', 'Resolve review')}
+                    </Button>
+                  )}
+                </td>
               </tr>;
             })}</tbody></table></div>}
 
@@ -184,5 +222,27 @@ export function AdminRecharges() {
         </ul>
       </Panel>
     )}
+
+    {resolving && <Modal
+      title={L(`人工复核结案 · ${resolving.orderNumber}`, `Resolve review · ${resolving.orderNumber}`)}
+      desc={`${resolving.ownerName} (${resolving.email}) · ${usd(resolving.points)}`}
+      onClose={() => { if (!resolveBusy) setResolving(null); }}
+      footer={<>
+        <Button variant="ghost" disabled={resolveBusy} onClick={() => setResolving(null)}>{L('取消', 'Cancel')}</Button>
+        <Button disabled={resolveBusy || resolveNote.trim().length < 3} onClick={() => void submitResolve()}>
+          {resolveBusy ? L('提交中…', 'Resolving…') : L('确认结案', 'Confirm resolve')}
+        </Button>
+      </>}>
+      <div className="ol-stack">
+        <Notice tone="info">
+          {L('结案会将该笔充值单下所有 OPEN 状态的 point_exceptions 标记为 RESOLVED，并记录审计备注。若需补扣或补偿余额，请前往「用户」页操作。', 'Marks all OPEN point_exceptions on this recharge order as RESOLVED and writes an audit entry. For balance adjustments, use the Users page.')}
+        </Notice>
+        <Field label={L('复核结案说明（必填，至少 3 个字）', 'Resolution note (required, min 3 chars)')}>
+          <textarea className="ol-textarea" rows={3} value={resolveNote} onChange={e => setResolveNote(e.target.value)}
+            placeholder={L('例如：已在 Stripe 后台核实争议胜诉，异常已结案', 'e.g. verified dispute won in Stripe dashboard')} />
+        </Field>
+        {Boolean(resolveError) && <Notice tone="bad">{errorText(resolveError)}</Notice>}
+      </div>
+    </Modal>}
   </>;
 }
