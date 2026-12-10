@@ -9,10 +9,10 @@
 - **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`；库 `duplex_sandbox` **已迁移至 `092`**（新增 `duplex_batch_jobs` / `duplex_batch_job_items`；迁前备份 `/srv/duplex/backups/pre-092-20261210.dump`，996K）
 - **5 档能力**：`RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（仅 `VOICE` 可打 SIP 电话，降档自动吊销旧 SIP）；当前 5 档全 `$0` 可购，`/admin/tiers` 可调价
 - **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38 号池；新 SIP 域 `sip.voxtether.com:5061` DNS/TLS 证书已验通）；AI 副驾 `deepseek-flash`；视觉已配 `COPILOT_VISION_MODEL=gemini-3.5-flash-lite`（待决定合规视觉出口或 OpenAI 协议视觉模型）
-- **Android App 与自动 CI**：已推送 **`0.7.29 (45)`**（`mememingm/noonping-android` commit `f3dd0ce`，GitHub Actions 自动构建签名并发布非强制 OTA；含 AI 群回复、云端锁屏队列、高意向线索独立标签页与自动排优、低意向自动排除、以及图片优先 + 现场录音/音频/视频群发附件）
+- **Android App 与自动 CI**：已推送 **`0.7.30 (46)`**（`mememingm/noonping-android` commit `9e0734c`，GitHub Actions 自动构建签名并发布非强制 OTA；含 120Hz 滑动分段切换优化、AI 群回复、云端锁屏队列、高意向线索独立标签页与多媒体群发）
 
 ## 2. 本机代码态（`feature/duplex`，未 push 主仓库）
-- **最新提交**：`ba78448`（迁移 `092` + `batch-reply` + `DuplexBatchJobWorker` + App `0.7.29+45`，后端已上线、App 已推 CI）；一键同步发版：`powershell -ExecutionPolicy Bypass -File apps/ownline_app/scripts/sync-noonping-ci.ps1`
+- **最新提交**：`142f07b`（`0.7.30+46` 120Hz 滑动分段条与丝滑列表切换）；此前 `ba78448`（迁移 `092` + `batch-reply` + `DuplexBatchJobWorker`）；一键同步发版：`powershell -ExecutionPolicy Bypass -File apps/ownline_app/scripts/sync-noonping-ci.ps1`
 - **🧊 待定稿**：`W4` AI `Agent Pass` 商业化（由用户自行推进）
 
 ## 3. 下一步 P0
