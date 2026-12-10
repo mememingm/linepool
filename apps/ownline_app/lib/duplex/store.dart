@@ -191,6 +191,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, DxCopilotSummaryDto> _copilotVisionByMsg = {};
   final Map<String, List<DxCopilotSuggestedReplyDto>> _visionQuickReplies = {};
   final Map<String, DxCopilotCallBriefDto> _copilotCallBriefs = {};
+  final Map<String, List<DxBatchJobDto>> _batchJobsByLease = {};
   DxCopilotCallBriefDto? activeCallBrief;
   String? activeCallBriefLeaseId;
   String? activeCallBriefPeer;
@@ -358,6 +359,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     _copilotVisionByMsg.clear();
     _visionQuickReplies.clear();
     _copilotCallBriefs.clear();
+    _batchJobsByLease.clear();
     activeCallBrief = null;
     activeCallBriefLeaseId = null;
     activeCallBriefPeer = null;
@@ -1699,6 +1701,79 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     try { dev = await Native.device(); } catch (_) {}
     await api.sendFeedback(body: body, contact: contact, appVersion: appVersion, device: dev, lang: zh ? 'zh' : 'en');
     DxTrack.instance.log('feedback_send', {'has_contact': contact != null && contact.trim().isNotEmpty});
+  }
+
+  List<DxBatchJobDto> batchJobsForLease(String leaseId) => _batchJobsByLease[leaseId] ?? const [];
+
+  Future<List<DxBatchJobDto>> refreshBatchJobs(String leaseId) async {
+    if (lineForLease(leaseId) == null) return const [];
+    final scope = api.session;
+    try {
+      final list = await api.listBatchJobs(leaseId);
+      if (_disposed || scope != api.session) return const [];
+      _batchJobsByLease[leaseId] = list;
+      _emit(inbox: true, legacy: false);
+      return list;
+    } catch (_) {
+      return _batchJobsByLease[leaseId] ?? const [];
+    }
+  }
+
+  Future<DxBatchJobDto> createBatchJob({
+    required String leaseId,
+    required String kind,
+    String? title,
+    int intervalSec = 3,
+    required List<Map<String, dynamic>> items,
+  }) async {
+    _requireSendingLine(leaseId);
+    final job = await api.createBatchJob(leaseId, kind: kind, title: title, intervalSec: intervalSec, items: items);
+    final prev = List<DxBatchJobDto>.of(_batchJobsByLease[leaseId] ?? const []);
+    prev.removeWhere((j) => j.id == job.id);
+    prev.insert(0, job);
+    _batchJobsByLease[leaseId] = prev;
+    _emit(inbox: true);
+    return job;
+  }
+
+  Future<DxBatchJobDto> pauseBatchJob(String leaseId, String jobId) async {
+    final job = await api.pauseBatchJob(leaseId, jobId);
+    _upsertBatchJob(leaseId, job);
+    return job;
+  }
+
+  Future<DxBatchJobDto> resumeBatchJob(String leaseId, String jobId) async {
+    final job = await api.resumeBatchJob(leaseId, jobId);
+    _upsertBatchJob(leaseId, job);
+    return job;
+  }
+
+  Future<DxBatchJobDto> cancelBatchJob(String leaseId, String jobId) async {
+    final job = await api.cancelBatchJob(leaseId, jobId);
+    _upsertBatchJob(leaseId, job);
+    return job;
+  }
+
+  void _upsertBatchJob(String leaseId, DxBatchJobDto job) {
+    final list = List<DxBatchJobDto>.of(_batchJobsByLease[leaseId] ?? const []);
+    final idx = list.indexWhere((j) => j.id == job.id);
+    if (idx >= 0) {
+      list[idx] = job;
+    } else {
+      list.insert(0, job);
+    }
+    _batchJobsByLease[leaseId] = list;
+    _emit(inbox: true);
+  }
+
+  Future<DxCopilotBatchReplyDto> batchReplyCopilot({
+    required String leaseId,
+    required List<String> peers,
+    String instructionZh = '',
+    String tone = 'NATURAL',
+  }) async {
+    if (lineForLease(leaseId) == null) throw DxApiError(404, 'LEASE_NOT_FOUND', 'Line not found');
+    return api.batchReplyCopilot(leaseId, peers: peers, instructionZh: instructionZh, tone: tone);
   }
 
   @override

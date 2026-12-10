@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/native.dart';
+import 'bulk_reply_screen.dart';
 import 'chat_screen.dart';
 import 'copilot_ui.dart';
 import 'dx_api.dart';
@@ -13,6 +14,45 @@ import 'review_deck_screen.dart';
 import 'sheets.dart';
 import 'store.dart';
 import 'tokens.dart';
+
+// ============================================================================
+// Lead Intent Triage Helper (High-Intent Priority & Low-Intent Auto-Exclusion)
+// ============================================================================
+
+final _kDeclineRe = RegExp(
+  r"\b(not interested|no thanks|no thank you|wrong number|don'?t text|do not text|leave me alone|remove me|take me off|unsubscribe|stop texting)\b",
+  caseSensitive: false,
+);
+final _kPositiveRe = RegExp(
+  r'\b(interested|price|pricing|cost|how much|quote|details|more info|tell me more|yes|sure|sounds good|available|free|schedule|call|meet|demo|tomorrow|today|week|am|pm)\b|\?',
+  caseSensitive: false,
+);
+
+/// Classifies a thread into `'HOT'` (high intent / active engagement), `'NORMAL'`, or `'LOW'` (declined / opt-out / risk / non-replyable).
+String dxClassifyLead(DxStore s, DxThread th) {
+  if (!th.canReply || th.stopped) return 'LOW';
+  final summary = s.cachedCopilotSummary(th);
+  if (summary != null && summary.model != 'l0-outbound-only') {
+    if (const {'RISK_SUSPECT', 'OTP', 'MARKETING', 'SYSTEM_NOTICE'}.contains(summary.category)) {
+      return 'LOW';
+    }
+  }
+  final inboundTexts = [for (final m in th.messages) if (!m.isOut && m.text.trim().isNotEmpty) m.text.trim()];
+  final latestIn = inboundTexts.isNotEmpty
+      ? inboundTexts.last
+      : (th.lastDirection == 'IN' ? th.preview(zh: false) : '');
+  if (latestIn.isNotEmpty && _kDeclineRe.hasMatch(latestIn)) return 'LOW';
+
+  final hasInbound = th.lastDirection == 'IN' || inboundTexts.isNotEmpty || (summary != null && summary.model != 'l0-outbound-only' && summary.category == 'HUMAN');
+  if (!hasInbound) return 'NORMAL';
+  final multiReply = inboundTexts.length >= 2;
+  if (multiReply ||
+      (summary != null && summary.category == 'HUMAN' && (summary.needsReply || summary.checkHints.isNotEmpty)) ||
+      (latestIn.isNotEmpty && _kPositiveRe.hasMatch(latestIn))) {
+    return 'HOT';
+  }
+  return 'NORMAL';
+}
 
 // ============================================================================
 // Tab 1: Bird AI Assistant Hub — Clean Scannable Hub + Manus Full-Page Tools
@@ -29,10 +69,45 @@ class DxAssistantScreen extends StatefulWidget {
 class _DxAssistantScreenState extends State<DxAssistantScreen> {
   late final Listenable _merged = Listenable.merge([widget.store.inboxVersion, widget.store.activeThreadVersion, widget.store.linesVersion]);
   final _loadingThreads = <String>{};
-  int _feedTab = 0; // 0=待回复, 1=已发未回
+  int _feedTab = 1; // 0=高意向, 1=待回复, 2=已发未回
   String? _expandedPeer;
+  bool _showAllHot = false;
   bool _showAllWaiting = false;
   bool _showAllAwaiting = false;
+  Timer? _jobPollTimer;
+  String? _lastJobsLeaseId;
+
+  @override
+  void initState() {
+    super.initState();
+    final line = widget.store.activeLineOrNull;
+    if (line != null && line.threads.any((t) => dxClassifyLead(widget.store, t) == 'HOT')) {
+      _feedTab = 0;
+    }
+    _syncBatchJobsIfNeeded();
+    _jobPollTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      final line = widget.store.activeLineOrNull;
+      if (!mounted || line == null) return;
+      final jobs = widget.store.batchJobsForLease(line.id);
+      if (jobs.any((j) => j.status == 'RUNNING')) {
+        unawaited(widget.store.refreshBatchJobs(line.id));
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _jobPollTimer?.cancel();
+    super.dispose();
+  }
+
+  void _syncBatchJobsIfNeeded() {
+    final line = widget.store.activeLineOrNull;
+    if (line != null && _lastJobsLeaseId != line.id) {
+      _lastJobsLeaseId = line.id;
+      unawaited(widget.store.refreshBatchJobs(line.id));
+    }
+  }
 
   Future<void> _summarizeOne(DxThread th) async {
     if (_loadingThreads.contains(th.peer)) return;
@@ -88,6 +163,23 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
     );
   }
 
+  void _openBulkReply(DxStore s, DxColors c, List<DxThread> threads) {
+    final sendable = [
+      for (final th in threads)
+        if (s.lineForLease(th.leaseId)?.canSend == true && th.canReply && !th.stopped) th,
+    ];
+    if (sendable.isEmpty) {
+      HapticFeedback.selectionClick();
+      DxToast.show(s.zh ? '请先切换至支持发信的有效线路且有可回复对话' : 'Switch to an active send-enabled line with replyable threads');
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    dxPushRoute<void>(
+      context,
+      DxSlideRoute<void>(builder: (_) => DxBulkReplyScreen(store: s, colors: c, threads: sendable)),
+    );
+  }
+
   void _openReviewDeck(DxStore s, List<DxThread> threads) {
     final sendable = [
       for (final th in threads)
@@ -115,18 +207,26 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
         final zh = s.zh;
         final line = s.activeLineOrNull;
         final bot = MediaQuery.viewPaddingOf(context).bottom;
+        if (line != null && _lastJobsLeaseId != line.id) {
+          _lastJobsLeaseId = line.id;
+          unawaited(s.refreshBatchJobs(line.id));
+        }
+        final activeJobs = line == null
+            ? const <DxBatchJobDto>[]
+            : s.batchJobsForLease(line.id).where((j) => j.isActive).toList();
 
         final threads = line?.threads ?? const <DxThread>[];
-        final waiting = threads.where((t) => t.canReply && !t.stopped && (t.unread || t.lastDirection == 'IN')).toList();
-        final awaitingReply = threads.where((t) => t.canReply && !t.stopped && !t.unread && t.lastDirection == 'OUT').toList();
+        final tierByPeer = <String, String>{for (final t in threads) t.peer: dxClassifyLead(s, t)};
+        int tierRank(DxThread t) => switch (tierByPeer[t.peer]) { 'HOT' => 0, 'NORMAL' => 1, _ => 2 };
+        final hotLeads = threads.where((t) => tierByPeer[t.peer] == 'HOT').toList();
+        final waiting = threads.where((t) => t.canReply && !t.stopped && (t.unread || t.lastDirection == 'IN')).toList()
+          ..sort((a, b) => tierRank(a).compareTo(tierRank(b)));
+        final awaitingReply = threads.where((t) => t.canReply && !t.stopped && !t.unread && t.lastDirection == 'OUT').toList()
+          ..sort((a, b) => tierRank(a).compareTo(tierRank(b)));
         final now = DateTime.now();
         final stale24h = awaitingReply.where((t) => t.lastAt != null && now.difference(t.lastAt!).inHours >= 24).toList();
-        int outboundCount = 0;
-        for (final t in threads) {
-          outboundCount += t.messages.isNotEmpty
-              ? t.messages.where((m) => m.isOut).length
-              : (t.lastDirection == 'OUT' ? 1 : 0);
-        }
+        final eligibleFollowUp = awaitingReply.where((t) => tierByPeer[t.peer] != 'LOW').toList();
+        final excludedFollowUpCount = awaitingReply.length - eligibleFollowUp.length;
 
         return SafeArea(
           bottom: false,
@@ -183,10 +283,18 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                   Row(children: [
                     _metric(
                       c,
+                      zh ? '高意向' : 'Hot Leads',
+                      '${hotLeads.length}',
+                      hotLeads.isNotEmpty ? c.green : c.ink,
+                      onTap: () => setState(() => _feedTab = 0),
+                    ),
+                    _vDiv(c),
+                    _metric(
+                      c,
                       zh ? '待回复' : 'To Reply',
                       '${waiting.length}',
                       waiting.isNotEmpty ? c.amber : c.ink,
-                      onTap: () => setState(() => _feedTab = 0),
+                      onTap: () => setState(() => _feedTab = 1),
                     ),
                     _vDiv(c),
                     _metric(
@@ -194,10 +302,8 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                       zh ? '已发未回' : 'Awaiting',
                       '${awaitingReply.length}',
                       awaitingReply.isNotEmpty ? c.accent : c.ink,
-                      onTap: () => setState(() => _feedTab = 1),
+                      onTap: () => setState(() => _feedTab = 2),
                     ),
-                    _vDiv(c),
-                    _metric(c, zh ? '已发出' : 'Sent', '$outboundCount', c.ink),
                     _vDiv(c),
                     _metric(c, zh ? '剩额度' : 'Quota', line == null ? '—' : '${line.quotaRem}', c.green),
                   ]),
@@ -205,6 +311,11 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
               ),
 
               const SizedBox(height: 12),
+
+              if (activeJobs.isNotEmpty) ...[
+                for (final job in activeJobs) _buildActiveJobBanner(s, c, zh, job),
+                const SizedBox(height: 2),
+              ],
 
               // Manus 风格独立工具入口
               Container(
@@ -214,10 +325,18 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                     c,
                     icon: Icons.campaign_outlined,
                     title: zh ? '群发与批量触达' : 'Group Send & Outreach',
-                    subtitle: zh ? '支持单发或粘贴多个新客户号码 · 统一文案或 AI 起草 · 可附彩信' : 'Send to one or multiple numbers · Direct or AI drafts · MMS ready',
+                    subtitle: zh ? '支持 1~1000 人云端队列锁屏自动发 · 统一文案或 AI 起草 · 可附彩信' : 'Cloud queue up to 1,000 recipients · Direct or AI drafts · MMS ready',
                     onTap: () => _openBatchWizard(s, c),
                   ),
                   if (waiting.isNotEmpty) ...[
+                    DxHairline(color: c.divider, left: 54, right: 16),
+                    _toolRow(
+                      c,
+                      icon: Icons.auto_awesome_outlined,
+                      title: zh ? 'AI 群回复 (${waiting.length})' : 'AI Bulk Reply (${waiting.length})',
+                      subtitle: zh ? '一句话定方针 · AI 按各自回复分桶起草 · 抽检后云端后台群发' : 'One strategy · AI triages & drafts tailored replies · Cloud dispatch',
+                      onTap: () => _openBulkReply(s, c, waiting),
+                    ),
                     DxHairline(color: c.divider, left: 54, right: 16),
                     _toolRow(
                       c,
@@ -232,13 +351,14 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
 
               const SizedBox(height: 16),
 
-              // 漏斗双标签：待回复（高优） vs 已发未回（批量聚合）
+              // 漏斗三标签：高意向线索（优先） vs 待回复 vs 已发未回
               dxSegmentedToggle(
                 c,
                 expand: true,
                 labels: [
-                  zh ? '待回复 (${waiting.length})' : 'To Reply (${waiting.length})',
-                  zh ? '已发未回 (${awaitingReply.length})' : 'Awaiting (${awaitingReply.length})',
+                  zh ? '高意向 (${hotLeads.length})' : 'Hot (${hotLeads.length})',
+                  zh ? '待回复 (${waiting.length})' : 'Reply (${waiting.length})',
+                  zh ? '已发未回 (${awaitingReply.length})' : 'Sent (${awaitingReply.length})',
                 ],
                 active: _feedTab,
                 onChanged: (i) => setState(() {
@@ -257,9 +377,11 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                   icon: Icons.sim_card_outlined,
                 )
               else if (_feedTab == 0)
-                _buildWaitingFeed(s, c, zh, line, waiting, awaitingReply.length)
+                _buildHotLeadsFeed(s, c, zh, line, hotLeads, waiting.length)
+              else if (_feedTab == 1)
+                _buildWaitingFeed(s, c, zh, line, waiting, awaitingReply.length, tierByPeer)
               else
-                _buildAwaitingFeed(s, c, zh, line, awaitingReply, stale24h),
+                _buildAwaitingFeed(s, c, zh, line, awaitingReply, stale24h, eligibleFollowUp, excludedFollowUpCount),
             ],
           ),
         );
@@ -267,7 +389,194 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
     );
   }
 
-  Widget _buildWaitingFeed(DxStore s, DxColors c, bool zh, DxLine line, List<DxThread> waiting, int awaitingCount) {
+  Widget _buildActiveJobBanner(DxStore s, DxColors c, bool zh, DxBatchJobDto job) {
+    final paused = job.status == 'PAUSED';
+    final col = paused ? c.amber : c.accent;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: dxBox(c.glassStrong, r: 16, border: col.withValues(alpha: 0.4)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(width: 8, height: 8, decoration: BoxDecoration(color: col, shape: BoxShape.circle)),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '${job.title.isNotEmpty ? job.title : (zh ? '云端群发任务' : 'Cloud Batch Job')} · ${paused ? (zh ? '已暂停' : 'Paused') : (zh ? '云端后台发送中' : 'Running')}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: DxType.sub(c.ink, semi: true),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text('${job.doneCount}/${job.totalCount}', style: DxType.meta(col, semi: true, mono: true)),
+        ]),
+        const SizedBox(height: 8),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: job.progress,
+            minHeight: 5,
+            backgroundColor: c.glassLight,
+            valueColor: AlwaysStoppedAnimation(col),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(
+            child: Text(
+              zh
+                  ? '已发 ${job.sentCount} · 待发 ${job.pendingCount}${job.skippedCount > 0 ? ' · 跳过 ${job.skippedCount}' : ''}${job.failedCount > 0 ? ' · 失败 ${job.failedCount}' : ''}'
+                  : 'Sent ${job.sentCount} · Queued ${job.pendingCount}',
+              style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5),
+            ),
+          ),
+          DxPress(
+            scale: 0.94,
+            onTap: () async {
+              HapticFeedback.selectionClick();
+              try {
+                if (paused) {
+                  await s.resumeBatchJob(job.leaseId, job.id);
+                } else {
+                  await s.pauseBatchJob(job.leaseId, job.id);
+                }
+              } catch (e) {
+                if (mounted) DxToast.show(dxErrorText(e, zh: zh));
+              }
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: dxBox(c.glassLight, r: 8, border: c.rim),
+              child: Text(paused ? (zh ? '继续' : 'Resume') : (zh ? '暂停' : 'Pause'), style: DxType.meta(c.ink, semi: true).copyWith(fontSize: 11.5)),
+            ),
+          ),
+          const SizedBox(width: 6),
+          DxPress(
+            scale: 0.94,
+            onTap: () async {
+              HapticFeedback.mediumImpact();
+              try {
+                await s.cancelBatchJob(job.leaseId, job.id);
+              } catch (e) {
+                if (mounted) DxToast.show(dxErrorText(e, zh: zh));
+              }
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: dxBox(c.redBg, r: 8),
+              child: Text(zh ? '终止' : 'Stop', style: DxType.meta(c.red, semi: true).copyWith(fontSize: 11.5)),
+            ),
+          ),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _buildHotLeadsFeed(DxStore s, DxColors c, bool zh, DxLine line, List<DxThread> hotLeads, int waitingCount) {
+    if (hotLeads.isEmpty) {
+      return Container(
+        padding: const EdgeInsets.all(20),
+        decoration: dxBox(c.listSurface, r: 18),
+        child: Column(children: [
+          Icon(Icons.local_fire_department_outlined, size: 28, color: c.inkMuted),
+          const SizedBox(height: 10),
+          Text(
+            zh ? '暂未识别到高意向 / 高回复线索' : 'No high-intent leads yet',
+            textAlign: TextAlign.center,
+            style: DxType.sub(c.ink, semi: true),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            zh ? '客户询价、约时间、主动提问或多次互动后会自动归集到这里并置顶优先处理' : 'Inquiries, scheduling requests, and multi-turn replies automatically surface here',
+            textAlign: TextAlign.center,
+            style: DxType.meta(c.inkMuted),
+          ),
+          if (waitingCount > 0) ...[
+            const SizedBox(height: 14),
+            DxPress(
+              scale: 0.96,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _feedTab = 1);
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                decoration: dxBox(c.glassLight, r: DxRadius.pill, border: c.rim),
+                child: Text(zh ? '查看全部待回复 ($waitingCount)' : 'View To Reply ($waitingCount)', style: DxType.meta(c.inkSoft, semi: true)),
+              ),
+            ),
+          ],
+        ]),
+      );
+    }
+
+    final visibleCount = _showAllHot ? hotLeads.length : (hotLeads.length > 8 ? 8 : hotLeads.length);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: dxBox(c.listSurface, r: 16),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(
+                zh ? '已收集 ${hotLeads.length} 位高意向 / 活跃回复线索' : '${hotLeads.length} high-intent leads collected',
+                style: DxType.sub(c.ink, semi: true),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                zh ? '优先跟进高转化人群 · 已自动剔除低意向与退订号码' : 'Prioritized for conversion · Declines & STOP excluded',
+                style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5),
+              ),
+            ]),
+          ),
+          if (line.canSend) ...[
+            const SizedBox(width: 8),
+            DxPress(
+              scale: 0.95,
+              onTap: () => _openBulkReply(s, c, hotLeads),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: dxBox(c.focalBg, r: DxRadius.pill),
+                child: Text(zh ? '群回高意向' : 'Bulk Reply', style: DxType.meta(c.focalInk, semi: true)),
+              ),
+            ),
+          ],
+        ]),
+      ),
+      const SizedBox(height: 10),
+      Container(
+        decoration: dxBox(c.listSurface, r: 18),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (int i = 0; i < visibleCount; i++) ...[
+            if (i > 0) DxHairline(color: c.divider, left: 16, right: 16),
+            _buildCompactWaitingRow(s, c, zh, line, hotLeads[i], leadTier: 'HOT'),
+          ],
+        ]),
+      ),
+      if (hotLeads.length > 8) ...[
+        const SizedBox(height: 10),
+        DxPress(
+          scale: 0.98,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            setState(() => _showAllHot = !_showAllHot);
+          },
+          child: Container(
+            height: 40,
+            alignment: Alignment.center,
+            decoration: dxBox(c.listSurface, r: 12),
+            child: Text(
+              _showAllHot ? (zh ? '收起线索列表' : 'Show less') : (zh ? '展开全部 ${hotLeads.length} 位高意向线索' : 'Show all ${hotLeads.length} hot leads'),
+              style: DxType.meta(c.inkSoft, semi: true),
+            ),
+          ),
+        ),
+      ],
+    ]);
+  }
+
+  Widget _buildWaitingFeed(DxStore s, DxColors c, bool zh, DxLine line, List<DxThread> waiting, int awaitingCount, Map<String, String> tierByPeer) {
     if (waiting.isEmpty) {
       if (awaitingCount > 0) {
         return Container(
@@ -292,7 +601,7 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
               scale: 0.96,
               onTap: () {
                 HapticFeedback.selectionClick();
-                setState(() => _feedTab = 1);
+                setState(() => _feedTab = 2);
               },
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -321,7 +630,7 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           for (int i = 0; i < visibleCount; i++) ...[
             if (i > 0) DxHairline(color: c.divider, left: 16, right: 16),
-            _buildCompactWaitingRow(s, c, zh, line, waiting[i]),
+            _buildCompactWaitingRow(s, c, zh, line, waiting[i], leadTier: tierByPeer[waiting[i].peer] ?? 'NORMAL'),
           ],
         ]),
       ),
@@ -349,7 +658,7 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
     ]);
   }
 
-  Widget _buildCompactWaitingRow(DxStore s, DxColors c, bool zh, DxLine line, DxThread th) {
+  Widget _buildCompactWaitingRow(DxStore s, DxColors c, bool zh, DxLine line, DxThread th, {String leadTier = 'NORMAL'}) {
     final summary = s.cachedCopilotSummary(th);
     final loading = _loadingThreads.contains(th.peer);
     final suggested = (summary != null && summary.suggestedReplies.isNotEmpty) ? summary.suggestedReplies.first : null;
@@ -373,6 +682,21 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
                   Flexible(child: Text(th.name(zh), maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.sub(c.ink, semi: true))),
+                  if (leadTier == 'HOT') ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      decoration: dxBox(c.green.withValues(alpha: 0.16), r: 6),
+                      child: Text(zh ? '高意向' : 'Hot', style: DxType.meta(c.green, semi: true).copyWith(fontSize: 10)),
+                    ),
+                  ] else if (leadTier == 'LOW') ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                      decoration: dxBox(c.glassLight, r: 6),
+                      child: Text(zh ? '低意向' : 'Low', style: DxType.meta(c.inkMuted, semi: true).copyWith(fontSize: 10)),
+                    ),
+                  ],
                   if (th.unread) ...[
                     const SizedBox(width: 6),
                     Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle)),
@@ -485,6 +809,8 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
     DxLine line,
     List<DxThread> awaitingReply,
     List<DxThread> stale24h,
+    List<DxThread> eligibleFollowUp,
+    int excludedLowCount,
   ) {
     if (awaitingReply.isEmpty) {
       return dxEmptyBox(
@@ -497,7 +823,7 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
 
     final visibleCount = _showAllAwaiting ? awaitingReply.length : (awaitingReply.length > 8 ? 8 : awaitingReply.length);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      // 批量聚合操作条：100 个未回复也能一键批量跟进
+      // 批量聚合操作条：100 个未回复也能一键批量跟进（自动剔除低意向/不可回复）
       Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: dxBox(c.listSurface, r: 16),
@@ -505,26 +831,28 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(
-                zh ? '共 ${awaitingReply.length} 位暂未回复' : '${awaitingReply.length} contacts awaiting reply',
+                zh ? '共 ${awaitingReply.length} 位暂未回复（可跟进 ${eligibleFollowUp.length} 位）' : '${awaitingReply.length} awaiting (${eligibleFollowUp.length} eligible)',
                 style: DxType.sub(c.ink, semi: true),
               ),
               const SizedBox(height: 2),
               Text(
-                stale24h.isNotEmpty
-                    ? (zh ? '其中 ${stale24h.length} 位已超 24 小时 · 可一键发起批量跟进' : '${stale24h.length} over 24h · Follow up in one batch')
-                    : (zh ? '刚发出不久 · 需要二次触达时可点右侧批量跟进' : 'Recently sent · Use batch follow-up anytime'),
+                excludedLowCount > 0
+                    ? (zh ? '已自动剔除 $excludedLowCount 位低意向/不可回复联系人' : 'Auto-excluded $excludedLowCount low-intent/blocked')
+                    : (stale24h.isNotEmpty
+                        ? (zh ? '其中 ${stale24h.length} 位已超 24 小时 · 可一键发起批量跟进' : '${stale24h.length} over 24h · Follow up in one batch')
+                        : (zh ? '批量跟进默认跳过退订、风险与低意向人群' : 'Follow-up auto-skips opt-outs & low-intent leads')),
                 style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5),
               ),
             ]),
           ),
-          if (line.canSend) ...[
+          if (line.canSend && eligibleFollowUp.isNotEmpty) ...[
             const SizedBox(width: 10),
             DxPress(
               scale: 0.95,
               onTap: () => _openBatchWizard(
                 s,
                 c,
-                initialPeers: awaitingReply.map((t) => t.peer),
+                initialPeers: eligibleFollowUp.map((t) => t.peer),
                 initialTemplateKey: 'followup',
               ),
               child: Container(
@@ -693,8 +1021,8 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   final List<String> _manualPeers = [];
   final Set<String> _selectedExistingPeers = {};
 
-  // Step 2: Content + optional MMS image
-  String _templateKey = 'outreach';
+  // Step 2: Content + optional MMS media (image_text [default priority] | audio [live record/file] | video)
+  String? _templateKey;
   final _intentCtrl = TextEditingController();
   final _directCtrl = TextEditingController();
   bool _varyWording = true;
@@ -703,15 +1031,20 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   int _draftDoneCount = 0;
   int _draftTotalCount = 0;
 
-  Uint8List? _photoBytes;
-  String? _photoName, _photoType, _photoBase64;
+  String _mediaKind = 'image_text'; // 'image_text' | 'audio' | 'video'
+  Uint8List? _mediaBytes;
+  String? _mediaName, _mediaType, _mediaBase64;
+  int _mediaDurationSec = 0;
+  bool _recordingVoice = false;
+  bool _playingVoice = false;
+  int _recordSec = 0;
+  Timer? _recordTimer;
 
-  // Step 3: Review & staggered send queue
+  // Step 3: Review & server-side cloud send queue
   final List<_BatchDraftItem> _reviewItems = [];
   bool _sendingStarted = false;
   bool _uploadingMms = false;
-  bool _queuePaused = false;
-  int _queueCursor = 0;
+  DxBatchJobDto? _serverJob;
   Timer? _queueTimer;
 
   static const _templates = [
@@ -737,6 +1070,9 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   @override
   void dispose() {
     _queueTimer?.cancel();
+    _recordTimer?.cancel();
+    if (_recordingVoice) unawaited(Native.cancelVoiceRecord());
+    if (_playingVoice) unawaited(Native.stopVoicePlay());
     _pasteCtrl.dispose();
     _intentCtrl.dispose();
     _directCtrl.dispose();
@@ -755,8 +1091,7 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
     _reviewItems.clear();
     _sendingStarted = false;
     _uploadingMms = false;
-    _queuePaused = false;
-    _queueCursor = 0;
+    _serverJob = null;
   }
 
   void _parseAndAddManualNumbers({bool toastIfEmpty = true}) {
@@ -812,26 +1147,179 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
     return byPeer.values.toList();
   }
 
+  bool get _hasMedia => _mediaBase64 != null && _mediaBase64!.isNotEmpty;
+
   Future<void> _pickPhoto() async {
+    final line = _batchLine;
+    if (line != null && !line.canMms) {
+      DxToast.show(widget.store.zh ? '当前档位暂不支持彩信图片，请先升级至彩信及以上档位' : 'Upgrade to MMS tier or above to attach images');
+      return;
+    }
     HapticFeedback.selectionClick();
     final res = await Native.pickImage();
     if (!mounted || res == null) return;
     final b64 = res['base64'] as String?;
     if (b64 == null || b64.isEmpty) return;
+    if (_playingVoice) unawaited(Native.stopVoicePlay());
     setState(() {
-      _photoName = (res['fileName'] as String?) ?? 'photo.jpg';
-      _photoType = (res['contentType'] as String?) ?? 'image/jpeg';
-      _photoBase64 = b64;
-      _photoBytes = base64Decode(b64);
+      _mediaKind = 'image_text';
+      _mediaName = (res['fileName'] as String?) ?? 'photo.jpg';
+      _mediaType = (res['contentType'] as String?) ?? 'image/jpeg';
+      _mediaBase64 = b64;
+      _mediaBytes = base64Decode(b64);
+      _mediaDurationSec = 0;
+      _playingVoice = false;
     });
   }
 
-  void _clearPhoto() => setState(() {
-        _photoBytes = null;
-        _photoName = null;
-        _photoType = null;
-        _photoBase64 = null;
+  Future<void> _pickAudio() async {
+    final line = _batchLine;
+    if (line != null && !line.canMmsVoice) {
+      DxToast.show(widget.store.zh ? '当前档位暂不支持语音彩信，请先升级至语音彩信或全能档' : 'Upgrade to Voice MMS tier or above to attach audio');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final res = await Native.pickAudio();
+    if (!mounted || res == null) return;
+    final err = res['error'] as String?;
+    if (err != null) {
+      DxToast.show(err == 'TOO_LARGE'
+          ? (widget.store.zh ? '音频文件不能超过 5 MB' : 'Audio file must be under 5 MB')
+          : (widget.store.zh ? '仅支持 MP3 / M4A / OGG / WAV 格式音频' : 'Only MP3 / M4A / OGG / WAV supported'));
+      return;
+    }
+    final b64 = res['base64'] as String?;
+    if (b64 == null || b64.isEmpty) return;
+    if (_playingVoice) unawaited(Native.stopVoicePlay());
+    setState(() {
+      _mediaKind = 'audio';
+      _mediaName = (res['fileName'] as String?) ?? 'audio.m4a';
+      _mediaType = (res['contentType'] as String?) ?? 'audio/mp4';
+      _mediaBase64 = b64;
+      _mediaBytes = base64Decode(b64);
+      _mediaDurationSec = (res['durationSec'] as num?)?.toInt() ?? 0;
+      _playingVoice = false;
+    });
+  }
+
+  Future<void> _toggleRecordVoice() async {
+    final zh = widget.store.zh;
+    final line = _batchLine;
+    if (!_recordingVoice) {
+      if (line != null && !line.canMmsVoice) {
+        DxToast.show(zh ? '当前档位暂不支持语音彩信，请先升级至语音彩信或全能档' : 'Upgrade to Voice MMS tier or above to record voice');
+        return;
+      }
+      final okMic = await Native.askMic();
+      if (!mounted) return;
+      if (!okMic) {
+        DxToast.show(zh ? '请授予麦克风权限后再录制语音' : 'Microphone permission required');
+        return;
+      }
+      if (_playingVoice) {
+        unawaited(Native.stopVoicePlay());
+        _playingVoice = false;
+      }
+      final started = await Native.startVoiceRecord();
+      if (!mounted) return;
+      if (!started) {
+        DxToast.show(zh ? '无法启动录音，请稍后重试' : 'Could not start recording');
+        return;
+      }
+      HapticFeedback.mediumImpact();
+      setState(() {
+        _recordingVoice = true;
+        _recordSec = 0;
       });
+      _recordTimer?.cancel();
+      _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted || !_recordingVoice) return;
+        setState(() => _recordSec++);
+        if (_recordSec >= 59) unawaited(_toggleRecordVoice());
+      });
+    } else {
+      _recordTimer?.cancel();
+      _recordTimer = null;
+      final res = await Native.stopVoiceRecord();
+      if (!mounted) return;
+      setState(() => _recordingVoice = false);
+      if (res == null) {
+        DxToast.show(zh ? '录音时间太短，已取消' : 'Recording too short');
+        return;
+      }
+      final b64 = res['base64'] as String?;
+      if (b64 == null || b64.isEmpty) return;
+      HapticFeedback.lightImpact();
+      setState(() {
+        _mediaKind = 'audio';
+        _mediaName = (res['fileName'] as String?) ?? 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+        _mediaType = (res['contentType'] as String?) ?? 'audio/mp4';
+        _mediaBase64 = b64;
+        _mediaBytes = base64Decode(b64);
+        _mediaDurationSec = ((res['durationSec'] as num?)?.toInt() ?? _recordSec).clamp(1, 60);
+        _playingVoice = false;
+      });
+    }
+  }
+
+  Future<void> _togglePreviewVoice() async {
+    if (_mediaKind != 'audio' || _mediaBase64 == null) return;
+    HapticFeedback.selectionClick();
+    if (_playingVoice) {
+      await Native.stopVoicePlay();
+      if (mounted) setState(() => _playingVoice = false);
+      return;
+    }
+    Native.setVoicePlayDoneListener((id) {
+      if (id == '__batch_voice__' && mounted) setState(() => _playingVoice = false);
+    });
+    final ext = (_mediaName?.contains('.') == true) ? _mediaName!.split('.').last.toLowerCase() : 'm4a';
+    final ok = await Native.playVoiceBase64(id: '__batch_voice__', base64: _mediaBase64!, ext: ext);
+    if (mounted) setState(() => _playingVoice = ok);
+  }
+
+  Future<void> _pickVideo() async {
+    final line = _batchLine;
+    if (line != null && !line.canMms) {
+      DxToast.show(widget.store.zh ? '当前档位暂不支持彩信视频，请先升级至彩信及以上档位' : 'Upgrade to MMS tier or above to attach video');
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final res = await Native.pickVideo();
+    if (!mounted || res == null) return;
+    final err = res['error'] as String?;
+    if (err != null) {
+      DxToast.show(err == 'TOO_LARGE'
+          ? (widget.store.zh ? '视频文件不能超过 5 MB（建议发 15 秒内短视频）' : 'Video must be under 5 MB')
+          : (widget.store.zh ? '仅支持 MP4 格式视频' : 'Only MP4 video is supported'));
+      return;
+    }
+    final b64 = res['base64'] as String?;
+    if (b64 == null || b64.isEmpty) return;
+    if (_playingVoice) unawaited(Native.stopVoicePlay());
+    setState(() {
+      _mediaKind = 'video';
+      _mediaName = (res['fileName'] as String?) ?? 'video.mp4';
+      _mediaType = (res['contentType'] as String?) ?? 'video/mp4';
+      _mediaBase64 = b64;
+      _mediaBytes = base64Decode(b64);
+      _mediaDurationSec = (res['durationSec'] as num?)?.toInt() ?? 0;
+      _playingVoice = false;
+    });
+  }
+
+  void _clearMedia() {
+    if (_playingVoice) unawaited(Native.stopVoicePlay());
+    setState(() {
+      _mediaKind = 'image_text';
+      _mediaBytes = null;
+      _mediaName = null;
+      _mediaType = null;
+      _mediaBase64 = null;
+      _mediaDurationSec = 0;
+      _playingVoice = false;
+    });
+  }
 
   Future<void> _polishDirectWithAi() async {
     final text = _directCtrl.text.trim();
@@ -877,8 +1365,8 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
 
     if (_contentMode == 1) {
       final msg = _directCtrl.text.trim();
-      if (msg.isEmpty && _photoBase64 == null) {
-        DxToast.show(zh ? '请输入群发短信内容，或添加一张彩信图片' : 'Enter message text or attach a photo');
+      if (msg.isEmpty && !_hasMedia) {
+        DxToast.show(zh ? '请输入群发内容，或附带图片 / 语音 / 视频附件' : 'Enter message text or attach media');
         return;
       }
       HapticFeedback.selectionClick();
@@ -930,13 +1418,13 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   }
 
   Future<void> _startQueuedBatchSend() async {
-    final hasPhoto = _photoBase64 != null;
+    final hasMedia = _hasMedia;
     final line = _batchLine;
     if (line == null) {
       DxToast.show(widget.store.zh ? '原线路已移除' : 'The original line is unavailable');
       return;
     }
-    final approved = _reviewItems.where((x) => x.approved && (x.ctrl.text.trim().isNotEmpty || hasPhoto)).toList();
+    final approved = _reviewItems.where((x) => x.approved && (x.ctrl.text.trim().isNotEmpty || hasMedia)).toList();
     if (approved.isEmpty) {
       DxToast.show(widget.store.zh ? '请至少保留 1 条已勾选的待发消息' : 'Keep at least 1 approved message');
       return;
@@ -945,17 +1433,17 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
     HapticFeedback.mediumImpact();
 
     String? uploadedUrl;
-    if (hasPhoto) {
+    if (hasMedia) {
       setState(() => _uploadingMms = true);
       try {
         final up = await widget.store.uploadMmsMedia(
           leaseId: line.id,
-          fileName: _photoName ?? 'photo.jpg',
-          contentType: _photoType ?? 'image/jpeg',
-          dataBase64: _photoBase64!,
+          fileName: _mediaName ?? (_mediaKind == 'audio' ? 'voice.m4a' : (_mediaKind == 'video' ? 'video.mp4' : 'photo.jpg')),
+          contentType: _mediaType ?? (_mediaKind == 'audio' ? 'audio/mp4' : (_mediaKind == 'video' ? 'video/mp4' : 'image/jpeg')),
+          dataBase64: _mediaBase64!,
         );
         uploadedUrl = up.url;
-        if (_photoBytes != null) widget.store.api.cacheMediaBytes(up.url, _photoBytes!);
+        if (_mediaBytes != null) widget.store.api.cacheMediaBytes(up.url, _mediaBytes!);
       } catch (e) {
         if (mounted) {
           setState(() => _uploadingMms = false);
@@ -966,86 +1454,58 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
       if (!mounted) return;
     }
 
-    for (final it in approved) {
-      it.status = 'queued';
-      it.error = null;
-    }
-    setState(() {
-      _uploadingMms = false;
-      _sendingStarted = true;
-      _queuePaused = false;
-      _queueCursor = 0;
-    });
-
-    Future<void> dispatchNext() async {
-      if (!mounted || _queuePaused) return;
-      if (_queueCursor >= approved.length) {
-        _queueTimer?.cancel();
-        _queueTimer = null;
-        DxToast.show(widget.store.zh ? '本批消息已全部提交至 PC 发送' : 'Batch submitted');
-        setState(() {});
-        return;
-      }
-      final item = approved[_queueCursor];
-      _queueCursor++;
-      setState(() => item.status = 'sending');
-      String? errText;
-      final th = item.target.existingThread ?? widget.store.ensureThread(item.target.peer, leaseId: line.id, onError: (e) => errText = e);
-      if (th == null) {
-        if (mounted) setState(() { item.status = 'failed'; item.error = errText ?? (widget.store.zh ? '号码无效' : 'Invalid number'); });
-      } else {
-        final text = item.ctrl.text.trim();
-        if (uploadedUrl != null) {
-          final m = await widget.store.sendMmsMessage(
-            th,
-            content: text,
-            mediaType: 'image_text',
-            mediaUrls: [uploadedUrl],
-            mediaLabel: _photoName ?? 'photo.jpg',
-            onError: (e) => errText = e,
-          );
-          if (mounted) {
-            setState(() {
-              if (m != null && m.status != DxMsgStatus.failed) {
-                item.status = 'submitted';
-              } else {
-                item.status = 'failed';
-                item.error = errText ?? m?.errorText ?? (widget.store.zh ? '发送失败' : 'Failed');
-              }
-            });
-          }
-        } else {
-          final msg = widget.store.sendMessage(
-            th,
-            text,
-            onError: (err) {
-              if (mounted) setState(() { item.status = 'failed'; item.error = err; });
+    setState(() => _uploadingMms = true);
+    try {
+      final job = await widget.store.createBatchJob(
+        leaseId: line.id,
+        kind: 'BROADCAST',
+        title: widget.store.zh ? '批量触达 (${approved.length} 人)' : 'Group Send (${approved.length})',
+        intervalSec: 3,
+        items: [
+          for (final it in approved)
+            {
+              'to': it.target.peer,
+              'content': it.ctrl.text.trim(),
+              if (uploadedUrl != null) ...{
+                'messageKind': 'MMS',
+                'mediaType': _mediaKind,
+                'mediaUrls': [uploadedUrl],
+              },
             },
-          );
-          if (mounted) {
-            setState(() {
-              if (msg != null) {
-                item.status = 'submitted';
-              } else {
-                item.status = 'failed';
-                item.error = widget.store.zh ? '当前线路不可发送' : 'Line cannot send';
-              }
-            });
-          }
+        ],
+      );
+      if (!mounted) return;
+      setState(() {
+        _uploadingMms = false;
+        _sendingStarted = true;
+        _serverJob = job;
+      });
+      _startServerJobPoll();
+    } catch (e) {
+      if (mounted) {
+        setState(() => _uploadingMms = false);
+        DxToast.show(dxErrorText(e, zh: widget.store.zh));
+      }
+    }
+  }
+
+  void _startServerJobPoll() {
+    _queueTimer?.cancel();
+    _queueTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      final line = _batchLine, cur = _serverJob;
+      if (!mounted || line == null || cur == null) return;
+      final list = await widget.store.refreshBatchJobs(line.id);
+      if (!mounted) return;
+      final updated = list.where((j) => j.id == cur.id).firstOrNull;
+      if (updated != null) {
+        setState(() => _serverJob = updated);
+        if (!updated.isActive) {
+          _queueTimer?.cancel();
+          _queueTimer = null;
+          unawaited(widget.store.refreshAll(quiet: true));
         }
       }
-      if (_queueCursor >= approved.length) {
-        _queueTimer?.cancel();
-        _queueTimer = null;
-        if (mounted) DxToast.show(widget.store.zh ? '本批消息已全部提交至 PC 发送' : 'Batch submitted');
-      }
-    }
-
-    unawaited(dispatchNext());
-    if (approved.length > 1) {
-      _queueTimer?.cancel();
-      _queueTimer = Timer.periodic(const Duration(seconds: 3), (_) => unawaited(dispatchNext()));
-    }
+    });
   }
 
   void _onBack() {
@@ -1230,6 +1690,10 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
             c,
             controller: _intentCtrl,
             minLines: 4, maxLines: 8, maxLength: 600,
+            onChanged: (v) {
+              final hit = _templates.where((t) => t.$4 == v.trim()).firstOrNull?.$1;
+              if (hit != _templateKey) setState(() => _templateKey = hit);
+            },
             hint: zh ? '用中文写下想传达给客户的意思，AI 会为每位客户生成自然英文草稿…' : 'Describe what you want to say…',
           ),
           const SizedBox(height: 14),
@@ -1274,64 +1738,196 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
           ),
         ],
         const SizedBox(height: 18),
-        Text(zh ? '彩信图片附件（选填）' : 'MMS Image Attachment (Optional)', style: DxType.meta(c.inkMuted, semi: true)),
+        Text(zh ? '多媒体附件（选填 · 彩信图片优先，亦支持语音 / 视频）' : 'Media Attachment (Optional · Image, Voice, Video)', style: DxType.meta(c.inkMuted, semi: true)),
         const SizedBox(height: 8),
-        dxManusCard(
-          c,
-          DxPress(
-            scale: 0.99,
-            onTap: _pickPhoto,
-            child: Padding(
+        if (_recordingVoice)
+          dxManusCard(
+            c,
+            Padding(
               padding: const EdgeInsets.all(14),
-              child: _photoBytes != null
-                  ? Row(children: [
-                      ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(_photoBytes!, width: 48, height: 48, fit: BoxFit.cover)),
-                      const SizedBox(width: 12),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(_photoName ?? 'photo.jpg', maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.sub(c.ink, semi: true)),
-                        const SizedBox(height: 2),
-                        Text('${(_photoBytes!.length / 1024).toStringAsFixed(0)} KB · ${zh ? '将随本批消息以彩信发出' : 'Sent as MMS'}', style: DxType.meta(c.inkMuted)),
-                      ])),
-                      DxPress(scale: 0.88, onTap: _clearPhoto, child: Icon(Icons.close_rounded, size: 18, color: c.inkMuted)),
-                    ])
-                  : Row(children: [
-                      Container(width: 36, height: 36, alignment: Alignment.center, decoration: dxBox(c.field, r: 10), child: Icon(Icons.add_photo_alternate_outlined, size: 19, color: c.ink)),
-                      const SizedBox(width: 12),
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(zh ? '从相册附带一张彩信图片' : 'Attach a photo as MMS', style: DxType.sub(c.ink, semi: true)),
-                        const SizedBox(height: 2),
-                        Text(zh ? '群发图文并茂，支持产品图/名片/海报' : 'Send image + text to each recipient', style: DxType.meta(c.inkMuted)),
-                      ])),
-                      Icon(Icons.chevron_right_rounded, size: 18, color: c.inkMuted),
-                    ]),
+              child: Row(children: [
+                Container(
+                  width: 36, height: 36, alignment: Alignment.center,
+                  decoration: BoxDecoration(color: c.redBg, shape: BoxShape.circle),
+                  child: Icon(Icons.mic_rounded, size: 19, color: c.red),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(zh ? '正在录制群发语音…' : 'Recording voice note…', style: DxType.sub(c.ink, semi: true)),
+                    const SizedBox(height: 2),
+                    Text(
+                      '00:${_recordSec.toString().padLeft(2, '0')} · ${zh ? '最长 60 秒，录完将群发给本批所有联系人' : 'Max 60s · Sent to all recipients'}',
+                      style: DxType.meta(c.red, mono: true),
+                    ),
+                  ]),
+                ),
+                DxPress(
+                  scale: 0.94,
+                  onTap: _toggleRecordVoice,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                    decoration: dxBox(c.focalBg, r: DxRadius.pill),
+                    child: Text(zh ? '完成录音' : 'Stop', style: DxType.meta(c.focalInk, semi: true)),
+                  ),
+                ),
+              ]),
+            ),
+          )
+        else if (_hasMedia)
+          dxManusCard(
+            c,
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(children: [
+                if (_mediaKind == 'image_text' && _mediaBytes != null)
+                  ClipRRect(borderRadius: BorderRadius.circular(10), child: Image.memory(_mediaBytes!, width: 48, height: 48, fit: BoxFit.cover))
+                else if (_mediaKind == 'audio')
+                  DxPress(
+                    scale: 0.92,
+                    onTap: _togglePreviewVoice,
+                    child: Container(
+                      width: 44, height: 44, alignment: Alignment.center,
+                      decoration: BoxDecoration(color: c.focalBg, shape: BoxShape.circle),
+                      child: Icon(_playingVoice ? Icons.stop_rounded : Icons.play_arrow_rounded, size: 22, color: c.focalInk),
+                    ),
+                  )
+                else
+                  Container(
+                    width: 44, height: 44, alignment: Alignment.center,
+                    decoration: dxBox(c.field, r: 10),
+                    child: Icon(Icons.videocam_rounded, size: 22, color: c.accent),
+                  ),
+                const SizedBox(width: 12),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(_mediaName ?? 'attachment', maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.sub(c.ink, semi: true)),
+                  const SizedBox(height: 2),
+                  Text(
+                    '${((_mediaBytes?.length ?? 0) / 1024).toStringAsFixed(0)} KB'
+                    '${_mediaDurationSec > 0 ? ' · ${_mediaDurationSec}s' : ''}'
+                    ' · ${switch (_mediaKind) { 'audio' => (zh ? '彩信语音 · 点左侧试听' : 'Voice MMS'), 'video' => (zh ? '彩信视频' : 'Video MMS'), _ => (zh ? '彩信图片' : 'Image MMS') }}',
+                    style: DxType.meta(c.inkMuted),
+                  ),
+                ])),
+                DxPress(scale: 0.88, onTap: _clearMedia, child: Icon(Icons.close_rounded, size: 18, color: c.inkMuted)),
+              ]),
+            ),
+          )
+        else ...[
+          // 1. 彩信图片优先（主入口）
+          dxManusCard(
+            c,
+            DxPress(
+              scale: 0.99,
+              onTap: _pickPhoto,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Row(children: [
+                  Container(width: 36, height: 36, alignment: Alignment.center, decoration: dxBox(c.field, r: 10), child: Icon(Icons.add_photo_alternate_outlined, size: 19, color: c.ink)),
+                  const SizedBox(width: 12),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(zh ? '彩信图片（推荐优先）' : 'Attach Photo (Recommended)', style: DxType.sub(c.ink, semi: true)),
+                    const SizedBox(height: 2),
+                    Text(zh ? '图文并茂，支持产品图 / 名片 / 海报，到达率最高' : 'Best carrier delivery · Product card or flyer', style: DxType.meta(c.inkMuted)),
+                  ])),
+                  Icon(Icons.chevron_right_rounded, size: 18, color: c.inkMuted),
+                ]),
+              ),
             ),
           ),
-        ),
+          const SizedBox(height: 8),
+          // 2. 语音（现场录制 / 上传音频）与视频（MP4）
+          Row(children: [
+            Expanded(
+              child: dxManusCard(
+                c,
+                DxPress(
+                  scale: 0.97,
+                  onTap: _toggleRecordVoice,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Icon(Icons.mic_none_rounded, size: 17, color: c.accent),
+                      const SizedBox(width: 5),
+                      Flexible(child: Text(zh ? '现场录音' : 'Record', maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.ink, semi: true))),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: dxManusCard(
+                c,
+                DxPress(
+                  scale: 0.97,
+                  onTap: _pickAudio,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Icon(Icons.audio_file_outlined, size: 17, color: c.inkSoft),
+                      const SizedBox(width: 5),
+                      Flexible(child: Text(zh ? '传音频' : 'Audio', maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.ink, semi: true))),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: dxManusCard(
+                c,
+                DxPress(
+                  scale: 0.97,
+                  onTap: _pickVideo,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Icon(Icons.videocam_outlined, size: 17, color: c.inkSoft),
+                      const SizedBox(width: 5),
+                      Flexible(child: Text(zh ? '传视频' : 'Video', maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.ink, semi: true))),
+                    ]),
+                  ),
+                ),
+              ),
+            ),
+          ]),
+        ],
       ],
     );
   }
 
   Widget _buildStep3Review(DxColors c, bool zh) {
-    final hasPhoto = _photoBase64 != null;
-    final approvedCount = _reviewItems.where((x) => x.approved && (x.ctrl.text.trim().isNotEmpty || hasPhoto)).length;
+    final hasMedia = _hasMedia;
+    final approvedCount = _reviewItems.where((x) => x.approved && (x.ctrl.text.trim().isNotEmpty || hasMedia)).length;
     return ListView(
       physics: const BouncingScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
       children: [
         Text(
-          zh ? '共勾选 $approvedCount / ${_reviewItems.length} 位客户 · 确认后每 3 秒错峰发出，可逐条改字' : '$approvedCount / ${_reviewItems.length} selected · Sends every 3s',
+          zh ? '共勾选 $approvedCount / ${_reviewItems.length} 位客户 · 确认后提交云端队列每 3 秒错峰发出，可逐条改字' : '$approvedCount / ${_reviewItems.length} selected · Cloud queue sends every 3s',
           style: DxType.meta(c.inkMuted),
         ),
-        if (_photoBytes != null) ...[
+        if (hasMedia) ...[
           const SizedBox(height: 10),
           dxManusCard(
             c,
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
               child: Row(children: [
-                ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(_photoBytes!, width: 34, height: 34, fit: BoxFit.cover)),
+                if (_mediaKind == 'image_text' && _mediaBytes != null)
+                  ClipRRect(borderRadius: BorderRadius.circular(8), child: Image.memory(_mediaBytes!, width: 34, height: 34, fit: BoxFit.cover))
+                else
+                  Container(
+                    width: 34, height: 34, alignment: Alignment.center,
+                    decoration: dxBox(c.field, r: 8),
+                    child: Icon(_mediaKind == 'audio' ? Icons.graphic_eq_rounded : Icons.videocam_rounded, size: 18, color: c.accent),
+                  ),
                 const SizedBox(width: 10),
-                Expanded(child: Text(zh ? '已附带彩信图片：${_photoName ?? 'photo.jpg'}' : 'MMS attached: ${_photoName ?? 'photo.jpg'}', maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkSoft, semi: true))),
+                Expanded(child: Text(
+                  '${switch (_mediaKind) { 'audio' => (zh ? '已附带群发语音：' : 'Voice MMS: '), 'video' => (zh ? '已附带群发视频：' : 'Video MMS: '), _ => (zh ? '已附带彩信图片：' : 'MMS attached: ') }}${_mediaName ?? 'media'}',
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkSoft, semi: true),
+                )),
               ]),
             ),
           ),
@@ -1389,11 +1985,11 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   }
 
   Widget _buildStep3Progress(DxColors c, bool zh) {
-    final hasPhoto = _photoBase64 != null;
-    final active = _reviewItems.where((x) => x.approved && (x.ctrl.text.trim().isNotEmpty || hasPhoto)).toList();
-    final done = active.where((x) => x.status == 'submitted' || x.status == 'failed').length;
-    final ratio = active.isEmpty ? 0.0 : done / active.length;
-    final running = _queueTimer != null;
+    final job = _serverJob;
+    if (job == null) return const SizedBox.shrink();
+    final paused = job.status == 'PAUSED';
+    final col = !job.isActive ? (job.status == 'CANCELLED' ? c.inkMuted : c.green) : (paused ? c.amber : c.accent);
+    final line = _batchLine;
 
     return ListView(
       physics: const BouncingScrollPhysics(),
@@ -1402,55 +1998,106 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
         dxManusCard(
           c,
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(18),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Row(children: [
-                Expanded(child: Text(
-                  done >= active.length
-                      ? (zh ? '本批发送任务已完成 ($done/${active.length})' : 'Batch complete ($done/${active.length})')
-                      : (zh ? 'PC 通道错峰发送中 ($done/${active.length})' : 'Sending ($done/${active.length})'),
-                  style: DxType.body(c.ink, semi: true),
-                )),
-                if (running)
-                  DxPress(
-                    onTap: () { HapticFeedback.selectionClick(); setState(() => _queuePaused = !_queuePaused); },
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                      decoration: dxBox(c.field, r: 9),
-                      child: Text(_queuePaused ? (zh ? '继续' : 'Resume') : (zh ? '暂停' : 'Pause'), style: DxType.meta(c.ink, semi: true)),
-                    ),
+                Container(width: 9, height: 9, decoration: BoxDecoration(color: col, shape: BoxShape.circle)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    switch (job.status) {
+                      'RUNNING' => zh ? '云端队列错峰发送中' : 'Dispatching in Cloud',
+                      'PAUSED' => zh ? '已暂停发送' : 'Paused',
+                      'CANCELLED' => zh ? '已手动终止' : 'Cancelled',
+                      _ => zh ? '本批发送任务已完成' : 'Batch Complete',
+                    },
+                    style: DxType.title(c.ink),
                   ),
+                ),
+                Text('${job.doneCount}/${job.totalCount}', style: DxType.title(col, mono: true)),
               ]),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               ClipRRect(
                 borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(value: ratio, minHeight: 5, backgroundColor: c.field, color: c.ink),
+                child: LinearProgressIndicator(value: job.progress, minHeight: 6, backgroundColor: c.field, color: col),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                zh
+                    ? '已发出 ${job.sentCount} · 待发 ${job.pendingCount} · 退订跳过 ${job.skippedCount} · 失败 ${job.failedCount}'
+                    : 'Sent ${job.sentCount} · Queued ${job.pendingCount} · Skipped ${job.skippedCount} · Failed ${job.failedCount}',
+                style: DxType.meta(c.inkMuted),
+              ),
+              if (job.lastError != null && job.lastError!.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                dxErrorBanner(c, job.lastError!),
+              ],
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: dxBox(c.field, r: 12),
+                child: Text(
+                  zh
+                      ? '任务已托管至服务端后台队列（每 ${job.intervalSec} 秒自动发出 1 条，锁屏或关闭 App 不会中断）。'
+                      : 'Running on cloud worker (${job.intervalSec}s pacing). Safe to lock your screen or leave.',
+                  style: DxType.meta(c.inkMuted).copyWith(fontSize: 12),
+                ),
               ),
             ]),
           ),
         ),
-        const SizedBox(height: 14),
-        dxManusCard(
-          c,
-          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            for (int i = 0; i < active.length; i++) ...[
-              if (i > 0) DxHairline(color: c.divider, left: 16, right: 16),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
-                child: Row(children: [
-                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(dxFormatUsPhone(active[i].target.peer), style: DxType.sub(c.ink, semi: true).copyWith(fontFamily: 'JetBrainsMono')),
-                    const SizedBox(height: 2),
-                    Text(active[i].ctrl.text.trim().isEmpty ? '[MMS]' : active[i].ctrl.text.trim(), maxLines: 1, overflow: TextOverflow.ellipsis, style: DxType.meta(c.inkMuted)),
-                    if (active[i].error != null) Text(active[i].error!, style: DxType.meta(c.red).copyWith(fontSize: 11)),
-                  ])),
-                  const SizedBox(width: 10),
-                  _statusTag(c, zh, active[i].status),
-                ]),
+        if (job.isActive && line != null) ...[
+          const SizedBox(height: 14),
+          Row(children: [
+            Expanded(
+              child: dxPillBtn(
+                c,
+                bg: c.card,
+                fg: c.ink,
+                height: 44,
+                label: paused ? (zh ? '继续发送' : 'Resume') : (zh ? '暂停队列' : 'Pause'),
+                onTap: () async {
+                  HapticFeedback.selectionClick();
+                  try {
+                    final updated = paused
+                        ? await widget.store.resumeBatchJob(line.id, job.id)
+                        : await widget.store.pauseBatchJob(line.id, job.id);
+                    if (mounted) {
+                      setState(() => _serverJob = updated);
+                      if (updated.isActive) _startServerJobPoll();
+                    }
+                  } catch (e) {
+                    if (mounted) DxToast.show(dxErrorText(e, zh: zh));
+                  }
+                },
               ),
-            ],
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: dxPillBtn(
+                c,
+                bg: c.redBg,
+                fg: c.red,
+                height: 44,
+                label: zh ? '终止剩余' : 'Cancel Job',
+                onTap: () async {
+                  HapticFeedback.mediumImpact();
+                  try {
+                    final updated = await widget.store.cancelBatchJob(line.id, job.id);
+                    if (mounted) {
+                      _queueTimer?.cancel();
+                      _queueTimer = null;
+                      setState(() => _serverJob = updated);
+                    }
+                  } catch (e) {
+                    if (mounted) DxToast.show(dxErrorText(e, zh: zh));
+                  }
+                },
+              ),
+            ),
           ]),
-        ),
+        ],
       ],
     );
   }
@@ -1475,32 +2122,21 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
       return dxPillBtn(c, onTap: _draftingBatch ? null : _proceedFromStep2, opacity: _draftingBatch ? 0.65 : 1.0, label: label);
     }
     if (_sendingStarted) {
-      final done = _queueTimer == null;
-      return done ? dxPillBtn(c, label: zh ? '完成并返回' : 'Done', onTap: () => Navigator.pop(context)) : null;
+      return dxPillBtn(
+        c,
+        label: (_serverJob?.isActive == true) ? (zh ? '后台继续发送 · 返回助手' : 'Run in Background · Done') : (zh ? '完成并返回' : 'Done'),
+        onTap: () => Navigator.pop(context),
+      );
     }
-    final hasPhoto = _photoBase64 != null;
-    final approvedCount = _reviewItems.where((x) => x.approved && (x.ctrl.text.trim().isNotEmpty || hasPhoto)).length;
+    final hasMedia = _hasMedia;
+    final approvedCount = _reviewItems.where((x) => x.approved && (x.ctrl.text.trim().isNotEmpty || hasMedia)).length;
     return dxPillBtn(
       c,
       onTap: (approvedCount == 0 || _uploadingMms) ? null : _startQueuedBatchSend,
       opacity: (approvedCount == 0 || _uploadingMms) ? 0.42 : 1.0,
       label: _uploadingMms
-          ? (zh ? '正在上传彩信图片…' : 'Uploading MMS photo…')
-          : (zh ? '确认并错峰发送 ($approvedCount 条)' : 'Approve & Send ($approvedCount)'),
-    );
-  }
-
-  Widget _statusTag(DxColors c, bool zh, String status) {
-    final (label, col) = switch (status) {
-      'submitted' => (zh ? '已提交' : 'Sent', c.green),
-      'sending' => (zh ? '发送中' : 'Sending', c.accent),
-      'failed' => (zh ? '失败' : 'Failed', c.red),
-      _ => (zh ? '排队中' : 'Queued', c.inkMuted),
-    };
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: dxBox(col.withValues(alpha: 0.14), r: 7),
-      child: Text(label, style: DxType.meta(col, semi: true).copyWith(fontSize: 11)),
+          ? (zh ? '正在提交云端队列…' : 'Submitting to cloud queue…')
+          : (zh ? '提交云端后台发送 ($approvedCount 条)' : 'Dispatch via Cloud Queue ($approvedCount)'),
     );
   }
 }

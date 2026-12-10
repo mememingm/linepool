@@ -1,10 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import {
+  duplexCopilotBatchReplyResponseSchema,
   duplexCopilotCallBriefResponseSchema,
   duplexCopilotDraftResponseSchema,
   duplexCopilotSummarizeResponseSchema,
   duplexCopilotVisionResponseSchema,
+  type DuplexCopilotBatchReplyInput,
+  type DuplexCopilotBatchReplyIntentBucket,
+  type DuplexCopilotBatchReplyItem,
+  type DuplexCopilotBatchReplyResponse,
   type DuplexCopilotCallBriefInput,
   type DuplexCopilotCallBriefResponse,
   type DuplexCopilotDraftInput,
@@ -21,7 +26,10 @@ import { safeErrorDetails } from '../../error-summary.js';
 import { ApiFailure } from '../../http.js';
 import { includesCapability } from '../capabilities.js';
 import { DuplexOutboundService } from '../outbound.js';
-import { filterThreadForCopilot, hasPromptInjection, isMultiSegmentSms, isOtpSms, mergeCheckHints } from './filter.js';
+import {
+  filterThreadForCopilot, hasPromptInjection, isMultiSegmentSms, isOtpSms, isStopKeywordSms,
+  looksLikeMarketing, looksLikeSystemNotice, mergeCheckHints,
+} from './filter.js';
 import { CopilotFailure, DUPLEX_COPILOT_PROVIDER, type CopilotProvider } from './provider.js';
 
 const SUMMARY_CACHE_L1_MAX = 500;
@@ -774,5 +782,178 @@ export class DuplexCopilotService implements OnModuleDestroy {
     } catch (error) {
       this.translateError(error);
     }
+  }
+
+  /**
+   * Generates targeted per-customer English replies across up to 50 peers in parallel (bounded concurrency pool),
+   * automatically classifying each inbound reply into actionable triage buckets so high-volume buyers can review & send
+   * hundreds of replies without manually swiping one by one.
+   */
+  async batchReply(
+    userId: string,
+    leaseId: string,
+    input: DuplexCopilotBatchReplyInput,
+  ): Promise<DuplexCopilotBatchReplyResponse> {
+    this.requireSite();
+    await this.requireCopilotEnabled();
+    const startedAt = Date.now();
+    await this.verifyAccountAndLease(userId, leaseId);
+
+    const uniquePeers: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of input.peers) {
+      const p = raw.trim();
+      if (!p || seen.has(p)) continue;
+      seen.add(p);
+      uniquePeers.push(p);
+    }
+
+    const userInstruction = input.instructionZh.trim();
+    const defaultIntent = '根据对方最新一条来信的具体内容与上下文，直接、自然、有针对性地用美式英文回复对方的问题或诉求；简洁真诚，不要答非所问。';
+    const effectiveIntent = userInstruction.length > 0
+      ? `按以下统一回复方针，结合对方最新来信的内容有针对性地拟定英文回复：${userInstruction}`
+      : defaultIntent;
+
+    const classifyInbound = (text: string): { bucket: DuplexCopilotBatchReplyIntentBucket; labelZh: string; recommend: boolean } => {
+      const t = text.trim();
+      if (/\b(not interested|no thanks|no thank you|wrong number|don'?t text|do not text|leave me alone|remove me|take me off|unsubscribe|stop texting)\b/i.test(t)) {
+        return { bucket: 'DECLINE_OPT_OUT', labelZh: '无意向 / 拒接', recommend: false };
+      }
+      if (looksLikeMarketing(t) || looksLikeSystemNotice(t)) {
+        return { bucket: 'NO_REPLY_NEEDED', labelZh: '系统 / 通知', recommend: false };
+      }
+      if (/\b(interested|price|pricing|cost|how much|quote|details|more info|tell me more|yes|sure|sounds good|available|free|schedule|call|meet|demo|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|week|am|pm)\b|\?/i.test(t)) {
+        return { bucket: 'INTERESTED', labelZh: '有意向 / 询价约时', recommend: true };
+      }
+      return { bucket: 'GENERAL', labelZh: '普通回复', recommend: true };
+    };
+
+    const results = new Array<DuplexCopilotBatchReplyItem>(uniquePeers.length);
+    let lastModel = 'l0-batch';
+    let cursor = 0;
+    const concurrency = Math.min(6, Math.max(1, uniquePeers.length));
+
+    const runOne = async (idx: number) => {
+      const peer = uniquePeers[idx]!;
+      try {
+        const thread = await this.outbound.thread(userId, leaseId, peer);
+        const filtered = filterThreadForCopilot(thread.items, { maxMessages: 12 });
+        const inboundMsgs = filtered.messages.filter(m => m.direction === 'IN');
+        const latestIn = inboundMsgs.at(-1)?.text ?? '';
+        const latestSnippet = latestIn.slice(0, 360);
+
+        if (thread.stopped === true || (latestIn && isStopKeywordSms(latestIn))) {
+          results[idx] = {
+            peer: thread.peer, status: 'SKIPPED', intentBucket: 'DECLINE_OPT_OUT', intentLabelZh: '已退订 STOP',
+            latestInbound: latestSnippet, summaryZh: '对方已发送退订指令（STOP），自动跳过。',
+            draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: 'RECIPIENT_OPTED_OUT',
+          };
+          return;
+        }
+        if (!thread.canReply) {
+          results[idx] = {
+            peer: thread.peer, status: 'SKIPPED', intentBucket: 'NO_REPLY_NEEDED', intentLabelZh: '不可回复号段',
+            latestInbound: latestSnippet, summaryZh: '该号码不支持双向回复，自动跳过。',
+            draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: 'CANNOT_REPLY',
+          };
+          return;
+        }
+        if (filtered.promptInjectionDetected) {
+          results[idx] = {
+            peer: thread.peer, status: 'SKIPPED', intentBucket: 'RISK', intentLabelZh: '高风险隔离',
+            latestInbound: latestSnippet, summaryZh: '检测到可疑诱导或注入内容，已自动隔离不群回。',
+            draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: 'PROMPT_INJECTION_DETECTED',
+          };
+          return;
+        }
+        if (filtered.messages.length === 0) {
+          results[idx] = {
+            peer: thread.peer, status: 'SKIPPED', intentBucket: 'NO_REPLY_NEEDED',
+            intentLabelZh: filtered.filteredOtpCount > 0 ? '验证码已过滤' : '无有效内容',
+            latestInbound: '',
+            summaryZh: filtered.filteredOtpCount > 0 ? '仅含验证码短信，已自动过滤跳过。' : '暂无有效对话内容，自动跳过。',
+            draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: 'NO_USABLE_MESSAGES',
+          };
+          return;
+        }
+        if (inboundMsgs.length === 0) {
+          results[idx] = {
+            peer: thread.peer, status: 'SKIPPED', intentBucket: 'NO_REPLY_NEEDED', intentLabelZh: '暂未回复',
+            latestInbound: '', summaryZh: '对方尚未回复，请使用「批量跟进」触达。',
+            draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: 'NO_INBOUND_YET',
+          };
+          return;
+        }
+
+        const triage = classifyInbound(latestIn);
+        // Check L1 summary cache for instant Chinese summary if present.
+        const cachedL1 = this.summaryCacheL1.get(this.summaryCacheKey(leaseId, thread.peer));
+        const cachedSummaryZh = (cachedL1 && cachedL1.expiresAt > Date.now()) ? cachedL1.response.summaryZh : '';
+        if (cachedL1 && cachedL1.expiresAt > Date.now() && cachedL1.response.category === 'RISK_SUSPECT') {
+          results[idx] = {
+            peer: thread.peer, status: 'SKIPPED', intentBucket: 'RISK', intentLabelZh: '高风险隔离',
+            latestInbound: latestSnippet, summaryZh: cachedSummaryZh || '已标记为高风险来信，自动隔离。',
+            draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: 'RISK_SUSPECT',
+          };
+          return;
+        }
+
+        // Skip LLM cost for pure decline/system notices unless user explicitly supplied a custom instruction.
+        if (!triage.recommend && !userInstruction) {
+          results[idx] = {
+            peer: thread.peer, status: 'SKIPPED', intentBucket: triage.bucket, intentLabelZh: triage.labelZh,
+            latestInbound: latestSnippet,
+            summaryZh: cachedSummaryZh || (triage.bucket === 'DECLINE_OPT_OUT' ? '对方表示无意向或发错号，默认跳过不打扰。' : '系统/推广通知，无需回复。'),
+            draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: triage.bucket,
+          };
+          return;
+        }
+
+        const draft = await this.provider.draft({
+          peer: thread.peer,
+          canReply: thread.canReply,
+          stopped: false,
+          tone: input.tone,
+          intentZh: effectiveIntent,
+          messages: filtered.messages,
+        });
+        lastModel = draft.model;
+        results[idx] = {
+          peer: thread.peer,
+          status: 'READY',
+          intentBucket: triage.bucket,
+          intentLabelZh: triage.labelZh,
+          latestInbound: latestSnippet,
+          summaryZh: cachedSummaryZh || `对方来信：${latestSnippet.slice(0, 80)}`,
+          draftEn: draft.output.draftEn.slice(0, 1600),
+          backTranslationZh: draft.output.backTranslationZh.slice(0, 600),
+          recommendedSend: triage.recommend,
+          skipReason: triage.recommend ? null : triage.bucket,
+        };
+      } catch (error) {
+        results[idx] = {
+          peer, status: 'ERROR', intentBucket: 'GENERAL', intentLabelZh: '生成失败',
+          latestInbound: '', summaryZh: '', draftEn: '', backTranslationZh: '',
+          recommendedSend: false,
+          skipReason: error instanceof ApiFailure ? String(error.message).slice(0, 140) : 'GENERATION_FAILED',
+        };
+      }
+    };
+
+    await Promise.all(
+      Array.from({ length: concurrency }, async () => {
+        while (true) {
+          const next = cursor++;
+          if (next >= uniquePeers.length) break;
+          await runOne(next);
+        }
+      }),
+    );
+
+    return duplexCopilotBatchReplyResponseSchema.parse({
+      items: results,
+      model: lastModel,
+      latencyMs: Math.max(0, Date.now() - startedAt),
+    });
   }
 }

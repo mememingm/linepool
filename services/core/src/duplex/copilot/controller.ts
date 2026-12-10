@@ -2,10 +2,12 @@ import { Body, Controller, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import {
+  duplexCopilotBatchReplyInputSchema,
   duplexCopilotCallBriefInputSchema,
   duplexCopilotDraftInputSchema,
   duplexCopilotSummarizeInputSchema,
   duplexCopilotVisionInputSchema,
+  type DuplexCopilotBatchReplyInput,
   type DuplexCopilotCallBriefInput,
   type DuplexCopilotDraftInput,
   type DuplexCopilotSummarizeInput,
@@ -71,5 +73,15 @@ export class DuplexCopilotController {
     @Body(new SchemaPipe(callBriefBodySchema)) input: DuplexCopilotCallBriefInput,
   ) {
     return { data: await this.copilot.callBrief(request.user.id, leaseId, peer, input) };
+  }
+
+  @Post(':leaseId/copilot/batch-reply')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async batchReply(
+    @Req() request: SessionRequest,
+    @Param('leaseId', new SchemaPipe(uuid)) leaseId: string,
+    @Body(new SchemaPipe(duplexCopilotBatchReplyInputSchema)) input: DuplexCopilotBatchReplyInput,
+  ) {
+    return { data: await this.copilot.batchReply(request.user.id, leaseId, input) };
   }
 }

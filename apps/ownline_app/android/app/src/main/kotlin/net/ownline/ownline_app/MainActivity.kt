@@ -39,6 +39,7 @@ class MainActivity : FlutterActivity() {
 
     private var pendingPickImage: MethodChannel.Result? = null
     private var pendingPickAudio: MethodChannel.Result? = null
+    private var pendingPickVideo: MethodChannel.Result? = null
     private var pendingSpeechInput: MethodChannel.Result? = null
     private var pendingMicPermission: MethodChannel.Result? = null
     private var pendingScanQr: MethodChannel.Result? = null
@@ -49,6 +50,7 @@ class MainActivity : FlutterActivity() {
     private val reqRecordAudio = 4203
     private val reqScanQr = 4205
     private val reqPickAudio = 4206
+    private val reqPickVideo = 4207
     // A stable per-phone ID for the launch campaigns' one-per-device limit (survives reinstalling; the server stores
     // only a salted hash of it). See lib/core/api.dart.
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -143,6 +145,22 @@ class MainActivity : FlutterActivity() {
                         startActivityForResult(Intent.createChooser(intent, null), reqPickAudio)
                     } catch (_: Exception) {
                         pendingPickAudio = null
+                        result.success(null)
+                    }
+                }
+                "pickVideo" -> {
+                    pendingPickVideo?.success(null)
+                    pendingPickVideo = result
+                    try {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "video/mp4"
+                            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("video/mp4"))
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(Intent.createChooser(intent, null), reqPickVideo)
+                    } catch (_: Exception) {
+                        pendingPickVideo = null
                         result.success(null)
                     }
                 }
@@ -381,6 +399,26 @@ class MainActivity : FlutterActivity() {
             }.start()
             return
         }
+        if (requestCode == reqPickVideo) {
+            val cb = pendingPickVideo ?: return
+            pendingPickVideo = null
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                cb.success(null)
+                return
+            }
+            Thread {
+                val res = try {
+                    readPickedVideo(uri)
+                } catch (_: Throwable) {
+                    mapOf("error" to "READ_FAILED")
+                }
+                runOnUiThread {
+                    if (!isDestroyed) runCatching { cb.success(res) }
+                }
+            }.start()
+            return
+        }
         if (requestCode != reqPickImage) return
         val cb = pendingPickImage ?: return
         pendingPickImage = null
@@ -506,6 +544,68 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun readPickedVideo(uri: android.net.Uri): Map<String, Any>? {
+        return try {
+            var fileName = "video.mp4"
+            var reportedSize = -1L
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) fileName = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: fileName
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) reportedSize = c.getLong(sizeIdx)
+                }
+            }
+            val maxBytes = 5 * 1024 * 1024
+            if (reportedSize > maxBytes) {
+                return mapOf("error" to "TOO_LARGE")
+            }
+
+            val rawMime = (contentResolver.getType(uri) ?: "").substringBefore(';').trim().lowercase(Locale.US)
+            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+            val normalizedMime = if (rawMime == "video/mp4" || ext == "mp4") "video/mp4" else ""
+            if (normalizedMime.isEmpty()) {
+                return mapOf("error" to "UNSUPPORTED_TYPE")
+            }
+
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(16384)
+            var total = 0
+            contentResolver.openInputStream(uri)?.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) return mapOf("error" to "TOO_LARGE")
+                    baos.write(buf, 0, n)
+                }
+            } ?: return mapOf("error" to "READ_FAILED")
+            val bytes = baos.toByteArray()
+            if (bytes.isEmpty()) return mapOf("error" to "READ_FAILED")
+
+            var durationSec = 0
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(applicationContext, uri)
+                val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                if (ms > 0L) durationSec = ((ms + 500L) / 1000L).toInt().coerceAtLeast(1)
+            } catch (_: Exception) {
+            } finally {
+                runCatching { mmr.release() }
+            }
+
+            mapOf(
+                "fileName" to fileName,
+                "contentType" to normalizedMime,
+                "base64" to Base64.encodeToString(bytes, Base64.NO_WRAP),
+                "bytes" to bytes.size,
+                "durationSec" to durationSec,
+            )
+        } catch (_: Throwable) {
+            mapOf("error" to "READ_FAILED")
+        }
+    }
+
     private fun requestCallBluetooth(result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
@@ -590,6 +690,8 @@ class MainActivity : FlutterActivity() {
         pendingScanQr = null
         pendingPickAudio?.success(null)
         pendingPickAudio = null
+        pendingPickVideo?.success(null)
+        pendingPickVideo = null
         if (noonPing && PhoneRuntime.activeActivity?.get() === this) PhoneRuntime.activeActivity = null
         try { activeRingtone?.stop() } catch (_: Exception) {}
         try { toneGen?.release() } catch (_: Exception) {}

@@ -79,6 +79,18 @@ class Native {
     }
   }
 
+  /// Opens the Android system MP4 video picker (<= 5MB) and returns
+  /// `{fileName, contentType, base64, bytes, durationSec}` or `{error: 'TOO_LARGE' | 'UNSUPPORTED_TYPE'}`.
+  static Future<Map<String, dynamic>?> pickVideo() async {
+    try {
+      final res = await _ch.invokeMethod<Map<Object?, Object?>>('pickVideo');
+      if (res == null) return null;
+      return res.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Launches Android system speech-to-text recognition; returns text, `'__NO_RECOGNIZER__'`, or null on cancel.
   static Future<String?> speechInput({String? prompt, String? locale}) async {
     try {

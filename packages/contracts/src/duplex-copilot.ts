@@ -177,3 +177,41 @@ export const duplexCopilotCallBriefResponseSchema = duplexCopilotModelCallBriefO
   usage: duplexCopilotUsageSchema.optional(),
 });
 export type DuplexCopilotCallBriefResponse = z.infer<typeof duplexCopilotCallBriefResponseSchema>;
+
+// ---------------------------------------------------------------- Batch AI Targeted Reply (100–1,000 contacts scale)
+export const duplexCopilotBatchReplyIntentBucketSchema = z.enum([
+  'INTERESTED',
+  'GENERAL',
+  'DECLINE_OPT_OUT',
+  'RISK',
+  'NO_REPLY_NEEDED',
+]);
+export type DuplexCopilotBatchReplyIntentBucket = z.infer<typeof duplexCopilotBatchReplyIntentBucketSchema>;
+
+export const duplexCopilotBatchReplyInputSchema = z.strictObject({
+  peers: z.array(z.string().trim().min(1).max(40)).min(1).max(50),
+  instructionZh: z.string().trim().max(600).default(''),
+  tone: duplexCopilotToneSchema.default('NATURAL'),
+});
+export type DuplexCopilotBatchReplyInput = z.infer<typeof duplexCopilotBatchReplyInputSchema>;
+
+export const duplexCopilotBatchReplyItemSchema = z.object({
+  peer: z.string().trim().min(1).max(40),
+  status: z.enum(['READY', 'SKIPPED', 'ERROR']),
+  intentBucket: duplexCopilotBatchReplyIntentBucketSchema,
+  intentLabelZh: z.string().trim().max(40),
+  latestInbound: z.string().max(400),
+  summaryZh: z.string().max(260),
+  draftEn: z.string().max(1600),
+  backTranslationZh: z.string().max(600),
+  recommendedSend: z.boolean(),
+  skipReason: z.string().max(160).nullable(),
+});
+export type DuplexCopilotBatchReplyItem = z.infer<typeof duplexCopilotBatchReplyItemSchema>;
+
+export const duplexCopilotBatchReplyResponseSchema = z.object({
+  items: z.array(duplexCopilotBatchReplyItemSchema),
+  model: z.string().trim().min(1).max(120),
+  latencyMs: z.number().int().nonnegative(),
+});
+export type DuplexCopilotBatchReplyResponse = z.infer<typeof duplexCopilotBatchReplyResponseSchema>;

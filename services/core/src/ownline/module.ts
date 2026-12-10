@@ -66,6 +66,7 @@ import { DuplexMessagesController, DuplexOutboundService, DuplexPublicMmsMediaCo
 import { DuplexVoiceController, DuplexVoiceService } from '../duplex/voice.js';
 import { DuplexAdminController, DuplexAdminService } from '../duplex/admin.js';
 import { DuplexAgentConsoleController, DuplexAgentConsoleService } from '../duplex/agent-console.js';
+import { DuplexBatchJobController, DuplexBatchJobService, DuplexBatchJobWorker } from '../duplex/batch-jobs.js';
 import { DuplexCopilotController } from '../duplex/copilot/controller.js';
 import { createCopilotProvider, DUPLEX_COPILOT_PROVIDER } from '../duplex/copilot/provider.js';
 import { DuplexCopilotService } from '../duplex/copilot/service.js';
@@ -151,7 +152,8 @@ export function ownlineProviders(environment: Environment): Provider[] {
         }),
       },
       DuplexCopilotService,
-      ...(environment.isWorker ? [DuplexSendWorker] : []),
+      DuplexBatchJobService,
+      ...(environment.isWorker ? [DuplexSendWorker, DuplexBatchJobWorker] : []),
     );
   }
   if (!mockSandbox(environment)) return commerce;
@@ -176,6 +178,6 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     // OwnLine-only white-label admin & agent controllers are strictly disabled on NoonPing (self-operated only).
     ...(!isDuplex ? [OwnlineAdminHostingContributionController, OwnlineAdminShopPaymentController, OwnlineAgentShopController, OwnlineAgentSelfServeController, OwnlineAgentHoldPlansController, OwnlineAgentRevenueController, OwnlineAgentShopPaymentController] : []),
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
-  if (isDuplex) controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexCopilotController);
+  if (isDuplex) controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexCopilotController, DuplexBatchJobController);
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

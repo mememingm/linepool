@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Body, Controller, Get, Headers, Injectable, Optional, Param, Post, Req, Res, UseGuards,
+import { Body, Controller, Get, Headers, Injectable, Optional, Param, Post, Query, Req, Res, UseGuards,
   type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { Response } from 'express';
 import { Throttle } from '@nestjs/throttler';
@@ -353,10 +353,11 @@ export class DuplexOutboundService {
     };
   }
 
-  async threads(userId: string, leaseId: string): Promise<DuplexThreads> {
+  async threads(userId: string, leaseId: string, rawLimit = 200): Promise<DuplexThreads> {
     this.requireSite();
     const lease = await this.lease(this.db, userId, leaseId);
     const retentionDays = this.environment.values.OWNLINE_SMS_RETENTION_DAYS;
+    const limit = Math.min(1000, Math.max(1, Math.trunc(Number.isFinite(rawLimit) ? rawLimit : 200)));
     const { rows } = await this.db.query<{
       peer: string; last_at: Date; last_direction: 'IN' | 'OUT'; last_text: string; unread: number;
       last_status: DuplexOutboundStatus | null; last_error_code: string | null; stopped: boolean;
@@ -385,7 +386,7 @@ export class DuplexOutboundService {
         (array_agg(error_code ORDER BY at DESC))[1] AS last_error_code,
         COALESCE((array_agg(opt_kw ORDER BY at DESC) FILTER (WHERE opt_kw IS NOT NULL))[1]
           IN ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT'), false) AS stopped
-      FROM items GROUP BY peer ORDER BY max(at) DESC LIMIT 200`, [leaseId, userId, retentionDays]);
+      FROM items GROUP BY peer ORDER BY max(at) DESC LIMIT $4`, [leaseId, userId, retentionDays, limit]);
     return {
       canSend: await this.canSend(this.db, lease),
       threads: rows.map(row => ({
@@ -629,8 +630,13 @@ export class DuplexMessagesController {
   constructor(private readonly outbound: DuplexOutboundService) {}
 
   @Get(':id/threads')
-  async threads(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string) {
-    return { data: await this.outbound.threads(request.user.id, id) };
+  async threads(
+    @Req() request: SessionRequest,
+    @Param('id', new SchemaPipe(uuid)) id: string,
+    @Query('limit') limit?: string,
+  ) {
+    const parsed = limit ? Number.parseInt(limit, 10) : 200;
+    return { data: await this.outbound.threads(request.user.id, id, Number.isFinite(parsed) ? parsed : 200) };
   }
 
   @Get(':id/threads/:peer')

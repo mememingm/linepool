@@ -328,4 +328,58 @@ export const duplexFunnelItemSchema = z.object({
 });
 export type DuplexFunnelItem = z.infer<typeof duplexFunnelItemSchema>;
 
+// ---------------------------------------------------------------- server-side batch jobs (migration 092, lock-screen safe)
+export const duplexBatchJobKindSchema = z.enum(['BROADCAST', 'BULK_REPLY']);
+export type DuplexBatchJobKind = z.infer<typeof duplexBatchJobKindSchema>;
+export const duplexBatchJobStatusSchema = z.enum(['RUNNING', 'PAUSED', 'COMPLETED', 'CANCELLED']);
+export type DuplexBatchJobStatus = z.infer<typeof duplexBatchJobStatusSchema>;
+
+export const duplexBatchJobItemInputSchema = z.strictObject({
+  to: usPhone,
+  content: z.string().trim().max(1600).default(''),
+  messageKind: duplexMessageKindSchema.optional(),
+  mediaType: duplexMmsMediaTypeSchema.optional(),
+  mediaUrls: z.array(z.string().url().refine(v => /^https?:\/\//i.test(v), 'HTTP(S) URL required')).max(1).optional(),
+}).superRefine((val, ctx) => {
+  const isMms = val.messageKind === 'MMS' || (val.mediaUrls && val.mediaUrls.length > 0);
+  if (!isMms && val.content.length < 1) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['content'], message: 'SMS content is required' });
+  } else if (isMms && val.content.length === 0 && (!val.mediaUrls || val.mediaUrls.length === 0)) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['content'], message: 'MMS requires content or mediaUrl' });
+  }
+});
+export type DuplexBatchJobItemInput = z.infer<typeof duplexBatchJobItemInputSchema>;
+
+export const duplexBatchJobCreateInputSchema = z.strictObject({
+  kind: duplexBatchJobKindSchema,
+  title: z.string().trim().max(120).optional(),
+  intervalSec: z.number().int().min(1).max(30).default(3),
+  items: z.array(duplexBatchJobItemInputSchema).min(1).max(1000),
+});
+export type DuplexBatchJobCreateInput = z.infer<typeof duplexBatchJobCreateInputSchema>;
+
+export const duplexBatchJobSchema = z.object({
+  id: uuid,
+  leaseId: uuid,
+  kind: duplexBatchJobKindSchema,
+  title: z.string(),
+  status: duplexBatchJobStatusSchema,
+  intervalSec: z.number().int().positive(),
+  totalCount: z.number().int().nonnegative(),
+  sentCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  pendingCount: z.number().int().nonnegative(),
+  lastError: z.string().nullable(),
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  completedAt: timestamp.nullable(),
+});
+export type DuplexBatchJob = z.infer<typeof duplexBatchJobSchema>;
+
+export const duplexBatchJobsSchema = z.object({
+  items: z.array(duplexBatchJobSchema),
+});
+export type DuplexBatchJobs = z.infer<typeof duplexBatchJobsSchema>;
+
 export * from './duplex-copilot.js';

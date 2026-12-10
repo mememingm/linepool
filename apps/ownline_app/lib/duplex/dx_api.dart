@@ -541,6 +541,60 @@ class DxCopilotDraftDto {
   final int filteredOtpCount, latencyMs, inputTokens, outputTokens;
 }
 
+class DxCopilotBatchReplyItemDto {
+  DxCopilotBatchReplyItemDto.fromJson(Map<String, dynamic> j)
+      : peer = _s(j['peer']),
+        status = _s(j['status'], 'ERROR'),
+        intentBucket = _s(j['intentBucket'], 'GENERAL'),
+        intentLabelZh = _s(j['intentLabelZh']),
+        latestInbound = _s(j['latestInbound']),
+        summaryZh = _s(j['summaryZh']),
+        draftEn = _s(j['draftEn']),
+        backTranslationZh = _s(j['backTranslationZh']),
+        recommendedSend = j['recommendedSend'] == true,
+        skipReason = j['skipReason'] as String?;
+  final String peer, status, intentBucket, intentLabelZh, latestInbound, summaryZh, draftEn, backTranslationZh;
+  final bool recommendedSend;
+  final String? skipReason;
+}
+
+class DxCopilotBatchReplyDto {
+  DxCopilotBatchReplyDto.fromJson(Map<String, dynamic> j)
+      : items = _ls(j['items'], DxCopilotBatchReplyItemDto.fromJson),
+        model = _s(j['model']),
+        latencyMs = _i(j['latencyMs']);
+  final List<DxCopilotBatchReplyItemDto> items;
+  final String model;
+  final int latencyMs;
+}
+
+class DxBatchJobDto {
+  DxBatchJobDto.fromJson(Map<String, dynamic> j)
+      : id = _s(j['id']),
+        leaseId = _s(j['leaseId']),
+        kind = _s(j['kind'], 'BROADCAST'),
+        title = _s(j['title']),
+        status = _s(j['status'], 'RUNNING'),
+        intervalSec = _i(j['intervalSec'], 3),
+        totalCount = _i(j['totalCount']),
+        sentCount = _i(j['sentCount']),
+        failedCount = _i(j['failedCount']),
+        skippedCount = _i(j['skippedCount']),
+        pendingCount = _i(j['pendingCount']),
+        lastError = j['lastError'] as String?,
+        createdAt = _dt(j['createdAt']),
+        updatedAt = _dt(j['updatedAt']),
+        completedAt = _dtOr(j['completedAt']);
+  final String id, leaseId, kind, title, status;
+  final int intervalSec, totalCount, sentCount, failedCount, skippedCount, pendingCount;
+  final String? lastError;
+  final DateTime createdAt, updatedAt;
+  final DateTime? completedAt;
+  bool get isActive => status == 'RUNNING' || status == 'PAUSED';
+  int get doneCount => sentCount + failedCount + skippedCount;
+  double get progress => totalCount <= 0 ? 1.0 : (doneCount / totalCount).clamp(0.0, 1.0);
+}
+
 // ============================================================================
 // Audited Duplex HTTP Client
 // ============================================================================
@@ -831,7 +885,8 @@ class DxApi {
       _s((await _reqMap('POST', '/ownline/leases/${_enc(leaseId)}/quota/refresh', body: const <String, dynamic>{}))['result'], 'NO_DATA');
 
   // ------------------------------------------------------------------ duplex two-way SMS
-  Future<DxThreadsResponseDto> threads(String leaseId) => _get('/duplex/leases/${_enc(leaseId)}/threads', DxThreadsResponseDto.fromJson);
+  Future<DxThreadsResponseDto> threads(String leaseId, {int limit = 1000}) =>
+      _get('/duplex/leases/${_enc(leaseId)}/threads?limit=$limit', DxThreadsResponseDto.fromJson);
   Future<DxThreadDetailDto> thread(String leaseId, String peer) => _get('/duplex/leases/${_enc(leaseId)}/threads/${_enc(peer)}', DxThreadDetailDto.fromJson);
   Future<DxOutboundDto> sendSms({required String leaseId, required String to, required String content, required String idempotencyKey}) =>
       _post('/duplex/leases/${_enc(leaseId)}/messages', DxOutboundDto.fromJson, body: {'to': to, 'content': content}, idempotency: idempotencyKey);
@@ -1006,6 +1061,46 @@ class DxApi {
         body: <String, dynamic>{
           if (goalZh != null && goalZh.trim().isNotEmpty) 'goalZh': goalZh.trim(),
         });
+  Future<DxCopilotBatchReplyDto> batchReplyCopilot(
+    String leaseId, {
+    required List<String> peers,
+    String instructionZh = '',
+    String tone = 'NATURAL',
+  }) =>
+      _post('/duplex/leases/${_enc(leaseId)}/copilot/batch-reply', DxCopilotBatchReplyDto.fromJson,
+        receiveTimeout: const Duration(seconds: 65),
+        body: <String, dynamic>{
+          'peers': peers,
+          'instructionZh': instructionZh,
+          'tone': tone,
+        });
+
+  // ------------------------------------------------------------------ Server-side background batch jobs
+  Future<DxBatchJobDto> createBatchJob(
+    String leaseId, {
+    required String kind,
+    String? title,
+    int intervalSec = 3,
+    required List<Map<String, dynamic>> items,
+  }) =>
+      _post('/duplex/leases/${_enc(leaseId)}/batch-jobs', DxBatchJobDto.fromJson,
+        receiveTimeout: const Duration(seconds: 25),
+        body: <String, dynamic>{
+          'kind': kind,
+          if (title != null && title.trim().isNotEmpty) 'title': title.trim(),
+          'intervalSec': intervalSec,
+          'items': items,
+        });
+  Future<List<DxBatchJobDto>> listBatchJobs(String leaseId) async {
+    final d = await _reqMap('GET', '/duplex/leases/${_enc(leaseId)}/batch-jobs');
+    return _ls(d['items'], DxBatchJobDto.fromJson);
+  }
+  Future<DxBatchJobDto> pauseBatchJob(String leaseId, String jobId) =>
+      _post('/duplex/leases/${_enc(leaseId)}/batch-jobs/${_enc(jobId)}/pause', DxBatchJobDto.fromJson, body: const {});
+  Future<DxBatchJobDto> resumeBatchJob(String leaseId, String jobId) =>
+      _post('/duplex/leases/${_enc(leaseId)}/batch-jobs/${_enc(jobId)}/resume', DxBatchJobDto.fromJson, body: const {});
+  Future<DxBatchJobDto> cancelBatchJob(String leaseId, String jobId) =>
+      _post('/duplex/leases/${_enc(leaseId)}/batch-jobs/${_enc(jobId)}/cancel', DxBatchJobDto.fromJson, body: const {});
 
   // ------------------------------------------------------------------ Voice & SIP (PinClode /api/app/v1/voice bridge)
   Future<DxVoiceStatusDto> voiceStatus(String leaseId) =>

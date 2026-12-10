@@ -1,0 +1,469 @@
+import {
+  Body, Controller, Get, Injectable, Param, Post, Req, UseGuards,
+  type OnApplicationBootstrap, type OnModuleDestroy,
+} from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
+import { z } from 'zod';
+import {
+  duplexBatchJobCreateInputSchema,
+  type DuplexBatchJob,
+  type DuplexBatchJobCreateInput,
+  type DuplexBatchJobKind,
+  type DuplexBatchJobs,
+  type DuplexBatchJobStatus,
+  type DuplexMessageKind,
+  type DuplexMmsMediaType,
+} from '@linepool/contracts/ownline';
+import { SessionGuard, type SessionRequest } from '../authentication.js';
+import { Database } from '../database.js';
+import { Environment } from '../environment.js';
+import { safeErrorDetails } from '../error-summary.js';
+import { ApiFailure, SchemaPipe } from '../http.js';
+import { includesCapability } from './capabilities.js';
+import { DuplexOutboundService } from './outbound.js';
+
+type JobRow = {
+  id: string;
+  user_id: string;
+  lease_id: string;
+  kind: DuplexBatchJobKind;
+  title: string;
+  status: DuplexBatchJobStatus;
+  interval_sec: number;
+  total_count: number;
+  sent_count: number;
+  failed_count: number;
+  skipped_count: number;
+  last_error: string | null;
+  created_at: Date;
+  updated_at: Date;
+  completed_at: Date | null;
+};
+
+type JobItemRow = {
+  id: string;
+  job_id: string;
+  seq: number;
+  recipient: string;
+  content: string;
+  message_kind: DuplexMessageKind;
+  media_type: DuplexMmsMediaType | null;
+  media_urls: string[] | null;
+};
+
+const FATAL_PAUSE_CODES = new Set([
+  'LEASE_NOT_ACTIVE',
+  'NUMBER_UPSTREAM_UNAVAILABLE',
+  'CAPABILITY_REQUIRED',
+  'SEND_DISABLED',
+  'ACCOUNT_RESTRICTED',
+  'SELF_SERVICE_ACCOUNT_REQUIRED',
+]);
+
+function failureCode(error: unknown): string {
+  if (error instanceof ApiFailure) {
+    const body = error.getResponse();
+    if (body && typeof body === 'object' && 'error' in body) {
+      const inner = (body as { error?: { code?: unknown } }).error;
+      if (typeof inner?.code === 'string') return inner.code;
+    }
+  }
+  return 'DISPATCH_FAILED';
+}
+
+function jobView(row: JobRow): DuplexBatchJob {
+  const done = row.sent_count + row.failed_count + row.skipped_count;
+  return {
+    id: row.id,
+    leaseId: row.lease_id,
+    kind: row.kind,
+    title: row.title,
+    status: row.status,
+    intervalSec: row.interval_sec,
+    totalCount: row.total_count,
+    sentCount: row.sent_count,
+    failedCount: row.failed_count,
+    skippedCount: row.skipped_count,
+    pendingCount: Math.max(0, row.total_count - done),
+    lastError: row.last_error,
+    createdAt: row.created_at.toISOString(),
+    updatedAt: row.updated_at.toISOString(),
+    completedAt: row.completed_at?.toISOString() ?? null,
+  };
+}
+
+@Injectable()
+export class DuplexBatchJobService {
+  constructor(
+    private readonly db: Database,
+    private readonly environment: Environment,
+    private readonly outbound: DuplexOutboundService,
+  ) {}
+
+  private requireSite() {
+    if (this.environment.siteId !== 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+  }
+
+  async create(userId: string, leaseId: string, input: DuplexBatchJobCreateInput): Promise<DuplexBatchJob> {
+    this.requireSite();
+    const hasMms = input.items.some(it => it.messageKind === 'MMS' || (it.mediaUrls && it.mediaUrls.length > 0));
+    const hasAudio = input.items.some(it => it.mediaType === 'audio');
+    const requiredCap = hasMms ? (hasAudio ? 'MMS_VOICE' : 'MMS') : 'SEND';
+
+    return this.db.transaction(async client => {
+      const { rows: [user] } = await client.query<{ auth_kind: string; account_status: string }>(
+        'SELECT auth_kind,account_status FROM users WHERE id=$1', [userId]);
+      if (!user || user.auth_kind !== 'LOCAL') {
+        throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
+      }
+      if (user.account_status !== 'ACTIVE') {
+        throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
+      }
+      const { rows: [lease] } = await client.query<{
+        id: string; phone_number: string; capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
+      }>(
+        `SELECT l.id,n.phone_number,l.capability_tier,(l.status='ACTIVE' AND l.expires_at>now()) AS active,
+           n.source_missing,n.resource_status
+         FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+         WHERE l.id=$1 AND l.user_id=$2`,
+        [leaseId, userId],
+      );
+      if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
+      if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+      if (lease.source_missing || lease.resource_status !== 'ONLINE') {
+        throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable');
+      }
+      if (!includesCapability(lease.capability_tier, requiredCap)) {
+        throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number plan does not support this batch send type');
+      }
+      if (!await this.outbound.sendEnabled(client)) {
+        throw new ApiFailure(503, 'SEND_DISABLED', 'Sending is temporarily unavailable');
+      }
+
+      // Limit concurrent active jobs per lease so a user does not accidentally stack runaway queues.
+      const { rows: [activeCount] } = await client.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM duplex_batch_jobs
+         WHERE user_id=$1 AND lease_id=$2 AND status IN ('RUNNING','PAUSED')`,
+        [userId, leaseId],
+      );
+      if ((activeCount?.count ?? 0) >= 5) {
+        throw new ApiFailure(409, 'BATCH_JOB_LIMIT', 'At most 5 active/paused batch jobs per line');
+      }
+
+      // Deduplicate self-send targets gracefully.
+      const cleanItems = input.items.filter(it => it.to !== lease.phone_number);
+      if (!cleanItems.length) {
+        throw new ApiFailure(400, 'VALIDATION_ERROR', 'No valid external recipients in batch');
+      }
+
+      const defaultTitle = input.kind === 'BULK_REPLY'
+        ? `AI 群回复 (${cleanItems.length})`
+        : `批量触达 (${cleanItems.length})`;
+      const title = (input.title?.trim() || defaultTitle).slice(0, 120);
+
+      const { rows: [job] } = await client.query<JobRow>(
+        `INSERT INTO duplex_batch_jobs(user_id,lease_id,kind,title,status,interval_sec,total_count,next_dispatch_at)
+         VALUES($1,$2,$3,$4,'RUNNING',$5,$6,now()) RETURNING *`,
+        [userId, leaseId, input.kind, title, input.intervalSec, cleanItems.length],
+      );
+
+      const seqs = cleanItems.map((_, i) => i);
+      const recipients = cleanItems.map(it => it.to);
+      const contents = cleanItems.map(it => it.content);
+      const kinds = cleanItems.map(it => (it.messageKind === 'MMS' || (it.mediaUrls && it.mediaUrls.length > 0)) ? 'MMS' : 'SMS');
+      const mediaTypes = cleanItems.map(it => (it.messageKind === 'MMS' || (it.mediaUrls && it.mediaUrls.length > 0)) ? (it.mediaType ?? 'image_text') : null);
+      const mediaUrls = cleanItems.map(it => JSON.stringify(it.mediaUrls ?? []));
+
+      await client.query(
+        `INSERT INTO duplex_batch_job_items(job_id,seq,recipient,content,message_kind,media_type,media_urls)
+         SELECT $1,t.seq,t.recipient,t.content,t.message_kind,t.media_type,t.media_urls::jsonb
+         FROM unnest($2::int[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[])
+           AS t(seq,recipient,content,message_kind,media_type,media_urls)`,
+        [job!.id, seqs, recipients, contents, kinds, mediaTypes, mediaUrls],
+      );
+
+      return jobView(job!);
+    });
+  }
+
+  async list(userId: string, leaseId: string): Promise<DuplexBatchJobs> {
+    this.requireSite();
+    const { rows } = await this.db.query<JobRow>(
+      `SELECT * FROM duplex_batch_jobs
+       WHERE user_id=$1 AND lease_id=$2
+       ORDER BY (status IN ('RUNNING','PAUSED')) DESC, created_at DESC
+       LIMIT 20`,
+      [userId, leaseId],
+    );
+    return { items: rows.map(jobView) };
+  }
+
+  async pause(userId: string, leaseId: string, jobId: string): Promise<DuplexBatchJob> {
+    this.requireSite();
+    const { rows: [row] } = await this.db.query<JobRow>(
+      `UPDATE duplex_batch_jobs SET status='PAUSED',updated_at=now()
+       WHERE id=$1 AND user_id=$2 AND lease_id=$3 AND status='RUNNING' RETURNING *`,
+      [jobId, userId, leaseId],
+    );
+    if (!row) {
+      const { rows: [existing] } = await this.db.query<JobRow>(
+        'SELECT * FROM duplex_batch_jobs WHERE id=$1 AND user_id=$2 AND lease_id=$3',
+        [jobId, userId, leaseId],
+      );
+      if (!existing) throw new ApiFailure(404, 'BATCH_JOB_NOT_FOUND', 'Batch job not found');
+      return jobView(existing);
+    }
+    return jobView(row);
+  }
+
+  async resume(userId: string, leaseId: string, jobId: string): Promise<DuplexBatchJob> {
+    this.requireSite();
+    const { rows: [row] } = await this.db.query<JobRow>(
+      `UPDATE duplex_batch_jobs SET status='RUNNING',last_error=NULL,next_dispatch_at=now(),updated_at=now()
+       WHERE id=$1 AND user_id=$2 AND lease_id=$3 AND status='PAUSED' RETURNING *`,
+      [jobId, userId, leaseId],
+    );
+    if (!row) {
+      const { rows: [existing] } = await this.db.query<JobRow>(
+        'SELECT * FROM duplex_batch_jobs WHERE id=$1 AND user_id=$2 AND lease_id=$3',
+        [jobId, userId, leaseId],
+      );
+      if (!existing) throw new ApiFailure(404, 'BATCH_JOB_NOT_FOUND', 'Batch job not found');
+      return jobView(existing);
+    }
+    return jobView(row);
+  }
+
+  async cancel(userId: string, leaseId: string, jobId: string): Promise<DuplexBatchJob> {
+    this.requireSite();
+    return this.db.transaction(async client => {
+      const { rows: [row] } = await client.query<JobRow>(
+        `UPDATE duplex_batch_jobs SET status='CANCELLED',completed_at=COALESCE(completed_at,now()),updated_at=now()
+         WHERE id=$1 AND user_id=$2 AND lease_id=$3 AND status IN ('RUNNING','PAUSED') RETURNING *`,
+        [jobId, userId, leaseId],
+      );
+      if (!row) {
+        const { rows: [existing] } = await client.query<JobRow>(
+          'SELECT * FROM duplex_batch_jobs WHERE id=$1 AND user_id=$2 AND lease_id=$3',
+          [jobId, userId, leaseId],
+        );
+        if (!existing) throw new ApiFailure(404, 'BATCH_JOB_NOT_FOUND', 'Batch job not found');
+        return jobView(existing);
+      }
+      await client.query(
+        `UPDATE duplex_batch_job_items SET status='CANCELLED',updated_at=now()
+         WHERE job_id=$1 AND status='QUEUED'`,
+        [jobId],
+      );
+      return jobView(row);
+    });
+  }
+}
+
+/**
+ * Background worker running inside `duplex-worker`: dispatches due items from RUNNING batch jobs
+ * at carrier-safe pacing (default 3s per message) via DuplexOutboundService.send(), so buyers can
+ * lock or close the app while hundreds of messages send reliably.
+ */
+@Injectable()
+export class DuplexBatchJobWorker implements OnApplicationBootstrap, OnModuleDestroy {
+  private timer?: NodeJS.Timeout;
+  private running?: Promise<void>;
+
+  constructor(
+    private readonly db: Database,
+    private readonly environment: Environment,
+    private readonly outbound: DuplexOutboundService,
+  ) {}
+
+  onApplicationBootstrap() {
+    if (this.environment.siteId !== 'duplex' || !this.environment.isWorker) return;
+    const tick = () => {
+      if (this.running) return;
+      this.running = this.sweep()
+        .catch(error => console.error('Duplex batch job sweep failed', safeErrorDetails(error)))
+        .finally(() => { this.running = undefined; });
+    };
+    this.timer = setInterval(tick, 1000);
+    this.timer.unref();
+    tick();
+  }
+
+  async onModuleDestroy() {
+    clearInterval(this.timer);
+    await this.running;
+  }
+
+  async sweep() {
+    let jobs: JobRow[];
+    try {
+      const res = await this.db.query<JobRow>(
+        `SELECT * FROM duplex_batch_jobs
+         WHERE status='RUNNING' AND next_dispatch_at<=now()
+         ORDER BY next_dispatch_at ASC, id ASC
+         LIMIT 10`,
+      );
+      jobs = res.rows;
+    } catch (error) {
+      const code = (error as { code?: string })?.code;
+      if (code === '42P01') return; // Migration 092 not yet applied.
+      throw error;
+    }
+
+    for (const job of jobs) {
+      try {
+        await this.dispatchOne(job);
+      } catch (error) {
+        console.error('Duplex batch job dispatch error', { jobId: job.id, ...safeErrorDetails(error) });
+      }
+    }
+  }
+
+  private async dispatchOne(job: JobRow) {
+    const { rows: [item] } = await this.db.query<JobItemRow>(
+      `SELECT id,job_id,seq,recipient,content,message_kind,media_type,media_urls
+       FROM duplex_batch_job_items
+       WHERE job_id=$1 AND status='QUEUED'
+       ORDER BY seq ASC LIMIT 1`,
+      [job.id],
+    );
+    if (!item) {
+      await this.db.query(
+        `UPDATE duplex_batch_jobs SET status='COMPLETED',completed_at=COALESCE(completed_at,now()),updated_at=now()
+         WHERE id=$1 AND status='RUNNING'`,
+        [job.id],
+      );
+      return;
+    }
+
+    const mediaUrls = Array.isArray(item.media_urls)
+      ? item.media_urls.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      : [];
+
+    try {
+      const out = await this.outbound.send(
+        job.user_id,
+        job.lease_id,
+        {
+          to: item.recipient,
+          content: item.content,
+          ...(item.message_kind === 'MMS' || mediaUrls.length > 0 ? {
+            messageKind: 'MMS' as const,
+            mediaType: item.media_type ?? 'image_text',
+            mediaUrls,
+          } : {}),
+        },
+        `batch:${item.id}`,
+      );
+      await this.db.transaction(async client => {
+        await client.query(
+          `UPDATE duplex_batch_job_items SET status='DISPATCHED',outbound_id=$2,error_code=NULL,updated_at=now()
+           WHERE id=$1`,
+          [item.id, out.id],
+        );
+        const { rows: [rem] } = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM duplex_batch_job_items WHERE job_id=$1 AND status='QUEUED'`,
+          [job.id],
+        );
+        const done = (rem?.count ?? 0) === 0;
+        await client.query(
+          `UPDATE duplex_batch_jobs
+           SET sent_count=sent_count+1,
+               status=CASE WHEN $2::boolean THEN 'COMPLETED' ELSE status END,
+               completed_at=CASE WHEN $2::boolean THEN COALESCE(completed_at,now()) ELSE completed_at END,
+               next_dispatch_at=now()+$3::int*interval '1 second',
+               updated_at=now()
+           WHERE id=$1`,
+          [job.id, done, job.interval_sec],
+        );
+      });
+    } catch (error) {
+      const code = failureCode(error);
+      if (FATAL_PAUSE_CODES.has(code)) {
+        // Keep the item QUEUED and pause the whole job so the user can fix/resume without losing items.
+        await this.db.query(
+          `UPDATE duplex_batch_jobs SET status='PAUSED',last_error=$2,updated_at=now()
+           WHERE id=$1 AND status='RUNNING'`,
+          [job.id, code],
+        );
+        return;
+      }
+      const skipped = code === 'RECIPIENT_OPTED_OUT';
+      await this.db.transaction(async client => {
+        await client.query(
+          `UPDATE duplex_batch_job_items SET status=$2,error_code=$3,updated_at=now() WHERE id=$1`,
+          [item.id, skipped ? 'SKIPPED' : 'FAILED', code],
+        );
+        const { rows: [rem] } = await client.query<{ count: number }>(
+          `SELECT count(*)::int AS count FROM duplex_batch_job_items WHERE job_id=$1 AND status='QUEUED'`,
+          [job.id],
+        );
+        const done = (rem?.count ?? 0) === 0;
+        await client.query(
+          `UPDATE duplex_batch_jobs
+           SET skipped_count=skipped_count+$2::int,
+               failed_count=failed_count+$3::int,
+               status=CASE WHEN $4::boolean THEN 'COMPLETED' ELSE status END,
+               completed_at=CASE WHEN $4::boolean THEN COALESCE(completed_at,now()) ELSE completed_at END,
+               next_dispatch_at=now()+$5::int*interval '1 second',
+               updated_at=now()
+           WHERE id=$1`,
+          [job.id, skipped ? 1 : 0, skipped ? 0 : 1, done, job.interval_sec],
+        );
+      });
+    }
+  }
+}
+
+const uuid = z.string().uuid();
+
+@Controller('duplex/leases')
+@UseGuards(SessionGuard)
+export class DuplexBatchJobController {
+  constructor(private readonly jobs: DuplexBatchJobService) {}
+
+  @Post(':id/batch-jobs')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async create(
+    @Req() request: SessionRequest,
+    @Param('id', new SchemaPipe(uuid)) id: string,
+    @Body(new SchemaPipe(duplexBatchJobCreateInputSchema)) input: DuplexBatchJobCreateInput,
+  ) {
+    return { data: await this.jobs.create(request.user.id, id, input) };
+  }
+
+  @Get(':id/batch-jobs')
+  async list(
+    @Req() request: SessionRequest,
+    @Param('id', new SchemaPipe(uuid)) id: string,
+  ) {
+    return { data: await this.jobs.list(request.user.id, id) };
+  }
+
+  @Post(':id/batch-jobs/:jobId/pause')
+  async pause(
+    @Req() request: SessionRequest,
+    @Param('id', new SchemaPipe(uuid)) id: string,
+    @Param('jobId', new SchemaPipe(uuid)) jobId: string,
+  ) {
+    return { data: await this.jobs.pause(request.user.id, id, jobId) };
+  }
+
+  @Post(':id/batch-jobs/:jobId/resume')
+  async resume(
+    @Req() request: SessionRequest,
+    @Param('id', new SchemaPipe(uuid)) id: string,
+    @Param('jobId', new SchemaPipe(uuid)) jobId: string,
+  ) {
+    return { data: await this.jobs.resume(request.user.id, id, jobId) };
+  }
+
+  @Post(':id/batch-jobs/:jobId/cancel')
+  async cancel(
+    @Req() request: SessionRequest,
+    @Param('id', new SchemaPipe(uuid)) id: string,
+    @Param('jobId', new SchemaPipe(uuid)) jobId: string,
+  ) {
+    return { data: await this.jobs.cancel(request.user.id, id, jobId) };
+  }
+}
