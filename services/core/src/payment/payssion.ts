@@ -16,10 +16,15 @@ export type CreatePaymentInput = {
   /** Local recharge order UUID, for gateways that return the buyer to an order page (Stripe). */
   localOrderId?: string;
   /**
-   * Part of `amountMinor` that is a card processing surcharge (Stripe only): shown as its own Checkout line so the
+   * Part of `amountMinor` that is a processing surcharge (Stripe only): shown as its own Checkout line so the
    * buyer sees it before paying. `amountMinor` stays the total to charge.
    */
   surchargeMinor?: number;
+  /** Which Stripe Checkout payment method to lock this session to (`card` default, or `wechat_pay`). */
+  stripePaymentMethod?: 'card' | 'wechat_pay';
+  /** Optional override for the surcharge line item label and description (Stripe only). */
+  surchargeName?: string;
+  surchargeDescription?: string;
   /** Customer-facing Checkout line name (Stripe only); overrides the provider default for this order. */
   productName?: string;
   /** Optional line description shown under `productName` (Stripe only). */

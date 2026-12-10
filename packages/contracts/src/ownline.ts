@@ -359,8 +359,10 @@ export type OwnlinePoints = z.infer<typeof ownlinePointsSchema>;
 // ---------------------------------------------------------------- recharge (official OwnLine buyers and admin)
 /** POST /api/ownline/recharge/orders */
 export const ownlineRechargeOrderIdSchema = uuid;
-/** `paymentMethod`: omitted or USDT = the main gateway (Epusdt); STRIPE = hosted card Checkout (official site only). */
-export const ownlineRechargePaymentMethodSchema = z.enum(['USDT', 'STRIPE']);
+/** `paymentMethod`: omitted or USDT = the main gateway (Epusdt); STRIPE = hosted card Checkout; WECHAT_PAY = hosted Stripe WeChat Pay Checkout (official site only). */
+export const ownlineRechargePaymentMethodSchema = z.enum(['USDT', 'STRIPE', 'WECHAT_PAY']);
+export const ownlineStripeMethodSchema = z.enum(['card', 'wechat_pay']);
+export type OwnlineStripeMethod = z.infer<typeof ownlineStripeMethodSchema>;
 export type OwnlineRechargePaymentMethod = z.infer<typeof ownlineRechargePaymentMethodSchema>;
 export const ownlineRechargeCreateInputSchema = createRechargeOrderInputSchema.pick({ amountMinor: true, idempotencyKey: true })
   .extend({ paymentMethod: ownlineRechargePaymentMethodSchema.optional() });
@@ -417,6 +419,12 @@ export const ownlineRechargeOverviewSchema = z.object({
   stripeFee: ownlineCardFeeRateSchema.optional(),
   /** Smallest card credit in cents (before surcharge), present with `stripeAvailable`; cheaper items pay from balance. */
   stripeMinMinor: z.number().int().positive().optional(),
+  /** WeChat Pay through Stripe Checkout can be chosen (`paymentMethod: 'WECHAT_PAY'`). */
+  wechatPayAvailable: z.boolean().optional(),
+  /** WeChat Pay surcharge rate, present with `wechatPayAvailable`: preview with ownlineCardCharge(credit, wechatPayFee). */
+  wechatPayFee: ownlineCardFeeRateSchema.optional(),
+  /** Smallest WeChat Pay credit in cents (before surcharge), present with `wechatPayAvailable`. */
+  wechatPayMinMinor: z.number().int().positive().optional(),
 });
 export type OwnlineRechargeOverview = z.infer<typeof ownlineRechargeOverviewSchema>;
 export const ownlineRechargeOrderSchema = rechargeRecordSchema.extend({
@@ -428,8 +436,10 @@ export const ownlineRechargeOrderSchema = rechargeRecordSchema.extend({
     /** Exact amount to send (the gateway matches orders by it), decimal string such as "0.1023". */
     amount: z.string(), expiresAt: timestamp.nullable(),
   }).nullable().optional(),
-  /** Card orders: `amountMinor` is the credit; the buyer was charged `cardFee.chargedMinor` (credit + fee). */
+  /** Stripe orders: `amountMinor` is the credit; the buyer was charged `cardFee.chargedMinor` (credit + fee). */
   cardFee: ownlineCardFeeSchema.nullable().optional(),
+  /** Which Stripe payment method this order opened (`card` or `wechat_pay`); null for non-Stripe orders. */
+  stripeMethod: ownlineStripeMethodSchema.nullable().optional(),
 });
 export type OwnlineRechargeOrder = z.infer<typeof ownlineRechargeOrderSchema>;
 
@@ -453,8 +463,10 @@ export const ownlineAdminRechargeRecordSchema = adminRechargeRecordSchema.extend
   providerState: z.string().nullable(), lastError: z.string().nullable(),
   exceptions: z.array(z.object({ kind: z.string(), details: z.unknown(), createdAt: timestamp })),
   manualReview: z.boolean(),
-  /** Card orders: credit / card processing fee / amount charged; null for USDT and older orders. */
+  /** Stripe orders: credit / processing fee / amount charged; null for USDT and older orders. */
   cardFee: ownlineCardFeeSchema.nullable().optional(),
+  /** Which Stripe payment method this order opened (`card` or `wechat_pay`); null for non-Stripe orders. */
+  stripeMethod: ownlineStripeMethodSchema.nullable().optional(),
 });
 export type OwnlineAdminRechargeRecord = z.infer<typeof ownlineAdminRechargeRecordSchema>;
 export const ownlineRechargeRecordsSchema = z.object({ data: z.array(ownlineRechargeRecordSchema), pagination: paginationSchema });

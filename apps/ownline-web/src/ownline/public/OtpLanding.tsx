@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import type { OwnlineOtpCheckout, OwnlineOtpPlatform } from '@linepool/contracts/ownline';
+import type { OwnlineOtpCheckout, OwnlineOtpPlatform, OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
 import { ownlineCardCharge } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey, OwnlineApiError, setExpectedUser } from '../api';
 import { Button, Field, Loading, Modal, Notice, go, useLoad, useTitle } from '../ui';
@@ -17,10 +17,12 @@ import { usd } from '../money';
 import './otp.css';
 
 const PENDING_KEY = 'ownline-otp-checkout';
-/** Stripe rejects card charges below this amount; the API enforces the same floor. */
+/** Stripe rejects card/WeChat charges below this amount; the API enforces the same floor. */
 const STRIPE_MIN_MINOR = 50;
 /** Smallest card credit when the API does not say (OWNLINE_STRIPE_MIN_CREDIT_USD default $10). */
 const CARD_MIN_CREDIT_MINOR = 1000;
+/** Smallest WeChat Pay credit when the API does not say (OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD default $5). */
+const WECHAT_MIN_CREDIT_MINOR = 500;
 
 /**
  * /otp — one-time codes. Pick a platform and pay; the pickup link opens once the money lands. A visitor who is not
@@ -38,18 +40,27 @@ export default function OtpLanding() {
   const [error, setError] = useState<unknown>(null);
   const [resumeError, setResumeError] = useState<unknown>(null);
   const [checkout, setCheckout] = useState<OwnlineOtpCheckout | null>(null);
-  const [attempt, setAttempt] = useState<{ platform: string; version: number; key: string; method: 'USDT' | 'STRIPE' } | null>(null);
+  const [attempt, setAttempt] = useState<{ platform: string; version: number; key: string; method: OwnlineRechargePaymentMethod } | null>(null);
   const [signIn, setSignIn] = useState<{ platform?: OwnlineOtpPlatform; claimGuest: boolean } | null>(null);
-  const [method, setMethod] = useState<'USDT' | 'STRIPE'>('USDT');
+  const [method, setMethod] = useState<OwnlineRechargePaymentMethod>('USDT');
 
   const user = session.status === 'user' ? session.user : null;
   const oldCheckout = user ? null : legacy.data;
   const balance = user?.pointsBalance ?? 0;
   const overview = useLoad(signal => user ? api.rechargeOverview(signal) : Promise.resolve(null), [user?.id]);
   const stripeAvailable = Boolean(user && overview.data?.stripeAvailable);
-  const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method : 'USDT';
-  const stripeFee = stripeAvailable ? overview.data?.stripeFee ?? null : null;
+  const wechatPayAvailable = Boolean(user && overview.data?.wechatPayAvailable);
+  const payWith: OwnlineRechargePaymentMethod =
+    method === 'WECHAT_PAY' && wechatPayAvailable ? 'WECHAT_PAY'
+      : method === 'STRIPE' && stripeAvailable ? 'STRIPE'
+        : 'USDT';
+  const isStripeMethod = payWith === 'STRIPE' || payWith === 'WECHAT_PAY';
+  const activeFee = payWith === 'WECHAT_PAY'
+    ? (overview.data?.wechatPayFee ?? overview.data?.stripeFee ?? null)
+    : payWith === 'STRIPE' ? (overview.data?.stripeFee ?? null) : null;
   const cardMinMinor = Math.max(overview.data?.stripeMinMinor ?? CARD_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
+  const wechatMinMinor = Math.max(overview.data?.wechatPayMinMinor ?? WECHAT_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
+  const activeMinMinor = payWith === 'WECHAT_PAY' ? wechatMinMinor : cardMinMinor;
   const items = platforms.data?.items ?? [];
   const shown = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -57,10 +68,10 @@ export default function OtpLanding() {
   }, [items, query]);
   const platform = items.find(item => item.id === chosen) ?? null;
   const fromBalance = Boolean(platform && user && payWith === 'USDT' && balance >= platform.points);
-  const cardQuote = platform && payWith === 'STRIPE' && stripeFee ? ownlineCardCharge(platform.points, stripeFee) : null;
-  // Cheap codes are never card-charged one by one: the buyer tops up by card first, then pays from balance.
-  const cardBelowMinimum = payWith === 'STRIPE' && platform !== null
-    && (platform.points < cardMinMinor || (cardQuote?.chargedMinor ?? platform.points) < STRIPE_MIN_MINOR);
+  const stripeQuote = platform && isStripeMethod && activeFee ? ownlineCardCharge(platform.points, activeFee) : null;
+  // Cheap codes are never Stripe-charged one by one: the buyer tops up first, then pays from balance.
+  const stripeBelowMinimum = isStripeMethod && platform !== null
+    && (platform.points < activeMinMinor || (stripeQuote?.chargedMinor ?? platform.points) < STRIPE_MIN_MINOR);
 
   // Resume a payment that was open when the page was closed or reloaded (including ?recharge=<id> return from Stripe).
   useEffect(() => {
@@ -103,7 +114,7 @@ export default function OtpLanding() {
     setBusy(true); setError(null);
     try {
       const next = await api.otpCheckout({ platformId: target.id, quoteVersion: target.quoteVersion,
-        ...(payWith === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}) }, key);
+        ...(payWith !== 'USDT' ? { paymentMethod: payWith } : {}) }, key);
       setAttempt(null);
       refresh();
       setCheckout(next);
@@ -152,34 +163,47 @@ export default function OtpLanding() {
         {!shown.length && <p className="ol-muted">{L('没有找到这个平台。', 'No platform matches.')}</p>}
       </div>}
 
-    {platform && stripeAvailable && <div className="ol-row" style={{ marginTop: 18 }}>
+    {platform && (stripeAvailable || wechatPayAvailable) && <div className="ol-row" style={{ marginTop: 18, flexWrap: 'wrap' }}>
       <span className="ol-amt-hint">{L('付款方式', 'Pay with')}</span>
       <Segmented label={L('付款方式', 'Payment method')} value={payWith}
         onChange={value => { setMethod(value); setError(null); }}
-        options={[{ value: 'USDT', label: 'USDT' }, { value: 'STRIPE', label: L('银行卡 (Stripe)', 'Card (Stripe)') }]} />
-      {payWith === 'STRIPE' && cardQuote && <span className="ol-muted">{L(`通道费 ${usd(cardQuote.feeMinor)} · 实付 ${usd(cardQuote.chargedMinor)}`,
-        `Card fee ${usd(cardQuote.feeMinor)} · pay ${usd(cardQuote.chargedMinor)}`)}</span>}
+        options={[
+          { value: 'USDT' as const, label: 'USDT' },
+          ...(stripeAvailable ? [{ value: 'STRIPE' as const, label: L('银行卡 (Visa/Master)', 'Card (Visa/Master)') }] : []),
+          ...(wechatPayAvailable ? [{ value: 'WECHAT_PAY' as const, label: L('微信支付', 'WeChat Pay') }] : []),
+        ]} />
+      {isStripeMethod && stripeQuote && <span className="ol-muted">{L(`通道费 ${usd(stripeQuote.feeMinor)} · 实付 ${usd(stripeQuote.chargedMinor)}`,
+        `Fee ${usd(stripeQuote.feeMinor)} · pay ${usd(stripeQuote.chargedMinor)}`)}</span>}
     </div>}
-    {platform && payWith === 'STRIPE' && cardBelowMinimum && <Notice tone="warn"><div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
-      <span>{L(`低于 ${usd(cardMinMinor)} 的不能直接刷卡。先用银行卡充值 ${usd(cardMinMinor)} 起，再回来用余额购买。`,
-        `Items under ${usd(cardMinMinor)} can't be paid by card directly. Top up ${usd(cardMinMinor)} or more by card, then pay from your balance.`)}</span>
+    {platform && isStripeMethod && stripeBelowMinimum && <Notice tone="warn"><div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+      <span>{payWith === 'WECHAT_PAY'
+        ? L(`低于 ${usd(wechatMinMinor)} 的不能直接微信支付。先充值 ${usd(wechatMinMinor)} 起，再回来用余额购买。`,
+          `Items under ${usd(wechatMinMinor)} can't be paid with WeChat Pay directly. Top up ${usd(wechatMinMinor)} or more first, then pay from your balance.`)
+        : L(`低于 ${usd(cardMinMinor)} 的不能直接刷卡。先充值 ${usd(cardMinMinor)} 起，再回来用余额购买。`,
+          `Items under ${usd(cardMinMinor)} can't be paid by card directly. Top up ${usd(cardMinMinor)} or more by card, then pay from your balance.`)}</span>
       <Button size="sm" onClick={() => go('/app/points#recharge')}>{L('去充值', 'Top up')}</Button></div></Notice>}
     {platform && <div className="ol-otp-bar" role="region" aria-label={L('付款', 'Payment')}>
       <PlatformLogo id={platform.id} name={platform.name} size={36} />
       <div className="ol-otp-bar-text"><b>{platform.name}</b><small>{fromBalance
         ? L(`从余额扣款 · 余额 ${usd(balance)}，支付后 ${usd(balance - platform.points)}`, `Paid from balance · ${usd(balance)} now, ${usd(balance - platform.points)} after`)
-        : payWith === 'STRIPE'
-          ? L(`银行卡付款 · 实付 ${usd(cardQuote?.chargedMinor ?? platform.points)}`, `Pay by card · ${usd(cardQuote?.chargedMinor ?? platform.points)}`)
-          : <>{L('单次直付仅支持 USDT；如需银行卡支付，请先', 'Single-order checkout uses USDT; for card payment,')}{' '}<a href="/app/points#recharge">{L('充值余额', 'top up balance')}</a></>}</small></div>
-      <Button size="lg" disabled={busy || platform.available === 0 || cardBelowMinimum || (!user && (session.status === 'loading' || legacy.loading || legacy.error != null))} onClick={() => void pay(platform)}>
-        {busy ? L('请稍候…', 'Please wait…') : payWith === 'STRIPE'
-          ? L(`银行卡支付 ${usd(cardQuote?.chargedMinor ?? platform.points)}`, `Pay ${usd(cardQuote?.chargedMinor ?? platform.points)} by card`)
-          : fromBalance ? L(`用余额支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} from balance`) : L(`USDT 支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} with USDT`)}</Button>
+        : payWith === 'WECHAT_PAY'
+          ? L(`微信支付 · 实付 ${usd(stripeQuote?.chargedMinor ?? platform.points)}`, `WeChat Pay · ${usd(stripeQuote?.chargedMinor ?? platform.points)}`)
+          : payWith === 'STRIPE'
+            ? L(`银行卡付款 · 实付 ${usd(stripeQuote?.chargedMinor ?? platform.points)}`, `Pay by card · ${usd(stripeQuote?.chargedMinor ?? platform.points)}`)
+            : <>{L('单次直付仅支持 USDT；如需微信或银行卡支付，请先', 'Single-order checkout uses USDT; for WeChat Pay or card,')}{' '}<a href="/app/points#recharge">{L('充值余额', 'top up balance')}</a></>}</small></div>
+      <Button size="lg" disabled={busy || platform.available === 0 || stripeBelowMinimum || (!user && (session.status === 'loading' || legacy.loading || legacy.error != null))} onClick={() => void pay(platform)}>
+        {busy ? L('请稍候…', 'Please wait…') : payWith === 'WECHAT_PAY'
+          ? L(`微信支付 ${usd(stripeQuote?.chargedMinor ?? platform.points)}`, `Pay ${usd(stripeQuote?.chargedMinor ?? platform.points)} with WeChat Pay`)
+          : payWith === 'STRIPE'
+            ? L(`银行卡支付 ${usd(stripeQuote?.chargedMinor ?? platform.points)}`, `Pay ${usd(stripeQuote?.chargedMinor ?? platform.points)} by card`)
+            : fromBalance ? L(`用余额支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} from balance`) : L(`USDT 支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)} with USDT`)}</Button>
     </div>}
     {error !== null && <div style={{ marginTop: 12 }}><Notice tone="bad">{errorText(error)}</Notice></div>}
 
     {checkout && !checkout.order && <Modal title={failed ? L('没能下单', 'Could not place the order')
-      : checkout.recharge?.paymentMethod === 'STRIPE' ? L('银行卡付款', 'Card payment') : L('USDT 付款', 'Pay with USDT')} wide
+      : checkout.recharge?.paymentMethod === 'STRIPE'
+        ? (checkout.recharge.stripeMethod === 'wechat_pay' ? L('微信支付', 'WeChat Pay') : L('银行卡付款', 'Card payment'))
+        : L('USDT 付款', 'Pay with USDT')} wide
       desc={failed ? undefined : L('付款到账后会自动下单并打开取码链接。', 'Once the payment lands the order is placed and the pickup link opens.')}
       onClose={() => { sessionStorage.removeItem(PENDING_KEY); setCheckout(null); }}>
       {failed ? <Notice tone="warn">{checkout.failureCode === 'PAYMENT_NOT_COMPLETED'
@@ -191,7 +215,7 @@ export default function OtpLanding() {
           ? <>
               <CryptoPayment order={checkout.recharge} onCredited={() => { if (checkout.intentId) api.otpCheckoutStatus(checkout.intentId).then(setCheckout, () => undefined); }}
                 onRestart={() => { sessionStorage.removeItem(PENDING_KEY); setCheckout(null); }} />
-              <p className="ol-muted" style={{ marginTop: 12, fontSize: 13 }}>{L('没有 USDT？可前往', 'No USDT? Go to')}{' '}<a href="/app/points#recharge">{L('账户充值', 'Balance top-up')}</a>{' '}{L('使用银行卡（Visa / Mastercard）充值余额，到账后回到本页直接用余额扣款。', 'to pay by card (Visa / Mastercard), then return here to pay from balance.')}</p>
+              <p className="ol-muted" style={{ marginTop: 12, fontSize: 13 }}>{L('没有 USDT？可前往', 'No USDT? Go to')}{' '}<a href="/app/points#recharge">{L('账户充值', 'Balance top-up')}</a>{' '}{L('使用微信支付或银行卡（Visa / Mastercard）充值余额，到账后回到本页直接用余额扣款。', 'to pay with WeChat Pay or card (Visa / Mastercard), then return here to pay from balance.')}</p>
             </>
           : checkout.recharge?.redirectUrl
             ? <><Loading label={L('请在付款页完成付款，到账后这里会自动跳转…', 'Finish paying on the payment page — this page moves on by itself…')} />

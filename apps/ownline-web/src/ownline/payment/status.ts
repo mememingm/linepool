@@ -31,6 +31,8 @@ export function freshestRechargeOrder(current: OwnlineRechargeOrder, incoming: O
     if (order.status === 'SUCCEEDED') return 90;
     if (order.status === 'PAID') return 85;
     if (order.status === 'PAID_UNCREDITED') return 80;
+    // Stripe async methods (e.g. WeChat Pay) can fail after checkout completion (paid_awaiting_callback -> FAILED).
+    if (order.paymentMethod === 'STRIPE' && order.status === 'FAILED') return 78;
     if (order.providerState === 'paid_awaiting_callback') return 75;
     if (order.status === 'FAILED' || order.status === 'EXPIRED' || order.status === 'CANCELLED') return 60;
     return 10;

@@ -9,18 +9,23 @@ import { usd } from '../money';
 import { RECHARGE_STATUS } from '../payment/status';
 import { Button, CopyButton, ErrorBox, Field, Modal, Notice, formatTime, go, useLoad, useTitle } from '../ui';
 
-type RechargeFilter = '' | 'review' | 'SUCCEEDED' | 'PENDING' | 'STRIPE' | 'USDT';
+type RechargeFilter = '' | 'review' | 'SUCCEEDED' | 'PENDING' | 'STRIPE' | 'WECHAT_PAY' | 'USDT';
 const FILTERS: ChipItem<RechargeFilter>[] = [
   { value: '', label: L('全部', 'All') },
   { value: 'review', label: L('待人工复核 / 争议', 'Manual review / disputes'), tone: 'warn' },
   { value: 'SUCCEEDED', label: L('已到账', 'Credited'), tone: 'ok' },
   { value: 'PENDING', label: L('待支付', 'Awaiting payment'), tone: 'info' },
   { value: 'STRIPE', label: L('Stripe 银行卡', 'Stripe card') },
+  { value: 'WECHAT_PAY', label: L('Stripe 微信', 'Stripe WeChat') },
   { value: 'USDT', label: 'USDT' },
 ];
 
-function paymentChannel(method: string | null) {
-  return method === 'EPUSDT' ? 'USDT' : method ?? '—';
+function paymentChannel(row: Pick<OwnlineAdminRechargeRecord, 'paymentMethod' | 'stripeMethod'>) {
+  if (row.paymentMethod === 'EPUSDT') return 'USDT';
+  if (row.paymentMethod === 'STRIPE') {
+    return row.stripeMethod === 'wechat_pay' ? L('Stripe 微信', 'Stripe WeChat') : L('Stripe 银行卡', 'Stripe card');
+  }
+  return row.paymentMethod ?? '—';
 }
 
 function orderTotal(row: OwnlineAdminRechargeRecord) {
@@ -90,7 +95,7 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
       page, pageSize: 20, search,
       status: filter === 'SUCCEEDED' || filter === 'PENDING' ? filter : '',
       ...(filter === 'review' ? { manualReview: true } : {}),
-      ...(filter === 'STRIPE' || filter === 'USDT' ? { paymentMethod: filter } : {}),
+      ...(filter === 'STRIPE' || filter === 'WECHAT_PAY' || filter === 'USDT' ? { paymentMethod: filter } : {}),
     };
     return { queryKey, result: await api.adminRecharges(query, signal) };
   }, [queryKey]);
@@ -129,7 +134,7 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
             <th>{L('买家', 'Buyer')}</th>
             <th>{L('通道', 'Channel')}</th>
             <th>{L('入账本金', 'Principal')}</th>
-            <th>{L('卡通道附加费', 'Card surcharge')}</th>
+            <th>{L('通道附加费', 'Processing fee')}</th>
             <th>{L('实收总额', 'Total received')}</th>
             <th>{L('网关状态 / 异常', 'Gateway status / exceptions')}</th>
             <th>{L('创建 / 到账时间', 'Created / credited')}</th>
@@ -138,7 +143,7 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
           <tbody>{result.data.map(row => <tr key={row.id} data-clickable="" onClick={() => setSelected(row)}>
             <td><Button size="sm" variant="quiet" className="oc-mono" aria-haspopup="dialog" onClick={event => { event.stopPropagation(); setSelected(row); }}>{row.orderNumber}</Button></td>
             <td><span className="oc-cell-main oc-mono">{row.publicNo ?? '—'}</span><span className="oc-cell-sub">{row.email}</span></td>
-            <td>{paymentChannel(row.paymentMethod)}</td>
+            <td>{paymentChannel(row)}</td>
             <td className="oc-mono">{usd(row.points)}</td>
             <td className="oc-mono">{usd(row.cardFee?.feeMinor)}</td>
             <td className="oc-mono">{receivedTotal(row)}</td>
@@ -195,12 +200,12 @@ function RechargeDetail({ row, onClose, onResolve, onRequery }: {
     </>}>
     <dl className="ol-kv">
       <dt>{L('买家', 'Buyer')}</dt><dd>{[row.publicNo, row.ownerName, row.email].filter(Boolean).join(' · ')}</dd>
-      <dt>{L('通道', 'Channel')}</dt><dd>{paymentChannel(row.paymentMethod)}</dd>
+      <dt>{L('通道', 'Channel')}</dt><dd>{paymentChannel(row)}</dd>
       <dt>{L('网关流水号', 'Gateway transaction ID')}</dt><dd className="oc-mono">{row.providerTransactionId ?? '—'} {row.providerTransactionId && <CopyButton text={row.providerTransactionId} />}</dd>
       <dt>{L('网关状态', 'Gateway status')}</dt><dd className="oc-mono">{row.providerState ?? '—'}</dd>
       <dt>{L('订单状态', 'Order status')}</dt><dd><Pill tone={RECHARGE_STATUS[row.status].tone}>{RECHARGE_STATUS[row.status].label}</Pill></dd>
       <dt>{L('入账本金', 'Principal')}</dt><dd className="oc-mono">{usd(row.points)}</dd>
-      <dt>{L('卡通道附加费', 'Card surcharge')}</dt><dd className="oc-mono">{usd(row.cardFee?.feeMinor)}</dd>
+      <dt>{L('通道附加费', 'Processing fee')}</dt><dd className="oc-mono">{usd(row.cardFee?.feeMinor)}</dd>
       <dt>{L('应收总额', 'Total due')}</dt><dd className="oc-mono">{orderTotal(row)}</dd>
       <dt>{L('实收总额', 'Total received')}</dt><dd className="oc-mono">{receivedTotal(row)}</dd>
       <dt>{L('创建时间', 'Created')}</dt><dd className="oc-mono">{formatTime(row.createdAt)}</dd>

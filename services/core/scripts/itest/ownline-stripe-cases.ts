@@ -368,12 +368,100 @@ export async function runOwnlineStripeTests(db: Database, base: Environment): Pr
       assert.equal(custom.OWNLINE_STRIPE_FEE_FIXED_CENTS, 0);
       assert.equal(environment.values.OWNLINE_STRIPE_FEE_PERCENT, 4.4);
       assert.equal(environment.values.OWNLINE_STRIPE_FEE_FIXED_CENTS, 30);
+      // Blank env placeholders must fall back to defaults instead of coercing to 0.
+      const blankFees = stripeEnvironment(base, true, {
+        OWNLINE_STRIPE_FEE_PERCENT: '', OWNLINE_STRIPE_FEE_FIXED_CENTS: '  ',
+        OWNLINE_STRIPE_WECHAT_FEE_PERCENT: '', OWNLINE_STRIPE_WECHAT_FEE_FIXED_CENTS: ' ',
+      }).values;
+      assert.equal(blankFees.OWNLINE_STRIPE_FEE_PERCENT, 4.4);
+      assert.equal(blankFees.OWNLINE_STRIPE_FEE_FIXED_CENTS, 30);
+      assert.equal(blankFees.OWNLINE_STRIPE_WECHAT_FEE_PERCENT, undefined);
+      assert.equal(blankFees.OWNLINE_STRIPE_WECHAT_FEE_FIXED_CENTS, undefined);
       assert.throws(() => stripeEnvironment(base, true, { OWNLINE_STRIPE_FEE_PERCENT: '4.444' }));
       assert.throws(() => stripeEnvironment(base, true, { OWNLINE_STRIPE_FEE_FIXED_CENTS: '-1' }));
     });
 
+    await test('OS12 WeChat Pay via Stripe: $5 min, locked wechat_pay session, async webhook credit, and independent kill-switch', async () => {
+      const overview = await api(server!.base, '/ownline/recharge', cookie, origin);
+      assert.equal(overview.body!.data!.wechatPayAvailable, true);
+      assert.deepEqual(overview.body!.data!.wechatPayFee, { percentBps: 440, fixedMinor: 30 });
+      assert.equal(overview.body!.data!.wechatPayMinMinor, 500);
+      const tooSmall = await api(server!.base, '/ownline/recharge/orders', cookie, origin,
+        { amountMinor: 400, idempotencyKey: randomUUID(), paymentMethod: 'WECHAT_PAY' });
+      assert.equal(tooSmall.status, 400);
+      assert.match(JSON.stringify(tooSmall.body), /WECHAT_PAY_MINIMUM/);
+
+      const before = await balance();
+      const createdRes = await api(server!.base, '/ownline/recharge/orders', cookie, origin,
+        { amountMinor: 500, idempotencyKey: randomUUID(), paymentMethod: 'WECHAT_PAY' });
+      assert.equal(createdRes.status, 201, JSON.stringify(createdRes.body));
+      const created = createdRes.body!.data!;
+      assert.equal(created.paymentMethod, 'STRIPE');
+      assert.equal(created.stripeMethod, 'wechat_pay');
+      assert.deepEqual(created.cardFee, { creditMinor: 500, feeMinor: 55, chargedMinor: 555 });
+      const call = [...stub.calls].reverse().find(item => item.path === '/v1/checkout/sessions' && item.method === 'POST')!;
+      assert.equal(call.body!.get('allowed_payment_method_types[0]'), 'wechat_pay');
+      assert.equal(call.body!.get('payment_method_options[wechat_pay][client]'), 'web');
+      assert.equal(call.body!.get('line_items[1][price_data][product_data][name]'), '微信支付通道费 / WeChat Pay processing fee');
+      assert.equal(call.body!.get('metadata[ownline_stripe_method]'), 'wechat_pay');
+
+      const sessionId = String((await order(String(created.id))).provider_transaction_id);
+      const session = stub.sessions.get(sessionId)!;
+      // Delayed confirmation: completed+unpaid waits, async_payment_succeeded+paid credits once.
+      const awaiting = await postWebhook(server!.base, event('checkout.session.completed', { ...session, status: 'complete', payment_status: 'unpaid' }));
+      assert.equal(awaiting.status, 200);
+      assert.equal((await order(String(created.id))).status, 'PENDING');
+      assert.equal((await order(String(created.id))).state, 'paid_awaiting_callback');
+      assert.equal(await balance(), before);
+
+      const paidSession = stub.pay(sessionId);
+      const settled = await postWebhook(server!.base, event('checkout.session.async_payment_succeeded', paidSession));
+      assert.equal(settled.status, 200);
+      assert.equal((await order(String(created.id))).status, 'SUCCEEDED');
+      assert.equal(await ledger(String(created.id)), 1);
+      assert.equal(await balance(), before + 500);
+
+      const adminWechat = await api(server!.base, `/ownline/admin/recharges?paymentMethod=WECHAT_PAY&search=${created.orderNumber}`, server!.cookies.admin!, origin);
+      assert.equal(adminWechat.status, 200);
+      const records = (adminWechat.body as unknown as { data: { orderNumber: string; stripeMethod: string | null }[] }).data;
+      assert.equal(records.length, 1);
+      assert.equal(records[0]!.stripeMethod, 'wechat_pay');
+
+      // Async failure: completed(unpaid) -> async_payment_failed -> refresh must keep FAILED/failed.
+      const failCreatedRes = await api(server!.base, '/ownline/recharge/orders', cookie, origin,
+        { amountMinor: 500, idempotencyKey: randomUUID(), paymentMethod: 'WECHAT_PAY' });
+      assert.equal(failCreatedRes.status, 201, JSON.stringify(failCreatedRes.body));
+      const failId = String(failCreatedRes.body!.data!.id);
+      const failSessionId = String((await order(failId)).provider_transaction_id);
+      const failSession = stub.sessions.get(failSessionId)!;
+      failSession.status = 'complete';
+      failSession.payment_status = 'unpaid';
+      assert.equal((await postWebhook(server!.base, event('checkout.session.completed', failSession))).status, 200);
+      assert.equal((await order(failId)).state, 'paid_awaiting_callback');
+      assert.equal((await postWebhook(server!.base, event('checkout.session.async_payment_failed', failSession))).status, 200);
+      assert.equal((await order(failId)).status, 'FAILED');
+      assert.equal((await order(failId)).state, 'failed');
+      const failRefreshed = await api(server!.base, `/ownline/recharge/orders/${failId}/refresh`, cookie, origin, {});
+      assert.equal(failRefreshed.status, 201, JSON.stringify(failRefreshed.body));
+      assert.equal((await order(failId)).status, 'FAILED');
+      assert.equal((await order(failId)).state, 'failed');
+    });
+
     await server.close();
     server = undefined;
+    const noWechat = await openOwnlineTestServer(db, stripeEnvironment(base, true,
+      { OWNLINE_STRIPE_WECHAT_ENABLED: 'false' }), { buyer: buyer.email });
+    try {
+      await test('OS13 OWNLINE_STRIPE_WECHAT_ENABLED=false hides WeChat Pay while keeping Card open', async () => {
+        const overview = await api(noWechat.base, '/ownline/recharge', noWechat.cookies.buyer!, origin);
+        assert.equal(overview.body!.data!.stripeAvailable, true);
+        assert.equal(overview.body!.data!.wechatPayAvailable, false);
+        const refused = await api(noWechat.base, '/ownline/recharge/orders', noWechat.cookies.buyer!, origin,
+          { amountMinor: 500, idempotencyKey: randomUUID(), paymentMethod: 'WECHAT_PAY' });
+        assert.equal(refused.status, 409);
+        assert.equal(refused.body!.error!.code, 'PAYMENT_METHOD_UNAVAILABLE');
+      });
+    } finally { await noWechat.close(); }
     const custom = await openOwnlineTestServer(db, stripeEnvironment(base, true,
       { OWNLINE_STRIPE_FEE_PERCENT: '2.9', OWNLINE_STRIPE_FEE_FIXED_CENTS: '0' }), { buyer: buyer.email });
     try {

@@ -139,9 +139,10 @@ export class OwnlineOtpCheckoutController {
         FROM point_accounts a LEFT JOIN ownline_otp_platforms p ON p.id=$2 AND p.enabled WHERE a.user_id=$1`,
       [user.id, input.platformId, key]);
     if (!state?.price || !state.version) throw new ApiFailure(409, 'OTP_PLATFORM_UNAVAILABLE', 'This platform is not on sale');
-    const useStripe = input.paymentMethod === 'STRIPE';
-    // Enough balance: buy right away, as the console does. A card order always pays for this specific order,
-    // even when the wallet could cover it.
+    const stripeChoice = input.paymentMethod === 'STRIPE' || input.paymentMethod === 'WECHAT_PAY' ? input.paymentMethod : null;
+    const useStripe = stripeChoice !== null;
+    // Enough balance: buy right away, as the console does. A Stripe order (card / WeChat Pay) always pays for this
+    // specific order, even when the wallet could cover it.
     if (state.ordered || (!useStripe && state.balance >= state.price)) {
       const order = await this.otp.create(user.id, input, key);
       return { data: { kind: 'ORDER', intentId: null, status: 'ORDERED', failureCode: null, order, recharge: null } satisfies OwnlineOtpCheckout };
@@ -158,7 +159,7 @@ export class OwnlineOtpCheckoutController {
       if (reusable) return { data: await this.view(user.id, reusable, request) };
     }
     const recharge = await this.recharge.createOrder(user.id, ownlineScopeOf(request), userScopeOf(request)!,
-      { amountMinor: state.price, idempotencyKey: `otp:${key}`, ...(useStripe ? { paymentMethod: 'STRIPE' as const } : {}) },
+      { amountMinor: state.price, idempotencyKey: `otp:${key}`, ...(stripeChoice ? { paymentMethod: stripeChoice } : {}) },
       { exactAmount: true, purpose: 'OTP' });
     const { rows: [intent] } = await this.db.query<IntentRow>(`INSERT INTO ownline_otp_intents
         (user_id,idempotency_key,recharge_id,platform_id,points,quote_version) VALUES($1,$2,$3,$4,$5,$6)

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, RefreshCw } from 'lucide-react';
 import { formatRechargeAmount } from '@linepool/contracts';
-import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder } from '@linepool/contracts/ownline';
+import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder, type OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
 import { AmountPicker } from './AmountPicker';
 import { answerLost, api, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, useLoad } from '../ui';
@@ -17,6 +17,7 @@ import {
 
 const STRIPE_MIN_MINOR = 50;
 const CARD_MIN_CREDIT_MINOR = 1000;
+const WECHAT_MIN_CREDIT_MINOR = 500;
 
 function feeRateText(rate: OwnlineCardFeeRate) {
   const percent = `${(rate.percentBps / 100).toFixed(2).replace(/\.?0+$/, '')}%`;
@@ -39,16 +40,25 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
   const overview = useLoad(signal => api.rechargeOverview(signal));
   const rules = overview.data?.enabled && overview.data.rules?.enabled ? overview.data.rules : null;
   const stripeAvailable = overview.data?.stripeAvailable === true;
-  const [method, setMethod] = useState<'USDT' | 'STRIPE'>('USDT');
-  const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method : 'USDT';
+  const wechatPayAvailable = overview.data?.wechatPayAvailable === true;
+  const [method, setMethod] = useState<OwnlineRechargePaymentMethod>('USDT');
+  const payWith: OwnlineRechargePaymentMethod =
+    method === 'WECHAT_PAY' && wechatPayAvailable ? 'WECHAT_PAY'
+      : method === 'STRIPE' && stripeAvailable ? 'STRIPE'
+        : 'USDT';
+  const isStripeMethod = payWith === 'STRIPE' || payWith === 'WECHAT_PAY';
   const ownPage = payWith === 'USDT' && overview.data?.ownPaymentPage === true;
   const cardRate = stripeAvailable ? overview.data?.stripeFee ?? null : null;
+  const wechatRate = wechatPayAvailable ? overview.data?.wechatPayFee ?? overview.data?.stripeFee ?? null : null;
+  const activeRate = payWith === 'WECHAT_PAY' ? wechatRate : payWith === 'STRIPE' ? cardRate : null;
   const cardMinMinor = Math.max(overview.data?.stripeMinMinor ?? CARD_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
+  const wechatMinMinor = Math.max(overview.data?.wechatPayMinMinor ?? WECHAT_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
+  const activeMinMinor = payWith === 'WECHAT_PAY' ? wechatMinMinor : cardMinMinor;
   const [selected, setSelected] = useState<number | null>(null);
-  const quote = payWith === 'STRIPE' && cardRate && selected !== null && selected > 0
-    ? ownlineCardCharge(selected, cardRate) : null;
-  const belowCardMinimum = payWith === 'STRIPE' && selected !== null
-    && (selected < cardMinMinor || (quote?.chargedMinor ?? selected) < STRIPE_MIN_MINOR);
+  const quote = isStripeMethod && activeRate && selected !== null && selected > 0
+    ? ownlineCardCharge(selected, activeRate) : null;
+  const belowMethodMinimum = isStripeMethod && selected !== null
+    && (selected < activeMinMinor || (quote?.chargedMinor ?? selected) < STRIPE_MIN_MINOR);
   const [creating, setCreating] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -113,14 +123,15 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
     setPreset(initial); setSelected(initial);
   }, [rules, preset, shortfall]);
 
-  const switchMethod = (next: 'USDT' | 'STRIPE') => {
+  const switchMethod = (next: OwnlineRechargePaymentMethod) => {
     if (creating) return;
     setMethod(next);
     setError(undefined);
-    if (next === 'STRIPE' && rules && (selected === null || selected < cardMinMinor)) {
-      const target = Math.max(shortfall, cardMinMinor);
+    const nextMin = next === 'WECHAT_PAY' ? wechatMinMinor : next === 'STRIPE' ? cardMinMinor : null;
+    if (nextMin !== null && rules && (selected === null || selected < nextMin)) {
+      const target = Math.max(shortfall, nextMin);
       const bumped = rules.presetsMinor.find(amount => amount >= target)
-        ?? Math.min(rules.maximumMinor, Math.max(cardMinMinor, Math.ceil(target / 100) * 100));
+        ?? Math.min(rules.maximumMinor, Math.max(nextMin, Math.ceil(target / 100) * 100));
       setSelected(bumped);
     }
   };
@@ -137,7 +148,7 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
   };
 
   const pay = async () => {
-    if (!rules || selected === null || creating || attempt || belowCardMinimum) return;
+    if (!rules || selected === null || creating || attempt || belowMethodMinimum) return;
     if (!globalThis.crypto?.randomUUID) {
       setError(new Error(L('此浏览器无法安全创建充值请求，请更新浏览器后重试。', 'This browser cannot create a secure payment request. Update it and try again.')));
       return;
@@ -145,7 +156,7 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
     // Open the tab inside the click so the browser doesn't block it; fill in the address once the order exists.
     const tab = ownPage ? null : window.open('', '_blank');
     const idempotencyKey = crypto.randomUUID();
-    const paymentMethod = payWith === 'STRIPE' ? 'STRIPE' as const : undefined;
+    const paymentMethod = payWith !== 'USDT' ? payWith : undefined;
     const pending = saveRechargeAttempt(userId, { amountMinor: selected, idempotencyKey, paymentMethod });
     queryGeneration.current += 1;
     setAttempt(pending);
@@ -166,14 +177,14 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
 
   const retryAttempt = async () => {
     if (!attempt || creating) return;
-    const retryOwnPage = attempt.paymentMethod !== 'STRIPE' && overview.data?.ownPaymentPage === true;
+    const retryOwnPage = !attempt.paymentMethod && overview.data?.ownPaymentPage === true;
     const tab = retryOwnPage ? null : window.open('', '_blank');
     setCreating(true); setError(undefined); setQueryError(undefined);
     try {
       const created = await api.createRecharge({
         amountMinor: attempt.amountMinor,
         idempotencyKey: attempt.idempotencyKey,
-        ...(attempt.paymentMethod === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}),
+        ...(attempt.paymentMethod ? { paymentMethod: attempt.paymentMethod } : {}),
       });
       adoptCreated(created, tab);
     } catch (failure) {
@@ -310,7 +321,7 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
             <Loading label={L('请在新标签页完成付款，到账后这里会自动更新…', 'Finish paying in the new tab — this updates automatically once it lands…')} />
             {order.cardFee && <p className="ol-muted" style={{ marginTop: 6 }}>
               {L(`实付 ${usd(order.cardFee.chargedMinor)}（含通道费 ${usd(order.cardFee.feeMinor)}） · 到账 ${usd(order.points)}`,
-                `You pay ${usd(order.cardFee.chargedMinor)} (includes ${usd(order.cardFee.feeMinor)} card fee) · Credited ${usd(order.points)}`)}
+                `You pay ${usd(order.cardFee.chargedMinor)} (includes ${usd(order.cardFee.feeMinor)} processing fee) · Credited ${usd(order.points)}`)}
             </p>}
             {Boolean(queryError) && <ErrorBox error={queryError} />}
             <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, marginTop: 10 }}>
@@ -330,7 +341,7 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
   return <Modal title={title} desc={ownPage
     ? L('选好金额后，在这里用 USDT 付款。', 'Pick an amount and pay in USDT here.')
     : L('付款页会在新标签页打开，当前选号锁定保持不变。', 'Payment opens in a new tab while your held number stays locked here.')} onClose={creating ? () => {} : onClose}
-    footer={<Button disabled={!rules || selected === null || creating || belowCardMinimum} onClick={() => void pay()}>
+    footer={<Button disabled={!rules || selected === null || creating || belowMethodMinimum} onClick={() => void pay()}>
       {creating ? L('正在创建订单…', 'Creating order…') : <>{L('去付款', 'Pay')} {payAmountLabel} <ArrowRight size={15} aria-hidden="true" /></>}
     </Button>}>
     {shortfall > 0 && <p className="ol-muted">{L(`支付这笔订单还差 ${usd(shortfall)}。`, `You're ${usd(shortfall)} short for this order.`)}</p>}
@@ -338,18 +349,27 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
       : !overview.data ? <Loading />
         : !rules ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
           : preset === null ? <Loading /> : <>
-            {stripeAvailable && <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
+            {(stripeAvailable || wechatPayAvailable) && <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
               <span className="ol-amt-hint">{L('付款方式', 'Pay with')}</span>
               <Segmented label={L('付款方式', 'Payment method')} value={payWith} onChange={switchMethod}
-                options={[{ value: 'USDT', label: 'USDT' }, { value: 'STRIPE', label: L('银行卡 (Stripe)', 'Card (Stripe)') }]} />
+                options={[
+                  { value: 'USDT' as const, label: 'USDT' },
+                  ...(stripeAvailable ? [{ value: 'STRIPE' as const, label: L('银行卡 (Visa/Master)', 'Card (Visa/Master)') }] : []),
+                  ...(wechatPayAvailable ? [{ value: 'WECHAT_PAY' as const, label: L('微信支付', 'WeChat Pay') }] : []),
+                ]} />
             </div>}
             <AmountPicker key={`${preset}-${payWith}`} rules={rules} value={selected} shortfall={shortfall} disabled={creating}
               onChange={amount => setSelected(amount)} />
-            {belowCardMinimum && <Notice tone="warn">{L(`银行卡最低充值 ${usd(cardMinMinor)}。`, `Card top-ups start at ${usd(cardMinMinor)}.`)}</Notice>}
-            {payWith === 'STRIPE' && <p className="ol-muted" style={{ marginTop: 8 }}>
-              {cardRate
-                ? L(`银行卡需另付通道费（${feeRateText(cardRate)}），到账金额不变，剩余余额长期有效。`,
-                  `Card payments add a processing fee (${feeRateText(cardRate)}); the credited amount is unchanged and unused balance never expires.`)
+            {belowMethodMinimum && <Notice tone="warn">{payWith === 'WECHAT_PAY'
+              ? L(`微信支付最低充值 ${usd(wechatMinMinor)}。`, `WeChat Pay top-ups start at ${usd(wechatMinMinor)}.`)
+              : L(`银行卡最低充值 ${usd(cardMinMinor)}。`, `Card top-ups start at ${usd(cardMinMinor)}.`)}</Notice>}
+            {isStripeMethod && <p className="ol-muted" style={{ marginTop: 8 }}>
+              {activeRate
+                ? (payWith === 'WECHAT_PAY'
+                  ? L(`微信支付需另付通道费（${feeRateText(activeRate)}），到账金额不变，剩余余额长期有效。`,
+                    `WeChat Pay adds a processing fee (${feeRateText(activeRate)}); the credited amount is unchanged and unused balance never expires.`)
+                  : L(`银行卡需另付通道费（${feeRateText(activeRate)}），到账金额不变，剩余余额长期有效。`,
+                    `Card payments add a processing fee (${feeRateText(activeRate)}); the credited amount is unchanged and unused balance never expires.`))
                 : L('将在新标签页打开 Stripe 安全收银台付款。', 'Stripe secure checkout opens in a new tab.')}
               {quote ? ` ${L(`到账 ${usd(quote.creditMinor)} · 通道费 ${usd(quote.feeMinor)} · 实付 ${usd(quote.chargedMinor)}`, `Credited ${usd(quote.creditMinor)} · Fee ${usd(quote.feeMinor)} · You pay ${usd(quote.chargedMinor)}`)}` : ''}
             </p>}

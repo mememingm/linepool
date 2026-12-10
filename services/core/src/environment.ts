@@ -103,6 +103,8 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
   return errors;
 }
 
+const blankToUndefined = (value: unknown) => (typeof value === 'string' && value.trim() === '' ? undefined : value);
+
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   SITE_ID: z.enum(['linepool', 'once', 'ownline']).default('linepool'),
@@ -196,14 +198,25 @@ const schema = z.object({
    * nets the credited amount. Default 4.4% (2.9% + 1.5% international card, the worst case since the card's country is
    * unknown before payment; USD charges into a USD account add no conversion fee) + 30 cents. At most two decimals.
    */
-  OWNLINE_STRIPE_FEE_PERCENT: z.coerce.number().min(0).max(20).default(4.4)
-    .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, 'OWNLINE_STRIPE_FEE_PERCENT allows at most two decimals'),
-  OWNLINE_STRIPE_FEE_FIXED_CENTS: z.coerce.number().int().min(0).max(500).default(30),
+  OWNLINE_STRIPE_FEE_PERCENT: z.preprocess(blankToUndefined, z.coerce.number().min(0).max(20).default(4.4)
+    .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, 'OWNLINE_STRIPE_FEE_PERCENT allows at most two decimals')),
+  OWNLINE_STRIPE_FEE_FIXED_CENTS: z.preprocess(blankToUndefined, z.coerce.number().int().min(0).max(500).default(30)),
   /**
    * Smallest card payment, in whole US dollars of credit (before the surcharge). Cheap items are not card-charged one by
    * one (the fixed fee would nearly double them): the buyer tops up at least this much by card, then pays from balance.
    */
   OWNLINE_STRIPE_MIN_CREDIT_USD: z.coerce.number().int().min(1).max(1000).default(10),
+  /**
+   * Independent switch & policy for Stripe WeChat Pay (`paymentMethod: 'WECHAT_PAY'`). Still requires
+   * OWNLINE_STRIPE_ENABLED=true, PAYMENT_MODE=real and valid Stripe keys; turning this off hides WeChat Pay alone.
+   */
+  OWNLINE_STRIPE_WECHAT_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  /** Optional WeChat Pay surcharge override; blank or unset falls back to OWNLINE_STRIPE_FEE_PERCENT / OWNLINE_STRIPE_FEE_FIXED_CENTS. */
+  OWNLINE_STRIPE_WECHAT_FEE_PERCENT: z.preprocess(blankToUndefined, z.coerce.number().min(0).max(20)
+    .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, 'OWNLINE_STRIPE_WECHAT_FEE_PERCENT allows at most two decimals').optional()),
+  OWNLINE_STRIPE_WECHAT_FEE_FIXED_CENTS: z.preprocess(blankToUndefined, z.coerce.number().int().min(0).max(500).optional()),
+  /** Smallest WeChat Pay credit, in whole US dollars (before surcharge). */
+  OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD: z.coerce.number().int().min(1).max(1000).default(5),
   PC_BASE_URL: z.string().url().refine(value => {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;

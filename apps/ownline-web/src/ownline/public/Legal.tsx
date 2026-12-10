@@ -3,7 +3,7 @@ import { SupportLink } from '../SupportLink';
 import { useTitle } from '../ui';
 import { L } from '../i18n';
 
-const UPDATED = '2026-12-05';
+const UPDATED = '2026-12-10';
 
 type Section = { id?: string; title: string; items: string[] };
 
@@ -21,7 +21,7 @@ const TERMS: Section[] = [
     id: 'billing',
     title: L('2. 账户、充值与计费', '2. Accounts, balance & billing'),
     items: [
-      L('充值支持银行卡（由 Stripe 安全处理，平台不保存完整卡号或安全码）及 USDT，按 1:1 计入美元账户余额。银行卡通道费会在付款确认前清晰列明。', 'Top-ups are accepted by bank card (processed securely by Stripe; OwnLine does not store card numbers or security codes) and USDT, credited 1:1 in USD. Any card processing fee is disclosed before checkout.'),
+      L('充值支持银行卡与微信支付（均由 Stripe 安全处理，平台不保存完整卡号、安全码或支付凭证）及 USDT，按 1:1 计入美元账户余额。银行卡或微信支付的通道费会在付款确认前清晰列明；微信支付扫码时将按实时汇率折算人民币扣款。', 'Top-ups are accepted by bank card, WeChat Pay where available (both processed securely by Stripe; OwnLine does not store card numbers, security codes or payment credentials) and USDT, credited 1:1 in USD. Any processing fee is disclosed before checkout; WeChat Pay converts USD to CNY at checkout.'),
       L('账户余额长期有效，用于支付站内接码、租号、续费与保号订单；余额与活动赠送金均不可提现、不可转让。', 'Your balance never expires and pays for one-time codes, rentals, renewals and holds. Neither balances nor promotional bonus funds can be withdrawn or transferred.'),
       L('你需妥善保管登录邮箱与凭证，对你账号下发起的所有操作负责。', 'You are responsible for keeping your email and sign-in credentials secure and for all activity under your account.'),
     ],
@@ -32,7 +32,7 @@ const TERMS: Section[] = [
     items: [
       L('一次性接码：下单后 15 分钟内未收到所选平台的有效验证码，订单费用自动全额退回账户余额；验证码一旦成功送达，即视为服务交付完成，不支持退费。', 'One-time codes: if no matching code arrives within 15 minutes, the full order amount returns automatically to your account balance. Once a code is delivered, the service is fulfilled and non-refundable.'),
       L('长期专属号：下单并分配号码后即时生效，未完成订单的扣款将自动退回余额；租期结束后提供 7 天保留期，期间可续费同一号码，逾期号码将释放回收。保号延长仅保留号码归属，不增加收码时长，购买成功后不退。', 'Long-term numbers: rentals begin immediately once assigned; failed orders refund automatically to balance. Expired leases include a 7-day grace period for renewal before reclamation. Hold extensions preserve assignment only, do not add receiving time, and are non-refundable.'),
-      L('如对账单、到账或扣费有疑问，请先通过客服入口联系我们核查处理。对已正常交付的服务发起恶意银行卡拒付（Chargeback）将导致账号停用及相关服务终止。', 'If you have any billing or delivery question, please contact support first so we can verify and resolve it. Fraudulent chargebacks on delivered services will result in account suspension and termination of active access.'),
+      L('如对账单、到账或扣费有疑问，请先通过客服入口联系我们核查处理。对已正常交付的服务发起恶意拒付或支付争议（Chargeback / Dispute）将导致账号停用及相关服务终止。', 'If you have any billing or delivery question, please contact support first so we can verify and resolve it. Fraudulent chargebacks or payment disputes on delivered services will result in account suspension and termination of active access.'),
     ],
   },
   {
@@ -60,7 +60,7 @@ const PRIVACY: Section[] = [
     title: L('1. 我们收集的信息', '1. Information we collect'),
     items: [
       L('账户信息：注册或验证登录所使用的邮箱地址、用户自定义昵称与账号创建时间。', 'Account data: the email address used to sign in or register, your display name and account timestamps.'),
-      L('交易与服务记录：余额充值记录、租号/续费/一次性接码订单记录及所选套餐信息。银行卡号与安全码由 Stripe 直接收集与处理，OwnLine 仅保存脱敏后的交易状态与订单号。', 'Transaction records: top-up records, rental/renewal/one-time order history and plan metadata. Payment card numbers and CVCs are collected directly by Stripe; OwnLine only stores non-sensitive order status.'),
+      L('交易与服务记录：余额充值记录、租号/续费/一次性接码订单记录及所选套餐信息。银行卡号、安全码及微信支付授权凭证均由 Stripe 直接收集与处理，OwnLine 仅保存脱敏后的交易状态与订单号。', 'Transaction records: top-up records, rental/renewal/one-time order history and plan metadata. Payment card numbers, CVCs and WeChat Pay authorization details are collected directly by Stripe; OwnLine only stores non-sensitive order status.'),
       L('安全与诊断信息：为防止恶意注册、接口刷量、风控核验与产品故障排查，我们会记录与账号或设备关联的访问日志（含 IP、国家/地区、设备与版本信息）及不含短信正文/验证码的使用诊断统计。', 'Security and diagnostics: to prevent abuse, enforce rate limits and diagnose issues, we record account- and device-linked access telemetry (including IP address, country, device/version metadata) and usage diagnostics that exclude SMS text and verification codes.'),
     ],
   },

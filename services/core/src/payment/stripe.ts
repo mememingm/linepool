@@ -45,6 +45,7 @@ export type StripeSnapshot = {
   livemode: boolean;
   expiresAt: string | null;
   paymentIntentId?: string | null;
+  stripeMethod?: 'card' | 'wechat_pay';
 };
 
 export type StripeCheckoutSession = {
@@ -238,14 +239,23 @@ export class StripeProvider implements PayssionProvider {
     if (!Number.isSafeInteger(surcharge) || surcharge < 0 || surcharge >= input.amountMinor) throw invalidRequest();
     const returnUrl = this.returnUrl(input.localOrderId, input.returnPath);
     const email = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(input.payerEmail) ? input.payerEmail : undefined;
+    const stripeMethod = input.stripePaymentMethod ?? 'card';
+    const isWechat = stripeMethod === 'wechat_pay';
+    const surchargeName = input.surchargeName ?? (isWechat
+      ? '微信支付通道费 / WeChat Pay processing fee'
+      : this.config.surchargeName ?? '银行卡通道费 / Card processing fee');
+    const surchargeDescription = input.surchargeDescription ?? (isWechat
+      ? 'Covers the WeChat Pay and Stripe processing fee / 覆盖微信支付与 Stripe 手续费'
+      : 'Covers the card network and Stripe processing fee / 覆盖银行卡网络与 Stripe 手续费');
     const fields = formBody({
       mode: 'payment',
       client_reference_id: input.orderId,
       success_url: returnUrl,
       cancel_url: returnUrl,
       expires_at: Math.floor(Date.now() / 1000) + SESSION_LIFETIME_SECONDS,
-      // API 2026-11-18 rejects payment_method_types on Checkout Sessions; card-only is allowed_payment_method_types.
-      'allowed_payment_method_types[0]': 'card',
+      // API 2026-11-18 rejects payment_method_types on Checkout Sessions; lock each session to its chosen method via allowed_payment_method_types.
+      'allowed_payment_method_types[0]': stripeMethod,
+      ...(isWechat ? { 'payment_method_options[wechat_pay][client]': 'web' } : {}),
       locale: 'auto',
       submit_type: 'pay',
       customer_email: email,
@@ -254,20 +264,22 @@ export class StripeProvider implements PayssionProvider {
       'line_items[0][price_data][unit_amount]': input.amountMinor - surcharge,
       'line_items[0][price_data][product_data][name]': input.productName ?? this.config.productName ?? 'OwnLine one-time service order',
       ...(input.productDescription ? { 'line_items[0][price_data][product_data][description]': input.productDescription } : {}),
-      // Card surcharge on its own line, so the buyer sees what it is before paying (card-network surcharge disclosure).
+      // Processing surcharge on its own line, so the buyer sees what it is before paying.
       ...(surcharge > 0 ? {
         'line_items[1][quantity]': 1,
         'line_items[1][price_data][currency]': 'usd',
         'line_items[1][price_data][unit_amount]': surcharge,
-        'line_items[1][price_data][product_data][name]': this.config.surchargeName ?? '银行卡通道费 / Card processing fee',
-        'line_items[1][price_data][product_data][description]': 'Covers the card network and Stripe processing fee / 覆盖银行卡网络与 Stripe 手续费',
+        'line_items[1][price_data][product_data][name]': surchargeName,
+        'line_items[1][price_data][product_data][description]': surchargeDescription,
       } : {}),
       'metadata[ownline_order_number]': input.orderId,
       'metadata[ownline_order_id]': input.localOrderId,
+      'metadata[ownline_stripe_method]': stripeMethod,
       ...(surcharge > 0 ? { 'metadata[ownline_credit_minor]': input.amountMinor - surcharge, 'metadata[ownline_fee_minor]': surcharge } : {}),
       'payment_intent_data[description]': input.paymentDescription ?? `OwnLine order ${input.orderId}`,
       'payment_intent_data[metadata][ownline_order_number]': input.orderId,
       'payment_intent_data[metadata][ownline_order_id]': input.localOrderId,
+      'payment_intent_data[metadata][ownline_stripe_method]': stripeMethod,
     });
     // One session per order even if this request is retried.
     const session = this.session(await this.call('POST', '/v1/checkout/sessions', fields, `ownline-recharge-${input.orderId}`));
@@ -282,6 +294,7 @@ export class StripeProvider implements PayssionProvider {
       kind: 'stripe_checkout', sessionId: session.id, livemode: session.livemode,
       expiresAt: typeof session.expires_at === 'number' ? new Date(session.expires_at * 1000).toISOString() : null,
       paymentIntentId: stripePaymentIntentId(session.payment_intent),
+      stripeMethod,
     };
     return { transactionId: session.id, redirectUrl: url.toString(), snapshot };
   }

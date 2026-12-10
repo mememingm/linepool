@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Check, Coins, CreditCard, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { calculateRechargePoints, formatRechargeAmount, type CreateRechargeOrderInput } from '@linepool/contracts';
-import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder, type OwnlineRechargeOverview } from '@linepool/contracts/ownline';
+import { ownlineCardCharge, type OwnlineCardFeeRate, type OwnlineRechargeOrder, type OwnlineRechargeOverview, type OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
 import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, Panel, Pill } from '../console/kit';
@@ -19,6 +19,8 @@ import {
 const STRIPE_MIN_MINOR = 50;
 /** Smallest card credit when the API does not say (OWNLINE_STRIPE_MIN_CREDIT_USD default $10). */
 const CARD_MIN_CREDIT_MINOR = 1000;
+/** Smallest WeChat Pay credit when the API does not say (OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD default $5). */
+const WECHAT_MIN_CREDIT_MINOR = 500;
 
 /** "4.4% + $0.30" for the card surcharge note. */
 function feeRateText(rate: OwnlineCardFeeRate) {
@@ -33,7 +35,7 @@ export type RechargePanelProps = {
   showUnavailable: boolean;
   userId: string;
   getOverview: (signal: AbortSignal) => Promise<OwnlineRechargeOverview>;
-  createOrder: (input: Pick<CreateRechargeOrderInput, 'amountMinor' | 'idempotencyKey'> & { paymentMethod?: 'USDT' | 'STRIPE' }) => Promise<OwnlineRechargeOrder>;
+  createOrder: (input: Pick<CreateRechargeOrderInput, 'amountMinor' | 'idempotencyKey'> & { paymentMethod?: OwnlineRechargePaymentMethod }) => Promise<OwnlineRechargeOrder>;
   getOrder: (orderId: string) => Promise<OwnlineRechargeOrder>;
   refreshOrder: (orderId: string) => Promise<unknown>;
   /** Reload both the buyer's current balance and points history after a return check. */
@@ -59,9 +61,16 @@ function UsdtMark() {
   </svg>;
 }
 
+/** Crisp WeChat Pay emblem for the WeChat Pay method tile. */
+function WechatMark() {
+  return <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M9.5 3C5.36 3 2 5.8 2 9.25c0 1.97 1.1 3.73 2.82 4.88L4.1 16.4a.4.4 0 0 0 .56.48l2.58-1.3c.72.2 1.48.32 2.26.32.25 0 .5-.01.74-.04a5.54 5.54 0 0 1-.24-1.61c0-3.18 2.91-5.75 6.5-5.75.17 0 .34.01.51.02C16.58 5.38 13.38 3 9.5 3zm-2.3 5a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm4.6 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm4.7 1.75c-3.04 0-5.5 2.07-5.5 4.62 0 2.56 2.46 4.63 5.5 4.63.62 0 1.22-.09 1.78-.25l2.06 1.04a.35.35 0 0 0 .48-.41l-.56-1.82C21.14 16.72 22 15.61 22 14.37c0-2.55-2.46-4.62-5.5-4.62zm-1.85 3.85a.85.85 0 1 1 0-1.7.85.85 0 0 1 0 1.7zm3.7 0a.85.85 0 1 1 0-1.7.85.85 0 0 1 0 1.7z" />
+  </svg>;
+}
+
 /** One payment-method tile (radio semantics). */
 function MethodTile({ selected, disabled, onSelect, icon, iconKind, title, badge, badgeTone, sub }: {
-  selected: boolean; disabled?: boolean; onSelect: () => void; icon: ReactNode; iconKind: 'usdt' | 'card';
+  selected: boolean; disabled?: boolean; onSelect: () => void; icon: ReactNode; iconKind: 'usdt' | 'card' | 'wechat';
   title: string; badge?: string; badgeTone?: 'good' | 'mute'; sub: string;
 }) {
   return <button type="button" role="radio" aria-checked={selected} className="ol-topup-method" disabled={disabled} onClick={onSelect}>
@@ -108,18 +117,29 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
   const overview = useLoad(getOverview);
   const rules = overview.data?.rules ?? null;
   const [selectedMinor, setSelectedMinor] = useState<number | null>(null);
-  /** Null until the buyer picks: card (Stripe) is the default whenever the overview offers it, otherwise USDT. */
-  const [method, setMethod] = useState<'USDT' | 'STRIPE' | null>(null);
+  /** Null until the buyer picks: card (Stripe) is the default whenever offered, then WeChat Pay, otherwise USDT. */
+  const [method, setMethod] = useState<OwnlineRechargePaymentMethod | null>(null);
   const stripeAvailable = overview.data?.stripeAvailable === true;
-  const payWith: 'USDT' | 'STRIPE' = stripeAvailable ? method ?? 'STRIPE' : 'USDT';
+  const wechatPayAvailable = overview.data?.wechatPayAvailable === true;
+  const methodCount = 1 + (stripeAvailable ? 1 : 0) + (wechatPayAvailable ? 1 : 0);
+  const payWith: OwnlineRechargePaymentMethod =
+    method === 'WECHAT_PAY' && wechatPayAvailable ? 'WECHAT_PAY'
+      : method === 'STRIPE' && stripeAvailable ? 'STRIPE'
+        : method === 'USDT' ? 'USDT'
+          : stripeAvailable ? 'STRIPE' : wechatPayAvailable ? 'WECHAT_PAY' : 'USDT';
+  const isStripeMethod = payWith === 'STRIPE' || payWith === 'WECHAT_PAY';
   /** "其他" chip: a typed whole-dollar amount instead of a preset. */
   const [customMode, setCustomMode] = useState(false);
   const [customText, setCustomText] = useState('');
-  /** Card surcharge rate from the overview; the server computes the same charge authoritatively. */
+  /** Surcharge rate and minimum credit for the selected Stripe channel; the server computes authoritatively. */
   const cardRate = stripeAvailable ? overview.data?.stripeFee ?? null : null;
+  const wechatRate = wechatPayAvailable ? overview.data?.wechatPayFee ?? overview.data?.stripeFee ?? null : null;
+  const activeRate = payWith === 'WECHAT_PAY' ? wechatRate : payWith === 'STRIPE' ? cardRate : null;
   const cardMinMinor = Math.max(overview.data?.stripeMinMinor ?? CARD_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
-  const cardQuote = (amountMinor: number | null) => payWith === 'STRIPE' && cardRate && amountMinor !== null && amountMinor > 0
-    ? ownlineCardCharge(amountMinor, cardRate) : null;
+  const wechatMinMinor = Math.max(overview.data?.wechatPayMinMinor ?? WECHAT_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
+  const activeMinMinor = payWith === 'WECHAT_PAY' ? wechatMinMinor : cardMinMinor;
+  const stripeQuote = (amountMinor: number | null) => isStripeMethod && activeRate && amountMinor !== null && amountMinor > 0
+    ? ownlineCardCharge(amountMinor, activeRate) : null;
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<unknown>();
   const [attempt, setAttempt] = useState<RechargeAttempt | null>(() => {
@@ -258,17 +278,17 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     setSelectedMinor(dollars !== null && dollars >= customMin && dollars <= customMax ? dollars * 100 : null);
     setCreateError(undefined);
   };
-  const pickMethod = (value: 'USDT' | 'STRIPE') => { if (!creating) { setMethod(value); setCreateError(undefined); } };
+  const pickMethod = (value: OwnlineRechargePaymentMethod) => { if (!creating) { setMethod(value); setCreateError(undefined); } };
   /** USDT due for a credit, in the rules' own currency digits ("30.00"). */
   const usdtAmount = (amountMinor: number) => rules ? (amountMinor / 10 ** rules.fractionDigits).toFixed(rules.fractionDigits) : String(amountMinor);
 
-  const startAttempt = (amountMinor: number, paymentMethod: 'USDT' | 'STRIPE') => {
+  const startAttempt = (amountMinor: number, paymentMethod: OwnlineRechargePaymentMethod) => {
     if (!globalThis.crypto?.randomUUID) {
       setCreateError(new Error(L('此浏览器无法安全创建充值请求，请更新浏览器后重试。', 'This browser cannot create a secure payment request. Update it and try again.')));
       return null;
     }
     const idempotencyKey = crypto.randomUUID();
-    const pending = saveRechargeAttempt(userId, { amountMinor, idempotencyKey, ...(paymentMethod === 'STRIPE' ? { paymentMethod } : {}) });
+    const pending = saveRechargeAttempt(userId, { amountMinor, idempotencyKey, ...(paymentMethod !== 'USDT' ? { paymentMethod } : {}) });
     setAttempt(pending);
     setCreateError(undefined);
     return pending;
@@ -291,14 +311,14 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     if (!overview.data?.enabled || !rules?.enabled || selectedMinor === null || creating || attempt) return;
     const conversion = calculateRechargePoints(selectedMinor, rules);
     if (conversion.points === null) return;
-    if (payWith === 'STRIPE' && (selectedMinor < cardMinMinor || (cardQuote(selectedMinor)?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR)) return;
+    if (isStripeMethod && (selectedMinor < activeMinMinor || (stripeQuote(selectedMinor)?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR)) return;
     const pending = startAttempt(selectedMinor, payWith);
     if (!pending) return;
     setCreating(true);
     let answered = false;
     try {
       const order = await createOrder({ amountMinor: selectedMinor, idempotencyKey: pending.idempotencyKey,
-        ...(pending.paymentMethod === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}) });
+        ...(pending.paymentMethod ? { paymentMethod: pending.paymentMethod } : {}) });
       answered = true;
       adoptCreated(order);
     } catch (error) {
@@ -316,7 +336,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     setCreateError(undefined);
     try {
       const order = await createOrder({ amountMinor: attempt.amountMinor, idempotencyKey: attempt.idempotencyKey,
-        ...(attempt.paymentMethod === 'STRIPE' ? { paymentMethod: 'STRIPE' as const } : {}) });
+        ...(attempt.paymentMethod ? { paymentMethod: attempt.paymentMethod } : {}) });
       adoptCreated(order);
     } catch (error) {
       if (!keepsAttempt(error)) { clearRechargeAttempt(userId); setAttempt(null); }
@@ -371,11 +391,11 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
 
   const amountUnavailable = !rules || !overview.data?.enabled || !rules.enabled || rules.maximumMinor < rules.minimumMinor;
   const conversion = selectedMinor !== null && overview.data?.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
-  const quote = cardQuote(selectedMinor);
-  const belowCardMinimum = payWith === 'STRIPE' && selectedMinor !== null
-    && (selectedMinor < cardMinMinor || (quote?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR);
+  const quote = stripeQuote(selectedMinor);
+  const belowMethodMinimum = isStripeMethod && selectedMinor !== null
+    && (selectedMinor < activeMinMinor || (quote?.chargedMinor ?? selectedMinor) < STRIPE_MIN_MINOR);
   const canSubmit = Boolean(overview.data?.enabled) && Boolean(rules?.enabled) && selectedMinor !== null
-    && conversion?.points !== null && !creating && !attempt && !belowCardMinimum;
+    && conversion?.points !== null && !creating && !attempt && !belowMethodMinimum;
   const bonusEligible = Boolean(firstTopup && firstTopup.bonusPoints > 0 && conversion?.points != null && conversion.points >= firstTopup.minPoints);
   /** The first-top-up tag sits on the smallest preset that qualifies for it. */
   const bonusTagMinor = firstTopup && firstTopup.bonusPoints > 0 && rules
@@ -500,8 +520,10 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                             : returnOrder.status === 'REFUNDED' ? <Notice tone="info">{L('这笔充值已退款。', 'This top-up has been refunded.')}</Notice>
                     : returnOrder.paymentMethod === 'STRIPE' && returnOrder.redirectUrl && returnOrder.status === 'PENDING' && returnVerified
                       ? <div className="ol-row" style={{ flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-                        <Notice tone="info">{L('银行卡付款尚未完成。如果已经付款，几秒后会自动刷新；还没付可以继续付款（30 分钟内有效）。', 'Card payment is not complete yet. If you just paid, this refreshes automatically in a few seconds; otherwise continue paying (valid for 30 minutes).')}</Notice>
-                        <Button size="sm" onClick={() => window.location.assign(returnOrder.redirectUrl!)}><CreditCard size={14} aria-hidden="true" />{L('继续付款', 'Continue to payment')}</Button>
+                        <Notice tone="info">{returnOrder.stripeMethod === 'wechat_pay'
+                          ? L('微信支付尚未完成。如果已经付款，几秒后会自动刷新；还没付可以继续付款（30 分钟内有效）。', 'WeChat Pay payment is not complete yet. If you just paid, this refreshes automatically in a few seconds; otherwise continue paying (valid for 30 minutes).')
+                          : L('银行卡付款尚未完成。如果已经付款，几秒后会自动刷新；还没付可以继续付款（30 分钟内有效）。', 'Card payment is not complete yet. If you just paid, this refreshes automatically in a few seconds; otherwise continue paying (valid for 30 minutes).')}</Notice>
+                        <Button size="sm" onClick={() => window.location.assign(returnOrder.redirectUrl!)}>{returnOrder.stripeMethod === 'wechat_pay' ? <WechatMark /> : <CreditCard size={14} aria-hidden="true" />}{L('继续付款', 'Continue to payment')}</Button>
                       </div>
                     : <Notice tone="info">{L('付款状态尚未确认，可以稍后刷新。', 'Payment is not confirmed yet. You can refresh again later.')}</Notice>}
             <p className="ol-muted ol-result-meta">{L('创建时间', 'Created')}: {formatTime(returnOrder.createdAt)}{returnOrder.paidAt ? ` · ${L('付款时间', 'Paid')}: ${formatTime(returnOrder.paidAt)}` : ''}</p>
@@ -520,13 +542,16 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                     <h3><span aria-hidden="true">01</span>{L('付款方式', 'Pay with')}</h3>
                     <span className="ol-topup-cap">{L('按 1:1 计入美元余额', 'Credited 1:1 in USD')}</span>
                   </div>
-                  <div className="ol-topup-methods" data-single={!stripeAvailable || undefined} role="radiogroup" aria-label={L('付款方式', 'Payment method')}>
+                  <div className="ol-topup-methods" data-single={methodCount === 1 || undefined} data-count={methodCount} role="radiogroup" aria-label={L('付款方式', 'Payment method')}>
                     <MethodTile selected={payWith === 'USDT'} disabled={creating} onSelect={() => pickMethod('USDT')}
                       icon={<UsdtMark />} iconKind="usdt" title="USDT" badge={L('零手续费', 'No fee')} badgeTone="good"
                       sub={L('TRC20 链上转账 · 1–3 分钟自动到账', 'TRC20 on-chain · arrives in 1–3 min')} />
                     {stripeAvailable && <MethodTile selected={payWith === 'STRIPE'} disabled={creating} onSelect={() => pickMethod('STRIPE')}
                       icon={<CreditCard size={16} aria-hidden="true" />} iconKind="card" title={L('银行卡', 'Card')} badge={L('即时到账', 'Instant')}
                       sub={L(`Visa / Mastercard · 含通道费 · ${chipLabel(cardMinMinor)} 起充`, `Visa / Mastercard · incl. fee · ${chipLabel(cardMinMinor)}+`)} />}
+                    {wechatPayAvailable && <MethodTile selected={payWith === 'WECHAT_PAY'} disabled={creating} onSelect={() => pickMethod('WECHAT_PAY')}
+                      icon={<WechatMark />} iconKind="wechat" title={L('微信支付', 'WeChat Pay')} badge={L('扫码即付', 'QR Pay')}
+                      sub={L(`WeChat Pay · 含通道费 · ${chipLabel(wechatMinMinor)} 起充`, `WeChat Pay · incl. fee · ${chipLabel(wechatMinMinor)}+`)} />}
                   </div>
                 </div>
 
@@ -560,9 +585,18 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                     </span>
                     {customOutOfRange && <small id="ol-topup-custom-err" role="alert">{L(`请输入 ${customMin} 到 ${customMax.toLocaleString()} 之间的整数`, `Enter a whole amount between ${customMin} and ${customMax.toLocaleString()}`)}</small>}
                   </div>}
-                  {belowCardMinimum && <div className="ol-topup-hint" role="status">
-                    <span>{L(`银行卡最低充值 ${chipLabel(cardMinMinor)}，小额充值请改用零手续费的 USDT`, `Card top-ups start at ${chipLabel(cardMinMinor)}; use fee-free USDT for smaller amounts`)}</span>
-                    <button type="button" disabled={creating} onClick={() => pickMethod('USDT')}>{L('切换 USDT', 'Use USDT')}</button>
+                  {belowMethodMinimum && <div className="ol-topup-hint" role="status">
+                    <span>{payWith === 'WECHAT_PAY'
+                      ? L(`微信支付最低充值 ${chipLabel(wechatMinMinor)}，小额充值请改用零手续费的 USDT`, `WeChat Pay top-ups start at ${chipLabel(wechatMinMinor)}; use fee-free USDT for smaller amounts`)
+                      : wechatPayAvailable && selectedMinor !== null && selectedMinor >= wechatMinMinor
+                        ? L(`银行卡最低充值 ${chipLabel(cardMinMinor)}，小额充值可改用微信支付（${chipLabel(wechatMinMinor)} 起）或零手续费的 USDT`, `Card top-ups start at ${chipLabel(cardMinMinor)}; use WeChat Pay (${chipLabel(wechatMinMinor)}+) or fee-free USDT for smaller amounts`)
+                        : L(`银行卡最低充值 ${chipLabel(cardMinMinor)}，小额充值请改用零手续费的 USDT`, `Card top-ups start at ${chipLabel(cardMinMinor)}; use fee-free USDT for smaller amounts`)}</span>
+                    <div className="ol-row" style={{ gap: 10 }}>
+                      {payWith === 'STRIPE' && wechatPayAvailable && selectedMinor !== null && selectedMinor >= wechatMinMinor && (
+                        <button type="button" disabled={creating} onClick={() => pickMethod('WECHAT_PAY')}>{L('切换微信支付', 'Use WeChat Pay')}</button>
+                      )}
+                      <button type="button" disabled={creating} onClick={() => pickMethod('USDT')}>{L('切换 USDT', 'Use USDT')}</button>
+                    </div>
                   </div>}
                   {selectedMinor !== null && conversion?.points === null && <p className="ol-topup-hint" role="status">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</p>}
                 </div>
@@ -571,7 +605,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
               <div className="ol-topup-card ol-topup-receipt">
                 <div className="ol-topup-step-head">
                   <h3><span aria-hidden="true">03</span>{L('确认明细', 'Summary')}</h3>
-                  <span className="ol-topup-pill">{payWith === 'STRIPE' ? L('Stripe · 银行卡', 'Stripe · Card') : 'USDT · TRC20'}</span>
+                  <span className="ol-topup-pill">{payWith === 'WECHAT_PAY' ? L('Stripe · 微信支付', 'Stripe · WeChat Pay') : payWith === 'STRIPE' ? L('Stripe · 银行卡', 'Stripe · Card') : 'USDT · TRC20'}</span>
                 </div>
 
                 <dl className="ol-topup-sum" aria-live="polite">
@@ -586,8 +620,8 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                   {payWith === 'USDT' ? <div>
                     <dt>{L('通道费', 'Fee')}</dt>
                     <dd className={conversion?.points != null ? 'is-good' : undefined}>{conversion?.points != null ? L('免费 ($0.00)', 'Free ($0.00)') : '—'}</dd>
-                  </div> : quote ? <div title={cardRate ? feeRateText(cardRate) : undefined}>
-                    <dt>{L('通道费', 'Card fee')}{cardRate && <small className="ol-topup-rate">({feeRateText(cardRate)})</small>}</dt>
+                  </div> : quote ? <div title={activeRate ? feeRateText(activeRate) : undefined}>
+                    <dt>{L('通道费', 'Processing fee')}{activeRate && <small className="ol-topup-rate">({feeRateText(activeRate)})</small>}</dt>
                     <dd>{usd(quote.feeMinor)}</dd>
                   </div> : null}
                 </dl>
@@ -605,22 +639,30 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                   </div>}
                 </div>
 
-                {payWith === 'STRIPE' && <p className="ol-topup-fine">{L('通道费由发卡行与支付网络收取，付款前在此透明列明，实付金额与收银台一致。', 'The card fee is charged by the card networks and shown here before you pay.')}</p>}
+                {isStripeMethod && <p className="ol-topup-fine">{payWith === 'WECHAT_PAY'
+                  ? L('通道费由微信支付与 Stripe 收取，付款前在此透明列明；扫码时微信将按实时汇率折算人民币扣款。', 'The processing fee is charged by WeChat Pay and Stripe and shown before you pay; WeChat converts USD to CNY at checkout.')
+                  : L('通道费由发卡行与支付网络收取，付款前在此透明列明，实付金额与收银台一致。', 'The card fee is charged by the card networks and shown here before you pay.')}</p>}
 
                 <div className="ol-topup-actions">
                   <button type="button" className="ol-topup-pay" disabled={!canSubmit} onClick={() => void submit()}>
                     <span>{creating ? L('正在创建订单…', 'Creating order…')
                       : selectedMinor === null ? L('选择金额', 'Pick an amount')
-                        : belowCardMinimum ? L(`银行卡最低充值 ${chipLabel(cardMinMinor)}`, `Card minimum ${chipLabel(cardMinMinor)}`)
+                        : belowMethodMinimum ? (payWith === 'WECHAT_PAY'
+                          ? L(`微信支付最低充值 ${chipLabel(wechatMinMinor)}`, `WeChat Pay minimum ${chipLabel(wechatMinMinor)}`)
+                          : L(`银行卡最低充值 ${chipLabel(cardMinMinor)}`, `Card minimum ${chipLabel(cardMinMinor)}`))
                           : payWith === 'USDT' ? L(`用 USDT 支付 ${usdtAmount(selectedMinor)}`, `Pay ${usdtAmount(selectedMinor)} USDT`)
-                            : quote ? L(`支付 ${usd(quote.chargedMinor)}`, `Pay ${usd(quote.chargedMinor)}`) : L('去银行卡支付', 'Pay by card')}</span>
+                            : payWith === 'WECHAT_PAY'
+                              ? (quote ? L(`微信支付 ${usd(quote.chargedMinor)}`, `Pay ${usd(quote.chargedMinor)} with WeChat Pay`) : L('去微信支付', 'Pay with WeChat Pay'))
+                              : quote ? L(`银行卡支付 ${usd(quote.chargedMinor)}`, `Pay ${usd(quote.chargedMinor)} by card`) : L('去银行卡支付', 'Pay by card')}</span>
                     {canSubmit && !creating && <ArrowRight size={16} aria-hidden="true" />}
                   </button>
                   <p className="ol-topup-trust">
                     <ShieldCheck size={14} aria-hidden="true" />
-                    <span>{payWith === 'STRIPE'
-                      ? L('由 Stripe 安全处理 · 平台不保存银行卡号', 'Processed securely by Stripe · card details are not stored')
-                      : L('链上付款通常 1–3 分钟到账，页面会自动刷新', 'On-chain payments usually arrive within 1–3 minutes; this page updates by itself')}</span>
+                    <span>{payWith === 'WECHAT_PAY'
+                      ? L('由 Stripe 安全处理 · 微信扫码即可完成付款', 'Processed securely by Stripe · scan QR code with WeChat')
+                      : payWith === 'STRIPE'
+                        ? L('由 Stripe 安全处理 · 平台不保存银行卡号', 'Processed securely by Stripe · card details are not stored')
+                        : L('链上付款通常 1–3 分钟到账，页面会自动刷新', 'On-chain payments usually arrive within 1–3 minutes; this page updates by itself')}</span>
                   </p>
                   {Boolean(createError) && <div className="ol-topup-err"><ErrorBox error={createError} onRetry={() => void submit()} /></div>}
                 </div>

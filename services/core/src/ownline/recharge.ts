@@ -11,6 +11,7 @@ import type {
   OwnlineRechargeRecord,
   OwnlineCardFee,
   OwnlineCardFeeRate,
+  OwnlineStripeMethod,
 } from '@linepool/contracts/ownline';
 import { ownlineCardCharge } from '@linepool/contracts/ownline';
 import { MockPayssionProvider, type MockPayssionState, type PayssionProvider, type PayssionTransaction, type VerifiedPayssionNotification } from '../payment/payssion.js';
@@ -67,8 +68,8 @@ type RechargeRow = {
 type RechargeRecordRow = Omit<OwnlineRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt'> & {
   createdAt: Date; paidAt: Date | null; creditedAt: Date | null;
 };
-type AdminRechargeRecordRow = Omit<OwnlineAdminRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt' | 'cardFee'> & {
-  createdAt: Date; paidAt: Date | null; creditedAt: Date | null; cardFeeMeta: unknown;
+type AdminRechargeRecordRow = Omit<OwnlineAdminRechargeRecord, 'createdAt' | 'paidAt' | 'creditedAt' | 'cardFee' | 'stripeMethod'> & {
+  createdAt: Date; paidAt: Date | null; creditedAt: Date | null; cardFeeMeta: unknown; stripeMethod: string | null;
 };
 type RechargeMeta = {
   providerMode?: PaymentMode;
@@ -87,10 +88,12 @@ type RechargeMeta = {
   /** OTP = one-time card order for a specific code purchase; no first-top-up bonus and service-specific copy. */
   purpose?: 'TOPUP' | 'OTP';
   /**
-   * Card orders (2026-12-04): the buyer pays credit + card surcharge. `amount_minor`/`points` stay the credit; Stripe
+   * Stripe orders (2026-12-04): the buyer pays credit + processing surcharge. `amount_minor`/`points` stay the credit; Stripe
    * must report `chargedMinor`. Written once at create, with the rate used.
    */
   cardFee?: OwnlineCardFee & OwnlineCardFeeRate;
+  /** Which Stripe Checkout payment method this order opened (`card` or `wechat_pay`). */
+  stripeMethod?: OwnlineStripeMethod;
 };
 type RechargeSettingsRow = { rules: unknown; version: number };
 type RechargeOwnerRow = { user_id: string };
@@ -146,6 +149,10 @@ function paymentInstruction(meta: RechargeMeta): OwnlineRechargeOrder['payment']
   if (network !== 'tron' || token !== 'usdt' || !TRON_ADDRESS.test(address) || !DECIMAL_AMOUNT.test(amount) || Number(amount) <= 0) return null;
   return { network, token, address, amount, expiresAt };
 }
+function stripeMethodOf(paymentMethod: string | null, meta: RechargeMeta): OwnlineStripeMethod | null {
+  if (paymentMethod !== 'STRIPE') return null;
+  return meta.stripeMethod === 'wechat_pay' ? 'wechat_pay' : 'card';
+}
 function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
   const meta = rechargeMeta(row.source_payload);
   const signedCompletion = row.status === 'SUCCEEDED' && VERIFIED_METHODS.includes(row.payment_method ?? '')
@@ -164,6 +171,7 @@ function viewOrder(row: RechargeRow): OwnlineRechargeOrder {
     redirectUrl: meta.redirectUrl ?? null,
     payment: paymentInstruction(meta),
     cardFee: row.payment_method === 'STRIPE' ? cardFeeOf(meta) : null,
+    stripeMethod: stripeMethodOf(row.payment_method, meta),
     createdAt: row.created_at.toISOString(),
     paidAt: row.paid_at?.toISOString() ?? null,
     creditedAt: row.credited_at?.toISOString() ?? null,
@@ -301,15 +309,33 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return config.PAYMENT_MODE === 'real' && config.OWNLINE_STRIPE_ENABLED && this.stripe() !== null;
   }
 
+  /** New Stripe WeChat Pay orders: requires Stripe open plus its own kill-switch enabled. */
+  private stripeWechatOpen(): boolean {
+    return this.stripeOpen() && this.environment.values.OWNLINE_STRIPE_WECHAT_ENABLED;
+  }
+
   /** Card surcharge rate from OWNLINE_STRIPE_FEE_PERCENT / OWNLINE_STRIPE_FEE_FIXED_CENTS. */
   private cardFeeRate(): OwnlineCardFeeRate {
     const config = this.environment.values;
     return { percentBps: Math.round(config.OWNLINE_STRIPE_FEE_PERCENT * 100), fixedMinor: config.OWNLINE_STRIPE_FEE_FIXED_CENTS };
   }
 
+  /** WeChat Pay surcharge rate; falls back to the card rate when dedicated WeChat env vars are unset. */
+  private wechatPayFeeRate(): OwnlineCardFeeRate {
+    const config = this.environment.values;
+    const percent = config.OWNLINE_STRIPE_WECHAT_FEE_PERCENT ?? config.OWNLINE_STRIPE_FEE_PERCENT;
+    const fixedMinor = config.OWNLINE_STRIPE_WECHAT_FEE_FIXED_CENTS ?? config.OWNLINE_STRIPE_FEE_FIXED_CENTS;
+    return { percentBps: Math.round(percent * 100), fixedMinor };
+  }
+
   /** Smallest card credit in cents (OWNLINE_STRIPE_MIN_CREDIT_USD); anything cheaper is paid from balance. */
   private cardMinimumMinor() {
     return this.environment.values.OWNLINE_STRIPE_MIN_CREDIT_USD * 100;
+  }
+
+  /** Smallest WeChat Pay credit in cents (OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD). */
+  private wechatPayMinimumMinor() {
+    return this.environment.values.OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD * 100;
   }
 
   async overview(userId: string, siteScope: OwnlineScope, userScope: UserShopScope): Promise<OwnlineRechargeOverview> {
@@ -321,6 +347,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const rules = this.usableRules(settings.rules) ? this.amountPolicy(settings.rules) : null;
     const payment = this.paymentAvailability(context.provider);
     const stripeAvailable = shopId === null && Boolean(rules?.enabled) && this.stripeOpen();
+    const wechatPayAvailable = shopId === null && Boolean(rules?.enabled) && this.stripeWechatOpen();
     return {
       enabled: Boolean(rules?.enabled && payment.available),
       pointsBalance: buyer.available_points ?? 0,
@@ -329,6 +356,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       ownPaymentPage: payment.mode === 'real' && context.provider instanceof EpusdtProvider,
       stripeAvailable,
       ...(stripeAvailable ? { stripeFee: this.cardFeeRate(), stripeMinMinor: this.cardMinimumMinor() } : {}),
+      wechatPayAvailable,
+      ...(wechatPayAvailable ? { wechatPayFee: this.wechatPayFeeRate(), wechatPayMinMinor: this.wechatPayMinimumMinor() } : {}),
     };
   }
 
@@ -339,24 +368,33 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
   async createOrder(userId: string, siteScope: OwnlineScope, userScope: UserShopScope, input: OwnlineRechargeCreateInput,
     options: { exactAmount?: boolean; purpose?: 'TOPUP' | 'OTP' } = {}) {
     const scopeShop = this.scopeShopId(siteScope, userScope);
-    const useStripe = input.paymentMethod === 'STRIPE';
-    if (useStripe && (scopeShop !== null || !this.stripeOpen())) {
+    const useCard = input.paymentMethod === 'STRIPE';
+    const useWechat = input.paymentMethod === 'WECHAT_PAY';
+    const useStripe = useCard || useWechat;
+    const stripeMethod: OwnlineStripeMethod | null = useWechat ? 'wechat_pay' : useCard ? 'card' : null;
+    if (useCard && (scopeShop !== null || !this.stripeOpen())) {
       throw new ApiFailure(409, 'PAYMENT_METHOD_UNAVAILABLE', 'Card payment is not available');
+    }
+    if (useWechat && (scopeShop !== null || !this.stripeWechatOpen())) {
+      throw new ApiFailure(409, 'PAYMENT_METHOD_UNAVAILABLE', 'WeChat Pay is not available');
     }
     const context: PaymentContext = useStripe ? { shopId: null, provider: this.stripe()! }
       : scopeShop === null ? { shopId: null, provider: this.provider } : (await this.shopContext(scopeShop, true))!;
     if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) {
       throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Recharge amount is invalid');
     }
-    // Card: the buyer pays the surcharge on top; Stripe's $0.50 minimum applies to what is charged.
-    const rate = useStripe ? this.cardFeeRate() : null;
+    // Stripe (card / WeChat Pay): the buyer pays the surcharge on top; Stripe's $0.50 minimum applies to what is charged.
+    const rate = useWechat ? this.wechatPayFeeRate() : useCard ? this.cardFeeRate() : null;
     const card = rate ? { ...ownlineCardCharge(input.amountMinor, rate), ...rate } : null;
-    // Cheap items are never card-charged one by one: top up at least the minimum by card, then pay from balance.
-    if (useStripe && input.amountMinor < this.cardMinimumMinor()) {
-      throw new ApiFailure(400, 'CARD_MINIMUM', `Card payments start at $${this.environment.values.OWNLINE_STRIPE_MIN_CREDIT_USD}; top up first and pay from balance`);
+    const stripeMinMinor = useWechat ? this.wechatPayMinimumMinor() : this.cardMinimumMinor();
+    // Cheap items are never Stripe-charged one by one: top up at least the minimum, then pay from balance.
+    if (useStripe && input.amountMinor < stripeMinMinor) {
+      const minUsd = useWechat ? this.environment.values.OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD : this.environment.values.OWNLINE_STRIPE_MIN_CREDIT_USD;
+      throw new ApiFailure(400, useWechat ? 'WECHAT_PAY_MINIMUM' : 'CARD_MINIMUM',
+        `${useWechat ? 'WeChat Pay' : 'Card'} payments start at $${minUsd}; top up first and pay from balance`);
     }
     if (card && card.chargedMinor < STRIPE_MIN_AMOUNT_MINOR) {
-      throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Card payments must charge at least $0.50');
+      throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Stripe payments must charge at least $0.50');
     }
     const reservation = await this.db.transaction(async client => {
       const account = await lockPointAccount(client, userId, true);
@@ -365,7 +403,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'OwnLine recharge is available to official local users only');
       }
       // USDT keeps its original payload so existing idempotency keys replay unchanged.
-      const requestPayload = JSON.stringify(useStripe ? { amountMinor: input.amountMinor, paymentMethod: 'STRIPE' } : { amountMinor: input.amountMinor });
+      const requestPayload = JSON.stringify(useWechat ? { amountMinor: input.amountMinor, paymentMethod: 'WECHAT_PAY' }
+        : useCard ? { amountMinor: input.amountMinor, paymentMethod: 'STRIPE' } : { amountMinor: input.amountMinor });
       const { rows: [existing] } = await client.query<RechargeRow & { same_request: boolean }>(
         `SELECT ${ORDER_FIELDS},request_payload=$3::jsonb AND sales_storefront_id='ownline' AS same_request
          FROM recharge_orders r WHERE r.user_id=$1 AND r.idempotency_key=$2 FOR UPDATE`,
@@ -420,6 +459,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         redirectUrl: null, createState: 'STARTED', providerState: null,
         ...(options.purpose === 'OTP' ? { purpose: 'OTP' as const } : {}),
         ...(card ? { cardFee: card } : {}),
+        ...(stripeMethod ? { stripeMethod } : {}),
         ...(payment.mode === 'mock' ? { mockState: 'pending' } : {}),
       } });
       const { rows: [row] } = await client.query<RechargeRow>(`INSERT INTO recharge_orders
@@ -532,7 +572,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
     if (input.status) add('r.status=?', input.status);
     const method = input.paymentMethod ?? input.channel;
-    if (method === 'STRIPE') clauses.push("r.payment_method='STRIPE'");
+    if (method === 'STRIPE') clauses.push(`r.payment_method='STRIPE' AND COALESCE(r.source_payload#>>'{${RECHARGE_META_KEY},stripeMethod}','card')='card'`);
+    if (method === 'WECHAT_PAY') clauses.push(`r.payment_method='STRIPE' AND r.source_payload#>>'{${RECHARGE_META_KEY},stripeMethod}'='wechat_pay'`);
     if (method === 'USDT') clauses.push("r.payment_method IN ('EPUSDT','USDT')");
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
@@ -574,12 +615,14 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         r.user_id AS "userId",u.display_name AS "ownerName",u.email,('U'||u.public_no::text) AS "publicNo",
         COALESCE(ex.exceptions,'[]'::jsonb) AS exceptions,
         CASE WHEN r.payment_method='STRIPE' THEN r.source_payload->'${RECHARGE_META_KEY}' END AS "cardFeeMeta",
+        CASE WHEN r.payment_method='STRIPE' THEN COALESCE(r.source_payload#>>'{${RECHARGE_META_KEY},stripeMethod}','card') END AS "stripeMethod",
         (COALESCE(ex.has_open_exception,false) OR r.status='PAID_UNCREDITED') AS "manualReview"
         ${listFrom} WHERE ${where} ORDER BY r.created_at DESC,r.id DESC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
       [...values, input.pageSize, (input.page - 1) * input.pageSize]);
-      const data: OwnlineAdminRechargeRecord[] = rows.map(({ cardFeeMeta, ...row }) => ({ ...row, createdAt: row.createdAt.toISOString(),
+      const data: OwnlineAdminRechargeRecord[] = rows.map(({ cardFeeMeta, stripeMethod, ...row }) => ({ ...row, createdAt: row.createdAt.toISOString(),
         paidAt: row.paidAt?.toISOString() ?? null, creditedAt: row.creditedAt?.toISOString() ?? null,
-        cardFee: cardFeeMeta ? cardFeeOf(cardFeeMeta) : null }));
+        cardFee: cardFeeMeta ? cardFeeOf(cardFeeMeta) : null,
+        stripeMethod: stripeMethod === 'wechat_pay' ? 'wechat_pay' : stripeMethod === 'card' ? 'card' : null }));
       return { data, pagination: pagination(input, count!.total) };
     });
   }
@@ -925,6 +968,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         currency: 'USD',
         description: 'OwnLine points recharge',
         ...(isStripe ? {
+          stripePaymentMethod: meta.stripeMethod === 'wechat_pay' ? 'wechat_pay' as const : 'card' as const,
           productName: OWNLINE_STRIPE_SERVICE_NAME,
           paymentDescription: `OwnLine order ${order.order_number}`,
           ...(meta.purpose === 'OTP' ? { returnPath: '/otp' } : {}),
@@ -1047,6 +1091,11 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       await this.openException(client, order, code, { transactionId: transaction.transactionId, orderId: transaction.orderId,
         pmId: transaction.pmId, amountMinor: transaction.amountMinor, expectedAmountMinor: providerAmountMinor(order),
         currency: transaction.currency, state: transaction.state });
+      return { status: order.status };
+    }
+    // Stripe async methods (e.g. WeChat Pay): once async_payment_failed marks the order FAILED, the Checkout Session
+    // itself remains status=complete + payment_status=unpaid. Keep FAILED/failed instead of regressing to paid_awaiting_callback.
+    if (provider instanceof StripeProvider && order.status === 'FAILED' && state === 'paid_awaiting_callback') {
       return { status: order.status };
     }
 
