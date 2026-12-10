@@ -92,6 +92,19 @@ internal object VoiceNoteHelper {
         cancelRecordingLocked()
     }
 
+    /** Normalized live microphone amplitude in 0.0..1.0 for WeChat-style waveform feedback. */
+    fun getAmplitude(): Double = synchronized(lock) {
+        val mr = recorder ?: return 0.0
+        return try {
+            val raw = mr.maxAmplitude.coerceAtLeast(0)
+            // MediaRecorder.maxAmplitude ranges 0..32767; gentle power curve makes speech lively.
+            val norm = (raw.toDouble() / 16000.0).coerceIn(0.0, 1.0)
+            Math.pow(norm, 0.65)
+        } catch (_: Exception) {
+            0.0
+        }
+    }
+
     private fun cancelRecordingLocked() {
         val mr = recorder
         val file = recordFile

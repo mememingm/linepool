@@ -67,6 +67,18 @@ class Native {
     }
   }
 
+  /// Opens the Android system audio picker without storage permission and returns
+  /// `{fileName, contentType, base64, bytes, durationSec}` or `{error: 'TOO_LARGE' | 'UNSUPPORTED_TYPE'}`.
+  static Future<Map<String, dynamic>?> pickAudio() async {
+    try {
+      final res = await _ch.invokeMethod<Map<Object?, Object?>>('pickAudio');
+      if (res == null) return null;
+      return res.map((k, v) => MapEntry(k.toString(), v));
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Launches Android system speech-to-text recognition; returns text, `'__NO_RECOGNIZER__'`, or null on cancel.
   static Future<String?> speechInput({String? prompt, String? locale}) async {
     try {
@@ -133,6 +145,15 @@ class Native {
   }
 
   static Future<void> cancelVoiceRecord() => _call('voiceRecCancel');
+
+  /// Polls live normalized microphone amplitude (`0.0..1.0`) while recording.
+  static Future<double> voiceRecordAmplitude() async {
+    try {
+      return ((await _ch.invokeMethod<num>('voiceRecAmp')) ?? 0).toDouble().clamp(0.0, 1.0);
+    } catch (_) {
+      return 0.0;
+    }
+  }
 
   /// Plays base64-encoded audio bytes natively via Android MediaPlayer.
   static Future<bool> playVoiceBase64({required String id, required String base64, String ext = 'm4a'}) async {

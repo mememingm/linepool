@@ -64,7 +64,11 @@ export type DuplexSendInput = z.infer<typeof duplexSendInputSchema>;
 /** POST /api/duplex/leases/:leaseId/mms-media */
 export const duplexMmsUploadInputSchema = z.strictObject({
   fileName: z.string().trim().min(1).max(180),
-  contentType: z.enum(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'audio/mpeg', 'video/mp4']),
+  contentType: z.enum([
+    'image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp',
+    'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav',
+    'video/mp4',
+  ]),
   dataBase64: z.string().min(4).max(7_200_000),
 });
 export type DuplexMmsUploadInput = z.infer<typeof duplexMmsUploadInputSchema>;

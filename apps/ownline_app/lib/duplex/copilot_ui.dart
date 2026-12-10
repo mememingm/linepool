@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'copilot_fx.dart';
 import 'dx_api.dart';
 import 'dx_track.dart';
 import 'motion.dart';
@@ -80,39 +81,61 @@ class DxBubbleTranslationFoot extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = colors;
     final isRisk = summary.category == 'RISK_SUSPECT';
+    final extracted = summary.extractedText?.trim() ?? '';
     return Padding(
-      padding: const EdgeInsets.only(top: 5, left: 2),
+      padding: const EdgeInsets.only(top: 6, left: 2),
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: _box(c.glassStrong, 13, isRisk ? c.red.withValues(alpha: 0.45) : c.rim),
-          child: Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 1.5),
-              child: DxBirdAvatar(size: 16, borderColor: isRisk ? c.red.withValues(alpha: 0.6) : c.accent.withValues(alpha: 0.5), borderWidth: 0.8),
-            ),
-            const SizedBox(width: 7),
-            Flexible(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                Text(
-                  summary.summaryZh,
-                  style: DxType.meta(isRisk ? c.red : c.inkSoft, semi: isRisk),
-                ),
-                if (summary.checkHints.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Wrap(spacing: 5, runSpacing: 4, children: [
-                    for (final h in summary.checkHints.take(3))
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
-                        decoration: _box(_hintColor(h.kind, c).withValues(alpha: 0.14), 6),
-                        child: Text('${_hintLabel(h.kind, zh)} · ${h.value}', style: DxType.meta(_hintColor(h.kind, c), semi: true).copyWith(fontSize: 11)),
+        child: DxAiAuraBorder(
+          active: isRisk,
+          danger: true,
+          colors: c,
+          radius: 14,
+          strokeWidth: 1.5,
+          showGlow: false,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: _box(c.glassStrong, 14, isRisk ? c.red.withValues(alpha: 0.45) : c.rim),
+            child: Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1.5),
+                child: DxBirdAvatar(size: 16, borderColor: isRisk ? c.red.withValues(alpha: 0.6) : c.accent.withValues(alpha: 0.5), borderWidth: 0.8),
+              ),
+              const SizedBox(width: 7),
+              Flexible(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Text(
+                    summary.summaryZh,
+                    style: DxType.meta(isRisk ? c.red : c.inkSoft, semi: isRisk),
+                  ),
+                  if (extracted.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                      decoration: _box(c.glassLight, 8),
+                      child: Text(
+                        extracted,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: DxType.meta(c.inkMuted).copyWith(fontSize: 11),
                       ),
-                  ]),
-                ],
-              ]),
-            ),
-          ]),
+                    ),
+                  ],
+                  if (summary.checkHints.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Wrap(spacing: 5, runSpacing: 4, children: [
+                      for (final h in summary.checkHints.take(3))
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: _box(_hintColor(h.kind, c).withValues(alpha: 0.14), 6),
+                          child: Text('${_hintLabel(h.kind, zh)} · ${h.value}', style: DxType.meta(_hintColor(h.kind, c), semi: true).copyWith(fontSize: 11)),
+                        ),
+                    ]),
+                  ],
+                ]),
+              ),
+            ]),
+          ),
         ),
       ),
     );
@@ -433,101 +456,105 @@ class DxCopilotInlineReviewCard extends StatelessWidget {
     final backZh = draft?.backTranslationZh ?? chip?.backTranslationZh;
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-        decoration: _box(c.glassStrong, 16, hasRedWarning ? c.red.withValues(alpha: 0.55) : c.rimStrong),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-          Row(children: [
-            DxBirdAvatar(size: 18, borderColor: (hasRedWarning ? c.red : c.accent).withValues(alpha: 0.6), borderWidth: 0.8),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                loading
-                    ? (zh ? '正在转为地道英文…' : 'Polishing into English…')
-                    : (chip != null
-                        ? (zh ? '快捷回复已填入 · ${chip!.labelZh}' : 'Quick reply inserted')
-                        : (zh ? 'AI 草稿回译核对' : 'AI Draft · Verify')),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: DxType.meta(c.ink, semi: true),
-              ),
-            ),
-            if (loading)
-              SizedBox(width: 13, height: 13, child: CircularProgressIndicator(strokeWidth: 1.8, color: c.accent))
-            else ...[
-              if (canUndo) ...[
-                DxPress(
-                  scale: 0.94,
-                  onTap: () { HapticFeedback.selectionClick(); onUndo(); },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: _box(c.glassLight, DxRadius.pill, c.rim),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(Icons.undo_rounded, size: 12, color: c.inkSoft),
-                      const SizedBox(width: 3),
-                      Text(zh ? '还原' : 'Undo', style: DxType.meta(c.inkSoft, semi: true)),
-                    ]),
-                  ),
+      padding: const EdgeInsets.only(bottom: 10),
+      child: DxAiAuraBorder(
+        active: loading || hasRedWarning,
+        danger: hasRedWarning,
+        colors: c,
+        radius: 17,
+        strokeWidth: 1.7,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: _box(c.glassStrong, 17, hasRedWarning ? c.red.withValues(alpha: 0.55) : c.rimStrong),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              DxBirdAvatar(size: 19, borderColor: (hasRedWarning ? c.red : c.accent).withValues(alpha: 0.6), borderWidth: 0.8),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  loading
+                      ? (zh ? '小鸟正在润色美式表达…' : 'Polishing into US English…')
+                      : (chip != null
+                          ? (zh ? '快捷回复已填入 · ${chip!.labelZh}' : 'Quick reply inserted')
+                          : (zh ? 'AI 草稿回译核对' : 'AI Draft · Verify')),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: DxType.meta(c.ink, semi: true),
                 ),
-                const SizedBox(width: 4),
-              ],
-              DxPress(
-                onTap: () { HapticFeedback.selectionClick(); onDismiss(); },
-                child: Padding(padding: const EdgeInsets.all(3), child: Icon(Icons.close_rounded, size: 15, color: c.inkMuted)),
               ),
-            ],
-          ]),
-          if (error != null) ...[
-            const SizedBox(height: 5),
-            Text(error!, style: DxType.meta(c.red, semi: true)),
-          ] else if (!loading && backZh != null && backZh.isNotEmpty) ...[
-            const SizedBox(height: 5),
-            Text(
-              zh ? '回译：$backZh' : 'Back-translation: $backZh',
-              style: DxType.meta(c.inkSoft),
-            ),
-            if (draft != null && draft!.warnings.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              for (final w in draft!.warnings.take(2)) Builder(builder: (_) {
-                final col = (w == 'PEER_STOPPED' || w == 'PROMPT_INJECTION_DETECTED') ? c.red : c.amber;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 4),
-                  child: Text('• ${_warningText(w, zh)}', style: DxType.meta(col, semi: true)),
-                );
-              }),
-            ],
-            if (draft != null && draft!.checkHints.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Wrap(spacing: 5, runSpacing: 5, children: [
-                for (final h in draft!.checkHints.take(4)) Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                  decoration: _box(_hintColor(h.kind, c).withValues(alpha: 0.14), 7, _hintColor(h.kind, c).withValues(alpha: 0.30)),
-                  child: Text('${_hintLabel(h.kind, zh)} · ${h.value}', style: DxType.meta(_hintColor(h.kind, c), semi: true)),
-                ),
-              ]),
-            ],
-            if (canSwitchTone) ...[
-              const SizedBox(height: 7),
-              Row(children: [
-                for (final e in const [('NATURAL', '地道', 'Natural'), ('POLITE', '礼貌', 'Polite'), ('BRIEF', '简短', 'Brief')]) ...[
+              if (!loading) ...[
+                if (canUndo) ...[
                   DxPress(
-                    scale: 0.95,
-                    onTap: () { if (tone != e.$1) { HapticFeedback.selectionClick(); onSelectTone(e.$1); } },
+                    scale: 0.94,
+                    onTap: () { HapticFeedback.selectionClick(); onUndo(); },
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-                      decoration: _box(tone == e.$1 ? c.focalBg : c.glassLight, DxRadius.pill, tone == e.$1 ? c.focalBg : c.rim),
-                      child: Text(zh ? e.$2 : e.$3, style: DxType.meta(tone == e.$1 ? c.focalInk : c.inkSoft, semi: true)),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: _box(c.glassLight, DxRadius.pill, c.rim),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.undo_rounded, size: 12, color: c.inkSoft),
+                        const SizedBox(width: 3),
+                        Text(zh ? '还原' : 'Undo', style: DxType.meta(c.inkSoft, semi: true)),
+                      ]),
                     ),
                   ),
-                  if (e.$1 != 'BRIEF') const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                 ],
-                const Spacer(),
-                Text(zh ? '核对后手动发送' : 'Review & send', style: DxType.meta(c.inkMuted)),
-              ]),
+                DxPress(
+                  onTap: () { HapticFeedback.selectionClick(); onDismiss(); },
+                  child: Padding(padding: const EdgeInsets.all(3), child: Icon(Icons.close_rounded, size: 15, color: c.inkMuted)),
+                ),
+              ],
+            ]),
+            if (error != null) ...[
+              const SizedBox(height: 5),
+              Text(error!, style: DxType.meta(c.red, semi: true)),
+            ] else if (!loading && backZh != null && backZh.isNotEmpty) ...[
+              const SizedBox(height: 5),
+              DxTypewriterReveal(
+                key: ValueKey('review_$backZh'),
+                text: zh ? '回译：$backZh' : 'Back-translation: $backZh',
+                style: DxType.meta(c.inkSoft),
+                accent: c.accent,
+                charStepMs: 12,
+              ),
+              if (draft != null && draft!.warnings.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                for (final w in draft!.warnings.take(2)) Builder(builder: (_) {
+                  final col = (w == 'PEER_STOPPED' || w == 'PROMPT_INJECTION_DETECTED') ? c.red : c.amber;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text('• ${_warningText(w, zh)}', style: DxType.meta(col, semi: true)),
+                  );
+                }),
+              ],
+              if (draft != null && draft!.checkHints.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Wrap(spacing: 5, runSpacing: 5, children: [
+                  for (final h in draft!.checkHints.take(4)) Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: _box(_hintColor(h.kind, c).withValues(alpha: 0.14), 7, _hintColor(h.kind, c).withValues(alpha: 0.30)),
+                    child: Text('${_hintLabel(h.kind, zh)} · ${h.value}', style: DxType.meta(_hintColor(h.kind, c), semi: true)),
+                  ),
+                ]),
+              ],
+              if (canSwitchTone) ...[
+                const SizedBox(height: 8),
+                Wrap(spacing: 6, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  for (final e in const [('NATURAL', '地道', 'Natural'), ('POLITE', '礼貌', 'Polite'), ('BRIEF', '极简', 'Brief'), ('DECLINE', '婉拒', 'Decline')])
+                    DxPress(
+                      scale: 0.95,
+                      onTap: () { if (tone != e.$1) { HapticFeedback.selectionClick(); onSelectTone(e.$1); } },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+                        decoration: _box(tone == e.$1 ? c.focalBg : c.glassLight, DxRadius.pill, tone == e.$1 ? c.focalBg : c.rim),
+                        child: Text(zh ? e.$2 : e.$3, style: DxType.meta(tone == e.$1 ? c.focalInk : c.inkSoft, semi: true)),
+                      ),
+                    ),
+                ]),
+              ],
             ],
-          ],
-        ]),
+          ]),
+        ),
       ),
     );
   }

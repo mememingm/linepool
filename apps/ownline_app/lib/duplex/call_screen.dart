@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'copilot_ui.dart';
 import 'dx_api.dart';
 import 'motion.dart';
 import 'sheets.dart';
@@ -11,12 +12,14 @@ import 'tokens.dart';
 import 'voice_engine.dart';
 
 /// Convenience entry point to place an in-app WebRTC SIP call from any screen.
-Future<void> startDxVoiceCall(BuildContext context, DxStore store, DxLine line, String target) async {
+Future<bool> startDxVoiceCall(BuildContext context, DxStore store, DxLine line, String target) async {
   HapticFeedback.mediumImpact();
   final err = await DxVoiceEngine.instance.dial(store, line, target);
   if (err != null && err.isNotEmpty) {
     DxToast.show(err, hold: const Duration(seconds: 3));
+    return false;
   }
+  return true;
 }
 
 /// Opens the Manus-style full-screen in-app dialpad for a NoonPing rented line.
@@ -102,6 +105,7 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
     if (_dialing || _digits.trim().isEmpty) return;
     setState(() => _dialing = true);
     try {
+      widget.store.clearActiveCallBrief();
       if (widget.line != null) {
         await startDxVoiceCall(context, widget.store, widget.line!, _digits);
       } else if (widget.externalAccount != null) {
@@ -321,6 +325,8 @@ class _DxCallOverlayState extends State<DxCallOverlay> {
   bool _minimized = false;
   bool _keypadOpen = false;
   bool _audioRoutesOpen = false;
+  bool _cheatSheetOpen = true;
+  final Set<int> _checkedBriefLines = <int>{};
   String _dtmfHistory = '';
   DxCallPhase _lastPhase = DxCallPhase.none;
 
@@ -352,23 +358,51 @@ class _DxCallOverlayState extends State<DxCallOverlay> {
       builder: (context, _) {
         final eng = DxVoiceEngine.instance;
         final phase = eng.callPhase;
+        final briefLease = widget.store.activeCallBriefLeaseId;
+        final briefPeer = widget.store.activeCallBriefPeer ?? '';
+        final briefNorm = briefPeer.isNotEmpty ? dxNormalizeUsPhone(briefPeer) : null;
+        final engNorm = eng.peerNumber.isNotEmpty ? dxNormalizeUsPhone(eng.peerNumber) : null;
+        final peerMatched = (briefNorm != null && engNorm != null && briefNorm == engNorm) ||
+            (briefPeer.isNotEmpty && eng.peerNumber.isNotEmpty && briefPeer == eng.peerNumber);
 
         if (phase != _lastPhase) {
+          final prevPhase = _lastPhase;
           if (phase == DxCallPhase.incoming || phase == DxCallPhase.dialing) {
             _minimized = false;
             _keypadOpen = false;
             _audioRoutesOpen = false;
+            _cheatSheetOpen = true;
+            _checkedBriefLines.clear();
             _dtmfHistory = '';
+          } else if (phase == DxCallPhase.ended &&
+              (prevPhase == DxCallPhase.active || prevPhase == DxCallPhase.dialing || prevPhase == DxCallPhase.ringing)) {
+            if (briefLease != null && briefLease == eng.callLeaseId && peerMatched) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                widget.store.armPostCallFollowUp(leaseId: briefLease, peer: briefPeer);
+              });
+            }
           } else if (phase == DxCallPhase.none) {
             _minimized = false;
             _keypadOpen = false;
             _audioRoutesOpen = false;
+            _cheatSheetOpen = false;
+            _checkedBriefLines.clear();
             _dtmfHistory = '';
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              widget.store.clearActiveCallBrief();
+            });
           }
           _lastPhase = phase;
         }
 
         if (phase == DxCallPhase.none || widget.store.user == null) return const SizedBox.shrink();
+
+        final activeBrief = (widget.store.activeCallBrief != null &&
+                briefLease != null &&
+                briefLease == eng.callLeaseId &&
+                peerMatched)
+            ? widget.store.activeCallBrief
+            : null;
 
         final zh = widget.store.zh;
         final peerFmt = _formatPeer(eng.peerNumber);
@@ -442,6 +476,31 @@ class _DxCallOverlayState extends State<DxCallOverlay> {
                     else
                       const SizedBox(width: 40, height: 40),
                     const Spacer(),
+                    if (activeBrief != null && phase != DxCallPhase.ended) ...[
+                      DxPress(
+                        scale: 0.94,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _cheatSheetOpen = !_cheatSheetOpen;
+                            if (_cheatSheetOpen) _keypadOpen = false;
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: _cheatSheetOpen ? const Color(0xFF2563EB) : cardBg,
+                            borderRadius: BorderRadius.circular(DxRadius.pill),
+                          ),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            const DxBirdAvatar(size: 16),
+                            const SizedBox(width: 5),
+                            Text(zh ? '小抄' : 'Brief', style: DxType.meta(Colors.white, semi: true)),
+                          ]),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
                     if (eng.ownNumber != null && eng.ownNumber!.isNotEmpty)
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
@@ -474,6 +533,75 @@ class _DxCallOverlayState extends State<DxCallOverlay> {
                       ),
                     _buildInCallKeypad(eng, cardBg, ink),
                     const SizedBox(height: 22),
+                  ] else if (_cheatSheetOpen && activeBrief != null && phase != DxCallPhase.ended) ...[
+                    Expanded(
+                      flex: 4,
+                      child: Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.symmetric(vertical: 14),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(color: const Color(0x3360A5FA)),
+                        ),
+                        child: SingleChildScrollView(
+                          physics: const BouncingScrollPhysics(),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Row(children: [
+                              const DxBirdAvatar(size: 18),
+                              const SizedBox(width: 7),
+                              Expanded(
+                                child: Text(
+                                  activeBrief.scenarioZh,
+                                  style: DxType.meta(const Color(0xFF60A5FA), semi: true),
+                                ),
+                              ),
+                            ]),
+                            const SizedBox(height: 8),
+                            Text(activeBrief.openingEn, style: DxType.body(ink, semi: true)),
+                            const SizedBox(height: 2),
+                            Text(activeBrief.openingZh, style: DxType.meta(muted)),
+                            const SizedBox(height: 10),
+                            Container(height: 1, color: const Color(0x1FFFFFFF)),
+                            const SizedBox(height: 8),
+                            for (int i = 0; i < activeBrief.keyLines.length; i++)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() {
+                                      if (!_checkedBriefLines.remove(i)) _checkedBriefLines.add(i);
+                                    });
+                                  },
+                                  child: Opacity(
+                                    opacity: _checkedBriefLines.contains(i) ? 0.48 : 1.0,
+                                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 2),
+                                        child: Icon(
+                                          _checkedBriefLines.contains(i) ? Icons.check_circle_rounded : Icons.circle_outlined,
+                                          size: 15,
+                                          color: _checkedBriefLines.contains(i) ? green : const Color(0xFF60A5FA),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                          Text(activeBrief.keyLines[i].sayEn, style: DxType.sub(ink, semi: true)),
+                                          Text('${activeBrief.keyLines[i].labelZh} · ${activeBrief.keyLines[i].meaningZh}', style: DxType.meta(muted)),
+                                        ]),
+                                      ),
+                                    ]),
+                                  ),
+                                ),
+                              ),
+                          ]),
+                        ),
+                      ),
+                    ),
                   ] else ...[
                     Container(
                       width: 96, height: 96,

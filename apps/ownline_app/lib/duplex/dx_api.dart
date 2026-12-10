@@ -476,15 +476,39 @@ class DxCopilotSuggestedReplyDto {
 class DxCopilotSummaryDto {
   DxCopilotSummaryDto.fromJson(Map<String, dynamic> j)
       : filteredOtpCount = _i(j['filteredOtpCount']), category = _s(j['category'], 'HUMAN'),
-        summaryZh = _s(j['summaryZh']), needsReply = j['needsReply'] == true,
+        summaryZh = _s(j['summaryZh']),
+        extractedText = j['extractedText'] is String && (j['extractedText'] as String).trim().isNotEmpty ? (j['extractedText'] as String).trim() : null,
+        needsReply = j['needsReply'] == true,
         checkHints = _ls(j['checkHints'], DxCopilotCheckHintDto.fromJson),
         suggestedReplies = _ls(j['suggestedReplies'], DxCopilotSuggestedReplyDto.fromJson),
         model = _s(j['model']), latencyMs = _i(j['latencyMs']);
   final int filteredOtpCount, latencyMs;
   final String category, summaryZh, model;
+  final String? extractedText;
   final bool needsReply;
   final List<DxCopilotCheckHintDto> checkHints;
   final List<DxCopilotSuggestedReplyDto> suggestedReplies;
+}
+
+class DxCopilotCallBriefLineDto {
+  DxCopilotCallBriefLineDto.fromJson(Map<String, dynamic> j)
+      : labelZh = _s(j['labelZh']), sayEn = _s(j['sayEn']), meaningZh = _s(j['meaningZh']);
+  final String labelZh, sayEn, meaningZh;
+}
+
+class DxCopilotCallBriefDto {
+  DxCopilotCallBriefDto.fromJson(Map<String, dynamic> j)
+      : scenarioZh = _s(j['scenarioZh']), openingEn = _s(j['openingEn']), openingZh = _s(j['openingZh']),
+        keyLines = _ls(j['keyLines'], DxCopilotCallBriefLineDto.fromJson),
+        checkHints = _ls(j['checkHints'], DxCopilotCheckHintDto.fromJson),
+        followUpDraftEn = _s(j['followUpDraftEn']), followUpBackZh = _s(j['followUpBackZh']),
+        riskFlagged = j['riskFlagged'] == true,
+        model = _s(j['model']), latencyMs = _i(j['latencyMs']);
+  final String scenarioZh, openingEn, openingZh, followUpDraftEn, followUpBackZh, model;
+  final bool riskFlagged;
+  final int latencyMs;
+  final List<DxCopilotCallBriefLineDto> keyLines;
+  final List<DxCopilotCheckHintDto> checkHints;
 }
 
 class DxCopilotDraftDto {
@@ -640,13 +664,14 @@ class DxApi {
     return _withCookies(() async => (await _jar!.loadForRequest(uri)).any((c) => c.name != 'ol_invite' && c.value.isNotEmpty));
   }
 
-  Future<dynamic> _req(String method, String path, {Object? body, String? idempotency, bool suppressAuthExpired = false}) async {
+  Future<dynamic> _req(String method, String path, {Object? body, String? idempotency, bool suppressAuthExpired = false, Duration? receiveTimeout}) async {
     final dio = _dio, cookies = _cookies;
     if (dio == null || cookies == null || !isConfigured) throw DxApiError(0, 'NOT_CONFIGURED', 'Server address is not configured');
     final requests = _requests;
     final options = Options(
       method: method, contentType: body == null ? null : 'application/json',
       headers: idempotency == null ? null : {'Idempotency-Key': idempotency},
+      receiveTimeout: receiveTimeout,
     ).compose(dio.options, path, data: body, cancelToken: requests);
 
     final String cookieHeader;
@@ -701,15 +726,15 @@ class DxApi {
     return j['data'];
   }
 
-  Future<Map<String, dynamic>> _reqMap(String method, String path, {Object? body, String? idempotency, bool suppressAuthExpired = false}) async =>
-      await _req(method, path, body: body, idempotency: idempotency, suppressAuthExpired: suppressAuthExpired) as Map<String, dynamic>;
+  Future<Map<String, dynamic>> _reqMap(String method, String path, {Object? body, String? idempotency, bool suppressAuthExpired = false, Duration? receiveTimeout}) async =>
+      await _req(method, path, body: body, idempotency: idempotency, suppressAuthExpired: suppressAuthExpired, receiveTimeout: receiveTimeout) as Map<String, dynamic>;
 
   Future<T> _get<T>(String path, T Function(Map<String, dynamic>) f, {bool suppressAuthExpired = false}) async =>
       f(await _reqMap('GET', path, suppressAuthExpired: suppressAuthExpired));
 
   Future<T> _post<T>(String path, T Function(Map<String, dynamic>) f,
-      {Object? body = const <String, dynamic>{}, String? idempotency, bool suppressAuthExpired = false}) async =>
-      f(await _reqMap('POST', path, body: body, idempotency: idempotency, suppressAuthExpired: suppressAuthExpired));
+      {Object? body = const <String, dynamic>{}, String? idempotency, bool suppressAuthExpired = false, Duration? receiveTimeout}) async =>
+      f(await _reqMap('POST', path, body: body, idempotency: idempotency, suppressAuthExpired: suppressAuthExpired, receiveTimeout: receiveTimeout));
 
   /// Retries ONLY failures that occurred before any byte reached the server.
   Future<Response<dynamic>> _fetchSafeRetry(Dio dio, RequestOptions options, CancelToken requests) async {
@@ -951,6 +976,19 @@ class DxApi {
   Future<DxCopilotDraftDto> draftReply(String leaseId, String peer, {required String intentZh, String tone = 'NATURAL'}) =>
       _post('/duplex/leases/${_enc(leaseId)}/threads/${_enc(peer)}/copilot/draft', DxCopilotDraftDto.fromJson,
         body: <String, dynamic>{'intentZh': intentZh, 'tone': tone});
+  Future<DxCopilotSummaryDto> analyzeMmsMedia(String leaseId, String peer, {required String messageId, String? mediaId, String? questionZh}) =>
+      _post('/duplex/leases/${_enc(leaseId)}/threads/${_enc(peer)}/copilot/vision', DxCopilotSummaryDto.fromJson,
+        receiveTimeout: const Duration(seconds: 32),
+        body: <String, dynamic>{
+          'messageId': messageId,
+          if (mediaId != null && mediaId.trim().isNotEmpty) 'mediaId': mediaId.trim(),
+          if (questionZh != null && questionZh.trim().isNotEmpty) 'questionZh': questionZh.trim(),
+        });
+  Future<DxCopilotCallBriefDto> fetchCallBrief(String leaseId, String peer, {String? goalZh}) =>
+      _post('/duplex/leases/${_enc(leaseId)}/threads/${_enc(peer)}/copilot/call-brief', DxCopilotCallBriefDto.fromJson,
+        body: <String, dynamic>{
+          if (goalZh != null && goalZh.trim().isNotEmpty) 'goalZh': goalZh.trim(),
+        });
 
   // ------------------------------------------------------------------ Voice & SIP (PinClode /api/app/v1/voice bridge)
   Future<DxVoiceStatusDto> voiceStatus(String leaseId) =>
@@ -1061,6 +1099,10 @@ const Map<String, (String, String)> _dxErrorMap = {
   'APPLICATION_NUMBER_NOT_FOUND': ('该号码暂未绑定当前通道应用，请联系客服核对', 'Number is not linked to the active messaging app'),
   'NUMBER_NOT_READY_FOR_SMS': ('该号码通道暂未就绪，请稍后重试', 'Number is not ready for messaging yet'),
   'MMS_MEDIA_SIZE_INVALID': ('彩信附件不能超过 5 MB', 'MMS attachment must be under 5 MB'),
+  'MMS_MEDIA_NOT_FOUND': ('未找到该彩信附件或已过期', 'MMS attachment not found or expired'),
+  'MMS_MEDIA_TYPE_UNSUPPORTED': ('暂不支持解析这种格式的彩信附件', 'This MMS media format is not supported for AI analysis'),
+  'MMS_MEDIA_TOO_LARGE': ('该彩信附件超过 6 MB，暂不支持 AI 解析', 'MMS attachment exceeds the 6 MB AI analysis limit'),
+  'PC_MMS_DOWNLOAD_FAILED': ('拉取运营商彩信附件失败，请稍后重试', 'Failed to download carrier MMS attachment, please retry'),
   'MMS_NOT_FOUND': ('未找到该条彩信记录', 'MMS record not found'),
   'PC_CONNECTION_UNAVAILABLE': ('通道连接暂不可用，请稍后重试', 'Carrier connection temporarily unavailable'),
   'PC_RATE_LIMITED': ('发送频率过高，请稍后重试', 'Sending too fast, please retry shortly'),

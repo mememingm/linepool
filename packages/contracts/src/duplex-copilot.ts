@@ -38,7 +38,7 @@ export const duplexCopilotSuggestedReplySchema = z.object({
 });
 export type DuplexCopilotSuggestedReply = z.infer<typeof duplexCopilotSuggestedReplySchema>;
 
-export const duplexCopilotToneSchema = z.enum(['NATURAL', 'POLITE', 'BRIEF']);
+export const duplexCopilotToneSchema = z.enum(['NATURAL', 'POLITE', 'BRIEF', 'DECLINE']);
 export type DuplexCopilotTone = z.infer<typeof duplexCopilotToneSchema>;
 
 export const duplexCopilotWarningSchema = z.enum([
@@ -125,3 +125,55 @@ export const duplexCopilotDraftResponseSchema = z.object({
   usage: duplexCopilotUsageSchema,
 });
 export type DuplexCopilotDraftResponse = z.infer<typeof duplexCopilotDraftResponseSchema>;
+
+// ---------------------------------------------------------------- vision (MMS image / audio analysis)
+/** POST /api/duplex/leases/:leaseId/threads/:peer/copilot/vision */
+export const duplexCopilotVisionInputSchema = z.strictObject({
+  messageId: uuid,
+  mediaId: z.string().trim().min(1).max(160).optional(),
+  questionZh: z.string().trim().max(300).optional(),
+});
+export type DuplexCopilotVisionInput = z.infer<typeof duplexCopilotVisionInputSchema>;
+
+export const duplexCopilotModelVisionOutputSchema = duplexCopilotModelSummaryOutputSchema.extend({
+  extractedText: z.string().trim().max(600).optional(),
+});
+export type DuplexCopilotModelVisionOutput = z.infer<typeof duplexCopilotModelVisionOutputSchema>;
+
+export const duplexCopilotVisionResponseSchema = duplexCopilotSummarizeResponseSchema.extend({
+  extractedText: z.string().trim().max(600).optional(),
+});
+export type DuplexCopilotVisionResponse = z.infer<typeof duplexCopilotVisionResponseSchema>;
+
+// ---------------------------------------------------------------- call-brief (Pre-call cheat sheet & follow-up)
+/** POST /api/duplex/leases/:leaseId/threads/:peer/copilot/call-brief */
+export const duplexCopilotCallBriefInputSchema = z.strictObject({
+  goalZh: z.string().trim().max(300).optional(),
+});
+export type DuplexCopilotCallBriefInput = z.infer<typeof duplexCopilotCallBriefInputSchema>;
+
+export const duplexCopilotCallBriefLineSchema = z.object({
+  labelZh: z.string().trim().min(1).max(40),
+  sayEn: z.string().trim().min(1).max(320),
+  meaningZh: z.string().trim().min(1).max(320),
+});
+export type DuplexCopilotCallBriefLine = z.infer<typeof duplexCopilotCallBriefLineSchema>;
+
+export const duplexCopilotModelCallBriefOutputSchema = z.object({
+  scenarioZh: z.string().trim().min(1).max(120),
+  openingEn: z.string().trim().min(1).max(320),
+  openingZh: z.string().trim().min(1).max(320),
+  keyLines: z.array(duplexCopilotCallBriefLineSchema).min(1).max(5),
+  checkHints: z.array(duplexCopilotCheckHintSchema).max(20).default([]),
+  followUpDraftEn: z.string().trim().max(320).default(''),
+  followUpBackZh: z.string().trim().max(320).default(''),
+});
+export type DuplexCopilotModelCallBriefOutput = z.infer<typeof duplexCopilotModelCallBriefOutputSchema>;
+
+export const duplexCopilotCallBriefResponseSchema = duplexCopilotModelCallBriefOutputSchema.extend({
+  riskFlagged: z.boolean().default(false),
+  model: z.string().trim().min(1).max(120),
+  latencyMs: z.number().int().nonnegative(),
+  usage: duplexCopilotUsageSchema.optional(),
+});
+export type DuplexCopilotCallBriefResponse = z.infer<typeof duplexCopilotCallBriefResponseSchema>;

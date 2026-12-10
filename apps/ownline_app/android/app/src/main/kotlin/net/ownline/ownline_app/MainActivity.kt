@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.ToneGenerator
@@ -37,6 +38,7 @@ class MainActivity : FlutterActivity() {
     private val reqBluetooth = 4204
 
     private var pendingPickImage: MethodChannel.Result? = null
+    private var pendingPickAudio: MethodChannel.Result? = null
     private var pendingSpeechInput: MethodChannel.Result? = null
     private var pendingMicPermission: MethodChannel.Result? = null
     private var pendingScanQr: MethodChannel.Result? = null
@@ -46,6 +48,7 @@ class MainActivity : FlutterActivity() {
     private val reqSpeechInput = 4202
     private val reqRecordAudio = 4203
     private val reqScanQr = 4205
+    private val reqPickAudio = 4206
     // A stable per-phone ID for the launch campaigns' one-per-device limit (survives reinstalling; the server stores
     // only a salted hash of it). See lib/core/api.dart.
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -120,6 +123,29 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                 }
+                "pickAudio" -> {
+                    pendingPickAudio?.success(null)
+                    pendingPickAudio = result
+                    try {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "audio/*"
+                            putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf(
+                                    "audio/mpeg", "audio/mp3",
+                                    "audio/mp4", "audio/x-m4a", "audio/m4a",
+                                    "audio/ogg", "audio/wav", "audio/x-wav", "audio/wave",
+                                ),
+                            )
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(Intent.createChooser(intent, null), reqPickAudio)
+                    } catch (_: Exception) {
+                        pendingPickAudio = null
+                        result.success(null)
+                    }
+                }
                 "speechInput" -> {
                     pendingSpeechInput?.success(null)
                     pendingSpeechInput = result
@@ -179,6 +205,10 @@ class MainActivity : FlutterActivity() {
                 "voiceRecCancel" -> {
                     if (noonPing) invokeVoiceNoteHelper("cancelRecording", emptyArray(), emptyArray())
                     result.success(null)
+                }
+                "voiceRecAmp" -> {
+                    val amp = if (noonPing) (invokeVoiceNoteHelper("getAmplitude", emptyArray(), emptyArray()) as? Double) ?: 0.0 else 0.0
+                    result.success(amp)
                 }
                 "voicePlay" -> {
                     val id = call.argument<String>("id") ?: ""
@@ -331,6 +361,26 @@ class MainActivity : FlutterActivity() {
             cb.success(matches?.firstOrNull()?.trim())
             return
         }
+        if (requestCode == reqPickAudio) {
+            val cb = pendingPickAudio ?: return
+            pendingPickAudio = null
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                cb.success(null)
+                return
+            }
+            Thread {
+                val res = try {
+                    readPickedAudio(uri)
+                } catch (_: Throwable) {
+                    mapOf("error" to "READ_FAILED")
+                }
+                runOnUiThread {
+                    if (!isDestroyed) runCatching { cb.success(res) }
+                }
+            }.start()
+            return
+        }
         if (requestCode != reqPickImage) return
         val cb = pendingPickImage ?: return
         pendingPickImage = null
@@ -381,6 +431,78 @@ class MainActivity : FlutterActivity() {
             ))
         } catch (e: Exception) {
             cb.success(null)
+        }
+    }
+
+    private fun readPickedAudio(uri: android.net.Uri): Map<String, Any>? {
+        return try {
+            var fileName = "audio.m4a"
+            var reportedSize = -1L
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0) fileName = c.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: fileName
+                    val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !c.isNull(sizeIdx)) reportedSize = c.getLong(sizeIdx)
+                }
+            }
+            val maxBytes = 5 * 1024 * 1024
+            if (reportedSize > maxBytes) {
+                return mapOf("error" to "TOO_LARGE")
+            }
+
+            val rawMime = (contentResolver.getType(uri) ?: "").substringBefore(';').trim().lowercase(Locale.US)
+            if (rawMime.startsWith("video/")) {
+                return mapOf("error" to "UNSUPPORTED_TYPE")
+            }
+            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
+            val normalizedMime = when {
+                rawMime in setOf("audio/mpeg", "audio/mp3") || ext == "mp3" -> "audio/mpeg"
+                rawMime in setOf("audio/mp4", "audio/x-m4a", "audio/m4a", "audio/mp4a-latm") || ext in setOf("m4a", "mp4") -> "audio/mp4"
+                rawMime in setOf("audio/ogg", "application/ogg") || ext in setOf("ogg", "oga") -> "audio/ogg"
+                rawMime in setOf("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave") || ext == "wav" -> "audio/wav"
+                else -> ""
+            }
+            if (normalizedMime.isEmpty()) {
+                return mapOf("error" to "UNSUPPORTED_TYPE")
+            }
+
+            // Stream with a strict 5MB cap so selecting a huge music file never causes OOM.
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(16384)
+            var total = 0
+            contentResolver.openInputStream(uri)?.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxBytes) return mapOf("error" to "TOO_LARGE")
+                    baos.write(buf, 0, n)
+                }
+            } ?: return mapOf("error" to "READ_FAILED")
+            val bytes = baos.toByteArray()
+            if (bytes.isEmpty()) return mapOf("error" to "READ_FAILED")
+
+            var durationSec = 0
+            val mmr = MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(applicationContext, uri)
+                val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                if (ms > 0L) durationSec = ((ms + 500L) / 1000L).toInt().coerceAtLeast(1)
+            } catch (_: Exception) {
+            } finally {
+                runCatching { mmr.release() }
+            }
+
+            mapOf(
+                "fileName" to fileName,
+                "contentType" to normalizedMime,
+                "base64" to Base64.encodeToString(bytes, Base64.NO_WRAP),
+                "bytes" to bytes.size,
+                "durationSec" to durationSec,
+            )
+        } catch (_: Throwable) {
+            mapOf("error" to "READ_FAILED")
         }
     }
 
@@ -466,6 +588,8 @@ class MainActivity : FlutterActivity() {
         pendingBluetooth = null
         pendingScanQr?.success(null)
         pendingScanQr = null
+        pendingPickAudio?.success(null)
+        pendingPickAudio = null
         if (noonPing && PhoneRuntime.activeActivity?.get() === this) PhoneRuntime.activeActivity = null
         try { activeRingtone?.stop() } catch (_: Exception) {}
         try { toneGen?.release() } catch (_: Exception) {}

@@ -1,10 +1,14 @@
 import {
+  duplexCopilotModelCallBriefOutputSchema,
   duplexCopilotModelDraftOutputSchema,
   duplexCopilotModelSummaryOutputSchema,
+  duplexCopilotModelVisionOutputSchema,
   type DuplexCopilotCategory,
   type DuplexCopilotErrorCode,
+  type DuplexCopilotModelCallBriefOutput,
   type DuplexCopilotModelDraftOutput,
   type DuplexCopilotModelSummaryOutput,
+  type DuplexCopilotModelVisionOutput,
   type DuplexCopilotSuggestedReply,
   type DuplexCopilotTone,
   type DuplexCopilotUsage,
@@ -18,7 +22,7 @@ import {
   looksLikeSystemNotice,
   type FilteredContextMessage,
 } from './filter.js';
-import { buildDraftPrompt, buildSummarizePrompt, type ChatMessage } from './prompts.js';
+import { buildCallBriefPrompt, buildDraftPrompt, buildSummarizePrompt, buildVisionPrompt, type ChatMessage } from './prompts.js';
 
 export const DUPLEX_COPILOT_PROVIDER = Symbol('DUPLEX_COPILOT_PROVIDER');
 
@@ -49,6 +53,23 @@ export type CopilotDraftRequest = {
   messages: readonly FilteredContextMessage[];
 };
 
+export type CopilotVisionRequest = {
+  peer: string;
+  canReply: boolean;
+  stopped: boolean;
+  mimeType: string;
+  dataBase64: string;
+  caption: string;
+  questionZh?: string;
+  messages: readonly FilteredContextMessage[];
+};
+
+export type CopilotCallBriefRequest = {
+  peer: string;
+  goalZh?: string;
+  messages: readonly FilteredContextMessage[];
+};
+
 export type CopilotResult<T> = {
   output: T;
   model: string;
@@ -58,6 +79,8 @@ export type CopilotResult<T> = {
 export interface CopilotProvider {
   summarize(request: CopilotSummarizeRequest): Promise<CopilotResult<DuplexCopilotModelSummaryOutput>>;
   draft(request: CopilotDraftRequest): Promise<CopilotResult<DuplexCopilotModelDraftOutput>>;
+  analyzeMedia(request: CopilotVisionRequest): Promise<CopilotResult<DuplexCopilotModelVisionOutput>>;
+  callBrief(request: CopilotCallBriefRequest): Promise<CopilotResult<DuplexCopilotModelCallBriefOutput>>;
 }
 
 export type CopilotProviderConfig = {
@@ -67,6 +90,10 @@ export type CopilotProviderConfig = {
   modelFast: string;
   modelSmart: string;
   timeoutMs: number;
+  visionProtocol?: 'gemini' | 'openai';
+  visionBaseUrl?: string;
+  visionApiKey?: string;
+  visionModel?: string;
 };
 
 function sanitizeModelName(model: string): string {
@@ -131,8 +158,8 @@ function mockTranslateZhToEn(intentZh: string, tone: DuplexCopilotTone): { draft
   if (dateVals.length) parts.push(`Time: ${dateVals.join(', ')}.`);
   if (amtVals.length) parts.push(`Amount: ${amtVals.join(', ')}.`);
 
-  const prefix = tone === 'POLITE' ? 'Hi, ' : '';
-  const suffix = tone === 'POLITE' ? ' Thank you!' : '';
+  const prefix = tone === 'POLITE' ? 'Hi, ' : (tone === 'DECLINE' ? 'Thanks for reaching out, but ' : '');
+  const suffix = tone === 'POLITE' ? ' Thank you!' : (tone === 'DECLINE' ? ' Appreciate your understanding.' : '');
   const draftEn = `${prefix}${parts.join(' ')}${suffix}`.trim().slice(0, 1600);
 
   // Faithful Chinese back-translation reflecting the mock draft and preserved entities.
@@ -293,6 +320,76 @@ export class MockCopilotProvider implements CopilotProvider {
       usage: { inputTokens, outputTokens },
     };
   }
+
+  async analyzeMedia(request: CopilotVisionRequest): Promise<CopilotResult<DuplexCopilotModelVisionOutput>> {
+    this.maybeFail();
+    const isAudio = request.mimeType.startsWith('audio/');
+    const checkHints = extractRuleCheckHints(request.caption);
+    const parsed = duplexCopilotModelVisionOutputSchema.parse({
+      category: 'HUMAN',
+      summaryZh: isAudio
+        ? '这是一条英文彩信语音消息（Mock 演示），对方希望你核对内容后回复确认。'
+        : '这是一张彩信图片附件（Mock 演示），包含重要通知或确认细节，请核对后回复。',
+      extractedText: request.caption || (isAudio ? '[Mock voice transcript]' : '[Mock image OCR text]'),
+      needsReply: request.canReply && !request.stopped,
+      checkHints,
+      suggestedReplies: request.canReply && !request.stopped
+        ? [
+            {
+              labelZh: '收到已查看',
+              draftEn: isAudio ? 'Got your voice message, thanks! Let me check and get back to you.' : 'Got the photo, thanks for sending it over!',
+              backTranslationZh: isAudio ? '收到你的语音了，谢谢！我核对一下马上回复你。' : '收到图片了，谢谢发过来！',
+            },
+            {
+              labelZh: '确认细节',
+              draftEn: 'Thanks! Could you double check the details and let me know the next step?',
+              backTranslationZh: '谢谢！能再核对一下细节并告诉我下一步怎么处理吗？',
+            },
+          ]
+        : [],
+    });
+    return {
+      output: parsed,
+      model: 'mock-gemini-3.5-flash-lite',
+      usage: { inputTokens: 320, outputTokens: estimateTokens(JSON.stringify(parsed)) },
+    };
+  }
+
+  async callBrief(request: CopilotCallBriefRequest): Promise<CopilotResult<DuplexCopilotModelCallBriefOutput>> {
+    this.maybeFail();
+    const allText = request.messages.map(m => m.text).join('\n');
+    const checkHints = extractRuleCheckHints(`${allText}\n${request.goalZh ?? ''}`);
+    const parsed = duplexCopilotModelCallBriefOutputSchema.parse({
+      scenarioZh: request.goalZh?.trim() ? `电话沟通：${request.goalZh.trim().slice(0, 22)}` : '电话确认近期短信沟通细节',
+      openingEn: "Hi, this is Alex calling regarding our recent text messages. Do you have a quick minute?",
+      openingZh: '你好，我是 Alex，打来确认一下我们刚才发的短信，你现在方便聊一分钟吗？',
+      keyLines: [
+        {
+          labelZh: '确认安排',
+          sayEn: 'I just wanted to double-check the exact time and details we talked about.',
+          meaningZh: '我就是想再核对一下我们聊到的具体时间和细节。',
+        },
+        {
+          labelZh: '请对方放慢',
+          sayEn: 'Could you please speak a little slower or text me that confirmation?',
+          meaningZh: '能麻烦您说慢一点，或者短信发我一份确认吗？',
+        },
+        {
+          labelZh: '礼貌收尾',
+          sayEn: "Sounds great, I'll send a quick text right after this call to confirm. Thanks!",
+          meaningZh: '太好了，挂断后我马上发条短信确认一下，谢谢！',
+        },
+      ],
+      checkHints: checkHints.slice(0, 20),
+      followUpDraftEn: "Thanks for the call! Just texting to confirm everything we just discussed. Let me know if anything changes.",
+      followUpBackZh: '谢谢刚接电话！发条短信确认一下我们刚才聊的内容，如有变动随时告诉我。',
+    });
+    return {
+      output: parsed,
+      model: 'mock-copilot-fast',
+      usage: { inputTokens: 200, outputTokens: estimateTokens(JSON.stringify(parsed)) },
+    };
+  }
 }
 
 // ---------------------------------------------------------------- Real OpenAI-compatible provider (native fetch)
@@ -303,12 +400,27 @@ type OpenAiChatResponse = {
   usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
 };
 
+type GeminiGenerateResponse = {
+  modelVersion?: unknown;
+  candidates?: Array<{
+    content?: { parts?: Array<{ text?: unknown; thought?: unknown }> };
+  }>;
+  usageMetadata?: {
+    promptTokenCount?: unknown;
+    candidatesTokenCount?: unknown;
+  };
+};
+
 export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
   private readonly endpoint: string;
   private readonly apiKey: string;
   private readonly modelFast: string;
   private readonly modelSmart: string;
   private readonly timeoutMs: number;
+  private readonly visionProtocol: 'gemini' | 'openai';
+  private readonly visionBaseUrl: string;
+  private readonly visionApiKey: string;
+  private readonly visionModel: string;
 
   constructor(config: CopilotProviderConfig) {
     const base = (config.baseUrl ?? '').trim().replace(/\/+$/, '');
@@ -319,9 +431,13 @@ export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
     this.modelFast = sanitizeModelName(config.modelFast);
     this.modelSmart = sanitizeModelName(config.modelSmart);
     this.timeoutMs = config.timeoutMs;
+    this.visionProtocol = config.visionProtocol === 'openai' ? 'openai' : 'gemini';
+    this.visionBaseUrl = (config.visionBaseUrl ?? 'https://generativelanguage.googleapis.com/v1beta').trim().replace(/\/+$/, '');
+    this.visionApiKey = (config.visionApiKey ?? '').trim();
+    this.visionModel = sanitizeModelName(config.visionModel || 'gemini-3.5-flash-lite').replace(/^models\//, '');
   }
 
-  private async callChat(model: string, messages: ChatMessage[]): Promise<{
+  private async callChat(model: string, messages: ChatMessage[], maxTokens = 600): Promise<{
     rawContent: string;
     actualModel: string;
     usage: DuplexCopilotUsage;
@@ -338,6 +454,7 @@ export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
     try {
       response = await fetch(this.endpoint, {
         method: 'POST',
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.apiKey}`,
@@ -345,7 +462,7 @@ export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
         body: JSON.stringify({
           model,
           temperature: 0.1,
-          max_tokens: 600,
+          max_tokens: maxTokens,
           response_format: { type: 'json_object' },
           messages,
         }),
@@ -427,6 +544,214 @@ export class OpenAiCompatibleCopilotProvider implements CopilotProvider {
     const checked = duplexCopilotModelDraftOutputSchema.safeParse(parsedJson);
     if (!checked.success) {
       throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Copilot draft output failed schema validation');
+    }
+    return { output: checked.data, model: actualModel, usage };
+  }
+
+  async analyzeMedia(request: CopilotVisionRequest): Promise<CopilotResult<DuplexCopilotModelVisionOutput>> {
+    if (!this.visionBaseUrl || !this.visionApiKey) {
+      throw new CopilotFailure(503, 'COPILOT_UNAVAILABLE', 'Multimodal vision model is not configured');
+    }
+    const isAudio = request.mimeType.startsWith('audio/');
+    const prompt = buildVisionPrompt({
+      peer: request.peer,
+      canReply: request.canReply,
+      stopped: request.stopped,
+      isAudio,
+      caption: request.caption,
+      questionZh: request.questionZh,
+      messages: request.messages,
+    });
+
+    const controller = new AbortController();
+    const timeoutMs = Math.max(this.timeoutMs, 22000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    timer.unref?.();
+
+    if (this.visionProtocol === 'openai') {
+      if (isAudio) {
+        clearTimeout(timer);
+        throw new CopilotFailure(503, 'COPILOT_UNAVAILABLE', 'Audio analysis requires Gemini multimodal provider');
+      }
+      const oaiUrl = this.visionBaseUrl.endsWith('/chat/completions')
+        ? this.visionBaseUrl
+        : `${this.visionBaseUrl}/chat/completions`;
+      let oaiResp: Response;
+      try {
+        oaiResp = await fetch(oaiUrl, {
+          method: 'POST',
+          redirect: 'error',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.visionApiKey}`,
+          },
+          body: JSON.stringify({
+            model: this.visionModel,
+            temperature: 0.1,
+            max_tokens: 750,
+            response_format: { type: 'json_object' },
+            messages: [
+              { role: 'system', content: prompt.system },
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: prompt.user },
+                  { type: 'image_url', image_url: { url: `data:${request.mimeType};base64,${request.dataBase64}` } },
+                ],
+              },
+            ],
+          }),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') {
+          throw new CopilotFailure(504, 'COPILOT_TIMEOUT', 'Vision model request timed out');
+        }
+        console.error('Duplex copilot openai-vision fetch failed', safeErrorDetails(error));
+        throw new CopilotFailure(503, 'COPILOT_UNAVAILABLE', 'Vision model upstream request failed');
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!oaiResp.ok) {
+        console.error('Duplex copilot openai-vision HTTP error', { status: oaiResp.status });
+        if (oaiResp.status === 408 || oaiResp.status === 504) {
+          throw new CopilotFailure(504, 'COPILOT_TIMEOUT', 'Vision upstream timed out');
+        }
+        throw new CopilotFailure(503, 'COPILOT_UNAVAILABLE', 'Vision upstream is temporarily unavailable');
+      }
+      let payload: OpenAiChatResponse;
+      try {
+        payload = await oaiResp.json() as OpenAiChatResponse;
+      } catch {
+        throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Vision upstream returned malformed JSON');
+      }
+      const rawContent = payload.choices?.[0]?.message?.content;
+      if (typeof rawContent !== 'string' || !rawContent.trim()) {
+        throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Vision upstream returned empty content');
+      }
+      let parsedJson: unknown;
+      try {
+        parsedJson = JSON.parse(stripJsonFence(rawContent));
+      } catch {
+        throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Vision output is not valid JSON');
+      }
+      const checked = duplexCopilotModelVisionOutputSchema.safeParse(parsedJson);
+      if (!checked.success) {
+        throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Vision output failed schema validation');
+      }
+      const inputTokens = typeof payload.usage?.prompt_tokens === 'number' && Number.isFinite(payload.usage.prompt_tokens)
+        ? Math.max(0, Math.round(payload.usage.prompt_tokens))
+        : 500;
+      const outputTokens = typeof payload.usage?.completion_tokens === 'number' && Number.isFinite(payload.usage.completion_tokens)
+        ? Math.max(0, Math.round(payload.usage.completion_tokens))
+        : estimateTokens(rawContent);
+      const actualModel = typeof payload.model === 'string' && payload.model.trim()
+        ? sanitizeModelName(payload.model)
+        : this.visionModel;
+      return { output: checked.data, model: actualModel, usage: { inputTokens, outputTokens } };
+    }
+
+    const url = `${this.visionBaseUrl}/models/${encodeURIComponent(this.visionModel)}:generateContent`;
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': this.visionApiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: prompt.system }] },
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: prompt.user },
+                { inline_data: { mime_type: request.mimeType, data: request.dataBase64 } },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 750,
+            responseMimeType: 'application/json',
+          },
+        }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new CopilotFailure(504, 'COPILOT_TIMEOUT', 'Vision model request timed out');
+      }
+      console.error('Duplex copilot vision fetch failed', safeErrorDetails(error));
+      throw new CopilotFailure(503, 'COPILOT_UNAVAILABLE', 'Vision model upstream request failed');
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (!response.ok) {
+      console.error('Duplex copilot vision HTTP error', { status: response.status });
+      if (response.status === 408 || response.status === 504) {
+        throw new CopilotFailure(504, 'COPILOT_TIMEOUT', 'Vision upstream timed out');
+      }
+      throw new CopilotFailure(503, 'COPILOT_UNAVAILABLE', 'Vision upstream is temporarily unavailable');
+    }
+
+    let payload: GeminiGenerateResponse;
+    try {
+      payload = await response.json() as GeminiGenerateResponse;
+    } catch {
+      throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Vision upstream returned malformed JSON');
+    }
+
+    const parts = payload.candidates?.[0]?.content?.parts ?? [];
+    const rawContent = parts
+      .filter(p => p && p.thought !== true && typeof p.text === 'string')
+      .map(p => p.text as string)
+      .join('\n')
+      .trim();
+    if (!rawContent) {
+      throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Vision upstream returned empty content');
+    }
+
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(stripJsonFence(rawContent));
+    } catch {
+      throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Vision output is not valid JSON');
+    }
+
+    const checked = duplexCopilotModelVisionOutputSchema.safeParse(parsedJson);
+    if (!checked.success) {
+      throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Vision output failed schema validation');
+    }
+
+    const inputTokens = typeof payload.usageMetadata?.promptTokenCount === 'number' && Number.isFinite(payload.usageMetadata.promptTokenCount)
+      ? Math.max(0, Math.round(payload.usageMetadata.promptTokenCount))
+      : 500;
+    const outputTokens = typeof payload.usageMetadata?.candidatesTokenCount === 'number' && Number.isFinite(payload.usageMetadata.candidatesTokenCount)
+      ? Math.max(0, Math.round(payload.usageMetadata.candidatesTokenCount))
+      : estimateTokens(rawContent);
+    const actualModel = typeof payload.modelVersion === 'string' && payload.modelVersion.trim()
+      ? sanitizeModelName(payload.modelVersion)
+      : this.visionModel;
+
+    return { output: checked.data, model: actualModel, usage: { inputTokens, outputTokens } };
+  }
+
+  async callBrief(request: CopilotCallBriefRequest): Promise<CopilotResult<DuplexCopilotModelCallBriefOutput>> {
+    const messages = buildCallBriefPrompt(request);
+    const { rawContent, actualModel, usage } = await this.callChat(this.modelFast, messages, 950);
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(stripJsonFence(rawContent));
+    } catch {
+      throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Copilot call-brief output is not valid JSON');
+    }
+    const checked = duplexCopilotModelCallBriefOutputSchema.safeParse(parsedJson);
+    if (!checked.success) {
+      throw new CopilotFailure(502, 'COPILOT_INVALID_OUTPUT', 'Copilot call-brief output failed schema validation');
     }
     return { output: checked.data, model: actualModel, usage };
   }

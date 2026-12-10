@@ -9,6 +9,7 @@ import 'chat_screen.dart';
 import 'copilot_ui.dart';
 import 'dx_api.dart';
 import 'motion.dart';
+import 'review_deck_screen.dart';
 import 'sheets.dart';
 import 'store.dart';
 import 'tokens.dart';
@@ -80,6 +81,22 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
     }
     HapticFeedback.selectionClick();
     Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => _DxStandaloneAiPage(store: s, colors: c)));
+  }
+
+  void _openReviewDeck(DxStore s, List<DxThread> threads) {
+    final sendable = [
+      for (final th in threads)
+        if (s.lineForLease(th.leaseId)?.canSend == true && th.canReply && !th.stopped) th,
+    ];
+    if (sendable.isEmpty) {
+      HapticFeedback.selectionClick();
+      DxToast.show(s.zh ? '请先切换至支持发信的有效线路且有可回复对话' : 'Switch to an active send-enabled line with replyable threads');
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    Navigator.of(context).push(
+      DxSlideRoute<void>(builder: (_) => DxReviewDeckScreen(store: s, threads: sendable)),
+    );
   }
 
   @override
@@ -189,6 +206,16 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                     subtitle: zh ? '无需已有对话，中文意图秒转地道美式短信，可复制或直发' : 'Draft natural US English anytime without prior chat',
                     onTap: () => _openStandaloneAi(s, c),
                   ),
+                  if (list.isNotEmpty) ...[
+                    DxHairline(color: c.divider, left: 54, right: 16),
+                    _toolRow(
+                      c,
+                      icon: Icons.style_outlined,
+                      title: zh ? '连刷批阅待回复 (${list.length})' : 'Swipe Review Deck (${list.length})',
+                      subtitle: zh ? '全屏卡片堆 · 右滑批准发出 · 左滑换句 · 底部可跳过' : 'Card stack · Swipe right to send · left to cycle',
+                      onTap: () => _openReviewDeck(s, list),
+                    ),
+                  ],
                 ]),
               ),
 
@@ -204,6 +231,21 @@ class _DxAssistantScreenState extends State<DxAssistantScreen> {
                         : (zh ? '近期活跃对话' : 'Recent Threads'),
                     style: DxType.meta(c.inkMuted, semi: true),
                   ),
+                  const Spacer(),
+                  if (list.isNotEmpty)
+                    DxPress(
+                      scale: 0.94,
+                      onTap: () => _openReviewDeck(s, list),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: dxBox(c.accent.withValues(alpha: 0.16), r: DxRadius.pill),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.swipe_rounded, size: 13, color: c.accent),
+                          const SizedBox(width: 4),
+                          Text(zh ? '连刷批阅' : 'Review Deck', style: DxType.meta(c.accent, semi: true).copyWith(fontSize: 11.5)),
+                        ]),
+                      ),
+                    ),
                 ]),
               ),
 

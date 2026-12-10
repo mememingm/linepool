@@ -296,6 +296,18 @@ export class DuplexOutboundService {
     return { bytes: row.data, contentType: row.content_type, fileName: row.file_name };
   }
 
+  /** Owner-scoped read of uploaded outbound MMS media for authenticated buyer features (e.g. AI vision). */
+  async ownedMmsMedia(userId: string, leaseId: string, token: string): Promise<{ bytes: Buffer; contentType: string; fileName: string }> {
+    this.requireSite();
+    if (!/^[A-Za-z0-9_-]{24,128}$/.test(token)) throw new ApiFailure(404, 'MMS_MEDIA_NOT_FOUND', 'Media not found or expired');
+    const { rows: [row] } = await this.db.query<{ data: Buffer; content_type: string; file_name: string }>(
+      `SELECT data,content_type,file_name FROM duplex_mms_media WHERE token=$1 AND user_id=$2 AND lease_id=$3 AND expires_at>now()`,
+      [token, userId, leaseId],
+    );
+    if (!row) throw new ApiFailure(404, 'MMS_MEDIA_NOT_FOUND', 'Media not found or expired');
+    return { bytes: row.data, contentType: row.content_type, fileName: row.file_name };
+  }
+
   /** Authenticated proxy download for inbound MMS media received via PinClode webhook. */
   async downloadInboundMmsMedia(userId: string, leaseId: string, messageId: string, mediaId: string): Promise<{ bytes: Buffer; contentType: string; fileName: string }> {
     this.requireSite();

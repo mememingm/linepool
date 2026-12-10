@@ -102,6 +102,14 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
     }
     if (!values.OWNLINE_DELIVERY_SINCE) errors.push('OWNLINE_DELIVERY_SINCE must be set');
   }
+  if (rawEnv.COPILOT_MODE === 'real') {
+    if (rawEnv.COPILOT_BASE_URL?.trim() && !isHttpsUrl(rawEnv.COPILOT_BASE_URL.trim())) {
+      errors.push('COPILOT_BASE_URL must be an HTTPS URL');
+    }
+    if (rawEnv.COPILOT_VISION_BASE_URL?.trim() && !isHttpsUrl(rawEnv.COPILOT_VISION_BASE_URL.trim())) {
+      errors.push('COPILOT_VISION_BASE_URL must be an HTTPS URL');
+    }
+  }
   return errors;
 }
 
@@ -288,6 +296,10 @@ const schema = z.object({
   COPILOT_MODEL_FAST: z.string().trim().min(1).max(120).default('gpt-4o-mini'),
   COPILOT_MODEL_SMART: z.string().trim().min(1).max(120).default('gpt-4o-mini'),
   COPILOT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(10000),
+  COPILOT_VISION_PROTOCOL: z.enum(['gemini', 'openai']).default('gemini'),
+  COPILOT_VISION_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).default('https://generativelanguage.googleapis.com/v1beta'),
+  COPILOT_VISION_API_KEY: z.string().trim().max(4096).optional(),
+  COPILOT_VISION_MODEL: z.string().trim().min(1).max(120).default('gemini-3.5-flash-lite'),
   // Optional display/validation configuration only; it never enables a payment provider.
   RECHARGE_RULES: z.string().optional().transform((value, context) => {
     if (!value?.trim()) return null;

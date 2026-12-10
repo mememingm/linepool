@@ -38,7 +38,7 @@ String dxCodeFromTier(DxTier tier) => switch (tier) {
 class DxMessage {
   DxMessage({
     required this.id, required this.isOut, required this.text, required this.time, this.at,
-    this.status = DxMsgStatus.sent, this.kind = DxMsgKind.text, this.mediaLabel, this.mediaUrl, this.mmsSubject, this.voiceDuration, this.mediaType, this.mediaUrls = const [],
+    this.status = DxMsgStatus.sent, this.kind = DxMsgKind.text, this.mediaId, this.mediaLabel, this.mediaUrl, this.mmsSubject, this.voiceDuration, this.mediaType, this.mediaUrls = const [],
     this.idempotencyKey, this.retrySameKey = false, this.isUncertain = false, this.errorText, this.readAt, this.pendingUntil,
   });
   String id, time;
@@ -47,7 +47,7 @@ class DxMessage {
   final DateTime? at;
   DxMsgStatus status;
   final DxMsgKind kind;
-  final String? mediaLabel, mediaUrl, mmsSubject, voiceDuration, mediaType;
+  final String? mediaId, mediaLabel, mediaUrl, mmsSubject, voiceDuration, mediaType;
   final List<String> mediaUrls;
   String? idempotencyKey, errorText;
   bool retrySameKey, isUncertain;
@@ -170,6 +170,13 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   final Map<String, DxMsgStatus> _knownOutboundStatus = {};
   final Map<String, DateTime> _sentTransitionAt = {};
   final Map<String, DxCopilotSummaryDto> _copilotSummaries = {};
+  final Map<String, DxCopilotSummaryDto> _copilotVisionByMsg = {};
+  final Map<String, List<DxCopilotSuggestedReplyDto>> _visionQuickReplies = {};
+  final Map<String, DxCopilotCallBriefDto> _copilotCallBriefs = {};
+  DxCopilotCallBriefDto? activeCallBrief;
+  String? activeCallBriefLeaseId;
+  String? activeCallBriefPeer;
+  String? pendingPostCallFollowUpKey;
   final Map<String, (List<DxCatalogNumberDto>, DateTime)> _cachedNumbers = {};
   final Map<String, Future<List<DxCatalogNumberDto>>> _inflightNumbers = {};
 
@@ -321,11 +328,22 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  void _clearAiSessionCaches() {
+    _copilotSummaries.clear();
+    _copilotVisionByMsg.clear();
+    _visionQuickReplies.clear();
+    _copilotCallBriefs.clear();
+    activeCallBrief = null;
+    activeCallBriefLeaseId = null;
+    activeCallBriefPeer = null;
+    pendingPostCallFollowUpKey = null;
+  }
+
   void _resetSessionState({bool clearError = false}) {
     _clearFingerprints();
     leasesVerified = false;
     _activeOpenThread = null;
-    _copilotSummaries.clear();
+    _clearAiSessionCaches();
     _pendingStripeOrderId = null;
     user = null; lines.clear(); orders.clear(); walletHistory.clear();
     balanceCash = balanceBonus = 0; activeLineIdx = navTab = filterIdx = 0;
@@ -370,7 +388,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _authenticate(Future<DxUserDto> Function() request) async {
     if (!api.isConfigured) throw DxApiError(0, 'NOT_CONFIGURED', 'Server address is not configured');
-    await api.clearSession(revoke: false); await _clearLiveCache(); _clearFingerprints();
+    await api.clearSession(revoke: false); await _clearLiveCache(); _clearFingerprints(); _clearAiSessionCaches();
     final me = await request();
     if (_disposed) return;
     _applyUser(me); offline = false; lastError = null; _emit(all: true);
@@ -719,9 +737,16 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
         final status = isOut ? _mapOutboundStatus(item.status) : DxMsgStatus.sent;
         if (isOut) _trackOutbound(item.id, status, now);
         final isMms = item.messageKind == 'MMS' || item.attachments.isNotEmpty || item.mediaUrls.isNotEmpty;
-        final attUrl = item.attachments.where((a) => a.url != null && a.url!.isNotEmpty).map((a) => a.url!).firstOrNull;
+        final primaryAtt = item.attachments.where((a) {
+          final ct = a.contentType.toLowerCase();
+          return ct.startsWith('image/') || ct.startsWith('audio/');
+        }).firstOrNull ?? (item.attachments.isNotEmpty ? item.attachments.first : null);
+        final attUrl = (primaryAtt?.url != null && primaryAtt!.url!.isNotEmpty)
+            ? primaryAtt.url
+            : item.attachments.where((a) => a.url != null && a.url!.isNotEmpty).map((a) => a.url!).firstOrNull;
         final mediaUrl = attUrl ?? (item.mediaUrls.isNotEmpty ? item.mediaUrls.first : null);
-        final mediaLabel = item.attachments.isNotEmpty ? item.attachments.first.fileName : (item.mediaType ?? (isMms ? 'MMS' : null));
+        final mediaId = primaryAtt?.mediaId;
+        final mediaLabel = primaryAtt?.fileName ?? (item.mediaType ?? (isMms ? 'MMS' : null));
         final isAudioMms = isMms && (
           item.mediaType == 'audio' ||
           item.attachments.any((a) => a.contentType.toLowerCase().startsWith('audio/')) ||
@@ -733,7 +758,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
         mapped.add(DxMessage(
           id: item.id, isOut: isOut, text: displayText,
           kind: isAudioMms ? DxMsgKind.voiceNote : (isMms ? DxMsgKind.mmsPhoto : DxMsgKind.text),
-          mediaUrl: mediaUrl, mediaLabel: mediaLabel, mmsSubject: item.subject,
+          mediaId: mediaId, mediaUrl: mediaUrl, mediaLabel: mediaLabel, mmsSubject: item.subject,
           mediaType: item.mediaType ?? (isAudioMms ? 'audio' : null), mediaUrls: item.mediaUrls,
           time: _formatShortTime(item.at, zh: zh), at: item.at, status: status,
           isUncertain: status == DxMsgStatus.uncertain, errorText: _errFromCode(item.errorCode), readAt: item.readAt,
@@ -1205,6 +1230,111 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
 
   String _copilotKey(DxThread thread) => '${thread.leaseId}:${thread.peer}';
   DxCopilotSummaryDto? cachedCopilotSummary(DxThread thread) => _copilotSummaries[_copilotKey(thread)];
+  DxCopilotSummaryDto? cachedVisionResult(String messageId) => _copilotVisionByMsg[messageId];
+  DxCopilotCallBriefDto? cachedCallBrief(DxThread thread) => _copilotCallBriefs[_copilotKey(thread)];
+
+  List<DxCopilotSuggestedReplyDto> suggestedRepliesForThread(DxThread thread) {
+    final key = _copilotKey(thread);
+    final vision = _visionQuickReplies[key];
+    if (vision != null && vision.isNotEmpty) return vision;
+    return _copilotSummaries[key]?.suggestedReplies ?? const [];
+  }
+
+  void attachActiveCallBrief(DxThread thread, DxCopilotCallBriefDto brief) {
+    activeCallBrief = brief;
+    activeCallBriefLeaseId = thread.leaseId;
+    activeCallBriefPeer = thread.peer;
+    _copilotCallBriefs[_copilotKey(thread)] = brief;
+    _emit(thread: true, shell: true);
+  }
+
+  void clearActiveCallBrief() {
+    if (activeCallBrief == null && activeCallBriefLeaseId == null && activeCallBriefPeer == null) return;
+    activeCallBrief = null;
+    activeCallBriefLeaseId = null;
+    activeCallBriefPeer = null;
+    _emit(shell: true);
+  }
+
+  void armPostCallFollowUp({required String leaseId, required String peer}) {
+    final key = '$leaseId:$peer';
+    final brief = _copilotCallBriefs[key];
+    if (brief == null || brief.riskFlagged || brief.followUpDraftEn.trim().isEmpty) return;
+    pendingPostCallFollowUpKey = key;
+    _emit(thread: true);
+  }
+
+  void clearPendingPostCallFollowUp(DxThread thread) {
+    if (pendingPostCallFollowUpKey == _copilotKey(thread)) {
+      pendingPostCallFollowUpKey = null;
+      _emit(thread: true);
+    }
+  }
+
+  bool hasPendingPostCallFollowUp(DxThread thread) {
+    final key = _copilotKey(thread);
+    final brief = _copilotCallBriefs[key];
+    return pendingPostCallFollowUpKey == key &&
+        brief != null &&
+        !brief.riskFlagged &&
+        brief.followUpDraftEn.trim().isNotEmpty;
+  }
+
+  Future<DxCopilotSummaryDto> analyzeMessageMedia(
+    DxThread thread,
+    DxMessage msg, {
+    bool force = false,
+    String? questionZh,
+  }) async {
+    if (lineForLease(thread.leaseId) == null) throw DxApiError(404, 'LEASE_NOT_FOUND', 'Line not found');
+    final scope = api.session;
+    if (!force && _copilotVisionByMsg.containsKey(msg.id)) return _copilotVisionByMsg[msg.id]!;
+    final res = await api.analyzeMmsMedia(
+      thread.leaseId,
+      thread.peer,
+      messageId: msg.id,
+      mediaId: msg.mediaId,
+      questionZh: questionZh,
+    );
+    if (_disposed || scope != api.session) throw const DxSessionChanged();
+    _copilotVisionByMsg[msg.id] = res;
+    final key = _copilotKey(thread);
+    if (res.suggestedReplies.isNotEmpty) {
+      _visionQuickReplies[key] = res.suggestedReplies;
+      String? latestInId;
+      for (int i = thread.messages.length - 1; i >= 0; i--) {
+        if (!thread.messages[i].isOut) {
+          latestInId = thread.messages[i].id;
+          break;
+        }
+      }
+      if (latestInId == msg.id) {
+        _copilotSummaries[key] = res;
+      }
+    } else {
+      _visionQuickReplies.remove(key);
+    }
+    _emit(thread: true);
+    return res;
+  }
+
+  Future<DxCopilotCallBriefDto> fetchCallBrief(
+    DxThread thread, {
+    bool force = false,
+    String? goalZh,
+  }) async {
+    if (lineForLease(thread.leaseId) == null) throw DxApiError(404, 'LEASE_NOT_FOUND', 'Line not found');
+    final scope = api.session;
+    final key = _copilotKey(thread);
+    if (!force && (goalZh == null || goalZh.trim().isEmpty) && _copilotCallBriefs.containsKey(key)) {
+      return _copilotCallBriefs[key]!;
+    }
+    final res = await api.fetchCallBrief(thread.leaseId, thread.peer, goalZh: goalZh);
+    if (_disposed || scope != api.session) throw const DxSessionChanged();
+    _copilotCallBriefs[key] = res;
+    _emit(thread: true);
+    return res;
+  }
 
   Future<DxCopilotSummaryDto> summarizeThread(DxThread thread, {bool force = false}) async {
     if (lineForLease(thread.leaseId) == null) throw DxApiError(404, 'LEASE_NOT_FOUND', 'Line not found');
@@ -1214,6 +1344,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     if (!force && _copilotSummaries.containsKey(key)) return _copilotSummaries[key]!;
     final res = await api.summarizeThread(thread.leaseId, thread.peer);
     if (_disposed || scope != api.session) throw const DxSessionChanged();
+    _visionQuickReplies.remove(key);
     _copilotSummaries[key] = res;
     _emit(thread: true);
     return res;

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/native.dart';
 import '../core/sender.dart';
 import 'call_screen.dart';
+import 'copilot_fx.dart';
 import 'copilot_ui.dart';
 import 'dx_api.dart';
 import 'i18n.dart';
@@ -17,6 +18,7 @@ import 'sheets.dart';
 import 'sky.dart';
 import 'store.dart';
 import 'tokens.dart';
+import 'voice_record_fx.dart';
 
 BoxDecoration _box(Color bg, double r, [Color? rim]) =>
     BoxDecoration(color: bg, borderRadius: BorderRadius.circular(r), border: rim == null ? null : Border.all(color: rim));
@@ -42,7 +44,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
   String? _inFlightMsgId;
   bool _inlineDraftBusy = false;
   String _inlineTone = 'NATURAL';
-  String? _inlineOriginalText, _inlineError;
+  String? _inlineOriginalText, _lastAppliedCopilotText, _inlineError;
   DxCopilotDraftDto? _inlineDraft;
   DxCopilotSuggestedReplyDto? _appliedChip;
   int _inlineReqSeq = 0;
@@ -54,6 +56,15 @@ class _DxChatScreenState extends State<DxChatScreen> {
   String? _stagedPhotoName, _stagedPhotoType, _stagedPhotoBase64;
   bool _sendingMms = false;
   bool _recordingVoice = false;
+  bool _finishingVoice = false;
+  bool _voiceMode = false;
+  bool _voiceHoldActive = false;
+  int _voiceHoldSeq = 0;
+  Offset _voiceHoldStartPos = Offset.zero;
+  DxVoiceHoldZone _voiceHoldZone = DxVoiceHoldZone.send;
+  List<double> _voiceAmps = List<double>.filled(19, 0.12);
+  int _voiceAmpTick = 0;
+  Timer? _ampTimer;
   int _recordSeconds = 0;
   Timer? _recordTimer;
   Uint8List? _stagedVoiceBytes;
@@ -61,6 +72,9 @@ class _DxChatScreenState extends State<DxChatScreen> {
   int _stagedVoiceDurationSec = 0;
   String? _playingVoiceId;
   String? _loadingVoiceId;
+  bool _voiceDraftListening = false;
+  String _voiceDraftPreview = '';
+  final Set<String> _analyzingMediaIds = <String>{};
 
   @override
   void initState() {
@@ -86,6 +100,12 @@ class _DxChatScreenState extends State<DxChatScreen> {
 
   void _onThreadUpdated() {
     if (!mounted) return;
+    final liveLine = widget.store.lineForLease(widget.thread.leaseId);
+    final canVoice = liveLine?.canSend == true && liveLine?.canMmsVoice == true && widget.thread.canReply && !widget.thread.stopped;
+    if (!canVoice) {
+      if (_recordingVoice) unawaited(_cancelVoiceRecord());
+      if (_voiceMode) setState(() => _voiceMode = false);
+    }
     _maybeAutoAnalyze();
   }
 
@@ -175,6 +195,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
       _inlineDraft = null;
       _appliedChip = null;
       _inlineOriginalText = null;
+      _lastAppliedCopilotText = null;
       _inlineError = null;
       _semiAutoDismissed = true;
     });
@@ -259,6 +280,63 @@ class _DxChatScreenState extends State<DxChatScreen> {
     _inputFocus.requestFocus();
   }
 
+  /// Long-press Bird Orb: dictate Chinese -> automatically polish into US English SMS draft.
+  Future<void> _startVoiceToEnglishDraft() async {
+    if (_voiceDraftListening || _inlineDraftBusy) return;
+    final zh = widget.store.zh;
+    setState(() {
+      _attachOpen = false;
+      _voiceDraftListening = true;
+      _voiceDraftPreview = '';
+    });
+    String? spoken;
+    try {
+      spoken = await Native.speechInput(
+        prompt: zh ? '说中文意图，小鸟自动转为地道英文' : 'Speak naturally to draft an English SMS',
+        locale: zh ? 'zh-CN' : 'en-US',
+      );
+    } finally {
+      if (mounted) setState(() => _voiceDraftListening = false);
+    }
+    if (!mounted || spoken == null) return;
+    if (spoken == '__NO_RECOGNIZER__') {
+      _inputFocus.requestFocus();
+      DxToast.show(zh ? '点左侧语音图标可按住发语音 · 或输入中文点小鸟转英文' : 'Tap the left voice button to record, or type Chinese & tap Bird');
+      return;
+    }
+    final clean = spoken.trim();
+    if (clean.isEmpty) return;
+    setState(() => _voiceDraftPreview = clean);
+    _inputCtrl
+      ..text = clean
+      ..selection = TextSelection.collapsed(offset: clean.length);
+    await _runInlinePolish();
+    if (mounted) setState(() => _voiceDraftPreview = '');
+  }
+
+  /// Multimodal Gemini Flash-Lite analysis for an MMS image or voice attachment.
+  Future<void> _analyzeMediaMessage(DxMessage m) async {
+    if (_analyzingMediaIds.contains(m.id)) return;
+    HapticFeedback.selectionClick();
+    setState(() => _analyzingMediaIds.add(m.id));
+    try {
+      final res = await widget.store.analyzeMessageMedia(widget.thread, m, force: widget.store.cachedVisionResult(m.id) != null);
+      if (!mounted) return;
+      HapticFeedback.lightImpact();
+      if (res.suggestedReplies.isNotEmpty) {
+        setState(() {
+          _semiAutoDismissed = false;
+          _manualSummary = true;
+          _semiAutoReplyIdx = 0;
+        });
+      }
+    } catch (e) {
+      if (mounted) DxToast.show(dxErrorText(e, zh: widget.store.zh));
+    } finally {
+      if (mounted) setState(() => _analyzingMediaIds.remove(m.id));
+    }
+  }
+
   Future<void> _pickPhotoDirect() async {
     if (_sendingMms) return;
     HapticFeedback.selectionClick();
@@ -295,51 +373,161 @@ class _DxChatScreenState extends State<DxChatScreen> {
     return '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}';
   }
 
-  Future<void> _toggleVoiceRecord(DxLine? line) async {
-    if (_sendingMms) return;
+  void _showMmsVoiceUpgradeToast(DxLine? line) {
     final zh = widget.store.zh;
-    if (_recordingVoice) {
-      await _stopVoiceRecord();
+    DxToast.show(
+      zh ? '发送语音或上传音频需开通「彩信语音」或「全能通话」档' : 'Voice messages & audio upload require the MMS Voice or Voice Call tier',
+      hold: const Duration(seconds: 4),
+      actionLabel: line != null ? (zh ? '去升级' : 'Upgrade') : null,
+      onAction: line == null
+          ? null
+          : () => Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line))),
+    );
+  }
+
+  void _toggleVoiceInputMode() {
+    if (_recordingVoice || _finishingVoice) return;
+    final liveLine = widget.store.lineForLease(widget.thread.leaseId);
+    if (!_voiceMode) {
+      if (liveLine == null || !liveLine.canMmsVoice) {
+        _showMmsVoiceUpgradeToast(liveLine);
+        return;
+      }
+      HapticFeedback.selectionClick();
+      _inputFocus.unfocus();
+      setState(() {
+        _voiceMode = true;
+        _attachOpen = false;
+      });
+    } else {
+      HapticFeedback.selectionClick();
+      setState(() => _voiceMode = false);
+      _inputFocus.requestFocus();
+    }
+  }
+
+  /// Picks a local audio file (MP3 / M4A / OGG / WAV <= 5 MB) and stages it for preview & sending.
+  Future<void> _pickAudioDirect() async {
+    if (_sendingMms || _recordingVoice) return;
+    final zh = widget.store.zh;
+    final liveLine = widget.store.lineForLease(widget.thread.leaseId);
+    if (liveLine == null || !liveLine.canMmsVoice) {
+      _showMmsVoiceUpgradeToast(liveLine);
       return;
     }
-    if (line == null || !line.canMmsVoice) {
-      DxToast.show(
-        zh ? '发送彩信语音需开通「彩信语音」或「全能通话」档' : 'Voice MMS requires the MMS Voice or Voice Call tier',
-        hold: const Duration(seconds: 4),
-        actionLabel: line != null ? (zh ? '去升级' : 'Upgrade') : null,
-        onAction: line == null
-            ? null
-            : () => Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line))),
-      );
+    HapticFeedback.selectionClick();
+    if (_attachOpen) setState(() => _attachOpen = false);
+    final res = await Native.pickAudio();
+    if (!mounted || res == null) return;
+    final err = res['error'] as String?;
+    if (err == 'TOO_LARGE') {
+      DxToast.show(zh ? '音频文件不能超过 5 MB，请压缩或换一个文件' : 'Audio file must be under 5 MB');
       return;
     }
-    final okMic = await Native.askMic();
-    if (!mounted) return;
-    if (!okMic) {
-      DxToast.show(zh ? '请允许麦克风权限以录制语音消息' : 'Microphone permission is required to record voice notes');
+    if (err == 'UNSUPPORTED_TYPE') {
+      DxToast.show(zh ? '暂仅支持 MP3 / M4A / OGG / WAV 格式音频' : 'Only MP3, M4A, OGG, and WAV audio files are supported');
+      return;
+    }
+    if (err == 'READ_FAILED') {
+      DxToast.show(zh ? '无法读取该音频文件或文件为空，请换一个文件' : 'Audio file is empty or unreadable');
+      return;
+    }
+    final b64 = res['base64'] as String?;
+    if (b64 == null || b64.isEmpty) {
+      DxToast.show(zh ? '无法读取该音频文件，请重试' : 'Could not read that audio file');
       return;
     }
     if (_playingVoiceId != null) {
       await Native.stopVoicePlay();
-      if (mounted) setState(() => _playingVoiceId = null);
+      if (!mounted) return;
+      setState(() => _playingVoiceId = null);
     }
+    HapticFeedback.lightImpact();
+    setState(() {
+      _stagedPhotoBytes = null;
+      _stagedPhotoName = null;
+      _stagedPhotoType = null;
+      _stagedPhotoBase64 = null;
+      _stagedVoiceName = (res['fileName'] as String?) ?? 'audio.m4a';
+      _stagedVoiceType = (res['contentType'] as String?) ?? 'audio/mp4';
+      _stagedVoiceBase64 = b64;
+      _stagedVoiceBytes = base64Decode(b64);
+      _stagedVoiceDurationSec = (res['durationSec'] as num?)?.toInt() ?? 0;
+    });
+  }
+
+  void _stopVoiceTimers() {
+    _recordTimer?.cancel();
+    _recordTimer = null;
+    _ampTimer?.cancel();
+    _ampTimer = null;
+  }
+
+  /// WeChat-style press-down on "Hold to Talk": starts native AAC recording & opens live waveform HUD.
+  Future<void> _onVoiceHoldStart(Offset globalPos) async {
+    if (_sendingMms || _recordingVoice || _finishingVoice || _voiceHoldActive) return;
+    final zh = widget.store.zh;
+    final liveLine = widget.store.lineForLease(widget.thread.leaseId);
+    if (liveLine == null || !liveLine.canMmsVoice) {
+      _showMmsVoiceUpgradeToast(liveLine);
+      return;
+    }
+    final seq = ++_voiceHoldSeq;
+    _voiceHoldActive = true;
+    _voiceHoldStartPos = globalPos;
+    _voiceHoldZone = DxVoiceHoldZone.send;
+
+    final okMic = await Native.askMic();
+    if (!mounted || seq != _voiceHoldSeq) return;
+    if (!okMic) {
+      _voiceHoldActive = false;
+      DxToast.show(zh ? '请允许麦克风权限以录制语音消息' : 'Microphone permission is required to record voice notes');
+      return;
+    }
+    if (!_voiceHoldActive) {
+      DxToast.show(zh ? '按住时间太短，请按住不松手说话' : 'Hold down longer to record');
+      return;
+    }
+    if (_playingVoiceId != null) {
+      await Native.stopVoicePlay();
+      if (!mounted) return;
+      setState(() => _playingVoiceId = null);
+      if (seq != _voiceHoldSeq || !_voiceHoldActive) return;
+    }
+
     final started = await Native.startVoiceRecord();
-    if (!mounted) return;
+    if (!mounted) {
+      if (started) unawaited(Native.cancelVoiceRecord());
+      return;
+    }
+    if (seq != _voiceHoldSeq) return;
     if (!started) {
+      _voiceHoldActive = false;
       DxToast.show(zh ? '无法启动录音，请稍后重试' : 'Could not start audio recording');
       return;
     }
+    if (!_voiceHoldActive) {
+      // User already lifted finger while MediaRecorder was initializing -> discard cleanly.
+      unawaited(Native.cancelVoiceRecord());
+      DxToast.show(zh ? '说话时间太短，已取消' : 'Recording too short');
+      return;
+    }
+
     HapticFeedback.mediumImpact();
-    _recordTimer?.cancel();
+    _stopVoiceTimers();
     setState(() {
       _attachOpen = false;
       _recordingVoice = true;
       _recordSeconds = 0;
+      _voiceHoldZone = DxVoiceHoldZone.send;
+      _voiceAmps = List<double>.filled(19, 0.12);
+      _voiceAmpTick = 0;
       _stagedPhotoBytes = null;
       _stagedPhotoName = null;
       _stagedPhotoType = null;
       _stagedPhotoBase64 = null;
     });
+
     _recordTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted || !_recordingVoice) {
         t.cancel();
@@ -347,42 +535,126 @@ class _DxChatScreenState extends State<DxChatScreen> {
       }
       if (_recordSeconds >= 59) {
         t.cancel();
-        unawaited(_stopVoiceRecord());
+        unawaited(_finishVoiceHold(autoReachedLimit: true));
         return;
       }
       setState(() => _recordSeconds++);
     });
-  }
 
-  Future<void> _stopVoiceRecord() async {
-    _recordTimer?.cancel();
-    _recordTimer = null;
-    if (!_recordingVoice) return;
-    final zh = widget.store.zh;
-    final res = await Native.stopVoiceRecord();
-    if (!mounted) return;
-    setState(() => _recordingVoice = false);
-    if (res == null) {
-      DxToast.show(zh ? '录音时间太短，已取消' : 'Recording too short');
-      return;
-    }
-    final b64 = res['base64'] as String?;
-    if (b64 == null || b64.isEmpty) return;
-    HapticFeedback.lightImpact();
-    setState(() {
-      _stagedVoiceName = (res['fileName'] as String?) ?? 'voice.m4a';
-      _stagedVoiceType = (res['contentType'] as String?) ?? 'audio/mp4';
-      _stagedVoiceBase64 = b64;
-      _stagedVoiceBytes = base64Decode(b64);
-      _stagedVoiceDurationSec = (res['durationSec'] as num?)?.toInt() ?? (_recordSeconds > 0 ? _recordSeconds : 1);
+    _ampTimer = Timer.periodic(const Duration(milliseconds: 110), (t) async {
+      if (!mounted || !_recordingVoice) {
+        t.cancel();
+        return;
+      }
+      final amp = await Native.voiceRecordAmplitude();
+      if (!mounted || !_recordingVoice) return;
+      setState(() {
+        _voiceAmpTick++;
+        _voiceAmps = pushAmplitudeSample(_voiceAmps, amp, _voiceAmpTick);
+      });
     });
   }
 
+  void _onVoiceHoldMove(Offset globalPos) {
+    if (!_recordingVoice) return;
+    final nextZone = resolveVoiceHoldZone(globalPos, _voiceHoldStartPos, MediaQuery.sizeOf(context));
+    if (nextZone != _voiceHoldZone) {
+      HapticFeedback.selectionClick();
+      setState(() => _voiceHoldZone = nextZone);
+    }
+  }
+
+  void _onVoiceHoldEnd() {
+    _voiceHoldActive = false;
+    if (!_recordingVoice) return;
+    unawaited(_finishVoiceHold());
+  }
+
+  void _onVoiceHoldCancel() {
+    _voiceHoldActive = false;
+    if (!_recordingVoice) return;
+    unawaited(_cancelVoiceRecord());
+  }
+
+  Future<void> _finishVoiceHold({bool autoReachedLimit = false}) async {
+    _voiceHoldActive = false;
+    _stopVoiceTimers();
+    if (!_recordingVoice || _finishingVoice) return;
+    final zone = autoReachedLimit ? DxVoiceHoldZone.send : _voiceHoldZone;
+    final elapsedSec = _recordSeconds;
+    final zh = widget.store.zh;
+
+    // Flip flags synchronously BEFORE awaiting native I/O to block re-entrant pointer-up / timer races.
+    _finishingVoice = true;
+    setState(() {
+      _recordingVoice = false;
+      _recordSeconds = 0;
+      _voiceHoldZone = DxVoiceHoldZone.send;
+    });
+
+    try {
+      if (zone == DxVoiceHoldZone.cancel) {
+        HapticFeedback.selectionClick();
+        await Native.cancelVoiceRecord();
+        if (mounted) DxToast.show(zh ? '已取消语音录制' : 'Voice recording cancelled');
+        return;
+      }
+
+      final res = await Native.stopVoiceRecord();
+      if (!mounted) return;
+      if (res == null) {
+        DxToast.show(zh ? '说话时间太短，已取消' : 'Recording too short');
+        return;
+      }
+      final b64 = res['base64'] as String?;
+      if (b64 == null || b64.isEmpty) return;
+
+      final fileName = (res['fileName'] as String?) ?? 'voice.m4a';
+      final contentType = (res['contentType'] as String?) ?? 'audio/mp4';
+      final bytes = base64Decode(b64);
+      final durSec = (res['durationSec'] as num?)?.toInt() ?? (elapsedSec > 0 ? elapsedSec : 1);
+
+      if (zone == DxVoiceHoldZone.preview) {
+        HapticFeedback.lightImpact();
+        setState(() {
+          _stagedVoiceName = fileName;
+          _stagedVoiceType = contentType;
+          _stagedVoiceBase64 = b64;
+          _stagedVoiceBytes = bytes;
+          _stagedVoiceDurationSec = durSec;
+        });
+        return;
+      }
+
+      // Default WeChat flow: release to send immediately!
+      setState(() {
+        _stagedVoiceName = fileName;
+        _stagedVoiceType = contentType;
+        _stagedVoiceBase64 = b64;
+        _stagedVoiceBytes = bytes;
+        _stagedVoiceDurationSec = durSec;
+      });
+      await _sendStagedVoice();
+    } finally {
+      _finishingVoice = false;
+    }
+  }
+
   Future<void> _cancelVoiceRecord() async {
-    _recordTimer?.cancel();
-    _recordTimer = null;
-    await Native.cancelVoiceRecord();
-    if (mounted) setState(() { _recordingVoice = false; _recordSeconds = 0; });
+    _voiceHoldActive = false;
+    _stopVoiceTimers();
+    if (!_recordingVoice || _finishingVoice) return;
+    _finishingVoice = true;
+    setState(() {
+      _recordingVoice = false;
+      _recordSeconds = 0;
+      _voiceHoldZone = DxVoiceHoldZone.send;
+    });
+    try {
+      await Native.cancelVoiceRecord();
+    } finally {
+      _finishingVoice = false;
+    }
   }
 
   void _clearStagedVoice() {
@@ -403,15 +675,21 @@ class _DxChatScreenState extends State<DxChatScreen> {
   Future<void> _sendStagedVoice() async {
     if (_sendingMms || _stagedVoiceBase64 == null) return;
     final zh = widget.store.zh;
+    final liveLine = widget.store.lineForLease(widget.thread.leaseId);
+    if (liveLine == null || !liveLine.canMmsVoice) {
+      _showMmsVoiceUpgradeToast(liveLine);
+      return;
+    }
     final b64 = _stagedVoiceBase64!;
     final bytes = _stagedVoiceBytes;
     final name = _stagedVoiceName ?? 'voice.m4a';
     final type = _stagedVoiceType ?? 'audio/mp4';
-    final durLabel = _fmtVoiceSec(_stagedVoiceDurationSec);
+    final durLabel = _stagedVoiceDurationSec > 0 ? _fmtVoiceSec(_stagedVoiceDurationSec) : null;
     final caption = _inputCtrl.text.trim();
     if (_playingVoiceId == '__staged__') {
       await Native.stopVoicePlay();
-      if (mounted) setState(() => _playingVoiceId = null);
+      if (!mounted) return;
+      setState(() => _playingVoiceId = null);
     }
     HapticFeedback.lightImpact();
     _sendBtnCtrl.launch();
@@ -474,9 +752,12 @@ class _DxChatScreenState extends State<DxChatScreen> {
       return;
     }
     final src = (label ?? url ?? '').toLowerCase();
-    final ext = src.contains('.mp3')
+    final mime = (id == '__staged__' ? (_stagedVoiceType ?? '') : '').toLowerCase();
+    final ext = (mime.contains('mpeg') || src.contains('.mp3'))
         ? 'mp3'
-        : (src.contains('.ogg') ? 'ogg' : (src.contains('.wav') ? 'wav' : 'm4a'));
+        : ((mime.contains('ogg') || src.contains('.ogg'))
+            ? 'ogg'
+            : ((mime.contains('wav') || src.contains('.wav')) ? 'wav' : 'm4a'));
     final ok = await Native.playVoiceBase64(id: id, base64: base64Encode(bytes), ext: ext);
     if (!mounted) return;
     if (ok) {
@@ -486,20 +767,61 @@ class _DxChatScreenState extends State<DxChatScreen> {
     }
   }
 
-  void _callFromChat(DxLine? line, DxThread th) {
+  void _callDirectFromChat(DxThread th) {
     final zh = widget.store.zh;
     setState(() => _attachOpen = false);
-    if (line == null) return;
-    if (line.tier != DxTier.voice) {
+    final liveLine = widget.store.lineForLease(th.leaseId);
+    if (liveLine == null) return;
+    if (!liveLine.canVoiceCall) {
       DxToast.show(
-        zh ? '拨打电话需升级至「全能通话」档' : 'Voice calls require the Voice Call tier',
+        zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line',
         hold: const Duration(seconds: 4),
         actionLabel: zh ? '去升级' : 'Upgrade',
-        onAction: () => Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line))),
+        onAction: () => Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
       );
       return;
     }
-    unawaited(startDxVoiceCall(context, widget.store, line, th.peer));
+    widget.store.clearActiveCallBrief();
+    unawaited(startDxVoiceCall(context, widget.store, liveLine, th.peer));
+  }
+
+  void _callWithCoachFromChat(DxThread th, DxColors c) {
+    final zh = widget.store.zh;
+    setState(() => _attachOpen = false);
+    final liveLine = widget.store.lineForLease(th.leaseId);
+    if (liveLine == null) return;
+    if (!liveLine.canVoiceCall) {
+      DxToast.show(
+        zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line',
+        hold: const Duration(seconds: 4),
+        actionLabel: zh ? '去升级' : 'Upgrade',
+        onAction: () => Navigator.of(context).push(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
+      );
+      return;
+    }
+    HapticFeedback.selectionClick();
+    unawaited(showDxCallBriefSheet(
+      context: context,
+      store: widget.store,
+      thread: th,
+      colors: c,
+      onDialNow: (brief) async {
+        final latestLine = widget.store.lineForLease(th.leaseId);
+        if (latestLine == null || !latestLine.canVoiceCall) {
+          if (mounted) DxToast.show(zh ? '当前线路暂不可拨打电话' : 'Line cannot place voice calls right now');
+          return;
+        }
+        if (!mounted) return;
+        final dialed = await startDxVoiceCall(context, widget.store, latestLine, th.peer);
+        if (dialed) {
+          if (brief != null) {
+            widget.store.attachActiveCallBrief(th, brief);
+          } else {
+            widget.store.clearActiveCallBrief();
+          }
+        }
+      },
+    ));
   }
 
   Future<void> _sendStagedPhoto() async {
@@ -581,6 +903,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
     _inputCtrl.selection = TextSelection.collapsed(offset: chip.draftEn.length);
     setState(() {
       _inlineOriginalText = prev;
+      _lastAppliedCopilotText = chip.draftEn;
       _appliedChip = chip;
       _inlineDraft = null;
       _inlineDraftBusy = false;
@@ -591,14 +914,19 @@ class _DxChatScreenState extends State<DxChatScreen> {
   Future<void> _runInlinePolish({String? overrideTone}) async {
     if (_inlineDraftBusy) return;
     final tone = overrideTone ?? _inlineTone;
-    final isToneSwitch = overrideTone != null && _inlineOriginalText != null && _inlineOriginalText!.trim().isNotEmpty;
-    final intent = isToneSwitch ? _inlineOriginalText!.trim() : _inputCtrl.text.trim();
+    final currentText = _inputCtrl.text;
+    final isToneSwitch = overrideTone != null &&
+        _inlineOriginalText != null &&
+        _inlineOriginalText!.trim().isNotEmpty &&
+        _lastAppliedCopilotText != null &&
+        currentText == _lastAppliedCopilotText;
+    final intent = isToneSwitch ? _inlineOriginalText!.trim() : currentText.trim();
     if (intent.isEmpty) return;
     if (intent.length > 500) {
       DxToast.show(widget.store.zh ? '单次 AI 润色最多支持 500 字' : 'Up to 500 characters for inline AI polish');
       return;
     }
-    final savedOriginal = isToneSwitch ? _inlineOriginalText! : _inputCtrl.text;
+    final savedOriginal = isToneSwitch ? _inlineOriginalText! : currentText;
     final seq = ++_inlineReqSeq;
     HapticFeedback.selectionClick();
     setState(() {
@@ -617,6 +945,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
       _inputCtrl.selection = TextSelection.collapsed(offset: res.draftEn.length);
       setState(() {
         _inlineDraft = res;
+        _lastAppliedCopilotText = res.draftEn;
         _inlineDraftBusy = false;
       });
     } catch (e) {
@@ -638,6 +967,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
       _inlineDraft = null;
       _appliedChip = null;
       _inlineOriginalText = null;
+      _lastAppliedCopilotText = null;
       _inlineError = null;
     });
   }
@@ -649,13 +979,15 @@ class _DxChatScreenState extends State<DxChatScreen> {
       _inlineDraft = null;
       _appliedChip = null;
       _inlineOriginalText = null;
+      _lastAppliedCopilotText = null;
       _inlineError = null;
     });
   }
 
   @override
   void dispose() {
-    _recordTimer?.cancel();
+    _voiceHoldActive = false;
+    _stopVoiceTimers();
     if (_recordingVoice) unawaited(Native.cancelVoiceRecord());
     if (_playingVoiceId != null) unawaited(Native.stopVoicePlay());
     Native.setVoicePlayDoneListener(null);
@@ -699,7 +1031,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
                       )),
                       const SizedBox(width: 8),
                       if (line != null && th.canReply && !th.stopped) ...[
-                        _orbBtn(c, Icons.call_outlined, 18, () => startDxVoiceCall(context, s, line, th.peer)),
+                        _orbBtn(c, Icons.call_outlined, 18, () => _callDirectFromChat(th)),
                         const SizedBox(width: 6),
                       ],
                       DxPress(
@@ -730,14 +1062,19 @@ class _DxChatScreenState extends State<DxChatScreen> {
                     child: DxFadeMask(
                       topFade: 0.05, bottomFade: 0.06,
                       child: ListView.builder(
-                        controller: _scrollCtrl, physics: const BouncingScrollPhysics(), padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+                        controller: _scrollCtrl, physics: const BouncingScrollPhysics(), padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
                         addAutomaticKeepAlives: false, addRepaintBoundaries: true, itemCount: th.messages.length + 1,
                         itemBuilder: (_, idx) {
                           if (idx == 0) return _streamHeader(s, c, th);
                           final m = th.messages[idx - 1], prev = idx > 1 ? th.messages[idx - 2] : null, isFlying = m.id == _inFlightMsgId;
                           final lastInId = _latestInboundId(th);
                           final cachedSummary = (s.aiSemiAuto || _manualSummary) ? s.cachedCopilotSummary(th) : null;
-                          final showFoot = !m.isOut && m.id == lastInId && cachedSummary != null && cachedSummary.summaryZh.isNotEmpty;
+                          final visionResult = s.cachedVisionResult(m.id);
+                          final isAnalyzableMedia = (m.kind == DxMsgKind.mmsPhoto || m.kind == DxMsgKind.voiceNote) &&
+                              !m.id.startsWith('local_') &&
+                              (m.mediaUrl != null && m.mediaUrl!.isNotEmpty || m.mediaId != null);
+                          final analyzingMedia = _analyzingMediaIds.contains(m.id);
+                          final showFoot = visionResult == null && !m.isOut && m.id == lastInId && cachedSummary != null && cachedSummary.summaryZh.isNotEmpty;
                           final bubbleKey = isFlying ? _flyingTargetKey : (m.status == DxMsgStatus.glidingPending ? _pendingBubbleKeys.putIfAbsent(m.id, GlobalKey.new) : null);
                           final bubble = Padding(
                             padding: EdgeInsets.only(top: (prev != null && prev.isOut != m.isOut) ? 14.0 : 8.0),
@@ -756,7 +1093,47 @@ class _DxChatScreenState extends State<DxChatScreen> {
                                   isLoadingVoice: _loadingVoiceId == m.id,
                                   onPlayVoice: () => _togglePlayVoice(id: m.id, url: m.mediaUrl, label: m.mediaLabel),
                                 ),
-                                if (showFoot)
+                                if (isAnalyzableMedia)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: DxPress(
+                                      scale: 0.95,
+                                      onTap: analyzingMedia ? null : () => _analyzeMediaMessage(m),
+                                      child: DxAiAuraBorder(
+                                        active: analyzingMedia,
+                                        colors: c,
+                                        radius: DxRadius.pill,
+                                        strokeWidth: 1.4,
+                                        showGlow: false,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+                                          decoration: _box(c.glassStrong, DxRadius.pill, c.accent.withValues(alpha: 0.42)),
+                                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                            DxBirdAvatar(size: 15, borderColor: c.accent.withValues(alpha: 0.6), borderWidth: 0.7),
+                                            const SizedBox(width: 5),
+                                            Text(
+                                              analyzingMedia
+                                                  ? (s.zh ? (m.kind == DxMsgKind.voiceNote ? '小鸟正在听写语音…' : '小鸟正在看图解读…') : 'Bird AI analyzing…')
+                                                  : (visionResult != null
+                                                      ? (s.zh ? '重新解读' : 'Re-analyze')
+                                                      : (m.kind == DxMsgKind.voiceNote
+                                                          ? (s.zh ? '小鸟听懂语音' : 'Transcribe & explain')
+                                                          : (s.zh ? '小鸟看图解意' : 'Analyze photo'))),
+                                              style: DxType.meta(c.accent, semi: true).copyWith(fontSize: 11.5),
+                                            ),
+                                          ]),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                if (visionResult != null)
+                                  DxBubbleTranslationFoot(
+                                    summary: visionResult,
+                                    colors: c,
+                                    zh: s.zh,
+                                    maxWidth: MediaQuery.sizeOf(context).width * 0.80,
+                                  )
+                                else if (showFoot)
                                   DxBubbleTranslationFoot(
                                     summary: cachedSummary,
                                     colors: c,
@@ -775,6 +1152,16 @@ class _DxChatScreenState extends State<DxChatScreen> {
                   DxKeyboardSpacer(minBottom: MediaQuery.viewPaddingOf(context).bottom),
                 ]),
               ),
+              if (_recordingVoice)
+                Positioned.fill(
+                  child: DxWeChatVoiceOverlay(
+                    colors: c,
+                    zh: s.zh,
+                    seconds: _recordSeconds,
+                    amplitudes: _voiceAmps,
+                    zone: _voiceHoldZone,
+                  ),
+                ),
               DxToastView(colors: c, topOffset: 56),
             ]),
           ),
@@ -809,7 +1196,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
       ]);
 
   Widget _composerArea(BuildContext context, DxStore s, DxColors c, DxL l, DxLine? line, DxThread th, bool canSend) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           AnimatedSize(
             duration: const Duration(milliseconds: 200), curve: DxM.smooth, alignment: Alignment.bottomLeft,
@@ -817,60 +1204,54 @@ class _DxChatScreenState extends State<DxChatScreen> {
                 ? Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: Wrap(spacing: 8, runSpacing: 8, children: [
-                      _attachChip(c, Icons.image_outlined, s.zh ? '相册发图' : 'Photo (MMS)', '', _pickPhotoDirect),
+                      _attachChip(c, Icons.add_photo_alternate_outlined, s.zh ? '相册发图' : 'Photo (MMS)', '', _pickPhotoDirect),
                       _attachChip(
                         c,
-                        Icons.graphic_eq_rounded,
-                        s.zh ? '彩信语音' : 'Voice Note',
+                        Icons.audio_file_outlined,
+                        s.zh ? '上传音频' : 'Upload Audio',
                         line?.canMmsVoice == true ? '' : (s.zh ? '需升级' : 'Upgrade'),
-                        () => _toggleVoiceRecord(line),
+                        _pickAudioDirect,
                       ),
                       _attachChip(
                         c,
                         Icons.call_outlined,
-                        l.voiceCall,
+                        s.zh ? '小抄直呼' : 'Call Coach',
                         line?.canVoiceCall == true ? '' : (s.zh ? '全能档' : 'Voice tier'),
-                        () => _callFromChat(line, th),
+                        () => _callWithCoachFromChat(th, c),
                       ),
                     ]),
                   )
                 : const SizedBox.shrink(),
           ),
           if (canSend) ...[
-            if (_recordingVoice)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Container(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
-                  decoration: _box(c.glassStrong, 16, c.red.withValues(alpha: 0.65)),
-                  child: Row(children: [
-                    Container(width: 9, height: 9, decoration: BoxDecoration(color: c.red, shape: BoxShape.circle)),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        s.zh ? '正在录制彩信语音 · ${_fmtVoiceSec(_recordSeconds)} / 1:00' : 'Recording voice MMS · ${_fmtVoiceSec(_recordSeconds)} / 1:00',
-                        style: DxType.meta(c.ink, semi: true, mono: true),
-                      ),
-                    ),
-                    DxPress(
-                      onTap: _cancelVoiceRecord,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: _box(c.field, 9),
-                        child: Text(s.zh ? '取消' : 'Cancel', style: DxType.meta(c.inkMuted, semi: true)),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    DxPress(
-                      onTap: _stopVoiceRecord,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                        decoration: _box(c.red, 9),
-                        child: Text(s.zh ? '停止' : 'Stop', style: DxType.meta(Colors.white, semi: true)),
-                      ),
-                    ),
-                  ]),
-                ),
+            if (_voiceDraftListening || (_voiceDraftPreview.isNotEmpty && _inlineDraftBusy))
+              DxVoiceDraftOrbBar(
+                colors: c,
+                zh: s.zh,
+                polishing: !_voiceDraftListening && _inlineDraftBusy,
+                spokenPreview: _voiceDraftPreview,
+              ),
+            if (s.hasPendingPostCallFollowUp(th) && !_inlineDraftBusy && _inlineDraft == null)
+              DxPostCallFollowUpCard(
+                brief: s.cachedCallBrief(th)!,
+                colors: c,
+                zh: s.zh,
+                onFill: () {
+                  final b = s.cachedCallBrief(th);
+                  if (b != null) {
+                    _inputCtrl
+                      ..text = b.followUpDraftEn
+                      ..selection = TextSelection.collapsed(offset: b.followUpDraftEn.length);
+                    _inputFocus.requestFocus();
+                  }
+                  s.clearPendingPostCallFollowUp(th);
+                },
+                onSendNow: () {
+                  final b = s.cachedCallBrief(th);
+                  s.clearPendingPostCallFollowUp(th);
+                  if (b != null) _send(overrideText: b.followUpDraftEn);
+                },
+                onDismiss: () => s.clearPendingPostCallFollowUp(th),
               ),
             if (_stagedVoiceBytes != null)
               Padding(
@@ -891,13 +1272,19 @@ class _DxChatScreenState extends State<DxChatScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-                        Text(s.zh ? '彩信语音 · ${_fmtVoiceSec(_stagedVoiceDurationSec)}' : 'Voice MMS · ${_fmtVoiceSec(_stagedVoiceDurationSec)}',
-                            style: DxType.meta(c.ink, semi: true, mono: true)),
+                        Text(
+                          _stagedVoiceDurationSec > 0
+                              ? '${_stagedVoiceName ?? (s.zh ? '彩信语音' : 'Voice MMS')} · ${_fmtVoiceSec(_stagedVoiceDurationSec)}'
+                              : (_stagedVoiceName ?? (s.zh ? '音频文件' : 'Audio file')),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: DxType.meta(c.ink, semi: true, mono: _stagedVoiceDurationSec > 0),
+                        ),
                         const SizedBox(height: 2),
                         Text(
                           _sendingMms
-                              ? (s.zh ? '正在上传并发送语音彩信…' : 'Uploading & sending voice MMS…')
-                              : '${(_stagedVoiceBytes!.length / 1024).toStringAsFixed(0)} KB · ${s.zh ? '点右侧发送，也可补充文字' : 'Tap send or add a caption'}',
+                              ? (s.zh ? '正在上传并发送音频彩信…' : 'Uploading & sending audio MMS…')
+                              : '${(_stagedVoiceBytes!.length / 1024).toStringAsFixed(0)} KB · ${s.zh ? '点左侧试听，点右侧发送' : 'Tap play to preview or send'}',
                           style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5),
                         ),
                       ]),
@@ -966,16 +1353,15 @@ class _DxChatScreenState extends State<DxChatScreen> {
                 valueListenable: _inputCtrl,
                 builder: (_, val, _) {
                   if (val.text.trim().isNotEmpty) return const SizedBox.shrink();
-                  final summary = s.cachedCopilotSummary(th);
-                  final replies = summary?.suggestedReplies ?? const <DxCopilotSuggestedReplyDto>[];
+                  final replies = s.suggestedRepliesForThread(th);
                   if (!_semiAutoBusy && replies.isEmpty) return const SizedBox.shrink();
-                  return DxSemiAutoReplyCard(
+                  return DxSwipeReplyDeck(
                     colors: c,
                     zh: s.zh,
                     loading: _semiAutoBusy,
                     replies: replies,
                     selectedIdx: _semiAutoReplyIdx,
-                    onCycle: () => setState(() => _semiAutoReplyIdx = (_semiAutoReplyIdx + 1) % replies.length),
+                    onCycle: (delta) => setState(() => _semiAutoReplyIdx = (_semiAutoReplyIdx + delta + replies.length) % replies.length),
                     onFillToEdit: () {
                       final picked = replies[_semiAutoReplyIdx % replies.length];
                       _applyQuickReply(picked);
@@ -1004,92 +1390,142 @@ class _DxChatScreenState extends State<DxChatScreen> {
                 );
               },
             ),
-            Container(
-              key: _composerKey, height: 52, padding: const EdgeInsets.fromLTRB(6, 4, 5, 4), decoration: _box(c.frostMid, DxRadius.pill, c.rim),
-              child: Row(children: [
-                DxPress(
-                  scale: 0.90, onTap: _pickPhotoDirect,
-                  child: Container(
-                    width: 36, height: 36, alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: _stagedPhotoBytes != null ? c.accent.withValues(alpha: 0.24) : c.glassLight,
-                      shape: BoxShape.circle,
-                      border: _stagedPhotoBytes != null ? Border.all(color: c.accent.withValues(alpha: 0.65)) : null,
-                    ),
-                    child: Icon(Icons.add_photo_alternate_outlined, size: 18, color: _stagedPhotoBytes != null ? c.accent : c.ink),
-                  ),
-                ),
-                const SizedBox(width: 5),
-                DxPress(
-                  scale: 0.90, onTap: () => _toggleVoiceRecord(line),
-                  child: Container(
-                    width: 36, height: 36, alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: _recordingVoice
-                          ? c.red
-                          : (_stagedVoiceBytes != null ? c.accent.withValues(alpha: 0.24) : c.glassLight),
-                      shape: BoxShape.circle,
-                      border: _stagedVoiceBytes != null && !_recordingVoice ? Border.all(color: c.accent.withValues(alpha: 0.65)) : null,
-                    ),
-                    child: Icon(
-                      _recordingVoice ? Icons.stop_rounded : Icons.graphic_eq_rounded,
-                      size: 18,
-                      color: _recordingVoice ? Colors.white : (_stagedVoiceBytes != null ? c.accent : c.ink),
+            DxAiAuraBorder(
+              active: _inlineDraftBusy || _voiceDraftListening,
+              danger: _voiceDraftListening,
+              colors: c,
+              radius: 26,
+              strokeWidth: 2.0,
+              child: Container(
+                key: _composerKey,
+                constraints: const BoxConstraints(minHeight: 52),
+                padding: const EdgeInsets.fromLTRB(7, 6, 7, 6),
+                decoration: _box(c.frostMid, 26, c.rim),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  DxPress(
+                    scale: 0.90,
+                    onTap: _toggleVoiceInputMode,
+                    child: Container(
+                      width: 38,
+                      height: 38,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: (_voiceMode && line?.canMmsVoice == true) ? c.accent.withValues(alpha: 0.22) : c.glassLight,
+                        shape: BoxShape.circle,
+                        border: (_voiceMode && line?.canMmsVoice == true) ? Border.all(color: c.accent.withValues(alpha: 0.6)) : null,
+                      ),
+                      child: Icon(
+                        (_voiceMode && line?.canMmsVoice == true) ? Icons.keyboard_alt_outlined : Icons.graphic_eq_rounded,
+                        size: 20,
+                        color: (_voiceMode && line?.canMmsVoice == true) ? c.accent : c.ink,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 5),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _inputCtrl,
-                  builder: (_, val, _) {
-                    final hasDraftText = val.text.trim().isNotEmpty;
-                    return DxPress(
-                      scale: 0.90,
-                      onTap: _inlineDraftBusy
-                          ? null
-                          : () {
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: (_voiceMode && line?.canMmsVoice == true)
+                        ? DxHoldToTalkButton(
+                            colors: c,
+                            zh: s.zh,
+                            recording: _recordingVoice,
+                            zone: _voiceHoldZone,
+                            onHoldStart: _onVoiceHoldStart,
+                            onHoldMove: _onVoiceHoldMove,
+                            onHoldEnd: _onVoiceHoldEnd,
+                            onHoldCancel: _onVoiceHoldCancel,
+                          )
+                        : Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: TextField(
+                              controller: _inputCtrl,
+                              focusNode: _inputFocus,
+                              style: DxType.body(c.ink),
+                              minLines: 1,
+                              maxLines: 5,
+                              textInputAction: TextInputAction.newline,
+                              decoration: InputDecoration(
+                                hintText: s.zh
+                                    ? '发消息，或输入中文点小鸟…'
+                                    : 'Message, or tap Bird to polish…',
+                                hintStyle: DxType.body(c.inkMuted),
+                                border: InputBorder.none,
+                                isDense: true,
+                                contentPadding: EdgeInsets.zero,
+                              ),
+                            ),
+                          ),
+                  ),
+                  const SizedBox(width: 6),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _inputCtrl,
+                    builder: (_, val, _) {
+                      final hasDraftText = val.text.trim().isNotEmpty;
+                      final canSubmit = hasDraftText || _stagedPhotoBytes != null || _stagedVoiceBytes != null;
+                      return Row(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+                        if (!(_voiceMode && line?.canMmsVoice == true))
+                          DxBirdOrb(
+                            colors: c,
+                            zh: s.zh,
+                            hasText: hasDraftText,
+                            busy: _inlineDraftBusy,
+                            listeningVoice: _voiceDraftListening,
+                            size: 38,
+                            onTap: () {
                               if (hasDraftText) {
                                 _runInlinePolish();
                               } else {
                                 HapticFeedback.selectionClick();
                                 setState(() => _semiAutoDismissed = false);
                                 _maybeAutoAnalyze(force: true);
-                                DxToast.show(s.zh ? '正在刷新小鸟建议 · 也可直接输入中文点我转英文' : 'Refreshing Bird AI · or type Chinese to polish');
+                                DxToast.show(s.zh ? '正在刷新小鸟建议 · 输入中文点我可转地道英文' : 'Refreshing Bird AI · Type Chinese to polish');
                               }
                             },
-                      child: Container(
-                        width: 34, height: 34, alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: hasDraftText ? c.accent : Colors.transparent,
-                          shape: BoxShape.circle,
-                          border: Border.all(color: hasDraftText ? c.accent : c.accent.withValues(alpha: 0.45), width: hasDraftText ? 1.5 : 1.0),
-                        ),
-                        child: _inlineDraftBusy
-                            ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 1.8, color: Colors.white))
-                            : const DxBirdAvatar(size: 30),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(width: 8),
-                Expanded(child: TextField(
-                  controller: _inputCtrl, focusNode: _inputFocus, style: DxType.body(c.ink), textInputAction: TextInputAction.send, onSubmitted: (_) => _send(),
-                  decoration: InputDecoration(
-                    hintText: l.replyHint(th.name(s.zh).split(' ').first), hintStyle: DxType.body(c.inkMuted),
-                    border: InputBorder.none, isDense: true, contentPadding: EdgeInsets.zero,
+                            onLongPressVoice: _startVoiceToEnglishDraft,
+                            onSelectRadialTone: (tone) => _runInlinePolish(overrideTone: tone),
+                          ),
+                        const SizedBox(width: 6),
+                        if (canSubmit)
+                          DxSkywardSendButton(
+                            hasText: true,
+                            segmentInfo: smsSegmentInfo(val.text),
+                            colors: c,
+                            controller: _sendBtnCtrl,
+                            onSend: _send,
+                            onEmptyTap: _startVoiceInput,
+                          )
+                        else
+                          DxPress(
+                            scale: 0.90,
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setState(() => _attachOpen = !_attachOpen);
+                            },
+                            child: Container(
+                              width: 38,
+                              height: 38,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _attachOpen ? c.accent.withValues(alpha: 0.22) : c.glassLight,
+                                shape: BoxShape.circle,
+                                border: _attachOpen ? Border.all(color: c.accent.withValues(alpha: 0.6)) : null,
+                              ),
+                              child: AnimatedRotation(
+                                turns: _attachOpen ? 0.125 : 0.0,
+                                duration: const Duration(milliseconds: 180),
+                                curve: DxM.smooth,
+                                child: Icon(
+                                  Icons.add_rounded,
+                                  size: 21,
+                                  color: _attachOpen ? c.accent : c.ink,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ]);
+                    },
                   ),
-                )),
-                const SizedBox(width: 6),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _inputCtrl,
-                  builder: (_, val, _) => DxSkywardSendButton(
-                    hasText: val.text.trim().isNotEmpty || _stagedPhotoBytes != null || _stagedVoiceBytes != null,
-                    segmentInfo: smsSegmentInfo(val.text),
-                    colors: c, controller: _sendBtnCtrl, onSend: _send,
-                    onEmptyTap: _startVoiceInput,
-                  ),
-                ),
-              ]),
+                ]),
+              ),
             ),
           ] else
             Container(
