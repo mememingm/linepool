@@ -333,9 +333,14 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return this.environment.values.OWNLINE_STRIPE_MIN_CREDIT_USD * 100;
   }
 
-  /** Smallest WeChat Pay credit in cents (OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD). */
+  /** Smallest WeChat Pay credit in cents (OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD), or OWNLINE_RECHARGE_TEST_CENTS during explicit operator tests when charged >= $0.50. */
   private wechatPayMinimumMinor() {
-    return this.environment.values.OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD * 100;
+    const normal = this.environment.values.OWNLINE_STRIPE_WECHAT_MIN_CREDIT_USD * 100;
+    const test = this.environment.values.OWNLINE_RECHARGE_TEST_CENTS;
+    if (test && test < normal && ownlineCardCharge(test, this.wechatPayFeeRate()).chargedMinor >= STRIPE_MIN_AMOUNT_MINOR) {
+      return test;
+    }
+    return normal;
   }
 
   async overview(userId: string, siteScope: OwnlineScope, userScope: UserShopScope): Promise<OwnlineRechargeOverview> {

@@ -22,7 +22,7 @@ Future<void> openTopUp(BuildContext context, AppState s) {
   return Navigator.of(context).push(ZoomRoute<void>(builder: (_) => TopUpPage(state: s)));
 }
 
-/// Top-up: USDT (in-app address & QR) or Stripe card (external secure checkout + instant check on app resume).
+/// Top-up: USDT (in-app address & QR), Stripe card, or Stripe WeChat Pay (external secure checkout + instant check on app resume).
 class TopUpPage extends StatefulWidget {
   const TopUpPage({super.key, required this.state});
   final AppState state;
@@ -34,7 +34,7 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
   RechargeOverview? _ov;
   String? _err;
   int? _amount;
-  bool _stripe = false;
+  TopUpMethod _method = TopUpMethod.usdt;
   final _custom = TextEditingController();
   bool _busy = false;
   bool _checking = false;
@@ -46,9 +46,22 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
   RechargeOrder? _resume;
 
   /// The key of a create request whose answer was lost: retrying the same amount & method reuses it.
-  ({int amount, bool stripe, String key})? _try;
+  ({int amount, TopUpMethod method, String key})? _try;
 
-  bool get _useStripe => _stripe && (_ov?.stripeAvailable == true);
+  TopUpMethod get _payWith {
+    final ov = _ov;
+    if (_method == TopUpMethod.wechatPay && ov?.wechatPayAvailable == true) return TopUpMethod.wechatPay;
+    if (_method == TopUpMethod.card && ov?.stripeAvailable == true) return TopUpMethod.card;
+    return TopUpMethod.usdt;
+  }
+
+  static String _methodTag(TopUpMethod m) => switch (m) {
+        TopUpMethod.usdt => 'usdt',
+        TopUpMethod.card => 'stripe',
+        TopUpMethod.wechatPay => 'wechat_pay',
+      };
+
+  static String _orderMethodTag(RechargeOrder o) => o.isWechatPay ? 'wechat_pay' : o.isStripe ? 'stripe' : 'usdt';
 
   @override
   void initState() {
@@ -91,20 +104,21 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
     }
   }
 
-  void _switchMethod(bool stripe) {
-    if (_busy || _stripe == stripe) return;
+  void _switchMethod(TopUpMethod next) {
+    if (_busy || _method == next) return;
     HapticFeedback.selectionClick();
-    Track.event('topup_method_select', {'method': stripe ? 'stripe' : 'usdt'});
+    Track.event('topup_method_select', {'method': _methodTag(next)});
     final ov = _ov;
     setState(() {
-      _stripe = stripe;
+      _method = next;
       _err = null;
-      if (stripe && ov != null) {
+      if (next != TopUpMethod.usdt && ov != null) {
+        final minMinor = ov.minMinorFor(next);
         final cur = _chosen;
-        if (cur == null || cur < ov.stripeMinMinor) {
+        if (cur == null || cur < minMinor) {
           _custom.clear();
-          final validPreset = ov.presets.where((p) => p >= ov.stripeMinMinor);
-          _amount = validPreset.isNotEmpty ? validPreset.first : ov.stripeMinMinor;
+          final validPreset = ov.presets.where((p) => p >= minMinor);
+          _amount = validPreset.isNotEmpty ? validPreset.first : minMinor;
         }
       }
     });
@@ -114,8 +128,8 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
     _poll?.cancel();
     _clock?.cancel();
     setState(() {
-      // Keep the server's already-paid confirmation across stale or failed refreshes of this order.
-      _paymentSeen = o != null && (paymentSeen || (_order?.id == o.id && _paymentSeen));
+      // Keep the server's already-paid confirmation across stale or failed refreshes, unless the order failed.
+      _paymentSeen = o != null && !o.failed && (paymentSeen || (_order?.id == o.id && _paymentSeen));
       _order = o;
       _resume = null;
     });
@@ -151,16 +165,20 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
 
   Future<void> _create() async {
     final ov = _ov, a = _chosen;
-    final useStripe = _useStripe;
+    final method = _payWith;
+    final isStripeMethod = method != TopUpMethod.usdt;
     if (ov == null || a == null || _busy) return;
-    final minMinor = useStripe ? math.max(ov.min, ov.stripeMinMinor) : ov.min;
-    if (a < minMinor || a > ov.max) {
+    final minMinor = ov.minMinorFor(method);
+    final quote = ov.quoteFor(method, a);
+    if (a < minMinor || a > ov.max || (isStripeMethod && (quote?.chargedMinor ?? a) < 50)) {
       if (a < minMinor) {
-        Track.event('topup_min_blocked', {'method': useStripe ? 'stripe' : 'usdt', 'amount': a, 'min': minMinor});
+        Track.event('topup_min_blocked', {'method': _methodTag(method), 'amount': a, 'min': minMinor});
       }
-      setState(() => _err = useStripe && a < ov.stripeMinMinor
-          ? L('银行卡最低充值 ${usd(ov.stripeMinMinor)}', 'Card top-ups start at ${usd(ov.stripeMinMinor)}')
-          : L('金额要在 ${ov.amount(minMinor)} 到 ${ov.amount(ov.max)} 之间', 'Amount must be between ${ov.amount(minMinor)} and ${ov.amount(ov.max)}'));
+      setState(() => _err = method == TopUpMethod.wechatPay && a < ov.wechatPayMinMinor
+          ? L('微信支付最低充值 ${usd(ov.wechatPayMinMinor)}', 'WeChat Pay top-ups start at ${usd(ov.wechatPayMinMinor)}')
+          : method == TopUpMethod.card && a < ov.stripeMinMinor
+              ? L('银行卡最低充值 ${usd(ov.stripeMinMinor)}', 'Card top-ups start at ${usd(ov.stripeMinMinor)}')
+              : L('金额要在 ${ov.amount(minMinor)} 到 ${ov.amount(ov.max)} 之间', 'Amount must be between ${ov.amount(minMinor)} and ${ov.amount(ov.max)}'));
       return;
     }
     // OwnLine accepts whole USD amounts and may also advertise a fractional test preset.
@@ -173,21 +191,21 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
       _busy = true;
       _err = null;
     });
-    final key = (_try?.amount == a && _try?.stripe == useStripe) ? _try!.key : uuid4();
-    _try = (amount: a, stripe: useStripe, key: key);
-    Track.event('topup_submit', {'method': useStripe ? 'stripe' : 'usdt', 'amount': a, 'preset': _custom.text.trim().isEmpty});
+    final key = (_try?.amount == a && _try?.method == method) ? _try!.key : uuid4();
+    _try = (amount: a, method: method, key: key);
+    Track.event('topup_submit', {'method': _methodTag(method), 'amount': a, 'preset': _custom.text.trim().isEmpty});
     try {
-      final o = await widget.state.api.createRecharge(a, key, stripe: useStripe);
+      final o = await widget.state.api.createRecharge(a, key, method: method);
       _try = null;
       if (!o.done) HapticFeedback.mediumImpact();
       if (!mounted) return;
       _show(o);
       if (o.address == null && o.redirectUrl != null) {
-        Track.event('topup_external_open', {'method': o.isStripe ? 'stripe' : 'usdt', 'amount': a});
+        Track.event('topup_external_open', {'method': _orderMethodTag(o), 'amount': a});
         await launchUrl(Uri.parse(o.redirectUrl!), mode: LaunchMode.externalApplication);
       }
     } catch (e) {
-      Track.event('topup_fail', {'method': useStripe ? 'stripe' : 'usdt', 'reason': e is ApiError ? e.code : 'ERROR'});
+      Track.event('topup_fail', {'method': _methodTag(method), 'reason': e is ApiError ? e.code : 'ERROR'});
       // A refusal means no order was opened; a lost answer keeps the key for the retry.
       final lost = e is! ApiError || e.status == 0 || e.status >= 500;
       if (!lost) _try = null;
@@ -209,9 +227,11 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
         backgroundColor: C.sheet,
         title: Text(L('取消这笔充值？', 'Cancel this top-up?'), style: ts(18, w: FontWeight.w800)),
         content: Text(
-          o.isStripe
-              ? L('取消后这笔银行卡付款链接会立即关闭；如果刚刚已经付完，系统确认后仍会自动入账。', 'Cancelling closes this card payment link right away. If you just paid, it will still be credited once confirmed.')
-              : L('取消后请不要再往这个地址转账。万一已经转了，系统确认后仍会自动入账。', 'After cancelling, don\'t send to this address. If you already did, it will still be credited once confirmed.'),
+          o.isWechatPay
+              ? L('取消后这笔微信支付链接会立即关闭；如果刚刚已经付完，系统确认后仍会自动入账。', 'Cancelling closes this WeChat Pay link right away. If you just paid, it will still be credited once confirmed.')
+              : o.isStripe
+                  ? L('取消后这笔银行卡付款链接会立即关闭；如果刚刚已经付完，系统确认后仍会自动入账。', 'Cancelling closes this card payment link right away. If you just paid, it will still be credited once confirmed.')
+                  : L('取消后请不要再往这个地址转账。万一已经转了，系统确认后仍会自动入账。', 'After cancelling, don\'t send to this address. If you already did, it will still be credited once confirmed.'),
           style: ts(14, w: FontWeight.w500, h: 1.6),
         ),
         actions: [
@@ -232,7 +252,7 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
         return;
       }
       HapticFeedback.mediumImpact();
-      Track.event('topup_cancel', {'method': o.isStripe ? 'stripe' : 'usdt', 'amount': o.points});
+      Track.event('topup_cancel', {'method': _orderMethodTag(o), 'amount': o.points});
       _show(null);
       Island.show(IslandSize.mid, Center(child: Text(L('订单已取消', 'Order cancelled'), style: ts(13, c: Colors.white))), hold: const Duration(milliseconds: 1600));
     } catch (e) {
@@ -264,7 +284,7 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
       if (!mounted || !identical(_order, o)) return;
       if (fromResume) {
         Track.event('topup_resume_check', {
-          'method': o.isStripe ? 'stripe' : 'usdt',
+          'method': _orderMethodTag(o),
           'status': n.done ? 'paid' : n.failed ? 'failed' : 'pending',
         });
       }
@@ -323,32 +343,42 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
   String _resumeSummary(RechargeOrder open) {
     if (open.isStripe) {
       final paid = open.cardFee != null ? usd(open.cardFee!.chargedMinor) : usd(open.points);
-      return '${L('银行卡', 'Card')} $paid（${L('到账', 'credited')} ${usd(open.points)}） · ${L('订单号', 'Order')} ${open.orderNumber}';
+      final label = open.isWechatPay ? L('微信支付', 'WeChat Pay') : L('银行卡', 'Card');
+      return '$label $paid（${L('到账', 'credited')} ${usd(open.points)}） · ${L('订单号', 'Order')} ${open.orderNumber}';
     }
     return '${open.amount != null ? '${open.amount} ${open.token ?? 'USDT'}' : usd(open.points)} · ${L('订单号', 'Order')} ${open.orderNumber}';
   }
 
-  Widget _methodPill({required bool active, required IconData icon, required String title, required String sub, required VoidCallback onTap}) {
+  Widget _methodPill({required bool active, required IconData icon, Color? accent, required String title, required String sub, required VoidCallback onTap, bool compact = false}) {
+    final iconColor = active ? C.onInk : (accent ?? C.ink);
     return Expanded(
       child: Press(
         onTap: onTap,
         child: AnimatedContainer(
           duration: M.fast,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: EdgeInsets.symmetric(horizontal: compact ? 10 : 14, vertical: compact ? 12 : 12),
           decoration: BoxDecoration(
             color: active ? C.ink : C.surface,
             borderRadius: BorderRadius.circular(18),
           ),
-          child: Row(children: [
-            Icon(icon, size: 20, color: active ? C.onInk : C.ink),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, style: ts(14.5, w: FontWeight.w800, c: active ? C.onInk : C.ink), maxLines: 1, overflow: TextOverflow.ellipsis),
-                Text(sub, style: ts(11, w: FontWeight.w600, c: active ? C.onInkSecondary : C.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
-              ]),
-            ),
-          ]),
+          child: compact
+              ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Icon(icon, size: 20, color: iconColor),
+                  const SizedBox(height: 6),
+                  Text(title, style: ts(13.5, w: FontWeight.w800, c: active ? C.onInk : C.ink), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 1),
+                  Text(sub, style: ts(10.5, w: FontWeight.w600, c: active ? C.onInkSecondary : C.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
+                ])
+              : Row(children: [
+                  Icon(icon, size: 20, color: iconColor),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(title, style: ts(14.5, w: FontWeight.w800, c: active ? C.onInk : C.ink), maxLines: 1, overflow: TextOverflow.ellipsis),
+                      Text(sub, style: ts(11, w: FontWeight.w600, c: active ? C.onInkSecondary : C.muted), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ]),
+                  ),
+                ]),
         ),
       ),
     );
@@ -372,18 +402,25 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
       );
     }
     final open = _resume;
-    final useStripe = _useStripe;
+    final method = _payWith;
+    final isStripeMethod = method != TopUpMethod.usdt;
+    final isWechat = method == TopUpMethod.wechatPay;
     final digits = ov.digits;
     final amountPattern = digits == 0 ? RegExp(r'^\d*$') : RegExp('^\\d*(?:\\.\\d{0,$digits})?\$');
     final chosen = _chosen;
-    final quote = useStripe && chosen != null ? ov.cardQuote(chosen) : null;
-    final belowCardMin = useStripe && chosen != null && chosen < ov.stripeMinMinor;
-    final feeLabel = ov.stripeFeeLabel;
+    final quote = isStripeMethod && chosen != null ? ov.quoteFor(method, chosen) : null;
+    final methodMinMinor = isWechat ? ov.wechatPayMinMinor : ov.stripeMinMinor;
+    final belowMethodMin = isStripeMethod && chosen != null && (chosen < methodMinMinor || (quote?.chargedMinor ?? chosen) < 50);
+    final feeLabel = ov.feeLabelFor(method);
+    final methodCount = 1 + (ov.stripeAvailable ? 1 : 0) + (ov.wechatPayAvailable ? 1 : 0);
 
     final String buttonText;
     if (chosen == null) {
       buttonText = L('选择金额', 'Choose an amount');
-    } else if (useStripe) {
+    } else if (isWechat) {
+      final totalText = quote != null ? usd(quote.chargedMinor) : usd(chosen);
+      buttonText = L('微信支付 $totalText', 'Pay $totalText with WeChat Pay');
+    } else if (method == TopUpMethod.card) {
       final totalText = quote != null ? usd(quote.chargedMinor) : usd(chosen);
       buttonText = L('银行卡支付 $totalText', 'Pay $totalText by card');
     } else {
@@ -428,30 +465,46 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             decoration: BoxDecoration(color: const Color(0x26FFFFFF), borderRadius: BorderRadius.circular(99)),
-            child: Text(useStripe ? L('到账 1:1 美元', '1:1 USD credit') : '1 USDT = \$1', style: ts(12, w: FontWeight.w700, c: Colors.white)),
+            child: Text(isStripeMethod ? L('到账 1:1 美元', '1:1 USD credit') : '1 USDT = \$1', style: ts(12, w: FontWeight.w700, c: Colors.white)),
           ),
         ]),
       ),
-      if (ov.stripeAvailable) ...[
+      if (methodCount > 1) ...[
         const SizedBox(height: 22),
         Padding(padding: const EdgeInsets.only(left: 4), child: Text(L('付款方式', 'Payment method'), style: ts(15, w: FontWeight.w800))),
         const SizedBox(height: 10),
         Row(children: [
           _methodPill(
-            active: !useStripe,
+            active: method == TopUpMethod.usdt,
             icon: Icons.currency_exchange_rounded,
             title: 'USDT',
             sub: L('无通道费', 'No fee'),
-            onTap: () => _switchMethod(false),
+            compact: methodCount == 3,
+            onTap: () => _switchMethod(TopUpMethod.usdt),
           ),
-          const SizedBox(width: 10),
-          _methodPill(
-            active: useStripe,
-            icon: Icons.credit_card_rounded,
-            title: L('银行卡', 'Card'),
-            sub: 'Stripe',
-            onTap: () => _switchMethod(true),
-          ),
+          if (ov.stripeAvailable) ...[
+            const SizedBox(width: 8),
+            _methodPill(
+              active: method == TopUpMethod.card,
+              icon: Icons.credit_card_rounded,
+              title: L('银行卡', 'Card'),
+              sub: 'Visa/Master',
+              compact: methodCount == 3,
+              onTap: () => _switchMethod(TopUpMethod.card),
+            ),
+          ],
+          if (ov.wechatPayAvailable) ...[
+            const SizedBox(width: 8),
+            _methodPill(
+              active: method == TopUpMethod.wechatPay,
+              icon: Icons.qr_code_2_rounded,
+              accent: C.green,
+              title: L('微信支付', 'WeChat'),
+              sub: L('${usd(ov.wechatPayMinMinor).replaceAll('.00', '')} 起充', '${usd(ov.wechatPayMinMinor).replaceAll('.00', '')}+'),
+              compact: methodCount == 3,
+              onTap: () => _switchMethod(TopUpMethod.wechatPay),
+            ),
+          ],
         ]),
       ],
       const SizedBox(height: 22),
@@ -468,7 +521,7 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
         children: [
           for (final p in ov.presets)
             Builder(builder: (_) {
-              final disabled = useStripe && p < ov.stripeMinMinor;
+              final disabled = isStripeMethod && p < methodMinMinor;
               final selected = !disabled && _amount == p && _custom.text.isEmpty;
               return Opacity(
                 opacity: disabled ? 0.42 : 1,
@@ -491,10 +544,10 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
                     ),
                     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                       Text(
-                        useStripe ? '\$${ov.amount(p).replaceAll(RegExp(r'\.0+$'), '')}' : ov.amount(p).replaceAll(RegExp(r'\.0+$'), ''),
+                        isStripeMethod ? '\$${ov.amount(p).replaceAll(RegExp(r'\.0+$'), '')}' : ov.amount(p).replaceAll(RegExp(r'\.0+$'), ''),
                         style: ts(22, w: FontWeight.w800, c: selected ? C.onInk : C.ink),
                       ),
-                      Text(useStripe ? L('到账', 'Credit') : 'USDT', style: ts(11, w: FontWeight.w700, c: selected ? C.onInkSecondary : C.muted)),
+                      Text(isStripeMethod ? L('到账', 'Credit') : 'USDT', style: ts(11, w: FontWeight.w700, c: selected ? C.onInkSecondary : C.muted)),
                     ]),
                   ),
                 ),
@@ -513,11 +566,11 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
         style: ts(16, w: FontWeight.w700),
         onChanged: (_) => setState(() => _err = null),
         decoration: InputDecoration(
-          hintText: useStripe
-              ? L('输入整数美元（${usd(ov.stripeMinMinor)} 起充）', 'Enter whole USD (min ${usd(ov.stripeMinMinor)})')
+          hintText: isStripeMethod
+              ? L('输入整数美元（${usd(methodMinMinor)} 起充）', 'Enter whole USD (min ${usd(methodMinMinor)})')
               : L('输入整数金额', 'Enter a whole dollar amount'),
           hintStyle: ts(14.5, w: FontWeight.w500, c: C.muted),
-          suffixText: useStripe ? 'USD' : 'USDT',
+          suffixText: isStripeMethod ? 'USD' : 'USDT',
           filled: true,
           fillColor: C.surface,
           contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
@@ -525,20 +578,25 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
           focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide(color: C.ink, width: 1.6)),
         ),
       ),
-      if (useStripe) ...[
+      if (isStripeMethod) ...[
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(15),
           decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(18)),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            if (quote != null && !belowCardMin) ...[
+            if (quote != null && !belowMethodMin) ...[
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 Text(L('到账余额', 'Credited'), style: ts(13, w: FontWeight.w600, c: C.muted)),
                 Text(usd(quote.creditMinor), style: ts(14, w: FontWeight.w800)),
               ]),
               const SizedBox(height: 6),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Text(L('银行卡通道费${feeLabel != null ? '（$feeLabel）' : ''}', 'Card fee${feeLabel != null ? ' ($feeLabel)' : ''}'), style: ts(13, w: FontWeight.w600, c: C.muted)),
+                Text(
+                  isWechat
+                      ? L('微信支付通道费${feeLabel != null ? '（$feeLabel）' : ''}', 'WeChat Pay fee${feeLabel != null ? ' ($feeLabel)' : ''}')
+                      : L('银行卡通道费${feeLabel != null ? '（$feeLabel）' : ''}', 'Card fee${feeLabel != null ? ' ($feeLabel)' : ''}'),
+                  style: ts(13, w: FontWeight.w600, c: C.muted),
+                ),
                 Text(usd(quote.feeMinor), style: ts(14, w: FontWeight.w700, c: C.muted)),
               ]),
               Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Divider(height: 1, color: C.line)),
@@ -549,10 +607,14 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
               const SizedBox(height: 8),
             ],
             Text(
-              belowCardMin
-                  ? L('银行卡最低充值 ${usd(ov.stripeMinMinor)}，请选择或输入不低于 ${usd(ov.stripeMinMinor)} 的金额。', 'Card top-ups start at ${usd(ov.stripeMinMinor)}.')
-                  : L('将在手机浏览器打开 Stripe 安全收银台付款，付完切回 App 自动到账；USDT 付款无通道费。', 'Opens Stripe secure checkout in your browser; switch back to the app after paying to see your updated balance.'),
-              style: ts(12.5, w: FontWeight.w500, c: belowCardMin ? C.amber : C.muted, h: 1.5),
+              belowMethodMin
+                  ? (isWechat
+                      ? L('微信支付最低充值 ${usd(ov.wechatPayMinMinor)}，请选择或输入不低于 ${usd(ov.wechatPayMinMinor)} 的金额。', 'WeChat Pay top-ups start at ${usd(ov.wechatPayMinMinor)}.')
+                      : L('银行卡最低充值 ${usd(ov.stripeMinMinor)}，请选择或输入不低于 ${usd(ov.stripeMinMinor)} 的金额。', 'Card top-ups start at ${usd(ov.stripeMinMinor)}.'))
+                  : (isWechat
+                      ? L('将在手机浏览器打开 Stripe 微信支付页，扫码付完切回 App 自动到账；微信将按实时汇率折算人民币扣款。', 'Opens Stripe WeChat Pay in your browser; switch back to the app after paying. WeChat converts USD to CNY at checkout.')
+                      : L('将在手机浏览器打开 Stripe 安全收银台付款，付完切回 App 自动到账；USDT 付款无通道费。', 'Opens Stripe secure checkout in your browser; switch back to the app after paying to see your updated balance.')),
+              style: ts(12.5, w: FontWeight.w500, c: belowMethodMin ? C.amber : C.muted, h: 1.5),
             ),
           ]),
         ),
@@ -560,9 +622,9 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
       if (_err != null) Padding(padding: const EdgeInsets.only(top: 12, left: 4), child: Text(_err!, style: ts(13.5, w: FontWeight.w600, c: C.red))),
       const SizedBox(height: 22),
       Opacity(
-        opacity: (chosen == null || belowCardMin) ? 0.5 : 1,
+        opacity: (chosen == null || belowMethodMin) ? 0.5 : 1,
         child: Press(
-          onTap: (chosen == null || belowCardMin) ? () {} : _create,
+          onTap: (chosen == null || belowMethodMin) ? () {} : _create,
           child: Container(
             height: 58,
             alignment: Alignment.center,
@@ -676,14 +738,20 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    o.isStripe ? L('请在浏览器完成银行卡付款', 'Complete card payment in browser') : L('已在浏览器打开付款页', 'Payment page opened in browser'),
+                    o.isWechatPay
+                        ? L('请在浏览器完成微信支付', 'Complete WeChat Pay in browser')
+                        : o.isStripe
+                            ? L('请在浏览器完成银行卡付款', 'Complete card payment in browser')
+                            : L('已在浏览器打开付款页', 'Payment page opened in browser'),
                     style: ts(17, w: FontWeight.w800),
                   ),
                 ),
               ]),
               const SizedBox(height: 8),
               Text(
-                L('在 Stripe 收银台付款后切回 App，余额会自动刷新。', 'Finish paying on Stripe Checkout, then return here — your balance updates automatically.'),
+                o.isWechatPay
+                    ? L('在浏览器扫码完成微信支付后切回 App，余额会自动刷新。', 'Finish scanning WeChat Pay in your browser, then return here — your balance updates automatically.')
+                    : L('在 Stripe 收银台付款后切回 App，余额会自动刷新。', 'Finish paying on Stripe Checkout, then return here — your balance updates automatically.'),
                 style: ts(14, w: FontWeight.w500, c: C.muted, h: 1.55),
               ),
               if (o.cardFee != null) ...[
@@ -694,7 +762,7 @@ class _TopUpPageState extends State<TopUpPage> with WidgetsBindingObserver {
                 ]),
                 const SizedBox(height: 6),
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  Text(L('到账余额（通道费 ${usd(o.cardFee!.feeMinor)}）', 'Credited (${usd(o.cardFee!.feeMinor)} card fee)'), style: ts(13, w: FontWeight.w500, c: C.muted)),
+                  Text(L('到账余额（通道费 ${usd(o.cardFee!.feeMinor)}）', 'Credited (${usd(o.cardFee!.feeMinor)} processing fee)'), style: ts(13, w: FontWeight.w500, c: C.muted)),
                   Text(usd(o.points), style: ts(14.5, w: FontWeight.w700)),
                 ]),
               ],

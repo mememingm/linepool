@@ -304,6 +304,8 @@ class CardCharge {
       );
 }
 
+enum TopUpMethod { usdt, card, wechatPay }
+
 class RechargeOverview {
   RechargeOverview(
     this.enabled,
@@ -318,15 +320,20 @@ class RechargeOverview {
     this.stripePercentBps,
     this.stripeFixedMinor,
     this.stripeMinMinor = 1000,
+    this.wechatPayAvailable = false,
+    this.wechatPayPercentBps,
+    this.wechatPayFixedMinor,
+    this.wechatPayMinMinor = 500,
   });
-  final bool enabled, mock, stripeAvailable;
-  final int balance, digits, min, max, stripeMinMinor;
-  final int? stripePercentBps, stripeFixedMinor;
+  final bool enabled, mock, stripeAvailable, wechatPayAvailable;
+  final int balance, digits, min, max, stripeMinMinor, wechatPayMinMinor;
+  final int? stripePercentBps, stripeFixedMinor, wechatPayPercentBps, wechatPayFixedMinor;
   final String currency;
   final List<int> presets;
   factory RechargeOverview.fromJson(Map<String, dynamic> j) {
     final r = j['rules'] as Map<String, dynamic>?;
     final sf = j['stripeFee'] as Map<String, dynamic>?;
+    final wf = j['wechatPayFee'] as Map<String, dynamic>?;
     return RechargeOverview(
       j['enabled'] == true && r != null && r['enabled'] != false,
       (j['pointsBalance'] as num?)?.toInt() ?? 0,
@@ -340,13 +347,15 @@ class RechargeOverview {
       stripePercentBps: (sf?['percentBps'] as num?)?.toInt(),
       stripeFixedMinor: (sf?['fixedMinor'] as num?)?.toInt(),
       stripeMinMinor: math.max((j['stripeMinMinor'] as num?)?.toInt() ?? 1000, 50),
+      wechatPayAvailable: j['wechatPayAvailable'] == true,
+      wechatPayPercentBps: (wf?['percentBps'] as num?)?.toInt() ?? (sf?['percentBps'] as num?)?.toInt(),
+      wechatPayFixedMinor: (wf?['fixedMinor'] as num?)?.toInt() ?? (sf?['fixedMinor'] as num?)?.toInt(),
+      wechatPayMinMinor: math.max((j['wechatPayMinMinor'] as num?)?.toInt() ?? 500, 1),
     );
   }
 
-  /// Exact integer gross-up matching ownlineCardCharge in @linepool/contracts/ownline.
-  CardCharge? cardQuote(int creditMinor) {
-    final bps = stripePercentBps, fixed = stripeFixedMinor;
-    if (!stripeAvailable || bps == null || fixed == null || creditMinor <= 0 || bps >= 10000) return null;
+  static CardCharge? _stripeQuote(int creditMinor, int? bps, int? fixed) {
+    if (bps == null || fixed == null || creditMinor <= 0 || bps >= 10000) return null;
     final numerator = (creditMinor + fixed) * 10000;
     final denominator = 10000 - bps;
     final floor = numerator ~/ denominator;
@@ -354,12 +363,33 @@ class RechargeOverview {
     return CardCharge(creditMinor, charged - creditMinor, charged);
   }
 
-  String? get stripeFeeLabel {
-    final bps = stripePercentBps, fixed = stripeFixedMinor;
+  static String? _feeLabel(int? bps, int? fixed) {
     if (bps == null || fixed == null) return null;
     final pct = (bps / 100).toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
     return fixed > 0 ? '$pct% + ${usd(fixed)}' : '$pct%';
   }
+
+  /// Exact integer gross-up matching ownlineCardCharge in @linepool/contracts/ownline.
+  CardCharge? cardQuote(int creditMinor) => stripeAvailable ? _stripeQuote(creditMinor, stripePercentBps, stripeFixedMinor) : null;
+  CardCharge? wechatPayQuote(int creditMinor) => wechatPayAvailable ? _stripeQuote(creditMinor, wechatPayPercentBps, wechatPayFixedMinor) : null;
+  CardCharge? quoteFor(TopUpMethod method, int creditMinor) => switch (method) {
+        TopUpMethod.card => cardQuote(creditMinor),
+        TopUpMethod.wechatPay => wechatPayQuote(creditMinor),
+        TopUpMethod.usdt => null,
+      };
+
+  String? get stripeFeeLabel => _feeLabel(stripePercentBps, stripeFixedMinor);
+  String? get wechatPayFeeLabel => _feeLabel(wechatPayPercentBps, wechatPayFixedMinor);
+  String? feeLabelFor(TopUpMethod method) => switch (method) {
+        TopUpMethod.card => stripeFeeLabel,
+        TopUpMethod.wechatPay => wechatPayFeeLabel,
+        TopUpMethod.usdt => null,
+      };
+  int minMinorFor(TopUpMethod method) => switch (method) {
+        TopUpMethod.card => math.max(min, stripeMinMinor),
+        TopUpMethod.wechatPay => math.max(min, wechatPayMinMinor),
+        TopUpMethod.usdt => min,
+      };
 
   /// Amount in the recharge currency, e.g. "10.00".
   String amount(int minor) => (minor / math.pow(10, digits)).toStringAsFixed(digits);
@@ -367,13 +397,14 @@ class RechargeOverview {
 
 class RechargeOrder {
   RechargeOrder(this.id, this.orderNumber, this.status, this.points, this.redirectUrl, this.network, this.token, this.address, this.amount, this.expiresAt,
-      [this.providerState, this.paymentMethod, this.cardFee]);
+      [this.providerState, this.paymentMethod, this.cardFee, this.stripeMethod]);
   final String id, orderNumber, status;
   final int points;
-  final String? redirectUrl, network, token, address, amount, providerState, paymentMethod;
+  final String? redirectUrl, network, token, address, amount, providerState, paymentMethod, stripeMethod;
   final CardCharge? cardFee;
   final DateTime? expiresAt;
   bool get isStripe => paymentMethod == 'STRIPE';
+  bool get isWechatPay => isStripe && stripeMethod == 'wechat_pay';
   bool get done => status == 'SUCCEEDED' || status == 'PAID';
   bool get failed => status == 'FAILED' || status == 'EXPIRED' || status == 'CANCELLED';
 
@@ -399,6 +430,7 @@ class RechargeOrder {
       j['providerState'] as String?,
       j['paymentMethod'] as String?,
       cf is Map<String, dynamic> ? CardCharge.fromJson(cf) : null,
+      j['stripeMethod'] as String?,
     );
   }
 }

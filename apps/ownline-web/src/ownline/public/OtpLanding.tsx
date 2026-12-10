@@ -59,7 +59,7 @@ export default function OtpLanding() {
     ? (overview.data?.wechatPayFee ?? overview.data?.stripeFee ?? null)
     : payWith === 'STRIPE' ? (overview.data?.stripeFee ?? null) : null;
   const cardMinMinor = Math.max(overview.data?.stripeMinMinor ?? CARD_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
-  const wechatMinMinor = Math.max(overview.data?.wechatPayMinMinor ?? WECHAT_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
+  const wechatMinMinor = Math.max(overview.data?.wechatPayMinMinor ?? WECHAT_MIN_CREDIT_MINOR, 1);
   const activeMinMinor = payWith === 'WECHAT_PAY' ? wechatMinMinor : cardMinMinor;
   const items = platforms.data?.items ?? [];
   const shown = useMemo(() => {

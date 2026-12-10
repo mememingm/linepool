@@ -52,7 +52,7 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
   const wechatRate = wechatPayAvailable ? overview.data?.wechatPayFee ?? overview.data?.stripeFee ?? null : null;
   const activeRate = payWith === 'WECHAT_PAY' ? wechatRate : payWith === 'STRIPE' ? cardRate : null;
   const cardMinMinor = Math.max(overview.data?.stripeMinMinor ?? CARD_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
-  const wechatMinMinor = Math.max(overview.data?.wechatPayMinMinor ?? WECHAT_MIN_CREDIT_MINOR, STRIPE_MIN_MINOR);
+  const wechatMinMinor = Math.max(overview.data?.wechatPayMinMinor ?? WECHAT_MIN_CREDIT_MINOR, 1);
   const activeMinMinor = payWith === 'WECHAT_PAY' ? wechatMinMinor : cardMinMinor;
   const [selected, setSelected] = useState<number | null>(null);
   const quote = isStripeMethod && activeRate && selected !== null && selected > 0
