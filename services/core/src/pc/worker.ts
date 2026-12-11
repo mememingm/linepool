@@ -394,6 +394,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
           await client.query('RELEASE SAVEPOINT pc_persist_resource');
         } catch (error) {
           await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource');
+          await client.query('RELEASE SAVEPOINT pc_persist_resource');
           const message = error instanceof Error ? error.message : '';
           if (message === 'PC_RESOURCE_ACCOUNT_CONFLICT' || message === 'PC_PHONE_ACCOUNT_CONFLICT') {
             const conflictId = await this.recordAccountConflict(client, connection, source, message);
@@ -537,8 +538,19 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       // with a one-millisecond overlap so strict createdAfter filtering cannot drop timestamp ties.
       const createdAfter = checkpoint.scan?.createdAfter ?? (checkpoint.completedThrough
         ? new Date(Date.parse(checkpoint.completedThrough) - 1).toISOString() : initialFloor);
-      const result = await this.http.messages(connection.access_token!, {
-        ...(checkpoint.scan ? { cursor: checkpoint.scan.cursor } : {}), ...(createdAfter ? { createdAfter } : {}) });
+      let result: Awaited<ReturnType<PcHttpProvider['messages']>>;
+      try {
+        result = await this.http.messages(connection.access_token!, {
+          ...(checkpoint.scan ? { cursor: checkpoint.scan.cursor } : {}), ...(createdAfter ? { createdAfter } : {}) });
+      } catch (failure) {
+        if (checkpoint.scan && failure instanceof PcHttpFailure && failure.reason === 'CURSOR_INVALID') {
+          console.warn('PC message scan cursor invalidated upstream; resetting scan cursor while preserving completedThrough',
+            JSON.stringify({ connectionId: connection.id, completedThrough: checkpoint.completedThrough }));
+          await this.persistCheckpoint(connection, { ...checkpoint, scan: null }, 'MESSAGE_CURSOR_RESET');
+          return 'MESSAGE_CURSOR_RESET';
+        }
+        throw failure;
+      }
       // A message without upstreamCreatedAt is still routed; the helper only keeps it out of the next time boundary.
       for (const message of result.messages) await this.routeMessage(connection, message);
       const advanced = advanceMessageCheckpoint(checkpoint, result.messages, result.page, cursors, createdAfter);
@@ -602,8 +614,16 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         'SELECT id,upstream_account_id,region_id FROM phone_numbers WHERE phone_number=$1 FOR UPDATE', [source.phone_number])).rows[0];
       if (!existing || existing.upstream_account_id !== account.id || existing.region_id !== source.region_id) throw new Error('PC_PHONE_ACCOUNT_CONFLICT');
       numberId = existing.id;
-      await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
-        VALUES($1,$2,$3,$4)`, [account.provider, source.external_number_id, numberId, source.external_project_id]);
+      const { rows: [existingBinding] } = await client.query<{ external_number_id: string }>(
+        'SELECT external_number_id FROM provider_resource_bindings WHERE provider=$1 AND number_id=$2 FOR UPDATE',
+        [account.provider, numberId]);
+      if (existingBinding && existingBinding.external_number_id !== source.external_number_id) {
+        throw new Error('PC_PHONE_ACCOUNT_CONFLICT');
+      }
+      if (!existingBinding) {
+        await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
+          VALUES($1,$2,$3,$4)`, [account.provider, source.external_number_id, numberId, source.external_project_id]);
+      }
     }
     // Most snapshots change nothing; skip the write (and its row version / WAL) unless a synced field differs.
     await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
@@ -616,7 +636,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         VALUES($1,$2,$3,$4,$5) ON CONFLICT(number_id,platform_id) DO UPDATE SET is_available=EXCLUDED.is_available,synced_at=now()`,
       [numberId, source.platform_id, account.provider, source.external_project_id, available]);
     }
-    await client.query(`UPDATE pc_connection_issues SET resolved_at=now() WHERE connection_id=$1 AND number_id=$2 AND resolved_at IS NULL`, [account.id, numberId]);
+    await client.query(`UPDATE pc_connection_issues SET resolved_at=now() WHERE connection_id=$1 AND number_id=$2 AND kind<>'ACCOUNT_CONFLICT' AND resolved_at IS NULL`, [account.id, numberId]);
     if (!available) {
       await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind) VALUES($1,$2,$3)
         ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL`,
