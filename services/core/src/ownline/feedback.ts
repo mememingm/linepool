@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { Database } from '../database.js';
+import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { ownlineCursor, ownlinePage } from './messaging-access.js';
 
@@ -33,11 +34,23 @@ const DAILY_LIMIT = 10;
 
 @Injectable()
 export class OwnlineFeedback {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   async send(userId: string, input: FeedbackInput) {
+    const isDuplex = this.environment.siteId === 'duplex';
+    const teamClause = isDuplex
+      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id)'
+      : '';
     return this.db.transaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline:feedback:${userId}`]);
+      const { rows: [buyer] } = await client.query<{ ok: boolean }>(
+        `SELECT (auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL AND account_status='ACTIVE'${teamClause}) AS ok
+         FROM users WHERE id=$1`,
+        [userId],
+      );
+      if (!buyer?.ok) {
+        throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Feedback is available to official buyer accounts only');
+      }
       const { rows: [count] } = await client.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM ownline_feedback WHERE user_id=$1 AND created_at>statement_timestamp()-interval '24 hours'`, [userId]);
       if ((count?.n ?? 0) >= DAILY_LIMIT) throw new ApiFailure(429, 'FEEDBACK_TOO_MANY', 'Too much feedback today; please try again tomorrow');

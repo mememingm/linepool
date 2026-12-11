@@ -8,8 +8,9 @@ import {
   ownlineAdminOverviewQuerySchema, ownlineAdminOverviewSchema, ownlineAdminOverviewSeriesSchema,
   ownlineAdminRehomeNumberInputSchema, ownlineAdminSwapNumberInputSchema, ownlineAdminTerminateRefundInputSchema,
   ownlineAdminUserStatusInputSchema, ownlineAdminUsersQuerySchema, ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
-  type DuplexCapabilityCode, type OwnlineAdminAuditPage, type OwnlineAdminNumber, type OwnlineAdminOverview,
-  type OwnlineAdminOverviewSeries, type OwnlineAdminRehomeNumberResult, type OwnlineAdminSwapNumberResult,
+  type DuplexCapabilityCode, type OwnlineAdminAuditPage, type OwnlineAdminB2bFinance, type OwnlineAdminNumber,
+  type OwnlineAdminOverview, type OwnlineAdminOverviewSegment, type OwnlineAdminOverviewSeries,
+  type OwnlineAdminRehomeNumberResult, type OwnlineAdminSwapNumberResult,
   type OwnlineAdminTerminateRefundResult, type OwnlineAdminUserStatusResult, type OwnlineNumberStatus,
   type OwnlineUpstreamHealth,
 } from '@linepool/contracts/ownline';
@@ -20,6 +21,7 @@ import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import { adjustPoints, compensatePoints, lockPointAccount, refundOrderPoints } from '../points-wallet.js';
 import { DuplexVoiceService } from '../duplex/voice.js';
+import { suspendBossTeam, type SuspendBossTeamResult } from '../duplex/team.js';
 import { lockOwnlineNumber, shopHasPlanSql } from './commerce-common.js';
 import { forwardEnqueueFailed } from './delivery.js';
 import { addBonus } from './funding.js';
@@ -45,7 +47,8 @@ type NumberPageRow = PageRow & {
   phone_number: string; area: string | null; status: OwnlineNumberStatus; shop: string | null; shop_id: string | null;
   connection_id: string;
   owner_public_no: string | number | null; owner_display_name: string | null;
-  lease_id: string | null; lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
+  lease_id: string | null; lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
+  lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
   source_missing: boolean; resource_status: string; manual_hold: boolean; hold_reason: string | null;
   resource_expires_at: Date | null; open_issue_count: number; has_conflict: boolean;
   capability_tier: DuplexCapabilityCode | null; sip_revoked_at: Date | null; sip_revoke_pending: boolean;
@@ -68,6 +71,7 @@ type OverviewDailyRow = {
   day: string;
   orders: number; rentals: number; renewals: number; otp: number; hold_extends: number; packs: number;
   cash_spent: string | number; cash_spent_orders: number; bonus_spent: string | number;
+  entitlement_spent: string | number; entitlement_orders: number;
   recharge_count: number; cash_recharged: string | number; usdt_points: string | number;
   stripe_points: string | number; stripe_fee_minor: string | number;
   bonus_granted: string | number;
@@ -80,7 +84,8 @@ type NumberViewRow = {
   id: string; phone_number: string; area: string | null; status: OwnlineNumberStatus; shop: string | null; shop_id: string | null;
   connection_id: string;
   owner_public_no: string | number | null; owner_display_name: string | null;
-  lease_id: string | null; lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
+  lease_id: string | null; lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
+  lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
   source_missing: boolean; resource_status: string; manual_hold: boolean; hold_reason: string | null;
   resource_expires_at: Date | null; open_issue_count: number; has_conflict: boolean;
   capability_tier: DuplexCapabilityCode | null; sip_revoked_at: Date | null; sip_revoke_pending: boolean;
@@ -93,11 +98,15 @@ function toInt(value: string | number | null | undefined): number {
 
 function buildOwnlineNumberRows(isDuplex: boolean) {
   const duplexCols = isDuplex
-    ? `, CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN lease.capability_tier END AS capability_tier,
+    ? `, CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN lease.lease_source END AS lease_source,
+       CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN lease.capability_tier END AS capability_tier,
        CASE WHEN lease.id IS NOT NULL THEN lease.sip_revoked_at END AS sip_revoked_at,
-       EXISTS(SELECT 1 FROM ownline_leases sl WHERE sl.number_id=n.id AND sl.status IN ('HELD','RELEASED')
-         AND sl.expires_at<=now() AND (sl.sip_revoked_at IS NULL OR sl.sip_revoked_at<sl.expires_at)) AS sip_revoke_pending`
-    : `, NULL::text AS capability_tier, NULL::timestamptz AS sip_revoked_at, false AS sip_revoke_pending`;
+       EXISTS(SELECT 1 FROM ownline_leases sl WHERE sl.number_id=n.id AND (
+         (sl.status='RELEASED' AND (sl.sip_revoked_at IS NULL OR sl.sip_revoked_at<LEAST(sl.expires_at,COALESCE(sl.released_at,sl.expires_at))))
+         OR (sl.status='HELD' AND sl.expires_at<=now() AND (sl.sip_revoked_at IS NULL OR sl.sip_revoked_at<sl.expires_at))
+       )) AS sip_revoke_pending`
+    : `, CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN 'PURCHASE'::text END AS lease_source,
+       NULL::text AS capability_tier, NULL::timestamptz AS sip_revoked_at, false AS sip_revoke_pending`;
   return `WITH ownline_admin_numbers AS (
   SELECT n.id,n.phone_number,substring(n.phone_number FROM 3 FOR 3) AS area,
     n.upstream_account_id AS connection_id,
@@ -122,6 +131,7 @@ function buildOwnlineNumberRows(isDuplex: boolean) {
       ELSE 'UNAVAILABLE'
     END AS status,
     shop.id AS shop_id,
+    shop.kind AS shop_kind,
     CASE WHEN shop.id IS NULL THEN NULL
       WHEN shop.kind='OFFICIAL' THEN '官方店铺'
       ELSE COALESCE(NULLIF(profile.name,''),agent.name) END AS shop,
@@ -190,6 +200,7 @@ function numberView(row: NumberViewRow): OwnlineAdminNumber {
     owner: row.owner_public_no === null || row.owner_display_name === null ? null
       : { publicNo: publicNo(row.owner_public_no), displayName: row.owner_display_name },
     leaseId: row.lease_id,
+    leaseSource: row.lease_source,
     leaseExpiresAt: iso(row.lease_expires_at), releasedAt: iso(row.released_at), relistAvailableAt: iso(row.relist_available_at),
     sourceMissing: row.source_missing,
     resourceStatus: row.resource_status,
@@ -259,15 +270,43 @@ export class OwnlineAdmin {
     return tz;
   }
 
-  private async computeSeries(client: Pick<PoolClient, 'query'>, tz: string, days: number): Promise<OwnlineAdminOverviewSeries> {
+  private async computeSeries(
+    client: Pick<PoolClient, 'query'>,
+    tz: string,
+    days: number,
+    segment: OwnlineAdminOverviewSegment = 'ALL',
+  ): Promise<OwnlineAdminOverviewSeries> {
     const siteId = this.environment.siteId;
+    const effectiveSegment: OwnlineAdminOverviewSegment = this.isDuplex ? segment : 'ALL';
+    const hasEntitlementOrders = this.isDuplex
+      ? Boolean((await client.query<{ exists: boolean }>(
+        `SELECT to_regclass('public.duplex_number_entitlement_orders') IS NOT NULL AS exists`,
+      )).rows[0]?.exists)
+      : false;
+    const userSeg = `(b.segment = 'ALL' OR (b.segment = 'RETAIL' AND u.auth_kind = 'LOCAL') OR (b.segment = 'B2B' AND u.auth_kind = 'PINCLODE'))`;
+    const entitlementCte = hasEntitlementOrders
+      ? `entitlement_daily AS (
+        SELECT (eo.created_at AT TIME ZONE b.tz)::date AS day,
+          COALESCE(sum(eo.total_points), 0)::bigint AS entitlement_spent,
+          count(*) FILTER (WHERE eo.total_points > 0)::int AS entitlement_orders
+        FROM duplex_number_entitlement_orders eo
+        JOIN users u ON u.id = eo.user_id
+        CROSS JOIN bounds b
+        WHERE u.auth_kind = 'PINCLODE'
+          AND b.segment IN ('ALL', 'B2B')
+          AND eo.created_at >= b.start_ts AND eo.created_at < b.end_ts
+        GROUP BY 1
+      ),`
+      : `entitlement_daily AS (
+        SELECT NULL::date AS day, 0::bigint AS entitlement_spent, 0::int AS entitlement_orders WHERE false
+      ),`;
     const baseCte = `WITH params AS (
-        SELECT $1::text AS tz, $2::int AS days, $3::text AS site_id,
+        SELECT $1::text AS tz, $2::int AS days, $3::text AS site_id, $4::text AS segment,
           ((now() AT TIME ZONE $1)::date - ($2::int - 1)) AS start_day,
           (now() AT TIME ZONE $1)::date AS end_day
       ),
       bounds AS (
-        SELECT tz, days, site_id, start_day, end_day,
+        SELECT tz, days, site_id, segment, start_day, end_day,
           (start_day::timestamp AT TIME ZONE tz) AS start_ts,
           ((end_day + 1)::timestamp AT TIME ZONE tz) AS end_ts
         FROM params
@@ -295,13 +334,17 @@ export class OwnlineAdmin {
             CASE WHEN COALESCE(o.request_payload->>'kind', '') = 'TRIAL' THEN 0
               ELSE COALESCE(f.bonus_points, 0) END
           ), 0)::bigint AS bonus_spent
-        FROM orders o CROSS JOIN bounds b
+        FROM orders o
+        JOIN users u ON u.id = o.user_id
+        CROSS JOIN bounds b
         LEFT JOIN ownline_order_funding f ON f.order_id = o.id AND f.released_at IS NULL
         WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = b.site_id
           AND o.fulfillment_status = 'COMPLETED'
+          AND ${userSeg}
           AND o.created_at >= b.start_ts AND o.created_at < b.end_ts
         GROUP BY 1
       ),
+      ${entitlementCte}
       recharge_daily AS (
         SELECT (COALESCE(r.credited_at, r.paid_at, r.created_at) AT TIME ZONE b.tz)::date AS day,
           count(*)::int AS recharge_count,
@@ -318,24 +361,36 @@ export class OwnlineAdmin {
             THEN (r.source_payload->'ownlineRecharge'->'cardFee'->>'feeMinor')::bigint
             ELSE 0 END
           ), 0)::bigint AS stripe_fee_minor
-        FROM recharge_orders r CROSS JOIN bounds b
+        FROM recharge_orders r
+        JOIN users u ON u.id = r.user_id
+        CROSS JOIN bounds b
         WHERE r.sales_storefront_id = b.site_id AND r.status = 'SUCCEEDED'
+          AND ${userSeg}
           AND COALESCE(r.credited_at, r.paid_at, r.created_at) >= b.start_ts
           AND COALESCE(r.credited_at, r.paid_at, r.created_at) < b.end_ts
         GROUP BY 1
       ),
       bonus_grants_raw AS (
         SELECT (g.created_at AT TIME ZONE b.tz)::date AS day, g.points::bigint AS points
-        FROM ownline_campaign_grants g CROSS JOIN bounds b
-        WHERE g.created_at >= b.start_ts AND g.created_at < b.end_ts
+        FROM ownline_campaign_grants g
+        JOIN users u ON u.id = g.user_id
+        CROSS JOIN bounds b
+        WHERE ${userSeg}
+          AND g.created_at >= b.start_ts AND g.created_at < b.end_ts
         UNION ALL
         SELECT (r.redeemed_at AT TIME ZONE b.tz)::date AS day, r.points::bigint AS points
-        FROM ownline_gift_redemptions r CROSS JOIN bounds b
-        WHERE r.redeemed_at >= b.start_ts AND r.redeemed_at < b.end_ts
+        FROM ownline_gift_redemptions r
+        JOIN users u ON u.id = r.user_id
+        CROSS JOIN bounds b
+        WHERE ${userSeg}
+          AND r.redeemed_at >= b.start_ts AND r.redeemed_at < b.end_ts
         UNION ALL
         SELECT (COALESCE(rw.granted_at, rw.created_at) AT TIME ZONE b.tz)::date AS day, rw.points::bigint AS points
-        FROM ownline_referral_rewards rw CROSS JOIN bounds b
+        FROM ownline_referral_rewards rw
+        JOIN users u ON u.id = rw.inviter_id
+        CROSS JOIN bounds b
         WHERE rw.status = 'GRANTED'
+          AND ${userSeg}
           AND COALESCE(rw.granted_at, rw.created_at) >= b.start_ts
           AND COALESCE(rw.granted_at, rw.created_at) < b.end_ts
         UNION ALL
@@ -344,24 +399,56 @@ export class OwnlineAdmin {
         JOIN users u ON u.id = l.user_id AND u.auth_kind = 'LOCAL' AND u.shop_id IS NULL
         CROSS JOIN bounds b
         WHERE l.type = 'COMPENSATION' AND l.delta > 0
+          AND ${userSeg}
+          AND COALESCE(l.business_id, '') NOT LIKE 'admin-terminate-refund:%'
           AND l.created_at >= b.start_ts AND l.created_at < b.end_ts
       ),
       bonus_grants_daily AS (
         SELECT day, COALESCE(sum(points), 0)::bigint AS bonus_granted
         FROM bonus_grants_raw GROUP BY 1
       ),
-      refunded_daily AS (
+      refunded_raw AS (
         SELECT (COALESCE(f.released_at, pr.settled_at, o.created_at) AT TIME ZONE b.tz)::date AS day,
-          count(*)::int AS order_refunded_count,
-          COALESCE(sum(COALESCE(f.total_points, pr.points, o.total_points)), 0)::bigint AS order_refunded_points
-        FROM orders o CROSS JOIN bounds b
+          COALESCE(f.total_points, pr.points, o.total_points)::bigint AS points
+        FROM orders o
+        JOIN users u ON u.id = o.user_id
+        CROSS JOIN bounds b
         LEFT JOIN ownline_order_funding f ON f.order_id = o.id
         LEFT JOIN point_reservations pr ON pr.id = o.point_reservation_id
         WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = b.site_id
+          AND ${userSeg}
           AND (f.released_at IS NOT NULL OR pr.status = 'RELEASED')
           AND COALESCE(f.released_at, pr.settled_at, o.created_at) >= b.start_ts
           AND COALESCE(f.released_at, pr.settled_at, o.created_at) < b.end_ts
-        GROUP BY 1
+        UNION ALL
+        SELECT (pl.created_at AT TIME ZONE b.tz)::date AS day, pl.delta::bigint AS points
+        FROM point_ledger pl
+        JOIN orders o ON o.point_reservation_id = pl.reservation_id
+        JOIN users u ON u.id = o.user_id
+        LEFT JOIN ownline_order_funding f ON f.order_id = o.id
+        CROSS JOIN bounds b
+        WHERE pl.type = 'ORDER_REFUND' AND pl.delta > 0
+          AND o.product_type = 'OWNLINE' AND o.sales_storefront_id = b.site_id
+          AND ${userSeg}
+          AND f.released_at IS NULL
+          AND pl.created_at >= b.start_ts AND pl.created_at < b.end_ts
+        UNION ALL
+        SELECT (pl.created_at AT TIME ZONE b.tz)::date AS day, pl.delta::bigint AS points
+        FROM point_ledger pl
+        JOIN ownline_leases l ON pl.business_id = 'admin-terminate-refund:' || l.id::text
+        JOIN users u ON u.id = l.user_id
+        JOIN shops s ON s.id = l.shop_id
+        CROSS JOIN bounds b
+        WHERE pl.type = 'COMPENSATION' AND pl.delta > 0
+          AND pl.business_id LIKE 'admin-terminate-refund:%'
+          AND s.site_id = b.site_id
+          AND ${userSeg}
+          AND pl.created_at >= b.start_ts AND pl.created_at < b.end_ts
+      ),
+      refunded_daily AS (
+        SELECT day, count(*)::int AS order_refunded_count,
+          COALESCE(sum(points), 0)::bigint AS order_refunded_points
+        FROM refunded_raw GROUP BY 1
       ),
       dispute_rows AS (
         SELECT e.id, e.user_id, e.created_at,
@@ -375,8 +462,10 @@ export class OwnlineAdmin {
             ))) AS is_chargeback
         FROM point_exceptions e
         JOIN recharge_orders r ON r.id = e.recharge_order_id AND r.sales_storefront_id = b.site_id
+        JOIN users u ON u.id = r.user_id
         CROSS JOIN bounds b
-        WHERE (
+        WHERE ${userSeg}
+          AND (
             e.kind IN ('PAYMENT_CHARGEBACK', 'PAYMENT_REFUNDED')
             OR (e.kind = 'PAYMENT_STATE_AFTER_SUCCESS'
               AND lower(COALESCE(e.details->>'state', '')) IN ('chargeback', 'refunded'))
@@ -402,6 +491,8 @@ export class OwnlineAdmin {
         COALESCE(co.cash_spent, 0)::bigint AS cash_spent,
         COALESCE(co.cash_spent_orders, 0)::int AS cash_spent_orders,
         COALESCE(co.bonus_spent, 0)::bigint AS bonus_spent,
+        COALESCE(ed.entitlement_spent, 0)::bigint AS entitlement_spent,
+        COALESCE(ed.entitlement_orders, 0)::int AS entitlement_orders,
         COALESCE(rd.recharge_count, 0)::int AS recharge_count,
         COALESCE(rd.cash_recharged, 0)::bigint AS cash_recharged,
         COALESCE(rd.usdt_points, 0)::bigint AS usdt_points,
@@ -414,20 +505,72 @@ export class OwnlineAdmin {
         COALESCE(dd.dispute_points, 0)::bigint AS dispute_points
       FROM span s
       LEFT JOIN completed_orders co ON co.day = s.day
+      LEFT JOIN entitlement_daily ed ON ed.day = s.day
       LEFT JOIN recharge_daily rd ON rd.day = s.day
       LEFT JOIN bonus_grants_daily bg ON bg.day = s.day
       LEFT JOIN refunded_daily rf ON rf.day = s.day
       LEFT JOIN disputes_daily dd ON dd.day = s.day
-      ORDER BY s.day ASC`, [tz, days, siteId]);
+      ORDER BY s.day ASC`, [tz, days, siteId, effectiveSegment]);
     const { rows: [disabledRow] } = await client.query<{ disabled_users: number }>(`${baseCte}
       SELECT count(DISTINCT d.user_id)::int AS disabled_users
       FROM dispute_rows d
       JOIN users u ON u.id = d.user_id AND u.account_status = 'DISABLED'
-      WHERE d.is_chargeback`, [tz, days, siteId]);
+      WHERE d.is_chargeback`, [tz, days, siteId, effectiveSegment]);
+
+    let b2bFinance: OwnlineAdminB2bFinance | undefined;
+    if (this.isDuplex) {
+      const { rows: [b2bRow] } = await client.query<{
+        recharged: string | number;
+        entitlement_spent: string | number;
+        entitlement_orders: number;
+        disputed: string | number;
+        wallet_balance: string | number;
+      }>(`WITH bounds AS (
+          SELECT
+            (((now() AT TIME ZONE $1)::date - ($2::int - 1))::timestamp AT TIME ZONE $1) AS start_ts,
+            (((now() AT TIME ZONE $1)::date + 1)::timestamp AT TIME ZONE $1) AS end_ts
+        )
+        SELECT
+          COALESCE((SELECT sum(r.points)
+            FROM recharge_orders r JOIN users u ON u.id = r.user_id CROSS JOIN bounds b
+            WHERE r.sales_storefront_id = $3 AND r.status = 'SUCCEEDED' AND u.auth_kind = 'PINCLODE'
+              AND COALESCE(r.credited_at, r.paid_at, r.created_at) >= b.start_ts
+              AND COALESCE(r.credited_at, r.paid_at, r.created_at) < b.end_ts), 0)::bigint AS recharged,
+          ${hasEntitlementOrders ? `COALESCE((SELECT sum(eo.total_points)
+            FROM duplex_number_entitlement_orders eo JOIN users u ON u.id = eo.user_id CROSS JOIN bounds b
+            WHERE u.auth_kind = 'PINCLODE' AND eo.created_at >= b.start_ts AND eo.created_at < b.end_ts), 0)::bigint` : '0::bigint'} AS entitlement_spent,
+          ${hasEntitlementOrders ? `COALESCE((SELECT count(*) FILTER (WHERE eo.total_points > 0)
+            FROM duplex_number_entitlement_orders eo JOIN users u ON u.id = eo.user_id CROSS JOIN bounds b
+            WHERE u.auth_kind = 'PINCLODE' AND eo.created_at >= b.start_ts AND eo.created_at < b.end_ts), 0)::int` : '0::int'} AS entitlement_orders,
+          COALESCE((SELECT sum(COALESCE(r.amount_minor,
+              CASE WHEN (e.details->>'amountMinor') ~ '^[0-9]+$' THEN (e.details->>'amountMinor')::bigint ELSE 0 END))
+            FROM point_exceptions e
+            JOIN recharge_orders r ON r.id = e.recharge_order_id AND r.sales_storefront_id = $3
+            JOIN users u ON u.id = r.user_id
+            CROSS JOIN bounds b
+            WHERE u.auth_kind = 'PINCLODE'
+              AND (e.kind IN ('PAYMENT_CHARGEBACK', 'PAYMENT_REFUNDED')
+                OR (e.kind = 'PAYMENT_STATE_AFTER_SUCCESS'
+                  AND lower(COALESCE(e.details->>'state', '')) IN ('chargeback', 'refunded')))
+              AND e.created_at >= b.start_ts AND e.created_at < b.end_ts), 0)::bigint AS disputed,
+          COALESCE((SELECT sum(pa.available_points)
+            FROM point_accounts pa JOIN users u ON u.id = pa.user_id
+            WHERE u.auth_kind = 'PINCLODE'), 0)::bigint AS wallet_balance`,
+      [tz, days, siteId]);
+      b2bFinance = {
+        recharged: toInt(b2bRow?.recharged),
+        entitlementSpent: toInt(b2bRow?.entitlement_spent),
+        entitlementOrders: toInt(b2bRow?.entitlement_orders),
+        disputed: toInt(b2bRow?.disputed),
+        walletBalance: toInt(b2bRow?.wallet_balance),
+      };
+    }
 
     const finance = {
       cashRecharged: { totalPoints: 0, usdtPoints: 0, stripePoints: 0, stripeFeeMinor: 0, count: 0 },
       cashSpent: { points: 0, orders: 0 },
+      entitlementSpent: 0,
+      entitlementOrders: 0,
       bonus: { grantedPoints: 0, spentPoints: 0 },
       orderRefunded: { points: 0, count: 0 },
       disputes: { points: 0, count: 0, disabledUsers: disabledRow?.disabled_users ?? 0 },
@@ -440,6 +583,8 @@ export class OwnlineAdmin {
       const stripePoints = toInt(row.stripe_points);
       const stripeFeeMinor = toInt(row.stripe_fee_minor);
       const cashSpent = toInt(row.cash_spent);
+      const entitlementSpent = toInt(row.entitlement_spent);
+      const entitlementOrders = toInt(row.entitlement_orders);
       const bonusGranted = toInt(row.bonus_granted);
       const bonusSpent = toInt(row.bonus_spent);
       const orderRefundedPoints = toInt(row.order_refunded_points);
@@ -452,6 +597,8 @@ export class OwnlineAdmin {
       finance.cashRecharged.count += row.recharge_count;
       finance.cashSpent.points += cashSpent;
       finance.cashSpent.orders += row.cash_spent_orders;
+      finance.entitlementSpent += entitlementSpent;
+      finance.entitlementOrders += entitlementOrders;
       finance.bonus.grantedPoints += bonusGranted;
       finance.bonus.spentPoints += bonusSpent;
       finance.orderRefunded.points += orderRefundedPoints;
@@ -478,6 +625,8 @@ export class OwnlineAdmin {
         stripePoints,
         stripeFeeMinor,
         cashSpent,
+        entitlementSpent,
+        entitlementOrders,
         bonusGranted,
         bonusSpent,
         orderRefundedPoints,
@@ -487,7 +636,15 @@ export class OwnlineAdmin {
       };
     });
 
-    return ownlineAdminOverviewSeriesSchema.parse({ days, tz, daily, finance, kinds });
+    return ownlineAdminOverviewSeriesSchema.parse({
+      days,
+      tz,
+      segment: effectiveSegment,
+      daily,
+      finance,
+      ...(b2bFinance ? { b2bFinance } : {}),
+      kinds,
+    });
   }
 
   async overviewSeries(rawQuery: unknown = {}): Promise<OwnlineAdminOverviewSeries> {
@@ -496,7 +653,7 @@ export class OwnlineAdmin {
     const tz = await this.resolveTimeZone(query.tz);
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      return this.computeSeries(client, tz, query.days);
+      return this.computeSeries(client, tz, query.days, query.segment);
     });
   }
 
@@ -504,19 +661,35 @@ export class OwnlineAdmin {
     this.requireOwnline();
     const query = ownlineAdminOverviewQuerySchema.parse(rawQuery ?? {});
     const tz = await this.resolveTimeZone(query.tz);
+    const segment: OwnlineAdminOverviewSegment = this.isDuplex ? query.segment : 'ALL';
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const numberSegWhere = this.isDuplex && segment === 'RETAIL'
+        ? `WHERE shop_kind = 'OFFICIAL' AND COALESCE(lease_source, 'PURCHASE') = 'PURCHASE'`
+        : this.isDuplex && segment === 'B2B'
+          ? `WHERE (shop_kind IS DISTINCT FROM 'OFFICIAL' OR lease_source = 'TEAM_ASSIGN')`
+          : '';
+      const leaseSegAnd = this.isDuplex && segment === 'RETAIL'
+        ? `AND lease_source = 'PURCHASE'`
+        : this.isDuplex && segment === 'B2B'
+          ? `AND lease_source = 'TEAM_ASSIGN'`
+          : '';
+      const orderSegAnd = this.isDuplex && segment === 'RETAIL'
+        ? `AND u.auth_kind = 'LOCAL'`
+        : this.isDuplex && segment === 'B2B'
+          ? `AND u.auth_kind = 'PINCLODE'`
+          : '';
       const numberCounts = await client.query<{ status: OwnlineNumberStatus; count: number }>(`${this.numberRowsSql}
-        SELECT status,count(*)::int AS count FROM ownline_admin_numbers GROUP BY status`, [this.environment.siteId]);
+        SELECT status,count(*)::int AS count FROM ownline_admin_numbers ${numberSegWhere} GROUP BY status`, [this.environment.siteId]);
       const extra = await client.query<{ expiring_soon: number; stock_processing: number; delivery_failed: number }>(`SELECT
         (SELECT count(*)::int FROM ownline_leases WHERE status IN ('ACTIVE','HELD')
-          AND expires_at>now() AND expires_at<=now()+interval '3 days') AS expiring_soon,
+          AND expires_at>now() AND expires_at<=now()+interval '3 days' ${leaseSegAnd}) AS expiring_soon,
         (SELECT count(*)::int FROM ownline_stock_orders WHERE status IN ('SUBMITTED','PROCESSING')) AS stock_processing,
         (SELECT count(*)::int FROM ownline_delivery_attempts WHERE status='FAILED') AS delivery_failed`);
       const recent = await client.query<OrderRow>(`${this.orderSelect()}
-        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id=$1
+        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id=$1 ${orderSegAnd}
         ORDER BY o.created_at DESC,o.id ASC LIMIT 6`, [this.environment.siteId]);
-      const series = await this.computeSeries(client, tz, query.days);
+      const series = await this.computeSeries(client, tz, query.days, segment);
       const todayRow = series.daily.at(-1);
       const numbers: Record<OwnlineNumberStatus, number> = {
         AVAILABLE: 0, LOCKED: 0, LEASED: 0, HELD: 0, PENDING: 0, UNAVAILABLE: 0,
@@ -532,6 +705,8 @@ export class OwnlineAdmin {
           holdExtends: todayRow?.holdExtends ?? 0,
           points: (todayRow?.cashSpent ?? 0) + (todayRow?.bonusSpent ?? 0),
           cashSpent: todayRow?.cashSpent ?? 0,
+          entitlementSpent: todayRow?.entitlementSpent ?? 0,
+          entitlementOrders: todayRow?.entitlementOrders ?? 0,
           bonusSpent: todayRow?.bonusSpent ?? 0,
           cashRecharged: todayRow?.cashRecharged ?? 0,
         },
@@ -542,8 +717,10 @@ export class OwnlineAdmin {
         recentOrders: recent.rows.map(row => mapOrder(row)),
         tz: series.tz,
         days: series.days,
+        segment: series.segment,
         daily: series.daily,
         finance: series.finance,
+        ...(series.b2bFinance ? { b2bFinance: series.b2bFinance } : {}),
         kinds: series.kinds,
       };
       return ownlineAdminOverviewSchema.parse(result);
@@ -646,15 +823,34 @@ export class OwnlineAdmin {
     actorId = uuidSchema.parse(actorId);
     targetUserId = uuidSchema.parse(targetUserId);
     const input = ownlineAdminUserStatusInputSchema.parse(rawInput);
+    if (actorId === targetUserId) {
+      fail(409, 'CANNOT_MODIFY_SELF', 'Administrators cannot disable or modify their own account');
+    }
     return this.db.transaction(async client => {
       await requireActiveAdmin(client, actorId);
       const { rows: [target] } = await client.query<{ id: string; role: string; auth_kind: string; account_status: string; email: string }>(
         'SELECT id,role,auth_kind,account_status,email FROM users WHERE id=$1 FOR UPDATE', [targetUserId]);
       if (!target) fail(404, 'USER_NOT_FOUND', 'User not found');
-      if (target.role !== 'USER' || target.auth_kind !== 'LOCAL') {
+      if (target.role !== 'USER') {
+        fail(409, 'ADMIN_PROTECTED', 'Administrator accounts cannot be disabled or enabled here');
+      }
+      if (target.auth_kind === 'PINCLODE') {
+        if (!this.isDuplex) {
+          fail(409, 'USER_NOT_MANAGEABLE', 'Only local buyer accounts can be disabled or enabled here');
+        }
+        const { rowCount: ownsOfficial } = await client.query(
+          `SELECT 1 FROM agents g JOIN shops s ON s.agent_id=g.id
+            WHERE g.user_id=$1 AND s.site_id='duplex' AND s.kind='OFFICIAL' AND s.status='ACTIVE' LIMIT 1`,
+          [targetUserId],
+        );
+        if (ownsOfficial) {
+          fail(409, 'OFFICIAL_SHOP_OWNER_PROTECTED', 'The active official shop owner account cannot be disabled here');
+        }
+      } else if (target.auth_kind !== 'LOCAL') {
         fail(409, 'USER_NOT_MANAGEABLE', 'Only local buyer accounts can be disabled or enabled here');
       }
       let revokedSessions = 0;
+      let teamCascade: SuspendBossTeamResult | null = null;
       if (target.account_status !== input.status) {
         await client.query('UPDATE users SET account_status=$2 WHERE id=$1', [targetUserId, input.status]);
       }
@@ -665,17 +861,23 @@ export class OwnlineAdmin {
         if (this.isDuplex) {
           const { rows: leases } = await client.query<{ id: string; number_id: string }>(
             `SELECT id,number_id FROM ownline_leases WHERE user_id=$1 AND status IN ('ACTIVE','HELD') FOR UPDATE`, [targetUserId]);
-          await client.query('UPDATE ownline_leases SET sip_revoked_at=NULL,sip_revoke_retry_at=now() WHERE user_id=$1', [targetUserId]);
+          if (leases.length) {
+            await client.query(
+              'UPDATE ownline_leases SET sip_revoked_at=NULL,sip_revoke_retry_at=now() WHERE id=ANY($1::uuid[])',
+              [leases.map(l => l.id)]);
+          }
           if (this.duplexVoice) {
             for (const lease of leases) {
               await this.duplexVoice.tryRevokeLeaseNow(client, lease.number_id, lease.id, 'USER_DISABLED_REVOKED');
             }
           }
+          teamCascade = await suspendBossTeam(client, targetUserId, input.reason, actorId);
+          revokedSessions += teamCascade.revokedMemberSessions;
         }
       }
       await writeAudit(client, actorId, 'OWNLINE_USER_STATUS', targetUserId, input.reason,
-        { status: target.account_status, email: target.email },
-        { status: input.status, revokedSessions });
+        { status: target.account_status, email: target.email, authKind: target.auth_kind },
+        { status: input.status, revokedSessions, ...(teamCascade?.agentIds.length ? { teamCascade } : {}) });
       return { userId: targetUserId, status: input.status, revokedSessions };
     });
   }
@@ -685,16 +887,23 @@ export class OwnlineAdmin {
     const query = ownlineAdminNumbersQuerySchema.parse(rawQuery);
     const search = safeSearch(query.search);
     const health = query.upstreamHealth ?? 'ALL';
-    const scope = `ownline-admin-numbers:${query.status ?? ''}:${health}:${search ?? ''}`;
+    const shopId = query.shopId ?? null;
+    const leaseSource = query.leaseSource ?? 'ALL';
+    const scope = `ownline-admin-numbers:${query.status ?? ''}:${health}:${shopId ?? ''}:${leaseSource}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
     const healthClause = health === 'ISSUE'
       ? `AND (number.source_missing OR number.resource_status<>'ONLINE' OR number.has_conflict OR (number.resource_expires_at IS NOT NULL AND number.resource_expires_at<=now()))`
       : health === 'HEALTHY'
         ? `AND (NOT number.source_missing AND number.resource_status='ONLINE' AND NOT number.has_conflict AND (number.resource_expires_at IS NULL OR number.resource_expires_at>now()))`
         : '';
+    const leaseSourceClause = leaseSource === 'PURCHASE'
+      ? `AND number.lease_source='PURCHASE'`
+      : leaseSource === 'TEAM_ASSIGN'
+        ? `AND number.lease_source='TEAM_ASSIGN'`
+        : '';
     const { rows } = await this.db.query<NumberPageRow>(`${this.numberRowsSql}
       SELECT number.id,number.phone_number,number.area,number.status,number.shop,number.shop_id,number.connection_id,
-        number.owner_public_no,number.owner_display_name,number.lease_id,
+        number.owner_public_no,number.owner_display_name,number.lease_id,number.lease_source,
         number.lease_expires_at,number.released_at,number.relist_available_at,
         number.source_missing,number.resource_status,number.manual_hold,number.hold_reason,number.resource_expires_at,
         number.open_issue_count,number.has_conflict,number.capability_tier,number.sip_revoked_at,number.sip_revoke_pending,
@@ -703,16 +912,18 @@ export class OwnlineAdmin {
       WHERE ($2::text IS NULL OR strpos(number.phone_number,$2)>0
         OR strpos(number.id::text,lower($2))>0 OR strpos(COALESCE(number.area,''),$2)>0)
         AND ($3::text IS NULL OR number.status=$3)
+        AND ($4::uuid IS NULL OR number.shop_id=$4)
         ${healthClause}
-        AND ($4::timestamptz IS NULL OR number.created_at<$4 OR (number.created_at=$4 AND number.id>$5::uuid))
-      ORDER BY number.created_at DESC,number.id ASC LIMIT $6`,
-    [this.environment.siteId, search, query.status ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
+        ${leaseSourceClause}
+        AND ($5::timestamptz IS NULL OR number.created_at<$5 OR (number.created_at=$5 AND number.id>$6::uuid))
+      ORDER BY number.created_at DESC,number.id ASC LIMIT $7`,
+    [this.environment.siteId, search, query.status ?? null, shopId, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
     return pageOf(rows, query.limit, scope, numberView);
   }
 
   private async readNumberView(client: Pick<PoolClient, 'query'>, numberId: string): Promise<NumberViewRow> {
     const { rows: [number] } = await client.query<NumberViewRow>(`${this.numberRowsSql}
-      SELECT id,phone_number,area,status,shop,shop_id,connection_id,owner_public_no,owner_display_name,lease_id,
+      SELECT id,phone_number,area,status,shop,shop_id,connection_id,owner_public_no,owner_display_name,lease_id,lease_source,
         lease_expires_at,released_at,relist_available_at,source_missing,resource_status,manual_hold,hold_reason,
         resource_expires_at,open_issue_count,has_conflict,capability_tier,sip_revoked_at,sip_revoke_pending,cursor_time
       FROM ownline_admin_numbers WHERE id=$2`, [this.environment.siteId, numberId]);
@@ -802,13 +1013,21 @@ export class OwnlineAdmin {
       const { rows: [lease] } = await client.query<{
         id: string; user_id: string; number_id: string; shop_id: string; status: string;
         started_at: Date; expires_at: Date; hold_until: Date; phone_number: string; capability_tier?: string;
-      }>(`SELECT l.id,l.user_id,l.number_id,l.shop_id,l.status,l.started_at,l.expires_at,l.hold_until,n.phone_number${this.isDuplex ? ',l.capability_tier' : ''}
+        lease_source?: 'PURCHASE' | 'TEAM_ASSIGN';
+      }>(`SELECT l.id,l.user_id,l.number_id,l.shop_id,l.status,l.started_at,l.expires_at,l.hold_until,n.phone_number${this.isDuplex ? ',l.capability_tier,l.lease_source' : ''}
         FROM ownline_leases l
         JOIN phone_numbers n ON n.id=l.number_id
         JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id=$2
         WHERE l.number_id=$1 AND l.status IN ('ACTIVE','HELD') FOR UPDATE OF l`,
       [numberId, this.environment.siteId]);
       if (!lease) fail(409, 'LEASE_NOT_ACTIVE', 'Number does not have an active or held lease to terminate');
+      if (this.isDuplex && lease.lease_source === 'TEAM_ASSIGN') {
+        fail(
+          409,
+          input.refundMode !== 'NONE' ? 'TEAM_ASSIGN_REFUND_FORBIDDEN' : 'TEAM_ASSIGN_NOT_TERMINATABLE',
+          'Team-assigned B2B leases cannot be terminated or refunded here; manage them via Team Workspace or Team Governance',
+        );
+      }
 
       const { rows: [latestOrder] } = await client.query<{
         order_id: string; total_points: number; point_reservation_id: string | null;
@@ -834,7 +1053,28 @@ export class OwnlineAdmin {
         }
       }
 
-      await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=clock_timestamp(),updated_at=now() WHERE id=$1`, [lease.id]);
+      await client.query(
+        `UPDATE ownline_leases
+            SET status='RELEASED',
+                released_at=clock_timestamp(),
+                expires_at=LEAST(expires_at, GREATEST(started_at + interval '1 millisecond', clock_timestamp())),
+                hold_until=LEAST(hold_until, GREATEST(started_at + interval '1 millisecond', clock_timestamp())),
+                updated_at=now()
+          WHERE id=$1`, [lease.id]);
+      await client.query('SAVEPOINT admin_terminate_periods');
+      try {
+        await client.query(
+          `DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()`, [lease.id]);
+        await client.query(
+          `UPDATE ownline_lease_periods
+              SET ends_at=GREATEST(starts_at + interval '1 millisecond', clock_timestamp())
+            WHERE lease_id=$1 AND starts_at<clock_timestamp() AND ends_at>clock_timestamp()`, [lease.id]);
+        await client.query('RELEASE SAVEPOINT admin_terminate_periods');
+      } catch (error) {
+        await client.query('ROLLBACK TO SAVEPOINT admin_terminate_periods');
+        await client.query('RELEASE SAVEPOINT admin_terminate_periods');
+        if ((error as { code?: string })?.code !== '23514') throw error;
+      }
       const cooldownDays = this.environment.values.OWNLINE_RESALE_COOLDOWN_DAYS;
       await client.query(`INSERT INTO ownline_number_releases(number_id,lease_id,released_at,relist_available_at)
         VALUES($1,$2,clock_timestamp(),clock_timestamp()+$3::int*interval '24 hours')
@@ -850,6 +1090,7 @@ export class OwnlineAdmin {
       let balanceAfter: number | null = null;
       if (refundPoints > 0) {
         const account = await lockPointAccount(client, lease.user_id, true);
+        const beforeAvailable = account.available_points;
         const businessId = `admin-terminate-refund:${lease.id}`;
         let refundedViaOrder = false;
         if (latestOrder?.point_reservation_id) {
@@ -877,6 +1118,22 @@ export class OwnlineAdmin {
             allowPinclodeAdmin: true,
           });
           balanceAfter = entry.balance_after;
+        }
+        // Restore the order's bonus portion into ownline_bonus_balances so bonus points are not laundered into cash.
+        // Keep ownline_order_funding.released_at NULL on COMPLETED orders so cash/bonus revenue attribution stays intact.
+        if (latestOrder && account.available_points > beforeAvailable) {
+          const { rows: [funding] } = await client.query<{
+            total_points: number; bonus_points: number; released_at: Date | null;
+          }>('SELECT total_points,bonus_points,released_at FROM ownline_order_funding WHERE order_id=$1 AND user_id=$2 FOR UPDATE',
+            [latestOrder.order_id, lease.user_id]);
+          if (funding && !funding.released_at && funding.bonus_points > 0 && funding.total_points > 0) {
+            const bonusRefund = input.refundMode === 'FULL'
+              ? Math.min(funding.bonus_points, refundPoints)
+              : Math.min(funding.bonus_points, Math.round((refundPoints * funding.bonus_points) / funding.total_points));
+            if (bonusRefund > 0) {
+              await addBonus(client, account, bonusRefund);
+            }
+          }
         }
       }
 
@@ -907,15 +1164,18 @@ export class OwnlineAdmin {
       const { rows: [oldLease] } = await client.query<{
         id: string; user_id: string; number_id: string; shop_id: string; status: 'ACTIVE' | 'HELD';
         started_at: Date; expires_at: Date; hold_until: Date; phone_number: string; connection_id: string;
-        capability_tier?: DuplexCapabilityCode;
+        capability_tier?: DuplexCapabilityCode; lease_source?: 'PURCHASE' | 'TEAM_ASSIGN';
       }>(`SELECT l.id,l.user_id,l.number_id,l.shop_id,l.status,l.started_at,l.expires_at,l.hold_until,
-            n.phone_number,s.connection_id${this.isDuplex ? ',l.capability_tier' : ''}
+            n.phone_number,s.connection_id${this.isDuplex ? ',l.capability_tier,l.lease_source' : ''}
           FROM ownline_leases l
           JOIN phone_numbers n ON n.id=l.number_id
           JOIN shops s ON s.id=l.shop_id AND s.site_id=$2
           WHERE l.number_id=$1 AND l.status IN ('ACTIVE','HELD') AND l.hold_until>now() FOR UPDATE OF l`,
       [sourceNumberId, siteId]);
       if (!oldLease) fail(409, 'LEASE_NOT_ACTIVE', 'Source number does not have an active or held lease');
+      if (this.isDuplex && oldLease.lease_source === 'TEAM_ASSIGN') {
+        fail(409, 'TEAM_ASSIGN_NOT_SWAPPABLE', 'Team-assigned B2B leases cannot be swapped here; use Team Workspace to revoke and reassign');
+      }
 
       const { rows: [target] } = await client.query<{ id: string; phone_number: string; region_id: string }>(`SELECT n.id,n.phone_number,n.region_id
         FROM phone_numbers n
@@ -932,7 +1192,11 @@ export class OwnlineAdmin {
       if (!target) fail(409, 'TARGET_NUMBER_UNAVAILABLE', 'Replacement number is unavailable, offline, held, or not on the same shop connection');
 
       const nowMs = Date.now();
-      const remainingDays = Math.min(365, Math.max(1, Math.ceil(Math.max(oldLease.expires_at.getTime() - nowMs, 86_400_000) / 86_400_000)));
+      const rawRemainingDays = Math.max(1, Math.ceil(Math.max(oldLease.expires_at.getTime() - nowMs, 86_400_000) / 86_400_000));
+      if (rawRemainingDays > 365) {
+        fail(409, 'SWAP_REMAINING_TOO_LONG', 'Leases with more than 365 days remaining cannot be swapped into a single period');
+      }
+      const remainingDays = rawRemainingDays;
       const swapOrderId = randomUUID();
       const orderNo = await reserveOrderNumber(client, siteId, new Date(), orderPrefix);
       const swapPayload = { kind: 'ADMIN_SWAP', fromLeaseId: oldLease.id, fromNumberId: sourceNumberId, actorId, reason: input.reason };
@@ -957,8 +1221,29 @@ export class OwnlineAdmin {
         throw error;
       }
 
-      // Release old lease first so forwarding & SIP stay strictly bound to one holder.
-      await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=clock_timestamp(),updated_at=now() WHERE id=$1`, [oldLease.id]);
+      // Release old lease first and truncate open periods so forwarding, inbound SMS & SIP stay strictly bound to one holder.
+      await client.query(
+        `UPDATE ownline_leases
+            SET status='RELEASED',
+                released_at=clock_timestamp(),
+                expires_at=LEAST(expires_at, GREATEST(started_at + interval '1 millisecond', clock_timestamp())),
+                hold_until=LEAST(hold_until, GREATEST(started_at + interval '1 millisecond', clock_timestamp())),
+                updated_at=now()
+          WHERE id=$1`, [oldLease.id]);
+      await client.query('SAVEPOINT admin_swap_close_periods');
+      try {
+        await client.query(
+          `DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()`, [oldLease.id]);
+        await client.query(
+          `UPDATE ownline_lease_periods
+              SET ends_at=GREATEST(starts_at + interval '1 millisecond', clock_timestamp())
+            WHERE lease_id=$1 AND starts_at<clock_timestamp() AND ends_at>clock_timestamp()`, [oldLease.id]);
+        await client.query('RELEASE SAVEPOINT admin_swap_close_periods');
+      } catch (error) {
+        await client.query('ROLLBACK TO SAVEPOINT admin_swap_close_periods');
+        await client.query('RELEASE SAVEPOINT admin_swap_close_periods');
+        if ((error as { code?: string })?.code !== '23514') throw error;
+      }
       const cooldownDays = this.environment.values.OWNLINE_RESALE_COOLDOWN_DAYS;
       await client.query(`INSERT INTO ownline_number_releases(number_id,lease_id,released_at,relist_available_at)
         VALUES($1,$2,clock_timestamp(),clock_timestamp()+$3::int*interval '24 hours')
@@ -997,8 +1282,20 @@ export class OwnlineAdmin {
         }
       }
 
-      // Migrate lease-scoped forwarding targets to the replacement lease.
-      await client.query(`UPDATE ownline_forward_targets SET lease_id=$2,updated_at=now() WHERE lease_id=$1`, [oldLease.id, newLease!.id]);
+      // Migrate active/paused lease-scoped forwarding targets by cloning onto the new lease and disabling old targets
+      // (guard_ownline_forward_target forbids mutating lease_id in place, preserves job FKs, and requires active shop + local buyer).
+      await client.query(
+        `INSERT INTO ownline_forward_targets
+            (user_id,shop_id,channel,destination,webhook_secret_encrypted,scope,lease_id,content_mode,status,verified_at)
+          SELECT t.user_id,t.shop_id,t.channel,t.destination,t.webhook_secret_encrypted,'LEASE',$2,t.content_mode,t.status,t.verified_at
+            FROM ownline_forward_targets t
+            JOIN users u ON u.id=t.user_id AND u.auth_kind='LOCAL' AND u.role='USER' AND u.account_status='ACTIVE'
+            JOIN shops s ON s.id=t.shop_id AND s.site_id IN ('ownline','duplex') AND s.status='ACTIVE'
+           WHERE t.lease_id=$1 AND t.scope='LEASE' AND t.status IN ('ACTIVE','PAUSED')`,
+        [oldLease.id, newLease!.id]);
+      await client.query(
+        `UPDATE ownline_forward_targets SET status='DISABLED',updated_at=now()
+          WHERE lease_id=$1 AND status<>'DISABLED'`, [oldLease.id]);
 
       if (this.isDuplex && this.duplexVoice) {
         await this.duplexVoice.tryRevokeLeaseNow(client, sourceNumberId, oldLease.id, 'ADMIN_SWAP_REVOKED');
@@ -1046,6 +1343,13 @@ export class OwnlineAdmin {
       const { rowCount: liveLock } = await client.query(
         `SELECT 1 FROM ownline_number_locks WHERE number_id=$1 AND expires_at>now() LIMIT 1`, [numberId]);
       if (liveLock) fail(409, 'NUMBER_LOCKED', 'Number is currently locked in checkout; wait for lock expiry first');
+      if (this.isDuplex) {
+        const { rowCount: liveEntitlement } = await client.query(
+          `SELECT 1 FROM duplex_number_entitlements WHERE number_id=$1 AND expires_at>now() LIMIT 1`, [numberId]);
+        if (liveEntitlement) {
+          fail(409, 'NUMBER_HAS_ACTIVE_ENTITLEMENT', 'Number has an active B2B capability entitlement and cannot be re-homed across accounts');
+        }
+      }
 
       const { rows: [targetConn] } = await client.query<{ id: string; provider: string }>(
         `SELECT id,provider FROM upstream_accounts WHERE id=$1 AND storefront_id=$2 AND owner_kind='AGENT'
@@ -1057,11 +1361,24 @@ export class OwnlineAdmin {
         `SELECT id FROM shops WHERE connection_id=$1 AND site_id=$2 AND status='ACTIVE' LIMIT 1`,
         [input.targetConnectionId, siteId]);
 
+      const { rows: [conflictIssue] } = await client.query<{ ext_id: string | null }>(
+        `SELECT NULLIF(details->>'externalNumberId','') AS ext_id
+           FROM pc_connection_issues
+          WHERE connection_id=$1 AND number_id=$2 AND kind='ACCOUNT_CONFLICT'
+          ORDER BY (resolved_at IS NULL) DESC, last_seen_at DESC LIMIT 1`,
+        [input.targetConnectionId, numberId]);
+
       await client.query("SELECT set_config('ownline.admin_number_rehome','on',true)");
       await client.query('SAVEPOINT admin_rehome_exec');
       try {
         await client.query(`UPDATE phone_numbers SET upstream_account_id=$2,source_missing=false WHERE id=$1`,
           [numberId, input.targetConnectionId]);
+        if (conflictIssue?.ext_id) {
+          await client.query(
+            `UPDATE provider_resource_bindings SET external_number_id=$3
+              WHERE provider=$1 AND number_id=$2 AND external_number_id IS DISTINCT FROM $3`,
+            [num.provider, numberId, conflictIssue.ext_id]);
+        }
         if (targetShop) {
           await client.query(`UPDATE ownline_number_listings SET shop_id=$2,listed=false,updated_by=$3,updated_at=now() WHERE number_id=$1`,
             [numberId, targetShop.id, actorId]);
@@ -1181,53 +1498,157 @@ export class OwnlineAdmin {
   async deliveries(rawQuery: unknown) {
     this.requireOwnline();
     const query = ownlineAdminDeliveriesQuerySchema.parse(rawQuery);
-    const scope = `ownline-admin-deliveries:${query.outcome ?? ''}`;
+    const search = safeSearch(query.search);
+    const searchDigits = search ? (search.replace(/\D/g, '') || null) : null;
+    const scope = `ownline-admin-deliveries:${query.outcome ?? ''}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, deliveryIdSchema, true);
-    const { rows } = await this.db.query<DeliveryRow>(`WITH keys AS (
-        SELECT provider,external_message_id FROM ownline_message_deliveries
-        UNION
-        SELECT provider,external_message_id FROM ownline_delivery_attempts WHERE status IN ('RETRYING','FAILED')
-      ), deliveries AS (
-        SELECT entry.provider,entry.external_message_id,number.phone_number AS number,
-          CASE WHEN fact.provider IS NOT NULL THEN fact.outcome
-            WHEN attempt.status='RETRYING' THEN 'RETRYING' ELSE 'FAILED' END AS outcome,
-          fact_lease.user_id AS buyer_id,
-          COALESCE(fact.occurred_at,message.received_at,receipt.received_at) AS occurred_at,
-          COALESCE(attempt.attempts,0)::int AS attempts,
-          attempt.last_error,
-          COALESCE(attempt.status='FAILED' AND (fact.provider IS NULL OR
-            (fact.outcome='DELIVERED' AND attempt.last_error='${forwardEnqueueFailed}'))
-            AND receipt.processing_status='CONNECTION_IMPORTED' AND NOT (receipt.normalized_payload ? 'contentPurgedAt')
-            AND jsonb_typeof(receipt.normalized_payload->'sender')='string'
-            AND jsonb_typeof(receipt.normalized_payload->'content')='string'
-            AND jsonb_typeof(receipt.normalized_payload->'occurredAt')='string',false) AS retryable,
-          to_char(COALESCE(fact.occurred_at,message.received_at,receipt.received_at) AT TIME ZONE 'UTC',
-            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-        FROM keys entry
-        LEFT JOIN ownline_message_deliveries fact ON fact.provider=entry.provider AND fact.external_message_id=entry.external_message_id
-        LEFT JOIN ownline_delivery_attempts attempt ON attempt.provider=entry.provider AND attempt.external_message_id=entry.external_message_id
-        JOIN phone_numbers number ON number.id=COALESCE(fact.number_id,attempt.number_id)
-        LEFT JOIN ownline_messages message ON message.provider=entry.provider AND message.external_message_id=entry.external_message_id
-        LEFT JOIN provider_message_receipts receipt ON receipt.provider=entry.provider AND receipt.external_message_id=entry.external_message_id
-        LEFT JOIN ownline_leases fact_lease ON fact_lease.id=fact.lease_id
-      )
-      SELECT deliveries.provider,deliveries.external_message_id,deliveries.number,deliveries.outcome,
-        buyer.display_name AS buyer,deliveries.occurred_at,deliveries.attempts,deliveries.last_error,
-        deliveries.retryable,
-        deliveries.external_message_id AS id,deliveries.cursor_time,deliveries.provider AS cursor_tie
-      FROM deliveries LEFT JOIN users buyer ON buyer.id=deliveries.buyer_id
-      WHERE ($1::text IS NULL OR deliveries.outcome=$1)
-        AND deliveries.occurred_at IS NOT NULL
-        AND ($2::timestamptz IS NULL OR deliveries.occurred_at<$2 OR
-          (deliveries.occurred_at=$2 AND (deliveries.provider>$4 OR
-            (deliveries.provider=$4 AND deliveries.external_message_id>$3))))
-      ORDER BY deliveries.occurred_at DESC,deliveries.provider ASC,deliveries.external_message_id ASC LIMIT $5`,
-    [query.outcome ?? null, cursor?.time ?? null, cursor?.id ?? null, cursor?.tie ?? null, query.limit + 1]);
-    return pageOf(rows, query.limit, scope, row => ({
+    const pageLimit = query.limit + 1;
+
+    const mapDelivery = (row: DeliveryRow) => ({
       provider: row.provider, externalMessageId: row.external_message_id, number: row.number, outcome: row.outcome,
       buyer: row.buyer, occurredAt: iso(row.occurred_at)!, attempts: row.attempts, lastError: row.last_error,
       retryable: row.retryable,
-    }));
+    });
+
+    const factRetryableSql = `COALESCE(attempt.status='FAILED' AND fact.outcome='DELIVERED'
+      AND attempt.last_error='${forwardEnqueueFailed}'
+      AND receipt.processing_status='CONNECTION_IMPORTED' AND NOT (receipt.normalized_payload ? 'contentPurgedAt')
+      AND jsonb_typeof(receipt.normalized_payload->'sender')='string'
+      AND jsonb_typeof(receipt.normalized_payload->'content')='string'
+      AND jsonb_typeof(receipt.normalized_payload->'occurredAt')='string',false)`;
+    const attemptRetryableSql = `COALESCE(attempt.status='FAILED'
+      AND receipt.processing_status='CONNECTION_IMPORTED' AND NOT (receipt.normalized_payload ? 'contentPurgedAt')
+      AND jsonb_typeof(receipt.normalized_payload->'sender')='string'
+      AND jsonb_typeof(receipt.normalized_payload->'content')='string'
+      AND jsonb_typeof(receipt.normalized_payload->'occurredAt')='string',false)`;
+
+    if (query.outcome === 'DELIVERED' || query.outcome === 'NO_LEASE') {
+      const { rows } = await this.db.query<DeliveryRow>(`SELECT
+          fact.provider,fact.external_message_id,number.phone_number AS number,fact.outcome,
+          buyer.display_name AS buyer,fact.occurred_at,
+          COALESCE(attempt.attempts,0)::int AS attempts,attempt.last_error,
+          ${factRetryableSql} AS retryable,
+          fact.external_message_id AS id,
+          to_char(fact.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
+          fact.provider AS cursor_tie
+        FROM ownline_message_deliveries fact
+        JOIN phone_numbers number ON number.id=fact.number_id
+        LEFT JOIN ownline_delivery_attempts attempt ON attempt.provider=fact.provider AND attempt.external_message_id=fact.external_message_id
+        LEFT JOIN provider_message_receipts receipt ON receipt.provider=fact.provider AND receipt.external_message_id=fact.external_message_id
+        LEFT JOIN ownline_leases fact_lease ON fact_lease.id=fact.lease_id
+        LEFT JOIN users buyer ON buyer.id=fact_lease.user_id
+        WHERE fact.outcome=$1
+          AND ($2::text IS NULL OR strpos(lower(fact.external_message_id),lower($2))>0
+            OR strpos(lower(number.phone_number),lower($2))>0
+            OR ($3::text IS NOT NULL AND length($3)>=2
+              AND strpos(regexp_replace(number.phone_number,'[^0-9]','','g'),$3)>0))
+          AND ($4::timestamptz IS NULL OR fact.occurred_at<$4
+            OR (fact.occurred_at=$4 AND (fact.provider>$6
+              OR (fact.provider=$6 AND fact.external_message_id>$5))))
+        ORDER BY fact.occurred_at DESC,fact.provider ASC,fact.external_message_id ASC
+        LIMIT $7`,
+      [query.outcome, search, searchDigits, cursor?.time ?? null, cursor?.id ?? null, cursor?.tie ?? null, pageLimit]);
+      return pageOf(rows, query.limit, scope, mapDelivery);
+    }
+
+    if (query.outcome === 'RETRYING' || query.outcome === 'FAILED') {
+      const { rows } = await this.db.query<DeliveryRow>(`WITH attempt_rows AS (
+          SELECT attempt.provider,attempt.external_message_id,number.phone_number AS number,
+            CASE WHEN attempt.status='RETRYING' THEN 'RETRYING' ELSE 'FAILED' END AS outcome,
+            NULL::text AS buyer,
+            COALESCE(message.received_at,receipt.received_at) AS occurred_at,
+            attempt.attempts::int AS attempts,attempt.last_error,
+            ${attemptRetryableSql} AS retryable
+          FROM ownline_delivery_attempts attempt
+          JOIN phone_numbers number ON number.id=attempt.number_id
+          LEFT JOIN ownline_messages message ON message.provider=attempt.provider AND message.external_message_id=attempt.external_message_id
+          LEFT JOIN provider_message_receipts receipt ON receipt.provider=attempt.provider AND receipt.external_message_id=attempt.external_message_id
+          WHERE attempt.status=$1
+            AND NOT EXISTS (SELECT 1 FROM ownline_message_deliveries f
+              WHERE f.provider=attempt.provider AND f.external_message_id=attempt.external_message_id)
+            AND ($2::text IS NULL OR strpos(lower(attempt.external_message_id),lower($2))>0
+              OR strpos(lower(number.phone_number),lower($2))>0
+              OR ($3::text IS NOT NULL AND length($3)>=2
+                AND strpos(regexp_replace(number.phone_number,'[^0-9]','','g'),$3)>0))
+        )
+        SELECT provider,external_message_id,number,outcome,buyer,occurred_at,attempts,last_error,retryable,
+          external_message_id AS id,
+          to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
+          provider AS cursor_tie
+        FROM attempt_rows
+        WHERE occurred_at IS NOT NULL
+          AND ($4::timestamptz IS NULL OR occurred_at<$4
+            OR (occurred_at=$4 AND (provider>$6
+              OR (provider=$6 AND external_message_id>$5))))
+        ORDER BY occurred_at DESC,provider ASC,external_message_id ASC
+        LIMIT $7`,
+      [query.outcome, search, searchDigits, cursor?.time ?? null, cursor?.id ?? null, cursor?.tie ?? null, pageLimit]);
+      return pageOf(rows, query.limit, scope, mapDelivery);
+    }
+
+    // Unfiltered ("All"): bounded top-(limit+1) from deliveries + bounded top-(limit+1) from unresolved attempts,
+    // avoiding a full-table UNION across both tables.
+    const { rows } = await this.db.query<DeliveryRow>(`WITH fact_top AS (
+        SELECT fact.provider,fact.external_message_id,number.phone_number AS number,fact.outcome,
+          buyer.display_name AS buyer,fact.occurred_at,
+          COALESCE(attempt.attempts,0)::int AS attempts,attempt.last_error,
+          ${factRetryableSql} AS retryable
+        FROM ownline_message_deliveries fact
+        JOIN phone_numbers number ON number.id=fact.number_id
+        LEFT JOIN ownline_delivery_attempts attempt ON attempt.provider=fact.provider AND attempt.external_message_id=fact.external_message_id
+        LEFT JOIN provider_message_receipts receipt ON receipt.provider=fact.provider AND receipt.external_message_id=fact.external_message_id
+        LEFT JOIN ownline_leases fact_lease ON fact_lease.id=fact.lease_id
+        LEFT JOIN users buyer ON buyer.id=fact_lease.user_id
+        WHERE ($1::text IS NULL OR strpos(lower(fact.external_message_id),lower($1))>0
+            OR strpos(lower(number.phone_number),lower($1))>0
+            OR ($2::text IS NOT NULL AND length($2)>=2
+              AND strpos(regexp_replace(number.phone_number,'[^0-9]','','g'),$2)>0))
+          AND ($3::timestamptz IS NULL OR fact.occurred_at<$3
+            OR (fact.occurred_at=$3 AND (fact.provider>$5
+              OR (fact.provider=$5 AND fact.external_message_id>$4))))
+        ORDER BY fact.occurred_at DESC,fact.provider ASC,fact.external_message_id ASC
+        LIMIT $6
+      ), attempt_raw AS (
+        SELECT attempt.provider,attempt.external_message_id,number.phone_number AS number,
+          CASE WHEN attempt.status='RETRYING' THEN 'RETRYING' ELSE 'FAILED' END AS outcome,
+          NULL::text AS buyer,
+          COALESCE(message.received_at,receipt.received_at) AS occurred_at,
+          attempt.attempts::int AS attempts,attempt.last_error,
+          ${attemptRetryableSql} AS retryable
+        FROM ownline_delivery_attempts attempt
+        JOIN phone_numbers number ON number.id=attempt.number_id
+        LEFT JOIN ownline_messages message ON message.provider=attempt.provider AND message.external_message_id=attempt.external_message_id
+        LEFT JOIN provider_message_receipts receipt ON receipt.provider=attempt.provider AND receipt.external_message_id=attempt.external_message_id
+        WHERE attempt.status IN ('RETRYING','FAILED')
+          AND NOT EXISTS (SELECT 1 FROM ownline_message_deliveries f
+            WHERE f.provider=attempt.provider AND f.external_message_id=attempt.external_message_id)
+          AND ($1::text IS NULL OR strpos(lower(attempt.external_message_id),lower($1))>0
+            OR strpos(lower(number.phone_number),lower($1))>0
+            OR ($2::text IS NOT NULL AND length($2)>=2
+              AND strpos(regexp_replace(number.phone_number,'[^0-9]','','g'),$2)>0))
+      ), attempt_top AS (
+        SELECT provider,external_message_id,number,outcome,buyer,occurred_at,attempts,last_error,retryable
+        FROM attempt_raw
+        WHERE occurred_at IS NOT NULL
+          AND ($3::timestamptz IS NULL OR occurred_at<$3
+            OR (occurred_at=$3 AND (provider>$5
+              OR (provider=$5 AND external_message_id>$4))))
+        ORDER BY occurred_at DESC,provider ASC,external_message_id ASC
+        LIMIT $6
+      ), combined AS (
+        SELECT * FROM fact_top
+        UNION ALL
+        SELECT * FROM attempt_top
+      )
+      SELECT provider,external_message_id,number,outcome,buyer,occurred_at,attempts,last_error,retryable,
+        external_message_id AS id,
+        to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
+        provider AS cursor_tie
+      FROM combined
+      ORDER BY occurred_at DESC,provider ASC,external_message_id ASC
+      LIMIT $6`,
+    [search, searchDigits, cursor?.time ?? null, cursor?.id ?? null, cursor?.tie ?? null, pageLimit]);
+    return pageOf(rows, query.limit, scope, mapDelivery);
   }
 
   async retryDelivery(actorId: string, rawProvider: unknown, rawExternalMessageId: unknown) {

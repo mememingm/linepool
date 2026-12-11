@@ -31,12 +31,12 @@ export class OwnlineAdminController {
   constructor(private readonly admin: OwnlineAdmin) {}
 
   @Get('overview')
-  async overview(@Query(new SchemaPipe(ownlineAdminOverviewQuerySchema)) query: z.infer<typeof ownlineAdminOverviewQuerySchema> = { days: 30 }) {
+  async overview(@Query(new SchemaPipe(ownlineAdminOverviewQuerySchema)) query: z.infer<typeof ownlineAdminOverviewQuerySchema> = { days: 30, segment: 'ALL' }) {
     return { data: await this.admin.overview(query) };
   }
 
   @Get('overview/series')
-  async overviewSeries(@Query(new SchemaPipe(ownlineAdminOverviewQuerySchema)) query: z.infer<typeof ownlineAdminOverviewQuerySchema> = { days: 30 }) {
+  async overviewSeries(@Query(new SchemaPipe(ownlineAdminOverviewQuerySchema)) query: z.infer<typeof ownlineAdminOverviewQuerySchema> = { days: 30, segment: 'ALL' }) {
     return { data: await this.admin.overviewSeries(query) };
   }
 

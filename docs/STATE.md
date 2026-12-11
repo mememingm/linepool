@@ -1,6 +1,6 @@
 # NoonPing（原 Duplex）当前态快照（STRICT ≤60 行且 ≤3.5 KB · 覆盖写）
 
-> 更新：2026-12-10 · 工作区：`D:\Projects\worktrees\ownline\duplex`（`feature/duplex`，**唯一权威工作区**；`D:\duplex` 为废弃残余）
+> 更新：2026-12-11 · 工作区：`D:\Projects\worktrees\ownline\duplex`（`feature/duplex`，**唯一权威工作区**；`D:\duplex` 为废弃残余）
 > 规则：一条一行短句，只保留当前态；新增必删已完成旧条，更新前须先重读最新版合并。红线见 `AGENTS.md` / `magpie-memory`，历史去 `docs/daily/`（默认不读）。
 
 ## 1. 线上运行态
@@ -13,6 +13,7 @@
 
 ## 2. 本机代码态（`feature/duplex`，未 push 主仓库）
 - **最新提交**：`142f07b`（`0.7.30+46` 120Hz 滑动分段条与丝滑列表切换）；此前 `ba78448`（迁移 `092` + `batch-reply` + `DuplexBatchJobWorker`）；一键同步发版：`powershell -ExecutionPolicy Bypass -File apps/ownline_app/scripts/sync-noonping-ci.ps1`
+- **本机未提交（Phase 0/1/2 全量加固 + B2B 团队工作区均已编过）**：① 原有 B2B 团队工作区（迁移 `094_duplex_team_workspace.sql` + `/agent/team`、`/admin/teams` + Android 员工模式）；② 本轮 Phase 0 + 1 + 2（B2B 拒付可逆冻结链 + 精准 SIP 吊销、封白标店、按 `auth_kind` 拆零售/B2B 对账并独立计 `entitlementSpent`、`deliveries()` 拆 `UNION` + 独立非事务 `20261211_duplex_scale_indexes.sql`、`PcWorker` 受控并发+429 冷却+抖动、`ConnectionWatch` 摘要告警、`/admin/teams` 去 N+1、`/admin/connections` 异常置顶分页、SIP 按租约精准吊销），已过全量 build/typecheck 与三轮独立 Diff 复审；均未迁 `094`、未发版
 - **🧊 待定稿**：`W4` AI `Agent Pass` 商业化（由用户自行推进）
 
 ## 3. 下一步 P0

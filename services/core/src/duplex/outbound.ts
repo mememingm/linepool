@@ -50,7 +50,7 @@ const POLL_SECONDS = [2, 5, 15, 60];
 const MAX_ACTIVE_MMS_UPLOADS_PER_USER = 50;
 const SAFE_MMS_MIME = new Set([
   'image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp',
-  'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav',
+  'audio/mpeg', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/webm', 'audio/aac', 'audio/amr',
   'video/mp4', 'video/quicktime', 'video/3gpp',
 ]);
 
@@ -134,18 +134,29 @@ export class DuplexOutboundService {
 
   private async lease(client: SqlClient, userId: string, leaseId: string, lock = false) {
     const { rows: [lease] } = await client.query<{ id: string; number_id: string; phone_number: string; connection_id: string;
-      capability_tier: string; active: boolean; source_missing: boolean; resource_status: string }>(
+      capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
+      team_suspended: boolean; member_disabled: boolean }>(
       `SELECT l.id,l.number_id,n.phone_number,n.upstream_account_id AS connection_id,l.capability_tier,
-        (l.status='ACTIVE' AND l.expires_at>now()) AS active, n.source_missing, n.resource_status
-        FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id WHERE l.id=$1 AND l.user_id=$2${lock ? ' FOR UPDATE OF l' : ''}`,
+        (l.status='ACTIVE' AND l.expires_at>now()) AS active, n.source_missing, n.resource_status,
+        (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
+        (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled
+        FROM ownline_leases l
+        JOIN phone_numbers n ON n.id=l.number_id
+        LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
+        LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+        WHERE l.id=$1 AND l.user_id=$2${lock ? ' FOR UPDATE OF l' : ''}`,
       [leaseId, userId]);
     if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
     return lease;
   }
 
-  /** Whether this lease may send right now (tier + active + upstream online + site switch). */
-  private async canSend(client: SqlClient, lease: { capability_tier: string; active: boolean; source_missing: boolean; resource_status: string }) {
-    return lease.active && !lease.source_missing && lease.resource_status === 'ONLINE'
+  /** Whether this lease may send right now (tier + active + team active + upstream online + site switch). */
+  private async canSend(client: SqlClient, lease: {
+    capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
+    team_suspended: boolean; member_disabled: boolean;
+  }) {
+    return lease.active && !lease.team_suspended && !lease.member_disabled
+      && !lease.source_missing && lease.resource_status === 'ONLINE'
       && includesCapability(lease.capability_tier, 'SEND') && await this.sendEnabled(client);
   }
 
@@ -182,6 +193,8 @@ export class DuplexOutboundService {
         return { view: outboundView(existing), created: false };
       }
       const lease = await this.lease(client, userId, leaseId, true);
+      if (lease.team_suspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
+      if (lease.member_disabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
       if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
       if (lease.source_missing || lease.resource_status !== 'ONLINE') {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
@@ -248,6 +261,8 @@ export class DuplexOutboundService {
     if (!user || user.auth_kind !== 'LOCAL') throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
     if (user.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
     const lease = await this.lease(this.db, userId, leaseId);
+    if (lease.team_suspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
+    if (lease.member_disabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
     if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
     if (lease.source_missing || lease.resource_status !== 'ONLINE') {
       throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
@@ -475,14 +490,15 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
   async onModuleDestroy() { clearInterval(this.timer); await this.running; }
 
   async sweep() {
-    // Accepted tasks that never settled within a day stop being polled; QUEUED/SENDING become UNCERTAIN.
+    // Accepted tasks that never settled within a day stop being polled; QUEUED/SENDING become UNCERTAIN
+    // (checks >= 1 lets an admin retry on a >24h UNCERTAIN row run one fresh carrier lookup before timing out again).
     await this.db.query(`UPDATE duplex_outbound_messages SET status='UNCERTAIN',error_code='PC_STATUS_TIMEOUT',updated_at=now()
-      WHERE status IN ('QUEUED','SENDING') AND created_at<now()-interval '24 hours'`);
+      WHERE status IN ('QUEUED','SENDING') AND checks>=1 AND created_at<now()-interval '24 hours'`);
     // A claim left by a crashed worker: the submission outcome is unknown, retry with the same Idempotency-Key.
     await this.db.query(`UPDATE duplex_outbound_messages SET status='PENDING',claim_token=NULL,claim_deadline=NULL,
       error_code='SUBMIT_CLAIM_EXPIRED',updated_at=now() WHERE status='SUBMITTING' AND claim_deadline<now()`);
     const { rows } = await this.db.query<{ id: string }>(`SELECT id FROM duplex_outbound_messages
-      WHERE next_check_at<=now() AND (status='PENDING' OR (status IN ('QUEUED','SENDING','SENT') AND created_at>now()-interval '24 hours'))
+      WHERE next_check_at<=now() AND (status='PENDING' OR (status IN ('QUEUED','SENDING','SENT') AND (checks=0 OR created_at>now()-interval '24 hours')))
       ORDER BY next_check_at,id LIMIT 25`);
     for (const { id } of rows) {
       try { await this.process(id); }
@@ -511,7 +527,9 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
     // Evaluate eligibility even when the carrier is offline. Claim and STOP check share one snapshot.
     const { rows: [claimed] } = await this.db.query<OutboundRow & { token: string }>(`WITH eligible AS (
       SELECT o.id, o.attempts,
-        CASE WHEN n.source_missing OR n.resource_status<>'ONLINE' THEN 'NUMBER_UPSTREAM_UNAVAILABLE'
+        CASE WHEN l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false THEN 'TEAM_SUSPENDED'
+          WHEN l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE' THEN 'MEMBER_DISABLED'
+          WHEN n.source_missing OR n.resource_status<>'ONLINE' THEN 'NUMBER_UPSTREAM_UNAVAILABLE'
           WHEN NOT (l.status='ACTIVE' AND l.expires_at>now() AND u.auth_kind='LOCAL'
           AND u.account_status='ACTIVE' AND n.upstream_account_id=o.connection_id AND COALESCE(s.send_enabled,false)
           AND l.capability_tier IN ('SEND','MMS','MMS_VOICE','VOICE')
@@ -527,6 +545,8 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
       JOIN ownline_leases l ON l.id=o.lease_id
       JOIN users u ON u.id=o.user_id
       JOIN phone_numbers n ON n.id=o.number_id
+      LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
+      LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
       LEFT JOIN duplex_site_settings s ON s.id=1
       LEFT JOIN upstream_accounts a ON a.id=o.connection_id AND a.storefront_id='duplex' AND a.provider='pingcode'
       LEFT JOIN LATERAL (
@@ -602,13 +622,15 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
         const result = await this.pc.lookupMms(token, row.provider_message_id!);
         await this.db.query(`UPDATE duplex_outbound_messages SET status=$2,error_code=$3,
             sent_confirmed_at=COALESCE(sent_confirmed_at,CASE WHEN $2 IN ('SENT','DELIVERED') THEN clock_timestamp() END),attachments=$6::jsonb,checks=checks+1,
-            next_check_at=now()+$4::int*interval '1 second',updated_at=now() WHERE id=$1 AND provider_message_id=$5`,
+            next_check_at=now()+$4::int*interval '1 second',updated_at=now()
+          WHERE id=$1 AND provider_message_id=$5 AND status IN ('QUEUED','SENDING','SENT')`,
           [row.id, result.status, result.errorCode, delay, row.provider_message_id, JSON.stringify(result.attachments)]);
       } else {
         const result = await this.pc.lookup(token, row.provider_message_id!);
         await this.db.query(`UPDATE duplex_outbound_messages SET status=$2,error_code=$3,
             sent_confirmed_at=COALESCE(sent_confirmed_at,CASE WHEN $2 IN ('SENT','DELIVERED') THEN clock_timestamp() END),checks=checks+1,
-            next_check_at=now()+$4::int*interval '1 second',updated_at=now() WHERE id=$1 AND provider_message_id=$5`,
+            next_check_at=now()+$4::int*interval '1 second',updated_at=now()
+          WHERE id=$1 AND provider_message_id=$5 AND status IN ('QUEUED','SENDING','SENT')`,
           [row.id, result.status, result.errorCode, delay, row.provider_message_id]);
       }
     } catch (error) {

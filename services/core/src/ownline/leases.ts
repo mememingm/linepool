@@ -74,8 +74,8 @@ export class OwnlineLeases {
     return this.db.transaction(async client => {
       const { rows: [lease] } = await client.query<LeaseRow>(`SELECT ${leaseFields()} WHERE l.id=$1 AND l.user_id=$2`, [leaseId, userId]);
       const { rows: periods } = await client.query<{ order_no: string; days: number; starts_at: Date; ends_at: Date }>(
-        `SELECT o.order_number AS order_no,period.days,period.starts_at,period.ends_at
-          FROM ownline_lease_periods period JOIN orders o ON o.id=period.order_id
+        `SELECT COALESCE(o.order_number,'TEAM-ASSIGN') AS order_no,period.days,period.starts_at,period.ends_at
+          FROM ownline_lease_periods period LEFT JOIN orders o ON o.id=period.order_id
           WHERE period.lease_id=$1 ORDER BY period.starts_at,period.id`, [leaseId]);
       const { rows: packs } = await client.query<{ id: string; order_no: string; size: 100 | 300 | 500; status: 'PENDING' | 'APPLIED' | 'FAILED'; created_at: Date }>(
         `SELECT pack.id,o.order_number AS order_no,pack.size,pack.status,pack.created_at

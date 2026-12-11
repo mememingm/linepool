@@ -16,6 +16,11 @@ export type UserRow = {
   auth_kind: 'LOCAL' | 'PINCLODE'; agent_id?: string | null; public_no?: string | number | null;
   /** OwnLine only: the shop a buyer account belongs to (null = official scope). Absent on other sites. */
   shop_id?: string | null;
+  /** Duplex only: B2B team membership & boss workspace fields. */
+  team_agent_id?: string | null;
+  team_name?: string | null;
+  team_member_status?: 'ACTIVE' | 'DISABLED' | null;
+  team_enabled?: boolean | null;
 };
 export type SessionRequest = Request & { user: User; sessionToken: string; sessionExpiresAt: Date };
 const dummyHash = hashSync('invalid-account-placeholder', 12);
@@ -25,15 +30,37 @@ function isEmailUniqueViolation(error: unknown) {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === '23505'
     && 'constraint' in error && typeof error.constraint === 'string' && userEmailConstraints.includes(error.constraint);
 }
-export function toUser(row: UserRow): User {
+export function toUser(row: UserRow, isDuplex = false): User {
   const pinclode = row.auth_kind === 'PINCLODE';
   const publicNo = row.public_no === null || row.public_no === undefined ? null : Number(row.public_no);
+  const workspaceMode = !isDuplex
+    ? undefined
+    : pinclode && row.agent_id && row.role !== 'ADMIN'
+      ? 'TEAM_OWNER' as const
+      : !pinclode && row.team_agent_id
+        ? 'TEAM_MEMBER' as const
+        : 'RETAIL' as const;
+  const teamAgentId = !isDuplex
+    ? undefined
+    : workspaceMode === 'TEAM_OWNER'
+      ? (row.agent_id ?? null)
+      : workspaceMode === 'TEAM_MEMBER'
+        ? (row.team_agent_id ?? null)
+        : null;
+  const teamName = !isDuplex
+    ? undefined
+    : workspaceMode === 'TEAM_OWNER'
+      ? (row.team_name ?? row.display_name)
+      : workspaceMode === 'TEAM_MEMBER'
+        ? (row.team_name ?? null)
+        : null;
   return {
     id: row.id, email: pinclode ? '' : row.email, displayName: row.display_name,
     isDemo: row.is_demo, pointsBalance: row.points_balance, createdAt: row.created_at.toISOString(), role: row.role,
     authKind: row.auth_kind, agentId: row.agent_id ?? null,
     // PinClode accounts never expose the generated placeholder email or their public number.
     ...(pinclode || publicNo === null ? {} : { publicNo }),
+    ...(isDuplex ? { workspaceMode, teamName, teamAgentId } : {}),
   };
 }
 @Injectable()
@@ -102,9 +129,18 @@ export class Authentication {
     const email = demoAlias
       ? this.environment.values.NODE_ENV !== 'production' ? this.environment.values.DEMO_EMAIL : undefined
       : input.email;
+    const isDuplex = this.environment.siteId === 'duplex';
+    const teamSelect = isDuplex
+      ? `,tm.agent_id AS team_agent_id,tm.member_status AS team_member_status,COALESCE(ts.team_name,ta.name) AS team_name,COALESCE(ts.enabled,true) AS team_enabled`
+      : '';
+    const teamJoin = isDuplex
+      ? `LEFT JOIN duplex_team_members tm ON tm.user_id=u.id
+         LEFT JOIN agents ta ON ta.id=tm.agent_id
+         LEFT JOIN duplex_team_settings ts ON ts.agent_id=tm.agent_id`
+      : '';
     const { rows: [row] } = await this.db.query<UserRow>(
-      `SELECT u.*,a.available_points AS points_balance,(SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id
-       FROM users u JOIN point_accounts a ON a.user_id=u.id WHERE u.email=$1 AND u.auth_kind='LOCAL'
+      `SELECT u.*,a.available_points AS points_balance,(SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id${teamSelect}
+       FROM users u JOIN point_accounts a ON a.user_id=u.id ${teamJoin} WHERE u.email=$1 AND u.auth_kind='LOCAL'
        AND ($2::boolean=false OR u.is_demo=true)${scope ? ' AND u.shop_id IS NOT DISTINCT FROM $3::uuid' : ''}`,
       scope ? [email, demoAlias, scope.shopId] : [email, demoAlias],
     );
@@ -120,7 +156,11 @@ export class Authentication {
     }
     this.loginFailures.delete(failureKey);
     if (row.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Account is disabled');
-    return this.issueSession(toUser(row), response, row.password_hash);
+    if (isDuplex && row.team_agent_id) {
+      if (row.team_member_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Team member account is disabled');
+      if (row.team_enabled === false) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
+    }
+    return this.issueSession(toUser(row, isDuplex), response, row.password_hash);
   }
   async register(input: RegisterInput, response: Response, scope?: UserShopScope) {
     const passwordHash = await hash(input.password, 12);
@@ -140,7 +180,7 @@ export class Authentication {
       if (!user) throw new ApiFailure(500, 'WALLET_ACCOUNT_MISSING', 'Point account is missing');
       return user;
     });
-    return this.issueSession(toUser(row), response, row.password_hash);
+    return this.issueSession(toUser(row, this.environment.siteId === 'duplex'), response, row.password_hash);
   }
   /**
    * Scoped registration works both while users.email is still globally unique and after it becomes unique per shop:
@@ -195,7 +235,7 @@ export class Authentication {
           await client.query('DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2', [userId, tokenHash]);
           await client.query('DELETE FROM password_reset_tokens WHERE user_id=$1', [userId]);
         }
-        return { ...toUser(updated), phoneNumber: updated.phone_number,
+        return { ...toUser(updated, this.environment.siteId === 'duplex'), phoneNumber: updated.phone_number,
           preferences: { expiryNotice: updated.expiry_notice, language: 'zh-CN' } };
       });
     } catch (failure) {
@@ -209,10 +249,24 @@ export class Authentication {
     const cookies: Record<string, unknown> = request.cookies ?? {};
     const token = cookies[this.environment.cookieName];
     if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return null;
+    const isDuplex = this.environment.siteId === 'duplex';
+    const teamSelect = isDuplex
+      ? `,tm.agent_id AS team_agent_id,tm.member_status AS team_member_status,
+          COALESCE(ts_member.team_name, ta_member.name, ts_owner.team_name) AS team_name,
+          COALESCE(ts_member.enabled, true) AS team_enabled`
+      : '';
+    const teamJoin = isDuplex
+      ? `LEFT JOIN duplex_team_members tm ON tm.user_id=u.id
+         LEFT JOIN agents ta_member ON ta_member.id=tm.agent_id
+         LEFT JOIN duplex_team_settings ts_member ON ts_member.agent_id=tm.agent_id
+         LEFT JOIN agents ta_owner ON ta_owner.user_id=u.id
+         LEFT JOIN duplex_team_settings ts_owner ON ts_owner.agent_id=ta_owner.id`
+      : '';
     const { rows: [row] } = await this.db.query<UserRow & { session_expires_at: Date }>(
       `SELECT u.*,a.available_points AS points_balance,s.expires_at AS session_expires_at,
-        (SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id
+        (SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id${teamSelect}
        FROM users u JOIN point_accounts a ON a.user_id=u.id JOIN sessions s ON s.user_id=u.id
+       ${teamJoin}
        WHERE s.token_hash=$1 AND s.expires_at>now() AND u.account_status='ACTIVE'
        AND (u.role='ADMIN' OR NOT EXISTS(SELECT 1 FROM agents a WHERE a.user_id=u.id AND a.status<>'ACTIVE'))
        AND (u.auth_kind='LOCAL' OR EXISTS(SELECT 1 FROM pc_agent_identities identity
@@ -221,10 +275,11 @@ export class Authentication {
       [digest(token), this.environment.siteId, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER],
     );
     if (!row) return null;
+    if (isDuplex && row.team_agent_id && (row.team_member_status !== 'ACTIVE' || row.team_enabled === false)) return null;
     // OwnLine: a session only counts on hosts of the scope its account belongs to (cookies are host-only too).
     const scope = userScopeOf(request);
     if (scope && (row.shop_id ?? null) !== scope.shopId) return null;
-    return { user: toUser(row), token, expiresAt: row.session_expires_at };
+    return { user: toUser(row, isDuplex), token, expiresAt: row.session_expires_at };
   }
   async logout(request: SessionRequest, response: Response) {
     await this.db.query('DELETE FROM sessions WHERE token_hash=$1', [digest(request.sessionToken)]);

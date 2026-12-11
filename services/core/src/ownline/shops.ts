@@ -160,6 +160,7 @@ export class OwnlineShops {
   }
 
   async openShop(actorId: string, input: OwnlineOpenShopInput) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     if (!this.shopProvider) throw new ApiFailure(409, 'AGENT_CONNECTION_REQUIRED', 'An active OwnLine agent connection is required');
     if (input.kind === 'AGENT' && (!input.slug || !input.profile)) {
       throw new ApiFailure(400, 'VALIDATION_ERROR', 'Agent shops require a slug and profile');
@@ -223,6 +224,7 @@ export class OwnlineShops {
   }
 
   async suspendShop(actorId: string, shopId: string, reason: string) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     const result = await this.db.transaction(async client => {
       const { rows: [before] } = await client.query<{ id: string; status: ShopStatus; kind: string; agent_id: string; connection_id: string }>(`SELECT id,status,kind,agent_id,connection_id
         FROM shops WHERE id=$1 AND site_id=$2 FOR UPDATE`, [shopId, this.environment.siteId]);
@@ -302,6 +304,7 @@ export class OwnlineShops {
 
   /** Self-service: a trusted PinClode agent opens its own AGENT shop on its own connection. */
   async openAgentShop(user: User, input: OwnlineAgentOpenShopInput) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     if (!this.shopProvider) throw new ApiFailure(409, 'AGENT_CONNECTION_REQUIRED', 'An active OwnLine agent connection is required');
     const agentId = await this.trustedAgentId(user);
     try {
@@ -341,6 +344,7 @@ export class OwnlineShops {
   }
 
   async updateAgentShop(user: User, input: OwnlineShopProfileInput) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     return this.db.transaction(async client => {
       const shop = await this.requireActiveAgentShop(user, client, true);
       const before = await this.profileRow(shop.shopId, client);
@@ -364,6 +368,7 @@ export class OwnlineShops {
 
   /** Stores a logo or favicon (magic bytes must match the declared type; SVG is never accepted). */
   async uploadAsset(user: User, kind: 'LOGO' | 'FAVICON', contentType: string, bytes: Buffer) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     const type = contentType.split(';')[0]!.trim().toLowerCase();
     const matches = imageTypes[type];
     if (!matches) throw new ApiFailure(415, 'UNSUPPORTED_IMAGE', 'Use a PNG, JPEG, WebP or ICO image');
@@ -383,6 +388,7 @@ export class OwnlineShops {
   }
 
   async removeAsset(user: User, kind: 'LOGO' | 'FAVICON') {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     return this.db.transaction(async client => {
       const shop = await this.requireActiveAgentShop(user, client, true);
       await client.query(`UPDATE ownline_shop_profiles SET ${kind === 'LOGO' ? 'logo_asset_id' : 'favicon_asset_id'}=NULL,updated_by=$2,updated_at=now()
@@ -401,6 +407,7 @@ export class OwnlineShops {
 
   /** Administrator: make this active shop the official one; the previous official shop becomes an ordinary agent shop. */
   async setOfficial(actorId: string, shopId: string, reason: string) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     const result = await this.db.transaction(async client => {
       const { rows: [target] } = await client.query<{ id: string; kind: string; status: ShopStatus }>(
         `SELECT id,kind,status FROM shops WHERE id=$1 AND site_id=$2 FOR UPDATE`, [shopId, this.environment.siteId]);

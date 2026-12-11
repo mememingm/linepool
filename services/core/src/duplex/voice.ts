@@ -124,6 +124,8 @@ type LeaseVoiceContext = {
   resourceStatus: string;
   authKind: string;
   accountStatus: string;
+  teamSuspended: boolean;
+  memberDisabled: boolean;
   accessToken: string | null;
 };
 
@@ -199,17 +201,21 @@ export class DuplexVoiceService {
     const { rows: [row] } = await sql.query<{
       id: string; user_id: string; number_id: string; phone_number: string;
       capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
-      auth_kind: string; account_status: string; access_token: string | null;
+      auth_kind: string; account_status: string; team_suspended: boolean; member_disabled: boolean; access_token: string | null;
     }>(`SELECT l.id, l.user_id, l.number_id, n.phone_number, l.capability_tier,
           (l.status='ACTIVE' AND l.expires_at>clock_timestamp()) AS active,
           n.source_missing, n.resource_status,
           u.auth_kind, u.account_status,
+          (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
+          (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled,
           CASE WHEN a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()+interval '30 seconds'
             THEN a.access_token ELSE NULL END AS access_token
         FROM ownline_leases l
         JOIN users u ON u.id=l.user_id
         JOIN phone_numbers n ON n.id=l.number_id
         JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='duplex' AND a.provider='pingcode'
+        LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
+        LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
         WHERE l.id=$1 AND l.user_id=$2${client ? ' FOR UPDATE OF l' : ''}`,
     [leaseId, userId]);
     if (!row) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
@@ -224,6 +230,8 @@ export class DuplexVoiceService {
       resourceStatus: row.resource_status,
       authKind: row.auth_kind,
       accountStatus: row.account_status,
+      teamSuspended: row.team_suspended,
+      memberDisabled: row.member_disabled,
       accessToken: row.access_token,
     };
   }
@@ -246,8 +254,9 @@ export class DuplexVoiceService {
     this.requireSite();
     const ctx = await this.leaseContext(userId, leaseId);
     const siteVoiceEnabled = await this.voiceEnabled();
-    // Never query live carrier voice status for an expired/released lease, disabled switch, missing line, or non-VOICE tier.
-    if (!ctx.active || ctx.accountStatus !== 'ACTIVE' || !includesCapability(ctx.capabilityTier, 'VOICE')
+    // Never query live carrier voice status for an expired/released lease, suspended team/member, disabled switch, missing line, or non-VOICE tier.
+    if (!ctx.active || ctx.accountStatus !== 'ACTIVE' || ctx.teamSuspended || ctx.memberDisabled
+      || !includesCapability(ctx.capabilityTier, 'VOICE')
       || !siteVoiceEnabled || ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE') {
       return {
         leaseId: ctx.leaseId,
@@ -324,6 +333,8 @@ export class DuplexVoiceService {
       const ctx = await this.leaseContext(userId, leaseId, client);
       if (ctx.authKind !== 'LOCAL') throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
       if (ctx.accountStatus !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
+      if (ctx.teamSuspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
+      if (ctx.memberDisabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
       if (!ctx.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
       if (ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE') {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
@@ -347,6 +358,8 @@ export class DuplexVoiceService {
           rotateCredentials: input.rotateCredentials ?? false,
         });
         const bound = voiceBindResponseSchema.parse(raw);
+        // Clear any prior revocation timestamp so future suspension, downgrade, or expiry triggers a fresh sweep.
+        await client.query('UPDATE ownline_leases SET sip_revoked_at=NULL WHERE id=$1 AND sip_revoked_at IS NOT NULL', [ctx.leaseId]);
 
         // Build JSON directly consumable by `simhub-phone-mobile` (maps `sip_password` -> `password`).
         const simhubProvisioning = {
@@ -401,6 +414,8 @@ export class DuplexVoiceService {
       const ctx = await this.leaseContext(userId, leaseId, client);
       if (ctx.authKind !== 'LOCAL') throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
       if (action === 'resume' && ctx.accountStatus !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
+      if (action === 'resume' && ctx.teamSuspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
+      if (action === 'resume' && ctx.memberDisabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
       if (action === 'resume' && !ctx.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
       if (action === 'resume' && (ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE')) {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
@@ -484,7 +499,7 @@ export class DuplexVoiceService {
     const { rows } = await client.query<{ id: string }>(
       `SELECT id FROM ownline_leases
         WHERE number_id=$1 AND status='RELEASED'
-          AND (sip_revoked_at IS NULL OR sip_revoked_at<expires_at)`, [numberId]);
+          AND (sip_revoked_at IS NULL OR sip_revoked_at<LEAST(expires_at,COALESCE(released_at,expires_at)))`, [numberId]);
     if (!rows.length) return;
     try {
       await this.revokeNumberClients(client, numberId, rows.map(row => row.id));
@@ -542,10 +557,19 @@ export class DuplexVoiceService {
       JOIN phone_numbers n ON n.id=l.number_id
       JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='duplex' AND a.provider='pingcode'
       WHERE (
-          (l.status IN ('HELD','RELEASED') AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at))
+          (l.status='RELEASED' AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<LEAST(l.expires_at,COALESCE(l.released_at,l.expires_at))))
+          OR (l.status='HELD' AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at))
           OR (u.account_status<>'ACTIVE' AND l.sip_revoked_at IS NULL)
           OR (l.capability_tier<>'VOICE' AND l.sip_revoked_at IS NULL
               AND EXISTS(SELECT 1 FROM duplex_order_capabilities c WHERE c.lease_id=l.id AND c.code='VOICE'))
+          OR (l.lease_source='TEAM_ASSIGN' AND l.sip_revoked_at IS NULL AND (
+              (l.capability_tier<>'VOICE'
+                AND EXISTS(SELECT 1 FROM duplex_number_entitlement_orders eo WHERE eo.agent_id=l.assigned_by_agent_id AND eo.capability_tier='VOICE' AND eo.number_ids ? l.number_id::text))
+              OR (l.capability_tier='VOICE' AND (
+                EXISTS(SELECT 1 FROM duplex_team_settings ts WHERE ts.agent_id=l.assigned_by_agent_id AND NOT ts.enabled)
+                OR EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=l.user_id AND tm.member_status<>'ACTIVE')
+              ))
+          ))
         )
         AND l.sip_revoke_retry_at<=now()
       ORDER BY (u.account_status<>'ACTIVE') DESC,(l.status='HELD') DESC,l.sip_revoke_retry_at,l.expires_at,l.id LIMIT 20`);
@@ -555,10 +579,19 @@ export class DuplexVoiceService {
           await lockOwnlineNumber(client, lease.number_id);
           const due = await client.query(`SELECT 1 FROM ownline_leases l JOIN users u ON u.id=l.user_id
             WHERE l.id=$1 AND (
-              (l.status IN ('HELD','RELEASED') AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at))
+              (l.status='RELEASED' AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<LEAST(l.expires_at,COALESCE(l.released_at,l.expires_at))))
+              OR (l.status='HELD' AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at))
               OR (u.account_status<>'ACTIVE' AND l.sip_revoked_at IS NULL)
               OR (l.capability_tier<>'VOICE' AND l.sip_revoked_at IS NULL
                   AND EXISTS(SELECT 1 FROM duplex_order_capabilities c WHERE c.lease_id=l.id AND c.code='VOICE'))
+              OR (l.lease_source='TEAM_ASSIGN' AND l.sip_revoked_at IS NULL AND (
+                  (l.capability_tier<>'VOICE'
+                    AND EXISTS(SELECT 1 FROM duplex_number_entitlement_orders eo WHERE eo.agent_id=l.assigned_by_agent_id AND eo.capability_tier='VOICE' AND eo.number_ids ? l.number_id::text))
+                  OR (l.capability_tier='VOICE' AND (
+                    EXISTS(SELECT 1 FROM duplex_team_settings ts WHERE ts.agent_id=l.assigned_by_agent_id AND NOT ts.enabled)
+                    OR EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=l.user_id AND tm.member_status<>'ACTIVE')
+                  ))
+              ))
             )
             AND l.sip_revoke_retry_at<=now() FOR UPDATE OF l`, [lease.id]);
           if (!due.rowCount) return;
@@ -613,6 +646,7 @@ export class DuplexVoiceService {
     if (num.access_token && !num.source_missing) {
       try {
         const remoteNum = voiceNumberStatusSchema.parse(await this.pc.voiceNumberByPhone(num.access_token, num.phone_number));
+        await this.db.query('UPDATE phone_numbers SET pc_voice_supported=$2 WHERE id=$1 AND pc_voice_supported IS DISTINCT FROM $2', [num.id, remoteNum.voiceEnabled]);
         const list = voiceClientsListSchema.parse(await this.pc.voiceClients(num.access_token, String(remoteNum.id)));
         liveClients = list.items.map(mapVoiceClient);
       } catch (error) {
@@ -649,15 +683,25 @@ export class DuplexVoiceService {
       capability_tier: DuplexCapabilityCode; expires_at: Date; hold_until: Date;
       sip_revoked_at: Date | null; sip_revoke_retry_at: Date | null;
       sip_revoke_attempts?: number; sip_revoke_outcome?: string | null;
+      revocable: boolean;
     };
     let rows: Row[];
     try {
       const res = await this.db.query<Row>(`SELECT l.id AS lease_id, l.user_id, u.public_no, u.email, u.account_status,
           l.number_id, n.phone_number, l.status, l.capability_tier, l.expires_at, l.hold_until,
-          l.sip_revoked_at, l.sip_revoke_retry_at, l.sip_revoke_attempts, l.sip_revoke_outcome
+          l.sip_revoked_at, l.sip_revoke_retry_at, l.sip_revoke_attempts, l.sip_revoke_outcome,
+          NOT (
+            l.status='ACTIVE'
+            AND l.expires_at>now()
+            AND u.account_status='ACTIVE'
+            AND l.capability_tier='VOICE'
+            AND NOT (l.lease_source='TEAM_ASSIGN' AND (COALESCE(ts.enabled,true)=false OR COALESCE(tm.member_status,'DISABLED')<>'ACTIVE'))
+          ) AS revocable
         FROM ownline_leases l
         JOIN users u ON u.id=l.user_id
         JOIN phone_numbers n ON n.id=l.number_id
+        LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
+        LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
         WHERE ${whereSql}
         ORDER BY (l.status IN ('ACTIVE','HELD')) DESC, l.created_at DESC LIMIT 30`, params);
       rows = res.rows;
@@ -665,7 +709,8 @@ export class DuplexVoiceService {
       if (!isPgMissingColumn(error)) throw error;
       const res = await this.db.query<Row>(`SELECT l.id AS lease_id, l.user_id, u.public_no, u.email, u.account_status,
           l.number_id, n.phone_number, l.status, l.capability_tier, l.expires_at, l.hold_until,
-          l.sip_revoked_at, l.sip_revoke_retry_at
+          l.sip_revoked_at, l.sip_revoke_retry_at,
+          NOT (l.status='ACTIVE' AND l.expires_at>now() AND u.account_status='ACTIVE' AND l.capability_tier='VOICE') AS revocable
         FROM ownline_leases l
         JOIN users u ON u.id=l.user_id
         JOIN phone_numbers n ON n.id=l.number_id
@@ -690,6 +735,7 @@ export class DuplexVoiceService {
       sipRevokeAttempts: r.sip_revoke_attempts ?? 0,
       sipRevokeOutcome: r.sip_revoke_outcome ?? null,
       clientId: leaseVoiceClientId(r.lease_id),
+      revocable: Boolean(r.revocable),
     }));
   }
 
@@ -713,23 +759,66 @@ export class DuplexVoiceService {
       if (!num) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number not found');
 
       if (action === 'force-revoke') {
-        const { rows: targets } = input.leaseId
-          ? await client.query<{ id: string }>('SELECT id FROM ownline_leases WHERE id=$1 AND number_id=$2 FOR UPDATE', [input.leaseId, numberId])
-          : await client.query<{ id: string }>('SELECT id FROM ownline_leases WHERE number_id=$1 ORDER BY created_at DESC LIMIT 20 FOR UPDATE', [numberId]);
-        if (!targets.length) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'No leases found for this number');
+        let targets: Array<{ id: string }>;
+        if (input.leaseId) {
+          const { rows: [targeted] } = await client.query<{
+            id: string; status: string; expires_at: Date; capability_tier: string;
+            account_status: string; team_suspended: boolean; member_disabled: boolean;
+          }>(`SELECT l.id, l.status, l.expires_at, l.capability_tier, u.account_status,
+                (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
+                (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled
+              FROM ownline_leases l
+              JOIN users u ON u.id=l.user_id
+              LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
+              LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+              WHERE l.id=$1 AND l.number_id=$2 FOR UPDATE OF l`, [input.leaseId, numberId]);
+          if (!targeted) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found for this number');
+          const isLiveHealthyVoice = targeted.status === 'ACTIVE'
+            && targeted.expires_at.getTime() > Date.now()
+            && targeted.account_status === 'ACTIVE'
+            && !targeted.team_suspended
+            && !targeted.member_disabled
+            && targeted.capability_tier === 'VOICE';
+          if (isLiveHealthyVoice) {
+            throw new ApiFailure(409, 'ACTIVE_LEASE_PROTECTED', 'Cannot force-revoke an active buyer\'s live VOICE lease; suspend SIP or terminate the lease first');
+          }
+          targets = [{ id: targeted.id }];
+        } else {
+          const { rows } = await client.query<{ id: string }>(
+            `SELECT l.id FROM ownline_leases l
+              JOIN users u ON u.id=l.user_id
+              LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
+              LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+              WHERE l.number_id=$1 AND (
+                l.status<>'ACTIVE'
+                OR l.expires_at<=now()
+                OR u.account_status<>'ACTIVE'
+                OR l.capability_tier<>'VOICE'
+                OR (l.lease_source='TEAM_ASSIGN' AND (COALESCE(ts.enabled,true)=false OR COALESCE(tm.member_status,'DISABLED')<>'ACTIVE'))
+              )
+              ORDER BY l.created_at DESC LIMIT 20 FOR UPDATE OF l`, [numberId]);
+          targets = rows;
+        }
+        if (!targets.length) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'No revocable leases found for this number');
         let carrierRevoked = false;
+        let carrierNotFound = false;
         let carrierError: string | null = null;
         if (num.access_token) {
           try {
             await this.revokeNumberClients(client, numberId, targets.map(t => t.id));
             carrierRevoked = true;
           } catch (error) {
-            carrierError = error instanceof PcHttpFailure ? error.reason : error instanceof ApiFailure ? 'PC_VOICE_UNAVAILABLE' : 'CARRIER_REVOKE_SKIPPED';
+            carrierNotFound = error instanceof PcHttpFailure && error.status === 404;
+            carrierError = error instanceof PcHttpFailure ? error.reason : error instanceof ApiFailure ? 'PC_VOICE_UNAVAILABLE' : 'CARRIER_REVOKE_FAILED';
           }
         } else {
           carrierError = 'PC_CONNECTION_UNAVAILABLE';
         }
-        const outcome = carrierRevoked ? 'ADMIN_REVOKED' : 'ADMIN_FORCED';
+        // Never stamp sip_revoked_at on transient carrier failures for a live number (would bypass verifyRelist & sweep).
+        if (!carrierRevoked && !num.source_missing && !carrierNotFound) {
+          throw new ApiFailure(503, 'SIP_REVOCATION_PENDING', `Carrier SIP revocation failed (${carrierError ?? 'UNKNOWN'}); retry once connection is healthy`);
+        }
+        const outcome = carrierRevoked ? 'ADMIN_REVOKED' : num.source_missing ? 'SOURCE_MISSING_SKIPPED' : 'NOT_FOUND_SKIPPED';
         for (const t of targets) {
           await this.markSipRevoked(client, t.id, outcome);
         }

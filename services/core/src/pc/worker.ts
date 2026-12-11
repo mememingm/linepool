@@ -93,19 +93,55 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     await this.db.query('DELETE FROM pc_wait_demands WHERE waiting_until<=now()');
     const claimBase = { storefrontId: this.scope[0]!, applicationId: this.scope[1]!, issuer: this.scope[2]!,
       provider: this.environment.pcProvider, scope };
-    for (let index = 0; index < 20 && !this.stopping; index++) {
-      const now = Date.now();
-      const skipIds = [...this.refreshRetry].filter(([, r]) => r.at > now).map(([id]) => id);
-      const claimed = await claimRefreshCandidate(this.db, { ...claimBase, claimId: randomUUID(),
-        earlySeconds: this.environment.values.PC_REFRESH_EARLY_SECONDS, skipIds });
-      if (!claimed) break;
-      await this.refresh(claimed);
-    }
-    for (let index = 0; index < 20 && !this.stopping; index++) {
-      const claimed = await claimPollCandidate(this.db, { ...claimBase, claimId: randomUUID() });
-      if (!claimed) break;
-      await this.poll(claimed);
-    }
+    const concurrency = this.environment.values.PC_WORKER_CONCURRENCY;
+    const batchLimit = Math.max(20, concurrency * 10);
+    await this.runBounded(
+      concurrency,
+      batchLimit,
+      async () => {
+        const now = Date.now();
+        const skipIds = [...this.refreshRetry].filter(([, r]) => r.at > now).map(([id]) => id);
+        return claimRefreshCandidate(this.db, { ...claimBase, claimId: randomUUID(),
+          earlySeconds: this.environment.values.PC_REFRESH_EARLY_SECONDS, skipIds });
+      },
+      claimed => this.refresh(claimed),
+    );
+    await this.runBounded(
+      concurrency,
+      batchLimit,
+      () => claimPollCandidate(this.db, { ...claimBase, claimId: randomUUID() }),
+      claimed => this.poll(claimed),
+    );
+  }
+  private async runBounded<T>(
+    concurrency: number,
+    maxItems: number,
+    claim: () => Promise<T | null>,
+    work: (item: T) => Promise<void>,
+  ) {
+    let claimedCount = 0;
+    let exhausted = false;
+    const lane = async () => {
+      try {
+        while (!this.stopping && !exhausted) {
+          if (claimedCount >= maxItems) return;
+          claimedCount += 1;
+          const item = await claim();
+          if (!item) {
+            exhausted = true;
+            return;
+          }
+          await work(item);
+        }
+      } catch (error) {
+        exhausted = true;
+        throw error;
+      }
+    };
+    const lanes = Math.max(1, Math.min(concurrency, maxItems));
+    const results = await Promise.allSettled(Array.from({ length: lanes }, () => lane()));
+    const rejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (rejected) throw rejected.reason;
   }
   private async refresh(connection: ConnectionRow) {
     try {
@@ -168,7 +204,33 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       // Real LinePool: PC returns numbers only; a shop connection's platform slots come from LinePool-local projects.
       const realLinePool = connection.provider === 'pingcode' && this.environment.siteId === 'linepool';
       const localSelfService = realLinePool && connection.owner_kind === 'SELF_SERVICE';
-      const nextSnapshot = this.nextSnapshotAt.get(connection.id);
+      let nextSnapshot = this.nextSnapshotAt.get(connection.id);
+      // Startup snapshot jitter: after a worker restart, spread previously-synced non-official connections
+      // over 0..PC_POLL_IDLE_SECONDS so restarting never thundering-herds PinClode, while keeping official
+      // shop connections, wait-demanded connections, manual tasks and brand-new connections immediate.
+      if (connection.provider === 'pingcode' && nextSnapshot === undefined && tasks.length === 0 && connection.last_synced_at !== null) {
+        const idleMs = this.environment.values.PC_POLL_IDLE_SECONDS * 1000;
+        if (idleMs > 1000) {
+          const hasShops = isLeaseFamily(this.environment.siteId) || this.environment.siteId === 'linepool';
+          const { rows: [priority] } = await this.db.query<{ immediate: boolean }>(
+            hasShops
+              ? `SELECT (
+                  EXISTS(SELECT 1 FROM shops WHERE connection_id=$1 AND site_id=$2 AND kind='OFFICIAL' AND status='ACTIVE')
+                  OR EXISTS(SELECT 1 FROM pc_wait_demands WHERE connection_id=$1 AND waiting_until>now())
+                ) AS immediate`
+              : `SELECT EXISTS(SELECT 1 FROM pc_wait_demands WHERE connection_id=$1 AND waiting_until>now()) AS immediate`,
+            hasShops ? [connection.id, this.environment.siteId] : [connection.id],
+          );
+          if (!priority?.immediate) {
+            const hashPrefix = parseInt(connection.id.replace(/-/g, '').slice(0, 8), 16);
+            const jitterMs = Number.isFinite(hashPrefix) ? hashPrefix % idleMs : Math.floor(Math.random() * idleMs);
+            if (jitterMs > 1000) {
+              nextSnapshot = Date.now() + jitterMs;
+              this.nextSnapshotAt.set(connection.id, nextSnapshot);
+            }
+          }
+        }
+      }
       const snapshotDue = connection.provider !== 'pingcode' || tasks.length > 0 || nextSnapshot === undefined
         || Date.now() >= nextSnapshot;
       if (snapshotDue) {
@@ -334,7 +396,14 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         WHERE n.upstream_account_id=$1`, [connection.id, connection.provider]);
       const seen: string[] = [];
       const conflictNumberIds: string[] = [];
-      for (const source of resources) {
+      // Canonical lock order by phone_number prevents PostgreSQL 40P01 deadlocks when concurrent snapshots touch overlapping numbers.
+      const sortedResources = [...resources].sort((a, b) => {
+        const pa = a.phone_number ?? '';
+        const pb = b.phone_number ?? '';
+        if (pa !== pb) return pa < pb ? -1 : 1;
+        return a.external_number_id < b.external_number_id ? -1 : a.external_number_id > b.external_number_id ? 1 : 0;
+      });
+      for (const source of sortedResources) {
         await client.query('SAVEPOINT pc_persist_resource');
         try {
           const numberId = await this.persistResource(client, connection, source);
@@ -559,11 +628,21 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         VALUES($1,$2,$3,$4)`, [account.provider, source.external_number_id, numberId, source.external_project_id]);
     }
     // Most snapshots change nothing; skip the write (and its row version / WAL) unless a synced field differs.
-    await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
-      capability=$5 WHERE id=$1 AND upstream_account_id=$6
-        AND (source_missing OR resource_status IS DISTINCT FROM $2 OR resource_expires_at IS DISTINCT FROM $3
-          OR pc_capabilities IS DISTINCT FROM $4::text[] OR capability IS DISTINCT FROM $5)`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
-      source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id]);
+    const mmsSupported = 'mms_supported' in source && typeof source.mms_supported === 'boolean' ? source.mms_supported : null;
+    if (account.storefront_id === 'duplex') {
+      await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
+        capability=$5,pc_mms_supported=COALESCE($7, pc_mms_supported) WHERE id=$1 AND upstream_account_id=$6
+          AND (source_missing OR resource_status IS DISTINCT FROM $2 OR resource_expires_at IS DISTINCT FROM $3
+            OR pc_capabilities IS DISTINCT FROM $4::text[] OR capability IS DISTINCT FROM $5
+            OR ($7::boolean IS NOT NULL AND pc_mms_supported IS DISTINCT FROM $7::boolean))`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
+        source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id, mmsSupported]);
+    } else {
+      await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
+        capability=$5 WHERE id=$1 AND upstream_account_id=$6
+          AND (source_missing OR resource_status IS DISTINCT FROM $2 OR resource_expires_at IS DISTINCT FROM $3
+            OR pc_capabilities IS DISTINCT FROM $4::text[] OR capability IS DISTINCT FROM $5)`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
+        source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id]);
+    }
     if (source.platform_id && source.external_project_id) {
       await client.query(`INSERT INTO number_platforms(number_id,platform_id,provider,external_project_id,is_available)
         VALUES($1,$2,$3,$4,$5) ON CONFLICT(number_id,platform_id) DO UPDATE SET is_available=EXCLUDED.is_available,synced_at=now()`,

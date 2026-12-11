@@ -39,6 +39,8 @@ const ERROR_TEXT: Record<string, string> = {
   PC_SEND_RESPONSE_UNKNOWN: L('PinClode 没有给出明确结果，会用同一编号重试', 'PinClode gave no clear result; retried with the same key'),
   ADMIN_CANCELLED: L('已被管理员手动取消', 'Cancelled by administrator'),
   NUMBER_UPSTREAM_UNAVAILABLE: L('上游号码已离线或被移除', 'Upstream number is offline or missing'),
+  TEAM_SUSPENDED: L('所属团队工作台已暂停，未提交发送', 'Team workspace suspended; not submitted'),
+  MEMBER_DISABLED: L('团队成员权限已停用，未提交发送', 'Team member disabled; not submitted'),
 };
 export const errorLabel = (code: string | null) => code ? ERROR_TEXT[code] ?? code : null;
 
@@ -142,21 +144,27 @@ export function DuplexSendTrend({ stats }: { stats: DuplexStats | undefined }) {
 
 // ---------------------------------------------------------------- send log (with MMS metadata + Admin Retry/Cancel)
 const CAN_RETRY_STATUSES = new Set(['FAILED', 'UNCERTAIN', 'UNDELIVERABLE', 'CANCELLED']);
-const CAN_CANCEL_STATUSES = new Set(['PENDING', 'SUBMITTING', 'QUEUED', 'SENDING']);
+const CAN_CANCEL_STATUSES = new Set(['PENDING']);
 
 export function SendLog() {
   useTitle(L('发信记录', 'Send log'));
   const groupParam = useQueryParam('group');
   const searchParam = useQueryParam('search');
   const [group, setGroup] = useState<DuplexAdminSendGroup | ''>((groupParam as DuplexAdminSendGroup) || '');
+  const [leaseSource, setLeaseSource] = useState<'ALL' | 'PURCHASE' | 'TEAM_ASSIGN'>('ALL');
   const [term, setTerm] = useState(searchParam);
   const [search, setSearch] = useState(searchParam.trim());
   useEffect(() => { setGroup((groupParam as DuplexAdminSendGroup) || ''); }, [groupParam]);
   useEffect(() => { setTerm(searchParam); setSearch(searchParam.trim()); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(term.trim()), 300); return () => window.clearTimeout(t); }, [term]);
-  const scope = JSON.stringify([group, search]);
+  const scope = JSON.stringify([group, leaseSource, search]);
   const { items, cursor, busy, error, reload, more } = useOutboundPages(scope,
-    (cursor, signal) => api.duplexOutbound({ group: group || undefined, search: search || undefined, cursor }, signal));
+    (cursor, signal) => api.duplexOutbound({
+      group: group || undefined,
+      leaseSource: leaseSource !== 'ALL' ? leaseSource : undefined,
+      search: search || undefined,
+      cursor,
+    }, signal));
   const [open, setOpen] = useState<DuplexAdminOutbound | null>(null);
   const [actionReason, setActionReason] = useState('');
   const [actionBusy, setActionBusy] = useState<'retry' | 'cancel' | null>(null);
@@ -190,10 +198,23 @@ export function SendLog() {
     <PageHead eyebrow={L('短信', 'SMS')} title={L('发信记录', 'Send log')} lead={L('买家从自己号码发出的每一条短信与彩信。支持查看彩信附件元数据，并对失败/卡住记录执行重试或取消。', 'Every outbound SMS and MMS sent by buyers. View MMS attachment metadata and retry failed or cancel stuck messages.')} />
     {actionNotice && <div style={{ marginBottom: 14 }}><Notice tone="good">{actionNotice}</Notice></div>}
     <section className="oc-panel">
-      <div className="oc-toolbar"><Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={group} onChange={setGroup} /><span className="oc-grow" />
-        <SearchField value={term} onChange={setTerm} placeholder={L('号码、邮箱、U 编号或内容', 'Number, email, U-ID or text')} /></div>
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={group} onChange={setGroup} />
+        <Chips
+          label={L('按来源筛选', 'Filter by source')}
+          value={leaseSource}
+          onChange={setLeaseSource}
+          items={[
+            { value: 'ALL' as const, label: L('全部', 'All') },
+            { value: 'PURCHASE' as const, label: L('零售', 'Retail'), tone: 'info' },
+            { value: 'TEAM_ASSIGN' as const, label: L('B2B 团队', 'B2B Team'), tone: 'seal' },
+          ]}
+        />
+        <span className="oc-grow" />
+        <SearchField value={term} onChange={setTerm} placeholder={L('号码、邮箱、U 编号或内容', 'Number, email, U-ID or text')} />
+      </div>
       {error ? <div className="oc-panel-body"><ErrorBox error={error} onRetry={reload} /></div> : !items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
-        : !items.length ? <Empty icon={search ? Search : Send} title={search || group ? L('没有符合条件的短信', 'No matching SMS') : L('还没有人发过短信', 'No SMS sent yet')} desc={search || group ? L('换个条件试试。', 'Try different filters.') : undefined} /> :
+        : !items.length ? <Empty icon={search ? Search : Send} title={search || group || leaseSource !== 'ALL' ? L('没有符合条件的短信', 'No matching SMS') : L('还没有人发过短信', 'No SMS sent yet')} desc={search || group || leaseSource !== 'ALL' ? L('换个条件试试。', 'Try different filters.') : undefined} /> :
         <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('类型', 'Kind')}</th><th>{L('买家', 'Buyer')}</th><th>{L('从', 'From')}</th><th>{L('发给', 'To')}</th><th>{L('内容 / 附件', 'Text / Media')}</th><th>{L('状态', 'Status')}</th><th /></tr></thead>
           <tbody>{items.map(row => {
             const isMms = row.messageKind === 'MMS' || Boolean(row.attachments?.length || row.mediaUrls?.length);
@@ -206,6 +227,11 @@ export function SendLog() {
               <td>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                   <Pill tone={isMms ? 'info' : 'mute'}>{isMms ? 'MMS' : 'SMS'}</Pill>
+                  {row.leaseSource && (
+                    <Pill tone={row.leaseSource === 'TEAM_ASSIGN' ? 'seal' : 'mute'}>
+                      {row.leaseSource === 'TEAM_ASSIGN' ? L('B2B 团队', 'B2B Team') : L('零售', 'Retail')}
+                    </Pill>
+                  )}
                   {media && <Pill tone="seal">{media}</Pill>}
                   {attCount > 0 && <Pill tone="mute"><Paperclip size={11} aria-hidden="true" /> {attCount}</Pill>}
                   {row.stopped && <Pill tone="bad">STOP</Pill>}
@@ -236,6 +262,11 @@ export function SendLog() {
       <div className="ol-stack">
         <div className="ol-row" style={{ gap: 6, flexWrap: 'wrap' }}>
           <Pill tone={open.messageKind === 'MMS' ? 'info' : 'mute'}>{open.messageKind ?? 'SMS'}</Pill>
+          {open.leaseSource && (
+            <Pill tone={open.leaseSource === 'TEAM_ASSIGN' ? 'seal' : 'mute'}>
+              {open.leaseSource === 'TEAM_ASSIGN' ? L('B2B 团队', 'B2B Team') : L('零售', 'Retail')}
+            </Pill>
+          )}
           {open.mediaType && <Pill tone="seal">{mmsMediaLabel(open.mediaType)}</Pill>}
           {open.stopped && <Pill tone="bad">{L('对端已退订 (STOP)', 'Recipient opted out (STOP)')}</Pill>}
         </div>
@@ -460,25 +491,27 @@ export function VoiceNumberModal({ numberId, phoneNumber, leaseId, onClose, onDo
 }) {
   const voice = useLoad(signal => api.duplexVoiceNumber(numberId, signal), [numberId]);
   const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState<'force-revoke' | 'suspend' | 'resume' | null>(null);
+  const [busy, setBusy] = useState<{ kind: 'force-revoke' | 'suspend' | 'resume'; leaseId?: string } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const d = voice.data;
+  const reasonReady = reason.trim().length >= 3;
+  const activeLease = d?.leases.find(l => !(l.revocable ?? false) && l.leaseStatus === 'ACTIVE' && new Date(l.expiresAt).getTime() > Date.now() && l.userStatus === 'ACTIVE') ?? null;
 
   const runAction = async (kind: 'force-revoke' | 'suspend' | 'resume', targetLeaseId?: string) => {
-    if (busy || reason.trim().length < 3) return;
-    setBusy(kind); setError(null); setNotice(null);
+    if (busy || !reasonReady) return;
+    setBusy({ kind, leaseId: targetLeaseId }); setError(null); setNotice(null);
     const payload = { reason: reason.trim(), ...(targetLeaseId ? { leaseId: targetLeaseId } : {}) };
     try {
       if (kind === 'force-revoke') {
         const res = await api.duplexVoiceForceRevoke(numberId, payload);
-        setNotice(L(`已执行强制吊销（结果：${res.outcome}${res.carrierError ? ` · 上游：${res.carrierError}` : ''}）`, `Force-revoke complete (${res.outcome}${res.carrierError ? ` · carrier: ${res.carrierError}` : ''})`));
+        setNotice(L(`已执行强制吊销（影响 ${res.leaseIds.length} 条租约 · 结果：${res.outcome}${res.carrierError ? ` · 上游：${res.carrierError}` : ''}）`, `Force-revoke complete (${res.leaseIds.length} lease(s) · ${res.outcome}${res.carrierError ? ` · carrier: ${res.carrierError}` : ''})`));
       } else if (kind === 'suspend') {
         await api.duplexVoiceSuspend(numberId, payload);
-        setNotice(L('已暂停该号码的 SIP 语音客户端。', 'Suspended SIP voice client for this number.'));
+        setNotice(L('已暂停该租约的 SIP 语音客户端。', 'Suspended SIP voice client for this lease.'));
       } else {
         await api.duplexVoiceResume(numberId, payload);
-        setNotice(L('已恢复该号码的 SIP 语音客户端。', 'Resumed SIP voice client for this number.'));
+        setNotice(L('已恢复该租约的 SIP 语音客户端。', 'Resumed SIP voice client for this lease.'));
       }
       setReason('');
       voice.reload();
@@ -488,7 +521,7 @@ export function VoiceNumberModal({ numberId, phoneNumber, leaseId, onClose, onDo
   };
 
   return <Modal wide title={L(`SIP / 语音运维 · ${formatPhone(phoneNumber)}`, `SIP / Voice Ops · ${formatPhone(phoneNumber)}`)}
-    desc={L('查看该号码在 PinClode 上的实时 SIP 客户端状态、吊销重试记录，并执行强制吊销或暂停/恢复。', 'Inspect live PinClode SIP clients and revocation retry state; force-revoke, suspend or resume SIP access.')}
+    desc={L('查看该号码在 PinClode 上的实时 SIP 客户端状态与历史租约吊销记录；可逐条定向强制吊销历史/待吊销租约，避免误伤当前活跃买家。', 'Inspect live PinClode SIP clients and lease revocation history; force-revoke individual historical/pending leases safely without affecting an active buyer.')}
     onClose={() => { if (!busy) onClose(); }}
     footer={<><Button variant="ghost" disabled={Boolean(busy)} onClick={onClose}>{L('关闭', 'Close')}</Button>
       <Button size="sm" variant="ghost" disabled={voice.loading || Boolean(busy)} onClick={voice.reload}><RefreshCw size={13} aria-hidden="true" />{L('刷新状态', 'Refresh')}</Button></>}>
@@ -499,56 +532,103 @@ export function VoiceNumberModal({ numberId, phoneNumber, leaseId, onClose, onDo
           <Pill tone={d.sourceMissing ? 'bad' : d.resourceStatus === 'ONLINE' ? 'ok' : 'warn'}>{d.sourceMissing ? L('上游已移除', 'Source missing') : d.resourceStatus}</Pill>
           <Pill tone="info">{L(`上游活跃 SIP 客户端 ${d.liveClients.length} 个`, `${d.liveClients.length} live carrier clients`)}</Pill>
         </div>
-        {d.carrierError && <Notice tone="warn">{L(`查询上游 SIP 客户端返回：${d.carrierError}（如上游号码已移除或 404，可使用「强制吊销 SIP」标记结案以解除重新上架阻塞）。`, `Carrier SIP query returned: ${d.carrierError}. You can still force-revoke to unblock relisting.`)}</Notice>}
+        {d.carrierError && <Notice tone="warn">{L(`查询上游 SIP 客户端返回：${d.carrierError}（如上游号码已移除或 404，可对历史/待吊销租约执行「强制吊销」标记结案以解除重新上架阻塞）。`, `Carrier SIP query returned: ${d.carrierError}. You can still force-revoke historical/pending leases to unblock relisting.`)}</Notice>}
         {notice && <Notice tone="good">{notice}</Notice>}
         {Boolean(error) && <Notice tone="bad">{errorText(error)}</Notice>}
 
+        <Field label={L('运维原因（必填，至少 3 个字，记入审计；填写后可点击下方行内或批量操作）', 'Audit reason (required, min 3 chars; enables row and bulk actions)')}>
+          <input className="ol-input" value={reason} onChange={e => setReason(e.target.value)} placeholder={L('例如：解除重新上架阻塞 / 清理旧租约 SIP / 风控暂停语音', 'e.g. unblock relist / revoke historical SIP / abuse suspension')} />
+        </Field>
+
         {d.leases.length > 0 && (
           <div className="oc-table-wrap"><table className="ol-table">
-            <thead><tr><th>{L('租约 / 用户', 'Lease / User')}</th><th>{L('状态 / 档位', 'Status / Tier')}</th><th>{L('SIP 吊销状态', 'SIP revocation')}</th><th>{L('上游客户端', 'Live client')}</th></tr></thead>
-            <tbody>{d.leases.map(l => <tr key={l.leaseId}>
-              <td>
-                <span className="oc-cell-main oc-mono">{l.userPublicNo}</span>
-                <span className="oc-cell-sub">{l.userEmail}</span>
-              </td>
-              <td>
-                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-                  <Pill tone={l.leaseStatus === 'ACTIVE' ? 'ok' : l.leaseStatus === 'HELD' ? 'warn' : 'mute'}>{l.leaseStatus}</Pill>
-                  <Pill tone={l.capabilityTier === 'VOICE' ? 'seal' : 'mute'}>{l.capabilityTier}</Pill>
-                </div>
-              </td>
-              <td style={{ fontSize: 12 }}>
-                {l.sipRevokedAt
-                  ? <><Pill tone="ok">{L('已吊销', 'Revoked')}</Pill><div className="oc-cell-sub">{formatTime(l.sipRevokedAt)}{l.sipRevokeOutcome ? ` · ${l.sipRevokeOutcome}` : ''}</div></>
-                  : l.sipRevokeRetryAt
-                    ? <><Pill tone="warn">{L(`待重试 (${l.sipRevokeAttempts}次)`, `Pending (${l.sipRevokeAttempts})`)}</Pill><div className="oc-cell-sub">{formatTime(l.sipRevokeRetryAt)}</div></>
-                    : <Pill tone="info">{L('未吊销', 'Active / Not revoked')}</Pill>}
-              </td>
-              <td style={{ fontSize: 12 }}>
-                {l.liveClient ? <>
-                  <Pill tone={l.liveClient.effectiveSuspended ? 'warn' : l.liveClient.enabled ? 'ok' : 'mute'}>
-                    {l.liveClient.effectiveSuspended ? L('已暂停', 'Suspended') : l.liveClient.enabled ? L('在线启用', 'Enabled') : L('停用', 'Disabled')}
-                  </Pill>
-                  <div className="oc-cell-sub oc-mono">{l.liveClient.sipUsername} · calls:{l.liveClient.activeCalls}</div>
-                </> : <span className="ol-muted">—</span>}
-              </td>
-            </tr>)}</tbody>
+            <thead><tr><th>{L('租约 / 用户', 'Lease / User')}</th><th>{L('状态 / 档位', 'Status / Tier')}</th><th>{L('SIP 吊销状态', 'SIP revocation')}</th><th>{L('上游客户端', 'Live client')}</th><th style={{ textAlign: 'right' }}>{L('定向操作', 'Target action')}</th></tr></thead>
+            <tbody>{d.leases.map(l => {
+              const isLiveHealthyVoice = l.leaseStatus === 'ACTIVE'
+                && new Date(l.expiresAt).getTime() > Date.now()
+                && l.userStatus === 'ACTIVE'
+                && l.capabilityTier === 'VOICE';
+              const isRevocable = l.revocable ?? !isLiveHealthyVoice;
+              const isPendingRevoke = isRevocable && (!l.sipRevokedAt || Boolean(l.liveClient?.enabled));
+              const rowBusy = busy?.leaseId === l.leaseId;
+              return <tr key={l.leaseId} style={leaseId && l.leaseId === leaseId ? { background: 'var(--ol-surface-2, rgba(0,0,0,0.03))' } : undefined}>
+                <td>
+                  <span className="oc-cell-main oc-mono">{l.userPublicNo}</span>
+                  <span className="oc-cell-sub">{l.userEmail}</span>
+                </td>
+                <td>
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    <Pill tone={l.leaseStatus === 'ACTIVE' ? 'ok' : l.leaseStatus === 'HELD' ? 'warn' : 'mute'}>{l.leaseStatus}</Pill>
+                    <Pill tone={l.capabilityTier === 'VOICE' ? 'seal' : 'mute'}>{l.capabilityTier}</Pill>
+                    {l.userStatus !== 'ACTIVE' && <Pill tone="bad">{l.userStatus}</Pill>}
+                  </div>
+                </td>
+                <td style={{ fontSize: 12 }}>
+                  {l.sipRevokedAt
+                    ? <><Pill tone="ok">{L('已吊销', 'Revoked')}</Pill><div className="oc-cell-sub">{formatTime(l.sipRevokedAt)}{l.sipRevokeOutcome ? ` · ${l.sipRevokeOutcome}` : ''}</div></>
+                    : l.sipRevokeRetryAt
+                      ? <><Pill tone="warn">{L(`待重试 (${l.sipRevokeAttempts}次)`, `Pending (${l.sipRevokeAttempts})`)}</Pill><div className="oc-cell-sub">{formatTime(l.sipRevokeRetryAt)}</div></>
+                      : <Pill tone="info">{L('未吊销', 'Active / Not revoked')}</Pill>}
+                </td>
+                <td style={{ fontSize: 12 }}>
+                  {l.liveClient ? <>
+                    <Pill tone={l.liveClient.effectiveSuspended ? 'warn' : l.liveClient.enabled ? 'ok' : 'mute'}>
+                      {l.liveClient.effectiveSuspended ? L('已暂停', 'Suspended') : l.liveClient.enabled ? L('在线启用', 'Enabled') : L('停用', 'Disabled')}
+                    </Pill>
+                    <div className="oc-cell-sub oc-mono">{l.liveClient.sipUsername} · calls:{l.liveClient.activeCalls}</div>
+                  </> : <span className="ol-muted">—</span>}
+                </td>
+                <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                  {isRevocable ? (
+                    <Button
+                      size="sm"
+                      variant={isPendingRevoke ? 'danger' : 'quiet'}
+                      disabled={Boolean(busy) || !reasonReady}
+                      title={!reasonReady ? L('请先填写至少 3 个字的运维原因', 'Enter an audit reason (min 3 chars) first') : undefined}
+                      onClick={() => void runAction('force-revoke', l.leaseId)}
+                    >
+                      {rowBusy && busy?.kind === 'force-revoke' ? L('吊销中…', 'Revoking…') : L('强制吊销', 'Force-revoke')}
+                    </Button>
+                  ) : (
+                    <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 4 }}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={Boolean(busy) || !reasonReady}
+                        title={!reasonReady ? L('请先填写至少 3 个字的运维原因', 'Enter an audit reason (min 3 chars) first') : undefined}
+                        onClick={() => void runAction('suspend', l.leaseId)}
+                      >
+                        {rowBusy && busy?.kind === 'suspend' ? L('暂停中…', 'Suspending…') : L('暂停', 'Suspend')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={Boolean(busy) || !reasonReady}
+                        title={!reasonReady ? L('请先填写至少 3 个字的运维原因', 'Enter an audit reason (min 3 chars) first') : undefined}
+                        onClick={() => void runAction('resume', l.leaseId)}
+                      >
+                        {rowBusy && busy?.kind === 'resume' ? L('恢复中…', 'Resuming…') : L('恢复', 'Resume')}
+                      </Button>
+                    </div>
+                  )}
+                </td>
+              </tr>;
+            })}</tbody>
           </table></div>
         )}
 
-        <Field label={L('运维原因（必填，至少 3 个字，记入审计）', 'Audit reason (required, min 3 chars)')}>
-          <input className="ol-input" value={reason} onChange={e => setReason(e.target.value)} placeholder={L('例如：解除重新上架阻塞 / 风控暂停语音', 'e.g. unblock relist / abuse suspension')} />
-        </Field>
         <div className="ol-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <Button size="sm" variant="danger" disabled={Boolean(busy) || reason.trim().length < 3} onClick={() => void runAction('force-revoke', leaseId)}>
-            {busy === 'force-revoke' ? L('吊销中…', 'Revoking…') : L('强制吊销 SIP', 'Force-revoke SIP')}
+          <Button size="sm" variant="danger" disabled={Boolean(busy) || !reasonReady} onClick={() => void runAction('force-revoke')}>
+            {busy?.kind === 'force-revoke' && !busy.leaseId ? L('吊销中…', 'Revoking…') : L('批量强制吊销全部历史/待吊销 SIP', 'Force-revoke all historical/pending SIP')}
           </Button>
-          <Button size="sm" variant="ghost" disabled={Boolean(busy) || reason.trim().length < 3} onClick={() => void runAction('suspend', leaseId)}>
-            {busy === 'suspend' ? L('暂停中…', 'Suspending…') : L('暂停 SIP', 'Suspend SIP')}
-          </Button>
-          <Button size="sm" variant="ghost" disabled={Boolean(busy) || reason.trim().length < 3} onClick={() => void runAction('resume', leaseId)}>
-            {busy === 'resume' ? L('恢复中…', 'Resuming…') : L('恢复 SIP', 'Resume SIP')}
-          </Button>
+          {activeLease && <>
+            <Button size="sm" variant="ghost" disabled={Boolean(busy) || !reasonReady} onClick={() => void runAction('suspend', activeLease.leaseId)}>
+              {busy?.kind === 'suspend' && busy.leaseId === activeLease.leaseId ? L('暂停中…', 'Suspending…') : L('暂停当前活跃 SIP', 'Suspend active SIP')}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={Boolean(busy) || !reasonReady} onClick={() => void runAction('resume', activeLease.leaseId)}>
+              {busy?.kind === 'resume' && busy.leaseId === activeLease.leaseId ? L('恢复中…', 'Resuming…') : L('恢复当前活跃 SIP', 'Resume active SIP')}
+            </Button>
+          </>}
         </div>
       </>}
     </div>

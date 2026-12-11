@@ -497,16 +497,24 @@ export class OwnlineForwarding {
           return;
         }
       }
-      const { rowCount: eligible } = await client.query(`SELECT 1 FROM users buyer JOIN shops shop
-        ON shop.id=$2 AND shop.site_id=current_setting('app.site_id') AND shop.status='ACTIVE'
-        WHERE buyer.id=$1 AND buyer.auth_kind='LOCAL' AND buyer.role='USER' AND buyer.account_status='ACTIVE'
-          AND buyer.shop_id IS NOT DISTINCT FROM CASE WHEN shop.kind='OFFICIAL' THEN NULL::uuid ELSE shop.id END`,
+      const { rows: [check] } = await client.query<{ buyer_ok: boolean; shop_status: string | null }>(`SELECT
+          (buyer.auth_kind='LOCAL' AND buyer.role='USER' AND buyer.account_status='ACTIVE'
+            AND buyer.shop_id IS NOT DISTINCT FROM CASE WHEN shop.kind='OFFICIAL' THEN NULL::uuid ELSE shop.id END) AS buyer_ok,
+          shop.status AS shop_status
+        FROM users buyer
+        LEFT JOIN shops shop ON shop.id=$2 AND shop.site_id=current_setting('app.site_id')
+        WHERE buyer.id=$1`,
       [target.user_id, target.shop_id]);
+      const eligible = Boolean(check?.buyer_ok && check?.shop_status === 'ACTIVE');
+      const onlyShopSuspended = Boolean(check?.buyer_ok && check?.shop_status === 'SUSPENDED');
       if (!eligible || target.status !== 'ACTIVE') {
-        if (!eligible) await client.query(`UPDATE ownline_forward_targets SET status='DISABLED'
-          WHERE id=$1 AND status<>'DISABLED'`, [target.id]);
-        await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='target_unavailable'
-          WHERE target_id=$1 AND status IN ('PENDING','RETRYING')`, [target.id]);
+        if (!eligible && !onlyShopSuspended) {
+          await client.query(`UPDATE ownline_forward_targets SET status='DISABLED'
+            WHERE id=$1 AND status<>'DISABLED'`, [target.id]);
+        }
+        await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error=$2
+          WHERE target_id=$1 AND status IN ('PENDING','RETRYING')`,
+        [target.id, onlyShopSuspended ? 'shop_suspended' : 'target_unavailable']);
         return;
       }
 

@@ -26,6 +26,7 @@ import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
 import { ApiFailure } from '../http.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { grantFirstTopup } from './campaigns.js';
+import { suspendBossTeam } from '../duplex/team.js';
 import { lockPointAccount, type WalletClient } from '../points-wallet.js';
 import type { UserShopScope } from '../shop-scope.js';
 import { pagination } from '../workspace.js';
@@ -262,7 +263,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       try { await this.observeByRefresh(row.user_id, row.id); }
       catch { /* gateway or lookup trouble: the local cut-off below still applies */ }
       const expired = await this.db.transaction(async client => {
-        await lockPointAccount(client, row.user_id, true);
+        await lockPointAccount(client, row.user_id, true, this.environment.siteId === 'duplex');
         const { rows: [order] } = await client.query<RechargeRow>(
           `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.status IN ('PENDING','CHECKING')
             AND r.created_at < now() - $2::interval FOR UPDATE`, [row.id, STALE_FORCE_EXPIRE_AFTER]);
@@ -362,10 +363,12 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       throw new ApiFailure(400, 'RECHARGE_AMOUNT_INVALID', 'Card payments must charge at least $0.50');
     }
     const siteId = this.environment.siteId;
+    const allowPinclode = this.environment.siteId === 'duplex' && context.shopId === null;
     const reservation = await this.db.transaction(async client => {
-      const account = await lockPointAccount(client, userId, true);
+      const account = await lockPointAccount(client, userId, true, allowPinclode);
       const buyer = await this.lockedBuyer(client, userId, context.shopId);
-      if (buyer.role !== 'USER' || buyer.auth_kind !== 'LOCAL' || buyer.shop_id !== context.shopId || account.user_id !== userId) {
+      const allowedKind = buyer.auth_kind === 'LOCAL' || (allowPinclode && buyer.auth_kind === 'PINCLODE');
+      if (buyer.role !== 'USER' || !allowedKind || buyer.shop_id !== context.shopId || account.user_id !== userId) {
         throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Recharge is available to official local users only');
       }
       const requestPayload = JSON.stringify(useStripe ? { amountMinor: input.amountMinor, paymentMethod: 'STRIPE' } : { amountMinor: input.amountMinor });
@@ -477,7 +480,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     }
     const observed = isAwaitingPayment(snapshot) && !hasSeenPayment(snapshot) ? await this.queryGateway(snapshot) : null;
     const outcome = await this.db.transaction<{ paid: boolean; transition?: RechargeTransition }>(async client => {
-      const account = await lockPointAccount(client, userId, true);
+      const account = await lockPointAccount(client, userId, true, this.environment.siteId === 'duplex');
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
         [orderId, userId, this.environment.siteId]);
@@ -534,6 +537,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const channel = input.channel ?? input.paymentMethod;
     if (channel === 'STRIPE') clauses.push("upper(r.payment_method)='STRIPE'");
     if (channel === 'USDT') clauses.push("upper(r.payment_method) LIKE '%USDT%'");
+    if (input.segment === 'RETAIL') clauses.push("u.auth_kind='LOCAL'");
+    if (input.segment === 'B2B') clauses.push("u.auth_kind='PINCLODE'");
     const onlyReview = input.onlyReview === 'true' || input.manualReview === 'true';
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
@@ -571,6 +576,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         ${lastError} AS "lastError",
         r.created_at AS "createdAt",r.paid_at AS "paidAt",r.credited_at AS "creditedAt",
         r.user_id AS "userId",u.display_name AS "ownerName",u.email,
+        CASE WHEN u.auth_kind='PINCLODE' THEN 'B2B_BOSS' ELSE 'RETAIL' END AS "buyerKind",
         COALESCE(ex.exceptions,'[]'::jsonb) AS exceptions,
         CASE WHEN r.payment_method='STRIPE' THEN r.source_payload->'${RECHARGE_META_KEY}' END AS "cardFeeMeta",
         (COALESCE(ex.has_open_exception,false) OR r.status='PAID_UNCREDITED') AS "manualReview"
@@ -629,7 +635,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const provider = await this.orderProvider(initial.source_payload);
 
     const outcome = await this.db.transaction(async client => {
-      const account = await lockPointAccount(client, initial.user_id, true);
+      const account = await lockPointAccount(client, initial.user_id, true, this.environment.siteId === 'duplex');
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
         [initial.id, initial.user_id, siteId]);
@@ -729,14 +735,17 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       [orderNumber, siteId]);
     if (!initial) return { received: true, handled: false, reason: 'order_not_found' };
     const outcome = await this.db.transaction(async client => {
-      const account = await lockPointAccount(client, initial.user_id, true);
+      const account = await lockPointAccount(client, initial.user_id, true, this.environment.siteId === 'duplex');
       if (transaction.state === 'chargeback') {
-        await client.query('SELECT id FROM users WHERE id=$1 FOR UPDATE', [initial.user_id]);
+        const { rows: [lockedUser] } = await client.query<{ id: string; role: string }>('SELECT id,role FROM users WHERE id=$1 FOR UPDATE', [initial.user_id]);
         await client.query("UPDATE users SET account_status='DISABLED' WHERE id=$1 AND role='USER'", [initial.user_id]);
         await client.query('DELETE FROM sessions WHERE user_id=$1', [initial.user_id]);
         await client.query('DELETE FROM password_reset_tokens WHERE user_id=$1', [initial.user_id]);
         if (siteId === 'duplex') {
           await client.query('UPDATE ownline_leases SET sip_revoked_at=NULL,sip_revoke_retry_at=now() WHERE user_id=$1', [initial.user_id]);
+          if (lockedUser?.role === 'USER') {
+            await suspendBossTeam(client, initial.user_id, `Stripe chargeback (${notificationState})`, null);
+          }
         }
       }
       const { rows: [order] } = await client.query<RechargeRow>(
@@ -770,7 +779,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
     const mockProvider = this.mockProvider();
     const setup = await this.db.transaction(async client => {
-      const account = await lockPointAccount(client, userId, true);
+      const account = await lockPointAccount(client, userId, true, this.environment.siteId === 'duplex');
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
         [orderId, userId, siteId]);
@@ -834,20 +843,44 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
   }
 
   private async buyer(userId: string, shopId: string | null): Promise<BuyerRow> {
-    const { rows: [row] } = await this.db.query<BuyerRow>(`SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points
-      FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`, [userId]);
+    const isDuplexOfficial = this.environment.siteId === 'duplex' && shopId === null;
+    const { rows: [row] } = await this.db.query<BuyerRow & { is_team_member?: boolean }>(
+      isDuplexOfficial
+        ? `SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points,
+             EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=u.id) AS is_team_member
+           FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`
+        : `SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points
+           FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`,
+      [userId],
+    );
     if (!row) throw new ApiFailure(401, 'AUTH_REQUIRED', 'Authentication required');
-    if (row.role !== 'USER' || row.auth_kind !== 'LOCAL' || row.shop_id !== shopId) {
+    if (isDuplexOfficial && row.is_team_member) {
+      throw new ApiFailure(403, 'TEAM_MANAGED_ACCOUNT', 'Team accounts are managed by your workspace owner and cannot top up');
+    }
+    const allowedKind = row.auth_kind === 'LOCAL' || (isDuplexOfficial && row.auth_kind === 'PINCLODE');
+    if (row.role !== 'USER' || !allowedKind || row.shop_id !== shopId) {
       throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Recharge is available to official local users only');
     }
     return row;
   }
 
   private async lockedBuyer(client: WalletClient, userId: string, shopId: string | null): Promise<BuyerRow> {
-    const { rows: [row] } = await client.query<BuyerRow>(`SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points
-      FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`, [userId]);
+    const isDuplexOfficial = this.environment.siteId === 'duplex' && shopId === null;
+    const { rows: [row] } = await client.query<BuyerRow & { is_team_member?: boolean }>(
+      isDuplexOfficial
+        ? `SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points,
+             EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=u.id) AS is_team_member
+           FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`
+        : `SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points
+           FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`,
+      [userId],
+    );
     if (!row) throw new ApiFailure(401, 'AUTH_REQUIRED', 'Authentication required');
-    if (row.role !== 'USER' || row.auth_kind !== 'LOCAL' || row.shop_id !== shopId) {
+    if (isDuplexOfficial && row.is_team_member) {
+      throw new ApiFailure(403, 'TEAM_MANAGED_ACCOUNT', 'Team accounts are managed by your workspace owner and cannot top up');
+    }
+    const allowedKind = row.auth_kind === 'LOCAL' || (isDuplexOfficial && row.auth_kind === 'PINCLODE');
+    if (row.role !== 'USER' || !allowedKind || row.shop_id !== shopId) {
       throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Recharge is available to official local users only');
     }
     return row;
@@ -927,7 +960,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const code = providerErrorCode(error);
       const definitive = code === 'PAYMENT_PROVIDER_REJECTED';
       await this.db.transaction(async client => {
-        await lockPointAccount(client, userId, true);
+        await lockPointAccount(client, userId, true, this.environment.siteId === 'duplex');
         const { rows: [current] } = await client.query<RechargeRow>(
           `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
           [order.id, userId, siteId]);
@@ -941,7 +974,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     }
 
     await this.db.transaction(async client => {
-      await lockPointAccount(client, userId, true);
+      await lockPointAccount(client, userId, true, this.environment.siteId === 'duplex');
       const { rows: [current] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
         [order.id, userId, siteId]);
@@ -984,7 +1017,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const observed = hasVerifiedUncreditedPayment(snapshot) ? null : await this.queryGateway(snapshot);
     const siteId = this.environment.siteId;
     const outcome = await this.db.transaction(async client => {
-      const account = await lockPointAccount(client, userId, true);
+      const account = await lockPointAccount(client, userId, true, siteId === 'duplex');
       const { rows: [order] } = await client.query<RechargeRow>(
         `SELECT ${ORDER_FIELDS} FROM recharge_orders r WHERE r.id=$1 AND r.user_id=$2 AND r.sales_storefront_id=$3 FOR UPDATE`,
         [orderId, userId, siteId]);
@@ -1118,7 +1151,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       paidAt: order.paid_at?.toISOString(),
     });
     if (credited.status !== 'SUCCEEDED' || credited.idempotent) return { status: credited.status };
-    if (rechargeMeta(order.source_payload).purpose !== 'OTP') await grantFirstTopup(client, order.id);
+    if (rechargeMeta(order.source_payload).purpose !== 'OTP') await grantFirstTopup(client, order.id, this.environment.siteId === 'duplex');
     return { status: credited.status, transition: 'paid' };
   }
 

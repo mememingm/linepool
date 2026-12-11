@@ -304,6 +304,19 @@ function internalEmails() {
   return (process.env.OWNLINE_ANALYTICS_INTERNAL_EMAILS ?? '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
 }
 
+async function runBounded<T>(tasks: Array<() => Promise<T>>, concurrency: number): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let index = 0;
+  const worker = async () => {
+    while (index < tasks.length) {
+      const current = index++;
+      results[current] = await tasks[current]!();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()));
+  return results;
+}
+
 /** Admin report for the mobile app (076/084). Includes NoonPing bidirectional funnel on Duplex. */
 @Injectable()
 export class OwnlineAppAnalyticsReport {
@@ -312,14 +325,18 @@ export class OwnlineAppAnalyticsReport {
   async get(rawQuery: OwnlineAnalyticsQuery | unknown): Promise<OwnlineAppAnalyticsReportData> {
     const query = ownlineAnalyticsQuerySchema.parse(rawQuery);
     const values = [query.from, query.to, query.interval, query.internal, internalEmails(), query.tz];
-    const run = (sql: string) => this.db.query<Row>(sql, values).then(result => result.rows);
+    const run = (sql: string) => () => this.db.query<Row>(sql, values).then(result => result.rows);
     const isDuplex = this.environment.siteId === 'duplex';
-    const [activity, session, funnel, retention, screens, packs, faces, notify, makersNotify, latest, versions, makers,
-      failures, errors, excluded, duplexRows] = await Promise.all([
+    // Cap concurrency to 3 so report queries never starve pg.Pool (max=10) under live traffic.
+    const results = await runBounded<Row[]>([
       run(activitySql), run(sessionSql), run(funnelSql), run(retentionSql), run(screenSql), run(packSql), run(faceSql),
       run(notifySql), run(notifyMakerSql), run(latestSql), run(versionSql), run(makerSql), run(failureSql), run(errorSql),
-      run(internalExcludedSql), isDuplex ? run(duplexFunnelSql) : Promise.resolve([] as Row[]),
-    ]);
+      run(internalExcludedSql), isDuplex ? run(duplexFunnelSql) : async () => [] as Row[],
+    ], 3);
+    const [activity, session, funnel, retention, screens, packs, faces, notify, makersNotify, latest, versions, makers,
+      failures, errors, excluded, duplexRows] = results as [
+      Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[],
+    ];
 
     const total = activity.find(row => row.bucket === null) ?? {};
     const byBucket = new Map(activity.filter(row => row.bucket !== null).map(row => [String(row.bucket), row]));

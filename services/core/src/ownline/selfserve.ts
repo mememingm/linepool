@@ -21,7 +21,11 @@ const iso = (value: Date | null) => value?.toISOString() ?? null;
 /** Platform-enabled durations (administrator) and each shop's own price per duration (agent). */
 @Injectable()
 export class OwnlineShopPlans {
-  constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
+  constructor(
+    private readonly db: Database,
+    private readonly shops: OwnlineShops,
+    private readonly environment: Environment,
+  ) {}
 
   async agentPlans(user: User): Promise<{ items: OwnlineAgentPlan[] }> {
     const { shopId } = await this.shops.requireAgentShop(user);
@@ -38,6 +42,7 @@ export class OwnlineShopPlans {
   }
 
   async savePlan(user: User, days: number, input: OwnlineAgentPlanInput) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     await this.db.transaction(async client => {
       const shop = await this.shops.requireActiveAgentShop(user, client, true);
       await this.writePlan(client, user.id, shop.shopId, days, input, false);
@@ -117,9 +122,18 @@ export class OwnlineShopPlans {
 /** Agents decide which of their own numbers their shop sells. */
 @Injectable()
 export class OwnlineListings {
-  constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
+  constructor(
+    private readonly db: Database,
+    private readonly shops: OwnlineShops,
+    private readonly environment: Environment,
+  ) {}
+
+  private requireWhiteLabelListing() {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+  }
 
   async set(user: User, input: OwnlineListingInput) {
+    this.requireWhiteLabelListing();
     return this.db.transaction(async client => {
       const shop = await this.shops.requireActiveAgentShop(user, client, true);
       const ids = [...new Set(input.numberIds)];
@@ -139,6 +153,7 @@ export class OwnlineListings {
    * Same eligibility as the term-pricing pool refill; a PC-aligned shop also keeps its minimum days left.
    */
   async listAll(user: User) {
+    this.requireWhiteLabelListing();
     return this.db.transaction(async client => {
       const shop = await this.shops.requireActiveAgentShop(user, client, true);
       const { rows: [pricing] } = await client.query<{ min_list_days: number }>(
@@ -243,6 +258,7 @@ export class OwnlineShopDomains {
   }
 
   async add(user: User, rawHostname: string) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     const hostname = normalizeHost(rawHostname);
     if (!hostname || this.scopes.officialHosts.has(hostname) || this.scopes.isUnderShopBase(hostname)) throw new ApiFailure(409, 'DOMAIN_UNAVAILABLE', 'This domain cannot be used');
     try {
@@ -284,6 +300,7 @@ export class OwnlineShopDomains {
   }
 
   async verify(user: User, id: string) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     const { row: pending } = await this.db.transaction(client => this.lockedDomain(user, id, client));
     if (pending.status !== 'PENDING') throw new ApiFailure(409, 'DOMAIN_STATE', 'Only a pending domain can be verified');
     // DNS is looked up outside the transaction; the state is re-checked under lock before it changes.
@@ -298,6 +315,7 @@ export class OwnlineShopDomains {
 
   /** Make a verified domain the primary one; the old primary redirects for OWNLINE_DOMAIN_REDIRECT_DAYS. */
   async activate(user: User, id: string) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     await this.db.transaction(async client => {
       const { shop, row } = await this.lockedDomain(user, id, client);
       // Domains only move forward (PENDING→VERIFIED→ACTIVE→REDIRECTING→DISABLED); an old domain cannot become primary again.
@@ -314,6 +332,7 @@ export class OwnlineShopDomains {
   }
 
   async disable(user: User, id: string) {
+    if (this.environment.siteId === 'duplex') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     await this.db.transaction(async client => {
       const { row } = await this.lockedDomain(user, id, client);
       if (row.status === 'DISABLED') return;

@@ -11,6 +11,7 @@ import {
   ownlineAdminTerminateRefundResultSchema, ownlineAdminSwapNumberResultSchema,
   ownlineAdminRehomeNumberResultSchema, ownlineAdminUserStatusResultSchema, ownlineAdminAuditPageSchema,
   type AnalyticsTz, type OwnlineAgentNumbersQuery, type OwnlineAppAnalyticsPeopleQuery, type OwnlineAdminInsightsUsersQuery,
+  type OwnlineAdminOverviewSegment,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
   type OwnlineAgentPointsInput, type OwnlineListingInput, type OwnlineTermPricingInput,
@@ -25,8 +26,14 @@ import {
   duplexAdminSettingsSchema, duplexAdminSendStatsSchema, duplexAdminOutboundPageSchema, duplexAdminTierShopSchema,
   duplexAgentOutboundPageSchema, duplexAgentSendStatsSchema,
   duplexAdminSmsActionResultSchema, duplexAdminVoiceNumberStatusSchema, duplexAdminVoiceLeaseStateSchema,
+  duplexTeamOverviewSchema, duplexTeamMemberSchema, duplexTeamEntitlementQuoteSchema,
+  duplexTeamEntitlementOrderSchema, duplexTeamAssignResultSchema, duplexAdminTeamSchema,
   type DuplexAdminSettingsInput, type DuplexAdminSendGroup, type DuplexAdminTiersInput,
   type DuplexAdminSmsActionInput, type DuplexAdminVoiceActionInput,
+  type DuplexTeamMemberCreateInput, type DuplexTeamMemberUpdateInput,
+  type DuplexTeamEntitlementQuoteInput, type DuplexTeamEntitlementPurchaseInput,
+  type DuplexTeamAssignInput, type DuplexTeamRevokeInput, type DuplexTeamReassignInput,
+  type DuplexAdminTeamUpdateInput,
 } from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
 import { L } from './i18n';
@@ -288,8 +295,26 @@ export const api = {
     request(`/ownline/agent/numbers${q(params as Record<string, string | number | undefined | null>)}`, R.agentNumbers, { signal }).then(r => r.data),
   agentNumbersSummary: (signal?: AbortSignal) => request('/ownline/agent/numbers/summary', R.agentNumbersSummary, { signal }).then(r => r.data),
   duplexAgentStats: (signal?: AbortSignal) => request('/duplex/agent/stats', data(duplexAgentSendStatsSchema), { signal }).then(r => r.data),
-  duplexAgentOutbound: (params: { numberId?: string; group?: DuplexAdminSendGroup; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+  duplexAgentOutbound: (params: { numberId?: string; memberUserId?: string; group?: DuplexAdminSendGroup; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/duplex/agent/outbound${q(params)}`, data(duplexAgentOutboundPageSchema), { signal }).then(r => r.data),
+  // Duplex B2B team workspace (PinClode agent boss)
+  duplexTeamOverview: (signal?: AbortSignal) => request('/duplex/agent/team/overview', data(duplexTeamOverviewSchema), { signal }).then(r => r.data),
+  duplexTeamMembers: (signal?: AbortSignal) => request('/duplex/agent/team/members', data(z.object({ items: z.array(duplexTeamMemberSchema) })), { signal }).then(r => r.data.items),
+  duplexCreateTeamMember: (input: DuplexTeamMemberCreateInput) => request('/duplex/agent/team/members', data(duplexTeamMemberSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexUpdateTeamMember: (userId: string, input: DuplexTeamMemberUpdateInput) =>
+    request(`/duplex/agent/team/members/${encodeURIComponent(userId)}`, data(duplexTeamMemberSchema), { method: 'PATCH', body: input }).then(r => r.data),
+  duplexQuoteEntitlements: (input: DuplexTeamEntitlementQuoteInput) =>
+    request('/duplex/agent/team/entitlements/quote', data(duplexTeamEntitlementQuoteSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexPurchaseEntitlements: (input: DuplexTeamEntitlementPurchaseInput, key: string) =>
+    request('/duplex/agent/team/entitlements/purchase', data(duplexTeamEntitlementOrderSchema), { method: 'POST', body: input, idempotent: key }).then(r => r.data),
+  duplexEntitlementOrders: (signal?: AbortSignal) =>
+    request('/duplex/agent/team/orders', data(z.object({ items: z.array(duplexTeamEntitlementOrderSchema) })), { signal }).then(r => r.data.items),
+  duplexAssignNumbers: (input: DuplexTeamAssignInput) =>
+    request('/duplex/agent/team/assignments/assign', data(duplexTeamAssignResultSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexRevokeNumbers: (input: DuplexTeamRevokeInput) =>
+    request('/duplex/agent/team/assignments/revoke', data(duplexTeamAssignResultSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexReassignNumbers: (input: DuplexTeamReassignInput) =>
+    request('/duplex/agent/team/assignments/reassign', data(duplexTeamAssignResultSchema), { method: 'POST', body: input }).then(r => r.data),
   agentPcWebhook: (signal?: AbortSignal) => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { signal }).then(r => r.data),
   agentIssuePcWebhookRoute: () => request('/ownline/agent/pc-webhook/route', R.agentPcWebhook, { method: 'POST', body: {} }).then(r => r.data),
   agentSavePcWebhookCallback: (callbackUrl: string | null) => request('/ownline/agent/pc-webhook/callback', R.agentPcWebhook, { method: 'PUT', body: { callbackUrl } }).then(r => r.data),
@@ -351,7 +376,15 @@ export const api = {
   duplexSettings: (signal?: AbortSignal) => request('/duplex/admin/settings', data(duplexAdminSettingsSchema), { signal }).then(r => r.data),
   setDuplexSettings: (input: DuplexAdminSettingsInput) => request('/duplex/admin/settings', data(duplexAdminSettingsSchema), { method: 'PUT', body: input }).then(r => r.data),
   duplexStats: (signal?: AbortSignal) => request('/duplex/admin/stats', data(duplexAdminSendStatsSchema), { signal }).then(r => r.data),
-  duplexOutbound: (params: { group?: DuplexAdminSendGroup; search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/duplex/admin/outbound${q(params)}`, data(duplexAdminOutboundPageSchema), { signal }).then(r => r.data),
+  duplexAdminTeams: (paramsOrSignal?: AbortSignal | { search?: string; enabled?: 'ALL' | 'true' | 'false' }, maybeSignal?: AbortSignal) => {
+    const isSignal = paramsOrSignal instanceof AbortSignal;
+    const params = isSignal ? {} : (paramsOrSignal ?? {});
+    const signal = isSignal ? paramsOrSignal : maybeSignal;
+    return request(`/duplex/admin/teams${q(params)}`, data(z.object({ items: z.array(duplexAdminTeamSchema) })), { signal }).then(r => r.data.items);
+  },
+  duplexAdminUpdateTeam: (agentId: string, input: DuplexAdminTeamUpdateInput) =>
+    request(`/duplex/admin/teams/${encodeURIComponent(agentId)}`, data(duplexAdminTeamSchema), { method: 'PATCH', body: input }).then(r => r.data),
+  duplexOutbound: (params: { group?: DuplexAdminSendGroup; leaseSource?: 'ALL' | 'PURCHASE' | 'TEAM_ASSIGN'; search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/duplex/admin/outbound${q(params)}`, data(duplexAdminOutboundPageSchema), { signal }).then(r => r.data),
   retryDuplexSms: (id: string, input: DuplexAdminSmsActionInput = {}) =>
     request(`/duplex/admin/sms/${encodeURIComponent(id)}/retry`, data(duplexAdminSmsActionResultSchema), { method: 'POST', body: input }).then(r => r.data),
   cancelDuplexSms: (id: string, input: DuplexAdminSmsActionInput = {}) =>
@@ -389,11 +422,11 @@ export const api = {
     request(`/ownline/admin/official-pricing/plans/${days}${q({ shopId })}`, data(ownlineAdminOfficialPricingSchema), { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
   saveAdminOfficialTermPricing: (shopId: string, input: OwnlineTermPricingInput) =>
     request(`/ownline/admin/official-pricing/term-pricing${q({ shopId })}`, data(ownlineAdminOfficialPricingSchema), { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
-  adminOverview: (signal?: AbortSignal, days?: number) =>
-    request(`/ownline/admin/overview${q({ days })}`, R.adminOverview, { signal }).then(r => r.data),
-  adminOverviewSeries: (days: number, signal?: AbortSignal) =>
-    request(`/ownline/admin/overview/series${q({ days })}`, data(ownlineAdminOverviewSeriesSchema), { signal }).then(r => r.data),
-  adminNumbers: (params: { status?: string; upstreamHealth?: 'ALL' | 'HEALTHY' | 'ISSUE'; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+  adminOverview: (signal?: AbortSignal, days?: number, segment?: OwnlineAdminOverviewSegment) =>
+    request(`/ownline/admin/overview${q({ days, segment })}`, R.adminOverview, { signal }).then(r => r.data),
+  adminOverviewSeries: (days: number, signal?: AbortSignal, segment?: OwnlineAdminOverviewSegment) =>
+    request(`/ownline/admin/overview/series${q({ days, segment })}`, data(ownlineAdminOverviewSeriesSchema), { signal }).then(r => r.data),
+  adminNumbers: (params: { status?: string; upstreamHealth?: 'ALL' | 'HEALTHY' | 'ISSUE'; shopId?: string; leaseSource?: 'ALL' | 'PURCHASE' | 'TEAM_ASSIGN'; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
   relist: (id: string, reason: string) => request(`/ownline/admin/numbers/${encodeURIComponent(id)}/relist`, R.adminNumber, { method: 'POST', body: { reason } }).then(r => r.data),
   setAdminNumberHold: (id: string, input: OwnlineAdminNumberHoldInput) =>
@@ -421,7 +454,7 @@ export const api = {
   openShop: (input: OwnlineOpenShopInput) => request('/ownline/admin/shops', R.adminShop, { method: 'POST', body: input }).then(r => r.data),
   suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
   makeShopOfficial: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/official`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
-  adminDeliveries: (params: { outcome?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
+  adminDeliveries: (params: { outcome?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
   retryDelivery: (provider: string, id: string) => request(`/ownline/admin/deliveries/${encodeURIComponent(provider)}/${encodeURIComponent(id)}/retry`, data(z.unknown()), { method: 'POST', body: {} }),
   adminPlanDurations: (signal?: AbortSignal) => request('/ownline/admin/plan-durations', R.planDurations, { signal }).then(r => r.data.items),
   setAdminPlanDuration: (days: number, enabled: boolean) => request(`/ownline/admin/plan-durations/${days}`, R.planDurations, { method: 'PATCH', body: { enabled } }).then(r => r.data.items),
@@ -460,10 +493,20 @@ export function errorText(error: unknown): string {
     RELIST_TOO_EARLY: L('冷却期还没到，暂时不能重新上架', 'The cooldown hasn\'t ended yet, can\'t relist'), NUMBER_NOT_PENDING: L('这个号码不在待处理状态', 'This number isn\'t pending'),
     NUMBER_UPSTREAM_UNAVAILABLE: L('该号码在上游已移除或离线，无法执行此操作', 'This number is missing or offline upstream'),
     SIP_REVOCATION_PENDING: L('该号码存在未完成的 SIP 吊销，请先执行「强制吊销 SIP」后再重新上架', 'Carrier SIP revocation is still pending — force-revoke SIP first'),
+    ACTIVE_LEASE_PROTECTED: L('该租约是当前活跃买家的语音租约，受保护不可直接强制吊销；请先暂停 SIP 或强退租约', 'This lease belongs to an active VOICE buyer and is protected from force-revoke; suspend SIP or terminate the lease first'),
     VOICE_DISABLED: L('全站语音通话开关当前已关闭', 'Site-wide voice calling is disabled'),
     COPILOT_DISABLED: L('全站 AI Copilot 开关当前已关闭', 'Site-wide AI Copilot is disabled'),
     LEASE_NOT_ACTIVE: L('该号码当前没有生效中或保留期内的租约', 'Number does not have an active or held lease'),
     USER_DISABLED: L('该账号已禁用，无法执行此操作', 'This user account is disabled'),
+    CANNOT_MODIFY_SELF: L('不能禁用或修改当前登录的管理员账号', 'You cannot modify your own administrator account'),
+    ADMIN_PROTECTED: L('管理员账号受保护，不能在此禁用或修改', 'Administrator accounts cannot be modified here'),
+    OFFICIAL_SHOP_OWNER_PROTECTED: L('官方店供号主账号受保护，不能在此禁用', 'The active official shop owner account cannot be disabled here'),
+    TEAM_SUSPENDED: L('所属团队工作台已被平台暂停', 'Team workspace is currently suspended'),
+    MEMBER_DISABLED: L('团队成员权限未启用或已被禁用', 'Team member access is not active'),
+    TEAM_ASSIGN_NOT_SWAPPABLE: L('团队派发号码不支持零售换号，请在团队工作台回收后重新派发', 'Team-assigned numbers cannot be swapped here; use Team Workspace'),
+    TEAM_ASSIGN_REFUND_FORBIDDEN: L('团队派发号码没有零售订单，不能执行退费', 'Team-assigned numbers have no retail order to refund'),
+    TEAM_ASSIGN_NOT_TERMINATABLE: L('团队派发号码请通过团队工作台或团队管控处理', 'Manage team-assigned numbers via Team Workspace or Team Governance'),
+    NUMBER_HAS_ACTIVE_ENTITLEMENT: L('该号码存在未到期的团队能力档位权益，暂不能跨账号迁移', 'Number has an active B2B capability entitlement and cannot be re-homed'),
     SHOP_SLUG_TAKEN: L('这个店铺地址已被使用', 'This shop address is taken'),
     SHOP_ALREADY_OPEN: L('这个代理已经有店铺了', 'This agent already has a shop'), SHOP_NOT_OPEN: L('还没有开店，请先在“店铺与设置”里开店', 'Open your shop first in Shop & settings'), OFFICIAL_SHOP_EXISTS: L('已有一家官方店铺在营业，请先停用它再任命新的官方店铺', 'An official shop is already open; suspend it before appointing a new one'), OFFICIAL_SHOP_NOT_CONFIGURED: L('暂未开售', 'Not on sale yet'), SELF_SERVICE_ACCOUNT_REQUIRED: L('请使用本站账号购买', 'Please use a buyer account for this site'),
     QUOTA_UNAVAILABLE: L('暂时查不到额度，请稍后再试', 'Quota is unavailable right now, try again later'),

@@ -158,29 +158,23 @@ function QuoteBox({ quote, busy, unknown, onConfirm }: { quote: OwnlinePurchaseQ
 }
 
 function OrderList({ tick, onOpen }: { tick: number; onOpen: (id: string) => void }) {
-  const orders = useLoad(signal => api.purchaseOrders(null, signal), [tick], 15000);
-  const [extra, setExtra] = useState<Awaited<ReturnType<typeof api.purchaseOrders>>['items']>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [moreBusy, setMoreBusy] = useState(false);
-  const [moreError, setMoreError] = useState<unknown>(null);
-  useEffect(() => {
-    setExtra([]);
-    setCursor(orders.data?.nextCursor ?? null);
-    setMoreError(null);
-  }, [orders.data]);
-  const loadMore = async () => {
-    if (!cursor || moreBusy) return;
-    setMoreBusy(true); setMoreError(null);
-    try {
-      const next = await api.purchaseOrders(cursor);
-      setExtra(prev => [...prev, ...next.items]);
-      setCursor(next.nextCursor);
-    } catch (e) { setMoreError(e); }
-    finally { setMoreBusy(false); }
-  };
-  if (orders.error) return <ErrorBox error={orders.error} onRetry={orders.reload} />;
+  const [pages, setPages] = useState(1);
+  // Rebuild pages 1..pages atomically on each 15s poll so periodic refresh never wipes loaded pages.
+  const orders = useLoad(async signal => {
+    const byId = new Map<string, OwnlinePurchaseOrder>();
+    let cursor: string | null = null;
+    let loaded = 0;
+    do {
+      const next = await api.purchaseOrders(cursor, signal);
+      loaded++;
+      for (const item of next.items) byId.set(item.orderId, item);
+      cursor = next.nextCursor;
+    } while (cursor && loaded < pages);
+    return { items: [...byId.values()], nextCursor: cursor, loaded };
+  }, [tick, pages], 15000);
+  if (orders.error && !orders.data) return <ErrorBox error={orders.error} onRetry={orders.reload} />;
   if (!orders.data) return <SkeletonRows rows={4} />;
-  const items = [...orders.data.items, ...extra];
+  const items = orders.data.items;
   if (!items.length) return <Empty icon={ShoppingCart} title={L('还没有订单', 'No orders yet')} desc={L('在这里下的买号订单会列在这里。', 'Orders you place here are listed here.')} />;
   return <div className="oc-rows">
     {items.map(o => {
@@ -191,9 +185,9 @@ function OrderList({ tick, onOpen }: { tick: number; onOpen: (id: string) => voi
         <Pill tone={s.tone}>{s.label}</Pill>
       </button>;
     })}
-    {moreError ? <Notice tone="bad">{errorText(moreError)}</Notice> : null}
-    {cursor && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 8 }}>
-      <Button size="sm" variant="ghost" disabled={moreBusy} onClick={() => void loadMore()}>{moreBusy ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button>
+    {orders.error ? <Notice tone="bad">{errorText(orders.error)}</Notice> : null}
+    {orders.data.nextCursor && <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 8 }}>
+      <Button size="sm" variant="ghost" disabled={orders.loading} onClick={() => setPages(p => Math.max(p, orders.data!.loaded) + 1)}>{orders.loading ? L('正在加载…', 'Loading…') : L('加载更多', 'Load more')}</Button>
     </div>}
   </div>;
 }

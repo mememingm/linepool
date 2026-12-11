@@ -63,6 +63,7 @@ type InboundPrewarmTask = {
 @Injectable()
 export class DuplexCopilotService implements OnModuleDestroy {
   private readonly visionInflightByUser = new Map<string, number>();
+  private readonly batchReplyInflightByUser = new Map<string, number>();
   private readonly summaryCacheL1 = new Map<string, SummaryCacheEntry>();
   private readonly inflightSummarize = new Map<string, Promise<DuplexCopilotSummarizeResponse>>();
   private readonly prewarmQueue = new Map<string, InboundPrewarmTask>();
@@ -179,8 +180,8 @@ export class DuplexCopilotService implements OnModuleDestroy {
    * Fire-and-forget background pre-warming triggered after an inbound SMS/MMS commits for a duplex lease.
    * Deduplicated per (leaseId, peer), concurrency-capped, rate-guarded per user, and L0-filtered for OTPs.
    */
-  scheduleInboundPrewarm(input: { userId: string; leaseId: string; peer: string; body: string }): void {
-    if (this.environment.siteId !== 'duplex' || this.shuttingDown) return;
+  scheduleInboundPrewarm(input: { userId: string; leaseId: string; peer: string; body: string; userOptedIn: boolean }): void {
+    if (this.environment.siteId !== 'duplex' || this.shuttingDown || !input.userOptedIn) return;
     const peer = input.peer.trim();
     if (!input.userId || !input.leaseId || !peer || peer.length > 40) return;
     // L0 fast-path: pure verification code SMS never needs background LLM pre-warming.
@@ -799,6 +800,27 @@ export class DuplexCopilotService implements OnModuleDestroy {
     const startedAt = Date.now();
     await this.verifyAccountAndLease(userId, leaseId);
 
+    const inflight = this.batchReplyInflightByUser.get(userId) ?? 0;
+    if (inflight >= 1) {
+      throw new ApiFailure(429, 'RATE_LIMITED', 'A batch reply generation is already in progress; please wait');
+    }
+    this.batchReplyInflightByUser.set(userId, inflight + 1);
+    try {
+      return await this.runBatchReply(userId, leaseId, input, startedAt);
+    } finally {
+      const next = (this.batchReplyInflightByUser.get(userId) ?? 1) - 1;
+      if (next <= 0) this.batchReplyInflightByUser.delete(userId);
+      else this.batchReplyInflightByUser.set(userId, next);
+    }
+  }
+
+  private async runBatchReply(
+    userId: string,
+    leaseId: string,
+    input: DuplexCopilotBatchReplyInput,
+    startedAt: number,
+  ): Promise<DuplexCopilotBatchReplyResponse> {
+
     const uniquePeers: string[] = [];
     const seen = new Set<string>();
     for (const raw of input.peers) {
@@ -837,6 +859,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
       const peer = uniquePeers[idx]!;
       try {
         const thread = await this.outbound.thread(userId, leaseId, peer);
+        const summaryFiltered = filterThreadForCopilot(thread.items, { maxMessages: 15 });
         const filtered = filterThreadForCopilot(thread.items, { maxMessages: 12 });
         const inboundMsgs = filtered.messages.filter(m => m.direction === 'IN');
         const latestIn = inboundMsgs.at(-1)?.text ?? '';
@@ -886,13 +909,20 @@ export class DuplexCopilotService implements OnModuleDestroy {
         }
 
         const triage = classifyInbound(latestIn);
-        // Check L1 summary cache for instant Chinese summary if present.
-        const cachedL1 = this.summaryCacheL1.get(this.summaryCacheKey(leaseId, thread.peer));
-        const cachedSummaryZh = (cachedL1 && cachedL1.expiresAt > Date.now()) ? cachedL1.response.summaryZh : '';
-        if (cachedL1 && cachedL1.expiresAt > Date.now() && cachedL1.response.category === 'RISK_SUSPECT') {
+        // Check L1 summary cache using summarize()'s 15-message window fingerprint so cache lookups align on long threads.
+        const fingerprint = this.summaryFingerprint({
+          canReply: thread.canReply,
+          stopped: false,
+          filteredOtpCount: summaryFiltered.filteredOtpCount,
+          promptInjectionDetected: summaryFiltered.promptInjectionDetected,
+          messages: summaryFiltered.messages,
+        });
+        const cachedL1 = this.getL1Summary(this.summaryCacheKey(leaseId, thread.peer), fingerprint);
+        const cachedSummaryZh = cachedL1 ? cachedL1.summaryZh.slice(0, 260) : '';
+        if (cachedL1 && cachedL1.category === 'RISK_SUSPECT') {
           results[idx] = {
             peer: thread.peer, status: 'SKIPPED', intentBucket: 'RISK', intentLabelZh: '高风险隔离',
-            latestInbound: latestSnippet, summaryZh: cachedSummaryZh || '已标记为高风险来信，自动隔离。',
+            latestInbound: latestSnippet, summaryZh: (cachedSummaryZh || '已标记为高风险来信，自动隔离。').slice(0, 260),
             draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: 'RISK_SUSPECT',
           };
           return;
@@ -903,7 +933,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
           results[idx] = {
             peer: thread.peer, status: 'SKIPPED', intentBucket: triage.bucket, intentLabelZh: triage.labelZh,
             latestInbound: latestSnippet,
-            summaryZh: cachedSummaryZh || (triage.bucket === 'DECLINE_OPT_OUT' ? '对方表示无意向或发错号，默认跳过不打扰。' : '系统/推广通知，无需回复。'),
+            summaryZh: (cachedSummaryZh || (triage.bucket === 'DECLINE_OPT_OUT' ? '对方表示无意向或发错号，默认跳过不打扰。' : '系统/推广通知，无需回复。')).slice(0, 260),
             draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: triage.bucket,
           };
           return;
@@ -924,7 +954,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
           intentBucket: triage.bucket,
           intentLabelZh: triage.labelZh,
           latestInbound: latestSnippet,
-          summaryZh: cachedSummaryZh || `对方来信：${latestSnippet.slice(0, 80)}`,
+          summaryZh: (cachedSummaryZh || `对方来信：${latestSnippet.slice(0, 80)}`).slice(0, 260),
           draftEn: draft.output.draftEn.slice(0, 1600),
           backTranslationZh: draft.output.backTranslationZh.slice(0, 600),
           recommendedSend: triage.recommend,

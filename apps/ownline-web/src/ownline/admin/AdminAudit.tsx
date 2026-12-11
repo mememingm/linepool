@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { FileText, RefreshCw } from 'lucide-react';
 import type { OwnlineAdminAuditItem } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
@@ -10,19 +10,21 @@ const COMMON_ACTIONS = [
   '',
   'OWNLINE_USER_STATUS',
   'OWNLINE_POINTS_GRANT',
+  'OWNLINE_POINTS_CLAWBACK',
   'OWNLINE_NUMBER_HOLD',
   'OWNLINE_NUMBER_RELIST',
   'OWNLINE_LEASE_TERMINATE_REFUND',
   'OWNLINE_LEASE_SWAP',
   'OWNLINE_NUMBER_REHOME',
   'OWNLINE_RECHARGE_REVIEW_RESOLVE',
-  'DUPLEX_SITE_SETTINGS',
+  'DUPLEX_SITE_SWITCHES',
   'DUPLEX_TIER_PRICES',
+  'DUPLEX_TEAM_UPDATE',
   'DUPLEX_VOICE_FORCE_REVOKE',
   'DUPLEX_VOICE_SUSPEND',
   'DUPLEX_VOICE_RESUME',
-  'DUPLEX_SMS_RETRY',
-  'DUPLEX_SMS_CANCEL',
+  'DUPLEX_OUTBOUND_RETRY',
+  'DUPLEX_OUTBOUND_CANCEL',
   'PC_POLLING_PAUSE',
   'PC_POLLING_RESUME',
   'PC_MESSAGE_CHECKPOINT_RESET',
@@ -67,15 +69,29 @@ export function AdminAudit() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [moreBusy, setMoreBusy] = useState(false);
   const [moreError, setMoreError] = useState<unknown>(null);
+  const moreGenRef = useRef(0);
+  const moreAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    moreGenRef.current += 1;
+    moreAbortRef.current?.abort();
+    moreAbortRef.current = null;
     setExtra([]);
     setCursor(first.data?.nextCursor ?? null);
+    setMoreBusy(false);
     setMoreError(null);
-  }, [first.data]);
+    return () => {
+      moreAbortRef.current?.abort();
+      moreAbortRef.current = null;
+    };
+  }, [first.data, action, targetId, search]);
 
   const loadMore = async () => {
     if (!cursor || moreBusy) return;
+    const gen = moreGenRef.current;
+    moreAbortRef.current?.abort();
+    const controller = new AbortController();
+    moreAbortRef.current = controller;
     setMoreBusy(true); setMoreError(null);
     try {
       const next = await api.adminAudit({
@@ -83,11 +99,18 @@ export function AdminAudit() {
         targetId: targetId.trim() || undefined,
         search: search || undefined,
         cursor,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted || moreGenRef.current !== gen) return;
       setExtra(prev => [...prev, ...next.items]);
       setCursor(next.nextCursor);
-    } catch (err) { setMoreError(err); }
-    finally { setMoreBusy(false); }
+    } catch (err) {
+      if (!controller.signal.aborted && moreGenRef.current === gen) setMoreError(err);
+    } finally {
+      if (moreGenRef.current === gen) {
+        if (moreAbortRef.current === controller) moreAbortRef.current = null;
+        setMoreBusy(false);
+      }
+    }
   };
 
   const ago = useAgo();

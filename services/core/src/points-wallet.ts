@@ -58,11 +58,13 @@ function requireActiveAccount(account: PointAccount) {
   if (account.status !== 'ACTIVE') fail(403, 'ACCOUNT_RESTRICTED', 'Point account is restricted');
 }
 /** Caller owns and has already begun the transaction. */
-export async function lockPointAccount(client: WalletClient, userId: string, allowRestricted = false): Promise<PointAccount> {
+export async function lockPointAccount(client: WalletClient, userId: string, allowRestricted = false, allowPinclode = false): Promise<PointAccount> {
   const { rows: [user] } = await client.query<UserRow>(
     'SELECT id,account_status,auth_kind FROM users WHERE id=$1 FOR UPDATE', [userId]);
   if (!user) fail(401, 'UNAUTHENTICATED', 'Login is required');
-  if (user.auth_kind !== 'LOCAL') fail(403, 'SELF_SERVICE_REQUIRED', 'Point wallets are available to self-service accounts only');
+  if (user.auth_kind !== 'LOCAL' && !(allowPinclode && user.auth_kind === 'PINCLODE')) {
+    fail(403, 'SELF_SERVICE_REQUIRED', 'Point wallets are available to self-service accounts only');
+  }
   const { rows: [account] } = await client.query<PointAccount>(
     'SELECT id,user_id,available_points,frozen_points,status FROM point_accounts WHERE user_id=$1 FOR UPDATE', [userId]);
   if (!account) fail(500, 'POINT_ACCOUNT_MISSING', 'Point account is missing');

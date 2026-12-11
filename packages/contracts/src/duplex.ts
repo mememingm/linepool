@@ -168,9 +168,10 @@ export const duplexAdminSendStatsSchema = z.object({
 });
 export type DuplexAdminSendStats = z.infer<typeof duplexAdminSendStatsSchema>;
 
-/** GET /api/duplex/admin/outbound?group=&search=&cursor= */
+/** GET /api/duplex/admin/outbound?group=&leaseSource=&search=&cursor= */
 export const duplexAdminOutboundQuerySchema = z.strictObject({
   group: duplexAdminSendGroupSchema.optional(),
+  leaseSource: z.enum(['ALL', 'PURCHASE', 'TEAM_ASSIGN']).optional(),
   search: z.string().trim().max(80).optional(),
   cursor: z.string().max(400).optional(),
 });
@@ -185,6 +186,7 @@ export const duplexAdminOutboundSchema = z.object({
   attachments: z.array(duplexMmsAttachmentSchema).optional(),
   mediaUrls: z.array(z.string()).optional(),
   stopped: z.boolean().optional(),
+  leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN']).nullable().optional(),
   buyer: z.object({ id: uuid, publicNo: z.string(), displayName: z.string(), email: z.string() }),
 });
 export type DuplexAdminOutbound = z.infer<typeof duplexAdminOutboundSchema>;
@@ -234,6 +236,7 @@ export const duplexAdminVoiceLeaseStateSchema = z.object({
   sipRevokeAttempts: z.number().int().nonnegative(),
   sipRevokeOutcome: z.string().nullable(),
   clientId: z.string(),
+  revocable: z.boolean().optional(),
   liveClient: duplexAdminVoiceClientSchema.nullable().optional(),
 });
 export type DuplexAdminVoiceLeaseState = z.infer<typeof duplexAdminVoiceLeaseStateSchema>;
@@ -276,6 +279,7 @@ export type DuplexAdminTiersInput = z.infer<typeof duplexAdminTiersInputSchema>;
 /** GET /api/duplex/agent/outbound?numberId=&group=&search=&cursor= — scoped strictly to the agent's own connection. */
 export const duplexAgentOutboundQuerySchema = z.strictObject({
   numberId: uuid.optional(),
+  memberUserId: uuid.optional(),
   group: duplexAdminSendGroupSchema.optional(),
   search: z.string().trim().max(80).optional(),
   cursor: z.string().max(400).optional(),
@@ -353,7 +357,7 @@ export type DuplexBatchJobItemInput = z.infer<typeof duplexBatchJobItemInputSche
 export const duplexBatchJobCreateInputSchema = z.strictObject({
   kind: duplexBatchJobKindSchema,
   title: z.string().trim().max(120).optional(),
-  intervalSec: z.number().int().min(1).max(30).default(3),
+  intervalSec: z.number().int().min(3).max(30).default(3),
   items: z.array(duplexBatchJobItemInputSchema).min(1).max(1000),
 });
 export type DuplexBatchJobCreateInput = z.infer<typeof duplexBatchJobCreateInputSchema>;
@@ -381,5 +385,177 @@ export const duplexBatchJobsSchema = z.object({
   items: z.array(duplexBatchJobSchema),
 });
 export type DuplexBatchJobs = z.infer<typeof duplexBatchJobsSchema>;
+
+// ---------------------------------------------------------------- B2B team workspace (migration 094)
+export const duplexWorkspaceModeSchema = z.enum(['RETAIL', 'TEAM_OWNER', 'TEAM_MEMBER']);
+export type DuplexWorkspaceMode = z.infer<typeof duplexWorkspaceModeSchema>;
+
+const teamLoginIdSchema = z.string().trim().toLowerCase().refine(
+  v => /^[a-z0-9][a-z0-9._+-]{1,62}[a-z0-9]$/.test(v) || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
+  'Use a valid email or 3–64 char username (a-z, 0-9, ., _, +, -)',
+);
+
+export const duplexTeamMemberSchema = z.object({
+  userId: uuid,
+  email: z.string(),
+  displayName: z.string(),
+  publicNo: z.string(),
+  label: z.string().nullable(),
+  status: z.enum(['ACTIVE', 'DISABLED']),
+  assignedCount: z.number().int().nonnegative(),
+  outboundToday: z.number().int().nonnegative(),
+  createdAt: timestamp,
+});
+export type DuplexTeamMember = z.infer<typeof duplexTeamMemberSchema>;
+
+export const duplexTeamMemberCreateInputSchema = z.strictObject({
+  loginId: teamLoginIdSchema,
+  displayName: z.string().trim().min(1).max(60),
+  password: z.string().min(8).max(72),
+  label: z.string().trim().max(60).optional(),
+});
+export type DuplexTeamMemberCreateInput = z.infer<typeof duplexTeamMemberCreateInputSchema>;
+
+export const duplexTeamMemberUpdateInputSchema = z.strictObject({
+  displayName: z.string().trim().min(1).max(60).optional(),
+  label: z.string().trim().max(60).nullable().optional(),
+  password: z.string().min(8).max(72).optional(),
+  status: z.enum(['ACTIVE', 'DISABLED']).optional(),
+  revokeNumbers: z.boolean().optional(),
+}).refine(
+  v => v.displayName !== undefined || v.label !== undefined || v.password !== undefined || v.status !== undefined,
+  { message: 'At least one field must be provided' },
+);
+export type DuplexTeamMemberUpdateInput = z.infer<typeof duplexTeamMemberUpdateInputSchema>;
+
+export const duplexTeamOverviewSchema = z.object({
+  agentId: uuid,
+  teamName: z.string(),
+  enabled: z.boolean(),
+  maxMembers: z.number().int().positive(),
+  maxAssignedNumbers: z.number().int().positive(),
+  walletPoints: z.number().int().nonnegative(),
+  totalNumbers: z.number().int().nonnegative(),
+  assignedNumbers: z.number().int().nonnegative(),
+  unassignedNumbers: z.number().int().nonnegative(),
+  entitledNumbers: z.number().int().nonnegative(),
+  memberCount: z.number().int().nonnegative(),
+  activeMemberCount: z.number().int().nonnegative(),
+  tiers: z.array(duplexCapabilityOfferSchema),
+});
+export type DuplexTeamOverview = z.infer<typeof duplexTeamOverviewSchema>;
+
+export const duplexTeamEntitlementQuoteInputSchema = z.strictObject({
+  numberIds: z.array(uuid).min(1).max(1000),
+  capability: duplexCapabilityCodeSchema,
+  days: z.number().int().min(1).max(365).default(30),
+});
+export type DuplexTeamEntitlementQuoteInput = z.infer<typeof duplexTeamEntitlementQuoteInputSchema>;
+
+export const duplexTeamEntitlementQuoteSchema = z.object({
+  capability: duplexCapabilityCodeSchema,
+  days: z.number().int().positive(),
+  unitPoints: z.number().int().nonnegative(),
+  eligibleCount: z.number().int().nonnegative(),
+  totalPoints: z.number().int().nonnegative(),
+  walletPoints: z.number().int().nonnegative(),
+  canAfford: z.boolean(),
+  ineligible: z.array(z.object({
+    numberId: uuid,
+    phoneNumber: z.string(),
+    reason: z.string(),
+  })),
+});
+export type DuplexTeamEntitlementQuote = z.infer<typeof duplexTeamEntitlementQuoteSchema>;
+
+export const duplexTeamEntitlementPurchaseInputSchema = z.strictObject({
+  numberIds: z.array(uuid).min(1).max(1000),
+  capability: duplexCapabilityCodeSchema,
+  days: z.number().int().min(1).max(365).default(30),
+  expectedTotalPoints: z.number().int().nonnegative().optional(),
+  skipIneligible: z.boolean().default(false),
+});
+export type DuplexTeamEntitlementPurchaseInput = z.infer<typeof duplexTeamEntitlementPurchaseInputSchema>;
+
+export const duplexTeamEntitlementOrderSchema = z.object({
+  id: uuid,
+  orderNo: z.string(),
+  capability: duplexCapabilityCodeSchema,
+  days: z.number().int().positive(),
+  numberCount: z.number().int().positive(),
+  unitPoints: z.number().int().nonnegative(),
+  totalPoints: z.number().int().nonnegative(),
+  walletPointsAfter: z.number().int().nonnegative().optional(),
+  createdAt: timestamp,
+});
+export type DuplexTeamEntitlementOrder = z.infer<typeof duplexTeamEntitlementOrderSchema>;
+
+export const duplexTeamAssignInputSchema = z.strictObject({
+  memberUserId: uuid,
+  numberIds: z.array(uuid).min(1).max(1000).optional(),
+  randomCount: z.number().int().min(1).max(1000).optional(),
+  area: z.string().regex(/^[2-9]\d{2}$/).optional(),
+  minCapability: duplexCapabilityCodeSchema.optional(),
+}).refine(
+  v => (v.numberIds && v.numberIds.length > 0) !== (v.randomCount !== undefined),
+  { message: 'Provide either numberIds or randomCount' },
+);
+export type DuplexTeamAssignInput = z.infer<typeof duplexTeamAssignInputSchema>;
+
+export const duplexTeamRevokeInputSchema = z.strictObject({
+  numberIds: z.array(uuid).min(1).max(1000),
+});
+export type DuplexTeamRevokeInput = z.infer<typeof duplexTeamRevokeInputSchema>;
+
+export const duplexTeamReassignInputSchema = z.strictObject({
+  numberIds: z.array(uuid).min(1).max(1000),
+  toMemberUserId: uuid,
+});
+export type DuplexTeamReassignInput = z.infer<typeof duplexTeamReassignInputSchema>;
+
+export const duplexTeamAssignResultSchema = z.object({
+  processed: z.number().int().nonnegative(),
+  skipped: z.array(z.object({ numberId: uuid, phoneNumber: z.string(), reason: z.string() })),
+});
+export type DuplexTeamAssignResult = z.infer<typeof duplexTeamAssignResultSchema>;
+
+export const duplexAdminTeamsQuerySchema = z.strictObject({
+  search: z.string().trim().max(120).optional(),
+  enabled: z.enum(['ALL', 'true', 'false']).optional(),
+});
+export type DuplexAdminTeamsQuery = z.infer<typeof duplexAdminTeamsQuerySchema>;
+
+export const duplexAdminTeamSchema = z.object({
+  agentId: uuid,
+  agentName: z.string(),
+  bossUserId: uuid,
+  bossAccountStatus: z.enum(['ACTIVE', 'DISABLED']),
+  isOfficialShopOwner: z.boolean().optional(),
+  teamName: z.string(),
+  enabled: z.boolean(),
+  maxMembers: z.number().int().positive(),
+  maxAssignedNumbers: z.number().int().positive(),
+  connectionStatus: z.string().nullable(),
+  walletPoints: z.number().int().nonnegative(),
+  totalNumbers: z.number().int().nonnegative(),
+  assignedNumbers: z.number().int().nonnegative(),
+  entitledNumbers: z.number().int().nonnegative(),
+  memberCount: z.number().int().nonnegative(),
+  outboundToday: z.number().int().nonnegative(),
+  updatedAt: timestamp.nullable(),
+});
+export type DuplexAdminTeam = z.infer<typeof duplexAdminTeamSchema>;
+
+export const duplexAdminTeamUpdateInputSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  teamName: z.string().trim().min(1).max(60).optional(),
+  maxMembers: z.number().int().min(1).max(1000).optional(),
+  maxAssignedNumbers: z.number().int().min(1).max(50000).optional(),
+  reason: z.string().trim().min(2).max(200),
+}).refine(
+  v => v.enabled !== undefined || v.teamName !== undefined || v.maxMembers !== undefined || v.maxAssignedNumbers !== undefined,
+  { message: 'At least one setting must be provided' },
+);
+export type DuplexAdminTeamUpdateInput = z.infer<typeof duplexAdminTeamUpdateInputSchema>;
 
 export * from './duplex-copilot.js';

@@ -73,6 +73,16 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
       if (this.environment.siteId === 'duplex') {
         await client.query(`DELETE FROM duplex_mms_media
           WHERE id IN (SELECT id FROM duplex_mms_media WHERE expires_at<=now() LIMIT 200)`);
+        await client.query('SAVEPOINT duplex_purge_summary_cache');
+        try {
+          await client.query(`DELETE FROM duplex_copilot_summary_cache
+            WHERE ctid IN (SELECT ctid FROM duplex_copilot_summary_cache WHERE expires_at<=now() LIMIT 200)`);
+          await client.query('RELEASE SAVEPOINT duplex_purge_summary_cache');
+        } catch (error) {
+          await client.query('ROLLBACK TO SAVEPOINT duplex_purge_summary_cache');
+          await client.query('RELEASE SAVEPOINT duplex_purge_summary_cache');
+          if ((error as { code?: string })?.code !== '42P01') throw error;
+        }
       }
     });
     await this.duplexVoice?.sweepExpiredLeaseClients();

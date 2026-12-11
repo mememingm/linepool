@@ -69,6 +69,12 @@ export class OwnlineHolds {
         throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local self-service account is required');
       }
       if (buyer.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
+      if (this.environment.siteId === 'duplex') {
+        const { rowCount } = await client.query('SELECT 1 FROM duplex_team_members WHERE user_id=$1', [userId]);
+        if (rowCount) {
+          throw new ApiFailure(403, 'TEAM_MANAGED_ACCOUNT', 'Team accounts are managed by your workspace owner and cannot purchase numbers');
+        }
+      }
       await lockCommerceResources(client, userId, numberId);
       await client.query('DELETE FROM ownline_number_locks WHERE expires_at<=now() AND (number_id=$1 OR user_id=$2)', [numberId, userId]);
       const { rows: [current] } = await client.query<HoldRow>(`${holdSelect}

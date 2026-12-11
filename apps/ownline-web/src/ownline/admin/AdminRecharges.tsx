@@ -10,6 +10,7 @@ import { L, LOCALE } from '../i18n';
 import { usd } from '../money';
 
 type ChannelFilter = '' | 'STRIPE' | 'USDT';
+type SegmentFilter = 'ALL' | 'RETAIL' | 'B2B';
 
 function isChargeback(row: OwnlineAdminRechargeRecord) {
   return row.lastError === 'PAYMENT_CHARGEBACK' || row.exceptions.some(e => e.kind === 'PAYMENT_CHARGEBACK');
@@ -38,11 +39,14 @@ export function AdminRecharges() {
   useTitle(L('充值对账', 'Recharges'));
   const reviewParam = useQueryParam('onlyReview');
   const manualReviewParam = useQueryParam('manualReview');
+  const segmentParam = useQueryParam('segment');
   const initialReview = reviewParam === '1' || reviewParam === 'true' || manualReviewParam === '1' || manualReviewParam === 'true';
+  const initialSegment: SegmentFilter = segmentParam === 'RETAIL' || segmentParam === 'B2B' ? segmentParam : 'ALL';
 
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<RechargeStatus | ''>('');
   const [channel, setChannel] = useState<ChannelFilter>('');
+  const [segment, setSegment] = useState<SegmentFilter>(initialSegment);
   const [onlyReview, setOnlyReview] = useState(initialReview);
   const [search, setSearch] = useState('');
   const [resolving, setResolving] = useState<OwnlineAdminRechargeRecord | null>(null);
@@ -56,9 +60,19 @@ export function AdminRecharges() {
     setPage(1);
   }, [initialReview]);
 
+  useEffect(() => {
+    setSegment(initialSegment);
+    setPage(1);
+  }, [initialSegment]);
+
   const records = useLoad(
-    signal => api.adminRecharges({ page, pageSize: 30, status, search: search.trim(), channel: channel || undefined, onlyReview: onlyReview ? 'true' : undefined }, signal),
-    [page, status, search, channel, onlyReview],
+    signal => api.adminRecharges({
+      page, pageSize: 30, status, search: search.trim(),
+      channel: channel || undefined,
+      segment: segment !== 'ALL' ? segment : undefined,
+      onlyReview: onlyReview ? 'true' : undefined,
+    }, signal),
+    [page, status, search, channel, segment, onlyReview],
     30000,
   );
   const result = records.data;
@@ -122,7 +136,17 @@ export function AdminRecharges() {
     </div>
 
     <section className="oc-panel">
-      <div className="oc-toolbar">
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <Chips
+          label={L('按买家类型筛选', 'Filter by buyer type')}
+          value={segment}
+          onChange={value => { setSegment(value); setPage(1); }}
+          items={[
+            { value: 'ALL' as SegmentFilter, label: L('全部', 'All') },
+            { value: 'RETAIL' as SegmentFilter, label: L('零售', 'Retail'), tone: 'info' },
+            { value: 'B2B' as SegmentFilter, label: L('B2B 老板', 'B2B Boss'), tone: 'seal' },
+          ]}
+        />
         <Chips
           label={L('按渠道筛选', 'Filter by channel')}
           value={channel}
@@ -147,9 +171,10 @@ export function AdminRecharges() {
 
       {records.error && !result ? <div className="oc-panel-body"><ErrorBox error={records.error} onRetry={records.reload} /></div>
         : !result ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
-          : !rows.length ? <Empty icon={CreditCard} title={L('没有符合条件的充值记录', 'No matching recharge records')} desc={search || status || channel || onlyReview ? L('换个筛选条件试试。', 'Try different filters.') : L('买家充值后会显示在这里。', 'Buyer top-ups will appear here.')} />
+          : !rows.length ? <Empty icon={CreditCard} title={L('没有符合条件的充值记录', 'No matching recharge records')} desc={search || status || channel || segment !== 'ALL' || onlyReview ? L('换个筛选条件试试。', 'Try different filters.') : L('买家充值后会显示在这里。', 'Buyer top-ups will appear here.')} />
             : <div className="oc-table-wrap"><table className="ol-table"><thead><tr>
               <th>{L('充值单 / 买家', 'Order / Buyer')}</th>
+              <th>{L('身份', 'Role')}</th>
               <th>{L('渠道 / 网关流水号', 'Channel / Gateway ID')}</th>
               <th>{L('入账本金 / 通道费 / 实付', 'Credit / Fee / Charged')}</th>
               <th>{L('状态与预警', 'Status & Alerts')}</th>
@@ -163,6 +188,11 @@ export function AdminRecharges() {
                 <td>
                   <span className="oc-cell-main oc-mono">{row.orderNumber}</span>
                   <span className="oc-cell-sub">{row.ownerName} · {row.email}</span>
+                </td>
+                <td>
+                  <Pill tone={row.buyerKind === 'B2B_BOSS' ? 'seal' : 'mute'}>
+                    {row.buyerKind === 'B2B_BOSS' ? L('B2B 老板', 'B2B Boss') : L('零售', 'Retail')}
+                  </Pill>
                 </td>
                 <td>
                   <span className="oc-cell-main"><Pill tone={methodKind(row.paymentMethod) === 'STRIPE' ? 'info' : 'ok'}>{methodLabel(row.paymentMethod)}</Pill></span>

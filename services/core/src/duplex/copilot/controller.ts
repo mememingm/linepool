@@ -76,7 +76,7 @@ export class DuplexCopilotController {
   }
 
   @Post(':leaseId/copilot/batch-reply')
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 4, ttl: 60000 } })
   async batchReply(
     @Req() request: SessionRequest,
     @Param('leaseId', new SchemaPipe(uuid)) leaseId: string,

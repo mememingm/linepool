@@ -58,6 +58,8 @@ const FATAL_PAUSE_CODES = new Set([
   'SEND_DISABLED',
   'ACCOUNT_RESTRICTED',
   'SELF_SERVICE_ACCOUNT_REQUIRED',
+  'TEAM_SUSPENDED',
+  'MEMBER_DISABLED',
 ]);
 
 function failureCode(error: unknown): string {
@@ -84,7 +86,7 @@ function jobView(row: JobRow): DuplexBatchJob {
     sentCount: row.sent_count,
     failedCount: row.failed_count,
     skippedCount: row.skipped_count,
-    pendingCount: Math.max(0, row.total_count - done),
+    pendingCount: row.status === 'CANCELLED' ? 0 : Math.max(0, row.total_count - done),
     lastError: row.last_error,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -121,14 +123,22 @@ export class DuplexBatchJobService {
       }
       const { rows: [lease] } = await client.query<{
         id: string; phone_number: string; capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
+        team_suspended: boolean; member_disabled: boolean;
       }>(
         `SELECT l.id,n.phone_number,l.capability_tier,(l.status='ACTIVE' AND l.expires_at>now()) AS active,
-           n.source_missing,n.resource_status
-         FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
-         WHERE l.id=$1 AND l.user_id=$2`,
+           n.source_missing,n.resource_status,
+           (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
+           (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled
+         FROM ownline_leases l
+         JOIN phone_numbers n ON n.id=l.number_id
+         LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
+         LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+         WHERE l.id=$1 AND l.user_id=$2 FOR UPDATE OF l`,
         [leaseId, userId],
       );
       if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
+      if (lease.team_suspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
+      if (lease.member_disabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
       if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
       if (lease.source_missing || lease.resource_status !== 'ONLINE') {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable');
@@ -140,14 +150,14 @@ export class DuplexBatchJobService {
         throw new ApiFailure(503, 'SEND_DISABLED', 'Sending is temporarily unavailable');
       }
 
-      // Limit concurrent active jobs per lease so a user does not accidentally stack runaway queues.
+      // Limit concurrent active/paused jobs per lease (serialized by FOR UPDATE OF l) to prevent runaway queues.
       const { rows: [activeCount] } = await client.query<{ count: number }>(
         `SELECT count(*)::int AS count FROM duplex_batch_jobs
          WHERE user_id=$1 AND lease_id=$2 AND status IN ('RUNNING','PAUSED')`,
         [userId, leaseId],
       );
-      if ((activeCount?.count ?? 0) >= 5) {
-        throw new ApiFailure(409, 'BATCH_JOB_LIMIT', 'At most 5 active/paused batch jobs per line');
+      if ((activeCount?.count ?? 0) >= 2) {
+        throw new ApiFailure(409, 'BATCH_JOB_LIMIT', 'At most 2 active/paused batch jobs per line');
       }
 
       // Deduplicate self-send targets gracefully.
@@ -297,9 +307,14 @@ export class DuplexBatchJobWorker implements OnApplicationBootstrap, OnModuleDes
   async sweep() {
     let jobs: JobRow[];
     try {
+      // Pick at most one due RUNNING job per lease per tick so stacked jobs cannot multiply per-lease send rate.
       const res = await this.db.query<JobRow>(
-        `SELECT * FROM duplex_batch_jobs
-         WHERE status='RUNNING' AND next_dispatch_at<=now()
+        `SELECT * FROM (
+           SELECT DISTINCT ON (lease_id) *
+             FROM duplex_batch_jobs
+            WHERE status='RUNNING' AND next_dispatch_at<=now()
+            ORDER BY lease_id, next_dispatch_at ASC, id ASC
+         ) due
          ORDER BY next_dispatch_at ASC, id ASC
          LIMIT 10`,
       );
@@ -320,24 +335,59 @@ export class DuplexBatchJobWorker implements OnApplicationBootstrap, OnModuleDes
   }
 
   private async dispatchOne(job: JobRow) {
-    const { rows: [item] } = await this.db.query<JobItemRow>(
-      `SELECT id,job_id,seq,recipient,content,message_kind,media_type,media_urls
-       FROM duplex_batch_job_items
-       WHERE job_id=$1 AND status='QUEUED'
-       ORDER BY seq ASC LIMIT 1`,
-      [job.id],
-    );
-    if (!item) {
-      await this.db.query(
-        `UPDATE duplex_batch_jobs SET status='COMPLETED',completed_at=COALESCE(completed_at,now()),updated_at=now()
-         WHERE id=$1 AND status='RUNNING'`,
+    const paceSec = Math.max(3, job.interval_sec);
+    // Atomically lock job + next QUEUED item, enforce the 20/min per-lease throttle, and advance next_dispatch_at
+    // before leaving the transaction so concurrent cancels/pauses/workers cannot dispatch a cancelled or duplicate item.
+    const claimed = await this.db.transaction(async client => {
+      const { rows: [liveJob] } = await client.query<{ status: DuplexBatchJobStatus }>(
+        `SELECT status FROM duplex_batch_jobs WHERE id=$1 FOR UPDATE SKIP LOCKED`,
         [job.id],
       );
-      return;
-    }
+      if (!liveJob || liveJob.status !== 'RUNNING') return null;
 
-    const mediaUrls = Array.isArray(item.media_urls)
-      ? item.media_urls.filter((v): v is string => typeof v === 'string' && v.length > 0)
+      const { rows: [item] } = await client.query<JobItemRow>(
+        `SELECT id,job_id,seq,recipient,content,message_kind,media_type,media_urls
+         FROM duplex_batch_job_items
+         WHERE job_id=$1 AND status='QUEUED'
+         ORDER BY seq ASC LIMIT 1 FOR UPDATE SKIP LOCKED`,
+        [job.id],
+      );
+      if (!item) {
+        await client.query(
+          `UPDATE duplex_batch_jobs SET status='COMPLETED',completed_at=COALESCE(completed_at,now()),updated_at=now()
+           WHERE id=$1 AND status='RUNNING'`,
+          [job.id],
+        );
+        return null;
+      }
+
+      // Keep combined single + batch outbound throughput within the 20 SMS/min per-lease carrier limit.
+      const { rows: [recent] } = await client.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM duplex_outbound_messages
+         WHERE lease_id=$1 AND created_at>now()-interval '60 seconds'`,
+        [job.lease_id],
+      );
+      if ((recent?.count ?? 0) >= 20) {
+        await client.query(
+          `UPDATE duplex_batch_jobs SET next_dispatch_at=now()+interval '5 seconds',updated_at=now()
+           WHERE id=$1 AND status='RUNNING'`,
+          [job.id],
+        );
+        return null;
+      }
+
+      await client.query(
+        `UPDATE duplex_batch_jobs
+         SET next_dispatch_at=now()+$2::int*interval '1 second',updated_at=now()
+         WHERE id=$1 AND status='RUNNING'`,
+        [job.id, paceSec],
+      );
+      return item;
+    });
+    if (!claimed) return;
+
+    const mediaUrls = Array.isArray(claimed.media_urls)
+      ? claimed.media_urls.filter((v): v is string => typeof v === 'string' && v.length > 0)
       : [];
 
     try {
@@ -345,22 +395,24 @@ export class DuplexBatchJobWorker implements OnApplicationBootstrap, OnModuleDes
         job.user_id,
         job.lease_id,
         {
-          to: item.recipient,
-          content: item.content,
-          ...(item.message_kind === 'MMS' || mediaUrls.length > 0 ? {
+          to: claimed.recipient,
+          content: claimed.content,
+          ...(claimed.message_kind === 'MMS' || mediaUrls.length > 0 ? {
             messageKind: 'MMS' as const,
-            mediaType: item.media_type ?? 'image_text',
+            mediaType: claimed.media_type ?? 'image_text',
             mediaUrls,
           } : {}),
         },
-        `batch:${item.id}`,
+        `batch:${claimed.id}`,
       );
       await this.db.transaction(async client => {
-        await client.query(
+        await client.query('SELECT 1 FROM duplex_batch_jobs WHERE id=$1 FOR UPDATE', [job.id]);
+        const upd = await client.query(
           `UPDATE duplex_batch_job_items SET status='DISPATCHED',outbound_id=$2,error_code=NULL,updated_at=now()
-           WHERE id=$1`,
-          [item.id, out.id],
+           WHERE id=$1 AND status IN ('QUEUED','CANCELLED') AND outbound_id IS NULL`,
+          [claimed.id, out.id],
         );
+        const sentInc = upd.rowCount === 1 ? 1 : 0;
         const { rows: [rem] } = await client.query<{ count: number }>(
           `SELECT count(*)::int AS count FROM duplex_batch_job_items WHERE job_id=$1 AND status='QUEUED'`,
           [job.id],
@@ -368,13 +420,13 @@ export class DuplexBatchJobWorker implements OnApplicationBootstrap, OnModuleDes
         const done = (rem?.count ?? 0) === 0;
         await client.query(
           `UPDATE duplex_batch_jobs
-           SET sent_count=sent_count+1,
-               status=CASE WHEN $2::boolean THEN 'COMPLETED' ELSE status END,
-               completed_at=CASE WHEN $2::boolean THEN COALESCE(completed_at,now()) ELSE completed_at END,
-               next_dispatch_at=now()+$3::int*interval '1 second',
+           SET sent_count=sent_count+$2::int,
+               status=CASE WHEN $3::boolean AND status='RUNNING' THEN 'COMPLETED' ELSE status END,
+               completed_at=CASE WHEN $3::boolean AND status='RUNNING' THEN COALESCE(completed_at,now()) ELSE completed_at END,
+               next_dispatch_at=GREATEST(next_dispatch_at,now()+$4::int*interval '1 second'),
                updated_at=now()
            WHERE id=$1`,
-          [job.id, done, job.interval_sec],
+          [job.id, sentInc, done, paceSec],
         );
       });
     } catch (error) {
@@ -390,10 +442,13 @@ export class DuplexBatchJobWorker implements OnApplicationBootstrap, OnModuleDes
       }
       const skipped = code === 'RECIPIENT_OPTED_OUT';
       await this.db.transaction(async client => {
-        await client.query(
-          `UPDATE duplex_batch_job_items SET status=$2,error_code=$3,updated_at=now() WHERE id=$1`,
-          [item.id, skipped ? 'SKIPPED' : 'FAILED', code],
+        await client.query('SELECT 1 FROM duplex_batch_jobs WHERE id=$1 FOR UPDATE', [job.id]);
+        const upd = await client.query(
+          `UPDATE duplex_batch_job_items SET status=$2,error_code=$3,updated_at=now()
+           WHERE id=$1 AND status='QUEUED'`,
+          [claimed.id, skipped ? 'SKIPPED' : 'FAILED', code],
         );
+        const delta = upd.rowCount === 1 ? 1 : 0;
         const { rows: [rem] } = await client.query<{ count: number }>(
           `SELECT count(*)::int AS count FROM duplex_batch_job_items WHERE job_id=$1 AND status='QUEUED'`,
           [job.id],
@@ -403,12 +458,12 @@ export class DuplexBatchJobWorker implements OnApplicationBootstrap, OnModuleDes
           `UPDATE duplex_batch_jobs
            SET skipped_count=skipped_count+$2::int,
                failed_count=failed_count+$3::int,
-               status=CASE WHEN $4::boolean THEN 'COMPLETED' ELSE status END,
-               completed_at=CASE WHEN $4::boolean THEN COALESCE(completed_at,now()) ELSE completed_at END,
-               next_dispatch_at=now()+$5::int*interval '1 second',
+               status=CASE WHEN $4::boolean AND status='RUNNING' THEN 'COMPLETED' ELSE status END,
+               completed_at=CASE WHEN $4::boolean AND status='RUNNING' THEN COALESCE(completed_at,now()) ELSE completed_at END,
+               next_dispatch_at=GREATEST(next_dispatch_at,now()+$5::int*interval '1 second'),
                updated_at=now()
            WHERE id=$1`,
-          [job.id, skipped ? 1 : 0, skipped ? 0 : 1, done, job.interval_sec],
+          [job.id, skipped ? delta : 0, skipped ? 0 : delta, done, paceSec],
         );
       });
     }

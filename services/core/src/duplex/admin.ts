@@ -191,26 +191,32 @@ export class DuplexAdminService {
       throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid cursor');
     }
     const statuses = query.group ? GROUP_STATUSES[query.group] : null;
+    const leaseSource = query.leaseSource && query.leaseSource !== 'ALL' ? query.leaseSource : null;
     const { rows } = await this.db.query<{
       id: string; created_at: Date; updated_at: Date; status: DuplexOutboundStatus;
       error_code: string | null; attempts: number; provider_message_id: string | null; sender_number: string; recipient: string;
       content: string; message_kind: DuplexMessageKind | null; media_type: DuplexMmsMediaType | null;
       mms_subject: string | null; attachments: unknown; media_urls: unknown;
+      lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
       user_id: string; public_no: string | number; display_name: string; email: string; cursor_time: string;
     }>(
       `SELECT o.id,o.created_at,o.updated_at,o.status,o.error_code,o.attempts,o.provider_message_id,o.sender_number,o.recipient,
           o.content,o.message_kind,o.media_type,o.mms_subject,o.attachments,o.media_urls,
+          l.lease_source,
           u.id AS user_id,u.public_no,u.display_name,u.email,
           to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-        FROM duplex_outbound_messages o JOIN users u ON u.id=o.user_id
+        FROM duplex_outbound_messages o
+        JOIN users u ON u.id=o.user_id
+        LEFT JOIN ownline_leases l ON l.id=o.lease_id
         WHERE ($1::text[] IS NULL OR o.status=ANY($1::text[]))
           AND ($2::text IS NULL OR strpos(lower(u.email),lower($2))>0 OR strpos(lower(u.display_name),lower($2))>0
             OR strpos(lower(o.content),lower($2))>0 OR strpos(lower(COALESCE(o.mms_subject,'')),lower($2))>0
             OR o.provider_message_id=$2
             OR ($3::text IS NOT NULL AND (strpos(o.sender_number,$3)>0 OR strpos(o.recipient,$3)>0 OR u.public_no::text=$3)))
           AND ($4::timestamptz IS NULL OR o.created_at<$4 OR (o.created_at=$4 AND o.id>$5::uuid))
-        ORDER BY o.created_at DESC,o.id ASC LIMIT $6`,
-      [statuses, search, digits && digits.length >= 2 ? digits : null, cursor?.t ?? null, cursor?.id ?? null, PAGE + 1]);
+          AND ($6::text IS NULL OR COALESCE(l.lease_source,'PURCHASE')=$6)
+        ORDER BY o.created_at DESC,o.id ASC LIMIT $7`,
+      [statuses, search, digits && digits.length >= 2 ? digits : null, cursor?.t ?? null, cursor?.id ?? null, leaseSource, PAGE + 1]);
     const page = rows.slice(0, PAGE);
     const last = page[page.length - 1];
     return {
@@ -226,6 +232,7 @@ export class DuplexAdminService {
           attachments: normalizeAttachments(row.attachments),
           mediaUrls: normalizeUrls(row.media_urls),
           stopped: row.error_code === 'RECIPIENT_OPTED_OUT',
+          leaseSource: row.lease_source === 'TEAM_ASSIGN' ? 'TEAM_ASSIGN' : row.lease_source === 'PURCHASE' ? 'PURCHASE' : null,
           buyer: { id: row.user_id, publicNo: `U${row.public_no}`, displayName: row.display_name, email: row.email },
         };
       }),
@@ -240,14 +247,16 @@ export class DuplexAdminService {
         id: string; status: DuplexOutboundStatus; provider_message_id: string | null; attempts: number; error_code: string | null;
       }>('SELECT id,status,provider_message_id,attempts,error_code FROM duplex_outbound_messages WHERE id=$1 FOR UPDATE', [id]);
       if (!row) throw new ApiFailure(404, 'OUTBOUND_NOT_FOUND', 'Outbound message not found');
-      if (['DELIVERED', 'SENT'].includes(row.status)) {
-        throw new ApiFailure(409, 'OUTBOUND_NOT_RETRYABLE', 'A delivered or sent message cannot be retried');
+      if (['DELIVERED', 'SENT', 'SUBMITTING', 'QUEUED', 'SENDING'].includes(row.status)) {
+        throw new ApiFailure(409, 'OUTBOUND_NOT_RETRYABLE', 'An in-flight, sent, or delivered message cannot be retried');
       }
-      // If carrier already accepted it (provider_message_id present), re-poll status instead of re-sending.
+      // If carrier already accepted it (provider_message_id present), re-poll status (checks=0 triggers 1 fresh lookup even >24h).
       const nextStatus: DuplexOutboundStatus = row.provider_message_id ? 'QUEUED' : 'PENDING';
       const { rows: [updated] } = await client.query<{ id: string; status: DuplexOutboundStatus; error_code: string | null }>(
         `UPDATE duplex_outbound_messages
-          SET status=$2, attempts=CASE WHEN $2='PENDING' THEN 0 ELSE attempts END,
+          SET status=$2,
+              attempts=CASE WHEN $2='PENDING' THEN 0 ELSE attempts END,
+              checks=CASE WHEN $2='QUEUED' THEN 0 ELSE checks END,
               error_code=NULL, claim_token=NULL, claim_deadline=NULL, next_check_at=now(), updated_at=now()
           WHERE id=$1 RETURNING id,status,error_code`,
         [id, nextStatus]);
@@ -268,8 +277,8 @@ export class DuplexAdminService {
         id: string; status: DuplexOutboundStatus; error_code: string | null;
       }>('SELECT id,status,error_code FROM duplex_outbound_messages WHERE id=$1 FOR UPDATE', [id]);
       if (!row) throw new ApiFailure(404, 'OUTBOUND_NOT_FOUND', 'Outbound message not found');
-      if (['DELIVERED', 'CANCELLED'].includes(row.status)) {
-        throw new ApiFailure(409, 'OUTBOUND_NOT_CANCELLABLE', 'Message is already in a terminal state');
+      if (['SUBMITTING', 'QUEUED', 'SENDING', 'SENT', 'DELIVERED', 'CANCELLED'].includes(row.status)) {
+        throw new ApiFailure(409, 'OUTBOUND_NOT_CANCELLABLE', 'In-flight, carrier-accepted, or terminal messages cannot be cancelled');
       }
       let updated: { id: string; status: DuplexOutboundStatus; error_code: string | null } | undefined;
       await client.query('SAVEPOINT duplex_cancel_sms');
@@ -306,7 +315,7 @@ export class DuplexAdminService {
       `SELECT s.id,s.kind,CASE WHEN s.kind='OFFICIAL' THEN '官方店铺' ELSE COALESCE(NULLIF(p.name,''),g.name,'店铺') END AS name,
           EXISTS(SELECT 1 FROM duplex_capability_tiers t WHERE t.shop_id=s.id) AS configured
         FROM shops s JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
-        WHERE s.site_id='duplex' AND s.status='ACTIVE' ORDER BY (s.kind='OFFICIAL') DESC,s.created_at`);
+        WHERE s.site_id='duplex' AND s.kind='OFFICIAL' AND s.status='ACTIVE' ORDER BY s.created_at`);
     return { items: await Promise.all(rows.map(async row => ({ shopId: row.id, name: row.name, kind: row.kind,
       configured: row.configured, tiers: await capabilityOffers(this.db, row.id) }))) };
   }
@@ -314,7 +323,7 @@ export class DuplexAdminService {
   async setTiers(adminId: string, shopId: string, input: DuplexAdminTiersInput) {
     this.requireSite();
     await this.db.transaction(async client => {
-      const { rows: [shop] } = await client.query('SELECT id FROM shops WHERE id=$1 AND site_id=$2 AND status=$3 FOR UPDATE',
+      const { rows: [shop] } = await client.query(`SELECT id FROM shops WHERE id=$1 AND site_id=$2 AND kind='OFFICIAL' AND status=$3 FOR UPDATE`,
         [shopId, 'duplex', 'ACTIVE']);
       if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
       const before = await capabilityOffers(client, shopId);
@@ -380,6 +389,7 @@ export class DuplexAdminController {
     return { data: await this.voice.adminUserStatus(id) };
   }
 
+  /** Force-revoke historical/pending SIP lease(s). Passing `leaseId` targets that exact lease while protecting live active VOICE buyers. */
   @Post('voice/numbers/:id/force-revoke')
   async forceRevokeVoice(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string,
     @Body(new SchemaPipe(duplexAdminVoiceActionInputSchema)) input: DuplexAdminVoiceActionInput) {

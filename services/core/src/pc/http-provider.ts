@@ -25,7 +25,35 @@ export class PcHttpSnapshotFailure extends PcHttpFailure {
 /** PinClode application credentials are server-only and never sent through a redirect. */
 @Injectable()
 export class PcHttpProvider {
+  private activeRequests = 0;
+  private readonly waiters: Array<() => void> = [];
+  private globalCooldownUntil = 0;
   constructor(private readonly environment: Environment) {}
+  private async acquireSlot(): Promise<void> {
+    const max = this.environment.values.PC_HTTP_MAX_CONCURRENT;
+    while (true) {
+      const waitMs = this.globalCooldownUntil - Date.now();
+      if (waitMs > 0) {
+        await sleep(Math.min(waitMs, 30_000));
+        continue;
+      }
+      if (this.activeRequests < max) {
+        this.activeRequests += 1;
+        return;
+      }
+      await new Promise<void>(resolve => this.waiters.push(resolve));
+    }
+  }
+  private releaseSlot(): void {
+    this.activeRequests = Math.max(0, this.activeRequests - 1);
+    const next = this.waiters.shift();
+    if (next) next();
+  }
+  private noteRateLimit(retryAfterSeconds?: number): void {
+    const pauseSec = Math.min(Math.max(retryAfterSeconds ?? 3, 2), 30);
+    const until = Date.now() + pauseSec * 1000;
+    if (until > this.globalCooldownUntil) this.globalCooldownUntil = until;
+  }
   get capabilities(): PcCapability[] {
     return siteCapabilities(this.environment.siteId, this.environment.values.PC_NUMBER_CAPABILITIES);
   }
@@ -49,6 +77,7 @@ export class PcHttpProvider {
     token?: string; body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[]; baseUrl?: string;
   } = {}) {
     const url = this.endpoint(path, options.query, options.baseUrl);
+    await this.acquireSlot();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
     try {
@@ -71,15 +100,17 @@ export class PcHttpProvider {
           }
         } finally { reader.releaseLock(); }
       }
+      if (response.status === 429) {
+        // Rate limited: check before JSON.parse so non-JSON proxy/WAF 429 bodies still trigger global cooldown.
+        const retry = Number(response.headers.get('retry-after'));
+        const retryAfter = Number.isFinite(retry) && retry > 0 ? Math.min(retry, 300) : undefined;
+        this.noteRateLimit(retryAfter);
+        throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, retryAfter);
+      }
       let body: unknown;
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
       catch { throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_INVALID', response.status); }
       if (!(options.accepted ?? [200]).includes(response.status)) {
-        if (response.status === 429) {
-          // Rate limited: never an access problem. Callers back off for Retry-After instead of failing the connection.
-          const retry = Number(response.headers.get('retry-after'));
-          throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, Number.isFinite(retry) && retry > 0 ? Math.min(retry, 300) : undefined);
-        }
         const error = z.object({ error: z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{0,119}$/) }) }).safeParse(body);
         throw new PcHttpFailure(response.status >= 400 && response.status < 500 && response.status !== 408 ? 'REJECTED' : 'UNKNOWN',
           error.success ? error.data.error.code : 'PC_REQUEST_FAILED', response.status);
@@ -88,7 +119,10 @@ export class PcHttpProvider {
     } catch (failure) {
       if (failure instanceof PcHttpFailure) throw failure;
       throw new PcHttpFailure('UNKNOWN', 'PC_TRANSPORT_UNKNOWN');
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      this.releaseSlot();
+    }
   }
   private credentials() { return { clientId: this.environment.values.PC_APPLICATION_ID, clientSecret: this.environment.values.PC_CLIENT_SECRET }; }
   private tokens(value: z.infer<typeof tokensSchema>): MockTokens {
@@ -146,7 +180,8 @@ export class PcHttpProvider {
           resources.push({ external_number_id: String(number.id), phone_number: number.phoneNumber ? normalizePhone(number.phoneNumber) : null,
             region_id: this.environment.values.PC_NUMBER_REGION!, external_project_id: null, platform_id: null,
             capabilities: this.capabilities, source_available: available,
-            resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null, sms_quota: pingCodeSmsQuota(number.usage) });
+            resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null, sms_quota: pingCodeSmsQuota(number.usage),
+            mms_supported: typeof number.mmsSupported === 'boolean' ? number.mmsSupported : null });
         }
         const next: string | null = page.page.hasMore ? page.page.nextCursor! : null;
         progress.pages.push({ cursor, nextCursor: next, fetchedCount: page.data.length, status: 'SUCCEEDED' });
@@ -258,6 +293,7 @@ export class PcHttpProvider {
     if (url.origin !== origin || !/^\/api\/[A-Za-z0-9/_\-.%]+$/.test(url.pathname)) {
       throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
     }
+    await this.acquireSlot();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 20000);
     try {
@@ -268,6 +304,12 @@ export class PcHttpProvider {
         signal: controller.signal,
       });
       if (!response.ok) {
+        if (response.status === 429) {
+          const retry = Number(response.headers.get('retry-after'));
+          const retryAfter = Number.isFinite(retry) && retry > 0 ? Math.min(retry, 300) : undefined;
+          this.noteRateLimit(retryAfter);
+          throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, retryAfter);
+        }
         throw new PcHttpFailure(response.status >= 400 && response.status < 500 ? 'REJECTED' : 'UNKNOWN', 'PC_MMS_DOWNLOAD_FAILED', response.status);
       }
       const buf = Buffer.from(await response.arrayBuffer());
@@ -278,6 +320,7 @@ export class PcHttpProvider {
       throw new PcHttpFailure('UNKNOWN', 'PC_TRANSPORT_UNKNOWN');
     } finally {
       clearTimeout(timer);
+      this.releaseSlot();
     }
   }
 

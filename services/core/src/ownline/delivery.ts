@@ -155,6 +155,7 @@ export class OwnlineDelivery {
       JOIN orders o ON o.id=l.initial_order_id
       LEFT JOIN shops s ON s.id=l.shop_id
       WHERE p.number_id=$1
+        AND (l.released_at IS NULL OR $2::timestamptz<l.released_at)
         AND (
           (p.starts_at<=$2::timestamptz AND $2::timestamptz<p.ends_at)
           OR (
@@ -208,20 +209,11 @@ export class OwnlineDelivery {
         seconds: Math.max(0, Math.round((occurredAtMs - period.started_at.getTime()) / 1000)), trial: period.trial,
       }, { key: period.lease_id, origin: { event: ['rent_success', 'trial_claim'], key: period.initial_order_id } })
       : undefined;
-    const triggerPrewarm = this.environment.siteId === 'duplex' && period && this.copilot
-      ? () => {
-        this.copilot!.scheduleInboundPrewarm({
-          userId: period.user_id,
-          leaseId: period.lease_id,
-          peer: input.sender,
-          body: input.body,
-        });
-      }
-      : undefined;
-    const afterCommit = (trackFirstSms || triggerPrewarm)
+    // Privacy policy (NoonPingLegal.tsx) promises AI Copilot runs only when explicitly triggered or opted in
+    // by the user. Do NOT silently transmit inbound SMS to an external LLM until per-user opt-in is persisted.
+    const afterCommit = trackFirstSms
       ? async () => {
-        triggerPrewarm?.();
-        await trackFirstSms?.();
+        await trackFirstSms();
       }
       : undefined;
     return {

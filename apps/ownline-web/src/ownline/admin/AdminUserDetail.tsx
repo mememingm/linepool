@@ -104,8 +104,11 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', refreshKey
     <aside className="oa-drawer" role="dialog" aria-modal="true" aria-label={L('用户 360° 洞察', 'User 360° insights')}>
       <div className="oa-drawer-head">
         <div>
-          <div className="ol-row" style={{ gap: 8, alignItems: 'center' }}>
+          <div className="ol-row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0, fontSize: 20 }}>{u ? `${u.displayName} (${u.publicNo})` : L('加载用户洞察…', 'Loading user…')}</h2>
+            {IS_DUPLEX && u && (u.isTeamMember
+              ? <Pill tone="seal">{u.teamName ? L(`B2B 员工 (${u.teamName})`, `B2B Member (${u.teamName})`) : L('B2B 员工', 'B2B Member')}</Pill>
+              : <Pill tone="mute">{L('零售买家', 'Retail')}</Pill>)}
             {u?.internal ? <Pill tone="warn">{L('内部/测试', 'Internal')}</Pill> : null}
             {u?.status === 'DISABLED' ? <Pill tone="bad">{L('已禁用', 'Disabled')}</Pill> : null}
             {u?.channels === 'both' ? <Pill tone="ok">{L('Web + App 双端', 'Web + App')}</Pill>
@@ -202,6 +205,11 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', refreshKey
                     <td>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                         <Pill tone={st.tone}>{st.label}</Pill>
+                        {IS_DUPLEX && (
+                          <Pill tone={l.leaseSource === 'TEAM_ASSIGN' ? 'seal' : 'mute'}>
+                            {l.leaseSource === 'TEAM_ASSIGN' ? L('团队派号', 'Team assign') : L('零售租约', 'Retail lease')}
+                          </Pill>
+                        )}
                         <Pill tone={hl.tone}>{hl.label}</Pill>
                         {IS_DUPLEX && l.capabilityTier && <Pill tone={l.capabilityTier === 'VOICE' ? 'ok' : 'seal'}>{l.capabilityTier}</Pill>}
                         {upstreamBad && <Pill tone="bad">{l.sourceMissing ? L('上游已移除', 'Missing') : L(`上游 ${l.resourceStatus}`, `${l.resourceStatus}`)}</Pill>}

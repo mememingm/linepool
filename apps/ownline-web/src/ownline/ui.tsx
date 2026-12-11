@@ -24,9 +24,12 @@ export function formatTime(value: string | null | undefined) {
 export function formatDate(value: string | null | undefined) { return value ? formatTime(value).slice(0, 10) : '—'; }
 export function daysLeft(value: string) { return Math.ceil((new Date(value).getTime() - Date.now()) / 86400000); }
 
-export function useTitle(title: string) {
+export function useTitle(title: string | null) {
   const brand = useSiteBrand();
-  useEffect(() => { document.title = title ? `${title} · ${brand.name}` : brand.title; }, [title, brand.name, brand.title]);
+  useEffect(() => {
+    if (title === null) return;
+    document.title = title ? `${title} · ${brand.name}` : brand.title;
+  }, [title, brand.name, brand.title]);
 }
 
 /** Loads data with an abortable loader; `reload` re-runs it. */
@@ -45,7 +48,11 @@ export function useLoad<T>(loader: (signal: AbortSignal) => Promise<T>, deps: un
   }, [...deps, tick]);
   useEffect(() => {
     if (!intervalMs) return;
-    const timer = window.setInterval(() => setTick(value => value + 1), intervalMs);
+    const timer = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setTick(value => value + 1);
+      }
+    }, intervalMs);
     return () => window.clearInterval(timer);
   }, [intervalMs]);
   const reload = useCallback(() => setTick(value => value + 1), []);

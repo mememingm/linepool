@@ -25,6 +25,11 @@ type NumberRow = {
   lease_capability: DuplexCapabilityCode | null;
   outbound_total: number | null; outbound_24h: number | null; outbound_failed: number | null;
   open_issue_count: number; has_conflict: boolean; sip_revoke_pending: boolean;
+  pc_mms_supported: boolean | null; pc_voice_supported: boolean | null;
+  entitlement_tier: DuplexCapabilityCode | null; entitlement_expires_at: Date | null;
+  lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
+  assigned_user_id: string | null; assigned_email: string | null;
+  assigned_display_name: string | null; assigned_label: string | null;
 };
 type SummaryRow = {
   total: number; available: number; locked: number; leased: number; held: number; pending: number; unavailable: number;
@@ -52,10 +57,33 @@ function agentNumbersCte(isDuplex: boolean) {
        ) ob ON true`
     : '';
   const sipColumn = isDuplex
-    ? `EXISTS(SELECT 1 FROM ownline_leases sl WHERE sl.number_id=n.id
-        AND sl.status IN ('HELD','RELEASED') AND sl.expires_at<=now()
-        AND (sl.sip_revoked_at IS NULL OR sl.sip_revoked_at<sl.expires_at)) AS sip_revoke_pending`
-    : `false AS sip_revoke_pending`;
+    ? `EXISTS(SELECT 1 FROM ownline_leases sl WHERE sl.number_id=n.id AND (
+        (sl.status='RELEASED' AND (sl.sip_revoked_at IS NULL OR sl.sip_revoked_at<LEAST(sl.expires_at,COALESCE(sl.released_at,sl.expires_at))))
+        OR (sl.status='HELD' AND sl.expires_at<=now() AND (sl.sip_revoked_at IS NULL OR sl.sip_revoked_at<sl.expires_at))
+      )) AS sip_revoke_pending,
+      n.pc_mms_supported,
+      n.pc_voice_supported,
+      CASE WHEN ent.expires_at > now() THEN ent.capability_tier ELSE NULL END AS entitlement_tier,
+      CASE WHEN ent.expires_at > now() THEN ent.expires_at ELSE NULL END AS entitlement_expires_at,
+      CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.lease_source ELSE NULL END AS lease_source,
+      CASE WHEN lease.status IN ('ACTIVE','HELD') AND tm.user_id IS NOT NULL THEN owner.id ELSE NULL END AS assigned_user_id,
+      CASE WHEN lease.status IN ('ACTIVE','HELD') AND tm.user_id IS NOT NULL THEN owner.email ELSE NULL END AS assigned_email,
+      CASE WHEN lease.status IN ('ACTIVE','HELD') AND tm.user_id IS NOT NULL THEN owner.display_name ELSE NULL END AS assigned_display_name,
+      CASE WHEN lease.status IN ('ACTIVE','HELD') AND tm.user_id IS NOT NULL THEN tm.label ELSE NULL END AS assigned_label`
+    : `false AS sip_revoke_pending,
+      NULL::boolean AS pc_mms_supported,
+      NULL::boolean AS pc_voice_supported,
+      NULL::text AS entitlement_tier,
+      NULL::timestamptz AS entitlement_expires_at,
+      NULL::text AS lease_source,
+      NULL::uuid AS assigned_user_id,
+      NULL::text AS assigned_email,
+      NULL::text AS assigned_display_name,
+      NULL::text AS assigned_label`;
+  const teamJoins = isDuplex
+    ? `LEFT JOIN duplex_number_entitlements ent ON ent.number_id=n.id AND ent.agent_id=a.agent_id
+       LEFT JOIN duplex_team_members tm ON tm.user_id=lease.user_id AND tm.agent_id=a.agent_id`
+    : '';
   return `WITH agent_numbers AS (
     SELECT n.id, n.phone_number,
       CASE WHEN n.phone_number ~ '^\\+1[2-9]\\d{2}' THEN substring(n.phone_number FROM 3 FOR 3) ELSE NULL END AS area,
@@ -77,11 +105,13 @@ function agentNumbersCte(isDuplex: boolean) {
       EXISTS(SELECT 1 FROM pc_connection_issues ci WHERE ci.number_id=n.id AND ci.kind='ACCOUNT_CONFLICT' AND ci.resolved_at IS NULL) AS has_conflict,
       ${sipColumn}
     FROM phone_numbers n
+    JOIN upstream_accounts a ON a.id=n.upstream_account_id
     LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
     LEFT JOIN users owner ON owner.id=lease.user_id
     LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
     LEFT JOIN ownline_number_locks lock ON lock.number_id=n.id AND lock.expires_at>now()
     LEFT JOIN ownline_quota_snapshots qs ON qs.number_id=n.id
+    ${teamJoins}
     ${outboundJoin}
     WHERE n.upstream_account_id=$1
   )`;
@@ -95,7 +125,7 @@ const summaryCte = `WITH agent_numbers AS (
       WHEN lease.status='HELD' THEN 'HELD'
       WHEN release.id IS NOT NULL THEN 'PENDING'
       WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
-      WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) THEN 'AVAILABLE'
+      WHEN n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now()) THEN 'AVAILABLE'
       ELSE 'UNAVAILABLE' END AS status,
     CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at,
     EXISTS(SELECT 1 FROM ownline_number_listings listing JOIN shops sh ON sh.id=listing.shop_id AND sh.status='ACTIVE'
@@ -138,6 +168,19 @@ function mapNumber(row: NumberRow, isDuplex: boolean) {
     ...(isDuplex ? {
       leaseCapability: row.lease_capability,
       sipRevokePending: row.sip_revoke_pending,
+      pcMmsSupported: row.pc_mms_supported,
+      pcVoiceSupported: row.pc_voice_supported,
+      entitlementTier: row.entitlement_tier,
+      entitlementExpiresAt: row.entitlement_expires_at?.toISOString() ?? null,
+      leaseSource: row.lease_source,
+      assignedMember: row.assigned_user_id
+        ? {
+          userId: row.assigned_user_id,
+          email: row.assigned_email ?? '',
+          displayName: row.assigned_display_name ?? '',
+          label: row.assigned_label ?? null,
+        }
+        : null,
       outbound: {
         total: row.outbound_total ?? 0,
         last24h: row.outbound_24h ?? 0,
@@ -260,17 +303,29 @@ export class OwnlineAgentInventory {
       if (query.listed === 'true') clauses.push('listed');
       else if (query.listed === 'false') clauses.push('NOT listed');
       if (query.soldOnly === 'true') clauses.push(`status IN ('LEASED','HELD')`);
+      if (isDuplex && query.assignment === 'ASSIGNED') clauses.push('assigned_user_id IS NOT NULL');
+      else if (isDuplex && query.assignment === 'UNASSIGNED') clauses.push('assigned_user_id IS NULL');
+      if (isDuplex && query.memberUserId) add('assigned_user_id=?', query.memberUserId);
       if (rawSearch !== null) {
+        const searchParts: string[] = [];
         if (searchDigits !== null) {
-          add(`(strpos(regexp_replace(phone_number,'[^0-9]','','g'),?)>0 OR (owner_public_no IS NOT NULL AND strpos(owner_public_no,?)>0))`, searchDigits);
-        } else {
-          clauses.push('false');
+          values.push(searchDigits);
+          const p = `$${values.length}`;
+          searchParts.push(`strpos(regexp_replace(phone_number,'[^0-9]','','g'),${p})>0`);
+          searchParts.push(`(owner_public_no IS NOT NULL AND strpos(owner_public_no,${p})>0)`);
         }
+        if (isDuplex) {
+          values.push(rawSearch);
+          const p = `$${values.length}`;
+          searchParts.push(`(assigned_display_name IS NOT NULL AND strpos(lower(assigned_display_name),lower(${p}))>0)`);
+          searchParts.push(`(assigned_email IS NOT NULL AND strpos(lower(assigned_email),lower(${p}))>0)`);
+        }
+        clauses.push(searchParts.length ? `(${searchParts.join(' OR ')})` : 'false');
       }
       const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
       const limitParam = `$${values.length + 1}`;
       const offsetParam = `$${values.length + 2}`;
-      const selectCols = `id,phone_number,area,resource_status,source_missing,manual_hold,resource_expires_at,status,lease_expires_at,owner_public_no,listed,quota_state,quota_remaining,quota_total,lease_capability,outbound_total,outbound_24h,outbound_failed,open_issue_count,has_conflict,sip_revoke_pending`;
+      const selectCols = `id,phone_number,area,resource_status,source_missing,manual_hold,resource_expires_at,status,lease_expires_at,owner_public_no,listed,quota_state,quota_remaining,quota_total,lease_capability,outbound_total,outbound_24h,outbound_failed,open_issue_count,has_conflict,sip_revoke_pending,pc_mms_supported,pc_voice_supported,entitlement_tier,entitlement_expires_at,lease_source,assigned_user_id,assigned_email,assigned_display_name,assigned_label`;
 
       const summary = await this.loadSummary(client, connection.id);
       const countRes = await client.query<{ total: number }>(`${cte} SELECT count(*)::int AS total FROM agent_numbers ${whereSql}`, values);

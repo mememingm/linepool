@@ -7,7 +7,7 @@ export class Database implements OnModuleDestroy {
   readonly pool: pg.Pool;
   constructor(environment: Environment) {
     this.pool = new pg.Pool({
-      connectionString: environment.values.DATABASE_URL, max: 10,
+      connectionString: environment.values.DATABASE_URL, max: environment.values.DB_POOL_MAX,
       options: environment.testSchema ? `-c search_path=${environment.testSchema}` : undefined,
       connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000,
       statement_timeout: environment.processRole === 'worker' ? 60000 : 10000,

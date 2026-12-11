@@ -19,7 +19,7 @@ type PlanAction = { kind: 'price' | 'duration'; plan: OwnlineAgentPlan };
 
 export function AdminOfficialPricing({ embedded = false }: { embedded?: boolean }) {
   const title = L('官方店定价', 'Official shop pricing');
-  if (!embedded) useTitle(title);
+  useTitle(embedded ? null : title);
   const pricing = useLoad(signal => api.adminOfficialPricing(signal), []);
   const data = pricing.data;
   const blocked = pricing.loading || Boolean(pricing.error);

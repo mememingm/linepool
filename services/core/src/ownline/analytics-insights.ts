@@ -28,14 +28,17 @@ function internalEmails() {
 
 type Row = Record<string, unknown>;
 
-function buildUsersBaseCte(isDuplex: boolean) {
+function buildUsersBaseCte(isDuplex: boolean, singleUserParam?: string) {
+  const uEq = (col: string) => (singleUserParam ? `${col} = ${singleUserParam}` : '');
+  const uAnd = (col: string) => (singleUserParam ? ` AND ${col} = ${singleUserParam}` : '');
+  const uWhere = (col: string) => (singleUserParam ? `WHERE ${col} = ${singleUserParam}` : '');
   return String.raw`WITH params AS (
   SELECT COALESCE($1::text, 'exclude') AS internal, COALESCE($2::text[], '{}') AS internal_emails,
     COALESCE($3::text, 'Asia/Shanghai') AS tz, $4::text AS site_id
 ),
 internal_users AS (
   SELECT u.id FROM users u CROSS JOIN params p
-  WHERE u.role <> 'USER' OR u.is_demo OR lower(u.email) = ANY(p.internal_emails)
+  WHERE (u.role <> 'USER' OR u.is_demo OR lower(u.email) = ANY(p.internal_emails))${uAnd('u.id')}
 ),
 lease_sms AS (
   SELECT d.lease_id, count(*)::int AS sms_count,
@@ -43,6 +46,7 @@ lease_sms AS (
     max(d.occurred_at) AS last_sms_at
   FROM ownline_message_deliveries d
   JOIN ownline_messages m ON m.id = d.message_id
+  ${singleUserParam ? `JOIN ownline_leases lu ON lu.id = d.lease_id AND lu.user_id = ${singleUserParam}` : ''}
   WHERE d.outcome = 'DELIVERED' AND d.lease_id IS NOT NULL
   GROUP BY d.lease_id
 ),
@@ -58,6 +62,7 @@ lease_agg AS (
     max(ls.last_sms_at) AS last_sms_at
   FROM ownline_leases l
   LEFT JOIN lease_sms ls ON ls.lease_id = l.id
+  ${uWhere('l.user_id')}
   GROUP BY l.user_id
 ),
 ${isDuplex ? `outbound_agg AS (
@@ -65,7 +70,16 @@ ${isDuplex ? `outbound_agg AS (
     count(*)::int AS outbound_total,
     count(*) FILTER (WHERE status IN ('FAILED', 'UNDELIVERABLE', 'UNCERTAIN'))::int AS outbound_failed
   FROM duplex_outbound_messages
+  ${uWhere('user_id')}
   GROUP BY user_id
+),
+team_info AS (
+  SELECT tm.user_id,
+    COALESCE(NULLIF(trim(ts.team_name), ''), ag.name) AS team_name
+  FROM duplex_team_members tm
+  JOIN agents ag ON ag.id = tm.agent_id
+  LEFT JOIN duplex_team_settings ts ON ts.agent_id = tm.agent_id
+  ${uWhere('tm.user_id')}
 ),` : ''}
 order_agg AS (
   SELECT o.user_id,
@@ -74,13 +88,13 @@ order_agg AS (
     bool_or(COALESCE(o.request_payload->>'kind', '') = 'TRIAL') AS trial_claimed,
     bool_or(o.total_points > 0) AS has_paid_order
   FROM orders o CROSS JOIN params p
-  WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = p.site_id AND o.fulfillment_status = 'COMPLETED'
+  WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = p.site_id AND o.fulfillment_status = 'COMPLETED'${uAnd('o.user_id')}
   GROUP BY o.user_id
 ),
 recharge_agg AS (
   SELECT r.user_id, COALESCE(sum(r.amount_minor), 0)::bigint AS cash_recharged
   FROM recharge_orders r CROSS JOIN params p
-  WHERE r.sales_storefront_id = p.site_id AND r.status = 'SUCCEEDED'
+  WHERE r.sales_storefront_id = p.site_id AND r.status = 'SUCCEEDED'${uAnd('r.user_id')}
   GROUP BY r.user_id
 ),
 event_agg AS (
@@ -108,13 +122,15 @@ event_agg AS (
         ELSE NULL END
       ORDER BY e.created_at, e.id) FILTER (WHERE e.first_source IS NOT NULL OR e.referrer_host IS NOT NULL))[1] AS source
   FROM ownline_analytics_events e CROSS JOIN params p
-  WHERE e.user_id IS NOT NULL
+  WHERE ${singleUserParam ? uEq('e.user_id') : 'e.user_id IS NOT NULL'}
   GROUP BY e.user_id
 ),
 enriched AS (
   SELECT u.id, u.public_no, u.email, u.display_name, u.account_status, u.shop_id,
     CASE WHEN u.shop_id IS NULL THEN '官方范围' ELSE COALESCE(NULLIF(sp.name, ''), sa.name, '店铺') END AS shop_name,
     (u.id IN (SELECT id FROM internal_users)) AS is_internal,
+    ${isDuplex ? 'EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id = u.id)' : 'false'} AS is_team_member,
+    ${isDuplex ? 'ti.team_name' : 'NULL::text'} AS team_name,
     u.created_at,
     COALESCE(w.available_points, 0)::int AS balance,
     COALESCE(b.bonus_points, 0)::int AS bonus_balance,
@@ -150,11 +166,11 @@ enriched AS (
   LEFT JOIN agents sa ON sa.id = ss.agent_id
   LEFT JOIN ownline_shop_profiles sp ON sp.shop_id = ss.id
   LEFT JOIN lease_agg l ON l.user_id = u.id
-  ${isDuplex ? 'LEFT JOIN outbound_agg ob ON ob.user_id = u.id' : ''}
+  ${isDuplex ? 'LEFT JOIN outbound_agg ob ON ob.user_id = u.id LEFT JOIN team_info ti ON ti.user_id = u.id' : ''}
   LEFT JOIN order_agg o ON o.user_id = u.id
   LEFT JOIN recharge_agg r ON r.user_id = u.id
   LEFT JOIN event_agg ev ON ev.user_id = u.id
-  WHERE u.auth_kind = 'LOCAL'
+  WHERE u.auth_kind = 'LOCAL'${uAnd('u.id')}
 ),
 scoped_users AS (
   SELECT e.* FROM enriched e CROSS JOIN params p WHERE p.internal = 'include' OR NOT e.is_internal
@@ -171,6 +187,8 @@ function mapUserItem(row: Row, includeOutbound: boolean) {
     shopId: row.shop_id ? String(row.shop_id) : null,
     shopName: String(row.shop_name),
     internal: Boolean(row.is_internal),
+    isTeamMember: Boolean(row.is_team_member),
+    teamName: row.team_name ? String(row.team_name) : null,
     createdAt: iso(row.created_at)!,
     balance: int(row.balance),
     bonusBalance: int(row.bonus_balance),
@@ -222,6 +240,12 @@ export class OwnlineAnalyticsInsights {
           : query.sort === 'sms' ? 'sms_total DESC, last_active_at DESC NULLS LAST'
             : 'last_active_at DESC NULLS LAST, created_at DESC';
 
+    const teamFilter = query.segment === 'TEAM_MEMBER' || query.accountSegment === 'TEAM_MEMBER'
+      ? 'is_team_member'
+      : query.segment === 'RETAIL' || query.accountSegment === 'RETAIL'
+        ? 'NOT is_team_member'
+        : 'true';
+
     const segmentFilter = query.segment === 'active_lease' ? 'active_leases > 0'
       : query.segment === 'zero_sms_lease' ? 'zero_sms_active'
         : query.segment === 'trial_unpaid' ? 'trial_claimed AND NOT has_paid_order'
@@ -240,12 +264,14 @@ export class OwnlineAnalyticsInsights {
         COALESCE(sum(balance), 0)::bigint AS total_balance,
         COALESCE(sum(cash_recharged), 0)::bigint AS total_cash_recharged,
         COALESCE(sum(total_spend), 0)::bigint AS total_spend
-      FROM scoped_users`;
+      FROM scoped_users
+      WHERE (${teamFilter})`;
 
     const listSql = `${usersBaseCte},
       filtered AS (
         SELECT * FROM scoped_users
         WHERE (${segmentFilter})
+          AND (${teamFilter})
           AND ($5::text IS NULL OR strpos(lower(email), lower($5)) > 0
             OR strpos(lower(display_name), lower($5)) > 0
             OR strpos(id::text, lower($5)) > 0
@@ -283,7 +309,7 @@ export class OwnlineAnalyticsInsights {
     const tz = analyticsTzSchema.parse(rawTz);
     const siteId = this.environment.siteId;
     const isDuplex = siteId === 'duplex';
-    const usersBaseCte = buildUsersBaseCte(isDuplex);
+    const usersBaseCte = buildUsersBaseCte(isDuplex, '$5::uuid');
 
     const userSql = `${usersBaseCte} SELECT * FROM enriched WHERE id = $5::uuid`;
 
@@ -325,8 +351,9 @@ export class OwnlineAnalyticsInsights {
       ORDER BY d.day`;
 
     const duplexLeaseCols = isDuplex
-      ? `, l.capability_tier, l.sip_revoked_at,
-          (l.status IN ('HELD','RELEASED') AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at)) AS sip_revoke_pending`
+      ? `, l.lease_source, l.capability_tier, l.sip_revoked_at,
+          ((l.status='RELEASED' AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<LEAST(l.expires_at,COALESCE(l.released_at,l.expires_at))))
+            OR (l.status='HELD' AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at))) AS sip_revoke_pending`
       : '';
     const leasesSql = `WITH renew_counts AS (
         SELECT p.lease_id, GREATEST(count(*) - 1, 0)::int AS renewals
@@ -368,7 +395,7 @@ export class OwnlineAnalyticsInsights {
         COALESCE(au.code_copies, 0)::int AS app_code_copies${duplexLeaseCols}
       FROM ownline_leases l
       JOIN phone_numbers n ON n.id = l.number_id
-      JOIN orders o ON o.id = l.initial_order_id
+      LEFT JOIN orders o ON o.id = l.initial_order_id
       LEFT JOIN renew_counts rc ON rc.lease_id = l.id
       LEFT JOIN sms_stats ss ON ss.lease_id = l.id
       LEFT JOIN ownline_quota_snapshots q ON q.number_id = l.number_id
@@ -454,6 +481,7 @@ export class OwnlineAnalyticsInsights {
         lastSmsAt: iso(row.last_sms_at), quotaUsed, quotaTotal,
         appNumberCopies: int(row.app_number_copies), appCodeCopies: int(row.app_code_copies),
         topServices, health,
+        leaseSource: (isDuplex && row.lease_source === 'TEAM_ASSIGN' ? 'TEAM_ASSIGN' : 'PURCHASE') as 'PURCHASE' | 'TEAM_ASSIGN',
         sourceMissing: Boolean(row.source_missing),
         resourceStatus: row.resource_status ? String(row.resource_status) : 'ONLINE',
         ...(isDuplex ? {
@@ -539,6 +567,7 @@ export class OwnlineAnalyticsInsights {
         JOIN orders init ON init.id = l.initial_order_id
         WHERE COALESCE(init.request_payload->>'kind', '') <> 'TRIAL'
           AND init.sales_storefront_id = $3
+          ${siteId === 'duplex' ? "AND l.lease_source = 'PURCHASE'" : ''}
           AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
           AND (l.started_at + init.duration_days * interval '1 day') <= now()
       )
@@ -566,9 +595,10 @@ export class OwnlineAnalyticsInsights {
             AND d.occurred_at >= now() - interval '7 days') AS sms_7d,
           q.total AS quota_total, q.remaining AS quota_remaining
         FROM ownline_leases l
-        JOIN orders o ON o.id = l.initial_order_id
+        JOIN shops s ON s.id = l.shop_id AND s.site_id = $3
+        LEFT JOIN orders o ON o.id = l.initial_order_id
         LEFT JOIN ownline_quota_snapshots q ON q.number_id = l.number_id
-        WHERE l.status = 'ACTIVE' AND l.expires_at > now() AND o.sales_storefront_id = $3
+        WHERE l.status = 'ACTIVE' AND l.expires_at > now()
           AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
       )
       SELECT
@@ -592,10 +622,11 @@ export class OwnlineAnalyticsInsights {
         floor(EXTRACT(EPOCH FROM (now() - l.started_at)) / 3600)::int AS hours_since_start,
         COALESCE(o.request_payload->>'kind', '') = 'TRIAL' AS is_trial
       FROM ownline_leases l
+      JOIN shops s ON s.id = l.shop_id AND s.site_id = $3
       JOIN phone_numbers n ON n.id = l.number_id
       JOIN users u ON u.id = l.user_id
-      JOIN orders o ON o.id = l.initial_order_id
-      WHERE l.status = 'ACTIVE' AND l.expires_at > now() AND o.sales_storefront_id = $3
+      LEFT JOIN orders o ON o.id = l.initial_order_id
+      WHERE l.status = 'ACTIVE' AND l.expires_at > now()
         AND l.started_at < now() - interval '24 hours'
         AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
         AND NOT EXISTS (SELECT 1 FROM ownline_message_deliveries d WHERE d.lease_id = l.id AND d.outcome = 'DELIVERED')

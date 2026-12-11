@@ -1,9 +1,9 @@
 import { useOutboundPages } from '../console/outbound-pages';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, BellRing, Cable, CalendarClock, CheckCheck, CheckCircle2, Clock3, Coins, CreditCard, Download, Globe2, KeyRound,
-  LayoutDashboard, MessageSquare, MessageSquareX, PackagePlus, Paperclip, PauseCircle, Radio, RefreshCw, Search, Send, ShieldCheck, Smartphone,
-  Store, TimerReset, Users, Wallet, XCircle,
+  AlertTriangle, ArrowLeftRight, BellRing, Cable, CalendarClock, CheckCheck, CheckCircle2, Clock3, Coins, CreditCard, Download, Globe2, KeyRound,
+  Layers, LayoutDashboard, MessageSquare, MessageSquareX, PackagePlus, Paperclip, PauseCircle, Radio, RefreshCw, Search, Send, ShieldCheck, Shuffle, Smartphone,
+  Store, TimerReset, Undo2, Users, Wallet, XCircle,
 } from 'lucide-react';
 import type { PcSession } from '@linepool/contracts';
 import type {
@@ -28,6 +28,7 @@ import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
 import { ShopPaymentPage } from './ShopPayment';
 import { NumberPurchasePage } from './NumberPurchase';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
+import { AgentTeamMembersPage, AgentTeamWalletPage, BatchAssignModal, BatchEntitlementModal, RandomAssignModal } from './AgentTeamPages';
 import { GROUP as OUTBOUND_GROUP, errorLabel as outboundErrorLabel, formatBytes, messagePreviewText, mmsMediaLabel } from '../admin/DuplexAdmin';
 import { L } from '../i18n';
 import { MessageLine, PURGED_TEXT, senderText } from '../buyer/parts';
@@ -57,10 +58,14 @@ const OWNLINE_NAV: NavGroup[] = [
 ];
 
 const DUPLEX_NAV: NavGroup[] = [
+  { label: L('团队与派号', 'Team & Dispatch'), items: [
+    { path: '/agent/team', label: L('团队员工', 'Team members'), icon: Users, desc: L('创建员工账号、管理状态并快捷批量派号', 'Create staff accounts and quick-assign numbers') },
+    { path: '/agent/inventory', label: L('号码库存与派号', 'Inventory & assign'), icon: Smartphone, desc: L('查看 PC 能力、批量购买功能档位、派号/收回/改派', 'Inspect PC capabilities, buy tiers, assign/revoke/reassign') },
+    { path: '/agent/wallet', label: L('老板钱包与购档', 'Boss wallet & tiers'), icon: Wallet, desc: L('团队钱包充值、查看 5 档单价与购档消费记录', 'Top up boss wallet, view tier rates and purchase orders') },
+  ] },
   { label: L('供号与排障', 'Provider & Diagnostics'), items: [
     { path: '/agent', label: L('供号总览', 'Provider overview'), icon: LayoutDashboard, desc: L('连接健康度、号码库存与今日收发排障概览', 'Connection health, inventory and today\'s SMS diagnostics') },
-    { path: '/agent/inventory', label: L('号码库存与额度', 'Inventory & quota'), icon: Smartphone, desc: L('查看号码状态、运营商短信额度、功能档与出站发信数', 'Number status, carrier SMS quota, capability tier and outbound counts') },
-    { path: '/agent/messages', label: L('收发排障流水', 'Inbound & outbound logs'), icon: MessageSquare, desc: L('排查本连接下号码的完整入站短信与出站发信回执', 'Troubleshoot inbound SMS and outbound send receipts on your connection') },
+    { path: '/agent/messages', label: L('收发排障流水', 'Inbound & outbound logs'), icon: MessageSquare, desc: L('排查本连接下号码的完整入站短信与出站发信回执（支持按员工筛选）', 'Troubleshoot inbound SMS and outbound send receipts (filterable by staff)') },
     { path: '/agent/stock', label: L('获取号码', 'Get numbers'), icon: PackagePlus, desc: L('一键向 PinClode 买号写卡，交付后自动同步进库存', 'Order numbers from PinClode; delivered numbers sync automatically') },
   ] },
   { label: L('连接与推送', 'Connection & Push'), items: [
@@ -188,6 +193,8 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   const pages: Record<string, ReactNode> = IS_DUPLEX
     ? {
         '/agent': <Overview {...ctx} />,
+        '/agent/team': <AgentTeamMembersPage />,
+        '/agent/wallet': <AgentTeamWalletPage />,
         '/agent/inventory': <Inventory {...ctx} />,
         '/agent/messages': <Messages />,
         '/agent/stock': <NumberPurchasePage onDelivered={summaryLoad.reload} />,
@@ -368,7 +375,10 @@ function Inventory({ summaryLoad, shop }: Ctx) {
   const statusParam = useQueryParam('status');
   const numberParam = useQueryParam('numberId');
   const searchParam = useQueryParam('search');
+  const memberParam = useQueryParam('memberUserId');
   const [filter, setFilter] = useState<InvFilter>((statusParam as InvFilter) || '');
+  const [assignmentFilter, setAssignmentFilter] = useState<'ALL' | 'ASSIGNED' | 'UNASSIGNED'>('ALL');
+  const [memberUserId, setMemberUserId] = useState(memberParam);
   const [area, setArea] = useState('');
   const [term, setTerm] = useState(searchParam);
   const [search, setSearch] = useState(searchParam);
@@ -382,8 +392,14 @@ function Inventory({ summaryLoad, shop }: Ctx) {
   const [listingError, setListingError] = useState<unknown>(null);
   const [listingNotice, setListingNotice] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [buyTierOpen, setBuyTierOpen] = useState(false);
+  const [assignModal, setAssignModal] = useState<'assign' | 'reassign' | null>(null);
+  const [randomAssignOpen, setRandomAssignOpen] = useState(false);
+  const teamMembersLoad = useLoad(signal => IS_DUPLEX ? api.duplexTeamMembers(signal) : Promise.resolve([]), [], 30000);
+  const teamMembers = teamMembersLoad.data ?? [];
 
   useEffect(() => { setFilter((statusParam as InvFilter) || ''); setPage(1); }, [statusParam]);
+  useEffect(() => { setMemberUserId(memberParam); setPage(1); }, [memberParam]);
   useEffect(() => { if (numberParam) setSelected(numberParam); }, [numberParam]);
   useEffect(() => { setTerm(searchParam); setSearch(searchParam.trim()); setPage(1); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => { setSearch(term.trim()); setPage(1); }, 300); return () => window.clearTimeout(t); }, [term]);
@@ -395,15 +411,17 @@ function Inventory({ summaryLoad, shop }: Ctx) {
       status: filter && filter !== 'UPSTREAM_ISSUE' ? filter : undefined,
       upstreamHealth: filter === 'UPSTREAM_ISSUE' ? 'ISSUE' : undefined,
       area: area || undefined,
+      assignment: IS_DUPLEX && assignmentFilter !== 'ALL' ? assignmentFilter : undefined,
+      memberUserId: IS_DUPLEX && memberUserId ? memberUserId : undefined,
       search: search || undefined,
       sort,
       numberId: numberParam || undefined,
     }, signal),
-    [page, filter, area, search, sort, numberParam],
+    [page, filter, assignmentFilter, memberUserId, area, search, sort, numberParam],
     30000,
   );
 
-  const reloadAll = () => { pageData.reload(); summaryLoad.reload(); };
+  const reloadAll = () => { pageData.reload(); summaryLoad.reload(); if (IS_DUPLEX) teamMembersLoad.reload(); };
   const syncNow = async () => {
     setSyncing(true); setListingError(null); setListingNotice(null);
     try {
@@ -478,21 +496,58 @@ function Inventory({ summaryLoad, shop }: Ctx) {
     finally { reloadAll(); setListingBusy(false); }
   };
 
+  const selectedIds = selectedRows.map(n => n.id);
+  const revocableIds = selectedRows.filter(n => n.leaseSource === 'TEAM_ASSIGN' && n.assignedMember).map(n => n.id);
+  const revokeSelected = async () => {
+    if (listingBusy || !revocableIds.length) return;
+    setListingBusy(true); setListingError(null); setListingNotice(null);
+    try {
+      const res = await api.duplexRevokeNumbers({ numberIds: revocableIds });
+      setListingNotice(L(`已收回 ${res.processed} 个号码（已购功能档位保留在号码上）。`, `Revoked ${res.processed} numbers (paid tiers stay on the numbers).`));
+      setSelectedMap(new Map()); setSelectionLimitHit(false);
+    } catch (error) { setListingError(error); }
+    finally { reloadAll(); setListingBusy(false); }
+  };
+
   return <>
+    {IS_DUPLEX && buyTierOpen && selectedIds.length > 0 && (
+      <BatchEntitlementModal
+        numberIds={selectedIds}
+        onClose={() => setBuyTierOpen(false)}
+        onPurchased={msg => { setBuyTierOpen(false); setListingNotice(msg); setSelectedMap(new Map()); reloadAll(); }}
+      />
+    )}
+    {IS_DUPLEX && assignModal && selectedIds.length > 0 && (
+      <BatchAssignModal
+        mode={assignModal}
+        numberIds={assignModal === 'reassign' ? (revocableIds.length ? revocableIds : selectedIds) : selectedIds}
+        members={teamMembers}
+        onClose={() => setAssignModal(null)}
+        onDone={msg => { setAssignModal(null); setListingNotice(msg); setSelectedMap(new Map()); reloadAll(); }}
+      />
+    )}
+    {IS_DUPLEX && randomAssignOpen && (
+      <RandomAssignModal
+        members={teamMembers}
+        onClose={() => setRandomAssignOpen(false)}
+        onDone={msg => { setRandomAssignOpen(false); setListingNotice(msg); reloadAll(); }}
+      />
+    )}
     {confirmAll && <Modal title={L('上架全部可售号码', 'List all sellable numbers')} onClose={() => setConfirmAll(false)}
       footer={<><Button variant="ghost" onClick={() => setConfirmAll(false)}>{L('取消', 'Cancel')}</Button><Button disabled={listingBusy} onClick={() => void listAll()}>{L('确认全部上架', 'List all')}</Button></>}>
       <p>{L(`会把库存里所有能卖、还没上架的号码一次上架（目前约 ${unlistedAvailable} 个）。已售、过期、离线或冷却中的号码不受影响。`, `Every sellable number not yet listed (about ${unlistedAvailable} now) will be listed at once. Sold, expired, offline or cooling-down numbers are not affected.`)}</p>
     </Modal>}
     <PageHead
       eyebrow={L('资源', 'Resources')}
-      title={IS_DUPLEX ? L('号码库存与额度', 'Inventory & quota') : L('号码库存', 'Inventory')}
+      title={IS_DUPLEX ? L('号码库存与派号', 'Inventory & dispatch') : L('号码库存', 'Inventory')}
       lead={IS_DUPLEX
-        ? L('展示本 PinClode 连接下的全部自营号码、运营商剩余短信额度、当前租约档位及出站发信排障统计。', 'Self-owned numbers on your PinClode connection, with carrier SMS quota, active capability tier and outbound counts.')
+        ? L('展示本 PinClode 连接下的全部号码、上游硬件支持能力、已购功能档与归属员工；支持勾选批量购档、派号、改派与收回。', 'Numbers on your PinClode connection with upstream support, paid capability tiers, and assigned staff. Bulk-buy tiers, assign, reassign or revoke.')
         : L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection.')}
       actions={<>
         <Button variant="ghost" disabled={syncing} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('从 PinClode 同步', 'Sync from PinClode')}</Button>
-        <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv(IS_DUPLEX ? `noonping-numbers-p${pagination.page}.csv` : `ownline-numbers-p${pagination.page}.csv`, [[L('号码', 'Number'), L('区号', 'Area'), L('状态', 'Status'), L('上架', 'Listed'), L('档位', 'Tier'), L('剩余额度', 'Quota'), L('出站发信/失败', 'Outbound/Failed'), L('到期', 'Expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? 'Y' : 'N', n.leaseCapability ?? '', n.smsQuota ? `${n.smsQuota.remaining ?? ''}/${n.smsQuota.total ?? ''}` : '', n.outbound ? `${n.outbound.total}/${n.outbound.failed}` : '', n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出本页', 'Export page')}</Button>
-        <Button variant="ghost" disabled={listingBusy || !unlistedAvailable} onClick={() => setConfirmAll(true)}><Store size={15} aria-hidden="true" />{L(`一键上架全部（${unlistedAvailable}）`, `List all (${unlistedAvailable})`)}</Button>
+        {IS_DUPLEX && <Button variant="ghost" disabled={!teamMembers.some(m => m.status === 'ACTIVE')} onClick={() => setRandomAssignOpen(true)}><Shuffle size={15} aria-hidden="true" />{L('随机批量派号', 'Quick-assign')}</Button>}
+        <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv(IS_DUPLEX ? `noonping-numbers-p${pagination.page}.csv` : `ownline-numbers-p${pagination.page}.csv`, [[L('号码', 'Number'), L('区号', 'Area'), L('状态', 'Status'), L('上架', 'Listed'), L('档位', 'Tier'), L('归属员工', 'Staff'), L('剩余额度', 'Quota'), L('出站发信/失败', 'Outbound/Failed'), L('到期', 'Expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? 'Y' : 'N', n.entitlementTier ?? n.leaseCapability ?? '', n.assignedMember ? `${n.assignedMember.displayName} (${n.assignedMember.email})` : '', n.smsQuota ? `${n.smsQuota.remaining ?? ''}/${n.smsQuota.total ?? ''}` : '', n.outbound ? `${n.outbound.total}/${n.outbound.failed}` : '', n.entitlementExpiresAt ?? n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出本页', 'Export page')}</Button>
+        {!IS_DUPLEX && <Button variant="ghost" disabled={listingBusy || !unlistedAvailable} onClick={() => setConfirmAll(true)}><Store size={15} aria-hidden="true" />{L(`一键上架全部（${unlistedAvailable}）`, `List all (${unlistedAvailable})`)}</Button>}
         <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{L('获取号码', 'Get numbers')}</PcBuyLink>
       </>}
     />
@@ -501,18 +556,39 @@ function Inventory({ summaryLoad, shop }: Ctx) {
         <div className="oc-toolbar">
           <Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={filter} onChange={v => { setFilter(v); setPage(1); }} />
           <span className="oc-grow" />
+          {IS_DUPLEX && (
+            <select className="oc-select" aria-label={L('派号状态', 'Assignment')} value={assignmentFilter} onChange={event => { setAssignmentFilter(event.target.value as typeof assignmentFilter); setPage(1); }}>
+              <option value="ALL">{L('全部派号状态', 'All assignments')}</option>
+              <option value="UNASSIGNED">{L('未分配号码', 'Unassigned only')}</option>
+              <option value="ASSIGNED">{L('已派给员工', 'Assigned to staff')}</option>
+            </select>
+          )}
+          {IS_DUPLEX && teamMembers.length > 0 && (
+            <select className="oc-select" aria-label={L('按员工筛选', 'Filter by staff')} value={memberUserId} onChange={event => { setMemberUserId(event.target.value); setPage(1); }}>
+              <option value="">{L('全部员工', 'All staff')}</option>
+              {teamMembers.map(m => <option key={m.userId} value={m.userId}>{m.displayName} ({m.assignedCount})</option>)}
+            </select>
+          )}
           {areas.length > 1 && <select className="oc-select" aria-label={L('区号', 'Area code')} value={area} onChange={event => { setArea(event.target.value); setPage(1); }}><option value="">{L('全部区号', 'All area codes')}</option>{areas.map(a => <option key={a} value={a}>{a}</option>)}</select>}
           <select className="oc-select" aria-label={L('排序', 'Sort')} value={sort} onChange={event => { setSort(event.target.value as typeof sort); setPage(1); }}>
             <option value="number">{L('按号码', 'By number')}</option>
             <option value="expiry">{L('按号主到期', 'By owner expiry')}</option>
             <option value="pc_expiry">{L('按 PC 有效期', 'By PC expiry')}</option>
           </select>
-          <SearchField value={term} onChange={setTerm} placeholder={L('搜索号码或 U 编号', 'Search number or U-ID')} />
+          <SearchField value={term} onChange={setTerm} placeholder={IS_DUPLEX ? L('搜索号码、员工名或账号', 'Search number or staff') : L('搜索号码或 U 编号', 'Search number or U-ID')} />
         </div>
-        <div className="ol-row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap', padding: '0 14px 12px' }}>
+        <div className="ol-row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6, padding: '0 14px 12px' }}>
           <span className="ol-muted">{L(`${selectedMap.size} 个已选（最多 500）`, `${selectedMap.size} selected (max 500)`)}</span>
-          <Button size="sm" disabled={(!IS_DUPLEX && shop.data?.status !== 'ACTIVE') || listingBusy || !listable.length} onClick={() => void changeListing(true)}>{L('上架选中', 'List selected')}</Button>
-          <Button size="sm" variant="ghost" disabled={(!IS_DUPLEX && shop.data?.status !== 'ACTIVE') || listingBusy || !unlistable.length} onClick={() => void changeListing(false)}>{L('下架选中', 'Unlist selected')}</Button>
+          {IS_DUPLEX && <>
+            <Button size="sm" disabled={listingBusy || !selectedIds.length} onClick={() => setBuyTierOpen(true)}><Layers size={13} aria-hidden="true" />{L('批量买功能档', 'Buy tier')}</Button>
+            <Button size="sm" variant="ghost" disabled={listingBusy || !selectedIds.length} onClick={() => setAssignModal('assign')}><Users size={13} aria-hidden="true" />{L('派给员工', 'Assign')}</Button>
+            <Button size="sm" variant="ghost" disabled={listingBusy || !revocableIds.length} onClick={() => setAssignModal('reassign')}><ArrowLeftRight size={13} aria-hidden="true" />{L('改派员工', 'Reassign')}</Button>
+            <Button size="sm" variant="ghost" disabled={listingBusy || !revocableIds.length} onClick={() => void revokeSelected()}><Undo2 size={13} aria-hidden="true" />{L('收回号码', 'Revoke')}</Button>
+          </>}
+          {!IS_DUPLEX && <>
+            <Button size="sm" disabled={shop.data?.status !== 'ACTIVE' || listingBusy || !listable.length} onClick={() => void changeListing(true)}>{L('上架选中', 'List selected')}</Button>
+            <Button size="sm" variant="ghost" disabled={shop.data?.status !== 'ACTIVE' || listingBusy || !unlistable.length} onClick={() => void changeListing(false)}>{L('下架选中', 'Unlist selected')}</Button>
+          </>}
           <Button size="sm" variant="quiet" disabled={listingBusy || !selectedMap.size} onClick={() => { setSelectedMap(new Map()); setSelectionLimitHit(false); }}>{L('清除选择', 'Clear')}</Button>
         </div>
         {!IS_DUPLEX && (shop.error ? <div className="oc-panel-body"><ErrorBox error={shop.error} onRetry={shop.reload} /></div> : shop.data === null ? <div className="oc-panel-body"><Notice>{L('先开店后即可上架号码。', 'Open your shop before listing numbers.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></div> : null)}
@@ -534,19 +610,31 @@ function Inventory({ summaryLoad, shop }: Ctx) {
                 <td onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}><input type="checkbox" aria-label={L(`选择号码 ${formatPhone(n.number)}`, `Select number ${formatPhone(n.number)}`)} checked={selectedMap.has(n.id)} onChange={event => toggleNumber(n, event.target.checked)} /></td>
                 <td>
                   <span className="oc-num">{formatPhone(n.number)}</span>
-                  <span className="oc-cell-sub">{L('区号', 'Area')} {n.area ?? '—'}{n.ownerPublicNo ? ` · ${n.ownerPublicNo}` : ''}</span>
+                  <span className="oc-cell-sub">
+                    {L('区号', 'Area')} {n.area ?? '—'}
+                    {IS_DUPLEX && n.assignedMember
+                      ? <> · <b style={{ color: 'var(--ol-ink)' }}>{n.assignedMember.displayName}</b></>
+                      : n.ownerPublicNo ? ` · ${n.ownerPublicNo}` : ''}
+                  </span>
                 </td>
                 <td>
                   <Dot tone={STATUS[n.status].tone}>{statusLabel(n)}</Dot>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                    <Pill tone={n.listed ? 'ok' : 'mute'}>{n.listed ? L('在售', 'Listed') : L('已下架', 'Unlisted')}</Pill>
+                    {IS_DUPLEX && n.assignedMember
+                      ? <Pill tone="seal">{L('团队已派', 'Assigned')}</Pill>
+                      : <Pill tone={n.listed ? 'ok' : 'mute'}>{n.listed ? L('在售', 'Listed') : L('未派/未上架', 'Unassigned')}</Pill>}
+                    {IS_DUPLEX && n.pcMmsSupported === true && <Pill tone="info">PC 彩信</Pill>}
+                    {IS_DUPLEX && n.pcMmsSupported === false && <Pill tone="mute">PC 仅短信</Pill>}
+                    {IS_DUPLEX && n.pcVoiceSupported === true && <Pill tone="ok">PC 语音</Pill>}
                     {upstreamBadge(n) && <Pill tone={upstreamBadge(n)!.tone}>{upstreamBadge(n)!.label}</Pill>}
                     {IS_DUPLEX && n.sipRevokePending && <Pill tone="warn">{L('SIP 待吊销', 'SIP pending')}</Pill>}
                   </div>
                 </td>
                 {IS_DUPLEX && (
                   <td>
-                    {n.leaseCapability ? <Pill tone={TIER_LABEL[n.leaseCapability].tone}>{TIER_LABEL[n.leaseCapability].label}</Pill> : <span className="ol-muted">—</span>}
+                    {(n.entitlementTier ?? n.leaseCapability)
+                      ? <Pill tone={TIER_LABEL[(n.entitlementTier ?? n.leaseCapability)!].tone}>{TIER_LABEL[(n.entitlementTier ?? n.leaseCapability)!].label}</Pill>
+                      : <span className="ol-muted">{L('未购档', 'None')}</span>}
                     <div className="oc-cell-sub oc-mono" style={{ marginTop: 4 }}>
                       {n.smsQuota
                         ? (n.smsQuota.state === 'EXHAUSTED' ? <span style={{ color: 'var(--ol-bad)' }}>{L('额度耗尽', 'Exhausted')}</span>
@@ -620,6 +708,8 @@ function NumberDetail({ n }: { n: AgentNumber }) {
       {renewBy && <Notice tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{L(`号主租到 ${formatTime(n.leaseExpiresAt!).slice(0, 10)}，号码在 PinClode 只付费到 ${formatTime(renewBy.at).slice(0, 10)}，请及时在 PinClode 续费。`, `Owner rents until ${formatTime(n.leaseExpiresAt!).slice(0, 10)}, but PinClode is paid until ${formatTime(renewBy.at).slice(0, 10)}. Renew on PinClode soon.`)}</Notice>}
       <dl className="oc-facts" style={{ marginTop: 14 }}>
         <dt>{L('状态', 'Status')}</dt><dd>{statusLabel(n)}</dd>
+        {IS_DUPLEX && n.assignedMember && <><dt>{L('归属员工', 'Assigned staff')}</dt><dd><b>{n.assignedMember.displayName}</b> <span className="oc-mono ol-muted">({n.assignedMember.email})</span></dd></>}
+        {IS_DUPLEX && <><dt>{L('已购功能档', 'Paid capability')}</dt><dd>{n.entitlementTier ? <>{TIER_LABEL[n.entitlementTier].label}{n.entitlementExpiresAt ? ` · ${formatTime(n.entitlementExpiresAt).slice(0, 10)}` : ''}</> : L('未购买（仅默认收码）', 'None (receive only)')}</dd></>}
         {n.ownerPublicNo && <><dt>{L('当前买家', 'Current buyer')}</dt><dd className="oc-mono">{n.ownerPublicNo}</dd></>}
         <dt>{L('号主到期', 'Owner expiry')}</dt><dd>{n.leaseExpiresAt ? formatTime(n.leaseExpiresAt) : '—'}</dd>
         <dt>{L('PinClode 付费到', 'PinClode paid until')}</dt><dd>{n.pcExpiresAt ? formatTime(n.pcExpiresAt) : L('未提供', 'Not provided')}</dd>
@@ -671,6 +761,7 @@ function BuySteps({ pc }: { pc: Ctx['pc'] }) {
 function Messages() {
   const tabParam = useQueryParam('tab');
   const numberParam = useQueryParam('numberId');
+  const memberParam = useQueryParam('memberUserId');
   const searchParam = useQueryParam('search');
   const groupParam = useQueryParam('group');
   const [tab, setTab] = useState<'inbound' | 'outbound'>(IS_DUPLEX && tabParam === 'outbound' ? 'outbound' : 'inbound');
@@ -688,7 +779,7 @@ function Messages() {
   };
 
   return tab === 'outbound' && IS_DUPLEX
-    ? <OutboundTroubleshoot initialNumberId={numberParam} initialGroup={(groupParam as DuplexAdminSendGroup) || ''} initialSearch={searchParam} onSwitchTab={switchTab} />
+    ? <OutboundTroubleshoot initialNumberId={numberParam} initialMemberUserId={memberParam} initialGroup={(groupParam as DuplexAdminSendGroup) || ''} initialSearch={searchParam} onSwitchTab={switchTab} />
     : <InboundMessages initialNumberId={numberParam} initialSearch={searchParam} onSwitchTab={IS_DUPLEX ? switchTab : undefined} />;
 }
 
@@ -805,31 +896,35 @@ function InboundMessages({ initialNumberId, initialSearch, onSwitchTab }: {
   </>;
 }
 
-function OutboundTroubleshoot({ initialNumberId, initialGroup, initialSearch, onSwitchTab }: {
+function OutboundTroubleshoot({ initialNumberId, initialMemberUserId, initialGroup, initialSearch, onSwitchTab }: {
   initialNumberId: string;
+  initialMemberUserId: string;
   initialGroup: DuplexAdminSendGroup | '';
   initialSearch: string;
   onSwitchTab: (tab: 'inbound' | 'outbound') => void;
 }) {
   const [numberId, setNumberId] = useState(initialNumberId);
+  const [memberUserId, setMemberUserId] = useState(initialMemberUserId);
   const [group, setGroup] = useState<DuplexAdminSendGroup | ''>(initialGroup);
   const [term, setTerm] = useState(initialSearch);
   const [search, setSearch] = useState(initialSearch);
   const [open, setOpen] = useState<DuplexAgentOutbound | null>(null);
+  const teamMembers = useLoad(signal => api.duplexTeamMembers(signal), [], 60000).data ?? [];
   useEffect(() => {
     setNumberId(initialNumberId);
+    setMemberUserId(initialMemberUserId);
     setGroup(initialGroup);
     setTerm(initialSearch);
     setSearch(initialSearch);
-  }, [initialNumberId, initialGroup, initialSearch]);
+  }, [initialNumberId, initialMemberUserId, initialGroup, initialSearch]);
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(term.trim()), 300);
     return () => window.clearTimeout(timer);
   }, [term]);
 
-  const scope = JSON.stringify([numberId, group, search]);
+  const scope = JSON.stringify([numberId, memberUserId, group, search]);
   const first = useOutboundPages(scope, (cursor, signal) => api.duplexAgentOutbound({
-    numberId: numberId || undefined, group: group || undefined, search: search || undefined, cursor,
+    numberId: numberId || undefined, memberUserId: memberUserId || undefined, group: group || undefined, search: search || undefined, cursor,
   }, signal));
   const { items, cursor, busy, more } = first;
   useEffect(() => { setOpen(null); }, [scope]);
@@ -870,6 +965,12 @@ function OutboundTroubleshoot({ initialNumberId, initialGroup, initialSearch, on
           }}>{L('清除单号筛选', 'All numbers')}</Button>
         )}
         <span className="oc-grow" />
+        {teamMembers.length > 0 && (
+          <select className="oc-select" aria-label={L('按员工筛选', 'Filter by staff')} value={memberUserId} onChange={e => setMemberUserId(e.target.value)}>
+            <option value="">{L('全部员工', 'All staff')}</option>
+            {teamMembers.map(m => <option key={m.userId} value={m.userId}>{m.displayName} ({m.email})</option>)}
+          </select>
+        )}
         <SearchField value={term} onChange={setTerm} placeholder={L('号码、对端号、OUT 编号、U 编号或正文', 'Number, peer, OUT-ID, U-ID or text')} />
       </div>
       {first.error ? <div className="oc-panel-body"><ErrorBox error={first.error} onRetry={first.reload} /></div>

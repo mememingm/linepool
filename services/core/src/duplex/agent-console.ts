@@ -162,10 +162,11 @@ export class DuplexAgentConsoleService {
             OR o.provider_message_id=$4
             OR ($5::text IS NOT NULL AND (strpos(o.sender_number,$5)>0 OR strpos(o.recipient,$5)>0 OR u.public_no::text=$5)))
           AND ($6::timestamptz IS NULL OR o.created_at<$6 OR (o.created_at=$6 AND o.id>$7::uuid))
+          AND ($9::uuid IS NULL OR o.user_id=$9)
         ORDER BY o.created_at DESC, o.id ASC
         LIMIT $8`,
       [connectionId, query.numberId ?? null, statuses, search, digits && digits.length >= 2 ? digits : null,
-        cursor?.t ?? null, cursor?.id ?? null, PAGE + 1],
+        cursor?.t ?? null, cursor?.id ?? null, PAGE + 1, query.memberUserId ?? null],
     );
     const page = rows.slice(0, PAGE);
     const last = page[page.length - 1];

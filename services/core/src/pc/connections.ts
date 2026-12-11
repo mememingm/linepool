@@ -133,7 +133,7 @@ export class PcConnections {
     const search = input.search?.trim() || null;
     const searchDigits = search ? (search.replace(/\D/g, '') || null) : null;
     const soldFilter = leaseFamily && input.soldOnly === 'true'
-      ? ` AND EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=r.number_id AND l.status IN ('ACTIVE','HELD'))`
+      ? ` AND EXISTS (SELECT 1 FROM ownline_leases l JOIN shops s ON s.id=l.shop_id AND s.connection_id=r.connection_id WHERE l.number_id=r.number_id AND l.status IN ('ACTIVE','HELD'))`
       : '';
     const codesFilter = input.codesOnly === 'true'
       ? (leaseFamily
@@ -151,7 +151,7 @@ export class PcConnections {
         OR ($6::text IS NOT NULL AND length($6)>=2
           AND strpos(regexp_replace(COALESCE(r.normalized_payload->>'phoneNumber',''),'[^0-9]','','g'),$6)>0))${soldFilter}${codesFilter}`;
     const ownerColumn = leaseFamily
-      ? `, (SELECT owner.public_no::text FROM ownline_leases l JOIN users owner ON owner.id=l.user_id
+      ? `, (SELECT owner.public_no::text FROM ownline_leases l JOIN shops s ON s.id=l.shop_id AND s.connection_id=p.connection_id JOIN users owner ON owner.id=l.user_id
           WHERE l.number_id=p.number_id AND l.status IN ('ACTIVE','HELD') LIMIT 1) AS owner_public_no`
       : '';
     const isDuplex = this.environment.siteId === 'duplex';
@@ -367,30 +367,44 @@ export class PcConnections {
     type IssueRow = {
       connection_id: string; number_id: string; phone_number: string;
       kind: 'SOURCE_MISSING' | 'SOURCE_UNAVAILABLE' | 'RESOURCE_EXPIRED' | 'ACCOUNT_CONFLICT';
-      first_seen_at: Date; last_seen_at: Date; details?: unknown;
+      first_seen_at: Date; last_seen_at: Date; details?: unknown; total_count: number;
     };
     const issueMap = new Map<string, Array<{
       connectionId: string; numberId: string; phoneNumber: string;
       kind: IssueRow['kind']; firstSeenAt: string; lastSeenAt: string; details?: unknown;
     }>>();
+    const issueCountMap = new Map<string, number>();
     if (rows.length) {
       const ids = rows.map(r => r.id);
       let issueRows: IssueRow[] = [];
       try {
-        const res = await this.db.query<IssueRow>(`SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at,i.details
-          FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id
-          WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
-          ORDER BY i.last_seen_at DESC,n.phone_number ASC`, [ids]);
+        const res = await this.db.query<IssueRow>(`WITH ranked AS (
+            SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at,i.details,
+              count(*) OVER (PARTITION BY i.connection_id)::int AS total_count,
+              row_number() OVER (PARTITION BY i.connection_id ORDER BY i.last_seen_at DESC,n.phone_number ASC) AS rn
+            FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id
+            WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
+          )
+          SELECT connection_id,number_id,phone_number,kind,first_seen_at,last_seen_at,details,total_count
+          FROM ranked WHERE rn<=5
+          ORDER BY connection_id,rn`, [ids]);
         issueRows = res.rows;
       } catch (err) {
         if ((err as { code?: string })?.code !== '42703') throw err;
-        const res = await this.db.query<IssueRow>(`SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at
-          FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id
-          WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
-          ORDER BY i.last_seen_at DESC,n.phone_number ASC`, [ids]);
+        const res = await this.db.query<IssueRow>(`WITH ranked AS (
+            SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at,
+              count(*) OVER (PARTITION BY i.connection_id)::int AS total_count,
+              row_number() OVER (PARTITION BY i.connection_id ORDER BY i.last_seen_at DESC,n.phone_number ASC) AS rn
+            FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id
+            WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
+          )
+          SELECT connection_id,number_id,phone_number,kind,first_seen_at,last_seen_at,total_count
+          FROM ranked WHERE rn<=5
+          ORDER BY connection_id,rn`, [ids]);
         issueRows = res.rows;
       }
       for (const issue of issueRows) {
+        issueCountMap.set(issue.connection_id, issue.total_count);
         const list = issueMap.get(issue.connection_id) ?? [];
         list.push({
           connectionId: issue.connection_id,
@@ -404,16 +418,37 @@ export class PcConnections {
         issueMap.set(issue.connection_id, list);
       }
     }
-    return rows.map(row => {
+    const now = Date.now();
+    const severity = (row: ConnectionRow, openIssueCount: number): number => {
+      if (row.polling_paused_at) return 3;
+      if (row.auth_status !== 'ACTIVE') return 0;
+      if (row.problem || openIssueCount > 0) return 1;
+      if (row.last_synced_at && now - row.last_synced_at.getTime() > 10 * 60_000) return 2;
+      return 4;
+    };
+    const items = rows.map(row => {
       const openIssues = issueMap.get(row.id) ?? [];
+      const openIssueCount = issueCountMap.get(row.id) ?? openIssues.length;
       return {
-        ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
-        pollingPauseReason: row.polling_pause_reason,
-        agentName: row.agent_name,
-        openIssues,
-        openIssueCount: openIssues.length,
+        row,
+        openIssueCount,
+        view: {
+          ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
+          pollingPauseReason: row.polling_pause_reason,
+          agentName: row.agent_name,
+          openIssues,
+          openIssueCount,
+        },
       };
     });
+    items.sort((a, b) => {
+      const sa = severity(a.row, a.openIssueCount);
+      const sb = severity(b.row, b.openIssueCount);
+      if (sa !== sb) return sa - sb;
+      if (a.openIssueCount !== b.openIssueCount) return b.openIssueCount - a.openIssueCount;
+      return 0;
+    });
+    return items.map(item => item.view);
   }
   async requestPoll(id: string) {
     this.requireModule();
