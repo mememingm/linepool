@@ -4,7 +4,7 @@ import {
   ownlineAdminInsightsUsersQuerySchema, ownlineAdminInsightsUsersSchema, ownlineAdminUserDetailSchema,
   ownlineAnalyticsInsightsQuerySchema, ownlineAnalyticsInsightsSchema,
   ownlineCohortPeopleQuerySchema, ownlineCohortPeopleSchema, analyticsTzSchema, ownlineSmsService,
-  type OwnlineAdminInsightsUsers, type OwnlineAdminUserDetail,
+  type OwnlineAdminInsightsUsers, type OwnlineAdminShopFilter, type OwnlineAdminUserDetail,
   type OwnlineAnalyticsInsights as OwnlineAnalyticsInsightsData, type OwnlineCohortPeople,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
@@ -25,10 +25,18 @@ function internalEmails() {
 }
 
 type Row = Record<string, unknown>;
+type ShopScope = { mode: 'OFFICIAL' | 'ALL' | 'SHOP'; uuid: string | null };
+function parseShopScope(shopId: OwnlineAdminShopFilter | undefined, defaultAll: boolean): ShopScope {
+  const resolved: OwnlineAdminShopFilter = shopId ?? (defaultAll ? 'ALL' : 'OFFICIAL');
+  if (resolved === 'OFFICIAL') return { mode: 'OFFICIAL', uuid: null };
+  if (resolved === 'ALL') return { mode: 'ALL', uuid: null };
+  return { mode: 'SHOP', uuid: resolved };
+}
 
 const usersBaseCte = String.raw`WITH params AS (
   SELECT COALESCE($1::text, 'exclude') AS internal, COALESCE($2::text[], '{}') AS internal_emails,
-    COALESCE($3::text, 'Asia/Shanghai') AS tz
+    COALESCE($3::text, 'Asia/Shanghai') AS tz,
+    COALESCE($4::text, 'ALL') AS shop_mode, $5::uuid AS shop_uuid
 ),
 internal_users AS (
   SELECT u.id FROM users u CROSS JOIN params p
@@ -106,7 +114,7 @@ event_agg AS (
 ),
 enriched AS (
   SELECT u.id, u.public_no, u.email, u.display_name, u.account_status, u.shop_id,
-    CASE WHEN u.shop_id IS NULL THEN '官方范围' ELSE COALESCE(NULLIF(sp.name, ''), sa.name, '店铺') END AS shop_name,
+    CASE WHEN u.shop_id IS NULL THEN '官方店铺' ELSE COALESCE(NULLIF(sp.name, ''), sa.name, '代理店铺') END AS shop_name,
     (u.id IN (SELECT id FROM internal_users)) AS is_internal,
     u.created_at,
     COALESCE(w.available_points, 0)::int AS balance,
@@ -147,7 +155,13 @@ enriched AS (
   WHERE u.auth_kind = 'LOCAL'
 ),
 scoped_users AS (
-  SELECT e.* FROM enriched e CROSS JOIN params p WHERE p.internal = 'include' OR NOT e.is_internal
+  SELECT e.* FROM enriched e CROSS JOIN params p
+  WHERE (p.internal = 'include' OR NOT e.is_internal)
+    AND (
+      p.shop_mode = 'ALL'
+      OR (p.shop_mode = 'OFFICIAL' AND e.shop_id IS NULL)
+      OR (p.shop_mode = 'SHOP' AND e.shop_id = p.shop_uuid)
+    )
 )`;
 
 function mapUserItem(row: Row) {
@@ -194,8 +208,20 @@ function mapUserItem(row: Row) {
 export class OwnlineAnalyticsInsights {
   constructor(private readonly db: Database) {}
 
+  private async validateShopScope(shopId: OwnlineAdminShopFilter | undefined, defaultAll: boolean): Promise<ShopScope> {
+    const scope = parseShopScope(shopId, defaultAll);
+    if (scope.mode === 'SHOP' && scope.uuid) {
+      const { rows: [shop] } = await this.db.query<{ kind: string }>(
+        "SELECT kind FROM shops WHERE id=$1 AND site_id='ownline'", [scope.uuid]);
+      if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
+      if (shop.kind === 'OFFICIAL') return { mode: 'OFFICIAL', uuid: null };
+    }
+    return scope;
+  }
+
   async users(rawQuery: unknown): Promise<OwnlineAdminInsightsUsers> {
     const query = ownlineAdminInsightsUsersQuerySchema.parse(rawQuery);
+    const shopScope = await this.validateShopScope(query.shopId, true);
     const search = query.search?.trim() || null;
     const publicSearch = search && /^u?\d+$/i.test(search) ? search.replace(/^u/i, '') : null;
 
@@ -230,17 +256,17 @@ export class OwnlineAnalyticsInsights {
       filtered AS (
         SELECT * FROM scoped_users
         WHERE (${segmentFilter})
-          AND ($4::text IS NULL OR strpos(lower(email), lower($4)) > 0
-            OR strpos(lower(display_name), lower($4)) > 0
-            OR strpos(id::text, lower($4)) > 0
-            OR ($5::text IS NOT NULL AND strpos(public_no::text, $5) > 0))
+          AND ($6::text IS NULL OR strpos(lower(email), lower($6)) > 0
+            OR strpos(lower(display_name), lower($6)) > 0
+            OR strpos(id::text, lower($6)) > 0
+            OR ($7::text IS NOT NULL AND strpos(public_no::text, $7) > 0))
       )
       SELECT *, count(*) OVER ()::int AS filtered_total
       FROM filtered
       ORDER BY ${orderBy}
-      LIMIT $6 OFFSET $7`;
+      LIMIT $8 OFFSET $9`;
 
-    const baseValues = [query.internal, internalEmails(), query.tz];
+    const baseValues = [query.internal, internalEmails(), query.tz, shopScope.mode, shopScope.uuid];
     const [summaryRes, listRes] = await Promise.all([
       this.db.query<Row>(summarySql, baseValues),
       this.db.query<Row>(listSql, [...baseValues, search, publicSearch, query.limit, query.offset]),
@@ -266,7 +292,127 @@ export class OwnlineAnalyticsInsights {
     const userId = uuidSchema.parse(rawUserId);
     const tz = analyticsTzSchema.parse(rawTz);
 
-    const userSql = `${usersBaseCte} SELECT * FROM enriched WHERE id = $4::uuid`;
+    const userSql = String.raw`WITH params AS (
+        SELECT $1::uuid AS user_id, COALESCE($2::text[], '{}') AS internal_emails,
+          COALESCE($3::text, 'Asia/Shanghai') AS tz
+      ),
+      target_user AS (
+        SELECT u.id, u.public_no, u.email, u.display_name, u.account_status, u.shop_id, u.created_at,
+          (u.role <> 'USER' OR u.is_demo OR lower(u.email) = ANY(p.internal_emails)) AS is_internal
+        FROM users u CROSS JOIN params p
+        WHERE u.id = p.user_id AND u.auth_kind = 'LOCAL'
+      ),
+      lease_sms AS (
+        SELECT d.lease_id, count(*)::int AS sms_count,
+          count(*) FILTER (WHERE m.code IS NOT NULL)::int AS code_count,
+          max(d.occurred_at) AS last_sms_at
+        FROM ownline_leases l
+        JOIN ownline_message_deliveries d ON d.lease_id = l.id AND d.outcome = 'DELIVERED'
+        JOIN ownline_messages m ON m.id = d.message_id
+        WHERE l.user_id = $1::uuid
+        GROUP BY d.lease_id
+      ),
+      lease_agg AS (
+        SELECT l.user_id,
+          count(*) FILTER (WHERE l.status IN ('ACTIVE', 'HELD') AND l.hold_until > now())::int AS active_leases,
+          count(*)::int AS total_leases,
+          count(*) FILTER (WHERE COALESCE(ls.sms_count, 0) > 0)::int AS used_leases,
+          COALESCE(sum(ls.sms_count), 0)::int AS sms_total,
+          COALESCE(sum(ls.code_count), 0)::int AS code_total,
+          bool_or(l.status IN ('ACTIVE', 'HELD') AND l.expires_at > now() AND l.expires_at <= now() + interval '3 days') AS expiring_soon,
+          bool_or(l.status = 'ACTIVE' AND l.expires_at > now() AND l.started_at < now() - interval '24 hours' AND COALESCE(ls.sms_count, 0) = 0) AS zero_sms_active,
+          max(ls.last_sms_at) AS last_sms_at
+        FROM ownline_leases l
+        LEFT JOIN lease_sms ls ON ls.lease_id = l.id
+        WHERE l.user_id = $1::uuid
+        GROUP BY l.user_id
+      ),
+      order_agg AS (
+        SELECT o.user_id,
+          COALESCE(sum(o.total_points), 0)::bigint AS total_spend,
+          count(*) FILTER (WHERE o.operation_kind = 'RENEW')::int AS renewals,
+          bool_or(COALESCE(o.request_payload->>'kind', '') = 'TRIAL') AS trial_claimed,
+          bool_or(o.total_points > 0) AS has_paid_order
+        FROM orders o
+        WHERE o.user_id = $1::uuid AND o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline' AND o.fulfillment_status = 'COMPLETED'
+        GROUP BY o.user_id
+      ),
+      otp_agg AS (
+        SELECT user_id, count(*)::int AS otp_orders FROM ownline_otp_orders WHERE user_id = $1::uuid GROUP BY user_id
+      ),
+      recharge_agg AS (
+        SELECT user_id, COALESCE(sum(amount_minor), 0)::bigint AS cash_recharged
+        FROM recharge_orders
+        WHERE user_id = $1::uuid AND sales_storefront_id = 'ownline' AND status = 'SUCCEEDED'
+        GROUP BY user_id
+      ),
+      event_agg AS (
+        SELECT e.user_id,
+          bool_or(e.channel = 'web') AS has_web,
+          bool_or(e.channel = 'app') AS has_app,
+          count(DISTINCT (e.created_at AT TIME ZONE p.tz)::date) FILTER (WHERE e.created_at >= now() - interval '7 days')::int AS active_days_7d,
+          count(DISTINCT (e.created_at AT TIME ZONE p.tz)::date) FILTER (WHERE e.created_at >= now() - interval '30 days')::int AS active_days_30d,
+          max(e.created_at) AS last_active_at,
+          (array_agg(e.channel ORDER BY e.created_at DESC, e.id DESC))[1] AS last_active_channel,
+          (array_agg(e.app_version ORDER BY e.created_at DESC, e.id DESC) FILTER (WHERE e.channel = 'app' AND e.app_version IS NOT NULL))[1] AS app_version,
+          (array_agg(e.device ORDER BY e.created_at DESC, e.id DESC) FILTER (WHERE e.channel = 'app' AND e.device IS NOT NULL))[1] AS app_maker,
+          (array_agg((e.props->>'notify')::boolean ORDER BY e.created_at DESC, e.id DESC) FILTER (WHERE e.channel = 'app' AND e.event = 'app_open' AND e.props ? 'notify'))[1] AS notify_on,
+          (array_agg((e.props->>'battery')::boolean ORDER BY e.created_at DESC, e.id DESC) FILTER (WHERE e.channel = 'app' AND e.event = 'app_open' AND e.props ? 'battery'))[1] AS battery_exempt,
+          (array_agg(host(e.ip) ORDER BY e.created_at DESC, e.id DESC) FILTER (WHERE e.ip IS NOT NULL))[1] AS last_ip,
+          (array_agg(e.country ORDER BY e.created_at DESC, e.id DESC) FILTER (WHERE e.country IS NOT NULL))[1] AS last_country,
+          (array_agg(
+            CASE
+              WHEN NULLIF(e.first_source->>'utm_source', '') IS NOT NULL THEN 'utm:' || lower(e.first_source->>'utm_source')
+              WHEN NULLIF(e.first_source->>'invite', '') IS NOT NULL THEN 'invite:' || upper(e.first_source->>'invite')
+              WHEN NULLIF(e.first_source->>'shop_host', '') IS NOT NULL THEN 'shop:' || lower(e.first_source->>'shop_host')
+              WHEN COALESCE(NULLIF(e.first_source->>'ref_host', ''), NULLIF(e.referrer_host, '')) IS NOT NULL
+                THEN 'ref:' || lower(COALESCE(NULLIF(e.first_source->>'ref_host', ''), NULLIF(e.referrer_host, '')))
+              WHEN e.first_source IS NOT NULL THEN 'direct'
+              ELSE NULL END
+            ORDER BY e.created_at, e.id) FILTER (WHERE e.first_source IS NOT NULL OR e.referrer_host IS NOT NULL))[1] AS source
+        FROM ownline_analytics_events e CROSS JOIN params p
+        WHERE e.user_id = $1::uuid
+        GROUP BY e.user_id
+      )
+      SELECT u.id, u.public_no, u.email, u.display_name, u.account_status, u.shop_id,
+        CASE WHEN u.shop_id IS NULL THEN '官方店铺' ELSE COALESCE(NULLIF(sp.name, ''), sa.name, '代理店铺') END AS shop_name,
+        u.is_internal,
+        u.created_at,
+        COALESCE(w.available_points, 0)::int AS balance,
+        COALESCE(b.bonus_points, 0)::int AS bonus_balance,
+        COALESCE(r.cash_recharged, 0)::bigint AS cash_recharged,
+        COALESCE(o.total_spend, 0)::bigint AS total_spend,
+        COALESCE(l.active_leases, 0)::int AS active_leases,
+        COALESCE(l.total_leases, 0)::int AS total_leases,
+        COALESCE(l.used_leases, 0)::int AS used_leases,
+        COALESCE(l.sms_total, 0)::int AS sms_total,
+        COALESCE(l.code_total, 0)::int AS code_total,
+        COALESCE(o.renewals, 0)::int AS renewals,
+        COALESCE(otp.otp_orders, 0)::int AS otp_orders,
+        COALESCE(o.trial_claimed, false) AS trial_claimed,
+        COALESCE(o.has_paid_order, false) AS has_paid_order,
+        COALESCE(l.expiring_soon, false) AS expiring_soon,
+        COALESCE(l.zero_sms_active, false) AS zero_sms_active,
+        CASE WHEN COALESCE(ev.has_web, false) AND COALESCE(ev.has_app, false) THEN 'both'
+          WHEN COALESCE(ev.has_app, false) THEN 'app'
+          WHEN COALESCE(ev.has_web, false) THEN 'web'
+          ELSE 'none' END AS channels,
+        ev.app_version, ev.app_maker, ev.notify_on, ev.battery_exempt,
+        COALESCE(ev.active_days_7d, 0)::int AS active_days_7d,
+        COALESCE(ev.active_days_30d, 0)::int AS active_days_30d,
+        GREATEST(ev.last_active_at, l.last_sms_at) AS last_active_at,
+        ev.last_active_channel, ev.source, ev.last_ip, ev.last_country
+      FROM target_user u
+      LEFT JOIN point_accounts w ON w.user_id = u.id
+      LEFT JOIN ownline_bonus_balances b ON b.user_id = u.id
+      LEFT JOIN shops ss ON ss.id = u.shop_id AND ss.site_id = 'ownline'
+      LEFT JOIN agents sa ON sa.id = ss.agent_id
+      LEFT JOIN ownline_shop_profiles sp ON sp.shop_id = ss.id
+      LEFT JOIN lease_agg l ON l.user_id = u.id
+      LEFT JOIN order_agg o ON o.user_id = u.id
+      LEFT JOIN otp_agg otp ON otp.user_id = u.id
+      LEFT JOIN recharge_agg r ON r.user_id = u.id
+      LEFT JOIN event_agg ev ON ev.user_id = u.id`;
 
     const calendarSql = `WITH days AS (
         SELECT generate_series(
@@ -385,7 +531,7 @@ export class OwnlineAnalyticsInsights {
       ORDER BY created_at DESC, id DESC LIMIT 200`;
 
     const [userRes, calendarRes, leasesRes, bodiesRes, otpRes, rechargeRes, timelineRes] = await Promise.all([
-      this.db.query<Row>(userSql, ['include', internalEmails(), tz, userId]),
+      this.db.query<Row>(userSql, [userId, internalEmails(), tz]),
       this.db.query<Row>(calendarSql, [userId, tz]),
       this.db.query<Row>(leasesSql, [userId]),
       this.db.query<{ lease_id: string; body: string }>(leaseBodiesSql, [userId]),
@@ -475,6 +621,7 @@ export class OwnlineAnalyticsInsights {
   /** Cohort retention matrix, lease renewal rate, number utilization, and OTP platform analytics. */
   async insights(rawQuery: unknown): Promise<OwnlineAnalyticsInsightsData> {
     const query = ownlineAnalyticsInsightsQuerySchema.parse(rawQuery);
+    const shopScope = await this.validateShopScope(query.shopId, false);
     const emails = internalEmails();
 
     const cohortSql = this.buildCohortSql(query.cohortBy, query.metric);
@@ -498,8 +645,12 @@ export class OwnlineAnalyticsInsights {
             ELSE '31+' END AS tier
         FROM ownline_leases l
         JOIN orders init ON init.id = l.initial_order_id
+        JOIN users u ON u.id = l.user_id
         WHERE COALESCE(init.request_payload->>'kind', '') <> 'TRIAL'
           AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
+          AND ($3::text = 'ALL'
+            OR ($3::text = 'OFFICIAL' AND u.shop_id IS NULL)
+            OR ($3::text = 'SHOP' AND u.shop_id = $4::uuid))
           AND (l.started_at + init.duration_days * interval '1 day') <= now()
       )
       SELECT tier,
@@ -527,9 +678,13 @@ export class OwnlineAnalyticsInsights {
           q.total AS quota_total, q.remaining AS quota_remaining
         FROM ownline_leases l
         JOIN orders o ON o.id = l.initial_order_id
+        JOIN users u ON u.id = l.user_id
         LEFT JOIN ownline_quota_snapshots q ON q.number_id = l.number_id
         WHERE l.status = 'ACTIVE' AND l.expires_at > now()
           AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
+          AND ($3::text = 'ALL'
+            OR ($3::text = 'OFFICIAL' AND u.shop_id IS NULL)
+            OR ($3::text = 'SHOP' AND u.shop_id = $4::uuid))
       )
       SELECT
         count(*)::int AS total_leased,
@@ -558,6 +713,9 @@ export class OwnlineAnalyticsInsights {
       WHERE l.status = 'ACTIVE' AND l.expires_at > now()
         AND l.started_at < now() - interval '24 hours'
         AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
+        AND ($3::text = 'ALL'
+          OR ($3::text = 'OFFICIAL' AND u.shop_id IS NULL)
+          OR ($3::text = 'SHOP' AND u.shop_id = $4::uuid))
         AND NOT EXISTS (SELECT 1 FROM ownline_message_deliveries d WHERE d.lease_id = l.id AND d.outcome = 'DELIVERED')
       ORDER BY l.started_at ASC LIMIT 30`;
 
@@ -569,8 +727,12 @@ export class OwnlineAnalyticsInsights {
           CASE WHEN o.code_received_at IS NOT NULL THEN GREATEST(0, EXTRACT(EPOCH FROM (o.code_received_at - o.starts_at))) ELSE NULL END AS wait_s
         FROM ownline_otp_orders o
         JOIN ownline_otp_platforms p ON p.id = o.platform_id
+        JOIN users u ON u.id = o.user_id
         WHERE o.created_at >= now() - ($3::int * interval '1 day')
           AND ($1::text = 'include' OR o.user_id NOT IN (SELECT id FROM internal_users))
+          AND ($4::text = 'ALL'
+            OR ($4::text = 'OFFICIAL' AND u.shop_id IS NULL)
+            OR ($4::text = 'SHOP' AND u.shop_id = $5::uuid))
       ),
       buyers AS (
         SELECT user_id, count(*)::int AS cnt FROM scoped_otp GROUP BY user_id
@@ -589,11 +751,11 @@ export class OwnlineAnalyticsInsights {
       ORDER BY count(*) DESC, platform_id NULLS LAST`;
 
     const [cohortRes, renewalRes, utilRes, idleRes, otpRes] = await Promise.all([
-      this.db.query<Row>(cohortSql, [query.days, query.internal, emails, query.tz]),
-      this.db.query<Row>(renewalSql, [query.internal, emails]),
-      this.db.query<Row>(utilSql, [query.internal, emails]),
-      this.db.query<Row>(idleLeasesSql, [query.internal, emails]),
-      this.db.query<Row>(otpSql, [query.internal, emails, query.days]),
+      this.db.query<Row>(cohortSql, [query.days, query.internal, emails, query.tz, shopScope.mode, shopScope.uuid]),
+      this.db.query<Row>(renewalSql, [query.internal, emails, shopScope.mode, shopScope.uuid]),
+      this.db.query<Row>(utilSql, [query.internal, emails, shopScope.mode, shopScope.uuid]),
+      this.db.query<Row>(idleLeasesSql, [query.internal, emails, shopScope.mode, shopScope.uuid]),
+      this.db.query<Row>(otpSql, [query.internal, emails, query.days, shopScope.mode, shopScope.uuid]),
     ]);
 
     const renTotal = renewalRes.rows.find(r => r.tier === null) ?? {};
@@ -670,6 +832,7 @@ export class OwnlineAnalyticsInsights {
   /** Drill-down into any cohort retention cell (retained vs churned users/installs). */
   async cohortPeople(rawQuery: unknown): Promise<OwnlineCohortPeople> {
     const query = ownlineCohortPeopleQuerySchema.parse(rawQuery);
+    const shopScope = await this.validateShopScope(query.shopId, false);
     const emails = internalEmails();
     const isInstall = query.cohortBy === 'app_install';
     const { subjectsCte, activityCte } = this.cohortCtes(query.cohortBy, query.metric, false);
@@ -677,6 +840,7 @@ export class OwnlineAnalyticsInsights {
     const sql = `WITH params AS (
         SELECT $1::date AS cohort_start, $2::int AS day_offset, $3::text AS state,
           $4::text AS internal, $5::text[] AS internal_emails, $6::text AS tz,
+          $7::text AS shop_mode, $8::uuid AS shop_uuid,
           (now() AT TIME ZONE $6::text)::date AS today
       ),
       internal_users AS (
@@ -719,7 +883,7 @@ export class OwnlineAnalyticsInsights {
         : 'p.subject_id'}
       ORDER BY p.last_active_at DESC NULLS LAST, p.joined_at DESC LIMIT 100`;
 
-    const { rows } = await this.db.query<Row>(sql, [query.cohortStart, query.dayOffset, query.state, query.internal, emails, query.tz]);
+    const { rows } = await this.db.query<Row>(sql, [query.cohortStart, query.dayOffset, query.state, query.internal, emails, query.tz, shopScope.mode, shopScope.uuid]);
     return ownlineCohortPeopleSchema.parse({
       total: int(rows[0]?.total),
       people: rows.map(r => ({
@@ -738,19 +902,28 @@ export class OwnlineAnalyticsInsights {
 
   private cohortCtes(cohortBy: 'signup' | 'first_order' | 'app_install', metric: 'visit' | 'business', withWindow: boolean) {
     const windowClause = withWindow ? "AND created_at >= now() - (p.days * interval '1 day')" : '';
+    const userShopFilter = `(
+      p.shop_mode = 'ALL'
+      OR (p.shop_mode = 'OFFICIAL' AND u.shop_id IS NULL)
+      OR (p.shop_mode = 'SHOP' AND u.shop_id = p.shop_uuid)
+    )`;
     const subjectsCte = cohortBy === 'signup'
       ? `subjects AS (
           SELECT u.id AS subject_id, u.created_at AS joined_at, (u.created_at AT TIME ZONE p.tz)::date AS anchor_day
           FROM users u CROSS JOIN params p
           WHERE u.auth_kind = 'LOCAL' ${windowClause.replace('created_at', 'u.created_at')}
             AND (p.internal = 'include' OR u.id NOT IN (SELECT id FROM internal_users))
+            AND ${userShopFilter}
         )`
       : cohortBy === 'first_order'
         ? `subjects AS (
             SELECT o.user_id AS subject_id, min(o.created_at) AS joined_at, (min(o.created_at) AT TIME ZONE p.tz)::date AS anchor_day
-            FROM orders o CROSS JOIN params p
+            FROM orders o
+            JOIN users u ON u.id = o.user_id
+            CROSS JOIN params p
             WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline' AND o.fulfillment_status = 'COMPLETED'
               AND (p.internal = 'include' OR o.user_id NOT IN (SELECT id FROM internal_users))
+              AND ${userShopFilter}
             GROUP BY o.user_id, p.tz${withWindow ? ', p.days' : ''}
             ${withWindow ? "HAVING min(o.created_at) >= now() - (p.days * interval '1 day')" : ''}
           )`
@@ -760,6 +933,17 @@ export class OwnlineAnalyticsInsights {
             WHERE e.channel = 'app' AND e.event = 'app_install' AND e.source_kind = 'APP'
               AND e.install_id IS NOT NULL AND COALESCE(e.props->>'upgrade', 'false') <> 'true'
               AND (p.internal = 'include' OR e.install_id NOT IN (SELECT install_id FROM internal_installs))
+              AND (
+                p.shop_mode = 'ALL'
+                OR (p.shop_mode = 'OFFICIAL' AND NOT EXISTS (
+                  SELECT 1 FROM ownline_analytics_events e2 JOIN users u ON u.id = e2.user_id
+                  WHERE e2.install_id = e.install_id AND u.shop_id IS NOT NULL
+                ))
+                OR (p.shop_mode = 'SHOP' AND EXISTS (
+                  SELECT 1 FROM ownline_analytics_events e2 JOIN users u ON u.id = e2.user_id
+                  WHERE e2.install_id = e.install_id AND u.shop_id = p.shop_uuid
+                ))
+              )
             GROUP BY e.install_id, p.tz${withWindow ? ', p.days' : ''}
             ${withWindow ? "HAVING min(e.created_at) >= now() - (p.days * interval '1 day')" : ''}
           )`;
@@ -807,6 +991,7 @@ export class OwnlineAnalyticsInsights {
     const { subjectsCte, activityCte } = this.cohortCtes(cohortBy, metric, true);
     return `WITH params AS (
         SELECT $1::int AS days, $2::text AS internal, $3::text[] AS internal_emails, $4::text AS tz,
+          $5::text AS shop_mode, $6::uuid AS shop_uuid,
           (now() AT TIME ZONE $4::text)::date AS today
       ),
       internal_users AS (

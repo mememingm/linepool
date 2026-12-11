@@ -572,6 +572,13 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     });
   }
   async adminRecords(input: OwnlineAdminRechargeQuery): Promise<PaginatedResponse<OwnlineAdminRechargeRecord>> {
+    let effectiveShopId = input.shopId;
+    if (effectiveShopId && effectiveShopId !== 'ALL' && effectiveShopId !== 'OFFICIAL') {
+      const { rows: [shop] } = await this.db.query<{ kind: string }>(
+        'SELECT kind FROM shops WHERE id=$1 AND site_id=$2', [effectiveShopId, this.environment.siteId]);
+      if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
+      if (shop.kind === 'OFFICIAL') effectiveShopId = 'OFFICIAL';
+    }
     const values: unknown[] = [];
     const clauses = ["r.sales_storefront_id='ownline'"];
     const add = (sql: string, value: unknown) => { values.push(value); clauses.push(sql.replace('?', `$${values.length}`)); };
@@ -580,6 +587,13 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     if (method === 'STRIPE') clauses.push(`r.payment_method='STRIPE' AND COALESCE(r.source_payload#>>'{${RECHARGE_META_KEY},stripeMethod}','card')='card'`);
     if (method === 'WECHAT_PAY') clauses.push(`r.payment_method='STRIPE' AND r.source_payload#>>'{${RECHARGE_META_KEY},stripeMethod}'='wechat_pay'`);
     if (method === 'USDT') clauses.push("r.payment_method IN ('EPUSDT','USDT')");
+    if (effectiveShopId === 'OFFICIAL') {
+      clauses.push(`u.shop_id IS NULL AND r.source_payload#>>'{${RECHARGE_META_KEY},shopId}' IS NULL`);
+    } else if (effectiveShopId && effectiveShopId !== 'ALL') {
+      values.push(effectiveShopId);
+      const p = `$${values.length}`;
+      clauses.push(`(u.shop_id=${p}::uuid OR r.source_payload#>>'{${RECHARGE_META_KEY},shopId}'=${p}::text)`);
+    }
     if (input.search) {
       const search = `%${input.search.replace(/[\\%_]/g, '\\$&')}%`;
       values.push(search);
@@ -591,6 +605,11 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const from = 'FROM recharge_orders r JOIN users u ON u.id=r.user_id';
+      const resolvedShopId = `COALESCE(
+        CASE WHEN (r.source_payload#>>'{${RECHARGE_META_KEY},shopId}') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          THEN (r.source_payload#>>'{${RECHARGE_META_KEY},shopId}')::uuid END,
+        u.shop_id
+      )`;
       const providerState = `r.source_payload#>>'{${RECHARGE_META_KEY},providerState}'`;
       const signedCompletion = `(r.status='SUCCEEDED' AND r.payment_method IN ('EPUSDT','STRIPE')
         AND split_part(r.source_payload#>>'{${RECHARGE_META_KEY},lastNotificationState}', ':', 1)='completed')`;
@@ -606,6 +625,9 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       }
       const where = clauses.join(' AND ');
       const listFrom = `${from}
+        LEFT JOIN shops s ON s.id=${resolvedShopId} AND s.site_id='ownline'
+        LEFT JOIN ownline_shop_profiles sp ON sp.shop_id=s.id
+        LEFT JOIN agents sa ON sa.id=s.agent_id
         LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('kind',e.kind,'details',e.details,'createdAt',e.created_at)
           ORDER BY e.created_at) AS exceptions,count(*)>0 AS has_open_exception
           FROM point_exceptions e WHERE ${openException}) ex ON true`;
@@ -618,6 +640,10 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
           THEN NULL ELSE r.last_error END AS "lastError",
         r.created_at AS "createdAt",r.paid_at AS "paidAt",r.credited_at AS "creditedAt",
         r.user_id AS "userId",u.display_name AS "ownerName",u.email,('U'||u.public_no::text) AS "publicNo",
+        ${resolvedShopId} AS "shopId",
+        CASE WHEN ${resolvedShopId} IS NULL OR s.kind='OFFICIAL' THEN '官方店铺'
+          ELSE COALESCE(NULLIF(sp.name,''),sa.name,'代理店铺') END AS "shopName",
+        CASE WHEN s.kind='AGENT' OR (${resolvedShopId} IS NOT NULL AND s.kind IS DISTINCT FROM 'OFFICIAL') THEN 'AGENT' ELSE 'OFFICIAL' END AS "shopKind",
         COALESCE(ex.exceptions,'[]'::jsonb) AS exceptions,
         CASE WHEN r.payment_method='STRIPE' THEN r.source_payload->'${RECHARGE_META_KEY}' END AS "cardFeeMeta",
         CASE WHEN r.payment_method='STRIPE' THEN COALESCE(r.source_payload#>>'{${RECHARGE_META_KEY},stripeMethod}','card') END AS "stripeMethod",

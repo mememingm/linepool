@@ -88,7 +88,7 @@ export class OwnlineShopPayments {
     const { rows: [shop] } = await this.db.query<{ slug: string | null; primary_host: string | null }>(`SELECT p.slug,
         (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=s.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
       FROM shops s LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
-      WHERE s.id=$1 AND s.site_id='ownline' AND s.kind='AGENT' AND ($2::boolean OR s.status='ACTIVE')`, [shopId, existingOrder]);
+      WHERE s.id=$1 AND s.site_id='ownline' AND ($2::boolean OR (s.kind='AGENT' AND s.status='ACTIVE'))`, [shopId, existingOrder]);
     if (!shop) return null;
     // After paying, send the buyer back to the same path on the shop's own domain or default address.
     let redirectUrl: string | undefined;
@@ -115,12 +115,9 @@ export class OwnlineShopPayments {
     }
   }
 
-  private async view(shopId: string): Promise<OwnlineShopPaymentView> {
-    const { rows } = await this.db.query<AuditRow>(`SELECT action,after_data,reason,created_at FROM admin_audit
-      WHERE target_id=$1 AND action IN ('${APPLY}','${REVIEW}') ORDER BY created_at DESC,id DESC LIMIT 20`, [`shop/${shopId}`]);
-    const apply = rows.find(row => row.action === APPLY) ?? null;
-    const review = rows.find(row => row.action === REVIEW && (!apply || row.created_at >= apply.created_at)) ?? null;
-    const entry = this.entries().get(shopId);
+  private viewFromRows(shopId: string, apply: AuditRow | null, latestReview: AuditRow | null, entries = this.entries()): OwnlineShopPaymentView {
+    const review = latestReview && (!apply || latestReview.created_at >= apply.created_at) ? latestReview : null;
+    const entry = entries.get(shopId);
     let status: OwnlineShopPaymentStatus = 'NONE';
     if (entry?.enabled) status = 'ACTIVE';
     else if (entry && !entry.enabled) status = 'DISABLED';
@@ -132,6 +129,14 @@ export class OwnlineShopPayments {
       note: typeof apply?.after_data?.note === 'string' ? apply.after_data.note : null,
       reviewedAt: review?.created_at.toISOString() ?? null, reviewReason: review?.reason ?? null,
     };
+  }
+
+  private async view(shopId: string): Promise<OwnlineShopPaymentView> {
+    const { rows } = await this.db.query<AuditRow>(`SELECT action,after_data,reason,created_at FROM admin_audit
+      WHERE target_id=$1 AND action IN ('${APPLY}','${REVIEW}') ORDER BY created_at DESC,id DESC LIMIT 20`, [`shop/${shopId}`]);
+    const apply = rows.find(row => row.action === APPLY) ?? null;
+    const review = rows.find(row => row.action === REVIEW) ?? null;
+    return this.viewFromRows(shopId, apply, review);
   }
 
   async agentStatus(request: SessionRequest) {
@@ -159,11 +164,30 @@ export class OwnlineShopPayments {
         (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=s.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
       FROM shops s JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
       WHERE s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE' ORDER BY s.created_at DESC,s.id`);
-    const items = await Promise.all(rows.map(async row => ({
-      shopId: row.id, shopName: row.name ?? row.agent_name, agentName: row.agent_name, primaryHost: row.primary_host,
-      shopHost: this.scopes.shopHost(row.slug, row.primary_host),
-      ...await this.view(row.id),
-    })));
+    const targetIds = rows.map(row => `shop/${row.id}`);
+    const latestByTarget = new Map<string, { apply: AuditRow | null; review: AuditRow | null }>();
+    if (targetIds.length > 0) {
+      const { rows: audits } = await this.db.query<AuditRow & { target_id: string }>(
+        `SELECT DISTINCT ON (target_id, action) target_id, action, after_data, reason, created_at
+          FROM admin_audit
+          WHERE target_id=ANY($1::text[]) AND action IN ('${APPLY}','${REVIEW}')
+          ORDER BY target_id, action, created_at DESC, id DESC`, [targetIds]);
+      for (const audit of audits) {
+        let pair = latestByTarget.get(audit.target_id);
+        if (!pair) { pair = { apply: null, review: null }; latestByTarget.set(audit.target_id, pair); }
+        if (audit.action === APPLY) pair.apply = audit;
+        else if (audit.action === REVIEW) pair.review = audit;
+      }
+    }
+    const entries = this.entries();
+    const items = rows.map(row => {
+      const pair = latestByTarget.get(`shop/${row.id}`);
+      return {
+        shopId: row.id, shopName: row.name ?? row.agent_name, agentName: row.agent_name, primaryHost: row.primary_host,
+        shopHost: this.scopes.shopHost(row.slug, row.primary_host),
+        ...this.viewFromRows(row.id, pair?.apply ?? null, pair?.review ?? null, entries),
+      };
+    });
     const order: Record<OwnlineShopPaymentStatus, number> = { PENDING: 0, ACTIVE: 1, DISABLED: 2, REJECTED: 3, NONE: 4 };
     return items.sort((a, b) => order[a.status] - order[b.status]);
   }

@@ -60,6 +60,9 @@ export class OwnlineFeedback {
 
   async send(userId: string, input: FeedbackInput) {
     return this.db.transaction(async client => {
+      const { rows: [buyer] } = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE id=$1 AND shop_id IS NULL AND account_status='ACTIVE' FOR SHARE`, [userId]);
+      if (!buyer) throw new ApiFailure(403, 'OFFICIAL_USER_REQUIRED', 'Feedback is only available for official site users');
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline:feedback:${userId}`]);
       const { rows: [count] } = await client.query<{ n: number }>(
         `SELECT count(*)::int AS n FROM ownline_feedback WHERE user_id=$1 AND created_at>statement_timestamp()-interval '24 hours'`, [userId]);

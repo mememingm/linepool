@@ -259,6 +259,19 @@ function buckets(from: string, to: string, interval: 'day' | 'week') {
 
 type Row = Record<string, unknown>;
 
+async function runBounded<T>(tasks: ReadonlyArray<() => Promise<T>>, concurrency = 3): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
+    while (next < tasks.length) {
+      const idx = next++;
+      results[idx] = await tasks[idx]!();
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 function internalEmails() {
   return (process.env.OWNLINE_ANALYTICS_INTERNAL_EMAILS ?? '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
 }
@@ -272,12 +285,17 @@ export class OwnlineAppAnalyticsReport {
     const query = ownlineAnalyticsQuerySchema.parse(rawQuery);
     const values = [query.from, query.to, query.interval, query.internal, internalEmails(), query.tz];
     const run = (sql: string) => this.db.query<Row>(sql, values).then(result => result.rows);
+    const sqls = [
+      activitySql, sessionSql, funnelSql, retentionSql, screenSql, packSql, faceSql,
+      notifySql, notifyMakerSql, latestSql, versionSql, makerSql, failureSql, errorSql,
+      internalExcludedSql,
+    ] as const;
     const [activity, session, funnel, retention, screens, packs, faces, notify, makersNotify, latest, versions, makers,
-      failures, errors, excluded] = await Promise.all([
-      run(activitySql), run(sessionSql), run(funnelSql), run(retentionSql), run(screenSql), run(packSql), run(faceSql),
-      run(notifySql), run(notifyMakerSql), run(latestSql), run(versionSql), run(makerSql), run(failureSql), run(errorSql),
-      run(internalExcludedSql),
-    ]);
+      failures, errors, excluded] = await runBounded(sqls.map(sql => () => run(sql)), 3) as [
+      Row[], Row[], Row[], Row[], Row[], Row[], Row[],
+      Row[], Row[], Row[], Row[], Row[], Row[], Row[],
+      Row[],
+    ];
 
     const total = activity.find(row => row.bucket === null) ?? {};
     const byBucket = new Map(activity.filter(row => row.bucket !== null).map(row => [String(row.bucket), row]));

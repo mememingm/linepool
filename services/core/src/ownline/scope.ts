@@ -93,7 +93,7 @@ export class OwnlineScopes {
     const { rows: [row] } = await this.db.query<{ shop_id: string; status: string; redirect_live: boolean; primary_host: string | null }>(
       `SELECT d.shop_id,d.status,(d.status='REDIRECTING' AND d.redirect_until>now()) AS redirect_live,
           (SELECT p.hostname FROM ownline_shop_domains p WHERE p.shop_id=d.shop_id AND p.status='ACTIVE' AND p.is_primary) AS primary_host
-        FROM ownline_shop_domains d JOIN shops s ON s.id=d.shop_id AND s.site_id='ownline' AND s.status='ACTIVE'
+        FROM ownline_shop_domains d JOIN shops s ON s.id=d.shop_id AND s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE'
         WHERE d.hostname=$1 AND d.status IN ('ACTIVE','REDIRECTING')`, [host]);
     let scope: OwnlineScope = { kind: 'UNKNOWN', host };
     if (row?.status === 'ACTIVE') scope = { kind: 'SHOP', host, shopId: row.shop_id };
@@ -132,7 +132,7 @@ export class OwnlineScopes {
 /** Paths that answer on every host (health, site discovery, certificate pre-check). */
 const anyHostPaths = new Set(['/api/health', '/api/ownline/site', '/api/ownline/domains/tls-check']);
 /** Back-office surfaces exist only on official hosts; shop domains never expose them. */
-const officialOnlyPrefixes = ['/api/ownline/admin', '/api/ownline/agent', '/api/pc', '/api/admin', '/api/ownline/referral', '/api/ownline/campaigns', '/api/ownline/app', '/api/ownline/otp', '/api/partners'];
+const officialOnlyPrefixes = ['/api/ownline/admin', '/api/ownline/agent', '/api/pc', '/api/admin', '/api/ownline/referral', '/api/ownline/campaigns', '/api/ownline/app', '/api/ownline/otp', '/api/ownline/feedback', '/api/partners'];
 
 /**
  * Global OwnLine guard: resolves the host once per request and attaches both the commerce scope and the buyer

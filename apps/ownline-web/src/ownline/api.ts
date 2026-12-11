@@ -17,7 +17,7 @@ import {
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
   type OwnlineRechargeCreateInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery, type OwnlinePointsQuery,
   type OwnlinePurchaseQuoteInput, type OwnlinePurchaseOrderInput,
-  type OwnlineAdminAuditQuery, type OwnlineAgentOrdersQuery,
+  type OwnlineAdminAuditQuery, type OwnlineAgentOrdersQuery, type OwnlineAdminShopFilter,
 } from '@linepool/contracts/ownline';
 import { ownlineOtpResponses as OTP } from '@linepool/contracts/ownline';
 import type { OwnlineAdminOtpPlatformInput } from '@linepool/contracts/ownline';
@@ -460,24 +460,24 @@ export const api = {
   adminAppAnalyticsTimeline: (query: { installId: string; from: string; to: string; tz?: AnalyticsTz }, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/app/people/timeline${q(query)}`, data(ownlineAnalyticsTimelineSchema), { signal }).then(r => r.data),
   adminInsightsUsers: (query: {
-    search?: string; segment?: string; sort?: string; internal?: 'exclude' | 'include'; tz?: AnalyticsTz; limit?: number; offset?: number;
+    search?: string; segment?: string; sort?: string; internal?: 'exclude' | 'include'; shopId?: OwnlineAdminShopFilter; tz?: AnalyticsTz; limit?: number; offset?: number;
   }, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/users${q(query)}`, data(ownlineAdminInsightsUsersSchema), { signal }).then(r => r.data),
   adminUserDetail: (id: string, tz: AnalyticsTz = 'Asia/Shanghai', signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/users/${encodeURIComponent(id)}${q({ tz })}`, data(ownlineAdminUserDetailSchema), { signal }).then(r => r.data),
   adminAnalyticsInsights: (query: {
-    days?: 30 | 60 | 90; cohortBy?: 'signup' | 'first_order' | 'app_install'; metric?: 'visit' | 'business'; internal?: 'exclude' | 'include'; tz?: AnalyticsTz;
+    days?: 30 | 60 | 90; cohortBy?: 'signup' | 'first_order' | 'app_install'; metric?: 'visit' | 'business'; internal?: 'exclude' | 'include'; shopId?: OwnlineAdminShopFilter; tz?: AnalyticsTz;
   }, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/insights${q(query)}`, data(ownlineAnalyticsInsightsSchema), { signal }).then(r => r.data),
   adminCohortPeople: (query: {
-    cohortBy?: 'signup' | 'first_order' | 'app_install'; metric?: 'visit' | 'business'; cohortStart: string; dayOffset: 1 | 3 | 7 | 14 | 30; state?: 'retained' | 'churned'; internal?: 'exclude' | 'include'; tz?: AnalyticsTz;
+    cohortBy?: 'signup' | 'first_order' | 'app_install'; metric?: 'visit' | 'business'; cohortStart: string; dayOffset: 1 | 3 | 7 | 14 | 30; state?: 'retained' | 'churned'; internal?: 'exclude' | 'include'; shopId?: OwnlineAdminShopFilter; tz?: AnalyticsTz;
   }, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/insights/cohort-people${q(query)}`, data(ownlineCohortPeopleSchema), { signal }).then(r => r.data),
-  adminOverview: (signal?: AbortSignal, params?: { days?: number; tz?: string }) =>
-    request(`/ownline/admin/overview${q({ days: params?.days, tz: params?.tz ?? 'Asia/Shanghai' })}`, R.adminOverview, { signal }).then(r => r.data),
-  adminOverviewSeries: (params: { days?: number; tz?: string } = {}, signal?: AbortSignal) =>
-    request(`/ownline/admin/overview/series${q({ days: params.days, tz: params.tz ?? 'Asia/Shanghai' })}`, R.adminOverviewSeries, { signal }).then(r => r.data),
-  adminNumbers: (params: { status?: string; upstreamHealth?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+  adminOverview: (signal?: AbortSignal, params?: { days?: number; tz?: string; shopId?: OwnlineAdminShopFilter }) =>
+    request(`/ownline/admin/overview${q({ days: params?.days, tz: params?.tz ?? 'Asia/Shanghai', shopId: params?.shopId })}`, R.adminOverview, { signal }).then(r => r.data),
+  adminOverviewSeries: (params: { days?: number; tz?: string; shopId?: OwnlineAdminShopFilter } = {}, signal?: AbortSignal) =>
+    request(`/ownline/admin/overview/series${q({ days: params.days, tz: params.tz ?? 'Asia/Shanghai', shopId: params.shopId })}`, R.adminOverviewSeries, { signal }).then(r => r.data),
+  adminNumbers: (params: { status?: string; upstreamHealth?: string; shopId?: OwnlineAdminShopFilter; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
   relist: (id: string, reason: string) => request(`/ownline/admin/numbers/${encodeURIComponent(id)}/relist`, R.adminNumber, { method: 'POST', body: { reason } }).then(r => r.data),
   holdNumber: (id: string, hold: boolean, reason: string) =>
@@ -492,7 +492,7 @@ export const api = {
       { method: 'POST', body: input }).then(r => r.data),
   rehomeNumber: (id: string, input: { targetConnectionId: string; reason: string }) =>
     request(`/ownline/admin/numbers/${encodeURIComponent(id)}/rehome`, R.adminNumber, { method: 'POST', body: input }).then(r => r.data),
-  adminOrders: (params: { search?: string; kind?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
+  adminOrders: (params: { search?: string; kind?: string; shopId?: OwnlineAdminShopFilter; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
   adminRecharges: (query: OwnlineAdminRechargeQuery, signal?: AbortSignal) => request(`/ownline/admin/recharges${q({ ...query })}`, R.adminRecharges, { signal }),
   resolveAdminRecharge: (id: string, note: string) =>
     request(`/ownline/admin/recharges/${encodeURIComponent(id)}/resolve`,
@@ -502,7 +502,7 @@ export const api = {
     request(`/ownline/admin/recharges/${encodeURIComponent(id)}/refresh`,
       data(z.object({ orderId: z.string(), status: z.string(), lastError: z.string().nullable() })),
       { method: 'POST', body: {} }).then(r => r.data),
-  adminUsers: (params: { search?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
+  adminUsers: (params: { search?: string; shopId?: OwnlineAdminShopFilter; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
   setAdminUserStatus: (id: string, input: { status: 'ACTIVE' | 'DISABLED'; reason: string }) =>
     request(`/ownline/admin/users/${encodeURIComponent(id)}/status`,
       data(z.object({ id: z.string(), status: z.enum(['ACTIVE', 'DISABLED']), sessionsRevoked: z.number() })),

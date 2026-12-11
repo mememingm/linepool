@@ -33,7 +33,7 @@ function SiteRoutes() {
   const page = address.split('#')[0]!;
   const path = page.split('?')[0]!;
   useEffect(() => { track('page_view', {}); }, [page, site.kind]);
-  if (site.kind === 'SHOP' && /^\/(agent|admin|s)(\/|$)/.test(path)) return <SiteNotFound />;
+  if (site.kind === 'SHOP' && /^\/(agent|admin|s|otp|status|get|c|d)(\/|$)/.test(path)) return <SiteNotFound />;
   if (site.kind === 'SHOP' && path === '/') return <ShopHome />;
   // OwnLine pages: home, buy flow, buyer, agent, admin and the white-label shop preview.
   const ownline = ownlineRoute(path);

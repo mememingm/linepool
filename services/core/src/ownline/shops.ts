@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { PoolClient } from 'pg';
 import type { OwnlineAgentOpenShopInput, OwnlineOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput, OwnlineSite } from '@linepool/contracts/ownline';
 import type { User } from '@linepool/contracts';
@@ -79,6 +80,19 @@ type PgFailure = { code?: unknown; constraint?: unknown };
 function failureCode(error: unknown, constraint: string) {
   return typeof error === 'object' && error !== null && 'code' in error && 'constraint' in error
     && (error as PgFailure).code === '23505' && (error as PgFailure).constraint === constraint;
+}
+
+function hasShopPaymentFileConfig(filePath: string | undefined, shopId: string): boolean {
+  if (!filePath) return false;
+  try {
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
+    return typeof raw === 'object' && raw !== null && !Array.isArray(raw) && Object.hasOwn(raw, shopId);
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === 'ENOENT') {
+      return false;
+    }
+    return true;
+  }
 }
 
 function profileView(row: ShopProfileRow): OwnlineShopProfileInput {
@@ -432,16 +446,54 @@ export class OwnlineShops {
     return row;
   }
 
-  /** Administrator: make this active shop the official one; the previous official shop becomes an ordinary agent shop. */
+  /** Administrator: make this active shop the official one (bootstrap-only once live activity exists). */
   async setOfficial(actorId: string, shopId: string, reason: string) {
     const result = await this.db.transaction(async client => {
       const { rows: [target] } = await client.query<{ id: string; kind: string; status: ShopStatus }>(
         `SELECT id,kind,status FROM shops WHERE id=$1 AND site_id='ownline' FOR UPDATE`, [shopId]);
       if (!target) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
       if (target.status !== 'ACTIVE') throw new ApiFailure(409, 'SHOP_SUSPENDED', 'Only an active shop can become official');
-      const { rows: [current] } = await client.query<{ id: string }>(
-        `SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' FOR UPDATE`);
+      const { rows: existingOfficials } = await client.query<{ id: string; status: ShopStatus }>(
+        `SELECT id,status FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' ORDER BY (status='ACTIVE') DESC,created_at DESC,id FOR UPDATE`);
+      const current = existingOfficials.find(row => row.status === 'ACTIVE') ?? null;
       if (current?.id === shopId) return this.adminShopById(shopId, client);
+      const otherOfficialIds = existingOfficials.map(row => row.id).filter(id => id !== shopId);
+      if (otherOfficialIds.length > 0) {
+        const { rows: [officialActivity] } = await client.query<{
+          has_buyers: boolean; has_leases: boolean; has_orders: boolean; has_forwarding: boolean; has_api_keys: boolean;
+        }>(`SELECT
+            EXISTS (SELECT 1 FROM users WHERE shop_id IS NULL AND role='USER' AND auth_kind='LOCAL') AS has_buyers,
+            EXISTS (SELECT 1 FROM ownline_leases WHERE shop_id=ANY($1::uuid[])) AS has_leases,
+            (
+              EXISTS (SELECT 1 FROM ownline_order_plans WHERE shop_id=ANY($1::uuid[]))
+              OR EXISTS (SELECT 1 FROM ownline_order_hold_plans WHERE shop_id=ANY($1::uuid[]))
+              OR EXISTS (SELECT 1 FROM ownline_otp_orders)
+              OR EXISTS (SELECT 1 FROM orders WHERE product_type='OWNLINE' AND sales_storefront_id='ownline'
+                AND (shop_id=ANY($1::uuid[]) OR user_id IN (SELECT id FROM users WHERE shop_id IS NULL AND role='USER' AND auth_kind='LOCAL')))
+            ) AS has_orders,
+            EXISTS (SELECT 1 FROM ownline_forward_targets WHERE shop_id=ANY($1::uuid[])) AS has_forwarding,
+            EXISTS (SELECT 1 FROM ownline_buyer_api_keys WHERE shop_id=ANY($1::uuid[])) AS has_api_keys`,
+        [otherOfficialIds]);
+        if (officialActivity?.has_buyers || officialActivity?.has_leases || officialActivity?.has_orders
+          || officialActivity?.has_forwarding || officialActivity?.has_api_keys) {
+          throw new ApiFailure(409, 'OFFICIAL_SHOP_IN_USE',
+            'Cannot switch the official shop once official buyers, leases, orders, forwarding targets, or API keys exist');
+        }
+      }
+      const { rows: [targetActivity] } = await client.query<{
+        has_buyers: boolean; has_leases: boolean; has_domains: boolean; has_payment_orders: boolean;
+      }>(`SELECT
+          EXISTS (SELECT 1 FROM users WHERE shop_id=$1) AS has_buyers,
+          EXISTS (SELECT 1 FROM ownline_leases WHERE shop_id=$1) AS has_leases,
+          EXISTS (SELECT 1 FROM ownline_shop_domains WHERE shop_id=$1 AND status IN ('ACTIVE','REDIRECTING')) AS has_domains,
+          EXISTS (SELECT 1 FROM recharge_orders WHERE sales_storefront_id='ownline'
+            AND source_payload->'ownlineRecharge'->>'shopId'=$1::text) AS has_payment_orders`,
+      [shopId]);
+      if (targetActivity?.has_buyers || targetActivity?.has_leases || targetActivity?.has_domains
+        || targetActivity?.has_payment_orders || hasShopPaymentFileConfig(this.environment.values.OWNLINE_SHOP_PAYMENTS_FILE, shopId)) {
+        throw new ApiFailure(409, 'SHOP_HAS_ACTIVITY',
+          'Target shop already has buyers, leases, active custom domains, or payment configuration and cannot become official');
+      }
       if (current) await client.query(`UPDATE shops SET kind='AGENT' WHERE id=$1`, [current.id]);
       await client.query(`UPDATE shops SET kind='OFFICIAL' WHERE id=$1`, [shopId]);
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)

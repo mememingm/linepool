@@ -155,8 +155,8 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   else if (segments[1] === 'numbers') { current = '/app/numbers'; page = <NumbersPage {...ctx} />; }
   else if (segments[1] === 'orders') { current = '/app/orders'; page = <OrdersPage {...ctx} />; }
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }
-  else if (segments[1] === 'invite') { current = '/app/invite'; page = <InvitePage {...ctx} />; }
-  else if (segments[1] === 'otp') { current = '/app/otp'; page = <OtpPage balance={user.pointsBalance} onChanged={reloadAll} />; }
+  else if (segments[1] === 'invite' && !isShop) { current = '/app/invite'; page = <InvitePage {...ctx} />; }
+  else if (segments[1] === 'otp' && !isShop) { current = '/app/otp'; page = <OtpPage balance={user.pointsBalance} onChanged={reloadAll} />; }
   else if (segments[1] === 'forwarding') { current = '/app/forwarding'; page = <ForwardingPage />; }
   else if (segments[1] === 'api') { current = '/app/api'; page = <ApiAccessPage />; }
   else if (segments[1] === 'support' && !isShop) { current = '/app/support'; page = <SupportPage user={user} />; }
@@ -167,7 +167,15 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   const active = list.filter(l => l.status === 'ACTIVE');
   const next = [...active].sort((a, b) => time(a.expiresAt) - time(b.expiresAt))[0];
   const tone = visibleAlerts.some(a => a.tone === 'bad') ? 'bad' : visibleAlerts.some(a => a.tone === 'warn') ? 'warn' : 'ok';
-  const groups = NAV.filter(group => !isShop || !group.items.some(item => item.path === '/app/support')).map(group => ({ ...group, items: group.items.map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: visibleAlerts.filter(alert => alert.tone === 'bad' || alert.tone === 'warn').length || undefined } : item) }));
+  const officialOnlyNav = new Set(['/app/otp', '/app/invite', '/app/support', '/app/feedback']);
+  const groups = NAV
+    .map(group => ({
+      ...group,
+      items: group.items
+        .filter(item => !isShop || !officialOnlyNav.has(item.path))
+        .map(item => item.path === '/app/inbox' ? { ...item, badge: unread || undefined } : item.path === '/app' ? { ...item, badge: visibleAlerts.filter(alert => alert.tone === 'bad' || alert.tone === 'warn').length || undefined } : item),
+    }))
+    .filter(group => group.items.length > 0);
 
   return <ConsoleShell area={L('我的工作台', 'My console')} brandHref="/app" groups={groups} current={current} alerts={visibleAlerts} onRefresh={reloadAll} search={search}
     user={{ name: user.displayName, sub: isShop ? user.publicNo ? L(`U${user.publicNo} · 本店买家账号`, `U${user.publicNo} · Shop buyer account`) : L('本店买家账号', 'Shop buyer account') : user.publicNo ? L(`U${user.publicNo} · 本站账号`, `U${user.publicNo} · Local account`) : L('本站账号', 'Local account') }} onLogout={() => void logout()}

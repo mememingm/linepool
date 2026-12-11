@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle, ArrowLeftRight, BadgeCheck, CalendarClock, Cable, ClipboardList, Coins, CreditCard, ExternalLink, Server, Download, Gift, LayoutDashboard, Lock, PlayCircle, ReceiptText, RefreshCw, Repeat,
   ChartNoAxesColumn, KeyRound, MessageSquareText, TabletSmartphone,
   RotateCcw, Send, ShieldAlert, Smartphone, Store, Tag, TimerReset, Unlock, UserCheck, UserX, Users as UsersIcon, Wallet, XCircle, Zap,
 } from 'lucide-react';
 import type { PcConnection } from '@linepool/contracts';
-import type { OwnlineAdminNumber, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
+import type { OwnlineAdminNumber, OwnlineAdminShopFilter, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey } from '../api';
 import { loginHref, logout, useSession } from '../session';
 import { Button, Card, CopyButton, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
@@ -26,6 +26,7 @@ import { AdminOfficialPricing } from './AdminOfficialPricing';
 import { AdminOtp } from './AdminOtp';
 import { AdminRecharges } from './AdminRecharges';
 import { AdminUserDetailDrawer } from './AdminUserDetail';
+import { parseShopFilterParam, ShopBadge, ShopScopeSelect } from './ShopScopeSelect';
 import { L } from '../i18n';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 
@@ -86,7 +87,17 @@ export default function AdminShell({ path }: { path: string }) {
 }
 
 function AdminConsole({ path, name }: { path: string; name: string }) {
-  const overview = useLoad(signal => api.adminOverview(signal, { days: 30, tz: 'Asia/Shanghai' }), [], 30000);
+  const [overviewShopId, setOverviewShopId] = useState<OwnlineAdminShopFilter>('OFFICIAL');
+  const shopsLoad = useLoad(signal => api.adminShops(signal), []);
+  const shopItems = shopsLoad.data?.items ?? [];
+  const overview = useLoad(signal => api.adminOverview(signal, { days: 30, tz: 'Asia/Shanghai', shopId: overviewShopId }), [overviewShopId]);
+  useEffect(() => {
+    if (path !== '/admin') return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') overview.reload();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [path, overview.reload]);
   const [tick, setTick] = useState(0);
   const o = overview.data;
   const alerts: AlertItem[] = [];
@@ -105,10 +116,10 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
   };
   const groups = NAV.map(g => ({ ...g, items: g.items.map(item => item.path === '/admin' ? { ...item, badge: alerts.filter(a => a.tone !== 'info').length || undefined } : item) }));
   const pages: Record<string, ReactNode> = {
-    '/admin': <Overview overview={overview} alerts={alerts} name={name} />,
-    '/admin/users': <Users />,
-    '/admin/numbers': <Numbers counts={o?.numbers} onMutate={overview.reload} />,
-    '/admin/orders': <Orders />,
+    '/admin': <Overview overview={overview} alerts={alerts} name={name} shopId={overviewShopId} onShopIdChange={setOverviewShopId} shops={shopItems} />,
+    '/admin/users': <Users shops={shopItems} />,
+    '/admin/numbers': <Numbers counts={o?.numbers} overviewShopId={overviewShopId} shops={shopItems} onMutate={overview.reload} />,
+    '/admin/orders': <Orders shops={shopItems} />,
     '/admin/recharges': <AdminRecharges />,
     '/admin/shops': <Shops />,
     '/admin/official-pricing': <AdminOfficialPricing />,
@@ -142,11 +153,22 @@ function longDayTip(isoDay: string) {
   const [, m, d] = isoDay.split('-');
   return L(`${Number(m)} 月 ${Number(d)} 日`, `${isoDay}`);
 }
-function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.adminOverview>>>>; alerts: AlertItem[]; name: string }) {
+type AdminShopItem = Awaited<ReturnType<typeof api.adminShops>>['items'][number];
+function Overview({ overview, alerts, name, shopId, onShopIdChange, shops }: {
+  overview: ReturnType<typeof useLoad<Awaited<ReturnType<typeof api.adminOverview>>>>;
+  alerts: AlertItem[];
+  name: string;
+  shopId: OwnlineAdminShopFilter;
+  onShopIdChange: (next: OwnlineAdminShopFilter) => void;
+  shops?: AdminShopItem[];
+}) {
   useTitle(L('总览', 'Overview'));
   const [range, setRange] = useState<7 | 14 | 30>(14);
   const [metric, setMetric] = useState<'orders' | 'cashSpent' | 'cashRecharged'>('orders');
   const o = overview.data;
+  const scopeLabel = shopId === 'OFFICIAL' ? L('官方店闭环账本', 'Official shop ledger')
+    : shopId === 'ALL' ? L('全部店铺汇总', 'All shops combined')
+      : (shops?.find(s => s.id === shopId)?.name || shops?.find(s => s.id === shopId)?.agent || L('指定代理店', 'Selected agent shop'));
   const allDaily = o?.daily ?? [];
   const rangeDaily = useMemo(() => allDaily.slice(-range), [allDaily, range]);
   const last7 = useMemo(() => allDaily.slice(-7), [allDaily]);
@@ -198,7 +220,7 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
   return <>
     <PageHead eyebrow={todayLine()} title={greetingTitle(name)}
       lead={!o ? L('正在汇总今天的经营情况…', 'Summarizing today\'s business…') : urgent ? L(<>有 <b>{urgent}</b> 项紧急事项需要处理。</>, <><b>{urgent}</b> urgent items need attention.</>) : alerts.length ? L('没有紧急事项，下面有几项待办。', 'Nothing urgent, a few to-dos below.') : L('一切正常，今天还没有需要处理的事。', 'All good — nothing to handle today.')}
-      actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/admin/orders"><ReceiptText size={15} aria-hidden="true" />{L('全部订单', 'All orders')}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/admin/users"><Coins size={15} aria-hidden="true" />{L('发放赠送金', 'Grant bonus')}</a></>} />
+      actions={<><ShopScopeSelect value={shopId} onChange={onShopIdChange} shops={shops} /><a className="ol-btn ol-btn-ghost ol-btn-md" href="/admin/orders"><ReceiptText size={15} aria-hidden="true" />{L('全部订单', 'All orders')}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/admin/users"><Coins size={15} aria-hidden="true" />{L('发放赠送金', 'Grant bonus')}</a></>} />
     {overview.error && !o ? <ErrorBox error={overview.error} onRetry={overview.reload} /> : <>
       <div className="oc-kpis">
         <Kpi label={L('今日租号', 'Rentals today')} icon={Smartphone} tone="seal" value={o?.today.rentals} href="/admin/orders?kind=RENT" side={<Sparkline values={sparkOrders} />} foot={<span>{L(`近 7 天完成 ${weekOrdersTotal} 单`, `${weekOrdersTotal} completed, last 7 days`)}</span>} />
@@ -206,7 +228,7 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
         <Kpi label={L('今日一次性接码 (OTP)', 'One-time codes today')} icon={KeyRound} tone="ok" value={o ? (o.today.otp ?? 0) : undefined} href="/admin/otp?view=orders" foot={<span>{L('今日充值实收', 'Recharged today')} {usd(o?.today.cashRecharged ?? 0)}{o?.today.packs ? L(` · 叠加包 ${o.today.packs}`, ` · ${o.today.packs} packs`) : ''}</span>} />
         <Kpi label={L('今日余额消费', 'Cash spent today')} icon={Coins} tone="warn" money value={o ? (o.today.cashSpent ?? o.today.points) : undefined} side={<Sparkline values={sparkCashSpent} />} foot={<span>{L('近 7 天现金', 'Last 7d cash')} {usd(weekCashTotal)}{(o?.today.bonusSpent ?? 0) > 0 ? L(` · 今日赠送金抵扣 ${usd(o?.today.bonusSpent)}`, ` · bonus ${usd(o?.today.bonusSpent)}`) : ''}</span>} />
       </div>
-      <Panel title={L(`财务五项对账（近 ${range} 天）`, `5-way finance reconciliation (last ${range} days)`)}
+      <Panel title={L(`财务五项对账（近 ${range} 天 · ${scopeLabel}）`, `5-way finance reconciliation (${range}d · ${scopeLabel})`)}
         desc={L(`按服务端全量账本按日聚合（时区 ${o?.tz ?? 'Asia/Shanghai'}），充值通道费、赠送金、超时退回与拒付严格分列`, `Server-side daily ledger aggregation (${o?.tz ?? 'Asia/Shanghai'}): card fees, bonus, refunds and disputes separated`)}
         action={<Segmented label={L('对账周期', 'Reconciliation range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
         {!o ? <SkeletonRows rows={3} /> : <div className="oc-conn-stats" style={{ marginTop: 0, borderTop: 0 }}>
@@ -243,6 +265,33 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
           </div>
         </div>}
       </Panel>
+      {o?.agentEcosystem ? <div style={{ marginTop: 16 }}><Panel title={L(`代理生态概览（近 ${o.days ?? 30} 天）`, `Agent ecosystem (last ${o.days ?? 30}d)`)}
+        desc={L('独立于官方店财务账本统计；代理直收 USDT 资金直达代理收款地址，平台不经手。', 'Tracked separately from the official ledger; direct USDT recharges settle directly to each agent.')}
+        action={<div className="ol-row" style={{ gap: 8 }}>
+          {shopId === 'OFFICIAL' ? <Button size="sm" variant="ghost" onClick={() => onShopIdChange('ALL')}>{L('切换全部店铺视图', 'View all shops')}</Button> : null}
+          <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/admin/shops"><Store size={13} aria-hidden="true" />{L('店铺管理', 'Shops')}</a>
+          <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/admin/shop-payments"><CreditCard size={13} aria-hidden="true" />{L('代理收款', 'Payments')}</a>
+        </div>}>
+        <div className="oc-conn-stats" style={{ marginTop: 0, borderTop: 0 }}>
+          <div>
+            <b>{o.agentEcosystem.activeShops}</b>
+            <span>{L('营业中代理店铺', 'Active agent shops')}</span>
+          </div>
+          <div>
+            <b>{o.agentEcosystem.orders}</b>
+            <span>{L('代理店完成订单', 'Agent completed orders')}</span>
+          </div>
+          <div>
+            <b>{usd(o.agentEcosystem.spendPoints)}</b>
+            <span>{L('代理店余额消费', 'Agent balance spend')}</span>
+          </div>
+          <div>
+            <b>{usd(o.agentEcosystem.rechargedPoints)}</b>
+            <span>{L('代理直收 USDT 充值', 'Agent direct USDT recharges')}</span>
+            <span className="oc-mono" style={{ marginTop: 2 }}>{L(`共 ${o.agentEcosystem.rechargeCount} 笔到账`, `${o.agentEcosystem.rechargeCount} credited`)}</span>
+          </div>
+        </div>
+      </Panel></div> : null}
       <div className="oc-grid" style={{ marginTop: 16 }}>
         <Panel span={7} title={L('待处理', 'Pending')} desc={L('按影响程度排序，点击直接定位', 'By impact — click to jump')}>{!o ? <SkeletonRows /> :
           <AlertList items={alerts} empty={<><Seal chars="安" size={52} /><b>{L('没有待办', 'No to-dos')}</b><span>{L('投递和号码都正常。新的事项会第一时间出现在这里。', 'Deliveries and numbers are fine. New items will appear here right away.')}</span></>} />}</Panel>
@@ -275,9 +324,9 @@ function Overview({ overview, alerts, name }: { overview: ReturnType<typeof useL
 
 function OrderTable({ rows }: { rows: AdminOrder[] }) {
   const ago = useAgo();
-  return <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('订单号', 'Order no.')}</th><th>{L('买家', 'Buyer')}</th><th>{L('类型', 'Type')}</th><th>{L('号码', 'Numbers')}</th><th>{L('内容', 'Details')}</th><th>{L('金额', 'Amount')}</th><th>{L('状态', 'Status')}</th><th>{L('时间', 'Time')}</th></tr></thead>
+  return <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('订单号', 'Order no.')}</th><th>{L('所属店铺', 'Shop')}</th><th>{L('买家', 'Buyer')}</th><th>{L('类型', 'Type')}</th><th>{L('号码', 'Numbers')}</th><th>{L('内容', 'Details')}</th><th>{L('金额', 'Amount')}</th><th>{L('状态', 'Status')}</th><th>{L('时间', 'Time')}</th></tr></thead>
     <tbody>{rows.map(order => { const k = KIND[order.kind]; const s = ORDER_STATUS[order.status]; return <tr key={order.id}>
-      <td className="oc-mono">{order.orderNo}</td><td>{order.buyer}</td><td><Dot tone={k.tone}>{k.label}</Dot></td><td className="oc-num">{formatPhone(order.number)}</td>
+      <td className="oc-mono">{order.orderNo}</td><td><ShopBadge shopId={order.shopId} shopName={order.shopName} shopKind={order.shopKind} /></td><td>{order.buyer}</td><td><Dot tone={k.tone}>{k.label}</Dot></td><td className="oc-num">{formatPhone(order.number)}</td>
       <td>{order.planDays ? L(`${order.planDays} 天`, `${order.planDays} days`) : order.packSize ? L(`${order.packSize} 条`, `${order.packSize} SMS`) : '—'}</td><td className="oc-num">{usd(order.points)}</td><td><Pill tone={s.tone}>{s.label}</Pill></td>
       <td title={formatTime(order.createdAt)}>{ago(order.createdAt)}</td></tr>; })}</tbody></table></div>;
 }
@@ -289,16 +338,50 @@ function useCursorList<T>(load: (cursor: string | null, signal?: AbortSignal) =>
   const [cursor, setCursor] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [moreError, setMoreError] = useState<unknown>(null);
-  useEffect(() => { setExtra([]); setCursor(first.data?.nextCursor ?? null); setMoreError(null); }, [first.data]);
+  const genRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    genRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setExtra([]);
+    setCursor(null);
+    setBusy(false);
+    setMoreError(null);
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  useEffect(() => {
+    setExtra([]);
+    setCursor(first.loading ? null : (first.data?.nextCursor ?? null));
+    setMoreError(null);
+  }, [first.data, first.loading]);
   const more = async () => {
-    if (!cursor || busy) return;
+    if (!cursor || busy || first.loading) return;
+    const gen = genRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setBusy(true);
     setMoreError(null);
-    try { const next = await load(cursor); setExtra(e => [...e, ...next.items]); setCursor(next.nextCursor); }
-    catch (failure) { setMoreError(failure); }
-    finally { setBusy(false); }
+    try {
+      const next = await load(cursor, controller.signal);
+      if (controller.signal.aborted || genRef.current !== gen) return;
+      setExtra(e => [...e, ...next.items]);
+      setCursor(next.nextCursor);
+    } catch (failure) {
+      if (!controller.signal.aborted && genRef.current === gen) setMoreError(failure);
+    } finally {
+      if (genRef.current === gen) {
+        if (abortRef.current === controller) abortRef.current = null;
+        setBusy(false);
+      }
+    }
   };
-  return { ...first, items: first.data ? [...first.data.items, ...extra] : undefined, hasMore: !!cursor, more, busy, moreError };
+  return { ...first, items: first.data ? [...first.data.items, ...extra] : undefined, hasMore: !first.loading && !!cursor, more, busy, moreError };
 }
 function More({ list }: { list: { hasMore: boolean; busy: boolean; moreError?: unknown; more: () => Promise<void> } }) {
   return <>
@@ -311,11 +394,13 @@ function More({ list }: { list: { hasMore: boolean; busy: boolean; moreError?: u
 type UserSegment = 'all' | 'active_lease' | 'zero_sms_lease' | 'trial_unpaid' | 'has_balance' | 'active_7d' | 'has_app' | 'expiring_soon' | 'disabled';
 type UserSort = 'last_active' | 'spend' | 'joined' | 'leases' | 'sms';
 
-function Users() {
+function Users({ shops }: { shops?: AdminShopItem[] }) {
   useTitle(L('用户', 'Users'));
   const initial = useQueryParam('search');
+  const shopParam = useQueryParam('shopId');
   const [term, setTerm] = useState(initial);
   const [search, setSearch] = useState(initial.trim());
+  const [shopId, setShopId] = useState<OwnlineAdminShopFilter>(() => parseShopFilterParam(shopParam, 'ALL'));
   const [segment, setSegment] = useState<UserSegment>('all');
   const [sort, setSort] = useState<UserSort>('last_active');
   const [includeInternal, setIncludeInternal] = useState(false);
@@ -324,11 +409,12 @@ function Users() {
   const [notice, setNotice] = useState<string | null>(null);
   const pageSize = 50;
   useEffect(() => { setTerm(initial); setSearch(initial.trim()); setPage(1); }, [initial]);
+  useEffect(() => { setShopId(parseShopFilterParam(shopParam, 'ALL')); setPage(1); }, [shopParam]);
   useEffect(() => { const t = window.setTimeout(() => { setSearch(term.trim()); setPage(1); }, 300); return () => window.clearTimeout(t); }, [term]);
   const internal = includeInternal ? 'include' as const : 'exclude' as const;
   const users = useLoad(signal => api.adminInsightsUsers({
-    search: search || undefined, segment, sort, internal, tz: 'Asia/Shanghai', limit: pageSize, offset: (page - 1) * pageSize,
-  }, signal), [search, segment, sort, internal, page]);
+    search: search || undefined, segment, sort, internal, shopId, tz: 'Asia/Shanghai', limit: pageSize, offset: (page - 1) * pageSize,
+  }, signal), [search, segment, sort, internal, shopId, page]);
   const [grant, setGrant] = useState<{ id: string; label: string; balance: number; bonusBalance?: number } | null>(null);
   const [statusTarget, setStatusTarget] = useState<{ id: string; label: string; status: string } | null>(null);
   const [inspectUserId, setInspectUserId] = useState<string | null>(null);
@@ -367,6 +453,7 @@ function Users() {
       <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
         <Chips label={L('用户分层', 'Segment')} value={segment} onChange={v => { setSegment(v); setPage(1); }} items={segChips} />
         <span className="oc-grow" />
+        <ShopScopeSelect value={shopId} onChange={v => { setShopId(v); setPage(1); }} shops={shops} />
         <label className="ol-row" style={{ gap: 6, fontSize: 12.5, cursor: 'pointer' }}>
           <input type="checkbox" checked={includeInternal} onChange={e => { setIncludeInternal(e.target.checked); setPage(1); }} />
           {L('含内部号', 'Internal')}
@@ -401,15 +488,16 @@ function Users() {
                 </div>
               </td>
               <td style={{ fontSize: 12 }}>
-                <div className="ol-row" style={{ gap: 4 }}>
+                <div className="ol-row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                  <ShopBadge shopId={user.shopId} shopName={user.shopName} shopKind={user.shopId ? 'AGENT' : 'OFFICIAL'} />
                   {user.channels === 'both' ? <Pill tone="ok">Web+App</Pill>
                     : user.channels === 'app' ? <Pill tone="info">App</Pill>
                       : user.channels === 'web' ? <Pill tone="mute">Web</Pill>
-                        : <span className="ol-muted">—</span>}
+                        : null}
                   {user.appVersion ? <span className="oc-mono ol-muted">{user.appVersion}</span> : null}
                   {user.notifyOn === false ? <Pill tone="warn">{L('通知关', 'No notify')}</Pill> : null}
                 </div>
-                <span className="oc-cell-sub oc-mono">{user.source ?? (user.shopId ? user.shopName : '—')}</span>
+                <span className="oc-cell-sub oc-mono">{user.source ?? '—'}</span>
               </td>
               <td style={{ fontSize: 12 }}>
                 <span className="oc-cell-main oc-mono">
@@ -546,34 +634,44 @@ function adminUpstreamBadges(item: OwnlineAdminNumber) {
   return badges;
 }
 
-function Numbers({ counts, onMutate }: { counts?: Partial<Record<OwnlineNumberStatus, number>>; onMutate: () => void }) {
+function Numbers({ counts, overviewShopId, shops, onMutate }: {
+  counts?: Partial<Record<OwnlineNumberStatus, number>>;
+  overviewShopId: OwnlineAdminShopFilter;
+  shops?: AdminShopItem[];
+  onMutate: () => void;
+}) {
   useTitle(L('号码', 'Numbers'));
   const statusParam = useQueryParam('status');
   const upstreamParam = useQueryParam('upstreamHealth');
+  const shopParam = useQueryParam('shopId');
   const searchParam = useQueryParam('search');
   const initialFilter: AdminNumberFilter = upstreamParam === 'ISSUE' ? 'ISSUE' : ((statusParam as OwnlineNumberStatus) || '');
   const [filter, setFilter] = useState<AdminNumberFilter>(initialFilter);
+  const [shopId, setShopId] = useState<OwnlineAdminShopFilter>(() => parseShopFilterParam(shopParam, 'ALL'));
   const [term, setTerm] = useState(searchParam);
   const [search, setSearch] = useState(searchParam.replace(/[^\d+]/g, ''));
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => { setFilter(upstreamParam === 'ISSUE' ? 'ISSUE' : ((statusParam as OwnlineNumberStatus) || '')); }, [statusParam, upstreamParam]);
+  useEffect(() => { setShopId(parseShopFilterParam(shopParam, 'ALL')); }, [shopParam]);
   useEffect(() => { setTerm(searchParam); setSearch(searchParam.replace(/[^\d+]/g, '')); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(term.replace(/[^\d+]/g, '')), 300); return () => window.clearTimeout(t); }, [term]);
   const numbers = useCursorList((cursor, signal) => api.adminNumbers({
     status: filter && filter !== 'ISSUE' ? filter : undefined,
     upstreamHealth: filter === 'ISSUE' ? 'ISSUE' : undefined,
+    shopId,
     search,
     cursor,
-  }, signal), [filter, search]);
+  }, signal), [filter, shopId, search]);
   const [relist, setRelist] = useState<OwnlineAdminNumber | null>(null);
   const [holdTarget, setHoldTarget] = useState<OwnlineAdminNumber | null>(null);
   const [terminateTarget, setTerminateTarget] = useState<OwnlineAdminNumber | null>(null);
   const [swapTarget, setSwapTarget] = useState<OwnlineAdminNumber | null>(null);
   const [rehomeTarget, setRehomeTarget] = useState<OwnlineAdminNumber | null>(null);
-  const total = counts ? Object.values(counts).reduce((s, v) => s + (v ?? 0), 0) : undefined;
+  const scopedCounts = shopId === overviewShopId ? counts : undefined;
+  const total = scopedCounts ? Object.values(scopedCounts).reduce((s, v) => s + (v ?? 0), 0) : undefined;
   const chips = [
     { value: '' as AdminNumberFilter, label: L('全部', 'All'), count: total },
-    ...(Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({ value: s as AdminNumberFilter, label: STATUS[s].label, tone: STATUS[s].tone, count: counts?.[s] ?? 0 })),
+    ...(Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({ value: s as AdminNumberFilter, label: STATUS[s].label, tone: STATUS[s].tone, count: scopedCounts ? (scopedCounts[s] ?? 0) : undefined })),
     { value: 'ISSUE' as AdminNumberFilter, label: L('上游异常', 'Upstream issues'), tone: 'bad' as Tone },
   ];
   const items = numbers.items ?? [];
@@ -587,7 +685,7 @@ function Numbers({ counts, onMutate }: { counts?: Partial<Record<OwnlineNumberSt
       actions={<Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-admin-numbers.csv', [[L('号码', 'Numbers'), L('区号', 'Area code'), L('状态', 'Status'), L('上游健康', 'Upstream health'), L('紧急锁定', 'Manual hold'), L('店铺', 'Shops'), L('号主', 'Owner'), L('到期', 'Expires'), L('释放时间', 'Released'), L('可重新上架', 'Relist from')], ...items.map(n => [n.number, n.area, STATUS[n.status].label, n.upstreamHealth ?? (n.sourceMissing ? 'MISSING' : 'HEALTHY'), n.manualHold ? 'Y' : 'N', n.shop, n.owner ? `${n.owner.publicNo} ${n.owner.displayName}` : '', n.leaseExpiresAt, n.releasedAt, n.relistAvailableAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>} />
     {notice && <div style={{ marginBottom: 14 }}><Notice tone="good">{notice}</Notice></div>}
     <section className="oc-panel">
-      <div className="oc-toolbar"><Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={filter} onChange={setFilter} /><span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索号码', 'Search numbers')} /></div>
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}><Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={filter} onChange={setFilter} /><span className="oc-grow" /><ShopScopeSelect value={shopId} onChange={setShopId} shops={shops} /><SearchField value={term} onChange={setTerm} placeholder={L('搜索号码', 'Search numbers')} /></div>
       {numbers.error ? <div className="oc-panel-body"><ErrorBox error={numbers.error} onRetry={numbers.reload} /></div> : !numbers.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={Smartphone} title={L('没有号码', 'No numbers')} desc={L('换个状态或清空搜索。', 'Try another status or clear the search.')} /> :
         <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('号码', 'Numbers')}</th><th>{L('状态 / 上游健康', 'Status / Upstream')}</th><th>{L('店铺', 'Shops')}</th><th>{L('号主', 'Owner')}</th><th>{L('到期', 'Expires')}</th><th>{L('冷却期', 'Cooldown')}</th><th style={{ textAlign: 'right' }}>{L('操作', 'Actions')}</th></tr></thead>
           <tbody>{items.map(item => {
@@ -740,8 +838,13 @@ function SwapNumberModal({ item, onClose, onDone }: {
   }, [term]);
 
   const candidates = useLoad(
-    signal => api.adminNumbers({ status: 'AVAILABLE', upstreamHealth: 'HEALTHY', search: search || undefined }, signal),
-    [search],
+    signal => api.adminNumbers({
+      status: 'AVAILABLE',
+      upstreamHealth: 'HEALTHY',
+      shopId: item.shopId ?? undefined,
+      search: search || undefined,
+    }, signal),
+    [search, item.shopId],
   );
   const available = (candidates.data?.items ?? []).filter(n => n.id !== item.id && (!item.shopId || !n.shopId || n.shopId === item.shopId));
 
@@ -816,7 +919,7 @@ function RehomeNumberModal({ item, onClose, onDone }: { item: OwnlineAdminNumber
 }
 
 // ---------------------------------------------------------------- 订单
-function Orders() {
+function Orders({ shops }: { shops?: AdminShopItem[] }) {
   const viewParam = useQueryParam('view');
   const manualReviewParam = useQueryParam('manualReview') === '1' || useQueryParam('manualReview') === 'true';
   useEffect(() => {
@@ -825,35 +928,39 @@ function Orders() {
     }
   }, [viewParam, manualReviewParam]);
   if (viewParam === 'recharges' || manualReviewParam) return <AdminRecharges />;
-  return <LeaseOrders onRecharges={() => go('/admin/recharges')} />;
+  return <LeaseOrders shops={shops} onRecharges={() => go('/admin/recharges')} />;
 }
 
-function LeaseOrders({ onRecharges }: { onRecharges: () => void }) {
+function LeaseOrders({ shops, onRecharges }: { shops?: AdminShopItem[]; onRecharges: () => void }) {
   useTitle(L('订单', 'Orders'));
   const kindParam = useQueryParam('kind');
+  const shopParam = useQueryParam('shopId');
   const searchParam = useQueryParam('search');
   const [kind, setKind] = useState<keyof typeof KIND | ''>((kindParam as keyof typeof KIND) || '');
+  const [shopId, setShopId] = useState<OwnlineAdminShopFilter>(() => parseShopFilterParam(shopParam, 'ALL'));
   const [term, setTerm] = useState(searchParam);
   const [search, setSearch] = useState(searchParam.trim());
   useEffect(() => { setKind((kindParam as keyof typeof KIND) || ''); }, [kindParam]);
+  useEffect(() => { setShopId(parseShopFilterParam(shopParam, 'ALL')); }, [shopParam]);
   useEffect(() => { setTerm(searchParam); setSearch(searchParam.trim()); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(term.trim()), 300); return () => window.clearTimeout(t); }, [term]);
-  const orders = useCursorList((cursor, signal) => api.adminOrders({ search, kind: kind || undefined, cursor }, signal), [search, kind]);
+  const orders = useCursorList((cursor, signal) => api.adminOrders({ search, kind: kind || undefined, shopId, cursor }, signal), [search, kind, shopId]);
   const items = (orders.items ?? []).filter(o => !kind || o.kind === kind);
   const points = items.filter(o => o.status === 'COMPLETED').reduce((s, o) => s + o.points, 0);
   return <>
     <PageHead eyebrow={L('经营', 'Business')} title={L('订单', 'Orders')} lead={L('买家用余额支付的租号、续费、保号和叠加包订单。', 'Rentals, renewals, holds and SMS packs paid from buyer balances.')}
       actions={<div className="ol-row" style={{ gap: 8 }}>
-        <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-orders.csv', [[L('订单号', 'Order no.'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('金额 (USD)', 'Amount (USD)'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, (o.points / 100).toFixed(2), ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+        <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv('ownline-orders.csv', [[L('订单号', 'Order no.'), L('所属店铺', 'Shop'), L('买家', 'Buyer'), L('类型', 'Type'), L('号码', 'Numbers'), L('天数', 'Days'), L('条数', 'SMS'), L('金额 (USD)', 'Amount (USD)'), L('状态', 'Status'), L('时间', 'Time')], ...items.map(o => [o.orderNo, o.shopName ?? (o.shopKind === 'AGENT' ? L('代理店铺', 'Agent shop') : L('官方店铺', 'Official shop')), o.buyer, KIND[o.kind].label, o.number, o.planDays, o.packSize, (o.points / 100).toFixed(2), ORDER_STATUS[o.status].label, o.createdAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
         <Button variant="ghost" onClick={onRecharges}><Coins size={15} aria-hidden="true" />{L('充值记录', 'Recharge records')}</Button>
       </div>} />
     <section className="oc-panel">
-      <div className="oc-toolbar">
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
         <Chips label={L('按类型筛选', 'Filter by type')} value={kind} onChange={setKind} items={[{ value: '', label: L('全部', 'All') }, ...(Object.keys(KIND) as (keyof typeof KIND)[]).map(k => ({ value: k as keyof typeof KIND | '', label: KIND[k].label, tone: KIND[k].tone }))]} />
         <span className="oc-grow" />{orders.items && <span className="ol-muted" style={{ fontSize: 13 }}>{L(<>已加载 {items.length} 笔 · 完成 {usd(points)}</>, <>{items.length} loaded · {usd(points)} completed</>)}</span>}
+        <ShopScopeSelect value={shopId} onChange={setShopId} shops={shops} />
         <SearchField value={term} onChange={setTerm} placeholder={L('搜索订单号或号码', 'Search order no. or number')} />
       </div>
-      {orders.error ? <div className="oc-panel-body"><ErrorBox error={orders.error} onRetry={orders.reload} /></div> : !orders.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={ReceiptText} title={L('没有订单', 'No orders')} desc={search || kind ? L('换个条件试试。', 'Try different filters.') : undefined} /> : <OrderTable rows={items} />}
+      {orders.error ? <div className="oc-panel-body"><ErrorBox error={orders.error} onRetry={orders.reload} /></div> : !orders.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={ReceiptText} title={L('没有订单', 'No orders')} desc={search || kind || shopId !== 'ALL' ? L('换个条件试试。', 'Try different filters.') : undefined} /> : <OrderTable rows={items} />}
       <More list={orders} />
     </section>
   </>;

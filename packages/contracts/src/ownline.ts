@@ -373,10 +373,15 @@ export type OwnlineRechargeMockPayInput = z.infer<typeof ownlineRechargeMockPayI
 /** GET /api/ownline/recharge/records */
 export const ownlineRechargeQuerySchema = rechargeQuerySchema;
 export type OwnlineRechargeQuery = z.infer<typeof ownlineRechargeQuerySchema>;
+export const ownlineAdminShopFilterSchema = z.union([z.literal('OFFICIAL'), z.literal('ALL'), uuid]);
+export type OwnlineAdminShopFilter = z.infer<typeof ownlineAdminShopFilterSchema>;
+export const ownlineAdminShopKindSchema = z.enum(['OFFICIAL', 'AGENT']);
+export type OwnlineAdminShopKind = z.infer<typeof ownlineAdminShopKindSchema>;
 export const ownlineAdminRechargeQuerySchema = rechargeQuerySchema.extend({
   paymentMethod: ownlineRechargePaymentMethodSchema.optional(),
   channel: ownlineRechargePaymentMethodSchema.optional(),
   manualReview: z.enum(['true', 'false']).transform(value => value === 'true').optional(),
+  shopId: ownlineAdminShopFilterSchema.optional(),
 });
 export type OwnlineAdminRechargeQuery = z.infer<typeof ownlineAdminRechargeQuerySchema>;
 export const ownlineAdminRechargeResolveInputSchema = z.strictObject({
@@ -467,6 +472,9 @@ export const ownlineAdminRechargeRecordSchema = adminRechargeRecordSchema.extend
   cardFee: ownlineCardFeeSchema.nullable().optional(),
   /** Which Stripe payment method this order opened (`card` or `wechat_pay`); null for non-Stripe orders. */
   stripeMethod: ownlineStripeMethodSchema.nullable().optional(),
+  shopId: uuid.nullable().optional(),
+  shopName: z.string().nullable().optional(),
+  shopKind: ownlineAdminShopKindSchema.nullable().optional(),
 });
 export type OwnlineAdminRechargeRecord = z.infer<typeof ownlineAdminRechargeRecordSchema>;
 export const ownlineRechargeRecordsSchema = z.object({ data: z.array(ownlineRechargeRecordSchema), pagination: paginationSchema });
@@ -715,8 +723,24 @@ export type OwnlineShopShowcase = z.infer<typeof ownlineShopShowcaseSchema>;
 export const ownlineAdminOverviewQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(90).default(30),
   tz: z.string().trim().min(1).max(64).optional(),
+  shopId: ownlineAdminShopFilterSchema.default('OFFICIAL'),
 });
 export type OwnlineAdminOverviewQuery = z.input<typeof ownlineAdminOverviewQuerySchema>;
+export const ownlineAdminAgentEcosystemSchema = z.object({
+  activeShops: z.number().int().nonnegative(),
+  orders: z.number().int().nonnegative(),
+  spendPoints: z.number().int().nonnegative(),
+  rechargedPoints: z.number().int().nonnegative(),
+  rechargeCount: z.number().int().nonnegative(),
+});
+export type OwnlineAdminAgentEcosystem = z.infer<typeof ownlineAdminAgentEcosystemSchema>;
+export const ownlineAdminOrderSchema = ownlineOrderSchema.extend({
+  buyer: z.string(),
+  shopId: uuid.nullable().optional(),
+  shopName: z.string().nullable().optional(),
+  shopKind: ownlineAdminShopKindSchema.nullable().optional(),
+});
+export type OwnlineAdminOrder = z.infer<typeof ownlineAdminOrderSchema>;
 export const ownlineAdminOverviewDailySchema = z.object({
   day: z.iso.date(),
   orders: z.number().int().nonnegative(),
@@ -776,6 +800,7 @@ export type OwnlineAdminOrderKindMix = z.infer<typeof ownlineAdminOrderKindMixSc
 export const ownlineAdminOverviewSeriesSchema = z.object({
   days: z.number().int().min(1).max(90),
   tz: z.string(),
+  shopId: ownlineAdminShopFilterSchema.optional(),
   daily: z.array(ownlineAdminOverviewDailySchema),
   finance: ownlineAdminFinanceSummarySchema,
   kinds: ownlineAdminOrderKindMixSchema,
@@ -795,17 +820,20 @@ export const ownlineAdminOverviewSchema = z.object({
   }),
   numbers: z.record(ownlineNumberStatusSchema, z.number().int()),
   expiringSoon: z.number().int(), stockProcessing: z.number().int(), deliveryFailed: z.number().int(),
-  recentOrders: z.array(ownlineOrderSchema.extend({ buyer: z.string() })),
+  recentOrders: z.array(ownlineAdminOrderSchema),
   tz: z.string().optional(),
   days: z.number().int().min(1).max(90).optional(),
+  shopId: ownlineAdminShopFilterSchema.optional(),
   daily: z.array(ownlineAdminOverviewDailySchema).optional(),
   finance: ownlineAdminFinanceSummarySchema.optional(),
   kinds: ownlineAdminOrderKindMixSchema.optional(),
+  agentEcosystem: ownlineAdminAgentEcosystemSchema.optional(),
 });
 export type OwnlineAdminOverview = z.infer<typeof ownlineAdminOverviewSchema>;
 export const ownlineAdminNumbersQuerySchema = ownlinePageQuerySchema.extend({
   status: ownlineNumberStatusSchema.optional(),
   upstreamHealth: z.enum(['ISSUE', 'HEALTHY', 'MISSING', 'OFFLINE', 'EXPIRED', 'CONFLICT']).optional(),
+  shopId: ownlineAdminShopFilterSchema.optional(),
   search: z.string().trim().max(40).optional(),
 });
 export const ownlineAdminNumberSchema = z.object({
@@ -883,14 +911,21 @@ export const ownlineAdminAuditPageSchema = z.object({
   actions: z.array(z.string()),
 });
 export type OwnlineAdminAuditPage = z.infer<typeof ownlineAdminAuditPageSchema>;
-export const ownlineAdminOrdersQuerySchema = ownlinePageQuerySchema.extend({ search: z.string().trim().max(40).optional(), kind: ownlineOrderKindSchema.optional() });
-export const ownlineAdminOrdersPageSchema = page(ownlineOrderSchema.extend({ buyer: z.string() }));
+export const ownlineAdminOrdersQuerySchema = ownlinePageQuerySchema.extend({
+  search: z.string().trim().max(40).optional(),
+  kind: ownlineOrderKindSchema.optional(),
+  shopId: ownlineAdminShopFilterSchema.optional(),
+});
+export const ownlineAdminOrdersPageSchema = page(ownlineAdminOrderSchema);
 export const ownlineAdminStockOrdersSchema = z.object({ items: z.array(ownlineStockOrderSchema.extend({ agent: z.string() })) });
 export const ownlineAdminUserSchema = z.object({
   id: uuid, publicNo: z.string(), email: z.string(), displayName: z.string(), shopId: uuid.nullable(), shopName: z.string(),
   status: z.string(), balance: z.number().int(), leases: z.number().int(), createdAt: timestamp,
 });
-export const ownlineAdminUsersQuerySchema = ownlinePageQuerySchema.extend({ search: z.string().trim().max(120).optional() });
+export const ownlineAdminUsersQuerySchema = ownlinePageQuerySchema.extend({
+  search: z.string().trim().max(120).optional(),
+  shopId: ownlineAdminShopFilterSchema.optional(),
+});
 export const ownlineAdminUsersPageSchema = page(ownlineAdminUserSchema);
 /** POST /api/ownline/admin/users/:id/points-grant (Idempotency-Key) — positive bonus grant or negative clawback adjustment. */
 export const ownlinePointsGrantInputSchema = z.strictObject({
@@ -1294,6 +1329,7 @@ export const ownlineAdminInsightsUsersQuerySchema = z.strictObject({
   segment: z.enum(['all', 'active_lease', 'zero_sms_lease', 'trial_unpaid', 'has_balance', 'active_7d', 'has_app', 'expiring_soon', 'disabled']).default('all'),
   sort: z.enum(['last_active', 'spend', 'joined', 'leases', 'sms']).default('last_active'),
   internal: z.enum(['exclude', 'include']).default('exclude'),
+  shopId: ownlineAdminShopFilterSchema.optional(),
   tz: analyticsTzSchema,
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).max(10000).default(0),
@@ -1363,6 +1399,7 @@ export const ownlineAnalyticsInsightsQuerySchema = z.strictObject({
   cohortBy: z.enum(['signup', 'first_order', 'app_install']).default('signup'),
   metric: z.enum(['visit', 'business']).default('visit'),
   internal: z.enum(['exclude', 'include']).default('exclude'),
+  shopId: ownlineAdminShopFilterSchema.default('OFFICIAL'),
   tz: analyticsTzSchema,
 });
 export type OwnlineAnalyticsInsightsQuery = z.input<typeof ownlineAnalyticsInsightsQuerySchema>;
@@ -1412,6 +1449,7 @@ export const ownlineCohortPeopleQuerySchema = z.strictObject({
   dayOffset: z.coerce.number().int().refine(v => [1, 3, 7, 14, 30].includes(v), 'Invalid dayOffset'),
   state: z.enum(['retained', 'churned']).default('retained'),
   internal: z.enum(['exclude', 'include']).default('exclude'),
+  shopId: ownlineAdminShopFilterSchema.default('OFFICIAL'),
   tz: analyticsTzSchema,
 });
 export type OwnlineCohortPeopleQuery = z.input<typeof ownlineCohortPeopleQuerySchema>;

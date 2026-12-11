@@ -51,6 +51,7 @@ export function herosmsIssuableSql(serviceRef: string) {
   return `FROM ownline_herosms_numbers h
     JOIN phone_numbers n ON n.id=h.number_id
     JOIN upstream_accounts a ON a.id=n.upstream_account_id
+    JOIN shops official_shop ON official_shop.connection_id=a.id AND official_shop.site_id='ownline' AND official_shop.kind='OFFICIAL' AND official_shop.status='ACTIVE'
     WHERE h.enabled AND h.active_activation_id IS NULL
       AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold
       AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only

@@ -496,16 +496,20 @@ export class OwnlineForwarding {
           return;
         }
       }
-      const { rowCount: eligible } = await client.query(`SELECT 1 FROM users buyer JOIN shops shop
-        ON shop.id=$2 AND shop.site_id='ownline' AND shop.status='ACTIVE'
+      const { rows: [scopeCheck] } = await client.query<{ shop_status: string }>(`SELECT shop.status AS shop_status
+        FROM users buyer JOIN shops shop ON shop.id=$2 AND shop.site_id='ownline'
         WHERE buyer.id=$1 AND buyer.auth_kind='LOCAL' AND buyer.role='USER' AND buyer.account_status='ACTIVE'
           AND buyer.shop_id IS NOT DISTINCT FROM CASE WHEN shop.kind='OFFICIAL' THEN NULL::uuid ELSE shop.id END`,
       [target.user_id, target.shop_id]);
+      const shopSuspended = scopeCheck?.shop_status === 'SUSPENDED';
+      const eligible = scopeCheck?.shop_status === 'ACTIVE';
       if (!eligible || target.status !== 'ACTIVE') {
-        if (!eligible) await client.query(`UPDATE ownline_forward_targets SET status='DISABLED'
-          WHERE id=$1 AND status<>'DISABLED'`, [target.id]);
-        await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error='target_unavailable'
-          WHERE target_id=$1 AND status IN ('PENDING','RETRYING')`, [target.id]);
+        if (!eligible && !shopSuspended) {
+          await client.query(`UPDATE ownline_forward_targets SET status='DISABLED'
+            WHERE id=$1 AND status<>'DISABLED'`, [target.id]);
+        }
+        await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error=$2
+          WHERE target_id=$1 AND status IN ('PENDING','RETRYING')`, [target.id, shopSuspended ? 'shop_suspended' : 'target_unavailable']);
         return;
       }
 

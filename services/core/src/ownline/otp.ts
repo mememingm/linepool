@@ -189,6 +189,10 @@ export class OwnlineOtp {
   async create(userId: string, input: OwnlineOtpOrderInput, key: string): Promise<OwnlineOtpOrder> {
     this.requireOwnline();
     return this.db.transaction(async client => {
+      const { rows: [buyer] } = await client.query<{ id: string }>(
+        `SELECT id FROM users WHERE id=$1 AND role='USER' AND auth_kind='LOCAL' AND shop_id IS NULL AND account_status='ACTIVE' FOR UPDATE`,
+        [userId]);
+      if (!buyer) throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active official buyer account is required');
       const account = await lockPointAccount(client, userId);
       const payload = { kind: 'OTP', platformId: input.platformId, quoteVersion: input.quoteVersion };
       const { rows: [prior] } = await client.query<{ id: string; same: boolean; kind: string }>(

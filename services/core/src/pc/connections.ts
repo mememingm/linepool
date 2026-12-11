@@ -132,7 +132,7 @@ export class PcConnections {
     const search = input.search?.trim() || null;
     const searchDigits = search ? (search.replace(/\D/g, '') || null) : null;
     const soldFilter = isOwnline && input.soldOnly === 'true'
-      ? ` AND EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=r.number_id AND l.status IN ('ACTIVE','HELD'))`
+      ? ` AND EXISTS (SELECT 1 FROM ownline_leases l JOIN shops s ON s.id=l.shop_id AND s.connection_id=r.connection_id WHERE l.number_id=r.number_id AND l.status IN ('ACTIVE','HELD'))`
       : '';
     const codesFilter = input.codesOnly === 'true'
       ? (isOwnline
@@ -150,7 +150,7 @@ export class PcConnections {
         OR ($6::text IS NOT NULL AND length($6)>=2
           AND strpos(regexp_replace(COALESCE(r.normalized_payload->>'phoneNumber',''),'[^0-9]','','g'),$6)>0))${soldFilter}${codesFilter}`;
     const ownerColumn = isOwnline
-      ? `, (SELECT owner.public_no::text FROM ownline_leases l JOIN users owner ON owner.id=l.user_id
+      ? `, (SELECT owner.public_no::text FROM ownline_leases l JOIN shops s ON s.id=l.shop_id AND s.connection_id=p.connection_id JOIN users owner ON owner.id=l.user_id
           WHERE l.number_id=p.number_id AND l.status IN ('ACTIVE','HELD') LIMIT 1) AS owner_public_no`
       : '';
     const filterValues = [connection.id, user.agentId, input.numberId ?? null, connection.provider, search, searchDigits];

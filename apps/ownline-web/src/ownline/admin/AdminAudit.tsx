@@ -15,7 +15,7 @@ const TARGET_TYPES = [
   { value: 'recharge', label: L('充值', 'Recharge') },
   { value: 'herosms', label: 'HeroSMS' },
   { value: 'otp', label: 'OTP' },
-  { value: 'connection', label: L('连接', 'Connection') },
+  { value: 'PC_CONNECTION', label: L('连接', 'Connection') },
 ];
 
 function actionTone(action: string): Tone {

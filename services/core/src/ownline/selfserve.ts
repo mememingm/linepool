@@ -298,12 +298,12 @@ export class OwnlineAgentBuyers {
     const publicNo = search && /^u?\d+$/.test(search) ? search.replace(/^u/, '') : null;
     const offset = (query.page - 1) * query.pageSize;
 
-    const values: unknown[] = [shop.shopId, shop.connectionId];
+    const values: unknown[] = [shop.shopId];
     const clauses = [
       `o.product_type='OWNLINE'`,
       `o.sales_storefront_id='ownline'`,
       `o.operation_kind IN ('RENT','RENEW','HOLD_EXTEND','SMS_PACK')`,
-      `(op.shop_id=$1 OR hp.shop_id=$1 OR l.shop_id=$1 OR n.upstream_account_id=$2)`,
+      `(op.shop_id=$1 OR hp.shop_id=$1 OR l.shop_id=$1)`,
     ];
     const add = (sql: string, value: unknown) => {
       values.push(value);

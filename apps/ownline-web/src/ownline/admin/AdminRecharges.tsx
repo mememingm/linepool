@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, CreditCard, RefreshCw, Search } from 'lucide-react';
 import { formatRechargeAmount } from '@linepool/contracts';
-import type { OwnlineAdminRechargeQuery, OwnlineAdminRechargeRecord } from '@linepool/contracts/ownline';
+import type { OwnlineAdminRechargeQuery, OwnlineAdminRechargeRecord, OwnlineAdminShopFilter } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { Chips, Empty, PageHead, Pager, Pill, SkeletonRows, useQueryParam, type ChipItem } from '../console/kit';
 import { L, LOCALE } from '../i18n';
 import { usd } from '../money';
 import { RECHARGE_STATUS } from '../payment/status';
 import { Button, CopyButton, ErrorBox, Field, Modal, Notice, formatTime, go, useLoad, useTitle } from '../ui';
+import { parseShopFilterParam, ShopBadge, ShopScopeSelect } from './ShopScopeSelect';
 
 type RechargeFilter = '' | 'review' | 'SUCCEEDED' | 'PENDING' | 'STRIPE' | 'WECHAT_PAY' | 'USDT';
 const FILTERS: ChipItem<RechargeFilter>[] = [
@@ -47,25 +48,27 @@ export function AdminRecharges() {
   useTitle(title);
   const reviewParam = useQueryParam('manualReview');
   const filterParam = useQueryParam('filter');
+  const shopParam = useQueryParam('shopId');
   const initialSearch = useQueryParam('search');
   const filter = reviewParam === 'true' || reviewParam === '1' ? 'review' : FILTERS.find(item => item.value === filterParam)?.value ?? '';
+  const shopId = parseShopFilterParam(shopParam, 'ALL');
   return <>
     <PageHead title={title} />
-    <RechargeResults key={initialSearch} filter={filter} initialSearch={initialSearch} />
+    <RechargeResults key={initialSearch} filter={filter} shopId={shopId} initialSearch={initialSearch} />
   </>;
 }
 
-function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; initialSearch: string }) {
+function RechargeResults({ filter, shopId, initialSearch }: { filter: RechargeFilter; shopId: OwnlineAdminShopFilter; initialSearch: string }) {
   const [term, setTerm] = useState(initialSearch);
   const [search, setSearch] = useState(initialSearch.trim());
-  const [selection, setSelection] = useState({ filter, search, page: 1 });
+  const [selection, setSelection] = useState({ filter, shopId, search, page: 1 });
   const [selected, setSelected] = useState<OwnlineAdminRechargeRecord | null>(null);
   const [resolving, setResolving] = useState<OwnlineAdminRechargeRecord | null>(null);
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
-  const page = selection.filter === filter && selection.search === search ? selection.page : 1;
-  const queryKey = JSON.stringify([filter, search, page]);
+  const page = selection.filter === filter && selection.shopId === shopId && selection.search === search ? selection.page : 1;
+  const queryKey = JSON.stringify([filter, shopId, search, page]);
   const placeholder = L('搜索订单号、邮箱或 U 编号', 'Search order no., email or U-ID');
 
   useEffect(() => {
@@ -73,15 +76,15 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
       const next = term.trim();
       if (next !== search) {
         setSearch(next);
-        setSelection({ filter, search: next, page: 1 });
+        setSelection({ filter, shopId, search: next, page: 1 });
       }
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [filter, search, term]);
+  }, [filter, shopId, search, term]);
 
   const changeFilter = (next: RechargeFilter) => {
     if (next === filter) return;
-    setSelection({ filter: next, search, page: 1 });
+    setSelection({ filter: next, shopId, search, page: 1 });
     const params = new URLSearchParams(window.location.search);
     params.delete('filter');
     params.delete('manualReview');
@@ -90,9 +93,18 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
     go(params.size ? `/admin/recharges?${params}` : '/admin/recharges', true);
   };
 
+  const changeShop = (next: OwnlineAdminShopFilter) => {
+    if (next === shopId) return;
+    setSelection({ filter, shopId: next, search, page: 1 });
+    const params = new URLSearchParams(window.location.search);
+    if (next === 'ALL') params.delete('shopId');
+    else params.set('shopId', next);
+    go(params.size ? `/admin/recharges?${params}` : '/admin/recharges', true);
+  };
+
   const records = useLoad(async signal => {
     const query: OwnlineAdminRechargeQuery = {
-      page, pageSize: 20, search,
+      page, pageSize: 20, search, shopId,
       status: filter === 'SUCCEEDED' || filter === 'PENDING' ? filter : '',
       ...(filter === 'review' ? { manualReview: true } : {}),
       ...(filter === 'STRIPE' || filter === 'WECHAT_PAY' || filter === 'USDT' ? { paymentMethod: filter } : {}),
@@ -114,9 +126,10 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
   };
 
   return <section className="oc-panel">
-    <div className="oc-toolbar">
+    <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
       <Chips label={L('筛选充值', 'Filter recharges')} items={FILTERS} value={filter} onChange={changeFilter} />
       <span className="oc-grow" />
+      <ShopScopeSelect value={shopId} onChange={changeShop} />
       <label className="oc-search">
         <Search size={15} aria-hidden="true" />
         <input type="search" value={term} maxLength={200} onChange={event => setTerm(event.target.value)} placeholder={placeholder} aria-label={placeholder} />
@@ -131,6 +144,7 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
         <table className="ol-table">
           <thead><tr>
             <th>{L('订单号', 'Order no.')}</th>
+            <th>{L('所属店铺', 'Shop')}</th>
             <th>{L('买家', 'Buyer')}</th>
             <th>{L('通道', 'Channel')}</th>
             <th>{L('入账本金', 'Principal')}</th>
@@ -142,6 +156,7 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
           </tr></thead>
           <tbody>{result.data.map(row => <tr key={row.id} data-clickable="" onClick={() => setSelected(row)}>
             <td><Button size="sm" variant="quiet" className="oc-mono" aria-haspopup="dialog" onClick={event => { event.stopPropagation(); setSelected(row); }}>{row.orderNumber}</Button></td>
+            <td><ShopBadge shopId={row.shopId} shopName={row.shopName} shopKind={row.shopKind} /></td>
             <td><span className="oc-cell-main oc-mono">{row.publicNo ?? '—'}</span><span className="oc-cell-sub">{row.email}</span></td>
             <td>{paymentChannel(row)}</td>
             <td className="oc-mono">{usd(row.points)}</td>
@@ -161,8 +176,8 @@ function RechargeResults({ filter, initialSearch }: { filter: RechargeFilter; in
             </td>
           </tr>)}</tbody>
         </table>
-      </div> : <Empty icon={CreditCard} title={L('没有符合条件的充值记录', 'No recharge records match')} desc={filter || search ? L('请调整筛选条件。', 'Try changing the filters.') : undefined} />}
-    {result && <Pager page={result.pagination.page} pages={result.pagination.totalPages} total={result.pagination.totalItems} unit={L('笔充值', 'recharges')} onPage={next => setSelection({ filter, search, page: next })} />}
+      </div> : <Empty icon={CreditCard} title={L('没有符合条件的充值记录', 'No recharge records match')} desc={filter || search || shopId !== 'ALL' ? L('请调整筛选条件。', 'Try changing the filters.') : undefined} />}
+    {result && <Pager page={result.pagination.page} pages={result.pagination.totalPages} total={result.pagination.totalItems} unit={L('笔充值', 'recharges')} onPage={next => setSelection({ filter, shopId, search, page: next })} />}
     {selected && <RechargeDetail row={selected} onClose={() => setSelected(null)} onResolve={row => { setSelected(null); setResolving(row); }} onRequery={row => { setSelected(null); void requery(row); }} />}
     {resolving && <ResolveRechargeModal row={resolving} onClose={() => setResolving(null)} onDone={res => {
       setResolving(null);
@@ -199,6 +214,7 @@ function RechargeDetail({ row, onClose, onResolve, onRequery }: {
       <Button variant="ghost" autoFocus onClick={onClose}>{close}</Button>
     </>}>
     <dl className="ol-kv">
+      <dt>{L('所属店铺', 'Shop')}</dt><dd><ShopBadge shopId={row.shopId} shopName={row.shopName} shopKind={row.shopKind} /></dd>
       <dt>{L('买家', 'Buyer')}</dt><dd>{[row.publicNo, row.ownerName, row.email].filter(Boolean).join(' · ')}</dd>
       <dt>{L('通道', 'Channel')}</dt><dd>{paymentChannel(row)}</dd>
       <dt>{L('网关流水号', 'Gateway transaction ID')}</dt><dd className="oc-mono">{row.providerTransactionId ?? '—'} {row.providerTransactionId && <CopyButton text={row.providerTransactionId} />}</dd>

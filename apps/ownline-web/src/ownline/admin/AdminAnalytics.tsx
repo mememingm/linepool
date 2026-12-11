@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Clock, Coins, Gift, KeyRound, RefreshCw, Repeat, ShoppingBag, Smartphone, Ticket, UserPlus, Users, X } from 'lucide-react';
-import type { AnalyticsTz, OwnlineAnalyticsPeople, OwnlineAnalyticsReportData } from '@linepool/contracts/ownline';
+import type { AnalyticsTz, OwnlineAdminShopFilter, OwnlineAnalyticsPeople, OwnlineAnalyticsReportData } from '@linepool/contracts/ownline';
 import { api, errorText, OwnlineApiError } from '../api';
 import { Button, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Empty, Kpi, PageHead, Panel, Pill, Segmented, SkeletonRows, Track } from '../console/kit';
 import { L } from '../i18n';
 import { usd } from '../money';
 import { AdminUserDetailDrawer, ANALYTICS_EVENT_LABEL, foldDuplicateEvents, formatEventProps } from './AdminUserDetail';
+import { ShopScopeSelect } from './ShopScopeSelect';
 
 type Report = OwnlineAnalyticsReportData;
 type Step = Report['funnel'][number]['step'];
@@ -78,12 +79,13 @@ function InsightsView({ tz, setTz, internal, includeInternal, setIncludeInternal
   const [days, setDays] = useState<30 | 60 | 90>(30);
   const [cohortBy, setCohortBy] = useState<CohortBy>('signup');
   const [metric, setMetric] = useState<RetentionMetric>('visit');
+  const [shopId, setShopId] = useState<OwnlineAdminShopFilter>('OFFICIAL');
   const [cell, setCell] = useState<{ start: string; dayOffset: 1 | 3 | 7 | 14 | 30 } | null>(null);
-  const key = JSON.stringify({ days, cohortBy, metric, internal, tz });
+  const key = JSON.stringify({ days, cohortBy, metric, internal, shopId, tz });
   const res = useLoad(async signal => ({
     key,
-    data: await api.adminAnalyticsInsights({ days, cohortBy, metric, internal, tz }, signal),
-  }), [days, cohortBy, metric, internal, tz]);
+    data: await api.adminAnalyticsInsights({ days, cohortBy, metric, internal, shopId, tz }, signal),
+  }), [days, cohortBy, metric, internal, shopId, tz]);
   const data = res.data?.key === key ? res.data.data : undefined;
   const error = res.loading ? undefined : res.error;
 
@@ -94,7 +96,8 @@ function InsightsView({ tz, setTz, internal, includeInternal, setIncludeInternal
   return <>
     <Panel title={L('分析口径', 'Filters')} desc={L('留存矩阵按周群统计「第 N 天及之后仍有活跃」；点击任意有数据的格子可查看具体留存 / 流失用户名单。', 'Weekly cohorts showing N-day unbounded retention (active on day ≥ N). Click any cell to inspect retained or churned users.')}
       action={<Button size="sm" variant="ghost" disabled={res.loading} onClick={res.reload}><RefreshCw size={14} aria-hidden="true" />{L('刷新', 'Refresh')}</Button>}>
-      <div className="oc-toolbar" style={{ marginTop: 0, marginBottom: 0, padding: 0, border: 0 }}>
+      <div className="oc-toolbar" style={{ marginTop: 0, marginBottom: 0, padding: 0, border: 0, flexWrap: 'wrap', gap: 10 }}>
+        <ShopScopeSelect value={shopId} onChange={v => { setShopId(v); setCell(null); }} />
         <Segmented label={L('时间窗口', 'Window')} value={days} onChange={v => { setDays(v); setCell(null); }}
           options={[{ value: 30, label: L('近 30 天', '30d') }, { value: 60, label: L('近 60 天', '60d') }, { value: 90, label: L('近 90 天', '90d') }]} />
         <Segmented label={L('分群方式', 'Cohort')} value={cohortBy} onChange={v => { setCohortBy(v); setCell(null); }}
@@ -165,7 +168,7 @@ function InsightsView({ tz, setTz, internal, includeInternal, setIncludeInternal
           </tr>)}</tbody></table></div>}
       </Panel>
 
-      {cell ? <CohortPeoplePanel cohortBy={cohortBy} metric={metric} cohortStart={cell.start} dayOffset={cell.dayOffset} internal={internal} tz={tz}
+      {cell ? <CohortPeoplePanel cohortBy={cohortBy} metric={metric} cohortStart={cell.start} dayOffset={cell.dayOffset} internal={internal} shopId={shopId} tz={tz}
         onInspectUser={onInspectUser} onClose={() => setCell(null)} /> : null}
 
       <div className="oc-grid">
@@ -243,13 +246,13 @@ function InsightsView({ tz, setTz, internal, includeInternal, setIncludeInternal
   </>;
 }
 
-function CohortPeoplePanel({ cohortBy, metric, cohortStart, dayOffset, internal, tz, onInspectUser, onClose }: {
+function CohortPeoplePanel({ cohortBy, metric, cohortStart, dayOffset, internal, shopId, tz, onInspectUser, onClose }: {
   cohortBy: CohortBy; metric: RetentionMetric; cohortStart: string; dayOffset: 1 | 3 | 7 | 14 | 30;
-  internal: 'exclude' | 'include'; tz: AnalyticsTz; onInspectUser: (userId: string) => void; onClose: () => void;
+  internal: 'exclude' | 'include'; shopId: OwnlineAdminShopFilter; tz: AnalyticsTz; onInspectUser: (userId: string) => void; onClose: () => void;
 }) {
   const [state, setState] = useState<'retained' | 'churned'>('retained');
-  const list = useLoad(signal => api.adminCohortPeople({ cohortBy, metric, cohortStart, dayOffset, state, internal, tz }, signal),
-    [cohortBy, metric, cohortStart, dayOffset, state, internal, tz]);
+  const list = useLoad(signal => api.adminCohortPeople({ cohortBy, metric, cohortStart, dayOffset, state, internal, shopId, tz }, signal),
+    [cohortBy, metric, cohortStart, dayOffset, state, internal, shopId, tz]);
 
   return <Panel title={L(`${cohortStart} 周群 · D${dayOffset}+ ${state === 'retained' ? '留存名单' : '流失名单'}`, `${cohortStart} cohort · D${dayOffset}+ ${state}`)}
     action={<div className="ol-row" style={{ gap: 8 }}>

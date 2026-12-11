@@ -6,6 +6,7 @@ import { Button, formatPhone, formatTime, useLoad } from '../ui';
 import { Empty, Kpi, Panel, Pill, SkeletonRows, Track, type Tone } from '../console/kit';
 import { L } from '../i18n';
 import { usd } from '../money';
+import { ShopBadge } from './ShopScopeSelect';
 
 export const ANALYTICS_EVENT_LABEL: Record<string, [string, string]> = {
   page_view: ['浏览', 'Viewed'], cta_click: ['点击', 'Clicked'], area_select: ['选区号', 'Picked area'],
@@ -104,6 +105,7 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', refreshKey
         <div>
           <div className="ol-row" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <h2 style={{ margin: 0, fontSize: 20 }}>{u ? `${u.displayName} (${u.publicNo})` : L('加载用户洞察…', 'Loading user…')}</h2>
+            {u ? <ShopBadge shopId={u.shopId} shopName={u.shopName} shopKind={u.shopId ? 'AGENT' : 'OFFICIAL'} /> : null}
             {isDisabled ? <Pill tone="bad">{L('已禁用', 'Disabled')}</Pill> : null}
             {u?.internal ? <Pill tone="warn">{L('内部/测试', 'Internal')}</Pill> : null}
             {u?.channels === 'both' ? <Pill tone="ok">{L('Web + App 双端', 'Web + App')}</Pill>
@@ -112,6 +114,7 @@ export function AdminUserDetailDrawer({ userId, tz = 'Asia/Shanghai', refreshKey
           </div>
           {u ? <div className="ol-muted oc-mono" style={{ fontSize: 12, marginTop: 6, display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
             <span>{u.email}</span>
+            <span>{L('所属店铺', 'Shop')} {u.shopId ? u.shopName : L('官方店', 'Official')}</span>
             <span>{L('注册', 'Joined')} {formatTime(u.createdAt)}</span>
             {u.source ? <span>{L('来源', 'Source')} {u.source}</span> : null}
             {u.appVersion ? <span>App {u.appVersion}{u.appMaker ? ` · ${u.appMaker}` : ''}</span> : null}

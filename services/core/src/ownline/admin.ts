@@ -10,6 +10,7 @@ import {
   ownlineAdminUserStatusInputSchema, ownlineAdminUsersQuerySchema, ownlineAdminNumberSchema,
   ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
   type OwnlineAdminAuditPage, type OwnlineAdminNumber, type OwnlineAdminOverview, type OwnlineAdminOverviewSeries,
+  type OwnlineAdminShopFilter, type OwnlineAdminShopKind,
   type OwnlineNumberStatus, type OwnlineUpstreamHealth,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
@@ -50,6 +51,7 @@ type OrderRow = PageRow & {
   id: string; order_number: string; kind: 'RENT' | 'RENEW' | 'SMS_PACK' | 'HOLD_EXTEND'; fulfillment_status: string;
   number: string; lease_id: string | null; plan_days: number | null; pack_size: number | null;
   points: number; created_at: Date; expires_at: Date | null; buyer: string;
+  shop_id: string | null; shop_name: string | null; shop_kind: OwnlineAdminShopKind | null;
 };
 type DeliveryRow = PageRow & {
   provider: string; external_message_id: string; number: string; outcome: 'DELIVERED' | 'NO_LEASE' | 'RETRYING' | 'FAILED';
@@ -97,7 +99,7 @@ type NumberViewRow = {
 const ownlineNumberRows = `WITH ownline_admin_numbers AS (
   SELECT n.id,n.phone_number,substring(n.phone_number FROM 3 FOR 3) AS area,
     n.source_missing,n.resource_status,n.manual_hold,n.hold_reason,n.resource_expires_at,
-    n.upstream_account_id AS connection_id,shop.id AS shop_id,
+    n.upstream_account_id AS connection_id,shop.id AS shop_id,shop.kind AS shop_kind,
     CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN lease.id END AS lease_id,
     COALESCE(listing.listed,false) AS listed,
     (SELECT count(*)::int FROM pc_connection_issues pci WHERE pci.number_id=n.id AND pci.resolved_at IS NULL) AS open_issue_count,
@@ -207,6 +209,7 @@ function mapOrder(row: OrderRow) {
     id: row.id, orderNo: row.order_number, kind: row.kind, status, number: row.number, leaseId: row.lease_id,
     planDays: row.plan_days, packSize: row.pack_size, points: row.points, createdAt: iso(row.created_at)!,
     expiresAt: iso(row.expires_at), failureReason: null, buyer: row.buyer,
+    shopId: row.shop_id, shopName: row.shop_name, shopKind: row.shop_kind,
   };
 }
 function pageOf<T extends PageRow, V>(rows: T[], limit: number, scope: string, view: (row: T) => V) {
@@ -234,12 +237,32 @@ async function writeAudit(client: Pick<PoolClient, 'query'>, actorId: string, ac
   [actorId, action, targetId, reason, JSON.stringify(before), JSON.stringify(after)]);
 }
 
+type ShopScope = { mode: 'OFFICIAL' | 'ALL' | 'SHOP'; uuid: string | null; value: OwnlineAdminShopFilter };
+function parseShopScope(shopId: OwnlineAdminShopFilter | undefined, defaultAll = true): ShopScope {
+  const resolved: OwnlineAdminShopFilter = shopId ?? (defaultAll ? 'ALL' : 'OFFICIAL');
+  if (resolved === 'OFFICIAL') return { mode: 'OFFICIAL', uuid: null, value: 'OFFICIAL' };
+  if (resolved === 'ALL') return { mode: 'ALL', uuid: null, value: 'ALL' };
+  return { mode: 'SHOP', uuid: resolved, value: resolved };
+}
+const ORDER_SHOP_ID_EXPR = 'COALESCE(op.shop_id,hp.shop_id,ot.shop_id,l_init.shop_id,l_period.shop_id,l_pack.shop_id,u.shop_id)';
+
 @Injectable()
 export class OwnlineAdmin {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   private requireOwnline() {
     if (this.environment.siteId !== 'ownline') fail(404, 'NOT_FOUND', 'Not found');
+  }
+
+  private async validateShopScope(shopId: OwnlineAdminShopFilter | undefined, defaultAll = true): Promise<ShopScope> {
+    const scope = parseShopScope(shopId, defaultAll);
+    if (scope.mode === 'SHOP' && scope.uuid) {
+      const { rows: [shop] } = await this.db.query<{ kind: string }>(
+        'SELECT kind FROM shops WHERE id=$1 AND site_id=$2', [scope.uuid, this.environment.siteId]);
+      if (!shop) fail(404, 'SHOP_NOT_FOUND', 'Shop not found');
+      if (shop.kind === 'OFFICIAL') return { mode: 'OFFICIAL', uuid: null, value: 'OFFICIAL' };
+    }
+    return scope;
   }
 
   private async resolveTimeZone(rawTz?: string): Promise<string> {
@@ -250,14 +273,24 @@ export class OwnlineAdmin {
     return tz;
   }
 
-  private async computeSeries(client: Pick<PoolClient, 'query'>, tz: string, days: number): Promise<OwnlineAdminOverviewSeries> {
+  private async computeSeries(client: Pick<PoolClient, 'query'>, tz: string, days: number, shopScope: ShopScope): Promise<OwnlineAdminOverviewSeries> {
+    const userWalletFilter = `(
+      b.shop_mode = 'ALL'
+      OR (b.shop_mode = 'OFFICIAL' AND u.shop_id IS NULL)
+      OR (b.shop_mode = 'SHOP' AND u.shop_id = b.shop_uuid)
+    )`;
+    const rechargeWalletFilter = `(
+      b.shop_mode = 'ALL'
+      OR (b.shop_mode = 'OFFICIAL' AND u.shop_id IS NULL AND r.source_payload#>>'{ownlineRecharge,shopId}' IS NULL)
+      OR (b.shop_mode = 'SHOP' AND (u.shop_id = b.shop_uuid OR r.source_payload#>>'{ownlineRecharge,shopId}' = b.shop_uuid::text))
+    )`;
     const baseCte = `WITH params AS (
-        SELECT $1::text AS tz, $2::int AS days,
+        SELECT $1::text AS tz, $2::int AS days, $3::text AS shop_mode, $4::uuid AS shop_uuid,
           ((now() AT TIME ZONE $1)::date - ($2::int - 1)) AS start_day,
           (now() AT TIME ZONE $1)::date AS end_day
       ),
       bounds AS (
-        SELECT tz, days, start_day, end_day,
+        SELECT tz, days, shop_mode, shop_uuid, start_day, end_day,
           (start_day::timestamp AT TIME ZONE tz) AS start_ts,
           ((end_day + 1)::timestamp AT TIME ZONE tz) AS end_ts
         FROM params
@@ -285,10 +318,13 @@ export class OwnlineAdmin {
             CASE WHEN COALESCE(o.request_payload->>'kind', '') = 'TRIAL' THEN 0
               ELSE COALESCE(f.bonus_points, 0) END
           ), 0)::bigint AS bonus_spent
-        FROM orders o CROSS JOIN bounds b
+        FROM orders o
+        JOIN users u ON u.id = o.user_id
+        CROSS JOIN bounds b
         LEFT JOIN ownline_order_funding f ON f.order_id = o.id AND f.released_at IS NULL
         WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline'
           AND o.fulfillment_status = 'COMPLETED'
+          AND ${userWalletFilter}
           AND o.created_at >= b.start_ts AND o.created_at < b.end_ts
         GROUP BY 1
       ),
@@ -308,50 +344,94 @@ export class OwnlineAdmin {
             THEN (r.source_payload->'ownlineRecharge'->'cardFee'->>'feeMinor')::bigint
             ELSE 0 END
           ), 0)::bigint AS stripe_fee_minor
-        FROM recharge_orders r CROSS JOIN bounds b
+        FROM recharge_orders r
+        JOIN users u ON u.id = r.user_id
+        CROSS JOIN bounds b
         WHERE r.sales_storefront_id = 'ownline' AND r.status = 'SUCCEEDED'
+          AND ${rechargeWalletFilter}
           AND COALESCE(r.credited_at, r.paid_at, r.created_at) >= b.start_ts
           AND COALESCE(r.credited_at, r.paid_at, r.created_at) < b.end_ts
         GROUP BY 1
       ),
       bonus_grants_raw AS (
         SELECT (g.created_at AT TIME ZONE b.tz)::date AS day, g.points::bigint AS points
-        FROM ownline_campaign_grants g CROSS JOIN bounds b
-        WHERE g.created_at >= b.start_ts AND g.created_at < b.end_ts
+        FROM ownline_campaign_grants g
+        JOIN users u ON u.id = g.user_id
+        CROSS JOIN bounds b
+        WHERE ${userWalletFilter}
+          AND g.created_at >= b.start_ts AND g.created_at < b.end_ts
         UNION ALL
         SELECT (r.redeemed_at AT TIME ZONE b.tz)::date AS day, r.points::bigint AS points
-        FROM ownline_gift_redemptions r CROSS JOIN bounds b
-        WHERE r.redeemed_at >= b.start_ts AND r.redeemed_at < b.end_ts
+        FROM ownline_gift_redemptions r
+        JOIN users u ON u.id = r.user_id
+        CROSS JOIN bounds b
+        WHERE ${userWalletFilter}
+          AND r.redeemed_at >= b.start_ts AND r.redeemed_at < b.end_ts
         UNION ALL
         SELECT (COALESCE(rw.granted_at, rw.created_at) AT TIME ZONE b.tz)::date AS day, rw.points::bigint AS points
-        FROM ownline_referral_rewards rw CROSS JOIN bounds b
+        FROM ownline_referral_rewards rw
+        JOIN users u ON u.id = rw.inviter_id
+        CROSS JOIN bounds b
         WHERE rw.status = 'GRANTED'
+          AND ${userWalletFilter}
           AND COALESCE(rw.granted_at, rw.created_at) >= b.start_ts
           AND COALESCE(rw.granted_at, rw.created_at) < b.end_ts
         UNION ALL
         SELECT (l.created_at AT TIME ZONE b.tz)::date AS day, l.delta::bigint AS points
         FROM point_ledger l
-        JOIN users u ON u.id = l.user_id AND u.auth_kind = 'LOCAL' AND u.shop_id IS NULL
+        JOIN users u ON u.id = l.user_id AND u.auth_kind = 'LOCAL'
         CROSS JOIN bounds b
         WHERE l.type = 'COMPENSATION' AND l.delta > 0
+          AND ${userWalletFilter}
+          AND COALESCE(l.business_id, '') NOT LIKE 'admin_terminate_refund:%'
+          AND COALESCE(l.business_id, '') NOT LIKE 'admin-terminate-refund:%'
           AND l.created_at >= b.start_ts AND l.created_at < b.end_ts
       ),
       bonus_grants_daily AS (
         SELECT day, COALESCE(sum(points), 0)::bigint AS bonus_granted
         FROM bonus_grants_raw GROUP BY 1
       ),
-      refunded_daily AS (
+      refunded_raw AS (
         SELECT (COALESCE(f.released_at, pr.settled_at, o.created_at) AT TIME ZONE b.tz)::date AS day,
-          count(*)::int AS order_refunded_count,
-          COALESCE(sum(COALESCE(f.total_points, pr.points, o.total_points)), 0)::bigint AS order_refunded_points
-        FROM orders o CROSS JOIN bounds b
+          COALESCE(f.total_points, pr.points, o.total_points)::bigint AS points
+        FROM orders o
+        JOIN users u ON u.id = o.user_id
+        CROSS JOIN bounds b
         LEFT JOIN ownline_order_funding f ON f.order_id = o.id
         LEFT JOIN point_reservations pr ON pr.id = o.point_reservation_id
         WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline'
+          AND ${userWalletFilter}
           AND (f.released_at IS NOT NULL OR pr.status = 'RELEASED')
           AND COALESCE(f.released_at, pr.settled_at, o.created_at) >= b.start_ts
           AND COALESCE(f.released_at, pr.settled_at, o.created_at) < b.end_ts
-        GROUP BY 1
+        UNION ALL
+        SELECT (pl.created_at AT TIME ZONE b.tz)::date AS day, pl.delta::bigint AS points
+        FROM point_ledger pl
+        JOIN orders o ON o.point_reservation_id = pl.reservation_id
+        JOIN users u ON u.id = o.user_id
+        LEFT JOIN ownline_order_funding f ON f.order_id = o.id
+        CROSS JOIN bounds b
+        WHERE pl.type = 'ORDER_REFUND' AND pl.delta > 0
+          AND o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline'
+          AND ${userWalletFilter}
+          AND f.released_at IS NULL
+          AND pl.created_at >= b.start_ts AND pl.created_at < b.end_ts
+        UNION ALL
+        SELECT (pl.created_at AT TIME ZONE b.tz)::date AS day, pl.delta::bigint AS points
+        FROM point_ledger pl
+        JOIN ownline_leases l ON pl.business_id IN ('admin_terminate_refund:' || l.id::text, 'admin-terminate-refund:' || l.id::text)
+        JOIN shops s ON s.id = l.shop_id AND s.site_id = 'ownline'
+        JOIN users u ON u.id = pl.user_id
+        CROSS JOIN bounds b
+        WHERE pl.type = 'COMPENSATION' AND pl.delta > 0
+          AND (pl.business_id LIKE 'admin_terminate_refund:%' OR pl.business_id LIKE 'admin-terminate-refund:%')
+          AND ${userWalletFilter}
+          AND pl.created_at >= b.start_ts AND pl.created_at < b.end_ts
+      ),
+      refunded_daily AS (
+        SELECT day, count(*)::int AS order_refunded_count,
+          COALESCE(sum(points), 0)::bigint AS order_refunded_points
+        FROM refunded_raw GROUP BY 1
       ),
       dispute_rows AS (
         SELECT e.id, e.user_id, e.created_at,
@@ -365,12 +445,14 @@ export class OwnlineAdmin {
             ))) AS is_chargeback
         FROM point_exceptions e
         JOIN recharge_orders r ON r.id = e.recharge_order_id AND r.sales_storefront_id = 'ownline'
+        JOIN users u ON u.id = r.user_id
         CROSS JOIN bounds b
         WHERE (
             e.kind IN ('PAYMENT_CHARGEBACK', 'PAYMENT_REFUNDED')
             OR (e.kind = 'PAYMENT_STATE_AFTER_SUCCESS'
               AND lower(COALESCE(e.details->>'state', '')) IN ('chargeback', 'refunded'))
           )
+          AND ${rechargeWalletFilter}
           AND e.created_at >= b.start_ts AND e.created_at < b.end_ts
       ),
       disputes_daily AS (
@@ -381,6 +463,7 @@ export class OwnlineAdmin {
         GROUP BY 1
       )`;
 
+    const seriesParams = [tz, days, shopScope.mode, shopScope.uuid];
     const { rows: dailyRows } = await client.query<OverviewDailyRow>(`${baseCte}
       SELECT to_char(s.day, 'YYYY-MM-DD') AS day,
         COALESCE(co.orders, 0)::int AS orders,
@@ -408,12 +491,12 @@ export class OwnlineAdmin {
       LEFT JOIN bonus_grants_daily bg ON bg.day = s.day
       LEFT JOIN refunded_daily rf ON rf.day = s.day
       LEFT JOIN disputes_daily dd ON dd.day = s.day
-      ORDER BY s.day ASC`, [tz, days]);
+      ORDER BY s.day ASC`, seriesParams);
     const { rows: [disabledRow] } = await client.query<{ disabled_users: number }>(`${baseCte}
       SELECT count(DISTINCT d.user_id)::int AS disabled_users
       FROM dispute_rows d
       JOIN users u ON u.id = d.user_id AND u.account_status = 'DISABLED'
-      WHERE d.is_chargeback`, [tz, days]);
+      WHERE d.is_chargeback`, seriesParams);
 
     const finance = {
       cashRecharged: { totalPoints: 0, usdtPoints: 0, stripePoints: 0, stripeFeeMinor: 0, count: 0 },
@@ -477,45 +560,112 @@ export class OwnlineAdmin {
       };
     });
 
-    return ownlineAdminOverviewSeriesSchema.parse({ days, tz, daily, finance, kinds });
+    return ownlineAdminOverviewSeriesSchema.parse({ days, tz, shopId: shopScope.value, daily, finance, kinds });
   }
 
   async overviewSeries(rawQuery: unknown = {}): Promise<OwnlineAdminOverviewSeries> {
     this.requireOwnline();
     const query = ownlineAdminOverviewQuerySchema.parse(rawQuery ?? {});
-    const tz = await this.resolveTimeZone(query.tz);
+    const [tz, shopScope] = await Promise.all([
+      this.resolveTimeZone(query.tz),
+      this.validateShopScope(query.shopId, false),
+    ]);
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      return this.computeSeries(client, tz, query.days);
+      return this.computeSeries(client, tz, query.days, shopScope);
     });
   }
 
   async overview(rawQuery: unknown = {}): Promise<OwnlineAdminOverview> {
     this.requireOwnline();
     const query = ownlineAdminOverviewQuerySchema.parse(rawQuery ?? {});
-    const tz = await this.resolveTimeZone(query.tz);
+    const [tz, shopScope] = await Promise.all([
+      this.resolveTimeZone(query.tz),
+      this.validateShopScope(query.shopId, false),
+    ]);
     return this.db.transaction(async client => {
       await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const numberCounts = await client.query<{ status: OwnlineNumberStatus; count: number }>(`${ownlineNumberRows}
-        SELECT status,count(*)::int AS count FROM ownline_admin_numbers GROUP BY status`);
+        SELECT status,count(*)::int AS count FROM ownline_admin_numbers
+        WHERE ($1::text = 'ALL'
+          OR ($1::text = 'OFFICIAL' AND shop_kind = 'OFFICIAL')
+          OR ($1::text = 'SHOP' AND shop_id = $2::uuid))
+        GROUP BY status`, [shopScope.mode, shopScope.uuid]);
       const processingPacks = await client.query<{ count: number }>(`SELECT count(*)::int AS count
-        FROM orders WHERE product_type='OWNLINE' AND sales_storefront_id='ownline'
-          AND operation_kind='SMS_PACK' AND fulfillment_status='PROCESSING'
-          AND (created_at AT TIME ZONE $1)::date=(now() AT TIME ZONE $1)::date`, [tz]);
+        FROM orders o JOIN users u ON u.id = o.user_id
+        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'
+          AND o.operation_kind='SMS_PACK' AND o.fulfillment_status='PROCESSING'
+          AND ($2::text = 'ALL'
+            OR ($2::text = 'OFFICIAL' AND u.shop_id IS NULL)
+            OR ($2::text = 'SHOP' AND u.shop_id = $3::uuid))
+          AND (o.created_at AT TIME ZONE $1)::date=(now() AT TIME ZONE $1)::date`,
+      [tz, shopScope.mode, shopScope.uuid]);
       const extra = await client.query<{ expiring_soon: number; stock_processing: number; delivery_failed: number }>(`SELECT
-        (SELECT count(*)::int FROM ownline_leases WHERE status IN ('ACTIVE','HELD')
-          AND expires_at>now() AND expires_at<=now()+interval '3 days') AS expiring_soon,
+        (SELECT count(*)::int FROM ownline_leases l
+          JOIN shops s ON s.id = l.shop_id AND s.site_id = 'ownline'
+          WHERE l.status IN ('ACTIVE','HELD')
+            AND l.expires_at>now() AND l.expires_at<=now()+interval '3 days'
+            AND ($1::text = 'ALL'
+              OR ($1::text = 'OFFICIAL' AND s.kind = 'OFFICIAL')
+              OR ($1::text = 'SHOP' AND l.shop_id = $2::uuid))) AS expiring_soon,
         (SELECT count(*)::int FROM ownline_stock_orders WHERE status IN ('SUBMITTED','PROCESSING')) AS stock_processing,
-        (SELECT count(*)::int FROM ownline_delivery_attempts WHERE status='FAILED') AS delivery_failed`);
+        (SELECT count(*)::int FROM ownline_delivery_attempts a
+          LEFT JOIN shops s ON s.connection_id = a.connection_id AND s.site_id = 'ownline' AND s.status = 'ACTIVE'
+          WHERE a.status='FAILED'
+            AND ($1::text = 'ALL'
+              OR ($1::text = 'OFFICIAL' AND s.kind = 'OFFICIAL')
+              OR ($1::text = 'SHOP' AND s.id = $2::uuid))) AS delivery_failed`,
+      [shopScope.mode, shopScope.uuid]);
       const recent = await client.query<OrderRow>(`${this.orderSelect()}
         WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind IN ('RENT','RENEW','SMS_PACK','HOLD_EXTEND')
-        ORDER BY o.created_at DESC,o.id ASC LIMIT 6`);
-      const series = await this.computeSeries(client, tz, query.days);
+          AND ($1::text = 'ALL'
+            OR ($1::text = 'OFFICIAL' AND (s.kind = 'OFFICIAL' OR ${ORDER_SHOP_ID_EXPR} IS NULL))
+            OR ($1::text = 'SHOP' AND ${ORDER_SHOP_ID_EXPR} = $2::uuid))
+        ORDER BY o.created_at DESC,o.id ASC LIMIT 6`, [shopScope.mode, shopScope.uuid]);
+      const ecoRes = await client.query<{
+        active_shops: number; orders: number; spend_points: string | number;
+        recharge_count: number; recharged_points: string | number;
+      }>(`WITH bounds AS (
+          SELECT
+            (((now() AT TIME ZONE $1)::date - ($2::int - 1))::timestamp AT TIME ZONE $1) AS start_ts,
+            (((now() AT TIME ZONE $1)::date + 1)::timestamp AT TIME ZONE $1) AS end_ts
+        )
+        SELECT
+          (SELECT count(*)::int FROM shops WHERE site_id = 'ownline' AND kind = 'AGENT' AND status = 'ACTIVE') AS active_shops,
+          (SELECT count(*)::int
+            FROM orders o JOIN users u ON u.id = o.user_id CROSS JOIN bounds b
+            WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline'
+              AND o.fulfillment_status = 'COMPLETED' AND u.shop_id IS NOT NULL
+              AND o.created_at >= b.start_ts AND o.created_at < b.end_ts) AS orders,
+          (SELECT COALESCE(sum(
+              CASE WHEN COALESCE(o.request_payload->>'kind', '') = 'TRIAL' THEN 0
+                ELSE COALESCE(f.cash_points, o.total_points) END
+            ), 0)::bigint
+            FROM orders o JOIN users u ON u.id = o.user_id CROSS JOIN bounds b
+            LEFT JOIN ownline_order_funding f ON f.order_id = o.id AND f.released_at IS NULL
+            WHERE o.product_type = 'OWNLINE' AND o.sales_storefront_id = 'ownline'
+              AND o.fulfillment_status = 'COMPLETED' AND u.shop_id IS NOT NULL
+              AND o.created_at >= b.start_ts AND o.created_at < b.end_ts) AS spend_points,
+          (SELECT count(*)::int
+            FROM recharge_orders r JOIN users u ON u.id = r.user_id CROSS JOIN bounds b
+            WHERE r.sales_storefront_id = 'ownline' AND r.status = 'SUCCEEDED'
+              AND (u.shop_id IS NOT NULL OR r.source_payload#>>'{ownlineRecharge,shopId}' IS NOT NULL)
+              AND COALESCE(r.credited_at, r.paid_at, r.created_at) >= b.start_ts
+              AND COALESCE(r.credited_at, r.paid_at, r.created_at) < b.end_ts) AS recharge_count,
+          (SELECT COALESCE(sum(r.points), 0)::bigint
+            FROM recharge_orders r JOIN users u ON u.id = r.user_id CROSS JOIN bounds b
+            WHERE r.sales_storefront_id = 'ownline' AND r.status = 'SUCCEEDED'
+              AND (u.shop_id IS NOT NULL OR r.source_payload#>>'{ownlineRecharge,shopId}' IS NOT NULL)
+              AND COALESCE(r.credited_at, r.paid_at, r.created_at) >= b.start_ts
+              AND COALESCE(r.credited_at, r.paid_at, r.created_at) < b.end_ts) AS recharged_points`,
+      [tz, query.days]);
+      const series = await this.computeSeries(client, tz, query.days, shopScope);
       const numbers: Record<OwnlineNumberStatus, number> = {
         AVAILABLE: 0, LOCKED: 0, LEASED: 0, HELD: 0, PENDING: 0, UNAVAILABLE: 0,
       };
       for (const row of numberCounts.rows) numbers[row.status] = row.count;
       const stats = extra.rows[0];
+      const eco = ecoRes.rows[0];
       const todayRow = series.daily.at(-1);
       const pendingPacks = processingPacks.rows[0]?.count ?? 0;
       const result = {
@@ -537,9 +687,17 @@ export class OwnlineAdmin {
         recentOrders: recent.rows.map(row => mapOrder(row)),
         tz: series.tz,
         days: series.days,
+        shopId: shopScope.value,
         daily: series.daily,
         finance: series.finance,
         kinds: series.kinds,
+        agentEcosystem: {
+          activeShops: eco?.active_shops ?? 0,
+          orders: eco?.orders ?? 0,
+          spendPoints: toInt(eco?.spend_points),
+          rechargedPoints: toInt(eco?.recharged_points),
+          rechargeCount: eco?.recharge_count ?? 0,
+        },
       };
       return ownlineAdminOverviewSchema.parse(result);
     });
@@ -548,13 +706,14 @@ export class OwnlineAdmin {
   async users(rawQuery: unknown) {
     this.requireOwnline();
     const query = ownlineAdminUsersQuerySchema.parse(rawQuery);
+    const shopScope = await this.validateShopScope(query.shopId, true);
     const search = safeSearch(query.search);
     const publicTerm = query.search?.trim() ?? '';
     const publicSearch = /^u?\d+$/i.test(publicTerm) ? publicTerm.replace(/^u/i, '') : null;
-    const scope = `ownline-admin-users:${search ?? ''}`;
+    const scope = `ownline-admin-users:${shopScope.value}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
     const { rows } = await this.db.query<UserPageRow>(`SELECT u.id,u.public_no,u.email,u.display_name,u.account_status,u.shop_id,
-      CASE WHEN u.shop_id IS NULL THEN '官方范围' ELSE COALESCE(NULLIF(scope_profile.name,''),scope_agent.name,'店铺') END AS shop_name,
+      CASE WHEN u.shop_id IS NULL THEN '官方店铺' ELSE COALESCE(NULLIF(scope_profile.name,''),scope_agent.name,'代理店铺') END AS shop_name,
       wallet.available_points AS balance,
       (SELECT count(*)::int FROM ownline_leases lease WHERE lease.user_id=u.id AND lease.status IN ('ACTIVE','HELD')
         AND lease.hold_until>now()) AS leases,
@@ -563,11 +722,16 @@ export class OwnlineAdmin {
       LEFT JOIN shops scope_shop ON scope_shop.id=u.shop_id AND scope_shop.site_id='ownline'
       LEFT JOIN agents scope_agent ON scope_agent.id=scope_shop.agent_id
       LEFT JOIN ownline_shop_profiles scope_profile ON scope_profile.shop_id=scope_shop.id
-      WHERE u.auth_kind='LOCAL' AND ($1::text IS NULL OR strpos(lower(u.email),lower($1))>0
-        OR strpos(lower(u.display_name),lower($1))>0 OR strpos(u.id::text,lower($1))>0
-        OR ($2::text IS NOT NULL AND strpos(u.public_no::text,$2)>0))
-        AND ($3::timestamptz IS NULL OR u.created_at<$3 OR (u.created_at=$3 AND u.id>$4::uuid))
-      ORDER BY u.created_at DESC,u.id ASC LIMIT $5`, [search, publicSearch, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
+      WHERE u.auth_kind='LOCAL'
+        AND ($1::text = 'ALL'
+          OR ($1::text = 'OFFICIAL' AND u.shop_id IS NULL)
+          OR ($1::text = 'SHOP' AND u.shop_id = $2::uuid))
+        AND ($3::text IS NULL OR strpos(lower(u.email),lower($3))>0
+        OR strpos(lower(u.display_name),lower($3))>0 OR strpos(u.id::text,lower($3))>0
+        OR ($4::text IS NOT NULL AND strpos(u.public_no::text,$4)>0))
+        AND ($5::timestamptz IS NULL OR u.created_at<$5 OR (u.created_at=$5 AND u.id>$6::uuid))
+      ORDER BY u.created_at DESC,u.id ASC LIMIT $7`,
+    [shopScope.mode, shopScope.uuid, search, publicSearch, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
     return pageOf(rows, query.limit, scope, row => ({
       id: row.id, publicNo: publicNo(row.public_no), email: row.email, displayName: row.display_name,
       shopId: row.shop_id, shopName: row.shop_name,
@@ -668,8 +832,9 @@ export class OwnlineAdmin {
   async numbers(rawQuery: unknown) {
     this.requireOwnline();
     const query = ownlineAdminNumbersQuerySchema.parse(rawQuery);
+    const shopScope = await this.validateShopScope(query.shopId, true);
     const search = safeSearch(query.search);
-    const scope = `ownline-admin-numbers:${query.status ?? ''}:${query.upstreamHealth ?? ''}:${search ?? ''}`;
+    const scope = `ownline-admin-numbers:${query.status ?? ''}:${query.upstreamHealth ?? ''}:${shopScope.value}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
     const { rows } = await this.db.query<NumberPageRow>(`${ownlineNumberRows}
       SELECT ${adminNumberSelectCols}
@@ -680,9 +845,12 @@ export class OwnlineAdmin {
         AND ($3::text IS NULL
           OR ($3='ISSUE' AND number.upstream_health<>'HEALTHY')
           OR ($3<>'ISSUE' AND number.upstream_health=$3))
-        AND ($4::timestamptz IS NULL OR number.created_at<$4 OR (number.created_at=$4 AND number.id>$5::uuid))
-      ORDER BY number.created_at DESC,number.id ASC LIMIT $6`,
-    [search, query.status ?? null, query.upstreamHealth ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
+        AND ($4::text = 'ALL'
+          OR ($4::text = 'OFFICIAL' AND number.shop_kind = 'OFFICIAL')
+          OR ($4::text = 'SHOP' AND number.shop_id = $5::uuid))
+        AND ($6::timestamptz IS NULL OR number.created_at<$6 OR (number.created_at=$6 AND number.id>$7::uuid))
+      ORDER BY number.created_at DESC,number.id ASC LIMIT $8`,
+    [search, query.status ?? null, query.upstreamHealth ?? null, shopScope.mode, shopScope.uuid, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
     return pageOf(rows, query.limit, scope, numberView);
   }
 
@@ -1011,8 +1179,8 @@ export class OwnlineAdmin {
         `SELECT 1 FROM ownline_otp_orders WHERE number_id=$1 AND status='WAITING' LIMIT 1`, [numberId]);
       if (waitingOtp) fail(409, 'OTP_WAITING', 'Number currently has a waiting OTP order');
       const { rowCount: activeHero } = await client.query(
-        `SELECT 1 FROM ownline_herosms_numbers WHERE number_id=$1 AND active_activation_id IS NOT NULL LIMIT 1`, [numberId]);
-      if (activeHero) fail(409, 'HEROSMS_ACTIVE', 'Interrupt the active HeroSMS activation before re-homing this number');
+        `SELECT 1 FROM ownline_herosms_numbers WHERE number_id=$1 AND (enabled OR active_activation_id IS NOT NULL) LIMIT 1`, [numberId]);
+      if (activeHero) fail(409, 'HEROSMS_ACTIVE', 'Disable the HeroSMS pool number and finish any active activation before re-homing');
 
       await client.query("SET LOCAL ownline.admin_number_rehome='on'");
       try {
@@ -1129,23 +1297,36 @@ export class OwnlineAdmin {
 
   private orderSelect() {
     return `SELECT o.id,o.order_number,o.operation_kind AS kind,o.fulfillment_status,
-      COALESCE(n.phone_number,o.number_snapshot) AS number,COALESCE(period.lease_id,pack.lease_id,hold_plan.lease_id) AS lease_id,
+      COALESCE(n.phone_number,o.number_snapshot) AS number,COALESCE(period.lease_id,pack.lease_id,hp.lease_id,ot.lease_id,l_init.id) AS lease_id,
       CASE WHEN o.operation_kind IN ('RENT','RENEW','HOLD_EXTEND') THEN o.duration_days END AS plan_days,
-      pack.size AS pack_size,o.total_points AS points,o.created_at,COALESCE(period.ends_at,hold_plan.hold_until) AS expires_at,
+      pack.size AS pack_size,o.total_points AS points,o.created_at,COALESCE(period.ends_at,hp.hold_until) AS expires_at,
       COALESCE(NULLIF(u.display_name,''),u.email) AS buyer,
+      ${ORDER_SHOP_ID_EXPR} AS shop_id,
+      CASE WHEN s.kind='OFFICIAL' OR ${ORDER_SHOP_ID_EXPR} IS NULL THEN '官方店铺'
+        ELSE COALESCE(NULLIF(sp.name,''),sa.name,'代理店铺') END AS shop_name,
+      CASE WHEN s.kind='AGENT' THEN 'AGENT' ELSE 'OFFICIAL' END AS shop_kind,
       to_char(o.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
       FROM orders o JOIN users u ON u.id=o.user_id
       LEFT JOIN phone_numbers n ON n.id=o.target_number_id
+      LEFT JOIN ownline_order_plans op ON op.order_id=o.id
+      LEFT JOIN ownline_order_hold_plans hp ON hp.order_id=o.id
+      LEFT JOIN ownline_order_terms ot ON ot.order_id=o.id
       LEFT JOIN ownline_lease_periods period ON period.order_id=o.id
       LEFT JOIN ownline_sms_packs pack ON pack.order_id=o.id
-      LEFT JOIN ownline_order_hold_plans hold_plan ON hold_plan.order_id=o.id`;
+      LEFT JOIN ownline_leases l_init ON l_init.initial_order_id=o.id
+      LEFT JOIN ownline_leases l_period ON l_period.id=period.lease_id
+      LEFT JOIN ownline_leases l_pack ON l_pack.id=pack.lease_id
+      LEFT JOIN shops s ON s.id=${ORDER_SHOP_ID_EXPR} AND s.site_id='ownline'
+      LEFT JOIN ownline_shop_profiles sp ON sp.shop_id=s.id
+      LEFT JOIN agents sa ON sa.id=s.agent_id`;
   }
 
   async orders(rawQuery: unknown) {
     this.requireOwnline();
     const query = ownlineAdminOrdersQuerySchema.parse(rawQuery);
+    const shopScope = await this.validateShopScope(query.shopId, true);
     const search = safeSearch(query.search);
-    const scope = `ownline-admin-orders:${query.kind ?? ''}:${search ?? ''}`;
+    const scope = `ownline-admin-orders:${query.kind ?? ''}:${shopScope.value}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, uuidSchema);
     const { rows } = await this.db.query<OrderRow>(`${this.orderSelect()}
       WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind IN ('RENT','RENEW','SMS_PACK','HOLD_EXTEND')
@@ -1154,9 +1335,12 @@ export class OwnlineAdmin {
           OR strpos(lower(u.display_name),lower($1))>0 OR strpos(lower(u.email),lower($1))>0
           OR strpos(o.id::text,lower($1))>0)
         AND ($2::text IS NULL OR o.operation_kind=$2)
-        AND ($3::timestamptz IS NULL OR o.created_at<$3 OR (o.created_at=$3 AND o.id>$4::uuid))
-      ORDER BY o.created_at DESC,o.id ASC LIMIT $5`,
-    [search, query.kind ?? null, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
+        AND ($3::text = 'ALL'
+          OR ($3::text = 'OFFICIAL' AND (s.kind = 'OFFICIAL' OR ${ORDER_SHOP_ID_EXPR} IS NULL))
+          OR ($3::text = 'SHOP' AND ${ORDER_SHOP_ID_EXPR} = $4::uuid))
+        AND ($5::timestamptz IS NULL OR o.created_at<$5 OR (o.created_at=$5 AND o.id>$6::uuid))
+      ORDER BY o.created_at DESC,o.id ASC LIMIT $7`,
+    [search, query.kind ?? null, shopScope.mode, shopScope.uuid, cursor?.time ?? null, cursor?.id ?? null, query.limit + 1]);
     return pageOf(rows, query.limit, scope, mapOrder);
   }
 
