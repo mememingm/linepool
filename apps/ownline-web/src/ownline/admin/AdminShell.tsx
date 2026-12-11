@@ -124,7 +124,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
     '/admin/numbers': <Numbers counts={o?.numbers} overviewShopId={overviewShopId} shops={shopItems} onMutate={overview.reload} />,
     '/admin/orders': <Orders shops={shopItems} />,
     '/admin/recharges': <AdminRecharges />,
-    '/admin/shops': <Shops onMutate={shopsLoad.reload} />,
+    '/admin/shops': <Shops hasActiveOfficial={shopItems.some(s => s.kind === 'OFFICIAL' && s.status === 'ACTIVE')} onMutate={shopsLoad.reload} />,
     '/admin/official-pricing': <AdminOfficialPricing />,
     '/admin/connections': <Connections />,
     '/admin/deliveries': <Deliveries />,
@@ -989,7 +989,7 @@ function shopStorefrontUrl(host: string) {
   return url.toString();
 }
 
-function Shops({ onMutate }: { onMutate?: () => void }) {
+function Shops({ hasActiveOfficial, onMutate }: { hasActiveOfficial?: boolean; onMutate?: () => void }) {
   useTitle(L('店铺', 'Shops'));
   const [statusFilter, setStatusFilter] = useState<'' | 'ACTIVE' | 'SUSPENDED'>('');
   const [kindFilter, setKindFilter] = useState<'' | 'OFFICIAL' | 'AGENT'>('');
@@ -1111,10 +1111,10 @@ function Shops({ onMutate }: { onMutate?: () => void }) {
               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
                 <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                   <Button size="sm" variant="ghost" onClick={() => setInspectShopId(shop.id)}>{L('360° 详情', '360°')}</Button>
-                  {shop.status === 'ACTIVE' && shop.kind === 'AGENT' && <Button size="sm" variant="quiet" onClick={() => setOfficial({ id: shop.id, name: displayName })}>{L('设为官方店', 'Official')}</Button>}
+                  {shop.status === 'ACTIVE' && shop.kind === 'AGENT' && !hasActiveOfficial && <Button size="sm" variant="quiet" onClick={() => setOfficial({ id: shop.id, name: displayName })}>{L('设为官方店', 'Official')}</Button>}
                   {shop.status === 'ACTIVE' && shop.kind === 'OFFICIAL' && <Button size="sm" variant="quiet" onClick={() => setHoldShop({ id: shop.id, name: displayName })}>{L('保号价格', 'Hold prices')}</Button>}
                   {shop.status === 'ACTIVE' ? <Button size="sm" variant="quiet" onClick={() => setSuspend({ id: shop.id, name: displayName })}>{L('停用', 'Suspend')}</Button>
-                    : <Button size="sm" variant="primary" onClick={() => setUnsuspend({ id: shop.id, name: displayName })}><PlayCircle size={13} aria-hidden="true" />{L('恢复', 'Unsuspend')}</Button>}
+                    : !(shop.kind === 'OFFICIAL' && hasActiveOfficial) ? <Button size="sm" variant="primary" onClick={() => setUnsuspend({ id: shop.id, name: displayName })}><PlayCircle size={13} aria-hidden="true" />{L('恢复', 'Unsuspend')}</Button> : null}
                 </div>
               </td>
             </tr>;
@@ -1127,7 +1127,7 @@ function Shops({ onMutate }: { onMutate?: () => void }) {
       onClose={() => setInspectShopId(null)}
       onSuspend={target => setSuspend(target)}
       onUnsuspend={target => setUnsuspend(target)}
-      onMakeOfficial={target => setOfficial(target)}
+      onMakeOfficial={hasActiveOfficial ? undefined : target => setOfficial(target)}
       onHoldPrices={target => setHoldShop(target)}
     />}
     {opening && shops.data && <OpenShopModal agents={shops.data.agents} onClose={() => setOpening(false)} onDone={() => { setOpening(false); afterMutate(); }} />}

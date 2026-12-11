@@ -249,6 +249,12 @@ export class OwnlineShops {
           FROM pc_connection_issues
           WHERE resolved_at IS NULL
           GROUP BY connection_id
+        ),
+        current_shops AS (
+          SELECT DISTINCT ON (s.agent_id) s.id
+          FROM shops s
+          WHERE s.site_id='ownline'
+          ORDER BY s.agent_id, (s.status='ACTIVE') DESC, COALESCE(s.suspended_at, s.created_at) DESC, s.created_at DESC, s.id DESC
         )
         SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
           COALESCE(counts.available,0)::int AS available, sh.created_at, sh.connection_id,
@@ -263,6 +269,7 @@ export class OwnlineShops {
           ua.problem AS connection_problem,
           COALESCE(ic.open_issue_count,0)::int AS open_issue_count
         FROM shops sh
+        JOIN current_shops cs ON cs.id=sh.id
         JOIN agents g ON g.id=sh.agent_id
         LEFT JOIN upstream_accounts ua ON ua.id=sh.connection_id
         LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
