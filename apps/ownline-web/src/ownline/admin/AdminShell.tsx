@@ -708,10 +708,7 @@ function Numbers({ counts, overviewShopId, shops, onMutate }: {
               </td>
               <td>
                 {item.shop ? (
-                  <div className="ol-row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                    <ShopBadge shopId={item.shopId} shopName={item.shop} shopKind={item.shopKind} />
-                    {item.shopStatus === 'SUSPENDED' ? <Pill tone="warn">{L('已停用', 'Suspended')}</Pill> : null}
-                  </div>
+                  <ShopBadge shopId={item.shopId} shopName={item.shop} shopKind={item.shopKind} shopStatus={item.shopStatus} />
                 ) : <span className="ol-muted">{L('未绑店铺', 'Unassigned')}</span>}
               </td>
               <td>{item.owner ? <><span className="oc-cell-main" style={{ fontWeight: 500 }}>{item.owner.displayName}</span><span className="oc-cell-sub oc-mono">{item.owner.publicNo}</span></> : <span className="ol-muted">—</span>}</td>

@@ -95,6 +95,7 @@ export const ownlineAdminSmsSchema = z.object({
   shopId: uuid.nullable().optional(),
   shopName: z.string().nullable().optional(),
   shopKind: z.enum(['OFFICIAL', 'AGENT']).nullable().optional(),
+  shopStatus: z.string().nullable().optional(),
 });
 export type OwnlineAdminSms = z.infer<typeof ownlineAdminSmsSchema>;
 export const ownlineAdminSmsPageSchema = z.object({

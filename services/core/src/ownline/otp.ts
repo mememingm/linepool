@@ -434,13 +434,14 @@ export class OwnlineOtp {
       id: string; received_at: Date; number: string; sender: string | null; body: string | null; code: string | null;
       usage: 'LEASE' | 'HEROSMS' | 'NONE'; buyer_public_no: string | null; buyer_email: string | null;
       hs_service: string | null; hs_activation: string | null;
-      shop_id: string | null; shop_kind: OwnlineAdminShopKind | null; shop_name: string | null; cursor_time: string;
+      shop_id: string | null; shop_kind: OwnlineAdminShopKind | null; shop_status: string | null; shop_name: string | null; cursor_time: string;
     }>(`SELECT * FROM (SELECT m.id,m.received_at,n.phone_number AS number,m.sender,m.body,m.code,
         CASE WHEN hs.id IS NOT NULL OR hn.number_id IS NOT NULL THEN 'HEROSMS' WHEN d.lease_id IS NOT NULL THEN 'LEASE' ELSE 'NONE' END AS usage,
         u.public_no::text AS buyer_public_no,u.email AS buyer_email,act.service AS hs_service,act.id::text AS hs_activation,
-        eff_shop.id AS shop_id,eff_shop.kind AS shop_kind,
+        eff_shop.id AS shop_id,eff_shop.kind AS shop_kind,eff_shop.status AS shop_status,
         CASE WHEN eff_shop.id IS NULL THEN NULL
-          WHEN eff_shop.kind='OFFICIAL' THEN '官方店铺'
+          WHEN eff_shop.kind='OFFICIAL' AND eff_shop.status='ACTIVE' THEN '官方店铺'
+          WHEN eff_shop.kind='OFFICIAL' THEN COALESCE(NULLIF(eff_agent.name,''),'旧官方店')
           ELSE COALESCE(NULLIF(eff_profile.name,''),eff_agent.name,'代理店铺') END AS shop_name,
         to_char(m.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
       FROM ownline_messages m
@@ -464,7 +465,7 @@ export class OwnlineOtp {
       WHERE ($3::timestamptz IS NULL OR (m.received_at,m.id)<($3::timestamptz,$4::uuid))
         AND (NOT $6::boolean OR m.code IS NOT NULL)
         AND ($9::text = 'ALL'
-          OR ($9::text = 'OFFICIAL' AND eff_shop.kind = 'OFFICIAL')
+          OR ($9::text = 'OFFICIAL' AND eff_shop.kind = 'OFFICIAL' AND (eff_shop.status = 'ACTIVE' OR l.shop_id IS NOT NULL))
           OR ($9::text = 'AGENTS' AND eff_shop.kind = 'AGENT')
           OR ($9::text = 'SHOP' AND eff_shop.id = $10::uuid))
         AND ($2::text IS NULL OR strpos(lower(COALESCE(m.sender,'')),$2)>0 OR lower(m.code)=$2
@@ -494,7 +495,7 @@ export class OwnlineOtp {
       LEFT JOIN shops eff_shop ON eff_shop.id=COALESCE(l.shop_id,num_shop.id) AND eff_shop.site_id='ownline'
       WHERE m.received_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'
         AND ($1::text = 'ALL'
-          OR ($1::text = 'OFFICIAL' AND eff_shop.kind = 'OFFICIAL')
+          OR ($1::text = 'OFFICIAL' AND eff_shop.kind = 'OFFICIAL' AND (eff_shop.status = 'ACTIVE' OR l.shop_id IS NOT NULL))
           OR ($1::text = 'AGENTS' AND eff_shop.kind = 'AGENT')
           OR ($1::text = 'SHOP' AND eff_shop.id = $2::uuid))`,
       [shopMode, shopUuid]);
@@ -504,7 +505,7 @@ export class OwnlineOtp {
         body: row.body ?? null, code: row.code ?? null, usage: row.usage,
         buyer: row.buyer_public_no === null ? null : { publicNo: `U${row.buyer_public_no}`, email: row.buyer_email ?? '' },
         herosms: row.hs_activation === null ? null : { activationId: row.hs_activation, service: row.hs_service ?? '' },
-        shopId: row.shop_id, shopName: row.shop_name, shopKind: row.shop_kind,
+        shopId: row.shop_id, shopName: row.shop_name, shopKind: row.shop_kind, shopStatus: row.shop_status,
       })),
       nextCursor: hasMore && last ? encodeCursor({ createdAt: last.cursor_time, id: last.id }) : null,
       today: today ?? { total: 0, codes: 0, lease: 0, herosms: 0 },

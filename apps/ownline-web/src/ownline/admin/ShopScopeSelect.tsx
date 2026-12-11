@@ -59,14 +59,32 @@ export function ShopScopeSelect({ value, onChange, shops, label }: {
   );
 }
 
-export function ShopBadge({ shopId, shopName, shopKind }: {
+export function ShopBadge({ shopId, shopName, shopKind, shopStatus }: {
   shopId?: string | null;
   shopName?: string | null;
   shopKind?: OwnlineAdminShopKind | null;
+  shopStatus?: string | null;
 }) {
   const isOfficial = shopKind === 'OFFICIAL' || (!shopKind && !shopId);
+  const isSuspended = shopStatus === 'SUSPENDED';
+  if (isOfficial && isSuspended) {
+    return (
+      <span className="ol-row" style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+        <Pill tone="mute">{shopName ? L(`旧官方 · ${shopName}`, `Former official · ${shopName}`) : L('旧官方店', 'Former official')}</Pill>
+        <Pill tone="warn">{L('已停用', 'Suspended')}</Pill>
+      </span>
+    );
+  }
   if (isOfficial) {
     return <Pill tone="seal">{L('官方店', 'Official')}</Pill>;
+  }
+  if (isSuspended) {
+    return (
+      <span className="ol-row" style={{ display: 'inline-flex', gap: 6, flexWrap: 'wrap' }}>
+        <Pill tone="info">{shopName || L('代理店', 'Agent')}</Pill>
+        <Pill tone="warn">{L('已停用', 'Suspended')}</Pill>
+      </span>
+    );
   }
   return <Pill tone="info">{shopName || L('代理店', 'Agent')}</Pill>;
 }

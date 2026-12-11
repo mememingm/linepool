@@ -128,7 +128,8 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
       ELSE 'UNAVAILABLE'
     END AS status,
     CASE WHEN shop.id IS NULL THEN NULL
-      WHEN shop.kind='OFFICIAL' THEN '官方店铺'
+      WHEN shop.kind='OFFICIAL' AND shop.status='ACTIVE' THEN '官方店铺'
+      WHEN shop.kind='OFFICIAL' THEN COALESCE(NULLIF(agent.name,''),'旧官方店')
       ELSE COALESCE(NULLIF(profile.name,''),agent.name) END AS shop,
     CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN owner.public_no END AS owner_public_no,
     CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN owner.display_name END AS owner_display_name,
@@ -599,7 +600,7 @@ export class OwnlineAdmin {
       const numberCounts = await client.query<{ status: OwnlineNumberStatus; count: number }>(`${ownlineNumberRows}
         SELECT status,count(*)::int AS count FROM ownline_admin_numbers
         WHERE ($1::text = 'ALL'
-          OR ($1::text = 'OFFICIAL' AND shop_kind = 'OFFICIAL')
+          OR ($1::text = 'OFFICIAL' AND shop_kind = 'OFFICIAL' AND shop_status = 'ACTIVE')
           OR ($1::text = 'AGENTS' AND shop_kind = 'AGENT')
           OR ($1::text = 'SHOP' AND shop_id = $2::uuid))
         GROUP BY status`, [shopScope.mode, shopScope.uuid]);
@@ -625,13 +626,13 @@ export class OwnlineAdmin {
         (SELECT count(*)::int FROM ownline_stock_orders WHERE status IN ('SUBMITTED','PROCESSING')) AS stock_processing,
         (SELECT count(*)::int FROM ownline_delivery_attempts a
           LEFT JOIN LATERAL (
-            SELECT s.id, s.kind FROM shops s
+            SELECT s.id, s.kind, s.status FROM shops s
             WHERE s.connection_id = a.connection_id AND s.site_id = 'ownline'
             ORDER BY (s.status = 'ACTIVE') DESC, COALESCE(s.suspended_at, s.created_at) DESC, s.created_at DESC, s.id DESC LIMIT 1
           ) s ON true
           WHERE a.status='FAILED'
             AND ($1::text = 'ALL'
-              OR ($1::text = 'OFFICIAL' AND s.kind = 'OFFICIAL')
+              OR ($1::text = 'OFFICIAL' AND s.kind = 'OFFICIAL' AND s.status = 'ACTIVE')
               OR ($1::text = 'AGENTS' AND s.kind = 'AGENT')
               OR ($1::text = 'SHOP' AND s.id = $2::uuid))) AS delivery_failed`,
       [shopScope.mode, shopScope.uuid]);
@@ -867,7 +868,7 @@ export class OwnlineAdmin {
           OR ($3='ISSUE' AND number.upstream_health<>'HEALTHY')
           OR ($3<>'ISSUE' AND number.upstream_health=$3))
         AND ($4::text = 'ALL'
-          OR ($4::text = 'OFFICIAL' AND number.shop_kind = 'OFFICIAL')
+          OR ($4::text = 'OFFICIAL' AND number.shop_kind = 'OFFICIAL' AND number.shop_status = 'ACTIVE')
           OR ($4::text = 'AGENTS' AND number.shop_kind = 'AGENT')
           OR ($4::text = 'SHOP' AND number.shop_id = $5::uuid))
         AND ($6::timestamptz IS NULL OR number.created_at<$6 OR (number.created_at=$6 AND number.id>$7::uuid))

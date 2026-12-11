@@ -362,7 +362,7 @@ function OtpMessages({ initialSearch, initialShopId, shops }: { initialSearch: s
           <thead><tr><th>{L('时间', 'Time')}</th><th>{L('店铺', 'Shop')}</th><th>{L('号码', 'Number')}</th><th>{L('用途', 'Use')}</th><th>{L('验证码', 'Code')}</th><th>{L('发件人', 'Sender')}</th><th>{L('内容', 'Text')}</th></tr></thead>
           <tbody>{items.map(message => <tr key={message.id}>
             <td title={formatTime(message.receivedAt)}>{ago(message.receivedAt)}</td>
-            <td>{message.shopName || message.shopKind ? <ShopBadge shopId={message.shopId} shopName={message.shopName} shopKind={message.shopKind} /> : <span className="ol-muted">—</span>}</td>
+            <td>{message.shopName || message.shopKind ? <ShopBadge shopId={message.shopId} shopName={message.shopName} shopKind={message.shopKind} shopStatus={message.shopStatus} /> : <span className="ol-muted">—</span>}</td>
             <td className="oc-num">{formatPhone(message.number)}</td>
             <td><Dot tone={SMS_USAGE[message.usage].tone}>{SMS_USAGE[message.usage].label}</Dot>{message.buyer ? <span className="oc-cell-sub"><a href={`/admin/users?search=${encodeURIComponent(message.buyer.publicNo)}`}>{message.buyer.publicNo}</a> {message.buyer.email}</span> : message.herosms ? <span className="oc-cell-sub">#{message.herosms.activationId} {message.herosms.service}</span> : null}</td>
             <td><OtpCode code={message.code} /></td>
