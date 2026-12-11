@@ -451,7 +451,7 @@ export class OwnlineOtp {
       LEFT JOIN LATERAL (
         SELECT s.id FROM shops s
         WHERE s.connection_id=n.upstream_account_id AND s.site_id='ownline'
-        ORDER BY (s.status='ACTIVE') DESC,s.updated_at DESC,s.created_at DESC
+        ORDER BY (s.status='ACTIVE') DESC,COALESCE(s.suspended_at,s.created_at) DESC,s.created_at DESC,s.id DESC
         LIMIT 1
       ) num_shop ON true
       LEFT JOIN shops eff_shop ON eff_shop.id=COALESCE(l.shop_id,num_shop.id) AND eff_shop.site_id='ownline'
@@ -488,7 +488,7 @@ export class OwnlineOtp {
       LEFT JOIN LATERAL (
         SELECT s.id FROM shops s
         WHERE s.connection_id=n.upstream_account_id AND s.site_id='ownline'
-        ORDER BY (s.status='ACTIVE') DESC,s.updated_at DESC,s.created_at DESC
+        ORDER BY (s.status='ACTIVE') DESC,COALESCE(s.suspended_at,s.created_at) DESC,s.created_at DESC,s.id DESC
         LIMIT 1
       ) num_shop ON true
       LEFT JOIN shops eff_shop ON eff_shop.id=COALESCE(l.shop_id,num_shop.id) AND eff_shop.site_id='ownline'

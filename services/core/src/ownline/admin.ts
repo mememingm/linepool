@@ -141,7 +141,7 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
     SELECT s.id,s.kind,s.status,s.agent_id
     FROM shops s
     WHERE s.connection_id=account.id AND s.site_id='ownline'
-    ORDER BY (s.status='ACTIVE') DESC,s.updated_at DESC,s.created_at DESC
+    ORDER BY (s.status='ACTIVE') DESC,COALESCE(s.suspended_at,s.created_at) DESC,s.created_at DESC,s.id DESC
     LIMIT 1
   ) shop ON true
   LEFT JOIN ownline_number_listings listing ON listing.number_id=n.id AND listing.shop_id=shop.id
@@ -627,7 +627,7 @@ export class OwnlineAdmin {
           LEFT JOIN LATERAL (
             SELECT s.id, s.kind FROM shops s
             WHERE s.connection_id = a.connection_id AND s.site_id = 'ownline'
-            ORDER BY (s.status = 'ACTIVE') DESC, s.updated_at DESC, s.created_at DESC LIMIT 1
+            ORDER BY (s.status = 'ACTIVE') DESC, COALESCE(s.suspended_at, s.created_at) DESC, s.created_at DESC, s.id DESC LIMIT 1
           ) s ON true
           WHERE a.status='FAILED'
             AND ($1::text = 'ALL'
