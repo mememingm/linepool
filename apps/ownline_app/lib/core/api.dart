@@ -271,6 +271,18 @@ class Api {
     return (d['resendAfterSeconds'] as num?)?.toInt() ?? 60;
   }
 
+  /// Sends a 6-digit email sign-in code (works for both existing buyers and new accounts).
+  Future<int> sendEmailSignInCode(String email) async {
+    final d = await _req('POST', '/auth/email-signin/code', body: {'email': email}) as Map;
+    return (d['resendAfterSeconds'] as num?)?.toInt() ?? 60;
+  }
+
+  Future<Map<String, dynamic>> emailSignIn({required String email, required String emailCode}) async {
+    final raw = await _req('POST', '/auth/email-signin', body: {'email': email, 'emailCode': emailCode}) as Map<String, dynamic>;
+    _bindAccount(raw);
+    return raw;
+  }
+
   Future<Map<String, dynamic>> register({required String email, required String password, required String displayName, String? emailCode}) async {
     final raw = await _req('POST', '/auth/register', body: {
       'email': email,

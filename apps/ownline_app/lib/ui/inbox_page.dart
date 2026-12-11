@@ -10,6 +10,7 @@ import '../core/areas.dart';
 import '../core/digest.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
+import '../core/track.dart';
 import 'ambient.dart';
 import 'island.dart';
 import 'messages_sheet.dart';
@@ -42,6 +43,7 @@ class _InboxPageState extends State<InboxPage> {
   Timer? _back;
   Timer? _bakeSoon;
   double _cardW = 0;
+  bool _dismissedHealth = false;
   final _cardsKey = GlobalKey();
   StreamSubscription<Arrival>? _sub;
 
@@ -273,6 +275,12 @@ class _InboxPageState extends State<InboxPage> {
                   : const SizedBox(width: double.infinity),
             ),
           ),
+          SliverToBoxAdapter(
+            child: ValueListenableBuilder<int>(
+              valueListenable: Track.healthNotifier,
+              builder: (_, _, _) => _healthBanner(),
+            ),
+          ),
           // Hidden while the splash tile is flying in to take its place (see Handoff.covering).
           SliverToBoxAdapter(
             child: ValueListenableBuilder<bool>(
@@ -308,6 +316,10 @@ class _InboxPageState extends State<InboxPage> {
                       onDemo: () => _demo(lease),
                       onRenew: () => showRenewSheet(context, s, lease),
                     ),
+                    if (_expiringSoon(lease)) ...[
+                      const SizedBox(height: 12),
+                      _expiryNudge(lease),
+                    ],
                     // With a single service the strip would only repeat the code above.
                     if (services.length > 1) ...[
                       const SizedBox(height: 28),
@@ -327,6 +339,83 @@ class _InboxPageState extends State<InboxPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  bool _expiringSoon(Lease lease) {
+    if (!lease.active || !lease.renewable) return false;
+    final left = lease.expiresAt.difference(DateTime.now());
+    return !left.isNegative && left.inHours <= 72;
+  }
+
+  Widget _expiryNudge(Lease lease) {
+    final left = lease.expiresAt.difference(DateTime.now());
+    final when = left.inHours < 24
+        ? L('${math.max(1, left.inHours)} 小时后到期', 'Expires in ${math.max(1, left.inHours)}h')
+        : L('${lease.daysLeft} 天后到期', 'Expires in ${lease.daysLeft}d');
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+      decoration: BoxDecoration(color: C.amber.withValues(alpha: .10), borderRadius: BorderRadius.circular(18)),
+      child: Row(children: [
+        Icon(Icons.schedule_rounded, size: 18, color: C.amber),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(when, style: ts(13.5, w: FontWeight.w700, c: C.ink)),
+            Text(L('提前续费或低价保号，避免号码失效', 'Renew or hold early so you keep this number'), style: ts(12, w: FontWeight.w500, c: C.muted)),
+          ]),
+        ),
+        const SizedBox(width: 8),
+        Press(
+          onTap: () => showRenewSheet(context, s, lease),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
+            child: Text(L('续费/保号', 'Renew'), style: ts(12.5, w: FontWeight.w700, c: C.onInk)),
+          ),
+        ),
+      ]),
+    );
+  }
+
+  /// Slim, dismissible prompt for active number owners whose notifications or background polling are blocked.
+  Widget _healthBanner() {
+    if (_dismissedHealth || leases.isEmpty) return const SizedBox.shrink();
+    final notifyOff = Track.notifyOn == false;
+    final batteryOff = Track.notifyOn == true && Track.batteryExempt == false;
+    if (!notifyOff && !batteryOff) return const SizedBox.shrink();
+    final text = notifyOff
+        ? L('通知未开启，切到后台可能收不到验证码提醒', 'Notifications are off — background codes won\'t alert')
+        : L('允许后台运行，防止锁屏后漏收验证码', 'Allow background running so codes arrive on time');
+    final action = notifyOff ? L('去开启', 'Enable') : L('去设置', 'Allow');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 2),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        decoration: BoxDecoration(color: C.surface, borderRadius: BorderRadius.circular(16)),
+        child: Row(children: [
+          Icon(notifyOff ? Icons.notifications_off_outlined : Icons.battery_alert_rounded, size: 17, color: C.amber),
+          const SizedBox(width: 9),
+          Expanded(child: Text(text, style: ts(12.5, w: FontWeight.w600, c: C.ink, h: 1.35))),
+          const SizedBox(width: 8),
+          Press(
+            onTap: () => notifyOff ? s.requestNotifyPermission() : s.requestBackgroundPermission(),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
+              child: Text(action, style: ts(12, w: FontWeight.w700, c: C.onInk)),
+            ),
+          ),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _dismissedHealth = true),
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Icon(Icons.close_rounded, size: 16, color: C.muted),
+            ),
+          ),
+        ]),
       ),
     );
   }

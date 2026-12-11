@@ -68,6 +68,9 @@ class _ShellState extends State<Shell> {
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
+    // During the 600 ms sign-out transition out of AnimatedSwitcher, state.user is already null;
+    // avoid rebuilding child tabs against cleared session state.
+    if (s.user == null) return const SizedBox.shrink();
     final pages = [
       InboxPage(state: s, active: _tab == 0, onBuy: () => _go(2)),
       NumbersPage(

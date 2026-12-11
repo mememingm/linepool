@@ -395,6 +395,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     await _authenticate(() => api.login(email, password), mode: 'login');
   }
 
+  Future<void> emailSignIn({required String email, required String emailCode}) async {
+    await _authenticate(() => api.emailSignIn(email: email, emailCode: emailCode), mode: 'email_code');
+  }
+
   Future<void> register({required String email, required String password, required String displayName, String? emailCode, String? invite}) async {
     await _authenticate(() async {
       if (invite != null) await api.setInvite(invite);
@@ -630,6 +634,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       }
       _backgroundSince = null;
       _background = false;
+      // Refresh notification/battery health in case the user just toggled system settings.
+      unawaited(Track.refreshHealth());
       // Copies made from a notification while the process was gone wait on the phone until now.
       unawaited(_drainNative());
       _expireMessageContent(rebuild: true);
@@ -648,13 +654,45 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Guides the user to enable notifications: first requests the Android 13+ runtime dialog once;
+  /// if already asked (or Android < 13 / OEM disabled), jumps straight to this app's system notification settings.
+  Future<void> requestNotifyPermission() async {
+    final prefs = _prefs;
+    final alreadyAsked = prefs?.getBool('askedNotify') == true;
+    if (!alreadyAsked) {
+      await prefs?.setBool('askedNotify', true);
+      final asked = await Native.askNotify();
+      Track.event('permission_prompt', {'kind': 'notify', 'asked': asked});
+      if (asked) {
+        Future.delayed(const Duration(milliseconds: 600), () => unawaited(Track.refreshHealth()));
+        return;
+      }
+    }
+    final opened = await Native.openNotifySettings();
+    Track.event('permission_prompt', {'kind': 'notify_settings', 'asked': opened});
+  }
+
+  /// Opens Android's battery-exemption prompt so OEM ROMs don't freeze background code polling.
+  Future<void> requestBackgroundPermission() async {
+    await _prefs?.setBool('askedBackground', true);
+    final asked = await Native.askBackground();
+    Track.event('permission_prompt', {'kind': 'battery', 'asked': asked});
+  }
+
   /// The user copied [l]'s number to sign up somewhere: listen for its code for [waitWindow], in the background too.
   /// The service has to start now, while the app is on screen (Android refuses to start it from the background).
   /// [demo] starts the same service for a sample code but is not a real wait: it never scopes codes or misses.
   void waitForCode(Lease l, {bool demo = false}) {
     if (user == null) return;
-    Native.askNotify();
     final prefs = _prefs;
+    if (prefs != null && prefs.getBool('askedNotify') != true) {
+      prefs.setBool('askedNotify', true);
+      unawaited(Native.askNotify().then((asked) {
+        Track.event('permission_prompt', {'kind': 'notify', 'asked': asked});
+      }));
+    } else {
+      unawaited(Native.askNotify());
+    }
     if (prefs != null && prefs.getBool('askedBackground') != true) {
       prefs.setBool('askedBackground', true);
       unawaited(Native.askBackground().then((asked) {

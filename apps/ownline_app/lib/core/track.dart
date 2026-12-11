@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -44,9 +45,11 @@ class Track {
   static Future<void> _writes = Future<void>.value();
   static final Completer<void> _ready = Completer<void>();
 
-  /// Last known health of background notifications (refreshed on every app open).
+  /// Last known health of background notifications (refreshed on every app open / settings return).
   static bool? notifyOn;
   static bool? batteryExempt;
+  static final ValueNotifier<int> healthNotifier = ValueNotifier<int>(0);
+  static String? currentScreen;
 
   /// The account whose session cookie is on the wire, if any. An event keeps the account it was captured under, so a
   /// queue left by one sign-in is never uploaded with another account's cookie.
@@ -142,9 +145,12 @@ class Track {
   /// The Api to upload through (set once it is initialised).
   static void attach(Api api) => _api = api;
 
+  static Future<void> refreshHealth() => _health();
+
   static Future<void> _health() async {
     final h = await Native.health();
     if (h == null) return;
+    final prevNotify = notifyOn, prevBattery = batteryExempt;
     notifyOn = h['notify'] as bool?;
     batteryExempt = h['battery'] as bool?;
     final m = (h['maker'] as String?)?.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]'), '');
@@ -153,6 +159,9 @@ class Track {
     if (mdl != null && mdl.isNotEmpty) model = mdl.length > 24 ? mdl.substring(0, 24) : mdl;
     final sdk = h['sdk'];
     if (sdk is int && sdk > 0) osSdk = sdk;
+    if (prevNotify != notifyOn || prevBattery != batteryExempt) {
+      healthNotifier.value++;
+    }
   }
 
   /// If a previous foreground session was force-killed before `app_background` ran, estimate its length from heartbeat.
@@ -261,7 +270,10 @@ class Track {
 
   /// One of the screens in `ownlineAppScreens` (packages/contracts). Every entry counts, including opening the same
   /// sheet again right after closing it.
-  static void screen(String name) => event('screen_view', {'screen': name});
+  static void screen(String name) {
+    currentScreen = name;
+    event('screen_view', {'screen': name});
+  }
 
   /// Queues an event. Values must be bool, number, null or a short token ([A-Za-z0-9_.:+-], ≤ 40 chars).
   static void event(String name, [Map<String, Object?> props = const {}]) =>

@@ -9,12 +9,26 @@ import 'core/perf.dart';
 import 'core/theme.dart';
 import 'core/track.dart';
 import 'ui/ambient.dart';
+import 'ui/campaigns.dart';
 import 'ui/island.dart';
 import 'ui/login_page.dart';
 import 'ui/paint/new_faces.dart';
 import 'ui/shell.dart';
 import 'ui/splash.dart';
 import 'ui/update_sheet.dart';
+
+/// Extracts only `file.dart:line` from the first app frame (no paths, messages, or PII; fits analytics token rules).
+String? _errorFrame(StackTrace? stack) {
+  if (stack == null) return null;
+  for (final line in stack.toString().split('\n')) {
+    final m = RegExp(r'package:ownline_app/[^\s)]*?([A-Za-z0-9_.-]+\.dart:\d+)').firstMatch(line);
+    if (m != null) {
+      final token = m.group(1)!.replaceAll(RegExp(r'[^A-Za-z0-9_.:+\-]'), '');
+      if (token.isNotEmpty) return token.length > 40 ? token.substring(0, 40) : token;
+    }
+  }
+  return null;
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -32,14 +46,26 @@ Future<void> main() async {
   await SplashPace.load();
   await Faces.load(); // card-face shaders and grain
   await Track.init(); // analytics install id (before the first request, which carries it)
-  // Unhandled errors: only the error's type goes to analytics, never its message.
+  // Unhandled errors: only error type, screen, and first app file:line go to analytics — never error messages or PII.
   final previous = FlutterError.onError;
   FlutterError.onError = (details) {
-    Track.event('app_error', {'kind': details.exception.runtimeType.toString(), 'where': 'flutter'});
+    final frame = _errorFrame(details.stack);
+    Track.event('app_error', {
+      'kind': details.exception.runtimeType.toString(),
+      'where': 'flutter',
+      'screen': ?Track.currentScreen,
+      'frame': ?frame,
+    });
     previous?.call(details);
   };
   PlatformDispatcher.instance.onError = (error, stack) {
-    Track.event('app_error', {'kind': error.runtimeType.toString(), 'where': 'async'});
+    final frame = _errorFrame(stack);
+    Track.event('app_error', {
+      'kind': error.runtimeType.toString(),
+      'where': 'async',
+      'screen': ?Track.currentScreen,
+      'frame': ?frame,
+    });
     return false;
   };
   runApp(const OwnLineApp());
@@ -75,6 +101,7 @@ class _OwnLineAppState extends State<OwnLineApp> with WidgetsBindingObserver {
     _signedInSession = current;
     if (previous == null || previous == current) return;
     Island.hide();
+    if (state.user == null) Campaigns.reset();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && state.user == null) Updater.nav.currentState?.popUntil((route) => route.isFirst);
     });

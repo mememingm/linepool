@@ -35,7 +35,10 @@ class Campaigns {
     } catch (_) {}
   }
 
-  static Map<String, dynamic>? _part(String key) => notifier.value?[key] as Map<String, dynamic>?;
+  static Map<String, dynamic>? _part(String key) {
+    final v = notifier.value?[key];
+    return v is Map ? v.cast<String, dynamic>() : null;
+  }
   static bool get giftCodes => _part('giftCodes')?['enabled'] == true;
   static Map<String, dynamic>? get trial {
     final t = _part('trial');
@@ -103,7 +106,8 @@ class _TrialOfferState extends State<TrialOffer> {
         builder: (context, _, _) {
           final t = Campaigns.trial;
           if (t == null) return const SizedBox.shrink();
-          final days = t['days'] as Map<String, dynamic>?;
+          final rawDays = t['days'];
+          final days = rawDays is Map ? rawDays.cast<String, dynamic>() : null;
           final left = (t['leftToday'] as num? ?? 0).toInt();
           return Container(
             margin: const EdgeInsets.only(top: 28),

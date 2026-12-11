@@ -7,8 +7,23 @@ import 'package:flutter/services.dart';
 class Native {
   static const _ch = MethodChannel('ownline/native');
 
-  /// Android 13+: ask once for permission to show notifications (the system remembers a refusal).
-  static Future<void> askNotify() => _call('askNotify');
+  /// Android 13+: ask once for permission to show notifications (returns true if the system dialog was requested).
+  static Future<bool> askNotify() async {
+    try {
+      return (await _ch.invokeMethod<bool>('askNotify')) == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens this app's Android system notification settings (used when runtime permission was previously denied or disabled).
+  static Future<bool> openNotifySettings() async {
+    try {
+      return (await _ch.invokeMethod<bool>('openNotifySettings')) == true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// Once per install: ask to be exempt from battery optimisation. Without it ColorOS freezes the app about 5 s after it
   /// leaves the screen, foreground service or not, and a code waits until the app is opened again (2026-11-26).

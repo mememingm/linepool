@@ -123,7 +123,7 @@ class _LoginPageState extends State<LoginPage> with TickerProviderStateMixin {
   }
 }
 
-enum AuthMode { login, register, forgot }
+enum AuthMode { login, emailCode, register, forgot }
 
 /// Sign in, create an account (with the emailed 6-digit code) or ask for a reset link, in one sheet.
 class AuthSheet extends StatefulWidget {
@@ -144,7 +144,7 @@ class _AuthSheetState extends State<AuthSheet> {
   bool _busy = false, _showPass = false, _sent = false, _resetSent = false, _showInvite = false, _inviteFromInstall = false, _checkedInstall = false;
   int _wait = 0;
   Timer? _timer;
-  String? _err, _info;
+  String? _err, _errCode, _info;
 
   /// Whether registration needs the emailed code; the server decides (as on the website). Assumed until it answers.
   bool _codeRequired = true;
@@ -185,7 +185,12 @@ class _AuthSheetState extends State<AuthSheet> {
     setState(() {
       _mode = m;
       _err = null;
+      _errCode = null;
       _info = null;
+      if (m == AuthMode.emailCode || m == AuthMode.register) {
+        _code.clear();
+        _sent = false;
+      }
     });
     if (m == AuthMode.register) _readInstallInvite();
   }
@@ -195,13 +200,19 @@ class _AuthSheetState extends State<AuthSheet> {
     setState(() {
       _busy = true;
       _err = null;
+      _errCode = null;
       _info = null;
     });
     try {
       await job();
     } catch (e) {
       HapticFeedback.heavyImpact();
-      if (mounted) setState(() => _err = errorText(e));
+      if (mounted) {
+        setState(() {
+          _err = errorText(e);
+          _errCode = e is ApiError ? e.code : null;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -211,7 +222,10 @@ class _AuthSheetState extends State<AuthSheet> {
 
   Future<void> _sendCode() => _run(() async {
         if (!_emailOk) throw ApiError(400, 'X', L('先填一个正确的邮箱', 'Enter a valid email first'));
-        final wait = await widget.state.api.sendEmailCode(_email.text.trim().toLowerCase());
+        final email = _email.text.trim().toLowerCase();
+        final wait = _mode == AuthMode.emailCode
+            ? await widget.state.api.sendEmailSignInCode(email)
+            : await widget.state.api.sendEmailCode(email);
         HapticFeedback.mediumImpact();
         setState(() {
           _sent = true;
@@ -237,6 +251,14 @@ class _AuthSheetState extends State<AuthSheet> {
         await _run(() async {
           if (email.isEmpty || _pass.text.isEmpty) throw ApiError(400, 'X', L('请填写邮箱和密码', 'Enter your email and password'));
           await widget.state.login(email, _pass.text);
+          HapticFeedback.mediumImpact();
+          if (mounted) Navigator.pop(context);
+        });
+      case AuthMode.emailCode:
+        await _run(() async {
+          if (!_emailOk) throw ApiError(400, 'X', L('先填一个正确的邮箱', 'Enter a valid email first'));
+          if (!RegExp(r'^\d{6}$').hasMatch(_code.text.trim())) throw ApiError(400, 'X', L('请填写邮件里的 6 位验证码', 'Enter the 6-digit code from the email'));
+          await widget.state.emailSignIn(email: email, emailCode: _code.text.trim());
           HapticFeedback.mediumImpact();
           if (mounted) Navigator.pop(context);
         });
@@ -282,6 +304,7 @@ class _AuthSheetState extends State<AuthSheet> {
     final gap = tight ? 8.0 : 10.0;
     final title = switch (_mode) {
       AuthMode.login => L('登录', 'Sign in'),
+      AuthMode.emailCode => L('邮箱验证码登录', 'Sign in with code'),
       AuthMode.register => L('创建账号', 'Create account'),
       AuthMode.forgot => L('找回密码', 'Reset password'),
     };
@@ -309,6 +332,15 @@ class _AuthSheetState extends State<AuthSheet> {
                   _notice(Icons.mark_email_read_rounded, L('如果这个邮箱注册过，重置链接已经发出。打开邮件里的链接设置新密码，然后回来登录。',
                       'If this email has an account, a reset link is on its way. Open it to set a new password, then sign in here.'))
                 else ...[
+                  if (_mode == AuthMode.emailCode) ...[
+                    Padding(
+                      padding: EdgeInsets.only(bottom: gap),
+                      child: Text(
+                        L('在网页用验证码登录过的账号可直接免密进入，新邮箱会自动开通账号。', 'Accounts created via web email code can sign in here without a password; new emails open an account automatically.'),
+                        style: ts(13, w: FontWeight.w500, c: C.muted, h: 1.45),
+                      ),
+                    ),
+                  ],
                   TextField(
                     controller: _email,
                     keyboardType: TextInputType.emailAddress,
@@ -318,7 +350,7 @@ class _AuthSheetState extends State<AuthSheet> {
                     decoration: _dec(L('邮箱', 'Email'), tight: tight),
                     onChanged: (_) => setState(() {}),
                   ),
-                  if (_mode == AuthMode.register && _codeRequired) ...[
+                  if (_mode == AuthMode.emailCode || (_mode == AuthMode.register && _codeRequired)) ...[
                     SizedBox(height: gap),
                     Row(children: [
                       Expanded(
@@ -329,6 +361,7 @@ class _AuthSheetState extends State<AuthSheet> {
                           autofillHints: const [AutofillHints.oneTimeCode],
                           style: ts(17, f: F.mono, ls: 3),
                           decoration: _dec(L('邮箱验证码', 'Email code'), tight: tight).copyWith(counterText: ''),
+                          onSubmitted: _mode == AuthMode.emailCode ? (_) => _submit() : null,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -356,7 +389,7 @@ class _AuthSheetState extends State<AuthSheet> {
                         ]),
                       ),
                   ],
-                  if (_mode != AuthMode.forgot) ...[
+                  if (_mode == AuthMode.login || _mode == AuthMode.register) ...[
                     SizedBox(height: gap),
                     TextField(
                       controller: _pass,
@@ -389,8 +422,25 @@ class _AuthSheetState extends State<AuthSheet> {
                   duration: M.mid,
                   curve: M.spring,
                   child: _err != null
-                      ? Padding(padding: EdgeInsets.only(top: gap), child: _notice(Icons.error_outline_rounded, _err!, bad: true))
-                      : _info != null && _mode != AuthMode.register
+                      ? Padding(
+                          padding: EdgeInsets.only(top: gap),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            _notice(Icons.error_outline_rounded, _err!, bad: true),
+                            if (_mode == AuthMode.login && _errCode == 'INVALID_CREDENTIALS') ...[
+                              const SizedBox(height: 8),
+                              Wrap(spacing: 8, runSpacing: 8, children: [
+                                if (_codeRequired)
+                                  _hintChip(L('改用邮箱验证码登录', 'Use email code'), () => _switch(AuthMode.emailCode)),
+                                _hintChip(L('还没账号？去注册', 'Create account'), () => _switch(AuthMode.register)),
+                                _hintChip(L('忘记密码', 'Reset password'), () => _switch(AuthMode.forgot)),
+                              ]),
+                            ] else if (_mode == AuthMode.emailCode && _errCode == 'PASSWORD_LOGIN_REQUIRED') ...[
+                              const SizedBox(height: 8),
+                              _hintChip(L('改用密码登录', 'Use password'), () => _switch(AuthMode.login)),
+                            ],
+                          ]),
+                        )
+                      : _info != null && _mode != AuthMode.register && _mode != AuthMode.emailCode
                           ? Padding(padding: EdgeInsets.only(top: gap), child: _notice(Icons.mark_email_unread_rounded, _info!))
                           : const SizedBox(width: double.infinity),
                 ),
@@ -409,6 +459,7 @@ class _AuthSheetState extends State<AuthSheet> {
                     ? SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.4, color: C.onInk))
                     : Text(switch (_mode) {
                         AuthMode.login => L('登录', 'Sign in'),
+                        AuthMode.emailCode => L('验证并登录', 'Verify & sign in'),
                         AuthMode.register => L('注册并进入', 'Create account'),
                         AuthMode.forgot => L('发送重置链接', 'Send reset link'),
                       }, style: ts(16, w: FontWeight.w800, c: C.onInk)),
@@ -417,14 +468,25 @@ class _AuthSheetState extends State<AuthSheet> {
           // Switching mode is not needed mid-typing; hiding it while the keyboard is up gives the fields their room.
           if (!tight || done) ...[
             const SizedBox(height: 4),
-            Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(alignment: WrapAlignment.center, crossAxisAlignment: WrapCrossAlignment.center, children: [
               if (_mode == AuthMode.login) ...[
+                if (_codeRequired) ...[
+                  _link(L('验证码登录', 'Email code'), () => _switch(AuthMode.emailCode)),
+                  Text('  ·  ', style: ts(13, c: C.muted)),
+                ],
                 _link(L('忘记密码', 'Forgot password'), () => _switch(AuthMode.forgot)),
                 Text('  ·  ', style: ts(13, c: C.muted)),
                 _link(L('没有账号？注册', 'No account? Sign up'), () => _switch(AuthMode.register)),
+              ] else if (_mode == AuthMode.emailCode) ...[
+                _link(L('改用密码登录', 'Use password'), () => _switch(AuthMode.login)),
+                Text('  ·  ', style: ts(13, c: C.muted)),
+                _link(L('注册新账号', 'Sign up'), () => _switch(AuthMode.register)),
               ] else
                 _link(_mode == AuthMode.register ? L('已有账号？登录', 'Have an account? Sign in') : L('返回登录', 'Back to sign in'), () => _switch(AuthMode.login)),
             ]),
+            ),
           ],
         ]),
       ),
@@ -435,6 +497,15 @@ class _AuthSheetState extends State<AuthSheet> {
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
         child: Padding(padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4), child: Text(t, style: ts(14, w: FontWeight.w700, c: C.ink))),
+      );
+
+  Widget _hintChip(String t, VoidCallback onTap) => GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(color: C.field, borderRadius: BorderRadius.circular(99)),
+          child: Text(t, style: ts(12.5, w: FontWeight.w700, c: C.ink)),
+        ),
       );
 
   Widget _notice(IconData icon, String text, {bool bad = false}) => Container(
