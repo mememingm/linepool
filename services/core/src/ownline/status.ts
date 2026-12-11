@@ -89,7 +89,7 @@ export class OwnlineStatusService {
     return this.inflight;
   }
 
-  private async resolveAccount(): Promise<{ id: string; lastSyncedAt: Date | null; status: string } | null> {
+  private async resolveAccounts(): Promise<Array<{ id: string; lastSyncedAt: Date | null; status: string }>> {
     const key = this.environment.values.OWNLINE_STATUS_ACCOUNT?.trim();
     if (key && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)) {
       const { rows: [byId] } = await this.db.query<{ id: string; last_synced_at: Date | null; status: string }>(
@@ -99,24 +99,23 @@ export class OwnlineStatusService {
          LIMIT 1`,
         [key],
       );
-      if (byId) return { id: byId.id, lastSyncedAt: byId.last_synced_at, status: byId.status };
+      if (byId) return [{ id: byId.id, lastSyncedAt: byId.last_synced_at, status: byId.status }];
     }
-    const { rows: [official] } = await this.db.query<{ id: string; last_synced_at: Date | null; status: string }>(
-      `SELECT ua.id, ua.last_synced_at, ua.status
+    const { rows } = await this.db.query<{ id: string; last_synced_at: Date | null; status: string }>(
+      `SELECT DISTINCT ON (ua.id) ua.id, ua.last_synced_at, ua.status
        FROM shops s JOIN upstream_accounts ua ON ua.id = s.connection_id
-       WHERE s.site_id = 'ownline' AND s.kind = 'OFFICIAL' AND s.status = 'ACTIVE'
+       WHERE s.site_id = 'ownline' AND s.status = 'ACTIVE'
          AND ua.storefront_id = 'ownline' AND NOT ua.historical_only
-       ORDER BY (ua.status = 'ACTIVE') DESC, ua.last_synced_at DESC NULLS LAST
-       LIMIT 1`,
+       ORDER BY ua.id, (ua.status = 'ACTIVE') DESC, ua.last_synced_at DESC NULLS LAST`,
     );
-    return official ? { id: official.id, lastSyncedAt: official.last_synced_at, status: official.status } : null;
+    return rows.map(row => ({ id: row.id, lastSyncedAt: row.last_synced_at, status: row.status }));
   }
 
   private async compute(): Promise<OwnlinePublicStatus> {
     const tz = this.environment.values.OWNLINE_TIME_ZONE;
     const nowIso = new Date().toISOString();
-    const account = await this.resolveAccount();
-    if (!account) {
+    const accounts = await this.resolveAccounts();
+    if (!accounts.length) {
       return {
         online: false, updatedAt: nowIso, lastSyncedAt: null, latestMessageAt: null, timeZone: tz,
         activeNumbers: 0,
@@ -125,11 +124,12 @@ export class OwnlineStatusService {
       };
     }
 
+    const accountIds = accounts.map(a => a.id);
     const [poolRes, totalsRes, hourlyRes, dailyRes, sampleRes] = await Promise.all([
       this.db.query<{ cnt: number }>(
         `SELECT count(*)::int AS cnt FROM phone_numbers
-         WHERE upstream_account_id = $1 AND NOT source_missing AND resource_status IN ('ONLINE','LOCAL')`,
-        [account.id],
+         WHERE upstream_account_id = ANY($1::uuid[]) AND NOT source_missing AND resource_status IN ('ONLINE','LOCAL')`,
+        [accountIds],
       ),
       this.db.query<{
         total: number; last_hour: number; today: number; last_24h: number; last_7d: number; last_30d: number; latest_at: Date | null;
@@ -144,8 +144,8 @@ export class OwnlineStatusService {
           max(m.received_at) AS latest_at
          FROM ownline_messages m
          JOIN phone_numbers pn ON pn.id = m.number_id
-         WHERE pn.upstream_account_id = $1`,
-        [account.id, tz],
+         WHERE pn.upstream_account_id = ANY($1::uuid[])`,
+        [accountIds, tz],
       ),
       this.db.query<{ hr: Date; cnt: number }>(
         `WITH hrs AS (
@@ -155,12 +155,12 @@ export class OwnlineStatusService {
            SELECT m.id, date_trunc('hour', m.received_at) AS hr
            FROM ownline_messages m
            JOIN phone_numbers pn ON pn.id = m.number_id
-           WHERE pn.upstream_account_id = $1 AND m.received_at >= date_trunc('hour', now()) - interval '23 hours'
+           WHERE pn.upstream_account_id = ANY($1::uuid[]) AND m.received_at >= date_trunc('hour', now()) - interval '23 hours'
          )
          SELECT hrs.hr, count(recent.id)::int AS cnt
          FROM hrs LEFT JOIN recent ON recent.hr = hrs.hr
          GROUP BY hrs.hr ORDER BY hrs.hr`,
-        [account.id],
+        [accountIds],
       ),
       this.db.query<{ day: string; cnt: number }>(
         `WITH days AS (
@@ -170,31 +170,35 @@ export class OwnlineStatusService {
            SELECT m.id, (m.received_at AT TIME ZONE $2)::date AS day
            FROM ownline_messages m
            JOIN phone_numbers pn ON pn.id = m.number_id
-           WHERE pn.upstream_account_id = $1
+           WHERE pn.upstream_account_id = ANY($1::uuid[])
              AND m.received_at >= (((now() AT TIME ZONE $2)::date - 13)::timestamp AT TIME ZONE $2)
          )
          SELECT to_char(days.day, 'YYYY-MM-DD') AS day, count(recent.id)::int AS cnt
          FROM days LEFT JOIN recent ON recent.day = days.day
          GROUP BY days.day ORDER BY days.day`,
-        [account.id, tz],
+        [accountIds, tz],
       ),
       this.db.query<{ id: string; area: string | null; body: string; has_code: boolean; received_at: Date }>(
         `SELECT m.id, substring(pn.phone_number FROM 3 FOR 3) AS area, m.body,
                 (m.code IS NOT NULL) AS has_code, m.received_at
          FROM ownline_messages m
          JOIN phone_numbers pn ON pn.id = m.number_id
-         WHERE pn.upstream_account_id = $1 AND m.content_purged_at IS NULL
+         WHERE pn.upstream_account_id = ANY($1::uuid[]) AND m.content_purged_at IS NULL
          ORDER BY m.received_at DESC, m.id DESC
          LIMIT 400`,
-        [account.id],
+        [accountIds],
       ),
     ]);
 
     const t = totalsRes.rows[0];
     const latestAt = t?.latest_at ?? null;
-    const syncedFresh = account.lastSyncedAt !== null && Date.now() - account.lastSyncedAt.getTime() < 10 * 60_000;
+    const latestSyncedAt = accounts.reduce<Date | null>(
+      (max, acc) => (acc.lastSyncedAt && (!max || acc.lastSyncedAt > max) ? acc.lastSyncedAt : max),
+      null,
+    );
+    const syncedFresh = latestSyncedAt !== null && Date.now() - latestSyncedAt.getTime() < 10 * 60_000;
     const msgFresh = latestAt !== null && Date.now() - latestAt.getTime() < 15 * 60_000;
-    const online = account.status === 'ACTIVE' && (syncedFresh || msgFresh);
+    const online = accounts.some(acc => acc.status === 'ACTIVE') && (syncedFresh || msgFresh);
 
     const serviceCounts = new Map<string, number>();
     const recent: OwnlinePublicStatus['recent'] = [];
@@ -221,7 +225,7 @@ export class OwnlineStatusService {
     return {
       online,
       updatedAt: nowIso,
-      lastSyncedAt: account.lastSyncedAt ? account.lastSyncedAt.toISOString() : null,
+      lastSyncedAt: latestSyncedAt ? latestSyncedAt.toISOString() : null,
       latestMessageAt: latestAt ? latestAt.toISOString() : null,
       timeZone: tz,
       activeNumbers: poolRes.rows[0]?.cnt ?? 0,
