@@ -10,7 +10,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export function parseShopFilterParam(raw: string | null | undefined, fallback: OwnlineAdminShopFilter): OwnlineAdminShopFilter {
   if (!raw) return fallback;
-  if (raw === 'OFFICIAL' || raw === 'ALL') return raw;
+  if (raw === 'OFFICIAL' || raw === 'AGENTS' || raw === 'ALL') return raw;
   return UUID_RE.test(raw) ? raw : fallback;
 }
 
@@ -29,7 +29,7 @@ export function ShopScopeSelect({ value, onChange, shops, label }: {
   const loaded = useLoad(signal => (autoLoad ? api.adminShops(signal) : Promise.resolve(null)), [autoLoad]);
   const items = shops ?? loaded.data?.items ?? [];
   const agentShops = items.filter(shop => shop.kind === 'AGENT');
-  const selectedUnknown = value !== 'OFFICIAL' && value !== 'ALL' && !agentShops.some(shop => shop.id === value);
+  const selectedUnknown = value !== 'OFFICIAL' && value !== 'AGENTS' && value !== 'ALL' && !agentShops.some(shop => shop.id === value);
   const selectedShop = selectedUnknown ? items.find(shop => shop.id === value) : null;
   return (
     <select
@@ -41,6 +41,7 @@ export function ShopScopeSelect({ value, onChange, shops, label }: {
       title={label ?? L('店铺范围筛选', 'Shop scope')}
     >
       <option value="OFFICIAL">{L('官方店', 'Official shop')}</option>
+      <option value="AGENTS">{L('全部代理店', 'All agent shops')}</option>
       <option value="ALL">{L('全部店铺', 'All shops')}</option>
       {selectedUnknown ? (
         <option value={value}>{selectedShop?.name ?? selectedShop?.agent ?? value.slice(0, 8)}</option>

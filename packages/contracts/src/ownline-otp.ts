@@ -92,6 +92,9 @@ export const ownlineAdminSmsSchema = z.object({
   usage: z.enum(['LEASE', 'HEROSMS', 'NONE']),
   buyer: z.object({ publicNo: z.string(), email: z.string() }).nullable(),
   herosms: z.object({ activationId: z.string(), service: z.string() }).nullable(),
+  shopId: uuid.nullable().optional(),
+  shopName: z.string().nullable().optional(),
+  shopKind: z.enum(['OFFICIAL', 'AGENT']).nullable().optional(),
 });
 export type OwnlineAdminSms = z.infer<typeof ownlineAdminSmsSchema>;
 export const ownlineAdminSmsPageSchema = z.object({

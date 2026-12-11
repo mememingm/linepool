@@ -25,10 +25,11 @@ function internalEmails() {
 }
 
 type Row = Record<string, unknown>;
-type ShopScope = { mode: 'OFFICIAL' | 'ALL' | 'SHOP'; uuid: string | null };
+type ShopScope = { mode: 'OFFICIAL' | 'AGENTS' | 'ALL' | 'SHOP'; uuid: string | null };
 function parseShopScope(shopId: OwnlineAdminShopFilter | undefined, defaultAll: boolean): ShopScope {
   const resolved: OwnlineAdminShopFilter = shopId ?? (defaultAll ? 'ALL' : 'OFFICIAL');
   if (resolved === 'OFFICIAL') return { mode: 'OFFICIAL', uuid: null };
+  if (resolved === 'AGENTS') return { mode: 'AGENTS', uuid: null };
   if (resolved === 'ALL') return { mode: 'ALL', uuid: null };
   return { mode: 'SHOP', uuid: resolved };
 }
@@ -160,6 +161,7 @@ scoped_users AS (
     AND (
       p.shop_mode = 'ALL'
       OR (p.shop_mode = 'OFFICIAL' AND e.shop_id IS NULL)
+      OR (p.shop_mode = 'AGENTS' AND e.shop_id IS NOT NULL)
       OR (p.shop_mode = 'SHOP' AND e.shop_id = p.shop_uuid)
     )
 )`;
@@ -650,6 +652,7 @@ export class OwnlineAnalyticsInsights {
           AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
           AND ($3::text = 'ALL'
             OR ($3::text = 'OFFICIAL' AND u.shop_id IS NULL)
+            OR ($3::text = 'AGENTS' AND u.shop_id IS NOT NULL)
             OR ($3::text = 'SHOP' AND u.shop_id = $4::uuid))
           AND (l.started_at + init.duration_days * interval '1 day') <= now()
       )
@@ -684,6 +687,7 @@ export class OwnlineAnalyticsInsights {
           AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
           AND ($3::text = 'ALL'
             OR ($3::text = 'OFFICIAL' AND u.shop_id IS NULL)
+            OR ($3::text = 'AGENTS' AND u.shop_id IS NOT NULL)
             OR ($3::text = 'SHOP' AND u.shop_id = $4::uuid))
       )
       SELECT
@@ -715,6 +719,7 @@ export class OwnlineAnalyticsInsights {
         AND ($1::text = 'include' OR l.user_id NOT IN (SELECT id FROM internal_users))
         AND ($3::text = 'ALL'
           OR ($3::text = 'OFFICIAL' AND u.shop_id IS NULL)
+          OR ($3::text = 'AGENTS' AND u.shop_id IS NOT NULL)
           OR ($3::text = 'SHOP' AND u.shop_id = $4::uuid))
         AND NOT EXISTS (SELECT 1 FROM ownline_message_deliveries d WHERE d.lease_id = l.id AND d.outcome = 'DELIVERED')
       ORDER BY l.started_at ASC LIMIT 30`;
@@ -732,6 +737,7 @@ export class OwnlineAnalyticsInsights {
           AND ($1::text = 'include' OR o.user_id NOT IN (SELECT id FROM internal_users))
           AND ($4::text = 'ALL'
             OR ($4::text = 'OFFICIAL' AND u.shop_id IS NULL)
+            OR ($4::text = 'AGENTS' AND u.shop_id IS NOT NULL)
             OR ($4::text = 'SHOP' AND u.shop_id = $5::uuid))
       ),
       buyers AS (
@@ -905,6 +911,7 @@ export class OwnlineAnalyticsInsights {
     const userShopFilter = `(
       p.shop_mode = 'ALL'
       OR (p.shop_mode = 'OFFICIAL' AND u.shop_id IS NULL)
+      OR (p.shop_mode = 'AGENTS' AND u.shop_id IS NOT NULL)
       OR (p.shop_mode = 'SHOP' AND u.shop_id = p.shop_uuid)
     )`;
     const subjectsCte = cohortBy === 'signup'
@@ -936,6 +943,10 @@ export class OwnlineAnalyticsInsights {
               AND (
                 p.shop_mode = 'ALL'
                 OR (p.shop_mode = 'OFFICIAL' AND NOT EXISTS (
+                  SELECT 1 FROM ownline_analytics_events e2 JOIN users u ON u.id = e2.user_id
+                  WHERE e2.install_id = e.install_id AND u.shop_id IS NOT NULL
+                ))
+                OR (p.shop_mode = 'AGENTS' AND EXISTS (
                   SELECT 1 FROM ownline_analytics_events e2 JOIN users u ON u.id = e2.user_id
                   WHERE e2.install_id = e.install_id AND u.shop_id IS NOT NULL
                 ))

@@ -45,7 +45,7 @@ type NumberPageRow = PageRow & {
   lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
   source_missing: boolean; resource_status: string; manual_hold: boolean; hold_reason: string | null;
   resource_expires_at: Date | null; upstream_health: OwnlineUpstreamHealth; open_issue_count: number;
-  lease_id: string | null; shop_id: string | null; connection_id: string; listed: boolean;
+  lease_id: string | null; shop_id: string | null; shop_kind: OwnlineAdminShopKind | null; shop_status: string | null; connection_id: string; listed: boolean;
 };
 type OrderRow = PageRow & {
   id: string; order_number: string; kind: 'RENT' | 'RENEW' | 'SMS_PACK' | 'HOLD_EXTEND'; fulfillment_status: string;
@@ -93,13 +93,13 @@ type NumberViewRow = {
   lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
   source_missing: boolean; resource_status: string; manual_hold: boolean; hold_reason: string | null;
   resource_expires_at: Date | null; upstream_health: OwnlineUpstreamHealth; open_issue_count: number;
-  lease_id: string | null; shop_id: string | null; connection_id: string; listed: boolean;
+  lease_id: string | null; shop_id: string | null; shop_kind: OwnlineAdminShopKind | null; shop_status: string | null; connection_id: string; listed: boolean;
 };
 
 const ownlineNumberRows = `WITH ownline_admin_numbers AS (
   SELECT n.id,n.phone_number,substring(n.phone_number FROM 3 FOR 3) AS area,
     n.source_missing,n.resource_status,n.manual_hold,n.hold_reason,n.resource_expires_at,
-    n.upstream_account_id AS connection_id,shop.id AS shop_id,shop.kind AS shop_kind,
+    n.upstream_account_id AS connection_id,shop.id AS shop_id,shop.kind AS shop_kind,shop.status AS shop_status,
     CASE WHEN lease.id IS NOT NULL AND (lease.expires_at>now() OR lease.hold_until>now()) THEN lease.id END AS lease_id,
     COALESCE(listing.listed,false) AS listed,
     (SELECT count(*)::int FROM pc_connection_issues pci WHERE pci.number_id=n.id AND pci.resolved_at IS NULL) AS open_issue_count,
@@ -115,7 +115,7 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
       WHEN lease.id IS NOT NULL AND lease.hold_until>now() THEN 'HELD'
       WHEN release.id IS NOT NULL THEN 'PENDING'
       WHEN number_lock.id IS NOT NULL THEN 'LOCKED'
-      WHEN shop.id IS NOT NULL AND account.status='ACTIVE' AND account.auth_status='ACTIVE'
+      WHEN shop.id IS NOT NULL AND shop.status='ACTIVE' AND account.status='ACTIVE' AND account.auth_status='ACTIVE'
         AND account.access_expires_at>now() AND NOT account.historical_only
         AND account.capabilities @> ARRAY['NUMBER_LEASE']::text[]
         AND account.enabled_capabilities @> ARRAY['NUMBER_LEASE']::text[]
@@ -137,7 +137,13 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
     to_char(n.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
   FROM phone_numbers n
   JOIN upstream_accounts account ON account.id=n.upstream_account_id AND account.storefront_id='ownline' AND account.owner_kind='AGENT'
-  LEFT JOIN shops shop ON shop.connection_id=account.id AND shop.site_id='ownline' AND shop.status='ACTIVE'
+  LEFT JOIN LATERAL (
+    SELECT s.id,s.kind,s.status,s.agent_id
+    FROM shops s
+    WHERE s.connection_id=account.id AND s.site_id='ownline'
+    ORDER BY (s.status='ACTIVE') DESC,s.updated_at DESC,s.created_at DESC
+    LIMIT 1
+  ) shop ON true
   LEFT JOIN ownline_number_listings listing ON listing.number_id=n.id AND listing.shop_id=shop.id
   LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
   LEFT JOIN agents agent ON agent.id=shop.agent_id
@@ -149,7 +155,7 @@ const ownlineNumberRows = `WITH ownline_admin_numbers AS (
 
 const adminNumberSelectCols = `id,phone_number,area,status,shop,owner_public_no,owner_display_name,
   lease_expires_at,released_at,relist_available_at,source_missing,resource_status,manual_hold,hold_reason,
-  resource_expires_at,upstream_health,open_issue_count,lease_id,shop_id,connection_id,listed,cursor_time`;
+  resource_expires_at,upstream_health,open_issue_count,lease_id,shop_id,shop_kind,shop_status,connection_id,listed,cursor_time`;
 
 function fail(status: number, code: string, message: string): never {
   throw new ApiFailure(status, code, message);
@@ -198,6 +204,8 @@ function numberView(row: NumberViewRow): OwnlineAdminNumber {
     openIssueCount: row.open_issue_count,
     leaseId: row.lease_id,
     shopId: row.shop_id,
+    shopKind: row.shop_kind,
+    shopStatus: row.shop_status,
     connectionId: row.connection_id,
     listed: row.listed,
   });
@@ -237,10 +245,11 @@ async function writeAudit(client: Pick<PoolClient, 'query'>, actorId: string, ac
   [actorId, action, targetId, reason, JSON.stringify(before), JSON.stringify(after)]);
 }
 
-type ShopScope = { mode: 'OFFICIAL' | 'ALL' | 'SHOP'; uuid: string | null; value: OwnlineAdminShopFilter };
+type ShopScope = { mode: 'OFFICIAL' | 'AGENTS' | 'ALL' | 'SHOP'; uuid: string | null; value: OwnlineAdminShopFilter };
 function parseShopScope(shopId: OwnlineAdminShopFilter | undefined, defaultAll = true): ShopScope {
   const resolved: OwnlineAdminShopFilter = shopId ?? (defaultAll ? 'ALL' : 'OFFICIAL');
   if (resolved === 'OFFICIAL') return { mode: 'OFFICIAL', uuid: null, value: 'OFFICIAL' };
+  if (resolved === 'AGENTS') return { mode: 'AGENTS', uuid: null, value: 'AGENTS' };
   if (resolved === 'ALL') return { mode: 'ALL', uuid: null, value: 'ALL' };
   return { mode: 'SHOP', uuid: resolved, value: resolved };
 }
@@ -277,11 +286,13 @@ export class OwnlineAdmin {
     const userWalletFilter = `(
       b.shop_mode = 'ALL'
       OR (b.shop_mode = 'OFFICIAL' AND u.shop_id IS NULL)
+      OR (b.shop_mode = 'AGENTS' AND u.shop_id IS NOT NULL)
       OR (b.shop_mode = 'SHOP' AND u.shop_id = b.shop_uuid)
     )`;
     const rechargeWalletFilter = `(
       b.shop_mode = 'ALL'
       OR (b.shop_mode = 'OFFICIAL' AND u.shop_id IS NULL AND r.source_payload#>>'{ownlineRecharge,shopId}' IS NULL)
+      OR (b.shop_mode = 'AGENTS' AND (u.shop_id IS NOT NULL OR r.source_payload#>>'{ownlineRecharge,shopId}' IS NOT NULL))
       OR (b.shop_mode = 'SHOP' AND (u.shop_id = b.shop_uuid OR r.source_payload#>>'{ownlineRecharge,shopId}' = b.shop_uuid::text))
     )`;
     const baseCte = `WITH params AS (
@@ -589,6 +600,7 @@ export class OwnlineAdmin {
         SELECT status,count(*)::int AS count FROM ownline_admin_numbers
         WHERE ($1::text = 'ALL'
           OR ($1::text = 'OFFICIAL' AND shop_kind = 'OFFICIAL')
+          OR ($1::text = 'AGENTS' AND shop_kind = 'AGENT')
           OR ($1::text = 'SHOP' AND shop_id = $2::uuid))
         GROUP BY status`, [shopScope.mode, shopScope.uuid]);
       const processingPacks = await client.query<{ count: number }>(`SELECT count(*)::int AS count
@@ -597,6 +609,7 @@ export class OwnlineAdmin {
           AND o.operation_kind='SMS_PACK' AND o.fulfillment_status='PROCESSING'
           AND ($2::text = 'ALL'
             OR ($2::text = 'OFFICIAL' AND u.shop_id IS NULL)
+            OR ($2::text = 'AGENTS' AND u.shop_id IS NOT NULL)
             OR ($2::text = 'SHOP' AND u.shop_id = $3::uuid))
           AND (o.created_at AT TIME ZONE $1)::date=(now() AT TIME ZONE $1)::date`,
       [tz, shopScope.mode, shopScope.uuid]);
@@ -607,19 +620,26 @@ export class OwnlineAdmin {
             AND l.expires_at>now() AND l.expires_at<=now()+interval '3 days'
             AND ($1::text = 'ALL'
               OR ($1::text = 'OFFICIAL' AND s.kind = 'OFFICIAL')
+              OR ($1::text = 'AGENTS' AND s.kind = 'AGENT')
               OR ($1::text = 'SHOP' AND l.shop_id = $2::uuid))) AS expiring_soon,
         (SELECT count(*)::int FROM ownline_stock_orders WHERE status IN ('SUBMITTED','PROCESSING')) AS stock_processing,
         (SELECT count(*)::int FROM ownline_delivery_attempts a
-          LEFT JOIN shops s ON s.connection_id = a.connection_id AND s.site_id = 'ownline' AND s.status = 'ACTIVE'
+          LEFT JOIN LATERAL (
+            SELECT s.id, s.kind FROM shops s
+            WHERE s.connection_id = a.connection_id AND s.site_id = 'ownline'
+            ORDER BY (s.status = 'ACTIVE') DESC, s.updated_at DESC, s.created_at DESC LIMIT 1
+          ) s ON true
           WHERE a.status='FAILED'
             AND ($1::text = 'ALL'
               OR ($1::text = 'OFFICIAL' AND s.kind = 'OFFICIAL')
+              OR ($1::text = 'AGENTS' AND s.kind = 'AGENT')
               OR ($1::text = 'SHOP' AND s.id = $2::uuid))) AS delivery_failed`,
       [shopScope.mode, shopScope.uuid]);
       const recent = await client.query<OrderRow>(`${this.orderSelect()}
         WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.operation_kind IN ('RENT','RENEW','SMS_PACK','HOLD_EXTEND')
           AND ($1::text = 'ALL'
             OR ($1::text = 'OFFICIAL' AND (s.kind = 'OFFICIAL' OR ${ORDER_SHOP_ID_EXPR} IS NULL))
+            OR ($1::text = 'AGENTS' AND ${ORDER_SHOP_ID_EXPR} IS NOT NULL AND COALESCE(s.kind, 'AGENT') <> 'OFFICIAL')
             OR ($1::text = 'SHOP' AND ${ORDER_SHOP_ID_EXPR} = $2::uuid))
         ORDER BY o.created_at DESC,o.id ASC LIMIT 6`, [shopScope.mode, shopScope.uuid]);
       const ecoRes = await client.query<{
@@ -725,6 +745,7 @@ export class OwnlineAdmin {
       WHERE u.auth_kind='LOCAL'
         AND ($1::text = 'ALL'
           OR ($1::text = 'OFFICIAL' AND u.shop_id IS NULL)
+          OR ($1::text = 'AGENTS' AND u.shop_id IS NOT NULL)
           OR ($1::text = 'SHOP' AND u.shop_id = $2::uuid))
         AND ($3::text IS NULL OR strpos(lower(u.email),lower($3))>0
         OR strpos(lower(u.display_name),lower($3))>0 OR strpos(u.id::text,lower($3))>0
@@ -847,6 +868,7 @@ export class OwnlineAdmin {
           OR ($3<>'ISSUE' AND number.upstream_health=$3))
         AND ($4::text = 'ALL'
           OR ($4::text = 'OFFICIAL' AND number.shop_kind = 'OFFICIAL')
+          OR ($4::text = 'AGENTS' AND number.shop_kind = 'AGENT')
           OR ($4::text = 'SHOP' AND number.shop_id = $5::uuid))
         AND ($6::timestamptz IS NULL OR number.created_at<$6 OR (number.created_at=$6 AND number.id>$7::uuid))
       ORDER BY number.created_at DESC,number.id ASC LIMIT $8`,
@@ -1337,6 +1359,7 @@ export class OwnlineAdmin {
         AND ($2::text IS NULL OR o.operation_kind=$2)
         AND ($3::text = 'ALL'
           OR ($3::text = 'OFFICIAL' AND (s.kind = 'OFFICIAL' OR ${ORDER_SHOP_ID_EXPR} IS NULL))
+          OR ($3::text = 'AGENTS' AND ${ORDER_SHOP_ID_EXPR} IS NOT NULL AND COALESCE(s.kind, 'AGENT') <> 'OFFICIAL')
           OR ($3::text = 'SHOP' AND ${ORDER_SHOP_ID_EXPR} = $4::uuid))
         AND ($5::timestamptz IS NULL OR o.created_at<$5 OR (o.created_at=$5 AND o.id>$6::uuid))
       ORDER BY o.created_at DESC,o.id ASC LIMIT $7`,

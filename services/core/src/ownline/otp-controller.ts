@@ -68,7 +68,7 @@ export class OwnlineAdminOtpController {
     }
     await this.db.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
       VALUES($1,'OWNLINE_SMS_VIEW',$2,'Admin viewed OTP/SMS list',NULL,$3::jsonb)`,
-    [userId, 'admin-otp-messages', JSON.stringify({ usage: query.usage ?? null, code: query.code ?? null, hasSearch: Boolean(query.search?.trim()) })])
+    [userId, 'admin-otp-messages', JSON.stringify({ usage: query.usage ?? null, code: query.code ?? null, shopId: query.shopId ?? null, hasSearch: Boolean(query.search?.trim()) })])
       .catch(error => console.error('OwnLine admin SMS view log failed', { type: error instanceof Error ? error.name : 'unknown' }));
   }
 

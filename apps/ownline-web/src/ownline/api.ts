@@ -538,7 +538,7 @@ export const api = {
     request(`/ownline/admin/otp/orders/${encodeURIComponent(id)}/cancel`,
       data(z.object({ orderId: z.string(), status: z.string(), refundedPoints: z.number(), balance: z.number() })),
       { method: 'POST', body: { reason } }).then(r => r.data),
-  adminOtpMessages: (params: { usage?: string; code?: string; search?: string; cursor?: string | null; limit?: number }, signal?: AbortSignal) => request(`/ownline/admin/otp/messages${q(params)}`, OTP.adminMessages, { signal }).then(r => r.data),
+  adminOtpMessages: (params: { usage?: string; code?: string; search?: string; shopId?: OwnlineAdminShopFilter; cursor?: string | null; limit?: number }, signal?: AbortSignal) => request(`/ownline/admin/otp/messages${q(params)}`, OTP.adminMessages, { signal }).then(r => r.data),
   adminOtpPlatforms: (signal?: AbortSignal) => request('/ownline/admin/otp/platforms', OTP.adminPlatforms, { signal }).then(r => r.data),
   updateAdminOtpPlatform: (id: string, input: OwnlineAdminOtpPlatformInput) =>
     request(`/ownline/admin/otp/platforms/${encodeURIComponent(id)}`, OTP.adminPlatforms, { method: 'PATCH', body: input }).then(r => r.data),

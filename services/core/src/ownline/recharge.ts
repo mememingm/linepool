@@ -573,7 +573,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
   }
   async adminRecords(input: OwnlineAdminRechargeQuery): Promise<PaginatedResponse<OwnlineAdminRechargeRecord>> {
     let effectiveShopId = input.shopId;
-    if (effectiveShopId && effectiveShopId !== 'ALL' && effectiveShopId !== 'OFFICIAL') {
+    if (effectiveShopId && effectiveShopId !== 'ALL' && effectiveShopId !== 'OFFICIAL' && effectiveShopId !== 'AGENTS') {
       const { rows: [shop] } = await this.db.query<{ kind: string }>(
         'SELECT kind FROM shops WHERE id=$1 AND site_id=$2', [effectiveShopId, this.environment.siteId]);
       if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
@@ -589,6 +589,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     if (method === 'USDT') clauses.push("r.payment_method IN ('EPUSDT','USDT')");
     if (effectiveShopId === 'OFFICIAL') {
       clauses.push(`u.shop_id IS NULL AND r.source_payload#>>'{${RECHARGE_META_KEY},shopId}' IS NULL`);
+    } else if (effectiveShopId === 'AGENTS') {
+      clauses.push(`(u.shop_id IS NOT NULL OR r.source_payload#>>'{${RECHARGE_META_KEY},shopId}' IS NOT NULL)`);
     } else if (effectiveShopId && effectiveShopId !== 'ALL') {
       values.push(effectiveShopId);
       const p = `$${values.length}`;

@@ -373,7 +373,7 @@ export type OwnlineRechargeMockPayInput = z.infer<typeof ownlineRechargeMockPayI
 /** GET /api/ownline/recharge/records */
 export const ownlineRechargeQuerySchema = rechargeQuerySchema;
 export type OwnlineRechargeQuery = z.infer<typeof ownlineRechargeQuerySchema>;
-export const ownlineAdminShopFilterSchema = z.union([z.literal('OFFICIAL'), z.literal('ALL'), uuid]);
+export const ownlineAdminShopFilterSchema = z.union([z.literal('OFFICIAL'), z.literal('AGENTS'), z.literal('ALL'), uuid]);
 export type OwnlineAdminShopFilter = z.infer<typeof ownlineAdminShopFilterSchema>;
 export const ownlineAdminShopKindSchema = z.enum(['OFFICIAL', 'AGENT']);
 export type OwnlineAdminShopKind = z.infer<typeof ownlineAdminShopKindSchema>;
@@ -849,6 +849,8 @@ export const ownlineAdminNumberSchema = z.object({
   openIssueCount: z.number().int().nonnegative().optional(),
   leaseId: uuid.nullable().optional(),
   shopId: uuid.nullable().optional(),
+  shopKind: ownlineAdminShopKindSchema.nullable().optional(),
+  shopStatus: z.string().nullable().optional(),
   connectionId: uuid.optional(),
   listed: z.boolean().optional(),
 });

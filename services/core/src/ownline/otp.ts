@@ -1,9 +1,9 @@
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { ownlineSmsService } from '@linepool/contracts/ownline';
+import { ownlineAdminShopFilterSchema, ownlineSmsService } from '@linepool/contracts/ownline';
 import type {
-  OwnlineAdminOtpPlatformInput, OwnlineOtpLink, OwnlineOtpOrder, OwnlineOtpOrderInput, OwnlineOtpPlatform, OwnlineOtpStatus,
+  OwnlineAdminOtpPlatformInput, OwnlineAdminShopKind, OwnlineOtpLink, OwnlineOtpOrder, OwnlineOtpOrderInput, OwnlineOtpPlatform, OwnlineOtpStatus,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -402,7 +402,7 @@ export class OwnlineOtp {
   }
 
   /** Admin: every inbound SMS with what it was for (lease buyer, HeroSMS activation, or nobody). 2026-12-04, Quek. */
-  async adminMessages(input: { usage?: string; code?: string; search?: string; cursor?: string; limit?: number | string }) {
+  async adminMessages(input: { usage?: string; code?: string; search?: string; shopId?: string; cursor?: string; limit?: number | string }) {
     this.requireOwnline();
     const cursor = decodeCursor(input.cursor);
     if (cursor && (!isCursorTime(cursor.createdAt) || !isCursorUuid(cursor.id))) {
@@ -414,31 +414,66 @@ export class OwnlineOtp {
     const digits = term?.replace(/\D/g, '') || null;
     const publicNo = term && /^u?\d{3,}$/.test(term) ? Number(term.replace(/^u/, '')) : null;
     const limit = Math.min(Math.max(Number(input.limit) || 50, 1), 100);
+    let shopMode: 'ALL' | 'OFFICIAL' | 'AGENTS' | 'SHOP' = 'ALL';
+    let shopUuid: string | null = null;
+    if (input.shopId !== undefined && input.shopId !== '') {
+      const parsedShop = ownlineAdminShopFilterSchema.safeParse(input.shopId);
+      if (!parsedShop.success) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Invalid shopId');
+      if (parsedShop.data === 'OFFICIAL') shopMode = 'OFFICIAL';
+      else if (parsedShop.data === 'AGENTS') shopMode = 'AGENTS';
+      else if (parsedShop.data === 'ALL') shopMode = 'ALL';
+      else {
+        const { rows: [shop] } = await this.db.query<{ kind: string }>(
+          'SELECT kind FROM shops WHERE id=$1 AND site_id=$2', [parsedShop.data, this.environment.siteId]);
+        if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
+        if (shop.kind === 'OFFICIAL') shopMode = 'OFFICIAL';
+        else { shopMode = 'SHOP'; shopUuid = parsedShop.data; }
+      }
+    }
     const { rows } = await this.db.query<{
       id: string; received_at: Date; number: string; sender: string | null; body: string | null; code: string | null;
       usage: 'LEASE' | 'HEROSMS' | 'NONE'; buyer_public_no: string | null; buyer_email: string | null;
-      hs_service: string | null; hs_activation: string | null; cursor_time: string;
+      hs_service: string | null; hs_activation: string | null;
+      shop_id: string | null; shop_kind: OwnlineAdminShopKind | null; shop_name: string | null; cursor_time: string;
     }>(`SELECT * FROM (SELECT m.id,m.received_at,n.phone_number AS number,m.sender,m.body,m.code,
         CASE WHEN hs.id IS NOT NULL OR hn.number_id IS NOT NULL THEN 'HEROSMS' WHEN d.lease_id IS NOT NULL THEN 'LEASE' ELSE 'NONE' END AS usage,
         u.public_no::text AS buyer_public_no,u.email AS buyer_email,act.service AS hs_service,act.id::text AS hs_activation,
+        eff_shop.id AS shop_id,eff_shop.kind AS shop_kind,
+        CASE WHEN eff_shop.id IS NULL THEN NULL
+          WHEN eff_shop.kind='OFFICIAL' THEN '官方店铺'
+          ELSE COALESCE(NULLIF(eff_profile.name,''),eff_agent.name,'代理店铺') END AS shop_name,
         to_char(m.received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
       FROM ownline_messages m
       JOIN phone_numbers n ON n.id=m.number_id
       LEFT JOIN ownline_message_deliveries d ON d.provider=m.provider AND d.external_message_id=m.external_message_id
       LEFT JOIN ownline_leases l ON l.id=d.lease_id
       LEFT JOIN users u ON u.id=l.user_id
+      LEFT JOIN LATERAL (
+        SELECT s.id FROM shops s
+        WHERE s.connection_id=n.upstream_account_id AND s.site_id='ownline'
+        ORDER BY (s.status='ACTIVE') DESC,s.updated_at DESC,s.created_at DESC
+        LIMIT 1
+      ) num_shop ON true
+      LEFT JOIN shops eff_shop ON eff_shop.id=COALESCE(l.shop_id,num_shop.id) AND eff_shop.site_id='ownline'
+      LEFT JOIN ownline_shop_profiles eff_profile ON eff_profile.shop_id=eff_shop.id
+      LEFT JOIN agents eff_agent ON eff_agent.id=eff_shop.agent_id
       LEFT JOIN LATERAL (SELECT o.id,o.activation_id FROM ownline_herosms_sms_outbox o WHERE o.message_id=m.id ORDER BY o.id LIMIT 1) hs ON true
       LEFT JOIN ownline_herosms_activations act ON act.id=hs.activation_id
       LEFT JOIN ownline_herosms_numbers hn ON hn.number_id=m.number_id AND hn.added_at<=m.received_at
         AND (hn.disabled_at IS NULL OR hn.disabled_at>m.received_at)
       WHERE ($3::timestamptz IS NULL OR (m.received_at,m.id)<($3::timestamptz,$4::uuid))
         AND (NOT $6::boolean OR m.code IS NOT NULL)
-        AND ($2::text IS NULL OR strpos(lower(m.sender),$2)>0 OR lower(m.code)=$2 OR strpos(lower(u.email),$2)>0
+        AND ($9::text = 'ALL'
+          OR ($9::text = 'OFFICIAL' AND eff_shop.kind = 'OFFICIAL')
+          OR ($9::text = 'AGENTS' AND eff_shop.kind = 'AGENT')
+          OR ($9::text = 'SHOP' AND eff_shop.id = $10::uuid))
+        AND ($2::text IS NULL OR strpos(lower(COALESCE(m.sender,'')),$2)>0 OR lower(m.code)=$2
+          OR strpos(lower(COALESCE(m.body,'')),$2)>0 OR strpos(lower(COALESCE(u.email,'')),$2)>0
           OR ($7::text IS NOT NULL AND length($7)>=4 AND strpos(regexp_replace(n.phone_number,'[^0-9]','','g'),$7)>0)
           OR ($8::bigint IS NOT NULL AND u.public_no=$8))
       ) x WHERE ($1::text IS NULL OR x.usage=$1)
       ORDER BY x.received_at DESC,x.id DESC LIMIT $5`,
-    [usage, term, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1, withCode, digits, publicNo]);
+    [usage, term, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1, withCode, digits, publicNo, shopMode, shopUuid]);
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;
     const last = page.at(-1);
@@ -447,14 +482,29 @@ export class OwnlineOtp {
         count(*) FILTER (WHERE d.lease_id IS NOT NULL)::int AS lease,
         count(*) FILTER (WHERE EXISTS (SELECT 1 FROM ownline_herosms_sms_outbox o WHERE o.message_id=m.id))::int AS herosms
       FROM ownline_messages m
+      JOIN phone_numbers n ON n.id=m.number_id
       LEFT JOIN ownline_message_deliveries d ON d.provider=m.provider AND d.external_message_id=m.external_message_id
-      WHERE m.received_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'`);
+      LEFT JOIN ownline_leases l ON l.id=d.lease_id
+      LEFT JOIN LATERAL (
+        SELECT s.id FROM shops s
+        WHERE s.connection_id=n.upstream_account_id AND s.site_id='ownline'
+        ORDER BY (s.status='ACTIVE') DESC,s.updated_at DESC,s.created_at DESC
+        LIMIT 1
+      ) num_shop ON true
+      LEFT JOIN shops eff_shop ON eff_shop.id=COALESCE(l.shop_id,num_shop.id) AND eff_shop.site_id='ownline'
+      WHERE m.received_at>=date_trunc('day',now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai'
+        AND ($1::text = 'ALL'
+          OR ($1::text = 'OFFICIAL' AND eff_shop.kind = 'OFFICIAL')
+          OR ($1::text = 'AGENTS' AND eff_shop.kind = 'AGENT')
+          OR ($1::text = 'SHOP' AND eff_shop.id = $2::uuid))`,
+      [shopMode, shopUuid]);
     return {
       items: page.map(row => ({
         id: row.id, receivedAt: row.received_at.toISOString(), number: row.number, sender: row.sender ?? null,
         body: row.body ?? null, code: row.code ?? null, usage: row.usage,
         buyer: row.buyer_public_no === null ? null : { publicNo: `U${row.buyer_public_no}`, email: row.buyer_email ?? '' },
         herosms: row.hs_activation === null ? null : { activationId: row.hs_activation, service: row.hs_service ?? '' },
+        shopId: row.shop_id, shopName: row.shop_name, shopKind: row.shop_kind,
       })),
       nextCursor: hasMore && last ? encodeCursor({ createdAt: last.cursor_time, id: last.id }) : null,
       today: today ?? { total: 0, codes: 0, lease: 0, herosms: 0 },

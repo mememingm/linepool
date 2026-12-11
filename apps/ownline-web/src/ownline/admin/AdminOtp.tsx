@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { BadgeCheck, Download, KeyRound, MessageSquareText, RefreshCw, Send, TimerReset, Users, XCircle } from 'lucide-react';
 import type { z } from 'zod';
-import { ownlineAdminOtpPlatformInputSchema, type ownlineAdminOtpPlatformSchema, type OwnlineAdminOtpOrder, type OwnlineAdminOtpPlatformInput } from '@linepool/contracts/ownline';
+import { ownlineAdminOtpPlatformInputSchema, type ownlineAdminOtpPlatformSchema, type OwnlineAdminOtpOrder, type OwnlineAdminOtpPlatformInput, type OwnlineAdminShopFilter } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { Chips, Dot, Empty, Kpi, PageHead, Pill, SearchField, SkeletonRows, exportCsv, useAgo, useQueryParam, type ChipItem, type Tone } from '../console/kit';
 import { L } from '../i18n';
 import { centsFromInput, dollarsForInput, usd } from '../money';
 import { Button, CopyButton, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
+import { parseShopFilterParam, ShopBadge, ShopScopeSelect } from './ShopScopeSelect';
+
+type AdminShopOption = Awaited<ReturnType<typeof api.adminShops>>['items'][number];
 
 type OtpView = 'platforms' | 'orders' | 'sms';
 const VIEWS: ChipItem<OtpView>[] = [
@@ -45,11 +48,12 @@ const SMS_CODE_FILTERS: ChipItem<'' | '1'>[] = [
   { value: '1', label: L('只看验证码', 'Codes only') },
 ];
 
-export function AdminOtp() {
+export function AdminOtp({ shops }: { shops?: AdminShopOption[] } = {}) {
   const title = L('验证码', 'Codes');
   useTitle(title);
   const viewParam = useQueryParam('view');
   const searchParam = useQueryParam('search');
+  const shopParam = useQueryParam('shopId');
   const view: OtpView = viewParam === 'orders' || viewParam === 'sms' || viewParam === 'platforms' ? viewParam : searchParam ? 'sms' : 'platforms';
   const changeView = (next: OtpView) => {
     if (next === view) return;
@@ -59,7 +63,20 @@ export function AdminOtp() {
   };
   return <>
     <PageHead title={title} actions={<Chips label={L('接码管理视图', 'Code management views')} items={VIEWS} value={view} onChange={changeView} />} />
-    {view === 'platforms' ? <OtpPlatforms /> : view === 'orders' ? <OtpOrders key={searchParam} initialSearch={searchParam} /> : <OtpMessages key={searchParam} initialSearch={searchParam} />}
+    {view === 'platforms' ? <OtpPlatforms /> : view === 'orders' ? <OtpOrders key={searchParam} initialSearch={searchParam} /> : <OtpMessages key={`${searchParam}:${shopParam}`} initialSearch={searchParam} initialShopId={shopParam} shops={shops} />}
+  </>;
+}
+
+export function AdminSmsHistory({ shops }: { shops?: AdminShopOption[] } = {}) {
+  const title = L('历史短信', 'SMS history');
+  useTitle(title);
+  const searchParam = useQueryParam('search');
+  const shopParam = useQueryParam('shopId');
+  return <>
+    <PageHead eyebrow={L('经营', 'Business')} title={title}
+      lead={L('全量历史入站短信（含租号、HeroSMS 与无人租用号码收到的短信正文和验证码）。支持按店铺范围、用途与关键词筛选。', 'Full inbound SMS history across rentals, HeroSMS, and unrented numbers. Filter by shop scope, usage, or keywords.')}
+      actions={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/admin/deliveries"><Send size={14} aria-hidden="true" />{L('投递状态与重试', 'Delivery logs')}</a>} />
+    <OtpMessages key={`${searchParam}:${shopParam}`} initialSearch={searchParam} initialShopId={shopParam} shops={shops} />
   </>;
 }
 
@@ -311,17 +328,18 @@ function OtpCode({ code }: { code: string | null }) {
   return code ? <span className="ol-row" style={{ display: 'inline-flex', gap: 6 }}><b className="oc-mono">{code}</b><CopyButton text={code} kind="code" /></span> : <span className="ol-muted">—</span>;
 }
 
-function OtpMessages({ initialSearch }: { initialSearch: string }) {
+function OtpMessages({ initialSearch, initialShopId, shops }: { initialSearch: string; initialShopId?: string; shops?: AdminShopOption[] }) {
   const [usage, setUsage] = useState<SmsUsageFilter>('');
   const [onlyCodes, setOnlyCodes] = useState<'' | '1'>('');
+  const [shopId, setShopId] = useState<OwnlineAdminShopFilter>(() => parseShopFilterParam(initialShopId, 'ALL'));
   const { term, setTerm, search } = useOtpSearch(initialSearch);
-  const list = useOtpCursorList(JSON.stringify([usage, onlyCodes, search]), (cursor, signal) => api.adminOtpMessages({ usage, code: onlyCodes, search, cursor }, signal));
-  const summary = useLoad(signal => api.adminOtpMessages({ limit: 1 }, signal), [], 30_000);
+  const list = useOtpCursorList(JSON.stringify([usage, onlyCodes, shopId, search]), (cursor, signal) => api.adminOtpMessages({ usage, code: onlyCodes, shopId, search, cursor }, signal));
+  const summary = useLoad(signal => api.adminOtpMessages({ shopId, limit: 1 }, signal), [shopId], 30_000);
   const ago = useAgo();
   const items = list.items ?? [];
   const today = summary.data?.today;
-  const exportMessages = () => exportCsv('ownline-sms.csv', [[L('时间', 'Time'), L('号码', 'Number'), L('用途', 'Use'), L('买家', 'Buyer'), L('邮箱', 'Email'), L('验证码', 'Code'), L('发件人', 'Sender'), L('内容', 'Text')],
-    ...items.map(message => [message.receivedAt, message.number, SMS_USAGE[message.usage].label, message.buyer?.publicNo, message.buyer?.email, message.code, message.sender, message.body])]);
+  const exportMessages = () => exportCsv('ownline-sms.csv', [[L('时间', 'Time'), L('店铺', 'Shop'), L('号码', 'Number'), L('用途', 'Use'), L('买家', 'Buyer'), L('邮箱', 'Email'), L('验证码', 'Code'), L('发件人', 'Sender'), L('内容', 'Text')],
+    ...items.map(message => [message.receivedAt, message.shopName ?? '', message.number, SMS_USAGE[message.usage].label, message.buyer?.publicNo, message.buyer?.email, message.code, message.sender, message.body])]);
 
   return <>
     <div className="oc-kpis">
@@ -331,18 +349,20 @@ function OtpMessages({ initialSearch }: { initialSearch: string }) {
       <Kpi label={L('今日 HeroSMS', 'HeroSMS today')} icon={Send} tone="info" value={today?.herosms} />
     </div>
     <section className="oc-panel">
-      <div className="oc-toolbar">
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
         <Chips label={L('按用途筛选', 'Filter by use')} items={SMS_USAGE_FILTERS} value={usage} onChange={setUsage} />
         <Chips label={L('验证码', 'Codes')} items={SMS_CODE_FILTERS} value={onlyCodes} onChange={setOnlyCodes} />
         <span className="oc-grow" />
-        <SearchField value={term} onChange={setTerm} placeholder={L('号码、验证码、发件人、U 号或邮箱', 'Number, code, sender, U-ID or email')} />
+        <ShopScopeSelect value={shopId} onChange={setShopId} shops={shops} />
+        <SearchField value={term} onChange={setTerm} placeholder={L('号码、正文、验证码、发件人、U 号或邮箱', 'Number, text, code, sender, U-ID or email')} />
         <Button size="sm" variant="ghost" disabled={!items.length} onClick={exportMessages}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
       </div>
-      {list.error ? <div className="oc-panel-body"><ErrorBox error={list.error} onRetry={list.reload} /></div> : !list.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={MessageSquareText} title={L('没有短信', 'No SMS')} desc={search || usage || onlyCodes ? L('换个条件试试。', 'Try different filters.') : undefined} /> :
+      {list.error ? <div className="oc-panel-body"><ErrorBox error={list.error} onRetry={list.reload} /></div> : !list.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={MessageSquareText} title={L('没有短信', 'No SMS')} desc={search || usage || onlyCodes || shopId !== 'ALL' ? L('换个条件试试。', 'Try different filters.') : undefined} /> :
         <div className="oc-table-wrap"><table className="ol-table">
-          <thead><tr><th>{L('时间', 'Time')}</th><th>{L('号码', 'Number')}</th><th>{L('用途', 'Use')}</th><th>{L('验证码', 'Code')}</th><th>{L('发件人', 'Sender')}</th><th>{L('内容', 'Text')}</th></tr></thead>
+          <thead><tr><th>{L('时间', 'Time')}</th><th>{L('店铺', 'Shop')}</th><th>{L('号码', 'Number')}</th><th>{L('用途', 'Use')}</th><th>{L('验证码', 'Code')}</th><th>{L('发件人', 'Sender')}</th><th>{L('内容', 'Text')}</th></tr></thead>
           <tbody>{items.map(message => <tr key={message.id}>
             <td title={formatTime(message.receivedAt)}>{ago(message.receivedAt)}</td>
+            <td>{message.shopName || message.shopKind ? <ShopBadge shopId={message.shopId} shopName={message.shopName} shopKind={message.shopKind} /> : <span className="ol-muted">—</span>}</td>
             <td className="oc-num">{formatPhone(message.number)}</td>
             <td><Dot tone={SMS_USAGE[message.usage].tone}>{SMS_USAGE[message.usage].label}</Dot>{message.buyer ? <span className="oc-cell-sub"><a href={`/admin/users?search=${encodeURIComponent(message.buyer.publicNo)}`}>{message.buyer.publicNo}</a> {message.buyer.email}</span> : message.herosms ? <span className="oc-cell-sub">#{message.herosms.activationId} {message.herosms.service}</span> : null}</td>
             <td><OtpCode code={message.code} /></td>

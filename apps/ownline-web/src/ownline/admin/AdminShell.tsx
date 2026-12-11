@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, ArrowLeftRight, BadgeCheck, CalendarClock, Cable, ClipboardList, Coins, CreditCard, ExternalLink, Server, Download, Gift, LayoutDashboard, Lock, PlayCircle, ReceiptText, RefreshCw, Repeat,
+  AlertTriangle, ArrowLeftRight, BadgeCheck, CalendarClock, Cable, ClipboardList, Coins, CreditCard, ExternalLink, Mail, Server, Download, Gift, LayoutDashboard, Lock, PlayCircle, ReceiptText, RefreshCw, Repeat,
   ChartNoAxesColumn, KeyRound, MessageSquareText, TabletSmartphone,
   RotateCcw, Send, ShieldAlert, Smartphone, Store, Tag, TimerReset, Unlock, UserCheck, UserX, Users as UsersIcon, Wallet, XCircle, Zap,
 } from 'lucide-react';
@@ -23,7 +23,7 @@ import { AdminAudit } from './AdminAudit';
 import { AdminFeedback } from './AdminFeedback';
 import { AdminHeroSms } from './AdminHeroSms';
 import { AdminOfficialPricing } from './AdminOfficialPricing';
-import { AdminOtp } from './AdminOtp';
+import { AdminOtp, AdminSmsHistory } from './AdminOtp';
 import { AdminRecharges } from './AdminRecharges';
 import { AdminShopDetailDrawer } from './AdminShopDetail';
 import { AdminUserDetailDrawer } from './AdminUserDetail';
@@ -39,6 +39,7 @@ const NAV: NavGroup[] = [
     { path: '/admin/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费和叠加包订单', 'Rentals, renewals and SMS pack orders') },
     { path: '/admin/recharges', label: L('充值与对账', 'Recharges'), icon: Wallet, desc: L('充值订单、通道费与争议人工复核', 'Recharge orders, fees and manual dispute review') },
     { path: '/admin/otp', label: L('验证码', 'Codes'), icon: KeyRound, desc: L('平台定价开关、接码订单和入站短信', 'Platform pricing, code orders and inbound SMS') },
+    { path: '/admin/sms', label: L('历史短信', 'SMS history'), icon: Mail, desc: L('全量历史收到的短信正文、验证码与归属店铺', 'All received inbound SMS text, codes and shop scope') },
     { path: '/admin/users', label: L('用户', 'Users'), icon: UsersIcon, desc: L('注册用户和余额', 'Registered users and balances') },
     { path: '/admin/campaigns', label: L('活动', 'Campaigns'), icon: Gift, desc: L('体验号、兑换码、邀请奖励和首充赠送', 'Trial numbers, gift codes, invite and first top-up bonus') },
     { path: '/admin/feedback', label: L('反馈', 'Feedback'), icon: MessageSquareText, desc: L('用户在 App 里发来的意见反馈', 'Feedback users send from the app') },
@@ -111,6 +112,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
     const d = t.replace(/\D/g, '');
     return [
       ...(d.length >= 3 ? [{ key: 'n', label: L(`在号码中搜索 "${d}"`, `Search numbers for "${d}"`), sub: L('号码列表', 'Number list'), href: `/admin/numbers?search=${encodeURIComponent(d)}`, icon: Smartphone }] : []),
+      { key: 'sms', label: L(`在历史短信中搜索 "${t}"`, `Search SMS history for "${t}"`), sub: L('历史短信正文、号码、发件人或验证码', 'SMS text, number, sender or code'), href: `/admin/sms?search=${encodeURIComponent(t)}`, icon: Mail },
       { key: 'o', label: L(`在订单中搜索 "${t}"`, `Search orders for "${t}"`), sub: L('订单号或号码', 'Order no. or number'), href: `/admin/orders?search=${encodeURIComponent(t)}`, icon: ReceiptText },
       { key: 'u', label: L(`在用户中搜索 "${t}"`, `Search users for "${t}"`), sub: L('邮箱、昵称或 U 编号', 'Email, name or U-ID'), href: `/admin/users?search=${encodeURIComponent(t)}`, icon: UsersIcon },
     ];
@@ -135,7 +137,8 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
     '/admin/analytics': <AdminAnalytics />,
     '/admin/app-analytics': <AdminAppAnalytics />,
     '/admin/feedback': <AdminFeedback />,
-    '/admin/otp': <AdminOtp />,
+    '/admin/otp': <AdminOtp shops={shopItems} />,
+    '/admin/sms': <AdminSmsHistory shops={shopItems} />,
   };
   return <ConsoleShell area={L('管理后台', 'Admin')} brandHref="/admin" groups={groups} current={pages[path] ? path : ''} alerts={alerts} search={search}
     onRefresh={() => { overview.reload(); setTick(v => v + 1); }} user={{ name, sub: L('管理员', 'Administrator') }} onLogout={() => void logout()}
@@ -168,8 +171,9 @@ function Overview({ overview, alerts, name, shopId, onShopIdChange, shops }: {
   const [metric, setMetric] = useState<'orders' | 'cashSpent' | 'cashRecharged'>('orders');
   const o = overview.data;
   const scopeLabel = shopId === 'OFFICIAL' ? L('官方店闭环账本', 'Official shop ledger')
-    : shopId === 'ALL' ? L('全部店铺汇总', 'All shops combined')
-      : (shops?.find(s => s.id === shopId)?.name || shops?.find(s => s.id === shopId)?.agent || L('指定代理店', 'Selected agent shop'));
+    : shopId === 'AGENTS' ? L('全部代理店汇总', 'All agent shops')
+      : shopId === 'ALL' ? L('全部店铺汇总', 'All shops combined')
+        : (shops?.find(s => s.id === shopId)?.name || shops?.find(s => s.id === shopId)?.agent || L('指定代理店', 'Selected agent shop'));
   const allDaily = o?.daily ?? [];
   const rangeDaily = useMemo(() => allDaily.slice(-range), [allDaily, range]);
   const last7 = useMemo(() => allDaily.slice(-7), [allDaily]);
@@ -702,12 +706,22 @@ function Numbers({ counts, overviewShopId, shops, onMutate }: {
                 </div>
                 {item.holdReason && <span className="oc-cell-sub">{L('锁定原因', 'Hold')}: {item.holdReason}</span>}
               </td>
-              <td>{item.shop ?? '—'}</td>
+              <td>
+                {item.shop ? (
+                  <div className="ol-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                    <ShopBadge shopId={item.shopId} shopName={item.shop} shopKind={item.shopKind} />
+                    {item.shopStatus === 'SUSPENDED' ? <Pill tone="warn">{L('已停用', 'Suspended')}</Pill> : null}
+                  </div>
+                ) : <span className="ol-muted">{L('未绑店铺', 'Unassigned')}</span>}
+              </td>
               <td>{item.owner ? <><span className="oc-cell-main" style={{ fontWeight: 500 }}>{item.owner.displayName}</span><span className="oc-cell-sub oc-mono">{item.owner.publicNo}</span></> : <span className="ol-muted">—</span>}</td>
               <td>{formatTime(item.leaseExpiresAt)}</td>
               <td style={{ minWidth: 130 }}>{item.status === 'PENDING' ? <Cooldown released={item.releasedAt} until={item.relistAvailableAt} /> : <span className="ol-muted">—</span>}</td>
               <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                 <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
+                  <a className="ol-btn ol-btn-quiet ol-btn-sm" href={`/admin/sms?search=${encodeURIComponent(item.number.replace(/\D/g, ''))}`} title={L('查看该号码的历史短信', 'View SMS history for this number')}>
+                    <Mail size={13} aria-hidden="true" />{L('短信', 'SMS')}
+                  </a>
                   <Button size="sm" variant={item.manualHold ? 'primary' : 'ghost'} onClick={() => setHoldTarget(item)}>
                     {item.manualHold ? <><Unlock size={13} aria-hidden="true" />{L('解锁', 'Unhold')}</> : <><Lock size={13} aria-hidden="true" />{L('紧急锁定', 'Hold')}</>}
                   </Button>
