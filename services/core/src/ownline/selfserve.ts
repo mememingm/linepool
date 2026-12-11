@@ -192,27 +192,27 @@ export class OwnlineAgentBuyers {
     const term = query.search?.trim().toLowerCase() || null;
     const publicNo = term && /^u?\d+$/.test(term) ? term.replace(/^u/, '') : null;
     const offset = (query.page - 1) * query.pageSize;
-    const whereSql = `(u.shop_id=$1 OR (u.shop_id IS NULL AND ($4::boolean OR EXISTS(
+    const whereSql = `(u.shop_id=$1 OR (u.shop_id IS NULL AND ($3::boolean OR EXISTS(
         SELECT 1 FROM ownline_leases lease WHERE lease.shop_id=$1 AND lease.user_id=u.id))))
       AND u.auth_kind='LOCAL' AND u.role='USER'
       AND ($2::text IS NULL OR strpos(lower(u.email),$2)>0 OR strpos(lower(u.display_name),$2)>0
-        OR ($5::text IS NOT NULL AND strpos(u.public_no::text,$5)>0))`;
+        OR ($4::text IS NOT NULL AND strpos(u.public_no::text,$4)>0))`;
     const [countRes, rowsRes] = await Promise.all([
       this.db.query<{ total: number }>(
         `SELECT count(*)::int AS total FROM users u WHERE ${whereSql}`,
-        [shop.shopId, term, shop.status === 'ACTIVE', shop.kind === 'OFFICIAL', publicNo]),
+        [shop.shopId, term, shop.kind === 'OFFICIAL', publicNo]),
       this.db.query<{
         id: string; public_no: string | number; email: string; display_name: string; balance: number;
         created_at: Date; can_adjust_points: boolean; active_leases: number;
       }>(
         `SELECT u.id,u.public_no,u.email,u.display_name,COALESCE(a.available_points,0) AS balance,u.created_at,
-            (u.shop_id=$1 AND $3::boolean) IS TRUE AS can_adjust_points,
+            (u.shop_id=$1 AND $5::boolean) IS TRUE AS can_adjust_points,
             (SELECT count(*)::int FROM ownline_leases l WHERE l.shop_id=$1 AND l.user_id=u.id
               AND l.status IN ('ACTIVE','HELD') AND l.hold_until>now()) AS active_leases
           FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id
           WHERE ${whereSql}
           ORDER BY u.created_at DESC,u.id LIMIT $6 OFFSET $7`,
-        [shop.shopId, term, shop.status === 'ACTIVE', shop.kind === 'OFFICIAL', publicNo, query.pageSize, offset]),
+        [shop.shopId, term, shop.kind === 'OFFICIAL', publicNo, shop.status === 'ACTIVE', query.pageSize, offset]),
     ]);
     const totalItems = countRes.rows[0]?.total ?? 0;
     return {
