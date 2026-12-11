@@ -1,8 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import type { PoolClient } from 'pg';
-import type { OwnlineAgentOpenShopInput, OwnlineOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput, OwnlineSite } from '@linepool/contracts/ownline';
+import type {
+  OwnlineAdminShopSummary, OwnlineAdminShopsQuery, OwnlineAgentOpenShopInput, OwnlineNumberStatus,
+  OwnlineOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput, OwnlineSite,
+} from '@linepool/contracts/ownline';
 import type { User } from '@linepool/contracts';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -53,6 +56,8 @@ type AdminShopRow = {
   id: string; slug: string | null; kind: 'OFFICIAL' | 'AGENT'; status: ShopStatus;
   agent: string; name: string | null; available: number; created_at: Date;
   primary_host: string | null; connection_id: string;
+  leased_count?: number; held_count?: number; buyer_count?: number; domain_count?: number;
+  connection_status?: string | null; connection_problem?: string | null; open_issue_count?: number;
 };
 type ShopProfileRow = {
   id: string; status: ShopStatus; kind: 'OFFICIAL' | 'AGENT'; slug: string | null; name: string | null; intro: string | null;
@@ -106,6 +111,8 @@ function brandView(row: ShopProfileRow): OwnlineShopBrand {
 
 @Injectable()
 export class OwnlineShops {
+  private paymentCache: { path: string; mtimeMs: number; entries: Map<string, { enabled: boolean }> } | null = null;
+
   constructor(private readonly db: Database, private readonly environment: Environment, private readonly scopes: OwnlineScopes) {}
 
   // Mock connections are a local-sandbox provider only; production OwnLine deployment validation requires real PC.
@@ -114,23 +121,78 @@ export class OwnlineShops {
     return this.environment.pcProvider;
   }
 
-  private mapAdminShop(row: AdminShopRow) {
+  /** Mtime-cached map of shopId -> { enabled } from OWNLINE_SHOP_PAYMENTS_FILE; avoids circular DI and N+1 reads. */
+  private paymentEntries(): Map<string, { enabled: boolean }> {
+    const filePath = this.environment.values.OWNLINE_SHOP_PAYMENTS_FILE;
+    if (!filePath) return new Map();
+    let mtimeMs: number;
+    try { mtimeMs = statSync(filePath).mtimeMs; } catch { return new Map(); }
+    if (this.paymentCache && this.paymentCache.path === filePath && this.paymentCache.mtimeMs === mtimeMs) {
+      return this.paymentCache.entries;
+    }
+    try {
+      const raw = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
+      const entries = new Map<string, { enabled: boolean }>();
+      if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+        for (const [shopId, entry] of Object.entries(raw)) {
+          if (typeof entry === 'object' && entry !== null && !Array.isArray(entry)) {
+            const enabled = 'enabled' in entry ? Boolean((entry as { enabled?: unknown }).enabled) : true;
+            entries.set(shopId, { enabled });
+          }
+        }
+      }
+      this.paymentCache = { path: filePath, mtimeMs, entries };
+    } catch {
+      if (!this.paymentCache || this.paymentCache.path !== filePath) {
+        this.paymentCache = { path: filePath, mtimeMs, entries: new Map() };
+      }
+    }
+    return this.paymentCache.entries;
+  }
+
+  private mapAdminShop(row: AdminShopRow, payments = this.paymentEntries()) {
     const shopHost = row.kind === 'OFFICIAL'
       ? (this.environment.values.WEB_ORIGIN ? normalizeHost(new URL(this.environment.values.WEB_ORIGIN).host) : null)
       : this.scopes.shopHost(row.slug, row.primary_host);
+    const paymentEnabled = row.kind === 'OFFICIAL' ? true : Boolean(payments.get(row.id)?.enabled);
     return {
       id: row.id, slug: row.slug, kind: row.kind, status: row.status, agent: row.agent,
       name: row.name, available: row.available, createdAt: row.created_at.toISOString(),
       shopHost, primaryHost: row.primary_host, connectionId: row.connection_id,
+      availableCount: row.available,
+      leasedCount: row.leased_count ?? 0,
+      heldCount: row.held_count ?? 0,
+      buyerCount: row.buyer_count ?? 0,
+      domainCount: row.domain_count ?? 0,
+      connectionStatus: row.connection_status ?? null,
+      connectionProblem: row.connection_problem ?? null,
+      openIssueCount: row.open_issue_count ?? 0,
+      paymentEnabled,
     };
   }
 
   private async adminShopById(id: string, client?: PoolClient) {
-    const sql = `${availableShopNumbers}
+    const sql = `${availableShopNumbers},
+      official_owner AS (
+        SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL'
+        ORDER BY (status='ACTIVE') DESC, created_at DESC, id LIMIT 1
+      )
       SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
         COALESCE(counts.available,0)::int AS available, sh.created_at, sh.connection_id,
-        (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
+        (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host,
+        (SELECT count(*) FILTER (WHERE l.expires_at>now())::int FROM ownline_leases l WHERE l.shop_id=sh.id AND l.status IN ('ACTIVE','HELD')) AS leased_count,
+        (SELECT count(*) FILTER (WHERE l.expires_at<=now() AND l.hold_until>now())::int FROM ownline_leases l WHERE l.shop_id=sh.id AND l.status IN ('ACTIVE','HELD')) AS held_count,
+        CASE WHEN sh.kind='OFFICIAL'
+          THEN CASE WHEN sh.id=(SELECT id FROM official_owner)
+            THEN (SELECT count(*)::int FROM users u WHERE u.auth_kind='LOCAL' AND u.role='USER' AND u.shop_id IS NULL)
+            ELSE 0 END
+          ELSE (SELECT count(*)::int FROM users u WHERE u.auth_kind='LOCAL' AND u.role='USER' AND u.shop_id=sh.id) END AS buyer_count,
+        (SELECT count(*)::int FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status<>'DISABLED') AS domain_count,
+        CASE WHEN ua.polling_paused_at IS NOT NULL THEN 'PAUSED' ELSE ua.auth_status END AS connection_status,
+        ua.problem AS connection_problem,
+        (SELECT count(*)::int FROM pc_connection_issues pci WHERE pci.connection_id=sh.connection_id AND pci.resolved_at IS NULL) AS open_issue_count
       FROM shops sh JOIN agents g ON g.id=sh.agent_id
+      LEFT JOIN upstream_accounts ua ON ua.id=sh.connection_id
       LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
       LEFT JOIN (SELECT shop_id,count(*)::int AS available FROM available_numbers GROUP BY shop_id) counts ON counts.shop_id=sh.id
       WHERE sh.id=$4 AND sh.site_id='ownline'`;
@@ -141,18 +203,84 @@ export class OwnlineShops {
     return this.mapAdminShop(row);
   }
 
-  async adminList() {
+  async adminList(query: OwnlineAdminShopsQuery = {}) {
     const provider = this.shopProvider;
-    const values = [provider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER];
+    const search = query.search?.trim() || null;
+    const status = query.status ?? null;
+    const kind = query.kind ?? null;
+    const values = [provider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, status, kind, search];
     const [shops, agents] = await Promise.all([
-      this.db.query<AdminShopRow>(`${availableShopNumbers}
+      this.db.query<AdminShopRow>(`${availableShopNumbers},
+        avail_counts AS (
+          SELECT shop_id, count(*)::int AS available FROM available_numbers GROUP BY shop_id
+        ),
+        lease_counts AS (
+          SELECT shop_id,
+            count(*) FILTER (WHERE expires_at>now())::int AS leased_count,
+            count(*) FILTER (WHERE expires_at<=now() AND hold_until>now())::int AS held_count
+          FROM ownline_leases
+          WHERE status IN ('ACTIVE','HELD')
+          GROUP BY shop_id
+        ),
+        agent_buyers AS (
+          SELECT shop_id, count(*)::int AS buyer_count
+          FROM users
+          WHERE auth_kind='LOCAL' AND role='USER' AND shop_id IS NOT NULL
+          GROUP BY shop_id
+        ),
+        official_owner AS (
+          SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL'
+          ORDER BY (status='ACTIVE') DESC, created_at DESC, id LIMIT 1
+        ),
+        official_buyers AS (
+          SELECT count(*)::int AS buyer_count
+          FROM users
+          WHERE auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL
+        ),
+        domain_stats AS (
+          SELECT shop_id,
+            count(*) FILTER (WHERE status<>'DISABLED')::int AS domain_count,
+            max(hostname) FILTER (WHERE status='ACTIVE' AND is_primary) AS primary_host
+          FROM ownline_shop_domains
+          GROUP BY shop_id
+        ),
+        issue_counts AS (
+          SELECT connection_id, count(*)::int AS open_issue_count
+          FROM pc_connection_issues
+          WHERE resolved_at IS NULL
+          GROUP BY connection_id
+        )
         SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
           COALESCE(counts.available,0)::int AS available, sh.created_at, sh.connection_id,
-          (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
-        FROM shops sh JOIN agents g ON g.id=sh.agent_id
+          ds.primary_host,
+          COALESCE(lc.leased_count,0)::int AS leased_count,
+          COALESCE(lc.held_count,0)::int AS held_count,
+          CASE WHEN sh.kind='OFFICIAL'
+            THEN CASE WHEN sh.id=(SELECT id FROM official_owner) THEN COALESCE((SELECT buyer_count FROM official_buyers),0) ELSE 0 END
+            ELSE COALESCE(ab.buyer_count,0) END::int AS buyer_count,
+          COALESCE(ds.domain_count,0)::int AS domain_count,
+          CASE WHEN ua.polling_paused_at IS NOT NULL THEN 'PAUSED' ELSE ua.auth_status END AS connection_status,
+          ua.problem AS connection_problem,
+          COALESCE(ic.open_issue_count,0)::int AS open_issue_count
+        FROM shops sh
+        JOIN agents g ON g.id=sh.agent_id
+        LEFT JOIN upstream_accounts ua ON ua.id=sh.connection_id
         LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=sh.id
-        LEFT JOIN (SELECT shop_id,count(*)::int AS available FROM available_numbers GROUP BY shop_id) counts ON counts.shop_id=sh.id
-        WHERE sh.site_id='ownline' ORDER BY sh.created_at DESC,sh.id`, values),
+        LEFT JOIN avail_counts counts ON counts.shop_id=sh.id
+        LEFT JOIN lease_counts lc ON lc.shop_id=sh.id
+        LEFT JOIN agent_buyers ab ON ab.shop_id=sh.id
+        LEFT JOIN domain_stats ds ON ds.shop_id=sh.id
+        LEFT JOIN issue_counts ic ON ic.connection_id=sh.connection_id
+        WHERE sh.site_id='ownline'
+          AND ($4::text IS NULL OR sh.status=$4)
+          AND ($5::text IS NULL OR sh.kind=$5)
+          AND ($6::text IS NULL
+            OR strpos(lower(COALESCE(profile.name,'')),lower($6))>0
+            OR strpos(lower(g.name),lower($6))>0
+            OR strpos(lower(COALESCE(profile.slug,'')),lower($6))>0
+            OR strpos(lower(COALESCE(ds.primary_host,'')),lower($6))>0
+            OR strpos(sh.id::text,lower($6))>0)
+        ORDER BY (sh.kind='OFFICIAL') DESC, (sh.status='ACTIVE') DESC, sh.created_at DESC, sh.id`, values),
       this.db.query<{ id: string; name: string; has_shop: boolean }>(`SELECT g.id,g.name,
           EXISTS(SELECT 1 FROM shops sh WHERE sh.site_id='ownline' AND sh.agent_id=g.id AND sh.status='ACTIVE') AS has_shop
         FROM agents g JOIN users u ON u.id=g.user_id
@@ -166,9 +294,222 @@ export class OwnlineShops {
               AND 'NUMBER_LEASE'=ANY(a.capabilities) AND 'NUMBER_LEASE'=ANY(a.enabled_capabilities))
         ORDER BY g.name,g.id`, [this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, provider]),
     ]);
+    const payments = this.paymentEntries();
     return {
-      items: shops.rows.map(row => this.mapAdminShop(row)),
+      items: shops.rows.map(row => this.mapAdminShop(row, payments)),
       agents: agents.rows.map(row => ({ id: row.id, name: row.name, hasShop: row.has_shop })),
+    };
+  }
+
+  /** Single-shop 360° summary for the admin drawer. */
+  async adminSummary(shopId: string): Promise<OwnlineAdminShopSummary> {
+    const { rows: [base] } = await this.db.query<{
+      id: string; kind: 'OFFICIAL' | 'AGENT'; status: ShopStatus; agent_id: string; agent: string;
+      connection_id: string; created_at: Date; suspended_at: Date | null; is_official_owner: boolean;
+      slug: string | null; name: string | null; intro: string | null; contact: string | null; theme: string | null;
+      conn_external_account_id: string | null; conn_status: string | null; conn_auth_status: string | null;
+      conn_problem: string | null; conn_last_synced_at: Date | null; conn_refresh_expires_at: Date | null;
+      conn_polling_paused_at: Date | null; conn_polling_pause_reason: string | null;
+    }>(`SELECT sh.id, sh.kind, sh.status, sh.agent_id, g.name AS agent, sh.connection_id,
+          sh.created_at, sh.suspended_at,
+          (sh.id = (SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL'
+            ORDER BY (status='ACTIVE') DESC, created_at DESC, id LIMIT 1)) IS TRUE AS is_official_owner,
+          p.slug, p.name, p.intro, p.contact, p.theme,
+          ua.external_account_id AS conn_external_account_id, ua.status AS conn_status,
+          ua.auth_status AS conn_auth_status, ua.problem AS conn_problem,
+          ua.last_synced_at AS conn_last_synced_at, ua.refresh_expires_at AS conn_refresh_expires_at,
+          ua.polling_paused_at AS conn_polling_paused_at, ua.polling_pause_reason AS conn_polling_pause_reason
+        FROM shops sh
+        JOIN agents g ON g.id=sh.agent_id
+        LEFT JOIN ownline_shop_profiles p ON p.shop_id=sh.id
+        LEFT JOIN upstream_accounts ua ON ua.id=sh.connection_id
+        WHERE sh.id=$1 AND sh.site_id='ownline'`, [shopId]);
+    if (!base) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
+
+    const [domainsRes, issuesRes, numbersRes, buyersRes, ordersRes, paymentAuditRes] = await Promise.all([
+      this.db.query<{
+        id: string; hostname: string; status: 'PENDING' | 'VERIFIED' | 'ACTIVE' | 'REDIRECTING' | 'DISABLED';
+        is_primary: boolean; redirect_until: Date | null; created_at: Date;
+      }>(`SELECT id, hostname, status, is_primary, redirect_until, created_at
+          FROM ownline_shop_domains
+          WHERE shop_id=$1
+          ORDER BY is_primary DESC, (status='DISABLED') ASC, created_at DESC`, [shopId]),
+      this.db.query<{
+        number_id: string; phone_number: string; kind: string; last_seen_at: Date;
+        lease_status: string | null; total_count: number;
+      }>(`WITH ranked AS (
+            SELECT i.number_id, n.phone_number, i.kind, i.last_seen_at, l.status AS lease_status,
+              count(*) OVER ()::int AS total_count,
+              row_number() OVER (ORDER BY i.last_seen_at DESC, i.number_id) AS rn
+            FROM pc_connection_issues i
+            JOIN phone_numbers n ON n.id=i.number_id
+            LEFT JOIN ownline_leases l ON l.number_id=i.number_id AND l.status IN ('ACTIVE','HELD')
+            WHERE i.connection_id=$1 AND i.resolved_at IS NULL
+          )
+          SELECT number_id, phone_number, kind, last_seen_at, lease_status, total_count
+          FROM ranked WHERE rn<=5 ORDER BY rn`, [base.connection_id]),
+      this.db.query<{ status: OwnlineNumberStatus; count: number }>(`SELECT status, count(*)::int AS count FROM (
+            SELECT CASE
+              WHEN lease.id IS NOT NULL AND lease.expires_at>now() THEN 'LEASED'
+              WHEN lease.id IS NOT NULL AND lease.hold_until>now() THEN 'HELD'
+              WHEN release.id IS NOT NULL THEN 'PENDING'
+              WHEN number_lock.id IS NOT NULL THEN 'LOCKED'
+              WHEN sh.status='ACTIVE' AND account.status='ACTIVE' AND account.auth_status='ACTIVE'
+                AND account.access_expires_at>now() AND NOT account.historical_only
+                AND account.capabilities @> ARRAY['NUMBER_LEASE']::text[]
+                AND account.enabled_capabilities @> ARRAY['NUMBER_LEASE']::text[]
+                AND n.resource_status IN ('LOCAL','ONLINE') AND NOT n.source_missing AND n.sale_enabled AND NOT n.manual_hold
+                AND n.pc_capabilities @> ARRAY['NUMBER_LEASE']::text[]
+                AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
+                AND ${shopHasPlanSql('sh.id')}
+                AND COALESCE(listing.listed,false)
+                THEN 'AVAILABLE'
+              ELSE 'UNAVAILABLE'
+            END AS status
+            FROM phone_numbers n
+            JOIN upstream_accounts account ON account.id=n.upstream_account_id
+            JOIN shops sh ON sh.id=$1 AND sh.connection_id=account.id
+            LEFT JOIN ownline_number_listings listing ON listing.number_id=n.id AND listing.shop_id=sh.id
+            LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
+            LEFT JOIN ownline_number_locks number_lock ON number_lock.number_id=n.id AND number_lock.expires_at>now()
+            LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
+            WHERE n.upstream_account_id=$2
+          ) t GROUP BY status`, [shopId, base.connection_id]),
+      this.db.query<{ total: number; active_leases: number }>(`SELECT
+          (SELECT count(*)::int FROM users u WHERE u.auth_kind='LOCAL' AND u.role='USER'
+            AND (($2::text='OFFICIAL' AND $3::boolean AND u.shop_id IS NULL) OR ($2::text='AGENT' AND u.shop_id=$1))) AS total,
+          (SELECT count(*)::int FROM ownline_leases l WHERE l.shop_id=$1 AND l.status IN ('ACTIVE','HELD') AND l.hold_until>now()) AS active_leases`,
+      [shopId, base.kind, base.is_official_owner]),
+      this.db.query<{ count_7d: number; spend_7d: string | number; count_30d: number; spend_30d: string | number }>(`SELECT
+          count(*) FILTER (WHERE o.created_at>=now()-interval '7 days')::int AS count_7d,
+          COALESCE(sum(CASE WHEN o.created_at>=now()-interval '7 days' THEN
+            CASE WHEN COALESCE(o.request_payload->>'kind','')='TRIAL' THEN 0 ELSE COALESCE(f.cash_points,o.total_points) END
+          ELSE 0 END),0)::bigint AS spend_7d,
+          count(*)::int AS count_30d,
+          COALESCE(sum(CASE WHEN COALESCE(o.request_payload->>'kind','')='TRIAL' THEN 0 ELSE COALESCE(f.cash_points,o.total_points) END),0)::bigint AS spend_30d
+        FROM orders o
+        JOIN users u ON u.id=o.user_id
+        LEFT JOIN ownline_order_funding f ON f.order_id=o.id AND f.released_at IS NULL
+        WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline'
+          AND o.fulfillment_status='COMPLETED'
+          AND o.created_at>=now()-interval '30 days'
+          AND (($2::text='OFFICIAL' AND $3::boolean AND u.shop_id IS NULL) OR ($2::text='AGENT' AND u.shop_id=$1))`,
+      [shopId, base.kind, base.is_official_owner]),
+      base.kind === 'AGENT'
+        ? this.db.query<{ action: string; after_data: Record<string, unknown> | null; reason: string; created_at: Date }>(
+          `SELECT action, after_data, reason, created_at FROM admin_audit
+            WHERE target_id=$1 AND action IN ('OWNLINE_PAYMENT_APPLY','OWNLINE_PAYMENT_REVIEW')
+            ORDER BY created_at DESC, id DESC LIMIT 20`, [`shop/${shopId}`])
+        : Promise.resolve({ rows: [] }),
+    ]);
+
+    const numbers: OwnlineAdminShopSummary['numbers'] = {
+      total: 0, AVAILABLE: 0, LOCKED: 0, LEASED: 0, HELD: 0, PENDING: 0, UNAVAILABLE: 0,
+    };
+    for (const row of numbersRes.rows) {
+      numbers[row.status] = row.count;
+      numbers.total += row.count;
+    }
+
+    const primaryHost = domainsRes.rows.find(d => d.status === 'ACTIVE' && d.is_primary)?.hostname ?? null;
+    const shopHost = base.kind === 'OFFICIAL'
+      ? (this.environment.values.WEB_ORIGIN ? normalizeHost(new URL(this.environment.values.WEB_ORIGIN).host) : null)
+      : this.scopes.shopHost(base.slug, primaryHost);
+    const payments = this.paymentEntries();
+    const paymentEntry = payments.get(shopId);
+    const openIssueCount = issuesRes.rows[0]?.total_count ?? 0;
+
+    let payment: OwnlineAdminShopSummary['payment'];
+    if (base.kind === 'OFFICIAL') {
+      payment = { status: 'OFFICIAL', appliedAt: null, reviewedAt: null, reviewReason: null };
+    } else {
+      const apply = paymentAuditRes.rows.find(r => r.action === 'OWNLINE_PAYMENT_APPLY') ?? null;
+      const latestReview = paymentAuditRes.rows.find(r => r.action === 'OWNLINE_PAYMENT_REVIEW') ?? null;
+      const review = latestReview && (!apply || latestReview.created_at >= apply.created_at) ? latestReview : null;
+      let status: OwnlineAdminShopSummary['payment']['status'] = 'NONE';
+      if (paymentEntry?.enabled) status = 'ACTIVE';
+      else if (paymentEntry && !paymentEntry.enabled) status = 'DISABLED';
+      else if (review?.after_data?.decision === 'REJECTED') status = 'REJECTED';
+      else if (apply) status = 'PENDING';
+      payment = {
+        status,
+        appliedAt: apply?.created_at.toISOString() ?? null,
+        reviewedAt: review?.created_at.toISOString() ?? null,
+        reviewReason: review?.reason ?? null,
+      };
+    }
+
+    const ordersRow = ordersRes.rows[0];
+    const buyersRow = buyersRes.rows[0];
+    const activeDomainCount = domainsRes.rows.filter(d => d.status !== 'DISABLED').length;
+
+    return {
+      shop: {
+        id: base.id,
+        slug: base.slug,
+        kind: base.kind,
+        status: base.status,
+        agentId: base.agent_id,
+        agent: base.agent,
+        name: base.name,
+        available: numbers.AVAILABLE,
+        createdAt: base.created_at.toISOString(),
+        suspendedAt: base.suspended_at?.toISOString() ?? null,
+        intro: base.intro,
+        contact: base.contact,
+        theme: base.theme,
+        shopHost,
+        primaryHost,
+        connectionId: base.connection_id,
+        availableCount: numbers.AVAILABLE,
+        leasedCount: numbers.LEASED,
+        heldCount: numbers.HELD,
+        buyerCount: buyersRow?.total ?? 0,
+        domainCount: activeDomainCount,
+        connectionStatus: base.conn_polling_paused_at ? 'PAUSED' : (base.conn_auth_status ?? null),
+        connectionProblem: base.conn_problem ?? null,
+        openIssueCount,
+        paymentEnabled: base.kind === 'OFFICIAL' ? true : Boolean(paymentEntry?.enabled),
+      },
+      domains: domainsRes.rows.map(d => ({
+        id: d.id,
+        hostname: d.hostname,
+        status: d.status,
+        isPrimary: d.is_primary,
+        redirectUntil: d.redirect_until?.toISOString() ?? null,
+        createdAt: d.created_at.toISOString(),
+      })),
+      connection: base.conn_external_account_id ? {
+        id: base.connection_id,
+        externalAccountId: base.conn_external_account_id,
+        status: base.conn_status ?? 'UNKNOWN',
+        authStatus: base.conn_auth_status ?? 'UNKNOWN',
+        problem: base.conn_problem,
+        lastSyncedAt: base.conn_last_synced_at?.toISOString() ?? null,
+        refreshExpiresAt: base.conn_refresh_expires_at?.toISOString() ?? null,
+        pollingPausedAt: base.conn_polling_paused_at?.toISOString() ?? null,
+        pollingPauseReason: base.conn_polling_pause_reason,
+        openIssueCount,
+        openIssues: issuesRes.rows.map(iss => ({
+          numberId: iss.number_id,
+          phoneNumber: iss.phone_number,
+          kind: iss.kind,
+          lastSeenAt: iss.last_seen_at.toISOString(),
+          leaseStatus: iss.lease_status,
+        })),
+      } : null,
+      numbers,
+      buyers: {
+        total: buyersRow?.total ?? 0,
+        activeLeases: buyersRow?.active_leases ?? 0,
+      },
+      orders: {
+        count7d: ordersRow?.count_7d ?? 0,
+        spend7d: Number(ordersRow?.spend_7d ?? 0),
+        count30d: ordersRow?.count_30d ?? 0,
+        spend30d: Number(ordersRow?.spend_30d ?? 0),
+      },
+      payment,
     };
   }
 

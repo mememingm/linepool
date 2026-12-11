@@ -57,6 +57,39 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     return { mode: this.environment.values.PC_WORKER_SCOPE,
       ids: this.environment.values.PC_WORKER_CONNECTION_IDS, exclude: this.environment.values.PC_WORKER_EXCLUDE_CONNECTION_IDS };
   }
+  private async runBounded<T>(
+    concurrency: number,
+    maxItems: number,
+    nextItem: () => Promise<T | null>,
+    handle: (item: T) => Promise<void>,
+  ) {
+    let claimed = 0;
+    let exhausted = false;
+    const laneCount = Math.max(1, Math.min(concurrency, maxItems));
+    const lanes = Array.from({ length: laneCount }, async () => {
+      while (!this.stopping && !exhausted) {
+        if (claimed >= maxItems) {
+          exhausted = true;
+          return;
+        }
+        claimed += 1;
+        try {
+          const item = await nextItem();
+          if (!item) {
+            exhausted = true;
+            return;
+          }
+          await handle(item);
+        } catch (error) {
+          exhausted = true;
+          throw error;
+        }
+      }
+    });
+    const results = await Promise.allSettled(lanes);
+    const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    if (rejected) throw rejected.reason;
+  }
   private async cycle() {
     const scope = this.workerScope;
     await recoverSnapshotTasks(this.db, this.scope, this.environment.pcProvider, scope);
@@ -80,19 +113,24 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     await this.db.query('DELETE FROM pc_wait_demands WHERE waiting_until<=now()');
     const claimBase = { storefrontId: this.scope[0]!, applicationId: this.scope[1]!, issuer: this.scope[2]!,
       provider: this.environment.pcProvider, scope };
-    for (let index = 0; index < 20 && !this.stopping; index++) {
-      const now = Date.now();
-      const skipIds = [...this.refreshRetry].filter(([, r]) => r.at > now).map(([id]) => id);
-      const claimed = await claimRefreshCandidate(this.db, { ...claimBase, claimId: randomUUID(),
-        earlySeconds: this.environment.values.PC_REFRESH_EARLY_SECONDS, skipIds });
-      if (!claimed) break;
-      await this.refresh(claimed);
-    }
-    for (let index = 0; index < 20 && !this.stopping; index++) {
-      const claimed = await claimPollCandidate(this.db, { ...claimBase, claimId: randomUUID() });
-      if (!claimed) break;
-      await this.poll(claimed);
-    }
+    const concurrency = this.environment.values.PC_WORKER_CONCURRENCY;
+    await this.runBounded(
+      concurrency,
+      20,
+      async () => {
+        const now = Date.now();
+        const skipIds = [...this.refreshRetry].filter(([, r]) => r.at > now).map(([id]) => id);
+        return claimRefreshCandidate(this.db, { ...claimBase, claimId: randomUUID(),
+          earlySeconds: this.environment.values.PC_REFRESH_EARLY_SECONDS, skipIds });
+      },
+      claimed => this.refresh(claimed),
+    );
+    await this.runBounded(
+      concurrency,
+      20,
+      () => claimPollCandidate(this.db, { ...claimBase, claimId: randomUUID() }),
+      claimed => this.poll(claimed),
+    );
   }
   private async refresh(connection: ConnectionRow) {
     try {
@@ -155,7 +193,23 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       // Real LinePool: PC returns numbers only; a shop connection's platform slots come from LinePool-local projects.
       const realLinePool = connection.provider === 'pingcode' && this.environment.siteId === 'linepool';
       const localSelfService = realLinePool && connection.owner_kind === 'SELF_SERVICE';
-      const nextSnapshot = this.nextSnapshotAt.get(connection.id);
+      let nextSnapshot = this.nextSnapshotAt.get(connection.id);
+      if (ownLineReal && nextSnapshot === undefined && tasks.length === 0 && connection.last_synced_at !== null) {
+        // Spread startup snapshots for non-official, non-wait-demanded, non-manual, already-synced agent connections
+        // across 0..PC_POLL_IDLE_SECONDS to prevent a thundering herd against PinClode after a worker restart.
+        const { rows: [priority] } = await this.db.query<{ urgent: boolean }>(
+          `SELECT (
+             EXISTS(SELECT 1 FROM shops WHERE connection_id=$1 AND site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE')
+             OR EXISTS(SELECT 1 FROM pc_wait_demands WHERE connection_id=$1 AND waiting_until>now())
+           ) AS urgent`,
+          [connection.id],
+        );
+        if (!priority?.urgent) {
+          const jitterMs = Math.floor(Math.random() * this.environment.values.PC_POLL_IDLE_SECONDS * 1000);
+          nextSnapshot = Date.now() + jitterMs;
+          this.nextSnapshotAt.set(connection.id, nextSnapshot);
+        }
+      }
       const snapshotDue = connection.provider !== 'pingcode' || tasks.length > 0 || nextSnapshot === undefined
         || Date.now() >= nextSnapshot;
       if (snapshotDue) {
@@ -321,7 +375,13 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         WHERE n.upstream_account_id=$1`, [connection.id, connection.provider]);
       const seen: string[] = [];
       const conflictedNumbers: string[] = [];
-      for (const source of resources) {
+      // Deterministic lock order prevents PostgreSQL 40P01 deadlocks when concurrent snapshots overlap on cross-account numbers.
+      const orderedResources = [...resources].sort((a, b) => {
+        const phoneCmp = (a.phone_number ?? '').localeCompare(b.phone_number ?? '');
+        if (phoneCmp !== 0) return phoneCmp;
+        return a.external_number_id.localeCompare(b.external_number_id);
+      });
+      for (const source of orderedResources) {
         await client.query('SAVEPOINT pc_persist_resource');
         try {
           const numberId = await this.persistResource(client, connection, source);

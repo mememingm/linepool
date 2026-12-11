@@ -1347,48 +1347,140 @@ export class OwnlineAdmin {
   async deliveries(rawQuery: unknown) {
     this.requireOwnline();
     const query = ownlineAdminDeliveriesQuerySchema.parse(rawQuery);
-    const scope = `ownline-admin-deliveries:${query.outcome ?? ''}`;
+    const search = safeSearch(query.search);
+    const searchDigits = search ? (search.replace(/\D/g, '') || null) : null;
+    const scope = `ownline-admin-deliveries:${query.outcome ?? ''}:${search ?? ''}`;
     const cursor = cursorPosition(query.cursor, scope, deliveryIdSchema, true);
-    const { rows } = await this.db.query<DeliveryRow>(`WITH keys AS (
-        SELECT provider,external_message_id FROM ownline_message_deliveries
-        UNION
-        SELECT provider,external_message_id FROM ownline_delivery_attempts WHERE status IN ('RETRYING','FAILED')
-      ), deliveries AS (
-        SELECT entry.provider,entry.external_message_id,number.phone_number AS number,
-          CASE WHEN fact.provider IS NOT NULL THEN fact.outcome
-            WHEN attempt.status='RETRYING' THEN 'RETRYING' ELSE 'FAILED' END AS outcome,
-          fact_lease.user_id AS buyer_id,
-          COALESCE(fact.occurred_at,message.received_at,receipt.received_at) AS occurred_at,
+    const limitPlusOne = query.limit + 1;
+    const cursorClause = (tsExpr: string, providerExpr: string, idExpr: string, pTime: string, pId: string, pTie: string) =>
+      `(${pTime}::timestamptz IS NULL OR ${tsExpr}<${pTime} OR (${tsExpr}=${pTime} AND (${providerExpr}>${pTie} OR (${providerExpr}=${pTie} AND ${idExpr}>${pId}))))`;
+    const searchClause = (idExpr: string, phoneExpr: string, pSearch: string, pDigits: string) =>
+      `(${pSearch}::text IS NULL OR strpos(lower(${idExpr}),lower(${pSearch}))>0 OR strpos(${phoneExpr},${pSearch})>0 OR (${pDigits}::text IS NOT NULL AND length(${pDigits})>=2 AND strpos(regexp_replace(${phoneExpr},'[^0-9]','','g'),${pDigits})>0))`;
+
+    let rows: DeliveryRow[];
+    if (query.outcome === 'DELIVERED' || query.outcome === 'NO_LEASE') {
+      const res = await this.db.query<DeliveryRow>(`WITH top_facts AS (
+          SELECT fact.provider,fact.external_message_id,fact.number_id,fact.outcome,fact.lease_id,fact.occurred_at,
+            number.phone_number AS number
+          FROM ownline_message_deliveries fact
+          JOIN phone_numbers number ON number.id=fact.number_id
+          WHERE fact.outcome=$1
+            AND ${searchClause('fact.external_message_id', 'number.phone_number', '$2', '$3')}
+            AND ${cursorClause('fact.occurred_at', 'fact.provider', 'fact.external_message_id', '$4', '$5', '$6')}
+          ORDER BY fact.occurred_at DESC,fact.provider ASC,fact.external_message_id ASC
+          LIMIT $7
+        )
+        SELECT f.provider,f.external_message_id,f.number,f.outcome,
+          buyer.display_name AS buyer,f.occurred_at,
           COALESCE(attempt.attempts,0)::int AS attempts,
           attempt.last_error,
-          COALESCE(attempt.status='FAILED' AND (fact.provider IS NULL OR
-            (fact.outcome='DELIVERED' AND attempt.last_error='${forwardEnqueueFailed}'))
+          COALESCE(attempt.status='FAILED' AND f.outcome='DELIVERED' AND attempt.last_error='${forwardEnqueueFailed}'
             AND receipt.processing_status='CONNECTION_IMPORTED' AND NOT (receipt.normalized_payload ? 'contentPurgedAt')
             AND jsonb_typeof(receipt.normalized_payload->'sender')='string'
             AND jsonb_typeof(receipt.normalized_payload->'content')='string'
             AND jsonb_typeof(receipt.normalized_payload->'occurredAt')='string',false) AS retryable,
-          to_char(COALESCE(fact.occurred_at,message.received_at,receipt.received_at) AT TIME ZONE 'UTC',
-            'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-        FROM keys entry
-        LEFT JOIN ownline_message_deliveries fact ON fact.provider=entry.provider AND fact.external_message_id=entry.external_message_id
-        LEFT JOIN ownline_delivery_attempts attempt ON attempt.provider=entry.provider AND attempt.external_message_id=entry.external_message_id
-        JOIN phone_numbers number ON number.id=COALESCE(fact.number_id,attempt.number_id)
-        LEFT JOIN ownline_messages message ON message.provider=entry.provider AND message.external_message_id=entry.external_message_id
-        LEFT JOIN provider_message_receipts receipt ON receipt.provider=entry.provider AND receipt.external_message_id=entry.external_message_id
-        LEFT JOIN ownline_leases fact_lease ON fact_lease.id=fact.lease_id
-      )
-      SELECT deliveries.provider,deliveries.external_message_id,deliveries.number,deliveries.outcome,
-        buyer.display_name AS buyer,deliveries.occurred_at,deliveries.attempts,deliveries.last_error,
-        deliveries.retryable,
-        deliveries.external_message_id AS id,deliveries.cursor_time,deliveries.provider AS cursor_tie
-      FROM deliveries LEFT JOIN users buyer ON buyer.id=deliveries.buyer_id
-      WHERE ($1::text IS NULL OR deliveries.outcome=$1)
-        AND deliveries.occurred_at IS NOT NULL
-        AND ($2::timestamptz IS NULL OR deliveries.occurred_at<$2 OR
-          (deliveries.occurred_at=$2 AND (deliveries.provider>$4 OR
-            (deliveries.provider=$4 AND deliveries.external_message_id>$3))))
-      ORDER BY deliveries.occurred_at DESC,deliveries.provider ASC,deliveries.external_message_id ASC LIMIT $5`,
-    [query.outcome ?? null, cursor?.time ?? null, cursor?.id ?? null, cursor?.tie ?? null, query.limit + 1]);
+          f.external_message_id AS id,
+          to_char(f.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
+          f.provider AS cursor_tie
+        FROM top_facts f
+        LEFT JOIN ownline_delivery_attempts attempt ON attempt.provider=f.provider AND attempt.external_message_id=f.external_message_id
+        LEFT JOIN provider_message_receipts receipt ON receipt.provider=f.provider AND receipt.external_message_id=f.external_message_id
+        LEFT JOIN ownline_leases fact_lease ON fact_lease.id=f.lease_id
+        LEFT JOIN users buyer ON buyer.id=fact_lease.user_id
+        ORDER BY f.occurred_at DESC,f.provider ASC,f.external_message_id ASC`,
+      [query.outcome, search, searchDigits, cursor?.time ?? null, cursor?.id ?? null, cursor?.tie ?? null, limitPlusOne]);
+      rows = res.rows;
+    } else if (query.outcome === 'RETRYING' || query.outcome === 'FAILED') {
+      const res = await this.db.query<DeliveryRow>(`WITH attempt_rows AS (
+          SELECT a.provider,a.external_message_id,number.phone_number AS number,
+            CASE WHEN a.status='RETRYING' THEN 'RETRYING' ELSE 'FAILED' END AS outcome,
+            COALESCE(message.received_at,receipt.received_at) AS occurred_at,
+            COALESCE(a.attempts,0)::int AS attempts,
+            a.last_error,
+            COALESCE(a.status='FAILED'
+              AND receipt.processing_status='CONNECTION_IMPORTED' AND NOT (receipt.normalized_payload ? 'contentPurgedAt')
+              AND jsonb_typeof(receipt.normalized_payload->'sender')='string'
+              AND jsonb_typeof(receipt.normalized_payload->'content')='string'
+              AND jsonb_typeof(receipt.normalized_payload->'occurredAt')='string',false) AS retryable
+          FROM ownline_delivery_attempts a
+          JOIN phone_numbers number ON number.id=a.number_id
+          LEFT JOIN ownline_messages message ON message.provider=a.provider AND message.external_message_id=a.external_message_id
+          LEFT JOIN provider_message_receipts receipt ON receipt.provider=a.provider AND receipt.external_message_id=a.external_message_id
+          WHERE a.status=$1
+            AND NOT EXISTS (SELECT 1 FROM ownline_message_deliveries f WHERE f.provider=a.provider AND f.external_message_id=a.external_message_id)
+            AND COALESCE(message.received_at,receipt.received_at) IS NOT NULL
+            AND ${searchClause('a.external_message_id', 'number.phone_number', '$2', '$3')}
+            AND ${cursorClause('COALESCE(message.received_at,receipt.received_at)', 'a.provider', 'a.external_message_id', '$4', '$5', '$6')}
+          ORDER BY COALESCE(message.received_at,receipt.received_at) DESC,a.provider ASC,a.external_message_id ASC
+          LIMIT $7
+        )
+        SELECT provider,external_message_id,number,outcome,
+          NULL::text AS buyer,occurred_at,attempts,last_error,retryable,
+          external_message_id AS id,
+          to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
+          provider AS cursor_tie
+        FROM attempt_rows
+        ORDER BY occurred_at DESC,provider ASC,external_message_id ASC`,
+      [query.outcome, search, searchDigits, cursor?.time ?? null, cursor?.id ?? null, cursor?.tie ?? null, limitPlusOne]);
+      rows = res.rows;
+    } else {
+      const res = await this.db.query<DeliveryRow>(`WITH fact_top AS (
+          SELECT fact.provider,fact.external_message_id,number.phone_number AS number,
+            fact.outcome,fact.lease_id,fact.occurred_at,true AS has_fact
+          FROM ownline_message_deliveries fact
+          JOIN phone_numbers number ON number.id=fact.number_id
+          WHERE ${searchClause('fact.external_message_id', 'number.phone_number', '$1', '$2')}
+            AND ${cursorClause('fact.occurred_at', 'fact.provider', 'fact.external_message_id', '$3', '$4', '$5')}
+          ORDER BY fact.occurred_at DESC,fact.provider ASC,fact.external_message_id ASC
+          LIMIT $6
+        ), attempt_top AS (
+          SELECT a.provider,a.external_message_id,number.phone_number AS number,
+            CASE WHEN a.status='RETRYING' THEN 'RETRYING' ELSE 'FAILED' END AS outcome,
+            NULL::uuid AS lease_id,
+            COALESCE(message.received_at,receipt.received_at) AS occurred_at,
+            false AS has_fact
+          FROM ownline_delivery_attempts a
+          JOIN phone_numbers number ON number.id=a.number_id
+          LEFT JOIN ownline_messages message ON message.provider=a.provider AND message.external_message_id=a.external_message_id
+          LEFT JOIN provider_message_receipts receipt ON receipt.provider=a.provider AND receipt.external_message_id=a.external_message_id
+          WHERE a.status IN ('RETRYING','FAILED')
+            AND NOT EXISTS (SELECT 1 FROM ownline_message_deliveries f WHERE f.provider=a.provider AND f.external_message_id=a.external_message_id)
+            AND COALESCE(message.received_at,receipt.received_at) IS NOT NULL
+            AND ${searchClause('a.external_message_id', 'number.phone_number', '$1', '$2')}
+            AND ${cursorClause('COALESCE(message.received_at,receipt.received_at)', 'a.provider', 'a.external_message_id', '$3', '$4', '$5')}
+          ORDER BY COALESCE(message.received_at,receipt.received_at) DESC,a.provider ASC,a.external_message_id ASC
+          LIMIT $6
+        ), merged AS (
+          SELECT * FROM (
+            SELECT * FROM fact_top
+            UNION ALL
+            SELECT * FROM attempt_top
+          ) combined
+          ORDER BY combined.occurred_at DESC,combined.provider ASC,combined.external_message_id ASC
+          LIMIT $6
+        )
+        SELECT m.provider,m.external_message_id,m.number,m.outcome,
+          buyer.display_name AS buyer,m.occurred_at,
+          COALESCE(attempt.attempts,0)::int AS attempts,
+          attempt.last_error,
+          COALESCE(attempt.status='FAILED' AND (NOT m.has_fact OR (m.outcome='DELIVERED' AND attempt.last_error='${forwardEnqueueFailed}'))
+            AND receipt.processing_status='CONNECTION_IMPORTED' AND NOT (receipt.normalized_payload ? 'contentPurgedAt')
+            AND jsonb_typeof(receipt.normalized_payload->'sender')='string'
+            AND jsonb_typeof(receipt.normalized_payload->'content')='string'
+            AND jsonb_typeof(receipt.normalized_payload->'occurredAt')='string',false) AS retryable,
+          m.external_message_id AS id,
+          to_char(m.occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time,
+          m.provider AS cursor_tie
+        FROM merged m
+        LEFT JOIN ownline_delivery_attempts attempt ON attempt.provider=m.provider AND attempt.external_message_id=m.external_message_id
+        LEFT JOIN provider_message_receipts receipt ON receipt.provider=m.provider AND receipt.external_message_id=m.external_message_id
+        LEFT JOIN ownline_leases fact_lease ON fact_lease.id=m.lease_id
+        LEFT JOIN users buyer ON buyer.id=fact_lease.user_id
+        ORDER BY m.occurred_at DESC,m.provider ASC,m.external_message_id ASC`,
+      [search, searchDigits, cursor?.time ?? null, cursor?.id ?? null, cursor?.tie ?? null, limitPlusOne]);
+      rows = res.rows;
+    }
+
     return pageOf(rows, query.limit, scope, row => ({
       provider: row.provider, externalMessageId: row.external_message_id, number: row.number, outcome: row.outcome,
       buyer: row.buyer, occurredAt: iso(row.occurred_at)!, attempts: row.attempts, lastError: row.last_error,

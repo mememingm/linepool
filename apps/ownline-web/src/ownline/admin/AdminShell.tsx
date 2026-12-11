@@ -13,7 +13,7 @@ import { Seal } from '../ink';
 import { ConsoleLoading, ConsoleShell, type NavGroup, type PaletteHit } from '../console/Shell';
 import {
   AlertList, Bars, Chips, Dot, Empty, Kpi, Legend, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline, StackBar, Track,
-  exportCsv, greetingTitle, todayLine, useAgo, useQueryParam, type AlertItem, type StackRow, type Tone,
+  exportCsv, greetingTitle, todayLine, useAgo, usePaged, useQueryParam, type AlertItem, type StackRow, type Tone,
 } from '../console/kit';
 import { HostingContribution, ShopPayments } from './AdminShopPayments';
 import { Campaigns } from './AdminCampaigns';
@@ -25,6 +25,7 @@ import { AdminHeroSms } from './AdminHeroSms';
 import { AdminOfficialPricing } from './AdminOfficialPricing';
 import { AdminOtp } from './AdminOtp';
 import { AdminRecharges } from './AdminRecharges';
+import { AdminShopDetailDrawer } from './AdminShopDetail';
 import { AdminUserDetailDrawer } from './AdminUserDetail';
 import { parseShopFilterParam, ShopBadge, ShopScopeSelect } from './ShopScopeSelect';
 import { L } from '../i18n';
@@ -121,7 +122,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
     '/admin/numbers': <Numbers counts={o?.numbers} overviewShopId={overviewShopId} shops={shopItems} onMutate={overview.reload} />,
     '/admin/orders': <Orders shops={shopItems} />,
     '/admin/recharges': <AdminRecharges />,
-    '/admin/shops': <Shops />,
+    '/admin/shops': <Shops onMutate={shopsLoad.reload} />,
     '/admin/official-pricing': <AdminOfficialPricing />,
     '/admin/connections': <Connections />,
     '/admin/deliveries': <Deliveries />,
@@ -977,49 +978,152 @@ function shopStorefrontUrl(host: string) {
   return url.toString();
 }
 
-function Shops() {
+function Shops({ onMutate }: { onMutate?: () => void }) {
   useTitle(L('店铺', 'Shops'));
-  const shops = useLoad(signal => api.adminShops(signal));
+  const [statusFilter, setStatusFilter] = useState<'' | 'ACTIVE' | 'SUSPENDED'>('');
+  const [kindFilter, setKindFilter] = useState<'' | 'OFFICIAL' | 'AGENT'>('');
+  const [term, setTerm] = useState('');
+  const [search, setSearch] = useState('');
+  const [detailTick, setDetailTick] = useState(0);
+  useEffect(() => {
+    const t = window.setTimeout(() => setSearch(term.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [term]);
+  const shops = useLoad(
+    signal => api.adminShops(signal, {
+      search: search || undefined,
+      status: statusFilter || undefined,
+      kind: kindFilter || undefined,
+    }),
+    [search, statusFilter, kindFilter],
+  );
   const [opening, setOpening] = useState(false);
+  const [inspectShopId, setInspectShopId] = useState<string | null>(null);
   const [suspend, setSuspend] = useState<{ id: string; name: string } | null>(null);
   const [unsuspend, setUnsuspend] = useState<{ id: string; name: string } | null>(null);
   const [official, setOfficial] = useState<{ id: string; name: string } | null>(null);
   const [holdShop, setHoldShop] = useState<{ id: string; name: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const items = shops.data?.items ?? [];
+  const paged = usePaged(items, 25, `${statusFilter}|${kindFilter}|${search}`);
+  const activeAgentCount = items.filter(s => s.kind === 'AGENT' && s.status === 'ACTIVE').length;
+  const totalAvailable = items.reduce((sum, s) => sum + (s.availableCount ?? s.available), 0);
+  const alertShopCount = items.filter(s => (s.openIssueCount ?? 0) > 0 || Boolean(s.connectionProblem) || (s.connectionStatus && s.connectionStatus !== 'ACTIVE' && s.connectionStatus !== 'PAUSED')).length;
+  const afterMutate = () => {
+    shops.reload();
+    onMutate?.();
+    setDetailTick(v => v + 1);
+  };
+  const connBadge = (shop: AdminShopItem): { tone: Tone; label: string } => {
+    if (shop.connectionStatus === 'PAUSED') return { tone: 'warn', label: L('已暂停', 'Paused') };
+    if (shop.connectionStatus && shop.connectionStatus !== 'ACTIVE') return { tone: 'bad', label: L('需授权', 'Re-auth') };
+    if (shop.connectionProblem) return { tone: 'warn', label: shop.connectionProblem };
+    if ((shop.openIssueCount ?? 0) > 0) return { tone: 'warn', label: L(`${shop.openIssueCount} 告警`, `${shop.openIssueCount} issues`) };
+    return { tone: 'ok', label: L('正常', 'OK') };
+  };
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号；开通「代理收款」后买家可自己用 USDT 充值，钱直接到代理的地址，平台不经手代理销售款。', 'The official shop sells its own numbers on the official site. Agent shop buyers rent numbers from their balance; once Agent payments is open they top up with USDT straight to an address the agent owns, and the platform never handles agent sales funds.')} actions={<Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('店铺', 'Shops')} lead={L('官方店铺在官方站销售自营号码。代理店买家在店铺域名用余额租号；点击任意店铺打开单店 360° 抽屉查看库存、域名、连接健康与收款状态。', 'Official and agent shops with operational metrics, pagination, and a clickable 360° detail drawer.')}
+      actions={<div className="ol-row" style={{ gap: 8 }}>
+        <Button size="sm" variant="ghost" disabled={shops.loading} onClick={shops.reload}><RefreshCw size={14} aria-hidden="true" />{L('刷新', 'Refresh')}</Button>
+        <Button onClick={() => setOpening(true)} disabled={!shops.data}><Store size={15} aria-hidden="true" />{L('开设店铺', 'Open shop')}</Button>
+      </div>} />
     {notice && <div style={{ marginBottom: 14 }}><Notice tone="good">{notice}</Notice></div>}
-    {shops.error ? <ErrorBox error={shops.error} onRetry={shops.reload} /> : !shops.data ? <Panel><SkeletonRows rows={5} /></Panel> : !items.length ? <Panel><Empty icon={Store} title={L('还没有店铺', 'No shops yet')} action={<Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button>} /></Panel> :
-      <div className="oc-cards">{items.map((shop, i) => {
-        const host = shop.shopHost ?? shop.primaryHost ?? null;
-        return <article key={shop.id} className="oc-shopcard" data-off={shop.status !== 'ACTIVE' || undefined} style={{ animationDelay: `${i * 50}ms`, ['--shop' as string]: shop.kind === 'OFFICIAL' ? 'var(--ol-seal)' : 'var(--ol-ink)' }}>
-          <div className="ol-row" style={{ justifyContent: 'space-between' }}><Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'mute'}>{shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : L('代理店铺', 'Agent shop')}</Pill>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Open')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</div>
-          <h3>{shop.name ?? L('官方店铺', 'Official shop')}</h3>
-          <div className="ol-row" style={{ justifyContent: 'space-between', alignItems: 'flex-end' }}>
-            <div><span className="ol-muted" style={{ fontSize: 12 }}>{L('代理', 'Agent')}</span><div>{shop.agent}</div></div>
-            <div style={{ textAlign: 'right' }}><span className="ol-muted" style={{ fontSize: 12 }}>{L('可售号码', 'Available numbers')}</span><div className="oc-num" style={{ fontSize: 30 }}>{shop.available}</div></div></div>
-          <div className="ol-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, paddingTop: 10, borderTop: '1px dashed var(--ol-line)' }}>
-            {shop.kind === 'OFFICIAL' ? <span className="ol-muted" style={{ fontSize: 13 }}>{L('在官方站销售', 'Sold on the official site')}</span>
-              : host ? <span className="ol-row" style={{ gap: 6 }}>
-                <a className="oc-mono" style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 4 }} href={shopStorefrontUrl(host)} target="_blank" rel="noreferrer">{host}<ExternalLink size={12} aria-hidden="true" /></a>
-                <CopyButton text={shopStorefrontUrl(host)} />
-              </span>
-                : <span className="ol-row" style={{ gap: 6 }}>{shop.slug && <Pill tone="mute"><span className="oc-mono">{shop.slug}</span></Pill>}<span className="ol-muted" style={{ fontSize: 12 }}>{L('未绑定访问域名', 'No host bound')}</span></span>}
-            <div className="ol-row">
-              {shop.status === 'ACTIVE' && shop.kind === 'AGENT' && <Button size="sm" variant="ghost" onClick={() => setOfficial({ id: shop.id, name: shop.name ?? L('代理店铺', 'Agent shop') })}>{L('设为官方店', 'Make official')}</Button>}
-              {shop.status === 'ACTIVE' && shop.kind === 'OFFICIAL' && <Button size="sm" variant="ghost" onClick={() => setHoldShop({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('保号价格', 'Hold prices')}</Button>}
-              {shop.status === 'ACTIVE' ? <Button size="sm" variant="ghost" onClick={() => setSuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}>{L('停用', 'Suspend')}</Button>
-                : <Button size="sm" variant="primary" onClick={() => setUnsuspend({ id: shop.id, name: shop.name ?? L('官方店铺', 'Official shop') })}><PlayCircle size={13} aria-hidden="true" />{L('恢复启用', 'Unsuspend')}</Button>}
-            </div>
-          </div>
-        </article>;
-      })}</div>}
-    {opening && shops.data && <OpenShopModal agents={shops.data.agents} onClose={() => setOpening(false)} onDone={() => { setOpening(false); shops.reload(); }} />}
-    {suspend && <SuspendModal shop={suspend} onClose={() => setSuspend(null)} onDone={() => { const n = suspend.name; setSuspend(null); setNotice(L(`已停用店铺 ${n}。`, `Suspended shop ${n}.`)); shops.reload(); }} />}
-    {unsuspend && <UnsuspendShopModal shop={unsuspend} onClose={() => setUnsuspend(null)} onDone={() => { const n = unsuspend.name; setUnsuspend(null); setNotice(L(`已恢复启用店铺 ${n}。`, `Re-enabled shop ${n}.`)); shops.reload(); }} />}
+    <div className="oc-kpis">
+      <Kpi label={L('当前匹配店铺', 'Matched shops')} icon={Store} value={shops.data ? items.length : undefined}
+        foot={<span>{shops.data ? L(`营业中代理店 ${activeAgentCount} 家`, `${activeAgentCount} active agent shops`) : '—'}</span>} />
+      <Kpi label={L('合计可售号码', 'Total available')} icon={Smartphone} tone="ok" value={shops.data ? totalAvailable : undefined}
+        foot={<span>{shops.data ? L(`已租 ${items.reduce((s, r) => s + (r.leasedCount ?? 0), 0)} · 保留 ${items.reduce((s, r) => s + (r.heldCount ?? 0), 0)}`, `Leased ${items.reduce((s, r) => s + (r.leasedCount ?? 0), 0)} · Grace ${items.reduce((s, r) => s + (r.heldCount ?? 0), 0)}`) : '—'}</span>} />
+      <Kpi label={L('合计注册买家', 'Total buyers')} icon={UsersIcon} tone="info" value={shops.data ? items.reduce((s, r) => s + (r.buyerCount ?? 0), 0) : undefined} />
+      <Kpi label={L('连接异常 / 漂移店铺', 'Connection alerts')} icon={AlertTriangle} tone={alertShopCount > 0 ? 'warn' : undefined} value={shops.data ? alertShopCount : undefined} />
+    </div>
+    <section className="oc-panel">
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <Chips label={L('按状态筛选', 'Filter by status')} value={statusFilter} onChange={setStatusFilter} items={[
+          { value: '', label: L('全部', 'All') },
+          { value: 'ACTIVE', label: L('正常', 'Active'), tone: 'ok' },
+          { value: 'SUSPENDED', label: L('已停用', 'Suspended'), tone: 'mute' },
+        ]} />
+        <Chips label={L('按类型筛选', 'Filter by kind')} value={kindFilter} onChange={setKindFilter} items={[
+          { value: '', label: L('全部', 'All') },
+          { value: 'OFFICIAL', label: L('官方店', 'Official'), tone: 'seal' },
+          { value: 'AGENT', label: L('代理店', 'Agent'), tone: 'info' },
+        ]} />
+        <span className="oc-grow" />
+        <SearchField value={term} onChange={setTerm} placeholder={L('搜索店名、代理、Slug 或域名', 'Search shop, agent, slug or host')} />
+      </div>
+      {shops.error ? <div className="oc-panel-body"><ErrorBox error={shops.error} onRetry={shops.reload} /></div>
+        : !shops.data ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
+        : !items.length ? <Empty icon={Store} title={L('没有符合条件的店铺', 'No matching shops')} desc={search || statusFilter || kindFilter ? L('换个筛选条件或清空搜索试试。', 'Try different filters or clear search.') : undefined} action={!search && !statusFilter && !kindFilter ? <Button onClick={() => setOpening(true)}>{L('开设第一家店铺', 'Open the first shop')}</Button> : undefined} />
+        : <div className="oc-table-wrap"><table className="ol-table"><thead><tr>
+            <th>{L('店铺 / 代理', 'Shop / Agent')}</th>
+            <th>{L('状态', 'Status')}</th>
+            <th>{L('访问域名', 'Host')}</th>
+            <th style={{ textAlign: 'right' }}>{L('可售 / 已租 / 保留', 'Avail / Leased / Grace')}</th>
+            <th style={{ textAlign: 'right' }}>{L('买家', 'Buyers')}</th>
+            <th>{L('连接健康', 'Connection')}</th>
+            <th>{L('收款', 'Payment')}</th>
+            <th style={{ textAlign: 'right' }}>{L('操作', 'Actions')}</th>
+          </tr></thead>
+          <tbody>{paged.visible.map(shop => {
+            const host = shop.shopHost ?? shop.primaryHost ?? null;
+            const displayName = shop.name ?? (shop.kind === 'OFFICIAL' ? L('官方店铺', 'Official shop') : shop.agent);
+            const cb = connBadge(shop);
+            return <tr key={shop.id} data-clickable="" onClick={() => setInspectShopId(shop.id)} style={{ cursor: 'pointer' }}>
+              <td>
+                <div className="ol-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                  <span className="oc-cell-main" style={{ fontWeight: 600 }}>{displayName}</span>
+                  <Pill tone={shop.kind === 'OFFICIAL' ? 'seal' : 'info'}>{shop.kind === 'OFFICIAL' ? L('官方店', 'Official') : L('代理店', 'Agent')}</Pill>
+                </div>
+                <span className="oc-cell-sub">{shop.agent}{shop.slug ? <span className="oc-mono"> · {shop.slug}</span> : null}</span>
+              </td>
+              <td>{shop.status === 'ACTIVE' ? <Dot tone="ok">{L('营业中', 'Active')}</Dot> : <Dot tone="mute">{L('已停用', 'Suspended')}</Dot>}</td>
+              <td onClick={e => e.stopPropagation()}>
+                {shop.kind === 'OFFICIAL' ? <span className="ol-muted" style={{ fontSize: 12.5 }}>{host ?? L('官方站', 'Official site')}</span>
+                  : host ? <span className="ol-row" style={{ gap: 4 }}>
+                    <a className="oc-mono" style={{ fontSize: 12.5, display: 'inline-flex', alignItems: 'center', gap: 3 }} href={shopStorefrontUrl(host)} target="_blank" rel="noreferrer">{host}<ExternalLink size={11} aria-hidden="true" /></a>
+                    <CopyButton text={shopStorefrontUrl(host)} />
+                    {(shop.domainCount ?? 0) > 1 ? <Pill tone="mute">+{shop.domainCount! - 1}</Pill> : null}
+                  </span>
+                  : <span className="ol-muted" style={{ fontSize: 12 }}>{L('未绑定域名', 'No host')}</span>}
+              </td>
+              <td className="oc-num" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                <b>{shop.availableCount ?? shop.available}</b>
+                <span className="ol-muted"> / {shop.leasedCount ?? 0} / {shop.heldCount ?? 0}</span>
+              </td>
+              <td className="oc-num" style={{ textAlign: 'right' }}>{shop.buyerCount ?? 0}</td>
+              <td><Dot tone={cb.tone}>{cb.label}</Dot></td>
+              <td>
+                {shop.kind === 'OFFICIAL' ? <Pill tone="seal">{L('官方', 'Official')}</Pill>
+                  : shop.paymentEnabled ? <Pill tone="ok">USDT</Pill>
+                  : <Pill tone="mute">{L('未开通', 'Off')}</Pill>}
+              </td>
+              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }} onClick={e => e.stopPropagation()}>
+                <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                  <Button size="sm" variant="ghost" onClick={() => setInspectShopId(shop.id)}>{L('360° 详情', '360°')}</Button>
+                  {shop.status === 'ACTIVE' && shop.kind === 'AGENT' && <Button size="sm" variant="quiet" onClick={() => setOfficial({ id: shop.id, name: displayName })}>{L('设为官方店', 'Official')}</Button>}
+                  {shop.status === 'ACTIVE' && shop.kind === 'OFFICIAL' && <Button size="sm" variant="quiet" onClick={() => setHoldShop({ id: shop.id, name: displayName })}>{L('保号价格', 'Hold prices')}</Button>}
+                  {shop.status === 'ACTIVE' ? <Button size="sm" variant="quiet" onClick={() => setSuspend({ id: shop.id, name: displayName })}>{L('停用', 'Suspend')}</Button>
+                    : <Button size="sm" variant="primary" onClick={() => setUnsuspend({ id: shop.id, name: displayName })}><PlayCircle size={13} aria-hidden="true" />{L('恢复', 'Unsuspend')}</Button>}
+                </div>
+              </td>
+            </tr>;
+          })}</tbody></table></div>}
+      <Pager page={paged.page} pages={paged.pages} total={paged.total} unit={L('家店铺', 'shops')} onPage={paged.setPage} />
+    </section>
+    {inspectShopId && <AdminShopDetailDrawer
+      shopId={inspectShopId}
+      refreshKey={detailTick}
+      onClose={() => setInspectShopId(null)}
+      onSuspend={target => setSuspend(target)}
+      onUnsuspend={target => setUnsuspend(target)}
+      onMakeOfficial={target => setOfficial(target)}
+      onHoldPrices={target => setHoldShop(target)}
+    />}
+    {opening && shops.data && <OpenShopModal agents={shops.data.agents} onClose={() => setOpening(false)} onDone={() => { setOpening(false); afterMutate(); }} />}
+    {suspend && <SuspendModal shop={suspend} onClose={() => setSuspend(null)} onDone={() => { const n = suspend.name; setSuspend(null); setNotice(L(`已停用店铺 ${n}。`, `Suspended shop ${n}.`)); afterMutate(); }} />}
+    {unsuspend && <UnsuspendShopModal shop={unsuspend} onClose={() => setUnsuspend(null)} onDone={() => { const n = unsuspend.name; setUnsuspend(null); setNotice(L(`已恢复启用店铺 ${n}。`, `Re-enabled shop ${n}.`)); afterMutate(); }} />}
     {holdShop && <OfficialHoldPricesModal shop={holdShop} onClose={() => setHoldShop(null)} />}
-    {official && <OfficialShopModal shop={official} onClose={() => setOfficial(null)} onDone={() => { setOfficial(null); shops.reload(); }} />}
+    {official && <OfficialShopModal shop={official} onClose={() => setOfficial(null)} onDone={() => { setOfficial(null); afterMutate(); }} />}
   </>;
 }
 function OfficialShopModal({ shop, onClose, onDone }: { shop: { id: string; name: string }; onClose: () => void; onDone: () => void }) {
@@ -1120,8 +1224,19 @@ function OfficialHoldPriceRow({ plan, busy, saved, error, onSave }: { plan: Ownl
 }
 
 function OpenShopModal({ agents, onClose, onDone }: { agents: { id: string; name: string; hasShop: boolean }[]; onClose: () => void; onDone: () => void }) {
-  const free = agents.filter(agent => !agent.hasShop);
+  const free = useMemo(() => agents.filter(agent => !agent.hasShop), [agents]);
+  const [agentQuery, setAgentQuery] = useState('');
+  const filteredFree = useMemo(() => {
+    const q = agentQuery.trim().toLowerCase();
+    if (!q) return free;
+    return free.filter(agent => agent.name.toLowerCase().includes(q) || agent.id.toLowerCase().includes(q));
+  }, [free, agentQuery]);
   const [form, setForm] = useState({ agentId: free[0]?.id ?? '', kind: 'AGENT' as 'AGENT' | 'OFFICIAL', slug: '', name: '', reason: '' });
+  useEffect(() => {
+    if (!filteredFree.some(a => a.id === form.agentId)) {
+      setForm(prev => ({ ...prev, agentId: filteredFree[0]?.id ?? '' }));
+    }
+  }, [filteredFree, form.agentId]);
   const [state, setState] = useState<{ busy: boolean; error?: unknown }>({ busy: false });
   const submit = async () => {
     setState({ busy: true });
@@ -1139,8 +1254,13 @@ function OpenShopModal({ agents, onClose, onDone }: { agents: { id: string; name
   return <Modal title={L('开设店铺', 'Open shop')} desc={L('为一位还没有店铺的代理开店，开设后代理可以自己编辑资料', 'Open a shop for an agent without one; the agent can then edit it')} seal="开张" onClose={onClose}
     footer={<><span className="ol-modal-note">{valid ? L('信息已填好', 'All set') : L('带 * 的为必填项', 'Fields marked * are required')}</span><Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button><Button disabled={!valid || state.busy} onClick={() => void submit()}><Store size={15} aria-hidden="true" />{state.busy ? L('正在开设…', 'Opening…') : L('开设店铺', 'Open shop')}</Button></>}>
     {!free.length ? <Notice tone="warn">{L('所有代理都已经有店铺了。新代理使用号码服务登录后会出现在这里。', 'Every agent already has a shop. New agents appear here after signing in to the number service.')}</Notice> : <>
-      <label className="ol-field"><span>{L('代理 *', 'Agent *')}<em>{L(`共 ${free.length} 位可开店`, `${free.length} eligible`)}</em></span>
-        <select className="ol-select" value={form.agentId} onChange={event => setForm({ ...form, agentId: event.target.value })}>{free.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}</select></label>
+      <div className="ol-field">
+        <span>{L('代理 *', 'Agent *')}<em>{agentQuery.trim() ? L(`匹配 ${filteredFree.length} / ${free.length} 位`, `${filteredFree.length} / ${free.length} matched`) : L(`共 ${free.length} 位可开店`, `${free.length} eligible`)}</em></span>
+        <input className="ol-input" type="search" value={agentQuery} placeholder={L('搜索代理名称或 ID 筛选…', 'Search agent name or ID…')} onChange={event => setAgentQuery(event.target.value)} style={{ marginBottom: 6 }} />
+        <select className="ol-select" value={form.agentId} onChange={event => setForm({ ...form, agentId: event.target.value })} disabled={!filteredFree.length}>
+          {filteredFree.length ? filteredFree.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>) : <option value="">{L('无匹配代理', 'No matching agents')}</option>}
+        </select>
+      </div>
       <div className="ol-field"><span>{L('店铺类型 *', 'Shop type *')}</span>
         <div className="ol-options" role="radiogroup" aria-label={L('店铺类型', 'Shop type')}>
           <button type="button" className="ol-option" role="radio" aria-checked={form.kind === 'AGENT'} aria-pressed={form.kind === 'AGENT'} onClick={() => setForm({ ...form, kind: 'AGENT' })}>
@@ -1195,6 +1315,8 @@ function Connections() {
   const connections = useLoad(signal => api.adminConnections(signal), [], 30000);
   const ago = useAgo();
   const list: PcConnection[] = connections.data ?? [];
+  const [healthFilter, setHealthFilter] = useState<'all' | 'problem' | 'ok' | 'paused'>('all');
+  const [term, setTerm] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
@@ -1219,6 +1341,21 @@ function Connections() {
     return { tone: 'ok', label: L('正常', 'Normal') };
   };
   const ok = list.filter(c => health(c).tone === 'ok').length;
+  const pausedCount = list.filter(c => Boolean(c.pollingPausedAt)).length;
+  const problemCount = list.filter(c => !c.pollingPausedAt && health(c).tone !== 'ok').length;
+  const searchKey = term.trim().toLowerCase();
+  const filtered = list.filter(c => {
+    if (healthFilter === 'paused' && !c.pollingPausedAt) return false;
+    if (healthFilter === 'ok' && health(c).tone !== 'ok') return false;
+    if (healthFilter === 'problem' && (Boolean(c.pollingPausedAt) || health(c).tone === 'ok')) return false;
+    if (!searchKey) return true;
+    return (c.agentName ?? '').toLowerCase().includes(searchKey)
+      || (c.shopName ?? '').toLowerCase().includes(searchKey)
+      || c.externalAccountId.toLowerCase().includes(searchKey)
+      || (c.problem ?? '').toLowerCase().includes(searchKey)
+      || (c.openIssues ?? []).some(iss => iss.phoneNumber.includes(searchKey));
+  });
+  const paged = usePaged(filtered, 25, `${healthFilter}|${searchKey}`);
 
   const runImmediate = async (c: PcConnection, kind: 'poll' | 'resume') => {
     if (busyId) return;
@@ -1264,28 +1401,39 @@ function Connections() {
       <Kpi label={L('同步告警', 'Sync warnings')} icon={RefreshCw} tone={list.some(c => health(c).tone === 'warn') ? 'warn' : undefined} value={connections.data ? list.filter(c => health(c).tone === 'warn').length : undefined} />
       <Kpi label={L('异常 / 需授权', 'Errors / re-auth')} icon={XCircle} tone={list.some(c => health(c).tone === 'bad') ? 'bad' : undefined} value={connections.data ? list.filter(c => health(c).tone === 'bad').length : undefined} />
     </div>
-    <Panel pad={false}>{connections.error ? <div className="oc-panel-body"><ErrorBox error={connections.error} onRetry={connections.reload} /></div> : !connections.data ? <div className="oc-panel-body"><SkeletonRows rows={5} /></div> : !list.length ? <Empty icon={Cable} title={L('还没有连接', 'No connections yet')} /> :
-      <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('代理', 'Agent')}</th><th>{L('账号', 'Account')}</th><th>{L('类型', 'Type')}</th><th>{L('状态', 'Status')}</th><th>{L('上次同步', 'Last sync')}</th><th>{L('授权有效至', 'Authorized until')}</th><th>{L('问题 / 漂移告警', 'Problem / drift issues')}</th><th style={{ textAlign: 'right' }}>{L('操作', 'Actions')}</th></tr></thead>
-        <tbody>{list.map(c => {
+    <section className="oc-panel">
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <Chips label={L('按健康状态筛选', 'Filter by health')} value={healthFilter} onChange={setHealthFilter} items={[
+          { value: 'all', label: L('全部', 'All'), count: connections.data ? list.length : undefined },
+          { value: 'problem', label: L('异常告警', 'Problems'), tone: 'bad', count: connections.data ? problemCount : undefined },
+          { value: 'ok', label: L('正常', 'Normal'), tone: 'ok', count: connections.data ? ok : undefined },
+          { value: 'paused', label: L('已暂停', 'Paused'), tone: 'warn', count: connections.data ? pausedCount : undefined },
+        ]} />
+        <span className="oc-grow" />
+        <SearchField value={term} onChange={setTerm} placeholder={L('搜索店铺、代理、PC 账号或异常', 'Search shop, agent, PC account or problem')} />
+      </div>
+      {connections.error ? <div className="oc-panel-body"><ErrorBox error={connections.error} onRetry={connections.reload} /></div> : !connections.data ? <div className="oc-panel-body"><SkeletonRows rows={5} /></div> : !filtered.length ? <Empty icon={Cable} title={list.length ? L('没有符合条件的连接', 'No matching connections') : L('还没有连接', 'No connections yet')} /> :
+      <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('所属店铺', 'Shop')}</th><th>{L('代理', 'Agent')}</th><th>{L('账号', 'Account')}</th><th>{L('状态', 'Status')}</th><th>{L('上次同步', 'Last sync')}</th><th>{L('授权有效至', 'Authorized until')}</th><th>{L('问题 / 漂移告警', 'Problem / drift issues')}</th><th style={{ textAlign: 'right' }}>{L('操作', 'Actions')}</th></tr></thead>
+        <tbody>{paged.visible.map(c => {
           const h = health(c);
           const issues = c.openIssues ?? [];
           const issueCount = c.openIssueCount ?? issues.length;
           return <tr key={c.id}>
+            <td>{c.shopId ? <ShopBadge shopId={c.shopId} shopName={c.shopName} shopKind={c.shopKind} /> : <span className="ol-muted">—</span>}</td>
             <td>{c.agentName ?? L('自营', 'Own')}</td>
             <td className="oc-mono">{c.externalAccountId}</td>
-            <td>{c.ownerKind === 'AGENT' ? L('代理', 'Agent') : L('自营', 'Own')}</td>
             <td><Dot tone={h.tone}>{h.label}</Dot>{c.pollingPausedAt && c.pollingPauseReason ? <span className="oc-cell-sub">{c.pollingPauseReason}</span> : null}</td>
             <td title={formatTime(c.lastSyncedAt)}>{ago(c.lastSyncedAt)}</td>
             <td>{formatTime(c.refreshExpiresAt)}</td>
             <td style={{ maxWidth: 280 }}>
               {c.problem ? <div className="oc-mono" style={{ fontSize: 12 }}><Pill tone={SEVERE_PROBLEMS.has(c.problem) ? 'bad' : 'warn'}>{c.problem}</Pill></div> : null}
               {issues.length > 0 ? <div className="ol-row" style={{ gap: 4, flexWrap: 'wrap', marginTop: c.problem ? 4 : 0 }}>
-                {issues.slice(0, 4).map(iss => <a key={`${iss.numberId}:${iss.kind}`} href={`/admin/numbers?search=${encodeURIComponent(iss.phoneNumber)}`} style={{ textDecoration: 'none' }} title={`${iss.kind} · ${formatPhone(iss.phoneNumber)}${iss.leaseStatus ? ` (${iss.leaseStatus})` : ''} · ${formatTime(iss.lastSeenAt)}`}>
+                {issues.slice(0, 5).map(iss => <a key={`${iss.numberId}:${iss.kind}`} href={`/admin/numbers?search=${encodeURIComponent(iss.phoneNumber)}`} style={{ textDecoration: 'none' }} title={`${iss.kind} · ${formatPhone(iss.phoneNumber)}${iss.leaseStatus ? ` (${iss.leaseStatus})` : ''} · ${formatTime(iss.lastSeenAt)}`}>
                   <Pill tone={iss.kind === 'ACCOUNT_CONFLICT' || iss.leaseStatus === 'ACTIVE' || iss.leaseStatus === 'HELD' ? 'bad' : 'warn'}>
                     {iss.kind} {iss.phoneNumber.slice(-4)}{iss.leaseStatus ? ` · ${iss.leaseStatus}` : ''}
                   </Pill>
                 </a>)}
-                {issueCount > 4 && <a href="/admin/numbers?upstreamHealth=ISSUE" className="ol-muted" style={{ fontSize: 11.5 }}>+{issueCount - 4}</a>}
+                {issueCount > issues.length && <a href={c.shopId ? `/admin/numbers?shopId=${encodeURIComponent(c.shopKind === 'OFFICIAL' ? 'OFFICIAL' : c.shopId)}&upstreamHealth=ISSUE` : '/admin/numbers?upstreamHealth=ISSUE'} className="ol-muted" style={{ fontSize: 11.5 }}>+{issueCount - issues.length}</a>}
               </div> : !c.problem ? <span className="ol-muted">—</span> : null}
             </td>
             <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
@@ -1298,7 +1446,9 @@ function Connections() {
               </div>
             </td>
           </tr>;
-        })}</tbody></table></div>}</Panel>
+        })}</tbody></table></div>}
+      <Pager page={paged.page} pages={paged.pages} total={paged.total} unit={L('条连接', 'connections')} onPage={paged.setPage} />
+    </section>
     {modal && <Modal
       title={modal.kind === 'pause' ? L('暂停连接同步', 'Pause connection sync') : L('重置短信游标', 'Reset SMS checkpoint')}
       desc={`${modal.conn.agentName ?? L('自营', 'Own')} · ${modal.conn.externalAccountId}`}
@@ -1405,15 +1555,37 @@ function PcWebhookSecretModal({ item, onClose, onDone }: { item: PcWebhookItem; 
 function Deliveries() {
   useTitle(L('投递记录', 'Deliveries'));
   const outcomeParam = useQueryParam('outcome');
+  const searchParam = useQueryParam('search');
   const [outcome, setOutcome] = useState<keyof typeof OUTCOME | ''>((outcomeParam as keyof typeof OUTCOME) || '');
+  const [term, setTerm] = useState(searchParam);
+  const [search, setSearch] = useState(searchParam.trim());
   useEffect(() => { setOutcome((outcomeParam as keyof typeof OUTCOME) || ''); }, [outcomeParam]);
-  const deliveries = useCursorList((cursor, signal) => api.adminDeliveries({ outcome: outcome || undefined, cursor }, signal), [outcome]);
-  const all = useLoad(signal => api.adminDeliveries({}, signal), []);
+  useEffect(() => { setTerm(searchParam); setSearch(searchParam.trim()); }, [searchParam]);
+  useEffect(() => {
+    const t = window.setTimeout(() => setSearch(term.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [term]);
+  const deliveries = useCursorList(
+    (cursor, signal) => api.adminDeliveries({ outcome: outcome || undefined, search: search || undefined, cursor }, signal),
+    [outcome, search],
+  );
+  const isUnfiltered = !outcome && !search;
+  // Avoid double-fetching on mount when the main list already holds the unfiltered latest batch.
+  const all = useLoad(signal => (isUnfiltered ? Promise.resolve(null) : api.adminDeliveries({}, signal)), [isUnfiltered]);
   const [error, setError] = useState<unknown>(null);
   const [retrying, setRetrying] = useState('');
   const ago = useAgo();
-  const retry = async (provider: string, id: string) => { setError(null); setRetrying(id); try { await api.retryDelivery(provider, id); deliveries.reload(); all.reload(); } catch (failure) { setError(failure); } finally { setRetrying(''); } };
-  const sample = all.data?.items ?? [];
+  const retry = async (provider: string, id: string) => {
+    setError(null); setRetrying(id);
+    try {
+      await api.retryDelivery(provider, id);
+      deliveries.reload();
+      if (!isUnfiltered) all.reload();
+    } catch (failure) { setError(failure); }
+    finally { setRetrying(''); }
+  };
+  const sampleData = isUnfiltered ? deliveries.data : all.data;
+  const sample = sampleData?.items ?? [];
   const dist: StackRow[] = (Object.keys(OUTCOME) as (keyof typeof OUTCOME)[]).map(k => ({ key: k, label: OUTCOME[k].label, value: sample.filter(d => d.outcome === k).length, tone: OUTCOME[k].tone }));
   const counted = sample.filter(d => d.outcome !== 'NO_LEASE').length;
   const rate = counted ? sample.filter(d => d.outcome === 'DELIVERED').length / counted * 100 : 100;
@@ -1422,12 +1594,16 @@ function Deliveries() {
     <PageHead eyebrow={L('运维', 'Operations')} title={L('投递记录', 'Deliveries')} lead={L('代理连接收到的短信是否投给了当时的号主。租期内的全部短信都投给号主；不在任何租期内的短信不会给任何买家。', 'Whether messages received on agent connections reached the owner at the time. Everything within a term goes to the owner; messages outside any term go to no one.')} />
     {error ? <div style={{ marginBottom: 14 }}><Notice tone="bad">{errorText(error)}</Notice></div> : null}
     <div className="oc-grid">
-      <Panel span={4} title={L('投递成功率', 'Delivery success rate')} desc={L('最近一批记录，不含“当时无号主”', 'Latest batch, excluding "No owner at the time"')}>{!all.data ? <SkeletonRows /> : <div className="ol-row" style={{ gap: 18 }}>
+      <Panel span={4} title={L('投递成功率', 'Delivery success rate')} desc={L('最近一批记录，不含“当时无号主”', 'Latest batch, excluding "No owner at the time"')}>{!sampleData ? <SkeletonRows /> : <div className="ol-row" style={{ gap: 18 }}>
         <Ring value={rate} size={96} tone={rate >= 95 ? 'ok' : rate >= 85 ? 'warn' : 'bad'} /><div><div className="oc-big" style={{ margin: 0 }}><b>{counted}</b><span>{L('条需要投递', 'to deliver')}</span></div><p className="ol-muted" style={{ fontSize: 13, marginTop: 6 }}>{sample.length} {L('条记录中', 'records')}</p></div></div>}</Panel>
-      <Panel span={8} title={L('结果分布', 'Outcomes')}>{!all.data ? <SkeletonRows /> : <><StackBar rows={dist} /><Legend rows={dist} /></>}</Panel>
+      <Panel span={8} title={L('结果分布', 'Outcomes')}>{!sampleData ? <SkeletonRows /> : <><StackBar rows={dist} /><Legend rows={dist} /></>}</Panel>
     </div>
     <section className="oc-panel">
-      <div className="oc-toolbar"><Chips label={L('按结果筛选', 'Filter by outcome')} value={outcome} onChange={setOutcome} items={[{ value: '', label: L('全部', 'All') }, ...(Object.keys(OUTCOME) as (keyof typeof OUTCOME)[]).map(k => ({ value: k as keyof typeof OUTCOME | '', label: OUTCOME[k].label, tone: OUTCOME[k].tone }))]} /></div>
+      <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
+        <Chips label={L('按结果筛选', 'Filter by outcome')} value={outcome} onChange={setOutcome} items={[{ value: '', label: L('全部', 'All') }, ...(Object.keys(OUTCOME) as (keyof typeof OUTCOME)[]).map(k => ({ value: k as keyof typeof OUTCOME | '', label: OUTCOME[k].label, tone: OUTCOME[k].tone }))]} />
+        <span className="oc-grow" />
+        <SearchField value={term} onChange={setTerm} placeholder={L('搜索号码或消息 ID', 'Search phone number or message ID')} />
+      </div>
       {deliveries.error ? <div className="oc-panel-body"><ErrorBox error={deliveries.error} onRetry={deliveries.reload} /></div> : !deliveries.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={Send} title={L('没有记录', 'No records')} /> :
         <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('号码', 'Numbers')}</th><th>{L('结果', 'Outcome')}</th><th>{L('号主', 'Owner')}</th><th>{L('尝试', 'Attempts')}</th><th>{L('最后错误', 'Last error')}</th><th /></tr></thead>
           <tbody>{items.map(item => <tr key={`${item.provider}:${item.externalMessageId}`}><td title={formatTime(item.occurredAt)}>{ago(item.occurredAt)}</td><td className="oc-num">{formatPhone(item.number)}</td>

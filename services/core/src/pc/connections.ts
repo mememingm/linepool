@@ -331,49 +331,82 @@ export class PcConnections {
     return { changed: Boolean(result.rowCount) };
   }
   async adminConnections() {
-    const { rows } = await this.db.query<ConnectionRow & { agent_name: string | null }>(`SELECT ua.*,u.display_name AS agent_name FROM upstream_accounts ua
-      LEFT JOIN agents g ON g.id=ua.agent_id LEFT JOIN users u ON u.id=g.user_id
+    const isOwnline = this.environment.siteId === 'ownline';
+    const shopJoin = isOwnline
+      ? `LEFT JOIN LATERAL (
+           SELECT sh.id, sh.kind,
+             CASE WHEN sh.kind='OFFICIAL' THEN COALESCE(NULLIF(p.name,''), '官方店铺')
+               ELSE COALESCE(NULLIF(p.name,''), g2.name) END AS shop_name
+           FROM shops sh
+           LEFT JOIN ownline_shop_profiles p ON p.shop_id=sh.id
+           LEFT JOIN agents g2 ON g2.id=sh.agent_id
+           WHERE sh.connection_id=ua.id AND sh.site_id='ownline'
+           ORDER BY (sh.status='ACTIVE') DESC, sh.created_at DESC, sh.id
+           LIMIT 1
+         ) shop ON true`
+      : '';
+    const shopCols = isOwnline
+      ? 'shop.id AS shop_id, shop.shop_name, shop.kind AS shop_kind'
+      : 'NULL::uuid AS shop_id, NULL::text AS shop_name, NULL::text AS shop_kind';
+    const { rows } = await this.db.query<ConnectionRow & {
+      agent_name: string | null; shop_id: string | null; shop_name: string | null; shop_kind: 'OFFICIAL' | 'AGENT' | null;
+    }>(`SELECT ua.*, u.display_name AS agent_name, ${shopCols}
+      FROM upstream_accounts ua
+      LEFT JOIN agents g ON g.id=ua.agent_id
+      LEFT JOIN users u ON u.id=g.user_id
+      ${shopJoin}
       WHERE ua.storefront_id=$1 AND NOT ua.historical_only
-      ORDER BY ua.owner_kind DESC,ua.created_at,ua.id`, [this.environment.siteId]);
+      ORDER BY ua.owner_kind DESC, ua.created_at, ua.id`, [this.environment.siteId]);
     const ids = rows.map(row => row.id);
     type IssueRow = {
       connection_id: string; number_id: string; phone_number: string; kind: string;
       first_seen_at: Date; last_seen_at: Date; details: unknown | null; lease_status: string | null;
+      total_count: number;
     };
     let issueRows: IssueRow[] = [];
     if (ids.length > 0) {
-      const leaseJoin = this.environment.siteId === 'ownline'
+      const leaseJoin = isOwnline
         ? `LEFT JOIN ownline_leases l ON l.number_id=i.number_id AND l.status IN ('ACTIVE','HELD')`
         : '';
       const leaseCol = leaseJoin ? 'l.status AS lease_status' : 'NULL::text AS lease_status';
+      const issueSql = (detailsExpr: string) => `WITH ranked AS (
+          SELECT i.connection_id, i.number_id, n.phone_number, i.kind, i.first_seen_at, i.last_seen_at,
+            ${detailsExpr} AS details, ${leaseCol},
+            count(*) OVER (PARTITION BY i.connection_id)::int AS total_count,
+            row_number() OVER (PARTITION BY i.connection_id ORDER BY i.last_seen_at DESC, i.number_id) AS rn
+          FROM pc_connection_issues i
+          JOIN phone_numbers n ON n.id=i.number_id
+          ${leaseJoin}
+          WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
+        )
+        SELECT connection_id, number_id, phone_number, kind, first_seen_at, last_seen_at, details, lease_status, total_count
+        FROM ranked
+        WHERE rn <= 5
+        ORDER BY connection_id, rn`;
       try {
-        const res = await this.db.query<IssueRow>(
-          `SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at,i.details,${leaseCol}
-            FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id ${leaseJoin}
-            WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
-            ORDER BY i.last_seen_at DESC,i.number_id`, [ids]);
+        const res = await this.db.query<IssueRow>(issueSql('i.details'), [ids]);
         issueRows = res.rows;
       } catch (error) {
         const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
         if (code === '42703') {
-          const res = await this.db.query<IssueRow>(
-            `SELECT i.connection_id,i.number_id,n.phone_number,i.kind,i.first_seen_at,i.last_seen_at,NULL::jsonb AS details,${leaseCol}
-              FROM pc_connection_issues i JOIN phone_numbers n ON n.id=i.number_id ${leaseJoin}
-              WHERE i.connection_id=ANY($1::uuid[]) AND i.resolved_at IS NULL
-              ORDER BY i.last_seen_at DESC,i.number_id`, [ids]);
+          const res = await this.db.query<IssueRow>(issueSql('NULL::jsonb'), [ids]);
           issueRows = res.rows;
         } else {
           throw error;
         }
       }
     }
-    const issuesByConn = new Map<string, Array<{
-      numberId: string; phoneNumber: string; kind: string; firstSeenAt: string; lastSeenAt: string;
-      details: unknown | null; leaseStatus: string | null;
-    }>>();
+    const issuesByConn = new Map<string, {
+      total: number;
+      items: Array<{
+        numberId: string; phoneNumber: string; kind: string; firstSeenAt: string; lastSeenAt: string;
+        details: unknown | null; leaseStatus: string | null;
+      }>;
+    }>();
     for (const issue of issueRows) {
-      const list = issuesByConn.get(issue.connection_id) ?? [];
-      list.push({
+      let entry = issuesByConn.get(issue.connection_id);
+      if (!entry) { entry = { total: issue.total_count, items: [] }; issuesByConn.set(issue.connection_id, entry); }
+      entry.items.push({
         numberId: issue.number_id,
         phoneNumber: issue.phone_number,
         kind: issue.kind,
@@ -382,18 +415,43 @@ export class PcConnections {
         details: issue.details ?? null,
         leaseStatus: issue.lease_status,
       });
-      issuesByConn.set(issue.connection_id, list);
     }
-    return rows.map(row => {
-      const openIssues = issuesByConn.get(row.id) ?? [];
+    const severeProblems = new Set(['PC_SNAPSHOT_FAILED', 'PC_REGION_NOT_CONFIGURED', 'PROVIDER_ACCESS_REJECTED', 'REFRESH_REJECTED', 'ACCOUNT_CONFLICT']);
+    const now = Date.now();
+    const mapped = rows.map(row => {
+      const entry = issuesByConn.get(row.id);
+      const openIssues = entry?.items ?? [];
+      const openIssueCount = entry?.total ?? 0;
+      const stale = !row.last_synced_at || now - row.last_synced_at.getTime() > 10 * 60_000;
+      const rank = row.polling_paused_at ? 2
+        : (row.auth_status !== 'ACTIVE' || (row.problem !== null && severeProblems.has(row.problem))) ? 0
+          : (row.problem !== null || openIssueCount > 0 || stale) ? 1
+            : 3;
       return {
-        ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
-        pollingPauseReason: row.polling_pause_reason,
-        agentName: row.agent_name,
-        openIssueCount: openIssues.length,
-        openIssues,
+        rank,
+        createdAtMs: row.created_at?.getTime() ?? 0,
+        item: {
+          ...connectionView(row, this.environment.isModuleEnabled(this.environment.product)),
+          pollingPauseReason: row.polling_pause_reason,
+          agentName: row.agent_name,
+          shopId: row.shop_id,
+          shopName: row.shop_name,
+          shopKind: row.shop_kind,
+          openIssueCount,
+          openIssues,
+        },
       };
     });
+    mapped.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      if ((a.item.shopKind === 'OFFICIAL') !== (b.item.shopKind === 'OFFICIAL')) {
+        return a.item.shopKind === 'OFFICIAL' ? -1 : 1;
+      }
+      if (a.item.openIssueCount !== b.item.openIssueCount) return b.item.openIssueCount - a.item.openIssueCount;
+      if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
+      return a.item.id.localeCompare(b.item.id);
+    });
+    return mapped.map(entry => entry.item);
   }
   async requestPoll(id: string) {
     this.requireModule();

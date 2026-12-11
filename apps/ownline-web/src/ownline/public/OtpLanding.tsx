@@ -3,15 +3,14 @@ import { Search } from 'lucide-react';
 import type { OwnlineOtpCheckout, OwnlineOtpPlatform, OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
 import { ownlineCardCharge } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey, OwnlineApiError, setExpectedUser } from '../api';
-import { Button, Field, Loading, Modal, Notice, go, useLoad, useTitle } from '../ui';
+import { Button, Loading, Modal, Notice, go, useLoad, useTitle } from '../ui';
 import { Segmented } from '../console/kit';
 import { useSession } from '../session';
 import { CryptoPayment, hasOwnPaymentPage } from '../payment/CryptoPayment';
 import { PublicLayout } from './PublicLayout';
 import { SupportLink } from '../SupportLink';
 import { PlatformLogo } from './PlatformLogo';
-import { useTurnstileSiteKey } from '../site';
-import { TurnstileWidget } from '../Turnstile';
+import { EmailSignInModal } from './EmailSignIn';
 import { L } from '../i18n';
 import { usd } from '../money';
 import './otp.css';
@@ -127,11 +126,18 @@ export default function OtpLanding() {
   };
 
   const failed = checkout?.status === 'FAILED';
+  const livePlatforms = (platforms.data?.items ?? []).filter(item => item.available > 0);
+  const floorPrice = livePlatforms.length ? Math.min(...livePlatforms.map(item => item.points)) : null;
   return <PublicLayout active="otp"><main className="ol-main ol-otp">
     <header className="ol-otp-head">
       <div>
         <h1>{L('一次性接码', 'One-time codes')}</h1>
-        <p>{L('真实美国手机号 · 只收不发 · 选平台从余额付款，15 分钟没收到自动全额退回。', 'Real US numbers · receive-only · pick a platform, pay from balance. No code in 15 minutes? Automatic full refund.')}</p>
+        <p>{L('真实美国实体卡手机号 · 实测 1–2 分钟到码 · 15 分钟未收到自动全额退回余额。', 'Real US carrier SIM numbers · codes typically arrive in 1–2 min · automatic full refund after 15 min.')}</p>
+        <p className="ol-muted" style={{ marginTop: 6, fontSize: 13 }}>
+          {floorPrice !== null && <>{L(`当前 ${livePlatforms.length} 个平台有号 · ${usd(floorPrice)} 起`, `${livePlatforms.length} platforms in stock · from ${usd(floorPrice)}`)} · </>}
+          {L('需要反复登录或长期找回？', 'Need repeated logins or recovery?')}{' '}
+          <a href="/buy">{L('查看长期专属号 →', 'See long-term dedicated numbers →')}</a>
+        </p>
       </div>
       {!user && !legacy.loading && !oldCheckout && !legacy.error && <a className="ol-otp-login" href={`/login?redirect=${encodeURIComponent('/otp')}`}>{L('登录', 'Sign in')}</a>}
       <label className="ol-otp-search"><Search size={16} aria-hidden="true" />
@@ -220,7 +226,7 @@ export default function OtpLanding() {
               <p><a href={checkout.recharge.redirectUrl} target="_blank" rel="noreferrer">{L('打开付款页', 'Open payment page')}</a></p></>
             : <Loading label={L('正在准备付款信息…', 'Preparing payment details…')} />}
     </Modal>}
-    {signIn && <EmailSignIn claimGuest={signIn.claimGuest} onClose={() => setSignIn(null)} onSignedIn={signedIn => {
+    {signIn && <EmailSignInModal claimGuest={signIn.claimGuest} redirectTo="/otp" onClose={() => setSignIn(null)} onSignedIn={signedIn => {
       const recoveryId = signIn.claimGuest ? oldCheckout?.intentId : null;
       if (recoveryId) sessionStorage.setItem(PENDING_KEY, recoveryId);
       const resuming = signIn.claimGuest && Boolean(sessionStorage.getItem(PENDING_KEY));
@@ -231,76 +237,4 @@ export default function OtpLanding() {
       else refresh();
     }} />}
   </main></PublicLayout>;
-}
-
-/** Email + 6-digit code. Existing buyers are signed in; a new email gets an account (password can be set later). */
-function EmailSignIn({ claimGuest, onClose, onSignedIn }: { claimGuest: boolean; onClose: () => void; onSignedIn: (user: { id: string }) => void }) {
-  const [email, setEmail] = useState('');
-  const [code, setCode] = useState('');
-  const [sentTo, setSentTo] = useState<string | null>(null);
-  const [wait, setWait] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const turnstileSiteKey = useTurnstileSiteKey();
-  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
-  const [turnstileReset, setTurnstileReset] = useState(0);
-  const resetTurnstile = () => { setTurnstileToken(null); setTurnstileReset(n => n + 1); };
-  useEffect(() => {
-    if (wait <= 0) return;
-    const timer = window.setTimeout(() => setWait(value => value - 1), 1000);
-    return () => window.clearTimeout(timer);
-  }, [wait]);
-  const validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-  const send = async () => {
-    if (busy || !validEmail || wait > 0) return;
-    if (turnstileSiteKey && !turnstileToken) { setError(new OwnlineApiError(400, 'TURNSTILE_REQUIRED', 'Human verification required')); return; }
-    setBusy(true); setError(null);
-    try {
-      const result = await api.emailSignInCode(email.trim(), turnstileToken ?? undefined);
-      setSentTo(email.trim().toLowerCase()); setWait(result.resendAfterSeconds);
-      setCode('');
-    } catch (failure) {
-      // No verification email on this site: fall back to the normal sign-in page.
-      if (failure instanceof OwnlineApiError && failure.status === 404) { go(`/login?redirect=${encodeURIComponent('/otp')}`); return; }
-      const retry = failure instanceof OwnlineApiError && (failure.details as { retryAfterSeconds?: number } | undefined)?.retryAfterSeconds;
-      if (retry) setWait(retry);
-      setError(failure);
-    } finally { setBusy(false); if (turnstileSiteKey) resetTurnstile(); }
-  };
-  const confirm = async () => {
-    if (busy || !sentTo || code.length !== 6) return;
-    setBusy(true); setError(null);
-    try { onSignedIn(await api.emailSignIn(sentTo, code, claimGuest)); } catch (failure) { setError(failure); } finally { setBusy(false); }
-  };
-  const passwordOnly = error instanceof OwnlineApiError && error.code === 'PASSWORD_LOGIN_REQUIRED';
-  const emailInUse = error instanceof OwnlineApiError && error.code === 'GUEST_EMAIL_IN_USE';
-  const needsNewCode = emailInUse || (error instanceof OwnlineApiError && error.code === 'EMAIL_CODE_EXPIRED');
-  const guestExpired = error instanceof OwnlineApiError && error.code === 'LEGACY_GUEST_EXPIRED';
-  return <Modal title={claimGuest ? L('保存访客订单和余额', 'Keep guest orders and balance') : L('用邮箱继续', 'Continue with email')} onClose={onClose}
-    desc={claimGuest
-      ? L('验证一个尚未注册的邮箱。原有订单和余额会留在这个账号里。', 'Verify an email address that has no account yet. Your existing orders and balance will stay on this account.')
-      : L('收一个验证码就能下单。新邮箱会自动开通账户，退款和订单都留在这个账户里，换设备也能找回。', 'Get a code and pay. A new email opens an account, so refunds and orders stay with you on any device.')}>
-    <form className="ol-stack" onSubmit={event => { event.preventDefault(); void (sentTo ? confirm() : send()); }}>
-      <Field label={L('邮箱', 'Email')}>
-        <input type="email" autoComplete="email" inputMode="email" value={email} disabled={busy}
-          onChange={event => { setEmail(event.target.value); setSentTo(null); setCode(''); setWait(0); setError(null); }} placeholder="you@example.com" />
-      </Field>
-      {sentTo && <Field label={L('邮箱验证码', 'Email code')} hint={L(`已发到 ${sentTo}，10 分钟内有效`, `Sent to ${sentTo}, valid for 10 minutes`)}>
-        <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus value={code} disabled={busy}
-          onChange={event => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder={L('6 位数字', '6 digits')} />
-      </Field>}
-      {(!sentTo || wait === 0) && <TurnstileWidget siteKey={turnstileSiteKey} onToken={setTurnstileToken} resetKey={turnstileReset} language={L('zh-cn', 'en')} />}
-      {error !== null && <Notice tone="bad">{passwordOnly
-        ? <>{L('这个邮箱需要用密码登录。', 'This account signs in with its password.')} <a href={`/login?redirect=${encodeURIComponent('/otp')}`}>{L('去登录', 'Sign in')}</a></>
-        : emailInUse ? L('这个邮箱已注册，请用另一个邮箱保存访客订单和余额。', 'This email already has an account. Use another email to keep the guest orders and balance.')
-        : guestExpired ? <>{L('访客会话已过期，请提供原付款记录。', 'This guest session has expired. Please have your original payment record ready.')} <SupportLink /></>
-        : errorText(error)}</Notice>}
-      <div className="ol-otp-signin-actions">
-        {sentTo && <Button variant="ghost" disabled={busy || wait > 0} onClick={() => void send()}>
-          {wait > 0 ? L(`${wait} 秒后重发`, `Resend in ${wait}s`) : L('重发验证码', 'Resend code')}</Button>}
-        <Button type="submit" disabled={busy || guestExpired || (sentTo ? code.length !== 6 || needsNewCode : !validEmail || wait > 0)}>
-          {busy ? L('请稍候…', 'Please wait…') : sentTo ? L('验证并继续', 'Verify and continue') : L('发送验证码', 'Send code')}</Button>
-      </div>
-    </form>
-  </Modal>;
 }

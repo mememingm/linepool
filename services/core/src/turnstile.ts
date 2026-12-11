@@ -53,18 +53,28 @@ export class TurnstileVerifier {
     return Boolean(request.headers['x-app-platform'] || request.headers['x-device-id']);
   }
 
+  /** Stricter native-app check requiring all three headers sent by the Flutter client. */
+  isFullNativeAppRequest(request: Request): boolean {
+    const platform = String(request.headers['x-app-platform'] ?? '').trim().toLowerCase();
+    const deviceId = String(request.headers['x-device-id'] ?? '').trim();
+    const installId = String(request.headers['x-install-id'] ?? '').trim();
+    return (platform === 'android' || platform === 'ios')
+      && /^[ar]-[A-Za-z0-9_-]{8,128}$/.test(deviceId)
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(installId);
+  }
+
   /** Returns the public Turnstile site key for this request's host, or null when Turnstile is off for this host. */
   siteKeyFor(request: Request): string | null {
     if (!this.isConfigured) return null;
     return this.isHostCovered(requestHost(request)) ? this.siteKey : null;
   }
 
-  async verify(request: Request, token: string | undefined, options?: { allowNativeAppBypass?: boolean }): Promise<void> {
+  async verify(request: Request, token: string | undefined, options?: { allowNativeAppBypass?: boolean; requireFullNativeHeaders?: boolean }): Promise<void> {
     if (!this.isConfigured) return;
     const strict = options?.allowNativeAppBypass === false;
     if (!strict) {
       if (!this.isHostCovered(requestHost(request))) return;
-      if (this.isNativeAppRequest(request)) return;
+      if (options?.requireFullNativeHeaders ? this.isFullNativeAppRequest(request) : this.isNativeAppRequest(request)) return;
     }
     const trimmed = token?.trim();
     if (!trimmed) {

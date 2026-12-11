@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OwnlineHold, OwnlineNumberOffer, OwnlinePlan } from '@linepool/contracts/ownline';
-import { api, errorText, expectedUserHeaders, idempotencyKey, OwnlineApiError, takenAlternatives } from '../api';
+import { api, errorText, expectedUserHeaders, idempotencyKey, OwnlineApiError, setExpectedUser, takenAlternatives } from '../api';
 import { loginHref, useSession } from '../session';
 import { Button, Card, Countdown, ErrorBox, Loading, Notice, formatPhone, go, useLoad, useTitle } from '../ui';
 import { Pill } from '../console/kit';
@@ -13,6 +13,7 @@ import { L } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
 import { QuickTopUp } from '../payment/QuickTopUp';
+import { EmailSignInForm } from './EmailSignIn';
 import { track } from '../analytics';
 
 type HoldState = { status: 'idle' } | { status: 'locking' } | { status: 'held'; hold: OwnlineHold } | { status: 'expired' }
@@ -181,10 +182,22 @@ function CheckoutForNumber({ numberId }: { numberId: string }) {
           <div style={{ marginTop: 14 }}><QuotaLine quota={offerView.quota} /></div>
         </Card>
         <Card title={L('支付', 'Payment')}>
-          {session.status === 'loading' ? <Loading /> : session.status !== 'user' ? <>
-            <p className="ol-muted">{L('支付前需要登录或注册，完成后会回到这一页继续。', 'Sign in or sign up to pay — you\'ll come right back to this page.')}</p>
-            <div className="ol-row" style={{ marginTop: 14 }}><Button size="lg" disabled={!selected} onClick={pay}>{L('去支付', 'Continue to pay')}</Button></div>
-          </> : !buyer ? <Notice tone="warn">{L('请使用本站买家账号购买。代理和管理员账号不能下单。', 'Please use a buyer account. Agent and admin accounts can\'t place orders.')}</Notice> : <>
+          {session.status === 'loading' ? <Loading /> : session.status !== 'user' ? (
+            isShop ? <>
+              <p className="ol-muted">{L('支付前需要登录或注册，完成后会回到这一页继续。', 'Sign in or sign up to pay — you\'ll come right back to this page.')}</p>
+              <div className="ol-row" style={{ marginTop: 14 }}><Button size="lg" disabled={!selected} onClick={pay}>{L('去支付', 'Continue to pay')}</Button></div>
+            </> : <>
+              <p className="ol-muted" style={{ marginBottom: 14 }}>{L('输入邮箱收一个 6 位验证码即可锁定号码并继续付款，新邮箱会自动开通账号，无需离开本页。', 'Enter your email for a 6-digit code to hold this number and pay — new emails open an account automatically without leaving this page.')}</p>
+              <EmailSignInForm
+                redirectTo={`/buy/checkout?number=${numberId}&plan=${planDays}`}
+                showPasswordLink
+                onSignedIn={signedIn => {
+                  setExpectedUser(signedIn.id);
+                  refresh();
+                }}
+              />
+            </>
+          ) : !buyer ? <Notice tone="warn">{L('请使用本站买家账号购买。代理和管理员账号不能下单。', 'Please use a buyer account. Agent and admin accounts can\'t place orders.')}</Notice> : <>
             {hold.status === 'locking' && <Loading label={L('正在为你锁定号码', 'Holding the number for you')} />}
             {hold.status === 'error' && <ErrorBox error={hold.error} onRetry={() => void lock()} />}
             {hold.status === 'expired' && <>

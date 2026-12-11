@@ -27,6 +27,10 @@ export const pcConnectionSchema = z.object({
   pollingPauseReason: z.string().nullable().optional(),
   /** Admin list only: the agent's display name, so the operator never has to read a UUID. */
   agentName: z.string().nullable().optional(),
+  /** Admin list only (OwnLine): the shop backed by this connection, when one exists. */
+  shopId: uuidSchema.nullable().optional(),
+  shopName: z.string().nullable().optional(),
+  shopKind: z.enum(['OFFICIAL', 'AGENT']).nullable().optional(),
   /** Admin list only: unresolved upstream drift / conflict issues on this connection. */
   openIssueCount: z.number().int().nonnegative().optional(),
   openIssues: z.array(pcConnectionIssueSchema).optional(),

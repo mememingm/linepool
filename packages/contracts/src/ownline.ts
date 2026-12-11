@@ -933,14 +933,92 @@ export const ownlinePointsGrantInputSchema = z.strictObject({
   reason: z.string().trim().min(3).max(500),
 });
 export const ownlinePointsGrantResultSchema = z.object({ balance: z.number().int(), points: z.number().int() });
+export const ownlineAdminShopsQuerySchema = z.object({
+  search: z.string().trim().max(120).optional(),
+  status: z.enum(['ACTIVE', 'SUSPENDED']).optional(),
+  kind: z.enum(['OFFICIAL', 'AGENT']).optional(),
+});
+export type OwnlineAdminShopsQuery = z.infer<typeof ownlineAdminShopsQuerySchema>;
 export const ownlineAdminShopSchema = z.object({
   id: uuid, slug: z.string().nullable(), kind: z.enum(['OFFICIAL', 'AGENT']), status: z.enum(['ACTIVE', 'SUSPENDED']),
   agent: z.string(), name: z.string().nullable(), available: z.number().int(), createdAt: timestamp,
   shopHost: z.string().nullable().optional(),
   primaryHost: z.string().nullable().optional(),
   connectionId: uuid.optional(),
+  availableCount: z.number().int().nonnegative().optional(),
+  leasedCount: z.number().int().nonnegative().optional(),
+  heldCount: z.number().int().nonnegative().optional(),
+  buyerCount: z.number().int().nonnegative().optional(),
+  domainCount: z.number().int().nonnegative().optional(),
+  connectionStatus: z.string().nullable().optional(),
+  connectionProblem: z.string().nullable().optional(),
+  openIssueCount: z.number().int().nonnegative().optional(),
+  paymentEnabled: z.boolean().optional(),
 });
+export type OwnlineAdminShop = z.infer<typeof ownlineAdminShopSchema>;
 export const ownlineAdminShopsSchema = z.object({ items: z.array(ownlineAdminShopSchema), agents: z.array(z.object({ id: uuid, name: z.string(), hasShop: z.boolean() })) });
+export const ownlineAdminShopSummarySchema = z.object({
+  shop: ownlineAdminShopSchema.extend({
+    agentId: uuid,
+    suspendedAt: timestamp.nullable(),
+    intro: z.string().nullable(),
+    contact: z.string().nullable(),
+    theme: z.string().nullable(),
+  }),
+  domains: z.array(z.object({
+    id: uuid,
+    hostname: z.string(),
+    status: z.enum(['PENDING', 'VERIFIED', 'ACTIVE', 'REDIRECTING', 'DISABLED']),
+    isPrimary: z.boolean(),
+    redirectUntil: timestamp.nullable(),
+    createdAt: timestamp,
+  })),
+  connection: z.object({
+    id: uuid,
+    externalAccountId: z.string(),
+    status: z.string(),
+    authStatus: z.string(),
+    problem: z.string().nullable(),
+    lastSyncedAt: timestamp.nullable(),
+    refreshExpiresAt: timestamp.nullable(),
+    pollingPausedAt: timestamp.nullable(),
+    pollingPauseReason: z.string().nullable(),
+    openIssueCount: z.number().int().nonnegative(),
+    openIssues: z.array(z.object({
+      numberId: uuid,
+      phoneNumber: z.string(),
+      kind: z.string(),
+      lastSeenAt: timestamp,
+      leaseStatus: z.string().nullable(),
+    })),
+  }).nullable(),
+  numbers: z.object({
+    total: z.number().int().nonnegative(),
+    AVAILABLE: z.number().int().nonnegative(),
+    LOCKED: z.number().int().nonnegative(),
+    LEASED: z.number().int().nonnegative(),
+    HELD: z.number().int().nonnegative(),
+    PENDING: z.number().int().nonnegative(),
+    UNAVAILABLE: z.number().int().nonnegative(),
+  }),
+  buyers: z.object({
+    total: z.number().int().nonnegative(),
+    activeLeases: z.number().int().nonnegative(),
+  }),
+  orders: z.object({
+    count7d: z.number().int().nonnegative(),
+    spend7d: z.number().int().nonnegative(),
+    count30d: z.number().int().nonnegative(),
+    spend30d: z.number().int().nonnegative(),
+  }),
+  payment: z.object({
+    status: z.enum(['NONE', 'PENDING', 'ACTIVE', 'REJECTED', 'DISABLED', 'OFFICIAL']),
+    appliedAt: timestamp.nullable(),
+    reviewedAt: timestamp.nullable(),
+    reviewReason: z.string().nullable(),
+  }),
+});
+export type OwnlineAdminShopSummary = z.infer<typeof ownlineAdminShopSummarySchema>;
 /** POST /api/ownline/admin/shops ; POST /api/ownline/admin/shops/:id/suspend { reason } */
 export const ownlineOpenShopInputSchema = z.strictObject({
   agentId: uuid, kind: z.enum(['OFFICIAL', 'AGENT']), slug: ownlineShopSlugSchema.optional(), profile: ownlineShopProfileInputSchema.optional(), reason: z.string().trim().min(3).max(500),
@@ -974,7 +1052,10 @@ export const ownlineAdminDeliverySchema = z.object({
   buyer: z.string().nullable(), occurredAt: timestamp, attempts: z.number().int(), lastError: z.string().nullable(),
   retryable: z.boolean().optional(),
 });
-export const ownlineAdminDeliveriesQuerySchema = ownlinePageQuerySchema.extend({ outcome: ownlineDeliveryOutcomeSchema.optional() });
+export const ownlineAdminDeliveriesQuerySchema = ownlinePageQuerySchema.extend({
+  outcome: ownlineDeliveryOutcomeSchema.optional(),
+  search: z.string().trim().max(120).optional(),
+});
 export const ownlineAdminDeliveriesPageSchema = page(ownlineAdminDeliverySchema);
 
 // ---------------------------------------------------------------- PinClode receive webhooks (admin)
@@ -1107,7 +1188,7 @@ export const ownlineResponses = {
   agentNumbers: data(ownlineAgentNumbersSchema), agentNumbersSummary: data(ownlineAgentNumbersSummaryResponseSchema), agentShop: data(ownlineAgentShopSchema), shopShowcase: data(ownlineShopShowcaseSchema),
   adminOverview: data(ownlineAdminOverviewSchema), adminOverviewSeries: data(ownlineAdminOverviewSeriesSchema), adminNumbers: data(ownlineAdminNumbersPageSchema), adminNumber: data(ownlineAdminNumberSchema),
   adminOrders: data(ownlineAdminOrdersPageSchema), adminStockOrders: data(ownlineAdminStockOrdersSchema), adminUsers: data(ownlineAdminUsersPageSchema),
-  pointsGrant: data(ownlinePointsGrantResultSchema), adminShops: data(ownlineAdminShopsSchema), adminShop: data(ownlineAdminShopSchema),
+  pointsGrant: data(ownlinePointsGrantResultSchema), adminShops: data(ownlineAdminShopsSchema), adminShop: data(ownlineAdminShopSchema), adminShopSummary: data(ownlineAdminShopSummarySchema),
   adminDeliveries: data(ownlineAdminDeliveriesPageSchema),
   site: data(ownlineSiteSchema), agentPlans: data(ownlineAgentPlansSchema), agentTermPricing: data(ownlineTermPricingSchema), agentRevenue: data(ownlineAgentRevenueSchema), agentBuyers: data(ownlineAgentBuyersSchema),
   agentPoints: data(ownlineAgentPointsResultSchema), agentDomains: data(ownlineAgentDomainsSchema), agentDomain: data(ownlineAgentDomainSchema),

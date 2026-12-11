@@ -509,7 +509,10 @@ export const api = {
       { method: 'POST', body: input }).then(r => r.data),
   grantPoints: (id: string, points: number, reason: string, key: string) =>
     request(`/ownline/admin/users/${encodeURIComponent(id)}/points-grant`, R.pointsGrant, { method: 'POST', body: { points, reason }, idempotent: key }).then(r => r.data),
-  adminShops: (signal?: AbortSignal) => request('/ownline/admin/shops', R.adminShops, { signal }).then(r => r.data),
+  adminShops: (signal?: AbortSignal, params?: { search?: string; status?: 'ACTIVE' | 'SUSPENDED'; kind?: 'OFFICIAL' | 'AGENT' }) =>
+    request(`/ownline/admin/shops${q(params ?? {})}`, R.adminShops, { signal }).then(r => r.data),
+  adminShopSummary: (id: string, signal?: AbortSignal) =>
+    request(`/ownline/admin/shops/${encodeURIComponent(id)}/summary`, R.adminShopSummary, { signal }).then(r => r.data),
   openShop: (input: OwnlineOpenShopInput) => request('/ownline/admin/shops', R.adminShop, { method: 'POST', body: input }).then(r => r.data),
   suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
   unsuspendShop: (id: string, reason?: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/unsuspend`, R.adminShop, { method: 'POST', body: reason ? { reason } : {} }).then(r => r.data),
@@ -528,7 +531,8 @@ export const api = {
     request(`/ownline/admin/official-pricing/plans/${days}`, R.adminOfficialPricing, { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
   saveAdminOfficialTermPricing: (shopId: string, input: OwnlineTermPricingInput) =>
     request('/ownline/admin/official-pricing/term-pricing', R.adminOfficialPricing, { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
-  adminDeliveries: (params: { outcome?: string; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
+  adminDeliveries: (params: { outcome?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
   adminOtpOrders: (params: { status?: string; platform?: string; search?: string; cursor?: string | null; limit?: number }, signal?: AbortSignal) => request(`/ownline/admin/otp/orders${q(params)}`, OTP.adminOrders, { signal }).then(r => r.data),
   cancelAdminOtpOrder: (id: string, reason: string) =>
     request(`/ownline/admin/otp/orders/${encodeURIComponent(id)}/cancel`,

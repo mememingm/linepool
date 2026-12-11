@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { BellRing, Coins, Inbox, KeyRound, MailOpen, MessageSquare, ShoppingBag, Smartphone, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import { ErrorBox, useLoad, useTitle } from '../ui';
+import { ErrorBox, Notice, formatPhone, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';
 import {
   AlertList, Bars, CodePill, Chips, Empty, Kpi, PageHead, Pager, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, Sparkline,
@@ -76,6 +76,14 @@ export function Overview({ user, leases, inbox, points, alerts, dismissAlert, re
   const latestByLease = useMemo(() => { const map = new Map<string, InboxMessage>(); for (const m of msgs ?? []) if (!map.has(m.leaseId)) map.set(m.leaseId, m); return map; }, [msgs]);
   const urgent = alerts.filter(a => a.tone === 'bad' || a.tone === 'warn').length;
   const shown = (list ?? []).filter(l => l.status !== 'RELEASED');
+  const expiringSoon = useMemo(() => {
+    const now = Date.now();
+    return (list ?? [])
+      .filter(l => l.status === 'HELD' || (l.status === 'ACTIVE' && l.renewable && time(l.expiresAt) - now <= 72 * 3600000))
+      .sort((a, b) => time(a.status === 'HELD' ? a.holdUntil : a.expiresAt) - time(b.status === 'HELD' ? b.holdUntil : b.expiresAt));
+  }, [list]);
+  const soonest = expiringSoon[0] ?? null;
+  const soonestHours = soonest ? Math.max(0, Math.ceil((time(soonest.status === 'HELD' ? soonest.holdUntil : soonest.expiresAt) - Date.now()) / 3600000)) : 0;
 
   const lead = !list ? L('正在读取你的号码和短信…', 'Loading your numbers and messages…')
     : !list.length ? L(`欢迎来到${name}。挑一个号码，它在租期内只属于你。`, `Welcome to ${name}. Pick a number — it\'s yours alone for the whole term.`)
@@ -87,6 +95,24 @@ export function Overview({ user, leases, inbox, points, alerts, dismissAlert, re
     <PageHead eyebrow={<>{todayLine()}{user.publicNo ? ` · U${user.publicNo}` : ''}</>} title={greetingTitle(user.displayName)} lead={lead}
       actions={<><a className="ol-btn ol-btn-ghost ol-btn-md" href="/app/inbox"><Inbox size={15} aria-hidden="true" />{L('收件箱', 'Inbox')}{unread ? ` · ${unread}` : ''}</a><a className="ol-btn ol-btn-primary ol-btn-md" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={15} aria-hidden="true" />{L('挑新号码', 'Get a number')}</a></>} />
     <CampaignStrip onChanged={reloadAll} />
+    {soonest && <div style={{ marginBottom: 18 }}>
+      <Notice tone="warn">
+        <div className="ol-row" style={{ flexWrap: 'wrap', gap: 12, alignItems: 'center', justifyContent: 'space-between' }}>
+          <span>
+            <b>{soonest.status === 'HELD'
+              ? L(`号码 ${formatPhone(soonest.number)} 已进入保留期（剩约 ${soonestHours} 小时）`, `${formatPhone(soonest.number)} is in its grace period (~${soonestHours}h left)`)
+              : L(`号码 ${formatPhone(soonest.number)} 将在 ${soonestHours <= 24 ? `${Math.max(1, soonestHours)} 小时` : `${Math.ceil(soonestHours / 24)} 天`}内到期`, `${formatPhone(soonest.number)} expires in ${soonestHours <= 24 ? `${Math.max(1, soonestHours)}h` : `${Math.ceil(soonestHours / 24)}d`}`)}</b>
+            {expiringSoon.length > 1 && L(`（共 ${expiringSoon.length} 个号码临期）`, ` (${expiringSoon.length} numbers expiring soon)`)}
+            {' · '}
+            {L('提前续费不断线，也可选择低价保号留住号码。', 'Renew early to avoid any pause, or choose low-cost hold to keep the number.')}
+          </span>
+          <span className="ol-row" style={{ gap: 8 }}>
+            <a className="ol-btn ol-btn-primary ol-btn-sm" href={`/app/numbers/${soonest.id}`}>{L('一键续费 / 保号', 'Renew / hold')}</a>
+            {expiringSoon.length > 1 && <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app/numbers">{L('查看全部', 'View all')}</a>}
+          </span>
+        </div>
+      </Notice>
+    </div>}
 
     {list && !list.length ? <Welcome balance={user.pointsBalance} /> : <>
       <div className="oc-kpis">

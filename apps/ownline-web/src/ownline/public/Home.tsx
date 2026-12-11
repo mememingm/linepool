@@ -15,6 +15,7 @@ import { PlatformLogo } from './PlatformLogo';
 import { AppSection } from './AppSection';
 const TRUST = [
   L('真实美国实体手机卡', 'Real US SIM numbers'),
+  L('实测 1–2 分钟到码', 'Codes in ~1–2 min'),
   L('只收不发', 'Receive-only'),
   L('一卡一号一手机', 'One SIM · one number · one phone'),
   L('15 分钟未到全退', 'No code in 15 min? Automatic full refund.'),
@@ -89,14 +90,16 @@ export default function Home() {
             <a className="ol-door is-otp" href="/otp" onClick={() => track('cta_click', { button: 'otp', position: 'hero' })}>
               <span className="ol-door-tag">{L('一次性接码', 'One-time code')}</span>
               <span className="ol-door-price">{L(<>{<b>{otpFrom === null ? '—' : usd(otpFrom)}</b>} 起 / 条</>, <>From <b>{otpFrom === null ? '—' : usd(otpFrom)}</b> / code</>)}</span>
-              <span className="ol-door-points">{L('邮箱验证即可下单 · 15 分钟未到全退', 'Verify email to order · No code in 15 min? Automatic full refund.')}</span>
+              <span className="ol-door-points">{otpItems.length
+                ? L(`覆盖 ${otpItems.length} 个主流平台 · 邮箱验证即买 · 15 分钟未到全退`, `${otpItems.length} platforms · email code to buy · 15-min auto refund`)
+                : L('邮箱验证即可下单 · 15 分钟未到全退', 'Verify email to order · No code in 15 min? Automatic full refund.')}</span>
               <span className="ol-door-logos" aria-hidden="true">{otpItems.slice(0, 6).map(item => <PlatformLogo key={item.id} id={item.id} name={item.name} size={26} />)}{otpItems.length > 6 && <i>+{otpItems.length - 6}</i>}</span>
               <span className="ol-door-go">{L('马上接码 →', 'Get a code →')}</span>
             </a>
             <a className="ol-door is-lease" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'hero' })}>
               <span className="ol-door-tag">{L('长期专属号', 'Long-term number')}</span>
               <span className="ol-door-price">{L(<>{<b>{displayFromPoints === undefined ? '—' : usd(displayFromPoints)}</b>}{tiers ? ' 起 / 首期' : ' 起 / 30 天'}</>, <>From <b>{displayFromPoints === undefined ? '—' : usd(displayFromPoints)}</b>{tiers ? ' / first period' : ' / 30 days'}</>)}</span>
-              <span className="ol-door-points">{L('整号独享 · 租期内所有短信都收 · 手动续费', 'Yours alone · every SMS in term · manual renewal')}</span>
+              <span className="ol-door-points">{L('整号独享 · 租期内全收 · 到期支持续费/低价保号', 'Yours alone · every SMS in term · renew or low-cost hold')}</span>
               <span className="ol-door-stock">{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`今天在售 ${available} 个号码`, `${available} ${available === 1 ? 'number' : 'numbers'} on sale today`)}</span>
               <span className="ol-door-go">{L('挑一个号码 →', 'Pick a number →')}</span>
             </a>

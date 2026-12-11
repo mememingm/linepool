@@ -24,9 +24,38 @@ export class PcHttpSnapshotFailure extends PcHttpFailure {
 /** PinClode application credentials are server-only and never sent through a redirect. */
 @Injectable()
 export class PcHttpProvider {
+  private inFlight = 0;
+  private readonly waitQueue: Array<() => void> = [];
+  private globalCooldownUntil = 0;
+
   constructor(private readonly environment: Environment) {}
   get capabilities(): PcCapability[] {
     return siteCapabilities(this.environment.siteId, this.environment.values.PC_NUMBER_CAPABILITIES);
+  }
+  private async acquireSlot() {
+    const maxConcurrent = this.environment.values.PC_HTTP_MAX_CONCURRENT;
+    if (this.inFlight < maxConcurrent) {
+      this.inFlight += 1;
+      return;
+    }
+    await new Promise<void>(resolve => { this.waitQueue.push(resolve); });
+  }
+  private releaseSlot() {
+    const next = this.waitQueue.shift();
+    if (next) next();
+    else this.inFlight = Math.max(0, this.inFlight - 1);
+  }
+  private noteRateLimit(retryAfterSeconds?: number) {
+    const seconds = Math.min(Math.max(retryAfterSeconds ?? 5, 2), 60);
+    const until = Date.now() + seconds * 1000;
+    if (until > this.globalCooldownUntil) this.globalCooldownUntil = until;
+  }
+  private async waitForCooldown() {
+    while (true) {
+      const remaining = this.globalCooldownUntil - Date.now();
+      if (remaining <= 0) return;
+      await sleep(Math.min(remaining, 30_000));
+    }
   }
   private endpoint(path: string, query?: Record<string, string>, baseUrl = this.environment.values.PC_BASE_URL) {
     if (this.environment.values.PC_MODE !== 'real' || !baseUrl) throw new PcHttpFailure('REJECTED', 'PC_REAL_UNAVAILABLE');
@@ -48,15 +77,33 @@ export class PcHttpProvider {
     token?: string; body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[]; baseUrl?: string;
   } = {}) {
     const url = this.endpoint(path, options.query, options.baseUrl);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    await this.waitForCooldown();
+    await this.acquireSlot();
+    let timer: NodeJS.Timeout | undefined;
     try {
+      await this.waitForCooldown();
+      const controller = new AbortController();
+      timer = setTimeout(() => controller.abort(), 15000);
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (options.token) headers.Authorization = `Bearer ${options.token}`;
       if (options.body !== undefined) headers['Content-Type'] = 'application/json';
       if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
       const response = await fetch(url, { method: options.body === undefined ? 'GET' : 'POST', headers,
         ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }), redirect: 'error', signal: controller.signal });
+      if (response.status === 429) {
+        // Rate limited: check BEFORE JSON.parse so non-JSON proxy/WAF 429s trigger global cooldown too.
+        await response.body?.cancel().catch(() => undefined);
+        const retryHeader = response.headers.get('retry-after');
+        const retrySeconds = retryHeader !== null ? Number(retryHeader) : NaN;
+        const retryDateMs = !Number.isFinite(retrySeconds) && retryHeader ? Date.parse(retryHeader) - Date.now() : NaN;
+        const retryAfter = Number.isFinite(retrySeconds) && retrySeconds > 0
+          ? Math.min(Math.ceil(retrySeconds), 300)
+          : Number.isFinite(retryDateMs) && retryDateMs > 0
+            ? Math.min(Math.ceil(retryDateMs / 1000), 300)
+            : undefined;
+        this.noteRateLimit(retryAfter);
+        throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, retryAfter);
+      }
       const reader = response.body?.getReader();
       const chunks: Uint8Array[] = []; let size = 0;
       if (reader) {
@@ -74,11 +121,6 @@ export class PcHttpProvider {
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
       catch { throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_INVALID', response.status); }
       if (!(options.accepted ?? [200]).includes(response.status)) {
-        if (response.status === 429) {
-          // Rate limited: never an access problem. Callers back off for Retry-After instead of failing the connection.
-          const retry = Number(response.headers.get('retry-after'));
-          throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, Number.isFinite(retry) && retry > 0 ? Math.min(retry, 300) : undefined);
-        }
         const error = z.object({ error: z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{0,119}$/) }) }).safeParse(body);
         throw new PcHttpFailure(response.status >= 400 && response.status < 500 ? 'REJECTED' : 'UNKNOWN',
           error.success ? error.data.error.code : 'PC_REQUEST_FAILED', response.status);
@@ -87,7 +129,10 @@ export class PcHttpProvider {
     } catch (failure) {
       if (failure instanceof PcHttpFailure) throw failure;
       throw new PcHttpFailure('UNKNOWN', 'PC_TRANSPORT_UNKNOWN');
-    } finally { clearTimeout(timer); }
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.releaseSlot();
+    }
   }
   private credentials() { return { clientId: this.environment.values.PC_APPLICATION_ID, clientSecret: this.environment.values.PC_CLIENT_SECRET }; }
   private tokens(value: z.infer<typeof tokensSchema>): MockTokens {

@@ -1,8 +1,11 @@
-import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { ownlineOpenShopInputSchema, ownlineOptionalReasonInputSchema, ownlineReasonInputSchema, ownlineShopProfileInputSchema, ownlineShopSlugSchema,
-  type OwnlineOpenShopInput, type OwnlineShopProfileInput } from '@linepool/contracts/ownline';
+import {
+  ownlineAdminShopsQuerySchema, ownlineOpenShopInputSchema, ownlineOptionalReasonInputSchema, ownlineReasonInputSchema,
+  ownlineShopProfileInputSchema, ownlineShopSlugSchema,
+  type OwnlineAdminShopsQuery, type OwnlineOpenShopInput, type OwnlineShopProfileInput,
+} from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { SchemaPipe } from '../http.js';
@@ -17,7 +20,14 @@ export class OwnlineAdminShopController {
   constructor(private readonly shops: OwnlineShops) {}
 
   @Get()
-  async list() { return { data: await this.shops.adminList() }; }
+  async list(@Query(new SchemaPipe(ownlineAdminShopsQuerySchema)) query?: OwnlineAdminShopsQuery) {
+    return { data: await this.shops.adminList(query) };
+  }
+
+  @Get(':id/summary')
+  async summary(@Param('id', shopIdPipe) id: string) {
+    return { data: await this.shops.adminSummary(id) };
+  }
 
   @Post()
   async open(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineOpenShopInputSchema)) input: OwnlineOpenShopInput) {

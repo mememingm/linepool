@@ -59,7 +59,7 @@ export class AuthController {
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async emailSignInCode(@Req() request: SessionRequest, @Body(new SchemaPipe(emailSignInCodeInputSchema)) input: RegisterEmailCodeInput) {
     if (!this.registrationEmail.required) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
-    await this.turnstile.verify(request, input.turnstileToken, { allowNativeAppBypass: false });
+    await this.turnstile.verify(request, input.turnstileToken, { requireFullNativeHeaders: true });
     return { data: await this.registrationEmail.send(input.email, userScopeOf(request), 'signin', request.ip) };
   }
   @Post('email-signin')

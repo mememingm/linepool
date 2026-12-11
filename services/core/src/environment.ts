@@ -119,6 +119,7 @@ const schema = z.object({
     .pipe(z.array(z.union([z.ipv4(), z.ipv6()]))),
   API_PORT: z.coerce.number().int().min(1).max(65535).optional(),
   DATABASE_URL: z.string().url().refine(value => ['postgres:', 'postgresql:'].includes(new URL(value).protocol)),
+  DB_POOL_MAX: z.coerce.number().int().min(2).max(30).default(10),
   DEMO_EMAIL: z.string().trim().toLowerCase().email().optional(),
   WEB_ORIGIN: z.string().url().refine(value => new URL(value).origin === value).optional(),
   PASSWORD_RESET_URL: z.string().url().refine(value => {
@@ -246,6 +247,8 @@ const schema = z.object({
   PC_WORKER_CONNECTION_IDS: z.string().default('').transform(value => value.split(',').map(id => id.trim()).filter(Boolean))
     .pipe(z.array(z.uuid())),
   PC_WORKER_SCOPE: z.enum(['list', 'agents']).default('list'),
+  PC_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(3),
+  PC_HTTP_MAX_CONCURRENT: z.coerce.number().int().min(1).max(16).default(6),
   PC_WORKER_EXCLUDE_CONNECTION_IDS: z.string().default('').transform(value => value.split(',').map(id => id.trim()).filter(Boolean))
     .pipe(z.array(z.uuid())),
   SHOP_DELIVERY_SWEEP_SINCE: z.iso.datetime({ offset: true }).optional(),

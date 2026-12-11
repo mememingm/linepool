@@ -6,17 +6,38 @@ import { OwnlineForwardSenders } from './forward-senders.js';
 const TICK_MS = 60_000;
 const STALE_MINUTES = 15;
 const REMIND_MS = 6 * 60 * 60_000;
+const MAX_DIGEST_LINES = 30;
 
-type Watched = { id: string; external_account_id: string; auth_status: string; problem: string | null;
-  last_synced_at: Date | null; polling_paused_at: Date | null; shop_name: string; shop_kind: string;
-  missing_count: number; conflict_count: number; leased_issue_count: number };
+type Watched = {
+  id: string;
+  external_account_id: string;
+  auth_status: string;
+  problem: string | null;
+  last_synced_at: Date | null;
+  polling_paused_at: Date | null;
+  shop_name: string;
+  shop_kind: string;
+  missing_count: number;
+  conflict_count: number;
+  leased_issue_count: number;
+};
 type State = 'OK' | 'AUTH' | 'STALE';
 type DriftState = 'OK' | 'DRIFT';
+type DigestEvent = {
+  shopKind: string;
+  shopName: string;
+  externalAccountId: string;
+  severity: 'PROBLEM' | 'RECOVERED';
+  category: 'AUTH' | 'STALE' | 'DRIFT' | 'CONN_RECOVERED' | 'DRIFT_RECOVERED';
+  detail: string;
+};
+type StateUpdate = { key: string; value: string };
 
 /**
- * Worker-only watch over the official shop's PinClode connection (2026-11-20). Syncing stops silently when PinClode
- * rejects the refresh token or polling stalls; this tells the operator by email (and Telegram when configured) on the
- * transition, every 6 hours while it lasts, and once more when it recovers. State lives in ownline_forward_worker_state.
+ * Worker-only watch over official and agent PinClode connections. Syncing stops silently when PinClode rejects the
+ * refresh token, polling stalls, or upstream numbers drift/conflict; this aggregates all due transitions and
+ * recoveries across shops into a single batched summary digest per cycle (preventing 100-agent alert storms) and
+ * updates ownline_forward_worker_state atomically only after delivery succeeds.
  */
 @Injectable()
 export class OwnlineConnectionWatch implements OnModuleInit, OnModuleDestroy {
@@ -53,84 +74,134 @@ export class OwnlineConnectionWatch implements OnModuleInit, OnModuleDestroy {
         (SELECT count(DISTINCT i.number_id)::int FROM pc_connection_issues i
           JOIN ownline_leases l ON l.number_id=i.number_id AND l.status IN ('ACTIVE','HELD')
           WHERE i.connection_id=u.id AND i.resolved_at IS NULL AND i.kind IN ('SOURCE_MISSING','ACCOUNT_CONFLICT')) AS leased_issue_count
-      FROM upstream_accounts u JOIN shops s ON s.agent_id=u.agent_id AND s.site_id='ownline' AND s.status='ACTIVE'
+      FROM upstream_accounts u JOIN shops s ON s.connection_id=u.id AND s.site_id='ownline' AND s.status='ACTIVE'
       JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
       WHERE u.provider='pingcode' AND u.status='ACTIVE' AND NOT u.historical_only`);
+    if (!rows.length) return;
+
+    const allKeys = rows.flatMap(row => [`connection_alert:${row.id}`, `connection_drift_alert:${row.id}`]);
+    const { rows: stateRows } = await this.db.query<{ key: string; value: string }>(
+      'SELECT key,value FROM ownline_forward_worker_state WHERE key=ANY($1::text[])', [allKeys]);
+    const savedMap = new Map(stateRows.map(r => [r.key, r.value]));
+
+    const now = Date.now();
+    const events: DigestEvent[] = [];
+    const pendingUpdates: StateUpdate[] = [];
+
     for (const row of rows) {
-      if (row.shop_kind === 'OFFICIAL') {
-        const state: State = row.polling_paused_at ? 'OK'
-          : !['ACTIVE', 'REFRESHING'].includes(row.auth_status) ? 'AUTH'
-            : !row.last_synced_at || Date.now() - row.last_synced_at.getTime() > STALE_MINUTES * 60_000 ? 'STALE' : 'OK';
-        const key = `connection_alert:${row.id}`;
-        const { rows: [saved] } = await this.db.query<{ value: string }>('SELECT value FROM ownline_forward_worker_state WHERE key=$1', [key]);
-        const [previous = 'OK', sentText = '0'] = (saved?.value ?? 'OK|0').split('|');
-        const sentAt = Number(sentText) || 0;
-        const due = state !== 'OK' && (state !== previous || Date.now() - sentAt > REMIND_MS);
-        const recovered = state === 'OK' && previous !== 'OK';
-        if ((due || recovered) && await this.notify(row, state, recovered)) {
-          await this.db.query(`INSERT INTO ownline_forward_worker_state(key,value) VALUES($1,$2)
-            ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`, [key, `${state}|${Date.now()}`]);
-        }
+      const last = row.last_synced_at
+        ? row.last_synced_at.toLocaleString('zh-CN', { timeZone: this.environment.values.OWNLINE_TIME_ZONE, hour12: false })
+        : '从未';
+
+      const state: State = row.polling_paused_at ? 'OK'
+        : !['ACTIVE', 'REFRESHING'].includes(row.auth_status) ? 'AUTH'
+          : !row.last_synced_at || now - row.last_synced_at.getTime() > STALE_MINUTES * 60_000 ? 'STALE' : 'OK';
+      const connKey = `connection_alert:${row.id}`;
+      const [previous = 'OK', sentText = '0'] = (savedMap.get(connKey) ?? 'OK|0').split('|');
+      const sentAt = Number(sentText) || 0;
+      const due = state !== 'OK' && (state !== previous || now - sentAt > REMIND_MS);
+      const recovered = state === 'OK' && previous !== 'OK';
+      if (due || recovered) {
+        events.push({
+          shopKind: row.shop_kind,
+          shopName: row.shop_name,
+          externalAccountId: row.external_account_id,
+          severity: recovered ? 'RECOVERED' : 'PROBLEM',
+          category: recovered ? 'CONN_RECOVERED' : state === 'AUTH' ? 'AUTH' : 'STALE',
+          detail: recovered
+            ? '号码与短信同步已恢复正常'
+            : state === 'AUTH'
+              ? `授权失效（${row.problem ?? row.auth_status}），上次同步 ${last}`
+              : `已超过 ${STALE_MINUTES} 分钟未同步，上次同步 ${last}`,
+        });
+        pendingUpdates.push({ key: connKey, value: `${state}|${now}` });
       }
+
       const driftCount = row.missing_count + row.conflict_count;
       const driftState: DriftState = driftCount > 0 ? 'DRIFT' : 'OK';
       const driftKey = `connection_drift_alert:${row.id}`;
-      const { rows: [savedDrift] } = await this.db.query<{ value: string }>('SELECT value FROM ownline_forward_worker_state WHERE key=$1', [driftKey]);
-      const [prevDrift = 'OK', prevCountText = '0', sentDriftText = '0'] = (savedDrift?.value ?? 'OK|0|0').split('|');
+      const [prevDrift = 'OK', prevCountText = '0', sentDriftText = '0'] = (savedMap.get(driftKey) ?? 'OK|0|0').split('|');
       const prevCount = Number(prevCountText) || 0;
       const sentDriftAt = Number(sentDriftText) || 0;
-      const driftDue = driftState === 'DRIFT' && (prevDrift !== 'DRIFT' || driftCount > prevCount || Date.now() - sentDriftAt > REMIND_MS);
+      const driftDue = driftState === 'DRIFT' && (prevDrift !== 'DRIFT' || driftCount > prevCount || now - sentDriftAt > REMIND_MS);
       const driftRecovered = driftState === 'OK' && prevDrift !== 'OK';
-      if ((driftDue || driftRecovered) && await this.notifyDrift(row, driftRecovered)) {
-        await this.db.query(`INSERT INTO ownline_forward_worker_state(key,value) VALUES($1,$2)
-          ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`, [driftKey, `${driftState}|${driftCount}|${Date.now()}`]);
+      if (driftDue || driftRecovered) {
+        events.push({
+          shopKind: row.shop_kind,
+          shopName: row.shop_name,
+          externalAccountId: row.external_account_id,
+          severity: driftRecovered ? 'RECOVERED' : 'PROBLEM',
+          category: driftRecovered ? 'DRIFT_RECOVERED' : 'DRIFT',
+          detail: driftRecovered
+            ? '上游号码丢失 / 跨账号冲突已全部清除'
+            : `SOURCE_MISSING ${row.missing_count} / ACCOUNT_CONFLICT ${row.conflict_count}（影响在租/保号 ${row.leased_issue_count}）`,
+        });
+        pendingUpdates.push({ key: driftKey, value: `${driftState}|${driftCount}|${now}` });
       }
     }
+
+    if (!events.length) return;
+    if (!await this.notifyDigest(events)) return;
+
+    await this.db.transaction(async client => {
+      await client.query(
+        `INSERT INTO ownline_forward_worker_state(key,value)
+         SELECT * FROM unnest($1::text[],$2::text[])
+         ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=now()`,
+        [pendingUpdates.map(u => u.key), pendingUpdates.map(u => u.value)],
+      );
+    });
   }
 
-  private async notifyDrift(row: Watched, recovered: boolean): Promise<boolean> {
+  private async notifyDigest(events: DigestEvent[]): Promise<boolean> {
     const site = this.environment.values.OWNLINE_PUBLIC_BASE_URL?.replace(/\/$/, '') ?? '';
-    const account = `${row.shop_name}（PinClode 账号 ${row.external_account_id}）`;
-    const [subject, text] = recovered
-      ? [`已恢复：${row.shop_name} 上游号码漂移/冲突已清除`, `${account} 的 SOURCE_MISSING / ACCOUNT_CONFLICT 异常已全部恢复。`]
-      : [`上游号码异常：${row.shop_name} 发现 ${row.missing_count} 个丢失 / ${row.conflict_count} 个跨账号冲突`,
-        [
-          `${account} 检测到上游号码同步异常：`,
-          `- 上游已移除 (SOURCE_MISSING)：${row.missing_count} 个`,
-          `- 跨账号迁移冲突 (ACCOUNT_CONFLICT)：${row.conflict_count} 个`,
-          `- 影响在租/保号买家租约：${row.leased_issue_count} 个`,
-          '',
-          `处理：打开 ${site}/admin/connections 或 ${site}/admin/numbers?upstreamHealth=ISSUE 查看详情，并对受影响租约执行退费、换号或跨账号迁移。`,
-        ].join('\n')];
-    const { email, chat } = this.targets;
-    let delivered = false;
-    if (email) await this.senders.sendMessage('EMAIL', email, null, row.shop_name, text, subject, undefined, false)
-      .then(() => { delivered = true; }, () => console.error('OwnLine drift alert email failed'));
-    if (chat) await this.senders.sendMessage('TELEGRAM', chat, null, row.shop_name, `${subject}\n\n${text}`)
-      .then(() => { delivered = true; }, () => console.error('OwnLine drift alert Telegram failed'));
-    return delivered;
-  }
+    const sorted = [...events].sort((a, b) => {
+      if (a.shopKind !== b.shopKind) return a.shopKind === 'OFFICIAL' ? -1 : 1;
+      if (a.severity !== b.severity) return a.severity === 'PROBLEM' ? -1 : 1;
+      return a.shopName.localeCompare(b.shopName);
+    });
+    const problems = sorted.filter(e => e.severity === 'PROBLEM');
+    const recoveries = sorted.filter(e => e.severity === 'RECOVERED');
+    const authCount = problems.filter(e => e.category === 'AUTH').length;
+    const staleCount = problems.filter(e => e.category === 'STALE').length;
+    const driftCount = problems.filter(e => e.category === 'DRIFT').length;
 
-  private async notify(row: Watched, state: State, recovered: boolean): Promise<boolean> {
-    const site = this.environment.values.OWNLINE_PUBLIC_BASE_URL?.replace(/\/$/, '') ?? '';
-    const last = row.last_synced_at
-      ? row.last_synced_at.toLocaleString('zh-CN', { timeZone: this.environment.values.OWNLINE_TIME_ZONE, hour12: false }) : '从未';
-    const account = `${row.shop_name}（PinClode 账号 ${row.external_account_id}）`;
-    const [subject, text] = recovered
-      ? [`已恢复：${row.shop_name} 号码同步正常`, `${account} 的号码和短信同步已经恢复。`]
-      : state === 'AUTH'
-        ? [`需要处理：${row.shop_name} 的 PinClode 授权已失效，短信停止同步`,
-          [`${account} 的授权已失效（${row.problem ?? row.auth_status}），新短信不会再进入网站，买家也收不到验证码。`, '',
-            `处理：打开 ${site}/agent ，点「通过 PinClode 登录」重新授权。授权后会自动补回期间的短信。`, '', `上次成功同步：${last}`].join('\n')]
-        : [`注意：${row.shop_name} 已超过 ${STALE_MINUTES} 分钟没有同步`,
-          [`${account} 超过 ${STALE_MINUTES} 分钟没有成功同步。可能是 PinClode 暂时不可用，或服务器 Worker 停了。`, '',
-            `上次成功同步：${last}`, `可以打开 ${site}/agent 查看连接状态。`].join('\n')];
+    const subject = problems.length > 0
+      ? `OwnLine 连接巡检告警：${problems.length} 项异常${recoveries.length ? ` / ${recoveries.length} 项恢复` : ''}`
+      : `已恢复：OwnLine 连接巡检（${recoveries.length} 项恢复）`;
+
+    const summaryParts: string[] = [];
+    if (authCount) summaryParts.push(`授权失效 ${authCount}`);
+    if (staleCount) summaryParts.push(`同步超时 ${staleCount}`);
+    if (driftCount) summaryParts.push(`漂移/冲突 ${driftCount}`);
+    if (recoveries.length) summaryParts.push(`已恢复 ${recoveries.length}`);
+
+    const lines: string[] = [
+      `本轮巡检汇总（${summaryParts.join(' · ')}）：`,
+      '',
+    ];
+    const shown = sorted.slice(0, MAX_DIGEST_LINES);
+    for (const item of shown) {
+      const tag = item.shopKind === 'OFFICIAL' ? '[官方店]' : '[代理店]';
+      const badge = item.severity === 'RECOVERED' ? '已恢复' : item.category;
+      lines.push(`- ${tag} ${item.shopName}（${item.externalAccountId}）[${badge}]：${item.detail}`);
+    }
+    if (sorted.length > MAX_DIGEST_LINES) {
+      lines.push(`… 另有 ${sorted.length - MAX_DIGEST_LINES} 项，请登录后台查看完整列表。`);
+    }
+    lines.push('', `处理入口：${site}/admin/connections | ${site}/admin/numbers?upstreamHealth=ISSUE`);
+    const text = lines.join('\n');
+
     const { email, chat } = this.targets;
     let delivered = false;
-    if (email) await this.senders.sendMessage('EMAIL', email, null, row.shop_name, text, subject, undefined, false)
-      .then(() => { delivered = true; }, () => console.error('OwnLine connection alert email failed'));
-    if (chat) await this.senders.sendMessage('TELEGRAM', chat, null, row.shop_name, `${subject}\n\n${text}`)
-      .then(() => { delivered = true; }, () => console.error('OwnLine connection alert Telegram failed'));
+    if (email) {
+      await this.senders.sendMessage('EMAIL', email, null, 'OwnLine 运维巡检', text, subject, undefined, false)
+        .then(() => { delivered = true; }, () => console.error('OwnLine connection watch digest email failed'));
+    }
+    if (chat) {
+      await this.senders.sendMessage('TELEGRAM', chat, null, 'OwnLine 运维巡检', `${subject}\n\n${text}`)
+        .then(() => { delivered = true; }, () => console.error('OwnLine connection watch digest Telegram failed'));
+    }
     return delivered;
   }
 }
