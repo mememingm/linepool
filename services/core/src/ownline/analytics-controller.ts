@@ -6,7 +6,7 @@ import {
   ownlineAppAnalyticsPeopleQuerySchema, ownlineAppAnalyticsTimelineQuerySchema,
   ownlineAdminInsightsUsersQuerySchema, ownlineAnalyticsInsightsQuerySchema, ownlineCohortPeopleQuerySchema,
   type OwnlineAppAnalyticsBatch, type OwnlineWebAnalyticsEvent,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { ApiFailure, SchemaPipe } from '../http.js';

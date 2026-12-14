@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import qrcode from 'qrcode-generator';
 import { Check, Copy, ExternalLink, MessageCircle, Send } from 'lucide-react';
-import type { User } from '@linepool/contracts';
+import type { User } from '@westripa/contracts';
 import { useTitle } from '../ui';
 import { PageHead, Panel } from '../console/kit';
 import { SUPPORT } from '../SupportLink';

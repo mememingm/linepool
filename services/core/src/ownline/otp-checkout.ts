@@ -4,8 +4,8 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import {
   ownlineOtpOrderInputSchema, type OwnlineOtpCheckout, type OwnlineOtpOrderInput, type OwnlineRechargeOrder,
-} from '@linepool/contracts/ownline';
-import type { User } from '@linepool/contracts';
+} from '@westripa/contracts/ownline';
+import type { User } from '@westripa/contracts';
 import { Authentication } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';

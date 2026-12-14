@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle, BatteryLow, CalendarClock, Clock3, Code2, Coins, Gift, Headset, Inbox, LayoutDashboard, MailOpen, MessageSquareText, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, X,
 } from 'lucide-react';
-import type { User } from '@linepool/contracts';
+import type { User } from '@westripa/contracts';
 import { api } from '../api';
 import { loginHref, logout, useSession } from '../session';
 import { ErrorBox, daysLeft, formatPhone, formatTime, go, useLoad } from '../ui';

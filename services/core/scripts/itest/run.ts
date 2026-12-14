@@ -7,7 +7,6 @@ import { migrateDatabase } from '../../db/migrate.js';
 import { Database } from '../../src/database.js';
 import { Environment, SITE_DEFAULTS } from '../../src/environment.js';
 import { isLeaseFamily } from '../../src/lease-family.js';
-import { runIntegrationTests } from './cases.js';
 import { runOwnlineIntegrationTests } from './ownline-cases.js';
 import { runOwnlineStockTests } from './ownline-stock-cases.js';
 import { runOwnlineShopTests } from './ownline-shop-cases.js';
@@ -38,8 +37,8 @@ import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
 
 /** Site under test is selected only by the explicit integration switch. */
-const site = process.env.ITEST_SITE === 'duplex' ? 'duplex' : process.env.ITEST_SITE === 'ownline' ? 'ownline' : 'linepool';
-if (process.env.ITEST_SITE && process.env.ITEST_SITE !== site) throw new Error('ITEST_SITE must be linepool, ownline or duplex');
+const site = process.env.ITEST_SITE === 'duplex' ? 'duplex' : 'ownline';
+if (process.env.ITEST_SITE && process.env.ITEST_SITE !== site) throw new Error('ITEST_SITE must be ownline or duplex');
 
 // Explicit maintenance credentials only: never load .env or fall back to DATABASE_URL/PG*.
 function targets() {
@@ -57,7 +56,7 @@ function targets() {
   target.pathname = `/${database}`;
   // Hard-coded target policy; no environment flag can permit sandbox, remote hosts or another database name.
   if (target.hostname !== '127.0.0.1' || Number(target.port) === 5432
-    || !/^(linepool|ownline|duplex)_itest_[a-f0-9]{16}_itest$/.test(database) || !database.endsWith('_itest')) {
+    || !/^(ownline|duplex)_itest_[a-f0-9]{16}_itest$/.test(database) || !database.endsWith('_itest')) {
     throw new Error('Integration target must be a fresh local <site>_itest_<suffix>_itest database');
   }
   const config = {
@@ -113,29 +112,11 @@ async function main() {
     try {
       await migration.connect();
       await assertIdentity(migration, database, testConfig.port);
-      // 055 backfills public numbers for users that existed before the migration; insert three with
-      // deliberately out-of-order creation times to prove the backfill follows created_at, not insertion order.
-      const legacyUsers = [
-        { email: 'itest-legacy-late@example.invalid', name: 'Legacy late', at: '2025-01-03T00:00:00Z' },
-        { email: 'itest-legacy-first@example.invalid', name: 'Legacy first', at: '2025-01-01T00:00:00Z' },
-        { email: 'itest-legacy-middle@example.invalid', name: 'Legacy middle', at: '2025-01-02T00:00:00Z' },
-      ];
-      let legacySchema: SchemaDefinition[] | undefined;
       let ownlineSchema: SchemaDefinition[] | undefined;
       const applied = await migrateDatabase(migration, new URL('../../../../db/migrations/', import.meta.url), async file => {
-        if (site === 'linepool' && Number(file.slice(0, 3)) >= 56 && !legacySchema) legacySchema = await schemaSnapshot(migration);
         if (site === 'ownline' && file.startsWith('060_')) ownlineSchema = await schemaSnapshot(migration);
-        if (!file.startsWith('055_') || site !== 'linepool') return;
-        for (const user of legacyUsers) {
-          await migration.query('INSERT INTO users(email,password_hash,display_name,created_at) VALUES($1,$2,$3,$4)',
-            [user.email, 'itest-no-login', user.name, user.at]);
-        }
       });
       console.log(`Applied ${applied.length} migrations`);
-      if (legacySchema) {
-        assert.deepEqual(await schemaSnapshot(migration), legacySchema, 'OwnLine conditional migrations must preserve every LP schema definition');
-        console.log('OwnLine conditional migration schema comparison: unchanged');
-      }
       if (ownlineSchema) {
         assert.deepEqual(await schemaSnapshot(migration), ownlineSchema, 'Duplex 060 must preserve every OwnLine schema definition');
         console.log('Duplex conditional migration OwnLine schema comparison: unchanged');
@@ -157,51 +138,48 @@ async function main() {
       await migration.end();
     }
     const mock = environment(target, 'mock');
-    const shop = environment(target, 'real');
     db = new Database(mock);
     // ITEST_ONLY=stripe runs just the Stripe suite (quick check of the card channel).
-    if (isLeaseFamily(site)) {
-      if (site === 'ownline' && process.env.ITEST_ONLY === 'stripe') {
+    if (site === 'ownline' && process.env.ITEST_ONLY === 'stripe') {
+      await runOwnlineStripeTests(db, mock);
+    } else if (process.env.ITEST_SUITE === 'copilot') {
+      await runOwnlineMessagingTests(db, mock);
+      await runDuplexCopilotTests(db, mock);
+    } else if (process.env.ITEST_SUITE === 'w2') {
+      await runDuplexW2InfraTests(db, mock);
+    } else if (process.env.ITEST_SUITE === 'w3') {
+      await runDuplexW3ConsoleTests(db, mock);
+    } else {
+      await runOwnlineIntegrationTests(db, mock, testConfig);
+      await runOwnlineStockTests(db, mock);
+      await runOwnlineShopTests(db, mock);
+      await runOwnlineAdminTests(db, mock);
+      await runOwnlineCommerceTests(db, mock);
+      await runOwnlineMessagingTests(db, mock);
+      await runDuplexCopilotTests(db, mock);
+      await runDuplexPcW0Tests(db, mock);
+      await runDuplexW2InfraTests(db, mock);
+      await runDuplexW3ConsoleTests(db, mock);
+      await runOwnlineRuntimeTests(db, mock);
+      await runOwnlineE2eTests(db, mock);
+      await runOwnlineSelfserveTests(db, mock);
+      await runOwnlineSelfserveEmailIsolationTests(db, mock);
+      await runOwnlinePaymentTests(db, mock);
+      await runOwnlineForwardTests(db, mock);
+      await runOwnlineHoldPlanTests(db, mock);
+      await runOwnlineReferralTests(db, mock);
+      await runOwnlineTermTests(db, mock);
+      await runOwnlineAnalyticsTests(db, mock);
+      if (site === 'ownline') {
+        await runOwnlineOtpTests(db, mock);
+        await runOwnlineOtpCheckoutTests(db, mock);
+        await runOwnlineHeroSmsTests(db, mock);
         await runOwnlineStripeTests(db, mock);
-      } else if (process.env.ITEST_SUITE === 'copilot') {
-        await runOwnlineMessagingTests(db, mock);
-        await runDuplexCopilotTests(db, mock);
-      } else if (process.env.ITEST_SUITE === 'w2') {
-        await runDuplexW2InfraTests(db, mock);
-      } else if (process.env.ITEST_SUITE === 'w3') {
-        await runDuplexW3ConsoleTests(db, mock);
-      } else {
-        await runOwnlineIntegrationTests(db, mock, testConfig);
-        await runOwnlineStockTests(db, mock);
-        await runOwnlineShopTests(db, mock);
-        await runOwnlineAdminTests(db, mock);
-        await runOwnlineCommerceTests(db, mock);
-        await runOwnlineMessagingTests(db, mock);
-        await runDuplexCopilotTests(db, mock);
-        await runDuplexPcW0Tests(db, mock);
-        await runDuplexW2InfraTests(db, mock);
-        await runDuplexW3ConsoleTests(db, mock);
-        await runOwnlineRuntimeTests(db, mock);
-        await runOwnlineE2eTests(db, mock);
-        await runOwnlineSelfserveTests(db, mock);
-        await runOwnlineSelfserveEmailIsolationTests(db, mock);
-        await runOwnlinePaymentTests(db, mock);
-        await runOwnlineForwardTests(db, mock);
-        await runOwnlineHoldPlanTests(db, mock);
-        await runOwnlineReferralTests(db, mock);
-        await runOwnlineTermTests(db, mock);
-        await runOwnlineAnalyticsTests(db, mock);
-        if (site === 'ownline') {
-          await runOwnlineOtpTests(db, mock);
-          await runOwnlineOtpCheckoutTests(db, mock);
-          await runOwnlineHeroSmsTests(db, mock);
-          await runOwnlineStripeTests(db, mock);
-          await runOwnlinePcW0Tests(db, mock);
-          await runOwnlineW1aReportTests(db, mock);
-          await runOwnlineW1bAdminPricingTests(db, mock);
-        }
+        await runOwnlinePcW0Tests(db, mock);
+        await runOwnlineW1aReportTests(db, mock);
+        await runOwnlineW1bAdminPricingTests(db, mock);
       }
-    } else await runIntegrationTests(db, mock, shop);
+    }
   } finally {
     try {
       await db?.onModuleDestroy();

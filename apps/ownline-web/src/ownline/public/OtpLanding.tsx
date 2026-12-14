@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import type { OwnlineOtpCheckout, OwnlineOtpPlatform, OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
-import { ownlineCardCharge } from '@linepool/contracts/ownline';
+import type { OwnlineOtpCheckout, OwnlineOtpPlatform, OwnlineRechargePaymentMethod } from '@westripa/contracts/ownline';
+import { ownlineCardCharge } from '@westripa/contracts/ownline';
 import { api, errorText, idempotencyKey, OwnlineApiError, setExpectedUser } from '../api';
 import { Button, Loading, Modal, Notice, go, useLoad, useTitle } from '../ui';
 import { Segmented } from '../console/kit';

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { User } from '@linepool/contracts';
+import type { User } from '@westripa/contracts';
 import { api, OwnlineApiError, setExpectedUser } from './api';
 
 export type SessionState = { status: 'loading' } | { status: 'anonymous' } | { status: 'user'; user: User } | { status: 'error'; error: unknown };

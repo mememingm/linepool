@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { KeyRound } from 'lucide-react';
-import type { OwnlineOtpOrder } from '@linepool/contracts/ownline';
+import type { OwnlineOtpOrder } from '@westripa/contracts/ownline';
 import { api, errorText, idempotencyKey } from '../api';
 import { Button, CopyButton, LinkButton, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel } from '../console/kit';

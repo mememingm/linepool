@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Radio } from 'lucide-react';
-import type { OwnlineForwardChannel, OwnlineForwardCreate, OwnlineForwardJob, OwnlineForwardTarget, OwnlineForwardTest, OwnlineLease } from '@linepool/contracts/ownline';
+import type { OwnlineForwardChannel, OwnlineForwardCreate, OwnlineForwardJob, OwnlineForwardTarget, OwnlineForwardTest, OwnlineLease } from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { Button, CopyButton, ErrorBox, Field, Loading, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel, Pill, SkeletonRows, type Tone } from '../console/kit';

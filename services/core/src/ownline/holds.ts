@@ -1,6 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import type { OwnlineHold } from '@linepool/contracts/ownline';
+import type { OwnlineHold } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import type { OwnlineOrder, OwnlinePack, OwnlineQuota } from '@linepool/contracts/ownline';
+import type { OwnlineOrder, OwnlinePack, OwnlineQuota } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';

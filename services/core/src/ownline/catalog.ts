@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import type { OwnlineArea, OwnlineCatalogSummary, OwnlineNumberOffer, OwnlineNumbersPage, OwnlinePickInput, OwnlineTierStock } from '@linepool/contracts/ownline';
-import { ownlineAreaCodeSchema } from '@linepool/contracts/ownline';
+import type { OwnlineArea, OwnlineCatalogSummary, OwnlineNumberOffer, OwnlineNumbersPage, OwnlinePickInput, OwnlineTierStock } from '@westripa/contracts/ownline';
+import { ownlineAreaCodeSchema } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { ApiFailure } from '../http.js';
 import {

@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { LinePoolUIProvider } from '@ownline/ui-react';
+import { ThemeProvider } from 'next-themes';
 import '@ownline/ui-react/styles.css';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
@@ -15,4 +15,4 @@ captureInvite();
 normalizeAddress();
 const root: ReturnType<typeof createRoot> = import.meta.hot?.data.root ?? createRoot(document.getElementById('root')!);
 if (import.meta.hot) import.meta.hot.data.root = root;
-root.render(<LinePoolUIProvider><App /></LinePoolUIProvider>);
+root.render(<ThemeProvider attribute="class" defaultTheme="system" enableSystem scriptProps={{ type: 'application/json' }}><App /></ThemeProvider>);

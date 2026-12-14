@@ -1,5 +1,5 @@
 import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
-import { ownlinePageQuerySchema } from '@linepool/contracts/ownline';
+import { ownlinePageQuerySchema } from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { SchemaPipe } from '../http.js';
 import { OwnlineReferrals } from './referral.js';

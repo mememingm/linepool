@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, PackagePlus, RefreshCw, ShoppingCart } from 'lucide-react';
-import { ownlinePurchaseQuoteSchema, type OwnlinePurchaseOrder, type OwnlinePurchasePlan, type OwnlinePurchaseQuote } from '@linepool/contracts/ownline';
+import { ownlinePurchaseQuoteSchema, type OwnlinePurchaseOrder, type OwnlinePurchasePlan, type OwnlinePurchaseQuote } from '@westripa/contracts/ownline';
 import { OwnlineApiError, api, errorText, idempotencyKey } from '../api';
 import { Button, ErrorBox, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel, Pill, SkeletonRows, type Tone } from '../console/kit';

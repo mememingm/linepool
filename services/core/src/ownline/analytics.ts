@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import type { OwnlineAppAnalyticsBatch, OwnlineWebAnalyticsEvent } from '@linepool/contracts/ownline';
+import type { OwnlineAppAnalyticsBatch, OwnlineWebAnalyticsEvent } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { Authentication } from '../authentication.js';

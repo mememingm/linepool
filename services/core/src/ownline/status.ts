@@ -1,7 +1,7 @@
 import { Controller, Get, Injectable, Req } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
-import { ownlineSmsService, type OwnlinePublicStatus } from '@linepool/contracts/ownline';
+import { ownlineSmsService, type OwnlinePublicStatus } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

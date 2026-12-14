@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomInt, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { ownlineOtpResponses, ownlineResponses, type OwnlineAgentPlan } from '@linepool/contracts/ownline';
+import { ownlineOtpResponses, ownlineResponses, type OwnlineAgentPlan } from '@westripa/contracts/ownline';
 import type { Database } from '../../src/database.js';
 import type { Environment } from '../../src/environment.js';
 import { offerPlans } from '../../src/ownline/term-pricing.js';

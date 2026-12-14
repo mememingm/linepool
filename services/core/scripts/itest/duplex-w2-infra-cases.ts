@@ -9,7 +9,7 @@ import {
   ownlineAppAnalyticsReportSchema,
   ownlineCardCharge,
   type OwnlineCardFee,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../../src/database.js';
 import { Environment, SITE_DEFAULTS, validateDeployment, type DeploymentValidationValues } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';

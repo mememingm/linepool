@@ -4,8 +4,8 @@ import { z } from 'zod';
 import {
   matchOwnlineCode,
   ownlineInboxDailyQuerySchema, ownlineMarkReadInputSchema, ownlinePackInputSchema, ownlinePageQuerySchema,
-} from '@linepool/contracts/ownline';
-import type { OwnlineInboxMessage, OwnlineMessage } from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
+import type { OwnlineInboxMessage, OwnlineMessage } from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';

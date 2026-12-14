@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { hash } from 'bcryptjs';
 import nodemailer from 'nodemailer';
-import type { ForgotPasswordInput, ResetPasswordInput } from '@linepool/contracts';
+import type { ForgotPasswordInput, ResetPasswordInput } from '@westripa/contracts';
 import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { isLeaseFamily } from './lease-family.js';

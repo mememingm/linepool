@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, Clock, Coins, Gift, KeyRound, RefreshCw, Repeat, ShoppingBag, Smartphone, Ticket, UserPlus, Users, X } from 'lucide-react';
-import type { AnalyticsTz, OwnlineAdminShopFilter, OwnlineAnalyticsPeople, OwnlineAnalyticsReportData } from '@linepool/contracts/ownline';
+import type { AnalyticsTz, OwnlineAdminShopFilter, OwnlineAnalyticsPeople, OwnlineAnalyticsReportData } from '@westripa/contracts/ownline';
 import { api, errorText, OwnlineApiError } from '../api';
 import { Button, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Empty, Kpi, PageHead, Panel, Pill, Segmented, SkeletonRows, Track } from '../console/kit';

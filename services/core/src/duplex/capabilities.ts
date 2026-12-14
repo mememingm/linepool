@@ -1,4 +1,4 @@
-import type { DuplexCapabilityCode, DuplexCapabilityOffer } from '@linepool/contracts/ownline';
+import type { DuplexCapabilityCode, DuplexCapabilityOffer } from '@westripa/contracts/ownline';
 import { ApiFailure } from '../http.js';
 
 import type { SqlClient as Client } from '../ownline/commerce-common.js';

@@ -1,5 +1,5 @@
 import { Injectable, type CallHandler, type ExecutionContext, type NestInterceptor } from '@nestjs/common';
-import type { User } from '@linepool/contracts';
+import type { User } from '@westripa/contracts';
 import { mergeMap, type Observable } from 'rxjs';
 import { AuthController } from '../controllers.js';
 import { OwnlineAnalytics } from './analytics.js';

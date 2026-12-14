@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { BellRing, Check, Copy, RefreshCw } from 'lucide-react';
-import { matchOwnlineCode, type OwnlineLease, type OwnlineMessage } from '@linepool/contracts/ownline';
+import { matchOwnlineCode, type OwnlineLease, type OwnlineMessage } from '@westripa/contracts/ownline';
 import { daysLeft, formatPhone, formatTime } from '../ui';
 import { Seal } from '../ink';
 import { CodePill, Pill, Track, type Tone } from '../console/kit';
 import './buyer.css';
 import './receipt.css';
 import { L } from '../i18n';
-import { ownlineSenderLabel, ownlineSmsService } from '@linepool/contracts/ownline';
+import { ownlineSenderLabel, ownlineSmsService } from '@westripa/contracts/ownline';
 import { track } from '../analytics';
 
 /** A message from any of the buyer's numbers, tagged with the lease it belongs to. */

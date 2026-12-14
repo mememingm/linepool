@@ -3,7 +3,7 @@ import {
   Cable, Coins, CreditCard, ExternalLink, Globe, PlayCircle, ReceiptText,
   Smartphone, Store, Users, Wallet, X,
 } from 'lucide-react';
-import type { OwnlineAdminShopSummary, OwnlineNumberStatus } from '@linepool/contracts/ownline';
+import type { OwnlineAdminShopSummary, OwnlineNumberStatus } from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { Button, CopyButton, ErrorBox, formatPhone, formatTime, useLoad } from '../ui';
 import { Dot, Empty, Kpi, Legend, Panel, Pill, SkeletonRows, StackBar, useAgo, type Tone } from '../console/kit';

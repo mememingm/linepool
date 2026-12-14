@@ -3,7 +3,7 @@ import {
   ownlineAnalyticsQuerySchema, ownlineAnalyticsReportSchema, ownlineAnalyticsPeopleQuerySchema, ownlineAnalyticsPeopleSchema,
   ownlineAnalyticsTimelineQuerySchema, ownlineAnalyticsTimelineSchema,
   type OwnlineAnalyticsQuery, type OwnlineAnalyticsReportData, type OwnlineAnalyticsPeople, type OwnlineAnalyticsTimeline,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { lookupIp } from './ip-geo.js';
 

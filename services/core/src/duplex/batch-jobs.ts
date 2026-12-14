@@ -13,7 +13,7 @@ import {
   type DuplexBatchJobStatus,
   type DuplexMessageKind,
   type DuplexMmsMediaType,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';

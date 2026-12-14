@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { OwnlineQuota } from '@linepool/contracts/ownline';
+import type { OwnlineQuota } from '@westripa/contracts/ownline';
 
 export type OwnlinePurchaseInput = { country: 'us'; areaCode?: string; quantity: number };
 export type OwnlinePurchaseStatus = {

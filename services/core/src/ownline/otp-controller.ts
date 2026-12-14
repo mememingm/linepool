@@ -5,7 +5,7 @@ import {
   ownlineAdminOtpOrdersQuerySchema, ownlineAdminOtpPlatformInputSchema, ownlineOtpOrderInputSchema, ownlineOtpOrdersQuerySchema, ownlineOtpPlatformIdSchema,
   ownlineReasonInputSchema,
   type OwnlineAdminOtpPlatformInput, type OwnlineOtpOrderInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { Database } from '../database.js';

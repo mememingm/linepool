@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import type { IncomingMessage } from 'node:http';
 import https from 'node:https';
-import { ownlineBuyerApiNumbersSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyStateSchema } from '@linepool/contracts/ownline';
+import { ownlineBuyerApiNumbersSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyStateSchema } from '@westripa/contracts/ownline';
 import type { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
@@ -334,7 +334,7 @@ export async function runOwnlineForwardTests(db: Database, environment: Environm
         WHERE provider=$1 AND external_message_id=$2`, [base.provider, receipt.externalMessageId]);
       committedDuringAnalytics = fact.rowCount === 1;
     };
-    const inbox = new WebhookInbox(db, environment, undefined!, undefined!, new OwnlineDelivery(environment, analytics));
+    const inbox = new WebhookInbox(db, environment, new OwnlineDelivery(environment, analytics));
     const ingested = await inbox.ingestConnectionInbound(base.connectionId, leased.id, receipt);
     assert.equal(ingested.status, 'IMPORTED');
     assert.equal(committedDuringAnalytics, true);

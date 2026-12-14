@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import { rechargeRulesSchema } from '@linepool/contracts';
+import { rechargeRulesSchema } from '@westripa/contracts';
 import { validateTestDatabase, validateTestSchema } from './test-database.js';
 import { isLeaseFamily } from './lease-family.js';
 import { resolveTencentSesConfig } from './tencent-ses.js';

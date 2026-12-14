@@ -5,7 +5,7 @@ import {
   ownlineForwardMockBindInputSchema, ownlineForwardTargetInputSchema, ownlineForwardTargetUpdateInputSchema,
   ownlineForwardVerifyInputSchema,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';

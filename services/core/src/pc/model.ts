@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { PcCapability, PcConnection, PcPlan } from '@linepool/contracts';
+import type { PcCapability, PcConnection, PcPlan } from '@westripa/contracts';
 import type { LeaseFamilySite } from '../lease-family.js';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');

@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { User } from '@linepool/contracts';
+import type { User } from '@westripa/contracts';
 import { api, isUnauthenticated } from './api';
 
 export type Session =

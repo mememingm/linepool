@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
-import type { User } from '@linepool/contracts';
-import type { OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
+import type { User } from '@westripa/contracts';
+import type { OwnlineAgentPlan, OwnlineAgentPlanInput } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { ApiFailure } from '../http.js';
 import { OwnlineShops } from './shops.js';

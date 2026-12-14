@@ -5,7 +5,7 @@ import {
   ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema, ownlineAdminOverviewQuerySchema,
   ownlineAdminRehomeNumberInputSchema, ownlineAdminSwapNumberInputSchema, ownlineAdminTerminateRefundInputSchema,
   ownlineAdminUserStatusInputSchema, ownlineAdminUsersQuerySchema, ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { ApiFailure, SchemaPipe } from '../http.js';

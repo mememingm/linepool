@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Ban, CheckCircle2, RefreshCw, Settings2, ShieldAlert, ShieldCheck, Users } from 'lucide-react';
-import type { DuplexAdminTeam } from '@linepool/contracts/ownline';
+import type { DuplexAdminTeam } from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { L } from '../i18n';
 import { usd } from '../money';

@@ -1,4 +1,4 @@
-import type { PcCapability } from '@linepool/contracts';
+import type { PcCapability } from '@westripa/contracts';
 import type { SiteId } from '../environment.js';
 import { isLeaseFamily } from '../lease-family.js';
 

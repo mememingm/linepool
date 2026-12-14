@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomInt, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { ownlinePointsSchema } from '@linepool/contracts/ownline';
+import { ownlinePointsSchema } from '@westripa/contracts/ownline';
 import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { adjustPoints, creditPoints, lockPointAccount } from '../../src/points-wallet.js';

@@ -6,7 +6,7 @@ import {
   type DuplexFunnelItem,
   type OwnlineAnalyticsQuery, type OwnlineAppAnalyticsReportData,
   type OwnlineAppAnalyticsPeople, type OwnlineAnalyticsTimeline,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { lookupIp } from './ip-geo.js';

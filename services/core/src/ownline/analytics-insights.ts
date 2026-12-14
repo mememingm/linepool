@@ -6,7 +6,7 @@ import {
   ownlineCohortPeopleQuerySchema, ownlineCohortPeopleSchema, analyticsTzSchema, ownlineSmsService,
   type OwnlineAdminInsightsUsers, type OwnlineAdminShopFilter, type OwnlineAdminUserDetail,
   type OwnlineAnalyticsInsights as OwnlineAnalyticsInsightsData, type OwnlineCohortPeople,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

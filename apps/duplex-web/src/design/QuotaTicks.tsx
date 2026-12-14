@@ -1,4 +1,4 @@
-import type { OwnlineQuota } from '@linepool/contracts/ownline';
+import type { OwnlineQuota } from '@westripa/contracts/ownline';
 import { L } from '../lib/i18n';
 
 const TICKS = 50;

@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ownlinePurchaseOrderInputSchema, ownlinePurchaseQuoteInputSchema, type OwnlinePurchaseOrderInput, type OwnlinePurchaseQuoteInput } from '@linepool/contracts/ownline';
+import { ownlinePurchaseOrderInputSchema, ownlinePurchaseQuoteInputSchema, type OwnlinePurchaseOrderInput, type OwnlinePurchaseQuoteInput } from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { SchemaPipe } from '../http.js';
 import { OwnlineNumberPurchases } from './number-purchases.js';

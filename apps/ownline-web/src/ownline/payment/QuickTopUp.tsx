@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, RefreshCw } from 'lucide-react';
-import { formatRechargeAmount } from '@linepool/contracts';
-import { ownlineCardCharge, type OwnlineRechargeOrder, type OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
+import { formatRechargeAmount } from '@westripa/contracts';
+import { ownlineCardCharge, type OwnlineRechargeOrder, type OwnlineRechargePaymentMethod } from '@westripa/contracts/ownline';
 import { AmountPicker } from './AmountPicker';
 import { answerLost, api, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, useLoad } from '../ui';

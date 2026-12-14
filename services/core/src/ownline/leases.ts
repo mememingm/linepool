@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import type { OwnlineHoldOptions, OwnlineLease, OwnlineLeaseDetail, OwnlineRenewalOptions, OwnlineUpstreamHealth } from '@linepool/contracts/ownline';
+import type { OwnlineHoldOptions, OwnlineLease, OwnlineLeaseDetail, OwnlineRenewalOptions, OwnlineUpstreamHealth } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

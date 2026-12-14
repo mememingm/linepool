@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Ban, Calendar, CheckCircle2, Coins, KeyRound, MessageSquareText, Phone, Send, Smartphone, X } from 'lucide-react';
-import type { AnalyticsTz, OwnlineAdminUserDetail } from '@linepool/contracts/ownline';
+import type { AnalyticsTz, OwnlineAdminUserDetail } from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { IS_DUPLEX } from '../brand';
 import { Button, formatPhone, formatTime, useLoad } from '../ui';

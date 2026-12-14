@@ -1,4 +1,4 @@
-import type { OutboundStatus } from '../once/message-state.js';
+export type OutboundStatus = 'PENDING' | 'SUBMITTING' | 'QUEUED' | 'SENDING' | 'SENT' | 'UNCERTAIN' | 'DELIVERED' | 'UNDELIVERABLE' | 'FAILED';
 
 /** An observed upstream SMS task, including the identity checked before accepting it locally. */
 export type PcSmsResult = {

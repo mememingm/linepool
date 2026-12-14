@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react';
-import type { OwnlineShopShowcase } from '@linepool/contracts/ownline';
+import type { OwnlineShopShowcase } from '@westripa/contracts/ownline';
 import { api } from '../api';
 import { ErrorBox, Loading, ThemeToggle, useLoad } from '../ui';
 import { L } from '../i18n';

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   ownlinePurchaseOrderSchema, ownlinePurchasePlanSchema, ownlinePurchaseQuoteSchema,
   type OwnlinePurchaseOrder, type OwnlinePurchaseOrderInput, type OwnlinePurchaseQuoteInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

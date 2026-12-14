@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarClock, Check, Copy, MessageSquare, PackagePlus, RefreshCw, RotateCcw, ShoppingBag, Smartphone } from 'lucide-react';
-import { ownlineRenewalOptionsSchema, type OwnlineLease, type OwnlineMessage, type OwnlineRenewalOptions } from '@linepool/contracts/ownline';
+import { ownlineRenewalOptionsSchema, type OwnlineLease, type OwnlineMessage, type OwnlineRenewalOptions } from '@westripa/contracts/ownline';
 import { api, errorText, idempotencyKey, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Seal } from '../ink';

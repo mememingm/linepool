@@ -23,8 +23,6 @@ export const LANG: Lang = detect();
 export const isEn = LANG === 'en';
 
 if (typeof document !== 'undefined') document.documentElement.lang = isEn ? 'en' : 'zh-CN';
-// Login / register reuse the LinePool auth page, which keeps its own language preference; keep it in step.
-try { localStorage.setItem('linepool:language', isEn ? 'en-US' : 'zh-CN'); } catch { /* storage unavailable */ }
 
 /** Pick the text for the current language. */
 export function L<T>(zh: T, en: T): T {

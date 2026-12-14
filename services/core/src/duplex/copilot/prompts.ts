@@ -1,4 +1,4 @@
-import type { DuplexCopilotTone } from '@linepool/contracts/ownline';
+import type { DuplexCopilotTone } from '@westripa/contracts/ownline';
 import type { FilteredContextMessage } from './filter.js';
 
 /**

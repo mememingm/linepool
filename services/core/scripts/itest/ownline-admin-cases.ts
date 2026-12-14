@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import {
   ownlineAdminDeliveriesPageSchema, ownlineAdminNumbersPageSchema, ownlineAdminOrdersPageSchema,
   ownlineAdminOverviewSchema, ownlineAdminUsersPageSchema,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import type { Environment } from '../../src/environment.js';
 import type { Database } from '../../src/database.js';
 import { ApiFailure } from '../../src/http.js';

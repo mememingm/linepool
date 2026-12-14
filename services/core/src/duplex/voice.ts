@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Injectable, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
-import type { DuplexAdminVoiceClient, DuplexAdminVoiceLeaseState, DuplexAdminVoiceNumberStatus, DuplexCapabilityCode } from '@linepool/contracts/ownline';
+import type { DuplexAdminVoiceClient, DuplexAdminVoiceLeaseState, DuplexAdminVoiceNumberStatus, DuplexCapabilityCode } from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import type { PoolClient } from 'pg';
 import { lockOwnlineNumber, type SqlClient } from '../ownline/commerce-common.js';

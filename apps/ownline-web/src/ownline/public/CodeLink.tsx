@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { OwnlineOtpLink } from '@linepool/contracts/ownline';
+import type { OwnlineOtpLink } from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { Card, CopyButton, Countdown, Loading, Notice, formatPhone, formatTime, useTitle } from '../ui';
 import { PublicLayout } from './PublicLayout';

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
-import type { PcCapability } from '@linepool/contracts';
+import type { PcCapability } from '@westripa/contracts';
 import { Environment } from '../environment.js';
 import { isLeaseFamily } from '../lease-family.js';
 import { mapPingCodeInbound, normalizePhone, pingCodeMmsOutboundSchema, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsQuota, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';

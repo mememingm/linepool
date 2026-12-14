@@ -7,7 +7,7 @@ import {
   ownlineRenewInputSchema, type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput,
   ownlineTierStockQuerySchema, ownlinePickInputSchema, type OwnlinePickInput,
   ownlinePointsQuerySchema, type OwnlinePointsQuery,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { OwnlineCatalog } from './catalog.js';

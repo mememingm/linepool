@@ -30,7 +30,7 @@ import {
   type DuplexTeamOverview,
   type DuplexTeamReassignInput,
   type DuplexTeamRevokeInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { AdminGuard } from '../administration.js';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';

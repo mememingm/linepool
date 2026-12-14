@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema } from '@linepool/contracts/ownline';
+import { ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema } from '@westripa/contracts/ownline';
 import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
 import { OwnlineAnalyticsRetention } from '../../src/ownline/analytics-retention.js';
 import type { Database } from '../../src/database.js';

@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { OwnlineQuota } from '@linepool/contracts/ownline';
+import type { OwnlineQuota } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { ApiFailure } from '../http.js';
 import { PcHttpFailure, PcHttpProvider } from '../pc/http-provider.js';

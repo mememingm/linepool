@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import type { OwnlineLease } from '@linepool/contracts/ownline';
+import type { OwnlineLease } from '@westripa/contracts/ownline';
 import { api, errorText } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { dateTimeText, listTime, phoneText, senderText, serviceName, tailDigits } from '../../lib/format';

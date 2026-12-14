@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import {
   duplexCopilotDraftResponseSchema,
   duplexCopilotSummarizeResponseSchema,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import type { Database } from '../../src/database.js';
 import { Environment, SITE_DEFAULTS } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';

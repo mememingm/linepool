@@ -10,7 +10,7 @@ import {
   type DuplexMmsAttachment,
   type DuplexMmsMediaType,
   type DuplexOutboundStatus,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';

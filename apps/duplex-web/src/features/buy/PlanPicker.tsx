@@ -1,4 +1,4 @@
-import type { OwnlinePlan } from '@linepool/contracts/ownline';
+import type { OwnlinePlan } from '@westripa/contracts/ownline';
 import { L } from '../../lib/i18n';
 import { pointsText } from '../../lib/format';
 import { perMonth, savingPercent } from './plans';

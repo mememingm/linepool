@@ -5,7 +5,7 @@ import {
   ownlineAgentNumbersQuerySchema,
   ownlineListingInputSchema,
   type OwnlineListingInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { SchemaPipe } from '../http.js';
 import { OwnlineAgentInventory } from './agent-inventory.js';

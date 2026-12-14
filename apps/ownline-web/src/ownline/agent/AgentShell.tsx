@@ -5,11 +5,11 @@ import {
   Layers, LayoutDashboard, MessageSquare, MessageSquareX, PackagePlus, Paperclip, PauseCircle, Radio, ReceiptText, RefreshCw, Search, Send, ShieldCheck, Shuffle, Smartphone,
   Store, TimerReset, Undo2, Users, Wallet, XCircle,
 } from 'lucide-react';
-import type { PcMessage, PcSession } from '@linepool/contracts';
+import type { PcMessage, PcSession } from '@westripa/contracts';
 import type {
   DuplexAdminSendGroup, DuplexAgentOutbound, DuplexAgentSendStats, DuplexCapabilityCode,
   OwnlineAgentNumber, OwnlineAgentNumbersSummary, OwnlineNumberStatus,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { logout, useSession } from '../session';
 import { Button, ErrorBox, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';

@@ -5,8 +5,8 @@ import type { PoolClient } from 'pg';
 import type {
   OwnlineAdminShopSummary, OwnlineAdminShopsQuery, OwnlineAgentOpenShopInput, OwnlineNumberStatus,
   OwnlineOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput, OwnlineSite,
-} from '@linepool/contracts/ownline';
-import type { User } from '@linepool/contracts';
+} from '@westripa/contracts/ownline';
+import type { User } from '@westripa/contracts';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

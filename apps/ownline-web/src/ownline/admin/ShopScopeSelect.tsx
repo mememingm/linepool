@@ -1,4 +1,4 @@
-import type { OwnlineAdminShopFilter, OwnlineAdminShopKind } from '@linepool/contracts/ownline';
+import type { OwnlineAdminShopFilter, OwnlineAdminShopKind } from '@westripa/contracts/ownline';
 import { api } from '../api';
 import { Pill } from '../console/kit';
 import { L } from '../i18n';

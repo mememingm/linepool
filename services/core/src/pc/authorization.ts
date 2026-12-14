@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { Request, Response, CookieOptions } from 'express';
-import type { PcAuthStartInput } from '@linepool/contracts';
+import type { PcAuthStartInput } from '@westripa/contracts';
 import { Authentication, toUser, type UserRow } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';

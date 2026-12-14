@@ -12,7 +12,7 @@ import {
   type DuplexCopilotSuggestedReply,
   type DuplexCopilotTone,
   type DuplexCopilotUsage,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { safeErrorDetails } from '../../error-summary.js';
 import {
   extractRuleCheckHints,

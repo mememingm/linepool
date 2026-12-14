@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, Bell, ChevronDown, ChevronRight, Clock, Download, Layers, RefreshCw, Repeat, Send, Smartphone, UserPlus, Users, X } from 'lucide-react';
-import type { AnalyticsTz, DuplexFunnelItem, DuplexFunnelStep, OwnlineAppAnalyticsPeople, OwnlineAppAnalyticsReportData, OwnlineAppFunnelStep } from '@linepool/contracts/ownline';
+import type { AnalyticsTz, DuplexFunnelItem, DuplexFunnelStep, OwnlineAppAnalyticsPeople, OwnlineAppAnalyticsReportData, OwnlineAppFunnelStep } from '@westripa/contracts/ownline';
 import { api, errorText, OwnlineApiError } from '../api';
 import { IS_DUPLEX } from '../brand';
 import { Button, formatTime, useLoad, useTitle } from '../ui';

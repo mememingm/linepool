@@ -7,7 +7,7 @@ import {
 import type { AlertItem, BarRow, Tone } from '../console/kit';
 import type {
   DuplexAdminOutbound, DuplexAdminSendGroup, DuplexAdminTierShop, DuplexCapabilityCode,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { Button, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Bars, Chips, Dot, Empty, Kpi, PageHead, Panel, Pill, SearchField, Segmented, SkeletonRows, useAgo, useQueryParam } from '../console/kit';

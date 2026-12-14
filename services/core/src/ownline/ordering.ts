@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type {
   OwnlineHoldExtendInput, OwnlineOrder, OwnlineOrdersPage, OwnlinePoints, OwnlineRentInput, OwnlineRenewInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

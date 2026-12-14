@@ -6,7 +6,7 @@ import { APP_GUARD, NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import { test } from 'node:test';
-import { ownlineAdminShopSchema, ownlineAdminShopsSchema, ownlineAgentShopSchema, ownlineShopShowcaseSchema } from '@linepool/contracts/ownline';
+import { ownlineAdminShopSchema, ownlineAdminShopsSchema, ownlineAgentShopSchema, ownlineShopShowcaseSchema } from '@westripa/contracts/ownline';
 import { Authentication, SessionGuard } from '../../src/authentication.js';
 import { AdminGuard } from '../../src/administration.js';
 import { Database } from '../../src/database.js';

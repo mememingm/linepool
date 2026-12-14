@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { ownlineResponses } from '@linepool/contracts/ownline';
+import { ownlineResponses } from '@westripa/contracts/ownline';
 import type { Database } from '../../src/database.js';
 import type { Environment } from '../../src/environment.js';
 import { openOwnlineTestServer, ownlineFetch } from './ownline-test-server.js';

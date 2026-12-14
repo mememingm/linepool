@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, CreditCard, RefreshCw, Search, ShieldAlert } from 'lucide-react';
-import { formatRechargeAmount } from '@linepool/contracts';
-import type { OwnlineAdminRechargeQuery, OwnlineAdminRechargeRecord, OwnlineAdminShopFilter } from '@linepool/contracts/ownline';
+import { formatRechargeAmount } from '@westripa/contracts';
+import type { OwnlineAdminRechargeQuery, OwnlineAdminRechargeRecord, OwnlineAdminShopFilter } from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { IS_DUPLEX } from '../brand';
 import { Chips, Empty, Kpi, PageHead, Pager, Pill, SkeletonRows, useQueryParam, type ChipItem } from '../console/kit';

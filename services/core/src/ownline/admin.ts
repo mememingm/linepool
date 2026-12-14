@@ -13,7 +13,7 @@ import {
   type OwnlineAdminRehomeNumberResult, type OwnlineAdminShopFilter, type OwnlineAdminShopKind,
   type OwnlineAdminSwapNumberResult, type OwnlineAdminTerminateRefundResult, type OwnlineAdminUserStatusResult,
   type OwnlineNumberStatus, type OwnlineUpstreamHealth,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

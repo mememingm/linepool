@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { userSchema, pcAuthStartSchema, pcSessionSchema, type PcAuthStartInput, type User } from '@linepool/contracts';
+import { userSchema, pcAuthStartSchema, pcSessionSchema, type PcAuthStartInput, type User } from '@westripa/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema, ownlineSiteSchema,
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput, type OwnlineHoldExtendInput,
   type OwnlineHoldInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineRechargeCreateInput, type OwnlineRechargeMockPayInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { L } from './i18n';
 
 /**

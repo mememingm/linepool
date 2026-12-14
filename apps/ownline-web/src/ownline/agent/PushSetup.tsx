@@ -1,5 +1,5 @@
 import { BellRing, CheckCircle2, Circle, CircleDot } from 'lucide-react';
-import type { OwnlineAgentPcWebhook } from '@linepool/contracts/ownline';
+import type { OwnlineAgentPcWebhook } from '@westripa/contracts/ownline';
 import { api } from '../api';
 import { ErrorBox, Notice, formatTime, useLoad, useTitle } from '../ui';
 import { PageHead, Panel, Pill, SkeletonRows, type Tone } from '../console/kit';

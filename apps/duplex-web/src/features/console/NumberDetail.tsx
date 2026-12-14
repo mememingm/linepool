@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import type { OwnlineLease } from '@linepool/contracts/ownline';
+import type { OwnlineLease } from '@westripa/contracts/ownline';
 import { api, errorText, isNotOpen, newKey } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { dateText, daysLeft, phoneText, usd } from '../../lib/format';

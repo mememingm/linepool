@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import type { PoolClient } from 'pg';
-import type { OwnlineQuota } from '@linepool/contracts/ownline';
+import type { OwnlineQuota } from '@westripa/contracts/ownline';
 import { Database } from '../../src/database.js';
 import type { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';

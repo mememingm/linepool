@@ -6,7 +6,7 @@ import type {
   DuplexCapabilityCode,
   DuplexTeamEntitlementQuote,
   DuplexTeamMember,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { api, errorText, idempotencyKey } from '../api';
 import { L } from '../i18n';
 import { usd } from '../money';

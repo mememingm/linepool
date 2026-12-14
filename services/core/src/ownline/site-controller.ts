@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { pcConnectionInputSchema, pcMessagesQuerySchema, pcPlanInputSchema, pcReadInputSchema, pcSessionQuerySchema, pcWaitInputSchema,
-  preferencesInputSchema, uuidSchema, type PcPlanInput } from '@linepool/contracts';
-import { ownlineAccountProfileInputSchema } from '@linepool/contracts/ownline';
+  preferencesInputSchema, uuidSchema, type PcPlanInput } from '@westripa/contracts';
+import { ownlineAccountProfileInputSchema } from '@westripa/contracts/ownline';
 import { Authentication, SessionGuard, toUser, type SessionRequest, type UserRow } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';

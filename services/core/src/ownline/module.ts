@@ -35,7 +35,6 @@ import { OwnlineAdminHostingContributionController, OwnlineHostingContribution }
 import { OwnlineAdminShopPaymentController, OwnlineAgentShopPaymentController, OwnlineShopPayments } from './shop-payments.js';
 import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, OwnlineSiteController } from './selfserve-controller.js';
 import { Recharge } from '../recharge.js';
-import { Workspace } from '../workspace.js';
 import { createPayssionProvider } from '../payment/payssion.js';
 import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER, type OwnlineStripeGateway } from './recharge.js';
 import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
@@ -99,7 +98,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
       ...(!isDuplex ? [OwnlineHeroSmsPushWorker, OwnlineOtpSweep, OwnlineOtpIntentSweep] : []),
       OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention,
     ] : []),
-    ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
+    ...(environment.isApi ? [OwnlineBuyerKeys, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
         const config = environment.values;

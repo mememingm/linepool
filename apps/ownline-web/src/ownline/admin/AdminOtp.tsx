@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { BadgeCheck, Download, KeyRound, MessageSquareText, RefreshCw, Send, TimerReset, Users, XCircle } from 'lucide-react';
 import type { z } from 'zod';
-import { ownlineAdminOtpPlatformInputSchema, type ownlineAdminOtpPlatformSchema, type OwnlineAdminOtpOrder, type OwnlineAdminOtpPlatformInput, type OwnlineAdminShopFilter } from '@linepool/contracts/ownline';
+import { ownlineAdminOtpPlatformInputSchema, type ownlineAdminOtpPlatformSchema, type OwnlineAdminOtpOrder, type OwnlineAdminOtpPlatformInput, type OwnlineAdminShopFilter } from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { Chips, Dot, Empty, Kpi, PageHead, Pill, SearchField, SkeletonRows, exportCsv, useAgo, useQueryParam, type ChipItem, type Tone } from '../console/kit';
 import { L } from '../i18n';

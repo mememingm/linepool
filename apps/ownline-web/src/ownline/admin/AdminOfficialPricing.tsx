@@ -3,7 +3,7 @@ import { CalendarClock } from 'lucide-react';
 import {
   ownlineAdminOfficialTermPricingInputSchema, ownlineAgentPlanInputSchema,
   type OwnlineAdminOfficialPricing, type OwnlineAgentPlan,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { IS_DUPLEX } from '../brand';
 import { Empty, PageHead, Panel, Pill, SkeletonRows } from '../console/kit';

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { OwnlineQuota } from '@linepool/contracts/ownline';
+import type { OwnlineQuota } from '@westripa/contracts/ownline';
 import { AreaCodeGrid } from '../../design/AreaCodeGrid';
 import { Bubble, DayDivider } from '../../design/Bubble';
 import { CodeCard } from '../../design/CodeCard';

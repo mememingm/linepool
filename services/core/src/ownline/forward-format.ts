@@ -1,4 +1,4 @@
-import { ownlineSenderLabel } from '@linepool/contracts/ownline';
+import { ownlineSenderLabel } from '@westripa/contracts/ownline';
 import type { ForwardMessage } from './forward-senders.js';
 
 /** +1 (201) 301-4943 for US numbers; other numbers keep their digits with a leading +. */

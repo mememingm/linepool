@@ -1,4 +1,4 @@
-import type { OwnlineQuota } from '@linepool/contracts/ownline';
+import type { OwnlineQuota } from '@westripa/contracts/ownline';
 import { L } from '../i18n';
 
 /** Remaining carrier quota (P9). The count comes from PC; OwnLine does not meter messages itself. */

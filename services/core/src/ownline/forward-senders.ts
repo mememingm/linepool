@@ -5,7 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import nodemailer, { type Transporter } from 'nodemailer';
 import type { PoolClient } from 'pg';
-import type { OwnlineForwardChannel, OwnlineReceiptNotification } from '@linepool/contracts/ownline';
+import type { OwnlineForwardChannel, OwnlineReceiptNotification } from '@westripa/contracts/ownline';
 import { Environment } from '../environment.js';
 import { isLeaseFamily } from '../lease-family.js';
 import { resolveTencentSesConfig, sanitizeForwardDetail, TencentSesSender } from '../tencent-ses.js';

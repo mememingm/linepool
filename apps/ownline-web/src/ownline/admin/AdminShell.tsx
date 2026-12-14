@@ -5,8 +5,8 @@ import {
   ChartNoAxesColumn, KeyRound, MessageSquareText, TabletSmartphone,
   RotateCcw, Send, Server, ShieldAlert, Smartphone, Store, Tag, TimerReset, Trash2, Unlock, UserCheck, UserX, Users as UsersIcon, Wallet, XCircle, Zap,
 } from 'lucide-react';
-import type { PcConnection } from '@linepool/contracts';
-import type { OwnlineAdminNumber, OwnlineAdminOverviewSegment, OwnlineAdminShopFilter, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@linepool/contracts/ownline';
+import type { PcConnection } from '@westripa/contracts';
+import type { OwnlineAdminNumber, OwnlineAdminOverviewSegment, OwnlineAdminShopFilter, OwnlineNumberStatus, OwnlineAgentPlan, OwnlineAgentPlanInput } from '@westripa/contracts/ownline';
 import { api, errorText, idempotencyKey } from '../api';
 import { loginHref, logout, useSession } from '../session';
 import { Button, Card, CopyButton, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, go, useLoad, useTitle } from '../ui';

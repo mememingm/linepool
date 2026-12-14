@@ -5,7 +5,7 @@ import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { openOwnlineTestServer, ownlineHostFetch } from './ownline-test-server.js';
 import { familyContext } from './family-context.js';
-import { ownlineAgentBuyersSchema } from '@linepool/contracts/ownline';
+import { ownlineAgentBuyersSchema } from '@westripa/contracts/ownline';
 import { maskOwnlinePhone } from '../../src/ownline/commerce-common.js';
 import { creditPoints, lockPointAccount } from '../../src/points-wallet.js';
 

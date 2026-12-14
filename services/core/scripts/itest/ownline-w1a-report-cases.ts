@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { paginatedResponseSchema, pcMessageSchema, pcSessionSchema } from '@linepool/contracts';
+import { paginatedResponseSchema, pcMessageSchema, pcSessionSchema } from '@westripa/contracts';
 import {
   ownlineAdminOrdersPageSchema,
   ownlineResponses,
   type OwnlineAdminOverview,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../../src/database.js';
 import type { Environment } from '../../src/environment.js';
 import { compensatePoints, creditPoints, lockPointAccount } from '../../src/points-wallet.js';

@@ -11,7 +11,7 @@ import {
   ownlineAnalyticsAuthReasons,
   ownlineAnalyticsFirstSourceSchema,
   type OwnlineWebAnalyticsEvent,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 
 type WebEvent = OwnlineWebAnalyticsEvent['event'];
 type PropsOf<E extends WebEvent> = Extract<OwnlineWebAnalyticsEvent, { event: E }>['props'];

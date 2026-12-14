@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { RedeemInline } from './Campaigns';
 import { ArrowRight, BellRing, Coins, Download, Gift, Info, KeyRound, LifeBuoy, Mail, ReceiptText, RotateCcw, ShieldCheck, Smartphone, UserRound } from 'lucide-react';
-import type { OwnlineOrder, OwnlinePoints } from '@linepool/contracts/ownline';
+import type { OwnlineOrder, OwnlinePoints } from '@westripa/contracts/ownline';
 import { api, errorText } from '../api';
 import { RechargePanel } from '../payment/RechargePanel';
 import { Button, ErrorBox, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';

@@ -1,4 +1,4 @@
-import type { OwnlineMessage } from '@linepool/contracts/ownline';
+import type { OwnlineMessage } from '@westripa/contracts/ownline';
 
 export type Conversation = { counterparty: string; messages: OwnlineMessage[]; latest: OwnlineMessage; unread: number };
 

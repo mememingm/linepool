@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   ownlineAgentPlanInputSchema, ownlineHoldExtendInputSchema, ownlinePlanDaysSchema, ownlinePlanDurationInputSchema,
   type OwnlineAgentPlanInput, type OwnlineHoldExtendInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { SchemaPipe } from '../http.js';

@@ -8,7 +8,7 @@ import {
   duplexMmsUploadInputSchema, duplexSendInputSchema, type DuplexMessageKind, type DuplexMmsAttachment,
   type DuplexMmsMediaType, type DuplexMmsUpload, type DuplexMmsUploadInput, type DuplexOutbound,
   type DuplexOutboundStatus, type DuplexSendInput, type DuplexThread, type DuplexThreadItem, type DuplexThreads,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';

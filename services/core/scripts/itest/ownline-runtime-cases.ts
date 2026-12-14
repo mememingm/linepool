@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { ownlineResponses } from '@linepool/contracts/ownline';
+import { ownlineResponses } from '@westripa/contracts/ownline';
 import type { Database } from '../../src/database.js';
 import type { Environment } from '../../src/environment.js';
 import { openOwnlineTestServer, ownlineFetch } from './ownline-test-server.js';
@@ -235,7 +235,7 @@ export async function runOwnlineRuntimeTests(db: Database, environment: Environm
         },
         messages: async () => ({ messages: [], page: { hasMore: false, nextCursor: null } }),
       };
-      const worker = new PcWorker(db, workerEnvironment, {} as never, {} as never, http as never, {} as never);
+      const worker = new PcWorker(db, workerEnvironment, {} as never, {} as never, http as never);
       const workerInternals = worker as unknown as { poll: (connection: ConnectionRow) => Promise<void>; nextSnapshotAt: Map<string, number> };
       const inventory = new OwnlineAgentInventory(db, workerEnvironment);
       const readInventory = () => inventory.numbers({ id: userId, authKind: 'PINCLODE', agentId });

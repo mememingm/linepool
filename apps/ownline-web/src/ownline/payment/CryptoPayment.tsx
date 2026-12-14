@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import qrcode from 'qrcode-generator';
 import { RefreshCw } from 'lucide-react';
-import type { OwnlineRechargeOrder } from '@linepool/contracts/ownline';
+import type { OwnlineRechargeOrder } from '@westripa/contracts/ownline';
 import { api } from '../api';
 import { Button, CopyButton, Countdown, ErrorBox, Loading, Notice } from '../ui';
 import { L } from '../i18n';

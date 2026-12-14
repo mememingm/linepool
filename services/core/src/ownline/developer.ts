@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { Controller, Delete, Get, Header, Injectable, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { matchOwnlineCode, ownlinePageQuerySchema } from '@linepool/contracts/ownline';
+import { matchOwnlineCode, ownlinePageQuerySchema } from '@westripa/contracts/ownline';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { SessionGuard, type SessionRequest } from '../authentication.js';

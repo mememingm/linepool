@@ -6,11 +6,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { safeErrorDetails } from '../error-summary.js';
-import { outboundTransition, type OutboundRow } from '../once/message-state.js';
 import { normalizePhone, type ProviderInbound } from './pingcode-adapter.js';
-import { requireMessageSandbox } from '../once/message-access.js';
-import { LinePoolReceiving } from '../linepool-receiving.js';
-import { ShopDelivery, deliverSafely } from '../pc/shop-delivery.js';
 import { OwnlineDelivery, deliverSafely as deliverOwnlineSafely } from '../ownline/delivery.js';
 import { isLeaseFamily } from '../lease-family.js';
 
@@ -22,11 +18,7 @@ const phone = z.string().regex(/^\+[1-9][0-9]{1,14}$/);
 const inbound = z.object({ eventId: id, messageId: id, numberId: id, phoneNumber: phone,
   sender: z.string().max(500), content: z.string().max(16000), title: z.string().max(200).default(''),
   code: z.string().max(64).nullable().optional(), occurredAt: z.iso.datetime({ offset: true }), rawPayload: z.unknown().optional() });
-const outbound = z.object({ eventId: id, providerMessageId: id, numberId: id, phoneNumber: phone,
-  recipient: phone, status: z.enum(['QUEUED', 'SENDING', 'SENT', 'UNCERTAIN', 'DELIVERED', 'UNDELIVERABLE', 'FAILED']),
-  errorCode: z.string().max(200).nullable().default(null), occurredAt: z.iso.datetime({ offset: true }), rawPayload: z.unknown().optional() });
 export type VerifiedPcInbound = z.input<typeof inbound>;
-export type VerifiedPcOutbound = z.input<typeof outbound> & { provider?: 'pingcode-mock' | 'pingcode'; connectionId?: string };
 export type MockInboxContext = { scopeKind: 'PROJECT'; externalProjectId: string } | { scopeKind: 'ACCOUNT' };
 export type TrustedInboxContext = { connectionId: string; upstreamAccountId: string; numberId: string;
   ownerAgentId?: string; externalProjectId?: string };
@@ -36,12 +28,10 @@ type InboundPayload = { kind: 'INBOUND'; provider: string; upstreamAccountId: st
 type UnmappedInboundPayload = Omit<InboundPayload, 'phoneNumber' | 'connectionId' | 'ownerAgentId'> & {
   phoneNumber: string | null; sourceConnectionId: string; upstreamCreatedAt: string | null;
   quarantineReason: 'PC_MESSAGE_RESOURCE_UNCONFIRMED' | 'PC_MESSAGE_TIME_SKEW_EXCEEDED' };
-type OutboundPayload = { kind: 'OUTBOUND'; provider: string; upstreamAccountId: string; externalNumberId: string;
-  phoneNumber: string; providerMessageId: string; recipient: string; status: z.infer<typeof outbound>['status']; errorCode: string | null; occurredAt: string };
 type EventRow = { id: string; event_id: string; provider: string; event_kind: 'INBOUND' | 'OUTBOUND';
   external_message_id: string | null; provider_message_id: string | null; upstream_account_id: string | null;
   number_id: string | null; outbound_id: string | null; status: string; attempts: number;
-  normalized_payload: InboundPayload | UnmappedInboundPayload | OutboundPayload | null; payload: unknown; import_batch_id: string | null };
+  normalized_payload: InboundPayload | UnmappedInboundPayload | null; payload: unknown; import_batch_id: string | null };
 type Connection = { id: string; provider: string; owner_kind: 'SELF_SERVICE' | 'AGENT'; agent_id: string | null };
 
 const smsTextKeys = ['body', 'content', 'title', 'code', 'verificationCode', 'verification_code', 'rawPayload'];
@@ -98,7 +88,6 @@ type RoutedEvent = { status: string; afterCommit?: () => Promise<void> };
 @Injectable()
 export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(private readonly db: Database, private readonly environment: Environment,
-    @Optional() private readonly receiving: LinePoolReceiving, @Optional() private readonly delivery: ShopDelivery,
     @Optional() private readonly ownlineDelivery?: OwnlineDelivery) {}
   private timer?: NodeJS.Timeout;
   private running?: Promise<unknown>;
@@ -148,20 +137,6 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
       return this.record(client, item.eventId, normalized, item.rawPayload ?? item);
     });
     return this.result(saved, item.messageId);
-  }
-
-  async recordDemoInbound(context: MockInboxContext, input: Omit<VerifiedPcInbound, 'occurredAt'>) {
-    requireMessageSandbox(this.environment);
-    const saved = await this.db.transaction(async client => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`mock-demo:${input.eventId}`]);
-      const { rows: [previous] } = await client.query<{ occurred_at: string | null }>(`SELECT normalized_payload->>'occurredAt' AS occurred_at
-        FROM provider_event_receipts WHERE provider='pingcode-mock' AND event_id=$1`, [input.eventId]);
-      const item = inbound.parse({ ...input, occurredAt: previous?.occurred_at ?? new Date().toISOString() });
-      const account = await this.configuredAccount(client, context);
-      return this.record(client, item.eventId,
-        this.normalize(account.id, context.scopeKind === 'PROJECT' ? context.externalProjectId : null, item), item);
-    });
-    return this.result(saved, input.messageId);
   }
 
   private async ownlineOccurrence(client: PoolClient, connectionId: string, provider: string, messageId: string, value: string) {
@@ -296,31 +271,6 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     return { ...result, status: routed.status };
   }
 
-  async recordOutbound(input: VerifiedPcOutbound) {
-    const item = outbound.parse(input); this.time(item.occurredAt);
-    const saved = await this.db.transaction(async client => {
-      const provider = input.provider ?? 'pingcode-mock';
-      let account: Connection;
-      if (provider === 'pingcode') {
-        if (this.environment.pcProvider !== provider || !input.connectionId) throw new ApiFailure(409, 'PROVIDER_ROUTE_UNCONFIRMED', 'Real observations require the trusted connection');
-        const { rows } = await client.query<Connection>(`SELECT a.id,a.provider,a.owner_kind,a.agent_id FROM upstream_accounts a
-          JOIN phone_numbers n ON n.upstream_account_id=a.id JOIN provider_resource_bindings b ON b.number_id=n.id AND b.provider=a.provider
-          WHERE a.id=$1 AND a.provider=$2 AND a.storefront_id=$3 AND a.owner_kind='SELF_SERVICE' AND a.status='ACTIVE' AND NOT a.historical_only
-            AND a.external_account_id=$4 AND a.application_id=$5 AND a.issuer=$6 AND b.external_number_id=$7 AND n.phone_number=$8 FOR SHARE OF a,n,b`,
-        [input.connectionId, provider, this.environment.siteId, this.environment.selfServiceExternalAccountId,
-          this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, item.numberId, item.phoneNumber]);
-        if (rows.length !== 1 || !/^OUT-[0-9]+$/.test(item.providerMessageId)) throw new ApiFailure(409, 'PROVIDER_ROUTE_UNCONFIRMED', 'Outbound observation does not match its trusted connection and number');
-        account = rows[0]!;
-      } else account = await this.configuredAccount(client, { scopeKind: 'ACCOUNT' });
-      const normalized: OutboundPayload = { kind: 'OUTBOUND', provider, upstreamAccountId: account.id,
-        externalNumberId: item.numberId, phoneNumber: item.phoneNumber, providerMessageId: item.providerMessageId,
-        recipient: item.recipient, status: item.status, errorCode: item.errorCode, occurredAt: new Date(item.occurredAt).toISOString() };
-      const eventId = provider === 'pingcode' ? `out-${createHash('sha256').update(`${account.id}:${item.eventId}`).digest('hex')}` : item.eventId;
-      return this.record(client, eventId, normalized, item.rawPayload ?? item);
-    });
-    return this.result(saved);
-  }
-
   /** Migration 071 left the linked event as the source of truth for already cleared receipts. */
   private async clearedReceipt(client: PoolClient, item: InboundPayload | UnmappedInboundPayload, observed: string) {
     const { rows: [cleared] } = await client.query<{ purged_at: string; observed_digest: string; saved_digest: string | null }>(`SELECT
@@ -339,21 +289,20 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     return cleared;
   }
 
-  private async record(client: PoolClient, eventId: string, normalized: InboundPayload | UnmappedInboundPayload | OutboundPayload, payload: unknown,
+  private async record(client: PoolClient, eventId: string, normalized: InboundPayload | UnmappedInboundPayload, payload: unknown,
     agent?: { connectionId: string; numberId: string; agentId: string }) {
-    if (this.environment.siteId === 'linepool') await this.receiving.lockSource(client, normalized.upstreamAccountId);
     const observed = JSON.stringify(normalized);
-    const ownlineInbound = isLeaseFamily(this.environment.siteId) && normalized.kind === 'INBOUND';
+    const ownlineInbound = isLeaseFamily(this.environment.siteId);
     if (ownlineInbound) await client.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended('ownline:sms-retention',0))`);
     const cleared = ownlineInbound ? await this.clearedReceipt(client, normalized, observed) : undefined;
-    const stored = cleared && normalized.kind === 'INBOUND'
+    const stored = cleared
       ? JSON.stringify(retainedInbound(normalized, cleared.purged_at,
         cleared.saved_digest ?? cleared.observed_digest)) : observed;
     const raw = JSON.stringify(cleared ? retainedRaw(payload) : payload);
     await client.query(`INSERT INTO provider_event_receipts(provider,event_id,event_kind,external_message_id,
       provider_message_id,upstream_account_id,payload,normalized_payload,status)
       VALUES($7,$1,$2,NULL,$3,$4,$5::jsonb,$6::jsonb,'PENDING') ON CONFLICT(provider,event_id) DO NOTHING`,
-    [eventId, normalized.kind, normalized.kind === 'OUTBOUND' ? normalized.providerMessageId : null,
+    [eventId, normalized.kind, null,
       normalized.upstreamAccountId, raw, stored, normalized.provider]);
     const { rows: [event] } = await client.query<EventRow & { same: boolean }>(`SELECT *,(${samePayload('normalized_payload', '$2::jsonb', ownlineInbound)}) AS same
       FROM provider_event_receipts WHERE provider=$3 AND event_id=$1 FOR UPDATE`, [eventId, observed, normalized.provider]);
@@ -392,8 +341,8 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private async conflict(client: PoolClient, eventId: string, payload: unknown,
-    normalized: InboundPayload | UnmappedInboundPayload | OutboundPayload, reason: string, scrub = false) {
-    const ownlineInbound = scrub && isLeaseFamily(this.environment.siteId) && normalized.kind === 'INBOUND';
+    normalized: InboundPayload | UnmappedInboundPayload, reason: string, scrub = false) {
+    const ownlineInbound = scrub && isLeaseFamily(this.environment.siteId);
     const observed = JSON.stringify(normalized);
     await client.query(`INSERT INTO provider_event_conflicts(event_id,payload,normalized_payload,reason,status)
       VALUES($1,$2::jsonb,${ownlineInbound ? `$3::jsonb || jsonb_build_object('title','','content','','code',NULL,
@@ -433,7 +382,6 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
   async routeEvent(id: string, retry?: { actorId: string; reason: string }) {
     try {
       const { status, afterCommit } = await this.db.transaction<RoutedEvent>(async client => {
-        if (this.environment.siteId === 'linepool') await this.receiving.prepareEvent(client, id);
         if (retry) {
           if (!retry.reason.trim()) throw new ApiFailure(400, 'REASON_REQUIRED', 'A retry reason is required');
           const actor = await client.query("SELECT id FROM users WHERE id=$1 AND role='ADMIN' AND account_status='ACTIVE' FOR SHARE", [retry.actorId]);
@@ -460,12 +408,12 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
           return this.transition(client, event, 'QUARANTINED', 'SOURCE_OR_OCCURRENCE_CONFLICT', retry);
         }
         if ('quarantineReason' in item) return this.transition(client, event, 'QUARANTINED', item.quarantineReason, retry);
-        const maxClockSkewMs = item.kind === 'INBOUND' && (item.provider === 'pingcode' || source.rows[0].owner_kind === 'AGENT')
+        const maxClockSkewMs = item.provider === 'pingcode' || source.rows[0].owner_kind === 'AGENT'
           ? MAX_PROVIDER_CLOCK_SKEW_MS : 0;
         if (!Number.isFinite(Date.parse(item.occurredAt)) || Date.parse(item.occurredAt) > Date.now() + maxClockSkewMs) {
           return this.transition(client, event, 'QUARANTINED', 'SOURCE_OR_OCCURRENCE_CONFLICT', retry);
         }
-        return item.kind === 'INBOUND' ? this.routeInbound(client, event, item, source.rows[0], retry) : this.routeOutbound(client, event, item, retry);
+        return this.routeInbound(client, event, item, source.rows[0], retry);
       });
       await afterCommit?.();
       return { status };
@@ -509,13 +457,6 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
       }
       await client.query('UPDATE provider_event_receipts SET number_id=$2 WHERE id=$1', [event.id, receipt.number_id]);
       const imported = await this.transition(client, event, 'IMPORTED', 'CONNECTION_MESSAGE_IMPORTED', retry);
-      if (this.environment.siteId === 'linepool' && this.environment.values.PC_MODE === 'real'
-        && item.provider === this.environment.pcProvider) {
-        await deliverSafely(client, this.delivery, {
-          provider: item.provider, externalMessageId: item.externalMessageId, connectionId: account.id,
-          numberId: receipt.number_id!, occurredAt: item.occurredAt, sender: item.sender, body: item.content,
-        });
-      }
       if (ownline && !receipt.content_purged && !item.contentPurgedAt) {
         if (!this.ownlineDelivery) throw new Error('OwnLine delivery service is not registered');
         const delivered = await deliverOwnlineSafely(client, this.ownlineDelivery, {
@@ -532,10 +473,8 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     }
     if (receipt.processing_status === 'IMPORTED') return this.transition(client, event, 'IMPORTED', 'DUPLICATE_MESSAGE', retry);
     if (receipt.processing_status === 'QUARANTINED') return this.transition(client, event, 'QUARANTINED', 'RECEIPT_QUARANTINED', retry);
-    const { rows } = await client.query<{ id: string; number_id: string; user_id: string; platform_id: string | null;
-      receiving_mode: 'HOSTED' | 'ONE_TIME'; receiving_status: string | null; code_rule_snapshot: unknown }>(`SELECT a.id,a.number_id,a.user_id,a.platform_id,
-      ${this.environment.siteId === 'linepool' ? 'a.receiving_mode,a.receiving_status,a.code_rule_snapshot'
-        : "'HOSTED'::text AS receiving_mode,NULL::text AS receiving_status,NULL::jsonb AS code_rule_snapshot"}
+    const { rows } = await client.query<{ id: string; number_id: string; user_id: string; platform_id: string | null }>(
+      `SELECT a.id,a.number_id,a.user_id,a.platform_id
       FROM provider_resource_bindings b JOIN phone_numbers n ON n.id=b.number_id JOIN upstream_accounts u ON u.id=n.upstream_account_id
       JOIN number_allocations a ON a.number_id=n.id
       WHERE b.provider=$1 AND b.external_number_id=$2 AND n.upstream_account_id=$3 AND n.phone_number=$4
@@ -547,9 +486,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
             WHERE p.provider=b.provider AND p.external_project_id=$5 AND p.upstream_account_id=u.id AND a.platform_id=p.platform_id)))
         AND a.assigned_at<=$6::timestamptz AND $6::timestamptz<LEAST(a.expires_at,COALESCE(a.released_at,a.expires_at))
         AND $6::timestamptz<=now() AND (a.order_id IS NULL OR EXISTS(SELECT 1 FROM orders o WHERE o.id=a.order_id
-          AND ${this.environment.siteId === 'linepool'
-            ? "(o.fulfillment_status='COMPLETED' OR (o.receiving_mode='ONE_TIME' AND a.receiving_status='WAITING'))"
-            : "o.fulfillment_status='COMPLETED'"}))
+          AND o.fulfillment_status='COMPLETED'))
       ORDER BY a.id FOR UPDATE OF a`, [item.provider, item.externalNumberId, item.upstreamAccountId, item.phoneNumber,
       item.externalProjectId, item.occurredAt, this.environment.selfServiceExternalAccountId, this.environment.siteId]);
     if (rows.length !== 1) {
@@ -559,53 +496,14 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
       return this.transition(client, event, 'UNMATCHED', 'NO_UNIQUE_HISTORICAL_SERVICE', retry);
     }
     const service = rows[0]!;
-    let verificationCode = item.code;
-    if (service.receiving_mode === 'ONE_TIME') {
-      verificationCode = this.receiving.code(service.code_rule_snapshot, item.sender, item.content);
-      if (service.receiving_status !== 'WAITING' || !verificationCode) {
-        const reason = service.receiving_status === 'SUCCESS' ? 'ONE_TIME_FIRST_MESSAGE_PRESERVED'
-          : service.receiving_status === 'FAILED' && verificationCode ? 'ONE_TIME_REVIEW_CONTRADICTED' : 'ONE_TIME_NO_VALID_PLATFORM_CODE';
-        await client.query(`UPDATE provider_message_receipts SET processing_status=$3,attempts=attempts+1,
-          next_attempt_at=NULL,last_error=$4,failure_reason=$4,processed_at=now() WHERE provider=$1 AND external_message_id=$2`,
-        [item.provider, item.externalMessageId, reason === 'ONE_TIME_REVIEW_CONTRADICTED' ? 'QUARANTINED' : 'UNMATCHED', reason]);
-        return this.transition(client, event, reason === 'ONE_TIME_REVIEW_CONTRADICTED' ? 'QUARANTINED' : 'IGNORED', reason, retry);
-      }
-    }
     const { rows: [message] } = await client.query<{ id: string }>(`INSERT INTO sms_messages(user_id,number_id,allocation_id,platform_id,
       sender,title,body,received_at,ingested_at,verification_code) VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),$9) RETURNING id`,
-    [service.user_id, service.number_id, service.id, service.platform_id, item.sender, item.title, item.content, item.occurredAt, verificationCode]);
+    [service.user_id, service.number_id, service.id, service.platform_id, item.sender, item.title, item.content, item.occurredAt, item.code]);
     await client.query(`UPDATE provider_message_receipts SET message_id=$3,allocation_id=$4,processing_status='IMPORTED',
       attempts=attempts+1,next_attempt_at=NULL,last_error=NULL,failure_reason=NULL,processed_at=now()
       WHERE provider=$1 AND external_message_id=$2`, [item.provider, item.externalMessageId, message!.id, service.id]);
     await client.query('UPDATE provider_event_receipts SET number_id=$2 WHERE id=$1', [event.id, service.number_id]);
-    if (service.receiving_mode === 'ONE_TIME') await this.receiving.succeed(client, service.id, message!.id);
     return this.transition(client, event, 'IMPORTED', 'MESSAGE_IMPORTED', retry);
-  }
-
-  private async routeOutbound(client: PoolClient, event: EventRow, item: OutboundPayload, retry?: { actorId: string; reason: string }) {
-    const { rows: [row] } = await client.query<OutboundRow>(`SELECT * FROM outbound_messages WHERE provider=$1 AND provider_message_id=$2 FOR UPDATE`, [item.provider, item.providerMessageId]);
-    if (!row) return this.transition(client, event, 'UNMATCHED', 'OUTBOUND_NOT_YET_MATCHED', retry);
-    if (row.upstream_account_id !== item.upstreamAccountId || row.external_number_id !== item.externalNumberId
-      || row.sender_number !== item.phoneNumber || row.recipient !== item.recipient) {
-      await this.conflict(client, event.id, event.payload, item, 'OUTBOUND_IDENTITY_CONFLICT');
-      return this.transition(client, event, 'QUARANTINED', 'OUTBOUND_IDENTITY_CONFLICT', retry);
-    }
-    await client.query('UPDATE provider_event_receipts SET outbound_id=$2,number_id=$3 WHERE id=$1', [event.id, row.id, row.number_id]);
-    const decision = outboundTransition(row, item.status, new Date(item.occurredAt));
-    if (decision === 'CONFLICT') {
-      await this.conflict(client, event.id, event.payload, item, 'CONTRADICTORY_TERMINAL_STATUS');
-      return this.transition(client, event, 'QUARANTINED', 'CONTRADICTORY_TERMINAL_STATUS', retry);
-    }
-    if (decision === 'APPLY') await client.query(`UPDATE outbound_messages SET status=$2,error_message=$3,last_event_at=$4,
-      updated_at=now() WHERE id=$1`, [row.id, item.status, item.errorCode, item.occurredAt]);
-    return this.transition(client, event, decision === 'IGNORE' ? 'IGNORED' : 'IMPORTED', decision === 'IGNORE' ? 'OLDER_OR_REDUNDANT_STATUS' : 'OUTBOUND_STATUS_APPLIED', retry);
-  }
-
-  async matchOutbound(providerMessageId: string, provider: string = this.environment.pcProvider) {
-    const { rows } = await this.db.query<{ id: string }>(`SELECT id FROM provider_event_receipts WHERE provider=$2
-      AND import_batch_id IS NULL AND event_kind='OUTBOUND' AND provider_message_id=$1 AND status IN ('PENDING','UNMATCHED','FAILED')
-      ORDER BY (normalized_payload->>'occurredAt')::timestamptz,created_at,id LIMIT 100`, [providerMessageId, provider]);
-    for (const row of rows) await this.routeEvent(row.id);
   }
 
   async retryPending(limit = 100) {

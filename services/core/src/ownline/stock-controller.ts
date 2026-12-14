@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { ownlineStockInputSchema, type OwnlineStockInput } from '@linepool/contracts/ownline';
+import { ownlineStockInputSchema, type OwnlineStockInput } from '@westripa/contracts/ownline';
 import { AdminGuard } from '../administration.js';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { SchemaPipe } from '../http.js';

@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { paginatedResponseSchema, paginationSchema, userSchema, type User } from '@linepool/contracts';
-import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema, type PcCapability } from '@linepool/contracts';
+import { paginatedResponseSchema, paginationSchema, userSchema, type User } from '@westripa/contracts';
+import { pcSessionSchema, pcMessageSchema, pcWaitSchema, pcAuthStartSchema, pcConnectionSchema, type PcCapability } from '@westripa/contracts';
 import {
   ownlineResponses as R, ownlineNumberTakenDetailsSchema,
   ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema, type OwnlineAnalyticsQuery, type AnalyticsTz,
@@ -22,10 +22,10 @@ import {
   type OwnlineAdminNumberHoldInput, type OwnlineAdminTerminateRefundInput, type OwnlineAdminSwapNumberInput,
   type OwnlineAdminRehomeNumberInput, type OwnlineAdminUserStatusInput,
   type OwnlineAgentOrdersQuery, type OwnlineAdminShopFilter,
-} from '@linepool/contracts/ownline';
-import { ownlineOtpResponses as OTP } from '@linepool/contracts/ownline';
-import type { OwnlineAdminOtpPlatformInput } from '@linepool/contracts/ownline';
-import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
+import { ownlineOtpResponses as OTP } from '@westripa/contracts/ownline';
+import type { OwnlineAdminOtpPlatformInput } from '@westripa/contracts/ownline';
+import { ownlineQuotaSchema } from '@westripa/contracts/ownline';
 import {
   duplexAdminSettingsSchema, duplexAdminSendStatsSchema, duplexAdminOutboundPageSchema, duplexAdminTierShopSchema,
   duplexAgentOutboundPageSchema, duplexAgentSendStatsSchema,
@@ -38,7 +38,7 @@ import {
   type DuplexTeamEntitlementQuoteInput, type DuplexTeamEntitlementPurchaseInput,
   type DuplexTeamAssignInput, type DuplexTeamRevokeInput, type DuplexTeamReassignInput,
   type DuplexAdminTeamUpdateInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { visitorHeaders } from './analytics';
 import { L } from './i18n';
 

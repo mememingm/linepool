@@ -6,7 +6,7 @@ import {
   ownlineOtpOrderSchema,
   ownlineOtpPlatformsSchema,
   ownlineResponses,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../../src/database.js';
 import type { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';
@@ -195,7 +195,7 @@ async function runPollMessages(
   pages: Array<{ messages: ProviderInbound[]; hasMore: boolean; nextCursor: string | null }>,
 ) {
   const delivery = new OwnlineDelivery(fixture.workerEnv);
-  const inbox = new WebhookInbox(db, fixture.workerEnv, undefined!, undefined!, delivery);
+  const inbox = new WebhookInbox(db, fixture.workerEnv, delivery);
   let idx = 0;
   const requestedCursors: Array<string | undefined> = [];
   const requestedCreatedAfter: Array<string | undefined> = [];
@@ -221,7 +221,7 @@ async function runPollMessages(
     scope: { mode: 'list', ids: [fixture.connectionId], exclude: [] },
   });
   assert.ok(connection, 'connection claim must succeed');
-  const worker = new PcWorker(db, fixture.workerEnv, {} as never, inbox, http as never, {} as never);
+  const worker = new PcWorker(db, fixture.workerEnv, {} as never, inbox, http as never);
   const problem = await (worker as unknown as { pollRealMessages: (row: ConnectionRow) => Promise<string | null> }).pollRealMessages(connection);
   await db.query('UPDATE upstream_accounts SET poll_claim_id=NULL,poll_claim_deadline=NULL WHERE id=$1', [fixture.connectionId]);
   return { problem, requestedCursors, requestedCreatedAfter, calls: idx };
@@ -237,7 +237,7 @@ export async function runOwnlinePcW0Tests(db: Database, environment: Environment
     const lease = await addLeasePeriod(db, fixture, user.id, num, leaseStart);
 
     // 1. Mock webhook still strictly rejects future timestamps (> now).
-    const mockInbox = new WebhookInbox(db, environment, undefined!, undefined!, new OwnlineDelivery(environment));
+    const mockInbox = new WebhookInbox(db, environment, new OwnlineDelivery(environment));
     await assert.rejects(
       mockInbox.recordVerified(
         { scopeKind: 'PROJECT', externalProjectId: 'unused' },
@@ -902,11 +902,11 @@ export async function runOwnlinePcW0Tests(db: Database, environment: Environment
       assert.equal(activeRes?.phone_number, activePhone);
 
       // Run PcWorker snapshot + poll with this mixed batch and verify ACTIVE number persists ONLINE while REPLACED is skipped/OFFLINE.
-      const inbox = new WebhookInbox(db, fixture.workerEnv, undefined!, undefined!, delivery);
+      const inbox = new WebhookInbox(db, fixture.workerEnv, delivery);
       const snapWorker = new PcWorker(db, fixture.workerEnv, {} as never, inbox, {
         snapshot: async () => snap,
         messages: async () => ({ messages: [], page: { hasMore: false, nextCursor: null } }),
-      } as never, {} as never);
+      } as never);
       await db.query('UPDATE upstream_accounts SET next_poll_at=now(),poll_claim_id=NULL,poll_claim_deadline=NULL WHERE id=$1', [fixture.connectionId]);
       const claimed = await claimPollCandidate(db, {
         storefrontId: 'ownline',

@@ -4,8 +4,8 @@ import type { PoolClient } from 'pg';
 import type {
   OwnlineForwardChannel, OwnlineForwardCreate, OwnlineForwardJob, OwnlineForwardTarget,
   OwnlineForwardTargetInput, OwnlineForwardTargetUpdateInput, OwnlineForwardTest, OwnlineReceiptNotification,
-} from '@linepool/contracts/ownline';
-import { matchOwnlineCode } from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
+import { matchOwnlineCode } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

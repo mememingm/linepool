@@ -1,10 +1,10 @@
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
-import { ownlineAdminShopFilterSchema, ownlineSmsService } from '@linepool/contracts/ownline';
+import { ownlineAdminShopFilterSchema, ownlineSmsService } from '@westripa/contracts/ownline';
 import type {
   OwnlineAdminOtpPlatformInput, OwnlineAdminShopKind, OwnlineOtpLink, OwnlineOtpOrder, OwnlineOtpOrderInput, OwnlineOtpPlatform, OwnlineOtpStatus,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

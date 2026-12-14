@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import type { OwnlineStockInput, OwnlineStockOrder, OwnlineNumberStatus } from '@linepool/contracts/ownline';
+import type { OwnlineStockInput, OwnlineStockOrder, OwnlineNumberStatus } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

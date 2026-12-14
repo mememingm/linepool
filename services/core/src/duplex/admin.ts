@@ -7,7 +7,7 @@ import {
   type DuplexAdminSendStats, type DuplexAdminSettings, type DuplexAdminSettingsInput, type DuplexAdminSmsActionInput,
   type DuplexAdminSmsActionResult, type DuplexAdminTierShop, type DuplexAdminTiersInput, type DuplexAdminVoiceActionInput,
   type DuplexCapabilityCode, type DuplexMessageKind, type DuplexMmsAttachment, type DuplexMmsMediaType, type DuplexOutboundStatus,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { Database } from '../database.js';

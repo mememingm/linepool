@@ -5,7 +5,7 @@ import {
   ownlineAdminShopsQuerySchema, ownlineOpenShopInputSchema, ownlineOptionalReasonInputSchema, ownlineReasonInputSchema,
   ownlineShopProfileInputSchema, ownlineShopSlugSchema,
   type OwnlineAdminShopsQuery, type OwnlineOpenShopInput, type OwnlineShopProfileInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { SchemaPipe } from '../http.js';

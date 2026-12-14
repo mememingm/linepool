@@ -12,7 +12,7 @@ import {
   type DuplexCopilotDraftInput,
   type DuplexCopilotSummarizeInput,
   type DuplexCopilotVisionInput,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../../authentication.js';
 import { SchemaPipe } from '../../http.js';
 import { DuplexCopilotService } from './service.js';

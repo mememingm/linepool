@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { OwnlinePublicNumber } from '@linepool/contracts/ownline';
+import type { OwnlinePublicNumber } from '@westripa/contracts/ownline';
 import { api } from '../api';
 import { daysTier, track } from '../analytics';
 import { usd } from '../money';

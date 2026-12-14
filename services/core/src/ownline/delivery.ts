@@ -1,6 +1,6 @@
 import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import { matchOwnlineCode } from '@linepool/contracts/ownline';
+import { matchOwnlineCode } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { isLeaseFamily } from '../lease-family.js';

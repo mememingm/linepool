@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, ExternalLink, Globe2, History, ImagePlus, Store, Trash2, Users } from 'lucide-react';
-import type { OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPointsInput, OwnlineAgentOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput } from '@linepool/contracts/ownline';
+import type { OwnlineAgentBuyer, OwnlineAgentDomain, OwnlineAgentPointsInput, OwnlineAgentOpenShopInput, OwnlineShopBrand, OwnlineShopProfileInput } from '@westripa/contracts/ownline';
 import { api, idempotencyKey, OwnlineApiError } from '../api';
 import { Button, CopyButton, ErrorBox, Modal, Notice, formatTime, useLoad, useTitle } from '../ui';
 import { useSite } from '../site';

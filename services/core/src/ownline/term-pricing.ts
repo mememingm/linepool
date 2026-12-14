@@ -1,4 +1,4 @@
-import type { OwnlinePlan, OwnlineTermPricingInput } from '@linepool/contracts/ownline';
+import type { OwnlinePlan, OwnlineTermPricingInput } from '@westripa/contracts/ownline';
 import { availableNumbersSql, herosmsReservedSql, plansForNumber, planView, type SqlClient } from './commerce-common.js';
 
 /**

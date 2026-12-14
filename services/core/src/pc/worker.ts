@@ -1,6 +1,6 @@
 import { saveSmsQuota } from '../ownline/quota-refresh.js';
 import { randomUUID } from 'node:crypto';
-import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
@@ -12,9 +12,7 @@ import type { ConnectionRow, PcResource, MockSnapshotProgress, PcMessageCheckpoi
 import { ApiFailure } from '../http.js';
 import { claimSnapshotTasks, completeSnapshotTasks, failSnapshotTasks, recoverSnapshotTasks, releaseSnapshotTasks, type ExistingSnapshotResource, type SnapshotTask } from './snapshot-tasks.js';
 import { claimPollCandidate, claimRefreshCandidate, workerScopeClause, workerScopeValues, type WorkerScope } from './worker-scope.js';
-import { linePoolWaitServiceScope } from './connections.js';
 import { advanceMessageCheckpoint, parseMessageCheckpoint } from './message-checkpoint.js';
-import { LocalPlatformInventory } from './local-inventory.js';
 import { isLeaseFamily } from '../lease-family.js';
 
 class PcResourceAccountConflictError extends Error {
@@ -34,7 +32,7 @@ class PcResourceAccountConflictError extends Error {
 export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
   constructor(private readonly db: Database, private readonly environment: Environment,
     private readonly provider: MockPcProvider, private readonly inbox: WebhookInbox,
-    private readonly http: PcHttpProvider, @Optional() private readonly localInventory: LocalPlatformInventory) {}
+    private readonly http: PcHttpProvider) {}
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private stopping = false;
@@ -201,9 +199,6 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       });
       if (!tasks) return;
       if (!connection.access_token) throw new MockPcFailure('REJECTED', 'ACCESS_TOKEN_MISSING');
-      // Real LinePool: PC returns numbers only; a shop connection's platform slots come from LinePool-local projects.
-      const realLinePool = connection.provider === 'pingcode' && this.environment.siteId === 'linepool';
-      const localSelfService = realLinePool && connection.owner_kind === 'SELF_SERVICE';
       let nextSnapshot = this.nextSnapshotAt.get(connection.id);
       // Startup snapshot jitter: after a worker restart, spread previously-synced non-official connections
       // over 0..PC_POLL_IDLE_SECONDS so restarting never thundering-herds PinClode, while keeping official
@@ -241,7 +236,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
             : await this.provider.snapshot(connection.access_token, connection.external_account_id);
           snapshotProgress = snapshot.progress;
           if (!snapshot.progress.complete) throw new Error('PC_SNAPSHOT_INCOMPLETE');
-          if (!await this.persistSnapshot(connection, tasks, snapshot.resources, snapshot.progress, realLinePool)) return;
+          if (!await this.persistSnapshot(connection, tasks, snapshot.resources, snapshot.progress)) return;
           const offlineUnexpired = ownLine && snapshot.resources.some(source => source.phone_number !== null
             && !source.source_available && (source.resource_expires_at === null || source.resource_expires_at.getTime() > Date.now()));
           const intervalSeconds = offlineUnexpired ? Math.min(this.environment.values.PC_POLL_IDLE_SECONDS, 60) : this.environment.values.PC_POLL_IDLE_SECONDS;
@@ -275,9 +270,8 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         }
         snapshotPending = false;
       }
-      // Self-service code receiving through PC messages is not enabled yet; only agent connections import messages.
       if (connection.provider === 'pingcode') {
-        if (!localSelfService) checkpointProblem = await this.pollRealMessages(connection);
+        checkpointProblem = await this.pollRealMessages(connection);
       } else {
         const deferUnboundMock = this.snapshotProblems.has(connection.id);
         let cursor = connection.message_cursor;
@@ -322,16 +316,14 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         next_poll_at=LEAST(COALESCE(next_poll_at,CASE WHEN EXISTS(SELECT 1 FROM provider_sync_tasks WHERE upstream_account_id=$1 AND status='PENDING') THEN now()
           ELSE now()+(CASE WHEN EXISTS(SELECT 1 FROM pc_wait_demands d JOIN sessions s ON s.token_hash=d.session_hash
           JOIN users u ON u.id=s.user_id WHERE d.connection_id=$1 AND d.waiting_until>now() AND s.expires_at>now()
-          AND (c.owner_kind='AGENT' OR (c.external_account_id=$7 AND ${this.environment.siteId === 'linepool'
-            ? `EXISTS(SELECT 1 FROM number_allocations a JOIN phone_numbers n ON n.id=a.number_id
-              WHERE a.id=d.allocation_id AND n.id=d.number_id AND ${linePoolWaitServiceScope(this.environment.pcProvider)})` : 'false'})))
-          THEN $5::integer ELSE $6::integer END)*interval '1 second' END),to_timestamp($9::double precision/1000)),
-        problem=CASE WHEN $8::text IS NOT NULL THEN $8 WHEN EXISTS(SELECT 1 FROM pc_connection_issues WHERE connection_id=$1 AND resolved_at IS NULL) THEN 'SOURCE_RESOURCE_ISSUE'
+          AND c.owner_kind='AGENT')
+          THEN $5::integer ELSE $6::integer END)*interval '1 second' END),to_timestamp($8::double precision/1000)),
+        problem=CASE WHEN $7::text IS NOT NULL THEN $7 WHEN EXISTS(SELECT 1 FROM pc_connection_issues WHERE connection_id=$1 AND resolved_at IS NULL) THEN 'SOURCE_RESOURCE_ISSUE'
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='QUARANTINED') THEN 'INBOX_QUARANTINED'
           WHEN EXISTS(SELECT 1 FROM provider_event_receipts WHERE upstream_account_id=$1 AND status='FAILED') THEN 'INBOX_RETRY_PENDING' ELSE NULL END
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3 AND token_version=$4 AND auth_status='ACTIVE'`,
       [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version,
-        this.environment.values.PC_POLL_WAIT_SECONDS, pullSeconds, this.environment.selfServiceExternalAccountId,
+        this.environment.values.PC_POLL_WAIT_SECONDS, pullSeconds,
         this.snapshotProblems.get(connection.id) ?? checkpointProblem,
         ownLineReal ? this.nextSnapshotAt.get(connection.id) ?? null : null]);
     } catch (failure) {
@@ -387,8 +379,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     console.error('PC poll failed', JSON.stringify({ connection: connectionId, reason, name: detail?.name, message: detail?.message?.slice(0, 300),
       code: detail?.code, constraint: detail?.constraint, table: detail?.table, column: detail?.column }));
   }
-  private async persistSnapshot(connection: ConnectionRow, tasks: SnapshotTask[], resources: PcResource[], progress: MockSnapshotProgress,
-    realLinePool: boolean) {
+  private async persistSnapshot(connection: ConnectionRow, tasks: SnapshotTask[], resources: PcResource[], progress: MockSnapshotProgress) {
     return this.db.transaction(async client => {
       if (!await this.liveClaim(client, connection)) return false;
       const { rows: before } = await client.query<ExistingSnapshotResource>(`SELECT n.id AS number_id,b.external_number_id,b.external_project_id
@@ -472,7 +463,6 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind)
         SELECT $1,id,'SOURCE_MISSING' FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing
         ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL`, [connection.id]);
-      if (realLinePool) await this.localInventory.reconcile(client, connection.id);
       await completeSnapshotTasks(client, connection, tasks, resources, before, seen, progress);
       await client.query(`UPDATE upstream_accounts SET last_synced_at=now(),poll_claim_deadline=now()+interval '60 seconds'
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3`, [connection.id, connection.poll_claim_id, connection.poll_version]);

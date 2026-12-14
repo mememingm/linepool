@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { Database } from '../../src/database.js';
 import { Environment, validateDeployment, type DeploymentValidationValues } from '../../src/environment.js';
 import { signStripePayload, verifyStripeSignature, StripeProvider } from '../../src/payment/stripe.js';
-import { ownlineCardCharge } from '@linepool/contracts/ownline';
+import { ownlineCardCharge } from '@westripa/contracts/ownline';
 import { openOwnlineTestServer, ownlineHostFetch } from './ownline-test-server.js';
 
 /**

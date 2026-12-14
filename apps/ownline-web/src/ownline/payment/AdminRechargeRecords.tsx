@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import { formatRechargeAmount, type RechargeStatus } from '@linepool/contracts';
-import type { OwnlineAdminRechargeQuery, OwnlineAdminRechargeRecord } from '@linepool/contracts/ownline';
+import { formatRechargeAmount, type RechargeStatus } from '@westripa/contracts';
+import type { OwnlineAdminRechargeQuery, OwnlineAdminRechargeRecord } from '@westripa/contracts/ownline';
 import { Button, ErrorBox, useLoad, useTitle } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, PageHead, Pager, Panel, Pill, SkeletonRows } from '../console/kit';

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { OwnlineLease } from '@linepool/contracts/ownline';
+import type { OwnlineLease } from '@westripa/contracts/ownline';
 import { L } from '../../lib/i18n';
 import { listTime, phoneText } from '../../lib/format';
 import { Dialog } from '../../design/feedback';

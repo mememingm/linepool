@@ -19,7 +19,7 @@ import {
   type DuplexCopilotVisionInput,
   type DuplexCopilotVisionResponse,
   type DuplexCopilotWarning,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../../database.js';
 import { Environment } from '../../environment.js';
 import { safeErrorDetails } from '../../error-summary.js';

@@ -1,5 +1,5 @@
 /**
- * Shared OwnLine/Duplex lease-family API contract. Imported through `@linepool/contracts/ownline` so LinePool and ONCE
+ * Shared OwnLine/Duplex lease-family API contract. Imported through `@westripa/contracts/ownline`.
  * bundles never include it. Every endpoint lives under `/api/ownline` except the shared auth/account routes and the
  * admin session probe (`GET /api/admin/session`) that the page middleware calls.
  *

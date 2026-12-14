@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from 'react';
-import type { RechargeRules } from '@linepool/contracts';
+import type { RechargeRules } from '@westripa/contracts';
 import { L } from '../i18n';
 import { usd } from '../money';
 

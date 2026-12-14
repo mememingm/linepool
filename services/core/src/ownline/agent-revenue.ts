@@ -2,8 +2,8 @@ import { Body, Controller, Get, Injectable, Put, Query, Req, UseGuards } from '@
 import {
   ownlineAgentRevenueQuerySchema, ownlineTermPricingInputSchema,
   type OwnlineAgentRevenue, type OwnlineTermPricing, type OwnlineTermPricingInput,
-} from '@linepool/contracts/ownline';
-import type { User } from '@linepool/contracts';
+} from '@westripa/contracts/ownline';
+import type { User } from '@westripa/contracts';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
 import { SHOP_TIME_ZONE } from '../day-boundary.js';

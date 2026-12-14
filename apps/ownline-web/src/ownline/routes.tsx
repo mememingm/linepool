@@ -24,7 +24,7 @@ function Redirect({ to }: { to: string }) {
   return null;
 }
 
-/** OwnLine-owned routes. Login, register and password recovery stay on the copied LinePool pages. */
+/** OwnLine-owned routes (auth and password recovery are matched in App.tsx). */
 export function isOwnlinePath(path: string) {
   return path === '/' || path === '/get' || path === '/otp' || path === '/status' || path === '/terms' || path === '/privacy' || /^\/sms(\/|$)/.test(path) || /^\/c\/[A-Za-z0-9_-]{32,64}$/.test(path) || /^\/d\/[^/]+$/i.test(path) || /^\/(buy|app|agent|admin)(\/|$)/.test(path);
 }

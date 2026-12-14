@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Check, Coins, CreditCard, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
-import { calculateRechargePoints, formatRechargeAmount, type CreateRechargeOrderInput } from '@linepool/contracts';
-import { ownlineCardCharge, type OwnlineRechargeOrder, type OwnlineRechargeOverview, type OwnlineRechargePaymentMethod } from '@linepool/contracts/ownline';
+import { calculateRechargePoints, formatRechargeAmount, type CreateRechargeOrderInput } from '@westripa/contracts';
+import { ownlineCardCharge, type OwnlineRechargeOrder, type OwnlineRechargeOverview, type OwnlineRechargePaymentMethod } from '@westripa/contracts/ownline';
 import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, Panel, Pill } from '../console/kit';

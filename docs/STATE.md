@@ -16,11 +16,11 @@
 - **外部接入 / App**：正式 PinClode（账号 38）；SIP `sip.voxtether.com:5061`；AI 副驾 `deepseek-flash` + 视觉待定出口；Android `0.7.30 (46)`（`com.noonping.app`，CI 自动 OTA；另有 B2B 员工模式 13 文件待发）
 
 ## 3. 本机代码态（`refactor/unified-main`）
-- **双站收敛**：合并 `feat/stripe-recharge`（GetOwnLine）与 `feature/duplex`（NoonPing）至统一主线，保留 `isLeaseFamily()` 隔离与双站全部已上线特性
+- **Phase 0+1 已完成**：已合干 `feat/stripe-recharge` + `feature/duplex`，彻底清除废弃 `linepool-web`/`once-web`/`once-api-legacy`、后端 81 个死 `once`/LinePool 文件与前端 93 个寄生 `src/linepool/` 文件，全仓包名统一为 `@westripa/contracts` / `@westripa/platform-core`，全量 `typecheck` + 双模式 `build` 全绿
 
 ## 4. 下一步 P0
-1. 完成 `platform-main` 全量 typecheck/build 与双站验证；跟进 OwnLine 微信支付排查与 SES `240809`、PC `pc_app_` 路由映射
-2. 设定 NoonPing `/admin/tiers` 与 `/admin/official-pricing` 最终定价；推进 `W4` AI 商业化定稿与合规视觉模型出口
+1. 推进重构 **Phase 2**：立起按调用方隔离的 `/api/storefront/v1` + OpenAPI 3.1 自动生成 SDK（`@westripa/storefront-sdk`），把 `NoonPing` 独立站从 `ownline-web` 解耦出来验证“即插即用”
+2. 现网运营事项：跟进 OwnLine 微信支付排查、SES `240809` 与 PC `pc_app_` 映射；设定 NoonPing `/admin/tiers` 与 `/admin/official-pricing` 最终定价
 
 ## 5. 活跃任务单指针
 - 蓝图：`D:\工作文档\指挥官任务单\00-总体执行蓝图-v2.1.md`

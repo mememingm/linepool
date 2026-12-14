@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import type { OwnlineSite } from '@linepool/contracts/ownline';
+import type { OwnlineSite } from '@westripa/contracts/ownline';
 import { api, errorText } from './api';
 import { BRAND, faviconUrl } from './brand';
 import { setAnalyticsSite } from './analytics';

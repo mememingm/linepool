@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import { ownlineOtpLinkSchema, ownlineOtpOrderSchema, ownlineOtpPlatformsSchema } from '@linepool/contracts/ownline';
+import { ownlineOtpLinkSchema, ownlineOtpOrderSchema, ownlineOtpPlatformsSchema } from '@westripa/contracts/ownline';
 import { Database } from '../../src/database.js';
 import { Environment } from '../../src/environment.js';
 import { ApiFailure } from '../../src/http.js';

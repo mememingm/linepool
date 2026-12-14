@@ -13,7 +13,7 @@ import {
   type OwnlineRechargeCreateInput,
   type OwnlineRechargeMockPayInput,
   type OwnlineRechargeQuery,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { ApiFailure, SchemaPipe, SignedWebhook } from '../http.js';

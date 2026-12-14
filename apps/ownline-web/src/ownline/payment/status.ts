@@ -1,5 +1,5 @@
-import type { RechargeStatus } from '@linepool/contracts';
-import type { OwnlineRechargeOrder } from '@linepool/contracts/ownline';
+import type { RechargeStatus } from '@westripa/contracts';
+import type { OwnlineRechargeOrder } from '@westripa/contracts/ownline';
 import type { Tone } from '../console/kit';
 import { L } from '../i18n';
 

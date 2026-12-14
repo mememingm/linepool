@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import type { OwnlineForwardChannel, OwnlineForwardCreate, OwnlineForwardJob, OwnlineForwardTarget, OwnlineLease } from '@linepool/contracts/ownline';
+import type { OwnlineForwardChannel, OwnlineForwardCreate, OwnlineForwardJob, OwnlineForwardTarget, OwnlineLease } from '@westripa/contracts/ownline';
 import { api, errorText, isNotOpen } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { dateTimeText, phoneText } from '../../lib/format';

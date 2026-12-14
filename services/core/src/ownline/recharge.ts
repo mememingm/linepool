@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { calculateRechargePoints, rechargeRulesSchema, type PaginatedResponse, type RechargeRules } from '@linepool/contracts';
+import { calculateRechargePoints, rechargeRulesSchema, type PaginatedResponse, type PaginationQuery, type RechargeRules } from '@westripa/contracts';
 import type {
   OwnlineAdminRechargeQuery,
   OwnlineAdminRechargeRecord,
@@ -12,8 +12,8 @@ import type {
   OwnlineRechargeQuery,
   OwnlineRechargeRecord,
   OwnlineStripeMethod,
-} from '@linepool/contracts/ownline';
-import { ownlineCardCharge } from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
+import { ownlineCardCharge } from '@westripa/contracts/ownline';
 import { MockPayssionProvider, type MockPayssionState, type PayssionProvider, type PayssionTransaction, type VerifiedPayssionNotification } from '../payment/payssion.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
 import {
@@ -30,9 +30,12 @@ import { grantFirstTopup } from './campaigns.js';
 import { suspendBossTeam } from '../duplex/team.js';
 import { lockPointAccount, type WalletClient } from '../points-wallet.js';
 import type { UserShopScope } from '../shop-scope.js';
-import { pagination } from '../workspace.js';
 import { normalizeHost, OwnlineScopes, type OwnlineScope } from './scope.js';
 import { OwnlineShopPayments } from './shop-payments.js';
+
+const pagination = (input: PaginationQuery, totalItems: number) => ({
+  page: input.page, pageSize: input.pageSize, totalItems, totalPages: Math.ceil(totalItems / input.pageSize),
+});
 
 // Keep the existing OwnLine provider DI token stable for family wiring.
 export const OWNLINE_PAYSSION_PROVIDER = Symbol('OWNLINE_PAYSSION_PROVIDER');

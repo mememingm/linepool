@@ -1,7 +1,7 @@
 import type { QueryResult, QueryResultRow } from 'pg';
 
 export type SqlClient = { query<T extends QueryResultRow>(text: string, values?: unknown[]): Promise<QueryResult<T>> };
-import type { OwnlineArea, OwnlinePlan, OwnlineQuota } from '@linepool/contracts/ownline';
+import type { OwnlineArea, OwnlinePlan, OwnlineQuota } from '@westripa/contracts/ownline';
 import { ApiFailure } from '../http.js';
 
 /** A shop plan for a platform-enabled duration (ownline_shop_plans × ownline_plan_durations). */

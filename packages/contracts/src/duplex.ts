@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /**
- * Duplex-only contracts (two-way site on the OwnLine lease family). Re-exported from `@linepool/contracts/ownline`
+ * Duplex-only contracts (two-way site on the OwnLine lease family). Re-exported from `@westripa/contracts/ownline`
  * so the shared lease-family schemas can carry optional Duplex fields; OwnLine never sends or receives them.
  */
 const timestamp = z.string().datetime({ offset: true });

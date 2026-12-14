@@ -9,7 +9,7 @@ import {
   ownlineAreasSchema, ownlineCatalogSummarySchema, ownlineHoldSchema, ownlineLeaseDetailSchema, ownlineLeasesSchema,
   ownlineNumberOfferSchema, ownlineNumbersPageSchema, ownlineOrderSchema, ownlineOrdersPageSchema, ownlinePointsSchema,
   ownlinePublicNumberSchema, ownlineRenewalOptionsSchema, type OwnlineHold,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { OwnlineCatalog } from '../../src/ownline/catalog.js';
 import { OwnlineHolds } from '../../src/ownline/holds.js';
 import { OwnlineLeases } from '../../src/ownline/leases.js';

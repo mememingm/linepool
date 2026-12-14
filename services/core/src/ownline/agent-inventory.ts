@@ -9,7 +9,7 @@ import {
   type OwnlineNumberStatus,
   type OwnlineUnavailableReason,
   type OwnlineUpstreamHealth,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';

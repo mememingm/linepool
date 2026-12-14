@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Req, UseGuar
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { ownlinePcWebhookCallbackInputSchema, ownlinePcWebhookSecretInputSchema } from '@linepool/contracts/ownline';
+import { ownlinePcWebhookCallbackInputSchema, ownlinePcWebhookSecretInputSchema } from '@westripa/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { ApiFailure, SchemaPipe, SignedWebhook } from '../http.js';

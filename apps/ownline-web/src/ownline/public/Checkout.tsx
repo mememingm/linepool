@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { OwnlineHold, OwnlineNumberOffer, OwnlinePlan } from '@linepool/contracts/ownline';
+import type { OwnlineHold, OwnlineNumberOffer, OwnlinePlan } from '@westripa/contracts/ownline';
 import { api, errorText, expectedUserHeaders, idempotencyKey, OwnlineApiError, setExpectedUser, takenAlternatives } from '../api';
 import { loginHref, useSession } from '../session';
 import { Button, Card, Countdown, ErrorBox, Loading, Notice, formatPhone, go, useLoad, useTitle } from '../ui';

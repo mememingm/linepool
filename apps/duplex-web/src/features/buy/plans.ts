@@ -1,4 +1,4 @@
-import type { OwnlinePlan } from '@linepool/contracts/ownline';
+import type { OwnlinePlan } from '@westripa/contracts/ownline';
 
 /** Saving of a plan against the shortest plan, per day, in whole percent (0 when none). */
 export function savingPercent(plan: OwnlinePlan, plans: OwnlinePlan[]): number {

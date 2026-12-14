@@ -3,7 +3,7 @@ import {
   type DuplexCopilotCheckHint,
   type DuplexCopilotCheckHintKind,
   type DuplexThreadItem,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 
 /**
  * L0 deterministic pre-filter and semantic safety helpers for Duplex SMS Copilot.

@@ -3,7 +3,7 @@ import { Injectable, type CanActivate, type ExecutionContext } from '@nestjs/com
 import { compare, hash, hashSync } from 'bcryptjs';
 import type { Request, Response, CookieOptions } from 'express';
 import type { PoolClient } from 'pg';
-import type { Account, AccountProfileInput, LoginInput, RegisterInput, User } from '@linepool/contracts';
+import type { Account, AccountProfileInput, LoginInput, RegisterInput, User } from '@westripa/contracts';
 import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { ApiFailure } from './http.js';

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
-import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
+import type { OwnlineLease, OwnlineMessage } from '@westripa/contracts/ownline';
 import { api } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { daysLeft, dateText, phoneText, tailDigits } from '../../lib/format';

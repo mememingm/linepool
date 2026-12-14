@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { hash } from 'bcryptjs';
-import { pcMessageSchema, pcSessionSchema, paginationSchema } from '@linepool/contracts';
+import { pcMessageSchema, pcSessionSchema, paginationSchema } from '@westripa/contracts';
 import {
   duplexAdminSendStatsSchema,
   duplexAgentOutboundPageSchema,
@@ -13,7 +13,7 @@ import {
   ownlineAgentNumbersSchema,
   ownlineAgentNumbersSummaryResponseSchema,
   ownlineAppAnalyticsReportSchema,
-} from '@linepool/contracts/ownline';
+} from '@westripa/contracts/ownline';
 import { Database } from '../../src/database.js';
 import { Environment, SITE_DEFAULTS } from '../../src/environment.js';
 import { reserveOrderNumber } from '../../src/order-numbers.js';

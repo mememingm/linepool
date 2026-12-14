@@ -1,7 +1,4 @@
 import "./styles.css";
-export * from "./linepool/components";
-export * from "./linepool/business";
-export * from "./linepool/beautiful-business";
 export * from "./vendor/beautiful/src/components/atoms/Button";
 export * from "./vendor/beautiful/src/components/atoms/Chip";
 export * from "./vendor/beautiful/src/components/atoms/EntityChip";

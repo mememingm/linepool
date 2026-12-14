@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CalendarClock, Store } from 'lucide-react';
-import type { OwnlineAgentPlan, OwnlineAgentPlanInput, OwnlineTermPricing } from '@linepool/contracts/ownline';
+import type { OwnlineAgentPlan, OwnlineAgentPlanInput, OwnlineTermPricing } from '@westripa/contracts/ownline';
 import { api, errorText, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Modal, Notice, useLoad, useTitle } from '../ui';
 import { Empty, PageHead, Panel, Pill, SkeletonRows } from '../console/kit';
