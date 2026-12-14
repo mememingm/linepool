@@ -3,7 +3,7 @@ import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'rea
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Clipboard from 'expo-clipboard';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
+import type { OwnlineLease, OwnlineMessage } from '@westripa/contracts/ownline';
 import { api, errorText } from '../../lib/api';
 import { formatPhone, logTime, timeAgo } from '../../lib/format';
 import { useLang } from '../../lib/i18n';

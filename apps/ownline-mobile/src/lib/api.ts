@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { userSchema, type User } from '@linepool/contracts';
-import { ownlineResponses as R } from '@linepool/contracts/ownline';
+import { userSchema, type User } from '@westripa/contracts';
+import { ownlineResponses as R } from '@westripa/contracts/ownline';
 import { L } from './i18n';
 
 /** API origin from EXPO_PUBLIC_API_BASE (inlined at bundle time). Never hard-coded: dev, LAN and production differ. */

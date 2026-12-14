@@ -63,12 +63,13 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
       // PC-aligned shops keep their sale pool topped up as numbers sell or fall under the minimum remaining days.
       const { rows: pools } = await client.query<{ shop_id: string }>(
         'SELECT shop_id FROM ownline_shop_term_pricing WHERE pool_size IS NOT NULL ORDER BY shop_id');
+      const includeOwnlinePools = this.environment.siteId === 'ownline';
       for (const pool of pools) {
         const pricing = await loadTermPricing(client, pool.shop_id);
         if (!pricing) continue;
         const { rows: [sellable] } = await client.query<{ count: number }>(
-          `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pool.shop_id]);
-        await refillPool(client, pricing, sellable?.count ?? 0);
+          `SELECT count(*)::int AS count FROM (${availableNumbersSql(false, false, includeOwnlinePools)}) available`, [pool.shop_id]);
+        await refillPool(client, pricing, sellable?.count ?? 0, includeOwnlinePools);
       }
       if (this.environment.siteId === 'duplex') {
         await client.query(`DELETE FROM duplex_mms_media

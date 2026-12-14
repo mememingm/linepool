@@ -113,7 +113,7 @@ export async function runOwnlineTermTests(db: Database, environment: Environment
 
       // Revenue lists the +30 rental as one to renew on PinClode, and counts both orders as cash.
       const shops = { requireAgentShop: async () => ({ shopId: shop.shopId }) } as unknown as OwnlineShops;
-      const revenue = await new OwnlineAgentRevenueService(db, shops).revenue({ id: owner } as never, 7);
+      const revenue = await new OwnlineAgentRevenueService(db, environment, shops).revenue({ id: owner } as never, 7);
       assert.ok(revenue.pcRenewals.some(row => row.leaseId === order2.leaseId));
       assert.ok(!revenue.pcRenewals.some(row => row.leaseId === order.leaseId));
       assert.ok(revenue.byKind.RENT.orders >= 2 && revenue.byKind.RENT.cash >= 199 + 1098);
@@ -125,7 +125,7 @@ export async function runOwnlineTermTests(db: Database, environment: Environment
     const shop = await base(db);
     await withPricing(db, shop, null, async () => {
       const short = await number(db, shop, 2.5);
-      const catalog = new OwnlineCatalog(db);
+      const catalog = new OwnlineCatalog(db, environment);
       await assert.rejects(catalog.numberOffer(shop.shopId, short.id), error => code(error) === 'NUMBER_NOT_FOUND');
       const ok = await number(db, shop, 25.5);
       const offer = await catalog.numberOffer(shop.shopId, ok.id);

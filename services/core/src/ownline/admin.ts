@@ -1361,9 +1361,9 @@ export class OwnlineAdmin {
           AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
           AND NOT EXISTS (SELECT 1 FROM ownline_lease_periods p WHERE p.number_id=n.id AND p.ends_at>clock_timestamp())
           AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
-          AND NOT EXISTS (SELECT 1 FROM ownline_number_locks lk WHERE lk.number_id=n.id AND lk.expires_at>clock_timestamp())
+          AND NOT EXISTS (SELECT 1 FROM ownline_number_locks lk WHERE lk.number_id=n.id AND lk.expires_at>clock_timestamp())${this.isDuplex ? '' : `
           AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
-          AND NOT ${herosmsReservedSql('n.id')}
+          AND NOT ${herosmsReservedSql('n.id')}`}
         FOR UPDATE OF n`, [input.targetNumberId, oldLease.connection_id]);
       if (!target) fail(409, 'TARGET_NUMBER_UNAVAILABLE', 'Replacement number is unavailable, offline, held, or not on the same shop connection');
 

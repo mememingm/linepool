@@ -22,10 +22,23 @@ export class OwnlineAccountController {
 
   @Get()
   async account(@Req() request: SessionRequest) {
+    const isDuplex = this.environment.siteId === 'duplex';
+    const teamSelect = isDuplex
+      ? `,tm.agent_id AS team_agent_id,tm.member_status AS team_member_status,
+          COALESCE(ts_member.team_name, ta_member.name, ts_owner.team_name) AS team_name,
+          COALESCE(ts_member.enabled, true) AS team_enabled`
+      : '';
+    const teamJoin = isDuplex
+      ? `LEFT JOIN duplex_team_members tm ON tm.user_id=u.id
+         LEFT JOIN agents ta_member ON ta_member.id=tm.agent_id
+         LEFT JOIN duplex_team_settings ts_member ON ts_member.agent_id=tm.agent_id
+         LEFT JOIN agents ta_owner ON ta_owner.user_id=u.id
+         LEFT JOIN duplex_team_settings ts_owner ON ts_owner.agent_id=ta_owner.id`
+      : '';
     const { rows: [row] } = await this.db.query<UserRow & { phone_number: string | null }>(`SELECT u.*,COALESCE(p.available_points,0) AS points_balance,
-      (SELECT id FROM agents WHERE user_id=u.id) AS agent_id FROM users u LEFT JOIN point_accounts p ON p.user_id=u.id WHERE u.id=$1`, [request.user.id]);
+      (SELECT id FROM agents WHERE user_id=u.id) AS agent_id${teamSelect} FROM users u LEFT JOIN point_accounts p ON p.user_id=u.id ${teamJoin} WHERE u.id=$1`, [request.user.id]);
     if (!row) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
-    return { data: { ...toUser(row), phoneNumber: row.phone_number, preferences: { expiryNotice: row.expiry_notice, language: 'zh-CN' },
+    return { data: { ...toUser(row, isDuplex), phoneNumber: row.phone_number, preferences: { expiryNotice: row.expiry_notice, language: 'zh-CN' },
       sandboxEnabled: this.environment.values.LOCAL_SANDBOX && this.environment.values.NODE_ENV !== 'production' } };
   }
 

@@ -216,11 +216,12 @@ export class OwnlineOrdering {
       if (!hold) throw new ApiFailure(404, 'HOLD_NOT_FOUND', 'Number hold was not found');
       if (hold.expires_at <= new Date()) throw new ApiFailure(409, 'HOLD_EXPIRED', 'The number hold has expired');
       await lockCommerceResources(client, userId, hold.number_id);
-      const number = await availableNumber(client, shopId, hold.number_id, userId);
+      const includeOwnlinePools = siteId === 'ownline';
+      const number = await availableNumber(client, shopId, hold.number_id, userId, includeOwnlinePools);
       if (!number) {
         const { rows: [raw] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [hold.number_id]);
         throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
-          { alternatives: raw ? await alternativeNumbers(client, shopId, raw.phone_number.slice(2, 5)) : [] });
+          { alternatives: raw ? await alternativeNumbers(client, shopId, raw.phone_number.slice(2, 5), 5, includeOwnlinePools) : [] });
       }
       const pricing = await loadTermPricing(client, shopId);
       if (pricing && !exceedsMaxTermDays(number.resource_expires_at)) {
@@ -253,8 +254,8 @@ export class OwnlineOrdering {
       await recordReferralReward(client, this.environment, orderId, inviter);
       if (pricing) {
         const { rows: [sellable] } = await client.query<{ count: number }>(
-          `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
-        await refillPool(client, pricing, sellable?.count ?? 0);
+          `SELECT count(*)::int AS count FROM (${availableNumbersSql(false, false, includeOwnlinePools)}) available`, [pricing.shopId]);
+        await refillPool(client, pricing, sellable?.count ?? 0, includeOwnlinePools);
       }
       return readOwnlineOrder(client, siteId, orderId, userId);
     });
@@ -321,9 +322,10 @@ export class OwnlineOrdering {
     await client.query("UPDATE orders SET fulfillment_status='COMPLETED',completed_at=now() WHERE id=$1", [orderId]);
     await recordReferralReward(client, this.environment, orderId, inviter);
     // The sold number leaves the pool; list a replacement in the same transaction.
+    const includeOwnlinePools = this.environment.siteId === 'ownline';
     const { rows: [sellable] } = await client.query<{ count: number }>(
-      `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
-    await refillPool(client, pricing, sellable?.count ?? 0);
+      `SELECT count(*)::int AS count FROM (${availableNumbersSql(false, false, includeOwnlinePools)}) available`, [pricing.shopId]);
+    await refillPool(client, pricing, sellable?.count ?? 0, includeOwnlinePools);
     return readOwnlineOrder(client, this.environment.siteId, orderId, userId);
   }
 

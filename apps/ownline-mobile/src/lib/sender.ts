@@ -1,4 +1,4 @@
-import { ownlineSenderLabel } from '@linepool/contracts/ownline';
+import { ownlineSenderLabel } from '@westripa/contracts/ownline';
 import { L } from './i18n';
 
 const RETENTION_DAYS = 30;

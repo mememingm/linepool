@@ -37,10 +37,12 @@ type SummaryRow = {
   listed_count: number; unlisted_available_count: number; expiring_soon: number; pc_expiring_soon: number;
 };
 
-const availableNumberCondition = `n.resource_status IN ('ONLINE','LOCAL') AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
-  AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
+function availableNumberCondition(isDuplex: boolean) {
+  return `n.resource_status IN ('ONLINE','LOCAL') AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
+  AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())${isDuplex ? '' : `
   AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
-  AND NOT ${herosmsReservedSql('n.id')}`;
+  AND NOT ${herosmsReservedSql('n.id')}`}`;
+}
 
 function agentNumbersCte(isDuplex: boolean) {
   const capabilityColumn = isDuplex
@@ -98,7 +100,7 @@ function agentNumbersCte(isDuplex: boolean) {
         WHEN lease.status='HELD' THEN 'HELD'
         WHEN release.id IS NOT NULL THEN 'PENDING'
         WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
-        WHEN ${availableNumberCondition} THEN 'AVAILABLE'
+        WHEN ${availableNumberCondition(isDuplex)} THEN 'AVAILABLE'
         ELSE 'UNAVAILABLE' END AS status,
       CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at,
       CASE WHEN lease.status IN ('ACTIVE','HELD') THEN owner.public_no::text ELSE NULL END AS owner_public_no,
@@ -123,7 +125,8 @@ function agentNumbersCte(isDuplex: boolean) {
   )`;
 }
 
-const summaryCte = `WITH agent_numbers AS (
+function summaryCte(isDuplex: boolean) {
+  return `WITH agent_numbers AS (
   SELECT n.id, n.phone_number,
     CASE WHEN n.phone_number ~ '^\\+1[2-9]\\d{2}' THEN substring(n.phone_number FROM 3 FOR 3) ELSE NULL END AS area,
     n.resource_status, n.source_missing, n.resource_expires_at,
@@ -131,7 +134,7 @@ const summaryCte = `WITH agent_numbers AS (
       WHEN lease.status='HELD' THEN 'HELD'
       WHEN release.id IS NOT NULL THEN 'PENDING'
       WHEN lock.number_id IS NOT NULL THEN 'LOCKED'
-      WHEN ${availableNumberCondition} THEN 'AVAILABLE'
+      WHEN ${availableNumberCondition(isDuplex)} THEN 'AVAILABLE'
       ELSE 'UNAVAILABLE' END AS status,
     CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at,
     EXISTS(SELECT 1 FROM ownline_number_listings listing JOIN shops sh ON sh.id=listing.shop_id AND sh.status='ACTIVE'
@@ -142,6 +145,7 @@ const summaryCte = `WITH agent_numbers AS (
   LEFT JOIN ownline_number_locks lock ON lock.number_id=n.id AND lock.expires_at>now()
   WHERE n.upstream_account_id=$1
 )`;
+}
 
 const soonPredicate = `status='LEASED' AND lease_expires_at IS NOT NULL AND lease_expires_at>now() AND lease_expires_at<=now()+interval '3 days'`;
 const pcExpiringPredicate = `resource_expires_at IS NOT NULL AND resource_expires_at<=now()+interval '3 days' AND (status='LEASED' OR (status='AVAILABLE' AND listed))`;
@@ -221,7 +225,8 @@ export class OwnlineAgentInventory {
   }
 
   private async loadSummary(client: Pick<PoolClient, 'query'>, connectionId: string): Promise<OwnlineAgentNumbersSummary> {
-    const { rows: [agg] } = await client.query<SummaryRow>(`${summaryCte}
+    const cte = summaryCte(this.environment.siteId === 'duplex');
+    const { rows: [agg] } = await client.query<SummaryRow>(`${cte}
       SELECT count(*)::int AS total,
         count(*) FILTER (WHERE status='AVAILABLE')::int AS available,
         count(*) FILTER (WHERE status='LOCKED')::int AS locked,
@@ -234,7 +239,7 @@ export class OwnlineAgentInventory {
         count(*) FILTER (WHERE ${soonPredicate})::int AS expiring_soon,
         count(*) FILTER (WHERE ${pcExpiringPredicate})::int AS pc_expiring_soon
       FROM agent_numbers`, [connectionId]);
-    const { rows: areaRows } = await client.query<{ area: string; total: number; available: number }>(`${summaryCte}
+    const { rows: areaRows } = await client.query<{ area: string; total: number; available: number }>(`${cte}
       SELECT COALESCE(area, '—') AS area,
         count(*)::int AS total,
         count(*) FILTER (WHERE status='AVAILABLE')::int AS available

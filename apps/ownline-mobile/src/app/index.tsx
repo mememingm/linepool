@@ -1,7 +1,7 @@
 import { FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import type { OwnlineLease } from '@linepool/contracts/ownline';
+import type { OwnlineLease } from '@westripa/contracts/ownline';
 import { api, errorText } from '../lib/api';
 import { daysLeft, formatPhone, shortDate } from '../lib/format';
 import { useLang } from '../lib/i18n';

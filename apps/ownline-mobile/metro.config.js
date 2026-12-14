@@ -7,7 +7,7 @@ const contracts = path.resolve(projectRoot, '../../packages/contracts');
 const config = getDefaultConfig(projectRoot);
 
 config.watchFolders = [contracts];
-config.resolver.extraNodeModules = { '@linepool/contracts': contracts };
+config.resolver.extraNodeModules = { '@westripa/contracts': contracts };
 // Imports made from inside contracts (zod) resolve from this app, so both share one zod copy and Metro never
 // reaches into the root workspace's node_modules.
 const appOrigin = path.join(projectRoot, 'package.json');

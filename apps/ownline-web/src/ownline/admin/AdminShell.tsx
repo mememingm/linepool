@@ -153,7 +153,7 @@ function AdminConsole({ path, name }: { path: string; name: string }) {
     const d = t.replace(/\D/g, '');
     return [
       ...(d.length >= 3 ? [{ key: 'n', label: L(`在号码中搜索 "${d}"`, `Search numbers for "${d}"`), sub: L('号码列表', 'Number list'), href: `/admin/numbers?search=${encodeURIComponent(d)}`, icon: Smartphone }] : []),
-      { key: 'sms', label: L(`在历史短信中搜索 "${t}"`, `Search SMS history for "${t}"`), sub: L('历史短信正文、号码、发件人或验证码', 'SMS text, number, sender or code'), href: `/admin/sms?search=${encodeURIComponent(t)}`, icon: Mail },
+      { key: 'sms', label: IS_DUPLEX ? L(`在出站发信中搜索 "${t}"`, `Search outbound SMS for "${t}"`) : L(`在历史短信中搜索 "${t}"`, `Search SMS history for "${t}"`), sub: IS_DUPLEX ? L('出站发信正文、对端号或 OUT 编号', 'Outbound SMS text, peer or OUT-ID') : L('历史短信正文、号码、发件人或验证码', 'SMS text, number, sender or code'), href: `/admin/sms?search=${encodeURIComponent(t)}`, icon: Mail },
       { key: 'o', label: L(`在订单中搜索 "${t}"`, `Search orders for "${t}"`), sub: L('订单号或号码', 'Order no. or number'), href: `/admin/orders?search=${encodeURIComponent(t)}`, icon: ReceiptText },
       { key: 'u', label: L(`在用户中搜索 "${t}"`, `Search users for "${t}"`), sub: L('邮箱、昵称或 U 编号', 'Email, name or U-ID'), href: `/admin/users?search=${encodeURIComponent(t)}`, icon: UsersIcon },
     ];

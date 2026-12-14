@@ -315,7 +315,7 @@ export async function runOwnlineHoldPlanTests(db: Database, environment: Environ
     const longNumber = await number(db, base, 365);
     const insufficientNumber = await number(db, base, 20);
     const closedNumber = await number(db, base, 365);
-    const catalog = new OwnlineCatalog(db);
+    const catalog = new OwnlineCatalog(db, environment);
     const holds = new OwnlineHolds(db, environment);
     const ordering = new OwnlineOrdering(db, environment);
 

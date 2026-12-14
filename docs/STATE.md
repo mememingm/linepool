@@ -16,10 +16,10 @@
 - **外部接入 / App**：正式 PinClode（账号 38）；SIP `sip.voxtether.com:5061`；AI 副驾 `deepseek-flash` + 视觉待定出口；Android `0.7.30 (46)`（`com.noonping.app`，CI 自动 OTA；另有 B2B 员工模式 13 文件待发）
 
 ## 3. 本机代码态（`refactor/unified-main`）
-- **Phase 0+1 已完成**：已合干 `feat/stripe-recharge` + `feature/duplex`，彻底清除废弃 `linepool-web`/`once-web`/`once-api-legacy`、后端 81 个死 `once`/LinePool 文件与前端 93 个寄生 `src/linepool/` 文件，全仓包名统一为 `@westripa/contracts` / `@westripa/platform-core`，全量 `typecheck` + 双模式 `build` 全绿
+- **Phase 0+1 与深度审阅修复已收口（全绿）**：已合干 `feat/stripe-recharge` + `feature/duplex`，净删 9.79 万行废弃 `linepool`/`once` 代码，全仓统一 `@westripa/contracts` / `@westripa/platform-core`（0 处 `@linepool/` 残留）；已完成 `/claude-code-review` 双审 + 证伪 + 修复（封堵 NoonPing 缺表 `42P01`、Duplex 鉴权与 `TEAM_OWNER` 对齐、OwnLine 安卓 Manifest 去麦克风权限、NoonPing B2B 老板充值入账与回跳），全仓 `typecheck` / 双模式 `build` / `flutter analyze` 全绿
 
 ## 4. 下一步 P0
-1. 推进重构 **Phase 2**：立起按调用方隔离的 `/api/storefront/v1` + OpenAPI 3.1 自动生成 SDK（`@westripa/storefront-sdk`），把 `NoonPing` 独立站从 `ownline-web` 解耦出来验证“即插即用”
+1. 待用户择机推进 **Phase 2**（暂缓中）：立起 `/api/storefront/v1` + OpenAPI 3.1 + `@westripa/storefront-sdk`，解耦独立站实现“即插即用”
 2. 现网运营事项：跟进 OwnLine 微信支付排查、SES `240809` 与 PC `pc_app_` 映射；设定 NoonPing `/admin/tiers` 与 `/admin/official-pricing` 最终定价
 
 ## 5. 活跃任务单指针

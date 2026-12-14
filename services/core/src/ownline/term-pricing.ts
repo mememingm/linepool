@@ -24,7 +24,7 @@ export async function loadTermPricing(client: SqlClient, shopId: string | null):
 }
 
 /** The caller holds the official shop row lock, shared with agent pricing writes. */
-export async function saveOfficialTermPricing(client: SqlClient, actorId: string, shopId: string, input: OwnlineTermPricingInput) {
+export async function saveOfficialTermPricing(client: SqlClient, actorId: string, shopId: string, input: OwnlineTermPricingInput, includeOwnlinePools = true) {
   const { minListDays, poolSize, tiers } = input;
   const before = await loadTermPricing(client, shopId);
   const { rows: [saved] } = await client.query<{ version: number }>(`
@@ -41,7 +41,7 @@ export async function saveOfficialTermPricing(client: SqlClient, actorId: string
   await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
     VALUES($1,'OWNLINE_OFFICIAL_TERM_PRICING',$2,'Administrator set official shop term pricing',$3::jsonb,$4::jsonb)`,
   [actorId, shopId, JSON.stringify(before), JSON.stringify(after)]);
-  if (poolSize !== null) await refillPool(client, after, 0);
+  if (poolSize !== null) await refillPool(client, after, 0, includeOwnlinePools);
 }
 
 /** Whole days left in the PC period; null when PC did not report an expiry (such numbers are not sold here). */
@@ -121,7 +121,7 @@ export async function termPlan(client: SqlClient, shopId: string, days: number) 
  * SKIP LOCKED there and on the listing foreign-key parents, so a purchase or the maintenance tick skips this pool
  * for one cycle instead of waiting on, or deadlocking with, an agent edit. The worker retries on its next tick.
  */
-export async function refillPool(client: SqlClient, pricing: TermPricing, sellableCount: number): Promise<number> {
+export async function refillPool(client: SqlClient, pricing: TermPricing, sellableCount: number, includeOwnlinePools = true): Promise<number> {
   if (!pricing.poolSize || sellableCount >= pricing.poolSize) return 0;
   const { rows: [shop] } = await client.query<{ created_by: string }>(
     `SELECT created_by FROM shops WHERE id=$1 AND site_id=current_setting('app.site_id') FOR NO KEY UPDATE SKIP LOCKED`, [pricing.shopId]);
@@ -131,7 +131,7 @@ export async function refillPool(client: SqlClient, pricing: TermPricing, sellab
     'SELECT 1 FROM users WHERE id=$1 FOR KEY SHARE SKIP LOCKED', [shop.created_by]);
   if (creator !== 1) return 0;
   const { rows: [sellable] } = await client.query<{ count: number }>(
-    `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
+    `SELECT count(*)::int AS count FROM (${availableNumbersSql(false, false, includeOwnlinePools)}) available`, [pricing.shopId]);
   const missing = pricing.poolSize - (sellable?.count ?? 0);
   if (missing <= 0) return 0;
   const { rowCount } = await client.query(`WITH candidates AS (
@@ -148,7 +148,8 @@ export async function refillPool(client: SqlClient, pricing: TermPricing, sellab
         AND NOT EXISTS (SELECT 1 FROM ownline_lease_periods period WHERE period.number_id=n.id AND period.ends_at>clock_timestamp())
         AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id AND q.state='EXHAUSTED')
         AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
-        AND NOT ${herosmsReservedSql('n.id')}
+        ${includeOwnlinePools ? `AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
+        AND NOT ${herosmsReservedSql('n.id')}` : ''}
       ORDER BY md5(n.id::text||current_date::text) LIMIT $3
       FOR KEY SHARE OF n SKIP LOCKED)
     INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)

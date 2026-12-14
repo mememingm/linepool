@@ -3,10 +3,10 @@
   "compilerOptions": {
     "strict": true,
     "paths": {
-      "@linepool/contracts": [
+      "@westripa/contracts": [
         "../../packages/contracts/dist/index.d.ts"
       ],
-      "@linepool/contracts/*": [
+      "@westripa/contracts/*": [
         "../../packages/contracts/dist/*.d.ts"
       ],
       "zod": [

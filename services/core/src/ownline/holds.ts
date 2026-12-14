@@ -43,8 +43,9 @@ export class OwnlineHolds {
 
   private async taken(client: Pick<PoolClient, 'query'>, shopId: string | null, numberId: string): Promise<never> {
     const { rows: [number] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [numberId]);
+    const includeOwnlinePools = this.environment.siteId === 'ownline';
     throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
-      { alternatives: number ? await alternativeNumbers(client, shopId, number.phone_number.slice(2, 5)) : [] });
+      { alternatives: number ? await alternativeNumbers(client, shopId, number.phone_number.slice(2, 5), 5, includeOwnlinePools) : [] });
   }
 
   /** `shopId` is the selling shop of the request host; the number must be listed by that shop. */
@@ -84,12 +85,13 @@ export class OwnlineHolds {
         if (!view.plans.length) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'No purchasable plan is available for this number');
         return view;
       };
+      const includeOwnlinePools = this.environment.siteId === 'ownline';
       // A repeat for the same number keeps the original expiry (P6) instead of extending the lock.
       if (current?.number_id === numberId) {
-        if (!await availableNumber(client, shopId, numberId, userId)) return this.taken(client, shopId, numberId);
+        if (!await availableNumber(client, shopId, numberId, userId, includeOwnlinePools)) return this.taken(client, shopId, numberId);
         return requirePricedView(current);
       }
-      const number = await availableNumber(client, shopId, numberId, userId);
+      const number = await availableNumber(client, shopId, numberId, userId, includeOwnlinePools);
       if (!number) {
         const { rowCount } = await client.query(`SELECT 1 FROM phone_numbers n JOIN shops s ON s.connection_id=n.upstream_account_id
           WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id=$3`, [numberId, shopId, this.environment.siteId]);

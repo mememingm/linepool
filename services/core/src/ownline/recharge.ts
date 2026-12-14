@@ -104,7 +104,7 @@ type RechargeMeta = {
 type RechargeSettingsRow = { rules: unknown; version: number };
 type RechargeOwnerRow = { user_id: string };
 type BuyerRow = { role: string; auth_kind: string; shop_id: string | null; account_status: string; available_points: number | null };
-type CreateReservation = { row: RechargeRow; email: string; created: boolean };
+type CreateReservation = { row: RechargeRow; email: string; authKind: string; created: boolean };
 type MockPayState = 'completed' | 'failed';
 type PaymentContext = { shopId: string | null; provider: PayssionProvider };
 type RechargeTransition = 'paid' | 'cancelled' | 'timeout';
@@ -434,7 +434,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         [userId, input.idempotencyKey, requestPayload, siteId]);
       if (existing) {
         if (!existing.same_request) throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key was used for a different recharge request');
-        return { row: existing, email: '', created: false } satisfies CreateReservation;
+        return { row: existing, email: '', authKind: '', created: false } satisfies CreateReservation;
       }
       if (buyer.account_status !== 'ACTIVE' || account.status !== 'ACTIVE') {
         throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Point account is restricted');
@@ -495,7 +495,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
         : context.provider instanceof StripeProvider ? 'STRIPE' : context.provider instanceof EpusdtProvider ? 'EPUSDT' : 'PAYSSION',
       input.idempotencyKey, requestPayload, conversion, siteId, sourcePayload]);
       const { rows: [user] } = await client.query<{ email: string }>('SELECT email FROM users WHERE id=$1', [userId]);
-      return { row: row!, email: user!.email, created: true } satisfies CreateReservation;
+      return { row: row!, email: user!.email, authKind: buyer.auth_kind, created: true } satisfies CreateReservation;
     });
 
     if (reservation.created) {
@@ -505,7 +505,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
           amount: reservation.row.amount_minor, provider,
         }, { key: reservation.row.id });
       }
-      await this.startProviderCheckout(userId, reservation.row, reservation.email, context.provider);
+      await this.startProviderCheckout(userId, reservation.row, reservation.email, context.provider, reservation.authKind);
     }
     return this.detail(userId, siteScope, userScope, reservation.row.id);
   }
@@ -1045,7 +1045,7 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     return this.provider;
   }
 
-  private async startProviderCheckout(userId: string, order: RechargeRow, payerEmail: string, provider: PayssionProvider) {
+  private async startProviderCheckout(userId: string, order: RechargeRow, payerEmail: string, provider: PayssionProvider, payerAuthKind = 'LOCAL') {
     const availability = this.paymentAvailability(provider);
     const siteId = this.environment.siteId;
     let created: { transactionId: string; redirectUrl: string; snapshot?: unknown };
@@ -1066,7 +1066,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
             stripePaymentMethod: meta.stripeMethod === 'wechat_pay' ? 'wechat_pay' as const : 'card' as const,
             productName: this.stripeProductName(),
             paymentDescription: this.stripePaymentDescription(order.order_number),
-            ...(meta.purpose === 'OTP' ? { returnPath: '/otp' } : {}),
+            ...(meta.purpose === 'OTP' ? { returnPath: '/otp' }
+              : siteId === 'duplex' && payerAuthKind === 'PINCLODE' ? { returnPath: '/agent/wallet' } : {}),
             localOrderId: order.id,
           })
         : await provider.create(baseInput);

@@ -20,7 +20,7 @@ import { userScopeOf } from './shop-scope.js';
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: Authentication, private readonly registrationEmail: RegistrationEmail,
-    private readonly turnstile: TurnstileVerifier) {}
+    private readonly turnstile: TurnstileVerifier, private readonly environment: Environment) {}
   @Get('register/email-code')
   registerEmailRequirement() {
     return { data: { required: this.registrationEmail.required } };
@@ -51,14 +51,14 @@ export class AuthController {
   @Post('email-signin/code')
   @Throttle({ default: { limit: 5, ttl: 60000 } })
   async emailSignInCode(@Req() request: SessionRequest, @Body(new SchemaPipe(emailSignInCodeInputSchema)) input: RegisterEmailCodeInput) {
-    if (!this.registrationEmail.required) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    if (this.environment.siteId !== 'ownline' || !this.registrationEmail.required) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     await this.turnstile.verify(request, input.turnstileToken, { requireFullNativeHeaders: true });
     return { data: await this.registrationEmail.send(input.email, userScopeOf(request), 'signin', request.ip) };
   }
   @Post('email-signin')
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async emailSignIn(@Req() request: SessionRequest, @Body(new SchemaPipe(emailSignInInputSchema)) input: EmailSignInInput, @Res({ passthrough: true }) response: Response) {
-    if (!this.registrationEmail.required) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    if (this.environment.siteId !== 'ownline' || !this.registrationEmail.required) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     const scope = userScopeOf(request);
     this.registrationEmail.check(input.email, input.emailCode, scope, 'signin');
     this.registrationEmail.consume(input.email, scope, 'signin');

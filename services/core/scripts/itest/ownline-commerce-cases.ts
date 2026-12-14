@@ -210,7 +210,7 @@ async function setHold(db: Database, leaseId: string, holdUntil: Date) {
 export async function runOwnlineCommerceTests(db: Database, environment: Environment) {
   const family = familyContext(environment);
   const fixtures = await seed(db, environment);
-  const catalog = new OwnlineCatalog(db);
+  const catalog = new OwnlineCatalog(db, environment);
   const holds = new OwnlineHolds(db, environment);
   const ordering = new OwnlineOrdering(db, environment);
   const leases = new OwnlineLeases(db, environment);

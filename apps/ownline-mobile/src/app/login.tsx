@@ -9,7 +9,7 @@ import { sessionKey, useSession, useSignOut } from '../lib/session';
 import { F, useColors } from '../lib/theme';
 import { Button, Notice } from '../lib/ui';
 
-/** Boarding pass, matching the website login (apps/ownline-web/src/linepool/auth/AuthPage.tsx). */
+/** Boarding pass, matching the website login (apps/ownline-web/src/ownline/auth/AuthPage.tsx). */
 export default function Login() {
   const c = useColors();
   const { L } = useLang();

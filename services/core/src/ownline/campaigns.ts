@@ -257,7 +257,7 @@ export class OwnlineCampaigns {
     if (!shopId) return 0;
     const pricing = await loadTermPricing(this.db, shopId);
     if (!pricing?.tiers[0]?.points) return 0;
-    const pool = availableNumbersSql(false, true);
+    const pool = availableNumbersSql(false, true, !this.isDuplex);
     const { rows: [row] } = await this.db.query<{ count: number }>(`SELECT count(*)::int AS count FROM (${pool}) available
       WHERE available.resource_expires_at IS NOT NULL
         AND floor(extract(epoch FROM available.resource_expires_at-now())/86400) BETWEEN $2 AND $3`,
@@ -357,7 +357,7 @@ export class OwnlineCampaigns {
       const pricing = await loadTermPricing(client, shopId);
       const price = pricing?.tiers[0]?.points;
       if (!shopId || !pricing || !price) throw new ApiFailure(409, 'TRIAL_SOLD_OUT', 'No trial number is available');
-      const pool = availableNumbersSql(false, true);
+      const pool = availableNumbersSql(false, true, !this.isDuplex);
       const { rows: candidates } = await client.query<{ id: string }>(`SELECT available.id FROM (${pool}) available
         WHERE available.resource_expires_at IS NOT NULL
           AND floor(extract(epoch FROM available.resource_expires_at-now())/86400) BETWEEN $2 AND $3
@@ -370,8 +370,8 @@ export class OwnlineCampaigns {
         const days = number ? remainingDays(number.resource_expires_at) : null;
         if (!number || days === null || days < config.minDays || days > config.maxDays) continue;
         const orderId = await this.buyTrial(client, account, { shopId, number, days, price, signals, pricingVersion: pricing.version });
-        const { rows: [sellable] } = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [shopId]);
-        await refillPool(client, pricing, sellable?.count ?? 0);
+        const { rows: [sellable] } = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM (${availableNumbersSql(false, false, !this.isDuplex)}) available`, [shopId]);
+        await refillPool(client, pricing, sellable?.count ?? 0, !this.isDuplex);
         return readOwnlineOrder(client, this.environment.siteId, orderId, userId);
       }
       throw new ApiFailure(409, 'TRIAL_SOLD_OUT', 'No trial number is available right now');

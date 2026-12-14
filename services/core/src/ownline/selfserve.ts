@@ -73,7 +73,7 @@ export class OwnlineShopPlans {
   async setOfficialTermPricing(actorId: string, expectedShopId: string | undefined, input: OwnlineTermPricingInput) {
     return this.db.transaction(async client => {
       const shopId = await this.shops.requireOfficialShop(expectedShopId, client);
-      await saveOfficialTermPricing(client, actorId, shopId, input);
+      await saveOfficialTermPricing(client, actorId, shopId, input, this.environment.siteId === 'ownline');
       return shopId;
     });
   }

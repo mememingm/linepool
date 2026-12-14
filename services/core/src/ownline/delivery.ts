@@ -177,10 +177,10 @@ export class OwnlineDelivery {
               WHERE rel.number_id=p.number_id
                 AND (rel.released_at>=$2::timestamptz OR rel.relisted_at IS NULL OR rel.relisted_at>=$2::timestamptz)
             )
-            AND NOT EXISTS(
+            ${this.environment.siteId === 'ownline' ? `AND NOT EXISTS(
               SELECT 1 FROM ownline_otp_orders otp
               WHERE otp.number_id=p.number_id AND otp.expires_at>=$2::timestamptz
-            )
+            )` : ''}
           )
         )
       ORDER BY (p.starts_at<=$2::timestamptz) DESC, p.starts_at DESC LIMIT 1`, [input.numberId, occurredAt, wholeSecond]);
@@ -206,10 +206,14 @@ export class OwnlineDelivery {
     if (!messageId) throw new Error('OwnLine message was not stored');
     // HeroSMS (083): a new SMS on a number in an active HeroSMS activation goes to the durable PUSH_SMS outbox in this
     // transaction (one indexed INSERT ... SELECT); the worker sends it, so the webhook never waits on HeroSMS.
-    if (inserted) await enqueueHeroSmsPush(client, { messageId, numberId: input.numberId, sender: input.sender, body: input.body, occurredAt });
+    if (inserted && this.environment.siteId === 'ownline') {
+      await enqueueHeroSmsPush(client, { messageId, numberId: input.numberId, sender: input.sender, body: input.body, occurredAt });
+    }
 
     // A number without a paid lease may be waiting for a one-time code (079); the code goes to that order only.
-    if (!period) await matchOtpMessage(client, { numberId: input.numberId, messageId, sender: input.sender, body: input.body, code, occurredAt });
+    if (!period && this.environment.siteId === 'ownline') {
+      await matchOtpMessage(client, { numberId: input.numberId, messageId, sender: input.sender, body: input.body, code, occurredAt });
+    }
     const outcome: OwnlineDeliveryOutcome = period ? 'DELIVERED' : 'NO_LEASE';
     const deliveryOccurredAt = period?.same_second_aligned ? period.delivery_occurred_at : occurredAt;
     await client.query(`INSERT INTO ownline_message_deliveries

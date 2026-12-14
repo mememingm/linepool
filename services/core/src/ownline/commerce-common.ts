@@ -65,10 +65,15 @@ export function herosmsReservedSql(numberRef: string) {
  * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored. The site comes from the database marker app.site_id.
  */
 /** `belowListing`: also numbers under the shop's listing minimum (the free trial gives out the last 1-2 days too). */
-export function availableNumbersSql(ignoreOwnerLock = false, belowListing = false) {
+export function availableNumbersSql(ignoreOwnerLock = false, belowListing = false, includeOwnlinePools = true) {
   const ownLock = ignoreOwnerLock ? 'AND held.user_id<>$2::uuid' : '';
   const listingMinimum = belowListing ? '' : `AND NOT EXISTS (SELECT 1 FROM ownline_shop_term_pricing tp WHERE tp.shop_id=s.id
         AND (n.resource_expires_at IS NULL OR n.resource_expires_at<now()+tp.min_list_days*interval '24 hours'))`;
+  const ownlinePools = includeOwnlinePools ? `
+      -- One-time codes (079): a number waiting for or sold to a platform never joins the whole-number pool.
+      AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
+      -- HeroSMS exclusivity (083): pool numbers and the 60 days after they leave the pool are never sold here.
+      AND NOT ${herosmsReservedSql('n.id')}` : '';
   return `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,a.provider,n.created_at,n.display_metadata
     FROM phone_numbers n
     JOIN upstream_accounts a ON a.id=n.upstream_account_id
@@ -89,17 +94,13 @@ export function availableNumbersSql(ignoreOwnerLock = false, belowListing = fals
       -- PinClode reports a pre-offline line as ACTIVE (and keeps its paid-until date), so an exhausted carrier SMS
       -- quota is the reliable sign that the line can no longer receive codes: never sell or give such a number away.
       AND NOT EXISTS (SELECT 1 FROM ownline_quota_snapshots q WHERE q.number_id=n.id AND q.state='EXHAUSTED')
-      AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)
-      -- One-time codes (079): a number waiting for or sold to a platform never joins the whole-number pool.
-      AND NOT EXISTS (SELECT 1 FROM ownline_otp_orders otp WHERE otp.number_id=n.id AND otp.status IN ('WAITING','SUCCESS'))
-      -- HeroSMS exclusivity (083): pool numbers and the 60 days after they leave the pool are never sold here.
-      AND NOT ${herosmsReservedSql('n.id')}
+      AND NOT EXISTS (SELECT 1 FROM ownline_number_releases r WHERE r.number_id=n.id AND r.relisted_at IS NULL)${ownlinePools}
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
 }
 
-export async function availableNumber(client: SqlClient, shopId: string | null, numberId: string, ignoreLockOwnerId?: string) {
+export async function availableNumber(client: SqlClient, shopId: string | null, numberId: string, ignoreLockOwnerId?: string, includeOwnlinePools = true) {
    if (!shopId) return null;
-   const sql = availableNumbersSql(Boolean(ignoreLockOwnerId));
+   const sql = availableNumbersSql(Boolean(ignoreLockOwnerId), false, includeOwnlinePools);
    const { rows: [row] } = ignoreLockOwnerId
     ? await client.query<OwnlineNumberRow>(`SELECT * FROM (${sql}) available WHERE id=$3`, [shopId, ignoreLockOwnerId, numberId])
     : await client.query<OwnlineNumberRow>(`SELECT * FROM (${sql}) available WHERE id=$2`, [shopId, numberId]);
@@ -112,10 +113,10 @@ export function maskOwnlinePhone(phone: string): string {
   return match ? `+1${match[1]}*******` : '+1**********';
 }
 
-export async function alternativeNumbers(client: SqlClient, shopId: string | null, area: string, limit = 5) {
+export async function alternativeNumbers(client: SqlClient, shopId: string | null, area: string, limit = 5, includeOwnlinePools = true) {
   if (!shopId) return [];
   const { rows } = await client.query<{ id: string; phone_number: string }>(
-    `SELECT id,phone_number FROM (${availableNumbersSql()}) available
+    `SELECT id,phone_number FROM (${availableNumbersSql(false, false, includeOwnlinePools)}) available
       ORDER BY substring(phone_number FROM 3 FOR 3)=$2 DESC,substring(phone_number FROM 3 FOR 3),id LIMIT $3`, [shopId, area, limit]);
   return rows.map(row => ({ id: row.id, number: maskOwnlinePhone(row.phone_number) }));
 }

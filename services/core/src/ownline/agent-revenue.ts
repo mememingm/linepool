@@ -6,6 +6,7 @@ import {
 import type { User } from '@westripa/contracts';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
+import { Environment } from '../environment.js';
 import { SHOP_TIME_ZONE } from '../day-boundary.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { availableNumbersSql } from './commerce-common.js';
@@ -32,7 +33,7 @@ const shopOrdersSql = `SELECT o.id,o.operation_kind AS kind,o.created_at,o.numbe
 
 @Injectable()
 export class OwnlineAgentRevenueService {
-  constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
+  constructor(private readonly db: Database, private readonly environment: Environment, private readonly shops: OwnlineShops) {}
 
   async revenue(user: User, days: number): Promise<OwnlineAgentRevenue> {
     const shop = await this.shops.requireAgentShop(user);
@@ -86,9 +87,10 @@ export class OwnlineAgentRevenueService {
     const shop = await this.shops.requireAgentShop(user);
     const pricing = await loadTermPricing(this.db, shop.shopId);
     if (!pricing) return { pricing: null };
+    const includeOwnlinePools = this.environment.siteId === 'ownline';
     const { rows: [counts] } = await this.db.query<{ listed: number; sellable: number }>(
       `SELECT (SELECT count(*)::int FROM ownline_number_listings WHERE shop_id=$1 AND listed) AS listed,
-        (SELECT count(*)::int FROM (${availableNumbersSql()}) available) AS sellable`, [shop.shopId]);
+        (SELECT count(*)::int FROM (${availableNumbersSql(false, false, includeOwnlinePools)}) available) AS sellable`, [shop.shopId]);
     return { pricing: { minListDays: pricing.minListDays, poolSize: pricing.poolSize, version: pricing.version,
       tiers: tierRanges(pricing), listed: counts?.listed ?? 0, sellable: counts?.sellable ?? 0 } };
   }
@@ -118,9 +120,10 @@ export class OwnlineAgentRevenueService {
         JSON.stringify({ minListDays: before.minListDays, poolSize: before.poolSize, tiers: before.tiers }),
         JSON.stringify({ minListDays: input.minListDays, poolSize: input.poolSize, tiers })]);
       const after = await loadTermPricing(client, shop.shopId);
+      const includeOwnlinePools = this.environment.siteId === 'ownline';
       const { rows: [sellable] } = await client.query<{ count: number }>(
-        `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [shop.shopId]);
-      if (after) await refillPool(client, after, sellable?.count ?? 0);
+        `SELECT count(*)::int AS count FROM (${availableNumbersSql(false, false, includeOwnlinePools)}) available`, [shop.shopId]);
+      if (after) await refillPool(client, after, sellable?.count ?? 0, includeOwnlinePools);
     });
     return this.termPricing(user);
   }

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { OwnlineArea, OwnlineCatalogSummary, OwnlineNumberOffer, OwnlineNumbersPage, OwnlinePickInput, OwnlineTierStock } from '@westripa/contracts/ownline';
 import { ownlineAreaCodeSchema } from '@westripa/contracts/ownline';
 import { Database } from '../database.js';
+import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import {
   availableNumbersSql, decodeCursor, encodeCursor, formatArea, maskOwnlinePhone, quotaForNumber,
@@ -14,17 +15,21 @@ type AreaRow = { code: string; available: number; state: string | null; city: st
 
 @Injectable()
 export class OwnlineCatalog {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
+
+  private availableSql() {
+    return availableNumbersSql(false, false, this.environment.siteId === 'ownline');
+  }
 
   /** Every read takes the selling shop resolved from the request host; null (no official shop yet) sells nothing. */
   async summary(shopId: string | null): Promise<OwnlineCatalogSummary> {
     if (!shopId) return { countries: [{ id: 'us', name: 'United States', available: 0 }], plans: [], minPoints: null };
     const [stock, planRows] = await Promise.all([
-      this.db.query<CountRow>(`SELECT count(*)::int AS available FROM (${availableNumbersSql()}) available`, [shopId]),
+      this.db.query<CountRow>(`SELECT count(*)::int AS available FROM (${this.availableSql()}) available`, [shopId]),
       this.db.query<{ days: number; points_price: number }>(`SELECT p.days,p.points_price FROM ownline_shop_plans p
         JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=$1 AND p.active AND EXISTS (
-          SELECT 1 FROM (${availableNumbersSql()}) available
+          SELECT 1 FROM (${this.availableSql()}) available
           WHERE available.resource_expires_at IS NULL OR available.resource_expires_at>now())
         ORDER BY d.sort_order,p.days`, [shopId]),
     ]);
@@ -38,7 +43,7 @@ export class OwnlineCatalog {
       if (available && tiers.length) {
         const { rows: dayRows } = await this.db.query<{ days: number; available: number }>(`SELECT
             floor(extract(epoch FROM available.resource_expires_at-now())/86400)::int AS days,count(*)::int AS available
-          FROM (${availableNumbersSql()}) available
+          FROM (${this.availableSql()}) available
           WHERE available.resource_expires_at IS NOT NULL
           GROUP BY 1`, [shopId]);
         const inStock = tiers.filter(tier => dayRows.some(row => row.available > 0 && row.days >= tier.minDays && row.days <= tier.maxDays));
@@ -61,7 +66,7 @@ export class OwnlineCatalog {
     if (!shopId || !pricing) return { tiers: [], monthly: null };
     const { rows } = await this.db.query<{ days: number; available: number }>(`SELECT
         floor(extract(epoch FROM available.resource_expires_at-now())/86400)::int AS days,count(*)::int AS available
-      FROM (${availableNumbersSql()}) available
+      FROM (${this.availableSql()}) available
       WHERE available.resource_expires_at IS NOT NULL AND ($2::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$2)
       GROUP BY 1`, [shopId, area ?? null]);
     const { rows: [monthly] } = await this.db.query<{ points_price: number }>(`SELECT p.points_price FROM ownline_shop_plans p
@@ -79,7 +84,7 @@ export class OwnlineCatalog {
    */
   async pick(shopId: string | null, input: OwnlinePickInput): Promise<{ numberId: string }> {
     if (!shopId) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'No numbers are on sale');
-    const { rows } = await this.db.query<{ id: string }>(`SELECT available.id FROM (${availableNumbersSql()}) available
+    const { rows } = await this.db.query<{ id: string }>(`SELECT available.id FROM (${this.availableSql()}) available
       WHERE available.resource_expires_at IS NOT NULL
         AND floor(extract(epoch FROM available.resource_expires_at-now())/86400) BETWEEN $2 AND $3
         AND ($4::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$4)
@@ -96,7 +101,7 @@ export class OwnlineCatalog {
     if (!shopId) return { country: 'us', areas: [] };
     const { rows } = await this.db.query<AreaRow>(`SELECT substring(phone_number FROM 3 FOR 3) AS code,count(*)::int AS available,
         min(NULLIF(display_metadata->>'state','')) AS state,min(NULLIF(display_metadata->>'city','')) AS city
-      FROM (${availableNumbersSql()}) available GROUP BY substring(phone_number FROM 3 FOR 3)
+      FROM (${this.availableSql()}) available GROUP BY substring(phone_number FROM 3 FOR 3)
       ORDER BY code`, [shopId]);
     return { country: 'us', areas: rows.map(row => formatArea(row.code, row.available, row.state, row.city)) };
   }
@@ -111,7 +116,7 @@ export class OwnlineCatalog {
     // Never expose, sort by, or search hidden local digits before payment: `digits` only matches the public area code
     // so callers cannot reconstruct masked digits via substring-oracle queries, and cursors carry only (area, id).
     const { rows } = await this.db.query<OwnlineNumberRow & { plan_days: number[] }>(`SELECT available.*,eligible.days AS plan_days
-      FROM (${availableNumbersSql()}) available
+      FROM (${this.availableSql()}) available
       CROSS JOIN LATERAL (
         SELECT array_agg(p.days ORDER BY d.sort_order,p.days) AS days
         FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
@@ -145,7 +150,7 @@ export class OwnlineCatalog {
   async numberOffer(shopId: string | null, numberId: string): Promise<OwnlineNumberOffer> {
     if (!shopId) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
     const { rows: [row] } = await this.db.query<OwnlineNumberRow>(
-      `SELECT * FROM (${availableNumbersSql()}) available WHERE id=$2`, [shopId, numberId]);
+      `SELECT * FROM (${this.availableSql()}) available WHERE id=$2`, [shopId, numberId]);
     if (!row) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
     const [plans, quota] = await Promise.all([
       offerPlans(this.db, shopId, row.id),

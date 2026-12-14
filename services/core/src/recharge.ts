@@ -54,7 +54,7 @@ export class Recharge {
       || (input.paidAt !== undefined && !Number.isFinite(Date.parse(input.paidAt)))) throw new ApiFailure(400, 'PAYMENT_EVIDENCE_INVALID', 'Payment amount, currency and paid time must be valid');
     const { rows: [owner] } = await client.query<{ user_id: string }>('SELECT user_id FROM recharge_orders WHERE id=$1 AND sales_storefront_id=$2', [orderId, this.environment.siteId]);
     if (!owner) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
-    const account = await lockPointAccount(client, owner.user_id, true);
+    const account = await lockPointAccount(client, owner.user_id, true, this.environment.siteId === 'duplex');
     const { rows: [order] } = await client.query<{ id: string; user_id: string; currency: string; amount_minor: number; points: number; status: string; provider_transaction_id: string | null; points_ledger_id: string | null }>(
       'SELECT id,user_id,currency,amount_minor::float8,points,status,provider_transaction_id,points_ledger_id FROM recharge_orders WHERE id=$1 FOR UPDATE', [orderId]);
     if (!order) throw new ApiFailure(404, 'RECHARGE_ORDER_NOT_FOUND', 'Recharge order not found');
