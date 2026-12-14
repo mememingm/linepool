@@ -264,28 +264,30 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
           const SizedBox(height: 8),
           Text(
             zh
-                ? '当前号码档位为「${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}」，不包含语音通话与 SIP 终端接入。续租时切换到「全能通话」档即可开通。'
-                : 'This line is on "${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}". Switch to the Voice Call tier on renewal to enable calling and SIP.',
+                ? '当前号码档位为「${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}」，不包含语音通话与 SIP 终端接入。${widget.store.isTeamMember ? '请联系团队管理员在后台为该号码开通「全能通话」档。' : '续租时切换到「全能通话」档即可开通。'}'
+                : 'This line is on "${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}". ${widget.store.isTeamMember ? 'Ask your team administrator to activate the Voice Call tier.' : 'Switch to the Voice Call tier on renewal to enable calling and SIP.'}',
             style: DxType.meta(c.inkMuted),
           ),
-          const SizedBox(height: 14),
-          DxPress(
-            onTap: () {
-              HapticFeedback.selectionClick();
-              dxPushRoute<void>(
-                context,
-                DxZoomRoute<void>(
-                  backdropColor: widget.store.skyPalette.top,
-                  builder: (_) => DxRenewLineScreen(store: widget.store, line: widget.line),
-                ),
-              );
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              decoration: _box(c.focalBg, 10),
-              child: Text(zh ? '去续租 / 升级档位' : 'Renew / Upgrade Tier', style: DxType.meta(c.focalInk, semi: true)),
+          if (!widget.store.isTeamMember) ...[
+            const SizedBox(height: 14),
+            DxPress(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                dxPushRoute<void>(
+                  context,
+                  DxZoomRoute<void>(
+                    backdropColor: widget.store.skyPalette.top,
+                    builder: (_) => DxRenewLineScreen(store: widget.store, line: widget.line),
+                  ),
+                );
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: _box(c.focalBg, 10),
+                child: Text(zh ? '去续租 / 升级档位' : 'Renew / Upgrade Tier', style: DxType.meta(c.focalInk, semi: true)),
+              ),
             ),
-          ),
+          ],
         ]),
       );
 

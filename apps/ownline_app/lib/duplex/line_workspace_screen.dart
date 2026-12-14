@@ -88,6 +88,13 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
   void _onTapCompose(DxStore s, DxColors c, DxLine line) {
     if (line.isRecvOnly || !line.canSend) {
       HapticFeedback.selectionClick();
+      if (s.isTeamMember) {
+        DxToast.show(
+          s.zh ? '该号码尚未开通发信权限，请联系团队管理员在后台开通' : 'Sending is not enabled on this line — ask your team admin to activate a tier',
+          hold: const Duration(seconds: 4),
+        );
+        return;
+      }
       DxToast.show(
         line.isRecvOnly ? s.l.recvOnlyComposeTip : (s.zh ? '号码已到期或暂停，续租后即可发短信' : 'Line paused or expired · renew to send'),
         hold: const Duration(seconds: 4), actionLabel: line.isRecvOnly ? s.l.upgrade : s.l.renew,
@@ -116,14 +123,14 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
       builder: (context, _) {
         final s = widget.store, c = DxColors.of(s.skyPalette.isLightUi), l = s.l, line = s.activeLineOrNull;
         final bot = MediaQuery.viewPaddingOf(context).bottom;
-        if (line == null) return _buildNoLineInbox(context, s, c, l, bot);
+        if (line == null) return !s.leasesVerified ? _buildLoadingInbox(context, s, c, l, bot) : _buildNoLineInbox(context, s, c, l, bot);
 
         return SafeArea(
           bottom: false,
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             _buildTopBar(context, s, c, l, line),
             _buildFilterStrip(s, c, l, line),
-            if (line.isExpiring && line.renewable) _buildExpiryPill(c, l, line),
+            if (!s.isTeamMember && line.isExpiring && line.renewable) _buildExpiryPill(c, l, line),
             Expanded(
               child: DxDuplexRefresh(
                 color: c.ink,
@@ -143,6 +150,58 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
     );
   }
 
+  Widget _buildLoadingInbox(BuildContext context, DxStore s, DxColors c, DxL l, double bot) {
+    final err = !s.syncing ? s.lastError : null;
+    return SafeArea(
+      bottom: false,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+          child: SizedBox(height: 40, child: Row(children: [
+            Text(l.navInbox, style: DxType.title(c.ink)),
+          ])),
+        ),
+        Expanded(
+          child: GestureDetector(
+            behavior: HitTestBehavior.translucent, onLongPress: widget.onOpenSkyDial,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, DxSpace.dockScrollBottom(bot)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                if (err != null)
+                  Container(
+                    padding: const EdgeInsets.all(20), decoration: _box(c.listSurface, 18),
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(s.zh ? '暂时无法同步号码' : 'Could not sync lines', style: DxType.title(c.ink)),
+                      const SizedBox(height: 6),
+                      Text(err, style: DxType.body(c.inkSoft)),
+                      const SizedBox(height: 16),
+                      DxPress(
+                        scale: 0.97, onTap: () { HapticFeedback.selectionClick(); unawaited(s.refreshAll()); },
+                        child: Container(
+                          height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), alignment: Alignment.center, decoration: _box(c.focalBg, 13),
+                          child: Text(s.zh ? '重新加载' : 'Retry', style: DxType.title(c.focalInk)),
+                        ),
+                      ),
+                    ]),
+                  )
+                else
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+                    decoration: _box(c.listSurface, 18),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: c.inkSoft)),
+                      const SizedBox(width: 12),
+                      Text(s.zh ? '正在同步号码与消息…' : 'Syncing lines & messages…', style: DxType.body(c.inkSoft)),
+                    ]),
+                  ),
+              ]),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
   Widget _buildNoLineInbox(BuildContext context, DxStore s, DxColors c, DxL l, double bot) => SafeArea(
         bottom: false,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -150,13 +209,14 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
             child: SizedBox(height: 40, child: Row(children: [
               Text(l.navInbox, style: DxType.title(c.ink)), const Spacer(),
-              DxPress(
-                onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
-                child: Container(
-                  height: 36, padding: const EdgeInsets.symmetric(horizontal: 12), alignment: Alignment.center, decoration: _box(c.frost, DxRadius.pill),
-                  child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 17, color: c.ink), const SizedBox(width: 4), Text(l.addNewLine, style: DxType.meta(c.ink, semi: true))]),
+              if (!s.isTeamMember)
+                DxPress(
+                  onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
+                  child: Container(
+                    height: 36, padding: const EdgeInsets.symmetric(horizontal: 12), alignment: Alignment.center, decoration: _box(c.frost, DxRadius.pill),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 17, color: c.ink), const SizedBox(width: 4), Text(l.addNewLine, style: DxType.meta(c.ink, semi: true))]),
+                  ),
                 ),
-              ),
             ])),
           ),
           Expanded(
@@ -168,19 +228,33 @@ class _DxLineWorkspaceScreenState extends State<DxLineWorkspaceScreen> {
                   Container(
                     padding: const EdgeInsets.all(20), decoration: _box(c.listSurface, 18),
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(s.zh ? '还没有美国号码' : 'No US number yet', style: DxType.title(c.ink)), const SizedBox(height: 6),
-                      Text(s.zh ? '挑选一个专属美国实体号，立刻开始双向收发短信与接收验证码。' : 'Pick a dedicated US number to send & receive SMS and verification codes.', style: DxType.body(c.inkSoft)),
-                      const SizedBox(height: 16),
-                      DxPress(
-                        scale: 0.97, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
-                        child: Container(
-                          height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), decoration: _box(c.focalBg, 13),
-                          child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                            Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 20, color: c.focalInk), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.title(c.focalInk))]),
-                            Text(l.fromPriceMonthly, style: DxType.meta(c.focalInk.withValues(alpha: 0.72), semi: true, mono: true)),
-                          ]),
-                        ),
+                      Text(s.isTeamMember ? (s.zh ? '等待管理员分配号码' : 'Waiting for assigned lines') : (s.zh ? '还没有美国号码' : 'No US number yet'), style: DxType.title(c.ink)), const SizedBox(height: 6),
+                      Text(
+                        s.isTeamMember
+                            ? (s.zh ? '当前团队账号尚未分配到号码，请联系老板在后台派号后点击刷新。' : 'No lines are assigned to your team account yet. Ask your admin to assign numbers, then refresh.')
+                            : (s.zh ? '挑选一个专属美国实体号，立刻开始双向收发短信与接收验证码。' : 'Pick a dedicated US number to send & receive SMS and verification codes.'),
+                        style: DxType.body(c.inkSoft),
                       ),
+                      const SizedBox(height: 16),
+                      if (s.isTeamMember)
+                        DxPress(
+                          scale: 0.97, onTap: () { HapticFeedback.selectionClick(); unawaited(s.refreshAll()); },
+                          child: Container(
+                            height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), alignment: Alignment.center, decoration: _box(c.focalBg, 13),
+                            child: Text(s.zh ? '刷新号码列表' : 'Refresh Lines', style: DxType.title(c.focalInk)),
+                          ),
+                        )
+                      else
+                        DxPress(
+                          scale: 0.97, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
+                          child: Container(
+                            height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), decoration: _box(c.focalBg, 13),
+                            child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                              Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 20, color: c.focalInk), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.title(c.focalInk))]),
+                              Text(l.fromPriceMonthly, style: DxType.meta(c.focalInk.withValues(alpha: 0.72), semi: true, mono: true)),
+                            ]),
+                          ),
+                        ),
                     ]),
                   ),
                 ]),

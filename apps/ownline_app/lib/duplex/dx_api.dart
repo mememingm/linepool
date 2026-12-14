@@ -76,10 +76,16 @@ class DxUserDto {
   DxUserDto.fromJson(Map<String, dynamic> j)
       : id = _s(j['id']), publicNo = _pubNo(j['publicNo']), email = _s(j['email']), displayName = _s(j['displayName']),
         balanceCents = _i(j['pointsBalance'] ?? j['points']), bonusCents = _i(j['bonusBalance'] ?? j['bonus']),
-        role = _s(j['role'], 'BUYER'), authKind = _s(j['authKind'], 'LOCAL'), raw = j;
-  final String id, publicNo, email, displayName, role, authKind;
+        role = _s(j['role'], 'BUYER'), authKind = _s(j['authKind'], 'LOCAL'),
+        workspaceMode = _s(j['workspaceMode'], 'RETAIL'),
+        teamName = j['teamName'] as String?,
+        teamAgentId = j['teamAgentId'] as String?,
+        raw = j;
+  final String id, publicNo, email, displayName, role, authKind, workspaceMode;
+  final String? teamName, teamAgentId;
   final int balanceCents, bonusCents;
   final Map<String, dynamic> raw;
+  bool get isTeamMember => workspaceMode == 'TEAM_MEMBER';
   double get cashUsd => balanceCents / 100.0;
   double get bonusUsd => bonusCents / 100.0;
 }
@@ -1240,6 +1246,9 @@ const Map<String, (String, String)> _dxErrorMap = {
   'COPILOT_UNAVAILABLE': ('AI 副驾服务暂不可用，请稍后重试', 'AI Copilot is temporarily unavailable'),
   'COPILOT_INVALID_OUTPUT': ('AI 副驾生成结果异常，请重试一次', 'AI Copilot returned an unexpected result, please retry'),
   'FEEDBACK_TOO_MANY': ('今天发的反馈有点多了，明天再来吧', 'Too many feedback submissions today — try again tomorrow'),
+  'TEAM_MANAGED_ACCOUNT': ('该账号由团队管理员统一管理，不支持个人买号或充值', 'This team account is managed by your workspace owner'),
+  'TEAM_SUSPENDED': ('所属团队工作区已暂停，请联系团队管理员', 'Your team workspace is currently suspended'),
+  'LOGIN_ID_EXISTS': ('该登录账号已被使用', 'This login ID is already in use'),
 };
 
 /// Translates every Duplex / OwnLine / network error into clear user copy.

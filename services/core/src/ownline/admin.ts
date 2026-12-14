@@ -461,9 +461,9 @@ export class OwnlineAdmin {
               OR lower(COALESCE(r.source_payload#>>'{ownlineRecharge,providerState}', '')) = 'chargeback'
             ))) AS is_chargeback
         FROM point_exceptions e
+        CROSS JOIN bounds b
         JOIN recharge_orders r ON r.id = e.recharge_order_id AND r.sales_storefront_id = b.site_id
         JOIN users u ON u.id = r.user_id
-        CROSS JOIN bounds b
         WHERE ${userSeg}
           AND (
             e.kind IN ('PAYMENT_CHARGEBACK', 'PAYMENT_REFUNDED')

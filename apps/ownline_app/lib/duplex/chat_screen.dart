@@ -405,11 +405,14 @@ class _DxChatScreenState extends State<DxChatScreen> {
 
   void _showMmsVoiceUpgradeToast(DxLine? line) {
     final zh = widget.store.zh;
+    final team = widget.store.isTeamMember;
     DxToast.show(
-      zh ? '发送语音或上传音频需开通「彩信语音」或「全能通话」档' : 'Voice messages & audio upload require the MMS Voice or Voice Call tier',
+      team
+          ? (zh ? '该号码未开通彩信语音档，请联系团队管理员在后台开通' : 'MMS Voice is not enabled on this line — ask your team admin')
+          : (zh ? '发送语音或上传音频需开通「彩信语音」或「全能通话」档' : 'Voice messages & audio upload require the MMS Voice or Voice Call tier'),
       hold: const Duration(seconds: 4),
-      actionLabel: line != null ? (zh ? '去升级' : 'Upgrade') : null,
-      onAction: line == null
+      actionLabel: !team && line != null ? (zh ? '去升级' : 'Upgrade') : null,
+      onAction: team || line == null
           ? null
           : () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: line))),
     );
@@ -814,11 +817,14 @@ class _DxChatScreenState extends State<DxChatScreen> {
     final liveLine = widget.store.lineForLease(th.leaseId);
     if (liveLine == null) return;
     if (!liveLine.canVoiceCall) {
+      final team = widget.store.isTeamMember;
       DxToast.show(
-        zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line',
+        team
+            ? (zh ? '该号码未开通语音通话档，请联系团队管理员在后台开通' : 'Voice calling is not enabled on this line — ask your team admin')
+            : (zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line'),
         hold: const Duration(seconds: 4),
-        actionLabel: zh ? '去升级' : 'Upgrade',
-        onAction: () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
+        actionLabel: team ? null : (zh ? '去升级' : 'Upgrade'),
+        onAction: team ? null : () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
       );
       return;
     }
@@ -832,11 +838,14 @@ class _DxChatScreenState extends State<DxChatScreen> {
     final liveLine = widget.store.lineForLease(th.leaseId);
     if (liveLine == null) return;
     if (!liveLine.canVoiceCall) {
+      final team = widget.store.isTeamMember;
       DxToast.show(
-        zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line',
+        team
+            ? (zh ? '该号码未开通语音通话档，请联系团队管理员在后台开通' : 'Voice calling is not enabled on this line — ask your team admin')
+            : (zh ? '拨打电话需有效期内且为「全能通话」档' : 'Voice calls require an active Voice Call line'),
         hold: const Duration(seconds: 4),
-        actionLabel: zh ? '去升级' : 'Upgrade',
-        onAction: () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
+        actionLabel: team ? null : (zh ? '去升级' : 'Upgrade'),
+        onAction: team ? null : () => dxPushRoute<void>(context, DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: widget.store, line: liveLine))),
       );
       return;
     }

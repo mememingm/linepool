@@ -63,29 +63,53 @@ class _DxHomePageState extends State<DxHomePage> {
             physics: const BouncingScrollPhysics(),
             padding: EdgeInsets.fromLTRB(16, 12, 16, DxSpace.dockScrollBottom(bot) + 24),
             children: [
-                  Container(
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(color: c.glassStrong, borderRadius: BorderRadius.circular(18)),
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text(l.wallet, style: DxType.meta(c.inkMuted, semi: true)),
-                      const SizedBox(height: 4),
-                      Text('\$${s.balanceTotal.toStringAsFixed(2)}', style: DxType.hero(c.ink)),
-                      const SizedBox(height: 12),
-                      Container(height: 1, color: c.divider),
-                      const SizedBox(height: 12),
-                      Row(children: [
-                        Text('${l.cash} \$${s.balanceCash.toStringAsFixed(2)}', style: DxType.meta(c.inkSoft, mono: true)),
-                        Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text('·', style: DxType.meta(c.inkMuted))),
-                        Text('${l.bonus} \$${s.balanceBonus.toStringAsFixed(2)}', style: DxType.meta(c.inkSoft, mono: true)),
+                  if (s.isTeamMember)
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(color: c.glassStrong, borderRadius: BorderRadius.circular(18)),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Row(children: [
+                          Icon(Icons.groups_rounded, size: 16, color: c.accent),
+                          const SizedBox(width: 6),
+                          Text(s.zh ? '团队工作账号' : 'Team Workspace Account', style: DxType.meta(c.accent, semi: true)),
+                        ]),
+                        const SizedBox(height: 6),
+                        Text(s.teamName.isNotEmpty ? s.teamName : (s.zh ? '团队号池' : 'Team Workspace'), style: DxType.hero(c.ink).copyWith(fontSize: 22)),
+                        const SizedBox(height: 10),
+                        Container(height: 1, color: c.divider),
+                        const SizedBox(height: 10),
+                        Text(
+                          s.zh
+                              ? '当前已分配 ${s.lines.length} 个号码 · 号码与发信权限由团队管理员统一配置，无需个人充值或续费。'
+                              : '${s.lines.length} assigned line(s) · Lines and messaging tiers are managed by your team administrator.',
+                          style: DxType.meta(c.inkSoft),
+                        ),
                       ]),
-                      const SizedBox(height: 16),
-                      Row(children: [
-                        Expanded(child: DxPress(onTap: () => showDxTopupMorph(context, s, c, topupPill), child: topupPill)),
-                        const SizedBox(width: 10),
-                        Expanded(child: DxPress(onTap: () => showDxOrdersMorph(context, s, c, ordersPill), child: ordersPill)),
+                    )
+                  else
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(color: c.glassStrong, borderRadius: BorderRadius.circular(18)),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(l.wallet, style: DxType.meta(c.inkMuted, semi: true)),
+                        const SizedBox(height: 4),
+                        Text('\$${s.balanceTotal.toStringAsFixed(2)}', style: DxType.hero(c.ink)),
+                        const SizedBox(height: 12),
+                        Container(height: 1, color: c.divider),
+                        const SizedBox(height: 12),
+                        Row(children: [
+                          Text('${l.cash} \$${s.balanceCash.toStringAsFixed(2)}', style: DxType.meta(c.inkSoft, mono: true)),
+                          Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text('·', style: DxType.meta(c.inkMuted))),
+                          Text('${l.bonus} \$${s.balanceBonus.toStringAsFixed(2)}', style: DxType.meta(c.inkSoft, mono: true)),
+                        ]),
+                        const SizedBox(height: 16),
+                        Row(children: [
+                          Expanded(child: DxPress(onTap: () => showDxTopupMorph(context, s, c, topupPill), child: topupPill)),
+                          const SizedBox(width: 10),
+                          Expanded(child: DxPress(onTap: () => showDxOrdersMorph(context, s, c, ordersPill), child: ordersPill)),
+                        ]),
                       ]),
-                    ]),
-                  ),
+                    ),
                   if (!s.batteryExempt) ...[
                     const SizedBox(height: 12),
                     Container(
@@ -109,15 +133,17 @@ class _DxHomePageState extends State<DxHomePage> {
                   ],
                   const SizedBox(height: 12),
                   _glassCard(c, [
-                    _row(Icons.receipt_long_rounded, c.inkSoft, l.ordersRow, DxType.body(c.inkSoft),
-                        _chevronValue(c, s.orderCount > 0 ? '${s.orderCount}' : null, mono: true),
-                        () { HapticFeedback.selectionClick(); showDxOrdersMorph(context, s, c, const SizedBox.shrink()); }),
-                    DxHairline(color: c.divider, left: 44, right: 16),
+                    if (!s.isTeamMember) ...[
+                      _row(Icons.receipt_long_rounded, c.inkSoft, l.ordersRow, DxType.body(c.inkSoft),
+                          _chevronValue(c, s.orderCount > 0 ? '${s.orderCount}' : null, mono: true),
+                          () { HapticFeedback.selectionClick(); showDxOrdersMorph(context, s, c, const SizedBox.shrink()); }),
+                      DxHairline(color: c.divider, left: 44, right: 16),
+                    ],
                     _row(Icons.person_outline_rounded, c.inkSoft, l.nicknameRow, DxType.body(c.inkSoft),
                         _chevronValue(c, s.userDisplayName.isNotEmpty ? s.userDisplayName : l.notSet, maxWidth: 160),
                         () { HapticFeedback.selectionClick(); showDxNicknameSheet(context, s, c); }),
                     DxHairline(color: c.divider, left: 44, right: 16),
-                    _row(Icons.mail_outline_rounded, c.inkSoft, l.emailRow, DxType.body(c.inkSoft),
+                    _row(Icons.mail_outline_rounded, c.inkSoft, s.isTeamMember ? (s.zh ? '登录账号' : 'Login ID') : l.emailRow, DxType.body(c.inkSoft),
                         ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 190),
                           child: Text(s.userEmail, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.right, style: DxType.meta(c.inkMuted, mono: true)),

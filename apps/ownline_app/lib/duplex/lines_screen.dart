@@ -123,17 +123,19 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
                       ]),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  DxPress(
-                    scale: 0.96, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
-                    child: Container(
-                      height: 36, padding: const EdgeInsets.symmetric(horizontal: 13), alignment: Alignment.center,
-                      decoration: BoxDecoration(color: c.frost, borderRadius: BorderRadius.circular(DxRadius.pill)),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        Icon(Icons.add_rounded, size: 17, color: c.ink), const SizedBox(width: 4), Text(l.addNewLine, style: DxType.meta(c.ink, semi: true)),
-                      ]),
+                  if (!s.isTeamMember) ...[
+                    const SizedBox(width: 8),
+                    DxPress(
+                      scale: 0.96, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
+                      child: Container(
+                        height: 36, padding: const EdgeInsets.symmetric(horizontal: 13), alignment: Alignment.center,
+                        decoration: BoxDecoration(color: c.frost, borderRadius: BorderRadius.circular(DxRadius.pill)),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.add_rounded, size: 17, color: c.ink), const SizedBox(width: 4), Text(l.addNewLine, style: DxType.meta(c.ink, semi: true)),
+                        ]),
+                      ),
                     ),
-                  ),
+                  ],
                 ]),
               ),
             ),
@@ -151,13 +153,13 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
                     padding: pad,
                     children: [
                       if (s.lines.isEmpty)
-                        _emptyCard(context, s, c, l)
+                        (!s.leasesVerified ? _loadingCard(s, c) : _emptyCard(context, s, c, l))
                       else
                         for (int i = 0; i < s.lines.length; i++) ...[
                           if (i > 0) const SizedBox(height: 12),
                           _LineAssetCard(
                             key: ValueKey(s.lines[i].id), line: s.lines[i],
-                            isCurrent: i == s.activeLineIdx, isFocalRenew: i == focalIdx,
+                            isCurrent: i == s.activeLineIdx, isFocalRenew: i == focalIdx, showRenew: !s.isTeamMember,
                             copied: _copiedLineId == s.lines[i].id, refreshing: _refreshingIds.contains(s.lines[i].id),
                             colors: c, l: l, onCopyNumber: () => _copyLine(s.lines[i]), onRefreshQuota: () => _refreshQuota(s.lines[i]),
                             onOpenInbox: () { HapticFeedback.selectionClick(); s.setFilter(0); s.switchLine(i); },
@@ -199,36 +201,86 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
     );
   }
 
+  Widget _loadingCard(DxStore s, DxColors c) {
+    final err = !s.syncing ? s.lastError : null;
+    if (err != null) {
+      return Container(
+        margin: const EdgeInsets.only(top: 12), padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(color: c.listSurface, borderRadius: BorderRadius.circular(18)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(s.zh ? '暂时无法同步号码' : 'Could not sync lines', style: DxType.title(c.ink)),
+          const SizedBox(height: 6),
+          Text(err, style: DxType.body(c.inkSoft)),
+          const SizedBox(height: 16),
+          DxPress(
+            scale: 0.97,
+            onTap: () { HapticFeedback.selectionClick(); unawaited(s.refreshAll()); },
+            child: Container(
+              height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), alignment: Alignment.center,
+              decoration: BoxDecoration(color: c.focalBg, borderRadius: BorderRadius.circular(13)),
+              child: Text(s.zh ? '重新加载' : 'Retry', style: DxType.title(c.focalInk)),
+            ),
+          ),
+        ]),
+      );
+    }
+    return Container(
+      margin: const EdgeInsets.only(top: 12), padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+      decoration: BoxDecoration(color: c.listSurface, borderRadius: BorderRadius.circular(18)),
+      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: c.inkSoft)),
+        const SizedBox(width: 12),
+        Text(s.zh ? '正在同步号码…' : 'Syncing lines…', style: DxType.body(c.inkSoft)),
+      ]),
+    );
+  }
+
   Widget _emptyCard(BuildContext context, DxStore s, DxColors c, DxL l) => Container(
         margin: const EdgeInsets.only(top: 12), padding: const EdgeInsets.all(20),
         decoration: BoxDecoration(color: c.listSurface, borderRadius: BorderRadius.circular(18)),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(s.zh ? '还没有美国号码' : 'No active numbers yet', style: DxType.title(c.ink)), const SizedBox(height: 6),
-          Text(s.zh ? '挑选一个专属美国实体号，立刻开启验证码接收与双向美国短信。' : 'Pick a dedicated US SIM line for verification codes and 2-way US SMS.', style: DxType.body(c.inkSoft)),
-          const SizedBox(height: 16),
-          DxPress(
-            scale: 0.97, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
-            child: Container(
-              height: 46, padding: const EdgeInsets.symmetric(horizontal: 18),
-              decoration: BoxDecoration(color: c.focalBg, borderRadius: BorderRadius.circular(13)),
-              child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 20, color: c.focalInk), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.title(c.focalInk))]),
-                Text(l.fromPriceMonthly, style: DxType.meta(c.focalInk.withValues(alpha: 0.72), semi: true, mono: true)),
-              ]),
-            ),
+          Text(s.isTeamMember ? (s.zh ? '暂未分配号码' : 'No assigned numbers yet') : (s.zh ? '还没有美国号码' : 'No active numbers yet'), style: DxType.title(c.ink)), const SizedBox(height: 6),
+          Text(
+            s.isTeamMember
+                ? (s.zh ? '请联系团队管理员在后台为你分配号码；分配完成后点击下方按钮即可同步。' : 'Ask your team administrator to assign lines to your account, then tap refresh below.')
+                : (s.zh ? '挑选一个专属美国实体号，立刻开启验证码接收与双向美国短信。' : 'Pick a dedicated US SIM line for verification codes and 2-way US SMS.'),
+            style: DxType.body(c.inkSoft),
           ),
+          const SizedBox(height: 16),
+          if (s.isTeamMember)
+            DxPress(
+              scale: 0.97,
+              onTap: () { HapticFeedback.selectionClick(); unawaited(s.refreshAll()); },
+              child: Container(
+                height: 46, padding: const EdgeInsets.symmetric(horizontal: 18), alignment: Alignment.center,
+                decoration: BoxDecoration(color: c.focalBg, borderRadius: BorderRadius.circular(13)),
+                child: Text(s.zh ? '刷新已分配号码' : 'Refresh Assigned Lines', style: DxType.title(c.focalInk)),
+              ),
+            )
+          else
+            DxPress(
+              scale: 0.97, onTap: () { HapticFeedback.selectionClick(); showDxBuyLineSheet(context, s, c); },
+              child: Container(
+                height: 46, padding: const EdgeInsets.symmetric(horizontal: 18),
+                decoration: BoxDecoration(color: c.focalBg, borderRadius: BorderRadius.circular(13)),
+                child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 20, color: c.focalInk), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.title(c.focalInk))]),
+                  Text(l.fromPriceMonthly, style: DxType.meta(c.focalInk.withValues(alpha: 0.72), semi: true, mono: true)),
+                ]),
+              ),
+            ),
         ]),
       );
 }
 
 class _LineAssetCard extends StatelessWidget {
   const _LineAssetCard({
-    super.key, required this.line, required this.isCurrent, required this.isFocalRenew,
+    super.key, required this.line, required this.isCurrent, required this.isFocalRenew, this.showRenew = true,
     required this.copied, required this.refreshing, required this.colors, required this.l,
     required this.onCopyNumber, required this.onRefreshQuota, required this.onOpenInbox, required this.onOpenVoice, required this.onRenew,
   });
   final DxLine line;
-  final bool isCurrent, isFocalRenew, copied, refreshing;
+  final bool isCurrent, isFocalRenew, showRenew, copied, refreshing;
   final DxColors colors;
   final DxL l;
   final VoidCallback onCopyNumber, onRefreshQuota, onOpenInbox, onOpenVoice, onRenew;
@@ -290,11 +342,13 @@ class _LineAssetCard extends StatelessWidget {
         ]),
         const SizedBox(height: 14),
         Row(children: [
-          _actionPill(line.isRecvOnly ? (l.zh ? '收件箱' : 'Inbox') : (l.zh ? '发消息' : 'Messages'), c.glassLight, c.inkSoft, null, onOpenInbox),
+          _actionPill(line.isRecvOnly ? (l.zh ? '收件箱' : 'Inbox') : (l.zh ? '发消息' : 'Messages'), showRenew ? c.glassLight : c.focalBg, showRenew ? c.inkSoft : c.focalInk, null, onOpenInbox),
           const SizedBox(width: 8),
           _actionPill(l.zh ? '语音 / SIP' : 'Voice / SIP', c.glassLight, c.ink, null, onOpenVoice),
-          const SizedBox(width: 8),
-          _actionPill(l.zh ? '续租 / 升级' : 'Renew / Plan', isFocalRenew ? c.focalBg : c.verbBg, isFocalRenew ? c.focalInk : c.verbInk, null, onRenew),
+          if (showRenew) ...[
+            const SizedBox(width: 8),
+            _actionPill(l.zh ? '续租 / 升级' : 'Renew / Plan', isFocalRenew ? c.focalBg : c.verbBg, isFocalRenew ? c.focalInk : c.verbInk, null, onRenew),
+          ],
         ]),
       ]),
     );

@@ -120,20 +120,38 @@ class Native {
   }
 
   static void Function(String id)? _onVoicePlayDone;
+  static final Set<void Function(String id)> _voicePlayDoneListeners = {};
   static bool _handlerBound = false;
+
+  static void _ensureVoiceHandlerBound() {
+    if (_handlerBound) return;
+    _handlerBound = true;
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'voicePlayDone') {
+        final args = call.arguments;
+        final id = args is Map ? (args['id']?.toString() ?? '') : '';
+        if (id.isNotEmpty) {
+          _onVoicePlayDone?.call(id);
+          for (final listener in List<void Function(String)>.of(_voicePlayDoneListeners)) {
+            listener(id);
+          }
+        }
+      }
+    });
+  }
 
   static void setVoicePlayDoneListener(void Function(String id)? cb) {
     _onVoicePlayDone = cb;
-    if (!_handlerBound) {
-      _handlerBound = true;
-      _ch.setMethodCallHandler((call) async {
-        if (call.method == 'voicePlayDone') {
-          final args = call.arguments;
-          final id = args is Map ? (args['id']?.toString() ?? '') : '';
-          if (id.isNotEmpty) _onVoicePlayDone?.call(id);
-        }
-      });
-    }
+    _ensureVoiceHandlerBound();
+  }
+
+  static void addVoicePlayDoneListener(void Function(String id) cb) {
+    _voicePlayDoneListeners.add(cb);
+    _ensureVoiceHandlerBound();
+  }
+
+  static void removeVoicePlayDoneListener(void Function(String id) cb) {
+    _voicePlayDoneListeners.remove(cb);
   }
 
   /// Starts native AAC MPEG-4 voice recording (NoonPing MMS_VOICE, max 60s). Requires `RECORD_AUDIO`.

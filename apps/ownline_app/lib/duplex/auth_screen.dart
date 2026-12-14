@@ -69,7 +69,15 @@ class _DxAuthScreenState extends State<DxAuthScreen> {
     final s = widget.store, zh = s.zh;
     if (!s.api.isConfigured) { setState(() => _error = zh ? '服务暂未就绪，请稍后重试' : 'Service unavailable, please try again'); return; }
     final email = _emailCtrl.text.trim(), pass = _passCtrl.text;
-    if (email.isEmpty || !email.contains('@')) { setState(() => _error = zh ? '请输入有效的邮箱地址' : 'Enter a valid email'); return; }
+    if (_mode == _AuthMode.login) {
+      if (email.length < 3 || email.contains(' ')) {
+        setState(() => _error = zh ? '请输入邮箱或团队工号' : 'Enter your email or team username');
+        return;
+      }
+    } else if (email.isEmpty || !email.contains('@')) {
+      setState(() => _error = zh ? '请输入有效的邮箱地址' : 'Enter a valid email');
+      return;
+    }
     setState(() { _busy = true; _error = null; _notice = null; });
     try {
       if (_mode == _AuthMode.forgot) {
@@ -151,7 +159,8 @@ class _DxAuthScreenState extends State<DxAuthScreen> {
                         style: DxType.body(c.inkSoft).copyWith(shadows: c.isLight ? null : const [Shadow(color: Color(0x4D0B0E17), blurRadius: 8, offset: Offset(0, 1))]),
                       ),
                       const SizedBox(height: 22),
-                      _frostField(c, _emailCtrl, zh ? '邮箱地址' : 'Email address', keyboard: TextInputType.emailAddress,
+                      _frostField(c, _emailCtrl, _mode == _AuthMode.login ? (zh ? '邮箱或团队工号' : 'Email or team username') : (zh ? '邮箱地址' : 'Email address'),
+                          keyboard: _mode == _AuthMode.login ? TextInputType.text : TextInputType.emailAddress,
                           action: _mode == _AuthMode.forgot ? TextInputAction.done : TextInputAction.next, onSubmitted: _mode == _AuthMode.forgot ? (_) => _submit() : null),
                       if (_mode == _AuthMode.register) ...[
                         const SizedBox(height: 10), _frostField(c, _nameCtrl, zh ? '昵称（选填）' : 'Display name (optional)', action: TextInputAction.next),

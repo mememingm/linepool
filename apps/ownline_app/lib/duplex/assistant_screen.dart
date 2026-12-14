@@ -1041,6 +1041,7 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   final _directCtrl = TextEditingController();
   bool _varyWording = true;
   bool _draftingBatch = false;
+  bool _cancelDrafting = false;
   bool _polishingDirect = false;
   int _draftDoneCount = 0;
   int _draftTotalCount = 0;
@@ -1050,9 +1051,11 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   String? _mediaName, _mediaType, _mediaBase64;
   int _mediaDurationSec = 0;
   bool _recordingVoice = false;
+  bool _voiceRecBusy = false;
   bool _playingVoice = false;
   int _recordSec = 0;
   Timer? _recordTimer;
+  void Function(String)? _voicePlayDoneCb;
 
   // Step 3: Review & server-side cloud send queue
   final List<_BatchDraftItem> _reviewItems = [];
@@ -1083,8 +1086,13 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
 
   @override
   void dispose() {
+    _cancelDrafting = true;
     _queueTimer?.cancel();
     _recordTimer?.cancel();
+    if (_voicePlayDoneCb != null) {
+      Native.removeVoicePlayDoneListener(_voicePlayDoneCb!);
+      _voicePlayDoneCb = null;
+    }
     if (_recordingVoice) unawaited(Native.cancelVoiceRecord());
     if (_playingVoice) unawaited(Native.stopVoicePlay());
     _pasteCtrl.dispose();
@@ -1217,62 +1225,72 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   }
 
   Future<void> _toggleRecordVoice() async {
+    if (_voiceRecBusy) return;
+    _voiceRecBusy = true;
     final zh = widget.store.zh;
     final line = _batchLine;
-    if (!_recordingVoice) {
-      if (line != null && !line.canMmsVoice) {
-        DxToast.show(zh ? '当前档位暂不支持语音彩信，请先升级至语音彩信或全能档' : 'Upgrade to Voice MMS tier or above to record voice');
-        return;
+    try {
+      if (!_recordingVoice) {
+        if (line != null && !line.canMmsVoice) {
+          DxToast.show(zh ? '当前档位暂不支持语音彩信，请先升级至语音彩信或全能档' : 'Upgrade to Voice MMS tier or above to record voice');
+          return;
+        }
+        final okMic = await Native.askMic();
+        if (!mounted) return;
+        if (!okMic) {
+          DxToast.show(zh ? '请授予麦克风权限后再录制语音' : 'Microphone permission required');
+          return;
+        }
+        if (_playingVoice) {
+          unawaited(Native.stopVoicePlay());
+          _playingVoice = false;
+        }
+        final started = await Native.startVoiceRecord();
+        if (!mounted) {
+          if (started) unawaited(Native.cancelVoiceRecord());
+          return;
+        }
+        if (!started) {
+          DxToast.show(zh ? '无法启动录音，请稍后重试' : 'Could not start recording');
+          return;
+        }
+        HapticFeedback.mediumImpact();
+        setState(() {
+          _recordingVoice = true;
+          _recordSec = 0;
+        });
+        _recordTimer?.cancel();
+        _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (!mounted || !_recordingVoice) return;
+          setState(() => _recordSec++);
+          if (_recordSec >= 59) unawaited(_toggleRecordVoice());
+        });
+      } else {
+        _recordTimer?.cancel();
+        _recordTimer = null;
+        final recordedSec = _recordSec;
+        setState(() => _recordingVoice = false);
+        final res = await Native.stopVoiceRecord();
+        if (!mounted) return;
+        if (res == null) {
+          DxToast.show(zh ? '录音时间太短，已取消' : 'Recording too short');
+          return;
+        }
+        final b64 = res['base64'] as String?;
+        if (b64 == null || b64.isEmpty) return;
+        HapticFeedback.lightImpact();
+        setState(() {
+          _mediaKind = 'audio';
+          _mediaName = (res['fileName'] as String?) ?? 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+          _mediaType = (res['contentType'] as String?) ?? 'audio/mp4';
+          _mediaBase64 = b64;
+          _mediaBytes = base64Decode(b64);
+          _mediaDurationSec = ((res['durationSec'] as num?)?.toInt() ?? recordedSec).clamp(1, 60);
+          _playingVoice = false;
+        });
       }
-      final okMic = await Native.askMic();
-      if (!mounted) return;
-      if (!okMic) {
-        DxToast.show(zh ? '请授予麦克风权限后再录制语音' : 'Microphone permission required');
-        return;
-      }
-      if (_playingVoice) {
-        unawaited(Native.stopVoicePlay());
-        _playingVoice = false;
-      }
-      final started = await Native.startVoiceRecord();
-      if (!mounted) return;
-      if (!started) {
-        DxToast.show(zh ? '无法启动录音，请稍后重试' : 'Could not start recording');
-        return;
-      }
-      HapticFeedback.mediumImpact();
-      setState(() {
-        _recordingVoice = true;
-        _recordSec = 0;
-      });
-      _recordTimer?.cancel();
-      _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (!mounted || !_recordingVoice) return;
-        setState(() => _recordSec++);
-        if (_recordSec >= 59) unawaited(_toggleRecordVoice());
-      });
-    } else {
-      _recordTimer?.cancel();
-      _recordTimer = null;
-      final res = await Native.stopVoiceRecord();
-      if (!mounted) return;
-      setState(() => _recordingVoice = false);
-      if (res == null) {
-        DxToast.show(zh ? '录音时间太短，已取消' : 'Recording too short');
-        return;
-      }
-      final b64 = res['base64'] as String?;
-      if (b64 == null || b64.isEmpty) return;
-      HapticFeedback.lightImpact();
-      setState(() {
-        _mediaKind = 'audio';
-        _mediaName = (res['fileName'] as String?) ?? 'voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
-        _mediaType = (res['contentType'] as String?) ?? 'audio/mp4';
-        _mediaBase64 = b64;
-        _mediaBytes = base64Decode(b64);
-        _mediaDurationSec = ((res['durationSec'] as num?)?.toInt() ?? _recordSec).clamp(1, 60);
-        _playingVoice = false;
-      });
+    } finally {
+      _voiceRecBusy = false;
     }
   }
 
@@ -1284,12 +1302,20 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
       if (mounted) setState(() => _playingVoice = false);
       return;
     }
-    Native.setVoicePlayDoneListener((id) {
+    if (_voicePlayDoneCb != null) {
+      Native.removeVoicePlayDoneListener(_voicePlayDoneCb!);
+    }
+    _voicePlayDoneCb = (id) {
       if (id == '__batch_voice__' && mounted) setState(() => _playingVoice = false);
-    });
+    };
+    Native.addVoicePlayDoneListener(_voicePlayDoneCb!);
     final ext = (_mediaName?.contains('.') == true) ? _mediaName!.split('.').last.toLowerCase() : 'm4a';
     final ok = await Native.playVoiceBase64(id: '__batch_voice__', base64: _mediaBase64!, ext: ext);
-    if (mounted) setState(() => _playingVoice = ok);
+    if (!mounted) {
+      if (ok) unawaited(Native.stopVoicePlay());
+      return;
+    }
+    setState(() => _playingVoice = ok);
   }
 
   Future<void> _pickVideo() async {
@@ -1401,12 +1427,14 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
     _clearReviewItems();
     setState(() {
       _draftingBatch = true;
+      _cancelDrafting = false;
       _draftDoneCount = 0;
       _draftTotalCount = targets.length;
     });
 
     const tones = ['NATURAL', 'POLITE', 'BRIEF'];
     for (int i = 0; i < targets.length; i++) {
+      if (!mounted || _cancelDrafting) break;
       final target = targets[i];
       final tone = _varyWording ? tones[i % tones.length] : 'NATURAL';
       String draftText = intent;
@@ -1418,16 +1446,24 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
       } catch (_) {
         backZh = zh ? 'AI 生成暂忙，请手动核对或修改正文' : 'AI busy — edit message manually';
       }
-      if (!mounted) return;
+      if (!mounted || _cancelDrafting) break;
       _reviewItems.add(_BatchDraftItem(target: target, ctrl: TextEditingController(text: draftText), backZh: backZh, approved: true));
       setState(() => _draftDoneCount = i + 1);
     }
 
     if (mounted) {
-      setState(() {
-        _draftingBatch = false;
-        _step = 2;
-      });
+      if (_cancelDrafting) {
+        _clearReviewItems();
+        setState(() {
+          _draftingBatch = false;
+          _cancelDrafting = false;
+        });
+      } else {
+        setState(() {
+          _draftingBatch = false;
+          _step = 2;
+        });
+      }
     }
   }
 
@@ -1523,7 +1559,12 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
   }
 
   void _onBack() {
-    if (_draftingBatch || _uploadingMms) return;
+    if (_uploadingMms) return;
+    if (_draftingBatch) {
+      HapticFeedback.selectionClick();
+      setState(() => _cancelDrafting = true);
+      return;
+    }
     FocusScope.of(context).unfocus();
     HapticFeedback.selectionClick();
     if (_step == 0 || _sendingStarted) {
@@ -2128,12 +2169,20 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
       );
     }
     if (_step == 1) {
-      final label = _draftingBatch
-          ? (zh ? '小鸟正在起草 ($_draftDoneCount/$_draftTotalCount)…' : 'Drafting ($_draftDoneCount/$_draftTotalCount)…')
-          : (_contentMode == 0
-              ? (zh ? '生成待审核清单 ($targetCount 人)' : 'Generate Drafts ($targetCount)')
-              : (zh ? '下一步 · 核对发送 ($targetCount 人)' : 'Review Batch ($targetCount)'));
-      return dxPillBtn(c, onTap: _draftingBatch ? null : _proceedFromStep2, opacity: _draftingBatch ? 0.65 : 1.0, label: label);
+      if (_draftingBatch) {
+        return dxPillBtn(
+          c,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            setState(() => _cancelDrafting = true);
+          },
+          label: zh ? '停止起草 ($_draftDoneCount/$_draftTotalCount)' : 'Stop Drafting ($_draftDoneCount/$_draftTotalCount)',
+        );
+      }
+      final label = _contentMode == 0
+          ? (zh ? '生成待审核清单 ($targetCount 人)' : 'Generate Drafts ($targetCount)')
+          : (zh ? '下一步 · 核对发送 ($targetCount 人)' : 'Review Batch ($targetCount)');
+      return dxPillBtn(c, onTap: _proceedFromStep2, label: label);
     }
     if (_sendingStarted) {
       return dxPillBtn(

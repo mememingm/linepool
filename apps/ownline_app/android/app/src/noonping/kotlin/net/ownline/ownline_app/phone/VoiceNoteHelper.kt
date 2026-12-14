@@ -28,10 +28,12 @@ internal object VoiceNoteHelper {
     fun startRecording(context: Context): Boolean = synchronized(lock) {
         stopPlaybackLocked()
         cancelRecordingLocked()
+        var out: File? = null
+        var mr: MediaRecorder? = null
         try {
-            val out = File(context.cacheDir, "noonping_voice_rec_${System.currentTimeMillis()}.m4a")
+            out = File(context.cacheDir, "noonping_voice_rec_${System.currentTimeMillis()}.m4a")
             @Suppress("DEPRECATION")
-            val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
+            mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
             mr.setAudioSource(MediaRecorder.AudioSource.MIC)
             mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
@@ -48,6 +50,10 @@ internal object VoiceNoteHelper {
             recordStartedAtMs = System.currentTimeMillis()
             true
         } catch (_: Exception) {
+            if (recorder == null) {
+                runCatching { mr?.release() }
+                runCatching { out?.delete() }
+            }
             cancelRecordingLocked()
             false
         }
@@ -121,13 +127,15 @@ internal object VoiceNoteHelper {
     fun playBase64(context: Context, id: String, base64: String, ext: String, onFinished: () -> Unit): Boolean =
         synchronized(lock) {
             stopPlaybackLocked()
+            var tmp: File? = null
+            var mp: MediaPlayer? = null
             try {
                 val data = Base64.decode(base64, Base64.DEFAULT)
                 if (data.isEmpty() || data.size > 10 * 1024 * 1024) return false
                 val safeExt = ext.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "").ifEmpty { "m4a" }
-                val tmp = File(context.cacheDir, "noonping_voice_play_${System.currentTimeMillis()}.$safeExt")
+                tmp = File(context.cacheDir, "noonping_voice_play_${System.currentTimeMillis()}.$safeExt")
                 tmp.writeBytes(data)
-                val mp = MediaPlayer().apply {
+                mp = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -156,6 +164,10 @@ internal object VoiceNoteHelper {
                 playFile = tmp
                 true
             } catch (_: Exception) {
+                if (player == null) {
+                    runCatching { mp?.release() }
+                    runCatching { tmp?.delete() }
+                }
                 stopPlaybackLocked()
                 false
             }

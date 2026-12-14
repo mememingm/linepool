@@ -496,21 +496,23 @@ Future<void> showDxLineSwitcherMorph(BuildContext context, DxStore store, DxColo
             ]),
           ),
         ),
-        Container(height: 1, margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 10), color: c.divider),
-        DxPress(
-          scale: 0.985,
-          onTap: () { HapticFeedback.selectionClick(); Navigator.pop(ctx); showDxBuyLineSheet(context, store, c); },
-          child: SizedBox(
-            height: 44,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 18, color: c.ink), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.sub(c.ink, semi: true))]),
-                Text(l.fromPriceMonthly, style: DxType.meta(c.inkMuted, mono: true)),
-              ]),
+        if (!store.isTeamMember) ...[
+          Container(height: 1, margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 10), color: c.divider),
+          DxPress(
+            scale: 0.985,
+            onTap: () { HapticFeedback.selectionClick(); Navigator.pop(ctx); showDxBuyLineSheet(context, store, c); },
+            child: SizedBox(
+              height: 44,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+                  Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_rounded, size: 18, color: c.ink), const SizedBox(width: 8), Text(l.addNewLine, style: DxType.sub(c.ink, semi: true))]),
+                  Text(l.fromPriceMonthly, style: DxType.meta(c.inkMuted, mono: true)),
+                ]),
+              ),
             ),
           ),
-        ),
+        ],
       ]),
     ),
   );
@@ -551,8 +553,13 @@ String _dxAreaLabel(DxAreaStockDto a, {required bool zh}) {
 // 4-Step Real Number Purchase Flow (Manus Full-Page Slide Route)
 // ============================================================================
 
-Future<void> showDxBuyLineSheet(BuildContext context, DxStore store, DxColors c) =>
-    Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxBuyLineWizard(store: store, colors: c)));
+Future<void> showDxBuyLineSheet(BuildContext context, DxStore store, DxColors c) {
+  if (store.isTeamMember) {
+    DxToast.show(store.zh ? '团队账号由管理员统一分配号码' : 'Lines are assigned by your team administrator');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxBuyLineWizard(store: store, colors: c)));
+}
 
 class _DxBuyLineWizard extends StatefulWidget {
   const _DxBuyLineWizard({required this.store, required this.colors});
@@ -983,8 +990,13 @@ class _DxBuyLineWizardState extends State<_DxBuyLineWizard> {
 // Renewal Route & Orders / Wallet Ledger Page (Manus Full-Page Slide Route)
 // ============================================================================
 
-Future<void> showDxRenewSheet(BuildContext context, DxStore store, DxColors c, DxLine line) =>
-    Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: store, line: line)));
+Future<void> showDxRenewSheet(BuildContext context, DxStore store, DxColors c, DxLine line) {
+  if (store.isTeamMember) {
+    DxToast.show(store.zh ? '团队号码档位由管理员在后台统一配置' : 'Line tiers are managed by your team administrator');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => DxRenewLineScreen(store: store, line: line)));
+}
 
 Future<void> showDxOrdersMorph(BuildContext context, DxStore store, DxColors c, Widget closedButton) =>
     Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxOrdersPage(store: store, colors: c)));
@@ -1077,8 +1089,13 @@ Widget _ledgerRow(DxColors c, String title, String sub, String amt, {bool titleM
 // Live USDT TRC-20 & Stripe Card Top-Up (Manus Full-Page Slide Route)
 // ============================================================================
 
-Future<void> showDxTopupMorph(BuildContext context, DxStore store, DxColors c, Widget closedButton) =>
-    Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxTopupSheet(store: store, colors: c)));
+Future<void> showDxTopupMorph(BuildContext context, DxStore store, DxColors c, Widget closedButton) {
+  if (store.isTeamMember) {
+    DxToast.show(store.zh ? '团队账号无需个人充值' : 'Team accounts do not require personal top-ups');
+    return Future.value();
+  }
+  return Navigator.of(context).push<void>(DxSlideRoute<void>(builder: (_) => _DxTopupSheet(store: store, colors: c)));
+}
 
 class _DxTopupSheet extends StatefulWidget {
   const _DxTopupSheet({required this.store, required this.colors});

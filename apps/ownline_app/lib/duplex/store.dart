@@ -240,6 +240,8 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   String get userDisplayName => user?.displayName ?? '';
   String get userEmail => user?.email ?? '';
   String get userPublicNo => user?.publicNo ?? '';
+  bool get isTeamMember => user?.isTeamMember == true;
+  String get teamName => (user?.teamName ?? '').trim();
   bool get _hasInboxBadge => lines.any((ln) => ln.threads.any((t) => t.unread) || (ln.otp != null && !ln.otp!.copied));
   bool get _hasExpiringLine => lines.any((ln) => ln.isExpiring);
 
@@ -438,10 +440,12 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> _authenticate(Future<DxUserDto> Function() request) async {
     if (!api.isConfigured) throw DxApiError(0, 'NOT_CONFIGURED', 'Server address is not configured');
     await api.clearSession(revoke: false); await _clearLiveCache(); _clearFingerprints(); _clearAiSessionCaches();
+    leasesVerified = false;
+    lines.clear();
     final me = await request();
     if (_disposed) return;
-    _applyUser(me); offline = false; lastError = null; _emit(all: true);
-    await refreshAll();
+    _applyUser(me); offline = false; lastError = null; syncing = true; _emit(all: true);
+    await refreshAll(skipMe: true);
     if (!_disposed) _startPolling();
   }
 
@@ -494,53 +498,82 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     return fut;
   }
 
+  Future<({bool expired, DxUserDto? user})> _fetchMeQuietly() async {
+    try {
+      final u = await api.me();
+      return (expired: u == null, user: u);
+    } catch (_) {
+      return (expired: false, user: null);
+    }
+  }
+
+  void _syncAccountInBackground(Object scope, {required bool skipMe}) {
+    final skipRetailFinance = isTeamMember;
+    if (skipMe && skipRetailFinance) return;
+    unawaited(Future.wait<dynamic>([
+      skipMe ? Future<({bool expired, DxUserDto? user})>.value((expired: false, user: null)) : _fetchMeQuietly(),
+      skipRetailFinance ? Future<(List<DxOrderDto>, String?)?>.value(null) : api.orders().then<(List<DxOrderDto>, String?)?>((o) => o, onError: (_) => null),
+      skipRetailFinance ? Future<DxPointsPageDto?>.value(null) : api.points().then<DxPointsPageDto?>((p) => p, onError: (_) => null),
+    ]).then((res) async {
+      if (_disposed || scope != api.session) return;
+      var walletDirty = false, shellDirty = false;
+      if (!skipMe) {
+        final meRes = res[0] as ({bool expired, DxUserDto? user});
+        if (meRes.expired) { await _handleSessionExpired(); return; }
+        if (meRes.user case final DxUserDto me when _applyUser(me)) { walletDirty = true; shellDirty = true; }
+      }
+      if (res[2] case final DxPointsPageDto p when _applyPoints(p)) walletDirty = true;
+      if (res[1] case final (List<DxOrderDto>, String?) o when _applyOrders(o.$1)) walletDirty = true;
+      if (walletDirty || shellDirty) _emit(wallet: walletDirty, shell: shellDirty, legacy: false);
+    }));
+  }
+
   Future<void> _runRefreshAll({required bool quiet, required bool forceAccount, required bool skipMe}) async {
     if (user == null) return;
     final scope = api.session, prevBadge = _hasInboxBadge, prevExpiring = _hasExpiringLine, prevOffline = offline, prevErr = lastError;
-    var shellDirty = false, inboxDirty = false, linesDirty = false, walletDirty = false, threadDirty = false, wasSyncing = false;
+    var shellDirty = false, inboxDirty = false, linesDirty = false, threadDirty = false, wasSyncing = false;
     final needAccount = !quiet || forceAccount || _lastAccountFetchAt == null ||
         DateTime.now().difference(_lastAccountFetchAt!) >= const Duration(seconds: 60);
 
     if (!quiet && !syncing) { syncing = wasSyncing = true; _emit(inbox: true, lines: true, legacy: false); }
+    // Keep non-inbox account data (orders, points, redundant /me) off the critical login-to-messages path.
+    if (needAccount) {
+      _lastAccountFetchAt = DateTime.now();
+      _syncAccountInBackground(scope, skipMe: skipMe);
+    }
     try {
       final cachedActiveId = activeLineOrNull?.id;
+      final cachedFirstSync = cachedActiveId != null && !_lineThreadsSynced.contains(cachedActiveId);
       final results = await Future.wait<dynamic>([
-        (needAccount && !skipMe) ? api.me() : Future<DxUserDto?>.value(user),
         api.leases(),
-        needAccount ? api.orders().then<(List<DxOrderDto>, String?)?>((o) => o, onError: (_) => null) : Future<(List<DxOrderDto>, String?)?>.value(null),
-        needAccount ? api.points().then<DxPointsPageDto?>((p) => p, onError: (_) => null) : Future<DxPointsPageDto?>.value(null),
         if (cachedActiveId != null)
-          api.threads(cachedActiveId).then<DxThreadsResponseDto?>((t) => t, onError: (_) => null)
+          api.threads(cachedActiveId, limit: cachedFirstSync ? 100 : 1000).then<DxThreadsResponseDto?>((t) => t, onError: (_) => null)
         else
           Future<DxThreadsResponseDto?>.value(null),
       ]);
       if (_disposed || scope != api.session) return;
 
-      if (needAccount) {
-        _lastAccountFetchAt = DateTime.now();
-        if (!skipMe) {
-          final me = results[0] as DxUserDto?;
-          if (me == null) { await _handleSessionExpired(); return; }
-          if (_applyUser(me)) walletDirty = true;
-        }
-        if (results[3] case final DxPointsPageDto p when _applyPoints(p)) walletDirty = true;
-        if (results[2] case final (List<DxOrderDto>, String?) o when _applyOrders(o.$1)) walletDirty = true;
-      }
-
-      final leaseDtos = results[1] as List<DxLeaseDto>, changedLeaseIds = <String>{};
+      final leaseDtos = results[0] as List<DxLeaseDto>, changedLeaseIds = <String>{};
       for (final d in leaseDtos) {
         final sig = '${d.messageCount}:${d.unread}';
         if (_lastLeaseMsgSig[d.id] != sig) { _lastLeaseMsgSig[d.id] = sig; changedLeaseIds.add(d.id); }
       }
-      if (!leasesVerified) {
+      final wasUnverified = !leasesVerified;
+      if (wasUnverified) {
         leasesVerified = true;
         linesDirty = true;
       }
-      if (_mergeLeases(leaseDtos)) {
+      final leasesChanged = _mergeLeases(leaseDtos);
+      if (leasesChanged) {
         _scheduleCacheWrite(leasesJson: jsonEncode([for (final l in leaseDtos) l.raw]));
         linesDirty = inboxDirty = threadDirty = true;
       }
-      final prefetchedThreads = results[4] as DxThreadsResponseDto?;
+      // Paint verified line headers immediately instead of holding the UI until threads & inbound finish.
+      if (wasUnverified || leasesChanged) {
+        _emit(shell: true, inbox: true, lines: true, thread: threadDirty);
+        shellDirty = inboxDirty = linesDirty = threadDirty = false;
+      }
+      final prefetchedThreads = results[1] as DxThreadsResponseDto?;
       if (activeLineOrNull case final current?) {
         final r = await _syncLineMessages(
           current,
@@ -548,6 +581,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
           leaseCountChanged: changedLeaseIds.contains(current.id),
           forceSync: !quiet,
           prefetchedThreads: current.id == cachedActiveId ? prefetchedThreads : null,
+          prefetchedWasFast: current.id == cachedActiveId && cachedFirstSync,
         );
         if (r.inboxChanged) inboxDirty = true;
         if (r.threadChanged) threadDirty = true;
@@ -561,8 +595,8 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
         final syncingCleared = syncing || wasSyncing; syncing = false;
         if (_hasInboxBadge != prevBadge || _hasExpiringLine != prevExpiring || offline != prevOffline || lastError != prevErr) shellDirty = true;
         if (syncingCleared) inboxDirty = linesDirty = true;
-        if (shellDirty || inboxDirty || linesDirty || walletDirty || threadDirty) {
-          _emit(shell: shellDirty, inbox: inboxDirty, lines: linesDirty, wallet: walletDirty, thread: threadDirty);
+        if (shellDirty || inboxDirty || linesDirty || threadDirty) {
+          _emit(shell: shellDirty, inbox: inboxDirty, lines: linesDirty, thread: threadDirty);
         }
         _adjustPollingCadence();
       }
@@ -664,24 +698,88 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     _knownOutboundStatus[id] = mapped;
   }
 
-  Future<({bool inboxChanged, bool threadChanged})> _syncLineMessages(
-    DxLine line, Object scope, {required bool leaseCountChanged, required bool forceSync, DxThreadsResponseDto? prefetchedThreads}
-  ) async {
-    final fetchInbound = forceSync || leaseCountChanged || !_lineInboundSynced.contains(line.id);
-    final results = await Future.wait<dynamic>([
-      prefetchedThreads != null ? Future<DxThreadsResponseDto>.value(prefetchedThreads) : api.threads(line.id),
-      fetchInbound ? api.inboundMessages(line.id, limit: 60) : Future<(List<DxInboundMsgDto>, String?)?>.value(null),
-    ]);
-    if (_disposed || scope != api.session) return (inboxChanged: false, threadChanged: false);
-
-    final threadsResp = results[0] as DxThreadsResponseDto;
-    final inboundList = (results[1] as (List<DxInboundMsgDto>, String?)?)?.$1;
-    final firstThreadsSync = _lineThreadsSynced.add(line.id);
-    if (inboundList != null) _lineInboundSynced.add(line.id);
-
+  bool _applyThreadsResponse(DxLine line, DxThreadsResponseDto threadsResp) {
     final threadsFp = _fp(threadsResp.canSend ? 1 : 0, threadsResp.threads, (s) =>
       '${s.peer}:${s.lastAt.millisecondsSinceEpoch}:${s.lastDirection}:${s.lastStatus}:${s.lastErrorCode}:${s.unread}:${s.stopped ? 1 : 0}:${s.canReply ? 1 : 0}:${s.lastText.length}');
     final threadsChanged = _fpLineThreads[line.id] != threadsFp || (line.threads.isEmpty && threadsResp.threads.isNotEmpty);
+    if (!threadsChanged) return false;
+    _fpLineThreads[line.id] = threadsFp; line.canSendNow = threadsResp.canSend;
+    final existingByPeer = {for (final t in line.threads) t.peer: t}, merged = <DxThread>[];
+    for (final s in threadsResp.threads) {
+      if (!s.canReply && s.lastDirection == 'IN') continue;
+      final prev = existingByPeer.remove(s.peer);
+      final preview = s.lastText.isEmpty ? (zh ? '（历史正文已过保留期）' : '(Expired message)') : s.lastText;
+      final tZh = _formatShortTime(s.lastAt, zh: true), tEn = _formatShortTime(s.lastAt, zh: false);
+      if (prev != null) {
+        prev..timeZh = tZh..timeEn = tEn..lastAt = s.lastAt..lastPreview = preview..lastDirection = s.lastDirection
+            ..lastStatus = s.lastStatus..unread = s.unread > 0..unreadCount = s.unread..stopped = s.stopped..canReply = s.canReply;
+        if (!prev.loadedFull) prev.messages..clear()..add(_summaryMsg(s, preview));
+        merged.add(prev);
+      } else {
+        final label = _contactRemarks[s.peer] ?? dxFormatUsPhone(s.peer);
+        merged.add(DxThread(
+          id: 'peer_${s.peer}', leaseId: line.id, nameZh: label, nameEn: label, peer: s.peer, timeZh: tZh, timeEn: tEn,
+          contextZh: '经由尾号 ${line.tail}', contextEn: 'Via ·${line.tail}', lastAt: s.lastAt, lastPreview: preview,
+          lastDirection: s.lastDirection, lastStatus: s.lastStatus, unread: s.unread > 0, unreadCount: s.unread,
+          stopped: s.stopped, canReply: s.canReply, loadedFull: false, messages: [_summaryMsg(s, preview)],
+        ));
+      }
+    }
+    for (final orphan in existingByPeer.values) {
+      if (orphan.messages.any(_isLocalProtectedMessage)) merged.insert(0, orphan);
+    }
+    line.threads..clear()..addAll(merged);
+    return true;
+  }
+
+  Future<({bool inboxChanged, bool threadChanged})> _syncLineMessages(
+    DxLine line, Object scope, {
+    required bool leaseCountChanged, required bool forceSync,
+    DxThreadsResponseDto? prefetchedThreads, bool prefetchedWasFast = false,
+  }) async {
+    final fetchInbound = forceSync || leaseCountChanged || !_lineInboundSynced.contains(line.id);
+    final isFirstThreads = !_lineThreadsSynced.contains(line.id);
+    final usedFastLimit = prefetchedThreads != null ? prefetchedWasFast : isFirstThreads;
+
+    // Launch threads and inbound concurrently, but render threads immediately without blocking on inbound codes.
+    final threadsFut = prefetchedThreads != null
+        ? Future<DxThreadsResponseDto>.value(prefetchedThreads)
+        : api.threads(line.id, limit: usedFastLimit ? 100 : 1000);
+    final inboundFut = fetchInbound
+        ? api.inboundMessages(line.id, limit: 60).then<((List<DxInboundMsgDto>, String?)?, Object?)>(
+            (v) => (v, null),
+            onError: (Object e) => (null, e),
+          )
+        : Future<((List<DxInboundMsgDto>, String?)?, Object?)>.value((null, null));
+
+    final threadsResp = await threadsFut;
+    if (_disposed || scope != api.session) return (inboxChanged: false, threadChanged: false);
+
+    final firstThreadsSync = _lineThreadsSynced.add(line.id);
+    final threadsChanged = _applyThreadsResponse(line, threadsResp);
+    var emittedEarly = false;
+    if (threadsChanged || firstThreadsSync) {
+      _emit(inbox: true, shell: true);
+      emittedEarly = true;
+    }
+
+    // If the fast first-paint batch hit 100 conversations, silently backfill the rest (up to 1000).
+    if (usedFastLimit && threadsResp.threads.length >= 100) {
+      unawaited(api.threads(line.id, limit: 1000).then((fullResp) {
+        if (_disposed || scope != api.session) return;
+        final liveLine = lineForLease(line.id);
+        if (liveLine != null && _applyThreadsResponse(liveLine, fullResp)) {
+          _emit(inbox: true, shell: true, legacy: false);
+        }
+      }, onError: (_) {}));
+    }
+
+    final (inboundResult, inboundErr) = await inboundFut;
+    if (_disposed || scope != api.session) return (inboxChanged: false, threadChanged: false);
+    if (inboundErr != null) throw inboundErr;
+
+    final inboundList = inboundResult?.$1;
+    if (inboundList != null) _lineInboundSynced.add(line.id);
 
     var inboundChanged = false;
     if (inboundList != null) {
@@ -711,35 +809,6 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    if (threadsChanged) {
-      _fpLineThreads[line.id] = threadsFp; line.canSendNow = threadsResp.canSend;
-      final existingByPeer = {for (final t in line.threads) t.peer: t}, merged = <DxThread>[];
-      for (final s in threadsResp.threads) {
-        if (!s.canReply && s.lastDirection == 'IN') continue;
-        final prev = existingByPeer.remove(s.peer);
-        final preview = s.lastText.isEmpty ? (zh ? '（历史正文已过保留期）' : '(Expired message)') : s.lastText;
-        final tZh = _formatShortTime(s.lastAt, zh: true), tEn = _formatShortTime(s.lastAt, zh: false);
-        if (prev != null) {
-          prev..timeZh = tZh..timeEn = tEn..lastAt = s.lastAt..lastPreview = preview..lastDirection = s.lastDirection
-              ..lastStatus = s.lastStatus..unread = s.unread > 0..unreadCount = s.unread..stopped = s.stopped..canReply = s.canReply;
-          if (!prev.loadedFull) prev.messages..clear()..add(_summaryMsg(s, preview));
-          merged.add(prev);
-        } else {
-          final label = _contactRemarks[s.peer] ?? dxFormatUsPhone(s.peer);
-          merged.add(DxThread(
-            id: 'peer_${s.peer}', leaseId: line.id, nameZh: label, nameEn: label, peer: s.peer, timeZh: tZh, timeEn: tEn,
-            contextZh: '经由尾号 ${line.tail}', contextEn: 'Via ·${line.tail}', lastAt: s.lastAt, lastPreview: preview,
-            lastDirection: s.lastDirection, lastStatus: s.lastStatus, unread: s.unread > 0, unreadCount: s.unread,
-            stopped: s.stopped, canReply: s.canReply, loadedFull: false, messages: [_summaryMsg(s, preview)],
-          ));
-        }
-      }
-      for (final orphan in existingByPeer.values) {
-        if (orphan.messages.any(_isLocalProtectedMessage)) merged.insert(0, orphan);
-      }
-      line.threads..clear()..addAll(merged);
-    }
-
     var threadChanged = false;
     if (_activeOpenThread case (final leaseId, final openPeer) when leaseId == line.id) {
       final openThread = line.threads.where((t) => t.peer == openPeer).firstOrNull;
@@ -754,7 +823,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     if (aiSemiAuto) _scheduleAiPrefetch(line);
-    return (inboxChanged: threadsChanged || inboundChanged || firstThreadsSync, threadChanged: threadChanged);
+    return (inboxChanged: inboundChanged || (!emittedEarly && (threadsChanged || firstThreadsSync)), threadChanged: threadChanged);
   }
 
   bool _threadHasActiveOutbound(DxThread th) {
