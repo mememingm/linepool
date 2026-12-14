@@ -16,13 +16,12 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
   const brand = useSiteBrand();
   const items: { key: NavKey; href: string; label: string }[] = [
     { key: 'home', href: '/', label: L('首页', 'Home') },
-    ...(!brand.isShop ? [{ key: 'otp' as const, href: '/otp', label: L('一次性接码', 'One-time codes') }] : []),
-    { key: 'buy', href: '/buy', label: brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'Long-term numbers') },
+    { key: 'buy', href: '/buy', label: brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'US Numbers') },
     ...(!brand.isShop ? [
-      { key: 'status' as const, href: '/status', label: L('实时状态', 'Live status') },
+      { key: 'status' as const, href: '/status', label: L('线路状态', 'Line status') },
       { key: 'app' as const, href: '/#app', label: L('下载 App', 'Get the app') },
       { key: 'plans' as const, href: '/#plans', label: L('价格明细', 'Pricing') },
-      { key: 'help' as const, href: '/#help', label: L('收不到怎么办', 'Codes not arriving?') },
+      { key: 'help' as const, href: '/#help', label: L('使用帮助', 'SMS help') },
     ] : []),
     { key: 'faq', href: '/#faq', label: L('常见问题', 'FAQ') },
   ];
@@ -92,11 +91,14 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
       <div className="ol-foot-main">
         <div className="ol-foot-brand"><b>{brand.isShop ? brand.name : 'OwnLine'}</b>
           {brand.isShop ? <p>{L('联系店主', 'Contact the shop owner')}：{brand.shop?.contact || L('店主暂未填写联系方式。', 'The owner has not added contact details yet.')}</p>
-            : <p>{L('美国专属号码，只收不发。', 'Private US numbers, receive-only.')}</p>}
+            : <>
+              <p>{L('美国实体手机卡长期专属号码服务，只收不发。', 'Dedicated US mobile SIM number rentals, receive-only.')}</p>
+              <p>{L('OwnLine 是 ', 'OwnLine is a product owned and operated by ')}<a href="https://wsetripa.com/" target="_blank" rel="noreferrer">Westripa, LLC</a>{L(' 旗下产品。', '.')}</p>
+            </>}
           {brand.isShop && brand.shop?.footer && <p>{brand.shop.footer}</p>}
         </div>
         <nav className="ol-foot-cols" aria-label={L('页脚导航', 'Footer')}>
-          <div><h4>{L('产品', 'Product')}</h4>{!brand.isShop && <a href="/otp">{L('一次性接码', 'One-time codes')}</a>}<a href="/buy">{brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'Long-term numbers')}</a>{!brand.isShop && <a href="/status">{L('实时状态', 'Live status')}</a>}{!brand.isShop && <a href="/get">{L('下载 App', 'Get the app')}</a>}<a href="/#plans">{L('价格', 'Pricing')}</a><a href="/#help">{L('收不到怎么办', 'Codes not arriving?')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a><SupportLink /></div>
+          <div><h4>{L('产品', 'Product')}</h4><a href="/buy">{brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'US Numbers')}</a>{!brand.isShop && <a href="/status">{L('线路状态', 'Line status')}</a>}{!brand.isShop && <a href="/get">{L('下载 App', 'Get the app')}</a>}<a href="/#plans">{L('价格', 'Pricing')}</a><a href="/#help">{L('使用帮助', 'SMS help')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a><SupportLink /></div>
           <div><h4>{L('账户', 'Account')}</h4><a href="/login">{L('登录', 'Sign in')}</a><a href="/register">{L('注册', 'Sign up')}</a><a href="/app">{L('我的号码', 'My numbers')}</a></div>
           {!brand.isShop && <div>
             <h4>{L('条款与合规', 'Legal')}</h4>
@@ -106,14 +108,14 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
             <a href="/terms#compliance">{L('合规使用声明', 'Acceptable Use')}</a>
           </div>}
           {!brand.isShop && <div>
-            <h4>{L('合作', 'Partners')}</h4>
+            <h4>{L('公司与合作', 'Company')}</h4>
+            <a href="https://wsetripa.com/" target="_blank" rel="noreferrer">{L('Westripa, LLC 官网', 'Westripa, LLC')}</a>
             <a href="/agent">{L('代理入口', 'Agent console')}</a>
-            <a href="https://westripa.com/" target="_blank" rel="noreferrer">{L('公司官网', 'Company website')}</a>
           </div>}
         </nav>
       </div>
-      <div className="ol-foot-base"><span>© {new Date().getFullYear()} {brand.isShop ? brand.name : 'OwnLine'}</span>
-        <span>{brand.isShop ? L('余额由店主充值，本店不在线收款', 'Balance is topped up by the owner; no online payments') : L('只收不发 · 美元计价 · 仅限合法业务验证，严禁欺诈与滥用', 'Receive-only · Priced in USD · Lawful verification only, no fraud or abuse')}</span></div>
+      <div className="ol-foot-base"><span>© {new Date().getFullYear()} {brand.isShop ? brand.name : 'OwnLine · Operated by Westripa, LLC'}</span>
+        <span>{brand.isShop ? L('余额由店主充值，本店不在线收款', 'Balance is topped up by the owner; no online payments') : L('只收不发 · 美元计价 · 仅限合法个人与企业通信，严禁欺诈与滥用', 'Receive-only · Priced in USD · Lawful personal & business communication only')}</span></div>
     </footer>
   </div>;
 }

@@ -112,8 +112,9 @@ class _RollingTextState extends State<RollingText> with SingleTickerProviderStat
               final end = math.min(1.0, start + widget.duration.inMicroseconds / total);
               final t = const Cubic(.15, .85, .25, 1).transform(((_c.value - start) / (end - start)).clamp(0.0, 1.0));
               final n = _strips[i].length - 1;
-              // A window one digit tall over a column of digits that slides up; sized by the digit itself.
-              return ClipRect(
+              // A window one digit tall over a column of digits that slides up; soft vertical edge fade while rolling.
+              final rolling = t > 0 && t < 1;
+              Widget digit = ClipRect(
                 child: Align(
                   alignment: Alignment.topCenter,
                   heightFactor: 1 / (n + 1),
@@ -123,6 +124,19 @@ class _RollingTextState extends State<RollingText> with SingleTickerProviderStat
                   ),
                 ),
               );
+              if (rolling) {
+                digit = ShaderMask(
+                  blendMode: BlendMode.dstIn,
+                  shaderCallback: (r) => const LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0x00FFFFFF), Colors.white, Colors.white, Color(0x00FFFFFF)],
+                    stops: [0.0, 0.18, 0.82, 1.0],
+                  ).createShader(r),
+                  child: digit,
+                );
+              }
+              return digit;
             }),
       ]),
     );

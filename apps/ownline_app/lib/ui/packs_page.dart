@@ -791,14 +791,33 @@ class _PackPainter extends CustomPainter {
       c.drawRect(Rect.fromLTWH(x, s.height - 13, 2, 13), a);
       c.drawRect(Rect.fromLTWH(x + 2, s.height - 13, 2, 13), b);
     }
+    // Clean foil perforation line + side V-notches centered at tearY (no straddling color emoji).
     final dash = Paint()
-      ..color = C.onInkMuted
-      ..strokeWidth = 1.5;
-    for (var x = 22.0; x < s.width - 8; x += 7) {
-      c.drawLine(Offset(x, tearY), Offset(x + 3.5, tearY), dash);
+      ..color = const Color(0xCCFFFFFF)
+      ..strokeWidth = 1.35
+      ..strokeCap = StrokeCap.round;
+    for (var x = 14.0; x < s.width - 14; x += 8) {
+      c.drawLine(Offset(x, tearY - 0.5), Offset(math.min(x + 3.6, s.width - 14), tearY - 0.5), dash);
     }
-    final tp = TextPainter(text: const TextSpan(text: '✂', style: TextStyle(fontSize: 13, color: Color(0xFFFFFFFF))), textDirection: TextDirection.ltr)..layout();
-    tp.paint(c, Offset(6, tearY - tp.height / 2));
+    // Subtle dark groove just under the perforation so the crease reads as embossed foil.
+    final groove = Paint()
+      ..color = const Color(0x33000000)
+      ..strokeWidth = 1;
+    c.drawLine(Offset(10, tearY + 1.0), Offset(s.width - 10, tearY + 1.0), groove);
+    // Tiny foil tear-notches on left and right edges.
+    final notch = Paint()..color = const Color(0xA6000000);
+    final leftNotch = Path()
+      ..moveTo(0, tearY - 4.5)
+      ..lineTo(5.5, tearY)
+      ..lineTo(0, tearY + 4.5)
+      ..close();
+    final rightNotch = Path()
+      ..moveTo(s.width, tearY - 4.5)
+      ..lineTo(s.width - 5.5, tearY)
+      ..lineTo(s.width, tearY + 4.5)
+      ..close();
+    c.drawPath(leftNotch, notch);
+    c.drawPath(rightNotch, notch);
   }
 
   @override

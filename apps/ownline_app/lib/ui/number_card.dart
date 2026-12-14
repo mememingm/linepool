@@ -155,7 +155,7 @@ class NumberCard extends StatelessWidget {
           Row(children: [
             Text('+1  ', style: numStyle.copyWith(color: ink.withValues(alpha: .6))),
             if (face.rollNumber)
-              RollingText(numText, style: numStyle, delay: const Duration(milliseconds: 500))
+              RollingText(numText, style: numStyle, delay: const Duration(milliseconds: 120), stagger: const Duration(milliseconds: 38), duration: const Duration(milliseconds: 680))
             else if (eclipse)
               _GoldSheen(child: Text(numText, style: numStyle))
             else
@@ -332,9 +332,75 @@ class _PatternBack extends StatelessWidget {
       );
 }
 
-/// Back used during the pack reveal (logo on a dark weave).
+/// Back used during the pack reveal (metallic dark weave with hairline frame and centered emblem).
 class RevealBack extends StatelessWidget {
-  const RevealBack({super.key});
+  const RevealBack({super.key, this.accent = const Color(0xFF9EC5FF)});
+  final Color accent;
   @override
-  Widget build(BuildContext context) => const _PatternBack();
+  Widget build(BuildContext context) => DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF1A1B22), Color(0xFF0E0F14), Color(0xFF171820)],
+            stops: [0, .52, 1],
+          ),
+        ),
+        child: Stack(children: [
+          Positioned.fill(child: CustomPaint(painter: _RevealBackPainter(accent))),
+          const Center(child: Logo(size: 62, mono: true)),
+        ]),
+      );
+}
+
+class _RevealBackPainter extends CustomPainter {
+  const _RevealBackPainter(this.accent);
+  final Color accent;
+
+  @override
+  void paint(Canvas c, Size s) {
+    final r = Offset.zero & s;
+    // Fine diagonal guilloché micro-lines.
+    final weave = Paint()
+      ..color = const Color(0x0DFFFFFF)
+      ..strokeWidth = 1;
+    c.save();
+    c.clipRect(r);
+    for (var x = -s.height; x < s.width + s.height; x += 10) {
+      c.drawLine(Offset(x, 0), Offset(x + s.height * .65, s.height), weave);
+    }
+    c.restore();
+    // Soft ambient accent vignette behind the emblem.
+    c.drawRect(
+      r,
+      Paint()
+        ..shader = RadialGradient(
+          radius: .75,
+          colors: [accent.withValues(alpha: .16), accent.withValues(alpha: 0)],
+        ).createShader(r),
+    );
+    // Hairline metallic inner frame.
+    c.drawRRect(
+      RRect.fromRectAndRadius(r.deflate(10), const Radius.circular(16)),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = accent.withValues(alpha: .28),
+    );
+    // Outer edge specular catchlight.
+    c.drawRRect(
+      RRect.fromRectAndRadius(r.deflate(.75), const Radius.circular(23.5)),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..shader = LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Colors.white.withValues(alpha: .32), accent.withValues(alpha: .12), Colors.white.withValues(alpha: .16)],
+        ).createShader(r),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RevealBackPainter old) => old.accent != accent;
 }

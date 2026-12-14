@@ -16,7 +16,7 @@ type Egg = { kind: 'egg'; id: number; big: string; line: string };
 type Block = Msg | Egg;
 // one more than fits: the oldest slides out under the clipped bottom instead of vanishing and making the roll jump
 const KEEP = 4;
-const SAMPLES: [string, string][] = [['22000', 'Your sign-in code is {c}.'], ['32665', 'Use {c} to verify your account.'], ['89203', 'Verification code: {c}'], ['73981', 'Your one-time passcode is {c}.'], ['40404', 'Confirm your new device: {c}']];
+const SAMPLES: [string, string][] = [['22000', 'Your sign-in security code is {c}.'], ['32665', 'Use {c} to confirm your account login.'], ['89203', 'Security notification code: {c}'], ['73981', 'Your login confirmation code is {c}.'], ['40404', 'Confirm your new device: {c}']];
 const clock = (d = new Date()) => [d.getHours(), d.getMinutes(), d.getSeconds()].map(v => String(v).padStart(2, '0')).join(':');
 let nextId = 1;
 function sample(at = new Date()): Msg {

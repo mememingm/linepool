@@ -98,9 +98,9 @@ function TierStep({ area: initialArea }: { area: string | null }) {
         <TierBills tiers={tiers} monthly={stock.data.monthly} action={(tier, _, isBest) => <Button variant={isBest ? 'primary' : 'ghost'} disabled={!tier.available || busy !== null} onClick={() => void pick(tier)}>
           {busy === tier.maxDays ? L('正在分配…', 'Assigning…') : tier.available ? L('随机分配一个号码 →', 'Assign me a number →') : L('这一档已售完', 'Sold out')}</Button>} />
         <ul className="ol-buy-facts" aria-label={L('购买说明', 'Purchase terms')}>
-          <li><b>{L('付款方式', 'Payment')}</b><span>{L('支持银行卡（Stripe）与 USDT 充值美元余额，按 1:1 计价。', 'Pay from your USD balance, topped up by bank card (Stripe) or USDT (1:1).')}</span></li>
-          <li><b>{L('失败退回', 'Failed orders')}</b><span>{L('如订单未完成，扣款自动原路退回账户余额；详细条款见', 'Failed orders automatically refund to your balance; see our')} <a href="/terms#refunds">{L('退款规则', 'Refund Policy')}</a>{L('。', '.')}</span></li>
-          <li><b>{L('续费与保留', 'Renewal & grace')}</b><span>{L('不会自动扣款；到期前可手动按月续费，到期后保留 7 天。', 'No auto-renewal. Renew manually before expiry, with a 7-day grace period after.')}</span></li>
+          <li><b>{L('付款方式', 'Payment')}</b><span>{L('支持主流银行卡（Stripe 安全处理）以美元结算号码租期与 30 天续费服务额度。', 'Pay in USD securely by bank card via Stripe for number rentals and 30-day renewal service credits.')}</span></li>
+          <li><b>{L('失败退回', 'Failed orders')}</b><span>{L('如订单未完成，扣款自动退回账户；详细条款见', 'Unfulfilled orders are refunded automatically; see our')} <a href="/terms#refunds">{L('退款规则', 'Refund Policy')}</a>{L('。', '.')}</span></li>
+          <li><b>{L('续费与保留', 'Renewal & grace')}</b><span>{L('不会自动扣款；到期前可手动按 30 天续费，到期后保留 7 天。', 'No auto-renewal. Renew manually in 30-day terms before expiry, with a 7-day grace period after.')}</span></li>
         </ul>
       </>}
     <div className="ol-row" style={{ marginTop: 28 }}>

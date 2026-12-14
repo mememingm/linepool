@@ -61,9 +61,9 @@ export default function GetApp() {
   };
 
   const highlights = [
-    { icon: Bell, title: L('验证码到了直接弹通知', 'Instant code notifications'), text: L('退到后台也能及时提醒，不用反复切回网页刷新。', 'Alerts arrive even in the background — no need to keep refreshing a tab.') },
-    { icon: Copy, title: L('一键复制验证码', 'One-tap copy'), text: L('在通知或卡片里点一下即可复制，切回应用粘贴。', 'Copy directly from the notification or card and paste where you need it.') },
-    { icon: Wallet, title: L('与网页同一个账号和余额', 'Same account & balance as web'), text: L('iPhone 和电脑端直接在网页使用，无需安装 App。', 'On iPhone or desktop, use the web console directly — no app needed.') },
+    { icon: Bell, title: L('新短信实时弹窗通知', 'Instant SMS notifications'), text: L('退到后台也能及时提醒，不用反复切回网页刷新。', 'Alerts arrive even in the background — no need to keep refreshing a tab.') },
+    { icon: Copy, title: L('一键复制关键信息', 'One-tap copy'), text: L('在通知或卡片里点一下即可复制，切回应用粘贴。', 'Copy directly from the notification or card and paste where you need it.') },
+    { icon: Wallet, title: L('与网页端账号及号码同步', 'Synced with your web account'), text: L('iPhone 和电脑端直接在网页使用，无需安装 App。', 'On iPhone or desktop, use the web console directly — no app needed.') },
   ];
 
   return <PublicLayout active="app">
@@ -75,7 +75,7 @@ export default function GetApp() {
               <BrandSymbol size={44} />
               <div>
                 <h1 style={{ fontSize: 'clamp(24px, 4vw, 32px)', lineHeight: 1.15 }}>{L('下载 OwnLine Android App', 'Get the OwnLine Android app')}</h1>
-                <p className="ol-muted" style={{ marginTop: 4 }}>{L('专属美国号码，验证码到了直接弹系统通知。', 'Real US numbers with real-time SMS code push notifications.')}</p>
+                <p className="ol-muted" style={{ marginTop: 4 }}>{L('专属美国实体手机号，新短信实时弹出系统通知。', 'Dedicated US SIM numbers with real-time SMS push notifications.')}</p>
               </div>
             </div>
             <ul className="ol-get-list">

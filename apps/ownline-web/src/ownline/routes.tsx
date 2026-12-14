@@ -1,8 +1,9 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type ReactNode } from 'react';
 import Home from './public/Home';
 import './invite';
 import { L } from './i18n';
 import { ScrollInk } from './scroll-ink';
+import { navigate } from '../app/router';
 
 const Buy = lazy(() => import('./public/Buy'));
 const Checkout = lazy(() => import('./public/Checkout'));
@@ -10,16 +11,20 @@ const Result = lazy(() => import('./public/Result'));
 const GetApp = lazy(() => import('./public/GetApp'));
 const DirectDownload = lazy(() => import('./public/DirectDownload'));
 const CodeLink = lazy(() => import('./public/CodeLink'));
-const OtpLanding = lazy(() => import('./public/OtpLanding'));
 const LegalPage = lazy(() => import('./public/Legal'));
 const StatusPage = lazy(() => import('./public/Status'));
 const BuyerShell = lazy(() => import('./buyer/BuyerShell'));
 const AgentShell = lazy(() => import('./agent/AgentShell'));
 const AdminShell = lazy(() => import('./admin/AdminShell'));
 
+function Redirect({ to }: { to: string }) {
+  useEffect(() => { navigate(to, true); }, [to]);
+  return null;
+}
+
 /** OwnLine-owned routes. Login, register and password recovery stay on the copied LinePool pages. */
 export function isOwnlinePath(path: string) {
-  return path === '/' || path === '/get' || path === '/otp' || path === '/status' || path === '/terms' || path === '/privacy' || /^\/c\/[A-Za-z0-9_-]{32,64}$/.test(path) || /^\/d\/[^/]+$/i.test(path) || /^\/(buy|app|agent|admin)(\/|$)/.test(path);
+  return path === '/' || path === '/get' || path === '/otp' || path === '/status' || path === '/terms' || path === '/privacy' || /^\/sms(\/|$)/.test(path) || /^\/c\/[A-Za-z0-9_-]{32,64}$/.test(path) || /^\/d\/[^/]+$/i.test(path) || /^\/(buy|app|agent|admin)(\/|$)/.test(path);
 }
 /** Where a signed-in buyer may be sent back to after login (P5). */
 export function isBuyerReturnPath(path: string) { return /^\/(buy|app)(\/|$)/.test(path); }
@@ -35,7 +40,7 @@ export function ownlineRoute(path: string): ReactNode | null {
   if (clean === '/buy/checkout') element = <Checkout />;
   else if (clean === '/buy/result') element = <Result />;
   else if (clean === '/get') element = <GetApp />;
-  else if (clean === '/otp') element = <OtpLanding />;
+  else if (clean === '/otp' || /^\/sms(\/|$)/.test(clean)) return <Redirect to="/buy" />;
   else if (clean === '/status') element = <StatusPage />;
   else if (clean === '/terms') element = <LegalPage kind="terms" />;
   else if (clean === '/privacy') element = <LegalPage kind="privacy" />;

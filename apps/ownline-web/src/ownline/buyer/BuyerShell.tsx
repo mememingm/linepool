@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertTriangle, BatteryLow, KeyRound, CalendarClock, Clock3, Code2, Coins, Gift, Headset, Inbox, LayoutDashboard, MailOpen, MessageSquareText, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, X,
+  AlertTriangle, BatteryLow, CalendarClock, Clock3, Code2, Coins, Gift, Headset, Inbox, LayoutDashboard, MailOpen, MessageSquareText, Radio, ReceiptText, Settings, ShoppingBag, Smartphone, X,
 } from 'lucide-react';
 import type { User } from '@linepool/contracts';
 import { api } from '../api';
@@ -14,7 +14,6 @@ import { InvitePage } from './Invite';
 import { NumbersPage, NumberDetailPage } from './Numbers';
 import { ForwardingPage } from './Forwarding';
 import { ApiAccessPage } from './ApiAccess';
-import { OtpPage } from './Otp';
 import { SupportPage } from './Support';
 import { FeedbackPage } from './Feedback';
 import { OrdersPage, PointsPage, AccountPage } from './Records';
@@ -23,13 +22,17 @@ import { L } from '../i18n';
 import { usePacks, useSiteBrand } from '../site';
 import { usd } from '../money';
 
+function RedirectToBuy() {
+  useEffect(() => { go('/buy', true); }, []);
+  return null;
+}
+
 const NAV: NavGroup[] = [
   { label: L('我的', 'Mine'), items: [
-    { path: '/app', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('最新验证码、号码状态和提醒', 'Latest codes, number status and reminders') },
+    { path: '/app', label: L('总览', 'Overview'), icon: LayoutDashboard, desc: L('最新短信、号码状态和提醒', 'Latest messages, number status and reminders') },
     { path: '/app/inbox', label: L('收件箱', 'Inbox'), icon: Inbox, desc: L('所有号码收到的短信', 'Messages across all your numbers') },
     { path: '/app/numbers', label: L('我的号码', 'My numbers'), icon: Smartphone, desc: L('租期、额度和续费', 'Term, quota and renewals') },
-    { path: '/app/otp', label: L('一次性接码', 'One-time codes'), icon: KeyRound, desc: L('按平台买一次验证码，15 分钟没收到全退', 'Buy one code per platform; full refund if none arrives in 15 minutes') },
-    { path: '/app/forwarding', label: L('验证码转发', 'Code forwarding'), icon: Radio, desc: L('把租期内的已投递短信转发到已验证目标', 'Forward delivered messages from paid terms to verified destinations') },
+    { path: '/app/forwarding', label: L('短信转发', 'SMS forwarding'), icon: Radio, desc: L('把租期内的已投递短信转发到已验证目标', 'Forward delivered messages from paid terms to verified destinations') },
   ] },
   { label: L('账户', 'Account'), items: [
     { path: '/app/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费等订单', 'Rentals, renewals and other orders') },
@@ -156,7 +159,7 @@ function BuyerConsole({ path, user, refresh }: { path: string; user: User; refre
   else if (segments[1] === 'orders') { current = '/app/orders'; page = <OrdersPage {...ctx} />; }
   else if (segments[1] === 'points') { current = '/app/points'; page = <PointsPage {...ctx} />; }
   else if (segments[1] === 'invite' && !isShop) { current = '/app/invite'; page = <InvitePage {...ctx} />; }
-  else if (segments[1] === 'otp' && !isShop) { current = '/app/otp'; page = <OtpPage balance={user.pointsBalance} onChanged={reloadAll} />; }
+  else if (segments[1] === 'otp') { page = <RedirectToBuy />; }
   else if (segments[1] === 'forwarding') { current = '/app/forwarding'; page = <ForwardingPage />; }
   else if (segments[1] === 'api') { current = '/app/api'; page = <ApiAccessPage />; }
   else if (segments[1] === 'support' && !isShop) { current = '/app/support'; page = <SupportPage user={user} />; }

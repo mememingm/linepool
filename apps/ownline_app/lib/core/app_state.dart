@@ -107,6 +107,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool _isCurrent(Object scope) => !_disposed && scope == session;
 
   bool booting = true;
+  bool leasesLoaded = false;
   User? user;
   List<Lease> leases = [];
   final Map<String, List<Msg>> messages = {};
@@ -144,6 +145,9 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   bool get _waiting => _waitEnd?.isActive ?? false;
   ({Future<void> future, bool full})? _sync;
   final Set<String> _pendingMessages = {};
+
+  bool get isSyncing => _sync != null;
+  bool isLoadingMessages(String leaseId) => _pendingMessages.contains(leaseId) && !messages.containsKey(leaseId);
 
   List<Lease> get visibleLeases => leases.where((l) => l.status != 'RELEASED').toList();
 
@@ -289,7 +293,10 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
   void _restoreCache() {
     try {
       final l = _prefs!.getString('cache:leases');
-      if (l != null) leases = [for (final x in jsonDecode(l) as List) Lease.fromJson(x as Map<String, dynamic>)];
+      if (l != null) {
+        leases = [for (final x in jsonDecode(l) as List) Lease.fromJson(x as Map<String, dynamic>)];
+        leasesLoaded = true;
+      }
       const prefix = 'cache:msgs:';
       final visibleIds = visibleLeases.map((l) => l.id).toSet();
       for (final key in _prefs!.getKeys().where((k) => k.startsWith(prefix))) {
@@ -359,6 +366,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
     final cookies = api.clearSession(revoke: revoke);
     final scope = session;
     user = null;
+    leasesLoaded = false;
     Track.setAccount(null);
     leases = [];
     _messageExpiry?.cancel();
@@ -424,6 +432,8 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       Track.event('auth_submit', {'mode': mode, 'success': true});
       if (!_isCurrent(scope)) throw const SessionChanged();
       _setUser(raw);
+      leasesLoaded = false;
+      leases = [];
       offline = false;
       error = null;
       notifyListeners();
@@ -482,6 +492,7 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
       if (!_isCurrent(scope)) return;
       final before = {for (final l in leases) l.id: l};
       leases = [for (final x in raw) Lease.fromJson(x)];
+      leasesLoaded = true;
       _prefs?.setString('cache:leases', jsonEncode(raw));
       final visible = visibleLeases;
       _pendingMessages.retainAll(visible.map((l) => l.id));
@@ -497,12 +508,16 @@ class AppState extends ChangeNotifier with WidgetsBindingObserver {
 
       Object? failure;
       final unseen = <Arrival>[];
+      final firstLeaseId = visible.isNotEmpty ? visible.first.id : null;
       Future<void> load(Lease l) async {
         try {
           final found = await _loadMessages(l, scope, announce: !full && before.containsKey(l.id));
           if (!_isCurrent(scope)) return;
           _pendingMessages.remove(l.id);
-          if (full) unseen.addAll(found.map((m) => Arrival(l, m)));
+          if (full) {
+            unseen.addAll(found.map((m) => Arrival(l, m)));
+            if (l.id == firstLeaseId) notifyListeners();
+          }
         } catch (e) {
           failure ??= e;
         }

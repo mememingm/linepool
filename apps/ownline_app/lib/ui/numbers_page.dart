@@ -45,7 +45,7 @@ class NumbersPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final top = MediaQuery.paddingOf(context).top;
     final all = state.visibleLeases;
-    if (all.isEmpty) return _empty(top);
+    if (all.isEmpty) return !state.leasesLoaded ? _loading(top) : _empty(top);
     final attention = all.where(_needsAttention).toList()..sort((a, b) => a.daysLeft.compareTo(b.daysLeft));
     final rest = all.where((l) => !_needsAttention(l)).toList()..sort((a, b) => a.daysLeft.compareTo(b.daysLeft));
     final held = all.where((l) => l.status == 'HELD').length;
@@ -74,6 +74,37 @@ class NumbersPage extends StatelessWidget {
         ],
       ],
     ),
+    );
+  }
+
+  Widget _loading(double top) {
+    final err = !state.isSyncing ? state.error : null;
+    return SizedBox.expand(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(24, top + 12, 24, 140),
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.center, children: [
+          if (err != null) ...[
+            Icon(Icons.cloud_off_rounded, size: 38, color: C.muted),
+            const SizedBox(height: 14),
+            Text(L('暂时无法同步号码', 'Couldn\'t load numbers'), style: ts(18, w: FontWeight.w800)),
+            const SizedBox(height: 6),
+            Text(err, textAlign: TextAlign.center, style: ts(13.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
+            const SizedBox(height: 20),
+            Press(
+              onTap: () => state.refresh(),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
+                decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
+                child: Text(L('重新加载', 'Retry'), style: ts(15, w: FontWeight.w800, c: C.onInk)),
+              ),
+            ),
+          ] else ...[
+            SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.muted)),
+            const SizedBox(height: 14),
+            Text(L('正在同步号码…', 'Syncing numbers…'), style: ts(15, w: FontWeight.w600, c: C.muted)),
+          ],
+        ]),
+      ),
     );
   }
 

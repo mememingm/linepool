@@ -30,7 +30,7 @@ function relativeTime(iso: string | null, nowMs: number) {
 }
 
 export default function StatusPage() {
-  useTitle(L('实时收码状态', 'Live SMS status'));
+  useTitle(L('线路运行状态', 'Live line status'));
   const load = useLoad(signal => api.status(signal), [], 15000);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -56,8 +56,8 @@ export default function StatusPage() {
                 : L('通道同步检查中', 'Checking channel sync')
               : L('正在读取实时状态…', 'Loading live telemetry…')}
           </p>
-          <h1>{L('实时收码动态', 'Live SMS status')}</h1>
-          <p>{L('来自 OwnLine 美国实体手机卡通道的实时收信统计（只收不发）。为保护用户隐私，所有展示记录均隐去后 7 位号码、验证码数字与短信正文。', 'Real-time SMS reception metrics from OwnLine US SIM channels (receive-only). All feed rows mask the last 7 digits, code digits and message text.')}</p>
+          <h1>{L('线路运行动态', 'Live line status')}</h1>
+          <p>{L('来自 OwnLine 美国实体手机卡通道的实时短信送达统计（只收不发）。为保护用户隐私，所有展示记录均隐去后 7 位号码、安全码数字与短信正文。', 'Real-time SMS reception metrics from OwnLine US SIM channels (receive-only). All feed rows mask the last 7 digits, code digits and message text.')}</p>
         </div>
         <div className="ol-row">
           <button type="button" className="ol-btn ol-btn-ghost ol-btn-sm" disabled={load.loading} onClick={load.reload}>
@@ -132,19 +132,17 @@ export default function StatusPage() {
                 </div>
               </section>
 
-              <section className="ol-status-box" aria-label={L('近期活跃收码服务', 'Top active services')}>
+              <section className="ol-status-box" aria-label={L('近期活跃短信服务', 'Top active services')}>
                 <div className="ol-status-box-head">
                   <div>
-                    <h2>{L('近期热门收码服务', 'Top active services')}</h2>
+                    <h2>{L('近期活跃通信服务', 'Top active services')}</h2>
                     <p>{L('基于最新收信样本自动识别（不含金融类）', 'Recognized from recent arrivals (non-financial)')}</p>
                   </div>
                 </div>
                 {data.topServices.length ? <ul className="ol-status-svcs">
                   {data.topServices.map(svc => <li key={svc.name}>
                     <div className="ol-status-svc-row">
-                      {svc.slug
-                        ? <a href={`/otp?platform=${encodeURIComponent(svc.slug)}`}><b>{svc.name}</b></a>
-                        : <b>{svc.name}</b>}
+                      <b>{svc.name}</b>
                       <span className="ol-mono">{fmt(svc.count)}</span>
                     </div>
                     <span className="ol-status-meter"><i style={{ width: `${Math.max(6, Math.round(svc.count / maxSvc * 100))}%` }} /></span>
@@ -174,12 +172,11 @@ export default function StatusPage() {
 
           <section className="ol-status-cta">
             <div>
-              <h2>{L('真实线路正在稳定收码，马上试试？', 'Real lines are receiving codes right now.')}</h2>
-              <p>{L('一次性接码 15 分钟未收到自动全退；长期专属号整号独享、支持银行卡与 USDT。', 'One-time codes refund in full if none arrives in 15 min; long-term US numbers are yours alone.')}</p>
+              <h2>{L('真实美国实体卡线路稳定运行中', 'Dedicated US carrier SIM lines online right now.')}</h2>
+              <p>{L('长期专属号整号独享，按 30 天周期手动续费，支持主流银行卡安全支付。', 'Dedicated US SIM numbers for personal and business SMS reception, with transparent 30-day manual renewals.')}</p>
             </div>
             <div className="ol-row" style={{ flexWrap: 'wrap' }}>
-              <LinkButton href="/otp" size="lg">{L('一次性接码', 'One-time code')} <ArrowRight size={16} aria-hidden="true" /></LinkButton>
-              <LinkButton href="/buy" variant="ghost" size="lg">{L('挑长期专属号', 'Pick a long-term number')} <ArrowRight size={16} aria-hidden="true" /></LinkButton>
+              <LinkButton href="/buy" size="lg">{L('挑选长期专属号', 'Pick a dedicated number')} <ArrowRight size={16} aria-hidden="true" /></LinkButton>
             </div>
           </section>
         </>}

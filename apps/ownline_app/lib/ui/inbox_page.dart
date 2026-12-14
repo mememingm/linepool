@@ -232,7 +232,7 @@ class _InboxPageState extends State<InboxPage> {
     final vw = MediaQuery.sizeOf(context).width;
     final cardW = math.min(vw * .86 - 14, 420.0);
     _cardW = cardW;
-    if (leases.isEmpty) return _empty(top);
+    if (leases.isEmpty) return !s.leasesLoaded ? _loading(top) : _empty(top);
     final lease = leases[_cur.clamp(0, leases.length - 1)];
     final msgs = s.messages[lease.id] ?? const <Msg>[];
     final latest = latestCode(msgs);
@@ -592,6 +592,37 @@ class _InboxPageState extends State<InboxPage> {
     ]);
   }
 
+  Widget _loading(double top) {
+    final err = !s.isSyncing ? s.error : null;
+    return Padding(
+      padding: EdgeInsets.fromLTRB(24, top + 12, 24, 140),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.center, children: [
+        const Spacer(),
+        if (err != null) ...[
+          Icon(Icons.cloud_off_rounded, size: 38, color: C.muted),
+          const SizedBox(height: 14),
+          Text(L('暂时无法同步号码', 'Couldn\'t load numbers'), style: ts(18, w: FontWeight.w700)),
+          const SizedBox(height: 6),
+          Text(err, textAlign: TextAlign.center, style: ts(13.5, w: FontWeight.w500, c: C.muted, h: 1.5)),
+          const SizedBox(height: 20),
+          Press(
+            onTap: () => unawaited(s.refresh()),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
+              decoration: BoxDecoration(color: C.ink, borderRadius: BorderRadius.circular(99)),
+              child: Text(L('重新加载', 'Retry'), style: ts(15, c: C.onInk)),
+            ),
+          ),
+        ] else ...[
+          SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2.2, color: C.muted)),
+          const SizedBox(height: 14),
+          Text(L('正在同步号码与短信…', 'Syncing numbers & messages…'), style: ts(15, w: FontWeight.w600, c: C.muted)),
+        ],
+        const Spacer(),
+      ]),
+    );
+  }
+
   Widget _empty(double top) => Padding(
         padding: EdgeInsets.fromLTRB(24, top + 12, 24, 140),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -722,11 +753,14 @@ class _LatestCodeState extends State<_LatestCode> {
     final code = last?.code;
     final canRenew = !l.active && (l.renewable || l.status == 'HELD');
     final err = widget.error != null;
+    final syncingMsgs = widget.state.isLoadingMessages(l.id) && last == null && !err;
     final (String state, Color tone) = err
         ? (L('短信没取到 · 下拉重试', 'Couldn\'t load · pull to retry'), C.red)
-        : l.active
-            ? (L('等验证码', 'Waiting for a code'), C.muted)
-            : (L('已到期', 'Expired'), C.amber);
+        : syncingMsgs
+            ? (L('正在同步短信…', 'Syncing messages…'), C.muted)
+            : l.active
+                ? (L('等验证码', 'Waiting for a code'), C.muted)
+                : (L('已到期', 'Expired'), C.amber);
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
       decoration: _panel,

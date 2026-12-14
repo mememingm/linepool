@@ -36,14 +36,14 @@ export function AppSection({ no }: { no: string }) {
   }, []);
   const isIOS = typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
   const features = [
-    { icon: Bell, title: L('验证码到了直接弹通知', 'Codes pop up as notifications'), text: L('退到后台也能收到。', 'Even in the background.') },
-    { icon: Copy, title: L('一键复制', 'One-tap copy'), text: L('在通知里复制，切回去粘贴。', 'Copy from the notification, paste where you need it.') },
-    { icon: Wallet, title: L('号码、余额都在手上', 'Numbers and balance at hand'), text: L('和网页同一个账号。', 'Same account as the web.') },
+    { icon: Bell, title: L('新短信实时弹窗通知', 'Instant SMS notifications'), text: L('退到后台也能及时提醒。', 'Stay notified even in the background.') },
+    { icon: Copy, title: L('一键复制关键信息', 'One-tap copy'), text: L('在通知里一键复制，快速切换使用。', 'Copy directly from the notification when you need it.') },
+    { icon: Wallet, title: L('号码与租期随手管理', 'Numbers & renewals at hand'), text: L('和网页同一个账号，实时同步。', 'Synced with your web account.') },
   ];
   return <section className="ol-sec ol-appdl" id="app">
     <div className="ol-sec-head">
       <span className="ol-sec-no" aria-hidden="true">{no}</span>
-      <div className="ol-sec-title"><h2>{L('手机上收码，用 App 更快。', 'Faster on your phone: get the app.')}</h2></div>
+      <div className="ol-sec-title"><h2>{L('手机端实时查收短信，用 App 更方便。', 'Read incoming SMS faster with the Android app.')}</h2></div>
     </div>
     <div className="ol-sec-body ol-app-body">
       <ul className="ol-app-features">{features.map(item => <li key={item.title}><item.icon size={22} aria-hidden="true" /><div><b>{item.title}</b><p>{item.text}</p></div></li>)}</ul>

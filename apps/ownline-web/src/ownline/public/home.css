@@ -249,13 +249,14 @@ li[data-fresh] .ol-roll-code b::before { animation: ol-swipe 0.5s 0.45s cubic-be
 .ol-uses-note { margin: 10px 0 0 !important; font: 500 12px/1.45 var(--ol-font); color: var(--ol-muted); max-width: 640px; }
 @media (max-width: 640px) { .ol-uses { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
-/* Two products on the first screen (2026-11-27): one-time codes and long-term numbers, each a door with price and go. */
+/* Primary product entry card(s) on the first screen. */
 .ol-doors { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-top: 6px; }
+.ol-doors[data-single] { grid-template-columns: minmax(0, 520px); }
 .ol-door { position: relative; display: grid; align-content: start; gap: 8px; padding: 18px 18px 16px; border: 3px solid var(--ol-ink);
   background: var(--ol-surface); color: var(--ol-text); text-decoration: none; transition: transform .12s ease, box-shadow .12s ease; }
 .ol-door:hover { transform: translate(-3px, -3px); box-shadow: 6px 6px 0 var(--ol-ink); }
 .ol-door:focus-visible { outline: 3px solid var(--ol-mark); outline-offset: 3px; }
-.ol-door.is-otp { background: var(--ol-mark); color: var(--ol-on-mark); }
+.ol-door.is-otp, .ol-doors[data-single] .ol-door.is-lease { background: var(--ol-mark); color: var(--ol-on-mark); }
 .ol-door-tag { justify-self: start; width: max-content; padding: 3px 8px; font: 700 13px/1.2 var(--ol-mono); text-transform: uppercase;
   background: var(--ol-ink); color: var(--ol-on-ink); }
 .ol-door-price { font: 700 14px/1 var(--ol-font); display: flex; align-items: baseline; gap: 2px; }

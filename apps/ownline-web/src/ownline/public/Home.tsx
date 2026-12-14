@@ -11,44 +11,42 @@ import { track } from '../analytics';
 import './home.css';
 import { usd } from '../money';
 import { Line, TierBills } from './TierBills';
-import { PlatformLogo } from './PlatformLogo';
 import { AppSection } from './AppSection';
 const TRUST = [
   L('真实美国实体手机卡', 'Real US SIM numbers'),
-  L('实测 1–2 分钟到码', 'Codes in ~1–2 min'),
+  L('30 天起租 · 支持按月续费', '30-day & monthly plans'),
   L('只收不发', 'Receive-only'),
   L('一卡一号一手机', 'One SIM · one number · one phone'),
-  L('15 分钟未到全退', 'No code in 15 min? Automatic full refund.'),
-  L('支持银行卡 / USDT', 'Card & USDT accepted'),
+  L('未分配成功自动退回', 'Automatic refund if unfulfilled'),
+  L('支持 Visa / Mastercard 银行卡', 'Visa & Mastercard accepted'),
 ];
 const HOW: [string, string][] = [
-  [L('邮箱登录并充值', 'Sign in & top up'), L('邮箱验证即可使用，支持银行卡或 USDT 充值美元余额，长期有效。', 'Verify your email and top up a USD balance with card or USDT; it never expires.')],
-  [L('选平台或挑美国区号', 'Pick a platform or area code'), L('临时注册选一次性接码；需要反复登录、找回的账号选长期专属号。', 'Choose one-time codes by platform, or rent a dedicated US number by area code.')],
-  [L('网页 / App 实时收码', 'Receive codes on web or app'), L('电脑和手机网页直接收码，无需装软件（安卓另提供推送 App）。', 'Read codes right in your browser on desktop or iPhone — no app required (Android push app optional).')],
+  [L('选择美国区号与租期', 'Choose a US area code & plan'), L('按城市区号或时长档位选择你的美国专属号码，支持 30 天及多月周期。', 'Pick a dedicated US mobile number by area code or duration tier, with monthly renewals.')],
+  [L('邮箱登录并完成支付', 'Sign in & pay by card'), L('使用邮箱验证码登录并支付订单（支持银行卡支付服务额度），付款后立即分配完整号码。', 'Sign in with your email and pay securely by card; your full number is assigned immediately.')],
+  [L('网页 / App 实时收信', 'Receive SMS on web or app'), L('租期内整个号码归你独享，电脑与手机网页直接查看短信（安卓另提供推送 App）。', 'Your number is dedicated to you for the whole term — read messages in any browser or our Android app.')],
 ];
 const WHY: [string, string][] = [
-  [L('真实手机号，不是虚拟号', 'Real mobile numbers, not VoIP'), L('每个号码都是真实的美国手机卡号码，平台看到的是一个正常的运营商手机号。', 'Every number is a real US mobile SIM number, so platforms see a standard carrier number.')],
-  [L('一卡一号一手机', 'One SIM, one number, one phone'), L('一张卡只对应一个号码，插在一台单独的手机里，不和别的号码共用设备。', 'Each SIM carries one number in its own phone, never sharing a device with other numbers.')],
-  [L('号码纯净，风控率更低', 'Clean numbers, fewer risk flags'), L('号码按平台与租期隔离，拿来注册 ChatGPT、Telegram、X 等主流服务更稳定。', 'Numbers are isolated per platform or lease, keeping sign-ups on ChatGPT, Telegram and X cleaner.')],
-  [L('规则透明，余额长期有效', 'Clear rules, balance never expires'), L('未完成订单自动退回余额；余额长期有效，Telegram / 企业微信售后群随时响应。', 'Failed orders return automatically to your balance; your balance never expires and support groups are always open.')],
+  [L('真实美国手机号，非虚拟号', 'Real US mobile numbers, not VoIP'), L('每个号码均对应真实美国运营商实体 SIM 卡，适用于日常国际通信与账号安全验证。', 'Every number runs on a real US carrier SIM card for reliable everyday messaging and 2FA notifications.')],
+  [L('一卡一号一手机，租期独享', 'One SIM, one number, dedicated to you'), L('一张实体卡只对应一个号码，租期内仅归你使用，不与他人共享或混用。', 'Each SIM carries one dedicated number assigned exclusively to you throughout your rental term.')],
+  [L('严格隔离历史记录', 'Strict message isolation'), L('你只能看到自己租期内的短信内容，无法查看此前或此后其他用户的任何记录。', 'You only see messages delivered during your own active lease — never before or after.')],
+  [L('清晰透明的 30 天续费机制', 'Transparent 30-day renewal rules'), L('无隐藏自动扣款；到期前可手动按月续费，到期后提供 7 天免费保留期，并有人工客服协助。', 'No surprise auto-billing. Renew manually every 30 days with a free 7-day grace period and live support.')],
 ];
 const COMPARE: [string, string, string][] = [
-  [L('号段属性', 'Number type'), L('真实美国运营商实体 SIM 卡号', 'Real US carrier SIM number'), L('网络虚拟号（VoIP），易被平台识别拒收', 'Virtual VoIP number, often rejected')],
-  [L('设备隔离', 'Device isolation'), L('一卡一号一手机，独立硬件收信', 'One SIM per phone, dedicated device'), L('多人共享或高频轮换号池', 'Shared or recycled virtual pools')],
-  [L('主流平台通过率', 'Platform acceptance'), L('适用于 ChatGPT、Telegram、X 等常见验证', 'Works for ChatGPT, Telegram, X and more'), L('常提示“不支持虚拟号码”或触发二次风控', 'Frequent VoIP blocks or extra checks')],
-  [L('长期续费与找回', 'Long-term continuity'), L('支持整号独享、按月续费与 7 天保留期', 'Dedicated lease, monthly renewal, 7-day grace'), L('易被回收失效，后续难以再次收码找回', 'Numbers recycle quickly; hard to recover')],
+  [L('号段属性', 'Number type'), L('真实美国运营商实体 SIM 卡号', 'Real US carrier SIM number'), L('网络虚拟号（VoIP），兼容度受限', 'Virtual VoIP number, often restricted')],
+  [L('号码归属', 'Number exclusivity'), L('一卡一号一手机，租期内整号独享', 'One SIM per device, dedicated for your term'), L('多人共享或短时频繁轮换', 'Shared or frequently recycled pools')],
+  [L('隐私隔离', 'Message isolation'), L('按租期严格隔离，仅可见本人租期内短信', 'Strictly isolated to your own active term'), L('公共收件箱或混杂历史记录', 'Shared inbox or mixed message history')],
+  [L('长期续费与保留', 'Long-term continuity'), L('支持 30 天按月手动续费与 7 天保留期', 'Monthly manual renewal & 7-day grace period'), L('易被回收失效，难以长期稳定使用', 'Recycled quickly; hard to keep long-term')],
 ];
 const FAQ: [string, string][] = [
-  [L('一次性接码和长期专属号有什么区别？', 'One-time code or a long-term number?'), L('一次性接码：用邮箱验证码登录后，按平台买一次验证码，15 分钟内收到才扣钱，适合只用一次的账号。长期专属号：整个号码归你，租期内所有短信都能收，适合要反复登录、找回的账号。', 'One-time code: sign in with an email code and buy one code for a platform. You’re charged only if it arrives within 15 minutes. A long-term number is yours and receives every SMS during the rental, for accounts you need to log in to or recover again.')],
-  [L('一次性接码没收到怎么办？', 'What if a one-time code never arrives?'), L('15 分钟内没收到验证码，钱全额退回余额，可以直接换一个号码再买。', 'If no code arrives within 15 minutes the full amount returns to your balance, and you can buy again on another number.')],
-  [L('以前的访客订单和余额怎么找回？', 'How do I recover guest orders and balance?'), L('用原来的浏览器打开一次性接码页，按提示验证一个尚未注册的邮箱。若原会话已失效且已付款，请保留付款记录，联系页脚的 Telegram 客服。', 'Open the one-time codes page in the original browser and verify an email address that has no account yet. If the session has expired and you paid, keep your payment record and use the Telegram support link in the footer.')],
-  [L('能发短信吗？', 'Can I send SMS?'), L('不能。专属号只接收短信。', 'No. OwnLine numbers only receive SMS.')],
-  [L('所有平台都能用吗？', 'Does every platform accept these numbers?'), L('号码是真实美国手机号，但收不收由各平台自己的规则决定，我们没法保证。', 'They are real US mobile numbers, but whether a platform accepts one is up to that platform; we cannot guarantee it.')],
-  [L('能看到以前的短信吗？', 'Can I see older messages?'), L('只能看到你租用期间收到的短信，之前和之后的都看不到。', 'You only see messages received during your rental — nothing from before or after.')],
-  [L('到期了怎么办？', 'What happens when it expires?'), L('到期后有 7 天保留期，期间可以续费同一个号码；过了保留期号码会被回收。', 'You get a 7-day grace period to renew the same number; after that the number is reclaimed.')],
-  [L('保留期内续费要注意什么？', 'Anything to know about renewing during the grace period?'), L('号码到期后会暂停收码。保留期内续费成功后，需要等待几个小时才能恢复；暂停期间发来的短信收不到。想不中断，请在到期前续费。', 'Receiving pauses once the number expires. After you renew in the grace period it takes a few hours to resume, and messages sent during the pause are lost. Renew before it expires to avoid any gap.')],
+  [L('OwnLine 提供什么服务？', 'What service does OwnLine provide?'), L('OwnLine（由 Westripa, LLC 运营）提供基于美国真实运营商实体 SIM 卡的长期专属号码租赁服务（只收不发），适用于合法个人与企业的跨国短信接收、工作沟通及账号 2FA 安全验证。', 'OwnLine (operated by Westripa, LLC) provides receive-only dedicated US mobile SIM number rentals for lawful personal and business SMS reception, international communication, and account 2FA security.')],
+  [L('租期和续费怎么算？', 'How do rental terms and renewals work?'), L('每个号码按所选首期天数计费，支持按 30 天周期手动续费，不会擅自自动扣款。到期后提供 7 天免费保留期，可在保留期内继续续费同一号码。', 'Each number is billed for your chosen initial period and can be manually renewed in 30-day cycles with no automatic recurring charges. Expired numbers include a 7-day grace period.')],
+  [L('能发短信或打电话吗？', 'Can I send SMS or make calls?'), L('不能。OwnLine 专属号仅支持接收短信，不支持发送短信、语音通话或紧急呼叫。', 'No. OwnLine dedicated numbers are receive-only for SMS and do not support outbound SMS, voice calls, or emergency calling.')],
+  [L('所有服务商都会下发短信吗？', 'Does every third-party service deliver SMS?'), L('号码为真实美国运营商手机号，但特定第三方服务是否下发短信由对方规则决定，我们无法对第三方策略作出保证。', 'Numbers are real US carrier mobile numbers, though message delivery from any third-party service is controlled by that service\'s own rules.')],
+  [L('能看到以前的短信吗？', 'Can I see older messages?'), L('只能看到你租用期间收到的短信，之前和之后的都看不到。', 'You only see messages received during your own rental term — nothing from before or after.')],
+  [L('到期了怎么办？', 'What happens when a rental expires?'), L('到期后有 7 天保留期，期间可以续费同一个号码；过了保留期号码会被回收。', 'You get a 7-day grace period to renew the same number; after that the number is reclaimed.')],
+  [L('保留期内续费要注意什么？', 'Anything to know about renewing during the grace period?'), L('号码到期后会暂停收信。保留期内续费成功后，需要等待几个小时才能恢复；暂停期间发来的短信收不到。想不中断，请在到期前续费。', 'Receiving pauses once the number expires. After renewing during the grace period it takes a few hours to resume, and messages sent during the pause are not delivered. Renew before expiry to avoid any gap.')],
   [L('号码会断线吗？', 'Can the number go offline?'), L('号码由运营商按月续期，极少数情况下续期会延迟，可能有几个小时收不到短信。', 'The carrier renews numbers monthly. In rare cases the renewal is delayed and SMS may not arrive for a few hours.')],
-  [L('怎么付款？', 'How do I pay?'), L('先充值美元余额（支持银行卡和 USDT，按 1:1 计入美元余额），下单时直接从余额扣除；余额长期有效，不支持提现。', 'Top up a US dollar balance by bank card or USDT (credited 1:1 in USD); orders are deducted from your balance, which never expires and cannot be withdrawn.')],
+  [L('怎么付款？退款规则是什么？', 'How do I pay, and what is the refund policy?'), L('支持银行卡（Stripe 安全处理）以美元支付号码租期与 30 天续费服务额度。服务额度仅限用于支付 OwnLine 站内号码租赁与续费；如订单未成功分配，金额将自动退回。详情请参阅服务条款中的退款规则。', 'Payments are processed securely in USD via Stripe using supported bank cards for number rentals and 30-day renewal service credits. Service credits are used exclusively for OwnLine rentals and renewals. Any unfulfilled order is refunded automatically; see our Terms of Service for full details.')],
 ];
 
 export default function Home() {
@@ -73,35 +71,23 @@ export default function Home() {
   const displayFromPoints = liveInStockMin !== undefined && Number.isFinite(liveInStockMin) ? liveInStockMin : fromPoints;
   const monthly = tierStock.data?.monthly ?? plans.find(plan => plan.days === 30)?.points ?? null;
   const buyHref = area ? `/buy/us/${area.code}` : '/buy';
-  const otp = useLoad(signal => api.otpPlatforms(signal).catch(() => null));
   const liveStatus = useLoad(signal => api.status(signal).catch(() => null), [], 30000);
   const st = liveStatus.data;
-  const otpItems = otp.data?.items ?? [];
-  const otpFrom = otpItems.length ? Math.min(...otpItems.map(item => item.points)) : null;
 
   return <PublicLayout active="home">
     <main className="ol-home">
       <section className="ol-home-hero">
         <div className="ol-home-copy">
-          <p className="ol-bracket">{L('[ 美国手机号接码平台 · 只收不发 / 一次性 · 长期 ]', '[ US SIM numbers · receive-only / one-time · long-term ]')}</p>
-          <h1>{L(<>美国手机号，<br />收<span className="ol-swipe">验证码</span>。</>, <>US numbers for<br />your <span className="ol-swipe">codes</span>.</>)}</h1>
+          <p className="ol-bracket">{L('[ 美国实体手机卡 · 长期专属号码租赁 · 只收不发 ]', '[ Dedicated US SIM Numbers · Monthly Rental · Receive-Only ]')}</p>
+          <h1>{L(<>美国专属号，<br />租期内<span className="ol-swipe">只归你</span>。</>, <>Dedicated US<br />SIM <span className="ol-swipe">numbers</span>.</>)}</h1>
           <ul className="ol-trust">{TRUST.map(item => <li key={item}>{item}</li>)}</ul>
-          <div className="ol-doors">
-            <a className="ol-door is-otp" href="/otp" onClick={() => track('cta_click', { button: 'otp', position: 'hero' })}>
-              <span className="ol-door-tag">{L('一次性接码', 'One-time code')}</span>
-              <span className="ol-door-price">{L(<>{<b>{otpFrom === null ? '—' : usd(otpFrom)}</b>} 起 / 条</>, <>From <b>{otpFrom === null ? '—' : usd(otpFrom)}</b> / code</>)}</span>
-              <span className="ol-door-points">{otpItems.length
-                ? L(`覆盖 ${otpItems.length} 个主流平台 · 邮箱验证即买 · 15 分钟未到全退`, `${otpItems.length} platforms · email code to buy · 15-min auto refund`)
-                : L('邮箱验证即可下单 · 15 分钟未到全退', 'Verify email to order · No code in 15 min? Automatic full refund.')}</span>
-              <span className="ol-door-logos" aria-hidden="true">{otpItems.slice(0, 6).map(item => <PlatformLogo key={item.id} id={item.id} name={item.name} size={26} />)}{otpItems.length > 6 && <i>+{otpItems.length - 6}</i>}</span>
-              <span className="ol-door-go">{L('马上接码 →', 'Get a code →')}</span>
-            </a>
+          <div className="ol-doors" data-single>
             <a className="ol-door is-lease" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'hero' })}>
-              <span className="ol-door-tag">{L('长期专属号', 'Long-term number')}</span>
+              <span className="ol-door-tag">{L('长期专属号 · 30 天续费', 'Dedicated US Number · Monthly')}</span>
               <span className="ol-door-price">{L(<>{<b>{displayFromPoints === undefined ? '—' : usd(displayFromPoints)}</b>}{tiers ? ' 起 / 首期' : ' 起 / 30 天'}</>, <>From <b>{displayFromPoints === undefined ? '—' : usd(displayFromPoints)}</b>{tiers ? ' / first period' : ' / 30 days'}</>)}</span>
-              <span className="ol-door-points">{L('整号独享 · 租期内全收 · 到期支持续费/低价保号', 'Yours alone · every SMS in term · renew or low-cost hold')}</span>
-              <span className="ol-door-stock">{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`今天在售 ${available} 个号码`, `${available} ${available === 1 ? 'number' : 'numbers'} on sale today`)}</span>
-              <span className="ol-door-go">{L('挑一个号码 →', 'Pick a number →')}</span>
+              <span className="ol-door-points">{L('真实美国实体 SIM 卡 · 整号独享 · 到期支持按月续费或 7 天保留', 'Real US carrier SIM · yours alone for the full term · manual 30-day renewal')}</span>
+              <span className="ol-door-stock">{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`当前在售 ${available} 个美国号码`, `${available} US ${available === 1 ? 'number' : 'numbers'} available today`)}</span>
+              <span className="ol-door-go">{L('挑选专属号码 →', 'Pick a US number →')}</span>
             </a>
           </div>
           <a className="ol-app-hint" href="#app">{L('网页直接可用 · 另有 Android 推送 App →', 'Works in any browser · Android push app available →')}</a>
@@ -109,22 +95,22 @@ export default function Home() {
         <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 示例号码`, `${areaName(area) || area.code} · sample number`) : L('示例号码', 'Sample number')} ready={!areas.loading || !!areas.data} />
       </section>
 
-      {st && st.totals.total > 0 && <a className="ol-pulse" href="/status" aria-label={L('查看实时收码动态', 'View live SMS status')}>
+      {st && st.totals.total > 0 && <a className="ol-pulse" href="/status" aria-label={L('查看线路运行状态', 'View live line status')}>
         <span className="ol-pulse-live">
           <i className={st.online ? undefined : 'is-idle'} aria-hidden="true" />
-          <b>{st.online ? L('实时收码运行中', 'Live · Receiving now') : L('实时收码状态', 'Live SMS status')}</b>
+          <b>{st.online ? L('线路运行正常', 'Live · Lines online') : L('线路状态检查中', 'Line status')}</b>
         </span>
         <span className="ol-pulse-metrics">
           <span>{L('近 24 小时', 'Last 24h')} <b className="ol-mono">{st.totals.last24h.toLocaleString(LOCALE)}</b> {L('条', 'SMS')}</span>
           <span>{L('近 7 天', 'Last 7d')} <b className="ol-mono">{st.totals.last7d.toLocaleString(LOCALE)}</b> {L('条', 'SMS')}</span>
-          <span>{L('累计收信', 'Total')} <b className="ol-mono">{st.totals.total.toLocaleString(LOCALE)}</b> {L('条', 'SMS')}</span>
+          <span>{L('累计送达', 'Total')} <b className="ol-mono">{st.totals.total.toLocaleString(LOCALE)}</b> {L('条', 'SMS')}</span>
           {st.activeNumbers > 0 && <span>{L('美国实体号池', 'US SIMs')} <b className="ol-mono">{st.activeNumbers.toLocaleString(LOCALE)}</b></span>}
         </span>
-        <span className="ol-pulse-go">{L('查看实时动态 →', 'Live dashboard →')}</span>
+        <span className="ol-pulse-go">{L('查看线路状态 →', 'Line status →')}</span>
       </a>}
 
       <section className="ol-how" aria-label={L('3 步使用流程', 'How it works in 3 steps')}>
-        <p className="ol-how-kicker">{L('[ 3 步开始收码 / 网页直接可用 ]', '[ 3 steps to your code / works on web ]')}</p>
+        <p className="ol-how-kicker">{L('[ 3 步开通专属美国号码 / 网页直接可用 ]', '[ 3 steps to your dedicated US number / works on web ]')}</p>
         <ol className="ol-how-grid">
           {HOW.map(([title, text], index) => <li key={title}>
             <span className="ol-how-no" aria-hidden="true">0{index + 1}</span>
@@ -134,7 +120,7 @@ export default function Home() {
       </section>
 
       <section className="ol-sec" id="why">
-        <SecHead no="01" title={L('为什么我们的号码更干净。', 'Why our numbers stay clean.')} />
+        <SecHead no="01" title={L('为什么选择实体卡专属号。', 'Why dedicated real SIM numbers.')} />
         <div className="ol-sec-body">
           <div className="ol-why">{WHY.map(([title, text]) => <div key={title}><h3>{title}</h3><p>{text}</p></div>)}</div>
           <div className="ol-compare-wrap">
@@ -158,25 +144,16 @@ export default function Home() {
         </div>
       </section>
 
-      {otpItems.length > 0 && <section className="ol-sec" id="otp">
-        <SecHead no="02" title={L('一次性接码：选择平台', 'One-time codes: choose a platform')} />
-        <div className="ol-sec-body ol-otp-wall">{otpItems.map(item => <a key={item.id} className="ol-otp-wall-cell" href={`/otp?platform=${encodeURIComponent(item.id)}`}
-          aria-disabled={item.available === 0 || undefined}>
-          <PlatformLogo id={item.id} name={item.name} size={34} />
-          <span><b>{item.name}</b><small>{item.available === 0 ? L('暂时没号', 'Sold out') : usd(item.points)}</small></span>
-        </a>)}</div>
-      </section>}
-
-      <AppSection no="03" />
+      <AppSection no="02" />
 
       {areaList.length > 0 && <section className="ol-sec ol-sec-map" id="tail" ref={setMapSec}>
-        <SecHead no="04" title={L('长期专属号：今天这些城市有号。', 'Cities with numbers today.')} />
+        <SecHead no="03" title={L('今天这些美国城市有号。', 'US cities with numbers today.')} />
         <SignalMap areas={areaList} selected={area?.code} onPick={code => { setPicked(code); track('area_select', { area: code }); }} hero={mapSec} target={readoutTarget}
-          action={area && <LinkButton href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'map' })}>{L(`要 ${area.code} 区号的号码 →`, `Get a ${area.code} number →`)}</LinkButton>} />
+          action={area && <LinkButton href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'map' })}>{L(`选择 ${area.code} 区号号码 →`, `Get a ${area.code} number →`)}</LinkButton>} />
       </section>}
 
       <section className="ol-sec" id="plans">
-        <SecHead no="05" title={L('长期专属号，你付的钱买到了什么。', 'What your money buys.')} />
+        <SecHead no="04" title={L('清晰的租期与续费价格。', 'Clear rental & monthly pricing.')} />
         <div className="ol-sec-body">
           {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(tier, _, isBest) => <a className={`ol-btn ${isBest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} aria-disabled={tier.available === 0 || undefined} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{tier.available === 0 ? L('已售完', 'Sold out') : L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
             <p className="ol-bill-top"><span>OWNLINE</span><span>{L(`${plan.days} 天套餐`, `${plan.days}D PLAN`)}</span></p>
@@ -195,7 +172,7 @@ export default function Home() {
       </section>
 
       <section className="ol-sec" id="help" data-split>
-        <SecHead no="06" title={L('验证码没到？按这个顺序查。', 'Code not arriving? Check in this order.')} />
+        <SecHead no="05" title={L('短信没收到？按这个顺序排查。', 'SMS not arriving? Check in this order.')} />
         <ol className="ol-sec-body ol-help">
           {[[L('号码还在租期内吗？', 'Is the number still in its term?'), L('在“我的号码”里看到期时间，到期后会暂停收短信。', 'Check the expiry in "My numbers"; receiving pauses once it expires.')],
             [L('刚续费的话，等几个小时。', 'Just renewed? Give it a few hours.'), L('保留期内续费后要几个小时才恢复，暂停期间的短信收不到。到期前续费就不会中断。', 'Renewing in the grace period takes a few hours to resume, and messages during the pause are lost. Renew before expiry to avoid a gap.')],
@@ -206,15 +183,14 @@ export default function Home() {
       </section>
 
       <section className="ol-sec" id="faq" data-split>
-        <SecHead no="07" title={L('常见问题', 'Questions people ask')} />
+        <SecHead no="06" title={L('常见问题', 'Questions people ask')} />
         <div className="ol-sec-body ol-faq">{FAQ.map(([q, a], index) => <details key={q} open={index === 0}><summary><span className="ol-faq-no">{String(index + 1).padStart(2, '0')}</span><span>{q}</span></summary><p>{a}</p></details>)}</div>
       </section>
 
       <section className="ol-close">
-        <h2>{L(<>要一个验证码，<br />还是要一个号码？</>, <>Need one code,<br />or a number of your own?</>)}</h2>
+        <h2>{L(<>挑选一个属于你的<br />美国专属号码。</>, <>Pick a dedicated US<br />number of your own.</>)}</h2>
         <div className="ol-close-go">
-          <LinkButton href="/otp" size="lg">{L(otpFrom === null ? '一次性接码 →' : `一次性接码 ${usd(otpFrom)} 起 →`, otpFrom === null ? 'One-time code →' : `One-time code from ${usd(otpFrom)} →`)}</LinkButton>
-          <a className="ol-btn ol-btn-ghost ol-btn-lg ol-close-alt" href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'closing' })}>{L('长期专属号 →', 'Long-term number →')}</a>
+          <LinkButton href={buyHref} size="lg" onClick={() => track('cta_click', { button: 'pick_number', position: 'closing' })}>{L('挑选专属号码 →', 'Pick a US number →')}</LinkButton>
         </div>
       </section>
     </main>
