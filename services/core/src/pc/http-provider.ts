@@ -3,9 +3,10 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import type { PcCapability } from '@linepool/contracts';
 import { Environment } from '../environment.js';
-import { mapPingCodeInbound, normalizePhone, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsQuota, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
+import { isLeaseFamily } from '../lease-family.js';
+import { mapPingCodeInbound, normalizePhone, pingCodeMmsOutboundSchema, pingCodeNumberSchema, pingCodePageSchema, pingCodeSmsQuota, pingCodeSmsSchema } from '../providers/pingcode-adapter.js';
 import type { AuthState, MockSnapshotProgress, MockTokens, PcResource } from './model.js';
-import type { PcSmsResult } from './protocol.js';
+import type { PcMmsMediaType, PcMmsResult, PcSmsResult } from './protocol.js';
 import { siteCapabilities } from './site.js';
 
 const time = z.iso.datetime({ offset: true });
@@ -24,38 +25,37 @@ export class PcHttpSnapshotFailure extends PcHttpFailure {
 /** PinClode application credentials are server-only and never sent through a redirect. */
 @Injectable()
 export class PcHttpProvider {
-  private inFlight = 0;
-  private readonly waitQueue: Array<() => void> = [];
+  private activeRequests = 0;
+  private readonly waiters: Array<() => void> = [];
   private globalCooldownUntil = 0;
-
   constructor(private readonly environment: Environment) {}
-  get capabilities(): PcCapability[] {
-    return siteCapabilities(this.environment.siteId, this.environment.values.PC_NUMBER_CAPABILITIES);
-  }
-  private async acquireSlot() {
-    const maxConcurrent = this.environment.values.PC_HTTP_MAX_CONCURRENT;
-    if (this.inFlight < maxConcurrent) {
-      this.inFlight += 1;
-      return;
+  private async acquireSlot(): Promise<void> {
+    const max = this.environment.values.PC_HTTP_MAX_CONCURRENT;
+    while (true) {
+      const waitMs = this.globalCooldownUntil - Date.now();
+      if (waitMs > 0) {
+        await sleep(Math.min(waitMs, 30_000));
+        continue;
+      }
+      if (this.activeRequests < max) {
+        this.activeRequests += 1;
+        return;
+      }
+      await new Promise<void>(resolve => this.waiters.push(resolve));
     }
-    await new Promise<void>(resolve => { this.waitQueue.push(resolve); });
   }
-  private releaseSlot() {
-    const next = this.waitQueue.shift();
+  private releaseSlot(): void {
+    this.activeRequests = Math.max(0, this.activeRequests - 1);
+    const next = this.waiters.shift();
     if (next) next();
-    else this.inFlight = Math.max(0, this.inFlight - 1);
   }
-  private noteRateLimit(retryAfterSeconds?: number) {
-    const seconds = Math.min(Math.max(retryAfterSeconds ?? 5, 2), 60);
-    const until = Date.now() + seconds * 1000;
+  private noteRateLimit(retryAfterSeconds?: number): void {
+    const pauseSec = Math.min(Math.max(retryAfterSeconds ?? 5, 2), 60);
+    const until = Date.now() + pauseSec * 1000;
     if (until > this.globalCooldownUntil) this.globalCooldownUntil = until;
   }
-  private async waitForCooldown() {
-    while (true) {
-      const remaining = this.globalCooldownUntil - Date.now();
-      if (remaining <= 0) return;
-      await sleep(Math.min(remaining, 30_000));
-    }
+  get capabilities(): PcCapability[] {
+    return siteCapabilities(this.environment.siteId, this.environment.values.PC_NUMBER_CAPABILITIES);
   }
   private endpoint(path: string, query?: Record<string, string>, baseUrl = this.environment.values.PC_BASE_URL) {
     if (this.environment.values.PC_MODE !== 'real' || !baseUrl) throw new PcHttpFailure('REJECTED', 'PC_REAL_UNAVAILABLE');
@@ -77,13 +77,10 @@ export class PcHttpProvider {
     token?: string; body?: unknown; query?: Record<string, string>; idempotencyKey?: string; accepted?: number[]; baseUrl?: string;
   } = {}) {
     const url = this.endpoint(path, options.query, options.baseUrl);
-    await this.waitForCooldown();
     await this.acquireSlot();
-    let timer: NodeJS.Timeout | undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
-      await this.waitForCooldown();
-      const controller = new AbortController();
-      timer = setTimeout(() => controller.abort(), 15000);
       const headers: Record<string, string> = { Accept: 'application/json' };
       if (options.token) headers.Authorization = `Bearer ${options.token}`;
       if (options.body !== undefined) headers['Content-Type'] = 'application/json';
@@ -122,7 +119,7 @@ export class PcHttpProvider {
       catch { throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_INVALID', response.status); }
       if (!(options.accepted ?? [200]).includes(response.status)) {
         const error = z.object({ error: z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{0,119}$/) }) }).safeParse(body);
-        throw new PcHttpFailure(response.status >= 400 && response.status < 500 ? 'REJECTED' : 'UNKNOWN',
+        throw new PcHttpFailure(response.status >= 400 && response.status < 500 && response.status !== 408 ? 'REJECTED' : 'UNKNOWN',
           error.success ? error.data.error.code : 'PC_REQUEST_FAILED', response.status);
       }
       return body;
@@ -130,7 +127,7 @@ export class PcHttpProvider {
       if (failure instanceof PcHttpFailure) throw failure;
       throw new PcHttpFailure('UNKNOWN', 'PC_TRANSPORT_UNKNOWN');
     } finally {
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
       this.releaseSlot();
     }
   }
@@ -184,13 +181,14 @@ export class PcHttpProvider {
         }
         const page: z.output<typeof numbersPageSchema> = this.parse(numbersPageSchema, raw);
         for (const number of page.data) {
-          // OwnLine sells only ACTIVE numbers (READY = not yet activated, cannot receive SMS); other sites keep READY.
-          const available = number.status === 'ACTIVE' || (number.status === 'READY' && this.environment.siteId !== 'ownline');
+          // Lease-family sites sell only ACTIVE numbers (READY = not yet activated, cannot receive SMS); other sites keep READY.
+          const available = number.status === 'ACTIVE' || (number.status === 'READY' && !isLeaseFamily(this.environment.siteId));
           if (!number.phoneNumber && available) throw new PcHttpFailure('UNKNOWN', 'PC_RESOURCE_PHONE_MISSING');
           resources.push({ external_number_id: String(number.id), phone_number: number.phoneNumber ? normalizePhone(number.phoneNumber) : null,
             region_id: this.environment.values.PC_NUMBER_REGION!, external_project_id: null, platform_id: null,
             capabilities: this.capabilities, source_available: available,
-            resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null, sms_quota: pingCodeSmsQuota(number.usage) });
+            resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null, sms_quota: pingCodeSmsQuota(number.usage),
+            mms_supported: typeof number.mmsSupported === 'boolean' ? number.mmsSupported : null });
         }
         const next: string | null = page.page.hasMore ? page.page.nextCursor! : null;
         progress.pages.push({ cursor, nextCursor: next, fetchedCount: page.data.length, status: 'SUCCEEDED' });
@@ -214,11 +212,14 @@ export class PcHttpProvider {
     if (String(number.id) !== externalNumberId) throw new PcHttpFailure('UNKNOWN', 'PC_NUMBER_IDENTITY_INVALID');
     return pingCodeSmsQuota(number.usage);
   }
+  private smsBaseUrl() {
+    return isLeaseFamily(this.environment.siteId) ? this.environment.values.OWNLINE_PC_SMS_BASE_URL : undefined;
+  }
   async messages(accessToken: string, input: { cursor?: string; createdAfter?: string }) {
     const result = this.parse(z.object({ data: z.array(pingCodeSmsSchema), page: pingCodePageSchema }),
       await this.request('/api/app/v1/sms', {
         token: accessToken, query: { limit: '100', direction: 'INBOUND', ...input },
-        baseUrl: this.environment.siteId === 'ownline' ? this.environment.values.OWNLINE_PC_SMS_BASE_URL : undefined,
+        baseUrl: this.smsBaseUrl(),
       }));
     return { messages: result.data.filter(sms => sms.direction === 'INBOUND').map(sms => mapPingCodeInbound(sms)), page: result.page };
   }
@@ -230,15 +231,144 @@ export class PcHttpProvider {
   }
   async send(accessToken: string, request: { phoneNumber: string; to: string; content: string }, idempotencyKey: string): Promise<PcSmsResult> {
     if (!idempotencyKey || idempotencyKey.length > 120 || /[\r\n]/.test(idempotencyKey)) throw new PcHttpFailure('REJECTED', 'PC_IDEMPOTENCY_KEY_INVALID');
-    const result = this.sms(await this.request('/api/app/v1/sms/send', { token: accessToken, body: request, idempotencyKey, accepted: [202] }));
+    const result = this.sms(await this.request('/api/app/v1/sms/send', {
+      token: accessToken, body: request, idempotencyKey, accepted: [200, 202], baseUrl: this.smsBaseUrl(),
+    }));
     if (result.senderNumber !== normalizePhone(request.phoneNumber)
       || result.recipient !== normalizePhone(request.to) || result.content !== request.content) throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
     return result;
   }
   async lookup(accessToken: string, providerMessageId: string): Promise<PcSmsResult> {
     if (!/^OUT-[0-9]+$/.test(providerMessageId)) throw new PcHttpFailure('REJECTED', 'PC_OUTBOUND_ID_INVALID');
-    const result = this.sms(await this.request(`/api/app/v1/sms/outbound/${encodeURIComponent(providerMessageId)}`, { token: accessToken }));
+    const result = this.sms(await this.request(`/api/app/v1/sms/outbound/${encodeURIComponent(providerMessageId)}`, {
+      token: accessToken, baseUrl: this.smsBaseUrl(),
+    }));
     if (result.providerMessageId !== providerMessageId) throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
     return result;
+  }
+  private mms(value: unknown): PcMmsResult {
+    const mms = this.parse(pingCodeMmsOutboundSchema, value);
+    if (!/^OUT-[0-9]+$/.test(mms.id) || !mms.phoneNumber) throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
+    return {
+      providerMessageId: mms.id,
+      status: mms.status,
+      occurredAt: new Date(mms.occurredAt),
+      errorCode: mms.errorCode ?? null,
+      externalNumberId: String(mms.numberId),
+      senderNumber: normalizePhone(mms.phoneNumber),
+      recipient: normalizePhone(mms.counterparty),
+      content: mms.content,
+      subject: mms.subject ?? null,
+      mediaType: mms.mediaType,
+      attachments: mms.attachments,
+    };
+  }
+  /** PinClode Application API: send MMS via public mediaUrls (`POST /api/app/v1/mms/send`). */
+  async sendMms(
+    accessToken: string,
+    request: { phoneNumber: string; to: string; subject?: string; content?: string; mediaType?: PcMmsMediaType; mediaUrls?: string[] },
+    idempotencyKey: string,
+  ): Promise<PcMmsResult> {
+    if (!idempotencyKey || idempotencyKey.length > 120 || /[\r\n]/.test(idempotencyKey)) throw new PcHttpFailure('REJECTED', 'PC_IDEMPOTENCY_KEY_INVALID');
+    if (!request.content?.trim() && (!request.mediaUrls || request.mediaUrls.length === 0)) {
+      throw new PcHttpFailure('REJECTED', 'PC_MMS_EMPTY');
+    }
+    const result = this.mms(await this.request('/api/app/v1/mms/send', {
+      token: accessToken, body: request, idempotencyKey, accepted: [200, 202], baseUrl: this.smsBaseUrl(),
+    }));
+    if (result.senderNumber !== normalizePhone(request.phoneNumber) || result.recipient !== normalizePhone(request.to)) {
+      throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
+    }
+    return result;
+  }
+  /** PinClode Application API: poll MMS outbound status & attachments (`GET /api/app/v1/mms/outbound/:id`). */
+  async lookupMms(accessToken: string, providerMessageId: string): Promise<PcMmsResult> {
+    if (!/^OUT-[0-9]+$/.test(providerMessageId)) throw new PcHttpFailure('REJECTED', 'PC_OUTBOUND_ID_INVALID');
+    const result = this.mms(await this.request(`/api/app/v1/mms/outbound/${encodeURIComponent(providerMessageId)}`, {
+      token: accessToken, baseUrl: this.smsBaseUrl(),
+    }));
+    if (result.providerMessageId !== providerMessageId) throw new PcHttpFailure('UNKNOWN', 'PC_OUTBOUND_IDENTITY_INVALID');
+    return result;
+  }
+  /** PinClode Application API: download inbound MMS media bytes using webhook `downloadPath`. */
+  async downloadMmsMedia(accessToken: string, downloadPath: string): Promise<{ bytes: Buffer; contentType: string }> {
+    if (!downloadPath.startsWith('/') || downloadPath.startsWith('//') || downloadPath.includes('\\') || downloadPath.includes('..')) {
+      throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
+    }
+    const origin = new URL(this.smsBaseUrl() ?? this.environment.values.PC_BASE_URL ?? '').origin;
+    const url = new URL(downloadPath, origin);
+    if (url.origin !== origin || !/^\/api\/[A-Za-z0-9/_\-.%]+$/.test(url.pathname)) {
+      throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
+    }
+    await this.acquireSlot();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+        redirect: 'error',
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        if (response.status === 429) {
+          const retry = Number(response.headers.get('retry-after'));
+          const retryAfter = Number.isFinite(retry) && retry > 0 ? Math.min(retry, 300) : undefined;
+          this.noteRateLimit(retryAfter);
+          throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, retryAfter);
+        }
+        throw new PcHttpFailure(response.status >= 400 && response.status < 500 ? 'REJECTED' : 'UNKNOWN', 'PC_MMS_DOWNLOAD_FAILED', response.status);
+      }
+      const buf = Buffer.from(await response.arrayBuffer());
+      if (buf.byteLength > 10 * 1024 * 1024) throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_TOO_LARGE', response.status);
+      return { bytes: buf, contentType: response.headers.get('content-type') ?? 'application/octet-stream' };
+    } catch (failure) {
+      if (failure instanceof PcHttpFailure) throw failure;
+      throw new PcHttpFailure('UNKNOWN', 'PC_TRANSPORT_UNKNOWN');
+    } finally {
+      clearTimeout(timer);
+      this.releaseSlot();
+    }
+  }
+
+  // ---------------------------------------------------------------- Voice & SIP Application API (/api/app/v1/voice)
+  async voiceNumberByPhone(accessToken: string, phoneNumber: string) {
+    return this.request('/api/app/v1/voice/numbers/by-phone', {
+      token: accessToken,
+      query: { phoneNumber: normalizePhone(phoneNumber) },
+    });
+  }
+  async voiceClients(accessToken: string, externalNumberId: string) {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    return this.request(`/api/app/v1/voice/numbers/${externalNumberId}/clients`, { token: accessToken });
+  }
+  async voiceBindClient(
+    accessToken: string,
+    externalNumberId: string,
+    body: { clientId: string; label?: string; sipUsername?: string; inbound?: boolean; outbound?: boolean; rotateCredentials?: boolean },
+  ) {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(body.clientId)) throw new PcHttpFailure('REJECTED', 'PC_VOICE_CLIENT_ID_INVALID');
+    return this.request(`/api/app/v1/voice/numbers/${externalNumberId}/clients`, { token: accessToken, body });
+  }
+  async voiceClientAction(accessToken: string, externalNumberId: string, clientId: string, action: 'suspend' | 'resume' | 'revoke') {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    if (!/^[a-zA-Z0-9._-]{1,64}$/.test(clientId)) throw new PcHttpFailure('REJECTED', 'PC_VOICE_CLIENT_ID_INVALID');
+    return this.request(`/api/app/v1/voice/numbers/${externalNumberId}/clients/${encodeURIComponent(clientId)}/${action}`, {
+      token: accessToken,
+      body: {},
+    });
+  }
+  async voiceQueryCalls(
+    accessToken: string,
+    externalNumberId: string,
+    body: { from?: string; to?: string; limit?: number; cursor?: string },
+  ) {
+    if (!/^[0-9]{1,20}$/.test(externalNumberId)) throw new PcHttpFailure('REJECTED', 'PC_NUMBER_ID_INVALID');
+    return this.request(`/api/app/v1/voice/numbers/${externalNumberId}/calls/query`, { token: accessToken, body });
+  }
+  async voiceCallQuality(accessToken: string, callId: string) {
+    if (!/^[a-zA-Z0-9._-]{1,120}$/.test(callId)) throw new PcHttpFailure('REJECTED', 'PC_VOICE_CALL_ID_INVALID');
+    return this.request(`/api/app/v1/voice/calls/${encodeURIComponent(callId)}/quality`, { token: accessToken });
   }
 }

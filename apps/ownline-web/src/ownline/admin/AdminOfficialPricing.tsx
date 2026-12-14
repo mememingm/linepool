@@ -5,6 +5,7 @@ import {
   type OwnlineAdminOfficialPricing, type OwnlineAgentPlan,
 } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
+import { IS_DUPLEX } from '../brand';
 import { Empty, PageHead, Panel, Pill, SkeletonRows } from '../console/kit';
 import { L } from '../i18n';
 import { centsFromInput, dollarsForInput, usd } from '../money';
@@ -16,10 +17,10 @@ type TermPricing = OwnlineAdminOfficialPricing['termPricing'];
 type TierDraft = { maxDays: string; price: string };
 type PlanAction = { kind: 'price' | 'duration'; plan: OwnlineAgentPlan };
 
-export function AdminOfficialPricing() {
+export function AdminOfficialPricing({ embedded = false }: { embedded?: boolean }) {
   const title = L('官方店定价', 'Official shop pricing');
-  useTitle(title);
-  const pricing = useLoad(api.adminOfficialPricing);
+  useTitle(embedded ? null : title);
+  const pricing = useLoad(signal => api.adminOfficialPricing(signal), []);
   const data = pricing.data;
   const blocked = pricing.loading || Boolean(pricing.error);
   const days = data ? [...new Set([...rentalDays, ...data.durations.map(duration => duration.days)])].sort((a, b) => a - b) : [];
@@ -32,10 +33,19 @@ export function AdminOfficialPricing() {
   }) : [];
 
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={title} />
+    {!embedded && (
+      <PageHead
+        eyebrow={L('资源', 'Resources')}
+        title={title}
+        lead={IS_DUPLEX
+          ? L('配置 NoonPing 官方自营店的首期按剩余天数分档价、自动补池容量、基础租用套餐（30/90/180 天等）及保留期延保价格。', 'Configure NoonPing official store first-period day tiers, auto-refill pool size, base rental plans and hold extension prices.')
+          : L('配置官方店铺的首期分档价、续租套餐和保号延保价格。', 'Configure official store first-period tiers, renewal plans and hold extension prices.')}
+        actions={IS_DUPLEX ? <a className="ol-btn ol-btn-ghost ol-btn-md" href="/admin/tiers">{L('五档加价', '5-tier surcharges')}</a> : undefined}
+      />
+    )}
     <div className="oc-grid" aria-busy={pricing.loading}>
-      {Boolean(pricing.error) && <Panel><ErrorBox error={pricing.error} onRetry={pricing.reload} /></Panel>}
-      {!data && pricing.loading && <Panel><SkeletonRows /></Panel>}
+      {Boolean(pricing.error) && <Panel span={12}><ErrorBox error={pricing.error} onRetry={pricing.reload} /></Panel>}
+      {!data && pricing.loading && <Panel span={12}><SkeletonRows /></Panel>}
       {data && <OfficialPricingEditors key={data.shopId} data={data} rentals={rentals} blocked={blocked} reload={pricing.reload} />}
     </div>
   </>;
@@ -46,8 +56,8 @@ function OfficialPricingEditors({ data, rentals, blocked, reload }: {
 }) {
   const [termVersion, setTermVersion] = useState<number | null>(null);
   return <>
-    <Panel title={L('首期分档价', 'First-period tiers')}
-      desc={L('首次购买按号码在 PinClode 的剩余天数定价。', 'First purchases are priced by the days left on the number in PinClode.')}>
+    <Panel span={12} title={L('首期分档价与补池容量', 'First-period tiers & pool size')}
+      desc={L('首次购买按号码在 PinClode 的剩余天数定价，并可设置自动补池容量（poolSize）。', 'First purchases are priced by remaining PinClode days, with optional auto-refill pool size.')}>
       <TermPricingForm key={data.termPricing?.version ?? 'new'} pricing={data.termPricing} shopId={data.shopId} blocked={blocked}
         onSaved={version => { setTermVersion(version); reload(); }} />
       {termVersion !== null && <div style={{ marginTop: 12 }}><Notice tone="good">{savedVersion(termVersion)}</Notice></div>}
@@ -64,7 +74,7 @@ function savedVersion(version: number) {
 function TermPricingForm({ pricing, shopId, blocked, onSaved }: {
   pricing: TermPricing; shopId: string; blocked: boolean; onSaved: (version: number) => void;
 }) {
-  const [minDays, setMinDays] = useState(pricing ? String(pricing.minListDays) : '');
+  const [minDays, setMinDays] = useState(pricing ? String(pricing.minListDays) : '1');
   const [pool, setPool] = useState(pricing?.poolSize == null ? '' : String(pricing.poolSize));
   const [tiers, setTiers] = useState<TierDraft[]>(() => pricing
     ? pricing.tiers.map(tier => ({ maxDays: String(tier.maxDays), price: dollarsForInput(tier.points) }))
@@ -106,7 +116,7 @@ function TermPricingForm({ pricing, shopId, blocked, onSaved }: {
         <small className="ol-muted">{L('1–30 天', '1–30 days')}</small>
       </label>
       <label className="ol-field">
-        <span>{L('自动补池容量', 'Auto-refill pool size')}</span>
+        <span>{L('自动补池容量 (poolSize)', 'Auto-refill pool size')}</span>
         <input className="ol-input" type="number" min={1} max={1000} value={pool} disabled={disabled} onChange={event => setPool(event.target.value)} />
         <small className="ol-muted">{L('1–1000 个号码，留空停用自动补池。', '1–1,000 numbers. Leave blank to turn off auto-refill.')}</small>
       </label>
@@ -148,18 +158,18 @@ function PlanPrices({ shopId, plans, rental = false, blocked, reload }: {
   const [receipt, setReceipt] = useState<{ days: number; text: string } | null>(null);
   const begin = (kind: PlanAction['kind'], plan: OwnlineAgentPlan) => { setReceipt(null); setAction({ kind, plan }); };
 
-  return <Panel title={rental ? L('续租与叠加套餐', 'Renewals and add-on terms') : L('保留期延保', 'Hold extensions')}
-    desc={rental ? L('全站开关同时影响官方店和代理店。', 'Site-wide duration switches affect the official store and agent shops.')
+  return <Panel span={6} title={rental ? (IS_DUPLEX ? L('基础租用与续租套餐', 'Base rental & renewal plans') : L('续租与叠加套餐', 'Renewals and add-on terms')) : L('保留期延保价格', 'Hold extension prices')}
+    desc={rental ? (IS_DUPLEX ? L('全站开关与官方店基础租期价格。', 'Site-wide durations and official base rental plan prices.') : L('全站开关同时影响官方店和代理店。', 'Site-wide duration switches affect the official store and agent shops.'))
       : L('延长号码的到期保留期。', 'Extend the grace period after a number expires.')}
     action={rental ? undefined : <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/admin/plan-durations">{L('管理保号时长', 'Manage hold durations')}</a>}>
     {plans.length ? <div className="oc-table-wrap"><table className="ol-table">
-      <thead><tr><th>{L('时长', 'Duration')}</th><th>{L('价格（美元）', 'Price (USD)')}</th><th>{L('全站时长', 'Site-wide duration')}</th>
-        <th>{L('店铺销售', 'Store sale')}</th><th>{L('版本', 'Version')}</th><th aria-label={L('操作', 'Actions')} /></tr></thead>
+      <thead><tr><th>{L('时长', 'Duration')}</th><th>{L('价格（美元）', 'Price (USD)')}</th><th>{L('全站时长', 'Site-wide')}</th>
+        <th>{L('销售', 'Sale')}</th><th>{L('版本', 'Ver')}</th><th aria-label={L('操作', 'Actions')} /></tr></thead>
       <tbody>{plans.map(plan => {
         const base = plan.days === 30 && plan.enabledByPlatform;
         return <tr key={plan.days}>
           <th scope="row">{L(`${plan.days} 天`, `${plan.days} days`)}</th>
-          <td>{usd(plan.points)}</td>
+          <td className="oc-num">{usd(plan.points)}</td>
           <td>
             <Pill tone={plan.enabledByPlatform ? 'ok' : 'mute'}>{plan.enabledByPlatform ? L('已开放', 'Enabled') : L('已关闭', 'Disabled')}</Pill>
             {rental && (base ? <small className="oc-cell-sub">{L('基础套餐', 'Base plan')}</small> : <Button size="sm" variant="quiet" disabled={blocked}
@@ -223,7 +233,7 @@ function PlanDialog({ shopId, action, rental, blocked, onClose, onSaved }: {
       </Button></>}>
     <div className="ol-stack">
       {changingDuration ? <Notice tone={disableDuration ? 'warn' : 'info'}>{disableDuration
-        ? L('关闭后，官方店与代理店均停止销售该租期。', 'The official store and agent shops will stop selling this rental duration.')
+        ? (IS_DUPLEX ? L('关闭后，官方店将停止销售该租期。', 'The official store will stop selling this rental duration.') : L('关闭后，官方店与代理店均停止销售该租期。', 'The official store and agent shops will stop selling this rental duration.'))
         : L('开放后，已启用该套餐的店铺可恢复销售。', 'Shops with this plan active can resume selling it.')}</Notice> : <>
         <label className="ol-field">
           <span>{L('价格（美元）', 'Price (USD)')}</span>

@@ -1,7 +1,8 @@
 name: ownline_app
 description: "OwnLine Android app (Flutter). Same backend as apps/ownline-web."
 publish_to: 'none'
-version: 0.8.1+27
+# Unified baseline: OwnLine shipped 0.8.1+27, NoonPing shipped 0.7.30+46; keep higher semver & build number.
+version: 0.8.1+46
 
 environment:
   sdk: ^3.14.0
@@ -26,6 +27,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/images/noonping_bird.png
   shaders:
     - shaders/tide.frag
     - shaders/gilt.frag
@@ -34,6 +37,7 @@ flutter:
     - shaders/sunlit.frag
     - shaders/tempest.frag
     - shaders/eclipse_room.frag
+    - shaders/duplex_sky.frag
   fonts:
     - family: Manrope
       fonts:

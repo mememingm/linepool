@@ -12,6 +12,7 @@ import { requireMessageSandbox } from '../once/message-access.js';
 import { LinePoolReceiving } from '../linepool-receiving.js';
 import { ShopDelivery, deliverSafely } from '../pc/shop-delivery.js';
 import { OwnlineDelivery, deliverSafely as deliverOwnlineSafely } from '../ownline/delivery.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 /** Hardware MQTT node clocks reported as PinClode occurredAt can lead our clock slightly; aligns with the 300s replay window. */
 export const MAX_PROVIDER_CLOCK_SKEW_MS = 5 * 60_000;
@@ -280,7 +281,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         numberId: message.externalNumberId, phoneNumber: resource.phone_number, sender: message.sender,
         content: message.body, occurredAt: message.receivedAt, rawPayload: message });
       this.time(item.occurredAt, MAX_PROVIDER_CLOCK_SKEW_MS);
-      const occurredAt = this.environment.siteId === 'ownline' && resource.owner_kind === 'AGENT'
+      const occurredAt = isLeaseFamily(this.environment.siteId) && resource.owner_kind === 'AGENT'
         ? await this.ownlineOccurrence(client, resource.id, resource.provider, messageId, item.occurredAt) : undefined;
       const normalized = this.normalize(resource.id, resource.external_project_id, item, resource.provider, occurredAt);
       if (resource.owner_kind === 'AGENT') {
@@ -342,7 +343,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
     agent?: { connectionId: string; numberId: string; agentId: string }) {
     if (this.environment.siteId === 'linepool') await this.receiving.lockSource(client, normalized.upstreamAccountId);
     const observed = JSON.stringify(normalized);
-    const ownlineInbound = this.environment.siteId === 'ownline' && normalized.kind === 'INBOUND';
+    const ownlineInbound = isLeaseFamily(this.environment.siteId) && normalized.kind === 'INBOUND';
     if (ownlineInbound) await client.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended('ownline:sms-retention',0))`);
     const cleared = ownlineInbound ? await this.clearedReceipt(client, normalized, observed) : undefined;
     const stored = cleared && normalized.kind === 'INBOUND'
@@ -392,7 +393,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
 
   private async conflict(client: PoolClient, eventId: string, payload: unknown,
     normalized: InboundPayload | UnmappedInboundPayload | OutboundPayload, reason: string, scrub = false) {
-    const ownlineInbound = scrub && this.environment.siteId === 'ownline' && normalized.kind === 'INBOUND';
+    const ownlineInbound = scrub && isLeaseFamily(this.environment.siteId) && normalized.kind === 'INBOUND';
     const observed = JSON.stringify(normalized);
     await client.query(`INSERT INTO provider_event_conflicts(event_id,payload,normalized_payload,reason,status)
       VALUES($1,$2::jsonb,${ownlineInbound ? `$3::jsonb || jsonb_build_object('title','','content','','code',NULL,
@@ -482,7 +483,7 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
 
   private async routeInbound(client: PoolClient, event: EventRow, item: InboundPayload, account: Connection,
     retry?: { actorId: string; reason: string }): Promise<RoutedEvent> {
-    const ownline = this.environment.siteId === 'ownline';
+    const ownline = isLeaseFamily(this.environment.siteId);
     const { rows: [receipt] } = await client.query<{ processing_status: string; same: boolean; content_purged: boolean;
       connection_id: string | null; owner_agent_id: string | null; number_id: string | null; import_batch_id: string | null }>(`SELECT
       processing_status,connection_id,owner_agent_id,number_id,import_batch_id,normalized_payload ? 'contentPurgedAt' AS content_purged,

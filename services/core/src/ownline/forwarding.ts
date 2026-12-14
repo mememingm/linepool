@@ -13,6 +13,7 @@ import {
   ForwardSendError, OwnlineForwardSenders, validateForwardDestination,
   type ForwardDestination, type ForwardMessage,
 } from './forward-senders.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { track } from './commerce-analytics.js';
 import { formatForwardMessage, formatPhone, forwardEmailHtml, forwardEmailSubject } from './forward-format.js';
@@ -137,7 +138,7 @@ export class OwnlineForwarding {
   }
 
   private requireSite() {
-    if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    if (!isLeaseFamily(this.environment.siteId)) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
   }
 
   private requireEnabled() {
@@ -154,7 +155,7 @@ export class OwnlineForwarding {
       throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'A local OwnLine buyer account is required');
     }
     if (user.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Account is disabled');
-    const { rowCount } = await client.query(`SELECT 1 FROM shops WHERE id=$1 AND site_id='ownline' AND status='ACTIVE'
+    const { rowCount } = await client.query(`SELECT 1 FROM shops WHERE id=$1 AND site_id=current_setting('app.site_id') AND status='ACTIVE'
       AND ((kind='OFFICIAL' AND $2::uuid IS NULL) OR (kind='AGENT' AND $2::uuid=id))`, [shopId, user.shop_id]);
     if (!rowCount) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
   }
@@ -181,8 +182,8 @@ export class OwnlineForwarding {
     const { rows: [row] } = await client.query<{ shop_name: string | null }>(`SELECT CASE WHEN shop.kind='OFFICIAL'
         THEN COALESCE(NULLIF(profile.name,''),agent.name) END AS shop_name
       FROM shops shop LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
-      JOIN agents agent ON agent.id=shop.agent_id WHERE shop.id=$1 AND shop.site_id='ownline'`, [shopId]);
-    return row?.shop_name?.trim() || 'OwnLine';
+      JOIN agents agent ON agent.id=shop.agent_id WHERE shop.id=$1 AND shop.site_id=current_setting('app.site_id')`, [shopId]);
+    return row?.shop_name?.trim() || 'Shop';
   }
 
   async list(userId: string, shopId: string) {
@@ -496,20 +497,24 @@ export class OwnlineForwarding {
           return;
         }
       }
-      const { rows: [scopeCheck] } = await client.query<{ shop_status: string }>(`SELECT shop.status AS shop_status
-        FROM users buyer JOIN shops shop ON shop.id=$2 AND shop.site_id='ownline'
-        WHERE buyer.id=$1 AND buyer.auth_kind='LOCAL' AND buyer.role='USER' AND buyer.account_status='ACTIVE'
-          AND buyer.shop_id IS NOT DISTINCT FROM CASE WHEN shop.kind='OFFICIAL' THEN NULL::uuid ELSE shop.id END`,
+      const { rows: [check] } = await client.query<{ buyer_ok: boolean; shop_status: string | null }>(`SELECT
+          (buyer.auth_kind='LOCAL' AND buyer.role='USER' AND buyer.account_status='ACTIVE'
+            AND buyer.shop_id IS NOT DISTINCT FROM CASE WHEN shop.kind='OFFICIAL' THEN NULL::uuid ELSE shop.id END) AS buyer_ok,
+          shop.status AS shop_status
+        FROM users buyer
+        LEFT JOIN shops shop ON shop.id=$2 AND shop.site_id=current_setting('app.site_id')
+        WHERE buyer.id=$1`,
       [target.user_id, target.shop_id]);
-      const shopSuspended = scopeCheck?.shop_status === 'SUSPENDED';
-      const eligible = scopeCheck?.shop_status === 'ACTIVE';
+      const eligible = Boolean(check?.buyer_ok && check?.shop_status === 'ACTIVE');
+      const onlyShopSuspended = Boolean(check?.buyer_ok && check?.shop_status === 'SUSPENDED');
       if (!eligible || target.status !== 'ACTIVE') {
-        if (!eligible && !shopSuspended) {
+        if (!eligible && !onlyShopSuspended) {
           await client.query(`UPDATE ownline_forward_targets SET status='DISABLED'
             WHERE id=$1 AND status<>'DISABLED'`, [target.id]);
         }
         await client.query(`UPDATE ownline_forward_jobs SET status='SKIPPED',locked_until=NULL,last_error=$2
-          WHERE target_id=$1 AND status IN ('PENDING','RETRYING')`, [target.id, shopSuspended ? 'shop_suspended' : 'target_unavailable']);
+          WHERE target_id=$1 AND status IN ('PENDING','RETRYING')`,
+        [target.id, onlyShopSuspended ? 'shop_suspended' : 'target_unavailable']);
         return;
       }
 
@@ -608,7 +613,7 @@ export class OwnlineForwarding {
   }
 
   async pollTelegramBindings() {
-    if (this.environment.siteId !== 'ownline' || !this.enabled || this.mode !== 'real') return;
+    if (!isLeaseFamily(this.environment.siteId) || !this.enabled || this.mode !== 'real') return;
     if (!this.senders.availableChannels(this.mode).includes('TELEGRAM')) return;
     await this.db.query(`INSERT INTO ownline_forward_worker_state(key,value) VALUES('telegram_offset','0') ON CONFLICT(key) DO NOTHING`);
     const { rows: [state] } = await this.db.query<{ value: string }>(`SELECT value FROM ownline_forward_worker_state WHERE key='telegram_offset'`);

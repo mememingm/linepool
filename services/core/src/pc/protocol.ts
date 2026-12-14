@@ -11,3 +11,20 @@ export type PcSmsResult = {
   recipient: string;
   content: string;
 };
+
+export type PcMmsMediaType = 'image_text' | 'audio' | 'video';
+
+export type PcMmsAttachment = {
+  mediaId: string;
+  fileName: string;
+  contentType: string;
+  bytes: number;
+  downloadPath?: string;
+};
+
+/** An observed upstream MMS outbound task returned by `/api/app/v1/mms/send` or `/api/app/v1/mms/outbound/:id`. */
+export type PcMmsResult = PcSmsResult & {
+  subject: string | null;
+  mediaType: PcMmsMediaType;
+  attachments: PcMmsAttachment[];
+};

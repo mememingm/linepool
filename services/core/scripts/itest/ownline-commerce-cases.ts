@@ -16,6 +16,7 @@ import { OwnlineLeases } from '../../src/ownline/leases.js';
 import { OwnlineMaintenance } from '../../src/ownline/maintenance.js';
 import { OwnlineOrdering } from '../../src/ownline/ordering.js';
 
+import { familyContext, type FamilyContext } from './family-context.js';
 type NumberFixture = { id: string; number: string; area: string };
 
 type Fixtures = {
@@ -65,7 +66,7 @@ function near(actual: string | Date, expected: Date, tolerance = 10_000) {
   assert.ok(Math.abs(value - expected.getTime()) <= tolerance, `${new Date(value).toISOString()} is not within ${tolerance}ms of ${expected.toISOString()}`);
 }
 
-async function phone(db: Database, connectionId: string, area: string, days: number, shopId: string | null): Promise<NumberFixture> {
+async function phone(db: Database, connectionId: string, area: string, days: number, shopId: string | null, family: FamilyContext): Promise<NumberFixture> {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const number = `+1${area}${randomInt(2, 10)}${randomInt(0, 1_000_000).toString().padStart(6, '0')}`;
     const id = randomUUID();
@@ -76,7 +77,7 @@ async function phone(db: Database, connectionId: string, area: string, days: num
         await client.query(`INSERT INTO phone_numbers(id,region_id,phone_number,upstream_account_id,resource_status,resource_expires_at,pc_capabilities)
           VALUES($1,'us',$2,$3,'ONLINE',now()+$4::int*interval '1 day',ARRAY['NUMBER_LEASE'])`, [id, number, connectionId, days]);
         await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
-          VALUES($1,$2,$3,NULL)`, [account.provider, `itest-ownline:${id}`, id]);
+          VALUES($1,$2,$3,NULL)`, [account.provider, `itest-${family.site}:${id}`, id]);
         if (shopId) {
           const { rowCount } = await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by)
             SELECT $1,$2,true,created_by FROM shops WHERE id=$2`, [id, shopId]);
@@ -88,18 +89,18 @@ async function phone(db: Database, connectionId: string, area: string, days: num
       if (pgCode(error) !== '23505') throw error;
     }
   }
-  throw new Error('Could not allocate a unique OwnLine integration number');
+  throw new Error(`Could not allocate a unique ${family.fixtureName} integration number`);
 }
 
-async function buyer(db: Database, points: number) {
+async function buyer(db: Database, points: number, family: FamilyContext) {
   const userId = randomUUID();
   await db.transaction(async client => {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name)
-      VALUES($1,$2,'itest-no-login','OwnLine integration buyer')`, [userId, `itest-ownline-${userId}@example.invalid`]);
+      VALUES($1,$2,'itest-no-login',$3)`, [userId, `itest-${family.site}-${userId}@example.invalid`, `${family.fixtureName} integration buyer`]);
     await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [userId]);
     if (points > 0) {
       await creditPoints(client, await lockPointAccount(client, userId), {
-        points, type: 'SEED_CREDIT', businessId: `itest-ownline-funding:${userId}`, description: 'OwnLine integration funding',
+        points, type: 'SEED_CREDIT', businessId: `itest-${family.site}-funding:${userId}`, description: `${family.fixtureName} integration funding`,
       });
     }
   });
@@ -109,59 +110,60 @@ async function buyer(db: Database, points: number) {
 async function plan(db: Database, shopId: string, days: 7 | 30) {
   const { rows: [row] } = await db.query<{ days: 7 | 30; points_price: number; version: number }>(
     'SELECT days,points_price,version FROM ownline_shop_plans WHERE shop_id=$1 AND days=$2 AND active', [shopId, days]);
-  assert.ok(row, `OwnLine shop ${shopId} ${days}-day plan must be seeded`);
+  assert.ok(row, `Lease-family shop ${shopId} ${days}-day plan must be seeded`);
   return row;
 }
 
-async function seed(db: Database): Promise<Fixtures> {
+async function seed(db: Database, environment: Environment): Promise<Fixtures> {
+  const family = familyContext(environment);
   await db.query(`INSERT INTO regions(id,name,english,prefix,area) VALUES('us','United States','United States','+1','North America')
     ON CONFLICT (id) DO NOTHING`);
   await db.query(`INSERT INTO lease_plans(storefront_id,days,price_minor,points_price,currency,version,label)
-    VALUES('ownline',7,700,70,'USD',1,'7 days'),('ownline',30,2000,200,'USD',1,'30 days')
-    ON CONFLICT (storefront_id,days) DO NOTHING`);
-  const { rows: [admin] } = await db.query<{ id: string }>("SELECT id FROM users WHERE email='admin@ownline.local'");
-  assert.ok(admin, 'OwnLine seed must create admin@ownline.local');
+    VALUES($1,7,700,70,'USD',1,'7 days'),($1,30,2000,200,'USD',1,'30 days')
+    ON CONFLICT (storefront_id,days) DO NOTHING`, [family.storefrontId]);
+  const { rows: [admin] } = await db.query<{ id: string }>('SELECT id FROM users WHERE email=$1', [family.accountEmail('admin')]);
+  assert.ok(admin, `lease-family seed must create ${family.accountEmail('admin')}`);
   const { rows: [official] } = await db.query<{ shop_id: string; connection_id: string; provider: string }>(
     `SELECT shop.id AS shop_id,shop.connection_id,account.provider
       FROM shops shop JOIN upstream_accounts account ON account.id=shop.connection_id
-      WHERE shop.site_id='ownline' AND shop.kind='OFFICIAL' AND shop.status='ACTIVE'`);
-  assert.ok(official, 'OwnLine seed must create an active official shop');
+      WHERE shop.site_id=$1 AND shop.kind='OFFICIAL' AND shop.status='ACTIVE'`, [family.site]);
+  assert.ok(official, `${family.fixtureName} seed must create an active official shop`);
   await db.query(`INSERT INTO ownline_plan_durations(days,enabled,sort_order) VALUES(7,true,-1)
     ON CONFLICT(days) DO UPDATE SET enabled=true,sort_order=excluded.sort_order,updated_at=now()`);
   await db.query(`INSERT INTO ownline_shop_plans(shop_id,days,points_price) VALUES($1,7,70)
     ON CONFLICT(shop_id,days) DO NOTHING`, [official.shop_id]);
 
   // A second AGENT connection with no official shop proves that only official-shop numbers are sold.
-  const agentUserId = randomUUID(), agentId = randomUUID(), connectionId = randomUUID(), subject = `itest-ownline-${randomUUID()}`;
+  const agentUserId = randomUUID(), agentId = randomUUID(), connectionId = randomUUID(), subject = `itest-${family.site}-${randomUUID()}`;
   await db.transaction(async client => {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,auth_kind)
-      VALUES($1,$2,'itest-no-login','OwnLine integration agent','PINCLODE')`, [agentUserId, `${agentUserId}@pinclode.invalid`]);
-    await client.query("INSERT INTO agents(id,user_id,name) VALUES($1,$2,'OwnLine integration agent')", [agentId, agentUserId]);
+      VALUES($1,$2,'itest-no-login',$3,'PINCLODE')`, [agentUserId, `${family.site}-${agentUserId}@pinclode.invalid`, `${family.fixtureName} integration agent`]);
+    await client.query('INSERT INTO agents(id,user_id,name) VALUES($1,$2,$3)', [agentId, agentUserId, `${family.fixtureName} integration agent`]);
     await client.query(`INSERT INTO pc_agent_identities(site_id,application_id,issuer,subject,user_id,agent_id)
-      VALUES('ownline','itest-ownline','itest-local',$1,$2,$3)`, [subject, agentUserId, agentId]);
+      VALUES($1,$2,$3,$4,$5,$6)`, [family.site, family.applicationId, family.issuer, subject, agentUserId, agentId]);
     await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,
         application_id,issuer,subject,auth_status,capabilities,enabled_capabilities,access_expires_at,last_synced_at)
-      VALUES($1,'pingcode-mock',$2,'ownline','AGENT',$3,'itest-ownline','itest-local',$4,'ACTIVE',
+      VALUES($1,'pingcode-mock',$2,$3,'AGENT',$4,$5,$6,$7,'ACTIVE',
         ARRAY['NUMBER_LEASE'],ARRAY['NUMBER_LEASE'],now()+interval '1 day',now())`,
-    [connectionId, `itest-ownline-${randomUUID()}`, agentId, subject]);
+    [connectionId, `itest-${family.site}-${randomUUID()}`, family.storefrontId, agentId, family.applicationId, family.issuer, subject]);
   });
-  const agentOnly = await phone(db, connectionId, '213', 90, null);
+  const agentOnly = await phone(db, connectionId, '213', 90, null, family);
 
   return {
     adminId: admin.id, shopId: official.shop_id, provider: official.provider,
-    buyerA: await buyer(db, 2000), buyerB: await buyer(db, 1000), poorBuyer: await buyer(db, 0),
+    buyerA: await buyer(db, 2000, family), buyerB: await buyer(db, 1000, family), poorBuyer: await buyer(db, 0, family),
     numbers: {
-      lock: await phone(db, official.connection_id, '213', 90, official.shop_id),
-      replacement: await phone(db, official.connection_id, '213', 90, official.shop_id),
-      rent: await phone(db, official.connection_id, '415', 90, official.shop_id),
-      // Expired resources cannot be rented; a ten-day resource covers only the seven-day fixture.
-      expiry5: await phone(db, official.connection_id, '415', -1, official.shop_id),
-      expiry10: await phone(db, official.connection_id, '646', 10, official.shop_id),
-      lifecycle: await phone(db, official.connection_id, '646', 90, official.shop_id),
-      insufficient: await phone(db, official.connection_id, '305', 90, official.shop_id),
-      renew: await phone(db, official.connection_id, '512', 90, official.shop_id),
-      renewHeld: await phone(db, official.connection_id, '305', 90, official.shop_id),
-      renewExpired: await phone(db, official.connection_id, '512', 90, official.shop_id),
+      lock: await phone(db, official.connection_id, '213', 90, official.shop_id, family),
+      replacement: await phone(db, official.connection_id, '213', 90, official.shop_id, family),
+      rent: await phone(db, official.connection_id, '415', 90, official.shop_id, family),
+      // Expired at PC (negative days): the only expiry state that blocks a new rental.
+      expiry5: await phone(db, official.connection_id, '415', -1, official.shop_id, family),
+      expiry10: await phone(db, official.connection_id, '646', 10, official.shop_id, family),
+      lifecycle: await phone(db, official.connection_id, '646', 90, official.shop_id, family),
+      insufficient: await phone(db, official.connection_id, '305', 90, official.shop_id, family),
+      renew: await phone(db, official.connection_id, '512', 90, official.shop_id, family),
+      renewHeld: await phone(db, official.connection_id, '305', 90, official.shop_id, family),
+      renewExpired: await phone(db, official.connection_id, '512', 90, official.shop_id, family),
       agentOnly,
     },
   };
@@ -204,9 +206,10 @@ async function setHold(db: Database, leaseId: string, holdUntil: Date) {
   await db.query('UPDATE ownline_leases SET hold_until=$2 WHERE id=$1', [leaseId, holdUntil]);
 }
 
-/** OwnLine O5 integration suite (ITEST_SITE=ownline). The parent seeds the official shop, plans and admin first. */
+/** Shared lease-family commerce suite; OwnLine config names remain part of the shared backend schema. */
 export async function runOwnlineCommerceTests(db: Database, environment: Environment) {
-  const fixtures = await seed(db);
+  const family = familyContext(environment);
+  const fixtures = await seed(db, environment);
   const catalog = new OwnlineCatalog(db);
   const holds = new OwnlineHolds(db, environment);
   const ordering = new OwnlineOrdering(db, environment);
@@ -216,8 +219,8 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
   let winner = '';
   let winnerHoldId = '';
 
-  await test('OWC0 OwnLine commerce runs against the OwnLine site', () => {
-    assert.equal(environment.siteId, 'ownline');
+  await test('OWC0 lease-family commerce runs against the configured site', () => {
+    assert.equal(environment.siteId, family.site);
     assert.ok(fixtures.shopId);
   });
 
@@ -349,7 +352,7 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
     rentOrderIds.push(order.id);
     const orderLeaseId = required(order.leaseId, 'a rent order must link its lease');
     const orderExpiry = required(order.expiresAt, 'a rent order must expose the new expiry');
-    assert.match(order.orderNo, /^OL\d{10}$/);
+    assert.match(order.orderNo, family.site === 'duplex' ? /^DX\d{10}$/ : /^OL\d{10}$/);
     const { rows: [day] } = await db.query<{ day: string }>("SELECT to_char((now() AT TIME ZONE 'Asia/Shanghai')::date,'YYMMDD') AS day");
     assert.equal(order.orderNo.slice(2, 8), day?.day);
     assert.equal(order.kind, 'RENT');
@@ -477,7 +480,8 @@ export async function runOwnlineCommerceTests(db: Database, environment: Environ
   await test('OWC11 order and points views match the contract and paginate', async () => {
     const all = ownlineOrdersPageSchema.parse(await ordering.list(fixtures.buyerA, { limit: 100 }));
     assert.ok(all.items.length >= 5);
-    assert.ok(all.items.every(item => /^OL\d{10}$/.test(item.orderNo)));
+    const orderPattern = family.site === 'duplex' ? /^DX\d{10}$/ : /^OL\d{10}$/;
+    assert.ok(all.items.every(item => orderPattern.test(item.orderNo)));
     assert.ok(all.items.some(item => item.kind === 'RENT'));
     assert.ok(all.items.some(item => item.kind === 'RENEW'));
     assert.equal(new Set(all.items.map(item => item.id)).size, all.items.length);

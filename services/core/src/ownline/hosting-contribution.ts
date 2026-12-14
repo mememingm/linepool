@@ -2,6 +2,7 @@ import { Controller, Get, Injectable, UseGuards } from '@nestjs/common';
 import { SessionGuard } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { Database } from '../database.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 /**
  * PinClode charges 1 U per hosted card per month (2026-11-17 business meeting). OwnLine does not collect it; this
@@ -33,12 +34,12 @@ export class OwnlineHostingContribution {
         count(n.id) FILTER (WHERE lease.expires_at>now())::int AS leased,
         count(n.id) FILTER (WHERE lease.id IS NOT NULL AND lease.expires_at<=now() AND lease.hold_until>now())::int AS held
       FROM upstream_accounts account
-      LEFT JOIN shops shop ON shop.connection_id=account.id AND shop.site_id='ownline' AND shop.status='ACTIVE'
+      LEFT JOIN shops shop ON shop.connection_id=account.id AND shop.site_id=current_setting('app.site_id') AND shop.status='ACTIVE'
       LEFT JOIN ownline_shop_profiles profile ON profile.shop_id=shop.id
       LEFT JOIN agents agent ON agent.id=shop.agent_id
       LEFT JOIN phone_numbers n ON n.upstream_account_id=account.id
       LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
-      WHERE account.storefront_id='ownline' AND account.owner_kind='AGENT'
+      WHERE account.storefront_id=current_setting('app.site_id') AND account.owner_kind='AGENT'
       GROUP BY account.id,account.external_account_id,shop.kind,profile.name,agent.name
       ORDER BY count(n.id) DESC,account.external_account_id`);
     const accounts: OwnlineHostingContributionAccount[] = rows.map(row => {

@@ -13,6 +13,8 @@ export type TencentSesConfig = {
   forwardTemplateId?: number;
 };
 
+export type SesFetch = (input: string | URL, init?: RequestInit) => Promise<Response>;
+
 const SES_SERVICE = 'ses';
 const SES_VERSION = '2020-10-02';
 const SES_ACTION = 'SendEmail';
@@ -166,7 +168,10 @@ export function resolveTencentSesConfig(
 }
 
 export class TencentSesSender {
-  constructor(private readonly config: TencentSesConfig) {}
+  constructor(
+    private readonly config: TencentSesConfig,
+    private readonly fetcher?: SesFetch,
+  ) {}
 
   get resetTemplateId(): number | undefined { return this.config.resetTemplateId; }
   get forwardTemplateId(): number | undefined { return this.config.forwardTemplateId; }
@@ -215,64 +220,99 @@ export class TencentSesSender {
       timestamp,
     });
 
-    const bodyBytes = Buffer.from(payload, 'utf8');
-    const headers: Record<string, string | number> = {
-      Authorization: authorization,
-      'Content-Type': CONTENT_TYPE,
-      'Content-Length': bodyBytes.byteLength,
-      Host: this.config.endpoint,
-      'X-TC-Action': SES_ACTION,
-      'X-TC-Version': SES_VERSION,
-      'X-TC-Timestamp': String(timestamp),
-      'X-TC-Region': this.config.region,
-    };
-    if (this.config.token) headers['X-TC-Token'] = this.config.token;
+    let statusCode: number;
+    let responseBody: string;
+    if (this.fetcher) {
+      const headers: Record<string, string> = {
+        Authorization: authorization,
+        'Content-Type': CONTENT_TYPE,
+        'X-TC-Action': SES_ACTION,
+        'X-TC-Version': SES_VERSION,
+        'X-TC-Timestamp': String(timestamp),
+        'X-TC-Region': this.config.region,
+      };
+      if (this.config.token) headers['X-TC-Token'] = this.config.token;
 
-    const { statusCode, responseBody } = await new Promise<{ statusCode: number; responseBody: string }>((resolve, reject) => {
-      const req = https.request(
-        {
-          protocol: 'https:',
-          hostname: this.config.endpoint,
-          port: 443,
+      try {
+        const response = await this.fetcher(`https://${this.config.endpoint}/`, {
           method: 'POST',
-          path: '/',
           headers,
-        },
-        res => {
-          const chunks: Buffer[] = [];
-          let total = 0;
-          res.on('data', (chunk: Buffer) => {
-            total += chunk.byteLength;
-            if (total > MAX_RESPONSE_BYTES) {
-              req.destroy(makeSesError('RESPONSE_TOO_LARGE'));
-              return;
-            }
-            chunks.push(chunk);
-          });
-          res.on('end', () => {
-            resolve({
-              statusCode: res.statusCode ?? 0,
-              responseBody: Buffer.concat(chunks).toString('utf8'),
+          body: payload,
+          signal: AbortSignal.timeout(TOTAL_DEADLINE_MS),
+        });
+        statusCode = response.status;
+        responseBody = await response.text();
+      } catch (error) {
+        if ((error as { name?: string })?.name === 'TencentSesError') throw error;
+        if ((error as { name?: string })?.name === 'TimeoutError' || (error as { name?: string })?.name === 'AbortError') {
+          throw makeSesError('REQUEST_DEADLINE_EXCEEDED');
+        }
+        throw makeSesError('NETWORK_ERROR');
+      }
+
+      if (Buffer.byteLength(responseBody, 'utf8') > MAX_RESPONSE_BYTES) {
+        throw makeSesError('RESPONSE_TOO_LARGE');
+      }
+    } else {
+      const bodyBytes = Buffer.from(payload, 'utf8');
+      const headers: Record<string, string | number> = {
+        Authorization: authorization,
+        'Content-Type': CONTENT_TYPE,
+        'Content-Length': bodyBytes.byteLength,
+        Host: this.config.endpoint,
+        'X-TC-Action': SES_ACTION,
+        'X-TC-Version': SES_VERSION,
+        'X-TC-Timestamp': String(timestamp),
+        'X-TC-Region': this.config.region,
+      };
+      if (this.config.token) headers['X-TC-Token'] = this.config.token;
+
+      ({ statusCode, responseBody } = await new Promise<{ statusCode: number; responseBody: string }>((resolve, reject) => {
+        const req = https.request(
+          {
+            protocol: 'https:',
+            hostname: this.config.endpoint,
+            port: 443,
+            method: 'POST',
+            path: '/',
+            headers,
+          },
+          res => {
+            const chunks: Buffer[] = [];
+            let total = 0;
+            res.on('data', (chunk: Buffer) => {
+              total += chunk.byteLength;
+              if (total > MAX_RESPONSE_BYTES) {
+                req.destroy(makeSesError('RESPONSE_TOO_LARGE'));
+                return;
+              }
+              chunks.push(chunk);
             });
-          });
-          res.on('error', () => reject(makeSesError('NETWORK_ERROR')));
-        },
-      );
+            res.on('end', () => {
+              resolve({
+                statusCode: res.statusCode ?? 0,
+                responseBody: Buffer.concat(chunks).toString('utf8'),
+              });
+            });
+            res.on('error', () => reject(makeSesError('NETWORK_ERROR')));
+          },
+        );
 
-      req.setTimeout(SOCKET_TIMEOUT_MS, () => req.destroy(makeSesError('SOCKET_TIMEOUT')));
-      const deadline = setTimeout(() => {
-        const timeoutErr = makeSesError('REQUEST_DEADLINE_EXCEEDED');
-        req.destroy(timeoutErr);
-        reject(timeoutErr);
-      }, TOTAL_DEADLINE_MS);
-      deadline.unref();
+        req.setTimeout(SOCKET_TIMEOUT_MS, () => req.destroy(makeSesError('SOCKET_TIMEOUT')));
+        const deadline = setTimeout(() => {
+          const timeoutErr = makeSesError('REQUEST_DEADLINE_EXCEEDED');
+          req.destroy(timeoutErr);
+          reject(timeoutErr);
+        }, TOTAL_DEADLINE_MS);
+        deadline.unref();
 
-      req.on('close', () => clearTimeout(deadline));
-      req.on('error', err => {
-        reject((err as { name?: string })?.name === 'TencentSesError' ? err : makeSesError('NETWORK_ERROR'));
-      });
-      req.end(bodyBytes);
-    });
+        req.on('close', () => clearTimeout(deadline));
+        req.on('error', err => {
+          reject((err as { name?: string })?.name === 'TencentSesError' ? err : makeSesError('NETWORK_ERROR'));
+        });
+        req.end(bodyBytes);
+      }));
+    }
 
     type SesApiResponse = {
       Response?: {

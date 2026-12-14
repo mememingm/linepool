@@ -27,7 +27,8 @@ import { userScopeOf } from './shop-scope.js';
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: Authentication, private readonly registrationEmail: RegistrationEmail, private readonly turnstile: TurnstileVerifier) {}
+  constructor(private readonly auth: Authentication, private readonly registrationEmail: RegistrationEmail,
+    private readonly turnstile: TurnstileVerifier) {}
   @Get('register/email-code')
   registerEmailRequirement() {
     return { data: { required: this.registrationEmail.required } };
@@ -198,6 +199,6 @@ export class HealthController {
   @Get()
   async health() {
     await this.db.query('SELECT 1');
-    return { data: { status: 'ok', database: 'ok', mode: this.environment.pcProvider === 'pingcode' ? 'real' : 'mock' } };
+    return { data: { status: 'ok', database: 'ok', mode: this.environment.values.PC_MODE } };
   }
 }

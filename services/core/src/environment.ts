@@ -2,9 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import { rechargeRulesSchema } from '@linepool/contracts';
 import { validateTestDatabase, validateTestSchema } from './test-database.js';
+import { isLeaseFamily } from './lease-family.js';
 import { resolveTencentSesConfig } from './tencent-ses.js';
 
-export type SiteId = 'linepool' | 'once' | 'ownline';
+export type SiteId = 'linepool' | 'once' | 'ownline' | 'duplex';
 export type SiteProduct = 'SMS_CODE' | 'NUMBER_LEASE';
 const productSchema = z.enum(['SMS_CODE', 'NUMBER_LEASE']);
 
@@ -13,13 +14,14 @@ export const SITE_DEFAULTS: Record<SiteId, { product: SiteProduct; apiPort: numb
   linepool: { product: 'SMS_CODE', apiPort: 3010, webPort: 5178, cookie: 'linepool_react_session', name: 'LINEPOOL' },
   once: { product: 'NUMBER_LEASE', apiPort: 3011, webPort: 5174, cookie: 'once_core_session', name: 'ONCE' },
   ownline: { product: 'NUMBER_LEASE', apiPort: 3030, webPort: 5198, cookie: 'ownline_session', name: 'OWNLINE' },
+  duplex: { product: 'NUMBER_LEASE', apiPort: 3060, webPort: 5228, cookie: 'duplex_session', name: 'DUPLEX' },
 };
 
 export type DeploymentValidationValues = {
   NODE_ENV: 'development' | 'production' | 'test';
   SITE_ID: SiteId;
   PROCESS_ROLE: 'api' | 'worker';
-  PC_MODE: 'mock' | 'real';
+  PC_MODE: 'mock' | 'real' | 'disabled';
   LOCAL_SANDBOX: boolean;
   PC_WORKER_SCOPE: 'list' | 'agents';
   PC_WORKER_CONNECTION_IDS: string[];
@@ -38,7 +40,7 @@ export type DeploymentValidationValues = {
 
 /** Production LinePool must declare every switch that would otherwise fail open into a silent no-op. */
 export function validateDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv = process.env): string[] {
-  if (values.NODE_ENV === 'production' && values.SITE_ID === 'ownline') return validateOwnlineDeployment(values, rawEnv);
+  if (values.NODE_ENV === 'production' && isLeaseFamily(values.SITE_ID)) return validateOwnlineDeployment(values, rawEnv);
   if (values.NODE_ENV !== 'production' || values.SITE_ID !== 'linepool') return [];
   const errors: string[] = [];
   if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
@@ -59,7 +61,7 @@ function isHttpsUrl(value: string | undefined): boolean {
   catch { return false; }
 }
 
-/** OwnLine production: V1 real PC, V2 no sandbox, explicit worker scope and delivery start; real payments require provider credentials and HTTPS URLs. */
+/** Lease-family production uses the existing OWNLINE_* configuration keys on each independent deployment. */
 function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv): string[] {
   const errors: string[] = [];
   if (values.PC_MODE !== 'real') errors.push('PC_MODE must be "real"');
@@ -100,6 +102,14 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
     }
     if (!values.OWNLINE_DELIVERY_SINCE) errors.push('OWNLINE_DELIVERY_SINCE must be set');
   }
+  if (rawEnv.COPILOT_MODE === 'real') {
+    if (rawEnv.COPILOT_BASE_URL?.trim() && !isHttpsUrl(rawEnv.COPILOT_BASE_URL.trim())) {
+      errors.push('COPILOT_BASE_URL must be an HTTPS URL');
+    }
+    if (rawEnv.COPILOT_VISION_BASE_URL?.trim() && !isHttpsUrl(rawEnv.COPILOT_VISION_BASE_URL.trim())) {
+      errors.push('COPILOT_VISION_BASE_URL must be an HTTPS URL');
+    }
+  }
   return errors;
 }
 
@@ -107,7 +117,7 @@ const blankToUndefined = (value: unknown) => (typeof value === 'string' && value
 
 const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  SITE_ID: z.enum(['linepool', 'once', 'ownline']).default('linepool'),
+  SITE_ID: z.enum(['linepool', 'once', 'ownline', 'duplex']).default('linepool'),
   PRODUCT: productSchema.optional(),
   PROCESS_ROLE: z.enum(['api', 'worker']).default('api'),
   ENABLED_MODULES: z.string().transform(value => value.split(',').map(module => module.trim()).filter(Boolean))
@@ -134,7 +144,7 @@ const schema = z.object({
   SMTP_USER: z.string().default(''),
   SMTP_PASSWORD: z.string().default(''),
   SMTP_FROM: z.union([z.literal(''), z.string().email()]).default(''),
-  // Tencent Cloud SES API (OwnLine verification codes; takes precedence over SMTP in RegistrationEmail when set).
+  // Tencent Cloud SES API (lease-family verification codes; takes precedence over SMTP when configured).
   TENCENT_SES_SECRET_ID: z.string().trim().max(256).default(''),
   TENCENT_SES_SECRET_KEY: z.string().trim().max(256).default(''),
   TENCENT_SES_TOKEN: z.string().trim().max(2048).default(''),
@@ -156,7 +166,8 @@ const schema = z.object({
   PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-linepool'),
   ONCE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-once'),
   OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-ownline'),
-  PC_MODE: z.enum(['mock', 'real']).default('mock'),
+  DUPLEX_PINGCODE_EXTERNAL_ACCOUNT_ID: z.string().trim().min(1).max(200).default('mock-duplex'),
+  PC_MODE: z.enum(['mock', 'real', 'disabled']).default('mock'),
   PAYMENT_MODE: z.enum(['mock', 'real']).default('mock'),
   /** Which real gateway PAYMENT_MODE=real uses. All gateway values below come from the environment, never code. */
   PAYMENT_PROVIDER: z.enum(['epusdt', 'payssion']).default('epusdt'),
@@ -247,12 +258,12 @@ const schema = z.object({
   PC_WORKER_CONNECTION_IDS: z.string().default('').transform(value => value.split(',').map(id => id.trim()).filter(Boolean))
     .pipe(z.array(z.uuid())),
   PC_WORKER_SCOPE: z.enum(['list', 'agents']).default('list'),
-  PC_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(3),
-  PC_HTTP_MAX_CONCURRENT: z.coerce.number().int().min(1).max(16).default(6),
   PC_WORKER_EXCLUDE_CONNECTION_IDS: z.string().default('').transform(value => value.split(',').map(id => id.trim()).filter(Boolean))
     .pipe(z.array(z.uuid())),
+  PC_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(3),
+  PC_HTTP_MAX_CONCURRENT: z.coerce.number().int().min(1).max(16).default(6),
   SHOP_DELIVERY_SWEEP_SINCE: z.iso.datetime({ offset: true }).optional(),
-  // OwnLine only: lifecycle windows (days) and the first occurrence time the delivery sweep may retry.
+  // Lease-family configuration retains the OWNLINE_* keys for both deployments.
   OWNLINE_DELIVERY_SINCE: z.iso.datetime({ offset: true }).optional(),
   OWNLINE_HOLD_DAYS: z.coerce.number().int().min(0).max(90).default(7),
   // SMS text and codes are cleared this many days after receipt (records stay; only content is removed).
@@ -321,6 +332,17 @@ const schema = z.object({
   PC_MOCK_SNAPSHOT_PAGE_SIZE: z.coerce.number().int().min(1).max(1000).default(100),
   PC_MOCK_SNAPSHOT_FAIL_ACCOUNT: z.string().trim().max(200).default(''),
   PC_MOCK_SNAPSHOT_FAIL_PAGE: z.coerce.number().int().min(2).default(2),
+  // Duplex SMS Copilot (only loaded when SITE_ID=duplex; defaults to zero-network mock mode).
+  COPILOT_MODE: z.enum(['mock', 'real']).default('mock'),
+  COPILOT_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  COPILOT_API_KEY: z.string().trim().max(4096).optional(),
+  COPILOT_MODEL_FAST: z.string().trim().min(1).max(120).default('gpt-4o-mini'),
+  COPILOT_MODEL_SMART: z.string().trim().min(1).max(120).default('gpt-4o-mini'),
+  COPILOT_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(10000),
+  COPILOT_VISION_PROTOCOL: z.enum(['gemini', 'openai']).default('gemini'),
+  COPILOT_VISION_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).default('https://generativelanguage.googleapis.com/v1beta'),
+  COPILOT_VISION_API_KEY: z.string().trim().max(4096).optional(),
+  COPILOT_VISION_MODEL: z.string().trim().min(1).max(120).default('gemini-3.5-flash-lite'),
   // Optional display/validation configuration only; it never enables a payment provider.
   RECHARGE_RULES: z.string().optional().transform((value, context) => {
     if (!value?.trim()) return null;
@@ -358,9 +380,10 @@ export class Environment {
   get isApi() { return this.processRole === 'api'; }
   get isWorker() { return this.processRole === 'worker'; }
   get cookieName() { return SITE_DEFAULTS[this.siteId].cookie; }
-  get pcProvider(): 'pingcode-mock' | 'pingcode' { return this.values.PC_MODE === 'real' ? 'pingcode' : 'pingcode-mock'; }
+  get pcProvider(): 'pingcode-mock' | 'pingcode' { return this.values.PC_MODE === 'mock' ? 'pingcode-mock' : 'pingcode'; }
   get selfServiceExternalAccountId() {
     if (this.siteId === 'ownline') return this.values.OWNLINE_PINGCODE_EXTERNAL_ACCOUNT_ID;
+    if (this.siteId === 'duplex') return this.values.DUPLEX_PINGCODE_EXTERNAL_ACCOUNT_ID;
     return this.siteId === 'once' ? this.values.ONCE_PINGCODE_EXTERNAL_ACCOUNT_ID : this.values.PINGCODE_EXTERNAL_ACCOUNT_ID;
   }
   get enabledModules(): readonly SiteProduct[] { return this.values.ENABLED_MODULES; }
@@ -371,6 +394,10 @@ export class Environment {
     const deploymentErrors = validateDeployment(this.values, process.env);
     if (deploymentErrors.length) {
       throw new Error(`Unsafe production deployment configuration:\n- ${deploymentErrors.join('\n- ')}`);
+    }
+    if (this.values.PC_MODE === 'disabled'
+      && (this.siteId !== 'duplex' || this.values.NODE_ENV !== 'development' || !this.isApi)) {
+      throw new Error('Disabled PC mode is only available to the local Duplex API');
     }
     if (this.values.PC_MODE === 'real') {
       const missing = ['PC_BASE_URL', 'PC_CLIENT_SECRET', 'PC_APPLICATION_ID', 'PC_ISSUER', 'PC_AUTH_CALLBACK_URL', 'PC_NUMBER_REGION']
@@ -396,10 +423,10 @@ export class Environment {
     if (Boolean(this.values.SMTP_USER) !== Boolean(this.values.SMTP_PASSWORD)) {
       throw new Error('SMTP_USER and SMTP_PASSWORD must be configured together');
     }
-    if (this.siteId === 'ownline') {
+    if (isLeaseFamily(this.siteId)) {
       resolveTencentSesConfig(this.values, process.env);
     }
-    if (this.siteId === 'ownline' && this.values.OWNLINE_FORWARD_ENABLED && this.values.OWNLINE_FORWARD_MODE === 'real') {
+    if (isLeaseFamily(this.siteId) && this.values.OWNLINE_FORWARD_ENABLED && this.values.OWNLINE_FORWARD_MODE === 'real') {
       // Only the encryption key is mandatory. Each channel turns on by itself once its own settings are present:
       // EMAIL needs SMTP_HOST + SMTP_FROM, TELEGRAM needs both bot settings; webhook, Feishu and WeCom need nothing.
       if (!this.values.OWNLINE_FORWARD_SECRET_KEY) throw new Error('Real forwarding requires OWNLINE_FORWARD_SECRET_KEY');
@@ -418,7 +445,8 @@ export class Environment {
     if (this.values.LOCAL_SANDBOX) {
       const database = new URL(this.values.DATABASE_URL);
       const sandboxDatabase = /_(sandbox|test)$/.test(database.pathname)
-        || (this.siteId === 'ownline' && /^\/ownline_itest_[a-f0-9]{16}_itest$/.test(database.pathname));
+        || (isLeaseFamily(this.siteId) && /^\/(ownline|duplex)_itest_[a-f0-9]{16}_itest$/.test(database.pathname)
+          && database.pathname.startsWith(`/${this.siteId}_itest_`));
       if (this.values.NODE_ENV === 'production' || this.values.API_HOST !== '127.0.0.1'
         || !['127.0.0.1','localhost'].includes(database.hostname) || !sandboxDatabase
         || new URL(this.values.WEB_ORIGIN).hostname !== '127.0.0.1'

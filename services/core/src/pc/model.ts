@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { PcCapability, PcConnection, PcPlan } from '@linepool/contracts';
+import type { LeaseFamilySite } from '../lease-family.js';
 
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ConnectionRow = {
-  id: string; provider: string; external_account_id: string; storefront_id: 'linepool' | 'once' | 'ownline';
+  id: string; provider: string; external_account_id: string; storefront_id: 'linepool' | 'once' | LeaseFamilySite;
   owner_kind: 'SELF_SERVICE' | 'AGENT'; agent_id: string | null; status: string;
   application_id: string | null; issuer: string | null; subject: string | null;
   auth_status: PcConnection['status']; capabilities: PcCapability[]; enabled_capabilities: PcCapability[];
@@ -36,6 +37,8 @@ export type PcResource = Omit<MockResource, 'phone_number' | 'resource_expires_a
   phone_number: string | null; resource_expires_at: Date | null;
   /** Real PinClode only: SMS quota from the number's usage cache (null = not cached / not reported). */
   sms_quota?: import('../providers/pingcode-adapter.js').PingCodeSmsQuota | null;
+  /** Real PinClode 2026-12 API: whether the number supports MMS send/receive (null = not reported). */
+  mms_supported?: boolean | null;
 };
 export type MockFixture = { site_id: string; application_id: string; issuer: string; fixture_key: string; subject: string;
   external_account_id: string; display_name: string; application_enabled: boolean; owner_kind: 'SELF_SERVICE' | 'AGENT';

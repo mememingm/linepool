@@ -1,6 +1,7 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 const TICK_MS = 60 * 60_000;
 const BATCH = 500;
@@ -22,7 +23,7 @@ export class OwnlineSmsRetention implements OnModuleInit, OnModuleDestroy {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   onModuleInit() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)) return;
     const run = () => void this.tick().catch(error => console.error('OwnLine SMS retention failed', {
       type: error instanceof Error ? error.name : 'unknown',
     }));
@@ -55,7 +56,7 @@ export class OwnlineSmsRetention implements OnModuleInit, OnModuleDestroy {
             raw_payload=CASE WHEN c.raw_payload IS NULL THEN NULL ELSE c.raw_payload || '{"body":""}'::jsonb END`}
           WHERE (c.provider,c.external_message_id) IN (
             SELECT r.provider,r.external_message_id FROM provider_message_receipts r
-            JOIN upstream_accounts a ON a.id=r.upstream_account_id AND a.storefront_id='ownline' AND a.provider=r.provider
+            JOIN upstream_accounts a ON a.id=r.upstream_account_id AND a.storefront_id=current_setting('app.site_id') AND a.provider=r.provider
             WHERE r.normalized_payload IS NOT NULL
               AND r.import_batch_id IS NULL
               AND NOT (r.normalized_payload ? 'contentPurgedAt')
@@ -71,7 +72,7 @@ export class OwnlineSmsRetention implements OnModuleInit, OnModuleDestroy {
             normalized_payload=ownline_sms_retention_normalized(e.normalized_payload,to_jsonb(now()))
           WHERE e.id IN (
             SELECT r.id FROM provider_event_receipts r
-            JOIN upstream_accounts a ON a.id=r.upstream_account_id AND a.storefront_id='ownline' AND a.provider=r.provider
+            JOIN upstream_accounts a ON a.id=r.upstream_account_id AND a.storefront_id=current_setting('app.site_id') AND a.provider=r.provider
             WHERE r.event_kind='INBOUND' AND r.upstream_account_id IS NOT NULL
               AND r.provider IN ('pingcode','pingcode-mock') AND r.import_batch_id IS NULL
               AND r.received_at < now() - make_interval(days => $1)
@@ -89,7 +90,7 @@ export class OwnlineSmsRetention implements OnModuleInit, OnModuleDestroy {
               ELSE ownline_sms_retention_normalized(f.normalized_payload,to_jsonb(now())) END
           WHERE f.id IN (
             SELECT c.id FROM provider_event_conflicts c JOIN provider_event_receipts e ON e.id=c.event_id
-            JOIN upstream_accounts a ON a.id=e.upstream_account_id AND a.storefront_id='ownline' AND a.provider=e.provider
+            JOIN upstream_accounts a ON a.id=e.upstream_account_id AND a.storefront_id=current_setting('app.site_id') AND a.provider=e.provider
             WHERE e.event_kind='INBOUND' AND e.provider IN ('pingcode','pingcode-mock')
               AND e.import_batch_id IS NULL
               AND c.created_at < now() - make_interval(days => $1)

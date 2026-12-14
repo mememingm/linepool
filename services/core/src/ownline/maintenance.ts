@@ -1,6 +1,8 @@
-import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
+import { DuplexVoiceService } from '../duplex/voice.js';
 import { availableNumbersSql } from './commerce-common.js';
 import { loadTermPricing, refillPool } from './term-pricing.js';
 
@@ -14,23 +16,31 @@ const TICK_MS = 60_000;
 @Injectable()
 export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
+  private running?: Promise<void>;
 
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(
+    private readonly db: Database,
+    private readonly environment: Environment,
+    @Optional() private readonly duplexVoice?: DuplexVoiceService,
+  ) {}
 
   onModuleInit() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
-    this.timer = setInterval(() => void this.tick().catch(error => console.error('OwnLine lifecycle tick failed', {
-      type: error instanceof Error ? error.name : 'unknown',
-    })), TICK_MS);
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)) return;
+    this.timer = setInterval(() => {
+      if (this.running) return;
+      this.running = this.tick().catch(error => console.error('OwnLine lifecycle tick failed', {
+        type: error instanceof Error ? error.name : 'unknown',
+      })).finally(() => { this.running = undefined; });
+    }, TICK_MS);
     this.timer.unref();
   }
 
-  onModuleDestroy() { clearInterval(this.timer); }
+  async onModuleDestroy() { clearInterval(this.timer); await this.running; }
 
   async tick(): Promise<void> {
-    if (this.environment.siteId !== 'ownline') return;
+    if (!isLeaseFamily(this.environment.siteId)) return;
     await this.db.transaction(async client => {
-      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended('ownline:maintenance',0))`);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`${this.environment.siteId}:maintenance`]);
       await client.query('DELETE FROM ownline_number_locks WHERE expires_at<=now()');
       // Old shop domains stop redirecting once their window ends (the API resolver already ignores expired redirects).
       await client.query(`UPDATE ownline_shop_domains SET status='DISABLED',disabled_at=now()
@@ -43,6 +53,7 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
       for (const lease of rows) {
         await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=hold_until,updated_at=now()
           WHERE id=$1 AND status='HELD'`, [lease.id]);
+        // Keep the existing OWNLINE_RESALE_COOLDOWN_DAYS setting for both lease-family sites.
         await client.query(`INSERT INTO ownline_number_releases(number_id,lease_id,released_at,relist_available_at)
           SELECT number_id,id,hold_until,hold_until+$2::int*interval '24 hours'
           FROM ownline_leases WHERE id=$1
@@ -59,6 +70,21 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
           `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pool.shop_id]);
         await refillPool(client, pricing, sellable?.count ?? 0);
       }
+      if (this.environment.siteId === 'duplex') {
+        await client.query(`DELETE FROM duplex_mms_media
+          WHERE id IN (SELECT id FROM duplex_mms_media WHERE expires_at<=now() LIMIT 200)`);
+        await client.query('SAVEPOINT duplex_purge_summary_cache');
+        try {
+          await client.query(`DELETE FROM duplex_copilot_summary_cache
+            WHERE ctid IN (SELECT ctid FROM duplex_copilot_summary_cache WHERE expires_at<=now() LIMIT 200)`);
+          await client.query('RELEASE SAVEPOINT duplex_purge_summary_cache');
+        } catch (error) {
+          await client.query('ROLLBACK TO SAVEPOINT duplex_purge_summary_cache');
+          await client.query('RELEASE SAVEPOINT duplex_purge_summary_cache');
+          if ((error as { code?: string })?.code !== '42P01') throw error;
+        }
+      }
     });
+    await this.duplexVoice?.sweepExpiredLeaseClients();
   }
 }

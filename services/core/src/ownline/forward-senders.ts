@@ -7,6 +7,7 @@ import nodemailer, { type Transporter } from 'nodemailer';
 import type { PoolClient } from 'pg';
 import type { OwnlineForwardChannel, OwnlineReceiptNotification } from '@linepool/contracts/ownline';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { resolveTencentSesConfig, sanitizeForwardDetail, TencentSesSender } from '../tencent-ses.js';
 
 export type ForwardMessage = {
@@ -174,11 +175,11 @@ export class OwnlineForwardSenders {
 
   constructor(environment: Environment) {
     this.config = environment.values;
-    const sesConfig = environment.siteId === 'ownline' ? resolveTencentSesConfig(this.config) : null;
+    const sesConfig = isLeaseFamily(environment.siteId) ? resolveTencentSesConfig(this.config) : null;
     if (sesConfig) {
       this.tencentSes = new TencentSesSender(sesConfig);
     }
-    if (this.config.SMTP_HOST && this.config.SMTP_FROM) {
+    if ((!sesConfig || !sesConfig.forwardTemplateId) && this.config.SMTP_HOST && this.config.SMTP_FROM) {
       this.transporter = nodemailer.createTransport({
         host: this.config.SMTP_HOST,
         port: this.config.SMTP_PORT,

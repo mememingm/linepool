@@ -1,0 +1,692 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import 'call_screen.dart';
+import 'dx_api.dart';
+import 'external_sip_screen.dart';
+import 'motion.dart';
+import 'renew_line_screen.dart';
+import 'store.dart';
+import 'tokens.dart';
+import 'voice_engine.dart';
+
+BoxDecoration _box(Color bg, double r, [Color? rim]) =>
+    BoxDecoration(color: bg, borderRadius: BorderRadius.circular(r), border: rim == null ? null : Border.all(color: rim));
+
+/// Voice & SIP configuration, SimHub Phone QR/JSON provisioning, and tenant-scoped call history.
+class DxVoiceScreen extends StatefulWidget {
+  const DxVoiceScreen({super.key, required this.store, required this.line});
+  final DxStore store;
+  final DxLine line;
+  @override
+  State<DxVoiceScreen> createState() => _DxVoiceScreenState();
+}
+
+class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserver {
+  bool _loading = true;
+  bool _busy = false;
+  bool _showSecret = false;
+  String? _error;
+  DxVoiceStatusDto? _status;
+  DxVoiceCredentialsDto? _creds;
+  List<DxVoiceCallDto> _calls = const [];
+
+  Map<Object?, Object?>? _phoneReadiness;
+
+  Future<void> _readPhoneReadiness() async {
+    final result = await DxVoiceEngine.instance.backgroundReadiness();
+    if (mounted) setState(() => _phoneReadiness = result);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_readPhoneReadiness());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_readPhoneReadiness());
+    _loadAll();
+  }
+
+  Future<void> _loadAll({bool silent = false}) async {
+    if (!silent) setState(() { _loading = true; _error = null; });
+    final zh = widget.store.zh;
+    try {
+      final results = await Future.wait<dynamic>([
+        widget.store.api.voiceStatus(widget.line.id),
+        widget.store.api.voiceCalls(widget.line.id).catchError((Object _) => <DxVoiceCallDto>[]),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _status = results[0] as DxVoiceStatusDto;
+        _calls = results[1] as List<DxVoiceCallDto>;
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = dxErrorText(e, zh: zh);
+      });
+    }
+  }
+
+  Future<void> _bind({bool rotate = false}) async {
+    if (_busy) return;
+    final zh = widget.store.zh;
+    HapticFeedback.mediumImpact();
+    setState(() => _busy = true);
+    try {
+      final creds = await DxVoiceEngine.instance.provision(widget.store, widget.line, rotateCredentials: rotate);
+      if (!mounted) return;
+      setState(() {
+        _creds = creds;
+        _busy = false;
+      });
+      DxToast.show(rotate ? (zh ? '已轮换 SIP 密码，旧凭据立即失效' : 'SIP password rotated') : (zh ? 'SIP 凭据已就绪，可直接扫码或复制导入' : 'SIP credentials ready'));
+      await _loadAll(silent: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      DxToast.show(dxErrorText(e, zh: zh));
+    }
+  }
+
+  Future<void> _toggleSuspend(bool currentlySuspended) async {
+    if (_busy) return;
+    final zh = widget.store.zh;
+    HapticFeedback.selectionClick();
+    setState(() => _busy = true);
+    try {
+      if (currentlySuspended) {
+        await widget.store.api.voiceResume(widget.line.id);
+        unawaited(DxVoiceEngine.instance.connect(widget.store, widget.line, forceReconnect: true));
+      } else {
+        await widget.store.api.voiceSuspend(widget.line.id);
+        await DxVoiceEngine.instance.disconnect(widget.line.id);
+      }
+      if (!mounted) return;
+      setState(() => _busy = false);
+      DxToast.show(currentlySuspended ? (zh ? '已恢复 SIP 终端接入' : 'SIP client resumed') : (zh ? '已暂停 SIP 终端接入' : 'SIP client suspended'));
+      await _loadAll(silent: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      DxToast.show(dxErrorText(e, zh: zh));
+    }
+  }
+
+  Future<void> _revoke() async {
+    if (_busy) return;
+    final zh = widget.store.zh;
+    HapticFeedback.mediumImpact();
+    setState(() => _busy = true);
+    try {
+      await widget.store.api.voiceRevoke(widget.line.id);
+      await DxVoiceEngine.instance.disconnect(widget.line.id);
+      if (!mounted) return;
+      setState(() {
+        _creds = null;
+        _busy = false;
+      });
+      DxToast.show(zh ? '已吊销该号码的 SIP 终端凭据' : 'SIP client revoked');
+      await _loadAll(silent: true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      DxToast.show(dxErrorText(e, zh: zh));
+    }
+  }
+
+  void _copy(String label, String val) {
+    if (val.isEmpty) return;
+    HapticFeedback.selectionClick();
+    Clipboard.setData(ClipboardData(text: val));
+    DxToast.show(widget.store.zh ? '已复制 $label' : 'Copied $label');
+  }
+
+  String _fmtDuration(int sec, bool zh) {
+    if (sec <= 0) return zh ? '未接通' : '0s';
+    final m = sec ~/ 60;
+    final s = sec % 60;
+    return m > 0 ? '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}' : '${s}s';
+  }
+
+  String _fmtTime(DateTime dt) {
+    final loc = dt.toLocal();
+    return '${loc.month.toString().padLeft(2, '0')}-${loc.day.toString().padLeft(2, '0')} ${loc.hour.toString().padLeft(2, '0')}:${loc.minute.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.store;
+    final c = DxColors.of(s.skyPalette.isLightUi);
+    final zh = s.zh;
+    final bot = MediaQuery.viewPaddingOf(context).bottom;
+
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: c.isLight ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
+      child: Scaffold(
+        backgroundColor: c.pageBg,
+        body: Stack(children: [
+          SafeArea(
+            bottom: false,
+            child: Column(children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 4, 12, 8),
+                child: Row(children: [
+                  DxPress(
+                    scale: 0.90,
+                    onTap: () { HapticFeedback.selectionClick(); Navigator.pop(context); },
+                    child: SizedBox(width: 44, height: 44, child: Center(child: Icon(Icons.chevron_left_rounded, size: 26, color: c.ink))),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(zh ? '语音与 SIP' : 'Voice & SIP', style: DxType.title(c.ink)),
+                      Text(widget.line.full, style: DxType.meta(c.inkMuted, mono: true)),
+                    ]),
+                  ),
+                  DxPress(
+                    scale: 0.90,
+                    onTap: () { HapticFeedback.selectionClick(); showDxExternalSipScreen(context, widget.store); },
+                    child: SizedBox(
+                      width: 40, height: 44,
+                      child: Center(child: Icon(Icons.qr_code_scanner_rounded, size: 20, color: c.ink)),
+                    ),
+                  ),
+                  DxPress(
+                    scale: 0.90,
+                    onTap: _loading ? null : () { HapticFeedback.selectionClick(); _loadAll(); },
+                    child: SizedBox(
+                      width: 44, height: 44,
+                      child: Center(
+                        child: _loading
+                            ? SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 1.8, color: c.ink))
+                            : Icon(Icons.refresh_rounded, size: 21, color: c.ink),
+                      ),
+                    ),
+                  ),
+                ]),
+              ),
+              Expanded(
+                child: _loading && _status == null
+                    ? Center(child: CircularProgressIndicator(strokeWidth: 2, color: c.ink))
+                    : ListView(
+                        physics: const BouncingScrollPhysics(),
+                        padding: EdgeInsets.fromLTRB(16, 4, 16, bot + 44),
+                        children: [
+                          if (widget.line.tier != DxTier.voice) _buildUpgradeTierCard(c, zh),
+                          if (_error != null) _buildErrorCard(c, zh, _error!),
+                          if (widget.line.tier == DxTier.voice && _status != null) ...[
+                            _buildStatusCard(c, zh, _status!),
+                            const SizedBox(height: 14),
+                            _buildInAppCallCard(c, zh, _status!),
+                            const SizedBox(height: 14),
+                            _buildSipCard(c, zh, _status!),
+                            const SizedBox(height: 14),
+                            _buildCallsCard(c, zh),
+                          ],
+                        ],
+                      ),
+              ),
+            ]),
+          ),
+          DxToastView(colors: c, topOffset: 56),
+        ]),
+      ),
+    );
+  }
+
+  Widget _buildUpgradeTierCard(DxColors c, bool zh) => Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(18),
+        decoration: _box(c.card, 16, c.rim),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.phone_in_talk_rounded, size: 19, color: c.accent),
+            const SizedBox(width: 8),
+            Expanded(child: Text(zh ? '升级至「全能通话」档即可拨打与接听电话' : 'Upgrade to Voice Call tier for calling & SIP', style: DxType.sub(c.ink, semi: true))),
+          ]),
+          const SizedBox(height: 8),
+          Text(
+            zh
+                ? '当前号码档位为「${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}」，不包含语音通话与 SIP 终端接入。${widget.store.isTeamMember ? '请联系团队管理员在后台为该号码开通「全能通话」档。' : '续租时切换到「全能通话」档即可开通。'}'
+                : 'This line is on "${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}". ${widget.store.isTeamMember ? 'Ask your team administrator to activate the Voice Call tier.' : 'Switch to the Voice Call tier on renewal to enable calling and SIP.'}',
+            style: DxType.meta(c.inkMuted),
+          ),
+          if (!widget.store.isTeamMember) ...[
+            const SizedBox(height: 14),
+            DxPress(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                dxPushRoute<void>(
+                  context,
+                  DxZoomRoute<void>(
+                    backdropColor: widget.store.skyPalette.top,
+                    builder: (_) => DxRenewLineScreen(store: widget.store, line: widget.line),
+                  ),
+                );
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: _box(c.focalBg, 10),
+                child: Text(zh ? '去续租 / 升级档位' : 'Renew / Upgrade Tier', style: DxType.meta(c.focalInk, semi: true)),
+              ),
+            ),
+          ],
+        ]),
+      );
+
+  Widget _buildErrorCard(DxColors c, bool zh, String err) => Container(
+        margin: const EdgeInsets.only(bottom: 14),
+        padding: const EdgeInsets.all(18),
+        decoration: _box(c.card, 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.error_outline_rounded, size: 18, color: c.red),
+            const SizedBox(width: 8),
+            Expanded(child: Text(zh ? '暂时无法读取语音状态' : 'Could not load voice status', style: DxType.sub(c.ink, semi: true))),
+          ]),
+          const SizedBox(height: 6),
+          Text(err, style: DxType.meta(c.inkMuted)),
+          const SizedBox(height: 12),
+          DxPress(
+            onTap: () => _loadAll(),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              decoration: _box(c.focalBg, 10),
+              child: Text(zh ? '重试' : 'Retry', style: DxType.meta(c.focalInk, semi: true)),
+            ),
+          ),
+        ]),
+      );
+
+  Widget _buildStatusCard(DxColors c, bool zh, DxVoiceStatusDto st) {
+    final ready = st.canDial && st.voiceEnabled && !st.numberSuspended;
+    final dotCol = ready ? c.green : (st.busy ? c.amber : c.red);
+    final label = st.busy
+        ? (zh ? '通话忙线中' : 'Busy')
+        : (ready ? (zh ? '语音网关在线 · 可呼叫' : 'Gateway Ready') : (zh ? '暂不可呼叫（${st.gatewayStatus}）' : 'Unavailable (${st.gatewayStatus})'));
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: _box(c.card, 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Container(width: 9, height: 9, decoration: BoxDecoration(color: dotCol, shape: BoxShape.circle)),
+          const SizedBox(width: 8),
+          Expanded(child: Text(label, style: DxType.sub(c.ink, semi: true))),
+          if (st.carrier != null && st.carrier!.isNotEmpty)
+            Text(st.carrier!, style: DxType.meta(c.inkMuted)),
+        ]),
+        const SizedBox(height: 12),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          _policyTag(c, zh ? '语音总开关' : 'Voice', st.voiceEnabled),
+          _policyTag(c, zh ? '允许外呼' : 'Outbound', st.allowOutbound),
+          _policyTag(c, zh ? '外部 SIP 终端' : 'SIP Client', st.allowExternalClients),
+          if (_creds?.websocketUrl != null && _creds!.websocketUrl!.isNotEmpty)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: _box(c.accent.withValues(alpha: 0.14), 8),
+              child: Text('WSS / WebRTC ✓', style: DxType.meta(c.accent, semi: true).copyWith(fontSize: 11)),
+            ),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _policyTag(DxColors c, String label, bool on) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: _box(on ? c.green.withValues(alpha: 0.14) : c.field, 8),
+        child: Text('$label ${on ? '✓' : '✕'}', style: DxType.meta(on ? c.green : c.inkMuted, semi: true).copyWith(fontSize: 11)),
+      );
+
+  Widget _buildInAppCallCard(DxColors c, bool zh, DxVoiceStatusDto st) => ListenableBuilder(
+        listenable: DxVoiceEngine.instance,
+        builder: (context, _) {
+          final eng = DxVoiceEngine.instance;
+          final isOnline = eng.regPhase(widget.line.id) == DxSipRegPhase.registered;
+          final isConn = eng.regPhase(widget.line.id) == DxSipRegPhase.connecting;
+          final ready = st.canDial && st.voiceEnabled && !st.numberSuspended;
+          final badgeCol = isOnline ? c.green : (isConn ? c.amber : c.inkMuted);
+          final badgeText = isOnline
+              ? (zh ? '已在线 · 可接打' : 'Online')
+              : (isConn ? (zh ? '连接中…' : 'Connecting…') : (zh ? '未连接' : 'Offline'));
+
+          return Container(
+            padding: const EdgeInsets.all(16),
+            decoration: _box(c.card, 16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Row(children: [
+                Icon(Icons.phone_in_talk_rounded, size: 18, color: c.ink),
+                const SizedBox(width: 8),
+                Expanded(child: Text(zh ? 'App 内置通话（原生 PJSIP）' : 'Built-in Calling (Native PJSIP)', style: DxType.sub(c.ink, semi: true))),
+                DxPress(
+                  scale: 0.95,
+                  onTap: isConn ? null : () {
+                    HapticFeedback.selectionClick();
+                    if (isOnline) {
+                      unawaited(eng.disconnect(widget.line.id));
+                      DxToast.show(zh ? '已断开内置通话连接' : 'Disconnected');
+                    } else {
+                      unawaited(eng.connect(widget.store, widget.line, existingCreds: _creds));
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: _box(isOnline ? c.green.withValues(alpha: 0.14) : c.field, 8),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Container(width: 6, height: 6, decoration: BoxDecoration(color: badgeCol, shape: BoxShape.circle)),
+                      const SizedBox(width: 5),
+                      Text(badgeText, style: DxType.meta(isOnline ? c.green : c.inkSoft, semi: true).copyWith(fontSize: 11)),
+                    ]),
+                  ),
+                ),
+              ]),
+              const SizedBox(height: 6),
+              Text(
+                zh ? '直接在 NoonPing 内拨打与接听美国电话，无需安装外部软电话；下方 SIP 二维码仍保留供多端设备使用。'
+                    : 'Make and answer calls directly inside NoonPing; external SIP QR below stays available for extra devices.',
+                style: DxType.meta(c.inkMuted),
+              ),
+              if (eng.regPhase(widget.line.id) == DxSipRegPhase.failed && eng.regError(widget.line.id) != null) ...[
+                const SizedBox(height: 8),
+                Text(eng.regError(widget.line.id)!, style: DxType.meta(c.red)),
+              ],
+              if (_phoneReadiness case final readiness?) ...[
+                const SizedBox(height: 8),
+                if (readiness['ignoring_battery_optimizations'] == true &&
+                    readiness['notifications_enabled'] == true &&
+                    readiness['full_screen_intent_allowed'] == true &&
+                    readiness['incoming_channel_ready'] == true)
+                  Text(zh ? '后台来电设置已就绪' : 'Background call settings ready', style: DxType.meta(c.green)),
+                for (final (key, target, cn, en) in [
+                  ('ignoring_battery_optimizations', 'battery', '允许后台电池使用', 'Allow background battery use'),
+                  ('notifications_enabled', 'notifications', '开启来电通知', 'Enable call notifications'),
+                  ('full_screen_intent_allowed', 'full_screen_intent', '允许全屏来电', 'Allow full-screen calls'),
+                  ('incoming_channel_ready', 'incoming_channel', '检查来电通知频道', 'Check incoming call channel'),
+                ])
+                  if (readiness[key] != true)
+                    Align(alignment: Alignment.centerLeft, child: TextButton(
+                      onPressed: () => eng.openBackgroundSetting(target),
+                      child: Text(zh ? cn : en),
+                    )),
+              ],
+              const SizedBox(height: 14),
+              Row(children: [
+                Expanded(
+                  child: DxPress(
+                    scale: 0.98,
+                    onTap: ready
+                        ? () {
+                            HapticFeedback.selectionClick();
+                            showDxDialpad(context, widget.store, widget.line);
+                          }
+                        : null,
+                    child: Opacity(
+                      opacity: ready ? 1.0 : 0.42,
+                      child: Container(
+                        height: 46, alignment: Alignment.center,
+                        decoration: _box(c.focalBg, 13),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.dialpad_rounded, size: 17, color: c.focalInk),
+                          const SizedBox(width: 7),
+                          Text(zh ? '打开拨号盘拨打电话' : 'Open Dialpad', style: DxType.sub(c.focalInk, semi: true)),
+                        ]),
+                      ),
+                    ),
+                  ),
+                ),
+              ]),
+            ]),
+          );
+        },
+      );
+
+  Widget _buildSipCard(DxColors c, bool zh, DxVoiceStatusDto st) {
+    final bound = st.client;
+    final creds = _creds;
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: _box(c.card, 16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Icon(Icons.dialer_sip_outlined, size: 18, color: c.ink),
+          const SizedBox(width: 8),
+          Expanded(child: Text(zh ? 'SIP 软电话配网与凭据' : 'SIP Provisioning & Credentials', style: DxType.sub(c.ink, semi: true))),
+          if (bound != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: _box(bound.effectiveSuspended ? c.amber.withValues(alpha: 0.16) : c.green.withValues(alpha: 0.14), 8),
+              child: Text(bound.effectiveSuspended ? (zh ? '已暂停' : 'Paused') : (zh ? '已绑定' : 'Bound'),
+                  style: DxType.meta(bound.effectiveSuspended ? c.amber : c.green, semi: true).copyWith(fontSize: 11)),
+            ),
+        ]),
+        const SizedBox(height: 6),
+        Text(
+          zh ? '支持一键导入 SimHub Phone、Linphone 等标准 SIP 软电话；号码到期将自动吊销凭据保障隔离。'
+              : 'Import into SimHub Phone or any standard SIP softphone. Auto-revoked upon lease expiry.',
+          style: DxType.meta(c.inkMuted),
+        ),
+        const SizedBox(height: 14),
+        if (creds == null) ...[
+          DxPress(
+            scale: 0.98,
+            onTap: (_busy || !st.active) ? null : () => _bind(rotate: false),
+            child: Container(
+              height: 46, alignment: Alignment.center,
+              decoration: _box((_busy || !st.active) ? c.field : c.focalBg, 13),
+              child: _busy
+                  ? SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2, color: c.ink))
+                  : Text(
+                      bound != null
+                          ? (zh ? '查看 / 获取 SIP 凭据与二维码' : 'Fetch SIP Credentials & QR')
+                          : (zh ? '一键绑定 SIP 终端并生成凭据' : 'Bind SIP Client & Get Credentials'),
+                      style: DxType.sub((_busy || !st.active) ? c.inkMuted : c.focalInk, semi: true),
+                    ),
+            ),
+          ),
+        ] else ...[
+          Center(
+            child: Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(14)),
+              child: QrImageView(
+                data: creds.provisioningJson,
+                version: QrVersions.auto,
+                size: 168,
+                backgroundColor: Colors.white,
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          DxPress(
+            scale: 0.98,
+            onTap: () => _copy(zh ? 'SimHub Phone 配网 JSON' : 'Provisioning JSON', creds.provisioningJson),
+            child: Container(
+              height: 44, alignment: Alignment.center,
+              decoration: _box(c.focalBg, 13),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.copy_all_rounded, size: 16, color: c.focalInk),
+                const SizedBox(width: 6),
+                Text(zh ? '复制配网 JSON（直接粘贴进 SimHub Phone）' : 'Copy Provisioning JSON', style: DxType.meta(c.focalInk, semi: true)),
+              ]),
+            ),
+          ),
+          const SizedBox(height: 14),
+          _kvRow(c, zh ? 'SIP 用户名' : 'Username', creds.sipUsername, mono: true),
+          _kvRow(
+            c,
+            zh ? 'SIP 密码' : 'Password',
+            (creds.sipPassword != null && creds.sipPassword!.isNotEmpty)
+                ? (_showSecret ? creds.sipPassword! : '••••••••••••')
+                : (creds.ha1 != null ? (_showSecret ? creds.ha1! : 'HA1 ••••••••') : '—'),
+            rawCopy: creds.sipPassword ?? creds.ha1 ?? '',
+            mono: true,
+            trailing: DxPress(
+              onTap: () => setState(() => _showSecret = !_showSecret),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Icon(_showSecret ? Icons.visibility_off_outlined : Icons.visibility_outlined, size: 16, color: c.inkMuted),
+              ),
+            ),
+          ),
+          _kvRow(c, 'SIP Proxy', creds.sipProxy, mono: true),
+          _kvRow(c, 'Domain', creds.domain, mono: true),
+          _kvRow(c, zh ? '传输协议' : 'Transport', '${creds.transport.toUpperCase()} · ${creds.registrationExpiresSeconds}s', mono: true),
+          if (creds.websocketUrl != null && creds.websocketUrl!.isNotEmpty)
+            _kvRow(c, 'WebSocket (WSS)', creds.websocketUrl!, mono: true),
+        ],
+        if (bound != null || creds != null) ...[
+          const SizedBox(height: 12),
+          Row(children: [
+            Expanded(
+              child: DxPress(
+                scale: 0.97,
+                onTap: _busy ? null : () => _bind(rotate: true),
+                child: Container(
+                  height: 38, alignment: Alignment.center,
+                  decoration: _box(c.field, 10),
+                  child: Text(zh ? '轮换密码' : 'Rotate', style: DxType.meta(c.inkSoft, semi: true)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DxPress(
+                scale: 0.97,
+                onTap: _busy ? null : () => _toggleSuspend(bound?.suspended ?? creds?.suspended ?? false),
+                child: Container(
+                  height: 38, alignment: Alignment.center,
+                  decoration: _box(c.field, 10),
+                  child: Text((bound?.suspended ?? creds?.suspended ?? false) ? (zh ? '恢复' : 'Resume') : (zh ? '暂停' : 'Pause'),
+                      style: DxType.meta(c.inkSoft, semi: true)),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DxPress(
+                scale: 0.97,
+                onTap: _busy ? null : _revoke,
+                child: Container(
+                  height: 38, alignment: Alignment.center,
+                  decoration: _box(c.redBg, 10),
+                  child: Text(zh ? '吊销终端' : 'Revoke', style: DxType.meta(c.red, semi: true)),
+                ),
+              ),
+            ),
+          ]),
+        ],
+      ]),
+    );
+  }
+
+  Widget _kvRow(DxColors c, String label, String value, {String? rawCopy, bool mono = false, Widget? trailing}) => Padding(
+        padding: const EdgeInsets.only(bottom: 7),
+        child: DxPress(
+          scale: 0.99,
+          onTap: () => _copy(label, rawCopy ?? value),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: _box(c.field, 10),
+            child: Row(children: [
+              Text(label, style: DxType.meta(c.inkMuted)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: DxType.meta(c.ink, semi: true, mono: mono),
+                ),
+              ),
+              ?trailing,
+              const SizedBox(width: 4),
+              Icon(Icons.copy_rounded, size: 13, color: c.inkMuted),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _buildCallsCard(DxColors c, bool zh) => Container(
+        padding: const EdgeInsets.all(16),
+        decoration: _box(c.card, 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.history_rounded, size: 18, color: c.inkSoft),
+            const SizedBox(width: 8),
+            Text(zh ? '近期通话记录（仅本租期）' : 'Recent Calls (This Lease)', style: DxType.sub(c.ink, semi: true)),
+            const Spacer(),
+            Text('${_calls.length}', style: DxType.meta(c.inkMuted, mono: true)),
+          ]),
+          const SizedBox(height: 10),
+          if (_calls.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Center(
+                child: Text(zh ? '本租期内暂无通话记录' : 'No calls recorded in this lease period', style: DxType.meta(c.inkMuted)),
+              ),
+            )
+          else
+            for (final call in _calls)
+              DxPress(
+                scale: 0.99,
+                onTap: () => _copy(zh ? '号码' : 'Number', call.peer),
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: _box(c.field, 12),
+                  child: Row(children: [
+                    Icon(
+                      call.direction == 'in'
+                          ? (call.outcome == 'answered' ? Icons.call_received_rounded : Icons.call_missed_rounded)
+                          : Icons.call_made_rounded,
+                      size: 17,
+                      color: call.outcome == 'answered' ? c.green : (call.outcome == 'missed' || call.outcome == 'failed' ? c.red : c.amber),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(call.peer.isEmpty ? (zh ? '未知号码' : 'Unknown') : dxFormatUsPhone(call.peer), style: DxType.meta(c.ink, semi: true, mono: true)),
+                        Text(
+                          '${call.direction == 'in' ? (zh ? '呼入' : 'In') : (zh ? '呼出' : 'Out')} · ${_fmtTime(call.startedAt)}',
+                          style: DxType.meta(c.inkMuted).copyWith(fontSize: 11),
+                        ),
+                      ]),
+                    ),
+                    Text(_fmtDuration(call.durationSec, zh), style: DxType.meta(call.outcome == 'answered' ? c.inkSoft : c.red, semi: true, mono: true)),
+                    if (call.peer.isNotEmpty) ...[
+                      const SizedBox(width: 10),
+                      DxPress(
+                        scale: 0.90,
+                        onTap: () => startDxVoiceCall(context, widget.store, widget.line, call.peer),
+                        child: Container(
+                          width: 30, height: 30, alignment: Alignment.center,
+                          decoration: _box(c.green.withValues(alpha: 0.14), 9),
+                          child: Icon(Icons.call_rounded, size: 15, color: c.green),
+                        ),
+                      ),
+                    ],
+                  ]),
+                ),
+              ),
+        ]),
+      );
+}

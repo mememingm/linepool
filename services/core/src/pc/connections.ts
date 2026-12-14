@@ -8,6 +8,7 @@ import { ApiFailure } from '../http.js';
 import { connectionView, planView, digest, type ConnectionRow, type PlanRow } from './model.js';
 import { linePoolAllocationScope } from '../platform-inventory.js';
 import { siteCapabilities as siteCapabilityList } from './site.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 /** Aliases a/n/c/u are the selected allocation, number, connection and session owner. */
 export const linePoolWaitServiceScope = (provider: 'pingcode-mock' | 'pingcode') => `${linePoolAllocationScope()}
@@ -128,14 +129,14 @@ export class PcConnections {
       const number = await this.db.query('SELECT id FROM phone_numbers WHERE id=$1 AND upstream_account_id=$2', [input.numberId, connection.id]);
       if (!number.rowCount) throw new ApiFailure(404, 'PC_NUMBER_NOT_FOUND', 'Number is unavailable');
     }
-    const isOwnline = this.environment.siteId === 'ownline';
+    const leaseFamily = isLeaseFamily(this.environment.siteId);
     const search = input.search?.trim() || null;
     const searchDigits = search ? (search.replace(/\D/g, '') || null) : null;
-    const soldFilter = isOwnline && input.soldOnly === 'true'
+    const soldFilter = leaseFamily && input.soldOnly === 'true'
       ? ` AND EXISTS (SELECT 1 FROM ownline_leases l JOIN shops s ON s.id=l.shop_id AND s.connection_id=r.connection_id WHERE l.number_id=r.number_id AND l.status IN ('ACTIVE','HELD'))`
       : '';
     const codesFilter = input.codesOnly === 'true'
-      ? (isOwnline
+      ? (leaseFamily
         ? ` AND CASE WHEN EXISTS (SELECT 1 FROM ownline_messages om WHERE om.provider=r.provider AND om.external_message_id=r.external_message_id)
             THEN EXISTS (SELECT 1 FROM ownline_messages om WHERE om.provider=r.provider AND om.external_message_id=r.external_message_id AND om.code IS NOT NULL)
             ELSE NULLIF(r.normalized_payload->>'code','') IS NOT NULL END`
@@ -149,16 +150,25 @@ export class PcConnections {
         OR strpos(lower(COALESCE(r.normalized_payload->>'phoneNumber','')),lower($5))>0
         OR ($6::text IS NOT NULL AND length($6)>=2
           AND strpos(regexp_replace(COALESCE(r.normalized_payload->>'phoneNumber',''),'[^0-9]','','g'),$6)>0))${soldFilter}${codesFilter}`;
-    const ownerColumn = isOwnline
+    const ownerColumn = leaseFamily
       ? `, (SELECT owner.public_no::text FROM ownline_leases l JOIN shops s ON s.id=l.shop_id AND s.connection_id=p.connection_id JOIN users owner ON owner.id=l.user_id
           WHERE l.number_id=p.number_id AND l.status IN ('ACTIVE','HELD') LIMIT 1) AS owner_public_no`
+      : '';
+    const isDuplex = this.environment.siteId === 'duplex';
+    const mmsColumns = isDuplex
+      ? `, om.message_kind, om.mms_subject, om.media_type, om.attachments`
+      : '';
+    const mmsJoin = isDuplex
+      ? ` LEFT JOIN ownline_messages om ON om.provider=p.provider AND om.external_message_id=p.external_message_id`
       : '';
     const filterValues = [connection.id, user.agentId, input.numberId ?? null, connection.provider, search, searchDigits];
     const [{ rows: [count] }, { rows }] = await Promise.all([
       this.db.query<{ total: number }>(`SELECT count(*)::int AS total FROM provider_message_receipts r WHERE ${whereSql}`, filterValues),
       this.db.query<{ external_message_id: string; number_id: string; normalized_payload: {
         phoneNumber: string; sender: string; content: string; code: string | null; occurredAt: string }; connection_read_at: Date | null;
-        delivery_outcome: PcMessage['deliveryOutcome']; attempt_status: PcMessage['deliveryOutcome']; owner_public_no?: string | null }>(
+        delivery_outcome: PcMessage['deliveryOutcome']; attempt_status: PcMessage['deliveryOutcome']; owner_public_no?: string | null;
+        message_kind?: 'SMS' | 'MMS' | null; mms_subject?: string | null; media_type?: string | null;
+        attachments?: Array<{ mediaId: string; fileName: string; contentType: string; bytes: number }> | null }>(
         `WITH paged AS (
            SELECT r.provider,r.external_message_id,r.number_id,r.connection_id,r.normalized_payload,r.connection_read_at
            FROM provider_message_receipts r
@@ -170,18 +180,37 @@ export class PcConnections {
            (SELECT d.outcome FROM shop_message_deliveries d WHERE d.provider=p.provider
               AND d.external_message_id=p.external_message_id AND d.connection_id=p.connection_id LIMIT 1) delivery_outcome,
            (SELECT at.status FROM shop_delivery_attempts at WHERE at.provider=p.provider
-              AND at.external_message_id=p.external_message_id AND at.connection_id=p.connection_id LIMIT 1) attempt_status${ownerColumn}
-         FROM paged p
+              AND at.external_message_id=p.external_message_id AND at.connection_id=p.connection_id LIMIT 1) attempt_status${ownerColumn}${mmsColumns}
+         FROM paged p${mmsJoin}
          ORDER BY (p.normalized_payload->>'occurredAt') DESC,p.external_message_id DESC`,
         [...filterValues, input.pageSize, (input.page - 1) * input.pageSize]),
     ]);
     const totalItems = count?.total ?? 0;
-    return { data: rows.map((row): PcMessage => ({ id: row.external_message_id, numberId: row.number_id,
-      phoneNumber: row.normalized_payload.phoneNumber, sender: row.normalized_payload.sender, body: row.normalized_payload.content,
-      verificationCode: isOwnline ? matchOwnlineCode(row.normalized_payload.content)?.code ?? null : row.normalized_payload.code,
-      receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null,
-      deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null,
-      ...(isOwnline ? { ownerPublicNo: row.owner_public_no === null || row.owner_public_no === undefined ? null : `U${row.owner_public_no}` } : {}) })),
+    return { data: rows.map((row): PcMessage => {
+      const mmsKind = row.message_kind === 'MMS' ? 'MMS' : undefined;
+      const attachments = Array.isArray(row.attachments)
+        ? row.attachments
+          .filter(a => a && typeof a === 'object' && typeof a.mediaId === 'string')
+          .map(a => ({
+            mediaId: a.mediaId,
+            fileName: typeof a.fileName === 'string' ? a.fileName : 'attachment',
+            contentType: typeof a.contentType === 'string' ? a.contentType : 'application/octet-stream',
+            bytes: typeof a.bytes === 'number' && Number.isFinite(a.bytes) ? Math.max(0, Math.round(a.bytes)) : 0,
+          }))
+        : undefined;
+      return {
+        id: row.external_message_id, numberId: row.number_id,
+        phoneNumber: row.normalized_payload.phoneNumber, sender: row.normalized_payload.sender, body: row.normalized_payload.content,
+        verificationCode: leaseFamily ? matchOwnlineCode(row.normalized_payload.content)?.code ?? null : row.normalized_payload.code,
+        receivedAt: row.normalized_payload.occurredAt, isRead: row.connection_read_at !== null,
+        deliveryOutcome: row.delivery_outcome ?? row.attempt_status ?? null,
+        ...(leaseFamily ? { ownerPublicNo: row.owner_public_no === null || row.owner_public_no === undefined ? null : `U${row.owner_public_no}` } : {}),
+        ...(isDuplex ? {
+          messageKind: mmsKind ?? 'SMS',
+          ...(mmsKind === 'MMS' ? { mmsSubject: row.mms_subject ?? null, mediaType: row.media_type ?? null, attachments: attachments ?? [] } : {}),
+        } : {}),
+      };
+    }),
       pagination: { page: input.page, pageSize: input.pageSize, totalItems, totalPages: Math.ceil(totalItems / input.pageSize) } };
   }
   /** Imported messages per calendar day in `timeZone` for the last `days` days (oldest first, zero days included). */
@@ -331,8 +360,8 @@ export class PcConnections {
     return { changed: Boolean(result.rowCount) };
   }
   async adminConnections() {
-    const isOwnline = this.environment.siteId === 'ownline';
-    const shopJoin = isOwnline
+    const leaseFamily = isLeaseFamily(this.environment.siteId);
+    const shopJoin = leaseFamily
       ? `LEFT JOIN LATERAL (
            SELECT sh.id, sh.kind,
              CASE WHEN sh.kind='OFFICIAL' THEN COALESCE(NULLIF(p.name,''), '官方店铺')
@@ -340,12 +369,12 @@ export class PcConnections {
            FROM shops sh
            LEFT JOIN ownline_shop_profiles p ON p.shop_id=sh.id
            LEFT JOIN agents g2 ON g2.id=sh.agent_id
-           WHERE sh.connection_id=ua.id AND sh.site_id='ownline'
+           WHERE sh.connection_id=ua.id AND sh.site_id=ua.storefront_id
            ORDER BY (sh.status='ACTIVE') DESC, sh.created_at DESC, sh.id
            LIMIT 1
          ) shop ON true`
       : '';
-    const shopCols = isOwnline
+    const shopCols = leaseFamily
       ? 'shop.id AS shop_id, shop.shop_name, shop.kind AS shop_kind'
       : 'NULL::uuid AS shop_id, NULL::text AS shop_name, NULL::text AS shop_kind';
     const { rows } = await this.db.query<ConnectionRow & {
@@ -365,7 +394,7 @@ export class PcConnections {
     };
     let issueRows: IssueRow[] = [];
     if (ids.length > 0) {
-      const leaseJoin = isOwnline
+      const leaseJoin = leaseFamily
         ? `LEFT JOIN ownline_leases l ON l.number_id=i.number_id AND l.status IN ('ACTIVE','HELD')`
         : '';
       const leaseCol = leaseJoin ? 'l.status AS lease_status' : 'NULL::text AS lease_status';
@@ -399,7 +428,7 @@ export class PcConnections {
     const issuesByConn = new Map<string, {
       total: number;
       items: Array<{
-        numberId: string; phoneNumber: string; kind: string; firstSeenAt: string; lastSeenAt: string;
+        connectionId: string; numberId: string; phoneNumber: string; kind: string; firstSeenAt: string; lastSeenAt: string;
         details: unknown | null; leaseStatus: string | null;
       }>;
     }>();
@@ -407,6 +436,7 @@ export class PcConnections {
       let entry = issuesByConn.get(issue.connection_id);
       if (!entry) { entry = { total: issue.total_count, items: [] }; issuesByConn.set(issue.connection_id, entry); }
       entry.items.push({
+        connectionId: issue.connection_id,
         numberId: issue.number_id,
         phoneNumber: issue.phone_number,
         kind: issue.kind,
@@ -458,8 +488,8 @@ export class PcConnections {
     return this.db.transaction(async client => {
       const { rows: [conn] } = await client.query<{ id: string; provider: string }>(
         `UPDATE upstream_accounts SET next_poll_at=now()
-          WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only RETURNING id,provider`,
-        [id, this.environment.siteId, this.environment.pcProvider]);
+          WHERE id=$1 AND storefront_id=$2 AND provider=$3 AND NOT historical_only
+          RETURNING id,provider`, [id, this.environment.siteId, this.environment.pcProvider]);
       if (!conn) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection is unavailable');
       let snapshotQueued = false;
       if (this.environment.product === 'NUMBER_LEASE') {
@@ -475,7 +505,7 @@ export class PcConnections {
           snapshotQueued = true;
         }
       }
-      return { requested: true, snapshotQueued };
+      return { requested: true, snapshotQueued, queuedSnapshot: snapshotQueued };
     });
   }
   /** Clears only the resumable scan cursor; completedThrough stays so old messages are not re-evaluated. */

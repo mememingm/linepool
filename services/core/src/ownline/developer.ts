@@ -10,7 +10,7 @@ import { decodeCursor, encodeCursor } from './commerce-common.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';
 
 const keyDigest = (value: string) => createHash('sha256').update(value).digest();
-const eligibleBuyer = `FROM users u JOIN shops s ON s.id=$1 AND s.site_id='ownline' AND s.status='ACTIVE'
+const eligibleBuyer = `FROM users u JOIN shops s ON s.id=$1 AND s.site_id=current_setting('app.site_id') AND s.status='ACTIVE'
   WHERE u.role='USER' AND u.auth_kind='LOCAL' AND u.account_status='ACTIVE'
     AND u.shop_id IS NOT DISTINCT FROM CASE WHEN s.kind='OFFICIAL' THEN NULL::uuid ELSE s.id END`;
 const paidLease = `l.user_id=$1 AND l.shop_id=$2 AND l.status='ACTIVE' AND l.expires_at>now()

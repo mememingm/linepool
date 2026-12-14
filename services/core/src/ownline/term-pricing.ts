@@ -10,7 +10,7 @@ export type TermPricing = { shopId: string; minListDays: number; poolSize: numbe
 type ShopPlan = { id: string; shop_id: string; days: number; points_price: number; version: number };
 
 const DAY_MS = 86_400_000;
-const MAX_TERM_DAYS = 365;
+export const MAX_TERM_DAYS = 365;
 
 export async function loadTermPricing(client: SqlClient, shopId: string | null): Promise<TermPricing | null> {
   if (!shopId) return null;
@@ -48,6 +48,12 @@ export async function saveOfficialTermPricing(client: SqlClient, actorId: string
 export function remainingDays(resourceExpiresAt: Date | null, now = Date.now()) {
   if (!resourceExpiresAt) return null;
   return Math.floor((resourceExpiresAt.getTime() - now) / DAY_MS);
+}
+
+/** Rare numbers whose upstream expiry exceeds MAX_TERM_DAYS fall back to the shop's standard fixed-duration plans. */
+export function exceedsMaxTermDays(resourceExpiresAt: Date | null, now = Date.now()) {
+  const days = remainingDays(resourceExpiresAt, now);
+  return days !== null && days > MAX_TERM_DAYS;
 }
 
 /** The tier list with each tier's lower bound, for display. */
@@ -118,7 +124,7 @@ export async function termPlan(client: SqlClient, shopId: string, days: number) 
 export async function refillPool(client: SqlClient, pricing: TermPricing, sellableCount: number): Promise<number> {
   if (!pricing.poolSize || sellableCount >= pricing.poolSize) return 0;
   const { rows: [shop] } = await client.query<{ created_by: string }>(
-    `SELECT created_by FROM shops WHERE id=$1 AND site_id='ownline' FOR NO KEY UPDATE SKIP LOCKED`, [pricing.shopId]);
+    `SELECT created_by FROM shops WHERE id=$1 AND site_id=current_setting('app.site_id') FOR NO KEY UPDATE SKIP LOCKED`, [pricing.shopId]);
   if (!shop) return 0;
   // Pre-lock every listing foreign-key parent; a locked parent means another writer owns this cycle.
   const { rowCount: creator } = await client.query(
@@ -158,5 +164,7 @@ export async function offerPlans(client: SqlClient, shopId: string | null, numbe
   if (!pricing) return (await plansForNumber(client, shopId, numberId)).map(planView);
   const { rows: [number] } = await client.query<{ resource_expires_at: Date | null }>(
     'SELECT resource_expires_at FROM phone_numbers WHERE id=$1', [numberId]);
-  return number ? termOptions(client, pricing, number.resource_expires_at) : [];
+  if (!number) return [];
+  if (exceedsMaxTermDays(number.resource_expires_at)) return (await plansForNumber(client, shopId, numberId)).map(planView);
+  return termOptions(client, pricing, number.resource_expires_at);
 }

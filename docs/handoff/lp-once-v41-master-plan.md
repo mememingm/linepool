@@ -406,6 +406,9 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OWN-DB-REPORT | 用户可查看本地 HTML 数据库概况，区分入库日和短信发生日，略过低量表 | 单文件 `output/reports/ownline-db-overview-20261118.html` 已生成，内嵌 113 表精确计数及容量，默认显示 >10 行的 23 张表，支持搜索、排序、展开全部。11:33 只读快照：3 天入库、6 天短信、91,469 行、103.51 MiB。用户要求停止检查，未完成浏览器页面验收。RUN-20261118-ownline-21720-db-overview-html |
 | OWN-BUG-F2-F3 | 官方买家按本店租约可见且不能越权改积分；离线正确重试、恢复不自动上架 | 历史 OWS7/OWPC1 与 77/77 保留；28780 的事务连接复用、离线快照实际唤醒、积分 SQL 归属和只读入口修复已通过原类型/构建及隔离组件验证。32932 本轮已加载现有 API/Worker 产物，未运行资金、跨店或离线恢复业务场景；F1 未纳入修复。RUN-20261117-ownline-28780-db-fixes；RUN-20261117-ownline-32932-start-runtime |
 | OWN-LAN | 同事可从局域网官网进入 PC 登录流程 | HTTPS 首页在本机 Chrome 以 TLS 1.3 打开，目录 200，缺少 OAuth 状态的回调跳转至同一 HTTPS 主机的代理页。真实授权登录待 PC 应用发布后验收。RUN-20261118-ownline-7788-lan-https |
+| DX-D1 | Duplex 专属号家族化、060 追平且 OwnLine/LP 行为保持 | 后端已集成；本轮 Worker 修复后 LP 44/44、OwnLine 61/61、Duplex 62/62，LP/OwnLine schema unchanged；原 4233 条定义等价比较通过。定向构建通过，全仓两命令仍受 LinePool 19 项上游完整性阻塞。RUN-20261116-ownline-26996-duplex-d1；RUN-20261117-ownline-29304-duplex-preview |
+| DX-RUN | Duplex 当前服务状态明确，退役演示后不误报正式可用 | 前端 5228 保持运行；Mock API/Worker 已停止，演示连接/库存退役；正式服务缺密钥且用户选择暂停，当前两种登录及业务 API 均不可用。历史重启验收见 RUN-20261118-ownline-17372-duplex-restart | RUN-20261118-ownline-17372-duplex-real-login-paused |
+| DX-SSO | 号码提供方可从 Duplex 授权登录并落到站内账号页 | 入口、共享授权/会话契约、回调错误、站内 /agent、买家/代理分流代码完成；前端构建及入口实图通过。正式 PC 未启动或联调，用户明确暂停应用与密钥配置 | RUN-20261118-ownline-17372-duplex-real-login-paused |
 | OWN-APP-REVIEW | OwnLine App 审阅 P1–P10、L1–L6 | 源码修复完成。Flutter 静态分析与 Android `assembleDebug` 通过，真机业务场景待验收。RUN-20261125-ownline-12016-app-review |
 | OWN-APP-REVIEW-FOLLOWUP | App 开卡 429 保留原单，支付页隐藏已付款指引，金额校验和深色可读 | P1-02、A12、A10、A11 已实现。Flutter 分析退出 0，仅既有两条 info。A01 已撤回，用户报告真机演示通知 3/3。本轮四项待真机回归。RUN-20261126-ownline-app-review-followup |
 | OWN-REVIEW-BATCH2 | Web 续费/代理买号幂等保护、W01–W19、L01–L03 及 App 埋点 A02–A09 | P1-01、P1-03、W01–W19、L01–L03、A02–A09 已改源码。`typecheck:all`、`api:build`、`ownline:web:typecheck`/`build`、`flutter analyze`（仅两条既有 info）和 Android `compileDebugKotlin --offline` 全通过。P1-04、L04 未在本批。待集成测试与浏览器/真机回归。RUN-20261126-ownline-review-batch2 |
@@ -462,6 +465,8 @@ npm run verify:catalog-upstream --workspace @linepool/ui-react
 | OwnLine 数据量检查与 HTML | 只读统计完成，HTML 已生成；页面检查按用户要求停止 | 11:33 原库 108,533,439 字节 / 103.51 MiB（PG 104 MB）、113 表、43 张非空、91,469 行；来源短信 15,253，正常 15,156 / 隔离 97。11-16—18 三天入库，短信日期覆盖 11-13—18 六天。默认跳过 ≤10 行的小表，显示 23 张，保留完整清单开关；无业务写入 | RUN-20261118-ownline-21720-db-overview-html |
 | OwnLine 美元钱包与邀请返利 | 已在 sandbox 生效；登录后的实页验收待做 | 迁移 067：钱包单位改为美分，拆分现金余额和赠送金，先扣赠送金，订单记录资金拆分；6% 返利计入赠送金，7 天后结算；官方店新价格。OwnLine 集成测试 83/83（含 OWR1–5），LP 44/44，表结构不变；前后端类型检查和构建通过。sandbox 执行 067 需用户按具体目标授权 | RUN-20261118-ownline-usd-wallet-referral |
 | OwnLine 源码交付 | 已核对提交范围和目标分支 | 本地 `feature/ownline` 共 87 个待提交文件，目标为私有仓库 `unnamed-dev-lab/ming` 的默认分支 `feat/imei-template`。 | RUN-20261118-ownline-30532-publish |
+| Duplex D1 | 代码已集成／全仓验收受阻 | `D:/duplex` / `feature/duplex`；独立配置、家族化、060、DX 契约与同套用例完成；Worker 回归后 LP 44/44、OwnLine 61/61、Duplex 62/62，schema 等价通过，临时库均删除。原上游完整性阻塞待处理，D3/T1/T2 未实施 | RUN-20261117-ownline-29304-duplex-preview |
+| Duplex 正式登录 | 代码已集成；正式启用按用户要求暂停 | 5228 前端运行；Mock API/Worker 停止；2 条 Mock 连接、42 号码、2 店铺、3 演示账号已退役，订单/余额历史保留。前端构建通过；duplex-real.env 缺 PC_CLIENT_SECRET，用户选择 pending，正式服务及授权闭环未验收 | RUN-20261118-ownline-17372-duplex-real-login-paused |
 | 本机 OMP 的 Simular Box | OAuth 授权及 MCP 调用已验证 | `/mcp test box` 验证 36 个工具，`box_list` 返回一台运行中的 `main`；既有会话通过 `/mcp reload` 加载。 | RUN-20261119-ownline-29012-box |
 | OwnLine 迁往 Simular Box | Box `main` 已接管，本机提供局域网 HTTPS 转发 | `192.168.0.101:443` 经 Box CLI 转发到云端 Web 5198；前端、API、Worker 和 PostgreSQL 在 Box。HTTPS 首页和 API 健康从本机取得响应。 | RUN-20261119-ownline-29012-box-cutover；RUN-20261119-ownline-29012-box-lan |
 | OwnLine Box 出站 | API 与 Worker 已加载 Box 出站代理 | systemd 环境直连 PinClode 返回 `ENETUNREACH`；加载 Box 代理与 CA 后可建立 HTTPS 并收到上游响应。局域网健康、站点和目录接口均为 200。 | RUN-20261119-ownline-29012-box-egress |
@@ -2116,6 +2121,45 @@ ALTER TABLE upstream_accounts
 - 运行边界：本轮未启停现有 API/Worker/5198，未改私有 env，未连真实 PC/Payssion。LAN 预览与用户既有 real Worker 保留；源码集成不代表现有 3030 已重载。
 - 下一步：完成支付任务集成验证；单独取得 sandbox 058 应用授权，再执行对应迁移并核对索引与数据。第 8/9 节已同步；OWNLINE-CURRENT 在本轮交付时覆盖更新。
 
+#### RUN-20261116-ownline-26996-duplex-d1
+
+- 用户要求：读取 `output/reports/duplex-d2-frontend-20261116.md` 和 `DUPLEX-CURRENT.md` 后实现后端；当前可执行任务单为 `DUPLEX-D1-BACKEND-FAMILY.md`，按 change 实施，不声称 watch-only Guard 已建立机器约束。
+- 范围：专属号家族等价改造、独立 Duplex 配置与 060 条件追平、同套用例参数化；D1 明确不发送。T1/061、T2/062 和地区 063 已在 OwnLine 目录，但不属于 Duplex 059 基线和本轮 D1 追平内容。
+- 编号核对：Duplex 059、OwnLine 063、prelive 056、LP 055；旧 s3/s4 工作区最高 031–036，rove 工作区没有 core 迁移目录；均无 060，使用已协调预留号。
+- 改造前基线：`ITEST_SITE=ownline npm run test:integration` 退出 0，60/60，54 条迁移；`ownline_itest_80c60bfb229b71c3_itest` 已删除；日志 `services/core/.local/duplex-d1-ownline-baseline.log`。
+- 必要调用方范围：测试种子 `db/ownline-seed.ts` 需参数化以复用用例，保留 OwnLine 原默认行为且只新增 Duplex 一次性库目标；`scripts/admin-grant.ts` 的官方站本地管理员账号过滤使用家族谓词，避免选择同邮箱店铺买家。没有执行业务 seed 或管理员赋权。
+- 实际实现：站点/API/Worker/Cookie/PC 独立配置、家族模块注册、16 个业务文件站点参数化、`OL|DX` 与 PC 站点契约、060 条件追平、种子与全部 D1 用例参数化完成。补齐 Catalog/Quota 构造参数和官方店铺查询返回；060 收敛为原有站点规则加 Duplex，不额外放行 ONCE 店铺，不改原数据库错误语义。
+- 最终证据：API typecheck 退出 0；core/contracts build 退出 0；Duplex 前端 typecheck/build 均 0；LP 44/44、OwnLine 60/60、Duplex 61/61，全部 0。LP/OwnLine 条件迁移 schema unchanged；4233 条实际定义比较通过，15 项文本差异仅为站点扩展或无语义格式。日志 `services/core/.local/duplex-d1-*-final.log`，完整差异 `duplex-d1-schema-diff.json`，报告 `output/reports/duplex-d1-backend-family-20261116.md`。
+- 最终一次性目标：`127.0.0.1:5433` 的 linepool_itest_6bb4d9333cedea05_itest、ownline_itest_1b1661fd7562fcfa_itest、duplex_itest_4d8c4f74ce0cbac4_itest，均应用 55 条迁移并 DROP；本轮前序临时库亦均删除，没有 sandbox 迁移/seed。
+- 全量阻塞：`typecheck:all` 与 `build:all` 均退出 1，停于 LinePool `verify:upstream` 的 19 项 magic 文件不匹配；没有修改受保护 vendor、锁或绕过检查。因此 D1 不能标为任务单全部验收通过，记录为代码已集成／全仓验收受阻。
+- 路径错误与恢复：测试子任务继承默认 cwd 后误写 D:/ownline。父代理按工具 journal 与首次 read 原文恢复全部 15 个路径（14 原文件恢复、1 误建 helper 删除），保留原用户未提交内容；关键原始指纹 seed198F/run3D0E/cases6177/stockA486。仅把 D1 公共用例归属变更迁入 Duplex，未带入 T1/T2 专用用例。恢复原文快照和补丁保存在 Duplex `.local/`；共享上下文缺失现象已报工具 QA。
+- 边界与下一步：未创建/迁移 sandbox、未启停既有业务服务、未连真实 PC/支付/推送、未提交/推送/建分支；001–059 和受保护资源不改。先单独处理全仓上游完整性阻塞，再按具体目标授权准备 duplex_sandbox/3060 与 D2 实库联调；D3、T1/T2/061–063 后续家族功能独立接续。
+- 清理与交接：临时 `duplex-d1-verify.mjs`、`duplex-d1-schema-diff.mjs` 已删除；日志、raw schema、差异 JSON、原始恢复快照保留。已更新第 8/9 节、DUPLEX-SITE-PLAN、DUPLEX-CURRENT、通用 CURRENT 和后端报告，未额外扩大检查或修改受保护资源。
+
+#### RUN-20261117-ownline-29304-duplex-preview
+
+- 用户要求与授权：启动 Duplex 前后端查看，已授权具体本机 `127.0.0.1:5433/duplex_sandbox` 建库、迁移、Mock seed 及购买/收码演示；真实 PC、支付、外部推送不在本轮。
+- 数据准备：独立 duplex_owner/duplex_app 和数据库，app.site_id=duplex；55 条迁移至 060，初始 42 号码、2 店铺、4 用户。seed 白名单加入精确 duplex_sandbox，其他目标限制保留；随机密码和配置仅在忽略的 `.local/duplex-credentials.json`、`.local/duplex-app.env`。
+- 运行：`duplex-web-29304`（5228）、`duplex-api-29304`（3060）、`duplex-worker-29304-fixed` 均 ready/persistent。旧的本轮 `duplex-worker-29304` 已停止；系统核对仅一个 Duplex Worker，Node PID 34560。直连及代理 health 200、database ok、mode mock，购买后目录可售 29 个号码。
+- 实页：buyer@duplex.local 已登录；锁号并用 200 分租 30 天，订单 DX2611170001、号码 +12135550100、租约 31d46623-589d-48c5-a801-cf8702827252，余额 1000→800。仅插入本地 Mock 上游短信事实，Worker 投递 246810，真实对话页可见，数据库一条 DELIVERED 记录。
+- 修复：Worker 完成快照和收码后仍报 PC_SNAPSHOT_FAILED，原因是收尾 UPDATE 使用 $9、仅传 8 个实参，已改为 $8。新增 OW6 完整 Nest Worker 生命周期回归，检查认领轮询完成、释放且连接 ACTIVE、problem=null；最终两条演示连接快照更新，problem=null。
+- 验证：三站 npm run test:integration 均退出 0，含 contracts/core 构建；LP 44/44、OwnLine 61/61、Duplex 62/62，LP/OwnLine 条件迁移 schema unchanged。家族站点各比 D1 增加一条 Worker 回归；未重跑已知失败的全仓命令，原 LinePool 19 项上游完整性阻塞待单独处理。
+- 本机随机库：linepool_itest_9badcc632202bd57_itest、ownline_itest_3a9725ce9f0c8518_itest、duplex_itest_1d1ab0bd90093cfd_itest 均在 127.0.0.1:5433，每库应用 55 条迁移并已 DROP。
+- 证据：`services/core/.local/duplex-preview-{linepool,ownline,duplex}-integration-29304.log`、`duplex-preview-worker-regression-29304.json`、`duplex-preview-final-29304.json`、`duplex-preview-demo-29304.json`；截图 `output/playwright/duplex-preview-thread-29304.png`。一次只读核对表名错误，改用实际 ownline_messages/ownline_message_deliveries 后核对通过，未改业务数据。
+- 交接：一次性 provision、登录和短信脚本清理，保留私有配置、凭据、日志及证据；更新第 8/9 节、DUPLEX-SITE-PLAN、DUPLEX-CURRENT、通用 CURRENT、报告第 11 节。D2 全页面清单仍待逐项联调；D3/T1/T2 与 061–063 家族功能未实施，未提交、推送或建分支。
+
+#### RUN-20261118-ownline-17372-duplex-restart
+
+- 用户要求：把 Duplex 前后端重新跑起来。按 stop-that-shit change 执行必要启动与运行核对，不声称 watch-only Guard 已建立机器约束。
+- 现场：用户报告旧 duplex-api-29304、duplex-web-29304、duplex-worker-29304-fixed 已退出；监督条目不存在，3060/5228/5433 无监听。原 `D:/llinepool/services/core/.local/postgres` 的 postmaster.opts/pid 显示集群正在 15433 运行，PID 28284；没有重启该共享实例。
+- 原库核对：以原私有 duplex_app 凭据连接 127.0.0.1:15433，确认 current_database=duplex_sandbox、app.site_id=duplex、55 条迁移；没有建库、迁移或 seed。
+- 启动：从原私有 `.local/duplex-app.env` 在内存加载配置，仅将 DATABASE_URL 端口改为 15433 后传给原 run-runtime.mjs；私有文件仍保存 5433。API `duplex-api-17372`（Nest 24732、3060）、Worker `duplex-worker-17372`（Node 36464）、前端 `duplex-web-17372`（5228）均 ready/persistent。前端启动包含 contracts 构建，退出 0；复用既有 API 编译产物。
+- HTTP/Worker：直连 API 与前端代理 health 均返回 200、status/database ok、mode mock；站点与目录接口均 200，目录可售 29 个、30 天 200 分。两条演示连接 ACTIVE、problem=null、快照已更新；系统进程核对仅一例 Duplex Worker。
+- 实页：Playwright 有界面浏览器 duplex-restart-17372 打开首页，完整渲染截图显示 213 555 0101、5 个区号与 30 天 200 分。访客 /api/auth/me 的 401 为正常未登录响应，没有新建买家登录会话或购号/收码演示。
+- 证据：`output/playwright/duplex-restart-17372.png`、`services/core/.local/duplex-restart-17372.json`；浏览器 snapshot/console 保存在 `.playwright-cli/`。未运行测试，未改业务源码、私有 env 或数据库结构，未接真实供应商，未提交。
+- 交接：更新第 8/9 节、通用 CURRENT、DUPLEX-CURRENT，明确原配置 5433 与当前运行覆盖 15433 的区别和重启方法。保留三项服务及原数据；D1 全仓阻塞、D2 全页面联调、D3/T1/T2 继续按原任务接续。
+
+
 #### RUN-20261116-ownline-30220-payment
 
 - 日期、执行者、范围：2026-11-16；ownline-30220；执行用户的 ownline-payment-task.md。ovnfs 的 selfserve/payment/payment-ui 三个隔离副本完成实施并统一集成；本轮未提交、推送或建分支，未改 LP/ONCE 服务与受保护静态资源。
@@ -2440,6 +2484,15 @@ ALTER TABLE upstream_accounts
 - 本机信任证书的 HTTPS 请求能读取首页 HTML 和 JavaScript，站点信息、目录及健康检查均返回 503 DATABASE_UNAVAILABLE。15433 的 PostgreSQL 仍监听，直接连接被重置。日志记录 15:56 autovacuum 子进程异常退出，随后多次为子进程预留共享内存失败（Windows 487）。
 - 用户授权重启整个 15433 实例。`pg_ctl restart -m fast -w` 完成后，`/api/health` 返回 200、database=ok，`/api/ownline/site` 和 `/api/ownline/catalog/summary` 均为 200。本机 Chrome 打开 `https://192.168.0.100/`，呈现 OwnLine 首页标题及七个选号链接。若其他设备仍打不开，按其浏览器报错区分局域网连接和证书信任问题。
 
+#### RUN-20261118-ownline-17372-duplex-real-login-paused
+
+- 用户要求：删除 Duplex Mock、接正式 PC 登录；本轮按 change 实施。截图为 PC 新建应用表单。核对现有 duplex-real.env 的应用编码 duplex、正式 base/issuer=https://pinclode.net/pingcode、回调 127.0.0.1:5228/api/pc/auth/callback，PC_CLIENT_SECRET 缺失。
+- 前端：新增 PcLogin.tsx、Agent.tsx；登录页增加号码提供方授权入口，复用 pcAuthStartSchema/pcSessionSchema；站内 /agent 显示可信账号、连接、同步与自有号码，并可重授权/刷新/退出。移除代理回调向未启动 5229 的跳转，保留原管理员目标；公共导航、买家壳及租约查询按身份分流。共享授权后端、依赖版本和其他站点源码未改。
+- 运行：已停止 duplex-api-17372 和 duplex-worker-17372；前端 duplex-web-17372 保持运行。正式 API/Worker 未启动，当前邮箱/PC 登录和业务 API 均不可用。没有使用占位密钥或恢复 Mock。
+- 演示退役：在用户当前本机 127.0.0.1:15433/duplex_sandbox 单事务将 2 条 pingcode-mock 连接设为 INACTIVE/UNAUTHORIZED、清凭据及 claim；42 号码取消上架并人工保留、2 店铺 SUSPENDED、3 演示账号 DISABLED，撤销演示 session 数 0；本机管理员保留用于配置。写 DUPLEX_MOCK_RETIRED 审计，历史订单 DX2611170001 及演示余额 800 核对仍在，没有改订单或积分历史。
+- 验证：npm run duplex:web:build 退出 0，含 contracts 构建、前端类型检查与生产构建；Agent 按需包 gzip 2.35KB。Playwright 实际观察登录入口，截图 output/playwright/duplex-real-login-17372.png。未运行测试、迁移、seed 或真实 PC 请求；没有正式 SSO 闭环验收声明。
+- 用户暂停：在需要正式应用和密钥时，表单返回 setup=pending，应用编码框回复「这个暂时不搞」。按明确暂停意图处理，保留代码及 Mock 退役状态；没有将这段回复写为应用编码。恢复需用户明确继续，填写有效 PC_CLIENT_SECRET、确认实际 PC_APPLICATION_ID，并使用 LOCAL_SANDBOX=false 的 real 配置启动与验收。
+- 边界与交接：共享 Mock 实现继续供其他站点及集成夹具使用；没有删除旧订单、资金记录或改其他站点现场；未提交/推送/建分支。更新第 8/9 节、CURRENT、DUPLEX-CURRENT、原后端报告第 12 节，证据 services/core/.local/duplex-real-cutover-17372.json。只读 scout 因上游服务错误未产出，父代理直接完成必要代码核对。
 #### RUN-20261118-ownline-30532-worker
 
 - 用户要求启动 OwnLine Worker。核对既有 Worker 属于 Duplex 后，在 `services/core` 执行 `node .local/run-ownline-32932.mjs worker`，服务 `proc://ownline-worker-30532` 已就绪。

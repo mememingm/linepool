@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Download, Gift, Plus, Smartphone, Ticket } from 'lucide-react';
 import { api, errorText, type AdminCampaign, type CampaignKey, type GiftBatch } from '../api';
+import { IS_DUPLEX } from '../brand';
 import { Button, ErrorBox, Field, Modal, Notice, formatPhone, formatTime, useLoad, useTitle } from '../ui';
 import { Empty, Kpi, PageHead, Panel, Pill, SkeletonRows, exportCsv } from '../console/kit';
 import { L } from '../i18n';
@@ -79,7 +80,7 @@ export function Campaigns() {
         </div>
       </Panel>)}</div>
       <GiftBatches />
-      <TrialClaims />
+      {(!IS_DUPLEX || list.data.some(c => c.key === 'trial_number' && (c.enabled || c.usage.count > 0))) && <TrialClaims />}
     </>}
     {editing && <EditModal item={editing} onClose={() => setEditing(null)} onDone={() => { setEditing(null); list.reload(); }} />}
   </>;
@@ -179,7 +180,7 @@ function CreateBatch({ onClose, onDone }: { onClose: () => void; onDone: () => v
   const parsedUses = Number.parseInt(uses, 10);
   const trimmedCode = code.trim().toUpperCase();
   const modeValid = shared
-    ? trimmedCode.length >= 6 && trimmedCode.length <= 24 && Number.isInteger(parsedUses) && parsedUses >= 1
+    ? /^[A-Z0-9]{6,24}$/.test(trimmedCode) && Number.isInteger(parsedUses) && parsedUses >= 1 && parsedUses <= 100000
     : Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 5000;
   const canSubmit = !state.busy && Boolean(name.trim()) && Boolean(points && points > 0) && modeValid;
   const submit = async () => {

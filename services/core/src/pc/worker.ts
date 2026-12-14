@@ -15,6 +15,19 @@ import { claimPollCandidate, claimRefreshCandidate, workerScopeClause, workerSco
 import { linePoolWaitServiceScope } from './connections.js';
 import { advanceMessageCheckpoint, parseMessageCheckpoint } from './message-checkpoint.js';
 import { LocalPlatformInventory } from './local-inventory.js';
+import { isLeaseFamily } from '../lease-family.js';
+
+class PcResourceAccountConflictError extends Error {
+  constructor(
+    readonly code: 'PC_RESOURCE_ACCOUNT_CONFLICT' | 'PC_PHONE_ACCOUNT_CONFLICT',
+    readonly numberId: string,
+    readonly existingConnectionId: string,
+    readonly externalNumberId: string,
+    readonly phoneNumber: string | null,
+  ) {
+    super(code);
+  }
+}
 
 /** Database claims fence independent workers; only this explicit worker lifecycle calls the ongoing provider. */
 @Injectable()
@@ -57,39 +70,6 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     return { mode: this.environment.values.PC_WORKER_SCOPE,
       ids: this.environment.values.PC_WORKER_CONNECTION_IDS, exclude: this.environment.values.PC_WORKER_EXCLUDE_CONNECTION_IDS };
   }
-  private async runBounded<T>(
-    concurrency: number,
-    maxItems: number,
-    nextItem: () => Promise<T | null>,
-    handle: (item: T) => Promise<void>,
-  ) {
-    let claimed = 0;
-    let exhausted = false;
-    const laneCount = Math.max(1, Math.min(concurrency, maxItems));
-    const lanes = Array.from({ length: laneCount }, async () => {
-      while (!this.stopping && !exhausted) {
-        if (claimed >= maxItems) {
-          exhausted = true;
-          return;
-        }
-        claimed += 1;
-        try {
-          const item = await nextItem();
-          if (!item) {
-            exhausted = true;
-            return;
-          }
-          await handle(item);
-        } catch (error) {
-          exhausted = true;
-          throw error;
-        }
-      }
-    });
-    const results = await Promise.allSettled(lanes);
-    const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-    if (rejected) throw rejected.reason;
-  }
   private async cycle() {
     const scope = this.workerScope;
     await recoverSnapshotTasks(this.db, this.scope, this.environment.pcProvider, scope);
@@ -114,9 +94,10 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     const claimBase = { storefrontId: this.scope[0]!, applicationId: this.scope[1]!, issuer: this.scope[2]!,
       provider: this.environment.pcProvider, scope };
     const concurrency = this.environment.values.PC_WORKER_CONCURRENCY;
+    const batchLimit = Math.max(20, concurrency * 10);
     await this.runBounded(
       concurrency,
-      20,
+      batchLimit,
       async () => {
         const now = Date.now();
         const skipIds = [...this.refreshRetry].filter(([, r]) => r.at > now).map(([id]) => id);
@@ -127,10 +108,40 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     );
     await this.runBounded(
       concurrency,
-      20,
+      batchLimit,
       () => claimPollCandidate(this.db, { ...claimBase, claimId: randomUUID() }),
       claimed => this.poll(claimed),
     );
+  }
+  private async runBounded<T>(
+    concurrency: number,
+    maxItems: number,
+    claim: () => Promise<T | null>,
+    work: (item: T) => Promise<void>,
+  ) {
+    let claimedCount = 0;
+    let exhausted = false;
+    const lane = async () => {
+      try {
+        while (!this.stopping && !exhausted) {
+          if (claimedCount >= maxItems) return;
+          claimedCount += 1;
+          const item = await claim();
+          if (!item) {
+            exhausted = true;
+            return;
+          }
+          await work(item);
+        }
+      } catch (error) {
+        exhausted = true;
+        throw error;
+      }
+    };
+    const lanes = Math.max(1, Math.min(concurrency, maxItems));
+    const results = await Promise.allSettled(Array.from({ length: lanes }, () => lane()));
+    const rejected = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (rejected) throw rejected.reason;
   }
   private async refresh(connection: ConnectionRow) {
     try {
@@ -181,7 +192,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     let checkpointProblem: string | null = null;
     let snapshotPending = false;
     let retrySnapshotSoon = false;
-    const ownLine = this.environment.siteId === 'ownline';
+    const ownLine = isLeaseFamily(this.environment.siteId);
     const ownLineReal = ownLine && connection.provider === 'pingcode';
     try {
       const tasks = await this.db.transaction(async client => {
@@ -194,20 +205,30 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       const realLinePool = connection.provider === 'pingcode' && this.environment.siteId === 'linepool';
       const localSelfService = realLinePool && connection.owner_kind === 'SELF_SERVICE';
       let nextSnapshot = this.nextSnapshotAt.get(connection.id);
-      if (ownLineReal && nextSnapshot === undefined && tasks.length === 0 && connection.last_synced_at !== null) {
-        // Spread startup snapshots for non-official, non-wait-demanded, non-manual, already-synced agent connections
-        // across 0..PC_POLL_IDLE_SECONDS to prevent a thundering herd against PinClode after a worker restart.
-        const { rows: [priority] } = await this.db.query<{ urgent: boolean }>(
-          `SELECT (
-             EXISTS(SELECT 1 FROM shops WHERE connection_id=$1 AND site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE')
-             OR EXISTS(SELECT 1 FROM pc_wait_demands WHERE connection_id=$1 AND waiting_until>now())
-           ) AS urgent`,
-          [connection.id],
-        );
-        if (!priority?.urgent) {
-          const jitterMs = Math.floor(Math.random() * this.environment.values.PC_POLL_IDLE_SECONDS * 1000);
-          nextSnapshot = Date.now() + jitterMs;
-          this.nextSnapshotAt.set(connection.id, nextSnapshot);
+      // Startup snapshot jitter: after a worker restart, spread previously-synced non-official connections
+      // over 0..PC_POLL_IDLE_SECONDS so restarting never thundering-herds PinClode, while keeping official
+      // shop connections, wait-demanded connections, manual tasks and brand-new connections immediate.
+      if (connection.provider === 'pingcode' && nextSnapshot === undefined && tasks.length === 0 && connection.last_synced_at !== null) {
+        const idleMs = this.environment.values.PC_POLL_IDLE_SECONDS * 1000;
+        if (idleMs > 1000) {
+          const hasShops = isLeaseFamily(this.environment.siteId) || this.environment.siteId === 'linepool';
+          const { rows: [priority] } = await this.db.query<{ immediate: boolean }>(
+            hasShops
+              ? `SELECT (
+                  EXISTS(SELECT 1 FROM shops WHERE connection_id=$1 AND site_id=$2 AND kind='OFFICIAL' AND status='ACTIVE')
+                  OR EXISTS(SELECT 1 FROM pc_wait_demands WHERE connection_id=$1 AND waiting_until>now())
+                ) AS immediate`
+              : `SELECT EXISTS(SELECT 1 FROM pc_wait_demands WHERE connection_id=$1 AND waiting_until>now()) AS immediate`,
+            hasShops ? [connection.id, this.environment.siteId] : [connection.id],
+          );
+          if (!priority?.immediate) {
+            const hashPrefix = parseInt(connection.id.replace(/-/g, '').slice(0, 8), 16);
+            const jitterMs = Number.isFinite(hashPrefix) ? hashPrefix % idleMs : Math.floor(Math.random() * idleMs);
+            if (jitterMs > 1000) {
+              nextSnapshot = Date.now() + jitterMs;
+              this.nextSnapshotAt.set(connection.id, nextSnapshot);
+            }
+          }
         }
       }
       const snapshotDue = connection.provider !== 'pingcode' || tasks.length > 0 || nextSnapshot === undefined
@@ -374,51 +395,77 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         FROM phone_numbers n LEFT JOIN provider_resource_bindings b ON b.number_id=n.id AND b.provider=$2
         WHERE n.upstream_account_id=$1`, [connection.id, connection.provider]);
       const seen: string[] = [];
-      const conflictedNumbers: string[] = [];
-      // Deterministic lock order prevents PostgreSQL 40P01 deadlocks when concurrent snapshots overlap on cross-account numbers.
-      const orderedResources = [...resources].sort((a, b) => {
-        const phoneCmp = (a.phone_number ?? '').localeCompare(b.phone_number ?? '');
-        if (phoneCmp !== 0) return phoneCmp;
-        return a.external_number_id.localeCompare(b.external_number_id);
+      const conflictNumberIds: string[] = [];
+      // Canonical lock order by phone_number prevents PostgreSQL 40P01 deadlocks when concurrent snapshots touch overlapping numbers.
+      const sortedResources = [...resources].sort((a, b) => {
+        const pa = a.phone_number ?? '';
+        const pb = b.phone_number ?? '';
+        if (pa !== pb) return pa < pb ? -1 : 1;
+        return a.external_number_id < b.external_number_id ? -1 : a.external_number_id > b.external_number_id ? 1 : 0;
       });
-      for (const source of orderedResources) {
+      for (const source of sortedResources) {
         await client.query('SAVEPOINT pc_persist_resource');
         try {
           const numberId = await this.persistResource(client, connection, source);
           if (numberId !== null) seen.push(numberId);
-          // OwnLine shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
+          // OwnLine/Duplex shows each number's carrier SMS quota from PinClode's usage cache; never overwrite with an older reading.
           const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
-          if (numberId !== null && smsQuota && this.environment.siteId === 'ownline') {
+          if (numberId !== null && smsQuota && isLeaseFamily(this.environment.siteId)) {
             await saveSmsQuota(client, numberId, smsQuota);
           }
           await client.query('RELEASE SAVEPOINT pc_persist_resource');
-        } catch (error) {
-          await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource');
-          await client.query('RELEASE SAVEPOINT pc_persist_resource');
-          const message = error instanceof Error ? error.message : '';
-          if (message === 'PC_RESOURCE_ACCOUNT_CONFLICT' || message === 'PC_PHONE_ACCOUNT_CONFLICT') {
-            const conflictId = await this.recordAccountConflict(client, connection, source, message);
-            if (conflictId) conflictedNumbers.push(conflictId);
-            console.warn('PC snapshot skipped cross-account conflicting number', JSON.stringify({
-              connection: connection.id, reason: message, externalNumberId: source.external_number_id,
-              phoneNumber: source.phone_number, existingNumberId: conflictId,
+        } catch (failure) {
+          if (failure instanceof PcResourceAccountConflictError) {
+            await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource');
+            await client.query('RELEASE SAVEPOINT pc_persist_resource');
+            conflictNumberIds.push(failure.numberId);
+            console.warn('PC snapshot resource skipped due to cross-account conflict', JSON.stringify({
+              connectionId: connection.id,
+              code: failure.code,
+              numberId: failure.numberId,
+              existingConnectionId: failure.existingConnectionId,
+              externalNumberId: failure.externalNumberId,
+              phoneNumber: failure.phoneNumber,
             }));
+            await client.query('SAVEPOINT pc_record_conflict');
+            try {
+              const details = JSON.stringify({
+                code: failure.code,
+                reason: failure.code,
+                existingConnectionId: failure.existingConnectionId,
+                externalNumberId: failure.externalNumberId,
+                phoneNumber: failure.phoneNumber,
+              });
+              await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind,details)
+                VALUES($1,$2,'ACCOUNT_CONFLICT',$3::jsonb)
+                ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL,details=EXCLUDED.details`,
+              [connection.id, failure.numberId, details]);
+              await client.query('RELEASE SAVEPOINT pc_record_conflict');
+            } catch (issueErr) {
+              await client.query('ROLLBACK TO SAVEPOINT pc_record_conflict');
+              await client.query('RELEASE SAVEPOINT pc_record_conflict');
+              const pgCode = (issueErr as { code?: string })?.code;
+              if (pgCode !== '42703' && pgCode !== '23514' && pgCode !== '42P01') throw issueErr;
+            }
             continue;
           }
-          throw error;
+          await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource');
+          await client.query('RELEASE SAVEPOINT pc_persist_resource');
+          throw failure;
         }
       }
-      // Resolve stale ACCOUNT_CONFLICT issues on this connection that were no longer observed in this snapshot.
+      // Resolve stale ACCOUNT_CONFLICT issues on this connection that are no longer colliding.
       await client.query(`UPDATE pc_connection_issues SET resolved_at=now()
         WHERE connection_id=$1 AND kind='ACCOUNT_CONFLICT' AND resolved_at IS NULL AND NOT(number_id=ANY($2::uuid[]))`,
-      [connection.id, conflictedNumbers]);
+      [connection.id, conflictNumberIds]);
       // Disappearance is applied only after the entire successful snapshot has committed its resources.
-      const { rows: disappeared } = await client.query<{ id: string }>(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'
-        WHERE upstream_account_id=$1 AND NOT(id=ANY($2::uuid[])) RETURNING id`, [connection.id, seen]);
-      if (disappeared.length > 0 && this.environment.siteId === 'ownline') {
-        // Vanished numbers must be delisted so they never silently resume public sale if PC returns them later.
+      await client.query(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'
+        WHERE upstream_account_id=$1 AND NOT(id=ANY($2::uuid[]))`, [connection.id, seen]);
+      if (isLeaseFamily(this.environment.siteId)) {
+        // Auto-delist vanished numbers so they never silently resume public sale without review if returned later.
         await client.query(`UPDATE ownline_number_listings SET listed=false,updated_at=now()
-          WHERE number_id=ANY($1::uuid[]) AND listed`, [disappeared.map(row => row.id)]);
+          WHERE listed AND number_id IN (SELECT id FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing)`,
+        [connection.id]);
       }
       await client.query(`UPDATE number_platforms SET is_available=false,synced_at=now()
         WHERE number_id IN (SELECT id FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing)`, [connection.id]);
@@ -431,38 +478,6 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3`, [connection.id, connection.poll_claim_id, connection.poll_version]);
       return true;
     });
-  }
-  private async recordAccountConflict(client: PoolClient, connection: ConnectionRow, source: PcResource, reason: string): Promise<string | null> {
-    const { rows: [byBinding] } = await client.query<{ number_id: string; upstream_account_id: string; phone_number: string }>(
-      `SELECT b.number_id,n.upstream_account_id,n.phone_number FROM provider_resource_bindings b
-        JOIN phone_numbers n ON n.id=b.number_id WHERE b.provider=$1 AND b.external_number_id=$2`,
-      [connection.provider, source.external_number_id]);
-    const existing = byBinding ?? (source.phone_number
-      ? (await client.query<{ number_id: string; upstream_account_id: string; phone_number: string }>(
-        'SELECT id AS number_id,upstream_account_id,phone_number FROM phone_numbers WHERE phone_number=$1', [source.phone_number])).rows[0]
-      : undefined);
-    if (!existing) return null;
-    const details = JSON.stringify({
-      reason,
-      existingConnectionId: existing.upstream_account_id,
-      externalNumberId: source.external_number_id,
-      phoneNumber: source.phone_number ?? existing.phone_number,
-    });
-    await client.query('SAVEPOINT pc_record_account_conflict');
-    try {
-      await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind,details)
-        VALUES($1,$2,'ACCOUNT_CONFLICT',$3::jsonb)
-        ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL,details=EXCLUDED.details`,
-      [connection.id, existing.number_id, details]);
-      await client.query('RELEASE SAVEPOINT pc_record_account_conflict');
-      return existing.number_id;
-    } catch (error) {
-      await client.query('ROLLBACK TO SAVEPOINT pc_record_account_conflict');
-      const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : '';
-      // Gracefully degrade if migration 090 (ACCOUNT_CONFLICT kind / details column) has not run yet.
-      if (code === '23514' || code === '42703') return existing.number_id;
-      throw error;
-    }
   }
   private async extendClaim(connection: ConnectionRow) {
     const changed = await this.db.query(`UPDATE upstream_accounts SET poll_claim_deadline=now()+interval '60 seconds'
@@ -527,7 +542,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     // replay days of upstream history (which delays live codes behind thousands of old rows). The first scan starts at
     // the later of OWNLINE_DELIVERY_SINCE and ten minutes before the connection was created. LinePool is unchanged.
     let initialFloor: string | null = null;
-    if (this.environment.siteId === 'ownline' && !checkpoint.scan && !checkpoint.completedThrough) {
+    if (isLeaseFamily(this.environment.siteId) && !checkpoint.scan && !checkpoint.completedThrough) {
       const since = this.environment.values.OWNLINE_DELIVERY_SINCE ? Date.parse(this.environment.values.OWNLINE_DELIVERY_SINCE) : 0;
       const connected = connection.created_at ? connection.created_at.getTime() - 10 * 60_000 : Date.now() - 10 * 60_000;
       initialFloor = new Date(Math.max(Number.isFinite(since) ? since : 0, connected)).toISOString();
@@ -600,7 +615,9 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     [account.provider, source.external_number_id]);
     let numberId = bound?.number_id;
     if (bound && (bound.upstream_account_id !== account.id || (source.phone_number !== null && bound.phone_number !== source.phone_number)
-      || bound.region_id !== source.region_id || bound.external_project_id !== source.external_project_id)) throw new Error('PC_RESOURCE_ACCOUNT_CONFLICT');
+      || bound.region_id !== source.region_id || bound.external_project_id !== source.external_project_id)) {
+      throw new PcResourceAccountConflictError('PC_RESOURCE_ACCOUNT_CONFLICT', bound.number_id, bound.upstream_account_id, source.external_number_id, source.phone_number ?? bound.phone_number);
+    }
     const available = source.phone_number !== null && source.source_available && (source.resource_expires_at === null || source.resource_expires_at.getTime() > Date.now());
     if (!numberId) {
       // Inactive upstream records can omit a phone; retain existing bindings without inventing a new number.
@@ -612,13 +629,18 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE']);
       const existing = created ?? (await client.query<{ id: string; upstream_account_id: string; region_id: string }>(
         'SELECT id,upstream_account_id,region_id FROM phone_numbers WHERE phone_number=$1 FOR UPDATE', [source.phone_number])).rows[0];
-      if (!existing || existing.upstream_account_id !== account.id || existing.region_id !== source.region_id) throw new Error('PC_PHONE_ACCOUNT_CONFLICT');
+      if (!existing || existing.upstream_account_id !== account.id || existing.region_id !== source.region_id) {
+        if (existing) {
+          throw new PcResourceAccountConflictError('PC_PHONE_ACCOUNT_CONFLICT', existing.id, existing.upstream_account_id, source.external_number_id, source.phone_number);
+        }
+        throw new Error('PC_PHONE_ACCOUNT_CONFLICT');
+      }
       numberId = existing.id;
       const { rows: [existingBinding] } = await client.query<{ external_number_id: string }>(
         'SELECT external_number_id FROM provider_resource_bindings WHERE provider=$1 AND number_id=$2 FOR UPDATE',
         [account.provider, numberId]);
       if (existingBinding && existingBinding.external_number_id !== source.external_number_id) {
-        throw new Error('PC_PHONE_ACCOUNT_CONFLICT');
+        throw new PcResourceAccountConflictError('PC_PHONE_ACCOUNT_CONFLICT', existing.id, existing.upstream_account_id, source.external_number_id, source.phone_number);
       }
       if (!existingBinding) {
         await client.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
@@ -626,11 +648,21 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       }
     }
     // Most snapshots change nothing; skip the write (and its row version / WAL) unless a synced field differs.
-    await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
-      capability=$5 WHERE id=$1 AND upstream_account_id=$6
-        AND (source_missing OR resource_status IS DISTINCT FROM $2 OR resource_expires_at IS DISTINCT FROM $3
-          OR pc_capabilities IS DISTINCT FROM $4::text[] OR capability IS DISTINCT FROM $5)`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
-      source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id]);
+    const mmsSupported = 'mms_supported' in source && typeof source.mms_supported === 'boolean' ? source.mms_supported : null;
+    if (account.storefront_id === 'duplex') {
+      await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
+        capability=$5,pc_mms_supported=COALESCE($7, pc_mms_supported) WHERE id=$1 AND upstream_account_id=$6
+          AND (source_missing OR resource_status IS DISTINCT FROM $2 OR resource_expires_at IS DISTINCT FROM $3
+            OR pc_capabilities IS DISTINCT FROM $4::text[] OR capability IS DISTINCT FROM $5
+            OR ($7::boolean IS NOT NULL AND pc_mms_supported IS DISTINCT FROM $7::boolean))`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
+        source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id, mmsSupported]);
+    } else {
+      await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
+        capability=$5 WHERE id=$1 AND upstream_account_id=$6
+          AND (source_missing OR resource_status IS DISTINCT FROM $2 OR resource_expires_at IS DISTINCT FROM $3
+            OR pc_capabilities IS DISTINCT FROM $4::text[] OR capability IS DISTINCT FROM $5)`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
+        source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id]);
+    }
     if (source.platform_id && source.external_project_id) {
       await client.query(`INSERT INTO number_platforms(number_id,platform_id,provider,external_project_id,is_available)
         VALUES($1,$2,$3,$4,$5) ON CONFLICT(number_id,platform_id) DO UPDATE SET is_available=EXCLUDED.is_available,synced_at=now()`,

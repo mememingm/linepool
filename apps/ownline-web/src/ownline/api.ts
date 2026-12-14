@@ -6,22 +6,39 @@ import {
   ownlineAnalyticsReportSchema, ownlineAppAnalyticsReportSchema, type OwnlineAnalyticsQuery, type AnalyticsTz,
   ownlineAnalyticsPeopleSchema, ownlineAnalyticsTimelineSchema, type OwnlineAnalyticsPeopleQuery,
   ownlineAppAnalyticsPeopleSchema, type OwnlineAppAnalyticsPeopleQuery,
-  ownlineAdminInsightsUsersSchema, type OwnlineAdminInsightsUsersQuery, ownlineAdminUserDetailSchema,
-  ownlineAnalyticsInsightsSchema, type OwnlineAnalyticsInsightsQuery,
-  ownlineCohortPeopleSchema, type OwnlineCohortPeopleQuery,
+  ownlineAdminInsightsUsersSchema, ownlineAdminUserDetailSchema,
+  ownlineAnalyticsInsightsSchema,
+  ownlineCohortPeopleSchema,
   ownlineBuyerKeyStateSchema, ownlineBuyerKeyCreatedSchema, ownlineBuyerKeyRevokedSchema,
-  ownlineAdminAuditPageSchema, ownlineAgentOrdersResponseSchema, ownlineAgentBuyerLedgerEntrySchema,
+  ownlineAdminOfficialPricingSchema, ownlineAdminOverviewSeriesSchema,
+  ownlineAgentOrdersResponseSchema, ownlineAgentBuyerLedgerEntrySchema,
+  type OwnlineAdminOverviewSegment,
   type OwnlineHoldInput, type OwnlineHoldExtendInput, type OwnlineRentInput, type OwnlineRenewInput, type OwnlinePackInput,
   type OwnlineShopProfileInput, type OwnlineOpenShopInput, type OwnlineAgentPlanInput, type OwnlineAgentOpenShopInput,
   type OwnlineAgentPointsInput, type OwnlineListingInput, type OwnlineTermPricingInput,
   type OwnlineForwardTargetInput, type OwnlineForwardTargetUpdateInput, type OwnlineForwardVerifyInput,
   type OwnlineRechargeCreateInput, type OwnlineRechargeQuery, type OwnlineAdminRechargeQuery, type OwnlinePointsQuery,
   type OwnlinePurchaseQuoteInput, type OwnlinePurchaseOrderInput,
-  type OwnlineAdminAuditQuery, type OwnlineAgentOrdersQuery, type OwnlineAdminShopFilter,
+  type OwnlineAdminNumberHoldInput, type OwnlineAdminTerminateRefundInput, type OwnlineAdminSwapNumberInput,
+  type OwnlineAdminRehomeNumberInput, type OwnlineAdminUserStatusInput,
+  type OwnlineAgentOrdersQuery, type OwnlineAdminShopFilter,
 } from '@linepool/contracts/ownline';
 import { ownlineOtpResponses as OTP } from '@linepool/contracts/ownline';
 import type { OwnlineAdminOtpPlatformInput } from '@linepool/contracts/ownline';
 import { ownlineQuotaSchema } from '@linepool/contracts/ownline';
+import {
+  duplexAdminSettingsSchema, duplexAdminSendStatsSchema, duplexAdminOutboundPageSchema, duplexAdminTierShopSchema,
+  duplexAgentOutboundPageSchema, duplexAgentSendStatsSchema,
+  duplexAdminSmsActionResultSchema, duplexAdminVoiceNumberStatusSchema, duplexAdminVoiceLeaseStateSchema,
+  duplexTeamOverviewSchema, duplexTeamMemberSchema, duplexTeamEntitlementQuoteSchema,
+  duplexTeamEntitlementOrderSchema, duplexTeamAssignResultSchema, duplexAdminTeamSchema,
+  type DuplexAdminSettingsInput, type DuplexAdminSendGroup, type DuplexAdminTiersInput,
+  type DuplexAdminSmsActionInput, type DuplexAdminVoiceActionInput,
+  type DuplexTeamMemberCreateInput, type DuplexTeamMemberUpdateInput,
+  type DuplexTeamEntitlementQuoteInput, type DuplexTeamEntitlementPurchaseInput,
+  type DuplexTeamAssignInput, type DuplexTeamRevokeInput, type DuplexTeamReassignInput,
+  type DuplexAdminTeamUpdateInput,
+} from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
 import { L } from './i18n';
 
@@ -365,7 +382,7 @@ export const api = {
   /** One server page of messages; `totalItems`/`totalPages` describe every matching message on the connection. */
   pcMessages: (input: { numberId?: string; soldOnly?: boolean; search?: string; codesOnly?: boolean; page?: number; pageSize?: number } = {}, signal?: AbortSignal) =>
     request(`/pc/messages${q({
-      numberId: input.numberId,
+      numberId: input.numberId || undefined,
       soldOnly: input.soldOnly ? 'true' : undefined,
       search: input.search?.trim() || undefined,
       codesOnly: input.codesOnly ? 'true' : undefined,
@@ -376,17 +393,21 @@ export const api = {
   /** `expectedWaitingUntil` scopes a stop to the wait the caller saw, so a stale cleanup cannot end a newer wait. */
   pcWait: (numberId: string | null, waiting: boolean, expectedWaitingUntil?: string | null) =>
     request('/pc/wait', data(pcWaitSchema), { method: 'POST', body: { numberId, waiting, expectedWaitingUntil } }).then(r => r.data),
-  pcAuthStart: (purpose: 'AGENT_LOGIN' | 'REAUTHORIZE') => request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: { purpose } }).then(r => r.data),
+  pcAuthStart: (purpose: 'AGENT_LOGIN' | 'ADMIN_LOGIN' | 'REAUTHORIZE', returnTo?: '/admin' | '/agent') =>
+    request('/pc/auth/start', data(pcAuthStartSchema), { method: 'POST', body: returnTo ? { purpose, returnTo } : { purpose } }).then(r => r.data),
   pcUpdateConnection: (enabledCapabilities: PcCapability[]) =>
     request('/pc/connection', data(pcConnectionSchema), { method: 'PATCH', body: { enabledCapabilities } }).then(r => r.data),
   agentNumbers: (params: {
     page?: number; pageSize?: number; status?: string; upstreamHealth?: 'ISSUE' | 'HEALTHY'; area?: string; listed?: boolean; soldOnly?: boolean;
+    assignment?: 'ALL' | 'ASSIGNED' | 'UNASSIGNED'; memberUserId?: string;
     search?: string; sort?: 'number' | 'expiry' | 'pc_expiry'; numberId?: string;
   } = {}, signal?: AbortSignal) =>
     request(`/ownline/agent/numbers${q({
       page: params.page, pageSize: params.pageSize, status: params.status, upstreamHealth: params.upstreamHealth, area: params.area,
       listed: params.listed === undefined ? undefined : String(params.listed),
       soldOnly: params.soldOnly ? 'true' : undefined,
+      assignment: params.assignment && params.assignment !== 'ALL' ? params.assignment : undefined,
+      memberUserId: params.memberUserId || undefined,
       search: params.search?.trim() || undefined,
       sort: params.sort, numberId: params.numberId,
     })}`, R.agentNumbers, { signal }).then(r => r.data),
@@ -396,6 +417,27 @@ export const api = {
     })}`, data(ownlineAgentOrdersResponseSchema), { signal }).then(r => r.data),
   agentNumbersSummary: (signal?: AbortSignal) =>
     request('/ownline/agent/numbers/summary', R.agentNumbersSummary, { signal }).then(r => r.data),
+  duplexAgentStats: (signal?: AbortSignal) => request('/duplex/agent/stats', data(duplexAgentSendStatsSchema), { signal }).then(r => r.data),
+  duplexAgentOutbound: (params: { numberId?: string; memberUserId?: string; group?: DuplexAdminSendGroup; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/duplex/agent/outbound${q(params)}`, data(duplexAgentOutboundPageSchema), { signal }).then(r => r.data),
+  // Duplex B2B team workspace (PinClode agent boss)
+  duplexTeamOverview: (signal?: AbortSignal) => request('/duplex/agent/team/overview', data(duplexTeamOverviewSchema), { signal }).then(r => r.data),
+  duplexTeamMembers: (signal?: AbortSignal) => request('/duplex/agent/team/members', data(z.object({ items: z.array(duplexTeamMemberSchema) })), { signal }).then(r => r.data.items),
+  duplexCreateTeamMember: (input: DuplexTeamMemberCreateInput) => request('/duplex/agent/team/members', data(duplexTeamMemberSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexUpdateTeamMember: (userId: string, input: DuplexTeamMemberUpdateInput) =>
+    request(`/duplex/agent/team/members/${encodeURIComponent(userId)}`, data(duplexTeamMemberSchema), { method: 'PATCH', body: input }).then(r => r.data),
+  duplexQuoteEntitlements: (input: DuplexTeamEntitlementQuoteInput) =>
+    request('/duplex/agent/team/entitlements/quote', data(duplexTeamEntitlementQuoteSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexPurchaseEntitlements: (input: DuplexTeamEntitlementPurchaseInput, key: string) =>
+    request('/duplex/agent/team/entitlements/purchase', data(duplexTeamEntitlementOrderSchema), { method: 'POST', body: input, idempotent: key }).then(r => r.data),
+  duplexEntitlementOrders: (signal?: AbortSignal) =>
+    request('/duplex/agent/team/orders', data(z.object({ items: z.array(duplexTeamEntitlementOrderSchema) })), { signal }).then(r => r.data.items),
+  duplexAssignNumbers: (input: DuplexTeamAssignInput) =>
+    request('/duplex/agent/team/assignments/assign', data(duplexTeamAssignResultSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexRevokeNumbers: (input: DuplexTeamRevokeInput) =>
+    request('/duplex/agent/team/assignments/revoke', data(duplexTeamAssignResultSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexReassignNumbers: (input: DuplexTeamReassignInput) =>
+    request('/duplex/agent/team/assignments/reassign', data(duplexTeamAssignResultSchema), { method: 'POST', body: input }).then(r => r.data),
   agentPcWebhook: (signal?: AbortSignal) => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { signal }).then(r => r.data),
   agentIssuePcWebhookRoute: () => request('/ownline/agent/pc-webhook/route', R.agentPcWebhook, { method: 'POST', body: {} }).then(r => r.data),
   agentSavePcWebhookCallback: (callbackUrl: string | null) => request('/ownline/agent/pc-webhook/callback', R.agentPcWebhook, { method: 'PUT', body: { callbackUrl } }).then(r => r.data),
@@ -460,7 +502,8 @@ export const api = {
   adminAppAnalyticsTimeline: (query: { installId: string; from: string; to: string; tz?: AnalyticsTz }, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/app/people/timeline${q(query)}`, data(ownlineAnalyticsTimelineSchema), { signal }).then(r => r.data),
   adminInsightsUsers: (query: {
-    search?: string; segment?: string; sort?: string; internal?: 'exclude' | 'include'; shopId?: OwnlineAdminShopFilter; tz?: AnalyticsTz; limit?: number; offset?: number;
+    search?: string; segment?: string; accountSegment?: 'ALL' | 'RETAIL' | 'TEAM_MEMBER'; sort?: string;
+    internal?: 'exclude' | 'include'; shopId?: OwnlineAdminShopFilter; tz?: AnalyticsTz; limit?: number; offset?: number;
   }, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/users${q(query)}`, data(ownlineAdminInsightsUsersSchema), { signal }).then(r => r.data),
   adminUserDetail: (id: string, tz: AnalyticsTz = 'Asia/Shanghai', signal?: AbortSignal) =>
@@ -473,40 +516,178 @@ export const api = {
     cohortBy?: 'signup' | 'first_order' | 'app_install'; metric?: 'visit' | 'business'; cohortStart: string; dayOffset: 1 | 3 | 7 | 14 | 30; state?: 'retained' | 'churned'; internal?: 'exclude' | 'include'; shopId?: OwnlineAdminShopFilter; tz?: AnalyticsTz;
   }, signal?: AbortSignal) =>
     request(`/ownline/admin/analytics/insights/cohort-people${q(query)}`, data(ownlineCohortPeopleSchema), { signal }).then(r => r.data),
-  adminOverview: (signal?: AbortSignal, params?: { days?: number; tz?: string; shopId?: OwnlineAdminShopFilter }) =>
-    request(`/ownline/admin/overview${q({ days: params?.days, tz: params?.tz ?? 'Asia/Shanghai', shopId: params?.shopId })}`, R.adminOverview, { signal }).then(r => r.data),
-  adminOverviewSeries: (params: { days?: number; tz?: string; shopId?: OwnlineAdminShopFilter } = {}, signal?: AbortSignal) =>
-    request(`/ownline/admin/overview/series${q({ days: params.days, tz: params.tz ?? 'Asia/Shanghai', shopId: params.shopId })}`, R.adminOverviewSeries, { signal }).then(r => r.data),
-  adminNumbers: (params: { status?: string; upstreamHealth?: string; shopId?: OwnlineAdminShopFilter; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+  // Duplex administrator (DUPLEX build only; the OwnLine API answers 404).
+  duplexSettings: (signal?: AbortSignal) => request('/duplex/admin/settings', data(duplexAdminSettingsSchema), { signal }).then(r => r.data),
+  setDuplexSettings: (input: DuplexAdminSettingsInput) => request('/duplex/admin/settings', data(duplexAdminSettingsSchema), { method: 'PUT', body: input }).then(r => r.data),
+  duplexStats: (signal?: AbortSignal) => request('/duplex/admin/stats', data(duplexAdminSendStatsSchema), { signal }).then(r => r.data),
+  duplexAdminTeams: (paramsOrSignal?: AbortSignal | { search?: string; enabled?: 'ALL' | 'true' | 'false' }, maybeSignal?: AbortSignal) => {
+    const isSignal = paramsOrSignal instanceof AbortSignal;
+    const params = isSignal ? {} : (paramsOrSignal ?? {});
+    const signal = isSignal ? paramsOrSignal : maybeSignal;
+    return request(`/duplex/admin/teams${q(params)}`, data(z.object({ items: z.array(duplexAdminTeamSchema) })), { signal }).then(r => r.data.items);
+  },
+  duplexAdminUpdateTeam: (agentId: string, input: DuplexAdminTeamUpdateInput) =>
+    request(`/duplex/admin/teams/${encodeURIComponent(agentId)}`, data(duplexAdminTeamSchema), { method: 'PATCH', body: input }).then(r => r.data),
+  duplexOutbound: (params: { group?: DuplexAdminSendGroup; leaseSource?: 'ALL' | 'PURCHASE' | 'TEAM_ASSIGN'; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/duplex/admin/outbound${q(params)}`, data(duplexAdminOutboundPageSchema), { signal }).then(r => r.data),
+  retryDuplexSms: (id: string, input: DuplexAdminSmsActionInput = {}) =>
+    request(`/duplex/admin/sms/${encodeURIComponent(id)}/retry`, data(duplexAdminSmsActionResultSchema), { method: 'POST', body: input }).then(r => r.data),
+  cancelDuplexSms: (id: string, input: DuplexAdminSmsActionInput = {}) =>
+    request(`/duplex/admin/sms/${encodeURIComponent(id)}/cancel`, data(duplexAdminSmsActionResultSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexVoiceNumber: (numberId: string, signal?: AbortSignal) =>
+    request(`/duplex/admin/voice/numbers/${encodeURIComponent(numberId)}`, data(duplexAdminVoiceNumberStatusSchema), { signal }).then(r => r.data),
+  duplexVoiceUser: (userId: string, signal?: AbortSignal) =>
+    request(`/duplex/admin/voice/users/${encodeURIComponent(userId)}`, data(z.object({
+      userId: z.string(),
+      voiceEnabled: z.boolean(),
+      leases: z.array(duplexAdminVoiceLeaseStateSchema),
+    })), { signal }).then(r => r.data),
+  duplexVoiceForceRevoke: (numberId: string, input: DuplexAdminVoiceActionInput) =>
+    request(`/duplex/admin/voice/numbers/${encodeURIComponent(numberId)}/force-revoke`, data(z.object({
+      numberId: z.string(),
+      action: z.string(),
+      leaseIds: z.array(z.string()),
+      carrierRevoked: z.boolean(),
+      carrierError: z.string().nullable(),
+      outcome: z.string(),
+    })), { method: 'POST', body: input }).then(r => r.data),
+  duplexVoiceSuspend: (numberId: string, input: DuplexAdminVoiceActionInput) =>
+    request(`/duplex/admin/voice/numbers/${encodeURIComponent(numberId)}/suspend`, data(z.object({
+      numberId: z.string(), leaseId: z.string(), clientId: z.string(), action: z.string(), result: z.unknown(),
+    })), { method: 'POST', body: input }).then(r => r.data),
+  duplexVoiceResume: (numberId: string, input: DuplexAdminVoiceActionInput) =>
+    request(`/duplex/admin/voice/numbers/${encodeURIComponent(numberId)}/resume`, data(z.object({
+      numberId: z.string(), leaseId: z.string(), clientId: z.string(), action: z.string(), result: z.unknown(),
+    })), { method: 'POST', body: input }).then(r => r.data),
+  duplexTiers: (signal?: AbortSignal) => request('/duplex/admin/tiers', data(z.object({ items: z.array(duplexAdminTierShopSchema) })), { signal }).then(r => r.data),
+  setDuplexTiers: (shopId: string, input: DuplexAdminTiersInput) => request(`/duplex/admin/tiers/${encodeURIComponent(shopId)}`, data(z.object({ items: z.array(duplexAdminTierShopSchema) })), { method: 'PUT', body: input }).then(r => r.data),
+  adminOfficialPricing: (signal?: AbortSignal, shopId?: string) =>
+    request(`/ownline/admin/official-pricing${q({ shopId })}`, data(ownlineAdminOfficialPricingSchema), { signal }).then(r => r.data),
+  saveAdminOfficialPlan: (shopId: string, days: number, input: OwnlineAgentPlanInput) =>
+    request(`/ownline/admin/official-pricing/plans/${days}${q({ shopId })}`, data(ownlineAdminOfficialPricingSchema), { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
+  saveAdminOfficialTermPricing: (shopId: string, input: OwnlineTermPricingInput) =>
+    request(`/ownline/admin/official-pricing/term-pricing${q({ shopId })}`, data(ownlineAdminOfficialPricingSchema), { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
+  adminOverview: (signal?: AbortSignal, params?: { days?: number; tz?: string; shopId?: OwnlineAdminShopFilter; segment?: OwnlineAdminOverviewSegment }) =>
+    request(`/ownline/admin/overview${q({ days: params?.days, tz: params?.tz ?? 'Asia/Shanghai', shopId: params?.shopId, segment: params?.segment })}`, R.adminOverview, { signal }).then(r => r.data),
+  adminOverviewSeries: (params: { days?: number; tz?: string; shopId?: OwnlineAdminShopFilter; segment?: OwnlineAdminOverviewSegment } = {}, signal?: AbortSignal) =>
+    request(`/ownline/admin/overview/series${q({ days: params.days, tz: params.tz ?? 'Asia/Shanghai', shopId: params.shopId, segment: params.segment })}`, data(ownlineAdminOverviewSeriesSchema), { signal }).then(r => r.data),
+  adminNumbers: (params: { status?: string; upstreamHealth?: string; shopId?: OwnlineAdminShopFilter; leaseSource?: 'ALL' | 'PURCHASE' | 'TEAM_ASSIGN'; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/numbers${q(params)}`, R.adminNumbers, { signal }).then(r => r.data),
   relist: (id: string, reason: string) => request(`/ownline/admin/numbers/${encodeURIComponent(id)}/relist`, R.adminNumber, { method: 'POST', body: { reason } }).then(r => r.data),
   holdNumber: (id: string, hold: boolean, reason: string) =>
     request(`/ownline/admin/numbers/${encodeURIComponent(id)}/hold`, R.adminNumber, { method: 'POST', body: { hold, reason } }).then(r => r.data),
-  terminateRefundNumber: (id: string, input: { reason: string; refundMode: 'PRO_RATA' | 'FULL' | 'NONE' }) =>
+  setAdminNumberHold: (id: string, input: OwnlineAdminNumberHoldInput) =>
+    request(`/ownline/admin/numbers/${encodeURIComponent(id)}/hold`, R.adminNumber, { method: 'POST', body: input }).then(r => r.data),
+  terminateRefundNumber: (id: string, input: OwnlineAdminTerminateRefundInput) =>
     request(`/ownline/admin/numbers/${encodeURIComponent(id)}/terminate-refund`,
-      data(z.object({ leaseId: z.string(), numberId: z.string(), status: z.string(), refundMode: z.string(), refundedPoints: z.number(), balance: z.number() })),
-      { method: 'POST', body: input }).then(r => r.data),
-  swapNumber: (id: string, input: { targetNumberId: string; reason: string }) =>
+      data(z.object({
+        leaseId: z.string(),
+        numberId: z.string(),
+        status: z.string().optional(),
+        refundMode: z.string(),
+        refundedPoints: z.number().optional(),
+        refundPoints: z.number().optional(),
+        balance: z.number().nullable().optional(),
+        balanceAfter: z.number().nullable().optional(),
+        sipRevoked: z.boolean().optional(),
+      })),
+      { method: 'POST', body: input }).then(r => {
+        const d = r.data;
+        const refunded = d.refundedPoints ?? d.refundPoints ?? 0;
+        const bal = d.balance ?? d.balanceAfter ?? null;
+        return {
+          leaseId: d.leaseId,
+          numberId: d.numberId,
+          status: d.status ?? 'RELEASED',
+          refundMode: d.refundMode,
+          refundedPoints: refunded,
+          refundPoints: refunded,
+          balance: bal,
+          balanceAfter: bal,
+          sipRevoked: Boolean(d.sipRevoked),
+        };
+      }),
+  swapNumber: (id: string, input: OwnlineAdminSwapNumberInput) =>
     request(`/ownline/admin/numbers/${encodeURIComponent(id)}/swap`,
-      data(z.object({ oldLeaseId: z.string(), newLeaseId: z.string(), oldNumberId: z.string(), newNumberId: z.string(), newNumber: z.string(), expiresAt: z.string(), holdUntil: z.string(), migratedForwardTargets: z.number() })),
-      { method: 'POST', body: input }).then(r => r.data),
-  rehomeNumber: (id: string, input: { targetConnectionId: string; reason: string }) =>
-    request(`/ownline/admin/numbers/${encodeURIComponent(id)}/rehome`, R.adminNumber, { method: 'POST', body: input }).then(r => r.data),
-  adminOrders: (params: { search?: string; kind?: string; shopId?: OwnlineAdminShopFilter; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
+      data(z.object({
+        oldLeaseId: z.string(),
+        newLeaseId: z.string(),
+        oldNumberId: z.string(),
+        newNumberId: z.string(),
+        newNumber: z.string().optional(),
+        newPhoneNumber: z.string().optional(),
+        expiresAt: z.string(),
+        holdUntil: z.string(),
+        migratedForwardTargets: z.number().optional(),
+        capabilityTier: z.string().optional(),
+      })),
+      { method: 'POST', body: input }).then(r => {
+        const d = r.data;
+        const phone = d.newNumber ?? d.newPhoneNumber ?? '';
+        return {
+          oldLeaseId: d.oldLeaseId,
+          newLeaseId: d.newLeaseId,
+          oldNumberId: d.oldNumberId,
+          newNumberId: d.newNumberId,
+          newNumber: phone,
+          newPhoneNumber: phone,
+          expiresAt: d.expiresAt,
+          holdUntil: d.holdUntil,
+          migratedForwardTargets: d.migratedForwardTargets ?? 0,
+          capabilityTier: d.capabilityTier,
+        };
+      }),
+  rehomeNumber: (id: string, input: OwnlineAdminRehomeNumberInput) =>
+    request(`/ownline/admin/numbers/${encodeURIComponent(id)}/rehome`,
+      data(z.object({
+        numberId: z.string().optional(),
+        id: z.string().optional(),
+        previousConnectionId: z.string().optional(),
+        targetConnectionId: z.string().optional(),
+        resolvedConflicts: z.number().optional(),
+      }).passthrough()),
+      { method: 'POST', body: input }).then(r => ({
+        ...r.data,
+        resolvedConflicts: r.data.resolvedConflicts ?? 0,
+      })),
+  adminOrders: (params: { search?: string; kind?: string; shopId?: OwnlineAdminShopFilter; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/ownline/admin/orders${q(params)}`, R.adminOrders, { signal }).then(r => r.data),
   adminRecharges: (query: OwnlineAdminRechargeQuery, signal?: AbortSignal) => request(`/ownline/admin/recharges${q({ ...query })}`, R.adminRecharges, { signal }),
   resolveAdminRecharge: (id: string, note: string) =>
     request(`/ownline/admin/recharges/${encodeURIComponent(id)}/resolve`,
-      data(z.object({ orderId: z.string(), resolvedCount: z.number(), note: z.string() })),
-      { method: 'POST', body: { note } }).then(r => r.data),
+      data(z.object({
+        orderId: z.string(),
+        resolvedCount: z.number().int().nonnegative(),
+        note: z.string().optional(),
+        manualReview: z.boolean().optional(),
+      })),
+      { method: 'POST', body: { note } }).then(r => ({
+        orderId: r.data.orderId,
+        resolvedCount: r.data.resolvedCount,
+        note: r.data.note ?? note,
+        manualReview: r.data.manualReview ?? false,
+      })),
   refreshAdminRecharge: (id: string) =>
     request(`/ownline/admin/recharges/${encodeURIComponent(id)}/refresh`,
       data(z.object({ orderId: z.string(), status: z.string(), lastError: z.string().nullable() })),
       { method: 'POST', body: {} }).then(r => r.data),
-  adminUsers: (params: { search?: string; shopId?: OwnlineAdminShopFilter; cursor?: string | null }, signal?: AbortSignal) => request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
-  setAdminUserStatus: (id: string, input: { status: 'ACTIVE' | 'DISABLED'; reason: string }) =>
+  adminUsers: (params: { search?: string; shopId?: OwnlineAdminShopFilter; cursor?: string | null }, signal?: AbortSignal) =>
+    request(`/ownline/admin/users${q(params)}`, R.adminUsers, { signal }).then(r => r.data),
+  setAdminUserStatus: (id: string, input: OwnlineAdminUserStatusInput) =>
     request(`/ownline/admin/users/${encodeURIComponent(id)}/status`,
-      data(z.object({ id: z.string(), status: z.enum(['ACTIVE', 'DISABLED']), sessionsRevoked: z.number() })),
-      { method: 'POST', body: input }).then(r => r.data),
+      data(z.object({
+        id: z.string().optional(),
+        userId: z.string().optional(),
+        status: z.enum(['ACTIVE', 'DISABLED']),
+        sessionsRevoked: z.number().optional(),
+        revokedSessions: z.number().optional(),
+      })),
+      { method: 'POST', body: input }).then(r => {
+        const d = r.data;
+        const revoked = d.revokedSessions ?? d.sessionsRevoked ?? 0;
+        const uid = d.userId ?? d.id ?? id;
+        return { id: uid, userId: uid, status: d.status, sessionsRevoked: revoked, revokedSessions: revoked };
+      }),
   grantPoints: (id: string, points: number, reason: string, key: string) =>
     request(`/ownline/admin/users/${encodeURIComponent(id)}/points-grant`, R.pointsGrant, { method: 'POST', body: { points, reason }, idempotent: key }).then(r => r.data),
   adminShops: (signal?: AbortSignal, params?: { search?: string; status?: 'ACTIVE' | 'SUSPENDED'; kind?: 'OFFICIAL' | 'AGENT' }) =>
@@ -517,20 +698,38 @@ export const api = {
   suspendShop: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/suspend`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
   unsuspendShop: (id: string, reason?: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/unsuspend`, R.adminShop, { method: 'POST', body: reason ? { reason } : {} }).then(r => r.data),
   makeShopOfficial: (id: string, reason: string) => request(`/ownline/admin/shops/${encodeURIComponent(id)}/official`, R.adminShop, { method: 'POST', body: { reason } }).then(r => r.data),
-  adminAudit: (params: Partial<OwnlineAdminAuditQuery> = {}, signal?: AbortSignal) =>
+  adminAudit: (params: {
+    action?: string; actorId?: string; targetType?: string; targetId?: string; search?: string;
+    page?: number; pageSize?: number; cursor?: string | null; limit?: number;
+  } = {}, signal?: AbortSignal) =>
     request(`/ownline/admin/audit${q({
       action: params.action || undefined,
       actorId: params.actorId || undefined,
       targetType: params.targetType || undefined,
+      targetId: params.targetId?.trim() || undefined,
       search: params.search?.trim() || undefined,
       page: params.page,
       pageSize: params.pageSize,
-    })}`, data(ownlineAdminAuditPageSchema), { signal }).then(r => r.data),
-  adminOfficialPricing: (signal?: AbortSignal) => request('/ownline/admin/official-pricing', R.adminOfficialPricing, { signal }).then(r => r.data),
-  saveAdminOfficialPlan: (shopId: string, days: number, input: OwnlineAgentPlanInput) =>
-    request(`/ownline/admin/official-pricing/plans/${days}`, R.adminOfficialPricing, { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
-  saveAdminOfficialTermPricing: (shopId: string, input: OwnlineTermPricingInput) =>
-    request('/ownline/admin/official-pricing/term-pricing', R.adminOfficialPricing, { method: 'PUT', body: { ...input, shopId } }).then(r => r.data),
+      cursor: params.cursor || undefined,
+      limit: params.limit,
+    })}`, data(z.object({
+      items: z.array(z.object({
+        id: z.string(),
+        actorId: z.string(),
+        actorName: z.string().nullable().optional(),
+        actorEmail: z.string().nullable().optional(),
+        action: z.string(),
+        targetId: z.string(),
+        targetType: z.string().optional(),
+        reason: z.string(),
+        beforeData: z.unknown().nullable().optional(),
+        afterData: z.unknown().nullable().optional(),
+        createdAt: z.string(),
+      })),
+      pagination: paginationSchema.optional(),
+      actions: z.array(z.string()).optional(),
+      nextCursor: z.string().nullable().optional(),
+    })), { signal }).then(r => r.data),
   adminDeliveries: (params: { outcome?: string; search?: string; cursor?: string | null }, signal?: AbortSignal) =>
     request(`/ownline/admin/deliveries${q(params)}`, R.adminDeliveries, { signal }).then(r => r.data),
   adminOtpOrders: (params: { status?: string; platform?: string; search?: string; cursor?: string | null; limit?: number }, signal?: AbortSignal) => request(`/ownline/admin/otp/orders${q(params)}`, OTP.adminOrders, { signal }).then(r => r.data),
@@ -594,7 +793,23 @@ export function errorText(error: unknown): string {
     FORWARD_TARGET_SCOPE_INVALID: L('这个号码目前不能用于转发', 'This number cannot be used for forwarding right now'), FORWARD_VERIFY_INVALID: L('验证码不正确，请重试', 'The verification code is incorrect; try again'),
     FORWARD_DISABLED: L('验证码转发当前未开放', 'Code forwarding is currently unavailable'), FORWARD_EMAIL_TOO_SOON: L('刚给这个邮箱发过验证码，请 1 分钟后再试', 'A code was just sent to this address; try again in a minute'), FORWARD_EMAIL_LIMIT: L('这个邮箱收到的验证码太多了，请 1 小时后再试', 'Too many codes for this address; try again in an hour'), FORWARD_CHANNEL_UNAVAILABLE: L('这个转发渠道暂未开放，请换一个渠道', 'This channel is not available yet; choose another'), FORWARD_DELIVERY_FAILED: L('投递没有完成，请检查目标地址后重试', 'Delivery did not complete; check the destination and try again'),
     PACK_UNAVAILABLE: L('叠加包暂时不可购买', 'SMS packs aren\'t available right now'), AGENT_CONNECTION_REQUIRED: L('请先完成号码服务授权', 'Please authorize the number service first'), SHOP_NOT_FOUND: L('页面不存在', 'Page not found'),
-    RELIST_TOO_EARLY: L('冷却期还没到，暂时不能重新上架', 'The cooldown hasn\'t ended yet, can\'t relist'), NUMBER_NOT_PENDING: L('这个号码不在待处理状态', 'This number isn\'t pending'), SHOP_SLUG_TAKEN: L('这个店铺地址已被使用', 'This shop address is taken'),
+    RELIST_TOO_EARLY: L('冷却期还没到，暂时不能重新上架', 'The cooldown hasn\'t ended yet, can\'t relist'), NUMBER_NOT_PENDING: L('这个号码不在待处理状态', 'This number isn\'t pending'),
+    SIP_REVOCATION_PENDING: L('该号码存在未完成的 SIP 吊销，请先执行「强制吊销 SIP」后再重新上架', 'Carrier SIP revocation is still pending — force-revoke SIP first'),
+    ACTIVE_LEASE_PROTECTED: L('该租约是当前活跃买家的语音租约，受保护不可直接强制吊销；请先暂停 SIP 或强退租约', 'This lease belongs to an active VOICE buyer and is protected from force-revoke; suspend SIP or terminate the lease first'),
+    VOICE_DISABLED: L('全站语音通话开关当前已关闭', 'Site-wide voice calling is disabled'),
+    COPILOT_DISABLED: L('全站 AI Copilot 开关当前已关闭', 'Site-wide AI Copilot is disabled'),
+    LEASE_NOT_ACTIVE: L('该号码当前没有生效中或保留期内的租约', 'Number does not have an active or held lease'),
+    USER_DISABLED: L('该账号已禁用，无法执行此操作', 'This user account is disabled'),
+    CANNOT_MODIFY_SELF: L('不能禁用或修改当前登录的管理员账号', 'You cannot modify your own administrator account'),
+    ADMIN_PROTECTED: L('管理员账号受保护，不能在此禁用或修改', 'Administrator accounts cannot be modified here'),
+    OFFICIAL_SHOP_OWNER_PROTECTED: L('官方店供号主账号受保护，不能在此禁用', 'The active official shop owner account cannot be disabled here'),
+    TEAM_SUSPENDED: L('所属团队工作台已被平台暂停', 'Team workspace is currently suspended'),
+    MEMBER_DISABLED: L('团队成员权限未启用或已被禁用', 'Team member access is not active'),
+    TEAM_ASSIGN_NOT_SWAPPABLE: L('团队派发号码不支持零售换号，请在团队工作台回收后重新派发', 'Team-assigned numbers cannot be swapped here; use Team Workspace'),
+    TEAM_ASSIGN_REFUND_FORBIDDEN: L('团队派发号码没有零售订单，不能执行退费', 'Team-assigned numbers have no retail order to refund'),
+    TEAM_ASSIGN_NOT_TERMINATABLE: L('团队派发号码请通过团队工作台或团队管控处理', 'Manage team-assigned numbers via Team Workspace or Team Governance'),
+    NUMBER_HAS_ACTIVE_ENTITLEMENT: L('该号码存在未到期的团队能力档位权益，暂不能跨账号迁移', 'Number has an active B2B capability entitlement and cannot be re-homed'),
+    SHOP_SLUG_TAKEN: L('这个店铺地址已被使用', 'This shop address is taken'),
     SHOP_ALREADY_OPEN: L('这个代理已经有店铺了', 'This agent already has a shop'), SHOP_NOT_OPEN: L('还没有开店，请先在“店铺与设置”里开店', 'Open your shop first in Shop & settings'), OFFICIAL_SHOP_EXISTS: L('已有一家官方店铺在营业，请先停用它再任命新的官方店铺', 'An official shop is already open; suspend it before appointing a new one'), OFFICIAL_SHOP_NOT_CONFIGURED: L('暂未开售', 'Not on sale yet'), SELF_SERVICE_ACCOUNT_REQUIRED: L('请使用本站账号购买', 'Please use a buyer account for this site'),
     QUOTA_UNAVAILABLE: L('暂时查不到额度，请稍后再试', 'Quota is unavailable right now, try again later'),
     CAMPAIGN_CLOSED: L('活动已结束或暂未开放', "This offer has ended or is not open now"),

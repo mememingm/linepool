@@ -1,0 +1,51 @@
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--dx-ground);
+  color: var(--dx-ink);
+  font-family: var(--dx-font-body);
+  font-size: 16px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+#root { min-height: 100vh; display: flex; flex-direction: column; }
+
+a { color: var(--dx-signal); }
+a:hover { color: var(--dx-signal-press); }
+button, input, select, textarea { font: inherit; color: inherit; }
+img, svg { display: block; }
+
+:focus-visible { outline: 2px solid var(--dx-signal); outline-offset: 2px; }
+
+.dx-visually-hidden {
+  position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* Type scale (§3.3) */
+.dx-numeral-xl, .dx-numeral-thin, .dx-numeral-l, .dx-numeral-m {
+  font-family: var(--dx-font-numeral);
+}
+.dx-numeral-xl { font-stretch: 125%; font-weight: 900; letter-spacing: -0.03em; font-size: clamp(56px, 13.6vw, 196px); line-height: .92; }
+.dx-numeral-thin { font-stretch: 125%; font-weight: 300; letter-spacing: -0.03em; }
+.dx-numeral-l { font-stretch: 125%; font-weight: 900; letter-spacing: -0.02em; font-size: clamp(40px, 5vw, 72px); line-height: .9; }
+.dx-numeral-m { font-stretch: 110%; font-weight: 800; letter-spacing: .08em; font-size: clamp(30px, 3vw, 44px); line-height: 1; }
+.dx-label {
+  font-family: var(--dx-font-numeral); font-stretch: 80%; font-weight: 500;
+  font-size: 12px; letter-spacing: 3px; text-transform: uppercase; color: var(--dx-muted);
+}
+.dx-h1 {
+  margin: 0; font-family: var(--dx-font-cjk-display); font-weight: 900;
+  font-size: clamp(34px, 4.2vw, 60px); line-height: 1.12; letter-spacing: -0.01em;
+}
+:lang(en) .dx-h1 { font-family: var(--dx-font-numeral); font-stretch: 110%; letter-spacing: -0.02em; }
+.dx-h2 { margin: 0; font-family: var(--dx-font-cjk-display); font-weight: 800; font-size: clamp(22px, 2.2vw, 30px); line-height: 1.2; }
+.dx-body-l { font-size: 18px; line-height: 1.75; color: var(--dx-ink-2); }
+.dx-muted { color: var(--dx-muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
+}

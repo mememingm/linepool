@@ -5,6 +5,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import type { ScopedRequest } from '../shop-scope.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 /** What the requested host serves. Only server-side resolution decides the shop; clients never pass a shop id. */
 export type OwnlineScope =
@@ -40,6 +41,7 @@ export class OwnlineScopes {
   constructor(private readonly db: Database, private readonly environment: Environment) {
     const values = environment.values;
     const hosts = new Set(values.OWNLINE_OFFICIAL_HOSTS.map(normalizeHost).filter(Boolean));
+    // Keep the established OwnLine host alias setting; WEB_ORIGIN always adds the active site's official host.
     hosts.add(normalizeHost(new URL(values.WEB_ORIGIN).host));
     if (values.NODE_ENV !== 'production') { hosts.add('127.0.0.1'); hosts.add('localhost'); }
     this.officialHosts = hosts;
@@ -88,13 +90,14 @@ export class OwnlineScopes {
   async resolve(host: string): Promise<OwnlineScope> {
     if (!host) return { kind: 'UNKNOWN', host };
     if (this.officialHosts.has(host)) return { kind: 'OFFICIAL', host };
+    if (this.environment.siteId === 'duplex') return { kind: 'UNKNOWN', host };
     const cached = this.cache.get(host);
     if (cached && cached.until > Date.now()) return cached.scope;
     const { rows: [row] } = await this.db.query<{ shop_id: string; status: string; redirect_live: boolean; primary_host: string | null }>(
       `SELECT d.shop_id,d.status,(d.status='REDIRECTING' AND d.redirect_until>now()) AS redirect_live,
           (SELECT p.hostname FROM ownline_shop_domains p WHERE p.shop_id=d.shop_id AND p.status='ACTIVE' AND p.is_primary) AS primary_host
-        FROM ownline_shop_domains d JOIN shops s ON s.id=d.shop_id AND s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE'
-        WHERE d.hostname=$1 AND d.status IN ('ACTIVE','REDIRECTING')`, [host]);
+        FROM ownline_shop_domains d JOIN shops s ON s.id=d.shop_id AND s.site_id=$2 AND s.kind='AGENT' AND s.status='ACTIVE'
+        WHERE d.hostname=$1 AND d.status IN ('ACTIVE','REDIRECTING')`, [host, this.environment.siteId]);
     let scope: OwnlineScope = { kind: 'UNKNOWN', host };
     if (row?.status === 'ACTIVE') scope = { kind: 'SHOP', host, shopId: row.shop_id };
     else if (row?.redirect_live && row.primary_host) scope = { kind: 'REDIRECT', host, location: this.originFor(row.primary_host) };
@@ -111,7 +114,7 @@ export class OwnlineScopes {
       `SELECT s.id AS shop_id,
           (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=s.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
         FROM ownline_shop_profiles p JOIN shops s ON s.id=p.shop_id
-        WHERE p.slug=$1 AND s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE'`, [match.label]);
+        WHERE p.slug=$1 AND s.site_id=current_setting('app.site_id') AND s.kind='AGENT' AND s.status='ACTIVE'`, [match.label]);
     if (!shop) return null;
     // One shop, one sign-in: a bound custom domain takes over, and former bases forward to the current one.
     if (shop.primary_host) return { kind: 'REDIRECT', host, location: this.originFor(shop.primary_host) };
@@ -124,7 +127,7 @@ export class OwnlineScopes {
     if (scope.kind === 'SHOP') return scope.shopId;
     if (scope.kind !== 'OFFICIAL') return null;
     const { rows: [shop] } = await this.db.query<{ id: string }>(
-      `SELECT id FROM shops WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' ORDER BY created_at,id LIMIT 1`);
+      `SELECT id FROM shops WHERE site_id=$1 AND kind='OFFICIAL' AND status='ACTIVE' ORDER BY created_at,id LIMIT 1`, [this.environment.siteId]);
     return shop?.id ?? null;
   }
 }
@@ -132,7 +135,7 @@ export class OwnlineScopes {
 /** Paths that answer on every host (health, site discovery, certificate pre-check). */
 const anyHostPaths = new Set(['/api/health', '/api/ownline/site', '/api/ownline/domains/tls-check']);
 /** Back-office surfaces exist only on official hosts; shop domains never expose them. */
-const officialOnlyPrefixes = ['/api/ownline/admin', '/api/ownline/agent', '/api/pc', '/api/admin', '/api/ownline/referral', '/api/ownline/campaigns', '/api/ownline/app', '/api/ownline/otp', '/api/ownline/feedback', '/api/partners'];
+const officialOnlyPrefixes = ['/api/ownline/admin', '/api/ownline/agent', '/api/duplex/admin', '/api/duplex/agent', '/api/pc', '/api/admin', '/api/ownline/referral', '/api/ownline/campaigns', '/api/ownline/app', '/api/ownline/otp', '/api/ownline/feedback', '/api/partners'];
 
 /**
  * Global OwnLine guard: resolves the host once per request and attaches both the commerce scope and the buyer

@@ -9,6 +9,7 @@ import { ApiFailure, SchemaPipe } from '../http.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
 import { OwnlineScopes } from './scope.js';
 import { OwnlineShops } from './shops.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 /**
  * Agent-shop payment (scheme A, 2026-11-20): every agent shop collects with its own Epusdt merchant, so buyer money
@@ -88,7 +89,7 @@ export class OwnlineShopPayments {
     const { rows: [shop] } = await this.db.query<{ slug: string | null; primary_host: string | null }>(`SELECT p.slug,
         (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=s.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
       FROM shops s LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
-      WHERE s.id=$1 AND s.site_id='ownline' AND ($2::boolean OR (s.kind='AGENT' AND s.status='ACTIVE'))`, [shopId, existingOrder]);
+      WHERE s.id=$1 AND s.site_id=current_setting('app.site_id') AND ($2::boolean OR (s.kind='AGENT' AND s.status='ACTIVE'))`, [shopId, existingOrder]);
     if (!shop) return null;
     // After paying, send the buyer back to the same path on the shop's own domain or default address.
     let redirectUrl: string | undefined;
@@ -163,7 +164,7 @@ export class OwnlineShopPayments {
         NULLIF(p.name,'') AS name,g.name AS agent_name,p.slug,
         (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=s.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
       FROM shops s JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
-      WHERE s.site_id='ownline' AND s.kind='AGENT' AND s.status='ACTIVE' ORDER BY s.created_at DESC,s.id`);
+      WHERE s.site_id=current_setting('app.site_id') AND s.kind='AGENT' AND s.status='ACTIVE' ORDER BY s.created_at DESC,s.id`);
     const targetIds = rows.map(row => `shop/${row.id}`);
     const latestByTarget = new Map<string, { apply: AuditRow | null; review: AuditRow | null }>();
     if (targetIds.length > 0) {

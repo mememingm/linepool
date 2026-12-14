@@ -16,6 +16,7 @@ import {
 import { OwnlineMessaging } from '../../src/ownline/message-controller.js';
 import { OwnlineQuotaService, OwnlineSmsPacks, readQuotaSnapshot } from '../../src/ownline/quota.js';
 import type { OwnlinePcProvider } from '../../src/ownline/pc-provider.js';
+import { familyContext, type FamilyContext } from './family-context.js';
 
 const DAY = 86400000;
 const HOUR = 3600000;
@@ -23,6 +24,7 @@ const HOUR = 3600000;
 type NumberFixture = { id: string; phoneNumber: string; regionId: string; externalNumberId: string;
   externalProjectId: string | null };
 type BaseFixture = {
+  family: FamilyContext;
   connectionId: string;
   connectionProvider: string;
   agentId: string;
@@ -43,17 +45,18 @@ function hasCode(code: string, status = 409) {
   };
 }
 
-async function fixtures(db: Database): Promise<BaseFixture> {
+async function fixtures(db: Database, environment: Environment): Promise<BaseFixture> {
+  const family = familyContext(environment);
   const { rows: [connection] } = await db.query<{ id: string; agent_id: string; provider: string }>(`SELECT id,agent_id,provider
-    FROM upstream_accounts WHERE storefront_id='ownline' AND external_account_id='mock-ownline-official'
-      AND owner_kind='AGENT' AND NOT historical_only LIMIT 1`);
-  assert.ok(connection, 'seeded official OwnLine agent connection is required');
+    FROM upstream_accounts WHERE storefront_id=$1 AND external_account_id=$2
+      AND owner_kind='AGENT' AND NOT historical_only LIMIT 1`, [family.storefrontId, family.externalAccountId('official')]);
+  assert.ok(connection, `seeded official ${family.fixtureName} agent connection is required`);
   const { rows: [shop] } = await db.query<{ id: string }>(`SELECT id FROM shops
-    WHERE site_id='ownline' AND kind='OFFICIAL' AND status='ACTIVE' LIMIT 1`);
-  assert.ok(shop, 'seeded official OwnLine shop is required');
+    WHERE site_id=$1 AND kind='OFFICIAL' AND status='ACTIVE' LIMIT 1`, [family.site]);
+  assert.ok(shop, `seeded official ${family.fixtureName} shop is required`);
   const { rows: [plan] } = await db.query<{ id: string; version: number; points: number }>(`SELECT id,version,points_price AS points
-    FROM lease_plans WHERE storefront_id='ownline' AND days=7 AND active ORDER BY version DESC,id LIMIT 1`);
-  assert.ok(plan, 'seeded 7-day OwnLine lease plan is required');
+    FROM lease_plans WHERE storefront_id=$1 AND days=7 AND active ORDER BY version DESC,id LIMIT 1`, [family.storefrontId]);
+  assert.ok(plan, `seeded 7-day ${family.fixtureName} lease plan is required`);
   const { rows: numbers } = await db.query<{ id: string; phone_number: string; region_id: string;
     external_number_id: string | null; external_project_id: string | null }>(`SELECT n.id,n.phone_number,n.region_id,
       b.external_number_id,b.external_project_id
@@ -66,7 +69,7 @@ async function fixtures(db: Database): Promise<BaseFixture> {
     ORDER BY n.phone_number LIMIT 8`, [connection.id, connection.provider]);
   const bound: NumberFixture[] = [];
   for (const row of numbers) {
-    const externalNumberId = row.external_number_id ?? `itest-ownline:${row.id}`;
+    const externalNumberId = row.external_number_id ?? `itest-${family.site}:${row.id}`;
     if (!row.external_number_id) {
       await db.query(`INSERT INTO provider_resource_bindings(provider,external_number_id,number_id,external_project_id)
         VALUES($1,$2,$3,NULL) ON CONFLICT(provider,number_id) DO NOTHING`,
@@ -75,24 +78,26 @@ async function fixtures(db: Database): Promise<BaseFixture> {
     bound.push({ id: row.id, phoneNumber: row.phone_number, regionId: row.region_id,
       externalNumberId, externalProjectId: row.external_project_id });
   }
-  assert.ok(bound.length >= 4, 'seed at least four bound official OwnLine numbers for messaging cases');
+  assert.ok(bound.length >= 4, `seed at least four bound official ${family.fixtureName} numbers for messaging cases`);
   await db.query(`INSERT INTO ownline_pack_prices(size,points) VALUES (100,50),(300,120),(500,180)
     ON CONFLICT(size) DO NOTHING`);
   return {
+    family,
     connectionId: connection.id, connectionProvider: connection.provider, agentId: connection.agent_id, shopId: shop.id,
     plan: { id: plan.id, version: plan.version, points: plan.points },
     numbers: bound,
   };
 }
 
-async function buyer(db: Database, points = 5000): Promise<string> {
+async function buyer(db: Database, base: BaseFixture, points = 5000): Promise<string> {
+  const family = base.family;
   const userId = randomUUID();
   await db.transaction(async client => {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name)
-      VALUES($1,$2,'itest-no-login','OwnLine integration buyer')`, [userId, `ownline-itest-${userId}@example.invalid`]);
+      VALUES($1,$2,'itest-no-login',$3)`, [userId, `${family.site}-itest-${userId}@example.invalid`, `${family.fixtureName} integration buyer`]);
     await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [userId]);
     await creditPoints(client, await lockPointAccount(client, userId), {
-      points, type: 'SEED_CREDIT', businessId: `ownline-itest-funding:${userId}`,
+      points, type: 'SEED_CREDIT', businessId: `${family.site}-itest-funding:${userId}`,
       description: 'Integration fixture funding',
     });
   });
@@ -103,15 +108,16 @@ async function addLease(db: Database, options: LeaseOptions) {
   const orderId = randomUUID(), leaseId = randomUUID();
   const holdUntil = new Date(options.endsAt.getTime() + 7 * DAY);
   await db.transaction(async client => {
-    const orderNumber = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
+    const family = options.base.family;
+    const orderNumber = await reserveOrderNumber(client, family.storefrontId, new Date(), family.orderPrefix);
     await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,
         unit_points,total_points,duration_days,idempotency_key,product_snapshot,source_channel,fulfillment_status,
         completed_at,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,target_number_id,
         number_snapshot,quote_version,amount_minor,currency,request_payload,receiving_mode)
       VALUES($1,$2,$3,$4,NULL,NULL,'Integration 7-day lease',1,$5,$5,7,$6,'{}'::jsonb,'DIRECT','COMPLETED',
-        now(),'OWNLINE','RENT','POINTS','ownline',$7,$8,$9,$10,0,'USD','{}'::jsonb,'HOSTED')`,
+        now(),'OWNLINE','RENT','POINTS',$11,$7,$8,$9,$10,0,'USD','{}'::jsonb,'HOSTED')`,
     [orderId, orderNumber, options.userId, options.number.regionId, options.base.plan.points, randomUUID(),
-      options.base.plan.id, options.number.id, options.number.phoneNumber, options.base.plan.version]);
+      options.base.plan.id, options.number.id, options.number.phoneNumber, options.base.plan.version, family.storefrontId]);
     const account = await lockPointAccount(client, options.userId);
     const reservation = await reserveOrderPoints(client, account, { orderId, points: options.base.plan.points });
     await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
@@ -129,7 +135,7 @@ async function addLease(db: Database, options: LeaseOptions) {
 }
 
 async function addReceipt(db: Database, base: BaseFixture, number: NumberFixture, occurredAt: Date, label: string, text?: string) {
-  const externalMessageId = `ownline-itest:${label}:${randomUUID()}`;
+  const externalMessageId = `${base.family.site}-itest:${label}:${randomUUID()}`;
   const code = String(123000 + label.length);
   const body = text ?? `OwnLine integration ${label}, account ending 1096. Your login code is ${code}.`;
   await db.query(`INSERT INTO provider_message_receipts(provider,external_message_id,upstream_account_id,
@@ -198,12 +204,13 @@ function fakeProvider(script: FakeStatus[]) {
   };
 }
 
-/** OwnLine messaging and SMS pack suite (ITEST_SITE=ownline). Registered by the parent runner. */
+/** Lease-family messaging and SMS pack cases run against shared ownline_* storage. */
 export async function runOwnlineMessagingTests(db: Database, environment: Environment): Promise<void> {
+  const family = familyContext(environment);
   await test('O6 messages match only the buyer paid period and hide gaps and prior owners', async () => {
-    const base = await fixtures(db);
+    const base = await fixtures(db, environment);
     const number = base.numbers[0]!;
-    const prior = await buyer(db), current = await buyer(db);
+    const prior = await buyer(db, base), current = await buyer(db, base);
     const now = Date.now();
     const aStart = new Date(now - 10 * DAY), aEnd = new Date(now - 3 * DAY);
     const bStart = new Date(now - 2 * HOUR), bEnd = new Date(bStart.getTime() + 7 * DAY);
@@ -248,15 +255,15 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
     const pinclodeUserId = randomUUID();
     await db.query(`INSERT INTO users(id,email,password_hash,display_name,auth_kind)
       VALUES($1,$2,'itest-no-login','OwnLine PinClode buyer','PINCLODE')`,
-    [pinclodeUserId, `ownline-pinclode-${pinclodeUserId}@example.invalid`]);
+    [pinclodeUserId, `${base.family.site}-pinclode-${pinclodeUserId}@example.invalid`]);
     await assert.rejects(messaging.messages(pinclodeUserId, leaseB.leaseId, { limit: 30 }),
       hasCode('SELF_SERVICE_ACCOUNT_REQUIRED', 403));
   });
 
   await test('O6 delivery failure keeps the receipt and later retry sweep succeeds', async () => {
-    const base = await fixtures(db);
+    const base = await fixtures(db, environment);
     const number = base.numbers[0]!;
-    const userId = await buyer(db);
+    const userId = await buyer(db, base);
     const now = Date.now();
     const { leaseId } = await addLease(db, { userId, number, base, status: 'ACTIVE',
       startsAt: new Date(now - DAY), endsAt: new Date(now + 6 * DAY) });
@@ -312,9 +319,9 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
   });
 
   await test('O6 pack PENDING retries to APPLIED, captures once and refreshes quota once', async () => {
-    const base = await fixtures(db);
+    const base = await fixtures(db, environment);
     const number = base.numbers[1]!;
-    const userId = await buyer(db);
+    const userId = await buyer(db, base);
     const now = Date.now();
     const lease = await addLease(db, { userId, number, base, status: 'ACTIVE',
       startsAt: new Date(now - DAY), endsAt: new Date(now + 6 * DAY) });
@@ -322,11 +329,11 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
       'SELECT points FROM ownline_pack_prices WHERE size=100 AND active');
     assert.ok(price);
     const fake = fakeProvider(['PENDING', 'APPLIED']);
-    const quota = new OwnlineQuotaService(db, fake.provider);
+    const quota = new OwnlineQuotaService(db, fake.provider, environment);
     const packs = new OwnlineSmsPacks(db, environment, fake.provider, quota);
     const before = await wallet(db, userId);
     const capturesBefore = await ledgerCount(db, userId, 'ORDER_CAPTURE');
-    const key = `ownline-itest-pack-${randomUUID()}`;
+    const key = `${base.family.site}-itest-pack-${randomUUID()}`;
     const order = await packs.purchase(userId, lease.leaseId, { size: 100 }, key);
     assert.equal(order.kind, 'SMS_PACK');
     assert.equal(order.status, 'PENDING');
@@ -364,18 +371,18 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
   });
 
   await test('O6 failed pack releases reserved points exactly once', async () => {
-    const base = await fixtures(db);
+    const base = await fixtures(db, environment);
     const number = base.numbers[2]!;
-    const userId = await buyer(db);
+    const userId = await buyer(db, base);
     const now = Date.now();
     const lease = await addLease(db, { userId, number, base, status: 'ACTIVE',
       startsAt: new Date(now - DAY), endsAt: new Date(now + 6 * DAY) });
     const fake = fakeProvider(['FAILED']);
-    const quota = new OwnlineQuotaService(db, fake.provider);
+    const quota = new OwnlineQuotaService(db, fake.provider, environment);
     const packs = new OwnlineSmsPacks(db, environment, fake.provider, quota);
     const before = await wallet(db, userId);
     const quotaBefore = await db.transaction(client => readQuotaSnapshot(client, number.id));
-    const order = await packs.purchase(userId, lease.leaseId, { size: 300 }, `ownline-itest-fail-${randomUUID()}`);
+    const order = await packs.purchase(userId, lease.leaseId, { size: 300 }, `${base.family.site}-itest-fail-${randomUUID()}`);
     assert.deepEqual(await packs.processPending(10), { applied: 0, failed: 1, pending: 0 });
     const { rows: [pack] } = await db.query<{ status: string; failure_reason: string | null }>(
       'SELECT status,failure_reason FROM ownline_sms_packs WHERE order_id=$1', [order.id]);
@@ -396,22 +403,22 @@ export async function runOwnlineMessagingTests(db: Database, environment: Enviro
   });
 
   await test('O6 old lease cannot buy or apply a pack after the number moves to another buyer', async () => {
-    const base = await fixtures(db);
+    const base = await fixtures(db, environment);
     const number = base.numbers[3]!;
-    const oldOwner = await buyer(db), newOwner = await buyer(db);
+    const oldOwner = await buyer(db, base), newOwner = await buyer(db, base);
     const now = Date.now();
     const oldStart = new Date(now - 7 * DAY + HOUR), oldEnd = new Date(now + HOUR);
     const newStart = new Date(now + HOUR), newEnd = new Date(newStart.getTime() + 7 * DAY);
     const oldLease = await addLease(db, { userId: oldOwner, number, base, status: 'ACTIVE',
       startsAt: oldStart, endsAt: oldEnd });
     const fake = fakeProvider([]);
-    const quota = new OwnlineQuotaService(db, fake.provider);
+    const quota = new OwnlineQuotaService(db, fake.provider, environment);
     const packs = new OwnlineSmsPacks(db, environment, fake.provider, quota);
     const before = await wallet(db, oldOwner);
     const quotaBefore = await db.transaction(client => readQuotaSnapshot(client, number.id));
-    const order = await packs.purchase(oldOwner, oldLease.leaseId, { size: 100 }, `ownline-itest-old-${randomUUID()}`);
+    const order = await packs.purchase(oldOwner, oldLease.leaseId, { size: 100 }, `${base.family.site}-itest-old-${randomUUID()}`);
     await db.query("UPDATE ownline_leases SET status='RELEASED',released_at=now() WHERE id=$1", [oldLease.leaseId]);
-    await assert.rejects(packs.purchase(oldOwner, oldLease.leaseId, { size: 100 }, `ownline-itest-old2-${randomUUID()}`),
+    await assert.rejects(packs.purchase(oldOwner, oldLease.leaseId, { size: 100 }, `${base.family.site}-itest-old2-${randomUUID()}`),
       hasCode('PACK_UNAVAILABLE'));
     await addLease(db, { userId: newOwner, number, base, status: 'ACTIVE', startsAt: newStart, endsAt: newEnd });
     assert.deepEqual(await packs.processPending(10), { applied: 0, failed: 1, pending: 0 });

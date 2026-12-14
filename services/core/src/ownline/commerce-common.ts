@@ -62,7 +62,7 @@ export function herosmsReservedSql(numberRef: string) {
  * SQL relation for numbers a shop currently sells: the shop's own connection, listed by the agent, online, covered by
  * at least one enabled plan through the PC resource expiry, free, and available. A PC-aligned shop (migration 069)
  * also needs a known PC expiry at least min_list_days away. `$1` is the shop id; with
- * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored.
+ * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored. The site comes from the database marker app.site_id.
  */
 /** `belowListing`: also numbers under the shop's listing minimum (the free trial gives out the last 1-2 days too). */
 export function availableNumbersSql(ignoreOwnerLock = false, belowListing = false) {
@@ -72,10 +72,10 @@ export function availableNumbersSql(ignoreOwnerLock = false, belowListing = fals
   return `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,a.provider,n.created_at,n.display_metadata
     FROM phone_numbers n
     JOIN upstream_accounts a ON a.id=n.upstream_account_id
-    JOIN shops s ON s.connection_id=a.id AND s.id=$1::uuid AND s.site_id='ownline' AND s.status='ACTIVE'
+    JOIN shops s ON s.connection_id=a.id AND s.id=$1::uuid AND s.site_id=current_setting('app.site_id') AND s.status='ACTIVE'
     JOIN ownline_number_listings li ON li.number_id=n.id AND li.shop_id=s.id AND li.listed
     WHERE n.region_id='us' AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
-      AND a.storefront_id='ownline' AND a.owner_kind='AGENT' AND NOT a.historical_only
+      AND a.storefront_id=current_setting('app.site_id') AND a.owner_kind='AGENT' AND NOT a.historical_only
       AND a.provider IN ('pingcode','pingcode-mock') AND a.status='ACTIVE' AND a.auth_status='ACTIVE'
       AND a.enabled_capabilities @> ARRAY['NUMBER_LEASE']::text[]
       AND EXISTS (SELECT 1 FROM provider_resource_bindings b WHERE b.provider=a.provider AND b.number_id=n.id AND b.external_project_id IS NULL)
@@ -98,9 +98,9 @@ export function availableNumbersSql(ignoreOwnerLock = false, belowListing = fals
 }
 
 export async function availableNumber(client: SqlClient, shopId: string | null, numberId: string, ignoreLockOwnerId?: string) {
-  if (!shopId) return null;
-  const sql = availableNumbersSql(Boolean(ignoreLockOwnerId));
-  const { rows: [row] } = ignoreLockOwnerId
+   if (!shopId) return null;
+   const sql = availableNumbersSql(Boolean(ignoreLockOwnerId));
+   const { rows: [row] } = ignoreLockOwnerId
     ? await client.query<OwnlineNumberRow>(`SELECT * FROM (${sql}) available WHERE id=$3`, [shopId, ignoreLockOwnerId, numberId])
     : await client.query<OwnlineNumberRow>(`SELECT * FROM (${sql}) available WHERE id=$2`, [shopId, numberId]);
   return row ?? null;

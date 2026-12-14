@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
+import { LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import { lockPointAccount, settleOrderPoints, type PointAccount, type WalletClient } from '../points-wallet.js';
 import { availableNumbersSql, lockCommerceResources, type SqlClient } from './commerce-common.js';
@@ -111,9 +112,12 @@ async function shareSignals(client: SqlClient, a: string, b: string) {
   return row?.shared ?? false;
 }
 
-async function officialBuyer(client: SqlClient, userId: string, lockRow = false) {
+async function officialBuyer(client: SqlClient, userId: string, lockRow = false, isDuplex = false) {
+  const teamClause = isDuplex
+    ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id)'
+    : '';
   const { rows: [user] } = await client.query<{ ok: boolean }>(`SELECT (auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL
-    AND account_status='ACTIVE') AS ok FROM users WHERE id=$1 ${lockRow ? 'FOR UPDATE' : ''}`, [userId]);
+    AND account_status='ACTIVE'${teamClause}) AS ok FROM users WHERE id=$1 ${lockRow ? 'FOR UPDATE' : ''}`, [userId]);
   return user?.ok ?? false;
 }
 
@@ -135,7 +139,7 @@ async function inSavepoint(client: WalletClient, name: string, work: () => Promi
  * Inside a purchase transaction, after the order completed (called from recordReferralReward, which runs with the
  * buyer and inviter user rows locked): the invited friend's first paid order earns both sides a one-off bonus.
  */
-export async function grantInviteBonus(client: WalletClient, orderId: string, inviterId: string | null) {
+export async function grantInviteBonus(client: WalletClient, orderId: string, inviterId: string | null, isDuplex = false) {
   if (!inviterId) return;
   await inSavepoint(client, 'ownline_invite_bonus', async () => {
     const campaign = await loadCampaign(client, 'invite_bonus');
@@ -153,6 +157,7 @@ export async function grantInviteBonus(client: WalletClient, orderId: string, in
             AND funding.cash_points>0 AND funding.released_at IS NULL
         )`, [orderId, inviterId]);
     if (!order || order.cash_points < minCashPoints) return;
+    if (!(await officialBuyer(client, inviterId, false, isDuplex)) || !(await officialBuyer(client, order.invitee_id, false, isDuplex))) return;
     // Two accounts of one person (same phone or network) earn nothing.
     if (await shareSignals(client, inviterId, order.invitee_id)) return;
     for (const [kind, userId, points] of [
@@ -171,13 +176,13 @@ export async function grantInviteBonus(client: WalletClient, orderId: string, in
 }
 
 /** Inside the top-up credit transaction, after the order is SUCCEEDED: the first top-up of at least minPoints earns bonus. */
-export async function grantFirstTopup(client: WalletClient, rechargeOrderId: string) {
+export async function grantFirstTopup(client: WalletClient, rechargeOrderId: string, isDuplex = false) {
   await inSavepoint(client, 'ownline_first_topup', async () => {
     const campaign = await loadCampaign(client, 'first_topup');
     if (!campaign?.active || campaign.config.bonusPoints <= 0) return;
     const { rows: [order] } = await client.query<{ user_id: string; points: number }>(
       `SELECT user_id,points FROM recharge_orders WHERE id=$1 AND status='SUCCEEDED'`, [rechargeOrderId]);
-    if (!order || order.points < campaign.config.minPoints || !(await officialBuyer(client, order.user_id))) return;
+    if (!order || order.points < campaign.config.minPoints || !(await officialBuyer(client, order.user_id, false, isDuplex))) return;
     const points = campaign.config.bonusPoints;
     const { rows: [grant] } = await client.query<{ id: string }>(`INSERT INTO ownline_campaign_grants(kind,user_id,subject_id,points,source_id)
       VALUES('FIRST_TOPUP',$1,$1,$2,$3) ON CONFLICT(kind,subject_id) DO NOTHING RETURNING id`, [order.user_id, points, rechargeOrderId]);
@@ -241,6 +246,8 @@ export class OwnlineCampaigns {
   constructor(private readonly db: Database, private readonly environment: Environment,
     @Optional() private readonly analytics?: OwnlineAnalytics) {}
 
+  private get isDuplex() { return this.environment.siteId === 'duplex'; }
+
   signals(request: Request) { return signalsOf(request, this.environment.values.OWNLINE_SIGNAL_SALT); }
 
   async noteSignals(userId: string, signals: Signals) { await recordSignals(this.db, userId, signals); }
@@ -284,11 +291,14 @@ export class OwnlineCampaigns {
       out.trial.leftToday = Math.min(quotaLeftToday, stock);
     }
     if (userId) {
+      const teamClause = this.isDuplex
+        ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id)'
+        : '';
       const { rows: [me] } = await this.db.query<{ claimed: boolean; leased: boolean; topped: boolean; ok: boolean }>(`SELECT
         EXISTS (SELECT 1 FROM ownline_trial_claims WHERE user_id=$1) AS claimed,
         EXISTS (SELECT 1 FROM ownline_leases WHERE user_id=$1) AS leased,
         EXISTS (SELECT 1 FROM ownline_campaign_grants WHERE kind='FIRST_TOPUP' AND subject_id=$1) AS topped,
-        (SELECT auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL FROM users WHERE id=$1) AS ok`, [userId]);
+        (SELECT auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL AND account_status='ACTIVE'${teamClause} FROM users WHERE id=$1) AS ok`, [userId]);
       out.trial.claimed = Boolean(me?.claimed);
       out.trial.eligible = out.trial.enabled && Boolean(me?.ok) && !me?.claimed && !me?.leased;
       out.firstTopup.used = Boolean(me?.topped);
@@ -324,9 +334,9 @@ export class OwnlineCampaigns {
       const campaign = await loadCampaign(client, 'trial_number');
       if (!campaign?.active) throw new ApiFailure(404, 'CAMPAIGN_CLOSED', 'The free trial number is not available now');
       const prior = await client.query<{ order_id: string }>('SELECT order_id FROM ownline_trial_claims WHERE user_id=$1', [userId]);
-      if (prior.rows[0]) return readOwnlineOrder(client, prior.rows[0].order_id, userId);
+      if (prior.rows[0]) return readOwnlineOrder(client, this.environment.siteId, prior.rows[0].order_id, userId);
       // Paid purchases lock this buyer before creating a lease. Check eligibility after acquiring the same row lock.
-      if (!(await officialBuyer(client, userId, true))) throw new ApiFailure(403, 'TRIAL_NOT_ELIGIBLE', 'Only official buyer accounts can claim a trial number');
+      if (!(await officialBuyer(client, userId, true, this.isDuplex))) throw new ApiFailure(403, 'TRIAL_NOT_ELIGIBLE', 'Only official buyer accounts can claim a trial number');
       // Do not hard-block hosting/VPN IPs: most overseas/CN users access via proxy, and Turnstile + verified email +
       // disposable/alias checks + per-IP/day + device + daily/total caps already bound trial abuse.
       const emailProblem = await trialEmailProblem(client, userId);
@@ -362,7 +372,7 @@ export class OwnlineCampaigns {
         const orderId = await this.buyTrial(client, account, { shopId, number, days, price, signals, pricingVersion: pricing.version });
         const { rows: [sellable] } = await client.query<{ count: number }>(`SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [shopId]);
         await refillPool(client, pricing, sellable?.count ?? 0);
-        return readOwnlineOrder(client, orderId, userId);
+        return readOwnlineOrder(client, this.environment.siteId, orderId, userId);
       }
       throw new ApiFailure(409, 'TRIAL_SOLD_OUT', 'No trial number is available right now');
     });
@@ -377,17 +387,19 @@ export class OwnlineCampaigns {
     const claimId = randomUUID();
     await creditBonus(client, account, { points: price, businessId: `ownline-trial:${claimId}`, description: '新人体验号',
       payload: { claimId, numberId: number.id } });
-    const orderNo = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
+    const siteId = this.environment.siteId as 'ownline' | 'duplex';
+    const orderPrefix = LEASE_FAMILY_DEFAULTS[siteId].orderPrefix;
+    const orderNo = await reserveOrderNumber(client, siteId, new Date(), orderPrefix);
     const orderId = randomUUID();
     const payload = { kind: 'TRIAL', claimId };
     await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,unit_points,total_points,
         duration_days,idempotency_key,product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,target_number_id,
         number_snapshot,quote_version,request_payload,fulfillment_status,source_channel,receiving_mode,product_snapshot)
-      VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,$6,$7,'OWNLINE','RENT','POINTS','ownline',NULL,$8,$9,$10,$11::jsonb,
+      VALUES($1,$2,$3,'us',NULL,NULL,$4,1,$5,$5,$6,$7,'OWNLINE','RENT','POINTS',$13,NULL,$8,$9,$10,$11::jsonb,
         'PROCESSING','DIRECT','HOSTED',$12::jsonb)`,
     [orderId, orderNo, userId, `${days} 天 · 体验`, price, days, `trial:${claimId}`, number.id, number.phone_number, quoteVersion, JSON.stringify(payload),
       JSON.stringify({ number: number.phone_number, planDays: days, firstDays: days, addDays: 0, quoteVersion, campaign: 'trial_number', shopId,
-        termPricingVersion: input.pricingVersion, pcExpiresAt: number.resource_expires_at.toISOString() })]);
+        termPricingVersion: input.pricingVersion, pcExpiresAt: number.resource_expires_at.toISOString() }), siteId]);
     const reservation = await reserveWithBonus(client, account, { orderId, points: price, description: `OwnLine trial ${number.phone_number}` });
     await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
     const { rows: [lease] } = await client.query<{ id: string; started_at: string }>(
@@ -432,8 +444,10 @@ export class OwnlineCampaigns {
         return new ApiFailure(status, errorCode, message);
       };
       if (!/^[A-Z0-9]{6,24}$/.test(code)) throw await miss(404, 'GIFT_CODE_INVALID', 'This code does not exist');
-      if (!(await officialBuyer(this.db, userId))) throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Gift codes are for official buyer accounts');
       const result = await this.db.transaction(async client => {
+        if (!(await officialBuyer(client, userId, true, this.isDuplex))) {
+          return { fail: new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Gift codes are for official buyer accounts') };
+        }
         const { rows: [row] } = await client.query<{ id: string; batch_id: string; used: number; max_uses: number; points: number;
           enabled: boolean; expired: boolean }>(`SELECT c.id,c.batch_id,c.used,c.max_uses,b.points,b.enabled,
             (b.expires_at IS NOT NULL AND b.expires_at<=now()) AS expired

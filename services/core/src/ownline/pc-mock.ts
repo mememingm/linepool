@@ -4,9 +4,11 @@ import type { PoolClient } from 'pg';
 import type { OwnlineQuota } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { ApiFailure } from '../http.js';
 import { OwnlinePcProvider, type OwnlinePurchaseInput, type OwnlinePurchaseStatus, type OwnlineTopUpResult } from './pc-provider.js';
 
+// Preserve the established OWNLINE_MOCK_* setting names for the shared OwnLine business module.
 type MockSettings = Environment['values'] & {
   OWNLINE_MOCK_STOCK_SCENARIO?: 'SUCCESS' | 'FAILURE' | 'SLOW';
   OWNLINE_MOCK_QUOTA_SCENARIO?: 'normal' | 'exhausted' | 'unknown';
@@ -37,8 +39,8 @@ type TopUpOperationPayload = {
 type OperationRow = { scenario: 'SUCCESS' | 'FAILURE'; ready_at: Date; payload: unknown; same?: boolean; due?: boolean };
 type BoundNumber = { id: string; external_number_id: string; external_account_id: string };
 
-const idempotencyRef = (kind: 'STOCK' | 'TOP_UP', connectionId: string, key: string) =>
-  `ownline-${kind.toLowerCase()}:${createHash('sha256').update(`${connectionId}\u0000${key}`).digest('hex')}`;
+const idempotencyRef = (siteId: string, kind: 'STOCK' | 'TOP_UP', connectionId: string, key: string) =>
+  `${siteId}-${kind.toLowerCase()}:${createHash('sha256').update(`${connectionId}\u0000${key}`).digest('hex')}`;
 
 /** Local, durable OwnLine provider facts. It never creates local phone_numbers rows. */
 @Injectable()
@@ -47,7 +49,7 @@ export class MockOwnlinePcProvider extends OwnlinePcProvider {
 
   requireSandbox() {
     const values = this.environment.values;
-    if (this.environment.siteId !== 'ownline' || values.PC_MODE !== 'mock' || values.NODE_ENV === 'production' || !values.LOCAL_SANDBOX) {
+    if (!isLeaseFamily(this.environment.siteId) || values.PC_MODE !== 'mock' || values.NODE_ENV === 'production' || !values.LOCAL_SANDBOX) {
       throw new ApiFailure(503, 'PC_MOCK_UNAVAILABLE', 'OwnLine mock PC operations require the isolated local sandbox');
     }
   }
@@ -60,9 +62,9 @@ export class MockOwnlinePcProvider extends OwnlinePcProvider {
       JOIN users u ON u.id=g.user_id AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
       JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
         AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
-      WHERE a.id=$1 AND a.storefront_id='ownline' AND a.provider='pingcode-mock' AND a.owner_kind='AGENT'
+      WHERE a.id=$1 AND a.storefront_id=$4 AND a.provider='pingcode-mock' AND a.owner_kind='AGENT'
         AND NOT a.historical_only AND a.status='ACTIVE' AND a.application_id=$2 AND a.issuer=$3
-      FOR SHARE OF a,g,u,i`, [connectionId, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER]);
+      FOR SHARE OF a,g,u,i`, [connectionId, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, this.environment.siteId]);
     if (!connection) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'The trusted OwnLine agent connection is unavailable');
     return connection;
   }
@@ -71,10 +73,10 @@ export class MockOwnlinePcProvider extends OwnlinePcProvider {
     const { rows: [number] } = await client.query<BoundNumber>(`SELECT n.id,b.external_number_id,a.external_account_id
       FROM phone_numbers n JOIN upstream_accounts a ON a.id=n.upstream_account_id
       JOIN provider_resource_bindings b ON b.number_id=n.id AND b.provider=a.provider
-      JOIN pc_mock_resources r ON r.external_number_id=b.external_number_id AND r.site_id='ownline'
+      JOIN pc_mock_resources r ON r.external_number_id=b.external_number_id AND r.site_id=$3
         AND r.application_id=a.application_id AND r.issuer=a.issuer AND r.external_account_id=a.external_account_id
-      WHERE n.id=$1 AND a.id=$2 AND a.storefront_id='ownline' AND a.provider='pingcode-mock'
-        AND a.owner_kind='AGENT' AND NOT a.historical_only`, [numberId, connectionId]);
+      WHERE n.id=$1 AND a.id=$2 AND a.storefront_id=$3 AND a.provider='pingcode-mock'
+        AND a.owner_kind='AGENT' AND NOT a.historical_only`, [numberId, connectionId, this.environment.siteId]);
     if (!number) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'The number is not available on this connection');
     return number;
   }
@@ -101,7 +103,7 @@ export class MockOwnlinePcProvider extends OwnlinePcProvider {
     }
     return this.db.transaction(async client => {
       const connection = await this.trustedConnection(client, connectionId);
-      const ref = idempotencyRef('STOCK', connectionId, idempotencyKey);
+      const ref = idempotencyRef(this.environment.siteId, 'STOCK', connectionId, idempotencyKey);
       const request: StockOperationPayload = { connectionId, externalAccountId: connection.external_account_id, idempotencyKey,
         input: { country: input.country, areaCode: input.areaCode ?? null, quantity: input.quantity } };
       const { rows: [prior] } = await client.query<OperationRow>(`SELECT scenario,ready_at,payload,payload=$3::jsonb AS same
@@ -159,10 +161,10 @@ export class MockOwnlinePcProvider extends OwnlinePcProvider {
         const result = await client.query<{ external_number_id: string; phone_number: string; external_account_id: string }>(`INSERT INTO pc_mock_resources(
             site_id,application_id,issuer,external_account_id,external_number_id,phone_number,region_id,external_project_id,platform_id,
             capabilities,source_available,resource_expires_at)
-          VALUES('ownline',$1,$2,$3,$4,$5,$6,NULL,NULL,ARRAY['NUMBER_LEASE']::text[],true,now()+interval '90 days')
+          VALUES($7,$1,$2,$3,$4,$5,$6,NULL,NULL,ARRAY['NUMBER_LEASE']::text[],true,now()+interval '90 days')
           ON CONFLICT DO NOTHING RETURNING external_number_id,phone_number,external_account_id`,
         [this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, connection.external_account_id,
-          externalNumberId, phoneNumber, region.id]);
+          externalNumberId, phoneNumber, region.id, this.environment.siteId]);
         if (result.rowCount) { inserted = true; continue; }
         const { rows: [existing] } = await client.query<{ external_number_id: string; phone_number: string; external_account_id: string }>(
           'SELECT external_number_id,phone_number,external_account_id FROM pc_mock_resources WHERE external_number_id=$1', [externalNumberId]);
@@ -195,7 +197,7 @@ export class MockOwnlinePcProvider extends OwnlinePcProvider {
     return this.db.transaction(async client => {
       const connection = await this.trustedConnection(client, connectionId);
       const number = await this.boundNumber(client, connectionId, numberId);
-      const ref = idempotencyRef('TOP_UP', connectionId, idempotencyKey);
+      const ref = idempotencyRef(this.environment.siteId, 'TOP_UP', connectionId, idempotencyKey);
       const request: TopUpOperationPayload = { connectionId, externalAccountId: connection.external_account_id,
         externalNumberId: number.external_number_id, numberId, idempotencyKey, size };
       const { rows: [prior] } = await client.query<OperationRow>(`SELECT scenario,ready_at,payload,payload=$2::jsonb AS same
@@ -227,13 +229,13 @@ export class MockOwnlinePcProvider extends OwnlinePcProvider {
     else {
       const { rows: [usage] } = await client.query<{ received: number; topped_up: number }>(`SELECT
           (SELECT count(*)::int FROM pc_mock_messages m JOIN pc_mock_resources r ON r.external_number_id=m.external_number_id
-            WHERE r.site_id='ownline' AND r.application_id=$1 AND r.issuer=$2 AND r.external_account_id=$3
+            WHERE r.site_id=$6 AND r.application_id=$1 AND r.issuer=$2 AND r.external_account_id=$3
               AND r.external_number_id=$4 AND m.occurred_at<=now()) AS received,
           (SELECT COALESCE(sum((op.payload->>'size')::int),0)::int FROM ownline_mock_operations op
             WHERE op.kind='TOP_UP' AND op.scenario='SUCCESS' AND op.ready_at<=now()
               AND op.payload->>'connectionId'=$5 AND op.payload->>'externalNumberId'=$4) AS topped_up`,
       [this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, connection.external_account_id,
-        number.external_number_id, connection.id]);
+        number.external_number_id, connection.id, this.environment.siteId]);
       const additions = usage?.topped_up ?? 0;
       total = 100 + additions;
       const baseRemaining = scenario === 'exhausted' ? 0 : Math.max(0, 100 - (usage?.received ?? 0));

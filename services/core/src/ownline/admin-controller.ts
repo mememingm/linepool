@@ -2,10 +2,9 @@ import { Body, Controller, Get, Headers, Param, Post, Query, Req, UseGuards } fr
 import { z } from 'zod';
 import {
   ownlineAdminAuditQuerySchema, ownlineAdminDeliveriesQuerySchema, ownlineAdminNumberHoldInputSchema,
-  ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema,
-  ownlineAdminOverviewQuerySchema, ownlineAdminRehomeNumberInputSchema, ownlineAdminSwapNumberInputSchema,
-  ownlineAdminTerminateRefundInputSchema, ownlineAdminUserStatusInputSchema, ownlineAdminUsersQuerySchema,
-  ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
+  ownlineAdminNumbersQuerySchema, ownlineAdminOrdersQuerySchema, ownlineAdminOverviewQuerySchema,
+  ownlineAdminRehomeNumberInputSchema, ownlineAdminSwapNumberInputSchema, ownlineAdminTerminateRefundInputSchema,
+  ownlineAdminUserStatusInputSchema, ownlineAdminUsersQuerySchema, ownlinePointsGrantInputSchema, ownlineReasonInputSchema,
 } from '@linepool/contracts/ownline';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
@@ -46,6 +45,12 @@ export class OwnlineAdminController {
     return { data: await this.admin.users(query) };
   }
 
+  @Post('users/:id/status')
+  async setUserStatus(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+    @Body(new SchemaPipe(ownlineAdminUserStatusInputSchema)) input: z.infer<typeof ownlineAdminUserStatusInputSchema>) {
+    return { data: await this.admin.setUserStatus(request.user.id, id, input) };
+  }
+
   @Post('users/:id/points-grant')
   async grantPoints(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
     @Body(new SchemaPipe(ownlinePointsGrantInputSchema)) input: z.infer<typeof ownlinePointsGrantInputSchema>,
@@ -53,12 +58,6 @@ export class OwnlineAdminController {
     const scope = userScopeOf(request);
     if (!scope) throw new ApiFailure(500, 'INTERNAL_ERROR', 'OwnLine host scope is missing');
     return { data: await this.admin.grantPoints(request.user.id, id, scope.shopId, input, key) };
-  }
-
-  @Post('users/:id/status')
-  async setUserStatus(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
-    @Body(new SchemaPipe(ownlineAdminUserStatusInputSchema)) input: z.infer<typeof ownlineAdminUserStatusInputSchema>) {
-    return { data: await this.admin.setUserStatus(request.user.id, id, input) };
   }
 
   @Get('numbers')
@@ -73,7 +72,7 @@ export class OwnlineAdminController {
   }
 
   @Post('numbers/:id/hold')
-  async holdNumber(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
+  async setNumberHold(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
     @Body(new SchemaPipe(ownlineAdminNumberHoldInputSchema)) input: z.infer<typeof ownlineAdminNumberHoldInputSchema>) {
     return { data: await this.admin.setNumberHold(request.user.id, id, input) };
   }
@@ -81,7 +80,7 @@ export class OwnlineAdminController {
   @Post('numbers/:id/terminate-refund')
   async terminateRefund(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuidSchema)) id: string,
     @Body(new SchemaPipe(ownlineAdminTerminateRefundInputSchema)) input: z.infer<typeof ownlineAdminTerminateRefundInputSchema>) {
-    return { data: await this.admin.terminateAndRefund(request.user.id, id, input) };
+    return { data: await this.admin.terminateRefund(request.user.id, id, input) };
   }
 
   @Post('numbers/:id/swap')

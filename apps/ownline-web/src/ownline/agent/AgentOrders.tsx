@@ -113,7 +113,8 @@ export function AgentOrdersPage() {
               <th>{L('时间', 'Time')}</th>
             </tr></thead>
             <tbody>{orders.map(o => {
-              const k = KIND[o.kind];
+              const k = (KIND as Record<string, { label: string; tone: Tone }>)[o.kind]
+                ?? { label: o.kind === 'ADMIN_SWAP' ? L('后台换号', 'Admin swap') : o.kind, tone: 'info' as Tone };
               const s = ORDER_STATUS[o.status] ?? { label: o.status, tone: 'mute' as Tone };
               return <tr key={o.id}>
                 <td className="oc-mono">{o.orderNo}</td>

@@ -3,11 +3,11 @@ import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 
 const [role, site, ...extra] = process.argv.slice(2);
-if (!['api', 'worker'].includes(role) || (site && !['linepool', 'once', 'ownline'].includes(site)) || extra.length) {
-  throw new Error('Usage: node scripts/run-runtime.mjs api|worker [linepool|once|ownline]');
+if (!['api', 'worker'].includes(role) || (site && !['linepool', 'once', 'ownline', 'duplex'].includes(site)) || extra.length) {
+  throw new Error('Usage: node scripts/run-runtime.mjs api|worker [linepool|once|ownline|duplex]');
 }
 const coreDirectory = fileURLToPath(new URL('../', import.meta.url));
-const envFile = resolve(coreDirectory, process.env.CORE_ENV_FILE ?? (site === 'once' ? '.env.once' : site === 'ownline' ? '.env.ownline' : '.env'));
+const envFile = resolve(coreDirectory, process.env.CORE_ENV_FILE ?? (site && site !== 'linepool' ? `.env.${site}` : '.env'));
 const entrypoint = resolve(coreDirectory, `dist/core/src/${role === 'api' ? 'main' : 'worker'}.js`);
 const child = spawn(process.execPath, [`--env-file=${envFile}`, entrypoint], {
   cwd: coreDirectory,

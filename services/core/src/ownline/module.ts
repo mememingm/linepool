@@ -4,6 +4,7 @@ import { StripeProvider } from '../payment/stripe.js';
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import type { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { OwnlineAdmin } from './admin.js';
 import { OwnlineAdminController, OwnlineAdminSessionController } from './admin-controller.js';
 import { OwnlineCatalog } from './catalog.js';
@@ -67,23 +68,37 @@ import { OwnlineAdminOtpController, OwnlineOtpOrdersController, OwnlineOtpPublic
 import { OwnlineHeroSms, OwnlineHeroSmsPushWorker } from './herosms.js';
 import { OwnlineAdminHeroSmsController, OwnlineHeroSmsProtocolController } from './herosms-controller.js';
 import { OwnlineStatusController, OwnlineStatusService } from './status.js';
+import { DuplexMessagesController, DuplexOutboundService, DuplexPublicMmsMediaController, DuplexSendWorker } from '../duplex/outbound.js';
+import { DuplexVoiceController, DuplexVoiceService } from '../duplex/voice.js';
+import { DuplexAdminController, DuplexAdminService } from '../duplex/admin.js';
+import { DuplexAgentConsoleController, DuplexAgentConsoleService } from '../duplex/agent-console.js';
+import { DuplexAdminTeamController, DuplexAgentTeamController, DuplexTeamService } from '../duplex/team.js';
+import { DuplexBatchJobController, DuplexBatchJobService, DuplexBatchJobWorker } from '../duplex/batch-jobs.js';
+import { DuplexCopilotController } from '../duplex/copilot/controller.js';
+import { createCopilotProvider, DUPLEX_COPILOT_PROVIDER } from '../duplex/copilot/provider.js';
+import { DuplexCopilotService } from '../duplex/copilot/service.js';
 
 /**
- * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
- * OwnLine is receive-only: no outbound SMS provider or controller may be added here.
+ * OwnLine business module set for the ownline/duplex lease family; RuntimeModule registers it only for this family.
+ * OwnLine stays receive-only. Duplex adds sending (duplex/outbound.ts), registered only when the site is duplex.
  */
 function mockSandbox(environment: Environment) {
-  return environment.siteId === 'ownline' && environment.values.PC_MODE === 'mock'
+  return isLeaseFamily(environment.siteId) && environment.values.PC_MODE === 'mock'
     && environment.values.LOCAL_SANDBOX && environment.values.NODE_ENV !== 'production';
 }
 
 export function ownlineProviders(environment: Environment): Provider[] {
-  const commerce = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
+  const isDuplex = environment.siteId === 'duplex';
+  const commerce: Provider[] = [OwnlineCatalog, OwnlineHolds, OwnlineOrdering, OwnlineLeases, OwnlineMaintenance,
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns, OwnlineFeedback,
-    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAnalyticsInsights, OwnlineAppDownloads, OwnlineOtp, OwnlineOtpIntents, OwnlineHeroSms, OwnlineStatusService,
-    ...(environment.isWorker ? [OwnlineHeroSmsPushWorker, OwnlineOtpSweep, OwnlineOtpIntentSweep, OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention] : []),
+    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAnalyticsInsights, OwnlineAppDownloads,
+    ...(!isDuplex ? [OwnlineOtp, OwnlineOtpIntents, OwnlineHeroSms, OwnlineStatusService] : []),
+    ...(environment.isWorker ? [
+      ...(!isDuplex ? [OwnlineHeroSmsPushWorker, OwnlineOtpSweep, OwnlineOtpIntentSweep] : []),
+      OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention,
+    ] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
@@ -107,12 +122,16 @@ export function ownlineProviders(environment: Environment): Provider[] {
         const config = environment.values;
         if (config.PAYMENT_MODE !== 'real' || !config.STRIPE_SECRET_KEY || !config.STRIPE_WEBHOOK_SECRET) return { provider: null };
         try {
-          return { provider: new StripeProvider({
-            secretKey: config.STRIPE_SECRET_KEY, webhookSecret: config.STRIPE_WEBHOOK_SECRET,
-            siteOrigin: config.OWNLINE_PUBLIC_BASE_URL ?? config.WEB_ORIGIN,
-          }) };
+          return {
+            provider: new StripeProvider({
+              secretKey: config.STRIPE_SECRET_KEY,
+              webhookSecret: config.STRIPE_WEBHOOK_SECRET,
+              siteOrigin: config.OWNLINE_PUBLIC_BASE_URL ?? config.WEB_ORIGIN,
+              allowHttpLoopback: config.NODE_ENV !== 'production',
+            }),
+          };
         } catch {
-          console.error('OwnLine Stripe configuration is invalid; card payments stay off');
+          console.error('Lease-family Stripe configuration is invalid; card payments stay off');
           return { provider: null };
         }
       },
@@ -123,25 +142,60 @@ export function ownlineProviders(environment: Environment): Provider[] {
       { provide: APP_INTERCEPTOR, useClass: OwnlineAuthAnalyticsInterceptor },
       { provide: APP_INTERCEPTOR, useClass: OwnlineReferralRegisterInterceptor },
       { provide: APP_INTERCEPTOR, useClass: OwnlineSignalInterceptor }] : [])];
+  if (environment.siteId === 'duplex') {
+    commerce.push(
+      DuplexOutboundService,
+      DuplexVoiceService,
+      DuplexAdminService,
+      DuplexAgentConsoleService,
+      DuplexTeamService,
+      {
+        provide: DUPLEX_COPILOT_PROVIDER,
+        useFactory: () => createCopilotProvider({
+          mode: environment.values.COPILOT_MODE,
+          baseUrl: environment.values.COPILOT_BASE_URL,
+          apiKey: environment.values.COPILOT_API_KEY,
+          modelFast: environment.values.COPILOT_MODEL_FAST,
+          modelSmart: environment.values.COPILOT_MODEL_SMART,
+          timeoutMs: environment.values.COPILOT_TIMEOUT_MS,
+          visionProtocol: environment.values.COPILOT_VISION_PROTOCOL,
+          visionBaseUrl: environment.values.COPILOT_VISION_BASE_URL,
+          visionApiKey: environment.values.COPILOT_VISION_API_KEY,
+          visionModel: environment.values.COPILOT_VISION_MODEL,
+        }),
+      },
+      DuplexCopilotService,
+      DuplexBatchJobService,
+      ...(environment.isWorker ? [DuplexSendWorker, DuplexBatchJobWorker] : []),
+    );
+  }
   if (!mockSandbox(environment)) return commerce;
   return [...commerce, { provide: OwnlinePcProvider, useClass: MockOwnlinePcProvider }, OwnlineStock,
     OwnlineQuotaService, OwnlineSmsPacks, OwnlineQuotaSweep, OwnlinePackSweep];
 }
 
 export function ownlineControllers(environment: Environment): Type<unknown>[] {
+  const isDuplex = environment.siteId === 'duplex';
   const controllers: Type<unknown>[] = [OwnlineAccountController, OwnlinePcController, OwnlineAdminSessionController,
     OwnlineCatalogController, OwnlineHoldsController, OwnlineOrdersController, OwnlineLeasesController, OwnlinePointsController,
     OwnlineMessageController,
-    OwnlineAdminController, OwnlineAdminShopController, OwnlineAgentShopController, OwnlinePublicShopController,
-    OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAgentSelfServeController, OwnlineAdminSelfServeController,
+    OwnlineAdminController, OwnlineAdminShopController, OwnlinePublicShopController,
+    OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAdminSelfServeController,
     OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController, OwnlineForwardController,
-    OwnlineHoldController, OwnlineAgentHoldPlansController, OwnlineAdminHoldPlansController,
+    OwnlineHoldController, OwnlineAdminHoldPlansController,
     OwnlinePcWebhookReceiver, OwnlinePcAppWebhookReceiver, OwnlineAdminPcWebhookController, OwnlineAgentPcWebhookController,
-    OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController, OwnlineAgentRevenueController,
-    OwnlineAdminHostingContributionController, OwnlineAgentShopPaymentController, OwnlineAdminShopPaymentController, OwnlineNumberPurchaseController,
+    OwnlineReferralController, OwnlineBuyerKeyController, OwnlineBuyerNumbersController,
+    OwnlineNumberPurchaseController,
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
-    OwnlineAppDownloadController, OwnlineOtpPublicController, OwnlineOtpOrdersController, OwnlineOtpCheckoutController, OwnlineAdminOtpController,
-    OwnlineHeroSmsProtocolController, OwnlineAdminHeroSmsController, OwnlineStatusController,
+    OwnlineAppDownloadController,
+    // OwnLine-only white-label admin/agent, OTP, HeroSMS, and status controllers are disabled on NoonPing (self-operated only).
+    ...(!isDuplex ? [
+      OwnlineAdminHostingContributionController, OwnlineAdminShopPaymentController,
+      OwnlineAgentShopController, OwnlineAgentSelfServeController, OwnlineAgentHoldPlansController, OwnlineAgentRevenueController, OwnlineAgentShopPaymentController,
+      OwnlineOtpPublicController, OwnlineOtpOrdersController, OwnlineOtpCheckoutController, OwnlineAdminOtpController,
+      OwnlineHeroSmsProtocolController, OwnlineAdminHeroSmsController, OwnlineStatusController,
+    ] : []),
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
+  if (isDuplex) controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexAgentTeamController, DuplexAdminTeamController, DuplexCopilotController, DuplexBatchJobController);
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

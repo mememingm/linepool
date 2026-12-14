@@ -21,15 +21,18 @@ const MAX_WEBHOOK_BYTES = 512 * 1024;
 const DEFAULT_TOLERANCE_SECONDS = 300;
 /** Checkout allows 30 min..24 h; one extra minute keeps request latency from tripping the 30 min floor. */
 const SESSION_LIFETIME_SECONDS = 31 * 60;
-const ORDER_NUMBER = /^OLR[A-F0-9]{28}$/;
+const ORDER_NUMBER = /^(OL|DX)R[A-F0-9]{28}$/;
 const SESSION_ID = /^cs_(live|test)_[A-Za-z0-9]{1,250}$/;
 const PAYMENT_INTENT_ID = /^pi_[A-Za-z0-9]{1,250}$/;
+
+export type CreateStripePaymentInput = CreatePaymentInput;
 
 export type StripeConfig = {
   secretKey: string;
   webhookSecret: string;
-  /** Absolute HTTPS origin of the official site, e.g. https://getownline.com. */
+  /** Absolute HTTPS origin of the official site (or loopback HTTP in non-production tests). */
   siteOrigin: string;
+  allowHttpLoopback?: boolean;
   /** Path (on siteOrigin) the buyer returns to; `?recharge=<order id>` is appended. */
   returnPath?: string;
   productName?: string;
@@ -164,10 +167,12 @@ function formBody(fields: Record<string, string | number | undefined>): URLSearc
   return body;
 }
 
-function httpsOrigin(raw: string): string {
+function allowedSiteOrigin(raw: string, allowHttpLoopback: boolean): string {
   let url: URL;
   try { url = new URL(raw); } catch { throw invalidRequest(); }
-  if (url.protocol !== 'https:' || url.username || url.password) throw invalidRequest();
+  const isHttps = url.protocol === 'https:';
+  const isLoopbackHttp = allowHttpLoopback && url.protocol === 'http:' && url.hostname === '127.0.0.1';
+  if ((!isHttps && !isLoopbackHttp) || url.username || url.password) throw invalidRequest();
   return url.origin;
 }
 
@@ -181,7 +186,7 @@ export class StripeProvider implements PayssionProvider {
     if (!/^(sk|rk)_(live|test)_[A-Za-z0-9]+$/.test(config.secretKey) || !/^whsec_[A-Za-z0-9+/=_-]+$/.test(config.webhookSecret)) {
       throw invalidRequest();
     }
-    this.origin = httpsOrigin(config.siteOrigin);
+    this.origin = allowedSiteOrigin(config.siteOrigin, Boolean(config.allowHttpLoopback));
     this.timeoutMs = config.timeoutMs ?? 15_000;
     // Resolved per call so a test can stub globalThis.fetch after the provider is built.
     this.fetcher = options.fetcher ?? ((input, init) => fetch(input, init));
@@ -230,7 +235,7 @@ export class StripeProvider implements PayssionProvider {
     return url.toString();
   }
 
-  async create(input: CreatePaymentInput): Promise<CreatePaymentResult> {
+  async create(input: CreateStripePaymentInput): Promise<CreatePaymentResult> {
     if (!ORDER_NUMBER.test(input.orderId) || input.currency !== 'USD' || !Number.isSafeInteger(input.amountMinor)
       || input.amountMinor < STRIPE_MIN_AMOUNT_MINOR || !input.localOrderId || !/^[0-9a-f-]{36}$/i.test(input.localOrderId)) {
       throw invalidRequest();

@@ -24,7 +24,7 @@ export function loginHref(returnTo = window.location.pathname + window.location.
   return `/login?redirect=${encodeURIComponent(returnTo)}`;
 }
 
-export async function logout() {
+export async function logout(returnTo = '/') {
   try { await api.logout(); } catch { /* already signed out */ }
-  window.location.assign('/');
+  window.location.assign(returnTo);
 }

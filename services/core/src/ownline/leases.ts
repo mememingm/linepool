@@ -5,6 +5,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { plansForNumber, quotaForNumber, shopHasPlanSql, type SqlClient } from './commerce-common.js';
+import { capabilityOffers, leaseCapability } from '../duplex/capabilities.js';
 
 type LeaseRow = {
   id: string; user_id: string; number_id: string; phone_number: string; provider: string; status: OwnlineLease['status'];
@@ -52,6 +53,9 @@ export class OwnlineLeases {
       messageCount: row.message_count,
       upstreamHealth: upstreamHealthOf(row),
       sourceMissing: row.source_missing,
+      resourceStatus: row.resource_status,
+      // ownline_leases.capability_tier exists only in the Duplex database (migration 077).
+      ...(this.environment.siteId === 'duplex' ? { capability: await leaseCapability(client, row.id) } : {}),
     };
   }
 
@@ -69,8 +73,8 @@ export class OwnlineLeases {
     return this.db.transaction(async client => {
       const { rows: [lease] } = await client.query<LeaseRow>(`SELECT ${leaseFields()} WHERE l.id=$1 AND l.user_id=$2`, [leaseId, userId]);
       const { rows: periods } = await client.query<{ order_no: string; days: number; starts_at: Date; ends_at: Date }>(
-        `SELECT o.order_number AS order_no,period.days,period.starts_at,period.ends_at
-          FROM ownline_lease_periods period JOIN orders o ON o.id=period.order_id
+        `SELECT COALESCE(o.order_number,'TEAM-ASSIGN') AS order_no,period.days,period.starts_at,period.ends_at
+          FROM ownline_lease_periods period LEFT JOIN orders o ON o.id=period.order_id
           WHERE period.lease_id=$1 ORDER BY period.starts_at,period.id`, [leaseId]);
       const { rows: packs } = await client.query<{ id: string; order_no: string; size: 100 | 300 | 500; status: 'PENDING' | 'APPLIED' | 'FAILED'; created_at: Date }>(
         `SELECT pack.id,o.order_number AS order_no,pack.size,pack.status,pack.created_at
@@ -131,7 +135,10 @@ export class OwnlineLeases {
     const { rows: [bounds] } = await this.db.query<{ starts_at: Date }>(
       'SELECT GREATEST(now(),$1::timestamptz) AS starts_at', [lease.expires_at]);
     const plans = await plansForNumber(this.db, lease.shop_id, lease.number_id, bounds!.starts_at);
+    const duplex = this.environment.siteId === 'duplex'
+      ? { capabilities: await capabilityOffers(this.db, lease.shop_id), capability: await leaseCapability(this.db, lease.id) } : {};
     return {
+      ...duplex,
       renewable: plans.length > 0,
       options: plans.map(plan => ({
         days: plan.days,

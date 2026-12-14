@@ -1,5 +1,5 @@
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { json, raw, type ErrorRequestHandler, type Request, type RequestHandler } from 'express';
+import { json, raw, type ErrorRequestHandler, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { OwnlineScopes, normalizeHost } from './scope.js';
 import { payssionNotificationBody, stripeWebhookBody } from '../payment/notification-body.js';
 
@@ -22,6 +22,10 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
     response.status(400).type('application/json').end(JSON.stringify({ status: 'ERROR', error: 'INVALID_JSON' }));
   };
   app.use('/api/partners/herosms', herosmsBodyError);
+  // Outbound MMS image/media base64 upload (capped at 5MB binary ~= 7MB base64); other routes stay on default JSON limit.
+  const mmsUploadJson = json({ limit: '8mb' });
+  app.use('/api/duplex/leases', (req: Request, res: Response, next: NextFunction) =>
+    (req.method === 'POST' && req.path.endsWith('/mms-media') ? mmsUploadJson(req, res, next) : next()));
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
     '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,
@@ -52,7 +56,7 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
     const options = (allowedOrigin: string | false) => ({
       origin: allowedOrigin, credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Idempotency-Key', 'X-Visitor-Id'],
+      allowedHeaders: ['Content-Type', 'Idempotency-Key', 'X-Visitor-Id', 'X-Install-Id'],
     });
     if (!origin) { callback(null, options(false)); return; }
     const path = (request.originalUrl ?? request.url).split('?')[0]!.replace(/\/+$/, '');

@@ -7,7 +7,7 @@ import {
   availableNumbersSql, decodeCursor, encodeCursor, formatArea, maskOwnlinePhone, quotaForNumber,
   type OwnlineNumberRow,
 } from './commerce-common.js';
-import { firstPeriodPrice, loadTermPricing, offerPlans, remainingDays, tierRanges } from './term-pricing.js';
+import { firstPeriodPrice, loadTermPricing, MAX_TERM_DAYS, offerPlans, remainingDays, tierRanges } from './term-pricing.js';
 
 type CountRow = { available: number };
 type AreaRow = { code: string; available: number; state: string | null; city: string | null };
@@ -133,6 +133,7 @@ export class OwnlineCatalog {
       const base = { id: row.id, number: maskOwnlinePhone(row.phone_number), area: row.phone_number.slice(2, 5), planDays: row.plan_days };
       if (!pricing) return base;
       const first = remainingDays(row.resource_expires_at);
+      if (first !== null && first > MAX_TERM_DAYS) return base;
       const quote = first === null ? null : firstPeriodPrice(pricing, first, monthly);
       return { ...base, planDays: first === null ? base.planDays : [first, ...row.plan_days.map(days => first + days).filter(days => days <= 365)],
         firstDays: quote ? first : null, fromPoints: quote?.points ?? null };

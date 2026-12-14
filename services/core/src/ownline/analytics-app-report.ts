@@ -3,10 +3,12 @@ import {
   ownlineAnalyticsQuerySchema, ownlineAppAnalyticsReportSchema,
   ownlineAppAnalyticsPeopleQuerySchema, ownlineAppAnalyticsPeopleSchema,
   ownlineAppAnalyticsTimelineQuerySchema, ownlineAnalyticsTimelineSchema,
+  type DuplexFunnelItem,
   type OwnlineAnalyticsQuery, type OwnlineAppAnalyticsReportData,
   type OwnlineAppAnalyticsPeople, type OwnlineAnalyticsTimeline,
 } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
+import { Environment } from '../environment.js';
 import { lookupIp } from './ip-geo.js';
 
 const int = (value: unknown) => {
@@ -19,7 +21,7 @@ const rate = (shown: number, missed: number) => shown + missed ? shown / (shown 
 const DEV_MAKERS = ['redroid', 'genymotion', 'generic', 'emulator', 'sdk_gphone64_x86_64'];
 
 /**
- * Range window over channel 'app' rows (076). Excludes internal accounts & emulator/dev builds when internal='exclude'.
+ * Range window over channel 'app' rows (076/084). Excludes internal accounts & emulator/dev builds when internal='exclude'.
  * Params: $1=from(date), $2=to(date), $3=unit('day'|'week'), $4=internal('exclude'|'include'), $5=internalEmails[], $6=tz.
  */
 const base = String.raw`WITH params AS (
@@ -109,6 +111,50 @@ SELECT count(*)::int AS install,
   count(*) FILTER (WHERE code_copy)::int AS code_copy,
   count(*) FILTER (WHERE first_code AND code_copy)::int AS code_copy_from_previous
 FROM people`;
+
+/**
+ * NoonPing bidirectional activation funnel (084):
+ * Active/installed app -> signed in -> rented number (lease) -> sent outbound SMS -> received inbound SMS/reply.
+ */
+const duplexFunnelSql = `${base},
+active_cohort AS (
+  SELECT DISTINCT install_id FROM app WHERE source_kind='APP'
+),
+signed_in AS (
+  SELECT DISTINCT c.install_id,e.user_id
+  FROM active_cohort c
+  JOIN ownline_analytics_events e ON e.install_id=c.install_id AND e.channel='app'
+  CROSS JOIN params p
+  WHERE e.user_id IS NOT NULL AND e.created_at<p.t1
+),
+rentals AS (
+  SELECT DISTINCT s.install_id,l.id AS lease_id,l.user_id
+  FROM signed_in s JOIN ownline_leases l ON l.user_id=s.user_id CROSS JOIN params p
+  WHERE EXISTS (SELECT 1 FROM ownline_lease_periods lp WHERE lp.lease_id=l.id
+    AND lp.starts_at<p.t1 AND lp.ends_at>p.t0)
+),
+sent AS (
+  SELECT r.install_id,o.lease_id,o.number_id,o.recipient,
+    COALESCE(o.sent_confirmed_at,o.updated_at) AS sent_at
+  FROM rentals r JOIN duplex_outbound_messages o ON o.lease_id=r.lease_id AND o.user_id=r.user_id
+  CROSS JOIN params p
+  WHERE o.message_kind IN ('SMS','MMS') AND o.status IN ('SENT','DELIVERED') AND o.provider_message_id IS NOT NULL
+    AND COALESCE(o.sent_confirmed_at,o.updated_at)>=p.t0 AND COALESCE(o.sent_confirmed_at,o.updated_at)<p.t1
+),
+replied AS (
+  SELECT DISTINCT s.install_id FROM sent s CROSS JOIN params p
+  WHERE EXISTS (
+    SELECT 1 FROM ownline_message_deliveries d
+    JOIN ownline_messages m ON m.id=d.message_id AND m.number_id=d.number_id
+    WHERE d.lease_id=s.lease_id AND d.number_id=s.number_id AND d.outcome='DELIVERED'
+      AND m.sender=s.recipient AND m.received_at>s.sent_at AND d.occurred_at<p.t1
+  )
+)
+SELECT (SELECT count(*) FROM active_cohort)::int AS app_active,
+  (SELECT count(DISTINCT install_id) FROM signed_in)::int AS signed_in,
+  (SELECT count(DISTINCT install_id) FROM rentals)::int AS got_number,
+  (SELECT count(DISTINCT install_id) FROM sent)::int AS outbound_sms,
+  (SELECT count(*) FROM replied)::int AS inbound_reply`;
 
 /** Drill-down behind one app funnel step ($7=step, $8=mode, $9=later steps). */
 const appPeopleSql = `${cohortCte},
@@ -246,6 +292,7 @@ SELECT COALESCE(NULLIF(props->>'kind', ''), 'unknown') AS kind, count(*)::int AS
 FROM app WHERE event = 'app_error' AND source_kind = 'APP' GROUP BY 1 ORDER BY count DESC LIMIT 20`;
 
 const FUNNEL = ['install', 'signed_in', 'shop_view', 'got_number', 'wait_start', 'first_code', 'code_copy'] as const;
+const DUPLEX_FUNNEL = ['app_active', 'signed_in', 'got_number', 'outbound_sms', 'inbound_reply'] as const;
 
 function buckets(from: string, to: string, interval: 'day' | 'week') {
   const end = Date.parse(`${to}T00:00:00Z`);
@@ -259,42 +306,42 @@ function buckets(from: string, to: string, interval: 'day' | 'week') {
 
 type Row = Record<string, unknown>;
 
-async function runBounded<T>(tasks: ReadonlyArray<() => Promise<T>>, concurrency = 3): Promise<T[]> {
-  const results = new Array<T>(tasks.length);
-  let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
-    while (next < tasks.length) {
-      const idx = next++;
-      results[idx] = await tasks[idx]!();
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
 function internalEmails() {
   return (process.env.OWNLINE_ANALYTICS_INTERNAL_EMAILS ?? '').split(',').map(item => item.trim().toLowerCase()).filter(Boolean);
 }
 
-/** Admin report for the OwnLine app (076). Supports internal/emulator exclusion, timezone selection and funnel drill-down. */
+async function runBounded<T>(tasks: ReadonlyArray<() => Promise<T>>, concurrency = 3): Promise<T[]> {
+  const results = new Array<T>(tasks.length);
+  let index = 0;
+  const worker = async () => {
+    while (index < tasks.length) {
+      const current = index++;
+      results[current] = await tasks[current]!();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()));
+  return results;
+}
+
+/** Admin report for the mobile app (076/084). Supports internal/emulator exclusion, timezone selection, funnel drill-down, and NoonPing bidirectional funnel on Duplex. */
 @Injectable()
 export class OwnlineAppAnalyticsReport {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Database, private readonly environment: Environment) {}
 
   async get(rawQuery: OwnlineAnalyticsQuery | unknown): Promise<OwnlineAppAnalyticsReportData> {
     const query = ownlineAnalyticsQuerySchema.parse(rawQuery);
     const values = [query.from, query.to, query.interval, query.internal, internalEmails(), query.tz];
-    const run = (sql: string) => this.db.query<Row>(sql, values).then(result => result.rows);
-    const sqls = [
-      activitySql, sessionSql, funnelSql, retentionSql, screenSql, packSql, faceSql,
-      notifySql, notifyMakerSql, latestSql, versionSql, makerSql, failureSql, errorSql,
-      internalExcludedSql,
-    ] as const;
+    const run = (sql: string) => () => this.db.query<Row>(sql, values).then(result => result.rows);
+    const isDuplex = this.environment.siteId === 'duplex';
+    // Cap concurrency to 3 so report queries never starve pg.Pool (max=10) under live traffic.
+    const results = await runBounded<Row[]>([
+      run(activitySql), run(sessionSql), run(funnelSql), run(retentionSql), run(screenSql), run(packSql), run(faceSql),
+      run(notifySql), run(notifyMakerSql), run(latestSql), run(versionSql), run(makerSql), run(failureSql), run(errorSql),
+      run(internalExcludedSql), isDuplex ? run(duplexFunnelSql) : async () => [] as Row[],
+    ], 3);
     const [activity, session, funnel, retention, screens, packs, faces, notify, makersNotify, latest, versions, makers,
-      failures, errors, excluded] = await runBounded(sqls.map(sql => () => run(sql)), 3) as [
-      Row[], Row[], Row[], Row[], Row[], Row[], Row[],
-      Row[], Row[], Row[], Row[], Row[], Row[], Row[],
-      Row[],
+      failures, errors, excluded, duplexRows] = results as [
+      Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[], Row[],
     ];
 
     const total = activity.find(row => row.bucket === null) ?? {};
@@ -307,6 +354,19 @@ export class OwnlineAppAnalyticsReport {
       previous = people;
       return { step, people, conversion };
     });
+
+    let duplexFunnel: DuplexFunnelItem[] | undefined;
+    if (isDuplex) {
+      const df = duplexRows[0] ?? {};
+      let prev = 0;
+      duplexFunnel = DUPLEX_FUNNEL.map(step => {
+        const people = int(df[step]);
+        const conversion = prev === 0 ? null : people / prev;
+        prev = people;
+        return { step, people, conversion };
+      });
+    }
+
     const r = retention[0] ?? {};
     const n = notify[0] ?? {};
     const l = latest[0] ?? {};
@@ -324,6 +384,7 @@ export class OwnlineAppAnalyticsReport {
           activeUsers: int(row.active_users), sessions: int(row.sessions) };
       }),
       funnel: steps,
+      ...(duplexFunnel ? { duplexFunnel } : {}),
       retention: { d1: int(r.d1), d1Eligible: int(r.d1_eligible), d7: int(r.d7), d7Eligible: int(r.d7_eligible) },
       screens: screens.map(row => ({ screen: String(row.screen), views: int(row.views), installs: int(row.installs) })),
       packs: packs.map(row => ({ tier: String(row.tier), swipes: int(row.swipes), opens: int(row.opens), fails: int(row.fails) })),

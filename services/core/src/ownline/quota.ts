@@ -5,6 +5,7 @@ import type { PoolClient } from 'pg';
 import type { OwnlineOrder, OwnlinePack, OwnlineQuota } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
 import { ApiFailure } from '../http.js';
 import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
 import { releaseFunding, reserveWithBonus } from './funding.js';
@@ -53,7 +54,7 @@ export async function readQuotaSnapshot(client: QueryClient, numberId: string,
 /** Keeps ownline_quota_snapshots current from the provider after stock reads, top-ups and delivery retries. */
 @Injectable()
 export class OwnlineQuotaService {
-  constructor(private readonly db: Database, private readonly provider: OwnlinePcProvider) {}
+  constructor(private readonly db: Database, private readonly provider: OwnlinePcProvider, private readonly environment: Environment) {}
 
   async refresh(client: QueryClient, connectionId: string, numberId: string): Promise<OwnlineQuota> {
     const quota = await this.provider.quota(connectionId, numberId);
@@ -70,10 +71,10 @@ export class OwnlineQuotaService {
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error('Quota batch limit must be 1..200');
     const { rows } = await this.db.query<{ id: string; connection_id: string }>(`SELECT n.id,n.upstream_account_id AS connection_id
       FROM phone_numbers n
-      JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='ownline'
+      JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id=$2
       LEFT JOIN ownline_quota_snapshots q ON q.number_id=n.id
       GROUP BY n.id,n.upstream_account_id
-      ORDER BY min(q.checked_at) NULLS FIRST,n.id LIMIT $1`, [limit]);
+      ORDER BY min(q.checked_at) NULLS FIRST,n.id LIMIT $1`, [limit, this.environment.siteId]);
     let refreshed = 0, failed = 0;
     for (const row of rows) {
       try {
@@ -93,10 +94,11 @@ type PackRow = {
   status: 'PENDING' | 'APPLIED' | 'FAILED'; provider_ref: string | null;
   point_reservation_id: string | null; order_user_id: string; target_number_id: string | null;
   lease_status: 'ACTIVE' | 'HELD' | 'RELEASED'; lease_user_id: string; lease_number_id: string; lease_current: boolean;
-  connection_id: string; auth_kind: 'LOCAL' | 'PINCLODE'; account_status: 'ACTIVE' | 'DISABLED';
+  connection_id: string; source_missing: boolean; resource_status: string;
+  auth_kind: 'LOCAL' | 'PINCLODE'; account_status: 'ACTIVE' | 'DISABLED';
 };
 type LeaseRow = { id: string; user_id: string; number_id: string; status: string; current: boolean;
-  phone_number: string; region_id: string };
+  phone_number: string; region_id: string; source_missing: boolean; resource_status: string };
 
 function failureReason(value: string | null | undefined): string {
   const reason = (value ?? 'PROVIDER_FAILED').replace(/\d{4,}/g, '####').replace(/\s+/g, ' ').trim().slice(0, 300);
@@ -115,7 +117,9 @@ export class OwnlineSmsPacks {
     @Optional() private readonly analytics?: OwnlineAnalytics) {}
 
   private requireSite() {
-    if (this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    const siteId = this.environment.siteId;
+    if (!isLeaseFamily(siteId)) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    return siteId;
   }
 
   async catalog(): Promise<{ packs: OwnlinePack[] }> {
@@ -126,25 +130,26 @@ export class OwnlineSmsPacks {
   }
 
   async purchase(userId: string, leaseId: string, input: { size: number }, rawKey: string | undefined): Promise<OwnlineOrder> {
-    this.requireSite();
+    const siteId = this.requireSite();
     const size = requireOwnlinePackSize(input.size), key = requirePackKey(rawKey);
     const order = await this.db.transaction(async client => {
       await requireLocalBuyer(client, userId);
       const account = await lockPointAccount(client, userId);
       const payload = { operation: 'SMS_PACK', leaseId, size };
       const { rows: [prior] } = await client.query<{
-        id: string; same: boolean; product_type: string; operation_kind: string;
-      }>(`SELECT id,product_type,operation_kind,request_payload=$3::jsonb AS same
-          FROM orders WHERE user_id=$1 AND idempotency_key=$2 FOR UPDATE`,
-      [userId, key, JSON.stringify(payload)]);
+        id: string; same: boolean; product_type: string; operation_kind: string; sales_storefront_id: string;
+      }>(`SELECT id,product_type,operation_kind,sales_storefront_id,request_payload=$3::jsonb AS same
+          FROM orders WHERE user_id=$1 AND idempotency_key=$2 AND sales_storefront_id=$4 FOR UPDATE`,
+      [userId, key, JSON.stringify(payload), siteId]);
       if (prior) {
-        if (prior.product_type !== 'OWNLINE' || prior.operation_kind !== 'SMS_PACK' || !prior.same) {
+        if (prior.product_type !== 'OWNLINE' || prior.operation_kind !== 'SMS_PACK'
+          || prior.sales_storefront_id !== siteId || !prior.same) {
           throw new ApiFailure(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency-Key was used for a different request');
         }
-        return readOwnlineOrder(client, prior.id, userId);
+        return readOwnlineOrder(client, siteId, prior.id, userId);
       }
 
-      const { rows: [lease] } = await client.query<LeaseRow & { source_missing: boolean; resource_status: string }>(`SELECT l.id,l.user_id,l.number_id,l.status,l.hold_until>clock_timestamp() AS current,
+      const { rows: [lease] } = await client.query<LeaseRow>(`SELECT l.id,l.user_id,l.number_id,l.status,l.hold_until>clock_timestamp() AS current,
           n.phone_number,n.region_id,n.source_missing,n.resource_status FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
         WHERE l.id=$1 FOR UPDATE OF l`, [leaseId]);
       if (!lease || lease.user_id !== userId) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
@@ -159,22 +164,22 @@ export class OwnlineSmsPacks {
       if (!price) throw new ApiFailure(409, 'PACK_UNAVAILABLE', 'This SMS pack is not available');
 
       const orderId = randomUUID();
-      const orderNumber = await reserveOrderNumber(client, 'ownline', new Date(), 'OL');
+      const orderNumber = await reserveOrderNumber(client, siteId, new Date(), LEASE_FAMILY_DEFAULTS[siteId].orderPrefix);
       await client.query(`INSERT INTO orders(id,order_number,user_id,region_id,service,plan,plan_name,quantity,
           unit_points,total_points,duration_days,idempotency_key,product_snapshot,source_channel,fulfillment_status,
           product_type,operation_kind,settlement_type,sales_storefront_id,lease_plan_id,lease_id,target_number_id,
           number_snapshot,quote_version,amount_minor,currency,request_payload,receiving_mode,window_minutes)
         VALUES($1,$2,$3,$4,NULL,NULL,$5,1,$6,$6,NULL,$7,'{}'::jsonb,'DIRECT','PROCESSING','OWNLINE','SMS_PACK',
-          'POINTS','ownline',NULL,NULL,$8,$9,NULL,NULL,NULL,$10::jsonb,'HOSTED',NULL)`,
+          'POINTS',$11,NULL,NULL,$8,$9,NULL,NULL,NULL,$10::jsonb,'HOSTED',NULL)`,
       [orderId, orderNumber, userId, lease.region_id, `SMS pack ${size}`, price.points, key, lease.number_id,
-        lease.phone_number, JSON.stringify(payload)]);
+        lease.phone_number, JSON.stringify(payload), siteId]);
       const reservation = await reserveWithBonus(client, account, {
         orderId, points: price.points, description: `SMS pack ${size}`,
       });
       await client.query('UPDATE orders SET point_reservation_id=$2 WHERE id=$1', [orderId, reservation.id]);
       await client.query(`INSERT INTO ownline_sms_packs(order_id,lease_id,number_id,user_id,size,status)
         VALUES($1,$2,$3,$4,$5,'PENDING')`, [orderId, lease.id, lease.number_id, userId, size]);
-      return readOwnlineOrder(client, orderId, userId);
+      return readOwnlineOrder(client, siteId, orderId, userId);
     });
     await this.trackPackBuy(userId, size, order);
     return order;
@@ -230,7 +235,7 @@ export class OwnlineSmsPacks {
       const { rows: [pack] } = await client.query<PackRow>(`SELECT p.id,p.order_id,p.lease_id,p.number_id,p.user_id,
           p.size,p.status,p.provider_ref,o.point_reservation_id,o.user_id AS order_user_id,o.target_number_id,
           l.status AS lease_status,l.user_id AS lease_user_id,l.number_id AS lease_number_id,l.hold_until>clock_timestamp() AS lease_current,
-          n.upstream_account_id AS connection_id,u.auth_kind,u.account_status
+          n.upstream_account_id AS connection_id,n.source_missing,n.resource_status,u.auth_kind,u.account_status
         FROM ownline_sms_packs p
         JOIN orders o ON o.id=p.order_id
         JOIN ownline_leases l ON l.id=p.lease_id
@@ -253,6 +258,10 @@ export class OwnlineSmsPacks {
       }
       if (!pack.lease_current || !['ACTIVE', 'HELD'].includes(pack.lease_status)) {
         await this.fail(client, pack, account, 'LEASE_NOT_ACTIVE');
+        return 'FAILED';
+      }
+      if (pack.source_missing || !['ONLINE', 'LOCAL'].includes(pack.resource_status)) {
+        await this.fail(client, pack, account, 'NUMBER_UPSTREAM_UNAVAILABLE');
         return 'FAILED';
       }
       if (pack.auth_kind !== 'LOCAL' || pack.account_status !== 'ACTIVE' || account.status !== 'ACTIVE') {
@@ -299,7 +308,7 @@ export class OwnlineQuotaSweep implements OnApplicationBootstrap, OnModuleDestro
   constructor(private readonly environment: Environment, private readonly quota: OwnlineQuotaService) {}
 
   onApplicationBootstrap() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)) return;
     this.timer = setInterval(() => this.tick(), 60000);
     this.timer.unref();
     this.tick();
@@ -327,7 +336,7 @@ export class OwnlinePackSweep implements OnApplicationBootstrap, OnModuleDestroy
   constructor(private readonly environment: Environment, private readonly packs: OwnlineSmsPacks) {}
 
   onApplicationBootstrap() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)) return;
     this.timer = setInterval(() => this.tick(), 15000);
     this.timer.unref();
     this.tick();

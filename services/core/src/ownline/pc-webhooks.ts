@@ -1,11 +1,13 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import type { OwnlinePcWebhook } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
+import { pingCodeMmsAttachmentSchema, pingCodeMmsMediaTypeSchema } from '../providers/pingcode-adapter.js';
+import { OwnlineDelivery, deliverSafely } from './delivery.js';
 
 /** PinClode retries with the same event id; signatures older than this are rejected as replays. */
 const MAX_SKEW_SECONDS = 300;
@@ -39,16 +41,25 @@ export type WebhookReceipt = { accepted: true; duplicate?: true; test?: true; un
 /** Application webhook status lives in memory (single API process): it is a setup hint, not an audit record. */
 type AppWebhookStatus = { lastEventAt: Date | null; lastTestAt: Date | null; lastRejectedAt: Date | null; lastRejectedReason: string | null; lastUnmatchedAt: Date | null };
 
-/**
- * PinClode receive webhooks (sms.received / mms.received). Each agent PC account has its own signing secret, so every
- * connection gets its own callback path token. A verified push does not import the payload: it only schedules an
- * immediate Worker pull of that connection, keeping one ingestion path (dedup, delivery, quota, forwarding).
- */
+const mmsPayloadSchema = z.object({
+  messageId: z.string().regex(/^IN-[0-9a-f-]{36}$/i),
+  numberId: z.union([z.number().int().positive(), z.string().regex(/^[0-9]+$/)]).transform(v => String(v)),
+  from: z.string().min(1).max(200),
+  content: z.string().default(''),
+  mmsSubject: z.string().optional().default(''),
+  mediaType: pingCodeMmsMediaTypeSchema.optional().default('image_text'),
+  attachments: z.array(pingCodeMmsAttachmentSchema).optional().default([]),
+});
+
 @Injectable()
 export class OwnlinePcWebhooks {
   private readonly appStatus: AppWebhookStatus = { lastEventAt: null, lastTestAt: null, lastRejectedAt: null, lastRejectedReason: null, lastUnmatchedAt: null };
 
-  constructor(private readonly db: Database, private readonly environment: Environment) {}
+  constructor(
+    private readonly db: Database,
+    private readonly environment: Environment,
+    @Optional() private readonly delivery?: OwnlineDelivery,
+  ) {}
 
   private key(): Buffer {
     const raw = this.environment.values.OWNLINE_PC_WEBHOOK_KEY;
@@ -81,7 +92,7 @@ export class OwnlinePcWebhooks {
       w.last_rejected_at,w.last_rejected_reason,
       (SELECT max(e.received_at) FROM ownline_pc_webhook_events e WHERE e.connection_id=a.id AND NOT e.test) AS last_push_at
     FROM upstream_accounts a LEFT JOIN agents g ON g.id=a.agent_id LEFT JOIN ownline_pc_webhooks w ON w.connection_id=a.id
-    WHERE a.storefront_id='ownline' AND a.owner_kind='AGENT' AND a.provider='pingcode' AND NOT a.historical_only`;
+    WHERE a.storefront_id=current_setting('app.site_id') AND a.owner_kind='AGENT' AND a.provider='pingcode' AND NOT a.historical_only`;
   private view(row: ViewRow): OwnlinePcWebhook {
     return {
       connectionId: row.id, agentName: row.agent_name, subject: row.subject, authStatus: row.auth_status,
@@ -120,7 +131,7 @@ export class OwnlinePcWebhooks {
     });
   }
   private async requireConnection(client: PoolClient, connectionId: string) {
-    const { rowCount } = await client.query(`SELECT 1 FROM upstream_accounts WHERE id=$1 AND storefront_id='ownline'
+    const { rowCount } = await client.query(`SELECT 1 FROM upstream_accounts WHERE id=$1 AND storefront_id=current_setting('app.site_id')
       AND owner_kind='AGENT' AND provider='pingcode' AND NOT historical_only FOR UPDATE`, [connectionId]);
     if (!rowCount) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection not found');
   }
@@ -131,7 +142,7 @@ export class OwnlinePcWebhooks {
     if (user.authKind !== 'PINCLODE' || !user.agentId) throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
     const { rows: [row] } = await this.db.query<{ id: string }>(`SELECT a.id FROM upstream_accounts a
       JOIN agents g ON g.id=a.agent_id AND g.user_id=$1 AND g.status='ACTIVE'
-      WHERE a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider='pingcode' AND NOT a.historical_only
+      WHERE a.storefront_id=current_setting('app.site_id') AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider='pingcode' AND NOT a.historical_only
       ORDER BY a.created_at DESC,a.id LIMIT 1`, [user.id, user.agentId]);
     return row?.id ?? null;
   }
@@ -177,7 +188,7 @@ export class OwnlinePcWebhooks {
   async saveSecret(actorId: string, connectionId: string, secret: string) {
     const encrypted = this.encrypt(secret);
     await this.db.transaction(async client => {
-      const { rowCount } = await client.query(`SELECT 1 FROM upstream_accounts WHERE id=$1 AND storefront_id='ownline'
+      const { rowCount } = await client.query(`SELECT 1 FROM upstream_accounts WHERE id=$1 AND storefront_id=current_setting('app.site_id')
         AND owner_kind='AGENT' AND provider='pingcode' AND NOT historical_only FOR UPDATE`, [connectionId]);
       if (!rowCount) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection not found');
       await client.query(`INSERT INTO ownline_pc_webhooks(connection_id,route_token,secret_encrypted,created_by)
@@ -194,7 +205,7 @@ export class OwnlinePcWebhooks {
   async remove(actorId: string, connectionId: string) {
     await this.db.transaction(async client => {
       // Only OwnLine connections; historical ones may still be cleaned up.
-      const { rowCount } = await client.query(`SELECT 1 FROM upstream_accounts WHERE id=$1 AND storefront_id='ownline'
+      const { rowCount } = await client.query(`SELECT 1 FROM upstream_accounts WHERE id=$1 AND storefront_id=current_setting('app.site_id')
         AND provider='pingcode' FOR UPDATE`, [connectionId]);
       if (!rowCount) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'Connection not found');
       await client.query('DELETE FROM ownline_pc_webhooks WHERE connection_id=$1', [connectionId]);
@@ -249,8 +260,56 @@ export class OwnlinePcWebhooks {
 
   /** Pull these connections' messages now; the Worker scheduler runs every second. */
   private async wake(client: PoolClient, connectionIds: string[]) {
-    await client.query(`UPDATE upstream_accounts SET next_poll_at=now() WHERE id=ANY($1::uuid[]) AND storefront_id='ownline' AND status='ACTIVE'
+    await client.query(`UPDATE upstream_accounts SET next_poll_at=now() WHERE id=ANY($1::uuid[]) AND storefront_id=current_setting('app.site_id') AND status='ACTIVE'
       AND (next_poll_at IS NULL OR next_poll_at>now())`, [connectionIds]);
+  }
+
+  /**
+   * PinClode's `/api/app/v1/sms` list does not include MMS; inbound MMS arrives via `mms.received` webhook.
+   * On Duplex, project verified MMS directly through OwnlineDelivery so lease-period isolation stays identical to SMS.
+   */
+  private async ingestInboundMms(client: PoolClient, connectionIds: string[], envelope: Envelope) {
+    if (this.environment.siteId !== 'duplex') return null;
+    if (!this.delivery) throw new ApiFailure(503, 'MMS_DELIVERY_UNAVAILABLE', 'MMS delivery is unavailable');
+    const parsed = mmsPayloadSchema.safeParse(envelope.data);
+    const occurredAt = envelope.occurredAt;
+    if (!parsed.success || !occurredAt || !Number.isFinite(Date.parse(occurredAt))) {
+      throw new ApiFailure(400, 'WEBHOOK_BODY_INVALID', 'Invalid MMS payload');
+    }
+    const mms = parsed.data;
+    const { rows: [num] } = await client.query<{ id: string; connection_id: string; agent_id: string; phone_number: string; external_project_id: string | null }>(
+      `SELECT n.id, a.id AS connection_id, a.agent_id, n.phone_number, b.external_project_id
+        FROM provider_resource_bindings b
+        JOIN phone_numbers n ON n.id=b.number_id
+        JOIN upstream_accounts a ON a.id=n.upstream_account_id
+        WHERE b.provider='pingcode' AND b.external_number_id=$2 AND a.id=ANY($1::uuid[])
+          AND a.storefront_id='duplex' AND a.provider=b.provider AND a.owner_kind='AGENT'`,
+      [connectionIds, mms.numberId],
+    );
+    if (!num) throw new ApiFailure(503, 'MMS_BINDING_UNAVAILABLE', 'MMS number binding is unavailable');
+
+    const metadata = { subject: mms.mmsSubject, mediaType: mms.mediaType, attachments: mms.attachments };
+    const normalized = {
+      sender: mms.from, content: mms.content, occurredAt, phoneNumber: num.phone_number,
+      connectionId: num.connection_id, upstreamAccountId: num.connection_id, ownerAgentId: num.agent_id,
+    };
+    await client.query(`INSERT INTO provider_message_receipts(provider,external_message_id,external_number_id,external_project_id,
+        raw_payload,normalized_payload,upstream_account_id,connection_id,owner_agent_id,number_id,processing_status,ingested_at)
+      VALUES('pingcode',$1,$2,$7,'{}'::jsonb,$3::jsonb,$4,$4,$5,$6,'CONNECTION_IMPORTED',now())
+      ON CONFLICT(provider,external_message_id) DO NOTHING`,
+    [mms.messageId, mms.numberId, JSON.stringify(normalized), num.connection_id, num.agent_id, num.id, num.external_project_id]);
+    const { rowCount: owned } = await client.query(`SELECT 1 FROM provider_message_receipts
+      WHERE provider='pingcode' AND external_message_id=$1 AND connection_id=$2 AND number_id=$3
+        AND external_number_id=$4 AND processing_status='CONNECTION_IMPORTED' FOR UPDATE`,
+    [mms.messageId, num.connection_id, num.id, mms.numberId]);
+    if (!owned) throw new ApiFailure(409, 'MMS_RECEIPT_CONFLICT', 'MMS receipt belongs to a different binding');
+
+    const result = await deliverSafely(client, this.delivery, {
+      provider: 'pingcode', externalMessageId: mms.messageId, connectionId: num.connection_id,
+      numberId: num.id, occurredAt, sender: mms.from, body: mms.content, mms: metadata,
+    }, { requireDelivery: true });
+    if (!result) throw new ApiFailure(503, 'MMS_DELIVERY_UNAVAILABLE', 'MMS delivery failed');
+    return result;
   }
 
   /** Legacy per-account route: the path token selects the connection, its own stored secret authenticates the push. */
@@ -258,7 +317,7 @@ export class OwnlinePcWebhooks {
     // The route must belong to an OwnLine PinClode connection; anything else looks like a missing route.
     const { rows: [hook] } = await this.db.query<WebhookRow>(
       `SELECT w.* FROM ownline_pc_webhooks w JOIN upstream_accounts a ON a.id=w.connection_id
-        AND a.storefront_id='ownline' AND a.provider='pingcode'
+        AND a.storefront_id=current_setting('app.site_id') AND a.provider='pingcode'
         WHERE w.route_token=$1 AND w.enabled`, [token]);
     // Unknown tokens look exactly like a missing route.
     if (!hook) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
@@ -273,26 +332,31 @@ export class OwnlinePcWebhooks {
     try { secret = this.decrypt(hook.secret_encrypted); } catch { return reject('WEBHOOK_SECRET_UNREADABLE', 500); }
     const { envelope, test } = await this.verified(hook.connection_id, secret, rawBody, headers, reject);
 
-    return this.db.transaction(async client => {
+    const result = await this.db.transaction(async client => {
       const { rowCount: fresh } = await client.query(`INSERT INTO ownline_pc_webhook_events(connection_id,event_id,event,test)
         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [hook.connection_id, envelope.eventId, envelope.event, test]);
-      if (!fresh) return { accepted: true as const, duplicate: true as const };
+      const duplicate = !fresh;
+      if (duplicate && (test || envelope.event !== 'mms.received' || this.environment.siteId !== 'duplex')) {
+        return { receipt: { accepted: true, duplicate: true } as const, delivery: null };
+      }
       if (test) {
         await client.query('UPDATE ownline_pc_webhooks SET last_test_at=now() WHERE connection_id=$1', [hook.connection_id]);
-        return { accepted: true as const, test: true as const };
+        return { receipt: { accepted: true, test: true } as const, delivery: null };
       }
       await client.query('UPDATE ownline_pc_webhooks SET last_event_at=now() WHERE connection_id=$1', [hook.connection_id]);
-      console.log('PC webhook accepted', JSON.stringify({ connectionId: hook.connection_id, event: envelope.event, eventId: envelope.eventId }));
+      const delivery = envelope.event === 'mms.received' ? await this.ingestInboundMms(client, [hook.connection_id], envelope) : null;
       if (envelope.event === 'sms.received' || envelope.event === 'mms.received') await this.wake(client, [hook.connection_id]);
-      return { accepted: true as const };
+      const receipt: WebhookReceipt = duplicate ? { accepted: true, duplicate: true } : { accepted: true };
+      return { receipt, delivery };
     });
+    await result.delivery?.afterCommit?.();
+    if (!result.receipt.duplicate && !result.receipt.test) {
+      console.log('PC webhook accepted', { connectionId: hook.connection_id, event: envelope.event, eventId: envelope.eventId });
+    }
+    return result.receipt;
   }
 
-  /**
-   * Application-level route: one secret for the whole OwnLine application; data.subject (the SSO subject) selects the
-   * connection. Like the legacy route it only wakes a Worker pull. MMS bodies and attachments are not imported (the
-   * SMS list does not carry them); an MMS push still wakes the pull and is logged.
-   */
+  /** Application-level route: the signed subject scopes the connection candidates. */
   async receiveApp(rawBody: Buffer, headers: WebhookHeaders): Promise<WebhookReceipt> {
     const secret = this.environment.values.OWNLINE_PC_APP_WEBHOOK_SECRET;
     if (!secret) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
@@ -309,24 +373,32 @@ export class OwnlinePcWebhooks {
     const subject = envelope.data?.subject;
     if (!subject) return reject('WEBHOOK_BODY_INVALID', 400);
 
-    const { rows } = await this.db.query<{ id: string }>(`SELECT id FROM upstream_accounts WHERE storefront_id='ownline'
-      AND provider='pingcode' AND NOT historical_only AND subject=$1 ORDER BY created_at DESC,id`, [subject]);
-    // Not (or no longer) connected here: acknowledge so PinClode does not retry a push nobody can use.
+    const { rows } = await this.db.query<{ id: string }>(`SELECT id FROM upstream_accounts WHERE storefront_id=$2
+      AND provider='pingcode' AND NOT historical_only AND subject=$1 ORDER BY created_at DESC,id`, [subject, this.environment.siteId]);
     if (!rows.length) {
       this.appStatus.lastUnmatchedAt = new Date();
-      console.warn('PC app webhook without connection', JSON.stringify({ event: envelope.event, eventId: envelope.eventId }));
+      console.warn('PC app webhook without connection', { event: envelope.event, eventId: envelope.eventId });
+      if (this.environment.siteId === 'duplex' && envelope.event === 'mms.received') {
+        throw new ApiFailure(503, 'MMS_BINDING_UNAVAILABLE', 'MMS connection binding is unavailable');
+      }
       return { accepted: true, unmatched: true };
     }
     const ids = rows.map(row => row.id);
-    const receipt = await this.db.transaction(async client => {
+    const result = await this.db.transaction(async client => {
       const { rowCount: fresh } = await client.query(`INSERT INTO ownline_pc_webhook_events(connection_id,event_id,event,test)
         VALUES($1,$2,$3,false) ON CONFLICT DO NOTHING`, [ids[0], envelope.eventId, envelope.event]);
-      if (!fresh) return { accepted: true as const, duplicate: true as const };
+      const duplicate = !fresh;
+      if (duplicate && (envelope.event !== 'mms.received' || this.environment.siteId !== 'duplex')) {
+        return { receipt: { accepted: true, duplicate: true } as const, delivery: null };
+      }
+      const delivery = envelope.event === 'mms.received' ? await this.ingestInboundMms(client, ids, envelope) : null;
       await this.wake(client, ids);
-      return { accepted: true as const };
+      const receipt: WebhookReceipt = duplicate ? { accepted: true, duplicate: true } : { accepted: true };
+      return { receipt, delivery };
     });
+    await result.delivery?.afterCommit?.();
     this.appStatus.lastEventAt = new Date();
-    if (!receipt.duplicate) console.log('PC app webhook accepted', JSON.stringify({ connectionId: ids[0], event: envelope.event, eventId: envelope.eventId }));
-    return receipt;
+    if (!result.receipt.duplicate) console.log('PC app webhook accepted', JSON.stringify({ connectionId: ids[0], event: envelope.event, eventId: envelope.eventId }));
+    return result.receipt;
   }
 }

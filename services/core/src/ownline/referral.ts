@@ -10,6 +10,7 @@ import { lockPointAccount, type WalletClient } from '../points-wallet.js';
 import { decodeCursor, encodeCursor, isCursorTime, isCursorUuid, type SqlClient } from './commerce-common.js';
 import { grantInviteBonus } from './campaigns.js';
 import { creditBonus } from './funding.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 /**
  * Referral rewards (2026-11-18, docs/handoff/OWNLINE-REFERRAL-SPEC.md). Official-shop local buyers only, one level.
@@ -64,8 +65,9 @@ export async function lockReferralParticipants(client: WalletClient, buyerId: st
  */
 export async function recordReferralReward(client: WalletClient, environment: Environment, orderId: string,
   inviterId: string | null) {
+  const isDuplex = environment.siteId === 'duplex';
   // The launch campaign's one-off bonus for both sides is switched separately from the percentage rebate.
-  await grantInviteBonus(client, orderId, inviterId);
+  await grantInviteBonus(client, orderId, inviterId, isDuplex);
   const current = rule(environment);
   if (!current.enabled || !inviterId) return;
   const { rows: [row] } = await client.query<{ cash_points: number; invitee_id: string }>(
@@ -85,7 +87,7 @@ export async function recordReferralReward(client: WalletClient, environment: En
   // and leave the reward PENDING for the worker sweep. Both user rows are already locked in ascending order.
   await client.query('SAVEPOINT ownline_referral_credit');
   try {
-    await settleReward(client, reward.id, inviterId);
+    await settleReward(client, reward.id, inviterId, isDuplex);
     await client.query('RELEASE SAVEPOINT ownline_referral_credit');
   } catch (error) {
     await client.query('ROLLBACK TO SAVEPOINT ownline_referral_credit');
@@ -102,11 +104,17 @@ type RewardRow = { id: string; display_name: string | null; email: string; order
 export class OwnlineReferrals {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
+  private get isDuplex() { return this.environment.siteId === 'duplex'; }
+
   private disabled() { return new ApiFailure(404, 'REFERRAL_DISABLED', 'Referral rewards are not open'); }
 
   private async requireBuyer(userId: string) {
     if (!rule(this.environment).enabled) throw this.disabled();
-    const { rows: [user] } = await this.db.query<{ ok: boolean }>(`SELECT (auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL) AS ok
+    const teamClause = this.isDuplex
+      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id)'
+      : '';
+    const { rows: [user] } = await this.db.query<{ ok: boolean }>(`SELECT (auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL
+      AND account_status='ACTIVE'${teamClause}) AS ok
       FROM users WHERE id=$1`, [userId]);
     if (!user?.ok) throw new ApiFailure(403, 'SELF_SERVICE_REQUIRED', 'Referral is available to official buyer accounts only');
   }
@@ -188,13 +196,19 @@ export class OwnlineReferrals {
   async bind(inviteeId: string, code: string): Promise<boolean> {
     const current = rule(this.environment);
     if (!current.enabled || !CODE.test(code)) return false;
+    const inviterTeamClause = this.isDuplex
+      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=inviter.id)'
+      : '';
+    const inviteeTeamClause = this.isDuplex
+      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=invitee.id)'
+      : '';
     return this.db.transaction(async client => {
       // The same per-invitee lock as purchases, then both user rows in ascending order like a purchase.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline:referral:${inviteeId}`]);
       const { rows: [pair] } = await client.query<{ inviter_id: string }>(`SELECT c.user_id AS inviter_id
         FROM ownline_referral_codes c
         JOIN users inviter ON inviter.id=c.user_id AND inviter.auth_kind='LOCAL' AND inviter.role='USER'
-          AND inviter.shop_id IS NULL AND inviter.account_status='ACTIVE'
+          AND inviter.shop_id IS NULL AND inviter.account_status='ACTIVE'${inviterTeamClause}
         WHERE c.code=$2 AND c.user_id<>$1`, [inviteeId, code]);
       if (!pair) return false;
       const ids = [inviteeId, pair.inviter_id].sort();
@@ -203,8 +217,8 @@ export class OwnlineReferrals {
         SELECT invitee.id,inviter.id,CASE WHEN $3::int IS NULL THEN NULL ELSE now()+$3::int*interval '24 hours' END
           FROM ownline_referral_codes c
           JOIN users inviter ON inviter.id=c.user_id AND inviter.auth_kind='LOCAL' AND inviter.role='USER'
-            AND inviter.shop_id IS NULL AND inviter.account_status='ACTIVE'
-          JOIN users invitee ON invitee.id=$1 AND invitee.auth_kind='LOCAL' AND invitee.role='USER' AND invitee.shop_id IS NULL
+            AND inviter.shop_id IS NULL AND inviter.account_status='ACTIVE'${inviterTeamClause}
+          JOIN users invitee ON invitee.id=$1 AND invitee.auth_kind='LOCAL' AND invitee.role='USER' AND invitee.shop_id IS NULL${inviteeTeamClause}
           WHERE c.code=$2 AND invitee.id<>inviter.id
             AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.user_id=invitee.id)
         ON CONFLICT(invitee_id) DO NOTHING`, [inviteeId, code, current.rewardDays]);
@@ -237,18 +251,21 @@ export class OwnlineReferrals {
   }
 
   private async settleOne(rewardId: string, inviterId: string): Promise<'granted' | 'revoked' | 'deferred' | null> {
-    return this.db.transaction(client => settleReward(client, rewardId, inviterId));
+    return this.db.transaction(client => settleReward(client, rewardId, inviterId, this.isDuplex));
   }
 }
 
 /** Grants, revokes or defers one PENDING reward inside the caller's transaction. */
-async function settleReward(client: WalletClient, rewardId: string, inviterId: string): Promise<'granted' | 'revoked' | 'deferred' | null> {
+async function settleReward(client: WalletClient, rewardId: string, inviterId: string, isDuplex = false): Promise<'granted' | 'revoked' | 'deferred' | null> {
   // Same lock order as purchases: user, then point account, then the reward row.
   const account = await lockPointAccount(client, inviterId, true);
+  const inviterTeamClause = isDuplex
+    ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=inviter.id)'
+    : '';
   const { rows: [reward] } = await client.query<{ id: string; points: number; status: string; order_ok: boolean;
     inviter_ok: boolean; display_name: string | null; email: string }>(`SELECT w.id,w.points,w.status,
       (o.fulfillment_status='COMPLETED' AND f.released_at IS NULL) AS order_ok,
-      (inviter.account_status='ACTIVE' AND inviter.shop_id IS NULL) AS inviter_ok,u.display_name,u.email
+      (inviter.account_status='ACTIVE' AND inviter.shop_id IS NULL${inviterTeamClause}) AS inviter_ok,u.display_name,u.email
     FROM ownline_referral_rewards w JOIN orders o ON o.id=w.order_id
     JOIN ownline_order_funding f ON f.order_id=w.order_id
     JOIN users inviter ON inviter.id=w.inviter_id JOIN users u ON u.id=w.invitee_id
@@ -277,7 +294,7 @@ export class OwnlineReferralSweep implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   constructor(private readonly environment: Environment, private readonly referrals: OwnlineReferrals) {}
   onModuleInit() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline' || !this.environment.values.OWNLINE_REFERRAL_ENABLED) return;
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId) || !this.environment.values.OWNLINE_REFERRAL_ENABLED) return;
     this.timer = setInterval(() => void this.referrals.settleDue().catch(error => console.error('OwnLine referral sweep failed', {
       type: error instanceof Error ? error.name : 'unknown',
     })), 60_000);

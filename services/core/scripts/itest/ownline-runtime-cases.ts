@@ -5,16 +5,18 @@ import { ownlineResponses } from '@linepool/contracts/ownline';
 import type { Database } from '../../src/database.js';
 import type { Environment } from '../../src/environment.js';
 import { openOwnlineTestServer, ownlineFetch } from './ownline-test-server.js';
+import { familyContext } from './family-context.js';
 import { PcHttpFailure, PcHttpSnapshotFailure } from '../../src/pc/http-provider.js';
 import type { ConnectionRow, MockSnapshotProgress, PcResource } from '../../src/pc/model.js';
 import { PcWorker } from '../../src/pc/worker.js';
 import { claimPollCandidate } from '../../src/pc/worker-scope.js';
 import { OwnlineAgentInventory } from '../../src/ownline/agent-inventory.js';
 
-/** Real HTTP routes on the same disposable OwnLine database; no sandbox or outbound provider is involved. */
+/** Real HTTP routes on the generated family database; providers remain local and mocked. */
 export async function runOwnlineRuntimeTests(db: Database, environment: Environment) {
+  const family = familyContext(environment);
   const server = await openOwnlineTestServer(db, environment, {
-    admin: 'admin@ownline.local', buyer: 'buyer@ownline.local', agent: 'official@ownline.local',
+    admin: family.accountEmail('admin'), buyer: family.accountEmail('buyer'), agent: family.accountEmail('official'),
   });
   const adminCookie = server.cookies['admin']!;
   try {
@@ -32,7 +34,7 @@ export async function runOwnlineRuntimeTests(db: Database, environment: Environm
       assert.equal((await ownlineFetch(server.base, '/admin/session', adminCookie, environment.values.WEB_ORIGIN)).status, 200);
     });
     await test('OWHTTP5 a stale tab naming another account gets SESSION_CHANGED instead of the current account data', async () => {
-      const { rows: [buyer] } = await db.query<{ id: string }>("SELECT id FROM users WHERE email='buyer@ownline.local'");
+      const { rows: [buyer] } = await db.query<{ id: string }>('SELECT id FROM users WHERE email=$1', [family.accountEmail('buyer')]);
       const call = (expect?: string) => fetch(`${server.base}/ownline/leases`, { headers: {
         Cookie: server.cookies.buyer!, Origin: environment.values.WEB_ORIGIN, Accept: 'application/json',
         ...(expect === undefined ? {} : { 'X-Ownline-Expect-User': expect }) } });
@@ -49,7 +51,7 @@ export async function runOwnlineRuntimeTests(db: Database, environment: Environm
       const { rows: [after] } = await db.query<{ display_name: string }>('SELECT display_name FROM users WHERE id=$1', [buyer!.id]);
       assert.notEqual(after!.display_name, 'Stale tab must not rename');
     });
-    await test('OWHTTP2 all registered outbound SMS surfaces are absent on OwnLine', async () => {
+    await test(`${family.fixtureName} HTTP all registered outbound SMS surfaces are absent`, async () => {
       const lease = randomUUID();
       for (const path of [`once/leases/${lease}/outbound`, `once/leases/${lease}/chat/demo/send`,
         `ownline/leases/${lease}/outbound`, 'pc/send']) {
@@ -64,16 +66,32 @@ export async function runOwnlineRuntimeTests(db: Database, environment: Environm
       });
       assert.ok([400, 409].includes(capability.status));
       const { rows: [connection] } = await db.query<{ capabilities: string[]; enabled_capabilities: string[] }>(
-        "SELECT capabilities,enabled_capabilities FROM upstream_accounts WHERE storefront_id='ownline' AND external_account_id='mock-ownline-official'");
+        'SELECT capabilities,enabled_capabilities FROM upstream_accounts WHERE storefront_id=$1 AND external_account_id=$2',
+        [family.storefrontId, family.externalAccountId('official')]);
       assert.ok(connection && !connection.capabilities.includes('SEND_SMS') && !connection.enabled_capabilities.includes('SEND_SMS'));
     });
-    await test('OWHTTP3 the existing nickname form updates only the signed-in OwnLine account', async () => {
+    if (environment.siteId === 'duplex') {
+      await test('Duplex HTTP keeps every SMS send surface absent', async () => {
+        const lease = randomUUID();
+        for (const path of [`once/leases/${lease}/outbound`, `once/leases/${lease}/chat/demo/send`,
+          `ownline/leases/${lease}/outbound`, `ownline/leases/${lease}/chat/demo/send`,
+          `duplex/leases/${lease}/outbound`, `duplex/leases/${lease}/chat/demo/send`, 'pc/send']) {
+          const response = await ownlineFetch(server.base, `/${path}`, adminCookie, environment.values.WEB_ORIGIN, {
+            method: 'POST', idempotencyKey: randomUUID(),
+            body: { recipient: '+12135550100', body: 'Receive-only boundary check' },
+          });
+          assert.equal(response.status, 404, `Duplex outbound path ${path} must not exist`);
+        }
+      });
+    }
+    await test(`${family.fixtureName} HTTP nickname form updates only the signed-in account`, async () => {
+      const displayName = `${family.fixtureName} 集成买家`;
       const response = await ownlineFetch(server.base, '/account/profile', server.cookies.buyer!, environment.values.WEB_ORIGIN, {
-        method: 'PATCH', body: { displayName: 'OwnLine 集成买家' },
+        method: 'PATCH', body: { displayName },
       });
       assert.equal(response.status, 200);
-      const { rows: [buyer] } = await db.query<{ display_name: string }>("SELECT display_name FROM users WHERE email='buyer@ownline.local'");
-      assert.equal(buyer?.display_name, 'OwnLine 集成买家');
+      const { rows: [buyer] } = await db.query<{ display_name: string }>('SELECT display_name FROM users WHERE email=$1', [family.accountEmail('buyer')]);
+      assert.equal(buyer?.display_name, displayName);
       const forbidden = await ownlineFetch(server.base, '/account/profile', server.cookies.buyer!, environment.values.WEB_ORIGIN, {
         method: 'PATCH', body: { displayName: 'Other account', userId: randomUUID() },
       });

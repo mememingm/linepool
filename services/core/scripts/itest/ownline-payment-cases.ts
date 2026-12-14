@@ -6,6 +6,7 @@ import { Environment, validateDeployment, type DeploymentValidationValues } from
 import { MockPayssionProvider, RealPayssionProvider } from '../../src/payment/payssion.js';
 import { ApiFailure } from '../../src/http.js';
 import { openOwnlineTestServer, ownlineHostFetch } from './ownline-test-server.js';
+import { familyContext, type FamilyContext } from './family-context.js';
 
 type ApiBody = { data?: Record<string, unknown>; error?: { code?: string; message?: string } };
 type BuyerFixture = { id: string; email: string };
@@ -56,9 +57,9 @@ function signedNotification(apiKey: string, secretKey: string, fields: {
   ]) });
 }
 
-async function createBuyer(db: Database, label: string, shopId: string | null = null): Promise<BuyerFixture> {
+async function createBuyer(db: Database, family: FamilyContext, label: string, shopId: string | null = null): Promise<BuyerFixture> {
   const id = randomUUID();
-  const email = `ownline-payment-${id}@example.invalid`;
+  const email = `${family.site}-payment-${id}@example.invalid`;
   await db.transaction(async client => {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,role,account_status,auth_kind,shop_id)
       VALUES($1,$2,'itest-no-login',$3,'USER','ACTIVE','LOCAL',$4)`, [id, email, `Payment ${label}`, shopId]);
@@ -68,29 +69,30 @@ async function createBuyer(db: Database, label: string, shopId: string | null = 
 }
 
 async function createAgentShop(db: Database, environment: Environment) {
+  const family = familyContext(environment);
   const agentUserId = randomUUID();
   const agentId = randomUUID();
   const connectionId = randomUUID();
   const shopId = randomUUID();
   const suffix = randomUUID();
-  const applicationId = environment.values.PC_APPLICATION_ID;
-  const issuer = environment.values.PC_ISSUER;
-  const subject = `itest-ownline-payment-${suffix}`;
+  const applicationId = family.applicationId;
+  const issuer = family.issuer;
+  const subject = `itest-${family.site}-payment-${suffix}`;
   const hostname = `shop-${suffix.replaceAll('-', '')}.itest.invalid`;
   await db.transaction(async client => {
     await client.query(`INSERT INTO users(id,email,password_hash,display_name,role,account_status,auth_kind)
       VALUES($1,$2,'itest-no-login','Payment fixture agent','USER','ACTIVE','PINCLODE')`,
-    [agentUserId, `${agentUserId}@pinclode.invalid`]);
+    [agentUserId, `${family.site}-${agentUserId}@pinclode.invalid`]);
     await client.query('INSERT INTO agents(id,user_id,name,level) VALUES($1,$2,$3,1)', [agentId, agentUserId, `Payment fixture ${suffix}`]);
     await client.query(`INSERT INTO pc_agent_identities(site_id,application_id,issuer,subject,user_id,agent_id)
-      VALUES('ownline',$1,$2,$3,$4,$5)`, [applicationId, issuer, subject, agentUserId, agentId]);
+      VALUES($1,$2,$3,$4,$5,$6)`, [family.site, applicationId, issuer, subject, agentUserId, agentId]);
     await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,status,owner_kind,historical_only,
         agent_id,application_id,issuer,subject,auth_status,capabilities,enabled_capabilities,access_token,refresh_token,access_expires_at,refresh_expires_at)
-      VALUES($1,$2,$3,'ownline','ACTIVE','AGENT',false,$4,$5,$6,$7,'ACTIVE',ARRAY['NUMBER_LEASE'],ARRAY['NUMBER_LEASE'],
+      VALUES($1,$2,$3,$4,'ACTIVE','AGENT',false,$5,$6,$7,$8,'ACTIVE',ARRAY['NUMBER_LEASE'],ARRAY['NUMBER_LEASE'],
         'itest-access','itest-refresh',now()+interval '1 hour',now()+interval '7 days')`,
-    [connectionId, environment.pcProvider, `itest-ownline-payment-${suffix}`, agentId, applicationId, issuer, subject]);
+    [connectionId, environment.pcProvider, `itest-${family.site}-payment-${suffix}`, family.storefrontId, agentId, applicationId, issuer, subject]);
     await client.query(`INSERT INTO shops(id,site_id,kind,agent_id,connection_id,created_by)
-      VALUES($1,'ownline','AGENT',$2,$3,$4)`, [shopId, agentId, connectionId, agentUserId]);
+      VALUES($1,$2,'AGENT',$3,$4,$5)`, [shopId, family.site, agentId, connectionId, agentUserId]);
     await client.query(`INSERT INTO ownline_shop_domains(shop_id,hostname,status,is_primary,verification_token_hash,created_by,verified_at,activated_at)
       VALUES($1,$2,'ACTIVE',true,'itest-domain-token',$3,now(),now())`, [shopId, hostname, agentUserId]);
   });
@@ -127,7 +129,7 @@ async function callApi(base: string, path: string, options: RequestOptions = {})
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.cookie) headers.cookie = options.cookie;
   if (options.host) headers.host = options.host;
-  if (options.origin !== null) headers.origin = options.origin ?? 'http://127.0.0.1:5198';
+  if (options.origin !== undefined && options.origin !== null) headers.origin = options.origin;
   let body: string | undefined;
   if (options.rawBody !== undefined) {
     body = options.rawBody;
@@ -278,11 +280,11 @@ async function testPayssionHttpProtocol() {
   });
 }
 
-async function testProductionValidation() {
+async function testProductionValidation(site: FamilyContext['site']) {
   await test('OP2 production deployment requires HTTPS Payssion URLs and nonempty payment identifiers', () => {
     const base = {
       NODE_ENV: 'production' as const,
-      SITE_ID: 'ownline' as const,
+      SITE_ID: site,
       PROCESS_ROLE: 'api' as const,
       PC_MODE: 'real' as const,
       LOCAL_SANDBOX: false,
@@ -326,28 +328,29 @@ async function testProductionValidation() {
   });
 }
 
-/** OwnLine payment scenarios run against the disposable OwnLine _itest database and the real HTTP runtime. */
+/** Lease-family payment scenarios run on the generated local integration database and HTTP runtime. */
 export async function runOwnlinePaymentTests(db: Database, environment: Environment): Promise<void> {
+  const family = familyContext(environment);
   await testPayssionHttpProtocol();
-  await testProductionValidation();
-
-  const admin = await db.query<{ id: string }>(`SELECT id FROM users WHERE email='admin@ownline.local' AND role='ADMIN' AND account_status='ACTIVE'`);
-  assert.ok(admin.rows[0], 'The seeded OwnLine administrator exists');
-  const officialBuyer = await createBuyer(db, 'official');
-  const restrictedBuyer = await createBuyer(db, 'restricted');
+  await testProductionValidation(family.site);
+  const admin = await db.query<{ id: string }>('SELECT id FROM users WHERE email=$1 AND role=\'ADMIN\' AND account_status=\'ACTIVE\'',
+    [family.accountEmail('admin')]);
+  assert.ok(admin.rows[0], `The seeded ${family.fixtureName} administrator exists`);
+  const officialBuyer = await createBuyer(db, family, 'official');
+  const restrictedBuyer = await createBuyer(db, family, 'restricted');
   const agentShop = await createAgentShop(db, environment);
-  const proxyBuyer = await createBuyer(db, 'proxy', agentShop.shopId);
+  const proxyBuyer = await createBuyer(db, family, 'proxy', agentShop.shopId);
   const previousSettings = await db.query<{ rules: unknown; version: number; updated_at: Date; updated_by: string | null }>(
-    `SELECT rules,version,updated_at,updated_by FROM recharge_settings WHERE storefront_id='ownline'`);
+    'SELECT rules,version,updated_at,updated_by FROM recharge_settings WHERE storefront_id=$1', [family.storefrontId]);
   let server: OwnlineTestServer | undefined;
   try {
-    // Keep the OFF state scoped to the disposable OwnLine settings row; LinePool settings are not touched.
-    await db.query(`DELETE FROM recharge_settings WHERE storefront_id='ownline'`);
+    // Keep the OFF state scoped to this disposable lease-family settings row.
+    await db.query('DELETE FROM recharge_settings WHERE storefront_id=$1', [family.storefrontId]);
     server = await openOwnlineTestServer(db, environment, {
       buyer: officialBuyer.email,
       restricted: restrictedBuyer.email,
       proxy: proxyBuyer.email,
-      admin: 'admin@ownline.local',
+      admin: family.accountEmail('admin'),
     });
     const origin = environment.values.WEB_ORIGIN;
     const buyerCookie = server.cookies.buyer!;
@@ -372,9 +375,9 @@ export async function runOwnlinePaymentTests(db: Database, environment: Environm
     });
 
     await db.query(`INSERT INTO recharge_settings(storefront_id,rules,version,updated_by)
-      VALUES('ownline',$1::jsonb,1,$2)
+      VALUES($1,$2::jsonb,1,$3)
       ON CONFLICT(storefront_id) DO UPDATE SET rules=excluded.rules,version=recharge_settings.version+1,
-        updated_by=excluded.updated_by,updated_at=now()`, [JSON.stringify(RECHARGE_RULES), admin.rows[0]!.id]);
+        updated_by=excluded.updated_by,updated_at=now()`, [family.storefrontId, JSON.stringify(RECHARGE_RULES), admin.rows[0]!.id]);
 
     await test('OP4 C1 completed single payment credits the buyer once and appears in recharge records', async () => {
       const before = await pointBalance(db, officialBuyer.id);
@@ -537,10 +540,10 @@ export async function runOwnlinePaymentTests(db: Database, environment: Environm
     await server?.close();
     if (previousSettings.rows[0]) {
       const prior = previousSettings.rows[0];
-      await db.query(`UPDATE recharge_settings SET rules=$1::jsonb,version=$2,updated_at=$3,updated_by=$4 WHERE storefront_id='ownline'`,
-        [JSON.stringify(prior.rules), prior.version, prior.updated_at, prior.updated_by]);
+      await db.query(`UPDATE recharge_settings SET rules=$1::jsonb,version=$2,updated_at=$3,updated_by=$4 WHERE storefront_id=$5`,
+        [JSON.stringify(prior.rules), prior.version, prior.updated_at, prior.updated_by, family.storefrontId]);
     } else {
-      await db.query(`DELETE FROM recharge_settings WHERE storefront_id='ownline'`);
+      await db.query('DELETE FROM recharge_settings WHERE storefront_id=$1', [family.storefrontId]);
     }
   }
 }

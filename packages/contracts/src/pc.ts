@@ -3,20 +3,22 @@ import { uuidSchema, timestampSchema, paginationQuerySchema, regionIdSchema, ser
 import { shopDeliveryOutcomeSchema } from './admin.js';
 
 export const pcCapabilitySchema = z.enum(['SMS_CODE', 'NUMBER_LEASE', 'SEND_SMS']);
+export const pcConnectionIssueKindSchema = z.enum(['SOURCE_MISSING', 'SOURCE_UNAVAILABLE', 'RESOURCE_EXPIRED', 'ACCOUNT_CONFLICT']);
+export type PcConnectionIssueKind = z.infer<typeof pcConnectionIssueKindSchema>;
 export const pcConnectionIssueSchema = z.object({
+  connectionId: uuidSchema.optional(),
   numberId: uuidSchema,
   phoneNumber: z.string(),
-  kind: z.string(),
+  kind: z.union([pcConnectionIssueKindSchema, z.string()]),
   firstSeenAt: timestampSchema,
   lastSeenAt: timestampSchema,
-  details: z.unknown().nullable(),
-  leaseStatus: z.string().nullable(),
+  details: z.unknown().nullable().optional(),
+  leaseStatus: z.string().nullable().optional(),
 });
 export type PcConnectionIssue = z.infer<typeof pcConnectionIssueSchema>;
-
 export const pcConnectionSchema = z.object({
   id: uuidSchema, ownerKind: z.enum(['SELF_SERVICE', 'AGENT']), agentId: uuidSchema.nullable(),
-  externalAccountId: z.string(), siteId: z.enum(['linepool', 'once', 'ownline']),
+  externalAccountId: z.string(), siteId: z.enum(['linepool', 'once', 'ownline', 'duplex']),
   status: z.enum(['ACTIVE', 'UNAUTHORIZED', 'REFRESHING', 'UNKNOWN', 'REAUTH_REQUIRED']),
   capabilities: z.array(pcCapabilitySchema), enabledCapabilities: z.array(pcCapabilitySchema),
   accessExpiresAt: timestampSchema.nullable(), refreshExpiresAt: timestampSchema.nullable(),
@@ -27,11 +29,11 @@ export const pcConnectionSchema = z.object({
   pollingPauseReason: z.string().nullable().optional(),
   /** Admin list only: the agent's display name, so the operator never has to read a UUID. */
   agentName: z.string().nullable().optional(),
-  /** Admin list only (OwnLine): the shop backed by this connection, when one exists. */
+  /** Admin list only (lease-family): the shop backed by this connection, when one exists. */
   shopId: uuidSchema.nullable().optional(),
   shopName: z.string().nullable().optional(),
   shopKind: z.enum(['OFFICIAL', 'AGENT']).nullable().optional(),
-  /** Admin list only: unresolved upstream drift / conflict issues on this connection. */
+  /** Admin list only: unresolved upstream resource/drift issues (SOURCE_MISSING, ACCOUNT_CONFLICT, etc.). */
   openIssueCount: z.number().int().nonnegative().optional(),
   openIssues: z.array(pcConnectionIssueSchema).optional(),
 });
@@ -55,13 +57,24 @@ export const pcNumberSummarySchema = z.object({
 export const pcSessionQuerySchema = z.object({
   includeNumbers: z.enum(['true', 'false']).optional(),
 });
+export const pcMessageAttachmentSchema = z.object({
+  mediaId: z.string(),
+  fileName: z.string(),
+  contentType: z.string(),
+  bytes: z.number().int().nonnegative(),
+});
 export const pcMessageSchema = z.object({
   id: z.string(), numberId: uuidSchema, phoneNumber: z.string(), sender: z.string(), body: z.string(),
   verificationCode: z.string().nullable(), receivedAt: timestampSchema, isRead: z.boolean(),
   /** Where the shop delivery pipeline sent this message, or null when no shop processed it. */
   deliveryOutcome: z.union([shopDeliveryOutcomeSchema, z.enum(['RETRYING', 'FAILED'])]).nullable(),
-  /** OwnLine only: current owner's public user number (U100053) while leased or held; null when unrented. */
+  /** Lease-family only: current owner's public user number (U100053) while leased or held; null when unrented. */
   ownerPublicNo: z.string().nullable().optional(),
+  /** Optional MMS metadata (NoonPing inbound MMS). */
+  messageKind: z.enum(['SMS', 'MMS']).optional(),
+  mmsSubject: z.string().nullable().optional(),
+  mediaType: z.string().nullable().optional(),
+  attachments: z.array(pcMessageAttachmentSchema).optional(),
 });
 export const pcSessionSchema = z.object({
   connection: pcConnectionSchema.nullable(), numbers: z.array(pcNumberSchema), plans: z.array(pcPlanSchema),
@@ -70,7 +83,10 @@ export const pcSessionSchema = z.object({
   /** Aggregate counts for the connection's numbers; always present so callers can skip loading full `numbers`. */
   numberSummary: pcNumberSummarySchema.optional(),
 });
-export const pcAuthStartInputSchema = z.strictObject({ purpose: z.enum(['AGENT_LOGIN', 'REAUTHORIZE', 'SELF_SERVICE']) });
+export const pcAuthStartInputSchema = z.strictObject({
+  purpose: z.enum(['AGENT_LOGIN', 'ADMIN_LOGIN', 'REAUTHORIZE', 'SELF_SERVICE']),
+  returnTo: z.enum(['/admin', '/agent']).optional(),
+});
 export const pcAuthStartSchema = z.object({ authorizeUrl: z.string().url() });
 /** Admin-only: clear the scan cursor while keeping the completed time boundary. */
 export const pcMessageCheckpointResetInputSchema = z.strictObject({ reason: z.string().trim().min(1).max(200) });
@@ -85,7 +101,8 @@ export const pcMessagesQuerySchema = paginationQuerySchema.extend({
 });
 export const pcReadInputSchema = z.strictObject({ ids: z.array(z.string().min(1).max(200)).min(1).max(100) });
 export const pcWaitInputSchema = z.strictObject({
-  numberId: uuidSchema.nullable(), waiting: z.boolean(),
+  numberId: uuidSchema.nullable(),
+  waiting: z.boolean(),
   /** When stopping: only end the wait whose deadline the caller saw, not a newer wait for the same session. */
   expectedWaitingUntil: timestampSchema.nullable().optional(),
 });

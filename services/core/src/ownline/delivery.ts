@@ -3,6 +3,7 @@ import type { PoolClient } from 'pg';
 import { matchOwnlineCode } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { safeErrorDetails } from '../error-summary.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { track } from './commerce-analytics.js';
@@ -10,6 +11,12 @@ import { lockOwnlineNumber } from './commerce-common.js';
 import { enqueueOwnlineForwardJobs } from './forwarding.js';
 import { matchOtpMessage } from './otp.js';
 import { enqueueHeroSmsPush } from './herosms.js';
+import { DuplexCopilotService } from '../duplex/copilot/service.js';
+export type OwnlineMmsMetadata = {
+  subject: string;
+  mediaType: 'image_text' | 'audio' | 'video';
+  attachments: Array<{ mediaId: string; fileName: string; contentType: string; bytes: number; downloadPath?: string }>;
+};
 export type OwnlineDeliveryInput = {
   provider: string;
   externalMessageId: string;
@@ -18,6 +25,7 @@ export type OwnlineDeliveryInput = {
   occurredAt: string | Date;
   sender: string;
   body: string;
+  mms?: OwnlineMmsMetadata | null;
 };
 export type OwnlineDeliveryOutcome = 'DELIVERED' | 'NO_LEASE';
 export type OwnlineDeliveryResult = {
@@ -56,7 +64,7 @@ async function recordAttempt(client: PoolClient, input: Pick<OwnlineDeliveryInpu
  * Retry state lives in ownline_delivery_attempts; the receipt and its delivery fact stay independent.
  */
 export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDelivery, 'deliver'>,
-  input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
+  input: OwnlineDeliveryInput, { requireDelivery = false } = {}): Promise<OwnlineDeliveryResult | null> {
   await client.query('SAVEPOINT ownline_delivery');
   try {
     const result = await delivery.deliver(client, input);
@@ -83,6 +91,7 @@ export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDe
   } catch (error) {
     await client.query('ROLLBACK TO SAVEPOINT ownline_delivery');
     await client.query('RELEASE SAVEPOINT ownline_delivery');
+    if (requireDelivery) throw error;
     const summary = errorSummary(error);
     await client.query('SAVEPOINT ownline_delivery_attempt');
     try {
@@ -110,19 +119,23 @@ export async function deliverSafely(client: PoolClient, delivery: Pick<OwnlineDe
  */
 @Injectable()
 export class OwnlineDelivery {
-  constructor(private readonly environment: Environment, @Optional() private readonly analytics?: OwnlineAnalytics) {}
+  constructor(
+    private readonly environment: Environment,
+    @Optional() private readonly analytics?: OwnlineAnalytics,
+    @Optional() private readonly copilot?: DuplexCopilotService,
+  ) {}
   async deliver(client: PoolClient, input: OwnlineDeliveryInput): Promise<OwnlineDeliveryResult | null> {
-    if (this.environment.siteId !== 'ownline') return null;
+    if (!isLeaseFamily(this.environment.siteId)) return null;
     const occurredAt = input.occurredAt;
     const occurredAtMs = typeof occurredAt === 'string' ? Date.parse(occurredAt) : occurredAt.getTime();
     if (!Number.isFinite(occurredAtMs)) throw new Error('OwnLine delivery occurrence time is invalid');
     const { rowCount: owned } = await client.query(`SELECT 1 FROM phone_numbers n
-      JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='ownline'
-      WHERE n.id=$1 AND n.upstream_account_id=$2`, [input.numberId, input.connectionId]);
+      JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id=$3
+      WHERE n.id=$1 AND n.upstream_account_id=$2`, [input.numberId, input.connectionId, this.environment.siteId]);
     if (!owned) throw new Error('OwnLine delivery number does not belong to the connection');
 
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
-      [`ownline-delivery:${input.provider}:${input.externalMessageId}`]);
+      [`${this.environment.siteId}-delivery:${input.provider}:${input.externalMessageId}`]);
     const existing = await this.existing(client, input);
     if (existing) return existing;
 
@@ -144,6 +157,7 @@ export class OwnlineDelivery {
       JOIN orders o ON o.id=l.initial_order_id
       LEFT JOIN shops s ON s.id=l.shop_id
       WHERE p.number_id=$1
+        AND (l.released_at IS NULL OR $2::timestamptz<l.released_at)
         AND (
           (p.starts_at<=$2::timestamptz AND $2::timestamptz<p.ends_at)
           OR (
@@ -171,12 +185,21 @@ export class OwnlineDelivery {
         )
       ORDER BY (p.starts_at<=$2::timestamptz) DESC, p.starts_at DESC LIMIT 1`, [input.numberId, occurredAt, wholeSecond]);
     const code = matchOwnlineCode(input.body)?.code ?? null;
-    const { rows: [inserted] } = await client.query<{ id: string }>(`INSERT INTO ownline_messages
-      (provider,external_message_id,number_id,sender,body,code,received_at)
-      VALUES($1,$2,$3,$4,$5,$6,$7)
-      ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
-    [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
-      code, occurredAt]);
+    const isDuplexMms = this.environment.siteId === 'duplex' && Boolean(input.mms);
+    const { rows: [inserted] } = isDuplexMms
+      ? await client.query<{ id: string }>(`INSERT INTO ownline_messages
+          (provider,external_message_id,number_id,sender,body,code,received_at,message_kind,mms_subject,media_type,attachments)
+          VALUES($1,$2,$3,$4,$5,$6,$7,'MMS',$8,$9,$10::jsonb)
+          ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
+        [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
+          code, occurredAt,
+          input.mms!.subject || null, input.mms!.mediaType, JSON.stringify(input.mms!.attachments)])
+      : await client.query<{ id: string }>(`INSERT INTO ownline_messages
+          (provider,external_message_id,number_id,sender,body,code,received_at)
+          VALUES($1,$2,$3,$4,$5,$6,$7)
+          ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
+        [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
+          code, occurredAt]);
     const messageId = inserted?.id ?? (await client.query<{ id: string }>(
       'SELECT id FROM ownline_messages WHERE provider=$1 AND external_message_id=$2',
       [input.provider, input.externalMessageId])).rows[0]?.id;
@@ -193,11 +216,18 @@ export class OwnlineDelivery {
       (provider,external_message_id,number_id,outcome,lease_id,message_id,occurred_at)
       VALUES($1,$2,$3,$4,$5,$6,$7)`,
     [input.provider, input.externalMessageId, input.numberId, outcome, period?.lease_id ?? null, messageId, deliveryOccurredAt]);
-    const afterCommit = period?.official && period.first_delivery
+    const trackFirstSms = period?.official && period.first_delivery
       ? () => track(this.analytics, 'first_sms', period.user_id, {
         seconds: Math.max(0, Math.round((occurredAtMs - period.started_at.getTime()) / 1000)), trial: period.trial,
         has_code: code !== null,
       }, { key: period.lease_id, origin: { event: ['rent_success', 'trial_claim'], key: period.initial_order_id } })
+      : undefined;
+    // Privacy policy (NoonPingLegal.tsx) promises AI Copilot runs only when explicitly triggered or opted in
+    // by the user. Do NOT silently transmit inbound SMS to an external LLM until per-user opt-in is persisted.
+    const afterCommit = trackFirstSms
+      ? async () => {
+        await trackFirstSms();
+      }
       : undefined;
     return {
       outcome, leaseId: period?.lease_id ?? null, messageId, afterCommit,
@@ -235,7 +265,7 @@ export async function findOwnlineDeliveryCandidates(client: Pick<PoolClient, 'qu
         c.normalized_payload->>'sender' AS sender,c.normalized_payload->>'content' AS body,
         c.normalized_payload->>'occurredAt' AS occurred_at
       FROM provider_message_receipts c
-      JOIN upstream_accounts a ON a.id=c.connection_id AND a.storefront_id='ownline' AND a.provider=c.provider
+      JOIN upstream_accounts a ON a.id=c.connection_id AND a.storefront_id=current_setting('app.site_id') AND a.provider=c.provider
       WHERE c.provider IN ('pingcode','pingcode-mock') AND c.processing_status='CONNECTION_IMPORTED'
         AND c.connection_id IS NOT NULL AND c.number_id IS NOT NULL
         AND c.normalized_payload IS NOT NULL AND c.ingested_at IS NOT NULL
@@ -307,7 +337,8 @@ export class OwnlineDeliverySweep implements OnApplicationBootstrap, OnModuleDes
     private readonly delivery: OwnlineDelivery) {}
 
   onApplicationBootstrap() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline') return;
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)) return;
+    // Reuse the established family sweep bound; each site's receipt data remains isolated in its own database.
     const since = this.environment.values.OWNLINE_DELIVERY_SINCE;
     if (!since) {
       console.warn('OWNLINE_DELIVERY_SINCE is not set; OwnLine delivery sweep is disabled');

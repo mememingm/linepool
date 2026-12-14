@@ -5,22 +5,23 @@ import type { OwnlineAppAnalyticsBatch, OwnlineWebAnalyticsEvent } from '@linepo
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { Authentication } from '../authentication.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { OwnlineScopes, normalizeHost, type OwnlineScopedRequest } from './scope.js';
 
 export const SERVER_EVENTS = ['number_hold', 'signup', 'login', 'recharge_create', 'recharge_paid',
   'recharge_cancel', 'rent_success', 'rent_fail', 'trial_claim', 'gift_redeem', 'first_sms', 'renew', 'pack_buy',
-  'forward_setup'] as const;
+  'forward_setup', 'outbound_sms', 'inbound_reply'] as const;
 export type OwnlineServerEvent = typeof SERVER_EVENTS[number];
 
 export type OwnlineAnalyticsProps = Record<string, unknown>;
-/** A committed business transition that makes a later async event eligible as official-web buyer traffic. */
+/** A committed business transition that makes a later async event eligible as official buyer traffic. */
 export type OwnlineAnalyticsOrigin = { event: OwnlineServerEvent | readonly OwnlineServerEvent[]; key: string };
 export type OwnlineAnalyticsOptions = {
   /** Persisted from an official-web event (never a client header on a non-web request). */
   visitorId?: string;
   /** Immutable business transition id; the same transition observed twice is stored once. */
   key?: string;
-  /** Async settlement/callback: inherit the buyer web attribution of the originating transition. */
+  /** Async settlement/callback: inherit the buyer attribution of the originating transition. */
   origin?: OwnlineAnalyticsOrigin;
 };
 
@@ -28,7 +29,7 @@ type WebContext = {
   channel: 'web'; visitorId: string; sessionId?: string; page?: string; referrerHost?: string | null;
   firstSource?: Record<string, string> | null; device?: string | null; lang?: string | null;
 };
-/** A request from the OwnLine app (076): identified by its random install id, never by a browser visitor. */
+/** A request from the Android/iOS app (076/084): identified by its random install id, never by a browser visitor. */
 type AppContext = {
   channel: 'app'; installId: string; appVersion: string | null; platform: string | null; device: string | null;
   lang: string | null;
@@ -52,11 +53,11 @@ function safeFirstSource(value: unknown) {
 }
 
 /**
- * First-party OwnLine analytics (074). Buyer web events arrive through the controller; business events are recorded
- * after the business commit. Nothing here may fail a business operation: every write catches and logs.
+ * First-party OwnLine/Duplex analytics (074/076/084). Buyer web & app events arrive through the controller; business
+ * events are recorded after commit. Nothing here may fail a business operation: every write catches and logs.
  *
- * Attribution is official-host only: the official buyer web (X-Visitor-Id, channel 'web') or the OwnLine app
- * (X-Install-Id, channel 'app', 076). A request handler has an AsyncLocalStorage context created by
+ * Attribution is official-host only: the official buyer web (X-Visitor-Id, channel 'web') or the mobile app
+ * (X-Install-Id, channel 'app', 076/084). A request handler has an AsyncLocalStorage context created by
  * `OwnlineAnalyticsContextInterceptor`; anything else (worker jobs, payment callbacks) must either present a visitor id
  * persisted from an official-web event, or name the committed transition that made it eligible.
  */
@@ -67,14 +68,14 @@ export class OwnlineAnalytics {
   constructor(private readonly db: Database, private readonly environment: Environment,
     private readonly authentication: Authentication, private readonly scopes: OwnlineScopes) {}
 
-  /** Runs the remaining request inside the web attribution context. Only official host requests are eligible. */
+  /** Runs the remaining request inside the web or app attribution context. Only official host requests are eligible. */
   runRequest<T>(request: OwnlineScopedRequest, work: () => T): T {
     const context = this.webContext(request);
     return context ? this.context.run(context, work) : work();
   }
 
   private webContext(request: OwnlineScopedRequest): RequestContext | null {
-    if (this.environment.siteId !== 'ownline' || request.ownlineScope?.kind !== 'OFFICIAL') return null;
+    if (!isLeaseFamily(this.environment.siteId) || request.ownlineScope?.kind !== 'OFFICIAL') return null;
     const visitor = uuid.safeParse(request.get('X-Visitor-Id'));
     if (visitor.success) return { channel: 'web', visitorId: visitor.data };
     const install = uuid.safeParse(request.get('X-Install-Id'));
@@ -91,16 +92,13 @@ export class OwnlineAnalytics {
     return store?.channel === 'web' ? store.visitorId : undefined;
   }
 
-  /** The app install of the current request, when it came from the OwnLine app. */
+  /** The app install of the current request, when it came from the app. */
   currentInstallId(): string | undefined {
     const store = this.context.getStore();
     return store?.channel === 'app' ? store.installId : undefined;
   }
 
-  /**
-   * Anonymous web batch. The server derives the account from the session; the body cannot choose it. Returns the number
-   * of events stored; a database failure propagates so the caller can log it (the browser ignores the response).
-   */
+  /** Anonymous web batch. The server derives the account from the session; the body cannot choose it. */
   async ingest(request: OwnlineScopedRequest, events: readonly OwnlineWebAnalyticsEvent[]) {
     const session = await this.authentication.getSession(request).catch(() => null);
     const hostChecks = new Map<string, Promise<boolean>>();
@@ -149,7 +147,7 @@ export class OwnlineAnalytics {
   }
 
   /**
-   * App batch (076). Like the web batch, the account comes from the session only. Each event is dated by the server
+   * App batch (076/084). Like the web batch, the account comes from the session only. Each event is dated by the server
    * from its `ago_ms`, so a wrong phone clock cannot move it. Returns the number of events stored.
    */
   async ingestApp(request: OwnlineScopedRequest, batch: OwnlineAppAnalyticsBatch) {

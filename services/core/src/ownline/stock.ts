@@ -5,6 +5,7 @@ import type { OwnlineStockInput, OwnlineStockOrder, OwnlineNumberStatus } from '
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
+import { isLeaseFamily } from '../lease-family.js';
 import { OwnlinePcProvider } from './pc-provider.js';
 import { OwnlineAgentInventory } from './agent-inventory.js';
 
@@ -50,7 +51,7 @@ export class OwnlineStock implements OnApplicationBootstrap, OnModuleDestroy {
 
   private requireSandbox() {
     const values = this.environment.values;
-    if (this.environment.siteId !== 'ownline' || values.PC_MODE !== 'mock' || values.NODE_ENV === 'production' || !values.LOCAL_SANDBOX) {
+    if (!isLeaseFamily(this.environment.siteId) || values.PC_MODE !== 'mock' || values.NODE_ENV === 'production' || !values.LOCAL_SANDBOX) {
       throw new ApiFailure(503, 'PC_MOCK_UNAVAILABLE', 'OwnLine stock requires the isolated local mock sandbox');
     }
   }
@@ -71,9 +72,9 @@ export class OwnlineStock implements OnApplicationBootstrap, OnModuleDestroy {
       JOIN users u ON u.id=g.user_id AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
       JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
         AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
-      WHERE a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
+      WHERE a.storefront_id=$4 AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
         AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1
-      FOR SHARE OF a,g,u,i`, [user.id, agentId, this.environment.pcProvider]);
+      FOR SHARE OF a,g,u,i`, [user.id, agentId, this.environment.pcProvider, this.environment.siteId]);
     if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
     if (ready && (connection.status !== 'ACTIVE' || connection.auth_status !== 'ACTIVE'
       || !connection.capabilities.includes('NUMBER_LEASE') || !connection.enabled_capabilities.includes('NUMBER_LEASE'))) {
@@ -125,13 +126,13 @@ export class OwnlineStock implements OnApplicationBootstrap, OnModuleDestroy {
   async adminOrders(): Promise<{ items: (OwnlineStockOrder & { agent: string })[] }> {
     const { rows } = await this.db.query<StockRow & { agent: string }>(`SELECT o.*,u.display_name AS agent
       FROM ownline_stock_orders o JOIN agents g ON g.id=o.agent_id JOIN users u ON u.id=g.user_id
-      WHERE EXISTS(SELECT 1 FROM upstream_accounts a WHERE a.id=o.connection_id AND a.storefront_id='ownline' AND a.owner_kind='AGENT')
-      ORDER BY o.created_at DESC,o.id DESC LIMIT 500`);
+      WHERE EXISTS(SELECT 1 FROM upstream_accounts a WHERE a.id=o.connection_id AND a.storefront_id=$1 AND a.owner_kind='AGENT')
+      ORDER BY o.created_at DESC,o.id DESC LIMIT 500`, [this.environment.siteId]);
     return { items: rows.map(row => ({ ...stockView(row), agent: row.agent })) };
   }
 
   onApplicationBootstrap() {
-    if (this.environment.isWorker && this.environment.siteId === 'ownline'
+    if (this.environment.isWorker && isLeaseFamily(this.environment.siteId)
       && this.environment.values.PC_MODE === 'mock' && this.environment.values.LOCAL_SANDBOX
       && this.environment.values.NODE_ENV !== 'production') this.schedule(0);
   }
@@ -178,7 +179,7 @@ export class OwnlineStock implements OnApplicationBootstrap, OnModuleDestroy {
     if (!providerOrderId) {
       const submitted = await this.provider.purchase(order.connection_id, {
         country: order.country, ...(order.area_code ? { areaCode: order.area_code } : {}), quantity: order.quantity,
-      }, `ownline-stock:${order.id}`);
+      }, `${this.environment.siteId}-stock:${order.id}`);
       providerOrderId = submitted.providerOrderId;
       await this.db.query(`UPDATE ownline_stock_orders SET status='PROCESSING',provider_order_id=$2,failure_reason=NULL,updated_at=now()
         WHERE id=$1 AND status IN ('SUBMITTED','PROCESSING') AND (provider_order_id IS NULL OR provider_order_id=$2)`, [order.id, providerOrderId]);
@@ -205,9 +206,9 @@ export class OwnlineStock implements OnApplicationBootstrap, OnModuleDestroy {
         WHERE id=$1`, [order.id, result.delivered]);
       await client.query(`INSERT INTO provider_sync_tasks(provider,external_project_id,mode,status,scope_kind,upstream_account_id)
         SELECT a.provider,NULL,'FULL','PENDING','ACCOUNT',a.id FROM upstream_accounts a
-        WHERE a.id=$1 AND a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND NOT a.historical_only
+        WHERE a.id=$1 AND a.storefront_id=$3 AND a.agent_id=$2 AND a.owner_kind='AGENT' AND NOT a.historical_only
         ON CONFLICT(provider,upstream_account_id) WHERE scope_kind='ACCOUNT' AND status IN ('PENDING','RUNNING') DO NOTHING`,
-      [order.connection_id, order.agent_id]);
+      [order.connection_id, order.agent_id, this.environment.siteId]);
     });
   }
 }

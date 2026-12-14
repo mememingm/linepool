@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Status-bar monochrome notification icon for NoonPing (2A silhouette). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:translateX="-102.4"
+        android:translateY="-102.4"
+        android:scaleX="1.2"
+        android:scaleY="1.2">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M230,244 Q230,216 258,216 L340,216 Q364,216 378.4,235.2 L648,594 L648,432 Q648,404 676,404 L766,404 Q794,404 794,432 L794,780 Q794,808 766,808 L678,808 Q654,808 639.6,788.8 L374,434 L374,780 Q374,808 346,808 L258,808 Q230,808 230,780 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M647,290 A74,74 0 1,0 795,290 A74,74 0 1,0 647,290 Z" />
+    </group>
+</vector>

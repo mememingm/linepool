@@ -1,6 +1,7 @@
 import { Injectable, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { Environment } from '../environment.js';
 import { OwnlineForwarding } from './forwarding.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 const POLL_INTERVAL_MS = 15_000;
 const CLAIM_BATCH = 50;
@@ -13,7 +14,7 @@ export class OwnlineForwardWorker implements OnApplicationBootstrap, OnModuleDes
   constructor(private readonly environment: Environment, private readonly forwarding: OwnlineForwarding) {}
 
   onApplicationBootstrap() {
-    if (!this.environment.isWorker || this.environment.siteId !== 'ownline'
+    if (!this.environment.isWorker || !isLeaseFamily(this.environment.siteId)
       || !this.environment.values.OWNLINE_FORWARD_ENABLED) return;
     this.timer = setInterval(() => this.tick(), POLL_INTERVAL_MS);
     this.timer.unref();

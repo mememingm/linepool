@@ -46,9 +46,10 @@ export const apiErrorSchema = z.object({ error: z.object({
   code: z.string(), message: z.string(), details: z.unknown().optional(),
 }) });
 const emailSchema = z.string().trim().toLowerCase().email().max(254);
+export const teamUsernameSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9._+-]{1,62}[a-z0-9]$/);
 const turnstileTokenSchema = z.string().trim().min(1).max(2048).optional();
 export const loginInputSchema = z.strictObject({
-  email: z.string().trim().toLowerCase().pipe(z.union([emailSchema, z.literal('admin')])),
+  email: z.string().trim().toLowerCase().pipe(z.union([emailSchema, teamUsernameSchema, z.literal('admin')])),
   password: passwordSchema,
   turnstileToken: turnstileTokenSchema,
 });
@@ -78,6 +79,10 @@ export const userSchema = z.object({
   /** Display-only site user number (U100023). Omitted for PinClode accounts; users.id stays internal. */
   publicNo: z.number().int().positive().optional(),
   agentId: uuidSchema.nullable().default(null),
+  /** NoonPing B2B/C2C routing mode: RETAIL (official buyer), TEAM_OWNER (PC agent boss), TEAM_MEMBER (assigned staff). */
+  workspaceMode: z.enum(['RETAIL', 'TEAM_OWNER', 'TEAM_MEMBER']).optional(),
+  teamName: z.string().nullable().optional(),
+  teamAgentId: uuidSchema.nullable().optional(),
 });
 export const preferencesSchema = z.object({
   expiryNotice: z.boolean(), language: z.literal('zh-CN'),

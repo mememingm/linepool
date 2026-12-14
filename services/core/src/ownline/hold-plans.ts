@@ -71,7 +71,7 @@ export class OwnlineHoldPlans {
 
   private async officialPlans(shopId: string): Promise<{ items: OwnlineAgentPlan[] }> {
     const { rows: [shop] } = await this.db.query<{ kind: string }>(
-      "SELECT kind FROM shops WHERE id=$1 AND site_id='ownline'", [shopId]);
+      "SELECT kind FROM shops WHERE id=$1 AND site_id=current_setting('app.site_id')", [shopId]);
     if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
     if (shop.kind !== 'OFFICIAL') throw new ApiFailure(409, 'OFFICIAL_SHOP_REQUIRED', 'Hold prices can only be managed for the official shop');
     const { rows } = await this.db.query<HoldPlanRow>(
@@ -87,7 +87,7 @@ export class OwnlineHoldPlans {
   async saveOfficialPlan(actorId: string, shopId: string, days: number, input: OwnlineAgentPlanInput) {
     await this.db.transaction(async client => {
       const { rows: [shop] } = await client.query<{ kind: string; status: string }>(
-        "SELECT kind,status FROM shops WHERE id=$1 AND site_id='ownline' FOR UPDATE", [shopId]);
+        "SELECT kind,status FROM shops WHERE id=$1 AND site_id=current_setting('app.site_id') FOR UPDATE", [shopId]);
       if (!shop) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
       if (shop.kind !== 'OFFICIAL') throw new ApiFailure(409, 'OFFICIAL_SHOP_REQUIRED', 'Hold prices can only be managed for the official shop');
       if (shop.status !== 'ACTIVE') throw new ApiFailure(409, 'SHOP_SUSPENDED', 'The official shop is suspended');

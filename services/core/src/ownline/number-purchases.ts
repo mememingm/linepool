@@ -9,6 +9,7 @@ import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import { PcHttpFailure, PcHttpProvider } from '../pc/http-provider.js';
 import { OwnlineAgentInventory } from './agent-inventory.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 type AgentIdentity = { id: string; authKind: 'LOCAL' | 'PINCLODE'; agentId: string | null };
 type Connection = { id: string; provider: string; access_token: string | null; access_expires_at: Date | null; auth_status: string };
@@ -37,7 +38,7 @@ export class OwnlineNumberPurchases {
       JOIN users u ON u.id=g.user_id AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
       JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
         AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
-      WHERE a.storefront_id='ownline' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3 AND a.status='ACTIVE'
+      WHERE a.storefront_id=current_setting('app.site_id') AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3 AND a.status='ACTIVE'
         AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1`, [user.id, user.agentId, this.environment.pcProvider]);
     if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
     if (connection.provider !== 'pingcode') throw new ApiFailure(409, 'PURCHASE_UNAVAILABLE', 'One-click purchase needs the real PinClode connection');

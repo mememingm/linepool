@@ -23,7 +23,7 @@ const KINDS: Kind[] = ['RENT', 'RENEW', 'HOLD_EXTEND', 'SMS_PACK'];
 const shopOrdersSql = `SELECT o.id,o.operation_kind AS kind,o.created_at,o.number_snapshot,o.user_id,
     COALESCE(f.cash_points,o.total_points)::int AS cash,COALESCE(f.bonus_points,0)::int AS bonus
   FROM orders o LEFT JOIN ownline_order_funding f ON f.order_id=o.id AND f.released_at IS NULL
-  WHERE o.product_type='OWNLINE' AND o.sales_storefront_id='ownline' AND o.fulfillment_status='COMPLETED'
+  WHERE o.product_type='OWNLINE' AND o.sales_storefront_id=current_setting('app.site_id') AND o.fulfillment_status='COMPLETED'
     AND COALESCE(
       (SELECT l.shop_id FROM ownline_leases l WHERE l.initial_order_id=o.id),
       (SELECT l.shop_id FROM ownline_lease_periods p JOIN ownline_leases l ON l.id=p.lease_id WHERE p.order_id=o.id),

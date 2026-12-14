@@ -6,8 +6,9 @@ import { Database } from './database.js';
 import { Environment } from './environment.js';
 import { ApiFailure } from './http.js';
 import { safeErrorDetails } from './error-summary.js';
-import { resolveTencentSesConfig, TencentSesSender } from './tencent-ses.js';
+import { isLeaseFamily } from './lease-family.js';
 import type { UserShopScope } from './shop-scope.js';
+import { resolveTencentSesConfig, TencentSesSender } from './tencent-ses.js';
 
 const CODE_TTL_MS = 10 * 60_000;
 const RESEND_MS = 60_000;
@@ -23,7 +24,7 @@ const BUILTIN_DISPOSABLE_DOMAINS = new Set([
   'trashmail.com', 'maildrop.cc', 'dispostable.com', 'fakeinbox.com', 'getnada.com',
   'mohmal.com', 'emailondeck.com', 'throwawaymail.com',
 ]);
-const SAFE_TEST_DOMAINS = new Set(['example.com', 'ownline.test']);
+const SAFE_TEST_DOMAINS = new Set(['example.com', 'ownline.test', 'duplex.test']);
 let disposableCache: { at: number; set: Set<string> } | null = null;
 
 function loadDisposableDomains(): Set<string> {
@@ -71,9 +72,8 @@ type Pending = { hash: Buffer; expiresAt: number; attempts: number; sentAt: numb
 const digest = (code: string) => createHash('sha256').update(code).digest();
 
 /**
- * Email ownership check before an OwnLine account is created (2026-11-20). Codes live only in this API process's memory,
- * so no table or migration is needed; an API restart simply means asking for a new code. Other sites and OwnLine without
- * SMTP keep the old one-step registration.
+ * Email ownership check before a lease-family account is created (2026-11-20).
+ * Prefers Tencent Cloud SES when configured; falls back seamlessly to SMTP (nodemailer) otherwise.
  */
 @Injectable()
 export class RegistrationEmail {
@@ -86,7 +86,7 @@ export class RegistrationEmail {
 
   constructor(private readonly db: Database, private readonly environment: Environment) {
     const config = environment.values;
-    if (environment.siteId === 'ownline') {
+    if (isLeaseFamily(environment.siteId)) {
       const sesConfig = resolveTencentSesConfig(config);
       if (sesConfig) {
         this.tencentSes = new TencentSesSender(sesConfig);
@@ -132,14 +132,17 @@ export class RegistrationEmail {
     const { rows: [row] } = scope?.shopId
       ? await this.db.query<{ name: string }>('SELECT name FROM ownline_shop_profiles WHERE shop_id=$1', [scope.shopId])
       : await this.db.query<{ name: string }>(`SELECT COALESCE(NULLIF(p.name,''),g.name) AS name FROM shops s JOIN agents g ON g.id=s.agent_id
-          LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id WHERE s.site_id='ownline' AND s.kind='OFFICIAL' AND s.status='ACTIVE'
-          ORDER BY s.created_at,s.id LIMIT 1`);
+          LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id WHERE s.site_id=$1 AND s.kind='OFFICIAL' AND s.status='ACTIVE'
+          ORDER BY s.created_at,s.id LIMIT 1`, [this.environment.siteId]);
     return row?.name?.trim() || this.environment.siteName;
   }
 
   async send(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register', clientIp?: string) {
     if (!this.tencentSes && !this.transporter) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
-    if (email.trim().toLowerCase().endsWith('@guest.ownline.invalid')) throw new ApiFailure(400, 'EMAIL_INVALID', 'Use a real email address');
+    const normalized = email.trim().toLowerCase();
+    if (normalized.endsWith('@guest.ownline.invalid') || normalized.endsWith('@guest.duplex.invalid')) {
+      throw new ApiFailure(400, 'EMAIL_INVALID', 'Use a real email address');
+    }
     if (isDisposableEmail(email)) throw new ApiFailure(400, 'EMAIL_DISPOSABLE_BLOCKED', 'Temporary email addresses are not supported; please use a regular email');
     if (purpose === 'register' && await this.emailTaken(email, scope)) throw new ApiFailure(409, 'EMAIL_EXISTS', 'Email is already registered');
     const now = Date.now();
@@ -217,7 +220,7 @@ export class RegistrationEmail {
 
   /** Throws unless `code` is the live code for this email; does not consume it (see `consume`). */
   check(email: string, code: string | undefined, scope?: UserShopScope, purpose: EmailCodePurpose = 'register') {
-    // Sign-in has no unverified fallback: without SMTP the endpoint does not exist (see AuthController).
+    // Sign-in has no unverified fallback: without SMTP or SES the endpoint does not exist (see AuthController).
     if (!this.required) {
       if (purpose === 'signin') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
       return;

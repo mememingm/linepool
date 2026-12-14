@@ -1,0 +1,54 @@
+/* Duplex · Signal Geometry tokens. Names are part of the design spec (DUPLEX-D2-FRONTEND.md §3.2). */
+:root {
+  --dx-ground: #EDEDE6;
+  --dx-paper: #F7F7F2;
+  --dx-ink: #0B0B0C;
+  --dx-ink-2: #33333A;
+  --dx-muted: #4A4A52;
+  --dx-off: #C9C9C1;
+  --dx-signal: #2B2BFF;
+  --dx-signal-press: #1515B8;
+  --dx-on-signal: #FFFFFF;
+  --dx-signal-tint: #E0E0FF;
+  --dx-danger: #0B0B0C;
+  --dx-rule: 1.5px;
+
+  --dx-font-numeral: 'Archivo Variable', 'Archivo', 'Arial Black', sans-serif;
+  --dx-font-body: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+  --dx-font-cjk-display: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
+
+  --dx-gutter: clamp(16px, 4.4vw, 64px);
+  --dx-touch: 44px;
+  --dx-ease: cubic-bezier(.2, .7, .1, 1);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --dx-ground: #0B0B0C;
+    --dx-paper: #151517;
+    --dx-ink: #EDEDE6;
+    --dx-ink-2: #C4C4CC;
+    --dx-muted: #A3A3AD;
+    --dx-off: #2C2C31;
+    --dx-signal: #7373FF;
+    --dx-signal-press: #9A9AFF;
+    --dx-on-signal: #0B0B0C;
+    --dx-signal-tint: #1E1E4A;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --dx-ground: #0B0B0C;
+  --dx-paper: #151517;
+  --dx-ink: #EDEDE6;
+  --dx-ink-2: #C4C4CC;
+  --dx-muted: #A3A3AD;
+  --dx-off: #2C2C31;
+  --dx-signal: #7373FF;
+  --dx-signal-press: #9A9AFF;
+  --dx-on-signal: #0B0B0C;
+  --dx-signal-tint: #1E1E4A;
+  color-scheme: dark;
+}

@@ -1,6 +1,7 @@
 import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
+import { isLeaseFamily } from '../lease-family.js';
 
 const RETAIN_DAYS = 180;
 const TICK_MS = 24 * 60 * 60_000;
@@ -17,7 +18,7 @@ export class OwnlineAnalyticsRetention implements OnModuleInit, OnModuleDestroy 
   constructor(private readonly db: Database, private readonly environment?: Environment) {}
 
   onModuleInit() {
-    if (!this.environment?.isWorker || this.environment.siteId !== 'ownline') return;
+    if (!this.environment?.isWorker || !isLeaseFamily(this.environment.siteId)) return;
     const run = () => void this.tick().catch(error => console.error('OwnLine analytics retention failed', {
       type: error instanceof Error ? error.name : 'unknown',
     }));

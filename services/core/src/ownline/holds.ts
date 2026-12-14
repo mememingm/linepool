@@ -8,6 +8,7 @@ import {
   alternativeNumbers, availableNumber, lockCommerceResources, maskOwnlinePhone, quotaForNumber,
 } from './commerce-common.js';
 import { offerPlans } from './term-pricing.js';
+import { capabilityOffers } from '../duplex/capabilities.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { businessFailureCode, track } from './commerce-analytics.js';
 
@@ -35,6 +36,8 @@ export class OwnlineHolds {
       expiresAt: row.expires_at.toISOString(),
       plans,
       quota,
+      // Duplex sells capability tiers on top of the plan price; OwnLine's hold shape is unchanged.
+      ...(this.environment.siteId === 'duplex' ? { capabilities: await capabilityOffers(client, shopId) } : {}),
     };
   }
 
@@ -66,24 +69,36 @@ export class OwnlineHolds {
         throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local self-service account is required');
       }
       if (buyer.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
+      if (this.environment.siteId === 'duplex') {
+        const { rowCount } = await client.query('SELECT 1 FROM duplex_team_members WHERE user_id=$1', [userId]);
+        if (rowCount) {
+          throw new ApiFailure(403, 'TEAM_MANAGED_ACCOUNT', 'Team accounts are managed by your workspace owner and cannot purchase numbers');
+        }
+      }
       await lockCommerceResources(client, userId, numberId);
       await client.query('DELETE FROM ownline_number_locks WHERE expires_at<=now() AND (number_id=$1 OR user_id=$2)', [numberId, userId]);
       const { rows: [current] } = await client.query<HoldRow>(`${holdSelect}
         WHERE held.user_id=$1 AND held.expires_at>now() FOR UPDATE OF held`, [userId]);
+      const requirePricedView = async (row: HoldRow) => {
+        const view = await this.holdView(client, shopId, row);
+        if (!view.plans.length) throw new ApiFailure(409, 'PLAN_UNAVAILABLE', 'No purchasable plan is available for this number');
+        return view;
+      };
       // A repeat for the same number keeps the original expiry (P6) instead of extending the lock.
       if (current?.number_id === numberId) {
         if (!await availableNumber(client, shopId, numberId, userId)) return this.taken(client, shopId, numberId);
-        return this.holdView(client, shopId, current);
+        return requirePricedView(current);
       }
       const number = await availableNumber(client, shopId, numberId, userId);
       if (!number) {
         const { rowCount } = await client.query(`SELECT 1 FROM phone_numbers n JOIN shops s ON s.connection_id=n.upstream_account_id
-          WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id='ownline'`, [numberId, shopId]);
+          WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id=$3`, [numberId, shopId, this.environment.siteId]);
         if (!rowCount) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
         return this.taken(client, shopId, numberId);
       }
       // A new hold for this buyer replaces the previous one instead of leaving two locks.
       await client.query('DELETE FROM ownline_number_locks WHERE user_id=$1', [userId]);
+      // Retain OWNLINE_LOCK_MINUTES as the established shared lease-family setting.
       const { rows: [created] } = await client.query<HoldRow>(`INSERT INTO ownline_number_locks(id,user_id,number_id,created_at,expires_at)
         VALUES(gen_random_uuid(),$1,$2,now(),now()+$3::int*interval '1 minute')
         RETURNING id,number_id,
@@ -91,7 +106,7 @@ export class OwnlineHolds {
           (SELECT a.provider FROM phone_numbers n JOIN upstream_accounts a ON a.id=n.upstream_account_id WHERE n.id=$2) AS provider,
           expires_at`, [userId, numberId, this.environment.values.OWNLINE_LOCK_MINUTES]);
       if (!created) throw new Error('OwnLine hold insert did not return a row');
-      return this.holdView(client, shopId, created);
+      return requirePricedView(created);
     });
   }
 

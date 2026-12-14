@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import type { AdminPointsGrantInput } from '@linepool/contracts/admin';
 import { Database } from './database.js';
 import { Environment } from './environment.js';
+import { isLeaseFamily } from './lease-family.js';
 import { ApiFailure } from './http.js';
 import { compensatePoints, lockPointAccount } from './points-wallet.js';
 import { adminPointReplay, pointAudit, pointKey, pointReason, requirePointUser, saveAdminPointResult } from './once/point-support.js';
@@ -11,15 +12,15 @@ import { adminPointReplay, pointAudit, pointKey, pointReason, requirePointUser, 
 export const POINTS_GRANT_DESCRIPTION = '平台发放积分';
 
 /**
- * LinePool beta-only manual point grant (ADMIN_POINTS_GRANT_ENABLED, default off) until real payment opens.
+ * LinePool and lease-family beta-only manual point grant (ADMIN_POINTS_GRANT_ENABLED, default off) until real payment opens.
  * Reuses the shared wallet and ONCE admin idempotency/audit helpers; ONCE's own adjust() stays untouched.
  */
 @Injectable()
 export class AdminPointsGrant {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
-  get enabled() { return ['linepool', 'ownline'].includes(this.environment.siteId) && this.environment.values.ADMIN_POINTS_GRANT_ENABLED; }
+  get enabled() { return (this.environment.siteId === 'linepool' || isLeaseFamily(this.environment.siteId)) && this.environment.values.ADMIN_POINTS_GRANT_ENABLED; }
   async grant(actorId: string, userId: string, input: AdminPointsGrantInput) {
-    if (this.environment.siteId !== 'linepool' && this.environment.siteId !== 'ownline') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+    if (this.environment.siteId !== 'linepool' && !isLeaseFamily(this.environment.siteId)) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     if (!this.enabled) throw new ApiFailure(403, 'ADMIN_POINTS_GRANT_DISABLED', 'Manual point grants are disabled on this deployment');
     const points = input.points;
     if (!Number.isInteger(points) || points < 1 || points > 10000) throw new ApiFailure(400, 'INVALID_POINTS', 'Points must be an integer from 1 to 10000');

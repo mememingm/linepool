@@ -1,0 +1,8 @@
+NoonPing Android SIP integration
+The adapted Android call engine and generated bindings were imported from SimHub Phone.
+Source reference: https://github.com/westripa/simhub-phone-mobile/tree/71d821a09ed2bfe23328cb1e73745a175bc46557
+Arm64 libraries: SimHub Phone v0.2.5, tag commit e29f07c8093b576f79831edfc8ec62fc259a2fe6.
+Release: https://github.com/westripa/simhub-phone-mobile/releases/tag/v0.2.5
+Upstream third-party notices and source build instructions:
+https://github.com/westripa/simhub-phone-mobile/blob/v0.2.5/THIRD_PARTY_NOTICES.md
+https://github.com/westripa/simhub-phone-mobile/blob/v0.2.5/scripts/build-pjsip-android.sh

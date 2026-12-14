@@ -13,6 +13,8 @@ const DirectDownload = lazy(() => import('./public/DirectDownload'));
 const CodeLink = lazy(() => import('./public/CodeLink'));
 const LegalPage = lazy(() => import('./public/Legal'));
 const StatusPage = lazy(() => import('./public/Status'));
+const NoonPingHome = lazy(() => import('./public/NoonPingHome'));
+const NoonPingLegal = lazy(() => import('./public/NoonPingLegal'));
 const BuyerShell = lazy(() => import('./buyer/BuyerShell'));
 const AgentShell = lazy(() => import('./agent/AgentShell'));
 const AdminShell = lazy(() => import('./admin/AdminShell'));
@@ -51,4 +53,26 @@ export function ownlineRoute(path: string): ReactNode | null {
   else if (/^\/agent(\/|$)/.test(clean)) element = <AgentShell path={clean} />;
   else if (/^\/admin(\/|$)/.test(clean)) element = <AdminShell path={clean} />;
   return element ? <><Suspense fallback={fallback()}>{element}</Suspense><ScrollInk /></> : null;
+}
+
+/** Duplex/NoonPing build: public homepage (/), App download (/get), legal pages (/terms, /privacy, /refund), and consoles (/agent, /admin). */
+export function duplexRoute(path: string): ReactNode {
+  const clean = path.length > 1 ? path.replace(/\/+$/, '') : path;
+  if (clean === '/') {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('authError')) {
+      const error = params.get('authError') ?? '';
+      window.history.replaceState(null, '', error ? `/admin?authError=${encodeURIComponent(error)}` : '/admin');
+      return <Suspense fallback={fallback()}><AdminShell path="/admin" /></Suspense>;
+    }
+    return <Suspense fallback={fallback()}><NoonPingHome /></Suspense>;
+  }
+  if (clean === '/get') return <Suspense fallback={fallback()}><GetApp /></Suspense>;
+  if (clean === '/terms') return <Suspense fallback={fallback()}><NoonPingLegal page="terms" /></Suspense>;
+  if (clean === '/privacy') return <Suspense fallback={fallback()}><NoonPingLegal page="privacy" /></Suspense>;
+  if (clean === '/refund') return <Suspense fallback={fallback()}><NoonPingLegal page="refund" /></Suspense>;
+  if (/^\/agent(\/|$)/.test(clean)) return <Suspense fallback={fallback()}><AgentShell path={clean} /></Suspense>;
+  if (/^\/admin(\/|$)/.test(clean)) return <Suspense fallback={fallback()}><AdminShell path={clean} /></Suspense>;
+  window.history.replaceState(null, '', '/');
+  return <Suspense fallback={fallback()}><NoonPingHome /></Suspense>;
 }
