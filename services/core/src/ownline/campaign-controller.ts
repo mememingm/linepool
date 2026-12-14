@@ -7,33 +7,48 @@ import { z } from 'zod';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { AdminGuard } from '../administration.js';
 import { SchemaPipe } from '../http.js';
+import { TurnstileVerifier } from '../turnstile.js';
 import {
   CAMPAIGN_KEYS, OwnlineCampaigns, campaignPatchSchema, giftBatchInputSchema, redeemInputSchema,
   type CampaignKey, type CampaignPatch, type GiftBatchInput,
 } from './campaigns.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';
+import { lookupIp } from './ip-geo.js';
 
 const keyPipe = new SchemaPipe(z.enum(CAMPAIGN_KEYS as [CampaignKey, ...CampaignKey[]]));
 const uuidPipe = new SchemaPipe(z.uuid());
+const claimTrialInputSchema = z.strictObject({
+  turnstileToken: z.string().trim().min(1).max(4096).optional(),
+}).default({});
 
 /** Buyer side of the launch campaigns (official host only; see officialOnlyPrefixes). */
 @Controller('ownline/campaigns')
 @UseGuards(SessionGuard)
 export class OwnlineCampaignController {
-  constructor(private readonly campaigns: OwnlineCampaigns, private readonly scopes: OwnlineScopes) {}
+  constructor(private readonly campaigns: OwnlineCampaigns, private readonly scopes: OwnlineScopes,
+    private readonly turnstile: TurnstileVerifier) {}
 
   @Get()
   async status(@Req() request: SessionRequest) {
     await this.campaigns.noteSignals(request.user.id, this.campaigns.signals(request));
-    return { data: await this.campaigns.status(request.user.id) };
+    const data = await this.campaigns.status(request.user.id);
+    if (this.turnstile.isNativeAppRequest(request)) {
+      data.trial = { ...data.trial, enabled: false, eligible: false };
+    }
+    return { data };
   }
 
   @Post('trial')
   @HttpCode(200)
   @Throttle({ default: { limit: 5, ttl: 60000 } })
-  async claimTrial(@Req() request: SessionRequest) {
+  async claimTrial(@Req() request: SessionRequest,
+    @Body(new SchemaPipe(claimTrialInputSchema)) input: { turnstileToken?: string }) {
+    await this.turnstile.verify(request, input.turnstileToken, { allowNativeAppBypass: false });
     const shopId = await this.scopes.sellingShopId(ownlineScopeOf(request));
-    return { data: await this.campaigns.claimTrial(request.user.id, shopId, this.campaigns.signals(request)) };
+    const ip = (request.ip ?? '').replace(/^::ffff:/, '');
+    let hosting = false;
+    try { hosting = Boolean(lookupIp(ip)?.hosting); } catch { /* geo lookup is best effort */ }
+    return { data: await this.campaigns.claimTrial(request.user.id, shopId, { ...this.campaigns.signals(request), hosting }) };
   }
 
   @Post('redeem')

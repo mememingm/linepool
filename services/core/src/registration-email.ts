@@ -1,4 +1,5 @@
 import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Injectable, Logger } from '@nestjs/common';
 import nodemailer, { type Transporter } from 'nodemailer';
 import { Database } from './database.js';
@@ -10,7 +11,56 @@ import type { UserShopScope } from './shop-scope.js';
 const CODE_TTL_MS = 10 * 60_000;
 const RESEND_MS = 60_000;
 const MAX_SENDS_PER_HOUR = 5;
+const MAX_NETWORK_SENDS_PER_HOUR = 10;
+const MAX_GLOBAL_SENDS_PER_HOUR = 120;
 const MAX_ATTEMPTS = 5;
+
+const BUILTIN_DISPOSABLE_DOMAINS = new Set([
+  'guerrillamailblock.com', 'guerrillamail.com', 'guerrillamail.net', 'guerrillamail.org',
+  'sharklasers.com', 'grr.la', 'pokemail.net', 'spam4.me', 'euploading.com',
+  'mailinator.com', 'tempmail.com', 'temp-mail.org', '10minutemail.com', 'yopmail.com',
+  'trashmail.com', 'maildrop.cc', 'dispostable.com', 'fakeinbox.com', 'getnada.com',
+  'mohmal.com', 'emailondeck.com', 'throwawaymail.com',
+]);
+const SAFE_TEST_DOMAINS = new Set(['example.com', 'ownline.test']);
+let disposableCache: { at: number; set: Set<string> } | null = null;
+
+function loadDisposableDomains(): Set<string> {
+  if (disposableCache && Date.now() - disposableCache.at < 600_000) return disposableCache.set;
+  const set = new Set<string>(BUILTIN_DISPOSABLE_DOMAINS);
+  try {
+    const file = process.env.OWNLINE_DISPOSABLE_DOMAINS_FILE || '/var/lib/ownline/disposable-domains.txt';
+    for (const raw of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const domain = raw.trim().toLowerCase();
+      if (domain && !domain.startsWith('#') && !SAFE_TEST_DOMAINS.has(domain)) set.add(domain);
+    }
+  } catch { /* optional file: built-in blocklist still applies */ }
+  disposableCache = { at: Date.now(), set };
+  return set;
+}
+
+function isDisposableEmail(email: string): boolean {
+  const normalized = email.trim().toLowerCase();
+  const at = normalized.lastIndexOf('@');
+  if (at < 1) return false;
+  const domain = normalized.slice(at + 1);
+  if (SAFE_TEST_DOMAINS.has(domain)) return false;
+  const blocked = loadDisposableDomains();
+  const parts = domain.split('.');
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (blocked.has(parts.slice(i).join('.'))) return true;
+  }
+  return false;
+}
+
+function networkPrefix(rawIp: string | undefined): string | null {
+  if (!rawIp) return null;
+  const clean = rawIp.trim().replace(/^::ffff:/, '');
+  if (!clean) return null;
+  if (clean.includes(':')) return clean.split(':').slice(0, 4).join(':');
+  const octets = clean.split('.');
+  return octets.length === 4 ? octets.slice(0, 3).join('.') : clean;
+}
 
 /** `register`: a new account's code (refused for a taken email). `signin`: email-code sign-in, new or existing account. */
 export type EmailCodePurpose = 'register' | 'signin';
@@ -28,6 +78,8 @@ const digest = (code: string) => createHash('sha256').update(code).digest();
 export class RegistrationEmail {
   private readonly logger = new Logger(RegistrationEmail.name);
   private readonly pending = new Map<string, Pending>();
+  private readonly networkSentAt = new Map<string, number[]>();
+  private globalSentAt: number[] = [];
   private readonly transporter?: Transporter;
 
   constructor(private readonly db: Database, private readonly environment: Environment) {
@@ -51,8 +103,15 @@ export class RegistrationEmail {
   }
 
   private sweep(now: number) {
-    if (this.pending.size < 500) return;
-    for (const [key, entry] of this.pending) if (entry.expiresAt < now && entry.sentAt.every(at => at < now - 3_600_000)) this.pending.delete(key);
+    if (this.pending.size >= 500) {
+      for (const [key, entry] of this.pending) if (entry.expiresAt < now && entry.sentAt.every(at => at < now - 3_600_000)) this.pending.delete(key);
+    }
+    if (this.networkSentAt.size >= 500) {
+      for (const [net, times] of this.networkSentAt) {
+        const recent = times.filter(at => at > now - 3_600_000);
+        if (recent.length) this.networkSentAt.set(net, recent); else this.networkSentAt.delete(net);
+      }
+    }
   }
 
   private async emailTaken(email: string, scope?: UserShopScope) {
@@ -71,9 +130,10 @@ export class RegistrationEmail {
     return row?.name?.trim() || this.environment.siteName;
   }
 
-  async send(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register') {
+  async send(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register', clientIp?: string) {
     if (!this.transporter) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
     if (email.trim().toLowerCase().endsWith('@guest.ownline.invalid')) throw new ApiFailure(400, 'EMAIL_INVALID', 'Use a real email address');
+    if (isDisposableEmail(email)) throw new ApiFailure(400, 'EMAIL_DISPOSABLE_BLOCKED', 'Temporary email addresses are not supported; please use a regular email');
     if (purpose === 'register' && await this.emailTaken(email, scope)) throw new ApiFailure(409, 'EMAIL_EXISTS', 'Email is already registered');
     const now = Date.now();
     this.sweep(now);
@@ -85,6 +145,14 @@ export class RegistrationEmail {
       throw new ApiFailure(429, 'EMAIL_CODE_TOO_SOON', 'Wait before requesting another code', { retryAfterSeconds: Math.ceil((RESEND_MS - (now - last)) / 1000) });
     }
     if (recent.length >= MAX_SENDS_PER_HOUR) throw new ApiFailure(429, 'EMAIL_CODE_LIMIT', 'Too many codes requested for this email');
+    const enforceQuotaGuard = !this.environment.values.LOCAL_SANDBOX || this.environment.values.NODE_ENV === 'production';
+    const net = enforceQuotaGuard ? networkPrefix(clientIp) : null;
+    const netRecent = net ? (this.networkSentAt.get(net) ?? []).filter(at => at > now - 3_600_000) : [];
+    const globalRecent = enforceQuotaGuard ? this.globalSentAt.filter(at => at > now - 3_600_000) : [];
+    if (enforceQuotaGuard) {
+      if (net && netRecent.length >= MAX_NETWORK_SENDS_PER_HOUR) throw new ApiFailure(429, 'EMAIL_CODE_LIMIT', 'Too many verification codes requested from this network');
+      if (globalRecent.length >= MAX_GLOBAL_SENDS_PER_HOUR) throw new ApiFailure(429, 'EMAIL_CODE_LIMIT', 'Verification email service is busy; please try again shortly');
+    }
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
     // Reserve the send slot before the first await, so parallel requests for one address hit the limits above.
     // The previous code stays valid until the new one is actually sent; a failed send gives the slot back.
@@ -92,6 +160,10 @@ export class RegistrationEmail {
       ? { ...previous, sentAt: [...recent, now] }
       : { hash: digest(randomInt(0, 1_000_000).toString()), expiresAt: 0, attempts: MAX_ATTEMPTS, sentAt: [now] };
     this.pending.set(key, reserved);
+    if (enforceQuotaGuard) {
+      if (net) this.networkSentAt.set(net, [...netRecent, now]);
+      this.globalSentAt = [...globalRecent, now];
+    }
     const name = await this.siteName(scope).catch(() => this.environment.siteName);
     try {
       const result = await this.transporter.sendMail({
@@ -106,6 +178,13 @@ export class RegistrationEmail {
       this.logger.error({ message: 'Registration code email failed; check SMTP configuration.', ...safeErrorDetails(error) });
       if (this.pending.get(key) === reserved) {
         if (previous) this.pending.set(key, previous); else this.pending.delete(key);
+      }
+      if (enforceQuotaGuard) {
+        if (net) {
+          const cur = (this.networkSentAt.get(net) ?? []).filter(at => at !== now && at > Date.now() - 3_600_000);
+          if (cur.length) this.networkSentAt.set(net, cur); else this.networkSentAt.delete(net);
+        }
+        this.globalSentAt = this.globalSentAt.filter(at => at !== now && at > Date.now() - 3_600_000);
       }
       throw new ApiFailure(503, 'EMAIL_DELIVERY_FAILED', 'Verification email could not be sent');
     }
