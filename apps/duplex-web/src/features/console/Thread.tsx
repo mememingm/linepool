@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import type { OwnlineLease, OwnlineMessage } from '@westripa/contracts/ownline';
+import type { StorefrontLease as OwnlineLease, LeaseMessage as OwnlineMessage } from '@westripa/storefront-sdk';
 import { api, errorText } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { dayHeading, isShortCode, listTime, phoneText, senderText, serviceName, timeText } from '../../lib/format';

@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import type { OwnlineLease } from '@westripa/contracts/ownline';
-import { api, errorText, isNotOpen, newKey } from '../../lib/api';
+import type { CapabilityCode, StorefrontLease as OwnlineLease } from '@westripa/storefront-sdk';
+import { ApiError, api, errorText, isNotOpen, newKey } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { dateText, daysLeft, phoneText, usd } from '../../lib/format';
 import { useSession } from '../../lib/session';
@@ -13,6 +13,7 @@ import { ComingSoon, Dialog, SkeletonRows, useToast } from '../../design/feedbac
 import { IconChat, IconChevron, IconCode, IconForward, IconPack, IconRefresh, IconShield } from '../../design/icons';
 import { Button, Label, LinkButton, Notice, Pulse } from '../../design/primitives';
 import { PlanPicker } from '../buy/PlanPicker';
+import { CapabilityPicker, capabilityLabel, prorateSurcharge, tierRank } from '../buy/CapabilityPicker';
 import { ConsoleShell } from './ConsoleShell';
 import { leaseStatusText } from './Numbers';
 
@@ -185,28 +186,112 @@ function Balance() {
 function RenewDialog({ lease, open, onClose }: { lease: OwnlineLease; open: boolean; onClose: () => void }) {
   const toast = useToast();
   const [days, setDays] = useState<number | null>(null);
+  const [capability, setCapability] = useState<CapabilityCode | null>(null);
+  const [confirmDowngrade, setConfirmDowngrade] = useState(false);
   const [key, setKey] = useState(newKey);
   const after = useAfterOrder(lease);
   const options = useQuery({ queryKey: ['renewal', lease.id], queryFn: ({ signal }) => api.renewalOptions(lease.id, signal), enabled: open });
   const plans = options.data?.options ?? [];
-  useEffect(() => { if (days === null && plans.length) setDays(plans.slice().sort((a, b) => a.days - b.days)[0]!.days); }, [plans, days]);
+  const capabilities = options.data?.capabilities ?? [];
+  const currentCapability: CapabilityCode = options.data?.capability ?? lease.capability ?? 'RECEIVE';
+  const currentTierUnavailable = capabilities.length > 0
+    && !capabilities.some(item => item.code === currentCapability && item.purchasable);
+
+  useEffect(() => {
+    if (plans.length && (days === null || !plans.some(p => p.days === days))) {
+      setDays(plans.slice().sort((a, b) => a.days - b.days)[0]!.days);
+    }
+  }, [plans, days]);
+  useEffect(() => {
+    if (!capabilities.length) { setCapability(null); return; }
+    if (capability !== null && capabilities.some(item => item.code === capability && item.purchasable)) return;
+    // Preserve current tier by default; if current tier is no longer purchasable, require explicit user choice instead of silent downgrade.
+    const currentOffer = capabilities.find(item => item.code === currentCapability && item.purchasable);
+    setCapability(currentOffer ? currentOffer.code : null);
+  }, [capabilities, currentCapability, capability]);
+
+  const selectDays = (nextDays: number) => { setDays(nextDays); setKey(newKey()); };
+  const selectCapability = (nextCap: CapabilityCode) => { setCapability(nextCap); setConfirmDowngrade(false); setKey(newKey()); };
+
   const chosen = plans.find(plan => plan.days === days) ?? null;
+  const selectedOffer = capabilities.find(item => item.code === capability && item.purchasable) ?? null;
+  const surcharge = chosen && selectedOffer ? prorateSurcharge(selectedOffer.surchargePer30d, chosen.days) : 0;
+  const totalPoints = chosen ? chosen.points + surcharge : 0;
+  const isDowngrade = capabilities.length > 0 && selectedOffer !== null && tierRank(selectedOffer.code) < tierRank(currentCapability);
+
   const renew = useMutation({
-    mutationFn: () => api.renew(lease.id, { planDays: chosen!.days, quoteVersion: chosen!.quoteVersion }, key),
-    onSuccess: async order => { setKey(newKey()); await after(); toast(L(`已续租，到期日 ${order.expiresAt ? dateText(order.expiresAt) : ''}`, `Renewed until ${order.expiresAt ? dateText(order.expiresAt) : ''}`), 'signal'); onClose(); },
+    mutationFn: () => {
+      if (!chosen) throw new ApiError(400, 'VALIDATION_ERROR', 'missing plan');
+      if (capabilities.length && !selectedOffer) throw new ApiError(400, 'VALIDATION_ERROR', 'missing capability tier');
+      return api.renew(lease.id, {
+        planDays: chosen.days,
+        quoteVersion: chosen.quoteVersion,
+        ...(capabilities.length && selectedOffer ? { capability: selectedOffer.code, capabilitySurcharge: surcharge } : {}),
+      }, key);
+    },
+    onSuccess: async order => { setKey(newKey()); setConfirmDowngrade(false); await after(); toast(L(`已续租，到期日 ${order.expiresAt ? dateText(order.expiresAt) : ''}`, `Renewed until ${order.expiresAt ? dateText(order.expiresAt) : ''}`), 'signal'); onClose(); },
+    onError: error => {
+      if (error instanceof ApiError && (error.code === 'PRICE_CHANGED' || error.code === 'CAPABILITY_UNAVAILABLE' || error.code === 'PLAN_UNAVAILABLE')) {
+        setKey(newKey());
+        setConfirmDowngrade(false);
+        void options.refetch();
+      }
+    },
   });
+
+  // Reset transient selection, downgrade confirmation, idempotency key, and stale errors whenever dialog opens.
+  useEffect(() => {
+    if (!open) return;
+    setDays(null);
+    setCapability(null);
+    setConfirmDowngrade(false);
+    setKey(newKey());
+    renew.reset();
+    void options.refetch();
+  }, [open]);
+  const canSubmit = Boolean(chosen)
+    && (capabilities.length === 0 || Boolean(selectedOffer))
+    && (!isDowngrade || confirmDowngrade)
+    && !renew.isPending;
+
   return (
     <Dialog open={open} onClose={onClose} title={L(`续租 ${phoneText(lease.number)}`, `Renew ${phoneText(lease.number)}`)}
       footer={<>
         <Button variant="outline" onClick={onClose}>{L('取消', 'Cancel')}</Button>
-        <Button disabled={!chosen || renew.isPending} onClick={() => renew.mutate()}>
-          {renew.isPending ? L('处理中', 'Working') : chosen ? L(`续租 ${usd(chosen.points)}`, `Renew for ${usd(chosen.points)}`) : L('选择时长', 'Choose a term')}
+        <Button disabled={!canSubmit} onClick={() => renew.mutate()}>
+          {renew.isPending ? L('处理中', 'Working') : chosen ? L(`续租 ${usd(totalPoints)}`, `Renew for ${usd(totalPoints)}`) : L('选择时长', 'Choose a term')}
         </Button>
       </>}>
       {options.isPending ? <Pulse label={L('正在读取价格', 'Loading prices')} /> : null}
       {options.isError ? <Notice role="alert">{errorText(options.error)}</Notice> : null}
       {options.isSuccess && !options.data.renewable ? <Notice>{L('这个号码现在不能续租。', 'This number can’t be renewed right now.')}</Notice> : null}
-      {plans.length ? <PlanPicker plans={plans} value={days} onChange={setDays} name={`renew-${lease.id}`} /> : null}
+      {plans.length ? <PlanPicker plans={plans} value={days} onChange={selectDays} name={`renew-${lease.id}`} /> : null}
+      {chosen && capabilities.length ? (
+        <CapabilityPicker offers={capabilities} days={chosen.days} value={capability} current={currentCapability} onChange={selectCapability} />
+      ) : null}
+      {currentTierUnavailable ? (
+        <Notice role="alert">
+          {L(`当前档位「${capabilityLabel(currentCapability)}」已暂停售卖，请手动选择新档位后再续租。`,
+            `Your current tier (${capabilityLabel(currentCapability)}) is unavailable. Choose a new tier explicitly before renewing.`)}
+        </Notice>
+      ) : null}
+      {isDowngrade && selectedOffer ? (
+        <Notice role="alert">
+          <div style={{ display: 'grid', gap: 8 }}>
+            <span>
+              {currentCapability === 'VOICE'
+                ? L(`降档为「${capabilityLabel(selectedOffer.code)}」将停用并吊销当前语音 SIP 凭证及高档权益。`,
+                  `Downgrading to ${capabilityLabel(selectedOffer.code)} will revoke your active VOICE SIP credentials and higher-tier capabilities.`)
+                : L(`降档为「${capabilityLabel(selectedOffer.code)}」将移除当前「${capabilityLabel(currentCapability)}」高档权益。`,
+                  `Downgrading to ${capabilityLabel(selectedOffer.code)} will remove your current ${capabilityLabel(currentCapability)} capabilities.`)}
+            </span>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13 }}>
+              <input type="checkbox" checked={confirmDowngrade} onChange={e => setConfirmDowngrade(e.target.checked)} />
+              <span>{L('我已确认降档并知晓权益变更', 'I confirm this downgrade and understand the capability change')}</span>
+            </label>
+          </div>
+        </Notice>
+      ) : null}
       {chosen ? <span>{L(`续租后到期：`, `New end date: `)}<strong>{dateText(chosen.newExpiresAt)}</strong></span> : null}
       {renew.isError ? <Notice role="alert">{errorText(renew.error)}</Notice> : null}
       <Balance />

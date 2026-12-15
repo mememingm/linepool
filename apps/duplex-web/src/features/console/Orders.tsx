@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
-import type { OwnlineOrder } from '@westripa/contracts/ownline';
+import type { StorefrontOrder as OwnlineOrder } from '@westripa/storefront-sdk';
 import { api, errorText } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { dateText, dateTimeText, phoneText, usd } from '../../lib/format';

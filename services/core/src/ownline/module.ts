@@ -76,6 +76,11 @@ import { DuplexBatchJobController, DuplexBatchJobService, DuplexBatchJobWorker }
 import { DuplexCopilotController } from '../duplex/copilot/controller.js';
 import { createCopilotProvider, DUPLEX_COPILOT_PROVIDER } from '../duplex/copilot/provider.js';
 import { DuplexCopilotService } from '../duplex/copilot/service.js';
+import { StorefrontAuthController } from '../storefront/auth-controller.js';
+import { StorefrontCatalogController } from '../storefront/catalog-controller.js';
+import { StorefrontCommerceController } from '../storefront/commerce-controller.js';
+import { StorefrontHoldRateLimiter } from '../storefront/hold-rate-limiter.js';
+import { StorefrontSiteController } from '../storefront/site-controller.js';
 
 /**
  * OwnLine business module set for the ownline/duplex lease family; RuntimeModule registers it only for this family.
@@ -98,7 +103,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
       ...(!isDuplex ? [OwnlineHeroSmsPushWorker, OwnlineOtpSweep, OwnlineOtpIntentSweep] : []),
       OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention,
     ] : []),
-    ...(environment.isApi ? [OwnlineBuyerKeys, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
+    ...(environment.isApi ? [OwnlineBuyerKeys, StorefrontHoldRateLimiter, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
       useFactory: () => {
         const config = environment.values;
@@ -187,6 +192,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineNumberPurchaseController,
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
     OwnlineAppDownloadController,
+    StorefrontSiteController, StorefrontAuthController, StorefrontCatalogController, StorefrontCommerceController,
     // OwnLine-only white-label admin/agent/public, OTP, HeroSMS, and status controllers are disabled on NoonPing (self-operated only).
     ...(!isDuplex ? [
       OwnlinePublicShopController,

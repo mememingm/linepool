@@ -51,7 +51,7 @@ function PageTitle() {
     const titles: [RegExp, string][] = [
       [/^\/$/, L('Duplex · 美国专属号码', 'Duplex · Your US number')],
       [/^\/buy/, L('选号 · Duplex', 'Numbers · Duplex')],
-      [/^\/(login|register|forgot)/, L('账号 · Duplex', 'Account · Duplex')],
+      [/^\/(login|register|forgot|reset-password)/, L('账号 · Duplex', 'Account · Duplex')],
       [/^\/agent/, L('号码连接 · Duplex', 'Number connection · Duplex')],
       [/^\/app\/n\//, L('对话 · Duplex', 'Messages · Duplex')],
       [/^\/app\/codes/, L('验证码 · Duplex', 'Codes · Duplex')],
@@ -113,6 +113,8 @@ export function App() {
               <Route path="/login" element={<Auth mode="login" />} />
               <Route path="/register" element={<Auth mode="register" />} />
               <Route path="/forgot" element={<Auth mode="forgot" />} />
+              <Route path="/forgot-password" element={<Auth mode="forgot" />} />
+              <Route path="/reset-password" element={<Auth mode="reset" />} />
               <Route path="/buy/done" element={<BuyDone />} />
               <Route path="/app" element={<Overview />} />
               <Route path="/app/inbox" element={<InboxRedirect />} />

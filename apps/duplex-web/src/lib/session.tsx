@@ -1,6 +1,6 @@
 import { createContext, useContext, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { User } from '@westripa/contracts';
+import type { StorefrontUser as User } from '@westripa/storefront-sdk';
 import { api, isUnauthenticated } from './api';
 
 export type Session =

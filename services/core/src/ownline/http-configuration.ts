@@ -34,7 +34,7 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
   }
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
-    '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,
+    '/api/health': true, '/api/ownline/site': true, '/api/storefront/v1/site': true, '/api/ownline/domains/tls-check': true,
   };
   const routeHost: RequestHandler = (request, response, next) => {
     void scopes.resolve(normalizeHost(request.hostname)).then(scope => {

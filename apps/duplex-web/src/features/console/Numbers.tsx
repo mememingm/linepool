@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { OwnlineLease } from '@westripa/contracts/ownline';
+import type { StorefrontLease as OwnlineLease } from '@westripa/storefront-sdk';
 import { L } from '../../lib/i18n';
 import { dateText, daysLeft } from '../../lib/format';
 import { NumberDisplay } from '../../design/NumberDisplay';

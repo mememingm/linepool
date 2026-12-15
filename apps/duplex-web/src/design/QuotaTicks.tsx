@@ -1,4 +1,4 @@
-import type { OwnlineQuota } from '@westripa/contracts/ownline';
+import type { NumberQuota as OwnlineQuota } from '@westripa/storefront-sdk';
 import { L } from '../lib/i18n';
 
 const TICKS = 50;

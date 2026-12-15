@@ -42,14 +42,15 @@ export type CapabilityChoice = { code: DuplexCapabilityCode; surcharge: number }
  * the shop changed its price since the quote, so the buyer re-quotes instead of paying an amount it never saw.
  */
 export async function chooseCapability(client: Client, siteId: string, shopId: string,
-  input: { capability?: DuplexCapabilityCode; capabilitySurcharge?: number }, days: number): Promise<CapabilityChoice> {
+  input: { capability?: DuplexCapabilityCode; capabilitySurcharge?: number }, days: number,
+  defaultCode: DuplexCapabilityCode = 'RECEIVE'): Promise<CapabilityChoice> {
   if (siteId !== 'duplex') {
     if (input.capability !== undefined || input.capabilitySurcharge !== undefined) {
       throw new ApiFailure(400, 'VALIDATION_ERROR', 'Capability tiers are not offered here');
     }
     return { code: 'RECEIVE', surcharge: 0 };
   }
-  const code = input.capability ?? 'RECEIVE';
+  const code = input.capability ?? defaultCode;
   const offer = (await capabilityOffers(client, shopId)).find(item => item.code === code);
   if (!offer || !offer.purchasable) throw new ApiFailure(409, 'CAPABILITY_UNAVAILABLE', 'This plan tier is not available');
   const surcharge = prorate(offer.surchargePer30d, days);

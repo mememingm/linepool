@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import type { OwnlineHold } from '@westripa/contracts/ownline';
+import type { CapabilityCode } from '@westripa/storefront-sdk';
 import { api, ApiError, errorText, newKey, takenAlternatives } from '../../lib/api';
 import { L } from '../../lib/i18n';
 import { countdown, phoneText, pointsText } from '../../lib/format';
@@ -12,6 +12,7 @@ import { QuotaTicks } from '../../design/QuotaTicks';
 import { Arrow, Button, Label, LinkButton, Notice, Pulse } from '../../design/primitives';
 import { PublicShell } from '../shell/PublicShell';
 import { PlanPicker } from './PlanPicker';
+import { CapabilityPicker, prorateSurcharge } from './CapabilityPicker';
 import { IconSearch } from '../../design/icons';
 import { dateText } from '../../lib/format';
 
@@ -183,25 +184,62 @@ function Confirm({ numberId, area }: { numberId: string; area: string }) {
   const navigate = useNavigate();
   const offer = useQuery({ queryKey: ['offer', numberId], queryFn: ({ signal }) => api.numberOffer(numberId, signal), retry: false });
   const existing = useQuery({ queryKey: ['current-hold'], queryFn: ({ signal }) => api.currentHold(signal), enabled: session.status === 'user' });
-  const [hold, setHold] = useState<OwnlineHold | null>(null);
   const [days, setDays] = useState<number | null>(null);
-  const [key] = useState(newKey);
-  const activeHold = hold ?? (existing.data?.numberId === numberId ? existing.data : null);
+  const [capability, setCapability] = useState<CapabilityCode | null>(null);
+  const [key, setKey] = useState(newKey);
+  const activeHold = existing.data?.numberId === numberId ? existing.data : null;
   const now = useNow(Boolean(activeHold));
   const plans = activeHold?.plans ?? offer.data?.plans ?? [];
+  const capabilities = activeHold?.capabilities ?? [];
   useEffect(() => {
-    if (days === null && plans.length) setDays(plans.slice().sort((a, b) => a.days - b.days)[0]!.days);
+    if (plans.length && (days === null || !plans.some(p => p.days === days))) {
+      setDays(plans.slice().sort((a, b) => a.days - b.days)[0]!.days);
+    }
   }, [plans, days]);
+  useEffect(() => {
+    if (!capabilities.length) { setCapability(null); return; }
+    if (capability && capabilities.some(item => item.code === capability && item.purchasable)) return;
+    const preferred = capabilities.find(item => item.code === 'RECEIVE' && item.purchasable)
+      ?? capabilities.find(item => item.purchasable)
+      ?? null;
+    setCapability(preferred?.code ?? null);
+  }, [capabilities, capability]);
+
+  const selectDays = (nextDays: number) => { setDays(nextDays); setKey(newKey()); };
+  const selectCapability = (nextCap: CapabilityCode) => { setCapability(nextCap); setKey(newKey()); };
+
+  const selectedOffer = capabilities.find(item => item.code === capability) ?? null;
+  const plan = plans.find(item => item.days === days) ?? null;
+  const surcharge = plan && selectedOffer ? prorateSurcharge(selectedOffer.surchargePer30d, plan.days) : 0;
+  const totalPoints = plan ? plan.points + surcharge : 0;
 
   const lock = useMutation({
     mutationFn: () => api.hold({ numberId }),
-    onSuccess: value => { setHold(value); client.setQueryData(['current-hold'], value); },
+    onSuccess: value => { setKey(newKey()); pay.reset(); client.setQueryData(['current-hold'], value); },
   });
   const pay = useMutation({
     mutationFn: () => {
-      const plan = plans.find(item => item.days === days);
       if (!activeHold || !plan) throw new ApiError(400, 'VALIDATION_ERROR', 'missing plan');
-      return api.rent({ holdId: activeHold.id, planDays: plan.days, quoteVersion: plan.quoteVersion }, key);
+      if (capabilities.length && (!selectedOffer || !selectedOffer.purchasable)) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'missing capability tier');
+      }
+      return api.rent({
+        holdId: activeHold.id,
+        planDays: plan.days,
+        quoteVersion: plan.quoteVersion,
+        ...(capabilities.length && selectedOffer ? { capability: selectedOffer.code, capabilitySurcharge: surcharge } : {}),
+      }, key);
+    },
+    onError: error => {
+      if (!(error instanceof ApiError)) return;
+      if (error.code === 'PRICE_CHANGED' || error.code === 'CAPABILITY_UNAVAILABLE' || error.code === 'PLAN_UNAVAILABLE') {
+        setKey(newKey());
+        void existing.refetch();
+        void offer.refetch();
+      } else if (error.code === 'HOLD_EXPIRED' || error.code === 'HOLD_NOT_FOUND') {
+        setKey(newKey());
+        client.setQueryData(['current-hold'], null);
+      }
     },
     onSuccess: async order => {
       await refresh();
@@ -228,7 +266,6 @@ function Confirm({ numberId, area }: { numberId: string; area: string }) {
   const expired = Boolean(activeHold) && left <= 0;
   const failure = lock.error ?? pay.error;
   const alternatives = takenAlternatives(failure);
-  const plan = plans.find(item => item.days === days) ?? null;
 
   return (
     <div className="dx-confirm" aria-live="polite">
@@ -248,7 +285,10 @@ function Confirm({ numberId, area }: { numberId: string; area: string }) {
 
       <div className="dx-confirm__side">
         {plans[0]?.firstDays ? <p className="dx-muted" style={{ margin: 0, fontSize: 14 }}>{L(`这个号码本期还剩 ${plans[0].firstDays} 天，可以只买剩下的天数，也可以顺便加购；之后按月续租。`, `This number has ${plans[0].firstDays} days left in its current period. Buy just those days or add more; renew monthly afterwards.`)}</p> : null}
-        <PlanPicker plans={plans} value={days} onChange={setDays} name={`plan-${numberId}`} />
+        <PlanPicker plans={plans} value={days} onChange={selectDays} name={`plan-${numberId}`} />
+        {activeHold && !expired && capabilities.length && plan ? (
+          <CapabilityPicker offers={capabilities} days={plan.days} value={capability} onChange={selectCapability} />
+        ) : null}
         {failure ? (
           <Notice role="alert">
             <span style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -272,8 +312,8 @@ function Confirm({ numberId, area }: { numberId: string; area: string }) {
             {lock.isPending ? L('锁定中', 'Holding') : expired ? L('重新锁定', 'Hold again') : L('锁定 10 分钟', 'Hold for 10 minutes')}
           </Button>
         ) : (
-          <Button size="lg" block onClick={() => pay.mutate()} disabled={pay.isPending || !plan}>
-            {pay.isPending ? L('付款中', 'Paying') : plan ? L(`付款 ${pointsText(plan.points)}`, `Pay ${pointsText(plan.points)}`) : L('选择租期', 'Choose a term')}
+          <Button size="lg" block onClick={() => pay.mutate()} disabled={pay.isPending || !plan || (capabilities.length > 0 && !selectedOffer)}>
+            {pay.isPending ? L('付款中', 'Paying') : plan ? L(`付款 ${pointsText(totalPoints)}`, `Pay ${pointsText(totalPoints)}`) : L('选择租期', 'Choose a term')}
           </Button>
         )}
         {session.status === 'user' ? (

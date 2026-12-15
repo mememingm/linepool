@@ -103,8 +103,8 @@ export class OwnlineSignalInterceptor implements NestInterceptor {
   constructor(private readonly campaigns: OwnlineCampaigns) {}
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const request = context.switchToHttp().getRequest<Request>();
-    const path = (request.originalUrl ?? request.url ?? '').split('?')[0]!.replace(/\/+$/, '');
-    if (request.method !== 'POST' || (path !== '/api/auth/register' && path !== '/api/auth/login' && path !== '/api/auth/email-signin')) return next.handle();
+    const path = (request.originalUrl ?? request.url ?? '').split('?')[0]!.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+    if (request.method !== 'POST' || !/^\/api\/(?:storefront\/v1\/)?auth\/(?:register|login|email-signin)$/.test(path)) return next.handle();
     return next.handle().pipe(mergeMap(async (result: unknown) => {
       const userId = (result as { data?: { id?: unknown } } | null)?.data?.id;
       if (typeof userId === 'string') {

@@ -44,6 +44,26 @@ export class OwnlineBuyerKeys {
     if (!owner) throw invalidKey();
     return owner;
   }
+  async state(request: SessionRequest) {
+    const { rows: [key] } = await this.db.query<KeyView>(`SELECT suffix,created_at AS "createdAt"
+      FROM ownline_buyer_api_keys WHERE user_id=$1 AND shop_id=$2`, await this.owner(request));
+    return { key: key ?? null };
+  }
+
+  async create(request: SessionRequest) {
+    const owner = await this.owner(request);
+    const secret = `ol_${randomBytes(32).toString('base64url')}`;
+    const { rows: [key] } = await this.db.query<KeyView>(`INSERT INTO ownline_buyer_api_keys(user_id,shop_id,key_hash,suffix)
+      VALUES ($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING RETURNING suffix,created_at AS "createdAt"`,
+    [...owner, keyDigest(secret), secret.slice(-6)]);
+    if (!key) throw new ApiFailure(409, 'API_KEY_EXISTS', 'Revoke the current key before creating another');
+    return { key, secret };
+  }
+
+  async revoke(request: SessionRequest) {
+    const result = await this.db.query('DELETE FROM ownline_buyer_api_keys WHERE user_id=$1 AND shop_id=$2', await this.owner(request));
+    return { revoked: Boolean(result.rowCount) };
+  }
 }
 
 @Controller('ownline/developer/key')
@@ -54,28 +74,19 @@ export class OwnlineBuyerKeyController {
   @Get()
   @Header('Cache-Control', 'no-store')
   async state(@Req() request: SessionRequest) {
-    const { rows: [key] } = await this.keys.db.query<KeyView>(`SELECT suffix,created_at AS "createdAt"
-      FROM ownline_buyer_api_keys WHERE user_id=$1 AND shop_id=$2`, await this.keys.owner(request));
-    return { data: { key: key ?? null } };
+    return { data: await this.keys.state(request) };
   }
 
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(@Req() request: SessionRequest) {
-    const owner = await this.keys.owner(request);
-    const secret = `ol_${randomBytes(32).toString('base64url')}`;
-    const { rows: [key] } = await this.keys.db.query<KeyView>(`INSERT INTO ownline_buyer_api_keys(user_id,shop_id,key_hash,suffix)
-      VALUES ($1,$2,$3,$4) ON CONFLICT(user_id) DO NOTHING RETURNING suffix,created_at AS "createdAt"`,
-    [...owner, keyDigest(secret), secret.slice(-6)]);
-    if (!key) throw new ApiFailure(409, 'API_KEY_EXISTS', 'Revoke the current key before creating another');
-    return { data: { key, secret } };
+    return { data: await this.keys.create(request) };
   }
 
   @Delete()
   @Header('Cache-Control', 'no-store')
   async revoke(@Req() request: SessionRequest) {
-    const result = await this.keys.db.query('DELETE FROM ownline_buyer_api_keys WHERE user_id=$1 AND shop_id=$2', await this.keys.owner(request));
-    return { data: { revoked: Boolean(result.rowCount) } };
+    return { data: await this.keys.revoke(request) };
   }
 }
 

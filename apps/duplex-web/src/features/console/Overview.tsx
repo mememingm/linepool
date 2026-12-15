@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import type { OwnlineLease } from '@westripa/contracts/ownline';
+import type { StorefrontLease as OwnlineLease } from '@westripa/storefront-sdk';
 import { L } from '../../lib/i18n';
 import { dateText, daysLeft, isShortCode, listTime, phoneText, senderText, serviceName, tailDigits, usd } from '../../lib/format';
 import { useSession } from '../../lib/session';

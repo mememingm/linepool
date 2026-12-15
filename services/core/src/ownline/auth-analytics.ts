@@ -2,6 +2,7 @@ import { Injectable, type CallHandler, type ExecutionContext, type NestIntercept
 import type { User } from '@westripa/contracts';
 import { mergeMap, type Observable } from 'rxjs';
 import { AuthController } from '../controllers.js';
+import { StorefrontAuthController } from '../storefront/auth-controller.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { INVITE_COOKIE } from './referral.js';
 import type { OwnlineScopedRequest } from './scope.js';
@@ -11,11 +12,12 @@ export class OwnlineAuthAnalyticsInterceptor implements NestInterceptor {
   constructor(private readonly analytics: OwnlineAnalytics) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
-    if (context.getClass() !== AuthController) return next.handle();
+    const controller = context.getClass();
+    if (controller !== AuthController && controller !== StorefrontAuthController) return next.handle();
     const handler = context.getHandler();
-    const isRegister = handler === AuthController.prototype.register;
-    const isLogin = handler === AuthController.prototype.login;
-    const isEmailSignIn = handler === AuthController.prototype.emailSignIn;
+    const isRegister = handler === AuthController.prototype.register || handler === StorefrontAuthController.prototype.register;
+    const isLogin = handler === AuthController.prototype.login || handler === StorefrontAuthController.prototype.login;
+    const isEmailSignIn = handler === AuthController.prototype.emailSignIn || handler === StorefrontAuthController.prototype.emailSignIn;
     if (!isRegister && !isLogin && !isEmailSignIn) return next.handle();
 
     const request = context.switchToHttp().getRequest<OwnlineScopedRequest>();

@@ -17,6 +17,7 @@ import { OwnlineQuotaRefresh } from './quota-refresh.js';
 import { OwnlineOrdering } from './ordering.js';
 import { idempotencyKey } from './commerce-common.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';
+import { StorefrontHoldRateLimiter } from '../storefront/hold-rate-limiter.js';
 
 const uuid = z.string().uuid();
 
@@ -62,30 +63,19 @@ export class OwnlineCatalogController {
 @Controller('ownline/holds')
 @UseGuards(SessionGuard)
 export class OwnlineHoldsController {
-  constructor(private readonly holds: OwnlineHolds, private readonly scopes: OwnlineScopes) {}
-
-  /**
-   * Holds cost nothing, so a script with many free accounts could keep every number locked. Per client IP, at most
-   * MAX_HOLDERS_PER_IP accounts may hold a number at the same time (API memory; one API process). 2026-11-20.
-   */
-  private static readonly MAX_HOLDERS_PER_IP = 5;
-  private readonly holdersByIp = new Map<string, Map<string, number>>();
+  constructor(
+    private readonly holds: OwnlineHolds,
+    private readonly scopes: OwnlineScopes,
+    private readonly holdLimiter: StorefrontHoldRateLimiter,
+  ) {}
 
   @Post()
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   async create(@Req() request: SessionRequest, @Body(new SchemaPipe(ownlineHoldInputSchema)) input: OwnlineHoldInput) {
-    const ip = request.ip ?? '-', now = Date.now();
-    const holders = this.holdersByIp.get(ip) ?? new Map<string, number>();
-    for (const [user, until] of holders) if (until <= now) holders.delete(user);
-    if (!holders.has(request.user.id) && holders.size >= OwnlineHoldsController.MAX_HOLDERS_PER_IP) {
-      throw new ApiFailure(429, 'HOLD_LIMIT', 'Too many numbers are being held from this network; try again in a few minutes');
-    }
+    const ip = request.ip ?? '-';
+    this.holdLimiter.assertAllowed(ip, request.user.id);
     const hold = await this.holds.create(request.user.id, await this.scopes.sellingShopId(ownlineScopeOf(request)), input.numberId);
-    holders.set(request.user.id, new Date(hold.expiresAt).getTime());
-    this.holdersByIp.set(ip, holders);
-    if (this.holdersByIp.size > 10_000) {
-      for (const [key, map] of this.holdersByIp) if ([...map.values()].every(until => until <= now)) this.holdersByIp.delete(key);
-    }
+    this.holdLimiter.record(ip, request.user.id, hold.expiresAt);
     return { data: hold };
   }
 

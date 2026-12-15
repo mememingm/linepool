@@ -313,8 +313,8 @@ export class OwnlineReferralRegisterInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const http = context.switchToHttp();
     const request = http.getRequest<Request>();
-    const path = (request.originalUrl ?? request.url ?? '').split('?')[0]!.replace(/\/+$/, '');
-    if (request.method !== 'POST' || path !== '/api/auth/register') return next.handle();
+    const path = (request.originalUrl ?? request.url ?? '').split('?')[0]!.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+    if (request.method !== 'POST' || (path !== '/api/auth/register' && path !== '/api/storefront/v1/auth/register')) return next.handle();
     const cookies: Record<string, unknown> = request.cookies ?? {};
     const raw = cookies[INVITE_COOKIE];
     const code = typeof raw === 'string' ? raw.trim().toUpperCase() : '';

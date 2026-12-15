@@ -16,12 +16,13 @@
 - **外部接入 / App**：正式 PinClode（账号 38）；SIP `sip.voxtether.com:5061`；AI 副驾 `deepseek-flash` + 视觉待定出口；Android `0.7.30 (46)`（`com.noonping.app`，CI 自动 OTA；另有 B2B 员工模式 13 文件待发）
 
 ## 3. 本机代码态（`refactor/unified-main`）
-- **Phase 0+1 与两轮深度审阅修复已收口（全绿）**：合干 `feat/stripe-recharge` + `feature/duplex`，净删 9.79 万行废弃代码并统一 `@westripa/*`；两轮 `/claude-code-review` 修复封堵 NoonPing 缺表 `42P01`、Duplex 鉴权/`updateProfile` 团队字段对齐、B2B 老板充值入账与回跳、双站 SEO 构建分流、NoonPing 找回密码路由、Android 双端 VoIP/PJSIP 源码物理拆离（OwnLine/NoonPing debug APK 均实编通过），全仓验证与 Cycle 2 复审 0 问题
-- **跨工作区提醒**：`ownline-stripe` / `duplex` 中如有其他窗口未合入的生产新改动，从 `platform-main` 发版前须先同步合并
+- **Phase 0+1 已收口**：合干双主线、清 24 废 worktree、删 9.79 万行死代码并统一 `@westripa/*`；完成双站 SQL/SEO 隔离与 Android 双端 VoIP/PJSIP 物理拆离
+- **Phase 2（SDK 验证完成 · 生产待验收）**：落地 `/api/storefront/v1/*`（51 路径 + 实时 `TenantCapabilities` + OpenAPI 3.1）、零依赖 `@westripa/storefront-sdk`（显式幂等键 + Fake 沙盒）；修 P0 续费静默降档并迁 `apps/duplex-web` 至纯 SDK（0 contracts/zod，暂不替换现网 NoonPing）
+- **跨工作区提醒**：发版前须先合并 `ownline-stripe` / `duplex` 其他窗口的在途改动
 
 ## 4. 下一步 P0
-1. 待用户择机推进 **Phase 2**（暂缓中）：立起 `/api/storefront/v1` + OpenAPI 3.1 + `@westripa/storefront-sdk`，解耦独立站实现“即插即用”
-2. 现网运营事项：跟进 OwnLine 微信支付排查、SES `240809` 与 PC `pc_app_` 映射；设定 NoonPing `/admin/tiers` 与 `/admin/official-pricing` 最终定价
+1. 合入 `ownline-stripe` / `duplex` 在途改动至 `platform-main`，再按验收单实测 Storefront 链路；Phase 3/4 按需推进
+2. 现网运营：跟进 OwnLine 微信支付、SES `240809`、PC `pc_app_` 映射；设 NoonPing `/admin/tiers` 与 `/admin/official-pricing` 定价
 
 ## 5. 活跃任务单指针
 - 蓝图：`D:\工作文档\指挥官任务单\00-总体执行蓝图-v2.1.md`

@@ -10,7 +10,7 @@ import { ApiFailure } from '../http.js';
 import { lockPointAccount, settleOrderPoints, type PointAccount } from '../points-wallet.js';
 import { reserveOrderNumber } from '../order-numbers.js';
 import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
-import { applyCapability, chooseCapability } from '../duplex/capabilities.js';
+import { applyCapability, chooseCapability, leaseCapability } from '../duplex/capabilities.js';
 import {
   alternativeNumbers, availableNumber, availableNumbersSql, decodeCursor, encodeCursor, isCursorTime, isCursorUuid, lockCommerceResources, type SqlClient,
 } from './commerce-common.js';
@@ -363,8 +363,10 @@ export class OwnlineOrdering {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or missing upstream and cannot be renewed');
       }
       // Renewals keep the shop that sold the lease and use its current price.
+      // Preserve the lease's current capability tier when omitted so callers never silently downgrade a higher-tier lease.
       const plan = await this.quote(client, existing.shop_id, input.planDays, input.quoteVersion);
-      const capability = await chooseCapability(client, siteId, existing.shop_id, input, plan.days);
+      const currentCapability = siteId === 'duplex' ? await leaseCapability(client, lease.id) : 'RECEIVE';
+      const capability = await chooseCapability(client, siteId, existing.shop_id, input, plan.days, currentCapability);
       await this.assertCoverage(client, lease.number_id, plan.days, lease.id);
       const orderId = randomUUID();
       const orderNo = await reserveOrderNumber(client, siteId, new Date(), orderPrefix);

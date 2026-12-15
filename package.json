@@ -8,16 +8,20 @@
   },
   "workspaces": [
     "packages/contracts",
+    "packages/storefront-sdk",
     "services/core",
     "apps/ownline-web",
     "apps/duplex-web"
   ],
   "scripts": {
-    "typecheck:all": "npm run contracts:build && npm run contracts:typecheck && npm run api:typecheck && npm run ownline:web:typecheck && npm run duplex:web:typecheck",
-    "build:all": "npm run contracts:build && npm run api:build && npm run ownline:web:build && npm run duplex:web:build",
+    "typecheck:all": "npm run contracts:build && npm run contracts:typecheck && npm run sdk:build && npm run sdk:typecheck && npm run api:typecheck && npm run ownline:web:typecheck && npm run duplex:web:typecheck",
+    "build:all": "npm run contracts:build && npm run sdk:build && npm run api:build && npm run ownline:web:build && npm run duplex:web:build",
     "contracts:build": "npm run build --workspace @westripa/contracts",
     "contracts:watch": "npm run build --workspace @westripa/contracts -- --watch",
     "contracts:typecheck": "npm run typecheck --workspace @westripa/contracts",
+    "sdk:build": "npm run build --workspace @westripa/storefront-sdk",
+    "sdk:typecheck": "npm run typecheck --workspace @westripa/storefront-sdk",
+    "openapi:export": "npm run api:build && node services/core/dist/core/scripts/export-storefront-openapi.js",
     "api:install": "npm install",
     "preapi:build": "npm run contracts:build",
     "api:build": "npm run build --workspace @westripa/platform-core",
@@ -46,9 +50,9 @@
     "duplex:api:start": "npm run start:duplex --workspace @westripa/platform-core",
     "duplex:worker:dev": "npm run contracts:build && npm run dev:duplex:worker --workspace @westripa/platform-core",
     "duplex:worker:start": "npm run start:duplex:worker --workspace @westripa/platform-core",
-    "duplex:web:dev": "npm run contracts:build && npm run dev --workspace @duplex/web",
-    "duplex:web:typecheck": "npm run contracts:build && npm run typecheck --workspace @duplex/web",
-    "duplex:web:build": "npm run contracts:build && npm run build --workspace @duplex/web",
+    "duplex:web:dev": "npm run sdk:build && npm run dev --workspace @duplex/web",
+    "duplex:web:typecheck": "npm run sdk:build && npm run typecheck --workspace @duplex/web",
+    "duplex:web:build": "npm run sdk:build && npm run build --workspace @duplex/web",
     "admin:grant": "npm run admin:grant --prefix services/core --"
   }
 }

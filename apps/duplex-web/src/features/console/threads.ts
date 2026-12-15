@@ -1,4 +1,4 @@
-import type { OwnlineMessage } from '@westripa/contracts/ownline';
+import type { LeaseMessage as OwnlineMessage } from '@westripa/storefront-sdk';
 
 export type Conversation = { counterparty: string; messages: OwnlineMessage[]; latest: OwnlineMessage; unread: number };
 
