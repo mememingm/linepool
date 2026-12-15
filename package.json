@@ -13,8 +13,8 @@
     "apps/duplex-web"
   ],
   "scripts": {
-    "typecheck:all": "npm run contracts:build && npm run contracts:typecheck && npm run api:typecheck && npm run duplex:web:typecheck",
-    "build:all": "npm run contracts:build && npm run api:build && npm run duplex:web:build",
+    "typecheck:all": "npm run contracts:build && npm run contracts:typecheck && npm run api:typecheck && npm run ownline:web:typecheck && npm run duplex:web:typecheck",
+    "build:all": "npm run contracts:build && npm run api:build && npm run ownline:web:build && npm run duplex:web:build",
     "contracts:build": "npm run build --workspace @westripa/contracts",
     "contracts:watch": "npm run build --workspace @westripa/contracts -- --watch",
     "contracts:typecheck": "npm run typecheck --workspace @westripa/contracts",

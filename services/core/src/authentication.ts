@@ -294,16 +294,29 @@ export class Authentication {
         const column = input.field === 'displayName' ? 'display_name' : input.field === 'email' ? 'email' : input.field === 'password' ? 'password_hash' : 'phone_number';
         const value = input.field === 'displayName' ? input.displayName : input.field === 'email' ? input.email : input.field === 'password' ? await hash(input.newPassword, 12) : input.phoneNumber;
         await client.query(`UPDATE users SET ${column}=$2 WHERE id=$1`, [userId, value]);
+        const isDuplex = this.environment.siteId === 'duplex';
+        const teamSelect = isDuplex
+          ? `,tm.agent_id AS team_agent_id,tm.member_status AS team_member_status,
+              COALESCE(ts_member.team_name, ta_member.name, ts_owner.team_name) AS team_name,
+              COALESCE(ts_member.enabled, true) AS team_enabled`
+          : '';
+        const teamJoin = isDuplex
+          ? `LEFT JOIN duplex_team_members tm ON tm.user_id=u.id
+             LEFT JOIN agents ta_member ON ta_member.id=tm.agent_id
+             LEFT JOIN duplex_team_settings ts_member ON ts_member.agent_id=tm.agent_id
+             LEFT JOIN agents ta_owner ON ta_owner.user_id=u.id
+             LEFT JOIN duplex_team_settings ts_owner ON ts_owner.agent_id=ta_owner.id`
+          : '';
         const { rows: [updated] } = await client.query<UserRow & { phone_number: string | null }>(
-          `SELECT u.*,a.available_points AS points_balance,(SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id
-           FROM users u JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`, [userId],
+          `SELECT u.*,a.available_points AS points_balance,(SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id${teamSelect}
+           FROM users u JOIN point_accounts a ON a.user_id=u.id ${teamJoin} WHERE u.id=$1`, [userId],
         );
         if (!updated) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
         if (input.field === 'password' || (input.field === 'email' && input.email !== row.email)) {
           await client.query('DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2', [userId, tokenHash]);
           await client.query('DELETE FROM password_reset_tokens WHERE user_id=$1', [userId]);
         }
-        return { ...toUser(updated, this.environment.siteId === 'duplex'), phoneNumber: updated.phone_number,
+        return { ...toUser(updated, isDuplex), phoneNumber: updated.phone_number,
           preferences: { expiryNotice: updated.expiry_notice, language: 'zh-CN' } };
       });
     } catch (failure) {

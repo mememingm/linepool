@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import { OwnlineApiError, setExpectedUser } from '../api';
+import { IS_DUPLEX } from '../brand';
 import { BrandWord } from '../BrandMark';
 import { L, LOCALE, isEn } from '../i18n';
 import { useSiteBrand, useTurnstileSiteKey } from '../site';
@@ -95,7 +96,7 @@ export default function PasswordRecoveryPage({ reset }: { reset: boolean }) {
       <ArrivalsBoard />
       <p className="lp-auth-board-foot">
         <span>{L('号码', 'Numbers')} · {L('短信', 'Messages')} · {L('余额', 'Balance')}</span>
-        <span>{L('仅接收短信', 'Receive-only SMS')}</span>
+        <span>{IS_DUPLEX ? L('双向短信 · 语音通话', 'Two-way SMS · Voice') : L('仅接收短信', 'Receive-only SMS')}</span>
       </p>
     </aside>
 
@@ -103,7 +104,10 @@ export default function PasswordRecoveryPage({ reset }: { reset: boolean }) {
       <header className="lp-auth-top">
         <a href="/" className="lp-auth-brand lp-auth-brand-mobile"><BrandWord /></a>
         <AuthToolbar />
-        <a href="/login" className="lp-home-text-link lp-auth-back"><ArrowLeft size={15} />{L('返回登录', 'Back to sign in')}</a>
+        <a href={IS_DUPLEX ? '/' : '/login'} className="lp-home-text-link lp-auth-back">
+          <ArrowLeft size={15} />
+          {IS_DUPLEX ? L('返回首页', 'Back to home') : L('返回登录', 'Back to sign in')}
+        </a>
       </header>
 
       <section className="lp-pass" aria-labelledby="lp-recovery-title">
@@ -115,7 +119,9 @@ export default function PasswordRecoveryPage({ reset }: { reset: boolean }) {
           <h1 id="lp-recovery-title">{changed ? L('密码已重置', 'Password reset') : title}</h1>
           <p className="lp-pass-sub">
             {changed
-              ? L('请使用新密码重新登录，其他设备上的登录已失效。', 'Sign in with your new password. Sessions on other devices have been revoked.')
+              ? (IS_DUPLEX
+                  ? L('请返回 NoonPing App 使用新密码重新登录，其他设备上的登录已失效。', 'Return to the NoonPing app and sign in with your new password. Sessions on other devices have been revoked.')
+                  : L('请使用新密码重新登录，其他设备上的登录已失效。', 'Sign in with your new password. Sessions on other devices have been revoked.'))
               : reset
                 ? L('设置新密码，重新访问你的账户。', 'Set a new password to access your account again.')
                 : L('输入注册邮箱，我们会向该邮箱发送重置链接。', 'Enter your registered email to receive a password reset link.')}
@@ -182,10 +188,12 @@ export default function PasswordRecoveryPage({ reset }: { reset: boolean }) {
           </form>}
 
           {changed
-            ? <a className="lp-pass-submit" href="/login"><span>{L('返回登录', 'Back to sign in')}</span><ArrowRight size={18} /></a>
+            ? (IS_DUPLEX
+                ? <a className="lp-pass-submit" href="/get"><span>{L('获取 NoonPing App', 'Get the NoonPing app')}</span><ArrowRight size={18} /></a>
+                : <a className="lp-pass-submit" href="/login"><span>{L('返回登录', 'Back to sign in')}</span><ArrowRight size={18} /></a>)
             : <p className="lp-auth-switch">
                 {reset && <><a className="lp-auth-link" href="/forgot-password">{L('重新申请重置链接', 'Request a new reset link')}</a>{' · '}</>}
-                <a className="lp-auth-link" href="/login">{L('返回登录', 'Back to sign in')}</a>
+                <a className="lp-auth-link" href={IS_DUPLEX ? '/' : '/login'}>{IS_DUPLEX ? L('返回首页', 'Back to home') : L('返回登录', 'Back to sign in')}</a>
               </p>}
         </div>
         <div className="lp-pass-stub">
@@ -197,7 +205,7 @@ export default function PasswordRecoveryPage({ reset }: { reset: boolean }) {
             {L('重置链接 30 分钟内有效，且只能使用一次。', 'Reset links expire in 30 minutes and can be used only once.')}
           </p>
           <span className="lp-barcode" aria-hidden />
-          <span className="lp-pass-stub-code" aria-hidden>ADMIT ONE · RECEIVE ONLY</span>
+          <span className="lp-pass-stub-code" aria-hidden>{IS_DUPLEX ? 'ADMIT ONE · NOONPING' : 'ADMIT ONE · RECEIVE ONLY'}</span>
         </div>
       </section>
     </main>

@@ -34,14 +34,15 @@ function SiteRoutes() {
   const page = address.split('#')[0]!;
   const path = page.split('?')[0]!;
   useEffect(() => { track('page_view', {}); }, [page, site.kind]);
+  const cleanPath = path.length > 1 ? path.replace(/\/+$/, '') : path;
   if (site.kind === 'SHOP' && /^\/(agent|admin|s|otp|status|get|c|d)(\/|$)/.test(path)) return <SiteNotFound />;
   if (site.kind === 'SHOP' && path === '/') return <ShopHome />;
-  // Duplex build: the web is the administrator console only (buyers use the app).
+  if (cleanPath === '/forgot-password' || cleanPath === '/reset-password') return <Suspense fallback={null}><PasswordRecoveryPage key={address} reset={cleanPath === '/reset-password'} /></Suspense>;
+  // Duplex build: public pages and consoles (buyers use the app; password recovery links land above).
   if (IS_DUPLEX) return duplexRoute(path);
   // OwnLine pages: home, buy flow, buyer, agent, admin and the white-label shop preview.
   const ownline = ownlineRoute(path);
   if (ownline) return ownline;
-  if (path === '/login' || path === '/register') return <Suspense fallback={null}><AuthPage key={path} register={path === '/register'} /></Suspense>;
-  if (path === '/forgot-password' || path === '/reset-password') return <Suspense fallback={null}><PasswordRecoveryPage key={address} reset={path === '/reset-password'} /></Suspense>;
+  if (cleanPath === '/login' || cleanPath === '/register') return <Suspense fallback={null}><AuthPage key={cleanPath} register={cleanPath === '/register'} /></Suspense>;
   return <main className="lp-site-not-found"><h1>页面不存在</h1><p>这个页面已移除或地址不正确。</p><a href="/">返回首页</a></main>;
 }

@@ -19,12 +19,6 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.Base64
 import android.view.KeyEvent
-import android.view.WindowManager
-import net.ownline.ownline_app.phone.PhoneCallService
-import net.ownline.ownline_app.phone.PhoneCoreBridge
-import net.ownline.ownline_app.phone.PhoneRuntime
-import net.ownline.ownline_app.phone.audio.IncomingRingController
-import java.lang.ref.WeakReference
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -33,7 +27,7 @@ import java.util.Locale
 
 class MainActivity : FlutterActivity() {
     private val noonPing get() = packageName == "com.noonping.app"
-    private var phoneBridge: PhoneCoreBridge? = null
+    private val phoneHost = NoonPingPhoneHost()
     private var pendingBluetooth: MethodChannel.Result? = null
     private val reqBluetooth = 4204
 
@@ -56,8 +50,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         if (noonPing) {
-            PhoneRuntime.context = applicationContext
-            phoneBridge = PhoneCoreBridge(flutterEngine, ::requestCallBluetooth)
+            phoneHost.attach(this, flutterEngine, ::requestCallBluetooth)
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ownline/device").setMethodCallHandler { call, result ->
             if (call.method == "id") {
@@ -214,23 +207,29 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "speechInput" -> {
-                    pendingSpeechInput?.success(null)
-                    pendingSpeechInput = result
-                    try {
-                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, call.argument<String>("locale") ?: Locale.getDefault().toLanguageTag())
-                            call.argument<String>("prompt")?.let { putExtra(RecognizerIntent.EXTRA_PROMPT, it) }
+                    if (!noonPing) {
+                        result.success(null)
+                    } else {
+                        pendingSpeechInput?.success(null)
+                        pendingSpeechInput = result
+                        try {
+                            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                putExtra(RecognizerIntent.EXTRA_LANGUAGE, call.argument<String>("locale") ?: Locale.getDefault().toLanguageTag())
+                                call.argument<String>("prompt")?.let { putExtra(RecognizerIntent.EXTRA_PROMPT, it) }
+                            }
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(intent, reqSpeechInput)
+                        } catch (e: Exception) {
+                            pendingSpeechInput = null
+                            result.success("__NO_RECOGNIZER__")
                         }
-                        @Suppress("DEPRECATION")
-                        startActivityForResult(intent, reqSpeechInput)
-                    } catch (e: Exception) {
-                        pendingSpeechInput = null
-                        result.success("__NO_RECOGNIZER__")
                     }
                 }
                 "askMic" -> {
-                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    if (!noonPing) {
+                        result.success(false)
+                    } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                         result.success(true)
                     } else {
                         pendingMicPermission?.success(false)
@@ -306,51 +305,57 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "ringStart" -> {
-                    try {
-                        activeRingtone?.stop()
-                        val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                        val r = RingtoneManager.getRingtone(applicationContext, uri)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                            r.isLooping = true
-                        }
-                        r.audioAttributes = AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                        r.play()
-                        activeRingtone = r
-                    } catch (_: Exception) {}
+                    if (noonPing) {
+                        try {
+                            activeRingtone?.stop()
+                            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                            val r = RingtoneManager.getRingtone(applicationContext, uri)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                r.isLooping = true
+                            }
+                            r.audioAttributes = AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                .build()
+                            r.play()
+                            activeRingtone = r
+                        } catch (_: Exception) {}
+                    }
                     result.success(null)
                 }
                 "ringStop" -> {
-                    try {
-                        activeRingtone?.stop()
-                        activeRingtone = null
-                    } catch (_: Exception) {}
+                    if (noonPing) {
+                        try {
+                            activeRingtone?.stop()
+                            activeRingtone = null
+                        } catch (_: Exception) {}
+                    }
                     result.success(null)
                 }
                 "dtmfTone" -> {
-                    val ch = call.argument<String>("digit") ?: ""
-                    val tone = when (ch) {
-                        "0" -> ToneGenerator.TONE_DTMF_0
-                        "1" -> ToneGenerator.TONE_DTMF_1
-                        "2" -> ToneGenerator.TONE_DTMF_2
-                        "3" -> ToneGenerator.TONE_DTMF_3
-                        "4" -> ToneGenerator.TONE_DTMF_4
-                        "5" -> ToneGenerator.TONE_DTMF_5
-                        "6" -> ToneGenerator.TONE_DTMF_6
-                        "7" -> ToneGenerator.TONE_DTMF_7
-                        "8" -> ToneGenerator.TONE_DTMF_8
-                        "9" -> ToneGenerator.TONE_DTMF_9
-                        "*" -> ToneGenerator.TONE_DTMF_S
-                        "#" -> ToneGenerator.TONE_DTMF_P
-                        else -> -1
-                    }
-                    if (tone >= 0) {
-                        try {
-                            if (toneGen == null) toneGen = ToneGenerator(AudioManager.STREAM_DTMF, 72)
-                            toneGen?.startTone(tone, 110)
-                        } catch (_: Exception) {}
+                    if (noonPing) {
+                        val ch = call.argument<String>("digit") ?: ""
+                        val tone = when (ch) {
+                            "0" -> ToneGenerator.TONE_DTMF_0
+                            "1" -> ToneGenerator.TONE_DTMF_1
+                            "2" -> ToneGenerator.TONE_DTMF_2
+                            "3" -> ToneGenerator.TONE_DTMF_3
+                            "4" -> ToneGenerator.TONE_DTMF_4
+                            "5" -> ToneGenerator.TONE_DTMF_5
+                            "6" -> ToneGenerator.TONE_DTMF_6
+                            "7" -> ToneGenerator.TONE_DTMF_7
+                            "8" -> ToneGenerator.TONE_DTMF_8
+                            "9" -> ToneGenerator.TONE_DTMF_9
+                            "*" -> ToneGenerator.TONE_DTMF_S
+                            "#" -> ToneGenerator.TONE_DTMF_P
+                            else -> -1
+                        }
+                        if (tone >= 0) {
+                            try {
+                                if (toneGen == null) toneGen = ToneGenerator(AudioManager.STREAM_DTMF, 72)
+                                toneGen?.startTone(tone, 110)
+                            } catch (_: Exception) {}
+                        }
                     }
                     result.success(null)
                 }
@@ -670,39 +675,22 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!noonPing) return
-        PhoneRuntime.activeActivity = WeakReference(this)
-        syncLockScreenMode()
-        PhoneRuntime.core?.ensureRegistered()
+        if (noonPing) phoneHost.onResume(this)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (!noonPing) return
         setIntent(intent)
-        syncLockScreenMode(intent.getBooleanExtra(PhoneCallService.EXTRA_FROM_INCOMING_CALL, false))
+        phoneHost.onNewIntent(this, intent)
     }
 
     internal fun syncLockScreenMode(incoming: Boolean = false) {
-        runOnUiThread {
-            val show = PhoneRuntime.hasLiveCall() || (incoming && PhoneRuntime.lastCall == null)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                setShowWhenLocked(show)
-                setTurnScreenOn(show)
-            } else {
-                @Suppress("DEPRECATION")
-                val flags = WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                if (show) window.addFlags(flags) else window.clearFlags(flags)
-            }
-        }
+        if (noonPing) phoneHost.syncLockScreenMode(this, incoming)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (noonPing && event.action == KeyEvent.ACTION_DOWN &&
-            event.keyCode in listOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_MUTE) &&
-            IncomingRingController.handleVolumeKeyDown(applicationContext)
-        ) return true
+        if (noonPing && phoneHost.handleVolumeKeyDown(this, event)) return true
         return super.dispatchKeyEvent(event)
     }
 
@@ -731,8 +719,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         if (noonPing) invokeVoiceNoteHelper("releaseAll", emptyArray(), emptyArray())
-        phoneBridge?.detach()
-        phoneBridge = null
+        phoneHost.detach(this)
         pendingBluetooth?.success(false)
         pendingBluetooth = null
         pendingScanQr?.success(null)
@@ -741,7 +728,6 @@ class MainActivity : FlutterActivity() {
         pendingPickAudio = null
         pendingPickVideo?.success(null)
         pendingPickVideo = null
-        if (noonPing && PhoneRuntime.activeActivity?.get() === this) PhoneRuntime.activeActivity = null
         try { activeRingtone?.stop() } catch (_: Exception) {}
         try { toneGen?.release() } catch (_: Exception) {}
         activeRingtone = null
@@ -751,7 +737,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (noonPing) syncLockScreenMode(intent?.getBooleanExtra(PhoneCallService.EXTRA_FROM_INCOMING_CALL, false) == true)
+        if (noonPing) phoneHost.onCreate(this, intent)
         // Android 12+ fades its launch icon out before the app shows. The app's first frame draws the same logo
         // in the same place (ui/splash.dart), so remove the system screen at once instead: no fade, no flicker.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

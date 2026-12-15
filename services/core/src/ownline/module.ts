@@ -178,7 +178,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
   const controllers: Type<unknown>[] = [OwnlineAccountController, OwnlinePcController, OwnlineAdminSessionController,
     OwnlineCatalogController, OwnlineHoldsController, OwnlineOrdersController, OwnlineLeasesController, OwnlinePointsController,
     OwnlineMessageController,
-    OwnlineAdminController, OwnlineAdminShopController, OwnlinePublicShopController,
+    OwnlineAdminController, OwnlineAdminShopController,
     OwnlineAgentInventoryController, OwnlineSiteController, OwnlineAdminSelfServeController,
     OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController, OwnlineForwardController,
     OwnlineHoldController, OwnlineAdminHoldPlansController,
@@ -187,8 +187,9 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineNumberPurchaseController,
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
     OwnlineAppDownloadController,
-    // OwnLine-only white-label admin/agent, OTP, HeroSMS, and status controllers are disabled on NoonPing (self-operated only).
+    // OwnLine-only white-label admin/agent/public, OTP, HeroSMS, and status controllers are disabled on NoonPing (self-operated only).
     ...(!isDuplex ? [
+      OwnlinePublicShopController,
       OwnlineAdminHostingContributionController, OwnlineAdminShopPaymentController,
       OwnlineAgentShopController, OwnlineAgentSelfServeController, OwnlineAgentHoldPlansController, OwnlineAgentRevenueController, OwnlineAgentShopPaymentController,
       OwnlineOtpPublicController, OwnlineOtpOrdersController, OwnlineOtpCheckoutController, OwnlineAdminOtpController,

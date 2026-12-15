@@ -17,7 +17,7 @@ Code owner review contract for AI & human reviewers on the unified GetOwnLine (`
 - **严禁测试与破坏性操作**：禁止运行 `npm test` / `flutter test` / `test:points` / `test:integrations`；禁止运行破坏性 git 命令或读取 `.env*` 真密钥；默认使用 Mock，严禁直连真实 PinClode / SIP / Stripe。
 - **强制证据引用**：每条发现必须引用真实核对过的 `文件路径:行号`（严禁猜测文件名或编造行号）。
 - **区分历史债**：非本次 diff 引入的原有缺陷标为 `[Pre-existing]`，不阻断当前变更。
-- **忽略路径**：`dist/`、`web-dist/`、`build/`、`.dart_tool/`、`node_modules/`、`*.lock`、`apps/*/src/vendor/**`、`apps/*/public/**`、`apps/*/catalog/**`、`apps/ownline_app/android/app/src/main/java/org/pjsip/pjsua2/**`、`output/`、`tmp/`、`deploy/`。
+- **忽略路径**：`dist/`、`web-dist/`、`build/`、`.dart_tool/`、`node_modules/`、`*.lock`、`apps/*/src/vendor/**`、`apps/*/public/**`、`apps/*/catalog/**`、`apps/ownline_app/android/app/src/noonping/java/org/pjsip/pjsua2/**`、`output/`、`tmp/`、`deploy/`。
 
 ## 3. Risk Tier & Required Review Depth
 - **HIGH**（双审：深度功能 + 独立安全资损审 + 人工精读 + 1 分钟回滚方案）：`services/core/src/payment/**`、`pc/**`、`providers/**`、`duplex/outbound.ts`、`duplex/voice.ts`、`duplex/team.ts`、`db/migrations/**`、`points-wallet.ts`、`recharge.ts`、`ownline/shop-payments.ts`、`ownline/funding.ts`、`ownline/term-pricing.ts`、鉴权/密码找回/Turnstile/管理后台、`apps/ownline_app/lib/core/api.dart`、`update_sheet.dart`、`lib/duplex/voice_engine.dart`、`dx_api.dart`、`updater.dart`、`android/**`、隐私/协议页。

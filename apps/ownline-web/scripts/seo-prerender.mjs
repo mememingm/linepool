@@ -10,6 +10,11 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+if (process.env.VITE_SITE === 'duplex') {
+  await import('./noonping-seo.mjs');
+  process.exit(0);
+}
+
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = process.argv[2] ?? join(here, '..', 'web-dist');
 const ORIGIN = process.env.OWNLINE_SEO_ORIGIN ?? 'https://getownline.com';

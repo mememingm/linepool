@@ -62,15 +62,21 @@ android {
 
     if (duplexApp) {
         packaging { jniLibs { useLegacyPackaging = true } }
+        sourceSets.getByName("main").apply {
+            assets.srcDir("src/noonping/assets")
+            java.srcDir("src/noonping/kotlin")
+            java.srcDir("src/noonping/java")
+        }
         for (buildType in listOf("debug", "profile", "release")) {
             sourceSets.maybeCreate(buildType).apply {
                 manifest.srcFile("src/noonping/AndroidManifest.xml")
-                assets.srcDir("src/noonping/assets")
-                java.srcDir("src/noonping/kotlin")
             }
         }
     } else {
-        sourceSets.getByName("main").jniLibs.setSrcDirs(emptyList<String>())
+        sourceSets.getByName("main").apply {
+            jniLibs.setSrcDirs(emptyList<String>())
+            java.srcDir("src/ownline/kotlin")
+        }
     }
 
     signingConfigs {

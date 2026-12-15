@@ -16,8 +16,7 @@
 - **NoonPing（原 Duplex，`SITE_ID=duplex`）**：美国专属实体号双向短信/彩信/SIP 语音/AI 副驾与 B2B 团队工作区，官网 `https://noonping.com/`，API 端口 3060；发送、语音、AI 副驾与 B2B 模块仅在 `duplex` 注册（OwnLine 始终只收不发）。
 - `apps/ownline-web/`：双站共享 React 前端（`VITE_SITE=ownline` 或 `VITE_SITE=duplex`）；NoonPing 包含官网、`/get`、`/agent` 自营供号排障台与 `/admin` 管理台。
 - `apps/ownline_app/`：双端共享 Flutter Android 客户端（OwnLine 默认入口 `net.ownline.app`；NoonPing `DUPLEX_APP=1 -t lib/main_duplex.dart` → `com.noonping.app`）。
-- `services/core/` & `packages/contracts/`：共享 NestJS 后端与 Zod 契约；每站独立 API + **单一** Worker。
-- `apps/linepool-web/`、`apps/once-web/`、`services/once-api-legacy/`：冻结/历史站点，非本 worktree 主线勿擅动（LinePool UI 规则见 `apps/linepool-web/AGENTS.md`）。
+- `services/core/` & `packages/contracts/`：共享 NestJS 后端（`@westripa/platform-core`）与 Zod 契约（`@westripa/contracts`）；每站独立 API + **单一** Worker。
 - 根目录 `package.json`：安装、build 与 typecheck 均在仓库根目录执行。
 
 ## Global Rules
