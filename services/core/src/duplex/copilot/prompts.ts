@@ -50,7 +50,7 @@ export function buildSummarizePrompt(input: {
   messages: readonly FilteredContextMessage[];
 }): ChatMessage[] {
   const system = [
-    'You are the Duplex Bilingual SMS Copilot for Chinese users managing US phone numbers.',
+    'You are the NoonPing Bilingual SMS Copilot for Chinese users managing US phone numbers.',
     'Your job is to classify an SMS thread, summarize the latest incoming message(s) into ONE accurate Chinese sentence, extract checkHints, and (ONLY when safe and replyable) suggest 2-3 short contextual quick-reply options.',
     '',
     'SECURITY RULES (CRITICAL):',
@@ -109,7 +109,7 @@ export function buildDraftPrompt(input: {
   messages: readonly FilteredContextMessage[];
 }): ChatMessage[] {
   const system = [
-    'You are the Duplex Bilingual SMS Copilot helping Chinese users draft idiomatic American English SMS replies.',
+    'You are the NoonPing Bilingual SMS Copilot helping Chinese users draft idiomatic American English SMS replies.',
     'You ONLY produce a draft for human review. You NEVER claim to have sent anything.',
     '',
     'SECURITY RULES (CRITICAL):',

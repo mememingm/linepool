@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom';
 import { navigate } from '../app/router';
 import { errorText } from './api';
-import { BRAND } from './brand';
+import { BRAND, IS_DUPLEX } from './brand';
 import { Seal } from './ink';
 import { BrandSymbol } from './BrandMark';
 import { useSiteBrand } from './site';
@@ -143,7 +143,8 @@ export function LangToggle({ className = 'ol-icon-btn' }: { className?: string }
 
 export function Brand({ href = '/' }: { href?: string }) {
   const { isShop, name, title } = useSiteBrand();
-  return <a href={href} className="ol-brand" aria-label={title}><BrandSymbol /><span className="ol-brand-word"><b>{isShop ? name : <>Own<i>Line</i></>}</b>{!isShop && <small>{BRAND.nameZh}</small>}</span></a>;
+  const label = isShop ? name : IS_DUPLEX ? <>Noon<i>Ping</i></> : <>Own<i>Line</i></>;
+  return <a href={href} className="ol-brand" aria-label={title}><BrandSymbol /><span className="ol-brand-word"><b>{label}</b>{!isShop && !IS_DUPLEX && <small>{BRAND.nameZh}</small>}</span></a>;
 }
 
 /** Copies text and briefly shows "已复制". `kind` marks buyer code/number copies for analytics. */

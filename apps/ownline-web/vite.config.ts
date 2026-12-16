@@ -5,11 +5,12 @@ import { fileURLToPath, URL } from 'node:url';
 import { readdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 const path = (value: string) => fileURLToPath(new URL(value, import.meta.url));
-const apiTarget = process.env.OWNLINE_API_TARGET ?? 'http://127.0.0.1:3030';
+const isDuplexBuild = process.env.VITE_SITE === 'duplex';
+const apiTarget = process.env.OWNLINE_API_TARGET ?? (isDuplexBuild ? 'http://127.0.0.1:3060' : 'http://127.0.0.1:3030');
 async function protectWorkspacePages(request: IncomingMessage, response: ServerResponse, next: () => void) {
   const address = request.url ?? '/';
   const pathname = new URL(address, 'http://localhost').pathname;
-  if (!/^\/(app|admin)(\/|$)/.test(pathname)) return next();
+  if (isDuplexBuild || !/^\/(app|admin)(\/|$)/.test(pathname)) return next();
   response.setHeader('Cache-Control', 'no-store');
   try {
     const admin = /^\/admin(\/|$)/.test(pathname);
@@ -31,9 +32,9 @@ async function protectWorkspacePages(request: IncomingMessage, response: ServerR
   } catch { response.statusCode = 503; }
   response.setHeader('Content-Type', 'text/html; charset=utf-8');
   const denied = response.statusCode === 403;
-  response.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${denied ? '无访问权限' : '服务暂不可用'} · OwnLine</title><body><main><h1>${denied ? '403 · 无管理后台访问权限' : '503 · 暂时无法验证身份'}</h1><p>${denied ? '当前账号无法访问管理后台。' : '请稍后重试。'}</p>${denied ? '<a href="/">返回首页 / Back to home</a> <a href="/login?switchAccount=local&amp;redirect=%2Fapp">切换本站账号进入工作台 / Use a local account for the workspace</a>' : '<a href="/app">返回工作台</a>'}</main></body></html>`);
+  const siteBrand = isDuplexBuild ? 'NoonPing' : 'OwnLine';
+  response.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${denied ? '无访问权限' : '服务暂不可用'} · ${siteBrand}</title><body><main><h1>${denied ? '403 · 无管理后台访问权限' : '503 · 暂时无法验证身份'}</h1><p>${denied ? '当前账号无法访问管理后台。' : '请稍后重试。'}</p>${denied ? '<a href="/">返回首页 / Back to home</a> <a href="/login?switchAccount=local&amp;redirect=%2Fapp">切换本站账号进入工作台 / Use a local account for the workspace</a>' : '<a href="/app">返回工作台</a>'}</main></body></html>`);
 }
-const isDuplexBuild = process.env.VITE_SITE === 'duplex';
 const NOONPING_ORIGIN = 'https://noonping.com';
 const NOONPING_TITLE = 'NoonPing · 美区云端工作号码与双向商务消息工作台';
 const NOONPING_DESC = '面向出海个人与跨境企业团队的美区云端工作号码与双向商务消息 SaaS 订阅平台（30–365 天透明美元标价，无隐藏自动续费）。支持 55+ 美国城市区号、双向美语短信、团队协作与可选 AI 中英商务回复副驾。';

@@ -357,6 +357,7 @@ export class Environment {
   get enabledModules(): readonly SiteProduct[] { return this.values.ENABLED_MODULES; }
   isModuleEnabled(product: SiteProduct) { return this.enabledModules.includes(product); }
   get siteName() { return SITE_DEFAULTS[this.siteId].name; }
+  get brandName() { return this.siteId === 'duplex' ? 'NoonPing' : this.siteId === 'ownline' ? 'OwnLine' : this.siteName; }
   get passwordResetUrl() { return this.values.PASSWORD_RESET_URL; }
   constructor() {
     const deploymentErrors = validateDeployment(this.values, process.env);

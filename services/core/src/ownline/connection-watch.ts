@@ -191,7 +191,7 @@ export class OwnlineConnectionWatch implements OnModuleInit, OnModuleDestroy {
       lines.push(`处理：请打开 ${site}/admin/connections 与 ${site}/admin/numbers?upstreamHealth=ISSUE 核查；授权失效请引导对应账号在 ${site}/agent 重新通过 PinClode 登录。`);
     }
     const text = lines.join('\n').trim();
-    const senderLabel = this.environment.siteName;
+    const senderLabel = this.environment.brandName;
     const { email, chat } = this.targets;
     let delivered = false;
     if (email) await this.senders.sendMessage('EMAIL', email, null, senderLabel, text, subject, undefined, false)

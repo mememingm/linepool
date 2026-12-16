@@ -133,7 +133,7 @@ export class RegistrationEmail {
       : await this.db.query<{ name: string }>(`SELECT COALESCE(NULLIF(p.name,''),g.name) AS name FROM shops s JOIN agents g ON g.id=s.agent_id
           LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id WHERE s.site_id=$1 AND s.kind='OFFICIAL' AND s.status='ACTIVE'
           ORDER BY s.created_at,s.id LIMIT 1`, [this.environment.siteId]);
-    return row?.name?.trim() || this.environment.siteName;
+    return row?.name?.trim() || this.environment.brandName;
   }
 
   async send(email: string, scope?: UserShopScope, purpose: EmailCodePurpose = 'register', clientIp?: string) {
@@ -173,7 +173,7 @@ export class RegistrationEmail {
       if (net) this.networkSentAt.set(net, [...netRecent, now]);
       this.globalSentAt = [...globalRecent, now];
     }
-    const name = await this.siteName(scope).catch(() => this.environment.siteName);
+    const name = await this.siteName(scope).catch(() => this.environment.brandName);
     const subject = purpose === 'signin' ? `${code} 是你的 ${name} 登录验证码` : `${code} 是你的 ${name} 注册验证码`;
     try {
       if (this.tencentSes) {

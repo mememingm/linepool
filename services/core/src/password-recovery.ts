@@ -55,15 +55,15 @@ export class PasswordRecovery {
         const configured = new URL(this.environment.passwordResetUrl);
         const link = scope ? new URL(`${configured.pathname}`, scope.origin) : configured;
         link.hash = new URLSearchParams({ token }).toString();
-        const siteName = !scope ? this.environment.siteName : scope.shopId
+        const siteName = !scope ? this.environment.brandName : scope.shopId
           ? (await this.db.query<{ name: string }>('SELECT name FROM ownline_shop_profiles WHERE shop_id=$1', [scope.shopId])).rows[0]?.name
-            ?? (isLeaseFamily(this.environment.siteId) ? '店铺' : this.environment.siteName)
+            ?? (isLeaseFamily(this.environment.siteId) ? '店铺' : this.environment.brandName)
           : isLeaseFamily(this.environment.siteId)
             ? (await this.db.query<{ name: string }>(`SELECT COALESCE(NULLIF(p.name,''),g.name) AS name
                 FROM shops s JOIN agents g ON g.id=s.agent_id LEFT JOIN ownline_shop_profiles p ON p.shop_id=s.id
                 WHERE s.site_id=$1 AND s.kind='OFFICIAL' AND s.status='ACTIVE' ORDER BY s.created_at,s.id LIMIT 1`,
-              [this.environment.siteId])).rows[0]?.name ?? '店铺'
-            : this.environment.siteName;
+              [this.environment.siteId])).rows[0]?.name ?? this.environment.brandName
+            : this.environment.brandName;
         if (sesSender) {
           await sesSender.sendTemplate({
             to: recipient,

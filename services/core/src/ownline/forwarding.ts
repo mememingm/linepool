@@ -584,7 +584,7 @@ export class OwnlineForwarding {
             code: matchOwnlineCode(message.body)?.code ?? null, contentMode: target.content_mode } satisfies ForwardMessage;
           const content = aggregate ? `${formatPhone(message.phone_number)} 还有 ${aggregateCount} 条新短信，请登录网站查看。` : formatForwardMessage(forward);
           const subject = aggregate ? `还有 ${aggregateCount} 条新短信 · ${formatPhone(message.phone_number)}` : forwardEmailSubject(forward);
-          const shopName = message.shop_name?.trim() || 'OwnLine';
+          const shopName = message.shop_name?.trim() || this.environment.brandName;
           const html = aggregate ? undefined : forwardEmailHtml(forward, shopName, this.environment.values.OWNLINE_PUBLIC_BASE_URL?.replace(/\/$/, '') ?? null);
           if (this.mode === 'mock') await this.senders.mock.send(client, job.id, target.id, target.channel, {
             destination: target.destination, message: content, aggregateCount,
