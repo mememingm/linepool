@@ -174,7 +174,7 @@ class DxL {
     'SEND' => tBothCapabilityDesc,
     _ => tRecvCapabilityDesc,
   };
-  String get futureTiersNote => zh ? '更多高阶档位可在续租时随时切换升级' : 'More tiers can be upgraded on renewal';
+  String get futureTiersNote => zh ? '部分档位（如彩信/语音）需该号码上游套餐支持方可开通' : 'Some tiers (e.g. MMS/Voice) require carrier plan support on this line';
   String get annualDealTag => zh ? '年付特惠' : 'Annual Value';
   String get currentBalanceLabel => zh ? '当前账户余额' : 'Account Balance';
   String renewValidityAdd(int days) => zh ? '续租后有效期增加 +$days 天' : 'Adds +${days}d validity';

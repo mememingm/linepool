@@ -14,6 +14,8 @@ type LeaseRow = {
   quota_state: OwnlineQuota['state'] | null; quota_total: number | null; quota_remaining: number | null;
   quota_checked_at: Date | null; quota_source: OwnlineQuota['source'] | null;
   capability_tier?: DuplexCapabilityCode | null;
+  pc_mms_supported?: boolean | null;
+  pc_voice_supported?: boolean | null;
 };
 
 function leaseUpstreamHealth(row: Pick<LeaseRow, 'source_missing' | 'resource_status' | 'resource_expires_at'>): OwnlineUpstreamHealth {
@@ -41,7 +43,7 @@ const leaseFields = (includeCapability: boolean) => `l.id,l.user_id,l.number_id,
   CASE WHEN l.status='RELEASED' OR l.hold_until<=now() THEN 'RELEASED'
     WHEN l.status='HELD' OR l.expires_at<=now() THEN 'HELD' ELSE 'ACTIVE' END AS status,
   l.started_at,l.expires_at,l.hold_until,
-  ${includeCapability ? 'l.capability_tier,' : ''}
+  ${includeCapability ? 'l.capability_tier,n.pc_mms_supported,n.pc_voice_supported,' : ''}
   ${shopHasPlanSql('l.shop_id')} AS plan_available,
   q.state AS quota_state,q.total AS quota_total,q.remaining AS quota_remaining,
   q.checked_at AS quota_checked_at,q.source AS quota_source,
@@ -80,8 +82,12 @@ export class OwnlineLeases {
       upstreamHealth: leaseUpstreamHealth(row),
       sourceMissing: row.source_missing,
       resourceStatus: row.resource_status,
-      // ownline_leases.capability_tier exists only in the Duplex database (migration 077).
-      ...(this.environment.siteId === 'duplex' ? { capability: row.capability_tier ?? 'RECEIVE' } : {}),
+      // ownline_leases.capability_tier & pc_*_supported exist only in the Duplex database (migrations 077/094).
+      ...(this.environment.siteId === 'duplex' ? {
+        capability: row.capability_tier ?? 'RECEIVE',
+        mmsSupported: row.pc_mms_supported ?? null,
+        voiceSupported: row.pc_voice_supported ?? null,
+      } : {}),
     };
   }
 
@@ -160,7 +166,7 @@ export class OwnlineLeases {
       'SELECT GREATEST(now(),$1::timestamptz) AS starts_at', [lease.expires_at]);
     const plans = await plansForNumber(this.db, lease.shop_id, lease.number_id, bounds!.starts_at);
     const duplex = this.environment.siteId === 'duplex'
-      ? { capabilities: await capabilityOffers(this.db, lease.shop_id), capability: await leaseCapability(this.db, lease.id) } : {};
+      ? { capabilities: await capabilityOffers(this.db, lease.shop_id, lease.number_id), capability: await leaseCapability(this.db, lease.id) } : {};
     return {
       ...duplex,
       renewable: plans.length > 0,

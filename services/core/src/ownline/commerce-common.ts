@@ -27,6 +27,8 @@ export type OwnlineNumberRow = {
   provider: string;
   created_at: Date;
   display_metadata: Record<string, unknown>;
+  pc_mms_supported?: boolean | null;
+  pc_voice_supported?: boolean | null;
 };
 
 const locations: Record<string, { state: string; city: string }> = {
@@ -52,11 +54,12 @@ export function ownlineArea(code: string, count: number, metadata?: Record<strin
  * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored. The site comes from the database marker app.site_id.
  */
 /** `belowListing`: also numbers under the shop's listing minimum (the free trial gives out the last 1-2 days too). */
-export function availableNumbersSql(ignoreOwnerLock = false, belowListing = false) {
+export function availableNumbersSql(ignoreOwnerLock = false, belowListing = false, includeDuplexCapabilities = false) {
   const ownLock = ignoreOwnerLock ? 'AND held.user_id<>$2::uuid' : '';
   const listingMinimum = belowListing ? '' : `AND NOT EXISTS (SELECT 1 FROM ownline_shop_term_pricing tp WHERE tp.shop_id=s.id
         AND (n.resource_expires_at IS NULL OR n.resource_expires_at<now()+tp.min_list_days*interval '24 hours'))`;
-  return `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,a.provider,n.created_at,n.display_metadata
+  const duplexCols = includeDuplexCapabilities ? ',n.pc_mms_supported,n.pc_voice_supported' : '';
+  return `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,a.provider,n.created_at,n.display_metadata${duplexCols}
     FROM phone_numbers n
     JOIN upstream_accounts a ON a.id=n.upstream_account_id
     JOIN shops s ON s.connection_id=a.id AND s.id=$1::uuid AND s.site_id=current_setting('app.site_id') AND s.status='ACTIVE'

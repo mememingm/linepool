@@ -36,8 +36,8 @@ export class OwnlineHolds {
       expiresAt: row.expires_at.toISOString(),
       plans,
       quota,
-      // Duplex sells capability tiers on top of the plan price; OwnLine's hold shape is unchanged.
-      ...(this.environment.siteId === 'duplex' ? { capabilities: await capabilityOffers(client, shopId) } : {}),
+      // Duplex sells capability tiers on top of the plan price; filter unsupported tiers per number's upstream plan.
+      ...(this.environment.siteId === 'duplex' ? { capabilities: await capabilityOffers(client, shopId, row.number_id) } : {}),
     };
   }
 

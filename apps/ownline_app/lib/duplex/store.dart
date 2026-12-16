@@ -1248,17 +1248,18 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(loadNumbersForArea(area).catchError((_) => const <DxCatalogNumberDto>[]));
   }
 
-  Future<List<DxCatalogNumberDto>> loadNumbersForArea(String area, {String digits = '', bool force = false}) async {
+  Future<List<DxCatalogNumberDto>> loadNumbersForArea(String area, {String digits = '', bool mmsOnly = false, bool force = false}) async {
     final cleanDigits = digits.trim();
+    final cacheKey = mmsOnly ? '$area|mms' : area;
     if (cleanDigits.isEmpty && !force) {
-      if (peekCachedNumbers(area) case final c?) return c;
-      if (_inflightNumbers[area] case final f?) return f;
+      if (peekCachedNumbers(cacheKey) case final c?) return c;
+      if (_inflightNumbers[cacheKey] case final f?) return f;
     }
-    final fut = api.catalogNumbers(area: area, digits: cleanDigits).then((res) {
-      if (cleanDigits.isEmpty) _cachedNumbers[area] = (res.$1, DateTime.now());
+    final fut = api.catalogNumbers(area: area, digits: cleanDigits, mmsOnly: mmsOnly).then((res) {
+      if (cleanDigits.isEmpty) _cachedNumbers[cacheKey] = (res.$1, DateTime.now());
       return res.$1;
     });
-    if (cleanDigits.isEmpty) { _inflightNumbers[area] = fut; fut.whenComplete(() => _inflightNumbers.remove(area)); }
+    if (cleanDigits.isEmpty) { _inflightNumbers[cacheKey] = fut; fut.whenComplete(() => _inflightNumbers.remove(cacheKey)); }
     return fut;
   }
 

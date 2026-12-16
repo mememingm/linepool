@@ -629,13 +629,16 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     }
     // Most snapshots change nothing; skip the write (and its row version / WAL) unless a synced field differs.
     const mmsSupported = 'mms_supported' in source && typeof source.mms_supported === 'boolean' ? source.mms_supported : null;
+    const voiceSupported = 'voice_supported' in source && typeof source.voice_supported === 'boolean' ? source.voice_supported : null;
     if (account.storefront_id === 'duplex') {
       await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
-        capability=$5,pc_mms_supported=COALESCE($7, pc_mms_supported) WHERE id=$1 AND upstream_account_id=$6
+        capability=$5,pc_mms_supported=COALESCE($7, pc_mms_supported),pc_voice_supported=COALESCE($8, pc_voice_supported)
+        WHERE id=$1 AND upstream_account_id=$6
           AND (source_missing OR resource_status IS DISTINCT FROM $2 OR resource_expires_at IS DISTINCT FROM $3
             OR pc_capabilities IS DISTINCT FROM $4::text[] OR capability IS DISTINCT FROM $5
-            OR ($7::boolean IS NOT NULL AND pc_mms_supported IS DISTINCT FROM $7::boolean))`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
-        source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id, mmsSupported]);
+            OR ($7::boolean IS NOT NULL AND pc_mms_supported IS DISTINCT FROM $7::boolean)
+            OR ($8::boolean IS NOT NULL AND pc_voice_supported IS DISTINCT FROM $8::boolean))`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
+        source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id, mmsSupported, voiceSupported]);
     } else {
       await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
         capability=$5 WHERE id=$1 AND upstream_account_id=$6

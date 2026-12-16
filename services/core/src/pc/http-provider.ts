@@ -181,7 +181,8 @@ export class PcHttpProvider {
             region_id: this.environment.values.PC_NUMBER_REGION!, external_project_id: null, platform_id: null,
             capabilities: this.capabilities, source_available: available,
             resource_expires_at: number.expiresAt ? new Date(number.expiresAt) : null, sms_quota: pingCodeSmsQuota(number.usage),
-            mms_supported: typeof number.mmsSupported === 'boolean' ? number.mmsSupported : null });
+            mms_supported: typeof number.mmsSupported === 'boolean' ? number.mmsSupported : null,
+            voice_supported: typeof number.voiceSupported === 'boolean' ? number.voiceSupported : (typeof number.voiceEnabled === 'boolean' ? number.voiceEnabled : null) });
         }
         const next: string | null = page.page.hasMore ? page.page.nextCursor! : null;
         progress.pages.push({ cursor, nextCursor: next, fetchedCount: page.data.length, status: 'SUCCEEDED' });

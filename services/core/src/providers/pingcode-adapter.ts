@@ -12,6 +12,9 @@ export const pingCodeNumberSchema = z.object({
   status: numberStatus.or(z.string().min(1).max(40).transform(() => 'UNAVAILABLE' as const)), expiresAt: time.nullish(),
   /** PinClode 2026-12 API: whether the number supports MMS send/receive. */
   mmsSupported: z.boolean().optional(),
+  /** Optional PinClode voice capability flag when reported in number snapshot. */
+  voiceSupported: z.boolean().optional(),
+  voiceEnabled: z.boolean().optional(),
   /** PinClode's cached carrier usage (2026-11 API). Parsed leniently by pingCodeSmsQuota so a shape change never breaks number sync. */
   usage: z.unknown().optional(),
 });

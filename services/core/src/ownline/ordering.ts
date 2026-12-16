@@ -227,7 +227,7 @@ export class OwnlineOrdering {
         return this.rentTerm(client, { account, userId, key, payload, hold, number, pricing, input, inviter });
       }
       const plan = await this.quote(client, shopId, input.planDays, input.quoteVersion);
-      const capability = await chooseCapability(client, siteId, plan.shop_id, input, plan.days);
+      const capability = await chooseCapability(client, siteId, plan.shop_id, input, plan.days, number.id);
       await this.assertCoverage(client, number.id, plan.days);
       const orderNo = await reserveOrderNumber(client, siteId, new Date(), orderPrefix);
       const orderId = randomUUID();
@@ -279,7 +279,7 @@ export class OwnlineOrdering {
     const plan = addDays ? await termPlan(client, pricing.shopId, addDays) : null;
     if (addDays && !plan) throw new ApiFailure(409, 'PRICE_CHANGED', 'Request a current quote');
     const addPoints = plan?.points_price ?? 0;
-    const capability = await chooseCapability(client, this.environment.siteId, pricing.shopId, input.input, option.days);
+    const capability = await chooseCapability(client, this.environment.siteId, pricing.shopId, input.input, option.days, number.id);
     const total = option.points + capability.surcharge;
     const orderNo = await reserveOrderNumber(client, this.orderIdentity().siteId, new Date(), this.orderIdentity().orderPrefix);
     const orderId = randomUUID();
@@ -362,7 +362,7 @@ export class OwnlineOrdering {
       }
       // Renewals keep the shop that sold the lease and use its current price.
       const plan = await this.quote(client, existing.shop_id, input.planDays, input.quoteVersion);
-      const capability = await chooseCapability(client, siteId, existing.shop_id, input, plan.days);
+      const capability = await chooseCapability(client, siteId, existing.shop_id, input, plan.days, lease.number_id);
       await this.assertCoverage(client, lease.number_id, plan.days, lease.id);
       const orderId = randomUUID();
       const orderNo = await reserveOrderNumber(client, siteId, new Date(), orderPrefix);

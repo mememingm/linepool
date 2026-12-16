@@ -49,8 +49,8 @@ export function AgentTeamMembersPage() {
   return <>
     <PageHead
       eyebrow={L('团队与权限', 'Team & workspace')}
-      title={L('团队员工', 'Team members')}
-      lead={L('在 NoonPing 后台为你的员工创建登录账号，员工下载官方 NoonPing App 即可直接登录并使用分配到的号码群发（无需配域名，员工端不显示商城与充值）。', 'Create login accounts for your staff here. Staff sign in directly on the official NoonPing App to broadcast with assigned numbers — no custom domain or buyer wallet needed.')}
+      title={L('员工与工号', 'Staff accounts')}
+      lead={L('为团队成员创建 NoonPing App 登录工号，成员下载官方 App 即可直接登录并使用分配到的号码收发与群发（员工端无商城与充值入口）。', 'Create NoonPing App login IDs for your staff. Staff sign in directly on the official NoonPing App to use assigned lines — no store or billing shown.')}
       actions={<>
         <Button variant="ghost" onClick={reloadAll}><RefreshCw size={15} aria-hidden="true" />{L('刷新', 'Refresh')}</Button>
         <Button variant="ghost" disabled={o?.enabled === false} onClick={() => setCreating({ presetSelf: true })}>
@@ -73,7 +73,10 @@ export function AgentTeamMembersPage() {
             <b className="oc-mono">{createdBanner.loginId}</b> / <b className="oc-mono">{createdBanner.password}</b>
           </span>
           <div className="ol-row" style={{ gap: 6 }}>
-            <CopyButton text={`NoonPing App 账号：${createdBanner.loginId}\n密码：${createdBanner.password}`} label={L('复制账号密码', 'Copy credentials')} />
+            <CopyButton
+              text={`NoonPing App 下载：${typeof window !== 'undefined' ? window.location.origin : 'https://noonping.com'}/get\n登录账号：${createdBanner.loginId}\n初始密码：${createdBanner.password}`}
+              label={L('复制下载链接与账号密码', 'Copy app link & credentials')}
+            />
             <Button size="sm" variant="quiet" onClick={() => setCreatedBanner(null)}>{L('知道了', 'Dismiss')}</Button>
           </div>
         </div>

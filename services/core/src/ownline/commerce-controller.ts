@@ -35,8 +35,8 @@ export class OwnlineCatalogController {
   }
 
   @Get('tiers')
-  async tiers(@Req() request: Request, @Query(new SchemaPipe(ownlineTierStockQuerySchema)) input: { area?: string }) {
-    return { data: await this.catalog.tierStock(await this.shop(request), input.area) };
+  async tiers(@Req() request: Request, @Query(new SchemaPipe(ownlineTierStockQuerySchema)) input: { area?: string; mmsOnly?: boolean }) {
+    return { data: await this.catalog.tierStock(await this.shop(request), input.area, input.mmsOnly) };
   }
 
   @Post('pick')
@@ -46,7 +46,7 @@ export class OwnlineCatalogController {
   }
 
   @Get('numbers')
-  async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area?: string; digits?: string; cursor?: string; limit: number }) {
+  async numbers(@Req() request: Request, @Query(new SchemaPipe(ownlineNumbersQuerySchema)) input: { area?: string; digits?: string; cursor?: string; limit: number; mmsOnly?: boolean }) {
     // Self-pick (2026-11-21): buyers who want a specific area or memorable digits browse the list; tiers stay the default.
     return { data: await this.catalog.numbers(await this.shop(request), input) };
   }

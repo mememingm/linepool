@@ -212,10 +212,12 @@ class DxCatalogNumberDto {
   DxCatalogNumberDto.fromJson(Map<String, dynamic> j)
       : id = j['id'] as String, number = j['number'] as String, area = _s(j['area']),
         planDays = [for (final d in (j['planDays'] as List? ?? const [])) (d as num).toInt()],
-        firstDays = _iOr(j['firstDays']), fromPoints = _iOr(j['fromPoints']);
+        firstDays = _iOr(j['firstDays']), fromPoints = _iOr(j['fromPoints']),
+        mmsSupported = j['mmsSupported'] as bool?, voiceSupported = j['voiceSupported'] as bool?;
   final String id, number, area;
   final List<int> planDays;
   final int? firstDays, fromPoints;
+  final bool? mmsSupported, voiceSupported;
 }
 
 class DxPlanOptionDto {
@@ -1018,8 +1020,14 @@ class DxApi {
 
   // ------------------------------------------------------------------ catalog, holds, orders & renewal
   Future<List<DxAreaStockDto>> areas() async => _ls((await _reqMap('GET', '/ownline/catalog/areas?country=us'))['areas'], DxAreaStockDto.fromJson);
-  Future<(List<DxCatalogNumberDto>, String?)> catalogNumbers({String? area, String digits = '', String? cursor}) async {
-    final q = <String, String>{'country': 'us', 'limit': '30', if (area != null && area.isNotEmpty) 'area': area, if (digits.isNotEmpty) 'digits': digits, 'cursor': ?cursor};
+  Future<(List<DxCatalogNumberDto>, String?)> catalogNumbers({String? area, String digits = '', String? cursor, bool mmsOnly = false}) async {
+    final q = <String, String>{
+      'country': 'us', 'limit': '30',
+      if (area != null && area.isNotEmpty) 'area': area,
+      if (digits.isNotEmpty) 'digits': digits,
+      if (mmsOnly) 'mmsOnly': 'true',
+      'cursor': ?cursor,
+    };
     final d = await _reqMap('GET', '/ownline/catalog/numbers?${Uri(queryParameters: q).query}');
     return (_ls(d['items'], DxCatalogNumberDto.fromJson), d['nextCursor'] as String?);
   }

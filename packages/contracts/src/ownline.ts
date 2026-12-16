@@ -170,8 +170,11 @@ export type OwnlineCatalogSummary = z.infer<typeof ownlineCatalogSummarySchema>;
 export const ownlineAreasQuerySchema = z.object({ country: ownlineCountrySchema.default('us') });
 export const ownlineAreasSchema = z.object({ country: ownlineCountrySchema, areas: z.array(ownlineAreaSchema) });
 export type OwnlineAreas = z.infer<typeof ownlineAreasSchema>;
-/** GET /api/ownline/catalog/tiers?area=201 — how many numbers each first-period tier can still sell (2026-11-20 tier selling). */
-export const ownlineTierStockQuerySchema = z.object({ area: z.string().regex(/^\d{3}$/).optional() });
+/** GET /api/ownline/catalog/tiers?area=201&mmsOnly=true — how many numbers each first-period tier can still sell (2026-11-20 tier selling). */
+export const ownlineTierStockQuerySchema = z.object({
+  area: z.string().regex(/^\d{3}$/).optional(),
+  mmsOnly: z.enum(['true', 'false']).transform(v => v === 'true').optional(),
+});
 export const ownlineTierStockSchema = z.object({
   tiers: z.array(z.object({ minDays: z.number().int().positive(), maxDays: z.number().int().positive(), points: z.number().int().positive(),
     available: z.number().int().nonnegative() })),
@@ -181,16 +184,21 @@ export type OwnlineTierStock = z.infer<typeof ownlineTierStockSchema>;
 /** POST /api/ownline/catalog/pick — a random sellable number in the tier (and area); the buyer never browses the list. */
 export const ownlinePickInputSchema = z.strictObject({
   minDays: z.number().int().positive().max(365), maxDays: z.number().int().positive().max(365), area: z.string().regex(/^\d{3}$/).optional(),
+  mmsOnly: z.boolean().optional(),
 });
 export type OwnlinePickInput = z.infer<typeof ownlinePickInputSchema>;
 export const ownlinePickSchema = z.object({ numberId: z.string().uuid() });
 /** GET /api/ownline/catalog/numbers?country=us&area=213&cursor= — only id, number, area and sellable plan lengths. */
 export const ownlineNumbersQuerySchema = ownlinePageQuerySchema.extend({ country: ownlineCountrySchema.default('us'), area: ownlineAreaCodeSchema.optional(),
   /** Digits that must appear somewhere in the 10-digit local number (lucky-number search). */
-  digits: z.string().regex(/^\d{1,7}$/).optional() });
+  digits: z.string().regex(/^\d{1,7}$/).optional(),
+  mmsOnly: z.enum(['true', 'false']).transform(v => v === 'true').optional() });
 export const ownlinePublicNumberSchema = z.object({ id: uuid, number: ownlinePhoneSchema, area: ownlineAreaCodeSchema, planDays: z.array(ownlinePlanDaysSchema).min(1),
   /** PC-aligned shops: remaining days sold as the first period and its price. */
-  firstDays: z.number().int().positive().nullable().optional(), fromPoints: z.number().int().positive().nullable().optional() }).strict();
+  firstDays: z.number().int().positive().nullable().optional(), fromPoints: z.number().int().positive().nullable().optional(),
+  /** Duplex only: upstream PinClode carrier capability flags synced per number (null = unknown/not yet reported). */
+  mmsSupported: z.boolean().nullable().optional(),
+  voiceSupported: z.boolean().nullable().optional() }).strict();
 export type OwnlinePublicNumber = z.infer<typeof ownlinePublicNumberSchema>;
 export const ownlineNumbersPageSchema = page(ownlinePublicNumberSchema);
 export type OwnlineNumbersPage = z.infer<typeof ownlineNumbersPageSchema>;
@@ -246,6 +254,9 @@ export const ownlineLeaseSchema = z.object({
   messageCount: z.number().int().nonnegative().default(0),
   /** Duplex only: what this number may do now. */
   capability: duplexCapabilityCodeSchema.optional(),
+  /** Duplex only: upstream carrier capability flags (null = unknown). */
+  mmsSupported: z.boolean().nullable().optional(),
+  voiceSupported: z.boolean().nullable().optional(),
   /** Upstream carrier line health so buyers and ops see outages clearly instead of silent broken SMS/calls. */
   upstreamHealth: ownlineUpstreamHealthSchema.optional(),
   sourceMissing: z.boolean().optional(),
