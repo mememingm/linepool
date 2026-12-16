@@ -26,11 +26,11 @@ import {
   duplexAdminSettingsSchema, duplexAdminSendStatsSchema, duplexAdminOutboundPageSchema, duplexAdminTierShopSchema,
   duplexAgentOutboundPageSchema, duplexAgentSendStatsSchema,
   duplexAdminSmsActionResultSchema, duplexAdminVoiceNumberStatusSchema, duplexAdminVoiceLeaseStateSchema,
-  duplexTeamOverviewSchema, duplexTeamMemberSchema, duplexTeamEntitlementQuoteSchema,
+  duplexTeamOverviewSchema, duplexTeamMemberSchema, duplexTeamMemberBatchCreateResultSchema, duplexTeamEntitlementQuoteSchema,
   duplexTeamEntitlementOrderSchema, duplexTeamAssignResultSchema, duplexAdminTeamSchema,
   type DuplexAdminSettingsInput, type DuplexAdminSendGroup, type DuplexAdminTiersInput,
   type DuplexAdminSmsActionInput, type DuplexAdminVoiceActionInput,
-  type DuplexTeamMemberCreateInput, type DuplexTeamMemberUpdateInput,
+  type DuplexTeamMemberCreateInput, type DuplexTeamMemberBatchCreateInput, type DuplexTeamMemberUpdateInput,
   type DuplexTeamEntitlementQuoteInput, type DuplexTeamEntitlementPurchaseInput,
   type DuplexTeamAssignInput, type DuplexTeamRevokeInput, type DuplexTeamReassignInput,
   type DuplexAdminTeamUpdateInput,
@@ -301,6 +301,8 @@ export const api = {
   duplexTeamOverview: (signal?: AbortSignal) => request('/duplex/agent/team/overview', data(duplexTeamOverviewSchema), { signal }).then(r => r.data),
   duplexTeamMembers: (signal?: AbortSignal) => request('/duplex/agent/team/members', data(z.object({ items: z.array(duplexTeamMemberSchema) })), { signal }).then(r => r.data.items),
   duplexCreateTeamMember: (input: DuplexTeamMemberCreateInput) => request('/duplex/agent/team/members', data(duplexTeamMemberSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexBatchCreateTeamMembers: (input: DuplexTeamMemberBatchCreateInput) =>
+    request('/duplex/agent/team/members/batch', data(duplexTeamMemberBatchCreateResultSchema), { method: 'POST', body: input }).then(r => r.data),
   duplexUpdateTeamMember: (userId: string, input: DuplexTeamMemberUpdateInput) =>
     request(`/duplex/agent/team/members/${encodeURIComponent(userId)}`, data(duplexTeamMemberSchema), { method: 'PATCH', body: input }).then(r => r.data),
   duplexQuoteEntitlements: (input: DuplexTeamEntitlementQuoteInput) =>

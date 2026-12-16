@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeftRight, Ban, CheckCircle2, Coins, KeyRound, Layers, RefreshCw, Send, Shuffle, Smartphone, UserPlus, Users, Wallet, XCircle,
+  ArrowLeftRight, Ban, CheckCircle2, Coins, Download, KeyRound, Layers, RefreshCw, Search, Send, Shuffle, Smartphone, UserPlus, Users, Wallet, XCircle,
 } from 'lucide-react';
 import type {
   DuplexCapabilityCode,
   DuplexTeamEntitlementQuote,
   DuplexTeamMember,
+  DuplexTeamMemberBatchCreateResult,
 } from '@linepool/contracts/ownline';
 import { api, errorText, idempotencyKey } from '../api';
 import { L } from '../i18n';
@@ -31,20 +32,56 @@ function randomPassword(): string {
   return Array.from(bytes, b => chars[b % chars.length]).join('');
 }
 
+function csvCell(v: string): string {
+  const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+function downloadCredentialsCsv(rows: DuplexTeamMemberBatchCreateResult['created'], teamName?: string) {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://noonping.com';
+  const appUrl = `${origin}/get`;
+  const header = ['编号', '登录账号', '初始密码', '姓名', '备注', 'NoonPing App 下载'];
+  const lines = [
+    header.map(csvCell).join(','),
+    ...rows.map(r => [r.publicNo, r.email, r.password, r.displayName, r.label ?? '', appUrl].map(csvCell).join(',')),
+  ];
+  const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const slug = (teamName || 'team').replace(/[^\w\u4e00-\u9fa5-]+/g, '_').slice(0, 24);
+  a.download = `noonping-staff-${slug}-${rows.length}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 // ---------------------------------------------------------------- /agent/team 团队员工与快捷派号
 export function AgentTeamMembersPage() {
   useTitle(L('团队员工', 'Team members'));
   const overview = useLoad(signal => api.duplexTeamOverview(signal), [], 30000);
   const membersLoad = useLoad(signal => api.duplexTeamMembers(signal), [], 20000);
   const [creating, setCreating] = useState<{ presetSelf?: boolean } | null>(null);
+  const [batchCreating, setBatchCreating] = useState(false);
   const [createdBanner, setCreatedBanner] = useState<{ loginId: string; password: string; displayName: string } | null>(null);
+  const [batchResult, setBatchResult] = useState<DuplexTeamMemberBatchCreateResult | null>(null);
   const [editing, setEditing] = useState<DuplexTeamMember | null>(null);
   const [randomAssignFor, setRandomAssignFor] = useState<DuplexTeamMember | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
 
   const reloadAll = () => { overview.reload(); membersLoad.reload(); };
   const o = overview.data;
   const members = membersLoad.data ?? [];
+  const query = search.trim().toLowerCase();
+  const filteredMembers = query
+    ? members.filter(m =>
+      m.displayName.toLowerCase().includes(query)
+      || m.email.toLowerCase().includes(query)
+      || m.publicNo.toLowerCase().includes(query)
+      || (m.label ?? '').toLowerCase().includes(query))
+    : members;
 
   return <>
     <PageHead
@@ -56,6 +93,9 @@ export function AgentTeamMembersPage() {
         <Button variant="ghost" disabled={o?.enabled === false} onClick={() => setCreating({ presetSelf: true })}>
           <Smartphone size={15} aria-hidden="true" />{L('建我的自用 App 号', 'Create self-use App account')}
         </Button>
+        <Button variant="ghost" disabled={o?.enabled === false} onClick={() => setBatchCreating(true)}>
+          <Users size={15} aria-hidden="true" />{L('批量建员工', 'Batch create')}
+        </Button>
         <Button disabled={o?.enabled === false} onClick={() => setCreating({})}>
           <UserPlus size={15} aria-hidden="true" />{L('新建员工账号', 'New staff account')}
         </Button>
@@ -64,6 +104,42 @@ export function AgentTeamMembersPage() {
 
     {o && !o.enabled && (
       <Notice tone="bad">{L('当前团队工作区已被平台暂停，所有员工账号无法登录或群发，请联系平台管理员恢复。', 'Your team workspace is currently suspended by platform administration.')}</Notice>
+    )}
+    {batchResult && (
+      <Notice tone={batchResult.created.length > 0 ? 'good' : 'warn'}>
+        <div className="ol-stack" style={{ gap: 8 }}>
+          <div className="ol-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+            <span>
+              {L(
+                `批量创建完成：成功 ${batchResult.created.length} 个${batchResult.skipped.length > 0 ? `，跳过 ${batchResult.skipped.length} 个` : ''}。初始密码仅展示本次，请立即导出 CSV 留存并分发给员工。`,
+                `Batch complete: created ${batchResult.created.length}${batchResult.skipped.length > 0 ? `, skipped ${batchResult.skipped.length}` : ''}. Export the CSV now — initial passwords are shown once.`,
+              )}
+            </span>
+            <div className="ol-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              {batchResult.created.length > 0 && (
+                <>
+                  <Button size="sm" onClick={() => downloadCredentialsCsv(batchResult.created, o?.teamName)}>
+                    <Download size={14} aria-hidden="true" />{L(`导出 CSV (${batchResult.created.length} 人)`, `Export CSV (${batchResult.created.length})`)}
+                  </Button>
+                  <CopyButton
+                    text={`NoonPing App 下载：${typeof window !== 'undefined' ? window.location.origin : 'https://noonping.com'}/get\n`
+                      + batchResult.created.map(r => `${r.displayName}\t${r.email}\t${r.password}${r.label ? `\t${r.label}` : ''}`).join('\n')}
+                    label={L('复制全部账号密码', 'Copy all credentials')}
+                  />
+                </>
+              )}
+              <Button size="sm" variant="quiet" onClick={() => setBatchResult(null)}>{L('收起', 'Dismiss')}</Button>
+            </div>
+          </div>
+          {batchResult.skipped.length > 0 && (
+            <div className="ol-muted" style={{ fontSize: 12 }}>
+              {L('跳过明细：', 'Skipped: ')}
+              {batchResult.skipped.slice(0, 8).map(s => `${s.loginId}（${s.reason}）`).join('、')}
+              {batchResult.skipped.length > 8 ? ` 等共 ${batchResult.skipped.length} 条` : ''}
+            </div>
+          )}
+        </div>
+      </Notice>
     )}
     {createdBanner && (
       <Notice tone="good">
@@ -105,13 +181,31 @@ export function AgentTeamMembersPage() {
     <Panel
       title={L('员工列表', 'Staff accounts')}
       desc={L('员工停用后立刻踢下线并暂停运行中的群发任务；号码收回后可随时改派给其他员工。', 'Disabling a member immediately signs them out and pauses running batch jobs; revoked numbers can be reassigned anytime.')}
-      action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/inventory">{L('前往号池勾选派号', 'Assign from pool')}</a>}
+      action={<div className="ol-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        {members.length > 0 && (
+          <div className="ol-row" style={{ position: 'relative' }}>
+            <Search size={14} aria-hidden="true" style={{ position: 'absolute', left: 10, opacity: 0.55, pointerEvents: 'none' }} />
+            <input
+              className="ol-input"
+              style={{ paddingLeft: 30, height: 32, width: 210 }}
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder={L('搜索姓名 / 工号 / 备注…', 'Search staff…')}
+            />
+          </div>
+        )}
+        <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/inventory">{L('前往号池勾选派号', 'Assign from pool')}</a>
+      </div>}
     >
       {membersLoad.error ? <ErrorBox error={membersLoad.error} onRetry={membersLoad.reload} />
         : !membersLoad.data ? <SkeletonRows rows={4} />
           : !members.length ? <Empty icon={Users} title={L('还没有员工账号', 'No staff accounts yet')}
             desc={L('先创建一个员工账号，再把 PinClode 号码分给 TA，员工装上 NoonPing App 登录就能直接群发。', 'Create a staff account first, assign PinClode numbers, and they can broadcast immediately in the NoonPing App.')}
-            action={<Button size="sm" disabled={o?.enabled === false} onClick={() => setCreating({})}><UserPlus size={14} aria-hidden="true" />{L('新建第一个员工', 'Create first member')}</Button>} />
+            action={<div className="ol-row" style={{ gap: 8 }}>
+              <Button size="sm" variant="ghost" disabled={o?.enabled === false} onClick={() => setBatchCreating(true)}><Users size={14} aria-hidden="true" />{L('批量建员工', 'Batch create')}</Button>
+              <Button size="sm" disabled={o?.enabled === false} onClick={() => setCreating({})}><UserPlus size={14} aria-hidden="true" />{L('新建第一个员工', 'Create first member')}</Button>
+            </div>} />
+            : !filteredMembers.length ? <Empty icon={Search} title={L('没有匹配的员工', 'No matching staff')} desc={L('试试换个姓名、登录工号或备注关键词。', 'Try another name, login ID, or label.')} />
             : <div className="oc-table-wrap"><table className="ol-table">
               <thead><tr>
                 <th>{L('员工姓名 / 备注', 'Name / Label')}</th>
@@ -122,7 +216,7 @@ export function AgentTeamMembersPage() {
                 <th>{L('创建时间', 'Created')}</th>
                 <th />
               </tr></thead>
-              <tbody>{members.map(m => (
+              <tbody>{filteredMembers.map(m => (
                 <tr key={m.userId}>
                   <td>
                     <span className="oc-cell-main">{m.displayName}</span>
@@ -162,6 +256,19 @@ export function AgentTeamMembersPage() {
         onCreated={(member, password) => {
           setCreating(null);
           setCreatedBanner({ loginId: member.email, password, displayName: member.displayName });
+          reloadAll();
+        }}
+      />
+    )}
+
+    {batchCreating && (
+      <BatchCreateMembersModal
+        remainingQuota={o ? Math.max(0, o.maxMembers - o.memberCount) : 50}
+        maxMembers={o?.maxMembers ?? 50}
+        onClose={() => setBatchCreating(false)}
+        onDone={res => {
+          setBatchCreating(false);
+          setBatchResult(res);
           reloadAll();
         }}
       />
@@ -240,6 +347,181 @@ function CreateMemberModal({ presetSelf, onClose, onCreated }: {
         <Field label={L('备注 / 分组（选填）', 'Label / group (optional)')}>
           <input className="ol-input" value={label} onChange={e => setLabel(e.target.value)} placeholder={L('例如：美西营销一组', 'e.g. West Coast group')} />
         </Field>
+      </div>
+    </Modal>
+  );
+}
+
+function BatchCreateMembersModal({ remainingQuota, maxMembers, onClose, onDone }: {
+  remainingQuota: number;
+  maxMembers: number;
+  onClose: () => void;
+  onDone: (res: DuplexTeamMemberBatchCreateResult) => void;
+}) {
+  const [mode, setMode] = useState<'prefix' | 'paste'>('prefix');
+  const [prefix, setPrefix] = useState('staff');
+  const [startNo, setStartNo] = useState(1);
+  const [count, setCount] = useState(Math.min(Math.max(1, remainingQuota), 50));
+  const [padWidth, setPadWidth] = useState(3);
+  const [namePrefix, setNamePrefix] = useState('');
+  const [label, setLabel] = useState('');
+  const [pwdMode, setPwdMode] = useState<'random' | 'shared'>('random');
+  const [sharedPassword, setSharedPassword] = useState(randomPassword);
+  const [pasteText, setPasteText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+
+  const buildItems = () => {
+    if (mode === 'prefix') {
+      const cleanPrefix = prefix.trim().toLowerCase().replace(/[^a-z0-9._+-]/g, '');
+      const n = Math.min(300, Math.max(0, Math.trunc(count)));
+      if (!cleanPrefix || n <= 0) return [];
+      const items = [];
+      for (let i = 0; i < n; i++) {
+        const num = String(Math.max(0, Math.trunc(startNo)) + i).padStart(padWidth, '0');
+        const loginId = `${cleanPrefix}${num}`;
+        const displayName = namePrefix.trim() ? `${namePrefix.trim()}${num}` : loginId;
+        items.push({
+          loginId,
+          displayName,
+          ...(label.trim() ? { label: label.trim() } : {}),
+          ...(pwdMode === 'shared' ? { password: sharedPassword } : {}),
+        });
+      }
+      return items;
+    }
+    const items = [];
+    for (const rawLine of pasteText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = line.split(/[\t,，;；]+/).map(s => s.trim());
+      const loginId = (parts[0] ?? '').toLowerCase();
+      if (!loginId) continue;
+      const displayName = parts[1] || loginId;
+      const rowLabel = parts[2] || label.trim();
+      const rowPwd = parts[3] || (pwdMode === 'shared' ? sharedPassword : '');
+      items.push({
+        loginId,
+        displayName,
+        ...(rowLabel ? { label: rowLabel } : {}),
+        ...(rowPwd ? { password: rowPwd } : {}),
+      });
+    }
+    return items.slice(0, 300);
+  };
+
+  const previewItems = buildItems();
+  const canSubmit = !busy
+    && previewItems.length > 0
+    && previewItems.length <= 300
+    && (pwdMode !== 'shared' || sharedPassword.length >= 8);
+
+  const submit = async () => {
+    setBusy(true); setError(null);
+    try {
+      const res = await api.duplexBatchCreateTeamMembers({ items: previewItems });
+      onDone(res);
+    } catch (e) { setError(e); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <Modal
+      title={L('批量创建员工账号', 'Batch create staff accounts')}
+      desc={L(`单次最多创建 300 人；当前剩余名额 ${remainingQuota} / ${maxMembers}（如需扩容请联系平台管理员在 /admin/teams 调高上限）。`, `Up to 300 accounts per batch. Remaining quota: ${remainingQuota} / ${maxMembers}.`)}
+      onClose={onClose}
+      footer={<>
+        <Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button>
+        <Button disabled={!canSubmit} onClick={() => void submit()}>
+          {busy ? L(`正在批量创建 (${previewItems.length} 人)…`, `Creating (${previewItems.length})…`) : L(`确认创建 ${previewItems.length} 个员工`, `Create ${previewItems.length} staff`)}
+        </Button>
+      </>}
+    >
+      <div className="ol-stack">
+        {Boolean(error) && <ErrorBox error={error} />}
+        {previewItems.length > remainingQuota && (
+          <Notice tone="warn">
+            {L(`本次待建 ${previewItems.length} 人，超过剩余名额 ${remainingQuota} 人，超出部分将被自动跳过。`, `Batch (${previewItems.length}) exceeds remaining quota (${remainingQuota}); excess rows will be skipped.`)}
+          </Notice>
+        )}
+        <div className="ol-row" style={{ gap: 8 }}>
+          <Button size="sm" variant={mode === 'prefix' ? 'primary' : 'ghost'} onClick={() => setMode('prefix')}>
+            {L('按前缀批量生成', 'Generate by prefix')}
+          </Button>
+          <Button size="sm" variant={mode === 'paste' ? 'primary' : 'ghost'} onClick={() => setMode('paste')}>
+            {L('粘贴名单导入', 'Paste list')}
+          </Button>
+        </div>
+
+        {mode === 'prefix' ? (
+          <>
+            <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 0.8fr 0.8fr 0.7fr', gap: 8 }}>
+              <Field label={L('工号前缀', 'Login prefix')}>
+                <input className="ol-input oc-mono" value={prefix} onChange={e => setPrefix(e.target.value)} placeholder="shanhai" />
+              </Field>
+              <Field label={L('起始号', 'Start')}>
+                <input className="ol-input oc-mono" type="number" min={0} max={9999} value={startNo} onChange={e => setStartNo(Number(e.target.value) || 0)} />
+              </Field>
+              <Field label={L('数量', 'Count')}>
+                <input className="ol-input oc-mono" type="number" min={1} max={300} value={count} onChange={e => setCount(Math.min(300, Math.max(1, Number(e.target.value) || 1)))} />
+              </Field>
+              <Field label={L('补零位', 'Digits')}>
+                <input className="ol-input oc-mono" type="number" min={1} max={4} value={padWidth} onChange={e => setPadWidth(Math.min(4, Math.max(1, Number(e.target.value) || 1)))} />
+              </Field>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <Field label={L('姓名显示前缀（选填）', 'Display name prefix (optional)')}>
+                <input className="ol-input" value={namePrefix} onChange={e => setNamePrefix(e.target.value)} placeholder={L('留空则同工号，如 销售', 'e.g. Sales ')} />
+              </Field>
+              <Field label={L('统一分组 / 备注（选填）', 'Group / label (optional)')}>
+                <input className="ol-input" value={label} onChange={e => setLabel(e.target.value)} placeholder={L('例如：山海一组', 'e.g. Team A')} />
+              </Field>
+            </div>
+          </>
+        ) : (
+          <>
+            <Field label={L('每行一个员工：工号,姓名,备注,密码（逗号或 Tab 分隔，后三项选填）', 'One per line: loginId, displayName, label, password')}>
+              <textarea
+                className="ol-input oc-mono"
+                rows={6}
+                value={pasteText}
+                onChange={e => setPasteText(e.target.value)}
+                placeholder={'shanhai001,张三,一组\nshanhai002,李四,一组\nshanhai003,王五,二组'}
+              />
+            </Field>
+            <Field label={L('默认备注（行内未填时使用）', 'Default label (optional)')}>
+              <input className="ol-input" value={label} onChange={e => setLabel(e.target.value)} placeholder={L('选填', 'Optional')} />
+            </Field>
+          </>
+        )}
+
+        <Field label={L('初始密码策略', 'Initial password mode')}>
+          <div className="ol-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            <Button size="sm" variant={pwdMode === 'random' ? 'primary' : 'ghost'} onClick={() => setPwdMode('random')}>
+              {L('每人独立随机密码（推荐）', 'Unique random password')}
+            </Button>
+            <Button size="sm" variant={pwdMode === 'shared' ? 'primary' : 'ghost'} onClick={() => setPwdMode('shared')}>
+              {L('统一初始密码（极速）', 'Shared initial password')}
+            </Button>
+          </div>
+        </Field>
+        {pwdMode === 'shared' && (
+          <Field label={L('统一初始密码（至少 8 位）', 'Shared password (8+ chars)')}>
+            <div className="ol-row" style={{ gap: 8 }}>
+              <input className="ol-input oc-mono" style={{ flex: 1 }} value={sharedPassword} onChange={e => setSharedPassword(e.target.value)} />
+              <Button size="sm" variant="ghost" onClick={() => setSharedPassword(randomPassword())}>{L('随机生成', 'Generate')}</Button>
+            </div>
+          </Field>
+        )}
+
+        {previewItems.length > 0 && (
+          <div className="ol-muted" style={{ fontSize: 12 }}>
+            {L('即将生成：', 'Preview: ')}
+            <b className="oc-mono">{previewItems[0]?.loginId}</b>
+            {previewItems.length > 1 ? <> ~ <b className="oc-mono">{previewItems[previewItems.length - 1]?.loginId}</b></> : null}
+            {L(`（共 ${previewItems.length} 个账号，创建后可一键导出含密码 CSV）`, ` (${previewItems.length} total — exportable as CSV after creation)`)}
+          </div>
+        )}
       </div>
     </Modal>
   );

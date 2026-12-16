@@ -416,6 +416,34 @@ export const duplexTeamMemberCreateInputSchema = z.strictObject({
 });
 export type DuplexTeamMemberCreateInput = z.infer<typeof duplexTeamMemberCreateInputSchema>;
 
+export const duplexTeamMemberBatchCreateItemSchema = z.strictObject({
+  loginId: teamLoginIdSchema,
+  displayName: z.string().trim().min(1).max(60),
+  password: z.string().min(8).max(72).optional(),
+  label: z.string().trim().max(60).optional(),
+});
+
+export const duplexTeamMemberBatchCreateInputSchema = z.strictObject({
+  items: z.array(duplexTeamMemberBatchCreateItemSchema).min(1).max(300),
+});
+export type DuplexTeamMemberBatchCreateInput = z.infer<typeof duplexTeamMemberBatchCreateInputSchema>;
+
+export const duplexTeamMemberBatchCreateResultSchema = z.object({
+  created: z.array(z.object({
+    userId: uuid,
+    email: z.string(),
+    displayName: z.string(),
+    publicNo: z.string(),
+    label: z.string().nullable(),
+    password: z.string(),
+  })),
+  skipped: z.array(z.object({
+    loginId: z.string(),
+    reason: z.string(),
+  })),
+});
+export type DuplexTeamMemberBatchCreateResult = z.infer<typeof duplexTeamMemberBatchCreateResultSchema>;
+
 export const duplexTeamMemberUpdateInputSchema = z.strictObject({
   displayName: z.string().trim().min(1).max(60).optional(),
   label: z.string().trim().max(60).nullable().optional(),

@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Headers, Injectable, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { hash } from 'bcryptjs';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import {
@@ -10,6 +10,7 @@ import {
   duplexTeamAssignInputSchema,
   duplexTeamEntitlementPurchaseInputSchema,
   duplexTeamEntitlementQuoteInputSchema,
+  duplexTeamMemberBatchCreateInputSchema,
   duplexTeamMemberCreateInputSchema,
   duplexTeamMemberUpdateInputSchema,
   duplexTeamReassignInputSchema,
@@ -25,6 +26,8 @@ import {
   type DuplexTeamEntitlementQuote,
   type DuplexTeamEntitlementQuoteInput,
   type DuplexTeamMember,
+  type DuplexTeamMemberBatchCreateInput,
+  type DuplexTeamMemberBatchCreateResult,
   type DuplexTeamMemberCreateInput,
   type DuplexTeamMemberUpdateInput,
   type DuplexTeamOverview,
@@ -401,6 +404,107 @@ export class DuplexTeamService {
         outboundToday: 0,
         createdAt: createdUser.created_at.toISOString(),
       };
+    });
+  }
+
+  async batchCreateMembers(
+    user: AgentIdentity,
+    input: DuplexTeamMemberBatchCreateInput,
+  ): Promise<DuplexTeamMemberBatchCreateResult> {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+    const generatePassword = () => {
+      const bytes = randomBytes(10);
+      let out = '';
+      for (let i = 0; i < bytes.length; i++) out += alphabet[bytes[i]! % alphabet.length];
+      return out;
+    };
+
+    // Pre-check boss quota & deduplicate within request before running bcrypt.
+    const prepared: Array<{ loginId: string; displayName: string; label: string | null; password: string }> = [];
+    const skipped: Array<{ loginId: string; reason: string }> = [];
+    const seen = new Set<string>();
+    for (const raw of input.items) {
+      const loginId = raw.loginId.trim().toLowerCase();
+      if (seen.has(loginId)) {
+        skipped.push({ loginId, reason: '名单内账号重复' });
+        continue;
+      }
+      seen.add(loginId);
+      prepared.push({
+        loginId,
+        displayName: raw.displayName.trim(),
+        label: raw.label?.trim() || null,
+        password: raw.password ?? generatePassword(),
+      });
+    }
+
+    // Hash unique passwords outside the DB transaction with cooperative yields so large batches never stall the event loop.
+    const hashCache = new Map<string, string>();
+    for (const item of prepared) {
+      if (!hashCache.has(item.password)) {
+        hashCache.set(item.password, await hash(item.password, 10));
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+    }
+
+    return this.db.transaction(async client => {
+      const boss = await this.resolveBoss(client, user, true);
+      const { rows: [countRow] } = await client.query<{ count: number }>(
+        'SELECT count(*)::int AS count FROM duplex_team_members WHERE agent_id=$1',
+        [boss.agentId],
+      );
+      let memberCount = countRow?.count ?? 0;
+
+      await client.query(
+        `INSERT INTO duplex_team_settings(agent_id, team_name) VALUES($1, $2) ON CONFLICT(agent_id) DO NOTHING`,
+        [boss.agentId, boss.teamName],
+      );
+
+      const created: DuplexTeamMemberBatchCreateResult['created'] = [];
+      for (const item of prepared) {
+        if (memberCount >= boss.maxMembers) {
+          skipped.push({ loginId: item.loginId, reason: `已达到员工人数上限（${boss.maxMembers}）` });
+          continue;
+        }
+        await client.query('SAVEPOINT team_batch_member');
+        try {
+          const passwordHash = hashCache.get(item.password)!;
+          const { rows: [inserted] } = await client.query<{
+            id: string; email: string; display_name: string; public_no: string | number;
+          }>(
+            `INSERT INTO users(email, password_hash, display_name, shop_id, auth_kind, role, account_status)
+              VALUES($1, $2, $3, NULL, 'LOCAL', 'USER', 'ACTIVE')
+              RETURNING id, email, display_name, public_no`,
+            [item.loginId, passwordHash, item.displayName],
+          );
+          const createdUser = inserted!;
+          await client.query('INSERT INTO point_accounts(user_id) VALUES($1)', [createdUser.id]);
+          await client.query(
+            `INSERT INTO duplex_team_members(user_id, agent_id, member_status, label, created_by)
+              VALUES($1, $2, 'ACTIVE', $3, $4)`,
+            [createdUser.id, boss.agentId, item.label, boss.userId],
+          );
+          await client.query('RELEASE SAVEPOINT team_batch_member');
+          memberCount += 1;
+          created.push({
+            userId: createdUser.id,
+            email: createdUser.email,
+            displayName: createdUser.display_name,
+            publicNo: `U${createdUser.public_no}`,
+            label: item.label,
+            password: item.password,
+          });
+        } catch (error) {
+          await client.query('ROLLBACK TO SAVEPOINT team_batch_member');
+          await client.query('RELEASE SAVEPOINT team_batch_member');
+          if (isEmailUniqueViolation(error)) {
+            skipped.push({ loginId: item.loginId, reason: '登录账号已存在' });
+          } else {
+            throw error;
+          }
+        }
+      }
+      return { created, skipped };
     });
   }
 
@@ -1112,6 +1216,15 @@ export class DuplexAgentTeamController {
     @Body(new SchemaPipe(duplexTeamMemberCreateInputSchema)) input: DuplexTeamMemberCreateInput,
   ) {
     return { data: await this.team.createMember(request.user, input) };
+  }
+
+  @Post('members/batch')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async batchCreateMembers(
+    @Req() request: SessionRequest,
+    @Body(new SchemaPipe(duplexTeamMemberBatchCreateInputSchema)) input: DuplexTeamMemberBatchCreateInput,
+  ) {
+    return { data: await this.team.batchCreateMembers(request.user, input) };
   }
 
   @Patch('members/:userId')
