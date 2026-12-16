@@ -102,12 +102,10 @@ async function freezeTeamRuntime(client: Pick<PoolClient, 'query'>, agentId: str
       WHERE o.lease_id=l.id AND l.assigned_by_agent_id=$1 AND l.lease_source='TEAM_ASSIGN' AND o.status='PENDING'`,
     [agentId],
   );
-  const stampedLeases = await client.query(
+    const stampedLeases = await client.query(
     `UPDATE ownline_leases
       SET sip_revoked_at=NULL, sip_revoke_retry_at=now(), updated_at=now()
-      WHERE assigned_by_agent_id=$1 AND lease_source='TEAM_ASSIGN' AND status IN ('ACTIVE','HELD')
-        AND (capability_tier='VOICE'
-          OR EXISTS(SELECT 1 FROM duplex_number_entitlement_orders eo WHERE eo.agent_id=$1 AND eo.capability_tier='VOICE' AND eo.number_ids ? ownline_leases.number_id::text))`,
+      WHERE assigned_by_agent_id=$1 AND lease_source='TEAM_ASSIGN' AND status IN ('ACTIVE','HELD')`,
     [agentId],
   );
   return {
@@ -769,14 +767,16 @@ export class DuplexTeamService {
       }
 
       const nowMs = Date.now();
-      const hasEntitlement = row.entitlement_expires_at && row.entitlement_expires_at.getTime() > nowMs;
-      const tier: DuplexCapabilityCode = hasEntitlement ? row.entitlement_tier! : 'RECEIVE';
-      const defaultEndMs = row.resource_expires_at
+      // Approach 2: B2B team numbers use the boss's own upstream PinClode plan directly (no extra NoonPing tier paywall).
+      // SMS (SEND + bulk + AI) is always enabled; MMS follows pc_mms_supported; SIP Voice is checked live against PinClode in voice.ts.
+      const tier: DuplexCapabilityCode = row.pc_mms_supported === false
+        ? 'SEND'
+        : row.pc_voice_supported === false
+          ? 'MMS_VOICE'
+          : 'VOICE';
+      const endsMs = row.resource_expires_at
         ? Math.min(nowMs + MAX_PERIOD_DAYS * DAY_MS, Math.max(nowMs + 60 * 60 * 1000, row.resource_expires_at.getTime()))
         : nowMs + MAX_PERIOD_DAYS * DAY_MS;
-      const endsMs = hasEntitlement
-        ? Math.min(nowMs + MAX_PERIOD_DAYS * DAY_MS, Math.max(nowMs + 60 * 60 * 1000, row.entitlement_expires_at!.getTime()))
-        : defaultEndMs;
       const periodDays = Math.max(1, Math.min(MAX_PERIOD_DAYS, Math.ceil((endsMs - nowMs) / DAY_MS)));
       const endsAt = new Date(Math.min(endsMs, nowMs + periodDays * DAY_MS));
 
@@ -846,7 +846,7 @@ export class DuplexTeamService {
         `UPDATE ownline_leases
           SET status='RELEASED',
               released_at=clock_timestamp(),
-              sip_revoke_retry_at=CASE WHEN capability_tier='VOICE' THEN now() ELSE sip_revoke_retry_at END,
+              sip_revoke_retry_at=now(),
               updated_at=now()
           WHERE id=$1`,
         [target.lease_id],
@@ -867,23 +867,23 @@ export class DuplexTeamService {
       const boss = await this.resolveBoss(client, user, true);
       let targetIds = input.numberIds ?? [];
       if (input.randomCount !== undefined) {
-        const minRank = input.minCapability ? tierRank(input.minCapability) : 0;
-        const allowedTiers = CAPABILITY_ORDER.slice(minRank);
+        const requireMms = input.minCapability ? includesCapability(input.minCapability, 'MMS') : false;
+        const requireVoice = input.minCapability === 'VOICE';
         const { rows } = await client.query<{ id: string }>(
           `SELECT n.id
             FROM phone_numbers n
             LEFT JOIN ownline_leases l ON l.number_id=n.id AND l.status IN ('ACTIVE','HELD')
             LEFT JOIN ownline_number_locks lk ON lk.number_id=n.id AND lk.expires_at>now()
-            LEFT JOIN duplex_number_entitlements ent ON ent.number_id=n.id AND ent.agent_id=$2 AND ent.expires_at>now()
             WHERE n.upstream_account_id=$1
               AND NOT n.source_missing AND n.resource_status='ONLINE'
               AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
               AND l.id IS NULL AND lk.number_id IS NULL
-              AND ($3::text IS NULL OR substring(n.phone_number FROM 3 FOR 3)=$3)
-              AND ($4::boolean = false OR COALESCE(ent.capability_tier, 'RECEIVE') = ANY($5::text[]))
-            ORDER BY COALESCE(ent.expires_at, to_timestamp(0)) DESC, n.phone_number ASC
-            LIMIT $6`,
-          [boss.connectionId, boss.agentId, input.area ?? null, minRank > 0, allowedTiers, input.randomCount],
+              AND ($2::text IS NULL OR substring(n.phone_number FROM 3 FOR 3)=$2)
+              AND ($3::boolean = false OR n.pc_mms_supported IS TRUE)
+              AND ($4::boolean = false OR n.pc_voice_supported IS NOT FALSE)
+            ORDER BY (n.pc_mms_supported IS TRUE) DESC, n.phone_number ASC
+            LIMIT $5`,
+          [boss.connectionId, input.area ?? null, requireMms, requireVoice, input.randomCount],
         );
         targetIds = rows.map(r => r.id);
         if (targetIds.length === 0) {

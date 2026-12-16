@@ -3,7 +3,6 @@ import { Ban, CheckCircle2, RefreshCw, Settings2, ShieldAlert, ShieldCheck, User
 import type { DuplexAdminTeam } from '@linepool/contracts/ownline';
 import { api, errorText } from '../api';
 import { L } from '../i18n';
-import { usd } from '../money';
 import { Button, ErrorBox, Field, Modal, Notice, formatTime, useLoad, useTitle } from '../ui';
 import { Chips, Dot, Empty, Kpi, PageHead, Panel, Pill, SearchField, SkeletonRows } from '../console/kit';
 
@@ -86,9 +85,7 @@ export function AdminTeamsPage() {
                 <th>{L('状态 / 连接', 'Status / Connection')}</th>
                 <th>{L('员工（现有 / 上限）', 'Staff (now / limit)')}</th>
                 <th>{L('号码（已派 / 总池 / 上限）', 'Numbers (assigned / pool / limit)')}</th>
-                <th>{L('已购高阶档', 'Paid tier lines')}</th>
                 <th>{L('今日发信', 'SMS today')}</th>
-                <th>{L('老板钱包', 'Boss wallet')}</th>
                 <th />
               </tr></thead>
               <tbody>{items.map(t => (
@@ -108,9 +105,7 @@ export function AdminTeamsPage() {
                   </td>
                   <td className="oc-mono"><b>{t.memberCount}</b> / {t.maxMembers}</td>
                   <td className="oc-mono"><b>{t.assignedNumbers}</b> / {t.totalNumbers} <span className="ol-muted">({L('限', 'max')} {t.maxAssignedNumbers})</span></td>
-                  <td className="oc-mono">{t.entitledNumbers}</td>
                   <td className="oc-mono">{t.outboundToday}</td>
-                  <td className="oc-mono">{usd(t.walletPoints)}</td>
                   <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                     <div className="ol-row" style={{ justifyContent: 'flex-end', gap: 6 }}>
                       {!t.isOfficialShopOwner && (

@@ -119,6 +119,7 @@ type LeaseVoiceContext = {
   numberId: string;
   phoneNumber: string;
   capabilityTier: string;
+  isTeamAssign: boolean;
   active: boolean;
   sourceMissing: boolean;
   resourceStatus: string;
@@ -200,9 +201,10 @@ export class DuplexVoiceService {
     const sql: SqlClient = client ?? this.db;
     const { rows: [row] } = await sql.query<{
       id: string; user_id: string; number_id: string; phone_number: string;
-      capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
+      capability_tier: string; is_team_assign: boolean; active: boolean; source_missing: boolean; resource_status: string;
       auth_kind: string; account_status: string; team_suspended: boolean; member_disabled: boolean; access_token: string | null;
     }>(`SELECT l.id, l.user_id, l.number_id, n.phone_number, l.capability_tier,
+          (l.lease_source='TEAM_ASSIGN') AS is_team_assign,
           (l.status='ACTIVE' AND l.expires_at>clock_timestamp()) AS active,
           n.source_missing, n.resource_status,
           u.auth_kind, u.account_status,
@@ -225,6 +227,7 @@ export class DuplexVoiceService {
       numberId: row.number_id,
       phoneNumber: row.phone_number,
       capabilityTier: row.capability_tier,
+      isTeamAssign: row.is_team_assign,
       active: row.active,
       sourceMissing: row.source_missing,
       resourceStatus: row.resource_status,
@@ -254,9 +257,9 @@ export class DuplexVoiceService {
     this.requireSite();
     const ctx = await this.leaseContext(userId, leaseId);
     const siteVoiceEnabled = await this.voiceEnabled();
-    // Never query live carrier voice status for an expired/released lease, suspended team/member, disabled switch, missing line, or non-VOICE tier.
+    // Never query live carrier voice status for an expired/released lease, suspended team/member, disabled switch, missing line, or non-VOICE retail tier.
     if (!ctx.active || ctx.accountStatus !== 'ACTIVE' || ctx.teamSuspended || ctx.memberDisabled
-      || !includesCapability(ctx.capabilityTier, 'VOICE')
+      || (!ctx.isTeamAssign && !includesCapability(ctx.capabilityTier, 'VOICE'))
       || !siteVoiceEnabled || ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE') {
       return {
         leaseId: ctx.leaseId,
@@ -281,6 +284,7 @@ export class DuplexVoiceService {
     try {
       const rawStatus = await this.pc.voiceNumberByPhone(token, ctx.phoneNumber);
       const num = voiceNumberStatusSchema.parse(rawStatus);
+      void this.db.query('UPDATE phone_numbers SET pc_voice_supported=$2 WHERE id=$1 AND pc_voice_supported IS DISTINCT FROM $2', [ctx.numberId, num.voiceEnabled]).catch(() => undefined);
       let clients = { number_suspended: false, max_clients: 8, items: [] as z.infer<typeof voiceClientItemSchema>[] };
       try {
         clients = voiceClientsListSchema.parse(await this.pc.voiceClients(token, String(num.id)));
@@ -339,7 +343,7 @@ export class DuplexVoiceService {
       if (ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE') {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
       }
-      if (!includesCapability(ctx.capabilityTier, 'VOICE')) {
+      if (!ctx.isTeamAssign && !includesCapability(ctx.capabilityTier, 'VOICE')) {
         throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include voice calling');
       }
       if (!await this.voiceEnabled(client)) {
@@ -420,7 +424,7 @@ export class DuplexVoiceService {
       if (action === 'resume' && (ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE')) {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
       }
-      if (action === 'resume' && !includesCapability(ctx.capabilityTier, 'VOICE')) {
+      if (action === 'resume' && !ctx.isTeamAssign && !includesCapability(ctx.capabilityTier, 'VOICE')) {
         throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include voice calling');
       }
       if (action === 'resume' && !await this.voiceEnabled(client)) {

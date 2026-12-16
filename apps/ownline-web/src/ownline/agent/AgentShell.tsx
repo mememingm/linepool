@@ -28,7 +28,7 @@ import { BuyersPage, DomainsPage, SettingsPage } from './SelfservePages';
 import { ShopPaymentPage } from './ShopPayment';
 import { NumberPurchasePage } from './NumberPurchase';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
-import { AgentTeamMembersPage, AgentTeamWalletPage, BatchAssignModal, BatchEntitlementModal, RandomAssignModal } from './AgentTeamPages';
+import { AgentTeamMembersPage, BatchAssignModal, RandomAssignModal } from './AgentTeamPages';
 import { GROUP as OUTBOUND_GROUP, errorLabel as outboundErrorLabel, formatBytes, messagePreviewText, mmsMediaLabel } from '../admin/DuplexAdmin';
 import { L } from '../i18n';
 import { MessageLine, PURGED_TEXT, senderText } from '../buyer/parts';
@@ -61,9 +61,8 @@ const DUPLEX_NAV: NavGroup[] = [
   { label: L('团队工作台', 'Team workspace'), items: [
     { path: '/agent', label: L('工作台总览', 'Overview'), icon: LayoutDashboard, desc: L('团队号池、启用员工、今日发信与待办提醒', 'Team lines, active staff, outbound activity and alerts') },
     { path: '/agent/team', label: L('员工与工号', 'Staff accounts'), icon: Users, desc: L('创建员工 App 工号、管理状态并快捷批量派号', 'Create staff App logins and quick-assign numbers') },
-    { path: '/agent/inventory', label: L('号码池与派号', 'Numbers & dispatch'), icon: Smartphone, desc: L('查看号码彩信/语音硬件支持、批量开通功能档与派号/改派/收回', 'Inspect carrier MMS/Voice support, buy capability tiers and assign/revoke lines') },
+    { path: '/agent/inventory', label: L('号码池与派号', 'Numbers & dispatch'), icon: Smartphone, desc: L('查看上游彩信/语音套餐能力，批量派号、改派与收回', 'Inspect upstream MMS/Voice capabilities and dispatch/revoke lines') },
     { path: '/agent/messages', label: L('团队收发记录', 'Team SMS logs'), icon: MessageSquare, desc: L('查看团队号池的入站客户回复与员工出站发信记录', 'Review inbound replies and staff outbound SMS/MMS records') },
-    { path: '/agent/wallet', label: L('账单与功能档', 'Billing & tiers'), icon: Wallet, desc: L('团队订阅结算、查看 5 档单价与购档消费记录', 'Team billing, 5-tier rates and capability order history') },
   ] },
   { label: L('号源与连接', 'Numbers & connection'), items: [
     { path: '/agent/stock', label: L('补充号码', 'Get numbers'), icon: PackagePlus, desc: L('一键向 PinClode 购入新号码，交付后自动同步进团队号池', 'Order new numbers from PinClode; delivered lines sync into your team pool') },
@@ -192,7 +191,6 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
     ? {
         '/agent': <Overview {...ctx} />,
         '/agent/team': <AgentTeamMembersPage />,
-        '/agent/wallet': <AgentTeamWalletPage />,
         '/agent/inventory': <Inventory {...ctx} />,
         '/agent/messages': <Messages />,
         '/agent/stock': <NumberPurchasePage onDelivered={summaryLoad.reload} />,
@@ -266,7 +264,7 @@ function Overview({ pc, summaryLoad, shop, push, outboundStats, name, alerts, he
         { key: 'staff', done: team.memberCount > 0, href: '/agent/team',
           title: L('创建员工账号', 'Create staff account'), desc: L('新建员工工号（或老板自用 App 号），发给成员直接登录 NoonPing App。', 'Create login IDs for staff (or your own App account) to sign in.') },
         { key: 'dispatch', done: team.assignedNumbers > 0, href: '/agent/inventory',
-          title: L('开通功能档并派号', 'Activate tiers & assign lines'), desc: L('在号码池为号码开通发信/彩信/语音档位并分配给员工。', 'Buy capability tiers and assign numbers to staff.') },
+          title: L('分配号码给员工', 'Assign lines to staff'), desc: L('从号码池将号码派给员工，按 PinClode 上游套餐自动开放短信/彩信/语音能力。', 'Dispatch lines to staff — SMS/MMS/Voice follow each line\'s upstream PinClode plan automatically.') },
       ] : null)
     : (pc.data && push.data && shop.data !== undefined && summary ? [
         { key: 'connection', done: Boolean(pc.data.connection) && health.tone !== 'bad', href: '/agent/connection',
@@ -317,7 +315,7 @@ function Overview({ pc, summaryLoad, shop, push, outboundStats, name, alerts, he
           <Users size={15} aria-hidden="true" />{L('管理员工', 'Staff')}
         </a>
         <a className="ol-btn ol-btn-primary ol-btn-md" href="/agent/inventory">
-          <Smartphone size={15} aria-hidden="true" />{L('号池购档与派号', 'Assign & tiers')}
+          <Smartphone size={15} aria-hidden="true" />{L('号池与派号', 'Pool & dispatch')}
         </a>
       </> : <>
         <a className="ol-btn ol-btn-ghost ol-btn-md" href="/agent/messages">
@@ -330,33 +328,20 @@ function Overview({ pc, summaryLoad, shop, push, outboundStats, name, alerts, he
       <Notice tone="bad">{L('当前团队工作区已被平台暂停，所有员工账号暂时无法登录或群发，请联系平台管理员恢复。', 'Your team workspace is currently suspended by platform administration.')}</Notice>
     )}
     {checklist && <SetupChecklist items={checklist} />}
-    {IS_DUPLEX ? <>
+    {IS_DUPLEX ? (
       <div className="oc-kpis">
         <Kpi label={L('团队号池', 'Team pool')} icon={Smartphone} value={team ? teamTotal : undefined} href="/agent/inventory"
           side={team && teamTotal ? <Ring value={teamAssigned / teamTotal * 100} tone="seal" label={L(`已派 ${Math.round(teamAssigned / teamTotal * 100)}%`, `${Math.round(teamAssigned / teamTotal * 100)}% assigned`)} /> : undefined}
           foot={team && <span>{L(`已派 ${teamAssigned} · 待分配 ${teamUnassigned}`, `${teamAssigned} assigned · ${teamUnassigned} free`)}</span>} />
         <Kpi label={L('启用中员工', 'Active staff')} icon={Users} tone="seal" value={team?.activeMemberCount} href="/agent/team"
           foot={team && <span>{L(`共 ${team.memberCount} 人 · 上限 ${team.maxMembers}`, `${team.memberCount} total · limit ${team.maxMembers}`)}</span>} />
-        <Kpi label={L('已购功能档号码', 'Numbers with tier')} icon={Layers} tone="ok" value={team?.entitledNumbers} href="/agent/inventory"
-          foot={<span>{L('权限跟号走，换员工不浪费', 'Paid tiers follow the number')}</span>} />
-        <Kpi label={L('团队结算余额', 'Team credit')} icon={Wallet} tone="warn" money value={team?.walletPoints} href="/agent/wallet"
-          foot={<span>{L('用于给号池批量开通发信/彩信/语音档', 'Used for batch tier activations')}</span>} />
+        <Kpi label={L('今日团队发信', 'Team SMS today')} icon={Send} tone={ob && (ob.today.failed + ob.today.uncertain) ? 'bad' : 'ok'} value={ob?.today.total} href="/agent/messages?tab=outbound"
+          foot={ob && <span>{L(`送达 ${ob.today.delivered} · 异常 ${ob.today.failed + ob.today.uncertain}`, `${ob.today.delivered} delivered · ${ob.today.failed + ob.today.uncertain} failed`)}</span>} />
+        <Kpi label={L('近 7 天客户回复', 'Inbound SMS (7d)')} icon={MessageSquare} tone="info" value={daily.data ? week.reduce((s, r) => s + r.value, 0) : undefined} href="/agent/messages"
+          side={<Sparkline values={week.map(r => r.value)} />}
+          foot={<span>{L('点击查看全部入站消息', 'Click to view inbound messages')}</span>} />
       </div>
-      {ob && (
-        <div className="oc-kpis">
-          <Kpi label={L('今日团队发信', 'Team SMS today')} icon={Send} tone="seal" value={ob.today.total} href="/agent/messages?tab=outbound"
-            foot={<span>{ob.sendEnabled ? L('发信通道正常', 'Sending active') : L('平台发信已暂停', 'Sending paused')}</span>} />
-          <Kpi label={L('今日已送达', 'Delivered today')} icon={CheckCheck} tone="ok" value={ob.today.delivered} href="/agent/messages?tab=outbound&group=DELIVERED"
-            foot={<span>{L(`另有 ${ob.today.sent} 条已发出待回执`, `${ob.today.sent} sent pending receipt`)}</span>} />
-          <Kpi label={L('今日失败 / 未知', 'Failed / Unknown')} icon={MessageSquareX} tone={ob.today.failed + ob.today.uncertain ? 'bad' : undefined}
-            value={ob.today.failed + ob.today.uncertain} href="/agent/messages?tab=outbound&group=FAILED"
-            foot={<span>{L(`24h 异常 ${ob.problems24h} 条 · 卡住 ${ob.stuck} 条`, `${ob.problems24h} issues (24h) · ${ob.stuck} stuck`)}</span>} />
-          <Kpi label={L('近 7 天客户回复', 'Inbound SMS (7d)')} icon={MessageSquare} tone="info" value={daily.data ? week.reduce((s, r) => s + r.value, 0) : undefined} href="/agent/messages"
-            side={<Sparkline values={week.map(r => r.value)} />}
-            foot={<span>{L('点击查看全部入站消息', 'Click to view inbound messages')}</span>} />
-        </div>
-      )}
-    </> : (
+    ) : (
       <div className="oc-kpis">
         <Kpi label={L('号码总数', 'Total numbers')} icon={Smartphone} value={summary ? total : undefined} href="/agent/inventory" side={summary && total ? <Ring value={sold / total * 100} tone="seal" label={L(`已售占比 ${Math.round(sold / total * 100)}%`, `${Math.round(sold / total * 100)}% sold`)} /> : undefined} foot={summary && <span>{L('已售占比 · 含保留期与锁定', 'Sold share · incl. grace and held')}</span>} />
         <Kpi label={L('在售号码', 'Available')} icon={CheckCircle2} tone="ok" value={summary ? count('AVAILABLE') : undefined} href="/agent/inventory?status=AVAILABLE" foot={summary && (count('LOCKED') ? <Pill tone="info">{count('LOCKED')} {L('个正被买家锁定', 'held by buyers')}</Pill> : <span>{L(`已上架 ${summary.listedCount} 个`, `${summary.listedCount} listed`)}</span>)} />
@@ -463,9 +448,7 @@ function Inventory({ summaryLoad, shop }: Ctx) {
   const [listingBusy, setListingBusy] = useState(false);
   const [listingError, setListingError] = useState<unknown>(null);
   const [listingNotice, setListingNotice] = useState<string | null>(null);
-  const [lastPurchasedIds, setLastPurchasedIds] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
-  const [buyTierIds, setBuyTierIds] = useState<string[] | null>(null);
   const [assignModal, setAssignModal] = useState<{ mode: 'assign' | 'reassign'; numberIds: string[] } | null>(null);
   const [randomAssignOpen, setRandomAssignOpen] = useState(false);
   const teamMembersLoad = useLoad(signal => IS_DUPLEX ? api.duplexTeamMembers(signal) : Promise.resolve([]), [], 30000);
@@ -587,43 +570,30 @@ function Inventory({ summaryLoad, shop }: Ctx) {
   const revocableIds = selectedRows.filter(n => n.leaseSource === 'TEAM_ASSIGN' && n.assignedMember).map(n => n.id);
   const revokeNumbers = async (ids: string[]) => {
     if (listingBusy || !ids.length) return;
-    setListingBusy(true); setListingError(null); setListingNotice(null); setLastPurchasedIds([]);
+    setListingBusy(true); setListingError(null); setListingNotice(null);
     try {
       const res = await api.duplexRevokeNumbers({ numberIds: ids });
-      setListingNotice(L(`已收回 ${res.processed} 个号码（已购功能档位保留在号码上，随时可改派）。`, `Revoked ${res.processed} numbers (paid tiers stay on the numbers).`));
+      setListingNotice(L(`已收回 ${res.processed} 个号码，可随时重新派给其他员工。`, `Revoked ${res.processed} numbers — ready to reassign anytime.`));
       setSelectedMap(new Map()); setSelectionLimitHit(false);
     } catch (error) { setListingError(error); }
     finally { reloadAll(); setListingBusy(false); }
   };
 
   return <>
-    {IS_DUPLEX && buyTierIds && buyTierIds.length > 0 && (
-      <BatchEntitlementModal
-        numberIds={buyTierIds}
-        onClose={() => setBuyTierIds(null)}
-        onPurchased={msg => {
-          const bought = [...buyTierIds];
-          setBuyTierIds(null);
-          setListingNotice(msg);
-          setLastPurchasedIds(bought);
-          reloadAll();
-        }}
-      />
-    )}
     {IS_DUPLEX && assignModal && assignModal.numberIds.length > 0 && (
       <BatchAssignModal
         mode={assignModal.mode}
         numberIds={assignModal.numberIds}
         members={teamMembers}
         onClose={() => setAssignModal(null)}
-        onDone={msg => { setAssignModal(null); setListingNotice(msg); setLastPurchasedIds([]); setSelectedMap(new Map()); reloadAll(); }}
+        onDone={msg => { setAssignModal(null); setListingNotice(msg); setSelectedMap(new Map()); reloadAll(); }}
       />
     )}
     {IS_DUPLEX && randomAssignOpen && (
       <RandomAssignModal
         members={teamMembers}
         onClose={() => setRandomAssignOpen(false)}
-        onDone={msg => { setRandomAssignOpen(false); setListingNotice(msg); setLastPurchasedIds([]); reloadAll(); }}
+        onDone={msg => { setRandomAssignOpen(false); setListingNotice(msg); reloadAll(); }}
       />
     )}
     {confirmAll && <Modal title={L('上架全部可售号码', 'List all sellable numbers')} onClose={() => setConfirmAll(false)}
@@ -634,7 +604,7 @@ function Inventory({ summaryLoad, shop }: Ctx) {
       eyebrow={IS_DUPLEX ? L('团队工作台', 'Team workspace') : L('资源', 'Resources')}
       title={IS_DUPLEX ? L('号码池与派号', 'Number pool & dispatch') : L('号码库存', 'Inventory')}
       lead={IS_DUPLEX
-        ? L('统一查看团队号池的彩信/语音硬件支持、已购功能档与归属员工；勾选号码即可批量开通档位并一键派发给员工。', 'Inspect carrier MMS/Voice support, paid capability tiers and staff assignments across your team pool. Select lines to activate tiers and dispatch to staff.')
+        ? L('统一查看团队号池的 PinClode 上游能力（默认支持双向短信，彩信与语音跟随上游套餐自动识别）及归属员工，支持批量派号、改派与收回。', 'View upstream PinClode capabilities (two-way SMS enabled by default; MMS/Voice follow your PinClode plan) and dispatch, reassign or revoke lines.')
         : L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection.')}
       actions={<>
         <Button variant="ghost" disabled={syncing} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('同步号池', 'Sync pool')}</Button>
@@ -680,8 +650,7 @@ function Inventory({ summaryLoad, shop }: Ctx) {
         <div className="ol-row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6, padding: '0 14px 12px' }}>
           <span className="ol-muted">{L(`${selectedMap.size} 个已选（最多 500）`, `${selectedMap.size} selected (max 500)`)}</span>
           {IS_DUPLEX && <>
-            <Button size="sm" disabled={listingBusy || !selectedIds.length} onClick={() => setBuyTierIds(selectedIds)}><Layers size={13} aria-hidden="true" />{L('批量开通功能档', 'Buy tier')}</Button>
-            <Button size="sm" variant="ghost" disabled={listingBusy || !selectedIds.length} onClick={() => setAssignModal({ mode: 'assign', numberIds: selectedIds })}><Users size={13} aria-hidden="true" />{L('派给员工', 'Assign')}</Button>
+            <Button size="sm" disabled={listingBusy || !selectedIds.length} onClick={() => setAssignModal({ mode: 'assign', numberIds: selectedIds })}><Users size={13} aria-hidden="true" />{L('派给员工', 'Assign')}</Button>
             <Button size="sm" variant="ghost" disabled={listingBusy || !revocableIds.length} onClick={() => setAssignModal({ mode: 'reassign', numberIds: revocableIds })}><ArrowLeftRight size={13} aria-hidden="true" />{L('改派员工', 'Reassign')}</Button>
             <Button size="sm" variant="ghost" disabled={listingBusy || !revocableIds.length} onClick={() => void revokeNumbers(revocableIds)}><Undo2 size={13} aria-hidden="true" />{L('收回号码', 'Revoke')}</Button>
           </>}
@@ -694,28 +663,15 @@ function Inventory({ summaryLoad, shop }: Ctx) {
         {!IS_DUPLEX && (shop.error ? <div className="oc-panel-body"><ErrorBox error={shop.error} onRetry={shop.reload} /></div> : shop.data === null ? <div className="oc-panel-body"><Notice>{L('先开店后即可上架号码。', 'Open your shop before listing numbers.')} <a href="/agent/settings">{L('前往开店', 'Open shop settings')}</a></Notice></div> : null)}
         {selectionLimitHit && <div className="oc-panel-body"><Notice tone="warn">{L('每次最多选择 500 个号码。', 'You can select up to 500 numbers at a time.')}</Notice></div>}
         {Boolean(listingError) && <div className="oc-panel-body"><ErrorBox error={listingError} /></div>}
-        {listingNotice && (
-          <div className="oc-panel-body">
-            <Notice tone="good">
-              <div className="ol-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <span>{listingNotice}</span>
-                {IS_DUPLEX && lastPurchasedIds.length > 0 && teamMembers.some(m => m.status === 'ACTIVE') && (
-                  <Button size="sm" onClick={() => setAssignModal({ mode: 'assign', numberIds: lastPurchasedIds })}>
-                    <Users size={13} aria-hidden="true" />{L(`立即将这 ${lastPurchasedIds.length} 个号派给员工 →`, `Assign these ${lastPurchasedIds.length} lines now →`)}
-                  </Button>
-                )}
-              </div>
-            </Notice>
-          </div>
-        )}
+        {listingNotice && <div className="oc-panel-body"><Notice tone="good">{listingNotice}</Notice></div>}
         {pageData.error ? <div className="oc-panel-body"><ErrorBox error={pageData.error} onRetry={pageData.reload} /></div> : !pageData.data ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> :
           rows.length ? <div className="oc-table-wrap"><table className="ol-table"><thead><tr>
             <th><input type="checkbox" aria-label={L('全选当前页', 'Select current page')} checked={rows.length > 0 && rows.every(number => selectedMap.has(number.id))} onClick={event => event.stopPropagation()} onChange={event => togglePage(event.target.checked)} /></th>
             <th>{IS_DUPLEX ? L('号码 / 归属员工', 'Number / Staff') : L('号码 / 买家', 'Number / Owner')}</th>
-            <th>{IS_DUPLEX ? L('分配与硬件能力', 'Assignment & Carrier') : L('状态 / 上架', 'Status / Listed')}</th>
-            {IS_DUPLEX && <th>{L('功能档 / 额度', 'Tier / Quota')}</th>}
+            <th>{IS_DUPLEX ? L('分配状态', 'Assignment') : L('状态 / 上架', 'Status / Listed')}</th>
+            {IS_DUPLEX && <th>{L('上游能力 / 额度', 'Carrier Plan / Quota')}</th>}
             {IS_DUPLEX && <th>{L('发信（24h / 累计）', 'Outbound (24h / Total)')}</th>}
-            <th>{IS_DUPLEX ? L('档位 / PC 到期', 'Tier / PC expiry') : L('已售到期', 'Owner expiry')}</th>
+            <th>{IS_DUPLEX ? L('PinClode 到期', 'PC expiry') : L('已售到期', 'Owner expiry')}</th>
             <th />
           </tr></thead>
             <tbody>{rows.map(n => {
@@ -738,12 +694,11 @@ function Inventory({ summaryLoad, shop }: Ctx) {
                       <Dot tone={badge ? badge.tone : n.assignedMember ? 'seal' : 'ok'}>
                         {badge ? badge.label : n.assignedMember ? L('已派给员工', 'Assigned') : L('待分配', 'Ready to assign')}
                       </Dot>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
-                        {n.pcMmsSupported === true && <Pill tone="info">{L('支持彩信', 'MMS')}</Pill>}
-                        {n.pcMmsSupported === false && <Pill tone="mute">{L('仅短信', 'SMS only')}</Pill>}
-                        {n.pcVoiceSupported === true && <Pill tone="ok">{L('支持语音', 'Voice')}</Pill>}
-                        {n.sipRevokePending && <Pill tone="warn">{L('SIP 释放中', 'SIP revoking')}</Pill>}
-                      </div>
+                      {n.sipRevokePending && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                          <Pill tone="warn">{L('SIP 释放中', 'SIP revoking')}</Pill>
+                        </div>
+                      )}
                     </>
                   ) : (
                     <>
@@ -757,9 +712,11 @@ function Inventory({ summaryLoad, shop }: Ctx) {
                 </td>
                 {IS_DUPLEX && (
                   <td>
-                    {(n.entitlementTier ?? n.leaseCapability)
-                      ? <Pill tone={TIER_LABEL[(n.entitlementTier ?? n.leaseCapability)!].tone}>{TIER_LABEL[(n.entitlementTier ?? n.leaseCapability)!].label}</Pill>
-                      : <span className="ol-muted">{L('未开通档位', 'Receive only')}</span>}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                      <Pill tone="seal">{L('双向短信', 'SMS')}</Pill>
+                      {n.pcMmsSupported === true && <Pill tone="info">{L('彩信', 'MMS')}</Pill>}
+                      {n.pcVoiceSupported === true && <Pill tone="ok">{L('语音', 'Voice')}</Pill>}
+                    </div>
                     <div className="oc-cell-sub oc-mono" style={{ marginTop: 4 }}>
                       {n.smsQuota
                         ? (n.smsQuota.state === 'EXHAUSTED' ? <span style={{ color: 'var(--ol-bad)' }}>{L('额度耗尽', 'Exhausted')}</span>
@@ -779,10 +736,7 @@ function Inventory({ summaryLoad, shop }: Ctx) {
                 )}
                 <td>
                   {IS_DUPLEX ? (
-                    <>
-                      {n.entitlementExpiresAt ? <ExpiryTag at={n.entitlementExpiresAt} /> : n.pcExpiresAt ? <ExpiryTag at={n.pcExpiresAt} /> : <span className="ol-muted">—</span>}
-                      {n.entitlementExpiresAt && n.pcExpiresAt && <div className="oc-cell-sub oc-mono" style={{ marginTop: 2 }}>{L('PC 到', 'PC')} {formatTime(n.pcExpiresAt).slice(0, 10)}</div>}
-                    </>
+                    n.pcExpiresAt ? <ExpiryTag at={n.pcExpiresAt} /> : <span className="ol-muted">—</span>
                   ) : (
                     n.leaseExpiresAt ? <><ExpiryTag at={n.leaseExpiresAt} />{renewBy && <div style={{ marginTop: 4 }}><Pill tone={renewBy.days <= 3 ? 'bad' : 'warn'}>{renewBy.days <= 0 ? L('PinClode 已到期', 'PC expired') : L(`${renewBy.days} 天内 PC 续费`, `PC renew ${renewBy.days}d`)}</Pill></div>}</> : <span className="ol-muted">—</span>
                   )}
@@ -800,12 +754,11 @@ function Inventory({ summaryLoad, shop }: Ctx) {
         <NumberDetail
           key={detail.id}
           n={detail}
-          onBuyTier={IS_DUPLEX ? () => setBuyTierIds([detail.id]) : undefined}
           onAssign={IS_DUPLEX ? () => setAssignModal({ mode: 'assign', numberIds: [detail.id] }) : undefined}
           onReassign={IS_DUPLEX ? () => setAssignModal({ mode: 'reassign', numberIds: [detail.id] }) : undefined}
           onRevoke={IS_DUPLEX ? () => void revokeNumbers([detail.id]) : undefined}
         />
-      ) : <Empty icon={Smartphone} title={L('选择一个号码', 'Select a number')} desc={IS_DUPLEX ? L('查看硬件支持、归属员工、功能档，或直接进行单号购档/派号。', 'Inspect hardware support, assigned staff and tier, or run quick single-line actions.') : L('查看号码状态、额度、到期时间与最近收发流水。', 'See status, quota, expiry and recent SMS logs.')} />}</aside>
+      ) : <Empty icon={Smartphone} title={L('选择一个号码', 'Select a number')} desc={IS_DUPLEX ? L('查看上游能力、归属员工与最近消息，或直接进行单号派号/收回。', 'Inspect upstream plan, assigned staff and recent SMS, or run single-line dispatch.') : L('查看号码状态、额度、到期时间与最近收发流水。', 'See status, quota, expiry and recent SMS logs.')} />}</aside>
     </div>
   </>;
 }
@@ -822,9 +775,8 @@ function pcRenewDue(n: AgentNumber): { at: string; days: number } | null {
   return { at: n.pcExpiresAt, days: Math.ceil((pc - Date.now()) / DAY) };
 }
 
-function NumberDetail({ n, onBuyTier, onAssign, onReassign, onRevoke }: {
+function NumberDetail({ n, onAssign, onReassign, onRevoke }: {
   n: AgentNumber;
-  onBuyTier?: () => void;
   onAssign?: () => void;
   onReassign?: () => void;
   onRevoke?: () => void;
@@ -849,23 +801,21 @@ function NumberDetail({ n, onBuyTier, onAssign, onReassign, onRevoke }: {
           <Dot tone={s.tone}>{s.label}</Dot>
         )}
         {!IS_DUPLEX && badge && <Pill tone={badge.tone}>{badge.label}</Pill>}
+        {IS_DUPLEX && <Pill tone="seal">{L('双向短信', 'SMS')}</Pill>}
         {IS_DUPLEX && n.pcMmsSupported === true && <Pill tone="info">{L('支持彩信', 'MMS')}</Pill>}
-        {IS_DUPLEX && n.pcMmsSupported === false && <Pill tone="mute">{L('仅短信', 'SMS only')}</Pill>}
         {IS_DUPLEX && n.pcVoiceSupported === true && <Pill tone="ok">{L('支持语音', 'Voice')}</Pill>}
         {IS_DUPLEX && n.sipRevokePending && <Pill tone="warn">{L('SIP 释放中', 'SIP revoking')}</Pill>}
-        {IS_DUPLEX && (n.entitlementTier ?? n.leaseCapability) && <Pill tone={TIER_LABEL[(n.entitlementTier ?? n.leaseCapability)!].tone}>{TIER_LABEL[(n.entitlementTier ?? n.leaseCapability)!].label}</Pill>}
         {!IS_DUPLEX && n.leaseExpiresAt && <ExpiryTag at={n.leaseExpiresAt} />}
       </div>
-      {IS_DUPLEX && (onBuyTier || onAssign || onReassign || onRevoke) && (
+      {IS_DUPLEX && (onAssign || onReassign || onRevoke) && (
         <div className="ol-row" style={{ marginTop: 12, gap: 6, flexWrap: 'wrap' }}>
-          {onBuyTier && <Button size="sm" onClick={onBuyTier}><Layers size={13} aria-hidden="true" />{n.entitlementTier ? L('续期/升档', 'Upgrade tier') : L('开通功能档', 'Buy tier')}</Button>}
           {isTeamAssigned ? (
             <>
-              {onReassign && <Button size="sm" variant="ghost" onClick={onReassign}><ArrowLeftRight size={13} aria-hidden="true" />{L('改派员工', 'Reassign')}</Button>}
-              {onRevoke && <Button size="sm" variant="quiet" onClick={onRevoke}><Undo2 size={13} aria-hidden="true" />{L('收回', 'Revoke')}</Button>}
+              {onReassign && <Button size="sm" onClick={onReassign}><ArrowLeftRight size={13} aria-hidden="true" />{L('改派员工', 'Reassign')}</Button>}
+              {onRevoke && <Button size="sm" variant="ghost" onClick={onRevoke}><Undo2 size={13} aria-hidden="true" />{L('收回号码', 'Revoke')}</Button>}
             </>
           ) : (
-            onAssign && <Button size="sm" variant="ghost" onClick={onAssign}><Users size={13} aria-hidden="true" />{L('派给员工', 'Assign')}</Button>
+            onAssign && <Button size="sm" onClick={onAssign}><Users size={13} aria-hidden="true" />{L('派给员工', 'Assign to staff')}</Button>
           )}
         </div>
       )}
@@ -881,8 +831,7 @@ function NumberDetail({ n, onBuyTier, onAssign, onReassign, onRevoke }: {
       <dl className="oc-facts" style={{ marginTop: 14 }}>
         {!IS_DUPLEX && <><dt>{L('状态', 'Status')}</dt><dd>{statusLabel(n)}</dd></>}
         {IS_DUPLEX && <><dt>{L('归属员工', 'Assigned staff')}</dt><dd>{n.assignedMember ? <><b>{n.assignedMember.displayName}</b> <span className="oc-mono ol-muted">({n.assignedMember.email})</span></> : L('未分配', 'Unassigned')}</dd></>}
-        {IS_DUPLEX && <><dt>{L('已购功能档', 'Paid capability')}</dt><dd>{n.entitlementTier ? <>{TIER_LABEL[n.entitlementTier].label}{n.entitlementExpiresAt ? ` · ${L('至', 'until')} ${formatTime(n.entitlementExpiresAt).slice(0, 10)}` : ''}</> : L('未开通（仅收短信）', 'None (receive only)')}</dd></>}
-        {IS_DUPLEX && <><dt>{L('上游硬件支持', 'Carrier support')}</dt><dd>{n.pcMmsSupported === true ? L('支持短信 + 彩信', 'SMS + MMS') : n.pcMmsSupported === false ? L('仅支持短信（不支持彩信）', 'SMS only (no MMS)') : L('待同步检测', 'Pending sync')}{n.pcVoiceSupported === true ? L(' · 支持语音', ' · Voice') : ''}</dd></>}
+        {IS_DUPLEX && <><dt>{L('上游套餐能力', 'Upstream plan')}</dt><dd>{n.pcMmsSupported === true ? L('双向短信 + 彩信', 'Two-way SMS + MMS') : n.pcMmsSupported === false ? L('双向短信（上游不含彩信）', 'Two-way SMS (no MMS)') : L('双向短信（自动同步中）', 'Two-way SMS (syncing)')}{n.pcVoiceSupported === true ? L(' · SIP 语音', ' · SIP Voice') : ''}</dd></>}
         {!IS_DUPLEX && n.ownerPublicNo && <><dt>{L('当前买家', 'Current buyer')}</dt><dd className="oc-mono">{n.ownerPublicNo}</dd></>}
         {!IS_DUPLEX && <><dt>{L('号主到期', 'Owner expiry')}</dt><dd>{n.leaseExpiresAt ? formatTime(n.leaseExpiresAt) : '—'}</dd></>}
         <dt>{L('PinClode 付费到', 'PinClode paid until')}</dt><dd>{n.pcExpiresAt ? formatTime(n.pcExpiresAt) : L('未提供', 'Not provided')}</dd>
@@ -926,7 +875,7 @@ function BuySteps({ pc }: { pc: Ctx['pc'] }) {
   return <ol className="ob-steps" style={{ gridTemplateColumns: '1fr' }}>
     <li><Seal chars="买" size={40} /><b>{IS_DUPLEX ? L('在「补充号码」一键购入', 'Order under Get numbers') : L('在「获取号码」一键下单', 'Order under Get numbers')}</b><p>{L('PinClode 负责写卡和托管，费用直接从你的 PinClode 账户扣。', 'PinClode writes and hosts the cards directly on your PinClode account.')}</p></li>
     <li><Seal chars="同" size={40} tone="hollow" /><b>{L('自动同步入池', 'Automatic sync')}</b><p>{L('号码交付后自动同步进号池；在 PinClode 后台直接买的号码也会定时同步进来。', 'Delivered numbers sync into your pool automatically.')}{synced ? L(`最近一次同步：${formatTime(synced)}。`, `Last sync: ${formatTime(synced)}.`) : ''}</p></li>
-    <li><Seal chars={IS_DUPLEX ? '派' : '排'} size={40} tone="hollow" /><b>{IS_DUPLEX ? L('开通档位并派给员工', 'Activate tiers & assign') : L('收发监控与排障', 'Monitor & troubleshoot')}</b><p>{IS_DUPLEX ? L('在「号码池与派号」为新号开通发信/彩信/语音档并派给员工，员工在 App 立即可用。', 'Activate SMS/MMS/Voice tiers and assign to staff for immediate App use.') : L('在线号码上架后，可随时在本控制台查看入站收码、出站发信回执与剩余额度。', 'Monitor inbound SMS, outbound receipts and carrier quota right here.')}</p></li>
+    <li><Seal chars={IS_DUPLEX ? '派' : '排'} size={40} tone="hollow" /><b>{IS_DUPLEX ? L('派给员工即刻使用', 'Assign to staff') : L('收发监控与排障', 'Monitor & troubleshoot')}</b><p>{IS_DUPLEX ? L('在「号码池与派号」将号码分给员工，自动继承 PinClode 上游短信/彩信/语音套餐，员工在 App 立即可用。', 'Assign lines in Pool & dispatch; staff get upstream SMS/MMS/Voice immediately in the App.') : L('在线号码上架后，可随时在本控制台查看入站收码、出站发信回执与剩余额度。', 'Monitor inbound SMS, outbound receipts and carrier quota right here.')}</p></li>
   </ol>;
 }
 
@@ -1304,7 +1253,7 @@ function AgentLogin({ signedIn, admin }: { signedIn: boolean; admin: boolean }) 
         <Seal chars={IS_DUPLEX ? L('团队', 'Team') : L('代理', 'Agent')} size={64} stamp />
       </div>
       <p className="ol-muted" style={{ marginTop: 14 }}>{IS_DUPLEX
-        ? L('使用您的 PinClode 账号授权登录，统一管理团队号池、批量开通双向短信/彩信/语音档位、创建员工工号并分派号码。', 'Sign in with your PinClode account to manage your team number pool, activate SMS/MMS/Voice capability tiers, create staff accounts and dispatch lines.')
+        ? L('使用您的 PinClode 账号授权登录，统一管理团队号池、创建员工 App 工号、批量派号并查看团队收发记录。', 'Sign in with your PinClode account to manage your team number pool, create staff App accounts, dispatch lines and monitor team messaging.')
         : L('代理使用号码服务账号登录，只能查看自己授权连接下的号码和短信。', 'Agents sign in with a number service account and only see numbers and messages from their own connection.')}
         {admin ? L('当前登录的是平台管理员账号，请前往管理后台或切换团队 PinClode 账号。', 'You\'re signed in as a platform admin — go to Admin or switch to a team PinClode account.') : signedIn ? L('当前登录的不是 PinClode 团队账号。', 'The current account isn\'t a PinClode team account.') : ''}</p>
       <ol style={{ margin: '22px 0 0', paddingLeft: 20, display: 'grid', gap: 6, color: 'var(--ol-ink-2)' }}>

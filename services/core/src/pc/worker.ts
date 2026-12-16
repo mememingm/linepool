@@ -639,6 +639,24 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
             OR ($7::boolean IS NOT NULL AND pc_mms_supported IS DISTINCT FROM $7::boolean)
             OR ($8::boolean IS NOT NULL AND pc_voice_supported IS DISTINCT FROM $8::boolean))`, [numberId, available ? 'ONLINE' : 'OFFLINE', source.resource_expires_at,
         source.capabilities, source.capabilities.includes('SEND_SMS') ? 'SEND_RECEIVE' : 'RECEIVE', account.id, mmsSupported, voiceSupported]);
+      // Keep active B2B TEAM_ASSIGN leases aligned with the number's live upstream PinClode capabilities (no per-number NoonPing tier paywall).
+      await client.query(`UPDATE ownline_leases l
+        SET capability_tier = CASE
+            WHEN n.pc_mms_supported IS FALSE THEN 'SEND'
+            WHEN n.pc_voice_supported IS FALSE THEN 'MMS_VOICE'
+            ELSE 'VOICE'
+          END,
+          updated_at = now()
+        FROM phone_numbers n
+        WHERE l.number_id = n.id
+          AND l.number_id = $1
+          AND l.lease_source = 'TEAM_ASSIGN'
+          AND l.status IN ('ACTIVE', 'HELD')
+          AND l.capability_tier IS DISTINCT FROM (CASE
+            WHEN n.pc_mms_supported IS FALSE THEN 'SEND'
+            WHEN n.pc_voice_supported IS FALSE THEN 'MMS_VOICE'
+            ELSE 'VOICE'
+          END)`, [numberId]);
     } else {
       await client.query(`UPDATE phone_numbers SET source_missing=false,resource_status=$2,resource_expires_at=$3,pc_capabilities=$4,
         capability=$5 WHERE id=$1 AND upstream_account_id=$6

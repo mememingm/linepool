@@ -91,21 +91,21 @@ export function AgentTeamMembersPage() {
       <Kpi label={L('已派发号码', 'Assigned numbers')} icon={Smartphone} tone="ok"
         value={o?.assignedNumbers}
         href="/agent/inventory"
-        foot={o ? <span>{L(`总池 ${o.totalNumbers} · 未派 ${o.unassignedNumbers} · 限 ${o.maxAssignedNumbers}`, `Pool ${o.totalNumbers} · free ${o.unassignedNumbers}`)}</span> : undefined} />
-      <Kpi label={L('已购发信权限号码', 'Numbers with paid tier')} icon={Layers} tone="info"
-        value={o?.entitledNumbers}
+        foot={o ? <span>{L(`上限 ${o.maxAssignedNumbers} 个`, `limit ${o.maxAssignedNumbers}`)}</span> : undefined} />
+      <Kpi label={L('待分配号码', 'Available to assign')} icon={Smartphone} tone="info"
+        value={o?.unassignedNumbers}
         href="/agent/inventory"
-        foot={<span>{L('权限跟号走，换员工不浪费', 'Follows number across reassignments')}</span>} />
-      <Kpi label={L('团队结算账户', 'Team billing')} icon={Wallet} tone="warn" money
-        value={o?.walletPoints}
-        href="/agent/wallet"
-        foot={<span>{L('用于批量购买号码功能档位', 'Used for batch capability purchases')}</span>} />
+        foot={o ? <span>{L(`团队总号池 ${o.totalNumbers} 个`, `Pool total ${o.totalNumbers}`)}</span> : undefined} />
+      <Kpi label={L('团队今日发信', 'Team SMS today')} icon={Send} tone="warn"
+        value={members.reduce((sum, m) => sum + m.outboundToday, 0)}
+        href="/agent/messages?tab=outbound"
+        foot={<span>{L('点击查看员工出站发信记录', 'View staff outbound records')}</span>} />
     </div>
 
     <Panel
       title={L('员工列表', 'Staff accounts')}
-      desc={L('员工停用后立刻踢下线并暂停运行中的群发任务；号码收回后已购功能档位保留在号码上，可立刻改派给他人。', 'Disabling a member immediately ends sessions and pauses running batch jobs; revoked numbers retain their paid capability tier.')}
-      action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/inventory">{L('前往号池勾选派号', 'Assign from inventory')}</a>}
+      desc={L('员工停用后立刻踢下线并暂停运行中的群发任务；号码收回后可随时改派给其他员工。', 'Disabling a member immediately signs them out and pauses running batch jobs; revoked numbers can be reassigned anytime.')}
+      action={<a className="ol-btn ol-btn-ghost ol-btn-sm" href="/agent/inventory">{L('前往号池勾选派号', 'Assign from pool')}</a>}
     >
       {membersLoad.error ? <ErrorBox error={membersLoad.error} onRetry={membersLoad.reload} />
         : !membersLoad.data ? <SkeletonRows rows={4} />
@@ -310,7 +310,7 @@ function EditMemberModal({ member, onClose, onSaved }: {
         {status === 'DISABLED' && member.assignedCount > 0 && (
           <label className="ol-row" style={{ gap: 8, cursor: 'pointer', fontSize: 13 }}>
             <input type="checkbox" checked={revokeNumbers} onChange={e => setRevokeNumbers(e.target.checked)} />
-            <span>{L(`同时收回 TA 名下的 ${member.assignedCount} 个号码（已购功能档位保留在号码上）`, `Also revoke all ${member.assignedCount} assigned numbers (paid tiers stay on the numbers)`)}</span>
+            <span>{L(`同时收回 TA 名下的 ${member.assignedCount} 个号码以便改派给其他员工`, `Also revoke all ${member.assignedCount} assigned numbers for reassignment`)}</span>
           </label>
         )}
       </div>
@@ -349,7 +349,7 @@ export function RandomAssignModal({ member, members, onClose, onDone }: {
   return (
     <Modal
       title={member ? L(`给 ${member.displayName} 随机批量派号`, `Quick-assign to ${member.displayName}`) : L('按数量随机批量派号', 'Quick-assign numbers by count')}
-      desc={L('自动从未分配且在线的 PinClode 号池中优先挑选已购高阶档位的号码派发给员工。', 'Automatically picks unassigned online numbers (prioritizing numbers with paid capability tiers).')}
+      desc={L('自动从未分配且在线的 PinClode 号池中挑选号码派发给员工，自动继承上游短信/彩信/语音套餐。', 'Automatically picks unassigned online PinClode numbers; staff inherit each line\'s upstream SMS/MMS/Voice plan.')}
       onClose={onClose}
       footer={<>
         <Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button>
@@ -376,10 +376,10 @@ export function RandomAssignModal({ member, members, onClose, onDone }: {
         <Field label={L('限定区号（选填，例如 213）', 'Filter area code (optional)')}>
           <input className="ol-input oc-mono" maxLength={3} value={area} onChange={e => setArea(e.target.value.replace(/\D/g, '').slice(0, 3))} placeholder={L('留空不限区号', 'Any area code')} />
         </Field>
-        <Field label={L('最低已购能力档（选填）', 'Minimum paid tier (optional)')}>
+        <Field label={L('上游套餐筛选（选填）', 'Upstream capability filter (optional)')}>
           <select className="ol-input" value={minCapability} onChange={e => setMinCapability(e.target.value as DuplexCapabilityCode | '')}>
-            <option value="">{L('不限（含未购档只收码号码）', 'Any (including receive-only)')}</option>
-            {TIER_ORDER.filter(t => t !== 'RECEIVE').map(t => <option key={t} value={t}>{TEAM_TIER_META[t].label}</option>)}
+            <option value="">{L('不限（全部可用双向短信号码）', 'Any online two-way SMS number')}</option>
+            <option value="MMS">{L('仅选上游支持彩信 (MMS) 的号码', 'MMS-capable numbers only')}</option>
           </select>
         </Field>
       </div>
@@ -547,8 +547,8 @@ export function BatchAssignModal({ mode, numberIds, members, onClose, onDone }: 
         ? L(`批量改派给新员工（已选 ${numberIds.length} 个）`, `Reassign ${numberIds.length} numbers`)
         : L(`批量派号给员工（已选 ${numberIds.length} 个）`, `Assign ${numberIds.length} numbers`)}
       desc={mode === 'reassign'
-        ? L('会先从原员工收回并中止其未完成的群发队列，再立刻派给新员工；已购功能档位与剩余时长无缝继承。', 'Revokes from previous staff and assigns to the new member immediately; paid capability duration carries over.')
-        : L('所选未分配号码会立刻出现在该员工的 NoonPing App 中，按号码已购档位开放对应功能。', 'Selected unassigned numbers appear immediately in the staff member\'s NoonPing App with each number\'s paid capability tier.')}
+        ? L('会先从原员工收回并中止其未完成的群发队列，再立刻派给新员工。', 'Revokes from previous staff and assigns to the new member immediately.')
+        : L('所选未分配号码会立刻出现在该员工的 NoonPing App 中，自动按 PinClode 上游套餐开放对应功能。', 'Selected unassigned numbers appear immediately in the staff member\'s NoonPing App with full upstream carrier capabilities.')}
       onClose={onClose}
       footer={<>
         <Button variant="ghost" onClick={onClose}>{L('取消', 'Cancel')}</Button>
