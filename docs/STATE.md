@@ -5,15 +5,15 @@
 
 ## 1. 线上运行态
 - **品牌 / 域名**：**NoonPing**（原 Duplex 已更名）· `https://noonping.com/` → `8.218.73.2`（与 OwnLine 同机全隔离，独立用户 `duplex`、`/srv/duplex/`、`SITE_ID=duplex`）
-- **当前线上版本**：`/srv/duplex/releases/20261216-auto-rehome`（新增空闲漂移号安全自动迁移 Auto Re-Home + 正常号池/上游异常隔离 + 跨账号冲突修复 + 官方号池同步即刻补货；回滚目标 `20261216-pool-isolation`）
+- **当前线上版本**：`/srv/duplex/releases/20261216-team-scale`（新增批量建员工/CSV导出/员工搜索、修复同公司 NAT 登录限流与线上 Webhook 密钥多余前缀，含空闲漂移号自动迁移与异常池隔离；回滚目标 `20261216-auto-rehome`）
 - **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`；库 `duplex_sandbox` **已迁移至 `094`**（含 `093` 授权 + `094` B2B 团队 4 表 + 4 并发索引全 `indisvalid=true`；迁前备份 `/srv/duplex/backups/pre-094-20261211.dump`，1.7M）
 - **5 档能力**：`RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（仅 `VOICE` 可打 SIP 电话，降档自动吊销旧 SIP；C 端锁号/续费/下单已按每号上游 `pc_mms_supported` / `pc_voice_supported` 自动拦截不支持档位）；当前 5 档全 `$0` 可购，`/admin/tiers` 可调价
 - **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38 号池；新 SIP 域 `sip.voxtether.com:5061` DNS/TLS 已验通）；官方 Telegram 入口与 `@noonping_bot` 已上线；AI 副驾 `deepseek-flash`；视觉已配 `COPILOT_VISION_MODEL=gemini-3.5-flash-lite`（待决定合规视觉出口或 OpenAI 协议视觉模型）
 - **Android App 与自动 CI**：线上 OTA **`0.7.31 (47)`**（`mememingm/noonping-android` commit `0b6b99c`，含 D3 动效 AI 起草进度条、拨号按键/铃声/振动/通知设置页、来电雷达波纹与静音铃声、合规文案及 C 端彩信筛选；回滚目标 `0.7.30 (46)`）
 
 ## 2. 本机代码态（`feature/duplex`，未 push 主仓库）
-- **最新提交**：`f4290d5`（NoonPing Android `v0.7.31+47` D3 动效起草进度条 + 拨号铃声/按键/通知重构）；此前 `096c865` / `9d5eb37`；一键同步 App 发版：`powershell -ExecutionPolicy Bypass -File apps/ownline_app/scripts/sync-noonping-ci.ps1`
-- **工作区状态**：线上已对齐 `20261216-auto-rehome`（本地另留 `services/core/src/duplex/telegram-bot.ts` 未提交改动）
+- **最新提交**：`8c339f3`（批量建员工+CSV导出+员工搜索+同网段登录防误杀限流）；此前 `e33ac86` / `f4290d5`（App `v0.7.31+47`）；一键同步 App 发版：`powershell -ExecutionPolicy Bypass -File apps/ownline_app/scripts/sync-noonping-ci.ps1`
+- **工作区状态**：线上已对齐 `20261216-team-scale`（本地另留 `services/core/src/duplex/telegram-bot.ts` 未提交改动）
 - **🧊 待定稿**：`W4` AI `Agent Pass` 商业化（由用户自行推进）；长期规划 `/agent` 为定位 B（现阶段纯 B2B 团队工作台，保留未来代理分销散户扩展位）
 
 ## 3. 下一步 P0
