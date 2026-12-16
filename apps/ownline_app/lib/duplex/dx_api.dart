@@ -605,6 +605,106 @@ class DxBatchJobDto {
   double get progress => totalCount <= 0 ? 1.0 : (doneCount / totalCount).clamp(0.0, 1.0);
 }
 
+class DxEmployeeAutopilotThreadDto {
+  DxEmployeeAutopilotThreadDto({
+    required this.peer,
+    required this.stage,
+    required this.intentScore,
+    required this.humanTakeover,
+    this.handoffReason,
+    this.lastAiReasonZh,
+    required this.aiTurns,
+  });
+
+  DxEmployeeAutopilotThreadDto.fromJson(Map<String, dynamic> j)
+      : peer = _s(j['peer']),
+        stage = _s(j['stage'], 'NEW'),
+        intentScore = _i(j['intentScore']),
+        humanTakeover = j['humanTakeover'] == true,
+        handoffReason = j['handoffReason'] as String?,
+        lastAiReasonZh = j['lastAiReasonZh'] as String?,
+        aiTurns = _i(j['aiTurns']);
+
+  final String peer, stage;
+  final int intentScore, aiTurns;
+  final bool humanTakeover;
+  final String? handoffReason, lastAiReasonZh;
+
+  DxEmployeeAutopilotThreadDto copyWith({bool? humanTakeover, String? stage, String? handoffReason}) =>
+      DxEmployeeAutopilotThreadDto(
+        peer: peer,
+        stage: stage ?? this.stage,
+        intentScore: intentScore,
+        humanTakeover: humanTakeover ?? this.humanTakeover,
+        handoffReason: handoffReason ?? this.handoffReason,
+        lastAiReasonZh: lastAiReasonZh,
+        aiTurns: aiTurns,
+      );
+}
+
+class DxEmployeeAutopilotStatusDto {
+  DxEmployeeAutopilotStatusDto({
+    required this.lineMode,
+    required this.killSwitch,
+    this.playbookName,
+    this.circuitReason,
+    required this.threads,
+  });
+
+  DxEmployeeAutopilotStatusDto.fromJson(Map<String, dynamic> j)
+      : lineMode = _s(j['lineMode'], 'OFF'),
+        killSwitch = j['killSwitch'] == true,
+        playbookName = j['playbookName'] as String?,
+        circuitReason = j['circuitReason'] as String?,
+        threads = _ls(j['threads'], DxEmployeeAutopilotThreadDto.fromJson);
+
+  final String lineMode;
+  final bool killSwitch;
+  final String? playbookName, circuitReason;
+  final List<DxEmployeeAutopilotThreadDto> threads;
+
+  DxEmployeeAutopilotThreadDto? threadFor(String peer) {
+    for (final t in threads) {
+      if (t.peer == peer) return t;
+    }
+    return null;
+  }
+
+  DxEmployeeAutopilotStatusDto withPeerTakeover(String peer, bool takeover, {String? reason}) {
+    final next = <DxEmployeeAutopilotThreadDto>[];
+    var found = false;
+    for (final t in threads) {
+      if (t.peer == peer) {
+        found = true;
+        next.add(t.copyWith(
+          humanTakeover: takeover,
+          stage: takeover ? 'HANDOFF' : (t.stage == 'HANDOFF' ? 'ENGAGED' : t.stage),
+          handoffReason: takeover ? (reason ?? t.handoffReason) : null,
+        ));
+      } else {
+        next.add(t);
+      }
+    }
+    if (!found && takeover) {
+      next.add(DxEmployeeAutopilotThreadDto(
+        peer: peer,
+        stage: 'HANDOFF',
+        intentScore: 0,
+        humanTakeover: true,
+        handoffReason: reason,
+        aiTurns: 0,
+      ));
+    }
+    return DxEmployeeAutopilotStatusDto(
+      lineMode: lineMode,
+      killSwitch: killSwitch,
+      playbookName: playbookName,
+      circuitReason: circuitReason,
+      threads: next,
+    );
+  }
+}
+
 // ============================================================================
 // Audited Duplex HTTP Client
 // ============================================================================
@@ -1118,6 +1218,17 @@ class DxApi {
   Future<DxBatchJobDto> cancelBatchJob(String leaseId, String jobId) =>
       _post('/duplex/leases/${_enc(leaseId)}/batch-jobs/${_enc(jobId)}/cancel', DxBatchJobDto.fromJson, body: const {});
 
+  // ------------------------------------------------------------------ B2B Cloud AI Autopilot (Employee Takeover)
+  Future<DxEmployeeAutopilotStatusDto> employeeAutopilotStatus(String leaseId) =>
+      _get('/duplex/leases/${_enc(leaseId)}/autopilot/status', DxEmployeeAutopilotStatusDto.fromJson);
+
+  Future<void> employeeAutopilotSetTakeover(String leaseId, String peer, {required bool takeover}) =>
+      _req(
+        'POST',
+        '/duplex/leases/${_enc(leaseId)}/autopilot/threads/${_enc(peer)}/${takeover ? 'takeover' : 'resume'}',
+        body: const <String, dynamic>{},
+      );
+
   // ------------------------------------------------------------------ Voice & SIP (PinClode /api/app/v1/voice bridge)
   Future<DxVoiceStatusDto> voiceStatus(String leaseId) =>
       _get('/duplex/leases/${_enc(leaseId)}/voice', DxVoiceStatusDto.fromJson);
@@ -1305,6 +1416,7 @@ const Map<String, (String, String)> _dxErrorMap = {
   'FEEDBACK_TOO_MANY': ('今天发的反馈有点多了，明天再来吧', 'Too many feedback submissions today — try again tomorrow'),
   'TEAM_MANAGED_ACCOUNT': ('该账号由团队管理员统一管理，不支持个人买号或充值', 'This team account is managed by your workspace owner'),
   'TEAM_SUSPENDED': ('所属团队工作区已暂停，请联系团队管理员', 'Your team workspace is currently suspended'),
+  'TEAM_LINE_REQUIRED': ('仅团队管理员分配的 B2B 线路支持 AI 托管接管', 'Only assigned B2B team lines support Autopilot takeover'),
   'LOGIN_ID_EXISTS': ('该登录账号已被使用', 'This login ID is already in use'),
 };
 

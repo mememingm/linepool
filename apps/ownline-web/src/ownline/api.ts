@@ -28,12 +28,18 @@ import {
   duplexAdminSmsActionResultSchema, duplexAdminVoiceNumberStatusSchema, duplexAdminVoiceLeaseStateSchema,
   duplexTeamOverviewSchema, duplexTeamMemberSchema, duplexTeamMemberBatchCreateResultSchema, duplexTeamEntitlementQuoteSchema,
   duplexTeamEntitlementOrderSchema, duplexTeamAssignResultSchema, duplexAdminTeamSchema,
+  duplexAutopilotOverviewSchema, duplexAutopilotPlaybookSchema, duplexAutopilotLineConfigSchema,
+  duplexAutopilotCampaignSchema, duplexAutopilotLeadsImportResultSchema, duplexAutopilotThreadSchema,
+  duplexAutopilotDncItemSchema, duplexAutopilotAuditLogSchema,
   type DuplexAdminSettingsInput, type DuplexAdminSendGroup, type DuplexAdminTiersInput,
   type DuplexAdminSmsActionInput, type DuplexAdminVoiceActionInput,
   type DuplexTeamMemberCreateInput, type DuplexTeamMemberBatchCreateInput, type DuplexTeamMemberUpdateInput,
   type DuplexTeamEntitlementQuoteInput, type DuplexTeamEntitlementPurchaseInput,
   type DuplexTeamAssignInput, type DuplexTeamRevokeInput, type DuplexTeamReassignInput,
   type DuplexAdminTeamUpdateInput,
+  type DuplexAutopilotSettingsUpdateInput, type DuplexAutopilotPlaybookInput,
+  type DuplexAutopilotLineBatchConfigureInput, type DuplexAutopilotCampaignCreateInput,
+  type DuplexAutopilotLeadsImportInput,
 } from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
 import { L } from './i18n';
@@ -317,6 +323,52 @@ export const api = {
     request('/duplex/agent/team/assignments/revoke', data(duplexTeamAssignResultSchema), { method: 'POST', body: input }).then(r => r.data),
   duplexReassignNumbers: (input: DuplexTeamReassignInput) =>
     request('/duplex/agent/team/assignments/reassign', data(duplexTeamAssignResultSchema), { method: 'POST', body: input }).then(r => r.data),
+  // Duplex B2B 7x24 Cloud AI Autopilot
+  duplexAutopilotOverview: (signal?: AbortSignal) =>
+    request('/duplex/agent/autopilot/overview', data(duplexAutopilotOverviewSchema), { signal }).then(r => r.data),
+  duplexAutopilotUpdateSettings: (input: DuplexAutopilotSettingsUpdateInput) =>
+    request('/duplex/agent/autopilot/settings', data(duplexAutopilotOverviewSchema), { method: 'PATCH', body: input }).then(r => r.data),
+  duplexAutopilotTestTelegram: () =>
+    request('/duplex/agent/autopilot/settings/test-telegram', data(z.object({ ok: z.literal(true) })), { method: 'POST', body: {} }).then(r => r.data),
+  duplexAutopilotPlaybooks: (signal?: AbortSignal) =>
+    request('/duplex/agent/autopilot/playbooks', data(z.object({ items: z.array(duplexAutopilotPlaybookSchema) })), { signal }).then(r => r.data.items),
+  duplexAutopilotCreatePlaybook: (input: DuplexAutopilotPlaybookInput) =>
+    request('/duplex/agent/autopilot/playbooks', data(duplexAutopilotPlaybookSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexAutopilotUpdatePlaybook: (id: string, input: DuplexAutopilotPlaybookInput) =>
+    request(`/duplex/agent/autopilot/playbooks/${encodeURIComponent(id)}`, data(duplexAutopilotPlaybookSchema), { method: 'PATCH', body: input }).then(r => r.data),
+  duplexAutopilotDeletePlaybook: (id: string) =>
+    request(`/duplex/agent/autopilot/playbooks/${encodeURIComponent(id)}`, data(z.object({ ok: z.literal(true) })), { method: 'DELETE' }).then(r => r.data),
+  duplexAutopilotLines: (signal?: AbortSignal) =>
+    request('/duplex/agent/autopilot/lines', data(z.object({ items: z.array(duplexAutopilotLineConfigSchema) })), { signal }).then(r => r.data.items),
+  duplexAutopilotConfigureLines: (input: DuplexAutopilotLineBatchConfigureInput) =>
+    request('/duplex/agent/autopilot/lines/configure', data(z.object({ updated: z.number().int().nonnegative() })), { method: 'POST', body: input }).then(r => r.data),
+  duplexAutopilotResetCircuit: (leaseId: string) =>
+    request(`/duplex/agent/autopilot/lines/${encodeURIComponent(leaseId)}/reset-circuit`, data(z.object({ ok: z.literal(true) })), { method: 'POST', body: {} }).then(r => r.data),
+  duplexAutopilotCampaigns: (signal?: AbortSignal) =>
+    request('/duplex/agent/autopilot/campaigns', data(z.object({ items: z.array(duplexAutopilotCampaignSchema) })), { signal }).then(r => r.data.items),
+  duplexAutopilotCreateCampaign: (input: DuplexAutopilotCampaignCreateInput) =>
+    request('/duplex/agent/autopilot/campaigns', data(duplexAutopilotCampaignSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexAutopilotImportLeads: (campaignId: string, input: DuplexAutopilotLeadsImportInput) =>
+    request(`/duplex/agent/autopilot/campaigns/${encodeURIComponent(campaignId)}/leads`, data(duplexAutopilotLeadsImportResultSchema), { method: 'POST', body: input }).then(r => r.data),
+  duplexAutopilotCampaignAction: (campaignId: string, action: 'start' | 'pause' | 'stop') =>
+    request(`/duplex/agent/autopilot/campaigns/${encodeURIComponent(campaignId)}/${action}`, data(z.object({ ok: z.literal(true) })), { method: 'POST', body: {} }).then(r => r.data),
+  duplexAutopilotThreads: (params?: { stage?: string; handoffOnly?: boolean }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (params?.stage && params.stage !== 'ALL') qs.set('stage', params.stage);
+    if (params?.handoffOnly) qs.set('handoffOnly', 'true');
+    const q = qs.toString() ? `?${qs.toString()}` : '';
+    return request(`/duplex/agent/autopilot/threads${q}`, data(z.object({ items: z.array(duplexAutopilotThreadSchema) })), { signal }).then(r => r.data.items);
+  },
+  duplexAutopilotThreadAction: (leaseId: string, peer: string, action: 'takeover' | 'resume') =>
+    request(`/duplex/agent/autopilot/threads/${encodeURIComponent(leaseId)}/${encodeURIComponent(peer)}/${action}`, data(z.object({ ok: z.literal(true) })), { method: 'POST', body: {} }).then(r => r.data),
+  duplexAutopilotDnc: (signal?: AbortSignal) =>
+    request('/duplex/agent/autopilot/dnc', data(z.object({ items: z.array(duplexAutopilotDncItemSchema) })), { signal }).then(r => r.data.items),
+  duplexAutopilotAddDnc: (peers: string[], reason?: string) =>
+    request('/duplex/agent/autopilot/dnc', data(z.object({ added: z.number().int().nonnegative() })), { method: 'POST', body: { peers, ...(reason ? { reason } : {}) } }).then(r => r.data),
+  duplexAutopilotRemoveDnc: (peer: string) =>
+    request(`/duplex/agent/autopilot/dnc/${encodeURIComponent(peer)}`, data(z.object({ ok: z.literal(true) })), { method: 'DELETE' }).then(r => r.data),
+  duplexAutopilotAuditLogs: (signal?: AbortSignal) =>
+    request('/duplex/agent/autopilot/audit-logs', data(z.object({ items: z.array(duplexAutopilotAuditLogSchema) })), { signal }).then(r => r.data.items),
   agentPcWebhook: (signal?: AbortSignal) => request('/ownline/agent/pc-webhook', R.agentPcWebhook, { signal }).then(r => r.data),
   agentIssuePcWebhookRoute: () => request('/ownline/agent/pc-webhook/route', R.agentPcWebhook, { method: 'POST', body: {} }).then(r => r.data),
   agentSavePcWebhookCallback: (callbackUrl: string | null) => request('/ownline/agent/pc-webhook/callback', R.agentPcWebhook, { method: 'PUT', body: { callbackUrl } }).then(r => r.data),

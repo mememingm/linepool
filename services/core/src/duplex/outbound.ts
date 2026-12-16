@@ -18,6 +18,7 @@ import { PcHttpFailure, PcHttpProvider } from '../pc/http-provider.js';
 import { idempotencyKey, type SqlClient } from '../ownline/commerce-common.js';
 import { OwnlineAnalytics } from '../ownline/analytics.js';
 import { includesCapability } from './capabilities.js';
+import { yieldAutopilotToHumanOnManualSend } from './autopilot/worker.js';
 
 /**
  * Duplex sending (DUPLEX-SEND-PLAN T4). A buyer sends from a number they lease while the lease is active, its tier
@@ -238,6 +239,7 @@ export class DuplexOutboundService {
           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING *`,
       [lease.id, userId, lease.number_id, lease.connection_id, lease.phone_number, input.to, input.content, key,
         kind, subject, mediaType, mediaUrlsJson]);
+      await yieldAutopilotToHumanOnManualSend(client, { leaseId: lease.id, peer: input.to, idempotencyKey: key });
       return { view: outboundView(row!), created: true };
     });
     if (committed.created) {

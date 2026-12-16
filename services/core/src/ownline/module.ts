@@ -79,6 +79,11 @@ import { DuplexBatchJobController, DuplexBatchJobService, DuplexBatchJobWorker }
 import { DuplexCopilotController } from '../duplex/copilot/controller.js';
 import { createCopilotProvider, DUPLEX_COPILOT_PROVIDER } from '../duplex/copilot/provider.js';
 import { DuplexCopilotService } from '../duplex/copilot/service.js';
+import { DuplexAgentAutopilotController, DuplexEmployeeAutopilotController } from '../duplex/autopilot/controller.js';
+import { AutopilotLlmRouter } from '../duplex/autopilot/llm-router.js';
+import { DuplexAutopilotService } from '../duplex/autopilot/service.js';
+import { AutopilotTelegramAlerts } from '../duplex/autopilot/telegram-alerts.js';
+import { DuplexAutopilotWorker } from '../duplex/autopilot/worker.js';
 
 /**
  * OwnLine business module set for the ownline/duplex lease family; RuntimeModule registers it only for this family.
@@ -206,7 +211,11 @@ export function ownlineProviders(environment: Environment): Provider[] {
       },
       DuplexCopilotService,
       DuplexBatchJobService,
+      AutopilotLlmRouter,
+      AutopilotTelegramAlerts,
+      DuplexAutopilotService,
       ...(environment.isWorker ? [DuplexSendWorker, DuplexBatchJobWorker] : []),
+      ...(environment.runsAutopilotWorker ? [DuplexAutopilotWorker] : []),
     );
   }
   if (!mockSandbox(environment)) return commerce;
@@ -231,6 +240,6 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     // OwnLine-only white-label admin & agent controllers are strictly disabled on NoonPing (self-operated only).
     ...(!isDuplex ? [OwnlineAdminHostingContributionController, OwnlineAdminShopPaymentController, OwnlineAgentShopController, OwnlineAgentSelfServeController, OwnlineAgentHoldPlansController, OwnlineAgentRevenueController, OwnlineAgentShopPaymentController] : []),
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
-  if (isDuplex) controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexAgentTeamController, DuplexAdminTeamController, DuplexCopilotController, DuplexBatchJobController, DuplexTelegramWebhookController);
+  if (isDuplex) controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexAgentTeamController, DuplexAdminTeamController, DuplexCopilotController, DuplexBatchJobController, DuplexTelegramWebhookController, DuplexAgentAutopilotController, DuplexEmployeeAutopilotController);
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

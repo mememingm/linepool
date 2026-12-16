@@ -20,7 +20,7 @@ export const SITE_DEFAULTS: Record<SiteId, { product: SiteProduct; apiPort: numb
 export type DeploymentValidationValues = {
   NODE_ENV: 'development' | 'production' | 'test';
   SITE_ID: SiteId;
-  PROCESS_ROLE: 'api' | 'worker';
+  PROCESS_ROLE: 'api' | 'worker' | 'autopilot_worker';
   PC_MODE: 'mock' | 'real' | 'disabled';
   LOCAL_SANDBOX: boolean;
   PC_WORKER_SCOPE: 'list' | 'agents';
@@ -109,6 +109,9 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
     if (rawEnv.COPILOT_VISION_BASE_URL?.trim() && !isHttpsUrl(rawEnv.COPILOT_VISION_BASE_URL.trim())) {
       errors.push('COPILOT_VISION_BASE_URL must be an HTTPS URL');
     }
+    if (rawEnv.COPILOT_FALLBACK_BASE_URL?.trim() && !isHttpsUrl(rawEnv.COPILOT_FALLBACK_BASE_URL.trim())) {
+      errors.push('COPILOT_FALLBACK_BASE_URL must be an HTTPS URL');
+    }
   }
   return errors;
 }
@@ -117,7 +120,7 @@ const schema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   SITE_ID: z.enum(['linepool', 'once', 'ownline', 'duplex']).default('linepool'),
   PRODUCT: productSchema.optional(),
-  PROCESS_ROLE: z.enum(['api', 'worker']).default('api'),
+  PROCESS_ROLE: z.enum(['api', 'worker', 'autopilot_worker']).default('api'),
   ENABLED_MODULES: z.string().transform(value => value.split(',').map(module => module.trim()).filter(Boolean))
     .pipe(z.array(productSchema).max(1)).optional(),
   LOCAL_SANDBOX: z.enum(['true','false']).default('false').transform(value => value === 'true'),
@@ -311,6 +314,12 @@ const schema = z.object({
   COPILOT_VISION_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).default('https://generativelanguage.googleapis.com/v1beta'),
   COPILOT_VISION_API_KEY: z.string().trim().max(4096).optional(),
   COPILOT_VISION_MODEL: z.string().trim().min(1).max(120).default('gemini-3.5-flash-lite'),
+  // Optional fallback OpenAI-compatible LLM for Autopilot failover + worker concurrency controls.
+  COPILOT_FALLBACK_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  COPILOT_FALLBACK_API_KEY: z.string().trim().max(4096).optional(),
+  COPILOT_FALLBACK_MODEL: z.string().trim().max(120).optional(),
+  AUTOPILOT_LLM_CONCURRENCY: z.coerce.number().int().min(1).max(24).default(6),
+  AUTOPILOT_WORKER_ENABLED: z.enum(['true', 'false']).default('true').transform(v => v === 'true'),
   // Optional display/validation configuration only; it never enables a payment provider.
   RECHARGE_RULES: z.string().optional().transform((value, context) => {
     if (!value?.trim()) return null;
@@ -344,9 +353,15 @@ export class Environment {
     ? this.values.SELF_SERVICE_ORIGINS : [this.values.WEB_ORIGIN];
   get siteId(): SiteId { return this.values.SITE_ID; }
   get product(): SiteProduct { return this.values.PRODUCT; }
-  get processRole(): 'api' | 'worker' { return this.values.PROCESS_ROLE; }
+  get processRole(): 'api' | 'worker' | 'autopilot_worker' { return this.values.PROCESS_ROLE; }
   get isApi() { return this.processRole === 'api'; }
   get isWorker() { return this.processRole === 'worker'; }
+  get isAutopilotWorker() { return this.processRole === 'autopilot_worker'; }
+  get runsAutopilotWorker() {
+    return this.siteId === 'duplex'
+      && this.values.AUTOPILOT_WORKER_ENABLED
+      && (this.processRole === 'worker' || this.processRole === 'autopilot_worker');
+  }
   get cookieName() { return SITE_DEFAULTS[this.siteId].cookie; }
   get pcProvider(): 'pingcode-mock' | 'pingcode' { return this.values.PC_MODE === 'mock' ? 'pingcode-mock' : 'pingcode'; }
   get selfServiceExternalAccountId() {

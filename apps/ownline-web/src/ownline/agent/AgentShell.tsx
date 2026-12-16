@@ -1,7 +1,7 @@
 import { useOutboundPages } from '../console/outbound-pages';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, ArrowLeftRight, BellRing, Cable, CalendarClock, CheckCheck, CheckCircle2, Clock3, Coins, CreditCard, Download, Globe2, KeyRound,
+  AlertTriangle, ArrowLeftRight, BellRing, Bot, Cable, CalendarClock, CheckCheck, CheckCircle2, Clock3, Coins, CreditCard, Download, Globe2, KeyRound,
   Layers, LayoutDashboard, MessageSquare, MessageSquareX, PackagePlus, Paperclip, PauseCircle, Radio, RefreshCw, Search, Send, ShieldCheck, Shuffle, Smartphone,
   Store, TimerReset, Undo2, Users, Wallet, XCircle,
 } from 'lucide-react';
@@ -29,6 +29,7 @@ import { ShopPaymentPage } from './ShopPayment';
 import { NumberPurchasePage } from './NumberPurchase';
 import { PUSH_LABEL, PushSetupPage, SetupChecklist, pushState } from './PushSetup';
 import { AgentTeamMembersPage, BatchAssignModal, RandomAssignModal } from './AgentTeamPages';
+import { AgentAutopilotPage } from './AgentAutopilotPage';
 import { GROUP as OUTBOUND_GROUP, errorLabel as outboundErrorLabel, formatBytes, messagePreviewText, mmsMediaLabel } from '../admin/DuplexAdmin';
 import { L } from '../i18n';
 import { MessageLine, PURGED_TEXT, senderText } from '../buyer/parts';
@@ -62,6 +63,7 @@ const DUPLEX_NAV: NavGroup[] = [
     { path: '/agent', label: L('工作台总览', 'Overview'), icon: LayoutDashboard, desc: L('团队号池、启用员工、今日发信与待办提醒', 'Team lines, active staff, outbound activity and alerts') },
     { path: '/agent/team', label: L('员工与工号', 'Staff accounts'), icon: Users, desc: L('创建员工 App 工号、管理状态并快捷批量派号', 'Create staff App logins and quick-assign numbers') },
     { path: '/agent/inventory', label: L('号码池与派号', 'Numbers & dispatch'), icon: Smartphone, desc: L('查看上游彩信/语音套餐能力，批量派号、改派与收回', 'Inspect upstream MMS/Voice capabilities and dispatch/revoke lines') },
+    { path: '/agent/autopilot', label: L('AI 全自动托管', 'AI Autopilot'), icon: Bot, desc: L('7×24 云端驻守打粉/推销剧本、6 层防风控熔断与高意向 TG 提醒', '7x24 cloud outreach & auto-replies with anti-risk guardrails and Telegram alerts') },
     { path: '/agent/messages', label: L('团队收发记录', 'Team SMS logs'), icon: MessageSquare, desc: L('查看团队号池的入站客户回复与员工出站发信记录', 'Review inbound replies and staff outbound SMS/MMS records') },
   ] },
   { label: L('号源与连接', 'Numbers & connection'), items: [
@@ -204,6 +206,7 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
         '/agent': <Overview {...ctx} />,
         '/agent/team': <AgentTeamMembersPage />,
         '/agent/inventory': <Inventory {...ctx} />,
+        '/agent/autopilot': <AgentAutopilotPage />,
         '/agent/messages': <Messages />,
         '/agent/stock': <NumberPurchasePage onDelivered={summaryLoad.reload} />,
         '/agent/connection': <ConnectionPage pc={pc} summary={summary} />,

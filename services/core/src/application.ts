@@ -102,6 +102,9 @@ export class RuntimeModule {
       if (environment.isWorker) providers.push(AllocationExpiry);
     }
     if (leaseFamily) providers.push(...ownlineProviders(environment));
+    if (environment.isAutopilotWorker) {
+      return { module: RuntimeModule, providers };
+    }
     if (environment.isWorker) {
       if (linepool || once || leaseFamily) providers.push(MockPcProvider, PcWorker);
       if (linepool) providers.push(ShopDeliverySweep);

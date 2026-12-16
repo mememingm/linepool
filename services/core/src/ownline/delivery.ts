@@ -1,6 +1,7 @@
 import { Injectable, Optional, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { matchOwnlineCode } from '@linepool/contracts/ownline';
+import { enqueueAutopilotInboundIfArmed } from '../duplex/autopilot/worker.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { isLeaseFamily } from '../lease-family.js';
@@ -204,6 +205,9 @@ export class OwnlineDelivery {
       (provider,external_message_id,number_id,outcome,lease_id,message_id,occurred_at)
       VALUES($1,$2,$3,$4,$5,$6,$7)`,
     [input.provider, input.externalMessageId, input.numberId, outcome, period?.lease_id ?? null, messageId, deliveryOccurredAt]);
+    if (this.environment.siteId === 'duplex' && period && outcome === 'DELIVERED') {
+      await enqueueAutopilotInboundIfArmed(client, { leaseId: period.lease_id, sender: input.sender, body: input.body });
+    }
     const trackFirstSms = period?.official && period.first_delivery
       ? () => track(this.analytics, 'first_sms', period.user_id, {
         seconds: Math.max(0, Math.round((occurredAtMs - period.started_at.getTime()) / 1000)), trial: period.trial,

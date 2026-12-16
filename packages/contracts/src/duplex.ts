@@ -587,3 +587,4 @@ export const duplexAdminTeamUpdateInputSchema = z.strictObject({
 export type DuplexAdminTeamUpdateInput = z.infer<typeof duplexAdminTeamUpdateInputSchema>;
 
 export * from './duplex-copilot.js';
+export * from './duplex-autopilot.js';

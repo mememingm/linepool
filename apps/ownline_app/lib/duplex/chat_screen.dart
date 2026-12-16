@@ -74,6 +74,8 @@ class _DxChatScreenState extends State<DxChatScreen> {
   int _stagedVoiceDurationSec = 0;
   String? _playingVoiceId;
   String? _loadingVoiceId;
+  DxEmployeeAutopilotStatusDto? _autopilotStatus;
+  bool _autopilotBusy = false;
 
   @override
   void initState() {
@@ -81,6 +83,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
     widget.store.markThreadRead(widget.thread);
     widget.store.loadThreadDetail(widget.thread);
     widget.store.activeThreadVersion.addListener(_onThreadUpdated);
+    if (widget.store.isTeamMember) unawaited(_loadAutopilotStatus());
     Native.setVoicePlayDoneListener((id) {
       if (mounted && _playingVoiceId == id) setState(() => _playingVoiceId = null);
     });
@@ -318,6 +321,13 @@ class _DxChatScreenState extends State<DxChatScreen> {
       _inlineError = null;
       _aiAutoFilledText = null;
       if (curSummaryKey != null) _aiDismissedKey = curSummaryKey;
+      if (_autopilotStatus != null && _autopilotStatus!.lineMode == 'AUTOPILOT') {
+        _autopilotStatus = _autopilotStatus!.withPeerTakeover(
+          widget.thread.peer,
+          true,
+          reason: widget.store.zh ? '手动发送后已自动暂停本对话 AI 托管' : 'AI paused after manual reply',
+        );
+      }
     });
     if (overrideText == null) _inputCtrl.clear();
 
@@ -933,6 +943,168 @@ class _DxChatScreenState extends State<DxChatScreen> {
     }
   }
 
+  Future<void> _loadAutopilotStatus() async {
+    try {
+      final st = await widget.store.api.employeeAutopilotStatus(widget.thread.leaseId);
+      if (mounted) setState(() => _autopilotStatus = st);
+    } catch (_) {
+      // Silently ignore when backend does not have Autopilot enabled or user is non-B2B.
+    }
+  }
+
+  Future<void> _toggleAutopilotTakeover(bool takeover) async {
+    if (_autopilotBusy) return;
+    final zh = widget.store.zh;
+    HapticFeedback.selectionClick();
+    setState(() => _autopilotBusy = true);
+    try {
+      await widget.store.api.employeeAutopilotSetTakeover(
+        widget.thread.leaseId,
+        widget.thread.peer,
+        takeover: takeover,
+      );
+      if (!mounted) return;
+      setState(() {
+        _autopilotBusy = false;
+        if (_autopilotStatus != null) {
+          _autopilotStatus = _autopilotStatus!.withPeerTakeover(
+            widget.thread.peer,
+            takeover,
+            reason: takeover ? (zh ? '员工在 App 手动接管对话' : 'Taken over by agent') : null,
+          );
+        }
+      });
+      DxToast.show(
+        takeover
+            ? (zh ? '已接管对话 · AI 不会再自动回复此联系人' : 'Taken over · AI paused for this contact')
+            : (zh ? '已交回 AI 云端 7×24 自动驻守' : 'Resumed cloud AI Autopilot'),
+      );
+      unawaited(_loadAutopilotStatus());
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _autopilotBusy = false);
+      DxToast.show(dxErrorText(e, zh: zh), isError: true);
+    }
+  }
+
+  static String _autopilotStageLabel(String stage, bool zh) => switch (stage) {
+        'NEW' => zh ? '待破冰' : 'New',
+        'ICEBREAK' => zh ? '已破冰' : 'Icebreak',
+        'FOLLOWUP_1' => zh ? '追发 1' : 'Follow-up 1',
+        'FOLLOWUP_2' => zh ? '追发 2' : 'Follow-up 2',
+        'ENGAGED' => zh ? '互动中' : 'Engaged',
+        'PITCH' => zh ? '产品推介' : 'Pitch',
+        'CLOSING' => zh ? '引导转化' : 'Closing',
+        'CONVERTED' => zh ? '已转化' : 'Converted',
+        'HANDOFF' => zh ? '待人工成交' : 'Handoff',
+        'OPT_OUT' => zh ? '已退订' : 'Opt-Out',
+        'EXHAUSTED' => zh ? '已止损' : 'Exhausted',
+        _ => stage,
+      };
+
+  Widget? _autopilotBanner(DxStore s, DxColors c, DxThread th) {
+    final st = _autopilotStatus;
+    if (!s.isTeamMember || st == null) return null;
+    final threadRec = st.threadFor(th.peer);
+    if (st.lineMode != 'AUTOPILOT' && threadRec == null) return null;
+    final zh = s.zh;
+    final takenOver = threadRec?.humanTakeover == true || threadRec?.stage == 'HANDOFF';
+    final circuit = st.circuitReason != null && st.circuitReason!.trim().isNotEmpty;
+    final optOut = threadRec?.stage == 'OPT_OUT';
+    final isAlert = st.killSwitch || circuit || optOut || takenOver;
+    final accentColor = st.killSwitch || circuit || optOut
+        ? c.red
+        : (takenOver ? c.amber : c.green);
+
+    final String title;
+    final String? subtitle;
+    if (st.killSwitch) {
+      title = zh ? 'AI 托管已由管理员全局熔断暂停' : 'AI Autopilot globally paused by admin';
+      subtitle = st.playbookName;
+    } else if (circuit) {
+      title = zh ? '该号码已触发风控熔断 · 暂停自动发送' : 'Line paused by anti-risk circuit breaker';
+      subtitle = st.circuitReason;
+    } else if (optOut) {
+      title = zh ? '该联系人已退订 (DNC) · AI 已永久停发' : 'Contact opted out (DNC) · AI stopped';
+      subtitle = threadRec?.handoffReason;
+    } else if (takenOver) {
+      title = zh
+          ? '已转人工接管${threadRec != null && threadRec.intentScore > 0 ? ' · 意向 ${threadRec.intentScore} 分' : ''}'
+          : 'Human takeover active${threadRec != null && threadRec.intentScore > 0 ? ' · Intent ${threadRec.intentScore}' : ''}';
+      subtitle = threadRec?.handoffReason ?? threadRec?.lastAiReasonZh;
+    } else {
+      final stageText = _autopilotStageLabel(threadRec?.stage ?? 'NEW', zh);
+      final scoreText = threadRec != null && threadRec.intentScore > 0 ? ' · ${zh ? '意向' : 'Score'} ${threadRec.intentScore}' : '';
+      title = zh ? 'AI 云端 7×24 驻守中 · $stageText$scoreText' : 'Cloud AI Autopilot · $stageText$scoreText';
+      subtitle = threadRec?.lastAiReasonZh ?? st.playbookName;
+    }
+
+    final showAction = !st.killSwitch && !optOut && st.lineMode == 'AUTOPILOT';
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: _box(
+        accentColor.withValues(alpha: isAlert ? 0.14 : 0.12),
+        DxRadius.sm,
+        accentColor.withValues(alpha: 0.45),
+      ),
+      child: Row(children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: accentColor, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: DxType.meta(c.ink, semi: true),
+              ),
+              if (subtitle != null && subtitle.trim().isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Text(
+                    subtitle.trim(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: DxType.meta(c.inkMuted),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        if (showAction) ...[
+          const SizedBox(width: 8),
+          DxPress(
+            scale: 0.94,
+            onTap: _autopilotBusy ? null : () => _toggleAutopilotTakeover(!takenOver),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: _box(
+                accentColor.withValues(alpha: 0.22),
+                DxRadius.pill,
+                accentColor.withValues(alpha: 0.65),
+              ),
+              child: Text(
+                _autopilotBusy
+                    ? '...'
+                    : (takenOver ? (zh ? '交回 AI' : 'Resume AI') : (zh ? '人工接管' : 'Take Over')),
+                style: DxType.meta(c.ink, semi: true),
+              ),
+            ),
+          ),
+        ],
+      ]),
+    );
+  }
+
   void _openRenameContactSheet(DxColors c) => showDxFastSheet<void>(
         context: context, barrierColor: c.scrim,
         builder: (_) => _DxRenameContactSheet(store: widget.store, thread: widget.thread, colors: c),
@@ -1132,6 +1304,7 @@ class _DxChatScreenState extends State<DxChatScreen> {
                       ),
                     ]),
                   ),
+                  ?_autopilotBanner(s, c, th),
                   if (s.aiSemiAuto)
                     DxAiTopAuditStrip(
                       colors: c,

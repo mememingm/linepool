@@ -6,11 +6,13 @@ import { prepareRuntimeDatabase } from './runtime-database.js';
 
 async function main() {
   const environment = new Environment();
-  if (!environment.isWorker) throw new Error('Worker entrypoint requires PROCESS_ROLE=worker; use the worker runtime script');
+  if (!environment.isWorker && !environment.isAutopilotWorker) {
+    throw new Error('Worker entrypoint requires PROCESS_ROLE=worker or PROCESS_ROLE=autopilot_worker');
+  }
   const database = await prepareRuntimeDatabase(environment);
   const app = await NestFactory.createApplicationContext(RuntimeModule.forRoot(environment, database));
   app.enableShutdownHooks();
-  console.log(`${environment.siteName} worker started; enabled modules: ${environment.enabledModules.join(', ') || 'none'}`);
+  console.log(`${environment.siteName} ${environment.processRole} started; enabled modules: ${environment.enabledModules.join(', ') || 'none'}`);
 }
 
 main().catch(error => {
