@@ -1370,7 +1370,8 @@ export class OwnlineAdmin {
       const { rows: [conflictIssue] } = await client.query<{ ext_id: string | null }>(
         `SELECT NULLIF(details->>'externalNumberId','') AS ext_id
            FROM pc_connection_issues
-          WHERE connection_id=$1 AND number_id=$2 AND kind='ACCOUNT_CONFLICT'
+          WHERE (connection_id=$1 OR details->>'conflictingConnectionId'=$1::text)
+            AND number_id=$2 AND kind='ACCOUNT_CONFLICT'
           ORDER BY (resolved_at IS NULL) DESC, last_seen_at DESC LIMIT 1`,
         [input.targetConnectionId, numberId]);
 

@@ -420,6 +420,24 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
           if (failure instanceof PcResourceAccountConflictError) {
             await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource');
             await client.query('RELEASE SAVEPOINT pc_persist_resource');
+            const autoRehomed = await this.tryAutoRehomeIdleDriftedNumber(client, connection, source, failure);
+            if (autoRehomed) {
+              await client.query('SAVEPOINT pc_persist_resource_rehomed');
+              try {
+                const numberId = await this.persistResource(client, connection, source);
+                if (numberId !== null) seen.push(numberId);
+                const smsQuota = 'sms_quota' in source ? source.sms_quota : null;
+                if (numberId !== null && smsQuota && isLeaseFamily(this.environment.siteId)) {
+                  await saveSmsQuota(client, numberId, smsQuota);
+                }
+                await client.query('RELEASE SAVEPOINT pc_persist_resource_rehomed');
+                continue;
+              } catch (retryFailure) {
+                await client.query('ROLLBACK TO SAVEPOINT pc_persist_resource_rehomed');
+                await client.query('RELEASE SAVEPOINT pc_persist_resource_rehomed');
+                if (!(retryFailure instanceof PcResourceAccountConflictError)) throw retryFailure;
+              }
+            }
             conflictNumberIds.push(failure.numberId);
             console.warn('PC snapshot resource skipped due to cross-account conflict', JSON.stringify({
               connectionId: connection.id,
@@ -607,6 +625,110 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     [connection.id, connection.poll_claim_id, connection.poll_version, connection.token_version, JSON.stringify(checkpoint), problem]);
     if (!saved.rowCount) throw new Error('PC_POLL_CLAIM_LOST');
   }
+  /**
+   * Automatically re-homes an idle NoonPing number that drifted between PinClode accounts,
+   * ONLY when the previous connection already observed it missing (`source_missing = true`)
+   * and there is zero active/held lease, open lease period, checkout lock, manual hold, or active entitlement.
+   */
+  private async tryAutoRehomeIdleDriftedNumber(
+    client: PoolClient,
+    account: ConnectionRow,
+    source: PcResource,
+    failure: PcResourceAccountConflictError,
+  ): Promise<boolean> {
+    if (account.storefront_id !== 'duplex' || account.owner_kind !== 'AGENT') return false;
+    if (source.external_project_id !== null || !source.phone_number) return false;
+
+    const { rows: [num] } = await client.query<{
+      id: string;
+      phone_number: string;
+      region_id: string;
+      upstream_account_id: string;
+      source_missing: boolean;
+      manual_hold: boolean;
+      storefront_id: string;
+      provider: string;
+    }>(
+      `SELECT n.id, n.phone_number, n.region_id, n.upstream_account_id, n.source_missing, n.manual_hold,
+              a.storefront_id, a.provider
+         FROM phone_numbers n
+         JOIN upstream_accounts a ON a.id = n.upstream_account_id
+        WHERE n.id = $1
+          FOR UPDATE OF n`,
+      [failure.numberId],
+    );
+    if (!num) return false;
+    if (num.upstream_account_id === account.id) return false;
+    if (num.storefront_id !== 'duplex' || num.provider !== account.provider) return false;
+    if (num.phone_number !== source.phone_number || num.region_id !== source.region_id) return false;
+    if (!num.source_missing || num.manual_hold) return false;
+
+    const { rows: [blockers] } = await client.query<{ blocked: boolean }>(
+      `SELECT (
+         EXISTS(SELECT 1 FROM ownline_leases WHERE number_id = $1 AND status IN ('ACTIVE', 'HELD'))
+         OR EXISTS(SELECT 1 FROM ownline_lease_periods WHERE number_id = $1 AND ends_at > clock_timestamp())
+         OR EXISTS(SELECT 1 FROM ownline_number_locks WHERE number_id = $1 AND expires_at > clock_timestamp())
+         OR EXISTS(SELECT 1 FROM duplex_number_entitlements WHERE number_id = $1 AND expires_at > clock_timestamp())
+       ) AS blocked`,
+      [num.id],
+    );
+    if (blockers?.blocked) return false;
+
+    const { rows: [targetShop] } = await client.query<{ id: string }>(
+      `SELECT id FROM shops WHERE connection_id = $1 AND site_id = $2 AND status = 'ACTIVE' LIMIT 1`,
+      [account.id, account.storefront_id],
+    );
+
+    await client.query('SAVEPOINT pc_auto_rehome');
+    try {
+      await client.query(
+        `UPDATE pc_connection_issues SET resolved_at = now()
+          WHERE number_id = $1 AND kind IN ('ACCOUNT_CONFLICT', 'SOURCE_MISSING') AND resolved_at IS NULL`,
+        [num.id],
+      );
+      await client.query(`SELECT set_config('ownline.admin_number_rehome', 'on', true)`);
+      await client.query(
+        `UPDATE phone_numbers SET upstream_account_id = $2, source_missing = false WHERE id = $1`,
+        [num.id, account.id],
+      );
+      await client.query(
+        `UPDATE provider_resource_bindings SET external_number_id = $3
+          WHERE provider = $1 AND number_id = $2 AND external_number_id IS DISTINCT FROM $3`,
+        [account.provider, num.id, source.external_number_id],
+      );
+      if (targetShop) {
+        await client.query(
+          `UPDATE ownline_number_listings SET shop_id = $2, listed = false, updated_at = now() WHERE number_id = $1`,
+          [num.id, targetShop.id],
+        );
+      } else {
+        await client.query(`DELETE FROM ownline_number_listings WHERE number_id = $1`, [num.id]);
+      }
+      await client.query(`SELECT set_config('ownline.admin_number_rehome', '', true)`);
+      await client.query('RELEASE SAVEPOINT pc_auto_rehome');
+      console.info('PC snapshot auto-rehomed idle drifted number', JSON.stringify({
+        numberId: num.id,
+        phoneNumber: num.phone_number,
+        fromConnectionId: num.upstream_account_id,
+        toConnectionId: account.id,
+        externalNumberId: source.external_number_id,
+      }));
+      return true;
+    } catch (error) {
+      await client.query('ROLLBACK TO SAVEPOINT pc_auto_rehome');
+      await client.query('RELEASE SAVEPOINT pc_auto_rehome');
+      await client.query(`SELECT set_config('ownline.admin_number_rehome', '', true)`);
+      console.warn('PC snapshot auto-rehome skipped due to DB guard', JSON.stringify({
+        numberId: num.id,
+        phoneNumber: num.phone_number,
+        toConnectionId: account.id,
+        code: (error as { code?: string })?.code,
+        message: (error as { message?: string })?.message?.slice(0, 200),
+      }));
+      return false;
+    }
+  }
+
   private async persistResource(client: PoolClient, account: ConnectionRow, source: PcResource) {
     if (source.resource_expires_at !== null && !Number.isFinite(source.resource_expires_at.getTime())) throw new Error('PC_RESOURCE_EXPIRY_UNCONFIRMED');
     if (this.environment.siteId === 'linepool' && account.provider === 'pingcode-mock') {
