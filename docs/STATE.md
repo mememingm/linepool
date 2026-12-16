@@ -5,20 +5,20 @@
 
 ## 1. 线上运行态
 - **品牌 / 域名**：**NoonPing**（原 Duplex 已更名）· `https://noonping.com/` → `8.218.73.2`（与 OwnLine 同机全隔离，独立用户 `duplex`、`/srv/duplex/`、`SITE_ID=duplex`）
-- **当前线上版本**：`/srv/duplex/releases/20261216-team-scale`（新增批量建员工/CSV导出/员工搜索、修复同公司 NAT 登录限流与线上 Webhook 密钥多余前缀，含空闲漂移号自动迁移与异常池隔离；回滚目标 `20261216-auto-rehome`）
-- **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`；库 `duplex_sandbox` **已迁移至 `094`**（含 `093` 授权 + `094` B2B 团队 4 表 + 4 并发索引全 `indisvalid=true`；迁前备份 `/srv/duplex/backups/pre-094-20261211.dump`，1.7M）
+- **当前线上版本**：`/srv/duplex/releases/20261216-ai-autopilot`（上线 B2B 7×24 云端 AI 全自动托管 `/agent/autopilot`：剧本库、6 层防风控引擎、双模型故障转移、万级线索打粉、TG 秒级告警与员工手动让位；回滚目标 `20261216-team-scale`）
+- **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`（已启 `DuplexAutopilotWorker concurrency=6`，支持拆 `PROCESS_ROLE=autopilot_worker`）；库 `duplex_sandbox` **已迁移至 `095`**（`095_duplex_ai_autopilot.sql` 新增 8 表 + `duplex_team_settings` 3 列 + `duplex_app` 授权；迁前备份 `/srv/duplex/backups/duplex_sandbox-pre-095-20261216.sql.gz`，340K）
 - **5 档能力**：`RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（仅 `VOICE` 可打 SIP 电话，降档自动吊销旧 SIP；C 端锁号/续费/下单已按每号上游 `pc_mms_supported` / `pc_voice_supported` 自动拦截不支持档位）；当前 5 档全 `$0` 可购，`/admin/tiers` 可调价
 - **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38 号池；新 SIP 域 `sip.voxtether.com:5061` DNS/TLS 已验通）；官方 Telegram 入口与 `@noonping_bot` 已上线；AI 副驾 `deepseek-flash`；视觉已配 `COPILOT_VISION_MODEL=gemini-3.5-flash-lite`（待决定合规视觉出口或 OpenAI 协议视觉模型）
-- **Android App 与自动 CI**：线上 OTA **`0.7.31 (47)`**（`mememingm/noonping-android` commit `0b6b99c`，含 D3 动效 AI 起草进度条、拨号按键/铃声/振动/通知设置页、来电雷达波纹与静音铃声、合规文案及 C 端彩信筛选；回滚目标 `0.7.30 (46)`）
+- **Android App 与自动 CI**：线上 OTA **`0.7.32 (48)`**（SHA-256 `de9d4b2c...301f`，新增 B2B 员工端 AI 云端托管状态条、一键人工接管/交回 AI 与手动发信自动让位，承接 `0.7.31` D3 起草进度条与拨号音效升级；回滚目标 `0.7.31 (47)`）
 
 ## 2. 本机代码态（`feature/duplex`，未 push 主仓库）
-- **最新提交**：`8c339f3`（批量建员工+CSV导出+员工搜索+同网段登录防误杀限流）；此前 `e33ac86` / `f4290d5`（App `v0.7.31+47`）；一键同步 App 发版：`powershell -ExecutionPolicy Bypass -File apps/ownline_app/scripts/sync-noonping-ci.ps1`
-- **工作区状态**：线上已对齐 `20261216-team-scale`（本地另留 `services/core/src/duplex/telegram-bot.ts` 未提交改动）
+- **最新提交**：`316c446`（B2B 7×24 云端 AI 托管 + 6 层防风控 + Web 控制台 + App `v0.7.32+48` 接管条）；此前 `e549ec3` / `8c339f3`（大团队批量建号）
+- **工作区状态**：线上已对齐 `20261216-ai-autopilot`（本地另留 `telegram-bot.ts` 与 5 个语音/SIP 未提交改动未混入）
 - **🧊 待定稿**：`W4` AI `Agent Pass` 商业化（由用户自行推进）；长期规划 `/agent` 为定位 B（现阶段纯 B2B 团队工作台，保留未来代理分销散户扩展位）
 
 ## 3. 下一步 P0
 1. 在 `/admin/tiers` 与 `/admin/official-pricing` 设定 5 档及官方基础/保号最终价格；确定聚合支付通道落地策略
-2. 验证真机 OTA `0.7.31 (47)` 的 AI 起草进度条与拨号/铃声/按键/通知体验，按反馈微调或回退
+2. 验证 B2B `/agent/autopilot` 真实剧本/打粉/Telegram 告警及真机 OTA `0.7.32 (48)` 员工接管体验（可选在 `/etc/duplex/runtime.env` 补配 `COPILOT_FALLBACK_*` 备用模型）
 3. 推进 `W4` AI 商业化定稿与开发；决定合规视觉出口或 OpenAI 协议视觉模型
 
 ## 4. 活跃任务单指针
