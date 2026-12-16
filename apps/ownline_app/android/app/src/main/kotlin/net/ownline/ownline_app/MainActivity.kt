@@ -24,6 +24,7 @@ import net.ownline.ownline_app.phone.PhoneCallService
 import net.ownline.ownline_app.phone.PhoneCoreBridge
 import net.ownline.ownline_app.phone.PhoneRuntime
 import net.ownline.ownline_app.phone.audio.IncomingRingController
+import net.ownline.ownline_app.phone.audio.SoundSettingsStore
 import java.lang.ref.WeakReference
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -43,6 +44,8 @@ class MainActivity : FlutterActivity() {
     private var pendingSpeechInput: MethodChannel.Result? = null
     private var pendingMicPermission: MethodChannel.Result? = null
     private var pendingScanQr: MethodChannel.Result? = null
+    private var pendingPickRingtone: MethodChannel.Result? = null
+    private var pendingImportRingtone: MethodChannel.Result? = null
     private var activeRingtone: Ringtone? = null
     private var toneGen: ToneGenerator? = null
     private val reqPickImage = 4201
@@ -51,13 +54,20 @@ class MainActivity : FlutterActivity() {
     private val reqScanQr = 4205
     private val reqPickAudio = 4206
     private val reqPickVideo = 4207
+    private val reqPickRingtone = 4208
+    private val reqImportRingtone = 4209
     // A stable per-phone ID for the launch campaigns' one-per-device limit (survives reinstalling; the server stores
     // only a salted hash of it). See lib/core/api.dart.
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         if (noonPing) {
             PhoneRuntime.context = applicationContext
-            phoneBridge = PhoneCoreBridge(flutterEngine, ::requestCallBluetooth)
+            phoneBridge = PhoneCoreBridge(
+                flutterEngine,
+                ::requestCallBluetooth,
+                ::pickSystemRingtone,
+                ::importCustomRingtone,
+            )
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "ownline/device").setMethodCallHandler { call, result ->
             if (call.method == "id") {
@@ -358,6 +368,49 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqPickRingtone) {
+            val cb = pendingPickRingtone ?: return
+            pendingPickRingtone = null
+            if (resultCode != Activity.RESULT_OK) {
+                cb.success(null)
+                return
+            }
+            val pickedUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, android.net.Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            if (pickedUri == null) {
+                cb.success(mapOf("silent" to true))
+            } else {
+                val title = SoundSettingsStore.resolveRingtoneTitle(applicationContext, pickedUri)
+                cb.success(mapOf("uri" to pickedUri.toString(), "title" to title))
+            }
+            return
+        }
+        if (requestCode == reqImportRingtone) {
+            val cb = pendingImportRingtone ?: return
+            pendingImportRingtone = null
+            val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+            if (uri == null) {
+                cb.success(null)
+                return
+            }
+            Thread {
+                val res: Map<String, Any?> = try {
+                    SoundSettingsStore.importCustomAudio(applicationContext, uri)
+                } catch (err: IllegalArgumentException) {
+                    mapOf("error" to (err.message ?: "音频格式不支持"))
+                } catch (_: Throwable) {
+                    mapOf("error" to "读取自定义铃声失败")
+                }
+                runOnUiThread {
+                    if (!isDestroyed) runCatching { cb.success(res) }
+                }
+            }.start()
+            return
+        }
         if (requestCode == reqScanQr) {
             val cb = pendingScanQr ?: return
             pendingScanQr = null
@@ -606,6 +659,43 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun pickSystemRingtone(currentUri: String?, result: MethodChannel.Result) {
+        pendingPickRingtone?.success(null)
+        pendingPickRingtone = result
+        try {
+            val existing = currentUri?.takeIf { it.isNotBlank() }?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+                ?: RingtoneManager.getActualDefaultRingtoneUri(applicationContext, RingtoneManager.TYPE_RINGTONE)
+            val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_RINGTONE)
+                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+                putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing)
+                putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "选择来电铃声")
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, reqPickRingtone)
+        } catch (_: Exception) {
+            pendingPickRingtone = null
+            result.success(null)
+        }
+    }
+
+    private fun importCustomRingtone(result: MethodChannel.Result) {
+        pendingImportRingtone?.success(null)
+        pendingImportRingtone = result
+        try {
+            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                type = "audio/*"
+                addCategory(Intent.CATEGORY_OPENABLE)
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(Intent.createChooser(intent, null), reqImportRingtone)
+        } catch (_: Exception) {
+            pendingImportRingtone = null
+            result.success(null)
+        }
+    }
+
     private fun requestCallBluetooth(result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
@@ -688,6 +778,10 @@ class MainActivity : FlutterActivity() {
         pendingBluetooth = null
         pendingScanQr?.success(null)
         pendingScanQr = null
+        pendingPickRingtone?.success(null)
+        pendingPickRingtone = null
+        pendingImportRingtone?.success(null)
+        pendingImportRingtone = null
         pendingPickAudio?.success(null)
         pendingPickAudio = null
         pendingPickVideo?.success(null)

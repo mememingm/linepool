@@ -8,6 +8,7 @@ import 'call_screen.dart';
 import 'dx_api.dart';
 import 'external_sip_screen.dart';
 import 'motion.dart';
+import 'phone_settings_sheet.dart';
 import 'renew_line_screen.dart';
 import 'store.dart';
 import 'tokens.dart';
@@ -594,6 +595,27 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
                         ),
                       ]),
                     ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                DxPress(
+                  scale: 0.95,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    showDxPhoneSettingsPage(context, widget.store).then((_) {
+                      if (mounted) unawaited(_readPhoneReadiness());
+                    });
+                  },
+                  child: Container(
+                    height: 46,
+                    padding: const EdgeInsets.symmetric(horizontal: 13),
+                    alignment: Alignment.center,
+                    decoration: _box(c.field, 13),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.tune_rounded, size: 17, color: c.inkSoft),
+                      const SizedBox(width: 5),
+                      Text(zh ? '铃声与按键' : 'Sound', style: DxType.meta(c.inkSoft, semi: true)),
+                    ]),
                   ),
                 ),
               ]),

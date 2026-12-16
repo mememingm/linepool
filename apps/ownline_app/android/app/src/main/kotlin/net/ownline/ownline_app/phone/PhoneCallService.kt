@@ -29,6 +29,7 @@ import net.ownline.ownline_app.phone.audio.AudioRouteHelper
 import net.ownline.ownline_app.phone.audio.DialpadFeedbackHelper
 import net.ownline.ownline_app.phone.audio.IncomingRingController
 import net.ownline.ownline_app.MainActivity
+import net.ownline.ownline_app.R
 
 /**
  * Owns the process-wide SIP core and keeps it alive after the Flutter activity
@@ -59,6 +60,11 @@ class PhoneCallService : Service() {
         private const val EXTRA_OWN_NUMBER = "own_number"
         private const val EXTRA_TRANSFER_SOURCE = "transfer_source"
         private const val EXTRA_TRANSFER_REASON = "transfer_reason"
+        private const val EXTRA_PHASE = "phase"
+        @Volatile
+        private var lastConnectedCallId: String? = null
+        @Volatile
+        private var hadLiveCallForHaptic: Boolean = false
 
         fun startCore(context: Context) {
             start(
@@ -87,14 +93,15 @@ class PhoneCallService : Service() {
             )
         }
 
-        fun active(context: Context, callId: String, peer: String, ownNumber: String = "") {
+        fun active(context: Context, callId: String, peer: String, ownNumber: String = "", phase: String = "active") {
             start(
                 context,
                 Intent(context, PhoneCallService::class.java)
                     .setAction(ACTION_ACTIVE)
                     .putExtra(EXTRA_CALL_ID, callId)
                     .putExtra(EXTRA_PEER, peer)
-                    .putExtra(EXTRA_OWN_NUMBER, ownNumber),
+                    .putExtra(EXTRA_OWN_NUMBER, ownNumber)
+                    .putExtra(EXTRA_PHASE, phase),
             )
         }
 
@@ -128,6 +135,11 @@ class PhoneCallService : Service() {
                     val call = event["call"] as? Map<*, *>
                     if (call == null) {
                         IncomingRingController.stopRinging(context)
+                        if (hadLiveCallForHaptic) {
+                            hadLiveCallForHaptic = false
+                            lastConnectedCallId = null
+                            DialpadFeedbackHelper.performHaptic(context, "call_ended")
+                        }
                         PhoneRuntime.telecomConnection?.markEnded()
                         PhoneRuntime.telecomConnection = null
                         PhoneRuntime.telecomCallId = null
@@ -141,10 +153,11 @@ class PhoneCallService : Service() {
                         val ownNumber = call["own_number"]?.toString().orEmpty()
                         val transferSource = call["transfer_source"]?.toString().orEmpty()
                         val transferReason = call["transfer_reason"]?.toString().orEmpty()
-                        when (call["phase"]?.toString()) {
+                        when (val phase = call["phase"]?.toString()) {
                             "incoming" -> {
                                 // An incoming call has taken the native slot before Telecom delivered the outgoing request.
                                 PhoneRuntime.pendingDial = null
+                                hadLiveCallForHaptic = true
                                 IncomingRingController.startRinging(context, callId)
                                 if (PhoneRuntime.telecomCallId != callId) {
                                     PhoneRuntime.telecomCallId = callId
@@ -153,12 +166,18 @@ class PhoneCallService : Service() {
                                 incoming(context, callId, peer, ownNumber, transferSource, transferReason)
                             }
                             "dialing", "ringing" -> {
-                                active(context, callId, peer, ownNumber)
+                                hadLiveCallForHaptic = true
+                                active(context, callId, peer, ownNumber, phase)
                             }
                             "active" -> {
+                                hadLiveCallForHaptic = true
                                 IncomingRingController.stopRinging(context)
+                                if (lastConnectedCallId != callId) {
+                                    lastConnectedCallId = callId
+                                    DialpadFeedbackHelper.performHaptic(context, "call_connected")
+                                }
                                 PhoneRuntime.telecomConnection?.markActive()
-                                active(context, callId, peer, ownNumber)
+                                active(context, callId, peer, ownNumber, "active")
                             }
                         }
                     }
@@ -347,12 +366,13 @@ class PhoneCallService : Service() {
                 }
                 val peer = intent.getStringExtra(EXTRA_PEER).orEmpty()
                 val ownNumber = intent.getStringExtra(EXTRA_OWN_NUMBER).orEmpty()
+                val phase = intent.getStringExtra(EXTRA_PHASE).orEmpty().ifBlank { "active" }
                 IncomingRingController.stopRinging(applicationContext)
                 stopRingWakeLock()
                 startCallAudio()
                 manager.cancel(NOTIFICATION_READY)
                 manager.cancel(NOTIFICATION_INCOMING)
-                showForeground(NOTIFICATION_ACTIVE, activeNotification(callId, peer, ownNumber))
+                showForeground(NOTIFICATION_ACTIVE, activeNotification(callId, peer, ownNumber, phase))
                 return START_STICKY
             }
             ACTION_ANSWER -> {
@@ -438,11 +458,12 @@ class PhoneCallService : Service() {
                 IncomingRingController.stopRinging(applicationContext)
                 showReady()
             }
-            "active" -> if (callId != null) {
+            "dialing", "ringing", "active" -> if (callId != null) {
                 IncomingRingController.stopRinging(applicationContext)
                 manager.cancel(NOTIFICATION_READY)
                 manager.cancel(NOTIFICATION_INCOMING)
-                showForeground(NOTIFICATION_ACTIVE, activeNotification(callId, peer, ownNumber))
+                val phase = call["phase"]?.toString().orEmpty().ifBlank { "active" }
+                showForeground(NOTIFICATION_ACTIVE, activeNotification(callId, peer, ownNumber, phase))
             } else {
                 IncomingRingController.stopRinging(applicationContext)
                 showReady()
@@ -715,11 +736,14 @@ class PhoneCallService : Service() {
             pendingIntentFlags(),
         )
 
+    private fun callStatIcon(): Int =
+        if (packageName == "com.noonping.app") R.drawable.ic_stat_noonping else android.R.drawable.ic_menu_call
+
     private fun readyNotification(): Notification =
         builder(CHANNEL_READY)
-            .setSmallIcon(android.R.drawable.ic_menu_call)
-            .setContentTitle("SIP 在线")
-            .setContentText("等待来电")
+            .setSmallIcon(callStatIcon())
+            .setContentTitle("NoonPing 语音已在线")
+            .setContentText("保持后台待机，可随时接听来电")
             .setContentIntent(openIntent())
             .setCategory(Notification.CATEGORY_SERVICE)
             .setPriority(Notification.PRIORITY_MIN)
@@ -750,7 +774,7 @@ class PhoneCallService : Service() {
         val answerPending = actionIntent(ACTION_ANSWER, 1, callId)
         val declinePending = actionIntent(ACTION_HANGUP, 2, callId)
         val builder = builder(CHANNEL_INCOMING)
-            .setSmallIcon(android.R.drawable.ic_menu_call)
+            .setSmallIcon(callStatIcon())
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(incomingPending)
@@ -787,13 +811,18 @@ class PhoneCallService : Service() {
         return builder.build()
     }
 
-    private fun activeNotification(callId: String, peer: String, ownNumber: String): Notification {
+    private fun activeNotification(callId: String, peer: String, ownNumber: String, phase: String = "active"): Notification {
         val caller = peer.ifBlank { "未知号码" }
-        val title = "通话中 · $caller"
+        val isActive = phase == "active"
+        val title = when (phase) {
+            "dialing" -> "正在呼叫 · $caller"
+            "ringing" -> "对方振铃中 · $caller"
+            else -> "通话中 · $caller"
+        }
         val text = if (ownNumber.isNotBlank()) "本机号码：$ownNumber" else caller
         val hangupPending = actionIntent(ACTION_HANGUP, 1, callId)
         val builder = builder(CHANNEL_ACTIVE)
-            .setSmallIcon(android.R.drawable.ic_menu_call)
+            .setSmallIcon(callStatIcon())
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openIntent())
@@ -807,7 +836,7 @@ class PhoneCallService : Service() {
                 .setName(caller)
                 .setImportant(true)
                 .build()
-            builder.setUsesChronometer(true)
+            builder.setUsesChronometer(isActive)
             builder.setStyle(Notification.CallStyle.forOngoingCall(callerPerson, hangupPending))
         } else {
             builder.addAction(

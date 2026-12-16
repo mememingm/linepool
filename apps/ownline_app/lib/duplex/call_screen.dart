@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'copilot_ui.dart';
+import 'd3_motion.dart';
 import 'dx_api.dart';
 import 'motion.dart';
+import 'phone_settings_sheet.dart';
 import 'sheets.dart';
 import 'store.dart';
 import 'tokens.dart';
@@ -50,9 +53,11 @@ class DxDialpadPage extends StatefulWidget {
   State<DxDialpadPage> createState() => _DxDialpadPageState();
 }
 
-class _DxDialpadPageState extends State<DxDialpadPage> {
+class _DxDialpadPageState extends State<DxDialpadPage> with WidgetsBindingObserver {
   String _digits = '';
   bool _dialing = false;
+  DxLine? _selectedLine;
+  Map<Object?, Object?>? _readiness;
 
   static const _keys = [
     [('1', ''), ('2', 'ABC'), ('3', 'DEF')],
@@ -61,23 +66,66 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
     [('*', ''), ('0', '+'), ('#', '')],
   ];
 
-  String get _accountKey => widget.line?.id ?? widget.externalAccount!.accountKey;
+  DxLine? get _activeLine => _selectedLine ?? widget.line;
+  String get _accountKey => _activeLine?.id ?? widget.externalAccount!.accountKey;
+
+  bool get _needsAlertSetup {
+    final r = _readiness;
+    if (r == null) return false;
+    return r['notifications_enabled'] != true ||
+        r['full_screen_intent_allowed'] != true ||
+        r['ignoring_battery_optimizations'] != true ||
+        r['incoming_channel_ready'] != true;
+  }
+
+  List<DxLine> get _voiceLines => [
+        for (final l in widget.store.lines)
+          if (l.tier == DxTier.voice && l.status == 'ACTIVE') l,
+      ];
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _selectedLine = widget.line;
     _digits = widget.initialNumber.replaceAll(RegExp(r'[^0-9+*#]'), '');
-    if (widget.line != null) {
-      unawaited(DxVoiceEngine.instance.connect(widget.store, widget.line!, silent: true));
+    if (_activeLine != null) {
+      unawaited(DxVoiceEngine.instance.connect(widget.store, _activeLine!, silent: true));
     } else if (widget.externalAccount != null) {
       unawaited(DxVoiceEngine.instance.refreshAccounts());
     }
+    unawaited(_refreshReadiness());
   }
 
-  void _tapKey(String key) {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshReadiness());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _refreshReadiness() async {
+    final r = await DxVoiceEngine.instance.backgroundReadiness();
+    if (mounted) setState(() => _readiness = r);
+  }
+
+  void _playKeyFeedback(String key) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      // Native helper handles both DTMF tone and user-configured haptic strength (zero double buzz).
+      DxVoiceEngine.instance.dialKeyFeedback(key);
+    } else {
+      HapticFeedback.selectionClick();
+    }
+  }
+
+  void _appendKey(String key) {
     if (_digits.length >= 20) return;
-    HapticFeedback.selectionClick();
-    DxVoiceEngine.instance.dialKeyFeedback(key);
     setState(() => _digits += key);
   }
 
@@ -96,9 +144,74 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
   Future<void> _paste() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     final raw = (data?.text ?? '').replaceAll(RegExp(r'[^0-9+*#]'), '');
-    if (raw.isEmpty || !mounted) return;
+    if (!mounted) return;
+    if (raw.isEmpty) {
+      DxToast.show(widget.store.zh ? '剪贴板里暂无号码' : 'No phone number in clipboard');
+      return;
+    }
     HapticFeedback.selectionClick();
     setState(() => _digits = raw.length > 20 ? raw.substring(0, 20) : raw);
+  }
+
+  Future<void> _openSoundSettings() async {
+    HapticFeedback.selectionClick();
+    await showDxPhoneSettingsPage(context, widget.store);
+    if (mounted) unawaited(_refreshReadiness());
+  }
+
+  void _pickCallerLine(DxColors c, bool zh, List<DxLine> voiceLines) {
+    if (voiceLines.length <= 1) return;
+    HapticFeedback.selectionClick();
+    showDxFastSheet<void>(
+      context: context,
+      builder: (sheetCtx) => Container(
+        decoration: BoxDecoration(
+          color: c.sheet,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+          border: Border(top: BorderSide(color: c.rim, width: 0.6)),
+        ),
+        padding: EdgeInsets.fromLTRB(20, 14, 20, MediaQuery.viewPaddingOf(sheetCtx).bottom + 20),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Center(child: Container(width: 36, height: 4, decoration: dxBox(c.rimStrong, r: 99))),
+          const SizedBox(height: 14),
+          Text(zh ? '切换主叫号码' : 'Switch Caller Line', style: DxType.title(c.ink)),
+          const SizedBox(height: 12),
+          for (final l in voiceLines)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: DxPress(
+                scale: 0.99,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _selectedLine = l);
+                  unawaited(DxVoiceEngine.instance.connect(widget.store, l, silent: true));
+                  Navigator.pop(sheetCtx);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: dxBox(
+                    c.card,
+                    r: 14,
+                    border: l.id == _activeLine?.id ? c.ink : c.divider,
+                    bw: l.id == _activeLine?.id ? 1.4 : 0.7,
+                  ),
+                  child: Row(children: [
+                    dxSelectionBadge(l.id == _activeLine?.id, c),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(l.full, style: DxType.sub(c.ink, semi: true).copyWith(fontFamily: 'JetBrainsMono')),
+                        if (l.city.isNotEmpty)
+                          Text(l.city, style: DxType.meta(c.inkMuted).copyWith(fontSize: 11.5)),
+                      ]),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
+        ]),
+      ),
+    );
   }
 
   Future<void> _call() async {
@@ -106,8 +219,8 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
     setState(() => _dialing = true);
     try {
       widget.store.clearActiveCallBrief();
-      if (widget.line != null) {
-        await startDxVoiceCall(context, widget.store, widget.line!, _digits);
+      if (_activeLine != null) {
+        await startDxVoiceCall(context, widget.store, _activeLine!, _digits);
       } else if (widget.externalAccount != null) {
         final live = DxVoiceEngine.instance.externalAccounts
                 .where((a) => a.accountKey == widget.externalAccount!.accountKey)
@@ -135,7 +248,9 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
     final c = DxColors.of(s.skyPalette.isLightUi);
     final zh = s.zh;
     final bot = MediaQuery.viewPaddingOf(context).bottom;
-    final recent = widget.line?.threads.where((t) => t.canReply && !t.stopped).take(4).toList() ?? const <DxThread>[];
+    final line = _activeLine;
+    final voiceLines = line != null ? _voiceLines : const <DxLine>[];
+    final recent = line?.threads.where((t) => t.canReply && !t.stopped).take(5).toList() ?? const <DxThread>[];
     final extAcc = widget.externalAccount;
 
     return ListenableBuilder(
@@ -153,70 +268,157 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
           c: c,
           title: zh ? '拨号' : 'Dialpad',
           resizeToAvoidBottomInset: false,
-          trailing: DxPress(
-            scale: 0.94,
-            onTap: () {
-              HapticFeedback.selectionClick();
-              if (widget.line != null) {
-                unawaited(eng.connect(s, widget.line!));
-              } else if (extAcc != null) {
-                unawaited(eng.setExternalEnabled(extAcc.accountKey, true));
-              }
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: dxBox(c.field, r: DxRadius.pill),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: statusCol, shape: BoxShape.circle)),
-                const SizedBox(width: 6),
-                Text(statusText, style: DxType.meta(c.inkSoft, semi: true)),
-              ]),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            DxPress(
+              scale: 0.90,
+              onTap: _openSoundSettings,
+              child: Container(
+                width: 32,
+                height: 32,
+                alignment: Alignment.center,
+                decoration: dxBox(c.field, circle: true),
+                child: Stack(clipBehavior: Clip.none, children: [
+                  Icon(Icons.notifications_none_rounded, size: 17, color: c.inkSoft),
+                  if (_needsAlertSetup)
+                    Positioned(
+                      right: -1,
+                      top: -1,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: c.amber,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: c.pageBg, width: 1.2),
+                        ),
+                      ),
+                    ),
+                ]),
+              ),
             ),
-          ),
+            const SizedBox(width: 7),
+            DxPress(
+              scale: 0.94,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                if (line != null) {
+                  unawaited(eng.connect(s, line));
+                } else if (extAcc != null) {
+                  unawaited(eng.setExternalEnabled(extAcc.accountKey, true));
+                }
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: dxBox(c.field, r: DxRadius.pill),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Container(width: 6.5, height: 6.5, decoration: BoxDecoration(color: statusCol, shape: BoxShape.circle)),
+                  const SizedBox(width: 6),
+                  Text(statusText, style: DxType.meta(c.inkSoft, semi: true)),
+                ]),
+              ),
+            ),
+          ]),
           body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
               child: Center(
-                child: Text(
-                  widget.line != null
-                      ? (zh ? '主叫号码 ${widget.line!.full}' : 'Calling from ${widget.line!.full}')
-                      : (zh ? '外部 SIP · ${extAcc!.displayTitle} (${extAcc.transport.toUpperCase()})' : 'External SIP · ${extAcc!.displayTitle}'),
-                  style: DxType.meta(c.inkMuted, mono: true),
+                child: DxPress(
+                  scale: voiceLines.length > 1 ? 0.96 : 1.0,
+                  onTap: voiceLines.length > 1 ? () => _pickCallerLine(c, zh, voiceLines) : null,
+                  child: Container(
+                    padding: EdgeInsets.symmetric(horizontal: voiceLines.length > 1 ? 11 : 4, vertical: 4),
+                    decoration: voiceLines.length > 1 ? dxBox(c.card, r: DxRadius.pill, border: c.rim, bw: 0.6) : null,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text(
+                        line != null
+                            ? (zh ? '主叫号码 ${line.full}' : 'Calling from ${line.full}')
+                            : (zh ? '外部 SIP · ${extAcc!.displayTitle} (${extAcc.transport.toUpperCase()})' : 'External SIP · ${extAcc!.displayTitle}'),
+                        style: DxType.meta(c.inkMuted, mono: true),
+                      ),
+                      if (voiceLines.length > 1) ...[
+                        const SizedBox(width: 4),
+                        Icon(Icons.unfold_more_rounded, size: 14, color: c.inkMuted),
+                      ],
+                    ]),
+                  ),
                 ),
               ),
             ),
+            if (_needsAlertSetup)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                child: DxPress(
+                  scale: 0.985,
+                  onTap: _openSoundSettings,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: dxBox(c.amber.withValues(alpha: 0.12), r: 12, border: c.amber.withValues(alpha: 0.25), bw: 0.7),
+                    child: Row(children: [
+                      Icon(Icons.notifications_active_outlined, size: 15, color: c.amber),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          zh ? '来电通知或后台保活未全开，点此一键检查铃声与权限' : 'Enable call alerts & background access to avoid missed calls',
+                          style: DxType.meta(c.amber, semi: true).copyWith(fontSize: 11.5),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right_rounded, size: 16, color: c.amber),
+                    ]),
+                  ),
+                ),
+              ),
             if (eng.regPhase(_accountKey) == DxSipRegPhase.failed && eng.regError(_accountKey, zh: zh) != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
                 child: dxErrorBanner(c, eng.regError(_accountKey, zh: zh)!),
               ),
-            if (recent.isNotEmpty)
-              SizedBox(
-                height: 44,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-                  itemCount: recent.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 8),
-                  itemBuilder: (_, i) {
-                    final th = recent[i];
-                    return DxPress(
+            SizedBox(
+              height: 44,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
+                children: [
+                  if (_digits.isEmpty) ...[
+                    DxPress(
+                      scale: 0.95,
+                      onTap: _paste,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 11),
+                        alignment: Alignment.center,
+                        decoration: dxBox(c.field, r: DxRadius.pill, border: c.rim, bw: 0.6),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.content_paste_rounded, size: 13, color: c.inkSoft),
+                          const SizedBox(width: 5),
+                          Text(zh ? '粘贴号码' : 'Paste', style: DxType.meta(c.inkSoft, semi: true)),
+                        ]),
+                      ),
+                    ),
+                    if (recent.isNotEmpty) const SizedBox(width: 8),
+                  ],
+                  for (int i = 0; i < recent.length; i++) ...[
+                    if (i > 0) const SizedBox(width: 8),
+                    DxPress(
                       scale: 0.96,
                       onTap: () {
                         HapticFeedback.selectionClick();
-                        setState(() => _digits = th.peer);
+                        setState(() => _digits = recent[i].peer);
                       },
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         alignment: Alignment.center,
-                        decoration: dxBox(c.card, r: DxRadius.pill),
-                        child: Text(th.name(zh), style: DxType.meta(c.inkSoft, semi: true)),
+                        decoration: dxBox(c.card, r: DxRadius.pill, border: c.rim, bw: 0.5),
+                        child: Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(Icons.history_rounded, size: 13, color: c.inkMuted),
+                          const SizedBox(width: 5),
+                          Text(recent[i].name(zh), style: DxType.meta(c.inkSoft, semi: true)),
+                        ]),
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  ],
+                ],
               ),
+            ),
             const Spacer(),
             // Number Display
             Padding(
@@ -224,25 +426,31 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
               child: DxPress(
                 onTap: _digits.isEmpty ? _paste : null,
                 child: SizedBox(
-                  height: 54,
+                  height: 58,
                   child: Center(
                     child: _digits.isEmpty
                         ? Text(
-                            widget.line != null
+                            line != null
                                 ? (zh ? '输入美国号码（轻点粘贴）' : 'Enter US number (tap to paste)')
                                 : (zh ? '输入号码或分机（轻点粘贴）' : 'Enter number or extension (tap to paste)'),
                             style: DxType.body(c.inkFaint),
                           )
                         : FittedBox(
                             fit: BoxFit.scaleDown,
-                            child: Text(_formatDisplay(_digits), style: DxType.hero(c.ink).copyWith(fontSize: 32)),
+                            child: Text(
+                              _formatDisplay(_digits),
+                              style: DxType.hero(c.ink).copyWith(
+                                fontSize: 33,
+                                fontFeatures: const [FontFeature.tabularFigures()],
+                              ),
+                            ),
                           ),
                   ),
                 ),
               ),
             ),
             const SizedBox(height: 18),
-            // 3x4 Manus Keypad
+            // 3x4 D3-Tactile Manus Keypad
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 30),
               child: Column(children: [
@@ -250,40 +458,55 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
                   if (r > 0) const SizedBox(height: 14),
                   Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
                     for (final item in _keys[r])
-                      DxPress(
-                        scale: 0.91,
-                        onTap: () => _tapKey(item.$1),
+                      _DialpadKey(
+                        colors: c,
+                        digit: item.$1,
+                        letters: item.$2,
+                        onDown: () => _playKeyFeedback(item.$1),
+                        onTap: () => _appendKey(item.$1),
                         onLongPress: item.$1 == '0' ? _longPressZero : null,
-                        child: Container(
-                          width: 74, height: 74,
-                          alignment: Alignment.center,
-                          decoration: dxBox(c.card, circle: true),
-                          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                            Text(item.$1, style: DxType.hero(c.ink).copyWith(fontSize: 26, height: 1.05)),
-                            if (item.$2.isNotEmpty)
-                              Text(item.$2, style: DxType.meta(c.inkFaint).copyWith(fontSize: 10, letterSpacing: 1.1)),
-                          ]),
-                        ),
                       ),
                   ]),
                 ],
               ]),
             ),
             const SizedBox(height: 22),
-            // Call + Backspace Row
+            // Sound Shortcut + Call + Backspace Row
             Padding(
               padding: EdgeInsets.fromLTRB(30, 0, 30, bot + 20),
               child: Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
-                const SizedBox(width: 74, height: 64),
+                SizedBox(
+                  width: 74,
+                  height: 64,
+                  child: DxPress(
+                    scale: 0.90,
+                    onTap: _openSoundSettings,
+                    child: Center(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.tune_rounded, size: 22, color: c.inkMuted),
+                        const SizedBox(height: 3),
+                        Text(zh ? '铃声/按键' : 'Sound', style: DxType.meta(c.inkFaint).copyWith(fontSize: 10.5)),
+                      ]),
+                    ),
+                  ),
+                ),
                 DxPress(
-                  scale: 0.93,
+                  scale: 0.92,
                   onTap: (_dialing || _digits.isEmpty) ? null : _call,
-                  child: Opacity(
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 180),
                     opacity: _digits.isEmpty ? 0.35 : 1.0,
                     child: Container(
-                      width: 74, height: 74,
+                      width: 74,
+                      height: 74,
                       alignment: Alignment.center,
-                      decoration: dxBox(c.green, circle: true),
+                      decoration: dxBox(
+                        c.green,
+                        circle: true,
+                        shadow: _digits.isEmpty
+                            ? null
+                            : [BoxShadow(color: c.green.withValues(alpha: 0.28), blurRadius: 18, offset: const Offset(0, 6))],
+                      ),
                       child: _dialing
                           ? const SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.4, color: Colors.white))
                           : const Icon(Icons.call_rounded, size: 30, color: Colors.white),
@@ -291,21 +514,114 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
                   ),
                 ),
                 SizedBox(
-                  width: 74, height: 64,
-                  child: _digits.isEmpty
-                      ? const SizedBox.shrink()
-                      : DxPress(
-                          scale: 0.90,
-                          onTap: _backspace,
-                          onLongPress: () { HapticFeedback.mediumImpact(); setState(() => _digits = ''); },
-                          child: Center(child: Icon(Icons.backspace_outlined, size: 24, color: c.inkMuted)),
-                        ),
+                  width: 74,
+                  height: 64,
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 160),
+                    opacity: _digits.isEmpty ? 0.0 : 1.0,
+                    child: IgnorePointer(
+                      ignoring: _digits.isEmpty,
+                      child: DxPress(
+                        scale: 0.88,
+                        onTap: _backspace,
+                        onLongPress: () {
+                          HapticFeedback.mediumImpact();
+                          setState(() => _digits = '');
+                        },
+                        child: Center(child: Icon(Icons.backspace_outlined, size: 24, color: c.inkSoft)),
+                      ),
+                    ),
+                  ),
                 ),
               ]),
             ),
           ]),
         );
       },
+    );
+  }
+}
+
+/// D3-tactile circular keypad key: fires instant flash + spring compression on pointer down.
+class _DialpadKey extends StatefulWidget {
+  const _DialpadKey({
+    required this.colors,
+    required this.digit,
+    required this.letters,
+    required this.onDown,
+    required this.onTap,
+    this.onLongPress,
+  });
+
+  final DxColors colors;
+  final String digit;
+  final String letters;
+  final VoidCallback onDown;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  State<_DialpadKey> createState() => _DialpadKeyState();
+}
+
+class _DialpadKeyState extends State<_DialpadKey> {
+  bool _pressed = false;
+
+  void _setPressed(bool v) {
+    if (_pressed != v) setState(() => _pressed = v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.colors;
+    final pressedBg = c.isLight ? const Color(0xFFE3E3E0) : const Color(0xFF323236);
+    final rimCol = _pressed
+        ? (c.isLight ? const Color(0x24000000) : const Color(0x2EFFFFFF))
+        : (c.isLight ? const Color(0x10000000) : const Color(0x12FFFFFF));
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: (_) {
+        _setPressed(true);
+        widget.onDown();
+      },
+      onTapCancel: () => _setPressed(false),
+      onTapUp: (_) => _setPressed(false),
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress == null
+          ? null
+          : () {
+              _setPressed(false);
+              widget.onLongPress!();
+            },
+      child: AnimatedScale(
+        scale: _pressed ? 0.905 : 1.0,
+        duration: _pressed ? const Duration(milliseconds: 70) : const Duration(milliseconds: 240),
+        curve: _pressed ? Curves.easeOut : DxM.spring,
+        child: AnimatedContainer(
+          duration: _pressed ? const Duration(milliseconds: 60) : const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+          width: 74,
+          height: 74,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _pressed ? pressedBg : c.card,
+            shape: BoxShape.circle,
+            border: Border.all(color: rimCol, width: 0.8),
+          ),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Text(
+              widget.digit,
+              style: DxType.hero(c.ink).copyWith(fontSize: 27, height: 1.04),
+            ),
+            if (widget.letters.isNotEmpty)
+              Text(
+                widget.letters,
+                style: DxType.meta(c.inkFaint).copyWith(fontSize: 9.5, letterSpacing: 1.2),
+              ),
+          ]),
+        ),
+      ),
     );
   }
 }
@@ -521,8 +837,10 @@ class _DxCallOverlayState extends State<DxCallOverlay> {
                   const SizedBox(height: 10),
                   Text(
                     statusLine,
-                    style: DxType.body(phase == DxCallPhase.active ? green : muted, semi: phase == DxCallPhase.active)
-                        .copyWith(fontFamily: phase == DxCallPhase.active ? 'JetBrainsMono' : null),
+                    style: DxType.body(phase == DxCallPhase.active ? green : muted, semi: phase == DxCallPhase.active).copyWith(
+                      fontFamily: phase == DxCallPhase.active ? 'JetBrainsMono' : null,
+                      fontFeatures: phase == DxCallPhase.active ? const [FontFeature.tabularFigures()] : null,
+                    ),
                   ),
                   const Spacer(),
                   if (_keypadOpen && phase == DxCallPhase.active) ...[
@@ -603,16 +921,58 @@ class _DxCallOverlayState extends State<DxCallOverlay> {
                       ),
                     ),
                   ] else ...[
-                    Container(
-                      width: 96, height: 96,
-                      alignment: Alignment.center,
-                      decoration: dxBox(cardBg, circle: true),
-                      child: Icon(
-                        phase == DxCallPhase.incoming ? Icons.ring_volume_rounded : Icons.person_rounded,
-                        size: 42,
-                        color: phase == DxCallPhase.incoming ? green : muted,
+                    DxRadarPulse(
+                      active: phase == DxCallPhase.incoming || phase == DxCallPhase.dialing || phase == DxCallPhase.ringing,
+                      color: phase == DxCallPhase.incoming ? green : const Color(0xFF3B82F6),
+                      size: 96,
+                      child: Container(
+                        width: 96,
+                        height: 96,
+                        alignment: Alignment.center,
+                        decoration: dxBox(cardBg, circle: true, border: const Color(0x18FFFFFF), bw: 0.8),
+                        child: Icon(
+                          phase == DxCallPhase.incoming ? Icons.ring_volume_rounded : Icons.person_rounded,
+                          size: 42,
+                          color: phase == DxCallPhase.incoming ? green : muted,
+                        ),
                       ),
                     ),
+                    if (phase == DxCallPhase.incoming) ...[
+                      const SizedBox(height: 18),
+                      DxPress(
+                        scale: 0.94,
+                        onTap: eng.ringSilenced
+                            ? null
+                            : () {
+                                HapticFeedback.selectionClick();
+                                unawaited(eng.silenceIncomingRing());
+                              },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                          decoration: dxBox(
+                            eng.ringSilenced ? const Color(0x18FFFFFF) : cardBg,
+                            r: DxRadius.pill,
+                            border: const Color(0x18FFFFFF),
+                            bw: 0.7,
+                          ),
+                          child: Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(
+                              eng.ringSilenced ? Icons.notifications_off_rounded : Icons.volume_off_rounded,
+                              size: 15,
+                              color: eng.ringSilenced ? muted : ink,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              eng.ringSilenced
+                                  ? (zh ? '来电铃声已静音' : 'Ringer Silenced')
+                                  : (zh ? '静音铃声' : 'Silence Ring'),
+                              style: DxType.meta(eng.ringSilenced ? muted : ink, semi: !eng.ringSilenced),
+                            ),
+                          ]),
+                        ),
+                      ),
+                    ],
                     const Spacer(),
                   ],
                   if (phase == DxCallPhase.incoming)
@@ -718,6 +1078,7 @@ class _DxCallOverlayState extends State<DxCallOverlay> {
             DxPress(
               scale: 0.90,
               onTap: () {
+                eng.dialKeyFeedback(d);
                 eng.sendDtmf(d);
                 setState(() => _dtmfHistory = (_dtmfHistory + d).length > 20 ? (_dtmfHistory + d).substring((_dtmfHistory + d).length - 20) : _dtmfHistory + d);
               },

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'assistant_screen.dart';
+import 'd3_motion.dart';
 import 'dx_api.dart';
 import 'motion.dart';
 import 'sheets.dart';
@@ -521,14 +522,12 @@ class _DxBulkReplyScreenState extends State<DxBulkReplyScreen> {
                 ),
               ]),
               const SizedBox(height: 10),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: _genTotal == 0 ? null : (_genDone / _genTotal).clamp(0.0, 1.0),
-                  minHeight: 5,
-                  backgroundColor: c.field,
-                  valueColor: AlwaysStoppedAnimation(c.accent),
-                ),
+              DxMotionProgressBar(
+                value: _genTotal == 0 ? 0.12 : ((_genDone == 0 ? 0.14 : _genDone / _genTotal).clamp(0.0, 1.0)),
+                color: c.accent,
+                trackColor: c.field,
+                height: 6,
+                shimmer: true,
               ),
             ]),
           ),
@@ -736,14 +735,12 @@ class _DxBulkReplyScreenState extends State<DxBulkReplyScreen> {
               Text('${job.doneCount} / ${job.totalCount}', style: DxType.title(statusCol, mono: true)),
             ]),
             const SizedBox(height: 14),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(5),
-              child: LinearProgressIndicator(
-                value: job.progress,
-                minHeight: 7,
-                backgroundColor: c.field,
-                valueColor: AlwaysStoppedAnimation(statusCol),
-              ),
+            DxMotionProgressBar(
+              value: job.progress,
+              color: statusCol,
+              trackColor: c.field,
+              height: 7,
+              shimmer: !done && !paused,
             ),
             const SizedBox(height: 16),
             Row(children: [

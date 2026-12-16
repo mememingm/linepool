@@ -8,11 +8,14 @@ import io.flutter.plugin.common.MethodChannel
 import net.ownline.ownline_app.phone.audio.AudioRouteHelper
 import net.ownline.ownline_app.phone.audio.DialpadFeedbackHelper
 import net.ownline.ownline_app.phone.audio.IncomingRingController
+import net.ownline.ownline_app.phone.audio.SoundSettingsStore
 
 /** Flutter can detach while PhoneCallService continues to own the SIP endpoint. */
 internal class PhoneCoreBridge(
     engine: FlutterEngine,
     private val requestBluetooth: (MethodChannel.Result) -> Unit,
+    private val pickSystemRingtone: (String?, MethodChannel.Result) -> Unit,
+    private val importCustomRingtone: (MethodChannel.Result) -> Unit,
 ) : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     private val methods = MethodChannel(engine.dartExecutor.binaryMessenger, "noonping/phone")
     private val events = EventChannel(engine.dartExecutor.binaryMessenger, "noonping/phone/events")
@@ -87,6 +90,33 @@ internal class PhoneCoreBridge(
                 "getAudioRoutes" -> AudioRouteHelper.listAvailableRoutes(ctx)
                 "requestBluetooth" -> { requestBluetooth(result); return }
                 "dialKeyFeedback" -> DialpadFeedbackHelper.onDialKeyPress(ctx, required("digit"))
+                "getSoundSettings" -> SoundSettingsStore.load(ctx).toMap()
+                "saveSoundSettings" -> {
+                    val raw = call.arguments as? Map<*, *> ?: emptyMap<Any, Any>()
+                    SoundSettingsStore.save(ctx, raw).toMap()
+                }
+                "getSoundEnvironment" -> SoundSettingsStore.readEnvironment(ctx)
+                "pickSystemRingtone" -> {
+                    pickSystemRingtone(call.argument<String>("current_uri"), result)
+                    return
+                }
+                "importCustomRingtone" -> {
+                    importCustomRingtone(result)
+                    return
+                }
+                "deleteCustomRingtone" -> SoundSettingsStore.deleteCustomAudio(ctx)
+                "previewRingtone" -> IncomingRingController.startPreview(
+                    context = ctx,
+                    loop = call.argument<Boolean>("loop") == true,
+                    withVibration = call.argument<Boolean>("with_vibration") == true,
+                )
+                "stopRingtonePreview" -> IncomingRingController.stopPreview(ctx)
+                "updatePreviewVolume" -> IncomingRingController.updatePreviewVolume(
+                    (call.argument<Number>("volume") ?: 100).toInt(),
+                )
+                "previewVibration" -> DialpadFeedbackHelper.previewVibrationPattern(ctx, required("pattern"))
+                "previewHaptic" -> DialpadFeedbackHelper.previewHapticStrength(ctx, required("strength"))
+                "silenceIncomingRing" -> IncomingRingController.silenceCurrentRing(ctx)
                 "getBackgroundReadiness" -> BackgroundReadinessHelper.readStatus(ctx)
                 "openBackgroundSetting" -> BackgroundReadinessHelper.openSetting(ctx, required("target"))
                 else -> { result.notImplemented(); return }

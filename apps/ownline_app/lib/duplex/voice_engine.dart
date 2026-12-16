@@ -55,6 +55,126 @@ enum DxSipRegPhase { idle, connecting, registered, failed }
 
 enum DxCallPhase { none, incoming, dialing, ringing, active, ended }
 
+/// Persisted native Android ringtone, vibration, and dialpad feedback settings.
+class DxPhoneSoundSettings {
+  const DxPhoneSoundSettings({
+    this.ringtoneMode = 'system_default',
+    this.ringtoneUri = '',
+    this.ringtoneTitle = '',
+    this.customFilePath = '',
+    this.customFileName = '',
+    this.customDurationMs = 0,
+    this.ringtoneVolume = 100,
+    this.ascendingRingtone = false,
+    this.vibrateOnIncoming = true,
+    this.vibrationPattern = 'standard',
+    this.volumeKeySilencesRing = true,
+    this.dialpadHapticEnabled = true,
+    this.dialpadHapticStrength = 'medium',
+    this.dialpadToneEnabled = true,
+    this.callStateVibrate = true,
+  });
+
+  factory DxPhoneSoundSettings.fromNative(Map<Object?, Object?> m) => DxPhoneSoundSettings(
+        ringtoneMode: (m['ringtone_mode'] ?? 'system_default').toString(),
+        ringtoneUri: (m['ringtone_uri'] ?? '').toString(),
+        ringtoneTitle: (m['ringtone_title'] ?? '').toString(),
+        customFilePath: (m['custom_file_path'] ?? '').toString(),
+        customFileName: (m['custom_file_name'] ?? '').toString(),
+        customDurationMs: (m['custom_duration_ms'] as num?)?.toInt() ?? 0,
+        ringtoneVolume: ((m['ringtone_volume'] as num?)?.toInt() ?? 100).clamp(0, 100),
+        ascendingRingtone: m['ascending_ringtone'] == true,
+        vibrateOnIncoming: m['vibrate_on_incoming'] != false,
+        vibrationPattern: (m['vibration_pattern'] ?? 'standard').toString(),
+        volumeKeySilencesRing: m['volume_key_silences_ring'] != false,
+        dialpadHapticEnabled: m['dialpad_haptic_enabled'] != false,
+        dialpadHapticStrength: (m['dialpad_haptic_strength'] ?? 'medium').toString(),
+        dialpadToneEnabled: m['dialpad_tone_enabled'] != false,
+        callStateVibrate: m['call_state_vibrate'] != false,
+      );
+
+  final String ringtoneMode, ringtoneUri, ringtoneTitle, customFilePath, customFileName;
+  final int customDurationMs, ringtoneVolume;
+  final bool ascendingRingtone, vibrateOnIncoming, volumeKeySilencesRing;
+  final String vibrationPattern, dialpadHapticStrength;
+  final bool dialpadHapticEnabled, dialpadToneEnabled, callStateVibrate;
+
+  DxPhoneSoundSettings copyWith({
+    String? ringtoneMode,
+    String? ringtoneUri,
+    String? ringtoneTitle,
+    String? customFilePath,
+    String? customFileName,
+    int? customDurationMs,
+    int? ringtoneVolume,
+    bool? ascendingRingtone,
+    bool? vibrateOnIncoming,
+    String? vibrationPattern,
+    bool? volumeKeySilencesRing,
+    bool? dialpadHapticEnabled,
+    String? dialpadHapticStrength,
+    bool? dialpadToneEnabled,
+    bool? callStateVibrate,
+  }) =>
+      DxPhoneSoundSettings(
+        ringtoneMode: ringtoneMode ?? this.ringtoneMode,
+        ringtoneUri: ringtoneUri ?? this.ringtoneUri,
+        ringtoneTitle: ringtoneTitle ?? this.ringtoneTitle,
+        customFilePath: customFilePath ?? this.customFilePath,
+        customFileName: customFileName ?? this.customFileName,
+        customDurationMs: customDurationMs ?? this.customDurationMs,
+        ringtoneVolume: ringtoneVolume ?? this.ringtoneVolume,
+        ascendingRingtone: ascendingRingtone ?? this.ascendingRingtone,
+        vibrateOnIncoming: vibrateOnIncoming ?? this.vibrateOnIncoming,
+        vibrationPattern: vibrationPattern ?? this.vibrationPattern,
+        volumeKeySilencesRing: volumeKeySilencesRing ?? this.volumeKeySilencesRing,
+        dialpadHapticEnabled: dialpadHapticEnabled ?? this.dialpadHapticEnabled,
+        dialpadHapticStrength: dialpadHapticStrength ?? this.dialpadHapticStrength,
+        dialpadToneEnabled: dialpadToneEnabled ?? this.dialpadToneEnabled,
+        callStateVibrate: callStateVibrate ?? this.callStateVibrate,
+      );
+
+  Map<String, Object?> toNativeMap() => {
+        'ringtone_mode': ringtoneMode,
+        'ringtone_uri': ringtoneUri,
+        'ringtone_title': ringtoneTitle,
+        'custom_file_path': customFilePath,
+        'custom_file_name': customFileName,
+        'custom_duration_ms': customDurationMs,
+        'ringtone_volume': ringtoneVolume,
+        'ascending_ringtone': ascendingRingtone,
+        'vibrate_on_incoming': vibrateOnIncoming,
+        'vibration_pattern': vibrationPattern,
+        'volume_key_silences_ring': volumeKeySilencesRing,
+        'dialpad_haptic_enabled': dialpadHapticEnabled,
+        'dialpad_haptic_strength': dialpadHapticStrength,
+        'dialpad_tone_enabled': dialpadToneEnabled,
+        'call_state_vibrate': callStateVibrate,
+      };
+}
+
+class DxSoundEnvironment {
+  const DxSoundEnvironment({
+    this.supported = false,
+    this.systemDefaultTitle = '系统默认铃声',
+    this.ringerMode = 'normal',
+    this.ringVolumePct = 100,
+    this.hasVibrator = true,
+  });
+
+  factory DxSoundEnvironment.fromNative(Map<Object?, Object?> m) => DxSoundEnvironment(
+        supported: m['supported'] == true,
+        systemDefaultTitle: (m['system_default_ringtone_title'] ?? '系统默认铃声').toString(),
+        ringerMode: (m['system_ringer_mode'] ?? 'normal').toString(),
+        ringVolumePct: (m['system_ring_volume_pct'] as num?)?.toInt() ?? 100,
+        hasVibrator: m['has_vibrator'] != false,
+      );
+
+  final bool supported, hasVibrator;
+  final String systemDefaultTitle, ringerMode;
+  final int ringVolumePct;
+}
+
 /// Snapshot of a user-imported external SIP account stored in native [PhoneAccountStore].
 class DxExternalSipAccount {
   const DxExternalSipAccount({
@@ -131,6 +251,7 @@ class DxVoiceEngine extends ChangeNotifier {
   String peerNumber = '';
   String audioRoute = 'earpiece';
   bool muted = false, held = false, answering = false;
+  bool ringSilenced = false, ringtonePreviewing = false;
   bool get speakerOn => audioRoute == 'speaker';
   DxCallPhase callPhase = DxCallPhase.none;
   Timer? _endTimer, _clock;
@@ -657,6 +778,71 @@ class DxVoiceEngine extends ChangeNotifier {
 
   Future<void> openBackgroundSetting(String target) => _quiet('openBackgroundSetting', {'target': target});
 
+  Future<DxPhoneSoundSettings> loadSoundSettings() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return const DxPhoneSoundSettings();
+    try {
+      final raw = await _phone.invokeMapMethod<Object?, Object?>('getSoundSettings');
+      if (raw != null) return DxPhoneSoundSettings.fromNative(raw);
+    } catch (_) {}
+    return const DxPhoneSoundSettings();
+  }
+
+  Future<DxPhoneSoundSettings> saveSoundSettings(DxPhoneSoundSettings settings) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return settings;
+    try {
+      final raw = await _phone.invokeMapMethod<Object?, Object?>('saveSoundSettings', settings.toNativeMap());
+      if (raw != null) return DxPhoneSoundSettings.fromNative(raw);
+    } catch (_) {}
+    return settings;
+  }
+
+  Future<DxSoundEnvironment> soundEnvironment() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return const DxSoundEnvironment();
+    try {
+      final raw = await _phone.invokeMapMethod<Object?, Object?>('getSoundEnvironment');
+      if (raw != null) return DxSoundEnvironment.fromNative(raw);
+    } catch (_) {}
+    return const DxSoundEnvironment();
+  }
+
+  Future<Map<Object?, Object?>?> pickSystemRingtone({String? currentUri}) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    try {
+      return await _phone.invokeMapMethod<Object?, Object?>('pickSystemRingtone', {'current_uri': currentUri ?? ''});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<Object?, Object?>?> importCustomRingtone() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    try {
+      return await _phone.invokeMapMethod<Object?, Object?>('importCustomRingtone');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> deleteCustomRingtone() => _quiet('deleteCustomRingtone', const {});
+
+  Future<Map<Object?, Object?>?> previewRingtone({bool loop = false, bool withVibration = false}) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return null;
+    try {
+      return await _phone.invokeMapMethod<Object?, Object?>('previewRingtone', {
+        'loop': loop,
+        'with_vibration': withVibration,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> stopRingtonePreview() => _quiet('stopRingtonePreview', const {});
+  Future<void> updatePreviewVolume(int volume) => _quiet('updatePreviewVolume', {'volume': volume.clamp(0, 100)});
+  Future<void> previewVibration(String pattern) => _quiet('previewVibration', {'pattern': pattern});
+  Future<void> previewHaptic(String strength) => _quiet('previewHaptic', {'strength': strength});
+  Future<void> silenceIncomingRing() => _quiet('silenceIncomingRing', const {});
+
   Future<void> _quiet(String method, Map<String, Object?> arguments) async {
     try { await _phone.invokeMethod<void>(method, arguments); } catch (_) {}
   }
@@ -675,6 +861,16 @@ class DxVoiceEngine extends ChangeNotifier {
     }
     if (raw['type'] == 'audioRoute' && _callId != null && raw['route'] is String) {
       audioRoute = raw['route'] as String;
+      notifyListeners();
+      return;
+    }
+    if (raw['type'] == 'ringSilenced') {
+      ringSilenced = raw['silenced'] == true;
+      notifyListeners();
+      return;
+    }
+    if (raw['type'] == 'ringtonePreview') {
+      ringtonePreviewing = raw['playing'] == true;
       notifyListeners();
       return;
     }
@@ -739,7 +935,7 @@ class DxVoiceEngine extends ChangeNotifier {
     _callId = _dialRequest = null;
     _clock?.cancel();
     _clock = null;
-    answering = muted = held = false;
+    answering = muted = held = ringSilenced = false;
     audioRoute = 'earpiece';
     _answeredAt = null;
     _callStartedAt = null;

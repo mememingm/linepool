@@ -8,6 +8,7 @@ import '../core/native.dart';
 import 'bulk_reply_screen.dart';
 import 'chat_screen.dart';
 import 'copilot_ui.dart';
+import 'd3_motion.dart';
 import 'dx_api.dart';
 import 'motion.dart';
 import 'review_deck_screen.dart';
@@ -1459,6 +1460,10 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
           _cancelDrafting = false;
         });
       } else {
+        // Brief spring settle so the user sees the progress bar reach 100% cleanly before advancing.
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+        if (!mounted) return;
+        HapticFeedback.lightImpact();
         setState(() {
           _draftingBatch = false;
           _step = 2;
@@ -2072,9 +2077,12 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
                 Text('${job.doneCount}/${job.totalCount}', style: DxType.title(col, mono: true)),
               ]),
               const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(99),
-                child: LinearProgressIndicator(value: job.progress, minHeight: 6, backgroundColor: c.field, color: col),
+              DxMotionProgressBar(
+                value: job.progress,
+                color: col,
+                trackColor: c.field,
+                height: 6,
+                shimmer: job.isActive && !paused,
               ),
               const SizedBox(height: 14),
               Text(
@@ -2169,20 +2177,25 @@ class _DxBatchWizardPageState extends State<_DxBatchWizardPage> {
       );
     }
     if (_step == 1) {
-      if (_draftingBatch) {
-        return dxPillBtn(
-          c,
-          onTap: () {
-            HapticFeedback.selectionClick();
-            setState(() => _cancelDrafting = true);
-          },
-          label: zh ? '停止起草 ($_draftDoneCount/$_draftTotalCount)' : 'Stop Drafting ($_draftDoneCount/$_draftTotalCount)',
-        );
-      }
-      final label = _contentMode == 0
+      final idleLabel = _contentMode == 0
           ? (zh ? '生成待审核清单 ($targetCount 人)' : 'Generate Drafts ($targetCount)')
           : (zh ? '下一步 · 核对发送 ($targetCount 人)' : 'Review Batch ($targetCount)');
-      return dxPillBtn(c, onTap: _proceedFromStep2, label: label);
+      return DxMotionDraftButton(
+        colors: c,
+        active: _draftingBatch,
+        done: _draftDoneCount,
+        total: _draftTotalCount > 0 ? _draftTotalCount : targetCount,
+        idleLabel: idleLabel,
+        activeLabel: zh ? 'AI 正在逐人起草…' : 'AI drafting…',
+        stopLabel: zh ? '停止' : 'Stop',
+        cancelling: _cancelDrafting,
+        cancellingLabel: zh ? '正在停止…' : 'Stopping…',
+        onStart: _proceedFromStep2,
+        onStop: () {
+          HapticFeedback.selectionClick();
+          setState(() => _cancelDrafting = true);
+        },
+      );
     }
     if (_sendingStarted) {
       return dxPillBtn(
