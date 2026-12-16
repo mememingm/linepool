@@ -561,6 +561,8 @@ export const ownlineAgentNumbersSummarySchema = z.object({
   unlistedAvailableCount: z.number().int().nonnegative(),
   expiringSoon: z.number().int().nonnegative(),
   pcExpiringSoon: z.number().int().nonnegative(),
+  healthyCount: z.number().int().nonnegative().optional(),
+  upstreamIssueCount: z.number().int().nonnegative().optional(),
   areas: z.array(z.object({
     area: z.string(),
     total: z.number().int().nonnegative(),
@@ -830,6 +832,7 @@ export const ownlineAdminNumberSchema = z.object({
   sipRevokePending: z.boolean().optional(),
   connectionId: uuid.optional(),
   shopId: uuid.nullable().optional(),
+  shopKind: z.enum(['OFFICIAL', 'AGENT']).nullable().optional(),
 });
 export type OwnlineAdminNumber = z.infer<typeof ownlineAdminNumberSchema>;
 export const ownlineAdminNumbersPageSchema = page(ownlineAdminNumberSchema);

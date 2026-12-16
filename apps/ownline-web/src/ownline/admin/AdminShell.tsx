@@ -722,27 +722,58 @@ function adminUpstreamBadge(item: OwnlineAdminNumber): { tone: Tone; label: stri
   return null;
 }
 
+function adminStatusBadge(item: OwnlineAdminNumber): { tone: Tone; label: string } {
+  if (!IS_DUPLEX) return STATUS[item.status];
+  if (item.status === 'LEASED' && item.leaseSource === 'TEAM_ASSIGN') return { tone: 'seal', label: L('团队已派', 'Team assigned') };
+  if (item.status === 'AVAILABLE' && item.shopKind !== 'OFFICIAL') return { tone: 'ok', label: L('团队待分配', 'Team ready') };
+  if (item.status === 'UNAVAILABLE' && item.manualHold) return { tone: 'warn', label: L('人工锁定', 'Manual hold') };
+  if (item.status === 'UNAVAILABLE' && item.upstreamHealth === 'HEALTHY' && item.shopKind === 'OFFICIAL') return { tone: 'mute', label: L('官方备用', 'Reserve') };
+  return STATUS[item.status];
+}
+
 type AdminNumberFilter = OwnlineNumberStatus | 'UPSTREAM_ISSUE' | '';
 type AdminLeaseSourceFilter = 'ALL' | 'PURCHASE' | 'TEAM_ASSIGN';
+type AdminPoolTab = 'healthy' | 'issue';
 
 function Numbers({ counts, overviewSegment = 'ALL' }: { counts?: Partial<Record<OwnlineNumberStatus, number>>; overviewSegment?: OwnlineAdminOverviewSegment }) {
   useTitle(L('号码', 'Numbers'));
   const statusParam = useQueryParam('status');
+  const tabParam = useQueryParam('tab');
+  const healthParam = useQueryParam('upstreamHealth');
   const searchParam = useQueryParam('search');
-  const [status, setStatus] = useState<AdminNumberFilter>((statusParam as AdminNumberFilter) || '');
+  const initialIssue = IS_DUPLEX && (tabParam === 'issue' || healthParam === 'ISSUE' || statusParam === 'UPSTREAM_ISSUE');
+  const [pool, setPool] = useState<AdminPoolTab>(initialIssue ? 'issue' : 'healthy');
+  const [status, setStatus] = useState<AdminNumberFilter>(initialIssue ? '' : ((statusParam as AdminNumberFilter) || ''));
   const [leaseSource, setLeaseSource] = useState<AdminLeaseSourceFilter>('ALL');
   const [term, setTerm] = useState(searchParam);
   const [search, setSearch] = useState(searchParam);
-  useEffect(() => { setStatus((statusParam as AdminNumberFilter) || ''); }, [statusParam]);
+  useEffect(() => {
+    if (IS_DUPLEX && (tabParam === 'issue' || healthParam === 'ISSUE' || statusParam === 'UPSTREAM_ISSUE')) {
+      setPool('issue');
+      setStatus('');
+    } else if (statusParam) {
+      setPool('healthy');
+      setStatus(statusParam as AdminNumberFilter);
+    } else if (IS_DUPLEX && tabParam === 'healthy') {
+      setPool('healthy');
+      setStatus('');
+    } else if (!IS_DUPLEX) {
+      setStatus((statusParam as AdminNumberFilter) || '');
+    }
+  }, [statusParam, tabParam, healthParam]);
   useEffect(() => { setTerm(searchParam); setSearch(searchParam.replace(/[^\d+]/g, '')); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => setSearch(term.replace(/[^\d+]/g, '')), 300); return () => window.clearTimeout(t); }, [term]);
   const numbers = useCursorList((cursor, signal) => api.adminNumbers({
-    status: status && status !== 'UPSTREAM_ISSUE' ? status : undefined,
-    upstreamHealth: status === 'UPSTREAM_ISSUE' ? 'ISSUE' : undefined,
+    status: IS_DUPLEX
+      ? (pool === 'healthy' && status && status !== 'UPSTREAM_ISSUE' ? status : undefined)
+      : (status && status !== 'UPSTREAM_ISSUE' ? status : undefined),
+    upstreamHealth: IS_DUPLEX
+      ? (pool === 'issue' ? 'ISSUE' : 'HEALTHY')
+      : (status === 'UPSTREAM_ISSUE' ? 'ISSUE' : undefined),
     leaseSource: IS_DUPLEX && leaseSource !== 'ALL' ? leaseSource : undefined,
     search,
     cursor,
-  }, signal), [status, leaseSource, search]);
+  }, signal), [pool, status, leaseSource, search]);
   const [relist, setRelist] = useState<OwnlineAdminNumber | null>(null);
   const [holdTarget, setHoldTarget] = useState<OwnlineAdminNumber | null>(null);
   const [terminateTarget, setTerminateTarget] = useState<OwnlineAdminNumber | null>(null);
@@ -751,44 +782,69 @@ function Numbers({ counts, overviewSegment = 'ALL' }: { counts?: Partial<Record<
   const [voiceTarget, setVoiceTarget] = useState<OwnlineAdminNumber | null>(null);
   const [opNotice, setOpNotice] = useState<string | null>(null);
 
-  const scopedCounts = !IS_DUPLEX || (overviewSegment === 'ALL' && leaseSource === 'ALL') ? counts : undefined;
-  const total = scopedCounts ? Object.values(scopedCounts).reduce((s, v) => s + (v ?? 0), 0) : undefined;
-  const chips: Array<{ value: AdminNumberFilter; label: string; tone?: Tone; count?: number }> = [
-    { value: '', label: L('全部', 'All'), count: total },
-    ...(Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({
-      value: s as AdminNumberFilter,
-      label: STATUS[s].label,
-      tone: STATUS[s].tone,
-      count: scopedCounts ? (scopedCounts[s] ?? 0) : undefined,
-    })),
-    { value: 'UPSTREAM_ISSUE', label: L('上游异常', 'Upstream issue'), tone: 'bad' },
-  ];
+  const scopedCounts = !IS_DUPLEX || (overviewSegment === 'ALL' && leaseSource === 'ALL' && pool === 'healthy') ? counts : undefined;
+  const total = !IS_DUPLEX && scopedCounts ? Object.values(scopedCounts).reduce((s, v) => s + (v ?? 0), 0) : undefined;
+  const chips: Array<{ value: AdminNumberFilter; label: string; tone?: Tone; count?: number }> = IS_DUPLEX
+    ? [
+        { value: '', label: L('全部健康号', 'All healthy') },
+        { value: 'AVAILABLE', label: L('可用 / 待分配', 'Available / Ready'), tone: 'ok' },
+        { value: 'LEASED', label: L('使用中', 'In use'), tone: 'seal' },
+        { value: 'LOCKED', label: STATUS.LOCKED.label, tone: STATUS.LOCKED.tone },
+        { value: 'HELD', label: STATUS.HELD.label, tone: STATUS.HELD.tone },
+        { value: 'PENDING', label: STATUS.PENDING.label, tone: STATUS.PENDING.tone },
+        { value: 'UNAVAILABLE', label: L('备用 / 锁定', 'Reserve / Held'), tone: 'mute' },
+      ]
+    : [
+        { value: '', label: L('全部', 'All'), count: total },
+        ...(Object.keys(STATUS) as OwnlineNumberStatus[]).map(s => ({
+          value: s as AdminNumberFilter,
+          label: STATUS[s].label,
+          tone: STATUS[s].tone,
+          count: scopedCounts ? (scopedCounts[s] ?? 0) : undefined,
+        })),
+        { value: 'UPSTREAM_ISSUE', label: L('上游异常', 'Upstream issue'), tone: 'bad' },
+      ];
   const items = numbers.items ?? [];
   return <>
-    <PageHead eyebrow={L('资源', 'Resources')} title={L('号码', 'Numbers')} lead={L('管理所有号码的上游健康状态、紧急锁定、故障强退退款、免费换号、跨账号迁移（Re-Home）、SIP 语音吊销与冷却期后重新上架。', 'Manage upstream health, emergency manual hold, incident terminate & refund, $0 replacement swap, cross-account re-home, SIP revocation and post-cooldown relisting.')}
-      actions={<Button variant="ghost" disabled={!items.length} onClick={() => exportCsv(IS_DUPLEX ? 'noonping-admin-numbers.csv' : 'ownline-admin-numbers.csv', [[L('号码', 'Numbers'), L('区号', 'Area code'), L('状态', 'Status'), L('上游健康', 'Upstream'), L('人工锁定', 'Manual hold'), L('店铺', 'Shops'), L('号主', 'Owner'), L('到期', 'Expires'), L('释放时间', 'Released'), L('可重新上架', 'Relist from')], ...items.map(n => [n.number, n.area, STATUS[n.status].label, n.upstreamHealth ?? '', n.manualHold ? 'Y' : 'N', n.shop, n.owner ? `${n.owner.publicNo} ${n.owner.displayName}` : '', n.leaseExpiresAt, n.releasedAt, n.relistAvailableAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>} />
+    <PageHead eyebrow={L('资源', 'Resources')} title={L('号码', 'Numbers')} lead={IS_DUPLEX
+      ? L('正常号池仅展示 PinClode 在线健康号码；上游离线、过期、已移除或跨账号冲突号码已隔离至「上游异常」标签页。', 'The main pool shows only healthy online PinClode lines; offline, expired, missing or conflicting numbers are isolated under Upstream issues.')
+      : L('管理所有号码的上游健康状态、紧急锁定、故障强退退款、免费换号、跨账号迁移（Re-Home）、SIP 语音吊销与冷却期后重新上架。', 'Manage upstream health, emergency manual hold, incident terminate & refund, $0 replacement swap, cross-account re-home, SIP revocation and post-cooldown relisting.')}
+      actions={<>
+        {IS_DUPLEX && <Segmented label={L('号池视图', 'Pool view')} value={pool} onChange={next => { setPool(next); if (next === 'issue') setStatus(''); }} options={[
+          { value: 'healthy' as AdminPoolTab, label: L('正常号池', 'Healthy pool') },
+          { value: 'issue' as AdminPoolTab, label: L('上游异常', 'Upstream issues') },
+        ]} />}
+        <Button variant="ghost" disabled={!items.length} onClick={() => exportCsv(IS_DUPLEX ? 'noonping-admin-numbers.csv' : 'ownline-admin-numbers.csv', [[L('号码', 'Numbers'), L('区号', 'Area code'), L('状态', 'Status'), L('上游健康', 'Upstream'), L('人工锁定', 'Manual hold'), L('店铺', 'Shops'), L('号主', 'Owner'), L('到期', 'Expires'), L('释放时间', 'Released'), L('可重新上架', 'Relist from')], ...items.map(n => [n.number, n.area, adminStatusBadge(n).label, n.upstreamHealth ?? '', n.manualHold ? 'Y' : 'N', n.shop, n.owner ? `${n.owner.publicNo} ${n.owner.displayName}` : '', n.leaseExpiresAt, n.releasedAt, n.relistAvailableAt])])}><Download size={15} aria-hidden="true" />{L('导出', 'Export')}</Button>
+      </>} />
     {opNotice && <div style={{ marginBottom: 14 }}><Notice tone="good">{opNotice}</Notice></div>}
+    {IS_DUPLEX && pool === 'issue' && (
+      <div style={{ marginBottom: 14 }}>
+        <Notice tone="warn">{L('上游异常池仅展示 PinClode 侧离线、已过期、已移除或跨账号冲突的号码，已与正常号池彻底隔离。上游续期或恢复在线后将自动回到正常号池；跨账号漂移的空闲号码可点击右侧「迁移」调整归属。', 'This quarantine view isolates PinClode offline, expired, missing or conflicting numbers from the healthy pool. Lines return automatically when restored or renewed on PinClode; idle drifted numbers can be reassigned via Re-Home.')}</Notice>
+      </div>
+    )}
     <section className="oc-panel">
       <div className="oc-toolbar" style={{ flexWrap: 'wrap', gap: 10 }}>
-        <Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={status} onChange={setStatus} />
+        {(!IS_DUPLEX || pool === 'healthy') && <Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={status} onChange={setStatus} />}
         {IS_DUPLEX && <Chips
           label={L('按租约来源筛选', 'Filter by lease source')}
           value={leaseSource}
           onChange={setLeaseSource}
           items={[
-            { value: 'ALL' as AdminLeaseSourceFilter, label: L('全部', 'All') },
-            { value: 'PURCHASE' as AdminLeaseSourceFilter, label: L('零售', 'Retail'), tone: 'info' },
+            { value: 'ALL' as AdminLeaseSourceFilter, label: L('全部来源', 'All sources') },
+            { value: 'PURCHASE' as AdminLeaseSourceFilter, label: L('官店零售', 'Retail'), tone: 'info' },
             { value: 'TEAM_ASSIGN' as AdminLeaseSourceFilter, label: L('B2B 团队', 'B2B Team'), tone: 'seal' },
           ]}
         />}
         <span className="oc-grow" /><SearchField value={term} onChange={setTerm} placeholder={L('搜索号码', 'Search numbers')} />
       </div>
-      {numbers.error ? <div className="oc-panel-body"><ErrorBox error={numbers.error} onRetry={numbers.reload} /></div> : !numbers.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={Smartphone} title={L('没有号码', 'No numbers')} desc={L('换个状态或清空搜索。', 'Try another status or clear the search.')} /> :
+      {numbers.error ? <div className="oc-panel-body"><ErrorBox error={numbers.error} onRetry={numbers.reload} /></div> : !numbers.items ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div> : !items.length ? <Empty icon={Smartphone} title={IS_DUPLEX && pool === 'issue' ? L('当前没有上游异常号码', 'No upstream issues') : L('没有号码', 'No numbers')} desc={IS_DUPLEX && pool === 'issue' ? L('所有同步号码在 PinClode 侧均在线且状态健康。', 'All synced numbers are online and healthy on PinClode.') : L('换个状态或清空搜索。', 'Try another status or clear the search.')} /> :
         <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('号码', 'Numbers')}</th><th>{L('状态 / 上游 / SIP', 'Status / Upstream / SIP')}</th><th>{L('店铺', 'Shops')}</th><th>{L('号主', 'Owner')}</th><th>{L('到期', 'Expires')}</th><th>{L('冷却期', 'Cooldown')}</th><th /></tr></thead>
           <tbody>{items.map(item => {
             const up = adminUpstreamBadge(item);
+            const badge = adminStatusBadge(item);
             const hasActiveLease = item.status === 'LEASED' || item.status === 'HELD';
             const isIdle = !hasActiveLease && item.status !== 'LOCKED';
+            const useUpstreamAsPrimary = IS_DUPLEX && item.status === 'UNAVAILABLE' && Boolean(up);
             return <tr key={item.id}>
               <td>
                 <span className="oc-num">{formatPhone(item.number)}</span>
@@ -796,14 +852,18 @@ function Numbers({ counts, overviewSegment = 'ALL' }: { counts?: Partial<Record<
               </td>
               <td>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                  <Dot tone={STATUS[item.status].tone}>{STATUS[item.status].label}</Dot>
+                  {useUpstreamAsPrimary && up ? (
+                    <Dot tone={up.tone}>{up.label}</Dot>
+                  ) : (
+                    <Dot tone={badge.tone}>{badge.label}</Dot>
+                  )}
                   {IS_DUPLEX && item.leaseSource && (
                     <Pill tone={item.leaseSource === 'TEAM_ASSIGN' ? 'seal' : 'mute'}>
                       {item.leaseSource === 'TEAM_ASSIGN' ? L('B2B 团队', 'B2B Team') : L('零售', 'Retail')}
                     </Pill>
                   )}
-                  {up && <Pill tone={up.tone}>{up.label}</Pill>}
-                  {item.manualHold && <Pill tone="warn">{L('人工锁定', 'Held')}</Pill>}
+                  {up && !useUpstreamAsPrimary && <Pill tone={up.tone}>{up.label}</Pill>}
+                  {item.manualHold && !(IS_DUPLEX && item.status === 'UNAVAILABLE') && <Pill tone="warn">{L('人工锁定', 'Held')}</Pill>}
                   {IS_DUPLEX && item.sipRevokePending && <Pill tone="warn">{L('SIP 待吊销', 'SIP pending')}</Pill>}
                   {IS_DUPLEX && !item.sipRevokePending && item.sipRevokedAt && <Pill tone="mute">{L('SIP 已吊销', 'SIP revoked')}</Pill>}
                 </div>

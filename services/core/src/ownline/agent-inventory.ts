@@ -34,6 +34,7 @@ type NumberRow = {
 type SummaryRow = {
   total: number; available: number; locked: number; leased: number; held: number; pending: number; unavailable: number;
   listed_count: number; unlisted_available_count: number; expiring_soon: number; pc_expiring_soon: number;
+  healthy_count: number; upstream_issue_count: number;
 };
 
 function agentNumbersCte(isDuplex: boolean) {
@@ -129,7 +130,8 @@ const summaryCte = `WITH agent_numbers AS (
       ELSE 'UNAVAILABLE' END AS status,
     CASE WHEN lease.status IN ('ACTIVE','HELD') THEN lease.expires_at ELSE NULL END AS lease_expires_at,
     EXISTS(SELECT 1 FROM ownline_number_listings listing JOIN shops sh ON sh.id=listing.shop_id AND sh.status='ACTIVE'
-      WHERE listing.number_id=n.id AND listing.listed) AS listed
+      WHERE listing.number_id=n.id AND listing.listed) AS listed,
+    EXISTS(SELECT 1 FROM pc_connection_issues ci WHERE ci.number_id=n.id AND ci.kind='ACCOUNT_CONFLICT' AND ci.resolved_at IS NULL) AS has_conflict
   FROM phone_numbers n
   LEFT JOIN ownline_leases lease ON lease.number_id=n.id AND lease.status IN ('ACTIVE','HELD')
   LEFT JOIN ownline_number_releases release ON release.number_id=n.id AND release.relisted_at IS NULL
@@ -226,7 +228,9 @@ export class OwnlineAgentInventory {
         count(*) FILTER (WHERE listed)::int AS listed_count,
         count(*) FILTER (WHERE status='AVAILABLE' AND NOT listed)::int AS unlisted_available_count,
         count(*) FILTER (WHERE ${soonPredicate})::int AS expiring_soon,
-        count(*) FILTER (WHERE ${pcExpiringPredicate})::int AS pc_expiring_soon
+        count(*) FILTER (WHERE ${pcExpiringPredicate})::int AS pc_expiring_soon,
+        count(*) FILTER (WHERE NOT source_missing AND resource_status='ONLINE' AND NOT has_conflict AND (resource_expires_at IS NULL OR resource_expires_at>now()))::int AS healthy_count,
+        count(*) FILTER (WHERE source_missing OR resource_status<>'ONLINE' OR has_conflict OR (resource_expires_at IS NOT NULL AND resource_expires_at<=now()))::int AS upstream_issue_count
       FROM agent_numbers`, [connectionId]);
     const { rows: areaRows } = await client.query<{ area: string; total: number; available: number }>(`${summaryCte}
       SELECT COALESCE(area, '—') AS area,
@@ -250,6 +254,8 @@ export class OwnlineAgentInventory {
       unlistedAvailableCount: agg?.unlisted_available_count ?? 0,
       expiringSoon: agg?.expiring_soon ?? 0,
       pcExpiringSoon: agg?.pc_expiring_soon ?? 0,
+      healthyCount: agg?.healthy_count ?? 0,
+      upstreamIssueCount: agg?.upstream_issue_count ?? 0,
       areas: areaRows,
     };
   }

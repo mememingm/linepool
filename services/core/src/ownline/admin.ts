@@ -45,6 +45,7 @@ type UserPageRow = PageRow & {
 };
 type NumberPageRow = PageRow & {
   phone_number: string; area: string | null; status: OwnlineNumberStatus; shop: string | null; shop_id: string | null;
+  shop_kind: 'OFFICIAL' | 'AGENT' | null;
   connection_id: string;
   owner_public_no: string | number | null; owner_display_name: string | null;
   lease_id: string | null; lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
@@ -82,6 +83,7 @@ type GrantResult = { balance: number; points: number };
 
 type NumberViewRow = {
   id: string; phone_number: string; area: string | null; status: OwnlineNumberStatus; shop: string | null; shop_id: string | null;
+  shop_kind: 'OFFICIAL' | 'AGENT' | null;
   connection_id: string;
   owner_public_no: string | number | null; owner_display_name: string | null;
   lease_id: string | null; lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
@@ -118,15 +120,18 @@ function buildOwnlineNumberRows(isDuplex: boolean) {
       WHEN lease.id IS NOT NULL AND lease.hold_until>now() THEN 'HELD'
       WHEN release.id IS NOT NULL THEN 'PENDING'
       WHEN number_lock.id IS NOT NULL THEN 'LOCKED'
-      WHEN shop.id IS NOT NULL AND account.status='ACTIVE' AND account.auth_status='ACTIVE'
+      WHEN account.status='ACTIVE' AND account.auth_status='ACTIVE'
         AND account.access_expires_at>now() AND NOT account.historical_only
         AND account.capabilities @> ARRAY['NUMBER_LEASE']::text[]
         AND account.enabled_capabilities @> ARRAY['NUMBER_LEASE']::text[]
         AND n.resource_status IN ('LOCAL','ONLINE') AND NOT n.source_missing AND n.sale_enabled AND NOT n.manual_hold
         AND n.pc_capabilities @> ARRAY['NUMBER_LEASE']::text[]
         AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
-        AND ${shopHasPlanSql('shop.id')}
-        AND EXISTS (SELECT 1 FROM ownline_number_listings listing WHERE listing.number_id=n.id AND listing.shop_id=shop.id AND listing.listed)
+        AND (
+          ${isDuplex ? `(shop.id IS NULL OR shop.kind='AGENT') OR ` : ''}
+          (shop.id IS NOT NULL AND ${shopHasPlanSql('shop.id')}
+            AND EXISTS (SELECT 1 FROM ownline_number_listings listing WHERE listing.number_id=n.id AND listing.shop_id=shop.id AND listing.listed))
+        )
         THEN 'AVAILABLE'
       ELSE 'UNAVAILABLE'
     END AS status,
@@ -196,6 +201,7 @@ function publicNo(value: string | number): string { return `U${value}`; }
 function numberView(row: NumberViewRow): OwnlineAdminNumber {
   return ownlineAdminNumberSchema.parse({
     id: row.id, number: row.phone_number, area: row.area, status: row.status, shop: row.shop, shopId: row.shop_id,
+    shopKind: row.shop_kind,
     connectionId: row.connection_id,
     owner: row.owner_public_no === null || row.owner_display_name === null ? null
       : { publicNo: publicNo(row.owner_public_no), displayName: row.owner_display_name },
@@ -902,7 +908,7 @@ export class OwnlineAdmin {
         ? `AND number.lease_source='TEAM_ASSIGN'`
         : '';
     const { rows } = await this.db.query<NumberPageRow>(`${this.numberRowsSql}
-      SELECT number.id,number.phone_number,number.area,number.status,number.shop,number.shop_id,number.connection_id,
+      SELECT number.id,number.phone_number,number.area,number.status,number.shop,number.shop_id,number.shop_kind,number.connection_id,
         number.owner_public_no,number.owner_display_name,number.lease_id,number.lease_source,
         number.lease_expires_at,number.released_at,number.relist_available_at,
         number.source_missing,number.resource_status,number.manual_hold,number.hold_reason,number.resource_expires_at,
@@ -923,7 +929,7 @@ export class OwnlineAdmin {
 
   private async readNumberView(client: Pick<PoolClient, 'query'>, numberId: string): Promise<NumberViewRow> {
     const { rows: [number] } = await client.query<NumberViewRow>(`${this.numberRowsSql}
-      SELECT id,phone_number,area,status,shop,shop_id,connection_id,owner_public_no,owner_display_name,lease_id,lease_source,
+      SELECT id,phone_number,area,status,shop,shop_id,shop_kind,connection_id,owner_public_no,owner_display_name,lease_id,lease_source,
         lease_expires_at,released_at,relist_available_at,source_missing,resource_status,manual_hold,hold_reason,
         resource_expires_at,open_issue_count,has_conflict,capability_tier,sip_revoked_at,sip_revoke_pending,cursor_time
       FROM ownline_admin_numbers WHERE id=$2`, [this.environment.siteId, numberId]);

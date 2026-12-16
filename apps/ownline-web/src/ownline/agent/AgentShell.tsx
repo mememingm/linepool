@@ -98,8 +98,8 @@ const DAY = 86400000;
 const digits = (value: string) => value.replace(/\D/g, '');
 
 const PROBLEM_TEXT: Record<string, { tone: 'info' | 'warn' | 'bad'; text: string; href?: string; link?: string }> = {
-  SOURCE_RESOURCE_ISSUE: { tone: 'info', text: L('连接正常。部分号码在号码服务中已过期、离线或被移除，这些号码不会上架；在号码服务续期后，下次同步会自动恢复。', 'The connection is fine. Some numbers are expired, offline or removed on the number service and will not be listed; they recover automatically after renewal.'),
-    href: '/agent/inventory?status=UNAVAILABLE', link: L('查看这些号码', 'View these numbers') },
+  SOURCE_RESOURCE_ISSUE: { tone: 'info', text: L('连接正常。部分号码在号码服务中已过期、离线或被移除，这些号码已隔离至异常池；在号码服务续期后，下次同步会自动恢复。', 'The connection is fine. Some numbers are expired, offline or removed on the number service and are isolated from the active pool; they recover automatically after renewal.'),
+    href: IS_DUPLEX ? '/agent/inventory?tab=issue' : '/agent/inventory?status=UNAVAILABLE', link: L('查看异常号码', 'View affected numbers') },
   PC_REGION_NOT_CONFIGURED: { tone: 'bad', text: L('站点还没有配置号码所在地区，号码暂时无法同步，请联系平台管理员。', 'The site has no region configured for these numbers, so they cannot sync. Contact the platform administrator.') },
   ACCESS_REFRESH_REQUIRED: { tone: 'warn', text: L('授权正在自动刷新，稍后会恢复。', 'Authorization is refreshing automatically.') },
   REFRESH_RETRYING: { tone: 'warn', text: L('授权续期暂时没有成功（网络或号码服务繁忙），系统会自动重试，不需要重新授权。', 'Renewing the authorization did not go through yet (network or a busy number service); it retries automatically — no need to re-authorize.') },
@@ -150,6 +150,18 @@ function AgentConsole({ path, name }: { path: string; name: string }) {
   if (pc.data && health.tone !== 'ok') alerts.push({ key: 'conn', tone: health.tone, icon: health.tone === 'bad' ? XCircle : PauseCircle, title: health.label, desc: health.tone === 'bad' ? L('号码和短信暂时无法同步，请重新授权 PinClode 连接', 'Numbers and messages can\'t sync — please re-authorize PinClode') : L('同步没有按时完成，号码和短信可能不是最新', 'Sync is late; numbers and messages may be out of date'), href: '/agent/connection' });
   const pushStatus = push.data ? pushState(push.data) : null;
   if (pushStatus && pushStatus !== 'OK' && pushStatus !== 'NO_CONNECTION' && pushStatus !== 'SITE_OFF') alerts.push({ key: 'push', tone: 'warn', icon: BellRing, title: PUSH_LABEL[pushStatus].label, desc: IS_DUPLEX ? L('在 PinClode 开启实时推送后，员工在 NoonPing App 几秒内即可收到客户回复；未开启时仅靠定时拉取', 'Enable real-time push in PinClode so staff get customer replies within seconds in the NoonPing App') : L('在 PinClode 授权本站接收新短信后，买家几秒内就能收到短信；不授权只能靠定时拉取，会慢不少', 'Once you let this site receive new SMS in PinClode, buyers get SMS within seconds; otherwise messages arrive by slower polling'), href: '/agent/push' });
+  if (IS_DUPLEX && (summary?.upstreamIssueCount ?? 0) > 0) {
+    alerts.push({
+      key: 'upstream-issue',
+      tone: 'warn',
+      icon: AlertTriangle,
+      title: L('上游有离线或异常号码', 'Upstream offline or issue lines'),
+      desc: L('已自动隔离至「上游异常」标签页，不影响正常号池派号；在 PinClode 续期或恢复在线后自动归队', 'Isolated in the Upstream issues tab away from your active pool; restored lines return automatically after sync'),
+      count: summary!.upstreamIssueCount!,
+      unit: L('个号码', 'lines'),
+      href: '/agent/inventory?tab=issue',
+    });
+  }
   if (IS_DUPLEX && outboundStats.data) {
     if (!outboundStats.data.sendEnabled) alerts.push({ key: 'send-off', tone: 'warn', icon: AlertTriangle, title: L('平台发信开关已关闭', 'Site-wide sending is off'), desc: L('当前由平台管理员暂停全站发信，入站收信不受影响', 'Sending is currently paused site-wide by platform admin; receiving works normally'), href: '/agent/messages?tab=outbound' });
     if (outboundStats.data.problems24h) alerts.push({ key: 'send-problems', tone: 'bad', icon: MessageSquareX, title: L('近 24h 有团队发信异常', 'Team outbound SMS issues (24h)'), desc: L('存在发送失败或结果待确认（UNCERTAIN）的出站短信，点击立即查看', 'Failed or UNCERTAIN team outbound SMS — click to review'), count: outboundStats.data.problems24h, unit: L('条', 'SMS'), href: '/agent/messages?tab=outbound&group=FAILED' });
@@ -330,9 +342,9 @@ function Overview({ pc, summaryLoad, shop, push, outboundStats, name, alerts, he
     {checklist && <SetupChecklist items={checklist} />}
     {IS_DUPLEX ? (
       <div className="oc-kpis">
-        <Kpi label={L('团队号池', 'Team pool')} icon={Smartphone} value={team ? teamTotal : undefined} href="/agent/inventory"
-          side={team && teamTotal ? <Ring value={teamAssigned / teamTotal * 100} tone="seal" label={L(`已派 ${Math.round(teamAssigned / teamTotal * 100)}%`, `${Math.round(teamAssigned / teamTotal * 100)}% assigned`)} /> : undefined}
-          foot={team && <span>{L(`已派 ${teamAssigned} · 待分配 ${teamUnassigned}`, `${teamAssigned} assigned · ${teamUnassigned} free`)}</span>} />
+        <Kpi label={L('团队号池', 'Team pool')} icon={Smartphone} value={team ? (summary?.healthyCount ?? teamTotal) : undefined} href="/agent/inventory"
+          side={team && teamTotal ? <Ring value={teamAssigned / Math.max(1, summary?.healthyCount ?? teamTotal) * 100} tone="seal" label={L(`已派 ${Math.min(100, Math.round(teamAssigned / Math.max(1, summary?.healthyCount ?? teamTotal) * 100))}%`, `${Math.min(100, Math.round(teamAssigned / Math.max(1, summary?.healthyCount ?? teamTotal) * 100))}% assigned`)} /> : undefined}
+          foot={team && <span>{L(`已派 ${teamAssigned} · 待分配 ${teamUnassigned}`, `${teamAssigned} assigned · ${teamUnassigned} free`)}{(summary?.upstreamIssueCount ?? 0) > 0 ? <> · <a href="/agent/inventory?tab=issue" style={{ color: 'var(--ol-warn)' }}>{L(`上游异常 ${summary!.upstreamIssueCount}`, `${summary!.upstreamIssueCount} issue`)}</a></> : null}</span>} />
         <Kpi label={L('启用中员工', 'Active staff')} icon={Users} tone="seal" value={team?.activeMemberCount} href="/agent/team"
           foot={team && <span>{L(`共 ${team.memberCount} 人 · 上限 ${team.maxMembers}`, `${team.memberCount} total · limit ${team.maxMembers}`)}</span>} />
         <Kpi label={L('今日团队发信', 'Team SMS today')} icon={Send} tone={ob && (ob.today.failed + ob.today.uncertain) ? 'bad' : 'ok'} value={ob?.today.total} href="/agent/messages?tab=outbound"
@@ -426,15 +438,19 @@ function upstreamBadge(n: AgentNumber): { tone: Tone; label: string } | null {
 
 // ---------------------------------------------------------------- 号码库存与额度（服务端分页）
 type InvFilter = OwnlineNumberStatus | 'SOON' | 'UPSTREAM_ISSUE' | '';
-type DuplexPoolFilter = 'ALL' | 'UNASSIGNED' | 'ASSIGNED' | 'UPSTREAM_ISSUE';
+type DuplexPoolTab = 'healthy' | 'issue';
+type DuplexAssignmentFilter = 'ALL' | 'UNASSIGNED' | 'ASSIGNED';
 function Inventory({ summaryLoad, shop }: Ctx) {
   useTitle(IS_DUPLEX ? L('号码池与派号', 'Number pool & dispatch') : L('号码库存', 'Inventory'));
   const statusParam = useQueryParam('status');
+  const tabParam = useQueryParam('tab');
   const numberParam = useQueryParam('numberId');
   const searchParam = useQueryParam('search');
   const memberParam = useQueryParam('memberUserId');
-  const [filter, setFilter] = useState<InvFilter>((statusParam as InvFilter) || '');
-  const [assignmentFilter, setAssignmentFilter] = useState<'ALL' | 'ASSIGNED' | 'UNASSIGNED'>('ALL');
+  const initialIssue = IS_DUPLEX && (tabParam === 'issue' || statusParam === 'UPSTREAM_ISSUE');
+  const [poolTab, setPoolTab] = useState<DuplexPoolTab>(initialIssue ? 'issue' : 'healthy');
+  const [filter, setFilter] = useState<InvFilter>(initialIssue ? '' : ((statusParam as InvFilter) || ''));
+  const [assignmentFilter, setAssignmentFilter] = useState<DuplexAssignmentFilter>('ALL');
   const [memberUserId, setMemberUserId] = useState(memberParam);
   const [area, setArea] = useState('');
   const [term, setTerm] = useState(searchParam);
@@ -454,40 +470,39 @@ function Inventory({ summaryLoad, shop }: Ctx) {
   const teamMembersLoad = useLoad(signal => IS_DUPLEX ? api.duplexTeamMembers(signal) : Promise.resolve([]), [], 30000);
   const teamMembers = teamMembersLoad.data ?? [];
 
-  useEffect(() => { setFilter((statusParam as InvFilter) || ''); setPage(1); }, [statusParam]);
+  useEffect(() => {
+    if (IS_DUPLEX && (tabParam === 'issue' || statusParam === 'UPSTREAM_ISSUE')) {
+      setPoolTab('issue');
+      setFilter('');
+    } else if (IS_DUPLEX && tabParam === 'healthy') {
+      setPoolTab('healthy');
+      setFilter('');
+    } else if (!IS_DUPLEX) {
+      setFilter((statusParam as InvFilter) || '');
+    }
+    setPage(1);
+  }, [statusParam, tabParam]);
   useEffect(() => { setMemberUserId(memberParam); setPage(1); }, [memberParam]);
   useEffect(() => { if (numberParam) setSelected(numberParam); }, [numberParam]);
   useEffect(() => { setTerm(searchParam); setSearch(searchParam.trim()); setPage(1); }, [searchParam]);
   useEffect(() => { const t = window.setTimeout(() => { setSearch(term.trim()); setPage(1); }, 300); return () => window.clearTimeout(t); }, [term]);
 
-  const duplexPoolFilter: DuplexPoolFilter = filter === 'UPSTREAM_ISSUE'
-    ? 'UPSTREAM_ISSUE'
-    : assignmentFilter;
-  const setDuplexPoolFilter = (next: DuplexPoolFilter) => {
-    if (next === 'UPSTREAM_ISSUE') {
-      setFilter('UPSTREAM_ISSUE');
-      setAssignmentFilter('ALL');
-    } else {
-      setFilter('');
-      setAssignmentFilter(next);
-    }
-    setPage(1);
-  };
-
   const pageData = useLoad(
     signal => api.agentNumbersPage({
       page,
       pageSize: 25,
-      status: filter && filter !== 'UPSTREAM_ISSUE' ? filter : undefined,
-      upstreamHealth: filter === 'UPSTREAM_ISSUE' ? 'ISSUE' : undefined,
+      status: IS_DUPLEX ? undefined : (filter && filter !== 'UPSTREAM_ISSUE' ? filter : undefined),
+      upstreamHealth: IS_DUPLEX
+        ? (poolTab === 'issue' ? 'ISSUE' : 'HEALTHY')
+        : (filter === 'UPSTREAM_ISSUE' ? 'ISSUE' : undefined),
       area: area || undefined,
-      assignment: IS_DUPLEX && assignmentFilter !== 'ALL' ? assignmentFilter : undefined,
+      assignment: IS_DUPLEX && poolTab === 'healthy' && assignmentFilter !== 'ALL' ? assignmentFilter : undefined,
       memberUserId: IS_DUPLEX && memberUserId ? memberUserId : undefined,
       search: search || undefined,
       sort,
       numberId: numberParam || undefined,
     }, signal),
-    [page, filter, assignmentFilter, memberUserId, area, search, sort, numberParam],
+    [page, poolTab, filter, assignmentFilter, memberUserId, area, search, sort, numberParam],
     30000,
   );
 
@@ -604,11 +619,27 @@ function Inventory({ summaryLoad, shop }: Ctx) {
       eyebrow={IS_DUPLEX ? L('团队工作台', 'Team workspace') : L('资源', 'Resources')}
       title={IS_DUPLEX ? L('号码池与派号', 'Number pool & dispatch') : L('号码库存', 'Inventory')}
       lead={IS_DUPLEX
-        ? L('统一查看团队号池的 PinClode 上游能力（默认支持双向短信，彩信与语音跟随上游套餐自动识别）及归属员工，支持批量派号、改派与收回。', 'View upstream PinClode capabilities (two-way SMS enabled by default; MMS/Voice follow your PinClode plan) and dispatch, reassign or revoke lines.')
+        ? L('正常号池仅展示 PinClode 在线健康号码，支持批量派号、改派与收回；上游离线、过期或冲突号码已隔离至「上游异常」标签页。', 'The healthy pool shows only online PinClode lines ready for dispatch; offline, expired or conflicting numbers are isolated under Upstream issues.')
         : L('号码来自你授权的号码服务连接。只有可用号码可以上架，资源状态和上架状态分别显示；已售号码显示号主的到期时间。', 'Numbers come from your authorized number service connection.')}
       actions={<>
+        {IS_DUPLEX && (
+          <Segmented
+            label={L('号池视图', 'Pool view')}
+            value={poolTab}
+            onChange={next => {
+              setPoolTab(next);
+              setSelectedMap(new Map());
+              setSelectionLimitHit(false);
+              setPage(1);
+            }}
+            options={[
+              { value: 'healthy' as DuplexPoolTab, label: summary?.healthyCount !== undefined ? L(`正常号池 (${summary.healthyCount})`, `Healthy (${summary.healthyCount})`) : L('正常号池', 'Healthy pool') },
+              { value: 'issue' as DuplexPoolTab, label: summary?.upstreamIssueCount !== undefined ? L(`上游异常 (${summary.upstreamIssueCount})`, `Issues (${summary.upstreamIssueCount})`) : L('上游异常', 'Upstream issues') },
+            ]}
+          />
+        )}
         <Button variant="ghost" disabled={syncing} onClick={() => void syncNow()}><RefreshCw size={15} aria-hidden="true" />{syncing ? L('同步中…', 'Syncing…') : L('同步号池', 'Sync pool')}</Button>
-        {IS_DUPLEX && <Button variant="ghost" disabled={!teamMembers.some(m => m.status === 'ACTIVE')} onClick={() => setRandomAssignOpen(true)}><Shuffle size={15} aria-hidden="true" />{L('随机批量派号', 'Quick-assign')}</Button>}
+        {IS_DUPLEX && poolTab === 'healthy' && <Button variant="ghost" disabled={!teamMembers.some(m => m.status === 'ACTIVE')} onClick={() => setRandomAssignOpen(true)}><Shuffle size={15} aria-hidden="true" />{L('随机批量派号', 'Quick-assign')}</Button>}
         <Button variant="ghost" disabled={!rows.length} onClick={() => exportCsv(IS_DUPLEX ? `noonping-numbers-p${pagination.page}.csv` : `ownline-numbers-p${pagination.page}.csv`, [[L('号码', 'Number'), L('区号', 'Area'), L('状态', 'Status'), L('上架', 'Listed'), L('档位', 'Tier'), L('归属员工', 'Staff'), L('剩余额度', 'Quota'), L('出站发信/失败', 'Outbound/Failed'), L('到期', 'Expiry')], ...rows.map(n => [n.number, n.area, statusLabel(n), n.listed ? 'Y' : 'N', n.entitlementTier ?? n.leaseCapability ?? '', n.assignedMember ? `${n.assignedMember.displayName} (${n.assignedMember.email})` : '', n.smsQuota ? `${n.smsQuota.remaining ?? ''}/${n.smsQuota.total ?? ''}` : '', n.outbound ? `${n.outbound.total}/${n.outbound.failed}` : '', n.entitlementExpiresAt ?? n.leaseExpiresAt ?? ''])])}><Download size={15} aria-hidden="true" />{L('导出本页', 'Export page')}</Button>
         {!IS_DUPLEX && <Button variant="ghost" disabled={listingBusy || !unlistedAvailable} onClick={() => setConfirmAll(true)}><Store size={15} aria-hidden="true" />{L(`一键上架全部（${unlistedAvailable}）`, `List all (${unlistedAvailable})`)}</Button>}
         <PcBuyLink className="ol-btn ol-btn-primary ol-btn-md"><PackagePlus size={15} aria-hidden="true" />{IS_DUPLEX ? L('补充号码', 'Get numbers') : L('获取号码', 'Get numbers')}</PcBuyLink>
@@ -618,17 +649,20 @@ function Inventory({ summaryLoad, shop }: Ctx) {
       <section className="oc-panel">
         <div className="oc-toolbar">
           {IS_DUPLEX ? (
-            <Chips
-              label={L('按派号状态筛选', 'Filter pool')}
-              value={duplexPoolFilter}
-              onChange={setDuplexPoolFilter}
-              items={[
-                { value: 'ALL' as DuplexPoolFilter, label: L('全部号码', 'All'), count: summary?.total },
-                { value: 'UNASSIGNED' as DuplexPoolFilter, label: L('待分配', 'Unassigned'), tone: 'ok' },
-                { value: 'ASSIGNED' as DuplexPoolFilter, label: L('已派给员工', 'Assigned'), tone: 'seal' },
-                { value: 'UPSTREAM_ISSUE' as DuplexPoolFilter, label: L('上游异常', 'Carrier issue'), tone: 'bad' },
-              ]}
-            />
+            poolTab === 'healthy' ? (
+              <Chips
+                label={L('按派号状态筛选', 'Filter pool')}
+                value={assignmentFilter}
+                onChange={next => { setAssignmentFilter(next); setPage(1); }}
+                items={[
+                  { value: 'ALL' as DuplexAssignmentFilter, label: L('全部健康号', 'All healthy'), count: summary?.healthyCount },
+                  { value: 'UNASSIGNED' as DuplexAssignmentFilter, label: L('待分配', 'Unassigned'), tone: 'ok' },
+                  { value: 'ASSIGNED' as DuplexAssignmentFilter, label: L('已派给员工', 'Assigned'), tone: 'seal' },
+                ]}
+              />
+            ) : (
+              <Pill tone="bad">{L(`上游异常隔离池 · ${summary?.upstreamIssueCount ?? pagination.totalItems} 个`, `Upstream issue quarantine · ${summary?.upstreamIssueCount ?? pagination.totalItems}`)}</Pill>
+            )
           ) : (
             <Chips label={L('按状态筛选', 'Filter by status')} items={chips} value={filter} onChange={v => { setFilter(v); setPage(1); }} />
           )}
@@ -647,11 +681,16 @@ function Inventory({ summaryLoad, shop }: Ctx) {
           </select>
           <SearchField value={term} onChange={setTerm} placeholder={IS_DUPLEX ? L('搜索号码、员工名或工号', 'Search number or staff') : L('搜索号码或 U 编号', 'Search number or U-ID')} />
         </div>
+        {IS_DUPLEX && poolTab === 'issue' && (
+          <div className="oc-panel-body" style={{ paddingTop: 0, paddingBottom: 10 }}>
+            <Notice tone="info">{L('此处仅展示 PinClode 上游离线、已过期、已移除或跨账号冲突的号码，已与正常派号池彻底隔离。在 PinClode 续期或恢复在线后，下次同步将自动回到「正常号池」。', 'Only PinClode offline, expired, missing or conflicting lines appear here, isolated from active dispatch. Renew or restore them on PinClode and they return automatically on the next sync.')}</Notice>
+          </div>
+        )}
         <div className="ol-row" style={{ justifyContent: 'flex-end', flexWrap: 'wrap', gap: 6, padding: '0 14px 12px' }}>
           <span className="ol-muted">{L(`${selectedMap.size} 个已选（最多 500）`, `${selectedMap.size} selected (max 500)`)}</span>
           {IS_DUPLEX && <>
-            <Button size="sm" disabled={listingBusy || !selectedIds.length} onClick={() => setAssignModal({ mode: 'assign', numberIds: selectedIds })}><Users size={13} aria-hidden="true" />{L('派给员工', 'Assign')}</Button>
-            <Button size="sm" variant="ghost" disabled={listingBusy || !revocableIds.length} onClick={() => setAssignModal({ mode: 'reassign', numberIds: revocableIds })}><ArrowLeftRight size={13} aria-hidden="true" />{L('改派员工', 'Reassign')}</Button>
+            {poolTab === 'healthy' && <Button size="sm" disabled={listingBusy || !selectedIds.length} onClick={() => setAssignModal({ mode: 'assign', numberIds: selectedIds })}><Users size={13} aria-hidden="true" />{L('派给员工', 'Assign')}</Button>}
+            {poolTab === 'healthy' && <Button size="sm" variant="ghost" disabled={listingBusy || !revocableIds.length} onClick={() => setAssignModal({ mode: 'reassign', numberIds: revocableIds })}><ArrowLeftRight size={13} aria-hidden="true" />{L('改派员工', 'Reassign')}</Button>}
             <Button size="sm" variant="ghost" disabled={listingBusy || !revocableIds.length} onClick={() => void revokeNumbers(revocableIds)}><Undo2 size={13} aria-hidden="true" />{L('收回号码', 'Revoke')}</Button>
           </>}
           {!IS_DUPLEX && <>
@@ -746,16 +785,26 @@ function Inventory({ summaryLoad, shop }: Ctx) {
                 </td>
               </tr>;
             })}</tbody></table></div>
-            : <Empty icon={Smartphone} title={summary?.total ? L('没有匹配的号码', 'No matching numbers') : L('还没有号码', 'No numbers yet')} desc={summary?.total ? L('换个筛选条件，或清空搜索。', 'Try another filter or clear the search.') : L('通过 PinClode 买号后，同步完成会出现在这里。', 'Numbers appear here after syncing from PinClode.')}
-              action={summary?.total ? <Button size="sm" variant="ghost" onClick={() => { setFilter(''); setAssignmentFilter('ALL'); setMemberUserId(''); setArea(''); setTerm(''); setSearch(''); setPage(1); }}>{L('清除筛选', 'Clear filters')}</Button> : <PcBuyLink className="ol-btn ol-btn-ghost ol-btn-sm">{L('补充号码', 'Get numbers')}</PcBuyLink>} />}
+            : <Empty
+                icon={Smartphone}
+                title={IS_DUPLEX && poolTab === 'issue'
+                  ? L('当前没有上游异常号码', 'No upstream issues')
+                  : (summary?.total ? L('没有匹配的号码', 'No matching numbers') : L('还没有号码', 'No numbers yet'))}
+                desc={IS_DUPLEX && poolTab === 'issue'
+                  ? L('你的 PinClode 号池目前全部在线且状态健康。', 'All lines in your PinClode pool are online and healthy.')
+                  : (summary?.total ? L('换个筛选条件，或清空搜索。', 'Try another filter or clear the search.') : L('通过 PinClode 买号后，同步完成会出现在这里。', 'Numbers appear here after syncing from PinClode.'))}
+                action={IS_DUPLEX && poolTab === 'issue'
+                  ? <Button size="sm" variant="ghost" onClick={() => { setPoolTab('healthy'); setMemberUserId(''); setArea(''); setTerm(''); setSearch(''); setPage(1); }}>{L('返回正常号池', 'Back to healthy pool')}</Button>
+                  : (summary?.total ? <Button size="sm" variant="ghost" onClick={() => { setFilter(''); setAssignmentFilter('ALL'); setMemberUserId(''); setArea(''); setTerm(''); setSearch(''); setPage(1); }}>{L('清除筛选', 'Clear filters')}</Button> : <PcBuyLink className="ol-btn ol-btn-ghost ol-btn-sm">{L('补充号码', 'Get numbers')}</PcBuyLink>)}
+              />}
         <Pager page={pagination.page} pages={pagination.totalPages} total={pagination.totalItems} unit={L('个号码', 'numbers')} onPage={setPage} />
       </section>
       <aside id="oc-number-detail" className="oc-panel oc-sticky">{detail ? (
         <NumberDetail
           key={detail.id}
           n={detail}
-          onAssign={IS_DUPLEX ? () => setAssignModal({ mode: 'assign', numberIds: [detail.id] }) : undefined}
-          onReassign={IS_DUPLEX ? () => setAssignModal({ mode: 'reassign', numberIds: [detail.id] }) : undefined}
+          onAssign={IS_DUPLEX && poolTab === 'healthy' ? () => setAssignModal({ mode: 'assign', numberIds: [detail.id] }) : undefined}
+          onReassign={IS_DUPLEX && poolTab === 'healthy' ? () => setAssignModal({ mode: 'reassign', numberIds: [detail.id] }) : undefined}
           onRevoke={IS_DUPLEX ? () => void revokeNumbers([detail.id]) : undefined}
         />
       ) : <Empty icon={Smartphone} title={L('选择一个号码', 'Select a number')} desc={IS_DUPLEX ? L('查看上游能力、归属员工与最近消息，或直接进行单号派号/收回。', 'Inspect upstream plan, assigned staff and recent SMS, or run single-line dispatch.') : L('查看号码状态、额度、到期时间与最近收发流水。', 'See status, quota, expiry and recent SMS logs.')} />}</aside>

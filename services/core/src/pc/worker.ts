@@ -16,6 +16,8 @@ import { linePoolWaitServiceScope } from './connections.js';
 import { advanceMessageCheckpoint, parseMessageCheckpoint } from './message-checkpoint.js';
 import { LocalPlatformInventory } from './local-inventory.js';
 import { isLeaseFamily } from '../lease-family.js';
+import { availableNumbersSql } from '../ownline/commerce-common.js';
+import { loadTermPricing, refillPool } from '../ownline/term-pricing.js';
 
 class PcResourceAccountConflictError extends Error {
   constructor(
@@ -432,19 +434,21 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
               const details = JSON.stringify({
                 code: failure.code,
                 existingConnectionId: failure.existingConnectionId,
+                conflictingConnectionId: connection.id,
                 externalNumberId: failure.externalNumberId,
                 phoneNumber: failure.phoneNumber,
               });
+              // Record ACCOUNT_CONFLICT on the number's owning connection so DB connection/number consistency trigger is satisfied.
               await client.query(`INSERT INTO pc_connection_issues(connection_id,number_id,kind,details)
                 VALUES($1,$2,'ACCOUNT_CONFLICT',$3::jsonb)
                 ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL,details=EXCLUDED.details`,
-              [connection.id, failure.numberId, details]);
+              [failure.existingConnectionId, failure.numberId, details]);
               await client.query('RELEASE SAVEPOINT pc_record_conflict');
             } catch (issueErr) {
               await client.query('ROLLBACK TO SAVEPOINT pc_record_conflict');
               await client.query('RELEASE SAVEPOINT pc_record_conflict');
               const pgCode = (issueErr as { code?: string })?.code;
-              if (pgCode !== '42703' && pgCode !== '23514' && pgCode !== '42P01') throw issueErr;
+              if (pgCode !== '42703' && pgCode !== '23514' && pgCode !== '42P01' && pgCode !== 'P0001') throw issueErr;
             }
             continue;
           }
@@ -453,9 +457,11 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
           throw failure;
         }
       }
-      // Resolve stale ACCOUNT_CONFLICT issues on this connection that are no longer colliding.
+      // Resolve stale ACCOUNT_CONFLICT issues reported by this connection that are no longer colliding.
       await client.query(`UPDATE pc_connection_issues SET resolved_at=now()
-        WHERE connection_id=$1 AND kind='ACCOUNT_CONFLICT' AND resolved_at IS NULL AND NOT(number_id=ANY($2::uuid[]))`,
+        WHERE kind='ACCOUNT_CONFLICT' AND resolved_at IS NULL
+          AND (connection_id=$1 OR details->>'conflictingConnectionId'=$1::text)
+          AND NOT(number_id=ANY($2::uuid[]))`,
       [connection.id, conflictNumberIds]);
       // Disappearance is applied only after the entire successful snapshot has committed its resources.
       await client.query(`UPDATE phone_numbers SET source_missing=true,resource_status='OFFLINE'
@@ -472,6 +478,21 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         SELECT $1,id,'SOURCE_MISSING' FROM phone_numbers WHERE upstream_account_id=$1 AND source_missing
         ON CONFLICT(connection_id,number_id,kind) DO UPDATE SET last_seen_at=now(),resolved_at=NULL`, [connection.id]);
       if (realLinePool) await this.localInventory.reconcile(client, connection.id);
+      if (isLeaseFamily(this.environment.siteId)) {
+        // Immediately refill OFFICIAL shop auto-list pool right after sync so new retail numbers go live within seconds.
+        const { rows: [officialShop] } = await client.query<{ id: string }>(
+          `SELECT id FROM shops WHERE connection_id=$1 AND site_id=$2 AND kind='OFFICIAL' AND status='ACTIVE' LIMIT 1`,
+          [connection.id, this.environment.siteId],
+        );
+        if (officialShop) {
+          const pricing = await loadTermPricing(client, officialShop.id);
+          if (pricing && pricing.poolSize !== null) {
+            const { rows: [sellable] } = await client.query<{ count: number }>(
+              `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [officialShop.id]);
+            await refillPool(client, pricing, sellable?.count ?? 0);
+          }
+        }
+      }
       await completeSnapshotTasks(client, connection, tasks, resources, before, seen, progress);
       await client.query(`UPDATE upstream_accounts SET last_synced_at=now(),poll_claim_deadline=now()+interval '60 seconds'
         WHERE id=$1 AND poll_claim_id=$2 AND poll_version=$3`, [connection.id, connection.poll_claim_id, connection.poll_version]);
