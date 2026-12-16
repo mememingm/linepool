@@ -243,7 +243,7 @@ class _DxLinesScreenState extends State<DxLinesScreen> {
           Text(
             s.isTeamMember
                 ? (s.zh ? '请联系团队管理员在后台为你分配号码；分配完成后点击下方按钮即可同步。' : 'Ask your team administrator to assign lines to your account, then tap refresh below.')
-                : (s.zh ? '挑选一个专属美国实体号，立刻开启验证码接收与双向美国短信。' : 'Pick a dedicated US SIM line for verification codes and 2-way US SMS.'),
+                : (s.zh ? '挑选一个专属美区云端工作号码，立刻开启业务通知接收与双向美国短信。' : 'Pick a dedicated US cloud business line for notifications and 2-way US SMS.'),
             style: DxType.body(c.inkSoft),
           ),
           const SizedBox(height: 16),
@@ -300,15 +300,22 @@ class _LineAssetCard extends StatelessWidget {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Row(children: [
-          Container(width: 8, height: 8, decoration: BoxDecoration(color: dotCol, shape: BoxShape.circle)), const SizedBox(width: 8),
-          Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(line.full, maxLines: 1, style: DxType.displayPhone(c.ink)))),
-          const SizedBox(width: 6),
-          DxPress(
-            scale: 0.90, onTap: onCopyNumber,
-            child: Container(
-              width: 30, height: 30, alignment: Alignment.center,
-              decoration: BoxDecoration(color: copied ? c.green.withValues(alpha: 0.16) : c.glassLight, shape: BoxShape.circle),
-              child: Icon(copied ? Icons.check_rounded : Icons.copy_rounded, size: 14.5, color: copied ? c.green : c.inkSoft),
+          Expanded(
+            child: DxPress(
+              scale: 0.985, onTap: onCopyNumber,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(children: [
+                  Container(width: 8, height: 8, decoration: BoxDecoration(color: dotCol, shape: BoxShape.circle)), const SizedBox(width: 8),
+                  Expanded(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(line.full, maxLines: 1, style: DxType.displayPhone(c.ink)))),
+                  const SizedBox(width: 6),
+                  Container(
+                    width: 30, height: 30, alignment: Alignment.center,
+                    decoration: BoxDecoration(color: copied ? c.green.withValues(alpha: 0.16) : c.glassLight, shape: BoxShape.circle),
+                    child: Icon(copied ? Icons.check_rounded : Icons.copy_rounded, size: 14.5, color: copied ? c.green : c.inkSoft),
+                  ),
+                ]),
+              ),
             ),
           ),
           const SizedBox(width: 6),
@@ -318,26 +325,29 @@ class _LineAssetCard extends StatelessWidget {
             child: Text(l.tierShort(dxCodeFromTier(line.tier)), style: DxType.meta(line.isRecvOnly ? c.inkSoft : c.accent, semi: true)),
           ),
         ]),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
         Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            SizedBox(height: 24, child: Align(
+            SizedBox(height: 32, child: Align(
               alignment: Alignment.centerLeft,
               child: Text.rich(TextSpan(style: DxType.meta(c.inkMuted), children: [
                 TextSpan(text: '${line.city} · '),
                 TextSpan(text: l.daysLeft(line.daysLeft), style: line.isExpiring ? DxType.meta(c.amber, semi: true) : null),
               ]), maxLines: 1, overflow: TextOverflow.ellipsis),
             )),
-            const SizedBox(height: 6), _slimBar(c.divider, dotCol, daysRatio),
+            const SizedBox(height: 4), _slimBar(c.divider, dotCol, daysRatio),
           ])),
           const SizedBox(width: 14),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            SizedBox(height: 24, child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              Flexible(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight,
-                child: Text('${l.quota} ${line.quotaRem}/${line.quotaTotal}', maxLines: 1, style: DxType.meta(quotaCol, semi: quotaRatio <= 0.20, mono: true)))),
-              const SizedBox(width: 6), _QuotaRefreshOrb(colors: c, refreshing: refreshing, onTap: onRefreshQuota),
-            ])),
-            const SizedBox(height: 6), _slimBar(c.divider, quotaCol, quotaRatio),
+            DxPress(
+              scale: 0.97, onTap: onRefreshQuota,
+              child: SizedBox(height: 32, child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                Flexible(child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerRight,
+                  child: Text('${l.quota} ${line.quotaRem}/${line.quotaTotal}', maxLines: 1, style: DxType.meta(quotaCol, semi: quotaRatio <= 0.20, mono: true)))),
+                const SizedBox(width: 6), _QuotaRefreshOrb(colors: c, refreshing: refreshing, onTap: onRefreshQuota),
+              ])),
+            ),
+            const SizedBox(height: 4), _slimBar(c.divider, quotaCol, quotaRatio),
           ])),
         ]),
         const SizedBox(height: 14),

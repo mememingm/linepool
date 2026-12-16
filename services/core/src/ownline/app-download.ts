@@ -1,4 +1,4 @@
-import { Controller, Get, Injectable, Logger, Query, Res } from '@nestjs/common';
+import { Controller, Get, Injectable, Logger, Optional, Query, Res } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { createReadStream } from 'node:fs';
@@ -6,6 +6,7 @@ import { open, realpath, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Database } from '../database.js';
+import { Environment } from '../environment.js';
 
 /**
  * Invite-carrying Android download (2026-11-24, docs/handoff/OWNLINE-INVITE-APK-TASK.md). The invite code is written into a
@@ -15,7 +16,10 @@ import { Database } from '../database.js';
  */
 export const OWNLINE_DOWNLOAD_DIR = '/srv/ownline/downloads/android';
 export const OWNLINE_PLAIN_APK_PATH = '/download/android/OwnLine-latest.apk';
-const LATEST = 'OwnLine-latest.apk';
+export const DUPLEX_DOWNLOAD_DIR = '/srv/duplex/downloads/android';
+export const DUPLEX_PLAIN_APK_PATH = '/download/android/NoonPing-latest.apk';
+const OWNLINE_LATEST = 'OwnLine-latest.apk';
+const DUPLEX_LATEST = 'NoonPing-latest.apk';
 const ID_INVITE = 0x4F4C4956;
 const ID_PAD = 0x42726577;
 const MAGIC = Buffer.from('APK Sig Block 42', 'latin1');
@@ -93,15 +97,21 @@ export function buildBlock(layout: ApkLayout, code: string) {
 export class OwnlineAppDownloads {
   private readonly logger = new Logger(OwnlineAppDownloads.name);
   private readonly layouts = new Map<string, ApkLayout>();
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Database, @Optional() private readonly environment?: Environment) {}
 
-  async serve(rawCode: unknown, response: Response, dir = OWNLINE_DOWNLOAD_DIR) {
+  private get isDuplex() { return this.environment?.siteId === 'duplex'; }
+  private get defaultDir() { return this.isDuplex ? DUPLEX_DOWNLOAD_DIR : OWNLINE_DOWNLOAD_DIR; }
+  private get latestFilename() { return this.isDuplex ? DUPLEX_LATEST : OWNLINE_LATEST; }
+  private get plainApkPath() { return this.isDuplex ? DUPLEX_PLAIN_APK_PATH : OWNLINE_PLAIN_APK_PATH; }
+  private get brandPrefix() { return this.isDuplex ? 'NoonPing' : 'OwnLine'; }
+
+  async serve(rawCode: unknown, response: Response, dir = this.defaultDir) {
     const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
     try {
       if (!CODE_PATTERN.test(code)) return this.plain(response);
       const { rows } = await this.db.query('SELECT 1 FROM ownline_referral_codes WHERE code=$1', [code]);
       if (rows.length === 0) return this.plain(response);
-      const real = await realpath(join(dir, LATEST));
+      const real = await realpath(join(dir, this.latestFilename));
       const info = await stat(real);
       const key = `${real}:${info.mtimeMs}:${info.size}`;
       let layout = this.layouts.get(key);
@@ -111,10 +121,10 @@ export class OwnlineAppDownloads {
         this.layouts.set(key, layout);
       }
       const { block, eocd } = buildBlock(layout, code);
-      const version = basename(real).replace(/^OwnLine-/, '').replace(/\.apk$/i, '');
+      const version = basename(real).replace(/^(?:NoonPing|OwnLine)-/i, '').replace(/\.apk$/i, '');
       response.status(200);
       response.setHeader('Content-Type', 'application/vnd.android.package-archive');
-      response.setHeader('Content-Disposition', `attachment; filename="OwnLine-${version.replace(/[^0-9A-Za-z._-]/g, '')}.apk"`);
+      response.setHeader('Content-Disposition', `attachment; filename="${this.brandPrefix}-${version.replace(/[^0-9A-Za-z._-]/g, '')}.apk"`);
       response.setHeader('Cache-Control', 'private, no-store');
       response.setHeader('Content-Length', String(layout.start + block.length + (layout.eocd - layout.cd) + eocd.length));
       await pipeline(createReadStream(real, { start: 0, end: layout.start - 1 }), response, { end: false });
@@ -130,7 +140,7 @@ export class OwnlineAppDownloads {
 
   private plain(response: Response) {
     response.setHeader('Cache-Control', 'private, no-store');
-    response.redirect(302, OWNLINE_PLAIN_APK_PATH);
+    response.redirect(302, this.plainApkPath);
   }
 }
 

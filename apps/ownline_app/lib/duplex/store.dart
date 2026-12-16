@@ -160,6 +160,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   static const _kSkyHour = 'duplex_custom_sky_hour', _kLockDusk = 'duplex_lock_dusk', _kSkyStyle = 'duplex_sky_style',
       _kLangZh = 'duplex_lang_zh', _kAiSemiAuto = 'duplex_ai_semi_auto_opt_in', _kCacheUser = 'duplex_cache_user',
       _kCacheLeases = 'duplex_cache_leases', _kCacheAiSummaries = 'duplex_cache_ai_summaries_v1',
+      _kLastActiveLineId = 'duplex_last_active_line_id', _kDrafts = 'duplex_drafts_v1', _kDraftsOwnerId = 'duplex_drafts_owner_id',
       _kCatalogCacheTtl = Duration(seconds: 30), _lZh = DxL(true), _lEn = DxL(false);
   static final _reNonDigit = RegExp(r'\D'), _reWhitespace = RegExp(r'\s+'), _reSixDigits = RegExp(r'^\d{6}$');
 
@@ -173,7 +174,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
 
   String _fpUser = '', _fpPoints = '', _fpOrders = '', _fpLeases = '';
   final Map<String, String> _fpLineThreads = {}, _fpLineInbound = {}, _fpThreadDetail = {},
-      _lastLeaseMsgSig = {}, _lastSyncedOpenThreadSummary = {}, _contactRemarks = {};
+      _lastLeaseMsgSig = {}, _lastSyncedOpenThreadSummary = {}, _contactRemarks = {}, _drafts = {};
   final Set<String> _lineInboundSynced = {}, _lineThreadsSynced = {}, _prefetchingThreadKeys = {},
       _deliveredShimmerEligibleIds = {}, _deliveredShimmerPlayedIds = {}, _copiedOtpIds = {};
   bool isLineThreadsSynced(String leaseId) => _lineThreadsSynced.contains(leaseId);
@@ -204,7 +205,8 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   DateTime? _lastAccountFetchAt, _cachedAreasAt;
   List<DxAreaStockDto>? _cachedAreas;
   Timer? _cacheWriteTimer, _clockTimer, _pollTimer;
-  String? _pendingCacheUserJson, _pendingCacheLeasesJson, _pendingCacheAiSummariesJson, _pendingSelectLeaseId, _pendingStripeOrderId, lastError, supportContact;
+  String? _pendingCacheUserJson, _pendingCacheLeasesJson, _pendingCacheAiSummariesJson, _pendingCacheDraftsJson,
+      _savedActiveLineId, _draftsOwnerId, _pendingSelectLeaseId, _pendingStripeOrderId, lastError, supportContact;
   (String, String)? _activeOpenThread;
   Duration? _pollInterval;
   DxUserDto? user;
@@ -271,10 +273,11 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     _lastAccountFetchAt = null; _lastLeaseMsgSig.clear(); _lineInboundSynced.clear(); _lineThreadsSynced.clear(); _lastSyncedOpenThreadSummary.clear();
   }
 
-  void _scheduleCacheWrite({String? userJson, String? leasesJson, String? aiSummariesJson}) {
+  void _scheduleCacheWrite({String? userJson, String? leasesJson, String? aiSummariesJson, String? draftsJson}) {
     if (userJson != null) _pendingCacheUserJson = userJson;
     if (leasesJson != null) _pendingCacheLeasesJson = leasesJson;
     if (aiSummariesJson != null) _pendingCacheAiSummariesJson = aiSummariesJson;
+    if (draftsJson != null) _pendingCacheDraftsJson = draftsJson;
     _cacheWriteTimer?.cancel();
     _cacheWriteTimer = Timer(const Duration(milliseconds: 1200), _flushCacheWrites);
   }
@@ -286,6 +289,46 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     if (_pendingCacheUserJson case final u?) { _pendingCacheUserJson = null; prefs.setString(_kCacheUser, u); }
     if (_pendingCacheLeasesJson case final l?) { _pendingCacheLeasesJson = null; prefs.setString(_kCacheLeases, l); }
     if (_pendingCacheAiSummariesJson case final a?) { _pendingCacheAiSummariesJson = null; prefs.setString(_kCacheAiSummaries, a); }
+    if (_pendingCacheDraftsJson case final d?) { _pendingCacheDraftsJson = null; prefs.setString(_kDrafts, d); }
+  }
+
+  String draftKeyForThread(String leaseId, String peer) => '$leaseId:$peer';
+  String? draftForThread(DxThread th) => _drafts[draftKeyForThread(th.leaseId, th.peer)];
+  String? draftForKey(String key) => _drafts[key];
+
+  void saveDraft(String key, String text, {bool notifyInbox = true}) {
+    final clean = text.trim().isEmpty ? '' : (text.length > 2000 ? text.substring(0, 2000) : text);
+    final prev = _drafts[key] ?? '';
+    if (prev == clean) return;
+    if (clean.isEmpty) {
+      _drafts.remove(key);
+    } else {
+      _drafts.remove(key);
+      _drafts[key] = clean;
+      while (_drafts.length > 40) {
+        _drafts.remove(_drafts.keys.first);
+      }
+      if (user != null && _draftsOwnerId != user!.id) {
+        _draftsOwnerId = user!.id;
+        _prefs?.setString(_kDraftsOwnerId, user!.id);
+      }
+    }
+    _scheduleCacheWrite(draftsJson: jsonEncode(_drafts));
+    if (notifyInbox) _emit(inbox: true, legacy: false);
+  }
+
+  void clearDraft(String key, {bool notifyInbox = true}) => saveDraft(key, '', notifyInbox: notifyInbox);
+
+  Future<void> _clearDraftStorage() async {
+    _drafts.clear();
+    _pendingCacheDraftsJson = null;
+    _savedActiveLineId = null;
+    _draftsOwnerId = null;
+    try {
+      await _prefs?.remove(_kDrafts);
+      await _prefs?.remove(_kDraftsOwnerId);
+      await _prefs?.remove(_kLastActiveLineId);
+    } catch (_) {}
   }
 
   void _refreshRelativeTimestamps() {
@@ -389,6 +432,11 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   bool _applyUser(DxUserDto dto) {
+    if (_draftsOwnerId != null && _draftsOwnerId != dto.id) {
+      unawaited(_clearDraftStorage());
+    }
+    _draftsOwnerId = dto.id;
+    _prefs?.setString(_kDraftsOwnerId, dto.id);
     final fp = '${dto.id}|${dto.publicNo}|${dto.email}|${dto.displayName}|${dto.balanceCents}|${dto.bonusCents}|${dto.role}';
     if (fp == _fpUser && user != null) return false;
     _fpUser = fp; user = dto; balanceCash = dto.cashUsd; balanceBonus = dto.bonusUsd;
@@ -471,7 +519,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> logout() async {
     _stopPolling(); _cancelAllPendingSends();
-    await api.clearSession(revoke: true); await _clearLiveCache();
+    await api.clearSession(revoke: true); await _clearLiveCache(); await _clearDraftStorage();
     _resetSessionState(clearError: true); _emit(all: true);
   }
 
@@ -633,6 +681,9 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     } else if (prevActiveId != null) {
       final idx = lines.indexWhere((l) => l.id == prevActiveId);
       activeLineIdx = idx >= 0 ? idx : 0;
+    } else if (_savedActiveLineId != null) {
+      final idx = lines.indexWhere((l) => l.id == _savedActiveLineId);
+      activeLineIdx = idx >= 0 ? idx : 0;
     } else {
       activeLineIdx = activeLineIdx.clamp(0, lines.length - 1);
     }
@@ -646,7 +697,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     walletHistory..clear()..addAll(page.items.map((e) {
       final local = e.createdAt.toLocal();
       final (zhT, enT, kind) = switch (e.kind) {
-        'RECHARGE' => ('余额充值', 'Top-up', 'TOPUP'), 'COMPENSATION' => ('平台发放余额', 'Platform credit', 'BONUS'),
+        'RECHARGE' => ('订单支付', 'Order payment', 'PAYMENT'), 'COMPENSATION' => ('平台账单调整', 'Billing adjustment', 'BONUS'),
         'REFUND' => ('订单退款', 'Refund', 'TOPUP'), 'BONUS' || 'REFERRAL_REWARD' => ('活动赠送', 'Bonus credit', 'BONUS'),
         'RENEW' => ('号码续费', 'Line renewal', 'RENEW'),
         _ => e.points >= 0 ? ('余额入账', 'Credit', 'TOPUP') : ('号码消费', 'Order charge', 'RENT'),
@@ -1262,6 +1313,20 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
     }
     _overrideHour = prefs.getDouble(_kSkyHour); lockDusk = prefs.getBool(_kLockDusk) ?? false;
     aiSemiAuto = prefs.getBool(_kAiSemiAuto) ?? false;
+    _savedActiveLineId = prefs.getString(_kLastActiveLineId);
+    _draftsOwnerId = prefs.getString(_kDraftsOwnerId);
+    try {
+      if (prefs.getString(_kDrafts) case final rawDrafts?) {
+        final decoded = jsonDecode(rawDrafts);
+        if (decoded is Map<String, dynamic>) {
+          for (final entry in decoded.entries) {
+            if (entry.value is String && (entry.value as String).trim().isNotEmpty) {
+              _drafts[entry.key] = entry.value as String;
+            }
+          }
+        }
+      }
+    } catch (_) {}
     skyStyleNotifier.value = (prefs.getInt(_kSkyStyle) ?? 0) == 1 ? 1 : 0;
     _syncSkyNotifiers();
   }
@@ -1347,6 +1412,8 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   void switchLine(int idx) {
     if (idx < 0 || idx >= lines.length || (activeLineIdx == idx && topTab == 0 && navTab == 0)) return;
     activeLineIdx = idx; topTab = navTab = 0;
+    _savedActiveLineId = lines[idx].id;
+    _prefs?.setString(_kLastActiveLineId, lines[idx].id);
     _emit(shell: true, inbox: true, lines: true);
     if (user != null) unawaited(refreshAll(quiet: true));
     if (aiSemiAuto) _scheduleAiPrefetch(activeLineOrNull);

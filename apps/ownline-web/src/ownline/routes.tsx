@@ -17,7 +17,7 @@ const AdminShell = lazy(() => import('./admin/AdminShell'));
 
 /** OwnLine-owned routes. Login, register and password recovery stay on the copied LinePool pages. */
 export function isOwnlinePath(path: string) {
-  return path === '/' || path === '/get' || /^\/d\/[^/]+$/i.test(path) || /^\/(buy|app|agent|admin)(\/|$)/.test(path);
+  return path === '/' || path === '/get' || path === '/terms' || path === '/privacy' || path === '/refund' || /^\/d\/[^/]+$/i.test(path) || /^\/(buy|app|agent|admin)(\/|$)/.test(path);
 }
 /** Where a signed-in buyer may be sent back to after login (P5). */
 export function isBuyerReturnPath(path: string) { return /^\/(buy|app)(\/|$)/.test(path); }
@@ -41,7 +41,7 @@ export function ownlineRoute(path: string): ReactNode | null {
   return element ? <><Suspense fallback={fallback()}>{element}</Suspense><ScrollInk /></> : null;
 }
 
-/** Duplex/NoonPing build: public homepage (/), App download (/get), legal pages (/terms, /privacy, /refund), and consoles (/agent, /admin). */
+/** Duplex/NoonPing build: public homepage (/), App download (/get, /d/:code), legal pages (/terms, /privacy, /refund), and consoles (/agent, /admin). */
 export function duplexRoute(path: string): ReactNode {
   const clean = path.length > 1 ? path.replace(/\/+$/, '') : path;
   if (clean === '/') {
@@ -54,6 +54,7 @@ export function duplexRoute(path: string): ReactNode {
     return <Suspense fallback={fallback()}><NoonPingHome /></Suspense>;
   }
   if (clean === '/get') return <Suspense fallback={fallback()}><GetApp /></Suspense>;
+  if (/^\/d\/[^/]+$/i.test(clean)) return <Suspense fallback={fallback()}><DirectDownload code={safeDecode(clean.slice(3))} /></Suspense>;
   if (clean === '/terms') return <Suspense fallback={fallback()}><NoonPingLegal page="terms" /></Suspense>;
   if (clean === '/privacy') return <Suspense fallback={fallback()}><NoonPingLegal page="privacy" /></Suspense>;
   if (clean === '/refund') return <Suspense fallback={fallback()}><NoonPingLegal page="refund" /></Suspense>;

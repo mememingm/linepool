@@ -91,25 +91,25 @@ class DxL {
   String get checkoutDesc => zh ? '号码与月费已为你保留 15 分钟。网络中断时再次点击不会重复扣款。' : 'Number and rate are reserved for 15m. Retrying after a drop will never double-charge.';
   String get payConfirm => zh ? '确认支付' : 'Confirm & Pay';
   String get stageReserve => zh ? '正在保留号码…' : 'Reserving number…';
-  String get stageBalance => zh ? '核对账户余额…' : 'Checking balance…';
+  String get stageBalance => zh ? '核对订单金额…' : 'Checking order amount…';
   String get stageActivated => zh ? '号码已开通' : 'Line activated';
-  String get insufficientBalance => zh ? '余额不足，请先前往主页充值' : 'Insufficient balance — top up in Home';
-  String get topupTitle => zh ? '账户充值' : 'Top Up';
-  String get topupMethodCard => zh ? '银行卡 (Stripe)' : 'Card (Stripe)';
-  String get topupMethodUsdt => zh ? 'USDT (TRC-20)' : 'USDT (TRC-20)';
-  String get topupCreditAmount => zh ? '到账余额' : 'Balance Credit';
-  String get topupCardFeeLabel => zh ? '银行卡通道费' : 'Card Processing Fee';
+  String get insufficientBalance => zh ? '请先完成在线订单付款' : 'Please complete online payment first';
+  String get topupTitle => zh ? '在线安全支付' : 'Online Payment';
+  String get topupMethodCard => zh ? '在线安全支付' : 'Online Payment';
+  String get topupMethodUsdt => zh ? '数字结算 (USDT TRC-20)' : 'Digital Settlement (USDT TRC-20)';
+  String get topupCreditAmount => zh ? '订单结算金额' : 'Order Settlement';
+  String get topupCardFeeLabel => zh ? '支付通道处理费' : 'Payment Processing Fee';
   String get topupTotalCharged => zh ? '实付总额' : 'Total Charged';
-  String topupPayStripe(String amt) => zh ? '前往 Stripe 安全支付 · $amt' : 'Pay with Stripe · $amt';
-  String get topupReopenStripe => zh ? '重新打开 Stripe 支付页' : 'Open Stripe Checkout';
-  String get topupPaidRefresh => zh ? '我已付款 · 刷新余额' : 'I Paid · Refresh';
+  String topupPayStripe(String amt) => zh ? '前往在线安全支付 · $amt' : 'Proceed to Online Payment · $amt';
+  String get topupReopenStripe => zh ? '重新打开在线支付页' : 'Reopen Online Checkout';
+  String get topupPaidRefresh => zh ? '我已付款 · 刷新订单' : 'I Paid · Refresh';
   String get topupStripeResumeHint => zh
-      ? '在外部浏览器完成支付后，切回 NoonPing 将自动查单入账，也可手动点下方按钮刷新。'
-      : 'After paying in your browser, return to NoonPing to auto-credit, or tap refresh below.';
+      ? '在外部浏览器完成支付后，切回 NoonPing 将自动查单确认，也可手动点下方按钮刷新。'
+      : 'After paying in your browser, return to NoonPing to confirm automatically, or tap refresh below.';
   String get topupStripeFallbackFeeNote => zh
-      ? '银行卡通道附加费将由 Stripe 结算页透明展示，到账金额不变。'
-      : 'Card processing fee is shown transparently at Stripe checkout; your credit amount stays full.';
-  String topupCardMinHint(String minUsd) => zh ? '银行卡单笔最低充值 $minUsd' : 'Card minimum top-up is $minUsd';
+      ? '通道处理费将在在线结算页透明展示。'
+      : 'Any processing fee is shown transparently at online checkout.';
+  String topupCardMinHint(String minUsd) => zh ? '当前渠道单笔最低 $minUsd' : 'Minimum order amount is $minUsd';
   String get topupUnsafeUrl => zh ? '支付链接异常，未跳转外部浏览器，请取消后重试' : 'Invalid payment URL; cancelled launch for safety';
   String get topupBrowserFail => zh ? '无法打开外部浏览器，请检查系统默认浏览器设置' : 'Could not open external browser';
   String get topupConfirmingCard => zh ? '已检测到银行卡付款，正在确认入账…' : 'Card payment detected, confirming credit…';

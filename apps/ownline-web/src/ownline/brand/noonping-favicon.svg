@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="np-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1730"/>
+      <stop offset="100%" stop-color="#060913"/>
+    </linearGradient>
+    <linearGradient id="np-sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#93c5fd"/>
+      <stop offset="55%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#np-bg)" stroke="#60a5fa" stroke-opacity="0.45" stroke-width="2"/>
+  <path d="M16 16 H25.5 V38.5 Q25.5 41 28 41 H48 V49 H26.5 Q16 49 16 38.5 Z" fill="url(#np-sky)"/>
+  <path d="M29.5 16 H39.5 Q48 16 48 24.5 V35 H39.5 V25.5 Q39.5 23.5 37.5 23.5 H29.5 Z" fill="#e0f2fe"/>
+  <circle cx="45" cy="19" r="3.2" fill="#34d399"/>
+</svg>

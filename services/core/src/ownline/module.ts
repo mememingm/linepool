@@ -1,5 +1,11 @@
 import { OwnlineQuotaRefresh } from './quota-refresh.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
+import {
+  ConfigurableAggregateGateway,
+  ManualBankTransferGateway,
+  PaymentGatewayRegistry,
+  PayssionGatewayAdapter,
+} from '../payment/gateway.js';
 import { StripeProvider } from '../payment/stripe.js';
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
@@ -36,8 +42,8 @@ import { OwnlineAdminShopPaymentController, OwnlineAgentShopPaymentController, O
 import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, OwnlineSiteController } from './selfserve-controller.js';
 import { Recharge } from '../recharge.js';
 import { Workspace } from '../workspace.js';
-import { createPayssionProvider } from '../payment/payssion.js';
-import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER, type OwnlineStripeGateway } from './recharge.js';
+import { createPayssionProvider, type PayssionProvider } from '../payment/payssion.js';
+import { OwnlineRecharge, OWNLINE_PAYMENT_REGISTRY, OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER, type OwnlineStripeGateway } from './recharge.js';
 import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
 import { OwnlineForwarding } from './forwarding.js';
 import { OwnlineForwardWorker } from './forward-worker.js';
@@ -65,6 +71,8 @@ import { OwnlineAppDownloadController, OwnlineAppDownloads } from './app-downloa
 import { DuplexMessagesController, DuplexOutboundService, DuplexPublicMmsMediaController, DuplexSendWorker } from '../duplex/outbound.js';
 import { DuplexVoiceController, DuplexVoiceService } from '../duplex/voice.js';
 import { DuplexAdminController, DuplexAdminService } from '../duplex/admin.js';
+import { DuplexTelegramBot } from '../duplex/telegram-bot.js';
+import { DuplexTelegramWebhookController } from '../duplex/telegram-bot-controller.js';
 import { DuplexAgentConsoleController, DuplexAgentConsoleService } from '../duplex/agent-console.js';
 import { DuplexAdminTeamController, DuplexAgentTeamController, DuplexTeamService } from '../duplex/team.js';
 import { DuplexBatchJobController, DuplexBatchJobService, DuplexBatchJobWorker } from '../duplex/batch-jobs.js';
@@ -124,6 +132,48 @@ export function ownlineProviders(environment: Environment): Provider[] {
           return { provider: null };
         }
       },
+    }, {
+      provide: OWNLINE_PAYMENT_REGISTRY,
+      inject: [OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER],
+      useFactory: (primaryProvider: PayssionProvider, stripeGateway: OwnlineStripeGateway) => {
+        const config = environment.values;
+        const publicBase = config.OWNLINE_PUBLIC_BASE_URL ?? config.WEB_ORIGIN;
+        const supportEmail = environment.siteId === 'duplex' ? 'support@noonping.com' : 'support@getownline.com';
+        const registry = new PaymentGatewayRegistry();
+        registry
+          .register(new PayssionGatewayAdapter(
+            config.PAYMENT_PROVIDER === 'epusdt' ? 'CRYPTO_USDT' : 'OVERSEAS_AGGREGATE',
+            config.PAYMENT_PROVIDER === 'epusdt' ? 'USDT (TRC-20)' : 'Overseas Aggregate Gateway',
+            primaryProvider,
+            () => config.PAYMENT_MODE === 'mock' || Boolean(config.EPUSDT_BASE_URL || config.PAYSSION_API_KEY),
+          ))
+          .register(new ConfigurableAggregateGateway('CN_QR_AGGREGATE', 'Domestic QR Aggregate (Lantu / Hupijiao)', {
+            enabled: process.env.OWNLINE_CN_QR_ENABLED === 'true',
+            providerName: process.env.OWNLINE_CN_QR_PROVIDER ?? 'lantu',
+            endpointUrl: process.env.OWNLINE_CN_QR_BASE_URL,
+            merchantId: process.env.OWNLINE_CN_QR_MCH_ID,
+            secretKey: process.env.OWNLINE_CN_QR_SECRET,
+            currency: 'CNY',
+          }))
+          .register(new ConfigurableAggregateGateway('OVERSEAS_AGGREGATE', 'Overseas Aggregate (Antom / Payssion)', {
+            enabled: process.env.OWNLINE_OVERSEAS_AGG_ENABLED === 'true',
+            providerName: process.env.OWNLINE_OVERSEAS_AGG_PROVIDER ?? 'antom',
+            endpointUrl: process.env.OWNLINE_OVERSEAS_AGG_BASE_URL,
+            merchantId: process.env.OWNLINE_OVERSEAS_AGG_MCH_ID,
+            secretKey: process.env.OWNLINE_OVERSEAS_AGG_SECRET,
+            currency: 'USD',
+          }))
+          .register(new ManualBankTransferGateway(true, supportEmail, `${publicBase}/refund`));
+        if (stripeGateway.provider) {
+          registry.register(new PayssionGatewayAdapter(
+            'LEGACY_CARD',
+            'Legacy Card Gateway',
+            stripeGateway.provider,
+            () => Boolean(config.OWNLINE_STRIPE_ENABLED),
+          ));
+        }
+        return registry;
+      },
     }] : []),
     // Resolves the request host to a shop scope before every other guard (OriginGuard reads the result).
     ...(environment.isApi ? [{ provide: APP_GUARD, useClass: OwnlineHostGuard },
@@ -136,6 +186,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
       DuplexOutboundService,
       DuplexVoiceService,
       DuplexAdminService,
+      DuplexTelegramBot,
       DuplexAgentConsoleService,
       DuplexTeamService,
       {
@@ -180,6 +231,6 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     // OwnLine-only white-label admin & agent controllers are strictly disabled on NoonPing (self-operated only).
     ...(!isDuplex ? [OwnlineAdminHostingContributionController, OwnlineAdminShopPaymentController, OwnlineAgentShopController, OwnlineAgentSelfServeController, OwnlineAgentHoldPlansController, OwnlineAgentRevenueController, OwnlineAgentShopPaymentController] : []),
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
-  if (isDuplex) controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexAgentTeamController, DuplexAdminTeamController, DuplexCopilotController, DuplexBatchJobController);
+  if (isDuplex) controllers.push(DuplexMessagesController, DuplexPublicMmsMediaController, DuplexVoiceController, DuplexAdminController, DuplexAgentConsoleController, DuplexAgentTeamController, DuplexAdminTeamController, DuplexCopilotController, DuplexBatchJobController, DuplexTelegramWebhookController);
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

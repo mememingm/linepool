@@ -36,6 +36,84 @@ SmsSegmentInfo smsSegmentInfo(String text) {
   return SmsSegmentInfo(encoding: SmsEncoding.gsm7, units: septets, segments: septets <= 160 ? 1 : (septets / 153).ceil());
 }
 
+const Map<String, String> _kSmartPunctuationMap = {
+  '\u2018': "'", '\u2019': "'", '\u201A': "'", '\u2032': "'",
+  '\u201C': '"', '\u201D': '"', '\u201E': '"', '\u2033': '"',
+  '\u2013': '-', '\u2014': '-', '\u2212': '-',
+  '\u2026': '...',
+  '\uFF0C': ',', '\u3002': '.', '\uFF01': '!', '\uFF1F': '?',
+  '\uFF1A': ':', '\uFF1B': ';', '\uFF08': '(', '\uFF09': ')',
+  '\u00A0': ' ', '\u3000': ' ',
+};
+
+class DxSmartPunctuationFix {
+  const DxSmartPunctuationFix({required this.cleaned, required this.before, required this.after});
+  final String cleaned;
+  final SmsSegmentInfo before, after;
+  int get savedSegments => (before.segments - after.segments).clamp(0, 99);
+}
+
+/// Detects accidental typographic/fullwidth punctuation that silently downgrades an English SMS from GSM-7 (160) to UCS-2 (70).
+DxSmartPunctuationFix? dxCheckSmartPunctuation(String text) {
+  if (text.length < 24) return null;
+  final before = smsSegmentInfo(text);
+  if (before.encoding != SmsEncoding.ucs2) return null;
+  final buf = StringBuffer();
+  var changed = false;
+  for (final r in text.runes) {
+    final ch = String.fromCharCode(r);
+    final rep = _kSmartPunctuationMap[ch];
+    if (rep != null) {
+      buf.write(rep);
+      changed = true;
+    } else {
+      buf.write(ch);
+    }
+  }
+  if (!changed) return null;
+  final cleaned = buf.toString();
+  final after = smsSegmentInfo(cleaned);
+  if (after.encoding != SmsEncoding.gsm7) return null;
+  if (before.segments <= after.segments && before.units < 40) return null;
+  return DxSmartPunctuationFix(cleaned: cleaned, before: before, after: after);
+}
+
+class DxSmartPunctuationPill extends StatelessWidget {
+  const DxSmartPunctuationPill({super.key, required this.fix, required this.colors, required this.zh, required this.onApply});
+  final DxSmartPunctuationFix fix;
+  final DxColors colors;
+  final bool zh;
+  final ValueChanged<String> onApply;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors, saved = fix.savedSegments;
+    final label = saved > 0
+        ? (zh ? '转英文标点 · 省 $saved 条短信' : 'Fix quotes · Save $saved SMS')
+        : (zh ? '含全角标点 · 一键恢复 160 字' : 'Smart quotes · Restore 160-char');
+    return DxPress(
+      scale: 0.96,
+      onTap: () {
+        HapticFeedback.selectionClick();
+        onApply(fix.cleaned);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+        decoration: BoxDecoration(
+          color: c.amber.withValues(alpha: c.isLight ? 0.16 : 0.22),
+          borderRadius: BorderRadius.circular(DxRadius.pill),
+          border: Border.all(color: c.amber.withValues(alpha: 0.60)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.auto_fix_high_rounded, size: 12.5, color: c.amber),
+          const SizedBox(width: 5),
+          Text(label, style: DxType.meta(c.amber, semi: true)),
+        ]),
+      ),
+    );
+  }
+}
+
 // 2. Composer Segment Micro-Meter Pill
 class DxSegmentMeterPill extends StatefulWidget {
   const DxSegmentMeterPill({super.key, required this.info, required this.colors, required this.l});

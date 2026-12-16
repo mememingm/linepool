@@ -716,7 +716,7 @@ class DxExternalSipCard extends StatelessWidget {
     final zh = store.zh;
     final eng = DxVoiceEngine.instance;
     final phase = eng.regPhase(account.accountKey);
-    final err = eng.regError(account.accountKey);
+    final err = eng.regError(account.accountKey, zh: zh);
     final isOnline = phase == DxSipRegPhase.registered;
     final isConn = phase == DxSipRegPhase.connecting;
     final isFail = phase == DxSipRegPhase.failed;

@@ -82,7 +82,8 @@ export function normalizePage(pathname = window.location.pathname, search = wind
     let page: string | null = null;
     if (/^\/buy\/us\/[2-9]\d{2}$/.test(route)) page = '/buy/us/:area';
     else if (/^\/app\/numbers\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(route)) page = '/app/numbers/:leaseId';
-    else if (/^(?:\/|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account))?|\/(?:login|register))$/.test(route)) page = route;
+    else if (/^\/d\/[A-Z0-9]{4,16}$/i.test(route)) page = '/d/:code';
+    else if (/^(?:\/|\/get|\/terms|\/privacy|\/refund|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account))?|\/(?:login|register))$/.test(route)) page = route;
     if (!page) return null;
     const params = new URLSearchParams(search);
     const clean = new URLSearchParams();
@@ -90,6 +91,10 @@ export function normalizePage(pathname = window.location.pathname, search = wind
       const value = params.get(key);
       const safe = key === 'invite' ? inviteTag(value ?? '') : campaignTag(value ?? '');
       if (safe) clean.set(key, safe);
+    }
+    if (!clean.has('invite') && page === '/d/:code') {
+      const shortInvite = inviteTag(route.slice(3));
+      if (shortInvite) clean.set('invite', shortInvite);
     }
     const suffix = clean.toString();
     return suffix && page.length + suffix.length + 1 <= 200 ? `${page}?${suffix}` : page;
@@ -124,7 +129,9 @@ function firstSource(): FirstSource {
     const safe = utm[key] ? campaignTag(utm[key]!) : null;
     if (safe) result[key] = safe;
   }
-  const invite = params.get('invite') ? inviteTag(params.get('invite')!) : null;
+  const shortMatch = /^\/d\/([A-Z0-9]{4,16})\/?$/i.exec(window.location.pathname);
+  const rawInvite = params.get('invite') ?? shortMatch?.[1] ?? '';
+  const invite = rawInvite ? inviteTag(rawInvite) : null;
   if (invite) result.invite = invite;
   const shop = referrerHost();
   if (shop) result.shop_host = shop;
@@ -288,4 +295,12 @@ export function authFailReason(error: unknown): AuthFailReason {
 
 export function trackAuthFail(reason: AuthFailReason) {
   track('auth_fail', { reason });
+}
+
+/** Immediately flush queued analytics via sendBeacon before full-page navigation or APK download. */
+export function flushAnalytics() {
+  try {
+    if (timer !== null) { window.clearTimeout(timer); timer = null; }
+    flush(true);
+  } catch { /* never break navigation */ }
 }

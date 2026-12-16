@@ -61,7 +61,7 @@ const DUPLEX_NAV: NavGroup[] = [
   { label: L('团队与派号', 'Team & Dispatch'), items: [
     { path: '/agent/team', label: L('团队员工', 'Team members'), icon: Users, desc: L('创建员工账号、管理状态并快捷批量派号', 'Create staff accounts and quick-assign numbers') },
     { path: '/agent/inventory', label: L('号码库存与派号', 'Inventory & assign'), icon: Smartphone, desc: L('查看 PC 能力、批量购买功能档位、派号/收回/改派', 'Inspect PC capabilities, buy tiers, assign/revoke/reassign') },
-    { path: '/agent/wallet', label: L('老板钱包与购档', 'Boss wallet & tiers'), icon: Wallet, desc: L('团队钱包充值、查看 5 档单价与购档消费记录', 'Top up boss wallet, view tier rates and purchase orders') },
+    { path: '/agent/wallet', label: L('团队账单与购档', 'Team billing & tiers'), icon: Wallet, desc: L('团队套餐结算、查看 5 档单价与购档消费记录', 'Team plan settlement, view tier rates and purchase orders') },
   ] },
   { label: L('供号与排障', 'Provider & Diagnostics'), items: [
     { path: '/agent', label: L('供号总览', 'Provider overview'), icon: LayoutDashboard, desc: L('连接健康度、号码库存与今日收发排障概览', 'Connection health, inventory and today\'s SMS diagnostics') },
@@ -853,7 +853,7 @@ function InboundMessages({ initialNumberId, initialSearch, onSwitchTab }: {
       title={IS_DUPLEX ? L('收发排障流水', 'Inbound & outbound logs') : L('短信取码', 'Messages')}
       lead={IS_DUPLEX
         ? L('读取并同步该连接下号码的入站短信与买家出站发信回执，供通道监控与异常排障使用。', 'Reads and syncs inbound SMS and buyer outbound send receipts for numbers on this connection for channel monitoring and troubleshooting.')
-        : L('自己连接下的号码收到的短信。等待新验证码时页面会加快刷新；本站只收不发。', 'Messages received by numbers on your connection. Refresh speeds up while waiting for a code. Receive-only.')}
+        : L('自己连接下的号码收到的入站短信。等待新消息时页面会加快刷新。', 'Inbound messages received by numbers on your connection. Refresh speeds up while waiting for new messages.')}
       actions={<div className="ol-row" style={{ gap: 8, flexWrap: 'wrap' }}>
         {onSwitchTab && (
           <Segmented

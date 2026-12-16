@@ -140,8 +140,8 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
     }
   };
 
-  if (overview.error && !overview.data) return <Panel title={L('余额充值', 'Top up')}><ErrorBox error={overview.error} onRetry={overview.reload} /></Panel>;
-  if (!overview.data) return <Panel title={L('余额充值', 'Top up')}><div role="status" className="oc-panel-body">{L('正在读取充值规则…', 'Loading recharge options…')}</div></Panel>;
+  if (overview.error && !overview.data) return <Panel title={L('在线订单付款', 'Online Order Payment')}><ErrorBox error={overview.error} onRetry={overview.reload} /></Panel>;
+  if (!overview.data) return <Panel title={L('在线订单付款', 'Online Order Payment')}><div role="status" className="oc-panel-body">{L('正在读取可用支付方式…', 'Loading available payment channels…')}</div></Panel>;
 
   const amountUnavailable = !rules || !overview.data.enabled || !rules.enabled || rules.maximumMinor < rules.minimumMinor;
   const conversion = selectedMinor !== null && overview.data.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
@@ -163,45 +163,45 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
     && hasOwnPaymentPage(returnOrder) ? returnOrder : null;
   const ownPayment = paying && hasOwnPaymentPage(paying) ? paying : resumable;
 
-  if (ownPayment) return <Panel title={L('USDT 付款', 'Pay with USDT')}
-    desc={L(`充值 ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}，到账 ${usd(ownPayment.points)}。请用钱包按下面的信息转账。`, `Top up ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}; ${usd(ownPayment.points)} will be credited. Send the transfer below from your wallet.`)}
+  if (ownPayment) return <Panel title={L('在线订单付款', 'Online Order Payment')}
+    desc={L(`订单结算 ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}，确认入账 ${usd(ownPayment.points)} USD。请按下方指引完成付款。`, `Order settlement ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)} (${usd(ownPayment.points)} USD). Follow the instructions below.`)}
     action={<Button size="sm" variant="ghost" onClick={restartOwnPayment}>{L('换个金额', 'Change amount')}</Button>}>
     <CryptoPayment key={ownPayment.id} order={ownPayment} onCredited={finishOwnPayment} onRestart={restartOwnPayment} />
   </Panel>;
 
   return <>
-    {credited && <Notice tone="good">{L(`充值成功，已到账 ${usd(credited.points)}。`, `Top-up complete: ${usd(credited.points)} added.`)}</Notice>}
-    {returnOrderId && !credited && <Panel title={L('充值结果', 'Recharge result')} desc={L('返回后可重新核对付款状态，余额和明细会同步刷新。', 'Check the payment status after returning; your balance and history will refresh.')}
+    {credited && <Notice tone="good">{L(`付款成功，已确认入账 ${usd(credited.points)} USD。`, `Payment complete: ${usd(credited.points)} USD confirmed.`)}</Notice>}
+    {returnOrderId && !credited && <Panel title={L('付款结果', 'Payment result')} desc={L('返回后可重新核对付款状态，账单明细会同步刷新。', 'Check the payment status after returning; your billing history will refresh.')}
       action={<Button size="sm" variant="ghost" disabled={returnLoading} onClick={() => void onManualRefresh()}><RefreshCw size={14} aria-hidden="true" />{L('刷新状态', 'Refresh status')}</Button>}>
-      {returnLoading && !returnOrder ? <p role="status">{L('正在核对充值订单…', 'Checking your recharge…')}</p>
+      {returnLoading && !returnOrder ? <p role="status">{L('正在核对付款订单…', 'Checking your payment order…')}</p>
         : returnError && !returnOrder ? <ErrorBox error={returnError} onRetry={() => void onManualRefresh()} />
           : returnOrder ? <>
             <div className="ol-row" style={{ justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <div><Pill tone={RECHARGE_STATUS[returnOrder.status].tone}>{RECHARGE_STATUS[returnOrder.status].label}</Pill><p className="ol-muted" style={{ marginTop: 8 }}>{L('订单号', 'Order no.')}: <span className="ol-mono">{returnOrder.orderNumber}</span></p></div>
-              <div className="ol-num" style={{ fontSize: 20 }}>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {L('到账', 'credited')} {usd(returnOrder.points)}</div>
+              <div className="ol-num" style={{ fontSize: 20 }}>{formatRechargeAmount(returnOrder.amountMinor, returnOrder, LOCALE)} · {L('确认金额', 'confirmed')} {usd(returnOrder.points)}</div>
             </div>
-            {returnHasCredit ? <Notice tone="good">{L('余额已到账。', 'Your balance has been topped up.')}</Notice>
-              : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，余额仍在处理中。稍后刷新状态；如仍未到账，请联系支持。', 'Payment is confirmed and your balance is still processing. Refresh later; contact support if it remains missing.')}</Notice>
-                : returnOrder.status === 'PAID' || returnOrder.status === 'SUCCEEDED' ? <Notice tone="info">{L('付款已确认，正在同步余额。稍后可以再次刷新。', 'Payment is confirmed and your balance is syncing. Refresh again in a moment.')}</Notice>
-                  : returnOrder.status === 'FAILED' || returnOrder.status === 'EXPIRED' || returnOrder.status === 'CANCELLED' ? <Notice tone="bad">{L('这笔充值没有完成。', 'This recharge did not complete.')}</Notice>
+            {returnHasCredit ? <Notice tone="good">{L('付款已确认入账。', 'Your payment has been settled.')}</Notice>
+              : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，订单仍在入账处理中。稍后刷新状态；如仍未入账，请联系 support@noonping.com。', 'Payment confirmed and still settling. Refresh later or email support@noonping.com.')}</Notice>
+                : returnOrder.status === 'PAID' || returnOrder.status === 'SUCCEEDED' ? <Notice tone="info">{L('付款已确认，正在同步账单。稍后可以再次刷新。', 'Payment confirmed and syncing billing. Refresh again in a moment.')}</Notice>
+                  : returnOrder.status === 'FAILED' || returnOrder.status === 'EXPIRED' || returnOrder.status === 'CANCELLED' ? <Notice tone="bad">{L('这笔付款没有完成。', 'This payment did not complete.')}</Notice>
                     : <Notice tone="info">{L('付款状态尚未确认，可以稍后刷新。', 'Payment is not confirmed yet. You can refresh again later.')}</Notice>}
             <p className="ol-muted" style={{ marginTop: 10 }}>{L('创建时间', 'Created')}: {formatTime(returnOrder.createdAt)}{returnOrder.paidAt ? ` · ${L('付款时间', 'Paid')}: ${formatTime(returnOrder.paidAt)}` : ''}</p>
             {balanceError && <ErrorBox error={balanceError} />}
-          </> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
+          </> : <Empty icon={Coins} title={L('找不到这笔付款订单', 'Payment order not found')} />}
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
-    <Panel title={L('充值', 'Top up')} desc={L('USDT 付款，按 1:1 计入美元余额，余额长期有效。', 'Pay in USDT; credited 1:1 to your US dollar balance, which never expires.')}
-      action={<span className="ol-amt-hint"><WalletCards size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6 }} />{L('当前余额', 'Balance')} <b className="ol-num">{usd(overview.data.pointsBalance)}</b></span>}>
-      {amountUnavailable ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
+    <Panel title={L('在线订单结算 (USD)', 'Online Order Settlement (USD)')} desc={L('以美元（USD）结算团队订阅费用；企业或老客户人工/银行转账续费请联系 support@noonping.com。', 'Settle team subscription orders in USD; email support@noonping.com for manual/bank transfer renewals.')}
+      action={<span className="ol-amt-hint"><WalletCards size={14} aria-hidden="true" style={{ verticalAlign: '-2px', marginRight: 6 }} />{L('可用待结款项', 'Available credit')} <b className="ol-num">{usd(overview.data.pointsBalance)} USD</b></span>}>
+      {amountUnavailable ? <Notice tone="info">{L('在线支付通道维护中，请发邮件至 support@noonping.com 申请人工或银行转账续费。', 'Online checkout is temporarily unavailable. Email support@noonping.com for manual/bank transfer renewal.')}</Notice>
         : <>
           <AmountPicker rules={rules!} value={selectedMinor} disabled={creating} onChange={amount => { if (amount === null) { setSelectedMinor(null); attempt.current = null; } else chooseAmount(amount); }} />
-          {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</Notice>}
+          {selectedMinor !== null && conversion?.points === null && <Notice tone="warn">{L('所选金额暂时无法结算。', 'This amount cannot be settled right now.')}</Notice>}
           <div className="ol-amt-foot">
             {conversion?.points != null && selectedMinor !== null
               ? <dl className="ol-amt-sum">
                 <div><dt>{L('需付款', 'You pay')}</dt><dd>{formatRechargeAmount(selectedMinor, rules!, LOCALE)}</dd></div>
-                <div><dt>{L('到账', 'Credited')}</dt><dd>{usd(conversion.points)}</dd></div>
-                <div><dt>{L('充值后余额', 'Balance after')}</dt><dd>{usd(overview.data.pointsBalance + conversion.points)}</dd></div>
+                <div><dt>{L('确认金额', 'Confirmed')}</dt><dd>{usd(conversion.points)} USD</dd></div>
+                <div><dt>{L('结算后待用', 'Available after')}</dt><dd>{usd(overview.data.pointsBalance + conversion.points)} USD</dd></div>
               </dl>
               : <span className="ol-amt-hint">{L('选一个金额，或在上面输入其他金额。', 'Pick an amount, or type another one above.')}</span>}
             <Button disabled={!canSubmit} onClick={() => void submit()}>{creating ? L('正在创建订单…', 'Creating order…') : <>{L('继续支付', 'Continue to payment')} <ArrowRight size={15} aria-hidden="true" /></>}</Button>

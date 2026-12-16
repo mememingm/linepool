@@ -15,7 +15,7 @@ import { Dot, Empty, Kpi, PageHead, Panel, Pill, SkeletonRows, type Tone } from 
 import { RechargePanel } from '../payment/RechargePanel';
 
 export const TEAM_TIER_META: Record<DuplexCapabilityCode, { label: string; desc: string; tone: Tone }> = {
-  RECEIVE: { label: L('只收码', 'Receive'), desc: L('仅接收短信与验证码', 'Inbound SMS & codes only'), tone: 'mute' },
+  RECEIVE: { label: L('收件档', 'Inbox'), desc: L('云端消息接收与转发', 'Inbound SMS & forwarding'), tone: 'mute' },
   SEND: { label: L('双向群发', 'Two-way SMS'), desc: L('收发短信 + 云端群发队列', 'Two-way SMS + cloud broadcast'), tone: 'seal' },
   MMS: { label: L('彩信图文', 'MMS'), desc: L('含双向短信 + 彩信图文（需 PC 支持彩信）', 'Includes SEND + picture MMS (requires PC MMS)'), tone: 'info' },
   MMS_VOICE: { label: L('彩信+语音消息', 'MMS + Audio'), desc: L('含彩信 + 录音/视频彩信（需 PC 支持彩信）', 'Includes MMS + audio/video (requires PC MMS)'), tone: 'info' },
@@ -93,7 +93,7 @@ export function AgentTeamMembersPage() {
         value={o?.entitledNumbers}
         href="/agent/inventory"
         foot={<span>{L('权限跟号走，换员工不浪费', 'Follows number across reassignments')}</span>} />
-      <Kpi label={L('老板钱包余额', 'Boss wallet')} icon={Wallet} tone="warn" money
+      <Kpi label={L('团队结算账户', 'Team billing')} icon={Wallet} tone="warn" money
         value={o?.walletPoints}
         href="/agent/wallet"
         foot={<span>{L('用于批量购买号码功能档位', 'Used for batch capability purchases')}</span>} />
@@ -482,9 +482,9 @@ export function BatchEntitlementModal({ numberIds, onClose, onPurchased }: {
               <b className="oc-mono" style={{ fontSize: 16 }}>{usd(quote.totalPoints)}</b>
             </div>
             <div className="ol-row" style={{ justifyContent: 'space-between' }}>
-              <span className="ol-muted">{L('老板钱包余额', 'Boss wallet')}</span>
+              <span className="ol-muted">{L('团队结算账户', 'Team billing')}</span>
               <span className="oc-mono" style={{ color: quote.canAfford ? 'var(--ol-ok)' : 'var(--ol-bad)' }}>
-                {usd(quote.walletPoints)} {!quote.canAfford && <a href="/agent/wallet" style={{ marginLeft: 8 }}>{L('去充值', 'Top up')}</a>}
+                {usd(quote.walletPoints)} {!quote.canAfford && <a href="/agent/wallet" style={{ marginLeft: 8 }}>{L('前往结算', 'Billing')}</a>}
               </span>
             </div>
           </div>
@@ -568,9 +568,9 @@ export function BatchAssignModal({ mode, numberIds, members, onClose, onDone }: 
   );
 }
 
-// ---------------------------------------------------------------- /agent/wallet 老板钱包与购档记录
+// ---------------------------------------------------------------- /agent/wallet 团队结算与套餐记录
 export function AgentTeamWalletPage() {
-  useTitle(L('老板钱包与购档', 'Boss wallet & tiers'));
+  useTitle(L('团队结算与套餐', 'Team billing & plans'));
   const overview = useLoad(signal => api.duplexTeamOverview(signal), [], 30000);
   const ordersLoad = useLoad(signal => api.duplexEntitlementOrders(signal), [], 30000);
   const o = overview.data;
@@ -580,13 +580,13 @@ export function AgentTeamWalletPage() {
   return <>
     <PageHead
       eyebrow={L('团队与权限', 'Team & workspace')}
-      title={L('老板钱包与功能档', 'Boss wallet & capabilities')}
-      lead={L('老板统一充值后，在号码库存中勾选号码按需购买双向群发 / 彩信 / 语音通话档位；员工端始终免消费。', 'Top up your team wallet here, then activate SMS / MMS / Voice capability tiers on your PinClode numbers in Inventory.')}
+      title={L('团队账单与功能档', 'Team billing & capabilities')}
+      lead={L('完成团队订阅结算后，在号码库存中勾选号码按需开通双向短信 / 彩信 / 语音通话档位；如需企业对公银行转账续费请联系 support@noonping.com。', 'Settle team subscription orders here, then activate SMS / MMS / Voice capability tiers on your lines in Inventory. For bank transfer billing email support@noonping.com.')}
       actions={<a className="ol-btn ol-btn-primary ol-btn-md" href="/agent/inventory"><Layers size={15} aria-hidden="true" />{L('前往库存批量购档', 'Buy tiers in inventory')}</a>}
     />
 
     <div className="oc-kpis">
-      <Kpi label={L('当前可用余额', 'Available balance')} icon={Wallet} tone="ok" money value={o?.walletPoints} />
+      <Kpi label={L('可用待结款项', 'Available credit')} icon={Wallet} tone="ok" money value={o?.walletPoints} />
       <Kpi label={L('已购高阶档号码', 'Numbers with paid tier')} icon={Layers} tone="seal" value={o?.entitledNumbers} foot={o ? <span>{L(`总号池 ${o.totalNumbers} 个`, `${o.totalNumbers} total lines`)}</span> : undefined} />
       <Kpi label={L('历史购档订单', 'Capability orders')} icon={Coins} tone="info" value={ordersLoad.data?.length} />
     </div>

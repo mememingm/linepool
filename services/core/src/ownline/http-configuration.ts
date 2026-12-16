@@ -18,7 +18,7 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
     (req.method === 'POST' && req.path.endsWith('/mms-media') ? mmsUploadJson(req, res, next) : next()));
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
-    '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,
+    '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true, '/api/duplex/telegram/webhook': true,
   };
   const routeHost: RequestHandler = (request, response, next) => {
     void scopes.resolve(normalizeHost(request.hostname)).then(scope => {

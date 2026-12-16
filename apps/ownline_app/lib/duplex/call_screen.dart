@@ -185,10 +185,10 @@ class _DxDialpadPageState extends State<DxDialpadPage> {
                 ),
               ),
             ),
-            if (eng.regPhase(_accountKey) == DxSipRegPhase.failed && eng.regError(_accountKey) != null)
+            if (eng.regPhase(_accountKey) == DxSipRegPhase.failed && eng.regError(_accountKey, zh: zh) != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
-                child: dxErrorBanner(c, eng.regError(_accountKey)!),
+                child: dxErrorBanner(c, eng.regError(_accountKey, zh: zh)!),
               ),
             if (recent.isNotEmpty)
               SizedBox(
@@ -412,7 +412,7 @@ class _DxCallOverlayState extends State<DxCallOverlay> {
           DxCallPhase.dialing => zh ? '正在呼叫…' : 'Calling…',
           DxCallPhase.ringing => zh ? '对方振铃中…' : 'Ringing…',
           DxCallPhase.active => eng.formattedDuration,
-          DxCallPhase.ended => eng.endReason ?? (zh ? '通话已结束' : 'Call ended'),
+          DxCallPhase.ended => eng.endReasonText(zh: zh) ?? (zh ? '通话已结束' : 'Call ended'),
           DxCallPhase.none => '',
         };
 

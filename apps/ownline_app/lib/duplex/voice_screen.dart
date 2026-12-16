@@ -69,12 +69,17 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
         widget.store.api.voiceCalls(widget.line.id).catchError((Object _) => <DxVoiceCallDto>[]),
       ]);
       if (!mounted) return;
+      final nextStatus = results[0] as DxVoiceStatusDto;
       setState(() {
-        _status = results[0] as DxVoiceStatusDto;
+        _status = nextStatus;
         _calls = results[1] as List<DxVoiceCallDto>;
         _loading = false;
         _error = null;
       });
+      final ready = nextStatus.canDial && nextStatus.voiceEnabled && !nextStatus.numberSuspended;
+      if (ready && DxVoiceEngine.instance.regPhase(widget.line.id) == DxSipRegPhase.failed) {
+        unawaited(DxVoiceEngine.instance.connect(widget.store, widget.line, silent: true));
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -317,10 +322,66 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
 
   Widget _buildStatusCard(DxColors c, bool zh, DxVoiceStatusDto st) {
     final ready = st.canDial && st.voiceEnabled && !st.numberSuspended;
-    final dotCol = ready ? c.green : (st.busy ? c.amber : c.red);
-    final label = st.busy
-        ? (zh ? '通话忙线中' : 'Busy')
-        : (ready ? (zh ? '语音网关在线 · 可呼叫' : 'Gateway Ready') : (zh ? '暂不可呼叫（${st.gatewayStatus}）' : 'Unavailable (${st.gatewayStatus})'));
+    final gw = st.gatewayStatus.toLowerCase();
+    final isOffline = st.status == 'upstream_unavailable' || gw == 'offline';
+
+    final Color dotCol;
+    final String title;
+    final String? explanation;
+    final bool showPolicyTags;
+    final bool showRefreshBtn;
+
+    if (st.busy) {
+      dotCol = c.amber;
+      title = zh ? '当前通话忙线中' : 'Line Busy';
+      explanation = zh ? '该号码正在通话中，挂断后即可继续拨打。' : 'This number is currently on a call.';
+      showPolicyTags = true;
+      showRefreshBtn = false;
+    } else if (ready) {
+      dotCol = c.green;
+      title = zh ? '语音在线 · 可正常呼叫' : 'Voice Online · Ready';
+      explanation = null;
+      showPolicyTags = true;
+      showRefreshBtn = false;
+    } else if (isOffline) {
+      dotCol = c.amber;
+      title = zh ? '运营商线路暂时离线' : 'Carrier Line Offline';
+      explanation = zh
+          ? '该号码目前在运营商侧暂时掉线，并非手机或账号设置问题。线路恢复在线后即可接打电话；如长时间未恢复，请联系客服核查。'
+          : 'This number is temporarily offline on the carrier side — nothing is wrong with your device. Calling resumes once it returns online; contact support if this persists.';
+      showPolicyTags = false;
+      showRefreshBtn = true;
+    } else if (st.status == 'disabled') {
+      dotCol = c.inkMuted;
+      title = zh ? '语音服务暂未开放' : 'Voice Service Paused';
+      explanation = zh ? '当前暂未开放该线路的语音功能，如有需要请联系客服。' : 'Voice calling is currently paused on this line. Contact support if needed.';
+      showPolicyTags = false;
+      showRefreshBtn = true;
+    } else if (st.numberSuspended) {
+      dotCol = c.amber;
+      title = zh ? '语音接入已暂停' : 'Voice Access Paused';
+      explanation = zh ? '该号码的语音功能目前处于暂停状态，可在下方恢复或联系客服处理。' : 'Voice access is paused on this number. Resume below or contact support.';
+      showPolicyTags = st.active;
+      showRefreshBtn = false;
+    } else if (!st.active || st.status == 'inactive') {
+      dotCol = c.inkMuted;
+      title = zh ? '语音通道未激活' : 'Voice Channel Inactive';
+      explanation = zh ? '请确认号码在有效租期内且已开通「全能通话」档位，可点击刷新重新检查。' : 'Confirm this line is active on the Voice Call tier, then refresh to recheck.';
+      showPolicyTags = false;
+      showRefreshBtn = true;
+    } else if (!st.voiceEnabled) {
+      dotCol = c.amber;
+      title = zh ? '该号码暂未开启语音' : 'Voice Not Enabled';
+      explanation = zh ? '运营商侧尚未开启该号码的语音策略，请稍后刷新或联系客服处理。' : 'Voice policy is not yet enabled on this number. Refresh later or contact support.';
+      showPolicyTags = true;
+      showRefreshBtn = true;
+    } else {
+      dotCol = c.amber;
+      title = zh ? '语音通道暂未就绪' : 'Voice Channel Not Ready';
+      explanation = zh ? '运营商语音通道正在同步或短暂波动，请稍后点击刷新重试。' : 'The carrier voice gateway is not ready yet. Please refresh in a moment.';
+      showPolicyTags = st.active;
+      showRefreshBtn = true;
+    }
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -329,22 +390,58 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
         Row(children: [
           Container(width: 9, height: 9, decoration: BoxDecoration(color: dotCol, shape: BoxShape.circle)),
           const SizedBox(width: 8),
-          Expanded(child: Text(label, style: DxType.sub(c.ink, semi: true))),
+          Expanded(child: Text(title, style: DxType.sub(c.ink, semi: true))),
           if (st.carrier != null && st.carrier!.isNotEmpty)
             Text(st.carrier!, style: DxType.meta(c.inkMuted)),
         ]),
-        const SizedBox(height: 12),
-        Wrap(spacing: 8, runSpacing: 8, children: [
-          _policyTag(c, zh ? '语音总开关' : 'Voice', st.voiceEnabled),
-          _policyTag(c, zh ? '允许外呼' : 'Outbound', st.allowOutbound),
-          _policyTag(c, zh ? '外部 SIP 终端' : 'SIP Client', st.allowExternalClients),
-          if (_creds?.websocketUrl != null && _creds!.websocketUrl!.isNotEmpty)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-              decoration: _box(c.accent.withValues(alpha: 0.14), 8),
-              child: Text('WSS / WebRTC ✓', style: DxType.meta(c.accent, semi: true).copyWith(fontSize: 11)),
-            ),
-        ]),
+        if (explanation != null) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: _box(dotCol == c.amber ? c.amber.withValues(alpha: 0.11) : c.field, 12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Padding(
+                  padding: const EdgeInsets.only(top: 1),
+                  child: Icon(Icons.info_outline_rounded, size: 15, color: dotCol == c.amber ? c.amber : c.inkMuted),
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: Text(explanation, style: DxType.meta(c.inkSoft))),
+              ]),
+              if (showRefreshBtn) ...[
+                const SizedBox(height: 10),
+                DxPress(
+                  scale: 0.96,
+                  onTap: _loading ? null : () { HapticFeedback.selectionClick(); _loadAll(); },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: _box(c.card, 8, c.rim),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Icon(Icons.refresh_rounded, size: 13, color: c.ink),
+                      const SizedBox(width: 5),
+                      Text(_loading ? (zh ? '正在检查…' : 'Checking…') : (zh ? '刷新线路状态' : 'Refresh status'),
+                          style: DxType.meta(c.ink, semi: true).copyWith(fontSize: 11.5)),
+                    ]),
+                  ),
+                ),
+              ],
+            ]),
+          ),
+        ],
+        if (showPolicyTags) ...[
+          const SizedBox(height: 12),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            _policyTag(c, zh ? '语音总开关' : 'Voice', st.voiceEnabled),
+            _policyTag(c, zh ? '允许外呼' : 'Outbound', st.allowOutbound),
+            _policyTag(c, zh ? '外部 SIP 终端' : 'SIP Client', st.allowExternalClients),
+            if (_creds?.websocketUrl != null && _creds!.websocketUrl!.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: _box(c.accent.withValues(alpha: 0.14), 8),
+                child: Text('WSS / WebRTC ✓', style: DxType.meta(c.accent, semi: true).copyWith(fontSize: 11)),
+              ),
+          ]),
+        ],
       ]),
     );
   }
@@ -359,13 +456,17 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
         listenable: DxVoiceEngine.instance,
         builder: (context, _) {
           final eng = DxVoiceEngine.instance;
-          final isOnline = eng.regPhase(widget.line.id) == DxSipRegPhase.registered;
-          final isConn = eng.regPhase(widget.line.id) == DxSipRegPhase.connecting;
+          final phase = eng.regPhase(widget.line.id);
+          final isOnline = phase == DxSipRegPhase.registered;
+          final isConn = phase == DxSipRegPhase.connecting;
           final ready = st.canDial && st.voiceEnabled && !st.numberSuspended;
-          final badgeCol = isOnline ? c.green : (isConn ? c.amber : c.inkMuted);
-          final badgeText = isOnline
-              ? (zh ? '已在线 · 可接打' : 'Online')
-              : (isConn ? (zh ? '连接中…' : 'Connecting…') : (zh ? '未连接' : 'Offline'));
+          final regErr = ready ? eng.regError(widget.line.id, zh: zh) : null;
+          final badgeCol = !ready
+              ? (st.busy ? c.amber : c.inkMuted)
+              : (isOnline ? c.green : (isConn ? c.amber : c.inkMuted));
+          final badgeText = !ready
+              ? (st.busy ? (zh ? '通话中' : 'Busy') : (zh ? '等待线路恢复' : 'Waiting for line'))
+              : (isOnline ? (zh ? '已在线 · 可接打' : 'Online') : (isConn ? (zh ? '连接中…' : 'Connecting…') : (zh ? '未连接' : 'Offline')));
 
           return Container(
             padding: const EdgeInsets.all(16),
@@ -374,57 +475,99 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
               Row(children: [
                 Icon(Icons.phone_in_talk_rounded, size: 18, color: c.ink),
                 const SizedBox(width: 8),
-                Expanded(child: Text(zh ? 'App 内置通话（原生 PJSIP）' : 'Built-in Calling (Native PJSIP)', style: DxType.sub(c.ink, semi: true))),
+                Expanded(child: Text(zh ? 'App 内置通话' : 'Built-in Calling', style: DxType.sub(c.ink, semi: true))),
                 DxPress(
                   scale: 0.95,
-                  onTap: isConn ? null : () {
-                    HapticFeedback.selectionClick();
-                    if (isOnline) {
-                      unawaited(eng.disconnect(widget.line.id));
-                      DxToast.show(zh ? '已断开内置通话连接' : 'Disconnected');
-                    } else {
-                      unawaited(eng.connect(widget.store, widget.line, existingCreds: _creds));
-                    }
-                  },
+                  onTap: (!ready || isConn)
+                      ? null
+                      : () {
+                          HapticFeedback.selectionClick();
+                          if (isOnline) {
+                            unawaited(eng.disconnect(widget.line.id));
+                            DxToast.show(zh ? '已断开内置通话连接' : 'Disconnected');
+                          } else {
+                            unawaited(eng.connect(widget.store, widget.line, existingCreds: _creds));
+                          }
+                        },
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                    decoration: _box(isOnline ? c.green.withValues(alpha: 0.14) : c.field, 8),
+                    decoration: _box(ready && isOnline ? c.green.withValues(alpha: 0.14) : c.field, 8),
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
                       Container(width: 6, height: 6, decoration: BoxDecoration(color: badgeCol, shape: BoxShape.circle)),
                       const SizedBox(width: 5),
-                      Text(badgeText, style: DxType.meta(isOnline ? c.green : c.inkSoft, semi: true).copyWith(fontSize: 11)),
+                      Text(badgeText, style: DxType.meta(ready && isOnline ? c.green : c.inkSoft, semi: true).copyWith(fontSize: 11)),
                     ]),
                   ),
                 ),
               ]),
               const SizedBox(height: 6),
               Text(
-                zh ? '直接在 NoonPing 内拨打与接听美国电话，无需安装外部软电话；下方 SIP 二维码仍保留供多端设备使用。'
-                    : 'Make and answer calls directly inside NoonPing; external SIP QR below stays available for extra devices.',
+                zh ? '直接在 NoonPing 内拨打与接听美国电话，无需安装外部软电话；下方仍支持导出到其他 SIP 设备。'
+                    : 'Make and answer US calls directly inside NoonPing; external SIP setup below stays available for extra devices.',
                 style: DxType.meta(c.inkMuted),
               ),
-              if (eng.regPhase(widget.line.id) == DxSipRegPhase.failed && eng.regError(widget.line.id) != null) ...[
-                const SizedBox(height: 8),
-                Text(eng.regError(widget.line.id)!, style: DxType.meta(c.red)),
+              if (ready && phase == DxSipRegPhase.failed && regErr != null) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: _box(c.redBg, 12),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+                    Icon(Icons.info_outline_rounded, size: 15, color: c.red),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(regErr, style: DxType.meta(c.red))),
+                    const SizedBox(width: 8),
+                    DxPress(
+                      scale: 0.95,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        unawaited(eng.connect(widget.store, widget.line, existingCreds: _creds, forceReconnect: true));
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: _box(c.card, 8),
+                        child: Text(zh ? '重试' : 'Retry', style: DxType.meta(c.ink, semi: true).copyWith(fontSize: 11.5)),
+                      ),
+                    ),
+                  ]),
+                ),
               ],
               if (_phoneReadiness case final readiness?) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 if (readiness['ignoring_battery_optimizations'] == true &&
                     readiness['notifications_enabled'] == true &&
                     readiness['full_screen_intent_allowed'] == true &&
                     readiness['incoming_channel_ready'] == true)
-                  Text(zh ? '后台来电设置已就绪' : 'Background call settings ready', style: DxType.meta(c.green)),
-                for (final (key, target, cn, en) in [
-                  ('ignoring_battery_optimizations', 'battery', '允许后台电池使用', 'Allow background battery use'),
-                  ('notifications_enabled', 'notifications', '开启来电通知', 'Enable call notifications'),
-                  ('full_screen_intent_allowed', 'full_screen_intent', '允许全屏来电', 'Allow full-screen calls'),
-                  ('incoming_channel_ready', 'incoming_channel', '检查来电通知频道', 'Check incoming call channel'),
-                ])
-                  if (readiness[key] != true)
-                    Align(alignment: Alignment.centerLeft, child: TextButton(
-                      onPressed: () => eng.openBackgroundSetting(target),
-                      child: Text(zh ? cn : en),
-                    )),
+                  Row(children: [
+                    Icon(Icons.check_circle_outline_rounded, size: 14, color: c.green),
+                    const SizedBox(width: 5),
+                    Text(zh ? '后台来电设置已就绪' : 'Background call settings ready', style: DxType.meta(c.green)),
+                  ])
+                else
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    for (final (key, target, cn, en) in [
+                      ('ignoring_battery_optimizations', 'battery', '允许后台电池使用', 'Allow background battery use'),
+                      ('notifications_enabled', 'notifications', '开启来电通知', 'Enable call notifications'),
+                      ('full_screen_intent_allowed', 'full_screen_intent', '允许全屏来电', 'Allow full-screen calls'),
+                      ('incoming_channel_ready', 'incoming_channel', '检查来电通知频道', 'Check incoming call channel'),
+                    ])
+                      if (readiness[key] != true)
+                        DxPress(
+                          scale: 0.96,
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            eng.openBackgroundSetting(target);
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: _box(c.field, 9),
+                            child: Row(mainAxisSize: MainAxisSize.min, children: [
+                              Icon(Icons.tune_rounded, size: 13, color: c.accent),
+                              const SizedBox(width: 5),
+                              Text(zh ? cn : en, style: DxType.meta(c.inkSoft, semi: true).copyWith(fontSize: 12)),
+                            ]),
+                          ),
+                        ),
+                  ]),
               ],
               const SizedBox(height: 14),
               Row(children: [
@@ -437,17 +580,19 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
                             showDxDialpad(context, widget.store, widget.line);
                           }
                         : null,
-                    child: Opacity(
-                      opacity: ready ? 1.0 : 0.42,
-                      child: Container(
-                        height: 46, alignment: Alignment.center,
-                        decoration: _box(c.focalBg, 13),
-                        child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(Icons.dialpad_rounded, size: 17, color: c.focalInk),
-                          const SizedBox(width: 7),
-                          Text(zh ? '打开拨号盘拨打电话' : 'Open Dialpad', style: DxType.sub(c.focalInk, semi: true)),
-                        ]),
-                      ),
+                    child: Container(
+                      height: 46, alignment: Alignment.center,
+                      decoration: _box(ready ? c.focalBg : c.field, 13),
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Icon(Icons.dialpad_rounded, size: 17, color: ready ? c.focalInk : c.inkMuted),
+                        const SizedBox(width: 7),
+                        Text(
+                          ready
+                              ? (zh ? '打开拨号盘拨打电话' : 'Open Dialpad')
+                              : (st.busy ? (zh ? '通话忙线，稍后可拨打' : 'Line is busy') : (zh ? '线路恢复在线后可拨打' : 'Available once online')),
+                          style: DxType.sub(ready ? c.focalInk : c.inkMuted, semi: true),
+                        ),
+                      ]),
                     ),
                   ),
                 ),
@@ -468,7 +613,7 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
         Row(children: [
           Icon(Icons.dialer_sip_outlined, size: 18, color: c.ink),
           const SizedBox(width: 8),
-          Expanded(child: Text(zh ? 'SIP 软电话配网与凭据' : 'SIP Provisioning & Credentials', style: DxType.sub(c.ink, semi: true))),
+          Expanded(child: Text(zh ? '外部 SIP 软电话' : 'External SIP Softphone', style: DxType.sub(c.ink, semi: true))),
           if (bound != null)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -494,9 +639,11 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
               child: _busy
                   ? SizedBox(width: 17, height: 17, child: CircularProgressIndicator(strokeWidth: 2, color: c.ink))
                   : Text(
-                      bound != null
-                          ? (zh ? '查看 / 获取 SIP 凭据与二维码' : 'Fetch SIP Credentials & QR')
-                          : (zh ? '一键绑定 SIP 终端并生成凭据' : 'Bind SIP Client & Get Credentials'),
+                      !st.active
+                          ? (zh ? '线路在线后可生成 SIP 凭据' : 'Available once line is online')
+                          : (bound != null
+                              ? (zh ? '查看 / 获取 SIP 凭据与二维码' : 'Fetch SIP Credentials & QR')
+                              : (zh ? '一键绑定 SIP 终端并生成凭据' : 'Bind SIP Client & Get Credentials')),
                       style: DxType.sub((_busy || !st.active) ? c.inkMuted : c.focalInk, semi: true),
                     ),
             ),

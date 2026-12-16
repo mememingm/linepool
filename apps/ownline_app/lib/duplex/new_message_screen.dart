@@ -80,6 +80,8 @@ class DxNewMessageScreen extends StatefulWidget {
 
 class _DxNewMessageScreenState extends State<DxNewMessageScreen> {
   late final String? _leaseId = widget.store.activeLineOrNull?.id;
+  late final String? _toDraftKey = _leaseId == null ? null : 'compose_to:$_leaseId';
+  late final String? _bodyDraftKey = _leaseId == null ? null : 'compose_body:$_leaseId';
   final _toCtrl = TextEditingController(), _bodyCtrl = TextEditingController();
   final _toFocus = FocusNode(), _bodyFocus = FocusNode();
   final _sendBtnCtrl = DxSendButtonController();
@@ -90,6 +92,37 @@ class _DxNewMessageScreenState extends State<DxNewMessageScreen> {
   Uint8List? _stagedPhotoBytes;
   String? _stagedPhotoName, _stagedPhotoType, _stagedPhotoBase64;
   bool _sendingMms = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_toDraftKey != null) {
+      final savedTo = widget.store.draftForKey(_toDraftKey);
+      if (savedTo != null && savedTo.trim().isNotEmpty) {
+        _toCtrl.text = savedTo;
+        _toCtrl.selection = TextSelection.collapsed(offset: savedTo.length);
+      }
+    }
+    if (_bodyDraftKey != null) {
+      final savedBody = widget.store.draftForKey(_bodyDraftKey);
+      if (savedBody != null && savedBody.trim().isNotEmpty) {
+        _bodyCtrl.text = savedBody;
+        _bodyCtrl.selection = TextSelection.collapsed(offset: savedBody.length);
+      }
+    }
+    _toCtrl.addListener(_onDraftChanged);
+    _bodyCtrl.addListener(_onDraftChanged);
+  }
+
+  void _onDraftChanged() {
+    if (_toDraftKey != null) widget.store.saveDraft(_toDraftKey, _toCtrl.text, notifyInbox: false);
+    if (_bodyDraftKey != null) widget.store.saveDraft(_bodyDraftKey, _bodyCtrl.text, notifyInbox: false);
+  }
+
+  void _clearComposeDrafts() {
+    if (_toDraftKey != null) widget.store.clearDraft(_toDraftKey, notifyInbox: false);
+    if (_bodyDraftKey != null) widget.store.clearDraft(_bodyDraftKey, notifyInbox: false);
+  }
 
   @override
   void didChangeDependencies() {
@@ -113,12 +146,17 @@ class _DxNewMessageScreenState extends State<DxNewMessageScreen> {
   void _requestInitialFocus() {
     if (_focusRequested || !mounted) return;
     _focusRequested = true;
-    Future<void>.delayed(const Duration(milliseconds: 50), () { if (mounted) _toFocus.requestFocus(); });
+    Future<void>.delayed(const Duration(milliseconds: 50), () {
+      if (!mounted) return;
+      (_toCtrl.text.trim().isNotEmpty ? _bodyFocus : _toFocus).requestFocus();
+    });
   }
 
   @override
   void dispose() {
     _routeAnim?.removeStatusListener(_onRouteStatus);
+    _toCtrl.removeListener(_onDraftChanged);
+    _bodyCtrl.removeListener(_onDraftChanged);
     _sendBtnCtrl.dispose(); _toCtrl.dispose(); _bodyCtrl.dispose(); _toFocus.dispose(); _bodyFocus.dispose();
     super.dispose();
   }
@@ -195,6 +233,7 @@ class _DxNewMessageScreenState extends State<DxNewMessageScreen> {
           onError: (e) { if (mounted) DxToast.show(e); },
         );
         if (!mounted) return;
+        _clearComposeDrafts();
         FocusManager.instance.primaryFocus?.unfocus();
         Navigator.of(context).pushReplacement(
           DxZoomRoute<void>(backdropColor: widget.store.skyPalette.top, builder: (_) => DxChatScreen(store: widget.store, thread: th)),
@@ -213,6 +252,7 @@ class _DxNewMessageScreenState extends State<DxNewMessageScreen> {
     DxSkyEngine.instance.nudgeBreeze(const Offset(0.0, -0.26));
     final th = widget.store.createThread(_toCtrl.text.trim(), text, leaseId: _leaseId, onError: (e) { if (mounted) DxToast.show(e); });
     if (th == null) return;
+    _clearComposeDrafts();
     FocusManager.instance.primaryFocus?.unfocus();
     Navigator.of(context).pushReplacement(
       DxZoomRoute<void>(backdropColor: widget.store.skyPalette.top, builder: (_) => DxChatScreen(store: widget.store, thread: th)),
@@ -351,11 +391,35 @@ class _DxNewMessageScreenState extends State<DxNewMessageScreen> {
                           valueListenable: _bodyCtrl,
                           builder: (_, val, _) {
                             final seg = smsSegmentInfo(val.text);
+                            final fix = dxCheckSmartPunctuation(val.text);
+                            final showRow = seg.showMeter || fix != null;
                             return Padding(
-                              padding: EdgeInsets.only(right: 6, bottom: seg.showMeter ? 6 : 0),
+                              padding: EdgeInsets.only(right: 6, bottom: showRow ? 6 : 0),
                               child: AnimatedSize(
                                 duration: const Duration(milliseconds: 160), curve: DxM.smooth, alignment: Alignment.bottomRight,
-                                child: seg.showMeter ? DxSegmentMeterPill(info: seg, colors: c, l: l) : const SizedBox.shrink(),
+                                child: showRow
+                                    ? Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        alignment: WrapAlignment.end,
+                                        crossAxisAlignment: WrapCrossAlignment.center,
+                                        children: [
+                                          if (fix != null)
+                                            DxSmartPunctuationPill(
+                                              fix: fix,
+                                              colors: c,
+                                              zh: s.zh,
+                                              onApply: (cleaned) {
+                                                _bodyCtrl.value = TextEditingValue(
+                                                  text: cleaned,
+                                                  selection: TextSelection.collapsed(offset: cleaned.length),
+                                                );
+                                              },
+                                            ),
+                                          if (seg.showMeter) DxSegmentMeterPill(info: seg, colors: c, l: l),
+                                        ],
+                                      )
+                                    : const SizedBox.shrink(),
                               ),
                             );
                           },

@@ -153,7 +153,33 @@ class DxVoiceEngine extends ChangeNotifier {
     };
   }
 
-  String? regError(String leaseId) => _errors[leaseId] ?? _accounts[leaseId]?['reason'] as String?;
+  String? regError(String leaseId, {bool zh = true}) {
+    final err = _errors[leaseId];
+    if (err != null && err.isNotEmpty) return err;
+    final raw = (_accounts[leaseId]?['reason'] as String?)?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return _humanizeNativeReason(raw, zh: zh);
+  }
+
+  String _humanizeNativeReason(String raw, {required bool zh}) {
+    final low = raw.toLowerCase();
+    if (low.contains('401') || low.contains('403') || low.contains('auth') || low.contains('forbidden')) {
+      return zh ? '语音凭据校验失败，请点击重新连接或刷新凭据' : 'Voice credential check failed; reconnect or refresh credentials';
+    }
+    if (low.contains('408') || low.contains('timeout') || low.contains('timed out')) {
+      return zh ? '连接语音服务器超时，请检查网络后重试' : 'Timed out reaching the voice server; check your network';
+    }
+    if (low.contains('503') || low.contains('unavailable') || low.contains('unreachable')) {
+      return zh ? '语音网关暂时不可达，请稍后重试' : 'Voice gateway is temporarily unreachable; please retry';
+    }
+    if (low.contains('dns') || low.contains('resolve') || low.contains('network')) {
+      return zh ? '网络连接异常，请检查网络后重试' : 'Network connection issue; check your network and retry';
+    }
+    if (zh && !RegExp(r'[\u4e00-\u9fff]').hasMatch(raw)) {
+      return '内置通话连接暂时中断，请点击重新连接';
+    }
+    return raw;
+  }
 
   List<DxExternalSipAccount> get externalAccounts {
     final list = <DxExternalSipAccount>[];
@@ -484,7 +510,7 @@ class DxVoiceEngine extends ChangeNotifier {
       final ok = await connect(store, line);
       if (!current()) return null;
       if (!ok || !await _waitRegistered(line.id, current)) {
-        return fail(regError(line.id) ?? (zh ? '此线路尚未注册' : 'This SIP line is unavailable'));
+        return fail(regError(line.id, zh: zh) ?? (zh ? '内置通话暂未就绪，请稍后重试' : 'Voice line is not ready yet'));
       }
       if (!current()) return null;
       if (_activeLease(store, line.id) == null) {
@@ -540,7 +566,7 @@ class DxVoiceEngine extends ChangeNotifier {
         await setExternalEnabled(account.accountKey, true);
         if (!current()) return null;
         if (!await _waitRegistered(account.accountKey, current)) {
-          return fail(regError(account.accountKey) ?? (zh ? '外部 SIP 线路尚未注册上线' : 'External SIP line is not registered'));
+          return fail(regError(account.accountKey, zh: zh) ?? (zh ? '外部 SIP 线路尚未连接上线' : 'External SIP line is not connected'));
         }
       }
       if (!current()) return null;
@@ -657,7 +683,7 @@ class DxVoiceEngine extends ChangeNotifier {
     if (call is! Map) {
       final id = raw['ended_call_id'], request = raw['request_id'];
       if ((id != null && id == _callId) || (request != null && request == _dialRequest)) {
-        _finish(raw['local_hangup'] == true ? null : _endReason(raw['code']));
+        _finish(null, code: raw['local_hangup'] == true ? null : raw['code']);
       }
       return;
     }
@@ -695,14 +721,20 @@ class DxVoiceEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  String? _endReason(Object? code) => switch (code) {
-    486 => 'SIP 486 · Busy',
-    480 || 408 => 'SIP $code · No answer',
-    403 || 404 || 603 => 'SIP $code',
-    _ => null,
-  };
+  Object? _endCode;
 
-  void _finish(String? reason) {
+  String? endReasonText({required bool zh}) {
+    if (endReason != null && endReason!.isNotEmpty) return endReason;
+    return switch (_endCode) {
+      486 => zh ? '对方忙线' : 'Line busy',
+      480 || 408 => zh ? '对方无人接听' : 'No answer',
+      403 || 603 => zh ? '对方拒接或呼叫受限' : 'Call declined or restricted',
+      404 => zh ? '号码不存在或暂不可达' : 'Number unreachable',
+      _ => null,
+    };
+  }
+
+  void _finish(String? reason, {Object? code}) {
     _recordExternalCallIfApplicable();
     _callId = _dialRequest = null;
     _clock?.cancel();
@@ -714,12 +746,14 @@ class DxVoiceEngine extends ChangeNotifier {
     if (callPhase == DxCallPhase.none || callPhase == DxCallPhase.ended) return;
     callPhase = DxCallPhase.ended;
     endReason = reason;
+    _endCode = code;
     notifyListeners();
     _endTimer?.cancel();
     _endTimer = Timer(const Duration(milliseconds: 1400), () {
       callPhase = DxCallPhase.none;
       peerNumber = '';
       callLeaseId = ownNumber = endReason = null;
+      _endCode = null;
       notifyListeners();
     });
   }

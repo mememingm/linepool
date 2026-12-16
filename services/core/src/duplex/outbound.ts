@@ -373,37 +373,55 @@ export class DuplexOutboundService {
     const lease = await this.lease(this.db, userId, leaseId);
     const retentionDays = this.environment.values.OWNLINE_SMS_RETENTION_DAYS;
     const limit = Math.min(1000, Math.max(1, Math.trunc(Number.isFinite(rawLimit) ? rawLimit : 200)));
-    const { rows } = await this.db.query<{
-      peer: string; last_at: Date; last_direction: 'IN' | 'OUT'; last_text: string; unread: number;
-      last_status: DuplexOutboundStatus | null; last_error_code: string | null; stopped: boolean;
-    }>(`
-      WITH l AS (SELECT * FROM ownline_leases WHERE id=$1 AND user_id=$2),
-      items AS (
-        SELECT m.sender AS peer,m.received_at AS at,'IN' AS direction,
-          CASE WHEN m.received_at + ($3::int * interval '24 hours') > now()
-            THEN CASE WHEN m.body = '' AND m.message_kind = 'MMS' THEN '[MMS]' ELSE m.body END
-            ELSE '' END AS text,
-          (r.message_id IS NULL)::int AS unread,NULL::text AS status,NULL::text AS error_code,
-          CASE WHEN ${OPT_KEYWORD_SQL} THEN UPPER(BTRIM(m.body)) ELSE NULL END AS opt_kw
-        FROM l JOIN ownline_messages m ON m.number_id=l.number_id
-        LEFT JOIN ownline_message_reads r ON r.message_id=m.id AND r.user_id=l.user_id
-        WHERE ${visibleInbound}
-        UNION ALL
-        SELECT o.recipient,o.created_at,'OUT',
-          CASE WHEN o.content = '' AND o.message_kind = 'MMS' THEN '[MMS]' ELSE o.content END,
-          0,o.status,o.error_code,NULL::text
-        FROM duplex_outbound_messages o JOIN l ON o.lease_id=l.id
-      )
-      SELECT peer,max(at) AS last_at,sum(unread)::int AS unread,
-        (array_agg(direction ORDER BY at DESC))[1] AS last_direction,
-        (array_agg(text ORDER BY at DESC))[1] AS last_text,
-        (array_agg(status ORDER BY at DESC))[1] AS last_status,
-        (array_agg(error_code ORDER BY at DESC))[1] AS last_error_code,
-        COALESCE((array_agg(opt_kw ORDER BY at DESC) FILTER (WHERE opt_kw IS NOT NULL))[1]
-          IN ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT'), false) AS stopped
-      FROM items GROUP BY peer ORDER BY max(at) DESC LIMIT $4`, [leaseId, userId, retentionDays, limit]);
+    const [{ rows }, canSend] = await Promise.all([
+      this.db.query<{
+        peer: string; last_at: Date; last_direction: 'IN' | 'OUT'; last_text: string; unread: number;
+        last_status: DuplexOutboundStatus | null; last_error_code: string | null; stopped: boolean;
+      }>(`
+        WITH l AS (SELECT * FROM ownline_leases WHERE id=$1 AND user_id=$2),
+        items AS MATERIALIZED (
+          SELECT m.sender AS peer,m.received_at AS at,'IN' AS direction,
+            CASE WHEN m.received_at + ($3::int * interval '24 hours') > now()
+              THEN CASE WHEN m.body = '' AND m.message_kind = 'MMS' THEN '[MMS]' ELSE m.body END
+              ELSE '' END AS text,
+            (r.message_id IS NULL)::int AS unread,NULL::text AS status,NULL::text AS error_code,
+            CASE WHEN ${OPT_KEYWORD_SQL} THEN UPPER(BTRIM(m.body)) ELSE NULL END AS opt_kw
+          FROM l JOIN ownline_messages m ON m.number_id=l.number_id
+          LEFT JOIN ownline_message_reads r ON r.message_id=m.id AND r.user_id=l.user_id
+          WHERE ${visibleInbound}
+          UNION ALL
+          SELECT o.recipient,o.created_at,'OUT',
+            CASE WHEN o.content = '' AND o.message_kind = 'MMS' THEN '[MMS]' ELSE o.content END,
+            0,o.status,o.error_code,NULL::text
+          FROM duplex_outbound_messages o JOIN l ON o.lease_id=l.id
+        ),
+        latest AS (
+          SELECT DISTINCT ON (peer) peer,at AS last_at,direction AS last_direction,
+            text AS last_text,status AS last_status,error_code AS last_error_code
+          FROM items ORDER BY peer,at DESC
+        ),
+        top_peers AS (
+          SELECT * FROM latest ORDER BY last_at DESC LIMIT $4
+        ),
+        unread_counts AS (
+          SELECT peer,sum(unread)::int AS unread
+          FROM items WHERE unread > 0 GROUP BY peer
+        ),
+        latest_opt AS (
+          SELECT DISTINCT ON (peer) peer,opt_kw
+          FROM items WHERE opt_kw IS NOT NULL ORDER BY peer,at DESC
+        )
+        SELECT t.peer,t.last_at,COALESCE(u.unread,0) AS unread,
+          t.last_direction,t.last_text,t.last_status,t.last_error_code,
+          COALESCE(o.opt_kw IN ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT'), false) AS stopped
+        FROM top_peers t
+        LEFT JOIN unread_counts u ON u.peer=t.peer
+        LEFT JOIN latest_opt o ON o.peer=t.peer
+        ORDER BY t.last_at DESC`, [leaseId, userId, retentionDays, limit]),
+      this.canSend(this.db, lease),
+    ]);
     return {
-      canSend: await this.canSend(this.db, lease),
+      canSend,
       threads: rows.map(row => ({
         peer: row.peer,
         lastAt: row.last_at.toISOString(),

@@ -467,3 +467,13 @@ html.ol-no-scrollbar::-webkit-scrollbar { width: 0; height: 0; display: none; }
 .ol-amt-sum dt { color: var(--ol-muted); font-size: 12.5px; }
 .ol-amt-sum dd { margin: 0; font: 800 20px/1.1 var(--ol-mono); }
 .ol-amt-hint { color: var(--ol-muted); font-size: 14px; }
+
+/* Official Telegram floating capsule + popover */
+.ol-tg-fab { position: fixed; right: 22px; bottom: 22px; z-index: 70; display: flex; flex-direction: column; align-items: flex-end; gap: 10px; font-family: inherit; }
+.ol-tg-btn { display: inline-flex; align-items: center; gap: 7px; padding: 11px 15px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--ol-ink, #1f2937) 18%, transparent); background: var(--ol-ink, #1f2937); color: var(--ol-bg, #fff); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; box-shadow: 0 10px 30px rgba(15, 23, 42, 0.22); }
+.ol-tg-btn:hover { transform: translateY(-1px); }
+.ol-tg-pop { display: flex; flex-direction: column; gap: 4px; min-width: 224px; padding: 12px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--ol-ink, #1f2937) 14%, transparent); background: var(--ol-bg, #fff); color: var(--ol-ink, #1f2937); box-shadow: 0 18px 50px rgba(15, 23, 42, 0.22); }
+.ol-tg-pop b { margin-bottom: 4px; font-size: 12px; opacity: 0.7; }
+.ol-tg-pop a { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; color: inherit; font-size: 13px; font-weight: 600; text-decoration: none; }
+.ol-tg-pop a:hover { background: color-mix(in srgb, var(--ol-ink, #1f2937) 8%, transparent); }
+@media (max-width: 720px) { .ol-tg-fab { right: 14px; bottom: 14px; } .ol-tg-btn span { display: none; } }

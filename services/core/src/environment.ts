@@ -260,6 +260,14 @@ const schema = z.object({
   OWNLINE_PUBLIC_BASE_URL: z.string().trim().url().optional(),
   OWNLINE_TELEGRAM_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
   OWNLINE_TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
+  // NoonPing official Telegram entry + @noonping_bot webhook bot.
+  DUPLEX_TG_CHANNEL_URL: z.string().trim().max(300).optional(),
+  DUPLEX_TG_SUPPORT_URL: z.string().trim().max(300).optional(),
+  DUPLEX_TG_BOT_URL: z.string().trim().max(300).optional(),
+  DUPLEX_TG_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
+  DUPLEX_TG_WEBHOOK_SECRET: z.string().trim().min(8).max(256).optional(),
+  DUPLEX_TG_CHANNEL_ID: z.string().trim().max(64).optional(),
+  DUPLEX_TG_ADMIN_CHAT_ID: z.string().trim().max(64).optional(),
   // Operator-facing time zone: alert timestamps and the default for console day boundaries.
   OWNLINE_TIME_ZONE: z.string().trim().refine(zone => { try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return true; } catch { return false; } },
     'OWNLINE_TIME_ZONE must be an IANA time zone').default('Asia/Shanghai'),

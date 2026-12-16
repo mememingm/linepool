@@ -1,5 +1,5 @@
 import { type MouseEvent } from 'react';
-import { ArrowLeft, Download, Mail } from 'lucide-react';
+import { ArrowLeft, Mail } from 'lucide-react';
 import { BrandSymbol, BrandWord } from '../BrandMark';
 import { L, LANG, setLang } from '../i18n';
 import { useTitle } from '../ui';
@@ -9,7 +9,9 @@ import './noonping-public.css';
 export type NoonPingLegalPage = 'terms' | 'privacy' | 'refund';
 
 const SUPPORT_EMAIL = 'support@noonping.com';
-const UPDATED_DATE = '2026-12-07';
+const SUPPORT_HOURS_ZH = '周一至周日 09:00–21:00 (UTC+8)，工作日 24 小时内响应';
+const SUPPORT_HOURS_EN = 'Mon–Sun 09:00–21:00 (UTC+8), response within 24 hours on business days';
+const UPDATED_DATE = '2026-12-14';
 
 function onSpaNav(event: MouseEvent<HTMLAnchorElement>, href: string) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -62,9 +64,8 @@ export default function NoonPingLegal({ page }: { page: NoonPingLegalPage }) {
                 {LANG === 'zh' ? 'EN' : '中文'}
               </button>
 
-              <a href="/get" className="np-btn np-btn-primary np-btn-sm" onClick={e => onSpaNav(e, '/get')}>
-                <Download size={14} aria-hidden="true" />
-                <span className="np-header-cta-text">{L('下载客户端', 'Get App')}</span>
+              <a href="/#pricing" className="np-btn np-btn-primary np-btn-sm">
+                <span className="np-header-cta-text">{L('查看套餐定价', 'View Pricing')}</span>
               </a>
             </div>
           </div>
@@ -92,7 +93,7 @@ export default function NoonPingLegal({ page }: { page: NoonPingLegalPage }) {
 
           <article className="np-glass np-legal-doc">
             <div className="np-legal-meta">
-              <span>{L('适用产品：NoonPing 官网及 Android 客户端', 'Applies to: NoonPing Website & Android App')}</span>
+              <span>{L('适用产品：NoonPing（noonping.com）云端工作号码与消息工作台 SaaS', 'Applies to: NoonPing (noonping.com) Cloud Business Number & Messaging SaaS')}</span>
               <span className="np-mono">{L(`最后更新：${UPDATED_DATE}`, `Last updated: ${UPDATED_DATE}`)}</span>
             </div>
 
@@ -115,15 +116,15 @@ export default function NoonPingLegal({ page }: { page: NoonPingLegalPage }) {
               </a>
               <p>
                 {L(
-                  '一次性预付时长美国专属实体号码租用与双向短信收发服务（无未经授权的自动扣款续费）。',
-                  'One-time prepaid dedicated US physical number rental and two-way SMS service with no unauthorized auto-renewing charges.'
+                  '面向出海个人与跨境企业团队的美区云端工作号码与双向商务消息 SaaS 订阅平台（透明美元定价，无隐藏自动续费）。',
+                  'Cloud US business number hosting and two-way messaging SaaS for cross-border professionals and teams (transparent USD pricing, no hidden auto-billing).'
                 )}
               </p>
             </div>
 
             <nav className="np-footer-links" aria-label={L('页脚链接', 'Footer links')}>
               <a href="/" onClick={e => onSpaNav(e, '/')}>{L('官网首页', 'Home')}</a>
-              <a href="/get" onClick={e => onSpaNav(e, '/get')}>{L('下载客户端', 'Download App')}</a>
+              <a href="/#pricing">{L('套餐定价', 'Pricing')}</a>
               <a href="/terms" onClick={e => onSpaNav(e, '/terms')}>{L('服务条款', 'Terms of Service')}</a>
               <a href="/privacy" onClick={e => onSpaNav(e, '/privacy')}>{L('隐私政策', 'Privacy Policy')}</a>
               <a href="/refund" onClick={e => onSpaNav(e, '/refund')}>{L('退款政策', 'Refund Policy')}</a>
@@ -131,10 +132,12 @@ export default function NoonPingLegal({ page }: { page: NoonPingLegalPage }) {
           </div>
 
           <div className="np-footer-bottom">
-            <span>© {new Date().getFullYear()} NoonPing. {L('保留所有权利。', 'All rights reserved.')}</span>
+            <span>© {new Date().getFullYear()} NoonPing (noonping.com). {L('保留所有权利。', 'All rights reserved.')}</span>
             <span>
-              {L('客服与合规联系邮箱：', 'Support & compliance: ')}
+              {L('客服与合规邮箱：', 'Support & compliance: ')}
               <a className="np-footer-mail" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
+              {' · '}
+              {L(SUPPORT_HOURS_ZH, SUPPORT_HOURS_EN)}
             </span>
           </div>
         </div>
@@ -148,17 +151,17 @@ function TermsContent() {
     <>
       <div className="np-legal-callout">
         {L(
-          'NoonPing 提供一次性预付时长的美国专属实体号码租用服务（按档位支持收码、双向短信、彩信图文/语音与原生 SIP 语音通话），不含任何未经授权的自动扣款续费。请在使用前仔细阅读本服务条款，尤其注意反垃圾信息与美国 CTIA 合规要求。',
-          'NoonPing provides one-time prepaid dedicated US physical number rentals (supporting inbound SMS, two-way SMS, MMS photo/voice, and native SIP voice calling by tier) with no unauthorized auto-renewing charges. Please read these Terms carefully before using our service, especially our anti-spam and US CTIA compliance rules.'
+          'NoonPing（noonping.com）提供面向出海个人与企业团队的美区云端工作号码与消息工作台 SaaS 订阅服务（按套餐支持云端收件箱、双向商务短信、彩信图文/语音与云端语音通话），无任何未经授权的自动扣款续费。请在使用前仔细阅读本服务条款与美国 CTIA 合规要求。',
+          'NoonPing (noonping.com) provides cloud US business number hosting and messaging workspace SaaS subscriptions (supporting cloud inbox, two-way business SMS, MMS photo/voice, and cloud voice calling by plan) with no unauthorized auto-renewing charges. Please read these Terms and our US CTIA compliance policy before use.'
         )}
       </div>
 
       <section className="np-legal-section">
-        <h2>{L('1. 服务范围与即时交付', '1. Scope of Service & Instant Delivery')}</h2>
+        <h2>{L('1. 服务范围与即时开通', '1. Scope of Service & Instant Provisioning')}</h2>
         <p>
           {L(
-            'NoonPing 为合法个人及跨境商旅用户提供美国专属实体手机号码租用服务，按功能分为五档累积能力：「只收码档」（入站验证码与通知短信）、「双向收发档」（美国本土双向短信）、「彩信图文档」（图片与图文 MMS）、「彩信语音档」（含语音消息 MMS）以及「全能通话档」（含 App 原生 PJSIP 拨打/接听电话与 SIP 终端配网）。每笔订单均按你主动选择的租期一次性预付计费；支付确认后系统即刻为你分配专属号码，并在 NoonPing Android 客户端内实时启用对应档位能力。',
-            'NoonPing offers dedicated US physical mobile number rentals for lawful personal and cross-border business communication across five cumulative capability tiers: Receive Only (inbound verification SMS), Two-Way SMS, MMS Photo, MMS Voice (audio MMS), and Full Voice Call (in-app native SIP calling and SIP provisioning). Orders are billed as one-time prepaid terms; upon payment confirmation, your chosen number is provisioned immediately in the NoonPing Android app.'
+            'NoonPing 为合法个人及跨境商旅与企业团队提供美区云端工作号码托管与消息工作台服务，按功能分为五档订阅方案：「基础收件箱档」（入站业务通知与消息托管）、「双向商务短信档」（美国本土双向短信对话）、「彩信图文档」（图片与图文 MMS）、「彩信语音档」（含语音消息 MMS）以及「全功能云端通话档」（含原生 SIP 语音通话与终端配网）。每笔订单均按您主动选择的周期以美元（USD）直付结算，支持在线安全支付及面向企业/老客户的人工/银行转账续费协助。',
+            'NoonPing provides cloud US business number hosting and messaging workspaces for lawful personal and cross-border business communication across five transparent USD subscription tiers: Cloud Inbox, Two-Way Business SMS, MMS Photo, MMS Voice, and Full Cloud Voice (native SIP calling and provisioning). Orders are billed directly for your chosen term via secure online payment, with manual invoice/bank transfer renewal assistance available for returning and business customers.'
           )}
         </p>
       </section>
@@ -204,8 +207,8 @@ function TermsContent() {
           </li>
           <li>
             {L(
-              '超期回收：宽限期届满仍未续租的号码将被系统回收。回收后号码与原账号严格隔离，新租户无法查看历史短信。',
-              'Reclamation: Numbers not renewed before the grace period ends are reclaimed and strictly isolated from prior account history.'
+              '到期与号码保留规则：宽限期届满仍未续订时服务自动终止，工作台数据与历史消息严格隔离，确保不同客户间数据完全独立。',
+              'Subscription end & isolation: When a plan is not renewed by the end of the 7-day grace period, the subscription ends and workspace records remain strictly isolated.'
             )}
           </li>
           <li>
@@ -257,18 +260,18 @@ function TermsContent() {
         <h2>{L('5. 可选 AI 中英短信副驾使用规范', '5. Optional AI Bilingual SMS Copilot')}</h2>
         <p>
           {L(
-            '若你主动开启或调用客户端内的可选 AI 中英短信摘要与地道美语回复草稿功能，系统将前置过滤疑似验证码内容，且仅生成草稿供你审阅修改，绝不自动代发。你对经本人确认发送的全部短信内容承担完整责任。',
-            'If you opt in to the optional AI Chinese-English summary and US English reply draft assistant, suspected verification codes are pre-filtered and drafts are generated solely for your manual review. Messages are never auto-sent, and you remain solely responsible for every message you send.'
+            '若您主动开启工作台内的可选 AI 中英商务消息摘要与地道美语回复草稿功能，系统将自动过滤敏感安全内容，且仅生成草稿供您审阅修改，绝不自动代发。您对经本人确认发送的全部消息内容承担完整责任。',
+            'If you opt in to the optional AI Chinese-English business summary and US English reply draft assistant, sensitive security content is automatically filtered and drafts are generated solely for your manual review. Messages are never auto-sent, and you remain solely responsible for every message you send.'
           )}
         </p>
       </section>
 
       <section className="np-legal-section">
-        <h2>{L('6. 联系方式', '6. Contact Us')}</h2>
+        <h2>{L('6. 客服联系方式与工作时间', '6. Contact & Support Hours')}</h2>
         <p>
           {L('如对本服务条款有任何疑问，请联系客服邮箱：', 'For any questions regarding these Terms, contact our support team at ')}
           <a className="np-footer-mail" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
-          {L('。', '.')}
+          {L(`（服务时间：${SUPPORT_HOURS_ZH}）。`, ` (${SUPPORT_HOURS_EN}).`)}
         </p>
       </section>
     </>
@@ -296,8 +299,8 @@ function PrivacyContent() {
           </li>
           <li>
             {L(
-              '账单与订单流水：订单编号、预付时长、币种金额、支付渠道状态及开票/对账元数据（银行卡号与 CVV 等敏感卡面信息由 Stripe 直接处理，NoonPing 服务器绝不存储原始银行卡号）；',
-              'Billing & order records: Order IDs, selected prepaid terms, USD amounts, and payment status metadata (sensitive payment card details are handled directly by Stripe; NoonPing never stores raw card numbers);'
+              '账单与订单流水：订单编号、订阅周期、美元金额、支付状态及对账元数据（银行卡号与 CVV 等敏感支付凭证由持牌第三方在线安全支付机构直接处理，NoonPing 服务器绝不存储原始支付卡信息）；',
+              'Billing & order records: Order IDs, selected subscription terms, USD amounts, and payment status metadata (sensitive card or payment credentials are handled directly by licensed third-party payment processors; NoonPing never stores raw card numbers);'
             )}
           </li>
           <li>
@@ -320,8 +323,8 @@ function PrivacyContent() {
           </li>
           <li>
             {L(
-              '独立租期与账号严格隔离：每条短信严格绑定到对应的用户账号与有效租期窗口。号码到期回收或换租后，新租户绝无法读取历史租户的任何短信，确保号码换租绝不串信。',
-              'Strict per-lease account isolation: Every message is strictly scoped to its owning account and active lease window. When a number is reclaimed or reassigned, previous message history is inaccessible to future renters.'
+              '独立工作台与账号严格隔离：每条消息严格绑定到对应的用户账号与有效订阅窗口。订阅终止后，历史消息与后续数据严格隔离，绝不串信。',
+              'Strict per-workspace isolation: Every message is strictly scoped to its owning account and active subscription window so records never leak across workspaces.'
             )}
           </li>
           <li>
@@ -344,21 +347,21 @@ function PrivacyContent() {
       </section>
 
       <section className="np-legal-section">
-        <h2>{L('4. 可选 AI 中英短信副驾隐私说明', '4. Optional AI Bilingual SMS Copilot Privacy')}</h2>
+        <h2>{L('4. 可选 AI 中英商务副驾隐私说明', '4. Optional AI Bilingual Copilot Privacy')}</h2>
         <p>
           {L(
-            'AI 中英短信摘要与地道美语回复草稿为完全可选功能。仅在你主动点击或开启时，系统才会对选中的单条对话文本生成摘要或回复草稿；系统内置前置规则自动过滤疑似验证码消息，且草稿不会自动发送。',
-            'The AI bilingual summary and US English reply draft assistant is completely optional. It only runs when explicitly triggered by you on a selected message, automatically pre-filters suspected verification codes, and only produces drafts for your manual review.'
+            'AI 中英商务消息摘要与地道美语回复草稿为完全可选功能。仅在您主动点击或开启时，系统才会对选中的单条对话文本生成摘要或回复草稿；系统内置自动敏感信息过滤规则，且草稿不会自动发送。',
+            'The AI bilingual summary and US English reply draft assistant is completely optional. It only runs when explicitly triggered by you on a selected conversation, automatically filters sensitive content, and only produces drafts for your manual review.'
           )}
         </p>
       </section>
 
       <section className="np-legal-section">
-        <h2>{L('5. 第三方支付与运营商处理方', '5. Third-Party Payment & Telecom Processors')}</h2>
+        <h2>{L('5. 第三方支付与通信基础设施合作方', '5. Third-Party Payment & Telecom Processors')}</h2>
         <p>
           {L(
-            '为完成收款与美国短信投递，必要数据会通过安全接口传输至受监管的合作伙伴，包括 Stripe（国际银行卡结算）、USDT 支付网关以及持牌美国电信通道提供商，并仅限于履约所需范围。',
-            'To process payments and route US SMS messages, only the minimum necessary fields are shared securely with regulated infrastructure partners, including Stripe (card payments), our USDT payment processor, and licensed US telecom carriers.'
+            '为完成在线安全收款与美国商务消息投递，仅在履约最小必要范围内与受监管的合规基础设施合作伙伴（包括在线安全支付处理机构、事务邮件服务商与持牌美国电信网络提供商）交互数据。',
+            'To process secure online payments and deliver US business messages, only the minimum necessary fields are shared with regulated infrastructure partners, including licensed payment processors, transactional email services, and licensed US telecom carriers.'
           )}
         </p>
       </section>
@@ -367,11 +370,11 @@ function PrivacyContent() {
         <h2>{L('6. 您的权利与隐私联系渠道', '6. Your Privacy Rights & Contact')}</h2>
         <p>
           {L(
-            '你可以随时通过邮件申请查询、导出或删除你的账号及相关通信数据，请联系：',
+            '您可随时通过邮件申请查询、导出或删除您的账号及相关通信数据，请联系：',
             'You may request access to, export of, or deletion of your account and associated data at any time by emailing '
           )}
           <a className="np-footer-mail" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
-          {L('。', '.')}
+          {L(`（服务时间：${SUPPORT_HOURS_ZH}）。`, ` (${SUPPORT_HOURS_EN}).`)}
         </p>
       </section>
     </>
@@ -394,34 +397,34 @@ function RefundContent() {
       </div>
 
       <section className="np-legal-section">
-        <h2>{L('1. 一次性预付计费与即时交付性质', '1. One-Time Prepaid Billing & Immediate Digital Delivery')}</h2>
+        <h2>{L('1. 透明按期订阅与即时开通说明', '1. Transparent Term Billing & Immediate Activation')}</h2>
         <p>
           {L(
-            'NoonPing 为一次性预付时长的美国专属实体号码与短信收发服务（支持 30 / 90 / 180 / 365 天，无任何自动续订扣款）。由于专属美国实体号码属于上游运营商实时占用的稀缺电信资源，一旦支付确认并完成号码分配，上游通道租赁费用即刻产生。',
-            'NoonPing is a one-time prepaid US dedicated physical number and SMS service (30, 90, 180, or 365 days, with no recurring auto-charges). Because each dedicated US number reserves live upstream carrier inventory, telecom provisioning costs are incurred immediately upon allocation.'
+            'NoonPing 为公开美元（USD）定价的按期云端工作号码与消息工作台订阅服务（支持 30 / 90 / 180 / 365 天，无任何隐藏自动扣款）。一旦支付确认并完成号码资源分配，上游通信线路成本即刻产生。',
+            'NoonPing provides transparent USD term-based cloud business number and messaging subscriptions (30, 90, 180, or 365 days, with no hidden auto-charges). Once payment is confirmed and a dedicated number is provisioned, upstream carrier resource costs are incurred immediately.'
           )}
         </p>
       </section>
 
       <section className="np-legal-section">
-        <h2>{L('2. 支持核实退款的情形', '2. Eligible Refund Scenarios')}</h2>
+        <h2>{L('2. 支持核实退款的具体条件', '2. Eligible Refund Conditions')}</h2>
         <ul>
           <li>
             {L(
-              '未消费预付订单：已完成支付但尚未分配专属号码，或未消费的账户预付充值余额（扣除第三方支付渠道不可退手续费（如有）前会向你明示）；',
-              'Unconsumed prepaid orders: Paid orders where no dedicated number has been provisioned yet, or unused prepaid account balance;'
+              '未激活 / 未交付订单：已完成支付但尚未分配专属号码或因系统原因未能成功开通的订阅订单，支持 100% 全额原路退款；',
+              'Unactivated or undelivered orders: Paid orders where no dedicated number has been provisioned or activation failed due to a system issue qualify for a 100% full refund;'
             )}
           </li>
           <li>
             {L(
-              '系统重复扣款：因网络波动或支付回调延迟导致的同一笔订单重复付款，经核实后全额原路退回；',
-              'Duplicate charges: Confirmed duplicate payments for the same order caused by network retries or gateway delays are refunded in full;'
+              '系统重复扣款：因网络波动或支付回调延迟导致的同一笔订单重复付款，经核实后 100% 全额原路退回；',
+              'Duplicate charges: Confirmed duplicate payments for the same order caused by network retries or gateway delays are refunded 100% to the original payment method;'
             )}
           </li>
           <li>
             {L(
-              '持续性通道异常：号码开通后经客服核实确属 NoonPing 通道故障导致无法正常收发短信且短期内无法恢复，我们将为你提供免费更换同档号码或按未使用的剩余租期比例折算退款。',
-              'Verified persistent channel defects: If our team confirms a NoonPing carrier fault prevents normal SMS operation and cannot be promptly restored, we offer a free equivalent replacement number or a prorated refund for the unused term.'
+              '平台侧持续性故障：号码开通后经客服核实确属 NoonPing 侧故障导致持续超过 24 小时无法正常收发业务消息，我们将为您提供免费更换等效号码，或按未使用的剩余订阅天数比例折算原路退款。',
+              'Verified persistent platform defect: If our team confirms a NoonPing-side fault lasting over 24 hours prevents normal messaging, we provide a free equivalent replacement number or a prorated original-method refund for unused days.'
             )}
           </li>
         </ul>
@@ -432,19 +435,19 @@ function RefundContent() {
         <ul>
           <li>
             {L(
-              '号码一经成功分配开通或已产生短信收发记录，已发生的租期与运营商通信消耗通常不予全额退款；',
-              'Once a dedicated US number has been allocated and activated or SMS traffic has been sent/received, completed usage and carrier provisioning costs are generally non-refundable;'
+              '号码一经成功分配开通并正常提供云端消息服务，已发生的订阅周期通常不支持无理由全额退费；',
+              'Once a dedicated US cloud number has been provisioned and is operating normally, completed subscription periods are generally non-refundable;'
             )}
           </li>
           <li>
             {L(
-              '因用户自身未在到期前续租导致宽限期暂停收码、或因特定第三方平台自身的风控策略拒绝特定号段（号码本身可正常接收其他短信）的情况，不属于通道故障范围；',
-              'SMS pauses caused by letting a lease expire, or individual third-party platforms applying their own acceptance rules while the number receives normal SMS, do not constitute a carrier defect;'
+              '因客户未在到期前续订导致进入宽限期暂停收发、或因特定第三方平台自身策略限制通知下发（号码本身通信功能正常）的情况，不属于平台故障范围；',
+              'Service pauses caused by letting a subscription expire, or third-party platforms applying their own notification rules while the line operates normally, do not constitute a platform defect;'
             )}
           </li>
           <li>
             {L(
-              '因违反《服务条款》反垃圾短信、诈骗、钓鱼或 CTIA 退订规范而被封停的账号，不具备退款资格。',
+              '因违反《服务条款》反垃圾短信、诈骗、钓鱼或 CTIA 退订规范而被终止服务的账号，不具备退款资格。',
               'Accounts terminated for spam, fraud, phishing, or CTIA compliance violations are ineligible for refunds.'
             )}
           </li>
@@ -452,16 +455,16 @@ function RefundContent() {
       </section>
 
       <section className="np-legal-section">
-        <h2>{L('4. 银行卡争议（Stripe Chargeback）前置沟通流程', '4. Card Dispute (Stripe) Resolution & 24-Hour Support Commitment')}</h2>
+        <h2>{L('4. 退款申请流程与原路到账时限（3–7 个工作日）', '4. Refund Process & Original-Method Timeframe (3–7 Business Days)')}</h2>
         <p>
           {L(
-            '如果你使用国际银行卡（Visa / Mastercard）付款并对账单存在任何疑问，在向发卡行发起拒付争议（Chargeback）之前，请先邮件联系 ',
-            'If you paid by international card (Visa / Mastercard) and have any concern about a charge, please contact us before opening a bank chargeback by emailing '
+            '如果您对账单或订单交付存在任何疑问，在发起支付争议之前，请先发送邮件至 ',
+            'If you have any question about a charge or order delivery, please email us first at '
           )}
           <a className="np-footer-mail" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>
           {L(
-            '，并提供注册邮箱、订单时间/金额及问题描述。我们承诺工作日 24 小时内由人工客服核实并回复。核准的银行卡退款将通过 Stripe 原路退回原支付卡，到账时间通常为 5–10 个工作日（视发卡行清算周期而定）。',
-            ' with your registered email, order date/amount, and details. Our support team commits to responding within 24 hours on business days. Approved card refunds are returned to the original payment card via Stripe and typically post within 5–10 business days depending on your card issuer.'
+            `（服务时间：${SUPPORT_HOURS_ZH}），并提供注册邮箱、订单号、付款金额与问题描述。我们承诺工作日 24 小时内由人工客服核实并邮件回复结果。审核通过的退款将原路退回至您的原支付方式，通常在 3–7 个工作日内到账（具体入账时间视发卡行或支付机构清算周期而定）。`,
+            ` (${SUPPORT_HOURS_EN}) with your registered email, order number, amount, and details. We review and respond within 24 hours on business days. Approved refunds are returned to your original payment method within 3–7 business days depending on your card issuer or payment provider.`
           )}
         </p>
       </section>

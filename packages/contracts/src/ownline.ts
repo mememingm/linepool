@@ -49,8 +49,9 @@ const analyticsPage = z.string().min(1).max(200).transform((input, ctx) => {
   if (/^\/buy\/us\/(?:[2-9]\d\d|:area)$/.test(route)) safe = '/buy/us/:area';
   else if (/^\/app\/numbers\/(?:[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}|:leaseId)$/i.test(route)) safe = '/app/numbers/:leaseId';
   else if (/^\/c\/(?:[A-Za-z0-9_-]{8,128}|:token)$/.test(route)) safe = '/c/:token';
+  else if (/^\/d\/(?:[A-Z0-9]{4,16}|:code)$/i.test(route)) safe = '/d/:code';
   else if (/^\/sms\/(?:[a-z0-9_-]{1,40}|:platform)$/i.test(route)) safe = `/sms/${route.slice(5).toLowerCase()}`;
-  else if (!/^(?:\/|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/otp|\/get|\/sms|\/status|\/terms|\/privacy|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account|otp|support|feedback))?|\/(?:login|register|forgot-password|reset-password))$/.test(route)) {
+  else if (!/^(?:\/|\/buy(?:\/(?:areas|pick|us|checkout|result))?|\/otp|\/get|\/sms|\/status|\/terms|\/privacy|\/refund|\/app(?:\/(?:inbox|numbers|orders|points|invite|forwarding|api|account|otp|support|feedback))?|\/(?:login|register|forgot-password|reset-password))$/.test(route)) {
     ctx.addIssue({ code: 'custom', message: 'Unknown buyer page' });
     return z.NEVER;
   }
@@ -73,8 +74,8 @@ const analyticsPrice = z.number().int().nonnegative().max(2_147_483_647);
 export const ownlineWebAnalyticsEventSchema = z.discriminatedUnion('event', [
   analyticsCommon.extend({ event: z.literal('page_view'), props: z.object({}) }),
   analyticsCommon.extend({ event: z.literal('cta_click'), props: z.object({
-    button: z.enum(['pick_number','claim_trial','login','register','otp','download_app','otp_platform']),
-    position: z.enum(['hero','map','pricing','closing','navigation','buyer_home','buyer_navigation','otp_wall','app_section','get_page']),
+    button: z.enum(['pick_number','claim_trial','login','register','otp','download_app','otp_platform','telegram']),
+    position: z.enum(['hero','map','pricing','closing','navigation','buyer_home','buyer_navigation','otp_wall','app_section','get_page','floating','footer','result','support']),
   }) }),
   analyticsCommon.extend({ event: z.literal('area_select'), props: z.object({ area: ownlineAreaCodeSchema }) }),
   analyticsCommon.extend({ event: z.literal('number_view'), props: z.object({
@@ -600,7 +601,8 @@ export const ownlineShopAssetKindSchema = z.enum(['LOGO', 'FAVICON']);
 export const ownlineSiteSchema = z.discriminatedUnion('kind', [
   /** `packs`: SMS packs can be bought (local mock only — real PinClode has no quota top-up API yet). */
   /** `shopBaseDomain`: agent shops get the default address `{slug}.{shopBaseDomain}`; null when that is off. */
-  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional(), shopBaseDomain: z.string().nullable().optional(), turnstileSiteKey: z.string().nullable().optional() }),
+  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional(), shopBaseDomain: z.string().nullable().optional(), turnstileSiteKey: z.string().nullable().optional(),
+    telegramChannelUrl: z.string().optional(), telegramSupportUrl: z.string().optional(), telegramBotUrl: z.string().optional() }),
   z.object({ kind: z.literal('SHOP'), shop: ownlineShopBrandSchema, packs: z.boolean().optional(), turnstileSiteKey: z.string().nullable().optional() }),
   z.object({ kind: z.literal('REDIRECT'), location: z.string() }),
   z.object({ kind: z.literal('UNKNOWN') }),

@@ -44,7 +44,8 @@ export class OwnlineSiteController {
     const config = this.environment.values;
     const packs = config.PC_MODE === 'mock' && config.LOCAL_SANDBOX && config.NODE_ENV !== 'production';
     const turnstileSiteKey = this.turnstile.siteKeyFor(request);
-    if (site.kind === 'OFFICIAL') return { data: { ...site, packs, shopBaseDomain: this.scopes.shopBaseDomains[0] ?? null, turnstileSiteKey } };
+    if (site.kind === 'OFFICIAL') return { data: { ...site, packs, shopBaseDomain: this.scopes.shopBaseDomains[0] ?? null, turnstileSiteKey,
+      telegramChannelUrl: config.DUPLEX_TG_CHANNEL_URL ?? '', telegramSupportUrl: config.DUPLEX_TG_SUPPORT_URL ?? '', telegramBotUrl: config.DUPLEX_TG_BOT_URL ?? '' } };
     return { data: site.kind === 'SHOP' ? { ...site, packs, turnstileSiteKey } : site };
   }
 

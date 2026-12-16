@@ -14,6 +14,7 @@ Allow: /
 Disallow: /app
 Disallow: /admin
 Disallow: /agent
+Disallow: /get
 Disallow: /api/
 
 Sitemap: ${ORIGIN}/sitemap.xml
@@ -21,7 +22,6 @@ Sitemap: ${ORIGIN}/sitemap.xml
 
 const urls = [
   ['/', '1.0'],
-  ['/get', '0.9'],
   ['/terms', '0.6'],
   ['/privacy', '0.6'],
   ['/refund', '0.6'],
