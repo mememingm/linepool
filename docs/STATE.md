@@ -1,6 +1,6 @@
 # NoonPing（原 Duplex）当前态快照（STRICT ≤60 行且 ≤3.5 KB · 覆盖写）
 
-> 更新：2026-12-16 · 工作区：`D:\Projects\worktrees\ownline\duplex`（`feature/duplex`，**唯一权威工作区**；`D:\duplex` 为废弃残余）
+> 更新：2026-12-17 · 工作区：`D:\Projects\worktrees\ownline\duplex`（`feature/duplex`，**唯一权威工作区**；`D:\duplex` 为废弃残余）
 > 规则：一条一行短句，只保留当前态；新增必删已完成旧条，更新前须先重读最新版合并。红线见 `AGENTS.md` / `magpie-memory`，历史去 `docs/daily/`（默认不读）。
 
 ## 1. 线上运行态
@@ -9,11 +9,11 @@
 - **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ **单一** `duplex-worker`（已启 `DuplexAutopilotWorker concurrency=6`，支持拆 `PROCESS_ROLE=autopilot_worker`）；库 `duplex_sandbox` **已迁移至 `095`**（`095_duplex_ai_autopilot.sql` 新增 8 表 + `duplex_team_settings` 3 列 + `duplex_app` 授权；迁前备份 `/srv/duplex/backups/duplex_sandbox-pre-095-20261216.sql.gz`，340K）
 - **5 档能力**：`RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（仅 `VOICE` 可打 SIP 电话，降档自动吊销旧 SIP；C 端锁号/续费/下单已按每号上游 `pc_mms_supported` / `pc_voice_supported` 自动拦截不支持档位）；当前 5 档全 `$0` 可购，`/admin/tiers` 可调价
 - **外部接入**：正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38 号池；新 SIP 域 `sip.voxtether.com:5061` DNS/TLS 已验通）；官方 Telegram 入口与 `@noonping_bot` 已上线；AI 副驾 `deepseek-flash`；视觉已配 `COPILOT_VISION_MODEL=gemini-3.5-flash-lite`（待决定合规视觉出口或 OpenAI 协议视觉模型）
-- **Android App 与自动 CI**：线上 OTA **`0.7.32 (48)`**（SHA-256 `de9d4b2c...301f`，新增 B2B 员工端 AI 云端托管状态条、一键人工接管/交回 AI 与手动发信自动让位，承接 `0.7.31` D3 起草进度条与拨号音效升级；回滚目标 `0.7.31 (47)`）
+- **Android App 与自动 CI**：线上 OTA **`0.7.32 (48)`**（`mememingm/noonping-android` `bf0e52a`，SHA-256 `de9d4b2c...301f`，含 B2B AI 托管接管条 + PJSIP 串行线程/异步 DNS 探针；回滚目标 `0.7.31 (47)`）
 
 ## 2. 本机代码态（`feature/duplex`，未 push 主仓库）
-- **最新提交**：`316c446`（B2B 7×24 云端 AI 托管 + 6 层防风控 + Web 控制台 + App `v0.7.32+48` 接管条）；此前 `e549ec3` / `8c339f3`（大团队批量建号）
-- **工作区状态**：线上已对齐 `20261216-ai-autopilot`（本地另留 `telegram-bot.ts` 与 5 个语音/SIP 未提交改动未混入）
+- **最新提交**：`dfc923c`（PJSIP 串行线程+异步 DNS 探针 & TG Bot 回复兜底）；此前 `316c446`（B2B 7×24 云端 AI 托管 + 6 层防风控 + App `v0.7.32+48`）
+- **工作区状态**：NoonPing 线上/CI 已完全对齐 `20261216-ai-autopilot` 与 `0.7.32 (48)`（工作区另留 USIMBox 首期未提交文件，按指令暂不动）
 - **🧊 待定稿**：`W4` AI `Agent Pass` 商业化（由用户自行推进）；长期规划 `/agent` 为定位 B（现阶段纯 B2B 团队工作台，保留未来代理分销散户扩展位）
 
 ## 3. 下一步 P0
