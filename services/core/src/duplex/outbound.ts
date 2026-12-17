@@ -109,6 +109,13 @@ function outboundView(row: OutboundRow): DuplexOutbound {
   };
 }
 
+/** Normalizes carrier 10/11-digit US senders (e.g. `12062259703`) to E.164 (`+12062259703`) so inbound merges with outbound and stays replyable. */
+const NORMALIZED_SENDER_SQL = `(CASE
+  WHEN BTRIM(m.sender) ~ '^1[2-9][0-9]{2}[2-9][0-9]{6}$' THEN '+' || BTRIM(m.sender)
+  WHEN BTRIM(m.sender) ~ '^[2-9][0-9]{2}[2-9][0-9]{6}$' THEN '+1' || BTRIM(m.sender)
+  ELSE BTRIM(m.sender)
+END)`;
+
 /** Same visibility rule as the OwnLine inbox: delivered to this lease, inside one of this buyer's own paid periods. */
 const visibleInbound = `EXISTS(SELECT 1 FROM ownline_message_deliveries d
   JOIN ownline_lease_periods p ON p.lease_id=d.lease_id
@@ -165,7 +172,7 @@ export class DuplexOutboundService {
   private async isOptedOut(client: SqlClient, userId: string, leaseId: string, peer: string) {
     const { rows: [latest] } = await client.query<{ body: string }>(`
       SELECT m.body FROM ownline_leases l JOIN ownline_messages m ON m.number_id=l.number_id
-      WHERE l.id=$1 AND l.user_id=$2 AND m.sender=$3 AND ${visibleInbound} AND ${OPT_KEYWORD_SQL}
+      WHERE l.id=$1 AND l.user_id=$2 AND ${NORMALIZED_SENDER_SQL}=$3 AND ${visibleInbound} AND ${OPT_KEYWORD_SQL}
       ORDER BY m.received_at DESC,m.id DESC LIMIT 1`, [leaseId, userId, peer]);
     if (!latest) return false;
     const text = latest.body.trim();
@@ -382,7 +389,7 @@ export class DuplexOutboundService {
       }>(`
         WITH l AS (SELECT * FROM ownline_leases WHERE id=$1 AND user_id=$2),
         items AS MATERIALIZED (
-          SELECT m.sender AS peer,m.received_at AS at,'IN' AS direction,
+          SELECT ${NORMALIZED_SENDER_SQL} AS peer,m.received_at AS at,'IN' AS direction,
             CASE WHEN m.received_at + ($3::int * interval '24 hours') > now()
               THEN CASE WHEN m.body = '' AND m.message_kind = 'MMS' THEN '[MMS]' ELSE m.body END
               ELSE '' END AS text,
@@ -457,7 +464,7 @@ export class DuplexOutboundService {
             m.message_kind,m.mms_subject,m.media_type,'[]'::jsonb AS media_urls,m.attachments
           FROM l JOIN ownline_messages m ON m.number_id=l.number_id
           LEFT JOIN ownline_message_reads r ON r.message_id=m.id AND r.user_id=l.user_id
-          WHERE m.sender=$3 AND ${visibleInbound}
+          WHERE ${NORMALIZED_SENDER_SQL}=$3 AND ${visibleInbound}
           UNION ALL
           SELECT o.id,'OUT',o.content,o.created_at,NULL::timestamptz,o.status,o.error_code,
             o.message_kind,o.mms_subject,o.media_type,o.media_urls,o.attachments
@@ -571,7 +578,7 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
       LEFT JOIN upstream_accounts a ON a.id=o.connection_id AND a.storefront_id='duplex' AND a.provider='pingcode'
       LEFT JOIN LATERAL (
         SELECT UPPER(BTRIM(m.body)) AS keyword FROM ownline_messages m
-        WHERE m.number_id=l.number_id AND m.sender=o.recipient AND ${visibleInbound} AND ${OPT_KEYWORD_SQL}
+        WHERE m.number_id=l.number_id AND ${NORMALIZED_SENDER_SQL}=o.recipient AND ${visibleInbound} AND ${OPT_KEYWORD_SQL}
         ORDER BY m.received_at DESC,m.id DESC LIMIT 1
       ) opt ON true
       WHERE o.id=$1 AND o.status='PENDING'

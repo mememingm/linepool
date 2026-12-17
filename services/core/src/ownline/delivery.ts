@@ -41,6 +41,17 @@ function errorSummary(error: unknown) {
   return raw.replace(/\d{4,}/g, '####').replace(/\s+/g, ' ').slice(0, 300) || 'OWNLINE_DELIVERY_FAILED';
 }
 
+const US_11_DIGITS = /^1[2-9]\d{2}[2-9]\d{6}$/;
+const US_10_DIGITS = /^[2-9]\d{2}[2-9]\d{6}$/;
+
+/** Normalizes carrier US 10/11-digit senders (e.g. `12062259703`) to E.164 (`+12062259703`); leaves short codes untouched. */
+function normalizeDuplexSender(raw: string): string {
+  const trimmed = raw.trim();
+  if (US_11_DIGITS.test(trimmed)) return `+${trimmed}`;
+  if (US_10_DIGITS.test(trimmed)) return `+1${trimmed}`;
+  return trimmed;
+}
+
 export const forwardEnqueueFailed = 'OWNLINE_FORWARD_ENQUEUE_FAILED';
 
 async function recordAttempt(client: PoolClient, input: Pick<OwnlineDeliveryInput, 'provider' | 'externalMessageId' | 'connectionId' | 'numberId'>,
@@ -180,19 +191,20 @@ export class OwnlineDelivery {
         )
       ORDER BY (p.starts_at<=$2::timestamptz) DESC, p.starts_at DESC LIMIT 1`, [input.numberId, occurredAt, wholeSecond]);
     const isDuplexMms = this.environment.siteId === 'duplex' && Boolean(input.mms);
+    const normalizedSender = this.environment.siteId === 'duplex' ? normalizeDuplexSender(input.sender) : input.sender;
     const { rows: [inserted] } = isDuplexMms
       ? await client.query<{ id: string }>(`INSERT INTO ownline_messages
           (provider,external_message_id,number_id,sender,body,code,received_at,message_kind,mms_subject,media_type,attachments)
           VALUES($1,$2,$3,$4,$5,$6,$7,'MMS',$8,$9,$10::jsonb)
           ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
-        [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
+        [input.provider, input.externalMessageId, input.numberId, normalizedSender, input.body,
           matchOwnlineCode(input.body)?.code ?? null, occurredAt,
           input.mms!.subject || null, input.mms!.mediaType, JSON.stringify(input.mms!.attachments)])
       : await client.query<{ id: string }>(`INSERT INTO ownline_messages
           (provider,external_message_id,number_id,sender,body,code,received_at)
           VALUES($1,$2,$3,$4,$5,$6,$7)
           ON CONFLICT(provider,external_message_id) DO NOTHING RETURNING id`,
-        [input.provider, input.externalMessageId, input.numberId, input.sender, input.body,
+        [input.provider, input.externalMessageId, input.numberId, normalizedSender, input.body,
           matchOwnlineCode(input.body)?.code ?? null, occurredAt]);
     const messageId = inserted?.id ?? (await client.query<{ id: string }>(
       'SELECT id FROM ownline_messages WHERE provider=$1 AND external_message_id=$2',
@@ -206,7 +218,7 @@ export class OwnlineDelivery {
       VALUES($1,$2,$3,$4,$5,$6,$7)`,
     [input.provider, input.externalMessageId, input.numberId, outcome, period?.lease_id ?? null, messageId, deliveryOccurredAt]);
     if (this.environment.siteId === 'duplex' && period && outcome === 'DELIVERED') {
-      await enqueueAutopilotInboundIfArmed(client, { leaseId: period.lease_id, sender: input.sender, body: input.body });
+      await enqueueAutopilotInboundIfArmed(client, { leaseId: period.lease_id, sender: normalizedSender, body: input.body });
     }
     const trackFirstSms = period?.official && period.first_delivery && period.initial_order_id
       ? () => track(this.analytics, 'first_sms', period.user_id, {
