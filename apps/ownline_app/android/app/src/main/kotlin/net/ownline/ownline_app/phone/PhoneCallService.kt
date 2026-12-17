@@ -223,14 +223,16 @@ class PhoneCallService : Service() {
 
     private val keepAliveRunnable = object : Runnable {
         override fun run() {
-            val accounts = PhoneAccountStore.loadAll(applicationContext)
+            var accounts = PhoneAccountStore.loadAll(applicationContext)
             if (accounts.any { !it.leaseActive }) {
-                val active = PhoneAccountStore.retainLeases(applicationContext,
-                    accounts.filter { it.leaseActive }.associate { it.accountKey to it.leaseExpiresMs })
-                PhoneRuntime.core?.syncAccounts(active, registerNow = true)
+                accounts = PhoneAccountStore.retainLeases(
+                    applicationContext,
+                    accounts.filter { it.leaseActive }.associate { it.accountKey to it.leaseExpiresMs },
+                )
+                PhoneRuntime.core?.syncAccounts(accounts, registerNow = true)
             }
-            if (hasEnabledAccounts()) {
-                PhoneRuntime.core?.ensureRegistered()
+            if (accounts.any { it.enabled && it.hasCredential && it.leaseActive }) {
+                PhoneRuntime.core?.ensureRegistered(fromTimer = true, respectScheduledRetry = true)
             } else {
                 stopSelf()
                 return
@@ -243,7 +245,7 @@ class PhoneCallService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == Intent.ACTION_SCREEN_ON && hasEnabledAccounts()) {
                 Log.i(TAG, "screen on, ensuring SIP registration")
-                PhoneRuntime.core?.ensureRegistered()
+                PhoneRuntime.core?.ensureRegistered(fromTimer = true, respectScheduledRetry = true)
             }
         }
     }
@@ -304,7 +306,7 @@ class PhoneCallService : Service() {
     private fun ensureCoreBootstrapped() {
         val existingCore = PhoneRuntime.core
         if (existingCore != null) {
-            existingCore.ensureRegistered()
+            existingCore.ensureRegistered(fromTimer = true, respectScheduledRetry = true)
         } else {
             val stored = PhoneAccountStore.loadAll(applicationContext)
             if (stored.any { it.enabled && it.hasCredential && it.leaseActive }) {

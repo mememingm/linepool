@@ -35,7 +35,21 @@ internal class PhoneCoreBridge(
             fun required(key: String): String = call.argument<String>(key)?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("Missing $key")
             val value: Any? = when (call.method) {
-                "getAccounts" -> applyAccounts(ctx, PhoneAccountStore.loadAll(ctx))
+                "getAccounts" -> {
+                    val reconnect = call.argument<Boolean>("reconnect") == true
+                    val stored = PhoneAccountStore.loadAll(ctx)
+                    val existing = PhoneRuntime.core
+                    if (existing != null) {
+                        if (reconnect) {
+                            existing.ensureRegistered(fromTimer = false)
+                        }
+                        existing.accountsPayload()
+                    } else if (stored.any { it.enabled && it.hasCredential && it.leaseActive }) {
+                        applyAccounts(ctx, stored)
+                    } else {
+                        stored.filter { it.leaseActive }.map { it.toFlutterMap("unregistered", null) }
+                    }
+                }
                 "syncLeases" -> {
                     val raw = call.argument<Map<String, Number>>("expiries").orEmpty()
                     applyAccounts(ctx, PhoneAccountStore.retainLeases(ctx, raw.mapValues { it.value.toLong() }))
@@ -126,7 +140,8 @@ internal class PhoneCoreBridge(
             result.error("SIP_CAPACITY_EXCEEDED", error.message, null)
         } catch (_: LinkageError) {
             result.error("PJSIP_UNAVAILABLE", "Native SIP library unavailable on this device", null)
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            android.util.Log.e("PhoneCoreBridge", "method ${call.method} failed", error)
             result.error("PJSIP_ERROR", "Native voice operation failed", null)
         }
     }

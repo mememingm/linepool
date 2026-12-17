@@ -5,7 +5,7 @@ import { Environment } from '../environment.js';
 
 type InlineButton = { text: string; url?: string; callback_data?: string };
 type TelegramUser = { id: number; username?: string; first_name?: string; last_name?: string };
-type TelegramMessage = { message_id?: number; text?: string; chat?: { id: number; type?: string }; from?: TelegramUser; reply_to_message?: { message_id?: number } };
+type TelegramMessage = { message_id?: number; text?: string; chat?: { id: number; type?: string }; from?: TelegramUser; reply_to_message?: { message_id?: number; text?: string } };
 type TelegramUpdate = {
   callback_query?: { id: string; data?: string; from?: TelegramUser; message?: { chat?: { id: number } } };
   message?: TelegramMessage;
@@ -202,11 +202,8 @@ export class DuplexTelegramBot {
     const adminChat = this.environment.values.DUPLEX_TG_ADMIN_CHAT_ID ?? '';
 
     if (adminChat && String(chatId) === adminChat) {
-      const replyTo = message.reply_to_message?.message_id ?? 0;
-      if (replyTo > 0 || text.startsWith('/reply')) {
-        await this.handleAdminMessage(chatId, text, replyTo);
-        return;
-      }
+      await this.handleAdminMessage(chatId, text, message.reply_to_message?.message_id ?? 0, message.reply_to_message?.text ?? '');
+      return;
     }
     if (chatType !== 'private') return;
 
@@ -261,7 +258,7 @@ export class DuplexTelegramBot {
     }
   }
 
-  private async handleAdminMessage(adminChatId: number, text: string, replyTo: number) {
+  private async handleAdminMessage(adminChatId: number, text: string, replyTo: number, replyText = '') {
     let target = replyTo > 0 ? this.adminReplyToUser.get(String(replyTo)) : undefined;
     let content = text;
     const reply = /^\/reply\s+(-?\d+)\s+([\s\S]+)$/.exec(text);
@@ -269,8 +266,12 @@ export class DuplexTelegramBot {
       target = Number(reply[1]);
       content = reply[2]!.trim();
     }
+    if (!target && replyTo > 0) {
+      const fromForwarded = /chat_id=(-?\d+)/.exec(replyText);
+      if (fromForwarded) target = Number(fromForwarded[1]);
+    }
     if (!target || !content) {
-      if (text.startsWith('/')) await this.send(adminChatId, '回复客户：请对转发的留言使用 Telegram「回复」，或发送 /reply <chat_id> <内容>');
+      await this.send(adminChatId, '回复客户：请对转发的留言使用 Telegram「回复」（长按/右滑那条客户留言），或发送 /reply <chat_id> <内容>。');
       return;
     }
     try {

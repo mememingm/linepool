@@ -296,6 +296,9 @@ class DxVoiceEngine extends ChangeNotifier {
     if (low.contains('dns') || low.contains('resolve') || low.contains('network')) {
       return zh ? '网络连接异常，请检查网络后重试' : 'Network connection issue; check your network and retry';
     }
+    if (!zh && (raw.contains('无法解析服务器地址') || raw.contains('解析服务器地址'))) {
+      return 'Cannot resolve SIP server hostname; check network or LAN connection';
+    }
     if (zh && !RegExp(r'[\u4e00-\u9fff]').hasMatch(raw)) {
       return '内置通话连接暂时中断，请点击重新连接';
     }
@@ -322,10 +325,10 @@ class DxVoiceEngine extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> refreshAccounts() async {
+  Future<void> refreshAccounts({bool reconnect = false}) async {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
-      final rows = await _phone.invokeListMethod<Object?>('getAccounts');
+      final rows = await _phone.invokeListMethod<Object?>('getAccounts', {'reconnect': reconnect});
       _applyNativeAccounts(rows);
     } catch (_) {}
   }

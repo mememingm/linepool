@@ -276,7 +276,7 @@ class _DxExternalSipScreenState extends State<DxExternalSipScreen> {
       title: zh ? '扫码导入外部 SIP' : 'Scan External SIP',
       trailing: DxPress(
         scale: 0.92,
-        onTap: () => unawaited(DxVoiceEngine.instance.refreshAccounts()),
+        onTap: () => unawaited(DxVoiceEngine.instance.refreshAccounts(reconnect: true)),
         child: SizedBox(width: 40, height: 40, child: Center(child: Icon(Icons.refresh_rounded, size: 20, color: c.ink))),
       ),
       body: ListenableBuilder(
