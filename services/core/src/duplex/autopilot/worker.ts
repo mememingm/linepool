@@ -244,10 +244,11 @@ export class DuplexAutopilotWorker implements OnModuleInit, OnModuleDestroy {
     }>(
       `SELECT lc.lease_id, lc.warmup_started_at, lc.daily_proactive_cap_override,
               CASE WHEN lc.stats_day = CURRENT_DATE THEN lc.proactive_sent_today ELSE 0 END AS proactive_sent_today,
-              lc.stats_day::text, n.sms_quota_remaining, lc.proactive_burst_count
+              lc.stats_day::text, qs.remaining AS sms_quota_remaining, lc.proactive_burst_count
          FROM duplex_autopilot_line_configs lc
          JOIN ownline_leases l ON l.id=lc.lease_id AND l.status='ACTIVE' AND l.expires_at>now() AND l.lease_source='TEAM_ASSIGN'
          JOIN phone_numbers n ON n.id=lc.number_id AND NOT n.source_missing AND n.resource_status='ONLINE'
+         LEFT JOIN ownline_quota_snapshots qs ON qs.number_id=n.id
          JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=lc.agent_id AND tm.member_status='ACTIVE'
         WHERE lc.agent_id=$1
           AND lc.lease_id = ANY($2::uuid[])
@@ -1070,11 +1071,12 @@ export class DuplexAutopilotWorker implements OnModuleInit, OnModuleDestroy {
               lc.health_score, lc.consecutive_carrier_errors, lc.proactive_sent_since_reply,
               lc.sent_today, lc.proactive_sent_today, lc.replies_today, lc.opt_outs_today,
               lc.stats_day::text, lc.circuit_open_until, lc.circuit_reason, lc.proactive_burst_count,
-              n.sms_quota_remaining, n.resource_status, n.source_missing,
+              qs.remaining AS sms_quota_remaining, n.resource_status, n.source_missing,
               (l.status='ACTIVE' AND l.expires_at>now() AND l.lease_source='TEAM_ASSIGN' AND tm.member_status='ACTIVE') AS lease_active
          FROM duplex_autopilot_line_configs lc
          JOIN ownline_leases l ON l.id=lc.lease_id
          JOIN phone_numbers n ON n.id=lc.number_id
+         LEFT JOIN ownline_quota_snapshots qs ON qs.number_id=n.id
          JOIN users u ON u.id=l.user_id
          JOIN agents a ON a.id=lc.agent_id
          LEFT JOIN duplex_team_settings ts ON ts.agent_id=lc.agent_id

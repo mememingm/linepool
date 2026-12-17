@@ -388,10 +388,11 @@ export class DuplexAutopilotService {
                 CASE WHEN lc.stats_day=CURRENT_DATE THEN lc.proactive_sent_today ELSE 0 END AS proactive_sent_today,
                 CASE WHEN lc.stats_day=CURRENT_DATE THEN lc.replies_today ELSE 0 END AS replies_today,
                 CASE WHEN lc.stats_day=CURRENT_DATE THEN lc.opt_outs_today ELSE 0 END AS opt_outs_today,
-                lc.circuit_open_until, lc.circuit_reason, n.sms_quota_remaining, n.resource_status, n.source_missing
+                lc.circuit_open_until, lc.circuit_reason, qs.remaining AS sms_quota_remaining, n.resource_status, n.source_missing
            FROM ownline_leases l
            JOIN phone_numbers n ON n.id=l.number_id
            JOIN users u ON u.id=l.user_id
+           LEFT JOIN ownline_quota_snapshots qs ON qs.number_id=n.id
            LEFT JOIN duplex_autopilot_line_configs lc ON lc.lease_id=l.id
            LEFT JOIN duplex_autopilot_playbooks pb ON pb.id=lc.playbook_id
           WHERE l.assigned_by_agent_id=$1 AND l.lease_source='TEAM_ASSIGN' AND l.status='ACTIVE' AND l.expires_at>now()

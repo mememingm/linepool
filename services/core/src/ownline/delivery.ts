@@ -143,7 +143,7 @@ export class OwnlineDelivery {
 
     const wholeSecond = ((occurredAtMs % 1000) + 1000) % 1000 === 0;
     const { rows: [period] } = await client.query<{
-      lease_id: string; user_id: string; initial_order_id: string; started_at: Date;
+      lease_id: string; user_id: string; initial_order_id: string | null; started_at: Date;
       trial: boolean; official: boolean; first_delivery: boolean;
       same_second_aligned: boolean; delivery_occurred_at: string;
     }>(`SELECT p.lease_id,l.user_id,l.initial_order_id,l.started_at,
@@ -153,7 +153,7 @@ export class OwnlineDelivery {
         to_char(GREATEST($2::timestamptz,p.starts_at) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS delivery_occurred_at
       FROM ownline_lease_periods p
       JOIN ownline_leases l ON l.id=p.lease_id
-      JOIN orders o ON o.id=l.initial_order_id
+      LEFT JOIN orders o ON o.id=l.initial_order_id
       LEFT JOIN shops s ON s.id=l.shop_id
       WHERE p.number_id=$1
         AND (l.released_at IS NULL OR $2::timestamptz<l.released_at)
@@ -208,10 +208,10 @@ export class OwnlineDelivery {
     if (this.environment.siteId === 'duplex' && period && outcome === 'DELIVERED') {
       await enqueueAutopilotInboundIfArmed(client, { leaseId: period.lease_id, sender: input.sender, body: input.body });
     }
-    const trackFirstSms = period?.official && period.first_delivery
+    const trackFirstSms = period?.official && period.first_delivery && period.initial_order_id
       ? () => track(this.analytics, 'first_sms', period.user_id, {
         seconds: Math.max(0, Math.round((occurredAtMs - period.started_at.getTime()) / 1000)), trial: period.trial,
-      }, { key: period.lease_id, origin: { event: ['rent_success', 'trial_claim'], key: period.initial_order_id } })
+      }, { key: period.lease_id, origin: { event: ['rent_success', 'trial_claim'], key: period.initial_order_id! } })
       : undefined;
     // Privacy policy (NoonPingLegal.tsx) promises AI Copilot runs only when explicitly triggered or opted in
     // by the user. Do NOT silently transmit inbound SMS to an external LLM until per-user opt-in is persisted.
@@ -229,7 +229,24 @@ export class OwnlineDelivery {
     const { rows: [row] } = await client.query<DeliveryRow>(`SELECT outcome,lease_id,message_id
       FROM ownline_message_deliveries WHERE provider=$1 AND external_message_id=$2`,
     [input.provider, input.externalMessageId]);
-    return row ? { outcome: row.outcome, leaseId: row.lease_id, messageId: row.message_id } : null;
+    if (row) return { outcome: row.outcome, leaseId: row.lease_id, messageId: row.message_id };
+    // On Duplex, `mms.received` stores the bare PinClode messageId while the subsequent SMS poll
+    // uses `${connectionId}:${messageId}` with an empty body. Skip duplicating the MMS as a blank SMS.
+    const prefix = `${input.connectionId}:`;
+    if (this.environment.siteId === 'duplex' && !input.mms && input.externalMessageId.startsWith(prefix)) {
+      const bareId = input.externalMessageId.slice(prefix.length);
+      if (bareId) {
+        const { rows: [mmsRow] } = await client.query<DeliveryRow>(
+          `SELECT d.outcome, d.lease_id, d.message_id
+             FROM ownline_message_deliveries d
+             JOIN ownline_messages m ON m.id = d.message_id
+            WHERE d.provider = $1 AND d.external_message_id = $2 AND d.number_id = $3 AND m.message_kind = 'MMS'`,
+          [input.provider, bareId, input.numberId],
+        );
+        if (mmsRow) return { outcome: mmsRow.outcome, leaseId: mmsRow.lease_id, messageId: mmsRow.message_id };
+      }
+    }
+    return null;
   }
 }
 
