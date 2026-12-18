@@ -481,7 +481,11 @@ export class OwnlineAnalyticsInsights {
         lastSmsAt: iso(row.last_sms_at), quotaUsed, quotaTotal,
         appNumberCopies: int(row.app_number_copies), appCodeCopies: int(row.app_code_copies),
         topServices, health,
-        leaseSource: (isDuplex && row.lease_source === 'TEAM_ASSIGN' ? 'TEAM_ASSIGN' : 'PURCHASE') as 'PURCHASE' | 'TEAM_ASSIGN',
+        leaseSource: (isDuplex && row.lease_source === 'TEAM_ASSIGN'
+          ? 'TEAM_ASSIGN'
+          : isDuplex && row.lease_source === 'USIMBOX_HOSTING'
+            ? 'USIMBOX_HOSTING'
+            : 'PURCHASE') as 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING',
         sourceMissing: Boolean(row.source_missing),
         resourceStatus: row.resource_status ? String(row.resource_status) : 'ONLINE',
         ...(isDuplex ? {

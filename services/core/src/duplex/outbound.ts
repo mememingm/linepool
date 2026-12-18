@@ -19,6 +19,7 @@ import { idempotencyKey, type SqlClient } from '../ownline/commerce-common.js';
 import { OwnlineAnalytics } from '../ownline/analytics.js';
 import { includesCapability } from './capabilities.js';
 import { yieldAutopilotToHumanOnManualSend } from './autopilot/worker.js';
+import { DuplexUsimboxHostingService } from './usimbox-hosting.js';
 
 /**
  * Duplex sending (DUPLEX-SEND-PLAN T4). A buyer sends from a number they lease while the lease is active, its tier
@@ -129,6 +130,7 @@ export class DuplexOutboundService {
     private readonly environment: Environment,
     @Optional() private readonly analytics?: OwnlineAnalytics,
     @Optional() private readonly pc?: PcHttpProvider,
+    @Optional() private readonly hosting?: DuplexUsimboxHostingService,
   ) {}
 
   private requireSite() {
@@ -141,30 +143,87 @@ export class DuplexOutboundService {
   }
 
   private async lease(client: SqlClient, userId: string, leaseId: string, lock = false) {
-    const { rows: [lease] } = await client.query<{ id: string; number_id: string; phone_number: string; connection_id: string;
-      capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
-      team_suspended: boolean; member_disabled: boolean }>(
-      `SELECT l.id,l.number_id,n.phone_number,n.upstream_account_id AS connection_id,l.capability_tier,
+    const { rows: [lease] } = await client.query<{
+      id: string; number_id: string; phone_number: string; connection_id: string;
+      capability_tier: string; lease_source: string; active: boolean; source_missing: boolean; resource_status: string;
+      pc_mms_supported: boolean | null;
+      team_suspended: boolean; member_disabled: boolean;
+      hosting_claim_id: string | null;
+      hosting_active: boolean;
+      hosting_mms_purchased: boolean;
+      hosting_mms_status: string | null;
+      hosting_mms_reason: string | null;
+      hosting_snapshot_stale: boolean;
+      hosting_mms_active: boolean;
+    }>(
+      `SELECT l.id,l.number_id,n.phone_number,n.upstream_account_id AS connection_id,l.capability_tier,l.lease_source,
         (l.status='ACTIVE' AND l.expires_at>now()) AS active, n.source_missing, n.resource_status,
+        n.pc_mms_supported,
         (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
-        (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled
+        (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled,
+        h.id AS hosting_claim_id,
+        (l.lease_source<>'USIMBOX_HOSTING' OR (
+          h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+          AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+        )) AS hosting_active,
+        COALESCE(h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until) > now(), false) AS hosting_mms_purchased,
+        h.native_mms_status AS hosting_mms_status,
+        h.native_mms_reason AS hosting_mms_reason,
+        (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.native_valid_until IS NOT NULL AND h.native_valid_until<=now()) AS hosting_snapshot_stale,
+        (l.lease_source<>'USIMBOX_HOSTING' OR (
+          h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+          AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+          AND h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until)>now()
+          AND h.native_mms_status='SUPPORTED' AND n.pc_mms_supported=true
+          AND (h.native_valid_until IS NULL OR h.native_valid_until>now())
+        )) AS hosting_mms_active
         FROM ownline_leases l
         JOIN phone_numbers n ON n.id=l.number_id
         LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
         LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+        LEFT JOIN duplex_usimbox_hosting_claims h ON h.lease_id=l.id AND l.lease_source='USIMBOX_HOSTING'
         WHERE l.id=$1 AND l.user_id=$2${lock ? ' FOR UPDATE OF l' : ''}`,
       [leaseId, userId]);
     if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
     return lease;
   }
 
-  /** Whether this lease may send right now (tier + active + team active + upstream online + site switch). */
-  private async canSend(client: SqlClient, lease: {
-    capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
-    team_suspended: boolean; member_disabled: boolean;
+  private assertHostedMmsAllowed(lease: {
+    hosting_mms_purchased: boolean;
+    pc_mms_supported: boolean | null;
+    hosting_snapshot_stale: boolean;
+    hosting_mms_status: string | null;
+    hosting_mms_reason: string | null;
+    hosting_mms_active: boolean;
   }) {
-    return lease.active && !lease.team_suspended && !lease.member_disabled
+    if (!lease.hosting_mms_purchased) {
+      throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'Hosted line does not include the MMS add-on');
+    }
+    if (lease.pc_mms_supported !== true) {
+      throw new ApiFailure(409, 'UPSTREAM_SLOT_MMS_UNSUPPORTED', 'This cloud hosting slot does not support MMS');
+    }
+    if (lease.hosting_snapshot_stale || lease.hosting_mms_status === 'UNKNOWN') {
+      throw new ApiFailure(409, 'NATIVE_CAPABILITY_UNKNOWN', 'Unable to verify native MMS eligibility right now; please retry shortly');
+    }
+    if (lease.hosting_mms_status !== 'SUPPORTED') {
+      if (lease.hosting_mms_reason === 'US_DATA_EXHAUSTED') {
+        throw new ApiFailure(409, 'NATIVE_DATA_PLAN_REQUIRED_FOR_MMS', 'US local data is exhausted; renew your US data plan on USIMBox to resume MMS');
+      }
+      throw new ApiFailure(409, 'NATIVE_PLAN_MMS_UNSUPPORTED', 'Current USIMBox native plan does not support MMS');
+    }
+    if (!lease.hosting_mms_active) {
+      throw new ApiFailure(409, 'HOSTING_MMS_UNAVAILABLE', 'Hosted MMS is currently unavailable');
+    }
+  }
+
+  /** Whether this lease may send right now (tier + active + hosting/team active + upstream online + site switch). */
+  private async canSend(client: SqlClient, lease: {
+    capability_tier: string; lease_source: string; active: boolean; source_missing: boolean; resource_status: string;
+    team_suspended: boolean; member_disabled: boolean; hosting_active: boolean;
+  }) {
+    return lease.active && lease.hosting_active && !lease.team_suspended && !lease.member_disabled
       && !lease.source_missing && lease.resource_status === 'ONLINE'
+      && (lease.lease_source !== 'USIMBOX_HOSTING' || lease.capability_tier === 'SEND')
       && includesCapability(lease.capability_tier, 'SEND') && await this.sendEnabled(client);
   }
 
@@ -186,6 +245,13 @@ export class DuplexOutboundService {
     const subject = kind === 'MMS' && input.subject ? input.subject.trim() : null;
     const mediaType: DuplexMmsMediaType | null = kind === 'MMS' ? (input.mediaType ?? 'image_text') : null;
     const mediaUrlsJson = JSON.stringify(mediaUrls);
+    if (kind === 'MMS') {
+      const pre = await this.lease(this.db, userId, leaseId);
+      if (pre.lease_source === 'USIMBOX_HOSTING' && pre.hosting_claim_id && pre.hosting_mms_purchased
+        && (pre.hosting_snapshot_stale || pre.hosting_mms_status === 'UNKNOWN')) {
+        await this.hosting?.refreshClaimById(pre.hosting_claim_id);
+      }
+    }
     const committed = await this.db.transaction(async client => {
       const { rows: [user] } = await client.query<{ auth_kind: string; account_status: string }>(
         'SELECT auth_kind,account_status FROM users WHERE id=$1 FOR UPDATE', [userId]);
@@ -204,16 +270,28 @@ export class DuplexOutboundService {
       if (lease.team_suspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
       if (lease.member_disabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
       if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+      if (!lease.hosting_active) {
+        throw new ApiFailure(409, 'HOSTING_NOT_ACTIVE', 'This hosted line is expired, native plan ended, or releasing');
+      }
       if (lease.source_missing || lease.resource_status !== 'ONLINE') {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
       }
-      const requiredCap = kind === 'MMS' ? (mediaType === 'audio' ? 'MMS_VOICE' : 'MMS') : 'SEND';
-      if (!includesCapability(lease.capability_tier, requiredCap)) {
-        throw new ApiFailure(403, 'CAPABILITY_REQUIRED', requiredCap === 'MMS_VOICE'
-          ? 'This number\'s plan does not include MMS voice messages'
-          : requiredCap === 'MMS'
-            ? 'This number\'s plan does not include MMS'
-            : 'This number\'s plan does not include sending');
+      if (lease.lease_source === 'USIMBOX_HOSTING') {
+        if (lease.capability_tier !== 'SEND') {
+          throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'Hosted line base tier is invalid');
+        }
+        if (kind === 'MMS') {
+          this.assertHostedMmsAllowed(lease);
+        }
+      } else {
+        const requiredCap = kind === 'MMS' ? (mediaType === 'audio' ? 'MMS_VOICE' : 'MMS') : 'SEND';
+        if (!includesCapability(lease.capability_tier, requiredCap)) {
+          throw new ApiFailure(403, 'CAPABILITY_REQUIRED', requiredCap === 'MMS_VOICE'
+            ? 'This number\'s plan does not include MMS voice messages'
+            : requiredCap === 'MMS'
+              ? 'This number\'s plan does not include MMS'
+              : 'This number\'s plan does not include sending');
+        }
       }
       if (!await this.sendEnabled(client)) throw new ApiFailure(503, 'SEND_DISABLED', 'Sending is temporarily unavailable');
       if (input.to === lease.phone_number) throw new ApiFailure(400, 'VALIDATION_ERROR', 'Cannot send to the same number');
@@ -269,10 +347,19 @@ export class DuplexOutboundService {
       'SELECT auth_kind,account_status FROM users WHERE id=$1', [userId]);
     if (!user || user.auth_kind !== 'LOCAL') throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local account is required');
     if (user.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
-    const lease = await this.lease(this.db, userId, leaseId);
+    let lease = await this.lease(this.db, userId, leaseId);
+    if (lease.lease_source === 'USIMBOX_HOSTING' && lease.hosting_claim_id && lease.hosting_mms_purchased
+      && (lease.hosting_snapshot_stale || lease.hosting_mms_status === 'UNKNOWN')) {
+      if (await this.hosting?.refreshClaimById(lease.hosting_claim_id)) {
+        lease = await this.lease(this.db, userId, leaseId);
+      }
+    }
     if (lease.team_suspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
     if (lease.member_disabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
     if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+    if (!lease.hosting_active) {
+      throw new ApiFailure(409, 'HOSTING_NOT_ACTIVE', 'This hosted line is expired, native plan ended, or releasing');
+    }
     if (lease.source_missing || lease.resource_status !== 'ONLINE') {
       throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
     }
@@ -280,11 +367,15 @@ export class DuplexOutboundService {
     if (safeType === 'application/octet-stream') {
       throw new ApiFailure(400, 'MMS_MEDIA_TYPE_UNSUPPORTED', 'Unsupported MMS media content type');
     }
-    const requiredCap = safeType.startsWith('audio/') ? 'MMS_VOICE' : 'MMS';
-    if (!includesCapability(lease.capability_tier, requiredCap)) {
-      throw new ApiFailure(403, 'CAPABILITY_REQUIRED', requiredCap === 'MMS_VOICE'
-        ? 'This number\'s plan does not include MMS voice messages'
-        : 'This number\'s plan does not include MMS');
+    if (lease.lease_source === 'USIMBOX_HOSTING') {
+      this.assertHostedMmsAllowed(lease);
+    } else {
+      const requiredCap = safeType.startsWith('audio/') ? 'MMS_VOICE' : 'MMS';
+      if (!includesCapability(lease.capability_tier, requiredCap)) {
+        throw new ApiFailure(403, 'CAPABILITY_REQUIRED', requiredCap === 'MMS_VOICE'
+          ? 'This number\'s plan does not include MMS voice messages'
+          : 'This number\'s plan does not include MMS');
+      }
     }
     if (!await this.sendEnabled(this.db)) throw new ApiFailure(503, 'SEND_DISABLED', 'Sending is temporarily unavailable');
     const { rows: [quota] } = await this.db.query<{ count: number }>(
@@ -552,18 +643,39 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
   private async submit(row: OutboundRow) {
     const claim = randomUUID();
     // Evaluate eligibility even when the carrier is offline. Claim and STOP check share one snapshot.
-    const { rows: [claimed] } = await this.db.query<OutboundRow & { token: string }>(`WITH eligible AS (
+    const claimed = await this.db.transaction(async client => {
+      // A separate statement after the lock sees any release that committed while waiting.
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`duplex-send:${row.lease_id}`]);
+      const { rows: [locked] } = await client.query<OutboundRow & { token: string }>(`WITH eligible AS (
       SELECT o.id, o.attempts,
         CASE WHEN l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false THEN 'TEAM_SUSPENDED'
           WHEN l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE' THEN 'MEMBER_DISABLED'
           WHEN n.source_missing OR n.resource_status<>'ONLINE' THEN 'NUMBER_UPSTREAM_UNAVAILABLE'
+          WHEN l.lease_source='USIMBOX_HOSTING' AND NOT (
+            h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=u.id
+            AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+          ) THEN 'HOSTING_NOT_ACTIVE'
+          WHEN l.lease_source='USIMBOX_HOSTING' AND o.message_kind='MMS' AND NOT (
+            h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until)>now()
+            AND h.native_mms_status='SUPPORTED' AND n.pc_mms_supported=true
+            AND (h.native_valid_until IS NULL OR h.native_valid_until>now())
+          ) THEN CASE
+            WHEN NOT COALESCE(h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until)>now(), false) THEN 'CAPABILITY_REQUIRED'
+            WHEN h.native_mms_reason='US_DATA_EXHAUSTED' THEN 'NATIVE_DATA_PLAN_REQUIRED_FOR_MMS'
+            WHEN h.native_mms_status='UNKNOWN' OR (h.native_valid_until IS NOT NULL AND h.native_valid_until<=now()) THEN 'NATIVE_CAPABILITY_UNKNOWN'
+            ELSE 'HOSTING_MMS_UNAVAILABLE'
+          END
           WHEN NOT (l.status='ACTIVE' AND l.expires_at>now() AND u.auth_kind='LOCAL'
           AND u.account_status='ACTIVE' AND n.upstream_account_id=o.connection_id AND COALESCE(s.send_enabled,false)
-          AND l.capability_tier IN ('SEND','MMS','MMS_VOICE','VOICE')
-          AND (o.message_kind<>'MMS'
-            OR (CASE WHEN o.media_type='audio'
-                  THEN l.capability_tier IN ('MMS_VOICE','VOICE')
-                  ELSE l.capability_tier IN ('MMS','MMS_VOICE','VOICE') END))) THEN 'NOT_SENDABLE'
+          AND (
+            (l.lease_source='USIMBOX_HOSTING' AND l.capability_tier='SEND')
+            OR (l.lease_source<>'USIMBOX_HOSTING'
+              AND l.capability_tier IN ('SEND','MMS','MMS_VOICE','VOICE')
+              AND (o.message_kind<>'MMS'
+                OR (CASE WHEN o.media_type='audio'
+                      THEN l.capability_tier IN ('MMS_VOICE','VOICE')
+                      ELSE l.capability_tier IN ('MMS','MMS_VOICE','VOICE') END)))
+          )) THEN 'NOT_SENDABLE'
           WHEN opt.keyword IN ('STOP','STOPALL','UNSUBSCRIBE','CANCEL','END','QUIT') THEN 'RECIPIENT_OPTED_OUT'
         END AS blocked,
         CASE WHEN a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()+interval '30 seconds'
@@ -574,6 +686,7 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
       JOIN phone_numbers n ON n.id=o.number_id
       LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
       LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+      LEFT JOIN duplex_usimbox_hosting_claims h ON h.lease_id=l.id AND l.lease_source='USIMBOX_HOSTING'
       LEFT JOIN duplex_site_settings s ON s.id=1
       LEFT JOIN upstream_accounts a ON a.id=o.connection_id AND a.storefront_id='duplex' AND a.provider='pingcode'
       LEFT JOIN LATERAL (
@@ -581,7 +694,7 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
         WHERE m.number_id=l.number_id AND ${NORMALIZED_SENDER_SQL}=o.recipient AND ${visibleInbound} AND ${OPT_KEYWORD_SQL}
         ORDER BY m.received_at DESC,m.id DESC LIMIT 1
       ) opt ON true
-      WHERE o.id=$1 AND o.status='PENDING'
+        WHERE o.id=$1 AND o.status='PENDING'
     ), decision AS (
       SELECT *,
         CASE WHEN blocked IS NOT NULL OR attempts >= $3
@@ -598,7 +711,9 @@ export class DuplexSendWorker implements OnApplicationBootstrap, OnModuleDestroy
       next_check_at=CASE WHEN d.next_status='PENDING' THEN now()+interval '15 seconds' ELSE o.next_check_at END,
       updated_at=now()
     FROM decision d WHERE o.id=d.id AND o.status='PENDING' AND o.attempts=d.attempts
-    RETURNING o.*, d.token`, [row.id, claim, MAX_ATTEMPTS]);
+      RETURNING o.*, d.token`, [row.id, claim, MAX_ATTEMPTS]);
+      return locked;
+    });
     if (!claimed || claimed.status !== 'SUBMITTING') return;
     const token = claimed.token;
     try {

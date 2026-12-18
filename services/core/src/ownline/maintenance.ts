@@ -45,11 +45,14 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
       // Old shop domains stop redirecting once their window ends (the API resolver already ignores expired redirects).
       await client.query(`UPDATE ownline_shop_domains SET status='DISABLED',disabled_at=now()
         WHERE status='REDIRECTING' AND redirect_until<=now()`);
+      // The hosting worker owns suspension, cloud-slot teardown and the USIMBox release acknowledgement.
+      const isDuplex = this.environment.siteId === 'duplex';
+      const managedHere = isDuplex ? `AND lease_source<>'USIMBOX_HOSTING'` : '';
       await client.query(`UPDATE ownline_leases SET status='HELD',updated_at=now()
-        WHERE status='ACTIVE' AND expires_at<=now()`);
+        WHERE status='ACTIVE' AND expires_at<=now() ${managedHere}`);
       const { rows } = await client.query<{ id: string }>(
         `SELECT id FROM ownline_leases
-          WHERE status='HELD' AND hold_until<=now() ORDER BY hold_until,id FOR UPDATE SKIP LOCKED`);
+          WHERE status='HELD' AND hold_until<=now() ${managedHere} ORDER BY hold_until,id FOR UPDATE SKIP LOCKED`);
       for (const lease of rows) {
         await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=hold_until,updated_at=now()
           WHERE id=$1 AND status='HELD'`, [lease.id]);
@@ -67,8 +70,8 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
         const pricing = await loadTermPricing(client, pool.shop_id);
         if (!pricing) continue;
         const { rows: [sellable] } = await client.query<{ count: number }>(
-          `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pool.shop_id]);
-        await refillPool(client, pricing, sellable?.count ?? 0);
+          `SELECT count(*)::int AS count FROM (${availableNumbersSql(isDuplex)}) available`, [pool.shop_id]);
+        await refillPool(client, pricing, sellable?.count ?? 0, isDuplex);
       }
       if (this.environment.siteId === 'duplex') {
         await client.query(`DELETE FROM duplex_mms_media

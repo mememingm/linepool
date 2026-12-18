@@ -12,7 +12,7 @@ import { reserveOrderNumber } from '../order-numbers.js';
 import { isLeaseFamily, LEASE_FAMILY_DEFAULTS } from '../lease-family.js';
 import { applyCapability, chooseCapability } from '../duplex/capabilities.js';
 import {
-  alternativeNumbers, availableNumber, availableNumbersSql, decodeCursor, encodeCursor, isCursorTime, isCursorUuid, lockCommerceResources, type SqlClient,
+  alternativeNumbers, availableNumber, availableNumbersSql, decodeCursor, encodeCursor, isCursorTime, isCursorUuid, lockCommerceResources, retailLeaseSql, type SqlClient,
 } from './commerce-common.js';
 import { bonusOf, reserveWithBonus } from './funding.js';
 import { lockReferralParticipants, recordReferralReward } from './referral.js';
@@ -216,11 +216,11 @@ export class OwnlineOrdering {
       if (!hold) throw new ApiFailure(404, 'HOLD_NOT_FOUND', 'Number hold was not found');
       if (hold.expires_at <= new Date()) throw new ApiFailure(409, 'HOLD_EXPIRED', 'The number hold has expired');
       await lockCommerceResources(client, userId, hold.number_id);
-      const number = await availableNumber(client, shopId, hold.number_id, userId);
+      const number = await availableNumber(client, shopId, hold.number_id, siteId === 'duplex', userId);
       if (!number) {
         const { rows: [raw] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [hold.number_id]);
         throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
-          { alternatives: raw ? await alternativeNumbers(client, shopId, raw.phone_number.slice(2, 5)) : [] });
+          { alternatives: raw ? await alternativeNumbers(client, shopId, raw.phone_number.slice(2, 5), siteId === 'duplex') : [] });
       }
       const pricing = await loadTermPricing(client, shopId);
       if (pricing && !exceedsMaxTermDays(number.resource_expires_at)) {
@@ -253,8 +253,8 @@ export class OwnlineOrdering {
       await recordReferralReward(client, this.environment, orderId, inviter);
       if (pricing) {
         const { rows: [sellable] } = await client.query<{ count: number }>(
-          `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
-        await refillPool(client, pricing, sellable?.count ?? 0);
+          `SELECT count(*)::int AS count FROM (${availableNumbersSql(this.environment.siteId === 'duplex')}) available`, [pricing.shopId]);
+        await refillPool(client, pricing, sellable?.count ?? 0, this.environment.siteId === 'duplex');
       }
       return readOwnlineOrder(client, siteId, orderId, userId);
     });
@@ -322,8 +322,8 @@ export class OwnlineOrdering {
     await recordReferralReward(client, this.environment, orderId, inviter);
     // The sold number leaves the pool; list a replacement in the same transaction.
     const { rows: [sellable] } = await client.query<{ count: number }>(
-      `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
-    await refillPool(client, pricing, sellable?.count ?? 0);
+      `SELECT count(*)::int AS count FROM (${availableNumbersSql(this.environment.siteId === 'duplex')}) available`, [pricing.shopId]);
+    await refillPool(client, pricing, sellable?.count ?? 0, this.environment.siteId === 'duplex');
     return readOwnlineOrder(client, this.environment.siteId, orderId, userId);
   }
 
@@ -348,11 +348,14 @@ export class OwnlineOrdering {
       if (!existing) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
       await lockCommerceResources(client, userId, existing.number_id);
       const { rows: [lease] } = await client.query<{ id: string; number_id: string; phone_number: string; expires_at: Date; hold_until: Date; status: string;
-        source_missing: boolean; resource_status: string }>(
-        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,n.source_missing,n.resource_status
+        source_missing: boolean; resource_status: string; retail: boolean }>(
+        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,n.source_missing,n.resource_status,${retailLeaseSql(siteId === 'duplex', 'lease')} AS retail
           FROM ownline_leases lease JOIN phone_numbers n ON n.id=lease.number_id
           WHERE lease.id=$1 AND lease.user_id=$2 FOR UPDATE OF lease`, [leaseId, userId]);
       if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
+      if (!lease.retail) {
+        throw new ApiFailure(409, 'LEASE_NOT_RENEWABLE', 'Only retail numbers can be renewed via retail points');
+      }
       if (lease.number_id !== existing.number_id) throw new ApiFailure(409, 'LEASE_NOT_RENEWABLE', 'Lease no longer holds this number');
       if (lease.status === 'RELEASED' || lease.hold_until <= new Date()) {
         throw new ApiFailure(409, 'LEASE_NOT_RENEWABLE', 'The hold period has ended');
@@ -459,11 +462,14 @@ export class OwnlineOrdering {
       if (!existing) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
       await lockCommerceResources(client, userId, existing.number_id);
       const { rows: [lease] } = await client.query<{ id: string; number_id: string; phone_number: string; expires_at: Date;
-        hold_until: Date; status: string; shop_id: string; source_missing: boolean; resource_status: string }>(
-        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,lease.shop_id,n.source_missing,n.resource_status
+        hold_until: Date; status: string; shop_id: string; source_missing: boolean; resource_status: string; retail: boolean }>(
+        `SELECT lease.id,lease.number_id,n.phone_number,lease.expires_at,lease.hold_until,lease.status,lease.shop_id,n.source_missing,n.resource_status,${retailLeaseSql(this.environment.siteId === 'duplex', 'lease')} AS retail
           FROM ownline_leases lease JOIN phone_numbers n ON n.id=lease.number_id
           WHERE lease.id=$1 AND lease.user_id=$2 FOR UPDATE OF lease`, [leaseId, userId]);
       if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
+      if (!lease.retail) {
+        throw new ApiFailure(409, 'LEASE_NOT_HOLDABLE', 'Only retail numbers can extend a retail hold');
+      }
       if (lease.number_id !== existing.number_id || lease.shop_id !== existing.shop_id) {
         throw new ApiFailure(409, 'LEASE_NOT_HOLDABLE', 'Lease no longer holds this number');
       }
@@ -552,15 +558,28 @@ export class OwnlineOrdering {
         // The buyer's browser zone is used only when PostgreSQL knows it (see the PC messages trend).
         const known = (await client.query('SELECT 1 FROM pg_timezone_names WHERE name=$1', [input.tz])).rowCount;
         const zone = known ? input.tz : this.environment.values.OWNLINE_TIME_ZONE;
-        // A reservation is not a purchase until captured: failed packs release it. Refunds are neither income nor spend.
+        // A reservation is not a purchase until captured: failed packs/hosting release it. Refunds are neither income nor spend.
         const { rows: [totals] } = await client.query<{ received: number; spent: number }>(`SELECT
             COALESCE(sum(delta) FILTER (WHERE delta>0 AND type NOT IN ('ORDER_RELEASE','ORDER_REFUND')),0)::int AS received,
-            COALESCE(sum(-delta) FILTER (WHERE delta<0 AND type<>'ORDER_RESERVE'),0)::int AS spent
+            COALESCE(sum(
+              CASE
+                WHEN type='ORDER_CAPTURE' THEN -frozen_delta
+                WHEN delta<0 AND type<>'ORDER_RESERVE' THEN -delta
+                ELSE 0
+              END
+            ),0)::int AS spent
           FROM point_ledger WHERE account_id=$1`, [account.id]);
         const { rows: daily } = await client.query<{ day: string; points: number }>(`WITH days AS (
             SELECT generate_series((now() AT TIME ZONE $1)::date-29,(now() AT TIME ZONE $1)::date,interval '1 day')::date AS day)
-          SELECT to_char(days.day,'YYYY-MM-DD') AS day,COALESCE(sum(-ledger.delta),0)::int AS points
-          FROM days LEFT JOIN point_ledger ledger ON ledger.account_id=$2 AND ledger.delta<0 AND ledger.type<>'ORDER_RESERVE'
+          SELECT to_char(days.day,'YYYY-MM-DD') AS day,COALESCE(sum(
+            CASE
+              WHEN ledger.type='ORDER_CAPTURE' THEN -ledger.frozen_delta
+              WHEN ledger.delta<0 AND ledger.type<>'ORDER_RESERVE' THEN -ledger.delta
+              ELSE 0
+            END
+          ),0)::int AS points
+          FROM days LEFT JOIN point_ledger ledger ON ledger.account_id=$2
+            AND (ledger.type='ORDER_CAPTURE' OR (ledger.delta<0 AND ledger.type<>'ORDER_RESERVE'))
             AND (ledger.created_at AT TIME ZONE $1)::date=days.day
           GROUP BY days.day ORDER BY days.day`, [zone, account.id]);
         summary = { received: totals?.received ?? 0, spent: totals?.spent ?? 0, dailySpent: daily };

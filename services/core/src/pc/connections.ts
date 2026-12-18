@@ -58,7 +58,7 @@ export class PcConnections {
       JOIN pc_agent_identities i ON i.agent_id=a.agent_id JOIN agents g ON g.id=i.agent_id JOIN users u ON u.id=i.user_id
       WHERE i.user_id=$1 AND i.agent_id=$2 AND i.site_id=$3 AND i.application_id=$4 AND i.issuer=$5
       AND a.storefront_id=i.site_id AND a.application_id=i.application_id AND a.issuer=i.issuer AND a.subject=i.subject
-      AND a.owner_kind='AGENT' AND NOT a.historical_only AND a.provider=$6
+      AND a.owner_kind='AGENT' AND NOT a.historical_only AND a.provider=$6${this.environment.siteId === 'duplex' ? " AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING' AND NOT EXISTS (SELECT 1 FROM duplex_usimbox_hosting_claims hc WHERE hc.connection_id=a.id)" : ''}
       AND g.status='ACTIVE' AND u.account_status='ACTIVE'`, [user.id, user.agentId, this.environment.siteId,
       this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER, this.environment.pcProvider]);
     if (!connection && !optional) throw new ApiFailure(404, 'PC_CONNECTION_NOT_FOUND', 'The original PinClode connection is unavailable');

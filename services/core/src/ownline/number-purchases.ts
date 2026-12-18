@@ -39,7 +39,10 @@ export class OwnlineNumberPurchases {
       JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
         AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
       WHERE a.storefront_id=current_setting('app.site_id') AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3 AND a.status='ACTIVE'
-        AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1`, [user.id, user.agentId, this.environment.pcProvider]);
+        AND NOT a.historical_only${this.environment.siteId === 'duplex'
+          ? " AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING' AND NOT EXISTS (SELECT 1 FROM duplex_usimbox_hosting_claims hc WHERE hc.connection_id=a.id)"
+          : ''}
+      ORDER BY a.created_at DESC,a.id LIMIT 1`, [user.id, user.agentId, this.environment.pcProvider]);
     if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
     if (connection.provider !== 'pingcode') throw new ApiFailure(409, 'PURCHASE_UNAVAILABLE', 'One-click purchase needs the real PinClode connection');
     if (connection.auth_status === 'REAUTH_REQUIRED') throw new ApiFailure(409, 'PC_REAUTH_REQUIRED', 'Sign in with PinClode again');

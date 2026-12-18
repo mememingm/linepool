@@ -48,7 +48,7 @@ type NumberPageRow = PageRow & {
   shop_kind: 'OFFICIAL' | 'AGENT' | null;
   connection_id: string;
   owner_public_no: string | number | null; owner_display_name: string | null;
-  lease_id: string | null; lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
+  lease_id: string | null; lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING' | null;
   lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
   source_missing: boolean; resource_status: string; manual_hold: boolean; hold_reason: string | null;
   resource_expires_at: Date | null; open_issue_count: number; has_conflict: boolean;
@@ -86,7 +86,7 @@ type NumberViewRow = {
   shop_kind: 'OFFICIAL' | 'AGENT' | null;
   connection_id: string;
   owner_public_no: string | number | null; owner_display_name: string | null;
-  lease_id: string | null; lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
+  lease_id: string | null; lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING' | null;
   lease_expires_at: Date | null; released_at: Date | null; relist_available_at: Date | null;
   source_missing: boolean; resource_status: string; manual_hold: boolean; hold_reason: string | null;
   resource_expires_at: Date | null; open_issue_count: number; has_conflict: boolean;
@@ -121,6 +121,7 @@ function buildOwnlineNumberRows(isDuplex: boolean) {
       WHEN release.id IS NOT NULL THEN 'PENDING'
       WHEN number_lock.id IS NOT NULL THEN 'LOCKED'
       WHEN account.status='ACTIVE' AND account.auth_status='ACTIVE'
+        ${isDuplex ? "AND account.connection_purpose='RETAIL_OFFICIAL'" : ''}
         AND account.access_expires_at>now() AND NOT account.historical_only
         AND account.capabilities @> ARRAY['NUMBER_LEASE']::text[]
         AND account.enabled_capabilities @> ARRAY['NUMBER_LEASE']::text[]
@@ -289,7 +290,48 @@ export class OwnlineAdmin {
         `SELECT to_regclass('public.duplex_number_entitlement_orders') IS NOT NULL AS exists`,
       )).rows[0]?.exists)
       : false;
+    const hasHostingLedger = this.isDuplex
+      ? Boolean((await client.query<{ exists: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'point_ledger' AND column_name = 'hosting_claim_id'
+         ) AS exists`,
+      )).rows[0]?.exists)
+      : false;
+    const hasHostingChargeKind = hasHostingLedger
+      ? Boolean((await client.query<{ exists: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'point_ledger' AND column_name = 'hosting_charge_kind'
+         ) AS exists`,
+      )).rows[0]?.exists)
+      : false;
     const userSeg = `(b.segment = 'ALL' OR (b.segment = 'RETAIL' AND u.auth_kind = 'LOCAL') OR (b.segment = 'B2B' AND u.auth_kind = 'PINCLODE'))`;
+    const hostingKindExpr = hasHostingChargeKind
+      ? `COALESCE(pl.hosting_charge_kind, CASE WHEN pl.hosting_previous_paid_until IS NULL THEN 'INITIAL' ELSE 'RENEWAL' END)`
+      : `(CASE WHEN pl.hosting_previous_paid_until IS NULL THEN 'INITIAL' ELSE 'RENEWAL' END)`;
+    const hostingCte = hasHostingLedger
+      ? `hosting_daily AS (
+        SELECT (pl.created_at AT TIME ZONE b.tz)::date AS day,
+          count(*)::int AS orders,
+          count(*) FILTER (WHERE ${hostingKindExpr} = 'INITIAL')::int AS rentals,
+          count(*) FILTER (WHERE ${hostingKindExpr} = 'RENEWAL')::int AS renewals,
+          COALESCE(sum(GREATEST(0::bigint, (-pl.frozen_delta::bigint) - COALESCE(pl.hosting_bonus_points, 0)::bigint)), 0)::bigint AS cash_spent,
+          count(*) FILTER (WHERE (-pl.frozen_delta::bigint) - COALESCE(pl.hosting_bonus_points, 0)::bigint > 0)::int AS cash_spent_orders,
+          COALESCE(sum(COALESCE(pl.hosting_bonus_points, 0)::bigint), 0)::bigint AS bonus_spent
+        FROM point_ledger pl
+        JOIN users u ON u.id = pl.user_id
+        CROSS JOIN bounds b
+        WHERE pl.hosting_claim_id IS NOT NULL
+          AND pl.type = 'ORDER_CAPTURE'
+          AND ${userSeg}
+          AND pl.created_at >= b.start_ts AND pl.created_at < b.end_ts
+        GROUP BY 1
+      ),`
+      : `hosting_daily AS (
+        SELECT NULL::date AS day, 0::int AS orders, 0::int AS rentals, 0::int AS renewals,
+          0::bigint AS cash_spent, 0::int AS cash_spent_orders, 0::bigint AS bonus_spent WHERE false
+      ),`;
     const entitlementCte = hasEntitlementOrders
       ? `entitlement_daily AS (
         SELECT (eo.created_at AT TIME ZONE b.tz)::date AS day,
@@ -351,6 +393,7 @@ export class OwnlineAdmin {
         GROUP BY 1
       ),
       ${entitlementCte}
+      ${hostingCte}
       recharge_daily AS (
         SELECT (COALESCE(r.credited_at, r.paid_at, r.created_at) AT TIME ZONE b.tz)::date AS day,
           count(*)::int AS recharge_count,
@@ -488,15 +531,15 @@ export class OwnlineAdmin {
 
     const { rows: dailyRows } = await client.query<OverviewDailyRow>(`${baseCte}
       SELECT to_char(s.day, 'YYYY-MM-DD') AS day,
-        COALESCE(co.orders, 0)::int AS orders,
-        COALESCE(co.rentals, 0)::int AS rentals,
-        COALESCE(co.renewals, 0)::int AS renewals,
+        (COALESCE(co.orders, 0) + COALESCE(hd.orders, 0))::int AS orders,
+        (COALESCE(co.rentals, 0) + COALESCE(hd.rentals, 0))::int AS rentals,
+        (COALESCE(co.renewals, 0) + COALESCE(hd.renewals, 0))::int AS renewals,
         COALESCE(co.otp, 0)::int AS otp,
         COALESCE(co.hold_extends, 0)::int AS hold_extends,
         COALESCE(co.packs, 0)::int AS packs,
-        COALESCE(co.cash_spent, 0)::bigint AS cash_spent,
-        COALESCE(co.cash_spent_orders, 0)::int AS cash_spent_orders,
-        COALESCE(co.bonus_spent, 0)::bigint AS bonus_spent,
+        (COALESCE(co.cash_spent, 0) + COALESCE(hd.cash_spent, 0))::bigint AS cash_spent,
+        (COALESCE(co.cash_spent_orders, 0) + COALESCE(hd.cash_spent_orders, 0))::int AS cash_spent_orders,
+        (COALESCE(co.bonus_spent, 0) + COALESCE(hd.bonus_spent, 0))::bigint AS bonus_spent,
         COALESCE(ed.entitlement_spent, 0)::bigint AS entitlement_spent,
         COALESCE(ed.entitlement_orders, 0)::int AS entitlement_orders,
         COALESCE(rd.recharge_count, 0)::int AS recharge_count,
@@ -511,6 +554,7 @@ export class OwnlineAdmin {
         COALESCE(dd.dispute_points, 0)::bigint AS dispute_points
       FROM span s
       LEFT JOIN completed_orders co ON co.day = s.day
+      LEFT JOIN hosting_daily hd ON hd.day = s.day
       LEFT JOIN entitlement_daily ed ON ed.day = s.day
       LEFT JOIN recharge_daily rd ON rd.day = s.day
       LEFT JOIN bonus_grants_daily bg ON bg.day = s.day
@@ -906,7 +950,9 @@ export class OwnlineAdmin {
       ? `AND number.lease_source='PURCHASE'`
       : leaseSource === 'TEAM_ASSIGN'
         ? `AND number.lease_source='TEAM_ASSIGN'`
-        : '';
+        : leaseSource === 'USIMBOX_HOSTING'
+          ? `AND number.lease_source='USIMBOX_HOSTING'`
+          : '';
     const { rows } = await this.db.query<NumberPageRow>(`${this.numberRowsSql}
       SELECT number.id,number.phone_number,number.area,number.status,number.shop,number.shop_id,number.shop_kind,number.connection_id,
         number.owner_public_no,number.owner_display_name,number.lease_id,number.lease_source,
@@ -945,10 +991,13 @@ export class OwnlineAdmin {
     return this.db.transaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`${this.environment.siteId}:number:${numberId}`]);
       if (this.isDuplex) await lockOwnlineNumber(client, numberId);
-      const { rows: [num] } = await client.query<{ id: string; source_missing: boolean; resource_status: string }>(`SELECT number.id,number.source_missing,number.resource_status FROM phone_numbers number
+      const { rows: [num] } = await client.query<{ id: string; source_missing: boolean; resource_status: string; connection_purpose?: string | null }>(`SELECT number.id,number.source_missing,number.resource_status${this.isDuplex ? ',account.connection_purpose' : ''} FROM phone_numbers number
         JOIN upstream_accounts account ON account.id=number.upstream_account_id
         WHERE number.id=$1 AND account.storefront_id=$2 FOR UPDATE OF number`, [numberId, this.environment.siteId]);
       if (!num) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
+      if (this.isDuplex && num.connection_purpose !== 'RETAIL_OFFICIAL') {
+        fail(409, 'NUMBER_NOT_RETAIL_POOL', 'Only numbers on an explicitly retail official connection can be relisted');
+      }
       if (num.source_missing || num.resource_status !== 'ONLINE') {
         fail(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'Offline or carrier-missing numbers cannot be relisted');
       }
@@ -1019,8 +1068,8 @@ export class OwnlineAdmin {
       const { rows: [lease] } = await client.query<{
         id: string; user_id: string; number_id: string; shop_id: string; status: string;
         started_at: Date; expires_at: Date; hold_until: Date; phone_number: string; capability_tier?: string;
-        lease_source?: 'PURCHASE' | 'TEAM_ASSIGN';
-      }>(`SELECT l.id,l.user_id,l.number_id,l.shop_id,l.status,l.started_at,l.expires_at,l.hold_until,n.phone_number${this.isDuplex ? ',l.capability_tier,l.lease_source' : ''}
+        lease_source?: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING'; connection_purpose?: string | null;
+      }>(`SELECT l.id,l.user_id,l.number_id,l.shop_id,l.status,l.started_at,l.expires_at,l.hold_until,n.phone_number${this.isDuplex ? ',l.capability_tier,l.lease_source,a.connection_purpose' : ''}
         FROM ownline_leases l
         JOIN phone_numbers n ON n.id=l.number_id
         JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id=$2
@@ -1033,6 +1082,16 @@ export class OwnlineAdmin {
           input.refundMode !== 'NONE' ? 'TEAM_ASSIGN_REFUND_FORBIDDEN' : 'TEAM_ASSIGN_NOT_TERMINATABLE',
           'Team-assigned B2B leases cannot be terminated or refunded here; manage them via Team Workspace or Team Governance',
         );
+      }
+      if (this.isDuplex && lease.lease_source === 'USIMBOX_HOSTING') {
+        fail(
+          409,
+          'USIMBOX_HOSTING_NOT_TERMINATABLE',
+          'USIMBox cloud-hosted leases must be released via the USIMBox hosting release flow',
+        );
+      }
+      if (this.isDuplex && lease.connection_purpose !== 'RETAIL_OFFICIAL') {
+        fail(409, 'LEASE_NOT_RETAIL_POOL', 'Only retail official leases can be terminated or refunded here');
       }
 
       const { rows: [latestOrder] } = await client.query<{
@@ -1170,17 +1229,25 @@ export class OwnlineAdmin {
       const { rows: [oldLease] } = await client.query<{
         id: string; user_id: string; number_id: string; shop_id: string; status: 'ACTIVE' | 'HELD';
         started_at: Date; expires_at: Date; hold_until: Date; phone_number: string; connection_id: string;
-        capability_tier?: DuplexCapabilityCode; lease_source?: 'PURCHASE' | 'TEAM_ASSIGN';
+        capability_tier?: DuplexCapabilityCode; lease_source?: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING';
+        connection_purpose?: string | null;
       }>(`SELECT l.id,l.user_id,l.number_id,l.shop_id,l.status,l.started_at,l.expires_at,l.hold_until,
-            n.phone_number,s.connection_id${this.isDuplex ? ',l.capability_tier,l.lease_source' : ''}
+            n.phone_number,s.connection_id${this.isDuplex ? ',l.capability_tier,l.lease_source,a.connection_purpose' : ''}
           FROM ownline_leases l
           JOIN phone_numbers n ON n.id=l.number_id
+          JOIN upstream_accounts a ON a.id=n.upstream_account_id
           JOIN shops s ON s.id=l.shop_id AND s.site_id=$2
           WHERE l.number_id=$1 AND l.status IN ('ACTIVE','HELD') AND l.hold_until>now() FOR UPDATE OF l`,
       [sourceNumberId, siteId]);
       if (!oldLease) fail(409, 'LEASE_NOT_ACTIVE', 'Source number does not have an active or held lease');
       if (this.isDuplex && oldLease.lease_source === 'TEAM_ASSIGN') {
         fail(409, 'TEAM_ASSIGN_NOT_SWAPPABLE', 'Team-assigned B2B leases cannot be swapped here; use Team Workspace to revoke and reassign');
+      }
+      if (this.isDuplex && oldLease.lease_source === 'USIMBOX_HOSTING') {
+        fail(409, 'USIMBOX_HOSTING_NOT_SWAPPABLE', 'USIMBox cloud-hosted numbers cannot be swapped with retail stock');
+      }
+      if (this.isDuplex && oldLease.connection_purpose !== 'RETAIL_OFFICIAL') {
+        fail(409, 'LEASE_NOT_RETAIL_POOL', 'Only retail official leases can be swapped with retail stock');
       }
 
       const { rows: [target] } = await client.query<{ id: string; phone_number: string; region_id: string }>(`SELECT n.id,n.phone_number,n.region_id
@@ -1189,6 +1256,7 @@ export class OwnlineAdmin {
         WHERE n.id=$1 AND n.upstream_account_id=$2
           AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
           AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
+          ${this.isDuplex ? "AND a.connection_purpose='RETAIL_OFFICIAL'" : ''}
           AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())
           AND NOT EXISTS (SELECT 1 FROM ownline_leases l WHERE l.number_id=n.id AND l.status IN ('ACTIVE','HELD'))
           AND NOT EXISTS (SELECT 1 FROM ownline_lease_periods p WHERE p.number_id=n.id AND p.ends_at>clock_timestamp())
@@ -1334,8 +1402,8 @@ export class OwnlineAdmin {
       await requireActiveAdmin(client, actorId);
       await lockOwnlineNumber(client, numberId);
 
-      const { rows: [num] } = await client.query<{ id: string; phone_number: string; upstream_account_id: string; provider: string }>(
-        `SELECT n.id,n.phone_number,n.upstream_account_id,a.provider FROM phone_numbers n
+      const { rows: [num] } = await client.query<{ id: string; phone_number: string; upstream_account_id: string; provider: string; connection_purpose?: string | null }>(
+        `SELECT n.id,n.phone_number,n.upstream_account_id,a.provider${siteId === 'duplex' ? ',a.connection_purpose' : ''} FROM phone_numbers n
           JOIN upstream_accounts a ON a.id=n.upstream_account_id
           WHERE n.id=$1 AND a.storefront_id=$2 FOR UPDATE OF n`, [numberId, siteId]);
       if (!num) fail(404, 'NUMBER_NOT_FOUND', 'Number not found');
@@ -1357,11 +1425,23 @@ export class OwnlineAdmin {
         }
       }
 
-      const { rows: [targetConn] } = await client.query<{ id: string; provider: string }>(
-        `SELECT id,provider FROM upstream_accounts WHERE id=$1 AND storefront_id=$2 AND owner_kind='AGENT'
+      const { rows: [targetConn] } = await client.query<{ id: string; provider: string; connection_purpose?: string | null }>(
+        `SELECT id,provider${siteId === 'duplex' ? ',connection_purpose' : ''} FROM upstream_accounts WHERE id=$1 AND storefront_id=$2 AND owner_kind='AGENT'
           AND status='ACTIVE' AND NOT historical_only FOR UPDATE`, [input.targetConnectionId, siteId]);
       if (!targetConn) fail(404, 'PC_CONNECTION_NOT_FOUND', 'Target connection not found or inactive');
       if (targetConn.provider !== num.provider) fail(409, 'PROVIDER_MISMATCH', 'Target connection uses a different provider');
+      if (this.isDuplex) {
+        if (num.connection_purpose === 'USIMBOX_HOSTING' || targetConn.connection_purpose === 'USIMBOX_HOSTING') {
+          fail(409, 'HOSTING_CONNECTION_NOT_REHOMABLE', 'USIMBox hosting connections cannot be re-homed through retail stock admin');
+        }
+        if ((num.connection_purpose ?? null) !== (targetConn.connection_purpose ?? null)) {
+          fail(409, 'CONNECTION_PURPOSE_MISMATCH', 'Numbers can only be re-homed between connections with the same purpose');
+        }
+        const { rowCount: hostingClaim } = await client.query(
+          `SELECT 1 FROM duplex_usimbox_hosting_claims WHERE connection_id IN ($1,$2) LIMIT 1`,
+          [num.upstream_account_id, input.targetConnectionId]);
+        if (hostingClaim) fail(409, 'HOSTING_CONNECTION_NOT_REHOMABLE', 'USIMBox hosting connections cannot be re-homed through retail stock admin');
+      }
 
       const { rows: [targetShop] } = await client.query<{ id: string }>(
         `SELECT id FROM shops WHERE connection_id=$1 AND site_id=$2 AND status='ACTIVE' LIMIT 1`,
@@ -1378,8 +1458,10 @@ export class OwnlineAdmin {
       await client.query("SELECT set_config('ownline.admin_number_rehome','on',true)");
       await client.query('SAVEPOINT admin_rehome_exec');
       try {
-        await client.query(`UPDATE phone_numbers SET upstream_account_id=$2,source_missing=false WHERE id=$1`,
-          [numberId, input.targetConnectionId]);
+        const keepSale = !this.isDuplex || targetConn.connection_purpose === 'RETAIL_OFFICIAL';
+        await client.query(`UPDATE phone_numbers SET upstream_account_id=$2,source_missing=false,
+          sale_enabled=CASE WHEN $3::boolean THEN sale_enabled ELSE false END WHERE id=$1`,
+          [numberId, input.targetConnectionId, keepSale]);
         if (conflictIssue?.ext_id) {
           await client.query(
             `UPDATE provider_resource_bindings SET external_number_id=$3
@@ -1406,6 +1488,8 @@ export class OwnlineAdmin {
         `UPDATE pc_connection_issues SET resolved_at=now()
           WHERE number_id=$1 AND kind IN ('ACCOUNT_CONFLICT','SOURCE_MISSING') AND resolved_at IS NULL`, [numberId]);
 
+      // Resync only explicit retail accounts; other pools keep their own sync/lifecycle.
+      if (!this.isDuplex || targetConn.connection_purpose === 'RETAIL_OFFICIAL') {
       // Trigger an immediate snapshot sync on the destination account so binding/expiry/quota reconcile immediately.
       const { rowCount: pending } = await client.query(
         `SELECT 1 FROM provider_sync_tasks WHERE provider=$1 AND scope_kind='ACCOUNT'
@@ -1418,6 +1502,7 @@ export class OwnlineAdmin {
           [targetConn.provider, targetConn.id]);
       }
       await client.query('UPDATE upstream_accounts SET next_poll_at=now() WHERE id=$1', [targetConn.id]);
+      }
 
       await writeAudit(client, actorId, 'OWNLINE_NUMBER_REHOME', numberId, input.reason,
         { phoneNumber: num.phone_number, connectionId: num.upstream_account_id },

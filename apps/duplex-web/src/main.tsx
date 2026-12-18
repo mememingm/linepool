@@ -16,7 +16,9 @@ import './design/home.css';
 import { lang } from './lib/i18n';
 import { App } from './App';
 import { captureInvite } from './lib/invite';
+import { captureHostingLink } from '../../ownline-web/src/ownline/hosting/link';
 
+captureHostingLink();
 document.documentElement.lang = lang;
 captureInvite();
 

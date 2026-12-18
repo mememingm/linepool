@@ -60,6 +60,12 @@ const FATAL_PAUSE_CODES = new Set([
   'SELF_SERVICE_ACCOUNT_REQUIRED',
   'TEAM_SUSPENDED',
   'MEMBER_DISABLED',
+  'HOSTING_NOT_ACTIVE',
+  'NATIVE_DATA_PLAN_REQUIRED_FOR_MMS',
+  'NATIVE_PLAN_MMS_UNSUPPORTED',
+  'NATIVE_CAPABILITY_UNKNOWN',
+  'UPSTREAM_SLOT_MMS_UNSUPPORTED',
+  'HOSTING_MMS_UNAVAILABLE',
 ]);
 
 function failureCode(error: unknown): string {
@@ -122,17 +128,41 @@ export class DuplexBatchJobService {
         throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
       }
       const { rows: [lease] } = await client.query<{
-        id: string; phone_number: string; capability_tier: string; active: boolean; source_missing: boolean; resource_status: string;
+        id: string; phone_number: string; capability_tier: string; lease_source: string;
+        active: boolean; source_missing: boolean; resource_status: string;
         team_suspended: boolean; member_disabled: boolean;
+        pc_mms_supported: boolean | null;
+        hosting_active: boolean;
+        hosting_mms_purchased: boolean;
+        hosting_mms_status: string | null;
+        hosting_mms_reason: string | null;
+        hosting_snapshot_stale: boolean;
+        hosting_mms_active: boolean;
       }>(
-        `SELECT l.id,n.phone_number,l.capability_tier,(l.status='ACTIVE' AND l.expires_at>now()) AS active,
-           n.source_missing,n.resource_status,
+        `SELECT l.id,n.phone_number,l.capability_tier,l.lease_source,(l.status='ACTIVE' AND l.expires_at>now()) AS active,
+           n.source_missing,n.resource_status,n.pc_mms_supported,
            (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
-           (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled
+           (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled,
+           (l.lease_source<>'USIMBOX_HOSTING' OR (
+             h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+             AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+           )) AS hosting_active,
+           COALESCE(h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until) > now(), false) AS hosting_mms_purchased,
+           h.native_mms_status AS hosting_mms_status,
+           h.native_mms_reason AS hosting_mms_reason,
+           (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.native_valid_until IS NOT NULL AND h.native_valid_until<=now()) AS hosting_snapshot_stale,
+           (l.lease_source<>'USIMBOX_HOSTING' OR (
+             h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+             AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+             AND h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until)>now()
+             AND h.native_mms_status='SUPPORTED' AND n.pc_mms_supported=true
+             AND (h.native_valid_until IS NULL OR h.native_valid_until>now())
+           )) AS hosting_mms_active
          FROM ownline_leases l
          JOIN phone_numbers n ON n.id=l.number_id
          LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
          LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+         LEFT JOIN duplex_usimbox_hosting_claims h ON h.lease_id=l.id AND l.lease_source='USIMBOX_HOSTING'
          WHERE l.id=$1 AND l.user_id=$2 FOR UPDATE OF l`,
         [leaseId, userId],
       );
@@ -140,10 +170,34 @@ export class DuplexBatchJobService {
       if (lease.team_suspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
       if (lease.member_disabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
       if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
+      if (lease.lease_source === 'USIMBOX_HOSTING' && !lease.hosting_active) {
+        throw new ApiFailure(409, 'HOSTING_NOT_ACTIVE', 'This hosted line is currently inactive or its USIMBox native plan has expired');
+      }
       if (lease.source_missing || lease.resource_status !== 'ONLINE') {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable');
       }
-      if (!includesCapability(lease.capability_tier, requiredCap)) {
+      if (lease.lease_source === 'USIMBOX_HOSTING') {
+        if (hasMms) {
+          if (!lease.hosting_mms_purchased) {
+            throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'Hosted line does not include the MMS add-on');
+          }
+          if (lease.pc_mms_supported !== true) {
+            throw new ApiFailure(409, 'UPSTREAM_SLOT_MMS_UNSUPPORTED', 'This cloud hosting slot does not support MMS');
+          }
+          if (lease.hosting_snapshot_stale || lease.hosting_mms_status === 'UNKNOWN') {
+            throw new ApiFailure(409, 'NATIVE_CAPABILITY_UNKNOWN', 'Unable to verify native MMS eligibility right now; please refresh status');
+          }
+          if (lease.hosting_mms_status !== 'SUPPORTED') {
+            if (lease.hosting_mms_reason === 'US_DATA_EXHAUSTED') {
+              throw new ApiFailure(409, 'NATIVE_DATA_PLAN_REQUIRED_FOR_MMS', 'US local data is exhausted; renew your US data plan on USIMBox to resume MMS');
+            }
+            throw new ApiFailure(409, 'NATIVE_PLAN_MMS_UNSUPPORTED', 'Current USIMBox native plan does not support MMS');
+          }
+          if (!lease.hosting_mms_active) {
+            throw new ApiFailure(409, 'HOSTING_MMS_UNAVAILABLE', 'Hosted MMS is currently unavailable');
+          }
+        }
+      } else if (!includesCapability(lease.capability_tier, requiredCap)) {
         throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number plan does not support this batch send type');
       }
       if (!await this.outbound.sendEnabled(client)) {

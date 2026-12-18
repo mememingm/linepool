@@ -47,6 +47,21 @@ export function ownlineArea(code: string, count: number, metadata?: Record<strin
   return { code, state, city, available: count };
 }
 
+/** OwnLine has no purpose column. A missing Duplex flag must never select Duplex inventory. */
+export function retailPoolSql(isDuplex: boolean, shop = 's', account = 'a') {
+  return isDuplex
+    ? `${shop}.site_id='duplex' AND ${shop}.kind='OFFICIAL' AND ${account}.storefront_id='duplex' AND ${account}.connection_purpose='RETAIL_OFFICIAL'`
+    : `${shop}.site_id='ownline'`;
+}
+
+/** Retail extensions and add-ons must still belong to the selling connection, even on old leases. */
+export function retailLeaseSql(isDuplex: boolean, lease = 'l') {
+  if (!isDuplex) return 'TRUE';
+  return `(${lease}.lease_source='PURCHASE' AND EXISTS (
+    SELECT 1 FROM shops s JOIN upstream_accounts a ON a.id=s.connection_id
+    WHERE s.id=${lease}.shop_id AND a.id=n.upstream_account_id AND ${retailPoolSql(true)}))`;
+}
+
 /**
  * SQL relation for numbers a shop currently sells: the shop's own connection, listed by the agent, online, covered by
  * at least one enabled plan through the PC resource expiry, free, and available. A PC-aligned shop (migration 069)
@@ -54,17 +69,18 @@ export function ownlineArea(code: string, count: number, metadata?: Record<strin
  * `ignoreOwnerLock`, `$2` is a buyer whose own hold is ignored. The site comes from the database marker app.site_id.
  */
 /** `belowListing`: also numbers under the shop's listing minimum (the free trial gives out the last 1-2 days too). */
-export function availableNumbersSql(ignoreOwnerLock = false, belowListing = false, includeDuplexCapabilities = false) {
+export function availableNumbersSql(isDuplex = false, ignoreOwnerLock = false, belowListing = false) {
   const ownLock = ignoreOwnerLock ? 'AND held.user_id<>$2::uuid' : '';
   const listingMinimum = belowListing ? '' : `AND NOT EXISTS (SELECT 1 FROM ownline_shop_term_pricing tp WHERE tp.shop_id=s.id
         AND (n.resource_expires_at IS NULL OR n.resource_expires_at<now()+tp.min_list_days*interval '24 hours'))`;
-  const duplexCols = includeDuplexCapabilities ? ',n.pc_mms_supported,n.pc_voice_supported' : '';
+  const duplexCols = isDuplex ? ',n.pc_mms_supported,n.pc_voice_supported' : '';
   return `SELECT n.id,n.phone_number,n.region_id,n.resource_expires_at,a.provider,n.created_at,n.display_metadata${duplexCols}
     FROM phone_numbers n
     JOIN upstream_accounts a ON a.id=n.upstream_account_id
     JOIN shops s ON s.connection_id=a.id AND s.id=$1::uuid AND s.site_id=current_setting('app.site_id') AND s.status='ACTIVE'
     JOIN ownline_number_listings li ON li.number_id=n.id AND li.shop_id=s.id AND li.listed
     WHERE n.region_id='us' AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
+      AND ${retailPoolSql(isDuplex)}
       AND a.storefront_id=current_setting('app.site_id') AND a.owner_kind='AGENT' AND NOT a.historical_only
       AND a.provider IN ('pingcode','pingcode-mock') AND a.status='ACTIVE' AND a.auth_status='ACTIVE'
       AND a.enabled_capabilities @> ARRAY['NUMBER_LEASE']::text[]
@@ -83,19 +99,19 @@ export function availableNumbersSql(ignoreOwnerLock = false, belowListing = fals
       AND NOT EXISTS (SELECT 1 FROM ownline_number_locks held WHERE held.number_id=n.id AND held.expires_at>clock_timestamp() ${ownLock})`;
 }
 
-export async function availableNumber(client: SqlClient, shopId: string | null, numberId: string, ignoreLockOwnerId?: string) {
+export async function availableNumber(client: SqlClient, shopId: string | null, numberId: string, isDuplex: boolean, ignoreLockOwnerId?: string) {
    if (!shopId) return null;
-   const sql = availableNumbersSql(Boolean(ignoreLockOwnerId));
+   const sql = availableNumbersSql(isDuplex, Boolean(ignoreLockOwnerId));
    const { rows: [row] } = ignoreLockOwnerId
     ? await client.query<OwnlineNumberRow>(`SELECT * FROM (${sql}) available WHERE id=$3`, [shopId, ignoreLockOwnerId, numberId])
     : await client.query<OwnlineNumberRow>(`SELECT * FROM (${sql}) available WHERE id=$2`, [shopId, numberId]);
    return row ?? null;
  }
  
-export async function alternativeNumbers(client: SqlClient, shopId: string | null, area: string, limit = 5) {
+export async function alternativeNumbers(client: SqlClient, shopId: string | null, area: string, isDuplex: boolean, limit = 5) {
   if (!shopId) return [];
   const { rows } = await client.query<{ id: string; phone_number: string }>(
-    `SELECT id,phone_number FROM (${availableNumbersSql()}) available
+    `SELECT id,phone_number FROM (${availableNumbersSql(isDuplex)}) available
       ORDER BY substring(phone_number FROM 3 FOR 3)=$2 DESC,phone_number,id LIMIT $3`, [shopId, area, limit]);
   return rows.map(row => ({ id: row.id, number: row.phone_number }));
 }

@@ -143,6 +143,7 @@ export class OwnlinePcWebhooks {
     const { rows: [row] } = await this.db.query<{ id: string }>(`SELECT a.id FROM upstream_accounts a
       JOIN agents g ON g.id=a.agent_id AND g.user_id=$1 AND g.status='ACTIVE'
       WHERE a.storefront_id=current_setting('app.site_id') AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider='pingcode' AND NOT a.historical_only
+        ${this.environment.siteId === 'duplex' ? "AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING' AND NOT EXISTS (SELECT 1 FROM duplex_usimbox_hosting_claims hc WHERE hc.connection_id=a.id)" : ''}
       ORDER BY a.created_at DESC,a.id LIMIT 1`, [user.id, user.agentId]);
     return row?.id ?? null;
   }

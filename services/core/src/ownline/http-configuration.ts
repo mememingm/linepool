@@ -12,13 +12,19 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
   // PinClode signs timestamp + "." + the exact body bytes; keep them raw for HMAC verification.
   app.use('/api/ownline/webhooks/pingcode', raw({ type: () => true, limit: '64kb' }));
   app.use('/api/ownline/webhooks/pingcode-app', raw({ type: () => true, limit: '64kb' }));
+  // USIMBox -> NoonPing internal bridge routes sign timestamp + ".POST." + path + "." + exact body bytes.
+  app.use('/api/internal/hosting/sync-plan', raw({ type: () => true, limit: '32kb' }));
+  app.use('/api/internal/hosting/revoke-request', raw({ type: () => true, limit: '32kb' }));
+  app.use('/api/internal/hosting/revoke-cancel', raw({ type: () => true, limit: '32kb' }));
   // Outbound MMS image/media base64 upload (capped at 5MB binary ~= 7MB base64); other routes stay on default JSON limit.
   const mmsUploadJson = json({ limit: '8mb' });
   app.use('/api/duplex/leases', (req: Request, res: Response, next: NextFunction) =>
     (req.method === 'POST' && req.path.endsWith('/mms-media') ? mmsUploadJson(req, res, next) : next()));
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
-    '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true, '/api/duplex/telegram/webhook': true,
+    '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,
+    '/api/duplex/telegram/webhook': true, '/api/internal/hosting/sync-plan': true,
+    '/api/internal/hosting/revoke-request': true, '/api/internal/hosting/revoke-cancel': true,
   };
   const routeHost: RequestHandler = (request, response, next) => {
     void scopes.resolve(normalizeHost(request.hostname)).then(scope => {
@@ -51,7 +57,10 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
     if (!origin) { callback(null, options(false)); return; }
     const path = (request.originalUrl ?? request.url).split('?')[0]!.replace(/\/+$/, '');
     if (path === '/api/ownline/recharge/notify' || path === '/api/ownline/recharge/epusdt/notify'
-      || path === '/api/ownline/recharge/stripe/webhook') { callback(null, options(false)); return; }
+      || path === '/api/ownline/recharge/stripe/webhook' || path === '/api/internal/hosting/sync-plan'
+      || path === '/api/internal/hosting/revoke-request' || path === '/api/internal/hosting/revoke-cancel') {
+      callback(null, options(false)); return;
+    }
     void scopes.resolve(normalizeHost(request.hostname)).then(scope => {
       const allowed = (scope.kind === 'OFFICIAL' || scope.kind === 'SHOP') && origin === scopes.originFor(scope.host);
       callback(null, options(allowed ? origin : false));

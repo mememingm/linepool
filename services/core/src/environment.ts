@@ -61,6 +61,21 @@ function isHttpsUrl(value: string | undefined): boolean {
   catch { return false; }
 }
 
+function isSafePublicHttpsOrigin(value: string | undefined): boolean {
+  if (!value?.trim()) return false;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return false;
+    const host = url.hostname.toLowerCase();
+    if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (/^(127\.|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.)/.test(host)) return false;
+    if (host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Lease-family production uses the existing OWNLINE_* configuration keys on each independent deployment. */
 function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: NodeJS.ProcessEnv): string[] {
   const errors: string[] = [];
@@ -111,6 +126,20 @@ function validateOwnlineDeployment(values: DeploymentValidationValues, rawEnv: N
     }
     if (rawEnv.COPILOT_FALLBACK_BASE_URL?.trim() && !isHttpsUrl(rawEnv.COPILOT_FALLBACK_BASE_URL.trim())) {
       errors.push('COPILOT_FALLBACK_BASE_URL must be an HTTPS URL');
+    }
+  }
+  if (values.SITE_ID === 'duplex' && String(rawEnv.USIMBOX_HOSTING_ENABLED ?? '').trim() === 'true') {
+    if (String(rawEnv.USIMBOX_HOSTING_MODE ?? '').trim() !== 'real') {
+      errors.push('USIMBOX_HOSTING_MODE must be "real" when USIMBOX_HOSTING_ENABLED=true in production');
+    }
+    if (!isSafePublicHttpsOrigin(rawEnv.USIMBOX_BRIDGE_BASE_URL)) {
+      errors.push('USIMBOX_BRIDGE_BASE_URL must be a public HTTPS URL without credentials, query, or fragment');
+    }
+    if ((rawEnv.USIMBOX_BRIDGE_SECRET?.trim() ?? '').length < 32) {
+      errors.push('USIMBOX_BRIDGE_SECRET must be at least 32 characters in production');
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawEnv.USIMBOX_HOSTING_CONNECTION_ID?.trim() ?? '')) {
+      errors.push('USIMBOX_HOSTING_CONNECTION_ID must be set to a dedicated non-retail PinClode connection UUID in production');
     }
   }
   return errors;
@@ -320,6 +349,18 @@ const schema = z.object({
   COPILOT_FALLBACK_MODEL: z.string().trim().max(120).optional(),
   AUTOPILOT_LLM_CONCURRENCY: z.coerce.number().int().min(1).max(24).default(6),
   AUTOPILOT_WORKER_ENABLED: z.enum(['true', 'false']).default('true').transform(v => v === 'true'),
+  // USIMBox -> NoonPing -> PinClode cloud hosting bridge (only active on SITE_ID=duplex; off by default).
+  USIMBOX_HOSTING_ENABLED: z.enum(['true', 'false']).default('false').transform(v => v === 'true'),
+  USIMBOX_HOSTING_MODE: z.enum(['mock', 'real']).default('mock'),
+  USIMBOX_BRIDGE_BASE_URL: z.union([z.literal(''), z.string().trim().url()]).optional(),
+  USIMBOX_BRIDGE_SECRET: z.string().trim().max(512).default(''),
+  USIMBOX_CLAIM_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(1800).default(600),
+  // No quote or wallet reservation until the store has set its 30-day price and retention period.
+  USIMBOX_HOSTING_PRICE_POINTS: z.coerce.number().int().positive().max(2147483647).optional(),
+  USIMBOX_HOSTING_MMS_PRICE_POINTS: z.coerce.number().int().positive().max(2147483647).optional(),
+  USIMBOX_HOSTING_VOICE_PRICE_POINTS: z.coerce.number().int().positive().max(2147483647).optional(),
+  USIMBOX_HOSTING_HOLD_DAYS: z.coerce.number().int().min(0).max(365).optional(),
+  USIMBOX_HOSTING_CONNECTION_ID: z.union([z.literal(''), z.string().trim().uuid()]).optional(),
   // Optional display/validation configuration only; it never enables a payment provider.
   RECHARGE_RULES: z.string().optional().transform((value, context) => {
     if (!value?.trim()) return null;

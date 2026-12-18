@@ -31,11 +31,11 @@ export class OwnlineCatalog {
   async summary(shopId: string | null): Promise<OwnlineCatalogSummary> {
     if (!shopId) return { countries: [{ id: 'us', name: 'United States', available: 0 }], plans: [], minPoints: null };
     const [stock, planRows] = await Promise.all([
-      this.db.query<CountRow>(`SELECT count(*)::int AS available FROM (${availableNumbersSql()}) available`, [shopId]),
+      this.db.query<CountRow>(`SELECT count(*)::int AS available FROM (${availableNumbersSql(this.isDuplex)}) available`, [shopId]),
       this.db.query<{ days: number; points_price: number }>(`SELECT p.days,p.points_price FROM ownline_shop_plans p
         JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
         WHERE p.shop_id=$1 AND p.active AND EXISTS (
-          SELECT 1 FROM (${availableNumbersSql()}) available
+          SELECT 1 FROM (${availableNumbersSql(this.isDuplex)}) available
           WHERE available.resource_expires_at IS NULL OR available.resource_expires_at>now())
         ORDER BY d.sort_order,p.days`, [shopId]),
     ]);
@@ -63,7 +63,7 @@ export class OwnlineCatalog {
     const filterMms = this.isDuplex && Boolean(mmsOnly);
     const { rows } = await this.db.query<{ days: number; available: number }>(`SELECT
         floor(extract(epoch FROM available.resource_expires_at-now())/86400)::int AS days,count(*)::int AS available
-      FROM (${availableNumbersSql(false, false, filterMms)}) available
+      FROM (${availableNumbersSql(this.isDuplex)}) available
       WHERE available.resource_expires_at IS NOT NULL AND ($2::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$2)
         ${filterMms ? 'AND available.pc_mms_supported IS TRUE' : ''}
       GROUP BY 1`, [shopId, area ?? null]);
@@ -83,7 +83,7 @@ export class OwnlineCatalog {
   async pick(shopId: string | null, input: OwnlinePickInput): Promise<{ numberId: string }> {
     if (!shopId) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'No numbers are on sale');
     const filterMms = this.isDuplex && Boolean(input.mmsOnly);
-    const { rows } = await this.db.query<{ id: string }>(`SELECT available.id FROM (${availableNumbersSql(false, false, filterMms)}) available
+    const { rows } = await this.db.query<{ id: string }>(`SELECT available.id FROM (${availableNumbersSql(this.isDuplex)}) available
       WHERE available.resource_expires_at IS NOT NULL
         AND floor(extract(epoch FROM available.resource_expires_at-now())/86400) BETWEEN $2 AND $3
         AND ($4::text IS NULL OR substring(available.phone_number FROM 3 FOR 3)=$4)
@@ -101,7 +101,7 @@ export class OwnlineCatalog {
     if (!shopId) return { country: 'us', areas: [] };
     const { rows } = await this.db.query<AreaRow>(`SELECT substring(phone_number FROM 3 FOR 3) AS code,count(*)::int AS available,
         min(NULLIF(display_metadata->>'state','')) AS state,min(NULLIF(display_metadata->>'city','')) AS city
-      FROM (${availableNumbersSql()}) available GROUP BY substring(phone_number FROM 3 FOR 3)
+      FROM (${availableNumbersSql(this.isDuplex)}) available GROUP BY substring(phone_number FROM 3 FOR 3)
       ORDER BY code`, [shopId]);
     return { country: 'us', areas: rows.map(row => formatArea(row.code, row.available, row.state, row.city)) };
   }
@@ -115,7 +115,7 @@ export class OwnlineCatalog {
     if (!shopId) return { items: [], nextCursor: null };
     const filterMms = this.isDuplex && Boolean(input.mmsOnly);
     const { rows } = await this.db.query<OwnlineNumberRow & { plan_days: number[] }>(`SELECT available.*,eligible.days AS plan_days
-      FROM (${availableNumbersSql(false, false, this.isDuplex)}) available
+      FROM (${availableNumbersSql(this.isDuplex)}) available
       CROSS JOIN LATERAL (
         SELECT array_agg(p.days ORDER BY d.sort_order,p.days) AS days
         FROM ownline_shop_plans p JOIN ownline_plan_durations d ON d.days=p.days AND d.enabled
@@ -150,7 +150,7 @@ export class OwnlineCatalog {
   async numberOffer(shopId: string | null, numberId: string): Promise<OwnlineNumberOffer> {
     if (!shopId) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
     const { rows: [row] } = await this.db.query<OwnlineNumberRow>(
-      `SELECT * FROM (${availableNumbersSql(false, false, this.isDuplex)}) available WHERE id=$2`, [shopId, numberId]);
+      `SELECT * FROM (${availableNumbersSql(this.isDuplex)}) available WHERE id=$2`, [shopId, numberId]);
     if (!row) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
     const [plans, quota] = await Promise.all([
       offerPlans(this.db, shopId, row.id),

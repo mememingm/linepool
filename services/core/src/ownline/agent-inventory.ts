@@ -27,7 +27,7 @@ type NumberRow = {
   open_issue_count: number; has_conflict: boolean; sip_revoke_pending: boolean;
   pc_mms_supported: boolean | null; pc_voice_supported: boolean | null;
   entitlement_tier: DuplexCapabilityCode | null; entitlement_expires_at: Date | null;
-  lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
+  lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING' | null;
   assigned_user_id: string | null; assigned_email: string | null;
   assigned_display_name: string | null; assigned_label: string | null;
 };
@@ -200,6 +200,7 @@ function mapNumber(row: NumberRow, isDuplex: boolean) {
 export class OwnlineAgentInventory {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
+
   private async lockConnection(client: Pick<PoolClient, 'query'>, user: AgentIdentity): Promise<ConnectionInfo> {
     if (user.authKind !== 'PINCLODE' || !user.agentId) {
       throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'A trusted PinClode agent login is required');
@@ -210,7 +211,8 @@ export class OwnlineAgentInventory {
       JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
         AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
       WHERE a.storefront_id=$4 AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
-        AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1
+        AND NOT a.historical_only${this.environment.siteId === 'duplex' ? " AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING' AND NOT EXISTS (SELECT 1 FROM duplex_usimbox_hosting_claims hc WHERE hc.connection_id=a.id)" : ''}
+        ORDER BY a.created_at DESC,a.id LIMIT 1
       FOR SHARE OF a,g,u,i`, [user.id, user.agentId, this.environment.pcProvider, this.environment.siteId]);
     if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted PinClode agent account first');
     return connection;
@@ -376,7 +378,10 @@ export class OwnlineAgentInventory {
       const { rows: [connection] } = await client.query<{ id: string; provider: string }>(`SELECT a.id,a.provider FROM upstream_accounts a
         JOIN agents g ON g.id=a.agent_id AND g.user_id=$1 AND g.status='ACTIVE'
         WHERE a.storefront_id=current_setting('app.site_id') AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3 AND a.status='ACTIVE'
-          AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1 FOR UPDATE OF a`,
+          AND NOT a.historical_only${this.environment.siteId === 'duplex'
+            ? " AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING' AND NOT EXISTS (SELECT 1 FROM duplex_usimbox_hosting_claims hc WHERE hc.connection_id=a.id)"
+            : ''}
+          ORDER BY a.created_at DESC,a.id LIMIT 1 FOR UPDATE OF a`,
       [user.id, user.agentId, this.environment.pcProvider]);
       if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted PinClode agent account first');
       // One queued sync per connection is enough; a repeat click just reports that it is already on its way.

@@ -6,7 +6,7 @@ import type { User } from '@linepool/contracts';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
-import { shopHasPlanSql, type SqlClient } from './commerce-common.js';
+import { retailPoolSql, shopHasPlanSql, type SqlClient } from './commerce-common.js';
 import { OwnlineScopes, RESERVED_SHOP_LABELS, normalizeHost, type OwnlineScope } from './scope.js';
 
 const areaLocations: Record<string, { state: string; city: string }> = {
@@ -18,7 +18,7 @@ const areaLocations: Record<string, { state: string; city: string }> = {
   '702': { state: 'NV', city: 'Las Vegas' },
 };
 
-function availableShopNumbers(sitePosition = 4) {
+function availableShopNumbers(isDuplex: boolean, sitePosition = 4) {
   const site = `$${sitePosition}`;
   return /* sql */ `
   WITH available_numbers AS (
@@ -32,6 +32,7 @@ function availableShopNumbers(sitePosition = 4) {
     JOIN phone_numbers n ON n.upstream_account_id=a.id
     JOIN ownline_number_listings listing ON listing.number_id=n.id AND listing.shop_id=sh.id AND listing.listed
     WHERE sh.site_id=${site} AND sh.status='ACTIVE'
+      AND ${retailPoolSql(isDuplex, 'sh')}
       AND i.application_id=$2 AND i.issuer=$3
       AND g.status='ACTIVE' AND u.role='USER' AND u.auth_kind='PINCLODE' AND u.account_status='ACTIVE'
       AND a.provider=$1 AND NOT a.historical_only AND a.status='ACTIVE' AND a.auth_status='ACTIVE'
@@ -113,7 +114,7 @@ export class OwnlineShops {
   }
 
   private async adminShopById(id: string, client?: PoolClient) {
-    const sql = `${availableShopNumbers()}
+    const sql = `${availableShopNumbers(this.environment.siteId === 'duplex')}
       SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
         COALESCE(counts.available,0)::int AS available, sh.created_at,
         (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
@@ -132,7 +133,7 @@ export class OwnlineShops {
     const provider = this.shopProvider;
     const values = [provider, this.environment.values.PC_APPLICATION_ID, this.environment.values.PC_ISSUER];
     const [shops, agents] = await Promise.all([
-      this.db.query<AdminShopRow>(`${availableShopNumbers()}
+      this.db.query<AdminShopRow>(`${availableShopNumbers(this.environment.siteId === 'duplex')}
         SELECT sh.id, profile.slug, sh.kind, sh.status, g.name AS agent, profile.name,
           COALESCE(counts.available,0)::int AS available, sh.created_at,
           (SELECT d.hostname FROM ownline_shop_domains d WHERE d.shop_id=sh.id AND d.status='ACTIVE' AND d.is_primary) AS primary_host
@@ -440,7 +441,7 @@ export class OwnlineShops {
 
   async publicShowcase(slug: string, shopId: string | null) {
     if (!shopId) throw new ApiFailure(404, 'SHOP_NOT_FOUND', 'Shop not found');
-    const sql = `${availableShopNumbers(6)}
+    const sql = `${availableShopNumbers(this.environment.siteId === 'duplex', 6)}
       SELECT p.name,p.intro,p.contact,p.footer,p.theme,p.brand_color,p.logo_asset_id,p.favicon_asset_id,
         COALESCE(json_agg(json_build_object('code',areas.area_code,'available',areas.available) ORDER BY areas.area_code)
           FILTER (WHERE areas.area_code IS NOT NULL),'[]'::json) AS areas,

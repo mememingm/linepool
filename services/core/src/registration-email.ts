@@ -64,7 +64,7 @@ function networkPrefix(rawIp: string | undefined): string | null {
   return octets.length === 4 ? octets.slice(0, 3).join('.') : clean;
 }
 
-export type EmailCodePurpose = 'register' | 'signin';
+export type EmailCodePurpose = 'register' | 'signin' | 'hosting';
 
 type Pending = { hash: Buffer; expiresAt: number; attempts: number; sentAt: number[] };
 
@@ -174,7 +174,8 @@ export class RegistrationEmail {
       this.globalSentAt = [...globalRecent, now];
     }
     const name = await this.siteName(scope).catch(() => this.environment.brandName);
-    const subject = purpose === 'signin' ? `${code} 是你的 ${name} 登录验证码` : `${code} 是你的 ${name} 注册验证码`;
+    const action = purpose === 'hosting' ? '托管认领' : purpose === 'signin' ? '登录' : '注册';
+    const subject = `${code} 是你的 ${name} ${action}验证码`;
     try {
       if (this.tencentSes) {
         await this.tencentSes.sendVerificationCode({ to: email, siteName: name, subject, code });
@@ -182,7 +183,7 @@ export class RegistrationEmail {
         const result = await this.transporter!.sendMail({
           from: { name, address: this.environment.values.SMTP_FROM }, to: email,
           subject,
-          text: [purpose === 'signin' ? `你正在用邮箱登录 ${name}（新邮箱会自动开通账户）。` : `你正在注册 ${name}。`, '', `验证码：${code}`,
+          text: [purpose === 'hosting' ? `你正在 ${name} 确认托管 USIMBox 线路。` : purpose === 'signin' ? `你正在用邮箱登录 ${name}（新邮箱会自动开通账户）。` : `你正在注册 ${name}。`, '', `验证码：${code}`,
             '10 分钟内有效。如果不是你本人操作，请忽略这封邮件。'].join('\n'),
           html: registrationHtml(name, code, purpose),
         });
@@ -220,7 +221,7 @@ export class RegistrationEmail {
   /** Throws unless `code` is the live code for this email; does not consume it (see `consume`). */
   check(email: string, code: string | undefined, scope?: UserShopScope, purpose: EmailCodePurpose = 'register') {
     if (!this.required) {
-      if (purpose === 'signin') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
+      if (purpose !== 'register') throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
       return;
     }
     if (!code) throw new ApiFailure(400, 'EMAIL_CODE_REQUIRED', 'Enter the code sent to your email');
@@ -238,19 +239,50 @@ export class RegistrationEmail {
     const entry = this.pending.get(this.key(email, scope, purpose));
     if (entry) entry.expiresAt = 0;
   }
+
+  /** Best-effort transactional notification email (revocation notices, etc.); never throws or touches OTP rate limits. */
+  async sendHostingNotification(to: string, subject: string, text: string): Promise<void> {
+    const email = to.trim().toLowerCase();
+    if (!email || email.endsWith('@guest.ownline.invalid') || email.endsWith('@guest.duplex.invalid')) return;
+    if (!this.tencentSes && !this.transporter) return;
+    try {
+      const name = await this.siteName().catch(() => this.environment.brandName);
+      if (this.transporter) {
+        const esc = (v: string) => v.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+        await this.transporter.sendMail({
+          from: { name, address: this.environment.values.SMTP_FROM },
+          to: email,
+          subject,
+          text,
+          html: `<div style="font-family:-apple-system,'PingFang SC',Arial,sans-serif;max-width:520px;margin:20px auto;padding:24px;border:1px solid #e2e1dc;background:#fff"><h2 style="margin:0 0 12px;font-size:17px;color:#111">${esc(subject)}</h2><p style="margin:0;font-size:14px;line-height:1.65;color:#333">${esc(text)}</p></div>`,
+        });
+      } else if (this.tencentSes?.forwardTemplateId) {
+        const safeDetail = text.replace(/https?:\/\/\S+/gi, '[请在官网查看]').replace(/\s+/g, ' ').trim().slice(0, 160);
+        await this.tencentSes.sendTemplate({
+          to: email,
+          siteName: name,
+          subject,
+          templateId: this.tencentSes.forwardTemplateId,
+          templateData: { detail: safeDetail },
+        });
+      }
+    } catch (error) {
+      this.logger.warn({ message: 'Best-effort hosting notification email skipped', ...safeErrorDetails(error) });
+    }
+  }
 }
 
 function registrationHtml(name: string, code: string, purpose: EmailCodePurpose = 'register') {
-  const signin = purpose === 'signin';
+  const action = purpose === 'hosting' ? '托管认领' : purpose === 'signin' ? '登录' : '注册';
   const esc = (text: string) => text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body style="margin:0;padding:0;background:#f0efeb">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f0efeb"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#fff;border:1px solid #e2e1dc">
-<tr><td style="padding:22px 24px 4px;font-size:13px;color:#6b6b6b">${esc(name)} · ${signin ? '登录验证' : '注册验证'}</td></tr>
+<tr><td style="padding:22px 24px 4px;font-size:13px;color:#6b6b6b">${esc(name)} · ${action}验证</td></tr>
 <tr><td style="padding:4px 24px 22px;font-family:-apple-system,'PingFang SC','Microsoft YaHei',Arial,sans-serif">
-<div style="font-size:16px;font-weight:700;color:#111">${signin ? '你的登录验证码' : '你的注册验证码'}</div>
+<div style="font-size:16px;font-weight:700;color:#111">你的${action}验证码</div>
 <div style="margin:6px 0 14px;font:700 34px/1.2 Consolas,'Courier New',monospace;letter-spacing:6px;color:#111">${esc(code)}</div>
-<p style="margin:0;font-size:14px;line-height:1.6;color:#444">${signin ? '把验证码填回页面即可登录，新邮箱会自动开通账户。' : '把验证码填回注册页面即可完成注册。'}10 分钟内有效。</p></td></tr>
+<p style="margin:0;font-size:14px;line-height:1.6;color:#444">${purpose === 'hosting' ? '仅用于本人认领 USIMBox 线路，请勿转发。' : purpose === 'signin' ? '把验证码填回页面即可登录，新邮箱会自动开通账户。' : '把验证码填回注册页面即可完成注册。'}10 分钟内有效。</p></td></tr>
 <tr><td style="padding:14px 24px;border-top:1px solid #eee;font-size:12px;line-height:1.6;color:#8a8a8a">如果不是你本人操作，请忽略这封邮件，不会创建任何账户。</td></tr>
 </table></td></tr></table></body></html>`;
 }

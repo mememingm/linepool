@@ -81,6 +81,7 @@ export const pcSessionSchema = z.object({
 export const pcAuthStartInputSchema = z.strictObject({
   purpose: z.enum(['AGENT_LOGIN', 'ADMIN_LOGIN', 'REAUTHORIZE', 'SELF_SERVICE']),
   returnTo: z.enum(['/admin', '/agent']).optional(),
+  connectionId: uuidSchema.optional(),
 });
 export const pcAuthStartSchema = z.object({ authorizeUrl: z.string().url() });
 /** Admin-only: clear the scan cursor while keeping the completed time boundary. */

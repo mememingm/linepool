@@ -9,6 +9,10 @@ import App from './app/App';
 import { normalizeAddress } from './app/router';
 import './app/site.css';
 import { captureInvite } from './ownline/invite';
+import { IS_DUPLEX } from './ownline/brand';
+import { captureHostingLink } from './ownline/hosting/link';
+
+if (IS_DUPLEX) captureHostingLink();
 
 // Remember ?invite=CODE on any landing page so registration can bind the inviter.
 captureInvite();

@@ -4,8 +4,8 @@ import type { DuplexCapabilityCode, OwnlineHoldOptions, OwnlineLease, OwnlineLea
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
-import { plansForNumber, shopHasPlanSql } from './commerce-common.js';
-import { capabilityOffers, leaseCapability } from '../duplex/capabilities.js';
+import { plansForNumber, retailLeaseSql, shopHasPlanSql } from './commerce-common.js';
+import { capabilityOffers, includesCapability, leaseCapability } from '../duplex/capabilities.js';
 
 type LeaseRow = {
   id: string; user_id: string; number_id: string; phone_number: string; provider: string; status: OwnlineLease['status'];
@@ -14,8 +14,11 @@ type LeaseRow = {
   quota_state: OwnlineQuota['state'] | null; quota_total: number | null; quota_remaining: number | null;
   quota_checked_at: Date | null; quota_source: OwnlineQuota['source'] | null;
   capability_tier?: DuplexCapabilityCode | null;
+  lease_source?: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING' | null;
   pc_mms_supported?: boolean | null;
   pc_voice_supported?: boolean | null;
+  hosting_mms_active?: boolean | null;
+  hosting_voice_active?: boolean | null;
 };
 
 function leaseUpstreamHealth(row: Pick<LeaseRow, 'source_missing' | 'resource_status' | 'resource_expires_at'>): OwnlineUpstreamHealth {
@@ -40,17 +43,28 @@ function quotaFromLeaseRow(row: LeaseRow): OwnlineQuota {
 
 const leaseFields = (includeCapability: boolean) => `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
   n.source_missing,n.resource_status,n.resource_expires_at,
-  CASE WHEN l.status='RELEASED' OR l.hold_until<=now() THEN 'RELEASED'
+  CASE WHEN l.status='RELEASED' OR (l.hold_until<=now() ${includeCapability ? "AND l.lease_source<>'USIMBOX_HOSTING'" : ''}) THEN 'RELEASED'
     WHEN l.status='HELD' OR l.expires_at<=now() THEN 'HELD' ELSE 'ACTIVE' END AS status,
   l.started_at,l.expires_at,l.hold_until,
-  ${includeCapability ? 'l.capability_tier,n.pc_mms_supported,n.pc_voice_supported,' : ''}
-  ${shopHasPlanSql('l.shop_id')} AS plan_available,
+  ${includeCapability ? `l.capability_tier,l.lease_source,n.pc_mms_supported,n.pc_voice_supported,
+  (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+    AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+    AND h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until)>now()
+    AND h.native_mms_status='SUPPORTED' AND n.pc_mms_supported=true
+    AND (h.native_valid_until IS NULL OR h.native_valid_until>now())) AS hosting_mms_active,
+  (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+    AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+    AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
+    AND h.native_voice_status='SUPPORTED' AND n.pc_voice_supported=true
+    AND (h.native_valid_until IS NULL OR h.native_valid_until>now())) AS hosting_voice_active,` : ''}
+  (${retailLeaseSql(includeCapability)} AND ${shopHasPlanSql('l.shop_id')}) AS plan_available,
   q.state AS quota_state,q.total AS quota_total,q.remaining AS quota_remaining,
   q.checked_at AS quota_checked_at,q.source AS quota_source,
   COALESCE(mc.unread,0) AS unread,COALESCE(mc.message_count,0) AS message_count
   FROM ownline_leases l
   JOIN phone_numbers n ON n.id=l.number_id
   JOIN upstream_accounts a ON a.id=n.upstream_account_id
+  ${includeCapability ? "LEFT JOIN duplex_usimbox_hosting_claims h ON h.lease_id=l.id AND l.lease_source='USIMBOX_HOSTING'" : ''}
   LEFT JOIN ownline_quota_snapshots q ON q.number_id=l.number_id
   LEFT JOIN LATERAL (
     SELECT count(*)::int AS message_count,
@@ -84,9 +98,19 @@ export class OwnlineLeases {
       resourceStatus: row.resource_status,
       // ownline_leases.capability_tier & pc_*_supported exist only in the Duplex database (migrations 077/094).
       ...(this.environment.siteId === 'duplex' ? {
+        leaseSource: row.lease_source ?? 'PURCHASE',
         capability: row.capability_tier ?? 'RECEIVE',
         mmsSupported: row.pc_mms_supported ?? null,
         voiceSupported: row.pc_voice_supported ?? null,
+        mmsEnabled: row.lease_source === 'USIMBOX_HOSTING'
+          ? Boolean(row.hosting_mms_active)
+          : includesCapability(row.capability_tier ?? 'RECEIVE', 'MMS'),
+        mmsAudioEnabled: row.lease_source === 'USIMBOX_HOSTING'
+          ? Boolean(row.hosting_mms_active)
+          : includesCapability(row.capability_tier ?? 'RECEIVE', 'MMS_VOICE'),
+        voiceEnabled: row.lease_source === 'USIMBOX_HOSTING'
+          ? Boolean(row.hosting_voice_active)
+          : includesCapability(row.capability_tier ?? 'RECEIVE', 'VOICE'),
       } : {}),
     };
   }
@@ -107,9 +131,9 @@ export class OwnlineLeases {
     return this.db.transaction(async client => {
       const { rows: [lease] } = await client.query<LeaseRow>(`SELECT ${leaseFields(isDuplex)} WHERE l.id=$1 AND l.user_id=$2`, [leaseId, userId]);
       const { rows: periods } = await client.query<{ order_no: string; days: number; starts_at: Date; ends_at: Date }>(
-        `SELECT COALESCE(o.order_number,'TEAM-ASSIGN') AS order_no,period.days,period.starts_at,period.ends_at
+        `SELECT COALESCE(o.order_number, CASE WHEN $2::text = 'USIMBOX_HOSTING' THEN 'USIMBOX-HOSTING' ELSE 'TEAM-ASSIGN' END) AS order_no,period.days,period.starts_at,period.ends_at
           FROM ownline_lease_periods period LEFT JOIN orders o ON o.id=period.order_id
-          WHERE period.lease_id=$1 ORDER BY period.starts_at,period.id`, [leaseId]);
+          WHERE period.lease_id=$1 ORDER BY period.starts_at,period.id`, [leaseId, lease?.lease_source ?? null]);
       const { rows: packs } = await client.query<{ id: string; order_no: string; size: 100 | 300 | 500; status: 'PENDING' | 'APPLIED' | 'FAILED'; created_at: Date }>(
         `SELECT pack.id,o.order_number AS order_no,pack.size,pack.status,pack.created_at
           FROM ownline_sms_packs pack JOIN orders o ON o.id=pack.order_id
@@ -133,11 +157,13 @@ export class OwnlineLeases {
   /** Hold extensions add to hold_until and never create or lengthen a paid lease period. */
   async holdOptions(userId: string, leaseId: string): Promise<OwnlineHoldOptions> {
     const maxDays = this.environment.values.OWNLINE_HOLD_MAX_DAYS;
-    const { rows: [lease] } = await this.db.query<{ id: string; status: string; hold_until: Date; source_missing: boolean; resource_status: string }>(
-      `SELECT l.id,l.status,l.hold_until,n.source_missing,n.resource_status
+    const isDuplex = this.environment.siteId === 'duplex';
+    const { rows: [lease] } = await this.db.query<{ id: string; status: string; hold_until: Date; source_missing: boolean; resource_status: string; retail: boolean }>(
+      `SELECT l.id,l.status,l.hold_until,n.source_missing,n.resource_status,${retailLeaseSql(isDuplex)} AS retail
         FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id WHERE l.id=$1 AND l.user_id=$2`, [leaseId, userId]);
     if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
-    if (!['ACTIVE', 'HELD'].includes(lease.status) || lease.hold_until <= new Date() || lease.source_missing || lease.resource_status !== 'ONLINE') {
+    if (!lease.retail
+      || !['ACTIVE', 'HELD'].includes(lease.status) || lease.hold_until <= new Date() || lease.source_missing || lease.resource_status !== 'ONLINE') {
       return { available: false, options: [], maxDays };
     }
     const { rows } = await this.db.query<{ days: number; points_price: number; version: number; new_hold_until: Date }>(
@@ -154,12 +180,14 @@ export class OwnlineLeases {
 
   /** Renewals continue to skip PC resource expiry coverage; the new rent quote filters by term coverage. */
   async renewalOptions(userId: string, leaseId: string): Promise<OwnlineRenewalOptions> {
+    const isDuplex = this.environment.siteId === 'duplex';
     const { rows: [lease] } = await this.db.query<{ id: string; number_id: string; expires_at: Date; hold_until: Date; status: string; shop_id: string;
-      source_missing: boolean; resource_status: string }>(
-      `SELECT l.id,l.number_id,l.expires_at,l.hold_until,l.status,l.shop_id,n.source_missing,n.resource_status
+      source_missing: boolean; resource_status: string; retail: boolean }>(
+      `SELECT l.id,l.number_id,l.expires_at,l.hold_until,l.status,l.shop_id,n.source_missing,n.resource_status,${retailLeaseSql(isDuplex)} AS retail
         FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id WHERE l.id=$1 AND l.user_id=$2`, [leaseId, userId]);
     if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
-    if (lease.status === 'RELEASED' || lease.hold_until <= new Date() || lease.source_missing || lease.resource_status !== 'ONLINE') {
+    if (!lease.retail
+      || lease.status === 'RELEASED' || lease.hold_until <= new Date() || lease.source_missing || lease.resource_status !== 'ONLINE') {
       return { renewable: false, options: [] };
     }
     const { rows: [bounds] } = await this.db.query<{ starts_at: Date }>(

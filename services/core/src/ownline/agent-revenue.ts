@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Injectable, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Injectable, Optional, Put, Query, Req, UseGuards } from '@nestjs/common';
 import {
   ownlineAgentRevenueQuerySchema, ownlineTermPricingInputSchema,
   type OwnlineAgentRevenue, type OwnlineTermPricing, type OwnlineTermPricingInput,
@@ -7,6 +7,7 @@ import type { User } from '@linepool/contracts';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
 import { SHOP_TIME_ZONE } from '../day-boundary.js';
+import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { availableNumbersSql } from './commerce-common.js';
 import { OwnlineShops } from './shops.js';
@@ -32,7 +33,8 @@ const shopOrdersSql = `SELECT o.id,o.operation_kind AS kind,o.created_at,o.numbe
 
 @Injectable()
 export class OwnlineAgentRevenueService {
-  constructor(private readonly db: Database, private readonly shops: OwnlineShops) {}
+  constructor(private readonly db: Database, private readonly shops: OwnlineShops,
+    @Optional() private readonly environment?: Environment) {}
 
   async revenue(user: User, days: number): Promise<OwnlineAgentRevenue> {
     const shop = await this.shops.requireAgentShop(user);
@@ -88,7 +90,7 @@ export class OwnlineAgentRevenueService {
     if (!pricing) return { pricing: null };
     const { rows: [counts] } = await this.db.query<{ listed: number; sellable: number }>(
       `SELECT (SELECT count(*)::int FROM ownline_number_listings WHERE shop_id=$1 AND listed) AS listed,
-        (SELECT count(*)::int FROM (${availableNumbersSql()}) available) AS sellable`, [shop.shopId]);
+        (SELECT count(*)::int FROM (${availableNumbersSql(this.environment?.siteId === 'duplex')}) available) AS sellable`, [shop.shopId]);
     return { pricing: { minListDays: pricing.minListDays, poolSize: pricing.poolSize, version: pricing.version,
       tiers: tierRanges(pricing), listed: counts?.listed ?? 0, sellable: counts?.sellable ?? 0 } };
   }
@@ -119,8 +121,8 @@ export class OwnlineAgentRevenueService {
         JSON.stringify({ minListDays: input.minListDays, poolSize: input.poolSize, tiers })]);
       const after = await loadTermPricing(client, shop.shopId);
       const { rows: [sellable] } = await client.query<{ count: number }>(
-        `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [shop.shopId]);
-      if (after) await refillPool(client, after, sellable?.count ?? 0);
+        `SELECT count(*)::int AS count FROM (${availableNumbersSql(this.environment?.siteId === 'duplex')}) available`, [shop.shopId]);
+      if (after) await refillPool(client, after, sellable?.count ?? 0, this.environment?.siteId === 'duplex');
     });
     return this.termPricing(user);
   }

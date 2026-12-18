@@ -71,7 +71,7 @@ export class OwnlineShopPlans {
   async setOfficialTermPricing(actorId: string, expectedShopId: string | undefined, input: OwnlineTermPricingInput) {
     return this.db.transaction(async client => {
       const shopId = await this.shops.requireOfficialShop(expectedShopId, client);
-      await saveOfficialTermPricing(client, actorId, shopId, input);
+      await saveOfficialTermPricing(client, actorId, shopId, input, this.environment.siteId === 'duplex');
       return shopId;
     });
   }
@@ -162,7 +162,8 @@ export class OwnlineListings {
         SELECT n.id,$1,true,$3 FROM phone_numbers n
         JOIN upstream_accounts a ON a.id=n.upstream_account_id
         LEFT JOIN ownline_number_listings li ON li.number_id=n.id
-        WHERE n.upstream_account_id=$2 AND (li.number_id IS NULL OR (NOT li.listed AND li.shop_id=$1))
+        WHERE n.upstream_account_id=$2${this.environment.siteId === 'duplex' ? " AND a.connection_purpose='RETAIL_OFFICIAL'" : ''}
+          AND (li.number_id IS NULL OR (NOT li.listed AND li.shop_id=$1))
           AND n.resource_status IN ('LOCAL','ONLINE') AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
           AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
           AND ($4::int IS NULL AND (n.resource_expires_at IS NULL OR n.resource_expires_at>now())

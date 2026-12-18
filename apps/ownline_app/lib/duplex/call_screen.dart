@@ -80,7 +80,7 @@ class _DxDialpadPageState extends State<DxDialpadPage> with WidgetsBindingObserv
 
   List<DxLine> get _voiceLines => [
         for (final l in widget.store.lines)
-          if (l.tier == DxTier.voice && l.status == 'ACTIVE') l,
+          if (l.canVoiceCall && l.status == 'ACTIVE') l,
       ];
 
   @override

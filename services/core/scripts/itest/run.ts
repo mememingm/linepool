@@ -27,6 +27,7 @@ import { runDuplexCopilotTests } from './duplex-copilot-cases.js';
 import { runDuplexPcW0Tests } from './duplex-pc-w0-cases.js';
 import { runDuplexW2InfraTests } from './duplex-w2-infra-cases.js';
 import { runDuplexW3ConsoleTests } from './duplex-w3-console-cases.js';
+import { runDuplexUsimboxHostingTests } from './duplex-usimbox-hosting-cases.js';
 import { hash } from 'bcryptjs';
 import { seedOwnline } from '../../db/ownline-seed.js';
 import { schemaSnapshot, type SchemaDefinition } from './schema-snapshot.js';
@@ -161,6 +162,8 @@ async function main() {
         await runDuplexW2InfraTests(db, mock);
       } else if (process.env.ITEST_SUITE === 'w3') {
         await runDuplexW3ConsoleTests(db, mock);
+      } else if (process.env.ITEST_SUITE === 'hosting') {
+        await runDuplexUsimboxHostingTests(db, mock);
       } else {
         await runOwnlineIntegrationTests(db, mock, testConfig);
         await runOwnlineStockTests(db, mock);
@@ -172,6 +175,7 @@ async function main() {
         await runDuplexPcW0Tests(db, mock);
         await runDuplexW2InfraTests(db, mock);
         await runDuplexW3ConsoleTests(db, mock);
+        await runDuplexUsimboxHostingTests(db, mock);
         await runOwnlineRuntimeTests(db, mock);
         await runOwnlineE2eTests(db, mock);
         await runOwnlineSelfserveTests(db, mock);

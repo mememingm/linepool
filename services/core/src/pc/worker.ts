@@ -498,16 +498,20 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       if (realLinePool) await this.localInventory.reconcile(client, connection.id);
       if (isLeaseFamily(this.environment.siteId)) {
         // Immediately refill OFFICIAL shop auto-list pool right after sync so new retail numbers go live within seconds.
-        const { rows: [officialShop] } = await client.query<{ id: string }>(
-          `SELECT id FROM shops WHERE connection_id=$1 AND site_id=$2 AND kind='OFFICIAL' AND status='ACTIVE' LIMIT 1`,
-          [connection.id, this.environment.siteId],
-        );
+        const isDuplex = this.environment.siteId === 'duplex';
+        const retailConnection = !isDuplex || connection.connection_purpose === 'RETAIL_OFFICIAL';
+        const { rows: [officialShop] } = retailConnection
+          ? await client.query<{ id: string }>(
+            `SELECT id FROM shops WHERE connection_id=$1 AND site_id=$2 AND kind='OFFICIAL' AND status='ACTIVE' LIMIT 1`,
+            [connection.id, this.environment.siteId],
+          )
+          : { rows: [] as { id: string }[] };
         if (officialShop) {
           const pricing = await loadTermPricing(client, officialShop.id);
           if (pricing && pricing.poolSize !== null) {
             const { rows: [sellable] } = await client.query<{ count: number }>(
-              `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [officialShop.id]);
-            await refillPool(client, pricing, sellable?.count ?? 0);
+              `SELECT count(*)::int AS count FROM (${availableNumbersSql(isDuplex)}) available`, [officialShop.id]);
+            await refillPool(client, pricing, sellable?.count ?? 0, isDuplex);
           }
         }
       }
@@ -637,6 +641,7 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     failure: PcResourceAccountConflictError,
   ): Promise<boolean> {
     if (account.storefront_id !== 'duplex' || account.owner_kind !== 'AGENT') return false;
+    if (account.connection_purpose === 'USIMBOX_HOSTING') return false;
     if (source.external_project_id !== null || !source.phone_number) return false;
 
     const { rows: [num] } = await client.query<{
@@ -648,9 +653,10 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
       manual_hold: boolean;
       storefront_id: string;
       provider: string;
+      purpose: string | null;
     }>(
       `SELECT n.id, n.phone_number, n.region_id, n.upstream_account_id, n.source_missing, n.manual_hold,
-              a.storefront_id, a.provider
+              a.storefront_id, a.provider, a.connection_purpose AS purpose
          FROM phone_numbers n
          JOIN upstream_accounts a ON a.id = n.upstream_account_id
         WHERE n.id = $1
@@ -660,6 +666,11 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
     if (!num) return false;
     if (num.upstream_account_id === account.id) return false;
     if (num.storefront_id !== 'duplex' || num.provider !== account.provider) return false;
+    if (num.purpose === 'USIMBOX_HOSTING' || (account.connection_purpose ?? null) !== (num.purpose ?? null)) return false;
+    const { rowCount: hostingClaim } = await client.query(
+      `SELECT 1 FROM duplex_usimbox_hosting_claims WHERE connection_id IN ($1,$2) LIMIT 1`,
+      [num.upstream_account_id, account.id]);
+    if (hostingClaim) return false;
     if (num.phone_number !== source.phone_number || num.region_id !== source.region_id) return false;
     if (!num.source_missing || num.manual_hold) return false;
 

@@ -73,7 +73,10 @@ export class OwnlineStock implements OnApplicationBootstrap, OnModuleDestroy {
       JOIN pc_agent_identities i ON i.user_id=u.id AND i.agent_id=g.id AND i.site_id=a.storefront_id
         AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
       WHERE a.storefront_id=$4 AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
-        AND NOT a.historical_only ORDER BY a.created_at DESC,a.id LIMIT 1
+        AND NOT a.historical_only${this.environment.siteId === 'duplex'
+          ? " AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING' AND NOT EXISTS (SELECT 1 FROM duplex_usimbox_hosting_claims hc WHERE hc.connection_id=a.id)"
+          : ''}
+      ORDER BY a.created_at DESC,a.id LIMIT 1
       FOR SHARE OF a,g,u,i`, [user.id, agentId, this.environment.pcProvider, this.environment.siteId]);
     if (!connection) throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted OwnLine PinClode agent account first');
     if (ready && (connection.status !== 'ACTIVE' || connection.auth_status !== 'ACTIVE'

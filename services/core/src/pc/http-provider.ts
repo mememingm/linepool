@@ -107,8 +107,12 @@ export class PcHttpProvider {
         this.noteRateLimit(retryAfter);
         throw new PcHttpFailure('UNKNOWN', 'PC_RATE_LIMITED', 429, retryAfter);
       }
+      const rawText = Buffer.concat(chunks).toString('utf8');
+      if (response.status === 204 || (!rawText.trim() && (options.accepted ?? [200]).includes(response.status))) {
+        return null;
+      }
       let body: unknown;
-      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      try { body = JSON.parse(rawText); }
       catch { throw new PcHttpFailure('UNKNOWN', 'PC_RESPONSE_INVALID', response.status); }
       if (!(options.accepted ?? [200]).includes(response.status)) {
         const error = z.object({ error: z.object({ code: z.string().regex(/^[A-Z][A-Z0-9_]{0,119}$/) }) }).safeParse(body);
@@ -289,9 +293,12 @@ export class PcHttpProvider {
     if (!downloadPath.startsWith('/') || downloadPath.startsWith('//') || downloadPath.includes('\\') || downloadPath.includes('..')) {
       throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
     }
-    const origin = new URL(this.smsBaseUrl() ?? this.environment.values.PC_BASE_URL ?? '').origin;
-    const url = new URL(downloadPath, origin);
-    if (url.origin !== origin || !/^\/api\/[A-Za-z0-9/_\-.%]+$/.test(url.pathname)) {
+    const base = new URL(this.smsBaseUrl() ?? this.environment.values.PC_BASE_URL ?? '');
+    const basePath = base.pathname.replace(/\/+$/, '');
+    const resolvedPath = basePath && downloadPath.startsWith('/api/') ? `${basePath}${downloadPath}` : downloadPath;
+    const url = new URL(resolvedPath, base.origin);
+    const apiPath = basePath && url.pathname.startsWith(`${basePath}/`) ? url.pathname.slice(basePath.length) : url.pathname;
+    if (url.origin !== base.origin || !/^\/api\/[A-Za-z0-9/_\-.%]+$/.test(apiPath)) {
       throw new PcHttpFailure('REJECTED', 'PC_MMS_DOWNLOAD_PATH_INVALID');
     }
     await this.acquireSlot();
@@ -364,5 +371,58 @@ export class PcHttpProvider {
   async voiceCallQuality(accessToken: string, callId: string) {
     if (!/^[a-zA-Z0-9._-]{1,120}$/.test(callId)) throw new PcHttpFailure('REJECTED', 'PC_VOICE_CALL_ID_INVALID');
     return this.request(`/api/app/v1/voice/calls/${encodeURIComponent(callId)}/quality`, { token: accessToken });
+  }
+
+  // ---------------------------------------------------------------- Port-Write LPA Hosting API (/api/app/v1/port-writes)
+  /** Checks available slot capacity across the authorized account's PC-configured resource pools/grants. */
+  async portWriteCapacity(accessToken: string, query?: { grantId?: string; resourcePoolId?: string }) {
+    const params: Record<string, string> = {};
+    if (query?.grantId) params.grantId = query.grantId;
+    if (query?.resourcePoolId) params.resourcePoolId = query.resourcePoolId;
+    return this.request('/api/app/v1/port-writes/capacity', {
+      token: accessToken,
+      ...(Object.keys(params).length ? { query: params } : {}),
+    });
+  }
+  /** Submits an LPA code for asynchronous eUICC write-in and hosting under the authorized PinClode account. */
+  async portWriteSubmit(
+    accessToken: string,
+    body: {
+      lpaCode: string;
+      iccid?: string;
+      externalOrderId: string;
+      grantId?: string | number;
+      resourcePoolId?: string | number;
+      hostingBundleCode?: string;
+      hostingCapabilities?: string[];
+    },
+    idempotencyKey: string,
+  ) {
+    if (!idempotencyKey || idempotencyKey.length > 120 || /[\r\n]/.test(idempotencyKey)) {
+      throw new PcHttpFailure('REJECTED', 'PC_IDEMPOTENCY_KEY_INVALID');
+    }
+    if (!body.lpaCode || body.lpaCode.length > 4000) {
+      throw new PcHttpFailure('REJECTED', 'PC_LPA_CODE_INVALID');
+    }
+    return this.request('/api/app/v1/port-writes/orders', {
+      token: accessToken,
+      body,
+      idempotencyKey,
+      accepted: [200, 201, 202],
+    });
+  }
+  /** Polls an asynchronous port-write hosting order (returns numberId/phoneNumber on DELIVERED, lpaConsumed on FAILED). */
+  async portWriteOrder(accessToken: string, orderId: string) {
+    if (!/^[A-Za-z0-9._:-]{1,64}$/.test(orderId)) throw new PcHttpFailure('REJECTED', 'PC_WRITE_ORDER_ID_INVALID');
+    return this.request(`/api/app/v1/port-writes/orders/${encodeURIComponent(orderId)}`, { token: accessToken });
+  }
+  /** Stops hosting / releases the eUICC slot so the user can take back or reissue the eSIM on their phone. */
+  async portWriteRelease(accessToken: string, orderId: string) {
+    if (!/^[A-Za-z0-9._:-]{1,64}$/.test(orderId)) throw new PcHttpFailure('REJECTED', 'PC_WRITE_ORDER_ID_INVALID');
+    return this.request(`/api/app/v1/port-writes/orders/${encodeURIComponent(orderId)}/release`, {
+      token: accessToken,
+      body: {},
+      accepted: [200, 202, 204],
+    });
   }
 }

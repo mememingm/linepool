@@ -42,6 +42,7 @@ import {
   type DuplexAutopilotLeadsImportInput,
 } from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
+import { hostingApi } from './hosting/api';
 import { L } from './i18n';
 
 /** API failure carrying the server's stable error code (and optional details such as NUMBER_TAKEN alternatives). */
@@ -196,6 +197,11 @@ const referralPage = <T extends z.ZodTypeAny>(item: T) => z.object({ data: z.obj
 export const api = {
   // shared auth / account (same routes as every site)
   me: (signal?: AbortSignal) => request('/auth/me', data(userSchema), { signal }).then(r => r.data as User),
+  login: (email: string, password: string, turnstileToken?: string) => request('/auth/login', data(userSchema), {
+    method: 'POST',
+    body: { email, password, ...(turnstileToken ? { turnstileToken } : {}) },
+  }).then(r => r.data),
+  ...hostingApi(request),
   logout: () => request('/auth/logout', data(z.object({ loggedOut: z.boolean() })), { method: 'POST' }),
   adminSession: (signal?: AbortSignal) => request('/admin/session', data(z.unknown()), { signal }),
   updateProfile: (displayName: string) => request('/account/profile', data(z.unknown()), { method: 'PATCH', body: { displayName } }),

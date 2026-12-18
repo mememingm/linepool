@@ -51,7 +51,7 @@ export class PcAuthorization {
       throw new ApiFailure(503, 'PC_CALLBACK_MISCONFIGURED', 'Mock callback must use this frontend origin at /api/pc/auth/callback');
     }
     const storedPurpose = input.purpose === 'ADMIN_LOGIN' ? 'AGENT_LOGIN' : input.purpose;
-    const returnPath: '/admin' | '/agent' = input.purpose === 'ADMIN_LOGIN' || input.returnTo === '/admin' ? '/admin' : '/agent';
+    let returnPath: '/admin' | '/agent' = input.purpose === 'ADMIN_LOGIN' || input.returnTo === '/admin' ? '/admin' : '/agent';
     const session = await this.authentication.getSession(request);
     let expected: ConnectionRow | undefined;
     if (storedPurpose === 'SELF_SERVICE') {
@@ -62,10 +62,21 @@ export class PcAuthorization {
       expected = result.rows[0];
       if (!expected) throw new ApiFailure(503, 'PC_SELF_SERVICE_NOT_CONFIGURED', 'A separate self-service account for the selected provider must be provisioned before authorization');
     } else if (storedPurpose === 'REAUTHORIZE') {
-      if (!session || session.user.authKind !== 'PINCLODE' || !session.user.agentId) throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'PinClode agent login is required');
-      const result = await this.db.query<ConnectionRow>(`SELECT * FROM upstream_accounts WHERE agent_id=$1 AND storefront_id=$2
-        AND owner_kind='AGENT' AND NOT historical_only`, [session.user.agentId, this.environment.siteId]);
-      expected = result.rows[0];
+      if (input.connectionId && this.environment.siteId === 'duplex') {
+        if (session?.user.role !== 'ADMIN') {
+          throw new ApiFailure(403, 'ADMIN_REQUIRED', 'Administrator access is required to re-authorize a USIMBox hosting connection');
+        }
+        returnPath = '/admin';
+        const result = await this.db.query<ConnectionRow>(`SELECT * FROM upstream_accounts WHERE id=$1 AND storefront_id=$2
+          AND owner_kind='AGENT' AND NOT historical_only AND connection_purpose='USIMBOX_HOSTING'`,
+        [input.connectionId, this.environment.siteId]);
+        expected = result.rows[0];
+      } else {
+        if (!session || session.user.authKind !== 'PINCLODE' || !session.user.agentId) throw new ApiFailure(403, 'PC_AGENT_REQUIRED', 'PinClode agent login is required');
+        const result = await this.db.query<ConnectionRow>(`SELECT * FROM upstream_accounts WHERE agent_id=$1 AND storefront_id=$2
+          AND owner_kind='AGENT' AND NOT historical_only${this.environment.siteId === 'duplex' ? " AND upstream_accounts.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING'" : ''}`, [session.user.agentId, this.environment.siteId]);
+        expected = result.rows[0];
+      }
       if (!expected || expected.provider !== this.environment.pcProvider || expected.application_id !== this.environment.values.PC_APPLICATION_ID || expected.issuer !== this.environment.values.PC_ISSUER) {
         throw new ApiFailure(409, 'PC_IDENTITY_MISMATCH', 'The original connection application and issuer must be used');
       }
@@ -132,8 +143,12 @@ export class PcAuthorization {
           throw new ApiFailure(401, 'PC_SESSION_CHANGED', 'The initiating login session is required');
         }
         if (state!.purpose !== 'AGENT_LOGIN') {
+          const isAdminHostingReauth = this.environment.siteId === 'duplex' && state!.purpose === 'REAUTHORIZE'
+            && state!.expected_connection_id !== null && Boolean((await client.query<{ ok: boolean }>(
+              `SELECT EXISTS(SELECT 1 FROM upstream_accounts WHERE id=$1 AND connection_purpose='USIMBOX_HOSTING') AS ok`,
+              [state!.expected_connection_id])).rows[0]?.ok);
           const current = await client.query(`SELECT id FROM users WHERE id=$1 AND account_status='ACTIVE'
-            AND ($2::boolean=false OR role='ADMIN') FOR SHARE`, [session!.user.id, state!.purpose === 'SELF_SERVICE']);
+            AND ($2::boolean=false OR role='ADMIN') FOR SHARE`, [session!.user.id, state!.purpose === 'SELF_SERVICE' || isAdminHostingReauth]);
           if (!current.rowCount) throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'The initiating account is no longer authorized');
         }
         await client.query('UPDATE pc_auth_states SET consumed_at=now(),code_verifier=NULL WHERE state_hash=$1', [state!.state_hash]);
@@ -146,8 +161,12 @@ export class PcAuthorization {
         this.validateState(realState && state ? { ...state, consumed_at: null } : state, browser);
         if (state!.purpose !== 'AGENT_LOGIN') {
           if (!session || session.user.id !== state!.requested_user_id) throw new ApiFailure(401, 'PC_SESSION_CHANGED', 'The initiating login session is required');
+          const isAdminHostingReauth = this.environment.siteId === 'duplex' && state!.purpose === 'REAUTHORIZE'
+            && state!.expected_connection_id !== null && Boolean((await client.query<{ ok: boolean }>(
+              `SELECT EXISTS(SELECT 1 FROM upstream_accounts WHERE id=$1 AND connection_purpose='USIMBOX_HOSTING') AS ok`,
+              [state!.expected_connection_id])).rows[0]?.ok);
           const current = await client.query(`SELECT id FROM users WHERE id=$1 AND account_status='ACTIVE'
-            AND ($2::boolean=false OR role='ADMIN') FOR SHARE`, [session.user.id, state!.purpose === 'SELF_SERVICE']);
+            AND ($2::boolean=false OR role='ADMIN') FOR SHARE`, [session.user.id, state!.purpose === 'SELF_SERVICE' || isAdminHostingReauth]);
           if (!current.rowCount) throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'The initiating account is no longer authorized');
         }
         const { fixture, tokens } = realAuthorization ?? await this.provider.exchange(client, state!, code);
@@ -179,6 +198,21 @@ export class PcAuthorization {
             WHERE u.id=$1 AND a.id=$2 AND u.auth_kind='PINCLODE' AND u.role IN ('USER','ADMIN') AND u.account_status='ACTIVE' AND a.status='ACTIVE' FOR SHARE OF u,a`, [userId, identity.agent_id]);
           if (!valid.rowCount) return { error: 'PC_AGENT_NOT_ACTIVE', user: null };
           const { rows: [account] } = await client.query<ConnectionRow>(`SELECT * FROM upstream_accounts WHERE agent_id=$1 FOR UPDATE`, [identity.agent_id]);
+          const isAdminHostingReauth = Boolean(
+            account && this.environment.siteId === 'duplex' && account.connection_purpose === 'USIMBOX_HOSTING'
+            && state!.purpose === 'REAUTHORIZE' && state!.expected_connection_id === account.id
+            && session?.user.role === 'ADMIN',
+          );
+          if (account && this.environment.siteId === 'duplex' && account.connection_purpose === 'USIMBOX_HOSTING' && !isAdminHostingReauth) {
+            return { error: 'PC_IDENTITY_MISMATCH', user: null };
+          }
+          if (state!.purpose === 'REAUTHORIZE' && !isAdminHostingReauth && state!.requested_user_id !== identity.user_id) {
+            return { error: 'PC_IDENTITY_MISMATCH', user: null };
+          }
+          if (isAdminHostingReauth) {
+            // Keep the admin's own session intact instead of issuing a PinClode agent session for the hosting pool account.
+            userId = null;
+          }
           if (account) {
             if (account.provider !== this.environment.pcProvider || account.subject !== fixture.subject || account.application_id !== state!.application_id || account.issuer !== state!.issuer
               || account.external_account_id !== fixture.external_account_id || account.storefront_id !== state!.site_id
@@ -186,9 +220,15 @@ export class PcAuthorization {
             connectionId = account.id;
           } else {
             connectionId = randomUUID();
-            await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,application_id,issuer,subject)
-              VALUES($1,$8,$2,$3,'AGENT',$4,$5,$6,$7)`, [connectionId, fixture.external_account_id,
-              this.environment.siteId, identity.agent_id, state!.application_id, state!.issuer, fixture.subject, this.environment.pcProvider]);
+            if (this.environment.siteId === 'duplex') {
+              await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,application_id,issuer,subject,connection_purpose)
+                VALUES($1,$8,$2,$3,'AGENT',$4,$5,$6,$7,'B2B_TEAM')`, [connectionId, fixture.external_account_id,
+                this.environment.siteId, identity.agent_id, state!.application_id, state!.issuer, fixture.subject, this.environment.pcProvider]);
+            } else {
+              await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,application_id,issuer,subject)
+                VALUES($1,$8,$2,$3,'AGENT',$4,$5,$6,$7)`, [connectionId, fixture.external_account_id,
+                this.environment.siteId, identity.agent_id, state!.application_id, state!.issuer, fixture.subject, this.environment.pcProvider]);
+            }
           }
         }
         if (!connectionId) throw new ApiFailure(409, 'PC_CONNECTION_MISSING', 'Original connection is unavailable');

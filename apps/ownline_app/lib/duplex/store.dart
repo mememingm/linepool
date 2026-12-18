@@ -123,8 +123,9 @@ class DxLine {
     required this.id, required this.tail, required this.full, required this.e164, required this.city,
     required this.tier, required this.daysLeft, required this.daysTotal, required this.quotaRem, required this.quotaTotal,
     required this.threads, required this.codes, this.otp, this.status = 'ACTIVE', this.renewable = true, this.canSendNow, this.expiresAt,
+    this.leaseSource = 'PURCHASE', this.mmsEnabledOverride, this.mmsAudioEnabledOverride, this.voiceEnabledOverride,
   });
-  final String id, tail, full, e164, city, status;
+  final String id, tail, full, e164, city, status, leaseSource;
   final DxTier tier;
   final int daysLeft, daysTotal, quotaTotal;
   int quotaRem;
@@ -132,13 +133,15 @@ class DxLine {
   final List<DxCodeItem> codes;
   DxLiveOtp? otp;
   final bool renewable;
+  final bool? mmsEnabledOverride, mmsAudioEnabledOverride, voiceEnabledOverride;
   bool? canSendNow;
   final DateTime? expiresAt;
+  bool get isHosted => leaseSource == 'USIMBOX_HOSTING';
   bool get isRecvOnly => tier == DxTier.recvOnly;
   bool get canSend => !isRecvOnly && (canSendNow ?? (status == 'ACTIVE'));
-  bool get canMms => (tier == DxTier.mms || tier == DxTier.mmsVoice || tier == DxTier.voice) && canSend;
-  bool get canMmsVoice => (tier == DxTier.mmsVoice || tier == DxTier.voice) && canSend;
-  bool get canVoiceCall => tier == DxTier.voice && status == 'ACTIVE' && (expiresAt?.isAfter(DateTime.now()) ?? true);
+  bool get canMms => (mmsEnabledOverride ?? (tier == DxTier.mms || tier == DxTier.mmsVoice || tier == DxTier.voice)) && canSend;
+  bool get canMmsVoice => (mmsAudioEnabledOverride ?? (tier == DxTier.mmsVoice || tier == DxTier.voice)) && canSend;
+  bool get canVoiceCall => (voiceEnabledOverride ?? (tier == DxTier.voice)) && status == 'ACTIVE' && (expiresAt?.isAfter(DateTime.now()) ?? true);
   bool get isExpiring => daysLeft <= 5;
 }
 
@@ -654,7 +657,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
   bool _mergeLeases(List<DxLeaseDto> dtos) {
     final visible = dtos.where((d) => d.status != 'RELEASED').toList();
     final fp = _fp(_pendingSelectLeaseId ?? '', visible, (d) =>
-      '${d.id}:${d.number}:${d.status}:${d.capability}:${d.expiresAt.millisecondsSinceEpoch}:${d.renewable ? 1 : 0}:${d.quotaRemaining}/${d.quotaTotal}');
+      '${d.id}:${d.number}:${d.status}:${d.leaseSource}:${d.capability}:${d.mmsEnabled}:${d.mmsAudioEnabled}:${d.voiceEnabled}:${d.expiresAt.millisecondsSinceEpoch}:${d.renewable ? 1 : 0}:${d.quotaRemaining}/${d.quotaTotal}');
     if (fp == _fpLeases && lines.length == visible.length) return false;
     _fpLeases = fp;
 
@@ -670,6 +673,7 @@ class DxStore extends ChangeNotifier with WidgetsBindingObserver {
         quotaRem: d.quotaRemaining ?? prev?.quotaRem ?? 0, quotaTotal: d.quotaTotal ?? prev?.quotaTotal ?? 100,
         threads: prev?.threads ?? <DxThread>[], codes: prev?.codes ?? <DxCodeItem>[], otp: prev?.otp,
         status: d.status, renewable: d.renewable, canSendNow: prev?.canSendNow, expiresAt: d.expiresAt,
+        leaseSource: d.leaseSource, mmsEnabledOverride: d.mmsEnabled, mmsAudioEnabledOverride: d.mmsAudioEnabled, voiceEnabledOverride: d.voiceEnabled,
       );
     }));
 

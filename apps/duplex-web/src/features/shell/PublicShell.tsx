@@ -6,7 +6,7 @@ import { L, lang, readTheme, setLang, setTheme, type Theme } from '../../lib/i18
 import { readMotion, setMotion } from '../../design/flow';
 import { useSession } from '../../lib/session';
 
-export function PublicShell({ children, strap }: { children: ReactNode; strap?: string }) {
+export function PublicShell({ children, strap, login }: { children: ReactNode; strap?: string; login?: { to: string; onClick: () => void } }) {
   const { session } = useSession();
   const signedIn = session.status === 'user';
   const provider = session.status === 'user' && session.user.authKind === 'PINCLODE';
@@ -18,7 +18,7 @@ export function PublicShell({ children, strap }: { children: ReactNode; strap?: 
         <span className="dx-label dx-topbar__strap" aria-hidden="true">{strap ?? 'US — LOCAL NUMBERS — RECEIVE · SEND'}</span>
         <nav className="dx-topbar__nav" aria-label={L('主导航', 'Main')}>
           <Link to="/buy">{L('选号', 'Numbers')}</Link>
-          {signedIn ? <Link to={workspace}>{provider ? L('号码连接', 'Connection') : L('我的号码', 'My numbers')}</Link> : <Link to="/login">{L('登录', 'Sign in')}</Link>}
+          {signedIn ? <Link to={workspace}>{provider ? L('号码连接', 'Connection') : L('我的号码', 'My numbers')}</Link> : <Link to={login?.to ?? '/login'} onClick={login?.onClick}>{L('登录', 'Sign in')}</Link>}
           <LinkButton to={signedIn ? workspace : '/buy'} variant="ink">{signedIn ? L('进入', 'Open') : L('开始', 'Start')}</LinkButton>
         </nav>
       </header>

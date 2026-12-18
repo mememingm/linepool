@@ -68,7 +68,7 @@ type CandidateNumberRow = {
   entitlement_tier: DuplexCapabilityCode | null;
   entitlement_expires_at: Date | null;
   active_lease_id: string | null;
-  active_lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
+  active_lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING' | null;
   active_lease_user_id: string | null;
   has_lock: boolean;
 };
@@ -178,6 +178,7 @@ function checkUpstreamSupport(row: CandidateNumberRow, capability: DuplexCapabil
   if (row.resource_status !== 'ONLINE') return '号码当前离线不可用';
   if (row.resource_expires_at && row.resource_expires_at.getTime() <= Date.now()) return '号码在 PinClode 上游已过期';
   if (row.active_lease_id && row.active_lease_source === 'PURCHASE') return '号码已被零售买家租用';
+  if (row.active_lease_id && row.active_lease_source === 'USIMBOX_HOSTING') return '号码为 USIMBox 私有云托管卡，不可分配给团队成员';
   if (includesCapability(capability, 'MMS') && row.pc_mms_supported === false) {
     return '上游号码不支持彩信（mmsSupported=false）';
   }
@@ -222,6 +223,9 @@ export class DuplexTeamService {
         LEFT JOIN point_accounts pa ON pa.user_id=u.id
         WHERE a.storefront_id='duplex' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
           AND NOT a.historical_only
+          AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING'
+          AND a.connection_purpose IS DISTINCT FROM 'RETAIL_OFFICIAL'
+          AND NOT EXISTS (SELECT 1 FROM duplex_usimbox_hosting_claims hc WHERE hc.connection_id=a.id)
         ORDER BY a.created_at DESC, a.id LIMIT 1`,
       [user.id, user.agentId, this.environment.pcProvider],
     );
@@ -592,7 +596,10 @@ export class DuplexTeamService {
         FROM phone_numbers n
         LEFT JOIN duplex_number_entitlements ent ON ent.number_id=n.id AND ent.agent_id=$2
         LEFT JOIN ownline_leases l ON l.number_id=n.id AND l.status IN ('ACTIVE','HELD')
-        WHERE n.upstream_account_id=$1 AND n.id=ANY($3::uuid[])`,
+        WHERE n.upstream_account_id=$1 AND n.id=ANY($3::uuid[])
+          AND EXISTS (SELECT 1 FROM upstream_accounts a WHERE a.id=n.upstream_account_id
+            AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING'
+            AND a.connection_purpose IS DISTINCT FROM 'RETAIL_OFFICIAL')`,
       [boss.connectionId, boss.agentId, unique],
     );
     return new Map(rows.map(r => [r.id, r]));
@@ -1041,6 +1048,8 @@ export class DuplexTeamService {
           SELECT DISTINCT ON (a.agent_id) a.agent_id, a.id AS connection_id, a.auth_status
           FROM upstream_accounts a
           WHERE a.storefront_id='duplex' AND a.owner_kind='AGENT' AND NOT a.historical_only
+            AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING'
+            AND a.connection_purpose IS DISTINCT FROM 'RETAIL_OFFICIAL'
           ORDER BY a.agent_id, a.created_at DESC, a.id
         ),
         official_agents AS (

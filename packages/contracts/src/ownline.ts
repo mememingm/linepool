@@ -252,11 +252,17 @@ export const ownlineLeaseSchema = z.object({
   quota: ownlineQuotaSchema, unread: z.number().int().nonnegative(),
   /** Messages received in this lease's periods, read or not: grows on every arrival (a change signal that reading elsewhere cannot hide). */
   messageCount: z.number().int().nonnegative().default(0),
+  /** Duplex only: lease origin (`PURCHASE`, `TEAM_ASSIGN`, `USIMBOX_HOSTING`). */
+  leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN', 'USIMBOX_HOSTING']).optional(),
   /** Duplex only: what this number may do now. */
   capability: duplexCapabilityCodeSchema.optional(),
   /** Duplex only: upstream carrier capability flags (null = unknown). */
   mmsSupported: z.boolean().nullable().optional(),
   voiceSupported: z.boolean().nullable().optional(),
+  /** Duplex only: effective runtime feature flags (independent of cumulative retail tier on hosted lines). */
+  mmsEnabled: z.boolean().optional(),
+  mmsAudioEnabled: z.boolean().optional(),
+  voiceEnabled: z.boolean().optional(),
   /** Upstream carrier line health so buyers and ops see outages clearly instead of silent broken SMS/calls. */
   upstreamHealth: ownlineUpstreamHealthSchema.optional(),
   sourceMissing: z.boolean().optional(),
@@ -523,7 +529,7 @@ export const ownlineAgentNumberSchema = z.object({
   pcVoiceSupported: z.boolean().nullable().optional(),
   entitlementTier: duplexCapabilityCodeSchema.nullable().optional(),
   entitlementExpiresAt: timestamp.nullable().optional(),
-  leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN']).nullable().optional(),
+  leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN', 'USIMBOX_HOSTING']).nullable().optional(),
   assignedMember: z.object({
     userId: uuid,
     email: z.string(),
@@ -811,7 +817,7 @@ export const ownlineAdminNumbersQuerySchema = ownlinePageQuerySchema.extend({
   status: ownlineNumberStatusSchema.optional(),
   upstreamHealth: z.enum(['ALL', 'HEALTHY', 'ISSUE']).optional(),
   shopId: uuid.optional(),
-  leaseSource: z.enum(['ALL', 'PURCHASE', 'TEAM_ASSIGN']).optional(),
+  leaseSource: z.enum(['ALL', 'PURCHASE', 'TEAM_ASSIGN', 'USIMBOX_HOSTING']).optional(),
   search: z.string().trim().max(40).optional(),
 });
 export const ownlineAdminNumberSchema = z.object({
@@ -826,7 +832,7 @@ export const ownlineAdminNumberSchema = z.object({
   upstreamHealth: ownlineUpstreamHealthSchema.optional(),
   openIssueCount: z.number().int().nonnegative().optional(),
   leaseId: uuid.nullable().optional(),
-  leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN']).nullable().optional(),
+  leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN', 'USIMBOX_HOSTING']).nullable().optional(),
   capabilityTier: duplexCapabilityCodeSchema.nullable().optional(),
   sipRevokedAt: timestamp.nullable().optional(),
   sipRevokePending: z.boolean().optional(),
@@ -1352,7 +1358,7 @@ export const ownlineAdminUserDetailSchema = z.object({
     appNumberCopies: analyticsCount, appCodeCopies: analyticsCount,
     topServices: z.array(z.object({ service: z.string(), count: analyticsCount })),
     health: z.enum(['active', 'low', 'zero_sms', 'quota_low', 'ended']),
-    leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN']).default('PURCHASE'),
+    leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN', 'USIMBOX_HOSTING']).default('PURCHASE'),
     capabilityTier: duplexCapabilityCodeSchema.optional(),
     sipRevokedAt: z.string().nullable().optional(),
     sipRevokePending: z.boolean().optional(),

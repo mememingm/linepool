@@ -235,9 +235,9 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
                         physics: const BouncingScrollPhysics(),
                         padding: EdgeInsets.fromLTRB(16, 4, 16, bot + 44),
                         children: [
-                          if (widget.line.tier != DxTier.voice) _buildUpgradeTierCard(c, zh),
+                          if (!widget.line.canVoiceCall) _buildUpgradeTierCard(c, zh),
                           if (_error != null) _buildErrorCard(c, zh, _error!),
-                          if (widget.line.tier == DxTier.voice && _status != null) ...[
+                          if (widget.line.canVoiceCall && _status != null) ...[
                             _buildStatusCard(c, zh, _status!),
                             const SizedBox(height: 14),
                             _buildInAppCallCard(c, zh, _status!),
@@ -265,16 +265,25 @@ class _DxVoiceScreenState extends State<DxVoiceScreen> with WidgetsBindingObserv
           Row(children: [
             Icon(Icons.phone_in_talk_rounded, size: 19, color: c.accent),
             const SizedBox(width: 8),
-            Expanded(child: Text(zh ? '升级至「全能通话」档即可拨打与接听电话' : 'Upgrade to Voice Call tier for calling & SIP', style: DxType.sub(c.ink, semi: true))),
+            Expanded(child: Text(
+              widget.line.isHosted
+                  ? (zh ? '加购「SIP 语音附加包」即可拨打与接听电话' : 'Add the SIP Voice add-on for calling & SIP')
+                  : (zh ? '升级至「全能通话」档即可拨打与接听电话' : 'Upgrade to Voice Call tier for calling & SIP'),
+              style: DxType.sub(c.ink, semi: true),
+            )),
           ]),
           const SizedBox(height: 8),
           Text(
-            zh
-                ? '当前号码档位为「${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}」，不包含语音通话与 SIP 终端接入。${widget.store.isTeamMember ? '请联系团队管理员在后台为该号码开通「全能通话」档。' : '续租时切换到「全能通话」档即可开通。'}'
-                : 'This line is on "${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}". ${widget.store.isTeamMember ? 'Ask your team administrator to activate the Voice Call tier.' : 'Switch to the Voice Call tier on renewal to enable calling and SIP.'}',
+            widget.line.isHosted
+                ? (zh
+                    ? '当前托管号码尚未开通 SIP 语音通话（独立加购，不绑定彩信）。请前往 NoonPing 网页端「USIMBox 云托管」页面按本期剩余天数折算加购 SIP 语音附加包，或检查原生 USIMBox 套餐状态。'
+                    : 'SIP voice is not active on this hosted line (independent add-on, no MMS required). Enable the SIP Voice add-on on the NoonPing Cloud Hosting page or check your USIMBox native plan.')
+                : (zh
+                    ? '当前号码档位为「${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}」，不包含语音通话与 SIP 终端接入。${widget.store.isTeamMember ? '请联系团队管理员在后台为该号码开通「全能通话」档。' : '续租时切换到「全能通话」档即可开通。'}'
+                    : 'This line is on "${widget.store.l.tierShort(dxCodeFromTier(widget.line.tier))}". ${widget.store.isTeamMember ? 'Ask your team administrator to activate the Voice Call tier.' : 'Switch to the Voice Call tier on renewal to enable calling and SIP.'}'),
             style: DxType.meta(c.inkMuted),
           ),
-          if (!widget.store.isTeamMember) ...[
+          if (!widget.store.isTeamMember && !widget.line.isHosted) ...[
             const SizedBox(height: 14),
             DxPress(
               onTap: () {

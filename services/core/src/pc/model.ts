@@ -5,6 +5,7 @@ import type { LeaseFamilySite } from '../lease-family.js';
 export const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 export type ConnectionRow = {
   id: string; provider: string; external_account_id: string; storefront_id: 'linepool' | 'once' | LeaseFamilySite;
+  connection_purpose?: 'RETAIL_OFFICIAL' | 'USIMBOX_HOSTING' | 'B2B_TEAM' | null;
   owner_kind: 'SELF_SERVICE' | 'AGENT'; agent_id: string | null; status: string;
   application_id: string | null; issuer: string | null; subject: string | null;
   auth_status: PcConnection['status']; capabilities: PcCapability[]; enabled_capabilities: PcCapability[];

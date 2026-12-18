@@ -5,7 +5,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
 import {
-  alternativeNumbers, availableNumber, lockCommerceResources, quotaForNumber,
+  alternativeNumbers, availableNumber, lockCommerceResources, quotaForNumber, retailPoolSql,
 } from './commerce-common.js';
 import { offerPlans } from './term-pricing.js';
 import { capabilityOffers } from '../duplex/capabilities.js';
@@ -44,7 +44,7 @@ export class OwnlineHolds {
   private async taken(client: Pick<PoolClient, 'query'>, shopId: string | null, numberId: string): Promise<never> {
     const { rows: [number] } = await client.query<{ phone_number: string }>('SELECT phone_number FROM phone_numbers WHERE id=$1', [numberId]);
     throw new ApiFailure(409, 'NUMBER_TAKEN', 'Number is no longer available',
-      { alternatives: number ? await alternativeNumbers(client, shopId, number.phone_number.slice(2, 5)) : [] });
+      { alternatives: number ? await alternativeNumbers(client, shopId, number.phone_number.slice(2, 5), this.environment.siteId === 'duplex') : [] });
   }
 
   /** `shopId` is the selling shop of the request host; the number must be listed by that shop. */
@@ -86,13 +86,14 @@ export class OwnlineHolds {
       };
       // A repeat for the same number keeps the original expiry (P6) instead of extending the lock.
       if (current?.number_id === numberId) {
-        if (!await availableNumber(client, shopId, numberId, userId)) return this.taken(client, shopId, numberId);
+        if (!await availableNumber(client, shopId, numberId, this.environment.siteId === 'duplex', userId)) return this.taken(client, shopId, numberId);
         return requirePricedView(current);
       }
-      const number = await availableNumber(client, shopId, numberId, userId);
+      const number = await availableNumber(client, shopId, numberId, this.environment.siteId === 'duplex', userId);
       if (!number) {
         const { rowCount } = await client.query(`SELECT 1 FROM phone_numbers n JOIN shops s ON s.connection_id=n.upstream_account_id
-          WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id=$3`, [numberId, shopId, this.environment.siteId]);
+          JOIN upstream_accounts a ON a.id=n.upstream_account_id
+          WHERE n.id=$1 AND s.id=$2::uuid AND s.site_id=$3 AND ${retailPoolSql(this.environment.siteId === 'duplex')}`, [numberId, shopId, this.environment.siteId]);
         if (!rowCount) throw new ApiFailure(404, 'NUMBER_NOT_FOUND', 'Number is not available');
         return this.taken(client, shopId, numberId);
       }
@@ -114,7 +115,9 @@ export class OwnlineHolds {
     return this.db.transaction(async client => {
       const { rows: [row] } = await client.query<HoldRow>(`${holdSelect}
         WHERE held.user_id=$1 AND held.expires_at>now()`, [userId]);
-      return row ? this.holdView(client, shopId, row) : null;
+      if (!row) return null;
+      if (this.environment.siteId === 'duplex' && !await availableNumber(client, shopId, row.number_id, true, userId)) return null;
+      return this.holdView(client, shopId, row);
     });
   }
 

@@ -8,6 +8,7 @@ import {
   type OwnlineRechargeCreateInput, type OwnlineRechargeMockPayInput,
 } from '@linepool/contracts/ownline';
 import { L } from './i18n';
+import { hostingApi } from '../../../ownline-web/src/ownline/hosting/api';
 
 /**
  * Duplex talks to the lease-family API. Routes keep the `/api/ownline/*` prefix on purpose: the backend modules are shared
@@ -71,6 +72,7 @@ export const referralFriendSchema = z.object({
   spentPoints: z.number().int().nonnegative(), earnedPoints: z.number().int().nonnegative(), rewardUntil: z.string().nullable(),
 });
 export type Referral = z.infer<typeof referralSchema>;
+
 const id = encodeURIComponent;
 
 export const api = {
@@ -150,6 +152,8 @@ export const api = {
   rechargeOrder: (orderId: string, signal?: AbortSignal) => request(`/ownline/recharge/orders/${id(orderId)}`, R.rechargeOrder, { signal }).then(r => r.data),
   mockRechargePay: (orderId: string, input: OwnlineRechargeMockPayInput) =>
     request(`/ownline/recharge/orders/${id(orderId)}/mock-pay`, R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
+
+  ...hostingApi(request),
 };
 
 /** Up to five same-area alternatives carried by NUMBER_TAKEN. */
@@ -231,6 +235,13 @@ export function errorText(error: unknown): string {
     FORWARD_VERIFY_INVALID: L('验证码不正确，请重试', 'That code is incorrect; try again'),
     FORWARD_TARGET_SCOPE_INVALID: L('这个号码目前不能用于转发', 'This number can’t be used for forwarding right now'),
     FORWARD_DELIVERY_FAILED: L('投递没有完成，请检查目标地址后重试', 'Delivery didn’t complete; check the destination and try again'),
+    CLAIM_TOKEN_INVALID: L('托管链接无效，请返回 USIMBox 重新点击一键云托管', 'Invalid hosting link. Please retry from USIMBox'),
+    CLAIM_TOKEN_SIGNATURE_INVALID: L('托管链接签名校验失败，请返回 USIMBox 重新发起', 'Hosting link signature failed. Please retry from USIMBox'),
+    CLAIM_TOKEN_EXPIRED: L('托管链接已过期（超时已自动解锁），请回到 USIMBox 重新点击云托管', 'Hosting link expired (auto-unlocked). Please restart from USIMBox'),
+    CLAIM_OWNED_BY_OTHER_ACCOUNT: L('该 USIMBox 订单已被其他 NoonPing 账号认领', 'This USIMBox order was already claimed by another NoonPing account'),
+    CLAIM_TOKEN_REPLAYED: L('该托管链接已被使用', 'This hosting link has already been used'),
+    HOSTING_POOL_FULL: L('当前云托管槽位暂满，未消耗您的 LPA 码，请稍后再试', 'Cloud hosting slots are temporarily full. Your LPA was not consumed'),
+    TEAM_MANAGED_ACCOUNT: L('团队子员工账号不可认领个人托管卡，请切换个人账号', 'Team member accounts cannot claim personal hosted SIMs'),
   };
   return messages[error.code]
     ?? (error.status >= 500 ? messages.SERVICE_UNAVAILABLE! : L(`操作没有完成，请稍后重试（${error.status}）`, `That didn’t go through, please try again (${error.status})`));

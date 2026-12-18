@@ -58,6 +58,31 @@ function normalizeUrls(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
 }
 
+const connectionPurposeInputSchema = z.strictObject({
+  purpose: z.enum(['RETAIL_OFFICIAL', 'USIMBOX_HOSTING', 'B2B_TEAM']).nullable(),
+  reason: z.string().trim().min(3).max(200),
+});
+
+export type DuplexAdminConnection = {
+  id: string;
+  provider: string;
+  ownerKind: 'SELF_SERVICE' | 'AGENT';
+  externalAccountId: string;
+  agentId: string | null;
+  agentName: string | null;
+  subject: string | null;
+  status: string;
+  authStatus: string;
+  connectionPurpose: 'RETAIL_OFFICIAL' | 'USIMBOX_HOSTING' | 'B2B_TEAM' | null;
+  shopId: string | null;
+  shopKind: 'OFFICIAL' | 'AGENT' | null;
+  shopName: string | null;
+  numberCount: number;
+  activeLeaseCount: number;
+  hostingClaimCount: number;
+  createdAt: string;
+};
+
 @Injectable()
 export class DuplexAdminService {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
@@ -197,7 +222,7 @@ export class DuplexAdminService {
       error_code: string | null; attempts: number; provider_message_id: string | null; sender_number: string; recipient: string;
       content: string; message_kind: DuplexMessageKind | null; media_type: DuplexMmsMediaType | null;
       mms_subject: string | null; attachments: unknown; media_urls: unknown;
-      lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | null;
+      lease_source: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING' | null;
       user_id: string; public_no: string | number; display_name: string; email: string; cursor_time: string;
     }>(
       `SELECT o.id,o.created_at,o.updated_at,o.status,o.error_code,o.attempts,o.provider_message_id,o.sender_number,o.recipient,
@@ -232,7 +257,13 @@ export class DuplexAdminService {
           attachments: normalizeAttachments(row.attachments),
           mediaUrls: normalizeUrls(row.media_urls),
           stopped: row.error_code === 'RECIPIENT_OPTED_OUT',
-          leaseSource: row.lease_source === 'TEAM_ASSIGN' ? 'TEAM_ASSIGN' : row.lease_source === 'PURCHASE' ? 'PURCHASE' : null,
+          leaseSource: row.lease_source === 'TEAM_ASSIGN'
+            ? 'TEAM_ASSIGN'
+            : row.lease_source === 'USIMBOX_HOSTING'
+              ? 'USIMBOX_HOSTING'
+              : row.lease_source === 'PURCHASE'
+                ? 'PURCHASE'
+                : null,
           buyer: { id: row.user_id, publicNo: `U${row.public_no}`, displayName: row.display_name, email: row.email },
         };
       }),
@@ -341,6 +372,136 @@ export class DuplexAdminService {
     });
     return this.tiers();
   }
+
+  async connections(): Promise<DuplexAdminConnection[]> {
+    this.requireSite();
+    const { rows } = await this.db.query<{
+      id: string; provider: string; owner_kind: 'SELF_SERVICE' | 'AGENT'; external_account_id: string;
+      agent_id: string | null; agent_name: string | null; subject: string | null; status: string; auth_status: string;
+      connection_purpose: 'RETAIL_OFFICIAL' | 'USIMBOX_HOSTING' | 'B2B_TEAM' | null;
+      shop_id: string | null; shop_kind: 'OFFICIAL' | 'AGENT' | null; shop_name: string | null;
+      number_count: number; active_lease_count: number; hosting_claim_count: number; created_at: Date;
+    }>(`SELECT a.id,a.provider,a.owner_kind,a.external_account_id,a.agent_id,g.name AS agent_name,
+        a.subject,a.status,a.auth_status,a.connection_purpose,
+        s.id AS shop_id,s.kind AS shop_kind,s.name AS shop_name,
+        (SELECT count(*)::int FROM phone_numbers n WHERE n.upstream_account_id=a.id) AS number_count,
+        (SELECT count(*)::int FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+          WHERE n.upstream_account_id=a.id AND l.status IN ('ACTIVE','HELD')) AS active_lease_count,
+        (SELECT count(*)::int FROM duplex_usimbox_hosting_claims c WHERE c.connection_id=a.id) AS hosting_claim_count,
+        a.created_at
+      FROM upstream_accounts a
+      LEFT JOIN agents g ON g.id=a.agent_id
+      LEFT JOIN LATERAL (
+        SELECT sh.id,sh.kind,
+          CASE WHEN sh.kind='OFFICIAL' THEN '官方店铺' ELSE COALESCE(NULLIF(p.name,''),g.name,'店铺') END AS name
+        FROM shops sh
+        LEFT JOIN ownline_shop_profiles p ON p.shop_id=sh.id
+        WHERE sh.connection_id=a.id AND sh.site_id='duplex'
+        ORDER BY sh.created_at ASC LIMIT 1
+      ) s ON true
+      WHERE a.storefront_id='duplex' AND NOT a.historical_only
+      ORDER BY a.created_at ASC`);
+    return rows.map(r => ({
+      id: r.id,
+      provider: r.provider,
+      ownerKind: r.owner_kind,
+      externalAccountId: r.external_account_id,
+      agentId: r.agent_id,
+      agentName: r.agent_name,
+      subject: r.subject,
+      status: r.status,
+      authStatus: r.auth_status,
+      connectionPurpose: r.connection_purpose,
+      shopId: r.shop_id,
+      shopKind: r.shop_kind,
+      shopName: r.shop_name,
+      numberCount: r.number_count,
+      activeLeaseCount: r.active_lease_count,
+      hostingClaimCount: r.hosting_claim_count,
+      createdAt: r.created_at.toISOString(),
+    }));
+  }
+
+  async setConnectionPurpose(adminId: string, connectionId: string, input: z.infer<typeof connectionPurposeInputSchema>) {
+    this.requireSite();
+    await this.db.transaction(async client => {
+      const { rows: [conn] } = await client.query<{
+        id: string; agent_id: string | null; owner_kind: string; provider: string;
+        connection_purpose: 'RETAIL_OFFICIAL' | 'USIMBOX_HOSTING' | 'B2B_TEAM' | null;
+      }>(`SELECT id,agent_id,owner_kind,provider,connection_purpose FROM upstream_accounts
+        WHERE id=$1 AND storefront_id='duplex' AND NOT historical_only FOR UPDATE`, [connectionId]);
+      if (!conn) throw new ApiFailure(404, 'CONNECTION_NOT_FOUND', 'Upstream connection not found');
+      if (conn.connection_purpose === input.purpose) return;
+
+      const { rows: [usage] } = await client.query<{
+        has_hosting_claims: boolean; has_active_hosting: boolean; has_hosting_leases: boolean;
+        has_active_purchase: boolean; has_any_team_leases: boolean; has_active_team: boolean;
+        has_official_shop: boolean; has_any_shop: boolean; has_team_records: boolean;
+      }>(`SELECT
+        EXISTS(SELECT 1 FROM duplex_usimbox_hosting_claims WHERE connection_id=$1) AS has_hosting_claims,
+        EXISTS(SELECT 1 FROM duplex_usimbox_hosting_claims WHERE connection_id=$1
+          AND (status IN ('CONFIRMING','WRITING','DELIVERED','RELEASE_REQUESTED') OR unlock_pending)) AS has_active_hosting,
+        EXISTS(SELECT 1 FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+          WHERE n.upstream_account_id=$1 AND l.lease_source='USIMBOX_HOSTING') AS has_hosting_leases,
+        EXISTS(SELECT 1 FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+          WHERE n.upstream_account_id=$1 AND l.lease_source='PURCHASE' AND l.status IN ('ACTIVE','HELD')) AS has_active_purchase,
+        EXISTS(SELECT 1 FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+          WHERE n.upstream_account_id=$1 AND l.lease_source='TEAM_ASSIGN') AS has_any_team_leases,
+        EXISTS(SELECT 1 FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+          WHERE n.upstream_account_id=$1 AND l.lease_source='TEAM_ASSIGN' AND l.status IN ('ACTIVE','HELD')) AS has_active_team,
+        EXISTS(SELECT 1 FROM shops WHERE connection_id=$1 AND site_id='duplex' AND kind='OFFICIAL' AND status IN ('ACTIVE','SUSPENDED')) AS has_official_shop,
+        EXISTS(SELECT 1 FROM shops WHERE connection_id=$1 AND site_id='duplex' AND status IN ('ACTIVE','SUSPENDED')) AS has_any_shop,
+        ($2::uuid IS NOT NULL AND EXISTS(
+          SELECT 1 FROM duplex_team_members WHERE agent_id=$2 AND member_status='ACTIVE'
+        )) AS has_team_records`, [connectionId, conn.agent_id]);
+
+      if (conn.connection_purpose === 'USIMBOX_HOSTING' && input.purpose !== 'USIMBOX_HOSTING' && usage?.has_active_hosting) {
+        throw new ApiFailure(409, 'CONNECTION_HOSTING_ACTIVE', 'Cannot change purpose while active USIMBox hosting claims exist');
+      }
+      if (conn.connection_purpose === 'RETAIL_OFFICIAL' && input.purpose !== 'RETAIL_OFFICIAL' && usage?.has_active_purchase) {
+        throw new ApiFailure(409, 'CONNECTION_RETAIL_ACTIVE', 'Cannot leave RETAIL_OFFICIAL while active retail leases exist');
+      }
+      if (conn.connection_purpose === 'B2B_TEAM' && input.purpose !== 'B2B_TEAM' && usage?.has_active_team) {
+        throw new ApiFailure(409, 'CONNECTION_TEAM_ACTIVE', 'Cannot leave B2B_TEAM while active team leases exist');
+      }
+
+      if (input.purpose === 'RETAIL_OFFICIAL') {
+        if (conn.owner_kind !== 'AGENT' || !usage?.has_official_shop) {
+          throw new ApiFailure(409, 'OFFICIAL_SHOP_REQUIRED', 'RETAIL_OFFICIAL requires an active/suspended official shop connection');
+        }
+        if (usage.has_hosting_claims || usage.has_hosting_leases || usage.has_any_team_leases || usage.has_team_records) {
+          throw new ApiFailure(409, 'CONNECTION_POOL_CONTAMINATED', 'Connection has hosting or team history and cannot be marked RETAIL_OFFICIAL');
+        }
+      } else if (input.purpose === 'USIMBOX_HOSTING') {
+        if (conn.owner_kind !== 'AGENT') {
+          throw new ApiFailure(409, 'AGENT_CONNECTION_REQUIRED', 'USIMBOX_HOSTING requires a dedicated AGENT connection so inbound SMS/MMS and polling work');
+        }
+        if (usage?.has_any_shop || usage?.has_active_purchase || usage?.has_any_team_leases || usage?.has_team_records) {
+          throw new ApiFailure(409, 'CONNECTION_POOL_CONTAMINATED', 'USIMBOX_HOSTING must be a dedicated connection isolated from shops and teams');
+        }
+      } else if (input.purpose === 'B2B_TEAM') {
+        if (usage?.has_hosting_claims || usage?.has_hosting_leases || usage?.has_official_shop || usage?.has_active_purchase) {
+          throw new ApiFailure(409, 'CONNECTION_POOL_CONTAMINATED', 'B2B_TEAM cannot share an official retail or hosting connection');
+        }
+      }
+
+      if (input.purpose !== 'RETAIL_OFFICIAL') {
+        await client.query(`UPDATE phone_numbers SET sale_enabled=false WHERE upstream_account_id=$1 AND sale_enabled`, [connectionId]);
+        await client.query(`UPDATE ownline_number_listings li SET listed=false,updated_at=now()
+          WHERE li.listed AND EXISTS (SELECT 1 FROM phone_numbers n WHERE n.id=li.number_id AND n.upstream_account_id=$1)`, [connectionId]);
+      }
+
+      await client.query(`UPDATE upstream_accounts SET connection_purpose=$2 WHERE id=$1`, [connectionId, input.purpose]);
+      await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
+        VALUES($1,'DUPLEX_CONNECTION_PURPOSE',$2,$3,$4::jsonb,$5::jsonb)`, [
+        adminId, connectionId, input.reason,
+        JSON.stringify({ connectionPurpose: conn.connection_purpose }),
+        JSON.stringify({ connectionPurpose: input.purpose }),
+      ]);
+    });
+    const list = await this.connections();
+    return list.find(c => c.id === connectionId) ?? null;
+  }
 }
 
 const uuid = z.string().uuid();
@@ -415,5 +576,14 @@ export class DuplexAdminController {
   async setTiers(@Req() request: SessionRequest, @Param('shopId', new SchemaPipe(uuid)) shopId: string,
     @Body(new SchemaPipe(duplexAdminTiersInputSchema)) input: DuplexAdminTiersInput) {
     return { data: await this.admin.setTiers(request.user.id, shopId, input) };
+  }
+
+  @Get('connections')
+  async connections() { return { data: { items: await this.admin.connections() } }; }
+
+  @Put('connections/:id/purpose')
+  async setConnectionPurpose(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string,
+    @Body(new SchemaPipe(connectionPurposeInputSchema)) input: z.infer<typeof connectionPurposeInputSchema>) {
+    return { data: await this.admin.setConnectionPurpose(request.user.id, id, input) };
   }
 }

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Injectable, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Injectable, Optional, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import type { DuplexAdminVoiceClient, DuplexAdminVoiceLeaseState, DuplexAdminVoiceNumberStatus, DuplexCapabilityCode } from '@linepool/contracts/ownline';
@@ -11,6 +11,7 @@ import { Environment } from '../environment.js';
 import { safeErrorDetails } from '../error-summary.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { PcHttpFailure, PcHttpProvider } from '../pc/http-provider.js';
+import { DuplexUsimboxHostingService } from './usimbox-hosting.js';
 
 const uuidSchema = z.string().uuid();
 const bindInputSchema = z.strictObject({
@@ -119,14 +120,24 @@ type LeaseVoiceContext = {
   numberId: string;
   phoneNumber: string;
   capabilityTier: string;
+  leaseSource: string;
   isTeamAssign: boolean;
+  isHosted: boolean;
   active: boolean;
   sourceMissing: boolean;
   resourceStatus: string;
+  pcVoiceSupported: boolean | null;
   authKind: string;
   accountStatus: string;
   teamSuspended: boolean;
   memberDisabled: boolean;
+  hostingClaimId: string | null;
+  hostingActive: boolean;
+  hostingVoicePurchased: boolean;
+  hostingVoiceStatus: string | null;
+  hostingVoiceReason: string | null;
+  hostingSnapshotStale: boolean;
+  hostingVoiceActive: boolean;
   accessToken: string | null;
 };
 
@@ -180,6 +191,7 @@ export class DuplexVoiceService {
     private readonly db: Database,
     private readonly environment: Environment,
     private readonly pc: PcHttpProvider,
+    @Optional() private readonly hosting?: DuplexUsimboxHostingService,
   ) {}
 
   private requireSite() {
@@ -201,15 +213,37 @@ export class DuplexVoiceService {
     const sql: SqlClient = client ?? this.db;
     const { rows: [row] } = await sql.query<{
       id: string; user_id: string; number_id: string; phone_number: string;
-      capability_tier: string; is_team_assign: boolean; active: boolean; source_missing: boolean; resource_status: string;
-      auth_kind: string; account_status: string; team_suspended: boolean; member_disabled: boolean; access_token: string | null;
-    }>(`SELECT l.id, l.user_id, l.number_id, n.phone_number, l.capability_tier,
+      capability_tier: string; lease_source: string; is_team_assign: boolean; is_hosted: boolean;
+      active: boolean; source_missing: boolean; resource_status: string; pc_voice_supported: boolean | null;
+      auth_kind: string; account_status: string; team_suspended: boolean; member_disabled: boolean;
+      hosting_claim_id: string | null; hosting_active: boolean; hosting_voice_purchased: boolean;
+      hosting_voice_status: string | null; hosting_voice_reason: string | null;
+      hosting_snapshot_stale: boolean; hosting_voice_active: boolean;
+      access_token: string | null;
+    }>(`SELECT l.id, l.user_id, l.number_id, n.phone_number, l.capability_tier, l.lease_source,
           (l.lease_source='TEAM_ASSIGN') AS is_team_assign,
+          (l.lease_source='USIMBOX_HOSTING') AS is_hosted,
           (l.status='ACTIVE' AND l.expires_at>clock_timestamp()) AS active,
-          n.source_missing, n.resource_status,
+          n.source_missing, n.resource_status, n.pc_voice_supported,
           u.auth_kind, u.account_status,
           (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
           (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled,
+          h.id AS hosting_claim_id,
+          (l.lease_source<>'USIMBOX_HOSTING' OR (
+            h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+            AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+          )) AS hosting_active,
+          COALESCE(h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until) > now(), false) AS hosting_voice_purchased,
+          h.native_voice_status AS hosting_voice_status,
+          h.native_voice_reason AS hosting_voice_reason,
+          (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.native_valid_until IS NOT NULL AND h.native_valid_until<=now()) AS hosting_snapshot_stale,
+          (l.lease_source<>'USIMBOX_HOSTING' OR (
+            h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+            AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+            AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
+            AND h.native_voice_status='SUPPORTED' AND n.pc_voice_supported=true
+            AND (h.native_valid_until IS NULL OR h.native_valid_until>now())
+          )) AS hosting_voice_active,
           CASE WHEN a.status='ACTIVE' AND a.auth_status='ACTIVE' AND a.access_expires_at>now()+interval '30 seconds'
             THEN a.access_token ELSE NULL END AS access_token
         FROM ownline_leases l
@@ -218,6 +252,7 @@ export class DuplexVoiceService {
         JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='duplex' AND a.provider='pingcode'
         LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
         LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+        LEFT JOIN duplex_usimbox_hosting_claims h ON h.lease_id=l.id AND l.lease_source='USIMBOX_HOSTING'
         WHERE l.id=$1 AND l.user_id=$2${client ? ' FOR UPDATE OF l' : ''}`,
     [leaseId, userId]);
     if (!row) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
@@ -227,16 +262,47 @@ export class DuplexVoiceService {
       numberId: row.number_id,
       phoneNumber: row.phone_number,
       capabilityTier: row.capability_tier,
+      leaseSource: row.lease_source,
       isTeamAssign: row.is_team_assign,
+      isHosted: row.is_hosted,
       active: row.active,
       sourceMissing: row.source_missing,
       resourceStatus: row.resource_status,
+      pcVoiceSupported: row.pc_voice_supported,
       authKind: row.auth_kind,
       accountStatus: row.account_status,
       teamSuspended: row.team_suspended,
       memberDisabled: row.member_disabled,
+      hostingClaimId: row.hosting_claim_id,
+      hostingActive: row.hosting_active,
+      hostingVoicePurchased: row.hosting_voice_purchased,
+      hostingVoiceStatus: row.hosting_voice_status,
+      hostingVoiceReason: row.hosting_voice_reason,
+      hostingSnapshotStale: row.hosting_snapshot_stale,
+      hostingVoiceActive: row.hosting_voice_active,
       accessToken: row.access_token,
     };
+  }
+
+  private assertHostedVoiceAllowed(ctx: LeaseVoiceContext) {
+    if (!ctx.hostingActive) {
+      throw new ApiFailure(409, 'HOSTING_NOT_ACTIVE', 'This hosted line is expired, native plan ended, or releasing');
+    }
+    if (!ctx.hostingVoicePurchased) {
+      throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'Hosted line does not include the SIP voice add-on');
+    }
+    if (ctx.pcVoiceSupported !== true) {
+      throw new ApiFailure(409, 'UPSTREAM_SLOT_VOICE_UNSUPPORTED', 'This cloud hosting slot does not support SIP voice');
+    }
+    if (ctx.hostingSnapshotStale || ctx.hostingVoiceStatus === 'UNKNOWN') {
+      throw new ApiFailure(409, 'NATIVE_CAPABILITY_UNKNOWN', 'Unable to verify native voice eligibility right now; please retry shortly');
+    }
+    if (ctx.hostingVoiceStatus !== 'SUPPORTED') {
+      throw new ApiFailure(409, 'NATIVE_VOICE_UNSUPPORTED', 'Current USIMBox native plan does not support voice calling');
+    }
+    if (!ctx.hostingVoiceActive) {
+      throw new ApiFailure(409, 'HOSTING_VOICE_UNAVAILABLE', 'Hosted SIP voice is currently unavailable');
+    }
   }
 
   private requireToken(ctx: LeaseVoiceContext): string {
@@ -255,11 +321,20 @@ export class DuplexVoiceService {
 
   async status(userId: string, leaseId: string) {
     this.requireSite();
-    const ctx = await this.leaseContext(userId, leaseId);
+    let ctx = await this.leaseContext(userId, leaseId);
+    if (ctx.isHosted && ctx.hostingClaimId && ctx.hostingVoicePurchased
+      && (ctx.hostingSnapshotStale || ctx.hostingVoiceStatus === 'UNKNOWN')) {
+      if (await this.hosting?.refreshClaimById(ctx.hostingClaimId)) {
+        ctx = await this.leaseContext(userId, leaseId);
+      }
+    }
     const siteVoiceEnabled = await this.voiceEnabled();
-    // Never query live carrier voice status for an expired/released lease, suspended team/member, disabled switch, missing line, or non-VOICE retail tier.
+    const voicePermitted = ctx.isHosted
+      ? ctx.hostingVoiceActive
+      : (ctx.isTeamAssign || includesCapability(ctx.capabilityTier, 'VOICE'));
+    // Never query live carrier voice status for an expired/released lease, suspended team/member, disabled switch, missing line, or unentitled lease.
     if (!ctx.active || ctx.accountStatus !== 'ACTIVE' || ctx.teamSuspended || ctx.memberDisabled
-      || (!ctx.isTeamAssign && !includesCapability(ctx.capabilityTier, 'VOICE'))
+      || !voicePermitted
       || !siteVoiceEnabled || ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE') {
       return {
         leaseId: ctx.leaseId,
@@ -331,7 +406,12 @@ export class DuplexVoiceService {
    */
   async bindCredentials(userId: string, leaseId: string, input: z.infer<typeof bindInputSchema>) {
     this.requireSite();
-    const { numberId } = await this.leaseContext(userId, leaseId);
+    const pre = await this.leaseContext(userId, leaseId);
+    if (pre.isHosted && pre.hostingClaimId && pre.hostingVoicePurchased
+      && (pre.hostingSnapshotStale || pre.hostingVoiceStatus === 'UNKNOWN')) {
+      await this.hosting?.refreshClaimById(pre.hostingClaimId);
+    }
+    const { numberId } = pre;
     return this.db.transaction(async client => {
       await lockOwnlineNumber(client, numberId);
       const ctx = await this.leaseContext(userId, leaseId, client);
@@ -343,7 +423,9 @@ export class DuplexVoiceService {
       if (ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE') {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
       }
-      if (!ctx.isTeamAssign && !includesCapability(ctx.capabilityTier, 'VOICE')) {
+      if (ctx.isHosted) {
+        this.assertHostedVoiceAllowed(ctx);
+      } else if (!ctx.isTeamAssign && !includesCapability(ctx.capabilityTier, 'VOICE')) {
         throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include voice calling');
       }
       if (!await this.voiceEnabled(client)) {
@@ -412,7 +494,12 @@ export class DuplexVoiceService {
 
   async clientAction(userId: string, leaseId: string, action: 'suspend' | 'resume' | 'revoke') {
     this.requireSite();
-    const { numberId } = await this.leaseContext(userId, leaseId);
+    const pre = await this.leaseContext(userId, leaseId);
+    if (action === 'resume' && pre.isHosted && pre.hostingClaimId && pre.hostingVoicePurchased
+      && (pre.hostingSnapshotStale || pre.hostingVoiceStatus === 'UNKNOWN')) {
+      await this.hosting?.refreshClaimById(pre.hostingClaimId);
+    }
+    const { numberId } = pre;
     return this.db.transaction(async client => {
       await lockOwnlineNumber(client, numberId);
       const ctx = await this.leaseContext(userId, leaseId, client);
@@ -424,8 +511,12 @@ export class DuplexVoiceService {
       if (action === 'resume' && (ctx.sourceMissing || ctx.resourceStatus !== 'ONLINE')) {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable on the carrier');
       }
-      if (action === 'resume' && !ctx.isTeamAssign && !includesCapability(ctx.capabilityTier, 'VOICE')) {
-        throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include voice calling');
+      if (action === 'resume') {
+        if (ctx.isHosted) {
+          this.assertHostedVoiceAllowed(ctx);
+        } else if (!ctx.isTeamAssign && !includesCapability(ctx.capabilityTier, 'VOICE')) {
+          throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'This number\'s plan does not include voice calling');
+        }
       }
       if (action === 'resume' && !await this.voiceEnabled(client)) {
         throw new ApiFailure(503, 'VOICE_DISABLED', 'Voice calling is temporarily unavailable');
@@ -574,6 +665,18 @@ export class DuplexVoiceService {
                 OR EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=l.user_id AND tm.member_status<>'ACTIVE')
               ))
           ))
+          OR (l.lease_source='USIMBOX_HOSTING' AND l.sip_revoked_at IS NULL AND EXISTS (
+              SELECT 1 FROM duplex_usimbox_hosting_claims h
+              WHERE h.lease_id=l.id AND (
+                NOT (h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now())
+                OR h.status<>'DELIVERED'
+                OR h.native_line_status<>'active'
+                OR h.native_expires_at<=now()
+                OR h.paid_until<=now()
+                OR h.native_voice_status<>'SUPPORTED'
+                OR COALESCE(n.pc_voice_supported,false)=false
+              )
+          ))
         )
         AND l.sip_revoke_retry_at<=now()
       ORDER BY (u.account_status<>'ACTIVE') DESC,(l.status='HELD') DESC,l.sip_revoke_retry_at,l.expires_at,l.id LIMIT 20`);
@@ -581,7 +684,9 @@ export class DuplexVoiceService {
       try {
         await this.db.transaction(async client => {
           await lockOwnlineNumber(client, lease.number_id);
-          const due = await client.query(`SELECT 1 FROM ownline_leases l JOIN users u ON u.id=l.user_id
+          const due = await client.query(`SELECT 1 FROM ownline_leases l
+            JOIN users u ON u.id=l.user_id
+            JOIN phone_numbers n ON n.id=l.number_id
             WHERE l.id=$1 AND (
               (l.status='RELEASED' AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<LEAST(l.expires_at,COALESCE(l.released_at,l.expires_at))))
               OR (l.status='HELD' AND l.expires_at<=now() AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<l.expires_at))
@@ -595,6 +700,18 @@ export class DuplexVoiceService {
                     EXISTS(SELECT 1 FROM duplex_team_settings ts WHERE ts.agent_id=l.assigned_by_agent_id AND NOT ts.enabled)
                     OR EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=l.user_id AND tm.member_status<>'ACTIVE')
                   ))
+              ))
+              OR (l.lease_source='USIMBOX_HOSTING' AND l.sip_revoked_at IS NULL AND EXISTS (
+                  SELECT 1 FROM duplex_usimbox_hosting_claims h
+                  WHERE h.lease_id=l.id AND (
+                    NOT (h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now())
+                    OR h.status<>'DELIVERED'
+                    OR h.native_line_status<>'active'
+                    OR h.native_expires_at<=now()
+                    OR h.paid_until<=now()
+                    OR h.native_voice_status<>'SUPPORTED'
+                    OR COALESCE(n.pc_voice_supported,false)=false
+                  )
               ))
             )
             AND l.sip_revoke_retry_at<=now() FOR UPDATE OF l`, [lease.id]);
@@ -698,7 +815,16 @@ export class DuplexVoiceService {
             l.status='ACTIVE'
             AND l.expires_at>now()
             AND u.account_status='ACTIVE'
-            AND l.capability_tier='VOICE'
+            AND (
+              (l.lease_source<>'USIMBOX_HOSTING' AND l.capability_tier='VOICE')
+              OR (l.lease_source='USIMBOX_HOSTING' AND EXISTS (
+                SELECT 1 FROM duplex_usimbox_hosting_claims h
+                WHERE h.lease_id=l.id AND h.status='DELIVERED' AND h.user_id=l.user_id
+                  AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+                  AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
+                  AND h.native_voice_status='SUPPORTED' AND COALESCE(n.pc_voice_supported,false)=true
+              ))
+            )
             AND NOT (l.lease_source='TEAM_ASSIGN' AND (COALESCE(ts.enabled,true)=false OR COALESCE(tm.member_status,'DISABLED')<>'ACTIVE'))
           ) AS revocable
         FROM ownline_leases l
@@ -766,13 +892,21 @@ export class DuplexVoiceService {
         let targets: Array<{ id: string }>;
         if (input.leaseId) {
           const { rows: [targeted] } = await client.query<{
-            id: string; status: string; expires_at: Date; capability_tier: string;
-            account_status: string; team_suspended: boolean; member_disabled: boolean;
-          }>(`SELECT l.id, l.status, l.expires_at, l.capability_tier, u.account_status,
+            id: string; status: string; expires_at: Date; capability_tier: string; lease_source: string;
+            account_status: string; team_suspended: boolean; member_disabled: boolean; hosting_voice_live: boolean;
+          }>(`SELECT l.id, l.status, l.expires_at, l.capability_tier, l.lease_source, u.account_status,
                 (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
-                (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled
+                (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled,
+                (l.lease_source='USIMBOX_HOSTING' AND EXISTS (
+                  SELECT 1 FROM duplex_usimbox_hosting_claims h
+                  WHERE h.lease_id=l.id AND h.status='DELIVERED' AND h.user_id=l.user_id
+                    AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+                    AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
+                    AND h.native_voice_status='SUPPORTED' AND COALESCE(n.pc_voice_supported,false)=true
+                )) AS hosting_voice_live
               FROM ownline_leases l
               JOIN users u ON u.id=l.user_id
+              JOIN phone_numbers n ON n.id=l.number_id
               LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
               LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
               WHERE l.id=$1 AND l.number_id=$2 FOR UPDATE OF l`, [input.leaseId, numberId]);
@@ -782,7 +916,9 @@ export class DuplexVoiceService {
             && targeted.account_status === 'ACTIVE'
             && !targeted.team_suspended
             && !targeted.member_disabled
-            && targeted.capability_tier === 'VOICE';
+            && (targeted.lease_source === 'USIMBOX_HOSTING'
+              ? targeted.hosting_voice_live
+              : targeted.capability_tier === 'VOICE');
           if (isLiveHealthyVoice) {
             throw new ApiFailure(409, 'ACTIVE_LEASE_PROTECTED', 'Cannot force-revoke an active buyer\'s live VOICE lease; suspend SIP or terminate the lease first');
           }
@@ -791,13 +927,21 @@ export class DuplexVoiceService {
           const { rows } = await client.query<{ id: string }>(
             `SELECT l.id FROM ownline_leases l
               JOIN users u ON u.id=l.user_id
+              JOIN phone_numbers n ON n.id=l.number_id
               LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
               LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
               WHERE l.number_id=$1 AND (
                 l.status<>'ACTIVE'
                 OR l.expires_at<=now()
                 OR u.account_status<>'ACTIVE'
-                OR l.capability_tier<>'VOICE'
+                OR (l.lease_source<>'USIMBOX_HOSTING' AND l.capability_tier<>'VOICE')
+                OR (l.lease_source='USIMBOX_HOSTING' AND NOT EXISTS (
+                  SELECT 1 FROM duplex_usimbox_hosting_claims h
+                  WHERE h.lease_id=l.id AND h.status='DELIVERED' AND h.user_id=l.user_id
+                    AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
+                    AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
+                    AND h.native_voice_status='SUPPORTED' AND COALESCE(n.pc_voice_supported,false)=true
+                ))
                 OR (l.lease_source='TEAM_ASSIGN' AND (COALESCE(ts.enabled,true)=false OR COALESCE(tm.member_status,'DISABLED')<>'ACTIVE'))
               )
               ORDER BY l.created_at DESC LIMIT 20 FOR UPDATE OF l`, [numberId]);

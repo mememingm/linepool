@@ -171,7 +171,7 @@ export type DuplexAdminSendStats = z.infer<typeof duplexAdminSendStatsSchema>;
 /** GET /api/duplex/admin/outbound?group=&leaseSource=&search=&cursor= */
 export const duplexAdminOutboundQuerySchema = z.strictObject({
   group: duplexAdminSendGroupSchema.optional(),
-  leaseSource: z.enum(['ALL', 'PURCHASE', 'TEAM_ASSIGN']).optional(),
+  leaseSource: z.enum(['ALL', 'PURCHASE', 'TEAM_ASSIGN', 'USIMBOX_HOSTING']).optional(),
   search: z.string().trim().max(80).optional(),
   cursor: z.string().max(400).optional(),
 });
@@ -186,7 +186,7 @@ export const duplexAdminOutboundSchema = z.object({
   attachments: z.array(duplexMmsAttachmentSchema).optional(),
   mediaUrls: z.array(z.string()).optional(),
   stopped: z.boolean().optional(),
-  leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN']).nullable().optional(),
+  leaseSource: z.enum(['PURCHASE', 'TEAM_ASSIGN', 'USIMBOX_HOSTING']).nullable().optional(),
   buyer: z.object({ id: uuid, publicNo: z.string(), displayName: z.string(), email: z.string() }),
 });
 export type DuplexAdminOutbound = z.infer<typeof duplexAdminOutboundSchema>;

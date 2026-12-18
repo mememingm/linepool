@@ -422,7 +422,7 @@ class DxVoiceEngine extends ChangeNotifier {
   DxLine? _activeLease(DxStore store, String leaseId) {
     final current = store.lineForLease(leaseId);
     if (store.user == null || current == null || current.status != 'ACTIVE' ||
-        current.tier != DxTier.voice ||
+        !current.canVoiceCall ||
         current.expiresAt?.isAfter(DateTime.now()) != true || dxNormalizeUsPhone(current.e164) == null) {
       return null;
     }
@@ -604,7 +604,10 @@ class DxVoiceEngine extends ChangeNotifier {
     final target = dxNormalizeUsPhone(rawTarget);
     if (target == null) return zh ? '请输入有效的美国号码' : 'Enter a valid US number';
     if (target == line.e164) return zh ? '不能拨打自己的号码' : 'Cannot call your own number';
-    if (line.tier != DxTier.voice) {
+    if (!line.canVoiceCall) {
+      if (line.isHosted) {
+        return zh ? '当前托管号码尚未开通 SIP 语音附加包，请先在 NoonPing 云托管页加购语音附加包' : 'SIP voice add-on is not active for this hosted line; enable it in Cloud Hosting';
+      }
       return zh ? '当前线路档位不含语音通话，请在「续租 / 变更档位」升级至「全能通话」档' : 'Voice calling requires the Voice Call tier; upgrade in Renew / Plan';
     }
     if (_activeLease(store, line.id) == null) return zh ? '原线路已到期或移除' : 'The original line is unavailable';

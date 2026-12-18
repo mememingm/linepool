@@ -96,11 +96,16 @@ class DxLeaseDto {
       : id = j['id'] as String, number = j['number'] as String, area = _s(j['area']), status = _s(j['status'], 'ACTIVE'),
         startedAt = _dt(j['startedAt']), expiresAt = _dt(j['expiresAt']), holdUntil = _dt(j['holdUntil']),
         renewable = j['renewable'] == true, unread = _i(j['unread']), messageCount = _i(j['messageCount']),
+        leaseSource = _s(j['leaseSource'], 'PURCHASE'),
         capability = _s(j['capability'], 'RECEIVE'),
+        mmsEnabled = j['mmsEnabled'] as bool?,
+        mmsAudioEnabled = j['mmsAudioEnabled'] as bool?,
+        voiceEnabled = j['voiceEnabled'] as bool?,
         quotaRemaining = _iOr(_m(j['quota'])['remaining']), quotaTotal = _iOr(_m(j['quota'])['total']), raw = j;
-  final String id, number, area, status, capability;
+  final String id, number, area, status, leaseSource, capability;
   final DateTime startedAt, expiresAt, holdUntil;
   final bool renewable;
+  final bool? mmsEnabled, mmsAudioEnabled, voiceEnabled;
   final int unread, messageCount;
   final int? quotaRemaining, quotaTotal;
   final Map<String, dynamic> raw;

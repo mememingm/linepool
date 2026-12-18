@@ -81,10 +81,16 @@ export async function seedOwnline(client: Pick<PoolClient, 'query'>, passwordHas
       display_name,application_enabled,owner_kind,capabilities)
       VALUES($5,$6,'mock-pinclode',$1,$2,$3,$4,true,'AGENT','{NUMBER_LEASE}')
       ON CONFLICT(site_id,application_id,issuer,fixture_key) DO NOTHING`, [fixture, `mock:${fixture}`, external, name, siteId, applicationId]);
-    const inserted = await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,
-      application_id,issuer,subject,auth_status,capabilities,enabled_capabilities)
-      VALUES($1,'pingcode-mock',$2,$5,'AGENT',$3,$6,'mock-pinclode',$4,'UNAUTHORIZED','{NUMBER_LEASE}','{NUMBER_LEASE}')
-      ON CONFLICT(id) DO NOTHING`, [connectionId, external, agentId, `mock:${fixture}`, siteId, applicationId]);
+    const inserted = siteId === 'duplex'
+      ? await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,
+          application_id,issuer,subject,auth_status,capabilities,enabled_capabilities,connection_purpose)
+          VALUES($1,'pingcode-mock',$2,$5,'AGENT',$3,$6,'mock-pinclode',$4,'UNAUTHORIZED','{NUMBER_LEASE}','{NUMBER_LEASE}',$7)
+          ON CONFLICT(id) DO NOTHING`, [connectionId, external, agentId, `mock:${fixture}`, siteId, applicationId,
+          key === 'official' ? 'RETAIL_OFFICIAL' : 'B2B_TEAM'])
+      : await client.query(`INSERT INTO upstream_accounts(id,provider,external_account_id,storefront_id,owner_kind,agent_id,
+          application_id,issuer,subject,auth_status,capabilities,enabled_capabilities)
+          VALUES($1,'pingcode-mock',$2,$5,'AGENT',$3,$6,'mock-pinclode',$4,'UNAUTHORIZED','{NUMBER_LEASE}','{NUMBER_LEASE}')
+          ON CONFLICT(id) DO NOTHING`, [connectionId, external, agentId, `mock:${fixture}`, siteId, applicationId]);
     if (inserted.rowCount) {
       const access = randomBytes(32).toString('hex'), refresh = randomBytes(32).toString('hex');
       await client.query(`INSERT INTO pc_mock_grants(site_id,application_id,issuer,subject,external_account_id,
@@ -120,8 +126,9 @@ export async function seedOwnline(client: Pick<PoolClient, 'query'>, passwordHas
           VALUES('pingcode-mock',$1,$2) ON CONFLICT(provider,number_id) DO NOTHING`, [externalNumberId, numberId]);
         await client.query(`INSERT INTO ownline_quota_snapshots(number_id,state,total,remaining,source)
           VALUES($1,'OK',100,100,'mock') ON CONFLICT(number_id) DO NOTHING`, [numberId]);
-        await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by) VALUES($1,$2,true,$3)
-          ON CONFLICT(number_id) DO NOTHING`, [numberId, shopId, adminId]);
+        const listed = siteId !== 'duplex' || key === 'official';
+        await client.query(`INSERT INTO ownline_number_listings(number_id,shop_id,listed,updated_by) VALUES($1,$2,$3,$4)
+          ON CONFLICT(number_id) DO NOTHING`, [numberId, shopId, listed, adminId]);
       }
     }
   }

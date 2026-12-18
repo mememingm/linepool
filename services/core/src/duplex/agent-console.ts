@@ -79,6 +79,8 @@ export class DuplexAgentConsoleService {
         AND i.application_id=a.application_id AND i.issuer=a.issuer AND i.subject=a.subject
       WHERE a.storefront_id='duplex' AND a.agent_id=$2 AND a.owner_kind='AGENT' AND a.provider=$3
         AND NOT a.historical_only
+        AND a.connection_purpose IS DISTINCT FROM 'USIMBOX_HOSTING'
+        AND NOT EXISTS (SELECT 1 FROM duplex_usimbox_hosting_claims hc WHERE hc.connection_id=a.id)
       ORDER BY a.created_at DESC, a.id LIMIT 1`, [user.id, user.agentId, this.environment.pcProvider]);
     if (!connection) {
       throw new ApiFailure(409, 'PC_CONNECTION_REQUIRED', 'Connect a trusted PinClode agent account first');

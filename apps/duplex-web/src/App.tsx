@@ -29,6 +29,7 @@ const BuyDone = lazy(() => import('./features/buy/Buy').then(module => ({ defaul
 const ThreadPage = lazy(() => import('./features/console/Thread').then(module => ({ default: module.ThreadPage })));
 const Codes = lazy(() => import('./features/console/Codes').then(module => ({ default: module.Codes })));
 const Points = lazy(() => import('./features/console/Points').then(module => ({ default: module.Points })));
+const UsimboxClaim = lazy(() => import('./features/console/UsimboxClaim').then(module => ({ default: module.UsimboxClaim })));
 const DesignGallery = import.meta.env.DEV
   ? lazy(() => import('./features/design/DesignGallery').then(module => ({ default: module.DesignGallery })))
   : null;
@@ -51,6 +52,7 @@ function PageTitle() {
     const titles: [RegExp, string][] = [
       [/^\/$/, L('Duplex · 美国专属号码', 'Duplex · Your US number')],
       [/^\/buy/, L('选号 · Duplex', 'Numbers · Duplex')],
+      [/^\/claim\/usimbox/, L('USIMBox 云托管 · NoonPing', 'USIMBox Hosting · NoonPing')],
       [/^\/(login|register|forgot)/, L('账号 · Duplex', 'Account · Duplex')],
       [/^\/agent/, L('号码连接 · Duplex', 'Number connection · Duplex')],
       [/^\/app\/n\//, L('对话 · Duplex', 'Messages · Duplex')],
@@ -114,6 +116,7 @@ export function App() {
               <Route path="/register" element={<Auth mode="register" />} />
               <Route path="/forgot" element={<Auth mode="forgot" />} />
               <Route path="/buy/done" element={<BuyDone />} />
+              <Route path="/claim/usimbox" element={<UsimboxClaim />} />
               <Route path="/app" element={<Overview />} />
               <Route path="/app/inbox" element={<InboxRedirect />} />
               <Route path="/app/numbers" element={<Numbers />} />

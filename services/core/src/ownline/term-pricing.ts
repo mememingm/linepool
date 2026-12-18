@@ -1,5 +1,5 @@
 import type { OwnlinePlan, OwnlineTermPricingInput } from '@linepool/contracts/ownline';
-import { availableNumbersSql, plansForNumber, planView, type SqlClient } from './commerce-common.js';
+import { availableNumbersSql, plansForNumber, planView, retailPoolSql, type SqlClient } from './commerce-common.js';
 
 /**
  * PC-aligned rental terms (migration 069). A shop with a term-pricing row sells the remaining days of the number's
@@ -24,7 +24,7 @@ export async function loadTermPricing(client: SqlClient, shopId: string | null):
 }
 
 /** The caller holds the official shop row lock, shared with agent pricing writes. */
-export async function saveOfficialTermPricing(client: SqlClient, actorId: string, shopId: string, input: OwnlineTermPricingInput) {
+export async function saveOfficialTermPricing(client: SqlClient, actorId: string, shopId: string, input: OwnlineTermPricingInput, isDuplex: boolean) {
   const { minListDays, poolSize, tiers } = input;
   const before = await loadTermPricing(client, shopId);
   const { rows: [saved] } = await client.query<{ version: number }>(`
@@ -41,7 +41,7 @@ export async function saveOfficialTermPricing(client: SqlClient, actorId: string
   await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
     VALUES($1,'OWNLINE_OFFICIAL_TERM_PRICING',$2,'Administrator set official shop term pricing',$3::jsonb,$4::jsonb)`,
   [actorId, shopId, JSON.stringify(before), JSON.stringify(after)]);
-  if (poolSize !== null) await refillPool(client, after, 0);
+  if (poolSize !== null) await refillPool(client, after, 0, isDuplex);
 }
 
 /** Whole days left in the PC period; null when PC did not report an expiry (such numbers are not sold here). */
@@ -121,7 +121,7 @@ export async function termPlan(client: SqlClient, shopId: string, days: number) 
  * SKIP LOCKED there and on the listing foreign-key parents, so a purchase or the maintenance tick skips this pool
  * for one cycle instead of waiting on, or deadlocking with, an agent edit. The worker retries on its next tick.
  */
-export async function refillPool(client: SqlClient, pricing: TermPricing, sellableCount: number): Promise<number> {
+export async function refillPool(client: SqlClient, pricing: TermPricing, sellableCount: number, isDuplex = false): Promise<number> {
   if (!pricing.poolSize || sellableCount >= pricing.poolSize) return 0;
   const { rows: [shop] } = await client.query<{ created_by: string }>(
     `SELECT created_by FROM shops WHERE id=$1 AND site_id=current_setting('app.site_id') FOR NO KEY UPDATE SKIP LOCKED`, [pricing.shopId]);
@@ -131,7 +131,7 @@ export async function refillPool(client: SqlClient, pricing: TermPricing, sellab
     'SELECT 1 FROM users WHERE id=$1 FOR KEY SHARE SKIP LOCKED', [shop.created_by]);
   if (creator !== 1) return 0;
   const { rows: [sellable] } = await client.query<{ count: number }>(
-    `SELECT count(*)::int AS count FROM (${availableNumbersSql()}) available`, [pricing.shopId]);
+    `SELECT count(*)::int AS count FROM (${availableNumbersSql(isDuplex)}) available`, [pricing.shopId]);
   const missing = pricing.poolSize - (sellable?.count ?? 0);
   if (missing <= 0) return 0;
   const { rowCount } = await client.query(`WITH candidates AS (
@@ -139,7 +139,7 @@ export async function refillPool(client: SqlClient, pricing: TermPricing, sellab
       JOIN upstream_accounts a ON a.id=n.upstream_account_id
       JOIN shops s ON s.connection_id=a.id AND s.id=$1 AND s.status='ACTIVE'
       LEFT JOIN ownline_number_listings li ON li.number_id=n.id
-      WHERE li.number_id IS NULL
+      WHERE li.number_id IS NULL AND ${retailPoolSql(isDuplex)}
         AND n.region_id='us' AND n.resource_status='ONLINE' AND NOT n.source_missing AND NOT n.manual_hold AND n.sale_enabled
         AND a.status='ACTIVE' AND a.auth_status='ACTIVE' AND NOT a.historical_only
         AND n.resource_expires_at>=now()+$2::int*interval '24 hours'

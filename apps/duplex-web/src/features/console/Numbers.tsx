@@ -39,7 +39,10 @@ export function Numbers() {
               label={L('我的号码', 'My numbers')}
               title={counts.all ? L(`${counts.all} 条线路`, `${counts.all} line${counts.all === 1 ? '' : 's'}`) : L('还没有号码', 'No numbers yet')}
               description={L('按到期先后排列。点进号码可以续租、加购短信包、保号或设置转发。', 'Sorted by end date. Open a number to renew, add messages, keep it, or set up forwarding.')}
-              actions={<LinkButton to="/buy" variant="outline">{L('再租一个', 'Rent another')} <Arrow /></LinkButton>}
+              actions={<>
+                <LinkButton to="/claim/usimbox" variant="outline">{L('USIMBox 托管', 'USIMBox hosting')}</LinkButton>
+                <LinkButton to="/buy" variant="outline">{L('再租一个', 'Rent another')} <Arrow /></LinkButton>
+              </>}
             />
             {leases.length ? (
               <Segmented<Filter> label={L('按状态筛选', 'Filter by status')} value={filter} onChange={setFilter} options={[

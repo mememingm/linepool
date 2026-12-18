@@ -17,6 +17,7 @@ import { readOwnlineOrder } from './ordering.js';
 import { OwnlineAnalytics } from './analytics.js';
 import { paymentOf, track } from './commerce-analytics.js';
 import { OwnlinePcProvider } from './pc-provider.js';
+import { retailLeaseSql } from './commerce-common.js';
 
 const packSizes = [100, 300, 500] as const;
 export type OwnlinePackSize = typeof packSizes[number];
@@ -149,7 +150,8 @@ export class OwnlineSmsPacks {
         return readOwnlineOrder(client, siteId, prior.id, userId);
       }
 
-      const { rows: [lease] } = await client.query<LeaseRow>(`SELECT l.id,l.user_id,l.number_id,l.status,l.hold_until>clock_timestamp() AS current,
+      const { rows: [lease] } = await client.query<LeaseRow>(`SELECT l.id,l.user_id,l.number_id,l.status,
+          (l.hold_until>clock_timestamp() AND ${retailLeaseSql(siteId === 'duplex')}) AS current,
           n.phone_number,n.region_id,n.source_missing,n.resource_status FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
         WHERE l.id=$1 FOR UPDATE OF l`, [leaseId]);
       if (!lease || lease.user_id !== userId) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
@@ -234,7 +236,8 @@ export class OwnlineSmsPacks {
       const account = await lockPointAccount(client, identity.user_id, true);
       const { rows: [pack] } = await client.query<PackRow>(`SELECT p.id,p.order_id,p.lease_id,p.number_id,p.user_id,
           p.size,p.status,p.provider_ref,o.point_reservation_id,o.user_id AS order_user_id,o.target_number_id,
-          l.status AS lease_status,l.user_id AS lease_user_id,l.number_id AS lease_number_id,l.hold_until>clock_timestamp() AS lease_current,
+          l.status AS lease_status,l.user_id AS lease_user_id,l.number_id AS lease_number_id,
+          (l.hold_until>clock_timestamp() AND ${retailLeaseSql(this.environment.siteId === 'duplex')}) AS lease_current,
           n.upstream_account_id AS connection_id,n.source_missing,n.resource_status,u.auth_kind,u.account_status
         FROM ownline_sms_packs p
         JOIN orders o ON o.id=p.order_id
