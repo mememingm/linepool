@@ -18,66 +18,57 @@ const today = new Date().toISOString().slice(0, 10);
 const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const faq = [
-  ['OwnLine 提供什么服务？', 'OwnLine（由 Westripa, LLC 运营）提供基于美国真实运营商实体 SIM 卡的长期专属号码租赁服务（只收不发），适用于合法个人与企业的跨国短信接收、工作沟通及账号 2FA 安全验证。'],
-  ['租期和续费怎么算？', '每个号码按所选首期天数计费，支持按 30 天周期手动续费，不会擅自自动扣款。到期后提供 7 天免费保留期，可在保留期内继续续费同一号码。'],
-  ['能发短信或打电话吗？', '不能。OwnLine 专属号仅支持接收短信，不支持发送短信、语音通话或紧急呼叫。'],
-  ['所有服务商都会下发短信吗？', '号码为真实美国运营商手机号，但特定第三方服务是否下发短信由对方规则决定，我们无法对第三方策略作出保证。'],
-  ['能看到以前的短信吗？', '只能看到你租用期间收到的短信，之前和之后的都看不到。'],
-  ['到期了怎么办？', '到期后有 7 天保留期，期间可以续费同一个号码；过了保留期号码会被回收。'],
-  ['怎么付款？退款规则是什么？', '支持银行卡（Stripe 安全处理）以美元支付号码租期与 30 天续费服务额度。服务额度仅限用于支付 OwnLine 站内号码租赁与续费；如订单未成功分配，金额将自动退回。'],
+  ['OwnLine 提供什么服务？', 'OwnLine（getownline.com）是面向出海个人与跨境企业团队的美区云端工作号码与消息收件箱 SaaS 订阅平台，提供长期号码托管、网页消息收件箱、邮件/Webhook 转发与团队协作通知管理。'],
+  ['订阅周期和续费怎么算？', '所有套餐以美元（USD）按选定首期或 30 天周期计费，不开启隐藏自动扣款。到期后提供 7 天免费宽限期，可在宽限期内手动续订同一号码。'],
+  ['支持哪些核心功能？', '支持美区云端工作号码长期托管、网页实时收件箱、邮件转发、Webhook 推送及只读 API 集成；不支持外发短信、语音通话或紧急呼叫（911）。'],
+  ['收件箱隐私如何保障？', '每位客户仅可查看自己有效订阅周期内送达至专属工作台的业务消息，不同工作台之间数据严格隔离。'],
+  ['支持哪些支付方式？退款政策是什么？', '支持在线安全支付（美元 USD 结算）以及面向企业与老客户的人工/银行转账续费协助。未交付订单、重复扣款及确认的平台持续故障支持 3–7 个工作日原路退款，详情见 /refund。'],
+  ['如何联系客服？工作时间是什么？', '官方客服邮箱：support@getownline.com；服务时间：周一至周日 09:00–21:00 (UTC+8)，工作日 24 小时内响应。'],
 ];
 
-const nav = `<nav><a href="/">首页</a> · <a href="/buy/">长期美国专属号</a> · <a href="/status/">线路状态</a> · <a href="/get/">下载 Android App</a> · <a href="/terms/">服务条款</a> · <a href="/privacy/">隐私政策</a> · <a href="https://wsetripa.com/">Westripa, LLC</a></nav>`;
+const nav = `<nav><a href="/">首页</a> · <a href="/buy/">套餐与价格</a> · <a href="/terms/">服务条款</a> · <a href="/privacy/">隐私政策</a> · <a href="/refund/">退款政策</a> · <a href="mailto:support@getownline.com">support@getownline.com</a></nav>`;
 
 const pages = {
   '/': {
-    title: 'OwnLine · Dedicated US SIM Number Rentals | Operated by Westripa, LLC',
-    description: 'OwnLine (operated by Westripa, LLC) provides dedicated real US mobile SIM number rentals (receive-only SMS) with 30-day manual renewals, strict message isolation, and secure card payments via Stripe.',
-    body: `<h1>OwnLine · 美国实体手机卡长期专属号码租赁</h1>
-<p>OwnLine（由 <a href="https://wsetripa.com/">Westripa, LLC</a> 全资拥有并运营）提供真实美国运营商实体 SIM 卡长期专属号码租赁服务（只收不发），支持按 30 天周期手动续费。</p>
-<h2>3 步开通专属美国号码</h2><ol><li>按城市区号或时长档位挑选你的美国专属号码。</li><li>使用邮箱登录并通过银行卡（Stripe 安全处理）完成支付。</li><li>租期内整号独享，电脑网页与 Android App 实时查看短信。</li></ol>
-<h2>长期美国专属号</h2><p>一卡一号一手机，租期内仅归你独享，严格隔离前后用户短信，支持 30 天手动续费与 7 天免费保留期。<a href="/buy/">挑选专属号码 →</a></p>
-<p>电脑和 iPhone 网页直接可用；另有 Android 推送 App，实时接收短信通知。<a href="/get/">下载 App →</a></p>
+    title: 'OwnLine · Cloud US Business Numbers & Message Inbox SaaS',
+    description: 'OwnLine (getownline.com) provides cloud US business number hosting and a team message inbox SaaS for cross-border professionals and teams, with transparent USD subscription plans, email/webhook forwarding, and secure online payment.',
+    body: `<h1>OwnLine · 美区云端工作号码与消息收件箱 SaaS</h1>
+<p>OwnLine（getownline.com）面向出海个人与企业团队提供美区云端工作号码长期托管、网页消息收件箱及邮件/Webhook 团队转发订阅服务。</p>
+<h2>3 步开通美区云端工作号码</h2><ol><li>在公开价格页选择美区城市区号与订阅周期（美元 USD 清晰标价）。</li><li>使用邮箱登录并通过在线安全支付（或人工/银行转账协助）完成订阅。</li><li>订阅期内独立专属，在任意浏览器查收业务消息或配置邮件/Webhook 自动转发。</li></ol>
+<h2>公开订阅价格（USD）</h2><p>按期直付，无隐藏自动续费：首期短周期套餐 $3.90 USD 起，30 天标准订阅 $9.90 USD 起，支持手动 30 天续订与 7 天宽限期。<a href="/buy/">查看完整套餐与实时价格 →</a></p>
 <h2>常见问题</h2>${faq.map(([q, a]) => `<h3>${esc(q)}</h3><p>${esc(a)}</p>`).join('')}
-<p>仅限合法个人与企业通信使用，严禁欺诈与滥用。查看 <a href="/terms/">服务条款与合规声明</a> · <a href="/privacy/">隐私政策</a>。</p>`,
+<p>客服邮箱：<a href="mailto:support@getownline.com">support@getownline.com</a> · 服务时间：周一至周日 09:00–21:00 (UTC+8)。查看 <a href="/terms/">服务条款</a> · <a href="/privacy/">隐私政策</a> · <a href="/refund/">退款政策</a>。</p>`,
     faq: true,
   },
   '/buy': {
-    title: '长期美国专属号码 · Dedicated US SIM Numbers｜OwnLine',
-    description: '租用真实美国运营商实体手机卡长期专属号码：整号独享、按 30 天周期手动续费、7 天免费保留期，由 Westripa, LLC 旗下 OwnLine 提供。',
-    body: `<h1>长期美国专属号码</h1>
-<p>整号独享，租期内所有短信仅你可见，支持 30 天按月手动续费。可按美国城市区号挑选或按时长档位分配。</p>
-<p>首期按号码剩余天数计价，付款后立即展示完整号码。到期后有 7 天保留期，期间可以续费同一个号码。</p>
-<p>目前仅支持美国号码，专属号只接收短信，不支持发送短信或拨打电话。</p>`,
-  },
-  '/get': {
-    title: '下载 OwnLine Android App · Dedicated US SIM Numbers',
-    description: 'OwnLine Android App：配套美国专属实体手机号使用，新短信实时弹出系统通知，与网页端账号及号码同步。',
-    body: `<h1>下载 OwnLine Android App</h1>
-<p>专属美国实体手机号，新短信实时弹出系统通知，与网页端账号实时同步。</p>
-<p>iPhone 和电脑端请直接在网页上使用。</p>`,
-  },
-  '/status': {
-    title: '线路运行状态 · Live Line Status｜OwnLine',
-    description: '查看 OwnLine 美国实体手机卡线路实时运行状态、近 24 小时与 14 天短信送达趋势及脱敏统计。',
-    body: `<h1>OwnLine 线路运行动态</h1>
-<p>来自 OwnLine 美国实体手机卡通道的实时短信送达统计（只收不发）：展示近 24 小时、近 7 天、近 14 天送达量及脱敏后的到达记录（隐去后 7 位号码、安全码与正文）。</p>
-<p><a href="/buy/">挑选长期美国专属号 →</a></p>`,
+    title: '套餐与价格（USD） · Cloud US Business Number Plans｜OwnLine',
+    description: '未登录即可查看 OwnLine 美区云端工作号码公开美元（USD）套餐价格、周期与团队转发权益，支持在线安全支付及 3–7 个工作日原路退款保障。',
+    body: `<h1>美区云端工作号码订阅套餐（USD）</h1>
+<p>公开美元（USD）标价，未登录即可查看完整周期与权益：首期档位 $3.90–$9.90 USD，按月手动续订，含网页云端收件箱、邮件/Webhook 转发与 7 天到期宽限期。</p>
+<p>付款方式：支持在线安全支付（USD 结算）及企业/老客户人工银行转账续费协助（联系 support@getownline.com）。</p>
+<p>退款保障：未交付、重复扣款或平台故障经核实后 3–7 个工作日原路退回原支付方式，详情见 <a href="/refund/">退款政策</a>。</p>`,
   },
   '/terms': {
     title: '服务条款与合规使用声明 · Terms of Service｜OwnLine',
-    description: 'OwnLine（Westripa, LLC 旗下）服务条款、退款规则与合规使用声明：真实美国实体手机卡长期专属号码租赁服务，支持 30 天手动续费，严禁欺诈与滥用。',
+    description: 'OwnLine（getownline.com）服务条款、在线支付计费规则、3–7 个工作日退款保障与企业 SaaS 合规使用声明。',
     body: `<h1>服务条款与合规使用声明（Terms of Service）</h1>
-<p>OwnLine（getownline.com）由 Westripa, LLC（wsetripa.com）全资拥有并运营，提供美国实体手机卡的长期专属号码只读短信接收租赁服务，不支持发送短信或拨打电话。</p>
-<h2>计费与退款规则</h2><p>银行卡付款由 Stripe 安全处理（账单商户名 WESTRIPA, LLC），账户服务额度仅用于支付 OwnLine 号码租期与 30 天手动续费。未成功分配的订单自动全额退回；对账单或未消费额度有疑问可随时联系客服核实处理。</p>
-<h2>合规使用声明</h2><p>本服务仅限合法的个人或企业跨国通信、研发测试及合规账号管理，严禁用于电信诈骗、洗钱、垃圾信息、恶意批量注册或任何违法违规用途。一经发现将立即中止服务并封禁账号。</p>`,
+<p>OwnLine（getownline.com）面向出海个人与跨境企业提供美区云端工作号码托管与消息收件箱 SaaS 订阅服务，不包含语音通话、外发短信或紧急呼叫（911）。</p>
+<h2>订阅计费与支付</h2><p>站内套餐以美元（USD）透明标价，通过在线安全支付处理（不存储完整卡号或卡片校验码），无隐藏自动扣款，同时支持人工/银行转账续费协助。</p>
+<h2>退款与合规使用</h2><p>未交付、重复扣款或持续服务故障支持审核通过后 3–7 个工作日原路退款。本服务仅限合法个人与企业业务通信，严禁欺诈、垃圾信息及违法违规用途。客服邮箱：support@getownline.com（周一至周日 09:00–21:00 UTC+8）。</p>`,
   },
   '/privacy': {
     title: '隐私政策 · Privacy Policy｜OwnLine',
-    description: 'OwnLine（Westripa, LLC 旗下）隐私政策：说明账户邮箱、订单记录、短信隔离保留期及 Stripe 支付与安全基础设施的数据处理方式。',
+    description: 'OwnLine（getownline.com）隐私政策：说明账户邮箱、订阅账单、工作台消息隔离与合规基础设施的数据保护方式。',
     body: `<h1>隐私政策（Privacy Policy）</h1>
-<p>本隐私政策适用于 Westripa, LLC 旗下 OwnLine（getownline.com）。我们仅收集提供号码租赁、账户管理、账单核对与安全防护所需的最小信息。银行卡号由 Stripe 直接处理，OwnLine 不保存银行卡号或安全码。</p>
-<p>短信内容严格按租期隔离，前后用户互不可见，并按保留策略定期清理。我们不出售用户个人数据。</p>`,
+<p>本隐私政策适用于 OwnLine（getownline.com）。我们仅收集提供云端工作号码托管、账单核对与安全防护所需的最小信息，绝不出售用户数据。敏感支付凭证由持牌第三方支付机构直接处理。</p>
+<p>工作台消息按有效订阅周期严格隔离，并按留存策略定期清理。如有隐私咨询请联系 support@getownline.com（周一至周日 09:00–21:00 UTC+8）。</p>`,
+  },
+  '/refund': {
+    title: '退款政策 · Refund Policy｜OwnLine',
+    description: 'OwnLine（getownline.com）退款政策：明确未交付、重复扣款与平台故障退款条件，联系 support@getownline.com 审核通过后 3–7 个工作日原路退回。',
+    body: `<h1>退款政策（Refund Policy）</h1>
+<p>未成功交付/分配失败、重复扣款、未生效订单及经核实持续超过 24 小时的平台侧故障均支持退款（全额或按未用天数折算）。</p>
+<p>申请方式：发送订单号与注册邮箱至 <a href="mailto:support@getownline.com">support@getownline.com</a>（服务时间：周一至周日 09:00–21:00 UTC+8，工作日 24 小时内响应）。审核通过后 3–7 个工作日内原路退回原支付方式。</p>`,
   },
 };
 
@@ -101,8 +92,8 @@ function render(path, page) {
   // Non-root pages live at <dir>/index.html, which nginx serves at the trailing-slash URL.
   const url = ORIGIN + (path === '/' ? '/' : path + '/');
   const ld = [{
-    '@context': 'https://schema.org', '@type': 'WebSite', name: 'OwnLine', alternateName: ['OwnLine by Westripa, LLC', 'getownline'], url: ORIGIN + '/',
-    publisher: { '@type': 'Organization', name: 'Westripa, LLC', url: 'https://wsetripa.com/' },
+    '@context': 'https://schema.org', '@type': 'WebSite', name: 'OwnLine', alternateName: ['OwnLine Cloud Messaging', 'getownline'], url: ORIGIN + '/',
+    publisher: { '@type': 'Organization', name: 'OwnLine', url: ORIGIN + '/', email: 'support@getownline.com' },
   }];
   if (page.faq) ld.push({
     '@context': 'https://schema.org', '@type': 'FAQPage',
@@ -140,6 +131,8 @@ Disallow: /agent
 Disallow: /api/
 Disallow: /c/
 Disallow: /otp
+Disallow: /status
+Disallow: /get
 Disallow: /sms/
 Disallow: /guide/
 Disallow: /buy/checkout

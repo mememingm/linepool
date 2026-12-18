@@ -57,7 +57,7 @@ export function pointsDescription(description: string) {
   if (hold) return L(`保号 ${hold[1]} 天 · 尾号 ${hold[2]}`, `Hold ${hold[1]} days · ending ${hold[2]}`);
   // Ledger rows written before the USD wallet (2026-11-18) still say 积分; official grants carry the reason as-is.
   if (description === '官方发放' || description === '官方发放积分') return L('官方发放', 'Gift from OwnLine');
-  if (description === '余额充值' || description === '充值') return L('余额充值', 'Balance top-up');
+  if (description === '余额充值' || description === '充值') return L('订阅支付', 'Subscription payment');
   if (description === '兑换码' || description.startsWith('兑换码')) return L(description, description.replace(/^兑换码/, 'Gift code'));
   if (description === '首充赠送' || description.startsWith('首充赠送')) return L(description, description.replace(/^首充赠送/, 'First top-up bonus'));
   if (description === '邀请返利' || description.startsWith('邀请返利')) return L(description, description.replace(/^邀请返利/, 'Referral reward'));

@@ -24,7 +24,7 @@ export function configureOwnlineHttp(app: NestExpressApplication) {
   app.use('/api/partners/herosms', herosmsBodyError);
   const scopes = app.get(OwnlineScopes);
   const hostIndependentPaths: Record<string, true> = {
-    '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true,
+    '/api/health': true, '/api/ownline/site': true, '/api/ownline/domains/tls-check': true, '/api/ownline/telegram/webhook': true,
   };
   const routeHost: RequestHandler = (request, response, next) => {
     void scopes.resolve(normalizeHost(request.hostname)).then(scope => {

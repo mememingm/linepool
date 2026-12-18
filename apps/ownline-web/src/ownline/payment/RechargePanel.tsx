@@ -113,8 +113,9 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
   const [selectedMinor, setSelectedMinor] = useState<number | null>(null);
   /** Null until the buyer picks: card (Stripe) is the default whenever offered, then WeChat Pay, otherwise USDT. */
   const [method, setMethod] = useState<OwnlineRechargePaymentMethod | null>(null);
-  const stripeAvailable = overview.data?.stripeAvailable === true;
-  const wechatPayAvailable = overview.data?.wechatPayAvailable === true;
+  // Legacy Stripe card / WeChat Pay channels are permanently retired on OwnLine.
+  const stripeAvailable = false;
+  const wechatPayAvailable = false;
   const methodCount = 1 + (stripeAvailable ? 1 : 0) + (wechatPayAvailable ? 1 : 0);
   const payWith: OwnlineRechargePaymentMethod =
     method === 'WECHAT_PAY' && wechatPayAvailable ? 'WECHAT_PAY'
@@ -466,9 +467,9 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
   // An agent shop with recharge disabled only keeps this area for an order that can still be checked.
   if (!showUnavailable && !attempt && !returnOrderId && !overview.data?.enabled) return null;
 
-  if (attempt) return <Panel className="ol-topup-panel" title={L('充值结果待确认', 'Recharge result pending')}
+  if (attempt) return <Panel className="ol-topup-panel" title={L('付款结果待确认', 'Payment result pending')}
     desc={L('上次创建订单的请求没有收到结果。重试同一请求是安全的；放弃可能留下一笔未完成的订单。', 'The last create request did not return a result. Retrying the same request is safe; discarding it may leave an unfinished order behind.')}>
-    <Notice tone="warn">{L(`上次创建 ${usd(attempt.amountMinor)} 的充值请求没有收到结果。`, `The last ${usd(attempt.amountMinor)} top-up request did not return a result.`)}</Notice>
+    <Notice tone="warn">{L(`上次创建 ${usd(attempt.amountMinor)} USD 的付款请求没有收到结果。`, `The last ${usd(attempt.amountMinor)} USD payment request did not return a result.`)}</Notice>
     {Boolean(createError) && <div style={{ marginTop: 12 }}><ErrorBox error={createError} /></div>}
     <div className="ol-row" style={{ flexWrap: 'wrap', marginTop: 12 }}>
       <Button variant="ghost" disabled={creating} onClick={discardAttempt}>{L('放弃这次请求', 'Discard this request')}</Button>
@@ -476,15 +477,15 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
     </div>
   </Panel>;
 
-  if (ownPayment) return <Panel className="ol-topup-panel" title={L('USDT 付款', 'Pay with USDT')}
-    desc={L(`充值 ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}，到账 ${usd(ownPayment.points)}。请用钱包按下面的信息转账。`, `Top up ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}; ${usd(ownPayment.points)} will be credited. Send the transfer below from your wallet.`)}
+  if (ownPayment) return <Panel className="ol-topup-panel" title={L('在线订单付款', 'Online Order Payment')}
+    desc={L(`订单结算 ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)}，确认入账 ${usd(ownPayment.points)} USD。请按下方指引完成付款。`, `Order settlement ${formatRechargeAmount(ownPayment.amountMinor, ownPayment, LOCALE)} (${usd(ownPayment.points)} USD). Follow the instructions below to complete payment.`)}
     action={<Button size="sm" variant="ghost" onClick={restartOwnPayment}>{L('换个金额', 'Change amount')}</Button>}>
     <CryptoPayment key={ownPayment.id} order={ownPayment} onCredited={finishOwnPayment} onRestart={restartOwnPayment} />
   </Panel>;
 
   return <>
-    {credited && <Notice tone="good">{L(`充值成功，已到账 ${usd(credited.points)}。`, `Top-up complete: ${usd(credited.points)} added.`)}</Notice>}
-    {returnOrderId && !credited && <Panel className="ol-topup-panel ol-result-panel" title={L('充值结果', 'Recharge result')} desc={returnDesc}
+    {credited && <Notice tone="good">{L(`付款成功，已确认入账 ${usd(credited.points)} USD。`, `Payment complete: ${usd(credited.points)} USD confirmed.`)}</Notice>}
+    {returnOrderId && !credited && <Panel className="ol-topup-panel ol-result-panel" title={L('付款结果', 'Payment result')} desc={returnDesc}
       action={<div className="ol-result-acts">
         {!canDismissOnly && <button type="button" className="ob-ghost-pill" disabled={returnLoading} onClick={() => void onManualRefresh()}>
           <RefreshCw size={14} aria-hidden="true" /><span>{L('刷新状态', 'Refresh status')}</span>
@@ -493,7 +494,7 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
           <X size={14} aria-hidden="true" /><span>{L('关闭', 'Dismiss')}</span>
         </button>}
       </div>}>
-      {returnLoading && !returnOrder ? <p role="status" className="ol-muted">{L('正在核对充值订单…', 'Checking your recharge…')}</p>
+      {returnLoading && !returnOrder ? <p role="status" className="ol-muted">{L('正在核对付款订单…', 'Checking your payment order…')}</p>
         : returnError && !returnOrder ? <ErrorBox error={returnError} onRetry={() => void onManualRefresh()} />
           : returnOrder ? <div className="ol-result">
             <div className="ol-result-top">
@@ -503,49 +504,36 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
               </div>
               <div className={`ol-num ol-result-amt${returnUnpaidClosed ? ' is-muted' : ''}`}>{renderReturnAmount(returnOrder)}</div>
             </div>
-            {returnHasCredit ? <Notice tone="good">{L('余额已到账。', 'Your balance has been topped up.')}</Notice>
-              : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，余额仍在处理中。稍后刷新状态；如仍未到账，请联系支持。', 'Payment is confirmed and your balance is still processing. Refresh later; contact support if it remains missing.')}</Notice>
-                : returnOrder.status === 'PAID' || returnOrder.status === 'SUCCEEDED' ? <Notice tone="info">{L('付款已确认，正在同步余额。稍后可以再次刷新。', 'Payment is confirmed and your balance is syncing. Refresh again in a moment.')}</Notice>
-                  : returnOrder.paidAt || returnOrder.providerState === 'paid_awaiting_callback' ? <Notice tone="warn">{L('付款已收到，正在等待入账。稍后刷新状态。', 'Payment received and waiting to be credited. Refresh again in a moment.')}</Notice>
-                    : returnOrder.status === 'CANCELLED' ? <div className="ol-result-note" role="status">{L('这笔充值已取消，未发生扣款。', 'This top-up was cancelled and you were not charged.')}</div>
-                      : returnOrder.status === 'EXPIRED' ? <div className="ol-result-note" role="status">{L('这笔充值已超时过期，未发生扣款。', 'This top-up expired and you were not charged.')}</div>
-                        : returnOrder.status === 'FAILED' ? <Notice tone="bad">{L('这笔充值支付失败，未发生扣款。', 'This payment failed and you were not charged.')}</Notice>
-                          : returnOrder.status === 'REFUNDING' ? <Notice tone="warn">{L('这笔充值正在退款处理中。', 'A refund is in progress for this top-up.')}</Notice>
-                            : returnOrder.status === 'REFUNDED' ? <Notice tone="info">{L('这笔充值已退款。', 'This top-up has been refunded.')}</Notice>
-                    : returnOrder.paymentMethod === 'STRIPE' && returnOrder.redirectUrl && returnOrder.status === 'PENDING' && returnVerified
-                      ? <div className="ol-row" style={{ flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-                        <Notice tone="info">{returnOrder.stripeMethod === 'wechat_pay'
-                          ? L('微信支付尚未完成。如果已经付款，几秒后会自动刷新；还没付可以继续付款（30 分钟内有效）。', 'WeChat Pay payment is not complete yet. If you just paid, this refreshes automatically in a few seconds; otherwise continue paying (valid for 30 minutes).')
-                          : L('银行卡付款尚未完成。如果已经付款，几秒后会自动刷新；还没付可以继续付款（30 分钟内有效）。', 'Card payment is not complete yet. If you just paid, this refreshes automatically in a few seconds; otherwise continue paying (valid for 30 minutes).')}</Notice>
-                        <Button size="sm" onClick={() => window.location.assign(returnOrder.redirectUrl!)}>{returnOrder.stripeMethod === 'wechat_pay' ? <WechatMark /> : <CreditCard size={14} aria-hidden="true" />}{L('继续付款', 'Continue to payment')}</Button>
-                      </div>
+            {returnHasCredit ? <Notice tone="good">{L('付款已确认入账。', 'Your payment has been settled.')}</Notice>
+              : returnOrder.status === 'PAID_UNCREDITED' ? <Notice tone="warn">{L('付款已确认，订单仍在入账处理中。稍后刷新状态；如仍未入账，请联系支持 support@getownline.com。', 'Payment is confirmed and still settling. Refresh later or email support@getownline.com.')}</Notice>
+                : returnOrder.status === 'PAID' || returnOrder.status === 'SUCCEEDED' ? <Notice tone="info">{L('付款已确认，正在同步账单。稍后可以再次刷新。', 'Payment confirmed and syncing billing. Refresh again in a moment.')}</Notice>
+                  : returnOrder.paidAt || returnOrder.providerState === 'paid_awaiting_callback' ? <Notice tone="warn">{L('付款已收到，正在等待入账。稍后刷新状态。', 'Payment received and waiting to settle. Refresh again in a moment.')}</Notice>
+                    : returnOrder.status === 'CANCELLED' ? <div className="ol-result-note" role="status">{L('这笔付款订单已取消，未发生扣款。', 'This payment order was cancelled and you were not charged.')}</div>
+                      : returnOrder.status === 'EXPIRED' ? <div className="ol-result-note" role="status">{L('这笔付款订单已超时过期，未发生扣款。', 'This payment order expired and you were not charged.')}</div>
+                        : returnOrder.status === 'FAILED' ? <Notice tone="bad">{L('这笔付款失败，未发生扣款。', 'This payment failed and you were not charged.')}</Notice>
+                          : returnOrder.status === 'REFUNDING' ? <Notice tone="warn">{L('这笔订单正在退款处理中（通常 3–7 个工作日原路退回）。', 'A refund is in progress (typically 3–7 business days to original method).')}</Notice>
+                            : returnOrder.status === 'REFUNDED' ? <Notice tone="info">{L('这笔订单已退款。', 'This order has been refunded.')}</Notice>
                     : <Notice tone="info">{L('付款状态尚未确认，可以稍后刷新。', 'Payment is not confirmed yet. You can refresh again later.')}</Notice>}
             <p className="ol-muted ol-result-meta">{L('创建时间', 'Created')}: {formatTime(returnOrder.createdAt)}{returnOrder.paidAt ? ` · ${L('付款时间', 'Paid')}: ${formatTime(returnOrder.paidAt)}` : ''}</p>
             {Boolean(balanceError) && <ErrorBox error={balanceError} />}
-          </div> : <Empty icon={Coins} title={L('找不到这笔充值订单', 'Recharge order not found')} />}
+          </div> : <Empty icon={Coins} title={L('找不到这笔付款订单', 'Payment order not found')} />}
       {Boolean(returnError) && returnOrder && <div style={{ marginTop: 10 }}><ErrorBox error={returnError} onRetry={() => void onManualRefresh()} /></div>}
     </Panel>}
-    <section className="ol-topup" aria-label={L('余额充值', 'Top up balance')}>
+    <section className="ol-topup" aria-label={L('订阅与订单结算', 'Subscription payment & settlement')}>
       {overview.error && !overview.data ? <div className="ol-topup-card"><ErrorBox error={overview.error} onRetry={overview.reload} /></div>
-        : !overview.data ? <div role="status" className="ol-topup-card ol-topup-loading">{L('正在读取充值规则…', 'Loading recharge options…')}</div>
-          : amountUnavailable ? <div className="ol-topup-card"><Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice></div>
+        : !overview.data ? <div role="status" className="ol-topup-card ol-topup-loading">{L('正在读取可用支付方式…', 'Loading available payment channels…')}</div>
+          : amountUnavailable ? <div className="ol-topup-card"><Notice tone="info">{L('在线支付通道正在维护；老客户与企业客户请发邮件至 support@getownline.com 申请人工 / 银行转账续费（周一至周日 09:00–21:00 UTC+8）。', 'Online checkout is temporarily under maintenance. Email support@getownline.com for manual / bank transfer renewal (Mon–Sun 09:00–21:00 UTC+8).')}</Notice></div>
             : <div className="ol-topup-grid">
               <div className="ol-topup-card ol-topup-config">
                 <div className="ol-topup-step">
                   <div className="ol-topup-step-head">
-                    <h3><span aria-hidden="true">01</span>{L('付款方式', 'Pay with')}</h3>
-                    <span className="ol-topup-cap">{L('按 1:1 计入美元余额', 'Credited 1:1 in USD')}</span>
+                    <h3><span aria-hidden="true">01</span>{L('选择在线支付方式', 'Payment channel')}</h3>
+                    <span className="ol-topup-cap">{L('美元（USD）结算 · 支持人工/银行转账续费', 'Settled in USD · Bank transfer renewal supported')}</span>
                   </div>
                   <div className="ol-topup-methods" data-single={methodCount === 1 || undefined} data-count={methodCount} role="radiogroup" aria-label={L('付款方式', 'Payment method')}>
                     <MethodTile selected={payWith === 'USDT'} disabled={creating} onSelect={() => pickMethod('USDT')}
-                      icon={<UsdtMark />} iconKind="usdt" title="USDT" badge={L('零手续费', 'No fee')} badgeTone="good"
-                      sub={L('TRC20 链上转账 · 1–3 分钟自动到账', 'TRC20 on-chain · arrives in 1–3 min')} />
-                    {stripeAvailable && <MethodTile selected={payWith === 'STRIPE'} disabled={creating} onSelect={() => pickMethod('STRIPE')}
-                      icon={<CreditCard size={16} aria-hidden="true" />} iconKind="card" title={L('银行卡', 'Card')} badge={L('即时到账', 'Instant')}
-                      sub={L(`Visa / Mastercard · ${chipLabel(cardMinMinor)} 起充`, `Visa / Mastercard · ${chipLabel(cardMinMinor)}+`)} />}
-                    {wechatPayAvailable && <MethodTile selected={payWith === 'WECHAT_PAY'} disabled={creating} onSelect={() => pickMethod('WECHAT_PAY')}
-                      icon={<WechatMark />} iconKind="wechat" title={L('微信支付', 'WeChat Pay')} badge={L('扫码即付', 'QR Pay')}
-                      sub={L(`WeChat Pay · ${chipLabel(wechatMinMinor)} 起充`, `WeChat Pay · ${chipLabel(wechatMinMinor)}+`)} />}
+                      icon={<UsdtMark />} iconKind="usdt" title={L('在线数字结算 (USDT TRC-20)', 'Digital Settlement (USDT TRC-20)')} badge={L('实时确认', 'Auto-confirm')} badgeTone="good"
+                      sub={L('TRC20 通道 · 如需人工/银行转账续费请联系 support@getownline.com', 'TRC20 channel · Email support@getownline.com for manual bank transfer renewal')} />
                   </div>
                 </div>
 
@@ -553,13 +541,13 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
 
                 <div className="ol-topup-step">
                   <div className="ol-topup-step-head">
-                    <h3><span aria-hidden="true">02</span>{L('充值金额', 'Amount')}</h3>
+                    <h3><span aria-hidden="true">02</span>{L('套餐结算金额 (USD)', 'Plan settlement amount (USD)')}</h3>
                     {firstTopup && firstTopup.bonusPoints > 0 && <span className="ol-topup-promo">
                       <Sparkles size={12} aria-hidden="true" />
-                      {L(`首充满 ${chipLabel(firstTopup.minPoints)} 即送 ${usd(firstTopup.bonusPoints)}`, `First top-up ${chipLabel(firstTopup.minPoints)}+ gets ${usd(firstTopup.bonusPoints)}`)}
+                      {L(`首单满 ${chipLabel(firstTopup.minPoints)} 赠 ${usd(firstTopup.bonusPoints)} 订阅抵扣`, `First order ${chipLabel(firstTopup.minPoints)}+ gets ${usd(firstTopup.bonusPoints)} credit`)}
                     </span>}
                   </div>
-                  <div className="ol-topup-chips" role="group" aria-label={L('充值金额', 'Top-up amount')}>
+                  <div className="ol-topup-chips" role="group" aria-label={L('套餐结算金额', 'Settlement amount')}>
                     {rules!.presetsMinor.map(amount => <button key={amount} type="button" className="ol-topup-chip" aria-pressed={!customMode && selectedMinor === amount}
                       disabled={creating} onClick={() => pickPreset(amount)}>
                       {bonusTagMinor === amount && firstTopup && <small className="ol-topup-tag">{L(`+送 ${chipLabel(firstTopup.bonusPoints)}`, `+${chipLabel(firstTopup.bonusPoints)}`)}</small>}
@@ -579,54 +567,36 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                     </span>
                     {customOutOfRange && <small id="ol-topup-custom-err" role="alert">{L(`请输入 ${customMin} 到 ${customMax.toLocaleString()} 之间的整数`, `Enter a whole amount between ${customMin} and ${customMax.toLocaleString()}`)}</small>}
                   </div>}
-                  {belowMethodMinimum && <div className="ol-topup-hint" role="status">
-                    <span>{payWith === 'WECHAT_PAY'
-                      ? L(`微信支付最低充值 ${chipLabel(wechatMinMinor)}，小额充值请改用零手续费的 USDT`, `WeChat Pay top-ups start at ${chipLabel(wechatMinMinor)}; use fee-free USDT for smaller amounts`)
-                      : wechatPayAvailable && selectedMinor !== null && selectedMinor >= wechatMinMinor
-                        ? L(`银行卡最低充值 ${chipLabel(cardMinMinor)}，小额充值可改用微信支付（${chipLabel(wechatMinMinor)} 起）或零手续费的 USDT`, `Card top-ups start at ${chipLabel(cardMinMinor)}; use WeChat Pay (${chipLabel(wechatMinMinor)}+) or fee-free USDT for smaller amounts`)
-                        : L(`银行卡最低充值 ${chipLabel(cardMinMinor)}，小额充值请改用零手续费的 USDT`, `Card top-ups start at ${chipLabel(cardMinMinor)}; use fee-free USDT for smaller amounts`)}</span>
-                    <div className="ol-row" style={{ gap: 10 }}>
-                      {payWith === 'STRIPE' && wechatPayAvailable && selectedMinor !== null && selectedMinor >= wechatMinMinor && (
-                        <button type="button" disabled={creating} onClick={() => pickMethod('WECHAT_PAY')}>{L('切换微信支付', 'Use WeChat Pay')}</button>
-                      )}
-                      <button type="button" disabled={creating} onClick={() => pickMethod('USDT')}>{L('切换 USDT', 'Use USDT')}</button>
-                    </div>
-                  </div>}
-                  {selectedMinor !== null && conversion?.points === null && <p className="ol-topup-hint" role="status">{L('所选金额暂时无法充值。', 'This amount cannot be topped up right now.')}</p>}
+                  {selectedMinor !== null && conversion?.points === null && <p className="ol-topup-hint" role="status">{L('所选金额暂时无法发起结算。', 'This amount cannot be settled right now.')}</p>}
                 </div>
               </div>
 
               <div className="ol-topup-card ol-topup-receipt">
                 <div className="ol-topup-step-head">
                   <h3><span aria-hidden="true">03</span>{L('确认明细', 'Summary')}</h3>
-                  <span className="ol-topup-pill">{payWith === 'WECHAT_PAY' ? L('Stripe · 微信支付', 'Stripe · WeChat Pay') : payWith === 'STRIPE' ? L('Stripe · 银行卡', 'Stripe · Card') : 'USDT · TRC20'}</span>
+                  <span className="ol-topup-pill">{L('在线安全支付 · USD', 'Secure Online Payment · USD')}</span>
                 </div>
 
                 <dl className="ol-topup-sum" aria-live="polite">
                   <div>
-                    <dt>{L('充值到账', 'Credited')}</dt>
-                    <dd>{conversion?.points != null ? usd(conversion.points) : '—'}</dd>
+                    <dt>{L('本次结算金额', 'Order settlement')}</dt>
+                    <dd>{conversion?.points != null ? `${usd(conversion.points)} USD` : '—'}</dd>
                   </div>
                   {bonusEligible && firstTopup && <div className="ol-topup-bonus-row">
-                    <dt>{L('首充赠送', 'First top-up bonus')} <span className="ol-topup-badge" data-tone="good">{L('活动', 'Promo')}</span></dt>
+                    <dt>{L('首单订阅抵扣', 'First-order credit')} <span className="ol-topup-badge" data-tone="good">{L('活动', 'Promo')}</span></dt>
                     <dd className="is-good">+ {usd(firstTopup.bonusPoints)}</dd>
-                  </div>}
-                  {payWith === 'USDT' && <div>
-                    <dt>{L('通道费', 'Fee')}</dt>
-                    <dd className={conversion?.points != null ? 'is-good' : undefined}>{conversion?.points != null ? L('免费 ($0.00)', 'Free ($0.00)') : '—'}</dd>
                   </div>}
                 </dl>
 
                 <div className="ol-topup-perf">
                   <div className="ol-topup-total">
-                    <span>{payWith === 'USDT' ? L('实付总额', 'You pay') : L('充值金额', 'Top-up amount')}</span>
+                    <span>{L('应付总额', 'Total due')}</span>
                     <strong>{selectedMinor === null || conversion?.points == null ? '—'
-                      : payWith === 'USDT' ? <>{usdtAmount(selectedMinor)} <small>USDT</small></>
-                        : <>{usd(selectedMinor)} <small>USD</small></>}</strong>
+                      : <>{usdtAmount(selectedMinor)} <small>USD</small></>}</strong>
                   </div>
                   {currentBalance !== undefined && <div className="ol-topup-after">
-                    <span>{L('充值后预计余额', 'Balance after top-up')}</span>
-                    <b>{usd(currentBalance + (conversion?.points ?? 0) + (bonusEligible && firstTopup ? firstTopup.bonusPoints : 0))}</b>
+                    <span>{L('结算后待用款项', 'Available after payment')}</span>
+                    <b>{usd(currentBalance + (conversion?.points ?? 0) + (bonusEligible && firstTopup ? firstTopup.bonusPoints : 0))} USD</b>
                   </div>}
                 </div>
 
@@ -634,22 +604,12 @@ function OfficialRechargePanel({ showUnavailable, userId, getOverview, createOrd
                   <button type="button" className="ol-topup-pay" disabled={!canSubmit} onClick={() => void submit()}>
                     <span>{creating ? L('正在创建订单…', 'Creating order…')
                       : selectedMinor === null ? L('选择金额', 'Pick an amount')
-                        : belowMethodMinimum ? (payWith === 'WECHAT_PAY'
-                          ? L(`微信支付最低充值 ${chipLabel(wechatMinMinor)}`, `WeChat Pay minimum ${chipLabel(wechatMinMinor)}`)
-                          : L(`银行卡最低充值 ${chipLabel(cardMinMinor)}`, `Card minimum ${chipLabel(cardMinMinor)}`))
-                          : payWith === 'USDT' ? L(`用 USDT 支付 ${usdtAmount(selectedMinor)}`, `Pay ${usdtAmount(selectedMinor)} USDT`)
-                            : payWith === 'WECHAT_PAY'
-                              ? L(`微信支付 ${usd(selectedMinor)}`, `Pay ${usd(selectedMinor)} with WeChat Pay`)
-                              : L(`银行卡支付 ${usd(selectedMinor)}`, `Pay ${usd(selectedMinor)} by card`)}</span>
+                        : L(`确认在线支付 ${usd(selectedMinor)} USD`, `Proceed to pay ${usd(selectedMinor)} USD`)}</span>
                     {canSubmit && !creating && <ArrowRight size={16} aria-hidden="true" />}
                   </button>
                   <p className="ol-topup-trust">
                     <ShieldCheck size={14} aria-hidden="true" />
-                    <span>{payWith === 'WECHAT_PAY'
-                      ? L('由 Stripe 安全处理 · 微信扫码即可完成付款', 'Processed securely by Stripe · scan QR code with WeChat')
-                      : payWith === 'STRIPE'
-                        ? L('由 Stripe 安全处理 · 平台不保存银行卡号', 'Processed securely by Stripe · card details are not stored')
-                        : L('链上付款通常 1–3 分钟到账，页面会自动刷新', 'On-chain payments usually arrive within 1–3 minutes; this page updates by itself')}</span>
+                    <span>{L('在线安全支付处理 · 老客户或企业人工/银行转账续费请发邮件至 support@getownline.com（每日 09:00–21:00 UTC+8）', 'Secure online payment · For manual/bank transfer renewals email support@getownline.com (daily 09:00–21:00 UTC+8)')}</span>
                   </p>
                   {Boolean(createError) && <div className="ol-topup-err"><ErrorBox error={createError} onRetry={() => void submit()} /></div>}
                 </div>

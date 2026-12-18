@@ -13,6 +13,12 @@ import { areaCity } from './areaGeo';
 
 const order = (index: number) => ({ '--i': Math.min(index, 24) }) as CSSProperties;
 
+const FALLBACK_BUY_TIERS: Tier[] = [
+  { minDays: 1, maxDays: 10, points: 390 },
+  { minDays: 11, maxDays: 20, points: 690 },
+  { minDays: 21, maxDays: 30, points: 990 },
+];
+
 const STEPS = [L('选档位', 'Tier'), L('确认号码', 'Confirm'), L('付款', 'Pay')];
 export function Steps({ current }: { current: number }) {
   return <ol className="ol-steps" aria-label={L('购买步骤', 'Purchase steps')}>{STEPS.map((step, index) =>
@@ -79,8 +85,8 @@ function TierStep({ area: initialArea }: { area: string | null }) {
   const tiers = stock.data?.tiers ?? [];
   return <PublicLayout active="buy"><main className="ol-main">
     <Steps current={0} />
-    <div className="ol-page-head"><div><h1>{L('选一个时长档位', 'Choose a tier')}</h1>
-      <p>{L('每个号码按当前剩余天数计首期价——剩余越短越便宜，付款后立即显示完整号码；租期只看你自己的短信，看不到之前用户的任何记录。', 'Each number comes with the days it has left — fewer days, lower price. You’ll see the full number right after payment, and messages from prior users are never shown.')}</p></div>
+    <div className="ol-page-head"><div><h1>{L('选择云端工作号码订阅套餐', 'Choose a US cloud number plan')}</h1>
+      <p>{L('公开美元（USD）标价，未登录即可查看各档周期与对应权益；付款后立即分配完整美区工作号码并开通云端收件箱与邮件/Webhook 转发。', 'Transparent USD pricing visible without sign-in. Your dedicated US cloud work number, web inbox, and email/webhook forwarding activate right after payment.')}</p></div>
       <label className="ol-row" style={{ gap: 10, alignItems: 'center' }}><span className="ol-muted">{L('指定区号', 'Area code')}</span>
         <select className="ol-select" style={{ minWidth: 220 }} value={area} onChange={event => choose(event.target.value)} aria-label={L('指定区号（可选）', 'Area code (optional)')}>
           <option value="">{L('不限区号，随机', 'Any area, random')}</option>
@@ -88,21 +94,26 @@ function TierStep({ area: initialArea }: { area: string | null }) {
           {areaList.map(item => <option key={item.code} value={item.code}>{item.code} · {[areaCity(item.code, item.city), item.state].filter(Boolean).join(', ') || L('美国', 'US')} · {L(`${item.available} 个`, `${item.available}`)}</option>)}
         </select></label></div>
     {Boolean(error) && <div style={{ marginBottom: 16 }}><ErrorBox error={error} /></div>}
-    {stock.error ? <ErrorBox error={stock.error} onRetry={stock.reload} /> : !stock.data ? <Loading label={L('正在读取档位', 'Loading tiers')} />
-      : !tiers.length ? <Empty title={L('这里没有时长档位', 'No duration tiers here')}>
-        <span>{L('这家店可能按固定套餐出售。到自选列表可以查看所有可选号码。', 'This shop may sell fixed packages. Browse every available number in the self-pick list.')}</span>
-        <a className="ol-btn ol-btn-primary ol-btn-sm" style={{ marginTop: 12 }} href={`/buy/pick${area ? `?area=${area}` : ''}`}>{L('去自选列表 →', 'Browse the number list →')}</a>
-      </Empty>
-      : <>
-        {area && tiers.every(tier => !tier.available) && <p className="ol-muted" style={{ marginBottom: 12 }}>{L(`区号 ${area} 暂时没有号码了，`, `No numbers left in area ${area}. `)}<button type="button" className="ol-btn ol-btn-quiet ol-btn-sm" onClick={() => choose('')}>{L('换成不限区号', 'Use any area')}</button></p>}
-        <TierBills tiers={tiers} monthly={stock.data.monthly} action={(tier, _, isBest) => <Button variant={isBest ? 'primary' : 'ghost'} disabled={!tier.available || busy !== null} onClick={() => void pick(tier)}>
-          {busy === tier.maxDays ? L('正在分配…', 'Assigning…') : tier.available ? L('随机分配一个号码 →', 'Assign me a number →') : L('这一档已售完', 'Sold out')}</Button>} />
-        <ul className="ol-buy-facts" aria-label={L('购买说明', 'Purchase terms')}>
-          <li><b>{L('付款方式', 'Payment')}</b><span>{L('支持主流银行卡（Stripe 安全处理）以美元结算号码租期与 30 天续费服务额度。', 'Pay in USD securely by bank card via Stripe for number rentals and 30-day renewal service credits.')}</span></li>
-          <li><b>{L('失败退回', 'Failed orders')}</b><span>{L('如订单未完成，扣款自动退回账户；详细条款见', 'Unfulfilled orders are refunded automatically; see our')} <a href="/terms#refunds">{L('退款规则', 'Refund Policy')}</a>{L('。', '.')}</span></li>
-          <li><b>{L('续费与保留', 'Renewal & grace')}</b><span>{L('不会自动扣款；到期前可手动按 30 天续费，到期后保留 7 天。', 'No auto-renewal. Renew manually in 30-day terms before expiry, with a 7-day grace period after.')}</span></li>
-        </ul>
-      </>}
+    {stock.error ? <>
+      <TierBills tiers={FALLBACK_BUY_TIERS} monthly={990} action={(_, __, isBest) => <Button variant={isBest ? 'primary' : 'ghost'} onClick={() => stock.reload()}>{L('刷新实时库存', 'Refresh live stock')}</Button>} />
+      <div style={{ marginTop: 14 }}><ErrorBox error={stock.error} onRetry={stock.reload} /></div>
+    </> : !stock.data ? <>
+      <TierBills tiers={FALLBACK_BUY_TIERS} monthly={990} action={(_, __, isBest) => <Button variant={isBest ? 'primary' : 'ghost'} disabled>{L('正在读取实时库存…', 'Loading live stock…')}</Button>} />
+    </> : !tiers.length ? <>
+      <TierBills tiers={FALLBACK_BUY_TIERS} monthly={990} action={(_, __, isBest) => <a className={`ol-btn ${isBest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={`/buy/pick${area ? `?area=${area}` : ''}`}>{L('查看自选列表 →', 'Browse number list →')}</a>} />
+      <div style={{ marginTop: 14 }}><Empty title={L('当前按区号自选或稍后补货', 'Browse self-pick list or check back soon')}>
+        <span>{L('上方为标准 USD 订阅参考价目；可前往自选列表查看可用号码，或联系 support@getownline.com 协助开通。', 'Standard USD subscription pricing is shown above. Browse available numbers in the self-pick list or email support@getownline.com for assistance.')}</span>
+      </Empty></div>
+    </> : <>
+      {area && tiers.every(tier => !tier.available) && <p className="ol-muted" style={{ marginBottom: 12 }}>{L(`区号 ${area} 暂时没有号码了，`, `No numbers left in area ${area}. `)}<button type="button" className="ol-btn ol-btn-quiet ol-btn-sm" onClick={() => choose('')}>{L('换成不限区号', 'Use any area')}</button></p>}
+      <TierBills tiers={tiers} monthly={stock.data.monthly} action={(tier, _, isBest) => <Button variant={isBest ? 'primary' : 'ghost'} disabled={!tier.available || busy !== null} onClick={() => void pick(tier)}>
+        {busy === tier.maxDays ? L('正在分配…', 'Assigning…') : tier.available ? L('立即订阅并分配号码 →', 'Subscribe & assign number →') : L('这一档已售完', 'Sold out')}</Button>} />
+    </>}
+    <ul className="ol-buy-facts" aria-label={L('订阅与售后说明', 'Subscription & billing terms')}>
+      <li><b>{L('在线安全支付', 'Secure payment')}</b><span>{L('所有套餐均以美元（USD）按期直付结算，支持页面展示的在线安全支付方式；企业及老客户亦可通过 support@getownline.com 申请人工/银行转账续费协助。', 'All plans are billed transparently in USD via available secure online payment methods. Returning and business customers may also request manual invoice or bank transfer renewal via support@getownline.com.')}</span></li>
+      <li><b>{L('退款保障（3–7 个工作日）', 'Refunds (3–7 business days)')}</b><span>{L('未成功交付、重复扣款或确认的持续服务异常支持原路退款，审核通过后 3–7 个工作日到账；详见', 'Undelivered orders, duplicate charges, and verified outages qualify for original-method refunds within 3–7 business days; see our')} <a href="/refund">{L('退款政策', 'Refund Policy')}</a>{L('。', '.')}</span></li>
+      <li><b>{L('续订与客服支持', 'Renewal & support')}</b><span>{L('不启用隐藏自动扣款；支持手动按 30 天周期续订与 7 天宽限期。客服邮箱 support@getownline.com（周一至周日 09:00–21:00 UTC+8）。', 'No hidden auto-renewal; manual 30-day renewal with a 7-day grace period. Support: support@getownline.com (Mon–Sun 09:00–21:00 UTC+8).')}</span></li>
+    </ul>
     <div className="ol-row" style={{ marginTop: 28 }}>
       <a className="ol-btn ol-btn-ghost ol-btn-sm" href={`/buy/pick${area ? `?area=${area}` : ''}`}>{L('按区号自选 · 挑选城市和剩余天数 →', 'Browse by area code · city & days left →')}</a>
     </div>

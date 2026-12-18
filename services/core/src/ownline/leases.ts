@@ -1,28 +1,51 @@
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
-import type { OwnlineHoldOptions, OwnlineLease, OwnlineLeaseDetail, OwnlineRenewalOptions, OwnlineUpstreamHealth } from '@linepool/contracts/ownline';
+import type { OwnlineHoldOptions, OwnlineLease, OwnlineLeaseDetail, OwnlineQuota, OwnlineRenewalOptions, OwnlineUpstreamHealth } from '@linepool/contracts/ownline';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
-import { plansForNumber, quotaForNumber, shopHasPlanSql, type SqlClient } from './commerce-common.js';
+import { plansForNumber, shopHasPlanSql } from './commerce-common.js';
 
 type LeaseRow = {
   id: string; user_id: string; number_id: string; phone_number: string; provider: string; status: OwnlineLease['status'];
   started_at: Date; expires_at: Date; hold_until: Date; unread: number; message_count: number; plan_available: boolean;
   source_missing: boolean; resource_status: string; resource_expires_at: Date | null;
+  quota_state: OwnlineQuota['state'] | null; quota_total: number | null; quota_remaining: number | null;
+  quota_checked_at: Date | null; quota_source: OwnlineQuota['source'] | null;
 };
+
+function quotaFromLeaseRow(row: LeaseRow): OwnlineQuota {
+  if (!row.quota_state || !row.quota_checked_at || !row.quota_source) {
+    return { state: 'UNKNOWN', total: null, remaining: null, updatedAt: null, source: row.provider === 'pingcode-mock' ? 'mock' : 'pc' };
+  }
+  return {
+    state: row.quota_state,
+    total: row.quota_total,
+    remaining: row.quota_remaining,
+    updatedAt: row.quota_checked_at.toISOString(),
+    source: row.quota_source,
+  };
+}
 
 const leaseFields = () => `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
   CASE WHEN l.status='RELEASED' OR l.hold_until<=now() THEN 'RELEASED'
     WHEN l.status='HELD' OR l.expires_at<=now() THEN 'HELD' ELSE 'ACTIVE' END AS status,
   l.started_at,l.expires_at,l.hold_until,n.source_missing,n.resource_status,n.resource_expires_at,
   ${shopHasPlanSql('l.shop_id')} AS plan_available,
-  (SELECT count(*)::int FROM ownline_messages m WHERE m.number_id=l.number_id
-    AND EXISTS(SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND m.received_at>=p.starts_at AND m.received_at<p.ends_at)
-    AND NOT EXISTS(SELECT 1 FROM ownline_message_reads r WHERE r.message_id=m.id AND r.user_id=l.user_id)) AS unread,
-  (SELECT count(*)::int FROM ownline_messages m WHERE m.number_id=l.number_id
-    AND EXISTS(SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND m.received_at>=p.starts_at AND m.received_at<p.ends_at)) AS message_count
-  FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id JOIN upstream_accounts a ON a.id=n.upstream_account_id`;
+  q.state AS quota_state,q.total AS quota_total,q.remaining AS quota_remaining,
+  q.checked_at AS quota_checked_at,q.source AS quota_source,
+  COALESCE(mc.unread,0) AS unread,COALESCE(mc.message_count,0) AS message_count
+  FROM ownline_leases l
+  JOIN phone_numbers n ON n.id=l.number_id
+  JOIN upstream_accounts a ON a.id=n.upstream_account_id
+  LEFT JOIN ownline_quota_snapshots q ON q.number_id=l.number_id
+  LEFT JOIN LATERAL (
+    SELECT count(*)::int AS message_count,
+      count(*) FILTER (WHERE NOT EXISTS(SELECT 1 FROM ownline_message_reads r WHERE r.message_id=m.id AND r.user_id=l.user_id))::int AS unread
+    FROM ownline_messages m
+    WHERE m.number_id=l.number_id
+      AND EXISTS(SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND m.received_at>=p.starts_at AND m.received_at<p.ends_at)
+  ) mc ON true`;
 
 function upstreamHealthOf(row: Pick<LeaseRow, 'source_missing' | 'resource_status' | 'resource_expires_at'>): OwnlineUpstreamHealth {
   if (row.source_missing) return 'MISSING';
@@ -35,8 +58,8 @@ function upstreamHealthOf(row: Pick<LeaseRow, 'source_missing' | 'resource_statu
 export class OwnlineLeases {
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
-  private async view(client: SqlClient, row: LeaseRow): Promise<OwnlineLease> {
-    const quota = await quotaForNumber(client, row.number_id, row.provider);
+  private view(row: LeaseRow): OwnlineLease {
+    const quota = quotaFromLeaseRow(row);
     const upstreamOk = !row.source_missing && ['ONLINE', 'LOCAL'].includes(row.resource_status);
     return {
       id: row.id,
@@ -62,7 +85,7 @@ export class OwnlineLeases {
 
   async list(userId: string) {
     const { rows } = await this.db.query<LeaseRow>(`SELECT ${leaseFields()} WHERE l.user_id=$1 ORDER BY l.created_at DESC,l.id`, [userId]);
-    return { items: await Promise.all(rows.map(row => this.view(this.db, row))) };
+    return { items: rows.map(row => this.view(row)) };
   }
 
   async detail(userId: string, leaseId: string): Promise<OwnlineLeaseDetail> {
@@ -84,7 +107,7 @@ export class OwnlineLeases {
             AND EXISTS (SELECT 1 FROM ownline_leases live WHERE live.id=$2 AND live.status IN ('ACTIVE','HELD') AND live.hold_until>now())
             AND (target.scope='ALL' OR (target.scope='LEASE' AND target.lease_id=$3))`, [userId, leaseId, leaseId]);
       return {
-        lease: await this.view(client, owned),
+        lease: this.view(owned),
         periods: periods.map(row => ({ orderNo: row.order_no, days: row.days, startsAt: row.starts_at.toISOString(), endsAt: row.ends_at.toISOString() })),
         packs: packs.map(row => ({ id: row.id, orderNo: row.order_no, size: row.size, status: row.status, createdAt: row.created_at.toISOString() })),
         forwardingTargetCount: targetCount?.count ?? 0,

@@ -29,7 +29,7 @@ const WECHAT_MIN_CREDIT_MINOR = 500;
  * Buyers with enough balance pay from it at once. A pending payment survives reloads.
  */
 export default function OtpLanding() {
-  useTitle(L('一次性接码', 'One-time codes'));
+  useTitle(L('单次通知服务', 'Single-use messaging'));
   const { session, refresh } = useSession();
   const platforms = useLoad(signal => api.otpPlatforms(signal), []);
   const legacy = useLoad(signal => api.otpLegacyCheckout(signal));
@@ -47,8 +47,8 @@ export default function OtpLanding() {
   const oldCheckout = user ? null : legacy.data;
   const balance = user?.pointsBalance ?? 0;
   const overview = useLoad(signal => user ? api.rechargeOverview(signal) : Promise.resolve(null), [user?.id]);
-  const stripeAvailable = Boolean(user && overview.data?.stripeAvailable);
-  const wechatPayAvailable = Boolean(user && overview.data?.wechatPayAvailable);
+  const stripeAvailable = false;
+  const wechatPayAvailable = false;
   const payWith: OwnlineRechargePaymentMethod =
     method === 'WECHAT_PAY' && wechatPayAvailable ? 'WECHAT_PAY'
       : method === 'STRIPE' && stripeAvailable ? 'STRIPE'
@@ -131,8 +131,8 @@ export default function OtpLanding() {
   return <PublicLayout active="otp"><main className="ol-main ol-otp">
     <header className="ol-otp-head">
       <div>
-        <h1>{L('一次性接码', 'One-time codes')}</h1>
-        <p>{L('真实美国实体卡手机号 · 实测 1–2 分钟到码 · 15 分钟未收到自动全额退回余额。', 'Real US carrier SIM numbers · codes typically arrive in 1–2 min · automatic full refund after 15 min.')}</p>
+        <h1>{L('单次通知服务', 'Single-use messaging')}</h1>
+        <p>{L('美区云端工作号码按次消息接收 · 15 分钟未收到自动退回。', 'US cloud business numbers · automatic refund if nothing arrives within 15 min.')}</p>
         <p className="ol-muted" style={{ marginTop: 6, fontSize: 13 }}>
           {floorPrice !== null && <>{L(`当前 ${livePlatforms.length} 个平台有号 · ${usd(floorPrice)} 起`, `${livePlatforms.length} platforms in stock · from ${usd(floorPrice)}`)} · </>}
           {L('需要反复登录或长期找回？', 'Need repeated logins or recovery?')}{' '}

@@ -5,7 +5,6 @@ import { ownlineCardCharge, type OwnlineRechargeOrder, type OwnlineRechargePayme
 import { AmountPicker } from './AmountPicker';
 import { answerLost, api, OwnlineApiError } from '../api';
 import { Button, ErrorBox, Loading, Modal, Notice, useLoad } from '../ui';
-import { Segmented } from '../console/kit';
 import { LOCALE, L } from '../i18n';
 import { usd } from '../money';
 import { CryptoPayment, hasOwnPaymentPage } from './CryptoPayment';
@@ -34,8 +33,9 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
 }) {
   const overview = useLoad(signal => api.rechargeOverview(signal));
   const rules = overview.data?.enabled && overview.data.rules?.enabled ? overview.data.rules : null;
-  const stripeAvailable = overview.data?.stripeAvailable === true;
-  const wechatPayAvailable = overview.data?.wechatPayAvailable === true;
+  // Legacy Stripe card / WeChat Pay channels are permanently retired on OwnLine.
+  const stripeAvailable = false;
+  const wechatPayAvailable = false;
   const [method, setMethod] = useState<OwnlineRechargePaymentMethod>('USDT');
   const payWith: OwnlineRechargePaymentMethod =
     method === 'WECHAT_PAY' && wechatPayAvailable ? 'WECHAT_PAY'
@@ -268,7 +268,7 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
     return () => { active = false; window.clearTimeout(timer); };
   }, [externalOrderId]);
 
-  const title = L('充值余额', 'Top up balance');
+  const title = L('在线安全支付', 'Secure Online Payment');
   const queryButton = (orderId: string, label: string) => <Button variant="ghost" disabled={querying || cancelling} onClick={() => void queryOrder(orderId)}>
     {querying ? L('正在查询…', 'Checking…') : <><RefreshCw size={14} aria-hidden="true" />{label}</>}
   </Button>;
@@ -280,18 +280,18 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
         {creating ? L('正在查询…', 'Checking…') : L('查询上次请求', 'Check previous request')}
       </Button>
     </>}>
-    <Notice tone="warn">{L(`上次创建 ${usd(attempt.amountMinor)} 的充值请求没有收到结果。重试同一请求是安全的；放弃可能留下一笔未完成的订单。`,
-      `The last ${usd(attempt.amountMinor)} top-up request did not return a result. Retrying the same request is safe; discarding it may leave an unfinished order behind.`)}</Notice>
+    <Notice tone="warn">{L(`上次创建 ${usd(attempt.amountMinor)} USD 的付款请求没有收到结果。重试同一请求是安全的；放弃可能留下一笔未完成的订单。`,
+      `The last ${usd(attempt.amountMinor)} USD payment request did not return a result. Retrying the same request is safe; discarding it may leave an unfinished order behind.`)}</Notice>
     {Boolean(error) && <ErrorBox error={error} />}
   </Modal>;
 
-  if (order?.creditedAt) return <Modal title={title} seal={L('到账', 'OK')} onClose={onClose}
-    footer={<Button onClick={onClose}>{L('返回结账', 'Back to checkout')}</Button>}>
-    <Notice tone="good">{L(`充值成功，已到账 ${usd(order.points)}。`, `Top-up complete: ${usd(order.points)} added.`)}</Notice>
+  if (order?.creditedAt) return <Modal title={title} seal={L('已付', 'OK')} onClose={onClose}
+    footer={<Button onClick={onClose}>{L('返回确认订单', 'Back to checkout')}</Button>}>
+    <Notice tone="good">{L(`付款成功，已确认 ${usd(order.points)} USD。`, `Payment complete: ${usd(order.points)} USD confirmed.`)}</Notice>
   </Modal>;
 
-  if (order && hasOwnPaymentPage(order)) return <Modal title={L('USDT 付款', 'Pay with USDT')} wide
-    desc={L(`这笔充值到账 ${usd(order.points)}。`, `This top-up adds ${usd(order.points)}.`)} onClose={onClose}>
+  if (order && hasOwnPaymentPage(order)) return <Modal title={L('在线订单付款', 'Online Order Payment')} wide
+    desc={L(`本次订单结算 ${usd(order.points)} USD。`, `Order settlement: ${usd(order.points)} USD.`)} onClose={onClose}>
     <CryptoPayment order={order} onCredited={latest => setOrder(current => current && current.id === latest.id ? freshestRechargeOrder(current, latest) : latest)} onRestart={restart} />
   </Modal>;
 
@@ -300,15 +300,15 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
   </Modal>;
 
   if (order) return <Modal title={title} onClose={onClose}>
-    {paid ? <Loading label={L('已收到付款，正在入账…', 'Payment received — crediting your balance…')} />
+    {paid ? <Loading label={L('已收到付款，正在确认入账…', 'Payment received — confirming settlement…')} />
       : failed ? <>
-        <Notice tone="bad">{L('这笔充值没有完成。', 'This top-up did not complete.')}</Notice>
-        <p className="ol-muted">{L('晚到的付款仍可能确认并入账，可以随时查询最新状态。', 'A late payment can still be confirmed and credited; check the latest status any time.')}</p>
+        <Notice tone="bad">{L('这笔付款没有完成。', 'This payment did not complete.')}</Notice>
+        <p className="ol-muted">{L('晚到的付款仍可能确认并入账，可以随时查询最新状态。', 'A late payment can still be confirmed; check the latest status any time.')}</p>
         {Boolean(queryError) && <ErrorBox error={queryError} />}
         <div className="ol-row" style={{ flexWrap: 'wrap' }}>{queryButton(order.id, L('查询状态', 'Check status'))}<Button variant="ghost" onClick={restart}>{L('重新选择金额', 'Choose again')}</Button></div>
       </>
         : !order.redirectUrl ? <>
-          <Notice tone="warn">{L('订单已创建，但支付指引还没有生成。可以查询状态；如果一直没有生成，请返回结账或联系支持。', 'This top-up was created, but its payment instructions are not available yet. Check the status; if they still do not appear, go back to checkout or contact support.')}</Notice>
+          <Notice tone="warn">{L('订单已创建，但支付指引还没有生成。可以查询状态；如仍未生成，请联系 support@getownline.com。', 'This payment order was created, but instructions are not ready yet. Check status or email support@getownline.com.')}</Notice>
           {Boolean(queryError) && <ErrorBox error={queryError} />}
           <div className="ol-row" style={{ flexWrap: 'wrap' }}>{queryButton(order.id, L('查询状态', 'Check status'))}<Button variant="ghost" onClick={onClose}>{L('返回结账', 'Back to checkout')}</Button></div>
         </>
@@ -330,30 +330,18 @@ export function QuickTopUp({ userId, shortfall, onClose, onCredited }: {
     ? (isStripeMethod ? usd(selected) : formatRechargeAmount(selected, rules, LOCALE)) : '';
 
   return <Modal title={title} desc={ownPage
-    ? L('选好金额后，在这里用 USDT 付款。', 'Pick an amount and pay in USDT here.')
+    ? L('确认结算金额后在线完成付款；老客户或企业人工/银行转账续费请联系 support@getownline.com。', 'Confirm the order amount to pay online; for manual/bank transfer renewals email support@getownline.com.')
     : L('付款页会在新标签页打开，当前选号锁定保持不变。', 'Payment opens in a new tab while your held number stays locked here.')} onClose={creating ? () => {} : onClose}
     footer={<Button disabled={!rules || selected === null || creating || belowMethodMinimum} onClick={() => void pay()}>
-      {creating ? L('正在创建订单…', 'Creating order…') : <>{L('去付款', 'Pay')} {payAmountLabel} <ArrowRight size={15} aria-hidden="true" /></>}
+      {creating ? L('正在创建订单…', 'Creating order…') : <>{L('在线安全支付', 'Pay')} {payAmountLabel} <ArrowRight size={15} aria-hidden="true" /></>}
     </Button>}>
-    {shortfall > 0 && <p className="ol-muted">{L(`支付这笔订单还差 ${usd(shortfall)}。`, `You're ${usd(shortfall)} short for this order.`)}</p>}
+    {shortfall > 0 && <p className="ol-muted">{L(`当前订单应付差额 ${usd(shortfall)} USD。`, `Amount due for this order: ${usd(shortfall)} USD.`)}</p>}
     {overview.error && !overview.data ? <ErrorBox error={overview.error} onRetry={overview.reload} />
       : !overview.data ? <Loading />
-        : !rules ? <Notice tone="info">{L('充值尚未开放，请稍后再试。', 'Recharge is not available yet. Please try again later.')}</Notice>
+        : !rules ? <Notice tone="info">{L('在线通道正在维护，老客户/企业续费请发邮件至 support@getownline.com 申请人工或银行转账。', 'Online checkout is temporarily unavailable. Email support@getownline.com for manual/bank transfer renewal.')}</Notice>
           : preset === null ? <Loading /> : <>
-            {(stripeAvailable || wechatPayAvailable) && <div className="ol-row" style={{ flexWrap: 'wrap', gap: 10, alignItems: 'center', marginBottom: 12 }}>
-              <span className="ol-amt-hint">{L('付款方式', 'Pay with')}</span>
-              <Segmented label={L('付款方式', 'Payment method')} value={payWith} onChange={switchMethod}
-                options={[
-                  { value: 'USDT' as const, label: 'USDT' },
-                  ...(stripeAvailable ? [{ value: 'STRIPE' as const, label: L('银行卡 (Visa/Master)', 'Card (Visa/Master)') }] : []),
-                  ...(wechatPayAvailable ? [{ value: 'WECHAT_PAY' as const, label: L('微信支付', 'WeChat Pay') }] : []),
-                ]} />
-            </div>}
             <AmountPicker key={`${preset}-${payWith}`} rules={rules} value={selected} shortfall={shortfall} disabled={creating}
               onChange={amount => setSelected(amount)} />
-            {belowMethodMinimum && <Notice tone="warn">{payWith === 'WECHAT_PAY'
-              ? L(`微信支付最低充值 ${usd(wechatMinMinor)}。`, `WeChat Pay top-ups start at ${usd(wechatMinMinor)}.`)
-              : L(`银行卡最低充值 ${usd(cardMinMinor)}。`, `Card top-ups start at ${usd(cardMinMinor)}.`)}</Notice>}
           </>}
     {Boolean(error) && <ErrorBox error={error} onRetry={() => void pay()} />}
   </Modal>;

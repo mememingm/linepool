@@ -56,7 +56,7 @@ function ShareCard({ code, name, title }: { code: string; name: string; title: s
   const { done, copy } = useCopy();
   const copyInvite = (value: string) => { copy(value); track('invite_share', {}); };
   const link = inviteLink(code);
-  const text = L(`我在用${name}收验证码，美国号码租期内只属于自己，只收不发很安心。用我的链接注册：${link}`, `I use ${name} to receive verification codes — a US number that's mine alone for the whole rental, receive-only. Sign up with my link: ${link}`);
+  const text = L(`我在用${name}托管美区云端工作号码与业务消息收件箱，独立专属且支持邮件/Webhook 转发。用我的链接注册：${link}`, `I use ${name} for dedicated US cloud business numbers and a team message inbox with email/webhook forwarding. Sign up with my link: ${link}`);
   const canShare = typeof navigator !== 'undefined' && 'share' in navigator;
   return <div className="ob-invite">
     <div className="ob-invite-code">

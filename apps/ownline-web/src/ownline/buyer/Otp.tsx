@@ -13,7 +13,7 @@ import { PlatformLogo } from '../public/PlatformLogo';
  * refund). Wholesale and retail buyers get the same link; this page also lists past orders with their links.
  */
 export function OtpPage({ balance, onChanged }: { balance: number; onChanged: () => void }) {
-  useTitle(L('一次性接码', 'One-time codes'));
+  useTitle(L('单次通知订单', 'Single-use orders'));
   const platforms = useLoad(signal => api.otpPlatforms(signal), []);
   const orders = useLoad(signal => api.otpOrders(null, signal), [], 10000);
   const [chosen, setChosen] = useState<string | null>(() => new URLSearchParams(window.location.search).get('platform'));
@@ -40,8 +40,8 @@ export function OtpPage({ balance, onChanged }: { balance: number; onChanged: ()
   };
 
   return <>
-    <PageHead eyebrow={L('我的', 'Mine')} title={L('一次性接码', 'One-time codes')}
-      lead={L('按平台买一次美国号码验证码，从余额扣款；15 分钟没收到自动全额退回。', 'Buy a one-time US verification code by platform from your balance. No code in 15 minutes? Automatic full refund.')} />
+    <PageHead eyebrow={L('我的', 'Mine')} title={L('单次通知订单', 'Single-use orders')}
+      lead={L('按单次业务通知需求直付下单；15 分钟未收到自动退回。', 'Pay per single-use business notification request; automatic refund if nothing arrives within 15 minutes.')} />
     <div style={{ display: 'grid', gap: 18 }}>
     <Panel title={L('选择平台', 'Choose a platform')}>
       {platforms.error ? <Notice tone="bad">{errorText(platforms.error)}</Notice>
@@ -57,15 +57,15 @@ export function OtpPage({ balance, onChanged }: { balance: number; onChanged: ()
       <div className="ol-row" style={{ marginTop: 14, alignItems: 'center' }}>
         <Button disabled={!platform || busy || platform.available === 0} onClick={() => void buy()}>
           {busy ? L('正在下单…', 'Placing order…') : platform ? L(`支付 ${usd(platform.points)}`, `Pay ${usd(platform.points)}`) : L('先选一个平台', 'Choose a platform')}</Button>
-        <span className="ol-muted" style={{ fontSize: 13 }}>{L(`余额 ${usd(balance)}`, `Balance ${usd(balance)}`)}</span>
-        {platform && balance < platform.points && <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app/points">{L('去充值', 'Top up')}</a>}
+        <span className="ol-muted" style={{ fontSize: 13 }}>{L(`可用额度 ${usd(balance)}`, `Available ${usd(balance)}`)}</span>
+        {platform && balance < platform.points && <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app/points">{L('去结算', 'Billing')}</a>}
       </div>
     </Panel>
 
     <Panel title={L('我的一次性订单', 'My one-time orders')}>
       {orders.error ? <Notice tone="bad">{errorText(orders.error)}</Notice>
         : !orders.data ? <p className="ol-muted">{L('正在读取…', 'Loading…')}</p>
-        : !orders.data.items.length ? <Empty icon={KeyRound} title={L('还没有订单', 'No orders yet')} desc={L('在上面选一个平台并付款，即可拿到第一条验证码。', 'Pick a platform above to get your first code.')} />
+        : !orders.data.items.length ? <Empty icon={KeyRound} title={L('还没有订单', 'No orders yet')} desc={L('选择套餐后即可开始接收美区云端业务通知。', 'Select a plan above to start receiving business notifications.')} />
         : <div style={{ display: 'grid', gap: 10 }}>{orders.data.items.map(order => <OrderRow key={order.id} order={order} />)}</div>}
     </Panel>
   </div></>;

@@ -36,7 +36,7 @@ const NAV: NavGroup[] = [
   ] },
   { label: L('账户', 'Account'), items: [
     { path: '/app/orders', label: L('订单', 'Orders'), icon: ReceiptText, desc: L('租号、续费等订单', 'Rentals, renewals and other orders') },
-    { path: '/app/points', label: L('余额', 'Balance'), icon: Coins, desc: L('充值与收支明细', 'Top-ups and history') },
+    { path: '/app/points', label: L('账单与付款', 'Billing'), icon: Coins, desc: L('在线支付与账单流水明细', 'Payments and billing history') },
     { path: '/app/account', label: L('账号设置', 'Settings'), icon: Settings, desc: L('资料、通知与安全', 'Profile, notifications and security') },
     { path: '/app/api', label: L('API 接入', 'API access'), icon: Code2, desc: L('管理只读密钥，查询在租号码', 'Manage your read-only key and list active rentals') },
   ] },

@@ -149,6 +149,8 @@ const schema = z.object({
   TURNSTILE_SECRET_KEY: z.string().trim().max(256).default(''),
   TURNSTILE_ALLOWED_HOSTS: z.string().default('').transform(value => value.split(',').map(host => host.trim().toLowerCase()).filter(Boolean)),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  /** OwnLine regular buyers (App + web): longer rolling session so long-term lease holders aren't signed out daily. */
+  OWNLINE_BUYER_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(2160).default(720),
   PINGCODE_WEBHOOK_SECRET: z.string().default('').refine(value => value === ''
     || (Buffer.byteLength(value, 'utf8') >= 32 && Buffer.byteLength(value, 'utf8') <= 512),
   'PINGCODE_WEBHOOK_SECRET must be empty (disabled) or contain 32..512 bytes'),
@@ -211,7 +213,7 @@ const schema = z.object({
    * Independent switch & policy for Stripe WeChat Pay (`paymentMethod: 'WECHAT_PAY'`). Still requires
    * OWNLINE_STRIPE_ENABLED=true, PAYMENT_MODE=real and valid Stripe keys; turning this off hides WeChat Pay alone.
    */
-  OWNLINE_STRIPE_WECHAT_ENABLED: z.enum(['true', 'false']).default('true').transform(value => value === 'true'),
+  OWNLINE_STRIPE_WECHAT_ENABLED: z.enum(['true', 'false']).default('false').transform(value => value === 'true'),
   /** Optional WeChat Pay surcharge override; blank or unset falls back to OWNLINE_STRIPE_FEE_PERCENT / OWNLINE_STRIPE_FEE_FIXED_CENTS. */
   OWNLINE_STRIPE_WECHAT_FEE_PERCENT: z.preprocess(blankToUndefined, z.coerce.number().min(0).max(20)
     .refine(value => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6, 'OWNLINE_STRIPE_WECHAT_FEE_PERCENT allows at most two decimals').optional()),
@@ -271,6 +273,14 @@ const schema = z.object({
   OWNLINE_PUBLIC_BASE_URL: z.string().trim().url().optional(),
   OWNLINE_TELEGRAM_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
   OWNLINE_TELEGRAM_BOT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).optional(),
+  // Official Telegram entry + @ownline_bot (webhook bot is separate from the forwarding bot above).
+  OWNLINE_TG_CHANNEL_URL: z.string().trim().max(300).optional(),
+  OWNLINE_TG_SUPPORT_URL: z.string().trim().max(300).optional(),
+  OWNLINE_TG_BOT_URL: z.string().trim().max(300).optional(),
+  OWNLINE_TG_BOT_TOKEN: z.string().trim().min(1).max(512).optional(),
+  OWNLINE_TG_WEBHOOK_SECRET: z.string().trim().min(8).max(256).optional(),
+  OWNLINE_TG_CHANNEL_ID: z.string().trim().max(64).optional(),
+  OWNLINE_TG_ADMIN_CHAT_ID: z.string().trim().max(64).optional(),
   // Operator-facing time zone: alert timestamps and the default for console day boundaries.
   OWNLINE_TIME_ZONE: z.string().trim().refine(zone => { try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); return true; } catch { return false; } },
     'OWNLINE_TIME_ZONE must be an IANA time zone').default('Asia/Shanghai'),
@@ -350,6 +360,7 @@ export class Environment {
     : process.env);
   readonly testSchema = this.values.NODE_ENV === 'test' ? validateTestSchema(process.env.TEST_DATABASE_SCHEMA) : undefined;
   readonly sessionMaxAge = this.values.SESSION_TTL_HOURS * 3600000;
+  readonly ownlineBuyerSessionMaxAge = this.values.OWNLINE_BUYER_SESSION_TTL_HOURS * 3600000;
   readonly allowedOrigins = this.values.SELF_SERVICE_ORIGINS.length
     ? this.values.SELF_SERVICE_ORIGINS : [this.values.WEB_ORIGIN];
   get siteId(): SiteId { return this.values.SITE_ID; }

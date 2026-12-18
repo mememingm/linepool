@@ -16,6 +16,7 @@ import type {
 import { ownlineCardCharge } from '@linepool/contracts/ownline';
 import { MockPayssionProvider, type MockPayssionState, type PayssionProvider, type PayssionTransaction, type VerifiedPayssionNotification } from '../payment/payssion.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
+import { PaymentGatewayRegistry, sanitizeGatewayOrderSubject } from '../payment/gateway.js';
 import {
   STRIPE_MIN_AMOUNT_MINOR, StripeProvider, stripePaymentIntentId, stripeSessionOrderNumber, stripeSessionTransaction,
   type StripeCheckoutSession,
@@ -33,6 +34,7 @@ import { normalizeHost, OwnlineScopes, type OwnlineScope } from './scope.js';
 import { OwnlineShopPayments } from './shop-payments.js';
 
 export const OWNLINE_PAYSSION_PROVIDER = Symbol('OWNLINE_PAYSSION_PROVIDER');
+export const OWNLINE_PAYMENT_REGISTRY = Symbol('OWNLINE_PAYMENT_REGISTRY');
 /** Stripe card channel beside the main (USDT) gateway; `provider` is null when STRIPE_* keys are not configured. */
 export const OWNLINE_STRIPE_PROVIDER = Symbol('OWNLINE_STRIPE_PROVIDER');
 export type OwnlineStripeGateway = { provider: StripeProvider | null };
@@ -40,7 +42,7 @@ export type OwnlineStripeGateway = { provider: StripeProvider | null };
  * Customer-facing Checkout line for every Stripe order (top-ups and one-time OTP orders alike): the card buys a
  * one-time service order, never "credit", "balance" or "top-up" wording (Quek 2026-12-04).
  */
-export const OWNLINE_STRIPE_SERVICE_NAME = 'OwnLine one-time service order';
+export const OWNLINE_STRIPE_SERVICE_NAME = sanitizeGatewayOrderSubject('OwnLine', '30天套餐 / 30-Day Plan');
 /** Payment methods whose SUCCEEDED state came from verified evidence (signed callback or authenticated API read). */
 const VERIFIED_METHODS = ['EPUSDT', 'STRIPE'];
 const ORDER_FIELDS = `r.id,r.user_id,r.order_number,r.currency,r.fraction_digits,r.amount_minor::float8 AS amount_minor,
@@ -296,7 +298,45 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     private readonly shopPayments: OwnlineShopPayments,
     private readonly analytics: OwnlineAnalytics,
     @Optional() @Inject(OWNLINE_STRIPE_PROVIDER) private readonly stripeGateway?: OwnlineStripeGateway,
+    @Optional() @Inject(OWNLINE_PAYMENT_REGISTRY) private readonly gatewayRegistry?: PaymentGatewayRegistry,
   ) {}
+
+  /** Enabled pluggable payment channels managed via backend switches (CN QR, Overseas, USDT, Manual Bank Transfer). */
+  enabledChannels() {
+    return this.gatewayRegistry?.listEnabled() ?? [];
+  }
+
+  /** Creates a fallback manual / bank-transfer renewal instruction via PaymentGatewayRegistry. */
+  async createManualTransfer(userId: string, amountMinor: number, planLabel?: string) {
+    const gateway = this.gatewayRegistry?.get('MANUAL_BANK_TRANSFER');
+    if (!gateway) throw new ApiFailure(503, 'PAYMENT_CHANNEL_DISABLED', 'Manual bank transfer renewal is disabled');
+    if (!Number.isSafeInteger(amountMinor) || amountMinor < 100 || amountMinor > 1_000_000) {
+      throw new ApiFailure(400, 'VALIDATION_ERROR', 'Amount must be between $1.00 and $10,000.00');
+    }
+    const { rows: [user] } = await this.db.query<{ email: string }>('SELECT email FROM users WHERE id=$1', [userId]);
+    const email = user?.email ?? '';
+    const orderNumber = `OLM${Date.now().toString(36).toUpperCase()}`;
+    const subject = sanitizeGatewayOrderSubject('OwnLine', planLabel || '30天套餐 / 30-Day Plan');
+    const created = await gateway.createOrder({
+      orderNumber,
+      localOrderId: orderNumber,
+      amountMinor,
+      currency: 'USD',
+      subject,
+      description: `${subject} (${orderNumber})`,
+      payerEmail: email,
+    });
+    return {
+      orderNumber,
+      channel: created.channel,
+      referenceId: created.providerTransactionId,
+      subject,
+      amountMinor,
+      currency: 'USD',
+      instructionUrl: created.redirectUrl,
+      snapshot: created.snapshot,
+    };
+  }
 
   /** Configured Stripe client (keys present), whether or not new Stripe orders are enabled. */
   private stripe(): StripeProvider | null {
@@ -994,21 +1034,38 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
       const meta = rechargeMeta(order.source_payload);
       const cardFee = order.payment_method === 'STRIPE' ? cardFeeOf(meta) : null;
       const isStripe = provider instanceof StripeProvider;
-      created = await provider.create({
-        orderId: order.order_number,
-        amountMinor: providerAmountMinor(order),
-        ...(cardFee && cardFee.feeMinor > 0 && providerAmountMinor(order) === cardFee.chargedMinor ? { surchargeMinor: cardFee.feeMinor } : {}),
-        currency: 'USD',
-        description: 'OwnLine points recharge',
-        ...(isStripe ? {
-          stripePaymentMethod: meta.stripeMethod === 'wechat_pay' ? 'wechat_pay' as const : 'card' as const,
-          productName: OWNLINE_STRIPE_SERVICE_NAME,
-          paymentDescription: `OwnLine order ${order.order_number}`,
-          ...(meta.purpose === 'OTP' ? { returnPath: '/otp' } : {}),
-        } : {}),
-        payerEmail,
-        localOrderId: order.id,
-      });
+      const cleanSubject = sanitizeGatewayOrderSubject('OwnLine', '30天套餐 / 30-Day Plan');
+      const registryChannel = !isStripe && provider === this.provider
+        ? this.gatewayRegistry?.get(this.environment.values.PAYMENT_PROVIDER === 'epusdt' ? 'CRYPTO_USDT' : 'OVERSEAS_AGGREGATE')
+        : null;
+      if (registryChannel) {
+        const res = await registryChannel.createOrder({
+          orderNumber: order.order_number,
+          localOrderId: order.id,
+          amountMinor: providerAmountMinor(order),
+          currency: 'USD',
+          subject: cleanSubject,
+          description: `${cleanSubject} (${order.order_number})`,
+          payerEmail,
+        });
+        created = { transactionId: res.providerTransactionId, redirectUrl: res.redirectUrl, snapshot: res.snapshot };
+      } else {
+        created = await provider.create({
+          orderId: order.order_number,
+          amountMinor: providerAmountMinor(order),
+          ...(cardFee && cardFee.feeMinor > 0 && providerAmountMinor(order) === cardFee.chargedMinor ? { surchargeMinor: cardFee.feeMinor } : {}),
+          currency: 'USD',
+          description: cleanSubject,
+          ...(isStripe ? {
+            stripePaymentMethod: meta.stripeMethod === 'wechat_pay' ? 'wechat_pay' as const : 'card' as const,
+            productName: cleanSubject,
+            paymentDescription: `${cleanSubject} (${order.order_number})`,
+            ...(meta.purpose === 'OTP' ? { returnPath: '/buy' } : {}),
+          } : {}),
+          payerEmail,
+          localOrderId: order.id,
+        });
+      }
     } catch (error) {
       const code = providerErrorCode(error);
       const definitive = code === 'PAYMENT_PROVIDER_REJECTED';

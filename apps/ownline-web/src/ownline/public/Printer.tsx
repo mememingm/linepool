@@ -16,7 +16,13 @@ type Egg = { kind: 'egg'; id: number; big: string; line: string };
 type Block = Msg | Egg;
 // one more than fits: the oldest slides out under the clipped bottom instead of vanishing and making the roll jump
 const KEEP = 4;
-const SAMPLES: [string, string][] = [['22000', 'Your sign-in security code is {c}.'], ['32665', 'Use {c} to confirm your account login.'], ['89203', 'Security notification code: {c}'], ['73981', 'Your login confirmation code is {c}.'], ['40404', 'Confirm your new device: {c}']];
+const SAMPLES: [string, string][] = [
+  ['UPS-Alert', 'Shipment #US-{c} arrived at Los Angeles hub.'],
+  ['Acme-Ops', 'Order #{c} confirmed — invoice ready in portal.'],
+  ['CloudDesk', 'Team ticket #{c} assigned to North America ops.'],
+  ['VendorHub', 'Payout batch #{c} scheduled for next business day.'],
+  ['FleetSync', 'Warehouse check-in ref #{c} completed at 09:40 PT.'],
+];
 const clock = (d = new Date()) => [d.getHours(), d.getMinutes(), d.getSeconds()].map(v => String(v).padStart(2, '0')).join(':');
 let nextId = 1;
 function sample(at = new Date()): Msg {
@@ -83,7 +89,7 @@ export function Printer({ number, place, egg, ready = true, feedDelay = 350 }: {
     const m = newest;
     held.current = true;
     if (m) void navigator.clipboard?.writeText(m.code).catch(() => undefined);
-    setToast(m ? L(`已撕下 · 验证码 ${spaced(m.code)} 已复制`, `Torn off · code ${spaced(m.code)} copied`) : L('已撕下', 'Torn off'));
+    setToast(m ? L(`已撕下 · 参考号 ${spaced(m.code)} 已复制`, `Torn off · reference ${spaced(m.code)} copied`) : L('已撕下', 'Torn off'));
     setTorn({ dir });
     window.setTimeout(() => {
       setTorn(null); setBlocks([]); pose(0, 0); held.current = false;
@@ -132,7 +138,7 @@ export function Printer({ number, place, egg, ready = true, feedDelay = 350 }: {
             <div className="ol-roll-code">
               <b>{spaced(b.code)}</b>
               <button type="button" onClick={() => copy(b)} data-done={copied === b.id || undefined}
-                aria-label={L(`复制示例验证码 ${b.code}`, `Copy sample code ${b.code}`)}>{copied === b.id ? L('已复制 ✓', 'Copied ✓') : L('复制', 'Copy')}</button>
+                aria-label={L(`复制示例编号 ${b.code}`, `Copy sample reference ${b.code}`)}>{copied === b.id ? L('已复制 ✓', 'Copied ✓') : L('复制', 'Copy')}</button>
             </div>
           </> : <><b className="ol-roll-egg">{b.big}</b><p>{b.line}</p></>}</div>
         </li>)}

@@ -69,8 +69,8 @@ const analyticsPrice = z.number().int().nonnegative().max(2_147_483_647);
 export const ownlineWebAnalyticsEventSchema = z.discriminatedUnion('event', [
   analyticsCommon.extend({ event: z.literal('page_view'), props: z.object({}) }),
   analyticsCommon.extend({ event: z.literal('cta_click'), props: z.object({
-    button: z.enum(['pick_number','claim_trial','login','register','otp','download_app','otp_platform']),
-    position: z.enum(['hero','map','pricing','closing','navigation','buyer_home','buyer_navigation','otp_wall','app_section','get_page']),
+    button: z.enum(['pick_number','claim_trial','login','register','otp','download_app','otp_platform','telegram','ecosystem_noonping','ecosystem_usimbox']),
+    position: z.enum(['hero','map','pricing','closing','navigation','buyer_home','buyer_navigation','buyer_numbers','otp_wall','app_section','get_page','floating','footer','result','support']),
   }) }),
   analyticsCommon.extend({ event: z.literal('area_select'), props: z.object({ area: ownlineAreaCodeSchema }) }),
   analyticsCommon.extend({ event: z.literal('number_view'), props: z.object({
@@ -579,7 +579,8 @@ export const ownlineShopAssetKindSchema = z.enum(['LOGO', 'FAVICON']);
 export const ownlineSiteSchema = z.discriminatedUnion('kind', [
   /** `packs`: SMS packs can be bought (local mock only — real PinClode has no quota top-up API yet). */
   /** `shopBaseDomain`: agent shops get the default address `{slug}.{shopBaseDomain}`; null when that is off. */
-  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional(), shopBaseDomain: z.string().nullable().optional(), turnstileSiteKey: z.string().nullable().optional() }),
+  z.object({ kind: z.literal('OFFICIAL'), shop: ownlineShopBrandSchema.nullable(), packs: z.boolean().optional(), shopBaseDomain: z.string().nullable().optional(), turnstileSiteKey: z.string().nullable().optional(),
+    telegramChannelUrl: z.string().optional(), telegramSupportUrl: z.string().optional(), telegramBotUrl: z.string().optional() }),
   z.object({ kind: z.literal('SHOP'), shop: ownlineShopBrandSchema, packs: z.boolean().optional(), turnstileSiteKey: z.string().nullable().optional() }),
   z.object({ kind: z.literal('REDIRECT'), location: z.string() }),
   z.object({ kind: z.literal('UNKNOWN') }),

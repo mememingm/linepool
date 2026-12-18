@@ -1,5 +1,5 @@
 import { PublicLayout } from './PublicLayout';
-import { SupportLink } from '../SupportLink';
+import { SUPPORT, SupportLink } from '../SupportLink';
 import { useTitle } from '../ui';
 import { L } from '../i18n';
 
@@ -10,47 +10,48 @@ type Section = { id?: string; title: string; items: string[] };
 const TERMS: Section[] = [
   {
     id: 'scope',
-    title: L('1. 运营主体与服务范围', '1. Operator & service scope'),
+    title: L('1. 平台主体与 SaaS 服务范围', '1. Platform & SaaS service scope'),
     items: [
-      L('OwnLine（getownline.com）及配套应用由 Westripa, LLC（https://wsetripa.com）全资拥有并运营。', 'OwnLine (getownline.com) and its companion apps are owned and operated by Westripa, LLC (https://wsetripa.com).'),
-      L('OwnLine 提供基于美国实体手机卡的长期专属号码只读短信接收租赁服务（支持首期时长及按 30 天周期手动续费），适用于合法的个人与企业跨国通信及账号安全验证（2FA）。', 'OwnLine provides dedicated US mobile SIM number rental services (receive-only SMS) with initial term options and manual 30-day renewals for lawful personal and business communication and 2FA security.'),
-      L('所有号码均仅支持接收短信，不支持发送短信、语音通话或任何紧急呼叫（如 911）。', 'All numbers are receive-only and cannot send SMS, place voice calls or reach emergency services (such as 911).'),
-      L('号码为真实美国运营商手机号，但特定第三方平台是否接受号码或是否下发短信由该平台自身规则决定，我们无法对第三方平台的策略作出保证。', 'Numbers are real US carrier numbers, but whether any third-party platform accepts a number or delivers a message is controlled solely by that platform.'),
+      L('OwnLine（getownline.com）是一个面向出海个人与跨境企业团队的云端工作号码与消息收件箱 SaaS 订阅平台。', 'OwnLine (getownline.com) is a cloud US business number and message inbox SaaS platform for cross-border professionals and teams.'),
+      L('OwnLine 提供美区云端工作号码长期托管、网页实时消息收件箱、邮件/Webhook 团队转发与只读 API 集成服务（支持首期时长及按 30 天周期手动续订）。', 'OwnLine provides dedicated US cloud business number hosting, a real-time web message inbox, email/webhook team forwarding, and read-only API access with initial term options and manual 30-day renewals.'),
+      L('本平台专注于入站业务消息托管与协作收件箱管理，不包含外发短信、语音通话或任何紧急呼叫服务（如 911）。', 'OwnLine focuses on inbound business message hosting and cloud inbox collaboration and does not provide outbound SMS, voice calling, or emergency services (such as 911).'),
+      L('具体第三方平台向您的工作号码发送通知的频率与规则由该平台自身策略决定，OwnLine 不对第三方外部系统的发送策略作担保。', 'Notification sending policies and delivery rules of third-party services are controlled solely by those third parties.'),
     ],
   },
   {
     id: 'billing',
-    title: L('2. 账户、服务额度与计费', '2. Accounts, service credits & billing'),
+    title: L('2. 订阅定价、在线支付与账单', '2. Subscription pricing, payment & billing'),
     items: [
-      L('站内订单以美元（USD）计价，银行卡付款由 Stripe 安全处理（账单商户名为 WESTRIPA, LLC；平台不保存完整卡号、安全码或支付凭证）。', 'Orders are priced in USD and card payments are processed securely by Stripe (appearing on card statements under WESTRIPA, LLC; OwnLine does not store card numbers, CVCs or payment credentials).'),
-      L('账户服务额度仅限用于支付 OwnLine 站内的号码租期、30 天续费与保留服务，不可提现、不可转让，也不作为通用预付储值工具。', 'Account service credits are used exclusively to pay for OwnLine number rentals, 30-day renewals and hold extensions. Service credits and promotional credits cannot be withdrawn, transferred or redeemed for cash.'),
-      L('所有号码均不启用未经确认的自动续费扣款；你需妥善保管登录邮箱与凭证，对你账号下发起的所有操作负责。', 'No automatic recurring charges are enabled without your explicit action. You are responsible for keeping your email and sign-in credentials secure and for all activity under your account.'),
+      L('所有套餐均在未登录可访问的页面（/buy 与 /#plans）以美元（USD）清晰标明价格、周期与权益。订单通过页面展示的在线安全支付通道结算；我们不直接存储完整银行卡号、卡片校验码（CVV）或敏感支付凭证。', 'All plans display transparent pricing in USD, billing terms, and included features on public pages (/buy and /#plans). Orders are settled through secure online payment channels; OwnLine does not store full payment card numbers, CVVs, or sensitive payment credentials.'),
+      L('所有订阅均按所选周期直接计费，不开启未经用户明确确认的自动续费扣款。对于企业客户或老客户，我们也提供人工/银行转账续费协助（请联系 support@getownline.com）。', 'Subscriptions are billed per selected term with no automatic recurring charges without your explicit action. Manual invoice and bank transfer renewal assistance is available for returning and business customers via support@getownline.com.'),
+      L('您应妥善保管注册邮箱与登录凭证，并对您工作台账户下进行的订阅与配置操作负责。', 'You are responsible for safeguarding your account email and credentials and for all workspace activity under your account.'),
     ],
   },
   {
     id: 'refunds',
-    title: L('3. 退款、续费与争议处理', '3. Refunds, renewals & disputes'),
+    title: L('3. 退款政策、续订与争议处理', '3. Refunds, renewals & dispute resolution'),
     items: [
-      L('长期专属号：下单并分配号码后即时生效。如因系统或库存原因未能成功分配号码，对应金额自动全额退回账户。', 'Dedicated numbers: rentals begin immediately once assigned. If an order fails to assign a number due to a system or inventory issue, the amount is refunded automatically.'),
-      L('续费与保留：租期结束后提供 7 天免费保留期，期间可手动续费同一号码（30 天/期），逾期号码将释放回收。已交付使用的号码租期及保号延长服务不支持无理由退费。', 'Renewals & grace period: expired leases include a 7-day grace period for manual 30-day renewal before reclamation. Delivered rental periods and hold extensions are non-refundable once fulfilled.'),
-      L('原路退款协助：如你对账单、未消费服务额度或服务交付有任何疑问，请通过客服联系我们核实处理；核实确属未交付或计费异常的款项，我们将通过原支付渠道协助退款。', 'Billing assistance & refunds: if you have any question about billing, undelivered services or unused service credits, please contact support first so we can verify and assist with a refund to the original payment method where applicable.'),
+      L('可退款情形：① 付款后因系统或资源原因未能成功交付/激活号码；② 确认发生的重复扣款；③ 号码尚未激活分配的未生效订单；④ 经客服核实属于 OwnLine 平台侧持续性服务故障导致无法正常接收业务消息（可选择免费更换等效号码，或按未使用的剩余天数折算退款）。', 'Eligible refunds: (1) failed provisioning or non-delivery after payment; (2) verified duplicate charges; (3) unactivated orders prior to number allocation; (4) verified persistent OwnLine service outage (free equivalent replacement or prorated refund for unused remaining days).'),
+      L('不可退款情形：已成功交付激活并已产生正常服务使用的订阅周期，以及因违反合规使用声明导致账户被中止的情形，通常不支持无理由全额退费。', 'Non-refundable cases: successfully provisioned and active subscription periods with normal usage, or accounts terminated for acceptable-use violations, are generally non-refundable.'),
+      L('退款申请方式与到账时限：请发送邮件至 support@getownline.com（附订单号、注册邮箱与情况说明）。我们将在工作日 24 小时内审核回复；审核通过后，退款将在 3–7 个工作日内原路退回您的原支付方式。完整规则见独立退款政策页（/refund）。', 'How to request & timeframe: email support@getownline.com with your order number, account email, and details. We review and reply within 24 hours on business days; approved refunds return to the original payment method within 3–7 business days. See /refund for full policy details.'),
     ],
   },
   {
     id: 'compliance',
-    title: L('4. 合规使用声明（禁止滥用）', '4. Acceptable use & compliance'),
+    title: L('4. 合规使用声明（Acceptable Use Policy）', '4. Acceptable use & compliance'),
     items: [
-      L('本服务仅限用于合法的个人或企业跨国通信、软件研发测试及合规账号管理场景。', 'OwnLine may only be used for lawful personal or business communication, software testing and compliant account management.'),
-      L('严禁将本服务用于电信网络诈骗、冒充他人、洗钱、骚扰或垃圾信息、自动化恶意批量注册、规避金融/实名/制裁监管，或任何违反适用法律法规与第三方安全底线的用途。', 'You must not use this service for fraud, impersonation, money laundering, spam, automated bulk abuse, evading financial/identity/sanctions controls, or any activity that violates applicable laws.'),
-      L('若发现异常滥用行为或收到合法合规投诉，Westripa, LLC 有权在不提前通知的情况下立即限制、暂停或永久封禁相关账号与号码，且不退还违规所得或剩余权益。', 'If abuse is detected or a valid compliance report is received, Westripa, LLC may immediately restrict, suspend or terminate the account and numbers without prior notice or refund.'),
+      L('本服务仅限用于合法的个人或企业跨境业务通知接收、客户运营协作、软件研发测试及合规工作流托管。', 'OwnLine may only be used for lawful personal or business notifications, cross-border operations, software testing, and compliant team workflows.'),
+      L('严禁将本服务用于电信网络诈骗、冒充他人、洗钱、骚扰或垃圾信息、规避金融/实名/制裁合规监管，或任何违反适用法律法规及运营商规范的用途。', 'You must not use this service for fraud, impersonation, money laundering, spam, evading regulatory or sanctions controls, or any activity that violates applicable laws or telecom standards.'),
+      L('若发现严重违规行为或收到合法合规通知，OwnLine 有权在不提前通知的情况下限制、暂停或终止相关工作台与号码服务。', 'If severe abuse is detected or a valid legal compliance notice is received, OwnLine may restrict, suspend, or terminate the affected workspace and numbers.'),
     ],
   },
   {
     id: 'availability',
-    title: L('5. 服务可用性与条款更新', '5. Availability & changes'),
+    title: L('5. 服务可用性、客服时间与条款更新', '5. Availability, support hours & updates'),
     items: [
-      L('底层移动通信网络可能因运营商按月续期或临时维护出现短暂延迟，我们会尽力维持线路稳定并在异常时协助排查。', 'Underlying mobile carrier networks may occasionally experience brief delays during monthly renewal or maintenance; we work to keep lines healthy and assist when issues occur.'),
-      L('我们可能随业务或合规要求更新本条款，更新后将在本页公布最新日期；继续使用服务即表示同意更新后的条款。', 'We may update these terms as our service or compliance requirements evolve. Continued use after the updated date indicates acceptance.'),
+      L('底层通信网络可能因运营商例行维护出现短暂波动，我们将持续维护云端收件箱稳定性并在必要时协助排查。', 'Underlying carrier networks may occasionally undergo routine maintenance; we maintain cloud inbox reliability and provide responsive troubleshooting.'),
+      L(`官方客服邮箱：${SUPPORT.email}；客服工作时间：${SUPPORT.hoursZh}。`, `Official support email: ${SUPPORT.email}; Support hours: ${SUPPORT.hoursEn}.`),
+      L('我们可能随业务或法规变化更新本条款，更新日期将公布于本页顶部；继续使用服务即表示同意更新后的条款。', 'We may update these terms as our service or legal obligations evolve. Continued use after the updated date constitutes acceptance.'),
     ],
   },
 ];
@@ -60,53 +61,95 @@ const PRIVACY: Section[] = [
     id: 'collect',
     title: L('1. 我们收集的信息', '1. Information we collect'),
     items: [
-      L('本隐私政策适用于 Westripa, LLC 旗下 OwnLine（getownline.com）及配套应用。', 'This Privacy Policy applies to OwnLine (getownline.com) and its companion apps, owned and operated by Westripa, LLC.'),
-      L('账户信息：注册或验证登录所使用的邮箱地址、用户自定义昵称与账号创建时间。', 'Account data: the email address used to sign in or register, your display name and account timestamps.'),
-      L('交易与服务记录：付款记录、租号/续费订单记录及所选套餐信息。银行卡号与安全码均由 Stripe 直接收集与处理，OwnLine 仅保存脱敏后的交易状态与订单号。', 'Transaction records: payment records, rental/renewal order history and plan metadata. Payment card numbers and CVCs are collected directly by Stripe; OwnLine only stores non-sensitive order status.'),
-      L('安全与诊断信息：为防止恶意注册、接口刷量、风控核验与产品故障排查，我们会记录与账号或设备关联的访问日志（含 IP、国家/地区、设备与版本信息）及不含短信正文的使用诊断统计。', 'Security and diagnostics: to prevent abuse, enforce rate limits and diagnose issues, we record account- and device-linked access telemetry (including IP address, country, device/version metadata) and usage diagnostics that exclude SMS text.'),
+      L('本隐私政策适用于 OwnLine（getownline.com）云端工作号码与消息收件箱 SaaS 平台。', 'This Privacy Policy applies to the OwnLine (getownline.com) cloud business number and message inbox SaaS platform.'),
+      L('账户信息：注册或登录所使用的工作邮箱地址、显示名称与账号创建时间。', 'Account data: the email address used to register or sign in, your display name, and account timestamps.'),
+      L('订单与账单记录：订阅套餐信息、订单编号与支付状态。完整支付卡号、卡片校验码（CVV）等敏感支付数据由持牌第三方在线支付机构直接处理，OwnLine 仅保存脱敏后的订单状态与账单记录。', 'Billing and order records: subscription plan metadata, order IDs, and payment status. Sensitive card or payment credentials are processed directly by licensed third-party payment processors; OwnLine stores only non-sensitive billing status.'),
+      L('安全与诊断信息：为防止未授权访问、保障接口稳定与排查故障，我们会记录必要的访问日志（含 IP、地区、浏览器版本）及不含消息正文的系统诊断指标。', 'Security and diagnostics: to prevent unauthorized access and diagnose service issues, we record essential access logs (IP, region, browser metadata) and system telemetry that excludes message body content.'),
     ],
   },
   {
     id: 'sms',
-    title: L('2. 短信隐私与数据隔离', '2. SMS privacy & retention'),
+    title: L('2. 收件箱数据隔离与留存周期', '2. Inbox isolation & retention'),
     items: [
-      L('每位用户仅能查看自己有效租期内收到的短信，无法查看号码此前或此后其他用户的任何历史短信。', 'You can only view SMS delivered during your own active rental term; prior and subsequent users are strictly isolated.'),
-      L('短信内容主要用于向你实时投递与展示（以及你主动开启的邮件/Webhook 转发）；为保障链路监控、非金融服务可用性统计及你发起售后排查，系统会进行受限的自动化分类并在留存审计日志的前提下允许授权运维排查，到期后按留存周期清理。', 'SMS content is used primarily to deliver and display your messages (including optional forwarding you configure). To monitor line health, generate masked non-financial service-availability stats and assist with support requests, limited automated classification and audited operator troubleshooting access may apply; records are purged according to our retention schedule.'),
+      L('每位客户仅能访问自身有效订阅周期内送达至其专属工作台的业务消息，不同工作台之间数据严格隔离。', 'Each customer can only access messages delivered to their own workspace during an active subscription; workspaces are strictly isolated.'),
+      L('入站消息仅用于向您的云端收件箱展示以及执行您主动配置的邮件/Webhook 转发规则；订阅终止并超出留存周期后将按计划自动清理。', 'Inbound messages are used solely to render your cloud inbox and execute email/webhook forwarding rules you configure, and are purged per our retention schedule after subscription end.'),
     ],
   },
   {
     id: 'use',
-    title: L('3. 信息的使用与第三方服务', '3. How we use data & third parties'),
+    title: L('3. 信息使用与必要基础设施合作方', '3. How we use data & infrastructure providers'),
     items: [
-      L('我们仅将信息用于提供号码租赁与短信投递服务、发送安全通知邮件、处理账单与售后核对、以及防范欺诈与滥用。', 'We use data strictly to operate number rentals and SMS delivery, send account security emails, process payments, provide support and prevent fraud or abuse.'),
-      L('我们不出售你的个人数据。为维持服务运行，仅在必要范围内借助合规基础设施服务商（如 Cloudflare 安全防护、Stripe 支付处理、邮件投递服务商及美国运营商线路通道）。', 'We never sell your personal data. We share only the minimum required data with infrastructure providers needed to run the service (such as Cloudflare, Stripe, transactional email and carrier gateways).'),
+      L('我们仅将信息用于提供美区云端工作号码托管、消息投递与转发、发送系统通知邮件、处理订阅账单与退款核对以及安全风控。', 'We use information solely to operate cloud number hosting, message delivery and forwarding, transactional emails, billing/refund verification, and security protection.'),
+      L('我们绝不出售您的个人或企业数据。仅在维持服务运行的最小必要范围内，使用合规的云安全防护、在线安全支付处理商、事务邮件服务商与持牌通信网络供应商。', 'We never sell your personal or business data. We rely only on necessary vetted infrastructure partners for cloud security, online payment processing, transactional email, and licensed carrier networks.'),
     ],
   },
   {
     id: 'rights',
-    title: L('4. 你的权利与联系方式', '4. Your rights & contact'),
+    title: L('4. 您的数据权利与联系方式', '4. Your rights & contact details'),
     items: [
-      L('你可以在工作台「账号设置」查看资料，或随时通过客服联系 Westripa, LLC 申请核对交易、关闭账号或咨询隐私相关问题。', 'You can review your profile in Account Settings, or reach Westripa, LLC support anytime to ask about your data, billing records or account closure.'),
+      L(`您可随时在「账号设置」查看或更新个人资料，或发送邮件至 ${SUPPORT.email}（服务时间：${SUPPORT.hoursZh}）申请导出账单、核对交易或注销账户。`, `You may review or update your profile in Account Settings, or email ${SUPPORT.email} (${SUPPORT.hoursEn}) to request billing exports, data inquiries, or account deletion.`),
     ],
   },
 ];
 
-export default function LegalPage({ kind }: { kind: 'terms' | 'privacy' }) {
+const REFUND: Section[] = [
+  {
+    id: 'overview',
+    title: L('1. 退款原则与适用范围', '1. Refund policy overview'),
+    items: [
+      L('OwnLine（getownline.com）提供公开透明的美元（USD）按期套餐订阅服务，所有套餐权益与价格均在购买前完整展示。', 'OwnLine (getownline.com) provides transparent USD term-based cloud messaging subscriptions with all pricing and features disclosed prior to purchase.'),
+      L('如您在支付或订阅交付过程中遇到任何异常，我们承诺提供明确、可预期的原路退款保障。', 'If you experience any issue with payment or service provisioning, we provide clear and predictable original-method refunds.'),
+    ],
+  },
+  {
+    id: 'eligible',
+    title: L('2. 支持退款的具体条件', '2. Eligible refund conditions'),
+    items: [
+      L('未交付 / 分配失败：支付成功后因系统或资源原因未能成功分配号码或激活服务，100% 全额原路退回。', 'Failed provisioning or non-delivery: if a paid order fails to provision or activate due to a system or resource issue, a 100% full refund is issued.'),
+      L('重复扣款：同一笔订阅订单因网络波动或支付回调延迟造成重复扣款，核实后对多扣款项 100% 原路退回。', 'Duplicate charges: verified duplicate payments for the same subscription order are refunded 100% to the original payment method.'),
+      L('未生效 / 未激活订单：尚未完成号码分配或未开始使用的预付订单，可申请全额退款。', 'Unactivated orders: orders paid before number allocation or service activation are eligible for a full refund.'),
+      L('平台侧持续性故障：如经客服核实属于 OwnLine 平台侧原因导致号码持续超过 24 小时无法接收正常业务消息，您可选择免费更换等效号码，或按未使用的剩余订阅天数折算原路退款。', 'Verified persistent platform outage: if our support team verifies an OwnLine-side outage lasting over 24 consecutive hours, you may choose either a free equivalent replacement number or a prorated refund for the unused remaining days.'),
+    ],
+  },
+  {
+    id: 'ineligible',
+    title: L('3. 不适用无理由退款的情形', '3. Non-refundable situations'),
+    items: [
+      L('已正常交付激活且持续提供云端收件箱服务的订阅周期，不支持无理由全额退费。', 'Successfully provisioned subscriptions operating normally are not eligible for no-reason full refunds.'),
+      L('因订阅到期未续订进入宽限期导致暂停收信，或因特定第三方平台自身规则限制发送通知（号码本身云端收件箱功能正常）的情况，不属于平台故障。', 'Reception pauses caused by letting a subscription expire into the grace period, or third-party platforms choosing not to send messages while your cloud inbox operates normally, are not platform defects.'),
+      L('因违反服务条款与合规使用声明（如欺诈、垃圾信息或违法用途）被终止服务的账户不予退款。', 'Accounts terminated for violating our Terms of Service or Acceptable Use Policy (such as fraud or unlawful use) are ineligible for refunds.'),
+    ],
+  },
+  {
+    id: 'process',
+    title: L('4. 退款申请流程与到账时限（3–7 个工作日）', '4. How to request & processing timeframe (3–7 business days)'),
+    items: [
+      L(`申请方式：请使用注册邮箱发送邮件至 ${SUPPORT.email}，注明【退款申请】，并提供您的订单号（Order No.）、付款日期与问题描述。`, `How to apply: email ${SUPPORT.email} from your registered account email with subject "Refund Request", including your order number, payment date, and a brief explanation.`),
+      L(`审核时效：客服工作时间为 ${SUPPORT.hoursZh}，我们将在收到申请后的工作日 24 小时内完成核实并邮件回复结果。`, `Review SLA: our support hours are ${SUPPORT.hoursEn}. We verify requests and respond within 24 hours on business days.`),
+      L('到账时限：审核通过后，退款将按原支付路径退回您的原支付方式，通常在 3–7 个工作日内到账（具体入账时间视发卡行或支付机构清算周期而定）。', 'Processing time: once approved, refunds are returned to your original payment method within 3–7 business days (exact posting depends on your card issuer or payment provider).'),
+    ],
+  },
+];
+
+export default function LegalPage({ kind }: { kind: 'terms' | 'privacy' | 'refund' }) {
   const isTerms = kind === 'terms';
-  useTitle(isTerms ? L('服务条款与合规声明', 'Terms of Service') : L('隐私政策', 'Privacy Policy'));
-  const sections = isTerms ? TERMS : PRIVACY;
+  const isPrivacy = kind === 'privacy';
+  const isRefund = kind === 'refund';
+  useTitle(isTerms ? L('服务条款与合规声明', 'Terms of Service') : isPrivacy ? L('隐私政策', 'Privacy Policy') : L('退款政策', 'Refund Policy'));
+  const sections = isTerms ? TERMS : isPrivacy ? PRIVACY : REFUND;
 
   return <PublicLayout>
     <main className="ol-main ol-narrow ol-legal">
       <header className="ol-page-head">
         <div>
-          <p className="ol-legal-kicker">{isTerms ? L('[ 条款与合规 / TERMS OF SERVICE ]', '[ LEGAL / TERMS OF SERVICE ]') : L('[ 隐私说明 / PRIVACY POLICY ]', '[ LEGAL / PRIVACY POLICY ]')}</p>
-          <h1>{isTerms ? L('服务条款与合规使用声明', 'Terms of Service & Acceptable Use') : L('隐私政策', 'Privacy Policy')}</h1>
-          <p>{L(`最后更新：${UPDATED} · OwnLine（getownline.com）由 Westripa, LLC（wsetripa.com）运营。`, `Last updated: ${UPDATED} · OwnLine (getownline.com) is owned and operated by Westripa, LLC (wsetripa.com).`)}</p>
+          <p className="ol-legal-kicker">{isTerms ? L('[ 条款与合规 / TERMS OF SERVICE ]', '[ LEGAL / TERMS OF SERVICE ]') : isPrivacy ? L('[ 隐私说明 / PRIVACY POLICY ]', '[ LEGAL / PRIVACY POLICY ]') : L('[ 退款保障 / REFUND POLICY ]', '[ LEGAL / REFUND POLICY ]')}</p>
+          <h1>{isTerms ? L('服务条款与合规使用声明', 'Terms of Service & Acceptable Use') : isPrivacy ? L('隐私政策', 'Privacy Policy') : L('退款政策', 'Refund Policy')}</h1>
+          <p>{L(`最后更新：${UPDATED} · OwnLine（getownline.com）· 客服邮箱：${SUPPORT.email} · 服务时间：${SUPPORT.hoursZh}`, `Last updated: ${UPDATED} · OwnLine (getownline.com) · Support: ${SUPPORT.email} · ${SUPPORT.hoursEn}`)}</p>
         </div>
         <div className="ol-row">
           <a className={`ol-btn ol-btn-sm ${isTerms ? 'ol-btn-primary' : 'ol-btn-ghost'}`} href="/terms">{L('服务条款', 'Terms')}</a>
-          <a className={`ol-btn ol-btn-sm ${!isTerms ? 'ol-btn-primary' : 'ol-btn-ghost'}`} href="/privacy">{L('隐私政策', 'Privacy')}</a>
+          <a className={`ol-btn ol-btn-sm ${isPrivacy ? 'ol-btn-primary' : 'ol-btn-ghost'}`} href="/privacy">{L('隐私政策', 'Privacy')}</a>
+          <a className={`ol-btn ol-btn-sm ${isRefund ? 'ol-btn-primary' : 'ol-btn-ghost'}`} href="/refund">{L('退款政策', 'Refunds')}</a>
         </div>
       </header>
 
@@ -118,7 +161,7 @@ export default function LegalPage({ kind }: { kind: 'terms' | 'privacy' }) {
       </div>
 
       <footer className="ol-legal-foot">
-        <p>{L('对条款、退款或隐私有疑问？请联系客服获取人工协助。', 'Questions about these terms, refunds or privacy? Reach our support team.')}</p>
+        <p>{L(`对条款、账单、退款或隐私有任何疑问？请发邮件至 ${SUPPORT.email}（${SUPPORT.hoursZh}）。`, `Questions about terms, billing, refunds, or privacy? Email ${SUPPORT.email} (${SUPPORT.hoursEn}).`)}</p>
         <div className="ol-row">
           <SupportLink className="ol-btn ol-btn-primary ol-btn-sm" />
           <a className="ol-btn ol-btn-ghost ol-btn-sm" href="/">{L('返回首页', 'Back to home')}</a>

@@ -132,15 +132,15 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
       <div className="ob-points-crumb">
         <span>{L('账户', 'Account')}</span>
         <span className="ob-points-sep" aria-hidden="true">/</span>
-        <strong>{L('钱包与充值', 'Wallet & Top-up')}</strong>
+        <strong>{L('账单与付款', 'Billing & Payments')}</strong>
       </div>
       <div className="ob-points-acts">
         <button type="button" className="ob-ghost-pill" aria-expanded={rulesOpen} aria-controls="ob-points-rules" onClick={() => setRulesOpen(value => !value)}>
           <Info size={14} aria-hidden="true" />
-          <span>{L('充值说明', 'How it works')}</span>
+          <span>{L('结算说明', 'Billing guide')}</span>
         </button>
         <a className="ob-ghost-pill" href="/buy">
-          <span>{L('去挑号码', 'Pick a number')}</span>
+          <span>{L('订阅新号码', 'Browse plans')}</span>
           <ArrowRight size={14} aria-hidden="true" />
         </a>
       </div>
@@ -148,19 +148,19 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
 
     {rulesOpen && <div id="ob-points-rules" className="ob-points-rules">
       <div className="ob-points-rules-head">
-        <strong>{L('余额与扣费说明', 'Balance & billing notes')}</strong>
+        <strong>{L('订阅计费与退款说明', 'Subscription billing & refund notes')}</strong>
         <button type="button" className="ob-textlink" onClick={() => setRulesOpen(false)}>{L('收起', 'Hide')}</button>
       </div>
-      <p>{L('• 余额以美元（USD）计价，长期有效不会过期；邀请返利和兑换码计入赠送金，消费时优先抵扣。余额和赠送金均不可提现。', '• Your balance is in US dollars and never expires. Referral rewards and gift codes are bonus funds, spent first. Neither can be withdrawn.')}</p>
-      <p>{L('• 租号、续费和保号下单时即时扣除；保号不增加收码时间，费用不退。订单没有完成时，金额自动退回余额。', '• Rentals, renewals and holds are deducted when you order. Holds do not add receiving time and are non-refundable. Failed orders return to your balance automatically.')}</p>
+      <p>{L('• 所有订阅与续期均以美元（USD）计价；老客户或企业客户可随时发邮件至 support@getownline.com 申请人工/银行转账续费协助。', '• All subscriptions and renewals are priced in USD. Returning and business customers may email support@getownline.com for manual invoice/bank transfer renewal.')}</p>
+      <p>{L('• 未成功交付的订单自动退回；如需原路退款，请发邮件至 support@getownline.com，审核通过后 3–7 个工作日原路退回原支付方式（详见 /refund）。', '• Undelivered orders are returned automatically; for original-method refunds, email support@getownline.com (processed within 3–7 business days once approved; see /refund).')}</p>
     </div>}
 
-    <section className="ob-bal" aria-label={L('当前余额', 'Balance')}>
+    <section className="ob-bal" aria-label={L('账单汇总', 'Billing summary')}>
       <div className="ob-bal-grid">
         <div className="ob-bal-main">
           <div className="ob-bal-kicker">
-            <span className="ob-bal-label"><i aria-hidden="true" />{L('可用余额 · USD', 'Available balance · USD')}</span>
-            <span className="ob-bal-tag">{L('长期有效', 'Never expires')}</span>
+            <span className="ob-bal-label"><i aria-hidden="true" />{L('待结订阅款项 · USD', 'Available plan credit · USD')}</span>
+            <span className="ob-bal-tag">{L('可用于新购与续期', 'For plans & renewals')}</span>
           </div>
           <div className="ob-bal-value-row">
             <strong className="ob-bal-amt">{loaded || first.error
@@ -203,12 +203,12 @@ export function PointsPage({ user, reloadAll }: BuyerCtx) {
     {anySpend && <Panel className="ob-flat" title={L('消费节奏', 'Spending')} desc={summary ? (filter === 'all' ? L('全部记录的每天消费金额', 'Daily spending across all records') : L('全部消费记录，不受明细筛选影响', 'All spending, independent of the filter below')) : L('仅已加载记录的消费金额', 'Spending in loaded rows only')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
       {!loaded ? <SkeletonRows rows={5} /> : chart.some(r => r.value) ? <Bars key={range} rows={chart} format={usd} /> : <Empty icon={Coins} title={L('这段时间没有消费', 'No spending in this period')} />}
     </Panel>}
-    <Panel className="ob-flat" pad={false} title={L('余额明细', 'Balance history')} desc={filter === 'all' ? undefined : L('已按类型查询全部记录', 'All records of this type')}>
+    <Panel className="ob-flat" pad={false} title={L('账单流水明细', 'Billing history')} desc={filter === 'all' ? undefined : L('已按类型查询全部记录', 'All records of this type')}>
       <div className="oc-toolbar" style={{ marginTop: 12 }}><Chips label={L('类型', 'Type')} items={chips} value={filter} onChange={setFilter} /></div>
       {Boolean(first.error) && loaded && <div className="oc-panel-body" style={{ paddingBottom: 0 }}><ErrorBox error={first.error} onRetry={first.reload} /></div>}
       {first.error && !loaded ? <div className="oc-panel-body"><ErrorBox error={first.error} onRetry={first.reload} /></div> : !loaded ? <div className="oc-panel-body"><SkeletonRows rows={6} /></div>
-        : !rows.length ? <Empty icon={Coins} title={filter === 'all' ? L('还没有余额记录', 'No balance activity yet') : L('这个类型还没有记录', 'No records of this type yet')} />
-        : <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('类型', 'Type')}</th><th>{L('说明', 'Description')}</th><th>{L('变动', 'Change')}</th><th>{L('余额', 'Balance')}</th></tr></thead>
+        : !rows.length ? <Empty icon={Coins} title={filter === 'all' ? L('还没有账单记录', 'No billing activity yet') : L('这个类型还没有记录', 'No records of this type yet')} />
+        : <div className="oc-table-wrap"><table className="ol-table"><thead><tr><th>{L('时间', 'Time')}</th><th>{L('类型', 'Type')}</th><th>{L('说明', 'Description')}</th><th>{L('变动', 'Amount')}</th><th>{L('结余', 'Remaining')}</th></tr></thead>
           <tbody>{rows.map(p => <tr key={p.id}><td>{formatTime(p.createdAt)}</td><td><Pill tone={pointKind[p.kind].tone}>{pointKind[p.kind].label}</Pill></td>
             <td><span className="oc-cell-main" style={{ fontWeight: 500 }}>{pointsDescription(p.description)}</span>{p.orderNo && <span className="oc-cell-sub oc-mono">{p.orderNo}</span>}</td>
             <td className="oc-num" style={{ color: p.points >= 0 ? 'var(--ol-good)' : 'var(--ol-seal)' }}>{usd(p.points, { sign: true })}</td>
@@ -264,10 +264,10 @@ export function AccountPage({ user, refreshUser, leases, orders }: BuyerCtx) {
         </Panel>
         <Panel title={L('常见问题', 'FAQ')}>
           <dl className="ob-faq">
-            <dt><BellRing size={14} aria-hidden="true" />{L('验证码多久能收到？', 'How fast do codes arrive?')}</dt><dd>{L('一般 1 分钟内出现在工作台，页面会自动刷新。', 'Usually within a minute; the console refreshes automatically.')}</dd>
-            <dt><Mail size={14} aria-hidden="true" />{L('号码能发短信吗？', 'Can the number send SMS?')}</dt><dd>{L('专属号只收不发，用于接收注册和登录验证码。', 'No — numbers here are receive-only, for sign-up and sign-in codes.')}</dd>
-            <dt><UserRound size={14} aria-hidden="true" />{L('号码会被别人用吗？', 'Will anyone else use my number?')}</dt><dd>{L('租期和保留期内只属于你，回收后才会重新出售。', 'It\'s yours during the term and grace period; it\'s only resold after release.')}</dd>
-            <dt><LifeBuoy size={14} aria-hidden="true" />{L('余额不够怎么办？', 'Not enough balance?')}</dt><dd>{isShop ? L('店铺开通收款后可以在本页用 USDT 充值；否则请联系店主为你发放余额。', 'Once the shop accepts payments you can top up with USDT on this page; otherwise ask the shop owner to add balance.') : L('在「余额」页充值，支持银行卡（Stripe）和 USDT，按 1:1 计入美元余额，长期有效。', 'Top up on the Balance page with bank card (Stripe) or USDT — credited 1:1 in USD and never expires.')}</dd>
+            <dt><BellRing size={14} aria-hidden="true" />{L('业务通知多久能收到？', 'How fast do incoming messages arrive?')}</dt><dd>{L('一般 1 分钟内出现在云端收件箱，页面会自动刷新，也可配置邮件或 Webhook 转发。', 'Usually within a minute in your cloud inbox, with optional email or webhook forwarding.')}</dd>
+            <dt><Mail size={14} aria-hidden="true" />{L('号码支持哪些通信功能？', 'What messaging features are supported?')}</dt><dd>{L('专属工作号码专注入站业务消息接收与云端收件箱托管，不支持外发短信或语音通话。', 'Dedicated numbers focus on inbound business messaging and cloud inbox hosting (no outbound SMS or voice calls).')}</dd>
+            <dt><UserRound size={14} aria-hidden="true" />{L('号码会被别人使用吗？', 'Is my number exclusive to my workspace?')}</dt><dd>{L('订阅有效期内及 7 天宽限期内仅归您的工作台独享，数据严格隔离。', 'It stays exclusive to your workspace during your subscription and 7-day grace period, with strict data isolation.')}</dd>
+            <dt><LifeBuoy size={14} aria-hidden="true" />{L('如何付款或申请人工续费？', 'How do I pay or renew?')}</dt><dd>{isShop ? L('请联系店主处理本店订阅与续期结算。', 'Contact the store owner for billing and renewals on this storefront.') : L('支持页面展示的在线安全支付通道（美元 USD 结算）；企业与老客户亦可发邮件至 support@getownline.com 申请人工/银行转账续费。', 'Pay in USD via available secure online payment channels, or email support@getownline.com for manual invoice/bank transfer renewal.')}</dd>
           </dl>
           <SupportLink className="ol-btn ol-btn-ghost ol-btn-sm" />
         </Panel>

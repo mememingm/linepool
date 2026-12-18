@@ -25,12 +25,12 @@ export function CampaignStrip({ onChanged }: { onChanged: () => void }) {
     {c.giftCodes.enabled && <RedeemCard onDone={onChanged} />}
     {c.firstTopup.enabled && !c.firstTopup.used && c.firstTopup.bonusPoints > 0 && <Panel>
       <div className="ob-camp"><span className="ob-camp-icon"><Gift size={18} aria-hidden="true" /></span>
-        <b>{L(`首充满 ${usd(c.firstTopup.minPoints)} 送 ${usd(c.firstTopup.bonusPoints)}`, `Top up ${usd(c.firstTopup.minPoints)}+, get ${usd(c.firstTopup.bonusPoints)} free`)}</b>
-        <p>{L('第一次充值达到金额即到账赠送金，可直接用来开卡。', 'Your first top-up of that amount adds bonus you can spend on a number.')}</p>
+        <b>{L(`首单满 ${usd(c.firstTopup.minPoints)} 享 ${usd(c.firstTopup.bonusPoints)} 订阅抵扣`, `First order ${usd(c.firstTopup.minPoints)}+ gets ${usd(c.firstTopup.bonusPoints)} credit`)}</b>
+        <p>{L('首次套餐结算达标即可获赠订阅抵扣金，可用于新购或续订美区工作号码。', 'Your first qualifying order grants promotional credit toward new plans or renewals.')}</p>
         <div className="ob-camp-act"><a className="ol-btn ol-btn-ghost ol-btn-sm" href="/app/points#recharge" onClick={event => {
           const target = document.getElementById('recharge');
           if (target) { event.preventDefault(); target.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-        }}>{L('去充值', 'Top up')}</a></div></div>
+        }}>{L('前往账单结算', 'Go to billing')}</a></div></div>
     </Panel>}
   </div>;
 }
@@ -64,8 +64,8 @@ function TrialCard({ trial, onDone, onRefresh }: { trial: CampaignStatus['trial'
     <div className="ob-camp"><span className="ob-camp-icon"><Smartphone size={18} aria-hidden="true" /></span>
       <b>{L('免费领一个体验号', 'Claim a free trial number')}</b>
       {trial.days && <p>{noneLeft
-        ? L(`剩 ${trial.days.min}–${trial.days.max} 天的美国号码，收验证码试试。当前暂时没有可领取的体验号。`, `A US number with ${trial.days.min}–${trial.days.max} days left to try receiving codes. No trial numbers available right now.`)
-        : L(`剩 ${trial.days.min}–${trial.days.max} 天的美国号码，收验证码试试。今天还剩 ${trial.leftToday} 个。`, `A US number with ${trial.days.min}–${trial.days.max} days left to try receiving codes. ${trial.leftToday} left today.`)}</p>}
+        ? L(`剩 ${trial.days.min}–${trial.days.max} 天的美区云端工作号，快速体验网页收件箱与转发。当前暂无可领取名额。`, `A US cloud number with ${trial.days.min}–${trial.days.max} days left to test the web inbox and forwarding. No trial slots left right now.`)
+        : L(`剩 ${trial.days.min}–${trial.days.max} 天的美区云端工作号，快速体验网页收件箱与转发。今天还剩 ${trial.leftToday} 个。`, `A US cloud number with ${trial.days.min}–${trial.days.max} days left to test the web inbox and forwarding. ${trial.leftToday} left today.`)}</p>}
       {!out && !state.number && <TurnstileWidget siteKey={turnstileSiteKey} resetKey={turnstileReset} language={L('zh-cn', 'en')}
         onToken={token => {
           setTurnstileToken(token);

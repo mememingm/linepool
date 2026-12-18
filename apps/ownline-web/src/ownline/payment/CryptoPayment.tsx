@@ -140,8 +140,8 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
 
   /** Give up this top-up. A transfer that still arrives is credited by the server, so say so before confirming. */
   async function cancel() {
-    if (cancelling || !window.confirm(L('取消这笔充值？取消后请不要再向这个地址转账；万一已经转了，系统确认后仍会自动入账。',
-      'Cancel this top-up? Do not send to this address afterwards; if you already sent funds, they are still credited once confirmed.'))) return;
+    if (cancelling || !window.confirm(L('取消这笔订单付款？取消后请不要再向这个地址转账；万一已经转了，系统确认后仍会自动入账。',
+      'Cancel this payment order? Do not send to this address afterwards; if you already sent funds, they are still processed once confirmed.'))) return;
     setCancelling(true); setCancelError(null);
     try {
       const latest = await api.cancelRechargeOrder(orderRef.current.id);
@@ -150,31 +150,31 @@ export function CryptoPayment({ order: initial, onCredited, onRestart }: {
     finally { setCancelling(false); }
   }
 
-  if (credited) return <Notice tone="good">{L(`已到账 ${usd(order.points)}。`, `${usd(order.points)} has been added to your balance.`)}</Notice>;
+  if (credited) return <Notice tone="good">{L(`付款已确认，${usd(order.points)} USD 已入账。`, `Payment confirmed: ${usd(order.points)} USD settled.`)}</Notice>;
 
   // A payment the gateway has already seen is not a failure, even while the order still says expired or cancelled.
   if (paid) return <div className="ol-pay">
-    <Notice tone="good">{L('已收到你的转账，不用再转。确认完成后余额会自动增加，这个页面会自动更新。', 'Your transfer has arrived; do not send again. Your balance updates once it is confirmed, and this page refreshes by itself.')}</Notice>
+    <Notice tone="good">{L('已收到付款，无需重复操作。确认完成后订单状态会自动更新。', 'Payment received; do not pay again. This page updates automatically once settled.')}</Notice>
     <div className="ol-pay-status">
-      <Loading label={L('已收到付款，正在入账…', 'Payment received — crediting your balance…')} />
+      <Loading label={L('已收到付款，正在确认入账…', 'Payment received — confirming settlement…')} />
       <span className="ol-muted">{L('订单号', 'Order no.')} <span className="ol-mono">{order.orderNumber}</span></span>
     </div>
   </div>;
 
   if (failed || expired) return <div className="ol-pay">
     <Notice tone="bad">{order.status === 'CANCELLED'
-      ? L('这笔充值已取消。万一已经转了账，系统确认后仍会自动入账。', 'This top-up was cancelled. If you already sent funds, they are still credited once confirmed.')
+      ? L('这笔订单已取消。如已付款，系统确认后仍会自动处理。', 'This payment order was cancelled. If funds were already sent, they will still be settled once confirmed.')
       : failed
-      ? L('这笔付款没有完成。如果你已经转账，请联系客服并提供订单号。', 'This payment did not complete. If you already sent funds, contact support with the order number.')
-      : L('付款时间已到，请不要再向这个地址转账。需要充值请重新下单。', 'Time is up. Do not send to this address any more; place a new top-up instead.')}</Notice>
-    <p className="ol-muted">{L('晚到的付款仍可能确认并入账，可以随时查询最新状态。', 'A late payment can still be confirmed and credited; check the latest status any time.')}</p>
+      ? L('这笔付款没有完成。如已付款，请联系客服 support@getownline.com 并提供订单号。', 'This payment did not complete. If you already paid, email support@getownline.com with your order number.')
+      : L('付款时限已到，请不要再向原地址转账；如需继续请重新发起订单。', 'Payment window expired. Do not transfer to the expired address; start a new order instead.')}</Notice>
+    <p className="ol-muted">{L('晚到的付款仍可能确认并入账，可以随时查询最新状态。', 'A late payment can still be confirmed; check the latest status any time.')}</p>
     <p className="ol-muted">{L('订单号', 'Order no.')}: <span className="ol-mono">{order.orderNumber}</span></p>
     {Boolean(queryError) && <div style={{ marginTop: 10 }}><ErrorBox error={queryError} /></div>}
     <div className="ol-row" style={{ flexWrap: 'wrap', marginTop: 12 }}>
       <Button variant="ghost" disabled={querying} onClick={() => void queryStatus()}>
         {querying ? L('正在查询…', 'Checking…') : <><RefreshCw size={14} aria-hidden="true" />{L('查询状态', 'Check status')}</>}
       </Button>
-      <Button onClick={onRestart}>{L('重新充值', 'Start a new top-up')}</Button>
+      <Button onClick={onRestart}>{L('重新下单付款', 'Start a new payment')}</Button>
       <SupportLink className="ol-btn ol-btn-quiet ol-btn-sm" />
     </div>
   </div>;

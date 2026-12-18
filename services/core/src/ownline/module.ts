@@ -1,5 +1,11 @@
 import { OwnlineQuotaRefresh } from './quota-refresh.js';
 import { EpusdtProvider } from '../payment/epusdt.js';
+import {
+  ConfigurableAggregateGateway,
+  ManualBankTransferGateway,
+  PaymentGatewayRegistry,
+  PayssionGatewayAdapter,
+} from '../payment/gateway.js';
 import { StripeProvider } from '../payment/stripe.js';
 import type { Provider, Type } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
@@ -35,8 +41,8 @@ import { OwnlineAdminShopPaymentController, OwnlineAgentShopPaymentController, O
 import { OwnlineAdminSelfServeController, OwnlineAgentSelfServeController, OwnlineSiteController } from './selfserve-controller.js';
 import { Recharge } from '../recharge.js';
 import { Workspace } from '../workspace.js';
-import { createPayssionProvider } from '../payment/payssion.js';
-import { OwnlineRecharge, OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER, type OwnlineStripeGateway } from './recharge.js';
+import { createPayssionProvider, type PayssionProvider } from '../payment/payssion.js';
+import { OwnlineRecharge, OWNLINE_PAYMENT_REGISTRY, OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER, type OwnlineStripeGateway } from './recharge.js';
 import { OwnlineRechargeController, OwnlineRechargeNotifyController, OwnlineAdminRechargeController } from './recharge-controller.js';
 import { OwnlineForwarding } from './forwarding.js';
 import { OwnlineForwardWorker } from './forward-worker.js';
@@ -67,6 +73,8 @@ import { OwnlineAdminOtpController, OwnlineOtpOrdersController, OwnlineOtpPublic
 import { OwnlineHeroSms, OwnlineHeroSmsPushWorker } from './herosms.js';
 import { OwnlineAdminHeroSmsController, OwnlineHeroSmsProtocolController } from './herosms-controller.js';
 import { OwnlineStatusController, OwnlineStatusService } from './status.js';
+import { OwnlineTelegramBot } from './telegram-bot.js';
+import { OwnlineTelegramWebhookController } from './telegram-bot-controller.js';
 
 /**
  * OwnLine (专属号) module set. RuntimeModule registers these only when SITE_ID=ownline; LinePool and ONCE never load them.
@@ -82,7 +90,7 @@ export function ownlineProviders(environment: Environment): Provider[] {
     OwnlineShops, OwnlineAdmin, OwnlineMessaging, OwnlineDelivery, OwnlineDeliverySweep, OwnlineAgentInventory,
     OwnlineScopes, OwnlineShopPlans, OwnlineListings, OwnlineAgentBuyers, OwnlineShopDomains,
     OwnlineForwarding, OwnlineHoldPlans, OwnlinePcWebhooks, OwnlineReferrals, OwnlineAgentRevenueService, OwnlineHostingContribution, OwnlineShopPayments, OwnlineNumberPurchases, OwnlineCampaigns, OwnlineFeedback,
-    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAnalyticsInsights, OwnlineAppDownloads, OwnlineOtp, OwnlineOtpIntents, OwnlineHeroSms, OwnlineStatusService,
+    OwnlineAnalytics, OwnlineAnalyticsReport, OwnlineAppAnalyticsReport, OwnlineAnalyticsInsights, OwnlineAppDownloads, OwnlineOtp, OwnlineOtpIntents, OwnlineHeroSms, OwnlineStatusService, OwnlineTelegramBot,
     ...(environment.isWorker ? [OwnlineHeroSmsPushWorker, OwnlineOtpSweep, OwnlineOtpIntentSweep, OwnlineForwardWorker, OwnlineReferralSweep, OwnlineSmsRetention, OwnlineConnectionWatch, OwnlineAnalyticsRetention] : []),
     ...(environment.isApi ? [OwnlineBuyerKeys, Workspace, Recharge, OwnlineRecharge, OwnlineQuotaRefresh, {
       provide: OWNLINE_PAYSSION_PROVIDER,
@@ -116,6 +124,47 @@ export function ownlineProviders(environment: Environment): Provider[] {
           return { provider: null };
         }
       },
+    }, {
+      provide: OWNLINE_PAYMENT_REGISTRY,
+      inject: [OWNLINE_PAYSSION_PROVIDER, OWNLINE_STRIPE_PROVIDER],
+      useFactory: (primaryProvider: PayssionProvider, stripeGateway: OwnlineStripeGateway) => {
+        const config = environment.values;
+        const publicBase = config.OWNLINE_PUBLIC_BASE_URL ?? config.WEB_ORIGIN;
+        const registry = new PaymentGatewayRegistry();
+        registry
+          .register(new PayssionGatewayAdapter(
+            config.PAYMENT_PROVIDER === 'epusdt' ? 'CRYPTO_USDT' : 'OVERSEAS_AGGREGATE',
+            config.PAYMENT_PROVIDER === 'epusdt' ? 'USDT (TRC-20)' : 'Overseas Aggregate Gateway',
+            primaryProvider,
+            () => config.PAYMENT_MODE === 'mock' || Boolean(config.EPUSDT_BASE_URL || config.PAYSSION_API_KEY),
+          ))
+          .register(new ConfigurableAggregateGateway('CN_QR_AGGREGATE', 'Domestic QR Aggregate (Lantu / Hupijiao)', {
+            enabled: process.env.OWNLINE_CN_QR_ENABLED === 'true',
+            providerName: process.env.OWNLINE_CN_QR_PROVIDER ?? 'lantu',
+            endpointUrl: process.env.OWNLINE_CN_QR_BASE_URL,
+            merchantId: process.env.OWNLINE_CN_QR_MCH_ID,
+            secretKey: process.env.OWNLINE_CN_QR_SECRET,
+            currency: 'CNY',
+          }))
+          .register(new ConfigurableAggregateGateway('OVERSEAS_AGGREGATE', 'Overseas Aggregate (Antom / Payssion)', {
+            enabled: process.env.OWNLINE_OVERSEAS_AGG_ENABLED === 'true',
+            providerName: process.env.OWNLINE_OVERSEAS_AGG_PROVIDER ?? 'antom',
+            endpointUrl: process.env.OWNLINE_OVERSEAS_AGG_BASE_URL,
+            merchantId: process.env.OWNLINE_OVERSEAS_AGG_MCH_ID,
+            secretKey: process.env.OWNLINE_OVERSEAS_AGG_SECRET,
+            currency: 'USD',
+          }))
+          .register(new ManualBankTransferGateway(true, 'support@getownline.com', `${publicBase}/app/support`));
+        if (stripeGateway.provider) {
+          registry.register(new PayssionGatewayAdapter(
+            'LEGACY_CARD',
+            'Legacy Card Gateway',
+            stripeGateway.provider,
+            () => Boolean(config.OWNLINE_STRIPE_ENABLED),
+          ));
+        }
+        return registry;
+      },
     }] : []),
     // Resolves the request host to a shop scope before every other guard (OriginGuard reads the result).
     ...(environment.isApi ? [{ provide: APP_GUARD, useClass: OwnlineHostGuard },
@@ -141,7 +190,7 @@ export function ownlineControllers(environment: Environment): Type<unknown>[] {
     OwnlineAdminHostingContributionController, OwnlineAgentShopPaymentController, OwnlineAdminShopPaymentController, OwnlineNumberPurchaseController,
     OwnlineCampaignController, OwnlineAdminCampaignController, OwnlineFeedbackController, OwnlineAdminFeedbackController, OwnlineAnalyticsController, OwnlineAdminAnalyticsController,
     OwnlineAppDownloadController, OwnlineOtpPublicController, OwnlineOtpOrdersController, OwnlineOtpCheckoutController, OwnlineAdminOtpController,
-    OwnlineHeroSmsProtocolController, OwnlineAdminHeroSmsController, OwnlineStatusController,
+    OwnlineHeroSmsProtocolController, OwnlineAdminHeroSmsController, OwnlineStatusController, OwnlineTelegramWebhookController,
     ...(environment.values.OWNLINE_FORWARD_MODE === 'mock' ? [OwnlineForwardMockController] : [])];
   return mockSandbox(environment) ? [...controllers, OwnlineStockController, OwnlineAdminStockController, OwnlinePackController] : controllers;
 }

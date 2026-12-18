@@ -13,6 +13,7 @@ import { L, plural } from '../i18n';
 import { useSiteBrand } from '../site';
 import { usd } from '../money';
 import { CampaignStrip } from './Campaigns';
+import { EcosystemGuide } from './EcosystemGuide';
 import { track } from '../analytics';
 
 
@@ -53,7 +54,7 @@ export function Overview({ user, leases, inbox, points, alerts, dismissAlert, re
   const { isShop, name } = useSiteBrand();
   const pointKind = {
     GRANT: isShop ? L('店主充值', 'Topped up by the shop owner') : L('官方赠送', 'Gift from OwnLine'),
-    REFERRAL: L('邀请返利', 'Referral reward'), RECHARGE: L('余额充值', 'Top-up'), SPEND: L('消费', 'Spent'), REFUND: L('退回', 'Refunded'), OTHER: L('其他', 'Other'),
+    REFERRAL: L('邀请返利', 'Referral reward'), RECHARGE: L('订单结算', 'Order settlement'), SPEND: L('消费', 'Spent'), REFUND: L('退回', 'Refunded'), OTHER: L('其他', 'Other'),
   };
   const ago = useAgo();
   const list = leases.data;
@@ -118,19 +119,19 @@ export function Overview({ user, leases, inbox, points, alerts, dismissAlert, re
       <div className="oc-kpis">
         <Kpi label={L('在用号码', 'Active numbers')} icon={Smartphone} tone="seal" value={list ? active.length : undefined} href="/app/numbers"
           side={list && list.length ? <Ring value={active.length / list.length * 100} tone="seal" label={L(`在用 ${active.length} / ${list.length}`, `Active ${active.length} / ${list.length}`)} /> : undefined}
-          foot={list && <span>{list.length - active.length ? L(`另有 ${list.length - active.length} 个已到期或回收`, `${list.length - active.length} more expired or released`) : L('全部号码都在租期内', 'All numbers are within their term')}</span>} />
-        <Kpi label={L('未读短信', 'Unread')} icon={MailOpen} tone={unread ? 'info' : undefined} value={list ? unread : undefined} href="/app/inbox" foot={list && <span>{unread ? L('打开收件箱查看', 'Open the inbox') : L('全部已读', 'All read')}</span>} />
-        <Kpi label={L('近 7 天验证码', 'Codes, last 7 days')} icon={KeyRound} tone="ok" value={daily.data && !daily.error ? codesWeek : undefined} href="/app/inbox?only=code"
-          side={daily.data && !daily.error ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={daily.error ? <span>{L('统计加载失败', 'Failed to load stats')}</span> : daily.data ? <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条短信', 'messages')}</span> : undefined} />
-        <Kpi label={L('余额', 'Balance')} icon={Coins} money value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
-          foot={<span>{quotaTotal ? L(`在用号码剩余额度 ${quotaLeft}/${quotaTotal} 条`, `Quota left on active numbers: ${quotaLeft}/${quotaTotal}`) : isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元余额，长期有效', 'US dollar balance, never expires')}</span>} />
+          foot={list && <span>{list.length - active.length ? L(`另有 ${list.length - active.length} 个已到期`, `${list.length - active.length} more expired`) : L('全部号码都在有效订阅期内', 'All numbers are within their active subscription')}</span>} />
+        <Kpi label={L('未读消息', 'Unread')} icon={MailOpen} tone={unread ? 'info' : undefined} value={list ? unread : undefined} href="/app/inbox" foot={list && <span>{unread ? L('打开收件箱查看', 'Open the inbox') : L('全部已读', 'All read')}</span>} />
+        <Kpi label={L('近 7 天重要通知', 'Key alerts, last 7 days')} icon={KeyRound} tone="ok" value={daily.data && !daily.error ? codesWeek : undefined} href="/app/inbox?only=code"
+          side={daily.data && !daily.error ? <Sparkline values={week.map(r => r.value)} /> : undefined} foot={daily.error ? <span>{L('统计加载失败', 'Failed to load stats')}</span> : daily.data ? <span>{L('共', 'Total')} {week.reduce((s, r) => s + r.value, 0)} {L('条消息', 'messages')}</span> : undefined} />
+        <Kpi label={L('账单款项', 'Billing')} icon={Coins} money value={user.pointsBalance} href="/app/points" side={balances.length > 1 ? <Sparkline values={balances} /> : undefined}
+          foot={<span>{quotaTotal ? L(`在用号码剩余配额 ${quotaLeft}/${quotaTotal} 条`, `Quota left on active numbers: ${quotaLeft}/${quotaTotal}`) : isShop ? L('由店主处理结算', 'Handled by store owner') : L('美元结算，支持按月续订', 'USD billing · monthly renewals')}</span>} />
       </div>
 
       <div className="oc-grid">
-        <Panel span={7} title={L('验证码', 'Codes')} desc={L('所有号码里最新的一条，点数字即可复制', 'The newest code across all numbers — click to copy')} action={<a href="/app/inbox?only=code">{L('全部验证码', 'All codes')}</a>}>
+        <Panel span={7} title={L('最新重要通知', 'Latest alerts')} desc={L('所有工作号码中最新到达的关键消息，一键复制参考号', 'Newest key alert across your numbers — click to copy')} action={<a href="/app/inbox?only=code">{L('全部通知', 'All alerts')}</a>}>
           <CodeHero message={latestCode} ago={ago} />
           {msgs && msgs.filter(m => m.code).length > 1 && <div className="ob-recent">
-            <p>{L('更早的验证码', 'Earlier codes')}</p>
+            <p>{L('更早的通知', 'Earlier alerts')}</p>
             {msgs.filter(m => m.code).slice(1, 5).map(m => <div key={m.id} className="ob-recent-row">
               <span className="ob-line-time"><b>{clockOf(m.receivedAt)}</b><small>{ago(m.receivedAt)}</small></span>
               <span><b title={m.sender}>{senderText(m.sender, m.body)}</b><small>{L('尾号', 'Ending')} {last4(m.number)}</small></span>
@@ -145,15 +146,15 @@ export function Overview({ user, leases, inbox, points, alerts, dismissAlert, re
         <Panel span={12} title={L('我的号码', 'My numbers')} desc={list ? L(`${shown.length} 个号码 · 点开查看短信或续费`, `${plural(shown.length, 'number')} · open one to see messages or renew`) : undefined} action={<a href="/app/numbers">{L('管理号码', 'Manage')}</a>}>
           {!list ? <SkeletonRows /> : shown.length ? <div className="ob-leases">{shown.map((l, i) => <LeaseCard key={l.id} lease={l} index={i} latest={latestByLease.get(l.id)} />)}
             <a href="/buy" className="ob-lease ob-lease-add"><Sparkles size={22} aria-hidden="true" /><b>{L('再挑一个号码', 'Get another number')}</b><span>{L('不同业务用不同号码，互不干扰', 'Use separate numbers for separate things')}</span></a></div>
-            : <Empty icon={Smartphone} title={L('号码都已回收', 'All numbers have been released')} desc={L('历史短信仍然可以在“我的号码”里查看。', 'Past messages are still available in "My numbers".')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('挑新号码', 'Get a number')}</a>} />}
+            : <Empty icon={Smartphone} title={L('暂无在用订阅号码', 'No active numbers')} desc={L('历史消息仍然可以在「我的号码」里查看。', 'Past messages are still available in "My numbers".')} action={<a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('订阅新号码', 'Get a number')}</a>} />}
         </Panel>
       </div>
 
       <div className="oc-grid">
-        <Panel span={8} title={L('收码趋势', 'Message trend')} desc={L('按收到时间统计', 'By time received')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
+        <Panel span={8} title={L('消息接收趋势', 'Message trend')} desc={L('按收到时间统计', 'By time received')} action={<Segmented label={L('时间范围', 'Time range')} value={range} onChange={setRange} options={[{ value: 7, label: L('7 天', '7 d') }, { value: 14, label: L('14 天', '14 d') }, { value: 30, label: L('30 天', '30 d') }]} />}>
           {Boolean(daily.error) ? <ErrorBox error={daily.error} onRetry={daily.reload} /> : !daily.data ? <SkeletonRows rows={5} /> : <>
-            <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{L('条短信', 'messages')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
-              <div><b>{codesTotal}</b><span>{L('个验证码', 'codes')}</span></div></div>
+            <div className="oc-chart-stats"><div><b>{trendTotal}</b><span>{L('条消息', 'messages')}</span></div><div><b>{(trendTotal / range).toFixed(1)}</b><span>{L('日均', 'per day')}</span></div>
+              <div><b>{codesTotal}</b><span>{L('条重要通知', 'key alerts')}</span></div></div>
             {trendTotal ? <Bars key={range} rows={trend} unit={L(' 条', ' SMS')} /> : <Empty icon={MessageSquare} title={L('这段时间没有短信', 'No messages in this period')} desc={L('号码收到短信后，趋势会显示在这里。', 'The trend appears once your numbers receive messages.')} />}</>}
         </Panel>
         <Panel span={4} title={L('常用于', 'Used for')} desc={L('最常给你发短信的应用', 'Apps that text you most')}><Senders messages={msgs} /></Panel>
@@ -164,14 +165,15 @@ export function Overview({ user, leases, inbox, points, alerts, dismissAlert, re
           {!msgs ? <div className="oc-panel-body"><SkeletonRows /></div> : msgs.length ? <div className="oc-feed">{msgs.slice(0, 6).map(m => <MessageItem key={m.id} m={m} ago={ago} fresh={!m.readAt} />)}</div>
             : <Empty icon={MessageSquare} title={L('还没有短信', 'No messages yet')} desc={L('新短信一般 1 分钟内出现，页面会自动刷新。', 'New messages usually appear within a minute; the page refreshes automatically.')} />}
         </Panel>
-        <Panel span={5} title={L('账户动态', 'Account activity')} desc={L('余额的每一笔进出', 'Every change to your balance')} action={<a href="/app/points">{L('余额明细', 'Balance history')}</a>}>
+        <Panel span={5} title={L('账单动态', 'Billing activity')} desc={L('套餐订阅与账单流水', 'Subscription payments & history')} action={<a href="/app/points">{L('账单明细', 'Billing history')}</a>}>
           {!points.data ? <SkeletonRows /> : points.data.items.length ? <ol className="ob-timeline">{points.data.items.slice(0, 6).map(p => <li key={p.id} data-tone={p.points >= 0 ? 'ok' : 'seal'}>
             <span><b>{pointKind[p.kind]}</b><small>{pointsDescription(p.description)}</small></span>
             <span className="ob-tl-amt"><b>{usd(p.points, { sign: true })}</b><small>{ago(p.createdAt)}</small></span></li>)}</ol>
-            : <Empty icon={Coins} title={L('还没有余额记录', 'No balance activity yet')} />}
+            : <Empty icon={Coins} title={L('还没有账单记录', 'No billing activity yet')} />}
         </Panel>
       </div>
     </>}
+    <EcosystemGuide position="buyer_home" />
   </>;
 }
 
@@ -180,19 +182,19 @@ function Welcome({ balance }: { balance: number }) {
   const { isShop } = useSiteBrand();
   const summary = useLoad(signal => api.summary(signal));
   const steps = [
-    { n: '一', t: L('挑号码', 'Pick a number'), d: L('按区号挑一个美国号码，号码锁定 10 分钟等你付款。', 'Choose a US number by area code; it\'s held for 10 minutes while you pay.') },
-    { n: '二', t: L('用余额付款', 'Pay from your balance'), d: L('按天数选套餐，从余额扣款，号码马上归你。', 'Choose a plan by days; it is paid from your balance and the number is yours right away.') },
-    { n: '三', t: L('收验证码', 'Receive codes'), d: L('在任何 App 填这个号码，验证码会出现在工作台。', 'Use the number in any app — codes show up in your console.') },
+    { n: '一', t: L('选号码与套餐', 'Pick a number & plan'), d: L('按美国城市区号挑选云端工作号码，选定后锁定 10 分钟便于完成结算。', 'Choose a US business number by area code; held for 10 minutes while you check out.') },
+    { n: '二', t: L('完成在线付款', 'Complete payment'), d: L('按选定周期以美元（USD）支付套餐订单，付款后立即激活工作台。', 'Pay for your selected subscription term in USD; your workspace activates right away.') },
+    { n: '三', t: L('查收与转发业务消息', 'Manage & forward messages'), d: L('在网页收件箱实时查看业务通知，并可配置邮件或 Webhook 转发给团队。', 'Read incoming business alerts in your web inbox or forward via email and webhooks.') },
   ];
   return <div className="oc-grid">
-    <Panel span={8} title={L('三步拥有专属号码', 'Your own number in three steps')} desc={L('号码在租期内只属于你，不会再卖给别人', 'During the term the number is yours and won\'t be sold to anyone else')}>
+    <Panel span={8} title={L('三步开通美区云端工作号码', 'Launch your US cloud number in three steps')} desc={L('订阅期内独立专属托管，数据严格隔离', 'Dedicated workspace hosting throughout your subscription with strict isolation')}>
       <ol className="ob-steps">{steps.map((s, i) => <li key={s.n} style={{ animationDelay: `${i * 90}ms` }}><Seal chars={s.n} size={44} tone={i ? 'hollow' : 'red'} /><b>{s.t}</b><p>{s.d}</p></li>)}</ol>
-      <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={16} aria-hidden="true" />{L('现在去挑号码', 'Pick a number now')}</a>
-        <span>{L('当前余额', 'Balance')} <b className="oc-num">{usd(balance)}</b></span></div>
+      <div className="ob-welcome-cta"><a className="ol-btn ol-btn-primary ol-btn-lg" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'buyer_home' })}><ShoppingBag size={16} aria-hidden="true" />{L('浏览套餐与号码', 'Browse plans & numbers')}</a>
+        <span>{L('可用待结款项', 'Available credit')} <b className="oc-num">{usd(balance)} USD</b></span></div>
     </Panel>
-    <Panel span={4} title={L('套餐价格', 'Plan prices')} desc={isShop ? L('余额由店主充值', 'Topped up by the shop owner') : L('美元计价，从余额扣款', 'Priced in US dollars, paid from your balance')}>{!summary.data ? <SkeletonRows /> : <div className="ob-plans">
-      {summary.data.plans.map(p => <div key={p.days} data-ok={balance >= p.points || undefined}><b>{p.days}<small> {L('天', 'days')}</small></b><span className="oc-num">{usd(p.points)}</span>
-        {balance >= p.points ? <Pill tone="ok">{L('余额够用', 'Enough balance')}</Pill> : <Pill>{L('还差', 'Short by')} {usd(p.points - balance)}</Pill>}</div>)}
+    <Panel span={4} title={L('公开套餐价格 (USD)', 'Plan pricing (USD)')} desc={isShop ? L('由店主处理本店结算', 'Store billing handled by owner') : L('美元透明标价，按期直付', 'Transparent USD term pricing')}>{!summary.data ? <SkeletonRows /> : <div className="ob-plans">
+      {summary.data.plans.map(p => <div key={p.days} data-ok={balance >= p.points || undefined}><b>{p.days}<small> {L('天', 'days')}</small></b><span className="oc-num">{usd(p.points)} USD</span>
+        {balance >= p.points ? <Pill tone="ok">{L('可直接开通', 'Ready to activate')}</Pill> : <Pill>{L('应付', 'Due')} {usd(p.points - balance)}</Pill>}</div>)}
       <p>{summary.data.countries.map(c => L(`${c.name} · ${c.available} 个号码可选`, `${c.id === 'us' ? 'United States' : c.name} · ${c.available} numbers available`)).join(L('，', ', '))}</p></div>}</Panel>
   </div>;
 }

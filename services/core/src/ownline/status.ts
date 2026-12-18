@@ -1,7 +1,8 @@
-import { Controller, Get, Injectable, Req } from '@nestjs/common';
+import { Controller, Get, Injectable, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { ownlineSmsService, type OwnlinePublicStatus } from '@linepool/contracts/ownline';
+import { SessionGuard } from '../authentication.js';
 import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure } from '../http.js';
@@ -245,8 +246,9 @@ export class OwnlineStatusService {
   }
 }
 
-/** Public live SMS status & anonymized arrival feed (official site only; cached 15 s, zero PII). */
+/** Authenticated-only line status snapshot (official site only; cached 15 s, never publicly exposed). */
 @Controller('ownline/status')
+@UseGuards(SessionGuard)
 export class OwnlineStatusController {
   constructor(private readonly status: OwnlineStatusService) {}
 

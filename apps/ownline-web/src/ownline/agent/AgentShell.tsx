@@ -669,8 +669,8 @@ function Messages({ pcSession, summary }: { pcSession: PcSession | undefined; su
   };
   const hasFilter = Boolean(debouncedSearch || codesOnly || numberId);
   return <>
-    <PageHead eyebrow={L('工具', 'Tools')} title={L('短信取码', 'Messages')} lead={L('自己连接下的号码收到的短信。等待新验证码时页面会加快刷新；本站只收不发。', 'Messages received by numbers on your connection. Refresh speeds up while waiting for a code. Receive-only.')}
-      actions={<Button variant={waiting ? 'ghost' : 'primary'} onClick={() => void toggleWait()}><Radio size={15} aria-hidden="true" />{waiting ? L(`停止等待 · ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`, `Stop waiting · ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`) : L('等待新验证码', 'Wait for a code')}</Button>} />
+    <PageHead eyebrow={L('工具', 'Tools')} title={L('入站消息监控', 'Inbound messages')} lead={L('已连接线路接收到的入站业务消息；开启监听后页面会加快刷新。', 'Inbound business messages received on your connected lines. Refresh speeds up while monitoring.')}
+      actions={<Button variant={waiting ? 'ghost' : 'primary'} onClick={() => void toggleWait()}><Radio size={15} aria-hidden="true" />{waiting ? L(`停止监听 · ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`, `Stop listening · ${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`) : L('开启实时监听', 'Listen for messages')}</Button>} />
     {waitError ? <div style={{ marginBottom: 14 }}><Notice tone="bad">{errorText(waitError)}</Notice></div> : null}
     <section className="oc-panel">
       <div className="oc-toolbar">

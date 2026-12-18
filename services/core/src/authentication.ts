@@ -17,7 +17,7 @@ export type UserRow = {
   /** OwnLine only: the shop a buyer account belongs to (null = official scope). Absent on other sites. */
   shop_id?: string | null;
 };
-export type SessionRequest = Request & { user: User; sessionToken: string; sessionExpiresAt: Date };
+export type SessionRequest = Request & { user: User; sessionToken: string; sessionExpiresAt: Date; sessionCookieRefreshed?: boolean };
 const dummyHash = hashSync('invalid-account-placeholder', 12);
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
 const legacyOtpGuest = `u.email LIKE '%@guest.ownline.invalid' AND u.shop_id IS NULL AND u.auth_kind='LOCAL'
@@ -83,9 +83,17 @@ export class Authentication {
     response.clearCookie(this.environment.cookieName, { ...this.cookieOptions(response), path: '/api' });
     response.cookie(this.environment.cookieName, token, { ...this.cookieOptions(response), expires: expiresAt });
   }
+  private isOwnlineBuyer(user: Pick<User, 'role' | 'agentId'>) {
+    return this.environment.siteId === 'ownline' && user.role === 'USER' && !user.agentId;
+  }
+  sessionMaxAgeFor(user: Pick<User, 'role' | 'agentId'>) {
+    return this.isOwnlineBuyer(user)
+      ? Math.max(this.environment.sessionMaxAge, this.environment.ownlineBuyerSessionMaxAge)
+      : this.environment.sessionMaxAge;
+  }
   async issueSession(user: User, response: Response, expectedPasswordHash?: string): Promise<User> {
     const token = randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + this.environment.sessionMaxAge);
+    const expiresAt = new Date(Date.now() + this.sessionMaxAgeFor(user));
     await this.db.transaction(async client => {
       const { rows: [account] } = await client.query<{ account_status: string; role: string; password_hash: string; auth_kind: string }>(
         'SELECT account_status,role,password_hash,auth_kind FROM users WHERE id=$1 FOR SHARE', [user.id]);
@@ -166,7 +174,7 @@ export class Authentication {
       throw new ApiFailure(401, 'LEGACY_GUEST_EXPIRED', 'Open the original checkout in the browser that placed the order');
     }
     const token = randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + this.environment.sessionMaxAge);
+    const expiresAt = new Date(Date.now() + this.sessionMaxAgeFor({ role: 'USER', agentId: null }));
     const displayName = email.split('@')[0]!.slice(0, 80);
     try {
       const user = await this.db.transaction(async client => {
@@ -301,6 +309,34 @@ export class Authentication {
     }
     return { user: toUser(row), token, expiresAt: row.session_expires_at };
   }
+  /**
+   * Sliding renewal for OwnLine buyers: once a session has less than half its TTL left (including legacy 24h sessions),
+   * extend `sessions.expires_at` and re-issue the cookie so long-term App/web buyers stay signed in across visits.
+   * Admins and agents keep their fixed shorter `SESSION_TTL_HOURS` ceiling.
+   */
+  async refreshSessionIfDue(
+    session: { user: User; token: string; expiresAt: Date },
+    response: Response,
+  ): Promise<{ expiresAt: Date; refreshed: boolean }> {
+    if (!this.isOwnlineBuyer(session.user) || response.headersSent) {
+      return { expiresAt: session.expiresAt, refreshed: false };
+    }
+    const ttlMs = this.sessionMaxAgeFor(session.user);
+    const remainingMs = session.expiresAt.getTime() - Date.now();
+    if (remainingMs >= ttlMs / 2) {
+      return { expiresAt: session.expiresAt, refreshed: false };
+    }
+    const nextExpiresAt = new Date(Date.now() + ttlMs);
+    const { rowCount } = await this.db.query(
+      'UPDATE sessions SET expires_at=$2 WHERE token_hash=$1 AND expires_at>now()',
+      [digest(session.token), nextExpiresAt],
+    );
+    if (!rowCount || response.headersSent) {
+      return { expiresAt: session.expiresAt, refreshed: false };
+    }
+    this.setSessionCookie(session.token, nextExpiresAt, response);
+    return { expiresAt: nextExpiresAt, refreshed: true };
+  }
   async logout(request: SessionRequest, response: Response) {
     await this.db.query('DELETE FROM sessions WHERE token_hash=$1', [digest(request.sessionToken)]);
     response.clearCookie(this.environment.cookieName, this.cookieOptions(response));
@@ -312,11 +348,17 @@ export class SessionGuard implements CanActivate {
   constructor(private readonly authentication: Authentication) {}
   async canActivate(context: ExecutionContext) {
     const request = context.switchToHttp().getRequest<SessionRequest>();
+    const response = context.switchToHttp().getResponse<Response>();
     const session = await this.authentication.getSession(request);
     if (!session) throw new ApiFailure(401, 'UNAUTHENTICATED', 'Login is required');
     request.user = session.user;
     request.sessionToken = session.token;
     request.sessionExpiresAt = session.expiresAt;
+    if (!(request.path ?? '').endsWith('/auth/logout')) {
+      const { expiresAt, refreshed } = await this.authentication.refreshSessionIfDue(session, response);
+      request.sessionExpiresAt = expiresAt;
+      request.sessionCookieRefreshed = refreshed;
+    }
     return true;
   }
 }

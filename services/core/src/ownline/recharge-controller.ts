@@ -35,6 +35,19 @@ export class OwnlineRechargeController {
     return { data: await this.recharges.overview(request.user.id, ownlineScopeOf(request), scope) };
   }
 
+  @Get('channels')
+  channels() {
+    return { data: { channels: this.recharges.enabledChannels() } };
+  }
+
+  @Post('manual-transfer')
+  @Throttle({ default: { limit: 12, ttl: 60000 } })
+  async manualTransfer(@Req() request: SessionRequest, @Body() body: { amountMinor?: unknown; planLabel?: unknown }) {
+    const amountMinor = typeof body?.amountMinor === 'number' ? body.amountMinor : Number(body?.amountMinor);
+    const planLabel = typeof body?.planLabel === 'string' ? body.planLabel.slice(0, 60) : undefined;
+    return { data: await this.recharges.createManualTransfer(request.user.id, amountMinor, planLabel) };
+  }
+
   @Post('orders')
   @Throttle({ default: { limit: 12, ttl: 60000 } })
   async createOrder(@Req() request: SessionRequest,

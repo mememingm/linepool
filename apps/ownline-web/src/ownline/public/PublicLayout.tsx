@@ -5,23 +5,22 @@ import { useSession } from '../session';
 import { settleHash } from '../../app/router';
 import { L } from '../i18n';
 import { track } from '../analytics';
-import { SupportLink } from '../SupportLink';
+import { SupportLink, SUPPORT } from '../SupportLink';
+import { TelegramFab, TelegramFooterLinks } from '../TelegramEntry';
 
 type NavKey = 'home' | 'buy' | 'otp' | 'status' | 'app' | 'plans' | 'help' | 'faq';
 /** Home sections that light up a nav item while they are on screen; the tail search belongs to "pick a number". */
-const SPY: [string, NavKey][] = [['app', 'app'], ['plans', 'plans'], ['tail', 'buy'], ['help', 'help'], ['faq', 'faq']];
+const SPY: [string, NavKey][] = [['plans', 'plans'], ['tail', 'buy'], ['help', 'help'], ['faq', 'faq']];
 
 export function PublicLayout({ children, active }: { children: ReactNode; active?: 'home' | 'buy' | 'otp' | 'status' | 'app' }) {
   const { session } = useSession();
   const brand = useSiteBrand();
   const items: { key: NavKey; href: string; label: string }[] = [
     { key: 'home', href: '/', label: L('首页', 'Home') },
-    { key: 'buy', href: '/buy', label: brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'US Numbers') },
+    { key: 'buy', href: '/buy', label: brand.isShop ? L('选号', 'Pick a number') : L('套餐与号码', 'Plans & Numbers') },
     ...(!brand.isShop ? [
-      { key: 'status' as const, href: '/status', label: L('线路状态', 'Line status') },
-      { key: 'app' as const, href: '/#app', label: L('下载 App', 'Get the app') },
       { key: 'plans' as const, href: '/#plans', label: L('价格明细', 'Pricing') },
-      { key: 'help' as const, href: '/#help', label: L('使用帮助', 'SMS help') },
+      { key: 'help' as const, href: '/#help', label: L('使用帮助', 'Help') },
     ] : []),
     { key: 'faq', href: '/#faq', label: L('常见问题', 'FAQ') },
   ];
@@ -92,31 +91,34 @@ export function PublicLayout({ children, active }: { children: ReactNode; active
         <div className="ol-foot-brand"><b>{brand.isShop ? brand.name : 'OwnLine'}</b>
           {brand.isShop ? <p>{L('联系店主', 'Contact the shop owner')}：{brand.shop?.contact || L('店主暂未填写联系方式。', 'The owner has not added contact details yet.')}</p>
             : <>
-              <p>{L('美国实体手机卡长期专属号码服务，只收不发。', 'Dedicated US mobile SIM number rentals, receive-only.')}</p>
-              <p>{L('OwnLine 是 ', 'OwnLine is a product owned and operated by ')}<a href="https://wsetripa.com/" target="_blank" rel="noreferrer">Westripa, LLC</a>{L(' 旗下产品。', '.')}</p>
+              <p>{L('面向出海个人与企业团队的美区云端工作号码与消息收件箱 SaaS 订阅服务。', 'Cloud US business numbers and team message inbox SaaS for cross-border professionals and teams.')}</p>
+              <p>{L('客服邮箱：', 'Support email: ')}<a href={`mailto:${SUPPORT.email}`}>{SUPPORT.email}</a></p>
+              <p>{L(`服务时间：${SUPPORT.hoursZh}`, `Support hours: ${SUPPORT.hoursEn}`)}</p>
             </>}
           {brand.isShop && brand.shop?.footer && <p>{brand.shop.footer}</p>}
         </div>
         <nav className="ol-foot-cols" aria-label={L('页脚导航', 'Footer')}>
-          <div><h4>{L('产品', 'Product')}</h4><a href="/buy">{brand.isShop ? L('选号', 'Pick a number') : L('长期专属号', 'US Numbers')}</a>{!brand.isShop && <a href="/status">{L('线路状态', 'Line status')}</a>}{!brand.isShop && <a href="/get">{L('下载 App', 'Get the app')}</a>}<a href="/#plans">{L('价格', 'Pricing')}</a><a href="/#help">{L('使用帮助', 'SMS help')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a><SupportLink /></div>
-          <div><h4>{L('账户', 'Account')}</h4><a href="/login">{L('登录', 'Sign in')}</a><a href="/register">{L('注册', 'Sign up')}</a><a href="/app">{L('我的号码', 'My numbers')}</a></div>
+          <div><h4>{L('产品', 'Product')}</h4><a href="/buy">{brand.isShop ? L('选号', 'Pick a number') : L('套餐与号码', 'Plans & Numbers')}</a><a href="/#plans">{L('价格明细', 'Pricing')}</a><a href="/#help">{L('使用帮助', 'Help')}</a><a href="/#faq">{L('常见问题', 'FAQ')}</a><SupportLink /></div>
+          <div><h4>{L('账户', 'Account')}</h4><a href="/login">{L('登录', 'Sign in')}</a><a href="/register">{L('注册', 'Sign up')}</a><a href="/app">{L('我的工作台', 'Console')}</a></div>
           {!brand.isShop && <div>
             <h4>{L('条款与合规', 'Legal')}</h4>
             <a href="/terms">{L('服务条款', 'Terms of Service')}</a>
             <a href="/privacy">{L('隐私政策', 'Privacy Policy')}</a>
-            <a href="/terms#refunds">{L('退款规则', 'Refund Policy')}</a>
+            <a href="/refund">{L('退款政策', 'Refund Policy')}</a>
             <a href="/terms#compliance">{L('合规使用声明', 'Acceptable Use')}</a>
           </div>}
           {!brand.isShop && <div>
-            <h4>{L('公司与合作', 'Company')}</h4>
-            <a href="https://wsetripa.com/" target="_blank" rel="noreferrer">{L('Westripa, LLC 官网', 'Westripa, LLC')}</a>
-            <a href="/agent">{L('代理入口', 'Agent console')}</a>
+            <h4>{L('支持与合作', 'Support & Partners')}</h4>
+            <a href={`mailto:${SUPPORT.email}`}>{SUPPORT.email}</a>
+            <TelegramFooterLinks />
+            <a href="/agent">{L('合作伙伴工作台', 'Partner console')}</a>
           </div>}
         </nav>
       </div>
-      <div className="ol-foot-base"><span>© {new Date().getFullYear()} {brand.isShop ? brand.name : 'OwnLine · Operated by Westripa, LLC'}</span>
-        <span>{brand.isShop ? L('余额由店主充值，本店不在线收款', 'Balance is topped up by the owner; no online payments') : L('只收不发 · 美元计价 · 仅限合法个人与企业通信，严禁欺诈与滥用', 'Receive-only · Priced in USD · Lawful personal & business communication only')}</span></div>
+      <div className="ol-foot-base"><span>© {new Date().getFullYear()} {brand.isShop ? brand.name : 'OwnLine (getownline.com)'}</span>
+        <span>{brand.isShop ? L('本店不在线收款，结算由店主处理', 'No online payments on this storefront; billing is handled by the store owner') : L('云端工作号码 SaaS · 美元（USD）透明计价 · 仅限合法个人与企业业务通信', 'Cloud US Business Number SaaS · Priced in USD · Lawful personal & business communication only')}</span>      </div>
     </footer>
+    <TelegramFab />
   </div>;
 }
 

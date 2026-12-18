@@ -6,47 +6,52 @@ import { Printer } from './Printer';
 import { SignalMap } from './SignalMap';
 import { areaCity } from './areaGeo';
 import { Seal } from '../ink';
-import { L, LOCALE } from '../i18n';
+import { L } from '../i18n';
 import { track } from '../analytics';
 import './home.css';
 import { usd } from '../money';
 import { Line, TierBills } from './TierBills';
 import { AppSection } from './AppSection';
 const TRUST = [
-  L('真实美国实体手机卡', 'Real US SIM numbers'),
-  L('30 天起租 · 支持按月续费', '30-day & monthly plans'),
-  L('只收不发', 'Receive-only'),
-  L('一卡一号一手机', 'One SIM · one number · one phone'),
-  L('未分配成功自动退回', 'Automatic refund if unfulfilled'),
-  L('支持 Visa / Mastercard 银行卡', 'Visa & Mastercard accepted'),
+  L('美区云端工作号码托管', 'Dedicated US cloud business numbers'),
+  L('30 天起订 · 按月灵活续期', '30-day & monthly SaaS plans'),
+  L('云端收件箱 · 邮件/Webhook 转发', 'Cloud inbox · email & webhook forwarding'),
+  L('订阅期内独立专属', 'Exclusive to your workspace'),
+  L('未交付订单 3–7 个工作日原路退款', '3–7 business day refund if undelivered'),
+  L('在线安全支付 · 美元透明计价', 'Secure online payment · USD pricing'),
 ];
 const HOW: [string, string][] = [
-  [L('选择美国区号与租期', 'Choose a US area code & plan'), L('按城市区号或时长档位选择你的美国专属号码，支持 30 天及多月周期。', 'Pick a dedicated US mobile number by area code or duration tier, with monthly renewals.')],
-  [L('邮箱登录并完成支付', 'Sign in & pay by card'), L('使用邮箱验证码登录并支付订单（支持银行卡支付服务额度），付款后立即分配完整号码。', 'Sign in with your email and pay securely by card; your full number is assigned immediately.')],
-  [L('网页 / App 实时收信', 'Receive SMS on web or app'), L('租期内整个号码归你独享，电脑与手机网页直接查看短信（安卓另提供推送 App）。', 'Your number is dedicated to you for the whole term — read messages in any browser or our Android app.')],
+  [L('选择美国区号与订阅周期', 'Choose a US area code & plan'), L('按城市区号或套餐档位选择美区云端工作号码，支持首期及 30 天按期续订。', 'Select a dedicated US cloud work number by city area code or subscription term, with manual 30-day renewals.')],
+  [L('邮箱登录并完成订单支付', 'Sign in & complete checkout'), L('使用工作邮箱登录并通过在线安全支付（或人工/银行转账协助）完成套餐订阅，付款后立即生效。', 'Sign in with your email and complete checkout via secure online payment (or invoice/bank transfer support); your workspace activates immediately.')],
+  [L('网页收件箱与团队协作转发', 'Cloud inbox & workflow forwarding'), L('订阅期内号码归您独享，在任意浏览器实时查看入站业务通知，并可配置邮件或 Webhook 转发给团队成员。', 'Your number stays exclusive to your account — manage incoming business messages in any browser or forward via email and webhooks.')],
 ];
 const WHY: [string, string][] = [
-  [L('真实美国手机号，非虚拟号', 'Real US mobile numbers, not VoIP'), L('每个号码均对应真实美国运营商实体 SIM 卡，适用于日常国际通信与账号安全验证。', 'Every number runs on a real US carrier SIM card for reliable everyday messaging and 2FA notifications.')],
-  [L('一卡一号一手机，租期独享', 'One SIM, one number, dedicated to you'), L('一张实体卡只对应一个号码，租期内仅归你使用，不与他人共享或混用。', 'Each SIM carries one dedicated number assigned exclusively to you throughout your rental term.')],
-  [L('严格隔离历史记录', 'Strict message isolation'), L('你只能看到自己租期内的短信内容，无法查看此前或此后其他用户的任何记录。', 'You only see messages delivered during your own active lease — never before or after.')],
-  [L('清晰透明的 30 天续费机制', 'Transparent 30-day renewal rules'), L('无隐藏自动扣款；到期前可手动按月续费，到期后提供 7 天免费保留期，并有人工客服协助。', 'No surprise auto-billing. Renew manually every 30 days with a free 7-day grace period and live support.')],
+  [L('稳定美区工作号码，适配跨境业务', 'Reliable US business numbers for global teams'), L('为出海个人、跨境电商与分布式团队提供稳定的美区本地工作号码，集中接收客户订单、物流与重要业务通知。', 'Built for global sellers, founders, and distributed teams who need a consistent US number for order alerts, vendor updates, and business notifications.')],
+  [L('独立号码托管与团队协作转发', 'Long-term hosting & team forwarding'), L('订阅期内号码独立分配给您的账户，支持按需将入站消息转发至指定企业邮箱或内部协作 Webhook。', 'Each number is hosted exclusively for your subscription and supports forwarding incoming messages to verified team emails or internal webhooks.')],
+  [L('清晰的权限与数据隔离', 'Clean workspace data isolation'), L('您的云端收件箱仅保留当前订阅周期内的消息记录，保障业务通信数据独立、私密、可审计。', 'Your cloud inbox keeps records strictly scoped to your active subscription period for clean, private business communication.')],
+  [L('透明按期订阅，无隐藏自动扣款', 'Transparent pricing, no surprise auto-billing'), L('按月或按档期直购明码标价（USD），不开启未经授权的自动续费；到期后提供 7 天宽限期并配备人工邮件客服。', 'Clear USD pricing per plan with no hidden auto-charges. Renew manually every 30 days with a 7-day grace period and dedicated email support.')],
 ];
 const COMPARE: [string, string, string][] = [
-  [L('号段属性', 'Number type'), L('真实美国运营商实体 SIM 卡号', 'Real US carrier SIM number'), L('网络虚拟号（VoIP），兼容度受限', 'Virtual VoIP number, often restricted')],
-  [L('号码归属', 'Number exclusivity'), L('一卡一号一手机，租期内整号独享', 'One SIM per device, dedicated for your term'), L('多人共享或短时频繁轮换', 'Shared or frequently recycled pools')],
-  [L('隐私隔离', 'Message isolation'), L('按租期严格隔离，仅可见本人租期内短信', 'Strictly isolated to your own active term'), L('公共收件箱或混杂历史记录', 'Shared inbox or mixed message history')],
-  [L('长期续费与保留', 'Long-term continuity'), L('支持 30 天按月手动续费与 7 天保留期', 'Monthly manual renewal & 7-day grace period'), L('易被回收失效，难以长期稳定使用', 'Recycled quickly; hard to keep long-term')],
+  [L('号段稳定性', 'Number reliability'), L('美区本地运营商号段，适合长期业务通知托管', 'US local carrier-grade numbers for long-term hosting'), L('公共临时通道，稳定性与送达率难以保障', 'Shared temporary channels with inconsistent delivery')],
+  [L('账户归属', 'Workspace ownership'), L('订阅期内独立专属，绑定您的工作台与协作流程', 'Dedicated to your account throughout your subscription'), L('多人共用或频繁更换号码', 'Shared across multiple users or frequently rotated')],
+  [L('协作与转发', 'Team & forwarding'), L('支持网页实时查看、邮件转发、Webhook 与只读 API', 'Web inbox, email forwarding, webhooks & read-only API'), L('缺少团队通知路由与工作流集成', 'No workflow routing or team inbox tools')],
+  [L('计费与续期', 'Billing & renewal'), L('按期套餐直付，手动 30 天续期与 7 天宽限期', 'Direct term plans, manual 30-day renewal & 7-day grace'), L('捆绑自动扣款或费用结构不透明', 'Opaque recurring charges or lock-in contracts')],
 ];
 const FAQ: [string, string][] = [
-  [L('OwnLine 提供什么服务？', 'What service does OwnLine provide?'), L('OwnLine（由 Westripa, LLC 运营）提供基于美国真实运营商实体 SIM 卡的长期专属号码租赁服务（只收不发），适用于合法个人与企业的跨国短信接收、工作沟通及账号 2FA 安全验证。', 'OwnLine (operated by Westripa, LLC) provides receive-only dedicated US mobile SIM number rentals for lawful personal and business SMS reception, international communication, and account 2FA security.')],
-  [L('租期和续费怎么算？', 'How do rental terms and renewals work?'), L('每个号码按所选首期天数计费，支持按 30 天周期手动续费，不会擅自自动扣款。到期后提供 7 天免费保留期，可在保留期内继续续费同一号码。', 'Each number is billed for your chosen initial period and can be manually renewed in 30-day cycles with no automatic recurring charges. Expired numbers include a 7-day grace period.')],
-  [L('能发短信或打电话吗？', 'Can I send SMS or make calls?'), L('不能。OwnLine 专属号仅支持接收短信，不支持发送短信、语音通话或紧急呼叫。', 'No. OwnLine dedicated numbers are receive-only for SMS and do not support outbound SMS, voice calls, or emergency calling.')],
-  [L('所有服务商都会下发短信吗？', 'Does every third-party service deliver SMS?'), L('号码为真实美国运营商手机号，但特定第三方服务是否下发短信由对方规则决定，我们无法对第三方策略作出保证。', 'Numbers are real US carrier mobile numbers, though message delivery from any third-party service is controlled by that service\'s own rules.')],
-  [L('能看到以前的短信吗？', 'Can I see older messages?'), L('只能看到你租用期间收到的短信，之前和之后的都看不到。', 'You only see messages received during your own rental term — nothing from before or after.')],
-  [L('到期了怎么办？', 'What happens when a rental expires?'), L('到期后有 7 天保留期，期间可以续费同一个号码；过了保留期号码会被回收。', 'You get a 7-day grace period to renew the same number; after that the number is reclaimed.')],
-  [L('保留期内续费要注意什么？', 'Anything to know about renewing during the grace period?'), L('号码到期后会暂停收信。保留期内续费成功后，需要等待几个小时才能恢复；暂停期间发来的短信收不到。想不中断，请在到期前续费。', 'Receiving pauses once the number expires. After renewing during the grace period it takes a few hours to resume, and messages sent during the pause are not delivered. Renew before expiry to avoid any gap.')],
-  [L('号码会断线吗？', 'Can the number go offline?'), L('号码由运营商按月续期，极少数情况下续期会延迟，可能有几个小时收不到短信。', 'The carrier renews numbers monthly. In rare cases the renewal is delayed and SMS may not arrive for a few hours.')],
-  [L('怎么付款？退款规则是什么？', 'How do I pay, and what is the refund policy?'), L('支持银行卡（Stripe 安全处理）以美元支付号码租期与 30 天续费服务额度。服务额度仅限用于支付 OwnLine 站内号码租赁与续费；如订单未成功分配，金额将自动退回。详情请参阅服务条款中的退款规则。', 'Payments are processed securely in USD via Stripe using supported bank cards for number rentals and 30-day renewal service credits. Service credits are used exclusively for OwnLine rentals and renewals. Any unfulfilled order is refunded automatically; see our Terms of Service for full details.')],
+  [L('OwnLine 提供什么服务？', 'What service does OwnLine provide?'), L('OwnLine（getownline.com）是面向出海个人与企业团队的美区云端工作号码与消息收件箱 SaaS 订阅平台，提供长期号码托管、网页消息收件箱、邮件/Webhook 转发与团队协作通知管理。', 'OwnLine (getownline.com) is a cloud US business number and message inbox SaaS platform for cross-border professionals and teams, offering long-term number hosting, a web message inbox, and email/webhook forwarding.')],
+  [L('订阅周期和续费怎么算？', 'How do subscription terms and renewals work?'), L('所有套餐均以美元（USD）按选定首期或 30 天周期直接计费，不开启未经确认的自动扣款。到期后提供 7 天免费宽限期，期间可手动续订同一号码。', 'All plans are billed transparently in USD for your chosen initial period and can be manually renewed in 30-day cycles with no automatic recurring charges. A 7-day grace period is included after expiry.')],
+  [L('支持哪些消息与协作功能？', 'What messaging and collaboration features are included?'), L('OwnLine 专注于入站业务消息托管与云端收件箱管理，支持网页实时接收、关键词检索、邮件转发、Webhook 推送及只读 API 查询；不包含语音通话、外发短信或紧急呼叫（911）。', 'OwnLine focuses on inbound business message hosting and cloud inbox management, including real-time web viewing, search, email/webhook forwarding, and read-only API access. Outbound SMS, voice calls, and emergency calling (911) are not included.')],
+  [L('不同第三方平台的通知策略有何差异？', 'How do third-party notification policies apply?'), L('OwnLine 提供稳定的美区工作号码与云端收件箱服务，但具体第三方平台的通知下发频率与规则由该平台自行决定。', 'OwnLine provides reliable US business number hosting and cloud inbox delivery; notification rules and sending frequency remain controlled by each third-party platform.')],
+  [L('收件箱数据的隐私如何保障？', 'How is inbox privacy protected?'), L('您仅能访问当前有效订阅周期内送达至您专属工作台的业务消息，数据按工作台严格隔离，我们不出售任何用户数据。', 'You only access messages delivered to your workspace during your active subscription. Workspace data is strictly isolated and never sold.')],
+  [L('订阅到期后号码如何保留？', 'What happens when a subscription expires?'), L('到期后系统提供 7 天免费宽限期，期间您可以随时手动续订同一号码以保持业务连续性；如在宽限期内决定不再续订，到期后服务自动终止。', 'You receive a 7-day free grace period to manually renew the same number for continuity. If you choose not to renew during the grace period, the subscription ends automatically.')],
+  [L('宽限期内续订有什么需要注意的？', 'Anything to know about renewing during the grace period?'), L('到期后会暂时停止接收新消息。在宽限期内完成续订后通常需要数小时恢复线路同步，建议在到期前完成续期以免遗漏重要业务通知。', 'Message reception pauses once a plan expires. Renewing during the grace period may take a few hours to re-sync; renew before expiry to avoid interruption.')],
+  [L('支持哪些付款方式？退款政策是什么？', 'How do I pay, and what is the refund policy?'), L('我们支持在线安全支付（按页面展示的可用主流支付渠道以 USD 结算），同时为企业及老客户提供人工/银行转账续费协助。如遇未交付、重复扣款或确认的持续服务故障，可发邮件至 support@getownline.com 申请退款，审核通过后 3–7 个工作日内原路退回原支付方式。详情见退款政策页（/refund）。', 'We support secure online payments in USD via available payment channels, plus manual invoice/bank transfer renewal assistance for returning and business customers. For undelivered orders, duplicate charges, or verified service outages, email support@getownline.com — approved refunds return to the original payment method within 3–7 business days. See /refund for full terms.')],
+  [L('如何联系客服？工作时间是什么？', 'How can I reach customer support?'), L('请发送邮件至 support@getownline.com（服务时间：周一至周日 09:00–21:00 UTC+8，工作日 24 小时内响应），邮件中附上订单号与注册邮箱即可快速核查。', 'Email us at support@getownline.com (Mon–Sun 09:00–21:00 UTC+8; responses within 24 hours on business days) with your order number and account email.')],
+];
+const FALLBACK_TIERS = [
+  { minDays: 1, maxDays: 10, points: 390, available: undefined },
+  { minDays: 11, maxDays: 20, points: 690, available: undefined },
+  { minDays: 21, maxDays: 30, points: 990, available: undefined },
 ];
 
 export default function Home() {
@@ -71,46 +76,30 @@ export default function Home() {
   const displayFromPoints = liveInStockMin !== undefined && Number.isFinite(liveInStockMin) ? liveInStockMin : fromPoints;
   const monthly = tierStock.data?.monthly ?? plans.find(plan => plan.days === 30)?.points ?? null;
   const buyHref = area ? `/buy/us/${area.code}` : '/buy';
-  const liveStatus = useLoad(signal => api.status(signal).catch(() => null), [], 30000);
-  const st = liveStatus.data;
 
   return <PublicLayout active="home">
     <main className="ol-home">
       <section className="ol-home-hero">
         <div className="ol-home-copy">
-          <p className="ol-bracket">{L('[ 美国实体手机卡 · 长期专属号码租赁 · 只收不发 ]', '[ Dedicated US SIM Numbers · Monthly Rental · Receive-Only ]')}</p>
-          <h1>{L(<>美国专属号，<br />租期内<span className="ol-swipe">只归你</span>。</>, <>Dedicated US<br />SIM <span className="ol-swipe">numbers</span>.</>)}</h1>
+          <p className="ol-bracket">{L('[ 出海个人与企业 · 美区云端工作号码与消息收件箱 SaaS ]', '[ Cloud US Business Numbers · Message Inbox SaaS ]')}</p>
+          <h1>{L(<>美区云端工作号，<br />业务消息<span className="ol-swipe">一站托管</span>。</>, <>Cloud US business<br />numbers &amp; <span className="ol-swipe">inbox</span>.</>)}</h1>
           <ul className="ol-trust">{TRUST.map(item => <li key={item}>{item}</li>)}</ul>
           <div className="ol-doors" data-single>
             <a className="ol-door is-lease" href="/buy" onClick={() => track('cta_click', { button: 'pick_number', position: 'hero' })}>
-              <span className="ol-door-tag">{L('长期专属号 · 30 天续费', 'Dedicated US Number · Monthly')}</span>
-              <span className="ol-door-price">{L(<>{<b>{displayFromPoints === undefined ? '—' : usd(displayFromPoints)}</b>}{tiers ? ' 起 / 首期' : ' 起 / 30 天'}</>, <>From <b>{displayFromPoints === undefined ? '—' : usd(displayFromPoints)}</b>{tiers ? ' / first period' : ' / 30 days'}</>)}</span>
-              <span className="ol-door-points">{L('真实美国实体 SIM 卡 · 整号独享 · 到期支持按月续费或 7 天保留', 'Real US carrier SIM · yours alone for the full term · manual 30-day renewal')}</span>
-              <span className="ol-door-stock">{summary.loading && !s ? L('正在读取…', 'Loading…') : L(`当前在售 ${available} 个美国号码`, `${available} US ${available === 1 ? 'number' : 'numbers'} available today`)}</span>
-              <span className="ol-door-go">{L('挑选专属号码 →', 'Pick a US number →')}</span>
+              <span className="ol-door-tag">{L('云端工作号码订阅 · 30 天灵活续期', 'Cloud US Number Subscription · Monthly')}</span>
+              <span className="ol-door-price">{L(<>{<b>{displayFromPoints === undefined ? '$3.90' : usd(displayFromPoints)} USD</b>}{tiers ? ' 起 / 首期套餐' : ' 起 / 30 天'}</>, <>From <b>{displayFromPoints === undefined ? '$3.90' : usd(displayFromPoints)} USD</b>{tiers ? ' / first term' : ' / 30 days'}</>)}</span>
+              <span className="ol-door-points">{L('独立美区工作号码托管 · 网页收件箱与邮件/Webhook 转发 · 按月透明订阅', 'Dedicated US number hosting · web inbox + email/webhook forwarding · transparent monthly renewal')}</span>
+              <span className="ol-door-stock">{summary.loading && !s ? L('正在读取实时库存…', 'Checking live inventory…') : available > 0 ? L(`当前可选 ${available} 个美区工作号码`, `${available} US ${available === 1 ? 'number' : 'numbers'} ready today`) : L('查看全部公开套餐与价格明细', 'View full plans & USD pricing')}</span>
+              <span className="ol-door-go">{L('查看套餐并挑选号码 →', 'View plans & pick a number →')}</span>
             </a>
           </div>
-          <a className="ol-app-hint" href="#app">{L('网页直接可用 · 另有 Android 推送 App →', 'Works in any browser · Android push app available →')}</a>
+          <a className="ol-app-hint" href="#plans">{L('无需登录即可浏览全部 USD 套餐价格与权益 →', 'Browse full USD plan pricing & features without signing in →')}</a>
         </div>
-        <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 示例号码`, `${areaName(area) || area.code} · sample number`) : L('示例号码', 'Sample number')} ready={!areas.loading || !!areas.data} />
+        <Printer number={`+1 (${area?.code ?? '213'}) 555-01••`} place={area ? L(`${areaName(area) || area.code} · 云端工作号示例`, `${areaName(area) || area.code} · sample workspace`) : L('云端工作号示例', 'Sample workspace')} ready={!areas.loading || !!areas.data} />
       </section>
 
-      {st && st.totals.total > 0 && <a className="ol-pulse" href="/status" aria-label={L('查看线路运行状态', 'View live line status')}>
-        <span className="ol-pulse-live">
-          <i className={st.online ? undefined : 'is-idle'} aria-hidden="true" />
-          <b>{st.online ? L('线路运行正常', 'Live · Lines online') : L('线路状态检查中', 'Line status')}</b>
-        </span>
-        <span className="ol-pulse-metrics">
-          <span>{L('近 24 小时', 'Last 24h')} <b className="ol-mono">{st.totals.last24h.toLocaleString(LOCALE)}</b> {L('条', 'SMS')}</span>
-          <span>{L('近 7 天', 'Last 7d')} <b className="ol-mono">{st.totals.last7d.toLocaleString(LOCALE)}</b> {L('条', 'SMS')}</span>
-          <span>{L('累计送达', 'Total')} <b className="ol-mono">{st.totals.total.toLocaleString(LOCALE)}</b> {L('条', 'SMS')}</span>
-          {st.activeNumbers > 0 && <span>{L('美国实体号池', 'US SIMs')} <b className="ol-mono">{st.activeNumbers.toLocaleString(LOCALE)}</b></span>}
-        </span>
-        <span className="ol-pulse-go">{L('查看线路状态 →', 'Line status →')}</span>
-      </a>}
-
       <section className="ol-how" aria-label={L('3 步使用流程', 'How it works in 3 steps')}>
-        <p className="ol-how-kicker">{L('[ 3 步开通专属美国号码 / 网页直接可用 ]', '[ 3 steps to your dedicated US number / works on web ]')}</p>
+        <p className="ol-how-kicker">{L('[ 3 步开通美区云端工作号码 / 浏览器即开即用 ]', '[ 3 steps to your US cloud business number / works in any browser ]')}</p>
         <ol className="ol-how-grid">
           {HOW.map(([title, text], index) => <li key={title}>
             <span className="ol-how-no" aria-hidden="true">0{index + 1}</span>
@@ -120,16 +109,16 @@ export default function Home() {
       </section>
 
       <section className="ol-sec" id="why">
-        <SecHead no="01" title={L('为什么选择实体卡专属号。', 'Why dedicated real SIM numbers.')} />
+        <SecHead no="01" title={L('为什么选择 OwnLine 云端工作号码。', 'Why OwnLine cloud business numbers.')} />
         <div className="ol-sec-body">
           <div className="ol-why">{WHY.map(([title, text]) => <div key={title}><h3>{title}</h3><p>{text}</p></div>)}</div>
           <div className="ol-compare-wrap">
-            <table className="ol-compare" aria-label={L('实体手机卡与虚拟号对比', 'Real SIM vs virtual VoIP comparison')}>
+            <table className="ol-compare" aria-label={L('云端工作号码与普通临时通道对比', 'OwnLine cloud workspace vs shared channels')}>
               <thead>
                 <tr>
                   <th scope="col">{L('对比项', 'Comparison')}</th>
-                  <th scope="col" className="is-ownline">{L('OwnLine 美国实体卡', 'OwnLine Real US SIM')}</th>
-                  <th scope="col">{L('常见虚拟号 / VoIP', 'Typical Virtual / VoIP')}</th>
+                  <th scope="col" className="is-ownline">{L('OwnLine 云端工作号 SaaS', 'OwnLine Cloud SaaS')}</th>
+                  <th scope="col">{L('普通公共临时通道', 'Shared Temporary Channels')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -147,37 +136,36 @@ export default function Home() {
       <AppSection no="02" />
 
       {areaList.length > 0 && <section className="ol-sec ol-sec-map" id="tail" ref={setMapSec}>
-        <SecHead no="03" title={L('今天这些美国城市有号。', 'US cities with numbers today.')} />
+        <SecHead no="03" title={L('覆盖多个美国主要商业城市区号。', 'US business city area codes available.')} />
         <SignalMap areas={areaList} selected={area?.code} onPick={code => { setPicked(code); track('area_select', { area: code }); }} hero={mapSec} target={readoutTarget}
           action={area && <LinkButton href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'map' })}>{L(`选择 ${area.code} 区号号码 →`, `Get a ${area.code} number →`)}</LinkButton>} />
       </section>}
 
       <section className="ol-sec" id="plans">
-        <SecHead no="04" title={L('清晰的租期与续费价格。', 'Clear rental & monthly pricing.')} />
+        <SecHead no="04" title={L('公开透明的美元（USD）订阅价格。', 'Transparent USD subscription pricing.')} note={L('未登录即可查看完整标价与权益，按期直付，无隐藏自动续费。', 'Full pricing and plan benefits visible without sign-in. Direct term billing with no hidden auto-renewal.')} />
         <div className="ol-sec-body">
-          {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(tier, _, isBest) => <a className={`ol-btn ${isBest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} aria-disabled={tier.available === 0 || undefined} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{tier.available === 0 ? L('已售完', 'Sold out') : L('去选号码', 'Pick a number')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
-            <p className="ol-bill-top"><span>OWNLINE</span><span>{L(`${plan.days} 天套餐`, `${plan.days}D PLAN`)}</span></p>
+          {tiers?.length ? <TierBills tiers={tiers} monthly={monthly} action={(tier, _, isBest) => <a className={`ol-btn ${isBest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} aria-disabled={tier.available === 0 || undefined} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{tier.available === 0 ? L('已售完', 'Sold out') : L('立即订阅选号', 'Subscribe & pick')}</a>} /> : plans.length ? <div className="ol-bills" data-count={plans.length}>{plans.map((plan, index) => <div key={plan.days} className="ol-bill" style={{ '--i': index } as CSSProperties}>
+            <p className="ol-bill-top"><span>OWNLINE</span><span>{L(`${plan.days} 天订阅`, `${plan.days}D PLAN`)}</span></p>
             <h3>{L(`${plan.days} 天`, `${plan.days} DAYS`)}</h3>
             {plan.days === longest && plans.length > 1 && <Seal chars={L('最划算', 'BEST VALUE')} size={52} className="ol-bill-stamp" />}
-            <Line k={L('美国手机号 ×1', 'US number ×1')} v={L('整号独享', 'Yours alone')} />
-            <Line k={L('租期', 'Term')} v={L(`${plan.days} 天`, `${plan.days} days`)} />
-            <Line k={L('短信额度', 'SMS quota')} v={L('已含', 'Included')} />
-            <Line k={L('锁号 10 分钟', '10-minute hold')} v={L('免费', 'Free')} />
-            <Line k={L('到期保留期', 'Grace period')} v={L('免费', 'Free')} />
-            <Line k={L('发短信 / 打电话', 'Send SMS / calls')} v={L('不提供', 'Not offered')} no />
-            <div className="ol-total"><span>{L('合计', 'Total')}</span><b>{usd(plan.points)}</b></div>
-            <a className={`ol-btn ${plan.days === longest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L(`选 ${plan.days} 天`, `Choose ${plan.days} days`)}</a>
-          </div>)}</div> : <p className="ol-muted">{summary.loading ? L('正在读取…', 'Loading…') : L('暂未开售', 'Not on sale yet')}</p>}
+            <Line k={L('美区云端工作号 ×1', 'US cloud number ×1')} v={L('订阅期独享', 'Workspace exclusive')} />
+            <Line k={L('订阅周期', 'Billing term')} v={L(`${plan.days} 天`, `${plan.days} days`)} />
+            <Line k={L('消息收件箱与转发', 'Inbox & forwarding')} v={L('网页 + 邮件 / Webhook', 'Web + Email / Webhook')} />
+            <Line k={L('选号锁定', 'Checkout hold')} v={L('10 分钟免费', '10 min · Free')} />
+            <Line k={L('到期宽限期', 'Grace period')} v={L('7 天免费', '7 days · Free')} />
+            <div className="ol-total"><span>{L('套餐价格', 'Plan total')}</span><b>{usd(plan.points)} USD</b></div>
+            <a className={`ol-btn ${plan.days === longest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L(`订阅 ${plan.days} 天`, `Choose ${plan.days} days`)}</a>
+          </div>)}</div> : <TierBills tiers={FALLBACK_TIERS} monthly={990} action={(_, __, isBest) => <a className={`ol-btn ${isBest ? 'ol-btn-primary' : 'ol-btn-ghost'} ol-btn-md`} href={buyHref} onClick={() => track('cta_click', { button: 'pick_number', position: 'pricing' })}>{L('查看实时号码 →', 'Browse live numbers →')}</a>} />}
         </div>
       </section>
 
       <section className="ol-sec" id="help" data-split>
-        <SecHead no="05" title={L('短信没收到？按这个顺序排查。', 'SMS not arriving? Check in this order.')} />
+        <SecHead no="05" title={L('消息接收排查与支持指南。', 'Message delivery checklist & support.')} />
         <ol className="ol-sec-body ol-help">
-          {[[L('号码还在租期内吗？', 'Is the number still in its term?'), L('在“我的号码”里看到期时间，到期后会暂停收短信。', 'Check the expiry in "My numbers"; receiving pauses once it expires.')],
-            [L('刚续费的话，等几个小时。', 'Just renewed? Give it a few hours.'), L('保留期内续费后要几个小时才恢复，暂停期间的短信收不到。到期前续费就不会中断。', 'Renewing in the grace period takes a few hours to resume, and messages during the pause are lost. Renew before expiry to avoid a gap.')],
-            [L('运营商偶尔会晚一点。', 'The carrier is occasionally late.'), L('号码按月续期，极少数情况会延迟几个小时。', 'Numbers renew monthly; rarely this is delayed by a few hours.')],
-            [L('还是不行，找我们。', 'Still nothing? Tell us.'), L('把号码和大概时间发给客服，我们帮你查。', 'Send support the number and roughly when and we will check.')]].map(([title, text], index) =>
+          {[[L('确认订阅状态有效', 'Check active subscription'), L('在「我的号码」中确认订阅仍在有效期内，到期后会暂停接收新消息。', 'Confirm your plan is active under "My numbers"; reception pauses after expiry.')],
+            [L('宽限期续订后等待同步', 'Allow sync after grace renewal'), L('在 7 天宽限期内完成续订后通常需要数小时恢复同步；建议到期前提前续订。', 'Renewing during the 7-day grace period takes a few hours to re-sync. Renew before expiry for continuity.')],
+            [L('核对转发规则设置', 'Check forwarding filters'), L('如您启用了邮件或 Webhook 转发，请确认目标邮箱或回调地址可正常接收请求。', 'If email or webhook forwarding is enabled, verify that your destination endpoint is reachable.')],
+            [L('联系人工邮件客服协助', 'Contact email support'), L('发送号码尾号、订单号及时间点至 support@getownline.com（每日 09:00–21:00 UTC+8），工作日 24 小时内响应排查。', 'Email support@getownline.com (daily 09:00–21:00 UTC+8, response within 24h on business days) with your order number and timestamp.')]].map(([title, text], index) =>
             <li key={title}><b aria-hidden="true">{'ABCD'[index]}</b><div><h3>{title}</h3><p>{text}</p></div></li>)}
         </ol>
       </section>
@@ -188,9 +176,9 @@ export default function Home() {
       </section>
 
       <section className="ol-close">
-        <h2>{L(<>挑选一个属于你的<br />美国专属号码。</>, <>Pick a dedicated US<br />number of your own.</>)}</h2>
+        <h2>{L(<>为您的跨境业务，<br />开通美区云端工作号码。</>, <>Launch a dedicated US<br />cloud workspace number.</>)}</h2>
         <div className="ol-close-go">
-          <LinkButton href={buyHref} size="lg" onClick={() => track('cta_click', { button: 'pick_number', position: 'closing' })}>{L('挑选专属号码 →', 'Pick a US number →')}</LinkButton>
+          <LinkButton href={buyHref} size="lg" onClick={() => track('cta_click', { button: 'pick_number', position: 'closing' })}>{L('查看套餐与号码 →', 'View plans & numbers →')}</LinkButton>
         </div>
       </section>
     </main>

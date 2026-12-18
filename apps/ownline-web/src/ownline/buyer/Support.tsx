@@ -5,6 +5,8 @@ import type { User } from '@linepool/contracts';
 import { useTitle } from '../ui';
 import { PageHead, Panel } from '../console/kit';
 import { SUPPORT } from '../SupportLink';
+import { useTelegramLinks } from '../TelegramEntry';
+import { track } from '../analytics';
 import { useCopy } from './parts';
 import { L } from '../i18n';
 
@@ -26,17 +28,28 @@ function Qr({ text, label }: { text: string; label: string }) {
 export function SupportPage({ user }: { user: User }) {
   useTitle(L('联系客服', 'Support'));
   const { done, copy } = useCopy();
+  const tg = useTelegramLinks();
   const uid = user.publicNo ? `U${user.publicNo}` : null;
   return <>
     <PageHead eyebrow={L('帮助', 'Help')} title={L('联系客服', 'Contact support')}
-      lead={L('收不到码、续费、退款等售后问题，进群找我们最快；功能建议可以写在「意见反馈」。', 'For missing codes, renewals or refunds, our support groups are the fastest way to reach us. Ideas go to Feedback.')} />
+      lead={L(`官方客服邮箱：${SUPPORT.email}（${SUPPORT.hoursZh}）。账单核对、退款申请、人工/银行转账续费或消息接收排查请直接发邮件或进群联系。`, `Official email: ${SUPPORT.email} (${SUPPORT.hoursEn}). Reach us for billing, refunds, manual/bank transfer renewals, or troubleshooting.`)} />
+    <Panel title={L('官方邮件客服与人工/银行转账续费', 'Official email support & manual/bank transfer renewal')}>
+      <ul className="ob-support-tips">
+        <li><MessageCircle size={14} aria-hidden="true" />{L('客服邮箱：', 'Support email: ')}<a href={`mailto:${SUPPORT.email}`}>{SUPPORT.email}</a></li>
+        <li><MessageCircle size={14} aria-hidden="true" />{L(`工作时间：${SUPPORT.hoursZh}`, `Working hours: ${SUPPORT.hoursEn}`)}</li>
+        <li><MessageCircle size={14} aria-hidden="true" />{L('老客户 / 企业人工或银行转账续费、退款申请（审核通过后 3–7 个工作日原路退回）请直接发送订单号与注册邮箱至此邮箱。', 'For returning/business bank transfer renewals or refund requests (3–7 business days back to original method once approved), email your order number and account email.')}</li>
+      </ul>
+    </Panel>
     <div className="oc-grid">
       <Panel span={6} title={L('Telegram 售后群', 'Telegram support group')} desc={L('手机扫码，或在电脑上直接点按钮加入', 'Scan with your phone, or tap the button to join')}>
         <div className="ob-support-card">
           <Qr text={SUPPORT.telegramGroup} label={L('Telegram 售后群二维码', 'Telegram support group QR code')} />
           <div className="ob-support-actions">
-            <a className="ol-btn ol-btn-primary ol-btn-md" href={SUPPORT.telegramGroup} target="_blank" rel="noreferrer"><Send size={15} aria-hidden="true" />{L('打开 Telegram 加群', 'Join on Telegram')}</a>
-            <a className="ol-btn ol-btn-ghost ol-btn-sm" href={SUPPORT.telegramBot} target="_blank" rel="noreferrer"><ExternalLink size={14} aria-hidden="true" />{L('一对一找客服 @ownlinekefubot', 'Message @ownlinekefubot directly')}</a>
+            {tg.botUrl && <a className="ol-btn ol-btn-primary ol-btn-md" href={tg.botUrl} target="_blank" rel="noopener noreferrer" onClick={() => track('cta_click', { button: 'telegram', position: 'support' })}><Send size={15} aria-hidden="true" />{L('官方自助 Bot：查号段 / 联系人工', 'Official bot: stock & support')}</a>}
+            {tg.supportUrl && <a className="ol-btn ol-btn-ghost ol-btn-sm" href={tg.supportUrl} target="_blank" rel="noopener noreferrer" onClick={() => track('cta_click', { button: 'telegram', position: 'support' })}><ExternalLink size={14} aria-hidden="true" />{L('Telegram 在线客服', 'Telegram support')}</a>}
+            {tg.channelUrl && <a className="ol-btn ol-btn-ghost ol-btn-sm" href={tg.channelUrl} target="_blank" rel="noopener noreferrer" onClick={() => track('cta_click', { button: 'telegram', position: 'support' })}><ExternalLink size={14} aria-hidden="true" />{L('Telegram 官方频道', 'Telegram channel')}</a>}
+            <a className="ol-btn ol-btn-ghost ol-btn-sm" href={SUPPORT.telegramGroup} target="_blank" rel="noopener noreferrer"><Send size={15} aria-hidden="true" />{L('打开 Telegram 加群', 'Join on Telegram')}</a>
+            <a className="ol-btn ol-btn-ghost ol-btn-sm" href={tg.supportUrl || SUPPORT.telegramBot} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} aria-hidden="true" />{L('一对一找客服', 'Message support directly')}</a>
           </div>
         </div>
       </Panel>
@@ -56,6 +69,12 @@ export function SupportPage({ user }: { user: User }) {
         <li><MessageCircle size={14} aria-hidden="true" />{L('账号编号', 'Account ID')} {uid ? <button type="button" className="ob-support-uid" onClick={() => copy(uid)}>{uid}{done === uid ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}</button> : null}</li>
         <li><MessageCircle size={14} aria-hidden="true" />{L('号码尾号或订单号（在「订单」页可复制）', 'The number\'s last digits or the order number (copy it from Orders)')}</li>
         <li><MessageCircle size={14} aria-hidden="true" />{L('哪个平台收不到码、大概什么时间发的', 'Which platform didn\'t deliver and roughly when it was sent')}</li>
+      </ul>
+    </Panel>
+    <Panel title={L('跨产品升级与人工冷迁移说明（OwnLine → NoonPing）', 'Cross-Product Upgrade & Manual Cold-Migration (OwnLine → NoonPing)')}>
+      <ul className="ob-support-tips">
+        <li><MessageCircle size={14} aria-hidden="true" />{L('常规升级：OwnLine 与 NoonPing 为独立官方站，不做跨库余额或短信迁移；建议前往 NoonPing 官方站选新号，并按活动规则单次核销目标站服务抵扣券。', 'Standard upgrade: OwnLine and NoonPing run independently with no cross-DB balance or SMS transfer. Pick a new line on NoonPing and redeem any eligible target-site service voucher.')}</li>
+        <li><MessageCircle size={14} aria-hidden="true" />{L('特殊保号冷迁移工单：如确需核查原号码冷迁移至双向服务的可行性，请发邮件至官方客服邮箱并注明【冷迁移咨询】、账号编号、目标号码尾号与业务用途，客服将逐单核实上游条件并反馈。', 'Manual cold-migration inquiry: For special keep-number needs, email support with subject [Cold Migration], your Account ID, last 4 digits of the number, and intended use for manual upstream eligibility review.')}</li>
       </ul>
     </Panel>
   </>;

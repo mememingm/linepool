@@ -57,7 +57,7 @@ export default function StatusPage() {
               : L('正在读取实时状态…', 'Loading live telemetry…')}
           </p>
           <h1>{L('线路运行动态', 'Live line status')}</h1>
-          <p>{L('来自 OwnLine 美国实体手机卡通道的实时短信送达统计（只收不发）。为保护用户隐私，所有展示记录均隐去后 7 位号码、安全码数字与短信正文。', 'Real-time SMS reception metrics from OwnLine US SIM channels (receive-only). All feed rows mask the last 7 digits, code digits and message text.')}</p>
+          <p>{L('OwnLine 美区云端工作号码通道的登录态服务健康统计。为保护客户隐私，所有展示记录均隐去后 7 位号码与消息正文。', 'Authenticated health metrics for OwnLine US cloud workspace channels. All rows mask the last 7 digits and message text.')}</p>
         </div>
         <div className="ol-row">
           <button type="button" className="ol-btn ol-btn-ghost ol-btn-sm" disabled={load.loading} onClick={load.reload}>
@@ -104,10 +104,10 @@ export default function StatusPage() {
               {data.recent.length ? <ol className="ol-status-feed">
                 {data.recent.map(item => <li key={item.id}>
                   <span className="ol-status-time ol-mono">{clockHms(item.receivedAt)}</span>
-                  <span className="ol-status-svc">{item.service ?? L('短信验证码', 'Verification SMS')}</span>
+                  <span className="ol-status-svc">{item.service ?? L('业务通知短信', 'Business SMS')}</span>
                   <span className="ol-status-num ol-mono">+1 ({item.area}) •••-••••</span>
                   <span className="ol-status-tag" data-code={item.hasCode || undefined}>
-                    {item.hasCode ? L('验证码已送达', 'Code delivered') : L('短信已送达', 'SMS received')}
+                    {item.hasCode ? L('通知已送达', 'Alert delivered') : L('短信已送达', 'SMS received')}
                   </span>
                   <span className="ol-status-ago">{relativeTime(item.receivedAt, now)}</span>
                 </li>)}

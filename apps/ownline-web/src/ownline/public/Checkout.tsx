@@ -150,7 +150,7 @@ function CheckoutForNumber({ numberId }: { numberId: string }) {
   const lockSpan = useInitialSpan(hold.status === 'held' ? hold.hold.expiresAt : null);
   return <PublicLayout active="buy"><main className="ol-main ol-narrow">
     <Steps current={hold.status === 'held' ? 2 : 1} />
-    <div className="ol-page-head"><div><h1>{L('确认订单', 'Confirm order')}</h1><p>{L('选择时长，确认后用余额支付。', 'Choose a duration, then pay from your balance.')}</p></div><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('← 换个号码', '← Pick another number')}</a></div>
+    <div className="ol-page-head"><div><h1>{L('确认订阅订单', 'Confirm subscription order')}</h1><p>{L('选择订阅周期，完成后立即开通您的美区云端工作号码与消息收件箱。', 'Choose a subscription term to activate your dedicated US cloud number and inbox right away.')}</p></div><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/buy">{L('← 换个号码', '← Pick another number')}</a></div>
     {repicking ? <Loading /> : offer.error && !offer.loading && session.status !== 'loading' && offer.error instanceof OwnlineApiError && offer.error.code === 'NUMBER_NOT_FOUND' ? <Card title={L('这个号码已经被买走或下架了', 'This number has been taken or removed')}>
       <p className="ol-muted">{L('号码列表每次打开都会刷新，回去挑一个还能选的号码吧。', 'The list refreshes every time you open it — go back and pick one that\'s still available.')}</p>
       <div className="ol-row" style={{ marginTop: 14 }}><a className="ol-btn ol-btn-primary ol-btn-sm" href="/buy">{L('重新选号', 'Pick again')}</a><a className="ol-btn ol-btn-quiet ol-btn-sm" href="/">{L('返回首页', 'Back to home')}</a></div>
@@ -202,7 +202,7 @@ function CheckoutForNumber({ numberId }: { numberId: string }) {
             {hold.status === 'error' && <ErrorBox error={hold.error} onRetry={() => void lock()} />}
             {hold.status === 'expired' && <>
               <Notice tone="warn">{L('锁定已超时，号码已释放。', 'Your hold expired and the number was released.')}<Button size="sm" variant="ghost" onClick={() => void lock()} style={{ marginLeft: 8 }}>{L('重新锁定', 'Hold again')}</Button></Notice>
-              {!isShop && <Button size="sm" variant="ghost" onClick={() => setTopUp(true)}>{L('充值或查看充值状态', 'Top up or check payment')}</Button>}
+              {!isShop && <Button size="sm" variant="ghost" onClick={() => setTopUp(true)}>{L('前往在线付款或查询订单', 'Pay online or check order status')}</Button>}
             </>}
             {hold.status === 'held' && <>
               <div className="ol-lock-panel" role="status">
@@ -214,15 +214,15 @@ function CheckoutForNumber({ numberId }: { numberId: string }) {
                 <dt>{L('号码', 'Number')}</dt><dd className="ol-mono">{formatPhone(hold.hold.number)}</dd>
                 <dt>{L('时长', 'Duration')}</dt><dd>{selected?.days} {L('天', 'days')}{selected?.addDays ? L(`（剩余 ${selected.firstDays} + 加购 ${selected.addDays}）`, ` (${selected.firstDays} left + ${selected.addDays} added)`) : ''}</dd>
                 <dt>{L('锁号 10 分钟', '10-minute hold')}</dt><dd>{L('免费', 'Free')}</dd>
-                <dt>{L('当前余额', 'Balance')}</dt><dd className="ol-mono">{usd(session.user.pointsBalance)}</dd>
-                {selected && session.user.pointsBalance >= selected.points && <><dt>{L('付款后余额', 'Balance after')}</dt><dd className="ol-mono">{usd(session.user.pointsBalance - selected.points)}</dd></>}
+                <dt>{L('待结算金额', 'Available plan credit')}</dt><dd className="ol-mono">{usd(session.user.pointsBalance)}</dd>
+                {selected && session.user.pointsBalance >= selected.points && <><dt>{L('扣减后剩余', 'Remaining after order')}</dt><dd className="ol-mono">{usd(session.user.pointsBalance - selected.points)}</dd></>}
               </dl>
-              <div className="ol-total"><span>{L('应付', 'Total')}</span><b>{selected ? usd(selected.points) : '—'}<small className="ol-total-unit">USD</small></b></div>
-              {shortfall > 0 ? <div style={{ marginTop: 12 }}><Notice tone="bad">{L('余额不足：还差', 'Not enough balance: short by')} {usd(shortfall)}{L('。', '. ')}{isShop && L('余额由店主发放，请联系店主充值；付款由店主在站外处理。', 'The shop owner tops up your balance — contact the owner; payment is handled off-site.')}</Notice></div>
+              <div className="ol-total"><span>{L('应付套餐总额', 'Plan total')}</span><b>{selected ? usd(selected.points) : '—'}<small className="ol-total-unit">USD</small></b></div>
+              {shortfall > 0 ? <div style={{ marginTop: 12 }}><Notice tone="bad">{L('尚需在线支付', 'Amount due')}: {usd(shortfall)} USD{L('。', '. ')}{isShop ? L('本店不在线收款，请联系店主处理结算。', 'Payment for this storefront is handled off-site by the store owner.') : L('支持在线安全支付，企业或老客户亦可发送邮件至 support@getownline.com 申请人工/银行转账续费。', 'Pay via secure online checkout, or email support@getownline.com for manual invoice/bank transfer renewal.')}</Notice></div>
                 : payError && !(payError instanceof OwnlineApiError && payError.code === 'INSUFFICIENT_POINTS') ? <div style={{ marginTop: 12 }}><Notice tone="bad">{errorText(payError)}</Notice></div> : null}
               <div className="ol-row" style={{ marginTop: 16 }}>{shortfall > 0 && !isShop
-                ? <Button size="lg" disabled={!selected} onClick={() => setTopUp(true)}>{L(`去充值（还差 ${usd(shortfall)}）`, `Top up (${usd(shortfall)} short)`)}</Button>
-                : <Button size="lg" disabled={paying || !selected || shortfall > 0} onClick={pay}>{paying ? L('正在支付…', 'Paying…') : L(`支付 ${selected ? usd(selected.points) : ''}`, `Pay ${selected ? usd(selected.points) : ''}`)}</Button>}</div>
+                ? <Button size="lg" disabled={!selected} onClick={() => setTopUp(true)}>{L(`在线支付 ${usd(shortfall)} USD`, `Pay ${usd(shortfall)} USD online`)}</Button>
+                : <Button size="lg" disabled={paying || !selected || shortfall > 0} onClick={pay}>{paying ? L('正在支付…', 'Paying…') : L(`确认开通 ${selected ? usd(selected.points) : ''} USD`, `Confirm & pay ${selected ? usd(selected.points) : ''} USD`)}</Button>}</div>
             </>}
           </>}
         </Card>

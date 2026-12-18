@@ -78,7 +78,9 @@ export class AuthController {
   @UseGuards(SessionGuard)
   me(@Req() request: SessionRequest, @Res({ passthrough: true }) response: Response) {
     // Existing API-only sessions migrate during the shared login page's session check.
-    this.auth.setSessionCookie(request.sessionToken, request.sessionExpiresAt, response);
+    if (!request.sessionCookieRefreshed) {
+      this.auth.setSessionCookie(request.sessionToken, request.sessionExpiresAt, response);
+    }
     return { data: request.user };
   }
   @Post('logout')

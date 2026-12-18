@@ -21,7 +21,7 @@ export function AmountPicker({ rules, value, onChange, disabled, shortfall }: {
   };
 
   return <div className="ol-amt">
-    <div className="ol-choice-grid ol-amt-grid" role="group" aria-label={L('充值金额', 'Top-up amount')}>
+    <div className="ol-choice-grid ol-amt-grid" role="group" aria-label={L('结算金额', 'Payment amount')}>
       {rules.presetsMinor.map((amount, index) => <button key={amount} type="button" className="ol-choice" style={{ '--i': index } as CSSProperties}
         aria-pressed={!custom && value === amount} disabled={disabled} onClick={() => { setCustom(''); onChange(amount); }}>
         <strong>{usd(amount)}</strong>

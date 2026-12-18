@@ -7,6 +7,7 @@ import { Seal } from '../ink';
 import { Chips, Empty, PageHead, Panel, Pill, Ring, SearchField, Segmented, SkeletonRows, useAgo, type ChipItem } from '../console/kit';
 import type { BuyerCtx } from './BuyerShell';
 import { Senders } from './Overview';
+import { EcosystemGuide } from './EcosystemGuide';
 import { CodeHero, LEASE, LeaseCard, LeasePill, MessageItem, digits, last4, leaseClock, leaseKey, quotaShare, time, useCopy, useRetainedMessages, type InboxMessage, type LeaseKey } from './parts';
 import { monthlyEquivalent, savingsPercent } from '../plan-pricing';
 import { L, plural } from '../i18n';
@@ -60,6 +61,7 @@ export function NumbersPage({ leases, inbox }: BuyerCtx) {
             <li><Seal chars="收" size={30} tone="ink" /><span><b>{L('回收', 'Released')}</b>{L('过了保留期号码被回收，你租用期间的短信记录仍然保留可查。', 'After the grace period the number is released; messages from your term stay available.')}</span></li>
           </ol>
         </Panel>
+        <EcosystemGuide compact position="buyer_numbers" />
       </div>
     </div>
   </>;
@@ -349,9 +351,9 @@ function RenewModal({ lease, storageKey, balance, onClose, onDone }: { lease: Ow
           <small>{L('到期', 'Expiry')} {formatTime(option.newExpiresAt)}</small>
         </button>;
       })}</div>
-      <p className="ol-muted" style={{ fontSize: 13 }}>{L(<>续费从{lease.status === 'ACTIVE' ? '当前到期时间' : L('现在', 'Now')}开始计算。当前余额 {usd(balance)}。</>, <>The renewal starts from {lease.status === 'ACTIVE' ? 'the current expiry' : 'now'}. Balance: {usd(balance)}.</>)}</p>
+      <p className="ol-muted" style={{ fontSize: 13 }}>{L(<>续订从{lease.status === 'ACTIVE' ? '当前到期时间' : L('现在', 'Now')}开始计算。当前可用待结款项 {usd(balance)} USD。</>, <>The renewal starts from {lease.status === 'ACTIVE' ? 'the current expiry' : 'now'}. Available plan credit: {usd(balance)} USD.</>)}</p>
     </>}
-    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('余额不足。可以', 'Not enough balance. ')}<a href="/app/points">{L('去余额页充值', 'Top up on the Balance page')}</a>{L('（店铺开通收款后），或联系店主。', ' (once the shop accepts payments), or contact the shop owner.')}</> : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice> : null}
+    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('当前待结款项不足，请联系店主处理续订结算。', 'Insufficient store credit — please contact the shop owner for renewal settlement.')}</> : <>{L('待付续订差额，请先', 'Additional payment needed — ')}<a href="/app/points">{L('前往在线付款或申请人工银行转账续费', 'proceed to billing or bank transfer renewal')}</a></> : errorText(error)}</Notice> : null}
   </Modal>;
 }
 function HoldModal({ lease, onClose, onDone }: { lease: OwnlineLease; onClose: () => void; onDone: (holdUntil: string) => void }) {
@@ -383,7 +385,7 @@ function HoldModal({ lease, onClose, onDone }: { lease: OwnlineLease; onClose: (
       </button>)}</div>
       <p className="ol-muted">{L(`最多可保留 ${options.data.maxDays} 天；当前保留到 ${formatTime(lease.holdUntil)}。`, `Maximum retention is ${options.data.maxDays} days; current date is ${formatTime(lease.holdUntil)}.`)}</p>
     </>}
-    {Boolean(error) && <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('余额不足。可以', 'Not enough balance. ')}<a href="/app/points">{L('去余额页充值', 'Top up on the Balance page')}</a>{L('（店铺开通收款后），或联系店主。', ' (once the shop accepts payments), or contact the shop owner.')}</> : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice>}
+    {Boolean(error) && <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('当前待结款项不足，请联系店主处理结算。', 'Insufficient store credit — please contact the shop owner.')}</> : <>{L('待付差额，请先', 'Additional payment needed — ')}<a href="/app/points">{L('前往在线付款或申请人工银行转账', 'proceed to billing or bank transfer')}</a></> : errorText(error)}</Notice>}
   </Modal>;
 }
 
@@ -426,8 +428,8 @@ function PackModal({ leaseId, balance, onClose, onDone }: { leaseId: string; bal
     {packs.error ? <ErrorBox error={packs.error} onRetry={packs.reload} /> : !packs.data ? <Loading /> : <>
       <div className="ol-choice-grid">{list.map(pack => <button key={pack.size} type="button" className="ol-choice" disabled={pack.points === null} aria-pressed={chosen?.size === pack.size} onClick={() => setSize(pack.size)}>
         <strong>{pack.size} {L('条', 'SMS')}</strong><small className="ol-mono">{pack.points === null ? L('即将开放', 'Coming soon') : usd(pack.points)}</small></button>)}</div>
-      <p className="ol-muted" style={{ fontSize: 13 }}>{L('叠加包只用于这个号码，到账后额度累加，到期不退。当前余额', 'SMS packs apply to this number only, add to its quota, and aren\'t refunded at expiry. Balance:')} {usd(balance)}{L('。', '.')}</p>
+      <p className="ol-muted" style={{ fontSize: 13 }}>{L('叠加包仅用于该号码，到账后配额累加。当前可用待结款项', 'Message packs apply to this number only. Available plan credit:')} {usd(balance)} USD{L('。', '.')}</p>
     </>}
-    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('余额不足。可以', 'Not enough balance. ')}<a href="/app/points">{L('去余额页充值', 'Top up on the Balance page')}</a>{L('（店铺开通收款后），或联系店主。', ' (once the shop accepts payments), or contact the shop owner.')}</> : <>{L('余额不足，', 'Not enough balance. ')}<a href="/app/points">{L('去充值', 'Top up')}</a></> : errorText(error)}</Notice> : null}
+    {error ? <Notice tone="bad">{error instanceof OwnlineApiError && error.code === 'INSUFFICIENT_POINTS' ? isShop ? <>{L('当前待结款项不足，请联系店主处理结算。', 'Insufficient store credit — please contact the shop owner.')}</> : <>{L('待付差额，请先', 'Additional payment needed — ')}<a href="/app/points">{L('前往在线付款或申请人工银行转账', 'proceed to billing or bank transfer')}</a></> : errorText(error)}</Notice> : null}
   </Modal>;
 }

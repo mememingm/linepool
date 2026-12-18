@@ -242,11 +242,9 @@ export class StripeProvider implements PayssionProvider {
     const stripeMethod = input.stripePaymentMethod ?? 'card';
     const isWechat = stripeMethod === 'wechat_pay';
     const surchargeName = input.surchargeName ?? (isWechat
-      ? '微信支付通道费 / WeChat Pay processing fee'
-      : this.config.surchargeName ?? '银行卡通道费 / Card processing fee');
-    const surchargeDescription = input.surchargeDescription ?? (isWechat
-      ? 'Covers the WeChat Pay and Stripe processing fee / 覆盖微信支付与 Stripe 手续费'
-      : 'Covers the card network and Stripe processing fee / 覆盖银行卡网络与 Stripe 手续费');
+      ? '支付通道处理费 / Payment processing fee'
+      : this.config.surchargeName ?? '支付通道处理费 / Payment processing fee');
+    const surchargeDescription = input.surchargeDescription ?? 'Covers payment gateway processing fee / 覆盖在线支付通道处理费';
     const fields = formBody({
       mode: 'payment',
       client_reference_id: input.orderId,
@@ -262,7 +260,7 @@ export class StripeProvider implements PayssionProvider {
       'line_items[0][quantity]': 1,
       'line_items[0][price_data][currency]': 'usd',
       'line_items[0][price_data][unit_amount]': input.amountMinor - surcharge,
-      'line_items[0][price_data][product_data][name]': input.productName ?? this.config.productName ?? 'OwnLine one-time service order',
+      'line_items[0][price_data][product_data][name]': input.productName ?? this.config.productName ?? 'OwnLine 云通信订阅 - 30天套餐',
       ...(input.productDescription ? { 'line_items[0][price_data][product_data][description]': input.productDescription } : {}),
       // Processing surcharge on its own line, so the buyer sees what it is before paying.
       ...(surcharge > 0 ? {
