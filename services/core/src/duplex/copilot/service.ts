@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
+import { Inject, Injectable, Optional, type OnModuleDestroy } from '@nestjs/common';
 import {
   duplexCopilotBatchReplyResponseSchema,
   duplexCopilotCallBriefResponseSchema,
@@ -24,10 +24,11 @@ import { Database } from '../../database.js';
 import { Environment } from '../../environment.js';
 import { safeErrorDetails } from '../../error-summary.js';
 import { ApiFailure } from '../../http.js';
+import { DuplexAiGovernanceService } from '../ai-governance.js';
 import { includesCapability } from '../capabilities.js';
 import { DuplexOutboundService } from '../outbound.js';
 import {
-  filterThreadForCopilot, hasPromptInjection, isMultiSegmentSms, isOtpSms, isStopKeywordSms,
+  filterThreadForCopilot, hasPromptInjection, isMultiSegmentSms, isSensitiveAuthMessage, isStopKeywordSms,
   looksLikeMarketing, looksLikeSystemNotice, mergeCheckHints,
 } from './filter.js';
 import { CopilotFailure, DUPLEX_COPILOT_PROVIDER, type CopilotProvider } from './provider.js';
@@ -40,6 +41,8 @@ const PREWARM_USER_WINDOW_MS = 60_000;
 const PREWARM_USER_LIMIT = 20;
 
 type SummaryCacheEntry = {
+  userId: string;
+  leaseId: string;
   fingerprint: string;
   response: DuplexCopilotSummarizeResponse;
   expiresAt: number;
@@ -78,7 +81,28 @@ export class DuplexCopilotService implements OnModuleDestroy {
     private readonly environment: Environment,
     private readonly outbound: DuplexOutboundService,
     @Inject(DUPLEX_COPILOT_PROVIDER) private readonly provider: CopilotProvider,
-  ) {}
+    @Optional() private readonly aiGovernance?: DuplexAiGovernanceService,
+  ) {
+    this.aiGovernance?.registerCacheEvictor(scope => this.evictSummaryCache(scope));
+  }
+
+  evictSummaryCache(scope: { leaseId?: string; userId?: string }) {
+    for (const [key, entry] of this.summaryCacheL1) {
+      if ((scope.leaseId && entry.leaseId === scope.leaseId) || (scope.userId && entry.userId === scope.userId)) {
+        this.summaryCacheL1.delete(key);
+      }
+    }
+    for (const [key, task] of this.prewarmQueue) {
+      if ((scope.leaseId && task.leaseId === scope.leaseId) || (scope.userId && task.userId === scope.userId)) {
+        this.prewarmQueue.delete(key);
+      }
+    }
+    for (const [key, task] of this.prewarmDirty) {
+      if ((scope.leaseId && task.leaseId === scope.leaseId) || (scope.userId && task.userId === scope.userId)) {
+        this.prewarmDirty.delete(key);
+      }
+    }
+  }
 
   onModuleDestroy() {
     this.shuttingDown = true;
@@ -121,13 +145,15 @@ export class DuplexCopilotService implements OnModuleDestroy {
     return entry.response;
   }
 
-  private setL1Summary(key: string, fingerprint: string, response: DuplexCopilotSummarizeResponse) {
+  private setL1Summary(key: string, userId: string, leaseId: string, fingerprint: string, response: DuplexCopilotSummarizeResponse) {
     this.summaryCacheL1.delete(key);
     if (this.summaryCacheL1.size >= SUMMARY_CACHE_L1_MAX) {
       const oldestKey = this.summaryCacheL1.keys().next().value;
       if (oldestKey !== undefined) this.summaryCacheL1.delete(oldestKey);
     }
     this.summaryCacheL1.set(key, {
+      userId,
+      leaseId,
       fingerprint,
       response,
       expiresAt: Date.now() + SUMMARY_CACHE_L1_TTL_MS,
@@ -184,8 +210,8 @@ export class DuplexCopilotService implements OnModuleDestroy {
     if (this.environment.siteId !== 'duplex' || this.shuttingDown || !input.userOptedIn) return;
     const peer = input.peer.trim();
     if (!input.userId || !input.leaseId || !peer || peer.length > 40) return;
-    // L0 fast-path: pure verification code SMS never needs background LLM pre-warming.
-    if (input.body && isOtpSms(input.body)) return;
+    // L0 fast-path: pure verification code / sensitive auth SMS never needs background LLM pre-warming.
+    if (input.body && isSensitiveAuthMessage(peer, input.body)) return;
 
     // Per-user sliding window guard to prevent spam bursts from exhausting LLM quota.
     const now = Date.now();
@@ -252,6 +278,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
   private async runPrewarmTask(key: string, task: InboundPrewarmTask): Promise<void> {
     try {
       if (!await this.copilotEnabled()) return;
+      if (this.aiGovernance && !await this.aiGovernance.isInboundPrewarmAllowed(task.userId, task.leaseId)) return;
       await this.summarize(task.userId, task.leaseId, task.peer, {});
     } catch (error) {
       console.warn('Duplex copilot inbound prewarm skipped/failed', {
@@ -291,7 +318,11 @@ export class DuplexCopilotService implements OnModuleDestroy {
       [leaseId, userId],
     );
     if (!lease) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
-    return lease;
+    if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'Lease is not active');
+    const authz = this.aiGovernance
+      ? await this.aiGovernance.assertCopilotAllowed(userId, leaseId)
+      : { teamId: null, remainingBudget: Number.MAX_SAFE_INTEGER };
+    return { ...lease, teamId: authz.teamId, remainingBudget: authz.remainingBudget };
   }
 
   private translateError(error: unknown): never {
@@ -312,11 +343,12 @@ export class DuplexCopilotService implements OnModuleDestroy {
     this.requireSite();
     await this.requireCopilotEnabled();
     const startedAt = Date.now();
-    await this.verifyAccountAndLease(userId, leaseId);
+    const lease = await this.verifyAccountAndLease(userId, leaseId);
     const thread = await this.outbound.thread(userId, leaseId, peer);
     const filtered = filterThreadForCopilot(thread.items, {
       messageIds: input.messageIds,
       maxMessages: 15,
+      peer: thread.peer,
     });
 
     // L0 short-circuit: OTP-only threads NEVER invoke the LLM.
@@ -385,7 +417,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
       }
       const dbHit = await this.readDbSummaryCache(leaseId, thread.peer, fingerprint);
       if (dbHit) {
-        this.setL1Summary(cacheKey, fingerprint, dbHit);
+        this.setL1Summary(cacheKey, userId, leaseId, fingerprint, dbHit);
         return { ...dbHit, latencyMs: Math.max(0, Date.now() - startedAt) };
       }
     }
@@ -418,7 +450,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
         && category !== 'MARKETING';
       const suggestedReplies = allowSuggestions
         ? result.output.suggestedReplies
-            .filter(item => !isOtpSms(item.draftEn) && !isOtpSms(item.backTranslationZh))
+            .filter(item => !isSensitiveAuthMessage('', item.draftEn) && !isSensitiveAuthMessage('', item.backTranslationZh))
             .slice(0, 3)
         : [];
 
@@ -434,9 +466,19 @@ export class DuplexCopilotService implements OnModuleDestroy {
         usage: result.usage,
       });
       if (useCache) {
-        this.setL1Summary(cacheKey, fingerprint, response);
+        this.setL1Summary(cacheKey, userId, leaseId, fingerprint, response);
         await this.writeDbSummaryCache(leaseId, thread.peer, fingerprint, response);
       }
+      await this.aiGovernance?.recordUsage({
+        userId,
+        teamId: lease.teamId,
+        leaseId,
+        feature: 'SUMMARIZE',
+        model: result.model,
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+        filteredSensitiveCount: filtered.filteredOtpCount,
+      });
       return response;
     };
 
@@ -476,7 +518,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
       this.outbound.thread(userId, leaseId, peer),
       this.outbound.sendEnabled(),
     ]);
-    const filtered = filterThreadForCopilot(thread.items, { maxMessages: 15 });
+    const filtered = filterThreadForCopilot(thread.items, { maxMessages: 15, peer: thread.peer });
 
     const warnings: DuplexCopilotWarning[] = [];
     if (thread.stopped === true) warnings.push('PEER_STOPPED');
@@ -505,6 +547,17 @@ export class DuplexCopilotService implements OnModuleDestroy {
         result.output.draftEn,
       ]);
 
+      await this.aiGovernance?.recordUsage({
+        userId,
+        teamId: lease.teamId,
+        leaseId,
+        feature: 'DRAFT',
+        model: result.model,
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+        filteredSensitiveCount: filtered.filteredOtpCount,
+      });
+
       return duplexCopilotDraftResponseSchema.parse({
         draftId: randomUUID(),
         draftEn: result.output.draftEn,
@@ -530,7 +583,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
     this.requireSite();
     await this.requireCopilotEnabled();
     const startedAt = Date.now();
-    await this.verifyAccountAndLease(userId, leaseId);
+    const lease = await this.verifyAccountAndLease(userId, leaseId);
 
     const inflight = this.visionInflightByUser.get(userId) ?? 0;
     if (inflight >= 2) {
@@ -604,13 +657,13 @@ export class DuplexCopilotService implements OnModuleDestroy {
       const dataBase64 = file.bytes.toString('base64');
       file = null;
 
-      // L0 OTP & prompt-injection sanitization for caption.
+      // L0 sensitive-auth (OTP/PIN/reset-link/temp-password/CVV) & prompt-injection sanitization for caption.
       const rawCaption = (target.text ?? '').trim().slice(0, 1000);
-      const captionIsOtp = rawCaption.length > 0 && isOtpSms(rawCaption);
+      const captionIsOtp = rawCaption.length > 0 && isSensitiveAuthMessage('', rawCaption);
       const safeCaption = captionIsOtp ? '' : rawCaption;
       const captionInjection = target.direction === 'IN' && rawCaption.length > 0 && hasPromptInjection(rawCaption);
 
-      const filtered = filterThreadForCopilot(thread.items, { maxMessages: 10 });
+      const filtered = filterThreadForCopilot(thread.items, { maxMessages: 10, peer: thread.peer });
       const totalFilteredOtp = filtered.filteredOtpCount + (captionIsOtp ? 1 : 0);
 
       try {
@@ -626,7 +679,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
         });
 
         const extractedText = result.output.extractedText ?? '';
-        const extractedIsOtp = extractedText.length > 0 && isOtpSms(extractedText);
+        const extractedIsOtp = extractedText.length > 0 && isSensitiveAuthMessage('', extractedText);
         const injectionDetected = filtered.promptInjectionDetected
           || captionInjection
           || (extractedText.length > 0 && hasPromptInjection(extractedText));
@@ -651,9 +704,20 @@ export class DuplexCopilotService implements OnModuleDestroy {
           && category !== 'MARKETING';
         const suggestedReplies = allowSuggestions
           ? result.output.suggestedReplies
-              .filter(item => !isOtpSms(item.draftEn) && !isOtpSms(item.backTranslationZh))
+              .filter(item => !isSensitiveAuthMessage('', item.draftEn) && !isSensitiveAuthMessage('', item.backTranslationZh))
               .slice(0, 3)
           : [];
+
+        await this.aiGovernance?.recordUsage({
+          userId,
+          teamId: lease.teamId,
+          leaseId,
+          feature: 'VISION',
+          model: result.model,
+          inputTokens: result.usage.inputTokens,
+          outputTokens: result.usage.outputTokens,
+          filteredSensitiveCount: totalFilteredOtp,
+        });
 
         return duplexCopilotVisionResponseSchema.parse({
           filteredOtpCount: totalFilteredOtp,
@@ -688,9 +752,9 @@ export class DuplexCopilotService implements OnModuleDestroy {
     this.requireSite();
     await this.requireCopilotEnabled();
     const startedAt = Date.now();
-    await this.verifyAccountAndLease(userId, leaseId);
+    const lease = await this.verifyAccountAndLease(userId, leaseId);
     const thread = await this.outbound.thread(userId, leaseId, peer);
-    const filtered = filterThreadForCopilot(thread.items, { maxMessages: 12 });
+    const filtered = filterThreadForCopilot(thread.items, { maxMessages: 12, peer: thread.peer });
     const goal = input.goalZh?.trim() ?? '';
 
     // L0 short-circuit: no usable non-OTP messages and no explicit goal -> avoid unnecessary LLM call.
@@ -764,8 +828,19 @@ export class DuplexCopilotService implements OnModuleDestroy {
 
       const allowFollowUp = thread.canReply
         && thread.stopped !== true
-        && !isOtpSms(result.output.followUpDraftEn)
-        && !isOtpSms(result.output.followUpBackZh);
+        && !isSensitiveAuthMessage('', result.output.followUpDraftEn)
+        && !isSensitiveAuthMessage('', result.output.followUpBackZh);
+
+      await this.aiGovernance?.recordUsage({
+        userId,
+        teamId: lease.teamId,
+        leaseId,
+        feature: 'CALL_BRIEF',
+        model: result.model,
+        inputTokens: result.usage.inputTokens,
+        outputTokens: result.usage.outputTokens,
+        filteredSensitiveCount: filtered.filteredOtpCount,
+      });
 
       return duplexCopilotCallBriefResponseSchema.parse({
         scenarioZh: result.output.scenarioZh,
@@ -798,7 +873,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
     this.requireSite();
     await this.requireCopilotEnabled();
     const startedAt = Date.now();
-    await this.verifyAccountAndLease(userId, leaseId);
+    const lease = await this.verifyAccountAndLease(userId, leaseId);
 
     const inflight = this.batchReplyInflightByUser.get(userId) ?? 0;
     if (inflight >= 1) {
@@ -806,7 +881,7 @@ export class DuplexCopilotService implements OnModuleDestroy {
     }
     this.batchReplyInflightByUser.set(userId, inflight + 1);
     try {
-      return await this.runBatchReply(userId, leaseId, input, startedAt);
+      return await this.runBatchReply(userId, leaseId, lease.teamId, lease.remainingBudget, input, startedAt);
     } finally {
       const next = (this.batchReplyInflightByUser.get(userId) ?? 1) - 1;
       if (next <= 0) this.batchReplyInflightByUser.delete(userId);
@@ -817,6 +892,8 @@ export class DuplexCopilotService implements OnModuleDestroy {
   private async runBatchReply(
     userId: string,
     leaseId: string,
+    teamId: string | null,
+    initialRemainingBudget: number,
     input: DuplexCopilotBatchReplyInput,
     startedAt: number,
   ): Promise<DuplexCopilotBatchReplyResponse> {
@@ -853,14 +930,16 @@ export class DuplexCopilotService implements OnModuleDestroy {
     const results = new Array<DuplexCopilotBatchReplyItem>(uniquePeers.length);
     let lastModel = 'l0-batch';
     let cursor = 0;
+    // Shared remaining quota counter across parallel workers so a 50-peer batch can NEVER overshoot monthly/team caps.
+    let remainingBudget = Math.max(0, initialRemainingBudget);
     const concurrency = Math.min(6, Math.max(1, uniquePeers.length));
 
     const runOne = async (idx: number) => {
       const peer = uniquePeers[idx]!;
       try {
         const thread = await this.outbound.thread(userId, leaseId, peer);
-        const summaryFiltered = filterThreadForCopilot(thread.items, { maxMessages: 15 });
-        const filtered = filterThreadForCopilot(thread.items, { maxMessages: 12 });
+        const summaryFiltered = filterThreadForCopilot(thread.items, { maxMessages: 15, peer: thread.peer });
+        const filtered = filterThreadForCopilot(thread.items, { maxMessages: 12, peer: thread.peer });
         const inboundMsgs = filtered.messages.filter(m => m.direction === 'IN');
         const latestIn = inboundMsgs.at(-1)?.text ?? '';
         const latestSnippet = latestIn.slice(0, 360);
@@ -939,6 +1018,18 @@ export class DuplexCopilotService implements OnModuleDestroy {
           return;
         }
 
+        // Enforce per-call quota reservation before invoking LLM so batchReply never overshoots user/team cap.
+        if (remainingBudget <= 0) {
+          results[idx] = {
+            peer: thread.peer, status: 'SKIPPED', intentBucket: triage.bucket, intentLabelZh: 'AI 额度不足',
+            latestInbound: latestSnippet,
+            summaryZh: (cachedSummaryZh || '本月个人或团队 AI 调用额度已达上限，已跳过后续生成。').slice(0, 260),
+            draftEn: '', backTranslationZh: '', recommendedSend: false, skipReason: 'AI_QUOTA_EXCEEDED',
+          };
+          return;
+        }
+        remainingBudget -= 1;
+
         const draft = await this.provider.draft({
           peer: thread.peer,
           canReply: thread.canReply,
@@ -948,6 +1039,16 @@ export class DuplexCopilotService implements OnModuleDestroy {
           messages: filtered.messages,
         });
         lastModel = draft.model;
+        await this.aiGovernance?.recordUsage({
+          userId,
+          teamId,
+          leaseId,
+          feature: 'BATCH_REPLY',
+          model: draft.model,
+          inputTokens: draft.usage.inputTokens,
+          outputTokens: draft.usage.outputTokens,
+          filteredSensitiveCount: filtered.filteredOtpCount,
+        });
         results[idx] = {
           peer: thread.peer,
           status: 'READY',

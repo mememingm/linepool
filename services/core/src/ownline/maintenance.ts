@@ -79,11 +79,34 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
         await client.query('SAVEPOINT duplex_purge_summary_cache');
         try {
           await client.query(`DELETE FROM duplex_copilot_summary_cache
-            WHERE ctid IN (SELECT ctid FROM duplex_copilot_summary_cache WHERE expires_at<=now() LIMIT 200)`);
+            WHERE ctid IN (
+              SELECT c.ctid FROM duplex_copilot_summary_cache c
+              LEFT JOIN ownline_leases l ON l.id = c.lease_id
+              WHERE c.expires_at <= now() OR l.status = 'RELEASED'
+              LIMIT 200
+            )`);
           await client.query('RELEASE SAVEPOINT duplex_purge_summary_cache');
         } catch (error) {
           await client.query('ROLLBACK TO SAVEPOINT duplex_purge_summary_cache');
           await client.query('RELEASE SAVEPOINT duplex_purge_summary_cache');
+          if ((error as { code?: string })?.code !== '42P01') throw error;
+        }
+        await client.query('SAVEPOINT duplex_purge_ai_threads');
+        try {
+          await client.query(`UPDATE duplex_autopilot_threads th
+            SET extracted_facts = '{}'::jsonb,
+                last_reply_zh = NULL,
+                last_ai_reason_zh = NULL,
+                recent_sent_shingles = '[]'::jsonb,
+                updated_at = now()
+            WHERE (th.lease_id IN (SELECT id FROM ownline_leases WHERE status = 'RELEASED')
+                   OR th.updated_at < now() - interval '30 days')
+              AND (th.extracted_facts <> '{}'::jsonb OR th.last_reply_zh IS NOT NULL
+                   OR th.last_ai_reason_zh IS NOT NULL OR th.recent_sent_shingles <> '[]'::jsonb)`);
+          await client.query('RELEASE SAVEPOINT duplex_purge_ai_threads');
+        } catch (error) {
+          await client.query('ROLLBACK TO SAVEPOINT duplex_purge_ai_threads');
+          await client.query('RELEASE SAVEPOINT duplex_purge_ai_threads');
           if ((error as { code?: string })?.code !== '42P01') throw error;
         }
       }

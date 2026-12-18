@@ -21,7 +21,7 @@ export class ApiError extends Error {
 
 const errorSchema = z.object({ error: z.object({ code: z.string(), message: z.string(), details: z.unknown().optional() }) });
 
-type Options = { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; idempotencyKey?: string; signal?: AbortSignal };
+type Options = { method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; body?: unknown; idempotencyKey?: string; signal?: AbortSignal };
 
 export function newKey(): string {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -156,6 +156,27 @@ export const api = {
 
   ...hostingApi(request),
   ...officialTeamApi(request),
+
+  // Phase 3 AI preferences & context purge (default OFF)
+  aiPreferences: (signal?: AbortSignal) => request('/duplex/ai/preferences', data(z.object({
+    siteCopilotEnabled: z.boolean(),
+    copilotEnabled: z.boolean(),
+    inboundPrewarmEnabled: z.boolean(),
+    monthlyAiCreditsCap: z.number().int().nonnegative(),
+    monthlyUsage: z.object({
+      calls: z.number().int().nonnegative(),
+      inputTokens: z.number().int().nonnegative(),
+      outputTokens: z.number().int().nonnegative(),
+      estimatedCostMicros: z.number().int().nonnegative(),
+      filteredSensitiveCount: z.number().int().nonnegative(),
+    }),
+    teamAiPolicy: z.string().nullable(),
+    teamAiAllowed: z.boolean(),
+    effectiveCopilotAllowed: z.boolean(),
+  })), { signal }).then(r => r.data),
+  updateAiPreferences: (input: { copilotEnabled: boolean; inboundPrewarmEnabled?: boolean; consentAccepted?: boolean }) =>
+    request('/duplex/ai/preferences', data(z.unknown()), { method: 'PUT', body: input }).then(r => r.data),
+  clearAiContext: () => request('/duplex/ai/clear-context', data(z.unknown()), { method: 'POST', body: {} }).then(r => r.data),
 };
 
 /** Up to five same-area alternatives carried by NUMBER_TAKEN. */
@@ -244,6 +265,9 @@ export function errorText(error: unknown): string {
     CLAIM_TOKEN_REPLAYED: L('该托管链接已被使用', 'This hosting link has already been used'),
     HOSTING_POOL_FULL: L('当前云托管槽位暂满，未消耗您的 LPA 码，请稍后再试', 'Cloud hosting slots are temporarily full. Your LPA was not consumed'),
     TEAM_MANAGED_ACCOUNT: L('团队子员工账号不可认领个人托管卡，请切换个人账号', 'Team member accounts cannot claim personal hosted SIMs'),
+    AI_NOT_ENABLED: L('AI 助手默认关闭，请先在侧栏开启并同意数据处理说明', 'AI assistant is off by default; opt in first'),
+    TEAM_AI_DISABLED: L('当前团队未开启 AI 助手权限，请联系团队管理员', 'Team AI policy is disabled by your team owner'),
+    AI_MONTHLY_QUOTA_EXCEEDED: L('本月 AI 调用额度已用完', 'Monthly AI credit quota reached'),
   };
   return messages[error.code]
     ?? (error.status >= 500 ? messages.SERVICE_UNAVAILABLE! : L(`操作没有完成，请稍后重试（${error.status}）`, `That didn’t go through, please try again (${error.status})`));

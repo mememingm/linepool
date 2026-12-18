@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { ApiFailure } from '../http.js';
 import { addBonus, bonusOf } from '../ownline/funding.js';
-import { lockPointAccount, type PointAccount } from '../points-wallet.js';
+import { compensatePoints, lockPointAccount, type PointAccount } from '../points-wallet.js';
 
 export type HostingChargeKind = 'INITIAL' | 'RENEWAL' | 'ADDON_MMS' | 'ADDON_VOICE';
 type Settlement = 'ORDER_CAPTURE' | 'ORDER_RELEASE';
@@ -138,4 +138,44 @@ export async function chargeHostingAddon(
   note?: string,
 ): Promise<void> {
   await purchase(client, claimId, userId, kind, pricePoints, currentPaidUntil.toISOString(), true, note);
+}
+
+/**
+ * Refunds ONLY the actual net captured INITIAL hosting points for a delivered claim (works even on REVIEW accounts).
+ * Restores any non-cash `hosting_bonus_points` portion back into `ownline_bonus_balances` so bonus points are NEVER laundered into cash.
+ */
+export async function refundInitialHosting(
+  client: PoolClient,
+  input: { claimId: string; userId: string; actorId: string; description: string },
+): Promise<{ refundedPoints: number; bonusRestoredPoints: number }> {
+  const { rows: [cap] } = await client.query<{ captured: number; bonus_captured: number }>(
+    `SELECT COALESCE(sum(-frozen_delta), 0)::int AS captured,
+            COALESCE(sum(COALESCE(hosting_bonus_points, 0)), 0)::int AS bonus_captured
+       FROM point_ledger
+      WHERE hosting_claim_id = $1 AND type = 'ORDER_CAPTURE'
+        AND COALESCE(hosting_charge_kind, CASE WHEN hosting_previous_paid_until IS NULL THEN 'INITIAL' ELSE 'RENEWAL' END) = 'INITIAL'`,
+    [input.claimId],
+  );
+  const refundedPoints = Math.max(0, cap?.captured ?? 0);
+  if (refundedPoints <= 0) {
+    return { refundedPoints: 0, bonusRestoredPoints: 0 };
+  }
+  const account = await lockPointAccount(client, input.userId, true);
+  const beforeAvailable = account.available_points;
+  await compensatePoints(client, account, {
+    points: refundedPoints,
+    actorId: input.actorId,
+    reason: input.description.slice(0, 500),
+    businessId: `duplex-hosting-refund:${input.claimId}`,
+    allowPinclodeAdmin: true,
+  });
+  let bonusRestoredPoints = 0;
+  // Only restore bonus if compensation actually credited balance (idempotency-safe on retries).
+  if (account.available_points > beforeAvailable) {
+    bonusRestoredPoints = Math.min(refundedPoints, Math.max(0, cap?.bonus_captured ?? 0));
+    if (bonusRestoredPoints > 0) {
+      await addBonus(client, account, bonusRestoredPoints);
+    }
+  }
+  return { refundedPoints, bonusRestoredPoints };
 }

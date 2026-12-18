@@ -12,8 +12,10 @@ import {
   type NativeCapabilityStatus,
   type NativeDataSource,
 } from './usimbox-bridge.js';
-import { reserveHosting, captureHosting, voidHosting, chargeRenewal, chargeHostingAddon } from './hosting-billing.js';
-import { Body, Controller, Get, Headers, Injectable, type OnModuleDestroy, type OnModuleInit, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { reserveHosting, captureHosting, voidHosting, chargeRenewal, chargeHostingAddon, refundInitialHosting } from './hosting-billing.js';
+import { DuplexAiGovernanceService, purgeLeaseAiContextTx } from './ai-governance.js';
+import { DuplexVoucherService, type VoucherSignals } from './vouchers.js';
+import { Body, Controller, Get, Headers, Injectable, Optional, type OnModuleDestroy, type OnModuleInit, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { SkipThrottle, Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import type { DuplexCapabilityCode } from '@linepool/contracts/ownline';
@@ -23,6 +25,7 @@ import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe, SignedWebhook } from '../http.js';
 import { lockOwnlineNumber } from '../ownline/commerce-common.js';
 import { PcHttpFailure, PcHttpProvider } from '../pc/http-provider.js';
+import { lockPointAccount } from '../points-wallet.js';
 import { normalizePhone } from '../providers/pingcode-adapter.js';
 
 const uuidPipe = new SchemaPipe(z.string().uuid());
@@ -30,12 +33,19 @@ const PERIOD_MS = 30 * 86_400_000;
 const MIN_INITIAL_NATIVE_TERM_MS = 7 * 86_400_000;
 const MAX_HOSTING_PREPAID_MS = 90 * 86_400_000;
 const tokenBodySchema = z.strictObject({ token: z.string().regex(/^[a-f0-9]{64}$/) });
-const previewBodySchema = tokenBodySchema.extend({ emailCode: z.string().regex(/^\d{6}$/) });
+const previewBodySchema = tokenBodySchema.extend({
+  emailCode: z.string().regex(/^\d{6}$/),
+  voucherCode: z.string().trim().min(6).max(32).optional(),
+});
 const confirmBodySchema = tokenBodySchema.extend({
   verificationId: z.string().uuid(),
-  pricePoints: z.number().int().positive(),
+  pricePoints: z.number().int().nonnegative(),
   acknowledgedHostingTerms: z.literal(true),
   acknowledgedDelegationTerms: z.boolean().optional(),
+  voucherCode: z.string().trim().min(6).max(32).optional(),
+});
+const adminRefundSchema = z.strictObject({
+  reason: z.string().trim().min(4).max(200),
 });
 const renewBodySchema = z.strictObject({
   pricePoints: z.number().int().positive(),
@@ -170,6 +180,10 @@ export type HostingClaimRow = {
   // Phase 2A + 2B columns
   team_id: string | null;
   batch_id: string | null;
+  // Phase 3 voucher columns
+  voucher_redemption_id?: string | null;
+  voucher_discount_points?: number;
+  net_paid_points?: number | null;
   // Joined from phone_numbers / teams
   pc_mms_supported?: boolean | null;
   pc_voice_supported?: boolean | null;
@@ -248,12 +262,19 @@ export type UsimboxClaimView = {
   teamId: string | null;
   teamName: string | null;
   batchId: string | null;
+  // Phase 3 service voucher discount accounting
+  voucherDiscountPoints: number;
+  netPaidPoints: number | null;
 };
 
 export type UsimboxClaimPreview = {
   holdDays: number;
   verificationId: string;
   pricePoints: number;
+  basePricePoints: number;
+  voucherCode: string | null;
+  voucherDiscountPoints: number;
+  netPricePoints: number;
   ownerEmailMasked: string;
   claimMode: HostingClaimMode;
   teamId: string | null;
@@ -535,6 +556,8 @@ function toView(row: ClaimRow, pricing: HostingPricing): UsimboxClaimView {
     teamId: row.team_id ?? null,
     teamName: row.team_name ?? null,
     batchId: row.batch_id ?? null,
+    voucherDiscountPoints: row.voucher_discount_points ?? 0,
+    netPaidPoints: row.net_paid_points ?? null,
   };
 }
 
@@ -547,6 +570,8 @@ export class DuplexUsimboxHostingService {
     private readonly environment: Environment,
     private readonly pcHttp: PcHttpProvider,
     private readonly email: RegistrationEmail,
+    @Optional() private readonly vouchers?: DuplexVoucherService,
+    @Optional() private readonly aiGovernance?: DuplexAiGovernanceService,
   ) { this.bridge = new UsimboxBridge(environment); }
 
   private assertEnabled(): void {
@@ -806,9 +831,9 @@ export class DuplexUsimboxHostingService {
     return this.email.send(owner.email, undefined, 'hosting', ip);
   }
 
-  async preview(userId: string, body: z.infer<typeof previewBodySchema>): Promise<UsimboxClaimPreview> {
+  async preview(userId: string, body: z.infer<typeof previewBodySchema>, signals?: VoucherSignals): Promise<UsimboxClaimPreview> {
     this.assertEnabled();
-    const pricePoints = this.quote();
+    const basePricePoints = this.quote();
     const owner = await this.owner(userId);
     const payload = await this.bridge.preview(body.token, owner.hash);
     let team: { id: string; name: string; maxNumbers: number; activeClaims: number } | null = null;
@@ -821,6 +846,16 @@ export class DuplexUsimboxHostingService {
     }
     const snap = normalizeNativeSnapshot(payload);
     requireInitialNativeTerm(payload.nativePlanExpiresAt);
+    let voucherCode: string | null = null;
+    let voucherDiscountPoints = 0;
+    let netPricePoints = basePricePoints;
+    if (body.voucherCode) {
+      if (!this.vouchers) throw new ApiFailure(503, 'VOUCHER_UNAVAILABLE', '服务抵扣券暂不可用');
+      const vq = await this.vouchers.validateForUser(userId, body.voucherCode, 'HOSTING_BASE', basePricePoints, signals);
+      voucherCode = vq.code;
+      voucherDiscountPoints = vq.discountPoints;
+      netPricePoints = vq.netPricePoints;
+    }
     const conn = await this.resolveHostingConnection();
     const slotAvailable = await this.checkSlotAvailability(conn);
     this.email.check(owner.email, body.emailCode, undefined, 'hosting');
@@ -831,7 +866,9 @@ export class DuplexUsimboxHostingService {
         target_email_hash=excluded.target_email_hash, expires_at=excluded.expires_at RETURNING id`,
     [userId, sha256Hex(body.token), owner.hash, new Date(payload.expiresAt)]);
     return {
-      verificationId: proof!.id, pricePoints, ownerEmailMasked: payload.ownerEmailMasked,
+      verificationId: proof!.id, pricePoints: netPricePoints, basePricePoints,
+      voucherCode, voucherDiscountPoints, netPricePoints,
+      ownerEmailMasked: payload.ownerEmailMasked,
       claimMode: payload.claimMode,
       teamId: team?.id ?? null,
       teamName: team?.name ?? null,
@@ -851,13 +888,13 @@ export class DuplexUsimboxHostingService {
     };
   }
 
-  async confirm(userId: string, body: z.infer<typeof confirmBodySchema>): Promise<UsimboxClaimView> {
+  async confirm(userId: string, body: z.infer<typeof confirmBodySchema>, signals?: VoucherSignals): Promise<UsimboxClaimView> {
     this.assertEnabled();
     const tokenHash = sha256Hex(body.token);
     const { rows: [prior] } = await this.db.query<ClaimRow>(
       `${CLAIM_SELECT} WHERE c.claim_token_hash=$1 AND c.user_id=$2`, [tokenHash, userId]);
     if (prior) return toView(prior, this.pricing);
-    const price = this.quote(body.pricePoints);
+    const basePrice = this.quote(body.voucherCode ? undefined : body.pricePoints);
     const owner = await this.owner(userId);
     const payload = await this.bridge.preview(body.token, owner.hash);
     if (payload.claimMode === 'THIRD_PARTY_DELEGATED' && body.acknowledgedDelegationTerms !== true) {
@@ -875,6 +912,10 @@ export class DuplexUsimboxHostingService {
       const { rows: [existing] } = await client.query<ClaimRow>(
         `${CLAIM_SELECT} WHERE c.claim_token_hash=$1 AND c.user_id=$2`, [tokenHash, userId]);
       if (existing) return existing;
+      // Canonical lock order matching failWrite/resolveAmbiguous:
+      //   users/point_accounts -> duplex_vouchers -> duplex_voucher_campaigns -> duplex_voucher_redemptions
+      // Acquiring the user's point account lock up front prevents FOR SHARE -> FOR UPDATE upgrades and AB-BA deadlocks.
+      await lockPointAccount(client, userId);
       const current = await this.owner(userId, client);
       let teamId: string | null = null;
       if (payload.claimMode === 'OFFICIAL_TEAM') {
@@ -889,6 +930,27 @@ export class DuplexUsimboxHostingService {
       [body.verificationId, userId, tokenHash, current.hash]);
       if (!proof.rowCount || current.hash !== owner.hash) throw new ApiFailure(403, 'HOSTING_VERIFICATION_REQUIRED', '请重新验证认领邮箱');
       const id = randomUUID();
+      let voucherRedemptionId: string | null = null;
+      let voucherDiscountPoints = 0;
+      let netPaidPoints = basePrice;
+      if (body.voucherCode) {
+        if (!this.vouchers) throw new ApiFailure(503, 'VOUCHER_UNAVAILABLE', '服务抵扣券暂不可用');
+        const reserved = await this.vouchers.reserveInTx(client, {
+          userId,
+          rawCode: body.voucherCode,
+          targetService: 'HOSTING_BASE',
+          businessRefType: 'HOSTING_CLAIM',
+          businessRefId: id,
+          orderPoints: basePrice,
+          signals,
+        });
+        if (body.pricePoints !== reserved.netPricePoints) {
+          throw new ApiFailure(409, 'HOSTING_PRICE_CHANGED', '抵扣后金额已更新，请刷新后重新确认');
+        }
+        voucherRedemptionId = reserved.redemptionId;
+        voucherDiscountPoints = reserved.discountPoints;
+        netPaidPoints = reserved.netPricePoints;
+      }
       const delegatedAckAt = payload.claimMode === 'THIRD_PARTY_DELEGATED' ? new Date() : null;
       const { rows: [created] } = await client.query<ClaimRow>(`INSERT INTO duplex_usimbox_hosting_claims(
         id,usimbox_order_id,line_ref,user_id,shop_id,connection_id,claim_token_hash,claim_nonce,iccid,plan_label,
@@ -896,10 +958,11 @@ export class DuplexUsimboxHostingService {
         native_line_status,native_plan_code,has_us_data_plan,has_active_us_data_addon,native_data_remaining_mb,
         native_data_source,native_mms_status,native_mms_reason,native_voice_status,native_voice_reason,
         native_sync_version,native_observed_at,native_valid_until,
-        claim_mode,owner_email_masked,delegation_notice_hours,delegation_acknowledged_at,team_id)
+        claim_mode,owner_email_masked,delegation_notice_hours,delegation_acknowledged_at,team_id,
+        voucher_redemption_id,voucher_discount_points,net_paid_points)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'SEND',30,'CONFIRMING',$11,$12,$13,
                $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-               $27,$28,$29,$30,$31)
+               $27,$28,$29,$30,$31,$32,$33,$34)
         ON CONFLICT DO NOTHING RETURNING *`, [
         id, `NP-${id}`, payload.usimboxOrderId, userId, conn.shopId,
         conn.connectionId, tokenHash, payload.nonce, payload.iccid ?? null, payload.planLabel ?? null, current.hash,
@@ -908,9 +971,12 @@ export class DuplexUsimboxHostingService {
         snap.dataSource, snap.nativeMmsStatus, snap.nativeMmsReason, snap.nativeVoiceStatus, snap.nativeVoiceReason,
         snap.version, new Date(snap.observedAt), new Date(snap.validUntil),
         payload.claimMode, payload.ownerEmailMasked, payload.delegationNoticeHours, delegatedAckAt, teamId,
+        voucherRedemptionId, voucherDiscountPoints, netPaidPoints,
       ]);
       if (!created) throw new ApiFailure(409, 'HOSTING_IN_PROGRESS', '线路已在托管或核对中');
-      await reserveHosting(client, id, userId, price);
+      if (netPaidPoints > 0) {
+        await reserveHosting(client, id, userId, netPaidPoints);
+      }
       await recordTransition(client, id, null, 'CONFIRMING', userId, `CLAIM_MODE:${payload.claimMode}`, {
         migrationType: 'USIMBOX_ONBOARD',
         teamId,
@@ -919,7 +985,7 @@ export class DuplexUsimboxHostingService {
         await client.query(`INSERT INTO duplex_official_team_audit(team_id,actor_id,action,target_type,target_id,reason,metadata)
           VALUES($1,$2,'HOSTING_CLAIM_CONFIRMED','CLAIM',$3,$4,$5::jsonb)`, [
           teamId, userId, id, 'Single eSIM team hosting confirmed',
-          JSON.stringify({ lineRef: payload.usimboxOrderId, pricePoints: price }),
+          JSON.stringify({ lineRef: payload.usimboxOrderId, pricePoints: netPaidPoints, voucherDiscountPoints }),
         ]);
       }
       const { rows: [hydrated] } = await client.query<ClaimRow>(`${CLAIM_SELECT} WHERE c.id=$1`, [id]);
@@ -955,7 +1021,10 @@ export class DuplexUsimboxHostingService {
         WHERE id=$1 AND status=$6`, [row.id, consumed, needsCallback, code,
         consumed ? '写卡未交付，需换发激活码' : '托管未完成，已撤销费用预留', row.status]);
       if (!result.rowCount) return;
-      await voidHosting(client, row.id);
+      if ((row.net_paid_points ?? this.pricing.base ?? 1) > 0) {
+        await voidHosting(client, row.id);
+      }
+      await this.vouchers?.releaseInTx(client, row.voucher_redemption_id);
       await recordTransition(client, row.id, row.status, 'FAILED', null, code, {
         migrationType: 'USIMBOX_ONBOARD',
         teamId: row.team_id,
@@ -1675,66 +1744,28 @@ export class DuplexUsimboxHostingService {
       await lockOwnlineNumber(client, row.number_id);
       const requireHoldExpired = trigger === 'HOLD_EXPIRED';
 
+      const evictedLeaseIds: string[] = [];
       if (row.team_id) {
         if (requireHoldExpired) {
           const holdEndMs = row.paid_until
             ? row.paid_until.getTime() + (row.hold_days ?? 0) * 86_400_000
             : 0;
-          if (holdEndMs > Date.now()) return row;
+          if (holdEndMs > Date.now()) return { row, evictedLeaseIds };
         }
-        await client.query(`UPDATE duplex_team_reassignments
-          SET status='CANCELLED', updated_at=now()
-          WHERE claim_id=$1 AND status='PENDING_SIP_REVOKE'`, [row.id]);
-        await client.query(`UPDATE duplex_team_handover_grants
-          SET revoked_at=now(), revoke_reason='HOSTING_RELEASED'
-          WHERE claim_id=$1 AND revoked_at IS NULL`, [row.id]);
-        const { rows: teamLeases } = await client.query<{ id: string }>(
-          `SELECT id FROM ownline_leases
-           WHERE hosting_claim_id=$1 AND official_team_id=$2 AND lease_source='TEAM_ASSIGN' AND status IN ('ACTIVE','HELD')
-           FOR UPDATE`,
-          [row.id, row.team_id],
-        );
-        for (const tl of teamLeases) {
-          await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [`duplex-send:${tl.id}`]);
-          await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=COALESCE(released_at,clock_timestamp()),
-            expires_at=LEAST(expires_at,GREATEST(started_at+interval '1 millisecond',clock_timestamp())),
-            sip_revoked_at=CASE WHEN sip_revoke_outcome='NO_VOICE_GRANTED' AND sip_revoked_at IS NOT NULL THEN clock_timestamp() ELSE NULL END,
-            sip_revoke_retry_at=now(),updated_at=now()
-            WHERE id=$1`, [tl.id]);
-          await client.query('DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()', [tl.id]);
-          await client.query(`UPDATE ownline_lease_periods p SET ends_at=GREATEST(p.starts_at+interval '1 microsecond',l.expires_at)
-            FROM ownline_leases l WHERE p.lease_id=l.id AND l.id=$1 AND p.ends_at>l.expires_at`, [tl.id]);
-          await client.query(`UPDATE duplex_batch_jobs SET status='CANCELLED',last_error='HOSTING_RELEASED',completed_at=now(),updated_at=now()
-            WHERE lease_id=$1 AND status IN ('RUNNING','PAUSED')`, [tl.id]);
-          await client.query(`UPDATE duplex_outbound_messages SET status=CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'FAILED' END,
-            error_code='HOSTING_RELEASED',claim_token=NULL,claim_deadline=NULL,updated_at=now() WHERE lease_id=$1 AND status='PENDING'`, [tl.id]);
-          await client.query(`UPDATE duplex_autopilot_tasks SET status='SKIPPED' WHERE lease_id=$1 AND status IN ('PENDING','CLAIMED')`, [tl.id]);
-          await client.query(`UPDATE duplex_autopilot_line_configs SET mode='OFF',updated_at=now() WHERE lease_id=$1`, [tl.id]);
-        }
+        const teamEvicted = await this.teardownHostedLeasesTx(client, row, 'HOSTING_RELEASED', false);
+        evictedLeaseIds.push(...teamEvicted);
         await client.query(`INSERT INTO duplex_official_team_audit(team_id,actor_id,action,target_type,target_id,reason,metadata)
           VALUES($1,$2,'HOSTING_RELEASE_REQUESTED','CLAIM',$3,$4,$5::jsonb)`, [
           row.team_id, trigger === 'OWNER_REQUEST' ? userId : null, row.id, trigger,
-          JSON.stringify({ phoneNumber: row.phone_number, terminatedLeases: teamLeases.length }),
+          JSON.stringify({ phoneNumber: row.phone_number, terminatedLeases: teamEvicted.length }),
         ]);
       } else {
-        await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [`duplex-send:${row.lease_id}`]);
-        const lease = await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=COALESCE(released_at,clock_timestamp()),
-          expires_at=LEAST(expires_at,GREATEST(started_at+interval '1 millisecond',clock_timestamp())),
-          sip_revoked_at=NULL,sip_revoke_retry_at=now(),updated_at=now()
-          WHERE id=$1 AND user_id=$2 AND number_id=$3 AND lease_source='USIMBOX_HOSTING'
-            AND (NOT $4::boolean OR hold_until<=clock_timestamp())`, [row.lease_id, userId, row.number_id, requireHoldExpired]);
-        if (!lease.rowCount) {
-          if (trigger !== 'OWNER_REQUEST') return row;
+        const singleEvicted = await this.teardownHostedLeasesTx(client, row, 'HOSTING_RELEASED', requireHoldExpired);
+        if (singleEvicted.length === 0) {
+          if (trigger !== 'OWNER_REQUEST') return { row, evictedLeaseIds };
           throw new ApiFailure(409, 'HOSTING_LEASE_CHANGED', '托管关联已变更');
         }
-        await client.query('DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()', [row.lease_id]);
-        await client.query(`UPDATE ownline_lease_periods p SET ends_at=GREATEST(p.starts_at+interval '1 microsecond',l.expires_at)
-          FROM ownline_leases l WHERE p.lease_id=l.id AND l.id=$1 AND p.ends_at>l.expires_at`, [row.lease_id]);
-        await client.query(`UPDATE duplex_batch_jobs SET status='CANCELLED',last_error='HOSTING_RELEASED',completed_at=now(),updated_at=now()
-          WHERE lease_id=$1 AND status IN ('RUNNING','PAUSED')`, [row.lease_id]);
-        await client.query(`UPDATE duplex_outbound_messages SET status=CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'FAILED' END,
-          error_code='HOSTING_RELEASED',claim_token=NULL,claim_deadline=NULL,updated_at=now() WHERE lease_id=$1 AND status='PENDING'`, [row.lease_id]);
-        await client.query(`UPDATE duplex_autopilot_tasks SET status='SKIPPED' WHERE lease_id=$1 AND status IN ('PENDING','CLAIMED')`, [row.lease_id]);
+        evictedLeaseIds.push(...singleEvicted);
       }
       await client.query(`UPDATE duplex_usimbox_hosting_claims
         SET status='RELEASE_REQUESTED',
@@ -1746,9 +1777,84 @@ export class DuplexUsimboxHostingService {
         teamId: row.team_id,
         numberId: row.number_id,
       });
-      return this.owned(userId, id, client);
+      return { row: await this.owned(userId, id, client), evictedLeaseIds };
     });
-    return toView(result, this.pricing);
+    const outRow = 'evictedLeaseIds' in result ? result.row : result;
+    const evicted = 'evictedLeaseIds' in result ? result.evictedLeaseIds : [];
+    for (const lid of evicted) {
+      this.aiGovernance?.evictCache({ leaseId: lid });
+    }
+    return toView(outRow, this.pricing);
+  }
+
+  /**
+   * Shared full lease/runtime teardown for both user/expiry `release()` and `adminRefundClaim()`.
+   * Acquires per-lease send advisory lock, truncates `ownline_lease_periods` (so re-hosting is never blocked for 30d),
+   * cancels batch/outbound/autopilot/reassignment/handover records, preserves `NO_VOICE_GRANTED`, and purges DB AI context.
+   */
+  private async teardownHostedLeasesTx(
+    client: PoolClient,
+    row: ClaimRow,
+    errorCode: string,
+    requireHoldExpired: boolean,
+  ): Promise<string[]> {
+    const evictedLeaseIds: string[] = [];
+    if (row.team_id) {
+      await client.query(`UPDATE duplex_team_reassignments
+        SET status='CANCELLED', updated_at=now()
+        WHERE claim_id=$1 AND status='PENDING_SIP_REVOKE'`, [row.id]);
+      await client.query(`UPDATE duplex_team_handover_grants
+        SET revoked_at=now(), revoke_reason=$2
+        WHERE claim_id=$1 AND revoked_at IS NULL`, [row.id, errorCode]);
+      const { rows: teamLeases } = await client.query<{ id: string }>(
+        `SELECT id FROM ownline_leases
+         WHERE hosting_claim_id=$1 AND official_team_id=$2 AND lease_source='TEAM_ASSIGN' AND status IN ('ACTIVE','HELD')
+         FOR UPDATE`,
+        [row.id, row.team_id],
+      );
+      for (const tl of teamLeases) {
+        await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [`duplex-send:${tl.id}`]);
+        await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=COALESCE(released_at,clock_timestamp()),
+          expires_at=LEAST(expires_at,GREATEST(started_at+interval '1 millisecond',clock_timestamp())),
+          sip_revoked_at=CASE WHEN sip_revoke_outcome='NO_VOICE_GRANTED' AND sip_revoked_at IS NOT NULL THEN clock_timestamp() ELSE NULL END,
+          sip_revoke_retry_at=now(),updated_at=now()
+          WHERE id=$1`, [tl.id]);
+        await client.query('DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()', [tl.id]);
+        await client.query(`UPDATE ownline_lease_periods p SET ends_at=GREATEST(p.starts_at+interval '1 microsecond',l.expires_at)
+          FROM ownline_leases l WHERE p.lease_id=l.id AND l.id=$1 AND p.ends_at>l.expires_at`, [tl.id]);
+        await client.query(`UPDATE duplex_batch_jobs SET status='CANCELLED',last_error=$2,completed_at=now(),updated_at=now()
+          WHERE lease_id=$1 AND status IN ('RUNNING','PAUSED')`, [tl.id, errorCode]);
+        await client.query(`UPDATE duplex_outbound_messages SET status=CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'FAILED' END,
+          error_code=$2,claim_token=NULL,claim_deadline=NULL,updated_at=now() WHERE lease_id=$1 AND status='PENDING'`, [tl.id, errorCode]);
+        await client.query(`UPDATE duplex_autopilot_tasks SET status='SKIPPED' WHERE lease_id=$1 AND status IN ('PENDING','CLAIMED')`, [tl.id]);
+        await client.query(`UPDATE duplex_autopilot_line_configs SET mode='OFF',updated_at=now() WHERE lease_id=$1`, [tl.id]);
+        await purgeLeaseAiContextTx(client, tl.id);
+        evictedLeaseIds.push(tl.id);
+      }
+      return evictedLeaseIds;
+    }
+    if (!row.lease_id) return evictedLeaseIds;
+    await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [`duplex-send:${row.lease_id}`]);
+    const lease = await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=COALESCE(released_at,clock_timestamp()),
+      expires_at=LEAST(expires_at,GREATEST(started_at+interval '1 millisecond',clock_timestamp())),
+      sip_revoked_at=CASE WHEN sip_revoke_outcome='NO_VOICE_GRANTED' AND sip_revoked_at IS NOT NULL THEN clock_timestamp() ELSE NULL END,
+      sip_revoke_retry_at=now(),updated_at=now()
+      WHERE id=$1 AND user_id=$2 AND number_id=$3 AND lease_source='USIMBOX_HOSTING'
+        AND status IN ('ACTIVE','HELD')
+        AND (NOT $4::boolean OR hold_until<=clock_timestamp())`, [row.lease_id, row.user_id, row.number_id, requireHoldExpired]);
+    if (!lease.rowCount) return evictedLeaseIds;
+    await client.query('DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()', [row.lease_id]);
+    await client.query(`UPDATE ownline_lease_periods p SET ends_at=GREATEST(p.starts_at+interval '1 microsecond',l.expires_at)
+      FROM ownline_leases l WHERE p.lease_id=l.id AND l.id=$1 AND p.ends_at>l.expires_at`, [row.lease_id]);
+    await client.query(`UPDATE duplex_batch_jobs SET status='CANCELLED',last_error=$2,completed_at=now(),updated_at=now()
+      WHERE lease_id=$1 AND status IN ('RUNNING','PAUSED')`, [row.lease_id, errorCode]);
+    await client.query(`UPDATE duplex_outbound_messages SET status=CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'FAILED' END,
+      error_code=$2,claim_token=NULL,claim_deadline=NULL,updated_at=now() WHERE lease_id=$1 AND status='PENDING'`, [row.lease_id, errorCode]);
+    await client.query(`UPDATE duplex_autopilot_tasks SET status='SKIPPED' WHERE lease_id=$1 AND status IN ('PENDING','CLAIMED')`, [row.lease_id]);
+    await client.query(`UPDATE duplex_autopilot_line_configs SET mode='OFF',updated_at=now() WHERE lease_id=$1`, [row.lease_id]);
+    await purgeLeaseAiContextTx(client, row.lease_id);
+    evictedLeaseIds.push(row.lease_id);
+    return evictedLeaseIds;
   }
 
   private async releaseSlot(row: ClaimRow) {
@@ -1882,7 +1988,10 @@ export class DuplexUsimboxHostingService {
             OR ($5='WRITING' AND pc_order_id IS NOT NULL))
         RETURNING *`, [id, consumed, failureCode, failureMessage, row.status]);
       if (!saved) throw new ApiFailure(409, 'HOSTING_STATE_CHANGED', '托管状态已更新');
-      await voidHosting(client, id);
+      if ((row.net_paid_points ?? this.pricing.base ?? 1) > 0) {
+        await voidHosting(client, id);
+      }
+      await this.vouchers?.releaseInTx(client, row.voucher_redemption_id);
       await recordTransition(client, id, row.status, 'FAILED', actor, `${failureCode}: ${input.reason}`, {
         teamId: row.team_id,
         numberId: row.number_id,
@@ -2110,7 +2219,10 @@ export class DuplexUsimboxHostingService {
           VALUES($1,$2,$3,30,$4,$5)`, [lease!.id, numberId, locked.user_id, start, paidUntil]);
         deliveredLeaseId = lease!.id;
       }
-      await captureHosting(client, locked.id);
+      if ((locked.net_paid_points ?? this.pricing.base ?? 1) > 0) {
+        await captureHosting(client, locked.id);
+      }
+      await this.vouchers?.consumeInTx(client, locked.voucher_redemption_id);
       await client.query(`UPDATE duplex_usimbox_hosting_claims SET status='DELIVERED',pc_external_number_id=$2,
         phone_number=$3,iccid=COALESCE($4,iccid),number_id=$5,lease_id=$6,lpa_consumed=true,delivered_at=$7,
         paid_until=$8,updated_at=now() WHERE id=$1`, [locked.id, externalNumberId, normalizedPhone, validIccid, numberId, deliveredLeaseId, start, paidUntil]);
@@ -2122,6 +2234,91 @@ export class DuplexUsimboxHostingService {
       });
       await this.refreshBatchStatus(client, locked.batch_id);
     });
+  }
+
+  /**
+   * Admin post-delivery hosting refund (T21):
+   * - Terminates hosting access & purges AI context.
+   * - Refunds ONLY the actual net_paid_points paid by the buyer (NEVER converts voucher discount to cash!).
+   * - Transitions any CONSUMED service voucher to VOIDED_REFUND so it can NEVER be re-redeemed in a loop.
+   */
+  async adminRefundClaim(actor: string, id: string, input: z.infer<typeof adminRefundSchema>) {
+    this.assertEnabled();
+    const out = await this.db.transaction(async client => {
+      const { rows: [locked] } = await client.query<ClaimRow>(
+        `${CLAIM_SELECT} WHERE c.id = $1 FOR UPDATE OF c`,
+        [id],
+      );
+      if (!locked) throw new ApiFailure(404, 'CLAIM_NOT_FOUND', '托管记录不存在');
+      if (locked.status !== 'DELIVERED' && locked.status !== 'RELEASE_REQUESTED') {
+        throw new ApiFailure(409, 'CLAIM_NOT_REFUNDABLE', '仅已交付或释放中的托管记录支持管理退款');
+      }
+      // Prevent re-entry on already-refunded claims (including $0 voucher-covered claims or repeated RELEASE_REQUESTED calls).
+      const { rowCount: alreadyRefunded } = await client.query(
+        `SELECT 1 FROM admin_audit WHERE action = 'DUPLEX_HOSTING_ADMIN_REFUND' AND target_id = $1 LIMIT 1`,
+        [id],
+      );
+      if (alreadyRefunded) {
+        throw new ApiFailure(409, 'CLAIM_ALREADY_REFUNDED', '该托管记录已完成管理退款，不可重复操作');
+      }
+
+      if (locked.number_id) {
+        await lockOwnlineNumber(client, locked.number_id);
+      }
+
+      // Refund strictly net captured points, safe on REVIEW accounts, restoring any bonus portion to ownline_bonus_balances.
+      const { refundedPoints, bonusRestoredPoints } = await refundInitialHosting(client, {
+        claimId: id,
+        userId: locked.user_id,
+        actorId: actor,
+        description: `云托管实付退款（${locked.phone_number ?? locked.line_ref}）：${input.reason}`,
+      });
+      const voucherVoid = await this.vouchers?.voidOnRefundInTx(client, locked.voucher_redemption_id);
+
+      // Full lease/period/job/outbound/handover/AI teardown matching release() so re-hosting is never blocked for 30d.
+      const evictedLeaseIds = await this.teardownHostedLeasesTx(client, locked, 'ADMIN_REFUND', false);
+      if (locked.lease_id && !evictedLeaseIds.includes(locked.lease_id)) {
+        await purgeLeaseAiContextTx(client, locked.lease_id);
+        evictedLeaseIds.push(locked.lease_id);
+      }
+
+      if (locked.status === 'DELIVERED') {
+        await client.query(
+          `UPDATE duplex_usimbox_hosting_claims
+              SET status='RELEASE_REQUESTED', mms_renew_enabled=false, voice_renew_enabled=false,
+                  next_check_at=now(), updated_at=now()
+            WHERE id=$1`,
+          [id],
+        );
+        await recordTransition(client, id, 'DELIVERED', 'RELEASE_REQUESTED', actor, `ADMIN_REFUND:${input.reason}`, {
+          migrationType: 'NOONPING_OFFBOARD',
+          teamId: locked.team_id,
+          numberId: locked.number_id,
+        });
+      }
+      await client.query(
+        `INSERT INTO admin_audit(actor_id, action, target_id, reason, before_data, after_data)
+         VALUES($1, 'DUPLEX_HOSTING_ADMIN_REFUND', $2, $3, $4::jsonb, $5::jsonb)`,
+        [
+          actor, id, input.reason,
+          JSON.stringify({ status: locked.status, voucherDiscountPoints: locked.voucher_discount_points ?? 0 }),
+          JSON.stringify({ refundedPoints, bonusRestoredPoints, voucherVoided: Boolean(voucherVoid) }),
+        ],
+      );
+      return {
+        response: {
+          claimId: id,
+          refundedPoints,
+          bonusRestoredPoints,
+          voidedVoucherDiscountPoints: voucherVoid?.discountPoints ?? locked.voucher_discount_points ?? 0,
+        },
+        evictedLeaseIds,
+      };
+    });
+    for (const lid of out.evictedLeaseIds) {
+      this.aiGovernance?.evictCache({ leaseId: lid });
+    }
+    return out.response;
   }
 
   // ---- Phase 2B: Official Team Batch Import (up to 50 cards, 15m lock, independent per-card settlement) ----
@@ -2249,6 +2446,10 @@ export class DuplexUsimboxHostingService {
       );
       if (existingBatch) return existingBatch.id;
 
+      // Canonical lock order matching failWrite/resolveAmbiguous:
+      //   users/point_accounts -> duplex_vouchers -> duplex_voucher_campaigns -> duplex_voucher_redemptions
+      // Acquiring the user's point account lock up front prevents FOR SHARE -> FOR UPDATE upgrades and AB-BA deadlocks.
+      await lockPointAccount(client, userId);
       const current = await this.owner(userId, client);
       const team = await this.verifyOfficialTeamOwner(userId, teamId, client, true, true);
       const proof = await client.query(`DELETE FROM duplex_hosting_verifications
@@ -2459,7 +2660,10 @@ export class DuplexUsimboxHostingWorker implements OnModuleInit, OnModuleDestroy
 @Controller('duplex/usimbox')
 @UseGuards(SessionGuard)
 export class DuplexUsimboxHostingController {
-  constructor(private readonly hosting: DuplexUsimboxHostingService) {}
+  constructor(
+    private readonly hosting: DuplexUsimboxHostingService,
+    @Optional() private readonly vouchers?: DuplexVoucherService,
+  ) {}
 
   @Post('claim/email-code')
   @Throttle({ default: { ttl: 60000, limit: 5 } })
@@ -2473,7 +2677,7 @@ export class DuplexUsimboxHostingController {
     @Req() req: SessionRequest,
     @Body(new SchemaPipe(previewBodySchema)) body: z.infer<typeof previewBodySchema>,
   ) {
-    return { data: await this.hosting.preview(req.user.id, body) };
+    return { data: await this.hosting.preview(req.user.id, body, this.vouchers?.signalsFromRequest(req)) };
   }
 
   @Post('claim/confirm')
@@ -2482,7 +2686,7 @@ export class DuplexUsimboxHostingController {
     @Req() req: SessionRequest,
     @Body(new SchemaPipe(confirmBodySchema)) body: z.infer<typeof confirmBodySchema>,
   ) {
-    return { data: await this.hosting.confirm(req.user.id, body) };
+    return { data: await this.hosting.confirm(req.user.id, body, this.vouchers?.signalsFromRequest(req)) };
   }
 
   @Get('claims')
@@ -2543,6 +2747,13 @@ export class DuplexUsimboxHostingController {
   async disputeFreeze(@Req() req: SessionRequest, @Param('id', uuidPipe) id: string,
     @Body(new SchemaPipe(disputeFreezeSchema)) body: z.infer<typeof disputeFreezeSchema>) {
     return { data: await this.hosting.setDisputeFreeze(req.user.id, id, body) };
+  }
+
+  @Post('claims/:id/admin-refund')
+  @UseGuards(AdminGuard)
+  async adminRefund(@Req() req: SessionRequest, @Param('id', uuidPipe) id: string,
+    @Body(new SchemaPipe(adminRefundSchema)) body: z.infer<typeof adminRefundSchema>) {
+    return { data: await this.hosting.adminRefundClaim(req.user.id, id, body) };
   }
 
   @Post('claims/:id/release')

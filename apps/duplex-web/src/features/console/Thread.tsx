@@ -54,7 +54,24 @@ function Conversations({ lease }: { lease: OwnlineLease }) {
   const [asideOpen, setAsideOpen] = useState(false);
   const [filter, setFilter] = useState('');
   const [activeHandoverId, setActiveHandoverId] = useState<string | null>(null);
+  const [aiConsentChecked, setAiConsentChecked] = useState(false);
   const client = useQueryClient();
+  const aiPrefs = useQuery({
+    queryKey: ['duplex-ai-preferences'],
+    queryFn: ({ signal }) => api.aiPreferences(signal),
+    retry: false,
+  });
+  const toggleAi = useMutation({
+    mutationFn: (enable: boolean) => api.updateAiPreferences({ copilotEnabled: enable, consentAccepted: enable }),
+    onSuccess: () => {
+      setAiConsentChecked(false);
+      void client.invalidateQueries({ queryKey: ['duplex-ai-preferences'] });
+    },
+  });
+  const clearAiCtx = useMutation({
+    mutationFn: () => api.clearAiContext(),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ['duplex-ai-preferences'] }),
+  });
   const handovers = useQuery({
     queryKey: ['lease-handovers', lease.id],
     queryFn: ({ signal }) => api.leaseHandovers(lease.id, signal),
@@ -201,6 +218,45 @@ function Conversations({ lease }: { lease: OwnlineLease }) {
                 </Button>
               </div>
             ))}
+          </div>
+        ) : null}
+        {aiPrefs.data ? (
+          <div className="dx-aside-block">
+            <Label>{L('AI 助手授权与数据边界', 'AI Assistant Consent')}</Label>
+            <span style={{ fontSize: 13 }}>
+              {aiPrefs.data.effectiveCopilotAllowed
+                ? L(`已启用（本月已用 ${aiPrefs.data.monthlyUsage.calls} / ${aiPrefs.data.monthlyAiCreditsCap} 次）`, `Enabled (${aiPrefs.data.monthlyUsage.calls} / ${aiPrefs.data.monthlyAiCreditsCap} this month)`)
+                : !aiPrefs.data.siteCopilotEnabled
+                  ? L('平台当前已暂停 AI 助手服务', 'AI assistant is currently paused platform-wide')
+                  : !aiPrefs.data.teamAiAllowed
+                    ? L('团队未开启 AI 策略（已强制关闭）', 'Disabled by team AI policy')
+                    : L('默认关闭（未开启前不向模型发送任何短信）', 'Off by default (nothing is sent to AI)')}
+            </span>
+            <span className="dx-muted" style={{ fontSize: 12 }}>
+              {L('启用后仅按需处理非验证码业务短信；验证码、密码重置与敏感鉴权由规则层本地过滤，关闭立即清理 AI 缓存与上下文。', 'Only non-auth business messages are sent on demand; OTPs and auth alerts are stripped locally. Turning off purges AI context immediately.')}
+            </span>
+            {toggleAi.isError ? <Notice role="alert">{errorText(toggleAi.error)}</Notice> : null}
+            {clearAiCtx.isError ? <Notice role="alert">{errorText(clearAiCtx.error)}</Notice> : null}
+            {aiPrefs.data.copilotEnabled ? (
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <Button variant="outline" disabled={toggleAi.isPending} onClick={() => toggleAi.mutate(false)}>
+                  {L('关闭 AI 并清理上下文', 'Disable & Purge AI')}
+                </Button>
+                <Button variant="ghost" disabled={clearAiCtx.isPending} onClick={() => clearAiCtx.mutate()}>
+                  {L('立即清理缓存', 'Clear AI cache')}
+                </Button>
+              </div>
+            ) : (aiPrefs.data.siteCopilotEnabled && aiPrefs.data.teamAiAllowed) ? (
+              <div style={{ display: 'grid', gap: 8 }}>
+                <label style={{ display: 'flex', gap: 6, alignItems: 'flex-start', fontSize: 12 }}>
+                  <input type="checkbox" checked={aiConsentChecked} onChange={e => setAiConsentChecked(e.target.checked)} />
+                  <span>{L('我同意按需将非敏感业务短信发送至 AI 辅助处理（可随时关闭并清除上下文）', 'I consent to on-demand AI processing of non-auth messages (revocable anytime)')}</span>
+                </label>
+                <Button variant="outline" disabled={!aiConsentChecked || toggleAi.isPending} onClick={() => toggleAi.mutate(true)}>
+                  {L('启用 AI 助手', 'Enable AI Assistant')}
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </aside>

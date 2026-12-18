@@ -1,4 +1,4 @@
-import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import type {
@@ -12,6 +12,7 @@ import type {
 } from '@linepool/contracts/ownline';
 import { Database } from '../../database.js';
 import { Environment } from '../../environment.js';
+import { DuplexAiGovernanceService } from '../ai-governance.js';
 import { filterThreadForCopilot } from '../copilot/filter.js';
 import { DuplexOutboundService } from '../outbound.js';
 import {
@@ -154,6 +155,7 @@ export class DuplexAutopilotWorker implements OnModuleInit, OnModuleDestroy {
     private readonly outbound: DuplexOutboundService,
     private readonly llm: AutopilotLlmRouter,
     private readonly tg: AutopilotTelegramAlerts,
+    @Optional() private readonly aiGovernance?: DuplexAiGovernanceService,
   ) {}
 
   onModuleInit() {
@@ -187,10 +189,22 @@ export class DuplexAutopilotWorker implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async siteAiEnabled(): Promise<boolean> {
+    try {
+      const { rows: [row] } = await this.db.query<{ copilot_enabled: boolean }>(
+        'SELECT copilot_enabled FROM duplex_site_settings WHERE id = 1',
+      );
+      return row?.copilot_enabled !== false;
+    } catch {
+      return true;
+    }
+  }
+
   /** Loop 1: Schedules due proactive ICEBREAK & FOLLOWUP tasks across RUNNING B2B campaigns. */
   private async feedCampaigns(): Promise<void> {
     if (this.shuttingDown || this.feeding) return;
     if (!await this.ensureSchemaReady()) return;
+    if (!await this.siteAiEnabled()) return;
     this.feeding = true;
     try {
       const now = new Date();
@@ -447,6 +461,10 @@ export class DuplexAutopilotWorker implements OnModuleInit, OnModuleDestroy {
 
   private async executeTask(task: TaskRow): Promise<void> {
     try {
+      if (!await this.siteAiEnabled()) {
+        await this.markTask(task.id, 'SKIPPED', '站点全局 AI 开关已关闭');
+        return;
+      }
       const ctx = await this.loadLineContext(task.lease_id);
       if (!ctx) {
         await this.markTask(task.id, 'SKIPPED', '托管号码配置不存在或租约已失效');
@@ -591,8 +609,12 @@ export class DuplexAutopilotWorker implements OnModuleInit, OnModuleDestroy {
         }
       }
 
-      // Filter OTPs before passing conversation context to LLM.
+      // Filter OTPs & sensitive auth messages before passing conversation context to LLM.
       const filtered = filterThreadForCopilot(threadDetail.items, { maxMessages: 10 });
+      if (task.kind === 'INBOUND_REPLY' && filtered.messages.length === 0) {
+        await this.markTask(task.id, 'SKIPPED', 'L0 拦截：会话仅含验证码或敏感鉴权短信，不触发 AI 自动回复');
+        return;
+      }
       const leadRow = task.lead_id
         ? (await this.db.query<{ lead_name: string | null; lead_note: string | null; touch_count: number }>(
           'SELECT lead_name, lead_note, touch_count FROM duplex_autopilot_leads WHERE id=$1', [task.lead_id],
@@ -709,6 +731,17 @@ export class DuplexAutopilotWorker implements OnModuleInit, OnModuleDestroy {
         await this.markTask(task.id, 'FAILED', 'LLM 未返回有效决策');
         return;
       }
+
+      await this.aiGovernance?.recordUsage({
+        userId: ctx.user_id,
+        teamId: null,
+        leaseId: task.lease_id,
+        feature: 'AUTOPILOT',
+        model: finalCall.modelUsed,
+        inputTokens: totalPromptTokens,
+        outputTokens: totalCompletionTokens,
+        filteredSensitiveCount: filtered.filteredOtpCount,
+      });
 
       const decision = finalCall.decision;
       if (decision.action === 'OPT_OUT') {
@@ -1159,6 +1192,13 @@ export async function enqueueAutopilotInboundIfArmed(
   if (!/^\+1[2-9]\d{2}[2-9]\d{6}$/.test(input.sender)) return;
   await client.query('SAVEPOINT autopilot_inbound_hook');
   try {
+    const { rows: [siteRow] } = await client.query<{ copilot_enabled: boolean }>(
+      'SELECT copilot_enabled FROM duplex_site_settings WHERE id = 1',
+    );
+    if (siteRow?.copilot_enabled === false) {
+      await client.query('RELEASE SAVEPOINT autopilot_inbound_hook');
+      return;
+    }
     const { rows: [line] } = await client.query<{
       agent_id: string;
       playbook_id: string | null;

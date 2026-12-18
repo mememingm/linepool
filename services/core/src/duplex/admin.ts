@@ -63,6 +63,20 @@ const connectionPurposeInputSchema = z.strictObject({
   reason: z.string().trim().min(3).max(200),
 });
 
+const adminPermissionInputSchema = z.strictObject({
+  canInspectMessageBody: z.boolean(),
+  reason: z.string().trim().min(3).max(240),
+});
+
+const adminInspectMessageSchema = z.strictObject({
+  targetType: z.enum(['OUTBOUND_MESSAGE', 'INBOUND_MESSAGE']),
+  targetId: z.string().uuid(),
+  ticketRef: z.string().trim().min(4).max(80),
+  reason: z.string().trim().min(8).max(240),
+});
+
+const REDACTED_BODY_NOTICE = '[REDACTED — 需要工单授权查看正文]';
+
 export type DuplexAdminConnection = {
   id: string;
   provider: string;
@@ -235,7 +249,6 @@ export class DuplexAdminService {
         LEFT JOIN ownline_leases l ON l.id=o.lease_id
         WHERE ($1::text[] IS NULL OR o.status=ANY($1::text[]))
           AND ($2::text IS NULL OR strpos(lower(u.email),lower($2))>0 OR strpos(lower(u.display_name),lower($2))>0
-            OR strpos(lower(o.content),lower($2))>0 OR strpos(lower(COALESCE(o.mms_subject,'')),lower($2))>0
             OR o.provider_message_id=$2
             OR ($3::text IS NOT NULL AND (strpos(o.sender_number,$3)>0 OR strpos(o.recipient,$3)>0 OR u.public_no::text=$3)))
           AND ($4::timestamptz IS NULL OR o.created_at<$4 OR (o.created_at=$4 AND o.id>$5::uuid))
@@ -250,12 +263,14 @@ export class DuplexAdminService {
         return {
           id: row.id, createdAt: row.created_at.toISOString(), updatedAt: row.updated_at.toISOString(), status: row.status,
           group: groupOf(row.status), errorCode: row.error_code, attempts: row.attempts, providerMessageId: row.provider_message_id,
-          from: row.sender_number, to: row.recipient, content: row.content,
+          from: row.sender_number, to: row.recipient, content: REDACTED_BODY_NOTICE,
           messageKind,
           mediaType: row.media_type ?? null,
-          mmsSubject: row.mms_subject ?? null,
-          attachments: normalizeAttachments(row.attachments),
-          mediaUrls: normalizeUrls(row.media_urls),
+          mmsSubject: row.mms_subject ? '[REDACTED]' : null,
+          // Never expose unauthenticated public MMS media URLs or attachment filenames in default metadata list;
+          // admins must use POST /duplex/admin/messages/inspect with explicit permission + ticket + audit log.
+          attachments: [],
+          mediaUrls: [],
           stopped: row.error_code === 'RECIPIENT_OPTED_OUT',
           leaseSource: row.lease_source === 'TEAM_ASSIGN'
             ? 'TEAM_ASSIGN'
@@ -502,6 +517,184 @@ export class DuplexAdminService {
     const list = await this.connections();
     return list.find(c => c.id === connectionId) ?? null;
   }
+
+  // ---- Phase 3 (T20): Explicit Admin Message-Body Inspection Authorization & Append-Only Audit ----
+
+  async getAdminPermission(adminUserId: string) {
+    this.requireSite();
+    const { rows: [row] } = await this.db.query<{
+      admin_user_id: string; can_inspect_message_body: boolean; granted_by: string | null; reason: string | null; updated_at: Date;
+    }>(
+      `SELECT admin_user_id, can_inspect_message_body, granted_by, reason, updated_at
+         FROM duplex_admin_permissions WHERE admin_user_id = $1`,
+      [adminUserId],
+    );
+    return {
+      adminUserId,
+      canInspectMessageBody: Boolean(row?.can_inspect_message_body),
+      grantedBy: row?.granted_by ?? null,
+      reason: row?.reason ?? null,
+      updatedAt: row?.updated_at?.toISOString() ?? null,
+    };
+  }
+
+  async setAdminPermission(actorAdminId: string, targetAdminId: string, input: z.infer<typeof adminPermissionInputSchema>) {
+    this.requireSite();
+    return this.db.transaction(async client => {
+      const { rows: [target] } = await client.query<{ id: string; role: string }>(
+        'SELECT id, role FROM users WHERE id = $1 FOR SHARE',
+        [targetAdminId],
+      );
+      if (!target || target.role !== 'ADMIN') {
+        throw new ApiFailure(404, 'ADMIN_USER_NOT_FOUND', '目标管理员账号不存在');
+      }
+      const { rows: [before] } = await client.query<{ can_inspect_message_body: boolean }>(
+        'SELECT can_inspect_message_body FROM duplex_admin_permissions WHERE admin_user_id = $1 FOR UPDATE',
+        [targetAdminId],
+      );
+      await client.query(
+        `INSERT INTO duplex_admin_permissions(admin_user_id, can_inspect_message_body, granted_by, reason, updated_at)
+         VALUES($1, $2, $3, $4, now())
+         ON CONFLICT(admin_user_id) DO UPDATE SET
+           can_inspect_message_body = EXCLUDED.can_inspect_message_body,
+           granted_by = EXCLUDED.granted_by,
+           reason = EXCLUDED.reason,
+           updated_at = now()`,
+        [targetAdminId, input.canInspectMessageBody, actorAdminId, input.reason],
+      );
+      await client.query(
+        `INSERT INTO admin_audit(actor_id, action, target_id, reason, before_data, after_data)
+         VALUES($1, 'DUPLEX_ADMIN_BODY_PERMISSION', $2, $3, $4::jsonb, $5::jsonb)`,
+        [
+          actorAdminId, targetAdminId, input.reason,
+          JSON.stringify({ canInspectMessageBody: Boolean(before?.can_inspect_message_body) }),
+          JSON.stringify({ canInspectMessageBody: input.canInspectMessageBody }),
+        ],
+      );
+      return { adminUserId: targetAdminId, canInspectMessageBody: input.canInspectMessageBody };
+    });
+  }
+
+  async inspectMessageBody(adminId: string, input: z.infer<typeof adminInspectMessageSchema>) {
+    this.requireSite();
+    return this.db.transaction(async client => {
+      const { rows: [perm] } = await client.query<{ can_inspect_message_body: boolean }>(
+        'SELECT can_inspect_message_body FROM duplex_admin_permissions WHERE admin_user_id = $1 FOR SHARE',
+        [adminId],
+      );
+      const authorized = Boolean(perm?.can_inspect_message_body);
+      if (!authorized) {
+        // Persist denied attempt OUTSIDE rolled-back tx so append-only audit log never loses failed access records.
+        await this.db.query(
+          `INSERT INTO duplex_admin_body_access_logs(admin_id, target_type, target_id, ticket_ref, reason, authorized)
+           VALUES($1, $2, $3, $4, $5, false)`,
+          [adminId, input.targetType, input.targetId, input.ticketRef, input.reason],
+        );
+        throw new ApiFailure(403, 'BODY_INSPECTION_NOT_AUTHORIZED', '当前管理员无短信正文排障查看权限，请先申请显式授权');
+      }
+
+      if (input.targetType === 'OUTBOUND_MESSAGE') {
+        const { rows: [msg] } = await client.query<{
+          id: string; lease_id: string | null; user_id: string; sender_number: string; recipient: string;
+          content: string; mms_subject: string | null; attachments: unknown; media_urls: unknown; status: string; created_at: Date;
+        }>(
+          `SELECT id, lease_id, user_id, sender_number, recipient, content, mms_subject, attachments, media_urls, status, created_at
+             FROM duplex_outbound_messages WHERE id = $1`,
+          [input.targetId],
+        );
+        if (!msg) throw new ApiFailure(404, 'MESSAGE_NOT_FOUND', '目标出站消息不存在');
+        await client.query(
+          `INSERT INTO duplex_admin_body_access_logs(admin_id, target_type, target_id, lease_id, subject_user_id, ticket_ref, reason, authorized)
+           VALUES($1, 'OUTBOUND_MESSAGE', $2, $3, $4, $5, $6, true)`,
+          [adminId, msg.id, msg.lease_id, msg.user_id, input.ticketRef, input.reason],
+        );
+        await client.query(
+          `INSERT INTO admin_audit(actor_id, action, target_id, reason, before_data, after_data)
+           VALUES($1, 'DUPLEX_ADMIN_INSPECT_BODY', $2, $3, '{}'::jsonb, $4::jsonb)`,
+          [adminId, msg.id, input.reason, JSON.stringify({ targetType: 'OUTBOUND_MESSAGE', ticketRef: input.ticketRef, leaseId: msg.lease_id, subjectUserId: msg.user_id })],
+        );
+        return {
+          targetType: 'OUTBOUND_MESSAGE' as const,
+          targetId: msg.id,
+          leaseId: msg.lease_id,
+          from: msg.sender_number,
+          to: msg.recipient,
+          content: msg.content,
+          mmsSubject: msg.mms_subject,
+          attachments: normalizeAttachments(msg.attachments),
+          mediaUrls: normalizeUrls(msg.media_urls),
+          status: msg.status,
+          at: msg.created_at.toISOString(),
+          ticketRef: input.ticketRef,
+        };
+      }
+
+      const { rows: [inMsg] } = await client.query<{
+        id: string; number_id: string; phone_number: string | null; sender: string; body: string; received_at: Date; lease_id: string | null; user_id: string | null;
+      }>(
+        `SELECT m.id, m.number_id, n.phone_number, m.sender, m.body, m.received_at, d.lease_id, l.user_id
+           FROM ownline_messages m
+           LEFT JOIN phone_numbers n ON n.id = m.number_id
+           LEFT JOIN ownline_message_deliveries d ON d.message_id = m.id AND d.outcome = 'DELIVERED'
+           LEFT JOIN ownline_leases l ON l.id = d.lease_id
+          WHERE m.id = $1 LIMIT 1`,
+        [input.targetId],
+      );
+      if (!inMsg) throw new ApiFailure(404, 'MESSAGE_NOT_FOUND', '目标入站消息不存在');
+      await client.query(
+        `INSERT INTO duplex_admin_body_access_logs(admin_id, target_type, target_id, lease_id, subject_user_id, ticket_ref, reason, authorized)
+         VALUES($1, 'INBOUND_MESSAGE', $2, $3, $4, $5, $6, true)`,
+        [adminId, inMsg.id, inMsg.lease_id, inMsg.user_id, input.ticketRef, input.reason],
+      );
+      await client.query(
+        `INSERT INTO admin_audit(actor_id, action, target_id, reason, before_data, after_data)
+         VALUES($1, 'DUPLEX_ADMIN_INSPECT_BODY', $2, $3, '{}'::jsonb, $4::jsonb)`,
+        [adminId, inMsg.id, input.reason, JSON.stringify({ targetType: 'INBOUND_MESSAGE', ticketRef: input.ticketRef, leaseId: inMsg.lease_id, subjectUserId: inMsg.user_id })],
+      );
+      return {
+        targetType: 'INBOUND_MESSAGE' as const,
+        targetId: inMsg.id,
+        leaseId: inMsg.lease_id,
+        from: inMsg.sender,
+        to: inMsg.phone_number ?? inMsg.number_id,
+        content: inMsg.body,
+        mmsSubject: null,
+        attachments: [],
+        mediaUrls: [],
+        status: 'DELIVERED',
+        at: inMsg.received_at.toISOString(),
+        ticketRef: input.ticketRef,
+      };
+    });
+  }
+
+  async listBodyAccessLogs() {
+    this.requireSite();
+    const { rows } = await this.db.query<{
+      id: string; admin_id: string; admin_email: string; target_type: string; target_id: string;
+      lease_id: string | null; subject_user_id: string | null; ticket_ref: string; reason: string;
+      authorized: boolean; created_at: Date;
+    }>(
+      `SELECT l.id, l.admin_id, u.email AS admin_email, l.target_type, l.target_id,
+              l.lease_id, l.subject_user_id, l.ticket_ref, l.reason, l.authorized, l.created_at
+         FROM duplex_admin_body_access_logs l
+         JOIN users u ON u.id = l.admin_id
+        ORDER BY l.created_at DESC LIMIT 200`,
+    );
+    return rows.map(r => ({
+      id: r.id,
+      adminId: r.admin_id,
+      adminEmail: r.admin_email,
+      targetType: r.target_type,
+      targetId: r.target_id,
+      leaseId: r.lease_id,
+      subjectUserId: r.subject_user_id,
+      ticketRef: r.ticket_ref,
+      reason: r.reason,
+      authorized: r.authorized,
+      createdAt: r.created_at.toISOString(),
+    }));
+  }
 }
 
 const uuid = z.string().uuid();
@@ -585,5 +778,32 @@ export class DuplexAdminController {
   async setConnectionPurpose(@Req() request: SessionRequest, @Param('id', new SchemaPipe(uuid)) id: string,
     @Body(new SchemaPipe(connectionPurposeInputSchema)) input: z.infer<typeof connectionPurposeInputSchema>) {
     return { data: await this.admin.setConnectionPurpose(request.user.id, id, input) };
+  }
+
+  @Get('permissions/:adminId')
+  async getPermission(@Param('adminId', new SchemaPipe(uuid)) adminId: string) {
+    return { data: await this.admin.getAdminPermission(adminId) };
+  }
+
+  @Put('permissions/:adminId')
+  async setPermission(
+    @Req() request: SessionRequest,
+    @Param('adminId', new SchemaPipe(uuid)) adminId: string,
+    @Body(new SchemaPipe(adminPermissionInputSchema)) input: z.infer<typeof adminPermissionInputSchema>,
+  ) {
+    return { data: await this.admin.setAdminPermission(request.user.id, adminId, input) };
+  }
+
+  @Post('messages/inspect')
+  async inspectMessage(
+    @Req() request: SessionRequest,
+    @Body(new SchemaPipe(adminInspectMessageSchema)) input: z.infer<typeof adminInspectMessageSchema>,
+  ) {
+    return { data: await this.admin.inspectMessageBody(request.user.id, input) };
+  }
+
+  @Get('body-access-logs')
+  async bodyAccessLogs() {
+    return { data: { items: await this.admin.listBodyAccessLogs() } };
   }
 }

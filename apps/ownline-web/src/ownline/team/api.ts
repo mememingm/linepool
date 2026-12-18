@@ -3,6 +3,7 @@ import { hostingClaimSchema } from '../hosting/api';
 
 const date = z.iso.datetime({ offset: true });
 const teamStatus = z.enum(['ACTIVE', 'SUSPENDED']);
+const teamAiPolicy = z.enum(['DISABLED', 'COPILOT_ONLY', 'COPILOT_AND_AUTOPILOT']);
 const memberStatus = z.enum(['ACTIVE', 'DISABLED']);
 const nativeStatus = z.enum(['SUPPORTED', 'UNSUPPORTED', 'UNKNOWN']);
 
@@ -12,6 +13,8 @@ export const officialTeamSummarySchema = z.object({
   status: teamStatus,
   maxMembers: z.number().int().nonnegative(),
   maxNumbers: z.number().int().nonnegative(),
+  aiPolicy: teamAiPolicy.default('DISABLED'),
+  aiDailyBudget: z.number().int().nonnegative().default(500),
   memberCount: z.number().int().nonnegative().default(0),
   hostedCount: z.number().int().nonnegative().default(0),
   createdAt: date,
@@ -24,6 +27,8 @@ export const officialTeamOverviewSchema = z.object({
   status: teamStatus,
   maxMembers: z.number().int().nonnegative(),
   maxNumbers: z.number().int().nonnegative(),
+  aiPolicy: teamAiPolicy.default('DISABLED'),
+  aiDailyBudget: z.number().int().nonnegative().default(500),
   walletPoints: z.number().int().nonnegative(),
   totalHosted: z.number().int().nonnegative(),
   deliveredNumbers: z.number().int().nonnegative(),
@@ -320,7 +325,7 @@ export interface OfficialTeamApi {
   officialTeams(signal?: AbortSignal): Promise<OfficialTeamSummary[]>;
   createOfficialTeam(name: string): Promise<OfficialTeamSummary>;
   officialTeamOverview(teamId: string, signal?: AbortSignal): Promise<OfficialTeamOverview>;
-  updateOfficialTeam(teamId: string, name: string): Promise<unknown>;
+  updateOfficialTeam(teamId: string, input: string | { name?: string; aiPolicy?: 'DISABLED' | 'COPILOT_ONLY' | 'COPILOT_AND_AUTOPILOT'; aiDailyBudget?: number }): Promise<unknown>;
   freezeOfficialTeam(teamId: string, reason?: string): Promise<{ id: string; status: 'ACTIVE' | 'SUSPENDED' }>;
   unfreezeOfficialTeam(teamId: string, reason?: string): Promise<{ id: string; status: 'ACTIVE' | 'SUSPENDED' }>;
   officialTeamMembers(teamId: string, signal?: AbortSignal): Promise<OfficialTeamMember[]>;
@@ -366,8 +371,11 @@ export function officialTeamApi(request: Request): OfficialTeamApi {
       request(base, data(officialTeamSummarySchema), { method: 'POST', body: { name } }).then(r => r.data),
     officialTeamOverview: (teamId, signal) =>
       request(`${t(teamId)}/overview`, data(officialTeamOverviewSchema), { signal }).then(r => r.data),
-    updateOfficialTeam: (teamId, name) =>
-      request(t(teamId), data(z.unknown()), { method: 'PATCH', body: { name } }).then(r => r.data),
+    updateOfficialTeam: (teamId, input) =>
+      request(t(teamId), data(z.unknown()), {
+        method: 'PATCH',
+        body: typeof input === 'string' ? { name: input } : input,
+      }).then(r => r.data),
     freezeOfficialTeam: (teamId, reason) =>
       request(`${t(teamId)}/freeze`, data(z.object({ id: z.string(), status: teamStatus })), { method: 'POST', body: reason ? { reason } : {} }).then(r => r.data),
     unfreezeOfficialTeam: (teamId, reason) =>

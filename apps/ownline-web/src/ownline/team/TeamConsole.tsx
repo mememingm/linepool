@@ -718,6 +718,25 @@ export function TeamConsole({
             <button type="button" className="np-host-secondary np-host-btn-sm" onClick={() => void handleCopyTeamId()}>
               {copiedId ? L('已复制 ID', 'Copied') : L('复制 Team ID', 'Copy ID')}
             </button>
+            <select
+              className="np-team-select"
+              aria-label={L('团队 AI 策略', 'Team AI policy')}
+              disabled={!!busy}
+              value={overviewQuery.data?.aiPolicy ?? activeTeam.aiPolicy ?? 'DISABLED'}
+              onChange={e => {
+                const nextPolicy = e.target.value as 'DISABLED' | 'COPILOT_ONLY' | 'COPILOT_AND_AUTOPILOT';
+                void runAction('ai-policy', async () => {
+                  await api.updateOfficialTeam(activeTeam.id, { aiPolicy: nextPolicy });
+                  return nextPolicy === 'DISABLED'
+                    ? L('已关闭团队 AI 策略并清理团队所有线路的 AI 缓存与上下文。', 'Team AI disabled and all cached AI contexts purged.')
+                    : L(`团队 AI 策略已更新为 ${nextPolicy}（员工仍需个人显式同意并受额度约束）。`, `Team AI policy updated to ${nextPolicy}.`);
+                });
+              }}
+            >
+              <option value="DISABLED">{L('AI 策略：默认关闭', 'AI Policy: Disabled (Default)')}</option>
+              <option value="COPILOT_ONLY">{L('AI 策略：仅允许辅助起草', 'AI Policy: Copilot Only')}</option>
+              <option value="COPILOT_AND_AUTOPILOT">{L('AI 策略：允许辅助与自动跟进', 'AI Policy: Copilot + Autopilot')}</option>
+            </select>
             <button
               type="button"
               className={`np-host-btn-sm ${activeTeam.status === 'ACTIVE' ? 'np-team-danger' : ''}`}

@@ -270,6 +270,27 @@ export async function runDuplexCopilotTests(db: Database, environment: Environme
       assert.equal(crossUser.status, 404);
       const body = await crossUser.json() as { error?: { code?: string } };
       assert.equal(body.error?.code, 'LEASE_NOT_FOUND');
+
+      // Phase 3: AI Copilot is OFF by default until buyer explicitly opts in.
+      const defaultOff = await ownlineFetch(
+        server.base,
+        `/duplex/leases/${leaseA.leaseId}/threads/${encodeURIComponent(humanPeer)}/copilot/summarize`,
+        server.cookies.a!,
+        origin,
+        { method: 'POST', body: {} },
+      );
+      assert.equal(defaultOff.status, 403);
+      const offBody = await defaultOff.json() as { error?: { code?: string } };
+      assert.equal(offBody.error?.code, 'AI_NOT_ENABLED');
+
+      const optIn = await ownlineFetch(
+        server.base,
+        '/duplex/ai/preferences',
+        server.cookies.a!,
+        origin,
+        { method: 'PUT', body: { copilotEnabled: true, consentAccepted: true } },
+      );
+      assert.equal(optIn.status, 200);
     });
 
     await test('DC2: L0 OTP filter blocks OTP-only thread and strips OTP from mixed thread', async () => {
@@ -382,6 +403,15 @@ export async function runDuplexCopilotTests(db: Database, environment: Environme
     });
 
     await test('DC5: timeout and upstream failure degrade cleanly to structured ApiFailure', async () => {
+      // Clear L2 summary cache written by DC2 so timeout/failure stubs actually invoke the provider.
+      const clearRes = await ownlineFetch(
+        server.base,
+        '/duplex/ai/clear-context',
+        server.cookies.a!,
+        origin,
+        { method: 'POST', body: {} },
+      );
+      assert.equal(clearRes.status, 200);
       const outbound = new DuplexOutboundService(db, environment);
 
       const timeoutService = new DuplexCopilotService(db, environment, outbound, new MockCopilotProvider({ simulateError: 'TIMEOUT' }));

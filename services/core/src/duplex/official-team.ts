@@ -13,6 +13,7 @@ import { Database } from '../database.js';
 import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { lockOwnlineNumber } from '../ownline/commerce-common.js';
+import { DuplexAiGovernanceService, purgeLeaseAiContextTx, purgeUserAiContextTx, type OfficialTeamAiPolicy } from './ai-governance.js';
 import { isSensitiveAuthMessage } from './copilot/filter.js';
 import {
   DuplexUsimboxHostingService,
@@ -35,7 +36,11 @@ const createTeamSchema = z.strictObject({
 });
 
 const updateTeamSchema = z.strictObject({
-  name: z.string().trim().min(1).max(60),
+  name: z.string().trim().min(1).max(60).optional(),
+  aiPolicy: z.enum(['DISABLED', 'COPILOT_ONLY', 'COPILOT_AND_AUTOPILOT']).optional(),
+  aiDailyBudget: z.number().int().min(10).max(100_000).optional(),
+}).refine(v => v.name !== undefined || v.aiPolicy !== undefined || v.aiDailyBudget !== undefined, {
+  message: 'At least one team field must be provided',
 });
 
 const freezeTeamSchema = z.strictObject({
@@ -142,6 +147,8 @@ type OfficialTeamRow = {
   status: 'ACTIVE' | 'SUSPENDED';
   max_members: number;
   max_numbers: number;
+  ai_policy?: OfficialTeamAiPolicy;
+  ai_daily_budget?: number;
   created_at: Date;
   updated_at: Date;
 };
@@ -201,6 +208,7 @@ export class DuplexOfficialTeamService {
     private readonly environment: Environment,
     private readonly hosting: DuplexUsimboxHostingService,
     @Optional() private readonly voice?: DuplexVoiceService,
+    @Optional() private readonly aiGovernance?: DuplexAiGovernanceService,
   ) {}
 
   private requireSite() {
@@ -335,6 +343,13 @@ export class DuplexOfficialTeamService {
         WHERE lc.lease_id=l.id AND l.official_team_id=$1`,
       [teamId],
     );
+    const { rows: teamLeases } = await client.query<{ id: string }>(
+      `SELECT id FROM ownline_leases WHERE official_team_id=$1 AND lease_source='TEAM_ASSIGN'`,
+      [teamId],
+    );
+    for (const tl of teamLeases) {
+      await purgeLeaseAiContextTx(client, tl.id);
+    }
     const stampedLeases = await client.query(
       `UPDATE ownline_leases
         SET sip_revoked_at=CASE WHEN sip_revoke_outcome='NO_VOICE_GRANTED' AND sip_revoked_at IS NOT NULL THEN sip_revoked_at ELSE NULL END,
@@ -348,6 +363,7 @@ export class DuplexOfficialTeamService {
       failedOutboundMessages: failedOutbound.rowCount ?? 0,
       skippedAutopilotTasks: skippedAi.rowCount ?? 0,
       stampedTeamLeases: stampedLeases.rowCount ?? 0,
+      evictedLeaseIds: teamLeases.map(tl => tl.id),
     };
   }
 
@@ -403,6 +419,7 @@ export class DuplexOfficialTeamService {
         WHERE target_lease_id=$1 AND revoked_at IS NULL`,
       [lease.id, errorCode],
     );
+    await purgeLeaseAiContextTx(client, lease.id);
     const { rows: [sub] } = await client.query<{ count: number }>(
       `SELECT count(*)::int AS count FROM duplex_outbound_messages WHERE lease_id=$1 AND status='SUBMITTING'`,
       [lease.id],
@@ -477,6 +494,8 @@ export class DuplexOfficialTeamService {
           status: r.status,
           maxMembers: r.max_members,
           maxNumbers: r.max_numbers,
+          aiPolicy: r.ai_policy ?? 'DISABLED',
+          aiDailyBudget: r.ai_daily_budget ?? 500,
           memberCount: r.member_count,
           hostedCount: r.hosted_count,
           createdAt: r.created_at.toISOString(),
@@ -558,6 +577,8 @@ export class DuplexOfficialTeamService {
         status: team.status,
         maxMembers: team.max_members,
         maxNumbers: team.max_numbers,
+        aiPolicy: team.ai_policy ?? 'DISABLED',
+        aiDailyBudget: team.ai_daily_budget ?? 500,
         walletPoints,
         totalHosted: cs?.total_active ?? 0,
         deliveredNumbers: delivered,
@@ -576,37 +597,73 @@ export class DuplexOfficialTeamService {
   }
 
   async updateTeam(userId: string, teamId: string, input: z.infer<typeof updateTeamSchema>) {
-    return this.db.transaction(async client => {
+    const out = await this.db.transaction(async client => {
       const { team } = await this.resolveOwnedTeam(client, userId, teamId, false, true);
+      const nextName = input.name ?? team.name;
+      const nextAiPolicy = input.aiPolicy ?? team.ai_policy ?? 'DISABLED';
+      const nextAiBudget = input.aiDailyBudget ?? team.ai_daily_budget ?? 500;
       const { rows: [updated] } = await client.query<OfficialTeamRow>(
-        'UPDATE duplex_official_teams SET name=$2, updated_at=now() WHERE id=$1 RETURNING *',
-        [team.id, input.name],
+        `UPDATE duplex_official_teams
+            SET name=$2, ai_policy=$3, ai_daily_budget=$4, updated_at=now()
+          WHERE id=$1 RETURNING *`,
+        [team.id, nextName, nextAiPolicy, nextAiBudget],
       );
-      await this.writeAudit(client, team.id, userId, 'TEAM_RENAMED', 'TEAM', team.id, null, {
-        before: team.name, after: updated!.name,
+      const evictedLeaseIds: string[] = [];
+      if (nextAiPolicy === 'DISABLED' && (team.ai_policy ?? 'DISABLED') !== 'DISABLED') {
+        const { rows: teamLeases } = await client.query<{ id: string }>(
+          `SELECT id FROM ownline_leases WHERE official_team_id=$1 AND lease_source='TEAM_ASSIGN'`,
+          [team.id],
+        );
+        for (const tl of teamLeases) {
+          await purgeLeaseAiContextTx(client, tl.id);
+          evictedLeaseIds.push(tl.id);
+        }
+      }
+      await this.writeAudit(client, team.id, userId, 'TEAM_UPDATED', 'TEAM', team.id, null, {
+        before: { name: team.name, aiPolicy: team.ai_policy ?? 'DISABLED', aiDailyBudget: team.ai_daily_budget ?? 500 },
+        after: { name: updated!.name, aiPolicy: updated!.ai_policy ?? 'DISABLED', aiDailyBudget: updated!.ai_daily_budget ?? 500 },
       });
       return {
-        id: updated!.id,
-        name: updated!.name,
-        status: updated!.status,
-        maxMembers: updated!.max_members,
-        maxNumbers: updated!.max_numbers,
-        updatedAt: updated!.updated_at.toISOString(),
+        result: {
+          id: updated!.id,
+          name: updated!.name,
+          status: updated!.status,
+          maxMembers: updated!.max_members,
+          maxNumbers: updated!.max_numbers,
+          aiPolicy: updated!.ai_policy ?? 'DISABLED',
+          aiDailyBudget: updated!.ai_daily_budget ?? 500,
+          updatedAt: updated!.updated_at.toISOString(),
+        },
+        evictedLeaseIds,
       };
     });
+    for (const lid of out.evictedLeaseIds) this.aiGovernance?.evictCache({ leaseId: lid });
+    return out.result;
   }
 
   async setTeamFreeze(userId: string, teamId: string, frozen: boolean, reason?: string) {
-    return this.db.transaction(async client => {
+    const out = await this.db.transaction(async client => {
       const { team } = await this.resolveOwnedTeam(client, userId, teamId, false, true);
       const nextStatus: 'ACTIVE' | 'SUSPENDED' = frozen ? 'SUSPENDED' : 'ACTIVE';
       await client.query('UPDATE duplex_official_teams SET status=$2, updated_at=now() WHERE id=$1', [team.id, nextStatus]);
       const runtime = frozen ? await this.freezeTeamRuntime(client, team.id) : null;
+      const evictedLeaseIds = runtime?.evictedLeaseIds ?? [];
+      const publicRuntime = runtime
+        ? {
+            revokedMemberSessions: runtime.revokedMemberSessions,
+            pausedBatchJobs: runtime.pausedBatchJobs,
+            failedOutboundMessages: runtime.failedOutboundMessages,
+            skippedAutopilotTasks: runtime.skippedAutopilotTasks,
+            stampedTeamLeases: runtime.stampedTeamLeases,
+          }
+        : null;
       await this.writeAudit(client, team.id, userId, frozen ? 'TEAM_FROZEN' : 'TEAM_UNFROZEN', 'TEAM', team.id, reason ?? null, {
-        previousStatus: team.status, nextStatus, ...(runtime ? { runtime } : {}),
+        previousStatus: team.status, nextStatus, ...(publicRuntime ? { runtime: publicRuntime } : {}),
       });
-      return { id: team.id, status: nextStatus, runtime };
+      return { result: { id: team.id, status: nextStatus, runtime: publicRuntime }, evictedLeaseIds };
     });
+    for (const lid of out.evictedLeaseIds) this.aiGovernance?.evictCache({ leaseId: lid });
+    return out.result;
   }
 
   // ---- Member Management ----
@@ -793,7 +850,7 @@ export class DuplexOfficialTeamService {
 
   async updateMember(userId: string, teamId: string, memberUserId: string, input: z.infer<typeof updateMemberSchema>) {
     const newPasswordHash = input.password ? await hash(input.password, 12) : null;
-    return this.db.transaction(async client => {
+    const out = await this.db.transaction(async client => {
       const { team } = await this.resolveOwnedTeam(client, userId, teamId, true);
       const { rows: [member] } = await client.query<{ user_id: string; member_status: 'ACTIVE' | 'DISABLED'; label: string | null }>(
         `SELECT user_id, member_status, label FROM duplex_official_team_members
@@ -802,6 +859,8 @@ export class DuplexOfficialTeamService {
       );
       if (!member) throw new ApiFailure(404, 'TEAM_MEMBER_NOT_FOUND', '团队成员不存在');
 
+      let disabledPurge = false;
+      const evictedLeaseIds: string[] = [];
       if (input.displayName !== undefined) {
         await client.query('UPDATE users SET display_name=$2 WHERE id=$1', [memberUserId, input.displayName]);
       }
@@ -816,6 +875,7 @@ export class DuplexOfficialTeamService {
         await client.query('UPDATE duplex_official_team_members SET member_status=$2, updated_at=now() WHERE user_id=$1', [memberUserId, input.status]);
         await client.query('UPDATE users SET account_status=$2 WHERE id=$1', [memberUserId, input.status]);
         if (input.status === 'DISABLED') {
+          disabledPurge = true;
           await client.query('DELETE FROM sessions WHERE user_id=$1', [memberUserId]);
           await client.query('DELETE FROM ownline_buyer_api_keys WHERE user_id=$1', [memberUserId]);
           await client.query(
@@ -849,6 +909,8 @@ export class DuplexOfficialTeamService {
               WHERE lc.lease_id=l.id AND l.user_id=$1 AND l.official_team_id=$2`,
             [memberUserId, team.id],
           );
+          // Always purge member AI caches & extracted thread context on disable regardless of revokeNumbers.
+          await purgeUserAiContextTx(client, memberUserId);
           if (input.revokeNumbers) {
             const { rows: ownedClaims } = await client.query<{ hosting_claim_id: string }>(
               `SELECT hosting_claim_id FROM ownline_leases
@@ -857,7 +919,8 @@ export class DuplexOfficialTeamService {
               [memberUserId, team.id],
             );
             if (ownedClaims.length > 0) {
-              await this.revokeTx(client, team, userId, ownedClaims.map(r => r.hosting_claim_id), 'MEMBER_DISABLED');
+              const rev = await this.revokeTx(client, team, userId, ownedClaims.map(r => r.hosting_claim_id), 'MEMBER_DISABLED');
+              evictedLeaseIds.push(...rev.evictedLeaseIds);
             }
           } else {
             await client.query(
@@ -893,17 +956,24 @@ export class DuplexOfficialTeamService {
         [memberUserId, team.id, zone],
       );
       return {
-        userId: updated!.user_id,
-        email: updated!.email,
-        displayName: updated!.display_name,
-        publicNo: `U${updated!.public_no}`,
-        label: updated!.label,
-        status: updated!.member_status,
-        assignedCount: updated!.assigned_count,
-        outboundToday: updated!.outbound_today,
-        createdAt: updated!.created_at.toISOString(),
+        result: {
+          userId: updated!.user_id,
+          email: updated!.email,
+          displayName: updated!.display_name,
+          publicNo: `U${updated!.public_no}`,
+          label: updated!.label,
+          status: updated!.member_status,
+          assignedCount: updated!.assigned_count,
+          outboundToday: updated!.outbound_today,
+          createdAt: updated!.created_at.toISOString(),
+        },
+        disabledPurge,
+        evictedLeaseIds,
       };
     });
+    if (out.disabledPurge) this.aiGovernance?.evictCache({ userId: memberUserId });
+    for (const lid of out.evictedLeaseIds) this.aiGovernance?.evictCache({ leaseId: lid });
+    return out.result;
   }
 
   // ---- Team Hosted Number Pool ----
@@ -1137,6 +1207,7 @@ export class DuplexOfficialTeamService {
     );
     const byClaimId = new Map(rows.map(r => [r.claim_id, r]));
     const skipped: Array<{ claimId: string; reason: string }> = [];
+    const evictedLeaseIds: string[] = [];
     let processed = 0;
 
     for (const claimId of uniqueClaimIds) {
@@ -1160,6 +1231,7 @@ export class DuplexOfficialTeamService {
         'NUMBER_REVOKED_BY_TEAM',
         'TEAM_REVOKED',
       );
+      evictedLeaseIds.push(target.lease_id);
       await this.writeMigration(client, {
         claimId: target.claim_id,
         actorId,
@@ -1177,18 +1249,20 @@ export class DuplexOfficialTeamService {
       });
       processed += 1;
     }
-    return { processed, skipped };
+    return { processed, skipped, evictedLeaseIds };
   }
 
   async revokeNumbers(userId: string, teamId: string, input: z.infer<typeof revokeNumbersSchema>) {
-    return this.db.transaction(async client => {
+    const out = await this.db.transaction(async client => {
       const { team } = await this.resolveOwnedTeam(client, userId, teamId, true);
       return this.revokeTx(client, team, userId, input.claimIds, input.reason);
     });
+    for (const lid of out.evictedLeaseIds) this.aiGovernance?.evictCache({ leaseId: lid });
+    return { processed: out.processed, skipped: out.skipped };
   }
 
   async reassignNumber(userId: string, teamId: string, input: z.infer<typeof reassignNumberSchema>) {
-    return this.db.transaction(async client => {
+    const out = await this.db.transaction(async client => {
       const { team } = await this.resolveOwnedTeam(client, userId, teamId, true);
       const { rows: [claim] } = await client.query<{
         id: string; number_id: string | null; shop_id: string; status: string; phone_number: string | null;
@@ -1411,6 +1485,8 @@ export class DuplexOfficialTeamService {
         handoverGrantId,
       };
     });
+    if (out.fromLeaseId) this.aiGovernance?.evictCache({ leaseId: out.fromLeaseId });
+    return out;
   }
 
   /** Completes one PENDING_SIP_REVOKE reassignment once prior employee SIP revocation & outbound isolation are confirmed. */
@@ -2041,7 +2117,7 @@ export class DuplexOfficialTeamService {
 
   async adminUpdateOfficialTeam(actorId: string, teamId: string, input: z.infer<typeof adminUpdateOfficialTeamSchema>) {
     this.requireSite();
-    return this.db.transaction(async client => {
+    const out = await this.db.transaction(async client => {
       const { rows: [before] } = await client.query<OfficialTeamRow>(
         'SELECT * FROM duplex_official_teams WHERE id=$1 FOR UPDATE',
         [teamId],
@@ -2057,8 +2133,10 @@ export class DuplexOfficialTeamService {
           WHERE id=$1 RETURNING *`,
         [teamId, nextStatus, nextName, nextMaxMembers, nextMaxNumbers],
       );
+      let evictedLeaseIds: string[] = [];
       if (nextStatus === 'SUSPENDED' && before.status !== 'SUSPENDED') {
-        await this.freezeTeamRuntime(client, teamId);
+        const runtime = await this.freezeTeamRuntime(client, teamId);
+        evictedLeaseIds = runtime.evictedLeaseIds;
       }
       await this.writeAudit(client, teamId, actorId, 'ADMIN_TEAM_UPDATED', 'TEAM', teamId, input.reason, {
         before: { status: before.status, name: before.name, maxMembers: before.max_members, maxNumbers: before.max_numbers },
@@ -2074,14 +2152,19 @@ export class DuplexOfficialTeamService {
         ],
       );
       return {
-        id: after!.id,
-        name: after!.name,
-        status: after!.status,
-        maxMembers: after!.max_members,
-        maxNumbers: after!.max_numbers,
-        updatedAt: after!.updated_at.toISOString(),
+        result: {
+          id: after!.id,
+          name: after!.name,
+          status: after!.status,
+          maxMembers: after!.max_members,
+          maxNumbers: after!.max_numbers,
+          updatedAt: after!.updated_at.toISOString(),
+        },
+        evictedLeaseIds,
       };
     });
+    for (const lid of out.evictedLeaseIds) this.aiGovernance?.evictCache({ leaseId: lid });
+    return out.result;
   }
 }
 

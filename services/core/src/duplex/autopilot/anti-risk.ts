@@ -4,7 +4,7 @@ import type {
   DuplexAutopilotRiskProfile,
   DuplexAutopilotStage,
 } from '@linepool/contracts/ownline';
-import { hasPromptInjection, isOtpSms, isStopKeywordSms } from '../copilot/filter.js';
+import { hasPromptInjection, isSensitiveAuthMessage, isStopKeywordSms } from '../copilot/filter.js';
 
 /**
  * 6-Layer Deterministic Carrier Anti-Risk Engine for NoonPing 7x24 AI Autopilot.
@@ -293,7 +293,7 @@ export function inspectInboundSafety(body: string): {
   isPromptInjection: boolean;
 } {
   return {
-    isOtp: isOtpSms(body),
+    isOtp: isSensitiveAuthMessage('', body),
     isHardOptOut: isStopKeywordSms(body) || SEMANTIC_OPT_OUT_RE.test(body),
     isHostileLegal: HOSTILE_OR_LEGAL_RE.test(body),
     isPromptInjection: hasPromptInjection(body),

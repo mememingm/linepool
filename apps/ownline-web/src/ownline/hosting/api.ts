@@ -25,6 +25,10 @@ const preview = line.extend({
   nativeVoiceReason: z.string().nullable().default(null),
   mmsPricePoints: price.nullable().default(null),
   voicePricePoints: price.nullable().default(null),
+  basePricePoints: price.optional(),
+  voucherCode: z.string().nullable().default(null),
+  voucherDiscountPoints: price.default(0),
+  netPricePoints: price.optional(),
 });
 const claim = line.extend({
   id: z.string(), status, phoneNumber: z.string().nullable(), leaseId: z.string().nullable(),
@@ -72,6 +76,8 @@ const claim = line.extend({
   teamId: z.string().nullable().default(null),
   teamName: z.string().nullable().default(null),
   batchId: z.string().nullable().default(null),
+  voucherDiscountPoints: price.default(0),
+  netPaidPoints: price.nullable().default(null),
 });
 export const hostingClaimSchema = claim;
 export type ClaimPreview = z.infer<typeof preview>;
@@ -84,7 +90,7 @@ type Request = <T extends z.ZodTypeAny>(path: string, schema: T, options: {
 
 export interface HostingApi {
   usimboxClaimEmailCode(token: string): Promise<{ sent: true }>;
-  usimboxClaimPreview(token: string, emailCode: string): Promise<ClaimPreview>;
+  usimboxClaimPreview(token: string, emailCode: string, voucherCode?: string): Promise<ClaimPreview>;
   usimboxClaimConfirm(token: string, quote: ClaimPreview, acknowledgedDelegationTerms?: boolean): Promise<ClaimView>;
   usimboxClaims(signal?: AbortSignal): Promise<ClaimView[]>;
   usimboxClaimDetail(id: string, signal?: AbortSignal): Promise<ClaimView>;
@@ -109,10 +115,10 @@ export function hostingApi(request: Request): HostingApi {
     usimboxClaimEmailCode: (token: string) => request(`${base}/claim/email-code`, data(z.object({ sent: z.literal(true) })), {
       method: 'POST', body: { token },
     }).then(r => r.data),
-    usimboxClaimPreview: (token: string, emailCode: string) => request(`${base}/claim/preview`, data(preview), {
-      method: 'POST', body: { token, emailCode },
+    usimboxClaimPreview: (token: string, emailCode: string, voucherCode?: string) => request(`${base}/claim/preview`, data(preview), {
+      method: 'POST', body: { token, emailCode, ...(voucherCode?.trim() ? { voucherCode: voucherCode.trim().toUpperCase() } : {}) },
     }).then(r => r.data),
-    usimboxClaimConfirm: (token: string, { verificationId, pricePoints }: ClaimPreview, acknowledgedDelegationTerms?: boolean) =>
+    usimboxClaimConfirm: (token: string, { verificationId, pricePoints, voucherCode }: ClaimPreview, acknowledgedDelegationTerms?: boolean) =>
       request(`${base}/claim/confirm`, data(claim), {
         method: 'POST',
         body: {
@@ -120,6 +126,7 @@ export function hostingApi(request: Request): HostingApi {
           verificationId,
           acknowledgedHostingTerms: true,
           pricePoints,
+          ...(voucherCode ? { voucherCode } : {}),
           ...(acknowledgedDelegationTerms ? { acknowledgedDelegationTerms: true } : {}),
         },
       }).then(r => r.data),

@@ -127,14 +127,14 @@ export type ThreadFilterResult = {
  */
 export function filterThreadForCopilot(
   items: readonly DuplexThreadItem[],
-  options: { messageIds?: readonly string[]; maxMessages?: number } = {},
+  options: { messageIds?: readonly string[]; maxMessages?: number; peer?: string } = {},
 ): ThreadFilterResult {
   const maxMessages = options.maxMessages ?? 15;
   const maxMessageChars = 1000;
   const maxTotalChars = 6000;
   const idFilter = options.messageIds ? new Set(options.messageIds) : null;
 
-  // Consider explicit selection or the latest 40 items so OTP stripping covers recent bursts.
+  // Consider explicit selection or the latest 40 items so OTP / sensitive auth stripping covers recent bursts.
   const candidates = idFilter
     ? items.filter(item => idFilter.has(item.id))
     : items.slice(-40);
@@ -147,7 +147,9 @@ export function filterThreadForCopilot(
     const rawText = item.text.trim();
     if (!rawText) continue;
     inspectedCount += 1;
-    if (isOtpSms(rawText)) {
+    // Content-only sensitive auth check ('' sender) so legitimate short-code notices (e.g. USPS 72727) are preserved
+    // while OTPs, PINs, temporary passwords, password-reset URLs, CVV/SSN and login alerts are always stripped.
+    if (isSensitiveAuthMessage('', rawText)) {
       filteredOtpCount += 1;
       continue;
     }

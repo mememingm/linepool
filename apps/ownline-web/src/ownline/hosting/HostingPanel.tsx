@@ -164,6 +164,9 @@ function message(error: unknown, L: Translate) {
     case 'HOSTING_CHANNEL_REFRESHING': return L('云托管通道正在刷新凭证，请 10 秒后重试。', 'The hosting channel is refreshing credentials. Try again in 10 seconds.');
     case 'HOSTING_CONNECTION_UNAVAILABLE': case 'HOSTING_CONNECTION_NOT_ISOLATED': case 'HOSTING_CHANNEL_REAUTH_REQUIRED':
       return L('官方云托管通道暂未就绪，请联系客服。', 'The cloud hosting channel is currently unavailable. Contact support.');
+    case 'VOUCHER_INVALID': case 'VOUCHER_DISABLED': case 'VOUCHER_EXPIRED': return L('服务抵扣券无效或已过期，请核对券码。', 'Service voucher is invalid or expired.');
+    case 'VOUCHER_ALREADY_REDEEMED': case 'VOUCHER_DEVICE_ALREADY_REDEEMED': return L('该活动服务抵扣券已核销过，每个账号/设备仅限使用一次。', 'This service voucher campaign can only be redeemed once per account/device.');
+    case 'VOUCHER_SERVICE_MISMATCH': case 'VOUCHER_MIN_ORDER_NOT_MET': case 'VOUCHER_EXHAUSTED': return L('该服务抵扣券不满足当前订单适用条件或已领完。', 'This voucher does not apply to this order or is exhausted.');
     default: return L('无法完成操作，请核对最新状态。如有疑问，请联系客服。', 'Check the latest status. If the problem persists, contact support.');
   }
 }
@@ -182,6 +185,7 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
 }) {
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState('');
+  const [voucherInput, setVoucherInput] = useState('');
   const [quote, setQuote] = useState<ClaimPreview | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [delegationAgreed, setDelegationAgreed] = useState(false);
@@ -205,7 +209,7 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
         setSent(true);
       } else if (action === 'preview') {
         if (!/^\d{6}$/.test(code)) return;
-        const preview = await api.usimboxClaimPreview(link.token, code);
+        const preview = await api.usimboxClaimPreview(link.token, code, voucherInput.trim() || undefined);
         setCode('');
         if (preview.alreadyClaimed || preview.existingClaimId) {
           done(undefined, L('这条线路已有托管记录，请查看下方状态。', 'This line has a hosting record. Check its status below.'));
@@ -219,7 +223,8 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
       }
     } catch (err) {
       const { status, code: reason } = failure(err) ?? {};
-      if (status === 410 || reason === 'CLAIM_TOKEN_INVALID' || reason === 'CLAIM_TOKEN_EXPIRED' || reason === 'CLAIM_TOKEN_REPLAYED') {
+      const isVoucherError = Boolean(reason?.startsWith('VOUCHER_'));
+      if ((status === 410 && !isVoucherError) || reason === 'CLAIM_TOKEN_INVALID' || reason === 'CLAIM_TOKEN_EXPIRED' || reason === 'CLAIM_TOKEN_REPLAYED') {
         done(undefined, undefined, true);
       } else if (action === 'confirm') {
         const recoverable = reason === 'INSUFFICIENT_POINTS'
@@ -230,19 +235,21 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
           || reason === 'NATIVE_TERM_TOO_SHORT'
           || reason === 'HOSTING_POOL_FULL'
           || reason === 'HOSTING_SALES_DISABLED'
-          || reason === 'USIMBOX_NOT_ELIGIBLE';
+          || reason === 'USIMBOX_NOT_ELIGIBLE'
+          || isVoucherError;
         if (status && status >= 400 && status < 500 && recoverable) {
           setAgreed(false);
           setDelegationAgreed(false);
-          if (reason === 'HOSTING_PRICE_CHANGED' || reason === 'PRICE_CHANGED' || reason === 'HOSTING_VERIFICATION_REQUIRED') {
+          if (reason === 'HOSTING_PRICE_CHANGED' || reason === 'PRICE_CHANGED' || reason === 'HOSTING_VERIFICATION_REQUIRED' || isVoucherError) {
             setQuote(null);
             setSent(false);
+            if (isVoucherError) setVoucherInput('');
           }
           setError(message(err, L));
         } else {
           done(undefined, L('未能确认提交结果。请查看托管记录，结果未核实前请勿重新提交。', 'We could not confirm the result. Check your hosting records and do not resubmit while the outcome is unknown.'));
         }
-      } else if (action === 'preview' && status === 400) {
+      } else if (action === 'preview' && status === 400 && !voucherInput.trim()) {
         setError(L('请核对验证码，若已过期请重新发送。', 'Check the code or request a new one if it expired.'));
       } else setError(message(err, L));
     } finally {
@@ -252,6 +259,11 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
 
   function verify(e: FormEvent) {
     e.preventDefault();
+    const trimmedVoucher = voucherInput.trim();
+    if (trimmedVoucher && (trimmedVoucher.length < 6 || !/^[A-Za-z0-9-]+$/.test(trimmedVoucher))) {
+      setError(L('抵扣券码格式无效（应为 6–32 位字母、数字或短横线），若不使用请清空后重试。', 'Voucher code must be 6–32 letters, numbers, or hyphens. Clear it to continue without a voucher.'));
+      return;
+    }
     void submit('preview');
   }
 
@@ -277,7 +289,16 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
         <dt>{L('原生语音资格', 'Native voice eligibility')}</dt>
         <dd>{previewCapabilitySummary('VOICE', quote.nativeVoiceStatus, quote.nativeVoiceReason, quote.voicePricePoints, usd, L)}</dd>
         <dt>{L('接收与付款账号', 'Recipient and payer')}</dt><dd>{user.email}</dd>
-        <dt>{L('基础托管扣款（双向短信）', 'Base hosting (2-way SMS)')}</dt><dd><strong>{usd(quote.pricePoints)} / {L('30 天', '30 days')}</strong></dd>
+        <dt>{L('基础托管扣款（双向短信）', 'Base hosting (2-way SMS)')}</dt>
+        <dd>
+          <strong>{usd(quote.pricePoints)} / {L('30 天', '30 days')}</strong>
+          {quote.voucherDiscountPoints > 0 && (
+            <span style={{ marginLeft: 8, fontSize: 12 }}>
+              {L(`（原价 ${usd(quote.basePricePoints ?? (quote.pricePoints + quote.voucherDiscountPoints))}，抵扣券 ${quote.voucherCode ?? ''} 减 ${usd(quote.voucherDiscountPoints)}；不可提现/不转余额/退款不折现）`,
+                `(Base ${usd(quote.basePricePoints ?? (quote.pricePoints + quote.voucherDiscountPoints))}, voucher ${quote.voucherCode ?? ''} -${usd(quote.voucherDiscountPoints)}; non-cash, single-use)`)}
+            </span>
+          )}
+        </dd>
         <dt>{L('认领链接到期', 'Claim link expires')}</dt><dd>{timestamp(quote.expiresAt)}</dd>
       </dl>
       <p>{L('交付成功后起算 30 天，手动续费。基础托管含双向短信；交付后可按剩余天数折算独立加购彩信（仅 100MB/300MB/1GB 美国本土流量套餐支持）或 SIP 语音，二者互不绑定。原购买账号在 USIMBox 单独续费原生套餐并管理换发。', 'Hosting runs for 30 days from delivery with manual renewal. Base hosting covers two-way SMS; after delivery you can add MMS (100MB/300MB/1GB US data plans only) or SIP voice independently, prorated to the current period. Native plans and replacements stay in USIMBox.')}</p>
@@ -321,6 +342,9 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
       {sent && <form onSubmit={verify}>
         <label>{L('六位邮箱验证码', 'Six-digit email code')}
           <input inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength={6} value={code} disabled={!!busy} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} />
+        </label>
+        <label>{L('服务抵扣券码（选填，单次核销/不转余额）', 'Service voucher code (optional, single-use, non-cash)')}
+          <input maxLength={32} value={voucherInput} disabled={!!busy} placeholder={L('例如 NP-XXXXXXXXXX', 'e.g. NP-XXXXXXXXXX')} onChange={e => setVoucherInput(e.target.value.toUpperCase())} />
         </label>
         <button type="submit" disabled={!!busy || code.length !== 6}>{busy === 'preview' ? L('验证中…', 'Verifying…') : L('验证并查看报价', 'Verify and view price')}</button>
       </form>}
