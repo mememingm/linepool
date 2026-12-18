@@ -11,13 +11,12 @@
 - **Android OTA**：`0.7.32 (48)`（`mememingm/noonping-android` `bf0e52a`，含 B2B AI 接管条 + PJSIP 异步 DNS；回滚 `0.7.31 (47)`）
 
 ## 2. 本机代码态（`feature/duplex`，已 push `origin`）
-- **已提交并推送**：`921da27`（Phase 1A–1C）→ `61ba994`（Phase 2A–2B）→ `1641836`（Phase 3）；USIMBox（`D:\roam-esim` `main`）已推 `usimbox/main` 至 `edb55d2`（含 `V14`–`V19`），待获生产服务器信息后部署
+- **已提交并推送**：`921da27`（Phase 1A–1C）→ `61ba994`（Phase 2A–2B）→ `1641836`（Phase 3）；USIMBox（`D:\roam-esim` `main` `edb55d2`）已推 `usimbox/main` 并部署至 `8.218.205.69` `/opt/usimbox`（`roam_shop` 已备份并完成 Flyway `V14`–`V19`，暗发 `SHOP_HOSTING_ENABLED=false`）
 - **待定稿**：`W4` AI `Agent Pass` 商业化由用户推进；`/agent` 保留自营供号与排障台，官方团队工作台落于 `/team`
 
 ## 3. 下一步 P0
-1. 获取 USIMBox 生产服务器信息后备份 `roam_shop` 并发布 `V14`–`V19`（暗发 `SHOP_HOSTING_ENABLED=false`）
-2. 待同事完成 PinClode `/api/app/v1/port-writes/*` 接口并分配专用 `USIMBOX_HOSTING` 连接后，两站配齐共享 HMAC 密钥与定价环境变量开启云托管
-3. 设定 `/admin/tiers` 与 `/admin/official-pricing` 价格；核查 `recharge.ts` `DUPLEX_STRIPE_SERVICE_NAME` 合规文案；验证 OTA `0.7.32 (48)` 真机接管
+1. 待同事完成 PinClode `/api/app/v1/port-writes/*` 接口并分配专用 `USIMBOX_HOSTING` 连接后，两站配齐共享 HMAC 密钥与定价环境变量开启云托管（三站均已完成暗发上线）
+2. 设定 `/admin/tiers` 与 `/admin/official-pricing` 价格；核查 `recharge.ts` `DUPLEX_STRIPE_SERVICE_NAME` 合规文案；验证 OTA `0.7.32 (48)` 真机接管
 
 ## 4. 活跃任务单指针
 - 蓝图：`D:\工作文档\指挥官任务单\00-总体执行蓝图-v2.1.md`（`W0`/`W2`/`W3`/`W5`/`W6`/`W7`/`W8` 已上线）
