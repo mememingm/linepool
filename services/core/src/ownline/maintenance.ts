@@ -47,7 +47,7 @@ export class OwnlineMaintenance implements OnModuleInit, OnModuleDestroy {
         WHERE status='REDIRECTING' AND redirect_until<=now()`);
       // The hosting worker owns suspension, cloud-slot teardown and the USIMBox release acknowledgement.
       const isDuplex = this.environment.siteId === 'duplex';
-      const managedHere = isDuplex ? `AND lease_source<>'USIMBOX_HOSTING'` : '';
+      const managedHere = isDuplex ? `AND lease_source<>'USIMBOX_HOSTING' AND hosting_claim_id IS NULL` : '';
       await client.query(`UPDATE ownline_leases SET status='HELD',updated_at=now()
         WHERE status='ACTIVE' AND expires_at<=now() ${managedHere}`);
       const { rows } = await client.query<{ id: string }>(

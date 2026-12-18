@@ -102,7 +102,7 @@ type HostingConnection = {
   authStatus: string;
 };
 
-type ClaimRow = {
+export type HostingClaimRow = {
   id: string;
   usimbox_order_id: string;
   line_ref: string;
@@ -167,14 +167,22 @@ type ClaimRow = {
   dispute_frozen: boolean;
   dispute_reason: string | null;
   dispute_frozen_at: Date | null;
-  // Joined from phone_numbers
+  // Phase 2A + 2B columns
+  team_id: string | null;
+  batch_id: string | null;
+  // Joined from phone_numbers / teams
   pc_mms_supported?: boolean | null;
   pc_voice_supported?: boolean | null;
+  team_name?: string | null;
 };
 
-const CLAIM_SELECT = `SELECT c.*, pn.pc_mms_supported, pn.pc_voice_supported
+type ClaimRow = HostingClaimRow;
+
+export const HOSTING_CLAIM_SELECT = `SELECT c.*, pn.pc_mms_supported, pn.pc_voice_supported, ot.name AS team_name
   FROM duplex_usimbox_hosting_claims c
-  LEFT JOIN phone_numbers pn ON pn.id = c.number_id`;
+  LEFT JOIN phone_numbers pn ON pn.id = c.number_id
+  LEFT JOIN duplex_official_teams ot ON ot.id = c.team_id`;
+const CLAIM_SELECT = HOSTING_CLAIM_SELECT;
 
 export type UsimboxClaimView = {
   holdDays: number | null;
@@ -236,6 +244,10 @@ export type UsimboxClaimView = {
   revocationReason: string | null;
   disputeFrozen: boolean;
   disputeReason: string | null;
+  // Phase 2A + 2B team & batch binding
+  teamId: string | null;
+  teamName: string | null;
+  batchId: string | null;
 };
 
 export type UsimboxClaimPreview = {
@@ -244,6 +256,8 @@ export type UsimboxClaimPreview = {
   pricePoints: number;
   ownerEmailMasked: string;
   claimMode: HostingClaimMode;
+  teamId: string | null;
+  teamName: string | null;
   delegationNoticeHours: number;
   nativePlanExpiresAt: string;
   usimboxOrderId: string;
@@ -288,10 +302,95 @@ function sanitizeIccid(value: string | null | undefined): string | null {
   return /^[0-9]{18,22}$/.test(trimmed) ? trimmed : null;
 }
 
-async function recordTransition(client: PoolClient, id: string, previous: ClaimRow['status'] | null,
-  status: ClaimRow['status'], actor: string | null = null, reason: string | null = null) {
-  await client.query(`INSERT INTO number_migration_logs(claim_id,actor_id,previous_status,status,reason)
-    VALUES($1,$2,$3,$4,$5)`, [id, actor, previous, status, reason]);
+export type UsimboxBatchPreviewItem = {
+  usimboxOrderId: string;
+  iccidMasked: string | null;
+  planLabel: string | null;
+  nativePlanExpiresAt: string;
+  hasUsDataPlan: boolean;
+  nativeMmsStatus: NativeCapabilityStatus;
+  nativeMmsReason: string | null;
+  nativeVoiceStatus: NativeCapabilityStatus;
+  nativeVoiceReason: string | null;
+  eligible: boolean;
+  ineligibleReason: string | null;
+};
+
+export type UsimboxBatchPreview = {
+  batchId: string;
+  teamId: string;
+  teamName: string;
+  verificationId: string;
+  ownerEmailMasked: string;
+  expiresAt: string;
+  holdDays: number;
+  unitPricePoints: number;
+  eligibleCount: number;
+  totalPricePoints: number;
+  walletPoints: number;
+  canAfford: boolean;
+  slotCapacity: number;
+  teamRemainingQuota: number;
+  mode: 'mock' | 'real';
+  items: UsimboxBatchPreviewItem[];
+};
+
+export type UsimboxBatchSummary = {
+  id: string;
+  teamId: string;
+  usimboxBatchId: string;
+  ownerEmailMasked: string | null;
+  unitPricePoints: number;
+  totalRequested: number;
+  status: 'PROCESSING' | 'COMPLETED' | 'PARTIAL' | 'FAILED';
+  counts: {
+    delivered: number;
+    processing: number;
+    reconciling: number;
+    reissueRequired: number;
+    failed: number;
+  };
+  settledPoints: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type UsimboxBatchDetail = UsimboxBatchSummary & {
+  items: UsimboxClaimView[];
+};
+
+async function recordTransition(
+  client: PoolClient,
+  id: string,
+  previous: ClaimRow['status'] | null,
+  status: ClaimRow['status'],
+  actor: string | null = null,
+  reason: string | null = null,
+  extra?: {
+    migrationType?: string;
+    teamId?: string | null;
+    numberId?: string | null;
+    fromLeaseId?: string | null;
+    toLeaseId?: string | null;
+    fromUserId?: string | null;
+    toUserId?: string | null;
+    metadata?: Record<string, unknown>;
+  },
+) {
+  await client.query(`INSERT INTO number_migration_logs(
+      claim_id,actor_id,previous_status,status,reason,
+      migration_type,team_id,number_id,from_lease_id,to_lease_id,from_user_id,to_user_id,metadata
+    ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`, [
+    id, actor, previous, status, reason,
+    extra?.migrationType ?? 'HOSTING_LIFECYCLE',
+    extra?.teamId ?? null,
+    extra?.numberId ?? null,
+    extra?.fromLeaseId ?? null,
+    extra?.toLeaseId ?? null,
+    extra?.fromUserId ?? null,
+    extra?.toUserId ?? null,
+    extra?.metadata ? JSON.stringify(extra.metadata) : null,
+  ]);
 }
 
 function evaluateAddonGate(
@@ -433,6 +532,9 @@ function toView(row: ClaimRow, pricing: HostingPricing): UsimboxClaimView {
     revocationReason: row.revocation_reason ?? null,
     disputeFrozen: Boolean(row.dispute_frozen),
     disputeReason: row.dispute_reason ?? null,
+    teamId: row.team_id ?? null,
+    teamName: row.team_name ?? null,
+    batchId: row.batch_id ?? null,
   };
 }
 
@@ -478,11 +580,46 @@ export class DuplexUsimboxHostingService {
     const sql = `SELECT u.email FROM users u
       WHERE u.id=$1 AND u.auth_kind='LOCAL' AND u.account_status='ACTIVE' AND u.shop_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM duplex_team_members m WHERE m.user_id=u.id)
+        AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members om WHERE om.user_id=u.id)
       FOR SHARE OF u`;
     const { rows: [user] } = client ? await client.query<{ email: string }>(sql, [userId])
       : await this.db.query<{ email: string }>(sql, [userId]);
     if (!user) throw new ApiFailure(403, 'LOCAL_ACCOUNT_REQUIRED', '请使用官方站个人账号认领');
     return { email: user.email, hash: this.bridge.emailHash(user.email) };
+  }
+
+  private async verifyOfficialTeamOwner(
+    userId: string,
+    teamId: string,
+    client?: PoolClient,
+    requireActive = true,
+    lock = false,
+  ): Promise<{ id: string; name: string; status: 'ACTIVE' | 'SUSPENDED'; maxNumbers: number; activeClaims: number }> {
+    const teamSql = `SELECT id, name, status, max_numbers FROM duplex_official_teams
+        WHERE id=$1 AND owner_user_id=$2${lock ? ' FOR UPDATE' : ''}`;
+    const { rows: [team] } = client
+      ? await client.query<{ id: string; name: string; status: 'ACTIVE' | 'SUSPENDED'; max_numbers: number }>(teamSql, [teamId, userId])
+      : await this.db.query<{ id: string; name: string; status: 'ACTIVE' | 'SUSPENDED'; max_numbers: number }>(teamSql, [teamId, userId]);
+    if (!team) {
+      throw new ApiFailure(404, 'TEAM_NOT_FOUND', '指定的官方团队不存在或无权操作');
+    }
+    if (requireActive && team.status !== 'ACTIVE') {
+      throw new ApiFailure(403, 'TEAM_SUSPENDED', '当前官方团队已冻结，暂不可新增托管或变更计费');
+    }
+    const cntSql = `SELECT count(*)::int AS count FROM duplex_usimbox_hosting_claims
+        WHERE team_id=$1
+          AND (status IN ('CONFIRMING','WRITING','DELIVERED','RELEASE_REQUESTED')
+               OR (status='FAILED' AND (lpa_consumed IS NULL OR unlock_pending)))`;
+    const { rows: [cnt] } = client
+      ? await client.query<{ count: number }>(cntSql, [teamId])
+      : await this.db.query<{ count: number }>(cntSql, [teamId]);
+    return {
+      id: team.id,
+      name: team.name,
+      status: team.status,
+      maxNumbers: team.max_numbers,
+      activeClaims: cnt?.count ?? 0,
+    };
   }
 
   private async resolveHostingConnection(savedId?: string): Promise<HostingConnection> {
@@ -537,20 +674,24 @@ export class DuplexUsimboxHostingService {
     return conn.accessToken;
   }
 
-  private async checkSlotAvailability(conn: HostingConnection): Promise<boolean> {
-    if (this.mode === 'mock') return true;
+  private async checkSlotCapacity(conn: HostingConnection): Promise<number> {
+    if (this.mode === 'mock') return 1000;
     const token = this.assertUsableRealToken(conn);
     try {
       const raw = await this.pcHttp.portWriteCapacity(token);
       const parsed = pcCapacitySchema.safeParse(raw);
-      if (!parsed.success) return false;
-      return parsed.data.availableSlots > 0 && parsed.data.writable !== false;
+      if (!parsed.success || parsed.data.writable === false) return 0;
+      return parsed.data.availableSlots;
     } catch (error) {
       if (error instanceof PcHttpFailure && error.status === 401) {
         await this.db.query('UPDATE upstream_accounts SET access_expires_at = LEAST(access_expires_at, now()) WHERE id = $1', [conn.connectionId]);
       }
-      return false;
+      return 0;
     }
+  }
+
+  private async checkSlotAvailability(conn: HostingConnection): Promise<boolean> {
+    return (await this.checkSlotCapacity(conn)) > 0;
   }
 
   /** Persists a newer native snapshot onto a claim, pausing renewal/SIP if carrier capability dropped. */
@@ -616,10 +757,16 @@ export class DuplexUsimboxHostingService {
 
     const voiceStillPaid = locked.voice_purchased && ((locked.voice_paid_until ?? locked.paid_until)?.getTime() ?? 0) > Date.now();
     const wasVoiceSupported = locked.native_voice_status === 'SUPPORTED' && locked.native_line_status === 'active';
-    if (voiceLost && wasVoiceSupported && locked.lease_id && voiceStillPaid) {
-      await client.query(`UPDATE ownline_leases
-        SET sip_revoked_at=NULL, sip_revoke_retry_at=now(), updated_at=now()
-        WHERE id=$1 AND lease_source='USIMBOX_HOSTING' AND status='ACTIVE'`, [locked.lease_id]);
+    if (voiceLost && wasVoiceSupported && voiceStillPaid) {
+      if (locked.lease_id) {
+        await client.query(`UPDATE ownline_leases
+          SET sip_revoked_at=NULL, sip_revoke_retry_at=now(), updated_at=now()
+          WHERE id=$1 AND lease_source='USIMBOX_HOSTING' AND status='ACTIVE'`, [locked.lease_id]);
+      } else {
+        await client.query(`UPDATE ownline_leases
+          SET sip_revoked_at=NULL, sip_revoke_retry_at=now(), updated_at=now()
+          WHERE hosting_claim_id=$1 AND lease_source='TEAM_ASSIGN' AND status='ACTIVE'`, [claimId]);
+      }
     }
     return true;
   }
@@ -651,7 +798,11 @@ export class DuplexUsimboxHostingService {
     this.assertEnabled();
     this.quote();
     const owner = await this.owner(userId);
-    await this.bridge.preview(token, owner.hash);
+    const payload = await this.bridge.preview(token, owner.hash);
+    if (payload.claimMode === 'OFFICIAL_TEAM') {
+      if (!payload.teamId) throw new ApiFailure(400, 'TEAM_ID_REQUIRED', '官方团队托管必须绑定团队 ID');
+      await this.verifyOfficialTeamOwner(userId, payload.teamId, undefined, true);
+    }
     return this.email.send(owner.email, undefined, 'hosting', ip);
   }
 
@@ -660,6 +811,14 @@ export class DuplexUsimboxHostingService {
     const pricePoints = this.quote();
     const owner = await this.owner(userId);
     const payload = await this.bridge.preview(body.token, owner.hash);
+    let team: { id: string; name: string; maxNumbers: number; activeClaims: number } | null = null;
+    if (payload.claimMode === 'OFFICIAL_TEAM') {
+      if (!payload.teamId) throw new ApiFailure(400, 'TEAM_ID_REQUIRED', '官方团队托管必须绑定团队 ID');
+      team = await this.verifyOfficialTeamOwner(userId, payload.teamId, undefined, true);
+      if (team.activeClaims >= team.maxNumbers) {
+        throw new ApiFailure(409, 'TEAM_NUMBER_LIMIT', `已达到团队托管号码上限（${team.maxNumbers}）`);
+      }
+    }
     const snap = normalizeNativeSnapshot(payload);
     requireInitialNativeTerm(payload.nativePlanExpiresAt);
     const conn = await this.resolveHostingConnection();
@@ -674,6 +833,8 @@ export class DuplexUsimboxHostingService {
     return {
       verificationId: proof!.id, pricePoints, ownerEmailMasked: payload.ownerEmailMasked,
       claimMode: payload.claimMode,
+      teamId: team?.id ?? null,
+      teamName: team?.name ?? null,
       delegationNoticeHours: payload.delegationNoticeHours,
       holdDays: this.environment.values.USIMBOX_HOSTING_HOLD_DAYS!,
       nativePlanExpiresAt: new Date(payload.nativePlanExpiresAt).toISOString(),
@@ -702,6 +863,9 @@ export class DuplexUsimboxHostingService {
     if (payload.claimMode === 'THIRD_PARTY_DELEGATED' && body.acknowledgedDelegationTerms !== true) {
       throw new ApiFailure(400, 'DELEGATION_TERMS_REQUIRED', '第三方代买托管须明确同意权责、撤回通知期与号码连续性风险条款');
     }
+    if (payload.claimMode === 'OFFICIAL_TEAM' && !payload.teamId) {
+      throw new ApiFailure(400, 'TEAM_ID_REQUIRED', '官方团队托管必须绑定团队 ID');
+    }
     const snap = normalizeNativeSnapshot(payload);
     requireInitialNativeTerm(payload.nativePlanExpiresAt);
     const conn = await this.resolveHostingConnection();
@@ -712,6 +876,14 @@ export class DuplexUsimboxHostingService {
         `${CLAIM_SELECT} WHERE c.claim_token_hash=$1 AND c.user_id=$2`, [tokenHash, userId]);
       if (existing) return existing;
       const current = await this.owner(userId, client);
+      let teamId: string | null = null;
+      if (payload.claimMode === 'OFFICIAL_TEAM') {
+        const team = await this.verifyOfficialTeamOwner(userId, payload.teamId!, client, true, true);
+        if (team.activeClaims >= team.maxNumbers) {
+          throw new ApiFailure(409, 'TEAM_NUMBER_LIMIT', `已达到团队托管号码上限（${team.maxNumbers}）`);
+        }
+        teamId = team.id;
+      }
       const proof = await client.query(`DELETE FROM duplex_hosting_verifications
         WHERE id=$1 AND user_id=$2 AND token_hash=$3 AND target_email_hash=$4 AND expires_at>clock_timestamp()`,
       [body.verificationId, userId, tokenHash, current.hash]);
@@ -724,10 +896,10 @@ export class DuplexUsimboxHostingService {
         native_line_status,native_plan_code,has_us_data_plan,has_active_us_data_addon,native_data_remaining_mb,
         native_data_source,native_mms_status,native_mms_reason,native_voice_status,native_voice_reason,
         native_sync_version,native_observed_at,native_valid_until,
-        claim_mode,owner_email_masked,delegation_notice_hours,delegation_acknowledged_at)
+        claim_mode,owner_email_masked,delegation_notice_hours,delegation_acknowledged_at,team_id)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'SEND',30,'CONFIRMING',$11,$12,$13,
                $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-               $27,$28,$29,$30)
+               $27,$28,$29,$30,$31)
         ON CONFLICT DO NOTHING RETURNING *`, [
         id, `NP-${id}`, payload.usimboxOrderId, userId, conn.shopId,
         conn.connectionId, tokenHash, payload.nonce, payload.iccid ?? null, payload.planLabel ?? null, current.hash,
@@ -735,14 +907,45 @@ export class DuplexUsimboxHostingService {
         snap.lineStatus, snap.nativePlanCode, snap.hasUsDataPlan, snap.hasActiveUsDataAddon, snap.dataRemainingMb,
         snap.dataSource, snap.nativeMmsStatus, snap.nativeMmsReason, snap.nativeVoiceStatus, snap.nativeVoiceReason,
         snap.version, new Date(snap.observedAt), new Date(snap.validUntil),
-        payload.claimMode, payload.ownerEmailMasked, payload.delegationNoticeHours, delegatedAckAt,
+        payload.claimMode, payload.ownerEmailMasked, payload.delegationNoticeHours, delegatedAckAt, teamId,
       ]);
       if (!created) throw new ApiFailure(409, 'HOSTING_IN_PROGRESS', '线路已在托管或核对中');
       await reserveHosting(client, id, userId, price);
-      await recordTransition(client, id, null, 'CONFIRMING', userId, `CLAIM_MODE:${payload.claimMode}`);
-      return created;
+      await recordTransition(client, id, null, 'CONFIRMING', userId, `CLAIM_MODE:${payload.claimMode}`, {
+        migrationType: 'USIMBOX_ONBOARD',
+        teamId,
+      });
+      if (teamId) {
+        await client.query(`INSERT INTO duplex_official_team_audit(team_id,actor_id,action,target_type,target_id,reason,metadata)
+          VALUES($1,$2,'HOSTING_CLAIM_CONFIRMED','CLAIM',$3,$4,$5::jsonb)`, [
+          teamId, userId, id, 'Single eSIM team hosting confirmed',
+          JSON.stringify({ lineRef: payload.usimboxOrderId, pricePoints: price }),
+        ]);
+      }
+      const { rows: [hydrated] } = await client.query<ClaimRow>(`${CLAIM_SELECT} WHERE c.id=$1`, [id]);
+      return hydrated ?? created;
     });
     return toView(result, this.pricing);
+  }
+
+  private async refreshBatchStatus(client: PoolClient, batchId: string | null | undefined) {
+    if (!batchId) return;
+    const { rows: [agg] } = await client.query<{
+      pending: number; delivered: number; failed: number;
+    }>(`SELECT
+          count(*) FILTER (WHERE status IN ('CONFIRMING','WRITING'))::int AS pending,
+          count(*) FILTER (WHERE status IN ('DELIVERED','RELEASE_REQUESTED','RELEASED'))::int AS delivered,
+          count(*) FILTER (WHERE status='FAILED')::int AS failed
+        FROM duplex_usimbox_hosting_claims WHERE batch_id=$1`, [batchId]);
+    if (!agg) return;
+    const nextStatus = agg.pending > 0
+      ? 'PROCESSING'
+      : agg.delivered > 0 && agg.failed > 0
+        ? 'PARTIAL'
+        : agg.delivered > 0
+          ? 'COMPLETED'
+          : 'FAILED';
+    await client.query(`UPDATE duplex_hosting_batches SET status=$2, updated_at=now() WHERE id=$1 AND status IS DISTINCT FROM $2`, [batchId, nextStatus]);
   }
 
   private async failWrite(row: ClaimRow, consumed: boolean, code: string, needsCallback = true) {
@@ -753,20 +956,38 @@ export class DuplexUsimboxHostingService {
         consumed ? '写卡未交付，需换发激活码' : '托管未完成，已撤销费用预留', row.status]);
       if (!result.rowCount) return;
       await voidHosting(client, row.id);
-      await recordTransition(client, row.id, row.status, 'FAILED', null, code);
+      await recordTransition(client, row.id, row.status, 'FAILED', null, code, {
+        migrationType: 'USIMBOX_ONBOARD',
+        teamId: row.team_id,
+        numberId: row.number_id,
+      });
+      await this.refreshBatchStatus(client, row.batch_id);
     });
   }
 
-  private async submit(row: ClaimRow) {
-    if (!row.target_email_hash) return;
-    const conn = await this.resolveHostingConnection(row.connection_id);
-    const access = this.mode === 'real' ? this.assertUsableRealToken(conn) : null;
-    // A lost redeem response is recoverable with this same nonce, even after the preview expired.
-    const redeemed = await this.bridge.redeem({ ...row, target_email_hash: row.target_email_hash }).catch(error => {
-      if (error instanceof ApiFailure && [409,410].includes(error.getStatus())) return null;
-      throw error;
-    });
-    if (!redeemed) return this.failWrite(row, false, 'USIMBOX_REDEEM_REJECTED', false);
+  private async submitRedeemed(
+    row: ClaimRow,
+    redeemed: {
+      lpaCode: string;
+      nativePlanExpiresAt: number;
+      iccid?: string | null;
+      version?: number;
+      lineStatus?: string;
+      nativePlanCode?: string | null;
+      nativePlanLabel?: string | null;
+      hasUsDataPlan?: boolean;
+      hasActiveUsDataAddon?: boolean;
+      dataRemainingMb?: number | null;
+      dataSource?: NativeDataSource;
+      nativeMmsStatus?: NativeCapabilityStatus;
+      nativeMmsReason?: string | null;
+      nativeVoiceStatus?: NativeCapabilityStatus;
+      nativeVoiceReason?: string | null;
+      observedAt?: number;
+      validUntil?: number;
+    },
+    access: string | null,
+  ) {
     if (redeemed.nativePlanExpiresAt < Date.now() + MIN_INITIAL_NATIVE_TERM_MS || (row.iccid && row.iccid !== redeemed.iccid)) {
       return this.failWrite(row, false, 'USIMBOX_LINE_CHANGED');
     }
@@ -794,6 +1015,80 @@ export class DuplexUsimboxHostingService {
       orderId = pcWriteOrderSchema.parse(response).orderId;
     } else orderId = `MOCK-PW-${row.id}`;
     await this.rememberOrder(row.id, orderId);
+  }
+
+  private async submit(row: ClaimRow) {
+    if (!row.target_email_hash) return;
+    const conn = await this.resolveHostingConnection(row.connection_id);
+    const access = this.mode === 'real' ? this.assertUsableRealToken(conn) : null;
+    // A lost redeem response is recoverable with this same nonce, even after the preview expired.
+    const redeemed = await this.bridge.redeem({ ...row, target_email_hash: row.target_email_hash }).catch(error => {
+      if (error instanceof ApiFailure && [403,409,410].includes(error.getStatus())) return null;
+      throw error;
+    });
+    if (!redeemed) return this.failWrite(row, false, 'USIMBOX_REDEEM_REJECTED', false);
+    await this.submitRedeemed(row, redeemed, access);
+  }
+
+  /** Redeems a group of CONFIRMING batch claims via `/batch-redeem` in bounded chunks, handling each card independently. */
+  private async submitBatch(batchId: string, rows: ClaimRow[]) {
+    if (!rows.length) return;
+    const first = rows[0]!;
+    if (!first.target_email_hash || !first.team_id) return;
+    const { rows: [batch] } = await this.db.query<{ usimbox_batch_id: string }>(
+      'SELECT usimbox_batch_id FROM duplex_hosting_batches WHERE id=$1', [batchId]);
+    if (!batch) return;
+    const conn = await this.resolveHostingConnection(first.connection_id);
+    const access = this.mode === 'real' ? this.assertUsableRealToken(conn) : null;
+    const CHUNK_SIZE = 8;
+    for (let offset = 0; offset < rows.length; offset += CHUNK_SIZE) {
+      const chunk = rows.slice(offset, offset + CHUNK_SIZE);
+      let res;
+      try {
+        res = await this.bridge.batchRedeem(
+          batch.usimbox_batch_id,
+          first.team_id,
+          first.target_email_hash,
+          first.user_id,
+          chunk.map(r => ({ usimboxOrderId: r.line_ref, claimNonce: r.claim_nonce })),
+        );
+      } catch (error) {
+        if (error instanceof ApiFailure && [403, 409, 410].includes(error.getStatus())) {
+          for (const row of chunk) {
+            await this.failWrite(row, false, 'USIMBOX_REDEEM_REJECTED', false).catch(() => undefined);
+          }
+        } else {
+          console.warn('USIMBox batch redeem chunk pending retry', { batchId, count: chunk.length });
+        }
+        continue;
+      }
+      const byKey = new Map(res.results.map(item => [`${item.usimboxOrderId}:${item.claimNonce}`, item]));
+      for (const row of chunk) {
+        const outcome = byKey.get(`${row.line_ref}:${row.claim_nonce}`);
+        if (!outcome) continue;
+        try {
+          if (!outcome.ok) {
+            if (outcome.retryable) {
+              console.warn('USIMBox batch hosting item transient error; keeping CONFIRMING for retry', {
+                claimId: row.id, batchId, errorCode: outcome.errorCode,
+              });
+              continue;
+            }
+            await this.failWrite(row, false, outcome.errorCode || 'USIMBOX_REDEEM_REJECTED', false);
+          } else {
+            if (outcome.snapshot.usimboxOrderId !== row.line_ref) {
+              console.warn('USIMBox batch hosting snapshot order mismatch; keeping CONFIRMING for reconciliation', {
+                claimId: row.id, batchId,
+              });
+              continue;
+            }
+            await this.submitRedeemed(row, outcome.snapshot, access);
+          }
+        } catch {
+          console.warn('USIMBox batch hosting item write pending reconciliation', { claimId: row.id, batchId });
+        }
+      }
+    }
   }
 
   private async rememberOrder(id: string, orderId: string, actor?: string, reason?: string) {
@@ -863,7 +1158,7 @@ export class DuplexUsimboxHostingService {
 
     const updated = await this.db.transaction(async client => {
       const locked = await this.owned(userId, id, client);
-      if (locked.status !== 'DELIVERED' || !locked.paid_until || !locked.lease_id || !locked.number_id) {
+      if (locked.status !== 'DELIVERED' || !locked.paid_until || !locked.number_id || (!locked.team_id && !locked.lease_id)) {
         throw new ApiFailure(409, 'NOT_RENEWABLE', '当前托管状态不可加购附加包');
       }
       if (locked.dispute_frozen) {
@@ -876,6 +1171,9 @@ export class DuplexUsimboxHostingService {
         throw new ApiFailure(409, 'HOSTING_TERM_CHANGED', '托管周期已变更，请刷新后重试');
       }
       await this.owner(userId, client);
+      if (locked.team_id) {
+        await this.verifyOfficialTeamOwner(userId, locked.team_id, client, true);
+      }
       const nowMs = Date.now();
       const rawAddonPaidUntil = body.addon === 'MMS'
         ? (locked.mms_purchased ? (locked.mms_paid_until ?? locked.paid_until) : null)
@@ -890,12 +1188,22 @@ export class DuplexUsimboxHostingService {
         throw new ApiFailure(409, 'ADDON_ALREADY_PURCHASED', '本期已开通该附加能力');
       }
 
-      const { rows: [lease] } = await client.query<{ active: boolean }>(
-        `SELECT (l.status='ACTIVE' AND l.expires_at>clock_timestamp() AND n.resource_status='ONLINE' AND NOT n.source_missing) AS active
-         FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
-         WHERE l.id=$1 AND l.user_id=$2 AND l.lease_source='USIMBOX_HOSTING' FOR UPDATE OF l,n`,
-        [locked.lease_id, userId]);
-      if (!lease?.active) throw new ApiFailure(409, 'NOT_RENEWABLE', '当前线路未处于有效托管期');
+      if (locked.team_id) {
+        const { rows: [num] } = await client.query<{ active: boolean }>(
+          `SELECT (n.resource_status='ONLINE' AND NOT n.source_missing) AS active
+           FROM phone_numbers n WHERE n.id=$1 AND n.upstream_account_id=$2 FOR UPDATE OF n`,
+          [locked.number_id, locked.connection_id]);
+        if (!num?.active || locked.paid_until.getTime() <= nowMs) {
+          throw new ApiFailure(409, 'NOT_RENEWABLE', '当前线路未处于有效托管期');
+        }
+      } else {
+        const { rows: [lease] } = await client.query<{ active: boolean }>(
+          `SELECT (l.status='ACTIVE' AND l.expires_at>clock_timestamp() AND n.resource_status='ONLINE' AND NOT n.source_missing) AS active
+           FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+           WHERE l.id=$1 AND l.user_id=$2 AND l.lease_source='USIMBOX_HOSTING' FOR UPDATE OF l,n`,
+          [locked.lease_id, userId]);
+        if (!lease?.active) throw new ApiFailure(409, 'NOT_RENEWABLE', '当前线路未处于有效托管期');
+      }
 
       const gate = evaluateAddonGate(locked, body.addon, monthlyPrice, Date.now());
       if (!gate.eligible) {
@@ -951,6 +1259,9 @@ export class DuplexUsimboxHostingService {
       const locked = await this.owned(userId, id, client);
       if (locked.status !== 'DELIVERED') throw new ApiFailure(409, 'NOT_RENEWABLE', '当前托管状态不可调整下期附加包');
       if (body.enabled) {
+        if (locked.team_id) {
+          await this.verifyOfficialTeamOwner(userId, locked.team_id, client, true);
+        }
         if (locked.dispute_frozen) throw new ApiFailure(409, 'HOSTING_DISPUTE_FROZEN', '当前托管记录处于争议冻结中，暂不可恢复下期续订');
         if (locked.revocation_status === 'PENDING_NOTICE') throw new ApiFailure(409, 'HOSTING_REVOCATION_PENDING', '原购买者已发起托管撤回通知，不可开启下期续订');
         const monthlyPrice = body.addon === 'MMS' ? this.pricing.mms : this.pricing.voice;
@@ -988,29 +1299,59 @@ export class DuplexUsimboxHostingService {
 
     const row = await this.db.transaction(async client => {
       const locked = await this.owned(userId, id, client);
-      if (!locked.paid_until || locked.status !== 'DELIVERED' || !locked.number_id || !locked.lease_id) {
+      if (!locked.paid_until || locked.status !== 'DELIVERED' || !locked.number_id || (!locked.team_id && !locked.lease_id)) {
         throw new ApiFailure(409, 'NOT_RENEWABLE', '当前不能续费');
       }
       if (locked.dispute_frozen) throw new ApiFailure(409, 'HOSTING_DISPUTE_FROZEN', '当前托管记录处于争议冻结中，暂不可续费');
       if (locked.revocation_status === 'PENDING_NOTICE') throw new ApiFailure(409, 'HOSTING_REVOCATION_PENDING', '原购买者已发起托管撤回通知，通知期内不可续费');
       if (locked.paid_until.getTime() !== previous.getTime()) return null;
       await this.owner(userId, client);
+      if (locked.team_id) {
+        await this.verifyOfficialTeamOwner(userId, locked.team_id, client, true);
+      }
       await lockOwnlineNumber(client, locked.number_id);
-      const { rows: [lease] } = await client.query<{ starts_at: Date; resource_expires_at: Date | null }>(
-        `SELECT GREATEST(l.expires_at,date_trunc('milliseconds',clock_timestamp())) AS starts_at,n.resource_expires_at
-         FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
-         WHERE l.id=$1 AND l.user_id=$2 AND l.lease_source='USIMBOX_HOSTING' AND l.status IN ('ACTIVE','HELD')
-           AND l.hold_until>clock_timestamp() AND n.resource_status='ONLINE' AND NOT n.source_missing
-           AND n.upstream_account_id=$3 AND l.expires_at=$4 FOR UPDATE OF l,n`,
-      [locked.lease_id, userId, locked.connection_id, previous]);
-      if (!lease) throw new ApiFailure(409, 'NOT_RENEWABLE', '线路已离线或保留期已结束');
+      let startsAt: Date;
+      let resourceExpiresAt: Date | null;
+      let activeTeamLease: { id: string; user_id: string; expires_at: Date } | null = null;
+      if (locked.team_id) {
+        const { rows: [num] } = await client.query<{ starts_at: Date; hold_ok: boolean; resource_expires_at: Date | null }>(
+          `SELECT GREATEST($3::timestamptz, date_trunc('milliseconds', clock_timestamp())) AS starts_at,
+                  ($3::timestamptz + COALESCE($4::int, 0) * interval '24 hours') > clock_timestamp() AS hold_ok,
+                  n.resource_expires_at
+           FROM phone_numbers n
+           WHERE n.id=$1 AND n.upstream_account_id=$2 AND n.resource_status='ONLINE' AND NOT n.source_missing
+           FOR UPDATE OF n`,
+          [locked.number_id, locked.connection_id, previous, locked.hold_days],
+        );
+        if (!num || !num.hold_ok) throw new ApiFailure(409, 'NOT_RENEWABLE', '线路已离线或保留期已结束');
+        startsAt = num.starts_at;
+        resourceExpiresAt = num.resource_expires_at;
+        const { rows: [teamLease] } = await client.query<{ id: string; user_id: string; expires_at: Date }>(
+          `SELECT id, user_id, expires_at FROM ownline_leases
+           WHERE hosting_claim_id=$1 AND official_team_id=$2 AND lease_source='TEAM_ASSIGN' AND status IN ('ACTIVE','HELD')
+           ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+          [locked.id, locked.team_id],
+        );
+        activeTeamLease = teamLease ?? null;
+      } else {
+        const { rows: [lease] } = await client.query<{ starts_at: Date; resource_expires_at: Date | null }>(
+          `SELECT GREATEST(l.expires_at,date_trunc('milliseconds',clock_timestamp())) AS starts_at,n.resource_expires_at
+           FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
+           WHERE l.id=$1 AND l.user_id=$2 AND l.lease_source='USIMBOX_HOSTING' AND l.status IN ('ACTIVE','HELD')
+             AND l.hold_until>clock_timestamp() AND n.resource_status='ONLINE' AND NOT n.source_missing
+             AND n.upstream_account_id=$3 AND l.expires_at=$4 FOR UPDATE OF l,n`,
+        [locked.lease_id, userId, locked.connection_id, previous]);
+        if (!lease) throw new ApiFailure(409, 'NOT_RENEWABLE', '线路已离线或保留期已结束');
+        startsAt = lease.starts_at;
+        resourceExpiresAt = lease.resource_expires_at;
+      }
       // Upstream USIMBox renewal overwrites from the renewal date (30d), so only require the native line to be active now;
       // runtime gates pause and auto-resume if native expires mid-cycle.
       if (nativeExpiry <= Date.now()) {
         throw new ApiFailure(409, 'NATIVE_LINE_INACTIVE', '原生套餐已过期，请先在 USIMBox 续费后再续订托管');
       }
 
-      const end = new Date(lease.starts_at.getTime() + PERIOD_MS);
+      const end = new Date(startsAt.getTime() + PERIOD_MS);
       if (end.getTime() > Date.now() + MAX_HOSTING_PREPAID_MS) {
         throw new ApiFailure(409, 'HOSTING_PREPAID_LIMIT_REACHED', '单卡托管预付有效期最长不超过 90 天');
       }
@@ -1065,7 +1406,7 @@ export class DuplexUsimboxHostingService {
         throw new ApiFailure(409, 'HOSTING_PRICE_CHANGED', '续费金额已变化，请刷新确认最新报价');
       }
 
-      if (lease.resource_expires_at && lease.resource_expires_at < end) {
+      if (resourceExpiresAt && resourceExpiresAt < end) {
         throw new ApiFailure(409, 'SLOT_TERM_TOO_SHORT', '云槽有效期不足，请联系客服');
       }
       const bundleNote = [
@@ -1074,8 +1415,6 @@ export class DuplexUsimboxHostingService {
         ...(wantVoice ? ['VOICE'] : []),
       ].join('+');
       await chargeRenewal(client, id, userId, totalPrice, previous, bundleNote);
-      await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,days,starts_at,ends_at)
-        VALUES($1,$2,$3,30,$4,$5)`, [locked.lease_id, locked.number_id, userId, lease.starts_at, end]);
 
       const nextMmsPurchased = wantMms || mmsCoverageEnd !== null;
       const nextMmsPaidUntil = wantMms ? end : mmsCoverageEnd;
@@ -1084,18 +1423,37 @@ export class DuplexUsimboxHostingService {
       // Only trigger immediate SIP revocation when dropping voice whose already-paid window has ended;
       // if voice_paid_until is still in the future, sweepExpiredLeaseClients revokes SIP once voice_paid_until elapses.
       const revokeSipNow = locked.voice_purchased && !wantVoice && voiceCoverageEnd === null;
-      await client.query(`UPDATE ownline_leases SET status='ACTIVE',expires_at=$2,
-        hold_until=$2::timestamptz+$3::int*interval '24 hours',
-        sip_revoked_at=CASE WHEN $4::boolean THEN NULL ELSE sip_revoked_at END,
-        sip_revoke_retry_at=CASE WHEN $4::boolean THEN now() ELSE sip_revoke_retry_at END,
-        updated_at=now() WHERE id=$1`, [locked.lease_id, end, locked.hold_days, revokeSipNow]);
+      if (locked.team_id) {
+        if (activeTeamLease) {
+          const leasePeriodStart = activeTeamLease.expires_at.getTime() > Date.now() ? activeTeamLease.expires_at : startsAt;
+          const periodDays = Math.max(1, Math.min(365, Math.ceil((end.getTime() - leasePeriodStart.getTime()) / 86_400_000)));
+          await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,days,starts_at,ends_at)
+            VALUES($1,$2,$3,$4,$5,$6)`, [activeTeamLease.id, locked.number_id, activeTeamLease.user_id, periodDays, leasePeriodStart, end]);
+          await client.query(`UPDATE ownline_leases SET status='ACTIVE',expires_at=$2,
+            hold_until=$2::timestamptz+$3::int*interval '24 hours',
+            sip_revoked_at=CASE WHEN $4::boolean THEN NULL ELSE sip_revoked_at END,
+            sip_revoke_retry_at=CASE WHEN $4::boolean THEN now() ELSE sip_revoke_retry_at END,
+            updated_at=now() WHERE id=$1`, [activeTeamLease.id, end, locked.hold_days, revokeSipNow]);
+        }
+      } else {
+        await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,days,starts_at,ends_at)
+          VALUES($1,$2,$3,30,$4,$5)`, [locked.lease_id, locked.number_id, userId, startsAt, end]);
+        await client.query(`UPDATE ownline_leases SET status='ACTIVE',expires_at=$2,
+          hold_until=$2::timestamptz+$3::int*interval '24 hours',
+          sip_revoked_at=CASE WHEN $4::boolean THEN NULL ELSE sip_revoked_at END,
+          sip_revoke_retry_at=CASE WHEN $4::boolean THEN now() ELSE sip_revoke_retry_at END,
+          updated_at=now() WHERE id=$1`, [locked.lease_id, end, locked.hold_days, revokeSipNow]);
+      }
       await client.query(`UPDATE duplex_usimbox_hosting_claims
         SET paid_until=$2,native_expires_at=$3,
             mms_purchased=$4,mms_paid_until=$5,mms_renew_enabled=$6,
             voice_purchased=$7,voice_paid_until=$8,voice_renew_enabled=$9,
             updated_at=now() WHERE id=$1`,
       [id, end, new Date(nativeExpiry), nextMmsPurchased, nextMmsPaidUntil, wantMms, nextVoicePurchased, nextVoicePaidUntil, wantVoice]);
-      await recordTransition(client, id, 'DELIVERED', 'DELIVERED', userId, `RENEW:${bundleNote}:${totalPrice}`);
+      await recordTransition(client, id, 'DELIVERED', 'DELIVERED', userId, `RENEW:${bundleNote}:${totalPrice}`, {
+        teamId: locked.team_id,
+        numberId: locked.number_id,
+      });
       return this.owned(userId, id, client);
     });
     if (!row) return this.renewalReplay(await this.owned(userId, id), previous, body.pricePoints);
@@ -1301,7 +1659,9 @@ export class DuplexUsimboxHostingService {
     const result = await this.db.transaction(async client => {
       const row = await this.owned(userId, id, client);
       if (row.status === 'RELEASED' || row.status === 'RELEASE_REQUESTED') return row;
-      if (row.status !== 'DELIVERED' || !row.lease_id || !row.number_id) throw new ApiFailure(409, 'CLAIM_NOT_RELEASABLE', '当前不能退托管');
+      if (row.status !== 'DELIVERED' || !row.number_id || (!row.team_id && !row.lease_id)) {
+        throw new ApiFailure(409, 'CLAIM_NOT_RELEASABLE', '当前不能退托管');
+      }
       if (trigger === 'OWNER_REQUEST' && row.dispute_frozen) {
         throw new ApiFailure(409, 'HOSTING_DISPUTE_FROZEN', '当前托管记录处于争议冻结中，暂不可退托管，请联系客服核处');
       }
@@ -1313,31 +1673,79 @@ export class DuplexUsimboxHostingService {
       }
       if (trigger === 'HOLD_EXPIRED' && row.dispute_frozen) return row;
       await lockOwnlineNumber(client, row.number_id);
-      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [`duplex-send:${row.lease_id}`]);
       const requireHoldExpired = trigger === 'HOLD_EXPIRED';
-      const lease = await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=COALESCE(released_at,clock_timestamp()),
-        expires_at=LEAST(expires_at,GREATEST(started_at+interval '1 millisecond',clock_timestamp())),
-        sip_revoked_at=NULL,sip_revoke_retry_at=now(),updated_at=now()
-        WHERE id=$1 AND user_id=$2 AND number_id=$3 AND lease_source='USIMBOX_HOSTING'
-          AND (NOT $4::boolean OR hold_until<=clock_timestamp())`, [row.lease_id, userId, row.number_id, requireHoldExpired]);
-      if (!lease.rowCount) {
-        if (trigger !== 'OWNER_REQUEST') return row;
-        throw new ApiFailure(409, 'HOSTING_LEASE_CHANGED', '托管关联已变更');
+
+      if (row.team_id) {
+        if (requireHoldExpired) {
+          const holdEndMs = row.paid_until
+            ? row.paid_until.getTime() + (row.hold_days ?? 0) * 86_400_000
+            : 0;
+          if (holdEndMs > Date.now()) return row;
+        }
+        await client.query(`UPDATE duplex_team_reassignments
+          SET status='CANCELLED', updated_at=now()
+          WHERE claim_id=$1 AND status='PENDING_SIP_REVOKE'`, [row.id]);
+        await client.query(`UPDATE duplex_team_handover_grants
+          SET revoked_at=now(), revoke_reason='HOSTING_RELEASED'
+          WHERE claim_id=$1 AND revoked_at IS NULL`, [row.id]);
+        const { rows: teamLeases } = await client.query<{ id: string }>(
+          `SELECT id FROM ownline_leases
+           WHERE hosting_claim_id=$1 AND official_team_id=$2 AND lease_source='TEAM_ASSIGN' AND status IN ('ACTIVE','HELD')
+           FOR UPDATE`,
+          [row.id, row.team_id],
+        );
+        for (const tl of teamLeases) {
+          await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [`duplex-send:${tl.id}`]);
+          await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=COALESCE(released_at,clock_timestamp()),
+            expires_at=LEAST(expires_at,GREATEST(started_at+interval '1 millisecond',clock_timestamp())),
+            sip_revoked_at=CASE WHEN sip_revoke_outcome='NO_VOICE_GRANTED' AND sip_revoked_at IS NOT NULL THEN clock_timestamp() ELSE NULL END,
+            sip_revoke_retry_at=now(),updated_at=now()
+            WHERE id=$1`, [tl.id]);
+          await client.query('DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()', [tl.id]);
+          await client.query(`UPDATE ownline_lease_periods p SET ends_at=GREATEST(p.starts_at+interval '1 microsecond',l.expires_at)
+            FROM ownline_leases l WHERE p.lease_id=l.id AND l.id=$1 AND p.ends_at>l.expires_at`, [tl.id]);
+          await client.query(`UPDATE duplex_batch_jobs SET status='CANCELLED',last_error='HOSTING_RELEASED',completed_at=now(),updated_at=now()
+            WHERE lease_id=$1 AND status IN ('RUNNING','PAUSED')`, [tl.id]);
+          await client.query(`UPDATE duplex_outbound_messages SET status=CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'FAILED' END,
+            error_code='HOSTING_RELEASED',claim_token=NULL,claim_deadline=NULL,updated_at=now() WHERE lease_id=$1 AND status='PENDING'`, [tl.id]);
+          await client.query(`UPDATE duplex_autopilot_tasks SET status='SKIPPED' WHERE lease_id=$1 AND status IN ('PENDING','CLAIMED')`, [tl.id]);
+          await client.query(`UPDATE duplex_autopilot_line_configs SET mode='OFF',updated_at=now() WHERE lease_id=$1`, [tl.id]);
+        }
+        await client.query(`INSERT INTO duplex_official_team_audit(team_id,actor_id,action,target_type,target_id,reason,metadata)
+          VALUES($1,$2,'HOSTING_RELEASE_REQUESTED','CLAIM',$3,$4,$5::jsonb)`, [
+          row.team_id, trigger === 'OWNER_REQUEST' ? userId : null, row.id, trigger,
+          JSON.stringify({ phoneNumber: row.phone_number, terminatedLeases: teamLeases.length }),
+        ]);
+      } else {
+        await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, [`duplex-send:${row.lease_id}`]);
+        const lease = await client.query(`UPDATE ownline_leases SET status='RELEASED',released_at=COALESCE(released_at,clock_timestamp()),
+          expires_at=LEAST(expires_at,GREATEST(started_at+interval '1 millisecond',clock_timestamp())),
+          sip_revoked_at=NULL,sip_revoke_retry_at=now(),updated_at=now()
+          WHERE id=$1 AND user_id=$2 AND number_id=$3 AND lease_source='USIMBOX_HOSTING'
+            AND (NOT $4::boolean OR hold_until<=clock_timestamp())`, [row.lease_id, userId, row.number_id, requireHoldExpired]);
+        if (!lease.rowCount) {
+          if (trigger !== 'OWNER_REQUEST') return row;
+          throw new ApiFailure(409, 'HOSTING_LEASE_CHANGED', '托管关联已变更');
+        }
+        await client.query('DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()', [row.lease_id]);
+        await client.query(`UPDATE ownline_lease_periods p SET ends_at=GREATEST(p.starts_at+interval '1 microsecond',l.expires_at)
+          FROM ownline_leases l WHERE p.lease_id=l.id AND l.id=$1 AND p.ends_at>l.expires_at`, [row.lease_id]);
+        await client.query(`UPDATE duplex_batch_jobs SET status='CANCELLED',last_error='HOSTING_RELEASED',completed_at=now(),updated_at=now()
+          WHERE lease_id=$1 AND status IN ('RUNNING','PAUSED')`, [row.lease_id]);
+        await client.query(`UPDATE duplex_outbound_messages SET status=CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'FAILED' END,
+          error_code='HOSTING_RELEASED',claim_token=NULL,claim_deadline=NULL,updated_at=now() WHERE lease_id=$1 AND status='PENDING'`, [row.lease_id]);
+        await client.query(`UPDATE duplex_autopilot_tasks SET status='SKIPPED' WHERE lease_id=$1 AND status IN ('PENDING','CLAIMED')`, [row.lease_id]);
       }
-      await client.query('DELETE FROM ownline_lease_periods WHERE lease_id=$1 AND starts_at>=clock_timestamp()', [row.lease_id]);
-      await client.query(`UPDATE ownline_lease_periods p SET ends_at=GREATEST(p.starts_at+interval '1 microsecond',l.expires_at)
-        FROM ownline_leases l WHERE p.lease_id=l.id AND l.id=$1 AND p.ends_at>l.expires_at`, [row.lease_id]);
-      await client.query(`UPDATE duplex_batch_jobs SET status='CANCELLED',last_error='HOSTING_RELEASED',completed_at=now(),updated_at=now()
-        WHERE lease_id=$1 AND status IN ('RUNNING','PAUSED')`, [row.lease_id]);
-      await client.query(`UPDATE duplex_outbound_messages SET status=CASE WHEN attempts>0 THEN 'UNCERTAIN' ELSE 'FAILED' END,
-        error_code='HOSTING_RELEASED',claim_token=NULL,claim_deadline=NULL,updated_at=now() WHERE lease_id=$1 AND status='PENDING'`, [row.lease_id]);
-      await client.query(`UPDATE duplex_autopilot_tasks SET status='SKIPPED' WHERE lease_id=$1 AND status IN ('PENDING','CLAIMED')`, [row.lease_id]);
       await client.query(`UPDATE duplex_usimbox_hosting_claims
         SET status='RELEASE_REQUESTED',
             revocation_status=CASE WHEN revocation_status='PENDING_NOTICE' THEN 'COMPLETED' ELSE revocation_status END,
             mms_renew_enabled=false,voice_renew_enabled=false,next_check_at=now(),updated_at=now()
         WHERE id=$1`, [id]);
-      await recordTransition(client, id, 'DELIVERED', 'RELEASE_REQUESTED', trigger === 'OWNER_REQUEST' ? userId : null, trigger);
+      await recordTransition(client, id, 'DELIVERED', 'RELEASE_REQUESTED', trigger === 'OWNER_REQUEST' ? userId : null, trigger, {
+        migrationType: 'NOONPING_OFFBOARD',
+        teamId: row.team_id,
+        numberId: row.number_id,
+      });
       return this.owned(userId, id, client);
     });
     return toView(result, this.pricing);
@@ -1378,11 +1786,21 @@ export class DuplexUsimboxHostingService {
 
   private async finishRelease(row: ClaimRow) {
     if (row.status === 'RELEASE_REQUESTED') {
-      const gate = await this.db.query(`SELECT 1 FROM ownline_leases l WHERE l.id=$1 AND l.status='RELEASED'
-        AND ($2::boolean OR l.sip_revoked_at>=LEAST(l.expires_at,l.released_at))
-        AND NOT EXISTS (SELECT 1 FROM duplex_outbound_messages WHERE lease_id=l.id AND status='SUBMITTING')`,
-      [row.lease_id, this.mode === 'mock']);
-      if (!gate.rowCount) return;
+      if (row.team_id) {
+        const blocked = await this.db.query(`SELECT 1 FROM ownline_leases l
+          WHERE l.hosting_claim_id=$1 AND (
+            l.status<>'RELEASED'
+            OR (NOT $2::boolean AND (l.sip_revoked_at IS NULL OR l.sip_revoked_at<LEAST(l.expires_at,COALESCE(l.released_at,l.expires_at))))
+            OR EXISTS (SELECT 1 FROM duplex_outbound_messages WHERE lease_id=l.id AND status='SUBMITTING')
+          ) LIMIT 1`, [row.id, this.mode === 'mock']);
+        if (blocked.rowCount) return;
+      } else {
+        const gate = await this.db.query(`SELECT 1 FROM ownline_leases l WHERE l.id=$1 AND l.status='RELEASED'
+          AND ($2::boolean OR l.sip_revoked_at>=LEAST(l.expires_at,l.released_at))
+          AND NOT EXISTS (SELECT 1 FROM duplex_outbound_messages WHERE lease_id=l.id AND status='SUBMITTING')`,
+        [row.lease_id, this.mode === 'mock']);
+        if (!gate.rowCount) return;
+      }
     }
     if (row.lpa_consumed === null) return;
     if (row.lpa_consumed && !await this.releaseSlot(row)) return;
@@ -1393,7 +1811,13 @@ export class DuplexUsimboxHostingService {
       } else {
         const saved = await client.query(`UPDATE duplex_usimbox_hosting_claims SET status='RELEASED',released_at=now(),updated_at=now()
           WHERE id=$1 AND status='RELEASE_REQUESTED'`, [row.id]);
-        if (saved.rowCount) await recordTransition(client, row.id, 'RELEASE_REQUESTED', 'RELEASED');
+        if (saved.rowCount) {
+          await recordTransition(client, row.id, 'RELEASE_REQUESTED', 'RELEASED', null, null, {
+            migrationType: 'NOONPING_OFFBOARD',
+            teamId: row.team_id,
+            numberId: row.number_id,
+          });
+        }
       }
     });
   }
@@ -1459,7 +1883,11 @@ export class DuplexUsimboxHostingService {
         RETURNING *`, [id, consumed, failureCode, failureMessage, row.status]);
       if (!saved) throw new ApiFailure(409, 'HOSTING_STATE_CHANGED', '托管状态已更新');
       await voidHosting(client, id);
-      await recordTransition(client, id, row.status, 'FAILED', actor, `${failureCode}: ${input.reason}`);
+      await recordTransition(client, id, row.status, 'FAILED', actor, `${failureCode}: ${input.reason}`, {
+        teamId: row.team_id,
+        numberId: row.number_id,
+      });
+      await this.refreshBatchStatus(client, row.batch_id);
       await client.query(`INSERT INTO admin_audit(actor_id,action,target_id,reason,before_data,after_data)
         VALUES($1,'DUPLEX_HOSTING_RESOLVE',$2,$3,$4::jsonb,$5::jsonb)`, [
         actor, id, input.reason,
@@ -1475,21 +1903,44 @@ export class DuplexUsimboxHostingService {
     if (this.environment.siteId !== 'duplex' || !this.environment.values.USIMBOX_HOSTING_ENABLED) return;
     await this.db.query('DELETE FROM duplex_hosting_verifications WHERE expires_at<=now()');
     await this.db.query('DELETE FROM duplex_hosting_bridge_requests WHERE expires_at<=now()');
-    await this.db.query(`UPDATE ownline_leases SET status='HELD',updated_at=now() WHERE lease_source='USIMBOX_HOSTING'
-      AND status='ACTIVE' AND expires_at<=now()`);
+    await this.db.query(`UPDATE ownline_leases SET status='HELD',updated_at=now()
+      WHERE (lease_source='USIMBOX_HOSTING' OR hosting_claim_id IS NOT NULL)
+        AND status='ACTIVE' AND expires_at<=now()`);
     const { rows } = await this.db.query<ClaimRow>(`WITH due AS (
       SELECT c.id FROM duplex_usimbox_hosting_claims c WHERE c.next_check_at<=now() AND (
         (c.status='CONFIRMING' AND c.target_email_hash IS NOT NULL AND (c.submit_started_at IS NULL OR c.failure_code IS NULL))
         OR (c.status='WRITING' AND c.pc_order_id IS NOT NULL) OR c.status='RELEASE_REQUESTED' OR c.unlock_pending
         OR (c.status='DELIVERED' AND NOT c.dispute_frozen AND (
           (c.revocation_status='PENDING_NOTICE' AND c.revocation_effective_at<=now())
-          OR (c.paid_until IS NOT NULL AND EXISTS (
+          OR (c.paid_until IS NOT NULL AND c.team_id IS NULL AND EXISTS (
             SELECT 1 FROM ownline_leases l WHERE l.id=c.lease_id AND l.hold_until<=now()))
+          OR (c.paid_until IS NOT NULL AND c.team_id IS NOT NULL
+            AND (c.paid_until + COALESCE(c.hold_days, 0) * interval '24 hours') <= now())
         )))
-      ORDER BY c.next_check_at,c.id LIMIT 25 FOR UPDATE SKIP LOCKED)
+      ORDER BY c.next_check_at,c.id LIMIT 50 FOR UPDATE SKIP LOCKED)
       UPDATE duplex_usimbox_hosting_claims c SET next_check_at=now()+interval '30 seconds'
       FROM due WHERE due.id=c.id RETURNING c.*`);
+
+    // Group fresh CONFIRMING batch claims so USIMBox `/batch-redeem` processes them together while preserving per-card isolation.
+    const batchGroups = new Map<string, ClaimRow[]>();
+    const standalone: ClaimRow[] = [];
     for (const row of rows) {
+      if (row.status === 'CONFIRMING' && !row.submit_started_at && row.batch_id) {
+        const list = batchGroups.get(row.batch_id) ?? [];
+        list.push(row);
+        batchGroups.set(row.batch_id, list);
+      } else {
+        standalone.push(row);
+      }
+    }
+    for (const [batchId, batchRows] of batchGroups) {
+      try {
+        await this.submitBatch(batchId, batchRows);
+      } catch {
+        console.warn('USIMBox batch hosting redemption deferred', { batchId, count: batchRows.length });
+      }
+    }
+    for (const row of standalone) {
       try {
         if (row.status === 'DELIVERED') {
           const buyerRevDue = !row.dispute_frozen && row.revocation_status === 'PENDING_NOTICE'
@@ -1649,18 +2100,329 @@ export class DuplexUsimboxHostingService {
         );
       }
 
-      const { rows: [lease] } = await client.query<{ id: string }>(`INSERT INTO ownline_leases(
-        user_id,number_id,shop_id,status,started_at,expires_at,hold_until,capability_tier,lease_source,sip_revoked_at,sip_revoke_outcome)
-        VALUES($1,$2,$3,'ACTIVE',$4,$5,$5::timestamptz+$6::int*interval '24 hours','SEND','USIMBOX_HOSTING',$4,'NO_VOICE_GRANTED') RETURNING id`,
-      [locked.user_id, numberId, locked.shop_id, start, paidUntil, locked.hold_days]);
-      await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,days,starts_at,ends_at)
-        VALUES($1,$2,$3,30,$4,$5)`, [lease!.id, numberId, locked.user_id, start, paidUntil]);
+      let deliveredLeaseId: string | null = null;
+      if (!locked.team_id) {
+        const { rows: [lease] } = await client.query<{ id: string }>(`INSERT INTO ownline_leases(
+          user_id,number_id,shop_id,status,started_at,expires_at,hold_until,capability_tier,lease_source,sip_revoked_at,sip_revoke_outcome)
+          VALUES($1,$2,$3,'ACTIVE',$4,$5,$5::timestamptz+$6::int*interval '24 hours','SEND','USIMBOX_HOSTING',$4,'NO_VOICE_GRANTED') RETURNING id`,
+        [locked.user_id, numberId, locked.shop_id, start, paidUntil, locked.hold_days]);
+        await client.query(`INSERT INTO ownline_lease_periods(lease_id,number_id,user_id,days,starts_at,ends_at)
+          VALUES($1,$2,$3,30,$4,$5)`, [lease!.id, numberId, locked.user_id, start, paidUntil]);
+        deliveredLeaseId = lease!.id;
+      }
       await captureHosting(client, locked.id);
       await client.query(`UPDATE duplex_usimbox_hosting_claims SET status='DELIVERED',pc_external_number_id=$2,
         phone_number=$3,iccid=COALESCE($4,iccid),number_id=$5,lease_id=$6,lpa_consumed=true,delivered_at=$7,
-        paid_until=$8,updated_at=now() WHERE id=$1`, [locked.id, externalNumberId, normalizedPhone, validIccid, numberId, lease!.id, start, paidUntil]);
-      await recordTransition(client, locked.id, 'WRITING', 'DELIVERED');
+        paid_until=$8,updated_at=now() WHERE id=$1`, [locked.id, externalNumberId, normalizedPhone, validIccid, numberId, deliveredLeaseId, start, paidUntil]);
+      await recordTransition(client, locked.id, 'WRITING', 'DELIVERED', null, locked.team_id ? 'DELIVERED_TO_TEAM_POOL' : null, {
+        migrationType: 'USIMBOX_ONBOARD',
+        teamId: locked.team_id,
+        numberId,
+        toLeaseId: deliveredLeaseId,
+      });
+      await this.refreshBatchStatus(client, locked.batch_id);
     });
+  }
+
+  // ---- Phase 2B: Official Team Batch Import (up to 50 cards, 15m lock, independent per-card settlement) ----
+
+  toClaimView(row: ClaimRow): UsimboxClaimView {
+    return toView(row, this.pricing);
+  }
+
+  async sendBatchCode(userId: string, teamId: string, batchToken: string, ip?: string) {
+    this.assertEnabled();
+    this.quote();
+    const owner = await this.owner(userId);
+    await this.verifyOfficialTeamOwner(userId, teamId, undefined, true);
+    await this.bridge.batchPreview(batchToken, owner.hash, teamId);
+    return this.email.send(owner.email, undefined, 'hosting', ip);
+  }
+
+  async previewBatch(userId: string, teamId: string, batchToken: string, emailCode: string): Promise<UsimboxBatchPreview> {
+    this.assertEnabled();
+    const unitPricePoints = this.quote();
+    const owner = await this.owner(userId);
+    const team = await this.verifyOfficialTeamOwner(userId, teamId, undefined, true);
+    const payload = await this.bridge.batchPreview(batchToken, owner.hash, teamId);
+    const conn = await this.resolveHostingConnection();
+    const slotCapacity = await this.checkSlotCapacity(conn);
+    this.email.check(owner.email, emailCode, undefined, 'hosting');
+    this.email.consume(owner.email, undefined, 'hosting');
+
+    const lineRefs = payload.items.map(it => it.usimboxOrderId);
+    const { rows: activeRows } = await this.db.query<{ line_ref: string }>(
+      `SELECT line_ref FROM duplex_usimbox_hosting_claims
+        WHERE line_ref=ANY($1::text[])
+          AND (status IN ('CONFIRMING','WRITING','DELIVERED','RELEASE_REQUESTED')
+               OR (status='FAILED' AND (lpa_consumed IS NULL OR unlock_pending)))`,
+      [lineRefs],
+    );
+    const activeSet = new Set(activeRows.map(r => r.line_ref));
+    const nowMs = Date.now();
+    const items: UsimboxBatchPreviewItem[] = payload.items.map(item => {
+      const snap = normalizeNativeSnapshot(item);
+      let ineligibleReason: string | null = null;
+      if (activeSet.has(item.usimboxOrderId)) {
+        ineligibleReason = 'ALREADY_HOSTING';
+      } else if (item.nativePlanExpiresAt < nowMs + MIN_INITIAL_NATIVE_TERM_MS) {
+        ineligibleReason = 'NATIVE_TERM_TOO_SHORT';
+      } else if (snap.lineStatus !== 'active') {
+        ineligibleReason = 'NATIVE_LINE_INACTIVE';
+      }
+      return {
+        usimboxOrderId: item.usimboxOrderId,
+        iccidMasked: maskIccid(item.iccid),
+        planLabel: item.planLabel ?? null,
+        nativePlanExpiresAt: new Date(item.nativePlanExpiresAt).toISOString(),
+        hasUsDataPlan: snap.hasUsDataPlan,
+        nativeMmsStatus: snap.nativeMmsStatus,
+        nativeMmsReason: snap.nativeMmsReason,
+        nativeVoiceStatus: snap.nativeVoiceStatus,
+        nativeVoiceReason: snap.nativeVoiceReason,
+        eligible: ineligibleReason === null,
+        ineligibleReason,
+      };
+    });
+    const eligibleCount = items.filter(it => it.eligible).length;
+    const totalPricePoints = eligibleCount * unitPricePoints;
+    const { rows: [wallet] } = await this.db.query<{ available_points: number }>(
+      'SELECT COALESCE(available_points, 0)::int AS available_points FROM point_accounts WHERE user_id=$1', [userId]);
+    const walletPoints = wallet?.available_points ?? 0;
+
+    const { rows: [proof] } = await this.db.query<{ id: string }>(`INSERT INTO duplex_hosting_verifications
+      (user_id,token_hash,target_email_hash,expires_at) VALUES($1,$2,$3,$4)
+      ON CONFLICT(token_hash) DO UPDATE SET id=gen_random_uuid(), user_id=excluded.user_id,
+        target_email_hash=excluded.target_email_hash, expires_at=excluded.expires_at RETURNING id`,
+    [userId, sha256Hex(`batch:${teamId}:${batchToken}`), owner.hash, new Date(payload.expiresAt)]);
+
+    return {
+      batchId: payload.batchId,
+      teamId: team.id,
+      teamName: team.name,
+      verificationId: proof!.id,
+      ownerEmailMasked: payload.ownerEmailMasked,
+      expiresAt: new Date(payload.expiresAt).toISOString(),
+      holdDays: this.environment.values.USIMBOX_HOSTING_HOLD_DAYS!,
+      unitPricePoints,
+      eligibleCount,
+      totalPricePoints,
+      walletPoints,
+      canAfford: walletPoints >= totalPricePoints,
+      slotCapacity,
+      teamRemainingQuota: Math.max(0, team.maxNumbers - team.activeClaims),
+      mode: this.mode,
+      items,
+    };
+  }
+
+  async confirmBatch(
+    userId: string,
+    teamId: string,
+    body: {
+      batchToken: string;
+      verificationId: string;
+      unitPricePoints: number;
+      expectedEligibleCount: number;
+      acknowledgedHostingTerms: true;
+      acknowledgedPartialSuccess: true;
+    },
+  ): Promise<UsimboxBatchDetail> {
+    this.assertEnabled();
+    const batchTokenHash = sha256Hex(`batch:${teamId}:${body.batchToken}`);
+    const { rows: [priorBatch] } = await this.db.query<{ id: string }>(
+      'SELECT id FROM duplex_hosting_batches WHERE batch_token_hash=$1 AND team_id=$2 AND owner_user_id=$3',
+      [batchTokenHash, teamId, userId],
+    );
+    if (priorBatch) return this.batchDetail(userId, teamId, priorBatch.id);
+
+    const unitPrice = this.quote(body.unitPricePoints);
+    const owner = await this.owner(userId);
+    const payload = await this.bridge.batchPreview(body.batchToken, owner.hash, teamId);
+    const conn = await this.resolveHostingConnection();
+    const slotCapacity = await this.checkSlotCapacity(conn);
+
+    const batchId = await this.db.transaction(async client => {
+      const { rows: [existingBatch] } = await client.query<{ id: string }>(
+        'SELECT id FROM duplex_hosting_batches WHERE batch_token_hash=$1 AND team_id=$2 AND owner_user_id=$3',
+        [batchTokenHash, teamId, userId],
+      );
+      if (existingBatch) return existingBatch.id;
+
+      const current = await this.owner(userId, client);
+      const team = await this.verifyOfficialTeamOwner(userId, teamId, client, true, true);
+      const proof = await client.query(`DELETE FROM duplex_hosting_verifications
+        WHERE id=$1 AND user_id=$2 AND token_hash=$3 AND target_email_hash=$4 AND expires_at>clock_timestamp()`,
+      [body.verificationId, userId, batchTokenHash, current.hash]);
+      if (!proof.rowCount || current.hash !== owner.hash) {
+        throw new ApiFailure(403, 'HOSTING_VERIFICATION_REQUIRED', '请重新验证认领邮箱');
+      }
+
+      const sortedItems = [...payload.items].sort((a, b) => a.usimboxOrderId.localeCompare(b.usimboxOrderId));
+      const nowMs = Date.now();
+      const eligibleItems: typeof sortedItems = [];
+      for (const item of sortedItems) {
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`usimbox:${item.usimboxOrderId}`]);
+        const snap = normalizeNativeSnapshot(item);
+        if (item.nativePlanExpiresAt < nowMs + MIN_INITIAL_NATIVE_TERM_MS || snap.lineStatus !== 'active') continue;
+        const { rowCount: dup } = await client.query(
+          `SELECT 1 FROM duplex_usimbox_hosting_claims
+            WHERE line_ref=$1
+              AND (status IN ('CONFIRMING','WRITING','DELIVERED','RELEASE_REQUESTED')
+                   OR (status='FAILED' AND (lpa_consumed IS NULL OR unlock_pending)))`,
+          [item.usimboxOrderId],
+        );
+        if (!dup) eligibleItems.push(item);
+      }
+
+      if (eligibleItems.length === 0) {
+        throw new ApiFailure(409, 'NO_ELIGIBLE_BATCH_LINES', '该批次中没有可导入托管的有效线路');
+      }
+      if (eligibleItems.length !== body.expectedEligibleCount) {
+        throw new ApiFailure(409, 'BATCH_ELIGIBLE_CHANGED', '可导入线路数量已变化，请刷新预览后重新确认');
+      }
+      const remainingQuota = Math.max(0, team.maxNumbers - team.activeClaims);
+      if (eligibleItems.length > remainingQuota) {
+        throw new ApiFailure(409, 'TEAM_NUMBER_LIMIT', `团队剩余可托管配额不足（剩余 ${remainingQuota}，本次需 ${eligibleItems.length}）`);
+      }
+      if (eligibleItems.length > slotCapacity) {
+        throw new ApiFailure(409, 'HOSTING_POOL_FULL', `云端可用托管槽位不足（可用 ${slotCapacity}，本次需 ${eligibleItems.length}）`);
+      }
+
+      const newBatchId = randomUUID();
+      await client.query(
+        `INSERT INTO duplex_hosting_batches(
+          id, team_id, owner_user_id, usimbox_batch_id, batch_token_hash, owner_email_masked, unit_price_points, total_requested, status
+        ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'PROCESSING')`,
+        [newBatchId, team.id, userId, payload.batchId, batchTokenHash, payload.ownerEmailMasked, unitPrice, eligibleItems.length],
+      );
+
+      for (const item of eligibleItems) {
+        const snap = normalizeNativeSnapshot(item);
+        const claimId = randomUUID();
+        const itemTokenHash = sha256Hex(`batch:${newBatchId}:${item.usimboxOrderId}`);
+        const { rows: [created] } = await client.query<ClaimRow>(`INSERT INTO duplex_usimbox_hosting_claims(
+          id,usimbox_order_id,line_ref,user_id,shop_id,connection_id,claim_token_hash,claim_nonce,iccid,plan_label,
+          capability_tier,hosting_days,status,target_email_hash,native_expires_at,hold_days,
+          native_line_status,native_plan_code,has_us_data_plan,has_active_us_data_addon,native_data_remaining_mb,
+          native_data_source,native_mms_status,native_mms_reason,native_voice_status,native_voice_reason,
+          native_sync_version,native_observed_at,native_valid_until,
+          claim_mode,owner_email_masked,delegation_notice_hours,team_id,batch_id)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'SEND',30,'CONFIRMING',$11,$12,$13,
+                 $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
+                 'OFFICIAL_TEAM',$27,$28,$29,$30)
+          ON CONFLICT DO NOTHING RETURNING *`, [
+          claimId, `NP-${claimId}`, item.usimboxOrderId, userId, conn.shopId,
+          conn.connectionId, itemTokenHash, item.nonce, item.iccid ?? null, item.planLabel ?? null, current.hash,
+          new Date(item.nativePlanExpiresAt), this.environment.values.USIMBOX_HOSTING_HOLD_DAYS,
+          snap.lineStatus, snap.nativePlanCode, snap.hasUsDataPlan, snap.hasActiveUsDataAddon, snap.dataRemainingMb,
+          snap.dataSource, snap.nativeMmsStatus, snap.nativeMmsReason, snap.nativeVoiceStatus, snap.nativeVoiceReason,
+          snap.version, new Date(snap.observedAt), new Date(snap.validUntil),
+          payload.ownerEmailMasked, item.delegationNoticeHours, team.id, newBatchId,
+        ]);
+        if (!created) throw new ApiFailure(409, 'HOSTING_IN_PROGRESS', `线路 ${item.usimboxOrderId} 已在托管中，请刷新预览`);
+        await reserveHosting(client, claimId, userId, unitPrice);
+        await recordTransition(client, claimId, null, 'CONFIRMING', userId, `BATCH_IMPORT:${payload.batchId}`, {
+          migrationType: 'USIMBOX_ONBOARD',
+          teamId: team.id,
+          metadata: { batchId: newBatchId, usimboxBatchId: payload.batchId },
+        });
+      }
+
+      await client.query(`INSERT INTO duplex_official_team_audit(team_id,actor_id,action,target_type,target_id,reason,metadata)
+        VALUES($1,$2,'BATCH_HOSTING_CONFIRMED','BATCH',$3,$4,$5::jsonb)`, [
+        team.id, userId, newBatchId, `Batch cloud hosting confirmed (${eligibleItems.length} cards)`,
+        JSON.stringify({ usimboxBatchId: payload.batchId, count: eligibleItems.length, unitPricePoints: unitPrice, totalReservedPoints: eligibleItems.length * unitPrice }),
+      ]);
+      return newBatchId;
+    });
+
+    return this.batchDetail(userId, teamId, batchId);
+  }
+
+  private summarizeBatch(
+    batch: {
+      id: string; team_id: string; usimbox_batch_id: string; owner_email_masked: string | null;
+      unit_price_points: number; total_requested: number; status: 'PROCESSING' | 'COMPLETED' | 'PARTIAL' | 'FAILED';
+      created_at: Date; updated_at: Date;
+    },
+    claims: ClaimRow[],
+  ): UsimboxBatchSummary {
+    let delivered = 0;
+    let processing = 0;
+    let reconciling = 0;
+    let reissueRequired = 0;
+    let failed = 0;
+    for (const c of claims) {
+      if (c.status === 'DELIVERED' || c.status === 'RELEASE_REQUESTED' || c.status === 'RELEASED') {
+        delivered += 1;
+      } else if (c.status === 'FAILED') {
+        if (c.lpa_consumed === null) reconciling += 1;
+        else if (c.lpa_consumed) reissueRequired += 1;
+        else failed += 1;
+      } else if (c.status === 'CONFIRMING' && c.submit_started_at && !c.pc_order_id) {
+        reconciling += 1;
+      } else {
+        processing += 1;
+      }
+    }
+    return {
+      id: batch.id,
+      teamId: batch.team_id,
+      usimboxBatchId: batch.usimbox_batch_id,
+      ownerEmailMasked: batch.owner_email_masked,
+      unitPricePoints: batch.unit_price_points,
+      totalRequested: batch.total_requested,
+      status: batch.status,
+      counts: { delivered, processing, reconciling, reissueRequired, failed },
+      settledPoints: delivered * batch.unit_price_points,
+      createdAt: batch.created_at.toISOString(),
+      updatedAt: batch.updated_at.toISOString(),
+    };
+  }
+
+  async listBatches(userId: string, teamId: string): Promise<UsimboxBatchSummary[]> {
+    this.assertEnabled();
+    await this.verifyOfficialTeamOwner(userId, teamId, undefined, false);
+    const { rows: batches } = await this.db.query<{
+      id: string; team_id: string; usimbox_batch_id: string; owner_email_masked: string | null;
+      unit_price_points: number; total_requested: number; status: 'PROCESSING' | 'COMPLETED' | 'PARTIAL' | 'FAILED';
+      created_at: Date; updated_at: Date;
+    }>(`SELECT id, team_id, usimbox_batch_id, owner_email_masked, unit_price_points, total_requested, status, created_at, updated_at
+        FROM duplex_hosting_batches WHERE team_id=$1 AND owner_user_id=$2 ORDER BY created_at DESC LIMIT 50`, [teamId, userId]);
+    if (!batches.length) return [];
+    const { rows: claims } = await this.db.query<ClaimRow>(
+      `${CLAIM_SELECT} WHERE c.batch_id=ANY($1::uuid[]) AND c.team_id=$2 ORDER BY c.created_at ASC`,
+      [batches.map(b => b.id), teamId],
+    );
+    const byBatch = new Map<string, ClaimRow[]>();
+    for (const c of claims) {
+      if (!c.batch_id) continue;
+      const list = byBatch.get(c.batch_id) ?? [];
+      list.push(c);
+      byBatch.set(c.batch_id, list);
+    }
+    return batches.map(b => this.summarizeBatch(b, byBatch.get(b.id) ?? []));
+  }
+
+  async batchDetail(userId: string, teamId: string, batchId: string): Promise<UsimboxBatchDetail> {
+    this.assertEnabled();
+    await this.verifyOfficialTeamOwner(userId, teamId, undefined, false);
+    const { rows: [batch] } = await this.db.query<{
+      id: string; team_id: string; usimbox_batch_id: string; owner_email_masked: string | null;
+      unit_price_points: number; total_requested: number; status: 'PROCESSING' | 'COMPLETED' | 'PARTIAL' | 'FAILED';
+      created_at: Date; updated_at: Date;
+    }>(`SELECT id, team_id, usimbox_batch_id, owner_email_masked, unit_price_points, total_requested, status, created_at, updated_at
+        FROM duplex_hosting_batches WHERE id=$1 AND team_id=$2 AND owner_user_id=$3`, [batchId, teamId, userId]);
+    if (!batch) throw new ApiFailure(404, 'BATCH_NOT_FOUND', '批量导入批次不存在');
+    const { rows: claims } = await this.db.query<ClaimRow>(
+      `${CLAIM_SELECT} WHERE c.batch_id=$1 AND c.team_id=$2 ORDER BY c.created_at ASC, c.id ASC`,
+      [batch.id, teamId],
+    );
+    return {
+      ...this.summarizeBatch(batch, claims),
+      items: claims.map(c => toView(c, this.pricing)),
+    };
   }
 }
 

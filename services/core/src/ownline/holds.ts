@@ -70,7 +70,13 @@ export class OwnlineHolds {
       }
       if (buyer.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_RESTRICTED', 'Account is not active');
       if (this.environment.siteId === 'duplex') {
-        const { rowCount } = await client.query('SELECT 1 FROM duplex_team_members WHERE user_id=$1', [userId]);
+        const { rowCount } = await client.query(
+          `SELECT 1 FROM duplex_team_members WHERE user_id=$1
+           UNION ALL
+           SELECT 1 FROM duplex_official_team_members WHERE user_id=$1
+           LIMIT 1`,
+          [userId],
+        );
         if (rowCount) {
           throw new ApiFailure(403, 'TEAM_MANAGED_ACCOUNT', 'Team accounts are managed by your workspace owner and cannot purchase numbers');
         }

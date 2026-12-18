@@ -111,7 +111,7 @@ export class OwnlineReferrals {
   private async requireBuyer(userId: string) {
     if (!rule(this.environment).enabled) throw this.disabled();
     const teamClause = this.isDuplex
-      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id)'
+      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=users.id)'
       : '';
     const { rows: [user] } = await this.db.query<{ ok: boolean }>(`SELECT (auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL
       AND account_status='ACTIVE'${teamClause}) AS ok
@@ -197,10 +197,10 @@ export class OwnlineReferrals {
     const current = rule(this.environment);
     if (!current.enabled || !CODE.test(code)) return false;
     const inviterTeamClause = this.isDuplex
-      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=inviter.id)'
+      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=inviter.id) AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=inviter.id)'
       : '';
     const inviteeTeamClause = this.isDuplex
-      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=invitee.id)'
+      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=invitee.id) AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=invitee.id)'
       : '';
     return this.db.transaction(async client => {
       // The same per-invitee lock as purchases, then both user rows in ascending order like a purchase.
@@ -260,7 +260,7 @@ async function settleReward(client: WalletClient, rewardId: string, inviterId: s
   // Same lock order as purchases: user, then point account, then the reward row.
   const account = await lockPointAccount(client, inviterId, true);
   const inviterTeamClause = isDuplex
-    ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=inviter.id)'
+    ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=inviter.id) AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=inviter.id)'
     : '';
   const { rows: [reward] } = await client.query<{ id: string; points: number; status: string; order_ok: boolean;
     inviter_ok: boolean; display_name: string | null; email: string }>(`SELECT w.id,w.points,w.status,

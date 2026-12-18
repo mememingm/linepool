@@ -43,6 +43,7 @@ import {
 } from '@linepool/contracts/ownline';
 import { visitorHeaders } from './analytics';
 import { hostingApi } from './hosting/api';
+import { officialTeamApi } from './team/api';
 import { L } from './i18n';
 
 /** API failure carrying the server's stable error code (and optional details such as NUMBER_TAKEN alternatives). */
@@ -202,6 +203,7 @@ export const api = {
     body: { email, password, ...(turnstileToken ? { turnstileToken } : {}) },
   }).then(r => r.data),
   ...hostingApi(request),
+  ...officialTeamApi(request),
   logout: () => request('/auth/logout', data(z.object({ loggedOut: z.boolean() })), { method: 'POST' }),
   adminSession: (signal?: AbortSignal) => request('/admin/session', data(z.unknown()), { signal }),
   updateProfile: (displayName: string) => request('/account/profile', data(z.unknown()), { method: 'PATCH', body: { displayName } }),

@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { LinePoolUIProvider } from '@ownline/ui-react';
 import '@ownline/ui-react/styles.css';
 import '@fontsource/inter/400.css';
@@ -11,6 +12,7 @@ import './app/site.css';
 import { captureInvite } from './ownline/invite';
 import { IS_DUPLEX } from './ownline/brand';
 import { captureHostingLink } from './ownline/hosting/link';
+import { queryClient } from './linepool/api/query-client';
 
 if (IS_DUPLEX) captureHostingLink();
 
@@ -19,4 +21,8 @@ captureInvite();
 normalizeAddress();
 const root: ReturnType<typeof createRoot> = import.meta.hot?.data.root ?? createRoot(document.getElementById('root')!);
 if (import.meta.hot) import.meta.hot.data.root = root;
-root.render(<LinePoolUIProvider><App /></LinePoolUIProvider>);
+root.render(
+  <QueryClientProvider client={queryClient}>
+    <LinePoolUIProvider><App /></LinePoolUIProvider>
+  </QueryClientProvider>,
+);

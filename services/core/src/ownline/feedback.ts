@@ -39,7 +39,7 @@ export class OwnlineFeedback {
   async send(userId: string, input: FeedbackInput) {
     const isDuplex = this.environment.siteId === 'duplex';
     const teamClause = isDuplex
-      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id)'
+      ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=users.id)'
       : '';
     return this.db.transaction(async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`ownline:feedback:${userId}`]);

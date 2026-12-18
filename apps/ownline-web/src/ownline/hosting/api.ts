@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 const status = z.enum(['CONFIRMING', 'WRITING', 'DELIVERED', 'FAILED', 'RELEASE_REQUESTED', 'RELEASED']);
 const nativeStatus = z.enum(['SUPPORTED', 'UNSUPPORTED', 'UNKNOWN']);
-const claimMode = z.enum(['SELF_SAME_EMAIL', 'SELF_OTHER_EMAIL', 'THIRD_PARTY_DELEGATED']);
+const claimMode = z.enum(['SELF_SAME_EMAIL', 'SELF_OTHER_EMAIL', 'THIRD_PARTY_DELEGATED', 'OFFICIAL_TEAM']);
 const revocationStatus = z.enum(['NONE', 'PENDING_NOTICE', 'COMPLETED']);
 const date = z.iso.datetime({ offset: true });
 const price = z.number().int().nonnegative();
@@ -15,6 +15,8 @@ const preview = line.extend({
   slotAvailable: z.boolean(), mode: z.enum(['mock', 'real']), pricePoints: price, nativePlanExpiresAt: date,
   ownerEmailMasked: z.string(), verificationId: z.uuid(), holdDays: z.number().int().nonnegative(),
   claimMode: claimMode.default('SELF_SAME_EMAIL'),
+  teamId: z.string().nullable().default(null),
+  teamName: z.string().nullable().default(null),
   delegationNoticeHours: z.number().int().min(1).max(168).default(24),
   hasUsDataPlan: z.boolean().default(false),
   nativeMmsStatus: nativeStatus.default('UNKNOWN'),
@@ -67,7 +69,11 @@ const claim = line.extend({
   revocationReason: z.string().nullable().default(null),
   disputeFrozen: z.boolean().default(false),
   disputeReason: z.string().nullable().default(null),
+  teamId: z.string().nullable().default(null),
+  teamName: z.string().nullable().default(null),
+  batchId: z.string().nullable().default(null),
 });
+export const hostingClaimSchema = claim;
 export type ClaimPreview = z.infer<typeof preview>;
 export type ClaimView = z.infer<typeof claim>;
 export type HostingAddonKind = 'MMS' | 'VOICE';

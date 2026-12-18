@@ -81,9 +81,11 @@ class DxUserDto {
         workspaceMode = _s(j['workspaceMode'], 'RETAIL'),
         teamName = j['teamName'] as String?,
         teamAgentId = j['teamAgentId'] as String?,
+        officialTeamId = j['officialTeamId'] as String?,
+        officialTeamName = j['officialTeamName'] as String?,
         raw = j;
   final String id, publicNo, email, displayName, role, authKind, workspaceMode;
-  final String? teamName, teamAgentId;
+  final String? teamName, teamAgentId, officialTeamId, officialTeamName;
   final int balanceCents, bonusCents;
   final Map<String, dynamic> raw;
   bool get isTeamMember => workspaceMode == 'TEAM_MEMBER';
@@ -138,6 +140,47 @@ class DxThreadsResponseDto {
       : canSend = j['canSend'] == true, threads = _ls(j['threads'], DxThreadSummaryDto.fromJson);
   final bool canSend;
   final List<DxThreadSummaryDto> threads;
+}
+
+class DxHandoverGrantDto {
+  DxHandoverGrantDto.fromJson(Map<String, dynamic> j)
+      : id = _s(j['id']),
+        scopeFrom = _dt(j['scopeFrom']),
+        scopeTo = _dt(j['scopeTo']),
+        allowedPeers = j['allowedPeers'] is List
+            ? [for (final x in (j['allowedPeers'] as List)) if (x is String) x]
+            : null,
+        reason = _s(j['reason']),
+        expiresAt = _dt(j['expiresAt']),
+        createdAt = _dtOr(j['createdAt']);
+  final String id, reason;
+  final DateTime scopeFrom, scopeTo, expiresAt;
+  final DateTime? createdAt;
+  final List<String>? allowedPeers;
+}
+
+class DxHandoverMessageDto {
+  DxHandoverMessageDto.fromJson(Map<String, dynamic> j)
+      : id = _s(j['id']),
+        peer = _s(j['peer']),
+        direction = _s(j['direction'], 'IN'),
+        text = _s(j['text']),
+        at = _dt(j['at']),
+        messageKind = _s(j['messageKind'], 'SMS');
+  final String id, peer, direction, text, messageKind;
+  final DateTime at;
+}
+
+class DxHandoverMessagesResponseDto {
+  DxHandoverMessagesResponseDto.fromJson(Map<String, dynamic> j)
+      : grant = DxHandoverGrantDto.fromJson(_m(j['grant'])),
+        peers = [for (final x in (j['peers'] as List? ?? const [])) if (x is String) x],
+        excludedSensitiveCount = _i(j['excludedSensitiveCount']),
+        items = _ls(j['items'], DxHandoverMessageDto.fromJson);
+  final DxHandoverGrantDto grant;
+  final List<String> peers;
+  final int excludedSensitiveCount;
+  final List<DxHandoverMessageDto> items;
 }
 
 class DxMmsAttachmentDto {
@@ -1238,6 +1281,20 @@ class DxApi {
   Future<DxVoiceStatusDto> voiceStatus(String leaseId) =>
       _get('/duplex/leases/${_enc(leaseId)}/voice', DxVoiceStatusDto.fromJson);
 
+  // ------------------------------------------------------------------ Official Team Read-Only Business Handover
+  Future<List<DxHandoverGrantDto>> leaseHandovers(String leaseId) async {
+    final d = await _reqMap('GET', '/duplex/leases/${_enc(leaseId)}/handovers');
+    return _ls(d['items'], DxHandoverGrantDto.fromJson);
+  }
+
+  Future<DxHandoverMessagesResponseDto> handoverMessages(String leaseId, String grantId, {String? peer}) {
+    final qs = (peer != null && peer.trim().isNotEmpty) ? '?peer=${_enc(peer.trim())}' : '';
+    return _get(
+      '/duplex/leases/${_enc(leaseId)}/handovers/${_enc(grantId)}/messages$qs',
+      DxHandoverMessagesResponseDto.fromJson,
+    );
+  }
+
   Future<DxVoiceCredentialsDto> voiceBindCredentials(String leaseId, {bool rotateCredentials = false}) =>
       _post('/duplex/leases/${_enc(leaseId)}/voice/credentials', DxVoiceCredentialsDto.fromJson,
           body: {'rotateCredentials': rotateCredentials});
@@ -1423,6 +1480,9 @@ const Map<String, (String, String)> _dxErrorMap = {
   'TEAM_SUSPENDED': ('所属团队工作区已暂停，请联系团队管理员', 'Your team workspace is currently suspended'),
   'TEAM_LINE_REQUIRED': ('仅团队管理员分配的 B2B 线路支持 AI 托管接管', 'Only assigned B2B team lines support Autopilot takeover'),
   'LOGIN_ID_EXISTS': ('该登录账号已被使用', 'This login ID is already in use'),
+  'HANDOVER_NOT_FOUND': ('交接授权不存在、已过期或已撤销', 'Handover grant not found, expired, or revoked'),
+  'HANDOVER_PEER_NOT_AUTHORIZED': ('该联系人不在交接授权范围内', 'Contact is outside the authorized handover scope'),
+  'REASSIGNMENT_PENDING_SIP_REVOKE': ('前任员工 SIP 凭证正在吊销确认中，请稍候', 'Waiting for prior employee SIP revocation confirmation'),
 };
 
 /// Translates every Duplex / OwnLine / network error into clear user copy without exposing raw backend error codes.

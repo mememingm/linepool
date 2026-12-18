@@ -685,6 +685,7 @@ export default function NoonPingHome() {
             <nav className="np-footer-links" aria-label={L('页脚链接', 'Footer links')}>
               <a href="#pricing">{L('套餐定价', 'Pricing')}</a>
               <a href="/claim/usimbox" onClick={e => onSpaNav(e, '/claim/usimbox')}>{L('管理 USIMBox 托管', 'Manage USIMBox hosting')}</a>
+              <a href="/team" onClick={e => onSpaNav(e, '/team')}>{L('官方团队工作台', 'Official Teams')}</a>
               <a href="/terms" onClick={e => onSpaNav(e, '/terms')}>{L('服务条款', 'Terms of Service')}</a>
               <a href="/privacy" onClick={e => onSpaNav(e, '/privacy')}>{L('隐私政策', 'Privacy Policy')}</a>
               <a href="/refund" onClick={e => onSpaNav(e, '/refund')}>{L('退款政策', 'Refund Policy')}</a>

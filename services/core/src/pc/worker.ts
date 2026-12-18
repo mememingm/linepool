@@ -805,6 +805,8 @@ export class PcWorker implements OnApplicationBootstrap, OnModuleDestroy {
         WHERE l.number_id = n.id
           AND l.number_id = $1
           AND l.lease_source = 'TEAM_ASSIGN'
+          AND l.assigned_by_agent_id IS NOT NULL
+          AND l.hosting_claim_id IS NULL
           AND l.status IN ('ACTIVE', 'HELD')
           AND l.capability_tier IS DISTINCT FROM (CASE
             WHEN n.pc_mms_supported IS FALSE THEN 'SEND'

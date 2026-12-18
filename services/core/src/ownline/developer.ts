@@ -5,14 +5,17 @@ import type { Request } from 'express';
 import { z } from 'zod';
 import { SessionGuard, type SessionRequest } from '../authentication.js';
 import { Database } from '../database.js';
+import { Environment } from '../environment.js';
 import { ApiFailure, SchemaPipe } from '../http.js';
 import { decodeCursor, encodeCursor } from './commerce-common.js';
 import { OwnlineScopes, ownlineScopeOf } from './scope.js';
 
 const keyDigest = (value: string) => createHash('sha256').update(value).digest();
-const eligibleBuyer = `FROM users u JOIN shops s ON s.id=$1 AND s.site_id=current_setting('app.site_id') AND s.status='ACTIVE'
+const eligibleBuyerBase = `FROM users u JOIN shops s ON s.id=$1 AND s.site_id=current_setting('app.site_id') AND s.status='ACTIVE'
   WHERE u.role='USER' AND u.auth_kind='LOCAL' AND u.account_status='ACTIVE'
     AND u.shop_id IS NOT DISTINCT FROM CASE WHEN s.kind='OFFICIAL' THEN NULL::uuid ELSE s.id END`;
+const duplexTeamExclusion = ` AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=u.id)
+    AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=u.id)`;
 const paidLease = `l.user_id=$1 AND l.shop_id=$2 AND l.status='ACTIVE' AND l.expires_at>now()
   AND EXISTS (SELECT 1 FROM ownline_lease_periods p WHERE p.lease_id=l.id AND p.user_id=l.user_id
     AND p.number_id=l.number_id AND p.starts_at<=now() AND p.ends_at>now())`;
@@ -25,11 +28,27 @@ type KeyView = { suffix: string; createdAt: Date };
 
 @Injectable()
 export class OwnlineBuyerKeys {
-  constructor(readonly db: Database, private readonly scopes: OwnlineScopes) {}
+  constructor(readonly db: Database, private readonly scopes: OwnlineScopes, private readonly environment: Environment) {}
+
+  private get eligibleBuyer() {
+    return this.environment.siteId === 'duplex' ? `${eligibleBuyerBase}${duplexTeamExclusion}` : eligibleBuyerBase;
+  }
 
   async owner(request: SessionRequest) {
+    if (this.environment.siteId === 'duplex') {
+      const { rowCount: managed } = await this.db.query(
+        `SELECT 1 FROM duplex_team_members WHERE user_id=$1
+         UNION ALL
+         SELECT 1 FROM duplex_official_team_members WHERE user_id=$1
+         LIMIT 1`,
+        [request.user.id],
+      );
+      if (managed) {
+        throw new ApiFailure(403, 'TEAM_MANAGED_ACCOUNT', 'Team accounts are managed by your workspace owner and cannot use personal API keys');
+      }
+    }
     const shop = await this.scopes.sellingShopId(ownlineScopeOf(request));
-    const result = await this.db.query(`SELECT 1 ${eligibleBuyer} AND u.id=$2`, [shop, request.user.id]);
+    const result = await this.db.query(`SELECT 1 ${this.eligibleBuyer} AND u.id=$2`, [shop, request.user.id]);
     if (!shop || !result.rowCount) throw new ApiFailure(403, 'FORBIDDEN', 'A buyer account in this shop is required');
     return [request.user.id, shop];
   }
@@ -38,7 +57,7 @@ export class OwnlineBuyerKeys {
     const token = /^Bearer (ol_[A-Za-z0-9_-]{43})$/i.exec(request.headers.authorization ?? '')?.[1];
     if (!token) throw invalidKey();
     const shop = await this.scopes.sellingShopId(ownlineScopeOf(request));
-    const { rows: [owner] } = await this.db.query<Owner>(`SELECT u.id AS user_id,s.id AS shop_id ${eligibleBuyer}
+    const { rows: [owner] } = await this.db.query<Owner>(`SELECT u.id AS user_id,s.id AS shop_id ${this.eligibleBuyer}
       AND EXISTS (SELECT 1 FROM ownline_buyer_api_keys k WHERE k.user_id=u.id AND k.shop_id=s.id AND k.key_hash=$2)`,
     [shop, keyDigest(token)]);
     if (!owner) throw invalidKey();

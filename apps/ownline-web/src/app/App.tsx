@@ -32,7 +32,7 @@ function SiteRoutes() {
   // One page_view per buyer route change; the tracker folds identifiers into templates and drops non-buyer pages.
   useEffect(() => { track('page_view', {}); }, [address, site.kind]);
   const path = address.split('?')[0]!;
-  if (site.kind === 'SHOP' && /^\/(agent|admin|s|claim)(\/|$)/.test(path)) return <SiteNotFound />;
+  if (site.kind === 'SHOP' && /^\/(agent|admin|s|claim|team)(\/|$)/.test(path)) return <SiteNotFound />;
   if (site.kind === 'SHOP' && path === '/') return <ShopHome />;
   // Duplex build: the web is the administrator console only (buyers use the app).
   if (IS_DUPLEX) return duplexRoute(path);

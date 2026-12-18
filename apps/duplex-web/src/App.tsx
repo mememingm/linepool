@@ -22,7 +22,7 @@ const Account = lazy(() => import('./features/console/Account').then(module => (
 const Invite = lazy(() => import('./features/console/Invite').then(module => ({ default: module.Invite })));
 const Forwarding = lazy(() => import('./features/console/Forwarding').then(module => ({ default: module.Forwarding })));
 const Contacts = lazy(() => import('./features/console/Upcoming').then(module => ({ default: module.Contacts })));
-const Team = lazy(() => import('./features/console/Upcoming').then(module => ({ default: module.Team })));
+const OfficialTeam = lazy(() => import('./features/console/OfficialTeam').then(module => ({ default: module.OfficialTeam })));
 const ApiAccess = lazy(() => import('./features/console/ApiAccess').then(module => ({ default: module.ApiAccess })));
 const InboxRedirect = lazy(() => import('./features/console/InboxRedirect').then(module => ({ default: module.InboxRedirect })));
 const BuyDone = lazy(() => import('./features/buy/Buy').then(module => ({ default: module.BuyDone })));
@@ -53,6 +53,7 @@ function PageTitle() {
       [/^\/$/, L('Duplex · 美国专属号码', 'Duplex · Your US number')],
       [/^\/buy/, L('选号 · Duplex', 'Numbers · Duplex')],
       [/^\/claim\/usimbox/, L('USIMBox 云托管 · NoonPing', 'USIMBox Hosting · NoonPing')],
+      [/^\/(team|app\/team)/, L('官方团队 · NoonPing', 'Official Teams · NoonPing')],
       [/^\/(login|register|forgot)/, L('账号 · Duplex', 'Account · Duplex')],
       [/^\/agent/, L('号码连接 · Duplex', 'Number connection · Duplex')],
       [/^\/app\/n\//, L('对话 · Duplex', 'Messages · Duplex')],
@@ -117,6 +118,8 @@ export function App() {
               <Route path="/forgot" element={<Auth mode="forgot" />} />
               <Route path="/buy/done" element={<BuyDone />} />
               <Route path="/claim/usimbox" element={<UsimboxClaim />} />
+              <Route path="/team" element={<OfficialTeam />} />
+              <Route path="/team/claim" element={<OfficialTeam />} />
               <Route path="/app" element={<Overview />} />
               <Route path="/app/inbox" element={<InboxRedirect />} />
               <Route path="/app/numbers" element={<Numbers />} />
@@ -126,7 +129,7 @@ export function App() {
               <Route path="/app/invite" element={<Invite />} />
               <Route path="/app/forwarding" element={<Forwarding />} />
               <Route path="/app/contacts" element={<Contacts />} />
-              <Route path="/app/team" element={<Team />} />
+              <Route path="/app/team" element={<OfficialTeam />} />
               <Route path="/app/api" element={<ApiAccess />} />
               <Route path="/app/n/:leaseId" element={<ThreadPage />} />
               <Route path="/app/codes" element={<Codes />} />

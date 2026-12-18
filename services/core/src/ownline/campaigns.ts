@@ -113,7 +113,7 @@ async function shareSignals(client: SqlClient, a: string, b: string) {
 
 async function officialBuyer(client: SqlClient, userId: string, lockRow = false, isDuplex = false) {
   const teamClause = isDuplex
-    ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id)'
+    ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=users.id)'
     : '';
   const { rows: [user] } = await client.query<{ ok: boolean }>(`SELECT (auth_kind='LOCAL' AND role='USER' AND shop_id IS NULL
     AND account_status='ACTIVE'${teamClause}) AS ok FROM users WHERE id=$1 ${lockRow ? 'FOR UPDATE' : ''}`, [userId]);
@@ -231,7 +231,7 @@ export class OwnlineCampaigns {
     }
     if (userId) {
       const teamClause = this.isDuplex
-        ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id)'
+        ? ' AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=users.id) AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=users.id)'
         : '';
       const { rows: [me] } = await this.db.query<{ claimed: boolean; leased: boolean; topped: boolean; ok: boolean }>(`SELECT
         EXISTS (SELECT 1 FROM ownline_trial_claims WHERE user_id=$1) AS claimed,

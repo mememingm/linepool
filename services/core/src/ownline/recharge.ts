@@ -889,7 +889,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const { rows: [row] } = await this.db.query<BuyerRow & { is_team_member?: boolean }>(
       isDuplexOfficial
         ? `SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points,
-             EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=u.id) AS is_team_member
+             (EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=u.id)
+              OR EXISTS(SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=u.id)) AS is_team_member
            FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`
         : `SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points
            FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`,
@@ -911,7 +912,8 @@ export class OwnlineRecharge implements OnModuleInit, OnModuleDestroy {
     const { rows: [row] } = await client.query<BuyerRow & { is_team_member?: boolean }>(
       isDuplexOfficial
         ? `SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points,
-             EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=u.id) AS is_team_member
+             (EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=u.id)
+              OR EXISTS(SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=u.id)) AS is_team_member
            FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`
         : `SELECT u.role,u.auth_kind,u.shop_id,u.account_status,a.available_points
            FROM users u LEFT JOIN point_accounts a ON a.user_id=u.id WHERE u.id=$1`,

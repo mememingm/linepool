@@ -79,6 +79,9 @@ export const userSchema = z.object({
   workspaceMode: z.enum(['RETAIL', 'TEAM_OWNER', 'TEAM_MEMBER']).optional(),
   teamName: z.string().nullable().optional(),
   teamAgentId: uuidSchema.nullable().optional(),
+  /** Official C-end team workspace binding (no PinClode agent required). */
+  officialTeamId: uuidSchema.nullable().optional(),
+  officialTeamName: z.string().nullable().optional(),
 });
 export const preferencesSchema = z.object({
   expiryNotice: z.boolean(), language: z.literal('zh-CN'),

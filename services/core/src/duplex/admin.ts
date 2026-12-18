@@ -446,9 +446,9 @@ export class DuplexAdminService {
         EXISTS(SELECT 1 FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
           WHERE n.upstream_account_id=$1 AND l.lease_source='PURCHASE' AND l.status IN ('ACTIVE','HELD')) AS has_active_purchase,
         EXISTS(SELECT 1 FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
-          WHERE n.upstream_account_id=$1 AND l.lease_source='TEAM_ASSIGN') AS has_any_team_leases,
+          WHERE n.upstream_account_id=$1 AND l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NULL) AS has_any_team_leases,
         EXISTS(SELECT 1 FROM ownline_leases l JOIN phone_numbers n ON n.id=l.number_id
-          WHERE n.upstream_account_id=$1 AND l.lease_source='TEAM_ASSIGN' AND l.status IN ('ACTIVE','HELD')) AS has_active_team,
+          WHERE n.upstream_account_id=$1 AND l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NULL AND l.status IN ('ACTIVE','HELD')) AS has_active_team,
         EXISTS(SELECT 1 FROM shops WHERE connection_id=$1 AND site_id='duplex' AND kind='OFFICIAL' AND status IN ('ACTIVE','SUSPENDED')) AS has_official_shop,
         EXISTS(SELECT 1 FROM shops WHERE connection_id=$1 AND site_id='duplex' AND status IN ('ACTIVE','SUSPENDED')) AS has_any_shop,
         ($2::uuid IS NOT NULL AND EXISTS(

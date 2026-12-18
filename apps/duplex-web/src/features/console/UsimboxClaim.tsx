@@ -64,9 +64,11 @@ export function UsimboxClaim() {
         <HostingPanel
           user={session.user} api={api} L={L} usd={usd} link={link} finish={finish}
           onChange={() => { void refresh(); void queryClient.invalidateQueries({ queryKey: ['points'] }); }}
-          openLine={claim => claim.leaseId
-            ? <LinkButton to={`/app/numbers/${encodeURIComponent(claim.leaseId)}`} variant="outline">{L('查看号码', 'Open number')}</LinkButton>
-            : null}
+          openLine={claim => claim.teamId
+            ? <LinkButton to={`/team?teamId=${encodeURIComponent(claim.teamId)}`} variant="outline">{L('前往团队号池分配', 'Open Team Pool')}</LinkButton>
+            : claim.leaseId
+              ? <LinkButton to={`/app/numbers/${encodeURIComponent(claim.leaseId)}`} variant="outline">{L('查看号码', 'Open number')}</LinkButton>
+              : null}
         />
       </div>
     </PublicShell>

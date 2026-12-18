@@ -89,7 +89,7 @@ export function ConsoleShell({ children, leaseId, lineHref, fill }: Props) {
     ] },
     { label: L('更多', 'More'), items: [
       { to: '/app/invite', label: L('邀请好友', 'Invite'), icon: IconGift },
-      { to: '/app/team', label: L('团队版', 'Teams'), icon: IconTeam, soon: true },
+      { to: '/app/team', label: L('官方团队', 'Teams'), icon: IconTeam },
       { to: '/app/api', label: L('API 接入', 'API'), icon: IconApi },
     ] },
   ];

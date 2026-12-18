@@ -139,9 +139,11 @@ export default function NoonPingUsimboxClaim() {
             <HostingPanel
               user={user} api={api} L={L} usd={usd} link={link} finish={finish}
               onChange={() => { void refreshUser(); }}
-              openLine={claim => claim.leaseId
-                ? <a href="/get">{L('打开 NoonPing App 使用', 'Open NoonPing App')}</a>
-                : null}
+              openLine={claim => claim.teamId
+                ? <a href={`/team?teamId=${encodeURIComponent(claim.teamId)}`}>{L('前往团队号池分配', 'Open Team Pool')}</a>
+                : claim.leaseId
+                  ? <a href="/get">{L('打开 NoonPing App 使用', 'Open NoonPing App')}</a>
+                  : null}
             />
           </>
         )}

@@ -21,6 +21,12 @@ export type UserRow = {
   team_name?: string | null;
   team_member_status?: 'ACTIVE' | 'DISABLED' | null;
   team_enabled?: boolean | null;
+  official_team_id?: string | null;
+  official_team_name?: string | null;
+  official_member_status?: 'ACTIVE' | 'DISABLED' | null;
+  official_team_status?: 'ACTIVE' | 'SUSPENDED' | null;
+  owned_official_team_id?: string | null;
+  owned_official_team_name?: string | null;
 };
 export type SessionRequest = Request & { user: User; sessionToken: string; sessionExpiresAt: Date };
 const dummyHash = hashSync('invalid-account-placeholder', 12);
@@ -37,7 +43,7 @@ export function toUser(row: UserRow, isDuplex = false): User {
     ? undefined
     : pinclode && row.agent_id && row.role !== 'ADMIN'
       ? 'TEAM_OWNER' as const
-      : !pinclode && row.team_agent_id
+      : !pinclode && (row.team_agent_id || row.official_team_id)
         ? 'TEAM_MEMBER' as const
         : 'RETAIL' as const;
   const teamAgentId = !isDuplex
@@ -52,15 +58,21 @@ export function toUser(row: UserRow, isDuplex = false): User {
     : workspaceMode === 'TEAM_OWNER'
       ? (row.team_name ?? row.display_name)
       : workspaceMode === 'TEAM_MEMBER'
-        ? (row.team_name ?? null)
+        ? (row.official_team_name ?? row.team_name ?? null)
         : null;
+  const officialTeamId = !isDuplex
+    ? undefined
+    : (row.official_team_id ?? row.owned_official_team_id ?? null);
+  const officialTeamName = !isDuplex
+    ? undefined
+    : (row.official_team_name ?? row.owned_official_team_name ?? null);
   return {
     id: row.id, email: pinclode ? '' : row.email, displayName: row.display_name,
     isDemo: row.is_demo, pointsBalance: row.points_balance, createdAt: row.created_at.toISOString(), role: row.role,
     authKind: row.auth_kind, agentId: row.agent_id ?? null,
     // PinClode accounts never expose the generated placeholder email or their public number.
     ...(pinclode || publicNo === null ? {} : { publicNo }),
-    ...(isDuplex ? { workspaceMode, teamName, teamAgentId } : {}),
+    ...(isDuplex ? { workspaceMode, teamName, teamAgentId, officialTeamId, officialTeamName } : {}),
   };
 }
 @Injectable()
@@ -131,12 +143,17 @@ export class Authentication {
       : input.email;
     const isDuplex = this.environment.siteId === 'duplex';
     const teamSelect = isDuplex
-      ? `,tm.agent_id AS team_agent_id,tm.member_status AS team_member_status,COALESCE(ts.team_name,ta.name) AS team_name,COALESCE(ts.enabled,true) AS team_enabled`
+      ? `,tm.agent_id AS team_agent_id,tm.member_status AS team_member_status,COALESCE(ts.team_name,ta.name) AS team_name,COALESCE(ts.enabled,true) AS team_enabled,
+          otm.team_id AS official_team_id,otm.member_status AS official_member_status,ot_m.name AS official_team_name,ot_m.status AS official_team_status,
+          ot_own.id AS owned_official_team_id,ot_own.name AS owned_official_team_name`
       : '';
     const teamJoin = isDuplex
       ? `LEFT JOIN duplex_team_members tm ON tm.user_id=u.id
          LEFT JOIN agents ta ON ta.id=tm.agent_id
-         LEFT JOIN duplex_team_settings ts ON ts.agent_id=tm.agent_id`
+         LEFT JOIN duplex_team_settings ts ON ts.agent_id=tm.agent_id
+         LEFT JOIN duplex_official_team_members otm ON otm.user_id=u.id
+         LEFT JOIN duplex_official_teams ot_m ON ot_m.id=otm.team_id
+         LEFT JOIN LATERAL (SELECT id, name FROM duplex_official_teams WHERE owner_user_id=u.id ORDER BY created_at ASC, id LIMIT 1) ot_own ON true`
       : '';
     const { rows: [row] } = await this.db.query<UserRow>(
       `SELECT u.*,a.available_points AS points_balance,(SELECT agent.id FROM agents agent WHERE agent.user_id=u.id) AS agent_id${teamSelect}
@@ -159,6 +176,10 @@ export class Authentication {
     if (isDuplex && row.team_agent_id) {
       if (row.team_member_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Team member account is disabled');
       if (row.team_enabled === false) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
+    }
+    if (isDuplex && row.official_team_id) {
+      if (row.official_member_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Team member account is disabled');
+      if (row.official_team_status !== 'ACTIVE') throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
     }
     return this.issueSession(toUser(row, isDuplex), response, row.password_hash);
   }
@@ -253,14 +274,19 @@ export class Authentication {
     const teamSelect = isDuplex
       ? `,tm.agent_id AS team_agent_id,tm.member_status AS team_member_status,
           COALESCE(ts_member.team_name, ta_member.name, ts_owner.team_name) AS team_name,
-          COALESCE(ts_member.enabled, true) AS team_enabled`
+          COALESCE(ts_member.enabled, true) AS team_enabled,
+          otm.team_id AS official_team_id,otm.member_status AS official_member_status,ot_m.name AS official_team_name,ot_m.status AS official_team_status,
+          ot_own.id AS owned_official_team_id,ot_own.name AS owned_official_team_name`
       : '';
     const teamJoin = isDuplex
       ? `LEFT JOIN duplex_team_members tm ON tm.user_id=u.id
          LEFT JOIN agents ta_member ON ta_member.id=tm.agent_id
          LEFT JOIN duplex_team_settings ts_member ON ts_member.agent_id=tm.agent_id
          LEFT JOIN agents ta_owner ON ta_owner.user_id=u.id
-         LEFT JOIN duplex_team_settings ts_owner ON ts_owner.agent_id=ta_owner.id`
+         LEFT JOIN duplex_team_settings ts_owner ON ts_owner.agent_id=ta_owner.id
+         LEFT JOIN duplex_official_team_members otm ON otm.user_id=u.id
+         LEFT JOIN duplex_official_teams ot_m ON ot_m.id=otm.team_id
+         LEFT JOIN LATERAL (SELECT id, name FROM duplex_official_teams WHERE owner_user_id=u.id ORDER BY created_at ASC, id LIMIT 1) ot_own ON true`
       : '';
     const { rows: [row] } = await this.db.query<UserRow & { session_expires_at: Date }>(
       `SELECT u.*,a.available_points AS points_balance,s.expires_at AS session_expires_at,
@@ -276,6 +302,7 @@ export class Authentication {
     );
     if (!row) return null;
     if (isDuplex && row.team_agent_id && (row.team_member_status !== 'ACTIVE' || row.team_enabled === false)) return null;
+    if (isDuplex && row.official_team_id && (row.official_member_status !== 'ACTIVE' || row.official_team_status !== 'ACTIVE')) return null;
     // OwnLine: a session only counts on hosts of the scope its account belongs to (cookies are host-only too).
     const scope = userScopeOf(request);
     if (scope && (row.shop_id ?? null) !== scope.shopId) return null;

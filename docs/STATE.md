@@ -11,12 +11,12 @@
 - **Android OTA**：`0.7.32 (48)`（`mememingm/noonping-android` `bf0e52a`，含 B2B AI 接管条 + PJSIP 异步 DNS；回滚 `0.7.31 (47)`）
 
 ## 2. 本机代码态（`feature/duplex`，未 push）
-- **C 端生态 Phase 1A–1C 已完成并验通**：迁移 `096`–`101`（USIMBox 云托管、专用池用途隔离、`2U` 基础 + 独立 `+0.5U` 彩信 / `+1.5U` SIP 语音加购与套餐同步、第三方授权/撤回/争议冻结），`ITEST_SUITE=hosting` 3/3 通过；线上库仍停在 `095`
-- **USIMBox 对端**：`D:\roam-esim`（`main`，MySQL 8.0，迁移 `V14`–`V17`）已完成 Phase 1A–1C 同步并在真实 MySQL 8.0 验通
+- **C 端生态 Phase 1A–1C 已本地提交**：`duplex` `921da27`（迁移 `096`–`101`）+ `D:\roam-esim` `99e1b29`（MySQL 迁移 `V14`–`V17`）；线上库仍停在 `095`
+- **C 端生态 Phase 2A + 2B 已实现并验通（未提交）**：`duplex` 新增迁移 `102`、`/team` 官方团队池/员工派发/SIP 吊销闸门（`PENDING_SIP_REVOKE`）/有限只读交接与防敏感码过滤/批量入云；`D:\roam-esim` 新增 `V18` 与批量托管接口；PG 18.6（`team` 3/3 + `hosting` 3/3 + `ownline` 零泄漏）与真实 MySQL 8.0（2/2）全过，两轮独立审查 `Important: 0`
 - **待定稿**：`W4` AI `Agent Pass` 商业化由用户推进；`/agent` 保留自营供号与排障台，官方团队工作台落于 `/team`
 
 ## 3. 下一步 P0
-1. 推进 **C 端生态 Phase 2**（2A 官方 `/team` 团队池、订阅与员工 A→B 换人隔离/交接；2B 批量开卡入云）
+1. 经用户确认后本地提交 Phase 2A + 2B，并按需规划 Phase 1–2 联合发版（MySQL `V14`–`V18` + PG `096`–`102`）
 2. 设定 `/admin/tiers` 与 `/admin/official-pricing` 价格；核查 `recharge.ts` `DUPLEX_STRIPE_SERVICE_NAME` 合规文案
 3. 验证 `/agent/autopilot` 与 OTA `0.7.32 (48)` 真机接管；推进 `W4` AI 商业化与视觉模型选型
 

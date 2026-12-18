@@ -131,6 +131,9 @@ function message(error: unknown, L: Translate) {
   if (status === 429) return L('操作太频繁，请稍后再试。', 'Too many requests. Please wait a moment.');
   switch (code) {
     case 'CLAIM_TARGET_EMAIL_MISMATCH': return L('当前账号与指定接收邮箱不符，请切换到目标账号。', 'Sign in with the email selected in USIMBox.');
+    case 'TEAM_NOT_FOUND': return L('目标官方团队不存在或不属于当前账号，请检查团队 ID。', 'Target official team not found or not owned by this account.');
+    case 'TEAM_SUSPENDED': return L('该官方团队已冻结，请先解冻后再导入托管。', 'This official team is frozen. Unfreeze it before hosting.');
+    case 'TEAM_NUMBER_LIMIT': return L('该官方团队托管号码数已达配额上限。', 'This official team has reached its hosted number quota.');
     case 'USIMBOX_HOSTING_DISABLED': return L('暂未开放云托管。', 'Hosting is currently unavailable.');
     case 'HOSTING_SALES_DISABLED': return L('托管暂未开放购买。', 'Hosting purchases are currently unavailable.');
     case 'ADDON_SALES_DISABLED': return L('附加包暂未开放购买。', 'Add-on purchases are currently unavailable.');
@@ -259,11 +262,13 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
         <Order line={quote} L={L} />
         <dt>{L('授权模式', 'Authorization mode')}</dt>
         <dd>
-          {quote.claimMode === 'THIRD_PARTY_DELEGATED'
-            ? L('第三方代买托管（定向授权）', 'Third-party delegated hosting')
-            : quote.claimMode === 'SELF_OTHER_EMAIL'
-              ? L('本人异邮箱托管', 'Self hosting (other email)')
-              : L('本人同邮箱托管', 'Self hosting (same email)')}
+          {quote.claimMode === 'OFFICIAL_TEAM'
+            ? L(`官方团队号池托管${quote.teamName ? `（${quote.teamName}）` : ''}`, `Official Team Pool${quote.teamName ? ` (${quote.teamName})` : ''}`)
+            : quote.claimMode === 'THIRD_PARTY_DELEGATED'
+              ? L('第三方代买托管（定向授权）', 'Third-party delegated hosting')
+              : quote.claimMode === 'SELF_OTHER_EMAIL'
+                ? L('本人异邮箱托管', 'Self hosting (other email)')
+                : L('本人同邮箱托管', 'Self hosting (same email)')}
         </dd>
         <dt>{L('原购买账号', 'Original buyer')}</dt><dd>{quote.ownerEmailMasked}</dd>
         <dt>{L('原生套餐到期', 'Native plan ends')}</dt><dd>{timestamp(quote.nativePlanExpiresAt)}</dd>
@@ -278,6 +283,15 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
       <p>{L('交付成功后起算 30 天，手动续费。基础托管含双向短信；交付后可按剩余天数折算独立加购彩信（仅 100MB/300MB/1GB 美国本土流量套餐支持）或 SIP 语音，二者互不绑定。原购买账号在 USIMBox 单独续费原生套餐并管理换发。', 'Hosting runs for 30 days from delivery with manual renewal. Base hosting covers two-way SMS; after delivery you can add MMS (100MB/300MB/1GB US data plans only) or SIP voice independently, prorated to the current period. Native plans and replacements stay in USIMBox.')}</p>
       <p>{holdTerms(quote.holdDays, L)}</p>
       <p>{L('退托管会停止所有云端通信。原激活码无法复用，需由原购买账号换发后才能自用或再次托管。', 'Releasing stops all cloud messaging and voice. The activation code cannot be reused; the original buyer must obtain a replacement in USIMBox.')}</p>
+      {quote.claimMode === 'OFFICIAL_TEAM' && (
+        <div className="np-host-delegation-box">
+          <strong>{L('官方团队号池交付说明', 'Official Team Pool Delivery')}</strong>
+          <p>{L(
+            `交付成功后，该号码将直接进入团队「${quote.teamName ?? quote.teamId ?? ''}」的未分配号池（不会创建个人租约）。请在团队控制台（/team）向员工派发号码、管理彩信/语音附加包及处理员工换人交接。`,
+            `Upon delivery, this line goes directly into the Unassigned Pool of team "${quote.teamName ?? quote.teamId ?? ''}" (no personal lease is created). Assign to staff, manage MMS/Voice add-ons, and handle reassignments in the Team Console (/team).`,
+          )}</p>
+        </div>
+      )}
       {quote.claimMode === 'THIRD_PARTY_DELEGATED' && (
         <div className="np-host-delegation-box">
           <strong>{L('第三方代买托管权责与风险告知', 'Third-party delegated hosting terms & continuity risks')}</strong>
@@ -460,11 +474,13 @@ function HostedLine({ claim, L, usd, user, openLine, act, disabled }: Common & {
     <div className="np-host-addon__head">
       <h3>{claim.phoneNumber ?? claim.planLabel ?? L('托管记录', 'Hosting record')}</h3>
       <span className="np-host-badge np-host-badge--muted">
-        {claim.claimMode === 'THIRD_PARTY_DELEGATED'
-          ? L(`第三方代买托管${claim.ownerEmailMasked ? ` · 原卡主 ${claim.ownerEmailMasked}` : ''}`, `Delegated${claim.ownerEmailMasked ? ` · Buyer ${claim.ownerEmailMasked}` : ''}`)
-          : claim.claimMode === 'SELF_OTHER_EMAIL'
-            ? L('本人异邮箱托管', 'Self (other email)')
-            : L('本人同邮箱托管', 'Self (same email)')}
+        {claim.claimMode === 'OFFICIAL_TEAM'
+          ? L(`官方团队号池${claim.teamName ? ` · ${claim.teamName}` : ''}`, `Team Pool${claim.teamName ? ` · ${claim.teamName}` : ''}`)
+          : claim.claimMode === 'THIRD_PARTY_DELEGATED'
+            ? L(`第三方代买托管${claim.ownerEmailMasked ? ` · 原卡主 ${claim.ownerEmailMasked}` : ''}`, `Delegated${claim.ownerEmailMasked ? ` · Buyer ${claim.ownerEmailMasked}` : ''}`)
+            : claim.claimMode === 'SELF_OTHER_EMAIL'
+              ? L('本人异邮箱托管', 'Self (other email)')
+              : L('本人同邮箱托管', 'Self (same email)')}
       </span>
     </div>
     {claim.disputeFrozen && (

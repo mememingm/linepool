@@ -9,6 +9,7 @@ import {
 } from '@linepool/contracts/ownline';
 import { L } from './i18n';
 import { hostingApi } from '../../../ownline-web/src/ownline/hosting/api';
+import { officialTeamApi } from '../../../ownline-web/src/ownline/team/api';
 
 /**
  * Duplex talks to the lease-family API. Routes keep the `/api/ownline/*` prefix on purpose: the backend modules are shared
@@ -154,6 +155,7 @@ export const api = {
     request(`/ownline/recharge/orders/${id(orderId)}/mock-pay`, R.rechargeOrder, { method: 'POST', body: input }).then(r => r.data),
 
   ...hostingApi(request),
+  ...officialTeamApi(request),
 };
 
 /** Up to five same-area alternatives carried by NUMBER_TAKEN. */

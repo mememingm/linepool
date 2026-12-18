@@ -9,11 +9,14 @@ export const nativeCapabilityStatusSchema = z.enum(['SUPPORTED', 'UNSUPPORTED', 
 export type NativeCapabilityStatus = z.infer<typeof nativeCapabilityStatusSchema>;
 export const nativeDataSourceSchema = z.enum(['PLAN', 'ADDON', 'NONE']);
 export type NativeDataSource = z.infer<typeof nativeDataSourceSchema>;
-export const hostingClaimModeSchema = z.enum(['SELF_SAME_EMAIL', 'SELF_OTHER_EMAIL', 'THIRD_PARTY_DELEGATED']);
+export const hostingClaimModeSchema = z.enum(['SELF_SAME_EMAIL', 'SELF_OTHER_EMAIL', 'THIRD_PARTY_DELEGATED', 'OFFICIAL_TEAM']);
 export type HostingClaimMode = z.infer<typeof hostingClaimModeSchema>;
 
 const claimModeInputSchema = z.string().trim().transform(raw => {
   switch (raw.toUpperCase()) {
+    case 'OFFICIAL_TEAM':
+    case 'TEAM':
+      return 'OFFICIAL_TEAM' as const;
     case 'THIRD_PARTY_DELEGATED':
     case 'THIRD_PARTY':
       return 'THIRD_PARTY_DELEGATED' as const;
@@ -46,6 +49,7 @@ const preview = z.object({
   usimboxOrderId: z.string().trim().min(1).max(120),
   nonce: z.string().min(8).max(96),
   claimMode: claimModeInputSchema.optional().default('SELF_SAME_EMAIL'),
+  teamId: z.string().uuid().nullish(),
   delegationNoticeHours: z.number().int().min(1).max(168).optional().default(24),
   iccid: z.string().regex(/^[0-9]{18,22}$/).nullish(),
   planLabel: z.string().max(160).nullish(),
@@ -58,12 +62,44 @@ const preview = z.object({
 const redeemed = z.object({
   usimboxOrderId: preview.shape.usimboxOrderId,
   claimMode: claimModeInputSchema.optional().default('SELF_SAME_EMAIL'),
+  teamId: z.string().uuid().nullish(),
   delegationNoticeHours: z.number().int().min(1).max(168).optional().default(24),
   lpaCode: z.string().trim().min(10).max(4000),
   nativePlanExpiresAt: positiveExpiry,
   iccid: preview.shape.iccid,
   ...nativeCapabilityFields,
 });
+
+const batchPreviewSchema = z.object({
+  batchId: z.string().trim().min(1).max(120),
+  teamId: z.string().uuid(),
+  ownerEmailMasked: z.string().min(1).max(320),
+  expiresAt: positiveExpiry,
+  items: z.array(preview).min(1).max(50),
+});
+export type UsimboxBatchPreviewPayload = z.infer<typeof batchPreviewSchema>;
+
+const batchRedeemItemResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    usimboxOrderId: preview.shape.usimboxOrderId,
+    claimNonce: z.string().min(8).max(96),
+    snapshot: redeemed,
+  }),
+  z.object({
+    ok: z.literal(false),
+    usimboxOrderId: preview.shape.usimboxOrderId,
+    claimNonce: z.string().min(8).max(96),
+    errorCode: z.string().trim().min(1).max(80),
+    errorMessage: z.string().max(240).optional(),
+    retryable: z.boolean().optional().default(false),
+  }),
+]);
+const batchRedeemResponseSchema = z.object({
+  batchId: z.string().trim().min(1).max(120),
+  results: z.array(batchRedeemItemResultSchema).min(1).max(50),
+});
+export type UsimboxBatchRedeemResult = z.infer<typeof batchRedeemResponseSchema>;
 
 const statusPayload = z.object({
   nativePlanExpiresAt: expiry,
@@ -220,8 +256,8 @@ export class UsimboxBridge {
       method: 'POST', body: json, redirect: 'error', signal: AbortSignal.timeout(12000),
       headers: { 'Content-Type': 'application/json', 'X-NoonPing-Timestamp': timestamp, 'X-NoonPing-Signature': `sha256=${signature}` },
     }).catch(() => { throw new ApiFailure(502, 'USIMBOX_UNAVAILABLE', '暂时无法联系 USIMBox，请稍后重试'); });
-    if (action === 'preview' && response.status === 403) {
-      throw new ApiFailure(403, 'CLAIM_TARGET_EMAIL_MISMATCH', '请使用指定的 NoonPing 邮箱账号认领');
+    if ((action === 'preview' || action === 'batch-preview' || action === 'redeem' || action === 'batch-redeem') && response.status === 403) {
+      throw new ApiFailure(403, 'CLAIM_TARGET_EMAIL_MISMATCH', '请使用指定的 NoonPing 邮箱账号与团队认领');
     }
     if (response.status === 409 || response.status === 410) {
       throw new ApiFailure(response.status, 'USIMBOX_NOT_ELIGIBLE', '线路或托管授权已失效，请返回 USIMBox 检查');
@@ -239,6 +275,34 @@ export class UsimboxBridge {
     if (remaining <= 0 || remaining > this.env.values.USIMBOX_CLAIM_TOKEN_TTL_SECONDS * 1000 + 60000) {
       throw new ApiFailure(410, 'CLAIM_TOKEN_EXPIRED', '请返回 USIMBox 重新发起托管');
     }
+    return data;
+  }
+
+  async batchPreview(batchToken: string, targetEmailHash: string, teamId: string): Promise<UsimboxBatchPreviewPayload> {
+    const { data } = await this.request('batch-preview', { batchToken, targetEmailHash, teamId }, z.object({ data: batchPreviewSchema }));
+    const maxBatchTtlMs = Math.max(900_000, this.env.values.USIMBOX_CLAIM_TOKEN_TTL_SECONDS * 1000) + 60_000;
+    const remaining = data.expiresAt - Date.now();
+    if (remaining <= 0 || remaining > maxBatchTtlMs) {
+      throw new ApiFailure(410, 'CLAIM_TOKEN_EXPIRED', '批量认领链接已过期（15 分钟），请返回 USIMBox 重新发起');
+    }
+    if (data.teamId !== teamId) {
+      throw new ApiFailure(403, 'TEAM_MISMATCH', '该批量认领凭证未绑定至当前团队');
+    }
+    return data;
+  }
+
+  async batchRedeem(
+    batchId: string,
+    teamId: string,
+    targetEmailHash: string,
+    noonpingUserId: string,
+    items: Array<{ usimboxOrderId: string; claimNonce: string }>,
+  ): Promise<UsimboxBatchRedeemResult> {
+    const { data } = await this.request(
+      'batch-redeem',
+      { batchId, teamId, targetEmailHash, noonpingUserId, items },
+      z.object({ data: batchRedeemResponseSchema }),
+    );
     return data;
   }
 

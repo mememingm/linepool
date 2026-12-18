@@ -222,23 +222,33 @@ export class DuplexVoiceService {
       access_token: string | null;
     }>(`SELECT l.id, l.user_id, l.number_id, n.phone_number, l.capability_tier, l.lease_source,
           (l.lease_source='TEAM_ASSIGN') AS is_team_assign,
-          (l.lease_source='USIMBOX_HOSTING') AS is_hosted,
+          (l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AS is_hosted,
           (l.status='ACTIVE' AND l.expires_at>clock_timestamp()) AS active,
           n.source_missing, n.resource_status, n.pc_voice_supported,
           u.auth_kind, u.account_status,
-          (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
-          (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled,
+          (l.lease_source='TEAM_ASSIGN' AND (
+            (l.assigned_by_agent_id IS NOT NULL AND COALESCE(ts.enabled,true)=false)
+            OR (l.official_team_id IS NOT NULL AND COALESCE(ot.status,'SUSPENDED')<>'ACTIVE')
+          )) AS team_suspended,
+          (l.lease_source='TEAM_ASSIGN' AND (
+            (l.assigned_by_agent_id IS NOT NULL AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE')
+            OR (l.official_team_id IS NOT NULL AND COALESCE(otm.member_status,'DISABLED')<>'ACTIVE')
+          )) AS member_disabled,
           h.id AS hosting_claim_id,
-          (l.lease_source<>'USIMBOX_HOSTING' OR (
-            h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+          ((l.lease_source<>'USIMBOX_HOSTING' AND l.hosting_claim_id IS NULL) OR (
+            h.id IS NOT NULL AND h.status='DELIVERED'
+            AND ((l.lease_source='USIMBOX_HOSTING' AND h.user_id=l.user_id AND h.team_id IS NULL)
+              OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.team_id=l.official_team_id))
             AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
           )) AS hosting_active,
           COALESCE(h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until) > now(), false) AS hosting_voice_purchased,
           h.native_voice_status AS hosting_voice_status,
           h.native_voice_reason AS hosting_voice_reason,
-          (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.native_valid_until IS NOT NULL AND h.native_valid_until<=now()) AS hosting_snapshot_stale,
-          (l.lease_source<>'USIMBOX_HOSTING' OR (
-            h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+          ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND h.id IS NOT NULL AND h.native_valid_until IS NOT NULL AND h.native_valid_until<=now()) AS hosting_snapshot_stale,
+          ((l.lease_source<>'USIMBOX_HOSTING' AND l.hosting_claim_id IS NULL) OR (
+            h.id IS NOT NULL AND h.status='DELIVERED'
+            AND ((l.lease_source='USIMBOX_HOSTING' AND h.user_id=l.user_id AND h.team_id IS NULL)
+              OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.team_id=l.official_team_id))
             AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
             AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
             AND h.native_voice_status='SUPPORTED' AND n.pc_voice_supported=true
@@ -252,7 +262,9 @@ export class DuplexVoiceService {
         JOIN upstream_accounts a ON a.id=n.upstream_account_id AND a.storefront_id='duplex' AND a.provider='pingcode'
         LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
         LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
-        LEFT JOIN duplex_usimbox_hosting_claims h ON h.lease_id=l.id AND l.lease_source='USIMBOX_HOSTING'
+        LEFT JOIN duplex_official_teams ot ON ot.id=l.official_team_id
+        LEFT JOIN duplex_official_team_members otm ON otm.user_id=l.user_id AND otm.team_id=l.official_team_id
+        LEFT JOIN duplex_usimbox_hosting_claims h ON (l.lease_source='USIMBOX_HOSTING' AND h.lease_id=l.id) OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.id=l.hosting_claim_id)
         WHERE l.id=$1 AND l.user_id=$2${client ? ' FOR UPDATE OF l' : ''}`,
     [leaseId, userId]);
     if (!row) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found');
@@ -658,16 +670,22 @@ export class DuplexVoiceService {
           OR (l.capability_tier<>'VOICE' AND l.sip_revoked_at IS NULL
               AND EXISTS(SELECT 1 FROM duplex_order_capabilities c WHERE c.lease_id=l.id AND c.code='VOICE'))
           OR (l.lease_source='TEAM_ASSIGN' AND l.sip_revoked_at IS NULL AND (
-              (l.capability_tier<>'VOICE'
-                AND EXISTS(SELECT 1 FROM duplex_number_entitlement_orders eo WHERE eo.agent_id=l.assigned_by_agent_id AND eo.capability_tier='VOICE' AND eo.number_ids ? l.number_id::text))
-              OR (l.capability_tier='VOICE' AND (
-                EXISTS(SELECT 1 FROM duplex_team_settings ts WHERE ts.agent_id=l.assigned_by_agent_id AND NOT ts.enabled)
-                OR EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=l.user_id AND tm.member_status<>'ACTIVE')
+              (l.assigned_by_agent_id IS NOT NULL AND (
+                (l.capability_tier<>'VOICE'
+                  AND EXISTS(SELECT 1 FROM duplex_number_entitlement_orders eo WHERE eo.agent_id=l.assigned_by_agent_id AND eo.capability_tier='VOICE' AND eo.number_ids ? l.number_id::text))
+                OR (l.capability_tier='VOICE' AND (
+                  EXISTS(SELECT 1 FROM duplex_team_settings ts WHERE ts.agent_id=l.assigned_by_agent_id AND NOT ts.enabled)
+                  OR EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=l.user_id AND tm.member_status<>'ACTIVE')
+                ))
+              ))
+              OR (l.official_team_id IS NOT NULL AND (
+                EXISTS(SELECT 1 FROM duplex_official_teams ot WHERE ot.id=l.official_team_id AND ot.status<>'ACTIVE')
+                OR EXISTS(SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=l.user_id AND otm.team_id=l.official_team_id AND otm.member_status<>'ACTIVE')
               ))
           ))
-          OR (l.lease_source='USIMBOX_HOSTING' AND l.sip_revoked_at IS NULL AND EXISTS (
+          OR ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND l.sip_revoked_at IS NULL AND EXISTS (
               SELECT 1 FROM duplex_usimbox_hosting_claims h
-              WHERE h.lease_id=l.id AND (
+              WHERE ((l.lease_source='USIMBOX_HOSTING' AND h.lease_id=l.id) OR (l.hosting_claim_id IS NOT NULL AND h.id=l.hosting_claim_id)) AND (
                 NOT (h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now())
                 OR h.status<>'DELIVERED'
                 OR h.native_line_status<>'active'
@@ -694,16 +712,22 @@ export class DuplexVoiceService {
               OR (l.capability_tier<>'VOICE' AND l.sip_revoked_at IS NULL
                   AND EXISTS(SELECT 1 FROM duplex_order_capabilities c WHERE c.lease_id=l.id AND c.code='VOICE'))
               OR (l.lease_source='TEAM_ASSIGN' AND l.sip_revoked_at IS NULL AND (
-                  (l.capability_tier<>'VOICE'
-                    AND EXISTS(SELECT 1 FROM duplex_number_entitlement_orders eo WHERE eo.agent_id=l.assigned_by_agent_id AND eo.capability_tier='VOICE' AND eo.number_ids ? l.number_id::text))
-                  OR (l.capability_tier='VOICE' AND (
-                    EXISTS(SELECT 1 FROM duplex_team_settings ts WHERE ts.agent_id=l.assigned_by_agent_id AND NOT ts.enabled)
-                    OR EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=l.user_id AND tm.member_status<>'ACTIVE')
+                  (l.assigned_by_agent_id IS NOT NULL AND (
+                    (l.capability_tier<>'VOICE'
+                      AND EXISTS(SELECT 1 FROM duplex_number_entitlement_orders eo WHERE eo.agent_id=l.assigned_by_agent_id AND eo.capability_tier='VOICE' AND eo.number_ids ? l.number_id::text))
+                    OR (l.capability_tier='VOICE' AND (
+                      EXISTS(SELECT 1 FROM duplex_team_settings ts WHERE ts.agent_id=l.assigned_by_agent_id AND NOT ts.enabled)
+                      OR EXISTS(SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=l.user_id AND tm.member_status<>'ACTIVE')
+                    ))
+                  ))
+                  OR (l.official_team_id IS NOT NULL AND (
+                    EXISTS(SELECT 1 FROM duplex_official_teams ot WHERE ot.id=l.official_team_id AND ot.status<>'ACTIVE')
+                    OR EXISTS(SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=l.user_id AND otm.team_id=l.official_team_id AND otm.member_status<>'ACTIVE')
                   ))
               ))
-              OR (l.lease_source='USIMBOX_HOSTING' AND l.sip_revoked_at IS NULL AND EXISTS (
+              OR ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND l.sip_revoked_at IS NULL AND EXISTS (
                   SELECT 1 FROM duplex_usimbox_hosting_claims h
-                  WHERE h.lease_id=l.id AND (
+                  WHERE ((l.lease_source='USIMBOX_HOSTING' AND h.lease_id=l.id) OR (l.hosting_claim_id IS NOT NULL AND h.id=l.hosting_claim_id)) AND (
                     NOT (h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now())
                     OR h.status<>'DELIVERED'
                     OR h.native_line_status<>'active'
@@ -816,22 +840,29 @@ export class DuplexVoiceService {
             AND l.expires_at>now()
             AND u.account_status='ACTIVE'
             AND (
-              (l.lease_source<>'USIMBOX_HOSTING' AND l.capability_tier='VOICE')
-              OR (l.lease_source='USIMBOX_HOSTING' AND EXISTS (
+              (l.lease_source<>'USIMBOX_HOSTING' AND l.hosting_claim_id IS NULL AND l.capability_tier='VOICE')
+              OR ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND EXISTS (
                 SELECT 1 FROM duplex_usimbox_hosting_claims h
-                WHERE h.lease_id=l.id AND h.status='DELIVERED' AND h.user_id=l.user_id
+                WHERE ((l.lease_source='USIMBOX_HOSTING' AND h.lease_id=l.id AND h.user_id=l.user_id AND h.team_id IS NULL)
+                    OR (l.hosting_claim_id IS NOT NULL AND h.id=l.hosting_claim_id AND h.team_id=l.official_team_id))
+                  AND h.status='DELIVERED'
                   AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
                   AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
                   AND h.native_voice_status='SUPPORTED' AND COALESCE(n.pc_voice_supported,false)=true
               ))
             )
-            AND NOT (l.lease_source='TEAM_ASSIGN' AND (COALESCE(ts.enabled,true)=false OR COALESCE(tm.member_status,'DISABLED')<>'ACTIVE'))
+            AND NOT (l.lease_source='TEAM_ASSIGN' AND (
+              (l.assigned_by_agent_id IS NOT NULL AND (COALESCE(ts.enabled,true)=false OR COALESCE(tm.member_status,'DISABLED')<>'ACTIVE'))
+              OR (l.official_team_id IS NOT NULL AND (COALESCE(ot.status,'SUSPENDED')<>'ACTIVE' OR COALESCE(otm.member_status,'DISABLED')<>'ACTIVE'))
+            ))
           ) AS revocable
         FROM ownline_leases l
         JOIN users u ON u.id=l.user_id
         JOIN phone_numbers n ON n.id=l.number_id
         LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
         LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+        LEFT JOIN duplex_official_teams ot ON ot.id=l.official_team_id
+        LEFT JOIN duplex_official_team_members otm ON otm.user_id=l.user_id AND otm.team_id=l.official_team_id
         WHERE ${whereSql}
         ORDER BY (l.status IN ('ACTIVE','HELD')) DESC, l.created_at DESC LIMIT 30`, params);
       rows = res.rows;
@@ -893,13 +924,23 @@ export class DuplexVoiceService {
         if (input.leaseId) {
           const { rows: [targeted] } = await client.query<{
             id: string; status: string; expires_at: Date; capability_tier: string; lease_source: string;
-            account_status: string; team_suspended: boolean; member_disabled: boolean; hosting_voice_live: boolean;
-          }>(`SELECT l.id, l.status, l.expires_at, l.capability_tier, l.lease_source, u.account_status,
-                (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
-                (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled,
-                (l.lease_source='USIMBOX_HOSTING' AND EXISTS (
+            is_hosted: boolean; account_status: string; team_suspended: boolean; member_disabled: boolean; hosting_voice_live: boolean;
+          }>(`SELECT l.id, l.status, l.expires_at, l.capability_tier, l.lease_source,
+                (l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AS is_hosted,
+                u.account_status,
+                (l.lease_source='TEAM_ASSIGN' AND (
+                  (l.assigned_by_agent_id IS NOT NULL AND COALESCE(ts.enabled,true)=false)
+                  OR (l.official_team_id IS NOT NULL AND COALESCE(ot.status,'SUSPENDED')<>'ACTIVE')
+                )) AS team_suspended,
+                (l.lease_source='TEAM_ASSIGN' AND (
+                  (l.assigned_by_agent_id IS NOT NULL AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE')
+                  OR (l.official_team_id IS NOT NULL AND COALESCE(otm.member_status,'DISABLED')<>'ACTIVE')
+                )) AS member_disabled,
+                ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND EXISTS (
                   SELECT 1 FROM duplex_usimbox_hosting_claims h
-                  WHERE h.lease_id=l.id AND h.status='DELIVERED' AND h.user_id=l.user_id
+                  WHERE ((l.lease_source='USIMBOX_HOSTING' AND h.lease_id=l.id AND h.user_id=l.user_id AND h.team_id IS NULL)
+                      OR (l.hosting_claim_id IS NOT NULL AND h.id=l.hosting_claim_id AND h.team_id=l.official_team_id))
+                    AND h.status='DELIVERED'
                     AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
                     AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
                     AND h.native_voice_status='SUPPORTED' AND COALESCE(n.pc_voice_supported,false)=true
@@ -909,6 +950,8 @@ export class DuplexVoiceService {
               JOIN phone_numbers n ON n.id=l.number_id
               LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
               LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+              LEFT JOIN duplex_official_teams ot ON ot.id=l.official_team_id
+              LEFT JOIN duplex_official_team_members otm ON otm.user_id=l.user_id AND otm.team_id=l.official_team_id
               WHERE l.id=$1 AND l.number_id=$2 FOR UPDATE OF l`, [input.leaseId, numberId]);
           if (!targeted) throw new ApiFailure(404, 'LEASE_NOT_FOUND', 'Lease not found for this number');
           const isLiveHealthyVoice = targeted.status === 'ACTIVE'
@@ -916,7 +959,7 @@ export class DuplexVoiceService {
             && targeted.account_status === 'ACTIVE'
             && !targeted.team_suspended
             && !targeted.member_disabled
-            && (targeted.lease_source === 'USIMBOX_HOSTING'
+            && (targeted.is_hosted
               ? targeted.hosting_voice_live
               : targeted.capability_tier === 'VOICE');
           if (isLiveHealthyVoice) {
@@ -930,19 +973,26 @@ export class DuplexVoiceService {
               JOIN phone_numbers n ON n.id=l.number_id
               LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
               LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
+              LEFT JOIN duplex_official_teams ot ON ot.id=l.official_team_id
+              LEFT JOIN duplex_official_team_members otm ON otm.user_id=l.user_id AND otm.team_id=l.official_team_id
               WHERE l.number_id=$1 AND (
                 l.status<>'ACTIVE'
                 OR l.expires_at<=now()
                 OR u.account_status<>'ACTIVE'
-                OR (l.lease_source<>'USIMBOX_HOSTING' AND l.capability_tier<>'VOICE')
-                OR (l.lease_source='USIMBOX_HOSTING' AND NOT EXISTS (
+                OR (l.lease_source<>'USIMBOX_HOSTING' AND l.hosting_claim_id IS NULL AND l.capability_tier<>'VOICE')
+                OR ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND NOT EXISTS (
                   SELECT 1 FROM duplex_usimbox_hosting_claims h
-                  WHERE h.lease_id=l.id AND h.status='DELIVERED' AND h.user_id=l.user_id
+                  WHERE ((l.lease_source='USIMBOX_HOSTING' AND h.lease_id=l.id AND h.user_id=l.user_id AND h.team_id IS NULL)
+                      OR (l.hosting_claim_id IS NOT NULL AND h.id=l.hosting_claim_id AND h.team_id=l.official_team_id))
+                    AND h.status='DELIVERED'
                     AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
                     AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
                     AND h.native_voice_status='SUPPORTED' AND COALESCE(n.pc_voice_supported,false)=true
                 ))
-                OR (l.lease_source='TEAM_ASSIGN' AND (COALESCE(ts.enabled,true)=false OR COALESCE(tm.member_status,'DISABLED')<>'ACTIVE'))
+                OR (l.lease_source='TEAM_ASSIGN' AND (
+                  (l.assigned_by_agent_id IS NOT NULL AND (COALESCE(ts.enabled,true)=false OR COALESCE(tm.member_status,'DISABLED')<>'ACTIVE'))
+                  OR (l.official_team_id IS NOT NULL AND (COALESCE(ot.status,'SUSPENDED')<>'ACTIVE' OR COALESCE(otm.member_status,'DISABLED')<>'ACTIVE'))
+                ))
               )
               ORDER BY l.created_at DESC LIMIT 20 FOR UPDATE OF l`, [numberId]);
           targets = rows;

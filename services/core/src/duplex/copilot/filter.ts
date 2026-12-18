@@ -16,6 +16,7 @@ import {
  */
 
 const US_PHONE = /^\+1[2-9]\d{2}[2-9]\d{6}$/;
+const US_TOLL_FREE = /^\+1(?:800|833|844|855|866|877|888)\d{7}$/;
 
 /** Extended OTP patterns beyond matchOwnlineCode (banks, 2FA/MFA, short-code prefixes). */
 const OTP_KEYWORD = /\b(?:otp|one[- ]time(?:\s+(?:code|passcode|password|pin))?|2fa|mfa|passcode|verification\s+code|security\s+code|auth(?:orization|entication)?\s+code|login\s+code|sign[- ]?in\s+code|confirmation\s+code|temporary\s+code|access\s+code|pin\s+code|secret\s+code)\b|(?:验证码|校验码|动态码|安全码|註冊碼|驗證碼)/i;
@@ -23,7 +24,30 @@ const OTP_CODE_TOKEN = /(?<![$\d/+.#-])(?:\d{3}[ -]\d{3}|\d{4,8})(?![\d/-]|[.,]\
 const OTP_PREFIX_CODE = /^\s*(?:<#>\s*)?(?:G|FB|WA|TG|IG|MS|AP)-\d{4,8}\b/i;
 const OTP_DONT_SHARE = /\b(?:never|do\s+not|don'?t)\s+share\b/i;
 const OTP_GENERIC_CODE_LABEL = /\b(?:code|pin|passcode)\s*(?:is|:|#)?\s*(?:\d{3}[ -]\d{3}|\d{4,8})\b/i;
+const OTP_YOUR_CODE_LABEL = /\byour\s+(?:\d+[- ]digit\s+)?(?:code|pin|passcode)\s*(?:is|:|#)?\s*(?:\d{3}[ -]\d{3}|\d{4,8})\b/i;
 const OTP_USE_TO_VERIFY = /\b(?:enter|use)\s+(?:code\s+)?(?:\d{3}[ -]\d{3}|\d{4,8})\s+(?:to\s+(?:verify|confirm|log\s?in|sign\s?in|authenticate|complete)|on\s+the\s+screen|in\s+the\s+app)\b/i;
+const SENSITIVE_AUTH_CONTENT = /\b(?:password\s+reset|reset\s+(?:your\s+)?password|temporary\s+password|one[- ]time\s+(?:link|password|passcode)|magic\s+link|sign[- ]?in\s+link|login\s+link|verification\s+link|recovery\s+code|backup\s+code|2[- ]?step|two[- ]?factor|multi[- ]?factor|(?:login|sign[- ]?in)\s+attempt|new\s+device|(?:signed|logged)\s+in\s+from|password\s+(?:was\s+)?changed|confirm\s+(?:your\s+)?(?:login|sign[- ]?in)|new\s+(?:sign[- ]?in|login)\s+(?:from|detected)|unusual\s+(?:sign[- ]?in|login)|security\s+alert|fraud\s+alert|unauthorized\s+(?:login|access|transaction)|confirm\s+your\s+identity|verify\s+your\s+(?:account|identity|login|email|phone)|wire\s+transfer\s+code|cvv|ssn|social\s+security)\b|(?:重置密码|找回密码|临时密码|登录提醒|异地登录|新设备登录|安全验证|身份验证|动态密码|交易密码|支付密码|银行卡验证码|授权码|恢复码|备用码|登录链接|验证链接|安全警告|请勿向他人泄露|切勿告知他人)/i;
+const SENSITIVE_AUTH_URL = /https?:\/\/\S*(?:reset[-_]?pass|verify|magic[-_]?link|signin|sign-in|login|auth|token|confirm)\S*/i;
+const SHORT_OR_SERVICE_SENDER = /^(?:\+?\d{1,6}|[A-Za-z][A-Za-z0-9._\s-]{1,20})$/;
+
+/** Returns true if the message is an OTP, password-reset, login alert, or short-code/service auth message that must be excluded from team chat handovers. */
+export function isSensitiveAuthMessage(senderOrPeer: string, body: string): boolean {
+  const peer = senderOrPeer.trim();
+  if (peer && US_TOLL_FREE.test(peer)) {
+    return true;
+  }
+  if (peer && !US_PHONE.test(peer) && SHORT_OR_SERVICE_SENDER.test(peer)) {
+    return true;
+  }
+  const text = body.trim();
+  if (!text) return false;
+  if (isOtpSms(text)) return true;
+  if (OTP_YOUR_CODE_LABEL.test(text)) return true;
+  if (SENSITIVE_AUTH_CONTENT.test(text)) return true;
+  if (SENSITIVE_AUTH_URL.test(text)) return true;
+  if (OTP_DONT_SHARE.test(text) && /(?:code|link|pin|pass|token|verify|login|sign)/i.test(text)) return true;
+  return false;
+}
 
 /** Prompt-injection patterns inside untrusted inbound SMS text. */
 const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [

@@ -12,6 +12,7 @@ const DirectDownload = lazy(() => import('./public/DirectDownload'));
 const NoonPingHome = lazy(() => import('./public/NoonPingHome'));
 const NoonPingLegal = lazy(() => import('./public/NoonPingLegal'));
 const NoonPingUsimboxClaim = lazy(() => import('./public/NoonPingUsimboxClaim'));
+const NoonPingTeam = lazy(() => import('./public/NoonPingTeam'));
 const BuyerShell = lazy(() => import('./buyer/BuyerShell'));
 const AgentShell = lazy(() => import('./agent/AgentShell'));
 const AdminShell = lazy(() => import('./admin/AdminShell'));
@@ -56,6 +57,7 @@ export function duplexRoute(path: string): ReactNode {
   }
   if (clean === '/get') return <Suspense fallback={fallback()}><GetApp /></Suspense>;
   if (clean === '/claim/usimbox') return <Suspense fallback={fallback()}><NoonPingUsimboxClaim /></Suspense>;
+  if (clean === '/team' || clean === '/team/claim') return <Suspense fallback={fallback()}><NoonPingTeam /></Suspense>;
   if (/^\/d\/[^/]+$/i.test(clean)) return <Suspense fallback={fallback()}><DirectDownload code={safeDecode(clean.slice(3))} /></Suspense>;
   if (clean === '/terms') return <Suspense fallback={fallback()}><NoonPingLegal page="terms" /></Suspense>;
   if (clean === '/privacy') return <Suspense fallback={fallback()}><NoonPingLegal page="privacy" /></Suspense>;

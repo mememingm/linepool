@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import type { OwnlineLease, OwnlineMessage } from '@linepool/contracts/ownline';
 import { api, errorText } from '../../lib/api';
@@ -53,7 +53,19 @@ function Conversations({ lease }: { lease: OwnlineLease }) {
   const [search, setSearch] = useSearchParams();
   const [asideOpen, setAsideOpen] = useState(false);
   const [filter, setFilter] = useState('');
+  const [activeHandoverId, setActiveHandoverId] = useState<string | null>(null);
   const client = useQueryClient();
+  const handovers = useQuery({
+    queryKey: ['lease-handovers', lease.id],
+    queryFn: ({ signal }) => api.leaseHandovers(lease.id, signal),
+    retry: false,
+  });
+  const handoverMsgs = useQuery({
+    queryKey: ['lease-handover-messages', lease.id, activeHandoverId],
+    queryFn: ({ signal }) => api.handoverMessages(lease.id, activeHandoverId!, undefined, signal),
+    enabled: !!activeHandoverId,
+    retry: false,
+  });
   const messages = useInfiniteQuery({
     queryKey: ['messages', lease.id],
     queryFn: ({ pageParam, signal }) => api.messages(lease.id, pageParam, signal),
@@ -175,7 +187,60 @@ function Conversations({ lease }: { lease: OwnlineLease }) {
           {lease.renewable ? <LinkButton to={`/app/numbers/${lease.id}?renew=1`} variant="outline">{L('续租', 'Renew')}</LinkButton> : null}
           <LinkButton to={`/app/forwarding?lease=${lease.id}`} variant="ghost" style={{ paddingLeft: 0, justifyContent: 'flex-start' }}>{L('设置验证码转发', 'Set up forwarding')} <Arrow /></LinkButton>
         </div>
+        {(handovers.data?.length ?? 0) > 0 ? (
+          <div className="dx-aside-block">
+            <Label>{L('已授权交接历史（只读）', 'Authorized Handover History')}</Label>
+            {handovers.data!.map(g => (
+              <div key={g.id} style={{ display: 'grid', gap: 6, padding: '8px 0', borderBottom: '1px solid var(--dx-line)' }}>
+                <span style={{ fontSize: 13 }}>{g.reason}</span>
+                <span className="dx-muted" style={{ fontSize: 12 }}>
+                  {L('有效期至', 'Expires')}: {new Date(g.expiresAt).toLocaleDateString()}
+                </span>
+                <Button variant="outline" onClick={() => setActiveHandoverId(g.id)}>
+                  {L('查看交接业务记录', 'View handover thread')}
+                </Button>
+              </div>
+            ))}
+          </div>
+        ) : null}
       </aside>
+      {activeHandoverId ? (
+        <div className="np-team-modal-backdrop" role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'grid', placeItems: 'center', padding: 16, zIndex: 60 }}>
+          <div style={{ width: '100%', maxWidth: 640, maxHeight: '85vh', overflowY: 'auto', background: 'var(--dx-paper, #fff)', color: 'var(--dx-ink, #111)', border: '1px solid var(--dx-ink, #111)', padding: 20, display: 'grid', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <strong>{L('已授权业务交接记录（只读）', 'Authorized Business Handover (Read-Only)')}</strong>
+              <Button variant="ghost" onClick={() => setActiveHandoverId(null)}>{L('关闭', 'Close')}</Button>
+            </div>
+            {handoverMsgs.isPending ? <p className="dx-muted">{L('正在读取授权记录…', 'Loading handover messages…')}</p> : null}
+            {handoverMsgs.isError ? <Notice role="alert">{errorText(handoverMsgs.error)}</Notice> : null}
+            {handoverMsgs.data ? (
+              <>
+                <p className="dx-muted" style={{ margin: 0, fontSize: 13 }}>
+                  {L(
+                    `授权原因：${handoverMsgs.data.grant.reason} · 系统已自动排除 ${handoverMsgs.data.excludedSensitiveCount} 条验证码/敏感鉴权及短码消息，本次只读访问已写入团队审计日志。`,
+                    `Reason: ${handoverMsgs.data.grant.reason} · Automatically excluded ${handoverMsgs.data.excludedSensitiveCount} OTP/sensitive auth messages; this read-only access is audited.`,
+                  )}
+                </p>
+                {handoverMsgs.data.items.length === 0 ? (
+                  <p className="dx-muted">{L('授权范围内暂无非敏感业务对话记录。', 'No non-sensitive business messages in the authorized window.')}</p>
+                ) : (
+                  <div style={{ display: 'grid', gap: 8 }}>
+                    {handoverMsgs.data.items.map(item => (
+                      <div key={item.id} style={{ padding: '10px 12px', border: '1px solid var(--dx-line, #ddd)', display: 'grid', gap: 4 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, opacity: 0.75 }}>
+                          <span>{item.direction === 'IN' ? L(`收到 · ${phoneText(item.peer)}`, `From · ${phoneText(item.peer)}`) : L(`发出 · ${phoneText(item.peer)}`, `To · ${phoneText(item.peer)}`)}</span>
+                          <span>{new Date(item.at).toLocaleString()}</span>
+                        </div>
+                        <div style={{ whiteSpace: 'pre-wrap', fontSize: 14 }}>{item.text}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

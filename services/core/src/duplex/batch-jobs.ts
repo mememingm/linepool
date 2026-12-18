@@ -129,6 +129,7 @@ export class DuplexBatchJobService {
       }
       const { rows: [lease] } = await client.query<{
         id: string; phone_number: string; capability_tier: string; lease_source: string;
+        is_hosted_claim: boolean;
         active: boolean; source_missing: boolean; resource_status: string;
         team_suspended: boolean; member_disabled: boolean;
         pc_mms_supported: boolean | null;
@@ -139,20 +140,32 @@ export class DuplexBatchJobService {
         hosting_snapshot_stale: boolean;
         hosting_mms_active: boolean;
       }>(
-        `SELECT l.id,n.phone_number,l.capability_tier,l.lease_source,(l.status='ACTIVE' AND l.expires_at>now()) AS active,
+        `SELECT l.id,n.phone_number,l.capability_tier,l.lease_source,
+           (l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AS is_hosted_claim,
+           (l.status='ACTIVE' AND l.expires_at>now()) AS active,
            n.source_missing,n.resource_status,n.pc_mms_supported,
-           (l.lease_source='TEAM_ASSIGN' AND COALESCE(ts.enabled,true)=false) AS team_suspended,
-           (l.lease_source='TEAM_ASSIGN' AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE') AS member_disabled,
-           (l.lease_source<>'USIMBOX_HOSTING' OR (
-             h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+           (l.lease_source='TEAM_ASSIGN' AND (
+             (l.assigned_by_agent_id IS NOT NULL AND COALESCE(ts.enabled,true)=false)
+             OR (l.official_team_id IS NOT NULL AND COALESCE(ot.status,'SUSPENDED')<>'ACTIVE')
+           )) AS team_suspended,
+           (l.lease_source='TEAM_ASSIGN' AND (
+             (l.assigned_by_agent_id IS NOT NULL AND COALESCE(tm.member_status,'DISABLED')<>'ACTIVE')
+             OR (l.official_team_id IS NOT NULL AND COALESCE(otm.member_status,'DISABLED')<>'ACTIVE')
+           )) AS member_disabled,
+           ((l.lease_source<>'USIMBOX_HOSTING' AND l.hosting_claim_id IS NULL) OR (
+             h.id IS NOT NULL AND h.status='DELIVERED'
+             AND ((l.lease_source='USIMBOX_HOSTING' AND h.user_id=l.user_id AND h.team_id IS NULL)
+               OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.team_id=l.official_team_id))
              AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
            )) AS hosting_active,
            COALESCE(h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until) > now(), false) AS hosting_mms_purchased,
            h.native_mms_status AS hosting_mms_status,
            h.native_mms_reason AS hosting_mms_reason,
-           (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.native_valid_until IS NOT NULL AND h.native_valid_until<=now()) AS hosting_snapshot_stale,
-           (l.lease_source<>'USIMBOX_HOSTING' OR (
-             h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+           ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND h.id IS NOT NULL AND h.native_valid_until IS NOT NULL AND h.native_valid_until<=now()) AS hosting_snapshot_stale,
+           ((l.lease_source<>'USIMBOX_HOSTING' AND l.hosting_claim_id IS NULL) OR (
+             h.id IS NOT NULL AND h.status='DELIVERED'
+             AND ((l.lease_source='USIMBOX_HOSTING' AND h.user_id=l.user_id AND h.team_id IS NULL)
+               OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.team_id=l.official_team_id))
              AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
              AND h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until)>now()
              AND h.native_mms_status='SUPPORTED' AND n.pc_mms_supported=true
@@ -162,7 +175,9 @@ export class DuplexBatchJobService {
          JOIN phone_numbers n ON n.id=l.number_id
          LEFT JOIN duplex_team_settings ts ON ts.agent_id=l.assigned_by_agent_id
          LEFT JOIN duplex_team_members tm ON tm.user_id=l.user_id AND tm.agent_id=l.assigned_by_agent_id
-         LEFT JOIN duplex_usimbox_hosting_claims h ON h.lease_id=l.id AND l.lease_source='USIMBOX_HOSTING'
+         LEFT JOIN duplex_official_teams ot ON ot.id=l.official_team_id
+         LEFT JOIN duplex_official_team_members otm ON otm.user_id=l.user_id AND otm.team_id=l.official_team_id
+         LEFT JOIN duplex_usimbox_hosting_claims h ON (l.lease_source='USIMBOX_HOSTING' AND h.lease_id=l.id) OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.id=l.hosting_claim_id)
          WHERE l.id=$1 AND l.user_id=$2 FOR UPDATE OF l`,
         [leaseId, userId],
       );
@@ -170,13 +185,13 @@ export class DuplexBatchJobService {
       if (lease.team_suspended) throw new ApiFailure(403, 'TEAM_SUSPENDED', 'Your team workspace is currently suspended');
       if (lease.member_disabled) throw new ApiFailure(403, 'MEMBER_DISABLED', 'Your team member access is not active');
       if (!lease.active) throw new ApiFailure(409, 'LEASE_NOT_ACTIVE', 'This number is not in a paid period');
-      if (lease.lease_source === 'USIMBOX_HOSTING' && !lease.hosting_active) {
+      if (lease.is_hosted_claim && !lease.hosting_active) {
         throw new ApiFailure(409, 'HOSTING_NOT_ACTIVE', 'This hosted line is currently inactive or its USIMBox native plan has expired');
       }
       if (lease.source_missing || lease.resource_status !== 'ONLINE') {
         throw new ApiFailure(409, 'NUMBER_UPSTREAM_UNAVAILABLE', 'This number is currently offline or unavailable');
       }
-      if (lease.lease_source === 'USIMBOX_HOSTING') {
+      if (lease.is_hosted_claim) {
         if (hasMms) {
           if (!lease.hosting_mms_purchased) {
             throw new ApiFailure(403, 'CAPABILITY_REQUIRED', 'Hosted line does not include the MMS add-on');

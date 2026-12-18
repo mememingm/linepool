@@ -94,7 +94,13 @@ export class OwnlineOrdering {
       throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'An active local self-service account is required');
     }
     if (this.environment.siteId === 'duplex') {
-      const { rowCount } = await client.query('SELECT 1 FROM duplex_team_members WHERE user_id=$1', [userId]);
+      const { rowCount } = await client.query(
+        `SELECT 1 FROM duplex_team_members WHERE user_id=$1
+         UNION ALL
+         SELECT 1 FROM duplex_official_team_members WHERE user_id=$1
+         LIMIT 1`,
+        [userId],
+      );
       if (rowCount) {
         throw new ApiFailure(403, 'TEAM_MANAGED_ACCOUNT', 'Team accounts are managed by your workspace owner and cannot purchase numbers');
       }

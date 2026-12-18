@@ -15,6 +15,7 @@ type LeaseRow = {
   quota_checked_at: Date | null; quota_source: OwnlineQuota['source'] | null;
   capability_tier?: DuplexCapabilityCode | null;
   lease_source?: 'PURCHASE' | 'TEAM_ASSIGN' | 'USIMBOX_HOSTING' | null;
+  hosting_claim_id?: string | null;
   pc_mms_supported?: boolean | null;
   pc_voice_supported?: boolean | null;
   hosting_mms_active?: boolean | null;
@@ -43,16 +44,20 @@ function quotaFromLeaseRow(row: LeaseRow): OwnlineQuota {
 
 const leaseFields = (includeCapability: boolean) => `l.id,l.user_id,l.number_id,n.phone_number,a.provider,
   n.source_missing,n.resource_status,n.resource_expires_at,
-  CASE WHEN l.status='RELEASED' OR (l.hold_until<=now() ${includeCapability ? "AND l.lease_source<>'USIMBOX_HOSTING'" : ''}) THEN 'RELEASED'
+  CASE WHEN l.status='RELEASED' OR (l.hold_until<=now() ${includeCapability ? "AND l.lease_source<>'USIMBOX_HOSTING' AND l.hosting_claim_id IS NULL" : ''}) THEN 'RELEASED'
     WHEN l.status='HELD' OR l.expires_at<=now() THEN 'HELD' ELSE 'ACTIVE' END AS status,
   l.started_at,l.expires_at,l.hold_until,
-  ${includeCapability ? `l.capability_tier,l.lease_source,n.pc_mms_supported,n.pc_voice_supported,
-  (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+  ${includeCapability ? `l.capability_tier,l.lease_source,l.hosting_claim_id,n.pc_mms_supported,n.pc_voice_supported,
+  ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND h.id IS NOT NULL AND h.status='DELIVERED'
+    AND ((l.lease_source='USIMBOX_HOSTING' AND h.user_id=l.user_id AND h.team_id IS NULL)
+      OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.team_id=l.official_team_id))
     AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
     AND h.mms_purchased AND COALESCE(h.mms_paid_until, h.paid_until)>now()
     AND h.native_mms_status='SUPPORTED' AND n.pc_mms_supported=true
     AND (h.native_valid_until IS NULL OR h.native_valid_until>now())) AS hosting_mms_active,
-  (l.lease_source='USIMBOX_HOSTING' AND h.id IS NOT NULL AND h.status='DELIVERED' AND h.user_id=l.user_id
+  ((l.lease_source='USIMBOX_HOSTING' OR l.hosting_claim_id IS NOT NULL) AND h.id IS NOT NULL AND h.status='DELIVERED'
+    AND ((l.lease_source='USIMBOX_HOSTING' AND h.user_id=l.user_id AND h.team_id IS NULL)
+      OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.team_id=l.official_team_id))
     AND h.native_line_status='active' AND h.native_expires_at>now() AND h.paid_until>now()
     AND h.voice_purchased AND COALESCE(h.voice_paid_until, h.paid_until)>now()
     AND h.native_voice_status='SUPPORTED' AND n.pc_voice_supported=true
@@ -64,7 +69,7 @@ const leaseFields = (includeCapability: boolean) => `l.id,l.user_id,l.number_id,
   FROM ownline_leases l
   JOIN phone_numbers n ON n.id=l.number_id
   JOIN upstream_accounts a ON a.id=n.upstream_account_id
-  ${includeCapability ? "LEFT JOIN duplex_usimbox_hosting_claims h ON h.lease_id=l.id AND l.lease_source='USIMBOX_HOSTING'" : ''}
+  ${includeCapability ? "LEFT JOIN duplex_usimbox_hosting_claims h ON (l.lease_source='USIMBOX_HOSTING' AND h.lease_id=l.id) OR (l.lease_source='TEAM_ASSIGN' AND l.hosting_claim_id IS NOT NULL AND h.id=l.hosting_claim_id)" : ''}
   LEFT JOIN ownline_quota_snapshots q ON q.number_id=l.number_id
   LEFT JOIN LATERAL (
     SELECT count(*)::int AS message_count,
@@ -102,13 +107,13 @@ export class OwnlineLeases {
         capability: row.capability_tier ?? 'RECEIVE',
         mmsSupported: row.pc_mms_supported ?? null,
         voiceSupported: row.pc_voice_supported ?? null,
-        mmsEnabled: row.lease_source === 'USIMBOX_HOSTING'
+        mmsEnabled: (row.lease_source === 'USIMBOX_HOSTING' || Boolean(row.hosting_claim_id))
           ? Boolean(row.hosting_mms_active)
           : includesCapability(row.capability_tier ?? 'RECEIVE', 'MMS'),
-        mmsAudioEnabled: row.lease_source === 'USIMBOX_HOSTING'
+        mmsAudioEnabled: (row.lease_source === 'USIMBOX_HOSTING' || Boolean(row.hosting_claim_id))
           ? Boolean(row.hosting_mms_active)
           : includesCapability(row.capability_tier ?? 'RECEIVE', 'MMS_VOICE'),
-        voiceEnabled: row.lease_source === 'USIMBOX_HOSTING'
+        voiceEnabled: (row.lease_source === 'USIMBOX_HOSTING' || Boolean(row.hosting_claim_id))
           ? Boolean(row.hosting_voice_active)
           : includesCapability(row.capability_tier ?? 'RECEIVE', 'VOICE'),
       } : {}),

@@ -155,6 +155,18 @@ export class OwnlineForwarding {
       throw new ApiFailure(403, 'SELF_SERVICE_ACCOUNT_REQUIRED', 'A local OwnLine buyer account is required');
     }
     if (user.account_status !== 'ACTIVE') throw new ApiFailure(403, 'ACCOUNT_DISABLED', 'Account is disabled');
+    if (this.environment.siteId === 'duplex') {
+      const { rowCount: managed } = await client.query(
+        `SELECT 1 FROM duplex_team_members WHERE user_id=$1
+         UNION ALL
+         SELECT 1 FROM duplex_official_team_members WHERE user_id=$1
+         LIMIT 1`,
+        [userId],
+      );
+      if (managed) {
+        throw new ApiFailure(403, 'TEAM_MANAGED_ACCOUNT', 'Team accounts are managed by your workspace owner and cannot configure personal forwarding');
+      }
+    }
     const { rowCount } = await client.query(`SELECT 1 FROM shops WHERE id=$1 AND site_id=current_setting('app.site_id') AND status='ACTIVE'
       AND ((kind='OFFICIAL' AND $2::uuid IS NULL) OR (kind='AGENT' AND $2::uuid=id))`, [shopId, user.shop_id]);
     if (!rowCount) throw new ApiFailure(404, 'NOT_FOUND', 'Not found');
@@ -497,9 +509,13 @@ export class OwnlineForwarding {
           return;
         }
       }
+      const teamExclusion = this.environment.siteId === 'duplex'
+        ? ` AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=buyer.id)
+            AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=buyer.id)`
+        : '';
       const { rows: [check] } = await client.query<{ buyer_ok: boolean; shop_status: string | null }>(`SELECT
           (buyer.auth_kind='LOCAL' AND buyer.role='USER' AND buyer.account_status='ACTIVE'
-            AND buyer.shop_id IS NOT DISTINCT FROM CASE WHEN shop.kind='OFFICIAL' THEN NULL::uuid ELSE shop.id END) AS buyer_ok,
+            AND buyer.shop_id IS NOT DISTINCT FROM CASE WHEN shop.kind='OFFICIAL' THEN NULL::uuid ELSE shop.id END${teamExclusion}) AS buyer_ok,
           shop.status AS shop_status
         FROM users buyer
         LEFT JOIN shops shop ON shop.id=$2 AND shop.site_id=current_setting('app.site_id')
@@ -659,6 +675,11 @@ export class OwnlineForwarding {
 
 /** Called only after the delivery fact says DELIVERED; the caller owns its rollback savepoint. */
 export async function enqueueOwnlineForwardJobs(client: Pick<PoolClient, 'query'>, messageId: string) {
+  const { rows: [site] } = await client.query<{ s: string | null }>(`SELECT current_setting('app.site_id', true) AS s`);
+  const teamExclusion = site?.s === 'duplex'
+    ? ` AND NOT EXISTS (SELECT 1 FROM duplex_team_members tm WHERE tm.user_id=period.user_id)
+        AND NOT EXISTS (SELECT 1 FROM duplex_official_team_members otm WHERE otm.user_id=period.user_id)`
+    : '';
   await client.query(`INSERT INTO ownline_forward_jobs(target_id,message_id)
     SELECT target.id,$1 FROM ownline_message_deliveries delivery
     JOIN ownline_lease_periods period ON period.lease_id=delivery.lease_id AND period.number_id=delivery.number_id
@@ -669,6 +690,6 @@ export async function enqueueOwnlineForwardJobs(client: Pick<PoolClient, 'query'
       AND target.status='ACTIVE' AND target.created_at<=delivery.occurred_at
       AND (target.scope='ALL' OR target.lease_id=period.lease_id)
     WHERE delivery.message_id=$1 AND delivery.outcome='DELIVERED'
-      AND (target.scope='ALL' OR (lease.status<>'RELEASED' AND lease.hold_until>now()))
+      AND (target.scope='ALL' OR (lease.status<>'RELEASED' AND lease.hold_until>now()))${teamExclusion}
     ON CONFLICT(message_id,target_id) DO NOTHING`, [messageId]);
 }
