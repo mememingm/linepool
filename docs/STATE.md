@@ -1,11 +1,11 @@
 # NoonPing（原 Duplex）当前态快照（STRICT ≤60 行且 ≤3.5 KB · 覆盖写）
 
-> 更新：2026-12-18 · 工作区：`D:\Projects\worktrees\ownline\duplex`（`feature/duplex`，唯一权威工作区）
+> 更新：2026-12-19 · 工作区：`D:\Projects\worktrees\ownline\duplex`（`feature/duplex`，唯一权威工作区）
 > 规则：一条一行短句，只保留当前态；红线见 `AGENTS.md` / `magpie-memory`，历史去 `docs/daily/`。
 
 ## 1. 线上运行态
 - **品牌 / 域名**：NoonPing · `https://noonping.com/` → `8.218.73.2`（与 OwnLine 同机隔离，`/srv/duplex/`、`SITE_ID=duplex`）
-- **线上版本**：`/srv/duplex/releases/20261218-ecosystem-p123`（**C 端生态 Phase 1–3 全量开启**：USIMBox 云托管已启用，专用托管连接 `209 / noonping` `USIMBOX_HOSTING` 实测 `availableSlots=5`，定价 2U/0.5U/1.5U + 7 天保留，短彩信分域走 `api.pinclode.net`，写卡/其他走 `pinclode.net/pingcode`；回滚目标 `20261217-mms-media-fix`）
+- **线上版本**：`/srv/duplex/releases/20261219-hosting-ux-v2`（C 端生态 Phase 1–3 全量开启 + 认领体验升级：免多余二次验证码自动预览报价、未登录页内置一键注册、余额不足直达充值；专用连接 `209 / noonping` `USIMBOX_HOSTING` 5 端口，2U/0.5U/1.5U + 7 天保留，短彩信走 `api.pinclode.net`；回滚目标 `20261218-ecosystem-p123`）
 - **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ 单一 `duplex-worker`（`DuplexAutopilotWorker concurrency=6`）；`duplex_sandbox` 已迁移至 `103`（备份 `/srv/duplex/backups/duplex_sandbox-pre-096-20261218.dump`，追加表 `duplex_app` 仅 `INSERT,SELECT`）
 - **能力与外部接入**：自营 5 档 `RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（按号能力门控，`/admin/tiers` 调价）；正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38；SIP `sip.voxtether.com:5061`）；`@noonping_bot` 上线；AI `deepseek-flash`
 - **Android OTA**：`0.7.32 (48)`（`mememingm/noonping-android` `bf0e52a`，含 B2B AI 接管条 + PJSIP 异步 DNS；回滚 `0.7.31 (47)`）
