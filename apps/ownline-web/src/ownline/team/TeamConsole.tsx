@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { User } from '@linepool/contracts';
 import type { ClaimView, HostingApi } from '../hosting/api';
@@ -112,53 +112,31 @@ function BatchImportFlow({
   L: Translate;
   onDone: (detail?: OfficialTeamBatchDetail, expired?: boolean) => void;
 }) {
-  const [sent, setSent] = useState(false);
-  const [code, setCode] = useState('');
   const [preview, setPreview] = useState<OfficialTeamBatchPreview | null>(null);
   const [agreedTerms, setAgreedTerms] = useState(false);
   const [agreedPartial, setAgreedPartial] = useState(false);
-  const [busy, setBusy] = useState<'send' | 'preview' | 'confirm' | null>(null);
+  const [busy, setBusy] = useState<'preview' | 'confirm' | null>(null);
   const [error, setError] = useState('');
 
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
   const expiresMs = preview ? Math.min(batchLink.expiresAt, Date.parse(preview.expiresAt)) : batchLink.expiresAt;
   useEffect(() => {
-    const t = window.setTimeout(() => onDone(undefined, true), Math.max(0, expiresMs - Date.now()));
+    const t = window.setTimeout(() => onDoneRef.current(undefined, true), Math.max(0, expiresMs - Date.now()));
     return () => window.clearTimeout(t);
-  }, [expiresMs, onDone]);
+  }, [expiresMs]);
 
-  async function sendCode() {
+  async function loadPreview() {
     if (busy) return;
-    setBusy('send');
-    setError('');
-    try {
-      await api.officialTeamBatchEmailCode(teamId, batchLink.batchToken);
-      setSent(true);
-      setCode('');
-    } catch (e) {
-      const { status, code: c } = errCode(e);
-      if (status === 410 || c === 'CLAIM_TOKEN_EXPIRED' || c === 'CLAIM_TOKEN_INVALID') {
-        onDone(undefined, true);
-      } else {
-        setError(errText(e, L));
-      }
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function loadPreview(e: FormEvent) {
-    e.preventDefault();
-    if (busy || !/^\d{6}$/.test(code)) return;
     setBusy('preview');
     setError('');
     try {
-      const data = await api.officialTeamBatchPreview(teamId, batchLink.batchToken, code);
+      const data = await api.officialTeamBatchPreview(teamId, batchLink.batchToken);
       setPreview(data);
-      setCode('');
     } catch (err) {
       const { status, code: c } = errCode(err);
       if (status === 410 || c === 'CLAIM_TOKEN_EXPIRED' || c === 'CLAIM_TOKEN_INVALID') {
-        onDone(undefined, true);
+        onDoneRef.current(undefined, true);
       } else {
         setError(errText(err, L));
       }
@@ -166,6 +144,27 @@ function BatchImportFlow({
       setBusy(null);
     }
   }
+
+  useEffect(() => {
+    let active = true;
+    setBusy('preview');
+    setError('');
+    api.officialTeamBatchPreview(teamId, batchLink.batchToken)
+      .then(data => { if (active) setPreview(data); })
+      .catch(err => {
+        if (!active) return;
+        const { status, code: c } = errCode(err);
+        if (status === 410 || c === 'CLAIM_TOKEN_EXPIRED' || c === 'CLAIM_TOKEN_INVALID') {
+          onDoneRef.current(undefined, true);
+        } else {
+          setError(errText(err, L));
+        }
+      })
+      .finally(() => { if (active) setBusy(null); });
+    return () => { active = false; };
+    // Auto-preview once per batch token; onDone and L read via ref/closure.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, teamId, batchLink.batchToken]);
 
   async function confirm() {
     if (busy || !preview || !agreedTerms || !agreedPartial) return;
@@ -188,7 +187,6 @@ function BatchImportFlow({
       } else {
         if (c === 'HOSTING_VERIFICATION_REQUIRED' || c === 'BATCH_ELIGIBLE_CHANGED' || c === 'HOSTING_PRICE_CHANGED') {
           setPreview(null);
-          setSent(false);
         }
         setError(errText(err, L));
       }
@@ -205,39 +203,21 @@ function BatchImportFlow({
       <h2>{L('USIMBox 批量入云认领', 'USIMBox Batch Cloud Import')}</h2>
       {!preview ? (
         <>
-          <p className="np-host-note">
-            {L(
-              `将验证当前老板账号邮箱 ${userEmail}，验证后展示本次批量锁定的所有 USIMBox eSIM、单卡费用与云槽配额。未确认前不会扣费或消耗任何 LPA 码。`,
-              `Verify ${userEmail} to review all locked USIMBox eSIMs, pricing, and slot availability before confirming. No LPA is consumed until confirmed.`,
-            )}
+          <p className="np-host-note" role="status">
+            {busy === 'preview'
+              ? L(`正在为老板账号 ${userEmail} 核对本次批量锁定的 USIMBox eSIM 与云槽配额…`, `Loading locked USIMBox eSIMs and slot availability for ${userEmail}…`)
+              : L('未能加载批量认领明细，请核对下方提示后重试。', 'Could not load batch import details. Review the error below and retry.')}
           </p>
           <div className="np-team-row">
-            <button type="button" disabled={!!busy} onClick={() => void sendCode()}>
-              {busy === 'send' ? L('发送中…', 'Sending…') : sent ? L('重新发送验证码', 'Resend code') : L('发送 6 位邮箱验证码', 'Send 6-digit email code')}
-            </button>
+            {busy !== 'preview' && (
+              <button type="button" onClick={() => void loadPreview()}>
+                {L('重新加载批量明细', 'Retry loading batch')}
+              </button>
+            )}
             <button type="button" className="np-host-secondary" disabled={!!busy} onClick={() => onDone(undefined, false)}>
               {L('暂不导入', 'Dismiss')}
             </button>
           </div>
-          {sent && (
-            <form onSubmit={loadPreview}>
-              <label>
-                {L('六位邮箱验证码', 'Six-digit email code')}
-                <input
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  maxLength={6}
-                  required
-                  value={code}
-                  disabled={!!busy}
-                  onChange={e => setCode(e.target.value.replace(/\D/g, ''))}
-                />
-              </label>
-              <button type="submit" disabled={!!busy || code.length !== 6}>
-                {busy === 'preview' ? L('核对中…', 'Verifying…') : L('验证并预览批量明细', 'Verify & preview batch')}
-              </button>
-            </form>
-          )}
         </>
       ) : (
         <>

@@ -30,8 +30,13 @@ export default function NoonPingUsimboxClaim() {
   const { link, expired, finish } = useHostingLink();
   const [user, setUser] = useState<User | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [regEmailRequired, setRegEmailRequired] = useState(false);
+  const [regCode, setRegCode] = useState('');
+  const [regCodeSent, setRegCodeSent] = useState(false);
+  const [sendingRegCode, setSendingRegCode] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
@@ -48,6 +53,11 @@ export default function NoonPingUsimboxClaim() {
   }, []);
 
   useEffect(() => { void loadSession(); }, [loadSession]);
+  useEffect(() => {
+    let active = true;
+    api.registerEmailRequirement().then(r => { if (active) setRegEmailRequired(Boolean(r.required)); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     if (!turnstileSiteKey || checkingAuth || user) return;
@@ -85,26 +95,66 @@ export default function NoonPingUsimboxClaim() {
       turnstileWidgetIdRef.current = null;
       setTurnstileToken(null);
     };
-  }, [turnstileSiteKey, checkingAuth, user]);
+  }, [turnstileSiteKey, checkingAuth, user, authMode]);
 
-  async function onLogin(e: FormEvent) {
+  function resetTurnstile() {
+    setTurnstileToken(null);
+    if (turnstileWidgetIdRef.current && window.turnstile) {
+      try { window.turnstile.reset(turnstileWidgetIdRef.current); } catch { /* ignore */ }
+    }
+  }
+
+  async function onSendRegCode() {
+    if (!email.trim()) {
+      setAuthError(L('请先填写注册邮箱。', 'Enter your email address first.'));
+      return;
+    }
+    if (turnstileSiteKey && !turnstileToken) {
+      setAuthError(L('请先完成人机验证后再发送验证码。', 'Complete human verification first.'));
+      return;
+    }
+    setSendingRegCode(true);
+    setAuthError(null);
+    try {
+      await api.sendRegisterEmailCode(email.trim(), turnstileToken ?? undefined);
+      setRegCodeSent(true);
+      resetTurnstile();
+    } catch (err) {
+      setAuthError(errorText(err));
+      resetTurnstile();
+    } finally {
+      setSendingRegCode(false);
+    }
+  }
+
+  async function onAuthSubmit(e: FormEvent) {
     e.preventDefault();
     if (turnstileSiteKey && !turnstileToken) {
-      setAuthError(L('请先完成人机验证后再登录。', 'Please complete the human verification before signing in.'));
+      setAuthError(L('请先完成人机验证后再继续。', 'Please complete the human verification before continuing.'));
       return;
     }
     setSigningIn(true);
     setAuthError(null);
     try {
-      setUser(await api.login(email.trim(), password, turnstileToken ?? undefined));
+      const trimmedEmail = email.trim();
+      if (authMode === 'register') {
+        const defaultName = trimmedEmail.split('@')[0]?.slice(0, 60) || 'NoonPing User';
+        setUser(await api.register({
+          email: trimmedEmail,
+          password,
+          displayName: defaultName,
+          ...(regEmailRequired && regCode.trim() ? { emailCode: regCode.trim() } : {}),
+          ...(turnstileToken ? { turnstileToken } : {}),
+        }));
+      } else {
+        setUser(await api.login(trimmedEmail, password, turnstileToken ?? undefined));
+      }
       setPassword('');
+      setRegCode('');
       setTurnstileToken(null);
     } catch (err) {
       setAuthError(errorText(err));
-      setTurnstileToken(null);
-      if (turnstileWidgetIdRef.current && window.turnstile) {
-        try { window.turnstile.reset(turnstileWidgetIdRef.current); } catch { /* ignore */ }
-      }
+      resetTurnstile();
     } finally {
       setSigningIn(false);
     }
@@ -124,13 +174,44 @@ export default function NoonPingUsimboxClaim() {
         {checkingAuth ? (
           <p className="np-host-lead" role="status">{L('正在核对登录状态…', 'Checking your session…')}</p>
         ) : !user ? (
-          <form className="np-host-login" onSubmit={onLogin}>
-            <p>{L('请先登录要接收该托管号码的 NoonPing 账号。登录前不会锁定或消耗你的 LPA 码。', 'Sign in to the NoonPing account where you want this eSIM hosted. Your LPA is not locked until you confirm.')}</p>
-            <input type="email" autoComplete="email" required aria-label={L('NoonPing 账号邮箱', 'NoonPing email')} placeholder={L('NoonPing 账号邮箱', 'NoonPing email')} value={email} onChange={e => setEmail(e.target.value)} />
-            <input type="password" autoComplete="current-password" required aria-label={L('登录密码', 'Password')} placeholder={L('登录密码', 'Password')} value={password} onChange={e => setPassword(e.target.value)} />
+          <form className="np-host-login" onSubmit={onAuthSubmit}>
+            <div className="np-host-auth-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={authMode === 'login'} onClick={() => { setAuthMode('login'); setAuthError(null); }}>
+                {L('登录 NoonPing 账号', 'Sign in')}
+              </button>
+              <button type="button" role="tab" aria-selected={authMode === 'register'} onClick={() => { setAuthMode('register'); setAuthError(null); }}>
+                {L('没有账号？立即注册', 'Create account')}
+              </button>
+            </div>
+            <p>
+              {authMode === 'register'
+                ? L('USIMBox 与 NoonPing 账号相互独立。使用在 USIMBox 指定的接收邮箱在此注册后，将自动留在当前页继续完成托管认领（不会丢失链接）。', 'USIMBox and NoonPing use separate accounts. Register with the target receiving email here and you will continue claiming automatically on this page.')
+                : L('请先登录要接收该托管号码的 NoonPing 账号。如果还没有 NoonPing 账号，可点击上方「立即注册」。确认前不会扣费或消耗你的 LPA 码。', 'Sign in to the NoonPing account where you want this eSIM hosted, or switch to Create Account above. Nothing is charged until you confirm.')}
+            </p>
+            <input type="email" autoComplete="email" required aria-label={L('NoonPing 账号邮箱', 'NoonPing email')} placeholder={L('NoonPing 账号邮箱（需与 USIMBox 指定接收邮箱一致）', 'NoonPing email (must match the target email)')} value={email} onChange={e => { setEmail(e.target.value); setRegCodeSent(false); setRegCode(''); }} />
+            <input type="password" autoComplete={authMode === 'register' ? 'new-password' : 'current-password'} required minLength={authMode === 'register' ? 8 : 1} maxLength={72} aria-label={L('登录密码', 'Password')} placeholder={authMode === 'register' ? L('设置登录密码（至少 8 位）', 'Create password (at least 8 characters)') : L('登录密码', 'Password')} value={password} onChange={e => setPassword(e.target.value)} />
+            {authMode === 'register' && regEmailRequired && (
+              <>
+                <div className="np-host-voucher-row">
+                  <input inputMode="numeric" autoComplete="one-time-code" required maxLength={6} pattern="[0-9]{6}" placeholder={L('6 位注册邮箱验证码', '6-digit email code')} value={regCode} onChange={e => setRegCode(e.target.value.replace(/\D/g, ''))} />
+                  <button type="button" disabled={sendingRegCode || !email.trim()} onClick={() => void onSendRegCode()}>
+                    {sendingRegCode ? L('发送中…', 'Sending…') : regCodeSent ? L('重发验证码', 'Resend') : L('发送验证码', 'Send code')}
+                  </button>
+                </div>
+              </>
+            )}
             {turnstileSiteKey ? <div ref={turnstileHostRef} /> : null}
             {authError ? <div role="alert">{authError}</div> : null}
-            <button type="submit" disabled={signingIn || (!!turnstileSiteKey && !turnstileToken)}>{signingIn ? L('正在登录…', 'Signing in…') : L('登录并继续', 'Sign in to continue')}</button>
+            <button type="submit" disabled={signingIn || (!!turnstileSiteKey && !turnstileToken) || (authMode === 'register' && regEmailRequired && regCode.length !== 6)}>
+              {signingIn
+                ? (authMode === 'register' ? L('正在注册…', 'Creating account…') : L('正在登录…', 'Signing in…'))
+                : (authMode === 'register' ? L('注册并继续认领', 'Create account & continue') : L('登录并继续', 'Sign in to continue'))}
+            </button>
+            {authMode === 'login' && (
+              <button type="button" className="np-host-login-link" onClick={() => { setAuthMode('register'); setAuthError(null); }}>
+                {L('第一次用 NoonPing？点此 10 秒免费注册同邮箱账号 →', 'New to NoonPing? Create an account with this email →')}
+              </button>
+            )}
           </form>
         ) : (
           <>

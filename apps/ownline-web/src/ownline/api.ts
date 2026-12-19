@@ -202,6 +202,22 @@ export const api = {
     method: 'POST',
     body: { email, password, ...(turnstileToken ? { turnstileToken } : {}) },
   }).then(r => r.data),
+  registerEmailRequirement: (signal?: AbortSignal) => request('/auth/register/email-code', data(z.object({ required: z.boolean() })), { signal }).then(r => r.data),
+  sendRegisterEmailCode: (email: string, turnstileToken?: string) => request('/auth/register/email-code', data(z.object({ sent: z.boolean() })), {
+    method: 'POST',
+    body: { email, ...(turnstileToken ? { turnstileToken } : {}) },
+  }).then(r => r.data),
+  register: (input: { email: string; password: string; displayName: string; emailCode?: string; turnstileToken?: string }) =>
+    request('/auth/register', data(userSchema), {
+      method: 'POST',
+      body: {
+        email: input.email,
+        password: input.password,
+        displayName: input.displayName,
+        ...(input.emailCode ? { emailCode: input.emailCode } : {}),
+        ...(input.turnstileToken ? { turnstileToken: input.turnstileToken } : {}),
+      },
+    }).then(r => r.data),
   ...hostingApi(request),
   ...officialTeamApi(request),
   logout: () => request('/auth/logout', data(z.object({ loggedOut: z.boolean() })), { method: 'POST' }),

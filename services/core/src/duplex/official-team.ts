@@ -117,7 +117,7 @@ const batchTokenSchema = z.strictObject({
 });
 
 const batchPreviewSchema = batchTokenSchema.extend({
-  emailCode: z.string().regex(/^\d{6}$/),
+  emailCode: z.string().regex(/^\d{6}$/).optional(),
 });
 
 const batchConfirmSchema = batchTokenSchema.extend({

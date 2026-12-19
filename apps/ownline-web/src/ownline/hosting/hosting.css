@@ -376,6 +376,68 @@
   cursor: not-allowed;
 }
 
+.np-host-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.np-host-auth-tabs button {
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--host-rule);
+  border-radius: var(--host-button-radius);
+  background: var(--host-panel);
+  color: var(--host-ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.np-host-auth-tabs button[aria-selected='true'] {
+  background: var(--host-accent);
+  border-color: var(--host-accent);
+  color: var(--host-on-accent);
+}
+
+.np-host-login-link {
+  background: transparent !important;
+  color: var(--host-accent) !important;
+  border: 1px dashed var(--host-rule) !important;
+  font-size: 13px;
+}
+
+.np-host-voucher-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.np-host-voucher-row input {
+  flex: 1;
+  min-width: 180px;
+}
+
+.np-host-wallet-warn {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--host-radius);
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 13px;
+}
+
+.np-host-wallet-warn__actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
 @media (max-width: 520px) {
   .np-host-page__card {
     padding: 20px;

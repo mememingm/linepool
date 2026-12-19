@@ -343,8 +343,8 @@ export interface OfficialTeamApi {
   createOfficialTeamHandover(teamId: string, input: OfficialTeamCreateHandoverInput): Promise<unknown>;
   revokeOfficialTeamHandover(teamId: string, grantId: string, reason?: string): Promise<{ id: string; revoked: boolean }>;
   officialTeamAudit(teamId: string, signal?: AbortSignal): Promise<OfficialTeamAudit[]>;
-  officialTeamBatchEmailCode(teamId: string, batchToken: string): Promise<{ sent: true }>;
-  officialTeamBatchPreview(teamId: string, batchToken: string, emailCode: string): Promise<OfficialTeamBatchPreview>;
+  officialTeamBatchEmailCode(teamId: string, batchToken: string): Promise<{ sent: true; skipped?: boolean }>;
+  officialTeamBatchPreview(teamId: string, batchToken: string, emailCode?: string): Promise<OfficialTeamBatchPreview>;
   officialTeamBatchConfirm(teamId: string, input: {
     batchToken: string;
     verificationId: string;
@@ -411,9 +411,12 @@ export function officialTeamApi(request: Request): OfficialTeamApi {
     officialTeamAudit: (teamId, signal) =>
       request(`${t(teamId)}/audit`, data(z.object({ items: z.array(officialTeamAuditSchema) })), { signal }).then(r => r.data.items),
     officialTeamBatchEmailCode: (teamId, batchToken) =>
-      request(`${t(teamId)}/hosting/batch/email-code`, data(z.object({ sent: z.literal(true) })), { method: 'POST', body: { batchToken } }).then(r => r.data),
+      request(`${t(teamId)}/hosting/batch/email-code`, data(z.object({ sent: z.literal(true), skipped: z.boolean().optional() })), { method: 'POST', body: { batchToken } }).then(r => r.data),
     officialTeamBatchPreview: (teamId, batchToken, emailCode) =>
-      request(`${t(teamId)}/hosting/batch/preview`, data(officialTeamBatchPreviewSchema), { method: 'POST', body: { batchToken, emailCode } }).then(r => r.data),
+      request(`${t(teamId)}/hosting/batch/preview`, data(officialTeamBatchPreviewSchema), {
+        method: 'POST',
+        body: { batchToken, ...(emailCode?.trim() ? { emailCode: emailCode.trim() } : {}) },
+      }).then(r => r.data),
     officialTeamBatchConfirm: (teamId, input) =>
       request(`${t(teamId)}/hosting/batch/confirm`, data(officialTeamBatchDetailSchema), { method: 'POST', body: input }).then(r => r.data),
     officialTeamBatches: (teamId, signal) =>

@@ -34,7 +34,7 @@ const MIN_INITIAL_NATIVE_TERM_MS = 7 * 86_400_000;
 const MAX_HOSTING_PREPAID_MS = 90 * 86_400_000;
 const tokenBodySchema = z.strictObject({ token: z.string().regex(/^[a-f0-9]{64}$/) });
 const previewBodySchema = tokenBodySchema.extend({
-  emailCode: z.string().regex(/^\d{6}$/),
+  emailCode: z.string().regex(/^\d{6}$/).optional(),
   voucherCode: z.string().trim().min(6).max(32).optional(),
 });
 const confirmBodySchema = tokenBodySchema.extend({
@@ -828,6 +828,7 @@ export class DuplexUsimboxHostingService {
       if (!payload.teamId) throw new ApiFailure(400, 'TEAM_ID_REQUIRED', '官方团队托管必须绑定团队 ID');
       await this.verifyOfficialTeamOwner(userId, payload.teamId, undefined, true);
     }
+    if (!this.email.required) return { sent: true as const, skipped: true as const };
     return this.email.send(owner.email, undefined, 'hosting', ip);
   }
 
@@ -858,8 +859,10 @@ export class DuplexUsimboxHostingService {
     }
     const conn = await this.resolveHostingConnection();
     const slotAvailable = await this.checkSlotAvailability(conn);
-    this.email.check(owner.email, body.emailCode, undefined, 'hosting');
-    this.email.consume(owner.email, undefined, 'hosting');
+    if (body.emailCode && this.email.required) {
+      this.email.check(owner.email, body.emailCode, undefined, 'hosting');
+      this.email.consume(owner.email, undefined, 'hosting');
+    }
     const { rows: [proof] } = await this.db.query<{ id: string }>(`INSERT INTO duplex_hosting_verifications
       (user_id,token_hash,target_email_hash,expires_at) VALUES($1,$2,$3,$4)
       ON CONFLICT(token_hash) DO UPDATE SET id=gen_random_uuid(), user_id=excluded.user_id,
@@ -2333,10 +2336,11 @@ export class DuplexUsimboxHostingService {
     const owner = await this.owner(userId);
     await this.verifyOfficialTeamOwner(userId, teamId, undefined, true);
     await this.bridge.batchPreview(batchToken, owner.hash, teamId);
+    if (!this.email.required) return { sent: true as const, skipped: true as const };
     return this.email.send(owner.email, undefined, 'hosting', ip);
   }
 
-  async previewBatch(userId: string, teamId: string, batchToken: string, emailCode: string): Promise<UsimboxBatchPreview> {
+  async previewBatch(userId: string, teamId: string, batchToken: string, emailCode?: string): Promise<UsimboxBatchPreview> {
     this.assertEnabled();
     const unitPricePoints = this.quote();
     const owner = await this.owner(userId);
@@ -2344,8 +2348,10 @@ export class DuplexUsimboxHostingService {
     const payload = await this.bridge.batchPreview(batchToken, owner.hash, teamId);
     const conn = await this.resolveHostingConnection();
     const slotCapacity = await this.checkSlotCapacity(conn);
-    this.email.check(owner.email, emailCode, undefined, 'hosting');
-    this.email.consume(owner.email, undefined, 'hosting');
+    if (emailCode && this.email.required) {
+      this.email.check(owner.email, emailCode, undefined, 'hosting');
+      this.email.consume(owner.email, undefined, 'hosting');
+    }
 
     const lineRefs = payload.items.map(it => it.usimboxOrderId);
     const { rows: activeRows } = await this.db.query<{ line_ref: string }>(

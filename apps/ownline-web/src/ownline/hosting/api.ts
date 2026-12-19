@@ -89,8 +89,8 @@ type Request = <T extends z.ZodTypeAny>(path: string, schema: T, options: {
 }) => Promise<z.infer<T>>;
 
 export interface HostingApi {
-  usimboxClaimEmailCode(token: string): Promise<{ sent: true }>;
-  usimboxClaimPreview(token: string, emailCode: string, voucherCode?: string): Promise<ClaimPreview>;
+  usimboxClaimEmailCode(token: string): Promise<{ sent: true; skipped?: boolean }>;
+  usimboxClaimPreview(token: string, emailCode?: string, voucherCode?: string): Promise<ClaimPreview>;
   usimboxClaimConfirm(token: string, quote: ClaimPreview, acknowledgedDelegationTerms?: boolean): Promise<ClaimView>;
   usimboxClaims(signal?: AbortSignal): Promise<ClaimView[]>;
   usimboxClaimDetail(id: string, signal?: AbortSignal): Promise<ClaimView>;
@@ -112,11 +112,16 @@ export function hostingApi(request: Request): HostingApi {
   const data = <T extends z.ZodTypeAny>(schema: T) => z.object({ data: schema });
   const detail = (id: string) => `${base}/claims/${encodeURIComponent(id)}`;
   return {
-    usimboxClaimEmailCode: (token: string) => request(`${base}/claim/email-code`, data(z.object({ sent: z.literal(true) })), {
+    usimboxClaimEmailCode: (token: string) => request(`${base}/claim/email-code`, data(z.object({ sent: z.literal(true), skipped: z.boolean().optional() })), {
       method: 'POST', body: { token },
     }).then(r => r.data),
-    usimboxClaimPreview: (token: string, emailCode: string, voucherCode?: string) => request(`${base}/claim/preview`, data(preview), {
-      method: 'POST', body: { token, emailCode, ...(voucherCode?.trim() ? { voucherCode: voucherCode.trim().toUpperCase() } : {}) },
+    usimboxClaimPreview: (token: string, emailCode?: string, voucherCode?: string) => request(`${base}/claim/preview`, data(preview), {
+      method: 'POST',
+      body: {
+        token,
+        ...(emailCode?.trim() ? { emailCode: emailCode.trim() } : {}),
+        ...(voucherCode?.trim() ? { voucherCode: voucherCode.trim().toUpperCase() } : {}),
+      },
     }).then(r => r.data),
     usimboxClaimConfirm: (token: string, { verificationId, pricePoints, voucherCode }: ClaimPreview, acknowledgedDelegationTerms?: boolean) =>
       request(`${base}/claim/confirm`, data(claim), {

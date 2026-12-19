@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { User } from '@linepool/contracts';
 import type { ClaimPreview, ClaimView, HostingAddonKind, HostingApi } from './api';
@@ -179,54 +179,100 @@ function Order({ line, L }: { line: ClaimView | ClaimPreview; L: Translate }) {
   </>;
 }
 
-function ClaimForm({ api, L, usd, user, link, done }: Common & {
+function ClaimForm({ api, L, usd, user, link, onChange, done }: Common & {
   link: HostingLink;
+  onChange: () => void;
   done: (result?: ClaimView, notice?: string, expired?: boolean) => void;
 }) {
-  const [sent, setSent] = useState(false);
-  const [code, setCode] = useState('');
   const [voucherInput, setVoucherInput] = useState('');
   const [quote, setQuote] = useState<ClaimPreview | null>(null);
   const [agreed, setAgreed] = useState(false);
   const [delegationAgreed, setDelegationAgreed] = useState(false);
-  const [busy, setBusy] = useState<'send' | 'preview' | 'confirm' | null>(null);
+  const [busy, setBusy] = useState<'preview' | 'confirm' | null>(null);
   const [error, setError] = useState('');
+  const doneRef = useRef(done);
+  doneRef.current = done;
   const expires = quote ? Math.min(link.expiresAt, Date.parse(quote.expiresAt)) : link.expiresAt;
   useEffect(() => {
-    const timer = window.setTimeout(() => done(undefined, undefined, true), expires - Date.now());
+    const timer = window.setTimeout(() => doneRef.current(undefined, undefined, true), Math.max(0, expires - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [expires, done]);
+  }, [expires]);
 
-  async function submit(action: 'send' | 'preview' | 'confirm') {
-    if (busy) return;
-    if (Date.now() >= expires) return done(undefined, undefined, true);
-    setBusy(action);
+  async function loadQuote(voucherOverride?: string) {
+    if (Date.now() >= expires) return doneRef.current(undefined, undefined, true);
+    const trimmedVoucher = (voucherOverride ?? voucherInput).trim();
+    if (trimmedVoucher && (trimmedVoucher.length < 6 || !/^[A-Za-z0-9-]+$/.test(trimmedVoucher))) {
+      setError(L('抵扣券码格式无效（应为 6–32 位字母、数字或短横线），若不使用请清空后重试。', 'Voucher code must be 6–32 letters, numbers, or hyphens. Clear it to continue without a voucher.'));
+      return;
+    }
+    setBusy('preview');
     setError('');
     try {
-      if (action === 'send') {
-        await api.usimboxClaimEmailCode(link.token);
-        setCode('');
-        setSent(true);
-      } else if (action === 'preview') {
-        if (!/^\d{6}$/.test(code)) return;
-        const preview = await api.usimboxClaimPreview(link.token, code, voucherInput.trim() || undefined);
-        setCode('');
-        if (preview.alreadyClaimed || preview.existingClaimId) {
-          done(undefined, L('这条线路已有托管记录，请查看下方状态。', 'This line has a hosting record. Check its status below.'));
-        } else if (Date.parse(preview.expiresAt) <= Date.now()) {
-          done(undefined, undefined, true);
-        } else {
-          setQuote(preview);
-        }
-      } else if (quote && agreed && (quote.claimMode !== 'THIRD_PARTY_DELEGATED' || delegationAgreed) && quote.slotAvailable) {
-        done(await api.usimboxClaimConfirm(link.token, quote, quote.claimMode === 'THIRD_PARTY_DELEGATED' ? delegationAgreed : undefined));
+      const preview = await api.usimboxClaimPreview(link.token, undefined, trimmedVoucher || undefined);
+      if (preview.alreadyClaimed || preview.existingClaimId) {
+        doneRef.current(undefined, L('这条线路已有托管记录，请查看下方状态。', 'This line has a hosting record. Check its status below.'));
+      } else if (Date.parse(preview.expiresAt) <= Date.now()) {
+        doneRef.current(undefined, undefined, true);
+      } else {
+        setQuote(preview);
       }
     } catch (err) {
       const { status, code: reason } = failure(err) ?? {};
       const isVoucherError = Boolean(reason?.startsWith('VOUCHER_'));
       if ((status === 410 && !isVoucherError) || reason === 'CLAIM_TOKEN_INVALID' || reason === 'CLAIM_TOKEN_EXPIRED' || reason === 'CLAIM_TOKEN_REPLAYED') {
+        doneRef.current(undefined, undefined, true);
+      } else {
+        setError(message(err, L));
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    setBusy('preview');
+    setError('');
+    api.usimboxClaimPreview(link.token)
+      .then(preview => {
+        if (!active) return;
+        if (preview.alreadyClaimed || preview.existingClaimId) {
+          doneRef.current(undefined, L('这条线路已有托管记录，请查看下方状态。', 'This line has a hosting record. Check its status below.'));
+        } else if (Date.parse(preview.expiresAt) <= Date.now()) {
+          doneRef.current(undefined, undefined, true);
+        } else {
+          setQuote(preview);
+        }
+      })
+      .catch(err => {
+        if (!active) return;
+        const { status, code: reason } = failure(err) ?? {};
+        const isVoucherError = Boolean(reason?.startsWith('VOUCHER_'));
+        if ((status === 410 && !isVoucherError) || reason === 'CLAIM_TOKEN_INVALID' || reason === 'CLAIM_TOKEN_EXPIRED' || reason === 'CLAIM_TOKEN_REPLAYED') {
+          doneRef.current(undefined, undefined, true);
+        } else {
+          setError(message(err, L));
+        }
+      })
+      .finally(() => { if (active) setBusy(null); });
+    return () => { active = false; };
+    // Auto-preview once per claim token; L and done are read via closure/ref.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api, link.token]);
+
+  async function confirmClaim() {
+    if (busy || !quote || !agreed || (quote.claimMode === 'THIRD_PARTY_DELEGATED' && !delegationAgreed) || !quote.slotAvailable) return;
+    if (Date.now() >= expires) return done(undefined, undefined, true);
+    setBusy('confirm');
+    setError('');
+    try {
+      done(await api.usimboxClaimConfirm(link.token, quote, quote.claimMode === 'THIRD_PARTY_DELEGATED' ? delegationAgreed : undefined));
+    } catch (err) {
+      const { status, code: reason } = failure(err) ?? {};
+      const isVoucherError = Boolean(reason?.startsWith('VOUCHER_'));
+      if ((status === 410 && !isVoucherError) || reason === 'CLAIM_TOKEN_INVALID' || reason === 'CLAIM_TOKEN_EXPIRED' || reason === 'CLAIM_TOKEN_REPLAYED') {
         done(undefined, undefined, true);
-      } else if (action === 'confirm') {
+      } else {
         const recoverable = reason === 'INSUFFICIENT_POINTS'
           || reason === 'HOSTING_PRICE_CHANGED'
           || reason === 'PRICE_CHANGED'
@@ -241,31 +287,28 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
           setAgreed(false);
           setDelegationAgreed(false);
           if (reason === 'HOSTING_PRICE_CHANGED' || reason === 'PRICE_CHANGED' || reason === 'HOSTING_VERIFICATION_REQUIRED' || isVoucherError) {
-            setQuote(null);
-            setSent(false);
             if (isVoucherError) setVoucherInput('');
+            setError(message(err, L));
+            void loadQuote('');
+          } else {
+            setError(message(err, L));
           }
-          setError(message(err, L));
         } else {
           done(undefined, L('未能确认提交结果。请查看托管记录，结果未核实前请勿重新提交。', 'We could not confirm the result. Check your hosting records and do not resubmit while the outcome is unknown.'));
         }
-      } else if (action === 'preview' && status === 400 && !voucherInput.trim()) {
-        setError(L('请核对验证码，若已过期请重新发送。', 'Check the code or request a new one if it expired.'));
-      } else setError(message(err, L));
+      }
     } finally {
       setBusy(null);
     }
   }
 
-  function verify(e: FormEvent) {
+  function applyVoucher(e: FormEvent) {
     e.preventDefault();
-    const trimmedVoucher = voucherInput.trim();
-    if (trimmedVoucher && (trimmedVoucher.length < 6 || !/^[A-Za-z0-9-]+$/.test(trimmedVoucher))) {
-      setError(L('抵扣券码格式无效（应为 6–32 位字母、数字或短横线），若不使用请清空后重试。', 'Voucher code must be 6–32 letters, numbers, or hyphens. Clear it to continue without a voucher.'));
-      return;
-    }
-    void submit('preview');
+    void loadQuote(voucherInput);
   }
+
+  const walletBalance = user.pointsBalance ?? 0;
+  const insufficientBalance = quote ? walletBalance < quote.pricePoints : false;
 
   return <section className="np-host-block">
     {quote ? <>
@@ -289,6 +332,7 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
         <dt>{L('原生语音资格', 'Native voice eligibility')}</dt>
         <dd>{previewCapabilitySummary('VOICE', quote.nativeVoiceStatus, quote.nativeVoiceReason, quote.voicePricePoints, usd, L)}</dd>
         <dt>{L('接收与付款账号', 'Recipient and payer')}</dt><dd>{user.email}</dd>
+        <dt>{L('NoonPing 钱包余额', 'NoonPing wallet balance')}</dt><dd><strong>{usd(walletBalance)}</strong></dd>
         <dt>{L('基础托管扣款（双向短信）', 'Base hosting (2-way SMS)')}</dt>
         <dd>
           <strong>{usd(quote.pricePoints)} / {L('30 天', '30 days')}</strong>
@@ -301,6 +345,25 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
         </dd>
         <dt>{L('认领链接到期', 'Claim link expires')}</dt><dd>{timestamp(quote.expiresAt)}</dd>
       </dl>
+      <form onSubmit={applyVoucher} className="np-host-voucher-row">
+        <input maxLength={32} value={voucherInput} disabled={!!busy} aria-label={L('服务抵扣券码（选填）', 'Service voucher code (optional)')} placeholder={L('服务抵扣券码（选填，例如 NP-XXXXXXXXXX）', 'Optional service voucher (e.g. NP-XXXXXXXXXX)')} onChange={e => setVoucherInput(e.target.value.toUpperCase())} />
+        <button type="submit" className="np-host-secondary" disabled={!!busy}>{busy === 'preview' ? L('核验中…', 'Checking…') : L('应用抵扣券', 'Apply voucher')}</button>
+        {quote.voucherCode && (
+          <button type="button" className="np-host-secondary" disabled={!!busy} onClick={() => { setVoucherInput(''); void loadQuote(''); }}>{L('清除券码', 'Clear')}</button>
+        )}
+      </form>
+      {insufficientBalance && (
+        <div className="np-host-wallet-warn" role="status">
+          <span>
+            {L(`当前 NoonPing 钱包余额 ${usd(walletBalance)}，本次基础托管需 ${usd(quote.pricePoints)}。请先充值或使用上方服务抵扣券后再确认。`,
+              `Your NoonPing wallet balance (${usd(walletBalance)}) is below the ${usd(quote.pricePoints)} hosting fee. Top up or apply a service voucher to continue.`)}
+          </span>
+          <div className="np-host-wallet-warn__actions">
+            <a href="/app/points" target="_blank" rel="noopener noreferrer">{L('去充值（新窗口）', 'Top up wallet')}</a>
+            <button type="button" className="np-host-secondary" disabled={!!busy} onClick={() => onChange()}>{L('我已充值，刷新余额', 'Refresh balance')}</button>
+          </div>
+        </div>
+      )}
       <p>{L('交付成功后起算 30 天，手动续费。基础托管含双向短信；交付后可按剩余天数折算独立加购彩信（仅 100MB/300MB/1GB 美国本土流量套餐支持）或 SIP 语音，二者互不绑定。原购买账号在 USIMBox 单独续费原生套餐并管理换发。', 'Hosting runs for 30 days from delivery with manual renewal. Base hosting covers two-way SMS; after delivery you can add MMS (100MB/300MB/1GB US data plans only) or SIP voice independently, prorated to the current period. Native plans and replacements stay in USIMBox.')}</p>
       <p>{holdTerms(quote.holdDays, L)}</p>
       <p>{L('退托管会停止所有云端通信。原激活码无法复用，需由原购买账号换发后才能自用或再次托管。', 'Releasing stops all cloud messaging and voice. The activation code cannot be reused; the original buyer must obtain a replacement in USIMBox.')}</p>
@@ -334,23 +397,14 @@ function ClaimForm({ api, L, usd, user, link, done }: Common & {
             <span>{L(`我已知悉并接受第三方代买托管的权责划分、${quote.delegationNoticeHours} 小时撤回通知期及号码连续性风险。`, `I acknowledge and accept the third-party delegation boundaries, ${quote.delegationNoticeHours}h revocation notice period, and number continuity risks.`)}</span>
           </label>
         )}
-        <button type="button" disabled={!agreed || (quote.claimMode === 'THIRD_PARTY_DELEGATED' && !delegationAgreed) || !!busy} onClick={() => void submit('confirm')}>{busy ? L('提交中…', 'Submitting…') : L('确认付费托管', 'Pay and host')}</button>
+        <button type="button" disabled={!agreed || (quote.claimMode === 'THIRD_PARTY_DELEGATED' && !delegationAgreed) || !!busy || insufficientBalance} onClick={() => void confirmClaim()}>{busy === 'confirm' ? L('提交中…', 'Submitting…') : L('确认付费托管', 'Pay and host')}</button>
       </> : <p role="alert">{L('云端槽位暂满，请稍后从 USIMBox 重新发起。', 'No cloud slots are available. Start again from USIMBox later.')}</p>}
     </> : <>
-      <h2>{L('验证接收邮箱', 'Verify the receiving email')}</h2>
-      <p>{L(`验证码将发送到 ${user.email}，验证后可查看订单和报价。`, `Verify ${user.email} to see the order and hosting price.`)}</p>
-      {sent && <form onSubmit={verify}>
-        <label>{L('六位邮箱验证码', 'Six-digit email code')}
-          <input inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength={6} value={code} disabled={!!busy} onChange={e => setCode(e.target.value.replace(/\D/g, ''))} />
-        </label>
-        <label>{L('服务抵扣券码（选填，单次核销/不转余额）', 'Service voucher code (optional, single-use, non-cash)')}
-          <input maxLength={32} value={voucherInput} disabled={!!busy} placeholder={L('例如 NP-XXXXXXXXXX', 'e.g. NP-XXXXXXXXXX')} onChange={e => setVoucherInput(e.target.value.toUpperCase())} />
-        </label>
-        <button type="submit" disabled={!!busy || code.length !== 6}>{busy === 'preview' ? L('验证中…', 'Verifying…') : L('验证并查看报价', 'Verify and view price')}</button>
-      </form>}
-      <button type="button" className={sent ? 'np-host-secondary' : undefined} disabled={!!busy} onClick={() => void submit('send')}>
-        {busy === 'send' ? L('发送中…', 'Sending…') : sent ? L('重新发送验证码', 'Resend code') : L('发送验证码', 'Send code')}
-      </button>
+      <h2>{L('正在核对托管订单', 'Loading hosting quote')}</h2>
+      <p role="status">{busy === 'preview' ? L(`正在为 ${user.email} 核对 USIMBox 订单、套餐资格与报价…`, `Loading USIMBox order and hosting quote for ${user.email}…`) : L('未能加载订单报价，请核对提示后重试。', 'Could not load the hosting quote. Review the error below and retry.')}</p>
+      {busy !== 'preview' && (
+        <button type="button" onClick={() => void loadQuote()}>{L('重新获取报价', 'Retry loading quote')}</button>
+      )}
     </>}
     {error && <p role="alert">{error}</p>}
     <button type="button" className="np-host-secondary" disabled={!!busy} onClick={() => done()}>{L('暂不认领', 'Dismiss claim')}</button>
