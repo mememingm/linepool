@@ -19,3 +19,16 @@
   .ol-pay-grid { grid-template-columns: minmax(0, 1fr); }
   .ol-pay-qrbox { justify-self: center; }
 }
+
+/* Calm approximate-height skeleton for initial RechargePanel load */
+.ol-recharge-skel { display: grid; gap: 14px; min-height: 196px; }
+.ol-recharge-skel-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.ol-recharge-skel-tile { height: 60px; border-radius: 8px; background: color-mix(in srgb, var(--ol-muted, #6c6665) 16%, transparent); }
+.ol-recharge-skel-bar { display: block; height: 14px; border-radius: 999px; background: color-mix(in srgb, var(--ol-muted, #6c6665) 16%, transparent); }
+.ol-recharge-skel-bar--mid { width: min(260px, 68%); height: 40px; border-radius: 8px; }
+.ol-recharge-skel-bar--sm { width: min(220px, 55%); }
+.ol-recharge-skel-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid color-mix(in srgb, var(--ol-border, #d4cdc2) 60%, transparent); }
+.ol-recharge-skel-btn { width: 132px; height: 40px; border-radius: 999px; background: color-mix(in srgb, var(--ol-muted, #6c6665) 22%, transparent); }
+@media (max-width: 640px) {
+  .ol-recharge-skel-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

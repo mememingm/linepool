@@ -1,8 +1,21 @@
 import { flushSync } from 'react-dom';
+import { IS_DUPLEX } from '../ownline/brand';
 import { isOwnlinePath } from '../ownline/routes';
 
 const prefersReducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 const isStorefront = (path: string) => path === '/' || /^\/buy(\/|$)/.test(path);
+const isConsoleRoute = (path: string) => /^\/(app|agent|admin)(\/|$)/.test(path);
+
+/**
+ * Only run full-root View Transitions on OwnLine's storefront pages where `.ol-top` is a shared
+ * transition element and layouts share the receipt motif. Never cross-fade console tabs/panels or
+ * NoonPing pages with structurally distinct layouts (which causes ghost panel overlap & double pills).
+ */
+function shouldUseViewTransition(from: string, to: string) {
+  if (IS_DUPLEX) return false;
+  if (isConsoleRoute(from) || isConsoleRoute(to)) return false;
+  return isStorefront(from) && isStorefront(to);
+}
 
 /** Scrolls to the element named by `hash`, below the sticky header (see scroll-margin-top in CSS). */
 export function scrollToHash(hash: string, smooth = true) {
@@ -26,9 +39,10 @@ export function settleHash(hash = window.location.hash) {
 
 /**
  * Client-side navigation. `animate` is only passed for user clicks: it runs the page change inside a
- * View Transition (flushSync needs to run outside React rendering), so redirects from effects stay plain.
+ * View Transition (flushSync needs to run outside React rendering) when `shouldUseViewTransition`
+ * approves the route pair, so redirects from effects and console tab switches stay crisp and plain.
  */
-export function navigate(href: string, replace = false, animate = false) {
+export function navigate(href: string, replace = false, animate = false, preserveScroll = false) {
   const url = new URL(href, window.location.origin);
   if (url.origin !== window.location.origin) throw new Error('Navigation must stay on this site');
   const address = url.pathname + url.search + url.hash;
@@ -45,14 +59,16 @@ export function navigate(href: string, replace = false, animate = false) {
     else window.history.pushState(null, '', address);
     const fire = () => window.dispatchEvent(new PopStateEvent('popstate'));
     if (sync) flushSync(fire); else fire();
-    if (!url.hash) window.scrollTo(0, 0);
+    if (!url.hash && !preserveScroll) window.scrollTo(0, 0);
   };
   const doc = document as Document & { startViewTransition?: (update: () => void) => unknown };
-  if (animate && doc.startViewTransition && !prefersReducedMotion() && !document.hidden) {
-    // Storefront pages get the "printed" page change; console pages only a short cross-fade.
-    document.documentElement.dataset.olNav = isStorefront(from) || isStorefront(url.pathname) ? 'page' : 'soft';
+  if (animate && doc.startViewTransition && !prefersReducedMotion() && !document.hidden && shouldUseViewTransition(from, url.pathname)) {
+    document.documentElement.dataset.olNav = 'page';
     doc.startViewTransition(() => commit(true));
-  } else commit(false);
+  } else {
+    delete document.documentElement.dataset.olNav;
+    commit(false);
+  }
 }
 
 export function normalizeAddress() {

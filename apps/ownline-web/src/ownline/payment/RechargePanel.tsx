@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, Coins, RefreshCw, WalletCards } from 'lucide-react';
 import { calculateRechargePoints, formatRechargeAmount, type CreateRechargeOrderInput } from '@linepool/contracts';
 import type { OwnlineRechargeOrder, OwnlineRechargeOverview } from '@linepool/contracts/ownline';
-import { Button, ErrorBox, Notice, formatTime, useLoad } from '../ui';
+import { Button, ErrorBox, Notice, formatTime } from '../ui';
 import { LOCALE, L } from '../i18n';
 import { Empty, Panel, Pill } from '../console/kit';
 import { RECHARGE_STATUS } from './status';
@@ -16,6 +17,10 @@ import { forgetRecharge, readLastRechargeId, rememberRecharge } from './recharge
 export type RechargePanelProps = {
   /** True only for the official OwnLine shop. Agent shops get no recharge entry or panel. */
   isOfficialStore: boolean;
+  /** Optional user/scope key for React Query SWR caching across tab switches. */
+  cacheKey?: string;
+  /** False when kept mounted in a hidden console tab; triggers silent stale refresh when re-shown. */
+  active?: boolean;
   getOverview: (signal: AbortSignal) => Promise<OwnlineRechargeOverview>;
   createOrder: (input: Pick<CreateRechargeOrderInput, 'amountMinor' | 'idempotencyKey'>) => Promise<OwnlineRechargeOrder>;
   getOrder: (orderId: string) => Promise<OwnlineRechargeOrder>;
@@ -29,8 +34,35 @@ export function RechargePanel(props: RechargePanelProps) {
   return <OfficialRechargePanel {...props} />;
 }
 
-function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrder, onBalanceRefresh }: RechargePanelProps) {
-  const overview = useLoad(getOverview);
+function OfficialRechargePanel({ cacheKey = 'default', active = true, getOverview, createOrder, getOrder, refreshOrder, onBalanceRefresh }: RechargePanelProps) {
+  const queryClient = useQueryClient();
+  const getOverviewRef = useRef(getOverview);
+  getOverviewRef.current = getOverview;
+  const overviewQuery = useQuery({
+    queryKey: ['recharge-overview', cacheKey],
+    queryFn: ({ signal }) => getOverviewRef.current(signal),
+    staleTime: 10_000,
+    gcTime: 5 * 60 * 1000,
+    retry: false,
+  });
+  const reloadOverview = useCallback(() => {
+    void queryClient.refetchQueries({ queryKey: ['recharge-overview', cacheKey], exact: true });
+  }, [queryClient, cacheKey]);
+  const prevActiveRef = useRef(active);
+  useEffect(() => {
+    const becameActive = active && !prevActiveRef.current;
+    prevActiveRef.current = active;
+    if (!becameActive) return;
+    const state = queryClient.getQueryState(['recharge-overview', cacheKey]);
+    if (!state || state.isInvalidated || Date.now() - state.dataUpdatedAt > 10_000) {
+      void queryClient.refetchQueries({ queryKey: ['recharge-overview', cacheKey], exact: true });
+    }
+  }, [active, queryClient, cacheKey]);
+  const overview = {
+    data: overviewQuery.data,
+    error: overviewQuery.error,
+    reload: reloadOverview,
+  };
   const rules = overview.data?.rules ?? null;
   const [selectedMinor, setSelectedMinor] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
@@ -141,7 +173,28 @@ function OfficialRechargePanel({ getOverview, createOrder, getOrder, refreshOrde
   };
 
   if (overview.error && !overview.data) return <Panel title={L('在线订单付款', 'Online Order Payment')}><ErrorBox error={overview.error} onRetry={overview.reload} /></Panel>;
-  if (!overview.data) return <Panel title={L('在线订单付款', 'Online Order Payment')}><div role="status" className="oc-panel-body">{L('正在读取可用支付方式…', 'Loading available payment channels…')}</div></Panel>;
+  if (!overview.data) {
+    return (
+      <Panel
+        title={L('在线订单结算 (USD)', 'Online Order Settlement (USD)')}
+        desc={L('正在读取可用支付方式…', 'Loading available payment channels…')}
+      >
+        <div className="ol-recharge-skel" role="status" aria-busy="true" aria-label={L('正在读取可用支付方式…', 'Loading available payment channels…')}>
+          <div className="ol-recharge-skel-grid" aria-hidden="true">
+            <span className="ol-recharge-skel-tile" />
+            <span className="ol-recharge-skel-tile" />
+            <span className="ol-recharge-skel-tile" />
+            <span className="ol-recharge-skel-tile" />
+          </div>
+          <span className="ol-recharge-skel-bar ol-recharge-skel-bar--mid" aria-hidden="true" />
+          <div className="ol-recharge-skel-foot" aria-hidden="true">
+            <span className="ol-recharge-skel-bar ol-recharge-skel-bar--sm" />
+            <span className="ol-recharge-skel-btn" />
+          </div>
+        </div>
+      </Panel>
+    );
+  }
 
   const amountUnavailable = !rules || !overview.data.enabled || !rules.enabled || rules.maximumMinor < rules.minimumMinor;
   const conversion = selectedMinor !== null && overview.data.enabled && rules?.enabled ? calculateRechargePoints(selectedMinor, rules) : null;
