@@ -1,0 +1,18 @@
+{
+  "auto-verify": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node \"C:\\Users\\27792\\.gemini\\config\\hooks\\stop-verify.mjs\" --mode antigravity --event session-start",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node \"C:\\Users\\27792\\.gemini\\config\\hooks\\stop-verify.mjs\" --mode antigravity --event stop",
+        "timeout": 180
+      }
+    ]
+  }
+}

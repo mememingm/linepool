@@ -1,0 +1,74 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(.env)",
+      "Read(services/core/.env)",
+      "Read(services/core/.env.test-account)",
+      "Read(services/once-api-legacy/.env)",
+      "Read(apps/ownline-mobile/.env.local)",
+      "Read(services/core/.local/**)",
+      "Read(**/*.jks)",
+      "Read(**/*.keystore)",
+      "Read(**/*key.properties)",
+      "Edit(apps/*/src/vendor/**)",
+      "Edit(apps/*/public/**)",
+      "Edit(apps/*/catalog/**)",
+      "Edit(apps/*/*upstream-lock.json)",
+      "Edit(output/**)",
+      "Edit(tmp/**)",
+      "Edit(oneoff-sms/**)",
+      "Edit(webhook-lab/**)",
+      "Edit(ccam/**)",
+      "Edit(.claude/settings*.json)",
+      "Edit(.agents/hooks.json)",
+      "Edit(scripts/check.ps1)",
+      "Bash(git reset *)",
+      "Bash(git checkout *)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git stash *)",
+      "Bash(git push --force*)",
+      "Bash(git push -f *)",
+      "Bash(npm test*)",
+      "Bash(flutter test*)",
+      "Bash(npm run test:points*)",
+      "Bash(npm run test:integrations*)"
+    ],
+    "ask": [
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git branch *)",
+      "Bash(npm run db:migrate*)",
+      "Bash(npm run db:create*)",
+      "Bash(npm run db:seed*)",
+      "Bash(npm run admin:grant*)",
+      "Bash(npm run test:integration*)",
+      "Edit(deploy/**)",
+      "Edit(REVIEW.md)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"C:/Users/27792/.gemini/config/hooks/stop-verify.mjs\" --mode claude --event session-start",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"C:/Users/27792/.gemini/config/hooks/stop-verify.mjs\" --mode claude --event stop",
+            "timeout": 180
+          }
+        ]
+      }
+    ]
+  }
+}

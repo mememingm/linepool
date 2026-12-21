@@ -13,7 +13,7 @@ Code owner review contract for AI & human reviewers on the NoonPing authoritativ
 8. **分页与轮询失真**：不得仅对当前分页做本地筛选导致漏单/漏拒付；定时刷新不得清空已加载分页或让旧翻页响应覆盖新筛选。
 
 ## 2. Hard Constraints for the Reviewer
-- **禁止吹毛求疵（No Nitpicking）**：不报纯格式、空格、个人命名偏好、无关重构建议。
+- **禁止吹毛求疵（No Nitpicking）**：不报纯格式、空格、个人命名偏好、无关重构建议；`Nit` 最多报 **5 条**，且自主修复循环仅修已验证的 `Important`，绝不自动修 `Nit`（防止无意义往返循环）。
 - **严禁测试与破坏性操作**：禁止运行 `npm test` / `flutter test` / `test:points` / `test:integrations`；禁止运行破坏性 git 命令或读取 `.env*` 真密钥。
 - **强制证据引用**：每条发现必须引用真实核对过的 `文件路径:行号`（严禁猜测文件名或编造行号）。
 - **区分历史债**：非本次 diff 引入的原有缺陷标为 `[Pre-existing]`，不阻断当前变更。
