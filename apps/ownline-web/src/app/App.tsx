@@ -31,11 +31,14 @@ function SiteRoutes() {
   }, []);
   // One page_view per buyer route change; the tracker folds identifiers into templates and drops non-buyer pages.
   useEffect(() => { track('page_view', {}); }, [address, site.kind]);
-  const path = address.split('?')[0]!;
-  if (site.kind === 'SHOP' && /^\/(agent|admin|s|claim|team)(\/|$)/.test(path)) return <SiteNotFound />;
+  const qIndex = address.indexOf('?');
+  const path = qIndex >= 0 ? address.slice(0, qIndex) : address;
+  const search = qIndex >= 0 ? address.slice(qIndex) : '';
+  const shopBlocked = IS_DUPLEX ? /^\/(agent|admin|s|claim|team|app|login|register)(\/|$)/ : /^\/(agent|admin|s|claim|team)(\/|$)/;
+  if (site.kind === 'SHOP' && shopBlocked.test(path)) return <SiteNotFound />;
   if (site.kind === 'SHOP' && path === '/') return <ShopHome />;
-  // Duplex build: the web is the administrator console only (buyers use the app).
-  if (IS_DUPLEX) return duplexRoute(path);
+  // Duplex build: public storefront, web console (/app), hosting claim, teams, and admin console.
+  if (IS_DUPLEX) return duplexRoute(path, search);
   // OwnLine pages: home, buy flow, buyer, agent, admin and the white-label shop preview.
   const ownline = ownlineRoute(path);
   if (ownline) return ownline;

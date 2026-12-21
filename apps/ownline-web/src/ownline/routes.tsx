@@ -3,6 +3,7 @@ import Home from './public/Home';
 import './invite';
 import { L } from './i18n';
 import { ScrollInk } from './scroll-ink';
+import { NoonPingLoading } from './public/NoonPingLoading';
 
 const Buy = lazy(() => import('./public/Buy'));
 const Checkout = lazy(() => import('./public/Checkout'));
@@ -13,6 +14,8 @@ const NoonPingHome = lazy(() => import('./public/NoonPingHome'));
 const NoonPingLegal = lazy(() => import('./public/NoonPingLegal'));
 const NoonPingUsimboxClaim = lazy(() => import('./public/NoonPingUsimboxClaim'));
 const NoonPingTeam = lazy(() => import('./public/NoonPingTeam'));
+const NoonPingAuth = lazy(() => import('./public/NoonPingAuth'));
+const NoonPingConsole = lazy(() => import('./public/NoonPingConsole'));
 const BuyerShell = lazy(() => import('./buyer/BuyerShell'));
 const AgentShell = lazy(() => import('./agent/AgentShell'));
 const AdminShell = lazy(() => import('./admin/AdminShell'));
@@ -27,6 +30,7 @@ export function isAdminReturnPath(path: string) { return /^\/admin(\/|$)/.test(p
 
 function safeDecode(value: string) { try { return decodeURIComponent(value); } catch { return ''; } }
 function fallback() { return <div className="ol-app"><div className="ol-loading" role="status"><span className="ol-spinner" />{L('正在加载', 'Loading')}</div></div>; }
+function noonpingFallback() { return <NoonPingLoading />; }
 
 export function ownlineRoute(path: string): ReactNode | null {
   const clean = path.length > 1 ? path.replace(/\/+$/, '') : path;
@@ -44,26 +48,29 @@ export function ownlineRoute(path: string): ReactNode | null {
 }
 
 /** Duplex/NoonPing build: public homepage (/), App download (/get, /d/:code), legal pages (/terms, /privacy, /refund), and consoles (/agent, /admin). */
-export function duplexRoute(path: string): ReactNode {
+export function duplexRoute(path: string, search = ''): ReactNode {
   const clean = path.length > 1 ? path.replace(/\/+$/, '') : path;
   if (clean === '/') {
     const params = new URLSearchParams(window.location.search);
     if (params.has('authError')) {
       const error = params.get('authError') ?? '';
       window.history.replaceState(null, '', error ? `/admin?authError=${encodeURIComponent(error)}` : '/admin');
-      return <Suspense fallback={fallback()}><AdminShell path="/admin" /></Suspense>;
+      return <Suspense fallback={noonpingFallback()}><AdminShell path="/admin" /></Suspense>;
     }
-    return <Suspense fallback={fallback()}><NoonPingHome /></Suspense>;
+    return <Suspense fallback={noonpingFallback()}><NoonPingHome /></Suspense>;
   }
-  if (clean === '/get') return <Suspense fallback={fallback()}><GetApp /></Suspense>;
-  if (clean === '/claim/usimbox') return <Suspense fallback={fallback()}><NoonPingUsimboxClaim /></Suspense>;
-  if (clean === '/team' || clean === '/team/claim') return <Suspense fallback={fallback()}><NoonPingTeam /></Suspense>;
-  if (/^\/d\/[^/]+$/i.test(clean)) return <Suspense fallback={fallback()}><DirectDownload code={safeDecode(clean.slice(3))} /></Suspense>;
-  if (clean === '/terms') return <Suspense fallback={fallback()}><NoonPingLegal page="terms" /></Suspense>;
-  if (clean === '/privacy') return <Suspense fallback={fallback()}><NoonPingLegal page="privacy" /></Suspense>;
-  if (clean === '/refund') return <Suspense fallback={fallback()}><NoonPingLegal page="refund" /></Suspense>;
-  if (/^\/agent(\/|$)/.test(clean)) return <Suspense fallback={fallback()}><AgentShell path={clean} /></Suspense>;
-  if (/^\/admin(\/|$)/.test(clean)) return <Suspense fallback={fallback()}><AdminShell path={clean} /></Suspense>;
+  if (clean === '/get') return <Suspense fallback={noonpingFallback()}><GetApp /></Suspense>;
+  if (clean === '/login') return <Suspense fallback={noonpingFallback()}><NoonPingAuth initialMode="login" /></Suspense>;
+  if (clean === '/register') return <Suspense fallback={noonpingFallback()}><NoonPingAuth initialMode="register" /></Suspense>;
+  if (clean === '/app' || /^\/app(\/|$)/.test(clean)) return <Suspense fallback={noonpingFallback()}><NoonPingConsole path={clean} search={search} /></Suspense>;
+  if (clean === '/claim/usimbox') return <Suspense fallback={noonpingFallback()}><NoonPingUsimboxClaim /></Suspense>;
+  if (clean === '/team' || clean === '/team/claim') return <Suspense fallback={noonpingFallback()}><NoonPingTeam /></Suspense>;
+  if (/^\/d\/[^/]+$/i.test(clean)) return <Suspense fallback={noonpingFallback()}><DirectDownload code={safeDecode(clean.slice(3))} /></Suspense>;
+  if (clean === '/terms') return <Suspense fallback={noonpingFallback()}><NoonPingLegal page="terms" /></Suspense>;
+  if (clean === '/privacy') return <Suspense fallback={noonpingFallback()}><NoonPingLegal page="privacy" /></Suspense>;
+  if (clean === '/refund') return <Suspense fallback={noonpingFallback()}><NoonPingLegal page="refund" /></Suspense>;
+  if (/^\/agent(\/|$)/.test(clean)) return <Suspense fallback={noonpingFallback()}><AgentShell path={clean} /></Suspense>;
+  if (/^\/admin(\/|$)/.test(clean)) return <Suspense fallback={noonpingFallback()}><AdminShell path={clean} /></Suspense>;
   window.history.replaceState(null, '', '/');
-  return <Suspense fallback={fallback()}><NoonPingHome /></Suspense>;
+  return <Suspense fallback={noonpingFallback()}><NoonPingHome /></Suspense>;
 }

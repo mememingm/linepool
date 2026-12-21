@@ -1,4 +1,4 @@
-import { useEffect, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import {
   ArrowRight,
   Check,
@@ -6,15 +6,17 @@ import {
   ChevronDown,
   Copy,
   Lock,
-  Mail,
   Menu,
   MessageSquare,
+  RotateCcw,
+  Send,
   ShieldCheck,
   Smartphone,
   Sparkles,
   X,
 } from 'lucide-react';
 import { BrandSymbol, BrandWord } from '../BrandMark';
+import { api } from '../api';
 import { L, LANG, setLang } from '../i18n';
 import { useTitle } from '../ui';
 import { navigate } from '../../app/router';
@@ -27,6 +29,8 @@ const SUPPORT_HOURS_ZH = '周一至周日 09:00–21:00 (UTC+8)，工作日 24 �
 const SUPPORT_HOURS_EN = 'Mon–Sun 09:00–21:00 (UTC+8), response within 24 hours on business days';
 
 type TermDays = 30 | 90 | 180 | 365;
+type PreviewScenario = 'two-way' | 'alerts' | 'hosting';
+type DemoSendState = 'draft' | 'sending' | 'sent' | 'delivered';
 
 const TERM_OPTIONS: readonly {
   days: TermDays;
@@ -41,6 +45,8 @@ const TERM_OPTIONS: readonly {
   { days: 180, inboxUsd: 31.0, twoWayUsd: 43.0, mmsUsd: 59.0, mmsVoiceUsd: 76.0, voiceUsd: 98.0 },
   { days: 365, inboxUsd: 58.0, twoWayUsd: 82.0, mmsUsd: 112.0, mmsVoiceUsd: 145.0, voiceUsd: 188.0 },
 ];
+
+const SCENARIO_ORDER: readonly PreviewScenario[] = ['two-way', 'alerts', 'hosting'];
 
 function formatUsd(amount: number) {
   return `$${amount.toFixed(2)}`;
@@ -57,36 +63,183 @@ export default function NoonPingHome() {
 
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
+  const [scenario, setScenario] = useState<PreviewScenario>('two-way');
+  const [demoSend, setDemoSend] = useState<DemoSendState>('delivered');
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [termDays, setTermDays] = useState<TermDays>(30);
   const [openFaq, setOpenFaq] = useState<number>(0);
+  const [signedIn, setSignedIn] = useState(false);
+
   const tg = useTelegramLinks();
+  const baseId = useId();
+  const headerRef = useRef<HTMLElement | null>(null);
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const demoTimersRef = useRef<number[]>([]);
+  const termTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const scenarioTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 14);
+    let active = true;
+    api.me().then(() => { if (active) setSignedIn(true); }).catch(() => { if (active) setSignedIn(false); });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 10);
     onScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const activeTerm = TERM_OPTIONS.find(t => t.days === termDays) ?? TERM_OPTIONS[0]!;
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+        menuBtnRef.current?.focus();
+      }
+    };
+    const onPointerDown = (e: globalThis.MouseEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onPointerDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onPointerDown);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      for (const t of demoTimersRef.current) window.clearTimeout(t);
+    };
+  }, []);
+
+  const clearDemoTimers = () => {
+    for (const t of demoTimersRef.current) window.clearTimeout(t);
+    demoTimersRef.current = [];
+  };
+
+  const triggerDemoSend = () => {
+    clearDemoTimers();
+    const reduced = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setDemoSend('delivered');
+      return;
+    }
+    setDemoSend('sending');
+    demoTimersRef.current.push(
+      window.setTimeout(() => setDemoSend('sent'), 280),
+      window.setTimeout(() => setDemoSend('delivered'), 920),
+    );
+  };
+
+  const resetDemoSend = () => {
+    clearDemoTimers();
+    setDemoSend('draft');
+  };
 
   const handleCopySampleRef = async () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText('US-84921');
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 1800);
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText('US-84921');
+      setCopyStatus('copied');
     } catch {
-      setCopiedCode(true);
-      window.setTimeout(() => setCopiedCode(false), 1800);
+      setCopyStatus('failed');
+    }
+    copyTimerRef.current = window.setTimeout(() => setCopyStatus('idle'), 2200);
+  };
+
+  const onTermKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let next = idx;
+    if (e.key === 'ArrowRight') next = (idx + 1) % TERM_OPTIONS.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + TERM_OPTIONS.length) % TERM_OPTIONS.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = TERM_OPTIONS.length - 1;
+    else return;
+    e.preventDefault();
+    const option = TERM_OPTIONS[next];
+    if (option) {
+      setTermDays(option.days);
+      termTabRefs.current[next]?.focus();
     }
   };
+
+  const onScenarioKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    let next = idx;
+    if (e.key === 'ArrowRight') next = (idx + 1) % SCENARIO_ORDER.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + SCENARIO_ORDER.length) % SCENARIO_ORDER.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = SCENARIO_ORDER.length - 1;
+    else return;
+    e.preventDefault();
+    const nextScenario = SCENARIO_ORDER[next];
+    if (nextScenario) {
+      setScenario(nextScenario);
+      scenarioTabRefs.current[next]?.focus();
+    }
+  };
+
+  const activeTerm = TERM_OPTIONS.find(t => t.days === termDays) ?? TERM_OPTIONS[0]!;
 
   const navLinks = [
     { href: '#features', label: L('核心能力', 'Features') },
     { href: '#pricing', label: L('透明定价', 'Pricing') },
-    { href: '#security', label: L('安全与隐私', 'Security & Privacy') },
+    { href: '/claim/usimbox', label: L('USIMBox 云托管', 'USIMBox Hosting'), spa: true },
+    { href: '/team', label: L('团队号池', 'Teams'), spa: true },
     { href: '#faq', label: L('常见问题', 'FAQ') },
+  ];
+
+  const allTiers = [
+    {
+      name: L('基础收件箱', 'Cloud Inbox'),
+      price: activeTerm.inboxUsd,
+      inbound: true,
+      outbound: false,
+      mms: false,
+      voice: false,
+    },
+    {
+      name: L('双向商务短信', 'Two-Way SMS'),
+      price: activeTerm.twoWayUsd,
+      inbound: true,
+      outbound: true,
+      mms: false,
+      voice: false,
+      featured: true,
+    },
+    {
+      name: L('彩信图文 MMS', 'MMS Photo'),
+      price: activeTerm.mmsUsd,
+      inbound: true,
+      outbound: true,
+      mms: true,
+      voice: false,
+    },
+    {
+      name: L('彩信语音 MMS Voice', 'MMS Voice'),
+      price: activeTerm.mmsVoiceUsd,
+      inbound: true,
+      outbound: true,
+      mms: true,
+      voice: true,
+      voiceNote: L('语音消息', 'Audio'),
+    },
+    {
+      name: L('全功能云端通话', 'Full Cloud Voice'),
+      price: activeTerm.voiceUsd,
+      inbound: true,
+      outbound: true,
+      mms: true,
+      voice: true,
+      voiceNote: 'SIP',
+    },
   ];
 
   const faqs = [
@@ -127,12 +280,12 @@ export default function NoonPingHome() {
     },
   ];
 
+  const drawerId = `${baseId}-mobile-nav`;
+
   return (
     <div className="np-page">
-      <div className="np-sky-clouds" aria-hidden="true" />
-
       {/* Sticky Navigation */}
-      <header className="np-header" data-scrolled={scrolled ? 'true' : 'false'}>
+      <header ref={headerRef} className="np-header" data-scrolled={scrolled ? 'true' : 'false'}>
         <div className="np-container">
           <div className="np-header-inner">
             <a href="/" className="np-brand" onClick={e => onSpaNav(e, '/')}>
@@ -144,7 +297,7 @@ export default function NoonPingHome() {
 
             <nav className="np-nav" aria-label={L('主导航', 'Primary navigation')}>
               {navLinks.map(item => (
-                <a key={item.href} href={item.href}>{item.label}</a>
+                <a key={item.href} href={item.href} onClick={item.spa ? e => onSpaNav(e, item.href) : undefined}>{item.label}</a>
               ))}
             </nav>
 
@@ -158,17 +311,29 @@ export default function NoonPingHome() {
                 {LANG === 'zh' ? 'EN' : '中文'}
               </button>
 
-              <a
-                href="#pricing"
-                className="np-btn np-btn-primary np-btn-sm"
-              >
-                <span className="np-header-cta-text">{L('查看套餐定价', 'View Pricing')}</span>
-              </a>
+              <div className="np-header-auth">
+                {signedIn ? (
+                  <a href="/app" className="np-btn np-btn-primary np-btn-sm" onClick={e => onSpaNav(e, '/app')}>
+                    <span>{L('进入工作台', 'Open Console')}</span>
+                  </a>
+                ) : (
+                  <>
+                    <a href="/login" className="np-btn np-btn-ghost np-btn-sm" onClick={e => onSpaNav(e, '/login')}>
+                      <span>{L('登录', 'Sign in')}</span>
+                    </a>
+                    <a href="/register" className="np-btn np-btn-primary np-btn-sm" onClick={e => onSpaNav(e, '/register')}>
+                      <span>{L('免费注册', 'Sign up')}</span>
+                    </a>
+                  </>
+                )}
+              </div>
 
               <button
+                ref={menuBtnRef}
                 type="button"
                 className="np-menu-toggle"
                 aria-expanded={menuOpen}
+                aria-controls={drawerId}
                 aria-label={menuOpen ? L('关闭菜单', 'Close menu') : L('打开菜单', 'Open menu')}
                 onClick={() => setMenuOpen(open => !open)}
               >
@@ -177,21 +342,36 @@ export default function NoonPingHome() {
             </div>
           </div>
 
-          {menuOpen && (
-            <nav className="np-mobile-drawer" aria-label={L('移动端导航', 'Mobile navigation')}>
+          <div id={drawerId} className="np-mobile-drawer-wrap" data-open={menuOpen ? 'true' : 'false'}>
+            <nav
+              className="np-mobile-drawer"
+              aria-label={L('移动端导航', 'Mobile navigation')}
+              aria-hidden={!menuOpen}
+              inert={!menuOpen ? true : undefined}
+            >
               {navLinks.map(item => (
-                <a key={item.href} href={item.href} onClick={() => setMenuOpen(false)}>
+                <a key={item.href} href={item.href} onClick={e => { setMenuOpen(false); if (item.spa) onSpaNav(e, item.href); }}>
                   {item.label}
                 </a>
               ))}
-              <a
-                href="#pricing"
-                onClick={() => setMenuOpen(false)}
-              >
-                {L('查看套餐定价', 'View Pricing')}
-              </a>
+              <div className="np-mobile-drawer-auth">
+                {signedIn ? (
+                  <a href="/app" className="np-btn np-btn-primary np-btn-sm" onClick={e => { setMenuOpen(false); onSpaNav(e, '/app'); }}>
+                    {L('进入 Web 工作台', 'Open Console')}
+                  </a>
+                ) : (
+                  <>
+                    <a href="/login" className="np-btn np-btn-ghost np-btn-sm" onClick={e => { setMenuOpen(false); onSpaNav(e, '/login'); }}>
+                      {L('登录账号', 'Sign in')}
+                    </a>
+                    <a href="/register" className="np-btn np-btn-primary np-btn-sm" onClick={e => { setMenuOpen(false); onSpaNav(e, '/register'); }}>
+                      {L('免费注册', 'Sign up')}
+                    </a>
+                  </>
+                )}
+              </div>
             </nav>
-          )}
+          </div>
         </div>
       </header>
 
@@ -200,133 +380,259 @@ export default function NoonPingHome() {
         <section className="np-hero">
           <div className="np-container">
             <div className="np-hero-grid">
-              <div>
+              <div className="np-hero-copy">
                 <div className="np-eyebrow">
                   <span className="np-eyebrow-dot" aria-hidden="true" />
-                  <span>{L('出海个人与企业 · 美区云端工作号码 SaaS 订阅 · 无隐藏自动扣款', 'Cloud US Business Numbers SaaS · Transparent USD Plans · No Auto-Billing')}</span>
+                  <span>{L('美区云端工作号码 · 透明 USD 订阅 · 无自动扣款', 'US Cloud Business Numbers · Transparent USD · No Auto-Billing')}</span>
                 </div>
 
                 <h1 className="np-hero-title">
                   {L(
-                    <>美区云端工作号码<br /><span className="np-hero-accent">双向商务消息与团队协作台</span></>,
-                    <>Cloud US Business Numbers<br /><span className="np-hero-accent">Two-Way Messaging Workspace</span></>
+                    <>美区云端工作号码<br /><span className="np-hero-accent">双向商务消息工作台</span></>,
+                    <>US Cloud Business Numbers<br /><span className="np-hero-accent">Two-Way Messaging Workspace</span></>
                   )}
                 </h1>
 
                 <p className="np-hero-sub">
                   {L(
-                    '为出海个人、跨境电商与分布式团队提供长期托管的美区工作号码（30–365 天透明美元订阅），集中接收重要业务通知，支持与美国房东、客户、航司与供应商双向美语短信对话，并配备可选中英商务回复副驾。',
-                    'Dedicated US cloud business numbers hosted on transparent 30–365 day USD plans for global founders and teams — manage incoming business alerts, exchange two-way SMS with US clients, landlords, and vendors, and draft replies with our optional bilingual assistant.'
+                    '为出海个人与跨境团队提供独立托管的美区工作号码：集中接收订单、物流与账单通知，直接与美国客户、房东及供应商双向美语对话，并支持 USIMBox eSIM 一键入云。',
+                    'Dedicated US cloud numbers for global founders and teams — receive order and logistics alerts, reply directly to US clients, landlords, and vendors by two-way SMS, or host your USIMBox eSIM in the cloud.'
                   )}
                 </p>
 
                 <div className="np-hero-cta">
-                  <a href="#pricing" className="np-btn np-btn-primary np-btn-lg">
-                    {L('查看全部 USD 套餐定价', 'View Full USD Pricing')}
+                  <a href={signedIn ? '/app' : '/register'} className="np-btn np-btn-primary np-btn-lg" onClick={e => onSpaNav(e, signedIn ? '/app' : '/register')}>
+                    <span>{signedIn ? L('进入 Web 工作台', 'Open Web Console') : L('注册并进入工作台', 'Create Free Account')}</span>
                     <ArrowRight size={16} aria-hidden="true" />
                   </a>
 
                   <a
-                    href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('NoonPing Workspace Inquiry')}`}
+                    href="/claim/usimbox"
                     className="np-btn np-btn-ghost np-btn-lg"
+                    onClick={e => onSpaNav(e, '/claim/usimbox')}
                   >
-                    <Mail size={16} aria-hidden="true" />
-                    {L('联系开通与团队咨询', 'Contact Sales & Support')}
+                    <span>{L('USIMBox eSIM 云托管（$2/月起）', 'USIMBox Hosting ($2/mo)')}</span>
                   </a>
                 </div>
 
-                <div className="np-apk-meta">
-                  <span className="np-apk-pill np-mono">
-                    {L('USD 透明标价 · 3–7 个工作日原路退款保障', 'USD Pricing · 3–7 Business Day Refund Policy')}
-                  </span>
-                  <span>{L('移动客户端官方应用商店上架审核筹备中 · 团队工作台支持网页登录', 'Official app store listings in preparation · Team workspace available on web')}</span>
-                </div>
+                <dl className="np-fact-strip" aria-label={L('核心服务承诺', 'Key service facts')}>
+                  <div className="np-fact-item">
+                    <dt>{L('美国商业区号', 'US Area Codes')}</dt>
+                    <dd className="np-mono">55+</dd>
+                  </div>
+                  <div className="np-fact-item">
+                    <dt>{L('按期美元直付', 'Prepaid USD Terms')}</dt>
+                    <dd className="np-mono">{L('30–365 天', '30–365d')}</dd>
+                  </div>
+                  <div className="np-fact-item">
+                    <dt>{L('到期保号宽限', 'Grace Period')}</dt>
+                    <dd className="np-mono">{L('7 天免费', '7 Days Free')}</dd>
+                  </div>
+                </dl>
               </div>
 
-              {/* Right: Pure-CSS Simulated Workspace Preview Card */}
-              <div className="np-phone-stage" aria-label={L('NoonPing 消息工作台界面示例', 'NoonPing workspace preview')}>
+              {/* Right: Interactive Moebius Ligne Claire Workspace Preview */}
+              <div className="np-phone-stage" aria-label={L('NoonPing 工作台交互示例', 'NoonPing interactive workspace preview')}>
                 <div className="np-phone">
-                  <div className="np-phone-notch">
-                    <span className="np-mono">9:41</span>
-                    <span className="np-phone-pill" aria-hidden="true" />
-                    <span className="np-mono">5G · TLS</span>
-                  </div>
-
-                  <div className="np-phone-header">
-                    <div>
-                      <div className="np-phone-num np-mono">+1 (267) 306-1344</div>
-                      <div className="np-phone-loc">{L('宾夕法尼亚 · 费城 · 双向商务短信档', 'Philadelphia, PA · Two-Way Business SMS')}</div>
-                    </div>
-                    <span className="np-status-chip">
-                      <span className="np-status-dot" aria-hidden="true" />
-                      {L('云端托管中', 'Hosted Active')}
-                    </span>
-                  </div>
-
-                  {/* Business Notification Capsule */}
-                  <div className="np-otp-card">
-                    <div>
-                      <div className="np-otp-label">
-                        <ShieldCheck size={13} aria-hidden="true" />
-                        <span>{L('业务物流通知 · UPS Dispatch · 刚刚', 'Shipment Alert · UPS Dispatch · Just now')}</span>
+                  <div className="np-phone-chrome">
+                    <div className="np-phone-header">
+                      <div>
+                        <div className="np-phone-num np-mono">+1 (267) 306-1344</div>
+                        <div className="np-phone-loc">{L('宾夕法尼亚 · 费城 · 双向商务短信档', 'Philadelphia, PA · Two-Way Business SMS')}</div>
                       </div>
-                      <div className="np-otp-code np-mono">US-84921</div>
-                    </div>
-                    <button type="button" className="np-otp-copy" onClick={handleCopySampleRef}>
-                      {copiedCode ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                      {copiedCode ? L('已复制', 'Copied') : L('复制', 'Copy')}
-                    </button>
-                  </div>
-
-                  {/* Two-Way Thread + Optional AI Copilot Preview */}
-                  <div className="np-thread">
-                    <div className="np-bubble-in">
-                      <div className="np-bubble-sender">
-                        <span>{L('房东 · Pine St Leasing', 'Landlord · Pine St Leasing')}</span>
-                        <span className="np-mono">10:18 AM</span>
-                      </div>
-                      <p className="np-bubble-body">
-                        Hi, your Apt 4B lease addendum is ready. Please confirm Oct 14 move-in and the $1,450 deposit before Friday 5 PM.
-                      </p>
-                    </div>
-
-                    <div className="np-copilot-box">
-                      <div className="np-copilot-head">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                          <Sparkles size={13} aria-hidden="true" />
-                          {L('可选中英短信副驾 · 要点提炼', 'Optional Bilingual Copilot · Summary')}
-                        </span>
-                        <span>{L('草稿模式', 'Draft Only')}</span>
-                      </div>
-                      <div className="np-copilot-summary">
-                        {L(
-                          '要点：Apt 4B 租约附件已就绪；需确认 10 月 14 日入住，并在周五 17:00 前支付 $1,450 押金。',
-                          'Key details: Apt 4B addendum ready; confirm Oct 14 move-in and $1,450 deposit due Friday 5 PM.'
-                        )}
-                      </div>
-                      <div className="np-copilot-draft">
-                        {L('建议美语回复草稿：', 'Suggested US English draft: ')}
-                        &ldquo;Thanks! Oct 14 works for move-in, and I&apos;ll send the $1,450 deposit before Friday at 5 PM.&rdquo;
-                      </div>
-                      <div className="np-copilot-foot">
-                        <span>{L('自动过滤敏感信息 · 仅生成草稿由本人确认发送', 'Filters sensitive data · Review before sending')}</span>
-                      </div>
-                    </div>
-
-                    <div className="np-bubble-out">
-                      Thanks! Oct 14 works for move-in, and I&apos;ll send the $1,450 deposit before Friday at 5 PM.
-                    </div>
-
-                    <div className="np-receipts" aria-label={L('回执状态示例', 'Delivery receipt status')}>
-                      <span className="np-receipt-pill">
-                        <Check size={12} aria-hidden="true" />
-                        {L('已发出', 'Sent')}
-                      </span>
-                      <span className="np-receipt-pill" data-state="delivered">
-                        <CheckCheck size={12} aria-hidden="true" />
-                        {L('已送达', 'Delivered')}
+                      <span className="np-status-chip">
+                        <span className="np-status-dot" aria-hidden="true" />
+                        <span>{L('云端托管中', 'Hosted Active')}</span>
                       </span>
                     </div>
+
+                    <div className="np-stage-tabs" role="tablist" aria-label={L('切换工作台场景示例', 'Switch workspace preview scenario')}>
+                      {SCENARIO_ORDER.map((key, idx) => (
+                        <button
+                          key={key}
+                          ref={el => { scenarioTabRefs.current[idx] = el; }}
+                          id={`${baseId}-scen-tab-${key}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={scenario === key}
+                          aria-controls={`${baseId}-scen-panel-${key}`}
+                          tabIndex={scenario === key ? 0 : -1}
+                          data-active={scenario === key ? 'true' : 'false'}
+                          className="np-stage-tab"
+                          onClick={() => setScenario(key)}
+                          onKeyDown={e => onScenarioKeyDown(e, idx)}
+                        >
+                          {key === 'two-way'
+                            ? L('双向对话', 'Two-Way')
+                            : key === 'alerts'
+                              ? L('业务通知', 'Alerts')
+                              : L('云托管', 'Cloud Host')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Scenario 1: Two-Way Thread + Interactive Draft Preview */}
+                  {scenario === 'two-way' && (
+                    <div
+                      id={`${baseId}-scen-panel-two-way`}
+                      role="tabpanel"
+                      aria-labelledby={`${baseId}-scen-tab-two-way`}
+                      className="np-thread"
+                    >
+                      <div className="np-bubble-in">
+                        <div className="np-bubble-sender">
+                          <span>{L('房东 · Pine St Leasing', 'Landlord · Pine St Leasing')}</span>
+                          <span className="np-mono">10:18 AM</span>
+                        </div>
+                        <p className="np-bubble-body">
+                          Hi, your Apt 4B lease addendum is ready. Please confirm Oct 14 move-in and the $1,450 deposit before Friday 5 PM.
+                        </p>
+                      </div>
+
+                      <div className="np-copilot-box">
+                        <div className="np-copilot-head">
+                          <span className="np-inline-icon">
+                            <Sparkles size={13} aria-hidden="true" />
+                            <span>{L('可选中英副驾 · 要点提炼', 'Optional Copilot · Summary')}</span>
+                          </span>
+                          <span>{L('仅出草稿', 'Draft Only')}</span>
+                        </div>
+                        <div className="np-copilot-summary">
+                          {L(
+                            '要点：Apt 4B 租约附件已就绪；需确认 10 月 14 日入住，并在周五 17:00 前支付 $1,450 押金。',
+                            'Key details: Apt 4B addendum ready; confirm Oct 14 move-in and $1,450 deposit due Friday 5 PM.'
+                          )}
+                        </div>
+                        <div className="np-copilot-draft">
+                          &ldquo;Thanks! Oct 14 works for move-in, and I&apos;ll send the $1,450 deposit before Friday at 5 PM.&rdquo;
+                        </div>
+                        <div className="np-copilot-actions">
+                          <span className="np-copilot-foot">{L('自动过滤敏感信息 · 本人确认发送', 'Filters sensitive data · Manual send')}</span>
+                          {demoSend === 'draft' ? (
+                            <button type="button" className="np-stage-action" onClick={triggerDemoSend}>
+                              <Send size={12} aria-hidden="true" />
+                              <span>{L('预览发送回执', 'Preview receipt')}</span>
+                            </button>
+                          ) : (
+                            <button type="button" className="np-stage-action np-stage-action--ghost" onClick={resetDemoSend}>
+                              <RotateCcw size={12} aria-hidden="true" />
+                              <span>{L('重演回执', 'Replay')}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {demoSend !== 'draft' && (
+                        <>
+                          <div className="np-bubble-out">
+                            Thanks! Oct 14 works for move-in, and I&apos;ll send the $1,450 deposit before Friday at 5 PM.
+                          </div>
+                          <div className="np-receipts" role="status" aria-live="polite">
+                            <span className="np-receipt-pill" data-state={demoSend === 'sent' || demoSend === 'delivered' ? 'active' : 'pending'}>
+                              <Check size={12} aria-hidden="true" />
+                              <span>{demoSend === 'sending' ? L('提交网关中…', 'Queuing…') : L('已发出', 'Sent')}</span>
+                            </span>
+                            <span className="np-receipt-pill" data-state={demoSend === 'delivered' ? 'delivered' : 'pending'}>
+                              <CheckCheck size={12} aria-hidden="true" />
+                              <span>{demoSend === 'delivered' ? L('已送达', 'Delivered') : L('等待终端回执', 'Awaiting handset')}</span>
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Scenario 2: Inbound Business Alerts + Real Clipboard Copy */}
+                  {scenario === 'alerts' && (
+                    <div
+                      id={`${baseId}-scen-panel-alerts`}
+                      role="tabpanel"
+                      aria-labelledby={`${baseId}-scen-tab-alerts`}
+                      className="np-thread"
+                    >
+                      <div className="np-otp-card">
+                        <div>
+                          <div className="np-otp-label">
+                            <ShieldCheck size={13} aria-hidden="true" />
+                            <span>{L('物流运单提醒 · UPS Dispatch · 刚刚', 'Shipment Alert · UPS Dispatch · Just now')}</span>
+                          </div>
+                          <div className="np-otp-code np-mono">US-84921</div>
+                        </div>
+                        <button
+                          type="button"
+                          className="np-otp-copy"
+                          data-state={copyStatus}
+                          onClick={() => void handleCopySampleRef()}
+                        >
+                          {copyStatus === 'copied' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                          <span>
+                            {copyStatus === 'copied'
+                              ? L('已复制', 'Copied')
+                              : copyStatus === 'failed'
+                                ? L('请手动复制', 'Select to copy')
+                                : L('复制单号', 'Copy ref')}
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="np-bubble-in">
+                        <div className="np-bubble-sender">
+                          <span>{L('供应商账单 · Pacific Freight', 'Vendor Billing · Pacific Freight')}</span>
+                          <span className="np-mono">09:42 AM</span>
+                        </div>
+                        <p className="np-bubble-body">
+                          Invoice #PF-2094 ($1,280.00) cleared. Warehouse pickup window confirmed for Thu 10:00–14:00 PST.
+                        </p>
+                      </div>
+
+                      <div className="np-bubble-in">
+                        <div className="np-bubble-sender">
+                          <span>{L('独立租期隔离 · 保留期自动清理', 'Per-Lease Isolation · Auto-Purge')}</span>
+                          <span className="np-mono">TLS</span>
+                        </div>
+                        <p className="np-bubble-body">
+                          {L(
+                            '所有入站通知严格归属您的独立租期窗口，不与其他租户共享号码，网页与移动端同步可查。',
+                            'Every inbound message stays strictly scoped to your active lease window—never shared across tenants.'
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Scenario 3: USIMBox Cloud Hosting Preview */}
+                  {scenario === 'hosting' && (
+                    <div
+                      id={`${baseId}-scen-panel-hosting`}
+                      role="tabpanel"
+                      aria-labelledby={`${baseId}-scen-tab-hosting`}
+                      className="np-thread"
+                    >
+                      <div className="np-stage-host-banner">
+                        <div>
+                          <div className="np-stage-host-title">{L('USIMBox eSIM 一键云托管', 'USIMBox eSIM Cloud Hosting')}</div>
+                          <div className="np-stage-host-sub">{L('美国原生卡写入云端专用槽位 · 双向短信即刻可用', 'Install native USIMBox eSIM into a dedicated cloud slot')}</div>
+                        </div>
+                        <div className="np-stage-host-price np-mono">$2.00<span>/30d</span></div>
+                      </div>
+
+                      <ol className="np-mini-steps" aria-label={L('云托管写卡步骤示例', 'Cloud hosting installation steps')}>
+                        <li data-done="true"><span className="np-mono">01</span><span>{L('USIMBox 订单页一键锁定 LPA 并跳转', 'Lock LPA in USIMBox & redirect')}</span></li>
+                        <li data-done="true"><span className="np-mono">02</span><span>{L('分配美区云端专用槽位（QUEUED）', 'Allocate US cloud slot (QUEUED)')}</span></li>
+                        <li data-done="true"><span className="np-mono">03</span><span>{L('写入 eSIM 档案并驻网激活（ACTIVATING）', 'Write eSIM & attach carrier (ACTIVATING)')}</span></li>
+                        <li data-active="true"><span className="np-mono">04</span><span>{L('交付至 NoonPing 网页收件箱，按需加购彩信/SIP语音', 'Deliver to NoonPing inbox; optional MMS / SIP voice')}</span></li>
+                      </ol>
+
+                      <a href="/claim/usimbox" className="np-btn np-btn-primary np-btn-sm" onClick={e => onSpaNav(e, '/claim/usimbox')}>
+                        <span>{L('前往 USIMBox 云托管认领页', 'Go to USIMBox Hosting Claim')}</span>
+                        <ArrowRight size={14} aria-hidden="true" />
+                      </a>
+                    </div>
+                  )}
+
+                  <div className="np-stage-caption">
+                    <span>{L('示例数据仅供界面演示 · 真实号码开通后在 /app 工作台收发', 'Interactive UI preview · Real lines operate in /app workspace')}</span>
                   </div>
                 </div>
               </div>
@@ -334,80 +640,103 @@ export default function NoonPingHome() {
           </div>
         </section>
 
-        {/* Bento 4-Card Core Capabilities */}
-        <section className="np-section" id="features">
+        {/* Purposeful Bento Core Capabilities */}
+        <section className="np-section np-section--linen" id="features">
           <div className="np-container">
             <div className="np-section-head">
               <span className="np-section-kicker">{L('核心能力', 'CORE CAPABILITIES')}</span>
               <h2 className="np-section-title">
-                {L('围绕真实跨国通信场景设计的四大基础能力', 'Four foundational capabilities built for real US messaging')}
+                {L('围绕真实跨国通信场景设计的四大基础能力', 'Four capabilities built for real US business messaging')}
               </h2>
               <p className="np-section-desc">
                 {L(
-                  '拒绝模糊宣传与共享号池风险。每一条短信的归属、回执状态与隐私边界都清晰透明。',
-                  'No shared public pool noise or vague claims. Clear ownership, honest delivery receipts, and strict lease boundaries.'
+                  '拒绝共享号池与模糊回执。每一条短信的号码归属、送达状态与数据保留边界都清晰可查。',
+                  'No shared public pool noise or ambiguous receipts. Clear line ownership, honest carrier status, and strict retention boundaries.'
                 )}
               </p>
             </div>
 
             <div className="np-bento">
               <article className="np-glass np-bento-card">
-                <span className="np-icon-badge" aria-hidden="true"><Smartphone size={20} /></span>
+                <div className="np-bento-top">
+                  <span className="np-icon-badge" aria-hidden="true"><Smartphone size={19} /></span>
+                  <span className="np-bento-index np-mono">01</span>
+                </div>
                 <h3>{L('长期托管美区云端工作号码', 'Dedicated US Cloud Business Numbers')}</h3>
                 <p>
                   {L(
-                    '每个号码在您的订阅周期内独立托管，不与他人共享。支持 55+ 美国主要商业城市区号挑选（纽约、洛杉矶、费城、旧金山、芝加哥等），付款后即时开通。',
-                    'Each number is hosted exclusively for your workspace throughout your subscription, with 55+ major US business city area codes (New York, Los Angeles, Philadelphia, San Francisco, Chicago, and more).'
+                    '每个号码在订阅周期内独立托管，不与他人共享。支持 55+ 美国主要商业城市区号挑选，付款确认后即时开通。',
+                    'Each number is hosted exclusively for your workspace throughout your term, with 55+ major US city area codes activated upon payment.'
                   )}
                 </p>
-                <div className="np-tag-row">
-                  <span className="np-mini-tag">{L('55+ 美国商业区号', '55+ US Area Codes')}</span>
-                  <span className="np-mini-tag">{L('订阅期独立托管', 'Dedicated Hosting')}</span>
+                <div className="np-area-strip np-mono" aria-label={L('部分可选商业区号示例', 'Sample US area codes')}>
+                  <span>212 NYC</span>
+                  <span>267 PHL</span>
+                  <span>310 LAX</span>
+                  <span>415 SFO</span>
+                  <span>312 CHI</span>
+                  <span className="np-area-more">+50</span>
                 </div>
               </article>
 
               <article className="np-glass np-bento-card">
-                <span className="np-icon-badge" aria-hidden="true"><MessageSquare size={20} /></span>
-                <h3>{L('双向真实商务短信与团队协作', 'Two-Way Business SMS & Team Workflow')}</h3>
+                <div className="np-bento-top">
+                  <span className="np-icon-badge" aria-hidden="true"><MessageSquare size={19} /></span>
+                  <span className="np-bento-index np-mono">02</span>
+                </div>
+                <h3>{L('双向真实商务短信与团队协作', 'Two-Way Business SMS & Team Pools')}</h3>
                 <p>
                   {L(
-                    '集中接收跨境业务通知、物流与账单提醒，升级双向商务短信档后可直接回复美国客户、房东、航司与供应商，支持团队多成员协同管理。',
-                    'Centralize order updates, logistics alerts, and vendor notices — and upgrade to Two-Way Business SMS to reply directly to US clients, landlords, airlines, and partners with team workspace support.'
+                    '集中接收物流、订单与账单通知；升级双向商务短信档后可直接回复美国客户、房东与供应商，并支持团队号池派号与交接。',
+                    'Centralize order and logistics alerts, reply directly to US clients and vendors with Two-Way SMS, and assign lines across your team.'
                   )}
                 </p>
                 <div className="np-tag-row">
-                  <span className="np-mini-tag">{L('跨境业务通知', 'Business Alerts')}</span>
-                  <span className="np-mini-tag">{L('美国本土双向对话', 'US Two-Way Replies')}</span>
+                  <span className="np-mini-tag">{L('个人网页收件箱', 'Web Cloud Inbox')}</span>
+                  <span className="np-mini-tag">{L('官方团队号池与交接', 'Team Pool & Handover')}</span>
                 </div>
               </article>
 
               <article className="np-glass np-bento-card">
-                <span className="np-icon-badge" aria-hidden="true"><Sparkles size={20} /></span>
+                <div className="np-bento-top">
+                  <span className="np-icon-badge" aria-hidden="true"><Sparkles size={19} /></span>
+                  <span className="np-bento-index np-mono">03</span>
+                </div>
                 <h3>{L('跨语种商务消息副驾（可选）', 'Optional Bilingual Business Copilot')}</h3>
                 <p>
                   {L(
-                    '可选开启 AI 中英商务消息摘要与地道美语回复草稿：收到长串英文客户沟通一键提炼日期与报价要点，输入中文意图生成专业美语回复草稿（自动过滤敏感信息，仅生成草稿由本人确认发送）。',
-                    'Opt in to AI Chinese-English summaries and idiomatic US English business reply drafts: extract dates and quotes from long threads and draft natural replies from Chinese notes (sensitive content filtered; manual confirmation required).'
+                    '按需开启 AI 中英商务消息摘要与地道美语回复草稿：长串英文沟通一键提炼日期与报价，输入中文生成专业美语草稿。',
+                    'Opt in to Chinese-English summaries and idiomatic US English drafts—extract dates and quotes from long threads without losing context.'
                   )}
                 </p>
                 <div className="np-tag-row">
-                  <span className="np-mini-tag">{L('敏感信息自动过滤', 'Privacy Filtering')}</span>
-                  <span className="np-mini-tag">{L('仅生成草稿不代发', 'Draft-Only Confirmation')}</span>
+                  <span className="np-mini-tag">{L('敏感信息自动过滤', 'Sensitive Data Filtered')}</span>
+                  <span className="np-mini-tag">{L('仅生成草稿 · 本人确认发送', 'Draft-Only · Manual Send')}</span>
                 </div>
               </article>
 
               <article className="np-glass np-bento-card">
-                <span className="np-icon-badge" aria-hidden="true"><Lock size={20} /></span>
+                <div className="np-bento-top">
+                  <span className="np-icon-badge" aria-hidden="true"><Lock size={19} /></span>
+                  <span className="np-bento-index np-mono">04</span>
+                </div>
                 <h3>{L('诚实回执与工作台隔离', 'Honest Receipts & Workspace Isolation')}</h3>
                 <p>
                   {L(
-                    '清晰区分网关「已发出」与终端「已送达」状态，绝不伪造送达结果。全程 TLS 加密传输，不同工作台数据严格隔离，消息正文满保留期自动清理。',
-                    'Clearly distinguishes carrier "Sent" from handset "Delivered" receipts. Protected with TLS Encryption in Transit and strict per-workspace isolation with automatic retention cleanup.'
+                    '明确区分网关「已发出」与终端「已送达」，绝不伪造送达结果。全程 TLS 加密传输，独立租期隔离，满期正文自动清理。',
+                    'Clearly distinguishes carrier "Sent" from handset "Delivered" status, backed by TLS in transit and strict per-lease isolation.'
                   )}
                 </p>
                 <div className="np-tag-row">
-                  <span className="np-mini-tag">{L('全程 TLS 加密传输', 'TLS in Transit')}</span>
-                  <span className="np-mini-tag">{L('工作台严格隔离', 'Strict Isolation')}</span>
+                  <span className="np-receipt-pill">
+                    <Check size={12} aria-hidden="true" />
+                    <span>{L('已发出 Sent', 'Sent')}</span>
+                  </span>
+                  <span className="np-receipt-pill" data-state="delivered">
+                    <CheckCheck size={12} aria-hidden="true" />
+                    <span>{L('已送达 Delivered', 'Delivered')}</span>
+                  </span>
+                  <span className="np-mini-tag">{L('TLS 加密传输', 'TLS in Transit')}</span>
                 </div>
               </article>
             </div>
@@ -420,27 +749,30 @@ export default function NoonPingHome() {
             <div className="np-section-head">
               <span className="np-section-kicker">{L('公开透明定价', 'TRANSPARENT USD PRICING')}</span>
               <h2 className="np-section-title">
-                {L('按选定周期美元直付订阅，无任何隐藏自动扣款', 'Direct USD term subscriptions. Zero hidden auto-charges.')}
+                {L('按选定周期美元直付，无任何隐藏自动扣款', 'Direct USD term subscriptions. Zero hidden auto-charges.')}
               </h2>
               <p className="np-section-desc">
                 {L(
-                  '未登录即可完整查看全部 5 档订阅价格与权益，支持 30 / 90 / 180 / 365 天周期在线安全支付（亦支持企业与老客户人工/银行转账续费）。到期享 7 天免费宽限期供手动续订。',
-                  'Full USD pricing and features for all 5 tiers visible without sign-in. Choose 30, 90, 180, or 365 days via secure online payment or manual bank transfer renewal, with a 7-day grace period.'
+                  '未登录即可完整对比全部 5 档订阅价格与能力，支持 30 / 90 / 180 / 365 天周期结算。到期享 7 天免费宽限期供手动续订。',
+                  'Compare all 5 subscription tiers and capabilities without signing in. Choose 30, 90, 180, or 365 days with a 7-day free renewal grace period.'
                 )}
               </p>
             </div>
 
             <div className="np-term-bar">
               <div className="np-term-tabs" role="tablist" aria-label={L('选择订阅周期', 'Select subscription duration')}>
-                {TERM_OPTIONS.map(item => (
+                {TERM_OPTIONS.map((item, idx) => (
                   <button
                     key={item.days}
+                    ref={el => { termTabRefs.current[idx] = el; }}
                     type="button"
                     role="tab"
                     aria-selected={termDays === item.days}
+                    tabIndex={termDays === item.days ? 0 : -1}
                     data-active={termDays === item.days ? 'true' : 'false'}
                     className="np-term-tab np-nums"
                     onClick={() => setTermDays(item.days)}
+                    onKeyDown={e => onTermKeyDown(e, idx)}
                   >
                     {L(`${item.days} 天`, `${item.days} Days`)}
                   </button>
@@ -464,9 +796,9 @@ export default function NoonPingHome() {
                 </div>
 
                 <div className="np-price-row">
-                  <span className="np-price-val np-mono">{formatUsd(activeTerm.inboxUsd)} USD</span>
+                  <span className="np-price-val np-mono">{formatUsd(activeTerm.inboxUsd)}</span>
                   <span className="np-price-unit np-nums">
-                    / {L(`${activeTerm.days} 天套餐`, `${activeTerm.days}d plan`)}
+                    USD / {L(`${activeTerm.days} 天`, `${activeTerm.days}d`)}
                   </span>
                   <span className="np-price-equiv np-mono">
                     {L(`约 ${formatUsd((activeTerm.inboxUsd * 30) / activeTerm.days)}/30天`, `~${formatUsd((activeTerm.inboxUsd * 30) / activeTerm.days)}/30d`)}
@@ -484,7 +816,7 @@ export default function NoonPingHome() {
                   </li>
                   <li>
                     <Check size={16} aria-hidden="true" />
-                    <span>{L('包含订阅期内清晰透明的标准入站消息配额', 'Includes transparent monthly carrier inbound message allowance')}</span>
+                    <span>{L('包含订阅期内清晰透明的标准入站消息配额', 'Includes transparent carrier inbound message allowance')}</span>
                   </li>
                   <li>
                     <Check size={16} aria-hidden="true" />
@@ -492,7 +824,7 @@ export default function NoonPingHome() {
                   </li>
                   <li data-muted="true">
                     <X size={16} aria-hidden="true" />
-                    <span>{L('不含主动外发回复短信能力（可随时升级至双向商务短信、彩信或云端通话档）', 'Outbound replies not included (upgrade anytime to Two-Way SMS, MMS, or Voice)')}</span>
+                    <span>{L('不含主动外发回复短信（可随时升级至双向短信、彩信或语音档）', 'Outbound replies not included (upgrade anytime to Two-Way SMS, MMS, or Voice)')}</span>
                   </li>
                 </ul>
 
@@ -501,7 +833,7 @@ export default function NoonPingHome() {
                     href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`NoonPing Cloud Inbox (${activeTerm.days}d)`)}`}
                     className="np-btn np-btn-ghost np-btn-lg"
                   >
-                    {L('申请开通基础收件箱档', 'Request Cloud Inbox Plan')}
+                    <span>{L('申请开通基础收件箱档', 'Request Cloud Inbox Plan')}</span>
                   </a>
                 </div>
               </article>
@@ -517,9 +849,9 @@ export default function NoonPingHome() {
                 </div>
 
                 <div className="np-price-row">
-                  <span className="np-price-val np-mono">{formatUsd(activeTerm.twoWayUsd)} USD</span>
+                  <span className="np-price-val np-mono">{formatUsd(activeTerm.twoWayUsd)}</span>
                   <span className="np-price-unit np-nums">
-                    / {L(`${activeTerm.days} 天套餐`, `${activeTerm.days}d plan`)}
+                    USD / {L(`${activeTerm.days} 天`, `${activeTerm.days}d`)}
                   </span>
                   <span className="np-price-equiv np-mono">
                     {L(`约 ${formatUsd((activeTerm.twoWayUsd * 30) / activeTerm.days)}/30天`, `~${formatUsd((activeTerm.twoWayUsd * 30) / activeTerm.days)}/30d`)}
@@ -554,37 +886,80 @@ export default function NoonPingHome() {
                     href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(`NoonPing Two-Way Business SMS (${activeTerm.days}d)`)}`}
                     className="np-btn np-btn-primary np-btn-lg"
                   >
-                    {L('申请开通双向商务短信档', 'Request Two-Way SMS Plan')}
+                    <span>{L('申请开通双向商务短信档', 'Request Two-Way SMS Plan')}</span>
                     <ArrowRight size={16} aria-hidden="true" />
                   </a>
                 </div>
               </article>
             </div>
 
+            {/* Full 5-Tier Transparent Matrix */}
+            <div className="np-glass np-tier-matrix-wrap">
+              <div className="np-tier-matrix-head">
+                <div>
+                  <h3>{L(`全部 5 档订阅方案总览（${activeTerm.days} 天 · USD）`, `All 5 Subscription Tiers (${activeTerm.days} Days · USD)`)}</h3>
+                  <p>{L('含彩信图文、彩信语音与全功能云端 SIP 通话档，切换上方周期同步更新价格。', 'Includes MMS Photo, MMS Voice, and Full Cloud SIP Voice—synced live with the duration selector above.')}</p>
+                </div>
+                <a href="/claim/usimbox" className="np-btn np-btn-sky np-btn-sm" onClick={e => onSpaNav(e, '/claim/usimbox')}>
+                  <span>{L('已有 USIMBox eSIM？$2/30天 云托管 →', 'Own a USIMBox eSIM? $2/30d Cloud Hosting →')}</span>
+                </a>
+              </div>
+
+              <div className="np-matrix-scroll">
+                <table className="np-tier-matrix">
+                  <thead>
+                    <tr>
+                      <th scope="col">{L('套餐档位', 'Tier')}</th>
+                      <th scope="col">{L('入站收信', 'Inbound')}</th>
+                      <th scope="col">{L('双向发信', 'Two-Way')}</th>
+                      <th scope="col">{L('彩信 MMS', 'MMS')}</th>
+                      <th scope="col">{L('语音能力', 'Voice')}</th>
+                      <th scope="col" className="np-col-num">{L(`${activeTerm.days} 天总价`, `${activeTerm.days}d Price`)}</th>
+                      <th scope="col" className="np-col-num">{L('折合 /30天', 'Est. /30d')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {allTiers.map(tier => (
+                      <tr key={tier.name} data-featured={tier.featured ? 'true' : undefined}>
+                        <td>
+                          <strong>{tier.name}</strong>
+                          {tier.featured && <span className="np-tier-tag">{L('主推', 'Popular')}</span>}
+                        </td>
+                        <td><span className="np-cap-yes" aria-label={L('支持', 'Included')}><Check size={14} aria-hidden="true" /></span></td>
+                        <td>{tier.outbound ? <span className="np-cap-yes" aria-label={L('支持', 'Included')}><Check size={14} aria-hidden="true" /></span> : <span className="np-cap-no" aria-label={L('不含', 'Not included')}>—</span>}</td>
+                        <td>{tier.mms ? <span className="np-cap-yes" aria-label={L('支持', 'Included')}><Check size={14} aria-hidden="true" /></span> : <span className="np-cap-no" aria-label={L('不含', 'Not included')}>—</span>}</td>
+                        <td>
+                          {tier.voice
+                            ? <span className="np-cap-pill np-mono">{tier.voiceNote}</span>
+                            : <span className="np-cap-no" aria-label={L('不含', 'Not included')}>—</span>}
+                        </td>
+                        <td className="np-col-num np-mono"><strong>{formatUsd(tier.price)} USD</strong></td>
+                        <td className="np-col-num np-mono np-muted-cell">{formatUsd((tier.price * 30) / activeTerm.days)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
             <div className="np-pricing-foot">
-              <span>
-                {L(
-                  `全部 5 档公开参考价（${activeTerm.days} 天，美元 USD）：基础收件箱 ${formatUsd(activeTerm.inboxUsd)} · 双向商务短信 ${formatUsd(activeTerm.twoWayUsd)} · 彩信图文 MMS ${formatUsd(activeTerm.mmsUsd)} · 彩信语音 MMS Voice ${formatUsd(activeTerm.mmsVoiceUsd)} · 全功能云端通话 Voice ${formatUsd(activeTerm.voiceUsd)}。`,
-                  `All 5 transparent tiers (${activeTerm.days} days, USD): Cloud Inbox ${formatUsd(activeTerm.inboxUsd)} · Two-Way SMS ${formatUsd(activeTerm.twoWayUsd)} · MMS Photo ${formatUsd(activeTerm.mmsUsd)} · MMS Voice ${formatUsd(activeTerm.mmsVoiceUsd)} · Full Cloud Voice ${formatUsd(activeTerm.voiceUsd)}.`
-                )}
-              </span>
               <span className="np-coming-soon">
                 {L(
                   `支持在线安全支付（美元 USD）以及企业/老客户人工或银行转账续费（联系 ${SUPPORT_EMAIL}）；符合条件的退款审核通过后 3–7 个工作日原路退回。`,
                   `Settled in USD via secure online payment or manual bank transfer renewal (${SUPPORT_EMAIL}); approved refunds return to the original payment method within 3–7 business days.`
                 )}
               </span>
-              {tg.supportUrl && <span>
-                <a href={tg.supportUrl} target="_blank" rel="noreferrer" onClick={() => track('cta_click', { button: 'telegram', position: 'pricing' })}>
+              {tg.supportUrl && (
+                <a className="np-footer-mail" href={tg.supportUrl} target="_blank" rel="noreferrer" onClick={() => track('cta_click', { button: 'telegram', position: 'pricing' })}>
                   {L('5 人以上团队定制 / 申请演示，Telegram 联系商务 →', '5+ seats or team demo? Contact sales on Telegram →')}
                 </a>
-              </span>}
+              )}
             </div>
           </div>
         </section>
 
         {/* Security, Privacy & Compliance */}
-        <section className="np-section" id="security">
+        <section className="np-section np-section--linen" id="security">
           <div className="np-container">
             <div className="np-section-head">
               <span className="np-section-kicker">{L('安全与合规', 'SECURITY & COMPLIANCE')}</span>
@@ -601,18 +976,22 @@ export default function NoonPingHome() {
 
             <div className="np-trust-grid">
               <div className="np-glass np-trust-card">
+                <span className="np-trust-num np-mono">01</span>
                 <h3>{L('全程 TLS 加密传输', 'TLS Encryption in Transit')}</h3>
                 <p>{L('客户端、官网与服务器之间所有通信均采用全程 TLS 加密传输，防止网络链路窃听与篡改。', 'All traffic between the NoonPing app, web services, and servers uses TLS Encryption in Transit.')}</p>
               </div>
               <div className="np-glass np-trust-card">
+                <span className="np-trust-num np-mono">02</span>
                 <h3>{L('独立租期与账号严格隔离', 'Strict Lease Isolation')}</h3>
                 <p>{L('号码按租期边界与账号严格绑定隔离，新旧租户互不可见历史短信，号码换租绝不串信。', 'Messages are strictly scoped to your active lease and account. Reassigned numbers never expose prior history.')}</p>
               </div>
               <div className="np-glass np-trust-card">
+                <span className="np-trust-num np-mono">03</span>
                 <h3>{L('绝不出售数据 · 到期自动清理', 'Never Sold · Auto Cleanup')}</h3>
                 <p>{L('绝不向第三方出售通信数据；短信正文满保留期自动清理销毁，最大限度减少数据留存。', 'We never sell communications data to third parties, and SMS message bodies are automatically purged after retention.')}</p>
               </div>
               <div className="np-glass np-trust-card">
+                <span className="np-trust-num np-mono">04</span>
                 <h3>{L('反垃圾短信与 CTIA 合规', 'CTIA & Anti-Spam Policy')}</h3>
                 <p>{L('严禁诈骗、钓鱼与群发垃圾营销，严格遵循美国 CTIA 规范与 STOP 退订机制，违规即刻封停。', 'Zero tolerance for fraud, phishing, or spam. Full compliance with US CTIA rules and automatic STOP opt-out handling.')}</p>
               </div>
@@ -643,18 +1022,28 @@ export default function NoonPingHome() {
             <div className="np-faq-list">
               {faqs.map((item, idx) => {
                 const isOpen = openFaq === idx;
+                const panelId = `${baseId}-faq-${idx}`;
                 return (
                   <div key={item.q} className="np-faq-item" data-open={isOpen ? 'true' : 'false'}>
                     <button
                       type="button"
                       className="np-faq-trigger"
                       aria-expanded={isOpen}
+                      aria-controls={panelId}
                       onClick={() => setOpenFaq(isOpen ? -1 : idx)}
                     >
                       <span>{item.q}</span>
                       <ChevronDown size={18} className="np-faq-chevron" aria-hidden="true" />
                     </button>
-                    {isOpen && <div className="np-faq-panel">{item.a}</div>}
+                    <div
+                      id={panelId}
+                      className="np-faq-collapse"
+                      data-open={isOpen ? 'true' : 'false'}
+                      aria-hidden={!isOpen}
+                      inert={!isOpen ? true : undefined}
+                    >
+                      <div className="np-faq-panel">{item.a}</div>
+                    </div>
                   </div>
                 );
               })}
@@ -663,7 +1052,7 @@ export default function NoonPingHome() {
         </section>
       </main>
 
-      {/* Compliant Public Footer (public links only) */}
+      {/* Compliant Public Footer */}
       <footer className="np-footer">
         <div className="np-container">
           <div className="np-footer-top">

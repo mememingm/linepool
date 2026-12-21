@@ -1,9 +1,10 @@
 import { type MouseEvent } from 'react';
-import { ArrowLeft, Mail } from 'lucide-react';
+import { Mail } from 'lucide-react';
 import { BrandSymbol, BrandWord } from '../BrandMark';
-import { L, LANG, setLang } from '../i18n';
+import { L } from '../i18n';
 import { useTitle } from '../ui';
 import { navigate } from '../../app/router';
+import { NoonPingTopBar } from './NoonPingTopBar';
 import './noonping-public.css';
 
 export type NoonPingLegalPage = 'terms' | 'privacy' | 'refund';
@@ -39,38 +40,7 @@ export default function NoonPingLegal({ page }: { page: NoonPingLegalPage }) {
     <div className="np-page">
       <div className="np-sky-clouds" aria-hidden="true" />
 
-      <header className="np-header" data-scrolled="true">
-        <div className="np-container">
-          <div className="np-header-inner">
-            <a href="/" className="np-brand" onClick={e => onSpaNav(e, '/')}>
-              <span className="np-brand-mark" aria-hidden="true">
-                <BrandSymbol size={20} small />
-              </span>
-              <span><BrandWord /></span>
-            </a>
-
-            <div className="np-header-actions">
-              <a href="/" className="np-btn np-btn-ghost np-btn-sm" onClick={e => onSpaNav(e, '/')}>
-                <ArrowLeft size={14} aria-hidden="true" />
-                {L('返回首页', 'Back to Home')}
-              </a>
-
-              <button
-                type="button"
-                className="np-lang-btn"
-                onClick={() => setLang(LANG === 'zh' ? 'en' : 'zh')}
-                aria-label={LANG === 'zh' ? 'Switch to English' : '切换到中文'}
-              >
-                {LANG === 'zh' ? 'EN' : '中文'}
-              </button>
-
-              <a href="/#pricing" className="np-btn np-btn-primary np-btn-sm">
-                <span className="np-header-cta-text">{L('查看套餐定价', 'View Pricing')}</span>
-              </a>
-            </div>
-          </div>
-        </div>
-      </header>
+      <NoonPingTopBar current="legal" />
 
       <main className="np-legal-main">
         <div className="np-container-narrow">

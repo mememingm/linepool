@@ -1,13 +1,14 @@
-import { useEffect, useMemo, useState, type MouseEvent } from 'react';
-import { ArrowLeft, Check, Copy, Download, ShieldCheck, Smartphone } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { Check, Copy, Download, ShieldCheck, Smartphone } from 'lucide-react';
 import { PublicLayout } from './PublicLayout';
 import { BrandSymbol, BrandWord } from '../BrandMark';
 import { IS_DUPLEX } from '../brand';
 import { Button, Card, CopyButton, LinkButton, useTitle } from '../ui';
 import { captureInvite, pendingInvite } from '../invite';
 import { track } from '../analytics';
-import { L, LANG, setLang } from '../i18n';
+import { L } from '../i18n';
 import { navigate } from '../../app/router';
+import { NoonPingTopBar } from './NoonPingTopBar';
 import './noonping-public.css';
 
 const INVITE_RE = /^[A-Z0-9]{4,16}$/;
@@ -31,58 +32,37 @@ function NoonPingGetApp() {
   useEffect(() => { captureInvite(); }, []);
 
   const code = useMemo(() => readInviteCode(), []);
-  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   const handleCopyInvite = async () => {
     if (!code) return;
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     try {
-      if (navigator.clipboard) await navigator.clipboard.writeText(code);
-      setCopiedInvite(true);
-      window.setTimeout(() => setCopiedInvite(false), 1800);
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(code);
+      setCopyState('copied');
     } catch {
-      setCopiedInvite(false);
+      setCopyState('failed');
     }
+    copyTimerRef.current = window.setTimeout(() => setCopyState('idle'), 2000);
   };
 
   return (
     <div className="np-page">
       <div className="np-sky-clouds" aria-hidden="true" />
-
-      <header className="np-header" data-scrolled="true">
-        <div className="np-container">
-          <div className="np-header-inner">
-            <a href="/" className="np-brand" onClick={e => onSpaNav(e, '/')}>
-              <span className="np-brand-mark" aria-hidden="true">
-                <BrandSymbol size={20} small />
-              </span>
-              <span><BrandWord /></span>
-            </a>
-
-            <div className="np-header-actions">
-              <a href="/" className="np-btn np-btn-ghost np-btn-sm" onClick={e => onSpaNav(e, '/')}>
-                <ArrowLeft size={14} aria-hidden="true" />
-                {L('返回官网首页', 'Back to Home')}
-              </a>
-
-              <button
-                type="button"
-                className="np-lang-btn"
-                onClick={() => setLang(LANG === 'zh' ? 'en' : 'zh')}
-                aria-label={LANG === 'zh' ? 'Switch to English' : '切换到中文'}
-              >
-                {LANG === 'zh' ? 'EN' : '中文'}
-              </button>
-            </div>
-          </div>
-        </div>
-      </header>
+      <NoonPingTopBar current="get" />
 
       <main className="np-get-main">
         <div className="np-container-narrow">
           <section className="np-glass np-get-card">
             <div className="np-eyebrow" style={{ marginBottom: 0 }}>
               <ShieldCheck size={14} aria-hidden="true" />
-              <span>{L('NoonPing 移动端官方应用商店上架筹备中 · 全程 TLS 加密传输', 'NoonPing Mobile App Store Release in Preparation · TLS Encrypted')}</span>
+              <span>{L('Web 云端工作台现已开放 · 移动端官方商店同步筹备中', 'Web Workspace Ready · Official Mobile Store Listings in Preparation')}</span>
             </div>
 
             <div style={{ display: 'grid', gap: 10, maxWidth: 540 }}>
@@ -91,8 +71,8 @@ function NoonPingGetApp() {
               </h1>
               <p className="np-section-desc" style={{ marginTop: 0 }}>
                 {L(
-                  '美区云端工作号码与双向商务消息工作台 SaaS。移动端正在按官方应用商店审核规范准备上架，审核期间暂不提供网页侧载安装包下载，请浏览公开套餐或通过官方邮件客服开通。',
-                  'Cloud US business numbers and two-way messaging SaaS. Our mobile client is being prepared for official app store release; direct APK sideloading is paused during review. Browse transparent plans or contact email support to get started.'
+                  '美区云端工作号码与双向商务消息工作台 SaaS。你现在即可直接登录网页端工作台管理 USIMBox 云托管号码、收发双向短信与充值余额；移动客户端正按官方商店审核规范准备上架。',
+                  'Cloud US business numbers and two-way messaging SaaS. Sign in to the Web Workspace right now to manage USIMBox hosted lines, send two-way SMS, and top up your wallet while official mobile store listings are prepared.'
                 )}
               </p>
             </div>
@@ -101,17 +81,23 @@ function NoonPingGetApp() {
               <div className="np-invite-box">
                 <div className="np-invite-row">
                   <div>
-                    <div style={{ fontSize: 12, color: '#bfdbfe' }}>
+                    <div style={{ fontSize: 12, color: 'var(--np-sky-strong)', fontWeight: 700 }}>
                       {L('已识别好友邀请码', 'Invite code detected')}
                     </div>
                     <div className="np-invite-code np-mono">{code}</div>
                   </div>
-                  <button type="button" className="np-otp-copy" onClick={handleCopyInvite}>
-                    {copiedInvite ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                    {copiedInvite ? L('已复制', 'Copied') : L('复制邀请码', 'Copy code')}
+                  <button type="button" className="np-otp-copy" data-state={copyState} onClick={() => void handleCopyInvite()}>
+                    {copyState === 'copied' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                    <span>
+                      {copyState === 'copied'
+                        ? L('已复制', 'Copied')
+                        : copyState === 'failed'
+                          ? L('请手动复制', 'Select to copy')
+                          : L('复制邀请码', 'Copy code')}
+                    </span>
                   </button>
                 </div>
-                <div style={{ fontSize: 12.5, color: '#cbd5e1' }}>
+                <div style={{ fontSize: 12.5, color: 'var(--np-ink-2)' }}>
                   {L(
                     '请保留上方邀请码，开通工作台或联系客服时提供即可绑定。',
                     'Keep the invite code above and include it when setting up your workspace.'
@@ -121,14 +107,14 @@ function NoonPingGetApp() {
             )}
 
             <div className="np-get-actions">
-              <a href="/#pricing" className="np-btn np-btn-primary np-btn-lg">
-                {L('查看公开 USD 套餐定价', 'View Transparent USD Pricing')}
+              <a href="/app" className="np-btn np-btn-primary np-btn-lg" onClick={e => onSpaNav(e, '/app')}>
+                {L('进入 Web 工作台（收发短信 / 充值）', 'Open Web Workspace')}
               </a>
-              <a href={`mailto:${SUPPORT_EMAIL}`} className="np-btn np-btn-ghost np-btn-lg">
-                {L(`联系客服开通 (${SUPPORT_EMAIL})`, `Contact Support (${SUPPORT_EMAIL})`)}
+              <a href="/claim/usimbox" className="np-btn np-btn-ghost np-btn-lg" onClick={e => onSpaNav(e, '/claim/usimbox')}>
+                {L('管理 USIMBox eSIM 云托管', 'Manage USIMBox Cloud Hosting')}
               </a>
-              <p style={{ fontSize: 13, color: '#94a3b8', margin: 0 }}>
-                {L('服务时间：周一至周日 09:00–21:00 (UTC+8)，工作日 24 小时内响应。', 'Support hours: Mon–Sun 09:00–21:00 (UTC+8), response within 24 hours on business days.')}
+              <p style={{ fontSize: 13, color: 'var(--np-muted)', margin: 0 }}>
+                {L('客服邮箱：support@noonping.com · 周一至周日 09:00–21:00 (UTC+8)', 'Support: support@noonping.com · Mon–Sun 09:00–21:00 (UTC+8)')}
               </p>
             </div>
           </section>

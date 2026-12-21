@@ -28,6 +28,8 @@ const preview = line.extend({
   basePricePoints: price.optional(),
   voucherCode: z.string().nullable().default(null),
   voucherDiscountPoints: price.default(0),
+  usimboxPrepaidPoints: price.default(0),
+  usimboxPrepayRef: z.string().nullable().default(null),
   netPricePoints: price.optional(),
 });
 const claim = line.extend({
@@ -78,6 +80,12 @@ const claim = line.extend({
   batchId: z.string().nullable().default(null),
   voucherDiscountPoints: price.default(0),
   netPaidPoints: price.nullable().default(null),
+  pcOrderId: z.string().nullable().default(null),
+  pcWriteStage: z.enum(['QUEUED', 'WRITING', 'ACTIVATING', 'DELIVERED', 'FAILED', 'RELEASED']).nullable().default(null),
+  pcStageUpdatedAt: date.nullable().default(null),
+  submitStartedAt: date.nullable().default(null),
+  usimboxPrepaidPoints: price.default(0),
+  usimboxPrepayRef: z.string().nullable().default(null),
 });
 export const hostingClaimSchema = claim;
 export type ClaimPreview = z.infer<typeof preview>;

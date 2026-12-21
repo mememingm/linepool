@@ -31,6 +31,8 @@ import {
   duplexAutopilotOverviewSchema, duplexAutopilotPlaybookSchema, duplexAutopilotLineConfigSchema,
   duplexAutopilotCampaignSchema, duplexAutopilotLeadsImportResultSchema, duplexAutopilotThreadSchema,
   duplexAutopilotDncItemSchema, duplexAutopilotAuditLogSchema,
+  duplexThreadsSchema, duplexThreadSchema, duplexOutboundSchema,
+  type DuplexSendInput,
   type DuplexAdminSettingsInput, type DuplexAdminSendGroup, type DuplexAdminTiersInput,
   type DuplexAdminSmsActionInput, type DuplexAdminVoiceActionInput,
   type DuplexTeamMemberCreateInput, type DuplexTeamMemberBatchCreateInput, type DuplexTeamMemberUpdateInput,
@@ -273,6 +275,12 @@ export const api = {
   inboxDaily: (tz: string, signal?: AbortSignal) => request(`/ownline/inbox/daily${q({ tz })}`, R.inboxDaily, { signal }).then(r => r.data),
   messages: (id: string, cursor?: string | null, signal?: AbortSignal) =>
     request(`/ownline/leases/${encodeURIComponent(id)}/messages${q({ cursor })}`, R.messages, { signal, smsRead: 'number' }).then(r => r.data),
+  duplexThreads: (leaseId: string, signal?: AbortSignal) =>
+    request(`/duplex/leases/${encodeURIComponent(leaseId)}/threads`, data(duplexThreadsSchema), { signal }).then(r => r.data),
+  duplexThread: (leaseId: string, peer: string, signal?: AbortSignal) =>
+    request(`/duplex/leases/${encodeURIComponent(leaseId)}/threads/${encodeURIComponent(peer)}`, data(duplexThreadSchema), { signal }).then(r => r.data),
+  duplexSendMessage: (leaseId: string, input: DuplexSendInput, key: string) =>
+    request(`/duplex/leases/${encodeURIComponent(leaseId)}/messages`, data(duplexOutboundSchema), { method: 'POST', body: input, idempotent: key }).then(r => r.data),
   markRead: (id: string, ids?: string[]) => request(`/ownline/leases/${encodeURIComponent(id)}/messages/read`, R.markRead, { method: 'POST', body: ids ? { ids } : {} }).then(r => r.data),
   holdOptions: (id: string, signal?: AbortSignal) => request(`/ownline/leases/${encodeURIComponent(id)}/hold-options`, R.holdOptions, { signal }).then(r => r.data),
   extendHold: (id: string, input: OwnlineHoldExtendInput, key: string) => request(`/ownline/leases/${encodeURIComponent(id)}/hold-extensions`, R.order, { method: 'POST', body: input, idempotent: key }).then(r => r.data),

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 import type { User } from '@linepool/contracts';
 import { api, errorText } from '../api';
 import { HostingPanel } from '../hosting/HostingPanel';
@@ -6,6 +7,8 @@ import { useHostingLink } from '../hosting/link';
 import { L } from '../i18n';
 import { usd } from '../money';
 import { useSite } from '../site';
+import { NoonPingTopBar } from './NoonPingTopBar';
+import './noonping-public.css';
 
 type TurnstileApi = {
   render: (el: HTMLElement, options: {
@@ -27,12 +30,13 @@ declare global {
 export default function NoonPingUsimboxClaim() {
   const site = useSite();
   const turnstileSiteKey = site.turnstileSiteKey ?? null;
-  const { link, expired, finish } = useHostingLink();
+  const { link, expired, beforeLogin, finish } = useHostingLink();
   const [user, setUser] = useState<User | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [regEmailRequired, setRegEmailRequired] = useState(false);
   const [regCode, setRegCode] = useState('');
   const [regCodeSent, setRegCodeSent] = useState(false);
@@ -42,6 +46,9 @@ export default function NoonPingUsimboxClaim() {
   const [signingIn, setSigningIn] = useState(false);
   const turnstileHostRef = useRef<HTMLDivElement | null>(null);
   const turnstileWidgetIdRef = useRef<string | null>(null);
+  const loginTabRef = useRef<HTMLButtonElement | null>(null);
+  const regTabRef = useRef<HTMLButtonElement | null>(null);
+  const formId = useId();
 
   const loadSession = useCallback(async () => {
     setCheckingAuth(true);
@@ -104,6 +111,16 @@ export default function NoonPingUsimboxClaim() {
     }
   }
 
+  function onTabKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const next = authMode === 'login' ? 'register' : 'login';
+      setAuthMode(next);
+      setAuthError(null);
+      (next === 'login' ? loginTabRef : regTabRef).current?.focus();
+    }
+  }
+
   async function onSendRegCode() {
     if (!email.trim()) {
       setAuthError(L('请先填写注册邮箱。', 'Enter your email address first.'));
@@ -161,74 +178,165 @@ export default function NoonPingUsimboxClaim() {
   }
 
   return (
-    <main className="np-host-page">
-      <section className="np-host-page__card">
-        <div>
-          <div className="np-host-kicker">NoonPing × USIMBox</div>
-          <h1 className="np-host-title">{L('USIMBox eSIM 云托管', 'USIMBox eSIM Cloud Hosting')}</h1>
-          <p className="np-host-lead">
-            {L('认领 USIMBox eSIM、核对费用与托管期限，或管理已经托管的号码。', 'Claim a USIMBox eSIM, review pricing and terms, or manage numbers already hosted here.')}
-          </p>
-        </div>
-
+    <div className="np-page np-host-page">
+      <NoonPingTopBar current="claim" user={user} onLoggedOut={() => setUser(null)} onBeforeAuthNav={beforeLogin} />
+      <main className={`np-host-page__main${!user ? ' np-host-page__main--auth' : ''}`}>
         {checkingAuth ? (
-          <p className="np-host-lead" role="status">{L('正在核对登录状态…', 'Checking your session…')}</p>
+          <section className="np-host-page__card">
+            <div className="np-host-kicker">NoonPing × USIMBox</div>
+            <h1 className="np-host-title">{L('USIMBox eSIM 云托管', 'USIMBox eSIM Cloud Hosting')}</h1>
+            <p className="np-host-lead" role="status">{L('正在核对登录状态…', 'Checking your session…')}</p>
+          </section>
         ) : !user ? (
-          <form className="np-host-login" onSubmit={onAuthSubmit}>
-            <div className="np-host-auth-tabs" role="tablist">
-              <button type="button" role="tab" aria-selected={authMode === 'login'} onClick={() => { setAuthMode('login'); setAuthError(null); }}>
-                {L('登录 NoonPing 账号', 'Sign in')}
-              </button>
-              <button type="button" role="tab" aria-selected={authMode === 'register'} onClick={() => { setAuthMode('register'); setAuthError(null); }}>
-                {L('没有账号？立即注册', 'Create account')}
-              </button>
+          <section className="np-host-page__card">
+            <div>
+              <div className="np-host-kicker">NoonPing × USIMBox</div>
+              <h1 className="np-host-title">{L('USIMBox eSIM 云托管', 'USIMBox eSIM Cloud Hosting')}</h1>
+              <p className="np-host-lead">
+                {L('登录或注册接收账号后，核对费用并一键完成云端写卡。', 'Sign in or register your receiving account to review pricing and install.')}
+              </p>
             </div>
-            <p>
-              {authMode === 'register'
-                ? L('USIMBox 与 NoonPing 账号相互独立。使用在 USIMBox 指定的接收邮箱在此注册后，将自动留在当前页继续完成托管认领（不会丢失链接）。', 'USIMBox and NoonPing use separate accounts. Register with the target receiving email here and you will continue claiming automatically on this page.')
-                : L('请先登录要接收该托管号码的 NoonPing 账号。如果还没有 NoonPing 账号，可点击上方「立即注册」。确认前不会扣费或消耗你的 LPA 码。', 'Sign in to the NoonPing account where you want this eSIM hosted, or switch to Create Account above. Nothing is charged until you confirm.')}
-            </p>
-            <input type="email" autoComplete="email" required aria-label={L('NoonPing 账号邮箱', 'NoonPing email')} placeholder={L('NoonPing 账号邮箱（需与 USIMBox 指定接收邮箱一致）', 'NoonPing email (must match the target email)')} value={email} onChange={e => { setEmail(e.target.value); setRegCodeSent(false); setRegCode(''); }} />
-            <input type="password" autoComplete={authMode === 'register' ? 'new-password' : 'current-password'} required minLength={authMode === 'register' ? 8 : 1} maxLength={72} aria-label={L('登录密码', 'Password')} placeholder={authMode === 'register' ? L('设置登录密码（至少 8 位）', 'Create password (at least 8 characters)') : L('登录密码', 'Password')} value={password} onChange={e => setPassword(e.target.value)} />
-            {authMode === 'register' && regEmailRequired && (
-              <>
-                <div className="np-host-voucher-row">
-                  <input inputMode="numeric" autoComplete="one-time-code" required maxLength={6} pattern="[0-9]{6}" placeholder={L('6 位注册邮箱验证码', '6-digit email code')} value={regCode} onChange={e => setRegCode(e.target.value.replace(/\D/g, ''))} />
-                  <button type="button" disabled={sendingRegCode || !email.trim()} onClick={() => void onSendRegCode()}>
-                    {sendingRegCode ? L('发送中…', 'Sending…') : regCodeSent ? L('重发验证码', 'Resend') : L('发送验证码', 'Send code')}
+
+            <form className="np-host-login" onSubmit={onAuthSubmit}>
+              <div className="np-host-auth-tabs" role="tablist" aria-label={L('登录或注册', 'Sign in or create account')}>
+                <button
+                  ref={loginTabRef}
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'login'}
+                  tabIndex={authMode === 'login' ? 0 : -1}
+                  onClick={() => { setAuthMode('login'); setAuthError(null); }}
+                  onKeyDown={onTabKeyDown}
+                >
+                  {L('登录 NoonPing 账号', 'Sign in')}
+                </button>
+                <button
+                  ref={regTabRef}
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'register'}
+                  tabIndex={authMode === 'register' ? 0 : -1}
+                  onClick={() => { setAuthMode('register'); setAuthError(null); }}
+                  onKeyDown={onTabKeyDown}
+                >
+                  {L('没有账号？立即注册', 'Create account')}
+                </button>
+              </div>
+              <p>
+                {authMode === 'register'
+                  ? L('使用在 USIMBox 指定的接收邮箱在此注册后，将自动留在当前页继续认领（不会丢失链接）。', 'Register with the target email selected in USIMBox to stay on this page and continue claiming.')
+                  : L('登录要接收该托管号码的 NoonPing 账号；确认前不会扣费或消耗你的 LPA 码。', 'Sign in to the NoonPing account receiving this eSIM. Nothing is charged until you confirm.')}
+              </p>
+
+              <div className="np-host-field-group">
+                <label htmlFor={`${formId}-email`}>{L('NoonPing 账号邮箱', 'NoonPing email')}</label>
+                <input
+                  id={`${formId}-email`}
+                  type="email"
+                  autoComplete="email"
+                  required
+                  placeholder={L('需与 USIMBox 指定接收邮箱一致', 'Must match the target email in USIMBox')}
+                  value={email}
+                  onChange={e => { setEmail(e.target.value); setRegCodeSent(false); setRegCode(''); }}
+                />
+              </div>
+
+              <div className="np-host-field-group">
+                <label htmlFor={`${formId}-password`}>{L('登录密码', 'Password')}</label>
+                <div className="np-host-password-wrap">
+                  <input
+                    id={`${formId}-password`}
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+                    required
+                    minLength={authMode === 'register' ? 8 : 1}
+                    maxLength={72}
+                    placeholder={authMode === 'register' ? L('设置登录密码（至少 8 位）', 'Create password (at least 8 characters)') : L('输入登录密码', 'Enter password')}
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="np-host-pw-toggle"
+                    aria-label={showPassword ? L('隐藏密码', 'Hide password') : L('显示密码', 'Show password')}
+                    aria-pressed={showPassword}
+                    onClick={() => setShowPassword(v => !v)}
+                  >
+                    {showPassword ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
                   </button>
                 </div>
-              </>
-            )}
-            {turnstileSiteKey ? <div ref={turnstileHostRef} /> : null}
-            {authError ? <div role="alert">{authError}</div> : null}
-            <button type="submit" disabled={signingIn || (!!turnstileSiteKey && !turnstileToken) || (authMode === 'register' && regEmailRequired && regCode.length !== 6)}>
-              {signingIn
-                ? (authMode === 'register' ? L('正在注册…', 'Creating account…') : L('正在登录…', 'Signing in…'))
-                : (authMode === 'register' ? L('注册并继续认领', 'Create account & continue') : L('登录并继续', 'Sign in to continue'))}
-            </button>
-            {authMode === 'login' && (
-              <button type="button" className="np-host-login-link" onClick={() => { setAuthMode('register'); setAuthError(null); }}>
-                {L('第一次用 NoonPing？点此 10 秒免费注册同邮箱账号 →', 'New to NoonPing? Create an account with this email →')}
+              </div>
+
+              {authMode === 'register' && regEmailRequired && (
+                <div className="np-host-field-group">
+                  <label htmlFor={`${formId}-code`}>{L('6 位注册邮箱验证码', '6-digit email code')}</label>
+                  <div className="np-host-voucher-row">
+                    <input
+                      id={`${formId}-code`}
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      required
+                      maxLength={6}
+                      pattern="[0-9]{6}"
+                      placeholder={L('输入 6 位验证码', '6-digit code')}
+                      value={regCode}
+                      onChange={e => setRegCode(e.target.value.replace(/\D/g, ''))}
+                    />
+                    <button type="button" disabled={sendingRegCode || !email.trim()} onClick={() => void onSendRegCode()}>
+                      {sendingRegCode ? L('发送中…', 'Sending…') : regCodeSent ? L('重发验证码', 'Resend') : L('发送验证码', 'Send code')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {turnstileSiteKey ? <div ref={turnstileHostRef} /> : null}
+              {authError ? <div role="alert">{authError}</div> : null}
+
+              <button type="submit" disabled={signingIn || (!!turnstileSiteKey && !turnstileToken) || (authMode === 'register' && regEmailRequired && regCode.length !== 6)}>
+                {signingIn
+                  ? (authMode === 'register' ? L('正在注册…', 'Creating account…') : L('正在登录…', 'Signing in…'))
+                  : (authMode === 'register' ? L('注册并继续认领', 'Create account & continue') : L('登录并继续', 'Sign in to continue'))}
               </button>
-            )}
-          </form>
+
+              {authMode === 'login' && (
+                <button type="button" className="np-host-login-link" onClick={() => { setAuthMode('register'); setAuthError(null); }}>
+                  {L('第一次用 NoonPing？点此 10 秒免费注册同邮箱账号 →', 'New to NoonPing? Create an account with this email →')}
+                </button>
+              )}
+            </form>
+          </section>
         ) : (
-          <>
+          <div className="np-host-signed-in">
+            <div className="np-host-page-bar">
+              <div>
+                <div className="np-host-kicker">NoonPing × USIMBox</div>
+                <h1 className="np-host-title">{L('USIMBox 云托管', 'USIMBox Cloud Hosting')}</h1>
+              </div>
+              {!link && (
+                <a
+                  href="https://usimbox.com/account"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="np-btn np-btn-ghost np-btn-sm"
+                >
+                  {L('去 USIMBox 发起新托管 ↗', 'Start new hosting in USIMBox ↗')}
+                </a>
+              )}
+            </div>
             {expired ? <div className="np-host"><p role="alert">{L('托管凭证已过期或无效，请从 USIMBox 重新发起。仍可在下方管理已有托管。', 'The hosting credential expired or is invalid. Start again from USIMBox. You can still manage existing hosting below.')}</p></div> : null}
-            {!link && !expired ? <div className="np-host"><p role="status">{L('没有新的托管凭证。你可以在下方查看、续费或退托管已有号码；新增托管请从 USIMBox 订单页发起。', 'No new hosting credential. You can review, renew, or release existing hosting below. Start new hosting from your USIMBox order page.')}</p></div> : null}
             <HostingPanel
               user={user} api={api} L={L} usd={usd} link={link} finish={finish}
+              hideAccountHeader
               onChange={() => { void refreshUser(); }}
               openLine={claim => claim.teamId
-                ? <a href={`/team?teamId=${encodeURIComponent(claim.teamId)}`}>{L('前往团队号池分配', 'Open Team Pool')}</a>
+                ? <a href={`/team?teamId=${encodeURIComponent(claim.teamId)}`}>{L('前往团队号池', 'Open Team Pool')}</a>
                 : claim.leaseId
-                  ? <a href="/get">{L('打开 NoonPing App 使用', 'Open NoonPing App')}</a>
+                  ? <a href={`/app/inbox?leaseId=${encodeURIComponent(claim.leaseId)}`}>{L('打开收件箱', 'Open Inbox')}</a>
                   : null}
             />
-          </>
+          </div>
         )}
-      </section>
-    </main>
+      </main>
+    </div>
   );
 }

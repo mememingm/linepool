@@ -166,7 +166,7 @@ function BatchImportFlow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, teamId, batchLink.batchToken]);
 
-  async function confirm() {
+  async function confirmBatch() {
     if (busy || !preview || !agreedTerms || !agreedPartial) return;
     setBusy('confirm');
     setError('');
@@ -300,7 +300,7 @@ function BatchImportFlow({
                 )}</span>
               </label>
               <div className="np-team-row">
-                <button type="button" disabled={!agreedTerms || !agreedPartial || !!busy} onClick={() => void confirm()}>
+                <button type="button" disabled={!agreedTerms || !agreedPartial || !!busy} onClick={() => void confirmBatch()}>
                   {busy === 'confirm' ? L('正在提交批量入云…', 'Submitting batch…') : L(`确认批量入云（${preview.eligibleCount} 张）`, `Confirm batch import (${preview.eligibleCount})`)}
                 </button>
                 <button type="button" className="np-host-secondary" disabled={!!busy} onClick={() => onDone(undefined, false)}>
@@ -348,6 +348,25 @@ export function TeamConsole({
   const [renewTarget, setRenewTarget] = useState<ClaimView | null>(null);
   const [renewMms, setRenewMms] = useState(false);
   const [renewVoice, setRenewVoice] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    body: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => void;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!confirmDialog && !renewTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        if (confirmDialog) setConfirmDialog(null);
+        else if (renewTarget) setRenewTarget(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [confirmDialog, renewTarget, busy]);
 
   // Reassign A -> B modal
   const [reassignItem, setReassignItem] = useState<OfficialTeamNumber | null>(null);
@@ -723,19 +742,23 @@ export function TeamConsole({
               disabled={!!busy}
               onClick={() => {
                 const freezing = activeTeam.status === 'ACTIVE';
-                const ok = window.confirm(
-                  freezing
-                    ? L('冻结团队将立即踢出所有员工会话、暂停群发与待发消息、关闭 AI 自动跟进并触发 SIP 吊销，但不会删除已付托管周期。确认冻结？', 'Freezing immediately kicks all employee sessions, pauses batch jobs, fails pending outbound, disables autopilot, and triggers SIP revocation without deleting paid claims. Continue?')
-                    : L('确认解冻该团队并恢复员工登录与通信？', 'Unfreeze this team and restore employee access?'),
-                );
-                if (!ok) return;
-                void runAction('freeze', async () => {
-                  if (freezing) {
-                    await api.freezeOfficialTeam(activeTeam.id, 'Owner requested team freeze');
-                    return L('团队已冻结：员工会话已踢出，外发/群发/AI 已拦截，已付托管周期完整保留。', 'Team frozen cleanly; paid hosting terms preserved.');
-                  }
-                  await api.unfreezeOfficialTeam(activeTeam.id, 'Owner requested unfreeze');
-                  return L('团队已解冻。', 'Team unfrozen.');
+                setConfirmDialog({
+                  title: freezing ? L('确认紧急冻结团队？', 'Confirm emergency team freeze?') : L('确认解冻该团队？', 'Confirm unfreezing this team?'),
+                  body: freezing
+                    ? L('冻结团队将立即踢出所有员工会话、暂停群发与待发消息、关闭 AI 自动跟进并触发 SIP 吊销，但不会删除已付托管周期。', 'Freezing immediately kicks all employee sessions, pauses batch jobs, fails pending outbound, disables autopilot, and triggers SIP revocation without deleting paid claims.')
+                    : L('解冻后将恢复员工登录与正常通信权限。', 'Unfreezing restores employee sign-in and normal messaging access.'),
+                  confirmLabel: freezing ? L('确认冻结团队', 'Freeze Team') : L('确认解冻团队', 'Unfreeze Team'),
+                  danger: freezing,
+                  onConfirm: () => {
+                    void runAction('freeze', async () => {
+                      if (freezing) {
+                        await api.freezeOfficialTeam(activeTeam.id, 'Owner requested team freeze');
+                        return L('团队已冻结：员工会话已踢出，外发/群发/AI 已拦截，已付托管周期完整保留。', 'Team frozen cleanly; paid hosting terms preserved.');
+                      }
+                      await api.unfreezeOfficialTeam(activeTeam.id, 'Owner requested unfreeze');
+                      return L('团队已解冻。', 'Team unfrozen.');
+                    });
+                  },
                 });
               }}
             >
@@ -1029,10 +1052,17 @@ export function TeamConsole({
                                     className="np-host-secondary np-host-btn-sm np-team-danger"
                                     disabled={!!busy}
                                     onClick={() => {
-                                      if (!window.confirm(L('确认退托管？将立即终止当前员工租约、撤销交接授权、吊销 SIP 并释放云槽。', 'Release hosting? This terminates any active employee lease, revokes handover grants, revokes SIP, and frees the slot.'))) return;
-                                      void runAction(`release-${c.id}`, async () => {
-                                        await api.usimboxClaimRelease(c.id);
-                                        return L('已发起退托管释放流程。', 'Release requested.');
+                                      setConfirmDialog({
+                                        title: L('确认退托管？', 'Confirm releasing hosting?'),
+                                        body: L('将立即终止当前员工租约、撤销交接授权、吊销 SIP 并释放云槽。释放后原激活码无法复用，需原购买账号在 USIMBox 换发。', 'This immediately terminates any active employee lease, revokes handover grants, revokes SIP, and frees the cloud slot. The original buyer must reissue in USIMBox before reuse.'),
+                                        confirmLabel: L('确认退托管', 'Release Hosting'),
+                                        danger: true,
+                                        onConfirm: () => {
+                                          void runAction(`release-${c.id}`, async () => {
+                                            await api.usimboxClaimRelease(c.id);
+                                            return L('已发起退托管释放流程。', 'Release requested.');
+                                          });
+                                        },
                                       });
                                     }}
                                   >
@@ -1644,6 +1674,38 @@ export function TeamConsole({
           </div>
         );
       })()}
+      {/* MODAL: Accessible Action Confirmation */}
+      {confirmDialog && (
+        <div
+          className="np-team-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="np-team-confirm-title"
+          onClick={e => { if (e.target === e.currentTarget && !busy) setConfirmDialog(null); }}
+        >
+          <div className="np-team-modal">
+            <h3 id="np-team-confirm-title">{confirmDialog.title}</h3>
+            <p className="np-host-note">{confirmDialog.body}</p>
+            <div className="np-team-row">
+              <button
+                type="button"
+                className={confirmDialog.danger ? 'np-team-danger' : undefined}
+                disabled={!!busy}
+                onClick={() => {
+                  const action = confirmDialog.onConfirm;
+                  setConfirmDialog(null);
+                  action();
+                }}
+              >
+                {confirmDialog.confirmLabel}
+              </button>
+              <button type="button" className="np-host-secondary" disabled={!!busy} onClick={() => setConfirmDialog(null)}>
+                {L('取消', 'Cancel')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

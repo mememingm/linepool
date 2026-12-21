@@ -1,9 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { OwnlineSite } from '@linepool/contracts/ownline';
 import { api, errorText } from './api';
-import { BRAND, faviconUrl } from './brand';
+import { BRAND, IS_DUPLEX, faviconUrl } from './brand';
 import { setAnalyticsSite } from './analytics';
 import { L } from './i18n';
+import { NoonPingErrorScreen, NoonPingLoading } from './public/NoonPingLoading';
 import './ownline.css';
 
 type ActiveSite = Extract<OwnlineSite, { kind: 'OFFICIAL' | 'SHOP' }>;
@@ -85,11 +86,23 @@ export function SiteGate({ children }: { children: ReactNode }) {
     target.hash = window.location.hash;
     window.location.replace(target.href);
   }, [state.site]);
-  if (state.error) return <div className="ol-app"><main className="ol-main ol-narrow" style={{ paddingTop: 96, textAlign: 'center' }}>
-    <h1>{L('暂时无法打开', 'Unable to open this page')}</h1><p role="alert" className="ol-muted" style={{ marginTop: 12 }}>{errorText(state.error)}</p>
-    <button type="button" className="ol-btn ol-btn-ghost" style={{ marginTop: 20 }} onClick={() => setAttempt(value => value + 1)}>{L('重试', 'Retry')}</button>
-  </main></div>;
-  if (!state.site || state.site.kind === 'REDIRECT') return <div className="ol-app"><div className="ol-loading" role="status"><span className="ol-spinner" />{L('正在加载', 'Loading')}</div></div>;
+  if (state.error) {
+    if (IS_DUPLEX) {
+      return <NoonPingErrorScreen
+        title={L('暂时无法连接 NoonPing', 'Unable to reach NoonPing')}
+        message={errorText(state.error)}
+        onRetry={() => setAttempt(value => value + 1)}
+      />;
+    }
+    return <div className="ol-app"><main className="ol-main ol-narrow" style={{ paddingTop: 96, textAlign: 'center' }}>
+      <h1>{L('暂时无法打开', 'Unable to open this page')}</h1><p role="alert" className="ol-muted" style={{ marginTop: 12 }}>{errorText(state.error)}</p>
+      <button type="button" className="ol-btn ol-btn-ghost" style={{ marginTop: 20 }} onClick={() => setAttempt(value => value + 1)}>{L('重试', 'Retry')}</button>
+    </main></div>;
+  }
+  if (!state.site || state.site.kind === 'REDIRECT') {
+    if (IS_DUPLEX) return <NoonPingLoading />;
+    return <div className="ol-app"><div className="ol-loading" role="status"><span className="ol-spinner" />{L('正在加载', 'Loading')}</div></div>;
+  }
   if (state.site.kind === 'UNKNOWN') return <SiteNotFound />;
   return <SiteProvider site={state.site}>{children}</SiteProvider>;
 }

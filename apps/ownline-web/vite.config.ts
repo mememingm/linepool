@@ -41,7 +41,8 @@ const NOONPING_DESC = '面向出海个人与跨境企业团队的美区云端工
 const NOONPING_HEAD_TAGS = [
   `<title>${NOONPING_TITLE}</title>`,
   `<meta name="description" content="${NOONPING_DESC}">`,
-  '<meta name="theme-color" content="#060913">',
+  '<meta name="theme-color" content="#F4EFE6">',
+  '<style>html{scrollbar-gutter:stable}html,body{background:#F4EFE6;color:#262326;color-scheme:light!important;margin:0}</style>',
   `<link rel="canonical" href="${NOONPING_ORIGIN}/">`,
   '<link rel="icon" type="image/svg+xml" href="/noonping-favicon.svg">',
   '<meta property="og:type" content="website">',
