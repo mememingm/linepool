@@ -361,6 +361,7 @@ const schema = z.object({
   USIMBOX_HOSTING_VOICE_PRICE_POINTS: z.coerce.number().int().positive().max(2147483647).optional(),
   USIMBOX_HOSTING_HOLD_DAYS: z.coerce.number().int().min(0).max(365).optional(),
   USIMBOX_HOSTING_CONNECTION_ID: z.union([z.literal(''), z.string().trim().uuid()]).optional(),
+  USIMBOX_HOSTING_PREPAY_ENABLED: z.enum(['true', 'false']).default('false').transform(v => v === 'true'),
   // Optional display/validation configuration only; it never enables a payment provider.
   RECHARGE_RULES: z.string().optional().transform((value, context) => {
     if (!value?.trim()) return null;

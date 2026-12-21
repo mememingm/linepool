@@ -56,6 +56,8 @@ const preview = z.object({
   expiresAt: positiveExpiry,
   nativePlanExpiresAt: positiveExpiry,
   ownerEmailMasked: z.string().min(1).max(320),
+  prepaidBaseCents: z.number().int().nonnegative().max(100000).optional().default(0),
+  prepayRefId: z.string().trim().min(1).max(96).nullish(),
   ...nativeCapabilityFields,
 });
 
@@ -67,6 +69,8 @@ const redeemed = z.object({
   lpaCode: z.string().trim().min(10).max(4000),
   nativePlanExpiresAt: positiveExpiry,
   iccid: preview.shape.iccid,
+  prepaidBaseCents: z.number().int().nonnegative().max(100000).optional().default(0),
+  prepayRefId: z.string().trim().min(1).max(96).nullish(),
   ...nativeCapabilityFields,
 });
 
@@ -322,8 +326,11 @@ export class UsimboxBridge {
     return snap.nativePlanExpiresAt;
   }
 
-  async finish(row: Attempt, consumed: boolean) {
-    if (consumed) await this.request('released', identity(row), z.object({ released: z.literal(true) }));
-    else await this.request('unlock', { ...identity(row), lpaConsumed: false }, z.object({ unlocked: z.literal(true) }));
+  async finish(row: Attempt, consumed: boolean, hostingFailed = false) {
+    if (consumed) {
+      await this.request('released', { ...identity(row), hostingFailed }, z.object({ released: z.literal(true) }));
+    } else {
+      await this.request('unlock', { ...identity(row), lpaConsumed: false, hostingFailed: true }, z.object({ unlocked: z.literal(true) }));
+    }
   }
 }

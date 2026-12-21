@@ -184,6 +184,11 @@ export type HostingClaimRow = {
   voucher_redemption_id?: string | null;
   voucher_discount_points?: number;
   net_paid_points?: number | null;
+  // Write-stage telemetry & USIMBox first-month cash prepay
+  pc_write_stage?: 'QUEUED' | 'WRITING' | 'ACTIVATING' | 'DELIVERED' | 'FAILED' | 'RELEASED' | null;
+  pc_stage_updated_at?: Date | null;
+  usimbox_prepaid_points?: number;
+  usimbox_prepay_ref?: string | null;
   // Joined from phone_numbers / teams
   pc_mms_supported?: boolean | null;
   pc_voice_supported?: boolean | null;
@@ -265,6 +270,13 @@ export type UsimboxClaimView = {
   // Phase 3 service voucher discount accounting
   voucherDiscountPoints: number;
   netPaidPoints: number | null;
+  // Live write-card progress telemetry & USIMBox cash prepay
+  pcOrderId: string | null;
+  pcWriteStage: 'QUEUED' | 'WRITING' | 'ACTIVATING' | 'DELIVERED' | 'FAILED' | 'RELEASED' | null;
+  pcStageUpdatedAt: string | null;
+  submitStartedAt: string | null;
+  usimboxPrepaidPoints: number;
+  usimboxPrepayRef: string | null;
 };
 
 export type UsimboxClaimPreview = {
@@ -274,6 +286,8 @@ export type UsimboxClaimPreview = {
   basePricePoints: number;
   voucherCode: string | null;
   voucherDiscountPoints: number;
+  usimboxPrepaidPoints: number;
+  usimboxPrepayRef: string | null;
   netPricePoints: number;
   ownerEmailMasked: string;
   claimMode: HostingClaimMode;
@@ -558,6 +572,12 @@ function toView(row: ClaimRow, pricing: HostingPricing): UsimboxClaimView {
     batchId: row.batch_id ?? null,
     voucherDiscountPoints: row.voucher_discount_points ?? 0,
     netPaidPoints: row.net_paid_points ?? null,
+    pcOrderId: row.pc_order_id ?? null,
+    pcWriteStage: row.pc_write_stage ?? null,
+    pcStageUpdatedAt: row.pc_stage_updated_at?.toISOString() ?? null,
+    submitStartedAt: row.submit_started_at?.toISOString() ?? null,
+    usimboxPrepaidPoints: row.usimbox_prepaid_points ?? 0,
+    usimboxPrepayRef: row.usimbox_prepay_ref ?? null,
   };
 }
 
@@ -847,9 +867,29 @@ export class DuplexUsimboxHostingService {
     }
     const snap = normalizeNativeSnapshot(payload);
     requireInitialNativeTerm(payload.nativePlanExpiresAt);
+    const prepaidRaw = payload.prepaidBaseCents ?? 0;
+    let usimboxPrepaidPoints = 0;
+    let usimboxPrepayRef: string | null = null;
+    if (prepaidRaw > 0) {
+      if (!this.environment.values.USIMBOX_HOSTING_PREPAY_ENABLED) {
+        throw new ApiFailure(409, 'HOSTING_PREPAY_DISABLED', '当前暂未启用 USIMBox 首月代付结算，请返回 USIMBox 取消代付后重试');
+      }
+      if (prepaidRaw !== basePricePoints) {
+        throw new ApiFailure(409, 'HOSTING_PREPAY_PRICE_MISMATCH', 'USIMBox 代付金额与当前托管报价不一致，请返回 USIMBox 取消并退回余额后重试');
+      }
+      if (body.voucherCode) {
+        throw new ApiFailure(409, 'PREPAY_VOUCHER_EXCLUSIVE', 'USIMBox 代付首月与服务抵扣券不可叠加使用');
+      }
+      const refId = payload.prepayRefId?.trim() ?? '';
+      if (!refId) {
+        throw new ApiFailure(502, 'USIMBOX_PREPAY_REF_MISSING', 'USIMBox 代付凭证缺失，请返回重试');
+      }
+      usimboxPrepaidPoints = prepaidRaw;
+      usimboxPrepayRef = refId;
+    }
     let voucherCode: string | null = null;
     let voucherDiscountPoints = 0;
-    let netPricePoints = basePricePoints;
+    let netPricePoints = basePricePoints - usimboxPrepaidPoints;
     if (body.voucherCode) {
       if (!this.vouchers) throw new ApiFailure(503, 'VOUCHER_UNAVAILABLE', '服务抵扣券暂不可用');
       const vq = await this.vouchers.validateForUser(userId, body.voucherCode, 'HOSTING_BASE', basePricePoints, signals);
@@ -870,7 +910,7 @@ export class DuplexUsimboxHostingService {
     [userId, sha256Hex(body.token), owner.hash, new Date(payload.expiresAt)]);
     return {
       verificationId: proof!.id, pricePoints: netPricePoints, basePricePoints,
-      voucherCode, voucherDiscountPoints, netPricePoints,
+      voucherCode, voucherDiscountPoints, usimboxPrepaidPoints, usimboxPrepayRef, netPricePoints,
       ownerEmailMasked: payload.ownerEmailMasked,
       claimMode: payload.claimMode,
       teamId: team?.id ?? null,
@@ -897,7 +937,7 @@ export class DuplexUsimboxHostingService {
     const { rows: [prior] } = await this.db.query<ClaimRow>(
       `${CLAIM_SELECT} WHERE c.claim_token_hash=$1 AND c.user_id=$2`, [tokenHash, userId]);
     if (prior) return toView(prior, this.pricing);
-    const basePrice = this.quote(body.voucherCode ? undefined : body.pricePoints);
+    const basePrice = this.quote();
     const owner = await this.owner(userId);
     const payload = await this.bridge.preview(body.token, owner.hash);
     if (payload.claimMode === 'THIRD_PARTY_DELEGATED' && body.acknowledgedDelegationTerms !== true) {
@@ -905,6 +945,29 @@ export class DuplexUsimboxHostingService {
     }
     if (payload.claimMode === 'OFFICIAL_TEAM' && !payload.teamId) {
       throw new ApiFailure(400, 'TEAM_ID_REQUIRED', '官方团队托管必须绑定团队 ID');
+    }
+    const prepaidRaw = payload.prepaidBaseCents ?? 0;
+    let usimboxPrepaidPoints = 0;
+    let usimboxPrepayRef: string | null = null;
+    if (prepaidRaw > 0) {
+      if (!this.environment.values.USIMBOX_HOSTING_PREPAY_ENABLED) {
+        throw new ApiFailure(409, 'HOSTING_PREPAY_DISABLED', '当前暂未启用 USIMBox 首月代付结算，请返回 USIMBox 取消代付后重试');
+      }
+      if (prepaidRaw !== basePrice) {
+        throw new ApiFailure(409, 'HOSTING_PREPAY_PRICE_MISMATCH', 'USIMBox 代付金额与当前托管报价不一致，请返回 USIMBox 取消并退回余额后重试');
+      }
+      if (body.voucherCode) {
+        throw new ApiFailure(409, 'PREPAY_VOUCHER_EXCLUSIVE', 'USIMBox 代付首月与服务抵扣券不可叠加使用');
+      }
+      const refId = payload.prepayRefId?.trim() ?? '';
+      if (!refId) {
+        throw new ApiFailure(502, 'USIMBOX_PREPAY_REF_MISSING', 'USIMBox 代付凭证缺失，请返回重试');
+      }
+      usimboxPrepaidPoints = prepaidRaw;
+      usimboxPrepayRef = refId;
+    }
+    if (!body.voucherCode && body.pricePoints !== basePrice - usimboxPrepaidPoints) {
+      throw new ApiFailure(409, 'HOSTING_PRICE_CHANGED', '报价已更新，请刷新后重新确认');
     }
     const snap = normalizeNativeSnapshot(payload);
     requireInitialNativeTerm(payload.nativePlanExpiresAt);
@@ -935,7 +998,7 @@ export class DuplexUsimboxHostingService {
       const id = randomUUID();
       let voucherRedemptionId: string | null = null;
       let voucherDiscountPoints = 0;
-      let netPaidPoints = basePrice;
+      let netPaidPoints = basePrice - usimboxPrepaidPoints;
       if (body.voucherCode) {
         if (!this.vouchers) throw new ApiFailure(503, 'VOUCHER_UNAVAILABLE', '服务抵扣券暂不可用');
         const reserved = await this.vouchers.reserveInTx(client, {
@@ -962,10 +1025,10 @@ export class DuplexUsimboxHostingService {
         native_data_source,native_mms_status,native_mms_reason,native_voice_status,native_voice_reason,
         native_sync_version,native_observed_at,native_valid_until,
         claim_mode,owner_email_masked,delegation_notice_hours,delegation_acknowledged_at,team_id,
-        voucher_redemption_id,voucher_discount_points,net_paid_points)
+        voucher_redemption_id,voucher_discount_points,net_paid_points,usimbox_prepaid_points,usimbox_prepay_ref)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'SEND',30,'CONFIRMING',$11,$12,$13,
                $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-               $27,$28,$29,$30,$31,$32,$33,$34)
+               $27,$28,$29,$30,$31,$32,$33,$34,$35,$36)
         ON CONFLICT DO NOTHING RETURNING *`, [
         id, `NP-${id}`, payload.usimboxOrderId, userId, conn.shopId,
         conn.connectionId, tokenHash, payload.nonce, payload.iccid ?? null, payload.planLabel ?? null, current.hash,
@@ -974,7 +1037,7 @@ export class DuplexUsimboxHostingService {
         snap.dataSource, snap.nativeMmsStatus, snap.nativeMmsReason, snap.nativeVoiceStatus, snap.nativeVoiceReason,
         snap.version, new Date(snap.observedAt), new Date(snap.validUntil),
         payload.claimMode, payload.ownerEmailMasked, payload.delegationNoticeHours, delegatedAckAt, teamId,
-        voucherRedemptionId, voucherDiscountPoints, netPaidPoints,
+        voucherRedemptionId, voucherDiscountPoints, netPaidPoints, usimboxPrepaidPoints, usimboxPrepayRef,
       ]);
       if (!created) throw new ApiFailure(409, 'HOSTING_IN_PROGRESS', '线路已在托管或核对中');
       if (netPaidPoints > 0) {
@@ -1057,11 +1120,19 @@ export class DuplexUsimboxHostingService {
       nativeVoiceReason?: string | null;
       observedAt?: number;
       validUntil?: number;
+      prepaidBaseCents?: number;
+      prepayRefId?: string | null;
     },
     access: string | null,
   ) {
     if (redeemed.nativePlanExpiresAt < Date.now() + MIN_INITIAL_NATIVE_TERM_MS || (row.iccid && row.iccid !== redeemed.iccid)) {
       return this.failWrite(row, false, 'USIMBOX_LINE_CHANGED');
+    }
+    const expectedPrepaid = row.usimbox_prepaid_points ?? 0;
+    const actualPrepaid = redeemed.prepaidBaseCents ?? 0;
+    const actualPrepayRef = redeemed.prepayRefId?.trim() ?? '';
+    if (actualPrepaid !== expectedPrepaid || (expectedPrepaid > 0 && (!actualPrepayRef || actualPrepayRef !== row.usimbox_prepay_ref))) {
+      return this.failWrite(row, false, 'USIMBOX_PREPAY_MISMATCH');
     }
     const snap = normalizeNativeSnapshot(redeemed);
     // Persist the point of no return before sending LPA. A transport timeout cannot prove non-consumption.
@@ -1081,12 +1152,62 @@ export class DuplexUsimboxHostingService {
     if (!started.rowCount) return;
     let orderId: string;
     if (access) {
-      const response = await this.pcHttp.portWriteSubmit(access, {
-        lpaCode: redeemed.lpaCode, iccid: redeemed.iccid ?? undefined, externalOrderId: row.usimbox_order_id,
-      }, `usimbox-${row.id}`);
-      orderId = pcWriteOrderSchema.parse(response).orderId;
+      try {
+        const response = await this.pcHttp.portWriteSubmit(access, {
+          lpaCode: redeemed.lpaCode, iccid: redeemed.iccid ?? undefined, externalOrderId: row.usimbox_order_id,
+        }, `usimbox-${row.id}`);
+        orderId = pcWriteOrderSchema.parse(response).orderId;
+      } catch (error) {
+        if (error instanceof PcHttpFailure) {
+          if (error.status === 401) {
+            await this.db.query(
+              'UPDATE upstream_accounts SET access_expires_at = LEAST(access_expires_at, now()) WHERE id = $1',
+              [row.connection_id],
+            );
+            await this.db.query(
+              `UPDATE duplex_usimbox_hosting_claims
+                  SET submit_started_at = NULL, next_check_at = now() + interval '5 seconds', updated_at = now()
+                WHERE id = $1 AND status = 'CONFIRMING'`,
+              [row.id],
+            );
+            return;
+          }
+          if (error.status === 429) {
+            const delaySec = Math.min(Math.max(error.retryAfterSeconds ?? 10, 5), 120);
+            await this.db.query(
+              `UPDATE duplex_usimbox_hosting_claims
+                  SET submit_started_at = NULL, next_check_at = now() + make_interval(secs => $2), updated_at = now()
+                WHERE id = $1 AND status = 'CONFIRMING'`,
+              [row.id, delaySec],
+            );
+            return;
+          }
+          if (error.outcome === 'REJECTED' && error.status !== undefined && [400, 403, 409, 422].includes(error.status)) {
+            await this.failWrite(row, false, error.reason || 'PC_WRITE_REJECTED', true);
+            return;
+          }
+        }
+        console.error('USIMBox portWriteSubmit outcome uncertain; requires reconciliation', {
+          claimId: row.id,
+          usimboxOrderId: row.usimbox_order_id,
+          usimboxPrepaidPoints: row.usimbox_prepaid_points ?? 0,
+          usimboxPrepayRef: row.usimbox_prepay_ref ?? null,
+        });
+        throw error;
+      }
     } else orderId = `MOCK-PW-${row.id}`;
-    await this.rememberOrder(row.id, orderId);
+    try {
+      await this.rememberOrder(row.id, orderId);
+    } catch (error) {
+      console.error('USIMBox rememberOrder failed after portWriteSubmit; requires reconciliation', {
+        claimId: row.id,
+        pcOrderId: orderId,
+        usimboxOrderId: row.usimbox_order_id,
+        usimboxPrepaidPoints: row.usimbox_prepaid_points ?? 0,
+        usimboxPrepayRef: row.usimbox_prepay_ref ?? null,
+      });
+      throw error;
+    }
   }
 
   private async submit(row: ClaimRow) {
@@ -1165,8 +1286,9 @@ export class DuplexUsimboxHostingService {
 
   private async rememberOrder(id: string, orderId: string, actor?: string, reason?: string) {
     await this.db.transaction(async client => {
-      const saved = await client.query(`UPDATE duplex_usimbox_hosting_claims SET status='WRITING',pc_order_id=$2,
-        updated_at=now(),next_check_at=now(),failure_code=NULL,failure_message=NULL
+      const saved = await client.query(`UPDATE duplex_usimbox_hosting_claims
+        SET status='WRITING',pc_order_id=$2,pc_write_stage='QUEUED',pc_stage_updated_at=now(),
+            updated_at=now(),next_check_at=now()+interval '3 seconds',failure_code=NULL,failure_message=NULL
         WHERE id=$1 AND status='CONFIRMING' AND submit_started_at IS NOT NULL`, [id, orderId]);
       if (!saved.rowCount) throw new ApiFailure(409, 'HOSTING_STATE_CHANGED', '托管状态已更新');
       await recordTransition(client, id, 'CONFIRMING', 'WRITING', actor, reason);
@@ -1192,10 +1314,21 @@ export class DuplexUsimboxHostingService {
     return toView(row, this.pricing);
   }
 
-  /** User-triggered live status pull from USIMBox so stale or UNKNOWN snapshots can recover on demand. */
+  /** User-triggered live status pull: polls PinClode for WRITING claims (3s cooldown) or USIMBox for DELIVERED claims. */
   async refreshClaimForUser(userId: string, claimId: string): Promise<UsimboxClaimView> {
     this.assertEnabled();
     const row = await this.owned(userId, claimId);
+    if (row.status === 'WRITING' && row.pc_order_id) {
+      const lastStageMs = row.pc_stage_updated_at?.getTime() ?? 0;
+      if (Date.now() - lastStageMs >= 3000) {
+        try {
+          await this.syncAndReturnClaim(row);
+        } catch {
+          console.warn('On-demand PC write status poll deferred', { claimId });
+        }
+      }
+      return toView(await this.owned(userId, claimId), this.pricing);
+    }
     if (row.status === 'DELIVERED') {
       await this.refreshNativeStatus(row);
       return toView(await this.owned(userId, claimId), this.pricing);
@@ -1913,7 +2046,7 @@ export class DuplexUsimboxHostingService {
     }
     if (row.lpa_consumed === null) return;
     if (row.lpa_consumed && !await this.releaseSlot(row)) return;
-    await this.bridge.finish(row, row.lpa_consumed);
+    await this.bridge.finish(row, row.lpa_consumed, row.status === 'FAILED');
     await this.db.transaction(async client => {
       if (row.status === 'FAILED') {
         await client.query(`UPDATE duplex_usimbox_hosting_claims SET unlock_pending=false,updated_at=now() WHERE id=$1 AND status='FAILED'`, [row.id]);
@@ -2030,7 +2163,12 @@ export class DuplexUsimboxHostingService {
             AND (c.paid_until + COALESCE(c.hold_days, 0) * interval '24 hours') <= now())
         )))
       ORDER BY c.next_check_at,c.id LIMIT 50 FOR UPDATE SKIP LOCKED)
-      UPDATE duplex_usimbox_hosting_claims c SET next_check_at=now()+interval '30 seconds'
+      UPDATE duplex_usimbox_hosting_claims c
+      SET next_check_at = CASE
+        WHEN c.status IN ('CONFIRMING','WRITING') AND c.created_at > now() - interval '3 minutes' THEN now() + interval '5 seconds'
+        WHEN c.status IN ('CONFIRMING','WRITING') THEN now() + interval '15 seconds'
+        ELSE now() + interval '30 seconds'
+      END
       FROM due WHERE due.id=c.id RETURNING c.*`);
 
     // Group fresh CONFIRMING batch claims so USIMBox `/batch-redeem` processes them together while preserving per-card isolation.
@@ -2108,10 +2246,30 @@ export class DuplexUsimboxHostingService {
   /** Atomically materializes the user's private hosted number + lease with strict ownership and constraint guards. */
   private async applyPcWriteState(row: ClaimRow, state: z.infer<typeof pcWriteOrderSchema>) {
     if (state.status === 'FAILED') {
+      await this.db.query(
+        `UPDATE duplex_usimbox_hosting_claims SET pc_write_stage='FAILED', pc_stage_updated_at=now(), updated_at=now()
+         WHERE id=$1 AND status='WRITING'`,
+        [row.id],
+      );
       if (state.lpaConsumed === undefined || state.lpaConsumed === null) return;
       return this.failWrite(row, state.lpaConsumed, 'PC_WRITE_FAILED');
     }
-    if (state.status !== 'DELIVERED' || !state.numberId || !state.phoneNumber) return;
+    if (state.status !== 'DELIVERED' || !state.numberId || !state.phoneNumber) {
+      if (state.status === 'QUEUED' || state.status === 'WRITING' || state.status === 'ACTIVATING') {
+        await this.db.query(
+          `UPDATE duplex_usimbox_hosting_claims
+           SET pc_write_stage=$2, pc_stage_updated_at=now(), updated_at=now()
+           WHERE id=$1 AND status='WRITING'`,
+          [row.id, state.status],
+        );
+      } else {
+        console.warn('PinClode returned unexpected non-deliverable write state', {
+          claimId: row.id, pcOrderId: row.pc_order_id, status: state.status,
+          hasNumberId: Boolean(state.numberId), hasPhone: Boolean(state.phoneNumber),
+        });
+      }
+      return;
+    }
     if (state.iccid && row.iccid && state.iccid !== row.iccid) throw new ApiFailure(409, 'ICCID_MISMATCH', '卡片信息待核实');
     const normalizedPhone = normalizePhone(state.phoneNumber);
     const parsedExpiryMs = state.expiresAt ? Date.parse(state.expiresAt) : Number.NaN;
@@ -2226,7 +2384,8 @@ export class DuplexUsimboxHostingService {
         await captureHosting(client, locked.id);
       }
       await this.vouchers?.consumeInTx(client, locked.voucher_redemption_id);
-      await client.query(`UPDATE duplex_usimbox_hosting_claims SET status='DELIVERED',pc_external_number_id=$2,
+      await client.query(`UPDATE duplex_usimbox_hosting_claims SET status='DELIVERED',pc_write_stage='DELIVERED',pc_stage_updated_at=now(),
+        pc_external_number_id=$2,
         phone_number=$3,iccid=COALESCE($4,iccid),number_id=$5,lease_id=$6,lpa_consumed=true,delivered_at=$7,
         paid_until=$8,updated_at=now() WHERE id=$1`, [locked.id, externalNumberId, normalizedPhone, validIccid, numberId, deliveredLeaseId, start, paidUntil]);
       await recordTransition(client, locked.id, 'WRITING', 'DELIVERED', null, locked.team_id ? 'DELIVERED_TO_TEAM_POOL' : null, {
@@ -2263,6 +2422,14 @@ export class DuplexUsimboxHostingService {
       );
       if (alreadyRefunded) {
         throw new ApiFailure(409, 'CLAIM_ALREADY_REFUNDED', '该托管记录已完成管理退款，不可重复操作');
+      }
+      // Guard against silently destroying a USIMBox-prepaid line while issuing $0 refund on both platforms.
+      if ((locked.usimbox_prepaid_points ?? 0) > 0 && (locked.net_paid_points ?? 0) === 0) {
+        throw new ApiFailure(
+          409,
+          'USIMBOX_PREPAY_REFUND_ON_USIMBOX',
+          '该记录首月托管费由 USIMBox 现金余额代付（NoonPing 实付 $0.00），请先在 USIMBox 侧核对现金退款后再执行退托管释放',
+        );
       }
 
       if (locked.number_id) {
@@ -2304,8 +2471,8 @@ export class DuplexUsimboxHostingService {
          VALUES($1, 'DUPLEX_HOSTING_ADMIN_REFUND', $2, $3, $4::jsonb, $5::jsonb)`,
         [
           actor, id, input.reason,
-          JSON.stringify({ status: locked.status, voucherDiscountPoints: locked.voucher_discount_points ?? 0 }),
-          JSON.stringify({ refundedPoints, bonusRestoredPoints, voucherVoided: Boolean(voucherVoid) }),
+          JSON.stringify({ status: locked.status, voucherDiscountPoints: locked.voucher_discount_points ?? 0, usimboxPrepaidPoints: locked.usimbox_prepaid_points ?? 0 }),
+          JSON.stringify({ refundedPoints, bonusRestoredPoints, voucherVoided: Boolean(voucherVoid), usimboxPrepaidPoints: locked.usimbox_prepaid_points ?? 0 }),
         ],
       );
       return {
@@ -2314,6 +2481,7 @@ export class DuplexUsimboxHostingService {
           refundedPoints,
           bonusRestoredPoints,
           voidedVoucherDiscountPoints: voucherVoid?.discountPoints ?? locked.voucher_discount_points ?? 0,
+          usimboxPrepaidPoints: locked.usimbox_prepaid_points ?? 0,
         },
         evictedLeaseIds,
       };
@@ -2641,7 +2809,7 @@ export class DuplexUsimboxHostingWorker implements OnModuleInit, OnModuleDestroy
   constructor(private readonly hosting: DuplexUsimboxHostingService) {}
 
   onModuleInit() {
-    this.timer = setInterval(() => { void this.tick(); }, 15_000);
+    this.timer = setInterval(() => { void this.tick(); }, 4_000);
     this.timer.unref();
   }
 
