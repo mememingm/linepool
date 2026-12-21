@@ -5,7 +5,7 @@
 
 ## 1. 线上运行态
 - **品牌 / 域名**：NoonPing · `https://noonping.com/` → `8.218.73.2`（与 OwnLine 同机隔离，`/srv/duplex/`、`SITE_ID=duplex`）
-- **线上版本**：`/srv/duplex/releases/20261221-moebius-ui-v2`（NoonPing Web 莫比乌斯清线重构 v2：含登录态 `/app`、`/claim/usimbox` 扁平 ≤2 层渐进披露重构、去重按钮、单行移动 Tab 与 `/app/points` 莫比乌斯充值面板，桌面/移动登录态截图全验通；后端与库保持 `20261219-hosting-ux-v2` / 迁移 `103` 不变，零 DB 变更；回滚目标 `20261219-hosting-ux-v2`）
+- **线上版本**：`/srv/duplex/releases/20261221-console-transitions`（NoonPing Web 控制台 Tab 滑行胶囊、禁整页交叉叠影、`scrollbar-gutter: stable` 防横跳、三 Tab 保缓存 SWR 防塌陷与充值等高骨架屏，`ba68fde`；后端与库保持 `20261219-hosting-ux-v2` / 迁移 `103` 不变，零 DB 变更；回滚目标 `20261221-moebius-ui-v2`）
 - **服务与库**：`duplex-api`（`127.0.0.1:3060`）+ 单一 `duplex-worker`（`DuplexAutopilotWorker concurrency=6`）；`duplex_sandbox` 已迁移至 `103`（备份 `/srv/duplex/backups/duplex_sandbox-pre-096-20261218.dump`，追加表 `duplex_app` 仅 `INSERT,SELECT`）
 - **能力与外部接入**：自营 5 档 `RECEIVE`→`SEND`→`MMS`→`MMS_VOICE`→`VOICE`（按号能力门控，`/admin/tiers` 调价）；正式 PinClode（`PC_APPLICATION_ID=noonping`，账号 38；SIP `sip.voxtether.com:5061`）；`@noonping_bot` 上线；AI `deepseek-flash`
 - **Android OTA**：`0.7.32 (48)`（`mememingm/noonping-android` `bf0e52a`，含 B2B AI 接管条 + PJSIP 异步 DNS；回滚 `0.7.31 (47)`）
