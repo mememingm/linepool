@@ -205,6 +205,17 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         code: source.body.match(/(?<![0-9])[0-9]{4,8}(?![0-9])/)?.[0] ?? null, occurredAt: source.receivedAt,
         upstreamCreatedAt: source.upstreamCreatedAt, quarantineReason: 'PC_MESSAGE_RESOURCE_UNCONFIRMED' };
       const eventId = `pull-${createHash('sha256').update(`${connectionId}:${source.externalMessageId}`).digest('hex')}`;
+      // If a same-account number was rebound to a newer external_number_id after this message had already been imported,
+      // replay of the old external_number_id at the checkpoint boundary must short-circuit without updating provider_event_receipts
+      // (which would otherwise trip guard_provider_event() or record a false PROVIDER_EVENT_CONFLICT).
+      const { rows: [existingEvent] } = await client.query<{ id: string; status: string }>(
+        `SELECT id,status FROM provider_event_receipts
+          WHERE provider='pingcode' AND event_id=$1 AND upstream_account_id=$2 AND event_kind='INBOUND'`,
+        [eventId, connectionId],
+      );
+      if (existingEvent && (existingEvent.status === 'IMPORTED' || existingEvent.status === 'IGNORED')) {
+        return { id: existingEvent.id, status: existingEvent.status, conflict: null };
+      }
       const recorded = await this.record(client, eventId, normalized, message);
       if (recorded.conflict) return recorded;
       const { rows: [event] } = await client.query<EventRow>('SELECT * FROM provider_event_receipts WHERE id=$1 FOR UPDATE', [recorded.id]);
@@ -235,6 +246,17 @@ export class WebhookInbox implements OnApplicationBootstrap, OnModuleDestroy {
         code: source.body.match(/(?<![0-9])[0-9]{4,8}(?![0-9])/)?.[0] ?? null, occurredAt,
         upstreamCreatedAt: source.upstreamCreatedAt, quarantineReason: 'PC_MESSAGE_TIME_SKEW_EXCEEDED' };
       const eventId = `pull-${createHash('sha256').update(`${connectionId}:${source.externalMessageId}`).digest('hex')}`;
+      // If a same-account number was rebound to a newer external_number_id after this message had already been imported,
+      // replay of the old external_number_id at the checkpoint boundary must short-circuit without updating provider_event_receipts
+      // (which would otherwise trip guard_provider_event() or record a false PROVIDER_EVENT_CONFLICT).
+      const { rows: [existingEvent] } = await client.query<{ id: string; status: string }>(
+        `SELECT id,status FROM provider_event_receipts
+          WHERE provider='pingcode' AND event_id=$1 AND upstream_account_id=$2 AND event_kind='INBOUND'`,
+        [eventId, connectionId],
+      );
+      if (existingEvent && (existingEvent.status === 'IMPORTED' || existingEvent.status === 'IGNORED')) {
+        return { id: existingEvent.id, status: existingEvent.status, conflict: null };
+      }
       const recorded = await this.record(client, eventId, normalized, message);
       if (recorded.conflict) return recorded;
       const { rows: [event] } = await client.query<EventRow>('SELECT * FROM provider_event_receipts WHERE id=$1 FOR UPDATE', [recorded.id]);
