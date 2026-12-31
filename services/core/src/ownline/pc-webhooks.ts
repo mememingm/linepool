@@ -47,6 +47,59 @@ type AppWebhookStatus = { lastEventAt: Date | null; lastTestAt: Date | null; las
 @Injectable()
 export class OwnlinePcWebhooks {
   private readonly appStatus: AppWebhookStatus = { lastEventAt: null, lastTestAt: null, lastRejectedAt: null, lastRejectedReason: null, lastUnmatchedAt: null };
+  private unmatchedLogWindowStartedAt = 0;
+  private unmatchedSuppressedCount = 0;
+  private readonly unmatchedSubjects = new Map<string, number>();
+  private readonly unmatchedSubjectCache = new Map<string, number>();
+  private static readonly UNMATCHED_LOG_INTERVAL_MS = 5 * 60_000;
+  private static readonly UNMATCHED_SUBJECT_CACHE_TTL_MS = 60_000;
+  private static readonly UNMATCHED_SUBJECT_CACHE_MAX = 500;
+
+  private isCachedUnmatchedSubject(subject: string): boolean {
+    const expiresAt = this.unmatchedSubjectCache.get(subject);
+    if (expiresAt === undefined) return false;
+    if (expiresAt <= Date.now()) {
+      this.unmatchedSubjectCache.delete(subject);
+      return false;
+    }
+    return true;
+  }
+
+  private rememberUnmatchedSubject(subject: string) {
+    const now = Date.now();
+    if (this.unmatchedSubjectCache.size >= OwnlinePcWebhooks.UNMATCHED_SUBJECT_CACHE_MAX) {
+      for (const [k, exp] of this.unmatchedSubjectCache) {
+        if (exp <= now) this.unmatchedSubjectCache.delete(k);
+      }
+      if (this.unmatchedSubjectCache.size >= OwnlinePcWebhooks.UNMATCHED_SUBJECT_CACHE_MAX) {
+        const oldest = this.unmatchedSubjectCache.keys().next().value;
+        if (oldest !== undefined) this.unmatchedSubjectCache.delete(oldest);
+      }
+    }
+    this.unmatchedSubjectCache.set(subject, now + OwnlinePcWebhooks.UNMATCHED_SUBJECT_CACHE_TTL_MS);
+  }
+
+  private clearUnmatchedSubjectCache() {
+    this.unmatchedSubjectCache.clear();
+  }
+
+  private logUnmatchedAppWebhook(event: string, eventId: string, subject: string) {
+    const now = Date.now();
+    this.unmatchedSubjects.set(subject, (this.unmatchedSubjects.get(subject) ?? 0) + 1);
+    if (this.unmatchedLogWindowStartedAt === 0 || now - this.unmatchedLogWindowStartedAt >= OwnlinePcWebhooks.UNMATCHED_LOG_INTERVAL_MS) {
+      const suppressed = this.unmatchedSuppressedCount;
+      const topSubjects = [...this.unmatchedSubjects.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([sub, count]) => ({ subject: sub, count }));
+      this.unmatchedLogWindowStartedAt = now;
+      this.unmatchedSuppressedCount = 0;
+      this.unmatchedSubjects.clear();
+      console.warn('PC app webhook without connection', JSON.stringify({ event, eventId, subject, suppressedSinceLastLog: suppressed, topSubjects }));
+    } else {
+      this.unmatchedSuppressedCount += 1;
+    }
+  }
 
   constructor(private readonly db: Database, private readonly environment: Environment) {}
 
@@ -118,6 +171,7 @@ export class OwnlinePcWebhooks {
       await client.query(`INSERT INTO ownline_pc_webhooks(connection_id,route_token,secret_encrypted,created_by)
         VALUES($1,$2,NULL,$3) ON CONFLICT(connection_id) DO NOTHING`, [connectionId, randomBytes(24).toString('base64url'), actorId]);
     });
+    this.clearUnmatchedSubjectCache();
   }
   private async requireConnection(client: PoolClient, connectionId: string) {
     const { rowCount } = await client.query(`SELECT 1 FROM upstream_accounts WHERE id=$1 AND storefront_id='ownline'
@@ -188,6 +242,7 @@ export class OwnlinePcWebhooks {
         VALUES($1,'OWNLINE_PC_WEBHOOK_SECRET',$2,'Administrator saved a PinClode receive-webhook secret',NULL,$3::jsonb)`,
       [actorId, connectionId, JSON.stringify({ connectionId })]);
     });
+    this.clearUnmatchedSubjectCache();
     return this.list();
   }
 
@@ -309,12 +364,19 @@ export class OwnlinePcWebhooks {
     const subject = envelope.data?.subject;
     if (!subject) return reject('WEBHOOK_BODY_INVALID', 400);
 
+    if (this.isCachedUnmatchedSubject(subject)) {
+      this.appStatus.lastUnmatchedAt = new Date();
+      this.logUnmatchedAppWebhook(envelope.event, envelope.eventId, subject);
+      return { accepted: true, unmatched: true };
+    }
+
     const { rows } = await this.db.query<{ id: string }>(`SELECT id FROM upstream_accounts WHERE storefront_id='ownline'
       AND provider='pingcode' AND NOT historical_only AND subject=$1 ORDER BY created_at DESC,id`, [subject]);
     // Not (or no longer) connected here: acknowledge so PinClode does not retry a push nobody can use.
     if (!rows.length) {
+      this.rememberUnmatchedSubject(subject);
       this.appStatus.lastUnmatchedAt = new Date();
-      console.warn('PC app webhook without connection', JSON.stringify({ event: envelope.event, eventId: envelope.eventId }));
+      this.logUnmatchedAppWebhook(envelope.event, envelope.eventId, subject);
       return { accepted: true, unmatched: true };
     }
     const ids = rows.map(row => row.id);
