@@ -5,7 +5,7 @@
 
 ## 1. 线上运行态
 - **域名 / 主机**：`https://getownline.com/` → `8.218.73.2`（`ownline_sandbox`，PG `max_connections=100`，`ownline-api` 3030 + **单一** `ownline-worker`，`nftables` 禁直连只放行 Cloudflare）
-- **当前线上版本**：`/srv/ownline/releases/20261231-webhook-cache`（基于 `20261231-google-shortcode-verify` 增量上线 `pc-webhooks.ts` 60s 未匹配 `subject` 负缓存 + 5 分钟聚合告警含 `topSubjects`；Nginx `/admin` 同步改为 `401/403` 均跳 `/login`；回滚目标 `/srv/ownline/releases/20261231-google-shortcode-verify`）；已启用 `OWNLINE_SHOP_BASE_DOMAINS='getownline.com'`；已下架 Stripe
+- **当前线上版本**：`/srv/ownline/releases/20261231-seo-geo`（基于 `20261231-balance-renewal-fix` 增量上线完整 SEO/GEO：新增 `llms.txt` / `llms-full.txt` / 真 `favicon.ico` / `SoftwareApplication` JSON-LD / AI 爬虫 `robots.txt` / IndexNow + 三站生态互链，Nginx 补垃圾后缀真 404 与 UTF-8 `llms*.txt`；完整保留 `admin-reauth` 与 `balance-renewal-fix`；回滚目标 `/srv/ownline/releases/20261231-balance-renewal-fix`）；已启用 `OWNLINE_SHOP_BASE_DOMAINS='getownline.com'`；已下架 Stripe
 - **Android App**：`0.8.1 (27)` 已发布（`minVersionCode=25`，19.5 MB arm64，sha256 `fa166694...42edb54`，`net.ownline.app`，下载 `https://getownline.com/get`）
 - **核心外部服务**：PinClode 分域（短信 `api.pinclode.net` / 其余 `pinclode.net/pingcode`）；支付 Epusdt USDT 正常运行；邮件腾讯云香港 SES（`240793`/`240808` 已过审，`240809` 待确认，Resend 已停用）
 - **数据库迁移与备份**：线上停在 `117_ownline_google_shortcode_sends.sql`（含 `112`–`114` 与 `072` 保留清理；已备份 `/srv/ownline/backups/ownline_sandbox-20261231-pre-117.dump`，39 MB）；`ownline-backup.timer` 每日 03:30 自动备份校验正常
